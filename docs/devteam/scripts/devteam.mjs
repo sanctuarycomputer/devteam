@@ -12222,14 +12222,6 @@ const selfRel = () => `${projectRel}/self.md`;
 function selfMainText() {
   return projectInRepo && mainRef() ? git(['show', `${mainRef()}:${selfRel()}`]) : readText(path.join(projectDir, 'self.md'));
 }
-// dashboard-data's self block (log.schema.json#self@1 dashboard): main's self.md as check.mjs's
-// dashboardSelf gives it, or null when main has none, breaks the contract or is plain (self@2: the
-// page reads the document; kit-868 drops the key).
-function selfDashboard() {
-  const text = selfMainText();
-  const b = text === null ? null : selfDoc(text).block;
-  return b && { what: b.what, makes: b.makes, parts: b.parts.map((p) => ({ id: p.id, name: p.name, what: p.what, code: p.code })), controls: b.controls, not: b.not };
-}
 // The names rule. A draft is pushed, and on a repo not known to be private it is public, so a
 // capitalised word main's strategy and dependency files don't contain is one to check before then:
 // a name of someone the project may not want named in public. A heuristic: a lowercase name is
@@ -12503,17 +12495,17 @@ function selfDraftLines(base, sha, branch) {
   return { fails: [...fails, ...names.fails], warns: names.warns };
 }
 const SELF_NOT_DRAFTED = 'self.md is not drafted yet: the supervisor drafts it from the code and the strategy (supervisor.md, Monitoring)';
-// self show [--json]: main's self.md, printed as it is, either version (--json: selfDashboard, a
-// version 1 block or null). self check: the working tree's, the draft, against self@2 with each part
+// self show: main's self.md, printed as it is, either version; it takes no --json (kit-868: the
+// dashboard reads the document). self check: the working tree's, the draft, against self@2 with each part
 // link on disk (selfDraftErrors: errors, exit 1), then the names rule and whether main's strategy
 // links self.md (warnings, the exit unchanged).
 function cmdSelf() {
   const sub = positional[0];
   if (sub === 'show') {
+    if (flags.json) die("self show takes no --json: it prints main's self.md as it is (usage: self show | self check)");
     gitReadCache = new Map();
     const text = selfMainText();
-    if (text === null) return flags.json ? json(null) : out(SELF_NOT_DRAFTED);
-    if (flags.json) return json(selfDashboard());
+    if (text === null) return out(SELF_NOT_DRAFTED);
     out(`Self: ${selfRel()} ${projectInRepo && mainRef() ? 'on main' : 'in the working tree'}`);
     out('');
     out(String(text).replace(/\s+$/, ''));
@@ -12529,7 +12521,7 @@ function cmdSelf() {
     if (selfMainText() !== null && !linksSelf(strategyMainText())) out('warning: main\'s strategy.md does not link self.md: propose a strategy-change adding [self.md](./self.md), in its own PR');
     process.exit(errors.length ? 1 : 0);
   }
-  die('usage: self show [--json] | self check');
+  die('usage: self show | self check');
 }
 /* self-model end */
 // kit-1418 (outside-door@1): may this project write outside lines (another system's observations:
@@ -13036,26 +13028,16 @@ function exteriorValidateLines() {
   if (!block) return { errors, warnings: [] };
   return exteriorBlobLines(block, { draft: exteriorAtDraft(), ...headBlobs() });
 }
-// dashboard-data's exterior block (log.schema.json#exterior@1 dashboard), for a version 1 file whose
-// block holds: file order, relation_word or null, each signal's score weight×value. kit-868 drops it.
-function exteriorDashboard(block) {
-  return {
-    entities: block.entities.map((e) => ({
-      entity: e.id, relation: e.relation, relation_word: e.relation_word ?? null, kind: e.kind, name: e.name, matters: e.matters, weight: e.weight,
-      signals: e.signals.map((x) => ({ signal: x.id, what: x.what, value: x.value, score: e.weight * x.value })),
-    })),
-  };
-}
-// exterior show [--json]: main's exterior.md, printed as it is, either version (--json: a version 1
-// block's dashboard data, else null). exterior check: the working tree's, the draft
+// exterior show: main's exterior.md, printed as it is, either version; it takes no --json (kit-868:
+// the dashboard reads the document). exterior check: the working tree's, the draft
 // (exteriorCheckLines: errors exit 1; warnings leave the exit as it is).
 function cmdExterior() {
   const sub = positional[0];
   if (sub === 'show') {
+    if (flags.json) die("exterior show takes no --json: it prints main's exterior.md as it is (usage: exterior show | exterior check)");
     gitReadCache = new Map();
     const m = exteriorOnMain();
-    if (m === null) return flags.json ? json(null) : out(EXTERIOR_NOT_DRAFTED);
-    if (flags.json) { const d = exteriorDoc(m.text); return json(d.block ? exteriorDashboard(d.block) : null); }
+    if (m === null) return out(EXTERIOR_NOT_DRAFTED);
     out(`Exterior: ${EXTERIOR_REL()} ${projectInRepo && mainRef() ? 'on main' : 'in the working tree'}`);
     out('');
     out(String(m.text).replace(/\s+$/, ''));
@@ -13069,7 +13051,7 @@ function cmdExterior() {
     for (const w of warnings) out(`warn: exterior.md: ${w}`);
     process.exit(errors.length ? 1 : 0);
   }
-  die('usage: exterior show [--json] | exterior check');
+  die('usage: exterior show | exterior check');
 }
 /* world-model end */
 // Classes that now require a recommendation at ask time: an --approved answer in them approves only as
@@ -14957,7 +14939,16 @@ function askLine({ thread, about, reask } = {}) {
     q = words;
     const said = m.source === 'owner' ? goalReadings(g.id).filter((x) => x.measure.value >= 1).pop() : null;
     const owed = handChecksOwed(g.id);
-    goalMet = { ...(owed.checks.length ? { listing: owed.listing, checks: owed.checks.length, choices: GOAL_MET_CHECK_CHOICES } : {}), basis: goalMetBasis(g), reading, words: reading ? goalMetReadingWords(g, reading) : `About "${g.title}".${said ? ` You said yes${said.approved ? ` to ${said.approved}` : ''} on ${said.created_at.slice(0, 10)}, but the goal was never marked met; this marks it.` : ''} If you say yes, the goal is marked met and its work stops.` };
+    // what the goal would leave open once met (kit-578, G1b): the Yes counts it in plain words, no
+    // ids (R2), and the context lists the ids for the supervisor (at most 10, so the line stays short)
+    const left = metGoalLeftovers(g);
+    goalMet = { ...(owed.checks.length ? { listing: owed.listing, checks: owed.checks.length, choices: GOAL_MET_CHECK_CHOICES } : {}), basis: goalMetBasis(g), reading, words: reading ? goalMetReadingWords(g, reading) : `About "${g.title}".${said ? ` You said yes${said.approved ? ` to ${said.approved}` : ''} on ${said.created_at.slice(0, 10)}, but the goal was never marked met; this marks it.` : ''} If you say yes, the goal is marked met${left.n ? '' : ' and its work stops'}.` };
+    if (left.n) {
+      const base = goalMet.choices ?? GOAL_MET_CHOICES;
+      const ids = [...left.tickets, ...left.planners.map((f) => `plan-${f}`), ...left.questions];
+      goalMet.choices = [{ ...base[0], detail: GOAL_MET_CHOICES.leftover(left.counts) }, ...base.slice(1)];
+      goalMet.left = `Still open, for the supervisor to finish or drop: ${ids.slice(0, 10).join(', ')}${ids.length > 10 ? ` and ${ids.length - 10} more` : ''}.`;
+    }
   }
   // registry-attest: the owner's yes that the registry lists every repo, design file and doc the
   // project depends on (planning.md §7). Owner-only, like goal-met: never defaulted.
@@ -15087,7 +15078,7 @@ function askLine({ thread, about, reask } = {}) {
   let context = ownerText(flagStr('context'));
   if (remediationPin) context = [context, `This runs ${remediationPin.name} at script blob ${remediationPin.sha}.`].filter(Boolean).join('\n\n');
   if (ownerSaid) context = [context, `The owner said: ${ownerSaid}`].filter(Boolean).join('\n\n');
-  if (goalMet) context = [context, goalMet.words, goalMet.listing].filter(Boolean).join('\n\n');
+  if (goalMet) context = [context, goalMet.words, goalMet.left, goalMet.listing].filter(Boolean).join('\n\n');
   if (goalMet) recommendation = GOAL_MET_CHOICES[0].label;
   if (recurringText) [context, recommendation] = [[context, recurringText].filter(Boolean).join('\n\n'), 'Yes'];
   if (cls === 'incident-fix' && !['trust', 'proposal'].includes(kind)) {
@@ -15363,7 +15354,7 @@ function askLine({ thread, about, reask } = {}) {
     why_asked: { rung: onLadder ? rungFor(cls, scope) : undefined, ceiling: onLadder ? L.classes[cls].ceiling : undefined, reasons },
   };
   // the owed hand checks are listed whole, so a goal-met question too long for the log is refused here, naming what to cut
-  if (goalMet?.listing && !lineFits(asked, by)) die(`the goal-met question with its ${goalMet.checks} hand check${goalMet.checks === 1 ? '' : 's'} is over ${LINE_MAX} bytes: ${flagStr('context') !== undefined ? 'shorten --context' : `drop or combine hand checks (goal hand-check ${flagStr('goal')} --drop <o-id> --reason r)`}`);
+  if ((goalMet?.listing || goalMet?.left) && !lineFits(asked, by)) die(`the goal-met question with ${[goalMet.listing ? `its ${goalMet.checks} hand check${goalMet.checks === 1 ? '' : 's'}` : null, goalMet.left ? 'the list of what is still open' : null].filter(Boolean).join(' and ')} is over ${LINE_MAX} bytes: ${flagStr('context') !== undefined ? 'shorten --context' : [goalMet.listing ? `drop or combine hand checks (goal hand-check ${flagStr('goal')} --drop <o-id> --reason r)` : null, goalMet.left ? 'finish or drop some of what is still open' : null].filter(Boolean).join(', or ')}`);
   return appendLog(asked, by);
 }
 
@@ -25408,7 +25399,31 @@ function goalMetProblem(q, goalId, qid, at = null) {
 // Status is checked when the answer comes (still ready).
 const goalMetBasis = (g) => crypto.createHash('sha256').update(canonical(Object.fromEntries(['title', 'outcome', 'measure', 'preconditions', 'milestones'].map((k) => [k, g?.[k] ?? null])))).digest('hex').slice(0, 16);
 // The answers a goal-met question offers; the kit writes them, and the owner's yes is the first.
-const GOAL_MET_CHOICES = [{ label: 'Yes', detail: 'It is met: mark the goal met, and its work stops.' }, { label: 'No', detail: 'Not yet: the goal keeps running.' }];
+const GOAL_MET_CHOICES = Object.assign([{ label: 'Yes', detail: 'It is met: mark the goal met, and its work stops.' }, { label: 'No', detail: 'Not yet: the goal keeps running.' }], {
+  // With work the goal would leave open (metGoalLeftovers, kit-578) the Yes says so in plain words,
+  // no ids (R2). leftParts(counts) is the counts in words, in a fixed order ("2 tickets", "a planner",
+  // "1 question"; a zero count left out); leftover(counts) is the Yes detail; isLeftover(detail) is
+  // true only for a detail leftover() itself writes for some counts (goalMetPlan). The array's items
+  // are the choices as before: canonical, spread and JSON see only those.
+  leftParts: ({ tickets = 0, planners = 0, questions = 0 }) => [tickets ? plural(tickets, 'ticket') : null, planners ? (planners === 1 ? 'a planner' : plural(planners, 'planner')) : null, questions ? plural(questions, 'question') : null].filter(Boolean),
+  leftover: (counts) => {
+    const parts = GOAL_MET_CHOICES.leftParts(counts);
+    const n = (counts.tickets ?? 0) + (counts.planners ?? 0) + (counts.questions ?? 0);
+    return `It is met: mark the goal met. ${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]} ${n === 1 ? 'is' : 'are'} still open; I'll finish or drop ${n === 1 ? 'it' : 'each'}.`;
+  },
+  isLeftover: (detail) => {
+    const m = /^It is met: mark the goal met\. (.+) (?:is|are) still open; I'll finish or drop (?:it|each)\.$/.exec(String(detail ?? ''));
+    if (!m) return false;
+    const counts = {};
+    for (const p of m[1].split(/, | and /)) {
+      const x = /^([1-9]\d*|a) (ticket|planner|question)s?$/.exec(p);
+      if (!x || `${x[2]}s` in counts) return false;
+      counts[`${x[2]}s`] = x[1] === 'a' ? 1 : Number(x[1]);
+    }
+    // what the kit would write for those counts, byte for byte: wrong order, plural or verb is not it
+    return GOAL_MET_CHOICES.leftover(counts) === detail;
+  },
+});
 // A goal-met question that lists owed hand checks (kit-1363) offers a third: a check failed, a not-met answer
 const GOAL_MET_CHECK_CHOICES = [...GOAL_MET_CHOICES, { label: 'A hand check failed', detail: 'Say which, and what you saw, in your note: the goal keeps running and the supervisor fixes it.' }];
 // A ready goal whose latest reading that counts (goalReadings) reaches its target, with its
@@ -25446,7 +25461,9 @@ function goalMetPlan(v, answer) {
   if (g.status !== 'ready') return { why: `${g.id} is ${g.status ?? 'draft'}, not running; nothing changes` };
   if (goalMetBasis(g) !== v.met.basis) return { why: `${g.id}'s title, measure or milestones changed after ${v.id} was asked, so this yes doesn't mark it met: the supervisor asks again` };
   const m = measureOf(g);
-  const ours = String(v.recommendation).trim().toLowerCase() === 'yes' && [GOAL_MET_CHOICES, GOAL_MET_CHECK_CHOICES].some((c) => canonical(v.choices) === canonical(c)) && (m.source === 'owner' ? !v.met.reading : !!v.met.reading) && v.question === goalMetWording(g, v.met.reading);
+  // the kit's Yes that names what the goal leaves open (kit-578) reads as the kit's own Yes here
+  const asked = Array.isArray(v.choices) && GOAL_MET_CHOICES.isLeftover(v.choices[0]?.detail) ? [{ ...v.choices[0], detail: GOAL_MET_CHOICES[0].detail }, ...v.choices.slice(1)] : v.choices;
+  const ours = String(v.recommendation).trim().toLowerCase() === 'yes' && [GOAL_MET_CHOICES, GOAL_MET_CHECK_CHOICES].some((c) => canonical(asked) === canonical(c)) && (m.source === 'owner' ? !v.met.reading : !!v.met.reading) && v.question === goalMetWording(g, v.met.reading);
   if (!ours) return { why: `${v.id} is not the kit's goal-met question for ${g.id}, so it sets nothing` };
   if (m.source === 'owner') return { g, m, r: null };
   const r = runMeasureCheck(g, { question: v.id });
@@ -30392,9 +30409,10 @@ function holdCauseWords(ref) {
 //   1. moves --json: { "next_move": 1, "moves": [ … ] }
 //   2. /api/data: next_moves, the same array
 //   3. each goal view (goal show, goal list --json, /api/data ooda.goals[]): next_move, its own move or null;
-//      goal show of the Upkeep goal isn't a goal view and has no next_move (chore moves carry its work)
+//      goal show of the Upkeep goal isn't a goal view and has no next_move (chore moves carry its work); a
+//      met goal's is null unless it left work open (G1b, kit-578), an abandoned goal's always null
 //   4. the hub's cache, run/cache/next-moves.json: { "next_move": 1, "at": "<ISO>", "moves": [ … ] }, the
-//      running goals' moves only (no chore moves)
+//      goals' moves only (no chore moves): the running goals', and a met goal's G1b
 //   5. hello's pulse.next: one move (the top flagged, else top-priority, running goal's), or null
 // Additive changes keep @1; a renamed or removed field, or a changed meaning, bumps it. Fixtures:
 // test/fixtures/next-moves/, and for the waits goal's additions (its subjects, ref kinds o, t and a, and
@@ -31043,6 +31061,25 @@ function failedOwnerYes(g, met) {
   const o = logObjects('observation').filter((x) => x.kind === 'owner-action-failed' && x.created_by === 'supervisor' && x.subject === g.id && (x.refs ?? []).includes(met.id)).sort(byTime).at(-1);
   return o && !goalReadings(g.id).some((r) => r.created_at > o.created_at) ? o : null;
 }
+// A met goal's leftovers (kit-578, G1b; designs/every-wait-names-its-cause-and-every-put.md): what
+// goal g leaves open once met. Its features' tickets neither merged nor superseded whose goals,
+// g aside, are all met or abandoned (a ticket that also serves a goal still running, held or not,
+// carries on under it); the planners in flight for it (on its plan branch, not parked: a landed or
+// deleted branch is gone) whose goals, g aside, are likewise all met or abandoned; its open
+// questions. g's own status plays no part, so the goal-met question reads it before the goal is
+// met. Ids oldest first (planners by feature); counts; parts, the counts in plain words ("2
+// tickets", "a planner", "1 question"); n, how many in all.
+function metGoalLeftovers(g, qs = questions(), ps = planners()) {
+  const feats = goalFeatures(g.id);
+  const done = (x) => x.id === g.id || ['met', 'abandoned'].includes(x.status);
+  // a planner's goals are ids: one that is no goal holds nothing
+  const doneId = (id) => { const x = logGet(id); return x?.type !== 'goal' || done(x); };
+  const ts = [...tickets().values()].filter((t) => feats.includes(t.feature) && isActive(t) && !landedSha(t.id) && ticketGoals(t).every(done)).sort((a, b) => a.created_at.localeCompare(b.created_at)).map((t) => t.id);
+  const pl = ps.filter((p) => p.goals.includes(g.id) && !p.parked && p.goals.every(doneId)).map((p) => p.feature).sort();
+  const q = qs.filter((x) => x.goal === g.id && x.status === 'open').sort((a, b) => a.asked_at.localeCompare(b.asked_at)).map((x) => x.id);
+  const counts = { tickets: ts.length, planners: pl.length, questions: q.length };
+  return { tickets: ts, planners: pl, questions: q, counts, parts: GOAL_MET_CHOICES.leftParts(counts), n: ts.length + pl.length + q.length };
+}
 // The goal rows, G1 to G20, first match wins (designs/every-goal-always-has-a-next-move.md). G16
 // takes the lead ticket's move, or with no open ticket the oldest open chore
 // started --for the goal (kit-293's chore rows). With only, the move of that one goal, its lead
@@ -31071,6 +31108,12 @@ function goalMovesNow({ only = null, ticketMove = null } = {}) {
     const lastChange = (g.updates ?? []).at(-1)?.at ?? g.created_at;
     // the log's schema allows draft, ready, met and abandoned only (a line off it isn't folded), so
     // what isn't met or abandoned is draft or ready
+    if (status === 'met') {
+      // what it left open is one supervisor move, since the line that marked it met; each leftover
+      // keeps its own move as well
+      const left = metGoalLeftovers(g, qs, ps);
+      if (left.n) return at({ move: 'finish-leftovers', words: `Finish or drop what it left: ${left.parts.join(', ')}`, holder: 'supervisor', since: (g.updates ?? []).filter((u) => u.status === 'met').at(-1)?.at ?? lastChange }); // G1b
+    }
     if (['met', 'abandoned'].includes(status)) return null; // G1
     const mode = goalMode(g);
     if (mode !== 'run') {
@@ -32126,8 +32169,6 @@ function dashboardDataRead() {
     // the open graph's shape (graph --shape), its two numbers: the critical path's depth and the width
     graph_shape: graphShapeKept(),
     ooda: collectOoda(),
-    self: selfDashboard(),
-    exterior: (() => { const m = exteriorOnMain(); const d = m && exteriorDoc(m.text); return d?.block ? exteriorDashboard(d.block) : null; })(),
     autonomy,
     autonomy_score: autonomyScore(autonomy, efficiency, awareness),
     threads: threadCounts(),
@@ -60027,9 +60068,9 @@ const HELP_OBSERVE = `Observe and orient
   ask --acks "<finding-kind> <subject>" [--for-days 1-90] --question q --recommendation Yes|No   ask the owner to set a live finding aside: the kit writes Yes and No; only the owner's own Yes (their pick, or their own terminal; never chat or a thread) sets it aside, for those days (default 30), ending early if its severity rises, its detail changes beyond its clock, or it is asked about again
   timeline <ticket-id> [--json]   the ticket and every log line, review and file that bears on it
   governance [--json]   the kit's governance and process files and the project's strategy, Self and exterior: title, last change, changed here
-  self show [--json]   main's project/self.md, what the project is, printed as it is; --json is the dashboard's self block, null when not drafted or plain (self@2)
+  self show   main's project/self.md, what the project is, printed as it is, either version; "not drafted yet" when main has none
   self check   the working tree's self.md against self@2 (a plain document; a fenced self block is refused), each part link on disk, its world first (its first ## section the world, with an Enterprise: line and a Scale: micro, mid or macro line), and the names rule; errors exit 1, warnings don't
-  exterior show [--json] | exterior check   show: main's project/exterior.md, what the project relates to, printed as it is (--json a version 1 block's dashboard data, else null); check: the working tree's draft against exterior@2 (a version 1 block refused), its dated sources, and on a repo not known to be private the names rule (a heading of any form refused: one of level 3 to 6 not named whole, or a # or ## one holding a capitalised word but Exterior, or a link host, not named whole, in origin main's strategy or dependency names, or a # or ## or HTML one holding raw HTML, a character reference, an invisible or control character, a lone mark, ~~, [ or ], since a top-level heading must be plain text; each other capitalised word and link host held until named on the chore); errors exit 1
+  exterior show | exterior check   show: main's project/exterior.md, what the project relates to, printed as it is; check: the working tree's draft against exterior@2 (a version 1 block refused), its dated sources, and on a repo not known to be private the names rule (a heading of any form refused: one of level 3 to 6 not named whole, or a # or ## one holding a capitalised word but Exterior, or a link host, not named whole, in origin main's strategy or dependency names, or a # or ## or HTML one holding raw HTML, a character reference, an invisible or control character, a lone mark, ~~, [ or ], since a top-level heading must be plain text; each other capitalised word and link host held until named on the chore); errors exit 1
   knowledge [--status s] [--kind k] [--kit] | knowledge --for <ticket|feature|class> | knowledge add|set … [--kit [on|off]] (--kit: the supervisor's tag on its own entry, "this would hold for any project", for the box's operator; it grants nothing) [--for-owner --plain "<words>"] (a lesson that would change something the owner set waits for them, its plain line first; any other the supervisor keeps itself)
   search "<words>" [--type <log type>|doc]… [--since <date>] [--limit n] [--json]   what the project already wrote about it, best first, quoted as data (supervisor.md §6)
   problem [--all] | problem add --title t --severity n [--risk] [--threatens g…] | problem set <id> …`;

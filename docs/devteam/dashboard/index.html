@@ -11000,6 +11000,109 @@ document.addEventListener('change', (e) => {
   if (n) n.textContent = f.files?.[0]?.name || 'None';
 });
 /* compound-box end */
+/* text-box-paste start */
+// A pasted image in a box that takes dropped files (kit-691; design paste-images-from-the-clipboard-into-ter.md, The
+// paste rules and Text boxes): it goes to kit-171's addFiles, the drop's own function, so its pill, ×, upload, send
+// and chip are a dropped file's. The page reads the clipboard only in the owner's own paste: nothing here calls
+// navigator.clipboard. pasteRules and pasteFiles are the page's one copy of the rules; kit-692's terminals call them.
+const PASTE_IMAGES_ONLY = 'Only images paste here. Drop other files instead.';
+const PASTE_UNREADABLE = "That image can't be read here. Save it and drop the file.";
+// the types Claude Code attaches go as they are; any other image is redrawn as a PNG
+const PASTE_ASIS = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
+// Text that only names the paste's files (P2): no HTML, or HTML of one <img> and nothing else, and one line that is
+// wholly an address, a file's own name or a path ending in it, or one word ending in an image's extension. Words
+// that only end in a name or an extension ("see the logo", "look at chart.png") are real text (spec D1).
+function pasteNamesOnly(text, html, files) {
+  const line = String(text ?? '').replace(/[\r\n]+$/, '');
+  if (html) {
+    const body = new DOMParser().parseFromString(html, 'text/html').body;
+    const els = [...body.querySelectorAll('*')].filter((e) => e.tagName !== 'META');
+    if (els.length !== 1 || els[0].tagName !== 'IMG' || body.textContent.trim()) return false;
+  }
+  if (!line) return true;
+  // every line break there is, not only the ones a browser writes
+  if (/[\r\n\v\f\x85\u2028\u2029]/.test(line)) return false;
+  if (/^(https?|file|data):\S+$/i.test(line)) return true;
+  if (files.some((f) => f.name && (line === f.name || line.endsWith(`/${f.name}`) || line.endsWith(`\\${f.name}`)))) return true;
+  return /^\S+\.(png|jpe?g|gif|webp|heic|tiff?|bmp)$/i.test(line);
+}
+// The paste rules, P1 to P4: { take: 'images' | 'text' | 'none', images, note }. 'text' leaves the paste to the
+// browser; 'none' takes nothing (a note says why, or the paste was empty).
+function pasteRules(data) {
+  const none = { take: 'none', images: [], note: '' };
+  if (!data) return none;
+  const files = [...(data.files || [])], text = data.getData('text/plain') || '';
+  if (!files.length) return text ? { take: 'text', images: [], note: '' } : none;
+  if (!pasteNamesOnly(text, data.getData('text/html') || '', files)) return { take: 'text', images: [], note: '' };
+  const images = files.filter((f) => /^image\//i.test(f.type));
+  if (!images.length) return { ...none, note: PASTE_IMAGES_ONLY };
+  return { take: 'images', images, note: images.length < files.length ? PASTE_IMAGES_ONLY : '' };
+}
+// The type and name rules: a generic clipboard name (none, or image.<ext>) becomes pasted-<YYYYMMDD>-<HHMMSS>.<ext>
+// from the local time; a real name is kept. One the browser can't decode is left out, and the note says so.
+async function pasteFiles(images, at = new Date()) {
+  const two = (n) => String(n).padStart(2, '0');
+  const stamp = `${at.getFullYear()}${two(at.getMonth() + 1)}${two(at.getDate())}-${two(at.getHours())}${two(at.getMinutes())}${two(at.getSeconds())}`;
+  const files = [];
+  let note = '';
+  for (const file of images || []) {
+    // the rules hand over only images; anything else is passed through as it is
+    if (!/^image\//i.test(file.type)) { files.push(file); continue; }
+    let f = file;
+    if (!Object.hasOwn(PASTE_ASIS, file.type)) {
+      let blob = null;
+      try {
+        const bitmap = await createImageBitmap(file);
+        const canvas = document.createElement('canvas');
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        canvas.getContext('2d').drawImage(bitmap, 0, 0);
+        bitmap.close();
+        blob = await new Promise((r) => canvas.toBlob(r, 'image/png'));
+      } catch {}
+      if (!blob) { note = PASTE_UNREADABLE; continue; }
+      f = new File([blob], String(file.name || '').replace(/\.[^.]*$/, '') + '.png', { type: 'image/png' });
+    }
+    const name = !file.name || /^image\.[a-z0-9]+$/i.test(file.name) ? `pasted-${stamp}.${PASTE_ASIS[f.type]}` : f.name;
+    files.push(name === f.name ? f : new File([f], name, { type: f.type }));
+  }
+  return { files, note };
+}
+// The box's note line, added the first time it is needed; it empties at the box's next paste or the owner's typing.
+function pasteNote(box, text) {
+  let n = box.querySelector(':scope > [data-paste-note]');
+  if (!n && !text) return;
+  if (!n) {
+    n = document.createElement('div');
+    n.className = 'err';
+    n.dataset.pasteNote = '';
+    n.setAttribute('role', 'status');
+    n.style.padding = '0 10px 2px';
+    box.insertBefore(n, box.querySelector(':scope > .cbar'));
+  }
+  n.textContent = text;
+  n.hidden = !text;
+}
+document.addEventListener('input', (e) => { const b = e.target.closest?.('.dropbox[data-drop]'); if (b) pasteNote(b, ''); });
+document.addEventListener('paste', async (e) => {
+  const box = e.target.closest?.('.dropbox[data-drop]');
+  // a secret's box keeps its own paste (compound-box's secretRead), and never uploads
+  if (!box || e.target.closest('[data-secret], .cbox[data-cb-secret]')) return;
+  pasteNote(box, '');
+  const r = pasteRules(e.clipboardData);
+  if (r.take === 'text' || (r.take === 'none' && !r.note)) return;
+  e.preventDefault();
+  // at View a paste uploads nothing, as viewStop holds a drop
+  if (document.body.classList.contains('view-only')) return void viewToast();
+  const key = box.dataset.drop;
+  if (r.note) pasteNote(box, r.note);
+  if (!r.images.length) return;
+  const { files, note } = await pasteFiles(r.images, new Date());
+  if (note) pasteNote(box, [r.note, note].filter(Boolean).join(' '));
+  // the composer's key moves with its draft (moveAttach): the box's key as it is now
+  if (files.length) addFiles(box.isConnected ? box.dataset.drop : key, files);
+}, true);
+/* text-box-paste end */
 const seenHash = (id) => (DATA?.questions || []).find((x) => x.id === id)?.hash;
 // Once an answer is saved the card says so at once; the next refresh removes it. ANSWERED_HERE: the questions
 // answered on this page (markAnswered), until a refusal puts the card back (putBackCard): their Inbox view's i is
