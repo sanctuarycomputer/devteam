@@ -16929,7 +16929,9 @@ function threadViews(objects) {
   const standing = new Map();
   // gone: no worktree of that name at all (ENOENT), never one the kit merely can't read now
   const missing = (name) => { try { fs.lstatSync(path.join(mainRoot, '.worktrees', name)); return false; } catch (e) { return e?.code === 'ENOENT'; } };
-  const gone = (name) => { if (!standing.has(name)) standing.set(name, !draftWorktree(name) && missing(name)); return standing.get(name); };
+  // which draft worktrees stand, asked once per name, for gone sessions and the rounds' versions alike
+  const live = noteDraftsLive();
+  const gone = (name) => { if (!standing.has(name)) standing.set(name, !live(name) && missing(name)); return standing.get(name); };
   const views = [...objects.values()].filter((o) => o.type === 'thread').map((t) => {
     const ts = (turns.get(t.id) ?? []).sort(turnOrder(seen));
     let v = threadView(t, ts, (asked.get(t.id) ?? []).sort(byTime), (marks.get(t.id) ?? []).sort(byTime), seen, objects);
@@ -16945,7 +16947,6 @@ function threadViews(objects) {
   });
   // artifact-notes-2 (kit-938): each artifact note's pin, its place by creation among every note of its
   // round (noteRoundGroup), resolved ones too, so a number never shifts
-  const live = noteDraftsLive();
   const rounds = new Map();
   for (const v of views) { const g = noteRoundGroup(v, live); if (g !== null) (rounds.get(g) ?? rounds.set(g, []).get(g)).push(v); }
   const pins = new Map();
@@ -17198,7 +17199,7 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = 
     turns, questions: qs.map(threadQuestion), waiting, ...(withSession ? { with: withSession } : {}),
     handed, addressed, check, shot, noshot, unready, frame, source: null, ...(art ? { round } : {}),
     created_at: t.created_at, resolved_at: status === 'resolved' ? t.updates.filter((u) => u.status === 'resolved').pop()?.at ?? null : null,
-    activity_at: [t.created_at, ...turns.map((u) => u.at), ...t.updates.filter((u) => !Object.keys(u).every((k) => ['at', 'by', 'channel', 'round'].includes(k))).map((u) => u.at)].sort().pop(),
+    activity_at: [t.created_at, ...turns.map((u) => u.at), ...t.updates.filter((u) => !Object.keys(u).every((k) => ['at', 'by', 'channel', 'person', 'round'].includes(k))).map((u) => u.at)].sort().pop(),
     first_reply_ms: firstReply ? Date.parse(firstReply.at) - Date.parse(firstOwner.at) : null,
   };
 }

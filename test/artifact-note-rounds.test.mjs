@@ -110,6 +110,14 @@ test('R2: each case\'s round and pin, by thread list and thread show', fresh(() 
     const shown = JSON.parse(F.owner(['thread', 'show', first.thread, '--json']));
     assert.deepEqual([shown.round, shown.pin], [first.round, first.pin], `${f}: thread show --json`);
   });
+  // a round-only line is no activity, carrying the person who pressed Hand over too (the dashboard's press)
+  withCases(['r03-resolved-joins-the-round'], () => {
+    const [r] = expected('r03-resolved-joins-the-round').notes;
+    const at = () => views().find((x) => x.id === r.thread).activity_at;
+    const was = at();
+    F.hand('owner', { id: r.thread, type: 'thread', op: 'set', round: r.round, person: { id: 'p-annannannann', name: 'Ann Member' } }, MIN);
+    assert.equal(at(), was, "a round-only line with a person keeps the note's place in the lists");
+  });
 }));
 
 test('R4: /api/threads carries round and pin', fresh(async () => {
