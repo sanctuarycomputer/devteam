@@ -198,7 +198,7 @@ process.stdin.on('end', end); process.stdin.on('close', end); process.stdin.on('
     const port = await freePort();
     const script = path.join(H.root, 'docs/devteam/scripts/devteam.mjs');
     const loop = `while kill -0 ${process.pid} 2>/dev/null && [ -d '${H.root}' ]; do '${process.execPath}' '${script}' dashboard --port ${port}; sleep 1; done`;
-    const env = { ...H.env, DEVTEAM_KIT_WATCH_MS: '500', DEVTEAM_TEST: '1' };
+    const env = { ...H.env, DEVTEAM_KIT_WATCH_MS: '500', DEVTEAM_TEST: '1', DEVTEAM_MEMORY_RECORD: 'off' };
     const p = spawn('sh', ['-c', loop], { cwd: H.root, env, stdio: 'ignore', detached: true });
     p.on('error', () => {});
     const w = spawn(process.execPath, ['-e', KILLER, String(p.pid)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
