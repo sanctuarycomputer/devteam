@@ -7986,21 +7986,22 @@ const TRIVIAL_LINE = /^[\s{}()[\];,.]*$/;
 // git can't give it: the combined diff of a range (main...head), or with `each`, also every commit's own
 // in it (main..head), so a line a later commit replaced still counts.
 function diffContent(R, range, each = null) {
-  const bin = R.git(['diff', '--no-renames', '--no-ext-diff', '--numstat', '-z', range]);
   const o = R.git(['-c', 'core.quotePath=false', 'diff', '--no-renames', '--no-ext-diff', '--no-color', '-U0', range]);
-  const eb = each ? R.git(['log', '--no-merges', '--no-renames', '--no-ext-diff', '--numstat', '-z', '--format=', each]) : '';
   const eo = each ? R.git(['-c', 'core.quotePath=false', 'log', '--no-merges', '--no-renames', '--no-ext-diff', '--no-color', '-p', '-U0', '--format=', each]) : '';
-  if (bin === null || o === null || eb === null || eo === null) return null;
+  if (o === null || eo === null) return null;
   const m = new Map();
   const at = (f) => { if (!m.has(f)) m.set(f, { add: new Set(), del: new Set(), binary: false }); return m.get(f); };
-  for (const e of `${bin}\0${eb}`.split('\0')) { const [x, y, ...f] = e.trim().split('\t'); if (x === '-' && y === '-' && f.length) at(f.join('\t')).binary = true; }
   let cur = null;
   let from = null;
   let hunk = false;
+  // the path a header names: with renames off both sides are the same path, "a/<f> b/<f>"
+  let named = null;
   for (const l of `${o}\n${eo}`.split('\n')) {
-    if (l.startsWith('diff --git ')) { cur = null; from = null; hunk = false; continue; }
+    if (l.startsWith('diff --git ')) { cur = null; from = null; hunk = false; const r = l.slice(11); const n = (r.length - 5) / 2; named = Number.isInteger(n) && n > 0 && r.slice(n + 2, n + 5) === ' b/' ? r.slice(2, n + 2) : null; continue; }
     if (!hunk) {
-      if (l.startsWith('--- ')) from = l === '--- /dev/null' ? null : l.slice(6);
+      // a binary change has no lines, only git's words for it ("Binary files … differ")
+      if (l.startsWith('Binary files ') && l.endsWith(' differ') && named !== null) at(named).binary = true;
+      else if (l.startsWith('--- ')) from = l === '--- /dev/null' ? null : l.slice(6);
       else if (l.startsWith('+++ ')) cur = at(l === '+++ /dev/null' ? from : l.slice(6));
       else if (l.startsWith('@@')) hunk = true;
       continue;
