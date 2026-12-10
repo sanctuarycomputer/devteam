@@ -301,7 +301,7 @@ function hello(name, port) {
 // fake's respond(F.state, url), or F.mode: ok, 404, 502, 500, drop (the socket destroyed); F.patch
 // changes a 200's answer; F.asks holds each /box-health.json query, F.memAsks each /memory.json one
 async function stripHub(t, { state = 'normal', mode = 'ok', projects = ['alpha'] } = {}) {
-  const F = { state, mode, patch: null, asks: [], memAsks: [], list: [], readings: shifted(READINGS) };
+  const F = { state, mode, patch: null, asks: [], times: [], memAsks: [], list: [], readings: shifted(READINGS) };
   for (const name of projects) {
     const port = await listenOn(t, http.createServer((q, s) => { s.writeHead(200, { 'content-type': 'text/html' }); s.end('<!doctype html><title>stand-in</title>'); }));
     F.list.push(hello(name, port));
@@ -314,6 +314,7 @@ async function stripHub(t, { state = 'normal', mode = 'ok', projects = ['alpha']
     if (u.pathname === '/memory.json') { F.memAsks.push(u.search.slice(1)); return send(200, { v: 1, readings: F.readings }); }
     if (u.pathname === '/box-health.json') {
       F.asks.push(u.search.slice(1));
+      F.times.push(Date.now());
       if (F.mode === 'drop') return q.socket.destroy();
       if (F.mode !== 'ok') return send(Number(F.mode), { error: 'the hub isn\'t answering' });
       const r = respond(F.state, q.url);
@@ -579,12 +580,14 @@ test('A13: a failure keeps the strip, says when it was read, and asks again', CH
     assert.deepEqual({ ...now, words: null }, { ...shown, words: null }, `${mode}: the same strip`);
     assert.equal(await p.ev(`document.querySelector('#ov-body > .bh .bh-asof')?.textContent`), 'as of 18:40 UTC', mode);
   }
-  // one real gap: the next ask comes on the timer, 4 to 7 s after a 502
+  // one real gap, the page's own: an ask its timer makes is refused with a 502, and the next comes 4 to 7 s
+  // after it (measured at the hub, between two asks of the page's timer, never from a tick driven here)
   F.mode = '502';
-  await tick(p);
-  const n = F.asks.length, from = Date.now();
-  await until(() => F.asks.length > n, 'the next ask', 10000);
-  const gap = Date.now() - from;
+  const n0 = F.asks.length;
+  await until(() => F.asks.length > n0, 'an ask of the page\'s timer, refused', 12000);
+  const n = F.asks.length;
+  await until(() => F.asks.length > n, 'the next ask', 12000);
+  const gap = F.times[n] - F.times[n - 1];
   assert.ok(gap >= 4000 - 50 && gap <= 7000, `the next ask ${gap} ms later`);
   // and an answer again: no "as of"
   F.mode = 'ok';
