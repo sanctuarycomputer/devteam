@@ -148,11 +148,15 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
       '"constitution, §4"': 'GC9: see constitution, §4',
       '"section 4"': 'GC9: the Constitution section 4',
       '".md#4"': 'GC9: see [doors](../../governance/constitution.md#4)',
+      'a bare §4': 'GC9: see §4',
+      '§ 4': 'GC9: see § 4',
+      '"section 4" alone': 'GC9: see section 4',
+      '"Section-4"': 'GC9: see Section-4',
     };
     for (const [how, extra] of Object.entries(anywhere)) {
       write(path.join(wt, 'docs/devteam/project/reviews/cards/graph-3.md'), base(extra));
       commit(`stopped: ${how}`);
-      refused(gate(ruling), /graph-3\.md says "(critical|owneronly|onewaydoor|constitution)"/, `stopped: ${how}`);
+      refused(gate(ruling), /graph-3\.md says "(critical|owneronly|onewaydoor|constitution|section4)"/, `stopped: ${how}`);
       assert.doesNotMatch(gate(null).said, /after pass 3 the supervisor may rule/, `no hint: ${how}`);
       F.g(['reset', '-q', '--hard', capped], wt);
     }
@@ -204,13 +208,13 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
       refused(gate(ruling), /graph-3\.md says "(owneronly|onewaydoor|constitution)"/, `owner's alone: ${rule} ${text ?? ''}`);
       F.g(['reset', '-q', '--hard', capped], wt);
     }
-    // and nothing else: another document's §1 or §4 is a rule like any
+    // and nothing else: another document's other sections are rules like any (its §4 stops a ruling too)
     tick();
-    reviews(3, planned, [['GC1', 'Important', 'quality.md §4'], ['GC2', 'Important', 'planning.md §1'], ['GC3', 'Important']], [['DC1', 'Important']]);
+    reviews(3, planned, [['GC1', 'Important', 'quality.md §3'], ['GC2', 'Important', 'planning.md §1'], ['GC3', 'Important']], [['DC1', 'Important']]);
     // (a pass 3 rewritten voids the fixes' commit, so this ruling names the rewrite's)
     const otherAt = commit('other documents\' §1 and §4').slice(0, 12);
     const other = gate(decide(`cards: graph-3.md GC1-GC3 and design-3.md DC1 fixed at ${otherAt}`));
-    assert.equal(other.status, 0, `another document's §1 or §4: ${other.said}`);
+    assert.equal(other.status, 0, `another document's other sections: ${other.said}`);
     F.g(['reset', '-q', '--hard', capped], wt);
     // an empty latest record is no review
     write(path.join(wt, 'docs/devteam/project/reviews/cards/graph-3.md'), '');

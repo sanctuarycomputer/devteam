@@ -8708,8 +8708,8 @@ function parseReview(file, text) {
     file, stage: m ? m[1] : file.replace(/\.md$/, ''), pass: m ? Number(m[2]) : 0, variant: m ? m[3] : '',
     verdict: verdict ? verdict[1] : null, sha: verdict ? verdict[2] : null, shaValid: verdict ? /^[0-9a-f]{40}$/.test(verdict[2]) : false,
     reviewer: reviewerRaw && !reviewerRaw.startsWith('<') ? reviewerRaw : null, findings, table, odd, doors, doorPicks,
-    // the whole text lowercased, every character but a-z and 0-9 dropped (RULING_STOPS reads it)
-    plain: text.toLowerCase().replace(/[^a-z0-9]/g, ''),
+    // the whole text lowercased, § as "section", every character but a-z and 0-9 dropped (RULING_STOPS reads it)
+    plain: text.toLowerCase().replace(/§/g, 'section').replace(/[^a-z0-9]/g, ''),
     records: recordsRaw && /^[0-9a-f]{40}$/.test(recordsRaw) ? recordsRaw : null,
     proofCites, proofCitesBad: citeLines.length - proofCites.length,
     // a date after now is author-asserted and would sit in last_7d forever: undated
@@ -8762,10 +8762,11 @@ function latestPerTrack(records, stage) {
 // open track of either stage bars a ruling), null when it covers.
 const SEVERITIES = /^(critical|important|minor|suggestion)$/i;
 // Words that stop a ruling wherever they stand in a record (quality.md §3): a Critical, and what is
-// the owner's alone (owner-only, a one-way door, anything citing the constitution). Read on
-// parseReview's plain text (lowercased, every character but a-z and 0-9 dropped), so no markup,
-// spacing, dash or second table hides one; "critical path" and "not a one-way door" stop it too.
-const RULING_STOPS = ['critical', 'owneronly', 'onewaydoor', 'constitution'];
+// the owner's alone (owner-only, a one-way door, anything citing the constitution, a section 4 of
+// any document, as the constitution's One-way doors is). Read on parseReview's plain text
+// (lowercased, § as "section", every character but a-z and 0-9 dropped), so no markup, spacing,
+// dash or second table hides one; "critical path", "not a one-way door" and "quality.md §4" stop it too.
+const RULING_STOPS = ['critical', 'owneronly', 'onewaydoor', 'constitution', 'section4'];
 // why a decision is not a ruling on plan-<fid> alone, or null
 const rulingPlanGap = (d, id, fid) => (d?.type !== 'decision' || d.class !== 'approve-feature-plan' ? `${id} is not the supervisor's approve-feature-plan decision` : [...new Set([d.scope, ...(d.refs ?? [])].filter((r) => /^plan-/.test(String(r))))].join() !== `plan-${fid}` ? `${id} is not a ruling on plan-${fid} alone (its scope or refs name exactly that plan)` : null);
 // the plans an approve-feature-plan decision names (plan-<fid>), its scope and refs
