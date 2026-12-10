@@ -58,12 +58,12 @@ test('Settings with home\'s origin gone: the check fails, the card shows the pla
   })()`);
   const S = '#settings';
   const blockers = () => p.ev(`JSON.stringify([...document.querySelectorAll('${S} .ready-card .ready-blocker')].map((r) => r.textContent.trim()))`);
-  const err = () => p.ev(`document.querySelector('${S} .ready-card .err')?.textContent ?? ''`);
+  const err = () => p.ev(`['fleet-check', 'fleet-plain'].map((k) => flashState().list().find((x) => x.key === k)?.text).filter(Boolean).map((x, i, a) => (i < a.length - 1 ? x.replace(/\\.?$/, '.') : x)).join(' ')`);
   const badge = () => p.ev(`document.querySelector('${S} .ready-card .card-head .badge')?.textContent ?? null`);
 
   // C1: arriving checks; the check fails with nothing drawn, so the page reads plainly and draws its blockers under the error
   await p.ev("location.hash = '#settings'");
-  await until(() => p.ev(`window.__checks >= 1 && !FLEET.busy && !!document.querySelector('${S} .ready-card .err')`), 'the arrival check answered and drawn');
+  await until(() => p.ev(`window.__checks >= 1 && !FLEET.busy && flashState().list().some((x) => x.key === 'fleet-check')`), 'the arrival check answered and drawn');
   assert.match(await err(), /^Couldn't check: home: could not fetch origin: .*; what its sessions pushed is unchecked\. Run git fetch origin in a terminal to see why, then check again\. What shows is a plain read, not checked against origin\.$/, 'the error, and that what shows is a plain read');
   assert.equal(await p.ev('window.__fleetGets'), 1, 'one plain read after the failed check');
   await until(async () => (await blockers()) === JSON.stringify(plain.blockers), `the plain read's blockers on the card (have ${await blockers()})`);
