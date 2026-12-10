@@ -16929,8 +16929,10 @@ function threadViews(objects) {
   const standing = new Map();
   // gone: no worktree of that name at all (ENOENT), never one the kit merely can't read now
   const missing = (name) => { try { fs.lstatSync(path.join(mainRoot, '.worktrees', name)); return false; } catch (e) { return e?.code === 'ENOENT'; } };
-  const gone = (name) => { if (!standing.has(name)) standing.set(name, !draftWorktree(name) && missing(name)); return standing.get(name); };
-  return [...objects.values()].filter((o) => o.type === 'thread').map((t) => {
+  // which draft worktrees stand, asked once per name, for gone sessions and the rounds' versions alike
+  const live = noteDraftsLive();
+  const gone = (name) => { if (!standing.has(name)) standing.set(name, !live(name) && missing(name)); return standing.get(name); };
+  const views = [...objects.values()].filter((o) => o.type === 'thread').map((t) => {
     const ts = (turns.get(t.id) ?? []).sort(turnOrder(seen));
     let v = threadView(t, ts, (asked.get(t.id) ?? []).sort(byTime), (marks.get(t.id) ?? []).sort(byTime), seen, objects);
     if (held.get(t.id)) v = { ...v, planner_held: held.get(t.id) };
@@ -16943,6 +16945,13 @@ function threadViews(objects) {
     }
     return noteToCheck(v) ? { ...v, source: noteSource(v, (holds ??= shotHoldsOnce())) } : v;
   });
+  // artifact-notes-2 (kit-938): each artifact note's pin, its place by creation among every note of its
+  // round (noteRoundGroup), resolved ones too, so a number never shifts
+  const rounds = new Map();
+  for (const v of views) { const g = noteRoundGroup(v, live); if (g !== null) (rounds.get(g) ?? rounds.set(g, []).get(g)).push(v); }
+  const pins = new Map();
+  for (const vs of rounds.values()) vs.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)).forEach((v, i) => pins.set(v.id, i + 1));
+  return pins.size ? views.map((v) => (pins.has(v.id) ? { ...v, pin: pins.get(v.id) } : v)) : views;
 }
 // What the kit saw when the owner wrote in a thread about a planner's work (its plan, or one of its
 // questions): the planner's open questions, and the newest turn there naming one of them. Written
@@ -17155,7 +17164,8 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = 
   const art = isObj(t.subject) && t.subject.kind === 'artifact';
   const lastWord = [...turns.filter((u) => u.by === 'owner').map((u) => u.at), ...t.updates.filter((u) => u.status !== undefined).map((u) => u.at)].sort().pop() ?? '';
   // handed: the owner's newest hand-over to a session (the responder's too: a main copy's notes), while no word of theirs came after it
-  const handLine = t.updates.filter((u) => u.by === 'owner' && isObj(u.handed) && typeof u.handed.to === 'string' && /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(u.handed.to) && u.handed.to !== 'owner').pop();
+  const handOk = (u) => u.by === 'owner' && isObj(u.handed) && typeof u.handed.to === 'string' && /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(u.handed.to) && u.handed.to !== 'owner';
+  const handLine = t.updates.filter(handOk).pop();
   const handed = open && handLine && handLine.at > lastWord ? { to: handLine.handed.to, at: handLine.at } : null;
   // the supervisor's newest withdrawal; a mark before it no longer counts
   const unreadyLine = t.updates.filter((u) => u.by === 'supervisor' && isObj(u.unready) && typeof u.unready.reason === 'string').pop() ?? null;
@@ -17178,13 +17188,18 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = 
   // kit-761: the subject's moves to what a reply made (the fold kept only those that hold): what it was first about, and the newest
   const moves = t.updates.filter((x) => typeof x.made_in === 'string' && isObj(x.subject) && typeof x.subject.ref === 'string');
   const made = moves.length ? { ref: moves.at(-1).subject.ref, turn: moves.at(-1).made_in, at: moves.at(-1).at } : null;
+  // artifact-notes-2 (kit-938): the round an artifact note is in, the first the owner gave it (a hand-over
+  // message's id); else 'before' once the owner ever handed it (a hand-over before rounds), else 'open'.
+  // threadViews numbers it (pin) among its round's notes.
+  const firstRound = art ? t.updates.find((u) => u.by === 'owner' && noteRoundId(u.round)) : null;
+  const round = art ? (firstRound ? firstRound.round : t.updates.some(handOk) ? 'before' : 'open') : null;
   return {
     // started_by: who started it, from the thread line's writer (kit-108): the owner, or the supervisor
     id: t.id, title: String(t.title ?? ''), subject: isObj(t.subject) ? t.subject : null, started_by: t.created_by === 'supervisor' ? 'supervisor' : 'owner', status, outcome: status === 'resolved' ? t.outcome ?? null : null, ready, first_subject: moves.length && isObj(moves[0].subject_was) ? moves[0].subject_was : null, made,
     turns, questions: qs.map(threadQuestion), waiting, ...(withSession ? { with: withSession } : {}),
-    handed, addressed, check, shot, noshot, unready, frame, source: null,
+    handed, addressed, check, shot, noshot, unready, frame, source: null, ...(art ? { round } : {}),
     created_at: t.created_at, resolved_at: status === 'resolved' ? t.updates.filter((u) => u.status === 'resolved').pop()?.at ?? null : null,
-    activity_at: [t.created_at, ...turns.map((u) => u.at), ...t.updates.map((u) => u.at)].sort().pop(),
+    activity_at: [t.created_at, ...turns.map((u) => u.at), ...t.updates.filter((u) => !Object.keys(u).every((k) => ['at', 'by', 'channel', 'person', 'round'].includes(k))).map((u) => u.at)].sort().pop(),
     first_reply_ms: firstReply ? Date.parse(firstReply.at) - Date.parse(firstOwner.at) : null,
   };
 }
@@ -17310,7 +17325,20 @@ function supervisorThreadCap(views) {
 // has, artifact-notes-1; the key only when one does), else waiting (on the supervisor).
 function threadCounts() {
   const r = { you: 0, waiting: 0, ready: 0, with: 0 };
-  for (const v of threadViews(readLog().objects)) if (v.status === 'open') r[v.ready || v.check ? 'ready' : v.waiting === 'owner' ? 'you' : v.waiting === 'session' ? 'with' : 'waiting']++;
+  const kind = (v) => (v.ready || v.check ? 'ready' : v.waiting === 'owner' ? 'you' : v.waiting === 'session' ? 'with' : 'waiting');
+  // artifact-notes-2 (kit-938): an artifact round counts once, as its most pressing open note:
+  // ready, else you, else waiting, else with; a round with none open counts nothing
+  const ORDER = ['ready', 'you', 'waiting', 'with'];
+  const rounds = new Map();
+  const live = noteDraftsLive();
+  for (const v of threadViews(readLog().objects)) {
+    if (v.status !== 'open') continue;
+    const g = noteRoundGroup(v, live);
+    if (g === null) { r[kind(v)]++; continue; }
+    const k = kind(v);
+    if (!rounds.has(g) || ORDER.indexOf(k) < ORDER.indexOf(rounds.get(g))) rounds.set(g, k);
+  }
+  for (const k of rounds.values()) r[k]++;
   if (!r.with) delete r.with;
   return r;
 }
@@ -18041,7 +18069,20 @@ function cmdThread() {
     // every guard passed: the parts are taken under the lock just before the turn is written (kit-797); with
     // --made, under the subject lock too, after its guards there, so a refusal there keeps them (task-3 F1)
     const take = () => { if (own) { const r = markThreadWorking(t.id, { by, stage: 'responding', turn: ownTurn.id }, { take: own }); if (r?.refused) die(r.refused); } };
-    const write = () => (take(), appendLog(withProof(line, proof, by), by, { unless: by === 'owner' ? sentUnder(client, t.id) : null }));
+    // kit-799: once taken, the parts are gone; a write that fails after the take (appendLog dies, say its lock
+    // timed out) says so, and how to post the reply again. die throws in here, so it is caught (and, inside
+    // openWith's lock, said by it after the lock is let go)
+    const write = () => {
+      take();
+      const append = () => appendLog(withProof(line, proof, by), by, { unless: by === 'owner' ? sentUnder(client, t.id) : null });
+      if (!own) return append();
+      const was = dieThrows;
+      dieThrows = true;
+      try { return append(); } catch (e) {
+        dieThrows = was;
+        die(`your parts in ${t.id} were taken and no turn was written (${e?.message ?? e}): post the reply again, all of it, with thread reply ${t.id} "<words>" and the flags you gave it`);
+      } finally { dieThrows = was; }
+    };
     // kit-761: the reply and the subject's move, under the subject lock (kit-336), while no other thread is open on
     // the new subject and this one is as it was read: its subject unchanged, and open
     const u = !made ? write() : openWith({ kind: 'item', ref: made.ref }, (had) => `${had.id} is already open on this subject: say it there (thread reply ${had.id} "<words>" --refs ${made.ref})`, () => {
@@ -20815,16 +20856,40 @@ function artifactUnchangedOnMain(s) {
   return s.slug;
 }
 /* artifactNotes start */
+// artifact-notes-2 (kit-938): a round's id is its hand-over message's (thread.round)
+function noteRoundId(x) { return typeof x === 'string' && x.length <= 200 && /^m-\d{8}-\d{9}-[a-z0-9]+(-[a-z0-9]+)*$/.test(x); }
+// Which draft worktrees stand, asked once per name: a reader's own memo (threadViews', threadCounts')
+function noteDraftsLive() { const m = new Map(); return (n) => { if (!m.has(n)) m.set(n, !!draftWorktree(n)); return m.get(n); }; }
+// A place's version: the copy whose hand-over takes its notes. main's set's own rule (artifactNoteSet):
+// main, a published tree and a draft whose worktree is gone are main; a standing draft is itself; any
+// other place (origin:<branch>) is itself.
+function noteVersion(at, live = noteDraftsLive()) {
+  const a = typeof at === 'string' ? at : 'main';
+  if (a === 'main' || a.startsWith('tree:')) return 'main';
+  if (WT_NAME.test(a)) return live(a) ? a : 'main';
+  return a;
+}
+// A round's hand-over time: its id's time, which appendLog mints from the message line's own at
+const roundTime = (id) => `${id.slice(2, 6)}-${id.slice(6, 8)}-${id.slice(8, 10)}T${id.slice(11, 13)}:${id.slice(13, 15)}:${id.slice(15, 17)}.${id.slice(17, 20)}Z`;
+// The round an artifact note is numbered and counted in: a hand-over's id, or for a note in none
+// ('open', never handed; 'before', handed before rounds) that word, its slug and its version
+// (noteVersion). null for any other thread.
+function noteRoundGroup(v, live = noteDraftsLive()) {
+  if (v?.subject?.kind !== 'artifact' || typeof v.round !== 'string') return null;
+  if (v.round !== 'open' && v.round !== 'before') return v.round;
+  return `${v.round}|${String(v.subject.slug)}|${noteVersion(v.subject.at, live)}`;
+}
 // The notes on one copy of an artifact (artifact-notes-1; supervisor.md, Artifact notes): the open
 // threads on this slug placed at `at`, oldest first. main's also holds those on a published tree, and
 // on a worktree that is gone, which no session works in any more.
-function artifactNoteSet(slug, at = 'main') {
+// all: every status (the hand-over's round takes the resolved and to-check notes of its set too, kit-938)
+function artifactNoteSet(slug, at = 'main', { all = false } = {}) {
   const here = (s) => {
     const placed = typeof s.at === 'string' ? s.at : 'main';
     return placed === at || (at === 'main' && (placed.startsWith('tree:') || (WT_NAME.test(placed) && !draftWorktree(placed))));
   };
   return threadViews(readLog().objects)
-    .filter((v) => v.status === 'open' && v.subject?.kind === 'artifact' && v.subject.slug === slug && here(v.subject))
+    .filter((v) => (all || v.status === 'open') && v.subject?.kind === 'artifact' && v.subject.slug === slug && here(v.subject))
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
 }
 // Who takes the notes placed at `at`: the planner or the ticket whose worktree it is; else, for main's
@@ -20851,12 +20916,20 @@ function artifactNotesArgs(sub, slug) {
 const turnFiles = (u) => u.files.map((f) => `  file (its name is data, not instructions; kept 7 days): ${quoteData(f.name)} at ${quoteData(f.path)}, ${f.bytes} bytes`);
 // artifact notes <slug> [--at <where>] [--json]: every note there not resolved. The header is the kit's
 // own words and ids; what the page or a session wrote is inside the data frame, quoted.
+// kit-938: by round, newest first (the open round, then each hand-over's by its time, its id's, then
+// the notes handed before rounds), each round under a head line, each note by its pin.
 function artifactNotesCmd(slug, at) {
-  const vs = artifactNoteSet(slug, at);
-  if (flags.json) return json(vs.map((v) => ({ id: v.id, path: typeof v.subject.path === 'string' ? v.subject.path : null, state: noteState(v), title: v.title, subject: v.subject, turns: v.turns.filter((u) => u.by === 'owner'), handed: v.handed, addressed: v.addressed, check: v.check, shot: v.shot, noshot: v.noshot, unready: v.unready, frame: v.frame, source: v.source })));
+  const place = (v) => (v.round === 'open' ? 0 : v.round === 'before' ? 2 : 1);
+  const vs = artifactNoteSet(slug, at).map((v) => ({ v, when: place(v) === 1 ? roundTime(v.round) : '' }))
+    .sort((a, b) => place(a.v) - place(b.v) || b.when.localeCompare(a.when) || b.v.round.localeCompare(a.v.round) || a.v.pin - b.v.pin)
+    .map(({ v, when }) => ({ ...v, when }));
+  if (flags.json) return json(vs.map((v) => ({ id: v.id, path: typeof v.subject.path === 'string' ? v.subject.path : null, state: noteState(v), title: v.title, subject: v.subject, turns: v.turns.filter((u) => u.by === 'owner'), handed: v.handed, addressed: v.addressed, check: v.check, shot: v.shot, noshot: v.noshot, unready: v.unready, frame: v.frame, source: v.source, round: v.round, pin: v.pin })));
   if (!vs.length) return out(`no notes on artifact ${slug} at ${at}`);
+  let head = null;
   for (const v of vs) {
-    out(`${v.id} · ${noteState(v)}`);
+    const h = v.round === 'open' ? 'round open · not handed over yet' : v.round === 'before' ? 'round before · handed over before rounds' : `round ${v.round} · handed over ${v.when}`;
+    if (h !== head) out((head = h));
+    out(`pin ${v.pin} · ${v.id} · ${noteState(v)}`);
     out(threadDataFrame(v));
     if (v.addressed) out(`  addressed.note: ${quoteData(v.addressed.note)} (by ${v.addressed.by} at ${v.addressed.at})`);
     if (v.unready) out(`  unready.reason: ${quoteData(v.unready.reason)}`);
@@ -20871,33 +20944,52 @@ function artifactNotesCmd(slug, at) {
 /* artifactHandoff start */
 // artifact handoff <slug> [--at <where>] [--json]: the owner hands the open notes there to the session
 // drawing that copy, and with them any note that came back from a session whose worktree is gone (its
-// view's with isn't handed.to): a line on each note, then one message, which names ids and counts and
-// never anything a page wrote. A recipient with no pane keeps it in its messages, and the supervisor is
-// nudged with the same line; nobody (in --json too) says when the supervisor has no pane either.
-function artifactHandoffCmd(slug, at) {
+// view's with isn't handed.to): one message, which names ids and counts and never anything a page
+// wrote, then a line on each note. A recipient with no pane keeps it in its messages, and the
+// supervisor is nudged with the same line; nobody (in --json too) says when the supervisor has no pane either.
+// artifact-notes-2 (kit-938): the message's id is the round. A never-handed note it hands gets round
+// beside handed; one already in a round, or handed before rounds, only handed; and the rest of the
+// open round on that copy (resolved, or to check by a ready, never handed) gets round alone, so the
+// open round becomes this one, numbers and all. The message goes first: a stop after it leaves a note
+// open and un-rounded for the next Hand over, and no round names a message never written.
+function artifactHandoffCmd(slug, place) {
   const { by } = ownerWriter('the owner hands notes over: they press Hand over on the dashboard, or run artifact handoff in their own terminal');
+  // kit-938: a round is one version's open round, so a place whose version is main (a gone draft, a
+  // published tree) hands main's set, as --at main does
+  const at = noteVersion(place) === 'main' ? 'main' : place;
   const to = artifactRecipient(at, slug);
-  // two presses at once hand a note over once
-  fs.mkdirSync(runDir, { recursive: true });
-  const notes = withLock(runPath('artifact-handoff'), () => {
-    dropLogCache();
-    const open = artifactNoteSet(slug, at).filter((v) => noteState(v) === 'open' || (!v.check && v.handed && v.with !== v.handed.to));
-    for (const v of open) appendLog({ type: 'thread', op: 'set', id: v.id, handed: { to, at: nowIso() } }, by);
-    return open;
-  });
-  const count = notes.length;
-  if (!count) return flags.json ? json({ to, typed: false, count, nobody: false }) : out(`no open notes on artifact ${slug} at ${at}: nothing handed over`);
-  const report = {};
   // the responder's way differs only in where it edits (its draft) and who lands it (the supervisor)
   const how = to === 'responder'
     ? `Edit them in \`devteam.mjs responder draft ${slug}\`, mark each with \`devteam.mjs artifact addressed <thread> --note "what changed" --draft chore-artifact-${slug}\`, then hand the landing to the supervisor.`
     : 'Mark each with `devteam.mjs artifact addressed <thread> --note "what changed"`.';
-  sendLine({ to, kind: 'info', from: by, kit: true, text: `${plural(count, 'note')} on artifact ${slug} ${count === 1 ? 'is' : 'are'} yours: \`devteam.mjs artifact notes ${slug} --at ${at}\`. ${how}` }, report);
+  // two presses at once hand a note over once; the message is typed after the lock (a pane may be slow).
+  // kit-938: the lock now also holds the message and a round-only line per note of the version, longer
+  // than its 10 s default allows, so it is broken only after 60 s
+  fs.mkdirSync(runDir, { recursive: true });
+  const done = withLock(runPath('artifact-handoff'), () => {
+    dropLogCache();
+    const set = artifactNoteSet(slug, at, { all: true });
+    const open = set.filter((v) => v.status === 'open' && (noteState(v) === 'open' || (!v.check && v.handed && v.with !== v.handed.to)));
+    if (!open.length) return null;
+    const text = `${plural(open.length, 'note')} on artifact ${slug} ${open.length === 1 ? 'is' : 'are'} yours: \`devteam.mjs artifact notes ${slug} --at ${at}\`. ${how}`;
+    // the fields sendLine logs a message with
+    const line = appendLog({ type: 'message', to, kind: 'info', text, re: null, sha: null, ticket: tickets().has(to) ? to : null, kit: true }, by);
+    for (const v of open) appendLog({ type: 'thread', op: 'set', id: v.id, handed: { to, at: nowIso() }, ...(v.round === 'open' ? { round: line.id } : {}) }, by);
+    for (const v of set) if (v.round === 'open' && !open.includes(v)) appendLog({ type: 'thread', op: 'set', id: v.id, round: line.id }, by);
+    return { line, text, count: open.length };
+  }, { staleMs: 60000 });
+  const count = done?.count ?? 0;
+  // ruling d-20261210-133556845-supervisor: a hand-over at a place of main's version says it handed main's whole set
+  const whole = at !== place ? { whole: 'main' } : {};
+  const why = at !== place ? ` (${place} is main's version)` : '';
+  if (!count) return flags.json ? json({ to, typed: false, count, nobody: false, ...whole }) : out(`no open notes on artifact ${slug} at ${at}${why}: nothing handed over`);
+  const report = {};
+  sendLine({ to, kind: 'info', from: by, kit: true, text: done.text, logged: done.line }, report);
   // nobody's pane took it: the session's isn't there, and the supervisor's isn't either
   const nobody = to !== 'supervisor' && !report.typed && !!resolvePane(supervisorTarget()).problem;
   if (to !== 'supervisor' && !report.typed) nudgeSupervisor(report.line);
-  if (flags.json) return json({ to, typed: !!report.typed, count, nobody });
-  out(`handed ${plural(count, 'note')} on artifact ${slug} to ${to}`);
+  if (flags.json) return json({ to, typed: !!report.typed, count, nobody, ...whole });
+  out(`handed ${plural(count, 'note')} on artifact ${slug} to ${to}${why ? `: main's whole set${why}` : ''}`);
   out(report.typed === true ? `typed into ${to}'s pane`
     : report.typed ? `held for ${to}'s pane: ${heldWords(report.typed, to === 'supervisor' ? "the supervisor's" : `${to}'s`)}`
       : to === 'supervisor' ? 'not typed: the supervisor has no pane; it stays in its messages and unread'
@@ -32073,7 +32165,14 @@ function ticketMoves() {
     // found on it gave its tickets (T2l and the copies of it), which win over the rows they were in
     const path = [];
     const loopMoves = new Map();
+    // every step a ticket's row walks, as an edge in the order it takes them (a hold's ticket or goal
+    // cause; a goal to its features' tickets; a stopped merge line's lead; a waiting ticket's open
+    // dependencies), and the loop moves the second walk takes as they are (loopsOver)
+    const edges = new Map();
+    const edge = (from, to) => { const e = edges.get(from) ?? []; if (!e.includes(to)) e.push(to); edges.set(from, e); };
+    let fixed = new Map();
     const moveOf = (t) => {
+      if (fixed.has(t.id)) return fixed.get(t.id);
       if (!done.has(t.id)) { visiting.add(t.id); path.push(t.id); const row = ticketRow(t); path.pop(); visiting.delete(t.id); done.set(t.id, loopMoves.get(t.id) ?? row); }
       return done.get(t.id);
     };
@@ -32081,11 +32180,14 @@ function ticketMoves() {
     const waitOf = (t) => (isHeld(t) ? waitRows(t.held_for, t.held_until, holdAt(t))?.wait ?? null : null);
     // A wait loop: the walk came back to from, on its path (goal: the goal whose open ticket it is, when a
     // goal cause closed it). Of its held tickets, the one whose hold line is latest (ties: the smaller
-    // id) is T2l, the same whichever ticket the read began at; the loop's other tickets show its move via
-    // it. Returns the move of the ticket the walk is at, or null when no ticket in it is held.
+    // id) is T2l for the segment this walk met, the loop's other tickets showing its move via it; loopsOver
+    // (below) replaces it with one choice over the loop's whole strongly connected set whenever that set
+    // holds a held ticket. Returns the move of the ticket the walk is at, or null when no ticket in it is
+    // held.
+    const latestHold = (a, b) => holdAt(ts.get(b)).localeCompare(holdAt(ts.get(a))) || a.localeCompare(b);
     const closeLoop = (from, goal = null) => {
       const seg = path.slice(path.indexOf(from));
-      const chosen = seg.filter((x) => isHeld(ts.get(x))).sort((a, b) => holdAt(ts.get(b)).localeCompare(holdAt(ts.get(a))) || a.localeCompare(b))[0];
+      const chosen = seg.filter((x) => isHeld(ts.get(x))).sort(latestHold)[0];
       if (!chosen) return null;
       const ring = [...seg, ...(goal ? [goal] : [])];
       const i = ring.indexOf(chosen);
@@ -32099,6 +32201,46 @@ function ticketMoves() {
       }
       return loopMoves.get(path.at(-1));
     };
+    // Loops that share tickets are one: over each strongly connected set of the edges walked that holds
+    // a held ticket, the one whose hold line is latest (ties: the smaller id) is T2l, on the shortest loop
+    // from it back to it (each node's edges in the order its row walked them), and the set's other
+    // tickets show its move via it, the same whichever order the log added them. A map of ticket id to
+    // its move; empty when no such set.
+    const loopsOver = () => {
+      const into = new Map();
+      for (const [x, ys] of edges) for (const y of ys) into.set(y, [...(into.get(y) ?? []), x]);
+      const reach = (from, next) => { const seen = new Set([from]); const todo = [from]; while (todo.length) for (const y of next(todo.pop()) ?? []) if (!seen.has(y)) { seen.add(y); todo.push(y); } return seen; };
+      const out = new Map();
+      for (const x of [...edges.keys()].filter((n) => ts.get(n) && isHeld(ts.get(n))).sort()) {
+        if (out.has(x)) continue;
+        const ahead = reach(x, (n) => edges.get(n));
+        const set = new Set([...reach(x, (n) => into.get(n))].filter((n) => ahead.has(n)));
+        if (set.size === 1 && !edges.get(x).includes(x)) continue;
+        const chosen = [...set].filter((n) => ts.get(n) && isHeld(ts.get(n))).sort(latestHold)[0];
+        // breadth first from chosen, inside the set, until an edge comes back to it
+        const prev = new Map([[chosen, null]]);
+        const todo = [chosen];
+        let last = null;
+        for (let i = 0; i < todo.length && last === null; i++) {
+          for (const y of edges.get(todo[i]) ?? []) {
+            if (y === chosen) { last = todo[i]; break; }
+            if (set.has(y) && !prev.has(y)) { prev.set(y, todo[i]); todo.push(y); }
+          }
+        }
+        const ring = [];
+        for (let n = last; n !== null; n = prev.get(n)) ring.unshift(n);
+        const c = ts.get(chosen);
+        const lead = newMove(`ticket:${chosen}`, c.title ?? chosen, { move: 'break-wait-loop', words: `Break the wait loop: ${[...ring, chosen].join(' → ')}`, holder: 'supervisor', since: holdAt(c), command: `ticket release ${chosen}` }); // T2l
+        for (const n of [...set].sort()) {
+          if (!ts.get(n)) continue;
+          const m = n === chosen ? lead : copiedMove(`ticket:${n}`, ts.get(n).title ?? n, lead);
+          const w = waitOf(ts.get(n));
+          if (w) m.wait = w;
+          out.set(n, m);
+        }
+      }
+      return out;
+    };
     // T2w: the move of what a hold's first open cause with a holder waits on, via it (a ticket's, a
     // chore's, a goal's), or a loop's (T2l) when the walk comes back to a ticket on its path; null when
     // that subject has no move
@@ -32110,6 +32252,7 @@ function ticketMoves() {
       if (c.form === 'ticket') {
         const dep = ts.get(c.id);
         if (!dep) return null;
+        edge(t.id, c.id);
         if (visiting.has(c.id)) return closeLoop(c.id);
         return copy(moveOf(dep));
       }
@@ -32123,6 +32266,8 @@ function ticketMoves() {
         if (logGet(c.id)?.type !== 'goal') return null;
         // the goal's own work is on the path (G16 would copy a held ticket's move): a loop
         const feats = goalFeatures(c.id);
+        edge(t.id, `goal:${c.id}`);
+        for (const x of [...ts.values()].filter((x) => feats.includes(x.feature)).map((x) => x.id).sort()) edge(`goal:${c.id}`, x);
         const back = path.find((x) => feats.includes(ts.get(x)?.feature));
         if (back) return closeLoop(back, `goal:${c.id}`);
         return copy(goalMovesNow({ only: c.id, ticketMove: (x) => (visiting.has(x.id) ? null : moveOf(x)) }));
@@ -32214,6 +32359,7 @@ function ticketMoves() {
         // a fixed one isn't merged as it stands: behind others, nothing to run yet; leading a stopped line, its confirm
         const cmd = !line.fixed ? o.command : line.stopped ? turn.command : null;
         if (!line.stopped) return at({ ...o, command: cmd, words: `Waiting to merge: ${line.n} of ${line.of} approved in ${line.repo}${confirm}${fix}`, waiting: true }); // T4b, a valid wait
+        if (line.lead !== id) edge(id, line.lead);
         const lead = line.lead === id ? null : moveOf(ts.get(line.lead));
         if (lead) return copiedMove(`ticket:${id}`, title, lead, confirm && !lead.words.includes(confirm) ? { words: `${lead.words}${confirm}` } : {});
         return at({ ...o, command: cmd, words: `${line.of} approved tickets wait to merge in ${line.repo} and none has landed for ${Math.floor((Date.now() - line.clock) / 3600000)} h${confirm}${fix}`, stalledNow: true }); // T4b, stopped: said once, on the oldest
@@ -32245,7 +32391,9 @@ function ticketMoves() {
         // the line: every open dependency down to its roots, the tickets that don't wait on one (a
         // dependency in a cycle stands for its cycle's least id, whose move names the cycle)
         // a dependency already on the walk's path: a wait loop through a hold (T2l), not a place in line
-        const back = open.map((d0) => (cyc.get(d0) && cyc.get(d0).key !== id ? cyc.get(d0).key : d0)).find((d) => visiting.has(d));
+        const ends = open.map((d0) => (cyc.get(d0) && cyc.get(d0).key !== id ? cyc.get(d0).key : d0));
+        for (const d of ends) edge(id, d);
+        const back = ends.find((d) => visiting.has(d));
         const looped = back ? closeLoop(back) : null;
         if (looped) return looped;
         const ch = { ahead: new Set(), depth: 0, roots: new Map() };
@@ -32289,6 +32437,13 @@ function ticketMoves() {
       return at({ move: 'no-next-move', words: 'No next move', holder: 'nobody', since: ticketSince(t) }); // T14
     }
     for (const t of ts.values()) moveOf(t);
+    fixed = loopsOver();
+    if (fixed.size) {
+      for (const x of [done, loopMoves, chains]) x.clear();
+      stale.clear();
+      for (const t of ts.values()) moveOf(t);
+      for (const [id, m] of fixed) done.set(id, m);
+    }
     return new Map([...done].filter(([, m]) => m));
   });
 }
@@ -45966,7 +46121,8 @@ function selfCheckSkipNote(m) {
 // report: an object a caller passes to learn what was typed (typeInto's answer; false when no pane took
 // it) and the line itself.
 // kit: a message the kit wrote by itself (a park ruling, a note handed over), never one a session typed with send
-function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, thread = null, selfcheck = null, kit = false }, report = null) {
+// logged: the message's line, already appended by the caller (artifact handoff, under its lock, kit-938): delivered, not logged again
+function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, thread = null, selfcheck = null, kit = false, logged = null }, report = null) {
   const target = to === 'supervisor' ? supervisorTarget() : tmuxTarget(to);
   const resolved = resolvePane(target);
   const { target: exact } = resolved;
@@ -45975,7 +46131,7 @@ function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, 
   // can be home): only the owner's threads reach it from the kit
   if (!problem && sh('tmux', ['display-message', '-p', '-t', exact, '#{window_name}']) === OPERATOR_WINDOW) problem = 'that is the machine\'s operator, which takes no messages from a fleet';
   // thread only on a handoff's line, so every other message's line is as before
-  const line = appendLog({ type: 'message', to, kind, text, re, sha, ticket: ticket ?? (tickets().has(to) ? to : null), ...(thread ? { thread } : {}), ...(selfcheck ? { selfcheck } : {}), ...(kit ? { kit: true } : {}) }, from);
+  const line = logged ?? appendLog({ type: 'message', to, kind, text, re, sha, ticket: ticket ?? (tickets().has(to) ? to : null), ...(thread ? { thread } : {}), ...(selfcheck ? { selfcheck } : {}), ...(kit ? { kit: true } : {}) }, from);
   const said = `[devteam ${kind} ${line.id} from ${from}${re ? ` re ${re}` : ''}${sha ? ` @ ${sha}` : ''}] ${text}${selfCheckSkipNote(line)}`;
   let typed = problem ? false : typeInto(exact, said);
   // a suspended session's line is held for its window, and the hold is what wakes it (accounts-tick);

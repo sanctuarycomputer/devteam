@@ -1,0 +1,36 @@
+{
+ "about": "three notes handed in one round, then two new ones: pins 1-3 in the round, 1-2 in the open round",
+ "notes": [
+  {
+   "thread": "t-20261126-100101000-owner",
+   "round": "m-20261126-101001000-owner",
+   "pin": 1
+  },
+  {
+   "thread": "t-20261126-100201000-owner",
+   "round": "m-20261126-101001000-owner",
+   "pin": 2
+  },
+  {
+   "thread": "t-20261126-100301000-owner",
+   "round": "m-20261126-101001000-owner",
+   "pin": 3
+  },
+  {
+   "thread": "t-20261126-101101000-owner",
+   "round": "open",
+   "pin": 1
+  },
+  {
+   "thread": "t-20261126-101201000-owner",
+   "round": "open",
+   "pin": 2
+  }
+ ],
+ "counts": {
+  "you": 1,
+  "waiting": 0,
+  "ready": 0,
+  "with": 1
+ }
+}
