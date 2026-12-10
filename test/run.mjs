@@ -34,11 +34,11 @@
 //                          alone   the files in ALONE below
 //                          chrome  a file that imports ./lib/chrome.mjs
 //                          rest    every other file
-//   --shard i/n          the i-th of n shards (n from 1 to 8), dealt greedily by the weights in
+//   --shard i/n          the i-th of n shards (n from 1 to 16), dealt greedily by the weights in
 //                        test/timings.json for the Node major running this (below). Stale weights
 //                        cost balance, never a file.
 //   --carry-alone k      with --shard: shard 1 also runs the `alone` group, in a step of its own
-//                        before this one (CI's rest 1/8), so the alone files' times, summed (they
+//                        before this one (CI's rest 1/n), so the alone files' times, summed (they
 //                        run one at a time) and times k (the files this step runs at once), count
 //                        against shard 1 before the deal: it is dealt that much less of the rest.
 //                        Every shard of one deal must pass the same k, or a file lands in two or none.
@@ -251,7 +251,7 @@ export function parseArgs(argv, env, root = ROOT) {
     } else if (a === '--shard') {
       const m = /^(\d+)\/(\d+)$/.exec(val());
       const i = m && Number(m[1]), n = m && Number(m[2]);
-      if (!m || n < 1 || n > 8 || i < 1 || i > n) throw new UsageError(`--shard wants i/n with n from 1 to 8 and i from 1 to n, not ${JSON.stringify(argv[k])}`);
+      if (!m || n < 1 || n > 16 || i < 1 || i > n) throw new UsageError(`--shard wants i/n with n from 1 to 16 and i from 1 to n, not ${JSON.stringify(argv[k])}`);
       o.shard = { i, n };
     } else if (a === '--carry-alone') o.carryAlone = posInt(a, val());
     else if (a.startsWith('-')) throw new UsageError(`unknown option ${a}`);

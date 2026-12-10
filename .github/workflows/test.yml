@@ -25,10 +25,10 @@ jobs:
     # named with the last test that finished, so no node flag caps a file or a test here.
     # Groups (run.mjs reads them from the files): chain is kit.test.mjs; alone runs before anything
     # else in its job; chrome is every file that imports lib/chrome.mjs; rest is the others. Shards
-    # are dealt by the weights in test/timings.json, by kit-227's 225 s rule at the halves below: rest
-    # needs more than 8 shards for it (run.mjs's limit), so it has 8. Before Node 22 the Chrome-driven
-    # tests skip themselves (no WebSocket), so there (the release check) the chrome files join the rest
-    # shards.
+    # are dealt by the weights in test/timings.json: rest has the fewest shards whose deal puts no
+    # shard's test step over 60% of its 11 minutes, and run-deal.test.mjs fails past 75%.
+    # Before Node 22 the Chrome-driven tests skip themselves (no WebSocket), so there (the release
+    # check) the chrome files join the rest shards.
     # Every job comes from this include list (no cross product), so none is ever excluded or
     # skipped: scripts that gate on "every job green" count a skipped one as not green.
     strategy:
@@ -36,14 +36,18 @@ jobs:
       matrix:
         include:
           - { node: 24, part: chain, key: chain, groups: chain, shard: '' }
-          - { node: 24, part: rest 1/8, key: rest-1, groups: rest, shard: 1/8, alone: true, gitleaks: true }
-          - { node: 24, part: rest 2/8, key: rest-2, groups: rest, shard: 2/8, gitleaks: true }
-          - { node: 24, part: rest 3/8, key: rest-3, groups: rest, shard: 3/8, gitleaks: true }
-          - { node: 24, part: rest 4/8, key: rest-4, groups: rest, shard: 4/8, gitleaks: true }
-          - { node: 24, part: rest 5/8, key: rest-5, groups: rest, shard: 5/8, gitleaks: true }
-          - { node: 24, part: rest 6/8, key: rest-6, groups: rest, shard: 6/8, gitleaks: true }
-          - { node: 24, part: rest 7/8, key: rest-7, groups: rest, shard: 7/8, gitleaks: true }
-          - { node: 24, part: rest 8/8, key: rest-8, groups: rest, shard: 8/8, gitleaks: true }
+          - { node: 24, part: rest 1/12, key: rest-1, groups: rest, shard: 1/12, alone: true, gitleaks: true }
+          - { node: 24, part: rest 2/12, key: rest-2, groups: rest, shard: 2/12, gitleaks: true }
+          - { node: 24, part: rest 3/12, key: rest-3, groups: rest, shard: 3/12, gitleaks: true }
+          - { node: 24, part: rest 4/12, key: rest-4, groups: rest, shard: 4/12, gitleaks: true }
+          - { node: 24, part: rest 5/12, key: rest-5, groups: rest, shard: 5/12, gitleaks: true }
+          - { node: 24, part: rest 6/12, key: rest-6, groups: rest, shard: 6/12, gitleaks: true }
+          - { node: 24, part: rest 7/12, key: rest-7, groups: rest, shard: 7/12, gitleaks: true }
+          - { node: 24, part: rest 8/12, key: rest-8, groups: rest, shard: 8/12, gitleaks: true }
+          - { node: 24, part: rest 9/12, key: rest-9, groups: rest, shard: 9/12, gitleaks: true }
+          - { node: 24, part: rest 10/12, key: rest-10, groups: rest, shard: 10/12, gitleaks: true }
+          - { node: 24, part: rest 11/12, key: rest-11, groups: rest, shard: 11/12, gitleaks: true }
+          - { node: 24, part: rest 12/12, key: rest-12, groups: rest, shard: 12/12, gitleaks: true }
           - { node: 24, part: chrome 1/7, key: chrome-1, groups: chrome, shard: 1/7 }
           - { node: 24, part: chrome 2/7, key: chrome-2, groups: chrome, shard: 2/7 }
           - { node: 24, part: chrome 3/7, key: chrome-3, groups: chrome, shard: 3/7 }

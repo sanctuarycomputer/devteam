@@ -802,7 +802,7 @@ test('C46: the release check runs only on a dispatch with release_nodes (a boole
   assert.match(stress, /^  group: test-stress-.*inputs\.release_nodes && '-release'/m, 'a release dispatch has a concurrency group of its own');
 });
 
-test('C47: the release jobs are Node 18, 20 and 22, each group whole in at most 8 shards, alone and gitleaks where test.yml has them, and run test.yml\'s kit commands and settings', () => {
+test('C47: the release jobs are Node 18, 20 and 22, each group whole in at most 16 shards, alone and gitleaks where test.yml has them, and run test.yml\'s kit commands and settings', () => {
   const rel = job('release') ?? '';
   const rows = readRows(rel, 'release');
   assert.deepEqual([...new Set(rows.map((r) => r.node))], ['18', '20', '22'], 'the release rows are Node 18, 20 and 22');
@@ -812,7 +812,7 @@ test('C47: the release jobs are Node 18, 20 and 22, each group whole in at most 
     for (const g of new Set(mine.filter((r) => r.groups !== 'chain').map((r) => r.groups))) {
       const shards = mine.filter((r) => r.groups === g);
       const n = Number(shards[0].shard.split('/')[1]);
-      assert.ok(n >= 1 && n <= 8, `Node ${node} ${g}: ${n} shards, run.mjs takes 1 to 8`);
+      assert.ok(n >= 1 && n <= 16, `Node ${node} ${g}: ${n} shards, run.mjs takes 1 to 16`);
       assert.deepEqual(shards.map((r) => r.shard), Array.from({ length: n }, (_, k) => `${k + 1}/${n}`), `Node ${node} ${g}: shards 1/${n} to ${n}/${n}, each once`);
       const rest = g.split(',').includes('rest');
       assert.deepEqual(shards.map((r) => r.alone), shards.map((_, k) => rest && k === 0), `Node ${node} ${g}: alone in the first rest shard alone`);
