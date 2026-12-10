@@ -7513,26 +7513,21 @@ const byPriority = (a, b) => (a ?? Infinity) === (b ?? Infinity) ? 0 : (a ?? Inf
 const readyOrder = (a, b) => (b.kind === 'fix') - (a.kind === 'fix') || (b.severity ?? 0) - (a.severity ?? 0) || byPriority(a.priority, b.priority);
 // When a ticket became ready: its first line, or its last dependency's merge (or close as done elsewhere).
 const readySince = (t) => Math.max(Date.parse(t.created_at) || 0, ...(t.depends_on ?? []).map((d) => freedAt(d) ?? 0));
-// The whole days a ticket has been ready: each lifts it one priority step in ready's order.
-const readyDays = (t, now = Date.now()) => Math.floor(Math.max(0, now - readySince(t)) / 86400000);
-// ready's order with the daily lift (graph-order), for anything that picks from the ready tickets:
-// readyOrder with each ticket's priority lifted one step per whole day ready (no priority counts one
-// step below the worst live goal's), then the one ready longer. Advisory: it decides which ready
-// ticket starts first when slots are scarce, and never refuses a start. Rows of { id, kind,
-// severity, priority }; ts the tickets.
-const lowestPriorityStep = () => memo('lowest-priority-step', () => Math.max(0, ...logObjects('goal').filter((g) => !['met', 'abandoned'].includes(g.status) && Number.isFinite(g.priority)).map((g) => g.priority)) + 1);
-function readyOrderAged(ts, now = Date.now()) {
-  const at = (r) => ({ ...r, priority: (Number.isFinite(r.priority) ? r.priority : lowestPriorityStep()) - readyDays(ts.get(r.id), now) });
-  return (a, b) => readyOrder(at(a), at(b)) || readySince(ts.get(a.id)) - readySince(ts.get(b.id)) || a.id.localeCompare(b.id);
-}
-// The ready tickets that can start now, in ready's order (readyOrderAged): none a running ticket's
+// ready's order (graph-order), for anything that picks from the ready tickets: readyOrder (no priority
+// last: every ready ticket is a running goal's, so that is one step below the worst priority among
+// running goals, and a parked or drained goal's counts for nothing), then within one priority the
+// older first (readySince), a tie-break only. Advisory: it decides which ready ticket starts first
+// when slots are scarce, never refuses a start, and lifts nothing over time: the owner's priority
+// decides. Rows of { id, kind, severity, priority }; ts the tickets.
+const readyOrderBy = (ts) => (a, b) => readyOrder(a, b) || readySince(ts.get(a.id)) - readySince(ts.get(b.id)) || a.id.localeCompare(b.id);
+// The ready tickets that can start now, in ready's order (readyOrderBy): none a running ticket's
 // touches overlap, none its component's cap holds back (as the ticket rows' T12 reads it,
 // a-20261123-192551256-supervisor). pool.json and idle-capacity both read it, so they agree with ready.
 function startableNow(ready, activeIds, ts, settings) {
   const prio = effectivePriorities(ts);
   const sevOf = (t) => { const inc = t.kind === 'fix' ? incidentOfTicket(t.id) : null; return inc ? incidentSeverity(inc) : 0; };
   const full = (t) => activeIds.filter((x) => ts.get(x)?.component === t.component).length >= capOf(settings.max_active_per_component);
-  return ready.filter((t) => !overlapsActive(t, activeIds, ts).length && !full(t)).map((t) => ({ id: t.id, kind: t.kind, severity: sevOf(t), priority: prio.get(t.id)?.priority, t })).sort(readyOrderAged(ts)).map((x) => x.t);
+  return ready.filter((t) => !overlapsActive(t, activeIds, ts).length && !full(t)).map((t) => ({ id: t.id, kind: t.kind, severity: sevOf(t), priority: prio.get(t.id)?.priority, t })).sort(readyOrderBy(ts)).map((x) => x.t);
 }
 // The goals that can hold anything: live goals and Upkeep.
 const holdableGoals = () => [upkeepOrVirtual(), ...logObjects('goal').filter((g) => !['met', 'abandoned'].includes(g.status))];
@@ -7934,8 +7929,7 @@ function readyData({ planAhead = false } = {}) {
     }
   }
   // a ticket a higher-priority goal waits on takes that goal's place
-  rows.sort(readyOrderAged(ts));
-  for (const r of rows) { const d = readyDays(ts.get(r.id)); if (d) r.ready_days = d; }
+  rows.sort(readyOrderBy(ts));
   const s = loadSettings();
   const { starting, active } = workersActive(ts);
   const perComponent = {};
@@ -7962,7 +7956,7 @@ function cmdReady() {
   for (const h of held) { const hf = ts.get(h.id).held_for; const hu = ts.get(h.id).held_until; out(`held       ${h.id}  (${h.held}${Array.isArray(hf) && hf.length ? `; for ${hf.join(', ')}` : ''}${hu ? `, until ${hu}` : ''})`); }
   for (const w of waiting) out(`${w.why.padEnd(10)} ${w.id}  (no new worker: ${w.why === 'parked' ? 'resume it with `worker <id> --resume` when its ruling and its goal allow' : w.why.startsWith('goal ') ? 'its goal is on hold (goal hold)' : w.why === 'unowned files' ? 'main has files no component line owns; a chore PR that extends a line clears it (components check)' : w.why === 'repo unreachable' ? 'its repo has no checkout here, or the wrong one (links; link-unreachable)' : 'merge or answer its review'})`);
   if (!rows.length) return out('nothing ready');
-  for (const r of rows) out(`${r.mode.padEnd(10)} ${r.id}  (${r.kind}, ${r.size}, ${r.risk})${r.blocks ? `  (blocks p${r.blocks.priority})` : ''}${r.overlaps_active ? `  (touches overlap ${r.overlaps_active.join(', ')}: start it once that merges)` : ''}${r.ready_days ? `  (ready ${plural(r.ready_days, 'day')}: up ${plural(r.ready_days, 'priority step')})` : ''}${capped(r) ? '  (component at cap)' : ''}`);
+  for (const r of rows) out(`${r.mode.padEnd(10)} ${r.id}  (${r.kind}, ${r.size}, ${r.risk})${r.blocks ? `  (blocks p${r.blocks.priority})` : ''}${r.overlaps_active ? `  (touches overlap ${r.overlaps_active.join(', ')}: start it once that merges)` : ''}${capped(r) ? '  (component at cap)' : ''}`);
 }
 
 /* graph-shape start */
@@ -31539,7 +31533,7 @@ function leadTicketMove(open, read = null) {
     ?? oldest(loud.filter((m) => m.holder === 'owner'))
     ?? oldest(loud.filter((m) => m.via && m.flag === 'stalled'))
     ?? loud.filter((m) => !m.via && m.holder === 'worker').sort((a, b) => PHASE_RANK.indexOf(b.move) - PHASE_RANK.indexOf(a.move) || a.since.localeCompare(b.since))[0]
-    ?? ((prio) => ms.filter((m) => ['start-worker', 'waits-for-slot'].includes(m.move)).map((m) => ({ m, id: idOf(m), kind: tickets().get(idOf(m))?.kind, severity: 0, priority: prio.get(idOf(m))?.priority })).sort(readyOrderAged(tickets()))[0]?.m)(effectivePriorities(tickets()))
+    ?? ((prio) => ms.filter((m) => ['start-worker', 'waits-for-slot'].includes(m.move)).map((m) => ({ m, id: idOf(m), kind: tickets().get(idOf(m))?.kind, severity: 0, priority: prio.get(idOf(m))?.priority })).sort(readyOrderBy(tickets()))[0]?.m)(effectivePriorities(tickets()))
     ?? oldest(ms.filter((m) => m.flag === 'waiting'))
     ?? ms[0] ?? null;
 }
