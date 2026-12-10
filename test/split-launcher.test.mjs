@@ -675,7 +675,7 @@ if (a[0] === 'respawn-pane' && a.includes('-k')) {
   const old = pid();
   try { process.kill(old, 'SIGHUP'); } catch {}
   const c = JSON.parse(fs.readFileSync(path.join(dir, 'pane.json'), 'utf8'));
-  const p = spawn(c.argv[0], c.argv.slice(1), { cwd: c.cwd, env: c.env, detached: true, stdio: 'ignore' });
+  const p = spawn(c.argv[0], c.argv.slice(1), { cwd: c.cwd, env: { ...c.env, DEVTEAM_MEMORY_RECORD: 'off' }, detached: true, stdio: 'ignore' });
   fs.writeFileSync(pidFile, String(p.pid));
   fs.appendFileSync(path.join(dir, 'panes'), p.pid + '\\n');
   p.unref();
@@ -725,7 +725,7 @@ test('L6a: the box\'s loop around main\'s launcher, as the box\'s image runs it 
     const h = hoEnv();
     const stop = path.join(h.dir, 'stop');
     // the box's loop (cloud/Dockerfile): the launcher by its path relative to main's root, its cwd
-    const r = spawnSync('sh', ['-c', `while [ ! -e '${stop}' ]; do '${process.execPath}' ${SCRIPTS}/devteam.mjs dashboard --port 1; touch '${stop}'; done`], { cwd: PROJ, env: h.env, encoding: 'utf8', timeout: 30000 });
+    const r = spawnSync('sh', ['-c', `while [ ! -e '${stop}' ]; do '${process.execPath}' ${SCRIPTS}/devteam.mjs dashboard --port 1; touch '${stop}'; done`], { cwd: PROJ, env: { ...h.env, DEVTEAM_MEMORY_RECORD: 'off' }, encoding: 'utf8', timeout: 30000 });
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(h.said(), { argv: ['dashboard', '--port', '1'], said: { how: 'exit' } }, 'under the loop: exit, for the loop to start the launcher again');
   });
@@ -734,7 +734,7 @@ test('L6a: the box\'s loop around main\'s launcher, as the box\'s image runs it 
 test('L6b: main\'s launcher as its own tmux pane\'s process: the dashboard it runs respawns that pane', { skip, timeout: 60000 }, async () => {
   await withHarness(async () => {
     const h = hoEnv(PANE);
-    const p = spawn(process.execPath, [launcher(PROJ), 'dashboard'], { cwd: PROJ, env: h.env, stdio: 'ignore' });
+    const p = spawn(process.execPath, [launcher(PROJ), 'dashboard'], { cwd: PROJ, env: { ...h.env, DEVTEAM_MEMORY_RECORD: 'off' }, stdio: 'ignore' });
     fs.writeFileSync(path.join(h.dir, 'pane.pid'), String(p.pid));
     assert.equal(await exited(p), 0);
     assert.deepEqual(h.said()?.said, { how: 'respawn', pane: '%42' }, 'the pane whose process is the launcher is respawned');
@@ -745,7 +745,7 @@ test('L6b: main\'s launcher as its own tmux pane\'s process: the dashboard it ru
 test('L6c: a shell running main\'s launcher as a tmux pane\'s process (sh -c \'… dashboard; …\'): the dashboard respawns that pane', { skip, timeout: 60000 }, async () => {
   await withHarness(async () => {
     const h = hoEnv(PANE);
-    const p = spawn('sh', ['-c', `'${process.execPath}' '${launcher(PROJ)}' dashboard; true`], { cwd: PROJ, env: h.env, stdio: 'ignore' });
+    const p = spawn('sh', ['-c', `'${process.execPath}' '${launcher(PROJ)}' dashboard; true`], { cwd: PROJ, env: { ...h.env, DEVTEAM_MEMORY_RECORD: 'off' }, stdio: 'ignore' });
     fs.writeFileSync(path.join(h.dir, 'pane.pid'), String(p.pid));
     assert.equal(await exited(p), 0);
     assert.deepEqual(h.said()?.said, { how: 'respawn', pane: '%42' }, 'the pane whose process is the shell running the launcher is respawned');
@@ -758,7 +758,7 @@ test('L6d: main\'s launcher with neither a loop nor its own pane around it: the 
       const h = hoEnv(extra);
       // a pane whose process is this test, not the launcher
       fs.writeFileSync(path.join(h.dir, 'pane.pid'), String(process.pid));
-      const r = spawnSync(process.execPath, [launcher(PROJ), 'dashboard'], { cwd: PROJ, env: h.env, encoding: 'utf8', timeout: 30000 });
+      const r = spawnSync(process.execPath, [launcher(PROJ), 'dashboard'], { cwd: PROJ, env: { ...h.env, DEVTEAM_MEMORY_RECORD: 'off' }, encoding: 'utf8', timeout: 30000 });
       assert.equal(r.status, 0, r.stderr);
       assert.deepEqual(h.said()?.said, { how: 'stay', why: "main's launcher runs it, and no while loop runs the launcher and the launcher is not its own tmux pane" }, `${extra.TMUX ? 'in another\'s pane' : 'no pane'}: stay, naming the launcher`);
       assert.ok(!h.calls().some((c) => c[0] === 'respawn-pane'), 'no pane respawned');
@@ -771,12 +771,12 @@ test('L6e: a dashboard not started by main\'s launcher is judged as before: unde
     const cliFile = path.join(kitOf(PROJ), folderOf('1.0.0'), 'node_modules', ...NAME.split('/'), SCRIPTS, 'cli.mjs');
     const h = hoEnv();
     const stop = path.join(h.dir, 'stop');
-    const r = spawnSync('sh', ['-c', `while [ ! -e '${stop}' ]; do '${process.execPath}' '${cliFile}' dashboard; touch '${stop}'; done`], { cwd: PROJ, env: h.env, encoding: 'utf8', timeout: 30000 });
+    const r = spawnSync('sh', ['-c', `while [ ! -e '${stop}' ]; do '${process.execPath}' '${cliFile}' dashboard; touch '${stop}'; done`], { cwd: PROJ, env: { ...h.env, DEVTEAM_MEMORY_RECORD: 'off' }, encoding: 'utf8', timeout: 30000 });
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(h.said()?.said, { how: 'exit' }, 'the harness right under the loop: exit');
     // a launcher copy that is not main's (a worktree's) runs the dashboard: not main's launcher, so today's words
     const h2 = hoEnv();
-    const r2 = spawnSync(process.execPath, [launcher(WT), 'dashboard'], { cwd: WT, env: h2.env, encoding: 'utf8', timeout: 30000 });
+    const r2 = spawnSync(process.execPath, [launcher(WT), 'dashboard'], { cwd: WT, env: { ...h2.env, DEVTEAM_MEMORY_RECORD: 'off' }, encoding: 'utf8', timeout: 30000 });
     assert.equal(r2.status, 0, r2.stderr);
     assert.deepEqual(h2.said()?.said, { how: 'stay', why: 'no while loop runs it and it is not its own tmux pane' }, "a worktree's launcher is not main's: today's words");
     // main's launcher running another command, as its own pane's process: only a launcher running dashboard stands
@@ -804,7 +804,7 @@ fs.appendFileSync(f, 'ready ' + process.pid + '\\n');
 setInterval(() => {}, 1000);
 `);
     // its own process group, ended whole at the end: the kit too, even one that started late
-    const p = spawn(process.execPath, [launcher(PROJ), 'dashboard'], { cwd: PROJ, env: { ...hoEnv().env, L_SIG: got }, stdio: 'ignore', detached: true });
+    const p = spawn(process.execPath, [launcher(PROJ), 'dashboard'], { cwd: PROJ, env: { ...hoEnv().env, L_SIG: got, DEVTEAM_MEMORY_RECORD: 'off' }, stdio: 'ignore', detached: true });
     const lines = () => { try { return fs.readFileSync(got, 'utf8').split('\n').filter(Boolean).map((l) => l.replace(/^ready \d+$/, 'ready')); } catch { return []; } };
     const kitPid = () => { try { return Number(/^ready (\d+)$/m.exec(fs.readFileSync(got, 'utf8'))?.[1]) || 0; } catch { return 0; } };
     try {
@@ -851,7 +851,7 @@ test('L7: end to end: a dashboard started through main\'s launcher in a tmux pan
   pin(PROJ, '1.0.0');
   realInstall('1.0.0');
   current(PROJ, folderOf('1.0.0'));
-  first = spawn(pane.argv[0], pane.argv.slice(1), { cwd: pane.cwd, env: pane.env, detached: true, stdio: 'ignore' });
+  first = spawn(pane.argv[0], pane.argv.slice(1), { cwd: pane.cwd, env: { ...pane.env, DEVTEAM_MEMORY_RECORD: 'off' }, detached: true, stdio: 'ignore' });
   fs.writeFileSync(path.join(h.dir, 'pane.pid'), String(first.pid));
   await until(() => / started on http/.test(log()), 'the dashboard started', 45000);
   const dash0 = childrenOf(first.pid)[0];
@@ -898,7 +898,7 @@ test('L8: end to end: a pulled revert of R\'s sync restarts a dashboard on main\
   pin(PROJ, '1.0.0');
   realInstall('1.0.0');
   current(PROJ, folderOf('1.0.0'));
-  loop = spawn('sh', ['-c', `while [ ! -e '${stop}' ] && kill -0 ${process.pid} 2>/dev/null; do '${process.execPath}' '${main}' dashboard --port ${port}; sleep 1; done`], { cwd: PROJ, env, detached: true, stdio: 'ignore' });
+  loop = spawn('sh', ['-c', `while [ ! -e '${stop}' ] && kill -0 ${process.pid} 2>/dev/null; do '${process.execPath}' '${main}' dashboard --port ${port}; sleep 1; done`], { cwd: PROJ, env: { ...env, DEVTEAM_MEMORY_RECORD: 'off' }, detached: true, stdio: 'ignore' });
   await until(() => / started on http/.test(log()), 'the dashboard started', 45000);
   const dash0 = childrenOf(childrenOf(loop.pid)[0])[0];
   assert.equal(argvOf(dash0)?.[1], path.join(fs.realpathSync(kitOf(PROJ)), folderOf('1.0.0'), 'node_modules', ...NAME.split('/'), SCRIPTS, 'cli.mjs'), 'under the loop, main\'s launcher runs the 1.0.0 install');
