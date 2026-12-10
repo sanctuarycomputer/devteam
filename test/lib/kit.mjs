@@ -224,7 +224,8 @@ export function threadsFixture(name = 'threads') {
 // (DEVTEAM_G1_RECORD=1) and re-recorded twice, each time for one line: check-ticket and merge
 // --dry-run print a non-ASCII path raw rather than as git's quoted octal (a fix in this change), and
 // fleet-status's last checklist line names the hub (upstream); dashboard-data, for an owner question's
-// move, now flag waiting (a valid wait, not unflagged), and the graph_shape the overview's Queue row reads.
+// move, now flag waiting (a valid wait, not unflagged), and the graph_shape the overview's Queue row reads;
+// prompt-worker gained one sentence: a refused phase contract or build means stay idle (parts gate).
 // Never re-record them to make this pass.
 export const G1_DIR = path.join(testDir, 'fixtures', 'g1');
 // The tmux session is named after a hash of the fixture's path and the hub port follows the

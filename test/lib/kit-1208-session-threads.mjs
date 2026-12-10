@@ -53,7 +53,8 @@ export function fixture(name) {
   };
   const kill = (win) => tmux(['kill-window', '-t', `=${session}:${win}`]);
   F.sup(['feature', 'add', 'olap', '--json', JSON.stringify({ title: 'Overlap', goals: [F.goal], stories: [{ id: 'OL-S1', text: 'a story', release: 'v1.0.0' }] })]);
-  const ticket = (id) => F.sup(['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'olap', component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: ['OL-S1'], depends_on: [], touches: ['src/**'], done_when: ['its test passes in CI'] })]);
+  // each ticket touches its own part, so their live windows never hold one another back (phase build is gated on parts)
+  const ticket = (id) => F.sup(['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'olap', component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: ['OL-S1'], depends_on: [], touches: [`src/${id}/**`], done_when: ['its test passes in CI'] })]);
   const phase = (id, to) => F.ok(F.old, ['phase', to], WORKER(id));
   // every line with this id, folded (op new first), with the file its op new is in
   const lineOf = (id) => {
