@@ -191,6 +191,15 @@ test('next-moves: the comment and the shape checker list the same values', () =>
   assert.deepEqual([...V.keys()].sort(), Object.keys(LISTS).sort(), 'no value line the checker lacks');
 });
 
+// A landed plan whose ruling at the pass cap the owner corrected: the supervisor's re-review-plan move,
+// on next-move@1's record:<act-id> (rulingMove in devteam.mjs; plan-cap-ruling.test.mjs makes the real one)
+test('next-moves: a corrected ruling\'s re-review move fits the shape', () => {
+  const f = fixture('ruling-corrected.json');
+  assert.deepEqual(wrapperErrors('moves', f), []);
+  for (const m of f.moves) assert.deepEqual(moveErrors(m), [], m.subject);
+  assert.equal(kindOf(f.moves[0].subject), 'record');
+});
+
 test('next-moves: every fixture move fits the shape', () => {
   const moves = fixture('moves.json'), cache = fixture('cache.json'), pulse = fixture('pulse-next.json');
   assert.deepEqual(wrapperErrors('moves', moves), []);

@@ -8720,42 +8720,57 @@ function latestPerTrack(records, stage) {
   return [...latest.values()];
 }
 // The supervisor's ruling at the pass cap (quality.md §3, Passes): a design or graph review still
-// at CHANGES after pass 3 goes to the supervisor, and an approve-feature-plan decision on the plan
-// stands in for its APPROVE only when that record is a real pass 3 or later (every earlier pass of
-// its track is there) with no Critical finding, the decision names the record's file and each of its
-// Important findings (DC1-DC8 names a run), the record was committed before the decision (so a pass
-// written after it, which may reuse its ids, is never ruled on unseen), and a commit it names holds
-// at the head (head null: a landed plan, history). The commit is the supervisor's claim that the
-// fixes are there; nothing here reads the fixes. all: the stage's records; dir: theirs, under
-// project/. A landed plan (head null) is history: its records may have been squashed, rebased or
-// filled in on main since, so the merge act's ruling is trusted then and only its correction read.
-// '' when there is no ruling (at the head, with a hint once pass 3 is reached), null when it covers.
+// at CHANGES after pass 3 goes to the supervisor, and an approve-feature-plan decision on exactly one
+// plan stands in for its APPROVE only when that record is a real pass 3 or later (every earlier pass
+// of its track a review, with a verdict and a reviewer; after the owner corrected a ruling on the
+// plan, its last three passes committed since) with no Critical finding and none citing owner-only or
+// a one-way door (the owner's alone), the decision names the record's file and each of its Important
+// findings (DC1-DC8 names a run), the record was committed before the decision (so a pass written
+// after it, which may reuse its ids, is never ruled on unseen), and a commit it names holds at the
+// head. The commit is the supervisor's claim that the fixes are there; nothing here reads the fixes.
+// all: the stage's records; dir: theirs, under project/. A landed plan (head null) is history: its
+// records may have been squashed, rebased or filled in on main since, so the merge act's ruling is
+// trusted then and only its correction read. '' when there is no ruling (at the head, with a hint
+// once pass 3 is reached without a Critical), null when it covers.
+const isCritical = (f) => /^critical$/i.test(severityWord(f.severity));
+const ownersAlone = (f) => /owner-only|one-way door/i.test(String(f.rule ?? ''));
+// why a decision is not a ruling on plan-<fid> alone, or null
+const rulingPlanGap = (d, id, fid) => (d?.type !== 'decision' || d.class !== 'approve-feature-plan' ? `${id} is not the supervisor's approve-feature-plan decision` : [...new Set([d.scope, ...(d.refs ?? [])].filter((r) => /^plan-/.test(String(r))))].join() !== `plan-${fid}` ? `${id} is not a ruling on plan-${fid} alone (its scope or refs name exactly that plan)` : null);
 function capRulingGap(id, fid, all, stage, dir, head) {
-  if (!id) return head && latestPerTrack(all, stage).some((r) => r.verdict === 'CHANGES' && r.pass >= 3) ? ` (after pass 3 the supervisor may rule: merge --plan ${fid} --ruling <d-id>, quality.md §3)` : '';
+  if (!id) return head && latestPerTrack(all, stage).some((r) => r.verdict === 'CHANGES' && r.pass >= 3 && !r.findings.some(isCritical)) ? ` (after pass 3 the supervisor may rule: merge --plan ${fid} --ruling <d-id>, quality.md §3)` : '';
   const d = logGet(id);
-  if (d?.type !== 'decision' || d.class !== 'approve-feature-plan') return `; ${id} is not the supervisor's approve-feature-plan decision`;
-  if (![d.scope, ...(d.refs ?? [])].some((r) => r === `plan-${fid}` || r === fid)) return `; ${id} is not about plan-${fid} (its scope or refs name it)`;
+  const plan = rulingPlanGap(d, id, fid);
+  if (plan) return `; ${plan}`;
   if (correctionOf(d)) return `; ${id} was corrected`;
   if (!head) return null;
   const what = String(d.what ?? '');
   const named = new Set(what.match(/\b[A-Z]{1,4}\d+(?:-\d+)?[a-z]?\b/g) ?? []);
   for (const [, p, a, b] of what.matchAll(/\b([A-Z]{1,4})(\d+)-\1(\d+)\b/g)) for (let n = Number(a); n <= Number(b) && n - Number(a) < 200; n++) named.add(`${p}${n}`);
   const files = new Set(what.match(/\b[a-z]+-\d+[a-z]?\.md\b/g) ?? []);
+  // a commit time has no milliseconds: "after" a log line is in a later whole second
+  const committed = (file) => Number(cwdGit(['log', '-1', '--format=%ct', head, '--', `${projectRel}/${dir}/${file}`]));
+  const sec = (iso) => Math.floor(Date.parse(iso) / 1000);
+  // the owner's latest correction of a ruling on this plan: passes from before it don't count to the cap
+  const reset = logObjects('decision').filter((x) => !rulingPlanGap(x, x.id, fid)).map((x) => correctionOf(x)?.at).filter(Boolean).sort().pop() ?? null;
   for (const r of latestPerTrack(all, stage).filter((x) => x.verdict !== 'APPROVE')) {
+    if (!r.verdict) return `; ${r.file} has no verdict: an empty or unfinished record is no review, so no ruling stands in for it`;
     if (r.verdict !== 'CHANGES' || r.pass < 3) return `; ${id} can't stand in for ${r.file}: a ruling counts only on a CHANGES at pass 3 or later`;
-    // an earlier pass counts only as a review: a verdict and a named reviewer, never an empty file
-    const gaps = Array.from({ length: r.pass - 1 }, (_, i) => i + 1).filter((n) => !all.some((x) => x.stage === stage && x.variant === r.variant && x.pass === n && x.verdict && x.reviewer));
+    const track = (n) => all.find((x) => x.stage === stage && x.variant === r.variant && x.pass === n && x.verdict && x.reviewer);
+    const gaps = Array.from({ length: r.pass - 1 }, (_, i) => i + 1).filter((n) => !track(n));
     if (gaps.length) return `; ${r.file} is no pass ${r.pass}: ${stage} pass${gaps.length > 1 ? 'es' : ''} ${gaps.join(', ')} of its track ${gaps.length > 1 ? 'are' : 'is'} missing`;
-    const crit = r.findings.filter((f) => /^critical$/i.test(f.severity.trim())).map((f) => f.id);
+    const stale = reset ? [r, track(r.pass - 1), track(r.pass - 2)].filter((x) => !(committed(x.file) > sec(reset))).map((x) => x.file) : [];
+    if (stale.length) return `; the owner corrected a ruling on plan-${fid} (${reset}): a new ruling needs three passes since, and ${stale.join(', ')} ${stale.length > 1 ? 'were' : 'was'} committed before it`;
+    const crit = r.findings.filter(isCritical).map((f) => f.id);
     if (crit.length) return `; ${r.file} has a Critical finding (${crit.join(', ')}), which stops the plan: no ruling lands it`;
+    const owners = r.findings.filter(ownersAlone).map((f) => f.id);
+    if (owners.length) return `; ${r.file}'s ${owners.join(', ')} cite${owners.length > 1 ? '' : 's'} owner-only or a one-way door: the owner settles ${owners.length > 1 ? 'them' : 'it'}, never a ruling`;
     if (!files.has(r.file)) return `; ${id} doesn't name ${r.file}, the record it would rule on`;
-    const missing = r.findings.filter((f) => blocking(f.severity.trim()) && !named.has(f.id)).map((f) => f.id);
+    const missing = r.findings.filter((f) => blocking(f.severity) && !named.has(f.id)).map((f) => f.id);
     if (missing.length) return `; ${id} doesn't name ${r.file}'s ${missing.join(', ')}`;
-    // committed in a whole second before the decision's: a commit time has no milliseconds
-    const at = Number(cwdGit(['log', '-1', '--format=%ct', head, '--', `${projectRel}/${dir}/${r.file}`]));
-    if (!(at > 0) || at >= Math.floor(Date.parse(d.created_at) / 1000)) return `; ${r.file} was committed after ${id}${at > 0 ? '' : ' (or not at all)'}: a ruling covers only records it saw`;
+    const at = committed(r.file);
+    if (!(at > 0 && at < sec(d.created_at))) return `; ${r.file} was committed after ${id}${at > 0 ? '' : ' (or not at all)'}: a ruling covers only records it saw`;
   }
-  if (head && !(what.match(/\b[0-9a-f]{7,40}\b/g) ?? []).some((c) => verdictHolds(resolveCommit(c), head, `${projectRel}/reviews/`))) return `; ${id} names no commit that holds at the head (nothing but review records changed since)`;
+  if (!(what.match(/\b[0-9a-f]{7,40}\b/g) ?? []).some((c) => verdictHolds(resolveCommit(c), head, `${projectRel}/reviews/`))) return `; ${id} names no commit that holds at the head (nothing but review records changed since)`;
   return null;
 }
 // The latest act that merged a feature's plan (merge --plan), or undefined.
@@ -8769,7 +8784,9 @@ function correctedRulings() {
 }
 // A finding's id: a short capital prefix and a number (F1, R2, CR3, S1b): reviewers prefix by kind.
 const FINDING_ID = /^[A-Z]{1,4}\d+(?:-\d+)?[a-z]?$/;
-const blocking = (sev) => /^(critical|important)$/i.test(sev);
+// a severity cell as written, markup stripped (**Critical** is Critical)
+const severityWord = (sev) => String(sev ?? '').replace(/[*_`]/g, '').trim();
+const blocking = (sev) => /^(critical|important)$/i.test(severityWord(sev));
 const disposed = (d) => /^(fixed|wrong|wont-fix\b|won't-fix\b)/i.test(d ?? '');
 
 // The rule a finding cites, as one key: a Law, value or refusal id (L-LOGIC-3, V2, R1) alone; a
@@ -13712,7 +13729,8 @@ function cmdMerge() {
   const ruling = flags.ruling !== undefined ? (plan && /^d-/.test(flagStr('ruling') ?? '') ? flagStr('ruling') : die('--ruling <d-…> goes with merge --plan <feature>: the approve-feature-plan decision that rules on its reviews after pass 3')) : null;
   if (ruling) {
     const d = logGet(ruling);
-    if (d?.type !== 'decision' || d.class !== 'approve-feature-plan' || ![d.scope, ...(d.refs ?? [])].some((r) => r === `plan-${plan}` || r === plan)) die(`--ruling ${ruling} is not an approve-feature-plan decision on plan-${plan} (decide --class approve-feature-plan --scope plan-${plan} -- "…")`);
+    const gap = rulingPlanGap(d, ruling, plan);
+    if (gap) die(`--ruling ${gap}: decide --class approve-feature-plan --scope plan-${plan} -- "…"`);
   }
   // set by checkPr: whether validate took the ruling in place of a CHANGES (else nothing records it)
   const ruled = {};
@@ -30577,7 +30595,8 @@ function nextMoves() {
   return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves(), ...followUpMoves(), ...threadMoves(), ...answerMoves(), ...correctedRulings().map(rulingMove)]);
 }
 // A landed plan whose ruling the owner corrected (correctedRulings): the supervisor's to re-review.
-const rulingMove = (x) => newMove(`plan-ruling:${x.feature}`, x.feature, { move: 're-review-plan', words: `Re-review plan-${x.feature}: the owner corrected the ruling it landed under (${x.ruling})`, holder: 'supervisor', since: x.at, command: `planner ${x.feature}`, covered_by: [{ kind: 'plan-ruling-corrected', subject: `plan-${x.feature}` }] });
+// next-move@1's record:<id>: the act that landed the plan, under a ruling now corrected
+const rulingMove = (x) => newMove(`record:${x.act}`, x.feature, { move: 're-review-plan', words: `Re-review plan-${x.feature}: the owner corrected the ruling it landed under (${x.ruling})`, holder: 'supervisor', ref: { kind: 'a', id: x.act }, since: x.at, command: `planner ${x.feature}`, covered_by: [{ kind: 'plan-ruling-corrected', subject: `plan-${x.feature}` }] });
 // A follow-up (kit-574): an observation of kind follow-up in this log. A ticket's from and a chore's
 // --for cite one by its o- id.
 const isFollowUp = (id) => { const o = logGet(id); return o?.type === 'observation' && o.kind === 'follow-up'; };
