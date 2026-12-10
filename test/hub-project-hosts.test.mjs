@@ -264,8 +264,8 @@ test('a laptop (no box.json): 127.0.0.1 frames, no Terminal tab, and a moved por
 });
 
 // ----- a frame the hub's own policy refuses (box: 2's HUB_CSP, fixed until the page reloads) -----
-const UNKNOWN_PANEL = 'The hub doesn\'t know this project yet: the box hasn\'t caught up with it. Reload this page in a moment.';
-const UNKNOWN_ERROR = 'the hub doesn\'t know this project yet; reload this page in a moment';
+const UNKNOWN_PANEL = 'The hub doesn\'t know this project yet: the box hasn\'t caught up with it.';
+const UNKNOWN_ERROR = 'beta-app: the hub doesn\'t know this project yet; reload this page in a moment';
 const REFUSED = `(() => { try { return JSON.parse(sessionStorage.getItem('devteam-hub-refused') ?? 'null'); } catch { return 'unreadable'; } })()`;
 // the root's view: an iframe, or a visible panel and its text
 const viewOf = (root) => `(() => { const f = items.get(${JSON.stringify(root)})?.frame; return { iframe: f instanceof HTMLIFrameElement, page: f?.matches?.('section.page[role=tabpanel]') ?? false, visible: !!f?.checkVisibility?.(), text: f?.textContent ?? '' }; })()`;
@@ -274,11 +274,11 @@ const kBtn = (k) => `[...document.querySelectorAll('#ov-body [data-k]')].find((b
 async function parkCard(p, root) {
   await p.until('the Park button', `!!${kBtn(`${root}:park`)}`);
   await p.ev(`${kBtn(`${root}:park`)}.click()`);
-  await p.until('the confirm, no error', `${kBtn(`${root}:park`)}?.textContent === 'Confirm park' && !${kBtn(`${root}:park`)}.closest('.fleet-switch').querySelector('.err')`);
+  await p.until('the confirm, no error', `${kBtn(`${root}:park`)}?.textContent === 'Confirm park' && !flashState().list().some((x) => x.key.startsWith('fleet:'))`);
   await p.ev(`${kBtn(`${root}:park`)}.click()`);
   return Date.now();
 }
-const cardError = (name) => `(${cardOf(name)}?.querySelector('.fleet-switch .err')?.textContent ?? null)`;
+const cardError = (name) => `(flashState().list().find((x) => x.key === ${JSON.stringify(`fleet:${name}`)})?.text ?? null)`;
 
 test('box: 2: the selected tab\'s frame refused reloads the hub once, hash kept, then says the hub doesn\'t know it yet; a frame that loads drops its origin; an already refused one\'s Park answers at once (C2.4, C2.5, C2.6b)', CHROME, async (t) => {
   // the hub's loads after the first wait 1 s: the page that reloads stays up past its refused frame's load
@@ -293,9 +293,11 @@ test('box: 2: the selected tab\'s frame refused reloads the hub once, hash kept,
   await p.until('the "doesn\'t know yet" panel', `(() => { const v = ${viewOf('/srv/beta-app')}; return v.page && v.visible; })()`);
   const v = await p.ev(viewOf('/srv/beta-app'));
   assert.equal(v.iframe, false, 'no frame');
-  assert.match(v.text, /doesn't know this project yet/);
-  assert.match(v.text, /reload this page in a moment/i);
-  assert.ok(v.text.includes(UNKNOWN_PANEL), `the panel's words: ${v.text}`);
+  const fl = await p.ev(`(() => { const e = flashState().list().find((x) => x.key.startsWith('frame:')); return e ? { text: e.text, detail: e.detail, action: e.action ? e.action.label : null } : null; })()`);
+  assert.match(fl?.detail ?? '', /doesn't know this project yet/);
+  assert.equal(fl?.action, 'Reload');
+  assert.equal(fl?.detail, UNKNOWN_PANEL, `the flash's words: ${fl?.text} ${fl?.detail}`);
+  assert.equal(fl?.text, 'beta-app');
   assert.equal(await p.ev('location.hash'), '#beta-app', 'the hash kept');
   assert.equal(F.loads, 2, 'reloaded once');
   assert.deepEqual(await p.ev(REFUSED), [beta], 'the origin kept for the reload');

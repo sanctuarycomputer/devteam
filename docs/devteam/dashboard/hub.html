@@ -1971,16 +1971,26 @@ const toastState = () => (TOAST_QUEUE ??= toastQueue());
 function flash(o) { try { return flashState().flash(o); } catch (e) { flashLog(e); return null; } }
 function unflash(k) { try { flashState().unflash(k); } catch (e) { flashLog(e); } }
 function toast(text, o) { try { return toastState().show(text, o); } catch (e) { flashLog(e); return false; } }
-// A zone: the messages raised with its at (and, for 'page', those whose zone isn't bound), drawn under
-// align, the header it lines up with: its side padding and its height are the bar's.
+// A zone: the messages raised with its at (and, for 'page', those whose zone isn't bound or isn't live),
+// drawn under align, the header it lines up with: its side padding and its height are the bar's. live,
+// when given, says whether the zone's surface is the one the owner is looking at: while it is false the
+// zone draws nothing and its messages show in the page zone. It is read on every draw, and every zone
+// draws again when it changes: on a resize, and when the class of the page's root or body changes.
 const FLASH_ZONES = new Map();
-function bindFlash(el, { align = null, at = 'page' } = {}) {
+const flashLive = (z) => { if (!z) return false; if (!z.live) return true; try { return !!z.live(); } catch (e) { flashLog(e); return false; } };
+function flashRelive() {
+  let changed = false;
+  for (const z of FLASH_ZONES.values()) { const v = flashLive(z); if (v !== z.was) { z.was = v; changed = true; } }
+  if (changed) for (const z of FLASH_ZONES.values()) z.draw();
+}
+function bindFlash(el, { align = null, at = 'page', live = null } = {}) {
   if (!el) return null;
   const st = flashState();
-  const z = { el, align, at, open: false, more: new Set(), seen: new Set(), h: 0 };
+  const z = { el, align, at, live: typeof live === 'function' ? live : null, was: true, draw: () => {}, open: false, more: new Set(), seen: new Set(), h: 0 };
+  z.was = flashLive(z);
   FLASH_ZONES.set(at, z);
   const win = el.ownerDocument.defaultView;
-  const mine = () => st.list().filter((e) => e.at === z.at || (z.at === 'page' && !FLASH_ZONES.has(e.at)));
+  const mine = () => (z.at !== 'page' && !flashLive(z) ? [] : st.list().filter((e) => e.at === z.at || (z.at === 'page' && !flashLive(FLASH_ZONES.get(e.at)))));
   const fit = () => {
     if (!z.align) return;
     const cs = win.getComputedStyle(z.align);
@@ -1990,7 +2000,8 @@ function bindFlash(el, { align = null, at = 'page' } = {}) {
   };
   const publish = () => {
     const h = el.getBoundingClientRect().height;
-    if (h !== z.h) { z.h = h; (el.closest('.shell') || el.ownerDocument.documentElement).style.setProperty('--flash-h', `${h}px`); }
+    // the page zone's height is --flash-h; another zone's is --flash-h-<at>, so a peek's never moves the page
+    if (h !== z.h) { z.h = h; (el.closest('.shell') || el.ownerDocument.documentElement).style.setProperty(z.at === 'page' ? '--flash-h' : `--flash-h-${String(z.at).replace(/[^\w-]/g, '')}`, `${h}px`); }
   };
   const draw = () => {
     const l = mine();
@@ -2029,7 +2040,12 @@ function bindFlash(el, { align = null, at = 'page' } = {}) {
   });
   el.addEventListener('mouseover', (ev) => { const b = ev.target.closest('.flash[data-key]'); if (b) st.hover(b.dataset.key, true); });
   el.addEventListener('mouseout', (ev) => { const b = ev.target.closest('.flash[data-key]'); if (b && !b.contains(ev.relatedTarget)) st.hover(b.dataset.key, false); });
-  win.addEventListener('resize', () => { fit(); draw(); });
+  z.draw = draw;
+  win.addEventListener('resize', () => { fit(); draw(); flashRelive(); });
+  if (z.live && typeof win.MutationObserver === 'function') {
+    const mo = new win.MutationObserver(flashRelive);
+    for (const n of [el.ownerDocument.documentElement, el.ownerDocument.body]) if (n) mo.observe(n, { attributes: true, attributeFilter: ['class'] });
+  }
   if (typeof win.ResizeObserver === 'function') {
     new win.ResizeObserver(publish).observe(el);
     if (z.align) new win.ResizeObserver(fit).observe(z.align);
@@ -2226,15 +2242,16 @@ function frameFor(it) {
     it.frame.setAttribute('role', 'tabpanel');
     it.frame.setAttribute('aria-label', String(it.x.name));
     it.frame.hidden = selected !== it.x.root;
-    const say = el('p', '', 'The hub doesn\'t know this project yet: the box hasn\'t caught up with it. Reload this page in a moment.');
-    say.style.maxWidth = 'var(--measure)';
-    it.frame.append(el('h2', '', it.x.name), say);
+    it.frame.append(el('h2', '', it.x.name));
     it.addr = urlOf(it.x);
+    const fk = frameFor.key(it.addr);
+    if (fk) flash({ key: fk, tone: 'warning', text: it.x.name, detail: 'The hub doesn\'t know this project yet: the box hasn\'t caught up with it.', action: { label: 'Reload', run: () => location.reload() }, clears: 'fix' });
     it.loaded = Promise.resolve();
     framesEl.append(it.frame);
   }
   if (!it.frame) {
     it.addr = urlOf(it.x);
+    unflash(frameFor.key(it.addr));
     it.frame = document.createElement('iframe');
     it.frame.title = String(it.x.name);
     it.frame.className = 'no-shell';
@@ -2256,6 +2273,8 @@ function frameFor(it) {
   }
   return it.frame;
 }
+// the flash key of a project's address (its host, the port included); none for no address
+frameFor.key = (addr) => { try { return addr ? `frame:${new URL(addr).host}` : null; } catch { return null; } };
 // A project frame the hub's own Content-Security-Policy refused (box: 2: the gateway's frame-src names
 // each project's host as it knew them when it served this page, fixed until a reload). The selected
 // tab's reloads the page once per host (sessionStorage, across the reload; the hash is kept), and if
@@ -2360,15 +2379,24 @@ async function fleetAsk(it, mode, all = false) {
 }
 async function setFleet(roots, mode) {
   const words = { park: 'Parking…', drain: 'Draining…', run: 'Resuming…' };
-  for (const r of roots) fleetBusy.set(r, { asking: words[mode] });
+  for (const r of roots) { fleetBusy.set(r, { asking: words[mode] }); const it = items.get(r); unflash(`fleet:${it ? keyOf(it) : r}`); }
   paintOverview();
+  const refusals = [];
   await Promise.all(roots.map(async (r) => {
     const it = items.get(r);
     const res = it ? await fleetAsk(it, mode, roots.length > 1) : { ok: false, error: 'gone' };
-    if (res.ok) { fleetBusy.delete(r); fleetSet.set(r, { mode, until: Date.now() + 30000 }); } else fleetBusy.set(r, { error: res.error ?? 'it didn\'t work' });
+    const key = `fleet:${it ? keyOf(it) : r}`;
+    if (res.ok) { fleetBusy.delete(r); fleetSet.set(r, { mode, until: Date.now() + 30000 }); unflash(key); } else {
+      const error = res.error ?? 'it didn\'t work';
+      fleetBusy.set(r, { error });
+      refusals.push({ key, tone: 'error', text: `${it ? it.x.name : r}: ${error}`, clears: 'sticky' });
+    }
   }));
   await draw();
   paintOverview();
+  // the refusals show once the switch is drawn free again (post clears its busy in the same turn), so a
+  // press on what the flash names lands on a live button
+  for (const f of refusals) flash(f);
 }
 // ----- the Overview: every project on one page, to see at a glance that each is moving ----------
 // Each card is that project's own hello (its pulse), as text. A dashboard on an older kit sends no
@@ -2448,9 +2476,7 @@ async function post(key, m) {
   const verb = { park: 'Parking', drain: 'Draining', run: 'Resuming' }[m];
   swSet(key, { confirming: null, busy: key === 'machine' ? `${verb} ${plural(roots.length, 'project')}…` : `${verb}…`, error: null });
   await setFleet(roots, m);
-  const failed = roots.find((r) => fleetBusy.get(r)?.error);
-  const why = failed ? fleetBusy.get(failed).error : null;
-  swSet(key, { busy: null, error: !failed ? null : key === 'machine' ? `${items.get(failed)?.x.name ?? failed}: ${why}` : why });
+  swSet(key, { busy: null, error: null });
 }
 // a switch, drawn by the shell's builder; its buttons named for the redraw's focus, Run asking
 // first on a project partly held (it runs every goal)
@@ -2458,7 +2484,7 @@ function switchEl(key, { scope, mode, counts, runConfirm = false }) {
   const s_ = swGet(key);
   const fb = scope === 'row' ? fleetBusy.get(key) : null;
   const div = el('div', 'sw');
-  div.innerHTML = fleetSwitch({ scope, mode, counts, confirming: s_.confirming === 'park', busy: s_.busy ?? fb?.asking ?? null, error: s_.error ?? fb?.error ?? null });
+  div.innerHTML = fleetSwitch({ scope, mode, counts, confirming: s_.confirming === 'park', busy: s_.busy ?? fb?.asking ?? null, error: null });
   for (const b of div.querySelectorAll('[data-fleet]')) b.dataset.k = `${key}:${b.dataset.fleet}`;
   if (s_.confirming === 'run' && runConfirm) {
     const b = div.querySelector('[data-fleet=run]');
@@ -2471,6 +2497,7 @@ function switchEl(key, { scope, mode, counts, runConfirm = false }) {
     onPress: (m) => {
       // a new press: the last error (this switch's, or a machine op's on this card) goes
       if (fleetBusy.get(key)?.error) fleetBusy.delete(key);
+      if (scope === 'row') { const it = items.get(key); unflash(`fleet:${it ? keyOf(it) : key}`); } else unflash('fleet:*');
       // Run on a partly held project asks first even when it runs (it runs every goal); any other press of the mode it is in does nothing
       if (m === 'run' && runConfirm) return swSet(key, { confirming: 'run', error: null });
       if (m === mode) return;
@@ -3249,13 +3276,9 @@ function paintOverview() {
   // the page is redrawn whole every 10 s and on each press: whatever had the keyboard keeps it, so
   // Park and then Confirm park are two presses of one key
   const at = ovBody.contains(document.activeElement) ? document.activeElement.dataset.k : null;
-  // the box's alert, once, under the header: it is every project's, so no card repeats it
-  const box = boxAlertNow();
-  const boxUl = box ? el('ul', 'ov-att') : null;
-  if (boxUl) boxUl.append(el('li', 'red', box));
   // the machine's memory under the head, when the hub has a reading (kit-593)
   const mem = memoryEl();
-  ovBody.replaceChildren(head, ...(boxUl ? [boxUl] : []), ...(mem ? [mem] : []), ...(all.length ? [grid] : []));
+  ovBody.replaceChildren(head, ...(mem ? [mem] : []), ...(all.length ? [grid] : []));
   if (at) [...ovEl.querySelectorAll('[data-k]')].find((e) => e.dataset.k === at && !e.disabled)?.focus({ preventScroll: true });
   else if (fromMenu !== null) [...ovBody.querySelectorAll('.menu-btn')].find((b) => b.dataset.k === `${fromMenu}:menu`)?.focus({ preventScroll: true });
   // every card is new: the pins, the dock's "not on the Overview now" and an open card find their places again
@@ -3340,17 +3363,18 @@ function paintSettings() {
       b.type = 'button';
       b.dataset.k = 'settings:test';
       b.onclick = async () => {
+        unflash('push-test');
         b.disabled = true;
         try {
           if (box?.push) {
             const r = await fetch('push/test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ endpoint: pushSub.endpoint }) });
-            b.textContent = r.ok ? 'Test sent' : `Test failed: ${(await r.json()).error}`;
+            if (!r.ok) throw new Error((await r.json()).error);
           } else {
             new Notification('devteam', { body: 'A test notification from this hub' });
-            b.textContent = 'Test sent';
           }
-        } catch (e) { b.textContent = `Test failed: ${e.message}`; }
-        setTimeout(() => { b.textContent = 'Send a test'; b.disabled = false; }, 4000);
+          toast('Test sent');
+        } catch (e) { flash({ key: 'push-test', tone: 'error', text: `Test failed: ${e.message}` }); }
+        finally { b.disabled = false; }
       };
     }
     const b = testBtn;
@@ -4608,6 +4632,8 @@ function tlSend() {
   const key = $('tl-card').dataset.key;
   const t = TL.open ? TL.threads.find((x) => x.id === TL.open) : null;
   const draft = TL.draft;
+  // a draft a refusal put back carries that refusal's key: its own send took a pending id this one doesn't share
+  const was = t ? null : draft?.refused ?? null;
   const named = t && !String(t.id).startsWith('pending-');
   const p = { thread: t ? t.id : `pending-${++tlFresh}`, real: named ? t.id : null, turn: tPendingTurn(text, new Date().toISOString()), had: t ? tHad(t, text) : 0, fresh: t ? null : { title: draft?.title || tLine(text, T_TITLE_MAX), subject: draft?.subject || null }, confirmed: false };
   if (t && !named) p.firstOf = TL.pend.find((x) => x.fresh && tPendId(x) === t.id);
@@ -4616,6 +4642,8 @@ function tlSend() {
   // until the server names it
   TL.pend.push(p);
   err.textContent = '';
+  unflash(`op-thread:${p.thread}`);
+  if (was) unflash(was);
   lsDel(tlDraftKey(key));
   ta.value = '';
   cbGrow(ta);
@@ -4628,6 +4656,7 @@ function tlSend() {
     const id = p.real ?? p.firstOf?.real ?? null;
     let r;
     // the first words were refused, so there is no thread to say this into
+    if (id && id !== p.thread) unflash(`op-thread:${id}`);
     if (!id && p.firstOf) r = { error: "the thread wasn't started (its first words weren't saved), so this wasn't sent either" };
     else {
       if (id) p.real = id;
@@ -4640,7 +4669,11 @@ function tlSend() {
       TL.pend = TL.pend.filter((x) => x !== p);
       // a first send's card was its own: what was added there goes back to the draft it came from
       if (!t) resolveAttach(p.thread, key);
-      if (!t && TL.open === p.thread) { TL.open = null; TL.draft = draft; }
+      const fk = `op-thread:${id ?? p.thread}`;
+      // the draft this refusal puts back (now, or on Open) holds its key, so the draft's next send clears it
+      const back = draft ?? { subject: null, title: '' };
+      if (!t) back.refused = fk;
+      if (!t && TL.open === p.thread) { TL.open = null; TL.draft = draft ? back : null; }
       tlRelay();
       tlDraw();
       const box = $('tl-c-text');
@@ -4648,9 +4681,19 @@ function tlSend() {
       if (box && typed) { box.value = box.value.trim() ? `${box.value}\n${typed}` : typed; tlDraftSet($('tl-card').dataset.key, box.value); tlBytes(); cbGrow(box); }
       // the files go back to the card they were sent from, whichever card shows now
       putAttach(key, taken);
-      if ($('e-tl')) $('e-tl').textContent = `Not sent: ${r.error}`;
+      // Open: an existing thread's card, or the draft card (the new-thread button's own steps) holding the words, its box focused
+      const run = () => {
+        if (selected !== OVERVIEW) selectOverview();
+        if (t) return tlOpen(id ?? t.id);
+        $('tl-panel').hidden = true; $('tl-pill').setAttribute('aria-expanded', 'false');
+        TL.open = null; TL.draft = back; tlDraw();
+        $('tl-c-text')?.focus();
+      };
+      flash({ key: fk, tone: 'error', text: `Not sent: ${r.error}`, action: { label: 'Open', run } });
       return;
     }
+    unflash(`op-thread:${id ?? p.thread}`);
+    if (was) unflash(was);
     // the first line of the command's output is the thread's id; the second says whether the
     // operator's session took it, or why it was only recorded
     const [first, second = ''] = r.out.split('\n');
@@ -4674,12 +4717,18 @@ function tlAct(action, id) {
   const p = { thread: id, real: id, status, confirmed: false };
   const wasOpen = TL.open;
   TL.pend.push(p);
+  unflash(`op-thread:${id}`);
   if (status === 'closed') TL.open = null;
   tlRelay();
   tlDraw();
   tlQueue(id, async () => {
     const r = await tlPost(action, { id });
-    if (r.error) { TL.pend = TL.pend.filter((x) => x !== p); if (status === 'closed') TL.open = wasOpen; tlRelay(); tlDraw(); if ($('e-tl')) $('e-tl').textContent = `Not saved: ${r.error}`; return; }
+    if (r.error) {
+      TL.pend = TL.pend.filter((x) => x !== p); if (status === 'closed') TL.open = wasOpen; tlRelay(); tlDraw();
+      flash({ key: `op-thread:${id}`, tone: 'error', text: `Not saved: ${r.error}`, action: { label: 'Open', run: () => { if (selected !== OVERVIEW) selectOverview(); return tlOpen(id); } } });
+      return;
+    }
+    unflash(`op-thread:${id}`);
     p.confirmed = true;
     await tlRefresh();
   });
@@ -4687,8 +4736,16 @@ function tlAct(action, id) {
 // The dock's own button: the laptop's operator, started (never a second one: the kit checks).
 async function tlStartOperator(b) {
   b.disabled = true;
+  unflash('op-thread:start');
   const r = await tlPost('start', {});
-  TL.opNote = r.error ? `Not started: ${r.error}` : '';
+  TL.opNote = '';
+  if (r.error) {
+    b.disabled = false;
+    flash({ key: 'op-thread:start', tone: 'error', text: `Not started: ${r.error}`, action: { label: 'Open', run: () => {
+      if (selected !== OVERVIEW) selectOverview();
+      $('tl-panel').hidden = false; $('tl-pill').setAttribute('aria-expanded', 'true'); tlDock();
+    } } });
+  }
   await tlRefresh();
   tlDock();
 }
@@ -4899,13 +4956,14 @@ async function pushControl() {
     b.textContent = 'Notify me of new Inbox items';
     // asked first and at once: Safari allows the prompt only straight from the click
     b.onclick = async () => {
+      unflash('push-perm');
       try {
         if (await Notification.requestPermission() === 'granted') {
           const ready = await navigator.serviceWorker.ready;
           await pushSave(await ready.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushKey(box.push) }));
         }
         await paint();
-      } catch (e) { say(`Couldn't turn on notifications: ${e.message}`); }
+      } catch (e) { flash({ key: 'push-perm', tone: 'error', text: `Couldn't turn on notifications: ${e.message}` }); }
     };
     el.replaceChildren(b);
     paintSettings();
@@ -4965,10 +5023,16 @@ async function draw() {
     const r = await fetch('instances.json', { cache: 'no-store' });
     // behind a gateway, a session that ended: load the page again, which signs in first
     if (r.status === 401) return location.reload();
+    if (!r.ok) throw new Error(`the hub answered ${r.status}`);
     data = await r.json();
     if (!data || typeof data !== 'object') throw new Error('not a list');
     hubSeen = data;
-  } catch { hubSeen = null; paintOverview(); paintSettings(); return; }
+  } catch {
+    hubSeen = null;
+    flash({ key: 'hub-list', tone: 'error', text: "Could not reach this machine's dashboards.", action: { label: 'Retry', run: () => draw() }, clears: 'fix' });
+    paintOverview(); paintSettings(); return;
+  }
+  unflash('hub-list');
   const now = Date.now();
   const seen = new Set();
   // One tab per root: if two answers claim one root (a second dashboard of one repo, or something
@@ -5003,6 +5067,9 @@ async function draw() {
     if (seen.has(root)) continue;
     it.goneAt ??= now;
     if (now - it.goneAt > GONE_MS) {
+      // a refused frame's flash leaves with the project, not on a missed answer: one back within GONE_MS keeps
+      // its panel, and frameFor never flashes again for an item with its frame
+      unflash(frameFor.key(it.addr));
       it.tab.remove();
       it.frame?.remove();
       items.delete(root);
@@ -5015,6 +5082,7 @@ async function draw() {
     if (!it.frame) continue;
     const url = urlOf(it.x);
     if (url === it.addr) continue;
+    unflash(frameFor.key(it.addr));
     // at its kept head, so the view on screen survives the move
     if (url && it.addr && it.frame instanceof HTMLIFrameElement) { it.frame.src = `${url}${hubKept(it)}`; it.addr = url; continue; }
     it.frame.remove();
@@ -5029,6 +5097,13 @@ async function draw() {
   else if (viewTermTab) tabsEl.prepend(viewTermTab);
   for (const it of items.values()) paintTab(it);
   paintOvTab();
+  // the box's alert is a flash under the header: re-flashed only when its text changes, so a dismissed one stays gone
+  const boxNow = boxAlertNow();
+  if (boxNow !== (draw.boxFlashed ?? '')) {
+    unflash('box-alert');
+    if (boxNow) flash({ key: 'box-alert', tone: 'warning', text: boxNow, clears: 'fix' });
+    draw.boxFlashed = boxNow;
+  }
   empty.hidden = items.size > 0 || Boolean(term) || selected === OVERVIEW || selected === SETTINGS;
   if (!items.size) empty.textContent = 'No projects running';
   if (!selected || (selected !== TERM && selected !== OVERVIEW && selected !== SETTINGS && !items.has(selected))) {

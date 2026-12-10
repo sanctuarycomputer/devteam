@@ -99,6 +99,16 @@ import { pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 
+// A relay into a stream (a browser's response or socket, an upstream request) that may already be gone: a page that
+// closed while its answer was on the way. Node 24's pipeline throws (ERR_STREAM_UNABLE_TO_PIPE) when its destination
+// is already closed or destroyed, and at these sites, in event callbacks, nothing catches it; Node 22 only calls back.
+// So none is started: the source is let go instead. On what these sites pipe into (a server's response, a socket, an
+// upstream request), destroyed turns true no later than closed, so destroyed alone is Node's test here.
+function pipeQuiet(src, dest) {
+  if (dest.destroyed) { src.destroy(); return; }
+  pipeline(src, dest, () => {});
+}
+
 const env = process.env;
 const HUB_PORT = Number(env.DEVTEAM_HUB_PORT ?? 4320);
 const PORT_BASE = Number(env.DEVTEAM_PORT_BASE ?? 4321);
@@ -2929,7 +2939,7 @@ export function createGateway(opts = {}) {
       if (viewer !== null && head['content-security-policy']) head['content-security-policy'] = viewerAncestors(String(head['content-security-policy']), viewer.granted);
       res.writeHead(ur.statusCode, { ...head, 'cache-control': 'no-store', ...(extra ?? {}) });
       // an upstream cut off mid-body cuts the browser's response too, rather than leaving it open
-      pipeline(ur, res, () => {});
+      pipeQuiet(ur, res);
     });
     // and a browser that goes away stops the kit's work for it
     res.on('close', () => { if (!res.writableFinished) up.destroy(); });
@@ -2937,7 +2947,7 @@ export function createGateway(opts = {}) {
       if (res.headersSent) return res.destroy();
       send(res, 502, 'text/plain; charset=utf-8', `Nothing answers on instance ${port}.`);
     });
-    pipeline(req, up, () => {});
+    pipeQuiet(req, up);
   };
   // The owner's answer to what an instance's supervisor's terminal asks (paneSignature), and the
   // owner's Save on its Settings page (ownerSettingSignature): the two dashboard requests the gateway
@@ -2966,7 +2976,7 @@ export function createGateway(opts = {}) {
       const data = Buffer.concat(chunks);
       const up = http.request({ host: '127.0.0.1', port, method: 'POST', path: route, headers: { ...upstreamHeaders(req, port, publicOrigin), ...(person ? { 'x-devteam-person': person, 'x-devteam-level': level } : {}), 'content-length': data.length, ...signer(threadKey(store).privateKey, port, data) } }, (ur) => {
         res.writeHead(ur.statusCode, { ...downstreamHeaders(ur.headers, undefined, publicOrigin), 'cache-control': 'no-store' });
-        pipeline(ur, res, () => {});
+        pipeQuiet(ur, res);
       });
       // a terminal post: a browser that goes away stops the kit's work for it, as proxy does
       if (leave) res.on('close', () => { if (!res.writableFinished) up.destroy(); });
@@ -3015,10 +3025,10 @@ export function createGateway(opts = {}) {
       // agent: false, a fresh connection each time: a kept-alive one to a server since stopped would read as a 502, not as down
       const up = http.request({ host: hosts[0], agent: false, port: link.port, method: req.method, path: req.url, headers: upstreamHeaders(req, link.port, own, { loopbackHost: 'localhost', keepAuth: true }) }, (ur) => {
         res.writeHead(ur.statusCode, { ...downstreamHeaders(ur.headers, null, own, link.port, req.headers['sec-fetch-dest'] === 'iframe' && req.headers['sec-fetch-site'] === 'same-origin' ? link.instance : null), 'cache-control': 'no-store' });
-        pipeline(ur, res, () => {});
+        pipeQuiet(ur, res);
       });
       current = up;
-      const relay = () => { connected = true; pipeline(req, up, () => {}); };
+      const relay = () => { connected = true; pipeQuiet(req, up); };
       up.on('socket', (s) => { if (s.connecting) s.once('connect', relay); else relay(); });
       up.on('error', (e) => {
         if (!connected && e.code === 'ECONNREFUSED' && hosts.length > 1) return attempt(hosts.slice(1));
@@ -3497,7 +3507,7 @@ export function createGateway(opts = {}) {
     if (!st || st.size !== f.size) return send(res, 500, 'text/plain; charset=utf-8', 'the box has lost its copy of this page: publish it again');
     res.writeHead(200, all);
     if (req.method === 'HEAD') return res.end();
-    pipeline(fs.createReadStream(file), res, () => {});
+    pipeQuiet(fs.createReadStream(file), res);
   };
 
   // --- publishing: only from the gateway's own page on the box's name, of bytes it checked itself ---
@@ -3833,7 +3843,7 @@ export function createGateway(opts = {}) {
       res.writeHead(200, { 'content-type': type, ...(attachment ? { 'content-disposition': `attachment; filename="${m[2]}"` } : {}), 'content-length': st.size, 'x-content-type-options': 'nosniff', 'content-security-policy': 'sandbox', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', ...hsts });
       if (req.method === 'HEAD') { await fh.close(); return res.end(); }
       // pipeline: a reader who goes mid-file closes the file too
-      pipeline(fh.createReadStream(), res, () => {});
+      pipeQuiet(fh.createReadStream(), res);
     } catch {
       await fh?.close().catch(() => {});
       return res.headersSent ? res.destroy() : none();
@@ -4515,8 +4525,8 @@ export function createGateway(opts = {}) {
         if (only101 && head?.length) up.write(head);
         const rest = held.subarray(end.index + end[0].length);
         if (rest.length) socket.write(rest);
-        pipeline(up, socket, () => {});
-        pipeline(socket, up, () => {});
+        pipeQuiet(up, socket);
+        pipeQuiet(socket, up);
       };
       up.on('data', onHead);
       return undefined;
@@ -4614,8 +4624,8 @@ export function createGateway(opts = {}) {
       const lines = [`GET ${p.pathname}${p.search} HTTP/1.1`, ...Object.entries(h).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : v}`)];
       up.write(`${lines.join('\r\n')}\r\n\r\n`);
       if (head?.length) up.write(head);
-      pipeline(up, socket, () => {});
-      pipeline(socket, up, () => {});
+      pipeQuiet(up, socket);
+      pipeQuiet(socket, up);
     });
   });
   server.keepAliveTimeout = 65000;
