@@ -1,9 +1,10 @@
 // An empty fleet: no worker and no planner has run for stale_after_minutes while the fleet is
 // neither parked nor drained. idle-capacity says nothing when no ticket can start, so fleet-idle
-// does: how many tickets are ready, held and planned, and the moves that make work, in order. It
-// stays quiet while idle-capacity, idle-planning or memory-full names the move, and a worker or
-// planner counts as running only while it is alive (its window open, a sign of life within
-// stale_after_minutes) and, for a planner, it waits on no owner answer. Idle for twice that is high.
+// does: how many tickets are ready, held and planned (and of those, how many can plan ahead), and
+// the moves that make work, in order. It stays quiet while idle-capacity, idle-planning or
+// memory-full names the move, and a worker or planner counts as running only while it is alive (its
+// window open, a sign of life within stale_after_minutes) and, for a planner, it waits on no owner
+// answer. Idle for twice that is high.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -32,9 +33,12 @@ test('fleet-idle: an unparked fleet with no session for half an hour says what t
     ticket('ch-03-asked');
     ticket('ch-04-next', { depends_on: ['ch-01-ready'] });
     ticket('ch-05-parked');
+    // waits on ch-01-ready like ch-04-next, but an open owner question blocks it: held, not plan-ahead
+    ticket('ch-06-asked-next', { depends_on: ['ch-01-ready'] });
     ok(old, ['ticket', 'hold', 'ch-02-held', '--for', 'external:pricing', '--until', new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10), '--reason', 'waits on the pricing answer'], SUP);
     const q = ok(old, ['ask', '--question', 'Which plan names?', '--choices', '[{"label":"Basic/Pro"},{"label":"Free/Team"}]', '--blocks', 'ch-03-asked', '--stake', '1', '--urgency', '2'], SUP).trim().split(/\s/)[0];
     ok(old, ['ticket', 'hold', 'ch-03-asked', '--for', q, '--reason', 'waits on the plan names', '--whole', 'every part names the plans'], SUP);
+    ok(old, ['ask', '--question', 'Which copy for the next step?', '--choices', '[{"label":"Short"},{"label":"Long"}]', '--blocks', 'ch-06-asked-next', '--stake', '1', '--urgency', '2'], SUP);
     // the last worker parked two hours ago
     by('ch-05-parked', { to: 'parked', note: 'parked' }, 2 * 3600000);
     const findings = () => json(ok(old, ['metrics', '--json'])).findings;
@@ -49,11 +53,12 @@ test('fleet-idle: an unparked fleet with no session for half an hour says what t
     assert.ok(f, 'two hours with nothing running');
     assert.equal(f.severity, 'high', 'idle for over twice stale_after_minutes: wait wakes on it');
     assert.equal(f.subject, 'fleet');
-    assert.match(f.detail, /^no worker or planner has run for 2\.0h \(last sign of life \S+\); 0 tickets ready, 4 held, 1 planned$/);
-    assert.match(f.suggestion, /^in order: 1\. add a chore from what the metrics or the code point at; 2\. split a held ticket so the part that doesn't need the owner runs \(ch-01-ready, ch-02-held, ch-03-asked\); 3\. give an open no-default question a default \(/);
+    assert.match(f.detail, /^no worker or planner has run for 2\.0h \(last sign of life \S+\); 0 tickets ready, 5 held, 1 planned \(1 can plan ahead\)$/);
+    // ch-04-next's build waits on ch-01-ready, but its spec and plan can start now (ready --plan-ahead)
+    assert.match(f.suggestion, /^in order: 1\. add a chore from what the metrics or the code point at; 2\. start a plan-ahead ticket, so its spec and plan are done when its dependencies merge \(ready --plan-ahead: ch-04-next\); 3\. split a held ticket so the part that doesn't need the owner runs \(ch-01-ready, ch-02-held, ch-03-asked\); 4\. give an open no-default question a default \(/);
     assert.ok(f.suggestion.includes(q), `names the question without a default: ${f.suggestion}`);
-    assert.match(f.suggestion, /4\. propose the next goal from strategy\.md/);
-    const order = ['1. add', '2. split', '3. give', '4. propose'].map((s) => f.suggestion.indexOf(s));
+    assert.match(f.suggestion, /5\. propose the next goal from strategy\.md/);
+    const order = ['1. add', '2. start', '3. split', '4. give', '5. propose'].map((s) => f.suggestion.indexOf(s));
     assert.deepEqual([...order].sort((a, b) => a - b), order, 'the moves in order');
 
     // planners. A plan branch whose last commit is three hours old and whose window is gone was
