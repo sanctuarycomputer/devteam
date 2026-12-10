@@ -207,41 +207,52 @@ jobs:
   release:
     name: release (${{ matrix.node }}, ${{ matrix.part }})
     if: github.event_name == 'workflow_dispatch' && inputs.release_nodes
-    # Shards dealt by kit-227's 225 s rule from test/timings.json's 18, 20 and 22 sections at test.yml's
-    # halves, at most 8 a group (run.mjs's limit). The env and steps are test.yml's kit job's, but the
-    # alone and test steps get 25 minutes and the job 30: 8 shards of 18 or 20 can pass 11 at their
-    # slowest recorded pace, and a release check waits on no one.
+    # Shards dealt from test/timings.json's 18, 20 and 22 sections at test.yml's rest count, 12
+    # (run.mjs takes up to 16). The env and steps are test.yml's kit job's; the alone and test steps
+    # keep 25 minutes and the job 30, as before, well over what 12 shards' steps take.
     strategy:
       fail-fast: false
       matrix:
         include:
           - { node: 18, part: chain, key: chain, groups: chain, shard: '' }
-          - { node: 18, part: rest 1/8, key: rest-1, groups: 'rest,chrome', shard: 1/8, alone: true, gitleaks: true }
-          - { node: 18, part: rest 2/8, key: rest-2, groups: 'rest,chrome', shard: 2/8, gitleaks: true }
-          - { node: 18, part: rest 3/8, key: rest-3, groups: 'rest,chrome', shard: 3/8, gitleaks: true }
-          - { node: 18, part: rest 4/8, key: rest-4, groups: 'rest,chrome', shard: 4/8, gitleaks: true }
-          - { node: 18, part: rest 5/8, key: rest-5, groups: 'rest,chrome', shard: 5/8, gitleaks: true }
-          - { node: 18, part: rest 6/8, key: rest-6, groups: 'rest,chrome', shard: 6/8, gitleaks: true }
-          - { node: 18, part: rest 7/8, key: rest-7, groups: 'rest,chrome', shard: 7/8, gitleaks: true }
-          - { node: 18, part: rest 8/8, key: rest-8, groups: 'rest,chrome', shard: 8/8, gitleaks: true }
+          - { node: 18, part: rest 1/12, key: rest-1, groups: 'rest,chrome', shard: 1/12, alone: true, gitleaks: true }
+          - { node: 18, part: rest 2/12, key: rest-2, groups: 'rest,chrome', shard: 2/12, gitleaks: true }
+          - { node: 18, part: rest 3/12, key: rest-3, groups: 'rest,chrome', shard: 3/12, gitleaks: true }
+          - { node: 18, part: rest 4/12, key: rest-4, groups: 'rest,chrome', shard: 4/12, gitleaks: true }
+          - { node: 18, part: rest 5/12, key: rest-5, groups: 'rest,chrome', shard: 5/12, gitleaks: true }
+          - { node: 18, part: rest 6/12, key: rest-6, groups: 'rest,chrome', shard: 6/12, gitleaks: true }
+          - { node: 18, part: rest 7/12, key: rest-7, groups: 'rest,chrome', shard: 7/12, gitleaks: true }
+          - { node: 18, part: rest 8/12, key: rest-8, groups: 'rest,chrome', shard: 8/12, gitleaks: true }
+          - { node: 18, part: rest 9/12, key: rest-9, groups: 'rest,chrome', shard: 9/12, gitleaks: true }
+          - { node: 18, part: rest 10/12, key: rest-10, groups: 'rest,chrome', shard: 10/12, gitleaks: true }
+          - { node: 18, part: rest 11/12, key: rest-11, groups: 'rest,chrome', shard: 11/12, gitleaks: true }
+          - { node: 18, part: rest 12/12, key: rest-12, groups: 'rest,chrome', shard: 12/12, gitleaks: true }
           - { node: 20, part: chain, key: chain, groups: chain, shard: '' }
-          - { node: 20, part: rest 1/8, key: rest-1, groups: 'rest,chrome', shard: 1/8, alone: true, gitleaks: true }
-          - { node: 20, part: rest 2/8, key: rest-2, groups: 'rest,chrome', shard: 2/8, gitleaks: true }
-          - { node: 20, part: rest 3/8, key: rest-3, groups: 'rest,chrome', shard: 3/8, gitleaks: true }
-          - { node: 20, part: rest 4/8, key: rest-4, groups: 'rest,chrome', shard: 4/8, gitleaks: true }
-          - { node: 20, part: rest 5/8, key: rest-5, groups: 'rest,chrome', shard: 5/8, gitleaks: true }
-          - { node: 20, part: rest 6/8, key: rest-6, groups: 'rest,chrome', shard: 6/8, gitleaks: true }
-          - { node: 20, part: rest 7/8, key: rest-7, groups: 'rest,chrome', shard: 7/8, gitleaks: true }
-          - { node: 20, part: rest 8/8, key: rest-8, groups: 'rest,chrome', shard: 8/8, gitleaks: true }
+          - { node: 20, part: rest 1/12, key: rest-1, groups: 'rest,chrome', shard: 1/12, alone: true, gitleaks: true }
+          - { node: 20, part: rest 2/12, key: rest-2, groups: 'rest,chrome', shard: 2/12, gitleaks: true }
+          - { node: 20, part: rest 3/12, key: rest-3, groups: 'rest,chrome', shard: 3/12, gitleaks: true }
+          - { node: 20, part: rest 4/12, key: rest-4, groups: 'rest,chrome', shard: 4/12, gitleaks: true }
+          - { node: 20, part: rest 5/12, key: rest-5, groups: 'rest,chrome', shard: 5/12, gitleaks: true }
+          - { node: 20, part: rest 6/12, key: rest-6, groups: 'rest,chrome', shard: 6/12, gitleaks: true }
+          - { node: 20, part: rest 7/12, key: rest-7, groups: 'rest,chrome', shard: 7/12, gitleaks: true }
+          - { node: 20, part: rest 8/12, key: rest-8, groups: 'rest,chrome', shard: 8/12, gitleaks: true }
+          - { node: 20, part: rest 9/12, key: rest-9, groups: 'rest,chrome', shard: 9/12, gitleaks: true }
+          - { node: 20, part: rest 10/12, key: rest-10, groups: 'rest,chrome', shard: 10/12, gitleaks: true }
+          - { node: 20, part: rest 11/12, key: rest-11, groups: 'rest,chrome', shard: 11/12, gitleaks: true }
+          - { node: 20, part: rest 12/12, key: rest-12, groups: 'rest,chrome', shard: 12/12, gitleaks: true }
           - { node: 22, part: chain, key: chain, groups: chain, shard: '' }
-          - { node: 22, part: rest 1/8, key: rest-1, groups: rest, shard: 1/8, alone: true, gitleaks: true }
-          - { node: 22, part: rest 2/8, key: rest-2, groups: rest, shard: 2/8, gitleaks: true }
-          - { node: 22, part: rest 3/8, key: rest-3, groups: rest, shard: 3/8, gitleaks: true }
-          - { node: 22, part: rest 4/8, key: rest-4, groups: rest, shard: 4/8, gitleaks: true }
-          - { node: 22, part: rest 5/8, key: rest-5, groups: rest, shard: 5/8, gitleaks: true }
-          - { node: 22, part: rest 6/8, key: rest-6, groups: rest, shard: 6/8, gitleaks: true }
-          - { node: 22, part: rest 7/8, key: rest-7, groups: rest, shard: 7/8, gitleaks: true }
-          - { node: 22, part: rest 8/8, key: rest-8, groups: rest, shard: 8/8, gitleaks: true }
+          - { node: 22, part: rest 1/12, key: rest-1, groups: rest, shard: 1/12, alone: true, gitleaks: true }
+          - { node: 22, part: rest 2/12, key: rest-2, groups: rest, shard: 2/12, gitleaks: true }
+          - { node: 22, part: rest 3/12, key: rest-3, groups: rest, shard: 3/12, gitleaks: true }
+          - { node: 22, part: rest 4/12, key: rest-4, groups: rest, shard: 4/12, gitleaks: true }
+          - { node: 22, part: rest 5/12, key: rest-5, groups: rest, shard: 5/12, gitleaks: true }
+          - { node: 22, part: rest 6/12, key: rest-6, groups: rest, shard: 6/12, gitleaks: true }
+          - { node: 22, part: rest 7/12, key: rest-7, groups: rest, shard: 7/12, gitleaks: true }
+          - { node: 22, part: rest 8/12, key: rest-8, groups: rest, shard: 8/12, gitleaks: true }
+          - { node: 22, part: rest 9/12, key: rest-9, groups: rest, shard: 9/12, gitleaks: true }
+          - { node: 22, part: rest 10/12, key: rest-10, groups: rest, shard: 10/12, gitleaks: true }
+          - { node: 22, part: rest 11/12, key: rest-11, groups: rest, shard: 11/12, gitleaks: true }
+          - { node: 22, part: rest 12/12, key: rest-12, groups: rest, shard: 12/12, gitleaks: true }
           - { node: 22, part: chrome 1/8, key: chrome-1, groups: chrome, shard: 1/8 }
           - { node: 22, part: chrome 2/8, key: chrome-2, groups: chrome, shard: 2/8 }
           - { node: 22, part: chrome 3/8, key: chrome-3, groups: chrome, shard: 3/8 }
@@ -448,14 +459,18 @@ jobs:
       matrix:
         include:
           - { part: chain, key: chain }
-          - { part: rest 1/8, key: rest-1, gitleaks: true }
-          - { part: rest 2/8, key: rest-2, gitleaks: true }
-          - { part: rest 3/8, key: rest-3, gitleaks: true }
-          - { part: rest 4/8, key: rest-4, gitleaks: true }
-          - { part: rest 5/8, key: rest-5, gitleaks: true }
-          - { part: rest 6/8, key: rest-6, gitleaks: true }
-          - { part: rest 7/8, key: rest-7, gitleaks: true }
-          - { part: rest 8/8, key: rest-8, gitleaks: true }
+          - { part: rest 1/12, key: rest-1, gitleaks: true }
+          - { part: rest 2/12, key: rest-2, gitleaks: true }
+          - { part: rest 3/12, key: rest-3, gitleaks: true }
+          - { part: rest 4/12, key: rest-4, gitleaks: true }
+          - { part: rest 5/12, key: rest-5, gitleaks: true }
+          - { part: rest 6/12, key: rest-6, gitleaks: true }
+          - { part: rest 7/12, key: rest-7, gitleaks: true }
+          - { part: rest 8/12, key: rest-8, gitleaks: true }
+          - { part: rest 9/12, key: rest-9, gitleaks: true }
+          - { part: rest 10/12, key: rest-10, gitleaks: true }
+          - { part: rest 11/12, key: rest-11, gitleaks: true }
+          - { part: rest 12/12, key: rest-12, gitleaks: true }
           - { part: chrome 1/7, key: chrome-1 }
           - { part: chrome 2/7, key: chrome-2 }
           - { part: chrome 3/7, key: chrome-3 }

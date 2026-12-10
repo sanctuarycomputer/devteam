@@ -131,7 +131,7 @@ test('shards cover each file once and balance', () => {
   // files, and every major's section: each deals every file once, at every n --shard takes
   for (const [name, map] of [['files', timings.files], ...Object.entries(timings.majors ?? {}).map(([m, v]) => [`majors.${m}`, v])]) {
     const weights = R.weightsFor(files, map);
-    for (let n = 1; n <= 8; n++) {
+    for (let n = 1; n <= 16; n++) {
       const shards = R.shard(files, weights, n);
       assert.equal(shards.length, n);
       const all = shards.flat();
@@ -224,18 +224,18 @@ test('the header documents per-major weights', () => {
   assert.match(head, /"majors"/);
   assert.match(head, /no section[^.]*\bfiles\b/i);
   assert.match(head, /missing from (?:its|that|the) section[^.]*90th percentile/i);
-  assert.match(head, /n from 1 to 8/);
+  assert.match(head, /n from 1 to 16/);
 });
 
-test('--shard takes n up to 8', () => {
-  for (const ok of ['5/5', '1/5', '8/8', '1/8']) assert.deepEqual(R.parseArgs(['--shard', ok], {}, root).shard, { i: Number(ok.split('/')[0]), n: Number(ok.split('/')[1]) }, ok);
-  for (const bad of ['0/5', '6/5', '0/8', '9/8', '1/9']) assert.throws(() => R.parseArgs(['--shard', bad], {}, root), /n from 1 to 8/, bad);
-  for (const [a, code] of [['5/5', 0], ['8/8', 0], ['9/8', 2]]) assert.equal(runSync(['--list', '--shard', a]).status, code, a);
-  assert.match(src('README.md'), /^- `--shard i\/n`: the i-th of n shards \(n from 1 to 8\)/m, 'README says 8 too');
+test('--shard takes n up to 16', () => {
+  for (const ok of ['5/5', '1/5', '8/8', '1/8', '12/12', '16/16']) assert.deepEqual(R.parseArgs(['--shard', ok], {}, root).shard, { i: Number(ok.split('/')[0]), n: Number(ok.split('/')[1]) }, ok);
+  for (const bad of ['0/5', '6/5', '0/8', '17/16', '1/17']) assert.throws(() => R.parseArgs(['--shard', bad], {}, root), /n from 1 to 16/, bad);
+  for (const [a, code] of [['5/5', 0], ['12/12', 0], ['16/16', 0], ['17/16', 2]]) assert.equal(runSync(['--list', '--shard', a]).status, code, a);
+  assert.match(src('README.md'), /^- `--shard i\/n`: the i-th of n shards \(n from 1 to 16\)/m, 'README says 16 too');
 });
 
 test('parseArgs', () => {
-  for (const bad of [['--file-timeout', '99999999'], ['--shard', '0/2'], ['--shard', '3/2'], ['--shard', '1/9'], ['--group', 'nope'], ['--concurrency', '0'], ['--bogus'], ['test/no-such.test.mjs']]) {
+  for (const bad of [['--file-timeout', '99999999'], ['--shard', '0/2'], ['--shard', '3/2'], ['--shard', '1/17'], ['--group', 'nope'], ['--concurrency', '0'], ['--bogus'], ['test/no-such.test.mjs']]) {
     assert.throws(() => R.parseArgs(bad, {}, root), R.UsageError, bad.join(' '));
   }
   assert.deepEqual(R.parseArgs(['--group', 'chain,alone'], {}, root).groups, ['chain', 'alone']);
