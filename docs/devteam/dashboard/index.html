@@ -16972,6 +16972,7 @@ window.addEventListener('pointerdown', (e) => { PRESSED = Date.now(); if (picker
 // a timer run late, after the next press began, ends only its own press's hold
 for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => { const mine = PRESSED; setTimeout(() => { if (PRESSED === mine) PRESSED = 0; drawHeld(); }, 0); }, true);
 /* press-hold end */
+/* hold-wiring start */
 document.addEventListener('keydown', (e) => { if (picker(e)) PICKING = Date.now(); }, true);
 document.addEventListener('change', () => { PICKING = 0; letGo(); }, true);
 document.addEventListener('focusout', letGo, true);
@@ -16981,6 +16982,7 @@ document.addEventListener('compositionend', () => { COMPOSING = false; letGo(); 
 // press doesn't take focus, so the field and its caret stay.
 $('held').addEventListener('mousedown', (e) => e.preventDefault());
 $('held').addEventListener('click', () => { if (HELD) drawOrHold(HELD, true); });
+/* hold-wiring end */
 function drawOrHold(d, force = false) {
   const first = !DATA;
   RAW = d;
