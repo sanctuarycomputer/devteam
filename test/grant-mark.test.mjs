@@ -290,6 +290,7 @@ test('G2: answer, goal decide, correct and thread ask refuse a grant turn and it
     const e = fails(['goal', 'decide', B2.goal, 'approve', '--from-chat', '--said', chatWords]);
     assert.match(e, NOT_RULING);
     assert.match(e, INBOX);
+    assert.equal(status(B2.question), 'open', 'the goal is not decided (task-4 F4)');
   });
   await t.test('G2e correct --from-chat refuses them', () => {
     const e = fails(['correct', D2, '--from-chat', '--said', chatWords]);
@@ -298,7 +299,10 @@ test('G2: answer, goal decide, correct and thread ask refuse a grant turn and it
     assert.equal(corrected(D2), false);
   });
   await t.test('G2e ask --owner-said refuses them', () => {
-    assert.match(fails(['ask', '--question', 'Roll back the release now?', '--owner-said', chatWords, ...RATE]), NOT_RULING);
+    const e = fails(['ask', '--question', 'Roll back the release now?', '--owner-said', chatWords, ...RATE]);
+    assert.match(e, NOT_RULING);
+    assert.match(e, INBOX);
+    assert.ok(!linesOf(F).some((l) => l.type === 'question' && l.question === 'Roll back the release now?'), 'no question is written (task-4 F4)');
   });
   await t.test('G2f words in no grant turn are accepted as today (answer, goal decide, correct --from-chat)', () => {
     F.sup(['answer', qc, 'Yes', '--from-chat', '--said', 'Yes, it is fine as it is']);
@@ -451,6 +455,14 @@ test('G4: the pane line for a grant turn says via <computer>, not a ruling; a tu
     const r = R.run(['thread', 'reply', T2, 'On it'], resp);
     assert.equal(r.status, 0, r.err);
     assert.match(r.err, /answering u-[^ ]+ \(owner via Alex's laptop, not a ruling\): "From the laptop, again"/);
+  });
+  await t.test('G4j artifact notes prints a note a computer posted as owner via <computer>, not a ruling (task-5 F1)', () => {
+    const subject = { kind: 'artifact', slug: 'pricing', at: 'main', path: 'index.html', point: { x: 10, y: 10 } };
+    const r = R.run(['thread', 'new', '--title', 'Button', '--subject', JSON.stringify(subject), '--', 'Make the button bold'], grantEnv(false));
+    assert.equal(r.status, 0, r.err);
+    const n = R.run(['artifact', 'notes', 'pricing']);
+    assert.equal(n.status, 0, n.err);
+    assert.match(n.out, /^owner via Alex's laptop, not a ruling \(u-[^)]*\) [^\n]*:\n  Make the button bold$/m);
   });
 });
 

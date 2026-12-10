@@ -20955,8 +20955,9 @@ function artifactNotesCmd(slug, at) {
     out(threadDataFrame(v));
     if (v.addressed) out(`  addressed.note: ${quoteData(v.addressed.note)} (by ${v.addressed.by} at ${v.addressed.at})`);
     if (v.unready) out(`  unready.reason: ${quoteData(v.unready.reason)}`);
+    // a note a computer posted names it, and that it is no ruling (kit-74)
     for (const u of v.turns) if (u.by === 'owner') {
-      out(`owner (${u.id}) ${u.at}:`);
+      out(`owner${viaWords(u)} (${u.id}) ${u.at}:`);
       out(u.text.replace(/\t/g, ' ').replace(UNSAFE_TEXT_ALL, (c) => (c === '\n' ? c : '')).split('\n').map((l) => `  ${l}`).join('\n'));
       for (const l of turnFiles(u)) out(l);
     }
