@@ -96,6 +96,9 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     await V.p.click(`${card} [data-nr-send="${N.plans}"]`);
     await V.soon(`window.__posts.some((x) => x.action === 'thread-say')`, 'the reply posted');
     assert.deepEqual(await V.p.ev(`window.__posts.filter((x) => x.action === 'thread-say').map((x) => [x.body.id, x.body.text])`), [[N.plans, 'Not yet: the heading']], "a reply on item 2 posts to item 2's thread, once");
+    assert.ok(await V.settle(`(document.querySelector('${card} textarea[data-nr-text="${N.plans}"]')?.value ?? null) === ''`, 4000), 'the reply\'s words leave its box once it is taken, so a second Send has nothing to send again');
+    // a press in the card holds its redraw: a read landing between pointerdown and click keeps the control pressed
+    assert.equal(await V.p.ev(`(() => { const b = document.querySelector('${card} [data-nr-show="${N.trial}"]'); b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); NR.html = ''; nrDraw(); const same = b.isConnected; b.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); return same; })()`), true, 'a press in the card holds its redraw');
     // Show on item 1: its own card, at its spot
     await V.p.click(`${card} [data-nr-show="${N.trial}"]`);
     await V.soon(`TL.open === ${J(N.trial)} && !document.getElementById('tl-card').hidden && document.getElementById('nr-card').hidden`, "Show opens item 1's own card in the round card's place");
@@ -111,7 +114,7 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
   await sub('V8: a resolved item keeps its outcome, Show and a reply box; its Send reopens it under the press guard', async () => {
     const done = { ...ROW.C1(), status: 'resolved', resolved_at: '2026-11-26T10:22:00.000Z', outcome: 'The heading is bigger' };
     const V = await tabOf(R01({ [N.plans]: inM(2, done) }), '#library?th=threads');
-    await V.p.ev(`(window.__replies['thread-say'] = { body: { ok: true, out: '' } }, true)`);
+    await V.p.ev(`(window.__replies['thread-reopen'] = { body: { ok: true, out: '' } }, true)`);
     await V.soon(`!!document.querySelector('[data-nr-row="${KEY_M}"]')`, 'setup: the round\'s row');
     await V.p.click(`[data-nr-row="${KEY_M}"]`);
     await has(V, card, 'setup: the round\'s card');
@@ -122,8 +125,11 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     await V.p.ev(`(document.querySelector('${item} textarea').value = 'Still too small', true)`);
     await V.p.ev(`(() => { const c = document.querySelector('${card}'), r = c.querySelector('${item} [data-nr-send]').getBoundingClientRect(), cr = c.getBoundingClientRect(); if (r.bottom > cr.bottom) c.scrollTop += r.bottom - cr.bottom + 8; return true; })()`);
     await V.p.click(`${item} [data-nr-send]`);
-    await V.soon(`window.__posts.some((x) => x.action === 'thread-say')`, 'the reply posted');
-    assert.deepEqual(await V.p.ev(`window.__posts.filter((x) => x.action === 'thread-say').map((x) => [x.body.id, x.body.text])`), [[N.plans, 'Still too small']], 'Send posts for the resolved note, which reopens it');
+    await V.soon(`window.__posts.some((x) => x.action === 'thread-reopen' || x.action === 'thread-say')`, 'the reply posted');
+    assert.deepEqual(await V.p.ev(`window.__posts.filter((x) => x.action === 'thread-reopen' || x.action === 'thread-say').map((x) => [x.action, x.body.id, x.body.text])`), [['thread-reopen', N.plans, 'Still too small']], 'Send on the resolved note reopens it with the words, as the one-thread card\'s (tlSend)');
+    // the server's next read has it open: the item reopens, its words on it
+    await V.rows(R01());
+    assert.ok(await V.settle(`(() => { const li = document.querySelector('${item}'); return !!li && li.querySelector('.nr-st').textContent !== 'Resolved' && li.textContent.includes('Still too small'); })()`, 4000), `the item reopens with the words: ${J(await V.p.ev(`document.querySelector('${item}')?.textContent ?? null`))}`);
     await V.p.click(`${item} [data-nr-show]`);
     await V.soon(`TL.open === ${J(N.plans)} && !document.getElementById('tl-card').hidden`, 'Show opens the resolved note\'s own card');
     // its round is open: no row under Resolved, and none counted

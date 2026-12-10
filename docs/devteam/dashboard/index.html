@@ -10142,7 +10142,7 @@ window.addEventListener('keydown', (e) => {
 // only groups by them: one row, one card and one count per round, and its pins numbered within it. Each note keeps its
 // own thread: a reply, a Resolve or Show acts on that note alone.
 // NR: the round whose card is up (open; shown once the viewer has shown it), the round last in focus, the card's HTML.
-const NR = { open: null, shown: false, focus: null, html: '' };
+const NR = { open: null, shown: false, focus: null, html: '', pressed: null };
 const NR_ORDER = { ready: 0, you: 1, wait: 2, with: 3 };
 const NR_ID = /^m-\d{8}-\d{9}-[a-z0-9]+(-[a-z0-9]+)*$/;
 // A note's version, kit-938's rule as far as the page can see it: main and a published tree are main's; any other place
@@ -10250,8 +10250,9 @@ function nrClose() {
   NR.shown = false;
   tlDraw();
 }
-// One item: its number, page and title, the owner's words, its state; to check, the mark and its picture (kit-145,
-// kit-147), Show me and Resolve; else Show; a reply box on each note not resolved (a reply sends that note back: not yet).
+// One item: its number, page and title, the owner's words, its state, its open asks; to check, the mark and its picture
+// (kit-145, kit-147), Show me and Resolve; else Show (Answer when it asks); a reply box on every note (on a resolved one,
+// its Send reopens it, under the press guard).
 function nrItem(r, t) {
   const n = r.pin.get(t.id), ns = tNoteState(t);
   const said = t.turns.filter((u) => u.by === 'owner').map((u) => `<div class="nr-tx">${esc(u.text)}</div>`).join('');
@@ -10273,7 +10274,7 @@ function nrCardHtml(r) {
   return `<div class="nr-head"><div class="nr-h"><b class="nr-title">Notes on ${esc(nrTitle(r))}</b><div class="small muted nr-sub">${esc(`${when} · ${nrCount(r.notes.length)} · ${nrWords(r)}`)}</div></div><button type="button" class="ghost" data-nr-close aria-label="Close">×</button></div><ol class="nr-list">${r.notes.map((t) => nrItem(r, t)).join('')}</ol><div class="err" id="e-nr"></div>`;
 }
 // The card drawn on every draw of the layer (avNotes.draw): shown while its round is on the stage, gone once the viewer
-// closes under it or a one-thread card opens; redrawn only when it changed and never under a press, the words typed in
+// closes under it or a one-thread card opens; redrawn only when it changed and never under a press in it (NR.pressed), the words typed in
 // its boxes, the focus and the caret kept.
 function nrDraw() {
   let c = document.getElementById('nr-card');
@@ -10286,7 +10287,7 @@ function nrDraw() {
   const label = `Notes on ${nrTitle(r)}`;
   if (c.getAttribute('aria-label') !== label) c.setAttribute('aria-label', label);
   const html = nrCardHtml(r);
-  if (html !== NR.html && !(TL.pressed && c.contains(TL.pressed))) {
+  if (html !== NR.html && !(NR.pressed && c.contains(NR.pressed))) {
     const kept = new Map([...c.querySelectorAll('textarea[data-nr-text]')].map((x) => [x.dataset.nrText, x.value]));
     const on = document.activeElement?.closest?.('#nr-card') ? document.activeElement : null;
     const focus = on?.dataset?.nrText ? { id: on.dataset.nrText, a: on.selectionStart, b: on.selectionEnd } : null;
@@ -10302,7 +10303,9 @@ function nrDraw() {
 }
 // A reply, Resolve or the like on one item's thread, as the one card's tlAct does it (the owner's press laid over the
 // threads until a read shows it), its refusal said in the card
-function nrAct(action, body, done) {
+function nrAct(action, body) {
+  // a reply's box: emptied once the reply is taken (its turn shows), its words back if the server refuses it
+  const box = () => document.querySelector(`#nr-card textarea[data-nr-text="${CSS.escape(body.id)}"]`);
   const t = TL.threads.find((x) => x.id === body.id);
   if (!t || String(t.id).startsWith('pending-')) return;
   const status = { 'thread-accept': 'resolved', 'thread-accept-addressed': 'resolved' }[action] ?? null;
@@ -10310,12 +10313,19 @@ function nrAct(action, body, done) {
   if (TL.pend.some((x) => !x.confirmed && x.thread === body.id && (status ? x.status === status : x.act && x.turn.text === body.text))) return;
   press(`tl:${body.id}`, {
     build: () => ({ action, body }),
-    apply: () => { const e = $('e-nr'); if (e) e.textContent = ''; TL.pend.push(p); tlRelay(); tlDraw(); },
-    undo: () => { TL.pend = TL.pend.filter((x) => x !== p); tlRelay(); tlDraw(); },
-    onOk: () => { p.confirmed = true; done?.(); tlRefresh(); },
+    apply: () => { const e = $('e-nr'); if (e) e.textContent = ''; const b = body.text ? box() : null; if (b && b.value.trim() === body.text) b.value = ''; TL.pend.push(p); tlRelay(); tlDraw(); },
+    undo: () => { TL.pend = TL.pend.filter((x) => x !== p); const b = body.text ? box() : null; if (b && !b.value.trim()) b.value = body.text; tlRelay(); tlDraw(); },
+    onOk: () => { p.confirmed = true; tlRefresh(); },
     restore: () => { if (action.startsWith('thread-accept')) tlRefresh(); },
     errId: 'nr',
   });
+}
+// A press in the card holds its redraw until the click it is half of has landed (the layer's TL.pressed is only the
+// layer's and the pins'; the card is on the stage)
+{
+  let n = 0;
+  window.addEventListener('pointerdown', (e) => { n++; NR.pressed = e.target?.closest?.('#nr-card') ? e.target : null; }, true);
+  for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => { const mine = n; setTimeout(() => { if (!NR.pressed || n !== mine) return; NR.pressed = null; nrDraw(); }, 0); }, true);
 }
 // The card's controls and a pin card's "Note n of N": their own handler, each acting on its item's thread by its id
 document.addEventListener('click', (e) => {
@@ -10334,8 +10344,11 @@ document.addEventListener('click', (e) => {
   if (acc) return void nrAct(t.check === 'addressed' ? 'thread-accept-addressed' : 'thread-accept', { id, at: acc.dataset.nrAt });
   const box = c.querySelector(`textarea[data-nr-text="${CSS.escape(id)}"]`), text = box?.value.trim() ?? '';
   if (!text) return void box?.focus();
-  if (tBytes(text) > T_TURN_MAX) { $('e-nr').textContent = tTooLong(text); return; }
-  nrAct('thread-say', { id, text, ...tShown(t) }, () => { if (box.value.trim() === text) box.value = ''; });
+  // the one-thread card's bounds (tlSend): the words, and the words as sent
+  if (tBytes(text) > T_TURN_MAX || tBytes(JSON.stringify(text)) - 2 > T_ENCODED_MAX) { $('e-nr').textContent = tTooLong(text); return; }
+  // on a resolved note, its reopening with the words, as the one-thread card's resolved Send (tlSend; the server takes no
+  // thread-say on a resolved thread)
+  nrAct(t.status === 'resolved' ? 'thread-reopen' : 'thread-say', { id, text, ...tShown(t) });
 });
 /* note-rounds end */
 // The note Show me is opening ({ id, gone }), for the one open that follows: no head carries it, so a reload or
@@ -15399,7 +15412,8 @@ function thOpenRow(id) {
   const t = TL.threads.find((x) => x.id === id);
   if (!t) return;
   // a round's row (kit-939): the round's card, never the note's own
-  if (nrKey(t) && document.querySelector(`#tl-list [data-nr-row][data-tl-open="${CSS.escape(id)}"]`)) return void nrOpen(nrKey(t));
+  // (not on /view/, which has no stage for it: there the row opens its lead's own card)
+  if (!VIEWER && nrKey(t) && document.querySelector(`#tl-list [data-nr-row][data-tl-open="${CSS.escape(id)}"]`)) return void nrOpen(nrKey(t));
   // the feed's place, for Back (kit-713), and th the filter's value
   if (tlInPanel(t)) { FEED.back = { filter: TH.th, scroll: $('th-body')?.scrollTop ?? 0, key: `thread:${id}` }; return void thGo({ th: TH.th || 'inbox', t: id, focus: true }); }
   const s = t.subject;
