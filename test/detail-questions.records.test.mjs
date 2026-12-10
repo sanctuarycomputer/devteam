@@ -140,7 +140,9 @@ test('detail questions, round 25: a record names the work and its pick; merged w
     assert.equal(shipped(qo), 'console-64-own Store');
 
     // work begun before the answer hears it first: naming it is refused until its worker is sent a message
+    // a message sent before the answer is no tell of it (AU2): only one after it counts
     ready(F, 'console-65-e');
+    sup(['send', 'console-65-e', 'a label question is with the owner']);
     owner(['answer', qE, '--choice', 'Store']);
     refused(dq(qE, ['--follow-up', 'console-65-e']), /was added before this answer[\s\S]*send console-65-e/, 'told first');
     sup(['send', 'console-65-e', 'the owner picked Store']);
