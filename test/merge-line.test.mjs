@@ -175,6 +175,23 @@ test('out of line, reading as today: each thing that takes a ticket out', () => 
   assert.deepEqual([move(X, ms).move, move('ch-02-b', ms).move], ['held', 'merge-it'], 'a hold');
 });
 
+test('a detail question on a ticket in line leaves it in line (PR #961 round 24, AS1): it holds nothing up', () => {
+  const two = SEVEN.slice(0, 2);
+  const X = 'ch-01-a';
+  world(two);
+  sup(['ask', '--stake', '1', '--urgency', '1', '--detail', '--ticket', X, '--question', 'Should the button read "Save" or "Store"?', '--recommendation', 'Save', '--options', 'Save', 'Store']);
+  const ms = movesNow();
+  assert.deepEqual(two.map((t) => [move(t.id, ms).move, move(t.id, ms).flag]), [['merge-line', 'waiting'], ['merge-line', 'waiting']], 'both still wait to merge');
+  assert.equal(move(X, ms).words, 'Waiting to merge: 1 of 2 approved in merge-line');
+  assert.deepEqual(said(), [], 'no give-word owed, no waiting-on-supervisor');
+  assert.match(statusOf(X), /WAITING TO MERGE: 1 of 2/);
+  assert.doesNotMatch(statusOf(X), /WAITING ON SUPERVISOR/);
+  // the control: an ordinary question on its ticket still takes it out
+  world(two);
+  sup(['ask', '--question', 'Which colour?', '--recommendation', 'Blue', '--ticket', X]);
+  assert.ok(!inLine(X), 'an ordinary question about it holds it');
+});
+
 test('a reply of info ("queued") keeps it in line; after a ruling, a new approval or a new request puts it back', () => {
   const X = 'ch-01-a';
   world(SEVEN.slice(0, 2));

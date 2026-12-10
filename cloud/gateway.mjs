@@ -4929,15 +4929,20 @@ const termDrop = (uploadMax) => Buffer.from(`<script>(() => {
   // Browsers wrap a copied image's HTML differently, so it is judged by what is left in its body.
   const onlyNames = (text, html, files) => {
     const line = text.replace(/[\\r\\n]+$/, '');
-    if (!line) return true;
-    // every line break there is, not only the ones a browser writes
-    if (/[\\r\\n\\v\\f\\x85\\u2028\\u2029]/.test(line)) return false;
+    // the HTML first, even with no text, as the text box judges it (kit-1445's ruling)
     if (html) {
       const body = new DOMParser().parseFromString(html, 'text/html').body;
       const els = Array.from(body.querySelectorAll('*')).filter((e) => e.tagName !== 'META');
       if (els.length !== 1 || els[0].tagName !== 'IMG' || body.textContent.trim()) return false;
     }
-    return /^(https?|file|data):\\S+$/i.test(line) || /\\.(png|jpe?g|gif|webp|heic|tiff?|bmp)$/i.test(line) || files.some((f) => f.name && line.endsWith(f.name));
+    if (!line) return true;
+    // every line break there is, not only the ones a browser writes
+    if (/[\\r\\n\\v\\f\\x85\\u2028\\u2029]/.test(line)) return false;
+    // wholly an address, a file's own name or a path ending in it, or one word ending in an image's extension:
+    // words that only end in a name or an extension ("see the logo") are real text (kit-691's D1, the text box's rule)
+    return /^(https?|file|data):\\S+$/i.test(line)
+      || files.some((f) => f.name && (line === f.name || line.endsWith('/' + f.name) || line.endsWith('\\\\' + f.name)))
+      || /^\\S+\\.(png|jpe?g|gif|webp|heic|tiff?|bmp)$/i.test(line);
   };
   const pastedName = (file, at) => {
     if (file.name && !/^image\\.[a-z0-9]+$/i.test(file.name)) return file;

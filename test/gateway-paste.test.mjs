@@ -123,6 +123,8 @@ async function open(t, who = LINUX) {
   return { ...p, wait, state, paste, key };
 }
 const SHOT = ['image.png', 'image/png', 'png'];
+// a copied image whose name has no extension, so only its name (or a path ending in it) can name it
+const LOGO = ['logo', 'image/png', 'png'];
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 // two pixels, red then blue, so a redraw that loses or crops them shows
 const BMP = (() => {
@@ -216,6 +218,22 @@ each('rules', [
       'https://x.test/a\tb', 'https://x.test/a b', 'https://x.test/a\u000bb', 'https://x.test/a b', 'https://x.test/a\fb', 'look holiday.png', 'look\u000bholiday.png', 'https://x.test/a\u0085holiday.png', 'look\rholiday.png', 'look\fholiday.png', 'look\u2029holiday.png', 'https://x.test/a\u00a0look', 'https://x.test/a\u2003look']) if (await p.paste({ files: [SHOT], text: words })) taken.push(words);
     assert.deepEqual(taken, [], 'taken for a name, and their words lost');
     assert.equal(await p.paste({ files: [SHOT], text: 'https://x.test/a is down, look', html: IMG }), false, 'words after an address, beside HTML of a lone img');
+  }],
+  // kit-691's D1, the text box's rule: a name is the whole line, a path ending in it, or one word ending in an extension
+  ...[[LOGO, 'see the logo'], [LOGO, 'thelogo'], [SHOT, 'look at chart.png'], [SHOT, 'look holiday.png'],
+    [SHOT, `look${String.fromCharCode(0xa0)}holiday.png`, 'look holiday.png with a no-break space']].map(([file, words, what = words]) =>
+    [`'${what}' beside ${file === LOGO ? 'an image named logo' : 'a screenshot'} pastes as text (D1)`, (p) => text(p, { files: [file], text: words })]),
+  ['an image and HTML of a table, with no text, is left to the browser, as in the text box (D1 order)', async (p) => {
+    assert.equal(await p.paste({ files: [SHOT], html: `<table><tr><td>${IMG}</td></tr></table>` }), false, 'not taken');
+    await sleep(700);
+    const s = await p.state();
+    // xterm.js takes the paste and types its empty text
+    assert.deepEqual([s.data.join(''), s.pasted, s.note, await p.ev('window.posts')], ['', [], '', []], 'nothing typed, uploaded or said');
+  }],
+  ['an image\'s whole name, a path ending in it, or one word with an extension names it (D1)', async (p) => {
+    const taken = [];
+    for (const spec of [{ files: [LOGO], text: 'logo' }, { files: [LOGO], text: '/Users/me/logo' }, { files: [LOGO], text: 'C:\\Users\\me\\logo\r\n' }, { files: [SHOT], text: 'IMG_0001.JPG' }]) if (await p.paste(spec)) taken.push(spec.text);
+    assert.deepEqual(taken, ['logo', '/Users/me/logo', 'C:\\Users\\me\\logo\r\n', 'IMG_0001.JPG'], 'each names its image');
   }],
   ['an address with no file pastes as text', (p) => text(p, { text: URL1 })],
   ['an empty paste does nothing (P4)', async (p) => {

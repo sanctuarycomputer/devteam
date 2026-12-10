@@ -47,6 +47,7 @@ const NOT_CLASSES = new Set([
   'owner-only', // a reason
   'goal-definition', // a question kind
   'chore-registry', // a ref
+  'no-change', // a detail reading, on a carry-answer act's line (PR #961 round 8)
 ]);
 const knownClasses = () => {
   const block = JSON.parse(fs.readFileSync(path.join(kit, 'governance/constitution.md'), 'utf8').match(/```json devteam\s*\n([\s\S]*?)\n```/)[1]);
