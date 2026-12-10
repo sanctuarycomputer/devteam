@@ -27874,11 +27874,27 @@ function retroDue() {
     const first = logObjects('phase').map((p) => p.created_at).sort()[0];
     if (first && Date.now() - Date.parse(first) >= every * DAY) { reasons.push(`no retro yet, and work started ${dateOnly(first)}`); since = new Date(Date.parse(first) + every * DAY).toISOString(); }
   } else if (Date.now() - lastAt >= every * DAY) { reasons.push(`${every} days since the last retro (${dateOnly(last.created_at)})`); since = new Date(lastAt + every * DAY).toISOString(); }
-  for (const f of finishedFeatures()) if (!lastAt || Date.parse(f.finished_at) > lastAt) { reasons.push(`feature ${f.feature} finished ${dateOnly(f.finished_at)}`); if (!since || f.finished_at < since) since = f.finished_at; }
+  // A retro is one file per UTC date (retros/<date>.md, which retro close names), so a feature that
+  // finished on the date of the last closed retro can't have one of its own that day: it falls due at
+  // 00:00Z after that date, in the next date's retro, and is not owed all day before then (due_at says when)
+  // The last closed retro's date is its file's, else the day it was closed. A name that is no real
+  // date (2026-13-45.md) counts as the close day, and a file named for a later day than the close
+  // defers nothing past the close day's own next midnight.
+  const fileDate = String(last?.source_ref ?? '').match(/(\d{4}-\d{2}-\d{2})\.md$/)?.[1];
+  const realDate = (x) => !!x && Number.isFinite(Date.parse(`${x}T00:00:00Z`)) && new Date(`${x}T00:00:00Z`).toISOString().slice(0, 10) === x;
+  const lastDate = last ? (realDate(fileDate) ? fileDate : dateOnly(last.created_at)) : null;
+  const waitDate = last ? [lastDate, dateOnly(last.created_at)].sort()[0] : null;
+  const nextDate = waitDate ? new Date(Date.parse(`${waitDate}T00:00:00Z`) + DAY).toISOString() : null;
+  let dueAt = null;
+  for (const f of finishedFeatures()) if (!lastAt || Date.parse(f.finished_at) > lastAt) {
+    const at = nextDate && f.finished_at < nextDate ? nextDate : f.finished_at;
+    if (Date.parse(at) > Date.now()) { dueAt = at; continue; }
+    reasons.push(`feature ${f.feature} finished ${dateOnly(f.finished_at)}`); if (!since || at < since) since = at;
+  }
   // every closed retro, newest first: its id is the closing observation's, its write-up the file
   const all = logObjects('observation').filter((o) => o.kind === 'retro' && o.created_by === 'supervisor').sort(byTime).reverse()
     .map((o) => ({ id: o.id, at: o.created_at, summary: o.detail, file: o.source_ref ?? null, refs: o.refs ?? [] }));
-  return { due: reasons.length > 0, reasons, due_since: since, last: last ? { id: last.id, at: last.created_at, summary: last.detail, file: last.source_ref ?? null } : null, all };
+  return { due: reasons.length > 0, reasons, due_since: since, due_at: reasons.length ? null : dueAt, last_date: lastDate, last: last ? { id: last.id, at: last.created_at, summary: last.detail, file: last.source_ref ?? null } : null, all };
 }
 function retroNumbers(m) {
   return {
@@ -27956,8 +27972,8 @@ function retroAutoDraft() {
   if (!d.due) return 'no draft: no retro is due';
   const date = dateOnly(nowIso());
   const slug = `retro-${date}`;
-  // the last closed retro's date: its file's, else the day it was closed
-  const lastDate = String(d.last?.file ?? '').match(/(\d{4}-\d{2}-\d{2})\.md$/)?.[1] ?? (d.last ? dateOnly(d.last.at) : '');
+  // the last closed retro's date (retroDue's: its file's, else the day it was closed)
+  const lastDate = d.last_date ?? '';
   const dateOf = (ref) => String(ref ?? '').match(/^chore-retro-(\d{4}-\d{2}-\d{2})$/)?.[1] ?? null;
   const inHand = () => {
     const lastAt = d.last ? Date.parse(d.last.at) : 0;
@@ -28049,7 +28065,7 @@ function cmdRetro() {
   const [sub, arg] = positional;
   if (flags.due) {
     const d = retroDue();
-    out(d.due ? `due: ${d.reasons.join('; ')}` : `not due${d.last ? ` (last ${dateOnly(d.last.at)})` : ''}`);
+    out(d.due ? `due: ${d.reasons.join('; ')}` : `not due${d.last ? ` (last ${dateOnly(d.last.at)})` : ''}${d.due_at ? `; a feature finished since is due at ${d.due_at.slice(0, 16).replace('T', ' ')}Z, in the next date's retro` : ''}`);
     process.exit(d.due ? 0 : 1);
   }
   supervisorOnly('retro');
@@ -52148,7 +52164,8 @@ function dutyState(nextDue, nowMs = Date.now()) {
 }
 // Upkeep's built-in duties (the Built in table, `duties`, hello's overdue line), every time ISO to the
 // second. next_at is the last run plus the interval, as before; next_due is when it is due: for the
-// retro, retroDue's due_since (a feature finished since the last one makes it due sooner), and for a
+// retro, retroDue's due_since (a feature finished since the last one makes it due sooner), or its
+// due_at when that feature waits for the next date's retro (00:00Z), and for a
 // duty never run, the interval after work started (the first phase line), as retroDue counts it.
 // timed: only the duties with a due rule (retro, research), for hello, which runs every 30 s.
 function builtinDuties({ timed = false } = {}) {
@@ -52159,7 +52176,7 @@ function builtinDuties({ timed = false } = {}) {
   const rd = retroDue();
   const retroAt = sec(rd.last?.at);
   const retroEvery = s.retro_every_days * DAY;
-  const retroDueAt = rd.due ? sec(rd.due_since) : plus(retroAt ?? first, retroEvery);
+  const retroDueAt = rd.due ? sec(rd.due_since) : rd.due_at ? sec(rd.due_at) : plus(retroAt ?? first, retroEvery);
   const spikes = logObjects('ticket').filter(isResearchSpike).map((t) => landedAt(t.id)).filter((t) => t !== null && t !== undefined).map((t) => (typeof t === 'number' ? t : Date.parse(t))).filter(Number.isFinite);
   const researchAt = spikes.length ? sec(Math.max(...spikes)) : null;
   const researchEvery = s.research_every_days * DAY;
