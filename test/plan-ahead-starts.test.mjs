@@ -26,6 +26,12 @@ test('idle-capacity names the plan-ahead tickets worth a worker, begun lines fir
     ticket('pa-04-running');
     ticket('pa-03-begun', ['pa-04-running']);
     phase('pa-04-running', 'spec', 2 * 3600000);
+    // a launch on pa-13-stopped stopped before its agent ran (no worktree, no window): not begun.
+    // Held, so it isn't ready to build either.
+    ticket('pa-13-stopped');
+    ticket('pa-14-behind-stopped', ['pa-13-stopped']);
+    phase('pa-13-stopped', 'starting', 3 * 3600000);
+    F.sup(['ticket', 'hold', 'pa-13-stopped', '--for', 'external:later', '--until', new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10), '--reason', 'later']);
     // no line a build can reach: behind a goal the owner parked, a superseded ticket, a cycle
     F.sup(['ticket', 'add', 'pa-06-heldgoal', '--json', JSON.stringify({ title: 'pa-06-heldgoal', feature: 'pa-held', component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: ['PH-S1'], depends_on: [], touches: ['src/pa-06-heldgoal/**'], done_when: ['its test passes in CI'] })]);
     ticket('pa-05-behind-held', ['pa-06-heldgoal']);
@@ -43,11 +49,12 @@ test('idle-capacity names the plan-ahead tickets worth a worker, begun lines fir
     const rows = JSON.parse(F.sup(['ready', '--plan-ahead', '--json'])).ready;
     const of = (mode) => rows.filter((r) => r.mode === mode).map((r) => r.id).sort();
     // ready --plan-ahead lists them all: the finding narrows them
-    assert.deepEqual(of('plan-ahead'), ['pa-02-next', 'pa-03-begun', 'pa-05-behind-held', 'pa-07-behind-old', 'pa-09-loop', 'pa-10-loop', 'pa-11-behind-loop'].sort());
+    assert.deepEqual(of('plan-ahead'), ['pa-02-next', 'pa-03-begun', 'pa-14-behind-stopped', 'pa-05-behind-held', 'pa-07-behind-old', 'pa-09-loop', 'pa-10-loop', 'pa-11-behind-loop'].sort());
     assert.ok(rows.some((r) => r.id === 'pa-12-overlap' && r.mode === 'build' && r.overlaps_active), JSON.stringify(rows));
     // ready's own order puts pa-02-next first; the begun line goes ahead of it
-    assert.ok(rows.findIndex((r) => r.id === 'pa-02-next') < rows.findIndex((r) => r.id === 'pa-03-begun'), 'ready orders pa-02-next first');
-    assert.equal(idle(), 'make workers for: pa-01-base; then for plan-ahead tickets, whose spec and plan can start now: pa-03-begun, pa-02-next');
+    const at = (id) => rows.findIndex((r) => r.id === id);
+    assert.ok(at('pa-02-next') < at('pa-03-begun') && at('pa-02-next') < at('pa-14-behind-stopped'), `ready orders pa-02-next first: ${rows.map((r) => r.id)}`);
+    assert.equal(idle(), 'make workers for: pa-01-base; then for plan-ahead tickets, whose spec and plan can start now: pa-03-begun, pa-02-next, pa-14-behind-stopped');
 
     // pa-01-base held: nothing can start (pa-12-overlap waits on pa-04-running's touches), and
     // pa-04-running's worker is silent with no window, so fleet-idle speaks. The ready chore it
@@ -57,14 +64,15 @@ test('idle-capacity names the plan-ahead tickets worth a worker, begun lines fir
     assert.ok(!fs1.some((x) => x.kind === 'idle-capacity'), JSON.stringify(fs1.map((x) => x.kind)));
     const fi = fs1.find((x) => x.kind === 'fleet-idle');
     assert.ok(fi, JSON.stringify(fs1.map((x) => x.kind)));
-    assert.match(fi.detail, /\(2 can plan ahead\)$/);
-    assert.match(fi.suggestion, /^in order: 1\. start a ready chore \(worker pa-12-overlap\); 2\. start a plan-ahead ticket, so its spec and plan are done when its dependencies merge \(pa-03-begun, pa-02-next\); 3\. split /);
+    assert.match(fi.detail, /\(3 can plan ahead\)$/);
+    assert.match(fi.suggestion, /^in order: 1\. start a ready chore \(worker pa-12-overlap\); 2\. start a plan-ahead ticket, so its spec and plan are done when its dependencies merge \(pa-03-begun, pa-02-next, pa-14-behind-stopped\); 3\. split /);
     assert.doesNotMatch(fi.suggestion, /add a chore/);
     F.sup(['ticket', 'release', 'pa-01-base']);
 
     // nothing to plan ahead: the suggestion is the workers alone
     F.sup(['ticket', 'set', 'pa-02-next', '--json', JSON.stringify({ superseded_by: 'pa-01-base' })]);
     F.sup(['ticket', 'set', 'pa-03-begun', '--json', JSON.stringify({ superseded_by: 'pa-01-base' })]);
+    F.sup(['ticket', 'set', 'pa-14-behind-stopped', '--json', JSON.stringify({ superseded_by: 'pa-01-base' })]);
     assert.equal(idle(), 'make workers for: pa-01-base');
   } finally { F.done(); }
 });

@@ -65,6 +65,10 @@ test('fleet-idle: an unparked fleet with no session for half an hour says what t
     assert.match(f.suggestion, /5\. propose the next goal from strategy\.md/);
     const order = ['1. start', '2. add', '3. split', '4. give', '5. propose'].map((s) => f.suggestion.indexOf(s));
     assert.deepEqual([...order].sort((a, b) => a - b), order, 'the moves in order');
+    // nothing to plan ahead: the move says so
+    ok(old, ['ticket', 'hold', 'ch-04-next', '--for', 'external:copy', '--until', new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10), '--reason', 'waits on the copy answer'], SUP);
+    assert.match(idle().suggestion, /^in order: 1\. start a plan-ahead ticket, so its spec and plan are done when its dependencies merge \(none\); /);
+    ok(old, ['ticket', 'release', 'ch-04-next'], SUP);
 
     // planners. A plan branch whose last commit is three hours old and whose window is gone was
     // left behind: it is no sign of life and doesn't count as running.
