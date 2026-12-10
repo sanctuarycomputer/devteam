@@ -25,7 +25,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // test.yml's Node 24 parts, in its order (the test checks them against the file)
 export const PARTS = [
   { part: 'chain', key: 'chain', groups: 'chain', shard: '' },
-  ...[1, 2, 3, 4, 5, 6, 7, 8].map((i) => ({ part: `rest ${i}/8`, key: `rest-${i}`, groups: 'rest', shard: `${i}/8`, ...(i === 1 ? { alone: true } : {}) })),
+  ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((i) => ({ part: `rest ${i}/12`, key: `rest-${i}`, groups: 'rest', shard: `${i}/12`, ...(i === 1 ? { alone: true } : {}) })),
   ...[1, 2, 3, 4, 5, 6, 7].map((i) => ({ part: `chrome ${i}/7`, key: `chrome-${i}`, groups: 'chrome', shard: `${i}/7` })),
 ];
 export const FILES_PART = { part: 'files', key: 'files', groups: '', shard: '' };
