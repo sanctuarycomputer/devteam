@@ -2955,10 +2955,9 @@ export function createGateway(opts = {}) {
   // The body is read whole (it is small) so its hash is what is signed; whatever signature headers
   // the browser sent are replaced.
   const SIGNED_POSTS = { '/api/pane-answer': paneSignature, '/api/owner-setting': ownerSettingSignature };
-  // The owner's own turns (IT-1): signed for the box's owner alone; anyone else's go on unsigned (with
+  // The owner's own turns (IT-1; IT-2: a reopen's words too): signed for the box's owner alone; anyone else's go on unsigned (with
   // whatever signature headers they sent dropped, as upstreamHeaders drops them on every request), and
   // the kit keeps such a turn as unsigned: it never settles an owner's-word question.
-  // (IT-2: and a reopen's words, /api/thread-reopen: a thread's own session is typed only signed turns)
   const OWNER_TURN_POSTS = new Set(['/api/thread-say', '/api/thread-new', '/api/thread-reopen']);
   const signedPost = (req, res, port, publicOrigin, route, signer, person = null, level = 'full', { cap = 20000, cut = Infinity, leave = false, over = (extra) => send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }), extra) } = {}) => {
     const chunks = [];
