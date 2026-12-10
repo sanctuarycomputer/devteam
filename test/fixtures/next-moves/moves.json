@@ -39,7 +39,7 @@
       "ref": { "kind": "m", "id": "m-20261118-221500000-plan-board-chores" },
       "title": "Chore work on the Board",
       "since": "2026-11-18T22:15:00.000Z",
-      "command": "send plan-board-chores \"…\" --kind ruling",
+      "command": "send plan-board-chores \"…\" --kind ruling --re m-20261118-221500000-plan-board-chores",
       "covered_by": [{ "kind": "unanswered-message", "subject": "m-20261118-221500000-plan-board-chores" }],
       "quiet": null,
       "via": "planner:board-chores",
@@ -193,7 +193,7 @@
       "ref": { "kind": "m", "id": "m-20261118-221500000-plan-board-chores" },
       "title": "Chore work on the Board",
       "since": "2026-11-18T22:15:00.000Z",
-      "command": "send plan-board-chores \"…\" --kind ruling",
+      "command": "send plan-board-chores \"…\" --kind ruling --re m-20261118-221500000-plan-board-chores",
       "covered_by": [
         { "kind": "unanswered-message", "subject": "m-20261118-221500000-plan-board-chores" },
         { "kind": "blocked-without-question", "subject": "plan-board-chores" }

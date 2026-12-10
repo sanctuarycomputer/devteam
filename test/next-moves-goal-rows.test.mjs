@@ -227,7 +227,8 @@ test('next-moves: planner rows: the owner\'s question, the supervisor\'s answer,
     assert.equal(p.move, 'answer-planner');
     assert.equal(p.holder, 'supervisor');
     assert.equal(p.ref.kind, 'm');
-    assert.equal(p.command, 'send plan-ptwo "…" --kind ruling');
+    // its --re closes the message the answer relays (DA-7)
+    assert.equal(p.command, `send plan-ptwo "…" --kind ruling --re ${p.ref.id}`);
   });
   await t.test('waiting on an owner question: the owner (P1)', () => {
     const G = P.defined('One');
