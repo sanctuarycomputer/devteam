@@ -160,7 +160,7 @@ test('M version 1 on main, and a version 1 draft', withProject('x-v1', { strateg
   });
 }));
 
-test('V exterior show, --json and dashboard-data for a plain file', withProject('x-show', { exterior: world2('exterior.md') }, async (W, check) => {
+test('V exterior show and dashboard-data for a plain file; show takes no --json', withProject('x-show', { exterior: world2('exterior.md') }, async (W, check) => {
   await check('V1 exterior show prints main\'s plain document whole, exit 0', () => {
     const r = W.run(['exterior', 'show']);
     assert.equal(r.status, 0, r.text);
@@ -169,11 +169,11 @@ test('V exterior show, --json and dashboard-data for a plain file', withProject(
     assert.equal(W.ok(['exterior', 'show']), `Exterior: ${EXT} on main\n\n${world2('exterior.md').trimEnd()}`, 'V1 main\'s, not the working tree\'s draft');
     W.g(['checkout', '--', EXT], W.old);
   });
-  await check('V2 exterior show --json and dashboard-data\'s exterior are null', () => {
-    assert.equal(W.ok(['exterior', 'show', '--json']).trim(), 'null', 'V2 --json');
-    assert.equal(json(W.ok(['dashboard-data'])).exterior, null, 'V2 dashboard-data');
+  await check('V2 exterior show takes no --json, and dashboard-data has no exterior key (kit-868)', () => {
+    const j = W.run(['exterior', 'show', '--json']);
+    assert.deepEqual([j.status, j.out], [1, ''], `V2 exterior show --json refuses, printing nothing\n${j.text}`);
     write(path.join(W.old, EXT), world('exterior.md'));
-    assert.equal(W.ok(['exterior', 'show', '--json']).trim(), 'null', 'V2 --json reads main\'s plain file, not a version 1 draft in the working tree');
+    assert.ok(!Object.hasOwn(json(W.ok(['dashboard-data'])), 'exterior'), 'V2 dashboard-data has no exterior key, a version 1 draft in the working tree or not');
     W.g(['checkout', '--', EXT], W.old);
   });
   await check('V3 validate passes a plain exterior.md on main and in the working tree', () => {
