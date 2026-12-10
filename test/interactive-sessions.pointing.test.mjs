@@ -253,9 +253,9 @@ test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: noT
     assert.equal(tmux(['display', '-p', '-t', pane, '#{@devteam-owner-floor}']).stdout.trim(), '', 'the floor released');
     // words in its box with no floor at all (typed in a terminal the kit doesn't watch): a turn is held, not
     // typed after them, until they are cleared; then it arrives alone
-    wait(11000);
+    // (the session quiet past the silence after them, so it reads idle: only the words in its box hold the turn)
     tmux(['send-keys', '-t', pane, '-l', 'other words']);
-    wait(500);
+    wait(11000);
     assert.match(ok(['thread', 'say', T, '--', 'after their words']), /someone's words are in its terminal's input box/);
     wait(3000);
     assert.doesNotMatch(typed(), /after their words|other words/, `nothing sent: ${typed()}`);
