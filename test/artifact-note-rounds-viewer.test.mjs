@@ -143,6 +143,9 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     // a step stays in the round in focus
     await V.p.click('#av-next');
     await V.soon(`[${J(N.monthly)}, ${J(N.cancel)}].includes(TL.open)`, 'a step lands on a note of the open round');
+    // notes in no round (canvas notes) keep the dock's pin order, after the rounds' notes
+    const loose = await V.p.ev(`(() => { const keep = TL.threads; try { const b = avNotes()[0]; const mk = (id, node, at) => ({ ...b, id, round: undefined, status: 'open', created_at: at, subject: { ...b.subject, anchor: { node } } }); TL.threads = [...keep, mk('t-loose-new', 'n2', '2099-01-02T00:00:00.000Z'), mk('t-loose-old', 'n1', '2099-01-01T00:00:00.000Z')]; const ids = avNotes().map((t) => t.id); return [ids.filter((id) => id.startsWith('t-loose-')), ids.slice(-2)]; } finally { TL.threads = keep; } })()`);
+    assert.deepEqual(loose, [['t-loose-old', 't-loose-new'], ['t-loose-old', 't-loose-new']], 'notes in no round follow the rounds\' notes, in pin order');
     // a thread in no round: its card has no "Note n of N"
     const other = await V.p.ev('TL.threads.find((t) => t.status === \'open\' && !nrKey(t))?.id ?? null');
     assert.ok(other, 'setup: an open thread in no round');
