@@ -159,6 +159,39 @@ test('H3: counts a frame posted are dropped when the page is hidden, and after 3
   assert.equal(await p.ev(countsOf('alpha')), JSON.stringify({ q: '1', th: '' }), "H3b alpha's tab back at its list's 1 once its frame's counts are 30 s old");
 });
 
+// alpha's Overview card's Inbox stat, at these numbers
+const ovShows = (q, th) => `(() => { const b = [...document.querySelectorAll('#ov-body [data-k]')].find((x) => x.dataset.k === '/srv/alpha:inbox'); return !!b && b.querySelector('.n.q')?.textContent === ${JSON.stringify(String(q))} && b.querySelector('.n.th')?.textContent === ${JSON.stringify(String(th))}; })()`;
+
+test('H4: a frame posting the counts it posted before redraws nothing (an open card menu stays), but holds them 30 s from then; new counts show at once', CHROME, async (t) => {
+  const { p, oA } = await framed(t);
+  const seven = counts(7, { you: 2, waiting: 0, ready: 0 });
+  await p.evIn(oA, post(seven));
+  await p.until("alpha's tab at 7 and 2 from its frame", shows('alpha', 7, 2));
+  await p.ev("(location.hash = '#overview', true)");
+  await p.until("alpha's Overview Inbox stat at 7 and 2", ovShows(7, 2));
+  // alpha's card's ⋯ menu, open (a redraw of the Overview closes it)
+  await p.ev("(document.querySelector('#ov-body .menu-btn[data-k=\"/srv/alpha:menu\"]').click(), true)");
+  await p.until("alpha's card menu open", "(() => { window.__menu = document.querySelector('.menu-pop[data-root=\"/srv/alpha\"]'); return !!window.__menu; })()");
+  await p.evIn(oA, post(seven));
+  await p.ev(SETTLED);
+  assert.equal(await p.ev('window.__menu.isConnected'), true, 'H4a the same counts posted again left the open card menu in place');
+  // new counts: the tab and the Overview's stat show them at once
+  const eight = counts(8, { you: 3, waiting: 0, ready: 0 });
+  await p.evIn(oA, post(eight));
+  await p.until("H4b alpha's tab at 8 and 3 from its frame", shows('alpha', 8, 3));
+  await p.until("H4b alpha's Overview Inbox stat at 8 and 3", ovShows(8, 3));
+  // the same counts again, 20 s on (the page's clock), hold them 30 s from then: 40 s after they came first, a draw keeps them
+  const later = '(() => { const was = Date.now; Date.now = () => was() + 20000; return true; })()';
+  await p.ev(later);
+  await p.evIn(oA, post(eight));
+  await p.ev(SETTLED);
+  await p.ev(later);
+  const n = await p.ev('window.__drawn');
+  await p.ev('window.__restore()');
+  await p.until('a draw after the restore', `window.__drawn > ${n}`);
+  assert.equal(await p.ev(countsOf('alpha')), JSON.stringify({ q: '8', th: '3' }), "H4c the same counts posted again 20 s on hold alpha's tab 40 s after they came first");
+});
+
 test("F1: the dashboard posts the hub-counts only to the hub's origin it accepted", async () => {
   const src = fs.readFileSync(path.join(kit, 'dashboard', 'index.html'), 'utf8');
   const part = /\/\* hubCountsPost start \*\/([\s\S]*?)\/\* hubCountsPost end \*\//.exec(src)?.[1];
@@ -208,4 +241,33 @@ test("D1: a real dashboard in the hub's frame puts its Inbox and open threads on
   await p.until("D2 the tab at the dashboard's 1 open thread", shows('fresh', 1, 1), 30000);
   ask('And this?');
   await p.until("D3 the tab at the dashboard's 2 open questions", shows('fresh', 2, 1), 30000);
+});
+
+// The dashboard's two sends, each alone. The counts it posts are made, in the frame, ones it never has but for that
+// one call: 40 (then 60) more permission prompts (TL.prompts, which promptCount counts into the Inbox), put back in
+// the same task. No timer of the page's (its 10 s read, its 5 s threads read) can run inside that task, so a tab at
+// that number was sent by that call. The threads read's own send counts only on the first read (TL.have 0: before
+// it, its inboxTitle sends nothing), so (b) is a first read again, its /api/threads answered at once (the server's
+// threads, as just read, with the prompts added) so the whole read runs in the task.
+test("D4: each of the dashboard's sends puts its counts on the tab alone: inboxTitle's, and the first threads read's (tlRefresh)", CHROME, async (t) => {
+  const { p, origin } = await dashFixture(t);
+  await p.until("the tab at the dashboard's 1 open question", shows('fresh', 1), 30000);
+  await p.ev(WATCH('fresh'));
+  const fakes = (k) => `Array.from({ length: ${k} }, (_, i) => ({ window: 'd4-' + i }))`;
+  const a = await p.evIn(origin, `(() => { const was = TL.prompts; TL.prompts = [...was, ...${fakes(40)}]; const n = inboxCount(); inboxTitle(INBOX_D); TL.prompts = was; return n; })()`);
+  await p.until(`D4a the tab at ${a} sent by inboxTitle alone`, `JSON.parse(${seenQ}).includes(${JSON.stringify(String(a))})`);
+  const b = await p.evIn(origin, `(async () => {
+    const j = await (await fetch('/api/threads')).json();
+    const real = window.fetch, was = TL.prompts;
+    const sup = { ...(j.supervisor ?? {}), prompts: [...(Array.isArray(j.supervisor?.prompts) ? j.supervisor.prompts : []), ...${fakes(60)}] };
+    window.fetch = (u, ...o) => String(u) === '/api/threads' ? Promise.resolve({ ok: true, json: () => Promise.resolve({ ...j, supervisor: sup }) }) : real(u, ...o);
+    TL.have = 0;
+    const read = tlRefresh();
+    window.fetch = real;
+    let n = 0;
+    try { await read; n = inboxCount(); } finally { TL.prompts = was; }
+    return n;
+  })()`);
+  assert.ok(b > a, `D4b the first threads read counted its ${b} (more than ${a})`);
+  await p.until(`D4b the tab at ${b} sent by the first threads read alone`, `JSON.parse(${seenQ}).includes(${JSON.stringify(String(b))})`);
 });

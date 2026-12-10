@@ -2173,7 +2173,11 @@ window.addEventListener('message', (ev) => {
   let origin = null;
   try { origin = new URL(urlOf(it.x)).origin; } catch {}
   if (!origin || ev.origin !== origin) return;
+  const was = countsOf(it);
   it.fc = { inbox: m.inbox, threads: { you: th.you, waiting: th.waiting, ready: th.ready, ...(th.with !== undefined ? { with: th.with } : {}) }, at: Date.now() };
+  // held 30 s from this post; drawn again only when a number the tab or Inbox stat shows changed (a redraw of the
+  // Overview closes an open ⋯ menu, and the frame sends the same counts again every few seconds)
+  if (sameCounts(was, countsOf(it))) return;
   paintTab(it);
   if (selected === OVERVIEW) paintOverview();
 });
@@ -2182,6 +2186,8 @@ function countsOf(it) {
   const f = it.fc;
   return f && it.frame && Date.now() - f.at < FRAME_HOLD_MS ? { ...it.x, inbox: f.inbox, threads: f.threads } : it.x;
 }
+// two of countsOf's answers, the same in every number they draw
+const sameCounts = (a, b) => a.inbox === b.inbox && ['you', 'waiting', 'ready', 'with'].every((k) => a.threads?.[k] === b.threads?.[k]);
 // a project's counts, as its tab and its Inbox stat show them: red questions, then its threads in
 // their most pressing state's colour (tabCounts); on the stat, 0 when there are none
 function countsEl(x, stat = false) {
