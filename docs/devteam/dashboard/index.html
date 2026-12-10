@@ -9777,11 +9777,14 @@ function tNoteState(t) {
 function avNotes() {
   if (!AV || AV.preview || TS.kind !== 'artifact') return [];
   const listed = DATA?.library?.artifacts ?? null;
+  // a published tree is main's version (kit-938): its notes are main's set, as main's are its
+  const main = AV.at === 'main' || String(AV.at).startsWith('tree:');
   const here = (s, t) => (tNoteState(t) === 'check' && t.source?.slug === AV.slug && t.source.at === AV.at)
-    || (s.slug === AV.slug && (s.at === AV.at || (AV.at === 'main' && (String(s.at).startsWith('tree:') || (!!listed && !String(s.at).startsWith('origin:') && !listed.some((a) => a.slug === s.slug && a.at === s.at))))));
-  const at = new Map(tPins(TL.threads).flatMap((g) => g.ids).map((id, i) => [id, i]));
+    || (s.slug === AV.slug && (s.at === AV.at || (main && (s.at === 'main' || String(s.at).startsWith('tree:') || (!!listed && !String(s.at).startsWith('origin:') && !listed.some((a) => a.slug === s.slug && a.at === s.at))))));
+  // by round (its place on its version), then by pin (kit-939)
+  const ord = (t) => { const r = nrOf(t); return r ? [nrPlace(r), r.pin.get(t.id)] : [Infinity, Infinity]; };
   return TL.threads.filter((t) => t.subject?.kind === 'artifact' && tNoteState(t) !== 'resolved' && here(t.subject, t))
-    .sort((a, b) => (at.get(a.id) ?? Infinity) - (at.get(b.id) ?? Infinity));
+    .map((t) => [t, ord(t)]).sort((a, b) => a[1][0] - b[1][0] || a[1][1] - b[1][1]).map(([t]) => t);
 }
 // what the bar says of Hand over: cut where there is no room, whole in its title
 // (for: how long, when it isn't until the next)
@@ -9810,7 +9813,8 @@ avNotes.draw = () => {
   const words = AV?.handed?.words ?? (withs ? `With ${withs.with ?? withs.handed?.to}` : '');
   $('av-notes').hidden = !notes.length;
   $('av-handover').hidden = !open.length;
-  const label = `Hand over (${open.length})`;
+  // on a published tree it hands main's whole set, and says so (kit-938 ruling d-20261210-133556845)
+  const label = `Hand over (${open.length})${String(AV?.at).startsWith('tree:') ? ' on main' : ''}`;
   if ($('av-handover').textContent !== label) $('av-handover').textContent = label;
   $('av-with').hidden = !words;
   if ($('av-with').textContent !== words) { $('av-with').textContent = words; $('av-with').title = words; }
