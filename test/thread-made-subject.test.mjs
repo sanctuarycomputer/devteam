@@ -176,6 +176,31 @@ test('A6: a --made that does not hold is refused, saying why, and writes nothing
     refused(['thread', 'reply', W, 'Done.', '--made', `goal:${g5}`, '--refs', ...eight], /at most 8 things, --made among them/, 'R14 eight refs and --made');
     // the owner's own turn takes no --made
     refused(['thread', 'say', T, '--made', `goal:${g2}`, '--', 'take it'], /--made goes with the supervisor's reply/, 'R11 the owner', {});
+    // task-3 F2, F3, F5: a part is words only; a bare --made names nothing; a --pending reply says work follows, so it proposes nothing
+    refused(['thread', 'reply', T, '--part', '1', 'p1', '--made', `goal:${id}`], /--made goes on --after-parts/, 'R15 a part');
+    refused(['thread', 'reply', T, 'Done.', '--made'], /--made is a goal, a ticket or a question/, 'R16 a bare --made');
+    refused(r(`goal:${id}`, ['--pending']), /--made goes on the reply that finishes/, 'R17 --pending');
+  } finally { F.done(); }
+});
+
+// task-3 F1: a reply in parts (kit-797) refused at the subject lock keeps its parts, as any refused --after-parts does
+test('A6d: an --after-parts --made refused under the lock keeps the partial, and a corrected rerun writes it', () => {
+  const F = world();
+  try {
+    const { T, id } = made(F, 'goal', { subject: PAGE });
+    const O = idOf(F.owner(['thread', 'new', '--subject', JSON.stringify(item(`goal:${id}`)), '--', 'about that goal']));
+    const file = path.join(F.old, 'docs/devteam/run/thread-working.json');
+    const partial = () => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8'))[T]?.partial : undefined);
+    F.owner(['thread', 'reply', T, '--part', '1', 'p1'], F.SUP);
+    assert.equal(partial(), 'p1');
+    const before = F.snapLog();
+    assert.match(F.fails(['thread', 'reply', T, '--after-parts', 'made it', '--made', `goal:${id}`], F.SUP), new RegExp(`${O} is already open on this subject`));
+    assert.deepEqual(F.snapLog(), before, 'nothing written');
+    assert.equal(partial(), 'p1', 'the partial stays');
+    F.owner(['thread', 'resolve', O, '--outcome', 'done']);
+    F.sup(['thread', 'reply', T, '--after-parts', 'made it', '--made', `goal:${id}`]);
+    const v = show(F, T);
+    assert.deepEqual([v.turns.at(-1).text, v.subject], ['p1\n\nmade it', item(`goal:${id}`)]);
   } finally { F.done(); }
 });
 

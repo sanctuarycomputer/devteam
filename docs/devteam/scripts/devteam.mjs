@@ -17850,7 +17850,7 @@ function cmdThread() {
   if (streamed && flags.part !== undefined) {
     const by = logWriter() === 'responder' ? 'responder' : (supervisorOnly('thread reply --part'), replyWriter());
     if (!by) die('thread reply --part: the supervisor or the responder (DEVTEAM_ROLE)');
-    for (const f of ['refs', 'pending', 're', 'off-subject', 'anyway', 'files', 'no-ask']) if (flags[f] !== undefined) die(`--${f} goes on --after-parts, with the turn: a part is words only`);
+    for (const f of ['refs', 'pending', 're', 'off-subject', 'anyway', 'files', 'no-ask', 'made']) if (flags[f] !== undefined) die(`--${f} goes on --after-parts, with the turn: a part is words only`);
     const [nv, ...after] = asList(flags.part);
     if (!/^[1-9]\d{0,2}$/.test(String(nv ?? ''))) die('--part <n> "<words>": the part\'s number, from 1 (at most 999), then its words');
     const given = [after.join(' ').trim(), wordsFrom(2)].filter(Boolean);
@@ -17918,7 +17918,8 @@ function cmdThread() {
     if (flags.made !== undefined) {
       if (by === 'owner') die("--made goes with the supervisor's reply (thread reply), never the owner's own turn");
       if (by !== 'supervisor') die(`only the supervisor makes a goal, a ticket or a question; hand it over (send supervisor "…" --kind handoff --thread ${t.id})`);
-      if (Array.isArray(flags.made) || flags.made === true || argv.filter((a) => a === '--made' || a.startsWith('--made=')).length > 1) die('--made names one thing: <kind>:<id>, what your reply made');
+      if (Array.isArray(flags.made) || argv.filter((a) => a === '--made' || a.startsWith('--made=')).length > 1) die('--made names one thing: <kind>:<id>, what your reply made');
+      if (flags.pending) die('--made goes on the reply that finishes the work, never a --pending one: it proposes resolving (reply --pending now, then --made --re <that reply> when it is made)');
       const ref = flagStr('made') ?? '';
       const m = /^(goal|ticket|question):(.+)$/.exec(ref);
       if (!m || !TURN_REF.test(ref)) die('--made is a goal, a ticket or a question: goal:<id>, ticket:<id>, question:<id>');
@@ -18003,9 +18004,10 @@ function cmdThread() {
         if (p && !pendingOpen([...ts, { created_by: 'supervisor', created_at: nowIso() }], objects.get(t.id), objects)) process.stderr.write(`taking over ${p.id}: "${turnGist(p.text)}"\n`);
       }
     }
-    // every guard passed: the parts are taken under the lock just before the turn is written (kit-797)
-    if (own) { const r = markThreadWorking(t.id, { by, stage: 'responding', turn: ownTurn.id }, { take: own }); if (r?.refused) die(r.refused); }
-    const write = () => appendLog(withProof(line, proof, by), by, { unless: by === 'owner' ? sentUnder(client, t.id) : null });
+    // every guard passed: the parts are taken under the lock just before the turn is written (kit-797); with
+    // --made, under the subject lock too, after its guards there, so a refusal there keeps them (task-3 F1)
+    const take = () => { if (own) { const r = markThreadWorking(t.id, { by, stage: 'responding', turn: ownTurn.id }, { take: own }); if (r?.refused) die(r.refused); } };
+    const write = () => (take(), appendLog(withProof(line, proof, by), by, { unless: by === 'owner' ? sentUnder(client, t.id) : null }));
     // kit-761: the reply and the subject's move, under the subject lock (kit-336), while no other thread is open on
     // the new subject and this one is as it was read: its subject unchanged, and open
     const u = !made ? write() : openWith({ kind: 'item', ref: made.ref }, (had) => `${had.id} is already open on this subject: say it there (thread reply ${had.id} "<words>" --refs ${made.ref})`, () => {
