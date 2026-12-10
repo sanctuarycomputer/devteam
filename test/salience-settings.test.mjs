@@ -113,8 +113,13 @@ test('salience S2: salienceSettings() is the design\'s defaults, with a partial 
   for (const [v, why] of [[{ act: 0.9 }, 'act over its range'], [{ act: '0.4' }, 'act a string'], [{ throttle: { acts_per_window: 2.5 } }, 'a count not whole'], [{ bogus: 1 }, 'an unknown key'], [{ throttle: 3 }, 'a group not an object'], [null, 'null'], [[], 'a list'], ['x', 'text']]) {
     assert.deepEqual(plain(S.salienceSettings(v)), READ, `${why}: read as the defaults`);
   }
-  assert.equal(S.salienceSettings({ act: 0.35, orient: 0.31 }).orient, 0.3, 'orient over act - 0.05 reads as its default');
-  assert.equal(S.salienceSettings({ act: 0.35, orient: 0.3 }).orient, 0.3, 'orient at act - 0.05 is kept');
+  assert.equal(S.salienceSettings({ act: 0.45, orient: 0.42 }).orient, 0.3, 'orient over act - 0.05 reads as its default, not clamped to 0.4');
+  assert.equal(S.salienceSettings({ act: 0.45, orient: 0.4 }).orient, 0.4, 'orient at act - 0.05 is kept');
+  assert.equal(S.salienceSettings({ act: 0.4, orient: 0.3500000001 }).orient, 0.3500000001, 'orient within 1e-9 over act - 0.05 is kept (the tolerance)');
+  assert.equal(S.salienceSettings({ act: 0.4, orient: 0.351 }).orient, 0.3, 'orient 0.001 over act - 0.05 reads as its default');
+  assert.equal(S.salienceSettings({ act: 0.5 }).act, 0.5, 'act at the top of its range is kept');
+  assert.equal(S.salienceSettings({ throttle: { wakes_per_hour: 20 } }).throttle.wakes_per_hour, 20, 'a whole-number limit at its top is kept');
+  for (const o of [S.SALIENCE_BOUNDS, S.SALIENCE_BOUNDS.authority, S.SALIENCE_BOUNDS.authority.sensor, S.SALIENCE_BOUNDS.throttle, S.SALIENCE_BOUNDS.act, S.SALIENCE_BOUNDS.throttle.wakes_per_hour]) assert.ok(Object.isFrozen(o), 'SALIENCE_BOUNDS is frozen, all the way down');
   // SETTINGS_DEFAULTS reads as literal data (ownerSettingsChanged, kit-978): every key a name or a quoted string
   assert.doesNotMatch(sourceBlock('const SETTINGS_DEFAULTS = {'), /[{,]\s*\d+\s*:/, 'no bare number as a key in SETTINGS_DEFAULTS');
 });
@@ -138,6 +143,8 @@ test('salience S3: validate reports a salience or production_sensors value the k
   assert.deepEqual(P({ salience: { act: 0.35, orient: 0.3 } }), [], 'act at its least, orient at act - 0.05');
   assert.deepEqual(P({ salience: { act: 0.5, orient: 0.45 } }), [], 'act at its most, orient at act - 0.05');
   assert.deepEqual(P({ salience: { act: 0.35, orient: 0.15 } }), [], 'orient at its least');
+  assert.deepEqual(P({ salience: { act: 0.4, orient: 0.3500000001 } }), [], 'orient within 1e-9 over act - 0.05 (the tolerance)');
+  assert.match(P({ salience: { act: 0.4, orient: 0.351 } }).join('\n'), /salience\.orient is 0\.351: at most act − 0\.05/, 'orient 0.001 over act - 0.05');
   // every leaf just outside its range, and a count not whole: one error, naming the leaf
   for (const [p, [lo, hi, int]] of Object.entries(RANGES)) {
     const step = hi - lo >= 10 ? 1 : 0.01;
@@ -150,6 +157,7 @@ test('salience S3: validate reports a salience or production_sensors value the k
   assert.match(P({ salience: { act: 0.4, orient: 0.36 } }).join('\n'), /settings salience\.orient is 0\.36: at most act − 0\.05 \(act is 0\.4\)/, 'orient over act - 0.05');
   assert.match(P({ salience: { orient: 0.41 } }).join('\n'), /salience\.orient is 0\.41: at most act − 0\.05 \(act is 0\.45\)/, 'orient over the default act - 0.05');
   // shape: the owner's key, an unknown key, a number that isn't, a group that isn't, salience that isn't an object
+  for (const v of [{ owner: 1 }, { throttle: { owner: 1 } }, { authority: { sensor: { owner: 1 } } }]) assert.deepEqual(P({ salience: v }).map((e) => /not a key of salience/.test(e)), [true], `${JSON.stringify(v)}: an owner key anywhere but authority is not a key`);
   assert.match(P({ salience: { authority: { owner: 0.9 } } }).join('\n'), /settings salience\.authority\.owner: the owner's authority is 1\.0 in the kit's code, not a setting/);
   assert.match(P({ salience: { bogus: 1 } }).join('\n'), /settings salience\.bogus: not a key of salience/);
   assert.match(P({ salience: { authority: { sensor: { 5: 0.5 } } } }).join('\n'), /settings salience\.authority\.sensor\.5: not a key of salience/);
@@ -172,6 +180,7 @@ test('salience S3: validate reports a salience or production_sensors value the k
   assert.deepEqual(P({ sensors: SENSORS, sensor_defaults: {} }), [], 'what sensorEntries passes for one sensor: no salience, nothing to report');
   for (const v of [[], 'web', null, 3]) assert.match(ps(v), /settings production_sensors is .*: an object keyed by sensor name/, `${JSON.stringify(v)} is no object`);
   assert.match(ps({ 'not a name': { check: 'x' } }), /settings production_sensors\."not a name": keyed by a sensor's name/);
+  assert.equal(P({ production_sensors: { 'not a name': { bogus: 1, confirm_with: 'x' } }, sensors: SENSORS }).length, 1, 'a key that fails the name rule: that one error, nothing more about its entry');
   assert.match(ps({ web: true }), /settings production_sensors\.web is true: an object \{ check, confirm_with\? \}/);
   assert.match(ps({ web: {} }), /settings production_sensors\.web: check is the hash of what the sensor checks/, 'an entry without check');
   assert.match(ps({ web: { check: 'has space' } }), /production_sensors\.web: check is the hash/);
