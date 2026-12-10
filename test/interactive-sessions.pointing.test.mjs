@@ -219,7 +219,8 @@ test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: noT
     tmux(['send-keys', '-t', pane, '-l', 'half a line']);
     tmux(['set-option', '-p', '-t', pane, '@devteam-owner-floor', `${Date.now()} open`]);
     const held = path.join(F.old, 'docs/devteam/run/held');
-    const dirs = () => (fs.existsSync(held) ? fs.readdirSync(held).filter((d) => d.endsWith(`session-${T}`)) : []);
+    // the window's folder, and its claimed copy while a flusher (the session's watcher) looks at it
+    const dirs = () => (fs.existsSync(held) ? fs.readdirSync(held).filter((d) => d.endsWith(`session-${T}`) || d.includes(`session-${T}.claim-`)) : []);
     const files = () => dirs().flatMap((d) => fs.readdirSync(path.join(held, d)).map((f) => path.join(d, f)));
     assert.equal(files().length, 1, `held once: ${files().join(', ')}`);
     wait(12000);
