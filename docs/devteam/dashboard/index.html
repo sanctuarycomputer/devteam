@@ -16909,6 +16909,10 @@ function tpasteUpload(file, progress) {
 }
 // A refused post's words, as the note ends them: the pane that changed in its own words, else termWords'.
 const tpasteWhy = (r, j) => (r?.status === 423 ? 'the pane changed' : termWords(r, j).replace(/^./, (c) => c.toLowerCase()));
+// Why a paste post that failed may still have been typed (kit-1446), else '': no answer at all, a 5xx other than 503
+// (the gateway may have failed after paste-buffer began), or a 2xx that isn't terminal@1's answer (no v: 1). A 503
+// and every 4xx are refusals made before anything is typed, so those say 'not sent'.
+const tpasteUnsure = (r) => (!r ? "The dashboard didn't answer" : r.ok ? "The dashboard's answer couldn't be read" : r.status >= 500 && r.status !== 503 ? 'The dashboard had a problem' : '');
 // One paste, after the ones before it: its images named and redrawn (pasteFiles), uploaded one at a time, then
 // their paths as one paste post to the tab and pane bound at the paste.
 async function tpasteRun(job) {
@@ -16931,16 +16935,21 @@ async function tpasteRun(job) {
   const text = paths.map(tpasteQuote).join(' ');
   tpasteNote(w, `${words} 100%`, 'busy');
   await new Promise((settled) => {
-    termTab(w).queue.push({
+    // termPump shifts an entry out of this queue to post it, and drops a failed post's queue whole, its entries left
+    // in it: so one still in it was never posted (kit-1446)
+    const queue = termTab(w).queue;
+    const entry = {
       paste: text, pane: job.pane,
       done: (ok, r, j) => {
+        const unsure = queue.includes(entry) ? '' : tpasteUnsure(r);
         if (ok) tpasteNote(w, [TPASTE_DONE, ...notes].join(' '), notes.length ? 'err' : 'done');
-        // no answer at all: the post may have been typed before the connection went, so the note says it may have
-        else if (!r) tpasteNote(w, [`Stored at ${text}. The dashboard didn't answer, so it may or may not have been typed: look at the screen before pasting it again.`, ...notes].join(' '), 'err');
+        // posted, and it may have been typed before it went wrong, so the note says it may have
+        else if (unsure) tpasteNote(w, [`Stored at ${text}. ${unsure}, so it may or may not have been typed: look at the screen before pasting it again.`, ...notes].join(' '), 'err');
         else tpasteNote(w, [`Stored at ${text}, but not sent: ${tpasteWhy(r, j)}`, ...notes].join(' '), 'err');
         settled();
       },
-    });
+    };
+    queue.push(entry);
     termPump(w);
   });
 }
