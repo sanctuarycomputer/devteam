@@ -210,7 +210,10 @@ test("flash hub A2.2: a refused Park is an error flash per project (fleet:<name>
   assert.equal(await bar(p, 'fleet:beta'), null, "the press's own unflash, before any ask");
   await p.ev(`${kBtn('/srv/beta:park')}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
   await ready(p, "beta's confirm cancelled", `${textK('/srv/beta:park')} === 'Park'`);
-  // the machine's Park, refused by both
+  // the machine's Park, refused by both. At the tell that first lists each fleet:<name>, its card's Park and
+  // Drain are already drawn free (setFleet's last paint comes before its flashes), so a press on what the bar
+  // names lands on a live button; recorded in the page, at that tell, not by a later poll
+  await p.ev(`(() => { window.__atTell = {}; flashState().on(() => { for (const n of ['alpha', 'beta']) { const k = 'fleet:' + n; if (k in window.__atTell || !flashState().list().some((x) => x.key === k)) continue; const b = (m) => [...document.querySelectorAll('#ov-body [data-k]')].find((x) => x.dataset.k === '/srv/' + n + ':' + m); window.__atTell[k] = { park: b('park')?.disabled ?? null, drain: b('drain')?.disabled ?? null }; } }); return true; })()`);
   F.fail.set(A, 'it broke');
   await p.ev(`${kBtn('machine:park')}.click()`);
   await ready(p, "the machine's confirm", `${textK('machine:park')} === 'Park 2 projects?'`);
@@ -218,6 +221,7 @@ test("flash hub A2.2: a refused Park is an error flash per project (fleet:<name>
   await until(() => F.asks.get(A).length === 1 && F.asks.get(B).length === 2, 'both asked');
   await settle(p, `!${busy} && ((${barExpr('fleet:alpha')} && ${barExpr('fleet:beta')}) || ${errs} > 0)`);
   assert.deepEqual([words(await bar(p, 'fleet:alpha')), words(await bar(p, 'fleet:beta'))], [{ tone: 'error', words: 'alpha: it broke', action: null }, { tone: 'error', words: 'beta: it broke', action: null }], 'two bars');
+  assert.deepEqual(await p.ev('window.__atTell'), { 'fleet:alpha': { park: false, drain: false }, 'fleet:beta': { park: false, drain: false } }, "each card's Park and Drain enabled at the tell that first lists its fleet:<name>");
   assert.deepEqual([await shown(p, 'fleet:alpha'), await shown(p, 'fleet:beta')], [true, true], 'both shown once the summary opens');
   assert.equal(await p.ev(`document.querySelector('#ov-body > .ov-head .fleet-switch[data-scope=machine] .err')`), null, "the machine's switch holds no .err");
   // dismissed, then refused again: shown again
