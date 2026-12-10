@@ -10,11 +10,14 @@
 // (Node 22: on 18 the Chrome tests skip).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import vm from 'node:vm';
-import { kit, testDir, until } from './lib/kit.mjs';
+import { freePort, kit, testDir, until } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { answer, respond, STATES, MORE, NOW, CLAUDE_WHY, CLAUDE_WHY_OTHER } from './fixtures/box-health/contract/answer.mjs';
 
@@ -325,7 +328,7 @@ async function stripHub(t, { state = 'normal', mode = 'ok', projects = ['alpha']
   return F;
 }
 // Chrome on the hub, at a size and in a theme, with the page's errors kept in window.__errs
-async function hubPage(t, url, { width = 1440, height = 900, scheme = 'light' } = {}) {
+async function hubPage(t, url, { width = 1440, height = 900, scheme = 'light', cookie = null } = {}) {
   const chrome = await openChrome();
   defer(t, () => chrome.close());
   const p = await chrome.newPage();
@@ -334,6 +337,7 @@ async function hubPage(t, url, { width = 1440, height = 900, scheme = 'light' } 
   await p.send('Runtime.enable');
   await p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
   await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+  if (cookie) { await p.send('Network.enable'); await p.send('Network.setCookie', { name: 'devteam_session', value: cookie, url, httpOnly: true }); }
   await p.send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.__errs = []; addEventListener("error", (e) => __errs.push(String(e.message))); addEventListener("unhandledrejection", (e) => __errs.push(String(e.reason)));' });
   await p.send('Page.navigate', { url });
   p.until = (what, expr) => until(() => p.ev(expr).catch(() => false), what);
@@ -487,4 +491,139 @@ test('A16: the strip calls each stub', () => {
   const html = hubHtml();
   const body = html.slice(html.indexOf('function boxHealthEl() {'), html.indexOf('/* box-health-whatif start */'));
   for (const fn of ['boxHealthWhatIfEl(BH.answer)', 'boxHealthClaudeEl(BH.answer)', 'boxHealthPoolEl(BH.answer)']) assert.ok(body.includes(fn), `boxHealthEl calls ${fn}`);
+});
+
+// ----- no route, failures, and the memory line beside the strip (Task 3) -----------------------------
+const HUB_PAGE = path.join(testDir, '..', 'docs', 'devteam', 'dashboard', 'hub.html');
+// the gateway, imported once and only by the test that needs it, after lib/kit.mjs set DEVTEAM_HUB_PORT
+let gw = null;
+const gateway = () => (gw ??= (delete process.env.DEVTEAM_CLAIM_TOKEN, import(pathToFileURL(path.join(testDir, '..', 'cloud', 'gateway.mjs')).href)));
+// the memory line as memoryView words it, read in the page
+const MEM_WORDS = `(() => { const v = memoryView(MEM.day, Date.now()); return v.line + (v.tail ? ' · ' + v.tail.text : ''); })()`;
+const KIDS = '[...document.querySelector("#ov-body").children].map((c) => c.className.split(" ")[0])';
+
+test('A12: no route (the hub\'s 404): the memory line, as today', CHROME, async (t) => {
+  const F = await stripHub(t, { mode: '404' });
+  const p = await hubPage(t, F.url);
+  await p.until('the memory line and the card', `!!document.querySelector('#ov-body > .mem .mem-words') && document.querySelectorAll('.ov-card').length === 1`);
+  await until(() => F.asks.length >= 1, 'the first ask');
+  await tick(p);
+  assert.deepEqual(await p.ev(KIDS), ['ov-head', 'mem', 'g12']);
+  assert.equal(await p.ev(`document.querySelector('#ov-body > .mem .mem-words').textContent`), await p.ev(MEM_WORDS));
+  assert.equal(await p.ev('BH.route'), false, 'the route is known to be missing');
+  // asked again only once a minute: a direct tick within the minute asks nothing
+  const n = F.asks.length;
+  await p.ev('(async () => { await boxHealthTick(); })()');
+  assert.equal(F.asks.length, n, 'not again within the minute');
+  await p.ev('(async () => { BH.askedAt = Date.now() - 61000; await boxHealthTick(); })()');
+  assert.equal(F.asks.length, n + 1, 'again after it');
+  assert.deepEqual(await p.ev('window.__errs'), []);
+});
+
+test('A12: no route through a real gateway in front of a hub without it', CHROME, async (t) => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-box-health-gw-')));
+  defer(t, () => fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const readings = shifted(READINGS);
+  const asks = [];
+  const hub = http.createServer((q, s) => {
+    const send = (code, body) => { s.writeHead(code, { 'content-type': 'application/json' }); s.end(JSON.stringify(body)); };
+    if (q.url.startsWith('/box-health.json')) { asks.push(q.url); return send(404, { error: 'no such route' }); }
+    if (q.url.startsWith('/memory.json')) return send(200, { v: 1, readings });
+    if (q.url.startsWith('/operator/')) return send(200, { threads: [], operator: { state: 'missing', can_start: false, box: true } });
+    send(200, { hub: 1, kit: 'v0.64.0', instances: [] });
+  });
+  await new Promise((r, j) => { hub.once('error', j); hub.listen(Number(process.env.DEVTEAM_HUB_PORT), '127.0.0.1', r); });
+  defer(t, () => new Promise((r) => { hub.closeAllConnections?.(); hub.close(r); }));
+  const dir = path.join(base, 'gw');
+  fs.mkdirSync(dir);
+  const now = Date.now();
+  const token = crypto.randomBytes(32);
+  const sha = (b) => crypto.createHash('sha256').update(b).digest();
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({
+    passkeys: [{ id: 'k-owner', userId: 'u', jwk: {}, alg: -7, signCount: 0, name: 'passkey 1', rp: 'box.localhost', createdAt: new Date(now).toISOString() }], claimHash: null,
+    sessions: [{ hash: sha(token).toString('base64url'), method: 'k-owner', at: now, expires: now + 3600e3 }],
+  }));
+  const uploads = path.join(base, 'uploads');
+  fs.mkdirSync(uploads, { mode: 0o750 });
+  const ttydPage = path.join(base, 'ttyd.html');
+  fs.writeFileSync(ttydPage, 'ttyd');
+  const port = await freePort();
+  const G = await gateway();
+  const g = G.createGateway({ publicUrl: `http://box.localhost:${port}`, dir, ttydPort: await freePort(), ttydPage, uploadsDir: uploads, hubPage: HUB_PAGE, uploadMax: 1024 * 1024, log: () => {} });
+  await new Promise((r, j) => { g.server.once('error', j); g.server.listen(port, '127.0.0.1', r); });
+  defer(t, () => new Promise((r) => { g.server.closeAllConnections?.(); g.server.close(r); }));
+  const p = await hubPage(t, `http://box.localhost:${port}/#overview`, { cookie: token.toString('base64url') });
+  await p.until('the memory line', `!!document.querySelector('#ov-body > .mem .mem-words')`);
+  await until(() => asks.length >= 1, 'the ask, through the gateway');
+  assert.equal(await p.ev(`fetch('/box-health.json').then((r) => r.status)`), 404, 'the gateway answers 404');
+  await tick(p);
+  assert.deepEqual((await p.ev(KIDS)).slice(0, 2), ['ov-head', 'mem']);
+  assert.equal(await p.ev('!!document.querySelector("#ov-body > .bh")'), false);
+  assert.equal(await p.ev(`document.querySelector('#ov-body > .mem .mem-words').textContent`), await p.ev(MEM_WORDS));
+  assert.deepEqual(await p.ev('window.__errs'), []);
+});
+
+test('A13: a failure keeps the strip, says when it was read, and asks again', CHROME, async (t) => {
+  const F = await stripHub(t);
+  const p = await hubPage(t, F.url);
+  await p.until('the strip', `!!document.querySelector('#ov-body > .bh')`);
+  await p.ev('MEM.askedAt = Date.now()');
+  const shown = await p.ev(SHOWN);
+  for (const mode of ['502', '500', 'drop']) {
+    F.mode = mode;
+    await tick(p);
+    const now = await p.ev(SHOWN);
+    assert.deepEqual({ ...now, words: null }, { ...shown, words: null }, `${mode}: the same strip`);
+    assert.equal(await p.ev(`document.querySelector('#ov-body > .bh .bh-asof')?.textContent`), 'as of 18:40 UTC', mode);
+  }
+  // one real gap: the next ask comes on the timer, 4 to 7 s after a 502
+  F.mode = '502';
+  await tick(p);
+  const n = F.asks.length, from = Date.now();
+  await until(() => F.asks.length > n, 'the next ask', 10000);
+  const gap = Date.now() - from;
+  assert.ok(gap >= 4000 - 50 && gap <= 7000, `the next ask ${gap} ms later`);
+  // and an answer again: no "as of"
+  F.mode = 'ok';
+  await tick(p);
+  assert.equal(await p.ev(`!!document.querySelector('#ov-body > .bh .bh-asof')`), false);
+  assert.deepEqual(await p.ev('window.__errs'), []);
+});
+
+test('A13: a first failure, with no strip yet, shows the memory line', CHROME, async (t) => {
+  const F = await stripHub(t, { mode: '502' });
+  const p = await hubPage(t, F.url);
+  await p.until('the memory line', `!!document.querySelector('#ov-body > .mem .mem-words')`);
+  await until(() => F.asks.length >= 1, 'the first ask');
+  await tick(p);
+  assert.equal(await p.ev('!!document.querySelector("#ov-body > .bh")'), false);
+  assert.equal(await p.ev(`document.querySelector('#ov-body > .mem .mem-words').textContent`), await p.ev(MEM_WORDS));
+  assert.deepEqual(await p.ev('window.__errs'), []);
+});
+
+test('A14: with the strip, the memory line\'s "What holds it" is gone', CHROME, async (t) => {
+  const F = await stripHub(t);
+  const p = await hubPage(t, F.url);
+  await p.until('the strip and the readings', `!!document.querySelector('#ov-body > .bh') && !!memoryView(MEM.day, Date.now())?.kinds`);
+  await p.ev('paintOverview()');
+  assert.deepEqual(await p.ev(`[document.querySelectorAll('.mem-open').length, document.querySelectorAll('#mem-holds').length, document.querySelectorAll('#ov-body > .mem').length]`), [0, 0, 0]);
+});
+
+test('A10: Escape with a card\'s ⋯ menu open closes the menu, not the panel', CHROME, async (t) => {
+  const F = await stripHub(t);
+  const p = await hubPage(t, F.url);
+  await p.until('the strip and the card', `!!document.querySelector('#ov-body > .bh') && document.querySelectorAll('.ov-card').length === 1`);
+  await p.ev('MEM.askedAt = Date.now()');
+  await p.click('.bh-tile[data-tile="cpu"]');
+  await p.until('open', `!!document.getElementById('bh-open')`);
+  await p.click('.ov-card .menu-btn');
+  await p.until('the menu', `!!document.querySelector('.menu-pop')`);
+  await p.key('Escape');
+  await p.until('the menu closed', `!document.querySelector('.menu-pop')`);
+  assert.equal(await p.ev(`!!document.getElementById('bh-open')`), true, 'the panel stays open');
+  // the keyboard on the card's ⋯ (not the strip): Escape again leaves the panel open
+  await p.ev(`document.querySelector('.ov-card .menu-btn').focus()`);
+  await p.key('Escape');
+  assert.equal(await p.ev(`!!document.getElementById('bh-open')`), true, 'not from outside the strip');
+  assert.deepEqual(await p.ev('window.__errs'), []);
 });
