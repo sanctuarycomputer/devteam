@@ -2055,8 +2055,24 @@
           },
           "change": {
             "type": "object",
-            "description": "On a goal-change question about a goal: the exact goal fields it proposes. The owner's answer with the recommendation authorises this change and no other (goal set --approved applies it as is). On a goal-change question about no goal, instead: order, the goal order it proposes (goal order --approved applies exactly it: the goals named 1..n, the live goals left out after them in their order). On a recurring-edit question, instead: recurring, { \"<name>\": <entry> | null, … }, the jobs it adds, changes (each entry whole) or stops (null); the owner's yes lands exactly that change, entry by entry, and nothing else in recurring.",
+            "description": "On a goal-change question about a goal: the exact goal fields it proposes. The owner's answer with the recommendation authorises this change and no other (goal set --approved applies it as is). On a goal-change question about no goal, instead: order, the goal order it proposes (goal order --approved applies exactly it: the goals named 1..n, the live goals left out after them in their order). On a recurring-edit question, instead: recurring, { \"<name>\": <entry> | null, … }, the jobs it adds, changes (each entry whole) or stops (null); the owner's yes lands exactly that change, entry by entry, and nothing else in recurring. On a governance-edit question clearing private artifacts, instead: artifacts, { \"<slug>\": { \"private\": false }, … }; the owner's yes lands that clearing once (merge --approved).",
             "properties": {
+              "artifacts": {
+                "description": "On a governance-edit question: the private artifacts whose flag the owner's yes clears, each { \"private\": false }.",
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "properties": {
+                    "private": {
+                      "const": false
+                    }
+                  },
+                  "required": [
+                    "private"
+                  ],
+                  "additionalProperties": false
+                }
+              },
               "recurring": {
                 "description": "On a recurring-edit question: { \"<name>\": <entry> | null, … }, each entry as RECURRING_ENTRY_SHAPE (devteam.mjs) holds it and null a stop. ask checks each with recurringEntryProblems, since this schema can't say \"an entry or null\" per name.",
                 "type": "object"
@@ -2706,6 +2722,12 @@
               "fix-ticket",
               "none"
             ]
+          },
+          "compact_window": {
+            "description": "On a worker-slots act that started or resumed a worker while settings.worker_compact_window was set: the auto-compact window its agent was given, in tokens, or null when the ticket is outside the setting's share: a fact of that launch. A ticket's arm comes from its id, so its starts differ only if the owner changed the setting between them.",
+            "type": ["integer", "null"],
+            "minimum": 100000,
+            "x-tip": "The compact window its agent started with; empty is none (outside the trial's share)."
           },
           "id_block": {
             "description": "On the act that made a planner: the ticket numbers (the NN of <component>-NN-<slug>, from..to inclusive) reserved for its feature, above every number on main, in a plan in flight, and in every earlier block. validate on plan/<feature> warns about a ticket of the feature outside it; merge --plan refuses an id already on main.",

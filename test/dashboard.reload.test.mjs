@@ -110,11 +110,11 @@ test("a viewer on main loads a newer version by itself, never outlining Reload, 
     assert.equal(await p.ev('window.__wasStale'), false, "kit-206's outline never showed");
     await checksFrom('/api/view?');
     assert.equal(await said('v3'), 1, 'no reload with nothing new');
-    // a published tree: after one 10 s tick has passed (four reads of the threads: boot's and three
-    // 5 s ticks, started beside it), still only boot's ask
+    // a published tree: after one 10 s tick has passed (10.5 s, enough at any scale: the threads' 5 s
+    // reads rest while presence is live, kit-638, so they no longer count it), still only boot's ask
     await p.send('Page.navigate', { url: `${B}/view/artifact/hint-mock?at=tree:${T}` });
     await soon(`document.documentElement.classList.contains('viewer') && typeof TS === 'object' && TS.at === 'tree:${T}'`, 'the tree in the viewer');
-    await soonView(`__asked.filter((u) => u === '/api/threads').length >= 4`, 'a 10 s tick gone by');
+    await new Promise((r) => setTimeout(r, 10500));
     assert.equal(await p.ev(`__asked.filter((u) => u.startsWith('/api/view?')).length`), 1, 'a tree is never checked');
     assert.equal((await button()).stale, false);
   });

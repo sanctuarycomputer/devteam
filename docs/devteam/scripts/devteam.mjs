@@ -770,9 +770,8 @@ const SETTINGS_DEFAULTS = {
   // same files depend on one another, and ready marks a ready ticket whose touches overlap a running
   // one), not a count per component. A project can still set a number if it wants one.
   max_active_per_component: null,
-  // Planners at once (plan/<feature> branches in flight); null is no cap. Every goal that needs
-  // planning gets one unless its design waits on another goal's (goal set --plan-after). They don't
-  // count against max_active_tickets.
+  // Planners at once (plan/<feature> branches in flight); null is no cap. Every goal that needs planning
+  // gets one unless its design waits on another goal's (goal set --plan-after); not in max_active_tickets.
   max_active_planners: null,
   // The share of the machine's memory (its cgroup cap, else the host's) at or above which a new
   // worker or planner doesn't start (--force does anyway); a resume always does. The machine is
@@ -826,6 +825,7 @@ const SETTINGS_DEFAULTS = {
   chore_idle_days: 3,
   chore_idle_open: 2,
   untracked_after_hours: 24, // hours from the tick's first sight to untracked-work (kit-178); off its shape, 24
+  answer_carry_since: '2026-12-09', // the day R1 reads answers from (kit-577, ANSWER_CARRY_SINCE); off its shape, that
   // Reply budgets (metrics' latency, the reply-slow finding): a first reply to an owner's turn over
   // its budget is slow, and more than reply_slow_turns slow ones in the last 50 is a finding; so is a
   // median hand-off to the supervisor (its turn, or its reply naming it) over handoff_slow_minutes.
@@ -894,7 +894,7 @@ const SETTINGS_DEFAULTS = {
   worktree_copy: [],
   // Run worktree_setup on every session start, even when nothing it installs from changed. Session and chore worktrees only; gate checkouts never.
   worktree_setup_always: false,
-  worker_denied_commands: ['gh pr merge*', 'gh api*', 'git push*main*', 'git push*--force*', 'git push*-f *', 'git push*+*'],
+  worker_denied_commands: ['gh pr merge*', 'gh api*', 'git push*main*', 'git push*--force*', 'git push*-f *', 'git push*+*'], worker_compact_window: null, // both the owner's; the window: workerCompactWindow
   // The thread responder (kit-103): a quick session that answers the owner's thread turns while the
   // supervisor works. The supervisor's switch; false is the rollback (every turn goes to the supervisor).
   // What it runs is the owner's responder_command (OWNER_SETTINGS; unset means agent_command).
@@ -944,7 +944,7 @@ const OWNER_SETTINGS = {
   gates: 'gate-change', worktree_setup: 'gate-change', worktree_files: 'gate-change', generated_regions: 'gate-change',
   autonomy_ceilings: 'governance-edit', agent_command: 'governance-edit', responder_command: 'governance-edit', agent_trust_command: 'governance-edit', resume_command: 'governance-edit', worker_denied_commands: 'governance-edit',
   forge: 'governance-edit', main_branch: 'governance-edit', merge_method: 'governance-edit', merge_admin: 'governance-edit', upstream_repo: 'governance-edit', upstream_sync: 'governance-edit', package_name: 'governance-edit', package_source: 'governance-edit', alpha: 'governance-edit',
-  release: 'governance-edit', secret_commands: 'governance-edit', incident_slots: 'governance-edit', remediations: 'governance-edit', ignored_checks: 'gate-change', usage_sources: 'governance-edit', usage_command: 'governance-edit', model_prices: 'governance-edit', project: 'governance-edit',
+  release: 'governance-edit', worker_compact_window: 'governance-edit', secret_commands: 'governance-edit', incident_slots: 'governance-edit', remediations: 'governance-edit', ignored_checks: 'gate-change', usage_sources: 'governance-edit', usage_command: 'governance-edit', model_prices: 'governance-edit', project: 'governance-edit',
 };
 // The supervisor's own settings the owner may ask for from the dashboard (an owner-setting act the
 // supervisor lands with settings set in its settings chore). Like OWNER_SETTINGS they apply as main
@@ -1009,6 +1009,7 @@ const SETTINGS_WORDS = Object.freeze({
   usage_command: ['Agents and sessions', 'Usage command', "a command that reports spend for a harness the kit can't read", 'hidden'],
   usage_sources: ['Agents and sessions', 'Usage sources', "which agents' own logs spend is read from", 'value'],
   model_prices: ['Agents and sessions', 'Model prices', 'prices for models the kit has none for, or overrides', 'names'],
+  worker_compact_window: ['Agents and sessions', 'Worker compact window', "tokens a worker's context may reach before its agent compacts it, for every worker or a share of them; none leaves the agent's own", 'value'],
   model_tiers: ['Agents and sessions', 'Models for fast and strong tasks', "the model a plan task marked fast, or strong, runs on", 'value'],
   gates: ['Merging and checks', 'Checks before merge', "the commands that must pass at a ticket's head before it merges", 'names'],
   ignored_checks: ['Merging and checks', 'Ignored forge checks', "forge checks merge doesn't wait for", 'value'],
@@ -1033,6 +1034,7 @@ const SETTINGS_WORDS = Object.freeze({
   chore_max_lines: ['Questions and findings', 'A chore outgrown past', 'changed lines under the project folder (mocks and the log left out) a chore may carry before it should be a ticket', 'value'],
   chore_idle_days: ['Questions and findings', 'Ask about an idle chore after', 'days with no progress before you are asked to land, keep or drop a chore (1 to 30); doubled after each Keep it', 'value'],
   chore_idle_open: ['Questions and findings', 'Idle chore questions at once', 'the most questions about idle chores open in your Inbox at one time; 0 asks none', 'value'],
+  answer_carry_since: ['Questions and findings', 'Answers carried out from', "the day (YYYY-MM-DD) from which your answer that approves something stays the supervisor's move until it is carried out", 'value'],
   untracked_after_hours: ['Questions and findings', 'Work no record covers after', 'hours anything in the repo (a branch, worktree, PR, thread or question) may go without a record before it is a finding', 'value'],
   reply_slow_seconds: ['Questions and findings', 'A reply slow after', "seconds to the responder's (or a session's) first reply to your turn before it counts as slow", 'value'],
   supervisor_reply_slow_seconds: ['Questions and findings', "The supervisor's reply slow after", 'seconds to the supervisor\'s first reply to your turn (every turn, with the responder off) before it counts as slow', 'value'],
@@ -1067,6 +1069,7 @@ const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'str
 const SETTING_SHAPES = Object.freeze({
   ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'auto_start_max_load', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'chore_max_lines', 'chore_idle_days', 'chore_idle_open', 'untracked_after_hours', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
   background_work_max_hours: (v) => Number.isFinite(v) && v >= 0,
+  answer_carry_since: (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().startsWith(v),
   review_build_ionice: (v) => ['low', 'idle', 'off'].includes(v),
   review_build_nice: (v) => Number.isInteger(v) && v >= 0 && v <= 19,
   review_build_jobs: (v) => v === null || (Number.isInteger(v) && v >= 0 && v <= 256),
@@ -1092,6 +1095,7 @@ const SETTING_SHAPES = Object.freeze({
   main_branch: settingName, tmux_session: settingName, project: settingName,
   usage_sources: settingLines, ignored_checks: settingLines, split_files: settingLines, worktree_files: settingLines, worker_denied_commands: settingLines,
   autonomy_ceilings: (v) => isObj(v) && Object.entries(v).every(([k, n]) => /^[a-z0-9-]{1,60}$/.test(k) && [1, 2, 3].includes(n)),
+  worker_compact_window: (v) => workerCompactWindowProblem(v) === null,
   // { fast, strong }: each a model name as the harness takes it (letters, digits, . _ : / -)
   model_tiers: (v) => isObj(v) && Object.keys(v).every((k) => ['fast', 'strong'].includes(k)) && Object.values(v).every((n) => typeof n === 'string' && /^[A-Za-z0-9._:\/-]{1,80}$/.test(n)),
 });
@@ -1263,6 +1267,54 @@ function ownerSettingsChanged(base, head) {
       return { v };
     } catch { return null; }
   }
+}
+// What a PR lands for the owner's settings (kit-334): the commit or tree whose settings.md and kit
+// scripts go onto main when sha merges onto main under method, for ownerSettingsChanged(main, ref).
+// Every owner key is then judged on what lands against main as it is now, never merge base to head:
+// a branch that only repeats a key, or adds a copy of the block, would otherwise put back a value the
+// owner changed on main since, with no answer. { ref } or { problem }, as recurringRegistry.landing
+// reads the jobs (kit-162), each git call bounded (recurringRegistry.git):
+// - under rebase each commit is replayed and a merge commit is dropped: a merge commit since main is
+//   refused; with none, the head holding main lands its own tree, and a branch behind main whose
+//   commits never touch settings.md or a kit script lands main's; any other is refused;
+// - the head holds main: its own tree lands;
+// - behind at one merge base, the branch not touching settings.md or a kit script since: main's land;
+// - else the tree git merge-tree builds with the kit's landing flags (MERGE_FLAGS, landCode's), git
+//   2.38 or later; a conflict, an older git, a failure or a timeout is refused.
+function ownerSettingsLanding(main, sha, method) {
+  const g = recurringRegistry.git;
+  const rel = `${projectRel}/settings.md`;
+  const scripts = kitRel.startsWith('..') ? null : `${kitRel ? `${kitRel}/` : ''}scripts`;
+  const spec = [`:(top)${rel}`, ...(scripts ? [`:(top)${scripts}/*.mjs`] : [])];
+  const cant = (what, r) => ({ problem: `owner settings: git ${what} ${recurringRegistry.why(r)}, so the kit can't tell which owner settings this PR lands; check again` });
+  const names = (r) => r.out.split('\0').some((n) => n.trim() !== '');
+  const anc = g(['merge-base', '--is-ancestor', main, sha]);
+  if (anc.timedOut || ![0, 1].includes(anc.status)) return cant('merge-base --is-ancestor', anc);
+  if (method === 'rebase') {
+    // a merge commit is never replayed, and git log's history simplification can hide a commit
+    // behind one, so any merge commit since main is refused first (as kit-162's landing does)
+    const m = g(['rev-list', '--merges', `${main}..${sha}`]);
+    if (!m.ok) return cant('rev-list --merges', m);
+    if (m.out.trim()) return { problem: 'owner settings: merge_method is rebase and this branch has merge commits since main, so the owner settings it lands can\'t be told; rebase it onto main instead' };
+    if (anc.status === 0) return { ref: sha };
+    const l = g(['log', '--no-renames', '--no-relative', '--ignore-submodules=none', '--format=', '--name-only', '-z', `${main}..${sha}`, '--', ...spec]);
+    if (!l.ok) return cant('log', l);
+    if (!names(l)) return { ref: main };
+    return { problem: "owner settings: merge_method is rebase, and this branch doesn't contain main's tip and changes settings.md or the kit's scripts, so the owner settings it lands can't be told; rebase it onto main" };
+  }
+  if (anc.status === 0) return { ref: sha };
+  const mb = g(['merge-base', '--all', main, sha]);
+  if (mb.timedOut || ![0, 1].includes(mb.status)) return cant('merge-base --all', mb);
+  const bases = mb.status === 0 ? mb.out.split('\n').filter(Boolean) : [];
+  if (bases.length === 1) {
+    const d = g(['diff', '--no-renames', '--no-relative', '--ignore-submodules=none', '--name-only', '-z', bases[0], sha, '--', ...spec]);
+    if (!d.ok) return cant('diff', d);
+    if (!names(d)) return { ref: main };
+  }
+  const t = g([...recurringRegistry.MERGE_FLAGS, 'merge-tree', '--write-tree', '--no-messages', main, sha]);
+  if (t.ok) return { ref: t.out.trim().split('\n')[0] };
+  if (t.status === 1 && !t.timedOut && !t.overflow) return { problem: `owner settings: ${sha.slice(0, 12)} does not merge cleanly onto main, so the owner settings it would land can't be read; merge main into the branch and ask again` };
+  return { problem: gitTooOld() ? `owner settings: git ${gitVersion()} has no merge-tree --write-tree (it needs 2.38), so the owner settings this PR lands can't be read; merge main into the branch, or upgrade git` : cant('merge-tree --write-tree', t).problem };
 }
 // Adding a gate is the supervisor's call when it only adds (constitution.md §4: development-only
 // tools are the supervisor's): a new check makes merges stricter, never looser. A gate's command runs
@@ -7209,6 +7261,13 @@ function cmdValidate() {
           const cur = (o.milestones ?? []).length ? currentMilestone(o) : null;
           const mine = (f.preconditions ?? []).filter((p) => p.startsWith(`${g}#`)).map((p) => Number(p.split('#')[1]));
           const at = (n) => o.milestones.findIndex((m) => m.preconditions.includes(n)) + 1;
+          // A feature for a ready goal says which of its preconditions it makes true; with none,
+          // goal check counts them all unplanned and metrics reads the goal as idle (planning.md §3).
+          // A plan PR (strict) is refused it; a landed feature is history and warns.
+          if (o.status === 'ready' && (o.preconditions ?? []).length && !mine.length) {
+            const ns = cur?.preconditions?.length ? cur.preconditions : o.preconditions.map((_, i) => i + 1);
+            (flags.strict && (!landed || fid === planFeature) ? errors : warnings).push(`feature ${fid} names goal ${g} but none of its preconditions, so goal check counts them all unplanned; name the ones it makes true: feature set ${fid} --json '{"preconditions":[${ns.map((n) => `"${g}#${n}"`).join(', ')}]}', or, if it makes none of them true, drop ${g} from its goals (planning.md §3)`);
+          }
           if (cur && mine.length && mine.every((n) => at(n) > cur.n)) warnings.push(`feature ${fid} serves only milestone ${Math.min(...mine.map(at))} of ${g}, but milestone ${cur.n} is current; plan it once milestone ${cur.n} is met unless it is on the current milestone's critical path`);
         }
       }
@@ -7293,6 +7352,7 @@ function cmdValidate() {
     { const p = autoStartLoadProblem(s.auto_start_max_load); if (p) errors.push(p); }
     { const p = suspendIdleProblem(s.suspend_idle_minutes); if (p) errors.push(p); }
     { const p = backgroundWorkProblem(s.background_work_max_hours); if (p) errors.push(p); }
+    { const p = workerCompactWindowProblem(s.worker_compact_window); if (p) errors.push(p); }
     // IT-1: a thread's own session (owner_sessions, session_idle_minutes, session_max_live)
     if (s.owner_sessions !== undefined && typeof s.owner_sessions !== 'boolean') errors.push(`settings.owner_sessions is ${JSON.stringify(s.owner_sessions)}: true (each owner thread gets an agent session of its own) or false`);
     if (s.session_idle_minutes !== undefined && !SETTING_SHAPES.session_idle_minutes(s.session_idle_minutes)) errors.push(`settings.session_idle_minutes is ${JSON.stringify(s.session_idle_minutes)}: the minutes a thread's session sits idle before it sleeps, a whole number from 1 to 1440`);
@@ -8117,7 +8177,7 @@ function cmdStatus() {
     const waitsOn = deps.length ? ` WAITING ON ${deps.join(', ')} TO MERGE` : ' WAITING ON SUPERVISOR';
     // in its repo's merge line (mergeLines); alone in it, it waits on the supervisor like any other
     const q = mergeLines().get(r.id);
-    const line = !q ? null : q.of === 1 ? (r.minutes_silent > stale ? ' WAITING ON SUPERVISOR TO MERGE' : '') : ` WAITING TO MERGE: ${q.n} of ${q.of}, ${q.landed ? `last landing ${moveAgeWords(isoOf(q.landed))} ago` : 'none landed yet'}${q.stopped ? ', STALLED' : ''}`;
+    const line = q ? mergeLineStatus(q, r.minutes_silent > stale) : null;
     const flag = r.waiting ? ` WAITING ON A ${r.waiting.kind === 'limit' ? 'USAGE LIMIT' : 'PROMPT'}: ${r.waiting.line}` : held ? ` HELD: ${held}` : line !== null ? line : isStale ? ' STALE' : waiting && r.minutes_silent > stale ? waitsOn : r.minutes_silent > stale && !['done', 'parked'].includes(r.phase) && !r.merge_sha && !r.not_started && backgroundWork(r.id, r.minutes_silent) ? ` WORKING IN THE BACKGROUND: ${backgroundWork(r.id, r.minutes_silent)}` : '';
     const shown = r.not_started && !held && !r.waiting ? '  [not started: no window or worktree]' : `  [${r.phase}${r.task ? ` ${r.task}` : ''}, ${r.minutes_silent}m${flag}]`;
     // suspended while it waits (suspend_idle_minutes): its agent is down on purpose
@@ -8458,6 +8518,12 @@ function graphEdit(type, idRe) {
     if (inc && d.scope && sevScope(incidentSeverity(inc)) !== d.scope) die(`${d.id} was decided at ${d.scope}; ${inc.id} is ${sevScope(incidentSeverity(inc))} now: decide again`);
   }
   if (sub === 'set' && logGet(id)?.type !== type) die(`no ${type} ${id}`);
+  // an incident fix is always a fix ticket (kit-820): the kit follows only kind fix to its release and
+  // check, so a ticket a live incident-fix decision names is added as kind fix, and never changed to another kind
+  if (type === 'ticket' && (sub === 'add' || (body.kind !== undefined && body.kind !== logGet(id)?.kind)) && body.kind !== 'fix') {
+    const d = logObjects('decision').find((x) => x.class === 'incident-fix' && (x.refs ?? []).includes(id) && liveDecision(x));
+    if (d) die(`${id} is named by incident-fix decision ${d.id}, and an incident fix is a fix ticket, so its release and check are followed: ${sub === 'add' ? `add it as kind fix: ticket add ${id} --json '{"kind":"fix",…}' --decision ${d.id}` : 'it stays kind fix'} (a wrong decision is corrected first)`);
+  }
   // home and devteam name the repo that holds the kit and the kit's own line
   if (type === 'ticket' && RESERVED_LINKS.includes(body.component)) die(`component "${body.component}" is reserved (reserved: ${RESERVED_LINKS.join(', ')}): home is the repo that holds the kit, devteam the kit's own files; plan the ticket under another component`);
   // a mistyped feature can't be corrected afterwards (a ticket's feature is fixed), so it's caught here
@@ -8466,6 +8532,9 @@ function graphEdit(type, idRe) {
   if (type === 'ticket' && Array.isArray(body.from)) {
     const gone = [...new Set(body.from.filter((x) => typeof x === 'string' && x.startsWith('k-') && logGet(x)?.type !== 'knowledge'))];
     if (gone.length) die(`from: ${gone.join(', ')} ${gone.length === 1 ? 'names' : 'name'} no knowledge record in this log (a lesson from elsewhere: record it here first (knowledge add), then cite that id)`);
+    // and an o- id a follow-up (kit-574): citing it takes it off the supervisor's list until the ticket ends
+    const notFu = [...new Set(body.from.filter((x) => typeof x === 'string' && x.startsWith('o-') && !isFollowUp(x)))];
+    if (notFu.length) die(`from: ${notFu.join(', ')} ${notFu.length === 1 ? 'names' : 'name'} no follow-up in this log (an o- id in from is a follow-up observation: observe --kind follow-up)`);
   }
   // a held body is held to ticket hold's rule (holdCause): a cause, a date in range, no wait on itself
   if (type === 'ticket') {
@@ -9083,6 +9152,7 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
       src = { ref: recSha };
     } else if (R.projectInRepo) src = R.name === 'home' ? { ref: sha } : { ref: sha, repo: R };
   }
+  let verSeen = null;
   if (H && !recSha && recordsArg !== null) fails.push(`no records for ${id} in home: commit them under ${projectRel}/tickets/${id}/ on home's ticket/${id}`);
   if (H && recSha) fails.push(...recordsBranchFails(id, recSha));
   if (!H || recSha) {
@@ -9092,6 +9162,7 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
   if (read('plan.md') === null) fails.push('plan.md missing at this head');
   else if (approvals && !approvalOf(id, 'approve-plan')) fails.push('plan not approved (the supervisor logs act --class approve-plan --refs <id>)');
   const verText = read('verification.md');
+  verSeen = verText;
   if (verText === null) fails.push('verification.md missing: a table with a row per done-when, the command run and its result');
   else {
     const rows = verText.split('\n').filter((l) => /^\|/.test(l.trim()) && !/^\|\s*-/.test(l.trim())).length - 1;
@@ -9151,6 +9222,15 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
   // a row whose cell count differs from its header reads fine here, but not to a reviewer, and dispose
   // refuses it: say how to fix its shape, then fill it
   for (const r of reviews) for (const f of r.findings) if (f.cells) warn(`${r.file} ${f.id}: its row has ${f.cells} cells and the header ${f.width}, so dispose refuses it: ${f.cells > f.width ? 'a "|" inside a cell (a code span too) splits it; escape each as "\\|" (or remove a stray cell)' : 'a cell is missing (an empty Disposition is a cell too, "| |"); add it'}, then fill its Disposition with devteam.mjs dispose ${'<ticket>'} ${r.file} ${f.id} "fixed"`);
+  }
+  // kit-575: a deferral in the process's own words merges only once a follow-up names the ticket. On a
+  // forge's CI the follow-up may be in a log that hasn't landed: a warning there; merge refuses.
+  if (!finals) {
+    const followedUp = logObjects('observation').some((o) => o.kind === 'follow-up' && o.subject === id);
+    for (const f of deferralFails(id, { verification: verSeen, body, doneWhen: t.done_when ?? [] }, followedUp)) {
+      if (forge) warn(`${f} (on a forge's CI the follow-up may be in a log that hasn't landed yet: merge checks it)`);
+      else fails.push(f);
+    }
   }
   const base = R.mainRef() && sha ? R.git(['merge-base', R.mainRef(), sha]) : null;
   if (R.commonDir && !base) fails.push(`cannot resolve main branch "${R.settings.main_branch}"${R.name === 'home' ? '' : ` in ${R.name}`}; footprint not checked`);
@@ -9215,6 +9295,188 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
     else if (owd.none && (t.one_way_doors ?? []).length) fails.push('the ticket lists one-way doors but the PR body says "None."; link the owner\'s answer');
   }
   return fails;
+}
+// The deferral gate (kit-575; design every-wait-names-its-cause-and-every-put, "Merge refuses an
+// unrecorded deferral"): the process's own two phrases for putting work off, "deferred to beta" in
+// verification.md and "withheld until" there, in a done-when or in the PR body, each where it is used
+// as a deferral and no follow-up observation names the ticket (followedUp). Not a use (ruling
+// m-20261209-131155817-supervisor; spec-1 F1 to F6):
+//   - a mention: the phrase inside quotes of at most 30 characters, or a code span (not on a heading);
+//   - a negation before it, in its clause's last comma part: nothing, none or no (after "there is",
+//     optionally), then nothing more or up to six plain words ending in is, are, was, were, be,
+//     been, gets or got, each starting with a letter or digit, none of them a connective such as
+//     so, because, and or means (a cause between
+//     makes it a use) ("Nothing in this ticket is deferred to beta"); or not or never just before it;
+//   - none, nothing or n/a right after it, ending the clause or followed by , : ( or a dash
+//     ("Deferred to beta: none.");
+//   - a table cell that is the phrase alone: a header (the separator row follows), or the row's
+//     first cell, a label, whose next cell (not the row's end) is empty, none, nothing, n/a, no or a dash;
+//   - a heading: its section empty (the next heading is no deeper), or starting with None, Nothing
+//     or N/A and at most two more words in its first clause ("Nothing here.").
+// beyond, except, excluding, but, besides, other than, apart from or aside from anywhere in the clause, or in a heading's
+// first line, makes it a use, negation or not ("Deferred to beta: none, except the push path").
+// Each line loses *, _, soft hyphens, zero-width characters and &nbsp; first. Every use in a clause
+// is judged. Clauses end at . ! ? ; and a table's |. A phrase broken across two lines is not read.
+// One fail line naming every place, or none.
+function deferralFails(id, { verification = null, body, doneWhen = [] }, followedUp) {
+  if (followedUp) return [];
+  const MARK = String.raw`[\s\-*+>_|#\d.)(\[\]]*`;
+  const NEG = '(?:nothing|none|no)';
+  const LEAD = new RegExp(`^${MARK}(?:there(?:\\s+(?:is|are|was|were)|'s|\u2019s)\\s+)?${NEG}(?:(?:\\s+(?!(?:so|hence|thus|therefore|because|since|and|as|or|then|while|when|until|which|that|means|meant|meaning|for|if|ergo|consequently|thereby|accordingly)\\b)\\w[\\w'\u2019-]*){0,5}\\s+(?:is|are|was|were|be|been|gets|got))?\\s*$`, 'i');
+  const NOT_BEFORE = /\b(?:not|never)\s*$/i;
+  const NONE_AFTER = /^[\s*_]*(?:[:\u2014\u2013-][\s*_]*)?(?:none|nothing|n\/a)[\s*_]*(?:$|[,:(\u2014\u2013-])/i;
+  const EXCEPT = /\b(?:beyond|except|excluding|but|besides|other\s+than|apart\s+from|aside\s+from)\b/i;
+  const SECTION_NONE = new RegExp(`^${MARK}(?:none|nothing|n\\/a)(?:\\s+[\\w'\u2019-]+){0,2}[\\s*_)]*$`, 'i');
+  const CELL_NONE = /^(?:[\s*_]*(?:none|nothing|n\/a|no|-|\u2014|\u2013))?[\s*_.]*$/i;
+  const HEADING = /^\s{0,3}(#{1,6})\s/;
+  const SEP = /^\s*(?:\|\s*)?:?-{3,}/;
+  const PHRASES = [['deferred to beta', /deferred[\s-]+to[\s-]+beta\b/i], ['withheld until', /withheld[\s-]+until\b/i]];
+  const blank = (l) => l.replace(/`[^`\n]*`|"[^"\n]{0,30}"|\u201c[^\u201d\n]{0,30}\u201d|\u2018[^\u2019\n]{0,30}\u2019|(?<!\w)'[^'\n]{0,30}'(?!\w)/g, (m) => ' '.repeat(m.length));
+  // a use if any match in the clause is one: a negated first match doesn't cover a second
+  const used = (clause, re) => {
+    const all = [...clause.matchAll(new RegExp(re.source, 'gi'))];
+    if (!all.length) return false;
+    if (EXCEPT.test(clause)) return true;
+    return all.some((m) => {
+      const pre = clause.slice(0, m.index), post = clause.slice(m.index + m[0].length);
+      if (LEAD.test(pre.split(',').pop()) || NOT_BEFORE.test(pre)) return false;
+      return !NONE_AFTER.test(post);
+    });
+  };
+  // emphasis, soft hyphens, zero-width characters and &nbsp; go before matching, so markup can't split the phrase
+  const plain = (l) => l.replace(/&nbsp;/gi, ' ').replace(/[*_\u00ad\u200b-\u200d\u2060\ufeff]/g, '');
+  // the 1-based lines of text that use the phrase re as a deferral
+  const uses = (text, re) => {
+    const raw = String(text ?? '').split('\n').map(plain);
+    const at = [];
+    raw.forEach((r, i) => {
+      const h = r.match(HEADING);
+      const l = h ? r : blank(r);
+      if (!re.test(l)) return;
+      if (h) {
+        let j = i + 1;
+        while (j < raw.length && !raw[j].trim()) j++;
+        const next = raw[j]?.match(HEADING);
+        if (j >= raw.length || (next && next[1].length <= h[1].length)) return;
+        if (!next && !EXCEPT.test(raw[j]) && SECTION_NONE.test(raw[j].split(/[.:;!?|\u2014\u2013]|\s-\s/)[0])) return;
+        at.push(i + 1);
+        return;
+      }
+      if (/^\s*\|/.test(l)) {
+        const cells = l.split('|');
+        const header = SEP.test(raw[i + 1] ?? '');
+        const hit = cells.some((c, k) => {
+          if (!re.test(c)) return false;
+          if (c.replace(re, '').replace(/[\s*_:?]/g, '') === '') return !(header || (k === 1 && k + 1 < cells.length - 1 && CELL_NONE.test(cells[k + 1])));
+          return c.split(/[.!?;]/).some((x) => used(x, re));
+        });
+        if (hit) at.push(i + 1);
+        return;
+      }
+      if (l.split(/[.!?;]/).some((x) => used(x, re))) at.push(i + 1);
+    });
+    return at;
+  };
+  const where = [];
+  for (const [phrase, re] of PHRASES) for (const n of verification === null ? [] : uses(verification, re)) where.push(`verification.md line ${n} says "${phrase}"`);
+  (Array.isArray(doneWhen) ? doneWhen : []).forEach((d, i) => { if (uses(d, PHRASES[1][1]).length) where.push(`done-when ${i + 1} says "withheld until"`); });
+  for (const n of body === undefined ? [] : uses(body, PHRASES[1][1])) where.push(`the PR body line ${n} says "withheld until"`);
+  if (!where.length) return [];
+  return [`${where.join('; ')} with no follow-up naming ${id}: record what is put off, and why, with observe --kind follow-up --subject ${id} --detail "…" (the supervisor's to ticket, ask or rule out)`];
+}
+// When a ticket's finals approved it, if they approve its branch now by check-ticket's own review test,
+// at its local tip and at origin's; else null. { first: when every track first approved it, which
+// nothing later restarts; oks: each approval since the last CHANGES }, by the author date of the commit
+// that added the record, or its committer date or now if earlier. Kept per tip and kit release in the
+// git facts, a yes (or a fix) for that release and a no until main moves, so only a new tip costs git
+// calls. Merge never reads it: it runs the whole check again. Finals that approved the branch as it stood
+// before a fix (fixedSince) add fixed and committed: when that fix was made.
+function finalsHold(t) {
+  const { id } = t;
+  const R = factsRepo(id);
+  if (!R?.commonDir) return null;
+  const rec = recordsHomeSetting(t) && homeRecordsRef(id) ? resolveCommit(homeRecordsRef(id)) : null;
+  const main = R.mainLog()[0]?.sha ?? '';
+  const at = (sha) => {
+    // the kit's release is in the key, so a release that tightens the check asks again
+    const k = `f\0${loadSettings().upstream_base ?? ''}\0${R.commonDir}\0${id}\0${t.risk}\0${sha}\0${rec ?? ''}`;
+    const kept = factGet(k);
+    if (kept?.oks || kept?.late || kept === main) return kept.late ?? (kept.oks ? kept : null);
+    const H = recordsInHome(t, { at: sha });
+    const passes = (c) => !checkTicket(id, { sha: c, finals: true, inHome: H, ...(H ? { records: rec } : {}) }).length;
+    const approved = (c) => approvedAt(H ? repo('home') : R, H ? rec : c);
+    if (H && !rec) { factSet(k, main); return null; }
+    if (passes(sha)) { const v = approved(sha); factSet(k, v ?? main); return v; }
+    const fix = fixedSince(t, R, sha, H, passes);
+    const late = fix ? { ...approved(fix.base), fixed: fix.at, committed: fix.committed } : null;
+    factSet(k, late?.oks ? { late } : main);
+    return late?.oks ? late : null;
+  };
+  const approvedAt = (G, sha) => {
+    const added = new Map();
+    let d;
+    // newest first, so a record keeps the date it was first added. Its date is the least of the author
+    // date, the committer date and now: a rebase or cherry-pick only moves the committer date later, and
+    // a future date (clock skew, GIT_AUTHOR_DATE, a hand edit) would hide a stopped line and delay the exit.
+    const now = Date.now();
+    for (const l of (G.git(['log', '-m', '--no-renames', '--diff-filter=A', '--format=@%aI %cI', '--name-only', sha, `^${G.mainRef()}`, '--', `:(top)${G.projectRel}/tickets/${id}/reviews`]) ?? '').split('\n')) if (l.startsWith('@')) d = Math.min(now, ...l.slice(1).split(' ').map((x) => Date.parse(x) || now)); else if (l) added.set(path.basename(l), d);
+    const finals = ticketReviews(id, { ref: sha, repo: G, inHome: G !== R }).filter((r) => r.stage === 'final' && added.has(r.file)).sort((a, b) => added.get(a.file) - added.get(b.file) || a.pass - b.pass);
+    let first = null, oks = [];
+    finals.forEach((r, i) => {
+      const latest = latestPerTrack(finals.slice(0, i + 1), 'final');
+      if (r.verdict !== 'APPROVE') oks = [];
+      else if (latest.every((x) => x.verdict === 'APPROVE') && new Set(latest.map((x) => x.reviewer).filter(Boolean)).size >= (t.risk === 'high' ? 2 : 1)) { oks.push(added.get(r.file)); first ??= added.get(r.file); }
+    });
+    return oks.length ? { first, oks } : null;
+  };
+  const tips = [...new Set(['heads', 'remotes/origin'].map((r) => R.resolveCommit(`refs/${r}/ticket/${id}`)).filter(Boolean))].map(at);
+  return tips.every(Boolean) ? tips.sort((a, b) => (b.fixed ?? 0) - (a.fixed ?? 0))[0] ?? null : null;
+}
+// A fix since the finals: { base, at, committed }, or null. Only when the tip's latest finals all
+// approve with enough distinct reviewers (else no base can pass). base: the last commit that adds a
+// review record (records in home: the newest of its finals' reviewed heads), an ancestor of the tip,
+// where its finals pass check-ticket's review test in full (passes). Its records since may change only
+// harmlessly: a record filled in (fillInOnly: a disposition given, as dispose writes), a test proof
+// added (no approving final cites it), rulings copied under a draft's Rulings section (sameDraft;
+// worker.md §7), and verification.md, the fix's own evidence the confirm reads; anything else (a
+// verdict or finding edited, the spec changed) voids them. The commits since base that aren't merges
+// and change code (more than the ticket's records) are the fix: at, the newest by the earlier of author and committer dates (an
+// amend keeps the first), for the ruling; committed, the newest committer date, for the answer.
+function fixedSince(t, R, sha, H, passes) {
+  const latest = latestPerTrack(ticketReviews(t.id, H ? { ref: resolveCommit(homeRecordsRef(t.id)), inHome: true } : { ref: sha, repo: R }), 'final');
+  if (!latest.length || latest.some((r) => r.verdict !== 'APPROVE' || !r.sha) || new Set(latest.map((r) => r.reviewer).filter(Boolean)).size < (t.risk === 'high' ? 2 : 1)) return null;
+  const dir = `${R.projectRel}/tickets/${t.id}/`;
+  const from = H ? (R.git(['rev-list', '--no-walk', '--date-order', ...new Set(latest.map((r) => r.sha))]) ?? '').split('\n') : [R.git(['log', '-1', '--diff-filter=A', '--format=%H', sha, '--', `:(top,glob)${dir}reviews/**/*.md`])];
+  const base = from.filter((c) => c && c !== sha && R.git(['merge-base', '--is-ancestor', c, sha]) !== null).find(passes);
+  if (!base) return null;
+  const blob = (c, f) => R.git(['rev-parse', '--verify', '-q', `${c}:${f}`]) || null;
+  const harmless = ([st, f]) => { const rel = f.slice(dir.length); return rel === 'verification.md' || (rel.startsWith('reviews/') ? (st === 'A' && /^reviews\/proofs\/[^/]+\.(?:json|tap)$/.test(rel)) || (st === 'M' && rel.endsWith('.md') && fillInOnly(R.git(['show', `${base}:${f}`]), R.git(['show', `${sha}:${f}`]))) : st === 'M' && rel.endsWith('.md') && sameDraft(R, blob(base, f), blob(sha, f))); };
+  if (!H && !(R.git(['diff', '--name-status', '--no-renames', base, sha, '--', `:(top)${dir}`]) ?? '').split('\n').filter(Boolean).map((l) => l.split('\t')).every(harmless)) return null;
+  const dates = (R.git(['log', '--no-merges', '--format=%aI %cI', `${base}..${sha}`, `^${R.mainRef()}`, '--', ':(top)', `:(top,exclude)${dir}`]) ?? '').split('\n').filter(Boolean).map((l) => l.split(' ').map(Date.parse));
+  return dates.length ? { base, at: Math.max(...dates.map(([a, c]) => Math.min(a, c))), committed: Math.max(...dates.map(([, c]) => c)) } : null;
+}
+// A ticket's place in its repo's merge line (mergeLines): { at, confirming }, at Infinity when out.
+// Approved at its head: its first approval or merge-request since the supervisor's last ruling to it.
+// Fixed since its finals (finalsHold's fixed): the supervisor has answered a message of its with info
+// since the fix was committed, and the fix was made after the last ruling before that answer; its
+// place, the first message so answered. A ruling since the answer (the confirm's) leaves it in line,
+// confirming: the latest such ruling's time.
+function linePlace(id, ok, told) {
+  const times = (kind, who) => told.filter((m) => m.kind === kind && m[who] === id).map((m) => Date.parse(m.created_at));
+  const rulings = times('ruling', 'to');
+  if (ok.fixed === undefined) {
+    const ruled = Math.max(0, ...rulings);
+    return { at: Math.min(...[...ok.oks, ...times('merge-request', 'created_by')].filter((x) => x >= ok.oks[0] && x > ruled)), confirming: null };
+  }
+  const msgs = logObjects('message');
+  const infos = msgs.filter((m) => m.kind === 'info' && m.re && m.to === id && m.created_by === 'supervisor' && Date.parse(m.created_at) >= ok.committed);
+  const answered = Math.min(...infos.map((m) => Date.parse(m.created_at)));
+  const ruled = Math.max(0, ...rulings.filter((x) => x < answered));
+  if (!(ok.fixed > ruled)) return { at: Infinity, confirming: null };
+  const re = new Set(infos.map((m) => m.re));
+  const at = Math.min(...msgs.filter((m) => m.created_by === id && re.has(m.id)).map((m) => Date.parse(m.created_at)).filter((x) => x >= ok.oks[0] && x > ruled));
+  const since = rulings.filter((x) => x > answered);
+  return { at, confirming: since.length ? Math.max(...since) : null };
 }
 // Each generated region's check whose glob matches a changed file, run once per distinct check (in
 // setting order) on the merge result: a worktree of a commit holding landingTree's tree (parents main
@@ -9455,12 +9717,189 @@ function artifactRule(sha) {
   const pre = `${ARTIFACTS_REL}/`;
   const slugs = [...new Set(changedFiles(base, sha).filter((f) => f.startsWith(pre)).map((f) => f.slice(pre.length).split('/')[0]))];
   const fails = [];
+  const cleared = privateCleared(base, sha);
   for (const s of slugs) {
     const entries = treeEntries(sha, `${ARTIFACTS_REL}/${s}`);
     if (!entries.length) continue; // removed: deleting an artifact is a PR that removes its folder
-    fails.push(...artifactProblems(s, entries).errors.map((e) => `${pre}${e}`));
+    const p = artifactProblems(s, entries);
+    fails.push(...p.errors.map((e) => `${pre}${e}`), ...[privatePublished(s, p.manifest)].filter(Boolean).map((e) => `${pre}${e}`));
   }
+  if (cleared.problem) fails.push(`${pre}: ${cleared.problem}`);
+  // a copy is never the owner's to approve: the ways out are the ones that land
+  const copies = cleared.copies;
+  for (const c of copies.slice(0, 6)) fails.push(`${c.dest}: holds ${c.by === 'bytes' ? 'a copy of' : 'most of the lines of'} ${c.src}, which is private, in ${c.dest.slice(pre.length).split('/')[0]}, which isn't private where this lands, and no answer lands a copy. Remove or change those lines (or that file) here; or take them out of ${c.src} first, in a PR of its own, then add them here once that is on main; or the owner publishes ${c.slug} itself, in a PR of its own (${privateClearAsk(c.slug)})`);
+  if (copies.length > 6) fails.push(`and ${copies.length - 6} more copies of private files: the same way out`);
+  // one answer lands one change: two flags cleared in one PR are one question naming both
+  // the owner judges publishing what it holds: the question names each file matching another private one
+  const unasked = cleared.filter((x) => !logObjects('question').some((q) => privateClearAnswer(q.id, x, cleared.matches) && !answerUsed(q.id)));
+  if (unasked.length) fails.push(`${unasked.map((s) => `${pre}${s}`).join(', ')}: ${unasked.length > 1 ? 'clear' : 'clears'} "private", which only the owner does${cleared.matches.length ? ` (the question names what matches other private artifacts: ${cleared.matches.map((m) => `${m.dest} matches ${m.src}`).join('; ')})` : ''}: ask ${privateClearAsk([...cleared])}${unasked.length > 1 ? ' (one question naming them all: merge takes one --approved)' : ''}, and once the owner says yes, merge --approved <qid>`);
   return fails;
+}
+// Private artifacts (supervisor.md, Artifacts): never one with a published copy on record (the owner
+// takes it down first), and the flag cleared only with the owner's yes to a governance-edit
+// question whose change is exactly that: {"artifacts":{"<slug>":{"private":false}}}, used once.
+const privatePublished = (slug, m) => (m?.private && publishRecords().get(slug)?.what === 'publish' ? `${slug}: private, but the log records it published: the owner takes it down first (artifact unpublish ${slug} --owner, the Library's Unpublish or Forget)` : null);
+const privateClearAsk = (slugs) => `a governance-edit question with --change '${JSON.stringify({ artifacts: Object.fromEntries([slugs].flat().map((s) => [s, { private: false }])) })}' --recommendation Yes`;
+// The private artifacts this PR clears in place: private on main and, in the tree it lands (main
+// merged with the head), changed by it and not private; the owner's to approve (merge, owner
+// settings). Each file a copy or a match is judged by is checked against the private artifacts' files
+// on main and at the merge-base (a file new in this PR was never private anywhere; .css is styling,
+// no one's content), less what a public artifact holds on main (public already): the same bytes, or
+// 80% of one's own lines (copyLines). .copies: what the PR adds or changes in an artifact that isn't
+// private where it lands, never the owner's to approve; .matches: the files of one it clears in place
+// that it doesn't change, which the clearing question names (the owner judges publishing them). Each
+// is { slug, src, dest, by }. A source held only at the merge-base, or by one that isn't private on
+// main now, is .problem (merge main first), as is any read that fails: nothing is taken as judged that
+// wasn't (fail closed). Judged whenever the branch, or main since its base, changed anything under
+// artifacts/, and there is a private artifact on main or at the merge-base. With asking (slugs), the
+// matches of those artifacts on main, for the clearing question.
+function privateCleared(base, sha) {
+  const main = mainRef() ?? base;
+  return memo(`privateCleared\0${base}\0${sha}\0${mainSha() ?? main}`, () => {
+    try { return privateJudge(base, sha, main); } catch (e) {
+      if (!(e instanceof GitReadError)) throw e;
+      return Object.assign([], { copies: [], matches: [], problem: `can't judge private artifacts: ${e.message}` });
+    }
+  });
+}
+function privateJudge(base, sha, main, asking) {
+  const pre = `${ARTIFACTS_REL}/`;
+  const short = (r) => String(r).slice(0, 12);
+  const must = (v, what) => { if (v === null || v === undefined) throw new GitReadError(`could not read ${what}; check again, or merge main into the branch`); return v; };
+  const names = (a, b) => must(git(['diff', '-z', '--name-only', '--no-renames', a, b, '--', `${ARTIFACTS_REL}/`], mainRoot), `what changed under ${pre} from ${short(a)} to ${short(b)}`).split('\0').filter(Boolean);
+  const result = (flags, copies = [], matches = [], problem) => Object.assign(flags, { copies, matches, problem });
+  if (!asking && !names(base, sha).length && !names(base, main).length) return result([]);
+  // each ref's artifacts: slug → its non-empty files (the empty blob aside), and the slugs whose
+  // artifact.json says private, read by blob (one manifest is read once, whatever ref holds it)
+  const EMPTY = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391';
+  const trees = new Map(), manifests = new Map();
+  const tree = (r) => {
+    if (trees.has(r)) return trees.get(r);
+    const m = new Map();
+    for (const l of must(git(['ls-tree', '-r', '-z', r, '--', `${ARTIFACTS_REL}/`], mainRoot), `the artifacts at ${short(r)}`).split('\0').filter(Boolean)) {
+      const tab = l.indexOf('\t');
+      const [mode, type, oid] = l.slice(0, tab).split(' ');
+      const p = l.slice(tab + 1).slice(pre.length), s = p.split('/')[0];
+      if (type === 'blob' && oid !== EMPTY) { if (!m.has(s)) m.set(s, []); m.get(s).push({ path: p, mode, oid }); }
+    }
+    const own = [...m.entries()].map(([s, es]) => es.find((e) => e.path === `${s}/artifact.json`)?.oid).filter((o) => o && !manifests.has(o));
+    if (own.length) { const got = must(gitBatch(own, mainRoot), `the artifacts' artifact.json at ${short(r)}`); for (const o of own) manifests.set(o, (() => { try { return JSON.parse(must(got.get(o), `artifact.json ${o}`).bytes).private === true; } catch (e) { if (e instanceof GitReadError) throw e; return false; } })()); }
+    const priv = new Set([...m.entries()].filter(([s, es]) => manifests.get(es.find((e) => e.path === `${s}/artifact.json`)?.oid) === true).map(([s]) => s));
+    const t = { files: m, priv };
+    trees.set(r, t);
+    return t;
+  };
+  // the tree it lands: the head's own when it holds main already, which needs no merge-tree
+  const mainId = must(git(['rev-parse', `${main}^{commit}`], mainRoot), `main (${main})`);
+  main = mainId;
+  if (asking) base = sha = mainId;
+  const priv = [...new Set([main, base].flatMap((r) => [...tree(r).priv]))];
+  if (!priv.length) return result([]);
+  let land = sha;
+  if (base !== mainId) {
+    const L = landingTree(sha);
+    if (!L.tree) return result([], [], [], `can't judge private artifacts without the tree this PR lands (${/does not merge cleanly/.test(L.problem) ? 'it does not merge cleanly onto main' : gitTooOld() ? `git ${gitVersion()} has no merge-tree --write-tree, which needs 2.38` : 'git merge-tree failed'}): merge main into the branch, or upgrade git`);
+    land = L.tree;
+  }
+  const files = (r, s) => tree(r).files.get(s) ?? [];
+  const changed = new Set(asking ? [] : names(main, land));
+  const open = [...new Set([...changed].map((f) => f.slice(pre.length).split('/')[0]))].filter((s) => tree(land).files.has(s) && !tree(land).priv.has(s));
+  const flags = asking ? asking.filter((s) => tree(main).priv.has(s)) : priv.filter((s) => tree(main).priv.has(s) && open.includes(s));
+  // judged: the files it adds or changes where they land public (a copy), and the other files of one
+  // it clears in place (a match), each artifact's own artifact.json aside (one manifest reads like another)
+  const dests = [...new Set([...open, ...flags])].flatMap((o) => files(land, o).filter((e) => e.path !== `${o}/artifact.json` && (flags.includes(o) || changed.has(`${pre}${e.path}`))));
+  if (!dests.length) return result(flags);
+  const pub = [...tree(main).files.keys()].filter((s) => !priv.includes(s));
+  const pubOids = new Set(pub.flatMap((s) => files(main, s).map((e) => e.oid)));
+  const srcs = [];
+  for (const s of priv) for (const r of new Set([main, base])) for (const e of files(r, s)) if (e.path !== `${s}/artifact.json` && !/\.css$/i.test(e.path) && !pubOids.has(e.oid) && !srcs.some((x) => x.oid === e.oid && x.slug === s)) srcs.push({ ...e, slug: s, stale: !tree(main).priv.has(s) || !files(main, s).some((m) => m.oid === e.oid) });
+  // text files up to 32 MB (a larger one is judged by its bytes only), read in batches
+  const texts = new Map();
+  const read = (es) => {
+    const oids = [...new Set(es.map((e) => e.oid))].filter((o) => !texts.has(o));
+    if (!oids.length) return;
+    const c = spawnSync('git', ['cat-file', '--batch-check=%(objectname) %(objectsize)'], { cwd: mainRoot, input: `${oids.join('\n')}\n`, maxBuffer: 64 * 1024 * 1024 });
+    if (c.error || c.status !== 0) throw new GitReadError(`could not read the files a copy is judged by (git cat-file: ${firstLine(c.stderr) || c.error?.message || `exit ${c.status}`}); check again, or merge main into the branch`);
+    const sizes = new Map(String(c.stdout).split('\n').filter(Boolean).map((l) => l.split(' ')).map(([o, n]) => [o, Number(n)]));
+    let batch = [], size = 0;
+    const flush = () => { if (!batch.length) return; const got = must(gitBatch(batch, mainRoot), 'the files a copy is judged by'); for (const o of batch) texts.set(o, must(got.get(o), 'the files a copy is judged by').bytes); batch = []; size = 0; };
+    for (const o of oids) { const n = must(Number.isFinite(sizes.get(o)) ? sizes.get(o) : null, 'the files a copy is judged by'); if (n <= 32 * 1024 * 1024) { batch.push(o); size += n; if (size >= 64 * 1024 * 1024) flush(); } }
+    flush();
+  };
+  read([...dests, ...srcs]);
+  // read as text whatever NULs they hold: every destination, and a source of a text type (a NUL edited
+  // into a private page can't make it binary and hide a later copy)
+  const asText = new Set([...dests, ...srcs.filter((b) => /\.(html?|m?js|json|md|txt|csv|tsv|svg|xml|ya?ml)$/i.test(b.path))].map((e) => e.oid));
+  const lines = new Map();
+  const linesOf = (oid) => lines.get(oid) ?? lines.set(oid, copyLines(texts.get(oid), asText.has(oid))).get(oid);
+  // public already: a source line a public artifact holds on main in a file of its type (.html, .js:
+  // house markup and scripts), looked for, only when a pair shares lines, by grep -F over those files
+  // as git cat-file streams them. A file it can't stream finds fewer such lines, which only refuses more.
+  const pairs = dests.flatMap((d) => srcs.filter((b) => b.slug !== d.path.split('/')[0] && (b.oid === d.oid || [...linesOf(b.oid)].some((l) => linesOf(d.oid).has(l)))).map((b) => [b, d]));
+  const lined = pairs.filter(([b, d]) => b.oid !== d.oid).map(([b]) => b);
+  const want = new Set(lined.flatMap((b) => [...linesOf(b.oid)]));
+  const ext = (e) => path.extname(e.path).toLowerCase();
+  const types = new Set(lined.map(ext));
+  const house = new Set();
+  if (want.size) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-house-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'oids'), `${[...new Set(pub.flatMap((s) => files(main, s).filter((e) => types.has(ext(e))).map((e) => e.oid)))].join('\n')}\n`);
+      fs.writeFileSync(path.join(dir, 'lines'), `${[...want].join('\n')}\n`);
+      const g = spawnSync('sh', ['-c', 'git cat-file --batch < "$0" | grep -aF -f "$1"', path.join(dir, 'oids'), path.join(dir, 'lines')], { cwd: mainRoot, env: { ...process.env, LC_ALL: 'C' }, maxBuffer: 256 * 1024 * 1024 });
+      if (g.error || (g.status !== 0 && g.status !== 1)) throw new GitReadError(`could not search the public artifacts on main (grep: ${firstLine(g.stderr) || g.error?.message || `exit ${g.status}`})`);
+      for (const l of String(g.stdout).split('\n')) { const k = l.trim(); if (want.has(k)) house.add(k); }
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }
+  const hits = [];
+  for (const [b, d] of pairs) {
+    const own = [...linesOf(b.oid)].filter((l) => !house.has(l));
+    const by = b.oid === d.oid ? 'bytes' : own.length && own.filter((l) => linesOf(d.oid).has(l)).length / own.length >= 0.8 ? 'lines' : null;
+    if (by && !hits.some((h) => h.dest === `${pre}${d.path}` && h.slug === b.slug)) hits.push({ slug: b.slug, src: `${pre}${b.path}`, dest: `${pre}${d.path}`, by, stale: b.stale, match: flags.includes(d.path.split('/')[0]) && !changed.has(`${pre}${d.path}`) });
+  }
+  const stale = [...new Set(hits.filter((h) => h.stale).map((h) => h.src))];
+  return result(flags, hits.filter((h) => !h.stale && !h.match), hits.filter((h) => !h.stale && h.match), stale.length ? `${stale.join(', ')}: private at this branch's base, and not on main now: merge main into the branch and check again` : undefined);
+}
+// A file's own lines, for a copy read line by line: trimmed, of 20 characters or more besides spaces,
+// none of the artifact new starter's, nor its title and h1 (two pages from the starter aren't copies
+// of each other). UTF-16 is read by its BOM. A file with a NUL in its first 8,000 bytes is binary:
+// no lines (its bytes are compared), unless it is read as text (a destination, or a source of a text
+// type), its NULs taken out (O, Q: a NUL can't hide a copy). No markup decides which lines count (O).
+function copyLines(buf, asText = false) {
+  if (!buf) return new Set();
+  let text;
+  if (buf[0] === 0xff && buf[1] === 0xfe) text = buf.subarray(2).toString('utf16le');
+  else if (buf[0] === 0xfe && buf[1] === 0xff) text = Buffer.from(buf.subarray(2, buf.length - (buf.length % 2))).swap16().toString('utf16le');
+  else if (!asText && buf.subarray(0, 8000).includes(0)) return new Set();
+  else text = buf.toString('utf8');
+  copyLines.starter ??= new Set(artifactStarter('').split('\n').map((l) => l.trim()));
+  return new Set(text.replace(/\0/g, '').split('\n').map((l) => l.trim()).filter((l) => l.replace(/\s/g, '').length >= 20 && !copyLines.starter.has(l) && !/^<(title|h1)>.*<\/(title|h1)>$/.test(l)));
+}
+// The matches the owner's yes to clearing these artifacts' flags covers, as the question names them
+const privateMatchLine = (m) => `${m.dest} matches ${m.src}: publishing ${m.dest.slice(ARTIFACTS_REL.length + 1).split('/')[0]} makes that content public`;
+function privateMatches(slugs) {
+  try { const r = privateJudge(mainRef() ?? 'HEAD', mainRef() ?? 'HEAD', mainRef() ?? 'HEAD', slugs); if (r.problem) die(`--change: ${r.problem}`); return r.matches; } catch (e) { if (e instanceof GitReadError) die(`--change: can't read the private artifacts: ${e.message}`); throw e; }
+}
+// (and, when its files match another private artifact's, the question named each match)
+const privateClearAnswer = (qid, slug, matches = []) => { const q = logGet(qid); const v = q?.type === 'question' ? questionView(q) : null; return v?.status === 'answered' && v.class === 'governance-edit' && !!v.matched && v.change?.artifacts?.[slug]?.private === false && matches.filter((m) => m.dest.startsWith(`${ARTIFACTS_REL}/${slug}/`)).every((m) => String(q.context ?? '').split('\n').includes(privateMatchLine(m))); };
+// spent once a merge (an act) cites it; a decision citing it is the call merge --decision carries out
+const answerUsed = (qid) => logObjects('act').some((a) => a.approved_by === qid);
+// governance-edit --change '{"artifacts":{"<slug>":{"private":false}}}': clearing private artifacts'
+// flags, the exact change the owner's yes approves (privateClearAnswer); undefined for any other --change.
+const PRIVATE_CLEAR_HEADER = 'This answer clears exactly these private artifacts, and no other:';
+function artifactChangeFlag(cls, recommendation) {
+  const c = jsonFlag('change');
+  if (cls !== 'governance-edit' || !isObj(c) || !Object.hasOwn(c, 'artifacts')) return undefined;
+  const shape = '--change clearing private artifacts is {"artifacts":{"<slug>":{"private":false}, …}}, and nothing else';
+  if (Object.keys(c).length !== 1 || !isObj(c.artifacts) || !Object.keys(c.artifacts).length) die(shape);
+  for (const [s, v] of Object.entries(c.artifacts)) {
+    if (!isObj(v) || Object.keys(v).join() !== 'private' || v.private !== false) die(shape);
+    let m = null;
+    try { m = JSON.parse(git(['show', `${mainRef() ?? 'HEAD'}:${ARTIFACTS_REL}/${s}/artifact.json`], mainRoot)); } catch {}
+    if (m?.private !== true) die(`--change: main has no private artifact ${s}; there is nothing to clear`);
+  }
+  if (!/^yes$/i.test(String(recommendation ?? '').trim())) die('--change clearing private artifacts asks yes or no: --recommendation Yes (only the owner\'s yes clears)');
+  return c;
 }
 function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('home'), records, inHome }) {
   const branch = headRef.replace(/^refs\/heads\//, '');
@@ -10297,6 +10736,30 @@ function cmdCheckPr() {
   if (R.name === 'home' && mainRef()) {
     const approved = flagStr('approved') ?? null;
     const lines = worldFileFails(git(['merge-base', mainRef(), sha]), sha, approved, worldFileFails.actOf(headRef), 'check-pr --approved');
+    if (approved) fails.push(...lines);
+    else for (const l of lines) out(`warn: ${l}`);
+  }
+  // The owner's settings this PR lands, against main's now (kit-334), read as merge reads them
+  // (ownerSettingsLanding, ownerSettingsChanged): bare, each is a warning and the exit is unchanged
+  // (merge is the wall, and a forge's CI runs check-pr bare); with --approved, a change the answer's
+  // class doesn't cover is refused, as is a landing that can't be read.
+  if (R.name === 'home' && mainSha()) {
+    const approved = flagStr('approved') ?? null;
+    const main = mainSha();
+    const OL = ownerSettingsLanding(main, sha, R.settings.merge_method);
+    // main's own settings landing are no change, as merge reads them
+    const changed = OL.problem || OL.ref === main ? [] : ownerSettingsChanged(main, OL.ref)?.filter((c) => !SUPERVISOR_LINK_CLASSES.includes(c.cls)) ?? null;
+    const lines = OL.problem ? [OL.problem] : changed === null ? [`${projectRel}/settings.md: the json devteam block is not valid JSON ${settingsAt(main) ? 'in what this PR lands' : 'on main'}`] : [];
+    if (changed?.length) {
+      const classes = [...new Set(changed.map((c) => c.cls))];
+      const what = changed.map((c) => `${c.key} (${c.cls})`).join(', ');
+      const q = approved ? logGet(approved) : null;
+      const v = q?.type === 'question' ? questionView(q) : null;
+      const linksOnly = changed.every((c) => c.key.startsWith('links.')) && ['governance-edit', 'gate-change'].includes(v?.class);
+      if (!approved) lines.push(`changes owner settings: ${what}; merge needs the owner's answer: --approved <qid> of class ${classes.join(' or ')}`);
+      else if (!v || v.status !== 'answered') lines.push(`check-pr --approved: ${approved} is not a question the owner answered`);
+      else if (!classes.includes(v.class) && !linksOnly) lines.push(`${approved} is a ${v.class ?? 'classless'} question; changing ${what} needs an answered ${classes.join(' or ')} question`);
+    }
     if (approved) fails.push(...lines);
     else for (const l of lines) out(`warn: ${l}`);
   }
@@ -12085,6 +12548,169 @@ function cmdSelf() {
   die('usage: self show [--json] | self check');
 }
 /* self-model end */
+// kit-1418 (outside-door@1): may this project write outside lines (another system's observations:
+// people's names and meeting text, in git for good) for system? Only with all of these, checked in
+// this order, the first missing one named: system a slug of at most 40 characters; gitleaks on the
+// path (every outside line is scanned with it before it is written: outsideScan); origin fetching
+// from one GitHub repo and pushing only to it, and that repo, as GitHub says at this call (its own gh read, never cached, never repoVisibility's, which counts
+// INTERNAL as private), exactly PRIVATE; and the owner's yes to a one-way-door question naming
+// outside:<system>. Of the one-way-door questions whose text names outside:<system> as a whole
+// token (ending at a space or the text's end, after any closing punctuation), the latest answered
+// (answered_at) decides, and one that names another outside:<name> too opens nothing: it opens the door
+// only when the owner answered it themselves (questionView: an answer line of anyone else is no
+// answer, and a question rewritten since its answer is open again; and, as ownerSaysYes reads it, not
+// an answer the supervisor recorded from chat or a thread), its recommendation is Yes, and the answer
+// is that recommendation by the kit's matched check (matched and agreed_by_owner, never the
+// supervisor's reading of words). Returns { ok: true, system, question, visibility: 'PRIVATE' } or
+// { ok: false, reason, why }: reason one of bad-system, no-gitleaks, repo-unknown, repo-timeout,
+// repo-unread, repo-public, repo-internal, no-question, not-door, many-systems, unanswered,
+// not-owner, not-yes, not-recommended.
+function outsideAllowed(system) {
+  const no = (reason, why) => ({ ok: false, reason, why });
+  const shown = (x) => JSON.stringify(String(x ?? '').slice(0, 80));
+  if (typeof system !== 'string' || system.length > 40 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(system)) return no('bad-system', `outside system ${shown(system)} is not a slug (a-z, 0-9 and single hyphens) of at most 40 characters`);
+  const leaks = spawnSync('gitleaks', ['version'], { cwd: mainRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000, killSignal: 'SIGKILL' });
+  if (leaks.error || leaks.status !== 0) return no('no-gitleaks', `gitleaks ${leaks.error?.code === 'ENOENT' ? 'is not on the path' : `didn't run (gitleaks version: ${leaks.error?.code ?? `exit ${leaks.status}`})`}: every outside line is scanned with it before it is written, so nothing outside is written without it`);
+  // the repo read is the one written to: origin fetches from one url (as git resolves it, insteadOf
+  // included) and pushes only to that same repo (a pushurl or pushInsteadOf naming another is refused)
+  const urls = (push) => String(git(['remote', 'get-url', ...(push ? ['--push'] : []), '--all', 'origin']) ?? '').split('\n').map((s) => s.trim()).filter(Boolean);
+  const fetches = urls(false);
+  if (fetches.length !== 1) return no('repo-unknown', `origin has ${fetches.length} fetch urls, not one, so no one repo can be read as private`);
+  // a repo is named only by a name of strict shape, [host[:port]/]owner/repo: ghSpec's host is anything
+  // but '/' and '@', so a '?' or '#' before the path (a token in a query or fragment) would be named.
+  // A host label neither starts nor ends with '-', and an owner or repo is never only dots ('.', '..')
+  const repoOf = (u) => { const s = ghSpec(u); return s && /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::\d+)?\/)?(?!\.+\/)[\w.-]+\/(?!\.+$)[\w.-]+$/i.test(s) ? s : null; };
+  const spec = repoOf(fetches[0]);
+  if (!spec) return no('repo-unknown', "origin names no GitHub owner/repo, so GitHub can't say this repo is private");
+  const other = urls(true).find((u) => repoOf(u) !== spec);
+  // No part of a credential reaches the refusal text. The url is named by its repo (repoOf holds no
+  // userinfo), else by its scheme and host alone: the host follows the authority's last '@' (the
+  // authority ends at the first '/', '?' or '#'), and is a DNS name or a bracketed IPv6 address. When an
+  // '@' comes after the authority (a password holding a raw '/', '?' or '#'), the host has another
+  // shape, or origin's url config holds a line break (git prints it raw, so a piece of one url reads
+  // as a url; a failed read is read as one), where the userinfo ends can't be told, and nothing of the url
+  // is shown.
+  const unshown = "another url, none of it shown (its host can't be told apart from its userinfo)";
+  const bare = (u) => {
+    const config = git(['config', '-z', '--get-regexp', '^remote\\.origin\\.(push)?url$']);
+    if (config === null || config.split('\0').some((kv) => kv.split('\n').length > 2)) return unshown;
+    if (repoOf(u)) return shown(repoOf(u));
+    const [, scheme = '', authority, after] = /^([a-z][\w+.-]*:\/\/)?([^/?#]*)(.*)$/is.exec(String(u));
+    const at = authority.slice(authority.lastIndexOf('@') + 1);
+    const host = at.startsWith('[') ? at.slice(0, at.indexOf(']') + 1) : at.split(':')[0];
+    return !after.includes('@') && /^(?:[a-z0-9-]+(?:\.[a-z0-9-]+)*|\[[0-9a-f:.]+\])$/i.test(host) ? shown(`${scheme}${host}`) : unshown;
+  };
+  if (other !== undefined) return no('repo-unknown', `origin pushes to ${bare(other)}, not ${spec}, the repo whose visibility would be read`);
+  // host-qualified, and without GH_HOST or GH_REPO, so gh can't answer for a same-named repo elsewhere
+  const ghRepo = spec.split('/').length === 2 ? `github.com/${spec}` : spec;
+  const ghEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['GH_HOST', 'GH_REPO'].includes(k)));
+  const ms = Number.isInteger(Number(process.env.DEVTEAM_GH_TIMEOUT_MS)) && Number(process.env.DEVTEAM_GH_TIMEOUT_MS) > 0 ? Number(process.env.DEVTEAM_GH_TIMEOUT_MS) : 15000;
+  const r = spawnSync('gh', ['repo', 'view', ghRepo, '--json', 'visibility', '--jq', '.visibility'], { cwd: mainRoot, env: ghEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: ms, killSignal: 'SIGKILL' });
+  if (r.error?.code === 'ETIMEDOUT') return no('repo-timeout', `gh repo view ${spec} didn't answer within ${ms / 1000} s, so ${spec} isn't known to be private`);
+  if (r.error || r.status !== 0) return no('repo-unread', `gh repo view ${spec} failed (${r.error?.code === 'ENOENT' ? 'gh is not on the path' : r.error?.code ?? (r.signal ? `killed by ${r.signal}` : `exit ${r.status}`)}), so ${spec} isn't known to be private`);
+  const said = String(r.stdout ?? '').trim();
+  if (said === 'PUBLIC') return no('repo-public', `${spec} is public: outside lines are written only on a private repo`);
+  if (said === 'INTERNAL') return no('repo-internal', `${spec} is internal (every member of its enterprise can read it): outside lines are written only on a private repo`);
+  if (said !== 'PRIVATE') return no('repo-unread', `gh says ${spec}'s visibility is ${shown(said)}, not PRIVATE`);
+  const token = `outside:${system}`;
+  const named = (text) => new Set([...String(text ?? '').matchAll(/(?<![\w:.-])outside:([a-z0-9]+(?:-[a-z0-9]+)*)(?=[.,;:!?)\]}'"`’”]*(?:\s|$))/g)].map((m) => m[1]));
+  const naming = questions().filter((v) => named(v.question).has(system));
+  const ids = (vs) => vs.map((v) => v.id).slice(0, 5).join(', ');
+  if (!naming.length) return no('no-question', `no question names ${token}: the owner opens it with their Yes to a one-way-door question naming ${token}`);
+  const doors = naming.filter(isDoorQuestion);
+  if (!doors.length) return no('not-door', `${ids(naming)} name${naming.length === 1 ? 's' : ''} ${token}, but no one-way-door question does: only a one-way door's answer opens it`);
+  const answered = doors.filter((v) => v.status === 'answered' || v.status === 'defaulted')
+    .sort((a, b) => String(a.answered_at ?? '').localeCompare(String(b.answered_at ?? '')) || String(a.asked_at ?? '').localeCompare(String(b.asked_at ?? '')) || a.id.localeCompare(b.id));
+  if (!answered.length) return no('unanswered', `${ids(doors)}, the one-way door${doors.length === 1 ? '' : 's'} naming ${token}, ${doors.length === 1 ? 'has' : 'have'} no answer of the owner's (a question rewritten since its answer is open again)`);
+  const v = answered.at(-1);
+  if (named(v.question).size !== 1) return no('many-systems', `${v.id}, the latest answered door naming ${token}, names other outside systems too: a door names one system, so it opens none`);
+  if (v.status !== 'answered' || v.answered_by !== 'owner' || ['chat', 'thread'].includes(v.channel)) return no('not-owner', `${v.id}, the latest answered door naming ${token}, ${v.status === 'answered' && v.answered_by === 'owner' ? `has an answer the supervisor recorded from ${v.channel === 'chat' ? 'chat' : 'a thread'}` : `was answered by ${v.answered_by ?? 'no one'}`}, not the owner's own: they answer it on its card or in their own terminal`);
+  if (String(v.recommendation ?? '').trim().toLowerCase() !== 'yes') return no('not-yes', `${v.id}, the latest answered door naming ${token}, recommends ${shown(v.recommendation)}, not Yes: only a Yes recommended and answered opens it`);
+  if (!(ownerSaysYes(v) && v.matched === true && v.agreed_by_owner === true && !v.reading)) return no('not-recommended', `${v.id}, the latest answered door naming ${token}, was answered ${shown(v.answer)}, not its recommendation (Yes)`);
+  return { ok: true, system, question: v.id, visibility: 'PRIVATE' };
+}
+// kit-1418 (outside-door@1): scan outside lines (objects, as they will be written) with gitleaks
+// before they are written: one `gitleaks stdin` over the lines, one JSON line each, with the
+// project's .gitleaks.toml when it has one (as CI scans the landed line), from home's root (its
+// extend path is relative to it), and with --ignore-gitleaks-allow: outside text is anyone's, so a
+// gitleaks:allow in it hides nothing. Each hit's
+// secret (its Secret, else its Match; or that text unescaped from JSON) is looked for in the line's
+// redactable values: subject, detail, and imported.props' strings and string array items. Every
+// occurrence there becomes [secret]; nothing else on the line changes. redacted counts the hits so
+// placed (gitleaks reports each place a secret is). A hit found in no such value
+// (one spanning JSON syntax, or in another field), or still in the line once redacted, is a problem
+// { row (1-based), rule, why }. Returns { lines (copies, redacted), redacted (hits redacted),
+// problems }; the writer re-fits a redacted line, scans it again, and refuses any row with a
+// problem. When gitleaks can't scan (not on the path, failed, timed out, an unreadable report) or a
+// line isn't an object: { lines: null, redacted: 0, problems: [], error }, so nothing is written.
+function outsideScan(lines) {
+  const fail = (error) => ({ lines: null, redacted: 0, problems: [], error });
+  const plain = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+  if (!Array.isArray(lines) || !lines.every(plain)) return fail('outsideScan takes an array of line objects');
+  if (!lines.length) return { lines: [], redacted: 0, problems: [] };
+  const conf = path.join(mainRoot, GITLEAKS_FILE);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['GITLEAKS_CONFIG', 'GITLEAKS_CONFIG_TOML'].includes(k)));
+  const args = ['stdin', '--no-banner', '--log-level', 'error', '--report-format', 'json', '--report-path', '-', '--exit-code', '0', '--ignore-gitleaks-allow', ...(fs.existsSync(conf) ? ['--config', conf] : [])];
+  const r = spawnSync('gitleaks', args, { cwd: mainRoot, env, input: `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`, encoding: 'utf8', maxBuffer: 1 << 28, timeout: 120000, killSignal: 'SIGKILL' });
+  let hits = null;
+  try { hits = JSON.parse(r.stdout); } catch {}
+  if (r.error || r.status !== 0 || !Array.isArray(hits)) return fail(`gitleaks ${r.error?.code === 'ENOENT' ? 'is not on the path' : r.error?.code === 'ETIMEDOUT' ? 'timed out' : r.error ? `failed (${r.error.code})` : r.status !== 0 ? `failed (exit ${r.status})` : 'gave no report'}: the lines were not scanned, so none may be written`);
+  const copies = lines.map((l) => structuredClone(l));
+  const problems = [];
+  const found = new Map();
+  let redacted = 0;
+  // the values a secret may be redacted in, each as [holder, key]
+  const slots = (l) => {
+    const s = ['subject', 'detail'].filter((k) => typeof l[k] === 'string').map((k) => [l, k]);
+    const props = plain(l.imported) && plain(l.imported.props) ? l.imported.props : {};
+    for (const [k, v] of Object.entries(props)) {
+      if (typeof v === 'string') s.push([props, k]);
+      else if (Array.isArray(v)) v.forEach((x, i) => { if (typeof x === 'string') s.push([v, i]); });
+    }
+    return s;
+  };
+  for (const h of hits) {
+    const row = Number(h?.StartLine);
+    const rule = String(h?.RuleID ?? 'unknown');
+    if (!Number.isInteger(row) || row < 1 || row > lines.length) { problems.push({ row: null, rule, why: `gitleaks reported line ${JSON.stringify(h?.StartLine ?? null)}, which no line is` }); continue; }
+    const raw = typeof h.Secret === 'string' && h.Secret ? h.Secret : typeof h.Match === 'string' ? h.Match : '';
+    let unescaped = null;
+    try { unescaped = JSON.parse(`"${raw}"`); } catch {}
+    const secrets = [...new Set([raw, unescaped].filter((x) => typeof x === 'string' && x.length))];
+    if (!secrets.length) { problems.push({ row, rule, why: 'gitleaks reported a hit with no text to redact' }); continue; }
+    // placed by the line as given: an earlier hit of the same secret may have redacted it already
+    if (!slots(lines[row - 1]).some(([o, k]) => secrets.some((x) => o[k].includes(x)))) { problems.push({ row, rule, why: 'the secret is not inside one redactable value (subject, detail or a props string): it spans JSON syntax or sits in another field' }); continue; }
+    redacted += 1;
+    found.set(row, [...(found.get(row) ?? []), { rule, secrets }]);
+  }
+  for (const [row, hs] of found) {
+    // every place of every secret is marked first, and each merged run of marks becomes one [secret], so
+    // secrets that overlap or nest leave nothing of either behind
+    const all = [...new Set(hs.flatMap((h) => h.secrets))];
+    const mask = (s) => {
+      const spans = [];
+      for (const x of all) for (let i = s.indexOf(x); i >= 0; i = s.indexOf(x, i + 1)) spans.push([i, i + x.length]);
+      if (!spans.length) return s;
+      spans.sort((a, b) => a[0] - b[0]);
+      const runs = [];
+      for (const [a, b] of spans) { const last = runs.at(-1); if (last && a <= last[1]) last[1] = Math.max(last[1], b); else runs.push([a, b]); }
+      let out = '';
+      let at = 0;
+      for (const [a, b] of runs) { out += `${s.slice(at, a)}[secret]`; at = b; }
+      return out + s.slice(at);
+    };
+    for (const [o, k] of slots(copies[row - 1])) o[k] = mask(o[k]);
+    // then once per rule and secret (gitleaks reports each place a secret is): one still there is a problem
+    const text = JSON.stringify(copies[row - 1]);
+    const seen = new Set();
+    for (const h of hs) {
+      const key = JSON.stringify([h.rule, h.secrets]);
+      if (!seen.has(key) && h.secrets.some((x) => text.includes(x))) problems.push({ row, rule: h.rule, why: 'the secret is still in the line once redacted (it is also in a field that is not redacted)' });
+      seen.add(key);
+    }
+  }
+  return { lines: copies, redacted, problems };
+}
 /* world-model start */
 // project/exterior.md, what the project relates to: since kit-863 a plain document
 // (log.schema.json#exterior2), judged by the self-plain region's checkExterior, which follows
@@ -13149,6 +13775,8 @@ function cmdMerge() {
   { const aq = approved ? logGet(approved) : null; jobAnswer = aq?.type === 'question' && aq.class === 'recurring-edit'; }
   // a linked repo's ticket never changes home's jobs file, so it never lands a job change (task-2 F3)
   if (R.name !== 'home' && jobAnswer) fails.push(`${approved} approves job changes in this repo's recurring.json: land it in a chore PR here`);
+  const askedFlags = (() => { const aq = approved ? logGet(approved) : null; const c = aq?.type === 'question' ? questionView(aq).change?.artifacts : null; return isObj(c) ? Object.keys(c).sort() : null; })();
+  if (R.name !== 'home' && askedFlags) fails.push(`${approved} approves clearing private artifacts' flags in home: land it in a chore PR there`);
   // Owner-only settings, on every kind of PR (a ticket, a plan or a chore) in home, where
   // settings.md is: another repo's PR can't change it.
   if (R.name === 'home') {
@@ -13159,20 +13787,33 @@ function cmdMerge() {
     const L = checkedMain ? recurringRegistry.landing(checkedMain, sha, S.merge_method) : null;
     landsJobs = L;
     jobsChanged = !!L && !L.problem && Object.keys(L.changed).length > 0;
-    const classed0 = base ? ownerSettingsChanged(base, sha) : [];
-    const classed = classed0 && [...classed0, ...(jobsChanged ? [{ key: 'recurring', cls: 'recurring-edit' }] : [])];
+    // the owner's settings as they land, against main's now (kit-334): never merge base to head
+    const OL = checkedMain ? ownerSettingsLanding(checkedMain, sha, S.merge_method) : null;
+    if (OL?.problem) fails.push(OL.problem);
+    const landed = OL?.ref ?? null;
+    // main's own settings landing are no change, whatever main's block holds (spec-2 F2)
+    const classed0 = landed && landed !== checkedMain ? ownerSettingsChanged(checkedMain, landed) : [];
+    // clearing an artifact's private flag is the owner's, as an owner setting is (privateCleared)
+    const cleared = base && projectInRepo ? privateCleared(base, sha).map((s) => ({ key: `artifacts.${s}.private`, cls: 'governance-edit' })) : [];
+    const classed = classed0 && [...classed0, ...cleared, ...(jobsChanged ? [{ key: 'recurring', cls: 'recurring-edit' }] : [])];
     // One answer, one change: read before the supervisor's own classes are taken out, so any other
     // change (an owner key, a gate the supervisor adds alone, a link) splits the PR, whatever --approved is.
+    // the same for a clearing: its answer clears the flags and approves nothing else (kit files, settings, jobs)
+    const besides = cleared.length ? [...(classed ?? []).filter((c) => !c.key.startsWith('artifacts.')).map((c) => c.key), ...outsideProject(base, sha)] : [];
+    if (besides.length) fails.push(`clears "private" on ${cleared.map((c) => c.key.split('.')[1]).join(', ')} and also changes ${besides.slice(0, 6).join(', ')}${besides.length > 6 ? ', …' : ''}: one answer lands one change, so split this into two PRs`);
+    // the other way too (as jobAnswer): an answer that showed artifact flags lands those flags only,
+    // never a merge of other owner settings, kit files or nothing owner-gated at all
+    if (askedFlags && (besides.length || cleared.map((c) => c.key.split('.')[1]).sort().join() !== askedFlags.join())) fails.push(`${approved} approves clearing the private flag of ${askedFlags.join(', ')} and nothing else; this PR ${cleared.length ? `clears ${cleared.map((c) => c.key.split('.')[1]).join(', ')}` : 'clears none'}${besides.length ? ` and changes ${besides.slice(0, 6).join(', ')}` : ''}${!cleared.length && outsideProject(base, sha).length ? ` and changes ${outsideProject(base, sha).slice(0, 6).join(', ')}` : ''}: land exactly that clearing, or cite the owner's answer for this change`);
     if (jobsChanged && classed?.length > 1) fails.push(`changes the jobs (recurring.json) and also ${classed.filter((c) => c.key !== 'recurring').map((c) => c.key).join(', ')}: one answer lands one change, so split this into two PRs`);
     // Only a chore: the supervisor's own PR. A plan PR is a planner's, and a ticket's can't change
     // settings.md at all, so a gate added there is still the owner's gate-change.
-    const gateAdd = classed?.some((c) => c.key === 'gates') ? (chore ? gateAdditions(base, sha) : { problem: 'only the supervisor\'s own chore PR adds a gate without the owner' }) : null;
-    if (gateAdd?.added?.length) { gateAdds = gateAdd.added.map((n) => [n, settingsAt(sha).gates[n]]); out(`adds gate${gateAdds.length > 1 ? 's' : ''} ${gateAdd.added.join(', ')} and leaves main's as they are: a new check is the supervisor's call (constitution.md §4), to be logged as a gate-add act when it lands`); }
+    const gateAdd = classed?.some((c) => c.key === 'gates') ? (chore ? gateAdditions(checkedMain, landed) : { problem: 'only the supervisor\'s own chore PR adds a gate without the owner' }) : null;
+    if (gateAdd?.added?.length) { gateAdds = gateAdd.added.map((n) => [n, settingsAt(landed).gates[n]]); out(`adds gate${gateAdds.length > 1 ? 's' : ''} ${gateAdd.added.join(', ')} and leaves main's as they are: a new check is the supervisor's call (constitution.md §4), to be logged as a gate-add act when it lands`); }
     const changed = classed?.filter((c) => !SUPERVISOR_LINK_CLASSES.includes(c.cls) && !(c.key === 'gates' && gateAdds)) ?? null;
     ownerChanged = changed;
     fails.push(...registryActFails(base, sha));
     fails.push(...worldFileFails(base, sha, approved, worldFileFails.actOf(branch)));
-    if (changed === null) fails.push(`${projectRel}/settings.md: the json devteam block is not valid JSON at the head`);
+    if (changed === null) fails.push(`${projectRel}/settings.md: the json devteam block is not valid JSON ${settingsAt(checkedMain) ? 'in what this PR lands' : 'on main'}`);
     else if (changed.length) {
       const classes = [...new Set(changed.map((c) => c.cls))];
       const what = changed.map((c) => `${c.key} (${c.cls})`).join(', ');
@@ -13180,7 +13821,7 @@ function cmdMerge() {
       // A standing rule the owner gave themselves settles a class in owner_rules (constitution.md):
       // only when every changed setting is of such a class, and only the owner's own accepted rule.
       // Never for the jobs: only an answer that showed the exact change lands one (kit-162).
-      const ruled = !approved && !classes.includes('recurring-edit') && classes.every((c) => (ladder().owner_rules ?? []).includes(c)) && classes.map((c) => ownerRuleFor(c)).every(Boolean);
+      const ruled = !approved && !classes.includes('recurring-edit') && !cleared.length && classes.every((c) => (ladder().owner_rules ?? []).includes(c)) && classes.map((c) => ownerRuleFor(c)).every(Boolean);
       if (ruled) { const rs = classes.map((c) => ownerRuleFor(c)); standing = { rule: rs[0] }; out(`changes owner settings: ${what}; approved by the owner's standing rule${rs.length > 1 ? 's' : ''} ${rs.map((r) => `${r.id} ("${r.statement}")`).join(', ')}`); }
       else if (!approved) fails.push(`changes owner settings: ${what}${gatesWhy}; the owner's answer is needed: --approved <qid> of class ${classes.join(' or ')}`);
       else {
@@ -13190,6 +13831,7 @@ function cmdMerge() {
         if (!classes.includes(q.class) && !linksOnly) fails.push(`${approved} is a ${q.class ?? 'classless'} question; changing ${what} needs an answered ${classes.join(' or ')} question`);
         fails.push(...ownerLinkActFails(changed, sha, approved));
         fails.push(...remediationBindingFails(base, sha, approved));
+        for (const c of cleared) { const s = c.key.split('.')[1]; if (!privateClearAnswer(approved, s, privateCleared(base, sha).matches)) fails.push(`${approved} doesn't approve clearing ${s}'s private flag: only the owner's yes to ${privateClearAsk(s)} does, its question naming each file of ${s} that matches another private artifact (ask again)`); }
       }
     }
     // The jobs' binding: whenever --approved is a recurring-edit answer, the PR changing the jobs or
@@ -14341,7 +14983,8 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause, by = 's
   const close = ix.docs.map((d) => ({ d, ...searchSimilar(ix, text, d) })).filter((c) => c.coverage >= 0.6 && c.ratio >= 0.3).sort((a, b) => b.ratio - a.ratio);
   const line = (s) => quoteData(capBytes300(s));
   const reaskable = (k, secrets) => !(k === 'owner-action' && !(secrets ?? []).length);
-  const like = (c) => c.d.q && c.d.q.answered_by === 'owner' && !REASK_EXEMPT(c.d.q.class, c.d.q.kind) && reaskable(c.d.q.kind, c.d.q.secrets) && settlesClass(c.d.q, cls, kind) && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q);
+  const like = (c) => c.d.q && c.d.q.answered_by === 'owner' && !REASK_EXEMPT(c.d.q.class, c.d.q.kind) && reaskable(c.d.q.kind, c.d.q.secrets) && settlesClass(c.d.q, cls, kind) && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q) && !clearsOther(c.d.q);
+  const clearsOther = (v) => { const k = (c) => (isObj(c?.artifacts) ? Object.keys(c.artifacts).sort().join() : null), a = k(jsonFlag('change')), b = k(v.change); return !!a && !!b && a !== b; }; // two clearings of different artifacts are two questions
   const same = close.find(like);
   if (same && !REASK_EXEMPT(cls, kind) && !about.sensor && reaskable(kind, about.secrets) && !newBecause) die(reaskWords(same.d.q));
   // planner-asks-1: a planner's clarification the owner already answered (theirs or the supervisor's,
@@ -14814,6 +15457,9 @@ function askLine({ thread, about, reask } = {}) {
   }
   const open = questions().filter((x) => x.status === 'open');
   let evidence = asList(flags.evidence);
+  // an o- id cites an observation in this log (kit-574: a follow-up cited here is the question's to carry)
+  const noObs = evidence.flatMap((x) => String(x).split(/[\s,]+/)).find((x) => x.startsWith('o-') && logGet(x)?.type !== 'observation');
+  if (noObs) die(`--evidence ${noObs}: no observation ${noObs} in the log`);
   // the owner's turn a declined job was asked again on (kit-165): evidence, never about_turn, so it answers nothing
   if (reask !== undefined && cls === 'recurring-edit') evidence = [...new Set([...evidence, reask])];
   let recommendation = flagStr('recommendation') ?? '';
@@ -14878,7 +15524,10 @@ function askLine({ thread, about, reask } = {}) {
   // broadly: whatever the binder could read as a line (linkAnswerCovers.lines) is refused
   const typed = `${q}\n${context ?? ''}`.split(/\r\n|\r|\n/);
   if (typed.some((l) => l.includes(linkAnswerCovers.HEADER) || (/^\s*links\./.test(l) && /main\s+has/.test(l)))) die('--question and --context may not hold a repo link approval line ("links.<id>[.<field>]: main has …; would be …") or its header: the kit writes them, from --link-change');
-  if (flagStr('change') !== undefined && ['governance-edit', 'gate-change'].includes(cls)) die('--change belongs on a goal-change question; a repo link change is --link-change \'{"link":"<id>","field":"<field>","value":<value>}\' (or "entry" for an add or a removal)');
+  if ([...typed, ...evidence.map(String)].some((l) => l.includes(PRIVATE_CLEAR_HEADER) || /^\s*(?:(?:[-*+>]|\d+[.)])\s*)*`?artifacts\.[^\s:]*\.private`?\s*:/.test(l))) die('--question, --context and --evidence may not hold a private-artifact clearing line ("artifacts.<slug>.private: …") or its header: the kit writes them, from --change');
+  const artifactChange = artifactChangeFlag(cls, recommendation);
+  if (artifactChange) context = [context, [PRIVATE_CLEAR_HEADER, ...Object.keys(artifactChange.artifacts).map((s) => `artifacts.${s}.private: main has true; would be false (no longer private: the owner may then publish it)`), ...privateMatches(Object.keys(artifactChange.artifacts)).map(privateMatchLine)].join('\n')].filter(Boolean).join('\n\n');
+  if (flagStr('change') !== undefined && ['governance-edit', 'gate-change'].includes(cls) && !artifactChange) die('--change belongs on a goal-change question; a repo link change is --link-change \'{"link":"<id>","field":"<field>","value":<value>}\' (or "entry" for an add or a removal)');
   const linkChange = jsonFlag('link-change');
   if (linkChange !== undefined) {
     if (!['governance-edit', 'gate-change'].includes(cls)) die('--link-change goes with --class governance-edit or gate-change: a repo link change is the owner\'s');
@@ -15122,7 +15771,7 @@ function askLine({ thread, about, reask } = {}) {
   // rung (c), the decisions about objectives and strategy: these say where they came from (kit-1084)
   const rungC = ['strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) || !!orderAsked;
   // read before the no-from refusal, so a bad --change is refused for itself (kit-1088)
-  const qChange = orderAsked ? { order: orderAsked } : recurringChange ?? goalChangeFlag(cls, kind);
+  const qChange = orderAsked ? { order: orderAsked } : recurringChange ?? artifactChange ?? goalChangeFlag(cls, kind);
   if (rungC && !from) die("no --from: where this question came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
   // a recommendation the card draws as a choice can always be picked, with a note (pickLineBytes)
   // after the already-decided check, the change a goal-change proposes and --from, so those say their own words first
@@ -18873,7 +19522,7 @@ const BRANCH_AT = /^(?!.*\.\.)(?!.*\/\/)(?!.*\/\.)(?!.*\.lock(?:\/|$))(?!.*[/.]$
 const ARTIFACT_AT = /^(main|tree:[0-9a-f]{40}(?:[0-9a-f]{24})?|[A-Za-z0-9][A-Za-z0-9._-]{0,99}|origin:(?!.*\.\.)(?!.*\/\/)(?!.*\/\.)(?!.*\.lock(?:\/|$))(?!.*[/.]$)[A-Za-z0-9][A-Za-z0-9._/-]{0,199})$/;
 const ARTIFACT_FILE_MAX = 8 * 1024 * 1024;
 const ARTIFACT_MAX = 25 * 1024 * 1024;
-const ARTIFACT_KEYS = ['v', 'title', 'summary', 'by', 'for', 'kind'];
+const ARTIFACT_KEYS = ['v', 'title', 'summary', 'by', 'for', 'kind', 'private'];
 const artifactPathOk = (p) => /^[A-Za-z0-9._/-]+$/.test(p) && p.split('/').every((s) => s && !s.startsWith('.'));
 const ARTIFACT_CDNS = ['https://cdnjs.cloudflare.com', 'https://cdn.jsdelivr.net', 'https://unpkg.com'];
 const ARTIFACT_FONT_HOSTS = ['https://fonts.googleapis.com', 'https://fonts.gstatic.com'];
@@ -18943,6 +19592,9 @@ function parseArtifactManifest(buf) {
   if (m.for !== undefined && !(Array.isArray(m.for) && m.for.every((s) => scopeValid(s, 'artifact')))) errs.push(`for is a list of scopes (${SCOPE_HELP.artifact})`);
   // what the Library files it under; with none it is a mock
   if (m.kind !== undefined && !['mock', 'diagram', 'docs'].includes(m.kind)) errs.push('kind is mock, diagram or docs (or leave it out: a mock)');
+  // private: never published, and only the owner clears it (supervisor.md, Artifacts); its title says so
+  if (m.private !== undefined && typeof m.private !== 'boolean') errs.push('private is true or false');
+  if (m.private === true && !String(m.title ?? '').includes('PRIVATE')) errs.push('a private artifact\'s title contains PRIVATE');
   return errs.length ? { error: errs.join('; ') } : { manifest: { ...m, for: m.for ?? [] } };
 }
 // One artifact judged the same whether its entries come from disk or from a commit: errors refuse
@@ -19019,6 +19671,14 @@ function artifactSource(at, slug) {
   }
   const root = draftWorktree(at);
   if (!root) return null;
+  // a canvas being edited (kit-665) is read from its branch's last commit, never from disk: its
+  // fingerprint is its tree's, the same for every reader, and the 500 ms writes hash nothing
+  if (at === `chore-canvas-${slug}`) {
+    const ref = `refs/heads/${at}`;
+    const tree = treeNow(git(['ls-tree', ref, '--', `${ARTIFACTS_REL}/${slug}`], mainRoot));
+    const entries = tree ? treeEntries(ref, `${ARTIFACTS_REL}/${slug}`) : [];
+    if (entries.some((e) => e.path === 'canvas.json')) return { entries, tree, canvas: true };
+  }
   const dir = path.join(root, ARTIFACTS_REL, slug);
   if (!draftDirOk(root, slug)) return null;
   if (!fs.existsSync(path.join(dir, 'artifact.json')) && !fs.existsSync(path.join(dir, 'index.html'))) return null;
@@ -19682,7 +20342,9 @@ function describeArtifact(slug, at, src) {
   const p = artifactProblems(slug, src.entries);
   const mtime = Math.max(0, ...src.entries.map((e) => e.mtime ?? 0));
   const m = p.manifest;
-  return { slug, at, title: m?.title ?? null, summary: m?.summary ?? null, by: m?.by ?? null, for: m?.for ?? [], kind: m?.kind ?? null, error: src.error ?? p.errors[0] ?? null, fp: fingerprint(src.entries), updated_at: mtime ? new Date(mtime).toISOString() : null };
+  // canvas, only for a folder holding canvas.json (kit-665): /api/view's answer says so, and a viewer tab of any
+  // other artifact asks nothing more
+  return { slug, at, title: m?.title ?? null, summary: m?.summary ?? null, by: m?.by ?? null, for: m?.for ?? [], kind: m?.kind ?? null, private: m?.private === true, error: src.error ?? p.errors[0] ?? null, fp: fingerprint(src.entries), updated_at: mtime ? new Date(mtime).toISOString() : null, ...(src.entries.some((e) => e.path === 'canvas.json') ? { canvas: true } : {}) };
 }
 function landedArtifacts() {
   const ref = mainRef();
@@ -19698,9 +20360,10 @@ function landedArtifacts() {
   // publishing, and nothing that changes without the tree changing goes in the cache
   const res = rows.map(([, tree, slug]) => {
     // a row with no kind key was written by a kit from before kinds, which calls a kinded manifest
-    // broken: describe it again rather than serve that (kit-319)
-    let d = cache[tree]?.slug === slug && 'kind' in cache[tree] ? cache[tree] : null;
-    if (!d) { const src = artifactSource('main', slug); d = src ? describeArtifact(slug, 'main', src) : null; }
+    // broken: describe it again rather than serve that (kit-319); likewise a row with no private key,
+    // or no canvas key (kit-665: a folder holding canvas.json is a canvas)
+    let d = cache[tree]?.slug === slug && 'kind' in cache[tree] && 'private' in cache[tree] && 'canvas' in cache[tree] ? cache[tree] : null;
+    if (!d) { const src = artifactSource('main', slug); d = src ? { ...describeArtifact(slug, 'main', src), canvas: src.entries.some((e) => e.path === 'canvas.json') } : null; }
     if (!d) return null;
     next[tree] = d;
     return { ...d, tree };
@@ -19743,6 +20406,30 @@ function draftArtifacts(landed = landedArtifacts()) {
     if (fps.every(Boolean)) { mf.data.slugs[slug] = fps; mf.dirty = true; }
     return new Set(fps.filter(Boolean));
   };
+  // A canvas being edited (kit-665), in .worktrees/chore-canvas-<slug>: listed while its worktree is
+  // there, even when it equals main, described from its branch's last commit (artifactSource), dated by
+  // that commit, and open unless marked landed (run/canvas/<slug>.landed). Its description is kept in
+  // run/cache by its folder's tree id with the commit it was dated by, so an unchanged branch costs one
+  // rev-parse and a commit that leaves the folder alone one log; null when the branch's folder holds no
+  // canvas.json (the worktree is then a draft as any other).
+  const canvasFile = path.join(runDir, 'cache', 'artifacts-canvas.json');
+  let canvasCache = null;
+  const canvasNext = {};
+  const canvasRow = (s, w) => {
+    const [head, tree] = (git(['rev-parse', `refs/heads/${w}`, `refs/heads/${w}:${ARTIFACTS_REL}/${s}`, '--'], mainRoot) ?? '').split('\n');
+    if (!/^[0-9a-f]{40,64}$/.test(head ?? '') || !/^[0-9a-f]{40,64}$/.test(tree ?? '')) return null;
+    const dated = (t) => (t && !Number.isNaN(Date.parse(t)) ? new Date(t).toISOString() : null);
+    if (!canvasCache) { canvasCache = {}; try { const c = JSON.parse(fs.readFileSync(canvasFile, 'utf8')); if (isObj(c)) canvasCache = c; } catch {} }
+    let d = canvasCache[tree]?.slug === s && canvasCache[tree].at === w ? canvasCache[tree] : null;
+    if (!d) {
+      const src = artifactSource(w, s);
+      if (!src?.canvas) return null;
+      d = { ...describeArtifact(s, w, src), canvas: true, head, updated_at: dated(git(['log', '-1', '--format=%cI', head], mainRoot)) };
+    } else if (d.head !== head) d = { ...d, head, updated_at: dated(git(['log', '-1', '--format=%cI', head], mainRoot)) };
+    canvasNext[tree] = d;
+    const { head: _h, ...row } = d;
+    return { ...row, canvas_open: !fs.existsSync(path.join(runDir, 'canvas', `${s}.landed`)) };
+  };
   const res = [];
   let names = [];
   // no .worktrees/ is no worktree drafts; drafts from other machines are still listed below
@@ -19752,12 +20439,15 @@ function draftArtifacts(landed = landedArtifacts()) {
     let slugs = [];
     try { slugs = fs.readdirSync(path.join(mainRoot, '.worktrees', w, ARTIFACTS_REL)); } catch { continue; }
     for (const s of slugs.sort()) {
+      const canvas = w === `chore-canvas-${s}` ? canvasRow(s, w) : null;
+      if (canvas) { res.push(canvas); continue; }
       const src = artifactSource(w, s);
       if (!src) continue;
       const d = describeArtifact(s, w, src);
       if (fpOf.get(s) !== d.fp && !mainFps(s).has(d.fp)) res.push(d);
     }
   }
+  if (canvasCache && canonical(canvasNext) !== canonical(canvasCache)) try { fs.mkdirSync(path.dirname(canvasFile), { recursive: true }); fs.writeFileSync(canvasFile, JSON.stringify(canvasNext)); } catch {}
   // Drafts from other machines (kit-750): each branch the dashboard fetched into refs/devteam-remote/
   // that isn't main and isn't merged into it, newest tip first, at most 200. Its slugs are the ones
   // its own commits since it left main changed (every one, for a branch with no base), and only a
@@ -19817,11 +20507,12 @@ function draftArtifacts(landed = landedArtifacts()) {
     nextCache[key] = kept;
     const at = `origin:${b}`;
     for (const [slug, tree] of kept) {
-      let d = trees[tree]?.slug === slug && 'kind' in trees[tree] ? trees[tree] : null;
+      // a description from before canvas (kit-665) is described again, as landedArtifacts' (ci-1 F2)
+      let d = trees[tree]?.slug === slug && 'kind' in trees[tree] && 'canvas' in trees[tree] ? trees[tree] : null;
       if (!d) {
         const src = artifactSource(at, slug);
         if (!src || src.tree !== tree) continue;
-        d = { ...describeArtifact(slug, at, src), error: src.error };
+        d = { ...describeArtifact(slug, at, src), error: src.error, canvas: src.entries.some((e) => e.path === 'canvas.json') };
       }
       nextTrees[tree] = d;
       const row = { ...d, at, branch: b, remote: true, tree, commit: sha, updated_at: new Date(date).toISOString() };
@@ -19917,6 +20608,8 @@ function publicArtifact(slug) {
   if (sub) die(`${slug}/${sub.path}: a submodule isn't served, so ${slug} can't be published`);
   const p = artifactProblems(slug, entries);
   if (p.errors.length) die(`${slug} is broken on main: ${p.errors[0]}`);
+  // exit 4: the manifest route answers 403 with private, and the gateway's page greys it out
+  if (p.manifest.private) die(`${slug} is private: never published`, 4);
   const project = loadSettings().project;
   if (typeof project !== 'string' || !PUBLIC_PROJECT.test(project)) die(`publishing needs this project's name, since it is part of every public link: set "project" in settings.md (lowercase letters, digits, . _ -, at most 63; it is ${project == null ? 'unset' : quoteData(project)})`, 2);
   return { project, slug, tree, entries, manifest: p.manifest };
@@ -19958,8 +20651,12 @@ function artifactSubjectNow(s) {
   if (!isObj(s) || !LINK_ID.test(s.slug ?? '') || typeof s.fp !== 'string') return null;
   const tree = String(s.at).startsWith('tree:');
   const src = artifactAt(tree ? 'main' : s.at, s.slug);
-  if (!src) return `the artifact ${s.slug} is no longer ${tree ? 'on main' : `at ${quoteData(s.at)}`}`;
+  // a canvas says nothing (kit-665): its subject is a layer, which its editor's pin follows
+  const canvas = (x) => !!x?.entries.some((e) => e.path === 'canvas.json');
+  const main = () => (tree || s.at === 'main' ? src : artifactSource('main', s.slug));
+  if (!src) return canvas(main()) ? null : `the artifact ${s.slug} is no longer ${tree ? 'on main' : `at ${quoteData(s.at)}`}`;
   if (fingerprint(src.entries) === s.fp) return null;
+  if (canvas(src) || canvas(main())) return null;
   return tree ? `main has changed ${s.slug} since this published version` : `the artifact ${s.slug} has changed since this thread began`;
 }
 // kit-239: an artifact note's slug while main's copy of it still has the fingerprint the note
@@ -20156,6 +20853,7 @@ function cmdArtifact() {
       let bad = 0;
       for (const s of slugs) {
         const p = artifactProblems(s, diskEntries(path.join(here, s)));
+        p.errors.push(...[privatePublished(s, p.manifest)].filter(Boolean));
         if (fs.existsSync(path.join(here, s, 'canvas.json'))) {
           const c = await cmdCanvas({ check: path.join(here, s), slug: s });
           p.warnings.push(...c.warnings);
@@ -20211,7 +20909,7 @@ function cmdArtifact() {
     const main = at === 'main' ? src : artifactAt('main', slugName);
     const ref = mainRef();
     const mainTree = ref ? /^040000 tree ([0-9a-f]+)\t/.exec(git(['ls-tree', ref, '--', `${ARTIFACTS_REL}/${slugName}`], mainRoot) ?? '')?.[1] ?? null : null;
-    const r = { slug: slugName, at, title: d.error ? null : d.title, summary: d.error ? null : d.summary, error: d.error, fp: d.fp, main_fp: main ? fingerprint(main.entries) : null, main_tree: mainTree };
+    const r = { slug: slugName, at, title: d.error ? null : d.title, summary: d.error ? null : d.summary, error: d.error, private: d.private, fp: d.fp, main_fp: main ? fingerprint(main.entries) : null, main_tree: mainTree, ...(d.canvas ? { canvas: true } : {}) };
     if (flags.json) return json(r);
     return out(`${slugName} at ${at}: ${r.error ? `broken (${r.error})` : quoteData(r.title)}, fingerprint ${r.fp.slice(0, 12)}${r.main_fp && r.main_fp !== r.fp ? `; main has another (${r.main_fp.slice(0, 12)})` : ''}`);
   }
@@ -23123,6 +23821,12 @@ function cmdDecide() {
     // a fix names its ticket too, picked first: ticket add takes only a decision that names it, and
     // an answer approves one decision, so a fix decided without it meant asking the owner again
     if (!/^\s*(watch|ignore)\b/i.test(what) && !refs.some((r) => r !== inc.id && !/^[a-z]-\d{8}-/.test(r))) die(`a fix decision names its fix ticket's id in --refs too (pick it first): --refs ${inc.id} <ticket-id>. ticket add needs a decision that names the ticket, and an answer approves one decision, so leaving it out means asking again; "watch …" or "ignore …" needs no ticket`);
+    // an incident fix is a fix ticket (kit-820): the kit follows only kind fix to its release and check,
+    // so an existing ticket of another kind is never the fix: a new id is, added as kind fix
+    for (const r of refs) {
+      const t = r === inc.id ? null : logGet(r);
+      if (t?.type === 'ticket' && t.kind !== 'fix') die(`${r} is a ${t.kind ?? 'kindless'} ticket, and an incident fix is a fix ticket, so its release and check are followed: name a new id in --refs instead, then add it as kind fix: ticket add <new-id> --json '{"kind":"fix",…}' --decision <this decision's id>`);
+    }
     const want = sevScope(incidentSeverity(inc));
     if (scope && scope !== want) die(`${inc.id} has computed severity ${incidentSeverity(inc)}: its scope is ${want}, not ${scope}`);
     scope = want;
@@ -23825,6 +24529,18 @@ function cmdObserve() {
   // read before the warning, so a refused observation prints none
   const kind = flagStr('kind') ?? die('observe needs --kind (a slug)');
   const detail = flagStr('detail') ?? die('observe needs --detail');
+  // a follow-up (kit-574) is something put off: it says what and why, and names where it was found,
+  // so its row (follow-up:<o-id>) has words and a place
+  if (kind === 'follow-up') {
+    if (!String(detail).trim()) die('observe --kind follow-up needs --detail: what was put off and why');
+    const s = String(subject);
+    const feature = (f) => logGet(f)?.type === 'feature';
+    const found = tickets().has(s) || ['goal', 'thread', 'feature'].includes(logGet(s)?.type)
+      || (s.startsWith('plan-') && feature(s.slice(5)))
+      || (s.startsWith('chore-') && (choreLatest().has(s) || logObjects('act').some((a) => a.class === 'merge-chore' && String(a.what ?? '').startsWith(`merged ${s} at `))))
+      || ownEntry(loadSettings().components, s) !== undefined;
+    if (!found) die(`observe --kind follow-up --subject ${s}: no ticket, chore, goal, thread, feature or component ${s} (a follow-up names where it was found)`);
+  }
   if (kind === 'idea' && !from && writerClass(by) !== 'owner') die("no --from: where this idea came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
   const line = appendLog({
     type: 'observation', source: flagStr('source') ?? writerClass(by), subject, kind, from,
@@ -23914,6 +24630,8 @@ async function cmdObserveMetrics() {
   try { cf = readChoreFacts(); } catch (e) { warn(`couldn't read the chore branches: ${firstLine(e.message)}`); }
   // what no record covers (untracked-work), from the same fetch and the chore facts just read
   try { readUntracked(cf); } catch (e) { warn(`couldn't check the repo against the records: ${firstLine(e.message)}`); }
+  // the pr: and run: causes' states (observeWaits), for the wait rows: after the chore facts, whose open PRs it reuses
+  try { observeWaits.tick(cf); } catch (e) { warn(`couldn't read the PR and run causes: ${firstLine(e.message)}`); }
   const s = observeSpend();
   const learned = writeLearning();
   // the findings are read as metrics reads them (readsAtOneSha): each git question asked once, every
@@ -24538,6 +25256,9 @@ function explained() {
   return { ids, keys };
 }
 const covered = (keys, key, at) => keys.has(key) && at <= keys.get(key);
+// The observation kinds that are the loop's own bookkeeping, never a signal: Orient's groups
+// (signalGroups), the Awareness Score's (recurringGroups) and lessonEfficacy all leave them out.
+const BOOKKEEPING_KINDS = ['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered', 'hand-check', 'hand-check-dropped', 'follow-up'];
 // The observations (and corrections) nothing explains yet (explained, above), grouped on the key
 // they recur on, each group with whether it spreads (two writers or two days): every group, however
 // small, so a card can say how near a signal one is; computed once per read of the log.
@@ -24548,7 +25269,7 @@ function signalGroups() {
   const groups = new Map();
   const add = (key, item) => (groups.get(key) ?? groups.set(key, { key, items: [] }).get(key)).items.push(item);
   for (const o of logObjects('observation')) {
-    if (linked.has(o.id) || ['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered', 'hand-check', 'hand-check-dropped'].includes(o.kind)) continue;
+    if (linked.has(o.id) || BOOKKEEPING_KINDS.includes(o.kind)) continue;
     const key = signalKeyOf(o);
     if (covered(keys, key, o.created_at)) continue;
     add(key, { id: o.id, at: o.created_at, who: o.created_by, valence: o.valence ?? 0, detail: o.detail });
@@ -24647,7 +25368,7 @@ const authorityOfCall = (c) => (c.type === 'decision' ? c.authority : actAuthori
 function recurringGroups() {
   const groups = new Map();
   const add = (key, item) => (groups.get(key) ?? groups.set(key, { key, items: [], formed_at: null }).get(key)).items.push(item);
-  for (const o of logObjects('observation')) if (!['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered', 'recurring-reopen', 'hand-check', 'hand-check-dropped'].includes(o.kind)) add(signalKeyOf(o), { id: o.id, at: o.created_at, who: o.created_by });
+  for (const o of logObjects('observation')) if (!(BOOKKEEPING_KINDS.includes(o.kind) || o.kind === 'recurring-reopen')) add(signalKeyOf(o), { id: o.id, at: o.created_at, who: o.created_by });
   for (const a of calls()) { const c = correctionOf(a); if (c) add(`correction:${a.class}:${a.scope ?? 'any'}`, { id: a.id, at: c.at, who: c.by }); }
   for (const g of groups.values()) {
     g.items.sort((a, b) => a.at.localeCompare(b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -24718,7 +25439,7 @@ function lessonEfficacy(cut) {
     const first = new Map();
     for (const a of logObjects('act').filter((x) => x.class === 'worker-slots' && Array.isArray(x.knowledge)).sort(byTime)) for (const k of a.knowledge) if (!first.has(k)) first.set(k, a.created_at);
     const byKey = new Map();
-    for (const o of logObjects('observation').sort(byTime)) { if (['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered'].includes(o.kind)) continue; const k = signalKeyOf(o); (byKey.get(k) ?? byKey.set(k, []).get(k)).push(o); }
+    for (const o of logObjects('observation').sort(byTime)) { if (BOOKKEEPING_KINDS.includes(o.kind)) continue; const k = signalKeyOf(o); (byKey.get(k) ?? byKey.set(k, []).get(k)).push(o); }
     return [...first].map(([id, at]) => {
       const k = logGet(id);
       const keys = [...new Set((k?.evidence ?? []).map(logGet).filter((o) => o?.type === 'observation').map(signalKeyOf))];
@@ -26506,36 +27227,76 @@ function untrackedWorktreeAccounted(name, w) {
 const untrackedHours = () => { const h = loadSettings().untracked_after_hours; return typeof h === 'number' && Number.isFinite(h) && h > 0 ? h : SETTINGS_DEFAULTS.untracked_after_hours; };
 // A ticket still being worked: not superseded, not merged, not closed as done elsewhere
 const untrackedLiveTicket = (id) => { const t = tickets().get(id); return !!t && isActive(t) && !mergeShaFor(id) && !doneElsewhereSha(id); };
-// The open threads idle past the hours, each with whether something live names it (the thread row)
-function untrackedThreadFacts(cf, prs, now) {
-  const openChores = new Set((cf?.open ?? []).map((c) => `chore-${c?.slug}`));
-  const starts = logObjects('act').filter((a) => a.class === 'chore-start' && !correctionOf(a));
-  const liveActs = new Set(starts.filter((a) => openChores.has(a.refs?.[0])).map((a) => a.id));
-  const forOf = new Set(starts.filter((a) => openChores.has(a.refs?.[0])).flatMap((a) => (a.refs ?? []).slice(1)));
-  const openQs = questions().filter((q) => q.status === 'open');
-  const askedIn = new Set(openQs.map((q) => q.thread).filter(Boolean));
-  const openQ = new Set(openQs.map((q) => q.id));
-  const prNames = new Set((prs ?? []).flatMap((p) => [p.head, ...(p.number === null ? [] : [String(p.number)])]));
-  const named = (id) => [...tickets().values()].some((t) => untrackedLiveTicket(t.id) && (((t.refs ?? []).includes(id)) || String(t.notes ?? '').includes(id))) || [...features().values()].some((f) => (f.refs ?? []).includes(id) || String(f.notes ?? '').includes(id));
-  const refLive = (r) => {
-    const m = /^([a-z]+):(.+)$/.exec(String(r));
-    if (!m) return false;
-    const [, kind, v] = m;
-    if (kind === 'ticket') return untrackedLiveTicket(v);
-    if (kind === 'question') return openQ.has(v);
-    if (kind === 'chore') return openChores.has(`chore-${v}`);
-    if (kind === 'branch') return /^chore-/.test(v) && openChores.has(v);
-    if (kind === 'pr') return prNames.has(v);
-    if (kind === 'act') return liveActs.has(v);
-    return false;
-  };
+// What names a thread, live or ended (kit-178's list of places; kit-576 split it from whether each is
+// live, so the thread rows read the same list): each as "<kind>:<id>", once, in this order: a
+// chore-start whose --for refs name it (chore:<slug>), a question asked in it, a ticket or feature
+// whose refs or notes name it, its own subject ticket:<id>, and its turns' refs that can be live
+// (ticket:, question:, chore:, pr:, and a chore's branch:chore-<slug> or chore-start act:<a-id>, each
+// read as chore:<slug>). A goal, a message, another branch or act, or any other ref names nothing:
+// none could ever be live. src: threadNamerSources(), read once per pass.
+const threadNamerSources = () => {
   const turnRefs = new Map();
   for (const u of logObjects('turn')) if (typeof u.thread === 'string' && Array.isArray(u.refs)) (turnRefs.get(u.thread) ?? turnRefs.set(u.thread, []).get(u.thread)).push(...u.refs);
+  const starts = logObjects('act').filter((a) => a.class === 'chore-start' && !correctionOf(a));
+  return { starts, startOf: new Map(starts.map((a) => [a.id, a])), questions: questions(), tickets: [...tickets().values()], features: [...features().values()], turnRefs };
+};
+// a chore branch's slug (chore-<slug>), else null
+const threadChoreSlug = (b) => (typeof b === 'string' && /^chore-./.test(b) ? b.slice('chore-'.length) : null);
+function threadNamers(v, src) {
+  const id = v.id;
+  const out = [];
+  const add = (x) => { if (!out.includes(x)) out.push(x); };
+  const names = (x) => (x.refs ?? []).includes(id) || String(x.notes ?? '').includes(id);
+  for (const a of src.starts) if (threadChoreSlug(a.refs?.[0]) && a.refs.slice(1).includes(id)) add(`chore:${threadChoreSlug(a.refs[0])}`);
+  for (const q of src.questions) if (q.thread === id) add(`question:${q.id}`);
+  for (const t of src.tickets) if (names(t)) add(`ticket:${t.id}`);
+  for (const f of src.features) if (names(f)) add(`feature:${f.id}`);
+  const own = v.subject?.kind === 'item' && /^ticket:(.+)$/.exec(String(v.subject.ref ?? ''));
+  if (own) add(`ticket:${own[1]}`);
+  for (const r of src.turnRefs.get(id) ?? []) {
+    const m = /^([a-z]+):(.+)$/.exec(String(r));
+    if (!m) continue;
+    const [, kind, x] = m;
+    if (['ticket', 'question', 'chore', 'pr'].includes(kind)) add(`${kind}:${x}`);
+    else if (kind === 'branch' && threadChoreSlug(x)) add(`chore:${threadChoreSlug(x)}`);
+    else if (kind === 'act' && threadChoreSlug(src.startOf.get(x)?.refs?.[0])) add(`chore:${threadChoreSlug(src.startOf.get(x).refs[0])}`);
+  }
+  return out;
+}
+// What threadNamerLive knows, once per pass. The tick (kit-178) gives its chore facts and PR list:
+// a chore is live while cf lists it open, a PR while the list has it, as before the split. A page
+// read has neither fresh (cf is null before the first tick and stale after it; only chore- PRs are
+// in it), so it passes cf null and prs null: a chore is then live until the log ends it (its merge or
+// drop since its latest chore-start, causeNow) and a PR is always live, so nothing reads as ended
+// from a guess.
+function threadNamerContext(cf, prs, src) {
+  const openChores = cf ? new Set((cf.open ?? []).map((c) => `chore-${c?.slug}`)) : null;
+  const lastStart = (b) => src.starts.filter((a) => a.refs?.[0] === b).map((a) => a.created_at).sort().at(-1) ?? null;
+  return {
+    chore: openChores ? (b) => openChores.has(b) : (b) => { const c = causeNow(b.replace(/^chore-/, 'chore:'), lastStart(b)); return !c || c.state === 'open'; },
+    openQ: new Set(src.questions.filter((q) => q.status === 'open').map((q) => q.id)),
+    prNames: prs ? new Set(prs.flatMap((p) => [p.head, ...(p.number === null ? [] : [String(p.number)])])) : null,
+  };
+}
+// Whether one thing that names a thread is live: a ticket still being worked (untrackedLiveTicket), an
+// open question, an open chore (ctx.chore), an open PR (any, when the list isn't known), and any
+// feature.
+function threadNamerLive(x, ctx) {
+  const i = x.indexOf(':');
+  const kind = x.slice(0, i);
+  const v = x.slice(i + 1);
+  if (kind === 'ticket') return untrackedLiveTicket(v);
+  if (kind === 'question') return ctx.openQ.has(v);
+  if (kind === 'chore') return ctx.chore(`chore-${v}`);
+  if (kind === 'pr') return ctx.prNames ? ctx.prNames.has(v) : true;
+  return kind === 'feature';
+}
+// The open threads idle past the hours, each with whether something live names it (the thread row)
+function untrackedThreadFacts(cf, prs, now) {
+  const src = threadNamerSources();
+  const ctx = threadNamerContext(cf ?? {}, prs ?? [], src);
   const cut = Date.parse(now) - untrackedHours() * 3600000;
-  return threadViews(readLog().objects).filter((v) => v.status === 'open' && !v.ready && v.waiting === 'owner' && v.subject?.kind !== 'artifact' && Date.parse(v.activity_at) < cut).map((v) => {
-    const own = v.subject?.kind === 'item' && /^ticket:(.+)$/.exec(String(v.subject.ref ?? ''));
-    return { id: v.id, title: v.title, activity_at: v.activity_at, named: forOf.has(v.id) || askedIn.has(v.id) || named(v.id) || (!!own && untrackedLiveTicket(own[1])) || (turnRefs.get(v.id) ?? []).some(refLive) };
-  });
+  return threadViews(readLog().objects).filter((v) => v.status === 'open' && !v.ready && v.waiting === 'owner' && v.subject?.kind !== 'artifact' && Date.parse(v.activity_at) < cut).map((v) => ({ id: v.id, title: v.title, activity_at: v.activity_at, named: threadNamers(v, src).some((x) => threadNamerLive(x, ctx)) }));
 }
 // The open questions, each with whether every name it waits on has ended (the question row). Not a detail
 // question: it waits on nothing, and once its ticket ends it leaves the Inbox on its own (detailClosed), so
@@ -26617,7 +27378,7 @@ function untrackedFindings(file, hours, waitingQs, now, covers = new Map()) {
 }
 // The chore moves that list an untracked-work cover, by its subject (choreMoves: the same memo
 // nextMoves reads, so moveFindings sees the same covers)
-const untrackedCovers = () => new Map(choreMoves().flatMap((m) => (m.covered_by ?? []).filter((c) => c.kind === 'untracked-work').map((c) => [c.subject, m])));
+const untrackedCovers = () => new Map([...choreMoves(), ...threadMoves()].flatMap((m) => (m.covered_by ?? []).filter((c) => c.kind === 'untracked-work').map((c) => [c.subject, m])));
 // run/cache/untracked.json as the last tick wrote it, or null (never ticked, unreadable, another shape)
 const untrackedFacts = () => memo('untracked-facts', () => {
   try { const j = readJson(UNTRACKED_CACHE()); return isObj(j) && j.untracked === 1 && Array.isArray(j.items) ? j : null; } catch { return null; }
@@ -26894,6 +27655,9 @@ function cmdChore() {
     const um = goalMode(upkeepOrVirtual());
     if (um !== 'run' && !isRecordKeeping(slugName) && !flags.force) die(`Upkeep is ${holdWords(um)}: no new upkeep chore starts (only a fleet move holds Upkeep: fleet unpark or undrain ends it; or --force, logged)`);
     const rec = choreRecordFlags(slugName);
+    // an o- ref names a follow-up the chore carries (kit-574), checked before anything is written
+    const notFu = rec.refs.find((r) => r.startsWith('o-') && !isFollowUp(r));
+    if (notFu) die(`--for ${notFu}: ${notFu} is no follow-up in the log (an o- ref names a follow-up observation)`);
     if (!commonDir || !projectInRepo) die('chores need a git checkout with the project folder inside it');
     if (repoRoot !== mainRoot) die(`run this from the main checkout (${mainRoot})`);
     // a missing worktree on a branch that exists: an open tip is checked out as it is, a merged one
@@ -26954,6 +27718,8 @@ function cmdChore() {
     const reason = sub === 'drop' ? (flagStr('reason') ?? (cited && flags.reason === undefined ? choreIdle.reason(flagStr('approved')) : '')).trim() : null;
     if (sub === 'drop' && (!reason || /[\r\n]/.test(reason) || reason.length > 500)) die('chore drop needs --reason "<why>", one line of 1 to 500 characters');
     const rec = sub === 'adopt' ? choreRecordFlags(slugName) : null;
+    const notFu = rec?.refs.find((r) => r.startsWith('o-') && !isFollowUp(r));
+    if (notFu) die(`--for ${notFu}: ${notFu} is no follow-up in the log (an o- ref names a follow-up observation)`);
     if (!commonDir) die('chores need a git checkout');
     const b = choreBranch(slugName);
     if (!b.tip) die(`no branch chore-${slugName} locally or on origin`);
@@ -29073,7 +29839,16 @@ function collectMetrics(since, reviewsSince = 0) {
     // while the fleet drains for a move, nothing new starts: no idle planning, no idle capacity
     const n = plannerSlots(ps);
     if (!drained && waiting.length && (cap == null || n < cap)) idlePlanning = waiting.length;
-    if (idlePlanning && !memFull) add('medium', 'idle-planning', `${waiting.length} goal${waiting.length > 1 ? 's' : ''}`, `${n}${cap == null ? '' : `/${cap}`} planner${n === 1 ? '' : 's'} active; nobody is planning ${waiting.map((g) => `"${g.title}"`).join(', ')}`, `start a planner for each (goals plan in parallel), or record why one waits on another's design (goal set <id> --plan-after <g-id> --reason "…"): ${waiting.slice(0, cap == null ? waiting.length : Math.max(1, cap - n)).map((g) => g.id).join(', ')}`);
+    // A ready goal with features that name none of its preconditions: its features are unmarked, so
+    // the first move is to name what each makes true; a precondition still uncovered after that (a
+    // later milestone's, or one no feature makes true) is a planner's again.
+    const bare = (g) => { const fl = g.status === 'ready' ? goalFeatures(g.id) : []; return fl.some((f) => (features().get(f)?.preconditions ?? []).some((p) => p.startsWith(`${g.id}#`))) ? [] : fl; };
+    const fix = waiting.map((g) => { const fl = bare(g); return fl.length ? { g, fl, set: `feature set ${fl[0]} --json '{"preconditions":["${g.id}#<n>", …]}'` } : null; }).filter(Boolean);
+    const unled = waiting.filter((g) => !fix.some((x) => x.g === g));
+    const parts = (a, b) => [a, ...b].filter(Boolean).join('; ');
+    if (idlePlanning && !memFull) add('medium', 'idle-planning', `${waiting.length} goal${waiting.length > 1 ? 's' : ''}`,
+      `${n}${cap == null ? '' : `/${cap}`} planner${n === 1 ? '' : 's'} active; ${parts(unled.length ? `nobody is planning ${unled.map((g) => `"${g.title}"`).join(', ')}` : null, fix.map((x) => `"${x.g.title}"'s feature${x.fl.length > 1 ? 's' : ''} ${x.fl.join(', ')} name${x.fl.length > 1 ? '' : 's'} none of its preconditions: ${x.set}`))}`,
+      parts(unled.length ? `start a planner for each (goals plan in parallel), or record why one waits on another's design (goal set <id> --plan-after <g-id> --reason "…"): ${unled.slice(0, cap == null ? unled.length : Math.max(1, cap - n)).map((g) => g.id).join(', ')}` : null, fix.map((x) => `name the preconditions of ${x.g.id} each of ${x.fl.join(', ')} makes true (${x.set}), or drop ${x.g.id} from the goals of one that makes none true`)));
   }
   // what idle capacity offers: ready tickets that don't overlap a running one's touches (ready marks those)
   const activeIds = workers.active;
@@ -29878,7 +30653,7 @@ function cmdMetrics() {
 // hold_until, never a cause). form is q | ticket | chore | goal | pr | run | external; id the question's,
 // ticket's or goal's id, the chore's slug, <link>#<n>, <link>:<run id>, or the external words. state is
 // open | resolved | failed and since when it became so (null while open); here every cause is open, and
-// causeNow() reads its state now from the log's forms (q, ticket, chore, goal; kit-573 is to read pr: and run:);
+// causeNow() reads its state now from the log's forms (q, ticket, chore, goal) and the tick's forge reads (pr:, run:);
 // the rows (a ticket's T2f to T2q, a drain's G3f to G3r) read them through waitRows(). holder_subject is the
 // next-move subject a hold's move is copied from, its via (ticket:, chore:, goal:), null for a question (its
 // move is the owner's answer) and for pr:, run: and external:. Whether the kit can follow a cause, and
@@ -29918,7 +30693,9 @@ function waitCause(ref) {
 // too); a goal met is resolved, abandoned failed, and running again resolved only when it was held (drained,
 // parked) at `after`, when the hold was set: a goal that was running then is still open, the hold
 // waits on its work, and a drain-then-run of it since (a fleet park and unpark among them) ends
-// nothing. pr:, run: and external: stay open (a hold on them carries a date). since is an ISO time,
+// nothing. A pr: or run: is as the tick last read it from the forge (observeWaits.read(): merged or
+// succeeded resolved, closed unmerged or a failed run failed), and open with no read, or a file more
+// than two ticks old; external: stays open (a hold on them carries a date). since is an ISO time,
 // or null when the log doesn't say when.
 function causeNow(ref, after = null) {
   const w = waitCause(ref);
@@ -29956,9 +30733,103 @@ function causeNow(ref, after = null) {
     const modeAt = after ? (holds.filter((u) => u.at <= after).at(-1)?.hold?.mode ?? 'run') : 'run';
     const ran = holds.find((u) => u.at > after && (u.hold?.mode ?? 'run') === 'run');
     if (after && modeAt !== 'run' && goalMode(g) === 'run' && ran) return end('resolved', 'running again', ran.at, title);
+  } else if (w.form === 'pr' || w.form === 'run') {
+    const x = observeWaits.read()?.[ref];
+    if (isObj(x) && ['resolved', 'failed'].includes(x.state)) return end(x.state, typeof x.how === 'string' ? x.how : x.state, x.since, `${w.form === 'pr' ? 'PR' : 'run'} ${w.id}`);
   }
   return w;
 }
+// The pr: and run: causes' states from the forge (kit-573; the design's "PR and run causes"):
+// observe-metrics alone asks, once a tick (tick), and writes run/cache/waits.json { waits: 1, at,
+// causes: { "<ref>": { state, how, since, read_at } } }; causeNow reads that file (read), so metrics,
+// /api/data and the dashboard make no forge call. The causes read are the distinct pr: and run:
+// entries of every hold in force (a held, active, unlanded ticket's held_for; a draining goal's
+// hold_for), one gh call each: gh pr view <n> --json state,mergedAt,closedAt, gh run view <id> --json
+// status,conclusion,updatedAt, with --repo <owner/name> for a repo link (home's name none, as every
+// home call). No call: a merged PR (final, carried from the last file), a home PR open in the chore
+// facts (run/cache/chores.json, a list under two ticks old), and a cause whose repo has forge git or
+// that gh can't name (no such repo link, a remote gh can't name): these read open, and the hold's
+// date brings them back. At most CAP calls a tick, each killed at 15 s, none started after 60 s; the
+// causes asked longest ago go first (never asked: first of all; read_at is when it was last asked).
+// One past the cap, or one gh gives no answer for, keeps its last answer (a cause never answered is
+// open), so a known end never flickers back to open. A file more than two ticks old (tick_minutes),
+// unreadable or missing, reads as no file: every cause open.
+const observeWaits = {
+  CAP: 20,
+  file: () => path.join(runPath('cache'), 'waits.json'),
+  fresh: (at) => { const m = Number(loadSettings().tick_minutes); const tick = (m > 0 ? m : 15) * 60000; const t = Date.parse(at); return Number.isFinite(t) && Date.now() - t <= 2 * tick; },
+  read: () => memo('wait-facts', () => {
+    try { const j = readJson(observeWaits.file()); return isObj(j) && isObj(j.causes) && observeWaits.fresh(j.at) ? j.causes : null; } catch { return null; }
+  }),
+  // how to ask the forge about one cause's repo: a gh runner, or null (forge git, or gh can't name it)
+  forgeOf: (link) => {
+    const S = loadSettings();
+    const opts = { timeout: 15000, killSignal: 'SIGKILL' };
+    if (link === 'home') return S.forge === 'git' ? null : (args) => repo('home').gh(args, opts);
+    const l = ownEntry(S.links, link);
+    if (!isObj(l) || !LINK_KINDS[l.kind]?.hostsComponents || LINK_KINDS[l.kind].effectiveSettings(l, S).forge === 'git') return null;
+    const spec = ghSpec(l.remote);
+    return spec ? (args) => sh('gh', [...args, '--repo', spec], opts) : null;
+  },
+  // one cause's state from gh's answer, or null when gh gave none (failed, killed, not JSON, no state)
+  answer: (form, raw) => {
+    let j = null;
+    try { j = raw === null ? null : JSON.parse(raw); } catch {}
+    const at = (s) => (typeof s === 'string' && Number.isFinite(Date.parse(s)) ? isoOf(Date.parse(s)) : null);
+    const open = { state: 'open', how: null, since: null };
+    if (!isObj(j)) return null;
+    if (form === 'pr') {
+      if (j.state === 'MERGED') return { state: 'resolved', how: 'merged', since: at(j.mergedAt) };
+      if (j.state === 'CLOSED') return { state: 'failed', how: 'closed unmerged', since: at(j.closedAt) };
+      return j.state === 'OPEN' ? open : null;
+    }
+    if (typeof j.status !== 'string') return null;
+    if (j.status === 'completed') {
+      const failed = { failure: 'failed', cancelled: 'cancelled', timed_out: 'timed out', startup_failure: 'failed to start' };
+      if (j.conclusion === 'success') return { state: 'resolved', how: 'succeeded', since: at(j.updatedAt) };
+      if (failed[j.conclusion]) return { state: 'failed', how: failed[j.conclusion], since: at(j.updatedAt) };
+    }
+    return open;
+  },
+  tick: (cf) => {
+    const live = new Set();
+    for (const t of tickets().values()) if (isHeld(t) && isActive(t) && !landedSha(t.id) && Array.isArray(t.held_for)) for (const c of t.held_for) live.add(c);
+    for (const g of logObjects('goal')) if (goalMode(g) === 'drain' && Array.isArray(g.hold_for)) for (const c of g.hold_for) live.add(c);
+    let prev = {};
+    try { const j = readJson(observeWaits.file()); if (isObj(j?.causes)) prev = j.causes; } catch {}
+    const now = nowIso();
+    const choreOpen = new Set(isObj(cf?.prs) && Array.isArray(cf.prs.open) && observeWaits.fresh(cf.prs.at) ? cf.prs.open.map((p) => p?.number).filter(Number.isInteger) : []);
+    const causes = {};
+    const ask = [];
+    const open = (read_at) => ({ state: 'open', how: null, since: null, read_at });
+    for (const ref of [...live].filter((c) => typeof c === 'string').sort()) {
+      const w = waitCause(ref);
+      if (!w || !['pr', 'run'].includes(w.form)) continue;
+      const p = isObj(prev[ref]) ? prev[ref] : null;
+      if (w.form === 'pr' && p?.state === 'resolved') { causes[ref] = p; continue; }
+      const cut = w.form === 'pr' ? w.id.lastIndexOf('#') : w.id.lastIndexOf(':');
+      const [link, n] = [w.id.slice(0, cut), w.id.slice(cut + 1)];
+      const gh = observeWaits.forgeOf(link);
+      if (!gh || (w.form === 'pr' && link === 'home' && choreOpen.has(Number(n)))) { causes[ref] = open(now); continue; }
+      ask.push({ ref, form: w.form, n, gh, last: typeof p?.read_at === 'string' ? p.read_at : '' });
+    }
+    ask.sort((a, b) => a.last.localeCompare(b.last) || a.ref.localeCompare(b.ref));
+    const end = Date.now() + 60000;
+    let calls = 0;
+    // not asked this tick (past the cap or the time): the last answer stands, read_at and all, so it is
+    // asked first next tick; asked with no answer: the last answer stands, asked now (read_at), so a
+    // cause gh never answers can't hold the front of the queue; a cause never answered is open
+    const kept = (x) => (isObj(prev[x.ref]) && ['open', 'resolved', 'failed'].includes(prev[x.ref].state) ? prev[x.ref] : open(x.last || null));
+    for (const x of ask) {
+      if (calls >= observeWaits.CAP || Date.now() >= end) { causes[x.ref] = kept(x); continue; }
+      calls++;
+      const a = observeWaits.answer(x.form, x.gh(x.form === 'pr' ? ['pr', 'view', x.n, '--json', 'state,mergedAt,closedAt'] : ['run', 'view', x.n, '--json', 'status,conclusion,updatedAt']));
+      causes[x.ref] = { ...(a ?? kept(x)), read_at: now };
+    }
+    writeJson(observeWaits.file(), { waits: 1, at: now, causes });
+    return calls;
+  },
+};
 // A hold's end, from its causes and its date: { move: 'release', done, words, since } once no cause
 // it names is still open, done when each was resolved (none failed), since the last of them ended
 // (the hold's own time for one the log doesn't date, so the move still ages into stalled); else
@@ -30079,7 +30950,273 @@ function holdCauseWords(ref) {
 // values wait.state: open | resolved | failed
 function nextMoves() {
   movesReadAt();
-  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves()]);
+  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves(), ...followUpMoves(), ...threadMoves(), ...answerMoves()]);
+}
+// A follow-up (kit-574): an observation of kind follow-up in this log. A ticket's from and a chore's
+// --for cite one by its o- id.
+const isFollowUp = (id) => { const o = logGet(id); return o?.type === 'observation' && o.kind === 'follow-up'; };
+// The follow-up rows (F, designs/every-wait-names-its-cause-and-every-put.md, "Follow-ups"): each
+// follow-up written at or after FOLLOW_UPS_FROM is one move, subject follow-up:<o-id>, until a ticket,
+// chore or question carries it to the end or a noise ruling ends it. Its citers: any ticket's from,
+// a chore's latest chore-start --for refs (choreLatest), a question's evidence, each in its state by
+// causeNow (a chore as of its record, so a merge or drop before it doesn't count). First match wins:
+//   F0 a live orient-noise decision names it, or no citer is open and one has landed: no move.
+//   F1 a citer is open (tickets, then chores, then questions): the ticket's or chore's move via it,
+//      or the question's (the owner's answer). A chore the tick hasn't read yet (no chore move) is
+//      "Carried by chore-<slug>", the supervisor's, never owed and no wait, so it stalls in a day.
+//   F2 otherwise (nothing cites it, or every citer was superseded, dropped or withdrawn): "Ticket it,
+//      ask, or rule it out", the supervisor's, since the later of the note and the last citer's end;
+//      never owed (the tick handles follow-ups; a worker may leave several), stalled after
+//      next_move_stall_hours.
+// The cut-off: before this kit a follow-up was a sentence nothing read, and a fleet's old ones would
+// all turn stalled at once; the supervisor re-records those still live. It is the day the kit's
+// final review was asked for, never later than the day its tests run.
+const FOLLOW_UPS_FROM = '2026-12-09T00:00:00.000Z';
+function followUpMoves() {
+  return memo('follow-up-moves', () => {
+    const fus = logObjects('observation').filter((o) => o.kind === 'follow-up' && typeof o.created_at === 'string' && o.created_at >= FOLLOW_UPS_FROM);
+    if (!fus.length) return [];
+    const ids = new Set(fus.map((o) => o.id));
+    const ruled = new Set(logObjects('decision').filter((d) => d.class === 'orient-noise' && liveDecision(d)).flatMap((d) => d.refs ?? []));
+    const cites = new Map();
+    const cite = (o, ref, at) => { if (typeof o === 'string' && ids.has(o)) (cites.get(o) ?? cites.set(o, []).get(o)).push({ ref, at }); };
+    for (const t of tickets().values()) for (const o of Array.isArray(t.from) ? t.from : []) cite(o, t.id, null);
+    for (const [branch, a] of choreLatest()) if (typeof branch === 'string' && branch.startsWith('chore-')) for (const o of (a.refs ?? []).slice(1)) cite(o, `chore:${branch.slice(6)}`, a.created_at);
+    const qs = questions();
+    for (const q of qs) for (const o of Array.isArray(q.evidence) ? q.evidence : []) cite(o, q.id, null);
+    const tm = ticketMoves();
+    const cm = new Map(choreMoves().map((m) => [m.subject, m]));
+    const res = [];
+    for (const o of fus) {
+      if (ruled.has(o.id)) continue; // F0: ruled out
+      const detail = String(o.detail ?? '').trim() || o.id;
+      const subject = `follow-up:${o.id}`;
+      const title = `${detail.charAt(0).toUpperCase()}${detail.slice(1)}`;
+      const now = (cites.get(o.id) ?? []).map((c) => ({ ...c, n: causeNow(c.ref, c.at) })).filter((c) => c.n);
+      const open = now.filter((c) => c.n.state === 'open');
+      let m = null;
+      for (const c of open) {
+        if (c.n.form === 'ticket' && tm.get(c.n.id)) m = copiedMove(subject, title, tm.get(c.n.id));
+        else if (c.n.form === 'chore') {
+          const src = cm.get(`chore:${c.n.id}`);
+          m = src ? copiedMove(subject, title, src) : newMove(subject, title, { move: 'carried-by-chore', words: `Carried by chore-${c.n.id}: ${detail}`, holder: 'supervisor', ref: { kind: 'chore', id: `chore-${c.n.id}` }, since: c.at, command: `chore pr ${c.n.id} --title "…", or chore drop ${c.n.id} --reason "…"`, neverOwed: true });
+        } else if (c.n.form === 'q') { const q = qs.find((x) => x.id === c.n.id); if (q) m = newMove(subject, title, askedMove(q)); }
+        if (m) break;
+      }
+      if (m) { res.push(m); continue; } // F1
+      if (!open.length && now.some((c) => c.n.state === 'resolved')) continue; // F0: landed, none open
+      const since = [o.created_at, ...now.filter((c) => c.n.state === 'failed').map((c) => c.n.since)].filter(Boolean).sort().at(-1);
+      res.push(newMove(subject, title, { move: 'ticket-ask-or-rule-out', words: `Ticket it, ask, or rule it out: ${detail}`, holder: 'supervisor', ref: { kind: 'o', id: o.id }, since, command: `ticket add <id> --json '{"from": ["${o.id}"], …}', chore start <slug> --for ${o.id}, ask … --evidence ${o.id}, or decide --class orient-noise --refs ${o.id} -- "…"`, neverOwed: true })); // F2
+    }
+    return res;
+  });
+}
+// The thread rows (H, designs/every-wait-names-its-cause-and-every-put.md, "Threads bound to work",
+// kit-576): each open thread (not resolved, not proposed ready, not an artifact's note, whose notes
+// have their own hand-over) that an owner turn waits on or that something names (threadNamers,
+// kit-178's list of places) is one move, subject thread:<t-id>. First match wins:
+//   H1 an owner turn waits on the supervisor (owedIn, not routed to the responder: thread-waiting's
+//      clock): "Reply to you", the supervisor's, since that turn, covered by thread-waiting.
+//   H2 a namer is live (threadNamerLive): the first live one's move that has one, copied: a ticket's,
+//      a chore's (or a chore PR's), a feature's planner's, or for
+//      a question the owner's answer. A live namer with no move here (a chore the tick hasn't read, a
+//      PR not from a chore branch): no move; kit-178 counts the thread as accounted for.
+//   H3 something names it and nothing live does: "Propose it ready: <namers> landed", the
+//      supervisor's, since the last namer's end (causeNow), else the thread's last activity; covered
+//      by kit-178's untracked-work on thread:<t-id>, which takes the thread once it is idle.
+// A thread named by nothing (a goal ref names nothing) and owed nothing has no move: kit-178's
+// untracked-work is its finding. A page read has no fresh chore or PR list (only the tick does): a
+// chore reads live until the log ends it, a PR always (threadNamerContext), so H3 never comes from a guess.
+function threadMoves() {
+  return memo('thread-moves', () => {
+    const objects = readLog().objects;
+    const views = threadViews(objects).filter((v) => v.status === 'open' && !v.ready && v.subject?.kind !== 'artifact');
+    if (!views.length) return [];
+    const src = threadNamerSources();
+    const ctx = threadNamerContext(null, null, src);
+    const turns = turnsByThread(objects);
+    const tm = ticketMoves();
+    const cm = new Map(choreMoves().map((m) => [m.subject, m]));
+    let pm = null;
+    const plannerOf = (f) => (pm ??= new Map(planners().map(plannerMove).map((m) => [m.subject, m]))).get(`planner:${f}`);
+    // a namer's chore slug: a chore namer's own, or a PR's from a chore branch
+    const choreOf = (x) => (x.startsWith('chore:') ? x.slice('chore:'.length) : x.startsWith('pr:') ? threadChoreSlug(x.slice('pr:'.length)) : null);
+    const res = [];
+    for (const v of views) {
+      const subject = `thread:${v.id}`;
+      const title = String(v.title ?? '').trim() || v.id;
+      const ref = { kind: 't', id: v.id };
+      const owed = v.waiting === 'supervisor' ? owedIn(turns.get(v.id) ?? [], objects.get(v.id)).find((u) => u.routed_to !== 'responder') : null;
+      if (owed) { res.push(newMove(subject, title, { move: 'reply-to-owner', words: 'Reply to you', holder: 'supervisor', ref, since: owed.created_at, command: `thread reply ${v.id} "…"`, covered_by: [{ kind: 'thread-waiting', subject: v.id }] })); continue; } // H1
+      const names = threadNamers(v, src);
+      if (!names.length) continue;
+      const live = names.filter((x) => threadNamerLive(x, ctx));
+      if (live.length) { // H2
+        for (const x of live) {
+          const id = x.slice(x.indexOf(':') + 1);
+          const slug = choreOf(x);
+          const q = x.startsWith('question:') ? src.questions.find((y) => y.id === id) : null;
+          const m = x.startsWith('ticket:') && tm.get(id) ? copiedMove(subject, title, tm.get(id))
+            : slug && cm.get(`chore:${slug}`) ? copiedMove(subject, title, cm.get(`chore:${slug}`))
+              : q ? newMove(subject, title, askedMove(q))
+                : x.startsWith('feature:') && plannerOf(id) ? copiedMove(subject, title, plannerOf(id)) : null;
+          if (m) { res.push(m); break; }
+        }
+        continue;
+      }
+      // H3: every namer has ended
+      const ends = names.map((x) => {
+        const id = x.slice(x.indexOf(':') + 1);
+        const slug = choreOf(x);
+        const c = x.startsWith('ticket:') ? causeNow(id) : x.startsWith('question:') ? causeNow(id) : slug ? causeNow(`chore:${slug}`) : null;
+        return c && c.state !== 'open' ? c.since : null;
+      }).filter(Boolean).sort();
+      const label = (x) => { const k = x.slice(0, x.indexOf(':')); const id = x.slice(x.indexOf(':') + 1); return k === 'chore' ? `chore-${id}` : k === 'pr' ? `PR ${id}` : id; };
+      res.push(newMove(subject, title, { move: 'propose-ready', words: `Propose it ready: ${names.map(label).join(', ')} landed`, holder: 'supervisor', ref, since: ends.at(-1) ?? v.activity_at, command: `thread ready ${v.id} --outcome "<what changed, in plain words>"`, covered_by: [{ kind: 'untracked-work', subject }] }));
+    }
+    return res;
+  });
+}
+// The answer rows (R, designs/every-wait-names-its-cause-and-every-put.md, "Answers carried out",
+// kit-577): an owner's answer that approves an act is the supervisor's move, subject answer:<q-id>,
+// until lines cite it, every part of it. It reads the ladder and what cites an answer; it never
+// authorises or approves anything. An answer is read when:
+//   its question is in a class on the ladder (constitution.md's classes or owner_only, ladder()),
+//   less ANSWER_CARRY_LEFT_OUT.classes, and of no kind in ANSWER_CARRY_LEFT_OUT.kinds;
+//   it approves: the owner's answer matches the recommendation (questionView's matched, the test
+//   ownerAnswer() makes), or a default that is the recommendation stands where authorise takes
+//   one (a ladder class at rung 2 or more, no defaultGap); and the recommendation is no decline
+//   (DECLINE_LABELS);
+//   it was given at or after answer_carry_since (UTC midnight).
+// A job change (recurring-edit) is read by the registry's own rule instead (recurringRegistry.live:
+// the owner's own pick of Yes, not landed, not superseded by a later question naming its job), so
+// R1 shows exactly the answers recurring apply would take.
+// It is carried out when lines cite it: with no approves, any decision or act with approved_by, or a
+// goal update with approved; with approves parts, a call citing it for each part (authorise spends
+// approval part by part). A later answered question of the same class on the same subject (the same
+// goal, ticket and set of approves parts, one of them at least named) replaces it.
+//   R1 not carried out: "Carry out your answer: <the question>" (with parts: "… (<n> of <m> parts
+//      left)"), the supervisor's, since the answer, ref the question. Owed and stalled by age, as any
+//      supervisor move. Its command is what carries an answer of its class (the first part left
+//      named): a decided class by a decision citing it with the refs decide requires, then that
+//      decision's own command; a job change by recurring apply and its chore's merge; a world or kit
+//      file, a setting or the strategy (the classes merge --approved takes for them) by the merge
+//      that lands it, a part's own merge when the part is a chore or a ticket; any other by an act in
+//      its class (with the part left in --refs).
+//      With nothing to do, an act in its class citing it ("nothing to do: <why>") ends the move.
+// Left out, with why: they have rows of their own, are cited later by design, or need nothing done.
+// Classes: goal-change, G4b; goal-met, G4 and G4c; chore-idle, C1b; one-way-door, cited by a
+// ticket's approve-plan when it plans; registry-attest, the answer is the record. Kinds (in any
+// class): goal-definition, applied by goal set; goal-approval, recorded by goal decide; review, the
+// result is itself the answer; owner-action, the owner's own act; trust, the owner's --autonomy
+// moves the rung and the answer is the record (an act citing it would borrow a ladder answer for
+// something else); one-way-door, a door in any class (isDoorQuestion), cited by approve-plan when its
+// ticket plans. A clarification in a ladder class is read like any classed answer: authorise takes it.
+// A question with no class is never read (it is in no ladder class).
+const ANSWER_CARRY_LEFT_OUT = Object.freeze({
+  classes: Object.freeze(['goal-change', 'goal-met', 'chore-idle', 'one-way-door', 'registry-attest']),
+  kinds: Object.freeze(['goal-definition', 'goal-approval', 'review', 'owner-action', 'trust', 'one-way-door']),
+});
+// A recommendation with one of these labels declines: answering it approves nothing to carry out.
+const DECLINE_LABELS = Object.freeze(['No', 'Not now', 'Not yet', 'Let go', 'Decline', 'Leave it']);
+// The default cut-off: the day this kit was built. SETTINGS_DEFAULTS.answer_carry_since says the
+// same (it is literal data there); a project may set its own, earlier or later.
+const ANSWER_CARRY_SINCE = '2026-12-09';
+function answerMoves() {
+  return memo('answer-moves', () => {
+    // as main has it (mainSettings), never the working tree's: a change lands in the settings chore,
+    // where the owner sees it. Off its shape, or a day after today, the default.
+    const set = mainSettings().answer_carry_since;
+    const today = new Date(Date.now()).toISOString().slice(0, 10);
+    const day = SETTING_SHAPES.answer_carry_since(set) && set <= today ? set : ANSWER_CARRY_SINCE;
+    const from = `${day}T00:00:00.000Z`;
+    const L = ladder();
+    const read = new Set([...Object.keys(L.classes ?? {}), ...(L.owner_only ?? [])].filter((c) => !ANSWER_CARRY_LEFT_OUT.classes.includes(c)));
+    const declines = new Set(DECLINE_LABELS.map((l) => l.toLowerCase()));
+    const approves = (v) => {
+      if (!v.recommendation || declines.has(String(v.recommendation).trim().toLowerCase())) return false;
+      if (v.status === 'answered') return v.matched === true;
+      return v.status === 'defaulted' && !!L.classes?.[v.class] && sameAnswer(v.default, v.recommendation) && rungFor(v.class, v.scope) >= 2 && !defaultGap(v);
+    };
+    const qs = questions();
+    const taken = qs.filter((v) => read.has(v.class) && !ANSWER_CARRY_LEFT_OUT.kinds.includes(v.kind) && ['answered', 'defaulted'].includes(v.status) && typeof v.answered_at === 'string' && v.answered_at >= from
+      && (v.class === 'recurring-edit' ? recurringRegistry.live(v) && !declines.has(String(v.recommendation).trim().toLowerCase()) : approves(v)));
+    if (!taken.length) return [];
+    const byQ = new Map();
+    for (const c of calls()) if (typeof c.approved_by === 'string') (byQ.get(c.approved_by) ?? byQ.set(c.approved_by, []).get(c.approved_by)).push(c);
+    const onGoal = new Set(logObjects('goal').flatMap((g) => (g.updates ?? []).map((u) => u.approved)).filter((x) => typeof x === 'string'));
+    const partsKey = (v) => [...(v.approves ?? [])].sort().join(',');
+    const named = (v) => !!(v.goal || v.ticket || (v.approves ?? []).length);
+    // the latest answer of each class, goal, ticket and parts set: one later than v's replaces it
+    const keyOf = (v) => JSON.stringify([v.class ?? null, v.goal ?? null, v.ticket ?? null, partsKey(v)]);
+    const latest = new Map();
+    for (const p of qs) if (['answered', 'defaulted'].includes(p.status) && typeof p.answered_at === 'string' && !(latest.get(keyOf(p)) >= p.answered_at)) latest.set(keyOf(p), p.answered_at);
+    const replaced = (v) => named(v) && latest.get(keyOf(v)) > v.answered_at;
+    // what carries an answer: a decided class's own command after its decision; the classes whose
+    // answer merge --approved takes for a file or a setting (mergeOwnerFiles, the settings' classes)
+    // A decided class's decision names what decide requires in --refs, from the part left, what the
+    // question blocks and its ticket, with a placeholder for what they don't name; then the
+    // decision's own command:
+    //   production-remediation: its one remediation:<action> (and any release:<version>); remediate
+    //     <action> --decision, a rollback with --to <release>
+    //   incident-fix: the incident it blocks, then the fix ticket (its ticket, else a part that is
+    //     not the incident, else <ticket-id>); act --decision
+    //   release-production: its target (the part, else its ticket, else what it blocks); merge that
+    //     target (a chore, session or plan by --chore, --session, --plan) --decision
+    const decided = {
+      'production-remediation': (v, part) => {
+        const named = [part, ...(v.blocks ?? [])].filter((x) => typeof x === 'string' && /^(remediation|release):/.test(x));
+        const r = named.some((x) => x.startsWith('remediation:')) ? [...new Set(named)] : ['remediation:<action>', ...named];
+        const action = r.find((x) => x.startsWith('remediation:')).slice('remediation:'.length);
+        return { r, then: `remediate ${action}${action === 'rollback' ? ' --to <release>' : ''} --decision <d-id>` };
+      },
+      'incident-fix': (v, part) => {
+        const inc = [part, ...(v.blocks ?? [])].find((x) => typeof x === 'string' && /^[a-z]-\d{8}-/.test(x)) ?? '<incident-id>';
+        return { r: [inc, v.ticket ?? (part && part !== inc ? part : '<ticket-id>')], then: 'act --decision <d-id>' };
+      },
+      'release-production': (v, part) => {
+        const t = part ?? v.ticket ?? (v.blocks ?? [])[0] ?? '<ticket-id>';
+        const how = [['chore-', '--chore'], ['session-', '--session'], ['plan-', '--plan']].find(([p]) => t.startsWith(p));
+        return { r: [t], then: `merge ${how ? `${how[1]} ${t.slice(how[0].length)}` : t} --decision <d-id>` };
+      },
+    };
+    const merged = ['strategy-change', 'self-change', 'exterior-change', 'governance-edit', 'process-edit', 'gate-change'];
+    const ts = tickets();
+    const command = (v, part) => {
+      const q = v.id;
+      if (v.class === 'recurring-edit') return `recurring apply ${q}, then merge --chore recurring --approved ${q}`;
+      if (decided[v.class]) {
+        const { r, then } = decided[v.class](v, part);
+        // a question with approves parts authorises a decision only for one named in --refs (authorise)
+        if (part && !r.includes(part)) r.push(part);
+        return `decide --class ${v.class} --approved ${q} --refs ${r.join(' ')} -- "<what you decided>", then ${then}`;
+      }
+      // a merge carries only the classes it takes an owner's answer for; any other class's part is an act's
+      if (merged.includes(v.class)) {
+        if (part?.startsWith('chore-')) return `merge --chore ${part.slice('chore-'.length)} --approved ${q}`;
+        if (part && ts.has(part)) return `merge ${part} --approved ${q}`;
+        if (!part) return `merge <ticket-id> --approved ${q}, or merge --chore <slug> --approved ${q}`;
+      }
+      return `act --class ${v.class} --approved ${q}${part ? ` --refs ${part}` : ''} -- "<what you did>"`;
+    };
+    const res = [];
+    for (const v of taken) {
+      const job = v.class === 'recurring-edit';
+      if (!job && replaced(v)) continue;
+      const used = byQ.get(v.id) ?? [];
+      const parts = v.approves ?? [];
+      let left = [];
+      if (parts.length) {
+        const done = new Set(used.flatMap((c) => (c.refs ?? []).flatMap((x) => String(x).split(','))));
+        left = parts.filter((p) => !done.has(p));
+        if (!left.length) continue;
+      } else if (!job && (used.length || onGoal.has(v.id))) continue;
+      const question = String(v.question ?? '').trim() || v.id;
+      const words = `Carry out your answer: ${question}${parts.length ? ` (${left.length} of ${parts.length} parts left)` : ''}`;
+      res.push(newMove(`answer:${v.id}`, question, { move: 'carry-out-answer', words, holder: 'supervisor', ref: qRef(v), since: v.answered_at, command: command(v, left[0] ?? null) }));
+    }
+    return res;
+  });
 }
 // A hold's causes as its rows read them (a ticket's T2f, T2u, T2r, T2w, T2q; a drain's G3f, G3u, G3r),
 // each by causeNow() as of the hold (at): null when it names none (T2b, G3), else { wait, row, words,
@@ -30331,7 +31468,7 @@ function waitMove(subject, title, ch, o) {
   const one = (r) => `${r.id} (${lower(r.m.words)})`;
   const ahead = `${n} ticket${n === 1 ? '' : 's'} ahead`;
   const words = stuck.length ? `Stalled behind ${one(stuck[0])}${stuck.length > 1 ? ` and ${stuck.length - 1} more stuck` : ''}: ${ahead}`
-    : `Waiting in line: ${ahead}, root ${one(roots[0])}${roots.length > 1 ? ` and ${roots.length - 1} more` : ''}`;
+    : `Waiting behind ${one(roots[0])}${roots.length > 1 ? ` and ${roots.length - 1} more` : ''}: ${ahead}`;
   const chain = { ahead: n, depth: ch.depth, roots: roots.map((r) => ({ id: r.id, move: r.m.move, words: r.m.words, holder: r.m.holder, stuck: r.stuck })) };
   return { ...copiedMove(subject, title, roots[0].m, { move: 'waits-for-ticket', words, ...o, chain }), quiet: null, flag: stuck.length ? 'stalled' : 'waiting', rung: stuck.length ? 2 : 0 };
 }
@@ -30611,56 +31748,27 @@ function openAsksBy() {
     return by;
   });
 }
-// When a ticket's finals approved it, if they approve its branch now by check-ticket's own review test,
-// at its local tip and at origin's; else null. { first: when every track first approved it, which
-// nothing later restarts; oks: each approval since the last CHANGES }, by the author date of the commit
-// that added the record, or its committer date or now if earlier. Kept per tip and kit release in the
-// git facts, a yes for that release and a no until main moves, so only a new tip costs git calls. Merge never
-// reads it: it runs the whole check again.
-function finalsHold(t) {
-  const { id } = t;
-  const R = factsRepo(id);
-  if (!R?.commonDir) return null;
-  const rec = recordsHomeSetting(t) && homeRecordsRef(id) ? resolveCommit(homeRecordsRef(id)) : null;
-  const main = R.mainLog()[0]?.sha ?? '';
-  const at = (sha) => {
-    // the kit's release is in the key, so a release that tightens the check asks again
-    const k = `f\0${loadSettings().upstream_base ?? ''}\0${R.commonDir}\0${id}\0${t.risk}\0${sha}\0${rec ?? ''}`;
-    const kept = factGet(k);
-    if (kept?.oks || kept === main) return kept.oks ? kept : null;
-    const H = recordsInHome(t, { at: sha });
-    const v = checkTicket(id, { sha, finals: true, inHome: H, ...(H ? { records: rec } : {}) }).length ? null : approvedAt(H ? repo('home') : R, H ? rec : sha);
-    factSet(k, v ?? main);
-    return v;
-  };
-  const approvedAt = (G, sha) => {
-    const added = new Map();
-    let d;
-    // newest first, so a record keeps the date it was first added. Its date is the least of the author
-    // date, the committer date and now: a rebase or cherry-pick only moves the committer date later, and
-    // a future date (clock skew, GIT_AUTHOR_DATE, a hand edit) would hide a stopped line and delay the exit.
-    const now = Date.now();
-    for (const l of (G.git(['log', '-m', '--no-renames', '--diff-filter=A', '--format=@%aI %cI', '--name-only', sha, `^${G.mainRef()}`, '--', `:(top)${G.projectRel}/tickets/${id}/reviews`]) ?? '').split('\n')) if (l.startsWith('@')) d = Math.min(now, ...l.slice(1).split(' ').map((x) => Date.parse(x) || now)); else if (l) added.set(path.basename(l), d);
-    const finals = ticketReviews(id, { ref: sha, repo: G, inHome: G !== R }).filter((r) => r.stage === 'final' && added.has(r.file)).sort((a, b) => added.get(a.file) - added.get(b.file) || a.pass - b.pass);
-    let first = null, oks = [];
-    finals.forEach((r, i) => {
-      const latest = latestPerTrack(finals.slice(0, i + 1), 'final');
-      if (r.verdict !== 'APPROVE') oks = [];
-      else if (latest.every((x) => x.verdict === 'APPROVE') && new Set(latest.map((x) => x.reviewer).filter(Boolean)).size >= (t.risk === 'high' ? 2 : 1)) { oks.push(added.get(r.file)); first ??= added.get(r.file); }
-    });
-    return oks.length ? { first, oks } : null;
-  };
-  const tips = [...new Set(['heads', 'remotes/origin'].map((r) => R.resolveCommit(`refs/${r}/ticket/${id}`)).filter(Boolean))].map(at);
-  return tips.every(Boolean) ? tips[0] ?? null : null;
-}
 // The merge line of each code repo: the tickets its supervisor can merge, each waiting its turn
 // (owner, 2026-12-03: stalled means stuck or broken only). In line: the finals approve its head
 // (finalsHold), its phase is awaiting-word or final-review, and it has no other open ask, owner
 // question, hold or parked goal, nor a ruling since its last approval or merge-request (none is needed).
+// One fixed since its finals joins as linePlace says.
 // By id: { repo, n, of, landed, clock, stopped, lead }: its place, by its first approval or request
 // since the last CHANGES or ruling; the repo's last ticket landing; clock, the later of that and the
-// lead's (the oldest's) start. Two or more in line are stopped MERGE_LINE_STOPPED_MS after the clock.
+// oldest's start. Two or more in line are stopped MERGE_LINE_STOPPED_MS after the clock; lead, the
+// oldest not confirming (one confirming is its worker's, not the supervisor's to move), speaks for it.
 // Past next_move_stall_hours from its first approval ever a ticket leaves, however fast the line moves.
+// A ticket's merge line (mergeLines' entry) in status's flag. Its confirm asked for: CONFIRMING, a valid
+// wait in a stopped line too. Alone,
+// or a fixed one at its turn: owed to the supervisor, said once its worker is silent past stale.
+// Otherwise its place, STALLED once the line stops.
+function mergeLineStatus(q, silent) {
+  const merge = q.fixed ? 'CONFIRM AND MERGE' : 'MERGE';
+  const stalled = q.stopped ? ', STALLED' : '';
+  if (q.confirming) return ` CONFIRMING ITS FIXES: ${q.n} of ${q.of}`;
+  if (q.of === 1 || (q.fixed && q.n === 1 && !q.stopped)) return silent ? ` WAITING ON SUPERVISOR TO ${merge}` : '';
+  return ` WAITING TO ${merge}: ${q.n} of ${q.of}, ${q.landed ? `last landing ${moveAgeWords(isoOf(q.landed))} ago` : 'none landed yet'}${stalled}`;
+}
 const MERGE_LINE_STOPPED_MS = 3 * 3600000;
 function mergeLines() {
   return memo('merge-lines', () => {
@@ -30674,18 +31782,22 @@ function mergeLines() {
       if (openQs.some((q) => questionWaitsOn(q, id)) || openAsks().some((m) => m.kind !== 'merge-request' && [m.created_by, m.ticket].includes(id))) continue;
       const ok = finalsHold(t);
       if (!ok || now - ok.first > moveSetting('next_move_stall_hours') * 3600000) continue;
-      const times = (kind, who) => told.filter((m) => m.kind === kind && m[who] === id).map((m) => Date.parse(m.created_at));
-      const ruled = Math.max(0, ...times('ruling', 'to'));
-      const at = Math.min(...[...ok.oks, ...times('merge-request', 'created_by')].filter((x) => x >= ok.oks[0] && x > ruled));
+      const { at, confirming } = linePlace(id, ok, told);
+      // confirming: the confirm's ruling is a sign of life for stale_after_minutes. Past that, a worker
+      // silent past it too is stuck and out of line, whatever it logged since and in either phase (no
+      // new final approves it yet), by stale-worker's rule otherwise (a stopped launch, suspended with a
+      // line held, background work: not stuck); out of line, its merge-request is unanswered again
+      const s = loadSettings(), w = workerState(id), stale = s.stale_after_minutes ?? SETTINGS_DEFAULTS.stale_after_minutes;
+      if (confirming && now - confirming > stale * 60000 && w && w.minutes_silent > stale && !stoppedLaunch(id) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id))) && !backgroundWork(id, w.minutes_silent, s)) continue;
       const name = repoOfTicketLink(t);
-      if (Number.isFinite(at)) lines.set(name, [...(lines.get(name) ?? []), { id, at }]);
+      if (Number.isFinite(at)) lines.set(name, [...(lines.get(name) ?? []), { id, at, fixed: ok.fixed !== undefined, confirming }]);
     }
     const res = new Map();
     for (const [name, ms] of lines) {
       ms.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
       const landed = Math.max(0, ...[...tickets().values()].filter((t) => repoOfTicketLink(t) === name).map((t) => mainCommitOf(repo(name), mergeShaFor(t.id))?.at ?? 0));
       const clock = Math.max(landed, ms[0].at);
-      ms.forEach((m, i) => res.set(m.id, { repo: name === 'home' ? loadSettings().project ?? 'home' : name, n: i + 1, of: ms.length, landed, clock, stopped: ms.length > 1 && now - clock > MERGE_LINE_STOPPED_MS, lead: ms[0].id }));
+      ms.forEach((m, i) => res.set(m.id, { repo: name === 'home' ? loadSettings().project ?? 'home' : name, n: i + 1, of: ms.length, landed, clock, stopped: ms.length > 1 && now - clock > MERGE_LINE_STOPPED_MS, lead: (ms.find((x) => !x.confirming) ?? ms[0]).id, fixed: m.fixed, confirming: m.confirming }));
     }
     return res;
   });
@@ -30847,12 +31959,24 @@ function ticketMoves() {
       if (line) {
         const fix = down && !asleep ? `; ${down}: resume it first if it needs a fix` : '';
         const o = { move: 'merge-line', holder: 'supervisor', since: line.clock, command: `merge ${id}` };
-        if (line.of === 1) return at({ ...o, move: 'merge-it', words: `Merge it: its final reviews approve it${fix}` }); // T4b, alone in line
-        if (!line.stopped) return at({ ...o, words: `Waiting to merge: ${line.n} of ${line.of} approved in ${line.repo}${fix}`, waiting: true }); // T4b, a valid wait
-        if (line.lead !== id) return copiedMove(`ticket:${id}`, title, moveOf(ts.get(line.lead)));
-        return at({ ...o, words: `${line.of} approved tickets wait to merge in ${line.repo} and none has landed for ${Math.floor((Date.now() - line.clock) / 3600000)} h${fix}`, stalledNow: true }); // T4b, stopped: said once, on the oldest
+        const confirm = line.fixed ? '; its fixes since its finals approved it need a confirm first' : '';
+        // its turn (alone, or first in a moving line): a fixed one's confirm is a new final pass by its worker
+        const pass = t.risk === 'high' ? 'a new final pass on both tracks' : 'a new final pass';
+        const turn = line.fixed ? { words: `Confirm its fixes since its final reviews approved it: have its worker cold-confirm them in ${pass}, then merge it${fix}`, command: `send ${id} "Cold-confirm your fixes since your finals in ${pass}, then send a merge-request" --kind ruling` } : { words: `Merge it: its final reviews approve it${fix}` };
+        // the confirm asked for (a ruling since the answer): its worker's to run, a valid wait, in a stopped
+        // line too (the line's lead is then the first not confirming, mergeLines)
+        if (line.confirming) return at({ ...o, holder: 'worker', since: line.confirming, command: null, words: `Confirming its fixes since its final reviews approved it: its worker runs ${pass} (${line.n} of ${line.of} in ${line.repo})${fix}`, waiting: true }); // T4b, confirming
+        if (line.of === 1 || (line.fixed && line.n === 1 && !line.stopped)) return at({ ...o, move: 'merge-it', ...turn }); // T4b, alone in line or its turn
+        // a fixed one isn't merged as it stands: behind others, nothing to run yet; leading a stopped line, its confirm
+        const cmd = !line.fixed ? o.command : line.stopped ? turn.command : null;
+        if (!line.stopped) return at({ ...o, command: cmd, words: `Waiting to merge: ${line.n} of ${line.of} approved in ${line.repo}${confirm}${fix}`, waiting: true }); // T4b, a valid wait
+        const lead = line.lead === id ? null : moveOf(ts.get(line.lead));
+        if (lead) return copiedMove(`ticket:${id}`, title, lead, confirm && !lead.words.includes(confirm) ? { words: `${lead.words}${confirm}` } : {});
+        return at({ ...o, command: cmd, words: `${line.of} approved tickets wait to merge in ${line.repo} and none has landed for ${Math.floor((Date.now() - line.clock) / 3600000)} h${confirm}${fix}`, stalledNow: true }); // T4b, stopped: said once, on the oldest
       }
-      if (phase === 'awaiting-word') return at({ move: 'give-word', words: `Give the word, or merge${resumeFirst}`, holder: 'supervisor', since: run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'waiting-on-supervisor', subject: id }] }); // T5
+      // fixed since its finals (finalsHold), its request unanswered: an info answer to it puts it in line (§5)
+      const answer = msg && finalsHold(t)?.fixed !== undefined ? 'info' : 'ruling';
+      if (phase === 'awaiting-word') return at({ move: 'give-word', words: `Give the word, or merge${resumeFirst}`, holder: 'supervisor', since: run, command: `send ${id} "…" --kind ${answer}${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'waiting-on-supervisor', subject: id }] }); // T5
       const depOpen = (t.depends_on ?? []).find((d) => !landedSha(d));
       if (msg || (phase === 'blocked' && !depOpen)) return at({ move: 'answer-message', words: `Answer its message${resumeFirst}`, holder: 'supervisor', ref: msg ? { kind: 'm', id: msg.id } : null, since: msg ? msg.created_at : run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'blocked', subject: id }, { kind: 'blocked-without-question', subject: id }, ...(msg ? [{ kind: 'unanswered-message', subject: msg.id }] : [])] }); // T6
       // parked under a running goal: owed a resume, a dependency open or not (plan-ahead specs and
@@ -36221,6 +37345,32 @@ const memoryCeilingProblem = (v) => (typeof v === 'number' && v >= 0.5 && v <= 0
 // agent's own timer (a wake-up it set for itself; Claude Code's is an hour at most) leaves nothing
 // on its pane and no process, so only a pane silent for longer is surely waiting on someone else.
 const SUSPEND_IDLE_MIN = 60, SUSPEND_IDLE_MAX = 1440;
+/* compact window start */
+// worker_compact_window, the owner's (OWNER_SETTINGS, as agent_command is): a smaller auto-compact
+// window for worker sessions, a spend lever (supervisor.md §9: a session's cache reads grow with its
+// context). Null, the default (on worker_denied_commands' line in SETTINGS_DEFAULTS: the split's
+// lib/state.mjs, which holds that block, is at its 2000-line cap), changes nothing, as unset does; a token
+// count passes CLAUDE_CODE_AUTO_COMPACT_WINDOW to every worker's agent; { tokens, share } to that
+// share of tickets, for a trial. Workers only: never a planner, the supervisor, the responder or a
+// thread session. A whole number of tokens from 100000 (Claude Code's floor for the variable) to
+// 10000000, and a share above 0 and at most 1.
+const compactTokensOk = (n) => Number.isInteger(n) && n >= 100000 && n <= 10000000;
+function workerCompactWindowProblem(v) {
+  if (v === null || v === undefined || compactTokensOk(v)) return null;
+  if (isObj(v) && Object.keys(v).every((k) => k === 'tokens' || k === 'share') && compactTokensOk(v.tokens) && (v.share === undefined || (Number.isFinite(v.share) && v.share > 0 && v.share <= 1))) return null;
+  return `settings.worker_compact_window is ${JSON.stringify(v) ?? String(v)}: the tokens a worker's context may reach before its agent compacts it, a whole number from 100000 to 10000000, or { "tokens": <that>, "share": <above 0, at most 1> } for that share of tickets; null leaves the agent's own (until it is one, no worker gets a window)`;
+}
+// The window one worker's launch passes its agent, or null: none set, a value validate refuses, or a
+// ticket outside the share. The share is read from the ticket's id alone, so every start and resume
+// of a ticket lands in the same arm; its window changes only if the owner changes the setting.
+function workerCompactWindow(id, v) {
+  if (v === null || v === undefined || workerCompactWindowProblem(v)) return null;
+  const tokens = isObj(v) ? v.tokens : v;
+  const share = isObj(v) ? v.share ?? 1 : 1;
+  if (share < 1 && crypto.createHash('sha256').update(String(id)).digest().readUInt32BE(0) / 2 ** 32 >= share) return null;
+  return tokens;
+}
+/* compact window end */
 // background_work_max_hours: a number of hours, 0 or more (0 is off); null or a negative is refused
 const backgroundWorkProblem = (v) => (Number.isFinite(v) && v >= 0 ? null : `settings.background_work_max_hours is ${JSON.stringify(v) ?? String(v)}: it is the hours a silent session waiting on its own background work still reads as working, a number 0 or more (0 is off; default ${SETTINGS_DEFAULTS.background_work_max_hours})`);
 const suspendIdleProblem = (v) => (v === null || (Number.isInteger(v) && v >= SUSPEND_IDLE_MIN && v <= SUSPEND_IDLE_MAX) ? null : `settings.suspend_idle_minutes is ${JSON.stringify(v) ?? String(v)}: it is the minutes a waiting worker or planner sits at its prompt before it is suspended, a whole number from ${SUSPEND_IDLE_MIN} to ${SUSPEND_IDLE_MAX}, or null for never (the default); until it is, nothing is suspended`);
@@ -41885,6 +43035,78 @@ function canvasPageRoutes(D, req, res, q) {
     return buf ? ok(buf) : no(404);
   }
 }
+// POST /api/canvas/edit?slug= (canvas@1 §8, kit-665): the Library's Edit, the route form of `canvas
+// edit <slug> --owner`, run as the request's person. It runs after canvasRoutes, whose owner-action
+// guard every POST here passed (host, origin, relay mark, person, View: 403; not JSON: 415), and
+// answers any other method on its path 404 itself. Statuses in order: a body over 1 KB 413 (from
+// Content-Length, then from what is read), a body not a JSON object 400, a slug not of the canvas form
+// 404, a person header §4 refuses 403, an edit of that slug already running 409 busy; then the child
+// (120 s). Afterwards the canvas open for editing (its worktree there, not marked landed) is 200
+// { ok, at } whatever the child said (open already, or a failed push after the worktree was made);
+// marked landed, its worktree there, 409 waiting; else the child's refusal in plain words, 404 none or
+// 409 waiting, remote or failed. The child's stderr goes to the dashboard's log, never to the page.
+// One at a time per slug: the slugs running are kept on the function. A plain function outside the
+// dashboardRoutes region, as canvasRoutes.
+function canvasLibraryRoutes(D, req, res, q) {
+  if (q.u.pathname !== '/api/canvas/edit') return DASH_NEXT;
+  const busy = (canvasLibraryRoutes.busy ??= new Set());
+  const SLUG = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+  const MAX = 1024;
+  const WORDS = {
+    busy: 'Someone is opening this canvas for editing. Try again in a moment.',
+    none: "This canvas isn't on main any more.",
+    waiting: 'This canvas is waiting to land. It can be edited again once it is on main.',
+    remote: "The project's remote couldn't be reached. Try again in a minute.",
+    failed: "This canvas couldn't be opened for editing.",
+  };
+  const no = (status) => { D.send(res, status, 'text/plain; charset=utf-8', '', { connection: 'close' }); req.resume(); };
+  const refuse = (status, why) => D.send(res, status, 'application/json', JSON.stringify({ why, words: WORDS[why] }));
+  if (req.method !== 'POST') return no(404);
+  const length = req.headers['content-length'];
+  if (length !== undefined && Number(length) > MAX) return no(413);
+  // the body; null as soon as it passes MAX (answered 413 then, the rest drained, not kept); undefined
+  // when the request broke off
+  const read = new Promise((resolve) => {
+    const parts = [];
+    let n = 0;
+    let over = false;
+    req.on('data', (c) => { if (over) return; n += c.length; if (n > MAX) { over = true; parts.length = 0; resolve(null); } else parts.push(c); });
+    req.on('end', () => resolve(over ? null : Buffer.concat(parts)));
+    req.on('error', () => resolve(undefined));
+  });
+  return read.then(async (body) => {
+    if (body === undefined) return;
+    if (body === null) return no(413);
+    let v;
+    try { v = JSON.parse(body.toString('utf8')); } catch { return no(400); }
+    if (!isObj(v)) return no(400);
+    const slug = q.u.searchParams.get('slug');
+    if (typeof slug !== 'string' || slug.length > 64 || !SLUG.test(slug)) return no(404);
+    const person = requestPerson(req);
+    if (person?.bad) return no(403);
+    if (busy.has(slug)) return refuse(409, 'busy');
+    busy.add(slug);
+    try {
+      const r = await D.runAction(['canvas', 'edit', slug, '--owner'], { person, timeout: 120000 });
+      // as an owner action's answer does: the kept /api/data build is stale now (task-4 F1), so the
+      // Library a person comes back to shows the canvas open, not main's copy with Edit
+      D.dataEpoch += 1; D.actedEpoch = D.dataEpoch;
+      const lines = (r.stderr ?? '').split('\n').filter(Boolean);
+      if (lines.length) D.log(`canvas edit ${slug}${person ? ` (${person.id})` : ''}: ${lines.join(' | ')}`);
+      // the refusal is read from its errors, never a warning's words (as ownerChild drops them)
+      const err = lines.filter((l) => !l.startsWith('devteam: warning:')).join(' | ');
+      const br = `chore-canvas-${slug}`;
+      const open = draftWorktree(br) !== null;
+      const landed = fs.existsSync(path.join(runPath('canvas'), `${slug}.landed`));
+      if (open && !landed) return D.send(res, 200, 'application/json', JSON.stringify({ ok: true, at: br }));
+      if (open) return refuse(409, 'waiting');
+      if (/no canvas .* on main/.test(err)) return refuse(404, 'none');
+      if (/not merged|PR is open|waiting to merge|landed/.test(err)) return refuse(409, 'waiting');
+      if (/stale main|fetch|reach|push/.test(err)) return refuse(409, 'remote');
+      return refuse(409, 'failed');
+    } finally { busy.delete(slug); }
+  });
+}
 // Recent activity's events (GET /api/recent): the ones these log lines say happened, each
 // { id, at, kind, ref, text? }, in the lines' order. Lines are parseLines' (their writer is their
 // file's), but no field is checked against the schema there, so each is checked here. A line whose at
@@ -42684,7 +43906,10 @@ async function dashRoutesArtifacts(D, req, res, q) {
     const slug = rawPath.slice('/public-manifest/'.length);
     if (!LINK_ID.test(slug)) return send(res, 404, 'application/json', JSON.stringify({ error: 'not an artifact slug' }));
     const r = await run(['artifact', 'manifest', slug, '--json'], { timeout: 12000 });
-    return r.ok ? send(res, 200, 'application/json', r.stdout) : send(res, r.code === 2 ? 409 : 404, 'application/json', JSON.stringify({ error: r.stderr.trim().replace(/^devteam: /, '') }));
+    const error = r.stderr.trim().replace(/^devteam: /, '');
+    // a private one (exit 4): with this checkout, so the gateway withdraws only this project's copy
+    if (r.code === 4) return send(res, 403, 'application/json', JSON.stringify({ error, private: true, root: fs.realpathSync(mainRoot) }));
+    return r.ok ? send(res, 200, 'application/json', r.stdout) : send(res, r.code === 2 ? 409 : 404, 'application/json', JSON.stringify({ error }));
   }
   if (dashShotRoute(req, res, rawPath)) return;
   if (req.method === 'GET' && rawPath.startsWith('/artifact/')) {
@@ -43003,7 +44228,7 @@ async function dashRoutesOwner(D, req, res, q) {
   });
   return;
 }
-const DASHBOARD_ROUTES = [dashRoutesUpload, dashRoutesPage, dashRoutesViewer, dashRoutesThreads, dashRoutesReads, dashRoutesFiles, dashRoutesArtifacts, dashRoutesReviewPage, canvasRoutes, canvasPageRoutes, dashRoutesAlpha, dashRoutesApp, dashRoutesOwner];
+const DASHBOARD_ROUTES = [dashRoutesUpload, dashRoutesPage, dashRoutesViewer, dashRoutesThreads, dashRoutesReads, dashRoutesFiles, dashRoutesArtifacts, dashRoutesReviewPage, canvasRoutes, canvasPageRoutes, canvasLibraryRoutes, dashRoutesAlpha, dashRoutesApp, dashRoutesOwner];
 /* dashboardRoutes end */
 // A request whose handling threw, one no guard foresaw: logged with its method and path (the query
 // cut, at most 200 characters) and the error's class and code, then a 500 when no header is out yet.
@@ -45866,12 +47091,20 @@ function makeSession(role) {
     // every window that session's markers; a worker that inherits them runs as its child (Claude Code
     // then saves no transcript, so its spend goes unmeasured). Strip them for the agent, whatever the
     // window's shell is. Only per-session markers: settings an owner may export (CLAUDE_CONFIG_DIR) stay.
+    // CLAUDE_CODE_AUTO_COMPACT_WINDOW is one of them, so a window the supervisor's own session runs
+    // with never reaches a worker; a worker's comes only from the owner's worker_compact_window, set
+    // after the strip, and never for a planner.
+    const compact = role === 'worker' ? workerCompactWindow(id, s.worker_compact_window) : null;
+    // a fact of this launch, on its act whenever a valid window is set: the window, or null outside the share
+    const compactSet = role === 'worker' && s.worker_compact_window != null && !workerCompactWindowProblem(s.worker_compact_window);
+    const strip = sessionMarkerPrefix();
+    const launchEnv = compact ? `${strip || 'env '}CLAUDE_CODE_AUTO_COMPACT_WINDOW=${compact} ` : strip;
     // by its file, fresh or resumed: a resume's prompt is as large as a fresh start's
-    type(`${sessionMarkerPrefix()}${cmd} ${shq(promptPointer(promptFile))}`);
+    type(`${launchEnv}${cmd} ${shq(promptPointer(promptFile))}`);
     if (role === 'worker' && !resume) appendLog({ type: 'phase', from: null, to: 'starting', note: `started in ${shown}` }, id);
     // a planner parked by a park is running again
     if (role === 'planner' && lastPhaseOf(name)?.to === 'parked') appendLog({ type: 'phase', from: 'parked', to: 'starting', note: `started in ${shown}` }, name);
-    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, for: autoFor }, 'supervisor');
+    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}${compact ? `, with a ${compact}-token compact window` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, compact_window: compactSet ? compact : undefined, for: autoFor }, 'supervisor');
     out(`${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown} at ${wt}${block ? `; ticket numbers ${padNN(block.from)}-${padNN(block.to)} reserved` : ''}`);
     });
   } catch (e) {
@@ -59273,7 +60506,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   link add <id> --kind repo --remote r --title t [--path p] [--main_branch b] [--forge f] [--gates '{…}'] … [--approved qid]   supervisor: drafts a repo link (or link set|rm on one) and asks the owner (governance-edit; gate-change for a gate field); with the answer, writes it for the chore-registry PR
   link land [<chore slug>]   supervisor: copy only the links entries changed in this checkout's settings.md into .worktrees/chore-<slug> (default registry), leaving every other key as the chore has it
   artifact new <slug> --title t --summary s [--for '["goal:g"]']   draw an artifact (a page that shows an idea) in this worktree, under project/artifacts/<slug>/
-  artifact check [<slug>…]        the checks merge runs, on this checkout's artifacts
+  artifact check [<slug>…]        the checks merge runs, on this checkout's artifacts. "private": true in artifact.json: never published (its title contains PRIVATE, and none is refused while the log records it published); only the owner clears it (merge --approved: the owner's yes to ask --class governance-edit --change '{"artifacts":{"<slug>":{"private":false}}}' --recommendation Yes, used once); a copy of its files in an artifact that isn't private is refused (remove or change it, or clear the flag first)
   artifact manifest <slug> [--json]   what publishing a landed artifact would put up: main's tree, each file's sha256 (the cloud gateway's confirm page reads it)
   artifact describe <slug> [--at main|<worktree>|tree:<id>] [--json]   what a viewer shows of an artifact there (title, fingerprint) and main's fingerprint (the dashboard's /api/view reads it)
   artifact versions <slug> [--json]   an artifact's versions: its drafts, main's, then earlier ones by date (the dashboard's /api/artifact-versions reads it)

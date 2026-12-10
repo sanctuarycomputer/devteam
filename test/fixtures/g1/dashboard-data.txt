@@ -2552,6 +2552,17 @@ exit 0
       "owner_only": "governance-edit"
     },
     {
+      "key": "worker_compact_window",
+      "group": "Agents and sessions",
+      "name": "Worker compact window",
+      "description": "tokens a worker's context may reach before its agent compacts it, for every worker or a share of them; none leaves the agent's own",
+      "shown": "value",
+      "value": null,
+      "set": false,
+      "default": null,
+      "owner_only": "governance-edit"
+    },
+    {
       "key": "model_tiers",
       "group": "Agents and sessions",
       "name": "Models for fast and strong tasks",
@@ -2819,6 +2830,17 @@ exit 0
       "value": 2,
       "set": false,
       "default": 2,
+      "owner_only": null
+    },
+    {
+      "key": "answer_carry_since",
+      "group": "Questions and findings",
+      "name": "Answers carried out from",
+      "description": "the day (YYYY-MM-DD) from which your answer that approves something stays the supervisor's move until it is carried out",
+      "shown": "value",
+      "value": "2026-12-09",
+      "set": false,
+      "default": "2026-12-09",
       "owner_only": null
     },
     {

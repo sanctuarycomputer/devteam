@@ -300,12 +300,13 @@ export function bootData() {
     const fg = ev.target.closest('[data-forget]');
     if (fg) {
       const slug = fg.dataset.forget;
-      if (!fg.classList.contains('confirm')) { fg.classList.add('confirm'); fg.textContent = 'Confirm forget'; setTimeout(() => { fg.classList.remove('confirm'); fg.textContent = 'Forget'; }, 6000); return; }
+      // its own words come back (the viewer's tile reads "Private · Forget", with its icon)
+      if (!fg.classList.contains('confirm')) { fg.dataset.was ??= fg.innerHTML; fg.classList.add('confirm'); fg.textContent = 'Confirm forget'; setTimeout(() => { fg.classList.remove('confirm'); fg.innerHTML = fg.dataset.was; }, 6000); return; }
       fg.classList.remove('confirm');
       press(`pub:${slug}`, {
         build: () => ({ action: 'artifact-publish', body: { op: 'unpublish', slug } }),
         apply: () => { fg.disabled = true; fg.textContent = 'Forgotten'; },
-        restore: () => { const b = document.querySelector(`[data-forget="${CSS.escape(slug)}"]`); if (b) { (b as Loose).disabled = false; b.textContent = 'Forget'; } },
+        restore: () => { const b = document.querySelector(`[data-forget="${CSS.escape(slug)}"]`); if (b) { (b as Loose).disabled = false; b.innerHTML = (b as Loose).dataset.was ?? 'Forget'; } },
         errId: `pub-${slug}`,
       });
       return;

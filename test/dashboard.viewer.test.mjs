@@ -135,7 +135,8 @@ test('the viewer: one artifact on a stage the size of the tab, the threads and h
   });
 
   await t.test('it polls the threads and hello, and never /api/data', async () => {
-    await soon(`window.__asked.filter((u) => u === '/api/threads').length >= 2`, 'two reads of the threads, 5 s apart');
+    // the 5 s poll rests while presence is live (kit-638): two reads when it isn't, boot's when it is
+    await soon(`presence.live() ? window.__asked.includes('/api/threads') : window.__asked.filter((u) => u === '/api/threads').length >= 2`, "two reads of the threads, 5 s apart (boot's alone while presence is live)");
     const asked = await p.ev('window.__asked');
     assert.ok(asked.includes('/api/hello'), asked.join(' '));
     assert.deepEqual(asked.filter((u) => !/^\/api\/(threads|hello|view\?)/.test(u)), [], 'nothing else');

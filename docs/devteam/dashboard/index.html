@@ -2513,12 +2513,13 @@ const presenceFaces = (() => {
 // The one /presence socket of the page. Its message listener for the hub's hub-base and hub-visible is added when
 // the block runs (a frame's post can come before load); everything else waits for start. Callbacks run inside the
 // socket's own handlers, each caught. Reconnects after 1, 2, 4, 8, 16, then 30 s, 1 s again after a welcome;
-// hidden 60 s, closed and parked until shown.
+// hidden 60 s, closed and parked until shown. Quiet 35 s (the server's 20 s ping and 15 s more: no message at all,
+// the path dead with the socket still open), counted as closed at once and closed (@10).
 const presence = (() => {
   const KEYS = ['page', 'tab', 'peek', 'art', 'thread'];
   const S = {
     started: false, routes: null, Socket: null, framed: 'hub', ws: null, live: false, welcomed: 0, tries: 0, retry: null,
-    parked: false, hiddenTimer: null, hereKey: null, parts: {}, you: null, people: [], hubOrigin: null, hubVisible: null,
+    parked: false, hiddenTimer: null, quiet: null, hereKey: null, parts: {}, you: null, people: [], hubOrigin: null, hubVisible: null,
     box: null, bar: null, mq: null, queued: false, drawn: null, pop: null,
   };
   // (@9) the cursors. Others': moves, each conn's last pointer; on, the conns on my spot; layers, each layer's place and
@@ -2557,6 +2558,8 @@ const presence = (() => {
   };
   const closed = (ws) => {
     if (S.ws !== ws) return;
+    clearTimeout(S.quiet);
+    S.quiet = null;
     const was = S.live;
     S.ws = null;
     S.live = false;
@@ -2591,12 +2594,24 @@ const presence = (() => {
       call(fns.move, m);
     }
   };
+  // (@10) restarted by the socket's start and every message from the server; run out, the socket counts as closed
+  // (live false, the drop callbacks, the backoff) without waiting on a close the dead path may never bring
+  const hush = (ws) => {
+    clearTimeout(S.quiet);
+    S.quiet = setTimeout(() => {
+      S.quiet = null;
+      if (S.ws !== ws) return;
+      closed(ws);
+      try { ws.close(); } catch {}
+    }, 35000);
+  };
   function connect() {
     if (S.ws || S.parked || S.retry !== null || !S.Socket) return;
     let ws;
     try { ws = new S.Socket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/presence`); } catch { return void retry(); }
     S.ws = ws;
-    ws.addEventListener('message', (e) => { if (S.ws === ws) message(e.data); });
+    hush(ws);
+    ws.addEventListener('message', (e) => { if (S.ws === ws) { hush(ws); message(e.data); } });
     ws.addEventListener('close', () => closed(ws));
   }
   // visibility and at read again: a here if either changed; hidden, the 60 s park (counted from when it was
@@ -5247,7 +5262,7 @@ function questionCard(q, o, reasonText, copy = false) {
       <h4>${qinline(q.question, q.links)}</h4>
       ${q.context ? `<div class="ctx">${qblock(q.context, q.links)}</div>` : ''}
       ${(q.links || []).length ? `<div class="links"><span class="muted small">Look at:</span>${q.links.map(linkOf).join('')}</div>` : ''}
-      ${q.change ? `<div class="meta">Approving sets on <a class="linkish" href="#goal/${encodeURIComponent(q.goal)}">${esc((DATA.ooda.goals.find((g) => g.id === q.goal) || {}).title || q.goal)}</a>:<ul>${Object.entries(q.change).map(([k, v]) => `<li><b>${esc(words(k))}</b>: ${Array.isArray(v) && v.length && typeof v[0] === 'object' ? `<ol>${v.map((m) => `<li>${esc(m.title || JSON.stringify(m))}${m.target != null ? ` → ${esc(m.target)}` : ''}</li>`).join('')}</ol>` : esc(typeof v === 'object' ? JSON.stringify(v) : v)}</li>`).join('')}</ul></div>` : ''}
+      ${q.change && q.goal ? `<div class="meta">Approving sets on <a class="linkish" href="#goal/${encodeURIComponent(q.goal)}">${esc((DATA.ooda.goals.find((g) => g.id === q.goal) || {}).title || q.goal)}</a>:<ul>${Object.entries(q.change).map(([k, v]) => `<li><b>${esc(words(k))}</b>: ${Array.isArray(v) && v.length && typeof v[0] === 'object' ? `<ol>${v.map((m) => `<li>${esc(m.title || JSON.stringify(m))}${m.target != null ? ` → ${esc(m.target)}` : ''}</li>`).join('')}</ol>` : esc(typeof v === 'object' ? JSON.stringify(v) : v)}</li>`).join('')}</ul></div>` : ''}
       ${goalAsk ? (() => { const settled = (DATA.ooda.answered || []).filter((a) => a.goal === q.goal && a.kind !== 'goal-approval' && a.status === 'answered'); return settled.length ? `<div class="meta">Rests on your answers to: ${settled.map((a) => `${qlink(a.id, a.question)} (<b>${esc(a.answer)}</b>)`).join('; ')}</div>` : ''; })() : ''}
       ${isOa(q) ? oaSuggest(q) + oaRows(q, pre) : ''}
       ${why ? `<div class="meta">${why}</div>` : ''}
@@ -9020,7 +9035,33 @@ function tsSet(kind, info = {}) {
 // state for it. title: the viewer's (from /api/view); the dashboard's comes from its data.
 // picked: a version picked from the bar's list ({ at, label, earlier }), which keeps the versions this open has read.
 // anchor: '#…' to frame the page at (a viewer tab's own hash, kit-106), kept by a live reload.
-function showArtifact(slug, at, { title = null, note = null, fp = null, mainFp = null, picked = null, anchor = '' } = {}) {
+function showArtifact(slug, at, { title = null, note = null, fp = null, mainFp = null, picked = null, anchor = '', canvas = null } = {}) {
+  // A canvas goes to its own page (kit-665), every open of the frame viewer coming here: the address replaced
+  // (no Back into it) by /view/canvas/<slug> while it is open for editing, else ?at=main, at the node of the
+  // open thread when its subject is this canvas with anchor.node. The Library's rows of the slug decide at
+  // once (canvas on any row; a draft row canvas_open: the branch); with none (a viewer tab, a cold link before
+  // the data), the canvas doc is asked at main and on its branch (a 200 to either: a canvas; the second's:
+  // open), the stage shown meanwhile, and only a stage still on the slug moves. A caller that knows (canvas:
+  // a viewer tab, from /api/view) skips the asking: none for another artifact, the branch's alone for a canvas. Not in the owner wrapper's
+  // frame (a viewer tab framed): the gateway grants that frame only the published tree.
+  if (!(VIEWER && window.parent !== window)) {
+    const canvasGo = (open) => {
+      const t = TL.open ? TL.threads.find((x) => x.id === TL.open) : null;
+      const s = t?.subject;
+      const node = s?.kind === 'artifact' && s.slug === slug && typeof s.anchor?.node === 'string' ? s.anchor.node : null;
+      location.replace(`/view/canvas/${encodeURIComponent(slug)}${open ? '' : '?at=main'}${node === null ? '' : `#node=${encodeURIComponent(node)}`}`);
+    };
+    const rows = (DATA?.library?.artifacts ?? []).filter((x) => x.slug === slug);
+    if (rows.some((x) => x.canvas === true)) return void canvasGo(rows.some((x) => x.at !== 'main' && x.canvas === true && x.canvas_open === true));
+    if (!rows.length && canvas !== false) {
+      const mine = showArtifact.canvasAsk = (showArtifact.canvasAsk ?? 0) + 1;
+      const doc = async (q) => { try { const r = await fetch(`/api/canvas/doc?${new URLSearchParams(q)}`, { cache: 'no-store' }); r.body?.cancel().catch(() => {}); return r.status === 200; } catch { return false; } };
+      (async () => {
+        const [onMain, open] = await Promise.all([canvas === true ? true : doc({ slug, at: 'main' }), doc({ slug })]);
+        if ((onMain || open) && showArtifact.canvasAsk === mine && AV?.slug === slug && !$('artifact-view').hidden) canvasGo(open);
+      })();
+    }
+  }
   // a viewer opening ends the reminder of the last close (kit-148)
   avRemindHide();
   const src = artSrc(slug, at) + anchor;
@@ -11117,6 +11158,8 @@ function publicState(a, pub, me) {
   // the box's copy is this project's only when it came from this checkout (a port can change)
   const ours = !!e && e.root === me.root;
   const served = ours && e.artifacts && Object.hasOwn(e.artifacts, a.slug) ? e.artifacts[a.slug] : null;
+  // private (artifact.json): never published; a copy the box still serves can only come down
+  if (a.private) return { state: served ? 'public' : 'none', rec, drift, from: null, actions: served ? ['unpublish'] : rec ? ['forget'] : [] };
   if (served) return { state: 'public', rec, drift, from: me.port != null && e.port !== me.port ? e.port : null, actions: [...(rec && served !== a.tree ? ['update'] : []), ...(rec ? ['copy'] : []), 'unpublish'] };
   if (rec) return { state: 'not-live', rec, drift, from: null, actions: canPublish(me) ? [drift ? 'review' : 'restore', 'forget'] : ['forget'] };
   return { state: 'none', rec, drift, from: null, actions: me.project ? ['publish'] : [] };
@@ -11306,7 +11349,48 @@ const PEEK_ART_CTX = () => ({ previewState, artHref, artViewer, pvViewer, fileHr
 // published artifact not live on this box, the notice for a box whose gateway doesn't serve previews, and,
 // when the last fetch of origin failed, that drafts from other machines may be out of date (kit-750).
 function renderLibrary(lib) {
-  const items = libraryItems({ ...(DATA ?? {}), library: lib }, Date.now(), { previewState, artHref, artViewer, pvViewer, fileHref });
+  // A canvas (kit-665), known from any row of its slug (a canvas edited in another worktree gives a draft row
+  // without canvas): its title, thumbnail and new tab open the canvas page, on its branch while a canvas draft
+  // row is open for editing, else at main (a canvas marked landed too); Edit, for a person who isn't View, while
+  // no canvas draft row is there. Edit posts /api/canvas/edit and opens the page; a refusal's words go on the card.
+  const canvasRows = lib?.artifacts ?? [];
+  const canvasItem = (x) => {
+    if (!x.art || x.error) return x;
+    const slug = x.art.slug;
+    const of = canvasRows.filter((a) => a.slug === slug);
+    if (!of.some((a) => a.canvas === true)) return x;
+    // a canvas draft row is its own worktree's (canvas_open said): a copy of it in another worktree or branch is
+    // none, and leaves Edit offered (ci-1 F1)
+    const drafts = of.filter((a) => a.at !== 'main' && a.canvas === true && typeof a.canvas_open === 'boolean');
+    const go = `/view/canvas/${encodeURIComponent(slug)}${drafts.some((a) => a.canvas_open === true) ? '' : '?at=main'}`;
+    return { ...x, href: go, tab: go, canvasEdit: !drafts.length && DATA?.viewer?.level !== 'view' };
+  };
+  if (!renderLibrary.canvasWired) {
+    renderLibrary.canvasWired = true;
+    const FAILED = "This canvas couldn't be opened for editing.";
+    $('lib-grid').addEventListener('click', async (e) => {
+      const b = e.target instanceof Element ? e.target.closest('[data-canvas-edit]') : null;
+      if (!b || b.disabled) return;
+      const slug = b.dataset.canvasEdit;
+      const card = b.closest('.lib-card');
+      card?.querySelector('.lib-canvas-said')?.remove();
+      b.disabled = true;
+      let ok = false, words = null;
+      try {
+        const res = await fetch(`/api/canvas/edit?slug=${encodeURIComponent(slug)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+        const j = await res.json().catch(() => null);
+        ok = res.status === 200 && j?.ok === true;
+        words = typeof j?.words === 'string' && j.words ? j.words : null;
+      } catch { ok = false; }
+      if (ok) return void location.assign(`/view/canvas/${encodeURIComponent(slug)}`);
+      b.disabled = false;
+      const line = document.createElement('div');
+      line.className = 'small err lib-canvas-said';
+      line.textContent = words ?? FAILED;
+      (card?.querySelector('.lib-body') ?? card)?.append(line);
+    });
+  }
+  const items = libraryItems({ ...(DATA ?? {}), library: lib }, Date.now(), { previewState, artHref, artViewer, pvViewer, fileHref }).map(canvasItem);
   // one per artifact and preview card the grid shows with no filter: an archived one isn't counted
   $('n-library').textContent = items.filter((x) => (x.art || x.preview) && !x.archived).length || '';
   const pvHere = previewHere(location, PREVIEWS);
@@ -11360,6 +11444,7 @@ function renderLibrary(lib) {
       const slug = x.landed.slug;
       const off = (why) => `<button class="ghost" disabled>Make public</button><span class="small muted">${why}</span>`;
       const items = !me ? off("Publishing happens on the cloud box: open this dashboard at the box's address to publish.")
+        : x.landed.private && !ps.actions.length ? off('Private: never published, and only the owner clears that.')
         : !me.project && ps.state === 'none' ? off('Set project in settings.md to publish from here.')
         : (ps?.actions ?? []).map((a) => ({
           publish: () => tab(L.publish([slug]), 'Make public'),
@@ -11388,7 +11473,7 @@ function renderLibrary(lib) {
     // a worktree draft here that hides the same slug pushed from another machine (kit-750: local wins)
     const alsoRemote = x.art?.remote_branches?.length ? `<div class="lib-meta small muted">Also pushed from another machine on ${x.art.remote_branches.map((b) => `<code>${esc(b)}</code>`).join(', ')}; this machine's worktree is shown.</div>` : '';
     return `<div class="card lib-card" data-lib-id="${esc(x.id)}" data-kind="${esc(x.kind)}"${p ? ` data-preview="${esc(p.name)}"` : ''}${said}>`
-      + `<div class="card-head"><i class="icon-${k.icon}" aria-hidden="true"></i>${title}${badges}${copy}${open}${menuOf(x.id, [], `lib/${x.id}`, pubMenu)}</div>`
+      + `<div class="card-head"><i class="icon-${k.icon}" aria-hidden="true"></i>${title}${badges}${copy}${x.canvasEdit ? `<button class="ghost" data-canvas-edit="${esc(x.art.slug)}">Edit</button>` : ''}${open}${menuOf(x.id, [], `lib/${x.id}`, pubMenu)}</div>`
       + libThumb(x, pvHere)
       + `<div class="lib-body">${x.summary ? `<div class="lib-sum">${esc(x.summary)}</div>` : ''}${pub}${details}${meta ? `<div class="lib-meta small muted">${meta}</div>` : ''}${alsoRemote}</div></div>`;
   };
@@ -11705,7 +11790,7 @@ function viewerPublicFrom(r, j) {
   if (!VIEWER || VIEWER.kind !== 'artifact' || !r?.ok || !j || j.slug !== VIEWER.name) return;
   PUBLIC = null;
   try { if (r.headers.get('x-devteam-public')) PUBLIC = JSON.parse(r.headers.get('x-devteam-public')); } catch {}
-  const row = typeof j.main_tree === 'string' ? [{ slug: j.slug, at: 'main', tree: j.main_tree, published: j.published ?? null, error: j.at === 'main' ? j.error ?? null : null }] : [];
+  const row = typeof j.main_tree === 'string' ? [{ slug: j.slug, at: 'main', tree: j.main_tree, published: j.published ?? null, private: j.at === 'main' && j.private === true, error: j.at === 'main' ? j.error ?? null : null }] : [];
   // unread: the server couldn't read the record (it says why), so ⋯ says it can't tell rather than a wrong reason
   AV_LIB = { public: j.public ?? null, artifacts: row, unread: typeof j.publish_error === 'string' ? j.publish_error : null };
   avPubDraw();
@@ -11725,6 +11810,7 @@ function avPublicTile() {
   const me = PUBLIC ? publicHere(location, lib) : null;
   const ps = publicState(a, PUBLIC, me);
   const globe = '<i class="icon-globe" aria-hidden="true"></i>';
+  if (a.private && ps.state !== 'public') return ps.actions.includes('forget') ? `<button type="button" class="ghost av-pill" data-forget="${esc(a.slug)}" title="Private: never published. The log still records an old publish of it: Forget clears that record.">${globe}Private · Forget</button>` : `<button type="button" class="ghost av-pill" id="av-pub" disabled title="Private: never published, and only the owner clears that.">${globe}Private</button>`;
   if (!me?.project) {
     const why = !PUBLIC ? 'Publishing happens on the cloud box: there, the Library can make a landed artifact readable by anyone.' : 'To publish from here, set project in settings.md: it is part of every public link.';
     return `<button type="button" class="ghost av-pill" id="av-pub" disabled title="${esc(why)}">${globe}${ps.rec ? 'Public' : 'Not public'}</button>`;
@@ -11782,6 +11868,7 @@ function avMoreItems() {
   const noProject = off('Set project in settings.md to make it public from here: it is part of every public link.');
   // broken on main: nothing new goes up, but a copy the box still serves can come down
   if (a.error) return [...off(`It is broken on main, so it can't be made public: ${a.error}`), ...(me.project && PUBLIC && publicState(a, PUBLIC, me).state === 'public' ? [{ label: 'Unpublish', href: L.unpublish(slug) }] : [])];
+  if (a.private) { const ps = publicState(a, PUBLIC, me); return [...off('Private: never published, and only the owner clears that.'), ...(ps.actions.includes('unpublish') && me.project ? [{ label: 'Unpublish', href: L.unpublish(slug) }] : ps.actions.includes('forget') ? [{ label: 'Forget', forget: slug }] : [])]; }
   // publicState's actions, as the Library card's ⋯ has them (a port host with no project can restore, as there);
   // Unpublish and the public link name the project, so they need one
   const items = publicState(a, PUBLIC, me).actions.filter((x) => me.project || !['copy', 'unpublish'].includes(x)).map((x) => (({
@@ -11802,6 +11889,7 @@ function avMoreDraw() {
   const items = avMoreItems();
   const h = items.map((x) => (x.href ? `<a role="menuitem" href="${esc(x.href)}" target="_blank" rel="noopener noreferrer">${esc(x.label)}</a>`
     : x.copy ? `<button type="button" role="menuitem" data-copy="${esc(x.copy)}">${esc(x.label)}</button>`
+    : x.forget ? `<button type="button" role="menuitem" data-forget="${esc(x.forget)}">${esc(x.label)}</button>`
     : `<button type="button" role="menuitem" disabled aria-disabled="true">${esc(x.label)}</button><p class="av-pop-msg av-more-why">${esc(x.why)}</p>`)).join('');
   if (!h && !menu.hidden) avPop(menu, false);
   wrap.hidden = !h;
@@ -11859,7 +11947,7 @@ document.addEventListener('click', (e) => {
     return void avPop(more, more.hidden);
   }
   // a link or Copy public link picked closes its menu; a disabled item and its reason leave it open
-  if (!t.closest('.av-pop') || t.closest('#av-pub-menu a, #av-more-menu a, #av-more-menu button:not(:disabled)')) avPopsClose();
+  if (!t.closest('.av-pop') || t.closest('#av-pub-menu a, #av-more-menu a, #av-more-menu button:not(:disabled):not([data-forget])')) avPopsClose();
 });
 // Escape with a list open over the shown viewer closes only the list, never the viewer: ahead of every other Escape
 // (capture, on window); with the viewer hidden it holds nothing
@@ -13037,21 +13125,28 @@ function tsWatch() {
 // The stage's pins, in the frame's coordinates over it: one per subject on the page it shows.
 function tsPins() {
   // none until this page's lens is ready: a point is only where the last page's pin was
+  let arrived = false;
   const pins = !tsOn() || !TS.ready ? [] : tPins(TL.threads).filter((g) => tFrameOn(g.subject, TS)).map((g) => {
     const r = tsRect(g.subject);
     // a note with a session has a ring, one to check a check; a pin of several says the one that waits on the owner
     const states = TL.threads.filter((t) => g.ids.includes(t.id)).map(tNoteState);
     const note = g.subject.kind !== 'artifact' ? '' : states.includes('check') ? ' check' : states.includes('with') ? ' handed' : '';
-    return r && { id: g.ids[g.ids.length - 1], cls: `tl-pin${g.ids.includes(TL.open) ? ' on' : ''}${note}`, left: `${Math.round(r.fx - 11)}px`, top: `${Math.round(r.fy - 11)}px`, label: `Thread ${g.n}${g.ids.length > 1 ? `, and ${g.ids.length - 1} more on this` : ''}`, html: `${g.n}${g.ids.length > 1 ? `<sup>${g.ids.length}</sup>` : ''}` };
+    // a note someone else left that came on presence's changed (presenceLive)
+    const arr = !!r && g.ids.some((id) => liveIs(`t:${id}`));
+    arrived ||= arr;
+    return r && { id: g.ids[g.ids.length - 1], cls: `tl-pin${g.ids.includes(TL.open) ? ' on' : ''}${note}${arr ? ' tl-arrived' : ''}`, left: `${Math.round(r.fx - 11)}px`, top: `${Math.round(r.fy - 11)}px`, label: `Thread ${g.n}${g.ids.length > 1 ? `, and ${g.ids.length - 1} more on this` : ''}${arr ? ', just now' : ''}`, html: `${g.n}${g.ids.length > 1 ? `<sup>${g.ids.length}</sup>` : ''}` };
   }).filter(Boolean);
   // a stage pin pressed or focused is kept through a redraw as a page pin is (tlHeld): the press is
   // recorded for it too (the layer's pointerdown), though it sits on the stage, outside #tl
   tlPinsInto($('av-pins'), pins, tlHeld);
+  if (arrived) liveFlashSoon();
 }
 // An artifact subject's fingerprint now, for "changed since": the stage's when it shows that version,
 // else the dashboard's Library; for a published tree, main's (a tree never changes, so "changed
 // since" means main has moved on from it, spec §5).
 function tArtFpNow(s) {
+  // a canvas (kit-665): none, so no "changed since" (its page is where its threads are)
+  if ((DATA?.library?.artifacts ?? []).some((a) => a.slug === s.slug && a.canvas === true)) return null;
   const tree = String(s.at).startsWith('tree:');
   if (TS.kind === 'artifact' && TS.slug === s.slug && (TS.at === s.at || (tree && TS.mainFp))) return tree ? TS.mainFp : TS.fp;
   return (DATA?.library?.artifacts ?? []).find((a) => a.slug === s.slug && a.at === (tree ? 'main' : s.at))?.fp ?? null;
@@ -13114,17 +13209,22 @@ function tlTurns(t, fold = false) {
   // who and when under each bubble (kit-714, D8): the age, kept current by tlCardBody, the time in its title; then,
   // while a session responds, the typing dot (qt-stream)
   // with fold (any thread but a question's own, kit-716): a turn that asks is qt-asks' to draw, when it says so
+  let arrived = false;
   const drawn = t.turns.map((u) => {
     const own = fold && u.question ? qaTurn(t, u) : null;
     if (own !== null && typeof own === 'string') return { at: u.at, html: own };
     // an answered question's folded card is its turn, addressed by its u like any other (kit-270, final-1 F2)
     if (own !== null) return u.id ? { ...own, html: own.html.replace(/^<div class="tl-turn[^"]*"/, (m) => `${m} data-u="${esc(u.id)}"`).replace(/<\/div>$/, () => `${link(u)}</div>`) } : own;
-    return { at: u.at, html: `<div class="tl-turn ${u.by}"${u.id ? ` data-u="${esc(u.id)}"` : ''}>${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}${tlAnswersHtml(u)}<div class="meta">${name(u)} · ${u.unseen ? `<span title="${esc(`${when(u.said_at)}, as its line gives: the supervisor's kit hasn't read it yet, so it shows last`)}">${esc(thAgo(u.said_at) || 'just now')}, unseen</span>` : `<span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span>`}${link(u)}</div></div>` };
+    // someone else's turn that came on presence's changed (presenceLive): the arrival class and "just now"
+    const arr = !!u.id && liveIs(`u:${u.id}`);
+    arrived ||= arr;
+    return { at: u.at, html: `<div class="tl-turn ${u.by}${arr ? ' tl-arrived' : ''}"${u.id ? ` data-u="${esc(u.id)}"` : ''}>${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}${tlAnswersHtml(u)}<div class="meta">${name(u)} · ${u.unseen ? `<span title="${esc(`${when(u.said_at)}, as its line gives: the supervisor's kit hasn't read it yet, so it shows last`)}">${esc(thAgo(u.said_at) || 'just now')}, unseen</span>` : arr ? `<span data-live-age="${esc(u.at)}" title="${esc(when(u.at))}">just now</span>` : `<span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span>`}${link(u)}</div></div>` };
   });
   // planner-asks-1 (review 14): a planner's turns past the ones a thread shows unread wait for the supervisor's kit
   if (t.planner_held) drawn.push({ at: '9999', html: `<div class="meta">${esc(`${t.planner_held} more from the planner, shown once the supervisor's kit reads ${t.planner_held === 1 ? 'it' : 'them'}`)}</div>` });
   // a card sits at its answer's time among the turns; an array sort is stable, so equal times keep their order
   if (fold) drawn.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  if (arrived) liveFlashSoon();
   return drawn.map((d) => d.html).join('') + tlTyping(t);
 }
 // A turn's address (kit-270, dashboard-shell@5 §6): u, read from the head in force each time, so a head rewritten
@@ -13504,7 +13604,8 @@ function tlCard() {
   // the composer had the focus when a rebuild took the card away (a forced redraw under it): it has it again
   if (lost && TL.cardFocus && document.activeElement !== tlEl('tl-c-text')) tlEl('tl-c-text')?.focus({ preventScroll: true });
   // one card poll at a time, for the thread open: reads slower than 2 s don't pile up
-  if (open && !TL.polling) TL.polling = setInterval(() => { if (document.visibilityState !== 'visible' || !TL.open || TL.polled) return; TL.polled = true; tlRefresh().finally(() => { TL.polled = false; }); }, 2000);
+  // not while presence is live: its changed reads the threads at once (presenceLive)
+  if (open && !TL.polling) TL.polling = setInterval(() => { if (document.visibilityState !== 'visible' || !TL.open || TL.polled || presence.live()) return; TL.polled = true; tlRefresh().finally(() => { TL.polled = false; }); }, 2000);
 }
 // fix 16: the answering chip over the reply box (tlChip), drawn only when it changes, with × to dismiss it: the words
 // then answer nothing. Its words are the question's own, escaped, whole: what the owner's words will answer.
@@ -14004,6 +14105,9 @@ function tlSeen(t) { const m = lsGet(TL_SEEN) || {}; const last = t.turns.filter
 // gets none (the dock still lists it).
 function tlPins() {
   const box = tlEl('tl-pins');
+  // what a read set off by changed brought is marked when it lands, drawn or not (presenceLive)
+  liveSettle();
+  let arrived = false;
   const pins = tPins(TL.threads).map((g) => {
     // a spot in a framed page is the stage's to pin (tsPins), in the frame's own coordinates
     if (g.subject.kind === 'artifact' || g.subject.kind === 'preview') return null;
@@ -14020,9 +14124,13 @@ function tlPins() {
       if (r.bottom < b.top + 11 || r.top > b.bottom - 11) return null;
       y = Math.min(Math.max(y, b.top), b.bottom - 22);
     } else { x += scrollX; y += scrollY; }
-    return { id: g.ids[g.ids.length - 1], cls: `tl-pin${g.ids.includes(TL.open) ? ' on' : ''}${fixed ? ' in-threads' : ''}`, left: `${Math.round(x)}px`, top: `${Math.round(y)}px`, label: `Thread ${g.n}${g.ids.length > 1 ? `, and ${g.ids.length - 1} more on this` : ''}`, html: `${g.n}${g.ids.length > 1 ? `<sup>${g.ids.length}</sup>` : ''}` };
+    // a thread someone else started that came on presence's changed (presenceLive)
+    const arr = g.ids.some((id) => liveIs(`t:${id}`));
+    arrived ||= arr;
+    return { id: g.ids[g.ids.length - 1], cls: `tl-pin${g.ids.includes(TL.open) ? ' on' : ''}${fixed ? ' in-threads' : ''}${arr ? ' tl-arrived' : ''}`, left: `${Math.round(x)}px`, top: `${Math.round(y)}px`, label: `Thread ${g.n}${g.ids.length > 1 ? `, and ${g.ids.length - 1} more on this` : ''}${arr ? ', just now' : ''}`, html: `${g.n}${g.ids.length > 1 ? `<sup>${g.ids.length}</sup>` : ''}` };
   }).filter(Boolean);
   tlPinsInto(box, pins, tlHeld);
+  if (arrived) liveFlashSoon();
   tsWatch();
   tsPins();
 }
@@ -15217,7 +15325,12 @@ function feedDraw(view = false) {
   ul.hidden = !!FEED.open || !rows.length;
   const none = $('qt-none');
   if (none) none.hidden = !!FEED.open || rows.length > 0;
-  for (const box of [$('questions'), $('answered')]) for (const c of box?.children || []) c.hidden = c.id !== FEED.open;
+  // a card hidden with its ⋯ menu open (left open as it closed: Back, another card, another filter) shuts it, so the
+  // card opens again with its menu shut and a first press on ⋯ opens it (kit-1437); a thread's card in it keeps its own
+  for (const box of [$('questions'), $('answered')]) for (const c of box?.children || []) {
+    c.hidden = c.id !== FEED.open;
+    if (c.hidden) for (const m of c.querySelectorAll('details.menu[open]')) if (!m.closest('#tl-card')) m.open = false;
+  }
   // the open question's view (kit-715): its answer pinned at the panel's foot (qt-question-css); no other card
   for (const c of $('questions')?.children || []) c.classList.toggle('qv-open', c.id === FEED.open && c.id.startsWith('q-'));
   // its own thread mounted in it again (tlCard): a rebuild of #questions (inboxFill, just before) took the card with it
@@ -16534,12 +16647,13 @@ document.addEventListener('click', async (ev) => {
   const fg = ev.target.closest('[data-forget]');
   if (fg) {
     const slug = fg.dataset.forget;
-    if (!fg.classList.contains('confirm')) { fg.classList.add('confirm'); fg.textContent = 'Confirm forget'; setTimeout(() => { fg.classList.remove('confirm'); fg.textContent = 'Forget'; }, 6000); return; }
+    // its own words come back (the viewer's tile reads "Private · Forget", with its icon)
+    if (!fg.classList.contains('confirm')) { fg.dataset.was ??= fg.innerHTML; fg.classList.add('confirm'); fg.textContent = 'Confirm forget'; setTimeout(() => { fg.classList.remove('confirm'); fg.innerHTML = fg.dataset.was; }, 6000); return; }
     fg.classList.remove('confirm');
     press(`pub:${slug}`, {
       build: () => ({ action: 'artifact-publish', body: { op: 'unpublish', slug } }),
       apply: () => { fg.disabled = true; fg.textContent = 'Forgotten'; },
-      restore: () => { const b = document.querySelector(`[data-forget="${CSS.escape(slug)}"]`); if (b) { b.disabled = false; b.textContent = 'Forget'; } },
+      restore: () => { const b = document.querySelector(`[data-forget="${CSS.escape(slug)}"]`); if (b) { b.disabled = false; b.innerHTML = b.dataset.was ?? 'Forget'; } },
       errId: `pub-${slug}`,
     });
     return;
@@ -16884,8 +16998,94 @@ async function viewerArtifact() {
   // browser gives it (percent-encoded), at most 200 characters, no whitespace
   const h = location.hash;
   const anchor = /^#[^\s]{1,200}$/.test(h) && !h.startsWith('#talk/') ? h : '';
-  showArtifact(VIEWER.name, at, { title: d?.title || VIEWER.name, note: held ?? (d ? note : got.status === 404 ? 'This artifact is not here' : 'This artifact could not be read'), fp: d?.fp ?? null, mainFp: d?.main_fp ?? null, anchor });
+  showArtifact(VIEWER.name, at, { title: d?.title || VIEWER.name, note: held ?? (d ? note : got.status === 404 ? 'This artifact is not here' : 'This artifact could not be read'), fp: d?.fp ?? null, mainFp: d?.main_fp ?? null, anchor, canvas: d?.canvas === true });
 }
+/* presenceLive start */
+// What someone else adds, shown as it comes (kit-638, the design's "Live changes"). presStart's hook reads the threads
+// at once on presence's changed, and /api/data at most once every 3 s; this marks what such a read brought. On changed
+// (or a welcome after a drop) the threads as they are now are kept as the before; a read landing after it that brings
+// a turn (by its u) or a thread (its pin) the before lacked brings an arrival: someone else's, never your own, shown
+// for LIVE.ms (a minute) with the class tl-arrived and "just now", its highlight a fade by element.animate (the class
+// is the hook; no stylesheet rule), and when the minute is up both go without waiting for a redraw (liveExpire). The
+// before is settled on every draw of the threads (tlPins runs on each), so only a read that a changed set off marks.
+// While the socket is live the card's 2 s poll and the viewer's 5 s poll skip (tlCard, viewerBoot), since changed
+// replaces them; on a drop they run again and nothing more is marked.
+// fresh: what was written longer ago than this (a reply that waited while the tab was hidden, read on the welcome
+// after) came by this read, but not just now, so it isn't marked
+const LIVE = { before: null, upto: 0, arrived: new Map(), flashed: new Set(), ms: 60000, fresh: 120000, timer: null };
+// a turn is yours when it is the owner's and names the person this page is (a laptop's, with no person: the owner)
+const liveOwn = (u) => !!u && u.by === 'owner' && (u.person?.id ?? 'owner') === (presence.you()?.id ?? 'owner');
+function liveStart() {
+  // once every handler for the message has run, so the read presChanged began is the one waited for, in either
+  // order; and only once the threads were read at all, so a page's first read is never all arrivals
+  const armed = () => queueMicrotask(() => {
+    if (!TL.have) return;
+    LIVE.before ??= new Set(TL.raw.flatMap((t) => [`t:${t.id}`, ...(t.turns ?? []).filter((u) => u.id).map((u) => `u:${u.id}`)]));
+    LIVE.upto = TL.seq;
+  });
+  presence.onChanged(armed);
+  presence.onLive(({ again }) => { if (again) armed(); });
+  presence.onDrop(() => { LIVE.before = null; });
+}
+// what the server's threads bring that the before lacked, marked; the before let go once the read begun for the
+// last changed has landed
+function liveSettle() {
+  if (!LIVE.before) return;
+  const now = Date.now();
+  const saw = (k, own, at) => {
+    if (LIVE.before.has(k)) return;
+    LIVE.before.add(k);
+    if (own || !(now - Date.parse(at) < LIVE.fresh)) return;
+    LIVE.arrived.set(k, now);
+    // one timer, for the oldest mark's end: liveExpire takes back every mark whose minute is up and sets the next
+    if (LIVE.timer === null) LIVE.timer = setTimeout(liveExpire, LIVE.ms + 50);
+  };
+  for (const t of TL.raw) {
+    saw(`t:${t.id}`, liveOwn(t.turns?.[0]), t.created_at);
+    for (const u of t.turns ?? []) if (u.id) saw(`u:${u.id}`, liveOwn(u), u.at);
+  }
+  if (TL.have >= LIVE.upto) LIVE.before = null;
+}
+// whether a turn (u:<id>) or thread (t:<id>) arrived live within LIVE.ms
+function liveIs(k) {
+  liveSettle();
+  const at = LIVE.arrived.get(k);
+  if (at === undefined) return false;
+  if (Date.now() - at < LIVE.ms) return true;
+  LIVE.arrived.delete(k);
+  if (!LIVE.arrived.size) LIVE.flashed.clear();
+  return false;
+}
+// each arrival drawn gets its fade once (by its u, or its pin's thread), after the draw that put it in
+function liveFlash() {
+  for (const el of document.querySelectorAll('.tl-arrived')) {
+    const k = el.dataset.u ? `u:${el.dataset.u}` : el.dataset.tlPin ? `p:${el.dataset.tlPin}` : null;
+    if (!k || LIVE.flashed.has(k) || typeof el.animate !== 'function') continue;
+    LIVE.flashed.add(k);
+    el.animate([{ boxShadow: '0 0 0 4px var(--blue)' }, { boxShadow: '0 0 0 4px transparent' }], { duration: 2400, easing: 'ease-out' });
+  }
+}
+const liveFlashSoon = () => setTimeout(liveFlash, 0);
+// a minute up: each drawn turn whose mark is over loses the class, and its "just now" becomes an age the card keeps
+// current (data-age, as tlTurns draws one); the pins are drawn again; a timer for any mark still on
+function liveExpire() {
+  LIVE.timer = null;
+  // every mark whose minute is up goes, drawn or not, so the map empties and the timer stops
+  const now = Date.now();
+  for (const [k, at] of LIVE.arrived) if (now - at >= LIVE.ms) LIVE.arrived.delete(k);
+  if (!LIVE.arrived.size) LIVE.flashed.clear();
+  for (const el of document.querySelectorAll('.tl-turn.tl-arrived[data-u]')) {
+    if (liveIs(`u:${el.dataset.u}`)) continue;
+    el.classList.remove('tl-arrived');
+    const a = el.querySelector(':scope > .meta [data-live-age]');
+    if (a) { a.dataset.age = a.dataset.liveAge; delete a.dataset.liveAge; a.textContent = thAgo(a.dataset.age) || 'now'; }
+  }
+  tlPins();
+  // tlPins above may have armed one: one timer only, for the oldest mark left, or none
+  clearTimeout(LIVE.timer);
+  LIVE.timer = LIVE.arrived.size ? setTimeout(liveExpire, Math.max(50, Math.min(...LIVE.arrived.values()) + LIVE.ms + 50 - Date.now())) : null;
+}
+/* presenceLive end */
 // The viewer's own start: the stage, the layer's threads every 5 s while the tab is seen, the
 // instance's hello (its name) every 30 s, and for an artifact on main its fingerprint every 10 s while
 // seen (/api/view: one artifact describe per ask, for the reload button's hint, and with it the publish record,
@@ -16920,7 +17120,8 @@ async function viewerBoot() {
   // a #talk/<id> link opens its card here: route() never runs in a viewer (decision 22)
   viewerTalk();
   addEventListener('hashchange', viewerTalk);
-  setInterval(() => { if (document.visibilityState === 'visible') tlRefresh(); }, 5000);
+  // not while presence is live: its changed reads them at once (presenceLive)
+  setInterval(() => { if (document.visibilityState === 'visible' && !presence.live()) tlRefresh(); }, 5000);
   // one ask at a time (a describe can take 12 s), for the stage as it is when asked; main only (a draft has its 2 s poll)
   let asking = false;
   setInterval(async () => {
@@ -16953,6 +17154,7 @@ document.addEventListener('click', (e) => {
 });
 if (VIEWER) viewerBoot();
 else { loadSchemaDocs(); load(); setInterval(load, 10000); }
+liveStart();
 presStart();
 // The hub's Overview: Run, Drain and Park for this project, from the hub page that frames this one.
 // The hub never posts an owner action itself (it only lists); it asks this page, and this page
