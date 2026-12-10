@@ -224,7 +224,7 @@ const hello = async (port, ms = 5000) => { try { const r = await fetch(`http://1
 let D = null;
 async function dashboard(root) {
   const port = await freePort();
-  const env = { ...H.env, DEVTEAM_KIT_WATCH_MS: '500', DEVTEAM_TEST: '1' };
+  const env = { ...H.env, DEVTEAM_KIT_WATCH_MS: '500', DEVTEAM_TEST: '1', DEVTEAM_MEMORY_RECORD: 'off' };
   const p = spawn(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), 'dashboard', '--port', String(port)], { cwd: root, env, stdio: 'ignore', detached: true });
   p.on('error', () => {});
   const w = spawn(process.execPath, ['-e', KILLER, String(p.pid)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
