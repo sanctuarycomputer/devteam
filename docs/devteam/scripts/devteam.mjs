@@ -18256,7 +18256,20 @@ function cmdThread() {
     // every guard passed: the parts are taken under the lock just before the turn is written (kit-797); with
     // --made, under the subject lock too, after its guards there, so a refusal there keeps them (task-3 F1)
     const take = () => { if (own) { const r = markThreadWorking(t.id, { by, stage: 'responding', turn: ownTurn.id }, { take: own }); if (r?.refused) die(r.refused); } };
-    const write = () => (take(), appendLog(withProof(line, proof, by), by, { unless: by === 'owner' ? sentUnder(client, t.id) : null }));
+    // kit-799: once taken, the parts are gone; a write that fails after the take (appendLog dies, say its lock
+    // timed out) says so, and how to post the reply again. die throws in here, so it is caught (and, inside
+    // openWith's lock, said by it after the lock is let go)
+    const write = () => {
+      take();
+      const append = () => appendLog(withProof(line, proof, by), by, { unless: by === 'owner' ? sentUnder(client, t.id) : null });
+      if (!own) return append();
+      const was = dieThrows;
+      dieThrows = true;
+      try { return append(); } catch (e) {
+        dieThrows = was;
+        die(`your parts in ${t.id} were taken and no turn was written (${e?.message ?? e}): post the reply again, all of it, with thread reply ${t.id} "<words>" and the flags you gave it`);
+      } finally { dieThrows = was; }
+    };
     // kit-761: the reply and the subject's move, under the subject lock (kit-336), while no other thread is open on
     // the new subject and this one is as it was read: its subject unchanged, and open
     const u = !made ? write() : openWith({ kind: 'item', ref: made.ref }, (had) => `${had.id} is already open on this subject: say it there (thread reply ${had.id} "<words>" --refs ${made.ref})`, () => {
@@ -32306,7 +32319,14 @@ function ticketMoves() {
     // found on it gave its tickets (T2l and the copies of it), which win over the rows they were in
     const path = [];
     const loopMoves = new Map();
+    // every step a ticket's row walks, as an edge in the order it takes them (a hold's ticket or goal
+    // cause; a goal to its features' tickets; a stopped merge line's lead; a waiting ticket's open
+    // dependencies), and the loop moves the second walk takes as they are (loopsOver)
+    const edges = new Map();
+    const edge = (from, to) => { const e = edges.get(from) ?? []; if (!e.includes(to)) e.push(to); edges.set(from, e); };
+    let fixed = new Map();
     const moveOf = (t) => {
+      if (fixed.has(t.id)) return fixed.get(t.id);
       if (!done.has(t.id)) { visiting.add(t.id); path.push(t.id); const row = ticketRow(t); path.pop(); visiting.delete(t.id); done.set(t.id, loopMoves.get(t.id) ?? row); }
       return done.get(t.id);
     };
@@ -32314,11 +32334,14 @@ function ticketMoves() {
     const waitOf = (t) => (isHeld(t) ? waitRows(t.held_for, t.held_until, holdAt(t))?.wait ?? null : null);
     // A wait loop: the walk came back to from, on its path (goal: the goal whose open ticket it is, when a
     // goal cause closed it). Of its held tickets, the one whose hold line is latest (ties: the smaller
-    // id) is T2l, the same whichever ticket the read began at; the loop's other tickets show its move via
-    // it. Returns the move of the ticket the walk is at, or null when no ticket in it is held.
+    // id) is T2l for the segment this walk met, the loop's other tickets showing its move via it; loopsOver
+    // (below) replaces it with one choice over the loop's whole strongly connected set whenever that set
+    // holds a held ticket. Returns the move of the ticket the walk is at, or null when no ticket in it is
+    // held.
+    const latestHold = (a, b) => holdAt(ts.get(b)).localeCompare(holdAt(ts.get(a))) || a.localeCompare(b);
     const closeLoop = (from, goal = null) => {
       const seg = path.slice(path.indexOf(from));
-      const chosen = seg.filter((x) => isHeld(ts.get(x))).sort((a, b) => holdAt(ts.get(b)).localeCompare(holdAt(ts.get(a))) || a.localeCompare(b))[0];
+      const chosen = seg.filter((x) => isHeld(ts.get(x))).sort(latestHold)[0];
       if (!chosen) return null;
       const ring = [...seg, ...(goal ? [goal] : [])];
       const i = ring.indexOf(chosen);
@@ -32332,6 +32355,46 @@ function ticketMoves() {
       }
       return loopMoves.get(path.at(-1));
     };
+    // Loops that share tickets are one: over each strongly connected set of the edges walked that holds
+    // a held ticket, the one whose hold line is latest (ties: the smaller id) is T2l, on the shortest loop
+    // from it back to it (each node's edges in the order its row walked them), and the set's other
+    // tickets show its move via it, the same whichever order the log added them. A map of ticket id to
+    // its move; empty when no such set.
+    const loopsOver = () => {
+      const into = new Map();
+      for (const [x, ys] of edges) for (const y of ys) into.set(y, [...(into.get(y) ?? []), x]);
+      const reach = (from, next) => { const seen = new Set([from]); const todo = [from]; while (todo.length) for (const y of next(todo.pop()) ?? []) if (!seen.has(y)) { seen.add(y); todo.push(y); } return seen; };
+      const out = new Map();
+      for (const x of [...edges.keys()].filter((n) => ts.get(n) && isHeld(ts.get(n))).sort()) {
+        if (out.has(x)) continue;
+        const ahead = reach(x, (n) => edges.get(n));
+        const set = new Set([...reach(x, (n) => into.get(n))].filter((n) => ahead.has(n)));
+        if (set.size === 1 && !edges.get(x).includes(x)) continue;
+        const chosen = [...set].filter((n) => ts.get(n) && isHeld(ts.get(n))).sort(latestHold)[0];
+        // breadth first from chosen, inside the set, until an edge comes back to it
+        const prev = new Map([[chosen, null]]);
+        const todo = [chosen];
+        let last = null;
+        for (let i = 0; i < todo.length && last === null; i++) {
+          for (const y of edges.get(todo[i]) ?? []) {
+            if (y === chosen) { last = todo[i]; break; }
+            if (set.has(y) && !prev.has(y)) { prev.set(y, todo[i]); todo.push(y); }
+          }
+        }
+        const ring = [];
+        for (let n = last; n !== null; n = prev.get(n)) ring.unshift(n);
+        const c = ts.get(chosen);
+        const lead = newMove(`ticket:${chosen}`, c.title ?? chosen, { move: 'break-wait-loop', words: `Break the wait loop: ${[...ring, chosen].join(' → ')}`, holder: 'supervisor', since: holdAt(c), command: `ticket release ${chosen}` }); // T2l
+        for (const n of [...set].sort()) {
+          if (!ts.get(n)) continue;
+          const m = n === chosen ? lead : copiedMove(`ticket:${n}`, ts.get(n).title ?? n, lead);
+          const w = waitOf(ts.get(n));
+          if (w) m.wait = w;
+          out.set(n, m);
+        }
+      }
+      return out;
+    };
     // T2w: the move of what a hold's first open cause with a holder waits on, via it (a ticket's, a
     // chore's, a goal's), or a loop's (T2l) when the walk comes back to a ticket on its path; null when
     // that subject has no move
@@ -32343,6 +32406,7 @@ function ticketMoves() {
       if (c.form === 'ticket') {
         const dep = ts.get(c.id);
         if (!dep) return null;
+        edge(t.id, c.id);
         if (visiting.has(c.id)) return closeLoop(c.id);
         return copy(moveOf(dep));
       }
@@ -32356,6 +32420,8 @@ function ticketMoves() {
         if (logGet(c.id)?.type !== 'goal') return null;
         // the goal's own work is on the path (G16 would copy a held ticket's move): a loop
         const feats = goalFeatures(c.id);
+        edge(t.id, `goal:${c.id}`);
+        for (const x of [...ts.values()].filter((x) => feats.includes(x.feature)).map((x) => x.id).sort()) edge(`goal:${c.id}`, x);
         const back = path.find((x) => feats.includes(ts.get(x)?.feature));
         if (back) return closeLoop(back, `goal:${c.id}`);
         return copy(goalMovesNow({ only: c.id, ticketMove: (x) => (visiting.has(x.id) ? null : moveOf(x)) }));
@@ -32448,6 +32514,7 @@ function ticketMoves() {
         // a fixed one isn't merged as it stands: behind others, nothing to run yet; leading a stopped line, its confirm
         const cmd = !line.fixed ? o.command : line.stopped ? turn.command : null;
         if (!line.stopped) return at({ ...o, command: cmd, words: `Waiting to merge: ${line.n} of ${line.of} approved in ${line.repo}${confirm}${fix}`, waiting: true }); // T4b, a valid wait
+        if (line.lead !== id) edge(id, line.lead);
         const lead = line.lead === id ? null : moveOf(ts.get(line.lead));
         if (lead) return copiedMove(`ticket:${id}`, title, lead, confirm && !lead.words.includes(confirm) ? { words: `${lead.words}${confirm}` } : {});
         return at({ ...o, command: cmd, words: `${line.of} approved tickets wait to merge in ${line.repo} and none has landed for ${Math.floor((Date.now() - line.clock) / 3600000)} h${confirm}${fix}`, stalledNow: true }); // T4b, stopped: said once, on the oldest
@@ -32479,7 +32546,9 @@ function ticketMoves() {
         // the line: every open dependency down to its roots, the tickets that don't wait on one (a
         // dependency in a cycle stands for its cycle's least id, whose move names the cycle)
         // a dependency already on the walk's path: a wait loop through a hold (T2l), not a place in line
-        const back = open.map((d0) => (cyc.get(d0) && cyc.get(d0).key !== id ? cyc.get(d0).key : d0)).find((d) => visiting.has(d));
+        const ends = open.map((d0) => (cyc.get(d0) && cyc.get(d0).key !== id ? cyc.get(d0).key : d0));
+        for (const d of ends) edge(id, d);
+        const back = ends.find((d) => visiting.has(d));
         const looped = back ? closeLoop(back) : null;
         if (looped) return looped;
         const ch = { ahead: new Set(), depth: 0, roots: new Map() };
@@ -32525,6 +32594,13 @@ function ticketMoves() {
       return at({ move: 'no-next-move', words: 'No next move', holder: 'nobody', since: ticketSince(t) }); // T14
     }
     for (const t of ts.values()) moveOf(t);
+    fixed = loopsOver();
+    if (fixed.size) {
+      for (const x of [done, loopMoves, chains]) x.clear();
+      stale.clear();
+      for (const t of ts.values()) moveOf(t);
+      for (const [id, m] of fixed) done.set(id, m);
+    }
     return new Map([...done].filter(([, m]) => m));
   });
 }

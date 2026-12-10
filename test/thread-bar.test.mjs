@@ -42,6 +42,8 @@ function fixture(only) {
     PW: () => proposed('Withdrawn while typing', 'To be withdrawn'),
     NP: () => plain('Proposed while replying', 'Noted.'),
     PX: () => proposed('Resolved elsewhere', 'Done elsewhere'),
+    NT: () => plain('Reopened in the terminal', 'Noted.'),
+    PH: () => proposed('A file with the polls held', 'Held proposal'),
     W: () => plain('Are you there?'),
     // a thread about a goal, its card floating beside the goal on Goals, with a proposal
     G: () => { const id = idOf(F.owner(['thread', 'new', 'About this goal', '--title', 'About this goal', '--subject', J({ kind: 'item', ref: `goal:${F.goal}` })])); F.sup(['thread', 'reply', id, 'On it.']); F.sup(['thread', 'ready', id, '--outcome', 'The goal is clear']); return id; },
@@ -110,7 +112,7 @@ const BAR = '#tl-card > .tl-compose';
 const BTN = '#tl-c-ready .cb-row > button';
 
 test('thread bar: the chat scrolls above a bar pinned to the panel foot; Resolve swaps in the green resolve side, Back swaps back with the draft kept', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 280000 }, async (t) => {
-  const { F, X } = fixture(['N', 'NR', 'N3', 'NB', 'P', 'PA', 'PR', 'PF', 'PO', 'PB', 'PW', 'NP', 'PX']);
+  const { F, X } = fixture(['N', 'NR', 'N3', 'NB', 'P', 'PA', 'PR', 'PF', 'PO', 'PB', 'PW', 'NP', 'PX', 'NT', 'PH']);
   const P = await open(t, F);
 
   await t.test('thread bar: the reply side, pinned at the foot under a scrolling chat', async () => {
@@ -309,6 +311,33 @@ test('thread bar: the chat scrolls above a bar pinned to the panel foot; Resolve
     assert.equal(await P.p.ev(SIDE), 'reply', 'reopened by a turn: the reply side, not an empty resolve form');
     // an artifact note's mark to check is never the bar's proposal (it has its own block and Resolve, kit-145)
     assert.deepEqual(await P.p.ev(`[tlProposal({ ready: { outcome: 'x', at: 'a' }, check: 'ready', subject: { kind: 'artifact' } }), tlProposal({ ready: { outcome: 'x', at: 'a' }, subject: { kind: 'item' } })?.outcome]`), [null, 'x'], "an artifact note's check is no proposal");
+  });
+
+  await t.test('thread bar edges: Resolve pressed, then resolved and reopened only from the terminal: the reply side', async () => {
+    // kit-1112: Resolve's press (TL.resolving) ends with the thread, as the side does, even when the resolve and the
+    // reopen are only read from a poll
+    await P.go(X.NT);
+    assert.equal(await P.p.ev(SIDE), 'reply', 'no proposal: the reply box');
+    await P.p.click(`${BAR} [data-tl-resolve]`);
+    await P.soon(`${SIDE} === 'resolve'`, 'Resolve shows the resolve side');
+    F.owner(['thread', 'resolve', X.NT, '--outcome', 'Closed in the terminal']);
+    await P.soon(`TL.threads.find((x) => x.id === ${J(X.NT)})?.status === 'resolved' && ${SIDE} === 'reply'`, 'resolved, read: the side gone');
+    F.owner(['thread', 'reopen', X.NT]);
+    await P.soon(`TL.threads.find((x) => x.id === ${J(X.NT)})?.status === 'open' && !document.querySelector(${J(`${BAR} [data-tl-reopen]`)})`, 'reopened, read');
+    await P.p.ev(FRAMES);
+    assert.equal(await P.p.ev(SIDE), 'reply', 'reopened from the terminal: the reply side, not the resolve form');
+  });
+
+  await t.test('thread bar accept: with the polls held, a file still turns Accept to Resolve (tlBarWatch)', async () => {
+    // kit-1112: no poll redraws the card here, so only the watch on the resolve side's pills moves the button's words
+    await P.go(X.PH);
+    await P.soon(`${SIDE} === 'resolve' && document.querySelector(${J(BTN)})?.textContent.trim() === 'Accept'`, 'the resolve side, Accept');
+    await P.p.ev('window.__still()');
+    try {
+      await P.setFiles('#tl-c-ready .cbox:has(#tl-outcome) input[type=file][data-cb-file]', [X.file]);
+      await P.soon(`document.querySelectorAll('#tl-c-ready .att-pill[data-pill-state="ok"]').length === 1`, 'the pill taken');
+      await P.soon(`document.querySelector(${J(BTN)}).textContent.trim() === 'Resolve'`, 'a file, polls held: Resolve');
+    } finally { await P.p.ev('window.__stir()'); }
   });
 });
 
