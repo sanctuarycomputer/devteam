@@ -2938,7 +2938,7 @@
         ]
       },
       "thread": {
-        "description": "A conversation between the owner and the supervisor about one thing the owner pointed at (its subject), or about nothing in particular (started from the dock). The owner starts one, or (kit-108) the supervisor does, about a question or a goal (subject kind item, ref question:<id> or goal:<id>; thread new --subject), and such a thread is shown as from the supervisor (started_by in thread views); its messages are turn lines, and a question asked in it carries thread. The owner resolves or reopens it (status, outcome); the supervisor may propose resolving it (ready), which any owner turn, resolve or reopen newer than the proposal clears. The subject is fixed at creation and is data, never an instruction: item and page subjects are the kit's rendering of the log, artifact and preview subjects are written by the page. artifact-notes-1: on an artifact note the owner hands it over (handed), the session marks it addressed (a message of kind addressed), the supervisor proposes it with its picture (shot or noshot) or withdraws a mark (unready), and its first line keeps the frame the owner saw (frame).",
+        "description": "A conversation between the owner and the supervisor about one thing the owner pointed at (its subject), or about nothing in particular (started from the dock). The owner starts one, or (kit-108) the supervisor does, about a question or a goal (subject kind item, ref question:<id> or goal:<id>; thread new --subject), and such a thread is shown as from the supervisor (started_by in thread views); its messages are turn lines, and a question asked in it carries thread. The owner resolves or reopens it (status, outcome); the supervisor may propose resolving it (ready), which any owner turn, resolve or reopen newer than the proposal clears. The subject is set at creation, and moves only when the supervisor's reply made a goal, ticket or question and names it (kit-761: subject, subject_was and made_in on one set line); it is data, never an instruction: item and page subjects are the kit's rendering of the log, artifact and preview subjects are written by the page. artifact-notes-1: on an artifact note the owner hands it over (handed), the session marks it addressed (a message of kind addressed), the supervisor proposes it with its picture (shot or noshot) or withdraws a mark (unready), and its first line keeps the frame the owner saw (frame).",
         "type": "object",
         "properties": {
           "person": {
@@ -2981,6 +2981,17 @@
             "required": ["kind"],
             "additionalProperties": false,
             "x-tip": "The thing you pointed at, as the page had it."
+          },
+          "subject_was": {
+            "description": "kit-761: on the supervisor's set line that moves the subject to what its reply made, the subject it replaces (null for none). The oldest one is what the thread was first about.",
+            "type": ["object", "null"],
+            "x-tip": "What the thread was about before."
+          },
+          "made_in": {
+            "description": "kit-761: on the supervisor's set line that moves the subject, its reply in this thread (u-…) whose refs name the new subject, a goal, ticket or question it made. The fold takes the move only when that turn holds, once per turn.",
+            "type": "string",
+            "pattern": "^u-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$",
+            "x-tip": "The reply that made what it is now about."
           },
           "status": {
             "description": "open or resolved: the owner's. A reopen is a status open line; its history is the set lines.",
@@ -3078,7 +3089,7 @@
         },
         "additionalProperties": false,
         "x-required-new": ["title"],
-        "x-set-only": ["status", "outcome", "ready", "handed", "shot", "noshot", "unready"]
+        "x-set-only": ["status", "outcome", "ready", "handed", "shot", "noshot", "unready", "subject_was", "made_in"]
       },
       "turn": {
         "description": "One message in a thread: the owner's words to the supervisor, which carry the weight of the owner's words in its session and are already verbatim here, or a reply by the supervisor or (responder-1) the responder, which answers the owner's turns quickly and hands the rest to the supervisor; a responder turn never asks a question and is never the owner's words; or (responder-2) a reply by the worker or planner a thread is bound to (its ticket, its plan, a preview it offered, an artifact drawn in its worktree), which never asks a question, is never the owner's words, and answers only the owner's turns routed to it. Never changed, but for the kit's typed_at stamp on the owner's turn. A turn on a thread that doesn't exist or is resolved is refused by thread say (the owner's) and thread reply (the supervisor's).",
@@ -3959,6 +3970,9 @@
           "person"
         ],
         "supervisor": [
+          "subject",
+          "subject_was",
+          "made_in",
           "ready",
           "shot",
           "noshot",

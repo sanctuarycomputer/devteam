@@ -16817,6 +16817,9 @@ function threadLineProblems(o) {
     if (isObj(o.frame) && !oneLine(o.frame.hash, 0, 200)) errs.push('thread.frame.hash is one line of at most 200 bytes');
     if (typeof o.title === 'string' && UNSAFE_TEXT.test(o.title)) errs.push('thread.title is one line of plain text');
     if (o.subject !== undefined) { const p = subjectProblem(o.subject); if (p) errs.push(`thread.subject: ${p}`); }
+    // kit-761: the subject moves on a set line only with the reply that made it and the subject it replaces (the fold checks they hold)
+    if (o.op === 'set' && (o.subject !== undefined || o.made_in !== undefined || o.subject_was !== undefined) && !(o.subject !== undefined && typeof o.made_in === 'string' && o.subject_was !== undefined)) errs.push('a thread set line that changes subject names made_in, the reply that made it, and subject_was');
+    if (isObj(o.subject_was)) { const p = subjectProblem(o.subject_was); if (p) errs.push(`thread.subject_was: ${p}`); }
     // kit-108: a thread the supervisor starts is about a question or a goal, always
     if (o.op === 'new' && o.by === 'supervisor' && !(isObj(o.subject) && o.subject.kind === 'item' && typeof o.subject.ref === 'string' && /^(question|goal):/.test(o.subject.ref))) errs.push("supervisor may not create thread lines except about a question or a goal: a supervisor's thread has subject {\"kind\":\"item\",\"ref\":\"question:<id>\"} or goal:<id>");
     over('outcome', o.outcome, OUTCOME_MAX);
