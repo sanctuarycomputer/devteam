@@ -169,6 +169,8 @@ test('A6: a --made that does not hold is refused, saying why, and writes nothing
     // eight refs already: the made one would be a ninth
     const eight = Array.from({ length: 8 }, (_, i) => `act:a-2026010${i}-000000000-supervisor`);
     refused(['thread', 'reply', W, 'Done.', '--made', `goal:${g5}`, '--refs', ...eight], /at most 8 things, --made among them/, 'R14 eight refs and --made');
+    // final-1 F1, final-1b 1: a real id under another kind (a ticket's id as a goal) is no goal
+    refused(r(`goal:${tk}`), new RegExp(`--made: no goal ${tk} in the log`), "R18 a ticket's id as a goal");
     // the owner's own turn takes no --made
     refused(['thread', 'say', T, '--made', `goal:${g2}`, '--', 'take it'], /--made goes with the supervisor's reply/, 'R11 the owner', {});
     // task-3 F2, F3, F5: a part is words only; a bare --made names nothing; a --pending reply says work follows, so it proposes nothing

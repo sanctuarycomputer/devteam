@@ -158,6 +158,10 @@ test('A10: in Chrome, the card shows the new subject, what it was first about, a
   // task-4 F2: a page subject with no quote says its view
   const { T: T2, id: id2 } = made(F, 'ticket', { subject: { kind: 'page', view: 'goals', quote: '' }, title: 'Goals page' });
   reply(F, T2, `ticket:${id2}`, 'I made a ticket for it.');
+  // final-1b 2: markup in the first subject's quote shows as text, never as an element
+  const MARK = '<img src=x id=pwn1>Goals';
+  const { T: T3, id: id3 } = made(F, 'ticket', { subject: { kind: 'page', view: 'goals', quote: MARK }, title: 'Marked page' });
+  reply(F, T3, `ticket:${id3}`, 'I made a ticket for it.');
   const { dash, port } = await dashboardOnFreePort(F.old, F.env({}));
   later(() => dash.stop());
   const chrome = await openChrome();
@@ -190,6 +194,10 @@ test('A10: in Chrome, the card shows the new subject, what it was first about, a
   await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/#overview?t=${T2}` });
   await soonIn(p)(`TL.open === '${T2}' && /First about/.test(document.getElementById('tl-c-ctx')?.textContent ?? '')`, 'the second card open');
   assert.match(await p.ev(`document.querySelector('#tl-c-ctx .tl-ctx-was').textContent`), /^First about: goals$/, 'an empty quote: the view');
+  await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/#overview?t=${T3}` });
+  await soonIn(p)(`TL.open === '${T3}' && /First about/.test(document.getElementById('tl-c-ctx')?.textContent ?? '')`, 'the third card open');
+  assert.equal(await p.ev(`document.querySelector('#tl-c-ctx .tl-ctx-was').textContent`), `First about: ${MARK}`, 'the markup as text');
+  assert.equal(await p.ev(`!!document.getElementById('pwn1')`), false, 'no element from the markup');
   await p.close();
 });
 
