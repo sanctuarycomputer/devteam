@@ -8534,16 +8534,23 @@ function idsAwaitingReply() {
 }
 // status's rows, for status (text and --json) and the dashboard's data: a ready ticket that waits for
 // a running ticket's parts, or its turn on a part, is at stage waiting, with waits saying for what
-// A worker that already ran and waits for parts (its move's parts field: a gated waiter, a parked or
-// down one behind a live holder or the one next in line) keeps its stage, with waits naming whom it
-// waits behind and parts_wait { behind, by, parts }.
+// A worker that already ran and waits for parts keeps its stage, with waits naming whom it waits behind
+// and parts_wait { behind, by, parts }: a gated waiter whose dependencies have merged, or a parked or
+// down one that takes parts once resumed (as ready's queue reads them), behind a live holder or the one
+// next in line (partsBlock, read from the same ready read, as the moves read it).
 function statusRows() {
-  const waits = new Map(readyData().rows.map((r) => [r.id, r.waits_behind ? `waits behind ${r.waits_behind.map((w) => `${w.id} for ${w.parts.join(', ')}`).join('; ')}` : r.waits_turn ? `waits its turn behind ${r.waits_turn.behind} for ${r.waits_turn.parts.join(', ')}` : null]).filter(([, w]) => w));
-  const parts = new Map([...ticketMoves()].filter(([, m]) => m.parts && !m.via).map(([id, m]) => [id, m.parts]));
+  const rd = readyData();
+  const waits = new Map(rd.rows.map((r) => [r.id, r.waits_behind ? `waits behind ${r.waits_behind.map((w) => `${w.id} for ${w.parts.join(', ')}`).join('; ')}` : r.waits_turn ? `waits its turn behind ${r.waits_turn.behind} for ${r.waits_turn.parts.join(', ')}` : null]).filter(([, w]) => w));
+  const partsOf = (id) => {
+    const t = rd.ts.get(id), p = workerState(id)?.phase;
+    if (!t || !p || p === 'done' || landedSha(id) || rd.holders.includes(id)) return null;
+    const waiting = partsWaitLine(id) ? buildStart(t) : takesParts(t) && (p === 'parked' || !windowLive(id));
+    return waiting ? partsBlock(t, { holders: rd.holders, turns: rd.turns }) : null;
+  };
   return deriveStatus().map((r) => {
     if (r.stage === 'ready' && waits.has(r.id)) return { ...r, stage: 'waiting', waits: waits.get(r.id) };
-    const p = parts.get(r.id);
-    if (!p || r.merge_sha) return r;
+    const p = r.merge_sha ? null : partsOf(r.id);
+    if (!p) return r;
     return { ...r, waits: `waits behind ${p.behind.join(', ')} for parts (${p.parts.join(', ')})${p.by === 'turn' ? ': next in line on them' : ': live'}`, parts_wait: { behind: p.behind, by: p.by, parts: p.parts } };
   });
 }
