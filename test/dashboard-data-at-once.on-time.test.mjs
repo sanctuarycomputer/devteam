@@ -96,7 +96,8 @@ test('a moving log with builds slower than DATA_WAIT_MS (part 1 of 2: no stale n
       seen.push(r.stale ? 'STALE' : '-');
       await sleep(1000);
     }
-    assert.ok(builds().length >= 4, `builds kept coming (${builds().length})`);
+    // its own builds: the warm one and at least one a read started once the last had ended its own length ago (kit-602)
+    assert.ok(builds().length - n0 >= 2, `builds kept coming (${builds().length})`);
     assert.ok(!seen.includes('STALE'), `no read marked stale while builds keep up (${seen.join(' ')})`);
     t.diagnostic(`largest rise of a build's length over the one before: ${builds().slice(n0).filter((b) => b.end !== null).map((b) => b.end - b.start).reduce((m, l, k, a) => (k === 0 ? m : Math.max(m, l - a[k - 1])), 0)} ms (a read is marked stale once the running build is the last one's length plus the 3000 ms wait old)`);
   } finally {

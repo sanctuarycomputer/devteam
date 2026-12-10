@@ -104,11 +104,17 @@ test('a read has the last good build at once while a newer one runs; after an ow
   await sleep(1100); // past generated_at's second, so a newer build says a newer time
   append();
   const was = builds().length;
-  const quick = await data(url);
-  assert.equal(quick.status, 200);
-  assert.ok(quick.took < 1500, `answered at once, not after the 4 s build (${quick.took} ms)`);
-  assert.equal(quick.body, base.body, 'with the last good build');
-  await until(() => builds().length > was, 'the read started a newer build');
+  // A read starts the newer build only once the last one ended its own length ago (kit-602): until
+  // then each read answers at once with the build it had, and starts none
+  await until(async () => {
+    const quick = await data(url);
+    assert.equal(quick.status, 200);
+    assert.ok(quick.took < 1500, `answered at once, not after the 4 s build (${quick.took} ms)`);
+    assert.equal(quick.body, base.body, 'with the last good build');
+    if (builds().length > was) return true;
+    await sleep(200);
+    return false;
+  }, 'a read started a newer build once the last one had ended its own length ago', 30000);
   // the child has said it ended a moment before its output reaches the dashboard: read until it has
   let next = null;
   await until(async () => { next = await data(url); return generated(next) > generated(base); }, 'a read with the newer build', 20000);
