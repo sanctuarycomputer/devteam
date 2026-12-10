@@ -743,6 +743,8 @@ test('390px: a long name and three pills stay in the head', CHROME, async (t) =>
 // in the page: the button with that data-k, and the switch around it
 const kBtn = (k) => `[...document.querySelectorAll('#ov-body [data-k]')].find((b) => b.dataset.k === ${JSON.stringify(k)})`;
 const focusK = (p, k) => p.ev(`${kBtn(k)}.focus()`);
+// in the page: the text of the flash under a key (the hub's refusals are flashes, not .err paragraphs)
+const FT = (key) => `flashState().list().find((x) => x.key === ${JSON.stringify(key)})?.text`;
 const focusedK = `(document.activeElement?.dataset.k ?? null)`;
 const textK = (k) => `(${kBtn(k)}?.textContent ?? null)`;
 
@@ -786,7 +788,7 @@ test('the machine switch: shared mode, Mixed, Park confirms with the count, Run 
   await p.until('running', `${m}?.querySelector('[data-fleet=run]').getAttribute('aria-pressed') === 'true'`);
   F.fail.set(B, 'no way');
   await p.ev(`${kBtn('machine:drain')}.click()`);
-  await p.until('the error', `${m}?.querySelector('.err')?.textContent.startsWith('beta: no way') ?? false`);
+  await p.until('the error', `(${FT('fleet:beta')} ?? '').startsWith('beta: no way')`);
 });
 
 test("a card's switch: Park confirms, busy, error; pressing the current mode does nothing", CHROME, async (t) => {
@@ -812,7 +814,7 @@ test("a card's switch: Park confirms, busy, error; pressing the current mode doe
   await p.until('done', `!${cardOf('alpha')}.querySelector('.fleet-switch .msg')`);
   F.fail.set(B, 'it broke');
   await p.ev(`${kBtn('/srv/beta:drain')}.click()`);
-  await p.until('the error', `${cardOf('beta')}.querySelector('.fleet-switch .err')?.textContent === 'it broke'`);
+  await p.until('the error', `${FT('fleet:beta')} === 'beta: it broke'`);
 });
 
 test('a machine op: its busy words, the cards disabled while it runs; a confirm with nothing to do clears; a new press clears the error', CHROME, async (t) => {
@@ -847,9 +849,9 @@ test('a machine op: its busy words, the cards disabled while it runs; a confirm 
   await p.until('running', `!!${kBtn('/srv/alpha:drain')} && ${kBtn('/srv/alpha:run')}.getAttribute('aria-pressed') === 'true'`);
   F.fail.set(A, 'it broke');
   await p.ev(`${kBtn('/srv/alpha:drain')}.click()`);
-  await p.until('the error', `${cardOf('alpha')}.querySelector('.fleet-switch .err')?.textContent === 'it broke'`);
+  await p.until('the error', `${FT('fleet:alpha')} === 'alpha: it broke'`);
   await p.ev(`${kBtn('/srv/alpha:park')}.click()`);
-  await p.until('the confirm, the error gone', `${textK('/srv/alpha:park')} === 'Confirm park' && !${cardOf('alpha')}.querySelector('.fleet-switch .err')`);
+  await p.until('the confirm, the error gone', `${textK('/srv/alpha:park')} === 'Confirm park' && ${FT('fleet:alpha')} === undefined`);
 });
 
 test('a partly held card: Run asks "Run every goal?" in place, posts on the second press, Escape cancels', CHROME, async (t) => {
@@ -944,9 +946,9 @@ test('Settings: the Notify button is the live control, the Test row once notific
   await p.ev('paintSettings()');
   assert.equal(await p.ev(`document.activeElement === ${send}`), true, 'its focus outlives a repaint');
   await p.ev(`${send}.click()`);
-  await p.until('sent', `${send}.textContent === 'Test sent'`);
+  await p.until('sent', `[...document.querySelectorAll('#toasts .toast')].some((x) => x.textContent === 'Test sent')`);
   await p.ev('paintSettings()');
-  assert.equal(await p.ev(`${send}.textContent`), 'Test sent', 'its answer outlives a repaint');
+  assert.equal(await p.ev(`${send}.textContent`), 'Send a test', 'its label outlives a repaint');
 });
 
 // A box's Settings, as the gateway answers them for a role: Your sign-in from /auth/method/list, and

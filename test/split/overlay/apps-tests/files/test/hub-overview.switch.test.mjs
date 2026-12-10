@@ -1,8 +1,9 @@
 // The hub's Overview in Chrome: the machine switch, a card's switch, a machine op, and Park by keyboard through each dashboard (split from test/hub-overview.test.mjs, kit-226).
 //
-// Ported to the apps (kit-1450, d-20261210-191126329): beta's viewer is waited on by the sign hub-overview's tree copy
-// reads (VIEWER_UP: bootViewer's #av-filter change listener writing devteam.notes.filter), not index.html's VIEWER,
-// which the dashboard app keeps module-private. Nothing else changes.
+// Ported to the apps (kit-1450, d-20261210-191126329): the Chrome case (Park by keyboard through each dashboard) is
+// hub-overview's tree copy's, whole, with kit-1012's adaptations of it: beta's viewer waited on by its sign (VIEWER_UP,
+// not index.html's module-private VIEWER), beta's frame-ancestors refusal taken and seen, and the hub's tab brought back
+// to the front. Nothing else changes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -221,6 +222,11 @@ test('the Overview in Chrome: Park by keyboard on a card, the machine switch\'s 
   await p.evIn(`http://127.0.0.1:${P}`, `window.postMessage(${ask('aaaaaaaa01')}, '*')`);
   // the viewer under the hub: the same page, but never the hub's to steer
   await p.ev(`(() => { const f = document.createElement('iframe'); f.id = 'viewer'; f.src = 'http://127.0.0.1:${P + 1}/view/artifact/some-page'; document.getElementById('frames').append(f); return new Promise((r) => f.addEventListener('load', r)); })()`);
+  // kit-1012: hub.html's wait read index.html's top-level VIEWER, which the dashboard app keeps module-private. The
+  // viewer's listeners are bootViewer()'s (views/viewer/stage.ts:365, run once by ViewerClient's effect), so the
+  // sign is one of them answering: bootViewerNotes()'s change listener on #av-filter writes devteam.notes.filter
+  // (lsSet), which nothing else does. Before the effect the dispatched change writes nothing; the key is removed
+  // after each look. showArtifact on window is no sign: it is there before the effect runs.
   const VIEWER_UP = `location.pathname === '/view/artifact/some-page' && document.readyState === 'complete' && (() => { const f = document.getElementById('av-filter'); if (!f) return false; const k = 'devteam.notes.filter'; localStorage.removeItem(k); f.dispatchEvent(new Event('change')); const on = localStorage.getItem(k) !== null; localStorage.removeItem(k); return on; })()`;
   await until(() => p.evIn(`http://127.0.0.1:${P + 1}`, VIEWER_UP).catch(() => false), "beta's viewer running");
   await p.ev(`document.getElementById('viewer').contentWindow.postMessage(${ask('aaaaaaaa02')}, '*')`);
@@ -231,17 +237,25 @@ test('the Overview in Chrome: Park by keyboard on a card, the machine switch\'s 
   defer(t, () => other.close());
   const q = await chrome.newPage();
   defer(t, () => q.close());
+  // kit-1012: beta's dashboard refuses the other page by frame-ancestors, as this step means it to; that refusal is
+  // taken, and only it, and must be seen before the step ends
+  const refusedHere = [];
+  q.spare((v) => v.directive === 'frame-ancestors' && v.blocked.startsWith(`http://127.0.0.1:${P + 1}`) && refusedHere.push(v) > 0);
   await q.send('Page.enable');
   await q.send('Runtime.enable');
   await q.send('Page.navigate', { url: `http://127.0.0.1:${PORTS + 90}/` });
   await until(() => q.ev(`document.getElementById('d') !== null`).catch(() => false), 'the other page');
   await quiet('a page that is not the hub frames no dashboard');
+  assert.ok(refusedHere.length > 0, "beta's dashboard refused the other page by frame-ancestors");
   // and a dashboard in a tab of its own hears nobody: it has no parent
   await q.send('Page.navigate', { url: `http://127.0.0.1:${P + 1}/` });
   await until(() => q.ev(`location.port === '${P + 1}' && document.readyState === 'complete' && typeof loadFleet === 'function'`).catch(() => false), "beta's dashboard on its own");
   await q.ev(`window.postMessage(${ask('aaaaaaaa04')}, '*')`);
   await quiet('a dashboard opened on its own hears nobody');
   // the hub itself still is: the same ask from the page above beta's dashboard parks it
+  // kit-1012: the other page's tab came to the front, and a background tab runs no animation frame, on which a
+  // dashboard's export boots: the hub's tab comes back to the front first
+  await p.send('Page.bringToFront');
   await p.ev(`[...document.querySelectorAll('[role=tab]')].find((x) => x.textContent.startsWith('beta')).click()`);
   await until(() => p.evIn(`http://127.0.0.1:${P + 1}`, `location.pathname === '/' && document.readyState === 'complete' && typeof loadFleet === 'function'`).catch(() => false), "beta's dashboard under the hub");
   await p.ev(`[...document.querySelectorAll('iframe')].find((f) => f.title === 'beta').contentWindow.postMessage(${ask('aaaaaaaa05')}, 'http://127.0.0.1:${P + 1}')`);
