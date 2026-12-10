@@ -861,11 +861,11 @@ const SETTINGS_DEFAULTS = {
   // changes what deploys is a release (release-production). Root build manifests (Procfile,
   // package.json, Dockerfile, …) deploy even outside paths (deployingFiles).
   release: 'tag',
-  // Production sensors (process/supervisor.md, Monitoring): { name: { kind: 'http', url, expect:
-  // { status, contains }, slo: { uptime, p95_ms }, every_minutes, down_after, timeout_s } }; the
-  // supervisor's own, like caps and timings. sensor_defaults overrides the built-in defaults for all of them.
-  sensors: {},
-  sensor_defaults: {},
+  sensors: {}, // Production sensors (process/supervisor.md, Monitoring): { name: { kind: 'http', url, expect: { status, contains }, slo: { uptime, p95_ms }, every_minutes, down_after, timeout_s } }; the supervisor's own, like caps and timings
+  sensor_defaults: {}, // overrides the built-in defaults for every sensor
+  production_sensors: {}, // salience-settings@1, the supervisor's own, as are the next two: { "<sensor>": { check, confirm_with? } }, the sensors it marked as production
+  salience: { authority: { relayed: 0.75, teammate: 0.75, agent: 0.5, inference: 0.3, sensor: { '4': 0.9, '3': 0.75, '2': 0.5, '1': 0.3, '0': 0.15 }, unmarked_factor: 0.5 }, orient: 0.3, act: 0.45, half_life_days: 7, degraded_lag_ms: 1000, throttle: { window_minutes: 15, acts_per_window: 3, acts_per_class_day: 10, questions_per_day: 5, rewake_hours: 4, wakes_per_hour: 6, react_hours: 24 }, answer_minutes: 60 }, // in SALIENCE_BOUNDS' ranges; keys quoted, as ownerSettingsChanged reads this as data
+  telemetry_kinds: [], // observation kinds the supervisor demotes to telemetry (kit-1307 checks them)
   // Commands a stdin: secret sink may run (prefixes, e.g. "gh secret set"); they run as the owner.
   secret_commands: [],
   // The forge's checks merge doesn't wait for (names, e.g. a broken optional one); owner-only.
@@ -1051,11 +1051,14 @@ const SETTINGS_WORDS = Object.freeze({
   alpha: ['Upstream and releases', 'Live alpha', 'whether the new apps are served at /next/ beside the stable pages', 'value'],
   release: ['Upstream and releases', 'How a release reaches production', 'a tag, a production branch, or every merge to main', 'value'],
   sensors: ['Production', 'Sensors', 'the production signals the supervisor reads', 'names'],
+  production_sensors: ['Production', 'Production sensors', 'sensors the supervisor marked as watching production, each pinned to the check it runs', 'names'],
   sensor_defaults: ['Production', 'Sensor defaults', 'settings every sensor starts from', 'names'],
   sensor_scrub: ['Production', 'Sensor scrub patterns', 'extra patterns scrubbed from what sensors bring back', 'count'],
   remediations: ['Production', 'Remediations', 'the reviewed scripts that may restart, scale or roll back production', 'names'],
   incident_slots: ['Production', 'Incident fixes past the cap', 'fix tickets that may run beyond the worker cap, so an incident never waits', 'value'],
   secret_commands: ['Production', 'Commands a secret may be sent to', "command prefixes a secret's sink may run, as you", 'count'],
+  salience: ['Attention', 'Signal weights and bars', "source weights, the bars to explain and to act, and the limits on acts and wakes; the supervisor tunes them in the kit's ranges", 'value'],
+  telemetry_kinds: ['Attention', 'Kinds kept out of attention', 'observation kinds the supervisor counts as housekeeping rather than signals', 'count'],
   retro_every_days: ['Rhythm', 'Retro every', 'days between retrospectives', 'value'],
   research_every_days: ['Rhythm', 'Research every', 'days between research spikes on new tools and practice', 'value'],
   project: ['Project and links', 'Project name', "this project's name on the hub and in its public links", 'value'],
@@ -1096,6 +1099,9 @@ const SETTING_SHAPES = Object.freeze({
   usage_sources: settingLines, ignored_checks: settingLines, split_files: settingLines, worktree_files: settingLines, worker_denied_commands: settingLines,
   autonomy_ceilings: (v) => isObj(v) && Object.entries(v).every(([k, n]) => /^[a-z0-9-]{1,60}$/.test(k) && [1, 2, 3].includes(n)),
   worker_compact_window: (v) => workerCompactWindowProblem(v) === null,
+  // salience-settings@1: known keys and numbers only, shown in or out of the kit's ranges (validate
+  // reports a value out of them)
+  salience: (v) => isObj(v) && salienceSettingsProblems({ salience: v }, { ranges: false }).length === 0,
   // { fast, strong }: each a model name as the harness takes it (letters, digits, . _ : / -)
   model_tiers: (v) => isObj(v) && Object.keys(v).every((k) => ['fast', 'strong'].includes(k)) && Object.values(v).every((n) => typeof n === 'string' && /^[A-Za-z0-9._:\/-]{1,80}$/.test(n)),
 });
@@ -44242,6 +44248,26 @@ async function dashRoutesPage(D, req, res, q) {
   if (req.method === 'GET' && req.url.startsWith('/api/data')) {
     // the log looked at now, so a change the watch hasn't delivered yet makes the kept build stale
     logWatch.look();
+    // When the last build ended and how long it ran, good or failed (kit-602), so a slow project's
+    // background build waits a build's length after the last one. A good build's are exact
+    // (lastAsOf, its start, and lastTook). A failed one moves neither, so each build a read here asks
+    // for is watched to its end: it ended then, and started no sooner than the read asked, or than
+    // the build running then (it may be that one), or later at the start a read saw it running at.
+    // A failure no read here asked for (the warm build) is known by failedSince, a build's length
+    // (lastTook) taken for its own. Kept on D, which throws on a name it lacks until one is set.
+    if (!('paced' in D)) D.paced = { end: -Infinity, took: 0, seen: null };
+    const paced = D.paced;
+    if (D.building !== null) paced.seen = D.building;
+    const watched = (p) => {
+      const asked = D.building ?? Date.now();
+      p.then((r) => {
+        if (r?.ok) return;
+        const end = Date.now();
+        const start = paced.seen !== null && paced.seen >= asked ? paced.seen : asked;
+        if (end > paced.end) { paced.end = end; paced.took = end - start; }
+      }, () => {});
+      return p;
+    };
     // A slow project (its last build ran over DATA_QUICK_MS) is answered at once from the last good
     // build, while a newer one runs for the next read: its log moves every few seconds and a build
     // takes a minute, so a read that waited for a current build waited on every load. Not after an
@@ -44250,8 +44276,13 @@ async function dashRoutesPage(D, req, res, q) {
     // length plus DATA_WAIT_MS (hung or late, whether or not the log moved; a build waiting its turn
     // is not late), or, for the copy kept on disk before any build here ended, when it is out of
     // date and ended a build's length plus DATA_WAIT_MS ago.
+    // The newer build starts only when none runs and the last one, good or failed, ended at least its
+    // own length ago (kit-602): builds no owner waits on run at most half the time, so the data shown
+    // can be about three builds old. The read after an owner action, below, starts its build as before.
     if (D.lastData && D.lastTook > DATA_QUICK_MS && D.lastEpoch >= D.actedEpoch) {
-      void dashboardData().catch(() => {});
+      const good = D.lastAsOf + D.lastTook;
+      const [end, took] = D.failedSince !== null && D.failedSince > Math.max(good, paced.end) ? [D.failedSince, D.lastTook] : good >= paced.end ? [good, D.lastTook] : [paced.end, paced.took];
+      if (D.building === null && Date.now() >= end + took) void watched(dashboardData()).catch(() => {});
       const late = (t) => Date.now() - t > D.lastTook + DATA_WAIT_MS;
       const overdue = D.failedSince !== null || (D.building !== null && late(D.building)) || (D.lastEpoch < 0 && D.lastEpoch !== D.dataEpoch && late(D.lastAsOf + D.lastTook));
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-devteam-page': pageVersion('dashboard'), ...(overdue ? { 'x-devteam-stale': 'true' } : {}) });
@@ -44261,7 +44292,8 @@ async function dashRoutesPage(D, req, res, q) {
     // the run goes on and the next read has it, but no page waits minutes on a stuck child.
     let waited;
     const slow = new Promise((resolve) => { waited = setTimeout(() => resolve({ ok: false, stderr: '' }), DATA_WAIT_MS); });
-    const r = await (D.lastData ? Promise.race([dashboardData({ owner: true }), slow]) : dashboardData({ owner: true }));
+    const asked = watched(dashboardData({ owner: true }));
+    const r = await (D.lastData ? Promise.race([asked, slow]) : asked);
     clearTimeout(waited);
     if (!r.ok && !D.lastData) return send(res, 500, 'application/json', JSON.stringify({ error: r.stderr.trim() }));
     // The page in use says which version of itself it is: an open tab keeps the code it loaded,
@@ -53190,11 +53222,80 @@ const SENSOR_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const CREDENTIAL_NAME_DANGEROUS = /^(NODE_OPTIONS|NODE_PATH|NODE_REPL_EXTERNAL_MODULE|LD_.*|DYLD_.*|PATH|HOME|SHELL|BASH_ENV|ENV|IFS|PYTHONPATH|PYTHONHOME|PYTHONSTARTUP|RUBYOPT|RUBYLIB|PERL5OPT|PERL5LIB|GIT_.*|SSH_AUTH_SOCK|TMPDIR)$/;
 // The sensor a sink's token was posted for, if a credential question asked for it.
 const credentialSinkOwner = (sink) => (typeof sink === 'string' ? logObjects('question').find((q) => q.sensor && (q.secrets ?? []).some((x) => x.sink === sink))?.sensor ?? null : null);
-function sensorProblems(s) {
+// salience-settings@1's ranges, the design's, in code and never a setting: [least, most] for each
+// leaf of settings.salience, in the tree of its default, with 'int' where only a whole number fits.
+// act stays at or under 0.5, so the owner's turn (1.0 × 0.8 × 4/6 = 0.53) and ask (0.67) cross it
+// alone; orient also sits at least 0.05 under act (salienceSettingsProblems). The owner's authority
+// is 1.0 in code and no key here, so no setting can lower it.
+const SALIENCE_BOUNDS = (function freeze(o) { for (const v of Object.values(o)) if (typeof v === 'object') freeze(v); return Object.freeze(o); })({
+  authority: { relayed: [0, 0.75], teammate: [0, 1], agent: [0, 0.75], inference: [0, 0.75], sensor: { '4': [0, 1], '3': [0, 1], '2': [0, 1], '1': [0, 1], '0': [0, 1] }, unmarked_factor: [0, 1] },
+  orient: [0.15, 0.45], act: [0.35, 0.5], half_life_days: [1, 30], degraded_lag_ms: [250, 5000],
+  throttle: { window_minutes: [5, 120], acts_per_window: [1, 10, 'int'], acts_per_class_day: [1, 40, 'int'], questions_per_day: [1, 20, 'int'], rewake_hours: [1, 24], wakes_per_hour: [1, 20, 'int'], react_hours: [1, 72] },
+  answer_minutes: [15, 1440],
+});
+// settings.salience merged over the kit's defaults, leaf by leaf, as a new object. A leaf off its
+// range or not a number (validate reports it) reads as its default, a key the kit doesn't know is
+// dropped, and an orient past act − 0.05 reads as its default, so a reader never sees a value
+// outside SALIENCE_BOUNDS. authority.owner is always 1.0, from code: no setting reaches it.
+function salienceSettings(v = loadSettings().salience) {
+  const fits = (n, [lo, hi, int]) => Number.isFinite(n) && n >= lo && n <= hi && (int !== 'int' || Number.isInteger(n));
+  const merge = (d, b, x) => Object.fromEntries(Object.entries(d).map(([k, dv]) => {
+    const xv = isObj(x) && Object.hasOwn(x, k) ? x[k] : undefined;
+    return [k, isObj(dv) ? merge(dv, b[k], xv) : fits(xv, b[k]) ? xv : dv];
+  }));
+  const out = merge(SETTINGS_DEFAULTS.salience, SALIENCE_BOUNDS, v);
+  if (out.orient > out.act - 0.05 + 1e-9) out.orient = SETTINGS_DEFAULTS.salience.orient;
+  out.authority = { owner: 1.0, ...out.authority };
+  return out;
+}
+// What validate refuses in settings.salience and settings.production_sensors (salience-settings@1),
+// as error lines. ranges: false checks only the shape (known keys, numbers), as the Settings page's
+// SETTING_SHAPES does; a key left out is the default and never a problem.
+function salienceSettingsProblems(s, { ranges = true } = {}) {
   const errors = [];
+  const shown = (x) => (JSON.stringify(x) ?? String(x)).slice(0, 60);
+  const sal = s.salience, ps = s.production_sensors, sensors = isObj(s.sensors) ? s.sensors : {};
+  if (sal !== undefined && !isObj(sal)) errors.push(`settings salience is ${shown(sal)}: an object of the kit's weights, bars and limits, each key optional`);
+  else if (sal !== undefined) {
+    const walk = (x, b, at) => {
+      for (const [k, xv] of Object.entries(x)) {
+        const p = `${at}.${shown(k).slice(1, -1)}`;
+        if (at === 'salience.authority' && k === 'owner') { errors.push(`settings ${p}: the owner's authority is 1.0 in the kit's code, not a setting`); continue; }
+        if (!Object.hasOwn(b, k)) { errors.push(`settings ${p}: not a key of salience (salience-settings@1)`); continue; }
+        if (!Array.isArray(b[k])) { if (isObj(xv)) walk(xv, b[k], p); else errors.push(`settings ${p} is ${shown(xv)}: an object`); continue; }
+        const [lo, hi, int] = b[k];
+        if (typeof xv !== 'number' || !Number.isFinite(xv)) errors.push(`settings ${p} is ${shown(xv)}: a number from ${lo} to ${hi}`);
+        else if (ranges && (xv < lo || xv > hi || (int === 'int' && !Number.isInteger(xv)))) errors.push(`settings ${p} is ${xv}: ${int === 'int' ? 'a whole number' : 'a number'} from ${lo} to ${hi}, the kit's range`);
+      }
+    };
+    walk(sal, SALIENCE_BOUNDS, 'salience');
+    const act = Number.isFinite(sal.act) ? sal.act : SETTINGS_DEFAULTS.salience.act, orient = Number.isFinite(sal.orient) ? sal.orient : SETTINGS_DEFAULTS.salience.orient;
+    if (ranges && orient > act - 0.05 + 1e-9) errors.push(`settings salience.orient is ${orient}: at most act − 0.05 (act is ${act})`);
+  }
+  if (ps !== undefined && !isObj(ps)) errors.push(`settings production_sensors is ${shown(ps)}: an object keyed by sensor name, { "<sensor>": { check, confirm_with? } }`);
+  else if (ps !== undefined) {
+    for (const [name, e] of Object.entries(ps)) {
+      if (!SENSOR_NAME.test(name)) { errors.push(`settings production_sensors.${shown(name)}: keyed by a sensor's name, letters, digits, dot, dash or underscore (at most 64)`); continue; }
+      const at = `settings production_sensors.${name}`;
+      if (!Object.hasOwn(sensors, name)) errors.push(`${at}: names no sensor in settings.sensors (a mark is for a sensor the kit polls)`);
+      if (!isObj(e)) { errors.push(`${at} is ${shown(e)}: an object { check, confirm_with? }`); continue; }
+      for (const k of Object.keys(e)) if (k !== 'check' && k !== 'confirm_with') errors.push(`${at}: no ${shown(k)} field (an entry is { check, confirm_with? })`);
+      if (typeof e.check !== 'string' || !/^[A-Za-z0-9:._+-]{1,200}$/.test(e.check)) errors.push(`${at}: check is the hash of what the sensor checks (letters, digits and : . _ + -, at most 200), and every entry has one`);
+      if (e.confirm_with === undefined) continue;
+      if (!Array.isArray(e.confirm_with) || !e.confirm_with.every((c) => typeof c === 'string')) { errors.push(`${at}: confirm_with is a list of sensor names`); continue; }
+      for (const c of e.confirm_with) {
+        if (c === name) errors.push(`${at}: confirm_with names the sensor itself; a corroborator is another marked sensor`);
+        else if (!Object.hasOwn(ps, c)) errors.push(`${at}: confirm_with names ${shown(c)}, which is not itself a key of production_sensors (a corroborator is a marked sensor)`);
+      }
+    }
+  }
+  return errors;
+}
+function sensorProblems(s) {
+  const errors = salienceSettingsProblems(s);
   const ms = s.sensors ?? {};
   const defs = s.sensor_defaults ?? {};
-  if (!isObj(ms)) return ['settings sensors: an object of { "<name>": { kind: "http", url, … } }'];
+  if (!isObj(ms)) return [...errors, 'settings sensors: an object of { "<name>": { kind: "http", url, … } }'];
   if (!isObj(defs)) errors.push('settings sensor_defaults: an object');
   else {
     if (Object.hasOwn(defs, 'name')) errors.push('settings sensor_defaults: no "name" field (a sensor\'s name is its key)');

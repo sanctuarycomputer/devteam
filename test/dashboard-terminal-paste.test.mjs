@@ -26,7 +26,9 @@ const STAMPED = /^pasted-\d{8}-\d{6}\.png$/;
 // terminal post's text; an upload's size and first 8 bytes as hex) and, for an upload, the answer's JSON.
 // hooks.hold(): a promise an upload's answer waits for; hooks.noUploadSite drops an upload's Sec-Fetch-Site;
 // hooks.answer(path) gives { status, json, ms? } to answer a terminal request in the fake's place, or { cut: true } to
-// close its connection with no answer; hooks.uploadAnswer(n) gives { status, json } to answer the n-th upload (from 0)
+// close its connection with no answer, or { bad: true, ms? } to answer, after ms, with two Content-Lengths that differ
+// (Chrome's fetch fails with no answer, as after a cut, and never sends the post again; after a cut on a reused
+// connection, it does); hooks.uploadAnswer(n) gives { status, json } to answer the n-th upload (from 0)
 // in the dashboard's place; hooks.uploadPath(path) rewrites the path an upload's answer gives.
 async function front(dashPort, fake) {
   const log = [];
@@ -48,6 +50,7 @@ async function front(dashPort, fake) {
       if (entry) log.push(entry);
       const own = term ? hooks.answer(u.pathname) : up ? hooks.uploadAnswer(log.filter((e) => e.path === '/upload').length - 1) : null;
       if (own?.cut) { entry.end = Date.now(); entry.status = 0; return void res.socket.destroy(); }
+      if (own?.bad) { if (own.ms) await sleep(own.ms); entry.end = Date.now(); entry.status = 0; return void res.socket.end('HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nxx'); }
       if (own) {
         if (own.ms) await sleep(own.ms);
         entry.end = Date.now(); entry.status = own.status;
@@ -410,6 +413,50 @@ test('terminal paste queue: images together are one post; a paste waits behind a
   await R.soon(`document.querySelector('.term-box[data-term="supervisor"] > .term-paste-note span')?.textContent === ${JSON.stringify(`Stored at ${na.path}. The dashboard didn't answer, so it may or may not have been typed: look at the screen before pasting it again.`)}`, 'no answer: the note says it may have been typed');
   R.fr.hooks.answer = () => null;
 });
+
+// kit-1446: the note says only what is known. A paste post answered with a 5xx other than 503, or with a 2xx that
+// isn't terminal@1's answer (no v: 1), may have been typed before it went wrong, so its note says it may or may not
+// have been, as a post with no answer does. A paste dropped from the queue behind a key post that failed was never
+// posted, so it says 'not sent' with its path, whatever that post's answer was.
+const UNSURE = (path, why) => `Stored at ${path}. ${why}, so it may or may not have been typed: look at the screen before pasting it again.`;
+const errNote = (w = 'supervisor') => `(() => { const n = document.querySelector('${BOX(w)} > .term-paste-note'); return n && !n.hidden && n.dataset.kind === 'err'; })()`;
+for (const [label, ans, why] of [
+  ['a 500', { status: 500, json: { error: 'boom at gateway.mjs:1' } }, 'The dashboard had a problem'],
+  ['a 502', { status: 502, json: {} }, 'The dashboard had a problem'],
+  ['a 200 without v: 1', { status: 200, json: { ok: true } }, "The dashboard's answer couldn't be read"],
+]) {
+  test(`terminal paste unsure: a paste post answered with ${label} says it may or may not have been typed`, { skip: SKIP, timeout: 60000 }, async (t) => {
+    const R = await open(t);
+    R.fr.hooks.answer = (path) => (path.endsWith('/keys') ? ans : null);
+    const b = counts(R);
+    await paste(R, { files: [SHOT] });
+    const up = await until(() => uploads(R)[b.up]?.json, `${label}: the upload answered`);
+    await R.soon(errNote(), `${label}: the note after the post`);
+    assert.equal(await note(R), UNSURE(up.path, why), `a paste post answered with ${label}: the unsure note, with its path`);
+    await sleep(800);
+    assert.deepEqual(keyPosts(R).slice(b.posts).map((p) => [p.paste, p.status]), [[up.path, ans.status]], `${label}: one post, the paste, not retried`);
+  });
+}
+for (const [label, ans, why] of [
+  ['no answer', { bad: true }, "the dashboard didn't answer, so nothing more was sent."],
+  ['a 500', { status: 500, json: {} }, 'the dashboard had a problem, so nothing more was sent.'],
+  ['a 200 without v: 1', { status: 200, json: { ok: true } }, 'the dashboard refused that, so nothing more was sent.'],
+]) {
+  test(`terminal paste dropped: a paste queued behind a key post answered with ${label} says 'not sent', with its path`, { skip: SKIP, timeout: 60000 }, async (t) => {
+    const R = await open(t);
+    let held = true;
+    R.fr.hooks.answer = (path) => (held && path.endsWith('/keys') ? ((held = false), { ...ans, ms: 2500 }) : null);
+    const b = counts(R);
+    await R.p.type('q');
+    await until(() => keyPosts(R).length > b.posts, `${label}: the key post out`);
+    await paste(R, { files: [SHOT] });
+    const up = await until(() => uploads(R)[b.up]?.json, `${label}: the upload answered`);
+    await R.soon(errNote(), `${label}: the note after the key post failed`);
+    assert.equal(await note(R), `Stored at ${up.path}, but not sent: ${why}`, `a paste dropped behind a key post answered with ${label}: 'not sent', with its path`);
+    await sleep(800);
+    assert.deepEqual(keyPosts(R).slice(b.posts).map((p) => p.data ?? `paste:${p.paste}`), ['71'], `${label}: the dropped paste was never posted`);
+  });
+}
 
 test('terminal paste note: the progress, then the done words, gone after 5 s or a click; no lines question; the measure check passes with the note shown', { skip: SKIP, timeout: 180000 }, async (t) => {
   const R = await open(t);
