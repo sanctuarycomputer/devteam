@@ -353,6 +353,12 @@ test('flash hub A4.1b: a refused thread-new is an error flash on op-thread:pendi
   await press(p, key, 'run');
   await settle(p, `!document.getElementById('tl-card').hidden && document.getElementById('tl-card').dataset.key === 'new:none'`);
   assert.deepEqual(await p.ev(`(() => { const c = document.getElementById('tl-card'); return { shown: !c.hidden, key: c.dataset.key || null, words: document.getElementById('tl-c-text')?.value ?? null, focused: document.activeElement?.id === 'tl-c-text' }; })()`), { shown: true, key: 'new:none', words: 'new words', focused: true }, 'Open shows the draft card with the words, focused');
+  // the restored draft re-sent and accepted: the thread is made, and its refusal (under the first send's
+  // own pending id) goes with the success, as no new send could clear it under its own fresh id
+  await sendIt(p);
+  await settle(p, `window.__seen.filter((x) => x === 'operator/thread-new').length === 2 && window.__ops.threads.length === 2 && !TL.pend.some((x) => !x.confirmed)`);
+  assert.equal(await p.ev(`window.__ops.threads.length`), 2, 'the re-sent draft made its thread');
+  assert.deepEqual(await p.ev(`flashState().list().filter((x) => x.key.startsWith('op-thread:pending-')).map((x) => x.key + ' | ' + x.text)`), [], 'no op-thread:pending-* left once the re-send is accepted');
 });
 
 test('flash hub A4.2: a refused thread-close is an error flash "Not saved: …" with Open; Open shows the card', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
