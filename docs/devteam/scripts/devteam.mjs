@@ -5908,8 +5908,7 @@ function fileParts(text, file) {
     for (let i = 1; i <= n; i++) {
       const l = lines[i - 1];
       const f = l.match(/^\s{0,3}(`{3,}|~{3,})/);
-      // a backtick fence's info string holds no backtick (a one-line ```code``` opens nothing)
-    if (f && !(f[1][0] === '`' && line.slice(line.indexOf(f[1]) + f[1].length).includes('`'))) { if (!fence) fence = f[1][0]; else if (f[1][0] === fence) fence = null; continue; }
+      if (f) { if (!fence) fence = f[1][0]; else if (f[1][0] === fence) fence = null; continue; }
       if (fence) continue;
       // the title without its closing #s, trimmed by hand: a regex for it backtracks on long lines
       const h = l.match(/^(#{1,6})\s+/);
@@ -7114,7 +7113,6 @@ function cmdValidate() {
   const fs_ = features();
   const errors = [];
   const warnings = [];
-  // the records the plan's ruling at the pass cap stood in for (capRulingGap)
   const err = (id, m) => errors.push(`${id}: ${m}`);
   const STORY_RE = /^[A-Z][A-Z0-9]*-S[0-9]+$/;
   // Ticket-level planning checks read the lines as the planner or supervisor has them now (the
@@ -25533,8 +25531,7 @@ function mdSections(text) {
   for (const line of String(text).split('\n')) {
     const f = /^\s*(`{3,}|~{3,})/.exec(line);
     // a fence closes on its own character, at least as many of them
-    // a backtick fence's info string holds no backtick (a one-line ```code``` opens nothing)
-    if (f && !(f[1][0] === '`' && line.slice(line.indexOf(f[1]) + f[1].length).includes('`'))) { if (!fence) fence = f[1]; else if (f[1][0] === fence[0] && f[1].length >= fence.length && !line.trim().slice(f[1].length).trim()) fence = null; cur.lines.push(line); continue; }
+    if (f) { if (!fence) fence = f[1]; else if (f[1][0] === fence[0] && f[1].length >= fence.length && !line.trim().slice(f[1].length).trim()) fence = null; cur.lines.push(line); continue; }
     const h = !fence && /^#{1,2}\s+(.+?)\s*#*\s*$/.exec(line);
     if (h) { out.push(cur); cur = { head: h[1], lines: [] }; continue; }
     cur.lines.push(line);
