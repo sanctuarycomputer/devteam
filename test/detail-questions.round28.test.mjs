@@ -29,7 +29,7 @@ test('detail questions, round 28: landed snapshot, done-elsewhere on named work,
     const qA = k.saveStore(OWN_A);
     owner(['answer', qA, 'thanks!']);
     sup(['ticket', 'set', OWN_A, '--json', JSON.stringify({ superseded_by: OTHER })]);
-    refused(dq(qA, ['--no-change', '--reason', 'a thank-you']), new RegExp(`${OWN_A} hasn't landed \\(on its way, or superseded and able to come back\\)`), 'superseded: revivable');
+    refused(dq(qA, ['--no-change', '--reason', 'a thank-you']), new RegExp(`${OWN_A} was superseded, and a ticket set could bring it back\\. Nothing waits`), 'superseded: revivable');
     assert.doesNotMatch(dq(qA).out, /--no-change/);
 
     // AU-F1 (snapshot): closed done elsewhere at OTHER's commit, "nothing changed" sees it landed there; reopened
