@@ -13791,6 +13791,8 @@ function tlCardBody(t) {
   if (t && TL.barEl !== bar) { TL.barEl = bar; TL.barSide = live && !qv ? 'resolve' : 'reply'; TL.askChat = null; TL.asked = qa?.id ?? null; TL.wasAsking = false; }
   // the resolve side ends with the thread: reopened in the same card, it shows the reply box (final-1 F1)
   if (t && (t.status !== 'open' || qv)) TL.barSide = 'reply';
+  // and so does Resolve's press: a thread resolved, then reopened, only from a poll shows the reply box (kit-1112)
+  if (t && t.status !== 'open') TL.resolving = false;
   // a question arriving takes the bar, unless the owner is busy there (the resolve side, or typing in its boxes): the
   // bar then stays, with Back to it (Call 2)
   if (qa && TL.asked !== qa.id && TL.askChat !== t.id && (TL.resolving || TL.barSide === 'resolve' || ['tl-c-text', 'tl-outcome'].includes(document.activeElement?.id))) TL.askChat = t.id;
