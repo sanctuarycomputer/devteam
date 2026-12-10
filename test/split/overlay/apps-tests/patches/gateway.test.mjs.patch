@@ -1,5 +1,5 @@
 diff --git a/test/gateway.test.mjs b/test/gateway.test.mjs
-index 6588385..459d42b 100644
+index 6588385c70deae3effff2310aa1d7e889cea4f8f..459d42b30f3a388011e369ec497f2de5e1c1363a 100644
 --- a/test/gateway.test.mjs
 +++ b/test/gateway.test.mjs
 @@ -248,7 +248,8 @@ test('behind the gateway the kit runs as on a laptop: hub, dashboard, owner acti

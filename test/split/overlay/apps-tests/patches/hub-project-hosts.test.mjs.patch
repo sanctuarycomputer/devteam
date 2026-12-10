@@ -1,5 +1,5 @@
 diff --git a/test/hub-project-hosts.test.mjs b/test/hub-project-hosts.test.mjs
-index 18db813..18afa44 100644
+index 18db8136322c21409ff5cf68b854afedfb4e880c..18afa4487fcfa381c1d44d82f9b83f1a53b920cb 100644
 --- a/test/hub-project-hosts.test.mjs
 +++ b/test/hub-project-hosts.test.mjs
 @@ -12,7 +12,21 @@ import { openChrome } from './lib/chrome.mjs';
