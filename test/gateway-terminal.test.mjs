@@ -233,6 +233,8 @@ test("terminal A9: each terminal post is signed under its own domain, which and 
     ['/api/term/supervisor/keys', KEYS, 'supervisor', JSON.stringify({ which: 'supervisor', pane: '%1', page: 'page-0123456789abcdef', seq: 1, data: '61', token: 't' })],
     ['/api/term/shell/keys', KEYS, 'shell', JSON.stringify({ which: 'shell', pane: '%2', page: 'page-0123456789abcdef', seq: 1, paste: 'x'.repeat(5000), token: 't' })],
     ['/api/term/shell/open', OPEN, 'shell', JSON.stringify({ which: 'shell', page: 'page-0123456789abcdef', cols: 80, rows: 24, token: 't' })],
+    // IT-2 (terminal@1.1): a thread's own session's pane, its which in the bytes
+    ['/api/term/session:t-20261210-120000000-owner/keys', KEYS, 'session:t-20261210-120000000-owner', JSON.stringify({ which: 'session:t-20261210-120000000-owner', pane: '%3', page: 'page-0123456789abcdef', seq: 1, data: '61', token: 't' })],
   ];
   for (const [route, domain, which, body] of cases) {
     const r = await send(route, body);
@@ -255,7 +257,7 @@ test("terminal A9: each terminal post is signed under its own domain, which and 
   // nothing else under /api/term/ is signed: the reads, another which, another verb, a path the
   // dashboard doesn't route; and never on a preview's name or the terminal's
   B.rec.length = 0;
-  for (const [method, route] of [['GET', '/api/term/token'], ['GET', '/api/term/supervisor/screen'], ['POST', '/api/term/other/keys'], ['POST', '/api/term/supervisor/open'], ['POST', '/api/term/supervisor/screen'], ['POST', '/api/term/%73hell/keys'], ['POST', '/api/term/supervisor/keys/']]) {
+  for (const [method, route] of [['GET', '/api/term/token'], ['GET', '/api/term/supervisor/screen'], ['POST', '/api/term/other/keys'], ['POST', '/api/term/supervisor/open'], ['POST', '/api/term/supervisor/screen'], ['POST', '/api/term/%73hell/keys'], ['POST', '/api/term/supervisor/keys/'], ['POST', '/api/term/session:t-1/keys'], ['POST', '/api/term/session:t-20261210-120000000-owner/open']]) {
     const r = await B.at(rec, method, route, { cookie: B.owner, headers: SAME, ...(method === 'POST' ? { body: '{}' } : {}) });
     assert.equal(r.status, 200, `${method} ${route}: ${r.text}`);
     assert.equal(B.rec.length, 1, `${method} ${route}: forwarded once`);

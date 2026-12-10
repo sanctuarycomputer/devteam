@@ -2994,7 +2994,7 @@ export function createGateway(opts = {}) {
   // never gets here: viewRefusal's rule 0 answers it first.
   const TERM_CAP = 102400;
   const termPost = (p) => {
-    const m = /^\/api\/term\/(supervisor|shell)\/keys$/.exec(p);
+    const m = /^\/api\/term\/(supervisor|shell|session:t-\d{8}-\d{9}-[a-z0-9]+(?:-[a-z0-9]+)*)\/keys$/.exec(p); // IT-2, terminal@1.1: and a thread's session:<t>
     if (m) return (key, port, body) => termSignature(key, 'devteam-term-keys-v1', port, m[1], body);
     return p === '/api/term/shell/open' ? (key, port, body) => termSignature(key, 'devteam-term-open-v1', port, 'shell', body) : null;
   };

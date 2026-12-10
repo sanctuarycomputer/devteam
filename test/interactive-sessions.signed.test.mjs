@@ -137,6 +137,8 @@ test('IT-1: signed owner turns, thread ask --turn --paths and answer --from-turn
       ['other words', turnWith('Change everything, please.', proofOf(body, { ts: Date.now() - 5001 }), 5001), /other words than this turn's/],
       ['no proof', turnWith(W, null, 5002), /carries no signature/],
       ['another thread', turnWith(W, proofOf(JSON.stringify({ id: 't-20261205-000000000-owner', text: W }), { ts: Date.now() - 5003 }), 5003), /for another thread/],
+      // IT-2: a spot the gateway signed that the turn doesn't carry
+      ['another spot', turnWith(W, proofOf(JSON.stringify({ id: T, text: W, spot: { kind: 'artifact', slug: 'viewer-b', at: 'main', anchor: { selector: '#b' } } }), { ts: Date.now() - 5004 }), 5004), /another spot than this turn's/],
       ['a nonce reused', turnWith(W, lateProof, 10 * 60000 - 7), new RegExp(`its signature is ${lateU}'s too`)],
     ];
     for (const [why, U, re] of cases) {
