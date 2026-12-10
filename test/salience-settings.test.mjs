@@ -110,8 +110,12 @@ test('salience S2: salienceSettings() is the design\'s defaults, with a partial 
   assert.equal(S.salienceSettings({ authority: { owner: 0.2 } }).authority.owner, 1, 'an owner key set is not read: the owner is 1.0 in code');
   assert.ok(!leaves(S.SALIENCE_BOUNDS).some(([p]) => /owner/.test(p)), 'no owner key in SALIENCE_BOUNDS');
   // what a reader never sees: a leaf off its range or shape, an unknown key, an orient over act - 0.05
-  for (const [v, why] of [[{ act: 0.9 }, 'act over its range'], [{ act: '0.4' }, 'act a string'], [{ throttle: { acts_per_window: 2.5 } }, 'a count not whole'], [{ bogus: 1 }, 'an unknown key'], [{ throttle: 3 }, 'a group not an object'], [null, 'null'], [[], 'a list'], ['x', 'text']]) {
+  for (const [v, why] of [[{ act: 0.9 }, 'act over its range'], [{ act: 0.1 }, 'act under its range'], [{ orient: 0.05 }, 'orient under its range'], [{ authority: { agent: -1 } }, 'a weight under its range'], [{ throttle: { acts_per_window: 0 } }, 'a count under its range'], [{ act: '0.4' }, 'act a string'], [{ throttle: { acts_per_window: 2.5 } }, 'a count not whole'], [{ bogus: 1 }, 'an unknown key'], [{ throttle: 3 }, 'a group not an object'], [null, 'null'], [[], 'a list'], ['x', 'text']]) {
     assert.deepEqual(plain(S.salienceSettings(v)), READ, `${why}: read as the defaults`);
+  }
+  // every leaf just under and just over its range reads as its default
+  for (const [p, [lo, hi]] of Object.entries(RANGES)) {
+    for (const v of [lo - 0.01, hi + 0.01]) assert.deepEqual(plain(S.salienceSettings(withLeaf(p, v))), READ, `${p} at ${v}, off its range: read as the defaults`);
   }
   assert.equal(S.salienceSettings({ act: 0.45, orient: 0.42 }).orient, 0.3, 'orient over act - 0.05 reads as its default, not clamped to 0.4');
   assert.equal(S.salienceSettings({ act: 0.45, orient: 0.4 }).orient, 0.4, 'orient at act - 0.05 is kept');
