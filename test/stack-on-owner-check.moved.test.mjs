@@ -60,7 +60,9 @@ test('a declined base\'s file moved or copied elsewhere by the stacked ticket, t
     const IMP = 'import { thing } from "lib";';
     write(path.join(F.old, 'web/c/common.js'), `${IMP}\n`);
     F.g(['add', '-A'], F.old); F.g(['commit', '-qm', 'common'], F.old); F.g(['push', '-q', 'origin', 'HEAD:main'], F.old); F.g(['fetch', '-q', 'origin'], F.old);
-    declined(S, { 'web/a/x.js': `${IMP}\nexport const answer = 42;\n` });
+    // the base's spec says what the owner checks; the ticket's own spec may quote it (records, not code)
+    const WHY = 'The owner checks the mini player with the screen locked.';
+    declined(S, { 'web/a/x.js': `${IMP}\nexport const answer = 42;\n`, [`docs/devteam/project/tickets/${B}/spec.md`]: `# spec\n\n${WHY}\n` });
     // the base's binary too, on its branch: a later head of the base
     const wb = S.wts[B];
     fs.writeFileSync(path.join(wb, 'web/a/img.bin'), bytes);
@@ -87,6 +89,7 @@ test('a declined base\'s file moved or copied elsewhere by the stacked ticket, t
     write(path.join(w, 'web/s/moved.js'), `${IMP}\nexport const answer = 6 * 7;\n`);
     write(path.join(w, 'web/s/copy.js'), `${IMP}\nexport const answer = 6 * 7;\n`);
     F.g(['rm', '-q', 'web/s/img.bin'], w);
+    write(path.join(w, `docs/devteam/project/tickets/${T}/spec.md`), `# spec\n\nBuilt on ${B}. ${WHY}\n${WHY}\n`);
     F.g(['add', '-A'], w); F.g(['commit', '-qm', 'its own lines'], w); F.g(['push', '-q', 'origin', `ticket/${T}`], w);
     S.finalReview(T, 'APPROVE', 3);
     assert.deepEqual(S.findings(T), []);
