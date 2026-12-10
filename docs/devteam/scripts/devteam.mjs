@@ -6232,12 +6232,31 @@ const codePhase = (id) => {
 // Only such a start is checked for overlap and holds parts while in flight; a plan-ahead start never.
 const buildStart = (t) => !!t && (t.depends_on ?? []).every((d) => landedSha(d));
 // Whether a ticket holds its parts (its touches, planning.md D4): exactly while a worker can write code
-// now. Its worker in a code phase (not spec or plan; not done, parked or merged), and live: its tmux
-// window is open (one list-windows per command, tmuxWindowNames) or a build start of it is in flight.
-// So worker --end frees them once its window is closed, a held or parked ticket with no window holds
-// nothing, and a superseded ticket's go with its window. The one test start, resume, release,
-// auto-start, ready, the moves and metrics all read (workersActive's holders).
-const holdsParts = (t) => !!t && activeWorker(t.id) && codePhase(t.id) && (!!tmuxWindowNames()?.has(t.id) || buildStartsInFlight().has(t.id));
+// now. Its worker in a code phase (not spec or plan; a parked one resumed into a live window counts
+// with the phase it parked in until it logs another; not done or merged), and live: its tmux window is
+// open (one list-windows per command, liveWindowNames; tmux unreadable counts as open, so the test
+// fails closed, as windowGone reads it) or a build start of it is in flight. So worker --end frees them
+// once its window is closed, a held or parked ticket with no window holds nothing, and a superseded
+// ticket's go with its window. The one test start, phase, resume, release, auto-start, ready, the
+// moves and metrics all read (workersActive's holders).
+const holdsParts = (t) => { if (!t || landedSha(t.id)) return false; const p = workerState(t.id)?.phase; return !!p && p !== 'done' && codePhase(t.id) && (windowLive(t.id) || buildStartsInFlight().has(t.id)); };
+// The names of the fleet session's windows, asked of tmux once per log read: an empty set when tmux
+// says the session or its server isn't there (no window is open), null when it can't be read (tmux
+// missing, a timeout, any other error).
+const liveWindowNames = () => memo('live-window-names', () => {
+  const r = spawnSync('tmux', ['list-windows', '-t', `=${tmuxSession()}`, '-F', '#W'], { encoding: 'utf8', timeout: 5000 });
+  if (!r.error && r.status === 0) return new Set(String(r.stdout).split('\n').filter(Boolean));
+  if (!r.error && /can't find session|no server running|error connecting to/i.test(String(r.stderr))) return new Set();
+  return null;
+});
+const windowLive = (name) => { const names = liveWindowNames(); return names === null || names.has(name); };
+// The parts lock of one repo (planning.md D4): held around reading the live holders fresh (the log and
+// tmux read again) and marking what takes parts (a build start's in-flight file, a phase line into a
+// code phase), so of two that race on one part exactly one goes.
+function partsLock(repoName, fn) {
+  fs.mkdirSync(path.join(runDir, 'locks'), { recursive: true });
+  return withLock(path.join(runDir, 'locks', `parts-${slug(String(repoName))}`), () => { dropLogCache(); return fn(); }, { staleMs: 60000, waitMs: 60000 });
+}
 const buildStartsInFlight = () => memo('build-starts-in-flight', () => new Set(startsInFlight().filter((f) => f.role === 'worker' && f.build !== false).map((f) => f.id)));
 // What refuses ticket release <id> (cmdTicket), and so what its move offers instead: the tickets
 // holding parts its live worker holds too, started with --force while it was held.
@@ -8242,6 +8261,8 @@ function orderEdges(ts = tickets()) {
   const open = (t) => !!t && isActive(t) && !landedSha(t.id);
   const texts = new Map();
   const textOf = (t) => { if (!texts.has(t.id)) texts.set(t.id, ticketTexts(t)); return texts.get(t.id); };
+  // every ticket's <component>-<NN>, to tell a sentence about a third ticket (aboutPair)
+  const handles = new Set([...ts.keys()].map((id) => /^([a-z0-9]+-\d+)/i.exec(id)?.[1]?.toLowerCase()).filter(Boolean));
   const edges = [];
   for (const a of [...ts.values()].filter(open).sort((x, y) => x.id.localeCompare(y.id))) {
     for (const d of [...new Set(a.depends_on ?? [])].sort()) {
@@ -8250,7 +8271,12 @@ function orderEdges(ts = tickets()) {
       const w = why(a.id, d);
       const l = adders.get(`${a.id}>${d}`);
       const e = { from: a.id, to: d, kind: w.class === 'collision' ? 'ordering-only' : 'real', files: w.files ?? [], added_by: l?.by ?? null, added_at: l?.at ?? null, added_on: l ? (l.op === 'set' ? 'set' : 'first line') : null, by_hand: !l || writerClass(l.by) !== 'planner', same_feature: a.feature === b.feature };
-      if (e.kind === 'ordering-only') { const all = [...mentionsOf(textOf(a), b, a.id), ...mentionsOf(textOf(b), a, b.id)]; e.mentions = all.slice(0, 8); e.notes_say_ordering_only = all.some((x) => SAYS_ORDER_ONLY.test(x.line)); }
+      if (e.kind === 'ordering-only') {
+        // every sentence, a shared design's once (both tickets' feature design reads the same)
+        const seen = new Set();
+        e.mentions = [...mentionsOf(textOf(a), b, a.id), ...mentionsOf(textOf(b), a, b.id)].filter((x) => { if (!x.where.startsWith('design of ')) return true; const k = `${x.where}\n${x.line}`; return !seen.has(k) && !!seen.add(k); });
+        e.notes_say_ordering_only = e.mentions.some((x) => SAYS_ORDER_ONLY.test(x.line) && aboutPair(x, a, b, handles));
+      }
       edges.push(e);
     }
   }
@@ -8289,16 +8315,32 @@ function sentencesOf(text) {
 // 7360, web-736, 74%, 4,819 or 1.736), or its slug of two words or more as a hyphenated token
 // (salience-state, not "salience state" nor salience-state-x). [{ in, where, line }].
 function mentionsOf(texts, b, of) {
+  const re = mentionRe(b);
+  const hits = [];
+  for (const { where, text } of texts) for (const line of sentencesOf(text)) if (re.test(line)) hits.push({ in: of, where, line });
+  return hits;
+}
+// mentionsOf's test of a sentence for ticket b, as one regex.
+function mentionRe(b) {
   const id = b.id.toLowerCase();
   const m = /^([a-z0-9]+)-(\d+)(?:-(.+))?$/.exec(id);
   const tok = (x) => `(?<![a-z0-9_-])${x}(?![a-z0-9_]|-[a-z0-9])`;
   const forms = [id, ...(m ? [`${m[1]}-${m[2]}`] : [])].map((x) => tok(escapeRe(x)));
   if (m) forms.push(`(?<![a-z0-9_.,:#-])#?${m[2]}(?![0-9%]|[.,:][0-9]|-[a-z0-9])`);
   if (m?.[3]?.includes('-')) forms.push(tok(escapeRe(m[3])));
-  const re = new RegExp(forms.join('|'), 'i');
-  const hits = [];
-  for (const { where, text } of texts) for (const line of sentencesOf(text)) if (re.test(line)) hits.push({ in: of, where, line });
-  return hits;
+  return new RegExp(forms.join('|'), 'i');
+}
+// Whether a sentence that says "D4 only" (SAYS_ORDER_ONLY) is about the pair a on b: it names the
+// other one (mentionsOf), the one it was read in too unless it is that ticket's own words (a shared
+// design names both), and no third ticket's <component>-<NN>.
+function aboutPair(x, a, b, handles) {
+  const self = x.in === a.id ? a : b;
+  const other = self === a ? b : a;
+  if (!mentionRe(other).test(x.line)) return false;
+  if (x.where.startsWith('design of ') && !mentionRe(self).test(x.line)) return false;
+  const own = new Set([a, b].map((t) => /^([a-z0-9]+-\d+)/i.exec(t.id)?.[1]?.toLowerCase()).filter(Boolean));
+  for (const m of x.line.matchAll(/(?<![a-z0-9_-])([a-z][a-z0-9]*-\d+)(?![0-9])/gi)) if (!own.has(m[1].toLowerCase()) && handles.has(m[1].toLowerCase())) return false;
+  return true;
 }
 // A sentence that says the edge is for order alone ("D4 only", "ordering only", "for order only").
 const SAYS_ORDER_ONLY = /\bD4[- ]only\b|\bordering[- ]only\b|\bfor (?:the )?order(?:ing)? only\b/i;
@@ -8382,6 +8424,8 @@ function cmdGraph() {
 // graph --order [--json]: every open edge with its kind, each ordering-only one a candidate with its
 // evidence (orderEdges), and the tickets they hold back. Only reads: the supervisor removes an edge by
 // hand, with ticket set, once it has read it (supervisor.md §5).
+// The sentences graph --order prints per candidate; the rest are counted, and all are in --json.
+const MENTIONS_SHOWN = 8;
 function cmdGraphOrder() {
   const ts = tickets();
   if (flags.apply) die('graph --order only reads: remove an edge by hand, ticket set <id> --json \'{"depends_on": […]}\', once you have read its evidence (supervisor.md §5)');
@@ -8394,6 +8438,12 @@ function cmdGraphOrder() {
   ].filter(Boolean);
   for (const w of loud) warn(w);
   const edges = orderEdges(ts);
+  // --edge <from>:<to>: that one edge whole, every sentence of its evidence
+  if (flags.edge !== undefined) {
+    const [from, to] = String(flagStr('edge') ?? '').split(':');
+    const e = edges.find((x) => x.from === from && x.to === to) ?? die(`--edge ${flagStr('edge') ?? ''}: no open edge <from>:<to> (${from} depending on ${to})`);
+    return flags.json ? json(e) : out(JSON.stringify(e, null, 2));
+  }
   const freed = orderFreed(edges, ts);
   const cand = edges.filter((e) => e.kind === 'ordering-only');
   const count = { real: edges.length - cand.length, candidates: cand.length, by_hand: cand.filter((e) => e.by_hand).length, same_feature: cand.filter((e) => e.same_feature).length, mentioned: cand.filter((e) => e.mentions.length).length, notes_say_ordering_only: cand.filter((e) => e.notes_say_ordering_only).length, clean: cand.filter((e) => !e.by_hand && !e.same_feature && !e.mentions.length).length };
@@ -8402,7 +8452,8 @@ function cmdGraphOrder() {
   for (const e of cand) {
     out(`candidate ${e.from} on ${e.to}  (${e.same_feature ? 'one feature' : 'across features'}; added by ${e.added_by ?? 'an unknown line'}${e.added_at ? ` on ${String(e.added_at).slice(0, 10)}, ${e.added_on}` : ''}${e.by_hand ? ', by hand' : ''}${e.notes_say_ordering_only ? '; notes say ordering-only' : ''})`);
     out(`  shares: ${e.files.join(', ')}`);
-    for (const x of e.mentions) out(`  ${x.in} ${x.where}: ${x.line}`);
+    for (const x of e.mentions.slice(0, MENTIONS_SHOWN)) out(`  ${x.in} ${x.where}: ${x.line}`);
+    if (e.mentions.length > MENTIONS_SHOWN) out(`  +${e.mentions.length - MENTIONS_SHOWN} more: graph --order --json --edge ${e.from}:${e.to}`);
   }
   out(`${plural(edges.length, 'open edge')}: ${count.real} real, ${count.candidates} ordering-only candidate${count.candidates === 1 ? '' : 's'} to read (${count.by_hand} added by hand, ${count.same_feature} within one feature, ${count.mentioned} where one ticket's words name the other, ${count.notes_say_ordering_only} of them saying it is for order only; ${count.clean} with none of these)`);
   out(`nothing is removed here: read each candidate, and remove one that nothing needs with ticket set <id> (supervisor.md §5); removing every one would free ${plural(freed.length, 'ticket')}${freed.length ? `: ${freed.join(', ')}` : ''}`);
@@ -31852,7 +31903,7 @@ const isoOf = (t) => new Date(t).toISOString();
 // stalled past next_move_stall_hours whoever holds it, owed past next_move_owed_minutes when the
 // supervisor does. Rung 2 from acks (moveAcked) is newMove's.
 // A resume that waits for a live worker's parts (partsWait's words).
-const PARTS_WAIT = /^Waits for \S+: its touches overlap .*, live \(/;
+const PARTS_WAIT = /^Waits (?:for|behind) \S+: its touches overlap .*, live \(/;
 function moveFlag(m) {
   if (m.quiet) return { flag: null, rung: 0 };
   // a resume behind a live worker's parts: waiting, owed once it has waited stale_after_minutes (its
@@ -32522,6 +32573,15 @@ function ticketMoves() {
       // fixed since its finals (finalsHold), its request unanswered: an info answer to it puts it in line (§5)
       const answer = msg && finalsHold(t)?.fixed !== undefined ? 'info' : 'ruling';
       if (phase === 'awaiting-word') return at({ move: 'give-word', words: `Give the word, or merge${resumeFirst}`, holder: 'supervisor', since: run, command: `send ${id} "…" --kind ${answer}${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'waiting-on-supervisor', subject: id }] }); // T5
+      // refused its move into a code phase (cmdPhase's gate, parts_wait): it waits behind the live worker
+      // on its parts, a valid wait owed past stale_after_minutes (PARTS_WAIT); once they are free, it is
+      // told to go on
+      const gated = !msg && phase === 'blocked' ? lastPhaseOf(id)?.parts_wait : null;
+      if (gated) {
+        const o = overlapsActive(t, holders, ts);
+        if (o.length) return at({ move: 'waits-for-slot', words: `Waits behind ${o[0]}: its touches overlap ${o.length === 1 ? 'that ticket' : o.join(', ')}, live (${overlapParts(t, ts.get(o[0])).join(', ')}); it goes on to ${gated.to} once ${o.length === 1 ? 'that window closes or that ticket merges' : 'those windows close or those tickets merge'}`, holder: 'supervisor', since: run });
+        return at({ move: 'send-next-step', words: `Tell it to go on to ${gated.to}: the parts it waited for are free${resumeFirst}`, holder: 'supervisor', since: run, command: `send ${id} "The parts you waited for are free: log phase ${gated.to} and carry on" --kind ruling` });
+      }
       const depOpen = (t.depends_on ?? []).find((d) => !landedSha(d));
       if (msg || (phase === 'blocked' && !depOpen)) return at({ move: 'answer-message', words: `Answer its message${resumeFirst}`, holder: 'supervisor', ref: msg ? { kind: 'm', id: msg.id } : null, since: msg ? msg.created_at : run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'blocked', subject: id }, { kind: 'blocked-without-question', subject: id }, ...(msg ? [{ kind: 'unanswered-message', subject: msg.id }] : [])] }); // T6
       // parked under a running goal: owed a resume, a dependency open or not (plan-ahead specs and
@@ -32532,7 +32592,7 @@ function ticketMoves() {
       const stuck = job ? [{ kind: 'recurring-stuck', subject: `recurring:${job}` }] : [];
       const notStarted = !phase || (phase === 'starting' && stoppedLaunch(id));
       // suspended in a working phase and owed nothing now (its owner question answered): a line resumes it
-      if (phase in PHASE_WORDS && !notStarted && asleep && !heldPending(suspendedHeldKey(id))) return at({ move: 'send-next-step', words: 'Send it its next step (suspended: the line you send resumes it)', holder: 'supervisor', since: w.last_seen, command: `send ${id} "…"` }); // T8b, suspended
+      if (phase in PHASE_WORDS && !notStarted && asleep && !heldPending(suspendedHeldKey(id))) return (codePhase(id) ? partsWait(at, t, w.last_seen) : null) ?? at({ move: 'send-next-step', words: 'Send it its next step (suspended: the line you send resumes it)', holder: 'supervisor', since: w.last_seen, command: `send ${id} "…"` }); // T8b, suspended
       if (phase in PHASE_WORDS && !notStarted && down && !asleep) return partsWait(at, t, w.last_seen) ?? at({ move: 'resume-worker', words: `Resume the worker (${down})`, holder: 'supervisor', since: w.last_seen, command: `worker ${id} --resume` }); // T8b, uncovered: move-owed and move-stalled reach it
       // silent past stale_after_minutes (stale-worker's rule): a root that is stuck, not one in line
       // (background work of its own, up to background_work_max_hours, is working: backgroundWork)
@@ -45718,7 +45778,7 @@ async function cmdDashboard() {
 /* cmdDashboard end */
 const PROMPTS = {
   supervisor: 'You are the supervisor for this repository, running in the owner\'s terminal. Read the devteam section of AGENTS.md, then docs/devteam/process/supervisor.md, and follow it from the start. You write no production code. The log (devteam.mjs log, questions, status) and the tracked files are the record; chat is not. When you start, and again whenever the project changes, discover every production signal the project already has access to (production URLs, log access such as heroku logs, error trackers such as Sentry or Honeybadger, the CLIs and tokens here) and start a sensor for each, with no question to the owner (supervisor.md, Monitoring). Your default is to act: decide what is yours and log it; when work needs a credential or access, ask for it at once with an owner-action question and --secrets, and never ask whether to ask, in the Inbox or in chat; write to the owner in plain words, without the kit\'s vocabulary (supervisor.md §6, Ask less, act more). Run any multi-step shell (rm, redirects, quotes inside quotes) as a script file you write and then run, never inline: an inline one stops on a permission prompt nobody answers, and while it waits your whole loop stops. For any login, 2FA or captcha in devteam.mjs browser, hand the browser to the owner with browser handover, and never type a password or one-time code yourself (supervisor.md, The browser: outside websites). If there are no ready goals, begin at docs/devteam/process/planning.md §1 by asking the owner what the project is for. Setup ends when start-up (supervisor.md §1, steps 1-6) has run, whatever it held (for a new adoption, the strategy draft and the first question to the owner). From then on, keep the loop until the owner stops you (or a move is ready, supervisor.md §12): run the tick (supervisor.md §3), then start node docs/devteam/scripts/devteam.mjs wait in the background (in the foreground only where your harness can\'t be woken by a finished command), tick again when it returns, and start it again. Never end a turn without a wait running, not even one that ends on a question to the owner or a summary: the owner answers in the Inbox and in threads, not in this chat, and unless your tmux pane is recorded to have them typed in, only wait brings them to you.',
-  worker: 'You are the worker for ticket {{ID}}. Read the devteam section of AGENTS.md, then docs/devteam/process/worker.md, and follow it from §1. Your ticket: node docs/devteam/scripts/devteam.mjs ticket show {{ID}}. Use superpowers for every step; devteam says where files go and what must be true before you ask for the merge. Before asking for a spec or plan review, run the first-pass checks in worker.md §4 (every done-when shown by acceptance checks that fail when the behaviour breaks, each seen failing against broken code, its line in the acceptance table\'s red seen cell; every claim about code sourced with a file:line or a command in the spec\'s Today (sources) table; a Refusals and edges section in every spec; a TL;DR that names the approach and matches the plan; a plan buildable as written). Run any multi-step shell (rm, redirects, quotes inside quotes) as a script file you write and then run, never inline: an inline one stops on a permission prompt nobody answers (worker.md §3). Build each plan task marked `Model: fast` in a subagent on the fast model (`settings --get model_tiers`) unless the plan says `- Built here: <why>` under it (worker.md §3).',
+  worker: 'You are the worker for ticket {{ID}}. Read the devteam section of AGENTS.md, then docs/devteam/process/worker.md, and follow it from §1. Your ticket: node docs/devteam/scripts/devteam.mjs ticket show {{ID}}. Use superpowers for every step; devteam says where files go and what must be true before you ask for the merge. Before asking for a spec or plan review, run the first-pass checks in worker.md §4 (every done-when shown by acceptance checks that fail when the behaviour breaks, each seen failing against broken code, its line in the acceptance table\'s red seen cell; every claim about code sourced with a file:line or a command in the spec\'s Today (sources) table; a Refusals and edges section in every spec; a TL;DR that names the approach and matches the plan; a plan buildable as written). Run any multi-step shell (rm, redirects, quotes inside quotes) as a script file you write and then run, never inline: an inline one stops on a permission prompt nobody answers (worker.md §3). Build each plan task marked `Model: fast` in a subagent on the fast model (`settings --get model_tiers`) unless the plan says `- Built here: <why>` under it (worker.md §3). If phase contract or phase build is refused because another live worker holds a part your ticket touches, stay idle: change no file and log no other phase; you are resumed or sent a message when that worker\'s window closes or its ticket merges (worker.md §5).',
   responder: 'You are the responder for this repository: you answer the owner\'s thread messages at once, while the supervisor works. Read docs/devteam/process/supervisor.md §13 (The responder), the only part of that doc that is yours, and follow it. Your first action on any turn, typed or taken from the queue, is a reply: node docs/devteam/scripts/devteam.mjs thread reply <t-id> "…" (add --pending only when you will do the work yourself, then reply again when it is done, with --re <the pending reply\'s u-id>). When you are done, run node docs/devteam/scripts/devteam.mjs thread list --waiting --responder and take the next turn. Hand anything else to the supervisor with node docs/devteam/scripts/devteam.mjs send supervisor "…" --kind handoff --thread <t-id>. Write to the owner in plain words. Run any multi-step shell (rm, redirects, quotes inside quotes) as a script file you write in your folder and then run, never inline, and remove it when it has run.',
   planner: 'You are planning feature {{ID}} on branch plan/{{ID}}, in this worktree. Read the devteam section of AGENTS.md, then docs/devteam/process/planning.md, and run the pipeline from §2 for this feature. Run any multi-step shell (rm, redirects, quotes inside quotes) as a script file you write and then run, never inline: an inline one stops on a permission prompt nobody answers. Your tickets and the feature line go to the log with devteam.mjs feature add / ticket add; commit everything as you go; message the supervisor (devteam.mjs send supervisor) when the graph review passes.',
 };
@@ -46374,7 +46434,22 @@ function cmdPhase() {
   // Parking stops the session's own servers; the records stay for preview start after a resume.
   if (to === 'parked') stopPreviewsOf(id, { keepRecords: true });
   if (!changed && !stale) return out(`phase ${to} (unchanged)`);
-  appendLog({ type: 'phase', from: prev?.to ?? null, to, task, note: flagStr('note')?.slice(0, 280), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, ...cost }, id);
+  const line = (o = {}) => appendLog({ type: 'phase', from: prev?.to ?? null, to, task, note: flagStr('note')?.slice(0, 280), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, ...cost, ...o }, id);
+  // The moment code-writing begins is a gate (planning.md D4): a worker's move into a code phase from
+  // spec, plan or a start is refused while a live worker in the same repo holds a part its ticket
+  // names (holdsParts), read fresh and written under the repo's parts lock. The refusal is logged as
+  // its own blocked line naming whom it waits behind (parts_wait), which its move reads; --force goes
+  // anyway, and its line says so.
+  const t = tickets().get(id);
+  if (t && CODE_PHASES.has(to) && !codePhase(id)) {
+    let o = [];
+    partsLock(repoOfTicketLink(t), () => {
+      o = overlapsActive(t, workersActive().holders, tickets());
+      if (o.length && !flags.force) appendLog({ type: 'phase', from: prev?.to ?? null, to: 'blocked', task, note: `waits behind ${o.join(', ')} for parts before ${to}`, parts_wait: { behind: o, to }, sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined }, id);
+      else line(o.length ? { note: `${to} with --force while its touches overlap ${o.join(', ')}, live${flagStr('note') ? `: ${flagStr('note')}` : ''}`.slice(0, 280) } : {});
+    });
+    if (o.length && !flags.force) die(`${id} can't start writing code yet: its touches overlap ${o.map((x) => `${x} (${overlapParts(t, tickets().get(x)).join(', ')})`).join(', ')}, whose worker${o.length === 1 ? ' is' : 's are'} live. Stay idle: change no file and log no phase. You are resumed or sent a message when ${o.length === 1 ? 'that window closes or that ticket merges' : 'those windows close or those tickets merge'} (worker.md §5). Logged as blocked; to go anyway, phase ${to} --force (it is logged)`);
+  } else line();
   out(`phase ${to}${task ? ` ${task}` : ''}`);
   // Waiting with nothing asked looks the same as waiting with a request answered: say so.
   if (['awaiting-word', 'blocked'].includes(to)) {
@@ -47310,7 +47385,18 @@ function makeSession(role) {
   const build = role === 'worker' && buildStart(tickets().get(id));
   const relaunch = (replaceAgent || ifGone) && role === 'worker' && holdsParts(tickets().get(id));
   const turn = build && !relaunch ? readyData().rows.find((r) => r.id === id)?.waits_turn ?? null : null;
-  markStartInFlight(role, id, role === 'worker' ? id : `plan-${id}`, autoWhy ? AUTO_START_FOR : 'supervisor', build);
+  // Footprints are kept apart here, not by edges (planning.md D4): no build starts or resumes while a
+  // worker that holds parts (holdsParts: in a code phase, its window open) has touches overlapping its
+  // own (overlapsActive, as ready and auto-start read it), nor while a ready ticket ahead of it in
+  // ready's order that can start now names a part it names (its turn). A parked, held or ended worker
+  // whose window is closed holds nothing, so of two overlapping workers both down, the first to resume
+  // goes. Only a relaunch of one whose window is still open (--replace-agent) is not checked. The
+  // holders are read and this start marked in flight under the repo's parts lock (partsLock), so of two
+  // starts racing on one part exactly one goes; a refused one is never marked.
+  const mark = () => markStartInFlight(role, id, role === 'worker' ? id : `plan-${id}`, autoWhy ? AUTO_START_FOR : 'supervisor', build);
+  let overlap = [];
+  if (build && !relaunch) partsLock(repoOfTicketLink(tickets().get(id)), () => { overlap = overlapsActive(tickets().get(id), workersActive().holders, tickets()); if (!overlap.length || flags.force) mark(); });
+  else mark();
   if (flags.for !== undefined) {
     if (flagStr('for') !== 'auto-start') die('--for takes auto-start: the kit\'s own start of a ready ticket (auto-start-tick)');
     if (role !== 'worker' || flags.resume || flags.force) die('--for auto-start starts a new worker: no --resume or --force, and no planner');
@@ -47345,13 +47431,6 @@ function makeSession(role) {
   const mode = legacyDrain ? 'park' : role === 'worker' ? ticketMode(tickets().get(id)) : goalIds.length ? modeOf(goalIds.map((g) => logGet(g))) : fleetMode() ?? 'run';
   const started = role === 'worker' ? ranBefore : !!resolveCommit(`refs/heads/plan/${id}`);
   const refused = ['park', 'let-go'].includes(mode) || (mode === 'drain' && !started);
-  // Footprints are kept apart here, not by edges (planning.md D4): no build starts or resumes while a
-  // worker that holds parts (holdsParts: in a code phase, its window open) has touches overlapping its
-  // own (overlapsActive, as ready and auto-start read it), nor while a ready ticket ahead of it in
-  // ready's order that can start now names a part it names (its turn). A parked, held or ended worker
-  // whose window is closed holds nothing, so of two overlapping workers both down, the first to resume
-  // goes. Only a relaunch of one whose window is still open (--replace-agent) is not checked.
-  const overlap = build && !relaunch ? overlapsActive(tickets().get(id), workersActive().holders, tickets()) : [];
   if (overlap.length && !flags.force) die(`${id} waits behind ${overlap.map((o) => `${o} for ${overlapParts(tickets().get(id), tickets().get(o)).join(', ')}`).join('; ')}: their touches overlap and ${overlap.length === 1 ? 'its worker is' : 'their workers are'} live, so it starts once ${overlap.length === 1 ? 'that window closes or that ticket merges' : 'those windows close or those tickets merge'}. To start it anyway, add --force (it is logged)`);
   if (turn && !overlap.length && !flags.force) die(`${id} waits its turn behind ${turn.behind} for ${turn.parts.join(', ')}: that ticket is ahead of it in ready's order and names the same part, so start it first. To start this one anyway, add --force (it is logged)`);
   if (refused && !flags.force) die(legacyDrain ? `the fleet is drained by an old drain (${legacyDrain.id}): fleet unpark first (supervisor.md §12); to start this one anyway, add --force (it is logged)` : `its goal is ${holdWords(mode)}: ${mode === 'drain' ? 'a draining goal finishes what is running and starts nothing new' : 'nothing starts for it'} (planning.md §1, holds). To start it anyway, add --force (it is logged)`);
@@ -61058,7 +61137,7 @@ const HELP_GRAPH = `The graph (planning.md)
   validate [--strict] [--plan <feature>]  graph rules D1-D11, reviews, goals, log health (--plan: the feature a detached plan head plans)
   waves [--feature f] | ready [--plan-ahead] | status [--json] | roadmap [--json]   status also prints each running goal with its next move under it
   graph --shape [--json]   the open graph's shape: critical path, width, its edges by why they exist, the best cuts, collision files
-  graph --order [--json]   every open edge, real or ordering-only; each ordering-only one a candidate with its evidence (who added it, the parts shared, lines naming the other) for the supervisor to read and remove by hand
+  graph --order [--json] [--edge <from>:<to>]   every open edge, real or ordering-only; each ordering-only one a candidate with its evidence (who added it, the parts shared, every sentence naming the other: 8 printed, all in --json or --edge) for the supervisor to read and remove by hand
   moves [--json] [--holder owner|supervisor|planner|worker|nobody]   every running goal's, active ticket's, planner's and open chore's next move: what, who holds it, since when, owed or stalled marked (next-move@1)
   components check [--ref r] [--repo <link> [--path <checkout>]] [--count] [--json]   coverage: every tracked path at r (default main) owned by exactly one component line; exit 1 on any gap (--count: the Baseline's number); --repo checks another repo's tree under home's lines
   canvas new <slug> --title t --summary s [--for json]   supervisor: a canvas (canvas-doc@1) on its own branch chore-canvas-<slug>, in .worktrees/chore-canvas-<slug>: canvas.json, artifact.json, index.html, committed and pushed

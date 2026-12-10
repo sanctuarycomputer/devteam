@@ -763,6 +763,16 @@
             "type": "string",
             "maxLength": 280
           },
+          "parts_wait": {
+            "description": "On a blocked line the kit wrote when it refused the worker's move into a code phase (planning.md D4): the live workers holding a part its ticket names, and the phase it was moving to. Its move waits behind them, then tells it to go on.",
+            "type": "object",
+            "properties": {
+              "behind": { "description": "The tickets whose live workers hold its parts.", "type": "array", "items": { "type": "string" }, "minItems": 1 },
+              "to": { "description": "The code phase it was refused.", "enum": ["contract", "build", "verify", "final-review", "merging"] }
+            },
+            "required": ["behind", "to"],
+            "additionalProperties": false
+          },
           "selfcheck": {
             "description": "A worker's pre-review self-check of its committed spec or plan (worker.md §4, selfcheck): the stage, whether it passed, the most-cited blocking rules it was asked to tick, what failed, and the evidence given per rule. sha is the commit checked. approve-spec and approve-plan approve only a draft a passing one read; metrics splits first-pass rejection by it.",
             "x-tip": "The worker checked its draft against the rules reviews here block on most before asking for the review.",
