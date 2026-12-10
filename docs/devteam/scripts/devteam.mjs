@@ -2838,11 +2838,12 @@ function fold(all) {
     if (moved) {
       const u = objects.get(l.made_in);
       const ref = isObj(l.subject) && l.subject.kind === 'item' && typeof l.subject.ref === 'string' ? l.subject.ref : '';
+      // a line without subject_was (undefined) matches no subject, none included (task-2 F1)
       const was = 'subject_was' in l ? l.subject_was : undefined;
       const why = !/^(goal|ticket|question):./.test(ref) ? 'a subject moves only to a goal, a ticket or a question'
         : u?.type !== 'turn' || u.thread !== obj.id || u.created_by !== 'supervisor' ? "made_in is the supervisor's reply in this thread"
         : !(Array.isArray(u.refs) && u.refs.includes(ref)) || !(u.created_at <= l.at) ? 'made_in names the new subject, before this line'
-        : was === undefined || (was === null ? !!obj.subject : !obj.subject || subjectKey(was) !== subjectKey(obj.subject)) ? 'subject_was is not the subject it has'
+        : (was === null ? !!obj.subject : !obj.subject || subjectKey(was) !== subjectKey(obj.subject)) ? 'subject_was is not the subject it has'
         : obj.updates.some((x) => x.made_in === l.made_in && isObj(x.subject)) ? 'that reply moved the subject already' : null;
       if (why) { ignored.push({ line: l, why: `kit-761: ${why}` }); continue; }
     }

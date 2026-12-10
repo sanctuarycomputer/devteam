@@ -6,7 +6,8 @@
 // proposal as thread ready's is cleared. The old subject stays in the thread's history (first_subject).
 // The fold takes a subject change only on a line that holds (made_in a supervisor reply in that thread
 // naming it, subject_was the subject it replaces, made_in used once); a refused --made writes nothing.
-// Ports: lib/kit.mjs's own; the Chrome part a free one (dashboardOnFreePort). Run with TMUX unset.
+// The lock races (A6b, A6c, A6d), the routing (A8), the card in Chrome (A10) and the signed turn (A11) are in
+// test/thread-made-subject.edges.test.mjs (split for time). Ports: lib/kit.mjs's own. Run with TMUX unset.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
