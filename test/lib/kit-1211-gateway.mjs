@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { ecKeys, ed25519Keys } from './jwk.mjs';
 import './kit.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -52,8 +53,7 @@ export function cbor(v) {
 export const sha = (b) => crypto.createHash('sha256').update(b).digest();
 export const u = (b) => Buffer.from(b).toString('base64url');
 export function authenticator(kind = 'es256') {
-  const { publicKey, privateKey } = kind === 'ed25519' ? crypto.generateKeyPairSync('ed25519') : crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const jwk = publicKey.export({ format: 'jwk' });
+  const { publicKey, privateKey, jwk } = kind === 'ed25519' ? ed25519Keys() : ecKeys();
   const cose = kind === 'ed25519' ? new Map([[1, 1], [3, -8], [-1, 6], [-2, Buffer.from(jwk.x, 'base64url')]]) : new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x, 'base64url')], [-3, Buffer.from(jwk.y, 'base64url')]]);
   const id = crypto.randomBytes(16);
   let count = 0;
