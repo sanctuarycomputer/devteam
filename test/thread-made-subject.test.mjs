@@ -202,6 +202,8 @@ test('A7: the fold takes a hand-written subject change only when it holds, on an
         ['made_in not naming it', () => set({ made_in: turn(T, [`goal:${F.goal}`, 'ticket:web-77-x']) })],
         ['made_in after the line', () => set({ made_in: turn(T, [ref], 'supervisor', 30000) })],
         ['subject_was not the subject', () => set({ made_in: turn(T, [ref]), subject_was: was ? null : PAGE })],
+        // task-2 F1: a line without subject_was is not one whose subject_was is null
+        ['no subject_was', () => sup({ type: 'thread', op: 'set', id: T, subject: item(ref), made_in: turn(T, [ref]), ready: { outcome: 'Made it', at: new Date(Date.now() - 40000).toISOString() } }, 40000)],
         ['a subject no reply makes', () => set({ made_in: turn(T, ['planner:made']), subject: item('planner:made') })],
       ];
       for (const [what, write] of cases) {
@@ -213,6 +215,8 @@ test('A7: the fold takes a hand-written subject change only when it holds, on an
       // the positive control: a line that holds is taken (over the owner's rank on theirs); and once only
       const g = `goal:${make(F, 'goal')}`;
       const u = turn(T, [ref, g]);
+      // task-2 F2: a stray line naming that reply but moving nothing doesn't use it up
+      sup({ type: 'thread', op: 'set', id: T, made_in: u, subject_was: was }, 45000);
       set({ made_in: u });
       assert.deepEqual(show(F, T).subject, item(ref), `${where}: a line that holds is taken`);
       sup({ type: 'thread', op: 'set', id: T, subject: item(g), subject_was: item(ref), made_in: u }, 30000);
@@ -235,7 +239,7 @@ test('A7b: log-check names each bad shape of a subject move', () => {
       ['made_in alone', set({ made_in: u }), /names made_in/],
       ['subject_was alone', set({ subject_was: null }), /names made_in/],
       ['made_in not a turn id', set({ subject: S, subject_was: null, made_in: 'x-1' }), /made_in/],
-      ['subject_was not a subject', set({ subject: S, made_in: u, subject_was: { kind: 'item', ref: 'goal:x', bogus: 1 } }), /subject_was/],
+      ['subject_was not a subject', set({ subject: S, made_in: u, subject_was: { kind: 'item', ref: 'goal:x', bogus: 1 } }), /thread\.subject_was:/],
     ];
     for (const [what, line, re] of cases) {
       const r = F.checkWith(['supervisor', line]);
