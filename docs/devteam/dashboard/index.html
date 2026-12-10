@@ -1401,6 +1401,8 @@ try {
   .tl-card .ask-q, #ask-threads .ask-q { max-height: 120px; }
   @media (pointer: coarse) { .threads-head .end .icon-btn { height: 36px; width: 36px; } }
   /* one thread per hand-over (kit-939): a pin of another round muted, <k>.<n>; the round's card on the stage */
+  .tl-pin.nr-muted { width: auto; min-width: 22px; padding: 0 4px; opacity: .55; filter: grayscale(.7); font-size: 10px; }
+  #tl-c-nr { margin: 0 6px 0 0; padding: 0; flex: none; }
   #nr-card .nr-ask, .nr-asks { color: var(--blue-fg); } #nr-card .nr-ask { margin-top: 4px; }
   #nr-card { position: absolute; top: 8px; right: 8px; z-index: 6; box-sizing: border-box; width: min(360px, calc(100% - 16px)); max-height: calc(100% - 16px); overflow: auto; overflow-x: hidden; background: var(--raised, var(--surface)); color: var(--fg); border: 1px solid var(--line-2, var(--line)); border-radius: 10px; box-shadow: 0 12px 40px rgba(0,0,0,.25); font-size: 13px; }
   #nr-card[hidden] { display: none; }
@@ -9874,6 +9876,9 @@ avStep.filter = (notes = avNotes()) => {
   return ['check', 'open', 'all'].includes(kept) ? kept : notes.some((t) => tNoteState(t) === 'check') ? 'check' : 'open';
 };
 avStep.list = (notes = avNotes()) => {
+  // the round in focus only (kit-939)
+  const k = notes.length ? nrFocus(notes) : null;
+  if (k) notes = notes.filter((t) => nrKey(t) === k);
   const f = avStep.filter(notes);
   return notes.filter((t) => f === 'all' || (tNoteState(t) === 'check') === (f === 'check'));
 };
@@ -10233,6 +10238,26 @@ function nrRow(r, lead, feed) {
   const on = NR.open === r.key;
   const kind = feed ? '<span class="k k-thread">Thread</span>' : '';
   return `<li><button type="button" class="th-row nr-row${st ? ` st-${st}` : ''}${feed && !st ? ' done' : ''}${on ? ' on' : ''}"${feed ? ` data-feed="thread:${esc(lead.id)}"` : ''} data-tl-open="${esc(lead.id)}" data-nr-row="${esc(r.key)}"${on ? ' aria-current="true"' : ''}>${mark}<span class="th-s">${kind}<span class="th-where">${esc(nrPages(r).join(', '))}</span></span><span class="th-tm">${esc(thAgo(at))}</span><span class="th-w">${esc(`${nrTitle(r)} · ${nrCount(r.notes.length)}`)}</span><span class="th-last nr-words${feed?.ask ? ' nr-asks' : ''}">${esc(words)}</span></button>${r.notes.filter((t) => tNoteState(t) === 'check').map((t) => `<div class="th-check"><span class="badge">to check</span><span class="small muted">Note ${r.pin.get(t.id)}</span><span class="grow"></span>${tShot(t, true)}${avShowMe.to(t) ? `<button type="button" class="ghost" data-tl-show="${esc(t.id)}">Show me</button>` : ''}</div>`).join('')}</li>`;
+}
+// The round in focus on the viewer's version: its card's, else the open card's note's, else the one last in focus while it
+// has a note here, else the open round, else the newest. notes: the version's (avNotes)
+function nrFocus(notes = avNotes()) {
+  const here = new Set(notes.map(nrKey));
+  const t = TL.open ? TL.threads.find((x) => x.id === TL.open) : null;
+  const k = (NR.open && here.has(NR.open) ? NR.open : null) ?? (t && nrKey(t) && t.subject.slug === AV?.slug ? nrKey(t) : null);
+  if (k) return (NR.focus = k);
+  if (NR.focus && here.has(NR.focus)) return NR.focus;
+  const open = AV ? `open:${AV.slug}:${nrVersion({ slug: AV.slug, at: AV.at })}` : null;
+  if (open && here.has(open)) return open;
+  return [...here].map((x) => nrRounds().get(x)).filter(Boolean).sort((a, b) => nrRank(b).localeCompare(nrRank(a)))[0]?.key ?? null;
+}
+// The pin of a note on the stage: its number in its round; another round's than the one in focus, where the view shows
+// more than one, muted and <k>.<n> (k: its round's place on its version). keys: the rounds of the pins drawn.
+function nrPin(t, keys, focus) {
+  const r = nrOf(t);
+  if (!r) return null;
+  const n = r.pin.get(t.id), muted = keys.size > 1 && r.key !== focus;
+  return { muted, html: muted ? `${nrPlace(r)}.${n}` : `${n}`, label: `Note ${n} of ${r.notes.length}${muted ? `, ${r.kind === 'm' ? `handed over ${nrWhen(r)}` : r.kind === 'open' ? 'not handed over yet' : 'handed over earlier'}` : ''}` };
 }
 // The round's card: opened from its row or a pin's card, on the stage of its artifact at its version (the viewer opened
 // there when it isn't up), never through TL.open: the one-thread card closes for it, and comes back over it.
@@ -13827,15 +13852,20 @@ function tsWatch() {
 function tsPins() {
   // none until this page's lens is ready: a point is only where the last page's pin was
   let arrived = false;
-  const pins = !tsOn() || !TS.ready ? [] : tPins(TL.threads).filter((g) => tFrameOn(g.subject, TS)).map((g) => {
+  const groups = !tsOn() || !TS.ready ? [] : tPins(TL.threads).filter((g) => tFrameOn(g.subject, TS));
+  // an artifact note's pin (kit-939): its number in its round, the round in focus drawn as before and another muted
+  const last = (g) => TL.threads.find((t) => t.id === g.ids[g.ids.length - 1]);
+  const keys = new Set(groups.map((g) => nrKey(last(g))).filter(Boolean)), focus = keys.size ? nrFocus() : null;
+  const pins = groups.map((g) => {
     const r = tsRect(g.subject);
+    const nr = g.subject.kind === 'artifact' ? nrPin(last(g), keys, focus) : null;
     // a note with a session has a ring, one to check a check; a pin of several says the one that waits on the owner
     const states = TL.threads.filter((t) => g.ids.includes(t.id)).map(tNoteState);
     const note = g.subject.kind !== 'artifact' ? '' : states.includes('check') ? ' check' : states.includes('with') ? ' handed' : '';
     // a note someone else left that came on presence's changed (presenceLive)
     const arr = !!r && g.ids.some((id) => liveIs(`t:${id}`));
     arrived ||= arr;
-    return r && { id: g.ids[g.ids.length - 1], cls: `tl-pin${g.ids.includes(TL.open) ? ' on' : ''}${note}${arr ? ' tl-arrived' : ''}`, left: `${Math.round(r.fx - 11)}px`, top: `${Math.round(r.fy - 11)}px`, label: `Thread ${g.n}${g.ids.length > 1 ? `, and ${g.ids.length - 1} more on this` : ''}${arr ? ', just now' : ''}`, html: `${g.n}${g.ids.length > 1 ? `<sup>${g.ids.length}</sup>` : ''}` };
+    return r && { id: g.ids[g.ids.length - 1], cls: `tl-pin${g.ids.includes(TL.open) ? ' on' : ''}${note}${nr?.muted ? ' nr-muted' : ''}${arr ? ' tl-arrived' : ''}`, left: `${Math.round(r.fx - 11)}px`, top: `${Math.round(r.fy - 11)}px`, label: `${nr ? nr.label : `Thread ${g.n}`}${g.ids.length > 1 ? `, and ${g.ids.length - 1} more on this` : ''}${arr ? ', just now' : ''}`, html: `${nr ? nr.html : g.n}${g.ids.length > 1 ? `<sup>${g.ids.length}</sup>` : ''}` };
   }).filter(Boolean);
   // a stage pin pressed or focused is kept through a redraw as a page pin is (tlHeld): the press is
   // recorded for it too (the layer's pointerdown), though it sits on the stage, outside #tl
@@ -13854,7 +13884,7 @@ function tArtFpNow(s) {
 }
 // The card: its head, then the chat, then the bar at its foot (kit-714): the bar's head (the state line, Resolve or
 // Reopen at its top right), the resolve side (#tl-c-ready) or the reply box, and the error line both sides share.
-const tlCardFrame = () => `<div class="tl-head"><span class="tl-title" id="tl-c-title"></span><span class="grow"></span><button type="button" class="ghost" data-tl-close aria-label="Close">×</button></div>
+const tlCardFrame = () => `<div class="tl-head"><button type="button" class="linkish" id="tl-c-nr" hidden></button><span class="tl-title" id="tl-c-title"></span><span class="grow"></span><button type="button" class="ghost" data-tl-close aria-label="Close">×</button></div>
   <div id="tl-c-ask"></div><div id="tl-c-ctx"></div><div class="tl-turns" id="tl-c-turns"></div>
   <div class="tl-compose tl-bar" id="tl-c-bar"><div class="tl-bar-h"><div class="tl-st small muted"><span id="tl-c-state" role="status" aria-live="polite"></span></div><span id="tl-c-prop" class="tl-prop" hidden>An outcome is proposed</span><span id="tl-c-acts"></span></div><div id="tl-c-ready"></div><div id="tl-c-chip"></div><div class="tl-reply">${compoundBox({ key: '', field: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>', button: '<button type="button" data-tl-send>Send</button>' })}</div><div class="row-inline"><span class="small dim" id="tl-c-bytes"></span><span class="grow"></span><span class="err" id="e-tl"></span></div></div>`;
 // The card's head: its subject as one card (sjCard, kit-717), or with no subject one plain line (its title, the note).
@@ -14011,6 +14041,14 @@ function tlCardBody(t) {
   const s = t ? t.subject : TL.draft.subject;
   const title = t ? t.title : TL.draft.title || 'A new thread';
   tlEl('tl-c-title').textContent = title;
+  // an artifact note's place in its round, "Note 3 of 7", a link to the round's card (kit-939)
+  const nrb = tlEl('tl-c-nr'), nr = t && typeof nrKey === 'function' && nrKey(t) ? nrOf(t) : null;
+  if (nrb) {
+    const w = nr ? `Note ${nr.pin.get(t.id)} of ${nr.notes.length}` : '';
+    if (nrb.textContent !== w) nrb.textContent = w;
+    if (nrb.hidden !== !nr) nrb.hidden = !nr;
+    if (nr && nrb.dataset.nrRound !== nr.key) nrb.dataset.nrRound = nr.key;
+  }
   // a question's own thread, or a draft about it, mounted in its view (kit-715, tlCard): the chat inside the view
   // (.qv-chat), Back for its acts, never the resolve side, a proposal drawn as a supervisor turn
   const qv = !!tlEl('tl-card').parentElement?.classList.contains('qv-chat-slot');
