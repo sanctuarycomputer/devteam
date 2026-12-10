@@ -251,3 +251,33 @@ test('flash contract: test/contracts/flash.md states flash@1, the Which goes whe
   assert.match(CONTRACT, /^## Which goes where/m);
   assert.match(CONTRACT, /^## Lined up with the header/m);
 });
+
+// devteam.mjs's part reader, run on its own (as test/components.test.mjs does)
+function fileParts() {
+  const src = fs.readFileSync(path.join(KIT, 'scripts', 'devteam.mjs'), 'utf8');
+  const a = src.indexOf('/* parts start */'), b = src.indexOf('/* parts end */');
+  return vm.runInContext(`${src.slice(a, b)}\n;({ fileParts })`, vm.createContext({})).fileParts;
+}
+test('flash regions: index.html\'s banners, reload listener and click handler sit in column-0 regions, so inboxTitle\'s part ends before them', () => {
+  const P = fileParts()(PAGES['index.html'], 'index.html');
+  const L = P.lines;
+  const one = (name) => { const pl = P.places.get(name); assert.equal(pl?.length, 1, `${name}: one place`); return pl[0]; };
+  const marks = { 'html-flash': (w) => `<!-- html-flash ${w} -->`, 'html-banners': (w) => `<!-- html-banners ${w} -->`, 'reload-wiring': (w) => `/* reload-wiring ${w} */`, 'click-actions': (w) => `/* click-actions ${w} */` };
+  const R = {};
+  for (const [name, mark] of Object.entries(marks)) {
+    R[name] = one(name);
+    assert.equal(L[R[name].from - 1], mark('start'), `${name}: its start marker at column 0`);
+    assert.equal(L[R[name].to - 1], mark('end'), `${name}: its end marker at column 0`);
+  }
+  const inside = (name) => plain(L.slice(R[name].from, R[name].to - 1));
+  assert.deepEqual(inside('html-flash'), ['<div id="flashes" class="flashes"></div>']);
+  assert.equal(L[R['html-flash'].from - 2], '<!-- html-pagebar end -->', 'the zone right after the page bar');
+  assert.deepEqual(inside('html-banners').map((l) => l.match(/id="([\w-]+)"/)?.[1]), ['banner', 'updated', 'held', 'stale']);
+  assert.deepEqual(inside('reload-wiring'), ["$('reload-page').addEventListener('click', () => location.reload());"]);
+  const c = inside('click-actions');
+  assert.equal(c[0], "document.addEventListener('click', async (ev) => {");
+  assert.match(c[1], /closest\('\[data-hold-id\]'\)/);
+  assert.equal(c[c.length - 1], '});');
+  const it = one('inboxTitle');
+  assert.ok(it.to < R['reload-wiring'].from, `inboxTitle's part (${it.from}-${it.to}) ends before reload-wiring (${R['reload-wiring'].from})`);
+});

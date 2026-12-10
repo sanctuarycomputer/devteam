@@ -1832,10 +1832,12 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
 <div id="flashes" class="flashes"></div>
 <!-- html-flash end -->
 <main class="page waiting">
+<!-- html-banners start -->
   <div class="banner" id="banner" role="alert" hidden></div>
   <div class="banner updated" id="updated" role="status" hidden>The dashboard was updated since this tab opened, so some of what you see may be out of date. <button id="reload-page">Reload</button></div>
   <button class="held" id="held" type="button" tabindex="-1" hidden>New data. Click to refresh</button>
   <div class="stale-note" id="stale" role="status" hidden></div>
+<!-- html-banners end -->
   <p class="loading" id="loading">Loading…</p>
 <!-- html-overview start -->
   <section id="overview" data-page="overview">
@@ -17018,7 +17020,9 @@ function inboxTitle(d) {
   hubCountsPost();
 }
 
+/* reload-wiring start */
 $('reload-page').addEventListener('click', () => location.reload());
+/* reload-wiring end */
 // the header filters (kit-91): a select's pick, or the Needs attention toggle, through setFilters
 document.querySelector('.pagebar .extra').addEventListener('change', (e) => {
   const k = e.target?.dataset?.f;
@@ -17048,6 +17052,7 @@ document.addEventListener('input', (e) => {
 document.addEventListener('change', (e) => { const r = e.target.closest?.('input[data-rulebox]'); if (r) qCountPaint(r.dataset.rulebox); });
 
 /* answer-clicks start */
+/* click-actions start */
 document.addEventListener('click', async (ev) => {
   const hb = ev.target.closest('[data-hold-id]');
   if (hb) {
@@ -17436,6 +17441,7 @@ document.addEventListener('click', async (ev) => {
     return;
   }
 });
+/* click-actions end */
 /* answer-clicks end */
 
 // An artifact's viewer: what /api/view said: the artifact there, or its status (404: nothing there;
