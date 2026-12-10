@@ -624,6 +624,18 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   assert.deepEqual(logNow(), before, 'the reads wrote nothing to the log');
 });
 
+// kit-868: the page reads self.md and exterior.md as documents, so dashboard-data carries neither, and
+// the builders of its old blocks are gone from the source
+test('kit-868: dashboard-data carries no self or exterior key; selfDashboard and exteriorDashboard are gone', { timeout: 300000 }, async (t) => {
+  const F = fleetFixture('no-world-keys');
+  t.after(() => F.done());
+  const d = data(F);
+  assert.ok(Array.isArray(d.tickets) && Object.hasOwn(d, 'ooda'), 'the whole data');
+  for (const k of ['self', 'exterior']) assert.ok(!Object.hasOwn(d, k), `dashboard-data has no ${k} key: ${JSON.stringify(d[k])}`);
+  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  for (const f of ['selfDashboard', 'exteriorDashboard']) assert.doesNotMatch(src, new RegExp(`\\b${f}\\b`), `${f} is gone from devteam.mjs`);
+});
+
 // kit-91: the Board's Repo filter reads each ticket's repo: its component's repo link, 'home' for home's lines
 test('each ticket row says its repo', { timeout: 300000 }, async (t) => {
   const M = multiFixture('repo-rows');

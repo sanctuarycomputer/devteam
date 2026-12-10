@@ -12222,14 +12222,6 @@ const selfRel = () => `${projectRel}/self.md`;
 function selfMainText() {
   return projectInRepo && mainRef() ? git(['show', `${mainRef()}:${selfRel()}`]) : readText(path.join(projectDir, 'self.md'));
 }
-// dashboard-data's self block (log.schema.json#self@1 dashboard): main's self.md as check.mjs's
-// dashboardSelf gives it, or null when main has none, breaks the contract or is plain (self@2: the
-// page reads the document; kit-868 drops the key).
-function selfDashboard() {
-  const text = selfMainText();
-  const b = text === null ? null : selfDoc(text).block;
-  return b && { what: b.what, makes: b.makes, parts: b.parts.map((p) => ({ id: p.id, name: p.name, what: p.what, code: p.code })), controls: b.controls, not: b.not };
-}
 // The names rule. A draft is pushed, and on a repo not known to be private it is public, so a
 // capitalised word main's strategy and dependency files don't contain is one to check before then:
 // a name of someone the project may not want named in public. A heuristic: a lowercase name is
@@ -12503,17 +12495,17 @@ function selfDraftLines(base, sha, branch) {
   return { fails: [...fails, ...names.fails], warns: names.warns };
 }
 const SELF_NOT_DRAFTED = 'self.md is not drafted yet: the supervisor drafts it from the code and the strategy (supervisor.md, Monitoring)';
-// self show [--json]: main's self.md, printed as it is, either version (--json: selfDashboard, a
-// version 1 block or null). self check: the working tree's, the draft, against self@2 with each part
+// self show: main's self.md, printed as it is, either version; it takes no --json (kit-868: the
+// dashboard reads the document). self check: the working tree's, the draft, against self@2 with each part
 // link on disk (selfDraftErrors: errors, exit 1), then the names rule and whether main's strategy
 // links self.md (warnings, the exit unchanged).
 function cmdSelf() {
   const sub = positional[0];
   if (sub === 'show') {
+    if (flags.json) die("self show takes no --json: it prints main's self.md as it is (usage: self show | self check)");
     gitReadCache = new Map();
     const text = selfMainText();
-    if (text === null) return flags.json ? json(null) : out(SELF_NOT_DRAFTED);
-    if (flags.json) return json(selfDashboard());
+    if (text === null) return out(SELF_NOT_DRAFTED);
     out(`Self: ${selfRel()} ${projectInRepo && mainRef() ? 'on main' : 'in the working tree'}`);
     out('');
     out(String(text).replace(/\s+$/, ''));
@@ -12529,7 +12521,7 @@ function cmdSelf() {
     if (selfMainText() !== null && !linksSelf(strategyMainText())) out('warning: main\'s strategy.md does not link self.md: propose a strategy-change adding [self.md](./self.md), in its own PR');
     process.exit(errors.length ? 1 : 0);
   }
-  die('usage: self show [--json] | self check');
+  die('usage: self show | self check');
 }
 /* self-model end */
 // kit-1418 (outside-door@1): may this project write outside lines (another system's observations:
@@ -13036,26 +13028,16 @@ function exteriorValidateLines() {
   if (!block) return { errors, warnings: [] };
   return exteriorBlobLines(block, { draft: exteriorAtDraft(), ...headBlobs() });
 }
-// dashboard-data's exterior block (log.schema.json#exterior@1 dashboard), for a version 1 file whose
-// block holds: file order, relation_word or null, each signal's score weight×value. kit-868 drops it.
-function exteriorDashboard(block) {
-  return {
-    entities: block.entities.map((e) => ({
-      entity: e.id, relation: e.relation, relation_word: e.relation_word ?? null, kind: e.kind, name: e.name, matters: e.matters, weight: e.weight,
-      signals: e.signals.map((x) => ({ signal: x.id, what: x.what, value: x.value, score: e.weight * x.value })),
-    })),
-  };
-}
-// exterior show [--json]: main's exterior.md, printed as it is, either version (--json: a version 1
-// block's dashboard data, else null). exterior check: the working tree's, the draft
+// exterior show: main's exterior.md, printed as it is, either version; it takes no --json (kit-868:
+// the dashboard reads the document). exterior check: the working tree's, the draft
 // (exteriorCheckLines: errors exit 1; warnings leave the exit as it is).
 function cmdExterior() {
   const sub = positional[0];
   if (sub === 'show') {
+    if (flags.json) die("exterior show takes no --json: it prints main's exterior.md as it is (usage: exterior show | exterior check)");
     gitReadCache = new Map();
     const m = exteriorOnMain();
-    if (m === null) return flags.json ? json(null) : out(EXTERIOR_NOT_DRAFTED);
-    if (flags.json) { const d = exteriorDoc(m.text); return json(d.block ? exteriorDashboard(d.block) : null); }
+    if (m === null) return out(EXTERIOR_NOT_DRAFTED);
     out(`Exterior: ${EXTERIOR_REL()} ${projectInRepo && mainRef() ? 'on main' : 'in the working tree'}`);
     out('');
     out(String(m.text).replace(/\s+$/, ''));
@@ -13069,7 +13051,7 @@ function cmdExterior() {
     for (const w of warnings) out(`warn: exterior.md: ${w}`);
     process.exit(errors.length ? 1 : 0);
   }
-  die('usage: exterior show [--json] | exterior check');
+  die('usage: exterior show | exterior check');
 }
 /* world-model end */
 // Classes that now require a recommendation at ask time: an --approved answer in them approves only as
@@ -32181,8 +32163,6 @@ function dashboardDataRead() {
     // the open graph's shape (graph --shape), its two numbers: the critical path's depth and the width
     graph_shape: graphShapeKept(),
     ooda: collectOoda(),
-    self: selfDashboard(),
-    exterior: (() => { const m = exteriorOnMain(); const d = m && exteriorDoc(m.text); return d?.block ? exteriorDashboard(d.block) : null; })(),
     autonomy,
     autonomy_score: autonomyScore(autonomy, efficiency, awareness),
     threads: threadCounts(),
@@ -60082,9 +60062,9 @@ const HELP_OBSERVE = `Observe and orient
   ask --acks "<finding-kind> <subject>" [--for-days 1-90] --question q --recommendation Yes|No   ask the owner to set a live finding aside: the kit writes Yes and No; only the owner's own Yes (their pick, or their own terminal; never chat or a thread) sets it aside, for those days (default 30), ending early if its severity rises, its detail changes beyond its clock, or it is asked about again
   timeline <ticket-id> [--json]   the ticket and every log line, review and file that bears on it
   governance [--json]   the kit's governance and process files and the project's strategy, Self and exterior: title, last change, changed here
-  self show [--json]   main's project/self.md, what the project is, printed as it is; --json is the dashboard's self block, null when not drafted or plain (self@2)
+  self show   main's project/self.md, what the project is, printed as it is, either version; "not drafted yet" when main has none
   self check   the working tree's self.md against self@2 (a plain document; a fenced self block is refused), each part link on disk, its world first (its first ## section the world, with an Enterprise: line and a Scale: micro, mid or macro line), and the names rule; errors exit 1, warnings don't
-  exterior show [--json] | exterior check   show: main's project/exterior.md, what the project relates to, printed as it is (--json a version 1 block's dashboard data, else null); check: the working tree's draft against exterior@2 (a version 1 block refused), its dated sources, and on a repo not known to be private the names rule (a heading of any form refused: one of level 3 to 6 not named whole, or a # or ## one holding a capitalised word but Exterior, or a link host, not named whole, in origin main's strategy or dependency names, or a # or ## or HTML one holding raw HTML, a character reference, an invisible or control character, a lone mark, ~~, [ or ], since a top-level heading must be plain text; each other capitalised word and link host held until named on the chore); errors exit 1
+  exterior show | exterior check   show: main's project/exterior.md, what the project relates to, printed as it is; check: the working tree's draft against exterior@2 (a version 1 block refused), its dated sources, and on a repo not known to be private the names rule (a heading of any form refused: one of level 3 to 6 not named whole, or a # or ## one holding a capitalised word but Exterior, or a link host, not named whole, in origin main's strategy or dependency names, or a # or ## or HTML one holding raw HTML, a character reference, an invisible or control character, a lone mark, ~~, [ or ], since a top-level heading must be plain text; each other capitalised word and link host held until named on the chore); errors exit 1
   knowledge [--status s] [--kind k] [--kit] | knowledge --for <ticket|feature|class> | knowledge add|set … [--kit [on|off]] (--kit: the supervisor's tag on its own entry, "this would hold for any project", for the box's operator; it grants nothing) [--for-owner --plain "<words>"] (a lesson that would change something the owner set waits for them, its plain line first; any other the supervisor keeps itself)
   search "<words>" [--type <log type>|doc]… [--since <date>] [--limit n] [--json]   what the project already wrote about it, best first, quoted as data (supervisor.md §6)
   problem [--all] | problem add --title t --severity n [--risk] [--threatens g…] | problem set <id> …`;
