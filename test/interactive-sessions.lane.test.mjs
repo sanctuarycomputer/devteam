@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { PORTS, freePort, hasTmux, startDashboard, threadsFixture, until, write } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { fakeApp } from './lib/dashboard-page.mjs';
+import { ecKeys } from './lib/jwk.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const J = JSON.stringify;
@@ -48,8 +49,7 @@ function cbor(v) {
   throw new Error(`cbor: ${typeof v}`);
 }
 function authenticator() {
-  const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const jwk = publicKey.export({ format: 'jwk' });
+  const { jwk } = ecKeys();
   const cose = new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x, 'base64url')], [-3, Buffer.from(jwk.y, 'base64url')]]);
   const id = crypto.randomBytes(16);
   return {
