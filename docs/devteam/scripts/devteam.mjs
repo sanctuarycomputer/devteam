@@ -6804,10 +6804,10 @@ const paneKey = (target) => sh('tmux', ['display-message', '-p', '-t', target, '
 // IT-2: a thread session's input box with someone's words in it (typed in its Terminal, not sent):
 // nothing of the kit's is typed there, so no Enter of the kit's ever sends them with a turn. Read with
 // its colours, as paneState reads a box: the last two rules near the bottom, the prompt mark on the
-// first line between them, and what is typed there up to any dim text (the harness's own suggestion,
+// first line between them, and what is typed there less any dim text (the harness's own suggestion,
 // never anyone's words). An agent that draws no rules: its last line, the bare mark and what follows
 // it. Fails closed: a box the kit can't read so (no mark where the box starts, a draft taller than the
-// pane, its mark scrolled away, no box at all, no capture) is taken, never empty.
+// pane, its mark scrolled away, a rule typed in a draft, no box at all, no capture) is taken, never empty.
 const sessionLineTaken = (target, text = null) => {
   if (text === null) {
     try { text = execFileSync('tmux', ['-u', 'capture-pane', '-e', '-p', '-J', '-t', target], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: TMUX_TIMEOUT_MS }); } catch { return true; }
@@ -6820,9 +6820,9 @@ const sessionLineTaken = (target, text = null) => {
   const typed = (i, end) => {
     const first = raw[i];
     const at = first.indexOf(plain[i].trim()[0]);
-    const words = [first.slice(at + 1), ...raw.slice(i + 1, end)].join('\n');
-    const dim = words.indexOf('\x1b[2m');
-    return plainText(dim === -1 ? words : words.slice(0, dim)).trim() !== '';
+    // each dim run (an SGR with 2 in it, to the next reset) dropped: all else is words, before it or after
+    const words = [first.slice(at + 1), ...raw.slice(i + 1, end)].join('\n').replace(/\x1b\[(?:[\d;]*;)?2(?:;[\d;]*)?m[\s\S]*?(?=\x1b\[(?:[\d;]*;)?(?:0|22)?(?:;[\d;]*)?m|$)/g, '');
+    return plainText(words).trim() !== '';
   };
   const rules = filled.filter((i) => ANY_RULE.test(plain[i]));
   const b = rules.at(-1);
@@ -6830,6 +6830,10 @@ const sessionLineTaken = (target, text = null) => {
   if (rules.length >= 2 && filled.filter((i) => i > b).length <= HINT_LINES_MAX) {
     const a = rules.at(-2);
     const top = filled.find((i) => i > a && i < b);
+    // a box's own rules start and end alike, and no prompt line sits on its top one: a rule in a draft is no box's top
+    const edge = (i) => `${plain[i].length - plain[i].trimStart().length} ${plain[i].trim().length}`;
+    const above = filled.filter((i) => i < a).at(-1);
+    if (edge(a) !== edge(b) || (above !== undefined && PANE_INPUT.test(plain[above].trim()))) return true;
     if (top === undefined || !PANE_INPUT.test(plain[top].trim())) return true;
     return typed(top, b);
   }
@@ -6975,9 +6979,10 @@ function flushHeld(key, { release = false } = {}) {
         // typed anyway for the harness's input box to queue (a prompt the kit can't read would leave an
         // open floor forever)
         // Neither while someone's words are in the session's input box (typed in its Terminal, not
-        // sent), nor within the floor's settle: the kit presses Enter on nobody's text but the turn's
+        // sent), nor within the floor's settle: the kit presses Enter on nobody's text but the turn's,
+        // and on a kit line held there (a send, a relay) not while words are in the box either
         const screen = paneScreen(pane.target);
-        if (rec.session_busy === true && sessionLineTaken(pane.target)) return false;
+        if ((rec.session_busy === true || /:session-t-/.test(key)) && sessionLineTaken(pane.target)) return false;
         const lifts = rec.session_busy === true && heldAge(n) > SESSION_HOLD_MAX_MS && !sessionFloorFresh(pane.target);
         if (outer && ownerLineOpen(pane.target)) {
           if (!lifts) return false;
@@ -16879,15 +16884,12 @@ function subjectProblem(s) {
   }
   return null;
 }
-// IT-2 (interactive threads, Pointing): a spot, what the owner shift-clicked in an artifact or a running
-// preview. Only those two kinds are spots, checked by the same code as any subject: a thread whose subject
-// is one has it as spot 1, and an owner's turn may carry a new one in its own `spot` field.
+// IT-2 (Pointing): a spot, what the owner shift-clicked in an artifact or a preview, checked as any subject is:
+// a thread whose subject is one has it as spot 1; an owner's turn may carry a new one in its own `spot` field.
 const isSpot = (s) => isObj(s) && (s.kind === 'artifact' || s.kind === 'preview');
 const spotProblem = (s) => subjectProblem(s) ?? (isSpot(s) ? null : "a spot is an artifact's or a preview's element (kind artifact or preview)");
-// A thread's spots (a thread view's), numbered in the order they appear: its subject when that is a spot,
-// with its first turn, then each owner turn's own. [{ n, turn, spot, own }]: own, the turn's field.
-// The numbers never shift: a subject that is a spot is never moved (a reply's --made is refused on an
-// artifact's or a preview's note), and one that isn't never becomes one.
+// A thread view's spots [{ n, turn, spot, own }], numbered as they appear: its subject when one (own false), then
+// each owner turn's own. Never renumbered: a spot subject never moves (--made is refused there), nor does one become it.
 function viewSpots(v) {
   const spots = isSpot(v.subject) ? [{ n: 1, turn: v.turns[0]?.id ?? null, spot: v.subject, own: false }] : [];
   for (const u of v.turns) if (u.by === 'owner' && u.spot) spots.push({ n: spots.length + 1, turn: u.id, spot: u.spot, own: true });
@@ -17326,11 +17328,8 @@ function deliverOwnerTurn(t, text, files, pane = supervisorTarget(), mark = null
 }
 // The line an owner's turn is typed as (deliverOwnerTurn), also what is held for a suspended session.
 // A turn a computer posted (mark, kit-74) says which, its label flattened as the words are, and that it
-// is not a ruling unless its grant may act for the owner.
-// IT-2: into a thread's own session's pane (at, from sessionTurnAt), the turn's id after the thread's,
-// and the spot it points at by its own kind and id and its number ("(new)" on the turn that brought
-// it); nothing the page wrote (the selector, the element's text, a route) and no picture: the session
-// reads those with thread show. Every other pane's line is as before.
+// is not a ruling unless its grant may act for the owner. IT-2, in a thread's own session (at, sessionTurnAt):
+// the turn's id, and its spot by kind, id and number ("(new)" on the turn that brought it); never what the page wrote.
 function ownerTurnLine(t, text, files, mark = null, at = null) {
   const flat = text.replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim();
   const said = Buffer.byteLength(flat) > OWNER_TURN_TYPED ? `${capBytes(flat, OWNER_TURN_TYPED)}…` : `${flat} (whole)`;
@@ -17606,7 +17605,7 @@ function cmdThread() {
     try { given = JSON.parse(fs.readFileSync(0, 'utf8') || 'null'); } catch {}
     const p = isObj(given) ? given.proof : null;
     const no = (w) => die(`thread ${sub}: the gateway's signature on this turn doesn't hold: ${w}; nothing was written`);
-    const w = ownerTurnProofProblem(p);
+    const w = ownerTurnProofProblem(p, Date.now(), `thread-${sub}`);
     if (w) no(w);
     const body = proofBody(p);
     let want = null;
@@ -17614,7 +17613,7 @@ function cmdThread() {
     if (!want || JSON.stringify(want) !== JSON.stringify([command, ...argv])) no('the gateway signed another press than this one');
     if (p.port !== ownDashboardPort()) no('that signature is for another dashboard');
     if ([...readLog().objects.values()].some((o) => ['turn', 'thread'].includes(o.type) && o.proof?.nonce === p.nonce)) no('that press was taken already');
-    return { port: p.port, ts: p.ts, nonce: p.nonce, sig: p.sig, body: p.body };
+    return { port: p.port, ts: p.ts, nonce: p.nonce, sig: p.sig, body: p.body, route: `thread-${sub}` };
   };
   // a proof kept only where the line still fits the log's line limit: a long turn with files may not,
   // and is then kept unsigned, saying so
@@ -17691,8 +17690,7 @@ function cmdThread() {
     warn(`the gateway's signature on this ${line.type} doesn't fit in one log line beside its words, so it is kept unsigned: it won't settle an owner's-word question (say it in fewer words to bind it)`);
     return line;
   };
-  // IT-2: an owner's turn for a thread's own session (deliver types only signed turns there), or with a spot, keeps
-  // the signature whole: each line it writes fits with the proof, or it is refused before anything is written
+  // IT-2: an owner's turn for a thread's session (only signed ones are typed there) or with a spot fits with its proof, or is refused
   const keptSigned = (by, proof, route, spot) => by === 'owner' && (!!spot || (!!proof && route?.to === 'session'));
   const fitsSigned = (lines, proof, spot, by) => lines.map((l) => (proof ? { ...l, proof } : l)).filter((full) => !lineFits(full, by)).slice(0, 1).forEach((full) => {
     const over = (Buffer.byteLength(`${JSON.stringify(logLineFor(full, by, `${SCHEMA['x-id'].prefix[full.type]}-00000000-000000000-${by}`))}\n`) - LINE_MAX).toLocaleString('en-US');
@@ -17726,8 +17724,7 @@ function cmdThread() {
     // pane's typing lock, as every kit write is (typeNow, flushHeld).
     if (route.to === 'session' && writerClass(route.session) === 'session') {
       const who = sessionWords(route.session);
-      // IT-2: the one gate to a thread's own session (new, say, reopen; a resend types nothing): where a gateway signs
-      // owner turns, only one it signed (signedTurnProblem, on the line as logged) is typed or held there. Off the box, none is
+      // IT-2: the one gate to a thread's own session: where a gateway signs, only a turn it signed (as logged) is typed or held
       if (threadsNeedGateway()) {
         const unsigned = (dropLogCache(), signedTurnProblem(readLog().objects.get(u?.id) ?? { ...u, proof: null }));
         if (unsigned) return `not delivered: ${who} is typed only the owner's turns the gateway signed, and this one isn't (${unsigned}); it stays in the thread, and the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
@@ -17735,7 +17732,6 @@ function cmdThread() {
       const r = startThreadSession(t.id);
       const turnMs = (() => { const m = /^u-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(\d{3})-/.exec(String(u?.id ?? '')); return m ? Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6], +m[7]) : Date.now(); })();
       const key = `${tmuxSession()}:${route.session}`;
-      // IT-2: the turn's id and the spot it points at, for the session (sessionTurnAt)
       const line = ownerTurnLine(t, words, files, turnGrant(u), sessionTurnAt(t, u));
       // no room now (the hard ceiling, a drained or parked fleet, memory at its ceiling): the turn is
       // held for the session's window, said in the thread, and the tick starts the session once there is room
@@ -17750,8 +17746,7 @@ function cmdThread() {
         return `not delivered: ${who} couldn't start (${r.problem}); the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
       }
       const before = heldPending(key);
-      // typed at once only under the pane's typing lock with no owner's floor on it (IT-2: the Terminal tab's), nothing
-      // asked on it and nobody's words in its input box (sessionLineTaken); else held below, once, as a busy session's turn
+      // typed at once under the typing lock with no owner's floor, nothing asked and nobody's words in its box; else held below
       if (!r.made && !r.starting && !before && !threadSessionBusy(r.target)) {
         const now = typeLock.run(r.target, (outer) => !(outer && ownerLineOpen(r.target)) && !paneAsking(r.target) && !sessionLineTaken(r.target) && typeNow(r.target, line, droppedPaths(files)));
         const typed = stamped(u, !now.busy && now.value === true);
@@ -17761,8 +17756,7 @@ function cmdThread() {
       if (!holdLine(key, r.target, line, droppedPaths(files), { session_busy: true }, turnMs)) return `not delivered: ${who}'s terminal didn't take it, and it couldn't be held; the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
       // the owner's next turn releases what was held before it, unless this turn started the session:
       // what is held then came after it
-      // IT-2: and the owner's floor on its pane, under the typing lock, so whoever flushes next types them; never one someone
-      // is typing under now (sessionFloorFresh), nor with their words in its box: no Enter on anyone's text but the turn's
+      // IT-2: and its floor, under the typing lock, unless someone is typing (sessionFloorFresh) or has words in its box
       if (before && !r.made && !r.starting) {
         typeLock.run(r.target, () => !sessionFloorFresh(r.target) && !sessionLineTaken(r.target) && sh('tmux', ['set-option', '-p', '-u', '-t', r.target, '@devteam-owner-floor']));
         flushHeld(key, { release: true });
@@ -46263,8 +46257,9 @@ function typeNow(target, line, paste = null) {
 // The lock busy for 10 s: held outside it (a hold types nothing), 'held-busy'.
 function typeInto(target, line, paste = null) {
   const held = typeLock.run(target, (outer) => {
-    const floor = outer && ownerLineOpen(target);
+    // IT-2: on a thread's own session, words in its input box hold a kit line as the floor does (sessionLineTaken)
     const key = paneKey(target);
+    const floor = outer && (ownerLineOpen(target) || (/:session-t-/.test(key ?? '') && sessionLineTaken(target)));
     if (!key) return floor ? false : typeNow(target, line, paste);
     const asking = paneAsking(target);
     const waits = floor || asking;
@@ -46340,9 +46335,10 @@ const ownerSettingSigned = (port, ts, nonce, body) => Buffer.from(`devteam-owner
 // The owner's own turn in a thread (gateway.mjs, ownerTurnSignature; IT-1): its own name, and the
 // signer's role in the bytes, which the gateway signs for the box's owner alone. fields: the lines a
 // later ticket binds in after the role (IT-3's `merge:` field), as ownerTurnSignature takes them; none
-// is the v1 bytes.
+// is the v1 bytes. IT-2: a turn's route (thread-say, -new, -reopen) is one, so a press for one is never good for another
+// (a press takes it from its command; a kept proof names it, and IT-1's, kept before, none).
 const ownerTurnSigned = (port, ts, nonce, body, fields = []) => Buffer.from(`devteam-owner-turn-v1\n${port}\nowner\n${fields.map((f) => `${f}\n`).join('')}${ts}\n${nonce}\n${sha256(body)}`);
-const ownerTurnProofProblem = (proof, now = Date.now()) => dashboardProofProblem(proof, ownerTurnSigned, now);
+const ownerTurnProofProblem = (proof, now = Date.now(), route = proof?.route) => dashboardProofProblem(proof, (...a) => ownerTurnSigned(...a, route === undefined ? [] : [`route:${route}`]), now);
 const paneProofProblem = (proof, now = Date.now()) => dashboardProofProblem(proof, paneSigned, now);
 const ownerSettingProofProblem = (proof, now = Date.now()) => dashboardProofProblem(proof, ownerSettingSigned, now);
 // Why a dashboard press's proof isn't the gateway's for the bytes `signed` names (null when it is).

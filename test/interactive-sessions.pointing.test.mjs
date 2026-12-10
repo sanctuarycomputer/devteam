@@ -267,7 +267,7 @@ test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: noT
     assert.ok(typed().split(/\r\n|\r|\n/).filter((l) => /after their words/.test(l)).every((l) => l.startsWith(`[devteam thread ${T} turn u-`) && !/other words/.test(l)), typed());
   });
 
-  await t.test("its input box read as paneState reads one: a dim suggestion (machine.tell's fixture) is the harness's own, and the turn is typed; a 20-row and a 40-row draft, or a screen with no box the kit can read, hold it, at 2 minutes too", () => {
+  await t.test("its input box read as paneState reads one: a dim suggestion (machine.tell's fixture) is the harness's own, and the turn is typed; a 20-row and a 40-row draft, words after a dim span, a rule typed in a draft, or a screen with no box the kit can read, hold it, at 2 minutes too, and a kit line (a send, a relay) with it", () => {
     const w = windowOf(T);
     const pane = tmux(['display', '-p', '-t', `=${w}`, '#{pane_id}']).stdout.trim();
     const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -286,6 +286,11 @@ test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: noT
     const said = ok(['thread', 'say', T, '--', 'past the suggestion']);
     assert.ok(until(() => /past the suggestion/.test(typed()), 30000), `typed: ${said} ${typed()}`);
     assert.match(said, /sent to this thread's agent/, said);
+    // a kit line for the session's window (a send, as a relay is) while someone's words are in its box: held
+    // first, so every flush meets it before the turns held after it, and typed only once the box is empty
+    draw(box(`${prompt}someone's draft, not sent`));
+    const kitLine = 'a kit line for the session';
+    assert.match(ok(['send', `session-${T}`, kitLine], { DEVTEAM_ROLE: 'supervisor' }), /recorded and held/);
     // someone's tall draft: 20 rows, the box whole on the screen; 40 rows, taller than the 40-row pane, its
     // first rows and the mark scrolled out of view: held either way, at 2 minutes too
     const holds = [];
@@ -293,6 +298,13 @@ test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: noT
       draw(box(`${prompt}${Array.from({ length: rows }, (_, i) => `row ${i + 1} of someone's draft`).join('\n')}`));
       wait(11000);
       const words = `behind ${rows} rows`;
+      holds.push(words);
+      assert.match(ok(['thread', 'say', T, '--', words]), /held for this thread's agent: someone's words are in its terminal's input box/);
+    }
+    // real words after a dim span (a chip, a placeholder), and a rule then a bare mark typed in a draft: held
+    for (const [inside, words] of [[`${prompt}\x1b[2m[Pasted text #1]\x1b[22m please also do this`, 'behind words after a dim span'], [`${prompt}please delete the branch\n  ${'─'.repeat(40)}\n  >`, 'behind a rule in a draft']]) {
+      draw(box(inside));
+      wait(11000);
       holds.push(words);
       assert.match(ok(['thread', 'say', T, '--', words]), /held for this thread's agent: someone's words are in its terminal's input box/);
     }
@@ -308,11 +320,12 @@ test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: noT
     assert.match(ok(['thread', 'say', T, '--', 'behind no box']), /held for this thread's agent: someone's words are in its terminal's input box \(or it shows no box the kit can read\)/);
     backdate();
     wait(5000);
-    assert.equal(files().length, 4, `all held: ${files().join(', ')}`);
-    assert.ok(holds.every((h) => !typed().includes(h)), `nothing typed: ${typed()}`);
-    // an empty box again: each held turn typed, alone, in order
+    assert.equal(files().length, 7, `all held: ${files().join(', ')}`);
+    assert.ok([kitLine, ...holds].every((h) => !typed().includes(h)), `nothing typed: ${typed()}`);
+    // an empty box again: the kit line and each held turn typed, alone, in order
     draw(box(prompt));
-    assert.ok(until(() => holds.every((h) => typed().includes(h)), 60000), `typed: ${typed()}`);
+    assert.ok(until(() => [kitLine, ...holds].every((h) => typed().includes(h)), 60000), `typed: ${typed()}`);
+    assert.ok(typed().indexOf(kitLine) < typed().indexOf(holds[0]), `the kit line first: ${typed()}`);
     const mine = typed().split(/\r\n|\r|\n/).filter((l) => holds.some((h) => l.includes(h)));
     assert.deepEqual(mine.map((l) => holds.find((h) => l.includes(h))), holds, J(mine));
     assert.ok(mine.every((l) => l.startsWith(`[devteam thread ${T} turn u-`)), J(mine));

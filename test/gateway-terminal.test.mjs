@@ -456,8 +456,11 @@ test('gateway IT-1: the owner\'s turns are signed under their own name with the 
     const r = await B.at(rec, 'POST', route, { cookie: B.owner, body, headers: { ...SAME, ...FORGED } });
     assert.equal(r.status, 200, `${route}: ${r.text}`);
     const h = B.rec.at(-1).h;
-    const bytes = (role) => Buffer.from(`devteam-owner-turn-v1\n${REC}\n${role}\n${h['x-devteam-gateway-ts']}\n${h['x-devteam-gateway-nonce']}\n${sha(Buffer.from(body)).toString('hex')}`);
-    assert.equal(verifies(pub, bytes('owner'), h), true, `${route}: the owner's, signed under devteam-owner-turn-v1 with the role`);
+    // IT-2: the route a field after the role (route:thread-say and so on), so a say's proof is never a reopen's
+    const bytes = (role, at = route) => Buffer.from(`devteam-owner-turn-v1\n${REC}\n${role}\nroute:${at.slice(5)}\n${h['x-devteam-gateway-ts']}\n${h['x-devteam-gateway-nonce']}\n${sha(Buffer.from(body)).toString('hex')}`);
+    assert.equal(verifies(pub, bytes('owner'), h), true, `${route}: the owner's, signed under devteam-owner-turn-v1 with the role and the route`);
+    for (const other of ['/api/thread-say', '/api/thread-new', '/api/thread-reopen'].filter((x) => x !== route)) assert.equal(verifies(pub, bytes('owner', other), h), false, `${route}: never good for ${other}`);
+    assert.equal(verifies(pub, Buffer.from(`devteam-owner-turn-v1\n${REC}\nowner\n${h['x-devteam-gateway-ts']}\n${h['x-devteam-gateway-nonce']}\n${sha(Buffer.from(body)).toString('hex')}`), h), false, `${route}: the route is in the signed bytes`);
     assert.equal(verifies(pub, Buffer.from(`devteam-owner-setting-v1\n${REC}\n${h['x-devteam-gateway-ts']}\n${h['x-devteam-gateway-nonce']}\n${sha(Buffer.from(body)).toString('hex')}`), h), false, `${route}: never good as a Settings Save`);
     assert.equal(verifies(pub, bytes('member'), h), false, `${route}: the role is in the signed bytes`);
     B.rec.length = 0;

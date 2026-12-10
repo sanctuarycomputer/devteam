@@ -345,8 +345,8 @@ export function ownerSettingSignature(privateKeyPem, port, body, ts = Date.now()
 }
 // The same for the owner's own turn in one of an instance's threads (/api/thread-say, /api/thread-new;
 // interactive threads IT-1): its own name, and the signer's role in the signed bytes, so the proof the
-// kit keeps on the turn line says whose press it was. Signed only for the box's owner; anyone else's
-// turn goes on unsigned.
+// kit keeps on the turn line says whose press it was (IT-2: and the route, `route:thread-say` and so on,
+// as a field). Signed only for the box's owner; anyone else's turn goes on unsigned.
 // fields: lines a later ticket binds into the signed bytes after the role (IT-3's `merge:<pr> <sha>`),
 // one per line; none, the default, signs the v1 bytes unchanged
 export function ownerTurnSignature(privateKeyPem, port, body, ts = Date.now(), nonce = b64u(crypto.randomBytes(24)), fields = []) {
@@ -4116,7 +4116,7 @@ export function createGateway(opts = {}) {
         const prefix = req.method === 'GET' && ['iframe', 'document'].includes(req.headers['sec-fetch-dest']) && ['same-origin', 'none'].includes(req.headers['sec-fetch-site']) ? ARTIFACT.exec(rawPath)?.[0] : null;
         if (prefix) return redirect(res, `${capFor(label, port, prefix, session)}${req.url}`);
         if (req.method === 'POST' && Object.hasOwn(SIGNED_POSTS, rawPath)) return signedPost(req, res, port, own, rawPath, SIGNED_POSTS[rawPath], personH, levelOf(person));
-        if (req.method === 'POST' && OWNER_TURN_POSTS.has(rawPath) && isOwner(person)) return signedPost(req, res, port, own, rawPath, ownerTurnSignature, personH, levelOf(person));
+        if (req.method === 'POST' && OWNER_TURN_POSTS.has(rawPath) && isOwner(person)) return signedPost(req, res, port, own, rawPath, (k, p, d) => ownerTurnSignature(k, p, d, undefined, undefined, [`route:${rawPath.slice(5)}`]), personH, levelOf(person));
         const termSigner = req.method === 'POST' ? termPost(p) : null;
         if (termSigner) return signedPost(req, res, port, own, p, termSigner, personH, levelOf(person), termCap(res));
         // the viewer, by its path as the kit resolves it: the box may frame it only under the wrapper's grant
