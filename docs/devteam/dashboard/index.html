@@ -13599,7 +13599,13 @@ const tlCardFrame = () => `<div class="tl-head"><span class="tl-title" id="tl-c-
 function tlCtx(s, title, note) {
   // inside a question's view the view's own card is above
   if (tlEl('tl-card')?.parentElement?.classList.contains('qv-chat-slot')) return '';
-  if (s) return sjCard(s, TL.open ? TL.threads.find((x) => x.id === TL.open) ?? null : null, { note, fallback: title });
+  const th = TL.open ? TL.threads.find((x) => x.id === TL.open) ?? null : null;
+  // kit-761: a thread that took what a reply made as its subject says what it was first about, under the new subject's card
+  const f = th?.made ? th.first_subject : undefined;
+  // its title is still the first subject's, so the card's "changed since" (title against the new subject's) means nothing
+  if (th?.made) note = String(note ?? '').split(' · ').filter((x) => x !== 'changed since').join(' · ');
+  const was = f === undefined ? '' : `<div class="tl-ctx-was small muted">First about: ${!f ? 'nothing in particular' : f.kind === 'item' && typeof f.ref === 'string' && f.ref.includes(':') ? tlRef(f.ref) : esc(String(f.quote || f.view || f.kind || ''))}</div>`;
+  if (s) return sjCard(s, th, { note, fallback: title }) + was;
   return `<div class="tl-ctx tl-ctx-line"><i class="icon-message-circle" aria-hidden="true"></i><b>${esc(title)}</b><span class="muted small">no subject${note ? ` · ${esc(note)}` : ''}</span></div>`;
 }
 // What a supervisor turn did, as links: "Goal Launch checkout", "Ticket …", "Act open it".
