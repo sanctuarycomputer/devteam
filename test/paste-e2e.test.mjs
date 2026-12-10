@@ -7,7 +7,7 @@
 // test/gateway-paste.test.mjs has it; the Supervisor tab's pane is a prompt loop, as test/terminal-e2e.test.mjs has
 // it. Each surface's own test (kit-690, kit-691, kit-692) holds its own rules; this file runs one list of cases
 // through all three and checks they agree with the design's table. Skipped where Chrome can't be driven.
-// Ports: +2 the gateway's stand-in hub, +50 the box's dashboard (PORTS is this process's own block).
+// Ports: +2 the gateway's stand-in hub, +50 the box's dashboard, +51 a stand-in instance (beta), both in the gateway's instance block (PORTS is this process's own block).
 // Run: node --test --test-concurrency=1 test/paste-e2e.test.mjs (Node 22 or later, and Chrome), a throwaway HOME.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,12 +17,14 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { PORTS, freePort, startDashboard, until, write } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { termFixture } from './lib/terminal-server-fixture.mjs';
 
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 240000 };
 const J = JSON.stringify;
+const here = path.dirname(fileURLToPath(import.meta.url));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // The gateway reads its hub port and instance block once, as it loads (test/terminal-e2e.test.mjs): set for the
@@ -214,7 +216,14 @@ const theBox = () => (shared ??= (async () => {
   const T = termFixture('paste-e2e');
   cleanups.push(() => T.done());
   const s = promptLoop(T);
-  const hub = http.createServer((q, r) => { q.resume(); r.writeHead(200, { 'content-type': 'application/json' }); r.end(J({ hub: 1, instances: [{ devteam: 1, name: 'alpha', root: T.root, port: BOX_DASH }] })); });
+  // beta: a stand-in instance whose requests the test answers by hand (the page-gone test), each kept as it comes
+  const late = { asked: [] };
+  late.server = http.createServer((q, r) => { q.resume(); late.asked.push({ q, r }); });
+  const latePort = await listen(late.server, BOX_DASH + 1);
+  cleanups.push(() => closeAll(late.server));
+  const betaRoot = path.join(scratch, 'beta');
+  fs.mkdirSync(betaRoot, { recursive: true });
+  const hub = http.createServer((q, r) => { q.resume(); r.writeHead(200, { 'content-type': 'application/json' }); r.end(J({ hub: 1, instances: [{ devteam: 1, name: 'alpha', root: T.root, port: BOX_DASH }, { devteam: 1, name: 'beta', root: betaRoot, port: latePort }] })); });
   await listen(hub, GW_HUB);
   cleanups.push(() => closeAll(hub));
   const port = await freePort();
@@ -271,7 +280,7 @@ const theBox = () => (shared ??= (async () => {
   assert.ok(thread, `the thread's id: ${made.out}`);
   const chrome = await openChrome();
   cleanups.push(() => chrome.close());
-  return { T, s, g, port, host, alpha, term: `term.${host}`, at, owner, view: u64(tok), uploads, thread, chrome };
+  return { T, s, g, port, host, alpha, term: `term.${host}`, at, owner, view: u64(tok), uploads, thread, chrome, late };
 })());
 
 // ---- pages ----
@@ -564,4 +573,48 @@ test('paste e2e view: a View session\'s POST /upload is refused, on the project\
   assert.equal(own.status, 200, `the owner's upload: ${own.text}`);
   const added = stored(B.uploads).filter((f) => !before.includes(f));
   assert.deepEqual(added.map((f) => path.basename(f)), ['owner.png'], 'nothing of View\'s stored');
+});
+
+// --- the gateway's pipelines (ruling d-20261210-091722981): a page gone before its answer --------------------------
+// Node 24 throws, uncaught (ERR_STREAM_UNABLE_TO_PIPE), when a pipeline starts into a stream already destroyed; Node 22
+// only calls back. The owner's post is signed and relayed (signedPost); the instance answers only once the browser's
+// connection has closed at the gateway, so the gateway's answer goes to a response already gone.
+test('paste e2e page gone: an owner\'s post whose page has gone before the box answers ends quietly at the gateway (its upstream let go, no uncaught error on Node 24), and the gateway still answers', CHROME, async () => {
+  const B = await theBox();
+  const beta = `beta.${B.host}`;
+  const n = B.late.asked.length;
+  // the browser's connection, as the gateway's server holds it
+  const all = sockets.get(B.g.server);
+  const before = new Set(all);
+  const c = http.request({ host: '127.0.0.1', port: B.port, agent: false, method: 'POST', path: '/api/thread-say', setHost: false, headers: { host: beta, origin: `http://${beta}`, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', cookie: `devteam_session=${B.owner}` } });
+  c.on('error', () => {});
+  // an answer before the relay is a refusal: kept, for the failure's words
+  let early = null;
+  c.on('response', (x) => { const b = []; x.on('data', (d) => b.push(d)); x.on('end', () => { early = `${x.statusCode} ${Buffer.concat(b)}`; }); });
+  c.end(J({ thread: 't-1', text: 'hello' }));
+  await until(() => B.late.asked.length > n || early !== null, 'beta asked: the gateway relayed the post');
+  assert.equal(early, null, 'the gateway relayed the post, not answered it');
+  const { q, r } = B.late.asked[n];
+  assert.ok(q.headers['x-devteam-gateway-sig'], `the owner's turn, signed by the gateway: ${J(Object.keys(q.headers))}`);
+  const mine = [...all].filter((x) => !before.has(x));
+  assert.equal(mine.length, 1, 'the browser\'s one connection');
+  c.destroy();
+  await until(() => mine[0].destroyed && !all.has(mine[0]), 'the gateway saw the browser go');
+  // now the box answers, to a response already gone
+  r.writeHead(200, { 'content-type': 'application/json' });
+  r.write('{"ok":');
+  // the gateway lets go of it: the relay's upstream closed, not left open
+  await until(() => r.socket === null || r.socket.destroyed || r.destroyed, 'the gateway let go of the upstream answer');
+  // and the gateway answers the next request
+  const next = await B.at(B.alpha, 'GET', '/api/term/supervisor/screen', { cookie: `devteam_session=${B.owner}`, headers: { 'sec-fetch-site': 'same-origin' } });
+  assert.equal(next.status, 200, next.text);
+});
+
+test('paste e2e page gone: every pipeline in the gateway goes through its guard (pipeQuiet), none on its own', () => {
+  const src = fs.readFileSync(path.join(here, '..', 'cloud', 'gateway.mjs'), 'utf8');
+  const calls = src.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => /\bpipeline\(/.test(l) && !/^\s*\/\//.test(l));
+  assert.equal(calls.length, 1, `one pipeline call, in pipeQuiet: ${J(calls)}`);
+  const body = src.slice(src.indexOf('function pipeQuiet(src, dest) {'), src.indexOf('\n}\n', src.indexOf('function pipeQuiet(src, dest) {')));
+  assert.ok(body.includes('if (dest.destroyed) { src.destroy(); return; }'), `pipeQuiet starts no pipeline into a destroyed stream: ${body}`);
+  assert.ok((src.match(/\bpipeQuiet\(/g) ?? []).length >= 12, 'pipeQuiet at each of the eleven sites');
 });
