@@ -4,7 +4,7 @@
 // kit-1128: kit-715's lines (36c3fc12, index.html:11074-11336): a question's own thread mounted in its view
 // (tlCardBody's qv, tlPlaceCard's parking, tlCard's slot and the card kept by reference, TL.cardEl), and kit-1125's
 // askDraw() after the frame is rebuilt (b3db855b).
-import { ASK_DRAWN, ASK_NOTE_MS, TL_SEEN, askArmed, askEscCancels, askShown, tlDraftKey, tlHeld, tlOpenWarn, tlPinsInto, tsMint, cutOutcome } from '../../lib/thread-rules';
+import { ASK_DRAWN, ASK_NOTE_MS, TL_SEEN, askArmed, askEscCancels, askShown, tlDraftKey, tlHeld, tlOpenWarn, tlPinsInto, qNowAnswer, tsMint, cutOutcome } from '../../lib/thread-rules';
 import { chipsHtml, compoundBox, drawPills, filesWords, isFilled, moveAttach, putAttach, sendable, takeAttach } from '../attachments';
 import { MAC } from '../attachments/compound-box';
 import { attachmentsState } from '../attachments/state';
@@ -36,10 +36,11 @@ export function tlQuestion(q: Loose, reasonText: Loose) {
   const said = q.status === 'open' && !open ? dataAnswered(q.id) : null;
   if (said) return tlDone(q, said);
   if (q.status === 'open') return `<div class="card small tl-q"><b>${qinline(q.question, q.links)}</b><div class="meta"><a class="linkish" href="#q/${encodeURIComponent(q.id)}">Answer it in the Inbox</a></div></div>`;
-  return tlDone(q, q);
+  // a detail question's answer now is the page's to say (round 15, AD3)
+  return tlDone(q, q.detail ? dataAnswered(q.id) ?? q : q);
 }
 // A question that isn't open, with its answer and where from as a (the thread's copy, or the page's data) has them.
-export const tlDone = (q: Loose, a: Loose) => `<div class="card small tl-q"><div>${qinline(q.question, q.links)}</div>${a.answer ? `<div><b>${esc(a.answer)}</b></div>` : ''}<div class="meta">${esc(a.status === 'answered' ? `answered ${(wordsState.CHANNEL_WORDS as Loose)[a.channel] || ''}` : a.status)}</div></div>`;
+export const tlDone = (q: Loose, a: Loose) => `<div class="card small tl-q"><div>${qinline(q.question, q.links)}</div>${qNowAnswer(a) ? `<div><b>${esc(qNowAnswer(a))}</b></div>` : ''}<div class="meta">${esc(a.detail_closed ? (a.detail_closed.from === 'parked' ? (a.detail_closed.let_go ? 'set aside: its goal was let go' : 'set aside while its goal is parked') : `closed unanswered: went with ${a.detail_closed.went_with}`) : a.status === 'answered' ? `answered ${(wordsState.CHANNEL_WORDS as Loose)[a.channel] || ''}` : a.status)}</div></div>`;
 // A turn's words, or the question it asks.
 export function tlTurnBody(u: Loose, t: Loose) {
   const q = u.question ? t.questions.find((x: Loose) => x.id === u.question) : null;
@@ -117,7 +118,7 @@ export function tlCardBody(t: Loose) {
   ].filter(Boolean).join('');
   draw(box0.children[0], check ? '' : above);
   // (named by note and mark: another's block is always a new one, never this one under the pointer)
-  draw(box0.children[1], !check ? '' : `<div class="tl-addr" data-for="${esc(`${t.id} ${check.at}`)}"><div class="tl-words"><div class="tl-said"></div><div class="by">${t.check === 'addressed' ? `Addressed by ${esc(check.by)}${sha}` : 'Proposed by the supervisor'}</div><div class="tx">${esc(t.check === 'addressed' ? check.note : check.outcome)}</div>${tlOpenWarn(t)}<div class="tl-pic"></div></div><div class="row-inline">${(avShowMe as Loose).to(t) ? `<button type="button" class="ghost" data-tl-show="${esc(t.id)}">Show me</button>` : ''}<button type="button" data-tl-accept class="waiting" title="Read it first">Resolve</button></div></div>`);
+  draw(box0.children[1], !check ? '' : `<div class="tl-addr" data-for="${esc(`${t.id} ${check.at}`)}"><div class="tl-words"><div class="tl-said"></div><div class="by">${t.check === 'addressed' ? `Addressed by ${esc(check.by)}${sha}` : 'Proposed by the supervisor'}</div><div class="tx">${esc(t.check === 'addressed' ? check.note : check.outcome)}</div>${tlOpenWarn(t, (q: Loose) => !!dataAnswered(q.id))}<div class="tl-pic"></div></div><div class="row-inline">${(avShowMe as Loose).to(t) ? `<button type="button" class="ghost" data-tl-show="${esc(t.id)}">Show me</button>` : ''}<button type="button" data-tl-accept class="waiting" title="Read it first">Resolve</button></div></div>`);
   if (check) {
     draw(box0.querySelector('.tl-said'), above);
     draw(box0.querySelector('.tl-pic'), tShot(t));
@@ -441,7 +442,7 @@ export const tlReady = (t: Loose) => { const p = tlProposal(t); return p ? `<div
 // The resolve side (kit-714, D3, D11): Back at its top left, the proposal, the outcome box with one button to its
 // right and, under it, the bytes left. The button reads Accept (data-tl-accept) or Resolve (data-tl-resolve-go), as
 // tlBarBtn keeps it. Declining is Back, then a turn.
-export const tlResolveForm = (t: Loose) => `<div class="tl-ready"><div class="tl-res-h"><button type="button" class="ghost" data-tl-resolve-cancel><i class="icon-arrow-left" aria-hidden="true"></i>Back</button></div>${tlReady(t)}${tlOpenWarn(t)}${compoundBox({ key: `res:${t.id}`, field: `<textarea id="tl-outcome" rows="1" placeholder="${tlProposal(t) ? 'Accept, or write your own outcome' : 'The outcome, in a line'}"></textarea>`, button: tlProposal(t) ? '<button type="button" data-tl-accept>Accept</button>' : '<button type="button" data-tl-resolve-go>Resolve</button>' })}<div class="small dim" id="tl-res-bytes"></div></div>`;
+export const tlResolveForm = (t: Loose) => `<div class="tl-ready"><div class="tl-res-h"><button type="button" class="ghost" data-tl-resolve-cancel><i class="icon-arrow-left" aria-hidden="true"></i>Back</button></div>${tlReady(t)}${tlOpenWarn(t, (q: Loose) => !!dataAnswered(q.id))}${compoundBox({ key: `res:${t.id}`, field: `<textarea id="tl-outcome" rows="1" placeholder="${tlProposal(t) ? 'Accept, or write your own outcome' : 'The outcome, in a line'}"></textarea>`, button: tlProposal(t) ? '<button type="button" data-tl-accept>Accept</button>' : '<button type="button" data-tl-resolve-go>Resolve</button>' })}<div class="small dim" id="tl-res-bytes"></div></div>`;
 // The outcome as the server takes it is cut by cutOutcome (lib/thread-rules). Resolve: with files in the box, they go
 // first as the owner's turn (thread-resolve takes none; ruling m-20261130-011910780), and the thread is resolved
 // only once the server took that turn. A refused turn resolves nothing: the form opens again with what was typed and

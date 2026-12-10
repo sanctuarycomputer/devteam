@@ -243,6 +243,52 @@ try {
   /* (@9) others' cursors: one layer over the page that takes no pointer; a cursor styles itself, so a layer inside .no-shell draws the same */
   :where(.shell) .pres-layer:not(:where(.no-shell, .no-shell *)) { position: fixed; inset: 0; z-index: 29; overflow: hidden; pointer-events: none; }
   /* devteam-layout end */
+  /* devteam-flash-css start */
+  /* The flash bar and the toast (flash@1, test/contracts/flash.md), byte-identical in index.html and hub.html.
+     A zone (.flashes) is in the page's flow under its header, so a bar pushes the page down; bindFlash gives it
+     the header's side padding (--fl-pad-l, --fl-pad-r) and height (--flash-bar-h). Its buttons are the
+     header's 28 px bordered ones, styled here at a specificity no page rule for a bare button reaches. */
+  .flashes { flex: none; min-width: 0; }
+  .flash { --c: var(--blue); --cf: var(--blue-fg); position: relative; box-sizing: border-box; height: var(--flash-bar-h, var(--bar-h)); display: flex; align-items: center; gap: 10px; padding: 0 var(--fl-pad-r, var(--header-pad)) 0 var(--fl-pad-l, var(--header-pad)); background: color-mix(in srgb, var(--c) 7%, var(--bg)); border-bottom: 1px solid color-mix(in srgb, var(--c) 28%, var(--line)); overflow: hidden; color: var(--fg); font: 13px/18px var(--sans); text-align: left; }
+  .flash.error { --c: var(--red); --cf: var(--red-fg); }
+  .flash.warning { --c: var(--amber); --cf: var(--amber-fg); }
+  .flash.success { --c: var(--green); --cf: var(--green-fg); }
+  .flash.new { animation: fl-in var(--dur) var(--ease); }
+  .flash .fl-i { width: 15px; height: 15px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .flash > .fl-i { color: var(--cf); }
+  .flash .fl-tx { flex: 1; min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+  .flash .fl-tx b { font-weight: 600; }
+  .flash .fl-tx .fl-d { color: var(--fg-2); }
+  .flash .fl-acts { flex: none; display: flex; align-items: center; gap: 4px; }
+  .flashes .flash .fl-b { box-sizing: border-box; height: 28px; margin: 0; padding: 0 10px; border-radius: 6px; border: 1px solid var(--line-2); background: var(--surface); color: var(--fg); font: 500 12px/1 var(--sans); display: inline-flex; align-items: center; justify-content: center; white-space: nowrap; cursor: pointer; opacity: 1; transition: background .12s; }
+  .flashes .flash .fl-b:hover { background: var(--hover); }
+  .flashes .flash .fl-b:disabled { opacity: .6; cursor: default; }
+  .flashes .flash .fl-b:focus-visible, .flash.sum:focus-visible { outline: 2px solid var(--blue-fg); outline-offset: -2px; }
+  .flashes .flash .fl-x { width: 28px; padding: 0; color: var(--fg-2); font-size: 15px; }
+  .flash .fl-timer { position: absolute; left: 0; bottom: 0; width: 100%; height: 2px; background: var(--cf); opacity: .5; transform-origin: left; animation: fl-shrink linear forwards; }
+  .flash:hover .fl-timer { animation-play-state: paused; }
+  .flash.sum { cursor: pointer; }
+  .flash.sum .fl-chev { display: inline-block; vertical-align: -3px; margin-left: 4px; color: var(--fg-2); transition: transform var(--dur) var(--ease); }
+  .flash.sum.open .fl-chev { transform: rotate(180deg); }
+  .flashes .fl-list { max-height: min(calc(var(--flash-bar-h, var(--bar-h)) * 4), 30vh); overflow-y: auto; }
+  .flashes .fl-more { margin: 0; padding: 8px var(--fl-pad-r, var(--header-pad)) 8px var(--fl-pad-l, var(--header-pad)); max-height: calc(9 * 18px + 16px); overflow: auto; font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); background: var(--well); border-bottom: 1px solid var(--line); }
+  @media (max-width: 560px) { .flash { gap: 8px; } .flash .fl-tx { font-size: 12.5px; } }
+  @keyframes fl-in { from { height: 0; opacity: 0; } to { height: var(--flash-bar-h, var(--bar-h)); opacity: 1; } }
+  @keyframes fl-shrink { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+  /* the toast: one chip at the bottom centre, --fg on --bg (near-black on the light theme, white on the dark) */
+  .toasts { position: fixed; left: 0; right: 0; bottom: calc(24px + env(safe-area-inset-bottom)); z-index: 90; display: flex; justify-content: center; padding: 0 16px; pointer-events: none; }
+  .toast { pointer-events: auto; box-sizing: border-box; height: 30px; max-width: min(440px, 100%); display: flex; align-items: center; padding: 0 14px; border-radius: 999px; border: 1px solid var(--fg); background: var(--fg); color: var(--bg); box-shadow: 0 8px 28px rgba(0, 0, 0, .24); font: 12.5px/1 var(--sans); animation: fl-t-up 320ms var(--ease); }
+  .toast.out { animation: fl-t-down 220ms ease-in forwards; }
+  .toast .tt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .toast .tt-mono { font: 12px var(--mono); }
+  .toast .tt-dot { color: color-mix(in srgb, var(--bg) 55%, var(--fg)); }
+  .toasts .toast .tt-undo { all: unset; cursor: pointer; color: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; text-decoration-color: color-mix(in srgb, var(--bg) 50%, var(--fg)); }
+  .toasts .toast .tt-undo:hover { text-decoration-color: currentColor; }
+  .toasts .toast .tt-undo:focus-visible { outline: 2px solid var(--blue-fg); outline-offset: 2px; border-radius: 3px; }
+  @keyframes fl-t-up { from { opacity: 0; transform: translateY(56px); } to { opacity: 1; transform: none; } }
+  @keyframes fl-t-down { to { opacity: 0; transform: translateY(56px); } }
+  @media (prefers-reduced-motion: reduce) { .flash.new, .flash.sum .fl-chev, .toast, .toast.out { animation-duration: 1ms; transition: none; } }
+  /* devteam-flash-css end */
 /* css-base start */
   * { box-sizing: border-box; }
   html { -webkit-text-size-adjust: 100%; background: var(--bg); touch-action: manipulation; }
@@ -321,6 +367,7 @@ try {
   }
   .main { min-width: 0; }
   .pagebar .tt { margin-top: 0; }
+  .main > .flashes { position: sticky; top: var(--bar-h); z-index: 4; }
   .pagebar .tt .n.q { color: var(--red-fg); }
   main.page > section[data-page]:not(.on) { display: none; }
   main.page > section[data-page] { margin-top: 0; }
@@ -340,13 +387,14 @@ try {
   @media (max-width: 900px) {
     /* minmax(0, …): the board's columns must scroll inside it, not widen the page */
     /* the second row takes the spare height: with no content yet, the nav would get half of it */
-    .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; }
-    /* .main spans the three rows on a subgrid, with the nav row laid over its second: the page bar and the
+    .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto 1fr; }
+    /* .main spans the four rows on a subgrid, with the nav row laid over its third (the flash zone is its second): the page bar and the
        page stay inside .main's box (display: contents would leave .main no box to hold them) */
-    .main { grid-column: 1; grid-row: 1 / 4; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: subgrid; }
+    .main { grid-column: 1; grid-row: 1 / 5; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: subgrid; }
     .pagebar { grid-row: 1; }
-    main.page { grid-row: 3; width: 100%; min-width: 0; }
-    .side { grid-column: 1; grid-row: 2; top: var(--bar-h); height: auto; flex-direction: row; align-items: center; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 8px 12px; gap: 4px; z-index: 5; }
+    .main > .flashes { grid-row: 2; }
+    main.page { grid-row: 4; width: 100%; min-width: 0; }
+    .side { grid-column: 1; grid-row: 3; top: calc(var(--bar-h) + var(--flash-h, 0px)); height: auto; flex-direction: row; align-items: center; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 8px 12px; gap: 4px; z-index: 5; }
     .side .eyebrow { display: none; }
     .settings { flex-direction: row; align-items: center; margin: 0 0 0 auto; border-top: 0; padding: 0 0 0 8px; flex: none; }
     .settings .foot { display: none; }
@@ -1780,11 +1828,16 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
 <!-- html-pagebar start -->
 <header class="pagebar"><h1 id="page-title">Overview</h1><span class="extra"></span><a class="alpha-link" id="alpha-link" href="/next/" hidden style="align-self:center;flex:none;font-size:12px;color:var(--muted);white-space:nowrap">Try the alpha</a><button class="ghost tt" id="inbox-btn" type="button" title="Open questions"><i class="icon-inbox" aria-hidden="true"></i>Inbox <span class="n q" id="inbox-btn-n"></span></button></header>
 <!-- html-pagebar end -->
+<!-- html-flash start -->
+<div id="flashes" class="flashes"></div>
+<!-- html-flash end -->
 <main class="page waiting">
+<!-- html-banners start -->
   <div class="banner" id="banner" role="alert" hidden></div>
   <div class="banner updated" id="updated" role="status" hidden>The dashboard was updated since this tab opened, so some of what you see may be out of date. <button id="reload-page">Reload</button></div>
   <button class="held" id="held" type="button" tabindex="-1" hidden>New data. Click to refresh</button>
   <div class="stale-note" id="stale" role="status" hidden></div>
+<!-- html-banners end -->
   <p class="loading" id="loading">Loading…</p>
 <!-- html-overview start -->
   <section id="overview" data-page="overview">
@@ -1984,6 +2037,8 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
   </div></div>
 </aside>
 <!-- html-threads end -->
+<!-- the toasts' mount (flash@1): on <body>, outside .app, over the peek and the Threads panel -->
+<div id="toasts" class="toasts" aria-live="polite"></div>
 <script>
 /* devteam-shell-js start */
 // dashboard-shell@1 (test/contracts/shell.md): the builders, binders and URL rules both
@@ -3143,6 +3198,283 @@ const presence = (() => {
   };
 })();
 /* devteam-shell-js end */
+/* devteam-flash-js start */
+// The flash bar and the toast (flash@1, test/contracts/flash.md), byte-identical in index.html and
+// hub.html. Nothing here touches the DOM until bindFlash or bindToasts is called, and nothing reads a
+// page global, so the block runs in node:vm; the clock (Date.now, setTimeout) is read only when a store
+// or queue is made without one. Every string goes in as text.
+const FLASH_RANK = { error: 0, warning: 1, info: 2, success: 3 };
+const FLASH_CLEARS = { error: 'sticky', warning: 'fix', info: 'sticky', success: 'auto' };
+const FLASH_WORDS = { error: ['error', 'errors'], warning: ['warning', 'warnings'], info: ['note', 'notes'] };
+const FLASH_AUTO_MS = 8000;
+const FLASH_RESUME_MS = 800;
+const TOAST_MS = 4000;
+const TOAST_WAIT = 3;
+const flashEsc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const flashLog = (e) => { try { console.error('flash:', e); } catch {} };
+const flashClock = () => ({ now: () => Date.now(), later: (f, ms) => setTimeout(f, ms), cancel: (id) => clearTimeout(id) });
+const FLASH_ICON = {
+  error: '<svg class="fl-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>',
+  warning: '<svg class="fl-i" viewBox="0 0 24 24" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/></svg>',
+  success: '<svg class="fl-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>',
+  info: '<svg class="fl-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>',
+  chev: '<svg class="fl-i fl-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
+};
+// Errors first, then warnings, info and success; within a tone the newest (highest seq) first.
+function flashOrder(list) {
+  return [...(list || [])].sort((a, b) => (FLASH_RANK[a.tone] ?? 2) - (FLASH_RANK[b.tone] ?? 2) || (b.seq || 0) - (a.seq || 0));
+}
+// The summary bar's words and tone: "3 messages · 2 errors, 1 warning" in the worst tone. Info is
+// named as notes; success counts toward the number and is not named.
+function flashSummary(list) {
+  const l = flashOrder(list);
+  const n = {};
+  for (const f of l) n[f.tone] = (n[f.tone] || 0) + 1;
+  const parts = ['error', 'warning', 'info'].filter((t) => n[t]).map((t) => `${n[t]} ${FLASH_WORDS[t][n[t] > 1 ? 1 : 0]}`);
+  const lead = `${l.length} messages`;
+  return { tone: l.length && Object.hasOwn(FLASH_RANK, l[0].tone) ? l[0].tone : 'info', lead, parts, text: parts.length ? `${lead} · ${parts.join(', ')}` : lead };
+}
+// The messages and their clocks, with no DOM: flash, unflash, dismiss, dismissAll, run, hover, list, on.
+function flashStore(clock = flashClock()) {
+  const shown = new Map();
+  const gone = new Set();
+  const subs = new Set();
+  let seq = 0;
+  const tell = () => { for (const f of subs) try { f(); } catch (e) { flashLog(e); } };
+  const stop = (e) => { if (e.timer) clock.cancel(e.timer); e.timer = 0; };
+  const arm = (e, ms) => { stop(e); e.left = ms; e.since = clock.now(); e.paused = false; e.timer = clock.later(() => { if (shown.get(e.key) === e) { shown.delete(e.key); tell(); } }, ms); };
+  const str = (v) => (v == null ? '' : String(v));
+  function flash(o) {
+    if (!o || typeof o.key !== 'string' || !o.key) return null;
+    if (gone.has(o.key)) return null;
+    const tone = Object.hasOwn(FLASH_RANK, o.tone) ? o.tone : 'info';
+    const clears = ['fix', 'sticky', 'auto'].includes(o.clears) ? o.clears : FLASH_CLEARS[tone];
+    const a = o.action && typeof o.action.run === 'function' && o.action.label ? o.action : null;
+    const label = a ? String(a.label) : '';
+    const action = a ? { label, busy: a.busy != null ? String(a.busy) : label === 'Retry' ? 'Retrying…' : `${label}…`, run: a.run } : null;
+    const old = shown.get(o.key);
+    if (old) stop(old);
+    const e = { key: o.key, tone, text: str(o.text), detail: str(o.detail), more: str(o.more), action, clears, at: typeof o.at === 'string' && o.at ? o.at : 'page', seq: old ? old.seq : ++seq, busy: !!(old && old.busy && action), timer: 0, left: 0, since: 0, paused: false };
+    shown.set(o.key, e);
+    if (clears === 'auto') arm(e, FLASH_AUTO_MS);
+    tell();
+    return o.key;
+  }
+  const match = (k) => (typeof k === 'string' && k.endsWith('*') ? (x) => x.startsWith(k.slice(0, -1)) : (x) => x === k);
+  function unflash(k) {
+    if (typeof k !== 'string' || !k) return;
+    const m = match(k);
+    let changed = false;
+    for (const [key, e] of [...shown]) if (m(key)) { stop(e); shown.delete(key); changed = true; }
+    for (const key of [...gone]) if (m(key)) gone.delete(key);
+    if (changed) tell();
+  }
+  function dismiss(k) {
+    const e = shown.get(k);
+    if (!e) return;
+    stop(e);
+    shown.delete(k);
+    gone.add(k);
+    tell();
+  }
+  function dismissAll(keys) {
+    const ks = keys ? [...keys] : [...shown.keys()];
+    for (const k of ks) { const e = shown.get(k); if (e) { stop(e); shown.delete(k); gone.add(k); } }
+    if (ks.length) tell();
+  }
+  // the message's action: while what it returns is pending, the message is busy (its button disabled)
+  function run(k) {
+    const e = shown.get(k);
+    if (!e || !e.action || e.busy) return null;
+    let r;
+    try { r = e.action.run(); } catch (err) { flashLog(err); return null; }
+    if (r && typeof r.then === 'function') {
+      e.busy = true;
+      tell();
+      const done = () => { const c = shown.get(k); if (c && c.busy) { c.busy = false; tell(); } };
+      return Promise.resolve(r).then(done, (err) => { flashLog(err); done(); });
+    }
+    return null;
+  }
+  // a success's clock stops while the pointer is on its bar, and goes on with at least 0.8 s left
+  function hover(k, on) {
+    const e = shown.get(k);
+    if (!e || e.clears !== 'auto') return;
+    if (on && !e.paused) { const left = e.left - (clock.now() - e.since); stop(e); e.left = left; e.paused = true; }
+    else if (!on && e.paused) arm(e, Math.max(FLASH_RESUME_MS, e.left));
+  }
+  const list = () => { const t = clock.now(); for (const e of shown.values()) e.remain = e.clears !== 'auto' ? 0 : e.paused ? e.left : Math.max(0, e.left - (t - e.since)); return flashOrder([...shown.values()]); };
+  const on = (f) => { subs.add(f); return () => subs.delete(f); };
+  return { flash, unflash, dismiss, dismissAll, run, hover, list, on, dismissed: (k) => gone.has(k) };
+}
+// One toast at a time, up to TOAST_WAIT waiting (a further one is dropped); the same text and mono as
+// the one showing restarts its clock; undo runs and the toast leaves at once.
+function toastQueue(clock = flashClock()) {
+  let cur = null;
+  const q = [];
+  const subs = new Set();
+  let timer = 0, left = 0, since = 0, paused = false;
+  const tell = () => { for (const f of subs) try { f(); } catch (e) { flashLog(e); } };
+  const stop = () => { if (timer) clock.cancel(timer); timer = 0; };
+  const arm = (ms) => { stop(); left = ms; since = clock.now(); paused = false; timer = clock.later(leave, ms); };
+  function show(text, o = {}) {
+    if (text == null || text === '') return false;
+    const u = o && o.undo && typeof o.undo.run === 'function' ? { label: o.undo.label ? String(o.undo.label) : 'Undo', run: o.undo.run } : null;
+    const t = { text: String(text), mono: o && o.mono != null ? String(o.mono) : '', undo: u };
+    if (cur && cur.text === t.text && cur.mono === t.mono) { cur = t; arm(TOAST_MS); tell(); return true; }
+    if (cur) { if (q.length >= TOAST_WAIT) return false; q.push(t); return true; }
+    cur = t;
+    arm(TOAST_MS);
+    tell();
+    return true;
+  }
+  function leave() {
+    stop();
+    cur = q.shift() || null;
+    if (cur) arm(TOAST_MS);
+    tell();
+  }
+  function undo() {
+    if (!cur || !cur.undo) return;
+    const r = cur.undo.run;
+    leave();
+    try { r(); } catch (e) { flashLog(e); }
+  }
+  function hover(on) {
+    if (!cur) return;
+    if (on && !paused) { left -= clock.now() - since; stop(); paused = true; }
+    else if (!on && paused) arm(Math.max(FLASH_RESUME_MS, left));
+  }
+  const on = (f) => { subs.add(f); return () => subs.delete(f); };
+  return { show, leave, undo, hover, on, current: () => cur, waiting: () => q.slice() };
+}
+// One bar's markup: the tone's icon, the text (bold lead and detail), Details, the action, then ×.
+function flashBarHtml(e, { more = false, fresh = false, sub = false } = {}) {
+  // one of the four, whatever a raw entry holds: an unknown tone draws as info
+  const tone = Object.hasOwn(FLASH_RANK, e.tone) ? e.tone : 'info';
+  const k = flashEsc(e.key);
+  const det = e.more ? `<button type="button" class="fl-b" data-fl="more" data-key="${k}" aria-expanded="${more}">Details</button>` : '';
+  const act = e.action ? `<button type="button" class="fl-b" data-fl="run" data-key="${k}"${e.busy ? ' disabled' : ''}>${flashEsc(e.busy ? e.action.busy : e.action.label)}</button>` : '';
+  const tx = `<b>${flashEsc(e.text)}</b>${e.detail ? ` <span class="fl-d">${flashEsc(e.detail)}</span>` : ''}`;
+  return `<div class="flash ${tone}${fresh ? ' new' : ''}${sub ? ' sub' : ''}" role="${tone === 'error' ? 'alert' : 'status'}" data-key="${k}">${FLASH_ICON[tone]}<div class="fl-tx">${tx}</div><div class="fl-acts">${det}${act}<button type="button" class="fl-b fl-x" data-fl="x" data-key="${k}" aria-label="Dismiss">×</button></div>${e.clears === 'auto' ? `<span class="fl-timer" style="animation-duration:${Math.max(0, Math.round(e.left))}ms;animation-delay:${-Math.max(0, Math.round(e.left - (e.remain ?? e.left)))}ms"></span>` : ''}</div>${e.more && more ? `<pre class="fl-more">${flashEsc(e.more)}</pre>` : ''}`;
+}
+// A zone's markup: nothing, one bar, or the summary bar (with the list under it when open).
+function flashHtml(list, { open = false, more = [], fresh = [] } = {}) {
+  const l = flashOrder(list);
+  const m = new Set(more), f = new Set(fresh);
+  if (!l.length) return '';
+  if (l.length === 1) return flashBarHtml(l[0], { more: m.has(l[0].key), fresh: f.has(l[0].key) });
+  const s = flashSummary(l);
+  const bar = `<div class="flash sum ${s.tone}${open ? ' open' : ''}${l.some((e) => f.has(e.key)) ? ' new' : ''}" role="${s.tone === 'error' ? 'alert' : 'status'}" tabindex="0" aria-expanded="${open}" data-fl="list">${FLASH_ICON[s.tone]}<div class="fl-tx"><b>${flashEsc(s.lead)}</b>${s.parts.length ? ` <span class="fl-d">· ${flashEsc(s.parts.join(', '))}</span>` : ''}${FLASH_ICON.chev}</div><div class="fl-acts"><button type="button" class="fl-b" data-fl="all">Dismiss all</button></div></div>`;
+  return bar + (open ? `<div class="fl-list">${l.map((e) => flashBarHtml(e, { more: m.has(e.key), sub: true })).join('')}</div>` : '');
+}
+function toastHtml(t) {
+  if (!t) return '';
+  return `<div class="toast" role="status"><span class="tt">${flashEsc(t.text)}${t.mono ? ` <span class="tt-mono">${flashEsc(t.mono)}</span>` : ''}${t.undo ? ` <span class="tt-dot">·</span> <button type="button" class="tt-undo" data-toast="undo">${flashEsc(t.undo.label)}</button>` : ''}</span></div>`;
+}
+let FLASH_STORE = null;
+let TOAST_QUEUE = null;
+const flashState = () => (FLASH_STORE ??= flashStore());
+const toastState = () => (TOAST_QUEUE ??= toastQueue());
+// The page's calls. A throw inside is caught and logged; the page goes on.
+function flash(o) { try { return flashState().flash(o); } catch (e) { flashLog(e); return null; } }
+function unflash(k) { try { flashState().unflash(k); } catch (e) { flashLog(e); } }
+function toast(text, o) { try { return toastState().show(text, o); } catch (e) { flashLog(e); return false; } }
+// A zone: the messages raised with its at (and, for 'page', those whose zone isn't bound), drawn under
+// align, the header it lines up with: its side padding and its height are the bar's.
+const FLASH_ZONES = new Map();
+function bindFlash(el, { align = null, at = 'page' } = {}) {
+  if (!el) return null;
+  const st = flashState();
+  const z = { el, align, at, open: false, more: new Set(), seen: new Set(), h: 0 };
+  FLASH_ZONES.set(at, z);
+  const win = el.ownerDocument.defaultView;
+  const mine = () => st.list().filter((e) => e.at === z.at || (z.at === 'page' && !FLASH_ZONES.has(e.at)));
+  const fit = () => {
+    if (!z.align) return;
+    const cs = win.getComputedStyle(z.align);
+    el.style.setProperty('--fl-pad-l', cs.paddingLeft);
+    el.style.setProperty('--fl-pad-r', cs.paddingRight);
+    el.style.setProperty('--flash-bar-h', `${z.align.getBoundingClientRect().height}px`);
+  };
+  const publish = () => {
+    const h = el.getBoundingClientRect().height;
+    if (h !== z.h) { z.h = h; (el.closest('.shell') || el.ownerDocument.documentElement).style.setProperty('--flash-h', `${h}px`); }
+  };
+  const draw = () => {
+    const l = mine();
+    if (l.length < 2) z.open = false;
+    const doc = el.ownerDocument, a = doc.activeElement;
+    // a field the owner is typing in, below the zone, keeps its place on the screen
+    const field = a && !el.contains(a) && a.matches && a.matches('input, textarea, select, [contenteditable]:not([contenteditable="false"])') ? a : null;
+    const y0 = field ? field.getBoundingClientRect().top : 0;
+    const below = field && y0 >= el.getBoundingClientRect().bottom - 1;
+    const focus = el.contains(a) && a.dataset ? { fl: a.dataset.fl, key: a.dataset.key } : null;
+    const fresh = below ? [] : l.filter((e) => !z.seen.has(e.key)).map((e) => e.key);
+    z.seen = new Set(l.map((e) => e.key));
+    for (const k of [...z.more]) if (!z.seen.has(k)) z.more.delete(k);
+    el.innerHTML = flashHtml(l, { open: z.open, more: [...z.more], fresh });
+    if (focus) { const b = [...el.querySelectorAll('[data-fl]')].find((x) => x.dataset.fl === focus.fl && (x.dataset.key || null) === (focus.key || null)); if (b) b.focus(); }
+    publish();
+    if (below) {
+      const d = field.getBoundingClientRect().top - y0;
+      if (d) win.scrollBy(0, d);
+      win.requestAnimationFrame(() => { const d2 = field.getBoundingClientRect().top - y0; if (Math.abs(d2) >= 1) win.scrollBy(0, d2); });
+    }
+  };
+  el.addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-fl]');
+    if (!b || !el.contains(b)) return;
+    const k = b.dataset.key;
+    const act = b.dataset.fl;
+    if (act === 'x') st.dismiss(k);
+    else if (act === 'all') st.dismissAll(mine().map((e) => e.key));
+    else if (act === 'run') st.run(k);
+    else if (act === 'more') { if (z.more.has(k)) z.more.delete(k); else z.more.add(k); draw(); }
+    else if (act === 'list') { z.open = !z.open; draw(); }
+  });
+  el.addEventListener('keydown', (ev) => {
+    if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.dataset && ev.target.dataset.fl === 'list') { ev.preventDefault(); z.open = !z.open; draw(); }
+  });
+  el.addEventListener('mouseover', (ev) => { const b = ev.target.closest('.flash[data-key]'); if (b) st.hover(b.dataset.key, true); });
+  el.addEventListener('mouseout', (ev) => { const b = ev.target.closest('.flash[data-key]'); if (b && !b.contains(ev.relatedTarget)) st.hover(b.dataset.key, false); });
+  win.addEventListener('resize', () => { fit(); draw(); });
+  if (typeof win.ResizeObserver === 'function') {
+    new win.ResizeObserver(publish).observe(el);
+    if (z.align) new win.ResizeObserver(fit).observe(z.align);
+  } else el.addEventListener('animationend', publish);
+  fit();
+  st.on(draw);
+  draw();
+  return { draw, fit };
+}
+function bindToasts(el) {
+  if (!el) return null;
+  const q = toastState();
+  const win = el.ownerDocument.defaultView;
+  let showing = null, out = 0;
+  const draw = () => {
+    const t = q.current();
+    if (t === showing) return;
+    const old = el.firstElementChild;
+    win.clearTimeout(out);
+    const put = () => { showing = t; el.innerHTML = toastHtml(t); };
+    // the same toast again is drawn in place; another waits for the last one to slide down
+    if (old && showing && t && t.text === showing.text && t.mono === showing.mono) put();
+    else if (old) { old.classList.add('out'); out = win.setTimeout(put, 220); }
+    else put();
+  };
+  el.addEventListener('click', (ev) => { if (ev.target.closest('[data-toast="undo"]')) q.undo(); });
+  el.addEventListener('mouseover', () => q.hover(true));
+  el.addEventListener('mouseleave', () => q.hover(false));
+  q.on(draw);
+  draw();
+  return { draw };
+}
+/* devteam-flash-js end */
+// the page's flash zone under its page bar, and its toasts (flash@1, test/contracts/flash.md)
+bindFlash(document.getElementById('flashes'), { align: document.querySelector('.pagebar') });
+bindToasts(document.getElementById('toasts'));
 /* shell-routes start */
 // The router's table (dashboard-shell@1, test/contracts/shell.md §6): the page ids, each link kind's home page (what a
 // link opens over on a cold load), file homes by path, and the redirects. The page's own, outside the
@@ -4988,6 +5320,19 @@ document.addEventListener('click', (e) => {
 /* copyLink end */
 const FIELD_WORDS = { depends_on: 'what it waits on', touches: 'which files it may change', done_when: 'what “done” means', title: 'its title', held: 'whether it is on hold', superseded_by: 'what replaces it', serves: 'which stories it serves', risk: 'its risk', size: 'its size', kind: 'its kind', contracts: 'its contracts', one_way_doors: 'its hard-to-undo parts', notes: 'its notes' };
 const syncTag = (x) => x.replace(/^(v\d+)-(\d+)-(\d+)/, '$1.$2.$3');
+// A carry-answer act: a record of what a detail question's answer came to (detail <qid>). Its line says
+// where the work it names stands now (detail_outcome.works), never that the answer was carried before that
+// work merged. null for any other act (the usual line).
+function detailActView(a, q) {
+  if (!q || !a.detail) return null;
+  const what = String(a.what || '');
+  if (!a.detail.work) return { head: `Nothing changed for your answer (${qlink(q)}), the supervisor said`, detail: linkify(what) };
+  const d = (DATA.ooda.answered || []).find((x) => x.id === q);
+  const w = ((d && d.detail_outcome && d.detail_outcome.works) || []).find((x) => x.name === a.detail.work);
+  const where = ` in ${linkify(a.detail.work)}, with “${esc(a.detail.pick)}”`;
+  const head = !w ? `Named work to carry your answer (${qlink(q)})${where}` : w.state === 'landed' ? `Shipped your answer (${qlink(q)})${where}` : w.state === 'pending' ? `Will ship your answer (${qlink(q)})${where}` : `Won’t ship your answer (${qlink(q)})${where}: it won’t land`;
+  return { head, detail: linkify(what) };
+}
 // One plain sentence per act, the supervisor's own words underneath.
 function actView(a) {
   const ref = (a.refs || []).find((r) => ticketMap().has(r));
@@ -5017,7 +5362,7 @@ function actView(a) {
       return { head };
     }
     case 'approve-feature-plan': return { head: `Approved the plan for feature ${esc((a.refs || [])[0] || '')}` };
-    case 'carry-answer': { const q = (a.refs || []).find((r) => r.startsWith('q-')); const g = (a.refs || []).find((r) => r.startsWith('g-')); const goal = (DATA.ooda.goals || []).find((x) => x.id === g); return { head: `Carried your earlier answer forward${q ? ` (${qlink(q)})` : ''}${goal ? ` to <a class="linkish" href="#goal/${encodeURIComponent(g)}">${esc(goal.title)}</a>` : ''}`, detail: linkify(String(a.what).replace(/^applied your earlier answer to \S+ /, '')) }; }
+    case 'carry-answer': { const q = (a.refs || []).find((r) => r.startsWith('q-')); const g = (a.refs || []).find((r) => r.startsWith('g-')); const goal = (DATA.ooda.goals || []).find((x) => x.id === g); const dv = detailActView(a, q); if (dv) return dv; return { head: `Carried your earlier answer forward${q ? ` (${qlink(q)})` : ''}${goal ? ` to <a class="linkish" href="#goal/${encodeURIComponent(g)}">${esc(goal.title)}</a>` : ''}`, detail: linkify(String(a.what).replace(/^applied your earlier answer to \S+ /, '')) }; }
     case 'withdraw-question': { const m = String(a.what).match(/withdrew (q-\S+?):?\s+(.*)$/); return { head: `Withdrew a question: ${m ? qlink(m[1]) : linkify(a.what)}`, detail: m ? linkify(m[2]) : '' }; }
     case 'apply-default': { const id = (a.refs || [])[0]; return { head: `Went with the default for ${id ? qlink(id) : 'a question'}, unanswered in time`, detail: strip(/^applied the default to \S+:\s*/) }; }
     case 'upstream-pr': return { head: 'Proposed an improvement to devteam itself', detail: linkify(a.what) };
@@ -5241,7 +5586,8 @@ function questionCard(q, o, reasonText, copy = false) {
   const goalAsk = q.kind === 'goal-approval';
   // the recommended choice preselected, in picks too, so every copy draws it checked and Answer alone sends it
   // (kit-715); never an owner-action's, and nothing when no choice is recommended
-  if (picks[q.id] === undefined && q.kind !== 'owner-action') { const rec = choicesOf(q).find((c) => c.rec); if (rec) picks[q.id] = rec.label; }
+  // nor a detail question's: nothing waits on it, and only an option the owner chooses is their pick (PR #961, AC4)
+  if (picks[q.id] === undefined && q.kind !== 'owner-action' && !q.detail) { const rec = choicesOf(q).find((c) => c.rec); if (rec) picks[q.id] = rec.label; }
   // A question's view (kit-715): its context (.qv-ctx), the slot its own thread is drawn in (.qv-chat-slot), then
   // its whole answer (qAnswer, qt-question), all inside the one [data-qcard] card
   return `
@@ -5405,19 +5751,69 @@ function qblock(text, links) {
 // the same as plain text, for a title attribute
 const qplain = (text, links) => String(text ?? '').replace(new RegExp(NAME_REF.source, 'g'), (all, n) => (links || []).find((x) => x.name === n)?.title ?? all);
 // In a peek (inPeek) it is read-only: no anchor, and no Overrule, which stays on the Inbox's card (kit-88 spec §2.3).
+// An answered detail question (ask --detail): the owner's own words (said, when the supervisor recorded
+// the answer from chat or a thread: its label only sums them up, so the card shows the words instead),
+// what shipped, and where their answer stands (detail_outcome, round 25): their pick, nothing to change,
+// "Nothing changed" with the supervisor's reason, on its way in the work named, or owed (why); or,
+// nobody having answered, closed unanswered (detail_closed), with an answer box
+// below, as a defaulted question keeps Overrule (round 9); its button says Answer, since nothing was
+// decided over the owner (round 10). Round 13 (Z1): every answered card keeps "Change my answer" (a new
+// answer, no one's call corrected).
+function detailAnswered(q, inPeek = false) {
+  if (!q.detail) return '';
+  const rec = q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation';
+  const work = q.ticket ? linkify(q.ticket) : 'The work';
+  // nobody answered, and its work merged (or its ticket was superseded) long enough ago (round 8): it
+  // went with the recommendation. The card keeps an answer box (round 9): a late answer still counts
+  // round 11 (N2): on a parked goal nothing has shipped, so it is set aside, not gone ahead
+  // round 13 (Z3): a let-go goal is let go, not parked, and nothing is promised for it
+  if (q.detail_closed && q.detail_closed.from === 'parked' && q.detail_closed.let_go) return `<div class="muted qv-detail">Set aside: its goal was let go, so ${work} isn’t being built, and nothing waits on your answer. You can still answer below.</div>`;
+  if (q.detail_closed && q.detail_closed.from === 'parked') return `<div class="muted qv-detail">Set aside while its goal is parked: ${work} goes ahead with ${rec} if the goal runs again, and nothing waits on your answer. If you differ, answer below: the supervisor follows it up.</div>`;
+  if (q.detail_closed) return `<div class="muted qv-detail">Closed unanswered: went with ${rec}. ${work} ${q.detail_closed.from === 'superseded' ? 'was superseded' : 'merged with it'}, and nothing waited on your answer. If you differ, answer below: the supervisor follows it up.</div>`;
+  if (q.status !== 'answered') return '';
+  const o = q.detail_outcome || {};
+  // round 25: their answer now, their pick, what shipped (the newest merged work and the pick its record
+  // states), and where their answer stands: as detail <qid> and the finding read it (detailOutcome)
+  const fresh = o.fresh ? `${o.fresh_via === 'question' ? 'You changed your answer' : 'You corrected it'}${o.fresh_from === 'chat' ? ' in chat, as the supervisor recorded it (check it is what you said)' : ''}: “${esc(o.fresh)}”. ` : '';
+  const pick = o.pick ? `Your pick: <b>${esc(o.pick)}</b>. ` : '';
+  const shipped = o.shipped ? (o.shipped.pick == null ? `${linkify(o.shipped.name)} merged; its record was corrected.` : `${linkify(o.shipped.name)} shipped <b>${esc(o.shipped.pick)}</b>.`) : o.let_go ? `${work} isn’t being built: its goal was let go.` : !o.building ? `${work} didn’t merge.` : o.building.pick == null ? `${work} is being built; its record was corrected.` : o.parked ? `${work} will be built with <b>${esc(o.building.pick)}</b> once its goal runs again.` : `${work} is being built with <b>${esc(o.building.pick)}</b>.`;
+  // round 28 (AV2): what the own ticket is being built with is what the record naming it states (building),
+  // never the recommendation or the owner's pick
+  const where = o.state === 'logged' ? (o.nothing ? `Nothing changed for your answer: ${esc(o.nothing.why)}${o.nothing.evidence ? ` (see ${linkify(o.nothing.evidence)})` : ''}.` : 'That is your answer: nothing to change.')
+    : o.state === 'pending' ? (o.carried ? 'That is what it is built with: nothing to change.' : `The supervisor applies your answer in ${linkify(o.target)}, on its way.`)
+    : o.let_go ? 'Its goal was let go: nothing is being built with your answer unless the goal comes back.'
+    : o.parked ? `Its goal is parked: the supervisor applies your answer once it runs again, before ${work} merges, or in a small follow-up.`
+    : `${o.why ? `${esc(o.why)}. ` : ''}The supervisor applies your answer ${o.state === 'apply-in-ticket' ? `before ${work} merges, or ` : ''}in a small follow-up.`;
+  return `<div class="muted qv-detail">${q.said ? `You said: “${esc(q.said)}”. ` : ''}${fresh}${pick}${shipped} ${where}</div>`;
+}
+// Round 14: a detail question's options, the recommendation first when the options leave it out: the
+// chips its answer boxes show (labels: the options or choices it was asked with)
+function detailOptions(q) {
+  const list = (q.labels || q.options || []).filter((x) => typeof x === 'string' && x.trim());
+  return q.recommendation && !list.includes(q.recommendation) ? [q.recommendation, ...list] : list;
+}
+// The "Change my answer" (or a closed card's Answer) box's chips: one radio per option, none checked
+// (round 15, AC4: only a chip the owner chooses is their pick). Sent as their own pick, with any words
+// typed beside it; words alone post no pick, and never change it.
+function detailChips(q) {
+  const opts = detailOptions(q);
+  if (!opts.length) return '';
+  return `<div class="choices dq-chips" role="radiogroup" aria-label="Your pick">${opts.map((l) => `<label class="choice${l === q.recommendation ? ' rec' : ''}"><input type="radio" name="dq-${esc(q.id)}" value="${esc(l)}" data-dq-chip="${esc(q.id)}"><span><b>${esc(l)}</b>${l === q.recommendation ? '<span class="tag">Recommended</span>' : ''}</span></label>`).join('')}</div>`;
+}
 function answeredCard(q, { inPeek = false } = {}) {
   // who answered, when one of the box's people did (kit-252): how is escaped where it is drawn
-  const how = q.status === 'defaulted' ? 'went with the default; you didn’t answer in time' : q.status === 'withdrawn' ? 'withdrawn by the supervisor' : `${q.answered_person ? `${q.answered_person.name} answered` : 'answered'} ${CHANNEL_WORDS[q.channel] || ''}`;
+  const how = q.detail_closed ? (q.detail_closed.from === 'parked' ? (q.detail_closed.let_go ? 'set aside: its goal was let go' : 'set aside while its goal is parked') : 'closed unanswered') : q.status === 'defaulted' ? 'went with the default; you didn’t answer in time' : q.status === 'withdrawn' ? 'withdrawn by the supervisor' : `${q.answered_person ? `${q.answered_person.name} answered` : 'answered'} ${CHANNEL_WORDS[q.channel] || ''}`;
   return `<div class="card small"${inPeek ? '' : ` id="a-${esc(q.id)}"`}${subj('question', q.id, qplain(q.question, q.links))}>
     <div>${qlink(q.id, q.question)}${inPeek ? '' : ` ${copyLinkButton('answered', { data: { id: q.id } })}`}</div>
-    ${q.answer && !isFilled(q.answer, q.files) ? `<div><b>${esc(q.answer)}</b></div>` : ''}
-    ${chipsHtml(q.files ?? [])}
-    ${q.said ? `<div class="muted">You said: “${esc(q.said)}”</div>` : ''}
+    ${q.detail && q.status === 'answered' && q.detail_outcome && q.detail_outcome.fresh ? `<div><b>${esc(q.detail_outcome.fresh)}</b></div>` : q.answer && !isFilled(q.answer, q.files) && !(q.detail && q.said) ? `<div><b>${esc(q.answer)}</b></div>` : ''}
+    ${chipsHtml((q.detail_outcome || {}).files ?? q.files ?? [])}
+    ${q.said && !q.detail ? `<div class="muted">You said: “${esc(q.said)}”</div>` : ''}
+    ${detailAnswered(q, inPeek)}
     ${q.autonomy ? `<div class="muted">From then on, for ${esc(words(q.autonomy.class))}: the supervisor ${esc(RUNG_WORDS[q.autonomy.rung])}.</div>` : ''}
     ${q.standing_rule ? `<div class="muted">Standing rule: ${esc(q.standing_rule)}</div>` : ''}
     ${q.kind === 'review' ? `<div class="meta"><a class="linkish" href="#review/${encodeURIComponent(q.id)}">See the review as you answered it</a>${q.result_status && !['verified', 'declined'].includes(q.result_status) ? ` <span class="badge high">${esc(q.result_status)}</span>` : ''}</div>` : ''}
-    <div class="meta${q.channel === 'thread' && q.turn_thread ? ' from-thread' : ''}">${esc(how)}${q.channel === 'thread' && q.turn_thread ? `: <a class="linkish" href="#talk/${encodeURIComponent(q.turn_thread)}">${esc(q.turn_thread_title || 'a conversation with the supervisor')}</a>` : ''}${q.answered_at ? ` · ${when(q.answered_at)}` : ''}</div>
-    ${q.status === 'defaulted' && !inPeek ? `<div class="row-inline">${compoundBox({ key: `ov:${q.id}`, field: `<textarea data-overrule="${esc(q.id)}" rows="1" placeholder="Your answer instead"></textarea>`, button: `<button class="ghost" data-overrule-send="${esc(q.id)}">Overrule</button>` })}<span class="err" id="e-${esc(q.id)}"></span></div>` : ''}
+    <div class="meta${q.channel === 'thread' && q.turn_thread ? ' from-thread' : ''}">${esc(how)}${q.channel === 'thread' && q.turn_thread ? `: <a class="linkish" href="#talk/${encodeURIComponent(q.turn_thread)}">${esc(q.turn_thread_title || 'a conversation with the supervisor')}</a>` : ''}${q.answered_at ? ` · ${when(q.answered_at)}` : q.detail_closed ? ` · ${when(q.detail_closed.at)}` : ''}</div>
+    ${(q.status === 'defaulted' || q.detail_closed || (q.detail && q.status === 'answered')) && !inPeek ? `${q.detail ? detailChips(q) : ''}<div class="row-inline">${compoundBox({ key: `ov:${q.id}`, field: `<textarea data-overrule="${esc(q.id)}" rows="1" placeholder="${q.detail ? (detailOptions(q).length ? 'Your words (optional)' : q.detail_closed ? 'Your answer' : 'Your answer now') : 'Your answer instead'}"></textarea>`, button: q.detail_closed ? `<button class="ghost" data-overrule-send="${esc(q.id)}" data-late-answer="1">Answer</button>` : q.detail ? `<button class="ghost" data-overrule-send="${esc(q.id)}" data-late-answer="1">Change my answer</button>` : `<button class="ghost" data-overrule-send="${esc(q.id)}">Overrule</button>` })}<span class="err" id="e-${esc(q.id)}"></span></div>` : ''}
   </div>`;
 }
 
@@ -5966,7 +6362,7 @@ function holdState(h) {
 }
 /* goal-block start */
 // How blocked a goal is: 'full' when every piece of its work waits on the owner (an open question with
-// no default, a hold, a blocked phase, or a planner waiting for a word), 'partial' when some does, null
+// no default that isn't a detail question, a hold, a blocked phase, or a planner waiting for a word), 'partial' when some does, null
 // otherwise. Uses nothing but its arguments.
 function goalBlock(goal, data) {
   if (!goal || goal.status === 'met' || goal.status === 'abandoned') return null;
@@ -5975,7 +6371,8 @@ function goalBlock(goal, data) {
   const feats = new Set((((data.ooda || {}).roadmap || {}).goals || []).filter((g) => g.id === goal.id).flatMap((g) => g.features || []));
   const live = (data.tickets || []).filter((t) => feats.has(t.feature) && !['merged', 'released', 'superseded'].includes(t.stage));
   const planners = (data.planners || []).filter((p) => (p.goals || []).includes(goal.id));
-  const asks = (data.questions || []).filter((q) => q.status === 'open' && q.default == null);
+  // a detail question (ask --detail) holds nothing up: the work ships with its recommendation
+  const asks = (data.questions || []).filter((q) => q.status === 'open' && q.default == null && !q.detail);
   const askIds = new Set(asks.map((q) => q.id));
   const named = new Set(asks.flatMap((q) => [...(q.blocks || []), ...(q.ticket ? [q.ticket] : [])]));
   const stuck = new Set(live.filter((t) => askIds.has(t.held_by) || t.held || t.phase === 'blocked' || named.has(t.id)).map((t) => t.id));
@@ -7313,7 +7710,7 @@ function howItChanges(kind, rec = {}) {
     }
     case 'q': {
       const listed = (DATA?.ooda?.answered || []).find((x) => x.id === id);
-      html = listed?.status === 'defaulted' ? `<a class="linkish" href="#inbox" data-answered-go="${esc(id)}">Overrule it from its card in the Inbox</a>` : `Settled; to raise it again, ${threadOn('q', id)}`;
+      html = listed?.status === 'defaulted' ? `<a class="linkish" href="#inbox" data-answered-go="${esc(id)}">Overrule it from its card in the Inbox</a>` : listed?.detail_closed ? `<a class="linkish" href="#inbox" data-answered-go="${esc(id)}">Answer it from its card in the Inbox</a>` : `Settled; to raise it again, ${threadOn('q', id)}`;
       break;
     }
     case 'thread': {
@@ -12296,7 +12693,7 @@ function render(d) {
   document.querySelectorAll('textarea[data-know-note]').forEach((t) => { drafts[`know:${t.dataset.knowNote}`] = t.value; });
   keepSecretDrafts();
   const kept = [...document.querySelectorAll('textarea[data-reason], textarea[data-overrule]')].filter((el) => !layerField(el)).map((el) => [el.dataset.reason ? `textarea[data-reason="${el.dataset.reason}"]` : `textarea[data-overrule="${el.dataset.overrule}"]`, el.value]);
-  const keptChecks = [...document.querySelectorAll('input[data-rulebox]:checked, input[data-auto]:checked')].filter((el) => !layerField(el) && !el.closest('#drawer')).map((el) => el.dataset.rulebox ? `input[data-rulebox="${el.dataset.rulebox}"]` : `input[data-auto="${el.dataset.auto}"][value="${el.value}"]`);
+  const keptChecks = [...document.querySelectorAll('input[data-rulebox]:checked, input[data-auto]:checked, input[data-dq-chip]:checked')].filter((el) => !layerField(el) && !el.closest('#drawer')).map((el) => el.dataset.dqChip ? `input[data-dq-chip="${el.dataset.dqChip}"][value="${CSS.escape(el.value)}"]` : el.dataset.rulebox ? `input[data-rulebox="${el.dataset.rulebox}"]` : `input[data-auto="${el.dataset.auto}"][value="${el.value}"]`);
   const openForms = [...document.querySelectorAll('[data-correct-form]')].filter((f) => !f.hidden).map((f) => f.dataset.correctForm);
   // kept while a thread's copy still says open: a read of the threads begun before the answer can land after this
   for (const qid of [...ANSWERED.keys()]) if (!d.questions.some((q) => q.id === qid) && !TL.threads.some((t) => t.questions?.some((q) => q.id === qid && q.status === 'open'))) ANSWERED.delete(qid);
@@ -12337,7 +12734,7 @@ function render(d) {
   // goes back wherever it was, the goal peek's Wrong? form included.
   const pageField = (sel) => [...document.querySelectorAll(sel)].find((el) => !layerField(el));
   for (const [sel, v] of kept) { const el = pageField(sel); if (el) el.value = v; }
-  for (const sel of keptChecks) { const el = [...document.querySelectorAll(sel)].find((c) => !layerField(c) && !c.closest('#drawer')); if (el) el.checked = true; }
+  for (const sel of keptChecks) { const el = [...document.querySelectorAll(sel)].find((c) => !layerField(c) && !c.closest('#drawer')); if (el) { el.checked = true; if (el.dataset.dqChip) el.closest('.choice')?.classList.add('picked'); } }
   restoreSecretDrafts();
   viewOnly(d.viewer?.level ?? null);
   focusBack(focus);
@@ -13236,10 +13633,11 @@ function tlQuestion(q, reasonText) {
   const said = q.status === 'open' && !open ? dataAnswered(q.id) : null;
   if (said) return tlDone(q, said);
   if (q.status === 'open') return `<div class="card small tl-q"><b>${qinline(q.question, q.links)}</b><div class="meta"><a class="linkish" href="#q/${encodeURIComponent(q.id)}">Answer it in the Inbox</a></div></div>`;
-  return tlDone(q, q);
+  // a detail question's answer now is the page's to say (round 15, AD3)
+  return tlDone(q, q.detail ? dataAnswered(q.id) ?? q : q);
 }
 // A question that isn't open, with its answer and where from as a (the thread's copy, or the page's data) has them.
-const tlDone = (q, a) => `<div class="card small tl-q"><div>${qinline(q.question, q.links)}</div>${a.answer ? `<div><b>${esc(a.answer)}</b></div>` : ''}<div class="meta">${esc(a.status === 'answered' ? `answered ${CHANNEL_WORDS[a.channel] || ''}` : a.status)}</div></div>`;
+const tlDone = (q, a) => `<div class="card small tl-q"><div>${qinline(q.question, q.links)}</div>${qNowAnswer(a) ? `<div><b>${esc(qNowAnswer(a))}</b></div>` : ''}<div class="meta">${esc(a.detail_closed ? (a.detail_closed.from === 'parked' ? (a.detail_closed.let_go ? 'set aside: its goal was let go' : 'set aside while its goal is parked') : `closed unanswered: went with ${a.detail_closed.went_with}`) : a.status === 'answered' ? `answered ${CHANNEL_WORDS[a.channel] || ''}` : a.status)}</div></div>`;
 // A turn's words, or the question it asks.
 function tlTurnBody(u, t) {
   const q = u.question ? t.questions.find((x) => x.id === u.question) : null;
@@ -13430,7 +13828,7 @@ function tlCardBody(t) {
   ].filter(Boolean).join('');
   draw(box0.children[0], check ? '' : above);
   // (named by note and mark: another's block is always a new one, never this one under the pointer)
-  draw(box0.children[1], !check ? '' : `<div class="tl-addr" data-for="${esc(`${t.id} ${check.at}`)}"><div class="tl-words"><div class="tl-said"></div><div class="by">${t.check === 'addressed' ? `Addressed by ${esc(check.by)}${sha}` : 'Proposed by the supervisor'}</div><div class="tx">${esc(t.check === 'addressed' ? check.note : check.outcome)}</div>${tlOpenWarn(t)}<div class="tl-pic"></div></div><div class="row-inline">${avShowMe.to(t) ? `<button type="button" class="ghost" data-tl-show="${esc(t.id)}">Show me</button>` : ''}<button type="button" data-tl-accept class="waiting" title="Read it first">Resolve</button></div></div>`);
+  draw(box0.children[1], !check ? '' : `<div class="tl-addr" data-for="${esc(`${t.id} ${check.at}`)}"><div class="tl-words"><div class="tl-said"></div><div class="by">${t.check === 'addressed' ? `Addressed by ${esc(check.by)}${sha}` : 'Proposed by the supervisor'}</div><div class="tx">${esc(t.check === 'addressed' ? check.note : check.outcome)}</div>${tlOpenWarn(t, (q) => !!dataAnswered(q.id))}<div class="tl-pic"></div></div><div class="row-inline">${avShowMe.to(t) ? `<button type="button" class="ghost" data-tl-show="${esc(t.id)}">Show me</button>` : ''}<button type="button" data-tl-accept class="waiting" title="Read it first">Resolve</button></div></div>`);
   if (check) {
     draw(box0.querySelector('.tl-said'), above);
     draw(box0.querySelector('.tl-pic'), tShot(t));
@@ -14764,13 +15162,22 @@ function thAdopt() {
 document.addEventListener('toggle', () => tlPins(), true);
 $('loop-tabs').addEventListener('click', () => setTimeout(tlPins, 0));
 // Before resolving, by either button: a question asked in the thread and still open stays in the Inbox (§10).
-const tlOpenWarn = (t) => { const n = t.questions.filter((q) => q.status === 'open').length; return n ? `<div class="small err">${n} question${n > 1 ? 's' : ''} asked here ${n > 1 ? 'are' : 'is'} still open; ${n > 1 ? 'they stay' : 'it stays'} in the Inbox.</div>` : ''; };
+// Round 14 (AB F2, F3): a question that isn't open, as it is listed: a detail question's answer now (its
+// latest word, detail_outcome.fresh, never the first answer it replaced), and one closed unanswered said
+// so (closed unanswered, or set aside), never a bare "Done:"
+// Round 15 (AD3): "picked" is only for the owner's own pick; other words are theirs as said.
+const qOwnPick = (a) => !(a.detail && a.status === 'answered') || (a.detail_outcome ? !!a.detail_outcome.picked : !a.said);
+const qNowAnswer = (a) => { const o = a.detail_outcome ?? {}, now = (a.detail && a.status === 'answered' ? o.fresh ?? a.said : null) ?? a.answer; return qOwnPick(a) ? now : `You said: “${now ?? ''}”${o.pick ? `. Your pick: ${o.pick}` : ''}`; };
+const qDoneWords = (a) => (a.detail_closed ? (a.detail_closed.from === 'parked' ? (a.detail_closed.let_go ? 'Set aside: its goal was let go' : 'Set aside while its goal is parked') : `Closed unanswered: went with ${a.detail_closed.went_with ?? a.recommendation ?? ''}`) : a.status === 'withdrawn' ? 'Withdrawn' : `${qOwnPick(a) ? 'Done: ' : ''}${qNowAnswer(a) ?? ''}${a.detail_outcome?.nothing ? `. Nothing changed: ${a.detail_outcome.nothing.why}` : ''}`);
+// the questions asked here still open in the Inbox: gone(q) is one the page lists as no longer open (a detail
+// question closed unanswered stays open in the thread's read, but has left the Inbox: AB F2)
+const tlOpenWarn = (t, gone) => { const n = t.questions.filter((q) => q.status === 'open' && !gone(q)).length; return n ? `<div class="small err">${n} question${n > 1 ? 's' : ''} asked here ${n > 1 ? 'are' : 'is'} still open; ${n > 1 ? 'they stay' : 'it stays'} in the Inbox.</div>` : ''; };
 // The supervisor's proposal, as the resolve side shows it above the outcome box (kit-714); none, nothing.
 const tlReady = (t) => { const p = tlProposal(t); return p ? `<div class="tl-proposal"><div class="tl-proposal-by">The supervisor proposes</div>${esc(p.outcome)}</div>` : ''; };
 // The resolve side (kit-714, D3, D11): Back at its top left, the proposal, the outcome box with one button to its
 // right and, under it, the bytes left. The button reads Accept (data-tl-accept) or Resolve (data-tl-resolve-go), as
 // tlBarBtn keeps it. Declining is Back, then a turn.
-const tlResolveForm = (t) => `<div class="tl-ready"><div class="tl-res-h"><button type="button" class="ghost" data-tl-resolve-cancel><i class="icon-arrow-left" aria-hidden="true"></i>Back</button></div>${tlReady(t)}${tlOpenWarn(t)}${compoundBox({ key: `res:${t.id}`, field: `<textarea id="tl-outcome" rows="1" placeholder="${tlProposal(t) ? 'Accept, or write your own outcome' : 'The outcome, in a line'}"></textarea>`, button: tlProposal(t) ? '<button type="button" data-tl-accept>Accept</button>' : '<button type="button" data-tl-resolve-go>Resolve</button>' })}<div class="small dim" id="tl-res-bytes"></div></div>`;
+const tlResolveForm = (t) => `<div class="tl-ready"><div class="tl-res-h"><button type="button" class="ghost" data-tl-resolve-cancel><i class="icon-arrow-left" aria-hidden="true"></i>Back</button></div>${tlReady(t)}${tlOpenWarn(t, (q) => !!dataAnswered(q.id))}${compoundBox({ key: `res:${t.id}`, field: `<textarea id="tl-outcome" rows="1" placeholder="${tlProposal(t) ? 'Accept, or write your own outcome' : 'The outcome, in a line'}"></textarea>`, button: tlProposal(t) ? '<button type="button" data-tl-accept>Accept</button>' : '<button type="button" data-tl-resolve-go>Resolve</button>' })}<div class="small dim" id="tl-res-bytes"></div></div>`;
 // The outcome as the server takes it (lineOk: one line, at most 300 bytes): newlines to one space, trimmed, then cut
 // to 300 bytes of UTF-8 at a letter's boundary, so a multi-byte outcome under maxlength is never refused.
 function cutOutcome(s) {
@@ -15275,7 +15682,7 @@ function feedRows(f) {
   if (f === 'resolved') {
     const kept = (o?.knowledge || []).filter((k) => k.for_owner === true && k.status === 'accepted');
     const rows = [
-      ...(o?.answered || []).map((q) => ({ key: `answered:${q.id}`, el: `a-${q.id}`, done: true, k: 'Question', at: q.answered_at, title: qplain(q.question, q.links), last: q.status === 'withdrawn' ? 'Withdrawn' : `Done: ${q.answer ?? ''}` })),
+      ...(o?.answered || []).map((q) => ({ key: `answered:${q.id}`, el: `a-${q.id}`, done: true, k: 'Question', at: q.answered_at, title: qplain(q.question, q.links), last: qDoneWords(q) })),
       ...kept.map((k) => ({ key: `kept:${k.id}`, href: `#lesson/${encodeURIComponent(k.id)}`, done: true, k: 'Lesson', at: (k.updates || []).filter((u) => u.status !== undefined).pop()?.at ?? k.created_at, title: k.plain || k.statement, last: 'Kept' })),
       ...threads.filter((t) => t.status === 'resolved').sort((a, b) => (b.resolved_at || '').localeCompare(a.resolved_at || '')).slice(0, 50).map((t) => ({ key: `thread:${t.id}`, at: t.resolved_at, html: thRow(t, nums, { line: t.outcome || 'Resolved' }) })),
     ];
@@ -15484,6 +15891,15 @@ function qRiskAge(q) {
 // A question's default line: when it applies, or why it has none (round 22: its countdown stays while the owner's words
 // sent with its chip are pending, and it says the default waits for the supervisor to read them, qPendingTurn)
 function qDefaultHtml(q) {
+  if (q.detail) {
+    // a detail question (ask --detail) holds nothing up: the work ships with the recommendation (once
+    // answered, answeredCard draws it: detailAnswered)
+    // and says plainly when it leaves the Inbox (round 9): question_default_after_hours after its ticket
+    // merged (or was superseded), counted from no earlier than when it was asked; answerable after that
+    // from its card among the answered
+    const detailCloses = q.detail_closes && q.detail_closes.at ? `It leaves your Inbox ${esc(when(q.detail_closes.at))}${q.detail_closes.from === 'superseded' ? ' (its ticket was superseded)' : q.detail_closes.from === 'parked' ? ' (its ticket’s goal is parked)' : ''}; after that, answer it from its card among the answered.` : `It leaves your Inbox ${esc(String((q.detail_closes && q.detail_closes.hours) || 24))} hours after ${q.ticket ? esc(q.ticket) : 'its ticket'} merges; after that, answer it from its card among the answered.`;
+    return `<p class="meta qv-default qv-detail"><b>Won’t block anything.</b> The work goes ahead with ${q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation'}; changed later if you differ. ${detailCloses}</p>`;
+  }
   return q.default ? `<p class="meta qv-default"${qPendingTurn(q) ? ' data-default-waits' : ''}>If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b>${qPendingTurn(q) ? `, and not before it has read what you wrote in ${pendingPlaces(q, esc)}` : ''}</p>`
     : q.no_default ? `<p class="meta qv-default"><b>No default, because:</b> ${esc(q.no_default)}</p>`
     : qDoor(q) ? '<p class="meta qv-default"><b>No default, because:</b> a one-way door waits for you.</p>' : '';
@@ -15650,12 +16066,19 @@ function qaTurn(t, u) {
   const page = dataAnswered(q.id);
   const d = (DATA?.questions || []).find((x) => x.id === q.id) ?? page;
   if (d && (d.kind === 'review' || (d.secrets || []).length)) return null;
+  // a detail question nobody answered, closed (still open in the thread's read): drawn as tlDone draws it,
+  // closed unanswered or set aside, never a "You picked:" with nothing after it (round 14, AB F2)
+  if (page?.detail_closed && !ANSWERED.has(q.id)) return null;
   if (!(ANSWERED.has(q.id) || q.status === 'answered' || page)) return null;
-  const answer = ANSWERED.get(q.id) ?? q.answer ?? page?.answer ?? '';
+  // a detail question's answer now (its latest word), not the first one it replaced
+  const answer = ANSWERED.get(q.id) ?? (page?.detail ? qNowAnswer(page) : q.detail ? qNowAnswer(q) : null) ?? q.answer ?? page?.answer ?? '';
   const channel = q.status === 'answered' ? q.channel : page?.channel;
   const at = (q.status === 'answered' ? q.answered_at : null) ?? page?.answered_at ?? new Date().toISOString();
   const where = channel && CHANNEL_WORDS[channel] ? ` · answered ${CHANNEL_WORDS[channel]}` : '';
-  const html = `<div class="tl-turn owner qa"><div class="qa-picked"><div class="qa-pq">${esc(q.question)}</div><div class="qa-pa">${esc(`You picked: ${answer}`)}</div></div><div class="meta">You${esc(where)} · <span data-age="${esc(at)}" title="${esc(when(at))}">${esc(thAgo(at) || 'now')}</span></div></div>`;
+  // round 15 (AD3): "You picked" only for the owner's own pick (one just sent here: an option, with any words after it)
+  const det = d?.detail || q.detail;
+  const own = !det || (ANSWERED.has(q.id) ? detailOptions(d ?? {}).some((l) => answer === l || String(answer).startsWith(`${l} — `)) : qOwnPick(page ?? q));
+  const html = `<div class="tl-turn owner qa"><div class="qa-picked"><div class="qa-pq">${esc(q.question)}</div><div class="qa-pa">${esc(own ? `You picked: ${answer}` : ANSWERED.has(q.id) ? `You said: “${answer}”` : answer)}</div></div><div class="meta">You${esc(where)} · <span data-age="${esc(at)}" title="${esc(when(at))}">${esc(thAgo(at) || 'now')}</span></div></div>`;
   return { at, html };
 }
 // Ask about this: the thread's chat (its reply side, never the resolve side), with Back to the question; Back: the
@@ -16690,7 +17113,9 @@ function inboxTitle(d) {
   hubCountsPost();
 }
 
+/* reload-wiring start */
 $('reload-page').addEventListener('click', () => location.reload());
+/* reload-wiring end */
 // the header filters (kit-91): a select's pick, or the Needs attention toggle, through setFilters
 document.querySelector('.pagebar .extra').addEventListener('change', (e) => {
   const k = e.target?.dataset?.f;
@@ -16720,6 +17145,7 @@ document.addEventListener('input', (e) => {
 document.addEventListener('change', (e) => { const r = e.target.closest?.('input[data-rulebox]'); if (r) qCountPaint(r.dataset.rulebox); });
 
 /* answer-clicks start */
+/* click-actions start */
 document.addEventListener('click', async (ev) => {
   const hb = ev.target.closest('[data-hold-id]');
   if (hb) {
@@ -17048,15 +17474,30 @@ document.addEventListener('click', async (ev) => {
     if (!form.hidden) form.querySelector('textarea[data-reason]').focus();
     return;
   }
+  // round 14: a chip in a detail card's box: one pick per box
+  const dqChip = ev.target.closest('input[data-dq-chip]');
+  if (dqChip) {
+    for (const el of (dqChip.closest('.dq-chips')?.querySelectorAll('input[data-dq-chip]') ?? [])) el.closest('.choice')?.classList.toggle('picked', el.checked);
+    const e = $(`e-${dqChip.dataset.dqChip}`); if (e) e.textContent = '';
+    return;
+  }
   const over = ev.target.closest('[data-overrule-send]');
   if (over) {
     const id = over.dataset.overruleSend;
+    // a detail question closed unanswered: a late answer, nothing overruled (round 10)
+    const late = over.dataset.lateAnswer === '1';
     const field = document.querySelector(`textarea[data-overrule="${CSS.escape(id)}"]`);
     // the words as one line, as the input sent them; the files taken with them (none while one is uploading or refused)
     const typed = field?.value ?? '', answer = typed.replace(/[\r\n]+/g, ' ');
     const s = sendable(`ov:${id}`);
     if (s.why) { const e = $(`e-${id}`); if (e) e.textContent = s.why; return; }
     const files = s.files;
+    // a detail card's box: the chip the owner chose, if any, is their own pick, with any words beside it;
+    // with none chosen the words go alone and post no pick (round 15, AC4)
+    const chips = [...(over.closest('.card')?.querySelectorAll(`input[data-dq-chip="${CSS.escape(id)}"]`) ?? [])];
+    const chip = chips.find((r) => r.checked)?.value ?? '';
+    if (chips.length && !chip && !answer.trim() && !files.length) { const e = $(`e-${id}`); if (e) e.textContent = 'Pick an option or write your answer.'; return; }
+    const shown = chip ? (answer.trim() ? `${chip} — ${answer.trim()}` : chip) : answer.trim();
     let taken = null;
     // bound to the question as this page showed it, like every answer
     const seen = (DATA?.ooda?.answered || []).find((x) => x.id === id)?.hash ?? seenHash(id);
@@ -17064,11 +17505,11 @@ document.addEventListener('click', async (ev) => {
     const was = row?.innerHTML;
     // the answered card keeps its place; the row says what was sent, and comes back if refused
     press(`q:${id}`, {
-      // typed text with no picker: the owner's words alone, never read as a choice
-      build: () => ({ action: 'answer', body: { id, answer, choice: null, ...(files.length ? { files } : {}), ...(seen ? { seen } : {}) } }),
+      // typed text with no picker: the owner's words alone, never read as a choice; with chips, the chip is the pick
+      build: () => ({ action: 'answer', body: { id, answer, choice: chip || null, ...(files.length ? { files } : {}), ...(seen ? { seen } : {}) } }),
       apply: () => {
         if (files.length) taken = takeAttach(`ov:${id}`);
-        if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Overruled: <b>${esc(answer.trim() || filesWords(files.length))}</b></span><span class="err" id="e-${esc(id)}"></span>`;
+        if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> ${late ? 'Your answer is in' : 'Overruled'}: <b>${esc(shown || filesWords(files.length))}</b></span><span class="err" id="e-${esc(id)}"></span>`;
       },
       restore: () => {
         const f = document.querySelector(`textarea[data-overrule="${CSS.escape(id)}"]`);
@@ -17108,6 +17549,7 @@ document.addEventListener('click', async (ev) => {
     return;
   }
 });
+/* click-actions end */
 /* answer-clicks end */
 
 // An artifact's viewer: what /api/view said: the artifact there, or its status (404: nothing there;
