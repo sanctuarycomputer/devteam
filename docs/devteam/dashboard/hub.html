@@ -4620,6 +4620,7 @@ function tlSend() {
   // until the server names it
   TL.pend.push(p);
   err.textContent = '';
+  unflash(`op-thread:${p.thread}`);
   lsDel(tlDraftKey(key));
   ta.value = '';
   cbGrow(ta);
@@ -4652,9 +4653,18 @@ function tlSend() {
       if (box && typed) { box.value = box.value.trim() ? `${box.value}\n${typed}` : typed; tlDraftSet($('tl-card').dataset.key, box.value); tlBytes(); cbGrow(box); }
       // the files go back to the card they were sent from, whichever card shows now
       putAttach(key, taken);
-      if ($('e-tl')) $('e-tl').textContent = `Not sent: ${r.error}`;
+      // Open: an existing thread's card, or the draft card (the new-thread button's own steps) holding the words, its box focused
+      const run = () => {
+        if (selected !== OVERVIEW) selectOverview();
+        if (t) return tlOpen(t.id);
+        $('tl-panel').hidden = true; $('tl-pill').setAttribute('aria-expanded', 'false');
+        TL.open = null; TL.draft = draft ?? { subject: null, title: '' }; tlDraw();
+        $('tl-c-text')?.focus();
+      };
+      flash({ key: `op-thread:${id ?? p.thread}`, tone: 'error', text: `Not sent: ${r.error}`, action: { label: 'Open', run } });
       return;
     }
+    unflash(`op-thread:${id ?? p.thread}`);
     // the first line of the command's output is the thread's id; the second says whether the
     // operator's session took it, or why it was only recorded
     const [first, second = ''] = r.out.split('\n');
@@ -4678,12 +4688,18 @@ function tlAct(action, id) {
   const p = { thread: id, real: id, status, confirmed: false };
   const wasOpen = TL.open;
   TL.pend.push(p);
+  unflash(`op-thread:${id}`);
   if (status === 'closed') TL.open = null;
   tlRelay();
   tlDraw();
   tlQueue(id, async () => {
     const r = await tlPost(action, { id });
-    if (r.error) { TL.pend = TL.pend.filter((x) => x !== p); if (status === 'closed') TL.open = wasOpen; tlRelay(); tlDraw(); if ($('e-tl')) $('e-tl').textContent = `Not saved: ${r.error}`; return; }
+    if (r.error) {
+      TL.pend = TL.pend.filter((x) => x !== p); if (status === 'closed') TL.open = wasOpen; tlRelay(); tlDraw();
+      flash({ key: `op-thread:${id}`, tone: 'error', text: `Not saved: ${r.error}`, action: { label: 'Open', run: () => { if (selected !== OVERVIEW) selectOverview(); return tlOpen(id); } } });
+      return;
+    }
+    unflash(`op-thread:${id}`);
     p.confirmed = true;
     await tlRefresh();
   });
@@ -4691,8 +4707,16 @@ function tlAct(action, id) {
 // The dock's own button: the laptop's operator, started (never a second one: the kit checks).
 async function tlStartOperator(b) {
   b.disabled = true;
+  unflash('op-thread:start');
   const r = await tlPost('start', {});
-  TL.opNote = r.error ? `Not started: ${r.error}` : '';
+  TL.opNote = '';
+  if (r.error) {
+    b.disabled = false;
+    flash({ key: 'op-thread:start', tone: 'error', text: `Not started: ${r.error}`, action: { label: 'Open', run: () => {
+      if (selected !== OVERVIEW) selectOverview();
+      $('tl-panel').hidden = false; $('tl-pill').setAttribute('aria-expanded', 'true'); tlDock();
+    } } });
+  }
   await tlRefresh();
   tlDock();
 }
