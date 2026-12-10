@@ -24,6 +24,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { ecKeys } from './lib/jwk.mjs';
 import { PORTS, kit, testDir, until, line, threadsFixture, fleetFixture, dashboardOnFreePort, freePort } from './lib/kit.mjs';
 import { canDrive, openChrome, cleanup } from './lib/chrome.mjs';
 import { ROOTS, MAX, WORKING_SET, SESSIONS, PROJECT_SESSIONS, BUSY_SESSIONS, writeBox } from './fixtures/box-memory-e2e/box.mjs';
@@ -74,7 +75,7 @@ async function boxHub() {
   fs.mkdirSync(reg, { recursive: true });
   Object.values(ROOTS).forEach((root, i) => fs.writeFileSync(path.join(reg, `r${i}.json`), JSON.stringify({ root, at: new Date().toISOString() })));
   const env = { ...process.env, HOME: home, DEVTEAM_HUB_PORT: String(port), DEVTEAM_PORT_BASE: String(PORTS + 50), DEVTEAM_PROC: BOX.proc, DEVTEAM_CGROUP: BOX.cgroup, DEVTEAM_MEMINFO: NOWHERE, DEVTEAM_MEMORY_COUNTS_CACHE: '1', DEVTEAM_MEMORY_EVERY_MS: '3600000' };
-  for (const k of ['DEVTEAM_MEMORY_RECORD', 'DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_RUN', 'DEVTEAM_HOME', 'DEVTEAM_IMAGE_HUB', 'TMUX', 'TMUX_PANE']) delete env[k];
+  for (const k of ['DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_RUN', 'DEVTEAM_HOME', 'DEVTEAM_IMAGE_HUB', 'TMUX', 'TMUX_PANE']) delete env[k]; env.DEVTEAM_MEMORY_RECORD = 'on';
   const startedAt = Date.now();
   const p = spawn(process.execPath, [path.join(imageKit, 'scripts', 'devteam.mjs'), 'hub'], { cwd: home, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   const w = spawn(process.execPath, ['-e', HUB_WATCH, String(p.pid)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
@@ -131,7 +132,7 @@ test('E2: machine memory --per-ticket over readings the recorder wrote prints th
   fs.mkdirSync(reg, { recursive: true });
   Object.values(ROOTS).forEach((root, i) => fs.writeFileSync(path.join(reg, `r${i}.json`), JSON.stringify({ root, at: new Date().toISOString() })));
   const env = { ...process.env, HOME: home, DEVTEAM_HUB_PORT: String(port), DEVTEAM_PORT_BASE: String(PORTS + 50), DEVTEAM_PROC: box.proc, DEVTEAM_CGROUP: box.cgroup, DEVTEAM_MEMINFO: NOWHERE, DEVTEAM_MEMORY_COUNTS_CACHE: '1', DEVTEAM_MEMORY_EVERY_MS: '100' };
-  for (const k of ['DEVTEAM_MEMORY_RECORD', 'DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_RUN', 'DEVTEAM_HOME', 'DEVTEAM_IMAGE_HUB', 'TMUX', 'TMUX_PANE']) delete env[k];
+  for (const k of ['DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_RUN', 'DEVTEAM_HOME', 'DEVTEAM_IMAGE_HUB', 'TMUX', 'TMUX_PANE']) delete env[k]; env.DEVTEAM_MEMORY_RECORD = 'on';
   const p = spawn(process.execPath, [path.join(imageKit, 'scripts', 'devteam.mjs'), 'hub'], { cwd: home, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   const w = spawn(process.execPath, ['-e', HUB_WATCH, String(p.pid)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
   w.on('error', () => {});
@@ -243,8 +244,7 @@ function cbor(v) {
 const b64u = (b) => Buffer.from(b).toString('base64url');
 // a passkey for the claim: { create(options, origin) } as a browser's navigator.credentials.create
 function passkey() {
-  const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const jwk = publicKey.export({ format: 'jwk' });
+  const { jwk } = ecKeys();
   const cose = new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x, 'base64url')], [-3, Buffer.from(jwk.y, 'base64url')]]);
   const id = crypto.randomBytes(16);
   return {
