@@ -226,4 +226,19 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     const fit = await V.p.ev(`(() => { const c = document.getElementById('nr-card'), r = c.getBoundingClientRect(); return { left: r.left, right: r.right, w: innerWidth, sw: c.scrollWidth, cw: c.clientWidth, page: document.documentElement.scrollWidth }; })()`);
     assert.ok(fit.left >= 0 && fit.right <= fit.w && fit.sw <= fit.cw && fit.page <= fit.w, `the card inside the window, nothing scrolls sideways: ${J(fit)}`);
   });
+
+  await sub('V7: on a published tree, Hand over counts and names main\'s whole open set, and hands that many', async () => {
+    const tree = F.g(['rev-parse', 'HEAD:docs/devteam/project/artifacts/pricing'], F.old).trim();
+    const onTree = F.owner(['thread', 'new', 'On the tree', '--subject', J({ kind: 'artifact', slug: 'pricing', at: `tree:${tree}`, path: 'index.html', point: { x: 600, y: 90 } })]).split('\n')[0].trim();
+    const V = await tabOf({ [N.onMain]: {}, [onTree]: {} });
+    await V.p.ev(`(() => { const f = window.fetch; window.fetch = async (u, o) => { const r = await f(u, o); if (String(u).endsWith('/api/artifact-handoff')) window.__handed = await r.clone().json(); return r; }; return true; })()`);
+    await openAt(V, `#artifact/tree/${tree}/pricing`, `tree:${tree}`);
+    await has(V, '#av-handover', 'Hand over on the tree');
+    const label = await V.p.ev(text('#av-handover'));
+    assert.equal(label, 'Hand over (2) on main', "the tree's bar counts main's whole open set, and says it is main's");
+    await V.p.click('#av-handover');
+    await V.soon('!!window.__handed', 'the hand-over answered');
+    const out = await V.p.ev('window.__handed');
+    assert.deepEqual([out.count, out.whole], [2, 'main'], `the count is what the hand-over hands: ${J(out)}`);
+  });
 });
