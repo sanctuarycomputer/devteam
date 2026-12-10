@@ -8713,10 +8713,12 @@ const wordsOf = (line) => line.replace(/<\/?(?:code|b|i|em|strong|span|kbd|s|u|m
 // code, is one. Its parts are its value and anything that belongs to its list item (a child, an
 // indented or lazy line, a paragraph inside it). Everything else is scanned: a cell reading
 // "critical" in any table (markdown, quoted, or HTML) or a finding id called Critical (critIds,
-// crit), and any line holding a declaration label or an owner's matter loosely worded (scan); odd:
+// crit), and any line holding a declaration label or an owner's matter loosely worded: the owner
+// near alone, only, one-way, settle or decide, owner-only, critical as a label; a bare one-way door
+// is a design review's own word, no trigger (scan); odd:
 // what can hide a line (an HTML comment; a table straight after a line; a quoted table row).
 const DECL_LINE = /^-[ \t]+(critical|owner(?:'s|s)?[ \t]+(?:alone|only))[ \t]*:[ \t]*(.*?)[ \t]*$/i;
-const LOOSE = [/\bowners?(?:'s)?\W+(?:\w+\W+){0,2}?(?:alone|only|one-way|settles?|decides?)\b/i, /\b(?:alone|only|settles?|decides?)\W+(?:\w+\W+){0,2}?owners?\b/i, /\bone-way\W+doors?\b/i, /\bcritical\s*:/i];
+const LOOSE = [/\bowners?(?:'s)?\W+(?:\w+\W+){0,2}?(?:alone|only|one-way|settles?|decides?)\b/i, /\b(?:alone|only|settles?|decides?)\W+(?:\w+\W+){0,2}?owners?\b/i, /\bcritical\s*:/i];
 const CRIT_ID = /\b([A-Z]{1,4}\d+(?:-\d+)?[a-z]?)\s*(?:[([:,-]|\b[Ii][Ss]\b|\b[Aa][Ss]\b)\s*(?:[Cc]ritical|CRITICAL)\b(?!\s+path)/;
 function declarationsOf(text) {
   const lines = readAsShown(text).split('\n');

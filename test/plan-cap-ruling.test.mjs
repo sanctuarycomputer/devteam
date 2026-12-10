@@ -197,7 +197,7 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
       [() => `${LINES}> - Owner's alone: GC2\n`, SCAN, SLIP, 'a blockquote'],
       [() => `${LINES}\n**CRITICAL:** GC2\n`, SCAN, SLIP, 'a bold uppercase label'],
       [() => `${LINES}\nGC2 is for the owner to decide.\n`, SCAN, SLIP, 'an owner\'s matter in prose'],
-      [() => `${LINES}\nGC2 is a one-way door.\n`, SCAN, SLIP, 'a one-way door in prose'],
+      [() => `${LINES}\nGC2: the owner must settle this one-way door.\n`, SCAN, SLIP, 'the owner settling a one-way door in prose'],
       [() => `${LINES}\nA comment opens with \`<!--\` in markdown.\n`, /graph-3\.md has an HTML comment \("<!--"\)/, SLIP, 'an unclosed <!-- in inline code'],
       [(t) => t.replace("- Owner's alone: none\n\n", "- Owner's alone: none\n"), /graph-3\.md has a table straight after its "- Owner's alone:" line/, SLIP, 'a table with no blank line'],
     ];
@@ -237,6 +237,7 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
       ["- Critical: `none`\n- Owner's only: **none**\n", 'markup around none; Owner\'s only'],
       ["- Critical: none found\n- Owners alone: N/A\n\n```code```\n", 'none found, N/A; Owners alone; a one-line ``` opens no fence'],
       ["- Critical: nothing\n- Owner's alone: none!\n", 'nothing, none!'],
+      ["- Critical: none\n- Owner's alone: none\n\nGC1 holds; see the One-way doors section, where a one-way door is named.\n", 'a one-way door, the design\'s own word, is no trigger'],
     ];
     for (const [two, when, crlf] of [...fine, [LINES, 'CRLF line ends', true]]) {
       tick();
