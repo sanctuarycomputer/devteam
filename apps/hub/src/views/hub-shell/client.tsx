@@ -28,8 +28,9 @@ expose('paintTab', paintTab);
 expose('select', select);
 expose('viewOnly', viewOnly);
 // kit-1450: flash@1's five names the tests call in the page (shared/flash/flash.ts; APPS.md, the kit-1450 line):
-// flashState by test/flash-hub.test.mjs, test/hub-project-hosts.test.mjs, test/hub-text-box.test.mjs and
-// test/hub-overview.switch.test.mjs, unflash by test/hub-text-box.test.mjs, all five by test/flash-measure.test.mjs
+// flashState by test/flash-hub.test.mjs:93, test/hub-project-hosts.test.mjs:168, test/hub-text-box.test.mjs:35 and the
+// apps tree copies of test/hub-overview.switch.test.mjs (:20) and test/hub-overview.test.mjs (:747); unflash by
+// test/hub-text-box.test.mjs:434 and test/flash-measure.test.mjs:18; flash (:19), toast and toastState (:204) by flash-measure
 expose('flash', flash);
 expose('flashState', flashState);
 expose('toast', toast);

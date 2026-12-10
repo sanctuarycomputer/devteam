@@ -270,7 +270,7 @@ The shell view (index.html at 8ea96ace). Its 34 functions other views call:
 - `viewToast`: line 9529; called by viewer
 - `withPage`: line 1897; called by board, threads-panel
 
-kit-1450: `flash`, `unflash`, `toast`, `flashState` and `toastState` (flash@1, `shared/flash/flash.ts`) are window globals, carry-overs registered by the shell's client: `flashState` called in the page by test/flash-dashboard-load.test.mjs and test/dashboard.typing.test.mjs, all five by test/flash-measure.test.mjs. `drawOrHold` is one too, registered by data's client (test/flash-dashboard-load.test.mjs:238).
+kit-1450: `flash`, `unflash`, `toast`, `flashState` and `toastState` (flash@1, `shared/flash/flash.ts`) are window globals, carry-overs registered by the shell's client: `flashState` called in the page by test/flash-dashboard-load.test.mjs:56 and test/dashboard.typing.test.mjs:140; `flash` (:19), `unflash` (:18), `toast` and `toastState` (:204) by test/flash-measure.test.mjs. `drawOrHold` is one too, registered by data's client (test/flash-dashboard-load.test.mjs:238; :249 in its apps tree copy).
 
 ### `apps/dashboard/src/views/attachments/index.tsx`
 
@@ -785,7 +785,7 @@ The hub-shell view (hub.html at 8ea96ace). Its 7 functions other views call:
 - `setFleet`: line 1137; called by hub-overview
 - `tlHash`: line 1337; called by hub-threads
 
-kit-1450: hub-shell also exports `keyOf`, called by hub-overview (a switch's press unflashes its project's `fleet:<key>`), and `selectOverview`, called by hub-threads (a refused operator-thread post's Open). The hub's clients register flash@1's five names (hub-shell's: `flashState` called in the page by test/flash-hub.test.mjs, test/hub-project-hosts.test.mjs, test/hub-text-box.test.mjs and test/hub-overview.switch.test.mjs, `unflash` by test/hub-text-box.test.mjs, all five by test/flash-measure.test.mjs) and the carry-overs test/flash-hub.test.mjs reads in the page: hub-shell's `SETTINGS` (:130) and `GONE_MS` (:193), constants, and `pushControl` (:296); hub-settings' `pushSub` (:256, assigned); hub-threads' `tlFresh` (:366, :377-378), `tBytes`, `T_TURN_MAX` and `T_ENCODED_MAX` (:440, :454).
+kit-1450: hub-shell also exports `keyOf`, called by hub-overview (a switch's press unflashes its project's `fleet:<key>`), and `selectOverview`, called by hub-threads (a refused operator-thread post's Open). The hub's clients register flash@1's five names (hub-shell's: `flashState` called in the page by test/flash-hub.test.mjs:93, test/hub-project-hosts.test.mjs:168, test/hub-text-box.test.mjs:35, test/hub-overview.switch.test.mjs (:20 in its apps tree copy) and test/hub-overview.test.mjs (:747 in its apps tree copy); `unflash` by test/hub-text-box.test.mjs:434 and test/flash-measure.test.mjs:18; `flash` (:19), `toast` and `toastState` (:204) by test/flash-measure.test.mjs) and the carry-overs test/flash-hub.test.mjs reads in the page: hub-shell's `SETTINGS` (:130) and `GONE_MS` (:193), constants, and `pushControl` (:296); hub-settings' `pushSub` (:256, assigned); hub-threads' `tlFresh` (:366, :377-378), `tBytes`, `T_TURN_MAX` and `T_ENCODED_MAX` (:440, :454).
 
 ### `apps/hub/src/views/hub-overview/index.tsx`
 

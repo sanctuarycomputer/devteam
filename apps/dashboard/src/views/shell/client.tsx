@@ -30,8 +30,8 @@ expose('viewOnly', viewOnly);
 expose('viewToast', viewToast);
 
 // kit-1450: flash@1's five names the tests call in the page (shared/flash/flash.ts; APPS.md, the kit-1450 line):
-// flashState by test/flash-dashboard-load.test.mjs and test/dashboard.typing.test.mjs; flash, unflash, toast and
-// toastState by test/flash-measure.test.mjs
+// flashState by test/flash-dashboard-load.test.mjs:56 and test/dashboard.typing.test.mjs:140; flash (:19), unflash (:18),
+// toast and toastState (:204) by test/flash-measure.test.mjs
 expose('flash', flash);
 expose('flashState', flashState);
 expose('toast', toast);

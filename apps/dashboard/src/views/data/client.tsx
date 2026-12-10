@@ -27,8 +27,8 @@ expose('route', route);
 expose('showTab', showTab);
 expose('viewerBoot', viewerBoot);
 
-// kit-1450: a carry-over, not a COMPAT global: test/flash-dashboard-load.test.mjs:238 calls it in the page (APPS.md, the
-// kit-1450 line)
+// kit-1450: a carry-over, not a COMPAT global: test/flash-dashboard-load.test.mjs:238 (:249 in its apps tree copy)
+// calls it in the page (APPS.md, the kit-1450 line)
 expose('drawOrHold', drawOrHold);
 
 let booted = false; // bootData() has run
