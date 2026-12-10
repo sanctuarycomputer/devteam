@@ -125,9 +125,9 @@ test('a stacked ticket shows in status, can\'t merge before its base, and is fla
     S.phase('s-02-stacked', null, 'starting'); S.phase('s-02-stacked', 'starting', 'build');
     S.approve('s-02-stacked');
     const st = S.statusRow('s-02-stacked');
-    assert.deepEqual(st.stacked_on, { ticket: 'b-01-base', base, flags: [] });
+    assert.deepEqual(st.stacked_on, { ticket: 'b-01-base', base, state: 'awaiting', flags: [] });
     assert.equal(st.stage, 'in-review');
-    assert.match(F.sup(['status']).split('\n').find((l) => / s-02-stacked /.test(l)), /\[stacked on b-01-base\]/);
+    assert.match(F.sup(['status']).split('\n').find((l) => / s-02-stacked /.test(l)), /\[stacked on b-01-base, awaiting the owner's check\]/);
     assert.equal(S.statusRow('b-01-base').stacked_on, undefined, 'the key only on a stacked row');
     assert.deepEqual(S.findings('s-02-stacked'), []);
     // it can't merge before its base: refused, nothing lands
@@ -185,7 +185,7 @@ test('a stacked ticket shows in status, can\'t merge before its base, and is fla
     S.finalReview('s-02-stacked', 'APPROVE', 4);
     assert.deepEqual(S.findings('s-02-stacked'), []);
     assert.equal(S.row('d-05-deep')?.mode, 'stacked', 'holding it, it is a base like any other');
-    assert.equal(S.statusRow('s-02-stacked').stacked_on.flags.length, 0);
+    assert.equal(S.statusRow('s-02-stacked').stacked_on, undefined, 'its base merged and held: the stack ended');
     F.sup(['merge', 's-02-stacked', '--no-gates']);
     assert.ok(S.statusRow('s-02-stacked').merge_sha, 'it lands after its base');
   } finally { F.done(); }
@@ -221,15 +221,26 @@ test('worker <id> starts a stacked ticket from its base\'s head, not main, and s
     F.sup(['worker', 's-02-stacked', '--remove', '--force']);
     assert.match(F.sup(['worker', 's-02-stacked']), /s-02-stacked restarts from ticket\/s-02-stacked, still stacked on ticket\/b-01-base \(at [0-9a-f]{8} when it started\)/);
     assert.equal(F.g(['rev-parse', 'HEAD'], wt), base);
+    // a ticket on that base whose own branch has commits of its own: worker says why it isn't stacked
+    S.add('e-09-own', ['web/e/**'], ['b-01-base']);
+    const own9 = F.g(['commit-tree', `${mainSha}^{tree}`, '-p', mainSha, '-m', 'its own plan'], F.old);
+    F.g(['update-ref', 'refs/heads/ticket/e-09-own', own9], F.old);
+    assert.match(S.said(F.run(F.old, ['worker', 'e-09-own'], S.SUP)), /e-09-own starts from ticket\/e-09-own, which has commits of its own past main, so it is not stacked on its unmerged dependency/);
     // a fresh start later (--resume) says what holds now, never the first start's words
     const prompt = () => fs.readFileSync(path.join(F.old, 'docs/devteam/run/prompts/s-02-stacked.txt'), 'utf8');
     S.pass(q);
     F.sup(['worker', 's-02-stacked', '--resume', '--force']);
     assert.match(prompt(), /the owner has passed b-01-base and it waits to merge\. Keep building on it/);
     assert.doesNotMatch(prompt(), /waits only on the owner's check/);
+    // a base commit before its re-review: sent back, so the prompt says merge none of it in
     S.commit('b-01-base', 'web/a/x.js', 'x, changed after the pass\n');
     F.sup(['worker', 's-02-stacked', '--resume', '--force']);
-    assert.match(prompt(), /Now: stacked-base-moved: ticket\/b-01-base is at [0-9a-f]{8}, which ticket\/s-02-stacked doesn't hold.*; merge ticket\/b-01-base into ticket\/s-02-stacked/);
+    assert.match(prompt(), /Now: stacked-base-rejected: b-01-base, its stack base, was sent back.*merge none of them in, until it is finished again/);
+    assert.doesNotMatch(prompt(), /merge ticket\/b-01-base/);
+    // re-reviewed at that head: finished again, so it moved, and the prompt names the head to merge
+    const again = S.finalReview('b-01-base', 'APPROVE', 2);
+    F.sup(['worker', 's-02-stacked', '--resume', '--force']);
+    assert.match(prompt(), new RegExp(`Now: stacked-base-moved: ticket/b-01-base is finished again at ${again.slice(0, 8)}, which ticket/s-02-stacked doesn't hold.*; merge ticket/b-01-base at ${again.slice(0, 8)} into ticket/s-02-stacked`));
     assert.doesNotMatch(prompt(), /Build on it|Keep building on it/);
     // unstacked on the owner's no: a fresh start names the carry flag and its step, and the fresh review owed
     const no = S.ask('b-01-base');
@@ -240,12 +251,13 @@ test('worker <id> starts a stacked ticket from its base\'s head, not main, and s
     // the worker is never told to run unstack (the supervisor's) or to stop
     const words = prompt().slice(prompt().indexOf('Was stacked:'));
     assert.doesNotMatch(words, /\brun unstack\b|\bstop\b/i);
-    assert.match(prompt(), /Your next final review must be fresh and full \(main\.\.\.HEAD at your head\), its reviewer told to check none of b-01-base's declined content is carried, and its record says "- Stack check: b-01-base"/);
+    assert.match(prompt(), /Your next final review must be fresh and full \(main\.\.\.HEAD at your head\), its reviewer told to check none of b-01-base's content that main never got is carried, and its record says "- Stack check: b-01-base"/);
     // a ticket with commits of its own and an unmerged dependency starts from them, and says it isn't stacked
     const own = F.g(['commit-tree', `${mainSha}^{tree}`, '-p', mainSha, '-m', 'its own plan'], F.old);
     F.g(['update-ref', 'refs/heads/ticket/d-05-deep', own], F.old);
     const d5 = F.run(F.old, ['worker', 'd-05-deep'], S.SUP);
-    assert.match(S.said(d5), /d-05-deep starts from ticket\/d-05-deep, which has commits of its own past main, so it is not stacked on its unmerged dependency/);
+    // its dependency could never be stacked on: nothing to say about stacking
+    assert.doesNotMatch(S.said(d5), /not stacked/);
     // an unstacked ticket still starts from main
     F.sup(['worker', 'c-03-other']);
     assert.equal(F.g(['rev-parse', 'HEAD'], path.join(F.old, '.worktrees', 'c-03-other')), F.g(['rev-parse', 'origin/main'], F.old));

@@ -73,5 +73,5 @@ export function fleet(name) {
   const said = (r) => `${r.out}\n${r.err}`;
   // a file's text on origin/main, null when absent
   const onMain = (f) => { F.g(['fetch', '-q', 'origin'], F.old); try { return F.g(['show', `origin/main:${f}`], F.old); } catch { return null; } };
-  return { F, SUP, phase, branch, finalReview, commit, wts, ready, row, statusRow, findings, ask, pass, pick, words, madeStacked, madeByHand, unstack, merge, said, onMain, approve };
+  return { F, SUP, add, phase, branch, finalReview, commit, wts, ready, row, statusRow, findings, ask, pass, pick, words, madeStacked, madeByHand, unstack, merge, said, onMain, approve };
 }

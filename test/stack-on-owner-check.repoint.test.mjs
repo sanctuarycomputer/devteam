@@ -83,7 +83,7 @@ test('every answer but the pass flags; a declined, superseded base never lands t
     // its reviews so far read only its work on top of the declined base: a fresh full one is owed
     r = S.merge(T, '--dry-run');
     assert.notEqual(r.status, 0);
-    assert.match(S.said(r), /its stack on b-01-base ended without b-01-base merging, so its reviews read only its work on top of b-01-base: it needs a fresh full final review of main\.\.\.HEAD at its head, by a reviewer told to check none of b-01-base's declined content is carried, whose record says "- Stack check: b-01-base"/);
+    assert.match(S.said(r), /its stack on b-01-base ends without b-01-base merging, so its reviews read only its work on top of b-01-base: it needs a fresh full final review of main\.\.\.HEAD at its head, by a reviewer told to check none of b-01-base's content that main never got is carried, whose record says "- Stack check: b-01-base"/);
     S.finalReview(T, 'APPROVE', 4, B);
     r = S.merge(T);
     assert.equal(r.status, 0, S.said(r));

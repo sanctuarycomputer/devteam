@@ -7034,7 +7034,9 @@ function deriveStatus() {
     const reviews = ticketReviews(t.id, src);
     const depsMerged = (t.depends_on ?? []).every((d) => landedSha(d));
     // started on a dependency that waits only on the owner: it builds before that one merges
-    const stacked = !mergeSha && branch ? stackedOn(t.id) : null;
+    // a stack that ended (its base merged and held) is no stack: stackState null
+    const stackAt = !mergeSha && branch && stackedOn(t.id) ? stackState(t.id) : null;
+    const stacked = stackAt ? stackedOn(t.id) : null;
     let stage = 'planned';
     if (t.superseded_by) stage = 'superseded';
     else if (mergeSha) stage = releasedIn(mergeSha, releaseOf(t)) ? 'released' : 'merged';
@@ -7054,7 +7056,7 @@ function deriveStatus() {
       // a launch stopped before it ran (stoppedLaunch): the key only on its row
       ...(w?.phase === 'starting' && stoppedLaunch(t.id) ? { not_started: true } : {}),
       // the key only on a stacked ticket's row: its base, and what it must do about it (stackFlags)
-      ...(stacked ? { stacked_on: { ticket: stacked.on, base: stacked.base, flags: stackFlags(t.id).map((f) => f.kind) } } : {}),
+      ...(stacked ? { stacked_on: { ticket: stacked.on, base: stacked.base, state: stackAt, flags: stackFlags(t.id).map((f) => f.kind) } } : {}),
       // a half-done merge: its records landed in home, its code didn't (merge again lands it)
       ...(!mergeSha && recordsLandedOnly(t) ? { records_landed: true } : {}),
     };
@@ -7964,7 +7966,7 @@ function newAskAt(d) {
 // t's stack base, { ticket, head, questions }, or null: exactly one unmerged dependency (a worktree
 // starts from one head), in t's repo, finished, standing on main (every dependency of it landed), with an open question
 // to the owner bound to it, every open one of which the owner can pass (passable). Anything else it is held for (a ticket, a chore, a date) never qualifies.
-function stackBaseOf(t, ts = tickets()) {
+function stackBaseOf(t, ts = tickets(), { own = true } = {}) {
   if (restackHeld(t)) return null;
   const open = (t.depends_on ?? []).filter((d) => !landedSha(d));
   if (open.length !== 1) return null;
@@ -7978,7 +7980,7 @@ function stackBaseOf(t, ts = tickets()) {
   if (notPassedSince(d, dt, newAskAt(d))) return null;
   // a ticket whose own branch has commits main lacks continues from them (worker <id>), never on a base,
   // unless it was stacked on this one already (a stopped stacked launch)
-  if (stackedOn(t.id)?.on !== d && ownCommits(t.id)) return null;
+  if (own && stackedOn(t.id)?.on !== d && ownCommits(t.id)) return null;
   const head = finishedHead(d, ts);
   return head ? { ticket: d, head, questions: asked.map((q) => q.id) } : null;
 }
@@ -8002,31 +8004,69 @@ function ownCommits(id) {
   const main = sha ? R.mainRef() : null;
   return !!main && R.git(['merge-base', '--is-ancestor', sha, main]) === null;
 }
-// Every stack a ticket was started on, oldest first, [{ on, base, at, unstacked }]: each launch act the
-// kit wrote with stacked_on (a fresh start on the same base repeats it), and the unstack act `unstack`
-// wrote for it with the owner's answer. Monotonic: a launch line without stack fields (a hand act, a
-// start that lost them) never clears one; only that unstack act, or the base's merge, ends it.
+// Every stack a ticket was started on, oldest first, [{ on, base, at, unstacked }]: each act the kit
+// wrote with stacked_on (the cut of its branch from the base, written before its session starts, and
+// the launch; a fresh start on the same base repeats it), and the unstack act `unstack` wrote for it.
+// Monotonic: a launch line without stack fields (a hand act, a start that lost them) never clears one;
+// only that unstack act, or the base's merge, ends it. With no record at all, a ticket whose branch
+// holds commits of an unmerged dependency's branch that main lacks is stacked on it all the same
+// (derivedStack): a start that cut the branch and failed before any act fails closed.
 function stacksOf(id) {
-  return memo('stacks-of', () => {
+  const l = memo('stacks-of', () => {
     const m = new Map();
     for (const a of logObjects('act').filter((x) => x.class === 'worker-slots' && x.created_by === 'supervisor').sort(byTime)) {
-      const made = a.stacked_on ? /^made worker (\S+) in /.exec(String(a.what))?.[1] : null;
+      const made = a.stacked_on ? /^made worker (\S+) in /.exec(String(a.what))?.[1] ?? (/^cut ticket\/(\S+) from ticket\//.test(String(a.what)) ? a.refs?.[0] : null) : null;
       if (made) {
         const l = m.get(made) ?? [];
         const cur = l[l.length - 1];
         // a launch on any base while a stack is open never ends that stack (only unstack does)
-        if (!cur || cur.unstacked) l.push({ on: a.stacked_on, base: a.stack_base, at: a.created_at, unstacked: null });
+        // one found from the branch (derivedStack) stood before it was recorded: every answer counts
+        if (!cur || cur.unstacked) l.push({ on: a.stacked_on, base: a.stack_base, at: / found from its branch$/.test(String(a.what)) ? '' : a.created_at, unstacked: null });
         m.set(made, l);
       } else if (a.unstacked_from) {
-        const cur = m.get(a.refs?.[0])?.at(-1);
-        if (cur && !cur.unstacked && cur.on === a.unstacked_from) cur.unstacked = { at: a.created_at, answer: a.approved_by };
+        const id = a.refs?.[0];
+        const l = m.get(id) ?? [];
+        const cur = l.at(-1);
+        const end = { at: a.created_at, answer: a.approved_by, never: a.unstack_reason ?? null };
+        if (cur && !cur.unstacked && cur.on === a.unstacked_from) cur.unstacked = end;
+        // a stack only derived (no record) ends on its unstack too
+        else if (!cur && id) m.set(id, [{ on: a.unstacked_from, base: a.stack_base ?? null, at: '', unstacked: end, derived: true }]);
       }
     }
     return m;
-  }).get(id) ?? [];
+  }).get(id);
+  if (l) return l;
+  const d = derivedStack(id);
+  return d ? [d] : [];
 }
+// A stack with no record, { on, base, at: '', unstacked: null, derived: true }, or null: ticket id's
+// branch holds a commit of an unmerged dependency's branch (any head of it the kit knows) that main
+// lacks. The base is where the two meet.
+function derivedStack(id) {
+  const t = tickets().get(id);
+  const open = (t?.depends_on ?? []).filter((d) => !landedSha(d));
+  if (!open.length || landedSha(id)) return null;
+  const R = factsRepo(id);
+  const ref = R ? ticketBranchRef(id) : null;
+  const mine = ref ? R.resolveCommit(ref) : null;
+  const main = mine ? R.mainRef() : null;
+  if (!main) return null;
+  return memo(`derived-stack:${id}:${mine}:${main}`, () => {
+    for (const d of open) {
+      for (const h of stackBaseHeads({ on: d, base: null }, R).heads) {
+        const at = R.git(['merge-base', mine, h]);
+        if (at && R.git(['merge-base', '--is-ancestor', at, main]) === null) return { on: d, base: at, at: '', unstacked: null, derived: true };
+      }
+    }
+    return null;
+  });
+}
+// Whether a stack ended by unstack stands ended: one unstacked because its base was gone, superseded or
+// closed done elsewhere (no owner's answer) opens again once that base is active and unlanded again.
+const stackEnded = (s) => !!s?.unstacked && !(s.unstacked.never && baseBack(s.on));
+const baseBack = (d) => { const dt = tickets().get(d); return !!dt && isActive(dt) && !landedSha(d); };
 // The stack a ticket stands on now, { on, base, at }, or null (never stacked, or unstacked).
-const stackedOn = (id) => { const s = stacksOf(id).at(-1); return s && !s.unstacked ? s : null; };
+const stackedOn = (id) => { const s = stacksOf(id).at(-1); return s && !stackEnded(s) ? s : null; };
 // Lines of nothing but brackets, punctuation and space are not content.
 const TRIVIAL_LINE = /^[\s{}()[\];,.]*$/;
 // A line as the content rule compares it: runs of whitespace one space, none at either end, so a
@@ -8222,15 +8262,33 @@ function stackFlags(id) {
   const since = [newAskAt(s.on), s.at].sort().pop();
   const said = dt ? notPassedSince(s.on, dt, since) : null;
   const gone = !dt || !isActive(dt);
-  // a base declined or superseded is never merged back in: only the rejected flag stands. Nor has the
-  // base moved for a branch that no longer holds what it stacked on (its own commits rebased onto main)
-  const headRef = !gone && !said && ticketBranchRef(s.on);
-  const head = headRef ? R?.resolveCommit(headRef) : null;
-  if (head && holds(s.base) && !holds(head)) out.push({ kind: 'stacked-base-moved', detail: `ticket/${s.on} is at ${head.slice(0, 8)}, which ticket/${id} doesn't hold (it was stacked on ${String(s.base).slice(0, 8)})`, act: `merge ticket/${s.on} into ticket/${id} (or rebase onto it), then run its reviews again` });
+  // the base's head, only while it is finished again (finishedHead): one declined, superseded or sent
+  // back is never merged in, so only the rejected flag stands. Nor has the base moved for a branch that
+  // no longer holds what it stacked on (its own commits rebased onto main)
+  const fin = !gone && !said ? finishedHead(s.on, ts) : null;
+  if (fin && holds(s.base) && !holds(fin)) out.push({ kind: 'stacked-base-moved', detail: `ticket/${s.on} is finished again at ${fin.slice(0, 8)}, which ticket/${id} doesn't hold (it was stacked on ${String(s.base).slice(0, 8)})`, act: `merge ticket/${s.on} at ${fin.slice(0, 8)} into ticket/${id} (or rebase onto it), then run its reviews again` });
   // what the worker is told: never to run unstack (the supervisor's, on the owner's answer) or to stop
-  const tell = `tell your supervisor, which runs unstack ${id} once ${gone ? `it has seen ${s.on} is gone` : "the owner has answered"}`;
-  if (gone || said || !finishedHead(s.on, ts)) out.push({ kind: 'stacked-base-rejected', detail: `${s.on}, its stack base, ${gone ? 'is gone or superseded' : said ? `has an answer from the owner that is not their pass (${said.id}: ${firstLine(String(said.answer ?? said.status)).slice(0, 80)})` : 'is no longer finished and waiting only on the owner'}`, act: gone || said ? `build nothing more on ${s.on}'s work: ${ownAlone(id, s, mb)}; ${tell}` : `build nothing more that needs ${s.on}'s latest changes until it is finished again; if the owner declines it, ${ownAlone(id, s, mb)} and ${tell}` });
+  const tell = `tell your supervisor, which runs unstack ${id} once ${gone ? `it has seen ${s.on} ${dt?.superseded_by ? 'was superseded' : 'is gone'}` : "the owner has answered"}`;
+  if (!fin) out.push({ kind: 'stacked-base-rejected', detail: `${s.on}, its stack base, ${gone ? `${dt?.superseded_by ? `was superseded by ${dt.superseded_by}` : 'is gone'}: its work never lands as it is, and the stack ends when the supervisor runs unstack` : said ? `has an answer from the owner that is not their pass (${said.id}: ${firstLine(String(said.answer ?? said.status)).slice(0, 80)})` : 'was sent back: it is no longer finished and waiting only on the owner'}`, act: gone || said ? `build nothing more on ${s.on}'s work: ${ownAlone(id, s, mb)}; ${tell}` : `build nothing more that needs ${s.on}'s latest changes, and merge none of them in, until it is finished again; if the owner declines it, ${ownAlone(id, s, mb)} and ${tell}` });
   return out;
+}
+// stackState in words, as status says it (the Board's pill says the same, in index.html)
+const STACK_STATE_WORDS = { awaiting: "awaiting the owner's check", passed: 'base passed, waiting to merge', 'sent-back': 'base sent back', declined: 'base declined: unstack needed', superseded: 'base superseded: unstack needed', 'done-elsewhere': 'base closed done elsewhere', merged: 'base merged' };
+// Where a ticket's open stack stands, for status and the Board: 'awaiting' (the base waits for the
+// owner's check), 'passed' (the owner passed it; it waits to merge), 'sent-back', 'declined' (an owner's
+// answer that is not their pass: unstack needed), 'superseded' (or gone: unstack needed), 'done-elsewhere',
+// 'merged' (its branch doesn't hold the merge yet), or null once the stack ended (unstacked, or the base
+// merged and its branch holds it).
+function stackState(id) {
+  const s = stackedOn(id);
+  if (!s) return null;
+  const ts = tickets();
+  const dt = ts.get(s.on);
+  if (!dt || !isActive(dt)) return 'superseded';
+  if (landedSha(s.on)) return mergeShaFor(s.on) ? (stackFlags(id).length ? 'merged' : null) : 'done-elsewhere';
+  if (notPassedSince(s.on, dt, [newAskAt(s.on), s.at].sort().pop())) return 'declined';
+  if (!finishedHead(s.on, ts)) return 'sent-back';
+  return boundQuestions(s.on, dt).some((q) => q.status === 'open') ? 'awaiting' : 'passed';
 }
 // What a stacked worker's prompt says of its base. A first start: build on it. A fresh start later
 // (a stopped launch, a moved fleet) says what holds now, from stackFlags: what to do about a base
@@ -8242,14 +8300,14 @@ function stackPromptWords(id, stk, first, mb) {
   const flags = first ? [] : stackFlags(id);
   // a stack that ended without its base merging (unstacked, superseded, done elsewhere): a fresh review
   const ended = first ? [] : stackEndedBases(id);
-  const fresh = ended.map((b) => ` Your next final review must be fresh and full (${mb}...HEAD at your head), its reviewer told to check none of ${b}'s declined content is carried, and its record says "- Stack check: ${b}".`).join('');
-  const was = stk.unstacked || ended.includes(stk.on) ? `Was stacked: this ticket's branch started from ticket/${stk.on} at ${String(stk.base).slice(0, 8)}, not ${mb}, and that stack ended without ${stk.on} merging.` : `Stacked: this ticket's branch started from ticket/${stk.on} at ${String(stk.base).slice(0, 8)}, not ${mb}.`;
+  const fresh = ended.map((b) => ` Your next final review must be fresh and full (${mb}...HEAD at your head), its reviewer told to check none of ${b}'s content that ${mb} never got is carried, and its record says "- Stack check: ${b}".`).join('');
+  const was = stackEnded(stk) ? `Was stacked: this ticket's branch started from ticket/${stk.on} at ${String(stk.base).slice(0, 8)}, not ${mb}, and that stack ended without ${stk.on} merging.` : `Stacked: this ticket's branch started from ticket/${stk.on} at ${String(stk.base).slice(0, 8)}, not ${mb}.`;
   if (flags.length || fresh) return ` ${was}${flags.length ? ` Now: ${flags.map((f) => `${f.kind}: ${f.detail}; ${f.act}`).join('. ')}.` : ''}${fresh} (worker.md, Stacked tickets)`;
-  if (stk.unstacked || landedSha(stk.on)) return '';
+  if (stackEnded(stk) || landedSha(stk.on)) return '';
   const dt = tickets().get(stk.on);
   const passed = !first && dt && !boundQuestions(stk.on, dt).some((q) => q.status === 'open');
   if (passed) return ` Stacked: this ticket's branch starts from ticket/${stk.on} at ${String(stk.base).slice(0, 8)}, not ${mb}: the owner has passed ${stk.on} and it waits to merge. Keep building on it; your own work is ${String(stk.base).slice(0, 8)}..HEAD, so review that. You can't merge before ${stk.on} merges; once it has, merge ${mb} into your branch and run your reviews again at the new head (worker.md, Stacked tickets).`;
-  return ` Stacked: this ticket's branch starts from ticket/${stk.on} at ${String(stk.base).slice(0, 8)}, not ${mb}: ${stk.on} is finished and waits only on the owner's check. Build on it; your own work is ${String(stk.base).slice(0, 8)}..HEAD, so review that. You can't merge before ${stk.on} merges. If the supervisor says ${stk.on} moved, was sent back or has merged, merge its new head (or ${mb}) into your branch and run your reviews again at the new head (worker.md, Stacked tickets).`;
+  return ` Stacked: this ticket's branch starts from ticket/${stk.on} at ${String(stk.base).slice(0, 8)}, not ${mb}: ${stk.on} is finished and waits only on the owner's check. Build on it; your own work is ${String(stk.base).slice(0, 8)}..HEAD, so review that. You can't merge before ${stk.on} merges. Merge none of ${stk.on}'s later commits in while it is sent back or declined: if the supervisor says it moved and is finished again, merge that head into your branch; once it has merged, merge ${mb}; either way run your reviews again at the new head (worker.md, Stacked tickets).`;
 }
 // Which ticket provides each contract, for the tickets that consume it.
 function contractProviders(ts) {
@@ -8584,7 +8642,7 @@ function cmdStatus() {
     // suspended while it waits (suspend_idle_minutes): its agent is down on purpose
     const asleep = r.phase && !r.merge_sha && !r.not_started && sessionSuspended(r.id) ? '  [suspended: a line sent to it resumes it]' : '';
     const elsewhere = r.done_elsewhere ? `  [done elsewhere: ${r.done_elsewhere.commit.slice(0, 12)}${r.done_elsewhere.pr ? ` (#${r.done_elsewhere.pr})` : ''}: ${r.done_elsewhere.why}]` : '';
-    const stk = r.stacked_on ? `  [stacked on ${r.stacked_on.ticket}${r.stacked_on.flags.length ? `: ${r.stacked_on.flags.join(', ')}` : ''}]` : '';
+    const stk = r.stacked_on ? `  [stacked on ${r.stacked_on.ticket}, ${STACK_STATE_WORDS[r.stacked_on.state] ?? r.stacked_on.state}${r.stacked_on.flags.length ? `: ${r.stacked_on.flags.join(', ')}` : ''}]` : '';
     out(`${r.stage.padEnd(18)} ${r.id}${r.phase && !r.done_elsewhere ? shown : ''}${stk}${asleep}${elsewhere}${r.records_landed ? `  [${RECORDS_ONLY_FIX(r.id)}]` : ''}`);
   }
   // each running goal, with its next move under it (next-move@1; moves lists every move)
@@ -10459,8 +10517,8 @@ function stackFails(id, R, sha) {
 }
 // The bases a ticket was stacked on whose stack ended without their own merge: unstacked, superseded or
 // gone, or closed done elsewhere. Its reviews before read only its work on top of each.
-const stackEndedBases = (id) => [...new Set(stacksOf(id).filter((s) => { if (mergeShaFor(s.on)) return false; const dt = tickets().get(s.on); return s.unstacked || !dt || !isActive(dt) || !!landedSha(s.on); }).map((s) => s.on))];
-const freshReviewWords = (id, b, mb) => `its stack on ${b} ended without ${b} merging, so its reviews read only its work on top of ${b}: it needs a fresh full final review of ${mb}...HEAD at its head, by a reviewer told to check none of ${b}'s declined content is carried, whose record says "- Stack check: ${b}"`;
+const stackEndedBases = (id) => [...new Set(stacksOf(id).filter((s) => { if (mergeShaFor(s.on)) return false; const dt = tickets().get(s.on); return stackEnded(s) || !dt || !isActive(dt) || !!landedSha(s.on); }).map((s) => s.on))];
+const freshReviewWords = (id, b, mb) => `its stack on ${b} ends without ${b} merging, so its reviews read only its work on top of ${b}: it needs a fresh full final review of ${mb}...HEAD at its head, by a reviewer told to check none of ${b}'s content that ${mb} never got is carried, whose record says "- Stack check: ${b}"`;
 // unstack <id> [--answer <q-id>]: a stacked ticket stands on main again. On an active base, only the
 // owner's answer that is not their pass ends it: an answer by the owner, since the stack began and
 // since the base last asked at a new head, to any question about the base or the ticket, except the
@@ -10478,9 +10536,10 @@ function cmdUnstack() {
   const mb = factsRepo(id)?.settings?.main_branch ?? 'main';
   if (mergeShaFor(s.on)) die(`${s.on}, its stack base, has merged: merge ${mb} into ticket/${id}; there is nothing to unstack`);
   const dt = tickets().get(s.on);
-  const never = !dt || !isActive(dt) ? 'is gone or superseded' : landedSha(s.on) ? 'was closed done elsewhere' : null;
+  const reason = !dt ? 'gone' : !isActive(dt) ? (dt.superseded_by ? 'superseded' : 'gone') : landedSha(s.on) ? 'done-elsewhere' : null;
+  const never = reason && { gone: 'is gone', superseded: `was superseded by ${dt?.superseded_by}`, 'done-elsewhere': 'was closed done elsewhere' }[reason];
   let because;
-  if (never) because = `${s.on} ${never}: its work never lands as it is`;
+  if (never) because = `${s.on} ${never}: its work never lands as it is (if it is active again, so is the stack)`;
   else {
     if (!qid) die(`${s.on} is still active: a stack on it ends only on the owner's answer about it that is not their pass: unstack ${id} --answer <q-id>`);
     const q = questions().find((x) => x.id === qid);
@@ -10498,7 +10557,7 @@ function cmdUnstack() {
   const t = tickets().get(id);
   const deps = (t?.depends_on ?? []).filter((d) => d !== s.on);
   const drops = deps.length !== (t?.depends_on ?? []).length;
-  appendLog({ type: 'act', class: 'worker-slots', what: `unstacked ${id} from ticket/${s.on} on ${because}${drops ? `, and dropped ${s.on} from its depends_on` : ''}`, refs: [id, s.on], reversible: false, ...(never ? {} : { approved_by: qid }), unstacked_from: s.on }, 'supervisor');
+  appendLog({ type: 'act', class: 'worker-slots', what: `unstacked ${id} from ticket/${s.on} on ${because}${drops ? `, and dropped ${s.on} from its depends_on` : ''}`, refs: [id, s.on], reversible: false, ...(never ? { unstack_reason: reason } : { approved_by: qid }), unstacked_from: s.on, ...(s.derived && s.base ? { stack_base: s.base } : {}) }, 'supervisor');
   if (drops) appendLog({ type: 'ticket', op: 'set', id, depends_on: deps }, 'supervisor');
   out(`${id} stands on ${mb} again${drops ? ` (${s.on} is out of its depends_on)` : ''}; its merge owes a fresh full review whose record says "- Stack check: ${s.on}", and still refuses any of ${s.on}'s content ${mb} never got`);
 }
@@ -33123,7 +33182,8 @@ function collectProgress() {
       // closed done elsewhere: the Board, Progress and its page say so (its close skipped merge's gates and reviews)
       ...(st?.done_elsewhere ? { done_elsewhere: st.done_elsewhere } : {}),
       // built on a base that waits for the owner's check: the Board says so (status's stacked_on)
-      ...(st?.stacked_on ? { stacked_on: st.stacked_on } : {}),
+      // with the pill's words: "awaiting your check" only while the base waits for the owner's check
+      ...(st?.stacked_on ? { stacked_on: { ...st.stacked_on, pill: `stacked on ${st.stacked_on.ticket}, ${st.stacked_on.state === 'awaiting' ? 'awaiting your check' : STACK_STATE_WORDS[st.stacked_on.state]}` } } : {}),
     };
   });
   // a ticket closed done elsewhere merged nothing: the PR that did its work keeps its own changelog row
@@ -47484,11 +47544,18 @@ function makeSession(role) {
     const held = role === 'worker' && t0 ? restackHeld(t0) : null;
     if (held) die(`${id} is ${held}; nothing was started`);
     const was = role === 'worker' ? stackedOn(id) : null;
+    // a stack found from the branch alone is recorded at once: it is a fact about the branch, whatever
+    // this start does next
+    if (was?.derived) appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `cut ticket/${id} from ticket/${was.on} at ${String(was.base).slice(0, 8)}, a stacked start found from its branch`, refs: [id, was.on], reversible: true, stacked_on: was.on, stack_base: was.base });
+    // with no branch left (a launch undone, a removed one), a stacked ticket is cut again from the commit
+    // it was stacked on, never from main
+    const recut = was && bare(at.branch) && bare(local) && was.base && responderGit(['cat-file', '-e', `${was.base}^{commit}`], R.root).status === 0 ? was.base : null;
     if (role === 'worker' && !was && bare(at.branch) && bare(local)) stack = stackBaseOf(t0);
-    else if (was) out(`${id} ${at.branch || local ? `restarts from ${branch}` : `has no branch left, so it starts from ${R.settings.main_branch}`}, still stacked on ticket/${was.on} (at ${String(was.base).slice(0, 8)} when it started)`);
-    else if (role === 'worker' && (t0?.depends_on ?? []).some((d) => !landedSha(d))) out(`${id} starts from ${branch}, which has commits of its own past ${R.settings.main_branch}, so it is not stacked on its unmerged dependency`);
+    else if (was) out(`${id} ${recut ? `has no branch past ${R.settings.main_branch}, so it is cut again from ticket/${was.on} at ${String(was.base).slice(0, 8)}, where it was stacked` : at.branch || local ? `restarts from ${branch}` : `has no branch left, so it starts from ${R.settings.main_branch}`}, still stacked on ticket/${was.on}${recut ? '' : ` (at ${String(was.base).slice(0, 8)} when it started)`}`);
+    // said only where it could have stacked: its own commits are all that keep it off the base
+    else if (role === 'worker' && t0 && stackBaseOf(t0, tickets(), { own: false })) out(`${id} starts from ${branch}, which has commits of its own past ${R.settings.main_branch}, so it is not stacked on its unmerged dependency`);
     if (stack && responderGit(['cat-file', '-e', `${stack.head}^{commit}`], R.root).status !== 0) die(`${id} stacks on ${stack.ticket} at ${stack.head.slice(0, 8)}, which ${R.name} doesn't hold; fetch ticket/${stack.ticket} there; nothing was started`);
-    const base = stack?.head ?? at.branch ?? at.main;
+    const base = stack?.head ?? recut ?? at.branch ?? at.main;
     // no grafts file or commit-graph a session wrote counts as a commit's history
     const history = (args) => responderGit(['-c', 'core.commitGraph=false', '-c', 'advice.graftFileDeprecated=false', ...args], R.root, { GIT_GRAFT_FILE: '/dev/null' });
     const cannot = (r) => die(`git could not compare ${branch} with origin's: ${redactUrl(firstLine(r.stderr).replace(/^fatal: /, '')) || `exit ${r.status}`}; nothing was started`);
@@ -47626,6 +47693,9 @@ function makeSession(role) {
     warn(`no ${role} session to resume for ${name}: its worktree was just made here, so the agent has no earlier session in it (a new machine, or the worktree was removed); starting it fresh with agent_command${handoffFor(name) ? ' and its handoff note' : ''} instead`);
     resume = false;
   }
+  // the stack is recorded once the branch is cut from its base, before anything of the session starts:
+  // a launch that fails after this (tmux, the agent) leaves the record, so its retry is still stacked
+  if (stack) appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `cut ticket/${id} from ticket/${stack.ticket} at ${stack.head.slice(0, 8)}, a stacked start`, refs: [id, stack.ticket], reversible: true, stacked_on: stack.ticket, stack_base: stack.head });
   seedWorktree(wt, { repo: R, session: true });
   // the relaunch's deadline is the setup's alone: no tmux server, window or agent started below inherits it
   delete process.env.DEVTEAM_SETUP_DEADLINE;

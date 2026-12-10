@@ -211,13 +211,15 @@ test('probe: answers, pushes, risk, re-asks, supersede, unstack, copies, resets 
         } else assert.ok(m.started || !(finished() && m.q && !m.np), `${at}: ready withholds a stack the model allows (${r ? r.mode : 'nothing'})`);
         if (!m.started) continue;
         // the stack stands until its base merges or the owner's answer unstacks it, whatever launch lines say
-        assert.equal(S.statusRow(T).stacked_on?.ticket, m.unstacked ? undefined : B, `${at}: the stack record`);
         const T_ = `ticket/${T}`;
+        // ended: unstacked, or its base merged and its branch holds that merge
+        assert.equal(S.statusRow(T).stacked_on?.ticket, m.unstacked || (m.baseMerged && holds(m.baseMerged, T_)) ? undefined : B, `${at}: the stack record`);
         const want = [];
         if (m.baseMerged) { if (!holds(m.baseMerged, T_)) want.push('stacked-base-landed'); }
         else if (!m.unstacked) {
-          // a declined or superseded base is never to be merged back in, so it never reads as moved
-          if (!m.np && !m.superseded && !holds(head(B), T_)) want.push('stacked-base-moved');
+          // a declined, superseded or sent-back base is never to be merged in, so it reads as moved only
+          // while it is finished again
+          if (!m.np && finished() && !holds(head(B), T_)) want.push('stacked-base-moved');
           if (!finished() || m.np) want.push('stacked-base-rejected');
         } else if (!m.clean) want.push('stacked-base-rejected'); // unstacked, still carrying the base
         assert.deepEqual(S.findings(T), want.sort(), `${at}: the flags`);

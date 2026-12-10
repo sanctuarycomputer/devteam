@@ -60,7 +60,7 @@ test('a base closed done elsewhere: flagged until its own commits stand alone on
     // closed done elsewhere, its own branch never merged: a fresh full review is owed, as after unstack
     const owed = S.merge(T, '--dry-run');
     assert.notEqual(owed.status, 0);
-    assert.match(S.said(owed), /its stack on b-01-base ended without b-01-base merging.*"- Stack check: b-01-base"/);
+    assert.match(S.said(owed), /its stack on b-01-base ends without b-01-base merging.*"- Stack check: b-01-base"/);
     S.finalReview(T, 'APPROVE', 5, B);
     const ok = S.merge(T);
     assert.equal(ok.status, 0, S.said(ok));
@@ -102,7 +102,7 @@ test('unstack takes only the owner\'s no, and only one given since the stack beg
     F.g(['checkout', had, '--', 'web/s', `docs/devteam/project/tickets/${T}`], w);
     F.g(['commit', '-qm', `${T}: its own work`], w); F.g(['push', '-q', '-f', 'origin', `ticket/${T}`], w);
     S.finalReview(T, 'APPROVE', 2);
-    assert.match(S.said(S.merge(T, '--dry-run')), /its stack on b-01-base ended without b-01-base merging/);
+    assert.match(S.said(S.merge(T, '--dry-run')), /its stack on b-01-base ends without b-01-base merging/);
     S.finalReview(T, 'APPROVE', 3, B);
     assert.doesNotMatch(S.said(S.merge(T, '--dry-run')), /its stack on b-01-base ended/, 'the fresh review, naming its base, clears it');
   } finally { F.done(); }
