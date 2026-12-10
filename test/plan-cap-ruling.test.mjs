@@ -121,10 +121,9 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     const critAt = commit('a Critical at pass 3').slice(0, 12);
     refused(gate(ruling), new RegExp(`graph-3\\.md's row GC2 is Critical\\. The way on: ask the owner, devteam\\.mjs ask --question "plan-cards: project/reviews/cards/graph-3\\.md has a Critical row \\(GC2\\)\\. How should the plan go\\?" --goal ${goal} --links '\\[\\{"title":"graph-3\\.md","ref":"plan/cards","path":"docs/devteam/project/reviews/cards/graph-3\\.md"\\}\\]' --stake 2 --urgency 2 \\(add --recommendation`), 'a Critical at pass 3');
     // a ruling the design record alone would take (it names the commit that has both records):
-    // validate fails on the graph, so it says nothing stands in for anything
+    // validate fails on the graph
     const half = gate(decide(`cards: graph-3.md GC1, GC2 and design-3.md DC1 fixed at ${critAt}`));
     refused(half, /graph-3\.md's row GC2 is Critical/, 'a ruling refused on one stage');
-    assert.doesNotMatch(half.said, /stands in for/, 'no "stands in for" on a failed ruling');
     assert.doesNotMatch(gate(null).said, /graph review is not APPROVE \(after pass 3 the supervisor may rule/, 'no hint past a Critical');
     F.g(['reset', '-q', '--hard', capped], wt);
     // a row or a severity the kit can't read; a record with no findings table
@@ -150,61 +149,78 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     commit('a table with no Disposition column');
     refused(gate(ruling), /graph-3\.md has no findings table the kit can read \(a header row with a Disposition column\); the way on: another pass/, 'a table with no Disposition column');
     F.g(['reset', '-q', '--hard', capped], wt);
-    // the two lines: each there once, saying exactly none; anything else refuses, naming the line
+    // the two lines, read strictly (quality.md §3): only a whole top-level list item of that one
+    // line is one. A slip of the format goes to another pass; the owner's matter goes to the owner.
     const rows3 = [['GC1', 'Important'], ['GC2', 'Important'], ['GC3', 'Important']];
-    // a slip of the format goes to another pass; a declaration goes to the owner
+    const g3w = path.join(wt, 'docs/devteam/project/reviews/cards/graph-3.md');
+    const LINES = "- Critical: none\n- Owner's alone: none\n";
+    // each case: what the graph-3 record's two lines become (or the record, by a function), what it says
+    const OWNER = /The way on: ask the owner, devteam\.mjs ask --question "plan-cards: project\/reviews\/cards\/graph-3\.md /;
     const lines = [
-      [[null, 'none'], /graph-3\.md has no "- Critical: none" line, and a ruling needs its reviewer's one "- Critical: none"; the way on: another pass/, 'no Critical line'],
-      [['none', null], /graph-3\.md has no "- Owner's alone: none" line[^]*; the way on: another pass/, 'no Owner\'s alone line'],
-      [['None.', 'none'], /graph-3\.md says "- Critical: None\.", which is neither none nor finding ids[^]*; the way on: another pass/, 'not exactly none'],
-      [['', 'none'], /graph-3\.md says "- Critical: "[^]*; the way on: another pass/, 'an empty line'],
-      [['none\n- Critical: none', 'none'], /graph-3\.md has 2 "- Critical:" lines[^]*; the way on: another pass/, 'a second Critical line'],
-      [['GC2', 'none'], /graph-3\.md declares a Critical \("- Critical: GC2"\)\. The way on: ask the owner, devteam\.mjs ask --question "plan-cards: project\/reviews\/cards\/graph-3\.md declares a Critical \(GC2\)\. How should the plan go\?" --goal g-/, 'a Critical declared'],
-      [['none', 'GC2, GC3'], /graph-3\.md declares a matter only the owner settles \("- Owner's alone: GC2, GC3"\)\. The way on: ask the owner, devteam\.mjs ask --question "plan-cards: project\/reviews\/cards\/graph-3\.md declares a matter only the owner settles \(GC2, GC3\)\./, 'an owner\'s matter declared'],
-      // read fail-closed: no line in a fence or a comment counts, and any case or markup of a label does
-      [[null, null, '```\n- Critical: none\n- Owner\'s alone: none\n```\n'], /graph-3\.md has no "- Critical: none" line/, 'the lines inside a fence'],
-      [[null, 'none', '<!--\n- Critical: none\n-->\n'], /graph-3\.md has no "- Critical: none" line/, 'a Critical line inside a comment'],
-      [['none', 'none', '- **Critical:** GC2\n'], /graph-3\.md declares a Critical \("- Critical: GC2"\)/, 'a bold label'],
-      [['none', 'none', 'CRITICAL: GC2\n'], /graph-3\.md declares a Critical/, 'an uppercase label'],
-      [['none', 'none', '- Owners alone: GC2\n'], /graph-3\.md declares a matter only the owner settles/, 'a mixed pair of owner\'s lines'],
+      [() => "- Owner's alone: none\n", /graph-3\.md has no "- Critical: none" line at the top level[^]*; the way on: another pass/, 'no Critical line'],
+      [() => '- Critical: none\n', /graph-3\.md has no "- Owner's alone: none" line[^]*; the way on: another pass/, 'no Owner\'s alone line'],
+      [() => "- Critical: \n- Owner's alone: none\n", /graph-3\.md says "- Critical: ": its Critical line isn't exactly "none"; the way on: another pass/, 'an empty line'],
+      [() => `${LINES}- Critical: none\n`, /graph-3\.md has the "Critical:" label 2 times[^]*; the way on: another pass/, 'a second Critical line'],
+      [() => "- Critical: a one-way pricing call\n- Owner's alone: none\n", /graph-3\.md declares a Critical \("- Critical: a one-way pricing call"\)\. The way on: ask the owner, devteam\.mjs ask --question "plan-cards: project\/reviews\/cards\/graph-3\.md declares a Critical\. How should the plan go\?" --goal g-/, 'a Critical with no id'],
+      [() => "- Critical: none\n- Owner's alone: GC2, GC3\n", /graph-3\.md declares a matter only the owner settles \("- Owner's alone: GC2, GC3"\)\. The way on: ask the owner, devteam\.mjs ask --question "plan-cards: project\/reviews\/cards\/graph-3\.md declares a matter only the owner settles \(GC2, GC3\)\./, 'an owner\'s matter declared'],
+      // a Critical naming only rows the table doesn't mark Critical: never told to the owner as one
+      [() => "- Critical: GC2\n- Owner's alone: none\n", /graph-3\.md says "- Critical: GC2": its Critical line isn't exactly "none", and it names no row the table marks Critical; the way on: another pass/, 'a Critical naming an Important row'],
+      [() => "- Critical: none. Important: GC1, GC2, GC3.\n- Owner's alone: none\n", /graph-3\.md says "- Critical: none\. Important: GC1, GC2, GC3\.": its Critical line isn't exactly "none"[^]*; the way on: another pass/, 'none, then the Importants'],
+      [() => "Critical: none. Important: GC1, GC2, GC3.\n\n- Owner's alone: none\n", /graph-3\.md has no "- Critical: none" line at the top level/, 'a Critical paragraph, not a list item'],
+      // what belongs to the item joins its value: a nested, numbered, paragraph or lazy line
+      [() => `${LINES}  - GC2 is the owner's pricing call\n`, new RegExp(`graph-3\\.md declares a matter only the owner settles[^]*${OWNER.source}declares a matter only the owner settles \\(GC2\\)`), 'a nested sub-item'],
+      [() => `${LINES}  1. GC3 is a one-way door\n`, /graph-3\.md declares a matter only the owner settles[^]*\(GC3\)\. How should/, 'a numbered sub-item'],
+      [() => `${LINES}\n  GC2 is theirs to settle.\n`, /graph-3\.md declares a matter only the owner settles \("- Owner's alone: none GC2 is theirs to settle\."\)/, 'a paragraph inside the item'],
+      [() => `${LINES}pricing is theirs\n`, /graph-3\.md declares a matter only the owner settles[^]*declares a matter only the owner settles\. How should/, 'a lazy line'],
+      [() => "- Critical: none\n  - GC2 loses data\n- Owner's alone: none\n", /graph-3\.md says "- Critical: none - GC2 loses data": its Critical line isn't exactly "none"/, 'a child under Critical naming an Important row'],
+      // and what can hide a line: a comment anywhere, a label twice anywhere, a quoted table row
+      [() => `${LINES}\nA comment opens with \`<!--\` in markdown.\n`, /graph-3\.md has an HTML comment \("<!--"\), which can hide a line[^]*; the way on: another pass/, 'an unclosed <!-- in inline code'],
+      [() => "<!--\n- Critical: none\n-->\n- Owner's alone: none\n", /graph-3\.md has an HTML comment/, 'a Critical line inside a comment'],
+      [() => "```\n- Critical: none\n- Owner's alone: none\n```\n", /graph-3\.md has no "- Critical: none" line at the top level/, 'the lines inside a fence'],
+      [() => `${LINES}\n~~~\n- Critical: GC2\n~~~\n`, /graph-3\.md has the "Critical:" label 2 times \(fenced, quoted, commented or table text counts\)/, 'a stray line in a fence beside the real two'],
+      [() => `${LINES}- **Critical:** GC2\n`, /graph-3\.md has the "Critical:" label 2 times/, 'a bold label'],
+      [() => `${LINES}\nCRITICAL: GC2\n`, /graph-3\.md has the "Critical:" label 2 times/, 'an uppercase label'],
+      [() => `${LINES}> - Critical: GC2\n`, /graph-3\.md has the "Critical:" label 2 times/, 'a blockquote'],
+      [() => `${LINES}- Crit\u200bical: GC2\n`, /graph-3\.md has the "Critical:" label 2 times/, 'a zero-width space in a label'],
+      [() => `${LINES}- Crit\u00adical: GC2\n`, /graph-3\.md has the "Critical:" label 2 times/, 'a soft hyphen in a label'],
+      [() => `${LINES}- Owners alone: GC2\n`, /graph-3\.md has the "Owner's alone:" label 2 times/, 'a second owner\'s line, another spelling'],
+      [() => "- Critical: none\n- Owner alone: GC2\n", /graph-3\.md declares a matter only the owner settles \("- Owner's alone: GC2"\)/, 'Owner alone'],
+      [() => "- Critical: none\n- Owner\u2019s alone\uff1a GC2\n", /graph-3\.md declares a matter only the owner settles \("- Owner's alone: GC2"\)/, 'a curly apostrophe and a full-width colon'],
+      [(t) => t.replace("- Owner's alone: none\n\n", "- Owner's alone: none\n"), /graph-3\.md has a table straight after its "- Owner's alone:" line \(no blank line between\)[^]*; the way on: another pass/, 'a table with no blank line'],
+      [(t) => t.replace(/^(\|.*)$/gm, '> $1').replace('| GC1 | Important', '| GC1 | Critical'), /graph-3\.md has a table row in a blockquote, which the kit does not read as a finding[^]*; the way on: another pass/, 'a blockquoted Critical row'],
     ];
-    for (const [[c, o, extra = ''], re, when] of lines) {
-      reviews(3, planned, rows3, [['DC1', 'Important']], [c, o]);
-      const g3 = path.join(wt, 'docs/devteam/project/reviews/cards/graph-3.md');
-      write(g3, fs.readFileSync(g3, 'utf8').replace('- Reviewer: reviewer-b\n', `- Reviewer: reviewer-b\n${extra}`));
+    for (const [make, re, when] of lines) {
+      reviews(3, planned, rows3, [['DC1', 'Important']]);
+      const t = fs.readFileSync(g3w, 'utf8');
+      write(g3w, make.length ? make(t) : t.replace(LINES, make()));
       commit(when);
       refused(gate(ruling), re, when);
       assert.doesNotMatch(gate(null).said, /after pass 3 the supervisor may rule/, `no hint: ${when}`);
       F.g(['reset', '-q', '--hard', capped], wt);
     }
-    // owner matters always reach the owner: a value naming a finding, however worded or continued;
-    // a value with no id that isn't none is a slip; and the reading's edges
-    const more = [
-      [['GC2 (a one-way door)', 'none'], /graph-3\.md declares a Critical[^]*The way on: ask the owner/, 'GC2 (a one-way door)'],
-      [['none', 'GC2: pricing'], /graph-3\.md declares a matter only the owner settles[^]*The way on: ask the owner[^]*\(GC2\)/, 'GC2: pricing'],
-      [['none', 'none', '', '  GC3 is the owner\'s pricing call\n', 'owners'], /graph-3\.md declares a matter only the owner settles[^]*\(GC3\)/, 'a continuation naming GC3'],
-      [['none', 'none', '', 'pricing is theirs\n', 'owners'], /graph-3\.md says "- Owner's alone: none pricing is theirs", which is neither[^]*the way on: another pass/, 'a lazy continuation with no id'],
-      [['GC2', 'none', '```code```\n'], /graph-3\.md declares a Critical/, 'a one-line ``` opens no fence'],
-      [['none', 'none', '- Crit​ical: GC2\n'], /graph-3\.md declares a Critical/, 'a zero-width space in the label'],
-      [['none', 'none', '> - Critical: GC2\n'], /graph-3\.md declares a Critical/, 'a blockquote'],
+    // without a ruling, validate and a bare check-pr name what bars one and the way on too
+    reviews(3, planned, rows3, [['DC1', 'Important']], ['none', 'GC2']);
+    commit('an owner\'s matter, no ruling yet');
+    const noRuling = gate(null);
+    assert.notEqual(noRuling.status, 0, noRuling.said);
+    assert.match(noRuling.said, /the latest graph review is not APPROVE; no ruling can stand in: graph-3\.md declares a matter only the owner settles[^]*The way on: ask the owner, devteam\.mjs ask/, noRuling.said);
+    assert.match(F.run(wt, ['validate', '--strict', '--plan', 'cards'], F.SUP).out, /no ruling can stand in: graph-3\.md declares a matter only the owner settles[^]*The way on: ask the owner/, 'validate too');
+    F.g(['reset', '-q', '--hard', capped], wt);
+    // the shapes that read as none land: any case, a period, markup around it, the label's other spellings
+    const fine = [
+      ["- Critical: None.\n- Owner's alone: NONE\n", 'None. and NONE'],
+      ["- Critical: `none`\n- Owner's only: **none**\n", 'markup around none; Owner\'s only'],
+      ["- Critical: none\n- Owners alone: none\n\n```code```\n", 'Owners alone; a one-line ``` opens no fence'],
     ];
-    for (const [[c, o, extra = '', after = '', where = ''], re, when] of more) {
-      reviews(3, planned, rows3, [['DC1', 'Important']], [c, o]);
-      const g3 = path.join(wt, 'docs/devteam/project/reviews/cards/graph-3.md');
-      let t = fs.readFileSync(g3, 'utf8').replace('- Reviewer: reviewer-b\n', `- Reviewer: reviewer-b\n${extra}`);
-      if (where === 'owners') t = t.replace("- Owner's alone: none\n", `- Owner's alone: none\n${after}`);
-      write(g3, t);
-      commit(when);
-      refused(gate(ruling), re, when);
+    for (const [two, when] of fine) {
+      tick();
+      reviews(3, planned, rows3, [['DC1', 'Important']]);
+      write(g3w, fs.readFileSync(g3w, 'utf8').replace(LINES, two));
+      const fineAt = commit(when).slice(0, 12);
+      const landed = gate(decide(`cards: graph-3.md GC1-GC3 and design-3.md DC1 fixed at ${fineAt}`));
+      assert.equal(landed.status, 0, `${when}: ${landed.said}`);
       F.g(['reset', '-q', '--hard', capped], wt);
     }
-    // inline code in a value is read, markup dropped: `none` is none
-    tick();
-    reviews(3, planned, rows3, [['DC1', 'Important']], ['`none`', 'none']);
-    const inlineAt = commit('inline code none').slice(0, 12);
-    const inline = gate(decide(`cards: graph-3.md GC1-GC3 and design-3.md DC1 fixed at ${inlineAt}`));
-    assert.equal(inline.status, 0, `inline code none: ${inline.said}`);
-    F.g(['reset', '-q', '--hard', capped], wt);
     // an earlier pass is read by its verdict word and sha, text after them aside; and it needs its reviewer
     tick();
     { const g2 = path.join(wt, 'docs/devteam/project/reviews/cards/graph-2.md'); write(g2, fs.readFileSync(g2, 'utf8').replace(/^(Verdict: CHANGES [0-9a-f]{40})$/m, '$1 (three Importants)')); }
@@ -227,21 +243,13 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     commit('text after the latest sha');
     refused(gate(ruling), /graph-3\.md's Verdict line has more on it than "Verdict: CHANGES <sha>"[^]*the way on: write that line as quality\.md §3 has it/, 'text after the latest sha');
     F.g(['reset', '-q', '--hard', capped], wt);
-    // a fence holding a stray line beside the real two changes nothing
-    tick();
-    reviews(3, planned, rows3, [['DC1', 'Important']]);
-    { const g3 = path.join(wt, 'docs/devteam/project/reviews/cards/graph-3.md'); write(g3, fs.readFileSync(g3, 'utf8').replace('\nVerdict:', '\n~~~\n- Critical: GC2\n~~~\n<!--\n- Owner\'s alone: GC3\n-->\n\nVerdict:')); }
-    const fencedAt = commit('a stray declaration in a fence and a comment').slice(0, 12);
-    const fenced = gate(decide(`cards: graph-3.md GC1-GC3 and design-3.md DC1 fixed at ${fencedAt}`));
-    assert.equal(fenced.status, 0, `a fence and a comment beside the real lines: ${fenced.said}`);
-    F.g(['reset', '-q', '--hard', capped], wt);
-    // nothing the record wrote reaches the command: a probe in a line is a slip (no ask at all), and in
-    // a Critical row's text it stays out of the ask, which names the path and the ids alone
-    reviews(3, planned, rows3, [['DC1', 'Important']], ['$(touch /tmp/pwned)', '`id`']);
+    // nothing the record wrote reaches the command: a probe in a line or in a Critical row's text
+    // stays out of the ask, which names the path and the ids alone
+    reviews(3, planned, rows3, [['DC1', 'Important']], ['none', '$(touch /tmp/pwned) `id`']);
     commit('a probe in the lines');
-    const probe = gate(ruling).said;
-    assert.match(probe, /the way on: another pass/, probe);
-    assert.doesNotMatch(probe, /devteam\.mjs ask/, probe);
+    const probe = /devteam\.mjs ask [^;]*;/.exec(gate(ruling).said)?.[0] ?? '';
+    assert.match(probe, /--question "plan-cards: project\/reviews\/cards\/graph-3\.md declares a matter only the owner settles\. How should the plan go\?"/, probe);
+    assert.doesNotMatch(probe, /\$\(|`|pwned/, probe);
     F.g(['reset', '-q', '--hard', capped], wt);
     reviews(3, planned, [['GC1', 'Important'], ['GC2', 'Critical', 'planning.md D4', 'defect: $(touch /tmp/pwned) and `id`']], [['DC1', 'Important']]);
     commit('a probe in a Critical row');
@@ -411,6 +419,24 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     write(path.join(wb, 'docs/devteam/project/reviews/billing/design-1.md'), rec(bsha, 'APPROVE', []));
     F.g(['add', '-A'], wb); F.g(['commit', '-qm', 'billing reviews'], wb);
     F.g(['push', '-q', '-f', 'origin', 'plan/billing'], wb);
+    // a forge's bare check of billing's PR while the log doesn't hold the act that landed cards under
+    // its ruling yet (a CI runner reads only the landed log): billing's PR changes no file of cards'
+    // plan, so cards is not judged at the cap there; it warns, and the PR passes
+    {
+      const snap = F.snapLog();
+      const actOf = new RegExp(`"class"\\s*:\\s*"approve-feature-plan".*"ruling"\\s*:\\s*"${ruling}"|"ruling"\\s*:\\s*"${ruling}".*"class"\\s*:\\s*"approve-feature-plan"`);
+      let dropped = 0;
+      for (const f of fs.readdirSync(F.logDir)) {
+        const lf = path.join(F.logDir, f);
+        const kept = fs.readFileSync(lf, 'utf8').split('\n').filter((l) => !(actOf.test(l) && ++dropped));
+        fs.writeFileSync(lf, kept.join('\n'));
+      }
+      const lag = F.run(F.old, ['check-pr', '--head-ref', 'plan/billing', '--sha', F.g(['rev-parse', 'HEAD'], wb), '--title', 'plan-billing: billing'], F.SUP);
+      F.restoreLog(snap);
+      assert.equal(dropped, 1, 'the act that landed cards, out of the log');
+      assert.equal(lag.status, 0, `another plan's bare check while the log lags: ${lag.out}\n${lag.err}`);
+      assert.match(lag.out, /warn: feature cards: the latest graph review is not APPROVE/, lag.out);
+    }
     const bruling = tick() && F.sup(['decide', '--class', 'approve-feature-plan', '--scope', 'plan-billing', '--', `billing: graph-1.md fixed at ${bsha.slice(0, 12)}`]).split('\n')[0].trim();
     const bbody = path.join(F.base, 'pr-billing.md');
     write(bbody, '# plan-billing: billing\n\nBilling.\n\n## One-way doors\n\nNone.\n');

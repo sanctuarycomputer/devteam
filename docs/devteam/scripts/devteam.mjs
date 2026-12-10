@@ -5908,7 +5908,8 @@ function fileParts(text, file) {
     for (let i = 1; i <= n; i++) {
       const l = lines[i - 1];
       const f = l.match(/^\s{0,3}(`{3,}|~{3,})/);
-      if (f) { if (!fence) fence = f[1][0]; else if (f[1][0] === fence) fence = null; continue; }
+      // a backtick fence's info string holds no backtick (a one-line ```code``` opens nothing)
+    if (f && !(f[1][0] === '`' && line.slice(line.indexOf(f[1]) + f[1].length).includes('`'))) { if (!fence) fence = f[1][0]; else if (f[1][0] === fence) fence = null; continue; }
       if (fence) continue;
       // the title without its closing #s, trimmed by hand: a regex for it backtracks on long lines
       const h = l.match(/^(#{1,6})\s+/);
@@ -7114,7 +7115,6 @@ function cmdValidate() {
   const errors = [];
   const warnings = [];
   // the records the plan's ruling at the pass cap stood in for (capRulingGap)
-  const rulingUsed = [];
   const err = (id, m) => errors.push(`${id}: ${m}`);
   const STORY_RE = /^[A-Z][A-Z0-9]*-S[0-9]+$/;
   // Ticket-level planning checks read the lines as the planner or supervisor has them now (the
@@ -7255,14 +7255,14 @@ function cmdValidate() {
       const ruling = fid === planFeature && flags.strict ? (flagStr('ruling') ?? null) : landed ? (latestPlanAct(fid)?.ruling ?? null) : null;
       const rulingSink = !(fid === planFeature && flags.strict) && ruling && correctionOf(logGet(ruling) ?? { updates: [] }) ? warnings : sink;
       const gapOf = (all, stage, dir) => (latestPerTrack(all, stage).some((r) => r.verdict !== 'APPROVE') ? capRulingGap(ruling, fid, all, stage, dir, head) : COVERS);
-      // check-pr --cap-warn (a forge's bare check): where only a ruling is wanting, a warning; merge
-      // --plan never passes it, so merge stays the wall
-      const gapSink = (gap) => (flags['cap-warn'] === true && gap.hint ? warnings : rulingSink);
+      // check-pr --cap-warn (a forge's bare check): where only a ruling is wanting, a warning, and a
+      // plan this PR changes no file of (its plan log, its graph or design records) is not judged at
+      // the cap (one landed under a ruling the log doesn't hold yet); merge --plan never passes it,
+      // so merge stays the wall
+      const bareOther = flags['cap-warn'] === true && fid !== planFeature && !planChanged(fid, designSlug);
+      const gapSink = (gap) => (flags['cap-warn'] === true && (gap.hint || bareOther) ? warnings : rulingSink);
       const lg = latestPerTrack(reviews, 'graph');
       const lgGap = gapOf([...reviews, ...designReviews], 'graph', `reviews/${fid}`);
-      // merge --plan records a ruling only when it stood in for a CHANGES (checkPr reads this line)
-      const used = (recs, gap) => { if (ruling && fid === planFeature && flags.strict && gap.ok && recs.some((r) => r.verdict !== 'APPROVE')) rulingUsed.push(...recs.filter((r) => r.verdict !== 'APPROVE').map((r) => r.file)); };
-      used(lg, lgGap);
       if (!lg.length) sink.push(`feature ${fid}: no graph review in project/reviews/${fid}/graph-<n>.md`);
       else if (!lgGap.ok) gapSink(lgGap).push(`feature ${fid}: the latest graph review is not APPROVE${lgGap.why}`);
       else for (const r of lg.filter((x) => x.verdict === 'APPROVE' && !holds(x))) errors.push(`feature ${fid}: graph review ${r.file} is at ${(r.sha ?? '').slice(0, 12)}, which does not hold at HEAD (something other than review records changed since); review again`);
@@ -7274,7 +7274,6 @@ function cmdValidate() {
         if (dt) sink.push(`feature ${fid}: design ${f.design} ${dt} (quality.md §6)`);
         const ld = latestPerTrack(designReviews, 'design');
         const ldGap = gapOf([...reviews, ...designReviews], 'design', `reviews/${designSlug}`);
-        used(ld, ldGap);
         if (!ld.length) sink.push(`feature ${fid}: design ${f.design} has no review in project/reviews/${designSlug}/design-<n>.md`);
         else if (!ldGap.ok) gapSink(ldGap).push(`feature ${fid}: the latest design review is not APPROVE${ldGap.why}`);
         else for (const r of ld.filter((x) => x.verdict === 'APPROVE' && !holds(x))) errors.push(`feature ${fid}: design review ${r.file} is at ${(r.sha ?? '').slice(0, 12)}, which does not hold at HEAD; review again`);
@@ -7480,7 +7479,6 @@ function cmdValidate() {
 
   for (const w of warnings) out(`warning: ${w}`);
   for (const e of errors) out(`error: ${e}`);
-  if (rulingUsed.length && !errors.length) out(`ruling ${flagStr('ruling')} stands in for ${rulingUsed.join(', ')}`);
   out(`${ts.size} ticket(s), ${fs_.size} feature(s), ${errors.length} error(s), ${warnings.length} warning(s)`);
   process.exit(errors.length ? 1 : 0);
 }
@@ -8685,29 +8683,49 @@ const tableCells = (row) => row.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, 
 // A record is <stage>-<pass>[<track>].md with "- Reviewer: <name>" and a last line
 // "Verdict: APPROVE|CHANGES <full sha>"; findings are table rows whose id is a capital prefix and a
 // number (F1, R2, CR3) under a header with a Disposition column.
-// A record's declaration lines, read fail-closed: zero-width characters, HTML comments and fenced
-// code dropped first (a fence opens at a line starting ``` or ~~~ that doesn't close on that line;
-// inline code stays), then every line whose label reads "critical" or "owner's alone" (owners
-// alone), in any case and markup, in a list or a blockquote, is one. Its value is what follows the
-// colon with any continuation lines (non-blank, not a new list item) after it, so a "none" that goes
-// on is never read as none; a ruling needs exactly one of each saying none (recordBar).
+// A record's two declarations, read strictly and fail-closed (quality.md §3): only a whole
+// top-level line "- Critical: <value>" or "- Owner's alone: <value>" (also Owner alone, Owners
+// alone, Owner's only; any case) is one, and anything that belongs to that list item (a child, an
+// indented or lazy line, a paragraph inside it, a table straight after) joins its value, so it is
+// never read as none. Zero-width characters and soft hyphens are dropped and a full-width colon is
+// a colon first; a line in fenced code is no declaration. odd: why the record can hide one (an HTML
+// comment anywhere; a label more than once anywhere, fences, quotes, comments and tables included;
+// a table row in a blockquote, which the findings reader skips), each a slip of format (recordBar).
+const DECL_LINE = /^-[ \t]+(critical|owner(?:'s|s)?[ \t]+(?:alone|only))[ \t]*:[ \t]*(.*?)[ \t]*$/i;
+const DECL_LABEL = { critical: /\bcritical[*_`\s]*:/gi, owners: /\bowner(?:'s|s)?[*_`\s]+(?:alone|only)[*_`\s]*:/gi };
 function declarationsOf(text) {
-  const shown = String(text).replace(/[\u200b-\u200d\u2060\ufeff]/g, '').replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/^ {0,3}(`{3,}|~{3,})(?![^\n]*\1)[^\n]*\n[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))/gm, '');
-  const bare = (t) => t.replace(/[*_`]/g, '').trim();
+  const t = String(text).replace(/[\u00ad\u200b-\u200d\u2060\ufeff]/g, '').replace(/\uff1a/g, ':').replace(/[\u2018\u2019]/g, "'");
   const critical = [];
   const owners = [];
-  const lines = shown.split('\n');
-  const item = /^[ \t]*(?:>[ \t]*)*(?:[-*+][ \t]+|\d+[.)][ \t]+)/;
+  const odd = [];
+  if (t.includes('<!--')) odd.push('has an HTML comment ("<!--"), which can hide a line from a reader');
+  for (const [key, name] of [['critical', 'Critical'], ['owners', "Owner's alone"]]) {
+    const n = (t.match(DECL_LABEL[key]) ?? []).length;
+    if (n > 1) odd.push(`has the "${name}:" label ${n} times (fenced, quoted, commented or table text counts): a ruling reads it once, on its own top-level line`);
+  }
+  if (/^[ \t]*>[ \t>]*\|/m.test(t)) odd.push('has a table row in a blockquote, which the kit does not read as a finding');
+  const lines = t.split('\n');
+  let fence = null;
   lines.forEach((line, i) => {
-    const m = /^[ \t]*(?:>[ \t]*)*(?:[-*+][ \t]+|\d+[.)][ \t]+)?([^:\n]*):(.*)$/.exec(line);
+    const f = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    // a backtick fence's info string holds no backtick (a one-line ```code``` opens nothing)
+    if (f && !(f[1][0] === '`' && line.slice(line.indexOf(f[1]) + f[1].length).includes('`'))) { if (!fence) fence = f[1]; else if (f[1][0] === fence[0] && f[1].length >= fence.length && !/\S/.test(line.slice(line.indexOf(f[1]) + f[1].length))) fence = null; return; }
+    if (fence) return;
+    const m = DECL_LINE.exec(line);
     if (!m) return;
-    const label = bare(m[1]).toLowerCase().replace(/\u2019/g, "'").replace(/\s+/g, ' ');
-    if (label !== 'critical' && label !== "owner's alone" && label !== 'owners alone') return;
+    // what belongs to the item: lines up to the next top-level item, or past a blank line the next
+    // line that doesn't start with a space or tab
     const more = [];
-    for (let k = i + 1; k < lines.length && /\S/.test(lines[k]) && !item.test(lines[k]); k++) more.push(bare(lines[k].replace(/^[ \t>]*/, '')));
-    (label === 'critical' ? critical : owners).push([bare(m[2]), ...more].join(' ').trim());
+    for (let k = i + 1; k < lines.length && !/^-[ \t]/.test(lines[k]); k++) {
+      if (!/\S/.test(lines[k])) continue;
+      if (!/\S/.test(lines[k - 1]) && !/^[ \t]/.test(lines[k])) break;
+      // a table straight after the line is no part of its value, but the line doesn't end: a slip
+      if (/^[ \t]*\|/.test(lines[k])) { odd.push(`has a table straight after its "- ${m[1]}:" line (no blank line between), so that line doesn't end where it should`); break; }
+      more.push(lines[k].trim());
+    }
+    (/^critical$/i.test(m[1]) ? critical : owners).push([m[2], ...more].join(' ').trim());
   });
-  return { critical, owners };
+  return { critical, owners, declOdd: odd };
 }
 function parseReview(file, text) {
   const m = file.match(/^([a-z]+)-(\d+)([a-z]?)\.md$/);
@@ -8759,9 +8777,7 @@ function parseReview(file, text) {
     file, stage: m ? m[1] : file.replace(/\.md$/, ''), pass: m ? Number(m[2]) : 0, variant: m ? m[3] : '',
     verdict: verdict ? verdict[1] : null, sha: verdict ? verdict[2] : null, shaValid: verdict ? /^[0-9a-f]{40}$/.test(verdict[2]) : false,
     reviewer: reviewerRaw && !reviewerRaw.startsWith('<') ? reviewerRaw : null, findings, table, odd, doors, doorPicks,
-    // a pass-3+ design or graph review's two declarations (quality.md §3): every line, outside fenced
-    // code and HTML comments, whose label (before its first colon, list marker and markdown dropped,
-    // any case) is "critical" or "owner's alone", its value after the colon, markdown dropped
+    // a pass-3+ design or graph review's two declarations and what can hide one (quality.md §3)
     ...declarationsOf(text),
     said: said ? { verdict: said[1], sha: said[2] } : null,
     records: recordsRaw && /^[0-9a-f]{40}$/.test(recordsRaw) ? recordsRaw : null,
@@ -8829,6 +8845,14 @@ function planRecords(fid, design, src = WORKTREE) {
   const slug = design ? path.basename(design, '.md') : null;
   return { slug, graph: reviewRecordsIn(src, `reviews/${fid}`).filter((r) => r.stage === 'graph'), design: slug ? reviewRecordsIn(src, `reviews/${slug}`).filter((r) => r.stage === 'design') : [] };
 }
+// Whether this checkout's branch changes plan-<fid>'s files since main: its plan log, its graph
+// records, or its design's records (slug); true with no main to diff against.
+function planChanged(fid, slug) {
+  const base = mainRef() ? git(['merge-base', mainRef(), 'HEAD']) : null;
+  if (!base) return true;
+  const dirs = [`reviews/${fid}/`, ...(slug ? [`reviews/${slug}/`] : [])].map((d) => `${projectRel}/${d}`);
+  return changedFiles(base, 'HEAD').some((f) => f === `${projectRel}/log/plan-${fid}.jsonl` || dirs.some((d) => f.startsWith(d)));
+}
 // The highest pass number of plan-<fid>'s graph records and its design's design records anywhere
 // now: this checkout, main, and the plan branch's tip (local and origin). The owner's correction of
 // a ruling on that plan records it (corrected.floor, cmdCorrect), so a later ruling counts passes
@@ -8858,29 +8882,35 @@ function rulingFloor(fid, all) {
   return Math.max(...corrected.map((x) => { const f = correctionOf(x).floor; return Math.max(ruled(x), ...(Number.isInteger(f) ? [f] : all.map((r) => r.pass))); }));
 }
 // A record's own refusal of a ruling, or null: { why, owner } where owner says it is a matter for
-// the owner (a declared Critical or Owner's alone, or a Critical row) and not a slip of the record's
-// format (a missing, repeated or malformed line, a severity outside the four, a row or table the kit
-// can't read), which another pass in quality.md §3's format puts right.
+// the owner (an Owner's alone that isn't none; a Critical that isn't none and names a row the table
+// marks Critical, or no finding at all; a Critical row) and not a slip of the record's format (a
+// missing, repeated or hidden line, a Critical line that only names rows the table doesn't mark
+// Critical, a severity outside the four, a row or table the kit can't read), which another pass in
+// quality.md §3's format puts right. The owner is never told a record declares a Critical it doesn't.
 // a finding-id-like token, as a declaration value may hold one
 const ID_TOKEN = /[A-Z]+[0-9]+(?:-[0-9]+)?[a-z]?/g;
+// none in any case, with an optional period, markup around it aside (`none`, **None.**)
+const isNone = (v) => /^([*_`]*)none\.?\1$/i.test(v);
 function recordBar(x) {
-  const lines = [['Critical', x.critical], ["Owner's alone", x.owners]];
-  // a value that isn't exactly none and names a finding (an id-like token: every id a findings
-  // table holds is one) is a declaration, however it is worded or continued: the owner's route,
-  // never a slip of format
   const idsIn = (v) => [...new Set(v.match(ID_TOKEN) ?? [])];
-  for (const [name, vals] of lines) {
-    const said = vals.filter((v) => v !== 'none' && idsIn(v).length);
-    if (said.length) return { owner: true, kind: name, ids: [...new Set(said.flatMap(idsIn))], why: `${x.file} declares ${name === 'Critical' ? 'a Critical' : 'a matter only the owner settles'} (${said.map((v) => JSON.stringify(`- ${name}: ${v}`)).join(', ')})` };
-  }
+  const quote = (name, vals) => vals.map((v) => JSON.stringify(`- ${name}: ${v}`)).join(', ');
   const crit = x.findings.filter((f) => /^critical$/i.test(severityWord(f.severity))).map((f) => f.id);
   if (crit.length) return { owner: true, kind: 'Critical row', ids: crit, why: `${x.file}'s row ${crit.join(', ')} is Critical` };
-  for (const [name, vals] of lines) {
-    if (vals.length === 1 && vals[0] === 'none') continue;
-    return { owner: false, why: `${x.file} ${!vals.length ? `has no "- ${name}: none" line` : vals.length > 1 ? `has ${vals.length} "- ${name}:" lines` : `says ${JSON.stringify(`- ${name}: ${vals[0]}`)}, which is neither none nor finding ids`}, and a ruling needs its reviewer's one "- ${name}: none"` };
+  // what can hide a line comes before what the lines say: a hidden line may say anything
+  const slip = (what) => ({ owner: false, why: `${x.file} ${what}` });
+  if (x.declOdd.length) return slip(x.declOdd[0]);
+  // an empty value is a fill-in left undone: a slip, never the owner's
+  const owners = x.owners.filter((v) => v && !isNone(v));
+  if (owners.length) return { owner: true, kind: "Owner's alone", ids: [...new Set(owners.flatMap(idsIn))], why: `${x.file} declares a matter only the owner settles (${quote("Owner's alone", owners)})` };
+  const said = x.critical.filter((v) => v && !isNone(v) && (!idsIn(v).length || idsIn(v).some((i) => crit.includes(i))));
+  if (said.length) return { owner: true, kind: 'Critical', ids: [...new Set(said.flatMap(idsIn))], why: `${x.file} declares a Critical (${quote('Critical', said)})` };
+  for (const [name, vals] of [['Critical', x.critical], ["Owner's alone", x.owners]]) {
+    if (!vals.length) return slip(`has no "- ${name}: none" line at the top level (a list item of that one line), and a ruling needs its reviewer's one`);
+    if (vals.length > 1) return slip(`has ${vals.length} "- ${name}:" lines, and a ruling needs its reviewer's one`);
+    if (!isNone(vals[0])) return slip(`says ${quote(name, vals)}: its ${name} line isn't exactly "none"${vals[0] ? ', and it names no row the table marks Critical' : ''}`);
   }
-  if (!x.table) return { owner: false, why: `${x.file} has no findings table the kit can read (a header row with a Disposition column)` };
-  if (x.odd.length) return { owner: false, why: `${x.file} has a findings row the kit can't read (${x.odd.map((c) => JSON.stringify(c)).join(', ')}; an id is a capital prefix and a number, F1)` };
+  if (!x.table) return slip('has no findings table the kit can read (a header row with a Disposition column)');
+  if (x.odd.length) return slip(`has a findings row the kit can't read (${x.odd.map((c) => JSON.stringify(c)).join(', ')}; an id is a capital prefix and a number, F1)`);
   const odd = x.findings.filter((f) => !SEVERITIES.test(severityWord(f.severity))).map((f) => `${f.id} "${f.severity}"`);
   if (odd.length) return { owner: false, why: `${x.file}'s row ${odd.join(', ')} has a severity that is none of Critical, Important, Minor or Suggestion: the kit can't tell whether it means Critical (a "Major" may), so it reads none of them as safe` };
   return null;
@@ -8935,7 +8965,14 @@ const COVERS = Object.freeze({ ok: true, hint: false, why: '' });
 function capRulingGap(id, fid, all, stage, dir, head) {
   const no = (why) => ({ ok: false, hint: false, why });
   // the hint: once per plan, on every open track of both stages, only where a ruling could stand
-  if (!id) { const open = openRecords(all, ['design', 'graph']); const hint = !!head && open.length > 0 && open.every((r) => !rulingBar(r, fid, all)); return { ok: false, hint, why: hint ? ` (after pass 3 the supervisor may rule: merge --plan ${fid} --ruling <d-id>, quality.md §3)` : '' }; }
+  if (!id) {
+    const open = openRecords(all, ['design', 'graph']);
+    const hint = !!head && open.length > 0 && open.every((r) => !rulingBar(r, fid, all));
+    if (hint) return { ok: false, hint, why: ` (after pass 3 the supervisor may rule: merge --plan ${fid} --ruling <d-id>, quality.md §3)` };
+    // past pass 3, what bars a ruling on this stage and the way on (the owner's ask, another pass)
+    const bar = head ? openRecords(all, [stage]).filter((r) => r.pass >= 3).map((r) => rulingBar(r, fid, all)).find(Boolean) : null;
+    return no(bar ? `; no ruling can stand in: ${bar}` : '');
+  }
   const d = logGet(id);
   const plan = rulingPlanGap(d, id, fid);
   if (plan) return no(`; ${plan}`);
@@ -10279,7 +10316,7 @@ function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('hom
       // files do bare (merge is the wall: merge --plan checks with forge false, so it refuses)
       const capWarn = forge && !ruling;
       const said = execFileSync(process.execPath, [path.join(wt, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'validate', '--strict', '--plan', feature, ...(ruling ? ['--ruling', ruling] : []), ...(capWarn ? ['--cap-warn'] : [])], { cwd: wt, stdio: ['ignore', 'pipe', 'pipe'] });
-      if (capWarn) for (const l of String(said ?? '').split('\n')) if (/^warning: feature \S+: the latest (?:graph|design) review is not APPROVE \(after pass 3/.test(l)) out(`warn: ${l.slice('warning: '.length)}; merge --plan needs the supervisor's --ruling`);
+      if (capWarn) for (const l of String(said ?? '').split('\n')) if (/^warning: feature \S+: the latest (?:graph|design) review is not APPROVE/.test(l)) out(`warn: ${l.slice('warning: '.length)}${/\(after pass 3/.test(l) ? "; merge --plan needs the supervisor's --ruling" : ''}`);
       // whether the ruling stood in for a CHANGES, so merge records it (ruled.used): validate passed
       // with it, and a latest design or graph record at the head is not APPROVE
       if (ruling) {
@@ -25496,7 +25533,8 @@ function mdSections(text) {
   for (const line of String(text).split('\n')) {
     const f = /^\s*(`{3,}|~{3,})/.exec(line);
     // a fence closes on its own character, at least as many of them
-    if (f) { if (!fence) fence = f[1]; else if (f[1][0] === fence[0] && f[1].length >= fence.length && !line.trim().slice(f[1].length).trim()) fence = null; cur.lines.push(line); continue; }
+    // a backtick fence's info string holds no backtick (a one-line ```code``` opens nothing)
+    if (f && !(f[1][0] === '`' && line.slice(line.indexOf(f[1]) + f[1].length).includes('`'))) { if (!fence) fence = f[1]; else if (f[1][0] === fence[0] && f[1].length >= fence.length && !line.trim().slice(f[1].length).trim()) fence = null; cur.lines.push(line); continue; }
     const h = !fence && /^#{1,2}\s+(.+?)\s*#*\s*$/.exec(line);
     if (h) { out.push(cur); cur = { head: h[1], lines: [] }; continue; }
     cur.lines.push(line);
@@ -61143,7 +61181,7 @@ const HELP_GRAPH = `The graph (planning.md)
   ticket hold <id> --reason r --for <cause>… [--until <date>] [--whole "<why>"]   supervisor or planner: hold a ticket, naming what it waits on (q-…, a ticket, chore:<slug>, goal:<g-id>, pr:<link>#<n>, run:<link>:<id>, external:<words>; the last three need --until, at most 30 days ahead)
   ticket release <id> [--reason r]       supervisor or planner: lift a ticket's hold
   ticket done-elsewhere <id> --commit <sha> | --pr <n> --reason r   supervisor: close a ticket whose work landed another way, with the commit on its repo's main (or the merged PR) that did it: one another ticket's or a chore's merge in the log brought there, or on GitHub a PR merged into main from another branch (a direct push, even one that made GitHub mark a PR merged, a cherry-pick and the ticket's own PR are refused: merge <id> lands its own work); it prints the landing and the evidence's subject and files beside its touches; its dependents count it landed; ticket set <id> --json '{"done_elsewhere": null}' reopens it, its hold put back
-  validate [--strict] [--plan <feature>] [--cap-warn]  graph rules D1-D11, reviews, goals, log health (--plan: the feature a detached plan head plans; --cap-warn: a review past pass 3 that only a ruling could land warns, as check-pr runs it bare)
+  validate [--strict] [--plan <feature>] [--cap-warn]  graph rules D1-D11, reviews, goals, log health (--plan: the feature a detached plan head plans; --cap-warn: a review past pass 3 that only a ruling could land warns, and so does another plan this branch changes no file of, as check-pr runs it bare)
   waves [--feature f] | ready [--plan-ahead] | status [--json] | roadmap [--json]   status also prints each running goal with its next move under it
   graph --shape [--json]   the open graph's shape: critical path, width, its edges by why they exist, the best cuts, collision files
   moves [--json] [--holder owner|supervisor|planner|worker|nobody]   every running goal's, active ticket's, planner's and open chore's next move: what, who holds it, since when, owed or stalled marked (next-move@1)
