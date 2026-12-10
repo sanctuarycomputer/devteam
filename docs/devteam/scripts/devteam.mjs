@@ -17235,18 +17235,23 @@ const subjectIds = (s) => (!isObj(s) ? [] : s.kind === 'item' && SUBJECT_REF.tes
 // fit are marked (whole), so the agent can answer from the line and skip thread show (supervisor.md
 // §13): about two turns in five fit. True once typed; 'kept' on an artifact note.
 const OWNER_TURN_TYPED = 300;
-function deliverOwnerTurn(t, text, files, pane = supervisorTarget()) {
+// mark: the turn's computer (turnGrant), named on the line it is typed as (kit-74)
+function deliverOwnerTurn(t, text, files, pane = supervisorTarget(), mark = null) {
   // on an artifact note it goes to nobody: Hand over is how it reaches a session
   if (t.subject?.kind === 'artifact') return 'kept';
   const { target, problem } = resolvePane(pane);
   if (problem) return false;
-  return typeInto(target, ownerTurnLine(t, text, files), droppedPaths(files));
+  return typeInto(target, ownerTurnLine(t, text, files, mark), droppedPaths(files));
 }
 // The line an owner's turn is typed as (deliverOwnerTurn), also what is held for a suspended session.
-function ownerTurnLine(t, text, files) {
+// A turn a computer posted (mark, kit-74) says which, its label flattened as the words are, and that it
+// is not a ruling unless its grant may act for the owner.
+function ownerTurnLine(t, text, files, mark = null) {
   const flat = text.replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim();
   const said = Buffer.byteLength(flat) > OWNER_TURN_TYPED ? `${capBytes(flat, OWNER_TURN_TYPED)}…` : `${flat} (whole)`;
-  return `[devteam thread ${t.id} from owner${subjectWords(t.subject)}] ${said} — devteam.mjs thread show ${t.id}${droppedWords(files)}`;
+  const via = mark ? ` via ${flatLabel(mark.label) || 'a computer'}` : '';
+  const ruling = mark && mark.owner_act !== true ? ', not a ruling' : '';
+  return `[devteam thread ${t.id} from owner${via}${subjectWords(t.subject)}${ruling}] ${said} — devteam.mjs thread show ${t.id}${droppedWords(files)}`;
 }
 // Never "supervisor's pane" (the page reads that as typed) nor "recorded and held" for a turn no
 // terminal took: it says so, and when the supervisor last checked.
@@ -17616,7 +17621,7 @@ function cmdThread() {
       const r = startThreadSession(t.id);
       const turnMs = (() => { const m = /^u-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(\d{3})-/.exec(String(u?.id ?? '')); return m ? Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6], +m[7]) : Date.now(); })();
       const key = `${tmuxSession()}:${route.session}`;
-      const line = ownerTurnLine(t, words, files);
+      const line = ownerTurnLine(t, words, files, turnGrant(u));
       // no room now (the hard ceiling, a drained or parked fleet, memory at its ceiling): the turn is
       // held for the session's window, said in the thread, and the tick starts the session once there is room
       if (r.problem && r.wait) {
@@ -17648,10 +17653,10 @@ function cmdThread() {
     // undelivered (session-overdue reaches the supervisor once it is SESSION_OVERDUE_MS old)
     if (route.to === 'session') {
       const who = sessionWords(route.session);
-      let typed = stamped(u, deliverOwnerTurn(t, words, files, tmuxTarget(route.session)));
+      let typed = stamped(u, deliverOwnerTurn(t, words, files, tmuxTarget(route.session), turnGrant(u)));
       if (typed === true) return `sent to ${who}`;
       // a suspended session: the turn's line is held for its window, which wakes it (accounts-tick)
-      if (!typed && holdForSuspended(route.session, ownerTurnLine(t, words, files), droppedPaths(files))) typed = 'held-suspended';
+      if (!typed && holdForSuspended(route.session, ownerTurnLine(t, words, files, turnGrant(u)), droppedPaths(files))) typed = 'held-suspended';
       // every hold names whose terminal it is, so the card can say which session has the turn
       if (typed) { const h = heldWords(typed, `${who}'s`); return h.includes(`${who}'s terminal`) ? h : `${h} (${who}'s terminal)`; }
       return `not delivered: ${who}'s terminal didn't take it; the turn stays with it, and the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
@@ -17659,12 +17664,12 @@ function cmdThread() {
     if (route.to === 'responder') {
       if (route.delivered === 'queued') return 'the responder is busy; it takes this next';
       const pane = responderWindow().target;
-      const typed = stamped(u, deliverOwnerTurn(t, words, files, pane));
+      const typed = stamped(u, deliverOwnerTurn(t, words, files, pane, turnGrant(u)));
       if (typed === true) return 'sent to the responder';
       if (typed) return heldWords(typed, "the responder's");
       return `not delivered to the responder: ${resolvePane(pane).problem ?? 'the typing failed'}; it stays owed, and the supervisor takes it once it is ${RESPONDER_OVERDUE_MS / 60000} minutes old`;
     }
-    const typed = stamped(u, deliverOwnerTurn(t, words, files));
+    const typed = stamped(u, deliverOwnerTurn(t, words, files, undefined, turnGrant(u)));
     if (typed === 'kept') return 'kept with the note: Hand over sends it to the session drawing it';
     if (typed === false) withLock(UNDELIVERED_FILE, () => {
       const m = undeliveredTurns(Date.now(), { entries: true });
@@ -18069,7 +18074,7 @@ function cmdThread() {
       // written as the follow-up it is, so show marks it and reOf sees the turn followed up (task-3-2 F2-1)
       if (implied.re) { line.re = implied.re; if (!lineFits(line, by)) die('That reply is too long with its links; shorten it.'); }
       // the owner's turns this reply answers, before it is written: on stderr, so the id stays the first line out
-      for (const o of owedTurns(t.id, objects).filter((o) => answersTurn(o, by))) process.stderr.write(`answering ${o.id}: "${turnGist(o.text)}"\n`);
+      for (const o of owedTurns(t.id, objects).filter((o) => answersTurn(o, by))) process.stderr.write(`answering ${o.id}${viaWords(o) ? ` (owner${viaWords(o)})` : ''}: "${turnGist(o.text)}"\n`);
       // and the responder's open promise it closes (pendingOpen), so the supervisor sees it takes that
       // work over: the responder's follow-up is refused after it (final-3 F2, final-3b F1)
       if (by === 'supervisor') {
@@ -18195,7 +18200,7 @@ function cmdThread() {
     const q = askLine({ thread: t.id, about, reask });
     // the question's turn answers every owed owner turn before it, as a reply does (final-1b F1): named
     // on stderr before it is written, so the supervisor sees each one, the responder's included
-    for (const o of owedTurns(t.id).filter((o) => answersTurn(o, 'supervisor'))) process.stderr.write(`answering ${o.id}: "${turnGist(o.text)}"\n`);
+    for (const o of owedTurns(t.id).filter((o) => answersTurn(o, 'supervisor'))) process.stderr.write(`answering ${o.id}${viaWords(o) ? ` (owner${viaWords(o)})` : ''}: "${turnGist(o.text)}"\n`);
     // its turn sits below the planner's turns the supervisor's kit had before it (review 14)
     if (plannerThreads(readLog().objects).has(t.id)) notePlannerSeen();
     appendLog({ type: 'turn', thread: t.id, text: capBytes(`${lead}${q.question}`, TURN_MAX), question: q.id, off_subject: off }, 'supervisor');
@@ -18394,7 +18399,7 @@ function cmdThread() {
       // the responder's turns name it (the view keeps them on the supervisor's side); a pending one says so
       // an owner turn names its route (kit-104), so the responder can see which turns are the supervisor's
       // a planner's turn the supervisor's kit hasn't seen: the time its line gives, marked so (it sits newest)
-      out(`${u.unseen ? `${u.said_at} (unseen by the supervisor's kit; shown newest)` : u.at} ${u.writer === 'responder' ? 'responder' : ['ticket', 'planner'].includes(writerClass(u.writer)) ? `${sessionWords(u.writer)} (${u.writer})` : u.by} (${u.id})${lines.get(u.id)?.pending === true ? ' (pending)' : ''}${typeof lines.get(u.id)?.re === 'string' ? ` (following up ${lines.get(u.id).re})` : ''}${u.routed_to === 'session' && typeof u.routed_session === 'string' ? `, routed to ${sessionWords(u.routed_session)} (${u.routed_session})` : u.routed_to ? `, routed to the ${u.routed_to}` : ''}${u.question ? `, asking ${u.question}` : ''}${u.answers ? (u.answered ? `, answered ${u.answers}${u.sent_for ? ` (sent while answering ${u.sent_for}; if it wasn't your answer to ${u.answers}: answer ${u.answers} --unrebind)` : ''}` : `, sent while ${u.answers} was open (the supervisor decides if it answers it)`) : u.unlinked ? `, not linked: ${u.unlinked_why === 'overflow' ? "too long to link; the supervisor will read it" : 'the question changed or a newer turn arrived'} (${u.unlinked})` : u.unused ? `, not used for ${u.unused}: it was recorded from another turn or closed, and nothing was recorded from this one` : ''}${typeof lines.get(u.id)?.off_subject === 'string' ? `, off subject: ${quoteData(lines.get(u.id).off_subject)}` : ''}${typeof lines.get(u.id)?.no_ask === 'string' ? `, no ask: ${quoteData(lines.get(u.id).no_ask)}` : ''}:`);
+      out(`${u.unseen ? `${u.said_at} (unseen by the supervisor's kit; shown newest)` : u.at} ${u.writer === 'responder' ? 'responder' : ['ticket', 'planner'].includes(writerClass(u.writer)) ? `${sessionWords(u.writer)} (${u.writer})` : u.by === 'owner' && viaWords(u) ? `owner${viaWords(u)}` : u.by} (${u.id})${lines.get(u.id)?.pending === true ? ' (pending)' : ''}${typeof lines.get(u.id)?.re === 'string' ? ` (following up ${lines.get(u.id).re})` : ''}${u.routed_to === 'session' && typeof u.routed_session === 'string' ? `, routed to ${sessionWords(u.routed_session)} (${u.routed_session})` : u.routed_to ? `, routed to the ${u.routed_to}` : ''}${u.question ? `, asking ${u.question}` : ''}${u.answers ? (u.answered ? `, answered ${u.answers}${u.sent_for ? ` (sent while answering ${u.sent_for}; if it wasn't your answer to ${u.answers}: answer ${u.answers} --unrebind)` : ''}` : `, sent while ${u.answers} was open (the supervisor decides if it answers it)`) : u.unlinked ? `, not linked: ${u.unlinked_why === 'overflow' ? "too long to link; the supervisor will read it" : 'the question changed or a newer turn arrived'} (${u.unlinked})` : u.unused ? `, not used for ${u.unused}: it was recorded from another turn or closed, and nothing was recorded from this one` : ''}${typeof lines.get(u.id)?.off_subject === 'string' ? `, off subject: ${quoteData(lines.get(u.id).off_subject)}` : ''}${typeof lines.get(u.id)?.no_ask === 'string' ? `, no ask: ${quoteData(lines.get(u.id).no_ask)}` : ''}:`);
       // its own line breaks, a tab as the space it stands for, and nothing else a terminal acts on
       // (an escape, a bidi override, a CR)
       out(u.text.replace(/\t/g, ' ').replace(UNSAFE_TEXT_ALL, (c) => (c === '\n' ? c : '')).split('\n').map((l) => `  ${l}`).join('\n'));
@@ -18416,10 +18421,11 @@ function cmdThread() {
     if (flags.with !== undefined) for (const k of ['waiting', 'all', 'open', 'responder']) if (flags[k]) die(`--with lists a session's notes: it takes no --${k}`);
     if (flags.responder && !flags.waiting) die('--responder goes with --waiting: thread list --waiting --responder');
     if (flags.responder) {
-      const q = responderQueue(threadLog().objects);
+      const objs = threadLog().objects;
+      const q = responderQueue(objs);
       if (flags.json) return json(q);
       if (!q.length) return out('no turn is waiting on the responder');
-      for (const x of q) out(`${x.turn} in ${x.thread} (${Math.max(0, Math.round((Date.now() - Date.parse(x.at)) / 60000))} min) "${turnGist(x.text)}"`);
+      for (const x of q) out(`${x.turn} in ${x.thread} (${Math.max(0, Math.round((Date.now() - Date.parse(x.at)) / 60000))} min)${viaWords(objs.get(x.turn))} "${turnGist(x.text)}"`);
       return;
     }
     const objects = threadLog().objects;
@@ -33423,6 +33429,9 @@ function grantWordsTurn(said, objects = readLog().objects, now = Date.now()) {
 }
 // Why words quoted under flag are refused, or null.
 const grantWordsWhy = (flag, said) => { const u = grantWordsTurn(said); return u ? `${flag}: those words are in ${u.id}, posted from ${grantFrom(u)} within ${GRANT_WORDS_DAYS} days, and ${GRANT_NOT_RULING}` : null; };
+// " via <computer>[, not a ruling]" for a turn a computer posted, '' for any other: how a terminal
+// names it (thread show, the responder's queue, a reply's answering lines).
+const viaWords = (u) => { const g = turnGrant(u); return g ? ` via ${flatLabel(g.label) || 'a computer'}${g.owner_act ? '' : ', not a ruling'}` : ''; };
 /* personHeader end */
 // An owner action a server runs (a dashboard's, or the hub's for the operator's threads): replied to
 // as soon as the child says it is done (its reply pipe, fd 3), before it types into a pane; what it
