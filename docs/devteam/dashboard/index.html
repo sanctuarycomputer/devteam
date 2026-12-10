@@ -16466,8 +16466,11 @@ const TERM = { token: null, why: null, pending: !VIEWER, asked: 0, page: termPag
 // One tab's state: the last screen and its etag, the poll's interval and timer, the posts (seq, the one in flight,
 // the queue), whether this page's own last taken post left the owner's line open (own: 'open' | 'done' | null), the
 // last error, whether its box is on screen (seen), and Shell's open (opened: posted once; live: was ever live).
+// The scrollback (kit-800): the history lines read (hist), one history read at a time (histBusy, seamAgain), and
+// what the next paint writes first (pre: lines for the scrollback's end; full: the scrollback written anew; at: the
+// owner's place to scroll back to after it, in rows from the buffer's end).
 function termTab(w) {
-  return (TERM.tabs[w] ??= { box: null, term: null, screen: null, etag: null, every: TERM_MS.every, timer: null, reading: false, seq: 0, inflight: false, queue: [], own: null, err: '', seen: false, opened: false, live: false, opening: false, ask: null });
+  return (TERM.tabs[w] ??= { box: null, term: null, screen: null, etag: null, every: TERM_MS.every, timer: null, reading: false, seq: 0, inflight: false, queue: [], own: null, err: '', seen: false, opened: false, live: false, opening: false, ask: null, hist: null, histBusy: false, seamAgain: false, pre: null, full: false, at: null });
 }
 // Off: while the token is asked (so a View person never sees them), and on a View person's refusal (why view); the
 // /view/ tab asks nothing and keeps them disabled (registered so).
@@ -16604,6 +16607,101 @@ function termScreen(w, j) {
     cursor: { x: n(j.cursor?.x, 0, cols - 1, 0), y: n(j.cursor?.y, 0, rows - 1, 0), visible: j.cursor?.visible === true } };
   s.screen = j;
   s.etag = typeof j.etag === 'string' ? j.etag : null;
+  // with history read, the lines that scrolled off the screen join it first
+  if (s.hist) termSeam(w);
+  else termPaint(w);
+}
+// ---- the scrollback (kit-800; terminal@1 §7): the wheel past the top of the screen reads the history above it ----
+// xterm keeps the lines in its own scrollback, above the screen each paint draws: a wheel up at the top reads the 500
+// lines above the oldest held (TERM_HIST.count) and writes the scrollback anew; a new screen while history is held
+// first reads the lines above it and adds the ones that scrolled off since, so the history meets the screen with no
+// line twice or missed. At tmux's history limit the numbers shift with every line that drops off the top, so where
+// held lines sit is found by their text: the last (or first) TERM_HIST.overlap held lines are read again with each
+// read, and the read's lines are matched against them. At most TERM_HIST.keep lines are held; xterm's scrollback is
+// TERM_HIST.rows rows, so lines that wrap aren't trimmed from under the held ones.
+const TERM_HIST = { count: 500, keep: 5000, rows: 10000, overlap: 32 };
+// Lines a[i, i + n) equal b[j, j + n).
+const termSame = (a, i, b, j, n) => { for (let k = 0; k < n; k++) if (a[i + k] !== b[j + k]) return false; return true; };
+// One history read: the lines, or null for any failure (a refusal, a pane not the screen's, a bad answer).
+async function termHistRead(w, before, count, pane) {
+  let r = null, j = null;
+  try { r = await fetch(`/api/term/${w}/history?before=${before}&count=${count}`, { cache: 'no-store' }); j = await r.json().catch(() => null); } catch { r = null; }
+  if (!r?.ok || j?.v !== 1 || j.pane !== pane || !Array.isArray(j.lines) || j.lines.length > count || !j.lines.every((l) => typeof l === 'string')) return null;
+  // fewer lines than history_size says are above before: the history was cleared or cut under the read
+  if (!Number.isInteger(j.history_size) || j.history_size < before) return null;
+  return j.lines;
+}
+// The scrollback let go: the next paint clears it.
+function termHistDrop(w) { const s = termTab(w); s.hist = null; s.pre = null; s.full = true; s.at = null; }
+// The held lines' first line number: `to` (the line after the last held) is the only number kept, in the newest
+// read's numbering, so a shift found by one read is never counted again by the next.
+const termHistTop = (h) => h.to - h.lines.length;
+// A wheel up at the top: the lines above the oldest held (above the screen, the first time).
+async function termOlder(w) {
+  const s = termTab(w), sc = s.screen, h = s.hist;
+  if (!s.term || s.histBusy || h?.done || sc?.state !== 'live' || !termLive(w) || (h && h.pane !== sc.pane)) return;
+  const have = h ? Math.min(TERM_HIST.overlap, h.lines.length) : 0;
+  const before = h ? termHistTop(h) + have : sc.history_size;
+  const count = Math.min(TERM_HIST.count, before, TERM_HIST.keep - (h?.lines.length ?? 0) + have);
+  if (count <= have) { if (h) h.done = true; return; }
+  s.histBusy = true;
+  const got = await termHistRead(w, before, count, sc.pane);
+  s.histBusy = false;
+  // the owner's place, in rows from the buffer's end: lines written above it don't move it
+  const b = s.term.buffer.active, fromEnd = b.length - b.viewportY;
+  if (s.hist !== h || s.screen?.pane !== sc.pane) { /* let go, or a new pane, while it was out */ }
+  else if (!got) { if (h) termHistDrop(w); }
+  else if (!h) {
+    // the first read: the lines right above the screen it was asked from, numbered from its history_size
+    s.hist = { pane: sc.pane, to: before, lines: got, done: before - got.length === 0 };
+    s.full = true; s.at = fromEnd;
+  } else {
+    // the held first lines sit at the read's end, or higher by d when d lines dropped off the top since
+    let p = -1;
+    for (let at = got.length - have; at >= 0; at--) if (termSame(got, at, h.lines, 0, have)) { p = at; break; }
+    if (p < 0) termHistDrop(w);
+    else {
+      h.lines = got.slice(0, p).concat(h.lines);
+      h.to -= got.length - have - p;
+      h.done = termHistTop(h) === 0 || h.lines.length >= TERM_HIST.keep;
+      s.full = true; s.at = fromEnd;
+    }
+  }
+  if (s.seamAgain) { s.seamAgain = false; return void termSeam(w); }
+  termPaint(w);
+}
+// A new screen while history is held: the lines above it, matched to the held last lines; the ones after those are
+// the lines that scrolled off since, written to the scrollback's end with the screen. Below tmux's limit at least
+// `least` scrolled off (history_size grew by that); at the limit history_size stays put, so the first read looks
+// TERM_HIST.overlap lines further, and a miss reads the most one read holds before letting the history go.
+async function termSeam(w) {
+  const s = termTab(w);
+  if (s.histBusy) { s.seamAgain = true; return; }
+  const h = s.hist, sc = s.screen;
+  if (!h) return void termPaint(w);
+  if (sc?.state !== 'live' || sc.pane !== h.pane) { termHistDrop(w); return void termPaint(w); }
+  const hs = sc.history_size, have = Math.min(TERM_HIST.overlap, h.lines.length), least = Math.max(0, hs - h.to);
+  const most = Math.min(hs, TERM_HIST.count);
+  // nothing above the screen (the history cleared), or more scrolled off than one read holds: start again
+  if (!hs || least + have > most) { termHistDrop(w); return void termPaint(w); }
+  s.histBusy = true;
+  let add = null;
+  for (const count of [...new Set([Math.min(most, least + have + TERM_HIST.overlap), most])]) {
+    const got = await termHistRead(w, hs, count, sc.pane);
+    if (!got || s.hist !== h) break;
+    for (let d = least; got.length - have - d >= 0; d++) if (termSame(got, got.length - have - d, h.lines, h.lines.length - have, have)) { add = got.slice(got.length - d); break; }
+    if (add) break;
+  }
+  s.histBusy = false;
+  if (s.hist !== h) { /* let go while it was out */ }
+  else if (!add) termHistDrop(w);
+  else {
+    h.lines.push(...add);
+    h.to = hs;
+    if (h.lines.length > TERM_HIST.keep) { h.lines.splice(0, h.lines.length - TERM_HIST.keep); h.done = false; }
+    s.pre = [...(s.pre ?? []), ...add];
+  }
+  if (s.seamAgain) { s.seamAgain = false; return void termSeam(w); }
   termPaint(w);
 }
 // Shell's open: posted once per page (and again from Open a new shell), with the panel's size at the largest font.
@@ -16675,11 +16773,17 @@ function termPaint(w) {
     screen.hidden = true; plain.hidden = false;
     plain.textContent = (sc?.lines ?? []).map(termText).join('\n');
   } else if (s.term && sc?.state === 'live') {
-    if (s.term.cols !== sc.cols || s.term.rows !== sc.rows) s.term.resize(Math.max(1, sc.cols), Math.max(1, sc.rows));
+    // a resize moves rows into or out of xterm's scrollback (a shrink with the cursor low pushes the screen's top rows
+    // up into it): the scrollback is written anew with it
+    if (s.term.cols !== sc.cols || s.term.rows !== sc.rows) { s.term.resize(Math.max(1, sc.cols), Math.max(1, sc.rows)); s.full = true; s.at = null; }
     const px = termFont(s);
     if (s.term.options.fontSize !== px) s.term.options.fontSize = px;
     const m = sc.modes ?? {};
-    s.term.write(`\x1b[?25l\x1b[H\x1b[2J\x1b[0m${sc.lines.map((l) => `${termSafe(l)}\x1b[0m`).join('\r\n')}\x1b[${(sc.cursor?.y ?? 0) + 1};${(sc.cursor?.x ?? 0) + 1}H${m.app_cursor ? '\x1b[?1h' : '\x1b[?1l'}${m.app_keypad ? '\x1b=' : '\x1b>'}${sc.cursor?.visible ? '\x1b[?25h' : ''}`);
+    // the scrollback's lines go first, so the screen's rows push them up into it: all of it anew (\x1b[3J clears
+    // it), or the lines that scrolled off since; the screen's own redraw (\x1b[2J) leaves the scrollback as it is
+    const full = s.full, at = s.at, pre = full ? s.hist?.lines ?? [] : s.pre ?? [];
+    s.full = false; s.pre = null; s.at = null;
+    s.term.write(`\x1b[?25l${full ? '\x1b[3J' : ''}\x1b[H\x1b[2J\x1b[0m${[...pre, ...sc.lines].map((l) => `${termSafe(l)}\x1b[0m`).join('\r\n')}\x1b[${(sc.cursor?.y ?? 0) + 1};${(sc.cursor?.x ?? 0) + 1}H${m.app_cursor ? '\x1b[?1h' : '\x1b[?1l'}${m.app_keypad ? '\x1b=' : '\x1b>'}${sc.cursor?.visible ? '\x1b[?25h' : ''}`, () => { if (at !== null && s.term) s.term.scrollToLine(Math.max(0, s.term.buffer.active.length - at)); });
   }
   termHint(w);
 }
@@ -16688,7 +16792,7 @@ function termMake(w, Terminal) {
   const s = termTab(w);
   const screen = s.box.querySelector('.term-screen');
   const sc = s.screen;
-  const term = new Terminal({ cols: sc?.cols || 80, rows: sc?.rows || 24, fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--mono'), fontSize: 12, theme: termTheme(), scrollback: 0, cursorBlink: false, allowProposedApi: false, disableStdin: false });
+  const term = new Terminal({ cols: sc?.cols || 80, rows: sc?.rows || 24, fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--mono'), fontSize: 12, theme: termTheme(), scrollback: TERM_HIST.rows, cursorBlink: false, allowProposedApi: false, disableStdin: false });
   term.open(screen);
   s.term = term;
   term.attachCustomKeyEventHandler((e) => {
@@ -16703,6 +16807,8 @@ function termMake(w, Terminal) {
     const text = e.clipboardData?.getData('text/plain') ?? '';
     if (text) termPaste(w, text);
   }, true);
+  // a wheel up with the scrollback at its top reads the lines above it (seen before xterm.js scrolls)
+  screen.addEventListener('wheel', (e) => { if (e.deltaY < 0 && term.buffer.active.viewportY === 0) termOlder(w); }, { capture: true, passive: true });
   termPaint(w);
 }
 const termKeysOn = (w) => !!termTab(w).term && TERM.lib !== 'failed' && !!TERM.token && termTab(w).screen?.state === 'live';
@@ -16796,7 +16902,7 @@ function termClick(w, e) {
     s.term?.focus();
     return;
   }
-  if (e.target.closest('[data-term-newshell]') && w === 'shell') { s.screen = null; s.etag = null; s.live = false; termOpen(); }
+  if (e.target.closest('[data-term-newshell]') && w === 'shell') { s.screen = null; s.etag = null; s.live = false; termHistDrop(w); termOpen(); }
 }
 // Wide (design, Size): a toggle in the panel's head, shown on a terminal tab, widening the panel to half the window
 // (html.th-wide, #term-css), remembered per browser.
