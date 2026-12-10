@@ -3,6 +3,8 @@
 // answer owed through a follow-up.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { multiFixture } from './lib/kit.mjs';
 import { kit, ready } from './lib/detail-round11.mjs';
 import { seenIn } from './lib/detail-seen.mjs';
@@ -54,40 +56,57 @@ test('detail questions: --no-change offered only where taken, true refusals, don
     sup(['ticket', 'set', C, '--json', JSON.stringify({ superseded_by: OTHER })]);
     refused(dq(qC, ['--no-change', '--reason', 'fine']), new RegExp(`${C} was superseded, and a ticket set could bring it back with ${aC} saying it carries "Store" \\(correct ${aC} --retro`), 'superseded with a record');
 
-    // done elsewhere on named work: refused, naming the follow-up that comes after; once the record is corrected
-    // the close is taken, the answer is owed, --no-change isn't offered and "record it again" isn't said of
-    // merged work; a follow-up is taken
+    // done elsewhere on named work (rounds 2 to 4): the refusal shows what detail would offer once the ticket is
+    // closed, from detail's own generator. closeChecked refuses the close, corrects the record, closes it, and
+    // then checks that detail offers exactly those commands and that each is taken, every one from the same state
+    // (the log is put back between them).
+    const logDir = path.join(F.old, 'docs/devteam/run/log');
+    const snap = () => new Map(fs.readdirSync(logDir).map((f) => [f, fs.readFileSync(path.join(logDir, f), 'utf8')]));
+    const restore = (m) => { for (const f of fs.readdirSync(logDir)) if (!m.has(f)) fs.rmSync(path.join(logDir, f)); for (const [f, c] of m) fs.writeFileSync(path.join(logDir, f), c); };
+    const cmdsIn = (text, q) => text.split('\n').filter((l) => l.startsWith(`  detail ${q} `)).map((l) => l.trim());
+    let fresh = 200;
+    const closeChecked = (t, q, act) => {
+      const r = k.at(0, ['ticket', 'done-elsewhere', t, '--commit', sha, '--reason', 'done in other work'], { DEVTEAM_ROLE: 'supervisor' });
+      refused(r, new RegExp(`${t} is named by ${act} \\(${q}\\)[\\s\\S]*correct ${act} --retro --reason "…"\\)\\. Once it is closed, detail would offer:\\n`), 'done elsewhere on named work');
+      const offered = cmdsIn(r.err, q);
+      sup(['correct', act, '--retro', '--reason', 'built elsewhere']);
+      sup(['ticket', 'done-elsewhere', t, '--commit', sha, '--reason', 'done in other work']);
+      const view = dq(q).out;
+      assert.deepEqual(cmdsIn(view, q), offered, `what the refusal offered is what detail offers after the close:\n${r.err}\n${view}`);
+      const FT = `console-${fresh++}-fresh`;
+      F.ticket(FT);
+      const m = snap();
+      for (const c of offered) {
+        const how = c.split(' ')[2];
+        const args = how === '--no-change' ? ['--no-change', '--reason', 'a test reason'] : how === '--follow-up' ? ['--follow-up', FT] : [how, c.split(' ')[3]];
+        const rr = dq(q, args);
+        assert.equal(rr.status, 0, `offered, so taken: ${c}: ${rr.err}`);
+        restore(m);
+      }
+      return { err: r.err, offered, view };
+    };
+    const DE = (q, offered) => offered.map((x) => x.replace(`detail ${q} `, ''));
+
+    // a pick: once closed, only a follow-up carries it ("record it again" isn't said of merged work)
     const D = 'console-84-own';
     ready(F, D);
     const qD = k.saveStore(D);
     owner(['answer', qD, '--choice', 'Store']);
     const aD = sup(['detail', qD, '--applied-in', D]).trim();
-    refused(k.at(0, ['ticket', 'done-elsewhere', D, '--commit', sha, '--reason', 'done in other work'], { DEVTEAM_ROLE: 'supervisor' }), new RegExp(`correct the record first: correct ${aD} --retro --reason "…", and then ${qD}'s answer is owed until a follow-up ticket carries it \\(detail ${qD} --follow-up <ticket-id>\\)$`), 'done elsewhere on named work');
-    sup(['correct', aD, '--retro', '--reason', 'built elsewhere']);
-    sup(['ticket', 'done-elsewhere', D, '--commit', sha, '--reason', 'done in other work']);
-    const dD = dq(qD).out;
-    assert.match(dD, new RegExp(`${D} carries nothing \\(${aD} was corrected\\): merged`), dD);
-    assert.doesNotMatch(dD, /record it again|--no-change/, dD);
-    const FD = 'console-85-fu';
-    F.ticket(FD);
-    sup(['send', FD, 'the owner picked Store']);
-    sup(['detail', qD, '--follow-up', FD]);
-    assert.equal(k.outcome(qD).state, 'pending');
+    const cD = closeChecked(D, qD, aD);
+    assert.deepEqual(DE(qD, cD.offered), ['--follow-up <ticket-id>']);
+    assert.match(cD.view, new RegExp(`${D} carries nothing \\(${aD} was corrected\\): merged`), cD.view);
+    assert.doesNotMatch(cD.view, /record it again/, cD.view);
 
-    // final F1: words with no pick: the done-elsewhere refusal names --no-change too, and it is taken after the close
+    // words with no pick: a follow-up, or --no-change
     const W = 'console-88-own';
     ready(F, W);
     const qW = k.saveStore(W);
     owner(['answer', qW, 'thanks, looks good']);
     const aW = sup(['detail', qW, '--applied-in', W, '--pick', 'Save']).trim();
-    refused(k.at(0, ['ticket', 'done-elsewhere', W, '--commit', sha, '--reason', 'done in other work'], { DEVTEAM_ROLE: 'supervisor' }), new RegExp(`correct ${aW} --retro --reason "…", and then ${qW}'s answer is owed until a follow-up ticket carries it \\(detail ${qW} --follow-up <ticket-id>\\), or, since the owner never picked an option, detail ${qW} --no-change --reason "…" \\(refused while another ticket named for it is on its way\\)$`), 'words: --no-change named');
-    sup(['correct', aW, '--retro', '--reason', 'built elsewhere']);
-    sup(['ticket', 'done-elsewhere', W, '--commit', sha, '--reason', 'done in other work']);
-    assert.match(dq(qW).out, /--no-change --reason/, 'offered: it is taken');
-    sup(['detail', qW, '--no-change', '--reason', 'a thank-you']);
-    assert.equal(k.outcome(qW).state, 'logged');
+    assert.deepEqual(DE(qW, closeChecked(W, qW, aW).offered), ['--follow-up <ticket-id>', '--no-change --reason "<why nothing needs to change>"']);
 
-    // round 3, F1: another record still carries the answer after the close: merged (nothing owed), or on its way
+    // another record still carries the answer after the close: merged (nothing owed), or on its way
     const L = 'console-94-own';
     ready(F, L);
     const qL = k.saveStore(L);
@@ -98,13 +117,10 @@ test('detail questions: --no-change offered only where taken, true refusals, don
     sup(['send', L2, 'the owner picked Store']);
     sup(['detail', qL, '--follow-up', L2]);
     sup(['merge', L2]);
+    const cL = closeChecked(L, qL, aL);
+    assert.deepEqual(cL.offered, []);
+    assert.match(cL.err, new RegExp(`${qL}: Nothing owed\\.$`), cL.err);
     assert.equal(k.outcome(qL).state, 'logged');
-    const deL = k.at(0, ['ticket', 'done-elsewhere', L, '--commit', sha, '--reason', 'done in other work'], { DEVTEAM_ROLE: 'supervisor' });
-    refused(deL, new RegExp(`correct ${aL} --retro --reason "…", and then ${L2} already carries ${qL}'s answer, so nothing more is owed for it$`), 'merged elsewhere: nothing owed');
-    assert.doesNotMatch(deL.err, /--follow-up|--no-change/, deL.err);
-    sup(['correct', aL, '--retro', '--reason', 'built elsewhere']);
-    sup(['ticket', 'done-elsewhere', L, '--commit', sha, '--reason', 'done in other work']);
-    assert.equal(k.outcome(qL).state, 'logged', 'what the refusal said holds after the close');
     const P = 'console-96-own';
     ready(F, P);
     const qP2 = k.saveStore(P);
@@ -114,11 +130,32 @@ test('detail questions: --no-change offered only where taken, true refusals, don
     F.ticket(P2);
     sup(['send', P2, 'the owner picked Store']);
     sup(['detail', qP2, '--follow-up', P2]);
-    const deP = k.at(0, ['ticket', 'done-elsewhere', P, '--commit', sha, '--reason', 'done in other work'], { DEVTEAM_ROLE: 'supervisor' });
-    refused(deP, new RegExp(`correct ${aP2} --retro --reason "…", and then ${P2}, on its way, carries ${qP2}'s answer, so nothing more is owed for it once that merges$`), 'on its way elsewhere');
-    sup(['correct', aP2, '--retro', '--reason', 'built elsewhere']);
-    sup(['ticket', 'done-elsewhere', P, '--commit', sha, '--reason', 'done in other work']);
-    assert.equal(k.outcome(qP2).state, 'pending', 'what the refusal said holds after the close');
+    const cP = closeChecked(P, qP2, aP2);
+    assert.deepEqual(cP.offered, []);
+    assert.match(cP.err, new RegExp(`${qP2}: ${P2} applies it, and the finding goes once it merges\\.$`), cP.err);
+    assert.equal(k.outcome(qP2).state, 'pending');
+
+    // BX-F1: words, the own ticket superseded with no record, a follow-up closed: the own ticket could come back,
+    // so --no-change is not offered
+    const X = 'console-98-own';
+    F.ticket(X);
+    const qX = k.saveStore(X);
+    owner(['answer', qX, 'thanks, fine']);
+    sup(['ticket', 'set', X, '--json', JSON.stringify({ superseded_by: OTHER })]);
+    const XF = 'console-99-fu';
+    ready(F, XF);
+    const aX = sup(['detail', qX, '--follow-up', XF]).trim();
+    assert.deepEqual(DE(qX, closeChecked(XF, qX, aX).offered), ['--follow-up <ticket-id>']);
+
+    // BX-F2: a follow-up closed while the own ticket is on its way: --applied-in the own ticket is offered
+    const Y = 'console-100-own';
+    F.ticket(Y);
+    const qY = k.saveStore(Y);
+    owner(['answer', qY, '--choice', 'Store']);
+    const YF = 'console-101-fu';
+    ready(F, YF);
+    const aY = sup(['detail', qY, '--follow-up', YF]).trim();
+    assert.deepEqual(DE(qY, closeChecked(YF, qY, aY).offered), [`--applied-in ${Y}`, '--follow-up <ticket-id>']);
 
     // final F2 (the reviewer's case): pick, follow-up, its record corrected, then applied in the own ticket and
     // merged: nothing is owed, so "record it again" isn't said of the corrected follow-up; while the answer was
