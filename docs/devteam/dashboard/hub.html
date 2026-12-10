@@ -2155,6 +2155,39 @@ function switchEl(key, { scope, mode, counts, runConfirm = false }) {
   });
   return div;
 }
+// A project's Inbox number and open threads, as its own dashboard in its frame counts them (hub-counts, kit-286):
+// the frame tells the hub whenever they change, and again with its reads, so the tab agrees with the page under
+// it at once rather than with a hello up to 10 s old. Taken only from that project's frame window, on its
+// project's origin, as { inbox, threads: { you, waiting, ready[, with] } } in whole numbers; anything else is
+// ignored. Kept for FRAME_HOLD_MS after the last post, and while the page stays shown; then the list's counts.
+const FRAME_HOLD_MS = 30000;
+const COUNT_MAX = 1000000;
+const countN = (v) => Number.isInteger(v) && v >= 0 && v <= COUNT_MAX;
+window.addEventListener('message', (ev) => {
+  const m = ev.data;
+  if (!m || typeof m !== 'object' || m.devteam !== 'hub-counts') return;
+  const th = m.threads;
+  if (!countN(m.inbox) || !th || typeof th !== 'object' || Array.isArray(th) || !['you', 'waiting', 'ready'].every((k) => countN(th[k])) || (th.with !== undefined && !countN(th.with))) return;
+  const it = [...items.values()].find((o) => o.frame instanceof HTMLIFrameElement && o.frame.contentWindow === ev.source);
+  if (!it || !ev.source) return;
+  let origin = null;
+  try { origin = new URL(urlOf(it.x)).origin; } catch {}
+  if (!origin || ev.origin !== origin) return;
+  const was = countsOf(it);
+  it.fc = { inbox: m.inbox, threads: { you: th.you, waiting: th.waiting, ready: th.ready, ...(th.with !== undefined ? { with: th.with } : {}) }, at: Date.now() };
+  // held 30 s from this post; drawn again only when a number the tab or Inbox stat shows changed (a redraw of the
+  // Overview closes an open ⋯ menu, and the frame sends the same counts again every few seconds)
+  if (sameCounts(was, countsOf(it))) return;
+  paintTab(it);
+  if (selected === OVERVIEW) paintOverview();
+});
+// what a project's tab and Inbox stat count: its frame's, while they hold, else its list's
+function countsOf(it) {
+  const f = it.fc;
+  return f && it.frame && Date.now() - f.at < FRAME_HOLD_MS ? { ...it.x, inbox: f.inbox, threads: f.threads } : it.x;
+}
+// two of countsOf's answers, the same in every number they draw
+const sameCounts = (a, b) => a.inbox === b.inbox && ['you', 'waiting', 'ready', 'with'].every((k) => a.threads?.[k] === b.threads?.[k]);
 // a project's counts, as its tab and its Inbox stat show them: red questions, then its threads in
 // their most pressing state's colour (tabCounts); on the stat, 0 when there are none
 function countsEl(x, stat = false) {
@@ -2485,7 +2518,7 @@ function overviewCard(it, newest) {
   inbox.type = 'button';
   inbox.dataset.k = `${x.root}:inbox`;
   inbox.title = `Open ${x.name}'s Inbox`;
-  inbox.append(typeof x.inbox === 'number' ? countsEl(x, true) : document.createTextNode('–'));
+  inbox.append(typeof x.inbox === 'number' ? countsEl(countsOf(it), true) : document.createTextNode('–'));
   inbox.onclick = () => openAt(x.root, '#overview?th=inbox');
   stat('inbox', 'Inbox', inbox);
   stat('working', 'Working', p ? p.working : x.fleet ? x.fleet.workers : '–');
@@ -4494,7 +4527,7 @@ function paintTab(it) {
   tab.replaceChildren();
   // its state's dot (red pulses, except under reduced motion), its name, the Inbox button's counts for it
   tab.append(el('span', `dot${S.tone ? ` ${S.tone}` : ''}${S.tone === 'red' ? ' pulse' : ''}`), el('span', '', x.name));
-  const c = countsEl(x);
+  const c = countsEl(countsOf(it));
   if (c) tab.append(c);
   const own = ownAlert(x);
   if (own) {
@@ -4820,6 +4853,15 @@ ovTab.onclick = selectOverview;
 tabsEl.append(ovTab);
 findBox().then(() => { notifyControl(); return draw(); });
 setInterval(draw, 10000);
+// A phone holds back a hidden page's timers, so the 10 s draw can be minutes late when the page comes back:
+// shown again, or restored from the back-forward cache, the hub draws at once (kit-286). Hidden, the counts the
+// frames posted are dropped: they go stale with the page, and the list read on coming back is newer.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') return void draw();
+  for (const it of items.values()) it.fc = null;
+});
+// a pageshow that isn't a restore is the page's first load, which draws at once above
+window.addEventListener('pageshow', (e) => { if (e.persisted) draw(); });
 presConnect();
 presVisibility();
 </script>

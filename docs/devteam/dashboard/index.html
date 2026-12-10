@@ -13840,6 +13840,8 @@ async function tlRefresh() {
     if (INBOX_D) inboxTitle(INBOX_D);
     const first = !TL.have;
     TL.have = n;
+    // the threads as read now, to the hub that frames this page (its first read can't before: TL.have was 0)
+    hubCountsPost();
     // the first read, or one that brings in a t the route named before the threads had it: the Threads part of
     // the route runs again, now that the t can be decided (spec §2.5)
     if (first || (TH.t && TH.opened !== TH.t && TL.threads.some((x) => x.id === TH.t)) || (TH.ask && TH.t === TH.ask.t && n > TH.ask.seq)) thRoute();
@@ -16684,6 +16686,8 @@ function inboxTitle(d) {
   const n = inboxCount(d);
   document.title = n ? `(${n}) devteam · ${d.project}` : `devteam · ${d.project}`;
   $('inbox-btn-n').textContent = n || '';
+  // and the hub that frames this page, for this project's tab
+  hubCountsPost();
 }
 
 $('reload-page').addEventListener('click', () => location.reload());
@@ -17361,6 +17365,30 @@ if (!VIEWER && window.parent === window.top && window.parent !== window) {
   };
 }
 /* hubRoutePost end */
+/* hubCountsPost start */
+// Framed by the hub, the page tells it this project's Inbox number (inboxCount) and its open threads by whose
+// move (as the Threads panel marks them, tState), so the project's tab shows what this page shows at once
+// (kit-286). Only once a hub-base was accepted (hubRoutePost: straight under the top window, from a parent on
+// another origin, never in the viewer), and only to that hub's origin. Sent when they change, and again at most
+// every HUB_COUNTS_AGAIN_MS with the page's reads, so the hub knows they are still this page's (it holds them 30 s).
+const HUB_COUNTS_AGAIN_MS = 5000;
+let HUB_COUNTS_SENT = '', HUB_COUNTS_AT = 0;
+function hubCountsPost() {
+  try {
+    if (HUB_BASE === null || !HUB_ORIGIN || !INBOX_D || !TL.have) return;
+    const threads = { you: 0, waiting: 0, ready: 0, with: 0 };
+    const key = { ready: 'ready', you: 'you', with: 'with', wait: 'waiting' };
+    for (const t of TL.threads) if (t.status === 'open') threads[key[tState(t)]]++;
+    if (!threads.with) delete threads.with;
+    const msg = { devteam: 'hub-counts', inbox: inboxCount(), threads };
+    const sig = JSON.stringify(msg);
+    if (sig === HUB_COUNTS_SENT && Date.now() - HUB_COUNTS_AT < HUB_COUNTS_AGAIN_MS) return;
+    HUB_COUNTS_SENT = sig;
+    HUB_COUNTS_AT = Date.now();
+    window.parent.postMessage(msg, HUB_ORIGIN);
+  } catch {}
+}
+/* hubCountsPost end */
 // Pull to refresh on a touch screen (kit-759), as iOS does it: at the very top of the page a finger
 // dragged down brings a spinner down after it, slower than the finger and slower still the further it
 // goes; let go once the finger has come PULL_AT px, the page reads its data again at once
