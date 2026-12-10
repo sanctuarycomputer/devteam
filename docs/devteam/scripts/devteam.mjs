@@ -861,11 +861,11 @@ const SETTINGS_DEFAULTS = {
   // changes what deploys is a release (release-production). Root build manifests (Procfile,
   // package.json, Dockerfile, …) deploy even outside paths (deployingFiles).
   release: 'tag',
-  // Production sensors (process/supervisor.md, Monitoring): { name: { kind: 'http', url, expect:
-  // { status, contains }, slo: { uptime, p95_ms }, every_minutes, down_after, timeout_s } }; the
-  // supervisor's own, like caps and timings. sensor_defaults overrides the built-in defaults for all of them.
-  sensors: {},
-  sensor_defaults: {},
+  sensors: {}, // Production sensors (process/supervisor.md, Monitoring): { name: { kind: 'http', url, expect: { status, contains }, slo: { uptime, p95_ms }, every_minutes, down_after, timeout_s } }; the supervisor's own, like caps and timings
+  sensor_defaults: {}, // overrides the built-in defaults for every sensor
+  production_sensors: {}, // salience-settings@1, the supervisor's own, as are the next two: { "<sensor>": { check, confirm_with? } }, the sensors it marked as production
+  salience: { authority: { relayed: 0.75, teammate: 0.75, agent: 0.5, inference: 0.3, sensor: { '4': 0.9, '3': 0.75, '2': 0.5, '1': 0.3, '0': 0.15 }, unmarked_factor: 0.5 }, orient: 0.3, act: 0.45, half_life_days: 7, degraded_lag_ms: 1000, throttle: { window_minutes: 15, acts_per_window: 3, acts_per_class_day: 10, questions_per_day: 5, rewake_hours: 4, wakes_per_hour: 6, react_hours: 24 }, answer_minutes: 60 }, // in SALIENCE_BOUNDS' ranges; keys quoted, as ownerSettingsChanged reads this as data
+  telemetry_kinds: [], // observation kinds the supervisor demotes to telemetry (kit-1307 checks them)
   // Commands a stdin: secret sink may run (prefixes, e.g. "gh secret set"); they run as the owner.
   secret_commands: [],
   // The forge's checks merge doesn't wait for (names, e.g. a broken optional one); owner-only.
@@ -52748,6 +52748,34 @@ const SENSOR_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const CREDENTIAL_NAME_DANGEROUS = /^(NODE_OPTIONS|NODE_PATH|NODE_REPL_EXTERNAL_MODULE|LD_.*|DYLD_.*|PATH|HOME|SHELL|BASH_ENV|ENV|IFS|PYTHONPATH|PYTHONHOME|PYTHONSTARTUP|RUBYOPT|RUBYLIB|PERL5OPT|PERL5LIB|GIT_.*|SSH_AUTH_SOCK|TMPDIR)$/;
 // The sensor a sink's token was posted for, if a credential question asked for it.
 const credentialSinkOwner = (sink) => (typeof sink === 'string' ? logObjects('question').find((q) => q.sensor && (q.secrets ?? []).some((x) => x.sink === sink))?.sensor ?? null : null);
+// salience-settings@1's ranges, the design's, in code and never a setting: [least, most] for each
+// leaf of settings.salience, in the tree of its default, with 'int' where only a whole number fits.
+// act stays at or under 0.5, so the owner's turn (1.0 × 0.8 × 4/6 = 0.53) and ask (0.67) cross it
+// alone; orient also sits at least 0.05 under act (salienceSettingsProblems). The owner's authority
+// is 1.0 in code and no key here, so no setting can lower it.
+const SALIENCE_BOUNDS = (function freeze(o) { for (const v of Object.values(o)) if (typeof v === 'object') freeze(v); return Object.freeze(o); })({
+  authority: { relayed: [0, 0.75], teammate: [0, 1], agent: [0, 0.75], inference: [0, 0.75], sensor: { '4': [0, 1], '3': [0, 1], '2': [0, 1], '1': [0, 1], '0': [0, 1] }, unmarked_factor: [0, 1] },
+  orient: [0.15, 0.45], act: [0.35, 0.5], half_life_days: [1, 30], degraded_lag_ms: [250, 5000],
+  throttle: { window_minutes: [5, 120], acts_per_window: [1, 10, 'int'], acts_per_class_day: [1, 40, 'int'], questions_per_day: [1, 20, 'int'], rewake_hours: [1, 24], wakes_per_hour: [1, 20, 'int'], react_hours: [1, 72] },
+  answer_minutes: [15, 1440],
+});
+// settings.salience merged over the kit's defaults, leaf by leaf, as a new object. A leaf off its
+// range or not a number (validate reports it) reads as its default, a key the kit doesn't know is
+// dropped, and an orient past act − 0.05 reads as its default, so a reader never sees a value
+// outside SALIENCE_BOUNDS. authority.owner is always 1.0, from code: no setting reaches it.
+function salienceSettings(v = loadSettings().salience) {
+  const fits = (n, [lo, hi, int]) => Number.isFinite(n) && n >= lo && n <= hi && (int !== 'int' || Number.isInteger(n));
+  const merge = (d, b, x) => Object.fromEntries(Object.entries(d).map(([k, dv]) => {
+    const xv = isObj(x) && Object.hasOwn(x, k) ? x[k] : undefined;
+    return [k, isObj(dv) ? merge(dv, b[k], xv) : fits(xv, b[k]) ? xv : dv];
+  }));
+  const out = merge(SETTINGS_DEFAULTS.salience, SALIENCE_BOUNDS, v);
+  if (out.orient > out.act - 0.05 + 1e-9) out.orient = SETTINGS_DEFAULTS.salience.orient;
+  out.authority = { owner: 1.0, ...out.authority };
+  return out;
+}
+// salienceSettingsProblems: Task 2's (a stub, so the reader's tests load)
+function salienceSettingsProblems() { return []; }
 function sensorProblems(s) {
   const errors = [];
   const ms = s.sensors ?? {};
