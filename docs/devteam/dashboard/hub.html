@@ -3343,17 +3343,18 @@ function paintSettings() {
       b.type = 'button';
       b.dataset.k = 'settings:test';
       b.onclick = async () => {
+        unflash('push-test');
         b.disabled = true;
         try {
           if (box?.push) {
             const r = await fetch('push/test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ endpoint: pushSub.endpoint }) });
-            b.textContent = r.ok ? 'Test sent' : `Test failed: ${(await r.json()).error}`;
+            if (!r.ok) throw new Error((await r.json()).error);
           } else {
             new Notification('devteam', { body: 'A test notification from this hub' });
-            b.textContent = 'Test sent';
           }
-        } catch (e) { b.textContent = `Test failed: ${e.message}`; }
-        setTimeout(() => { b.textContent = 'Send a test'; b.disabled = false; }, 4000);
+          toast('Test sent');
+        } catch (e) { flash({ key: 'push-test', tone: 'error', text: `Test failed: ${e.message}` }); }
+        finally { b.disabled = false; }
       };
     }
     const b = testBtn;
@@ -4902,13 +4903,14 @@ async function pushControl() {
     b.textContent = 'Notify me of new Inbox items';
     // asked first and at once: Safari allows the prompt only straight from the click
     b.onclick = async () => {
+      unflash('push-perm');
       try {
         if (await Notification.requestPermission() === 'granted') {
           const ready = await navigator.serviceWorker.ready;
           await pushSave(await ready.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushKey(box.push) }));
         }
         await paint();
-      } catch (e) { say(`Couldn't turn on notifications: ${e.message}`); }
+      } catch (e) { flash({ key: 'push-perm', tone: 'error', text: `Couldn't turn on notifications: ${e.message}` }); }
     };
     el.replaceChildren(b);
     paintSettings();
