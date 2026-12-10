@@ -290,7 +290,8 @@ test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: noT
     // first, so every flush meets it before the turns held after it, and typed only once the box is empty
     draw(box(`${prompt}someone's draft, not sent`));
     const kitLine = 'a kit line for the session';
-    assert.match(ok(['send', `session-${T}`, kitLine], { DEVTEAM_ROLE: 'supervisor' }), /recorded and held/);
+    ok(['send', `session-${T}`, kitLine], { DEVTEAM_ROLE: 'supervisor' });
+    assert.equal(files().length, 1, `held: ${files().join(', ')} ${typed()}`);
     // someone's tall draft: 20 rows, the box whole on the screen; 40 rows, taller than the 40-row pane, its
     // first rows and the mark scrolled out of view: held either way, at 2 minutes too
     const holds = [];
