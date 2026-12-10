@@ -65,7 +65,7 @@ const showPageOf = async (ctx, p, id) => {
 
 // ---- done-when 1: cursors anchored so every screen agrees (spec §2, §3) ----
 
-test("canvas A3: two pages of different sizes and zooms show each other's cursor on the same node and at the same fraction of empty canvas, within 2 px", { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 240000 }, async (t) => {
+test('canvas A3: two pages of different sizes and zooms show each other\'s cursor on the same node and at the same fraction of empty canvas, within 2 px', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 240000 }, async (t) => {
   const ctx = await twoPages(t);
   const { A, B } = ctx;
   const z0 = (await view(B)).z;
