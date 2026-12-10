@@ -260,8 +260,6 @@ test('A7 self_blob at the draft only', withProject('exterior-self', {}, async (W
   });
 }));
 
-const DATA = JSON.parse(world('dashboard-data.json'));
-
 test('A1 A2 A3 A4 A8 exterior show, dashboard-data and search read exterior.md', withProject('exterior-show', { exterior: EXTERIOR_MD }, async (W, check) => {
   await check('A1 show prints main\'s exterior.md as it is, either version', () => {
     const s1 = W.run(['exterior', 'show']);
@@ -274,20 +272,28 @@ test('A1 A2 A3 A4 A8 exterior show, dashboard-data and search read exterior.md',
     assert.equal(W.run(['exterior', 'show']).out, `Exterior: ${EXT} on main\n\n${PLAIN_EXT.trimEnd()}`, 'A1 a plain file, printed as it is');
     W.onMain({ [EXT]: EXTERIOR_MD }, 'exterior.md again');
   });
-  await check('A2 show --json is the contract\'s dashboard block', () => {
+  // kit-868: exterior show takes no --json; it refuses, whatever main holds, and prints nothing
+  const refusesJson = (what) => {
     const j = W.run(['exterior', 'show', '--json']);
-    assert.deepEqual(j.status === 0 ? JSON.parse(j.out) : j.text, DATA.exterior, 'A2 exterior show --json is the dashboard exterior block');
-  });
-  await check('A3 dashboard-data carries main\'s exterior.md, or null', () => {
-    assert.deepEqual(json(W.ok(['dashboard-data'])).exterior, DATA.exterior, 'A3 dashboard-data carries main\'s exterior block');
-    W.onMain({ [EXT]: world('invalid/exterior-bad-relation.md') }, 'an invalid exterior.md');
-    W.writeTree(EXT, EXTERIOR_MD);
-    assert.equal(json(W.ok(['dashboard-data'])).exterior, null, 'A3 dashboard-data is null when main\'s exterior.md breaks the contract, whatever the working tree holds');
-    W.g(['checkout', '--', EXT], W.old);
-    W.onMain({ [EXT]: null }, 'no exterior.md');
-    assert.equal(json(W.ok(['dashboard-data'])).exterior, null, 'A3 dashboard-data is null with no exterior.md on main');
+    assert.equal(j.status, 1, `A2 exterior show --json exits 1 ${what}\n${j.text}`);
+    assert.equal(j.out, '', `A2 exterior show --json prints nothing on stdout ${what}\n${j.text}`);
+    assert.match(j.err, /exterior show takes no --json: it prints main's exterior\.md as it is \(usage: exterior show \| exterior check\)/, `A2 exterior show --json says why and the usage ${what}\n${j.err}`);
+  };
+  await check('A2 exterior show takes no --json: it refuses for a version 1 exterior.md and a plain one (kit-868)', () => {
+    refusesJson('for a version 1 exterior.md');
     W.onMain({ [EXT]: PLAIN_EXT }, 'a plain exterior.md');
-    assert.equal(json(W.ok(['dashboard-data'])).exterior, null, 'A3 dashboard-data is null for a plain exterior.md (it has no block)');
+    refusesJson('for a plain exterior.md');
+    W.onMain({ [EXT]: EXTERIOR_MD }, 'exterior.md again');
+  });
+  await check('A3 dashboard-data carries no exterior key, whatever main holds (kit-868)', () => {
+    W.onMain({ [EXT]: EXTERIOR_MD }, 'a version 1 exterior.md'); // its own state: A2 may have stopped before putting it back
+    const d = json(W.ok(['dashboard-data']));
+    assert.ok(Array.isArray(d.tickets), 'A3 dashboard-data is the whole data');
+    assert.ok(!Object.hasOwn(d, 'exterior'), `A3 dashboard-data has no exterior key for a version 1 exterior.md on main: ${JSON.stringify(d.exterior)}`);
+    for (const [text, what] of [[world('invalid/exterior-bad-relation.md'), 'an invalid exterior.md'], [null, 'no exterior.md'], [PLAIN_EXT, 'a plain exterior.md']]) {
+      W.onMain({ [EXT]: text }, what);
+      assert.ok(!Object.hasOwn(json(W.ok(['dashboard-data'])), 'exterior'), `A3 dashboard-data has no exterior key for ${what} on main`);
+    }
     W.onMain({ [EXT]: EXTERIOR_MD }, 'exterior.md again');
   });
   await check('A4 search finds a word of exterior.md', () => {
@@ -299,7 +305,8 @@ test('A1 A2 A3 A4 A8 exterior show, dashboard-data and search read exterior.md',
     const s = W.run(['exterior', 'show']);
     assert.equal(s.status, 0, `A8 exterior show exits 0 with no exterior.md\n${s.text}`);
     assert.match(s.out, /exterior\.md is not drafted yet/, 'A8 exterior show says not drafted yet');
-    assert.equal(W.run(['exterior', 'show', '--json']).out.trim(), 'null', 'A8 exterior show --json prints null');
+    const j = W.run(['exterior', 'show', '--json']);
+    assert.equal(j.status, 1, `A8 exterior show --json refuses with no exterior.md too (kit-868)\n${j.text}`);
     W.onMain({ [EXT]: world('exterior-empty.md') }, 'an exterior.md with no entity');
     assert.ok(W.run(['exterior', 'show']).out.includes(world('exterior-empty.md').trimEnd()), 'A8 a file with no entity prints as it is');
     W.onMain({ [EXT]: EXTERIOR_MD }, 'exterior.md again');
@@ -675,6 +682,15 @@ test('A14 A15 exterior-stale and exterior-missing', withProject('exterior-stale'
     assert.equal(W.findings('exterior-missing').length, 0, 'A15 no self.md: none');
   });
 }));
+
+// kit-868: the help says what exterior show and exterior check do now, with no --json or dashboard data
+test('A9 HELP_OBSERVE\'s exterior line names no --json and says what show and check do', () => {
+  const SRC = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
+  const help = SRC.slice(SRC.indexOf('const HELP_OBSERVE')).split('\n').filter((l) => /^ {2}exterior (show|check)\b/.test(l));
+  assert.equal(help.length, 1, `A9 one exterior line\n${help.join('\n')}`);
+  assert.doesNotMatch(help[0], /--json|dashboard/, `A9 no --json and no dashboard data\n${help[0]}`);
+  assert.match(help[0], /^ {2}exterior show \| exterior check {2,}show: main's project\/exterior\.md[^;]*printed as it is; check: the working tree's draft against exterior@2/, `A9 show prints main's exterior.md as it is; check checks the draft\n${help[0]}`);
+});
 
 // supervisor.md's Monitoring and Outside senses (kit-865): the world-model paragraphs and the section
 const SUPMD = fs.readFileSync(new URL('../docs/devteam/process/supervisor.md', import.meta.url), 'utf8');

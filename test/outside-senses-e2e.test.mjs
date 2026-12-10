@@ -185,15 +185,13 @@ test('Tillstack draws self.md, then exterior.md, each landed only with the owner
       refused(W.checkPr('both', sha, byExt), new RegExp(`changing ${re(SELF)} needs an answered self-change question`), 'E4 under the exterior-change answer, check-pr');
     });
 
-    await check('E5 both on main: self show, exterior show and dashboard-data carry them', () => {
+    await check('E5 both on main: self show and exterior show print them; dashboard-data carries neither', () => {
       const self = W.ok(['self', 'show']);
       assert.ok(self.includes(SELF_MD.trim()), `E5 self show prints the Self, a plain document (kit-862)\n${self}`);
       assert.equal(W.ok(['exterior', 'show']), `Exterior: ${EXT} on main\n\n${EXTERIOR_MD.trimEnd()}`, 'E5 exterior show prints the exterior, a plain document (kit-863)');
       const d = json(W.ok(['dashboard-data']));
-      assert.deepEqual(d.self, json(W.ok(['self', 'show', '--json'])), 'E5 dashboard-data\'s self is self show --json\'s');
-      assert.equal(d.self, null, 'E5 dashboard-data\'s self is null for a plain self.md (the page reads the document)');
-      assert.deepEqual(d.exterior, json(W.ok(['exterior', 'show', '--json'])), 'E5 dashboard-data\'s exterior is exterior show --json\'s');
-      assert.equal(d.exterior, null, 'E5 dashboard-data\'s exterior is null for a plain exterior.md (the page reads the document)');
+      assert.ok(!Object.hasOwn(d, 'self'), 'E5 dashboard-data carries no self key: the page reads the document (kit-868)');
+      assert.ok(!Object.hasOwn(d, 'exterior'), 'E5 dashboard-data carries no exterior key: the page reads the document (kit-868)');
     });
 
     await check('E6 a strategy.md change raises exterior-stale; put back, it clears', () => {
