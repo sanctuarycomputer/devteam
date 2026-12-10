@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
+import { ecKeys } from './lib/jwk.mjs';
 import { canDrive } from './lib/chrome.mjs';
 import { until, PORTS } from './lib/kit.mjs';
 import { PAGE, tmp, sleep, site, a, kitCli, browser, ok, alive, devWindows, readState, recFile, readRec, get, ws, isFrame, BUTTON, within, view, s1, liveState, running, dashboard, viewer, onRecord, viewFile } from './lib/browser-view-fixture.mjs';
@@ -43,8 +44,7 @@ function cbor(v) {
 const sha = (b) => crypto.createHash('sha256').update(b).digest();
 const b64u = (b) => Buffer.from(b).toString('base64url');
 function authenticator() {
-  const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const jwk = publicKey.export({ format: 'jwk' });
+  const { jwk } = ecKeys();
   const cose = new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x, 'base64url')], [-3, Buffer.from(jwk.y, 'base64url')]]);
   const id = crypto.randomBytes(16);
   return {
