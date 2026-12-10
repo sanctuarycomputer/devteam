@@ -224,6 +224,8 @@ export async function draw() {
   if (tlActive() && !firstDraw) tlRefresh();
   firstDraw = false;
 }
+// the box alert's text draw last flashed (kit-736's draw.boxFlashed, a property of draw): declared here for the types
+draw.boxFlashed = undefined as string | null | undefined;
 /* viewOnly start */
 // View only (kit-250), from /box.json's level: <body> gets view-only, a "View only" badge ends the tab
 // bar, after the tabs (the hub shows no person's name), the mock's line sits under it on every tab, and a capturing
