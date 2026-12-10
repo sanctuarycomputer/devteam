@@ -291,11 +291,15 @@ test('graph reads git as status does (GIT_READ_ONLY), and the dashboard keeps th
 const tmux = (args) => spawnSync('tmux', args, { env: F.env({}), encoding: 'utf8' });
 const S = sessionOf(old, 'stalled-waiting');
 // a child that burns CPU, or sleeps, until the pane's process is gone; it writes a file named by its
-// pid in UP once it is in that state (idle: at its first interval, since starting Node is CPU that
-// reads as work). A stand-in agent that burns CPU itself (its own redraws), its children idle
+// pid in UP once it is in that state (idle: 200 ms after its script ran, since starting Node is CPU
+// that reads as work). An idle one then blocks in Atomics.wait, using no CPU: utime and stime are
+// each floored to a tick, so a fraction of a millisecond can move their sum by the 2 ticks that read
+// as work, as a timer every 200 ms (0.4 ms a second) did every few minutes of a child's life. The
+// window's hangup ends it; it looks for its parent every 10 s only as a backstop. A stand-in
+// agent that burns CPU itself (its own redraws), its children idle
 const UP = path.join(F.base, 'up');
 const CHILD = path.join(F.base, 'child.js');
-fs.writeFileSync(CHILD, `const p = process.ppid; const busy = process.argv[2] === 'busy';\nlet up = () => { up = () => {}; require('fs').writeFileSync(${JSON.stringify(UP + path.sep)} + process.pid, ''); };\nif (busy) { up(); for (;;) { for (let i = 0; i < 5e6; i++); if (process.ppid !== p) process.exit(0); } }\nelse setInterval(() => { if (process.ppid !== p) process.exit(0); up(); }, 200);\n`);
+fs.writeFileSync(CHILD, `const p = process.ppid; const busy = process.argv[2] === 'busy';\nconst up = () => require('fs').writeFileSync(${JSON.stringify(UP + path.sep)} + process.pid, '');\nif (busy) { up(); for (;;) { for (let i = 0; i < 5e6; i++); if (process.ppid !== p) process.exit(0); } }\nelse setTimeout(() => { if (process.ppid !== p) process.exit(0); up(); const w = new Int32Array(new SharedArrayBuffer(4)); for (;;) { Atomics.wait(w, 0, 0, 10000); if (process.ppid !== p) process.exit(0); } }, 200);\n`);
 // a process that starts one other (node <script> <args>) on the stdio given (pipe: its stdin and
 // stdout sockets, as a Node agent such as Claude Code starts a stdio MCP server; inherit; ignore),
 // says it stands in when its own stdout is the pane, and waits until its parent is gone
