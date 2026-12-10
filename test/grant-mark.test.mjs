@@ -103,7 +103,8 @@ test('G1 G5: a dashboard post through a grant is marked on its lines; a malforme
   });
   await t.test('G1g DEVTEAM_GRANT on any command but thread new or say dies before it writes anything', () => {
     const before = linesOf(F).length;
-    for (const args of [['answer', 'q-20261210-000000000-supervisor', 'Yes'], ['thread', 'resolve', T], ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'x', '--owner']]) {
+    // ['ticket', 'new'], ['goal', 'say']: the guard is both words, not new or say alone (each half of it, Task 7)
+    for (const args of [['answer', 'q-20261210-000000000-supervisor', 'Yes'], ['thread', 'resolve', T], ['ticket', 'new'], ['goal', 'say'], ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'x', '--owner']]) {
       const out = F.run(F.old, args, grantEnv(true));
       assert.notEqual(out.status, 0, `${args.join(' ')} ran`);
       assert.match(out.err, /a computer's sign-in only posts to a thread/, args.join(' '));
@@ -345,6 +346,13 @@ test('G2: answer, goal decide, correct and thread ask refuse a grant turn and it
   });
   await t.test('G2i a match is by whole words: "ok" is not in "looked"', () => {
     const q = ask('Is that ok?');
+    F.sup(['answer', q, 'Yes', '--from-chat', '--said', 'ok']);
+    assert.equal(status(q), 'answered');
+  });
+  await t.test('G2i nor in "book" or "okay": a word boundary at each end (each half of it, Task 7)', () => {
+    say(Tc, 'Read the book first', grantEnv(false));
+    say(Tc, 'okay then', grantEnv(false));
+    const q = ask('Is it ok now?');
     F.sup(['answer', q, 'Yes', '--from-chat', '--said', 'ok']);
     assert.equal(status(q), 'answered');
   });
