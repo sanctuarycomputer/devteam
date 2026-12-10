@@ -17,7 +17,7 @@ test('the records checkout\'s fetches outlive it', tmux, async (t) => {
   const { old, g, ticket } = F;
   try {
     const R = race(F, old), T = resetting(t, R);
-    for (let n = 1; n <= 5; n++) ticket(`console-3${n}-a`);
+    for (let n = 1; n <= 5; n++) ticket(`console-3${n}-a`, { touches: [`src/console-3${n}-a/**`] });
     const worker = (n) => F.run(old, ['worker', `console-3${n}-a`], R.env);
     const tip = (n) => g(['rev-parse', 'HEAD'], path.join(old, '.worktrees', `records-console-3${n}-a`));
     await T.test('home\'s main', () => {
