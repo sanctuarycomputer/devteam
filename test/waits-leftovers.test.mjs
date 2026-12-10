@@ -97,6 +97,7 @@ test('waits A21: a goal-met question\'s Yes says what is still open, in plain wo
     assert.equal(v.choices[0].detail, "It is met: mark the goal met. 2 tickets and 1 question are still open; I'll finish or drop each.");
     assert.equal(v.choices[1].detail, TODAY[1].detail, 'No reads as today');
     for (const id of ['lq-01-open', 'lq-02-open', O]) assert.ok(v.context.includes(id), `the context lists ${id} for the supervisor`);
+    assert.ok(v.context.includes('If you say yes, the goal is marked met.') && !v.context.includes('its work stops'), `work is left, so the words don't say its work stops: ${v.context}`);
     P.owner(['answer', Q, 'Yes']);
     assert.equal(P.goal(G).status, 'met', 'the owner\'s Yes to the kit\'s leftover words marks it met');
   });
@@ -164,5 +165,20 @@ test('waits A21: a goal-met question\'s Yes says what is still open, in plain wo
     const v = P.question(goalMet(P, G));
     assert.deepEqual(v.choices, TODAY);
     assert.ok(!/still open/.test(v.context), 'no leftover listing');
+    assert.ok(v.context.includes('If you say yes, the goal is marked met and its work stops.'), `today's words: ${v.context}`);
+  });
+
+  await t.test('twelve open tickets: the context lists the ten oldest and how many more; a line too long says the still-open list made it so', () => {
+    const G = readyGoal(P, 'Asked with twelve open', 'twl');
+    const ids = Array.from({ length: 12 }, (_, i) => `lq-${11 + i}-open`);
+    for (const id of ids) P.ticket(id, 'twl');
+    const Q = goalMet(P, G);
+    const v = P.question(Q);
+    assert.equal(v.choices[0].detail, "It is met: mark the goal met. 12 tickets are still open; I'll finish or drop each.");
+    assert.ok(v.context.includes(`Still open, for the supervisor to finish or drop: ${ids.slice(0, 10).join(', ')} and 2 more.`), `ten ids, then how many more: ${v.context}`);
+    P.sup(['withdraw', Q, '--reason', 'asked again with a long context']);
+    const r = P.F.run(P.F.old, ['ask', '--class', 'goal-met', '--goal', G, '--recommendation', 'yes', '--context', 'A long note. '.repeat(330)], { DEVTEAM_ROLE: 'supervisor' });
+    assert.notEqual(r.status, 0, 'a line over the cap is refused');
+    assert.match(r.err, /the goal-met question with the list of what is still open is over 4096 bytes: shorten --context/, `the refusal names the still-open list: ${r.err}`);
   });
 });
