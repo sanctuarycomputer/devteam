@@ -2545,6 +2545,11 @@
                 "maximum": 4,
                 "description": "On the owner's correction of a goal-impact decision: the impact the owner gives the goal. It stands until the owner changes it."
               },
+              "floor": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "On a correction of an approve-feature-plan ruling (quality.md §3): the highest pass number of that plan's design and graph records anywhere when it was corrected (this checkout, main, the plan branch). A new ruling on the plan needs its pass and the two before it numbered above it."
+              },
               "said": {
                 "description": "turn-authority-1. On the owner's correction recorded by the supervisor from a thread turn or from chat (correct --from-turn|--from-chat --said): the owner's words, verbatim; reason is the same words.",
                 "type": "string",

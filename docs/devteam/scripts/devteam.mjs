@@ -7240,7 +7240,7 @@ function cmdValidate() {
       const rulingSink = !(fid === planFeature && flags.strict) && ruling && correctionOf(logGet(ruling) ?? { updates: [] }) ? warnings : sink;
       const gapOf = (all, stage, dir) => (latestPerTrack(all, stage).some((r) => r.verdict !== 'APPROVE') ? capRulingGap(ruling, fid, all, stage, dir, head) : null);
       const lg = latestPerTrack(reviews, 'graph');
-      const lgGap = gapOf(reviews, 'graph', `reviews/${fid}`);
+      const lgGap = gapOf([...reviews, ...designReviews], 'graph', `reviews/${fid}`);
       // merge --plan records a ruling only when it stood in for a CHANGES (checkPr reads this line)
       const used = (recs, gap) => { if (ruling && fid === planFeature && flags.strict && gap === null && recs.some((r) => r.verdict !== 'APPROVE')) rulingUsed.push(...recs.filter((r) => r.verdict !== 'APPROVE').map((r) => r.file)); };
       used(lg, lgGap);
@@ -7254,7 +7254,7 @@ function cmdValidate() {
         const dt = landed ? null : tldrGap(projectFileText(f.design.replace(/^project\//, '')));
         if (dt) sink.push(`feature ${fid}: design ${f.design} ${dt} (quality.md §6)`);
         const ld = latestPerTrack(designReviews, 'design');
-        const ldGap = gapOf(designReviews, 'design', `reviews/${designSlug}`);
+        const ldGap = gapOf([...reviews, ...designReviews], 'design', `reviews/${designSlug}`);
         used(ld, ldGap);
         if (!ld.length) sink.push(`feature ${fid}: design ${f.design} has no review in project/reviews/${designSlug}/design-<n>.md`);
         else if (ldGap !== null) rulingSink.push(`feature ${fid}: the latest design review is not APPROVE${ldGap}`);
@@ -8262,6 +8262,8 @@ function cmdStatus() {
     out(`${'chore'.padEnd(18)} ${m.subject.slice('chore:'.length)}  ${m.title}  goal ${m.chore?.goal ?? 'upkeep'}`);
     out(`${''.padEnd(18)}   next: ${moveLine(m)}`);
   }
+  // a landed plan whose ruling the owner corrected, and its re-review move (quality.md §3)
+  for (const x of correctedRulings()) { const m = nextMoves().find((y) => y.subject === `record:${x.act}`); out(`${'plan'.padEnd(18)} plan-${x.feature}  landed under ruling ${x.ruling}, which the owner corrected${m ? `; next: ${moveLine(m)}` : ''}`); }
   // the owner's floor (kit-618): status only looks, so it releases no floor, though ownerLineOpen
   // still clears both marks from a pane whose agent exited to a shell (spec, Readers that only look)
   const pane = markedPane(runDir);
@@ -8684,23 +8686,28 @@ function parseReview(file, text) {
   let ruleIdx = -1;
   let findIdx = -1;
   let width = 0;
+  // a findings table seen (a header with a Disposition column), and rows in one that aren't a finding
+  let table = false;
+  let inTable = false;
+  const odd = [];
   // the category word a Finding opens with (quality.md §3), markup stripped; any other word is none
   const CATEGORIES = ['weak-check', 'code-fact', 'undecided', 'defect', 'contradicts', 'coverage', 'harness', 'untraced', 'tldr', 'touches', 'other'];
   const category = (cell) => { const w = String(cell ?? '').replace(/[`*]/g, '').match(/^\s*([A-Za-z-]+)\s*:/)?.[1]?.toLowerCase(); return CATEGORIES.includes(w) ? w : 'none'; };
   for (const row of text.split('\n')) {
-    if (!row.trim().startsWith('|')) continue;
+    if (!row.trim().startsWith('|')) { inTable = false; continue; }
     const cells = tableCells(row);
     const lower = cells.map((c) => c.toLowerCase());
-    if (lower.includes('disposition')) { dispIdx = lower.indexOf('disposition'); sevIdx = Math.max(lower.indexOf('severity'), 1); ruleIdx = lower.indexOf('rule'); findIdx = lower.indexOf('finding'); width = cells.length; continue; }
+    if (lower.includes('disposition')) { dispIdx = lower.indexOf('disposition'); sevIdx = Math.max(lower.indexOf('severity'), 1); ruleIdx = lower.indexOf('rule'); findIdx = lower.indexOf('finding'); width = cells.length; table = inTable = true; continue; }
     // A row wider than its header (a stray empty cell before the disposition) still has its
     // disposition: the first non-empty cell from the Disposition column on.
     const disposition = dispIdx < 0 ? '' : cells.length > width ? (cells.slice(dispIdx).find((c) => c) ?? '') : (cells[dispIdx] ?? '');
     if (FINDING_ID.test(cells[0] ?? '')) findings.push({ id: cells[0], severity: cells[sevIdx] ?? '', disposition, ...(findIdx > 0 && cells[findIdx] ? { text: cells[findIdx] } : {}), category: findIdx < 0 ? 'none' : category(cells[findIdx]), ...(ruleIdx > 0 && cells[ruleIdx] ? { rule: cells[ruleIdx] } : {}), ...(width && cells.length !== width ? { cells: cells.length, width } : {}) });
+    else if (inTable && !cells.every((c) => /^:?-+:?$/.test(c))) odd.push(cells[0] ?? '');
   }
   return {
     file, stage: m ? m[1] : file.replace(/\.md$/, ''), pass: m ? Number(m[2]) : 0, variant: m ? m[3] : '',
     verdict: verdict ? verdict[1] : null, sha: verdict ? verdict[2] : null, shaValid: verdict ? /^[0-9a-f]{40}$/.test(verdict[2]) : false,
-    reviewer: reviewerRaw && !reviewerRaw.startsWith('<') ? reviewerRaw : null, findings, doors, doorPicks,
+    reviewer: reviewerRaw && !reviewerRaw.startsWith('<') ? reviewerRaw : null, findings, table, odd, doors, doorPicks,
     records: recordsRaw && /^[0-9a-f]{40}$/.test(recordsRaw) ? recordsRaw : null,
     proofCites, proofCitesBad: citeLines.length - proofCites.length,
     // a date after now is author-asserted and would sit in last_7d forever: undated
@@ -8740,67 +8747,91 @@ function latestPerTrack(records, stage) {
 }
 // The supervisor's ruling at the pass cap (quality.md §3, Passes): a design or graph review still
 // at CHANGES after pass 3 goes to the supervisor, and an approve-feature-plan decision on exactly one
-// plan stands in for its APPROVE only when that record is a real pass 3 or later (every earlier pass
-// of its track a review, with a verdict and a reviewer; after the owner corrected a ruling on the
-// plan, it and the two passes before it numbered above every pass of its track that existed then)
-// with no Critical finding and none on what is the owner's alone (owner-only, a one-way door, the
-// constitution's §1 or §4, in its rule or its text), the decision names the record's file and each
-// of its Important findings (DC1-DC8 names a run), the record as it stands is the one the decision
-// saw (committed before it, nothing but its Disposition cells changed since: a pass written after it,
-// which may reuse its ids, is never ruled on unseen), and a commit it names holds at the head. The
-// commit is the supervisor's claim that the fixes are there; nothing here reads the fixes.
-// all: the stage's records; dir: theirs, under project/. A landed plan (head null) is history: its
-// records may have been squashed, rebased or filled in on main since, so the merge act's ruling is
-// trusted then and only its correction read. '' when there is no ruling (at the head, with a hint
-// when a ruling could stand: rulingBar finds nothing in any latest record), null when it covers.
-const isCritical = (f) => /^critical$/i.test(severityWord(f.severity));
+// plan stands in for its APPROVE only when rulingBar finds nothing in that record (a real pass 3 or
+// later, above the floor of any correction, every row and severity readable, no Critical, nothing
+// the owner's alone), the decision names the record's file and each of its Important findings
+// (DC1-DC8 names a run), and a commit it names holds at the head and holds that record as it stands,
+// Disposition cells aside (so a pass written after that commit, which may reuse its ids, is never
+// ruled on unseen). The commit is the supervisor's claim that the fixes are there; nothing here
+// reads the fixes, and nothing here reads a git date. all: the plan's design and graph records;
+// dir: this stage's, under project/. A landed plan (head null) is history: its records may have
+// been squashed, rebased or filled in on main since, so the merge act's ruling is trusted then and
+// only its correction read. '' when there is no ruling (at the head, with a hint only when no
+// open track of either stage bars a ruling), null when it covers.
+// Critical in any form ("Critical (data loss)", **critical**)
+const isCritical = (f) => /critical/i.test(String(f.severity ?? ''));
+const SEVERITIES = /^(critical|important|minor|suggestion)$/i;
+// a cell as a citation reads: every Unicode dash or hyphen, the minus sign, a no-break space and an
+// underscore as "-" (a markdown link needs nothing: its text and target are matched as written)
+const plainCite = (s) => String(s ?? '').replace(/[\u2010-\u2015\u2212\u00A0\u2007\u202F\u2060\uFE58\uFE63\uFF0D_]/g, '-');
 // what only the owner settles, named in a finding's rule or text: owner-only or a one-way door in
-// any spelling, or the constitution's sections on them (§1 Authority, §4 One-way doors), a bare
-// §1 or §4 for a rule being the constitution's
+// any spelling, or a citation of the constitution's sections on them (§1 Authority, §4 One-way
+// doors), a bare §1 or §4 for a rule being the constitution's. Words alone: a synonym
+// ("irreversible") isn't matched, and the Critical stop is the backstop.
 const ownersAlone = (f) => {
-  const rule = String(f.rule ?? '').trim(); const s = `${rule} ${f.text ?? ''}`;
-  return /owner[- ]only|one[- ]way[- ]doors?/i.test(s) || /constitution(?:\.md)?\b[^|;]*?(?:§\s*[14](?!\d)|\bauthority\b)/i.test(s) || /^§\s*[14](?!\d)/.test(rule);
+  const rule = plainCite(f.rule).trim(); const s = `${rule} ${plainCite(f.text)}`;
+  return /owner[- ]only|one[- ]way[- ]doors?/i.test(s) || s.split(/[,;]/).some((p) => /constitution/i.test(p) && /§\s*[14](?!\d)|\bauthority\b/i.test(p)) || /^§\s*[14](?!\d)/.test(rule);
 };
 // why a decision is not a ruling on plan-<fid> alone, or null
 const rulingPlanGap = (d, id, fid) => (d?.type !== 'decision' || d.class !== 'approve-feature-plan' ? `${id} is not the supervisor's approve-feature-plan decision` : [...new Set([d.scope, ...(d.refs ?? [])].filter((r) => /^plan-/.test(String(r))))].join() !== `plan-${fid}` ? `${id} is not a ruling on plan-${fid} alone (its scope or refs name exactly that plan)` : null);
-// The highest pass of a track that existed when the owner last corrected a ruling on plan-<fid>
-// ({ at, floor }), or null with no correction. A pass counts by its number, never by when its file
-// last changed (filling a Disposition cell is allowed): the passes the corrected rulings named, and
-// any whose file was first added by then (the earlier of author and commit time, so a rebase that
-// re-dates it can only raise the floor, never lower it below the named ones).
-function rulingReset(fid, stage, variant, all, dir, head) {
-  const corrected = logObjects('decision').filter((x) => !rulingPlanGap(x, x.id, fid) && correctionOf(x));
-  if (!corrected.length) return null;
-  const at = corrected.map((x) => correctionOf(x).at ?? x.created_at).sort().pop();
-  const re = new RegExp(`\\b${stage}-(\\d+)${variant}\\.md\\b`, 'g');
-  let floor = Math.max(0, ...corrected.flatMap((x) => [...String(x.what ?? '').matchAll(re)].map((m) => Number(m[1]))));
-  const cut = Math.floor(Date.parse(at) / 1000);
-  for (const r of all.filter((x) => x.stage === stage && x.variant === variant && x.pass > floor)) {
-    const added = head ? (cwdGit(['log', '--diff-filter=A', '--format=%at %ct', head, '--', `${projectRel}/${dir}/${r.file}`]) ?? '').trim().split('\n').pop() : '';
-    if (added && Math.min(...added.split(' ').map(Number)) <= cut) floor = r.pass;
+// the plans an approve-feature-plan decision names (plan-<fid>), its scope and refs
+const rulingPlans = (d) => (d?.type === 'decision' && d.class === 'approve-feature-plan' ? [...new Set([d.scope, ...(d.refs ?? [])].filter((r) => /^plan-./.test(String(r))))] : []);
+// The highest pass number of plan-<fid>'s design and graph records anywhere now: this checkout,
+// main, and the plan branch's tip (local and origin). The owner's correction of a ruling on that
+// plan records it (corrected.floor, cmdCorrect), so a later ruling counts passes by number alone.
+function planPassFloor(fid) {
+  const passes = (names) => names.map((n) => String(n).match(/^(?:design|graph)-(\d+)[a-z]?\.md$/)).filter(Boolean).map((m) => Number(m[1]));
+  const here = features().get(fid)?.design;
+  const own = here ? [path.basename(here, '.md')] : [];
+  let top = 0;
+  for (const d of [fid, ...own]) top = Math.max(top, ...passes(srcList(WORKTREE, `reviews/${d}`)));
+  for (const ref of [mainRef(), `refs/heads/plan/${fid}`, `refs/remotes/origin/plan/${fid}`]) {
+    if (!ref || git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]) === null) continue;
+    const named = [...String(git(['show', `${ref}:${projectRel}/log/plan-${fid}.jsonl`]) ?? '').matchAll(/"design"\s*:\s*"project\/designs\/([^"/]+)\.md"/g)].map((m) => m[1]);
+    for (const d of new Set([fid, ...own, ...named])) top = Math.max(top, ...passes((git(['ls-tree', '--name-only', `${ref}:${projectRel}/reviews/${d}`]) ?? '').split('\n')));
   }
-  return { at, floor };
+  return top;
+}
+// The pass a new ruling's three passes must all be above once the owner corrected a ruling on
+// plan-<fid>, or null with no correction: per correction, the floor it recorded (or, logged without
+// one, the highest pass present now, which no later pass gets above: that plan lands on APPROVE),
+// and never below the passes the corrected ruling named.
+function rulingFloor(fid, all) {
+  const corrected = logObjects('decision').filter((x) => rulingPlans(x).includes(`plan-${fid}`) && correctionOf(x));
+  if (!corrected.length) return null;
+  const ruled = (x) => Math.max(0, ...[...String(x.what ?? '').matchAll(/\b(?:design|graph)-(\d+)[a-z]?\.md\b/g)].map((m) => Number(m[1])));
+  return Math.max(...corrected.map((x) => { const f = correctionOf(x).floor; return Math.max(ruled(x), ...(Number.isInteger(f) ? [f] : all.map((r) => r.pass))); }));
 }
 // Why a ruling can't stand in for a latest record r, whatever the decision says, or null: one
 // predicate for the refusal and the hint, so the hint never offers a ruling that would be refused.
-function rulingBar(r, fid, all, stage, dir, head) {
+function rulingBar(r, fid, all) {
   if (!r.verdict) return `${r.file} has no verdict: an empty or unfinished record is no review, so no ruling stands in for it`;
   if (r.verdict !== 'CHANGES' || r.pass < 3) return `can't stand in for ${r.file}: a ruling counts only on a CHANGES at pass 3 or later`;
-  const gaps = Array.from({ length: r.pass - 1 }, (_, i) => i + 1).filter((n) => !all.some((x) => x.stage === stage && x.variant === r.variant && x.pass === n && x.verdict && x.reviewer));
-  if (gaps.length) return `${r.file} is no pass ${r.pass}: ${stage} pass${gaps.length > 1 ? 'es' : ''} ${gaps.join(', ')} of its track ${gaps.length > 1 ? 'are' : 'is'} missing`;
-  const reset = rulingReset(fid, stage, r.variant, all, dir, head);
-  if (reset && r.pass - 2 <= reset.floor) return `the owner corrected a ruling on plan-${fid} (${reset.at}) when ${stage} pass ${reset.floor} of this track existed: a new ruling needs three passes numbered above it (pass ${reset.floor + 3} or later), and ${r.file} is pass ${r.pass}`;
-  const crit = r.findings.filter(isCritical).map((f) => f.id);
-  if (crit.length) return `${r.file} has a Critical finding (${crit.join(', ')}), which stops the plan: no ruling lands it`;
-  const owners = r.findings.filter(ownersAlone).map((f) => f.id);
-  if (owners.length) return `${r.file}'s ${owners.join(', ')} cite${owners.length > 1 ? '' : 's'} owner-only or a one-way door: the owner settles ${owners.length > 1 ? 'them' : 'it'}, never a ruling`;
+  const mine = all.filter((x) => x.stage === r.stage && x.variant === r.variant);
+  const gaps = Array.from({ length: r.pass - 1 }, (_, i) => i + 1).filter((n) => !mine.some((x) => x.pass === n && x.verdict && x.reviewer));
+  if (gaps.length) return `${r.file} is no pass ${r.pass}: ${r.stage} pass${gaps.length > 1 ? 'es' : ''} ${gaps.join(', ')} of its track ${gaps.length > 1 ? 'are' : 'is'} missing`;
+  const floor = rulingFloor(fid, all);
+  if (floor !== null && r.pass - 2 <= floor) return `the owner corrected a ruling on plan-${fid} when its passes went up to ${floor}: a new ruling needs three passes numbered above that (pass ${floor + 3} or later), and ${r.file} is pass ${r.pass}`;
+  // every CHANGES record of the track from pass 3 on must read whole: a row or severity the parser
+  // can't classify could hide a Critical
+  for (const x of mine.filter((y) => y.verdict === 'CHANGES' && y.pass >= 3).sort((a, b) => b.pass - a.pass)) {
+    if (!x.table) return `${x.file} has no findings table the kit can read (a header row with a Disposition column), so no ruling stands in for it`;
+    if (x.odd.length) return `${x.file} has a findings row the kit can't read (${x.odd.map((c) => JSON.stringify(c)).join(', ')}; an id is a capital prefix and a number, F1), so no ruling stands in for it`;
+    const crit = x.findings.filter(isCritical).map((f) => f.id);
+    if (crit.length) return `${x.file} has a Critical finding (${crit.join(', ')}), which stops the plan: no ruling lands it`;
+    const odd = x.findings.filter((f) => !SEVERITIES.test(severityWord(f.severity))).map((f) => `${f.id} "${f.severity}"`);
+    if (odd.length) return `${x.file}'s severity ${odd.join(', ')} is none of Critical, Important, Minor or Suggestion, so no ruling stands in for it`;
+    const owners = x.findings.filter(ownersAlone).map((f) => f.id);
+    if (owners.length) return `${x.file}'s ${owners.join(', ')} cite${owners.length > 1 ? '' : 's'} owner-only or a one-way door: the owner settles ${owners.length > 1 ? 'them' : 'it'}, never a ruling`;
+  }
   return null;
 }
 // a review record as a ruling reads it: everything but its Disposition cells
-const ruledShape = (r) => JSON.stringify([r.verdict, r.sha, r.reviewer, r.findings.map(({ disposition, cells, width, ...f }) => f)]);
+const ruledShape = (r) => JSON.stringify([r.verdict, r.sha, r.reviewer, r.findings.map(({ disposition, cells, width, ...f }) => f), r.table, r.odd]);
+const openRecords = (all, stages) => stages.flatMap((s) => latestPerTrack(all, s)).filter((x) => x.verdict !== 'APPROVE');
 function capRulingGap(id, fid, all, stage, dir, head) {
-  const open = latestPerTrack(all, stage).filter((x) => x.verdict !== 'APPROVE');
-  if (!id) return head && open.length && open.every((r) => !rulingBar(r, fid, all, stage, dir, head)) ? ` (after pass 3 the supervisor may rule: merge --plan ${fid} --ruling <d-id>, quality.md §3)` : '';
+  // the hint: once per plan, on every open track of both stages, only where a ruling could stand
+  if (!id) { const open = openRecords(all, ['design', 'graph']); return head && open.length && open.every((r) => !rulingBar(r, fid, all)) ? ` (after pass 3 the supervisor may rule: merge --plan ${fid} --ruling <d-id>, quality.md §3)` : ''; }
   const d = logGet(id);
   const plan = rulingPlanGap(d, id, fid);
   if (plan) return `; ${plan}`;
@@ -8810,21 +8841,22 @@ function capRulingGap(id, fid, all, stage, dir, head) {
   const named = new Set(what.match(/\b[A-Z]{1,4}\d+(?:-\d+)?[a-z]?\b/g) ?? []);
   for (const [, p, a, b] of what.matchAll(/\b([A-Z]{1,4})(\d+)-\1(\d+)\b/g)) for (let n = Number(a); n <= Number(b) && n - Number(a) < 200; n++) named.add(`${p}${n}`);
   const files = new Set(what.match(/\b[a-z]+-\d+[a-z]?\.md\b/g) ?? []);
-  // a commit time has no milliseconds: "before" a log line is in an earlier whole second
-  const cut = Math.floor(Date.parse(d.created_at) / 1000);
+  const open = openRecords(all, [stage]);
   for (const r of open) {
-    const bar = rulingBar(r, fid, all, stage, dir, head);
+    const bar = rulingBar(r, fid, all);
     if (bar) return `; ${bar.startsWith("can't") ? `${id} ` : ''}${bar}`;
     if (!files.has(r.file)) return `; ${id} doesn't name ${r.file}, the record it would rule on`;
     const missing = r.findings.filter((f) => blocking(f.severity) && !named.has(f.id)).map((f) => f.id);
     if (missing.length) return `; ${id} doesn't name ${r.file}'s ${missing.join(', ')}`;
-    // the record as the decision saw it: its last version committed before it, Dispositions aside
-    const rel = `${projectRel}/${dir}/${r.file}`;
-    const seen = (cwdGit(['log', '--format=%H %ct', head, '--', rel]) ?? '').trim().split('\n').map((l) => l.split(' ')).find(([, t]) => Number(t) > 0 && Number(t) < cut)?.[0];
-    if (!seen) return `; ${r.file} was committed after ${id}: a ruling covers only records it saw`;
-    if (ruledShape(parseReview(r.file, cwdGit(['show', `${seen}:${rel}`]) ?? '')) !== ruledShape(r)) return `; ${r.file} changed after ${id} (more than its Disposition cells): a ruling covers only records it saw`;
   }
-  if (!(what.match(/\b[0-9a-f]{7,40}\b/g) ?? []).some((c) => verdictHolds(resolveCommit(c), head, `${projectRel}/reviews/`))) return `; ${id} names no commit that holds at the head (nothing but review records changed since)`;
+  const held = [...new Set(what.match(/\b[0-9a-f]{7,40}\b/g) ?? [])].map((c) => resolveCommit(c)).filter((c) => verdictHolds(c, head, `${projectRel}/reviews/`));
+  if (!held.length) return `; ${id} names no commit that holds at the head (nothing but review records changed since)`;
+  // the record as the commit it names holds it: one written after that commit is unseen (a rewrite
+  // since already voids the commit)
+  for (const r of open) {
+    const rel = `${projectRel}/${dir}/${r.file}`;
+    if (!held.some((c) => { const t = cwdGit(['show', `${c}:${rel}`]); return t !== null && ruledShape(parseReview(r.file, t)) === ruledShape(r); })) return `; ${r.file} is not in the commit ${id} names as it stands (Disposition cells aside): a ruling covers only the records it saw`;
+  }
   return null;
 }
 // The latest act that merged a feature's plan (merge --plan), or undefined.
@@ -24571,6 +24603,10 @@ function cmdCorrect() {
   } else if (heard) corrected = { reason: flagStr('said').trim(), said: flagStr('said').trim() };
   // the reason one line, as a lesson's note is (kit-722)
   else corrected = { reason: (flagStr('reason') ?? die('correct needs --reason')).replace(/\s+/g, ' ').trim() || die('correct needs --reason'), severity: flagNum('severity'), impact };
+  // a ruling at the pass cap (quality.md §3): the highest pass of its plan's records now, so a new
+  // ruling counts only passes numbered above it
+  const plans = rulingPlans(act);
+  if (plans.length) corrected.floor = Math.max(...plans.map((p) => planPassFloor(p.slice('plan-'.length))));
   const files = filesFlag();
   const line = { type: act.type, op: 'set', id: actId, ...(heard ? { channel: flags['from-turn'] !== undefined ? 'thread' : 'chat' } : {}), corrected, files };
   if (files && !lineFits(line, by)) die(FILES_TOO_LONG);
