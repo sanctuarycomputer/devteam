@@ -51,6 +51,7 @@ const INIT = `(() => {
     if (n) {
       delete window.__next[path];
       if (n.reject) return Promise.reject(new TypeError(n.reject));
+      if (n.hold) return new Promise((res) => { window.__release = () => res(answer(n.status, n.body)); });
       return answer(n.status, n.body);
     }
     if (path.startsWith('operator/')) return operator(path.slice('operator/'.length), o);
@@ -130,9 +131,11 @@ test("flash hub A1.1: instances.json failing (500, or a fetch that rejects) is a
   await next(p, 'instances.json', { status: 500, body: { error: 'down' } });
   await p.ev('draw().then(() => true)');
   assert.notEqual(await bar(p, 'hub-list'), null, 'with #settings showing, the list failing still makes the flash');
-  await next(p, 'instances.json', { status: 500, body: { error: 'down' } });
+  await next(p, 'instances.json', { status: 500, body: { error: 'down' }, hold: true });
   await press(p, 'hub-list', 'run');
-  await settle(p, `window.__next['instances.json'] === undefined`);
+  assert.ok(await settle(p, `flashState().list().some((x) => x.key === 'hub-list' && x.busy)`), "Retry's own read is the one waiting: the flash is busy");
+  await p.ev('window.__release(); true');
+  assert.ok(await settle(p, `flashState().list().some((x) => x.key === 'hub-list' && !x.busy)`), 'it fails again and the flash stays, no longer busy');
   assert.equal(await p.ev(`flashState().list().filter((x) => x.key === 'hub-list').length`), 1, 'Retry pressed while it still fails: exactly one hub-list message');
 });
 
