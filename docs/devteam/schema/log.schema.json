@@ -2803,6 +2803,12 @@
             "required": ["draft"],
             "additionalProperties": false,
             "x-tip": "The self-checked draft it approved, or why none was checked."
+          },
+          "carries": {
+            "description": "On an approve-plan act citing the owner's answer to a one-way door that took another branch than the recommendation (act --carries): the owner's own words, quoted verbatim from that answer, which the plan carries out. Only the owner's own answer, their latest on that door, for the ticket or its goal, and once (constitution.md §4).",
+            "type": "string",
+            "minLength": 20,
+            "x-tip": "The owner's own words this plan carries out."
           }
         },
         "additionalProperties": false,

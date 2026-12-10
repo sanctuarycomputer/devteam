@@ -4047,6 +4047,22 @@ const doorPick = (v) => {
 // (the same ticket and goal, nearly the same question, as ask's re-ask check reads it), while that
 // re-ask is open, and once it is answered, whatever the answer; the re-ask is then the one to cite.
 const doorPickUndone = (v, all) => all.some((q) => q.id !== v.id && isDoorQuestion(q) && (q.ticket ?? null) === (v.ticket ?? null) && (q.goal ?? null) === (v.goal ?? null) && nearlySameQuestion(q.question, v.question) && String(q.asked_at ?? '') > String(v.asked_at ?? '') && (q.status === 'open' || q.status === 'answered'));
+// Why a door answer that took another branch can't be carried out by this plan, or null: only the
+// owner's own answer (not a default, not rewritten, not recorded from chat or a turn), their latest word
+// on that door, quoted verbatim (20 characters or more, so a lone "No" carries nothing), and carried
+// out once: a second plan on the same answer asks again. The ticket or goal it was asked for is checked
+// as for any door answer (cmdAct).
+function doorCarryGap(v, quote) {
+  // answered already means the owner's own line for this wording, not a default (cmdAct); not one recorded for them
+  if (['chat', 'thread'].includes(v.channel)) return `${v.id} is not the owner's own answer on the card or the terminal; only that is carried out`;
+  if (doorPickUndone(v, questions())) return `the same door was asked again after ${v.id}; carry out the owner's latest answer`;
+  const flat = (x) => String(x ?? '').replace(/\s+/g, ' ').trim();
+  if (flat(quote).length < 20) return '--carries quotes the owner\'s own words, 20 characters or more';
+  if (!flat(v.answer).includes(flat(quote))) return `--carries "${flat(quote).slice(0, 80)}" is not in the owner's answer; quote their words as they wrote them`;
+  const used = logObjects('act').find((a) => a.class === 'approve-plan' && a.carries !== undefined && (a.approved_by ?? logGet(a.decision ?? '')?.approved_by) === v.id);
+  if (used) return `${used.id} already carried out ${v.id}; one answer, one act: ask about this plan`;
+  return null;
+}
 // The line a plan, and the plan review that approves it, carry for a pick: exactly
 // "- One-way door <qid>: <choice>", the choice as labelled (case aside).
 const DOOR_PICK_LINE = /^-[ \t]*One-way door[ \t]+(q-\S+?):[ \t]*(.+?)[ \t]*$/gm;
@@ -5047,7 +5063,7 @@ function cmdLog() {
   if (flags.json) return json(objs.map(withOoda));
   for (const o of objs) {
     const what = o.question ?? o.statement ?? o.title ?? o.what ?? o.detail ?? o.text ?? (o.type === 'phase' ? `${o.from ?? '-'} -> ${o.to}` : o.type === 'gate' ? `${o.gate} ${o.ok ? 'ok' : 'FAIL'} ${o.ms}ms` : '');
-    out(`${o.created_at} ${o.id} [${o.type}${o.kind ? ` ${o.kind}` : ''}${o.status ? ` ${o.status}` : ''}] ${String(what).slice(0, 160)}`);
+    out(`${o.created_at} ${o.id} [${o.type}${o.kind ? ` ${o.kind}` : ''}${o.status ? ` ${o.status}` : ''}] ${String(what).slice(0, 160)}${o.type === 'act' && typeof o.carries === 'string' ? ` · carried out the owner's answer: "${o.carries.slice(0, 160)}"` : ''}`);
   }
 }
 
@@ -23454,6 +23470,10 @@ function cmdAct() {
     const more = [...new Set(refs.slice(1).filter((r) => r !== refs[0] && tickets().has(r)))];
     if (more.length) die(`${cls} approves one ticket per act: ${refs[0]} first, and ${more.join(', ')} ${more.length > 1 ? 'are tickets' : 'is a ticket'} too; ${decision ? `decide again for each ticket (${decision.id} names ${(decision.refs ?? []).filter((r) => tickets().has(r)).join(', ')})` : 'log an act for each'}`);
   }
+  // --carries "<the owner's words>": an approve-plan citing a door answer that took another branch (doorCarryGap)
+  const carried = flags.carries === undefined ? undefined : flagStr('carries') ?? '';
+  let carries;
+  if (carried !== undefined && !(cls === 'approve-plan' && doorCited)) die('--carries goes with an approve-plan act citing the owner\'s answer to a one-way door (--approved <qid>, or its decision)');
   if (cls === 'approve-plan') {
     const t = tickets().get(refs[0]);
     const doors = t.one_way_doors ?? [];
@@ -23465,8 +23485,14 @@ function cmdAct() {
       if (approval.status !== 'answered') die(`${approved} was not answered by the owner; a one-way door needs the owner's answer, never a default`);
       if (!doorAgreed(approval)) {
         const pick = doorPick(approval) && !doorPickUndone(approval, questions()) ? doorPick(approval) : null;
-        if (!pick) die(`${approved} was answered "${String(approval.answer ?? '').slice(0, 80)}", not its recommendation ("${approval.recommendation}") nor a choice it marked "approves" that the owner picked themselves, with no later answer to the same door: a plan built on the recommendation isn't what the owner said yes to; replan to their answer and ask about that`);
-        picks.push({ id: approved, pick });
+        if (pick) picks.push({ id: approved, pick });
+        else {
+          // the owner took another branch: a plan built on it carries out their answer, once, quoting
+          // their own words (constitution.md §4), so the supervisor never asks again what they said
+          const why = carried === undefined ? 'pass --carries "<the owner\'s own words, quoted from the answer>" once the plan is built on what they answered' : doorCarryGap(approval, carried);
+          if (why) die(`${approved} was answered "${String(approval.answer ?? '').slice(0, 80)}", not its recommendation ("${approval.recommendation}") nor a choice it marked "approves" that the owner picked themselves, with no later answer to the same door: a plan built on the recommendation isn't what the owner said yes to; replan to their answer and carry it out: ${why}`);
+          carries = carried.trim();
+        }
       }
       if (approval.ticket !== t.id) {
         // a question asked for one ticket is that ticket's door, never a goal-level one for another
@@ -23530,7 +23556,7 @@ function cmdAct() {
     const why = g.registry_precondition ? registryAttestGap(g.id) : null;
     if (why) die(`${g.id} has precondition ${g.registry_precondition} marked "the registry is complete", and has no owner's yes to a registry-attest question (${why}): ask --class registry-attest --goal ${g.id} --question "Does the registry list every repo, design file and doc this project depends on?" --recommendation yes, and log goal-readiness once the owner answers yes (planning.md §7)`);
   }
-  const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined, selfcheck }, 'supervisor');
+  const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined, selfcheck, carries }, 'supervisor');
   out(line.id);
 }
 // A plan or design opens with '## TL;DR' and a few bullets: the approach, skimmable (quality.md §6).
