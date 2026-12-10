@@ -412,12 +412,21 @@ test('O5 /key answers only the page\'s own same-origin GET on its own address, a
     assert.equal(r.status, code, `${what}: ${r.status}`);
     assert.ok(noKey(r), `${what}: no key`);
   }
+  for (const origin of [`http://127.0.0.1:${port}`, `http://localhost:${port}`]) {
+    assert.match(await viewKey(port, { headers: { origin } }) ?? '', /^[0-9a-f]{64}$/, `the page's own Origin ${origin}`);
+  }
   const k1 = await viewKey(port), k2 = await viewKey(port, { host: `localhost:${port}` });
   assert.match(k1 ?? '', /^[0-9a-f]{64}$/, 'the page\'s request, by 127.0.0.1');
   assert.match(k2 ?? '', /^[0-9a-f]{64}$/, 'the page\'s request, by localhost');
   assert.notEqual(k1, k2, 'each key its own');
 });
 
+// a key from /key, required to be one: a missing key fails here, never opens a bare /socket
+async function aKey(opts) {
+  const k = await viewKey(view.port, opts);
+  assert.match(k ?? '', /^[0-9a-f]{64}$/, 'a key from /key');
+  return k;
+}
 // a socket with exactly this key, its status, closed again
 async function withKey(k) {
   const c = await ws(view.port, { key: k });
@@ -428,38 +437,40 @@ async function withKey(k) {
 
 test('O6 a key is taken once, never after its lifetime, and the seventeenth pushes out the first', opts, async () => {
   await noViewer();
-  const k = await viewKey(view.port);
+  const k = await aKey();
   assert.equal(await withKey(k), 101, 'the key, first used');
   assert.equal(await withKey(k), 403, 'the same key again');
   const many = [];
-  for (let i = 0; i < 17; i++) many.push(await viewKey(view.port));
+  for (let i = 0; i < 17; i++) many.push(await aKey());
   assert.equal(await withKey(many[0]), 403, 'the first of seventeen, pushed out');
+  assert.equal(await withKey(many[1]), 101, 'the second, kept');
+  assert.equal(await withKey(many[15]), 101, 'the sixteenth, kept');
   assert.equal(await withKey(many[16]), 101, 'the seventeenth');
   await ok(a, ['stop']);
   try {
     await running({ DEVTEAM_TEST_BROWSER_KEY_MS: '1500' });
-    const old = await viewKey(view.port);
+    const old = await aKey();
     await sleep(2000);
     assert.equal(await withKey(old), 403, 'a key past its lifetime');
-    assert.equal(await withKey(await viewKey(view.port)), 101, 'a fresh one');
+    assert.equal(await withKey(await aKey()), 101, 'a fresh one');
   } finally { await ok(a, ['stop']); }
 });
 
 test('O7 only a key this view server gave is taken', opts, async () => {
   await noViewer();
-  const before = await viewKey(view.port);
+  const before = await aKey();
   await ok(a, ['stop']);
   await running();
   await noViewer();
   for (const [what, k] of [
     ['the previous daemon\'s key', before],
     ['a key nobody gave', '0'.repeat(64)],
-    ['upper case', (await viewKey(view.port)).toUpperCase()],
-    ['63 hex', (await viewKey(view.port)).slice(1)],
+    ['upper case', (await aKey()).toUpperCase()],
+    ['63 hex', (await aKey()).slice(1)],
   ]) assert.equal(await withKey(k), 403, what);
-  const good = await viewKey(view.port);
+  const good = await aKey();
   assert.equal(await withKey(`${good}&k=${good}`), 403, 'two k');
-  assert.equal(await withKey(await viewKey(view.port)), 101, 'a key it gave, alone');
+  assert.equal(await withKey(await aKey()), 101, 'a key it gave, alone');
 });
 
 test('V7 preview stop on it stops the browser, whoever runs it', opts, async () => {
