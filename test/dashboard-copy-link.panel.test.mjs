@@ -96,7 +96,7 @@ test('C8 framed by the hub, a Copy link is the hub\'s base and the head, a head 
     const hash = await p.in('location.hash');
     const head = hash.length > 2048 ? null : hash;
     await p.soon(`!!${PEEK_OPEN} === ${what === 'long'}`, `${what}: the view drawn`);
-    await fxSoon(`(() => { const l = window.__log || [], a = l.at(-2), b = l.at(-1); return !!a && !!b && a.got === 'hub-route' && a.head === ${J(head)} && a.accepted === true && b.sent === 'hub-base' && b.why === 'hub-route'; })()`, `${what}: the fake took the view's hub-route and sent its base again`);
+    await fxSoon(`(() => { const l = (window.__log || []).filter((x) => x.got !== 'hub-counts'), a = l.at(-2), b = l.at(-1); return !!a && !!b && a.got === 'hub-route' && a.head === ${J(head)} && a.accepted === true && b.sent === 'hub-base' && b.why === 'hub-route'; })()`, `${what}: the fake took the view's hub-route and sent its base again`);
     await p.ev(`(document.getElementById('f').contentWindow.postMessage({ devteam: 'hub-base', base: ${J(BASE)} }, ${J(origin)}), true)`);
     await p.soon(`HUB_BASE === ${J(BASE)}`, `${what}: the frame keeps the hub's base`);
   };
