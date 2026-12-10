@@ -4820,6 +4820,15 @@ ovTab.onclick = selectOverview;
 tabsEl.append(ovTab);
 findBox().then(() => { notifyControl(); return draw(); });
 setInterval(draw, 10000);
+// A phone holds back a hidden page's timers, so the 10 s draw can be minutes late when the page comes back:
+// shown again, or restored from the back-forward cache, the hub draws at once (kit-286). Hidden, the counts the
+// frames posted are dropped: they go stale with the page, and the list read on coming back is newer.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') return void draw();
+  for (const it of items.values()) it.fc = null;
+});
+// a pageshow that isn't a restore is the page's first load, which draws at once above
+window.addEventListener('pageshow', (e) => { if (e.persisted) draw(); });
 presConnect();
 presVisibility();
 </script>
