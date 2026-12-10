@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { hasTmux, realTmux, until, write } from './lib/kit.mjs';
-import { baseEnv, home, kitAt, link, REPO, tmp, tmuxSh } from './lib/machine-fixture.mjs';
+import { baseEnv, home, kitAt, REPO, tmp, tmuxSh } from './lib/machine-fixture.mjs';
 
 // kitAt on a shallow, tagless checkout (CI's): the tag comes from origin into a private repo, and the
 // checkout's .git is left as it was, so two files fetching at once never race on its shallow file (kit-760)
