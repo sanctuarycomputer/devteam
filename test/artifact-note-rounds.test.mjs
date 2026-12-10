@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { testDir, threadsFixture } from './lib/kit.mjs';
+import { dashboardOnFreePort, testDir, threadsFixture } from './lib/kit.mjs';
 
 // the fixture's end stops its own tmux server with the parent's environment: never inside another's
 if (process.env.TMUX) throw new Error('run with TMUX unset (env -u TMUX)');
@@ -94,6 +94,37 @@ test('R1b: log-check accepts every case but the read-only ones, and refuses a ro
       assert.match(r.said, why);
     }
   });
+}));
+
+test('R2: each case\'s round and pin, by thread list and thread show', fresh(() => {
+  for (const f of CASES.cases) withCases([f], () => {
+    const e = expected(f);
+    const vs = views();
+    for (const n of e.notes) {
+      const v = vs.find((x) => x.id === n.thread);
+      assert.ok(v, `${f}: ${n.thread} is listed`);
+      if (n.pin === null) { assert.ok(!('round' in v) && !('pin' in v), `${f}: ${n.thread} is no artifact note: no round, no pin`); continue; }
+      assert.deepEqual([v.round, v.pin], [n.round, n.pin], `${f}: ${n.thread} (${e.about})`);
+    }
+    const first = e.notes[0];
+    const shown = JSON.parse(F.owner(['thread', 'show', first.thread, '--json']));
+    assert.deepEqual([shown.round, shown.pin], [first.round, first.pin], `${f}: thread show --json`);
+  });
+}));
+
+test('R4: /api/threads carries round and pin', fresh(async () => {
+  place(['r06-handed-before-rounds', 'r11-handed-to-the-supervisor']);
+  const started = await dashboardOnFreePort(F.old, F.env({}));
+  try {
+    const r = await fetch(`http://127.0.0.1:${started.port}/api/threads`);
+    assert.equal(r.status, 200);
+    const threads = (await r.json()).threads;
+    for (const f of ['r06-handed-before-rounds', 'r11-handed-to-the-supervisor']) for (const n of expected(f).notes) {
+      const v = threads.find((x) => x.id === n.thread);
+      assert.ok(v, `${f}: ${n.thread} is in /api/threads`);
+      assert.deepEqual([v.round, v.pin], [n.round, n.pin], `${f}: ${n.thread}`);
+    }
+  } finally { await started.dash.stop(); }
 }));
 
 test('D1: supervisor.md states the round, the set, the numbering and the count', () => {

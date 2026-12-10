@@ -16930,7 +16930,7 @@ function threadViews(objects) {
   // gone: no worktree of that name at all (ENOENT), never one the kit merely can't read now
   const missing = (name) => { try { fs.lstatSync(path.join(mainRoot, '.worktrees', name)); return false; } catch (e) { return e?.code === 'ENOENT'; } };
   const gone = (name) => { if (!standing.has(name)) standing.set(name, !draftWorktree(name) && missing(name)); return standing.get(name); };
-  return [...objects.values()].filter((o) => o.type === 'thread').map((t) => {
+  const views = [...objects.values()].filter((o) => o.type === 'thread').map((t) => {
     const ts = (turns.get(t.id) ?? []).sort(turnOrder(seen));
     let v = threadView(t, ts, (asked.get(t.id) ?? []).sort(byTime), (marks.get(t.id) ?? []).sort(byTime), seen, objects);
     if (held.get(t.id)) v = { ...v, planner_held: held.get(t.id) };
@@ -16943,6 +16943,14 @@ function threadViews(objects) {
     }
     return noteToCheck(v) ? { ...v, source: noteSource(v, (holds ??= shotHoldsOnce())) } : v;
   });
+  // artifact-notes-2 (kit-938): each artifact note's pin, its place by creation among every note of its
+  // round (noteRoundGroup), resolved ones too, so a number never shifts
+  const live = noteDraftsLive();
+  const rounds = new Map();
+  for (const v of views) { const g = noteRoundGroup(v, live); if (g !== null) (rounds.get(g) ?? rounds.set(g, []).get(g)).push(v); }
+  const pins = new Map();
+  for (const vs of rounds.values()) vs.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)).forEach((v, i) => pins.set(v.id, i + 1));
+  return pins.size ? views.map((v) => (pins.has(v.id) ? { ...v, pin: pins.get(v.id) } : v)) : views;
 }
 // What the kit saw when the owner wrote in a thread about a planner's work (its plan, or one of its
 // questions): the planner's open questions, and the newest turn there naming one of them. Written
@@ -17155,7 +17163,8 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = 
   const art = isObj(t.subject) && t.subject.kind === 'artifact';
   const lastWord = [...turns.filter((u) => u.by === 'owner').map((u) => u.at), ...t.updates.filter((u) => u.status !== undefined).map((u) => u.at)].sort().pop() ?? '';
   // handed: the owner's newest hand-over to a session (the responder's too: a main copy's notes), while no word of theirs came after it
-  const handLine = t.updates.filter((u) => u.by === 'owner' && isObj(u.handed) && typeof u.handed.to === 'string' && /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(u.handed.to) && u.handed.to !== 'owner').pop();
+  const handOk = (u) => u.by === 'owner' && isObj(u.handed) && typeof u.handed.to === 'string' && /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(u.handed.to) && u.handed.to !== 'owner';
+  const handLine = t.updates.filter(handOk).pop();
   const handed = open && handLine && handLine.at > lastWord ? { to: handLine.handed.to, at: handLine.at } : null;
   // the supervisor's newest withdrawal; a mark before it no longer counts
   const unreadyLine = t.updates.filter((u) => u.by === 'supervisor' && isObj(u.unready) && typeof u.unready.reason === 'string').pop() ?? null;
@@ -17178,13 +17187,18 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = 
   // kit-761: the subject's moves to what a reply made (the fold kept only those that hold): what it was first about, and the newest
   const moves = t.updates.filter((x) => typeof x.made_in === 'string' && isObj(x.subject) && typeof x.subject.ref === 'string');
   const made = moves.length ? { ref: moves.at(-1).subject.ref, turn: moves.at(-1).made_in, at: moves.at(-1).at } : null;
+  // artifact-notes-2 (kit-938): the round an artifact note is in, the first the owner gave it (a hand-over
+  // message's id); else 'before' once the owner ever handed it (a hand-over before rounds), else 'open'.
+  // threadViews numbers it (pin) among its round's notes.
+  const firstRound = art ? t.updates.find((u) => u.by === 'owner' && noteRoundId(u.round)) : null;
+  const round = art ? (firstRound ? firstRound.round : t.updates.some(handOk) ? 'before' : 'open') : null;
   return {
     // started_by: who started it, from the thread line's writer (kit-108): the owner, or the supervisor
     id: t.id, title: String(t.title ?? ''), subject: isObj(t.subject) ? t.subject : null, started_by: t.created_by === 'supervisor' ? 'supervisor' : 'owner', status, outcome: status === 'resolved' ? t.outcome ?? null : null, ready, first_subject: moves.length && isObj(moves[0].subject_was) ? moves[0].subject_was : null, made,
     turns, questions: qs.map(threadQuestion), waiting, ...(withSession ? { with: withSession } : {}),
-    handed, addressed, check, shot, noshot, unready, frame, source: null,
+    handed, addressed, check, shot, noshot, unready, frame, source: null, ...(art ? { round } : {}),
     created_at: t.created_at, resolved_at: status === 'resolved' ? t.updates.filter((u) => u.status === 'resolved').pop()?.at ?? null : null,
-    activity_at: [t.created_at, ...turns.map((u) => u.at), ...t.updates.map((u) => u.at)].sort().pop(),
+    activity_at: [t.created_at, ...turns.map((u) => u.at), ...t.updates.filter((u) => !Object.keys(u).every((k) => ['at', 'by', 'channel', 'round'].includes(k))).map((u) => u.at)].sort().pop(),
     first_reply_ms: firstReply ? Date.parse(firstReply.at) - Date.parse(firstOwner.at) : null,
   };
 }
@@ -20815,6 +20829,29 @@ function artifactUnchangedOnMain(s) {
   return s.slug;
 }
 /* artifactNotes start */
+// artifact-notes-2 (kit-938): a round's id is its hand-over message's (thread.round)
+function noteRoundId(x) { return typeof x === 'string' && x.length <= 200 && /^m-\d{8}-\d{9}-[a-z0-9]+(-[a-z0-9]+)*$/.test(x); }
+// Which draft worktrees stand, asked once per name: a reader's own memo (threadViews', threadCounts')
+function noteDraftsLive() { const m = new Map(); return (n) => { if (!m.has(n)) m.set(n, !!draftWorktree(n)); return m.get(n); }; }
+// A place's version: the copy whose hand-over takes its notes. main's set's own rule (artifactNoteSet):
+// main, a published tree and a draft whose worktree is gone are main; a standing draft is itself; any
+// other place (origin:<branch>) is itself.
+function noteVersion(at, live = noteDraftsLive()) {
+  const a = typeof at === 'string' ? at : 'main';
+  if (a === 'main' || a.startsWith('tree:')) return 'main';
+  if (WT_NAME.test(a)) return live(a) ? a : 'main';
+  return a;
+}
+// A round's hand-over time: its id's time, which appendLog mints from the message line's own at
+const roundTime = (id) => `${id.slice(2, 6)}-${id.slice(6, 8)}-${id.slice(8, 10)}T${id.slice(11, 13)}:${id.slice(13, 15)}:${id.slice(15, 17)}.${id.slice(17, 20)}Z`;
+// The round an artifact note is numbered and counted in: a hand-over's id, or for a note in none
+// ('open', never handed; 'before', handed before rounds) that word, its slug and its version
+// (noteVersion). null for any other thread.
+function noteRoundGroup(v, live = noteDraftsLive()) {
+  if (v?.subject?.kind !== 'artifact' || typeof v.round !== 'string') return null;
+  if (v.round !== 'open' && v.round !== 'before') return v.round;
+  return `${v.round}|${String(v.subject.slug)}|${noteVersion(v.subject.at, live)}`;
+}
 // The notes on one copy of an artifact (artifact-notes-1; supervisor.md, Artifact notes): the open
 // threads on this slug placed at `at`, oldest first. main's also holds those on a published tree, and
 // on a worktree that is gone, which no session works in any more.
