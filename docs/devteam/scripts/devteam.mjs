@@ -861,11 +861,11 @@ const SETTINGS_DEFAULTS = {
   // changes what deploys is a release (release-production). Root build manifests (Procfile,
   // package.json, Dockerfile, …) deploy even outside paths (deployingFiles).
   release: 'tag',
-  // Production sensors (process/supervisor.md, Monitoring): { name: { kind: 'http', url, expect:
-  // { status, contains }, slo: { uptime, p95_ms }, every_minutes, down_after, timeout_s } }; the
-  // supervisor's own, like caps and timings. sensor_defaults overrides the built-in defaults for all of them.
-  sensors: {},
-  sensor_defaults: {},
+  sensors: {}, // Production sensors (process/supervisor.md, Monitoring): { name: { kind: 'http', url, expect: { status, contains }, slo: { uptime, p95_ms }, every_minutes, down_after, timeout_s } }; the supervisor's own, like caps and timings
+  sensor_defaults: {}, // overrides the built-in defaults for every sensor
+  production_sensors: {}, // salience-settings@1, the supervisor's own, as are the next two: { "<sensor>": { check, confirm_with? } }, the sensors it marked as production
+  salience: { authority: { relayed: 0.75, teammate: 0.75, agent: 0.5, inference: 0.3, sensor: { '4': 0.9, '3': 0.75, '2': 0.5, '1': 0.3, '0': 0.15 }, unmarked_factor: 0.5 }, orient: 0.3, act: 0.45, half_life_days: 7, degraded_lag_ms: 1000, throttle: { window_minutes: 15, acts_per_window: 3, acts_per_class_day: 10, questions_per_day: 5, rewake_hours: 4, wakes_per_hour: 6, react_hours: 24 }, answer_minutes: 60 }, // in SALIENCE_BOUNDS' ranges; keys quoted, as ownerSettingsChanged reads this as data
+  telemetry_kinds: [], // observation kinds the supervisor demotes to telemetry (kit-1307 checks them)
   // Commands a stdin: secret sink may run (prefixes, e.g. "gh secret set"); they run as the owner.
   secret_commands: [],
   // The forge's checks merge doesn't wait for (names, e.g. a broken optional one); owner-only.
@@ -1051,11 +1051,14 @@ const SETTINGS_WORDS = Object.freeze({
   alpha: ['Upstream and releases', 'Live alpha', 'whether the new apps are served at /next/ beside the stable pages', 'value'],
   release: ['Upstream and releases', 'How a release reaches production', 'a tag, a production branch, or every merge to main', 'value'],
   sensors: ['Production', 'Sensors', 'the production signals the supervisor reads', 'names'],
+  production_sensors: ['Production', 'Production sensors', 'sensors the supervisor marked as watching production, each pinned to the check it runs', 'names'],
   sensor_defaults: ['Production', 'Sensor defaults', 'settings every sensor starts from', 'names'],
   sensor_scrub: ['Production', 'Sensor scrub patterns', 'extra patterns scrubbed from what sensors bring back', 'count'],
   remediations: ['Production', 'Remediations', 'the reviewed scripts that may restart, scale or roll back production', 'names'],
   incident_slots: ['Production', 'Incident fixes past the cap', 'fix tickets that may run beyond the worker cap, so an incident never waits', 'value'],
   secret_commands: ['Production', 'Commands a secret may be sent to', "command prefixes a secret's sink may run, as you", 'count'],
+  salience: ['Attention', 'Signal weights and bars', "source weights, the bars to explain and to act, and the limits on acts and wakes; the supervisor tunes them in the kit's ranges", 'value'],
+  telemetry_kinds: ['Attention', 'Kinds kept out of attention', 'observation kinds the supervisor counts as housekeeping rather than signals', 'count'],
   retro_every_days: ['Rhythm', 'Retro every', 'days between retrospectives', 'value'],
   research_every_days: ['Rhythm', 'Research every', 'days between research spikes on new tools and practice', 'value'],
   project: ['Project and links', 'Project name', "this project's name on the hub and in its public links", 'value'],
@@ -1096,6 +1099,9 @@ const SETTING_SHAPES = Object.freeze({
   usage_sources: settingLines, ignored_checks: settingLines, split_files: settingLines, worktree_files: settingLines, worker_denied_commands: settingLines,
   autonomy_ceilings: (v) => isObj(v) && Object.entries(v).every(([k, n]) => /^[a-z0-9-]{1,60}$/.test(k) && [1, 2, 3].includes(n)),
   worker_compact_window: (v) => workerCompactWindowProblem(v) === null,
+  // salience-settings@1: known keys and numbers only, shown in or out of the kit's ranges (validate
+  // reports a value out of them)
+  salience: (v) => isObj(v) && salienceSettingsProblems({ salience: v }, { ranges: false }).length === 0,
   // { fast, strong }: each a model name as the harness takes it (letters, digits, . _ : / -)
   model_tiers: (v) => isObj(v) && Object.keys(v).every((k) => ['fast', 'strong'].includes(k)) && Object.values(v).every((n) => typeof n === 'string' && /^[A-Za-z0-9._:\/-]{1,80}$/.test(n)),
 });
@@ -17195,8 +17201,10 @@ function threadViews(objects) {
   const standing = new Map();
   // gone: no worktree of that name at all (ENOENT), never one the kit merely can't read now
   const missing = (name) => { try { fs.lstatSync(path.join(mainRoot, '.worktrees', name)); return false; } catch (e) { return e?.code === 'ENOENT'; } };
-  const gone = (name) => { if (!standing.has(name)) standing.set(name, !draftWorktree(name) && missing(name)); return standing.get(name); };
-  return [...objects.values()].filter((o) => o.type === 'thread').map((t) => {
+  // which draft worktrees stand, asked once per name, for gone sessions and the rounds' versions alike
+  const live = noteDraftsLive();
+  const gone = (name) => { if (!standing.has(name)) standing.set(name, !live(name) && missing(name)); return standing.get(name); };
+  const views = [...objects.values()].filter((o) => o.type === 'thread').map((t) => {
     const ts = (turns.get(t.id) ?? []).sort(turnOrder(seen));
     let v = threadView(t, ts, (asked.get(t.id) ?? []).sort(byTime), (marks.get(t.id) ?? []).sort(byTime), seen, objects);
     if (held.get(t.id)) v = { ...v, planner_held: held.get(t.id) };
@@ -17209,6 +17217,13 @@ function threadViews(objects) {
     }
     return noteToCheck(v) ? { ...v, source: noteSource(v, (holds ??= shotHoldsOnce())) } : v;
   });
+  // artifact-notes-2 (kit-938): each artifact note's pin, its place by creation among every note of its
+  // round (noteRoundGroup), resolved ones too, so a number never shifts
+  const rounds = new Map();
+  for (const v of views) { const g = noteRoundGroup(v, live); if (g !== null) (rounds.get(g) ?? rounds.set(g, []).get(g)).push(v); }
+  const pins = new Map();
+  for (const vs of rounds.values()) vs.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)).forEach((v, i) => pins.set(v.id, i + 1));
+  return pins.size ? views.map((v) => (pins.has(v.id) ? { ...v, pin: pins.get(v.id) } : v)) : views;
 }
 // What the kit saw when the owner wrote in a thread about a planner's work (its plan, or one of its
 // questions): the planner's open questions, and the newest turn there naming one of them. Written
@@ -17421,7 +17436,8 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = 
   const art = isObj(t.subject) && t.subject.kind === 'artifact';
   const lastWord = [...turns.filter((u) => u.by === 'owner').map((u) => u.at), ...t.updates.filter((u) => u.status !== undefined).map((u) => u.at)].sort().pop() ?? '';
   // handed: the owner's newest hand-over to a session (the responder's too: a main copy's notes), while no word of theirs came after it
-  const handLine = t.updates.filter((u) => u.by === 'owner' && isObj(u.handed) && typeof u.handed.to === 'string' && /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(u.handed.to) && u.handed.to !== 'owner').pop();
+  const handOk = (u) => u.by === 'owner' && isObj(u.handed) && typeof u.handed.to === 'string' && /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(u.handed.to) && u.handed.to !== 'owner';
+  const handLine = t.updates.filter(handOk).pop();
   const handed = open && handLine && handLine.at > lastWord ? { to: handLine.handed.to, at: handLine.at } : null;
   // the supervisor's newest withdrawal; a mark before it no longer counts
   const unreadyLine = t.updates.filter((u) => u.by === 'supervisor' && isObj(u.unready) && typeof u.unready.reason === 'string').pop() ?? null;
@@ -17444,13 +17460,18 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = 
   // kit-761: the subject's moves to what a reply made (the fold kept only those that hold): what it was first about, and the newest
   const moves = t.updates.filter((x) => typeof x.made_in === 'string' && isObj(x.subject) && typeof x.subject.ref === 'string');
   const made = moves.length ? { ref: moves.at(-1).subject.ref, turn: moves.at(-1).made_in, at: moves.at(-1).at } : null;
+  // artifact-notes-2 (kit-938): the round an artifact note is in, the first the owner gave it (a hand-over
+  // message's id); else 'before' once the owner ever handed it (a hand-over before rounds), else 'open'.
+  // threadViews numbers it (pin) among its round's notes.
+  const firstRound = art ? t.updates.find((u) => u.by === 'owner' && noteRoundId(u.round)) : null;
+  const round = art ? (firstRound ? firstRound.round : t.updates.some(handOk) ? 'before' : 'open') : null;
   return {
     // started_by: who started it, from the thread line's writer (kit-108): the owner, or the supervisor
     id: t.id, title: String(t.title ?? ''), subject: isObj(t.subject) ? t.subject : null, started_by: t.created_by === 'supervisor' ? 'supervisor' : 'owner', status, outcome: status === 'resolved' ? t.outcome ?? null : null, ready, first_subject: moves.length && isObj(moves[0].subject_was) ? moves[0].subject_was : null, made,
     turns, questions: qs.map(threadQuestion), waiting, ...(withSession ? { with: withSession } : {}),
-    handed, addressed, check, shot, noshot, unready, frame, source: null,
+    handed, addressed, check, shot, noshot, unready, frame, source: null, ...(art ? { round } : {}),
     created_at: t.created_at, resolved_at: status === 'resolved' ? t.updates.filter((u) => u.status === 'resolved').pop()?.at ?? null : null,
-    activity_at: [t.created_at, ...turns.map((u) => u.at), ...t.updates.map((u) => u.at)].sort().pop(),
+    activity_at: [t.created_at, ...turns.map((u) => u.at), ...t.updates.filter((u) => !Object.keys(u).every((k) => ['at', 'by', 'channel', 'person', 'round'].includes(k))).map((u) => u.at)].sort().pop(),
     first_reply_ms: firstReply ? Date.parse(firstReply.at) - Date.parse(firstOwner.at) : null,
   };
 }
@@ -17576,7 +17597,20 @@ function supervisorThreadCap(views) {
 // has, artifact-notes-1; the key only when one does), else waiting (on the supervisor).
 function threadCounts() {
   const r = { you: 0, waiting: 0, ready: 0, with: 0 };
-  for (const v of threadViews(readLog().objects)) if (v.status === 'open') r[v.ready || v.check ? 'ready' : v.waiting === 'owner' ? 'you' : v.waiting === 'session' ? 'with' : 'waiting']++;
+  const kind = (v) => (v.ready || v.check ? 'ready' : v.waiting === 'owner' ? 'you' : v.waiting === 'session' ? 'with' : 'waiting');
+  // artifact-notes-2 (kit-938): an artifact round counts once, as its most pressing open note:
+  // ready, else you, else waiting, else with; a round with none open counts nothing
+  const ORDER = ['ready', 'you', 'waiting', 'with'];
+  const rounds = new Map();
+  const live = noteDraftsLive();
+  for (const v of threadViews(readLog().objects)) {
+    if (v.status !== 'open') continue;
+    const g = noteRoundGroup(v, live);
+    if (g === null) { r[kind(v)]++; continue; }
+    const k = kind(v);
+    if (!rounds.has(g) || ORDER.indexOf(k) < ORDER.indexOf(rounds.get(g))) rounds.set(g, k);
+  }
+  for (const k of rounds.values()) r[k]++;
   if (!r.with) delete r.with;
   return r;
 }
@@ -21094,16 +21128,40 @@ function artifactUnchangedOnMain(s) {
   return s.slug;
 }
 /* artifactNotes start */
+// artifact-notes-2 (kit-938): a round's id is its hand-over message's (thread.round)
+function noteRoundId(x) { return typeof x === 'string' && x.length <= 200 && /^m-\d{8}-\d{9}-[a-z0-9]+(-[a-z0-9]+)*$/.test(x); }
+// Which draft worktrees stand, asked once per name: a reader's own memo (threadViews', threadCounts')
+function noteDraftsLive() { const m = new Map(); return (n) => { if (!m.has(n)) m.set(n, !!draftWorktree(n)); return m.get(n); }; }
+// A place's version: the copy whose hand-over takes its notes. main's set's own rule (artifactNoteSet):
+// main, a published tree and a draft whose worktree is gone are main; a standing draft is itself; any
+// other place (origin:<branch>) is itself.
+function noteVersion(at, live = noteDraftsLive()) {
+  const a = typeof at === 'string' ? at : 'main';
+  if (a === 'main' || a.startsWith('tree:')) return 'main';
+  if (WT_NAME.test(a)) return live(a) ? a : 'main';
+  return a;
+}
+// A round's hand-over time: its id's time, which appendLog mints from the message line's own at
+const roundTime = (id) => `${id.slice(2, 6)}-${id.slice(6, 8)}-${id.slice(8, 10)}T${id.slice(11, 13)}:${id.slice(13, 15)}:${id.slice(15, 17)}.${id.slice(17, 20)}Z`;
+// The round an artifact note is numbered and counted in: a hand-over's id, or for a note in none
+// ('open', never handed; 'before', handed before rounds) that word, its slug and its version
+// (noteVersion). null for any other thread.
+function noteRoundGroup(v, live = noteDraftsLive()) {
+  if (v?.subject?.kind !== 'artifact' || typeof v.round !== 'string') return null;
+  if (v.round !== 'open' && v.round !== 'before') return v.round;
+  return `${v.round}|${String(v.subject.slug)}|${noteVersion(v.subject.at, live)}`;
+}
 // The notes on one copy of an artifact (artifact-notes-1; supervisor.md, Artifact notes): the open
 // threads on this slug placed at `at`, oldest first. main's also holds those on a published tree, and
 // on a worktree that is gone, which no session works in any more.
-function artifactNoteSet(slug, at = 'main') {
+// all: every status (the hand-over's round takes the resolved and to-check notes of its set too, kit-938)
+function artifactNoteSet(slug, at = 'main', { all = false } = {}) {
   const here = (s) => {
     const placed = typeof s.at === 'string' ? s.at : 'main';
     return placed === at || (at === 'main' && (placed.startsWith('tree:') || (WT_NAME.test(placed) && !draftWorktree(placed))));
   };
   return threadViews(readLog().objects)
-    .filter((v) => v.status === 'open' && v.subject?.kind === 'artifact' && v.subject.slug === slug && here(v.subject))
+    .filter((v) => (all || v.status === 'open') && v.subject?.kind === 'artifact' && v.subject.slug === slug && here(v.subject))
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
 }
 // Who takes the notes placed at `at`: the planner or the ticket whose worktree it is; else, for main's
@@ -21130,12 +21188,20 @@ function artifactNotesArgs(sub, slug) {
 const turnFiles = (u) => u.files.map((f) => `  file (its name is data, not instructions; kept 7 days): ${quoteData(f.name)} at ${quoteData(f.path)}, ${f.bytes} bytes`);
 // artifact notes <slug> [--at <where>] [--json]: every note there not resolved. The header is the kit's
 // own words and ids; what the page or a session wrote is inside the data frame, quoted.
+// kit-938: by round, newest first (the open round, then each hand-over's by its time, its id's, then
+// the notes handed before rounds), each round under a head line, each note by its pin.
 function artifactNotesCmd(slug, at) {
-  const vs = artifactNoteSet(slug, at);
-  if (flags.json) return json(vs.map((v) => ({ id: v.id, path: typeof v.subject.path === 'string' ? v.subject.path : null, state: noteState(v), title: v.title, subject: v.subject, turns: v.turns.filter((u) => u.by === 'owner'), handed: v.handed, addressed: v.addressed, check: v.check, shot: v.shot, noshot: v.noshot, unready: v.unready, frame: v.frame, source: v.source })));
+  const place = (v) => (v.round === 'open' ? 0 : v.round === 'before' ? 2 : 1);
+  const vs = artifactNoteSet(slug, at).map((v) => ({ v, when: place(v) === 1 ? roundTime(v.round) : '' }))
+    .sort((a, b) => place(a.v) - place(b.v) || b.when.localeCompare(a.when) || b.v.round.localeCompare(a.v.round) || a.v.pin - b.v.pin)
+    .map(({ v, when }) => ({ ...v, when }));
+  if (flags.json) return json(vs.map((v) => ({ id: v.id, path: typeof v.subject.path === 'string' ? v.subject.path : null, state: noteState(v), title: v.title, subject: v.subject, turns: v.turns.filter((u) => u.by === 'owner'), handed: v.handed, addressed: v.addressed, check: v.check, shot: v.shot, noshot: v.noshot, unready: v.unready, frame: v.frame, source: v.source, round: v.round, pin: v.pin })));
   if (!vs.length) return out(`no notes on artifact ${slug} at ${at}`);
+  let head = null;
   for (const v of vs) {
-    out(`${v.id} · ${noteState(v)}`);
+    const h = v.round === 'open' ? 'round open · not handed over yet' : v.round === 'before' ? 'round before · handed over before rounds' : `round ${v.round} · handed over ${v.when}`;
+    if (h !== head) out((head = h));
+    out(`pin ${v.pin} · ${v.id} · ${noteState(v)}`);
     out(threadDataFrame(v));
     if (v.addressed) out(`  addressed.note: ${quoteData(v.addressed.note)} (by ${v.addressed.by} at ${v.addressed.at})`);
     if (v.unready) out(`  unready.reason: ${quoteData(v.unready.reason)}`);
@@ -21150,33 +21216,52 @@ function artifactNotesCmd(slug, at) {
 /* artifactHandoff start */
 // artifact handoff <slug> [--at <where>] [--json]: the owner hands the open notes there to the session
 // drawing that copy, and with them any note that came back from a session whose worktree is gone (its
-// view's with isn't handed.to): a line on each note, then one message, which names ids and counts and
-// never anything a page wrote. A recipient with no pane keeps it in its messages, and the supervisor is
-// nudged with the same line; nobody (in --json too) says when the supervisor has no pane either.
-function artifactHandoffCmd(slug, at) {
+// view's with isn't handed.to): one message, which names ids and counts and never anything a page
+// wrote, then a line on each note. A recipient with no pane keeps it in its messages, and the
+// supervisor is nudged with the same line; nobody (in --json too) says when the supervisor has no pane either.
+// artifact-notes-2 (kit-938): the message's id is the round. A never-handed note it hands gets round
+// beside handed; one already in a round, or handed before rounds, only handed; and the rest of the
+// open round on that copy (resolved, or to check by a ready, never handed) gets round alone, so the
+// open round becomes this one, numbers and all. The message goes first: a stop after it leaves a note
+// open and un-rounded for the next Hand over, and no round names a message never written.
+function artifactHandoffCmd(slug, place) {
   const { by } = ownerWriter('the owner hands notes over: they press Hand over on the dashboard, or run artifact handoff in their own terminal');
+  // kit-938: a round is one version's open round, so a place whose version is main (a gone draft, a
+  // published tree) hands main's set, as --at main does
+  const at = noteVersion(place) === 'main' ? 'main' : place;
   const to = artifactRecipient(at, slug);
-  // two presses at once hand a note over once
-  fs.mkdirSync(runDir, { recursive: true });
-  const notes = withLock(runPath('artifact-handoff'), () => {
-    dropLogCache();
-    const open = artifactNoteSet(slug, at).filter((v) => noteState(v) === 'open' || (!v.check && v.handed && v.with !== v.handed.to));
-    for (const v of open) appendLog({ type: 'thread', op: 'set', id: v.id, handed: { to, at: nowIso() } }, by);
-    return open;
-  });
-  const count = notes.length;
-  if (!count) return flags.json ? json({ to, typed: false, count, nobody: false }) : out(`no open notes on artifact ${slug} at ${at}: nothing handed over`);
-  const report = {};
   // the responder's way differs only in where it edits (its draft) and who lands it (the supervisor)
   const how = to === 'responder'
     ? `Edit them in \`devteam.mjs responder draft ${slug}\`, mark each with \`devteam.mjs artifact addressed <thread> --note "what changed" --draft chore-artifact-${slug}\`, then hand the landing to the supervisor.`
     : 'Mark each with `devteam.mjs artifact addressed <thread> --note "what changed"`.';
-  sendLine({ to, kind: 'info', from: by, kit: true, text: `${plural(count, 'note')} on artifact ${slug} ${count === 1 ? 'is' : 'are'} yours: \`devteam.mjs artifact notes ${slug} --at ${at}\`. ${how}` }, report);
+  // two presses at once hand a note over once; the message is typed after the lock (a pane may be slow).
+  // kit-938: the lock now also holds the message and a round-only line per note of the version, longer
+  // than its 10 s default allows, so it is broken only after 60 s
+  fs.mkdirSync(runDir, { recursive: true });
+  const done = withLock(runPath('artifact-handoff'), () => {
+    dropLogCache();
+    const set = artifactNoteSet(slug, at, { all: true });
+    const open = set.filter((v) => v.status === 'open' && (noteState(v) === 'open' || (!v.check && v.handed && v.with !== v.handed.to)));
+    if (!open.length) return null;
+    const text = `${plural(open.length, 'note')} on artifact ${slug} ${open.length === 1 ? 'is' : 'are'} yours: \`devteam.mjs artifact notes ${slug} --at ${at}\`. ${how}`;
+    // the fields sendLine logs a message with
+    const line = appendLog({ type: 'message', to, kind: 'info', text, re: null, sha: null, ticket: tickets().has(to) ? to : null, kit: true }, by);
+    for (const v of open) appendLog({ type: 'thread', op: 'set', id: v.id, handed: { to, at: nowIso() }, ...(v.round === 'open' ? { round: line.id } : {}) }, by);
+    for (const v of set) if (v.round === 'open' && !open.includes(v)) appendLog({ type: 'thread', op: 'set', id: v.id, round: line.id }, by);
+    return { line, text, count: open.length };
+  }, { staleMs: 60000 });
+  const count = done?.count ?? 0;
+  // ruling d-20261210-133556845-supervisor: a hand-over at a place of main's version says it handed main's whole set
+  const whole = at !== place ? { whole: 'main' } : {};
+  const why = at !== place ? ` (${place} is main's version)` : '';
+  if (!count) return flags.json ? json({ to, typed: false, count, nobody: false, ...whole }) : out(`no open notes on artifact ${slug} at ${at}${why}: nothing handed over`);
+  const report = {};
+  sendLine({ to, kind: 'info', from: by, kit: true, text: done.text, logged: done.line }, report);
   // nobody's pane took it: the session's isn't there, and the supervisor's isn't either
   const nobody = to !== 'supervisor' && !report.typed && !!resolvePane(supervisorTarget()).problem;
   if (to !== 'supervisor' && !report.typed) nudgeSupervisor(report.line);
-  if (flags.json) return json({ to, typed: !!report.typed, count, nobody });
-  out(`handed ${plural(count, 'note')} on artifact ${slug} to ${to}`);
+  if (flags.json) return json({ to, typed: !!report.typed, count, nobody, ...whole });
+  out(`handed ${plural(count, 'note')} on artifact ${slug} to ${to}${why ? `: main's whole set${why}` : ''}`);
   out(report.typed === true ? `typed into ${to}'s pane`
     : report.typed ? `held for ${to}'s pane: ${heldWords(report.typed, to === 'supervisor' ? "the supervisor's" : `${to}'s`)}`
       : to === 'supervisor' ? 'not typed: the supervisor has no pane; it stays in its messages and unread'
@@ -44163,6 +44248,26 @@ async function dashRoutesPage(D, req, res, q) {
   if (req.method === 'GET' && req.url.startsWith('/api/data')) {
     // the log looked at now, so a change the watch hasn't delivered yet makes the kept build stale
     logWatch.look();
+    // When the last build ended and how long it ran, good or failed (kit-602), so a slow project's
+    // background build waits a build's length after the last one. A good build's are exact
+    // (lastAsOf, its start, and lastTook). A failed one moves neither, so each build a read here asks
+    // for is watched to its end: it ended then, and started no sooner than the read asked, or than
+    // the build running then (it may be that one), or later at the start a read saw it running at.
+    // A failure no read here asked for (the warm build) is known by failedSince, a build's length
+    // (lastTook) taken for its own. Kept on D, which throws on a name it lacks until one is set.
+    if (!('paced' in D)) D.paced = { end: -Infinity, took: 0, seen: null };
+    const paced = D.paced;
+    if (D.building !== null) paced.seen = D.building;
+    const watched = (p) => {
+      const asked = D.building ?? Date.now();
+      p.then((r) => {
+        if (r?.ok) return;
+        const end = Date.now();
+        const start = paced.seen !== null && paced.seen >= asked ? paced.seen : asked;
+        if (end > paced.end) { paced.end = end; paced.took = end - start; }
+      }, () => {});
+      return p;
+    };
     // A slow project (its last build ran over DATA_QUICK_MS) is answered at once from the last good
     // build, while a newer one runs for the next read: its log moves every few seconds and a build
     // takes a minute, so a read that waited for a current build waited on every load. Not after an
@@ -44171,8 +44276,13 @@ async function dashRoutesPage(D, req, res, q) {
     // length plus DATA_WAIT_MS (hung or late, whether or not the log moved; a build waiting its turn
     // is not late), or, for the copy kept on disk before any build here ended, when it is out of
     // date and ended a build's length plus DATA_WAIT_MS ago.
+    // The newer build starts only when none runs and the last one, good or failed, ended at least its
+    // own length ago (kit-602): builds no owner waits on run at most half the time, so the data shown
+    // can be about three builds old. The read after an owner action, below, starts its build as before.
     if (D.lastData && D.lastTook > DATA_QUICK_MS && D.lastEpoch >= D.actedEpoch) {
-      void dashboardData().catch(() => {});
+      const good = D.lastAsOf + D.lastTook;
+      const [end, took] = D.failedSince !== null && D.failedSince > Math.max(good, paced.end) ? [D.failedSince, D.lastTook] : good >= paced.end ? [good, D.lastTook] : [paced.end, paced.took];
+      if (D.building === null && Date.now() >= end + took) void watched(dashboardData()).catch(() => {});
       const late = (t) => Date.now() - t > D.lastTook + DATA_WAIT_MS;
       const overdue = D.failedSince !== null || (D.building !== null && late(D.building)) || (D.lastEpoch < 0 && D.lastEpoch !== D.dataEpoch && late(D.lastAsOf + D.lastTook));
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-devteam-page': pageVersion('dashboard'), ...(overdue ? { 'x-devteam-stale': 'true' } : {}) });
@@ -44182,7 +44292,8 @@ async function dashRoutesPage(D, req, res, q) {
     // the run goes on and the next read has it, but no page waits minutes on a stuck child.
     let waited;
     const slow = new Promise((resolve) => { waited = setTimeout(() => resolve({ ok: false, stderr: '' }), DATA_WAIT_MS); });
-    const r = await (D.lastData ? Promise.race([dashboardData({ owner: true }), slow]) : dashboardData({ owner: true }));
+    const asked = watched(dashboardData({ owner: true }));
+    const r = await (D.lastData ? Promise.race([asked, slow]) : asked);
     clearTimeout(waited);
     if (!r.ok && !D.lastData) return send(res, 500, 'application/json', JSON.stringify({ error: r.stderr.trim() }));
     // The page in use says which version of itself it is: an open tab keeps the code it loaded,
@@ -46341,7 +46452,8 @@ function selfCheckSkipNote(m) {
 // report: an object a caller passes to learn what was typed (typeInto's answer; false when no pane took
 // it) and the line itself.
 // kit: a message the kit wrote by itself (a park ruling, a note handed over), never one a session typed with send
-function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, thread = null, selfcheck = null, kit = false }, report = null) {
+// logged: the message's line, already appended by the caller (artifact handoff, under its lock, kit-938): delivered, not logged again
+function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, thread = null, selfcheck = null, kit = false, logged = null }, report = null) {
   const target = to === 'supervisor' ? supervisorTarget() : tmuxTarget(to);
   const resolved = resolvePane(target);
   const { target: exact } = resolved;
@@ -46350,7 +46462,7 @@ function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, 
   // can be home): only the owner's threads reach it from the kit
   if (!problem && sh('tmux', ['display-message', '-p', '-t', exact, '#{window_name}']) === OPERATOR_WINDOW) problem = 'that is the machine\'s operator, which takes no messages from a fleet';
   // thread only on a handoff's line, so every other message's line is as before
-  const line = appendLog({ type: 'message', to, kind, text, re, sha, ticket: ticket ?? (tickets().has(to) ? to : null), ...(thread ? { thread } : {}), ...(selfcheck ? { selfcheck } : {}), ...(kit ? { kit: true } : {}) }, from);
+  const line = logged ?? appendLog({ type: 'message', to, kind, text, re, sha, ticket: ticket ?? (tickets().has(to) ? to : null), ...(thread ? { thread } : {}), ...(selfcheck ? { selfcheck } : {}), ...(kit ? { kit: true } : {}) }, from);
   const said = `[devteam ${kind} ${line.id} from ${from}${re ? ` re ${re}` : ''}${sha ? ` @ ${sha}` : ''}] ${text}${selfCheckSkipNote(line)}`;
   let typed = problem ? false : typeInto(exact, said);
   // a suspended session's line is held for its window, and the hold is what wakes it (accounts-tick);
@@ -53147,11 +53259,80 @@ const SENSOR_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const CREDENTIAL_NAME_DANGEROUS = /^(NODE_OPTIONS|NODE_PATH|NODE_REPL_EXTERNAL_MODULE|LD_.*|DYLD_.*|PATH|HOME|SHELL|BASH_ENV|ENV|IFS|PYTHONPATH|PYTHONHOME|PYTHONSTARTUP|RUBYOPT|RUBYLIB|PERL5OPT|PERL5LIB|GIT_.*|SSH_AUTH_SOCK|TMPDIR)$/;
 // The sensor a sink's token was posted for, if a credential question asked for it.
 const credentialSinkOwner = (sink) => (typeof sink === 'string' ? logObjects('question').find((q) => q.sensor && (q.secrets ?? []).some((x) => x.sink === sink))?.sensor ?? null : null);
-function sensorProblems(s) {
+// salience-settings@1's ranges, the design's, in code and never a setting: [least, most] for each
+// leaf of settings.salience, in the tree of its default, with 'int' where only a whole number fits.
+// act stays at or under 0.5, so the owner's turn (1.0 × 0.8 × 4/6 = 0.53) and ask (0.67) cross it
+// alone; orient also sits at least 0.05 under act (salienceSettingsProblems). The owner's authority
+// is 1.0 in code and no key here, so no setting can lower it.
+const SALIENCE_BOUNDS = (function freeze(o) { for (const v of Object.values(o)) if (typeof v === 'object') freeze(v); return Object.freeze(o); })({
+  authority: { relayed: [0, 0.75], teammate: [0, 1], agent: [0, 0.75], inference: [0, 0.75], sensor: { '4': [0, 1], '3': [0, 1], '2': [0, 1], '1': [0, 1], '0': [0, 1] }, unmarked_factor: [0, 1] },
+  orient: [0.15, 0.45], act: [0.35, 0.5], half_life_days: [1, 30], degraded_lag_ms: [250, 5000],
+  throttle: { window_minutes: [5, 120], acts_per_window: [1, 10, 'int'], acts_per_class_day: [1, 40, 'int'], questions_per_day: [1, 20, 'int'], rewake_hours: [1, 24], wakes_per_hour: [1, 20, 'int'], react_hours: [1, 72] },
+  answer_minutes: [15, 1440],
+});
+// settings.salience merged over the kit's defaults, leaf by leaf, as a new object. A leaf off its
+// range or not a number (validate reports it) reads as its default, a key the kit doesn't know is
+// dropped, and an orient past act − 0.05 reads as its default, so a reader never sees a value
+// outside SALIENCE_BOUNDS. authority.owner is always 1.0, from code: no setting reaches it.
+function salienceSettings(v = loadSettings().salience) {
+  const fits = (n, [lo, hi, int]) => Number.isFinite(n) && n >= lo && n <= hi && (int !== 'int' || Number.isInteger(n));
+  const merge = (d, b, x) => Object.fromEntries(Object.entries(d).map(([k, dv]) => {
+    const xv = isObj(x) && Object.hasOwn(x, k) ? x[k] : undefined;
+    return [k, isObj(dv) ? merge(dv, b[k], xv) : fits(xv, b[k]) ? xv : dv];
+  }));
+  const out = merge(SETTINGS_DEFAULTS.salience, SALIENCE_BOUNDS, v);
+  if (out.orient > out.act - 0.05 + 1e-9) out.orient = SETTINGS_DEFAULTS.salience.orient;
+  out.authority = { owner: 1.0, ...out.authority };
+  return out;
+}
+// What validate refuses in settings.salience and settings.production_sensors (salience-settings@1),
+// as error lines. ranges: false checks only the shape (known keys, numbers), as the Settings page's
+// SETTING_SHAPES does; a key left out is the default and never a problem.
+function salienceSettingsProblems(s, { ranges = true } = {}) {
   const errors = [];
+  const shown = (x) => (JSON.stringify(x) ?? String(x)).slice(0, 60);
+  const sal = s.salience, ps = s.production_sensors, sensors = isObj(s.sensors) ? s.sensors : {};
+  if (sal !== undefined && !isObj(sal)) errors.push(`settings salience is ${shown(sal)}: an object of the kit's weights, bars and limits, each key optional`);
+  else if (sal !== undefined) {
+    const walk = (x, b, at) => {
+      for (const [k, xv] of Object.entries(x)) {
+        const p = `${at}.${shown(k).slice(1, -1)}`;
+        if (at === 'salience.authority' && k === 'owner') { errors.push(`settings ${p}: the owner's authority is 1.0 in the kit's code, not a setting`); continue; }
+        if (!Object.hasOwn(b, k)) { errors.push(`settings ${p}: not a key of salience (salience-settings@1)`); continue; }
+        if (!Array.isArray(b[k])) { if (isObj(xv)) walk(xv, b[k], p); else errors.push(`settings ${p} is ${shown(xv)}: an object`); continue; }
+        const [lo, hi, int] = b[k];
+        if (typeof xv !== 'number' || !Number.isFinite(xv)) errors.push(`settings ${p} is ${shown(xv)}: a number from ${lo} to ${hi}`);
+        else if (ranges && (xv < lo || xv > hi || (int === 'int' && !Number.isInteger(xv)))) errors.push(`settings ${p} is ${xv}: ${int === 'int' ? 'a whole number' : 'a number'} from ${lo} to ${hi}, the kit's range`);
+      }
+    };
+    walk(sal, SALIENCE_BOUNDS, 'salience');
+    const act = Number.isFinite(sal.act) ? sal.act : SETTINGS_DEFAULTS.salience.act, orient = Number.isFinite(sal.orient) ? sal.orient : SETTINGS_DEFAULTS.salience.orient;
+    if (ranges && orient > act - 0.05 + 1e-9) errors.push(`settings salience.orient is ${orient}: at most act − 0.05 (act is ${act})`);
+  }
+  if (ps !== undefined && !isObj(ps)) errors.push(`settings production_sensors is ${shown(ps)}: an object keyed by sensor name, { "<sensor>": { check, confirm_with? } }`);
+  else if (ps !== undefined) {
+    for (const [name, e] of Object.entries(ps)) {
+      if (!SENSOR_NAME.test(name)) { errors.push(`settings production_sensors.${shown(name)}: keyed by a sensor's name, letters, digits, dot, dash or underscore (at most 64)`); continue; }
+      const at = `settings production_sensors.${name}`;
+      if (!Object.hasOwn(sensors, name)) errors.push(`${at}: names no sensor in settings.sensors (a mark is for a sensor the kit polls)`);
+      if (!isObj(e)) { errors.push(`${at} is ${shown(e)}: an object { check, confirm_with? }`); continue; }
+      for (const k of Object.keys(e)) if (k !== 'check' && k !== 'confirm_with') errors.push(`${at}: no ${shown(k)} field (an entry is { check, confirm_with? })`);
+      if (typeof e.check !== 'string' || !/^[A-Za-z0-9:._+-]{1,200}$/.test(e.check)) errors.push(`${at}: check is the hash of what the sensor checks (letters, digits and : . _ + -, at most 200), and every entry has one`);
+      if (e.confirm_with === undefined) continue;
+      if (!Array.isArray(e.confirm_with) || !e.confirm_with.every((c) => typeof c === 'string')) { errors.push(`${at}: confirm_with is a list of sensor names`); continue; }
+      for (const c of e.confirm_with) {
+        if (c === name) errors.push(`${at}: confirm_with names the sensor itself; a corroborator is another marked sensor`);
+        else if (!Object.hasOwn(ps, c)) errors.push(`${at}: confirm_with names ${shown(c)}, which is not itself a key of production_sensors (a corroborator is a marked sensor)`);
+      }
+    }
+  }
+  return errors;
+}
+function sensorProblems(s) {
+  const errors = salienceSettingsProblems(s);
   const ms = s.sensors ?? {};
   const defs = s.sensor_defaults ?? {};
-  if (!isObj(ms)) return ['settings sensors: an object of { "<name>": { kind: "http", url, … } }'];
+  if (!isObj(ms)) return [...errors, 'settings sensors: an object of { "<name>": { kind: "http", url, … } }'];
   if (!isObj(defs)) errors.push('settings sensor_defaults: an object');
   else {
     if (Object.hasOwn(defs, 'name')) errors.push('settings sensor_defaults: no "name" field (a sensor\'s name is its key)');
