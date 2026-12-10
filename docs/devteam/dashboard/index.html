@@ -10968,7 +10968,9 @@ function answerPress(id, card, errId, text, build, { stays = true, plain, files 
   let taken = null;
   return press(`q:${id}`, {
     build,
-    apply: () => { REFUSED.delete(id); if (files?.length) taken = takeAttach(`q:${id}`); markAnswered(id, text); },
+    // a peek's copy changed here is no longer what the drawer last drew: its next draw writes it whole, so a
+    // refusal puts the card back even when the card's HTML is the same as before the press
+    apply: () => { REFUSED.delete(id); if (files?.length) taken = takeAttach(`q:${id}`); if ($('drawer-body')?.querySelector(`[data-qcard="${CSS.escape(id)}"]`)) LAST_HTML = null; markAnswered(id, text); },
     undo: () => { putBackCard(id, f); putAttach(`q:${id}`, taken); taken = null; },
     restore: () => putBackBoxes(id, f),
     onOk: () => { taken = null; REFUSED.delete(id); delete drafts[id]; delete picks[id]; [...SECRET_DRAFTS.keys()].filter((k) => k.startsWith(`${id}:`)).forEach((k) => SECRET_DRAFTS.delete(k)); },
