@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { PORTS } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { defer, hello } from './lib/hub-overview-fixture.mjs';
-import { fixtureHub, tabOf } from './lib/hub-overview-chrome-fixture.mjs';
+import { fixtureHub, freePorts, tabOf } from './lib/hub-overview-chrome-fixture.mjs';
 
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 };
 const HUB_PORT = PORTS + 2;
@@ -83,3 +83,30 @@ test('V2: the hub draws again at once on a pageshow that restores it from the ba
   await p.until("V2 alpha's tab at 4 after the restore's pageshow", shows('alpha', 4));
 });
 
+// Two stand-in dashboards (lib/hub-overview-chrome-fixture.mjs), alpha selected, so its frame is made
+async function framed(t) {
+  const [A, B] = await freePorts(2);
+  const F = await fixtureHub(t, { ports: [A, B] });
+  F.setList([hello('alpha', A, { inbox: 1 }), hello('beta', B)]);
+  const p = await hubOpen(t, F.url('/#alpha'));
+  const oA = `http://127.0.0.1:${A}`, oB = `http://127.0.0.1:${B}`;
+  await p.until("alpha's tab at 1", shows('alpha', 1));
+  await until(() => p.evIn(oA, 'true').catch(() => false), "alpha's frame, reachable");
+  await p.ev(WRAP_DRAW);
+  await p.ev(WATCH('alpha'));
+  return { F, p, A, B, oA, oB };
+}
+
+test("H1: what a project's frame posts shows on its tab at once, and holds through the hub's own draws", CHROME, async (t) => {
+  const { p, oA } = await framed(t);
+  await p.evIn(oA, post(counts(7, { you: 2, waiting: 0, ready: 0 })));
+  await p.until("H1 alpha's tab at 7 and 2 from its frame", shows('alpha', 7, 2));
+  // a draw of the hub's own (its list still says 1) leaves the frame's counts on the tab
+  const n = await p.ev('window.__drawn');
+  await p.ev('window.__restore()');
+  await p.until('a draw after the restore', `window.__drawn > ${n}`);
+  assert.equal(await p.ev(countsOf('alpha')), JSON.stringify({ q: '7', th: '2' }), "H1 the frame's counts hold through a draw of the hub's");
+  // the Overview's Inbox stat for alpha says the same (alpha's frame stays, hidden)
+  await p.ev("(location.hash = '#overview', true)");
+  await p.until("H1b alpha's Overview Inbox stat at 7 and 2", "(() => { const b = [...document.querySelectorAll('#ov-body [data-k]')].find((x) => x.dataset.k === '/srv/alpha:inbox'); return !!b && b.querySelector('.n.q')?.textContent === '7' && b.querySelector('.n.th')?.textContent === '2'; })()");
+});
