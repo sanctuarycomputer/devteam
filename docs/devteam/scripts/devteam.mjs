@@ -59332,9 +59332,9 @@ function browserViewServer(ctx) {
   const D = { keep: {} };
   servePage(D, null, null, 'browser');
   const plain = (code) => `${http.STATUS_CODES[code].toLowerCase()}\n`;
-  const keys = new Map(); // key -> when it ends (ms)
+  const keys = new Map(); // key -> when it ends (ms on the monotonic clock: a clock step can't stretch it)
   const mint = () => {
-    const now = Date.now();
+    const now = performance.now();
     for (const [k, end] of keys) if (end <= now) keys.delete(k);
     while (keys.size >= 16) keys.delete(keys.keys().next().value); // the oldest goes
     const k = crypto.randomBytes(32).toString('hex');
@@ -59382,7 +59382,7 @@ function browserViewServer(ctx) {
       const k = /^\/socket\?k=([0-9a-f]{64})$/.exec(req.url)?.[1];
       const until = k ? keys.get(k) : undefined;
       if (k) keys.delete(k);
-      if (!(until > Date.now())) return refuse(403);
+      if (!(until > performance.now())) return refuse(403);
       if (ctx.stopping || (!ctx.ready && !ctx.closing)) return refuse(503);
       const accept = crypto.createHash('sha1').update(key + BROWSER_WS_GUID).digest('base64');
       sock.write(`HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${accept}\r\n\r\n`);

@@ -398,6 +398,8 @@ const noKey = (r) => !/"k"/.test(r.body.toString('utf8'));
 test('O5 /key answers only the page\'s own same-origin GET on its own address, and a refused request gets no key', opts, async () => {
   await running();
   const port = view.port;
+  // a key the owner is waiting to use, taken before the refusals: a refused request mints nothing, so none can push it out
+  const held = await aKey();
   for (const [what, args, code] of [
     ['another Host', ['/key', `evil.example:${port}`, SAME], 403],
     ['HEAD', ['/key', `127.0.0.1:${port}`, SAME, 'HEAD'], 405],
@@ -412,6 +414,8 @@ test('O5 /key answers only the page\'s own same-origin GET on its own address, a
     assert.equal(r.status, code, `${what}: ${r.status}`);
     assert.ok(noKey(r), `${what}: no key`);
   }
+  for (let i = 0; i < 16; i++) assert.equal((await get(port, '/key', `127.0.0.1:${port}`, { 'sec-fetch-site': 'cross-site' })).status, 403, `refused request ${i + 1}`);
+  assert.equal(await withKey(held), 101, 'the key taken before 24 refused requests is still live');
   for (const origin of [`http://127.0.0.1:${port}`, `http://localhost:${port}`]) {
     assert.match(await viewKey(port, { headers: { origin } }) ?? '', /^[0-9a-f]{64}$/, `the page's own Origin ${origin}`);
   }
