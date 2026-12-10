@@ -1,0 +1,2 @@
+{"v":1,"id":"t-20261126-100109000-owner","type":"thread","op":"new","title":"Note 1","subject":{"kind":"artifact","slug":"pricing-mock","at":"plan-pricing","path":"index.html","anchor":{"selector":"#spot-1","text":"Spot 1"}},"at":"2026-11-26T10:01:09.000Z","by":"owner","channel":"cli"}
+{"v":1,"id":"u-20261126-100109000-owner","type":"turn","op":"new","thread":"t-20261126-100109000-owner","text":"Fix spot 1.","at":"2026-11-26T10:01:09.000Z","by":"owner","channel":"cli"}

@@ -1,0 +1,26 @@
+{
+ "readOnly": [
+  "r09-non-owner-round"
+ ],
+ "cases": [
+  "r01-three-then-two",
+  "r02-resolved-before-hand-over",
+  "r03-resolved-joins-the-round",
+  "r04-gone-draft-joins-main",
+  "r05-reply-sends-one-back",
+  "r06-handed-before-rounds",
+  "r07-before-sent-back-handed-again",
+  "r08-first-round-kept",
+  "r09-non-owner-round",
+  "r10-round-all-resolved",
+  "r11-handed-to-the-supervisor",
+  "r12-one-to-check-and-a-plain-thread",
+  "r13-to-check-joins-the-round",
+  "r14-other-slug",
+  "r15-to-check-and-sent-back",
+  "r16-supervisor-at-work-on-one",
+  "r17-sent-back-and-waiting",
+  "r18-origin-own-round",
+  "r19-tree-and-gone-draft-are-main"
+ ]
+}

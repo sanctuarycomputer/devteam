@@ -1,0 +1,20 @@
+{
+ "about": "a never-handed note made to check by the supervisor's ready joins the hand-over's round (round alone)",
+ "notes": [
+  {
+   "thread": "t-20261126-100113000-owner",
+   "round": "m-20261126-101013000-owner",
+   "pin": 1
+  },
+  {
+   "thread": "t-20261126-100213000-owner",
+   "round": "m-20261126-101013000-owner",
+   "pin": 2
+  }
+ ],
+ "counts": {
+  "you": 0,
+  "waiting": 0,
+  "ready": 1
+ }
+}
