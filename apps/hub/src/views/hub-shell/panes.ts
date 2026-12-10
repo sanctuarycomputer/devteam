@@ -8,6 +8,7 @@ import { tlLeave, tlRefresh } from '../hub-threads';
 import { hubAddr, hubBase, hubShow, hubWrite, tlHash } from './route';
 import { keptHead } from '../../lib/hub-shell-head';
 import { dropRefused, markRefused, refusedItem } from '../../lib/hub-shell-frames';
+import { flash, unflash } from '@shared/flash/flash';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Loose = any;
@@ -146,15 +147,16 @@ export function frameFor(it: Loose) {
     it.frame.setAttribute('role', 'tabpanel');
     it.frame.setAttribute('aria-label', String(it.x.name));
     conceal(it.frame, hs.selected !== it.x.root);
-    const say = el('p', '', 'The hub doesn\'t know this project yet: the box hasn\'t caught up with it. Reload this page in a moment.');
-    say.style.maxWidth = 'var(--measure)';
-    it.frame.append(el('h2', '', it.x.name), say);
+    it.frame.append(el('h2', '', it.x.name));
     it.addr = urlOf(it.x);
+    const fk = frameFor.key(it.addr);
+    if (fk) flash({ key: fk, tone: 'warning', text: it.x.name, detail: 'The hub doesn\'t know this project yet: the box hasn\'t caught up with it.', action: { label: 'Reload', run: () => location.reload() }, clears: 'fix' });
     it.loaded = Promise.resolve();
     dom.framesEl.append(it.frame);
   }
   if (!it.frame) {
     it.addr = urlOf(it.x);
+    unflash(frameFor.key(it.addr));
     it.frame = document.createElement('iframe');
     it.frame.title = String(it.x.name);
     it.frame.className = 'no-shell';
@@ -176,6 +178,8 @@ export function frameFor(it: Loose) {
   }
   return it.frame;
 }
+// the flash key of a project's address (its host, the port included); none for no address
+frameFor.key = (addr: Loose): string | null => { try { return addr ? `frame:${new URL(addr).host}` : null; } catch { return null; } };
 // A project frame the hub's own Content-Security-Policy refused (box: 2: the gateway's frame-src names
 // each project's host as it knew them when it served this page, fixed until a reload). The selected
 // tab's reloads the page once per host (sessionStorage, across the reload; the hash is kept), and if
