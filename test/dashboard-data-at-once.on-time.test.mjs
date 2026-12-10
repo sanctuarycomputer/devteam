@@ -71,7 +71,7 @@ async function readLastEnded(url, n0, what, ms = 30000) {
 }
 
 test('a moving log with builds slower than DATA_WAIT_MS (part 1 of 2: no stale note while builds keep up)', { timeout: 300000 }, async (t) => {
-  // builds of 7 s, over the 5 s wait: the served build is always older than the wait, never overdue
+  // builds of 4 s, over the 3 s wait: the served build is always older than the wait, never overdue
   setSleep(4000);
   const n0 = builds().length;
   // kit-1211: a shorter clock for this part (wait 3 s, reuse 0.5 s, 4 s builds, reads every 1 s for 16 s; spec "data-at-once's test 3", its fallback)
@@ -79,11 +79,11 @@ test('a moving log with builds slower than DATA_WAIT_MS (part 1 of 2: no stale n
   await until(() => builds().length > n0 && allEnded(), 'its own warm build');
   // the warm build has said it ended, but its output reaches the dashboard a moment later: until
   // then a read answers at once from the copy the last test kept, rightly marked stale (out of date,
-  // and ended long ago), or with none kept, waits for a new 7 s one. A fixed 500 ms was short on a
+  // and ended long ago), or with none kept, waits for a new 4 s one. A fixed 500 ms was short on a
   // loaded runner (CI: "answered at once (6758 ms)"), and a read answered at once was the kept copy's
   // (CI: "STALE - - -"), so the reads below start once one is answered at once with the warm build's
-  // data. Bounded at 30 s (one missed read waits a 7 s build, the next is at once), so the worst
-  // case, 60 + 30 + 40 + 60 s, stays well under the 300 s timeout
+  // data. Bounded at 30 s (one missed read waits a 4 s build, the next is at once), so the worst
+  // case, 60 + 30 + 16 s, stays well under the 300 s timeout
   await until(async () => { const r = await data(url); return r.took < 1500 && from(r, builds()[n0]); }, 'a read answered at once from the warm build', 30000);
   const appends = setInterval(append, 1000);
   try {

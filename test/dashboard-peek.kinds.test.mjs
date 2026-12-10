@@ -1,4 +1,4 @@
-// The side peek (kit-88): properties first in the peeks of every kind of record; every supervisor call's Correct in its peek, the 4th of every 4 calls (split from test/dashboard-peek.test.mjs, kit-226).
+// The side peek (kit-88): properties first in the peeks of every kind of record (split from test/dashboard-peek.test.mjs, kit-226; each supervisor call's Correct is in dashboard-peek.kinds.correct.test.mjs, kit-1211).
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
