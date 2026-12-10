@@ -9,7 +9,7 @@
 import { pendingLast } from '../../lib/data-inbox';
 import { SHELL_ROUTES } from '../../lib/shell-routes';
 import { thAgo } from '../../lib/threads-panel-rules';
-import { tlHeld } from '../../lib/thread-rules';
+import { qDoneWords, tlHeld } from '../../lib/thread-rules';
 import { attachmentsState } from '../attachments/state';
 import { ownerLesson } from '../data';
 import { esc, parseHead } from '../shell';
@@ -47,7 +47,7 @@ export function feedRows(f: Loose) {
   if (f === 'resolved') {
     const kept = (o?.knowledge || []).filter((k: Loose) => k.for_owner === true && k.status === 'accepted');
     const rows: Loose[] = [
-      ...(o?.answered || []).map((q: Loose) => ({ key: `answered:${q.id}`, el: `a-${q.id}`, done: true, k: 'Question', at: q.answered_at, title: qplain(q.question, q.links), last: q.status === 'withdrawn' ? 'Withdrawn' : `Done: ${q.answer ?? ''}` })),
+      ...(o?.answered || []).map((q: Loose) => ({ key: `answered:${q.id}`, el: `a-${q.id}`, done: true, k: 'Question', at: q.answered_at, title: qplain(q.question, q.links), last: qDoneWords(q) })),
       ...kept.map((k: Loose) => ({ key: `kept:${k.id}`, href: `#lesson/${encodeURIComponent(k.id)}`, done: true, k: 'Lesson', at: (k.updates || []).filter((u: Loose) => u.status !== undefined).pop()?.at ?? k.created_at, title: k.plain || k.statement, last: 'Kept' })),
       ...threads.filter((t: Loose) => t.status === 'resolved').sort((a: Loose, b: Loose) => (b.resolved_at || '').localeCompare(a.resolved_at || '')).slice(0, 50).map((t: Loose) => ({ key: `thread:${t.id}`, at: t.resolved_at, html: thRow(t, nums, { line: t.outcome || 'Resolved' }) })),
     ];

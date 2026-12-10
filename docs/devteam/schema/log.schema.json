@@ -1009,6 +1009,10 @@
             "additionalProperties": false,
             "x-tip": "Whether the drafts it sent to review were self-checked."
           },
+          "kit": {
+            "description": "A message the kit wrote by itself (a park ruling, a note's mark withdrawn, notes handed over), never one a session typed with send. A detail question's tell-the-worker-first check (detail <qid>) counts only the supervisor's messages without it.",
+            "const": true
+          },
           "draft": {
             "description": "artifact-notes-1. On an addressed message: the worktree whose draft of the artifact holds the change (a worktree name, never main), or absent when the change is on main. The owner's Check opens the note there. The responder's mark always has it, chore-artifact-<slug>: the responder never changes main, and the supervisor lands the draft.",
             "type": "string",
@@ -1974,6 +1978,10 @@
             "type": "string",
             "description": "Why a question that would otherwise carry a default can't go ahead on the owner's silence (ask --no-default). The owner reads it with the question."
           },
+          "detail": {
+            "const": true,
+            "description": "A detail question (ask --detail): its answer only changes a reversible detail (copy, a label, a colour, a constant, an order, a default value). It never blocks, holds or gates work: the work ships with its recommendation, and an answer that differs is applied by a small follow-up (detail <qid>)."
+          },
           "owner_said": {
             "type": "string",
             "description": "The owner's words, verbatim, when a question asks again after their no or asks what would be the supervisor's own call because the owner asked for it (ask --owner-said). Checked against the transcript like a chat answer's said."
@@ -2303,6 +2311,20 @@
             "additionalProperties": false,
             "x-tip": "How the supervisor read your words, and the words it rests on."
           },
+          "corrected": {
+            "description": "PR #961 round 11. On an answered detail question only (ask --detail), on the owner's line: their new answer, given at any time, act or no act (the card's answer box, answer in their terminal, or recorded by the supervisor from a thread turn or chat with answer --from-turn|--from-chat). The first answer stays; the newest is their answer now, owed until a record (detail <qid>) carries it. reason is their words; choice their pick, when they picked one; said, said_at and turn as on an act's correction recorded from their words. Files they dropped with it sit beside it (files).",
+            "type": "object",
+            "properties": {
+              "reason": { "type": "string", "minLength": 1 },
+              "choice": { "type": "string", "minLength": 1 },
+              "said": { "type": "string", "minLength": 1 },
+              "said_at": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "minItems": 2, "maxItems": 2 },
+              "turn": { "type": "string", "pattern": "^u-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$" }
+            },
+            "required": ["reason"],
+            "additionalProperties": false,
+            "x-tip": "Your new answer to a detail question."
+          },
           "reading_void": {
             "description": "The owner's correction of a reading (correct <act>): the act id of the reading it voids.",
             "type": "string",
@@ -2375,6 +2397,7 @@
           "answer_seen",
           "choice",
           "reading",
+          "corrected",
           "reading_void",
           "reading_withdrawn",
           "words_part",
@@ -2803,6 +2826,22 @@
             "required": ["draft"],
             "additionalProperties": false,
             "x-tip": "The self-checked draft it approved, or why none was checked."
+          },
+          "detail": {
+            "description": "On a carry-answer act that detail <qid> writes: a record of what the owner's answer to the detail question (q) came to. work: the ticket that carries it, or null when nothing needs to change (why, which the owner reads; evidence, a ticket their card links; landed, the named work that had landed when it was written). pick: the option that work carries, as the supervisor states it. answer: when the owner gave the answer it carries. The newest record for a work stands, and a corrected act counts for nothing. An act without this field records nothing.",
+            "type": "object",
+            "properties": {
+              "q": { "type": "string", "pattern": "^q-" },
+              "work": { "type": ["string", "null"], "minLength": 1 },
+              "pick": { "type": "string", "minLength": 1 },
+              "answer": { "type": "string", "minLength": 1 },
+              "why": { "type": "string", "minLength": 1, "maxLength": 300, "description": "work null: why nothing needs to change. The owner reads it." },
+              "evidence": { "type": "string", "minLength": 1, "maxLength": 300, "description": "work null: a ticket the owner's card links." },
+              "landed": { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 }, "description": "work null: each ticket named for the question that had landed when the record was written, with the commit it landed at. Work that lands later, or at another commit, is newer than the record." }
+            },
+            "required": ["q", "work", "pick", "answer"],
+            "additionalProperties": false,
+            "x-tip": "What the detail question's answer came to: the work that carries it and its pick."
           }
         },
         "additionalProperties": false,
@@ -3901,6 +3940,7 @@
           "person",
           "words_part",
           "words_whole",
+          "corrected",
           "rebind",
           "rebind_void"
         ]
