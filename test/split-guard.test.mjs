@@ -372,7 +372,7 @@ async function dashboard(t) {
   fs.mkdirSync(tmuxDir, { recursive: true });
   const port = await freePort();
   const from = dashLog().length;
-  const p = spawn(process.execPath, [path.join(PROJ, SCRIPTS, 'cli.mjs'), 'dashboard', '--port', String(port)], { cwd: PROJ, stdio: 'ignore', env: { PATH: process.env.PATH, HOME, DEVTEAM_HUB_PORT: String(ports.hub), DEVTEAM_PORT_BASE: String(ports.base), DEVTEAM_KIT_WATCH_MS: '200', DEVTEAM_DASHBOARD_RESTART: 'exit', TMUX_TMPDIR: tmuxDir } });
+  const p = spawn(process.execPath, [path.join(PROJ, SCRIPTS, 'cli.mjs'), 'dashboard', '--port', String(port)], { cwd: PROJ, stdio: 'ignore', env: { PATH: process.env.PATH, HOME, DEVTEAM_HUB_PORT: String(ports.hub), DEVTEAM_PORT_BASE: String(ports.base), DEVTEAM_KIT_WATCH_MS: '200', DEVTEAM_DASHBOARD_RESTART: 'exit', TMUX_TMPDIR: tmuxDir, DEVTEAM_MEMORY_RECORD: 'off' } });
   let exited = false;
   p.on('exit', () => { exited = true; });
   dashboards.add(p);
@@ -539,7 +539,7 @@ test('G17: a dashboard running main\'s install restarts when main\'s devteam.mjs
   fs.mkdirSync(tmuxDir, { recursive: true });
   const port = await freePort();
   const from = dashLog().length;
-  p = spawn(process.execPath, [path.join(inst, SCRIPTS, 'cli.mjs'), 'dashboard', '--port', String(port)], { cwd: PROJ, stdio: 'ignore', env: { PATH: process.env.PATH, HOME, DEVTEAM_HUB_PORT: String(ports.hub), DEVTEAM_PORT_BASE: String(ports.base), DEVTEAM_KIT_WATCH_MS: '200', DEVTEAM_DASHBOARD_RESTART: 'exit', TMUX_TMPDIR: tmuxDir, DEVTEAM_LAUNCHED: path.join(inst, SCRIPTS, 'cli.mjs') } });
+  p = spawn(process.execPath, [path.join(inst, SCRIPTS, 'cli.mjs'), 'dashboard', '--port', String(port)], { cwd: PROJ, stdio: 'ignore', env: { PATH: process.env.PATH, HOME, DEVTEAM_HUB_PORT: String(ports.hub), DEVTEAM_PORT_BASE: String(ports.base), DEVTEAM_KIT_WATCH_MS: '200', DEVTEAM_DASHBOARD_RESTART: 'exit', TMUX_TMPDIR: tmuxDir, DEVTEAM_LAUNCHED: path.join(inst, SCRIPTS, 'cli.mjs'), DEVTEAM_MEMORY_RECORD: 'off' } });
   let gone = false;
   p.on('exit', () => { gone = true; });
   dashboards.add(p);
