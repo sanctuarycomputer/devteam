@@ -33507,15 +33507,16 @@ function canvasSession({ C, ws, draining = () => false }) {
   // §7: a data message or a ping frame; the 31st in a second closes the connection
   // Messages are counted as they are read, so a server that stood still reads what came meanwhile all at
   // once: the time it stood still (a 250 ms beat that came late) is added to what each page may send, each
-  // stall's share for as long as it lasted and a second more, so many short ones never add up; a page
-  // that opened after the stall began has nothing to catch up on, and gets none.
+  // stall's share for as long as it lasted and a second more, so many short ones never add up. A page is owed
+  // only the part since it opened, when the loop was running: one that opened while the beat was overdue gets
+  // what came after (kit-1447), and one that opened after the stall has nothing to catch up on, and gets none.
   const BEAT = 250, JITTER = 50, STALL_MAX = 60000;
   let beatAt = performance.now();
   const beat = () => {
     const now = performance.now();
     const late = Math.min(now - beatAt - BEAT, STALL_MAX);
     beatAt = now;
-    if (late > JITTER) for (const c of conns) if (c.opened < now - late) c.credits.push({ n: Math.ceil(L.perSecond * late / 1000), until: now + late + 1000 });
+    if (late > JITTER) for (const c of conns) { const owed = Math.min(late, now - c.opened); if (owed > JITTER) c.credits.push({ n: Math.ceil(L.perSecond * owed / 1000), until: now + owed + 1000 }); }
   };
   if (L) setInterval(beat, BEAT).unref();
   const allowed = (c) => { const now = performance.now(); return c.credits.reduce((n, x) => n + (now < x.until ? x.n : 0), L.perSecond); };
