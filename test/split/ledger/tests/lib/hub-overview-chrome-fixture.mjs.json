@@ -3,5 +3,5 @@
   "ticket": "kit-1450-apps-port-flash-hub",
   "sha256": "8657b292594da0075c6d7004e067bea5191136c2e8bb88429b163814369536eb",
   "source_sha256": "076934104e383ef4ed448c91010e7ff681dd95e99cf4eb4fb1d21cf186f741f5",
-  "note": "kit-1450: the fixture hub's / serves the built hub (apps/hub/out/index.html) and its /_next assets, not hub.html (d-20261210-181912359, d-20261210-191126329)."
+  "note": "kit-1450: the fixture hub's / serves the built hub (the tree's apps/hub/index.html) and its other GETs any typed file under that folder (/_next included), not hub.html (d-20261210-181912359, d-20261210-191126329)."
 }
