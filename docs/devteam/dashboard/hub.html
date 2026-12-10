@@ -4992,8 +4992,11 @@ function notifyControl() {
 // last child right after the tabs (kit-250), and drawn last by the flex order. Shown only when GET /alpha.json says the alpha is on and its install
 // verified (the laptop hub's and the gateway's), else hidden, as when the status can't be read. draw
 // asks on each of its turns, before the list, so a list that fails still asks; resolves to whether
-// the link shows, and marks it data-alpha="shown" or "hidden" once each read is done.
-async function alphaLink() {
+// the link shows, and marks it data-alpha="shown" or "hidden" once each read is done. Each call is a
+// turn (alphaLink.turn): a read that answers after a newer turn began writes nothing and resolves to
+// what the newest turn's read resolves to (alphaLink.last), so a slow older answer never overrides a
+// newer one (kit-1415).
+function alphaLink() {
   let a = document.getElementById('alpha-link');
   if (!a) {
     a = document.createElement('a');
@@ -5006,11 +5009,15 @@ async function alphaLink() {
     a.textContent = 'Try the alpha';
     document.querySelector('body > header')?.prepend(a);
   }
-  let s = null;
-  try { const r = await fetch('/alpha.json', { cache: 'no-store' }); if (r.ok) s = await r.json(); } catch {}
-  a.hidden = !(s?.on === true && s?.verified === true);
-  a.dataset.alpha = a.hidden ? 'hidden' : 'shown';
-  return !a.hidden;
+  const turn = alphaLink.turn = (alphaLink.turn ?? 0) + 1;
+  return alphaLink.last = (async () => {
+    let s = null;
+    try { const r = await fetch('/alpha.json', { cache: 'no-store' }); if (r.ok) s = await r.json(); } catch {}
+    if (turn !== alphaLink.turn) return alphaLink.last;
+    a.hidden = !(s?.on === true && s?.verified === true);
+    a.dataset.alpha = a.hidden ? 'hidden' : 'shown';
+    return !a.hidden;
+  })();
 }
 
 async function draw() {
