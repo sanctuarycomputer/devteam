@@ -1,0 +1,26 @@
+{
+ "about": "a note handed before rounds, sent back and handed again, keeps round 'before'",
+ "notes": [
+  {
+   "thread": "t-20261126-100107000-owner",
+   "round": "before",
+   "pin": 1
+  },
+  {
+   "thread": "t-20261126-100207000-owner",
+   "round": "before",
+   "pin": 2
+  },
+  {
+   "thread": "t-20261126-101107000-owner",
+   "round": "m-20261126-101507000-owner",
+   "pin": 1
+  }
+ ],
+ "counts": {
+  "you": 0,
+  "waiting": 0,
+  "ready": 0,
+  "with": 2
+ }
+}

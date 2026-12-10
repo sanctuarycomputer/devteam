@@ -7,56 +7,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { freePort, kit, testDir, until } from './lib/kit.mjs';
-import { canDrive, openChrome } from './lib/chrome.mjs';
+import { kit, until } from './lib/kit.mjs';
+import { openChrome } from './lib/chrome.mjs';
+import { FIX, defer, hello, STAND_IN, listenOn, box2, freePorts, CHROME, cardOf, hasTerminal, shown, open, menuOf } from './lib/kit-1211-hub-project-hosts.mjs';
 
-const FIX = JSON.parse(fs.readFileSync(path.join(testDir, 'fixtures', 'project-hosts.json'), 'utf8'));
 const hubHtml = () => fs.readFileSync(path.join(kit, 'dashboard', 'hub.html'), 'utf8');
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
-
-// A test's cleanup: the last step added runs first, every step runs, each bounded; the first error is thrown.
-const cleanups = new WeakMap();
-function defer(t, fn) {
-  let steps = cleanups.get(t);
-  if (!steps) {
-    steps = [];
-    cleanups.set(t, steps);
-    t.after(async () => {
-      let first = null;
-      for (const step of [...steps].reverse()) {
-        let timer;
-        const limit = new Promise((_, no) => { timer = setTimeout(() => no(new Error('cleanup step did not settle in 30 s')), 30000); });
-        try { await Promise.race([Promise.resolve().then(step), limit]); } catch (e) { first ??= e; } finally { clearTimeout(timer); }
-      }
-      if (first) throw first;
-    });
-  }
-  steps.push(fn);
-}
-
-function hello(name, port, over = {}) {
-  const { pulse, ...rest } = over;
-  return {
-    devteam: 1, name, root: `/srv/${name}`, port, kit: 'v0.57.0', viewer: 1, inbox: 0, threads: { you: 0, waiting: 0, ready: 0 }, fleet: { mode: 'run', workers: 1 }, ...rest,
-    pulse: pulse === null ? null : { state: 'moving', blocking: null, working: 1, last_activity: new Date().toISOString(), activity: Array(84).fill(0), activity_of: 'commits', attention: [], open_tickets: 2, done_tickets: 1, blocked_tickets: 0, goals_open: 1, goal: { title: `${name}'s goal`, done: 1, total: 3 }, ...(pulse || {}) },
-  };
-}
-// a project's dashboard, standing in: it says where it is (and its hash), and answers the hub's ask
-const STAND_IN = `<!doctype html><meta charset="utf-8"><title>stand-in</title><script>
-const say = () => fetch('/seen?host=' + encodeURIComponent(location.host) + '&hash=' + encodeURIComponent(location.hash));
-say(); addEventListener('hashchange', say);
-addEventListener('message', async (ev) => {
-  const m = ev.data;
-  if (!m || m.devteam !== 'hub-fleet' || ev.source !== parent) return;
-  const r = await (await fetch('/asked?mode=' + encodeURIComponent(m.mode) + '&nonce=' + encodeURIComponent(m.nonce))).json();
-  if (r.answer) parent.postMessage({ devteam: 'hub-fleet-done', nonce: m.nonce, ...r.answer }, ev.origin);
-});
-</script>`;
-async function listenOn(t, srv, port = 0) {
-  await new Promise((r) => srv.listen(port, '127.0.0.1', r));
-  defer(t, () => new Promise((r) => { srv.closeAllConnections?.(); srv.close(() => r()); }));
-  return srv.address().port;
-}
 // box(F): box.json's body, or null for none (404). csp: send frame-src naming F.allowed (read at each
 // load) and the terminal. hold: ms every hub load after the first waits before it is answered, so the
 // page that asked for it stays up meanwhile (as a slow reload leaves it). F.loads counts the hub's loads.
@@ -98,10 +54,6 @@ async function fixture(t, { box = null, csp = false, standIns = [], hold = 0 } =
   F.seenFrom = (host) => F.seen.filter((x) => x.host === host).length;
   return F;
 }
-// box.json as the fixture's boxJson has it, on the test's server
-const box2 = (F, over = {}) => ({ ...FIX.boxJson, terminal: F.at('term'), project: `http://{project}.localhost:${F.port}/`, passkeys: F.at('auth'), previews: F.at('previews'), ...over });
-// ports a hello can name; nothing listens on them, and none is the hub's
-async function freePorts(n, not = []) { const out = []; while (out.length < n) { const p = await freePort(); if (!out.includes(p) && !not.includes(p)) out.push(p); } return out; }
 // Chrome on the hub at hub.localhost: a page that can't load it fails the test (CI's chrome jobs can)
 async function hubPage(t, url) {
   const chrome = await openChrome();
@@ -116,47 +68,6 @@ async function hubPage(t, url) {
   await p.until('the hub, loaded from hub.localhost', `document.title === 'devteam' && typeof select === 'function'`);
   return p;
 }
-const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 };
-const cardOf = (name) => `[...document.querySelectorAll('.ov-card')].find((c) => c.querySelector('.ov-name')?.textContent === ${JSON.stringify(name)})`;
-const hasTerminal = `[...document.querySelectorAll('#tabs [role=tab]')].some((x) => x.textContent === 'Terminal')`;
-// the one visible frame's src, once that root's tab is chosen
-const shown = `(() => { const f = [...document.querySelectorAll('#frames iframe')].filter((x) => !x.hidden); return f.length === 1 ? f[0].getAttribute('src') : null; })()`;
-const open = (root) => `select(${JSON.stringify(root)})`;
-// the card's ⋯ menu: its rows and its buttons
-const menuOf = (name) => `(() => { ${cardOf(name)}.querySelector('.menu-btn').click(); const m = document.querySelector('.menu-pop'); return { rows: [...m.querySelectorAll('.mi > div')].map((d) => [d.children[0].textContent, d.children[1].textContent]), buttons: [...m.querySelectorAll('button')].map((b) => b.textContent) }; })()`;
-
-test('box: 2: each project framed at its own host, Open in a new tab opens it, and nothing rendered names a port (C1.1, C1.2, C1.3)', CHROME, async (t) => {
-  const F = await fixture(t, { box: (F_) => box2(F_), csp: true });
-  const [PA, PB] = await freePorts(2, [F.port]);
-  F.allowed = [F.at('alpha'), F.at('beta-app')].map((u) => u.replace(/\/$/, ''));
-  F.list = [hello('alpha', PA), hello('beta-app', PB)];
-  const p = await hubPage(t, F.hub());
-  await p.until('two cards', `document.querySelectorAll('.ov-card').length === 2`);
-  assert.equal(await p.ev(hasTerminal), true, 'box: 2 is a box: the Terminal tab');
-  for (const name of ['alpha', 'beta-app']) {
-    await p.ev(open(`/srv/${name}`));
-    await p.until(`${name}'s frame`, `${shown} !== null`);
-    assert.equal(await p.ev(shown), F.at(name), `${name} at its host`);
-    await until(() => F.seenFrom(`${name}.localhost:${F.port}`) > 0, `${name}'s stand-in loaded from its host`);
-  }
-  // C1.2: the card's ⋯, Open in a new tab
-  await p.ev(`window.opened = []; window.open = (...a) => { window.opened.push(a); return null; }`);
-  await p.ev(open('\u0000overview'));
-  await p.until('the cards again', `!document.getElementById('overview').hidden && ${cardOf('alpha')} !== undefined`);
-  const m = await p.ev(menuOf('alpha'));
-  assert.deepEqual(m.rows, [['root', '/srv/alpha'], ['host', `alpha.localhost:${F.port}`]], 'the host in place of the port');
-  assert.deepEqual(m.buttons, ['Open its dashboard', 'Open in a new tab']);
-  await p.ev(`[...document.querySelectorAll('.menu-pop button')].find((b) => b.textContent === 'Open in a new tab').click()`);
-  assert.deepEqual(await p.ev('window.opened'), [[F.at('alpha'), '_blank', 'noopener']]);
-  // C1.3: both frames made, the menu open, and no port in any text or address the hub renders
-  await p.ev(menuOf('alpha'));
-  const said = await p.ev(`(() => { const b = document.body.cloneNode(true); b.querySelectorAll('script, style').forEach((e) => e.remove()); const attrs = [...document.querySelectorAll('*')].flatMap((e) => ['href', 'src', 'title', 'aria-label'].map((a) => e.getAttribute(a)).filter((v) => v !== null)); return [document.body.innerText, b.textContent, ...attrs]; })()`);
-  assert.equal(await p.ev(`document.querySelectorAll('#frames iframe').length`), 2, 'both frames are there');
-  for (const port of [PA, PB]) {
-    const hit = said.find((s) => new RegExp(`\\b${port}\\b`).test(s));
-    assert.equal(hit, undefined, `port ${port} rendered: ${hit?.slice(0, 200)}`);
-  }
-});
 
 test('box: 1 frames the port host as today (C2.1)', CHROME, async (t) => {
   const F = await fixture(t, { box: (F_) => ({ box: 1, terminal: F_.at('term'), instance: `http://{port}.localhost:${F_.port}/` }) });
@@ -241,26 +152,6 @@ test('box: 2: every label case of the contract; a name with no host shows a pane
   assert.match(r.error, /^www has no address on this box: /);
   assert.equal(await p.ev(`items.get(${JSON.stringify(www)}).frame`), null, 'no frame made to ask');
   assert.equal(F.asks.length, 0, 'no ask reached a stand-in');
-});
-
-test('a laptop (no box.json): 127.0.0.1 frames, no Terminal tab, and a moved port moves the frame once (C3.2)', CHROME, async (t) => {
-  const [A, A2] = await freePorts(2);
-  const F = await fixture(t, { standIns: [A, A2] });
-  F.list = [hello('alpha', A)];
-  const p = await hubPage(t, F.hub());
-  await p.until('the card', `document.querySelectorAll('.ov-card').length === 1`);
-  assert.equal(await p.ev(hasTerminal), false, 'no Terminal tab');
-  await p.ev(open('/srv/alpha'));
-  await p.until("alpha's frame", `${shown} !== null`);
-  assert.equal(await p.ev(shown), `http://127.0.0.1:${A}/`);
-  await until(() => F.seenFrom(`127.0.0.1:${A}`) > 0, 'the stand-in on its port loaded');
-  // alpha's dashboard comes back on another port: the next draw points the frame there, once
-  F.list = [hello('alpha', A2)];
-  await p.until('the frame on the new port', `${shown} === 'http://127.0.0.1:${A2}/'`);
-  await until(() => F.seenFrom(`127.0.0.1:${A2}`) > 0, 'the stand-in on the new port loaded');
-  await pause(12000);
-  assert.equal(F.seenFrom(`127.0.0.1:${A2}`), 1, 'loaded once, not again on every draw');
-  assert.equal(F.loads, 1, 'the hub loaded once');
 });
 
 // ----- a frame the hub's own policy refuses (box: 2's HUB_CSP, fixed until the page reloads) -----

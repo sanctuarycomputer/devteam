@@ -1,0 +1,30 @@
+{
+ "about": "a round with one note to check counts once as ready; a plain thread counts as before (waiting), and has no round or pin",
+ "notes": [
+  {
+   "thread": "t-20261126-100112000-owner",
+   "round": "m-20261126-101012000-owner",
+   "pin": 1
+  },
+  {
+   "thread": "t-20261126-100212000-owner",
+   "round": "m-20261126-101012000-owner",
+   "pin": 2
+  },
+  {
+   "thread": "t-20261126-100312000-owner",
+   "round": "m-20261126-101012000-owner",
+   "pin": 3
+  },
+  {
+   "thread": "t-20261126-101312000-owner",
+   "round": null,
+   "pin": null
+  }
+ ],
+ "counts": {
+  "you": 0,
+  "waiting": 1,
+  "ready": 1
+ }
+}

@@ -26,7 +26,7 @@ The Dockerfile's last hunk keeps `-U3` (ruling `m-20261129-185115248`): an edit 
 
 **Carry-overs** (tree tests that pin today's paths, `cutover-tree@1`; never edits here):
 - `test/machine.box-pins.changed.test.mjs`'s set of `scripts/devteam.mjs` commands.
-- `test/machine.box.test.mjs`'s `hub_window` command (287 and 368).
-- The same file's minute-loop swap (1093).
+- `test/machine.box.test.mjs`'s `hub_window` command (80 and 161).
+- The same file's minute-loop swap (879).
 
 `test/split-box.test.mjs` checks all of it (B1 to B5).
