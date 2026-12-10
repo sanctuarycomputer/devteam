@@ -153,7 +153,7 @@ test('unstack needs no answer for a superseded base, and a declined base is neve
     const said = F.sup(['unstack', T]);
     assert.match(said, /stands on main again/);
     const act = JSON.parse(F.sup(['log', '--type', 'act', '--json'])).filter((a) => a.unstacked_from === B).pop();
-    assert.match(act.what, /unstacked s-02-stacked from ticket\/b-01-base on b-01-base was superseded by r-08-replace: its work never lands as it is \(if it is active again, so is the stack\), and dropped b-01-base from its depends_on/);
+    assert.match(act.what, /unstacked s-02-stacked from ticket\/b-01-base on b-01-base was superseded by r-08-replace: its work never lands as it is, and dropped b-01-base from its depends_on/);
     assert.equal(act.approved_by, undefined);
     // the fresh Stack-check review is still owed
     S.finalReview(T, 'APPROVE', 2);

@@ -44,7 +44,7 @@ test('a declined base head seen only in the reflog never lands through the stack
     const r = S.merge(T, '--dry-run');
     assert.notEqual(r.status, 0, `refused: ${S.said(r)}`);
     assert.match(S.said(r), /web\/a\/extra\.js/);
-    assert.deepEqual(S.findings(T), ['stacked-base-rejected'], 'unstacked, flagged while it still carries the declined base');
+    assert.match(S.said(r), /stack: s-02-stacked carries \d+ lines? of b-01-base/);
   } finally { F.done(); }
 });
 

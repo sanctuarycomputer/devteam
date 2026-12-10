@@ -230,7 +230,7 @@ test('probe: answers, pushes, risk, re-asks, supersede, unstack, copies, resets 
             if (!m.np && finished() && !holds(head(B), T_) && (state === 'passed' || (state === 'awaiting' && !m.everNo))) want.push('stacked-base-moved');
             if (!finished() || m.np) want.push('stacked-base-rejected');
           }
-        } else if (!m.clean) want.push('stacked-base-rejected'); // unstacked, still carrying the base
+        } // unstacked: an ended stack flags nothing on a read (merge lists what it carries)
         assert.deepEqual(S.findings(T), want.sort(), `${at}: the flags`);
       }
     } catch (e) { e.message = `run ${run}, after ${trace.join(' > ')}: ${e.message}`; throw e; } finally { F.done(); }

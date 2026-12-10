@@ -68,11 +68,11 @@ test('every answer but the pass flags; a declined, superseded base never lands t
     // superseded: unstack needs no answer (its refusals on an active base: .restack)
     S.unstack(T, no);
     assert.equal(S.statusRow(T).stacked_on, undefined, 'unstacked on the owner\'s no');
-    assert.deepEqual(S.findings(T), ['stacked-base-rejected'], 'unstacked, flagged while its branch still carries the base');
+    assert.deepEqual(S.findings(T), [], 'unstacked: an ended stack flags nothing on a read');
     // still, it lands none of the base's content: the old base's records ride on the branch
     r = S.merge(T, '--dry-run');
     assert.notEqual(r.status, 0, 'refused');
-    assert.match(S.said(r), /would land what b-01-base, a base it was stacked on, changed and main never got \(docs\/devteam\/project\/tickets\/b-01-base\//);
+    assert.match(S.said(r), /stack: s-02-stacked carries \d+ lines? of b-01-base[^\n]*docs\/devteam\/project\/tickets\/b-01-base\//);
     // the worker rebases its own commits onto main, dropping the old base's: it lands, and they don't
     const mine = F.g(['rev-list', '--reverse', '--no-merges', `${base}..HEAD`, '--', 'web/s', `docs/devteam/project/tickets/${T}`], w).split('\n').filter(Boolean);
     F.g(['checkout', '-q', '-B', `ticket/${T}`, 'origin/main'], w);
@@ -83,7 +83,7 @@ test('every answer but the pass flags; a declined, superseded base never lands t
     // its reviews so far read only its work on top of the declined base: a fresh full one is owed
     r = S.merge(T, '--dry-run');
     assert.notEqual(r.status, 0);
-    assert.match(S.said(r), /its stack on b-01-base ends without b-01-base merging, so its reviews read only its work on top of b-01-base: it needs a fresh full final review of main\.\.\.HEAD at its head, by a reviewer told to check none of b-01-base's content that main never got is carried, whose record says "- Stack check: b-01-base"/);
+    assert.match(S.said(r), /its stack on b-01-base ended without b-01-base merging, so its reviews read only its work on top of b-01-base: it needs a fresh full final review of main\.\.\.HEAD at its head, by a reviewer told to check none of b-01-base's content that main never got is carried, whose record says "- Stack check: b-01-base"/);
     S.finalReview(T, 'APPROVE', 4, B);
     r = S.merge(T);
     assert.equal(r.status, 0, S.said(r));
@@ -146,7 +146,7 @@ test('a rebase, a partial rebase, a squash, a cherry-pick or a hand copy of a de
       S.finalReview(T, 'APPROVE', n++);
       const r = S.merge(T, '--dry-run');
       assert.notEqual(r.status, 0, `${what}: refused`);
-      assert.match(S.said(r), /would land what b-01-base, a base it was stacked on, changed and main never got/, what);
+      assert.match(S.said(r), /stack: s-02-stacked carries \d+ lines? of b-01-base/, what);
     }
     // only its own commits on main: it lands, and none of the base does
     F.g(['checkout', '-q', '-B', `ticket/${T}`, 'origin/main'], w);
@@ -191,7 +191,7 @@ test('a base branch reset to its declined head after its merge lands none of tha
     F.g(['merge', '-q', '--no-edit', '-X', 'theirs', 'origin/main'], w);
     S.finalReview(T, 'APPROVE', 2);
     assert.deepEqual(S.findings(T), [], 'it holds its base\'s merge');
-    const refused = () => { const r = S.merge(T, '--dry-run'); assert.notEqual(r.status, 0, 'refused'); assert.match(S.said(r), /would land what b-01-base, a base it was stacked on, changed and main never got \([^\n]*web\/a\/old\.js/); };
+    const refused = () => { const r = S.merge(T, '--dry-run'); assert.notEqual(r.status, 0, 'refused'); assert.match(S.said(r), /stack: s-02-stacked carries \d+ lines? of b-01-base[^\n]*web\/a\/old\.js/); assert.match(S.said(r), /it carries content of b-01-base that main never got \(listed above\)/); };
     refused();
     // the base's branch put back at the declined head, after the merge: still refused
     F.g(['reset', '-q', '--hard', declined], wb);

@@ -2770,13 +2770,13 @@
             "x-tip": "The commit a stacked worker started from."
           },
           "unstacked_from": {
-            "description": "On the act unstack writes (worker-slots): the base ticket the first ref was stacked on; that ticket stands on main again. On an active base the owner's answer in approved_by ends it (any answer but their pass of the base's own check); on a base gone, superseded or closed done elsewhere no answer is needed, and unstack_reason says which. Only this act, or the base's merge, ends a stack; a launch act without stacked_on never does.",
+            "description": "On the act unstack writes (worker-slots): the base ticket the first ref was stacked on; that ticket stands on main again. On an active base the owner's answer in approved_by ends it (any answer but their pass of the base's own check or a deferral); on a base gone, superseded or closed done elsewhere no answer is needed, and unstack_reason says which. Only this act, or the base's merge, ends a stack; a launch act without stacked_on never does.",
             "type": "string",
             "minLength": 1,
             "x-tip": "The base a stacked ticket was taken off."
           },
           "unstack_reason": {
-            "description": "With unstacked_from, when no owner's answer was needed: why the base never lands as it is. If that base is active and unlanded again later, the stack is open again.",
+            "description": "With unstacked_from, when no owner's answer was needed: why the base never lands as it is.",
             "enum": ["gone", "superseded", "done-elsewhere"],
             "x-tip": "Why a stack ended without the owner's answer."
           },

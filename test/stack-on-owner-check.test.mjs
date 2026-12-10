@@ -30,14 +30,17 @@ test('a dependent stacks only on a finished dependency that waits on nothing but
     assert.deepEqual(r.owner_check, [q]);
     assert.equal(r.overlaps_active, undefined, 'its base\'s overlap never holds it: it starts on the base\'s files');
     assert.match(F.sup(['ready']), new RegExp(`stacked +s-02-stacked .*on ticket/b-01-base at ${head.slice(0, 8)}, which waits only on the owner: ${q}`));
-    // a branch of its own: at main (a plan-ahead start that stopped cut it), it still stacks; with a
-    // commit past main it continues from that, never on the base
+    // a branch of its own: at main (a plan-ahead start that stopped cut it), it still stacks; with work
+    // of its own past main (outside its records) it continues from that, never on the base
     const mainSha = F.g(['rev-parse', 'origin/main'], F.old);
     F.g(['update-ref', 'refs/heads/ticket/s-02-stacked', mainSha], F.old);
     assert.equal(S.row('s-02-stacked')?.mode, 'stacked', 'a branch at main has nothing to continue from');
-    const own = F.g(['commit-tree', `${mainSha}^{tree}`, '-p', mainSha, '-m', 'its own plan'], F.old);
+    const own = F.g(['commit-tree', `${head}^{tree}`, '-p', mainSha, '-m', 'its own work'], F.old);
     F.g(['update-ref', 'refs/heads/ticket/s-02-stacked', own], F.old);
-    assert.notEqual(S.row('s-02-stacked')?.mode, 'stacked', 'a commit of its own past main: not stacked');
+    assert.notEqual(S.row('s-02-stacked')?.mode, 'stacked', 'work of its own past main: not stacked');
+    const empty = F.g(['commit-tree', `${mainSha}^{tree}`, '-p', mainSha, '-m', 'nothing'], F.old);
+    F.g(['update-ref', 'refs/heads/ticket/s-02-stacked', empty], F.old);
+    assert.equal(S.row('s-02-stacked')?.mode, 'stacked', 'a commit that changes nothing is no work of its own');
     F.g(['update-ref', '-d', 'refs/heads/ticket/s-02-stacked'], F.old);
     assert.equal(S.row('s-02-stacked')?.mode, 'stacked');
     assert.equal(S.row('x-04-two'), null, 'two unmerged dependencies: never stacked (one base per worktree)');
@@ -133,7 +136,8 @@ test('a stacked ticket shows in status, can\'t merge before its base, and is fla
     // it can't merge before its base: refused, nothing lands
     const m = F.run(F.old, ['merge', 's-02-stacked', '--no-gates'], S.SUP);
     assert.notEqual(m.status, 0);
-    assert.match(`${m.out}\n${m.err}`, /depends on b-01-base, which is not merged/);
+    assert.match(`${m.out}\n${m.err}`, /it is stacked on b-01-base, which hasn't merged: it waits for b-01-base to merge/);
+    assert.doesNotMatch(`${m.out}\n${m.err}`, /merge it first/);
     // the base moves (a review record only: still finished), so the stacked one must take it in
     const moved = S.finalReview('b-01-base', 'APPROVE', 2);
     assert.deepEqual(S.findings('s-02-stacked'), ['stacked-base-moved']);
@@ -224,9 +228,9 @@ test('worker <id> starts a stacked ticket from its base\'s head, not main, and s
     assert.equal(F.g(['rev-parse', 'HEAD'], wt), base);
     // a ticket on that base whose own branch has commits of its own: worker says why it isn't stacked
     S.add('e-09-own', ['web/e/**'], ['b-01-base']);
-    const own9 = F.g(['commit-tree', `${mainSha}^{tree}`, '-p', mainSha, '-m', 'its own plan'], F.old);
+    const own9 = F.g(['commit-tree', `${base}^{tree}`, '-p', mainSha, '-m', 'its own work'], F.old);
     F.g(['update-ref', 'refs/heads/ticket/e-09-own', own9], F.old);
-    assert.match(S.said(F.run(F.old, ['worker', 'e-09-own'], S.SUP)), /e-09-own starts from ticket\/e-09-own, which has commits of its own past main, so it is not stacked on its unmerged dependency/);
+    assert.match(S.said(F.run(F.old, ['worker', 'e-09-own'], S.SUP)), /e-09-own starts from ticket\/e-09-own, which has work of its own past main, so it is not stacked on its unmerged dependency/);
     // a fresh start later (--resume) says what holds now, never the first start's words
     const prompt = () => fs.readFileSync(path.join(F.old, 'docs/devteam/run/prompts/s-02-stacked.txt'), 'utf8');
     S.pass(q);
@@ -254,11 +258,11 @@ test('worker <id> starts a stacked ticket from its base\'s head, not main, and s
     S.pick(no, 'Still broken');
     S.unstack('s-02-stacked', no);
     F.sup(['worker', 's-02-stacked', '--resume', '--force']);
-    assert.match(prompt(), /Was stacked: this ticket's branch started from ticket\/b-01-base at [0-9a-f]{8}, not main, and that stack ended without b-01-base merging\. Now: stacked-base-rejected: ticket\/s-02-stacked still carries content of b-01-base.*; put s-02-stacked's own commits alone on main/);
+    assert.match(prompt(), /Was stacked: this ticket's branch started from ticket\/b-01-base at [0-9a-f]{8}, not main, and that stack ended\. Now: stack-check: its stack on b-01-base ended without b-01-base merging/);
     // the worker is never told to run unstack (the supervisor's) or to stop
     const words = prompt().slice(prompt().indexOf('Was stacked:'));
     assert.doesNotMatch(words, /\brun unstack\b|\bstop\b/i);
-    assert.match(prompt(), /Your next final review must be fresh and full \(main\.\.\.HEAD at your head\), its reviewer told to check none of b-01-base's content that main never got is carried, and its record says "- Stack check: b-01-base"/);
+    assert.match(prompt(), /run a fresh full final review of main\.\.\.HEAD at your head, its reviewer told to check none of b-01-base's content that main never got is carried and its record saying "- Stack check: b-01-base" and quoting each line merge lists/);
     // a ticket with commits of its own and an unmerged dependency starts from them, and says it isn't stacked
     const own = F.g(['commit-tree', `${mainSha}^{tree}`, '-p', mainSha, '-m', 'its own plan'], F.old);
     F.g(['update-ref', 'refs/heads/ticket/d-05-deep', own], F.old);
@@ -331,11 +335,13 @@ test('a stacked row is one row under --plan-ahead, waits on an overlapping runni
     S.approve('s-02-stacked');
     S.phase('b-01-base', 'awaiting-word', 'done');
     elsewhere('b-01-base', 'web/a/x.js');
-    assert.deepEqual(S.statusRow('s-02-stacked').stacked_on.flags, ['stacked-base-landed']);
-    assert.deepEqual(S.findings('s-02-stacked'), ['stacked-base-landed']);
+    // closed done elsewhere, its own branch never lands: like a superseded base, unstack is owed
+    assert.deepEqual(S.statusRow('s-02-stacked').stacked_on.flags, ['stacked-base-rejected']);
+    assert.equal(S.statusRow('s-02-stacked').stacked_on.state, 'superseded');
+    assert.deepEqual(S.findings('s-02-stacked'), ['stacked-base-rejected']);
     const m = S.merge('s-02-stacked');
     assert.notEqual(m.status, 0);
-    assert.match(S.said(m), /stacked on b-01-base, which was closed done elsewhere at [0-9a-f]{12}, and [0-9a-f]{12} doesn't hold that commit: put s-02-stacked's own commits alone on main/);
+    assert.match(S.said(m), /it is stacked on b-01-base, which was closed done elsewhere, so b-01-base never merges as it is: the supervisor runs unstack s-02-stacked,/);
     // closed done elsewhere, its branch never lands: unstack needs no answer, and never says "merge main"
     const u = F.run(F.old, ['unstack', 's-02-stacked'], S.SUP);
     assert.equal(u.status, 0, S.said(u));

@@ -84,8 +84,7 @@ test('a declined base\'s file moved or copied elsewhere by the stacked ticket, t
     assert.match(S.said(r), /web\/s\/img\.bin \(its bytes\)/, 'the moved binary, by its bytes');
     assert.match(S.said(r), /web\/s\/copy\.js: \+"export const answer = 42;"/, 'the copied text');
     assert.match(S.said(r), /web\/s\/moved\.js: \+"export const answer = 42;"/, 'the moved text');
-    assert.match(S.said(r), /write it another way/, 'and says a needed line the same as the base\'s is refused too');
-    assert.deepEqual(S.findings(T), ['stacked-base-rejected']);
+    assert.match(S.said(r), /needs a fresh full final review/, 'refused until a fresh Stack-check review quotes each line');
     // written another way, and the image dropped: it lands
     write(path.join(w, 'web/s/moved.js'), `${IMP}\nexport const answer = 6 * 7;\n`);
     write(path.join(w, 'web/s/copy.js'), `${IMP}\nexport const answer = 6 * 7;\n`);
@@ -181,12 +180,14 @@ test('a base head the kit names but this clone lacks fails the content rule clos
     const base = S.branch(B, 'origin/main', { 'web/a/x.js': 'base work\n' });
     S.phase(B, null, 'starting'); S.phase(B, 'starting', 'build'); S.phase(B, 'build', 'awaiting-word');
     S.approve(B);
-    S.ask(B);
+    const q = S.ask(B);
     // stacked on a head no clone has (a lost push): nothing it held can be checked
     const gone = 'f'.repeat(40);
     S.madeStacked(T, B, gone);
     S.branch(T, base, { 'web/s/y.js': 'y\n' });
     S.approve(T);
+    S.pick(q, 'Still broken');
+    S.unstack(T, q);
     const r = S.merge(T, '--dry-run');
     assert.notEqual(r.status, 0);
     assert.match(S.said(r), new RegExp(`${B}'s head ${gone.slice(0, 12)} is not in this clone, so what it would land of ${B} can't be checked`));

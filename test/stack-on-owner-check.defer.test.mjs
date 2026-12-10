@@ -114,6 +114,9 @@ test('a move begins at the change that made it: blocked for 29 h, its base mergi
     assert.ok(recent(m), `it began at the merge: ${m.since}`);
     assert.notEqual(m.flag, 'stalled');
     assert.deepEqual(blockedFindings(F), [], 'its step is its move, not a blocked finding');
+    // a ruling that is not the step itself sends nothing
+    F.sup(['send', T, 'keep going', '--kind', 'ruling']);
+    assert.equal(moveOf(F).move, 'send-next-step', 'another ruling is not the step');
     runMove(S, m);
     // sent: the worker's to do, since the send
     m = moveOf(F);
@@ -146,26 +149,20 @@ test('one honest move in each new state: a held stack whose base passed waits fo
     assert.equal(m.move, 'unstack');
     runMove(S, m);
     F.sup(['ticket', 'set', T, '--json', JSON.stringify({ depends_on: [] })]);
+    // unstacked: what is owed is the fresh Stack-check review, sent by the supervisor
     m = moveOf(F);
     assert.equal(m.move, 'send-next-step');
-    assert.match(m.words, /still carries content of b-01-base.*put s-02-stacked's own commits alone on main/);
+    assert.match(m.words, /- Stack check: b-01-base/);
+    assert.notEqual(m.move, 'answer-message');
     assert.deepEqual(blockedFindings(F), [], 'no blocked-without-question');
     runMove(S, m);
     assert.deepEqual([moveOf(F).move, moveOf(F).holder], ['stack-step', 'worker']);
-    // its own commits alone: what is owed now is the Stack-check review
-    const w = S.wts[T];
-    F.g(['fetch', '-q', 'origin'], w);
-    F.g(['rebase', '-q', '--onto', 'origin/main', b.head, `ticket/${T}`], w);
-    F.g(['push', '-q', '--force', 'origin', `ticket/${T}`], w);
-    assert.deepEqual(S.findings(T), []);
-    const owed = JSON.parse(F.sup(['moves', '--json'])).moves.find((x) => x.subject === `ticket:${T}`);
-    assert.match(owed.words, /- Stack check: b-01-base/);
-    assert.notEqual(owed.move, 'answer-message');
+    assert.deepEqual(S.findings(T), [], 'an ended stack flags nothing on a read');
     assert.deepEqual(blockedFindings(F), []);
   } finally { F.done(); }
 });
 
-test('a base closed done elsewhere: the stacked ticket\'s move is its owed step, sent by the supervisor', () => {
+test('a base closed done elsewhere: the stacked ticket\'s move is unstack, then its owed step, sent by the supervisor', () => {
   const S = fleet('stack-honest-elsewhere');
   const { F } = S;
   const land = lander(F);
@@ -174,11 +171,16 @@ test('a base closed done elsewhere: the stacked ticket\'s move is its owed step,
     stacked(S, b, 'blocked');
     S.phase(B, 'awaiting-word', 'done');
     F.sup(['ticket', 'done-elsewhere', B, '--commit', land('built elsewhere', 'web/a/z.js'), '--reason', 'a chore built it']);
-    const m = moveOf(F);
-    assert.equal(m.move, 'send-next-step');
-    assert.match(m.words, /closed done elsewhere.*put s-02-stacked's own commits alone on main/);
+    // its branch never lands: unstack, with no answer, then the Stack-check review is sent
+    let m = moveOf(F);
+    assert.deepEqual([m.move, m.command], ['unstack', `unstack ${T}`]);
+    assert.match(m.words, /b-01-base was closed done elsewhere/);
     assert.ok(recent(m));
     assert.deepEqual(blockedFindings(F), []);
+    runMove(S, m);
+    m = moveOf(F);
+    assert.equal(m.move, 'send-next-step');
+    assert.match(m.words, /- Stack check: b-01-base/);
     runMove(S, m);
     assert.equal(moveOf(F).move, 'stack-step');
   } finally { F.done(); }
@@ -223,3 +225,39 @@ test('every state\'s move reads as next-move@1, waits name the state, and the on
   } finally { F.done(); }
 });
 const STATE_WORDS = { awaiting: "awaiting the owner's check", deferred: 'waiting on the owner (deferred)', passed: 'base passed, waiting to merge', reworked: 'base reworked: owner not asked yet', 'sent-back': 'base sent back' };
+
+// Every way the dashboard's cards send "Can't right now", read from index.html itself: the owner-action
+// card's pick with and without a note (qSentWords: "<pick> — <note>"), a secrets card's note
+// ("Can’t right now: <note>") and its Can't right now button with no note, and the pick alone.
+function dashboardDeferrals() {
+  const html = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
+  const fn = (name) => { const i = html.indexOf(`function ${name}(`); assert.ok(i >= 0, name); let d = 0; for (let j = html.indexOf('{', i); ; j++) { if (html[j] === '{') d++; else if (html[j] === '}' && --d === 0) return html.slice(i, j + 1); } };
+  const label = /const doneCant = \[\{ label: 'Done'[^\]]*\{ label: '([^']+)'/.exec(html)[1];
+  const cant = /const answer = (cant\.dataset\.dontuse !== undefined \?[^;]+);/.exec(html)[1];
+  // eslint-disable-next-line no-new-func
+  const sent = new Function('choicesOf', 'qApart', `${fn('qSentWords')}; return qSentWords;`)((q) => q.choices || [], () => false);
+  const button = new Function('cant', 'note', `return ${cant};`);
+  const oa = { kind: 'owner-action', choices: [{ label: 'Done' }, { label }] };
+  const sec = { kind: 'owner-action', secrets: [{ name: 'API_KEY' }] };
+  return [sent(oa, '', label), sent(oa, 'on a train', label), sent(sec, 'no laptop here', ''), button({ dataset: { cant: 'q' } }, ''), button({ dataset: { cant: 'q' } }, 'away till Monday'), "Can't right now", "can't right now. back at 5", 'Can’t right now:later'];
+}
+
+test('every dashboard card\'s "Can\'t right now", with any separator and any note, is a deferral', () => {
+  const S = fleet('stack-defer-cards');
+  const { F } = S;
+  try {
+    const b = finished(S, B, { 'web/a/x.js': 'base work\n' });
+    stacked(S, b);
+    const all = dashboardDeferrals();
+    assert.ok(all.includes('Can’t right now — on a train') && all.includes('Can’t right now: no laptop here') && all.includes('Can’t right now'), JSON.stringify(all));
+    let q = b.q;
+    for (const text of all) {
+      S.words(q, text);
+      assert.equal(S.statusRow(T).stacked_on.state, 'deferred', text);
+      q = S.ask(B);
+    }
+    // not a deferral: the owner's own words that only start alike
+    S.words(q, "Can't right nowhere near it: still broken");
+    assert.equal(S.statusRow(T).stacked_on.state, 'declined');
+  } finally { F.done(); }
+});

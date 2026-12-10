@@ -14,7 +14,7 @@ const B = 'b-01-base';
 const T = 's-02-stacked';
 const kinds = (F, id) => JSON.parse(F.sup(['metrics', '--json'])).findings.filter((f) => f.subject === id);
 
-test('a base closed done elsewhere: flagged until its own commits stand alone on main, never told to wait, then it lands', () => {
+test('a base closed done elsewhere never lands its branch: unstacked with no answer, its content listed, then it lands with its own commits alone and a fresh Stack-check review', () => {
   const S = fleet('stack-elsewhere');
   const { F } = S;
   const land = lander(F);
@@ -30,38 +30,33 @@ test('a base closed done elsewhere: flagged until its own commits stand alone on
     // the owner closes the base: a chore built it another way
     S.phase(B, 'awaiting-word', 'done');
     F.sup(['ticket', 'done-elsewhere', B, '--commit', land('built elsewhere', 'web/a/z.js'), '--reason', 'a chore built it']);
-    const first = S.statusRow(T).stacked_on;
-    assert.deepEqual(first.flags, ['stacked-base-landed']);
-    const f1 = kinds(F, T).find((f) => f.kind === 'stacked-base-landed');
-    assert.match(f1.suggestion, /put s-02-stacked's own commits alone on main: cherry-pick only them onto origin\/main/);
-    // merging main takes in the commit, not the base's own content: still flagged
+    assert.deepEqual(S.statusRow(T).stacked_on.flags, ['stacked-base-rejected']);
+    const f1 = kinds(F, T).find((f) => f.kind === 'stacked-base-rejected');
+    assert.match(f1.detail, /b-01-base, its stack base, was closed done elsewhere: its work never lands as it is/);
+    const m0 = S.merge(T, '--dry-run');
+    assert.match(S.said(m0), /it is stacked on b-01-base, which was closed done elsewhere, so b-01-base never merges as it is: the supervisor runs unstack s-02-stacked,/);
+    assert.doesNotMatch(S.said(m0), /wait for b-01-base|merge it first/, 'a closed base never lands: nothing to wait for');
+    S.F.sup(['unstack', T]);
+    // merging main takes in the commit, not the base's own content: listed, and a fresh review owed
     const w = S.wts[T];
     F.g(['fetch', '-q', 'origin'], w); F.g(['merge', '-q', '--no-edit', 'origin/main'], w); F.g(['push', '-q', 'origin', `ticket/${T}`], w);
     S.finalReview(T, 'APPROVE', 2);
     S.finalReview(T, 'APPROVE', 3);
-    const f2 = kinds(F, T).find((f) => f.kind === 'stacked-base-landed');
-    assert.match(f2?.detail ?? '', /was closed done elsewhere at [0-9a-f]{12}, and ticket\/s-02-stacked still carries content of b-01-base that main never got/);
     // the re-reviews the stack asked for, each after an approval, are no churn
     assert.equal(kinds(F, T).filter((f) => f.kind === 'review-churn').length, 0, 'three approved passes of a stacked ticket: owed, not churn');
     const m = S.merge(T, '--dry-run');
     assert.notEqual(m.status, 0);
-    assert.match(S.said(m), /it would land what b-01-base, a base it was stacked on, changed and main never got \(.*\): a rebase, squash or move copies those lines, so take them out of its branch \(put s-02-stacked's own commits alone on main/);
-    assert.doesNotMatch(S.said(m), /or wait for b-01-base/, 'a closed base never lands: nothing to wait for');
-    // blocked, with the flag giving its step: no ask of the owner
+    assert.match(S.said(m), /stack: s-02-stacked carries \d+ lines? of b-01-base.*web\/a\/x\.js: \+"the base built it this way"/);
+    assert.match(S.said(m), /its stack on b-01-base ended without b-01-base merging.*"- Stack check: b-01-base"/);
+    // blocked, with its step owed: no ask of the owner
     S.phase(T, 'build', 'blocked');
-    assert.deepEqual(kinds(F, T).filter((f) => ['blocked', 'blocked-without-question'].includes(f.kind)), [], 'the flag speaks for it');
-    // its own commits alone on main: clear, and it lands
+    assert.deepEqual(kinds(F, T).filter((f) => ['blocked', 'blocked-without-question'].includes(f.kind)), [], 'the step speaks for it');
+    // its own commits alone on main, and the fresh review: it lands
     const was = F.g(['rev-parse', 'HEAD'], w);
     F.g(['checkout', '-q', '-B', `ticket/${T}`, 'origin/main'], w);
     F.g(['checkout', was, '--', 'web/s', `docs/devteam/project/tickets/${T}`], w);
     F.g(['commit', '-qm', `${T}: its own work`], w); F.g(['push', '-q', '-f', 'origin', `ticket/${T}`], w);
-    S.finalReview(T, 'APPROVE', 4);
-    assert.deepEqual(S.statusRow(T).stacked_on.flags, []);
-    // closed done elsewhere, its own branch never merged: a fresh full review is owed, as after unstack
-    const owed = S.merge(T, '--dry-run');
-    assert.notEqual(owed.status, 0);
-    assert.match(S.said(owed), /its stack on b-01-base ends without b-01-base merging.*"- Stack check: b-01-base"/);
-    S.finalReview(T, 'APPROVE', 5, B);
+    S.finalReview(T, 'APPROVE', 4, B);
     const ok = S.merge(T);
     assert.equal(ok.status, 0, S.said(ok));
     assert.equal(S.onMain('web/a/x.js'), null, 'none of the base on main');
@@ -102,7 +97,7 @@ test('unstack takes only the owner\'s no, and only one given since the stack beg
     F.g(['checkout', had, '--', 'web/s', `docs/devteam/project/tickets/${T}`], w);
     F.g(['commit', '-qm', `${T}: its own work`], w); F.g(['push', '-q', '-f', 'origin', `ticket/${T}`], w);
     S.finalReview(T, 'APPROVE', 2);
-    assert.match(S.said(S.merge(T, '--dry-run')), /its stack on b-01-base ends without b-01-base merging/);
+    assert.match(S.said(S.merge(T, '--dry-run')), /its stack on b-01-base ended without b-01-base merging/);
     S.finalReview(T, 'APPROVE', 3, B);
     assert.doesNotMatch(S.said(S.merge(T, '--dry-run')), /its stack on b-01-base ended/, 'the fresh review, naming its base, clears it');
   } finally { F.done(); }
@@ -121,9 +116,12 @@ test('a declined base\'s change to a file whose name git quotes, or holds a spac
     const base = S.branch(B, 'origin/main', { [Q]: '', [SP]: '' });
     S.phase(B, null, 'starting'); S.phase(B, 'starting', 'build'); S.phase(B, 'build', 'awaiting-word');
     S.approve(B);
+    const q = S.ask(B);
     S.madeStacked(T, B, base);
     S.branch(T, 'origin/main', { [Q]: '', [SP]: '', 'web/s/y.js': 'y\n' });
     S.approve(T);
+    // declined and unstacked: what it still carries of the base is listed, by name
+    S.pick(q, 'Still broken'); S.unstack(T, q);
     const r = S.merge(T, '--dry-run');
     assert.notEqual(r.status, 0);
     assert.match(S.said(r), /web\/a\/q"x\.js: -"keep this line"/);

@@ -3,7 +3,7 @@
 // retry is still stacked; with no record at all, a branch that holds an unmerged dependency's commits
 // is stacked on it all the same (fail closed); status and the Board say where the base stands, and
 // "awaiting your check" only while it does; a base sent back is never "moved" and never merged in; a
-// stack unstacked for a superseded base opens again if the base comes back. Run with TMUX unset: the
+// stack unstacked for a superseded base records why. Run with TMUX unset: the
 // tmux here is a fake that fails, so no session ever starts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -105,7 +105,7 @@ test('a stack no record names: check-pr fails closed; the supervisor\'s depends_
     F.g(['add', '-A'], w); F.g(['commit', '-qm', 'a squash that copies the base'], w); F.g(['push', '-q', '-f', 'origin', `ticket/${T}`], w);
     assert.equal(S.statusRow(T).stacked_on?.ticket, B, 'a rebuilt branch ends nothing');
     const r = S.said(S.merge(T, '--dry-run'));
-    assert.match(r, /it would land what b-01-base, a base it was stacked on, changed and main never got/);
+    assert.match(r, /it is stacked on b-01-base, which the owner declined/);
     // a start is refused by the hold (re-pointed while on B), and records nothing twice
     F.g(['checkout', '-q', '--detach'], w);
     const wr = F.run(F.old, ['worker', T], failingTmux(S));
@@ -114,7 +114,7 @@ test('a stack no record names: check-pr fails closed; the supervisor\'s depends_
   } finally { F.done(); }
 });
 
-test('a stack no record names, its base closed done elsewhere: recorded at the close, and still refused after merging main', () => {
+test('a stack no record names, its base closed done elsewhere: merge records it, and refuses it after merging main', () => {
   const S = fleet('stack-derived-elsewhere');
   const { F } = S;
   const land = lander(F);
@@ -123,17 +123,17 @@ test('a stack no record names, its base closed done elsewhere: recorded at the c
     S.branch(T, b.head, { 'web/s/y.js': 'y\n' });
     S.phase(B, 'awaiting-word', 'done');
     F.sup(['ticket', 'done-elsewhere', B, '--commit', land('built elsewhere', 'web/a/z.js'), '--reason', 'a chore built it']);
-    assert.ok(acts(F).some((a) => a.stacked_on === B && a.refs?.[0] === T), 'recorded before the close');
     // T merges main: B counts as landed, and its branch still never landed
     const w = S.wts[T];
     F.g(['fetch', '-q', 'origin'], w); F.g(['merge', '-q', '--no-edit', 'origin/main'], w); F.g(['push', '-q', 'origin', `ticket/${T}`], w);
-    assert.equal(S.statusRow(T).stacked_on?.state, 'done-elsewhere');
-    assert.deepEqual(S.findings(T), ['stacked-base-landed']);
     S.approve(T);
     S.finalReview(T, 'APPROVE', 2);
     const r = S.merge(T);
     assert.notEqual(r.status, 0, 'never lands the base\'s own branch');
-    assert.match(S.said(r), /it would land what b-01-base, a base it was stacked on, changed and main never got/);
+    assert.ok(acts(F).some((a) => a.stacked_on === B && a.refs?.[0] === T), 'merge records it first');
+    assert.match(S.said(r), /it is stacked on b-01-base, which was closed done elsewhere, so b-01-base never merges as it is/);
+    assert.equal(S.statusRow(T).stacked_on?.state, 'superseded');
+    assert.deepEqual(S.findings(T), ['stacked-base-rejected']);
     assert.equal(S.onMain('web/a/x.js'), null, 'the base\'s own line is not on main');
   } finally { F.done(); }
 });
@@ -200,10 +200,10 @@ test('the Board says where the base stands: awaiting your check only while it do
     assert.doesNotMatch(F.sup(['status']), /merge ticket\/b-01-base/);
     // superseded, before unstack: not "ended" yet
     F.sup(['ticket', 'set', B, '--json', JSON.stringify({ superseded_by: R8 })]);
-    assert.equal(pill(F), 'stacked on b-01-base, base superseded: unstack needed');
+    assert.equal(pill(F), 'stacked on b-01-base, base never lands as it is: unstack needed');
     const sup = F.sup(['status', '--json']);
     assert.doesNotMatch(sup, /ended without/);
-    assert.match(S.said(S.merge(T, '--dry-run')), /its stack on b-01-base ends without b-01-base merging/);
+    assert.match(S.said(S.merge(T, '--dry-run')), /it is stacked on b-01-base, which was superseded by r-08-replace, so b-01-base never merges as it is/);
   } finally { F.done(); }
 });
 
@@ -227,7 +227,7 @@ test('passed, then merged: the pill follows, and once its branch holds the merge
   } finally { F.done(); }
 });
 
-test('unstacked for a superseded base, with no answer: the reason is recorded, and the stack opens again if the base comes back', () => {
+test('unstacked for a superseded base, with no answer: the reason is recorded, and the stack stays ended if the base comes back', () => {
   const S = fleet('stack-unstack-back');
   const { F } = S;
   try {
@@ -240,28 +240,26 @@ test('unstacked for a superseded base, with no answer: the reason is recorded, a
     assert.equal(act.unstack_reason, 'superseded');
     assert.equal(act.approved_by, undefined);
     assert.equal(S.statusRow(T).stacked_on, undefined);
-    // the base active again: the stack is open again, and so is its hold (unstack dropped it from depends_on)
     F.sup(['ticket', 'set', B, '--json', JSON.stringify({ superseded_by: null })]);
-    assert.equal(S.statusRow(T).stacked_on?.ticket, B);
-    assert.match(JSON.parse(F.sup(['ready', '--json'])).waiting.find((x) => x.id === T)?.why ?? '', /still stacked on b-01-base/);
+    assert.equal(S.statusRow(T).stacked_on, undefined, 'only a new start stacks it again');
   } finally { F.done(); }
 });
 
-test('a stack found only from the branch is recorded when its base is superseded, and ends on unstack', () => {
+test('a stack found only from the branch, its base superseded: merge records it and says unstack; unstacked, it owes the review that quotes what it carries', () => {
   const S = fleet('stack-derived-unstack');
   const { F } = S;
   try {
     const b = finished(S, B, { 'web/a/x.js': 'base work\n' });
     S.branch(T, b.head, { 'web/s/y.js': 'y\n' });
     F.sup(['ticket', 'set', B, '--json', JSON.stringify({ superseded_by: R8 })]);
-    assert.equal(acts(F).find((a) => a.stacked_on === B && a.refs?.[0] === T)?.stack_base, b.head, 'recorded before the supersede');
+    assert.match(S.said(S.merge(T, '--dry-run')), /it is stacked on b-01-base, which was superseded by r-08-replace, so b-01-base never merges as it is: the supervisor runs unstack s-02-stacked,/);
+    assert.equal(acts(F).find((a) => a.stacked_on === B && a.refs?.[0] === T)?.stack_base, b.head, 'recorded by merge');
     assert.equal(S.statusRow(T).stacked_on?.state, 'superseded');
     F.sup(['unstack', T]);
     assert.equal(S.statusRow(T).stacked_on, undefined, 'ended, though its branch still holds the base');
-    // its merge still owes the fresh review and refuses the base's content
     const r = S.said(S.merge(T, '--dry-run'));
-    assert.match(r, /its stack on b-01-base ends without b-01-base merging/);
-    assert.match(r, /it would land what b-01-base, a base it was stacked on, changed and main never got/);
+    assert.match(r, /its stack on b-01-base ended without b-01-base merging/);
+    assert.match(r, /stack: s-02-stacked carries \d+ lines? of b-01-base.*web\/a\/x\.js: \+"base work"/);
   } finally { F.done(); }
 });
 
@@ -272,7 +270,7 @@ test('a stack no record names is recorded by merge, and by worker <id>', () => {
     try {
       const b = finished(S, B, { 'web/a/x.js': 'base work\n' });
       S.branch(T, b.head, { 'web/s/y.js': 'y\n' });
-      if (how === 'merge') assert.match(S.said(S.merge(T, '--dry-run')), /it was stacked on b-01-base|depends on b-01-base/);
+      if (how === 'merge') assert.match(S.said(S.merge(T, '--dry-run')), /it is stacked on b-01-base, which hasn't merged/);
       else { F.g(['checkout', '-q', '--detach'], S.wts[T]); F.run(F.old, ['worker', T], failingTmux(S)); assert.match(prompt(F), /Stacked: this ticket's branch starts from ticket\/b-01-base/); }
       const rec = acts(F).filter((a) => a.stacked_on === B && a.refs?.[0] === T);
       assert.equal(rec.length, 1, `${how} records it`);
