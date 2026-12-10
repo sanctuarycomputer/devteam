@@ -2365,6 +2365,7 @@ async function setFleet(roots, mode) {
   const words = { park: 'Parking…', drain: 'Draining…', run: 'Resuming…' };
   for (const r of roots) { fleetBusy.set(r, { asking: words[mode] }); const it = items.get(r); unflash(`fleet:${it ? keyOf(it) : r}`); }
   paintOverview();
+  const refusals = [];
   await Promise.all(roots.map(async (r) => {
     const it = items.get(r);
     const res = it ? await fleetAsk(it, mode, roots.length > 1) : { ok: false, error: 'gone' };
@@ -2372,11 +2373,14 @@ async function setFleet(roots, mode) {
     if (res.ok) { fleetBusy.delete(r); fleetSet.set(r, { mode, until: Date.now() + 30000 }); unflash(key); } else {
       const error = res.error ?? 'it didn\'t work';
       fleetBusy.set(r, { error });
-      flash({ key, tone: 'error', text: `${it ? it.x.name : r}: ${error}`, clears: 'sticky' });
+      refusals.push({ key, tone: 'error', text: `${it ? it.x.name : r}: ${error}`, clears: 'sticky' });
     }
   }));
   await draw();
   paintOverview();
+  // the refusals show once the switch is drawn free again (post clears its busy in the same turn), so a
+  // press on what the flash names lands on a live button
+  for (const f of refusals) flash(f);
 }
 // ----- the Overview: every project on one page, to see at a glance that each is moving ----------
 // Each card is that project's own hello (its pulse), as text. A dashboard on an older kit sends no
