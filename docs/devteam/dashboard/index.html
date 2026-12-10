@@ -14804,7 +14804,8 @@ function thDraw({ view = false } = {}) {
   // the pane by its tab, its th and its HTML (the box Terminal moves in isn't HTML), so any change of th redraws it
   let html = '';
   try { html = sel === 'terminal' ? termBarHtml(TH.th) : inboxPaneHtml(); } catch (e) { console.error(e); html = `error: ${e}`; }
-  const key = `${sel}:${TH.th}:${html}`;
+  // (and This thread's by the thread it shows: another thread's card moves it, IT-2)
+  const key = `${sel}:${TH.th}:${TH.th === 'session' ? TERM.sessionT : ''}:${html}`;
   if (key !== TH.pane && (view || !tlHeld(pane))) { TH.pane = key; threadsTabs.render(sel, pane); askDraw(); }
   // a thread or a + draft shown in the panel wins on any filter: the card slot, not the Inbox
   const cur = sel === 'inbox' && !!thCurrent(), f = panelFilter(TH.th);

@@ -249,7 +249,7 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
   const startOn = async (what, draft, words) => {
     await soon(draft, `a thread about to start on ${what}`);
     await send(words);
-    const u = await until(() => turnLines().find((l) => l.text === words), `the turn on ${what} written`);
+    const u = await until(() => turnLines().find((l) => l.text === words), `the turn on ${what} written`).catch(async (e) => { throw new Error(`${e.message}; the page: ${J(await p.ev(`({ draft: TL.draft, open: TL.open, text: document.getElementById('tl-c-text')?.value, hidden: document.getElementById('tl-card').hidden, err: document.querySelector('#tl-card .tl-err, #tl-card [role=alert]')?.textContent ?? null, posts: (window.__posts || []).slice(-5) })`))}; the dashboard: ${d.out().slice(-1500)}`); });
     assert.ok(u.proof && typeof u.proof.sig === 'string', `the gateway signed it: ${J(u)}`);
     await until(() => typed().includes(words), `the turn on ${what} typed into its session`, 90000);
     return u;

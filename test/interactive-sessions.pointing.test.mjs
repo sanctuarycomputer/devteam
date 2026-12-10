@@ -238,17 +238,30 @@ test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: noT
     // their words cleared, and a key just now (a fresh floor): within its settle, still nothing, at 2 minutes held
     tmux(['send-keys', '-t', pane, 'C-u']);
     tmux(['set-option', '-p', '-t', pane, '@devteam-owner-floor', `${Date.now() + 1500} open`]);
-    wait(2500);
-    assert.doesNotMatch(typed(), /held under the floor|the next turn/, `nothing typed within the settle: ${typed()}`);
+    // and the owner's next turn within it lifts nothing either
+    ok(['thread', 'say', T, '--', 'within the settle']);
+    wait(1500);
+    assert.doesNotMatch(typed(), /held under the floor|the next turn|within the settle/, `nothing typed within the settle: ${typed()}`);
     // then each turn, alone, in order
-    assert.ok(until(() => /the next turn/.test(typed()), 60000), `typed: ${typed()}`);
+    assert.ok(until(() => /within the settle/.test(typed()), 60000), `typed: ${typed()}`);
     const lines = typed().split(/\r\n|\r|\n/).filter((l) => l.trim());
     assert.ok(lines.every((l) => !/half a line/.test(l)), `their words never sent: ${J(lines)}`);
-    const mine = lines.filter((l) => /held under the floor|the next turn/.test(l));
-    assert.equal(mine.length, 2, J(lines));
+    const mine = lines.filter((l) => /held under the floor|the next turn|within the settle/.test(l));
+    assert.equal(mine.length, 3, J(lines));
     assert.ok(mine.every((l) => l.startsWith(`[devteam thread ${T} turn u-`)), `each turn alone: ${J(mine)}`);
     assert.match(mine[0], /held under the floor/);
     assert.equal(tmux(['display', '-p', '-t', pane, '#{@devteam-owner-floor}']).stdout.trim(), '', 'the floor released');
+    // words in its box with no floor at all (typed in a terminal the kit doesn't watch): a turn is held, not
+    // typed after them, until they are cleared; then it arrives alone
+    wait(11000);
+    tmux(['send-keys', '-t', pane, '-l', 'other words']);
+    wait(500);
+    assert.match(ok(['thread', 'say', T, '--', 'after their words']), /someone's words are in its terminal's input box/);
+    wait(3000);
+    assert.doesNotMatch(typed(), /after their words|other words/, `nothing sent: ${typed()}`);
+    tmux(['send-keys', '-t', pane, 'C-u']);
+    assert.ok(until(() => /after their words/.test(typed()), 60000), `typed: ${typed()}`);
+    assert.ok(typed().split(/\r\n|\r|\n/).filter((l) => /after their words/.test(l)).every((l) => l.startsWith(`[devteam thread ${T} turn u-`) && !/other words/.test(l)), typed());
   });
 
   await t.test('sleep looks again under the typing lock: a turn typed while it waited for the lock keeps the window', async () => {
