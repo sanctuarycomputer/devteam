@@ -29873,6 +29873,8 @@ function collectMetrics(since, reviewsSince = 0) {
     const ask = p.goals.length ? `ask --goal ${p.goals[0]} …` : `ask … --links '[{"title":"The plan","ref":"plan/${p.feature}","path":"${projectRel}/log/${key}.jsonl"}]'`;
     if (p.waiting_on_supervisor.some((m) => m.kind === 'blocked') && !H.get(key)) add('medium', 'blocked-without-question', key, 'blocked with no open owner question naming it', `if it waits on the owner, ask on its goal (${ask}); otherwise answer its blocked message so it can move`);
   }
+  // a session ended since its last launch (sessionEndedAt, kit-1081) is down on purpose, not stale
+  const endedSinceLaunch = (name) => { const l = lastLaunches().get(name); return !!l && sessionEndedAt(name) >= l.at; };
   for (const id of ts.keys()) {
     const w = workerState(id);
     const wait = paneWaiting(id);
@@ -29884,7 +29886,7 @@ function collectMetrics(since, reviewsSince = 0) {
     const waitingOnSupervisor = openMsgs.some((m) => m.created_by === id);
     const exited = activeWorker(id) ? agentExited(id) : null;
     if (exited) add('high', 'agent-exited', id, exited.replace(/; resume it first$/, ''), `resume it: worker ${id} --resume (supervisor.md, recovery)`);
-    else if (activeWorker(id) && !inLine.has(id) && !['awaiting-word', 'blocked'].includes(w.phase) && !waitingOnOwner && !waitingOnSupervisor && w.minutes_silent > settings.stale_after_minutes && !isHeld(ts.get(id)) && !stoppedLaunch(id) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id))) && !backgroundWork(id, w.minutes_silent, settings)) add('high', 'stale-worker', id, ...(windowGone(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}) and ${sessionSuspended(id) ? 'it is suspended with no line held to wake it' : 'its tmux window is gone'}`, `resume it: worker ${id} --resume (supervisor.md, recovery)`] : [...(idleOnApiError(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), stopped on an API or network error`, `nudge it: send ${id} "the network dropped; carry on from where you were"`] : idleWithShell(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), idle at its prompt with a background shell still running${pastBackgroundCap(w.minutes_silent, settings) ? ` past background_work_max_hours (${backgroundWorkHours(settings)} h): a hung command, or a result it lost` : ' and nothing under it using CPU'}`, `nudge it: send ${id} "check your background shell's result and carry on" (an agent can lose the result across a compaction)`] : [`silent for ${w.minutes_silent} min (phase ${w.phase})`, 'check its pane; resume it (supervisor.md, recovery)'])]));
+    else if (activeWorker(id) && !inLine.has(id) && !['awaiting-word', 'blocked'].includes(w.phase) && !waitingOnOwner && !waitingOnSupervisor && w.minutes_silent > settings.stale_after_minutes && !isHeld(ts.get(id)) && !stoppedLaunch(id) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id))) && !backgroundWork(id, w.minutes_silent, settings) && !endedSinceLaunch(id)) add('high', 'stale-worker', id, ...(windowGone(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}) and ${sessionSuspended(id) ? 'it is suspended with no line held to wake it' : 'its tmux window is gone'}`, `resume it: worker ${id} --resume (supervisor.md, recovery)`] : [...(idleOnApiError(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), stopped on an API or network error`, `nudge it: send ${id} "the network dropped; carry on from where you were"`] : idleWithShell(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), idle at its prompt with a background shell still running${pastBackgroundCap(w.minutes_silent, settings) ? ` past background_work_max_hours (${backgroundWorkHours(settings)} h): a hung command, or a result it lost` : ' and nothing under it using CPU'}`, `nudge it: send ${id} "check your background shell's result and carry on" (an agent can lose the result across a compaction)`] : [`silent for ${w.minutes_silent} min (phase ${w.phase})`, 'check its pane; resume it (supervisor.md, recovery)'])]));
   }
   for (const p of planners()) {
     const who = `plan-${p.feature}`;
@@ -32393,7 +32395,12 @@ function plannerDown(p) {
   // is open or a line is held to wake it; after that its window is simply gone, and planner-gone says so
   if (!p.window && sessionSuspended(`plan-${p.feature}`) && (p.waiting_on_supervisor.length || p.waiting_on_owner.length || heldPending(suspendedHeldKey(`plan-${p.feature}`)))) return null;
   if (/no agent is running|has exited/.test(p.problem ?? '')) return { kind: 'agent-exited', why: 'its agent exited', sessionUp: true };
-  if (!p.window) return { kind: 'planner-gone', why: 'its window is gone', sessionUp: /^no tmux window/.test(p.problem ?? '') };
+  if (!p.window) {
+    // ended since its last launch (sessionEndedAt, kit-1081): down on purpose, not gone
+    const launched = lastLaunches().get(`plan-${p.feature}`);
+    if (launched && sessionEndedAt(`plan-${p.feature}`) >= launched.at) return null;
+    return { kind: 'planner-gone', why: 'its window is gone', sessionUp: /^no tmux window/.test(p.problem ?? '') };
+  }
   if (!p.waiting_on_supervisor.length && !p.waiting_on_owner.length && p.minutes_silent > loadSettings().stale_after_minutes && !paneBusy(`plan-${p.feature}`)) return { kind: 'stale-planner', why: `silent ${p.minutes_silent} min`, sessionUp: true };
   return null;
 }
@@ -34217,15 +34224,16 @@ function canvasSession({ C, ws, draining = () => false }) {
   // §7: a data message or a ping frame; the 31st in a second closes the connection
   // Messages are counted as they are read, so a server that stood still reads what came meanwhile all at
   // once: the time it stood still (a 250 ms beat that came late) is added to what each page may send, each
-  // stall's share for as long as it lasted and a second more, so many short ones never add up; a page
-  // that opened after the stall began has nothing to catch up on, and gets none.
+  // stall's share for as long as it lasted and a second more, so many short ones never add up. A page is owed
+  // only the part since it opened, when the loop was running: one that opened while the beat was overdue gets
+  // what came after (kit-1447), and one that opened after the stall has nothing to catch up on, and gets none.
   const BEAT = 250, JITTER = 50, STALL_MAX = 60000;
   let beatAt = performance.now();
   const beat = () => {
     const now = performance.now();
     const late = Math.min(now - beatAt - BEAT, STALL_MAX);
     beatAt = now;
-    if (late > JITTER) for (const c of conns) if (c.opened < now - late) c.credits.push({ n: Math.ceil(L.perSecond * late / 1000), until: now + late + 1000 });
+    if (late > JITTER) for (const c of conns) { const owed = Math.min(late, now - c.opened); if (owed > JITTER) c.credits.push({ n: Math.ceil(L.perSecond * owed / 1000), until: now + owed + 1000 }); }
   };
   if (L) setInterval(beat, BEAT).unref();
   const allowed = (c) => { const now = performance.now(); return c.credits.reduce((n, x) => n + (now < x.until ? x.n : 0), L.perSecond); };
