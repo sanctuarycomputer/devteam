@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-1gAKwjso6uRheIoqYwSMaYKD+TKxKokM6DurqqMhqpY='; style-src 'sha256-JSPtZ5R78Dn/uizI/hTh3Brb1pSvWTwVtabppCXPnng='; connect-src 'self'; img-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-sVh039+k8NDxfOI1Oyks92Fatn5pcy+Xh2UD19DwJCw='; style-src 'sha256-JSPtZ5R78Dn/uizI/hTh3Brb1pSvWTwVtabppCXPnng='; connect-src 'self'; img-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>Supervisor's browser</title>
@@ -111,6 +111,7 @@
   let pendingUrl = null;
   let wait = 500;
   let timer = 0;
+  let tries = 0; // each connect's number: only the latest one opens a socket
   let opened = false; // a socket has opened at least once
   let ended = false; // the server said bye: no reconnect until the owner asks
 
@@ -188,9 +189,18 @@
     }
   }
 
+  // The socket takes a key this page asks the server for, a fresh one each try (kit-883). No key (the
+  // server down or restarting) is an empty one: that socket is refused or fails, and its close tries again.
   function connect() {
     clearTimeout(timer);
-    const s = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/socket`);
+    const n = ++tries;
+    fetch('/key', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null).then((j) => {
+      if (n !== tries || ended) return;
+      openSocket(j && typeof j.k === 'string' && /^[0-9a-f]{64}$/.test(j.k) ? j.k : '');
+    });
+  }
+  function openSocket(k) {
+    const s = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/socket?k=${k}`);
     socket = s;
     drawnSeq = -1;
     // nothing held down on an earlier socket gets its up on this one

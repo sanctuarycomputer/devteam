@@ -11,10 +11,10 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { ecKeys } from './lib/jwk.mjs';
-import { canDrive } from './lib/chrome.mjs';
+import { canDrive, openChrome } from './lib/chrome.mjs';
 import { until, PORTS } from './lib/kit.mjs';
 import { PAGE, tmp, sleep, site, a, kitCli, browser, ok, alive, devWindows, readState, recFile, readRec, get, ws, isFrame, BUTTON, within, view, s1, liveState, running, dashboard, viewer, onRecord, viewKey } from './lib/browser-view-fixture.mjs';
-import { dsite, dialogsFile, up, isDialog, release, heldDialog, pageGot } from './lib/browser-dialogs-fixture.mjs';
+import { dsite, other, dialogsFile, up, s1Close, isDialog, hold, release, heldDialog, pageGot } from './lib/browser-dialogs-fixture.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
 const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
@@ -241,6 +241,8 @@ test('G1 through the real gateway with a passkey session', opts, async () => {
     assert.equal(page.status, 200, page.body.toString().slice(0, 300));
     assert.ok(page.body.equals(PAGE), 'browser.html through the gateway');
     const t0 = Date.now();
+    // the page's key, asked for through the gateway as the page asks (kit-883)
+    assert.match(await viewKey(gw.port, { host, cookie: gw.cookie }) ?? '', /^[0-9a-f]{64}$/, 'a key through the gateway');
     const c = await ws(gw.port, { host, origin: `http://${host}`, cookie: gw.cookie });
     assert.equal(c.status, 101, c.head.split('\r\n')[0]);
     await c.wait(isFrame, Math.max(1, 2000 - (Date.now() - t0)));
@@ -320,6 +322,62 @@ test('O3 such a socket can\'t answer a held dialog; the owner\'s page, connectin
     await pageGot('false');
     o.close();
   } finally { await release(qid); }
+});
+
+test('O4 the owner\'s page, reloaded, reopened, and kept open while the daemon restarts, connects again and answers a held dialog', opts, async () => {
+  await dialogsUp();
+  s1Close();
+  await sleep(300);
+  const chrome = await openChrome();
+  try {
+    const origin = `http://127.0.0.1:${readState(a).view_port}`;
+    const live = async (p, what) => {
+      await within(30000, () => p.ev(`location.origin === ${JSON.stringify(origin)} && document.readyState === 'complete' && !window.__kit883old`).catch(() => false), `${what}: loaded`);
+      // Live, and still Live a second later: a bye after the open (another window has the view) hides the chip
+      const isLive = () => p.ev(`!document.getElementById('chip').hidden && document.getElementById('chip').textContent === 'Live'`).catch(() => false);
+      await within(10000, isLive, `${what}: Live`);
+      await sleep(1000);
+      assert.equal(await isLive(), true, `${what}: still Live`);
+    };
+    const p = await chrome.newPage();
+    await p.send('Page.enable');
+    await p.send('Page.navigate', { url: `${origin}/` });
+    await live(p, 'opened');
+    await p.ev('window.__kit883old = true');
+    await p.send('Page.reload', {});
+    await live(p, 'reloaded');
+    // the tab closed, as the owner closes it, not only this test's DevTools socket to it
+    await p.send('Page.close').catch(() => {});
+    p.close();
+    await sleep(500);
+    const q = await chrome.newPage();
+    await q.send('Page.enable');
+    await q.send('Page.navigate', { url: `${origin}/` });
+    await live(q, 'reopened');
+    // the daemon gone under the open page and brought back on its record's port: while it is down the
+    // page's /key requests fail, and it keeps trying until one is answered (spec A12)
+    const s = readState(a);
+    process.kill(s.daemon_pid, 'SIGTERM');
+    await until(() => !alive(s.daemon_pid) && !alive(s.chrome_pid), 'the daemon gone');
+    assert.ok(fs.existsSync(recFile(a, view.name)), 'the record is kept');
+    const back = await kitCli(a, ['preview', 'start', view.name], { DEVTEAM_TEST_BROWSER_ALLOW: `${site.port},${dsite.address().port},${other.address().port}` });
+    assert.equal(back.status, 0, back.err || back.out);
+    assert.equal(readState(a).view_port, s.view_port, 'the same port');
+    await within(20000, () => q.ev(`!document.getElementById('chip').hidden && document.getElementById('chip').textContent === 'Live' && !document.getElementById('area').classList.contains('down')`).catch(() => false), 'the open page Live again after the restart');
+    dsite.go = false;
+    dsite.answered = null;
+    await ok(a, ['open', `${dsite.origin}/hconfirm`]);
+    const qid = await hold();
+    try {
+      dsite.go = true;
+      await within(8000, () => q.ev(`document.getElementById('ask').open`), 'the dialog in the reopened page');
+      await within(5000, () => q.ev(`!document.getElementById('ask-yes').disabled`), 'OK armed');
+      const r = await q.ev(`(() => { const b = document.getElementById('ask-yes').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+      for (const type of ['mousePressed', 'mouseReleased']) await q.send('Input.dispatchMouseEvent', { type, ...r, button: 'left', clickCount: 1 });
+      await pageGot('true');
+    } finally { await release(qid); }
+    q.close();
+  } finally { await chrome.close(); }
 });
 
 test('G3 through the gateway, the owner\'s session without the page\'s key is refused', opts, async () => {
