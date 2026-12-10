@@ -11,6 +11,7 @@ import path from 'node:path';
 import { hasTmux, write, review } from './lib/kit.mjs';
 import { fleet } from './lib/stack-fleet.mjs';
 import { readyInHome, recordsFixture } from './lib/multirepo-home-fixture.mjs';
+import { lander } from './lib/done-elsewhere.mjs';
 
 test('a dependent stacks only on a finished dependency that waits on nothing but an open owner question', () => {
   const S = fleet('stack-ready');
@@ -219,5 +220,54 @@ test('a base whose records are in home is never stacked on', () => {
     assert.equal(F.runIn(F.old, ['check-ticket', id], SUP).status, 0, 'check-ticket passes it');
     const r = JSON.parse(F.okIn(F.old, ['ready', '--json'], SUP)).ready.find((x) => x.id === 'console-02-top');
     assert.equal(r, undefined, 'records in home: not a stack base');
+  } finally { F.done(); }
+});
+
+// main's ready (readyData, shared with auto-start) with --plan-ahead and landedSha: a stacked ticket is
+// one row, waits like a build row for any running ticket but its base, and a dependency closed done
+// elsewhere counts as landed for stacking, as it does for the dependents.
+test('a stacked row is one row under --plan-ahead, waits on an overlapping running ticket, and reads done-elsewhere as landed', () => {
+  const S = fleet('stack-main-ready');
+  const { F } = S;
+  const land = lander(F);
+  const ahead = (id) => JSON.parse(F.sup(['ready', '--plan-ahead', '--json'])).ready.filter((r) => r.id === id).map((r) => r.mode);
+  const elsewhere = (id, file) => F.sup(['ticket', 'done-elsewhere', id, '--commit', land(`${id} built elsewhere`, file), '--reason', 'a chore built it']);
+  try {
+    const head = S.branch('b-01-base', 'origin/main', { 'web/a/x.js': 'x\n' });
+    S.phase('b-01-base', null, 'starting'); S.phase('b-01-base', 'starting', 'build'); S.phase('b-01-base', 'build', 'awaiting-word');
+    S.approve('b-01-base');
+    assert.deepEqual(ahead('s-02-stacked'), ['plan-ahead'], 'its base waits on no owner: plan-ahead only');
+    const q = S.ask('b-01-base');
+    assert.deepEqual(ahead('s-02-stacked'), ['stacked'], 'one row, stacked, never also plan-ahead');
+    assert.deepEqual(ahead('x-04-two'), ['plan-ahead'], 'two unmerged dependencies: plan-ahead, not stacked');
+    // a running ticket other than its base whose touches overlap its own holds it, as for a build row
+    F.sup(['ticket', 'set', 'c-03-other', '--json', JSON.stringify({ touches: ['lib/c/**', 'web/s/**'] })]);
+    S.phase('c-03-other', null, 'starting'); S.phase('c-03-other', 'starting', 'build');
+    assert.deepEqual(S.row('s-02-stacked')?.overlaps_active, ['c-03-other'], 'its base excused, never another running ticket');
+    S.phase('c-03-other', 'build', 'done');
+    assert.equal(S.row('s-02-stacked')?.overlaps_active, undefined);
+    // a dependency closed done elsewhere is landed: one open dependency left, and a base standing on main
+    elsewhere('c-03-other', 'lib/c/z.js');
+    assert.equal(S.row('x-04-two')?.mode, 'stacked', 'its other dependency landed elsewhere: one base left');
+    S.branch('g-06-mid', 'origin/main', { 'web/g/z.js': 'z\n' });
+    S.approve('g-06-mid');
+    S.phase('g-06-mid', null, 'starting'); S.phase('g-06-mid', 'starting', 'build'); S.phase('g-06-mid', 'build', 'awaiting-word');
+    S.ask('g-06-mid');
+    assert.equal(S.row('h-07-top')?.stacked_on, 'g-06-mid', 'its base\'s own dependency landed elsewhere: depth 0, so it stacks');
+    // the base itself closed done elsewhere: landed, so the stacked ticket must hold main's commit
+    S.madeStacked('s-02-stacked', 'b-01-base', head);
+    S.branch('s-02-stacked', head, { 'web/s/y.js': 'y\n' });
+    S.phase('s-02-stacked', null, 'starting'); S.phase('s-02-stacked', 'starting', 'build');
+    S.approve('s-02-stacked');
+    S.phase('b-01-base', 'awaiting-word', 'done');
+    elsewhere('b-01-base', 'web/a/x.js');
+    assert.deepEqual(S.statusRow('s-02-stacked').stacked_on.flags, ['stacked-base-landed']);
+    assert.deepEqual(S.findings('s-02-stacked'), ['stacked-base-landed']);
+    const m = S.merge('s-02-stacked');
+    assert.notEqual(m.status, 0);
+    assert.match(S.said(m), /stacked on b-01-base, which has merged, and [0-9a-f]{12} doesn't hold that merge/);
+    const u = F.run(F.old, ['unstack', 's-02-stacked', '--answer', q], S.SUP);
+    assert.notEqual(u.status, 0);
+    assert.match(S.said(u), /b-01-base, its stack base, has merged/);
   } finally { F.done(); }
 });

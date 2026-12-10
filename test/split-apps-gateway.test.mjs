@@ -525,7 +525,7 @@ test('S3: a path with no file, any method but GET, and anything signed out answe
 });
 
 // every reserved name and each family with a subpath, with files planted in the build
-const PLANTED = ['box.json', 'instances.json', 'alpha.json', 'memory.json', 'manifest.webmanifest', 'sw.js', 'token', 'build', 'public/x.txt', 'public/index.html', 'Public/x.txt', 'PUBLIC/x.txt', 'operator/x.txt', 'push/x.txt', 'auth/x.txt', 'api/x', 'upload/x.txt', 'w/x.txt', 'dev/index.html', 'next/x.txt', 'next/index.html', 'c/x', '.devteam/lens'];
+const PLANTED = ['box.json', 'instances.json', 'alpha.json', 'memory.json', 'box-health.json/x.txt', 'manifest.webmanifest', 'sw.js', 'token', 'build', 'public/x.txt', 'public/index.html', 'Public/x.txt', 'PUBLIC/x.txt', 'operator/x.txt', 'push/x.txt', 'auth/x.txt', 'api/x', 'upload/x.txt', 'w/x.txt', 'dev/index.html', 'next/x.txt', 'next/index.html', 'c/x', '.devteam/lens'];
 const shadowBuild = once(() => build((d) => {
   for (const f of PLANTED) { fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); fs.writeFileSync(path.join(d, f), `SHADOW ${f}\n`); }
 }));

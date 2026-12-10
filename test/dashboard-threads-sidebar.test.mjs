@@ -50,9 +50,12 @@ test('a peek and a thread over a reload', { skip: SKIP, timeout: 300000 }, async
   const { p, soon, reload } = await open(t, F, '#board');
   await soon(`!!document.querySelector('#board [data-ticket="${TK}"]')`, 'the ticket on Board');
 
-  // a ticket's peek over Board; the panel opened from #tt-peek and A opened in it: no entry, the page under it changed
+  // a ticket's peek over Board; the panel opened from #tt-peek and A opened in it: no entry, the page under it changed.
+  // The legacy head #ticket/<TK> is rewritten to Board's head plus p; the panel's th and t join the page's head, p last
+  // (kit-268)
+  const tkp = `p=${encodeURIComponent(`ticket/${TK}`)}`;
   await p.ev(`location.hash = '#ticket/${TK}'; void 0`);
-  await soon(PEEK, 'the peek');
+  await soon(`${PEEK} && location.hash === '#board?${tkp}'`, 'the peek');
   const len = await p.ev('history.length');
   await soon("getComputedStyle(document.getElementById('tt-peek')).visibility === 'visible'", '#tt-peek shown');
   await p.click('#tt-peek');
@@ -63,19 +66,19 @@ test('a peek and a thread over a reload', { skip: SKIP, timeout: 300000 }, async
   await soon(STEADY(`#tl-list [data-tl-open="${A}"]`), `A's row at rest`);
   await p.click(`#tl-list [data-tl-open="${A}"]`);
   await soon(`${IN_PANEL(A)} && history.state?.page === '#board?th=threads&t=${A}'`, 'A in the panel, under the peek');
-  assert.deepEqual(await p.ev(`[location.hash, history.length, ${PEEK}]`), [`#ticket/${TK}`, len, true], 'the peek still open, no entry added (Review Focus 2)');
+  assert.deepEqual(await p.ev(`[location.hash, history.length, ${PEEK}]`), [`#board?th=threads&t=${A}&${tkp}`, len, true], 'the peek still open, no entry added (Review Focus 2)');
   assert.equal(await p.ev(STORE), JSON.stringify({ th: 'threads', t: A }), 'remembered under the peek');
 
   // Back and Forward through it: the entry below shows its own keys; the peek's entry keeps th and t
   await p.ev('history.back()');
   await soon(`location.hash === '#board' && ${NO_PEEK} && !${IS_OPEN}`, 'Back: Board, its own keys');
   await p.ev('history.forward()');
-  await soon(`location.hash === '#ticket/${TK}' && ${PEEK} && ${IN_PANEL(A)} && history.state?.page === '#board?th=threads&t=${A}'`, 'Forward: the peek, the panel on A');
+  await soon(`location.hash === '#board?th=threads&t=${A}&${tkp}' && ${PEEK} && ${IN_PANEL(A)} && history.state?.page === '#board?th=threads&t=${A}'`, 'Forward: the peek, the panel on A');
   assert.equal(await p.ev('history.length'), len, 'no entry stacked');
 
   // AC6: a reload keeps the peek over Board and the panel on A; closing the peek leaves #board?th=threads&t=<A>
   await reload();
-  await soon(`location.hash === '#ticket/${TK}' && ${PEEK} && ${IN_PANEL(A)} && document.querySelector('main.page > section[data-page="board"]').classList.contains('on')`, 'reloaded: the peek over Board, A in the panel');
+  await soon(`location.hash === '#board?th=threads&t=${A}&${tkp}' && ${PEEK} && ${IN_PANEL(A)} && document.querySelector('main.page > section[data-page="board"]').classList.contains('on')`, 'reloaded: the peek over Board, A in the panel');
   await p.click('#drawer-close');
   await soon(`${NO_PEEK} && location.hash === '#board?th=threads&t=${A}' && ${IN_PANEL(A)}`, 'the peek closed, the panel still on A');
 
@@ -116,13 +119,18 @@ test('with the viewer', { skip: SKIP, timeout: 600000 }, async (t) => {
   F.sup(['ticket', 'add', TK, '--json', JSON.stringify({ title: 'Tidy the docs', feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['docs/**'], done_when: ['the docs check passes in CI'], notes: 'n' })]);
   const { p, soon, size, reload } = await open(t, F, '#overview');
   const AV = '#artifact/main/viewer-mock';
+  // the viewer's own head (kit-273): its p, last, on the head of the page under it
+  const AV_P = encodeURIComponent('artifact/main/viewer-mock');
   const probe = "document.getElementById('av-right-probe').getBoundingClientRect().width";
   await p.ev("(() => { const d = document.createElement('div'); d.id = 'av-right-probe'; d.style.cssText = 'position: fixed; left: 0; top: 0; height: 1px; width: var(--av-right, 0px); pointer-events: none'; document.body.append(d); return true; })()");
   assert.equal(await p.ev(probe), 0, '--av-right unset with the panel closed');
 
   // the viewer up: #tt-peek at the window's top right, above it; .tt hidden; the viewer has no Inbox button
+  // the legacy head (kit-273): the old head assigned in the running page lands on its p over #overview, in place
+  const n0 = await p.ev('history.length');
   await p.ev(`location.hash = '${AV}'; void 0`);
   await soon(VIEWER_UP, 'the viewer up, av-open set');
+  assert.deepEqual(await p.ev('[location.hash, history.length]'), [`#overview?p=${AV_P}`, n0 + 1], "the old head lands on #overview?p=, one entry (the assignment's own), none from the rewrite");
   await soon(MIRROR_SHOWN, '#tt-peek shown above the viewer');
   let m = await p.ev(MIRROR);
   assert.ok(m.hit, 'the element at its centre is #tt-peek');
@@ -134,20 +142,20 @@ test('with the viewer', { skip: SKIP, timeout: 600000 }, async (t) => {
   // the backdrop: #scrim's background is --backdrop
   assert.equal(await p.ev("(() => { const d = document.createElement('div'); d.style.background = 'var(--backdrop)'; document.body.append(d); const v = getComputedStyle(d).backgroundColor; d.remove(); return getComputedStyle(document.getElementById('scrim')).backgroundColor === v && v !== 'rgba(0, 0, 0, 0)'; })()"), true, "#scrim's background is --backdrop");
 
-  // pressed: the panel above the viewer, the viewer still up, #artifact/… still the hash
+  // pressed: the panel above the viewer, the viewer still up, its p still in the hash
   await p.click('#tt-peek');
   await soon(`${AT_REST} && history.state?.page === '#overview?th=inbox'`, 'the panel over the viewer, on Inbox');
   // kit-712: th=threads from the filter's press (was th=open from the tab), kept by the row opened from it
   await p.click('#th-pane .seg [data-thf="threads"]');
   await soon(`${AT_REST} && history.state?.page === '#overview?th=threads' && !!${ROW(A)}`, 'the panel over the viewer');
-  assert.deepEqual(await p.ev(`[location.hash, ${VIEWER_UP}]`), [AV, true], 'the viewer still open');
+  assert.deepEqual(await p.ev(`[location.hash, ${VIEWER_UP}]`), [`#overview?th=threads&p=${AV_P}`, true], 'the viewer still open');
   const inPanel = await p.ev("(() => { const r = document.getElementById('threads').getBoundingClientRect(); return !!document.elementFromPoint(r.left + 60, r.top + 300)?.closest('#threads'); })()");
   assert.ok(inPanel, 'a point in the panel is the panel');
   assert.equal(await p.ev(probe), 396, '--av-right: --threads-w + 16px while open above 900px');
   // a thread opened in the panel under the viewer, then the viewer closed: its page head keeps th and t (spec §2.5)
   await soon(STEADY(`#tl-list [data-tl-open="${A}"]`), `A's row at rest`);
   await p.click(`#tl-list [data-tl-open="${A}"]`);
-  await soon(`${IN_PANEL(A)} && history.state?.page === '#overview?th=threads&t=${A}' && location.hash === '${AV}'`, 'A in the panel, under the viewer');
+  await soon(`${IN_PANEL(A)} && history.state?.page === '#overview?th=threads&t=${A}' && location.hash === '#overview?th=threads&t=${A}&p=${AV_P}'`, 'A in the panel, under the viewer');
   await p.clickAt(10, 450);
   await soon(`document.getElementById('artifact-view').hidden && !document.body.classList.contains('av-open') && location.hash === '#overview?th=threads&t=${A}' && ${IN_PANEL(A)}`, 'the viewer closed: the page head carries th and t, A still in the panel');
   await soon(AT_REST, 'the panel at rest');
@@ -172,7 +180,7 @@ test('with the viewer', { skip: SKIP, timeout: 600000 }, async (t) => {
 
   // the viewer opened over the peek: #tt-peek at the window's top right, not beside the peek
   await soon(MIRROR_SHOWN, '#tt-peek beside the peek again');
-  await p.ev(`location.hash = '${AV}'; void 0`);
+  await p.ev(`location.hash = '#overview?p=${AV_P}'; void 0`);
   await soon(`${VIEWER_UP} && document.body.classList.contains('peek-open')`, 'the viewer over the peek');
   await soon(`(() => { const r = document.getElementById('tt-peek').getBoundingClientRect(); return Math.abs(innerWidth - r.right - 16) <= 1; })()`, '#tt-peek moved to the top right');
   m = await p.ev(MIRROR);
@@ -191,7 +199,7 @@ test('with the viewer', { skip: SKIP, timeout: 600000 }, async (t) => {
   await p.click('#th-close');
   await soon(`!${IS_OPEN}`, 'closed');
   await reload();
-  await p.ev(`location.hash = '${AV}'; void 0`);
+  await p.ev(`location.hash = '#overview?p=${AV_P}'; void 0`);
   await soon(VIEWER_UP, 'the viewer up at 720');
   const small = await p.ev(`(() => { ${SEEN_FN} const c = document.getElementById('av-close').getBoundingClientRect(); return { mirror: seen(document.getElementById('tt-peek')), close: !!document.elementFromPoint(c.left + c.width / 2, c.top + c.height / 2)?.closest('#av-close') }; })()`);
   assert.deepEqual(small, { mirror: false, close: true }, '#tt-peek hidden, #av-close not covered');

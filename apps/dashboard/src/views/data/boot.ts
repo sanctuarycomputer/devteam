@@ -206,7 +206,8 @@ export function bootData() {
   // panel's boot, which runs before this one, queues that loop; a press the loop swallows is then never seen here
   queueMicrotask(() => {
     window.addEventListener('pointerdown', (e: Loose) => { PRESSED = Date.now(); if (picker(e)) PICKING = Date.now(); }, true);
-    for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => setTimeout(() => { PRESSED = 0; drawHeld(); }, 0), true);
+    // a timer run late, after the next press began, ends only its own press's hold
+    for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => { const mine = PRESSED; setTimeout(() => { if (PRESSED === mine) PRESSED = 0; drawHeld(); }, 0); }, true);
   });
   document.addEventListener('keydown', (e: Loose) => { if (picker(e)) PICKING = Date.now(); }, true);
   document.addEventListener('change', () => { PICKING = 0; letGo(); }, true);
@@ -299,12 +300,13 @@ export function bootData() {
     const fg = ev.target.closest('[data-forget]');
     if (fg) {
       const slug = fg.dataset.forget;
-      if (!fg.classList.contains('confirm')) { fg.classList.add('confirm'); fg.textContent = 'Confirm forget'; setTimeout(() => { fg.classList.remove('confirm'); fg.textContent = 'Forget'; }, 6000); return; }
+      // its own words come back (the viewer's tile reads "Private · Forget", with its icon)
+      if (!fg.classList.contains('confirm')) { fg.dataset.was ??= fg.innerHTML; fg.classList.add('confirm'); fg.textContent = 'Confirm forget'; setTimeout(() => { fg.classList.remove('confirm'); fg.innerHTML = fg.dataset.was; }, 6000); return; }
       fg.classList.remove('confirm');
       press(`pub:${slug}`, {
         build: () => ({ action: 'artifact-publish', body: { op: 'unpublish', slug } }),
         apply: () => { fg.disabled = true; fg.textContent = 'Forgotten'; },
-        restore: () => { const b = document.querySelector(`[data-forget="${CSS.escape(slug)}"]`); if (b) { (b as Loose).disabled = false; b.textContent = 'Forget'; } },
+        restore: () => { const b = document.querySelector(`[data-forget="${CSS.escape(slug)}"]`); if (b) { (b as Loose).disabled = false; b.innerHTML = (b as Loose).dataset.was ?? 'Forget'; } },
         errId: `pub-${slug}`,
       });
       return;

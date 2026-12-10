@@ -1,6 +1,7 @@
 {
   "file": "test/fixtures/artifact-viewer/harness.mjs",
-  "ticket": "kit-1007-dashboard-e2e",
+  "ticket": "kit-273-viewer-permalinks",
   "sha256": "27257793b85ab08e11c7b034698e395c8ae3815d043c80aba56ec5f238543824",
-  "source_sha256": "eeabd584ede6a2561066a518f631e4f02740ab521fe5551fb4fbda9bee0c173b"
+  "source_sha256": "01f27bcf3f3a5d97cc29e3148e8a20098fdaff46d1e9cbded4974a96a7708e3b",
+  "note": "kit-273-viewer-permalinks: the source opens its viewers on their own heads (#library?p=…); the tree's copy left as main has it: the app's router opens a viewer only from the old head (apps/dashboard/src/views/data/router.ts), and this ticket changes nothing under apps/; the app's port is a follow-up. Before: kit-1007-dashboard-e2e"
 }

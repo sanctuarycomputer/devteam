@@ -333,6 +333,16 @@ export function ownerSettingSignature(privateKeyPem, port, body, ts = Date.now()
   const msg = Buffer.from(`devteam-owner-setting-v1\n${port}\n${ts}\n${nonce}\n${crypto.createHash('sha256').update(body).digest('hex')}`);
   return { 'x-devteam-gateway-ts': String(ts), 'x-devteam-gateway-nonce': nonce, 'x-devteam-gateway-sig': b64u(crypto.sign(null, msg, crypto.createPrivateKey(privateKeyPem))) };
 }
+// The same for the owner's own turn in one of an instance's threads (/api/thread-say, /api/thread-new;
+// interactive threads IT-1): its own name, and the signer's role in the signed bytes, so the proof the
+// kit keeps on the turn line says whose press it was. Signed only for the box's owner; anyone else's
+// turn goes on unsigned.
+// fields: lines a later ticket binds into the signed bytes after the role (IT-3's `merge:<pr> <sha>`),
+// one per line; none, the default, signs the v1 bytes unchanged
+export function ownerTurnSignature(privateKeyPem, port, body, ts = Date.now(), nonce = b64u(crypto.randomBytes(24)), fields = []) {
+  const msg = Buffer.from(`devteam-owner-turn-v1\n${port}\nowner\n${fields.map((f) => `${f}\n`).join('')}${ts}\n${nonce}\n${crypto.createHash('sha256').update(body).digest('hex')}`);
+  return { 'x-devteam-gateway-ts': String(ts), 'x-devteam-gateway-nonce': nonce, 'x-devteam-gateway-sig': b64u(crypto.sign(null, msg, crypto.createPrivateKey(privateKeyPem))) };
+}
 // The same for the owner's terminal posts on an instance's dashboard (terminal@1 §3): keys under
 // devteam-term-keys-v1 and the shell's open under devteam-term-open-v1, each naming its which, so a
 // signature for one route, or one which, is never good for another, nor for a pane answer or a setting.
@@ -459,19 +469,23 @@ export function previewLinks(list, ports, ownPort, ttydPort = 7681) {
         seen.add(p.name);
         const row = { port, instance: Number(x.port), root: x.root, project: previewCap(p.project, PREVIEW_CAPS.project), session: previewCap(p.session, PREVIEW_CAPS.session), label: previewCap(p.label, PREVIEW_CAPS.label), run: p.run === true };
         const listers = byDevPort.get(port) ?? byDevPort.set(port, new Map()).get(port);
-        if (!listers.has(row.instance)) listers.set(row.instance, { root: row.root, project: row.project, port });
+        // a shared port's claimant: every name its instance lists on the port, so a stop covers them all
+        if (!listers.has(row.instance)) listers.set(row.instance, { root: row.root, project: row.project, port, names: [p.name], why: 'port' });
+        else if (!listers.get(row.instance).names.includes(p.name)) listers.get(row.instance).names.push(p.name);
         const had = links.get(p.name);
         if (!had) links.set(p.name, row);
         else {
-          const claimants = (had.ambiguous ?? [{ root: had.root, project: had.project, port: had.port }]).concat({ root: row.root, project: row.project, port: row.port }).sort((a, b) => a.root.localeCompare(b.root) || a.port - b.port);
+          const claimants = (had.ambiguous ?? [{ root: had.root, project: had.project, port: had.port, name: p.name, why: 'name' }]).concat({ root: row.root, project: row.project, port: row.port, name: p.name, why: 'name' }).sort((a, b) => a.root.localeCompare(b.root) || a.port - b.port);
           links.set(p.name, { ambiguous: claimants });
         }
       } catch {}
     }
   }
+  // Each claimant says what clashed: one name two instances list ('name', with that name), or one dev
+  // port listed under names of their own ('port', with every name its instance lists there).
   for (const [n, link] of links) {
     const listers = link.ambiguous ? null : byDevPort.get(link.port);
-    if (listers && listers.size > 1) links.set(n, { ambiguous: [...listers.values()].sort((a, b) => a.root.localeCompare(b.root) || a.port - b.port) });
+    if (listers && listers.size > 1) links.set(n, { ambiguous: [...listers.values()].map((c) => ({ ...c, names: [...c.names] })).sort((a, b) => a.root.localeCompare(b.root) || a.port - b.port) });
   }
   return links;
 }
@@ -911,6 +925,9 @@ export const ARTIFACT_MAX = 25 * 1024 * 1024;
 const MANIFEST_KEYS = ['public', 'project', 'slug', 'title', 'summary', 'root', 'tree', 'files', 'recorded'];
 const hex256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 // at most n of fn at a time, the answers in the items' order
+// A private artifact's artifact.json (the kit's "private": true): the box never publishes it, read from
+// the bytes it fetched, whatever the instance's manifest said. Anything but false counts as private.
+export const privateBytes = (buf) => { try { const j = JSON.parse(buf.toString('utf8')); return !!j && typeof j === 'object' && Object.hasOwn(j, 'private') && j.private !== false; } catch { return false; } };
 async function mapPool(items, n, fn) { const out = new Array(items.length); let i = 0; await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k], k); } })); return out; }
 // The kit's canonical JSON: the owner confirms a manifest by its sha256, so both sides hash one text.
 export const canonicalJson = (v) => (Array.isArray(v) ? `[${v.map(canonicalJson).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(v[k])}`).join(',')}}` : JSON.stringify(v));
@@ -1256,16 +1273,199 @@ export function serveGatewayAsset(req, res, hub, policy) {
   return false;
 }
 
+/* client-metadata start */
+// hub-grant@1 §6 (test/contracts/hub-grant.md), the client-metadata fetch (kit-72), the gateway's
+// first way out of the box. createClientMetadata(opts) is the `clientMetadata` that hub-grant's
+// authorize calls when no test answer is given: async (url) => the client's metadata document, or
+// null for any failure, which hub-grant shows as its one fixed reason. Only a request with a live
+// session reaches it (§4, check 0). Its rules, in order: the URL (clientMetadataUrlProblem), the
+// cache, one fetch of a URL at a time and 4 in all, one lookup whose every address must be public
+// (clientMetadataAddressAllowed), a connection to the first of those addresses with TLS checked for
+// the URL's host, a 200 within 5 s of at most 5120 bytes, and the document (clientMetadataDocProblem).
+// The system's lookup is c-ares (resolve4, resolve6), off libuv's threadpool, cancelled at the end;
+// a fetch's slot is held until its lookup has ended. Test hooks, read from createGateway's opts:
+// clientMetadataResolve (async (host) => [{ address, family }], in place of the system's lookup), clientMetadataDial ((address, port) => { host, port }
+// that the socket really opens to, given the checked address) and clientMetadataCa (a PEM trusted
+// besides the system's roots); its clock is grantNow, as the grant server's is.
+const CLIENT_METADATA = { ms: 5000, tryMs: 2000, bytes: 5120, redirectUris: 10, nameBytes: 200, goodMs: 3600e3, badMs: 60e3, atOnce: 4, kept: 500 };
+const cmV4 = (ip) => ip.split('.').reduce((a, o) => a * 256 + Number(o), 0);
+const CM_V4_REFUSED = [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4]];
+const cmInV4 = (n, [base, bits]) => Math.floor(n / 2 ** (32 - bits)) === Math.floor(cmV4(base) / 2 ** (32 - bits));
+// an IPv6 address (a dotted IPv4 tail allowed) as a 128-bit BigInt
+function cmV6(ip) {
+  let s = ip;
+  const tail = /(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+  if (tail) { const n = cmV4(tail[1]); s = s.slice(0, -tail[1].length) + `${(n >>> 16).toString(16)}:${(n & 0xffff).toString(16)}`; }
+  const [head, rest] = s.split('::');
+  const a = head ? head.split(':') : [];
+  const b = rest !== undefined && rest !== '' ? rest.split(':') : [];
+  const parts = rest === undefined ? a : [...a, ...Array(8 - a.length - b.length).fill('0'), ...b];
+  return parts.reduce((x, h) => (x << 16n) + BigInt(parseInt(h, 16)), 0n);
+}
+const CM_V6_REFUSED = [['::', 128], ['::1', 128], ['::ffff:0:0', 96], ['64:ff9b::', 96], ['100::', 64], ['2001::', 23], ['2001:db8::', 32], ['3fff::', 20], ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8]];
+const cmInV6 = (n, [base, bits]) => (n >> BigInt(128 - bits)) === (cmV6(base) >> BigInt(128 - bits));
+// §6: may an address the client's host resolved to be fetched? public unicast only
+export function clientMetadataAddressAllowed(ip) {
+  const kind = net.isIP(String(ip ?? ''));
+  if (kind === 4) return ip !== '255.255.255.255' && !CM_V4_REFUSED.some((r) => cmInV4(cmV4(ip), r));
+  if (kind === 6) {
+    const n = cmV6(String(ip).toLowerCase().replace(/%.*$/, ''));
+    return cmInV6(n, ['2000::', 3]) && !CM_V6_REFUSED.some((r) => cmInV6(n, r));
+  }
+  return false;
+}
+// §6: why a client_id can't be fetched, or null: https, printable ASCII, no backslash, query,
+// fragment or user info, the host as URL parsing reads it, and a path other than / that §7's
+// raw-path rule passes (no dot segment, %2e, encoded slash or backslash, or doubled slash)
+export function clientMetadataUrlProblem(url) {
+  if (typeof url !== 'string' || !url.startsWith('https://')) return 'not an https URL';
+  if (/[^\x21-\x7e]/.test(url)) return 'a space, control or non-ASCII character';
+  if (/\\|%5c/i.test(url)) return 'a backslash';
+  if (url.includes('#')) return 'a fragment';
+  if (url.includes('?')) return 'a query';
+  const authority = /^https:\/\/([^/]*)/.exec(url)[1];
+  if (authority.includes('@')) return 'user info';
+  let u;
+  try { u = new URL(url); } catch { return 'not a URL'; }
+  const a = authority.toLowerCase();
+  if (u.protocol !== 'https:' || !u.hostname || (a !== u.host && a !== `${u.host}:443`)) return 'a host written in another form';
+  const raw = url.slice(8 + authority.length);
+  if (raw === '' || raw === '/') return 'no path';
+  if (/(^|\/)\.\.?(\/|$)/.test(raw) || /%2e/i.test(raw)) return 'a dot segment';
+  if (/%2f/i.test(raw)) return 'an encoded slash';
+  if (raw.includes('//')) return 'a doubled slash';
+  return null;
+}
+// §6: why a fetched document (parsed) is refused, or null
+export function clientMetadataDocProblem(url, doc) {
+  if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) return 'not a JSON object';
+  if (doc.client_id !== url) return 'client_id differs from the URL';
+  const r = doc.redirect_uris;
+  if (!Array.isArray(r) || r.length < 1 || r.length > CLIENT_METADATA.redirectUris) return 'redirect_uris is not 1 to 10 URIs';
+  if (!r.every((x) => typeof x === 'string' && (grantHttps(x) || grantListedLoopback(x)))) return 'a redirect URI is neither https nor loopback';
+  if (doc.client_name !== undefined && (typeof doc.client_name !== 'string' || Buffer.byteLength(doc.client_name) > CLIENT_METADATA.nameBytes)) return 'client_name is not a string of at most 200 bytes';
+  return null;
+}
+export function createClientMetadata(opts = {}) {
+  const now = () => (opts.grantNow ?? Date.now)();
+  const dial = opts.clientMetadataDial ?? ((address, port) => ({ host: address, port }));
+  // The system's lookup, without the hook: c-ares (resolve4 and resolve6 at once, 2 s a try, two
+  // tries), off libuv's threadpool, so a nameserver that never answers holds no thread the gateway's
+  // files need. onCancel(f) hands the fetch its cancel and says whether the fetch has already
+  // ended, in which case no query starts; else the fetch's end cancels both.
+  const systemLookup = async (host, onCancel) => {
+    const { default: dns } = await import('node:dns');
+    const r = new dns.promises.Resolver({ timeout: CLIENT_METADATA.tryMs, tries: 2 });
+    if (onCancel(() => r.cancel())) return [];
+    const got = await Promise.allSettled([r.resolve4(host), r.resolve6(host)]);
+    return got.flatMap((x, i) => (x.status === 'fulfilled' ? x.value.map((address) => ({ address, family: i ? 6 : 4 })) : []));
+  };
+  // by URL: { doc, until }, a document for an hour and a failure (null) for 60 s, the oldest dropped past 500
+  const cache = new Map();
+  const inFlight = new Map();
+  let active = 0;
+  // one fetch: { doc, settled }. doc is null on any failure, never what came back; settled is when
+  // its lookup has ended (answered, failed or cancelled), which may be after doc.
+  const fetchOnce = (url) => {
+    let settle;
+    const settled = new Promise((r) => { settle = r; });
+    const doc = new Promise((resolve) => {
+      const u = new URL(url);
+      const host = u.hostname.replace(/^\[|\]$/g, '');
+      const port = Number(u.port || 443);
+      let done = false;
+      let req = null;
+      let cancel = null;
+      // 5 s for the whole fetch, the lookup included, from here
+      const timer = setTimeout(() => finish(null), CLIENT_METADATA.ms);
+      function finish(v) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        cancel?.();
+        req?.destroy();
+        resolve(v);
+      }
+      (async () => {
+        // the host resolved once (an address in the URL is its own answer); every address public
+        const literal = net.isIP(host);
+        let found;
+        if (literal) {
+          settle();
+          found = [{ address: host, family: literal }];
+        } else {
+          const asked = opts.clientMetadataResolve ? opts.clientMetadataResolve(host) : systemLookup(host, (c) => { cancel = c; return done; });
+          Promise.resolve(asked).then(settle, settle);
+          found = await asked;
+        }
+        if (done) return;
+        if (!Array.isArray(found) || !found.length || !found.every((x) => clientMetadataAddressAllowed(x?.address))) return finish(null);
+        const [{ default: https }, { default: tls }] = await Promise.all([import('node:https'), import('node:tls')]);
+        if (done) return;
+        // the connection goes to the address checked; TLS is the URL's host's, never the address's.
+        // agent: false, a fresh agent: no proxy setting of the global agent applies, no socket is shared.
+        const to = dial(found[0].address, port);
+        req = https.request({
+          host: to.host, port: to.port, method: 'GET', path: u.pathname, agent: false,
+          servername: literal ? undefined : host,
+          checkServerIdentity: (_, cert) => tls.checkServerIdentity(host, cert),
+          ...(opts.clientMetadataCa ? { ca: [...tls.rootCertificates, opts.clientMetadataCa] } : {}),
+          headers: { host: u.host, accept: 'application/json' },
+        }, (res) => {
+          // a 200 only: a 3xx is never followed
+          if (res.statusCode !== 200) return finish(null);
+          const parts = [];
+          let n = 0;
+          res.on('data', (c) => {
+            n += c.length;
+            if (n > CLIENT_METADATA.bytes) return finish(null);
+            parts.push(c);
+          });
+          res.on('end', () => {
+            let d = null;
+            try { d = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { return finish(null); }
+            finish(clientMetadataDocProblem(url, d) ? null : d);
+          });
+          res.on('error', () => finish(null));
+        });
+        req.on('error', () => finish(null));
+        req.end();
+      })().catch(() => { settle(); finish(null); });
+    });
+    return { doc, settled };
+  };
+  return async function clientMetadata(url) {
+    if (clientMetadataUrlProblem(url)) return null;
+    const hit = cache.get(url);
+    if (hit && hit.until > now()) return hit.doc;
+    if (inFlight.has(url)) return inFlight.get(url);
+    if (active >= CLIENT_METADATA.atOnce) return null;
+    active++;
+    const { doc, settled } = fetchOnce(url);
+    const p = doc.then((d) => {
+      cache.delete(url);
+      cache.set(url, { doc: d, until: now() + (d ? CLIENT_METADATA.goodMs : CLIENT_METADATA.badMs) });
+      while (cache.size > CLIENT_METADATA.kept) cache.delete(cache.keys().next().value);
+      return d;
+    }).finally(() => { inFlight.delete(url); });
+    inFlight.set(url, p);
+    // the slot is given back once the lookup has ended too, so at most 4 lookups (8 c-ares queries) are ever out
+    Promise.all([p, settled]).finally(() => { active--; });
+    return p;
+  };
+}
+/* client-metadata end */
+
 /* hub-grant start */
 // hub-grant@1 (test/contracts/hub-grant.md), the gateway's authorization server (kit-71): its
 // metadata (§3), authorize with the consent page and a fresh passkey (§4), the label (§5), tokens
 // and refresh (§9), the person at each use (§10), revoke and the list, and the grants record in
-// state.json's top-level `grants` (§14). The client-metadata fetch (§6) and the bearer routes, the
-// mark and /mcp (§7, §8, §11, §13) are not here: createHubGrant's `lookup` and `isGrantToken` are
-// what the bearer routes call. Its rules follow the contract's fake (test/lib/hub-grant-fake.mjs).
-// Test hooks, read from createGateway's opts: grantNow (this server's clock) and clientMetadata
-// (async (url) => the client's metadata document or null; with none, every metadata-document
-// client gets the fixed reason).
+// state.json's top-level `grants` (§14). The client-metadata fetch (§6) is the region above; the
+// bearer routes, the mark and /mcp (§7, §8, §11, §13) are not here: createHubGrant's `lookup` and
+// `isGrantToken` are what the bearer routes call. Its rules follow the contract's fake
+// (test/lib/hub-grant-fake.mjs). Test hooks, read from createGateway's opts: grantNow (this
+// server's clock) and clientMetadata (async (url) => the client's metadata document or null, in
+// place of the fetch).
 const GRANT_SCOPES = ['hub:read', 'threads:write', 'mcp', 'bridge', 'owner:act'];
 // §7's first table: the audience each scope belongs to; owner:act to either
 const GRANT_AUDIENCE = { 'hub:read': 'root', 'threads:write': 'root', mcp: 'mcp', bridge: 'root', 'owner:act': 'either' };
@@ -1384,7 +1584,7 @@ export function hubGrantCarry(fromStamp, s) {
 export function createHubGrant(opts, deps) {
   const { PUB, store, sessionOf, asserted, holderOf, loginAt, doc, send, json, redirect, page, log } = deps;
   const now = () => (opts.grantNow ?? Date.now)();
-  const clientMetadata = opts.clientMetadata ?? null;
+  const clientMetadata = opts.clientMetadata ?? createClientMetadata(opts);
   const ROOT = `${PUB}/`;
   const MCP = `${PUB}/mcp`;
   const audienceKey = (r) => (r === ROOT ? 'root' : r === MCP ? 'mcp' : null);
@@ -1819,6 +2019,28 @@ export function createHubGrant(opts, deps) {
   return { owns, handle, lookup, isGrantToken };
 }
 /* hub-grant end */
+
+// a reading's or a sample's at as the hub writes it: UTC to the second, milliseconds or none, a real time
+const hubAtOk = (at) => { const t = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(at) ? Date.parse(at) : NaN; return Number.isFinite(t) && new Date(t).toISOString().slice(0, 19) === at.slice(0, 19); };
+const memoryParams = (search) => {
+  const keys = [...search.keys()];
+  const other = keys.find((k) => k !== 'since' && k !== 'after');
+  if (other !== undefined) return { error: 'only since and after are parameters of /memory.json' };
+  if (new Set(keys).size !== keys.length) return { error: 'give since and after once each' };
+  const since = search.get('since'), after = search.get('after');
+  const q = [];
+  if (since !== null) {
+    const m = /^(\d{1,3})([hd])$/.exec(since);
+    const hours = m ? Number(m[1]) * (m[2] === 'd' ? 24 : 1) : 0;
+    if (!m || hours < 1 || hours > 8 * 24) return { error: 'since should be hours or days, 1 to 3 digits then h or d, up to 8 days (24h, 8d)' };
+    q.push(`since=${since}`);
+  }
+  if (after !== null) {
+    if (!hubAtOk(after)) return { error: 'after should be a reading\'s at, YYYY-MM-DDTHH:MM:SSZ in UTC (milliseconds may follow the seconds)' };
+    q.push(`after=${encodeURIComponent(after)}`);
+  }
+  return { path: `/memory.json${q.length ? `?${q.join('&')}` : ''}` };
+};
 
 // --- the server ---------------------------------------------------------------------------------
 export function createGateway(opts = {}) {
@@ -2634,11 +2856,13 @@ export function createGateway(opts = {}) {
   // --- requests that look local to the kit, and its headers mapped back to the public names ---
   const HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'referer', 'forwarded', 'x-real-ip', 'true-client-ip', 'cf-connecting-ip']);
   // Who a request is and what it may see are the gateway's to say (kit-252): the browser's copies of
-  // x-devteam-person and x-devteam-level never pass, on any route.
-  const upstreamHeaders = (req, port, publicOrigin, { loopbackHost = '127.0.0.1' } = {}) => {
+  // x-devteam-person and x-devteam-level never pass, on any route; nor x-devteam-grant (hub-grant@1
+  // §8, §11). Authorization passes only to a preview or the terminal (keepAuth): from the box's host
+  // or a project's, no token reaches anything behind the gateway (§8).
+  const upstreamHeaders = (req, port, publicOrigin, { loopbackHost = '127.0.0.1', keepAuth = false } = {}) => {
     const h = {};
     // a name with a space before its colon is no header of ours, and older Nodes let one in
-    for (const [k, v] of Object.entries(req.headers)) if (k === k.trim() && !HOP.has(k) && !k.startsWith('x-forwarded-') && !k.startsWith('fly-') && !k.startsWith('rndr-') && !k.startsWith('render-') && k !== 'x-devteam-person' && k !== 'x-devteam-level') h[k] = v;
+    for (const [k, v] of Object.entries(req.headers)) if (k === k.trim() && !HOP.has(k) && !k.startsWith('x-forwarded-') && !k.startsWith('fly-') && !k.startsWith('rndr-') && !k.startsWith('render-') && k !== 'x-devteam-person' && k !== 'x-devteam-level' && k !== 'x-devteam-grant' && !k.startsWith('x-devteam-gateway-') && (keepAuth || k !== 'authorization')) h[k] = v;
     h.host = `${loopbackHost}:${port}`;
     if (req.headers.origin === publicOrigin) h.origin = `http://${loopbackHost}:${port}`;
     const rest = String(req.headers.cookie ?? '').split(';').map((p) => p.trim()).filter((p) => p && p.split('=')[0] !== COOKIE).join('; ');
@@ -2696,8 +2920,9 @@ export function createGateway(opts = {}) {
   // viewer: null, or for the viewer's page whether the wrapper's grant holds (viewerAncestors)
   // person: the session's x-devteam-person (personHeader), on a dashboard's request alone
   // level: the session's, sent beside the person (kit-250), never the browser's
-  const proxy = (req, res, { port, path: p, publicOrigin, cap, extra = null, viewer = null, person = null, level = 'full' }) => {
-    const up = http.request({ host: '127.0.0.1', port, method: req.method, path: p, headers: { ...upstreamHeaders(req, port, publicOrigin), ...(person ? { 'x-devteam-person': person, 'x-devteam-level': level } : {}) } }, (ur) => {
+  // grant: what a grant's request carries (bearerGate): the mark (hub-grant@1 §11)
+  const proxy = (req, res, { port, path: p, publicOrigin, cap, extra = null, viewer = null, person = null, level = 'full', grant = null }) => {
+    const up = http.request({ host: '127.0.0.1', port, method: req.method, path: p, headers: { ...upstreamHeaders(req, port, publicOrigin), ...(person ? { 'x-devteam-person': person, 'x-devteam-level': level } : {}), ...(grant ? grant.headers(port) : {}) } }, (ur) => {
       // Never kept: a page an agent served once on this name must not come back from the browser's
       // cache after a real dashboard has taken its port.
       const head = downstreamHeaders(ur.headers, cap, publicOrigin);
@@ -2720,6 +2945,10 @@ export function createGateway(opts = {}) {
   // The body is read whole (it is small) so its hash is what is signed; whatever signature headers
   // the browser sent are replaced.
   const SIGNED_POSTS = { '/api/pane-answer': paneSignature, '/api/owner-setting': ownerSettingSignature };
+  // The owner's own turns (IT-1): signed for the box's owner alone; anyone else's go on unsigned (with
+  // whatever signature headers they sent dropped, as upstreamHeaders drops them on every request), and
+  // the kit keeps such a turn as unsigned: it never settles an owner's-word question.
+  const OWNER_TURN_POSTS = new Set(['/api/thread-say', '/api/thread-new']);
   const signedPost = (req, res, port, publicOrigin, route, signer, person = null, level = 'full', { cap = 20000, cut = Infinity, leave = false, over = (extra) => send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }), extra) } = {}) => {
     const chunks = [];
     let size = 0;
@@ -2784,7 +3013,7 @@ export function createGateway(opts = {}) {
     const attempt = (hosts) => {
       let connected = false;
       // agent: false, a fresh connection each time: a kept-alive one to a server since stopped would read as a 502, not as down
-      const up = http.request({ host: hosts[0], agent: false, port: link.port, method: req.method, path: req.url, headers: upstreamHeaders(req, link.port, own, { loopbackHost: 'localhost' }) }, (ur) => {
+      const up = http.request({ host: hosts[0], agent: false, port: link.port, method: req.method, path: req.url, headers: upstreamHeaders(req, link.port, own, { loopbackHost: 'localhost', keepAuth: true }) }, (ur) => {
         res.writeHead(ur.statusCode, { ...downstreamHeaders(ur.headers, null, own, link.port, req.headers['sec-fetch-dest'] === 'iframe' && req.headers['sec-fetch-site'] === 'same-origin' ? link.instance : null), 'cache-control': 'no-store' });
         pipeline(ur, res, () => {});
       });
@@ -2839,39 +3068,25 @@ export function createGateway(opts = {}) {
   // memory line, after the session check. Only since and after go to the hub, each once and checked
   // here first, in the path the gateway builds itself: never thin, which the hub takes only from
   // loopback (as the gateway is) and which would unthin 24 hours. The hub thins long windows; a
-  // body past MEMORY_CAP anyway (8 days on a busy box) is refused whole, never cut.
-  const MEMORY_CAP = 2 * 1024 * 1024;
+  // body past MEMORY_CAP anyway is refused whole, never cut.
+  // The cap is 8 MiB (kit-756): a reading is about 650 bytes and 115 more a project, and the hub keeps
+  // the last 6 hours whole (one a minute) and one reading per 5 minutes before, so at 60 projects the
+  // 6 hours alone are 2.6 MiB and the Overview's day 4.1 MiB. Thinning harder can't keep the 6 hours
+  // whole, and buckets over 10 minutes read on the page as restarts. 8 MiB holds a day up to about
+  // 115 projects with short names (about 100 with real ones); 8 days are refused from about 47.
+  const MEMORY_CAP = 8 * 1024 * 1024;
+  const MEMORY_MB = MEMORY_CAP / 1048576;
   const MEMORY_DOWN = { error: 'the hub isn\'t answering' };
-  const memoryParams = (search) => {
-    const keys = [...search.keys()];
-    const other = keys.find((k) => k !== 'since' && k !== 'after');
-    if (other !== undefined) return { error: 'only since and after are parameters of /memory.json' };
-    if (new Set(keys).size !== keys.length) return { error: 'give since and after once each' };
-    const since = search.get('since'), after = search.get('after');
-    const q = [];
-    if (since !== null) {
-      const m = /^(\d{1,3})([hd])$/.exec(since);
-      const hours = m ? Number(m[1]) * (m[2] === 'd' ? 24 : 1) : 0;
-      if (!m || hours < 1 || hours > 8 * 24) return { error: 'since should be hours or days, 1 to 3 digits then h or d, up to 8 days (24h, 8d)' };
-      q.push(`since=${since}`);
-    }
-    if (after !== null) {
-      const t = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(after) ? Date.parse(after) : NaN;
-      if (!Number.isFinite(t) || new Date(t).toISOString().slice(0, 19) !== after.slice(0, 19)) return { error: 'after should be a reading\'s at, YYYY-MM-DDTHH:MM:SSZ in UTC (milliseconds may follow the seconds)' };
-      q.push(`after=${encodeURIComponent(after)}`);
-    }
-    return { path: `/memory.json${q.length ? `?${q.join('&')}` : ''}` };
-  };
-  // { status, body } as the hub answered, { over: true } past the cap, or null (nothing answering,
+  // { status, body } as the hub answered p, { over: true } past cap bytes, or null (nothing answering,
   // a broken answer, or none within the deadline).
-  const memoryAsk = (p) => new Promise((settle) => {
+  const hubRead = (p, cap) => new Promise((settle) => {
     let deadline = null;
     let settled = false;
     const resolve = (v) => { if (settled) return; settled = true; clearTimeout(deadline); settle(v); };
     const up = http.get({ host: '127.0.0.1', port: HUB_PORT, path: p, timeout: 10000, headers: { host: `127.0.0.1:${HUB_PORT}`, 'sec-fetch-site': 'same-origin' } }, (ur) => {
       const chunks = [];
       let size = 0;
-      ur.on('data', (c) => { size += c.length; if (size > MEMORY_CAP) { resolve({ over: true }); up.destroy(); } else chunks.push(c); });
+      ur.on('data', (c) => { size += c.length; if (size > cap) { resolve({ over: true }); up.destroy(); } else chunks.push(c); });
       ur.on('end', () => resolve({ status: ur.statusCode, body: Buffer.concat(chunks) }));
       ur.on('error', () => resolve(null));
       ur.on('close', () => resolve(null));
@@ -2886,11 +3101,27 @@ export function createGateway(opts = {}) {
   const memory = async (req, res, search) => {
     const q = memoryParams(search);
     if (q.error) return json(res, 400, { error: q.error });
-    const r = await memoryAsk(q.path);
+    const r = await hubRead(q.path, MEMORY_CAP);
     if (r?.over) {
-      log(`/memory.json: the hub's answer to ${q.path} was over 2 MB; refused`);
-      return json(res, 502, { error: 'the hub\'s readings for that window are over 2 MB: ask for a shorter one' });
+      log(`/memory.json: the hub's answer to ${q.path} was over ${MEMORY_MB} MB; refused`);
+      return json(res, 502, { error: `the hub's readings for that window are over ${MEMORY_MB} MB: ask for a shorter one` });
     }
+    return hubPass(res, r);
+  };
+  // The machine's live health (box-health@1, the hub's /box-health.json; kit-845), as /memory.json is:
+  // after the session check, View people too; only after, once, checked here; a body past 1 MB refused
+  // whole; the hub's 404 (box health off, or an older kit) is 404, not "the hub isn't answering".
+  const boxHealth = async (req, res, search) => {
+    const keys = [...search.keys()], after = search.get('after');
+    if (keys.some((k) => k !== 'after') || keys.length > 1) return json(res, 400, { error: 'after, given once, is the one parameter of /box-health.json' });
+    if (after !== null && !hubAtOk(after)) return json(res, 400, { error: 'after should be a sample\'s at, YYYY-MM-DDTHH:MM:SSZ in UTC (milliseconds may follow the seconds)' });
+    const q = `/box-health.json${after === null ? '' : `?after=${encodeURIComponent(after)}`}`;
+    const r = await hubRead(q, 1024 * 1024);
+    if (r?.over) { log(`/box-health.json: the hub's answer to ${q} was over 1 MB; refused`); return json(res, 502, { error: 'the hub\'s box health was over 1 MB, so none was given' }); }
+    if (r?.status === 404) return json(res, 404, { error: 'this box\'s hub gives no box health: it is turned off, or its kit is older' });
+    return hubPass(res, r);
+  };
+  const hubPass = (res, r) => {
     let body = null;
     try { body = r ? JSON.parse(r.body.toString('utf8')) : null; } catch {}
     const object = body !== null && typeof body === 'object' && !Array.isArray(body);
@@ -3202,16 +3433,16 @@ export function createGateway(opts = {}) {
     const out = granted ? [...kept, PUB] : kept;
     return `${sep}${sp}frame-ancestors ${out.length ? out.join(' ') : "'none'"}${/\s$/.test(list) ? ' ' : ''}`;
   });
-  const capMac = (port, prefix, exp, sid) => b64u(mac('artifact', port, prefix, exp, sid));
-  const capFor = (port, prefix, session) => {
+  const capMac = (label, port, prefix, exp, sid) => b64u(mac('artifact', label, port, prefix, exp, sid));
+  const capFor = (label, port, prefix, session) => {
     const exp = Date.now() + CAPABILITY_MS;
     const sid = session.hash.slice(0, 16);
-    return `/c/${exp}.${sid}.${capMac(port, prefix, exp, sid)}`;
+    return `/c/${exp}.${sid}.${capMac(label, port, prefix, exp, sid)}`;
   };
-  const capOk = (port, inner, exp, sid, given) => {
+  const capOk = (label, port, inner, exp, sid, given) => {
     const prefix = ARTIFACT.exec(inner)?.[0];
     if (!prefix || /\.\.|%2e|%5c|\\/i.test(inner) || Number(exp) < Date.now()) return false;
-    const want = Buffer.from(capMac(port, prefix, exp, sid));
+    const want = Buffer.from(capMac(label, port, prefix, exp, sid));
     const got = Buffer.from(given);
     const s = store.load();
     return sameBytes(got, want) && s.passkeys.length > 0 && liveSession(s, (x) => x.hash.startsWith(sid)) !== null;
@@ -3219,309 +3450,7 @@ export function createGateway(opts = {}) {
   // The hub page frames the terminal and each listed project's host: hubFrames, as the last list read
   // said (a failed read keeps the last copy). Never a wildcard, which would admit any preview's name.
   const hubCsp = () => `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; img-src 'self'; frame-src ${[TERM, ...hubFrames].join(' ')}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
-  // ttyd's page has no OSC 52, how tmux and a program in it (Claude Code's fullscreen) put text on
-  // the clipboard. This adds it, to write only (a request to read is ignored), and only just after
-  // the owner clicked or typed here, so what an agent prints can't quietly replace the clipboard.
-  const TERM_CLIPBOARD = Buffer.from(`<script>(() => {
-  let at = 0;
-  for (const e of ['mouseup', 'keydown']) addEventListener(e, () => { at = Date.now(); }, true);
-  const hook = setInterval(() => {
-    const t = window.term;
-    if (!t || !t.parser) return;
-    clearInterval(hook);
-    t.parser.registerOscHandler(52, (d) => {
-      const b64 = d.slice(d.indexOf(';') + 1);
-      if (b64 && b64 !== '?' && Date.now() - at < 3000) {
-        try { navigator.clipboard.writeText(new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)))).catch(() => {}); } catch {}
-      }
-      return true;
-    });
-  }, 100);
-})();</script>`);
-  // A phone's swipe doesn't scroll tmux: xterm.js sends tmux a mouse wheel, but nothing for a touch, and
-  // tmux's history isn't in xterm's own scrollback. This turns a one-finger vertical swipe into wheel
-  // steps on the terminal, which tmux (mouse on) reads as scrolling its history. Taps are left alone.
-  const TERM_TOUCH = Buffer.from(`<script>(() => {
-  // y follows the finger; y0 is where it touched down, and every wheel step of the gesture goes there,
-  // kept off the last rows: tmux's status bar is the bottom row, and a wheel on it switches windows
-  let y = null, y0 = null, acc = 0;
-  const STEP = 18;
-  addEventListener('touchstart', (e) => { y = y0 = e.touches.length === 1 ? e.touches[0].clientY : null; acc = 0; }, { passive: true, capture: true });
-  addEventListener('touchmove', (e) => {
-    if (y === null || e.touches.length !== 1) return;
-    const t = document.querySelector('.xterm-screen');
-    if (!t) return;
-    const ny = e.touches[0].clientY;
-    acc += y - ny;
-    y = ny;
-    const r = t.getBoundingClientRect();
-    const row = document.querySelector('.xterm-rows > div')?.getBoundingClientRect().height || 20;
-    const at = Math.min(Math.max(y0, r.top + row / 2), r.bottom - 2 * row);
-    while (Math.abs(acc) >= STEP) {
-      const d = acc > 0 ? STEP : -STEP;
-      acc -= d;
-      t.dispatchEvent(new WheelEvent('wheel', { deltaY: d, deltaMode: 0, clientX: r.left + r.width / 2, clientY: at, bubbles: true, cancelable: true }));
-    }
-    e.preventDefault();
-  }, { passive: false, capture: true });
-  addEventListener('touchend', () => { y = null; }, { capture: true });
-})();</script>`);
-  // ttyd's page drops what's typed or pasted while its socket is down, and gives no sign. So this
-  // goes in ahead of its bundle, to note the socket it opens; a paste then waits for a live one.
-  // ttyd reconnects without loading the page again, so a tab left open through a deploy keeps the
-  // old page, and whatever a new one adds never reaches it. So when its socket closes or comes back
-  // this asks which page is current and, if it has changed, loads it: tmux redraws the screen, as it
-  // does on a reconnect. It keeps asking while the box is away: ttyd tries once, then waits for Enter.
-  // Not while a dropped file is on its way or waiting to paste, once per page (one that still comes
-  // back old can't loop), and past ttyd's "leave site?" prompt, which is for the owner's own leaving.
-  const TERM_SOCKET = `<script>(() => {
-  const BUILD = '@@BUILD@@';
-  let opens = 0;
-  let reloading = false;
-  addEventListener('beforeunload', (e) => { if (reloading) e.stopImmediatePropagation(); }, true);
-  const reload = () => {
-    if (window.devteamDropBusy && window.devteamDropBusy()) return void setTimeout(reload, 1000);
-    reloading = true;
-    location.reload();
-  };
-  const checkBuild = async () => {
-    const r = await fetch('/build', { cache: 'no-store' });
-    if (r.status >= 500) throw new Error('the box is away');
-    const build = r.ok ? (await r.json()).build : null;
-    if (!build || build === BUILD) return;
-    try {
-      if (sessionStorage.getItem('devteam-term-reloaded') === build) return;
-      sessionStorage.setItem('devteam-term-reloaded', build);
-    } catch { return; }
-    reload();
-  };
-  let asking = false;
-  const watchBuild = async () => {
-    if (asking) return;
-    asking = true;
-    for (let i = 0; i < 200; i++) {
-      try { await checkBuild(); break; } catch {}
-      await new Promise((r) => setTimeout(r, 3000));
-    }
-    asking = false;
-  };
-  window.WebSocket = new Proxy(window.WebSocket, { construct(T, args, nt) {
-    const socket = Reflect.construct(T, args, nt);
-    const live = { socket, at: 0 };
-    window.devteamTermSocket = live;
-    socket.addEventListener('open', () => {
-      live.at = Date.now();
-      if (++opens > 1) watchBuild();
-    });
-    socket.addEventListener('close', () => { watchBuild(); });
-    return socket;
-  } });
-})();</script>`;
-  const withSocketWatch = (html, watch) => {
-    const at = html.indexOf('<head>');
-    return at < 0 ? html : Buffer.concat([html.subarray(0, at + 6), watch, html.subarray(at + 6)]);
-  };
-  // A native terminal pastes the path of a file dropped on it, and Claude Code picks it up from
-  // there. So does this: each file goes to the box first, and then its path goes in by term.paste,
-  // bracketed like any paste when the program in the pane has asked for that, to the focused pane.
-  // No Enter, so the owner can add to the message. The drop is the owner's own act, on their page.
-  // ⌘⌥← and ⌘⌥→ (on a Mac; Ctrl+Alt+←/→ elsewhere) move to the previous or next tmux window, as they
-  // move between tabs elsewhere. The terminal types them as Ctrl+Alt+Shift+←/→ (xterm's \e[1;8D and
-  // \e[1;8C), which the box's .tmux.conf binds to previous-window and next-window: no shell or agent
-  // uses that chord, and tmux needs no prefix for it. On a Mac nothing is lost: terminal programs don't
-  // use ⌘⌥←/→. Off a Mac, Ctrl+Alt+←/→ is taken from the pane: emacs -nw's C-M-left/right (sexp
-  // movement) and any readline or vim binding of \e[1;7D/\e[1;7C no longer reach it, and on Windows
-  // AltGr+←/→ (which reports Ctrl+Alt) is caught too; Ctrl+Alt+Shift+←/→ itself still reaches tmux.
-  // A browser or desktop that keeps the chord for its own tabs or workspaces takes it before the page,
-  // and is left to; nothing else is caught.
-  const TERM_KEYS = Buffer.from(`<script>(() => {
-  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
-  addEventListener('keydown', (e) => {
-    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-    if (!e.altKey || e.shiftKey || !(mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) return;
-    if (!window.term || typeof window.term.input !== 'function') return;
-    e.preventDefault();
-    e.stopPropagation();
-    window.term.input(e.key === 'ArrowLeft' ? '\\x1b[1;8D' : '\\x1b[1;8C');
-  }, { capture: true });
-})();</script>`);
-  const TERM_DROP = Buffer.from(`<script>(() => {
-  const MAX = ${uploadMax};
-  const shellQuote = ${shellQuote};
-  const dropPaste = ${dropPaste};
-  const isDropImage = ${isDropImage};
-  const dropSpace = ${dropSpace};
-  const dropNote = ${dropNote};
-  // ttyd is attached and tmux has redrawn (bracketed paste back on) a moment after a socket opens
-  const SETTLE_MS = 1500;
-  const box = (css) => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;z-index:10000;font:14px system-ui,sans-serif;display:none;' + css; document.documentElement.appendChild(d); return d; };
-  const veil = box('inset:0;align-items:center;justify-content:center;background:rgba(0,0,0,.6);color:#fff;border:2px dashed #fff;box-sizing:border-box;pointer-events:none');
-  veil.id = 'devteam-drop-veil';
-  veil.textContent = 'Drop to send to the box';
-  const note = box('right:12px;bottom:12px;max-width:70%;padding:8px 12px;border-radius:6px;background:#222;color:#eee;white-space:pre-wrap;cursor:pointer');
-  note.id = 'devteam-drop-note';
-  note.onclick = () => { note.style.display = 'none'; };
-  const say = (text, bad) => {
-    note.textContent = text;
-    note.style.background = bad ? '#b3261e' : '#222';
-    note.style.display = 'block';
-  };
-  const send = (file, label) => new Promise((done, fail) => {
-    const x = new XMLHttpRequest();
-    x.open('POST', '/upload?name=' + encodeURIComponent(file.name));
-    x.setRequestHeader('content-type', 'application/octet-stream');
-    x.upload.onprogress = (e) => { if (e.lengthComputable) say(label + ' ' + Math.round(100 * e.loaded / (e.total || 1)) + '%'); };
-    x.onload = () => {
-      let j = {};
-      try { j = JSON.parse(x.responseText); } catch {}
-      if (x.status === 200 && j.path) done(j.path); else fail(new Error(j.error || x.responseText || 'the box answered ' + x.status));
-    };
-    x.onerror = () => fail(new Error('the upload was refused or cut off'));
-    x.send(file);
-  });
-  // Safari reads HEIC, so an iPhone photo can go as a JPEG, which Claude Code attaches. Elsewhere
-  // (Chrome can't decode it) the original goes, and arrives as a path.
-  const toJpeg = async (file) => {
-    if (!/\\.hei[cf]$/i.test(file.name) && !/^image\\/hei[cf]/i.test(file.type)) return file;
-    try {
-      const bitmap = await createImageBitmap(file);
-      const canvas = document.createElement('canvas');
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      canvas.getContext('2d').drawImage(bitmap, 0, 0);
-      bitmap.close();
-      const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.9));
-      return blob ? new File([blob], file.name.replace(/\\.[^.]*$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
-    } catch { return file; }
-  };
-  // A paste's image: the kinds Claude Code attaches go as they are, any other is redrawn as a PNG here.
-  const ASIS = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
-  const toPng = async (file) => {
-    if (Object.hasOwn(ASIS, file.type)) return file;
-    let blob = null;
-    try {
-      const bitmap = await createImageBitmap(file);
-      const canvas = document.createElement('canvas');
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      canvas.getContext('2d').drawImage(bitmap, 0, 0);
-      bitmap.close();
-      blob = await new Promise((r) => canvas.toBlob(r, 'image/png'));
-    } catch {}
-    if (!blob) throw Object.assign(new Error("That image can't be read here. Save it and drop the file."), { whole: true });
-    return new File([blob], file.name.replace(/\\.[^.]*$/, '') + '.png', { type: 'image/png' });
-  };
-  // Stored but not yet pasted. Tried again until the terminal is back, and on screen until then.
-  let waiting = [];
-  let verb = 'Sent';
-  let trouble = [];
-  let active = 0;
-  window.devteamDropBusy = () => active > 0 || waiting.length > 0;
-  const ready = () => {
-    const live = window.devteamTermSocket;
-    return Boolean(window.term && window.term.paste && live && live.socket.readyState === 1 && live.at && Date.now() - live.at >= SETTLE_MS);
-  };
-  const flush = () => {
-    if (!waiting.length || !ready()) return false;
-    const paths = waiting;
-    waiting = [];
-    window.term.paste(dropPaste(paths));
-    if (dropSpace(paths)) window.term.input(' ');
-    window.term.focus();
-    say(trouble.concat(dropNote(paths, verb)).join('\\n'), trouble.length > 0);
-    trouble = [];
-    return true;
-  };
-  setInterval(flush, 500);
-  const take = async (picks, skipped) => {
-    const paths = [];
-    const failed = skipped ? [skipped] : [];
-    for (const [i, p] of picks.entries()) {
-      const name = p.file ? p.file.name : 'that item';
-      try {
-        if (!p.file || p.dir) throw new Error('is a folder: zip it and drop that');
-        if (p.file.size > MAX) throw new Error('is over the ' + Math.floor(MAX / 1048576) + ' MB limit');
-        const label = (picks.length > 1 ? (i + 1) + '/' + picks.length + ' ' : '') + name;
-        say(label + ' 0%');
-        paths.push(await send(await (p.pasted ? toPng : toJpeg)(p.file), label));
-      } catch (e) { failed.push(e.whole ? e.message : name + ': ' + e.message); }
-    }
-    trouble = failed;
-    // a drop and a paste waiting together are told as a drop
-    if (paths.length) verb = picks[0].pasted && (!waiting.length || verb === 'Pasted') ? 'Pasted' : 'Sent';
-    waiting.push(...paths);
-    if (flush()) return;
-    if (waiting.length) say(trouble.concat('terminal not connected: stored at ' + dropPaste(waiting) + '\\nIt pastes when the terminal reconnects.').join('\\n'), true);
-    else if (trouble.length) { say(trouble.join('\\n'), true); trouble = []; }
-  };
-  const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files');
-  let hide = 0;
-  let queue = Promise.resolve();
-  const enqueue = (picks, skipped) => {
-    active++;
-    queue = queue.then(() => take(picks, skipped)).catch((err) => say(String(err && err.message || err), true)).finally(() => { active--; });
-  };
-  addEventListener('dragover', (e) => {
-    if (!hasFiles(e)) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'copy';
-    veil.style.display = 'flex';
-    clearTimeout(hide);
-    hide = setTimeout(() => { veil.style.display = 'none'; }, 500);
-  }, true);
-  addEventListener('drop', (e) => {
-    if (!hasFiles(e)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    clearTimeout(hide);
-    veil.style.display = 'none';
-    // only while the event lasts: the list is empty afterwards
-    const picks = Array.from(e.dataTransfer.items).filter((i) => i.kind === 'file').map((i) => { const entry = i.webkitGetAsEntry && i.webkitGetAsEntry(); return { file: i.getAsFile(), dir: Boolean(entry && entry.isDirectory) }; });
-    enqueue(picks);
-  }, true);
-  // --- a pasted image: only in the owner's own paste, and never in place of text ---
-  const IMAGES_ONLY = 'Only images paste here. Drop other files instead.';
-  // The text of a paste that only names its files: a copied image's address, or a copied file's name.
-  // Browsers wrap a copied image's HTML differently, so it is judged by what is left in its body.
-  const onlyNames = (text, html, files) => {
-    const line = text.replace(/[\\r\\n]+$/, '');
-    if (!line) return true;
-    // every line break there is, not only the ones a browser writes
-    if (/[\\r\\n\\v\\f\\x85\\u2028\\u2029]/.test(line)) return false;
-    if (html) {
-      const body = new DOMParser().parseFromString(html, 'text/html').body;
-      const els = Array.from(body.querySelectorAll('*')).filter((e) => e.tagName !== 'META');
-      if (els.length !== 1 || els[0].tagName !== 'IMG' || body.textContent.trim()) return false;
-    }
-    return /^(https?|file|data):\\S+$/i.test(line) || /\\.(png|jpe?g|gif|webp|heic|tiff?|bmp)$/i.test(line) || files.some((f) => f.name && line.endsWith(f.name));
-  };
-  const pastedName = (file, at) => {
-    if (file.name && !/^image\\.[a-z0-9]+$/i.test(file.name)) return file;
-    const two = (n) => String(n).padStart(2, '0');
-    const stamp = at.getFullYear() + two(at.getMonth() + 1) + two(at.getDate()) + '-' + two(at.getHours()) + two(at.getMinutes()) + two(at.getSeconds());
-    return new File([file], 'pasted-' + stamp + '.' + (Object.hasOwn(ASIS, file.type) ? ASIS[file.type] : 'png'), { type: file.type });
-  };
-  addEventListener('paste', (e) => {
-    const data = e.clipboardData;
-    const files = data ? Array.from(data.files) : [];
-    if (!files.length || !onlyNames(data.getData('text/plain'), data.getData('text/html'), files)) return;
-    // before xterm.js, which would type the clipboard's text
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    const images = files.filter((f) => /^image\\//i.test(f.type));
-    if (!images.length) return void enqueue([], IMAGES_ONLY);
-    const at = new Date();
-    enqueue(images.map((f) => ({ file: pastedName(f, at), dir: false, pasted: true })), images.length < files.length ? IMAGES_ONLY : '');
-  }, true);
-  // Off a Mac, xterm.js types Ctrl+V as ^V and prevents the browser's paste. These keys never reach it,
-  // and the browser pastes. keyCode follows the keyboard's layout, as the browser's own shortcut does.
-  // On a Mac, Cmd+V pastes and Ctrl+V stays ^V.
-  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
-  addEventListener('keydown', (e) => {
-    if (mac || e.altKey || e.metaKey) return;
-    if (e.ctrlKey ? e.keyCode === 86 : e.shiftKey && e.keyCode === 45) e.stopPropagation();
-  }, true);
-})();</script>`);
+  const TERM_DROP = termDrop(uploadMax);
   const TERM_CSP = `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src data:; connect-src 'self' ${TERM.replace(/^http/, 'ws')}; frame-ancestors ${PUB}; base-uri 'none'; form-action 'none'`;
   // The page the terminal is served, and a name for it that changes only when its bytes do.
   const termPage = () => {
@@ -3604,6 +3533,10 @@ export function createGateway(opts = {}) {
   const errorOf = (r) => { try { return String(JSON.parse(r.body.toString('utf8')).error ?? `HTTP ${r.status}`).slice(0, 300); } catch { return `HTTP ${r.status}`; } };
   const fetchManifest = async (port, slug, ms = LOOP_MS) => {
     const r = await loopback(port, 'GET', `/public-manifest/${slug}`, { ms });
+    // the kit's refusal of a private one names its checkout, for withdrawPrivate
+    let no = null;
+    try { no = r.status === 403 ? JSON.parse(r.body.toString('utf8')) : null; } catch {}
+    if (no?.private === true && typeof no.root === 'string') throw Object.assign(new Error(`${slug} is private: never published`), { private: true, root: no.root });
     if (r.status !== 200) throw new Error(`instance ${port}: ${errorOf(r)}`);
     let m;
     try { m = JSON.parse(r.body.toString('utf8')); } catch { throw new Error(`instance ${port} sent a manifest that isn't JSON`); }
@@ -3658,6 +3591,7 @@ export function createGateway(opts = {}) {
       ids[rel] = { oid: gitBlobId(r.body, algo), mode: f.mode };
     }
     if (gitTreeId(ids, algo) !== m.tree) throw new Error(`the files don't make the tree ${m.tree.slice(0, 12)} the manifest names; nothing was published`);
+    if (Object.hasOwn(m.files, 'artifact.json') && privateBytes(bytes.get(m.files['artifact.json'].sha256))) throw Object.assign(new Error(`${m.slug} is private: never published`), { private: true, root: m.root });
     // this item's own proof that its name is one project's, from a list read begun now, taken
     // outside the store's queue so a stalled hub never holds anyone else's change
     const proof = await freshList(1000);
@@ -3700,6 +3634,22 @@ export function createGateway(opts = {}) {
     const k = await loopback(port, 'POST', '/api/artifact-publish', { body: JSON.stringify({ op: 'unpublish', slug }) });
     if (k.status !== 200) throw new Error(`instance ${port} didn't record it (${errorOf(k)})`);
   };
+
+  // A private artifact: whatever copy this box serves of it from that checkout comes down, and the
+  // instance's record says so (as Unpublish's does). True when one came down.
+  const withdrawPrivate = async (port, root, slug) => {
+    const gone = await pstore.serial(() => {
+      const now = store.load();
+      const pub = { ...(now.public ?? {}) };
+      const names = Object.keys(pub).filter((n) => pub[n].root === root && Object.hasOwn(pub[n].artifacts ?? {}, slug));
+      for (const n of names) { const artifacts = { ...pub[n].artifacts }; delete artifacts[slug]; pub[n] = { ...pub[n], artifacts }; }
+      if (names.length) { store.save({ ...now, public: pub }); try { pstore.sweep(pub); } catch {} }
+      return names;
+    });
+    for (const n of gone) { log(`public: ${n}/${slug} withdrawn: it is private`); try { await recordUnpublish(port, n, root, slug); } catch {} }
+    return gone.length > 0;
+  };
+  const privateRow = async (port, slug, e) => ({ slug, private: true, error: e.message, withdrawn: await withdrawPrivate(port, e.root, slug) });
 
   // What the box serves, for the Library: each project's checkout, last port and slug -> tree. At
   // most 32 KB; past that, only the projects last seen on the asking instance.
@@ -3892,6 +3842,88 @@ export function createGateway(opts = {}) {
 
   // hub-grant@1's authorization server (the region above): its routes on the box's own name, and the lookup the bearer routes call
   const hubGrant = createHubGrant(opts, { PUB, store, sessionOf, asserted, holderOf, loginAt, doc, send, json, redirect, page, log });
+  // hub-grant@1's bearer routes (kit-73): a token opens exactly §7's routes, by exact method and raw
+  // path, on its own audience's host, as its person is now (hubGrant.lookup, §10); everything it
+  // forwards carries the mark (§11) and no Authorization (upstreamHeaders); /mcp answers §13.
+  const PRM = `${PUB}/.well-known/oauth-protected-resource/mcp`;
+  const HELD = ['/api/thread-new', '/api/thread-say'];
+  const BEARER_ROUTES = [['GET', '/box.json', 'box', 'hub:read'], ['GET', '/instances.json', 'box', 'hub:read'], ['GET', '/memory.json', 'box', 'hub:read'], ['GET', '/api/data', 'project', 'hub:read'], ['GET', '/api/threads', 'project', 'hub:read'], ['POST', '/api/thread-new', 'project', 'threads:write'], ['POST', '/api/thread-say', 'project', 'threads:write'], ['POST', '/upload', 'project', 'threads:write']];
+  const MCP_VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25', '2026-07-28'];
+  const MCP_MAX = 1024 * 1024;
+  const TEXT = 'text/plain; charset=utf-8';
+  // every Authorization header as sent: req.headers keeps only the first
+  const authsOf = (req) => { const out = []; for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) if (req.rawHeaders[i].toLowerCase() === 'authorization') out.push(req.rawHeaders[i + 1]); return out; };
+  // one of this gateway's tokens, live or ended, in any Bearer form: never forwarded (§8)
+  const ourToken = (v) => { const m = /^\s*bearer\s+(\S+)\s*$/i.exec(v); return Boolean(m && hubGrant.isGrantToken(m[1])); };
+  const passkeyCookie = (req) => String(req.headers.cookie ?? '').split(';').some((p) => p.split('=')[0].trim() === COOKIE);
+  const challenge = (res, status, params, why) => send(res, status, TEXT, why, { 'www-authenticate': `Bearer ${params}` });
+  const onMcpTo = (onMcp) => (onMcp ? `, resource_metadata="${PRM}", scope="mcp"` : '');
+  // §8's reading of a bearer request: false once answered (400, 401), else what lookup says of its token
+  const readBearer = (req, res, url, onMcp) => {
+    const auths = authsOf(req);
+    if (auths.length > 1 || url.searchParams.has('access_token')) return send(res, 400, TEXT, 'a token comes in one Authorization: Bearer header, never in the query'), false;
+    if (passkeyCookie(req)) return send(res, 400, TEXT, 'a request is a session\'s or a sign-in\'s, never both'), false;
+    const m = /^bearer ([^ ]+)$/i.exec(auths[0]);
+    if (!m) return send(res, 400, TEXT, 'Authorization: Bearer <token>'), false;
+    const t = hubGrant.lookup(m[1]);
+    if (!t) return challenge(res, 401, `error="invalid_token"${onMcpTo(onMcp)}`, 'this sign-in has ended or expired: sign in again'), false;
+    return t;
+  };
+  // §8 and §13: /mcp on the box's host, with a token for its audience holding mcp, and no cookie read
+  const mcpRoute = async (req, res, url) => {
+    if (url.searchParams.has('access_token')) return send(res, 400, TEXT, 'a token comes in one Authorization: Bearer header, never in the query');
+    if (!authsOf(req).length) return challenge(res, 401, `resource_metadata="${PRM}", scope="mcp"`, 'sign in: devteam login');
+    const t = readBearer(req, res, url, true);
+    if (!t) return undefined;
+    if (t.resource !== `${PUB}/mcp` || !t.scopes.includes('mcp')) return challenge(res, 403, 'error="insufficient_scope", scope="mcp"', 'this sign-in is not for the MCP server');
+    if (req.headers.origin !== undefined && req.headers.origin !== PUB) return send(res, 403, TEXT, 'only from this box\'s own pages');
+    if (req.method !== 'POST') return send(res, 405, TEXT, 'POST only', { allow: 'POST' });
+    const raw = await new Promise((done) => { const parts = []; let n = 0; req.on('data', (c) => { n += c.length; if (n <= MCP_MAX) parts.push(c); }); req.on('end', () => done(n > MCP_MAX ? null : Buffer.concat(parts).toString('utf8'))); req.on('error', () => done(null)); });
+    if (raw === null) return send(res, 413, TEXT, 'over 1 MB');
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return json(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'not JSON' } }); }
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return json(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'not one JSON-RPC request object' } });
+    if (!Object.hasOwn(msg, 'id')) { res.writeHead(202, { 'cache-control': 'no-store', ...hsts }); return res.end(); }
+    const ok = (result) => json(res, 200, { jsonrpc: '2.0', id: msg.id, result });
+    if (msg.method === 'initialize') return ok({ protocolVersion: MCP_VERSIONS.includes(msg.params?.protocolVersion) ? msg.params.protocolVersion : '2026-07-28', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'devteam', version: BOX_IMAGE?.release?.replace(/^v/, '') ?? '0.0.0' } });
+    if (msg.method === 'tools/list') return ok({ tools: [] });
+    if (msg.method === 'ping') return ok({});
+    return json(res, 200, { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'the tools come with the MCP goal' } });
+  };
+  // §7, §8: null to go on as today (no Authorization, or a preview's own on its host or the
+  // terminal's), false once answered, else { found, grant }: the label's class, looked up once, and
+  // for a token's request the person it goes on as and the headers it is forwarded with (§11).
+  const bearerGate = async (req, res, url, { isBox, isTerm, label, own }) => {
+    const auths = authsOf(req);
+    if (!auths.length) return null;
+    const ours = auths.some(ourToken);
+    if (isTerm) return ours ? (send(res, 400, TEXT, 'a devteam token is never sent to a preview'), false) : null;
+    // with a live session the label is looked up first: a preview's own Authorization goes on to it
+    const resolve = async () => { const f = resolveLabel(label); if (f) return f; await refreshWithin(1000); return resolveLabel(label); };
+    if (label && store.load().passkeys.length && sessionOf(req)) {
+      const found = await resolve();
+      if (found?.preview) return ours ? (send(res, 400, TEXT, 'a devteam token is never sent to a preview'), false) : { found, grant: null };
+    }
+    const t = readBearer(req, res, url, false);
+    if (!t) return false;
+    let found = null;
+    if (label) {
+      found = await resolve();
+      if (found?.shared) return previewUnavailable(req, res, () => PAGES.sharedName(label)), false;
+      if (!found?.port) return send(res, 404, TEXT, 'not found'), false;
+    }
+    const rawPath = req.url.split('?')[0];
+    if (rawPath.includes('//') || /%2e|%2f|%5c|\\/i.test(rawPath) || rawPath.split('/').some((x) => x === '.' || x === '..')) return send(res, 400, TEXT, 'that path is not one a sign-in can reach'), false;
+    const route = BEARER_ROUTES.find(([m, p, h]) => m === req.method && p === rawPath && h === (isBox ? 'box' : 'project'));
+    if (!route) return challenge(res, 403, 'error="insufficient_scope"', 'a sign-in can\'t reach this'), false;
+    if (t.resource !== `${PUB}/` || !t.scopes.includes(route[3])) return challenge(res, 403, `error="insufficient_scope", scope="${route[3]}"`, `this needs ${route[3]}`), false;
+    if (req.headers.origin !== undefined && req.headers.origin !== own) return send(res, 403, TEXT, 'only from this box\'s own pages'), false;
+    // Held by ruling d-20261204-010038885: no sign-in writes into a thread until each dashboard records
+    // which computer wrote it (kit-74, §12); a follow-up ticket opens these two after it.
+    if (HELD.includes(route[1])) return send(res, 403, TEXT, 'a sign-in can\'t post to a thread yet: that opens once each dashboard records which computer posted'), false;
+    const mark = `${t.grant.id};owner-act=${t.ownerAct ? 1 : 0};label=${encodeURIComponent(t.grant.label)}`;
+    return { found, grant: { person: t.person, headers: () => ({ 'x-devteam-grant': mark }) } };
+  };
   // Room for a jar a page has stuffed; past it, see clientError below.
   const server = http.createServer({ maxHeaderSize: 64 * 1024 }, async (req, res) => {
     // Node's five minutes for a body, for all but an upload that has passed its checks (REQUEST_MS)
@@ -3905,7 +3937,7 @@ export function createGateway(opts = {}) {
     // an app's own /healthz is reachable through its link; the platform's probe is on the service's name
     // The gateway's own ok on every name, but for a live preview's own /healthz to its signed-in owner:
     // signed out, a real name and a made-up one answer alike.
-    if (url.pathname === '/healthz') {
+    if (url.pathname === '/healthz' && !authsOf(req).length) {
       const l = labelOf(req.headers.host);
       let app = false;
       // the session work first, for every label, so its cost says nothing of which names are live
@@ -3924,7 +3956,14 @@ export function createGateway(opts = {}) {
     // hub-grant@1's routes run their own guards (§3) and catch their own throws, so they come before
     // the Origin rule and the cross-site rule
     if (isBox && hubGrant.owns(req)) return hubGrant.handle(req, res);
-    if (!['GET', 'HEAD'].includes(req.method) && req.headers.origin !== own) return send(res, 403, 'text/plain; charset=utf-8', 'only from this box\'s own pages');
+    // hub-grant@1 §3, §8, §13: the MCP server's metadata, /mcp, and every other bearer request, before the Origin rule
+    if (isBox && req.url.split('?')[0] === '/.well-known/oauth-protected-resource/mcp') return req.method === 'GET' ? json(res, 200, { resource: `${PUB}/mcp`, authorization_servers: [PUB], scopes_supported: ['mcp'], bearer_methods_supported: ['header'] }) : send(res, 405, TEXT, 'GET only', { allow: 'GET' });
+    if (isBox && req.url.split('?')[0] === '/mcp') return mcpRoute(req, res, url).catch((e) => (res.headersSent ? res.destroy() : send(res, e?.unreadable ? 503 : 500, 'text/plain; charset=utf-8', 'this can\'t be answered just now')));
+    let gate;
+    try { gate = await bearerGate(req, res, url, { isBox, isTerm, label, own }); } catch (e) { return res.headersSent ? res.destroy() : send(res, e?.unreadable ? 503 : 500, 'text/plain; charset=utf-8', 'this can\'t be answered just now'); }
+    if (gate === false) return undefined;
+    const grant = gate?.grant ?? null;
+    if (!grant && !['GET', 'HEAD'].includes(req.method) && req.headers.origin !== own) return send(res, 403, 'text/plain; charset=utf-8', 'only from this box\'s own pages');
     // The kit has no service workers. One an agent's page registers on a project's name would
     // outlive its server, and run as that name's real dashboard once one takes the port.
     if (label && (req.headers['service-worker'] || req.headers['sec-fetch-dest'] === 'serviceworker')) return send(res, 403, 'text/plain; charset=utf-8', 'no service workers on this box');
@@ -3954,11 +3993,11 @@ export function createGateway(opts = {}) {
     try {
       const cm = label ? CAP_LINK.exec(rawPath) : null;
       if (cm) {
-        // The same MAC and state read for every name: an unlisted one is checked against port 0,
-        // which no link is minted for, so a failure costs the same and says nothing of the list.
+        // A link names its project and its port (kit-771): good only on this name at that port. The same MAC and state
+        // read for every name: an unlisted one is checked against port 0, which no link is minted for, so a failure costs the same.
         const only = projects.get(label);
         const capPort = only?.length === 1 ? only[0].port : null;
-        const capGood = capOk(capPort ?? 0, cm[4], cm[1], cm[2], cm[3]);
+        const capGood = capOk(label, capPort ?? 0, cm[4], cm[1], cm[2], cm[3]);
         if (!['GET', 'HEAD'].includes(req.method) || capPort === null || !capGood) return send(res, 403, 'text/plain; charset=utf-8', 'that artifact link has expired: open it again from the dashboard');
         // the capability is this request's only credential: no cookie of any name goes on to the port
         delete req.headers.cookie;
@@ -4023,7 +4062,7 @@ export function createGateway(opts = {}) {
       // refreshes the worker after a session has ended. Nothing here says anything about the box.
       const installed = isBox && req.method === 'GET' ? INSTALL[p] : null;
       if (installed) return send(res, 200, installed.type, installed.body());
-      const who = claimed ? sessionOf(req) : null;
+      const who = grant ? { session: null, person: grant.person } : claimed ? sessionOf(req) : null;
       if (!who) {
         // On a project's name, the same bytes for every name; only its script can read the hash.
         if (label && claimed && navigating(req)) return send(res, 401, 'text/html; charset=utf-8', PAGES.signedOut(PUB), { 'content-security-policy': PAGE_CSP, 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer' });
@@ -4038,7 +4077,7 @@ export function createGateway(opts = {}) {
       let port = null;
       let pv = null;
       if (label) {
-        let found = resolveLabel(label);
+        let found = gate?.found ?? resolveLabel(label);
         if (!found) { await refreshWithin(1000); found = resolveLabel(label); }
         if (found?.shared) return previewUnavailable(req, res, () => PAGES.sharedName(label));
         if (!found) {
@@ -4065,14 +4104,15 @@ export function createGateway(opts = {}) {
         if (rawPath === '/upload' && req.method === 'POST') { clearTimeout(bodyTimer); return await receiveUpload(req, res, url.searchParams.get('name')); }
         if (['GET', 'HEAD'].includes(req.method) && rawPath.startsWith('/upload/')) return await serveUpload(req, res, rawPath);
         const prefix = req.method === 'GET' && ['iframe', 'document'].includes(req.headers['sec-fetch-dest']) && ['same-origin', 'none'].includes(req.headers['sec-fetch-site']) ? ARTIFACT.exec(rawPath)?.[0] : null;
-        if (prefix) return redirect(res, `${capFor(port, prefix, session)}${req.url}`);
+        if (prefix) return redirect(res, `${capFor(label, port, prefix, session)}${req.url}`);
         if (req.method === 'POST' && Object.hasOwn(SIGNED_POSTS, rawPath)) return signedPost(req, res, port, own, rawPath, SIGNED_POSTS[rawPath], personH, levelOf(person));
+        if (req.method === 'POST' && OWNER_TURN_POSTS.has(rawPath) && isOwner(person)) return signedPost(req, res, port, own, rawPath, ownerTurnSignature, personH, levelOf(person));
         const termSigner = req.method === 'POST' ? termPost(p) : null;
         if (termSigner) return signedPost(req, res, port, own, p, termSigner, personH, levelOf(person), termCap(res));
         // the viewer, by its path as the kit resolves it: the box may frame it only under the wrapper's grant
         const viewer = VIEWER.test(p) || VIEWER.test(rawPath) ? { granted: wrapGranted(label, rawPath, url) } : null;
         // what the box serves, on the dashboard's read and on a viewer tab's (/api/view: it reads no /api/data)
-        return proxy(req, res, { port, path: req.url, publicOrigin: own, viewer, person: personH, level: levelOf(person), extra: req.method === 'GET' && (p === '/api/data' || p === '/api/view') ? { 'x-devteam-public': publicMap(port), 'x-devteam-previews': '1' } : null });
+        return proxy(req, res, { port, path: req.url, publicOrigin: own, viewer, person: personH, level: levelOf(person), grant, extra: req.method === 'GET' && (p === '/api/data' || p === '/api/view') ? { 'x-devteam-public': publicMap(port), 'x-devteam-previews': '1' } : null });
       }
       // The terminal: the gateway's copy of ttyd's page. Only its socket reaches ttyd (see upgrade).
       if (isTerm) {
@@ -4166,6 +4206,7 @@ export function createGateway(opts = {}) {
       if (['GET', 'HEAD'].includes(req.method) && p === '/box.json') return json(res, 200, { box: 2, terminal: `${TERM}/`, project: `${pubUrl.protocol}//{project}.${NAME}${SUFFIX}/`, passkeys: `${PUB}/auth/passkeys`, previews: `${PUB}/dev/`, push: vapid().publicKey, image: BOX_IMAGE, role: roleOf(person), level: levelOf(person), ...(roleOf(person) === 'member' ? {} : { people: `${PUB}/auth/people/list` }) });
       if (req.method === 'GET' && p === '/instances.json') return instances(req, res);
       if (req.method === 'GET' && p === '/memory.json') return memory(req, res, url.searchParams);
+      if (req.method === 'GET' && p === '/box-health.json') return boxHealth(req, res, url.searchParams);
       if (req.method === 'GET' && p === '/operator/threads') return operatorThreads(req, res, null, personH);
       if (req.method === 'POST' && p.startsWith('/operator/') && HUB_POSTS.includes(p.slice(10))) return operatorThreads(req, res, p.slice(10), personH);
       // a file for a thread with the operator: dropped as on an instance's name (the session and the Origin
@@ -4210,7 +4251,11 @@ export function createGateway(opts = {}) {
         if (req.headers['sec-fetch-dest'] !== undefined && req.headers['sec-fetch-dest'] !== 'document') return send(res, 403, 'text/plain; charset=utf-8', 'open this page on its own, not in a frame');
         await refreshPreviews();
         const rows = (await Promise.all([...previews].map(async ([name, l]) => {
-          if (l.ambiguous) return l.ambiguous.map((c) => ({ name, project: c.project, root: c.root, port: c.port, session: '', label: '', state: 'ambiguous (two instances)' }));
+          // a shared port's claimants go by names of their own: each name shows its own row only
+          if (l.ambiguous) return l.ambiguous.filter((c) => c.why !== 'port' || c.names.includes(name)).map((c) => {
+            const others = l.ambiguous.filter((o) => o !== c).flatMap((o) => o.names ?? []);
+            return { name, project: c.project, root: c.root, port: c.port, session: '', label: '', state: c.why === 'port' ? `ambiguous: ${others.join(' and ')} also ${others.length === 1 ? 'points' : 'point'} at port ${c.port}` : 'ambiguous (two instances)' };
+          });
           return [{ name, project: l.project, root: l.root, port: l.port, session: l.session, label: l.label, state: (await previewHost(l.port)) ? 'answers' : 'not answering', link: `${previewOrigin(name)}/` }];
         }))).flat().sort((a, b) => a.root.localeCompare(b.root) || a.name.localeCompare(b.name));
         return page(res, PAGES.previewList(rows));
@@ -4242,7 +4287,7 @@ export function createGateway(opts = {}) {
             const held = now && !moving ? now : null;
             // a move takes down every other page of the old checkout: the page names them
             return { slug, m, hash: manifestHash(m), url: publicAddress(m.project, slug), held: !!held, changes: held && held.tree !== m.tree ? fileChanges(held.files, m.files) : null, state: !held ? 'not on this box' : held.tree === m.tree ? 'already public at this version' : 'an update', movedFrom: moving ? bound.root : null, others: moving ? Object.keys(bound.artifacts ?? {}).filter((x) => x !== slug).sort() : [] };
-          } catch (e) { return { slug, error: e.message }; }
+          } catch (e) { return e.private ? privateRow(port, slug, e) : { slug, error: e.message }; }
         });
         return page(res, PAGES.publish(port, rows));
       }
@@ -4257,7 +4302,7 @@ export function createGateway(opts = {}) {
         for (const it of items) {
           if (stopped) { results.push({ slug: it.slug, ok: false, error: stopped }); continue; }
           try { results.push({ slug: it.slug, ok: true, ...(await publishItem(port, it)) }); }
-          catch (e) { results.push({ slug: it.slug, ok: false, error: e.message }); if (e.noProof) stopped = e.message; }
+          catch (e) { results.push(e.private ? { ok: false, ...(await privateRow(port, it.slug, e)) } : { slug: it.slug, ok: false, error: e.message }); if (e.noProof) stopped = e.message; }
         }
         log(`public: ${results.map((x) => `${x.slug} ${x.ok ? 'published' : 'refused'}`).join(', ')} from instance ${port}`);
         return json(res, 200, { results });
@@ -4429,7 +4474,7 @@ export function createGateway(opts = {}) {
   // answerMs: how long the upstream has to answer (0: no limit). only101: any other answer is told by
   // its status alone and both sides end, and nothing of the browser's goes on before a 101: a server
   // with no such socket (an older kit) would read what came next as requests the gateway never saw.
-  const relayUpgrade = (req, socket, head, { port, host, own, loopbackHost, extra = null, answerMs = 0, only101 = false }) => {
+  const relayUpgrade = (req, socket, head, { port, host, own, loopbackHost, extra = null, answerMs = 0, only101 = false, keepAuth = false }) => {
     // each side's pipe listens to both: more than Node's 10 without any leak
     socket.setMaxListeners(20);
     const up = net.connect(port, host);
@@ -4442,7 +4487,7 @@ export function createGateway(opts = {}) {
     up.once('close', () => socket.destroy());
     up.on('connect', () => {
       if (socket.destroyed) return up.destroy();
-      const h = { ...upstreamHeaders(req, port, own, { loopbackHost }), ...extra };
+      const h = { ...upstreamHeaders(req, port, own, { loopbackHost, keepAuth }), ...extra };
       h.connection = 'Upgrade';
       h.upgrade = req.headers.upgrade;
       const lines = [`GET ${req.url} HTTP/1.1`, ...Object.entries(h).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : v}`)];
@@ -4502,7 +4547,7 @@ export function createGateway(opts = {}) {
     open.add(socket);
     const drop = () => { open.delete(socket); if (!open.size && previewSockets.get(name) === open) previewSockets.delete(name); };
     socket.once('close', drop);
-    return relayUpgrade(req, socket, head, { port: link.port, host, own, loopbackHost: 'localhost' });
+    return relayUpgrade(req, socket, head, { port: link.port, host, own, loopbackHost: 'localhost', keepAuth: true });
   };
   // A page's presence socket (presence@1 §2), on a project's name or the box's own, or its canvas
   // socket (canvas@1 §3, the same handshake), on a project's name alone: that name's Origin
@@ -4533,6 +4578,13 @@ export function createGateway(opts = {}) {
   server.on('upgrade', (req, socket, head) => {
     const refuse = (code, msg) => endUpgrade(socket, code, msg);
     const label = labelOf(req.headers.host);
+    // hub-grant@1 §8: no socket takes a token in this version, and none of this gateway's is forwarded
+    // anywhere; a preview's own Authorization still reaches it, with a session
+    if (authsOf(req).length) {
+      let no;
+      try { no = authsOf(req).some(ourToken) || req.headers.host === pubUrl.host || (label && !(store.load().passkeys.length && sessionOf(req) && resolveLabel(label)?.preview)); } catch { return refuse(503, 'Service Unavailable'); }
+      if (no) return refuse(400, 'Bad Request');
+    }
     // the path exactly as sent, less a query, as the relay reads it: only /presence is /presence, and
     // only /canvas is /canvas (canvas@1 §3), which a project's dashboard serves and the hub doesn't
     const route = req.method === 'GET' ? req.url.split('?')[0] : null;
@@ -4555,7 +4607,7 @@ export function createGateway(opts = {}) {
     socket.on('close', () => up.destroy());
     up.on('connect', () => {
       if (socket.destroyed) return up.destroy();
-      const h = upstreamHeaders(req, ttydPort, null);
+      const h = upstreamHeaders(req, ttydPort, null, { keepAuth: true });
       delete h.origin;
       h.connection = 'Upgrade';
       h.upgrade = req.headers.upgrade;
@@ -4581,7 +4633,7 @@ main{max-width:440px;margin:12vh auto;padding:0 16px}h1{font-size:20px;margin:0 
 button{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid var(--btn);background:var(--btn);color:var(--btnfg);cursor:pointer}
 button.quiet{background:none;color:var(--fg);border-color:var(--line)}input{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:none;color:var(--fg);width:100%;box-sizing:border-box;margin:8px 0}
 #err{color:var(--red)}li{margin:6px 0;display:flex;gap:8px;align-items:center;justify-content:space-between}ul{padding:0;list-style:none}a{color:inherit}
-li.pub{display:block;padding:8px 0;border-bottom:1px solid var(--line)}li.pub small,li.pub code,li.pub span{display:block;color:var(--fg2);overflow-wrap:anywhere}
+li.pub{display:block;padding:8px 0;border-bottom:1px solid var(--line)}li.pub.private{opacity:.55}li.pub small,li.pub code,li.pub span{display:block;color:var(--fg2);overflow-wrap:anywhere}
 .files{max-height:14em;overflow:auto;margin:4px 0;font:12px/1.5 ui-monospace,monospace;color:var(--fg2);overflow-wrap:anywhere}li.pub .files small{display:inline}
 </style>`;
 // The browser half of a ceremony: base64url in JSON both ways.
@@ -4611,6 +4663,309 @@ async function signIn() {
 }
 const run = (f) => async () => { err(); try { await f(); } catch (e) { err(e.name === 'NotAllowedError' ? 'Cancelled, or the passkey was not allowed.' : e.message); } };
 </script>`;
+// ttyd's page has no OSC 52, how tmux and a program in it (Claude Code's fullscreen) put text on
+// the clipboard. This adds it, to write only (a request to read is ignored), and only just after
+// the owner clicked or typed here, so what an agent prints can't quietly replace the clipboard.
+const TERM_CLIPBOARD = Buffer.from(`<script>(() => {
+  let at = 0;
+  for (const e of ['mouseup', 'keydown']) addEventListener(e, () => { at = Date.now(); }, true);
+  const hook = setInterval(() => {
+    const t = window.term;
+    if (!t || !t.parser) return;
+    clearInterval(hook);
+    t.parser.registerOscHandler(52, (d) => {
+      const b64 = d.slice(d.indexOf(';') + 1);
+      if (b64 && b64 !== '?' && Date.now() - at < 3000) {
+        try { navigator.clipboard.writeText(new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)))).catch(() => {}); } catch {}
+      }
+      return true;
+    });
+  }, 100);
+})();</script>`);
+// A phone's swipe doesn't scroll tmux: xterm.js sends tmux a mouse wheel, but nothing for a touch, and
+// tmux's history isn't in xterm's own scrollback. This turns a one-finger vertical swipe into wheel
+// steps on the terminal, which tmux (mouse on) reads as scrolling its history. Taps are left alone.
+const TERM_TOUCH = Buffer.from(`<script>(() => {
+  // y follows the finger; y0 is where it touched down, and every wheel step of the gesture goes there,
+  // kept off the last rows: tmux's status bar is the bottom row, and a wheel on it switches windows
+  let y = null, y0 = null, acc = 0;
+  const STEP = 18;
+  addEventListener('touchstart', (e) => { y = y0 = e.touches.length === 1 ? e.touches[0].clientY : null; acc = 0; }, { passive: true, capture: true });
+  addEventListener('touchmove', (e) => {
+    if (y === null || e.touches.length !== 1) return;
+    const t = document.querySelector('.xterm-screen');
+    if (!t) return;
+    const ny = e.touches[0].clientY;
+    acc += y - ny;
+    y = ny;
+    const r = t.getBoundingClientRect();
+    const row = document.querySelector('.xterm-rows > div')?.getBoundingClientRect().height || 20;
+    const at = Math.min(Math.max(y0, r.top + row / 2), r.bottom - 2 * row);
+    while (Math.abs(acc) >= STEP) {
+      const d = acc > 0 ? STEP : -STEP;
+      acc -= d;
+      t.dispatchEvent(new WheelEvent('wheel', { deltaY: d, deltaMode: 0, clientX: r.left + r.width / 2, clientY: at, bubbles: true, cancelable: true }));
+    }
+    e.preventDefault();
+  }, { passive: false, capture: true });
+  addEventListener('touchend', () => { y = null; }, { capture: true });
+})();</script>`);
+// ttyd's page drops what's typed or pasted while its socket is down, and gives no sign. So this
+// goes in ahead of its bundle, to note the socket it opens; a paste then waits for a live one.
+// ttyd reconnects without loading the page again, so a tab left open through a deploy keeps the
+// old page, and whatever a new one adds never reaches it. So when its socket closes or comes back
+// this asks which page is current and, if it has changed, loads it: tmux redraws the screen, as it
+// does on a reconnect. It keeps asking while the box is away: ttyd tries once, then waits for Enter.
+// Not while a dropped file is on its way or waiting to paste, once per page (one that still comes
+// back old can't loop), and past ttyd's "leave site?" prompt, which is for the owner's own leaving.
+const TERM_SOCKET = `<script>(() => {
+  const BUILD = '@@BUILD@@';
+  let opens = 0;
+  let reloading = false;
+  addEventListener('beforeunload', (e) => { if (reloading) e.stopImmediatePropagation(); }, true);
+  const reload = () => {
+    if (window.devteamDropBusy && window.devteamDropBusy()) return void setTimeout(reload, 1000);
+    reloading = true;
+    location.reload();
+  };
+  const checkBuild = async () => {
+    const r = await fetch('/build', { cache: 'no-store' });
+    if (r.status >= 500) throw new Error('the box is away');
+    const build = r.ok ? (await r.json()).build : null;
+    if (!build || build === BUILD) return;
+    try {
+      if (sessionStorage.getItem('devteam-term-reloaded') === build) return;
+      sessionStorage.setItem('devteam-term-reloaded', build);
+    } catch { return; }
+    reload();
+  };
+  let asking = false;
+  const watchBuild = async () => {
+    if (asking) return;
+    asking = true;
+    for (let i = 0; i < 200; i++) {
+      try { await checkBuild(); break; } catch {}
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    asking = false;
+  };
+  window.WebSocket = new Proxy(window.WebSocket, { construct(T, args, nt) {
+    const socket = Reflect.construct(T, args, nt);
+    const live = { socket, at: 0 };
+    window.devteamTermSocket = live;
+    socket.addEventListener('open', () => {
+      live.at = Date.now();
+      if (++opens > 1) watchBuild();
+    });
+    socket.addEventListener('close', () => { watchBuild(); });
+    return socket;
+  } });
+})();</script>`;
+const withSocketWatch = (html, watch) => {
+  const at = html.indexOf('<head>');
+  return at < 0 ? html : Buffer.concat([html.subarray(0, at + 6), watch, html.subarray(at + 6)]);
+};
+// ⌘⌥← and ⌘⌥→ (on a Mac; Ctrl+Alt+←/→ elsewhere) move to the previous or next tmux window, as they
+// move between tabs elsewhere. The terminal types them as Ctrl+Alt+Shift+←/→ (xterm's \e[1;8D and
+// \e[1;8C), which the box's .tmux.conf binds to previous-window and next-window: no shell or agent
+// uses that chord, and tmux needs no prefix for it. On a Mac nothing is lost: terminal programs don't
+// use ⌘⌥←/→. Off a Mac, Ctrl+Alt+←/→ is taken from the pane: emacs -nw's C-M-left/right (sexp
+// movement) and any readline or vim binding of \e[1;7D/\e[1;7C no longer reach it, and on Windows
+// AltGr+←/→ (which reports Ctrl+Alt) is caught too; Ctrl+Alt+Shift+←/→ itself still reaches tmux.
+// A browser or desktop that keeps the chord for its own tabs or workspaces takes it before the page,
+// and is left to; nothing else is caught.
+const TERM_KEYS = Buffer.from(`<script>(() => {
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
+  addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    if (!e.altKey || e.shiftKey || !(mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) return;
+    if (!window.term || typeof window.term.input !== 'function') return;
+    e.preventDefault();
+    e.stopPropagation();
+    window.term.input(e.key === 'ArrowLeft' ? '\\x1b[1;8D' : '\\x1b[1;8C');
+  }, { capture: true });
+})();</script>`);
+// A native terminal pastes the path of a file dropped on it, and Claude Code picks it up from
+// there. So does this: each file goes to the box first, and then its path goes in by term.paste,
+// bracketed like any paste when the program in the pane has asked for that, to the focused pane.
+// No Enter, so the owner can add to the message. The drop is the owner's own act, on their page.
+const termDrop = (uploadMax) => Buffer.from(`<script>(() => {
+  const MAX = ${uploadMax};
+  const shellQuote = ${shellQuote};
+  const dropPaste = ${dropPaste};
+  const isDropImage = ${isDropImage};
+  const dropSpace = ${dropSpace};
+  const dropNote = ${dropNote};
+  // ttyd is attached and tmux has redrawn (bracketed paste back on) a moment after a socket opens
+  const SETTLE_MS = 1500;
+  const box = (css) => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;z-index:10000;font:14px system-ui,sans-serif;display:none;' + css; document.documentElement.appendChild(d); return d; };
+  const veil = box('inset:0;align-items:center;justify-content:center;background:rgba(0,0,0,.6);color:#fff;border:2px dashed #fff;box-sizing:border-box;pointer-events:none');
+  veil.id = 'devteam-drop-veil';
+  veil.textContent = 'Drop to send to the box';
+  const note = box('right:12px;bottom:12px;max-width:70%;padding:8px 12px;border-radius:6px;background:#222;color:#eee;white-space:pre-wrap;cursor:pointer');
+  note.id = 'devteam-drop-note';
+  note.onclick = () => { note.style.display = 'none'; };
+  const say = (text, bad) => {
+    note.textContent = text;
+    note.style.background = bad ? '#b3261e' : '#222';
+    note.style.display = 'block';
+  };
+  const send = (file, label) => new Promise((done, fail) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', '/upload?name=' + encodeURIComponent(file.name));
+    x.setRequestHeader('content-type', 'application/octet-stream');
+    x.upload.onprogress = (e) => { if (e.lengthComputable) say(label + ' ' + Math.round(100 * e.loaded / (e.total || 1)) + '%'); };
+    x.onload = () => {
+      let j = {};
+      try { j = JSON.parse(x.responseText); } catch {}
+      if (x.status === 200 && j.path) done(j.path); else fail(new Error(j.error || x.responseText || 'the box answered ' + x.status));
+    };
+    x.onerror = () => fail(new Error('the upload was refused or cut off'));
+    x.send(file);
+  });
+  // Safari reads HEIC, so an iPhone photo can go as a JPEG, which Claude Code attaches. Elsewhere
+  // (Chrome can't decode it) the original goes, and arrives as a path.
+  const toJpeg = async (file) => {
+    if (!/\\.hei[cf]$/i.test(file.name) && !/^image\\/hei[cf]/i.test(file.type)) return file;
+    try {
+      const bitmap = await createImageBitmap(file);
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.getContext('2d').drawImage(bitmap, 0, 0);
+      bitmap.close();
+      const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.9));
+      return blob ? new File([blob], file.name.replace(/\\.[^.]*$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
+    } catch { return file; }
+  };
+  // A paste's image: the kinds Claude Code attaches go as they are, any other is redrawn as a PNG here.
+  const ASIS = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
+  const toPng = async (file) => {
+    if (Object.hasOwn(ASIS, file.type)) return file;
+    let blob = null;
+    try {
+      const bitmap = await createImageBitmap(file);
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.getContext('2d').drawImage(bitmap, 0, 0);
+      bitmap.close();
+      blob = await new Promise((r) => canvas.toBlob(r, 'image/png'));
+    } catch {}
+    if (!blob) throw Object.assign(new Error("That image can't be read here. Save it and drop the file."), { whole: true });
+    return new File([blob], file.name.replace(/\\.[^.]*$/, '') + '.png', { type: 'image/png' });
+  };
+  // Stored but not yet pasted. Tried again until the terminal is back, and on screen until then.
+  let waiting = [];
+  let verb = 'Sent';
+  let trouble = [];
+  let active = 0;
+  window.devteamDropBusy = () => active > 0 || waiting.length > 0;
+  const ready = () => {
+    const live = window.devteamTermSocket;
+    return Boolean(window.term && window.term.paste && live && live.socket.readyState === 1 && live.at && Date.now() - live.at >= SETTLE_MS);
+  };
+  const flush = () => {
+    if (!waiting.length || !ready()) return false;
+    const paths = waiting;
+    waiting = [];
+    window.term.paste(dropPaste(paths));
+    if (dropSpace(paths)) window.term.input(' ');
+    window.term.focus();
+    say(trouble.concat(dropNote(paths, verb)).join('\\n'), trouble.length > 0);
+    trouble = [];
+    return true;
+  };
+  setInterval(flush, 500);
+  const take = async (picks, skipped) => {
+    const paths = [];
+    const failed = skipped ? [skipped] : [];
+    for (const [i, p] of picks.entries()) {
+      const name = p.file ? p.file.name : 'that item';
+      try {
+        if (!p.file || p.dir) throw new Error('is a folder: zip it and drop that');
+        if (p.file.size > MAX) throw new Error('is over the ' + Math.floor(MAX / 1048576) + ' MB limit');
+        const label = (picks.length > 1 ? (i + 1) + '/' + picks.length + ' ' : '') + name;
+        say(label + ' 0%');
+        paths.push(await send(await (p.pasted ? toPng : toJpeg)(p.file), label));
+      } catch (e) { failed.push(e.whole ? e.message : name + ': ' + e.message); }
+    }
+    trouble = failed;
+    // a drop and a paste waiting together are told as a drop
+    if (paths.length) verb = picks[0].pasted && (!waiting.length || verb === 'Pasted') ? 'Pasted' : 'Sent';
+    waiting.push(...paths);
+    if (flush()) return;
+    if (waiting.length) say(trouble.concat('terminal not connected: stored at ' + dropPaste(waiting) + '\\nIt pastes when the terminal reconnects.').join('\\n'), true);
+    else if (trouble.length) { say(trouble.join('\\n'), true); trouble = []; }
+  };
+  const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files');
+  let hide = 0;
+  let queue = Promise.resolve();
+  const enqueue = (picks, skipped) => {
+    active++;
+    queue = queue.then(() => take(picks, skipped)).catch((err) => say(String(err && err.message || err), true)).finally(() => { active--; });
+  };
+  addEventListener('dragover', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    veil.style.display = 'flex';
+    clearTimeout(hide);
+    hide = setTimeout(() => { veil.style.display = 'none'; }, 500);
+  }, true);
+  addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    clearTimeout(hide);
+    veil.style.display = 'none';
+    // only while the event lasts: the list is empty afterwards
+    const picks = Array.from(e.dataTransfer.items).filter((i) => i.kind === 'file').map((i) => { const entry = i.webkitGetAsEntry && i.webkitGetAsEntry(); return { file: i.getAsFile(), dir: Boolean(entry && entry.isDirectory) }; });
+    enqueue(picks);
+  }, true);
+  // --- a pasted image: only in the owner's own paste, and never in place of text ---
+  const IMAGES_ONLY = 'Only images paste here. Drop other files instead.';
+  // The text of a paste that only names its files: a copied image's address, or a copied file's name.
+  // Browsers wrap a copied image's HTML differently, so it is judged by what is left in its body.
+  const onlyNames = (text, html, files) => {
+    const line = text.replace(/[\\r\\n]+$/, '');
+    if (!line) return true;
+    // every line break there is, not only the ones a browser writes
+    if (/[\\r\\n\\v\\f\\x85\\u2028\\u2029]/.test(line)) return false;
+    if (html) {
+      const body = new DOMParser().parseFromString(html, 'text/html').body;
+      const els = Array.from(body.querySelectorAll('*')).filter((e) => e.tagName !== 'META');
+      if (els.length !== 1 || els[0].tagName !== 'IMG' || body.textContent.trim()) return false;
+    }
+    return /^(https?|file|data):\\S+$/i.test(line) || /\\.(png|jpe?g|gif|webp|heic|tiff?|bmp)$/i.test(line) || files.some((f) => f.name && line.endsWith(f.name));
+  };
+  const pastedName = (file, at) => {
+    if (file.name && !/^image\\.[a-z0-9]+$/i.test(file.name)) return file;
+    const two = (n) => String(n).padStart(2, '0');
+    const stamp = at.getFullYear() + two(at.getMonth() + 1) + two(at.getDate()) + '-' + two(at.getHours()) + two(at.getMinutes()) + two(at.getSeconds());
+    return new File([file], 'pasted-' + stamp + '.' + (Object.hasOwn(ASIS, file.type) ? ASIS[file.type] : 'png'), { type: file.type });
+  };
+  addEventListener('paste', (e) => {
+    const data = e.clipboardData;
+    const files = data ? Array.from(data.files) : [];
+    if (!files.length || !onlyNames(data.getData('text/plain'), data.getData('text/html'), files)) return;
+    // before xterm.js, which would type the clipboard's text
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const images = files.filter((f) => /^image\\//i.test(f.type));
+    if (!images.length) return void enqueue([], IMAGES_ONLY);
+    const at = new Date();
+    enqueue(images.map((f) => ({ file: pastedName(f, at), dir: false, pasted: true })), images.length < files.length ? IMAGES_ONLY : '');
+  }, true);
+  // Off a Mac, xterm.js types Ctrl+V as ^V and prevents the browser's paste, so Ctrl+V never reaches it.
+  // keyCode follows the keyboard's layout, as the browser's own shortcut does. On a Mac, Cmd+V pastes
+  // and Ctrl+V stays ^V. Shift+Insert needs nothing: xterm.js neither types nor prevents it.
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
+  addEventListener('keydown', (e) => {
+    if (mac || e.altKey || e.metaKey) return;
+    if (e.ctrlKey && e.keyCode === 86) e.stopPropagation();
+  }, true);
+})();</script>`);
 const esc = (x) => String(x).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const jsonIn = (x) => JSON.stringify(x).replace(/</g, '\\u003c');
 const fmtSize = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
@@ -4659,7 +5014,11 @@ const PAGES = {
   // Every preview on the box, by instance. Each value came through the hub's list and is shown as text.
   previewList: (rows) => doc('Previews', `<h1>Previews on this box</h1><p>Only you can open these, signed in. Each is a running server a session offered.</p>${rows.length ? Object.entries(rows.reduce((g, r) => { (g[r.root] ??= []).push(r); return g; }, Object.create(null))).map(([root, rs]) => `<h2 style="font-size:15px;margin:16px 0 4px">${esc(rs[0].project)} <small>${esc(root)}</small></h2><ul>${rs.map((r) => `<li class="pub"><span><b>${esc(r.name)}</b> <small>${[r.session && esc(r.session), r.label && esc(r.label), `port ${esc(r.port)}`, esc(r.state)].filter(Boolean).join(' · ')}</small></span>${r.link ? `<a href="${esc(r.link)}">Open</a>` : ''}</li>`).join('')}</ul>`).join('') : '<p>Nothing is offered right now.</p>'}`),
   previewDown: (name, l) => `${doc('Preview', `${PREVIEW_REFRESH}<h1>Preview ${esc(l.label || name)} isn't answering</h1><p>Offered by ${esc(l.session)} of ${esc(l.project)}, instance ${esc(l.root)}: nothing answers on port ${esc(l.port)}. Its server may be starting, or stopped. This page retries every 5 s.</p>`)}`,
-  previewAmbiguous: (name, cs) => `${doc('Preview', `${PREVIEW_REFRESH}<h1>Two instances offer a preview named ${esc(name)}</h1><p>${cs.map((c) => `${esc(c.project)} at ${esc(c.root)} (port ${esc(c.port)})`).join(' and ')}. The box serves neither until one stops; run <code>devteam.mjs preview stop ${esc(name)}</code> in the one that shouldn't. This page retries every 5 s.</p>`)}`,
+  // A shared port (names of their own, one dev port) says so: the name was never the clash.
+  // How many claim it, in words: two, or the count.
+  previewAmbiguous: (name, cs, two = cs.length === 2, many = two ? 'Two instances' : `${cs.length} instances`) => (cs.some((c) => c.why === 'port')
+    ? `${doc('Preview', `${PREVIEW_REFRESH}<h1>${many} offer port ${esc(cs[0].port)}</h1><p>${cs.map((c) => `${c.names.map(esc).join(', ')} (${esc(c.project)} at ${esc(c.root)})`).join(' and ')} ${two ? 'both' : 'all'} point at port ${esc(cs[0].port)}, so the box serves ${two ? 'neither' : 'none of them'} until ${two ? 'one stops' : 'only one is left'}: run ${cs.map((c) => c.names.map((x) => `<code>devteam.mjs preview stop ${esc(x)}</code>`).join(' and ')).join(' or ')} in ${two ? "the one that shouldn't" : "each that shouldn't"}. This page retries every 5 s.</p>`)}`
+    : `${doc('Preview', `${PREVIEW_REFRESH}<h1>${many} offer a preview named ${esc(name)}</h1><p>${cs.map((c) => `${esc(c.project)} at ${esc(c.root)} (port ${esc(c.port)})`).join(' and ')}. The box serves ${two ? 'neither until one stops' : 'none of them until only one is left'}; run <code>devteam.mjs preview stop ${esc(name)}</code> in ${two ? "the one that shouldn't" : "each that shouldn't"}. This page retries every 5 s.</p>`)}`),
   // A preview command can be a second behind the link: the page retries for a few minutes, not forever.
   previewUnknown: (name, names, originOf) => `${doc('Preview', `${RETRY_UNLISTED}<h1>No preview named ${esc(name)} on this box</h1><p>${names.length ? `Offered now: ${names.map((n) => `<a href="${esc(originOf(n))}/">${esc(n)}</a>`).join(', ')}.` : 'Nothing is offered right now.'} This page retries for a few minutes; a <code>preview</code> command takes a moment to show up.</p>`)}`,
   // An invite's page: whose it is (POST /auth/claim/invite), then the passkey row's flow, purpose
@@ -4726,7 +5085,7 @@ for (const x of document.querySelectorAll('button[data-id]')) x.onclick = run(as
   // Each item from the manifest the gateway fetched itself, escaped; its state from the gateway's
   // own copy; ticked only when the box already holds a copy of what the owner approved, never
   // "move it". The POST binds each item to the manifest shown.
-  publish: (port, rows) => `${doc('Publish', `<h1>Publish to anyone</h1><p>Anyone with a link below can read that page, with no sign-in. The box keeps its own copy of exactly what is listed here, which is what main holds now; a later change on main reaches the public only when you publish again. From instance ${esc(port)}: the project, checkout and log below are as that instance reports them. An item this box doesn't already serve starts unticked.</p><ul>${rows.map((r) => (r.error ? `<li class="pub"><b>${esc(r.slug)}</b><span>${esc(r.error)}</span></li>` : `<li class="pub"><label><input type="checkbox" data-slug="${esc(r.slug)}" data-manifest="${esc(r.hash)}"${r.held ? ' checked' : ''}> <b>${esc(r.m.title)}</b></label><small>${esc(r.m.project)} · ${esc(r.slug)} · ${esc(Object.keys(r.m.files).length)} files, ${esc(fmtSize(Object.values(r.m.files).reduce((n, f) => n + f.size, 0)))} · ${esc(r.state)}</small><small>from the checkout ${esc(r.m.root)}, as this instance reports it</small><code>${esc(r.url)}</code>${publishNote(r) ? `<span>${publishNote(r)}</span>` : ''}${publishFiles(r)}${r.movedFrom ? `<span>${esc(r.m.project)} is published from ${esc(r.movedFrom)}; this instance is ${esc(r.m.root)}. <label><input type="checkbox" data-move="${esc(r.slug)}" data-moved-from="${esc(r.movedFrom)}"> move it${r.others.length ? ` (its ${r.others.length} other page${r.others.length === 1 ? '' : 's'} from ${esc(r.movedFrom)} come${r.others.length === 1 ? 's' : ''} down: ${r.others.map(esc).join(', ')})` : ''}</label></span>` : ''}</li>`)).join('')}</ul>${rows.some((r) => !r.error) ? '<p><button id="go">Publish</button></p>' : ''}<p id="err"></p><ul id="out"></ul>`)}
+  publish: (port, rows) => `${doc('Publish', `<h1>Publish to anyone</h1><p>Anyone with a link below can read that page, with no sign-in. The box keeps its own copy of exactly what is listed here, which is what main holds now; a later change on main reaches the public only when you publish again. From instance ${esc(port)}: the project, checkout and log below are as that instance reports them. An item this box doesn't already serve starts unticked.</p><ul>${rows.map((r) => (r.private ? `<li class="pub private" aria-disabled="true"><b>${esc(r.slug)}</b><span>private: never published</span>${r.withdrawn ? '<span>This box\'s public copy of it came down just now.</span>' : ''}</li>` : r.error ? `<li class="pub"><b>${esc(r.slug)}</b><span>${esc(r.error)}</span></li>` : `<li class="pub"><label><input type="checkbox" data-slug="${esc(r.slug)}" data-manifest="${esc(r.hash)}"${r.held ? ' checked' : ''}> <b>${esc(r.m.title)}</b></label><small>${esc(r.m.project)} · ${esc(r.slug)} · ${esc(Object.keys(r.m.files).length)} files, ${esc(fmtSize(Object.values(r.m.files).reduce((n, f) => n + f.size, 0)))} · ${esc(r.state)}</small><small>from the checkout ${esc(r.m.root)}, as this instance reports it</small><code>${esc(r.url)}</code>${publishNote(r) ? `<span>${publishNote(r)}</span>` : ''}${publishFiles(r)}${r.movedFrom ? `<span>${esc(r.m.project)} is published from ${esc(r.movedFrom)}; this instance is ${esc(r.m.root)}. <label><input type="checkbox" data-move="${esc(r.slug)}" data-moved-from="${esc(r.movedFrom)}"> move it${r.others.length ? ` (its ${r.others.length} other page${r.others.length === 1 ? '' : 's'} from ${esc(r.movedFrom)} come${r.others.length === 1 ? 's' : ''} down: ${r.others.map(esc).join(', ')})` : ''}</label></span>` : ''}</li>`)).join('')}</ul>${rows.some((r) => !r.error) ? '<p><button id="go">Publish</button></p>' : ''}<p id="err"></p><ul id="out"></ul>`)}
 <script>
 const PORT = ${jsonIn(port)};
 const go = document.getElementById('go');
@@ -4739,7 +5098,7 @@ if (go) go.onclick = run(async () => {
     const r = await post('/public/publish', { port: PORT, items });
     document.getElementById('out').replaceChildren(...r.results.map((x) => {
       const li = document.createElement('li');
-      if (!x.ok) { li.textContent = x.slug + ': refused: ' + x.error; return li; }
+      if (!x.ok) { li.textContent = x.slug + ': refused: ' + x.error + (x.withdrawn ? '; its public copy on this box came down' : ''); return li; }
       const a = document.createElement('a');
       a.href = x.url; a.textContent = x.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
       li.append(x.slug + (x.update ? ': updated at ' : ': public at '), a);

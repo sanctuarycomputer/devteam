@@ -172,6 +172,10 @@ export function threadOn(...a: Parameters<typeof Props.threadOn>): ReturnType<ty
   return Props.threadOn(...a);
 }
 
+export function turnRef(...a: Parameters<typeof Props.turnRef>): ReturnType<typeof Props.turnRef> {
+  return Props.turnRef(...a);
+}
+
 export function uniq(...a: Parameters<typeof Pieces.uniq>): ReturnType<typeof Pieces.uniq> {
   return Pieces.uniq(...a);
 }

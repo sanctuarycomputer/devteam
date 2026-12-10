@@ -84,7 +84,7 @@ test('readUnattended and the pulse line: the oldest named, and nothing from a li
   assert.doesNotMatch(line(items), /stale-planner|plan-x|move-owed/, 'no kind or subject on the owner\'s line');
 });
 
-test('moveFindings: a held ticket, stalled, is medium only while its --until date is ahead; with none or past it, and any other stalled move, high', () => {
+test('moveFindings: a stalled move is high, a held one included (a valid hold is waiting and never reaches it); a waiting move raises none', () => {
   const run = load('moveFindings');
   const now = Date.parse('2026-11-28T12:00:00Z');
   const since = new Date(now - 3 * 86400000).toISOString();
@@ -93,9 +93,10 @@ test('moveFindings: a held ticket, stalled, is medium only while its --until dat
   const out = plain(run([held('ticket:t-1'), m({ subject: 'ticket:t-2' }), held('ticket:t-3', '2026-11-30'), held('ticket:t-4', '2026-11-28'), held('ticket:t-5', '2026-11-27'), held('ticket:t-6', null)], [], now));
   assert.deepEqual(out.map((x) => [x.subject, x.severity]), [
     ['ticket:t-1 held:', 'high'], ['ticket:t-2 build:', 'high'],
-    ['ticket:t-3 held:', 'medium'], ['ticket:t-4 held:', 'medium'],
+    ['ticket:t-3 held:', 'high'], ['ticket:t-4 held:', 'high'],
     ['ticket:t-5 held:', 'high'], ['ticket:t-6 held:', 'high'],
-  ], 'in its window (to the end of its --until day) medium; the day after, or with no date (its causes may be done), high');
+  ], 'stalled means stuck: high, whatever its --until');
+  assert.deepEqual(plain(run([held('ticket:t-7', '2026-11-30'), m({ subject: 'ticket:t-8' })].map((x) => ({ ...x, flag: 'waiting', rung: 0 })), [], now)), [], 'waiting raises nothing');
 });
 
 test('next moves: a held ticket\'s move carries its wait (causes, until); a copy of it never does', () => {
@@ -156,7 +157,7 @@ test('end to end: a high finding left past two ticks reaches hello (what box-sta
   assert.match(said(h) ?? '', new RegExp(`^${h.unattended.length === 1 ? 'A warning' : `${h.unattended.length} warnings`} the supervisor hasn't acted on or set aside, (the oldest )?for \\d+ min: `), `the pulse says it (${JSON.stringify(h.pulse.attention)})`);
   assert.ok(said(h).endsWith(oldest.detail), 'in the oldest one\'s plain words');
   assert.doesNotMatch(said(h), new RegExp(`${oldest.kind}|move-stalled`), 'no finding kind on the owner\'s line');
-  ok(old, ['ack', 'move-stalled', f.subject, '--reason', 'a long build, looked at'], SUP);
+  ok(old, ['ack', 'move-stalled', f.subject, '--reason', 'a long build, looked at', '--next', 'see the build through', '--by', new Date(Date.now() + 864e5).toISOString()], SUP);
   // no metrics run in between: the ack itself takes it off hello, so off the hub and box-status
   const h2 = hello();
   assert.ok(!h2.unattended.some((x) => x.subject === f.subject), 'off hello right after the ack');

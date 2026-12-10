@@ -6,6 +6,7 @@
 // feedFollow, feedDraw's view lines, feedOpen's i; panel.ts and question.ts are read only inside functions.
 // index.html's TL, TH, VIEWER, ANSWERED and REFUSED are threadsPanelState.TL, threadState.TH, viewer() and
 // attachmentsState's two maps.
+import { pendingLast } from '../../lib/data-inbox';
 import { SHELL_ROUTES } from '../../lib/shell-routes';
 import { thAgo } from '../../lib/threads-panel-rules';
 import { tlHeld } from '../../lib/thread-rules';
@@ -67,7 +68,9 @@ export function feedRows(f: Loose) {
   const qRows = shown.map((q: Loose) => {
     const door = q.kind === 'one-way-door' || q.class === 'one-way-door';
     const rec = choicesOf(q).find((c: Loose) => c.rec);
-    return { key: `q:${q.id}`, el: `q-${q.id}`, mark: `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, at: feedAt(q), title: qplain(q.question, q.links), last: rec ? `Recommended: ${rec.label}` : '' };
+    // (round 21: their words sent with its chip in the planner's thread; round 22: still a question for them)
+    const mark = `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`;
+    return { key: `q:${q.id}`, el: `q-${q.id}`, mark, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, at: feedAt(q), title: qplain(q.question, q.links), last: pendingLast(q) ?? (rec ? `Recommended: ${rec.label}` : '') };
   });
   if (f === 'threads') return tRows;
   if (f === 'questions') return [...qRows, ...tRows.filter((r: Loose) => r.asking)];
@@ -179,8 +182,11 @@ export function bootFeed() {
   // A row pressed holds the feed's redraw until the click it makes (a threads read between the press and the release
   // would replace the row under it, and the click land on nothing): the layer's own press hold (TL.pressed) leaves
   // #th-inbox to the page's, which holds render() but not the threads read's draw.
-  window.addEventListener('pointerdown', (e: Loose) => { FEED.pressed = e.target?.closest?.('#tl-list') ? e.target : null; }, true);
-  for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => setTimeout(() => { if (!FEED.pressed) return; FEED.pressed = null; if ($('th-inbox') && !$('th-inbox')!.hidden) feedDraw(); }, 0), true);
+  {
+    let press = 0; // which press: a release timer run late, after the next press began, ends only its own press's hold
+    window.addEventListener('pointerdown', (e: Loose) => { press++; FEED.pressed = e.target?.closest?.('#tl-list') ? e.target : null; }, true);
+    for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => { const mine = press; setTimeout(() => { if (!FEED.pressed || press !== mine) return; FEED.pressed = null; if ($('th-inbox') && !$('th-inbox')!.hidden) feedDraw(); }, 0); }, true);
+  }
   // a question, lesson or answered row: its card (a thread's row is data-tl-open's, threads-layer)
   document.addEventListener('click', (e: Loose) => {
     const b: Loose = e.target.closest?.('#tl-list [data-feed-el]');

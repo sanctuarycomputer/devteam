@@ -15,10 +15,10 @@ export function takeSelections(m: Json): void {
     .map((p: Json) => ({ id: p.id, name: typeof p.name === 'string' && p.name ? p.name : p.id, ids: p.ids.filter((x: Json) => typeof x === 'string').slice(0, sync.shared.SELECT_IDS) }));
   placeOthers();
 }
-// An ops frame that isn't ours (its ack names another client or none) by another person: the nodes
-// its set, move and add ops name become the mark, replacing any earlier one, for 3 s from now.
+// An ops frame by another person: the nodes its set, move and add ops name become the mark, replacing
+// any earlier one, for 3 s from now. Whose it is comes from by.id: an ack's client names nobody, since
+// anyone can send ours (canvas@1 §5).
 export function markEdit(m: Json): void {
-  if (isObj(m.ack) && m.ack.client === sync.shared.CLIENT) return;
   const by = isObj(m.by) ? m.by : {};
   const person = typeof by.id === 'string' && by.id ? by.id : null;
   if (person !== null && person === shared.seen.you) return;

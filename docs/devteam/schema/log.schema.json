@@ -57,7 +57,7 @@
     },
     "by": {
       "type": "string",
-      "description": "owner, supervisor, a ticket id, plan-<feature>, or (responder-1) responder; must match the file's writer (owner-<yyyy-mm>, supervisor-<yyyy-mm>, <ticket-id>, plan-<feature>, responder)",
+      "description": "owner, supervisor, a ticket id, plan-<feature>, (responder-1) responder, or (IT-1) session-<thread id>, an owner thread's own agent session; must match the file's writer (owner-<yyyy-mm>, supervisor-<yyyy-mm>, <ticket-id>, plan-<feature>, responder, session-<thread id>)",
       "x-tip": "Who wrote the line: you, the supervisor, a ticket's agent, a planner or the responder."
     },
     "channel": {
@@ -258,6 +258,13 @@
                 "type": "string",
                 "pattern": "^f-\\d{8}-\\d{9}$"
               },
+              "pause": {
+                "description": "Upkeep only: the fleet pause (fleet park or drain without --move) in force while Upkeep keeps running, mode run. Upkeep is never paused (the owner's 2026-11-30 ruling, constitution §3), so the pause is marked on it rather than held, and the fleet still reads as parked or draining.",
+                "enum": [
+                  "drain",
+                  "park"
+                ]
+              },
               "prior": {
                 "type": "object",
                 "properties": {
@@ -274,6 +281,12 @@
                   },
                   "fleet": {
                     "type": "string"
+                  },
+                  "pause": {
+                    "enum": [
+                      "drain",
+                      "park"
+                    ]
                   }
                 },
                 "required": [
@@ -378,6 +391,32 @@
             "type": "boolean",
             "description": "On a supervisor's set with approved: the answer was given before goal-change questions recorded their change, and the supervisor carries it forward (a carry-answer act the owner can correct).",
             "x-tip": "The supervisor carried an older answer of yours forward to make this change."
+          },
+          "words_part": {
+            "type": "object",
+            "description": "On the owner's own line only: one part of the owner's decision notes too long for one log line, written before the line that names it (words_whole): its text, part n of of, and the sha256 of the whole words. It changes nothing by itself.",
+            "properties": {
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "n": { "type": "integer", "minimum": 1 },
+              "of": { "type": "integer", "minimum": 1 },
+              "text": { "type": "string", "minLength": 1 }
+            },
+            "required": ["sha256", "n", "of", "text"],
+            "additionalProperties": false,
+            "x-tip": "A part of your words, kept whole."
+          },
+          "words_whole": {
+            "type": "object",
+            "description": "On the owner's own line only: decision.notes holds the words' start, cut with an ellipsis, and the whole words are its parts (words_part lines on the same record by the same writer, n from 1 to parts), which readers join and check against sha256 and bytes before they read them in the field's place. The words are hashed and cut after any claim link's token is taken out (/auth/claim#…), so no part holds one.",
+            "properties": {
+              "field": { "enum": ["decision.notes"] },
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "bytes": { "type": "integer", "minimum": 1 },
+              "parts": { "type": "integer", "minimum": 1 }
+            },
+            "required": ["field", "sha256", "bytes", "parts"],
+            "additionalProperties": false,
+            "x-tip": "Your words are kept whole in parts."
           }
         },
         "additionalProperties": false,
@@ -389,7 +428,9 @@
           "carried",
           "hold",
           "hold_for",
-          "hold_until"
+          "hold_until",
+          "words_part",
+          "words_whole"
         ]
       },
       "feature": {
@@ -594,6 +635,33 @@
               "null"
             ]
           },
+          "done_elsewhere": {
+            "description": "Closed because its work landed another way (another ticket's PR, an operator's PR), written by the supervisor's ticket done-elsewhere with its evidence checked: the commit on its repo's main that did the work, the PR it came from if one was named, why, when that commit landed, and the hold the close ended. Its dependents count it landed while that commit is on main; it needs no touches and no merge. null (the supervisor's) reopens it and puts that hold back.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+              "pr": { "type": ["integer", "null"], "minimum": 1 },
+              "why": { "type": "string", "minLength": 1 },
+              "landed_at": { "type": "string" },
+              "held_before": {
+                "description": "The hold the close ended, put back when the ticket is reopened.",
+                "type": "object",
+                "properties": {
+                  "held": { "type": "string", "minLength": 1 },
+                  "held_for": { "type": ["array", "null"], "items": { "type": "string" } },
+                  "held_until": { "type": ["string", "null"] }
+                },
+                "required": ["held"],
+                "additionalProperties": false
+              }
+            },
+            "required": ["commit", "why", "landed_at"],
+            "additionalProperties": false,
+            "x-tip": "Closed because the work landed elsewhere: the commit that did it."
+          },
           "held": {
             "type": [
               "string",
@@ -695,6 +763,31 @@
             "type": "string",
             "maxLength": 280
           },
+          "selfcheck": {
+            "description": "A worker's pre-review self-check of its committed spec or plan (worker.md §4, selfcheck): the stage, whether it passed, the most-cited blocking rules it was asked to tick, what failed, and the evidence given per rule. sha is the commit checked. approve-spec and approve-plan approve only a draft a passing one read; metrics splits first-pass rejection by it.",
+            "x-tip": "The worker checked its draft against the rules reviews here block on most before asking for the review.",
+            "type": "object",
+            "properties": {
+              "stage": { "description": "spec or plan.", "enum": ["spec", "plan"] },
+              "ok": { "description": "Every check on the draft passed and every rule was ticked with evidence.", "type": "boolean" },
+              "draft": { "description": "Git's blob id of the <stage>.md it read on the ticket's records branch: the pass holds for that content only, so a draft edited after it needs a fresh check before it is approved.", "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+              "rules": { "description": "The rules it was asked to tick, most cited first.", "type": "array", "items": { "type": "string", "maxLength": 80 }, "maxItems": 10 },
+              "failed": { "description": "The checks that failed and the rules left unticked.", "type": "array", "items": { "type": "string", "maxLength": 80 }, "maxItems": 20 },
+              "ticks": {
+                "description": "The worker's evidence, per rule ticked.",
+                "type": "array",
+                "maxItems": 10,
+                "items": {
+                  "type": "object",
+                  "properties": { "rule": { "type": "string", "maxLength": 80 }, "evidence": { "type": "string", "maxLength": 200 } },
+                  "required": ["rule", "evidence"],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": ["stage", "ok"],
+            "additionalProperties": false
+          },
           "sha": {
             "description": "The commit it was at.",
             "type": "string"
@@ -767,6 +860,10 @@
                 },
                 "failed": {
                   "type": "boolean"
+                },
+                "timeout": {
+                  "type": "boolean",
+                  "description": "The failure said the test ran out of time (present only then)."
                 }
               },
               "required": [
@@ -778,6 +875,23 @@
             },
             "maxItems": 40
           },
+          "proof": {
+            "description": "A test-proof run's binding to its proof record (reviews/proofs/, worker.md §6): the sha256 of the whole record (its keys sorted, every field but log, the output's sha256 among them), so test-proof verify finds an edit to any field.",
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "x-tip": "This run kept a proof record and its output as evidence a reviewer can cite."
+          },
+          "proof_cmd": {
+            "description": "A test-proof run's command key: the sha256 of its argv as run and the folder it ran in (relative to the checkout's root), so test-proof verify counts this run against a proof of the same command at the same code even when its own record was never committed.",
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "x-tip": "Which command this kept test run ran, as a hash."
+          },
+          "proof_passed": {
+            "description": "A test-proof run's result as test-proof verify reads it: exit 0, TAP present, no failed or cancelled test and at least one pass. A newer run of the same command at the same code that disagrees supersedes a proof.",
+            "type": "boolean",
+            "x-tip": "Whether this kept test run passed (exit 0 and its TAP says so)."
+          },
           "preexisting": {
             "type": "boolean",
             "description": "A ratchet gate that failed here and at the merge base too: pre-existing debt, allowed; not counted in the gate's fail rate.",
@@ -788,6 +902,38 @@
             "type": "string",
             "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
             "x-tip": "The repo this check ran in, when not this one."
+          },
+          "cores": {
+            "description": "The cores the run could use (its cgroup's cpu.max, else the host's).",
+            "type": "integer",
+            "minimum": 1
+          },
+          "load": {
+            "description": "The host's 1-minute load average at the run's start and at its end; metrics' gates.load_vs_failure compares runs whose mean is above 2x load_cpus (else cores) with the rest.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": 0
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "x-tip": "How busy the machine was when the check started and ended."
+          },
+          "load_cpus": {
+            "description": "The CPUs load is spread over: the host's (/proc/loadavg is the host's, inside a container too); metrics compares load with twice this.",
+            "type": "integer",
+            "minimum": 1
+          },
+          "jobs": {
+            "description": "The processes the run was told it may start: node --test's --test-concurrency, the only runner the kit passes a number to (absent: none was passed).",
+            "type": "integer",
+            "minimum": 1
+          },
+          "nice": {
+            "description": "The niceness added to the run, not the niceness reached (absent: none added).",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 19
           }
         },
         "additionalProperties": false,
@@ -850,6 +996,18 @@
             "type": "string",
             "pattern": "^t-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$",
             "x-tip": "The thread it hands over."
+          },
+          "selfcheck": {
+            "description": "On a worker's review-request (worker.md §4): the stages whose committed draft, not yet approved, it asks review for (stages); send refuses one unless a passing self-check read each draft, by its blob, or --no-selfcheck says why not: then skipped is why, and unchecked the stages with no passing self-check of the draft committed then. metrics counts requests checked and skipped.",
+            "type": "object",
+            "properties": {
+              "stages": { "description": "The stages the request covered: spec, plan or both.", "type": "array", "items": { "enum": ["spec", "plan"] }, "minItems": 1, "maxItems": 2, "uniqueItems": true },
+              "skipped": { "description": "Why it went with no self-check (send --no-selfcheck), in at least 20 characters.", "type": "string", "minLength": 20, "maxLength": 280 },
+              "unchecked": { "description": "With skipped: the stages whose committed draft no passing self-check read.", "type": "array", "items": { "enum": ["spec", "plan"] }, "minItems": 1, "maxItems": 2, "uniqueItems": true }
+            },
+            "required": ["stages"],
+            "additionalProperties": false,
+            "x-tip": "Whether the drafts it sent to review were self-checked."
           },
           "draft": {
             "description": "artifact-notes-1. On an addressed message: the worktree whose draft of the artifact holds the change (a worktree name, never main), or absent when the change is on main. The owner's Check opens the note there. The responder's mark always has it, chore-artifact-<slug>: the responder never changes main, and the supervisor lands the draft.",
@@ -1070,6 +1228,8 @@
             ],
             "additionalProperties": false
           },
+          "next": { "type": "string", "maxLength": 200, "description": "On a finding-ack (ack --next): the next step named for a stuck move's finding, set aside until until." },
+          "until": { "type": "string", "description": "On a finding-ack (ack --by): the ISO time the set-aside lasts until, at most 7 days after it was written; with next." },
           "run": {
             "description": "recurring@1. On a job's run (kind recurring-run, subject recurring:<name>, source recurring, detector \"recurring\"): one run of a check or a chore under Upkeep, for the slot it was due for. Only lines the supervisor wrote with detector \"recurring\" count: the kit's readers ignore any other line of this kind, whoever wrote it (a worker, a planner, the owner, or the supervisor without the detector). One result per slot for a check: the first pass, fail or error line for a slot is its result and a later one for the same slot is ignored. A chore's started, nothing and abandoned lines are never deduplicated, and its done is never written: it is read from the merge of its ref. The reason a nothing or abandoned run gives is the line's detail. A measurement: Orient never groups it.",
             "type": "object",
@@ -1347,7 +1507,7 @@
         ]
       },
       "question": {
-        "description": "The supervisor asking the owner. why_asked says the class, its rung and ceiling, and the reasons. The owner's answer (a set) may carry an autonomy direction and a standing rule; an answer equal to the recommendation counts as agreement. stake, urgency, settles and settles_if are the supervisor's rating: it may set them again while the question is open, and they are left out of the hash the owner's answer records, so a new rating never reopens an answered question.",
+        "description": "The supervisor asking the owner, or (planner-asks-1) a planner asking a clarification about its own feature or its goal's design: kind clarification, no class, no secrets, nothing it approves; its answer is typed into the planner's pane, and a thread about it is the supervisor's while it is open, which records the owner's answer there. why_asked says the class, its rung and ceiling, and the reasons. The owner's answer (a set) may carry an autonomy direction and a standing rule; an answer equal to the recommendation counts as agreement. stake, urgency, settles and settles_if are the supervisor's rating (a planner gives its own question's first stake and urgency when it asks): it may set them again while the question is open, and they are left out of the hash the owner's answer records, so a new rating never reopens an answered question.",
         "type": "object",
         "properties": {
           "from": {
@@ -1733,6 +1893,13 @@
             "type": "string",
             "pattern": "^u-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$"
           },
+          "paths": {
+            "description": "Interactive threads IT-1. With about_turn (thread ask --turn --paths): the exact paths the owner asked, in that turn, to have changed. Only a turn the box's gateway signed for the owner can bind such a question (answer --from-turn --said re-checks its proof), and a chore it approves lands no other path.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": { "type": "string", "minLength": 1, "maxLength": 300 }
+          },
           "about_turn": {
             "description": "turn-authority-1. The owner's turn this question asks about (thread ask --turn): the question is asked in that turn's thread, and its answer may be a whole clause of that turn.",
             "type": "string",
@@ -1816,6 +1983,12 @@
             "description": "the worker message this question escalates",
             "x-tip": "The agent's message it escalates."
           },
+          "stuck_items": {
+            "type": "array",
+            "description": "On the kit's own stuck-work question (class stuck-work; metrics writes it): every item its text names (not those it only counts), as its next-move subject and which move it is (\"ticket:<id> start-worker:\"), so the kit knows what it has raised. The owner's answer settles these and no others. Only the kit reads it.",
+            "items": { "type": "string", "minLength": 1 },
+            "x-tip": "The kit's record of which stuck work this covers."
+          },
           "acks": {
             "type": "object",
             "description": "On a question asked with ask --acks (ask writes it): the metrics finding the owner's own Yes sets aside, as it was when asked: its kind, subject, detail and severity (and sev, where it has one), and the days the set-aside lasts (1 to 90). The answer writes the owner's finding-ack (source question, citing this question); it counts while the owner's own answer stands (their Yes pick, or a leading Yes typed in their own terminal; never chat, a thread, a default, words alone or an answer the question was rewritten after), for those days, while the finding's detail reads as it did (its clock aside), its severity has not risen, and no later --acks question on the same finding is open or answered.",
@@ -1878,8 +2051,24 @@
           },
           "change": {
             "type": "object",
-            "description": "On a goal-change question about a goal: the exact goal fields it proposes. The owner's answer with the recommendation authorises this change and no other (goal set --approved applies it as is). On a goal-change question about no goal, instead: order, the goal order it proposes (goal order --approved applies exactly it: the goals named 1..n, the live goals left out after them in their order). On a recurring-edit question, instead: recurring, { \"<name>\": <entry> | null, … }, the jobs it adds, changes (each entry whole) or stops (null); the owner's yes lands exactly that change, entry by entry, and nothing else in recurring.",
+            "description": "On a goal-change question about a goal: the exact goal fields it proposes. The owner's answer with the recommendation authorises this change and no other (goal set --approved applies it as is). On a goal-change question about no goal, instead: order, the goal order it proposes (goal order --approved applies exactly it: the goals named 1..n, the live goals left out after them in their order). On a recurring-edit question, instead: recurring, { \"<name>\": <entry> | null, … }, the jobs it adds, changes (each entry whole) or stops (null); the owner's yes lands exactly that change, entry by entry, and nothing else in recurring. On a governance-edit question clearing private artifacts, instead: artifacts, { \"<slug>\": { \"private\": false }, … }; the owner's yes lands that clearing once (merge --approved).",
             "properties": {
+              "artifacts": {
+                "description": "On a governance-edit question: the private artifacts whose flag the owner's yes clears, each { \"private\": false }.",
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "properties": {
+                    "private": {
+                      "const": false
+                    }
+                  },
+                  "required": [
+                    "private"
+                  ],
+                  "additionalProperties": false
+                }
+              },
               "recurring": {
                 "description": "On a recurring-edit question: { \"<name>\": <entry> | null, … }, each entry as RECURRING_ENTRY_SHAPE (devteam.mjs) holds it and null a stop. ask checks each with recurringEntryProblems, since this schema can't say \"an entry or null\" per name.",
                 "type": "object"
@@ -2123,6 +2312,51 @@
             "description": "The supervisor's own correction of a reading (correct <act> --retro): the act id of the reading it withdraws.",
             "type": "string",
             "x-tip": "A reading of your words the supervisor took back."
+          },
+          "rebind": {
+            "description": "planner-asks-1, fix 19. On an answer the supervisor recorded from the owner's turn (answer --from-turn --rebind): the turn was bound to another open question of the same planner about the same thread (its answering chip), and this is the supervisor's one line on why the words answer this one. The card and thread show say \"answered <q> (sent while answering <the other>)\"; the owner can take it back (rebind_void); metrics counts both.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "x-tip": "Why the supervisor read your words as this question's answer."
+          },
+          "rebind_void": {
+            "description": "planner-asks-1, fix 19. The owner's own line (answer <q> --unrebind): the turn id of an answer recorded with rebind that wasn't their answer to this question. That answer no longer counts, so the question is open again, and the turn is free of it.",
+            "type": "string",
+            "pattern": "^u-",
+            "x-tip": "An answer recorded from your words that you took back."
+          },
+          "not_answer": {
+            "description": "planner-asks-1, round 22. The supervisor's own line (answer <q> --not-answer <u>) on a planner's open question: it read the owner's turn sent with the question's answering chip (its pending_turn, the newest), and it isn't their answer (a question back to the planner, an aside, an instruction). That turn and every owner turn before it are read for this question: none is pending, the question is the owner's again, and its default waits a whole window from this line.",
+            "type": "string",
+            "pattern": "^u-",
+            "x-tip": "Your words in the planner's thread that the supervisor read as not your answer to this question."
+          },
+          "words_part": {
+            "type": "object",
+            "description": "On the owner's own line only: one part of the owner's answer too long for one log line, written before the line that names it (words_whole): its text, part n of of, and the sha256 of the whole words. It changes nothing by itself.",
+            "properties": {
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "n": { "type": "integer", "minimum": 1 },
+              "of": { "type": "integer", "minimum": 1 },
+              "text": { "type": "string", "minLength": 1 }
+            },
+            "required": ["sha256", "n", "of", "text"],
+            "additionalProperties": false,
+            "x-tip": "A part of your words, kept whole."
+          },
+          "words_whole": {
+            "type": "object",
+            "description": "On the owner's own line only: answer holds the words' start, cut with an ellipsis, and the whole words are its parts (words_part lines on the same record by the same writer, n from 1 to parts), which readers join and check against sha256 and bytes before they read them in the field's place. The words are hashed and cut after any claim link's token is taken out (/auth/claim#…), so no part holds one.",
+            "properties": {
+              "field": { "enum": ["answer"] },
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "bytes": { "type": "integer", "minimum": 1 },
+              "parts": { "type": "integer", "minimum": 1 }
+            },
+            "required": ["field", "sha256", "bytes", "parts"],
+            "additionalProperties": false,
+            "x-tip": "Your words are kept whole in parts."
           }
         },
         "additionalProperties": false,
@@ -2142,7 +2376,12 @@
           "choice",
           "reading",
           "reading_void",
-          "reading_withdrawn"
+          "reading_withdrawn",
+          "words_part",
+          "words_whole",
+          "rebind",
+          "rebind_void",
+          "not_answer"
         ]
       },
       "decision": {
@@ -2465,6 +2704,12 @@
               "none"
             ]
           },
+          "compact_window": {
+            "description": "On a worker-slots act that started or resumed a worker while settings.worker_compact_window was set: the auto-compact window its agent was given, in tokens, or null when the ticket is outside the setting's share: a fact of that launch. A ticket's arm comes from its id, so its starts differ only if the owner changed the setting between them.",
+            "type": ["integer", "null"],
+            "minimum": 100000,
+            "x-tip": "The compact window its agent started with; empty is none (outside the trial's share)."
+          },
           "id_block": {
             "description": "On the act that made a planner: the ticket numbers (the NN of <component>-NN-<slug>, from..to inclusive) reserved for its feature, above every number on main, in a plan in flight, and in every earlier block. validate on plan/<feature> warns about a ticket of the feature outside it; merge --plan refuses an id already on main.",
             "type": "object",
@@ -2556,7 +2801,7 @@
             "x-tip": "The value; empty is no limit."
           },
           "for": {
-            "description": "On the supervisor's settings-edit act: the owner's owner-setting act it lands, when it lands one.",
+            "description": "On the supervisor's settings-edit act: the owner's owner-setting act it lands, when it lands one. On a worker-slots act: auto-start, when the kit started the worker by itself (auto_start_ready, devteam.mjs worker <id> --for auto-start); its what says why.",
             "type": "string",
             "x-tip": "The request this carried out."
           },
@@ -2565,6 +2810,17 @@
             "type": "string",
             "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
             "x-tip": "The version you published."
+          },
+          "selfcheck": {
+            "description": "On an approve-spec or approve-plan act: the draft it approved, by git's blob id of the <stage>.md committed on the ticket's records branch, which a passing self-check of that stage had read (worker.md §4); with skipped, the supervisor approved it with no self-check (act --no-selfcheck) and says why.",
+            "type": "object",
+            "properties": {
+              "draft": { "description": "Git's blob id of the <stage>.md approved, checked or not: a draft committed after the approval is another blob.", "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+              "skipped": { "description": "Why it was approved with no self-check, in at least 20 characters.", "type": "string", "minLength": 20, "maxLength": 280 }
+            },
+            "required": ["draft"],
+            "additionalProperties": false,
+            "x-tip": "The self-checked draft it approved, or why none was checked."
           }
         },
         "additionalProperties": false,
@@ -2792,6 +3048,11 @@
             "required": ["w", "h", "hash"],
             "additionalProperties": false,
             "x-tip": "The size of the frame you saw."
+          },
+          "proof": {
+            "description": "IT-1. On the owner's new thread line only, on a cloud box only: the same gateway signature its first turn carries (ownerTurnSignature), for the post that started it, whose body names its title and subject.",
+            "type": "object",
+            "x-tip": "The gateway's signature for your new thread."
           }
         },
         "additionalProperties": false,
@@ -2845,11 +3106,43 @@
             "x-tip": "Who it went to."
           },
           "routed_session": {
-            "description": "responder-2. On the owner's turn routed_to session only, and required there: the ticket (its id) or planner (plan-<feature>) it was typed to, which owes the reply with the supervisor. Never on a session's own turn: its writer already names it.",
+            "description": "responder-2. On the owner's turn routed_to session only, and required there: the ticket (its id), planner (plan-<feature>) or, with owner_sessions on, the thread's own session (session-<thread id>, interactive threads IT-1) it was typed to, which owes the reply with the supervisor. Never on a session's own turn: its writer already names it.",
             "type": "string",
             "maxLength": 120,
             "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
             "x-tip": "The session it went to."
+          },
+          "planner_open": {
+            "description": "planner-asks-1. On the owner's turn in a thread about a planner's plan or one of its questions: that planner's open questions when the kit wrote the turn, each as <qid>@<the 128-bit hash of its words then> (fix 17; 64 bits on a turn written before it). What the turn can answer, and whether the question's words are still the ones the owner had, is judged from it, never from a time the planner wrote.",
+            "type": "array",
+            "maxItems": 50,
+            "items": { "type": "string", "pattern": "^q-" }
+          },
+          "planner_turns": {
+            "description": "planner-asks-1. With planner_named: the planner's turns in the thread the supervisor's kit had not yet stamped (run/planner-questions-seen.json) when the kit wrote the owner's turn, shown newest then (at most 20: readers hold back the rest until the kit stamps them). Each is placed just before this turn for good, however late the stamp comes, so the order the owner read when they wrote is the order that binds.",
+            "type": "array",
+            "maxItems": 20,
+            "items": { "type": "string", "pattern": "^u-" }
+          },
+          "client": {
+            "description": "planner-asks-1, fix 19. On the owner's turn only: the page's own id for one Send (thread new|say --client=c-<hex>). The same Send again, a resend after a network error once the first had landed, gives back this turn instead of writing a second.",
+            "type": "string",
+            "pattern": "^c-[0-9a-f]{16,32}$"
+          },
+          "client_hash": {
+            "description": "planner-asks-1, round 20. Beside client, on the owner's turn only: the first 16 hex digits of the sha256 of that Send's words and the question it picked (its answering chip, or none). The same client id with other words or another pick is refused rather than given back this turn, so nothing the owner sent is silently dropped.",
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$"
+          },
+          "planner_unlinked": {
+            "description": "planner-asks-1, fix 18. With planner_named empty: the question the owner's write carried as its answering chip (--answering) when the kit bound their words to none (the question was closed, its words changed since they saw it, it wasn't about the thread, or something of a planner's came after their view). thread show and the dashboard show the turn as not linked, so the owner knows their words answered nothing. Kept on the rungs that drop the snapshot for size too (fix 19), since the turn is kept for that question while it is open, as a bound turn is: no decision is recorded from it until the question is recorded or closed.",
+            "type": "string",
+            "pattern": "^q-"
+          },
+          "planner_named": {
+            "description": "planner-asks-1, fix 16 (bind explicitly, never by inference). The one question the owner's words answer, as their write said: thread new|say|reopen --answering=<qid>:<hash>, the question their compose box showed as its answering chip with the hash of its words as shown (the dashboard sends it unless they dismiss the chip). Set only when that question is still open, its words still hash to what they saw, it is about the thread (the planner's, the card's, or one a turn there named), and their view was not stale: in a thread with turns, the write carried the newest turn it showed (--shown=), no planner's turn came after it, and (in the planner's own thread) no question of the planner's that no turn up to it named was first seen at or after it. Empty, so the owner's words bind to none, otherwise: no chip sent (dismissed, an older page, the gateway API, a bare thread say), any of those fails, a planner's turns are held back, or (alone or with planner_turns only) the kit's snapshot (planner_open) would not fit on the turn. A turn bound to one question answers no other, the supervisor's own included; but it never blocks an instruction (fix 17): a question asked about the turn itself (thread ask --turn) is still settled by its clauses (--said), beside the whole answer to the question it was bound to.",
+            "type": "string",
+            "pattern": "^(q-.*)?$"
           },
           "delivered": {
             "description": "responder-1. On the owner's turn routed to the responder only: typed into the responder's pane, or queued in the log while it was busy.",
@@ -2873,6 +3166,16 @@
             "minLength": 1,
             "maxLength": 300,
             "x-tip": "Why it is about something else."
+          },
+          "asks": {
+            "description": "IT-1. On a reply by an owner thread's own session only, and only true: the reply asks the owner something the session needs to go on (what they meant, which option), and it waits for their next turn. Never an Inbox question: a decision about a goal, a rule or a setting is handed to the supervisor.",
+            "const": true,
+            "x-tip": "It asks you something to go on."
+          },
+          "proof": {
+            "description": "IT-1. On the owner's turn only, on a cloud box only: the gateway's signature for the dashboard post that wrote it (gateway.mjs ownerTurnSignature, devteam-owner-turn-v1, signed only when the signed-in person is the owner): the dashboard's port, when, a nonce taken once, the signature, and the signed body (base64), which names the thread, the words and files, and on a thread's first turn its title and subject. thread say and thread new check it as they write the turn; answer --from-turn on an owner's-word question (thread ask --turn --paths) checks it again at the turn's own time. A turn with none is unsigned: it goes the Inbox route on that path.",
+            "type": "object",
+            "x-tip": "The gateway's signature for your message."
           },
           "no_ask": {
             "description": "On a reply by the supervisor or the responder, or the supervisor's first turn in its own thread (never the owner's): why words that read as an ask of the owner ask nothing that needs an answer, as given with --no-ask (supervisor.md §6, Every ask is an Inbox question); one line, at most 300 bytes.",
@@ -3356,7 +3659,7 @@
       }
     },
     "self2": {
-      "description": "self@2: project/self.md, what the project is, as a plain markdown document and nothing else (there is no object to give a schema to: the kit reads what it needs from the text). It opens with one # title, and says in prose what the project is, what it makes, its parts, what it controls and what it touches but does not. A fenced block whose info string is exactly self or exterior makes it version 1 ($defs.self), which a new draft may not be. A part is an inline link outside code and comments, not an image, its target relative: no scheme, no leading /, not only an #anchor. The target's anchor and query are dropped, its % escapes decoded, and it resolves from the file's folder; it must stay inside the repo and exist, by exact case. A link to an .md in self.md's own folder is a reference, not a part; reference-style and angle-bracket links are prose. At least one part is required. The exact grammar is the reference checker's, test/fixtures/world2/check.mjs, and test/fixtures/world2/cases.json lists each case with its result. A later version is a kit change, not a mark in the document."
+      "description": "self@2: project/self.md, what the project is, as a plain markdown document and nothing else (there is no object to give a schema to: the kit reads what it needs from the text). It opens with one # title, and says in prose what the project is, what it makes, its parts, what it controls and what it touches but does not. A fenced block whose info string is exactly self or exterior makes it version 1 ($defs.self), which a new draft may not be. A part is an inline link outside code and comments, not an image, its target relative: no scheme, no leading /, not only an #anchor. The target's anchor and query are dropped, its % escapes decoded, and it resolves from the file's folder; it must stay inside the repo and exist, by exact case. A link to an .md in self.md's own folder is a reference, not a part; reference-style and angle-bracket links are prose. At least one part is required. The exact grammar is the reference checker's, test/fixtures/world2/check.mjs, and test/fixtures/world2/cases.json lists each case with its result. A draft (self check, chore pr, check-pr) is held to one rule more, the world check (devteam.mjs selfWorldErrors, test/self-world.test.mjs; supervisor.md, Drafting the Self): its world is its first section, nothing but the title before it, a ## heading holding the word world, with an Enterprise: line and a Scale: line naming one of micro, mid or macro, no value a <placeholder>; a Self on main written before that rule still validates. A later version is a kit change, not a mark in the document."
     },
     "exterior2": {
       "description": "exterior@2: project/exterior.md, what the project relates to, as a plain markdown document and nothing else (no block, weight, id or strategy quote). It opens with one # title; ## sections group by relation, in plain words; a ### entry is one subject, an organisation, work, law, standard or topic, never a person. Order is importance: the first section and the first entry matter most. A fenced block whose info string is exactly self or exterior makes it version 1 ($defs.exterior), which a new draft may not be. Headings in code or a comment are not read, but for an HTML heading tag, which is read wherever it stands, in code or a comment too. A claim carries its source as a link and the day it was read, (read YYYY-MM-DD) or a sentence holding read YYYY-MM-DD: an entry with no web address or no read date, or with a date after today, is a warning at the draft, never a refusal. On a repo known to be private it names freely. On any other (unknown counts as public) every heading a page shows is judged, in any form: # to ######, a heading underlined with = or - (setext), HTML <h1> to <h6>, and inside a list item or block quote, or a footnote. A # or ## heading's words are read as written and as the page shows them (character references decoded, a comment or tag dropped, an image as its alt text). And a top-level heading must be plain text: a # or ## heading, in any form, and an HTML <h1> to <h6> one, is refused when it holds raw HTML (< then a letter, /, ! or ?), a character reference (& then # or a letter), a control, format, private-use or unassigned character but a tab or a line's end, a mark left after NFC, a default-ignorable character, ~~, or a [ or ]; a code span and * or _ emphasis are plain text. One of level 3 to 6 must be named whole, ignoring case, in origin main's strategy or dependency names, else it is refused; a # or ## heading (the title and sections) is refused when it holds a capitalised word but Exterior, or a link host, that is not named whole, ignoring case, in origin main's strategy or dependency names; every capitalised word of the whole text, no place skipped, and every link host that the strategy and the dependency files' whole text don't name whole is held until named on the chore. The exact grammar is the reference checker's, test/fixtures/world2/check.mjs, and test/fixtures/world2/cases.json lists each case with its result. A later version is a kit change, not a mark in the document."
@@ -3391,7 +3694,8 @@
       "planner": 1,
       "supervisor": 2,
       "owner": 3,
-      "responder": 0
+      "responder": 0,
+      "session": 0
     },
     "new": {
       "owner": [
@@ -3426,6 +3730,7 @@
       "planner": [
         "feature",
         "ticket",
+        "question",
         "observation",
         "message",
         "phase",
@@ -3439,6 +3744,11 @@
         "turn"
       ],
       "responder": [
+        "turn",
+        "message",
+        "observation"
+      ],
+      "session": [
         "turn",
         "message",
         "observation"
@@ -3482,7 +3792,9 @@
           "plan_after",
           "hold",
           "hold_for",
-          "hold_until"
+          "hold_until",
+          "words_part",
+          "words_whole"
         ]
       },
       "feature": {
@@ -3549,6 +3861,7 @@
           "done_when",
           "one_way_doors",
           "superseded_by",
+          "done_elsewhere",
           "held",
           "held_for",
           "held_until",
@@ -3585,7 +3898,8 @@
           "settles",
           "settles_if",
           "reading",
-          "reading_withdrawn"
+          "reading_withdrawn",
+          "not_answer"
         ],
         "owner": [
           "answer",
@@ -3602,7 +3916,11 @@
           "answer_seen",
           "choice",
           "reading_void",
-          "person"
+          "person",
+          "words_part",
+          "words_whole",
+          "rebind",
+          "rebind_void"
         ]
       },
       "turn": {

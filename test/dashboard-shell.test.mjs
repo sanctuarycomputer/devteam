@@ -92,7 +92,7 @@ const S = load();
 const R = S.SHELL_ROUTES;
 
 test('shell.md says @3 and defines what the design lists', () => {
-  assert.match(SHELL_MD, /^Contract `dashboard-shell@5`\./m, 'shell.md is headed dashboard-shell@5');
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@10`\./m, 'shell.md is headed dashboard-shell@10');
   assert.match(SHELL_MD, /^- \*\*@2\*\* \(`kit-267`\): /m, 'a @2 line in its History');
   assert.match(SHELL_MD, /^- \*\*@3\*\* \(`kit-611`\): /m, 'a @3 line in its History');
   // @3 (kit-611): the tab bar's panels and sub size, the terminal th values, a file peek's view, tab choices as history, §10 amended.
@@ -887,7 +887,7 @@ test('the hub frame: hub-base on every load, the hub follows hub-route from its 
 });
 
 test('shell.md says @4 (kit-712): the side panel has two tabs, Inbox and Terminal, and th names the filter and the terminal', () => {
-  assert.match(SHELL_MD, /^Contract `dashboard-shell@5`\./m, 'shell.md is headed dashboard-shell@5');
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@10`\./m, 'shell.md is headed dashboard-shell@10');
   assert.match(SHELL_MD, /^- \*\*@4\*\* \(`kit-712`\): /m, 'a @4 line in its History');
   const body = SHELL_MD.split(/^## History$/m)[0];
   for (const n of ['two tabs, Inbox and Terminal', '`inbox`, `questions`, `threads`, `resolved`, `supervisor`, `shell`', '`open` is read as `threads`', 'kept only with `th=inbox` or `th=questions`', 'its chat `t=<thread id>`', "an old `i` link opens the question's view", 'Each change of `th` is a history entry', 'The Inbox filter is a segmented control', "a `tabBar` of `size: 'sub'`"]) assert.ok(body.includes(n), `shell.md says ${n}`);
@@ -901,9 +901,130 @@ test('@4 i is kept with th=inbox or th=questions, and dropped with any other th'
 });
 
 test('shell.md says @5 (kit-715): th=inbox keeps t and u, a question thread\'s t comes with its i, and a question thread\'s talk/ link opens that view', () => {
-  assert.match(SHELL_MD, /^Contract `dashboard-shell@5`\./m, 'shell.md is headed dashboard-shell@5');
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@10`\./m, 'shell.md is headed dashboard-shell@10');
   assert.match(SHELL_MD, /^- \*\*@5\*\* \(`kit-715`\): /m, 'a @5 line in its History');
   const body = SHELL_MD.split(/^## History$/m)[0];
   for (const n of ['keep `t` and `u`', 'comes with that question\'s `i`', 'opens that question\'s view on its chat side', 'replaces `i` with that record\'s peek']) assert.ok(body.includes(n), n);
   assert.ok(!body.includes('`th=inbox` excludes `t` and `u`'), 'the old rule that th=inbox excludes t is gone');
+});
+
+test('shell.md says @6 (kit-635): the presence object, its builders, faces, popover and marks', () => {
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@10`\./m, 'shell.md is headed dashboard-shell@10');
+  assert.match(SHELL_MD, /^- \*\*@6\*\* \(`kit-635`\): /m, 'a @6 line in its History');
+  const body = SHELL_MD.split(/^## History$/m)[0];
+  for (const n of ['`presence.start(', '`presence.setAt(', '`presence.recheck(', '`presence.send(', '`presence.onChanged(', '`presence.onLive(', '`presence.onDrop(', '`presence.onPeople(', '`presence.onMove(', '`presenceAt(', '`data-presence`', '`pres-pop`', "`framed: 'shown'`"]) assert.ok(body.includes(n), `shell.md says ${n}`);
+});
+
+test('shell.md says @7 (Progress\'s Changelog tab): Progress keeps pt and maint, and pt is its presence tab', () => {
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@10`\./m, 'shell.md is headed dashboard-shell@10');
+  assert.match(SHELL_MD, /^- \*\*@7\*\* \(Progress's Changelog tab\): /m, 'a @7 line in its History');
+  assert.deepEqual([...S.STATE_KEYS.progress], ['goal', 'narrow', 'show', 'pt', 'maint']);
+  assert.deepEqual(plain2(S.parseHead('#progress?pt=changelog&maint=1&x=1', R)), { page: 'progress', state: { pt: 'changelog', maint: '1' } });
+  assert.match(JS, /^const PRESENCE_TABS = \{ goals: 'gt', loop: 'lt', sensors: 'st', progress: 'pt' \};$/m, "PRESENCE_TABS names Progress's pt");
+  assert.ok(SHELL_MD.includes("`{ goals: 'gt', loop: 'lt', sensors: 'st', progress: 'pt' }`"), 'and §11 says so');
+});
+
+test('shell.md says @9 (kit-636): the cursors, send, drawCursors and the record marks', () => {
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@10`\./m, 'shell.md is headed dashboard-shell@10');
+  assert.match(SHELL_MD, /^- \*\*@9\*\* \(`kit-636`\): /m, 'a @9 line in its History');
+  const body = SHELL_MD.split(/^## History$/m)[0];
+  for (const n of ['`presence.drawCursors(', '`{ k, x, y }`', '`{ el, clientX, clientY }`', '`.pres-layer`', '`<type>:<id>~2`']) assert.ok(body.includes(n), `shell.md says ${n}`);
+});
+
+test('shell.md says @8 (kit-641): the small faces, where, small, onDraw and the popover at a face', () => {
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@10`\./m, 'shell.md is headed dashboard-shell@10');
+  assert.match(SHELL_MD, /^- \*\*@8\*\* \(`kit-641`\): /m, 'a @8 line in its History');
+  const body = SHELL_MD.split(/^## History$/m)[0];
+  for (const n of ['`presenceFaces.where(', '`presenceFaces.small(', '`presence.onDraw(', '`pres-sm`', '`tabindex="-1"`']) assert.ok(body.includes(n), `shell.md says ${n}`);
+});
+
+test('shell.md says @10 (kit-1438): the quiet timer, in the block and in §11', () => {
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@10`\./m, 'shell.md is headed dashboard-shell@10');
+  assert.match(SHELL_MD, /^- \*\*@10\*\* \(`kit-1438`\): /m, 'a @10 line in its History');
+  const body = SHELL_MD.split(/^## History$/m)[0];
+  for (const n of ['quiet for 35 s', 'counts as closed at once']) assert.ok(body.includes(n), `shell.md says ${n}`);
+  assert.match(JS, /S\.quiet = setTimeout\(\(\) => \{[^]*?\}, 35000\);/, "the block's quiet timer, 35 s");
+  assert.match(JS, /if \(S\.ws === ws\) \{ hush\(ws\); message\(e\.data\); \}/, 'restarted by every message');
+});
+
+test('dashboard-shell@10 in vm: the quiet timer, one at a time, restarted by every message; run out, the socket counts as closed; none pending after a close, the park, or while a retry waits', () => {
+  const sockets = [];
+  class FakeSocket {
+    constructor(url) { this.url = String(url); this.on = {}; this.closedByPage = false; sockets.push(this); }
+    addEventListener(type, fn) { (this.on[type] ??= []).push(fn); }
+    removeEventListener() {}
+    send() {}
+    close() { this.closedByPage = true; }
+    emit(type, extra = {}) { for (const fn of this.on[type] ?? []) fn.call(this, { type, target: this, ...extra }); }
+  }
+  // timers kept, fired by hand
+  const timers = [];
+  let tid = 0;
+  const setT = (fn, ms = 0) => { timers.push({ id: ++tid, fn, ms: Number(ms) || 0, done: false }); return tid; };
+  const clearT = (id) => { const t = timers.find((x) => x.id === id); if (t) t.done = true; };
+  const due = (ms) => timers.filter((x) => !x.done && x.ms === ms);
+  const fire = (ms) => { const [t] = due(ms); assert.ok(t, `a ${ms} ms timer pending`); t.done = true; t.fn(); };
+  const doc = { visibilityState: 'visible', hidden: false, addEventListener() {}, removeEventListener() {}, querySelector: () => null, querySelectorAll: () => [], getElementById: () => null };
+  const ctx = {
+    URLSearchParams, document: doc, console,
+    location: { hash: '#board', protocol: 'http:', host: 'h', hostname: 'h', origin: 'http://h', pathname: '/', search: '', href: 'http://h/#board' },
+    setTimeout: setT, clearTimeout: clearT, setInterval: () => 0, clearInterval() {},
+    requestAnimationFrame: (fn) => { fn(0); return 0; }, cancelAnimationFrame() {},
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {} }),
+    addEventListener() {}, removeEventListener() {},
+  };
+  Object.assign(ctx, { window: ctx, parent: ctx, top: ctx, self: ctx });
+  const c = vm.createContext(ctx);
+  vm.runInContext(`${JS}\n${ROUTES_SRC}\n;globalThis.S = { presence, SHELL_ROUTES };`, c);
+  const { presence: P, SHELL_ROUTES: SR } = c.S;
+  let drops = 0;
+  P.onDrop(() => { drops += 1; });
+  const say = (w, m) => w.emit('message', { data: JSON.stringify(m) });
+
+  P.start({ routes: SR, socket: FakeSocket });
+  assert.equal(due(35000).length, 1, 'the socket\'s start arms one 35 s timer');
+  let ws = sockets[0];
+  ws.emit('open');
+  const first = due(35000)[0].id;
+  say(ws, { t: 'welcome', presence: 1, you: { id: 'owner', conn: 'c1' } });
+  assert.equal(P.live(), true);
+  assert.equal(due(35000).length, 1, 'still one after the welcome');
+  assert.notEqual(due(35000)[0].id, first, 'the welcome restarted it');
+  const before = due(35000)[0].id;
+  say(ws, { t: 'ping' });
+  assert.equal(due(35000).length, 1, 'still one after a ping');
+  assert.notEqual(due(35000)[0].id, before, 'a ping restarted it');
+  ws.emit('message', { data: 'not json' });
+  assert.equal(due(35000).length, 1, 'any message restarts it, even one it ignores');
+
+  // run out: counted as closed at once, then closed; none pending while the retry waits
+  fire(35000);
+  assert.equal(P.live(), false, 'quiet 35 s: live() false');
+  assert.equal(drops, 1, 'the drop callbacks ran');
+  assert.equal(ws.closedByPage, true, 'and the socket was closed');
+  assert.equal(due(35000).length, 0, 'no quiet timer while the retry waits');
+  assert.equal(due(1000).length, 1, 'the 1 s retry waits');
+  ws.emit('close', { code: 1006 });
+  assert.equal(sockets.length, 1, 'its late close opens nothing');
+  assert.equal(drops, 1, 'nor drops again');
+
+  // the retry: a new socket, one timer; a real close clears it
+  fire(1000);
+  assert.equal(sockets.length, 2, 'the retry opened a socket');
+  ws = sockets[1];
+  assert.equal(due(35000).length, 1, 'armed for the new socket');
+  ws.emit('close', { code: 1006 });
+  assert.equal(due(35000).length, 0, 'a close clears it');
+
+  // the park: hidden 60 s, the socket closed, no timer
+  fire(2000);
+  ws = sockets[2];
+  say(ws, { t: 'welcome', presence: 1, you: { id: 'owner', conn: 'c2' } });
+  assert.equal(due(35000).length, 1);
+  doc.visibilityState = 'hidden';
+  P.recheck();
+  fire(60000);
+  assert.equal(ws.closedByPage, true, 'parked: the socket closed');
+  assert.equal(due(35000).length, 0, 'parked: no quiet timer');
+  assert.equal(timers.filter((x) => !x.done && x.ms !== 60000).length, 0, `parked: nothing pending: ${JSON.stringify(timers.filter((x) => !x.done).map((x) => x.ms))}`);
 });

@@ -19,7 +19,7 @@ const clone = (v) => JSON.parse(JSON.stringify(v));
 const fixture = (f) => JSON.parse(fs.readFileSync(path.join(FIX, f), 'utf8'));
 
 // The contract's closed lists, as the checker knows them.
-const FIELDS = ['subject', 'move', 'words', 'holder', 'ref', 'title', 'since', 'command', 'covered_by', 'quiet', 'via', 'flag', 'rung', 'chore', 'wait'];
+const FIELDS = ['subject', 'move', 'words', 'holder', 'ref', 'title', 'since', 'command', 'covered_by', 'quiet', 'via', 'flag', 'rung', 'chore', 'wait', 'chain'];
 // next-move@1 as kit-287 landed it, and the waits goal's additions (kit-570)
 const FIRST_SUBJECT_KINDS = ['goal:', 'ticket:', 'planner:', 'chore:'];
 const SUBJECT_KINDS = [...FIRST_SUBJECT_KINDS, 'follow-up:', 'thread:', 'answer:', 'duty:', 'record:'];
@@ -28,11 +28,13 @@ const FIRST_REF_KINDS = ['q', 'm', 'ticket', 'goal', 'chore', 'pr'];
 const REF_KINDS = [...FIRST_REF_KINDS, 'o', 't', 'a'];
 const QUIET = [null, 'hold', 'drain', 'queue'];
 const VIA_KINDS = [null, 'ticket:', 'planner:', 'goal:', 'chore:'];
-const FLAGS = [null, 'owed', 'stalled', 'none'];
+const FLAGS = [null, 'owed', 'stalled', 'none', 'waiting'];
 const RUNGS = [0, 1, 2];
-const CHORE_KEYS = ['branch', 'ahead', 'pr', 'for'];
+const CHORE_KEYS = ['branch', 'ahead', 'pr', 'for', 'goal'];
+// goal (kit-176) is optional: a reader takes a chore move without it, as an older writer made it
+const CHORE_OPTIONAL = ['goal'];
 const WAIT_STATES = ['open', 'resolved', 'failed'];
-const ALWAYS = FIELDS.filter((f) => f !== 'chore' && f !== 'wait');
+const ALWAYS = FIELDS.filter((f) => f !== 'chore' && f !== 'wait' && f !== 'chain');
 const LISTS = { fields: FIELDS, subject: SUBJECT_KINDS, holder: HOLDERS, 'ref.kind': REF_KINDS, quiet: QUIET, via: VIA_KINDS, flag: FLAGS, rung: RUNGS, chore: CHORE_KEYS, 'wait.state': WAIT_STATES };
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
@@ -80,7 +82,8 @@ function moveErrors(m) {
   if ('via' in m && m.via !== null && !VIA_KINDS.includes(`${kindOf(m.via)}:`)) no('via', String(m.via));
   if ('flag' in m && !FLAGS.includes(m.flag)) no('flag', String(m.flag));
   if ('rung' in m && !RUNGS.includes(m.rung)) no('rung', JSON.stringify(m.rung));
-  const c4 = kind === 'chore' && isObj(m.chore) && m.chore.pr === null;
+  // C4 by its move (kit-176, kit-177): C1b, C2 and C2b with no PR are owed like any supervisor move
+  const c4 = kind === 'chore' && isObj(m.chore) && m.chore.pr === null && !['apply-drop', 'land-or-close', 'ask-idle'].includes(m.move);
   if (m.quiet && m.flag !== null) no('quiet-flag', `a quiet move is never flagged (${m.flag})`);
   if (m.quiet && m.rung !== 0) no('quiet-rung', `a quiet move stays at rung 0 (${m.rung})`);
   if (m.flag === 'owed' && m.holder !== 'supervisor') no('owed-holder', `owed is the supervisor's (${m.holder})`);
@@ -98,12 +101,13 @@ function moveErrors(m) {
   }
   if (kind === 'chore' && 'chore' in m) {
     const c = m.chore;
-    if (!isObj(c) || Object.keys(c).sort().join() !== [...CHORE_KEYS].sort().join()) no('chore-keys', JSON.stringify(c));
+    if (!isObj(c) || Object.keys(c).some((k) => !CHORE_KEYS.includes(k)) || CHORE_KEYS.some((k) => !CHORE_OPTIONAL.includes(k) && !(k in c))) no('chore-keys', JSON.stringify(c));
     if (isObj(c)) {
       if (c.branch !== `chore-${m.subject.slice('chore:'.length)}`) no('chore-branch', `${c.branch} for ${m.subject}`);
       if (!(Number.isInteger(c.ahead) && c.ahead >= 0)) no('chore-ahead', JSON.stringify(c.ahead));
       if (!(c.pr === null || (isObj(c.pr) && Number.isInteger(c.pr.number) && c.pr.number > 0 && nonEmpty(c.pr.url) && Object.keys(c.pr).length === 2))) no('chore-pr', JSON.stringify(c.pr));
       if (!(Array.isArray(c.for) && c.for.every(nonEmpty))) no('chore-for', JSON.stringify(c.for));
+      if ('goal' in c && !nonEmpty(c.goal)) no('chore-goal', JSON.stringify(c.goal));
     }
   }
   return e;
@@ -168,6 +172,7 @@ test('next-moves: the comment above nextMoves() defines next-move@1', () => {
   assert.ok(c.includes('{ kind, id, url }'), 'the comment gives ref as { kind, id, url }');
   for (const v of [...QUIET, ...FLAGS].filter(Boolean)) assert.ok(c.includes(v), `the comment names ${v}`);
   for (const k of CHORE_KEYS) assert.ok(c.includes(k), `the comment names the chore key ${k}`);
+  assert.ok(c.split('\n').some((l) => /\bgoal\b/.test(l) && /\boptional\b/.test(l) && /\bupkeep\b/.test(l)), 'one line says chore.goal is optional, upkeep when no goal is named (kit-176)');
   assert.ok(c.split('\n').some((l) => /\bowed\b/.test(l) && /\bC4\b/.test(l) && /\bnever\b/.test(l)), 'one line says a C4 chore is never owed');
   // the five places
   assert.ok(c.includes('moves --json'), 'place 1: moves --json');
@@ -192,6 +197,7 @@ test('next-moves: every fixture move fits the shape', () => {
   assert.deepEqual(wrapperErrors('cache', cache), []);
   assert.deepEqual(wrapperErrors('pulse', pulse), []);
   assert.ok(moves.moves.length > 0 && cache.moves.length > 0);
+  assert.ok(moves.moves.some((m) => isObj(m.chore) && m.chore.goal === 'upkeep') && moves.moves.some((m) => isObj(m.chore) && /^g-/.test(m.chore.goal ?? '')), 'the fixture shows chore.goal: upkeep, and a goal from --for (kit-176)');
   for (const m of [...moves.moves, ...cache.moves, pulse]) assert.deepEqual(moveErrors(m), [], `${m.subject} ${m.move}`);
   const waits = JSON.parse(fs.readFileSync(WAITS_FIX, 'utf8'));
   assert.deepEqual(wrapperErrors('moves', waits), []);
@@ -203,7 +209,8 @@ test('next-moves: every fixture move fits the shape', () => {
   const by = new Map(moves.moves.map((m) => [m.subject, m]));
   const copies = moves.moves.filter((m) => m.via && by.has(m.via));
   assert.ok(copies.length > 0, 'a via move whose source is in moves.json');
-  for (const m of copies) for (const k of ['holder', 'flag', 'rung']) assert.equal(m[k], by.get(m.via)[k], `${m.subject} copies ${k} from ${m.via}`);
+  // a wait on tickets (chain) copies its lead root's holder; its flag is its line's (waiting or stalled)
+  for (const m of copies) for (const k of m.chain ? ['holder'] : ['holder', 'flag', 'rung']) assert.equal(m[k], by.get(m.via)[k], `${m.subject} copies ${k} from ${m.via}`);
 });
 
 test('next-moves: the fixtures cover every holder, kind, quiet, flag, rung and ref', () => {
@@ -292,6 +299,9 @@ test('next-moves: a broken copy fails the checker, one per rule', () => {
     ['chore-pr', set(pr, (m) => { delete m.chore.pr.number; })],
     ['chore-pr', set(pr, (m) => { delete m.chore.pr.url; })],
     ['chore-for', set(c4, (m) => { m.chore.for = 'g-1'; })],
+    ['chore-goal', set(c4, (m) => { m.chore.goal = ''; })],
+    ['chore-goal', set(c4, (m) => { m.chore.goal = 7; })],
+    ['chore-keys', set(c4, (m) => { delete m.chore.for; })],
   ];
   const WRAPS = [
     ['wrap-version', 'moves', () => ({ next_move: 2, moves: [] })],
@@ -302,6 +312,11 @@ test('next-moves: a broken copy fails the checker, one per rule', () => {
     ['cache-goal', 'cache', () => ({ ...clone(cache), moves: [...clone(cache.moves), pick((m) => m.subject.startsWith('ticket:'))] })],
     ['pulse-one', 'pulse', () => [clone(cache.moves[0])]],
   ];
+  // chore.goal is optional (kit-176): a chore move without it, as an older kit wrote it, still fits
+  assert.deepEqual(moveErrors(set(c4, (m) => { delete m.chore.goal; })()), [], 'a chore move without goal fits');
+  // C2 with no PR, owed (kit-176): not C4, so owed is allowed
+  assert.deepEqual(moveErrors(set(c4, (m) => { Object.assign(m, { move: 'land-or-close', words: 'Land it or close it', ref: { kind: 't', id: 't-20261118-120000000-owner' }, flag: 'owed', rung: 1 }); })()), [], 'an owed C2 with no PR fits');
+  for (const move of ['apply-drop', 'ask-idle']) assert.deepEqual(moveErrors(set(c4, (m) => { Object.assign(m, { move, flag: 'owed', rung: 1 }); })()), [], `an owed ${move} with no PR fits (kit-177)`);
   for (const [rule, make] of CASES) {
     const m = make();
     assert.ok(moveErrors(m).some((x) => x.startsWith(`${rule}: `)), `${rule} is reported for ${JSON.stringify(m)}: ${moveErrors(m).join('; ')}`);

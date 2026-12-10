@@ -405,6 +405,26 @@ export const rankRow = (q?: Loose) => [
   ...((q.rating_history || []).length ? [['Rated', q.rating_history.map((h?: Loose) => esc(`${h.asked ? 'When asked' : `${when(h.at)}, ${who(h.by)}`}: ${[h.stake ? `stake ${h.stake}` : '', h.urgency ? `urgency ${h.urgency}` : '', h.settles !== undefined ? `settles ${h.settles}` : ''].filter(Boolean).join(', ')}`)).join('<br>')]] : []),
 ];
 
+// planner-asks-1 round 21, round 22 (index.html's qPendingTurn, plannerPending): a planner's open question the owner
+// wrote to in a thread with its chip (the server's pending_turn) shows their words on the card, never as an answer.
+// (lib/data-inbox.ts's qPendingTurn, kept here too: this module imports no code)
+const qPending = (q?: Loose) => (q && q.status === 'open' && q.pending_turn && typeof q.pending_turn.id === 'string' ? q.pending_turn : null);
+// round 23 (finals U and V, F1 and N2; index.html's qPendingTurns, pendingPlace): every pending turn, each saying where
+const qPendingAll = (q?: Loose): Loose[] => (qPending(q) ? (Array.isArray(q.pending_turns) && q.pending_turns.length ? q.pending_turns : [q.pending_turn]).filter((p: Loose) => p && typeof p.id === 'string') : []);
+// (round 24, final X N1: lib/data-inbox.ts's pendingPlace, the same words; test/planner-asks-owner.fix-24 pins them)
+// (round 25, final Z N1: another question's thread by its words, else the thread's title, never its id; its words escaped by e
+// where it goes into HTML; test/planner-asks-owner.fix-25 pins them)
+const pendingWords = (s: Loose) => String(s ?? '').replace(/\s+/g, ' ').trim();
+const pendingPlace = (p: Loose, e: (s: string) => string = String) => (p.own_thread ? "this question's thread" : typeof p.in_question !== 'string' ? "the planner's thread" : pendingWords(p.in_question_words) ? `the thread on “${e(pendingWords(p.in_question_words))}”` : pendingWords(p.thread_title) ? `the thread “${e(pendingWords(p.thread_title))}”` : "another question's thread");
+const pendingPlaces = (q?: Loose, e: (s: string) => string = String) => [...new Set(qPendingAll(q).map((p: Loose) => pendingPlace(p, e)))].join(' and in ');
+// round 27 (final AC N1): their turn in this question's own thread, recorded for another question, still holds this one: the card says so, by that question's words
+const pendingSpent = (p: Loose) => `<div class="meta qv-pending" data-pending-turn="${esc(p.id)}">You wrote <b>${esc(`“${String(p.text ?? '')}”`)}</b> in ${typeof p.thread === 'string' ? `<a class="linkish" href="#talk/${encodeURIComponent(p.thread)}">this question's thread</a>` : "this question's thread"} (sent ${esc(when(p.at))}); it was recorded for ${esc(`“${pendingWords(p.spent_on_words) || 'another question'}”`)}; your answer to this question isn't recorded yet. The supervisor asks you there; you can answer here too.</div>`;
+export const plannerPending = (q?: Loose) => qPendingAll(q).map((p: Loose) => (p.spent_on ? pendingSpent(p) : `<div class="meta qv-pending" data-pending-turn="${esc(p.id)}">You wrote in ${typeof p.thread === 'string' ? `<a class="linkish" href="#talk/${encodeURIComponent(p.thread)}">${pendingPlace(p, esc)}</a>` : esc(pendingPlace(p))} with this question picked: <b>${esc(`“${String(p.text ?? '')}”`)}</b> (sent ${esc(when(p.at))}). The supervisor reads it and records it if it answers this; you can answer here too.</div>`)).join('');
+// index.html's qDefaultHtml: a question's default line, or why it has none (round 25, final Z N2: its own export, so
+// test/planner-asks-owner.fix-25 holds it to index.html's words)
+export const qDefaultHtml = (q: Loose) => (q.default ? `<p class="meta qv-default"${qPending(q) ? ' data-default-waits' : ''}>If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b>${qPending(q) ? `, and not before it has read what you wrote in ${pendingPlaces(q, esc)}` : ''}</p>`
+  : q.no_default ? `<p class="meta qv-default"><b>No default, because:</b> ${esc(q.no_default)}</p>`
+  : qDoor(q) ? '<p class="meta qv-default"><b>No default, because:</b> a one-way door waits for you.</p>' : '');
 export const nextChip = (q?: Loose) => (q.id === NEXT_ID() ? '<span class="chip-next">Next</span>' : '');
 
 // ui-candidate: question-card (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup)
@@ -434,10 +454,11 @@ export function questionCard(q?: Loose, o?: Loose, reasonText?: Loose, copy: Loo
       <h4>${qinline(q.question, q.links)}</h4>
       ${q.context ? `<div class="ctx">${qblock(q.context, q.links)}</div>` : ''}
       ${(q.links || []).length ? `<div class="links"><span class="muted small">Look at:</span>${q.links.map(linkOf).join('')}</div>` : ''}
-      ${q.change ? `<div class="meta">Approving sets on <a class="linkish" href="#goal/${encodeURIComponent(q.goal)}">${esc((shell.DATA.ooda.goals.find((g?: Loose) => g.id === q.goal) || {}).title || q.goal)}</a>:<ul>${Object.entries(q.change).map(([k, v]: Loose) => `<li><b>${esc(words(k))}</b>: ${Array.isArray(v) && v.length && typeof v[0] === 'object' ? `<ol>${v.map((m?: Loose) => `<li>${esc(m.title || JSON.stringify(m))}${m.target != null ? ` → ${esc(m.target)}` : ''}</li>`).join('')}</ol>` : esc(typeof v === 'object' ? JSON.stringify(v) : v)}</li>`).join('')}</ul></div>` : ''}
+      ${q.change && q.goal ? `<div class="meta">Approving sets on <a class="linkish" href="#goal/${encodeURIComponent(q.goal)}">${esc((shell.DATA.ooda.goals.find((g?: Loose) => g.id === q.goal) || {}).title || q.goal)}</a>:<ul>${Object.entries(q.change).map(([k, v]: Loose) => `<li><b>${esc(words(k))}</b>: ${Array.isArray(v) && v.length && typeof v[0] === 'object' ? `<ol>${v.map((m?: Loose) => `<li>${esc(m.title || JSON.stringify(m))}${m.target != null ? ` → ${esc(m.target)}` : ''}</li>`).join('')}</ol>` : esc(typeof v === 'object' ? JSON.stringify(v) : v)}</li>`).join('')}</ul></div>` : ''}
       ${goalAsk ? (() => { const settled = (shell.DATA.ooda.answered || []).filter((a?: Loose) => a.goal === q.goal && a.kind !== 'goal-approval' && a.status === 'answered'); return settled.length ? `<div class="meta">Rests on your answers to: ${settled.map((a?: Loose) => `${qlink(a.id, a.question)} (<b>${esc(a.answer)}</b>)`).join('; ')}</div>` : ''; })() : ''}
       ${isOa(q) ? oaSuggest(q) + oaRows(q, pre) : ''}
       ${why ? `<div class="meta">${why}</div>` : ''}
+      ${plannerPending(q)}
       </div>
       <div class="qv-chat-slot"></div>
       ${qAnswer(q, 'Your answer', { pre, ask: !copy, o, reasonText })}
@@ -494,9 +515,8 @@ export function qAnswer(q: Loose, heading: Loose, { pre = '', ask = false, o = n
   // the door, what the answer approves, the default (or why there is none), Next time, the refusal, the not-done line
   const door = `<p class="qv-door">${qDoor(q) ? '<b>One-way door.</b> Hard to undo once acted on.' : '<b>Two-way door.</b> You can change it later.'}</p>`;
   const approves = (q.approves || []).length ? `<div class="meta qv-approves">Your answer approves each of these, once: ${q.approves.map((a?: Loose) => !/^(chore|plan)-/.test(a) ? tlink(a) : `<code>${esc(a)}</code>`).join(', ')}</div>` : '';
-  const def = q.default ? `<p class="meta qv-default">If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b></p>`
-    : q.no_default ? `<p class="meta qv-default"><b>No default, because:</b> ${esc(q.no_default)}</p>`
-    : qDoor(q) ? '<p class="meta qv-default"><b>No default, because:</b> a one-way door waits for you.</p>' : '';
+  // (round 22: the countdown stays while the owner's words sent with its chip are pending; the default waits for them to be read)
+  const def = qDefaultHtml(q);
   const tail = `${door}${approves}${def}${nextTime(q, cls, 'data-auto', pre)}${attachmentsState.REFUSED.has(q.id) ? `<p class="err refused" data-refused="${id}"><span>Not saved: ${esc(attachmentsState.REFUSED.get(q.id).reason)}</span><button class="ghost" data-dismiss-refused="${id}">Dismiss</button></p>` : ''}${isOa(q) ? oaAnyway(q) : ''}`;
   // a secrets card: its fields, then its note and Post, Reply and Can't right now (or Don't use this sensor)
   if ((q.secrets || []).length) {

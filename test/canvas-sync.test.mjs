@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { openCanvas } from './lib/canvas-fake.mjs';
 import { canDrive } from './lib/chrome.mjs';
 import { EVERY, EVERY_IMAGES, SAY, ackOf, afterWelcome, allSaved, ana, body, closePageSocket, count, docNow, docRequests, edits, enter, fieldSet, focusField, framesWithSeq, gotOf, holdDocs, kept, leavePanel, live, nameSet, nextEdit, noDialogs, noExceptions, open, refusedFrames, releaseAll, rename, rowName, selectRow, sentFrom, shownText, waitOps, waitSaved, waitSeq, welcomeCount, within } from './lib/canvas-fixture.mjs';
 
@@ -296,6 +297,68 @@ test('S1.8 a reload during a fetch', { skip: canDrive ? false : 'needs Chrome an
   assert.equal(d.nodes.button.name, 'Held');
   assert.equal(d.nodes.title.name, 'Replaced');
   assert.equal(refusedFrames(rec).length, 1, 'only the del refused');
+  noDialogs(rec);
+  noExceptions(rec);
+});
+
+test('only an ack for its own client and its own person drops an unacked edit', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 180000 }, async (t) => {
+  // kit-1395 (canvas@1 §5): every ops shows each page's client to everyone, so a client alone names nobody
+  const { p, fake, rec, later } = await open(t, { canvases: { every: EVERY }, images: EVERY_IMAGES('every') });
+  await live(p);
+  const a = await ana(fake, later);
+  const tab = await openCanvas(fake.url, { slug: 'every' }); // the page's own person in another tab
+  later(() => tab.destroy());
+  const first = await rename(p, rec, 'dot', 'First');
+  await ackOf(rec, first);
+  // the next edit is lost on its way: the page sends it, the server never gets it
+  await p.ev(`(() => {
+    const real = WebSocket.prototype.send;
+    window.lost = [];
+    window.mend = () => { WebSocket.prototype.send = real; };
+    WebSocket.prototype.send = function (d) { const m = JSON.parse(d); if (m.t === 'edit') window.lost.push(m); else real.call(this, d); };
+    return true;
+  })()`);
+  await selectRow(p, 'title');
+  await fieldSet(p, 'name', 'Mine');
+  await within(async () => (await p.ev('window.lost.length')) === 1, 'the edit sent and lost');
+  const [mine] = await p.ev('window.lost');
+  assert.deepEqual(mine.ops, nameSet('title', 'Mine'));
+  assert.equal(mine.client, first.client, "the page's client");
+  // someone else's ops with a high seq, each applied by the page: the edit stays unacked
+  const other = async (conn, client, value, what) => {
+    conn.send({ t: 'edit', client, seq: 5000, ops: nameSet('badge', value) });
+    const m = await conn.next((x) => x.t === 'ops' && x.ack && x.ack.client === client && x.ack.seq === 5000, 5000);
+    await within(async () => Number(await body(p, 'rev')) === m.rev, `${what}: applied`, async () => body(p, 'rev'));
+    assert.equal(await body(p, 'pending'), '1', `${what}: the edit still unacked`);
+    return m;
+  };
+  const tabs = await other(tab, 'tab0000000000000', 'Tab', "its own person's other tab");
+  assert.equal(tabs.by.id, gotOf(rec, 'welcome')[0].m.you.id, "the tab is the page's own person");
+  const anas = await other(a, mine.client, 'Ana', "Ana with the page's client");
+  assert.equal(anas.by.id, 'ana');
+  // a reconnect on the same session sends it again, and its own ack then drops it
+  await p.ev('(window.mend(), true)');
+  assert.equal(await closePageSocket(rec), 1, "the page's one socket closed");
+  await within(async () => welcomeCount(rec) >= 2, 'a second welcome');
+  assert.equal(gotOf(rec, 'welcome')[1].m.session, gotOf(rec, 'welcome')[0].m.session, 'the same session');
+  await waitSeq(rec, mine, afterWelcome(rec, 2), 'the edit sent again');
+  await allSaved(p);
+  assert.equal(fake.doc('every').nodes.title.name, 'Mine');
+  assert.deepEqual(refusedFrames(rec), [], 'nothing refused');
+  noDialogs(rec);
+  noExceptions(rec);
+});
+
+test("another person's edit sent with the page's client is marked as theirs", { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 180000 }, async (t) => {
+  // kit-1395: whose edit it is comes from by.id, never from the ack's client
+  const { p, fake, rec, later } = await open(t, { canvases: { every: EVERY }, images: EVERY_IMAGES('every') });
+  await live(p);
+  const a = await ana(fake, later);
+  const mine = await rename(p, rec, 'dot', 'Mine');
+  await ackOf(rec, mine);
+  assert.equal(await count(p, '#others .flash'), 0, "the page's own edit not marked");
+  a.send({ t: 'edit', client: mine.client, seq: 5000, ops: nameSet('title', 'Ana') });
+  await within(async () => (await count(p, '#others .flash[data-person="ana"][data-node="title"]')) === 1, "Ana's edit marked as Ana's", undefined, 2500);
   noDialogs(rec);
   noExceptions(rec);
 });

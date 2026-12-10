@@ -1,7 +1,7 @@
 {
   "file": "test/dashboard-copy.test.mjs",
-  "ticket": "kit-1012-hub-e2e",
-  "sha256": "319b680c91bf2da58ad65f51f2b57eac282221f6cda9836a65cba3e1bb4c00a5",
-  "source_sha256": "17cc74212fea0df7ef2f6450482ddaff0fc027109c29363a4b8d9017a299e188",
-  "note": "kit-1012: C3b's hub text is apps/hub/src plus the hub's built index.html and _next/static/chunks/*.js (FLEET_MODES ships from @shared/shell). Before: kit-1113: no copy edit: the source gained kit-714's placeholder (7aa5681a), and the patch applies unchanged."
+  "ticket": "kit-273-viewer-permalinks",
+  "sha256": "08a8b9e6963c9f99fb1c7a1b95176cd523e58c2a90c6f12f0c1e2c98ebe64fe4",
+  "source_sha256": "be46d75b2263242fe1e650b5878a634dc9c2474ee2454d3de9275c0f67c99ef1",
+  "note": "kit-273-viewer-permalinks: no copy edit: the source gained the 'Not that version' note in NOT_EMPTY_STATES, and the patch applies unchanged. Before: kit-1012-hub-e2e: kit-1012: C3b's hub text is apps/hub/src plus the hub's built index.html and _next/static/chunks/*.js (FLEET_MODES ships from @shared/shell). Before: kit-1113: no copy edit: the source gained kit-714's placeholder (7aa5681a), and the patch applies unchanged."
 }

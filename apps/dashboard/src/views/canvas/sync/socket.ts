@@ -170,6 +170,9 @@ export function welcome(m: Json): void {
   sock.down = false;
   sock.tries = 0;
   sock.cursor = 0;
+  // saving's state at connect (canvas@1 §3): a missing or null paused is not paused, so a page that
+  // was away while saving resumed clears its banner here (no resumed frame reaches it; kit-657 call 2)
+  state.paused = isObj(m.paused);
   showBanner();
   syncBody();
   if (!sock.stale && !sock.lowered && m.session === state.session && m.rev === state.base.rev) pump();
@@ -178,7 +181,7 @@ export function welcome(m: Json): void {
   queueSelect();
 }
 // ops: applied to base when it is the next rev (dropped at or below base's rev; one missed fetches
-// the document); this page's own ack drops that edit, and any earlier one, from pending.
+// the document); an ack of ours (client and person, canvas@1 §5) drops that edit and any earlier one.
 export function ops(m: Json): void {
   if (sock.fetching) { sock.held.push(m); return; }
   takeOps(m);
@@ -193,7 +196,7 @@ export function takeOps(m: Json): void {
     state.base.rev = m.rev;
   }
   const ack = m.ack;
-  if (isObj(ack) && ack.client === shared.CLIENT && Number.isSafeInteger(ack.seq)) {
+  if (isObj(ack) && ack.client === shared.CLIENT && isObj(m.by) && m.by.id === presence.shared.seen.you && Number.isSafeInteger(ack.seq)) {
     const acked: Json[] = [];
     dropPending((e) => { const hit = e.seq !== null && e.seq <= ack.seq; if (hit) acked.push(e); return hit; });
     // an ack held through a fetch can come after the saved that covers it: that edit is on disk already

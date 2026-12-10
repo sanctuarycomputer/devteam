@@ -25,8 +25,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // test.yml's Node 24 parts, in its order (the test checks them against the file)
 export const PARTS = [
   { part: 'chain', key: 'chain', groups: 'chain', shard: '' },
-  ...[1, 2, 3, 4, 5, 6, 7].map((i) => ({ part: `rest ${i}/7`, key: `rest-${i}`, groups: 'rest', shard: `${i}/7`, ...(i === 1 ? { alone: true } : {}) })),
-  ...[1, 2, 3, 4].map((i) => ({ part: `chrome ${i}/4`, key: `chrome-${i}`, groups: 'chrome', shard: `${i}/4` })),
+  ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((i) => ({ part: `rest ${i}/12`, key: `rest-${i}`, groups: 'rest', shard: `${i}/12`, ...(i === 1 ? { alone: true } : {}) })),
+  ...[1, 2, 3, 4, 5, 6, 7].map((i) => ({ part: `chrome ${i}/7`, key: `chrome-${i}`, groups: 'chrome', shard: `${i}/7` })),
 ];
 export const FILES_PART = { part: 'files', key: 'files', groups: '', shard: '' };
 export const OLD_PAGES = ['index.html', 'hub.html', 'canvas.html', 'browser.html', 'devteam-ui.js', 'devteam-ui.css'].map((f) => `docs/devteam/dashboard/${f}`);
@@ -494,7 +494,8 @@ export function runPart({ root, part, files, tmp, concurrency }) {
     if (files) { const have = files.filter((f) => fs.existsSync(path.join(root, f))); if (have.length) calls.push(have); }
     else {
       if (part.alone) calls.push(['--group', 'alone']);
-      calls.push(['--group', part.groups, ...(part.shard ? ['--shard', part.shard] : [])]);
+      // test.yml's RUN_ARGS: every rest shard deals with --carry-alone 4 (rest 1/8 runs the alone step too)
+      calls.push(['--group', part.groups, ...(part.shard ? ['--shard', part.shard] : []), ...(part.shard && part.groups.split(',').includes('rest') ? ['--carry-alone', '4'] : [])]);
     }
     let text = '';
     for (const a of calls) {

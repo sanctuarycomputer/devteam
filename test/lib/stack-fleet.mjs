@@ -64,7 +64,7 @@ export function fleet(name) {
   const words = (q, text) => F.owner(['answer', q, text, '--in-words']);
   // the supervisor's launch act, as worker <id> writes it for a stacked start (no tmux needed)
   const madeStacked = (id, on, base) => { pause(); const now = new Date(); pause(); return F.hand('supervisor', { id: `a-${stamp(now)}-supervisor`, type: 'act', class: 'worker-slots', what: `made worker ${id} in s:${id}, stacked on ticket/${on}`, refs: [id], reversible: true, stacked_on: on, stack_base: base }, Date.now() - now.getTime(), `supervisor-${now.toISOString().slice(0, 7)}.jsonl`); };
-  const approve = (id) => { F.sup(['act', '--class', 'approve-spec', '--refs', id, '--', 'ok']); F.sup(['act', '--class', 'approve-plan', '--refs', id, '--', 'ok']); write(path.join(F.old, `docs/devteam/run/pr/ticket/${id}.md`), `# ${id}: work\n\n## One-way doors\n\nNone.\n`); };
+  const approve = (id) => { for (const c of ['approve-spec', 'approve-plan']) F.sup(['act', '--class', c, '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok']); write(path.join(F.old, `docs/devteam/run/pr/ticket/${id}.md`), `# ${id}: work\n\n## One-way doors\n\nNone.\n`); };
   // the supervisor's hand launch line, as act writes one: no stack fields
   const madeByHand = (id) => F.sup(['act', '--class', 'worker-slots', '--refs', id, '--', `made worker ${id} in s:${id}`]);
   const unstack = (id, q) => F.sup(['unstack', id, '--answer', q]);

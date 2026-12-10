@@ -4,6 +4,9 @@ import assert from 'node:assert/strict';
 import { kit } from './lib/kit.mjs';
 import { canDrive } from './lib/chrome.mjs';
 import { peekPage, peekHashes, peekDrawn, inventory, INV_HAS, peekFixtureBuild, peekFixtureCopy, half, quarter } from './lib/dashboard-peek-fixture.mjs';
+// the head a legacy peek head opens to from the head on screen (kit-268): its page and state, with the legacy head's
+// p, by the page's own parseHead and headFor
+const OVER_HERE = (legacy) => `headFor((() => { const h = parseHead(location.hash, SHELL_ROUTES), l = parseHead(${JSON.stringify(legacy)}, SHELL_ROUTES); return { page: h.page, state: { ...h.state, p: l.state.p } }; })())`;
 
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 // peekFixture's project, built once for this file's parts before the first starts (lib/dashboard-peek-fixture.mjs)
@@ -27,7 +30,7 @@ test('the peeks (part 4 of 10: may correct, the 2nd of every 4 calls; an answere
   // lib: a Library item has no server record and no History section; its rows are tested in test/dashboard-library.test.mjs
   // class: a kind of decision (kit-93) is a row of the trust table, with no record and no History; tested in test/dashboard-autonomy.test.mjs
   // recurring, builtin: a job's and a built-in job's peek (kit-166) have no record and no History; tested in test/recurring-dashboard.test.mjs
-  const NOT_A_RECORD = ['lib', 'class', 'recurring', 'builtin'];
+  const NOT_A_RECORD = ['lib', 'class', 'recurring', 'builtin', 'chore'];
   // TYPE_META's kinds less NOT_A_RECORD, each exception checked to be a TYPE_META kind (a stale one goes red)
   const recordKinds = async () => {
     const all = await p.ev('Object.keys(TYPE_META)');
@@ -42,10 +45,13 @@ test('the peeks (part 4 of 10: may correct, the 2nd of every 4 calls; an answere
     // a hash that doesn't take is set again, but at most twice: more is the throttle back (or the app
     // moving the hash), told with the count and the hashes read in between ('#board' alone: dropped)
     const h = JSON.stringify(hash);
+    // the hash is a legacy head ('#ticket/<id>', '#file?path=…', peekHashes'): the router rewrites it to Board's head plus its p
+    // (kit-268), w, read from the page's own parseHead and headFor. Only a hash that is neither is set again
+    const w = JSON.stringify(await p.ev(OVER_HERE(hash)));
     const told = async () => `set again ${await p.ev('window.__resets')} times; read in between: ${JSON.stringify(await p.ev('[...window.__seen]'))}; ${await p.ev('window.__navn')} navigations on this visit`;
     await p.ev(`window.__resets = 0; window.__seen = new Set(); location.hash = ${h}; void 0`);
-    await soon(`location.hash === ${h} || (window.__resets < 3 && (window.__resets++, window.__seen.add(location.hash), location.hash = ${h}), false) || window.__resets > 2`, `${key}: its hash`);
-    if (await p.ev(`location.hash !== ${h}`)) assert.fail(`${key}: ${hash} did not take: ${await told()}`);
+    await soon(`location.hash === ${w} || (location.hash !== ${h} && window.__resets < 3 && (window.__resets++, window.__seen.add(location.hash), location.hash = ${h}), false) || window.__resets > 2`, `${key}: its hash`);
+    if (await p.ev(`location.hash !== ${w}`)) assert.fail(`${key}: ${hash} (${w}) did not take: ${await told()}`);
     if (await p.ev('window.__resets') > 0) t.diagnostic(`${key}: ${hash} ${await told()}`);
     return kind;
   };
@@ -60,8 +66,10 @@ test('the peeks (part 4 of 10: may correct, the 2nd of every 4 calls; an answere
     assert.ok(done.length > 0, 'a corrected call');
     const howOf = async (kind, id) => {
       // a peek to the next one (the page's own way, as from a link in a peek): a hop back to Board between a hundred of them raced its close
+      // (a legacy head: p replaced over the page under the peek, kit-268)
+      const want = await p.ev(OVER_HERE(`#${kind}/${encodeURIComponent(id)}`));
       await p.ev(`location.hash = ${JSON.stringify(`#${kind}/${encodeURIComponent(id)}`)}`);
-      await soon(`decodeURIComponent(location.hash) === ${JSON.stringify(`#${kind}/${id}`)} && DRAWER.id === ${JSON.stringify(id)} && !!document.querySelector('#drawer-body section.attrs')`, `${id}: its peek`);
+      await soon(`location.hash === ${JSON.stringify(want)} && DRAWER.id === ${JSON.stringify(id)} && !!document.querySelector('#drawer-body section.attrs')`, `${id}: its peek`);
       // drawn to its History before the next one: a peek still loading when the hash moves on is not the page's to finish
       await soon(peekDrawn(kind), `${id}: drawn`);
       return p.ev("[...document.querySelectorAll('#drawer-body dt')].find((x) => x.textContent.trim() === 'How it changes').nextElementSibling.innerHTML");
@@ -107,7 +115,7 @@ test('the peeks (part 10 of 10: every detail stays, its even-numbered groups; Ho
   // lib: a Library item has no server record and no History section; its rows are tested in test/dashboard-library.test.mjs
   // class: a kind of decision (kit-93) is a row of the trust table, with no record and no History; tested in test/dashboard-autonomy.test.mjs
   // recurring, builtin: a job's and a built-in job's peek (kit-166) have no record and no History; tested in test/recurring-dashboard.test.mjs
-  const NOT_A_RECORD = ['lib', 'class', 'recurring', 'builtin'];
+  const NOT_A_RECORD = ['lib', 'class', 'recurring', 'builtin', 'chore'];
   // TYPE_META's kinds less NOT_A_RECORD, each exception checked to be a TYPE_META kind (a stale one goes red)
   const recordKinds = async () => {
     const all = await p.ev('Object.keys(TYPE_META)');
@@ -122,10 +130,13 @@ test('the peeks (part 10 of 10: every detail stays, its even-numbered groups; Ho
     // a hash that doesn't take is set again, but at most twice: more is the throttle back (or the app
     // moving the hash), told with the count and the hashes read in between ('#board' alone: dropped)
     const h = JSON.stringify(hash);
+    // the hash is a legacy head ('#ticket/<id>', '#file?path=…', peekHashes'): the router rewrites it to Board's head plus its p
+    // (kit-268), w, read from the page's own parseHead and headFor. Only a hash that is neither is set again
+    const w = JSON.stringify(await p.ev(OVER_HERE(hash)));
     const told = async () => `set again ${await p.ev('window.__resets')} times; read in between: ${JSON.stringify(await p.ev('[...window.__seen]'))}; ${await p.ev('window.__navn')} navigations on this visit`;
     await p.ev(`window.__resets = 0; window.__seen = new Set(); location.hash = ${h}; void 0`);
-    await soon(`location.hash === ${h} || (window.__resets < 3 && (window.__resets++, window.__seen.add(location.hash), location.hash = ${h}), false) || window.__resets > 2`, `${key}: its hash`);
-    if (await p.ev(`location.hash !== ${h}`)) assert.fail(`${key}: ${hash} did not take: ${await told()}`);
+    await soon(`location.hash === ${w} || (location.hash !== ${h} && window.__resets < 3 && (window.__resets++, window.__seen.add(location.hash), location.hash = ${h}), false) || window.__resets > 2`, `${key}: its hash`);
+    if (await p.ev(`location.hash !== ${w}`)) assert.fail(`${key}: ${hash} (${w}) did not take: ${await told()}`);
     if (await p.ev('window.__resets') > 0) t.diagnostic(`${key}: ${hash} ${await told()}`);
     return kind;
   };

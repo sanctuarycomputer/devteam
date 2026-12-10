@@ -80,7 +80,9 @@ export function widgets(p: Loose, now: Loose, show: Loose, { nameGoals = false, 
   const pts = (ts: Loose) => ts.reduce((a: Loose, t: Loose) => a + t.weight, 0);
   const none = empty('None');
   const allDone = (ts: Loose) => ts.length > 0 && ts.every(isDone);
-  $('w-features')!.innerHTML = p.features.map((f: Loose) => { const ts = p.tickets.filter((t: Loose) => t.feature === f); return progressShown(allDone(ts), show) ? meterRow(flink(f), pts(ts.filter(isDone)), pts(ts), '', peekFor('feature', f)) : ''; }).join('') || none;
+  // a feature with tickets closed done elsewhere says how many: done, but their close skipped merge's gates
+  const elsewhere = (ts: Loose) => { const n = ts.filter((t: Loose) => t.done_elsewhere).length; return n ? ` <span class="badge medium" title="Closed by the supervisor as done elsewhere: they merged nothing, so their close skipped merge's gates and reviews">${n} done elsewhere</span>` : ''; };
+  $('w-features')!.innerHTML = p.features.map((f: Loose) => { const ts = p.tickets.filter((t: Loose) => t.feature === f); return progressShown(allDone(ts), show) ? meterRow(`${flink(f)}${elsewhere(ts)}`, pts(ts.filter(isDone)), pts(ts), '', peekFor('feature', f)) : ''; }).join('') || none;
   const storyDone = (s: Loose) => allDone(p.tickets.filter((t: Loose) => t.serves.includes(s)));
   const storyDoneAll = (s: Loose) => allDone(all.tickets.filter((t: Loose) => t.serves.includes(s)));
   const rels = [...new Set([...Object.values(p.stories).map((s: Loose) => s.release), ...p.tickets.map((t: Loose) => t.target_release)].filter(Boolean))].sort();

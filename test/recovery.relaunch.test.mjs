@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { hasTmux, json, until, write } from './lib/kit.mjs';
-import { findings, fixture, memory, OFF, sleepMs, STUB_SHELL, UNDER } from './lib/recovery-fixture.mjs';
+import { findings, fixture, memory, OFF, sleepMs, STUB_SHELL, tmuxShim, UNDER } from './lib/recovery-fixture.mjs';
 
 const FULL = (F) => memory(F, 0.5);
 test('a machine that died: the tmux session gone, a worker and a planner come back once there is room, with or without cswap', { skip: !hasTmux }, async () => {
@@ -94,14 +94,12 @@ test('held (a held ticket too), parked, done, merged and superseded sessions, an
     F.tick(OFF);
     assert.equal(F.state().relaunched.length, 0);
     assert.deepEqual(F.relaunched(), []);
-    // held by a drain in force: the same for every session, and it wears off with the hold
+    // an old drain act holds nothing now (the class is retired: Upkeep is held only by a bounded move),
+    // so the live one comes back
     F.worker('demo-17-live');
     F.logLine('supervisor', { type: 'act', class: 'drain', what: 'drained the fleet on host: moving', refs: [], reversible: true });
-    F.tick(OFF);
-    assert.deepEqual(F.relaunched(), [], 'held while the fleet is drained');
-    F.logLine('supervisor', { type: 'act', class: 'undrain', what: 'undrained the fleet', refs: [], reversible: true });
     assert.match(F.tick(OFF), /relaunched demo-17-live/);
-    await until(() => F.relaunched().length === 1, 'the live one comes back once the hold is lifted');
+    await until(() => F.relaunched().length === 1, 'the live one comes back: a drain act holds nothing');
     assert.deepEqual(F.relaunched(), ['demo-17-live']);
   } finally { F.done(); }
 });
@@ -218,5 +216,27 @@ test('what a crash leaves behind: a stale lock and a mangled record neither stop
     assert.equal(F.tick({ ...OFF, PATH: `${noTmux}${path.delimiter}${process.env.PATH}` }), '', 'tmux unknown: nothing is relaunched on a guess');
     assert.ok(!F.relaunched().includes('demo-52-n'));
     fs.rmSync(noTmux, { recursive: true, force: true });
+  } finally { F.done(); }
+});
+
+test('a window list that fails relaunches nothing and starts no second window; read again, the gone worker comes back', { skip: !hasTmux }, async () => {
+  const F = fixture('unknown');
+  try {
+    const now = new Date().toISOString();
+    F.worker('demo-09-u', { at: now });
+    // a session made after the launch: what a reboot leaves, so a gone window is relaunched
+    await until(() => Math.floor(Date.now() / 1000) > Math.floor(Date.parse(now) / 1000), 'the second after the launch');
+    F.ensureSession();
+    const failing = { ...UNDER(F), ...tmuxShim(F, 'if [ "$1" = list-windows ]; then echo "server busy" >&2; exit 1; fi') };
+    assert.doesNotMatch(F.tick(failing), /relaunched/, 'an unread list is not an empty one');
+    sleepMs(300);
+    assert.deepEqual(F.relaunched(), []);
+    assert.match(F.tick(UNDER(F)), /relaunched demo-09-u/, 'once the list answers, the window is gone and it comes back');
+    await until(() => F.relaunched().length === 1, 'resumed');
+    // a worker start beside its live window, with the list failing: refused, never a second window
+    const r = F.run(['worker', 'demo-09-u', '--resume'], failing);
+    assert.notEqual(r.status, 0, r.stdout);
+    assert.match(r.stderr, /tmux did not answer about the windows of/);
+    assert.equal(F.windows().filter((w) => w === 'demo-09-u').length, 1, 'one window');
   } finally { F.done(); }
 });

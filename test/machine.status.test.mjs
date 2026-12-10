@@ -47,7 +47,7 @@ test('status says at a glance what a check-in needs, and reads no pane it needn\
     assert.match(st.stdout, /^machine: capacity 1 of 5 accounts with room THIN; active 9% week, 31% 5h; room runs out after the next reset; next reset 2026-11-16 21:00$/m);
     // the capacity line, as accounts-tick last wrote it: usage that can't be read is unknown, never NONE
     assert.match(st.stdout, new RegExp(`^machine: hub ${process.env.DEVTEAM_HUB_PORT} DOWN$`, 'm'));
-    assert.match(st.stdout, new RegExp(`^statused sup=up fleet=run kit=v0\\.1\\.0\\S* inbox=\\d+ missing=config/master\\.key tools=ok behind=v9\\.9\\.9 pane=${a.pane} state=ready dash=${portUp}/up wt=1/\\S+ new-questions=1 new-knowledge=2 duties=-$`, 'm'));
+    assert.match(st.stdout, new RegExp(`^statused sup=up fleet=run kit=v0\\.1\\.0\\S* inbox=\\d+ missing=config/master\\.key tools=ok behind=v9\\.9\\.9 pane=${a.pane} state=ready goals=\\S+ dash=${portUp}/up wt=1/\\S+ new-questions=1 new-knowledge=2 duties=-$`, 'm'));
     assert.match(st.stdout, /^machine: daily review due \(last never\)$/m);
     const kn = status(['--knowledge']);
     assert.equal(kn.status, 0, kn.stderr);
@@ -101,6 +101,37 @@ test('status says the machine\'s own CPU and memory caps, not the host\'s', () =
   assert.match(machine(['machine', 'status'], { DEVTEAM_CGROUP: cg, DEVTEAM_MEMINFO: meminfo }).stdout, /^machine: disk .*; memory 3\.0 GB free of 8\.0 GB; cpus /m);
   // with no cap the setting changes nothing: MemAvailable already counts what the kernel can drop
   assert.match(machine(['machine', 'status'], { ...counts, DEVTEAM_MEMINFO: meminfo }).stdout, /^machine: disk .*; memory 3\.0 GB free of 8\.0 GB; cpus /m);
+});
+
+test('status ends the disk line with the largest kinds of a fresh memory reading', () => {
+  const file = path.join(home, '.devteam', `machine-${process.env.DEVTEAM_HUB_PORT}`, 'memory.jsonl');
+  const G = (x) => Math.round(x * 2 ** 30);
+  const at = (ms) => new Date(Date.now() - ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const reading = (ms, kinds) => `${JSON.stringify({ v: 1, at: at(ms), working_set: G(20), max: G(32), source: 'cgroup', sessions: 6, ...(kinds ? { kinds } : {}) })}\n`;
+  const kinds = { agent: { n: 3, rss: G(15.1) }, devteam: { n: 2, rss: G(4.2) }, browser: { n: 4, rss: G(1.8) }, node: { n: 1, rss: G(1.0) } };
+  const line = () => {
+    const r = machine(['machine', 'status']);
+    assert.equal(r.status, 0, r.stderr);
+    return /^machine: disk .*$/m.exec(r.stdout)[0];
+  };
+  const head = /^machine: disk \S+ free of \S+.*; memory .*; cpus \S+.*; load [\d.]+ [\d.]+ [\d.]+/;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  try {
+    fs.rmSync(file, { force: true });
+    assert.match(line(), new RegExp(`${head.source}$`), 'no file: the line ends at the load');
+    fs.writeFileSync(file, reading(60000, kinds));
+    assert.match(line(), new RegExp(`${head.source}; most: agents 15\\.1 GB, devteam 4\\.2 GB, browsers 1\\.8 GB$`), 'a minute old: the three largest');
+    fs.writeFileSync(file, reading(20 * 60000, kinds));
+    assert.match(line(), new RegExp(`${head.source}$`), '20 minutes old: stale, nothing said');
+    fs.writeFileSync(file, reading(60000, null));
+    assert.match(line(), new RegExp(`${head.source}$`), 'no kinds: nothing said');
+    // a file that can't be read (here a folder in its place) says nothing and never stops the status
+    fs.rmSync(file, { force: true });
+    fs.mkdirSync(file);
+    assert.match(line(), new RegExp(`${head.source}$`), 'unreadable: nothing said');
+  } finally {
+    fs.rmSync(file, { recursive: true, force: true });
+  }
 });
 
 test('status lists the operator\'s own open kit PRs, and which need it now', () => {
