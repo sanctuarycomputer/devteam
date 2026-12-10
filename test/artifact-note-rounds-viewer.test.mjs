@@ -121,6 +121,8 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     const item = `${card} [data-nr-item="${N.plans}"]`;
     assert.deepEqual(await V.p.ev(`(() => { const li = document.querySelector('${item}'); return { st: li.querySelector('.nr-st').textContent, out: li.textContent.includes('Resolved: The heading is bigger'), box: !!li.querySelector('textarea[data-nr-text]'), show: li.querySelector('[data-nr-show]')?.textContent ?? null }; })()`),
       { st: 'Resolved', out: true, box: true, show: 'Show' }, 'the resolved item: its state, its outcome, a box and Show');
+    // its round is open: no row under Resolved, and none counted (while plans is resolved, before its reopen below)
+    assert.equal(await V.p.ev(`feedRows('resolved').filter((r) => r.key === 'thread:${N.plans}').length`), 0, 'a partly resolved round has no Resolved row, drawn or counted');
     assert.equal(await V.p.ev(`(() => { const b = document.querySelector('${item} [data-nr-send]'); return avStep.held(b) === b; })()`), true, "its Send is held by kit-145's press guard, as the one-thread card's resolved Send");
     await V.p.ev(`(document.querySelector('${item} textarea').value = 'Still too small', true)`);
     await V.p.ev(`(() => { const c = document.querySelector('${card}'), r = c.querySelector('${item} [data-nr-send]').getBoundingClientRect(), cr = c.getBoundingClientRect(); if (r.bottom > cr.bottom) c.scrollTop += r.bottom - cr.bottom + 8; return true; })()`);
@@ -132,8 +134,6 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     assert.ok(await V.settle(`(() => { const li = document.querySelector('${item}'); return !!li && li.querySelector('.nr-st').textContent !== 'Resolved' && li.textContent.includes('Still too small'); })()`, 4000), `the item reopens with the words: ${J(await V.p.ev(`document.querySelector('${item}')?.textContent ?? null`))}`);
     await V.p.click(`${item} [data-nr-show]`);
     await V.soon(`TL.open === ${J(N.plans)} && !document.getElementById('tl-card').hidden`, 'Show opens the resolved note\'s own card');
-    // its round is open: no row under Resolved, and none counted
-    assert.equal(await V.p.ev(`feedRows('resolved').filter((r) => r.key === 'thread:${N.plans}').length`), 0, 'a partly resolved round has no Resolved row, drawn or counted');
   });
 
 
