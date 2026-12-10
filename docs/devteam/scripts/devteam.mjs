@@ -7521,6 +7521,24 @@ const byPriority = (a, b) => (a ?? Infinity) === (b ?? Infinity) ? 0 : (a ?? Inf
 // (incident_slots lets that many run past max_active_tickets), then by effective priority. Rows of
 // { kind, severity, priority }.
 const readyOrder = (a, b) => (b.kind === 'fix') - (a.kind === 'fix') || (b.severity ?? 0) - (a.severity ?? 0) || byPriority(a.priority, b.priority);
+// When a ticket became ready: its first line, or its last dependency's merge (or close as done elsewhere).
+const readySince = (t) => Math.max(Date.parse(t.created_at) || 0, ...(t.depends_on ?? []).map((d) => freedAt(d) ?? 0));
+// ready's order (graph-order), for anything that picks from the ready tickets: readyOrder (no priority
+// last: every ready ticket is a running goal's, so that is one step below the worst priority among
+// running goals, and a parked or drained goal's counts for nothing), then within one priority the
+// older first (readySince), a tie-break only. Advisory: it decides which ready ticket starts first
+// when slots are scarce, never refuses a start, and lifts nothing over time: the owner's priority
+// decides. Rows of { id, kind, severity, priority }; ts the tickets.
+const readyOrderBy = (ts) => (a, b) => readyOrder(a, b) || readySince(ts.get(a.id)) - readySince(ts.get(b.id)) || a.id.localeCompare(b.id);
+// The ready tickets that can start now, in ready's order (readyOrderBy): none a running ticket's
+// touches overlap, none its component's cap holds back (as the ticket rows' T12 reads it,
+// a-20261123-192551256-supervisor). pool.json and idle-capacity both read it, so they agree with ready.
+function startableNow(ready, activeIds, ts, settings) {
+  const prio = effectivePriorities(ts);
+  const sevOf = (t) => { const inc = t.kind === 'fix' ? incidentOfTicket(t.id) : null; return inc ? incidentSeverity(inc) : 0; };
+  const full = (t) => activeIds.filter((x) => ts.get(x)?.component === t.component).length >= capOf(settings.max_active_per_component);
+  return ready.filter((t) => !overlapsActive(t, activeIds, ts).length && !full(t)).map((t) => ({ id: t.id, kind: t.kind, severity: sevOf(t), priority: prio.get(t.id)?.priority, t })).sort(readyOrderBy(ts)).map((x) => x.t);
+}
 // The goals that can hold anything: live goals and Upkeep.
 const holdableGoals = () => [upkeepOrVirtual(), ...logObjects('goal').filter((g) => !['met', 'abandoned'].includes(g.status))];
 // The mode a goal counts as when judging the fleet: its own, except that Upkeep, never paused, counts
@@ -7921,7 +7939,7 @@ function readyData({ planAhead = false } = {}) {
     }
   }
   // a ticket a higher-priority goal waits on takes that goal's place
-  rows.sort(readyOrder);
+  rows.sort(readyOrderBy(ts));
   const s = loadSettings();
   const { starting, active } = workersActive(ts);
   const perComponent = {};
@@ -28061,8 +28079,7 @@ function poolReady(ts = tickets()) {
   const workers = workersActive(ts);
   const ready = [...ts.values()].filter((t) => isActive(t) && !isHeld(t) && !landedSha(t.id) && !(activeWorker(t.id) && !stoppedLaunch(t.id)) && !workers.starting.includes(t.id) && (t.depends_on ?? []).every((d) => landedSha(d)) && !notSchedulable(t) && ticketMode(t) === 'run');
   const activeIds = workers.active;
-  const componentFull = (t) => activeIds.filter((x) => ts.get(x)?.component === t.component).length >= capOf(settings.max_active_per_component);
-  const startable = ready.filter((t) => !overlapsActive(t, activeIds, ts).length && !componentFull(t)).length;
+  const startable = startableNow(ready, activeIds, ts, settings).length;
   const active = activeIds.length + threadSessionSlots();
   return Math.min(startable, Math.max(0, capOf(settings.max_active_tickets) - active));
 }
@@ -29399,13 +29416,9 @@ function collectMetrics(since, reviewsSince = 0) {
   }
   // what idle capacity offers: ready tickets that don't overlap a running one's touches (ready marks those)
   const activeIds = workers.active;
-  // in ready's order, so the workers it names first are fixes, then what a higher-priority goal waits on
-  const prio = effectivePriorities(ts);
-  const sevOf = (t) => { const inc = t.kind === 'fix' ? incidentOfTicket(t.id) : null; return inc ? incidentSeverity(inc) : 0; };
-  // and none its component's cap holds back, as the ticket rows' T12 reads it (a-20261123-192551256-supervisor);
-  // memory stays out of this list: memory-full speaks for it
-  const componentFull = (t) => activeIds.filter((x) => ts.get(x)?.component === t.component).length >= capOf(settings.max_active_per_component);
-  const startable = ready.filter((t) => !overlapsActive(t, activeIds, ts).length && !componentFull(t)).map((t) => ({ t, kind: t.kind, severity: sevOf(t), priority: prio.get(t.id)?.priority })).sort(readyOrder).map((x) => x.t);
+  // in ready's order, so the workers it names first are fixes, then what a higher-priority goal waits on,
+  // and none its component's cap holds back (startableNow); memory stays out of this list: memory-full speaks for it
+  const startable = startableNow(ready, activeIds, ts, settings);
   // a ready fix ticket may use an incident slot past the cap
   const readyFix = startable.filter((t) => t.kind === 'fix').map((t) => ({ ...t, sev: incidentSeverity(incidentOfTicket(t.id) ?? { fingerprints: [] }) })).sort((a, b) => b.sev - a.sev);
   if (!drained && readyFix.length && active >= capOf(settings.max_active_tickets) && active < capOf(settings.max_active_tickets) + (settings.incident_slots ?? 0) && !memFull) add('medium', 'idle-capacity', `${readyFix.length} fix ready`, `${active}/${capWords(settings.max_active_tickets)} workers active, and an incident slot is free`, `make a worker for: ${readyFix[0].id}`);
@@ -31399,7 +31412,6 @@ function ticketMoves() {
     const slotFreed = () => (freed ??= Math.max(0, ...[...ts.keys()].map((id) => mergedAt(id) ?? 0), ...logObjects('phase').filter((p) => p.to === 'parked' && writerClass(p.created_by) !== 'planner').map((p) => Date.parse(p.created_at) || 0)));
     // when it became ready: the later of its line and its dependencies' latest merge (or close as
     // done elsewhere: its evidence may be days older than the close that freed it)
-    const readySince = (t) => Math.max(Date.parse(t.created_at) || 0, ...(t.depends_on ?? []).map((d) => freedAt(d) ?? 0));
     const done = new Map();
     const visiting = new Set();
     // the tickets whose rows are being worked out, in order (a walk's path), and the moves a wait loop
@@ -31642,7 +31654,7 @@ function leadTicketMove(open, read = null) {
     ?? oldest(loud.filter((m) => m.holder === 'owner'))
     ?? oldest(loud.filter((m) => m.via && m.flag === 'stalled'))
     ?? loud.filter((m) => !m.via && m.holder === 'worker').sort((a, b) => PHASE_RANK.indexOf(b.move) - PHASE_RANK.indexOf(a.move) || a.since.localeCompare(b.since))[0]
-    ?? ((prio) => ms.filter((m) => ['start-worker', 'waits-for-slot'].includes(m.move)).map((m) => ({ m, kind: tickets().get(idOf(m))?.kind, severity: 0, priority: prio.get(idOf(m))?.priority })).sort(readyOrder)[0]?.m)(effectivePriorities(tickets()))
+    ?? ((prio) => ms.filter((m) => ['start-worker', 'waits-for-slot'].includes(m.move)).map((m) => ({ m, id: idOf(m), kind: tickets().get(idOf(m))?.kind, severity: 0, priority: prio.get(idOf(m))?.priority })).sort(readyOrderBy(tickets()))[0]?.m)(effectivePriorities(tickets()))
     ?? oldest(ms.filter((m) => m.flag === 'waiting'))
     ?? ms[0] ?? null;
 }
