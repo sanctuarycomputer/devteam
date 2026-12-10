@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { ecKeys, rsaJwk } from './lib/jwk.mjs';
 // the suite's shared env scrub, tmux shim and stand-ins (it also claims a port block, unused here)
 import { PORTS as KIT_PORTS, fleetFixture, startDashboard, write } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
@@ -33,7 +34,7 @@ test('cbor and cose: what WebAuthn needs, nothing more', () => {
   assert.throws(() => G.cborDecode(deep), /too deep/);
   assert.throws(() => G.coseToJwk(new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.alloc(32)], [-3, Buffer.alloc(32)]])), 'a point not on the curve is refused');
   assert.throws(() => G.coseToJwk(new Map([[1, 2], [3, -35], [-1, 2]])), /unsupported/, 'only ES256, EdDSA and RS256');
-  const weak = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicExponent: 3 }).publicKey.export({ format: 'jwk' });
+  const weak = rsaJwk(crypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicExponent: 3 }).publicKey);
   assert.throws(() => G.coseToJwk(new Map([[1, 3], [3, -257], [-1, Buffer.from(weak.n, 'base64url')], [-2, Buffer.from(weak.e, 'base64url')]])), /exponent/);
 });
 
@@ -500,9 +501,9 @@ test('a push is encrypted as RFC 8291 says, and signed so a push service believe
   const out = G.encryptPush({ p256dh: 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4', auth: 'BTBZMqHH6r4Tts7J_aSIgg' }, Buffer.from('When I grow up, I want to be a watermelon'), sender, Buffer.from('DGv6ra1nlYgDCS1FRnbzlw', 'base64url'));
   assert.equal(u(out), 'DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN');
 
-  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const { publicKey, privateJwk } = ecKeys();
   const now = 1_800_000_000_000;
-  const [head, claims, sig] = G.vapidToken(privateKey.export({ format: 'jwk' }), 'https://web.push.apple.com', 'https://box.example.com', now).split('.');
+  const [head, claims, sig] = G.vapidToken(privateJwk, 'https://web.push.apple.com', 'https://box.example.com', now).split('.');
   assert.deepEqual(JSON.parse(Buffer.from(head, 'base64url')), { typ: 'JWT', alg: 'ES256' });
   const c = JSON.parse(Buffer.from(claims, 'base64url'));
   assert.deepEqual([c.aud, c.sub], ['https://web.push.apple.com', 'https://box.example.com']);

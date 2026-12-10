@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { ecKeys } from './lib/jwk.mjs';
 import { PORTS, freePort, kit, startDashboard, until, write } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { termFixture } from './lib/terminal-server-fixture.mjs';
@@ -296,8 +297,7 @@ function cbor(v) {
 }
 // a software authenticator's registration (as test/gateway-terminal.test.mjs has it)
 function register(opts, origin) {
-  const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const jwk = publicKey.export({ format: 'jwk' });
+  const { jwk } = ecKeys();
   const cose = new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x, 'base64url')], [-3, Buffer.from(jwk.y, 'base64url')]]);
   const id = crypto.randomBytes(16);
   const cd = Buffer.from(J({ type: 'webauthn.create', challenge: opts.challenge, origin }));
