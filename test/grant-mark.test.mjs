@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { freePort, hasTmux, startDashboard, threadsFixture, until } from './lib/kit.mjs';
+import { dashboardOnFreePort, hasTmux, threadsFixture, until } from './lib/kit.mjs';
 import { fixture as routingFixture } from './lib/responder-routing.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { setup as recurringSetup, refused, passes } from './fixtures/recurring-registry/shared.mjs';
@@ -39,11 +39,10 @@ const lastTurn = (F, T) => linesOf(F).filter((l) => l.type === 'turn' && l.threa
 // ---- G1, G5: the dashboard reads the mark, refuses a bad one, and its child writes it on the lines ----
 test('G1 G5: a dashboard post through a grant is marked on its lines; a malformed mark is 400, a mark on another action 403', { timeout: 200000 }, async (t) => {
   const F = threadsFixture('grant-mark-dash');
-  const port = await freePort();
+  // a port lost to a race between freePort and the listen is tried again (task-1 F1)
+  const { dash: d, port } = await dashboardOnFreePort(F.old, F.env({}));
   const B = `http://127.0.0.1:${port}`;
-  const d = startDashboard(F.old, F.env({}), ['--port', String(port)]);
   t.after(async () => { await d.stop(); F.done(); });
-  await until(() => new RegExp(`dashboard on http://127\\.0\\.0\\.1:${port}\\b`).test(d.out()), 'the dashboard');
   // headers as an object; a value that is a list is sent as that many header lines (two marks)
   const post = (name, body, headers = {}) => new Promise((resolve, reject) => {
     const data = Buffer.from(JSON.stringify(body));
@@ -428,6 +427,10 @@ test('G4: the pane line for a grant turn says via <computer>, not a ruling; a tu
     assert.match(shown, /owner via Alex \[2Jlaptop, not a ruling \(u-/, 'the odd label flattened');
     assert.ok(!shown.includes('\u001b') && !shown.includes('\u202e'));
   });
+  await t.test('G4i a turn with via and no via_label (written by hand) is named as a computer\'s, not a ruling (task-5 F2)', () => {
+    R.hand('owner', { type: 'turn', thread: T1, text: 'Written by hand', via: 'grant:g-x', owner_act: false }, 1000);
+    assert.match(R.owner(['thread', 'show', T1]), /owner via a computer, not a ruling \(u-[^)]*\)[^\n]*\n[^\n]*Written by hand/);
+  });
   await t.test("G4e the responder's pane gets the same line", () => {
     R.up();
     // its first turn, so the responder is idle for it (a later one would queue behind the first)
@@ -457,11 +460,10 @@ test('G6: the dashboard draws a grant turn\'s meta as <name> via <computer>, esc
   const T = idOf(F.owner(['thread', 'new', 'Drawn', '--', 'From the laptop'], grantEnv(false, '<b>Alex</b> laptop')));
   F.owner(['thread', 'say', T, '--', 'From the box']);
   F.owner(['thread', 'say', T, '--', 'Odd label'], grantEnv(false, 'Alex\u202elaptop'));
-  const port = await freePort();
-  const d = startDashboard(F.old, F.env({}), ['--port', String(port)]);
+  // the dashboard listens before Chrome starts, so Chrome's own port can't take it (task-1 F1)
+  const { dash: d, port } = await dashboardOnFreePort(F.old, F.env({}));
   const chrome = await openChrome();
   t.after(async () => { await chrome.close(); await d.stop(); F.done(); });
-  await until(() => new RegExp(`dashboard on http://127\\.0\\.0\\.1:${port}\\b`).test(d.out()), 'the dashboard');
   const p = await chrome.newPage();
   await p.send('Page.enable');
   await p.send('Runtime.enable');
