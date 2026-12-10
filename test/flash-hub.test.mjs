@@ -368,6 +368,13 @@ test('flash hub A4.2: a refused thread-close is an error flash "Not saved: …" 
   await press(p, key, 'run');
   await settle(p, `TL.open === 't-1' && !document.getElementById('tl-card').hidden`);
   assert.deepEqual(await card(p), { open: 't-1', shown: true, key: 't-1' }, "Open shows t-1's card");
+  await press(p, key, 'x');
+  assert.equal(await bar(p, key), null, 'dismissed');
+  await ready(p, 'Close thread again', `!!document.querySelector('#tl-card [data-tl-end]')`);
+  await next(p, 'operator/thread-close', { status: 400, body: { error: REFUSED } });
+  await p.ev(`document.querySelector('#tl-card [data-tl-end]').click()`);
+  await settle(p, `window.__seen.filter((s) => s === 'operator/thread-close').length === 2 && TL.pend.length === 0 && ${barExpr(key)}`);
+  assert.deepEqual(words(await bar(p, key)), { tone: 'error', words: `Not saved: ${REFUSED}`, action: 'Open' }, 'a second refusal after a dismiss shows again');
 });
 
 test('flash hub A4.3: a refused start is an error flash "Not started: …" with Open, not in #tl-op; Open shows the dock; a good start clears it', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
