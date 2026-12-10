@@ -5372,6 +5372,8 @@
     if (document.visibilityState !== 'visible') return;
     if (pins.card !== null || Date.now() - pins.lastRead >= PIN_IDLE_MS) readPins();
   }, PIN_MS);
+  // An owner-channel turn's writer: its person's name, else "Owner".
+  const writerName = (u) => (isObj(u.person) && typeof u.person.name === 'string' && u.person.name !== '' ? u.person.name : PIN_TEXT.owner);
   // This canvas's pins from the threads: open, an artifact subject naming this slug, anchored to a node.
   function takePins(threads) {
     const mine = [];
@@ -5379,8 +5381,9 @@
       if (!isObj(t) || typeof t.id !== 'string' || t.status !== 'open' || !isObj(t.subject)) continue;
       const s = t.subject;
       if (s.kind !== 'artifact' || s.slug !== state.slug || !isObj(s.anchor) || typeof s.anchor.node !== 'string') continue;
-      // a turn on the owner's channel is any person's (threads keep no name): "Owner"
-      const turns = Array.isArray(t.turns) ? t.turns.filter(isObj).map((u) => ({ who: u.by === 'owner' ? PIN_TEXT.owner : PIN_TEXT.supervisor, text: typeof u.text === 'string' ? u.text : '' })) : [];
+      // a turn on the owner's channel names the person who wrote it (kit-252's person); with none (a laptop,
+      // an older line) it is the owner's: "Owner"
+      const turns = Array.isArray(t.turns) ? t.turns.filter(isObj).map((u) => ({ who: u.by === 'owner' ? writerName(u) : PIN_TEXT.supervisor, text: typeof u.text === 'string' ? u.text : '' })) : [];
       mine.push({ id: t.id, node: s.anchor.node, at: typeof t.created_at === 'string' ? t.created_at : '', turns });
     }
     mine.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
