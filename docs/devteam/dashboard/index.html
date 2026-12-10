@@ -303,7 +303,6 @@ try {
   .oa-recs { display: grid; gap: 6px; margin: 8px 0; }
   .oa-rec { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; min-width: 0; }
   .oa-rec .oa-what { min-width: 0; overflow-wrap: anywhere; }
-  .refused { margin: 8px 0 0; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
   .empty { color: var(--muted); font-size: 12px; margin: 0; }
   .empty code { font-size: 11px; }
   .empty a { color: var(--fg-2); text-decoration: underline; text-underline-offset: 2px; }
@@ -10944,8 +10943,8 @@ function holdOverlay(id, mode) {
   };
 }
 // An answer, at once: the card says so, and the server is told. The answer names the question as
-// this page showed it; one changed since is refused, and the card comes back, saying why until the
-// owner dismisses it (REFUSED). stays: false keeps the caller's own one-off error line (a review's).
+// this page showed it; one changed since is refused, and the card comes back (REFUSED keeps it), the
+// refusal being press's flash. stays: false keeps the caller's own one-off error line (a review's).
 // files: the box's files that go with it (kit-171), out of the box while it is on its way, back with the words
 // if it is refused.
 function answerPress(id, card, errId, text, build, { stays = true, plain, files } = {}) {
@@ -11553,9 +11552,10 @@ const seenHash = (id) => (DATA?.questions || []).find((x) => x.id === id)?.hash;
 // answered on this page (markAnswered), until a refusal puts the card back (putBackCard): their Inbox view's i is
 // dropped with no peek once the card leaves (thDecide), where one answered elsewhere becomes its p
 const ANSWERED = new Map(), ANSWERED_HERE = new Set();
-// An answer the server refused, per question: { reason, n }, drawn on every copy of its card until the
-// owner dismisses it, presses again, the answer goes through or the question closes. n counts every
-// refusal, so a second one with the same reason still redraws a thread's copy.
+// An answer the server refused, per question: { reason, n }. It keeps the card open and its copies
+// redrawn until the owner presses again, the answer goes through or the question closes; the refusal
+// itself is the "Not saved" flash. n counts every refusal, so a second one with the same reason still
+// redraws a thread's copy.
 const REFUSED = new Map();
 let REFUSALS = 0;
 // The card a control is on, and its error line: the Inbox's copy of a question (q-<id>) or a thread
@@ -15980,7 +15980,7 @@ function qAnswer(q, heading, { pre = '', ask = false, o = null, reasonText = {} 
   const door = `<p class="qv-door">${qDoor(q) ? '<b>One-way door.</b> Hard to undo once acted on.' : '<b>Two-way door.</b> You can change it later.'}</p>`;
   const approves = (q.approves || []).length ? `<div class="meta qv-approves">Your answer approves each of these, once: ${q.approves.map((a) => !/^(chore|plan)-/.test(a) ? tlink(a) : `<code>${esc(a)}</code>`).join(', ')}</div>` : '';
   const def = qDefaultHtml(q);
-  const tail = `${door}${approves}${def}${nextTime(q, cls, 'data-auto', pre)}${REFUSED.has(q.id) ? `<p class="err refused" data-refused="${id}"><span>Not saved: ${esc(REFUSED.get(q.id).reason)}</span><button class="ghost" data-dismiss-refused="${id}">Dismiss</button></p>` : ''}${isOa(q) ? oaAnyway(q) : ''}`;
+  const tail = `${door}${approves}${def}${nextTime(q, cls, 'data-auto', pre)}${isOa(q) ? oaAnyway(q) : ''}`;
   // a secrets card: its fields, then its note and Post, Reply and Can't right now (or Don't use this sensor)
   if ((q.secrets || []).length) {
     const post = (q.secrets || []).some((x) => !x.from && !(q.secrets_posted || []).some((p) => p.name === x.name)) || !copyFrom(q) ? `<button data-post-secrets="${id}">Post</button>` : '';
@@ -17520,16 +17520,6 @@ document.addEventListener('click', async (ev) => {
     if (answer.length > Q_WORDS_MAX) { const e = $(`e-${errId}`); if (e) e.textContent = qTooLong('That answer', answer.length, Q_WORDS_MAX); return; }
     const seen = seenHash(id);
     answerPress(id, card, errId, answer, () => ({ action: 'answer', body: { id, answer, seen } }));
-    return;
-  }
-  // a refused answer's line, dismissed: from every copy of the card at once (a focused button in a
-  // thread's turns would hold that copy's redraw)
-  const dis = ev.target.closest('[data-dismiss-refused]');
-  if (dis) {
-    const id = dis.dataset.dismissRefused;
-    REFUSED.delete(id);
-    for (const el of document.querySelectorAll(`[data-refused="${CSS.escape(id)}"]`)) el.remove();
-    redrawNow();
     return;
   }
   // A named record's own control on an owner-action card: what the Knowledge page and the goal's hold
