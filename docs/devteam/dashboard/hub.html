@@ -5049,9 +5049,11 @@ async function draw() {
   }
   for (const [root, it] of items) {
     if (seen.has(root)) continue;
-    if (!it.goneAt) unflash(frameFor.key(it.addr));
     it.goneAt ??= now;
     if (now - it.goneAt > GONE_MS) {
+      // a refused frame's flash leaves with the project, not on a missed answer: one back within GONE_MS keeps
+      // its panel, and frameFor never flashes again for an item with its frame
+      unflash(frameFor.key(it.addr));
       it.tab.remove();
       it.frame?.remove();
       items.delete(root);

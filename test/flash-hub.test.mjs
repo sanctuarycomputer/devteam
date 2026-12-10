@@ -178,8 +178,21 @@ test("flash hub A2.1: a refused project's frame is a warning flash with its name
   const b = await bar(p, key);
   assert.deepEqual(b && { tone: b.tone, text: b.text, sentence: /The hub doesn't know this project yet/.test(b.detail), action: b.action }, { tone: 'warning', text: 'alpha', sentence: true, action: 'Reload' }, `the ${key} flash`);
   assert.equal(await p.ev(`(() => { const f = items.get('/srv/alpha').frame; return !!f && f.querySelector('h2')?.textContent === 'alpha' && f.querySelector('p') === null; })()`), true, 'the panel keeps its h2 and holds no p');
+  // one answer without it (gone, not yet past GONE_MS) keeps the bar: back within GONE_MS, its panel still
+  // has only its h2, and frameFor makes no new flash for an item that has its frame
   F.setList([hello('beta', B)]);
   await p.ev('draw().then(() => true)');
+  assert.deepEqual(words(await bar(p, key)), { tone: 'warning', words: "alpha The hub doesn't know this project yet: the box hasn't caught up with it.", action: 'Reload' }, 'a missed answer keeps the bar');
+  F.setList([hello('alpha', A), hello('beta', B)]);
+  await p.ev('draw().then(() => true)');
+  assert.equal(await p.ev(`items.get('/srv/alpha').goneAt`), null, 'alpha back in the list');
+  assert.deepEqual(words(await bar(p, key)), { tone: 'warning', words: "alpha The hub doesn't know this project yet: the box hasn't caught up with it.", action: 'Reload' }, 'back within GONE_MS, its panel keeps its explanation');
+  // leaving the list: gone past GONE_MS, the item deleted
+  F.setList([hello('beta', B)]);
+  await p.ev('draw().then(() => true)');
+  await p.ev(`(() => { items.get('/srv/alpha').goneAt = Date.now() - GONE_MS - 1; return true; })()`);
+  await p.ev('draw().then(() => true)');
+  assert.equal(await p.ev(`items.has('/srv/alpha')`), false, 'alpha left the list');
   assert.equal(await bar(p, key), null, 'the project leaving the list clears the bar');
 });
 
