@@ -439,6 +439,17 @@ test('waits A12: two wait loops that share tickets give T2l to the same ticket a
   const goal = [viaGoal('s', true), viaGoal('t', false)];
   assert.deepEqual(goal[1], goal[0], `a loop through a goal: the same in either log order: ${JSON.stringify(goal)}`);
   assert.deepEqual(goal[0], { t2l: ['x'], words: 'Break the wait loop: X → goal:G → Y → X', via: { x: 'null', y: 'ticket:X' } }, `a loop through a goal: T2l on the later hold: ${JSON.stringify(goal)}`);
+  // a ticket on no hold line is never T2l: the same loops, B (never held) added after both hold lines,
+  // so its own line is the latest time in the set; T2l stays on C, A and B via it
+  const late = { a: 'lx-01-a', b: 'lx-02-b', c: 'lx-03-c' };
+  addTicket(P, late.a, 'overlap');
+  addTicket(P, late.c, 'overlap');
+  handLine(P, { type: 'ticket', id: late.a, held: 'waits on b', held_for: [late.b], held_until: null });
+  handLine(P, { type: 'ticket', id: late.c, held: 'waits on a', held_for: [late.a], held_until: null });
+  sleep(3);
+  addTicket(P, late.b, 'overlap', { depends_on: [late.c, late.a] });
+  const unheld = read(late);
+  assert.deepEqual(unheld, { t2l: ['c'], words: 'Break the wait loop: C → A → B → C', via: { a: 'ticket:C', b: 'ticket:C', c: 'null' } }, `a ticket on no hold line is never T2l: ${JSON.stringify(unheld)}`);
 });
 
 test('waits: each check name this ticket adds is one real test', () => {
