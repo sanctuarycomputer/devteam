@@ -57,6 +57,111 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     assert.deepEqual((await pricing(W)).map((r) => [r.round, r.title, r.words]), [[KEY_M, 'Pricing mock · 3 notes', 'Resolved']], 'one resolved row');
   });
 
+  await sub('V2: the row opens one card: its notes in pin order, each with the owner\'s words, its state, a reply box and Show or Show me; to check, the mark, its picture and Resolve', async () => {
+    const V = await tabOf(R01({ [N.annual]: inM(3, ROW.C12()) }), '#library?th=threads');
+    await V.soon(`!!document.querySelector('[data-nr-row="${KEY_M}"]')`, 'setup: the round\'s row');
+    await V.p.click(`[data-nr-row="${KEY_M}"]`);
+    await V.soon(`${VIEWER_UP} && TS.ready && TS.at === 'plan-pricing'`, 'the viewer opens on the round\'s version');
+    await has(V, card, 'the round\'s card');
+    assert.equal(await V.p.ev('TL.open'), null, 'no one-thread card: the round\'s card never goes through TL.open');
+    assert.equal(await V.p.ev(text(`${card} .nr-title`)), 'Notes on Pricing mock', 'its title');
+    assert.match(await V.p.ev(text(`${card} .nr-sub`)), /^Handed over .+ · 3 notes · 1 to check$/, 'handed over when, how many, its state');
+    const items = await V.p.ev(`[...document.querySelectorAll('${card} [data-nr-item]')].map((li) => { const t = TL.threads.find((x) => x.id === li.dataset.nrItem); return { id: li.dataset.nrItem, n: li.querySelector('.pinchip').textContent, said: [...li.querySelectorAll(':scope .nr-body > .nr-tx')].map((x) => x.textContent), owner: t.turns.filter((u) => u.by === 'owner').map((u) => u.text), st: li.querySelector('.nr-st').textContent, box: !!li.querySelector('textarea[data-nr-text="' + li.dataset.nrItem + '"]'), show: li.querySelector('[data-nr-show]')?.textContent ?? null, resolve: !!li.querySelector('[data-nr-accept]'), mark: li.querySelector('.nr-mark .nr-tx')?.textContent ?? null, pic: !!li.querySelector('.nr-mark .tl-shot, .nr-mark .tl-shot-cap') }; })`);
+    assert.deepEqual(items.map((i) => [i.id, i.n]), [[N.trial, '1'], [N.plans, '2'], [N.annual, '3']], 'its notes in pin order, numbered');
+    for (const i of items) assert.deepEqual(i.said, i.owner, `${i.n}: the owner's words`);
+    assert.deepEqual(items.map((i) => [i.st, i.box, i.show, i.resolve]), [['With plan-pricing', true, 'Show', false], ['With plan-pricing', true, 'Show', false], ['To check', true, 'Show me', true]], 'each its state, a reply box, Show or Show me; Resolve on the one to check');
+    assert.deepEqual([items[2].mark, items[2].pic], [ROW.C12().addressed.note, true], 'the mark and its picture (kit-147)');
+  });
+
+
+  await sub('V3: the card\'s controls act on their item\'s own thread, by a handler of the note-rounds region; the one-thread card as before', async () => {
+    const nr = region('note-rounds'), layer = region('threads-layer');
+    assert.ok(nr && /data-nr-send/.test(nr) && /data-nr-accept/.test(nr) && /addEventListener\('click'/.test(nr), 'the round card\'s handler is in its own note-rounds region');
+    assert.ok(layer && !/data-nr-(send|accept|show|close|text|item)|nr-card/.test(layer), 'the layer handles none of the round card\'s controls');
+    const V = await tabOf(R01({ [N.annual]: inM(3, ROW.C12()) }), '#library?th=threads');
+    await V.p.ev(`(window.__replies['thread-say'] = { body: { ok: true, out: '' } }, window.__replies['thread-accept-addressed'] = { body: { ok: true, out: '' } }, true)`);
+    await V.soon(`!!document.querySelector('[data-nr-row="${KEY_M}"]')`, 'setup: the round\'s row');
+    await V.p.click(`[data-nr-row="${KEY_M}"]`);
+    await has(V, card, 'setup: the round\'s card');
+    assert.equal(await V.p.ev(`(() => { const b = document.querySelector('${card} [data-nr-accept="${N.annual}"]'); return avStep.held(b) === b; })()`), true, "the card's Resolve is held by kit-145's press guard");
+    // Resolve on item 3, under kit-145's press guard: its own thread and its mark's time; the card scrolled to it
+    // first (it is below the card's fold, and the guard holds what isn't seen)
+    await V.p.ev(`(() => { const c = document.querySelector('${card}'), r = c.querySelector('[data-nr-accept="${N.annual}"]').getBoundingClientRect(), cr = c.getBoundingClientRect(); if (r.bottom > cr.bottom) c.scrollTop += r.bottom - cr.bottom + 8; return true; })()`);
+    await V.p.click(`${card} [data-nr-accept="${N.annual}"]`);
+    await V.soon(`window.__posts.some((x) => x.action === 'thread-accept-addressed')`, 'Resolve posted');
+    assert.deepEqual(await V.p.ev(`window.__posts.filter((x) => x.action.startsWith('thread-accept')).map((x) => x.body)`), [{ id: N.annual, at: AT }], "Resolve on item 3 accepts item 3's mark");
+    // a reply on item 2 posts to item 2's thread
+    await V.p.click(`${card} textarea[data-nr-text="${N.plans}"]`);
+    await V.p.ev(`(document.querySelector('${card} textarea[data-nr-text="${N.plans}"]').value = 'Not yet: the heading', true)`);
+    await V.p.click(`${card} [data-nr-send="${N.plans}"]`);
+    await V.soon(`window.__posts.some((x) => x.action === 'thread-say')`, 'the reply posted');
+    assert.deepEqual(await V.p.ev(`window.__posts.filter((x) => x.action === 'thread-say').map((x) => [x.body.id, x.body.text])`), [[N.plans, 'Not yet: the heading']], "a reply on item 2 posts to item 2's thread, once");
+    // Show on item 1: its own card, at its spot
+    await V.p.click(`${card} [data-nr-show="${N.trial}"]`);
+    await V.soon(`TL.open === ${J(N.trial)} && !document.getElementById('tl-card').hidden && document.getElementById('nr-card').hidden`, "Show opens item 1's own card in the round card's place");
+    // the one-thread card: its Send still posts to its own thread
+    await cardOf(V, N.monthly);
+    await V.p.ev(`(document.getElementById('tl-c-text').value = 'Bigger, please', true)`);
+    await V.p.click('#tl-card [data-tl-send]');
+    await V.soon(`window.__posts.filter((x) => x.action === 'thread-say').length === 2`, 'the one-thread card posted');
+    assert.deepEqual(await V.p.ev(`window.__posts.filter((x) => x.action === 'thread-say').map((x) => x.body.id)`), [N.plans, N.monthly], "the one-thread card's Send posts to its own thread");
+  });
+
+
+  await sub('V8: a resolved item keeps its outcome, Show and a reply box; its Send reopens it under the press guard', async () => {
+    const done = { ...ROW.C1(), status: 'resolved', resolved_at: '2026-11-26T10:22:00.000Z', outcome: 'The heading is bigger' };
+    const V = await tabOf(R01({ [N.plans]: inM(2, done) }), '#library?th=threads');
+    await V.p.ev(`(window.__replies['thread-say'] = { body: { ok: true, out: '' } }, true)`);
+    await V.soon(`!!document.querySelector('[data-nr-row="${KEY_M}"]')`, 'setup: the round\'s row');
+    await V.p.click(`[data-nr-row="${KEY_M}"]`);
+    await has(V, card, 'setup: the round\'s card');
+    const item = `${card} [data-nr-item="${N.plans}"]`;
+    assert.deepEqual(await V.p.ev(`(() => { const li = document.querySelector('${item}'); return { st: li.querySelector('.nr-st').textContent, out: li.textContent.includes('Resolved: The heading is bigger'), box: !!li.querySelector('textarea[data-nr-text]'), show: li.querySelector('[data-nr-show]')?.textContent ?? null }; })()`),
+      { st: 'Resolved', out: true, box: true, show: 'Show' }, 'the resolved item: its state, its outcome, a box and Show');
+    assert.equal(await V.p.ev(`(() => { const b = document.querySelector('${item} [data-nr-send]'); return avStep.held(b) === b; })()`), true, "its Send is held by kit-145's press guard, as the one-thread card's resolved Send");
+    await V.p.ev(`(document.querySelector('${item} textarea').value = 'Still too small', true)`);
+    await V.p.ev(`(() => { const c = document.querySelector('${card}'), r = c.querySelector('${item} [data-nr-send]').getBoundingClientRect(), cr = c.getBoundingClientRect(); if (r.bottom > cr.bottom) c.scrollTop += r.bottom - cr.bottom + 8; return true; })()`);
+    await V.p.click(`${item} [data-nr-send]`);
+    await V.soon(`window.__posts.some((x) => x.action === 'thread-say')`, 'the reply posted');
+    assert.deepEqual(await V.p.ev(`window.__posts.filter((x) => x.action === 'thread-say').map((x) => [x.body.id, x.body.text])`), [[N.plans, 'Still too small']], 'Send posts for the resolved note, which reopens it');
+    await V.p.click(`${item} [data-nr-show]`);
+    await V.soon(`TL.open === ${J(N.plans)} && !document.getElementById('tl-card').hidden`, 'Show opens the resolved note\'s own card');
+    // its round is open: no row under Resolved, and none counted
+    assert.equal(await V.p.ev(`feedRows('resolved').filter((r) => r.key === 'thread:${N.plans}').length`), 0, 'a partly resolved round has no Resolved row, drawn or counted');
+  });
+
+
+  await sub('V10: a question asked in a round\'s note shows on its round\'s row, in Questions, and on its item in the card', async () => {
+    const ask = { ...ROW.C1(), questions: [{ id: 'q-r1', status: 'open', question: 'Which plan goes first?' }] };
+    const V = await tabOf(R01({ [N.plans]: inM(2, ask) }), '#library?th=questions');
+    await V.soon(`!!document.querySelector('[data-nr-row="${KEY_M}"]')`, 'Questions lists round M\'s row');
+    const rows = await pricing(V);
+    assert.deepEqual(rows.map((r) => [r.round, r.open, r.words, r.mark]), [[KEY_M, N.plans, 'Asks you (1 of 1): Which plan goes first? · note 2', 'Your move']], `round M's row stands for the asking note and carries its ask: ${J(rows)}`);
+    await V.p.click(`[data-nr-row="${KEY_M}"]`);
+    await has(V, card, 'the round\'s card');
+    const item = `${card} [data-nr-item="${N.plans}"]`;
+    assert.deepEqual(await V.p.ev(`(() => { const li = document.querySelector('${item}'); return { ask: li.querySelector('.nr-ask')?.textContent ?? null, show: li.querySelector('[data-nr-show]')?.textContent ?? null }; })()`),
+      { ask: 'Asks you: Which plan goes first?', show: 'Answer' }, 'its item shows the ask, and Answer');
+    await V.p.click(`${item} [data-nr-show]`);
+    await V.soon(`TL.open === ${J(N.plans)} && !document.getElementById('tl-card').hidden`, 'Answer opens the note\'s own card, where the ask is answered');
+  });
+
+
+  await sub('V9: a round handed on a draft that is gone opens on main', async () => {
+    const on = (id, at) => ({ ...JSON.parse(F.owner(['thread', 'show', id, '--json'])).subject, at });
+    const gone = (row, id) => ({ ...row, subject: on(id, 'x-gone') });
+    const V = await tabOf({
+      [N.trial]: inM(1, gone(ROW.C1(), N.trial)), [N.plans]: inM(2, gone(ROW.C1(), N.plans)), [N.annual]: inM(3, gone(ROW.C1(), N.annual)),
+      [N.monthly]: inOpen(1, gone(ROW.C20(), N.monthly)), [N.cancel]: inOpen(2, gone(ROW.C20(), N.cancel)), [N.onMain]: inOpen(3, ROW.C20()),
+    }, '#library?th=threads');
+    await V.soon(`!!document.querySelector('[data-nr-row="${KEY_M}"]')`, 'setup: the round\'s row');
+    await V.p.click(`[data-nr-row="${KEY_M}"]`);
+    await V.soon(`${VIEWER_UP} && TS.ready && TS.at === 'main'`, 'the handed round\'s card opens the viewer on main');
+    await has(V, card, 'the round\'s card on main');
+    assert.deepEqual(await V.p.ev(`[...document.querySelectorAll('${card} [data-nr-item]')].map((li) => li.dataset.nrItem)`), [N.trial, N.plans, N.annual], 'its three notes');
+  });
+
+
   await sub('V5: the Inbox button counts a round once (two rounds of five notes: 2)', async () => {
     const V = await tabOf({});
     const btn = `(() => { const n = document.querySelector('.pagebar .tt .n.th'); return n ? { n: Number(n.textContent), cls: n.className } : { n: 0, cls: '' }; })()`;
