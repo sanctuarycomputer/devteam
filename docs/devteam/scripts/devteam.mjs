@@ -27904,6 +27904,12 @@ function retroNumbers(m) {
     flaky_tests: m.gates.flaky_tests.length, slowest_gate: m.gates.gates[0] ? `${m.gates.gates[0].gate} ${m.gates.gates[0].median_seconds}s` : null,
   };
 }
+// The trials still open: improvement-trial acts no outcome observation names in its refs. The retro
+// lists them; past retro_every_days each is the supervisor's move (L2, dutyMoves).
+const openTrialsOf = () => {
+  const named = new Set(logObjects('observation').filter((o) => o.kind === 'outcome').flatMap((o) => o.refs ?? []));
+  return logObjects('act').filter((a) => a.class === 'improvement-trial' && !named.has(a.id));
+};
 function retroDraft() {
   const last = lastRetro();
   const sinceMs = last ? Date.parse(last.created_at) : 0;
@@ -27920,9 +27926,8 @@ function retroDraft() {
   for (const id of ts.keys()) { const b = ticketBranchRef(id); for (const r of ticketReviews(id, b && !mergeShaFor(id) ? { ref: b } : WORKTREE)) if (r.pass === 1 && !r.variant && r.verdict === 'CHANGES') rejected.push(`${id} ${r.stage}`); }
   const acts = logObjects('act');
   const corrections = calls().map((a) => ({ a, c: correctionOf(a) })).filter((x) => x.c && after(x.c.at));
-  const outcomes = logObjects('observation').filter((o) => o.kind === 'outcome');
   const trials = acts.filter((a) => a.class === 'improvement-trial' && after(a.created_at));
-  const openTrials = acts.filter((a) => a.class === 'improvement-trial' && !outcomes.some((o) => (o.refs ?? []).includes(a.id)));
+  const openTrials = openTrialsOf();
   const problems = logObjects('problem');
   const goals = logObjects('goal').filter((g) => !['met', 'abandoned'].includes(g.status));
   const readingDue = goals.filter((g) => !goalReadings(g.id).some((r) => after(r.created_at)));
@@ -30963,14 +30968,16 @@ function holdCauseWords(ref) {
 //   subject     "goal:<g-id>" | "ticket:<id>" | "planner:<feature>" | "chore:<slug>", and the waits goal's
 //               "follow-up:<o-id>" (a put-off note), "thread:<t-id>" (a thread bound to work),
 //               "answer:<q-id>" (an owner's answer to carry out), "duty:<name>" (a duty fallen due, e.g.
-//               duty:retro) and "record:<id>" (a loop record: a corrected act, a trial with no outcome)
+//               duty:retro) and "record:<id>" (a loop record: a corrected act or decision, a trial with
+//               no outcome)
 //   move        the row's key, kebab-case (e.g. ask-goal-met)
 //   words       a plain sentence for the owner (e.g. "Ask you whether it is met")
 //   holder      owner | supervisor | planner | worker | nobody
 //   ref         null, or { kind, id, url }: kind q | m | ticket | goal | chore | pr | o | t | a; id the
 //               question's, message's, ticket's, goal's or chore branch's id as a string, o a follow-up
 //               observation's id, t a thread's id, a an act's id, or for a pr the PR number as an
-//               integer; url the PR's URL on a pr ref, absent on every other kind
+//               integer; url the PR's URL on a pr ref, absent on every other kind; an L1 record:<id> on
+//               a decision carries null (its id is the subject's)
 //   title       the subject's own title: the goal's, the ticket's, the planner's feature's, a chore's
 //               --what or its tip commit's subject
 //   since       ISO time the move began (never stored: each row names its source)
@@ -31483,6 +31490,23 @@ function dutyMoves() {
       if (!st?.due || !recurringFailures.registered(name, entry)) continue;
       res.push(newMove(`duty:recurring:${name}`, entry.title, { move: 'start-recurring', words: `Start the chore: ${entry.title}`, holder: 'supervisor', since: st.due_since, command: `recurring start ${name}`, neverOwed: true, quiet }));
     }
+  }
+  // L1 record:<id>: a call (calls()) the owner corrected, with no repair since (correctionOf); since the
+  //    correction; gone once `repair` records one. A supervisor's own correction at a retro is the retro's.
+  // L2 record:<a-id>: an improvement-trial act no outcome names (openTrialsOf), older than
+  //    retro_every_days; since the trial plus retro_every_days; gone once an outcome observation names it.
+  // One move per record: a corrected trial with no repair is L1 until repaired.
+  const seen = new Set();
+  for (const a of calls()) {
+    const c = correctionOf(a);
+    if (!c || c.repaired || writerClass(c.by) !== 'owner') continue;
+    seen.add(a.id);
+    res.push(newMove(`record:${a.id}`, a.what, { move: 'repair-correction', words: `Repair what was corrected: ${a.what}`, holder: 'supervisor', ref: a.type === 'act' ? { kind: 'a', id: a.id } : null, since: c.at, command: `repair ${a.id} --how undo|fix-ticket|none`, quiet }));
+  }
+  const every = moveSetting('retro_every_days') * DAY;
+  for (const a of openTrialsOf()) {
+    if (seen.has(a.id) || Date.now() - Date.parse(a.created_at) < every) continue;
+    res.push(newMove(`record:${a.id}`, a.what, { move: 'record-outcome', words: `Record the trial's outcome: ${a.what}`, holder: 'supervisor', ref: { kind: 'a', id: a.id }, since: Date.parse(a.created_at) + every, command: `observe --kind outcome --subject process --refs ${a.id} --valence -1|0|1 --detail "<the measured change>"`, quiet }));
   }
   return res;
 }
