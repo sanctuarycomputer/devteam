@@ -3019,6 +3019,17 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "production_sensors",
+      "group": "Production",
+      "name": "Production sensors",
+      "description": "sensors the supervisor marked as watching production, each pinned to the check it runs",
+      "shown": "names",
+      "value": [],
+      "set": false,
+      "default": [],
+      "owner_only": null
+    },
+    {
       "key": "sensor_defaults",
       "group": "Production",
       "name": "Sensor defaults",
@@ -3072,6 +3083,76 @@ exit 0
       "set": false,
       "default": 0,
       "owner_only": "governance-edit"
+    },
+    {
+      "key": "salience",
+      "group": "Attention",
+      "name": "Signal weights and bars",
+      "description": "source weights, the bars to explain and to act, and the limits on acts and wakes; the supervisor tunes them in the kit's ranges",
+      "shown": "value",
+      "value": {
+        "authority": {
+          "relayed": 0.75,
+          "teammate": 0.75,
+          "agent": 0.5,
+          "inference": 0.3,
+          "sensor": {
+            "0": 0.15,
+            "1": 0.3,
+            "2": 0.5,
+            "3": 0.75,
+            "4": 0.9
+          },
+          "unmarked_factor": 0.5
+        },
+        "orient": 0.3,
+        "act": 0.45,
+        "half_life_days": 7,
+        "throttle": {
+          "acts_per_window": 3,
+          "acts_per_class_day": 10,
+          "questions_per_day": 5,
+          "wakes_per_hour": 6
+        }
+      },
+      "set": false,
+      "default": {
+        "authority": {
+          "relayed": 0.75,
+          "teammate": 0.75,
+          "agent": 0.5,
+          "inference": 0.3,
+          "sensor": {
+            "0": 0.15,
+            "1": 0.3,
+            "2": 0.5,
+            "3": 0.75,
+            "4": 0.9
+          },
+          "unmarked_factor": 0.5
+        },
+        "orient": 0.3,
+        "act": 0.45,
+        "half_life_days": 7,
+        "throttle": {
+          "acts_per_window": 3,
+          "acts_per_class_day": 10,
+          "questions_per_day": 5,
+          "wakes_per_hour": 6
+        }
+      },
+      "owner_only": null
+    },
+    {
+      "key": "telemetry_kinds",
+      "group": "Attention",
+      "name": "Kinds kept out of attention",
+      "description": "observation kinds the supervisor counts as housekeeping rather than signals",
+      "shown": "count",
+      "value": 0,
+      "set": false,
+      "default": 0,
+      "owner_only": null
     },
     {
       "key": "retro_every_days",

@@ -54,6 +54,41 @@ const leaves = (o, at = '') => Object.entries(o).flatMap(([k, v]) => (v && typeo
 // a salience value with one leaf set
 const withLeaf = (p, v) => { const o = {}; const ks = p.split('.'); ks.slice(0, -1).reduce((x, k) => (x[k] = {}), o); ks.slice(0, -1).reduce((x, k) => x[k], o)[ks.at(-1)] = v; return o; };
 
+test('salience S1: production_sensors, salience and telemetry_kinds are supervisor settings, each with a words row on the Settings page', { timeout: 300000 }, (t) => {
+  // none is the owner's
+  const owner = sourceBlock('const OWNER_SETTINGS = {');
+  for (const k of ['production_sensors', 'salience', 'telemetry_kinds']) {
+    assert.doesNotMatch(owner, new RegExp(`\\b${k}:`), `${k} is not in OWNER_SETTINGS`);
+    assert.ok(Object.hasOwn(DEFAULTS, k), `${k} has a kit default in SETTINGS_DEFAULTS`);
+  }
+  assert.deepEqual([DEFAULTS.production_sensors, DEFAULTS.telemetry_kinds], [{}, []], 'nothing marked, nothing demoted');
+  // their rows, from dashboard-data, as the page gets them
+  const F = fleetFixture('salience-s1');
+  t.after(() => F.done());
+  const row = (all, k) => { const e = all.find((x) => x.key === k); assert.ok(e, `settings_all lists ${k}`); return e; };
+  const pick = (e) => ({ group: e.group, shown: e.shown, owner_only: e.owner_only, value: e.value, withheld: e.withheld ?? false, default: e.default, set: e.set });
+  let all = JSON.parse(F.ok(F.old, ['dashboard-data'])).settings_all;
+  assert.deepEqual(pick(row(all, 'production_sensors')), { group: 'Production', shown: 'names', owner_only: null, value: [], withheld: false, default: [], set: false }, 'production_sensors: a Production row of names, the supervisor\'s');
+  assert.deepEqual(pick(row(all, 'salience')), { group: 'Attention', shown: 'value', owner_only: null, value: DESIGN, withheld: false, default: DESIGN, set: false }, 'salience unset shows the kit default, not withheld');
+  assert.deepEqual(pick(row(all, 'telemetry_kinds')), { group: 'Attention', shown: 'count', owner_only: null, value: 0, withheld: false, default: 0, set: false }, 'telemetry_kinds: an Attention row of a count, the supervisor\'s');
+  for (const k of ['production_sensors', 'salience', 'telemetry_kinds']) {
+    const e = row(all, k);
+    assert.ok(e.name && !e.name.startsWith('Unnamed setting') && e.description && e.description.length <= 140, `${k} is named in words`);
+  }
+  // set on main: the marked names, the value as written (a partial one; shown, not withheld), the count
+  const f = path.join(F.old, SETTINGS);
+  const txt = fs.readFileSync(f, 'utf8');
+  const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
+  const j = { ...JSON.parse(m[1]), production_sensors: { web: { check: 'abc123' }, api: { check: 'def456', confirm_with: ['web'] } }, salience: { act: 0.4, throttle: { acts_per_window: 5 } }, telemetry_kinds: ['pane-reflex', 'ack'] };
+  fs.writeFileSync(f, txt.replace(m[1], () => JSON.stringify(j, null, 2)));
+  F.g(['commit', '-qam', 'salience settings on main'], F.old);
+  F.g(['push', '-q', 'origin', 'main'], F.old);
+  all = JSON.parse(F.ok(F.old, ['dashboard-data'])).settings_all;
+  assert.deepEqual([row(all, 'production_sensors').value, row(all, 'production_sensors').set], [['web', 'api'], true]);
+  assert.deepEqual(pick(row(all, 'salience')), { group: 'Attention', shown: 'value', owner_only: null, value: { act: 0.4, throttle: { acts_per_window: 5 } }, withheld: false, default: DESIGN, set: true }, 'a set salience is shown, not withheld');
+  assert.deepEqual([row(all, 'telemetry_kinds').value, row(all, 'telemetry_kinds').set], [2, true]);
+});
+
 test('salience S2: salienceSettings() is the design\'s defaults, with a partial value merged over them; the owner\'s authority is 1.0 in code, no key', () => {
   const S = fns();
   assert.deepEqual(plain(S.salienceSettings()), READ, 'unset: the design\'s defaults');
