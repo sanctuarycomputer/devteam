@@ -104,22 +104,22 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     write(path.join(wt, 'docs/devteam/project/reviews/cards/graph-4.md'), rec(fixed, 'CHANGES', [['GC1', 'Important']]));
     write(path.join(wt, 'docs/devteam/project/reviews/self-serve-billing/design-4.md'), rec(fixed, 'CHANGES', [['DC1', 'Important']]));
     commit('passes 4 after the fixes');
-    refused(gate(decide(`cards: graph-4.md, design-4.md: GC1 and DC1 fixed at ${at4}`)), /graph-4\.md is not in the commit d-\S+ names as it stands \(Disposition cells aside\): a ruling covers only the records it saw/, 'a pass written after the named commit');
+    refused(gate(decide(`cards: graph-4.md, design-4.md: GC1 and DC1 fixed at ${at4}`)), /graph-4\.md is not in the commit d-\S+ names: a ruling covers only the records it saw/, 'a pass written after the named commit');
     F.g(['reset', '-q', '--hard', capped], wt);
 
     // a Critical in pass 3 stops the plan, whatever the ruling says, markup and all; and no hint offers a ruling
     reviews(3, planned, [['GC1', 'Important'], ['GC2', '**Critical**']], [['DC1', 'Important']]);
     commit('a Critical at pass 3');
-    refused(gate(ruling), /graph-3\.md has a Critical finding \(GC2\), which stops the plan: no ruling lands it/, 'a Critical at pass 3');
+    refused(gate(ruling), /graph-3\.md says "critical" \(read with case, markup, spaces and punctuation dropped\)/, 'a Critical at pass 3');
     assert.doesNotMatch(gate(null).said, /graph review is not APPROVE \(after pass 3 the supervisor may rule/, 'no hint past a Critical');
     F.g(['reset', '-q', '--hard', capped], wt);
     // a Critical in any form; a row or a severity the kit can't read; a record with no findings table
     const unread = [
-      [[['GC1', 'Important'], ['GC2', 'Critical (data loss)']], /graph-3\.md has a Critical finding \(GC2\)/, 'Critical (data loss)'],
+      [[['GC1', 'Important'], ['GC2', 'Critical (data loss)']], /graph-3\.md says "critical"/, 'Critical (data loss)'],
       [[['GC1', 'Important'], ['F-1', 'Important']], /graph-3\.md has a findings row the kit can't read \("F-1"/, 'an id F-1'],
       [[['GC1', 'Important'], ['1', 'Important']], /graph-3\.md has a findings row the kit can't read \("1"/, 'an id 1'],
       [[['GC1', 'Important'], ['GC2: Important, see planning.md D4', '']], /graph-3\.md has a findings row the kit can't read/, 'an unparseable row'],
-      [[['GC1', 'Important'], ['GC2', 'Important (maybe Critical)']], /graph-3\.md has a Critical finding \(GC2\)/, 'critical anywhere in the cell'],
+      [[['GC1', 'Important'], ['GC2', 'Important (maybe Critical)']], /graph-3\.md says "critical"/, 'critical anywhere in the cell'],
       [[['GC1', 'Important'], ['GC2', 'High']], /graph-3\.md's severity GC2 "High" is none of Critical, Important, Minor or Suggestion/, 'a severity the kit can\'t classify'],
     ];
     for (const [rows, re, when] of unread) {
@@ -129,9 +129,54 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
       assert.doesNotMatch(gate(null).said, /after pass 3 the supervisor may rule/, `no hint: ${when}`);
       F.g(['reset', '-q', '--hard', capped], wt);
     }
-    write(path.join(wt, 'docs/devteam/project/reviews/cards/graph-3.md'), `- Reviewer: reviewer-b\n\n| Id | Severity | Rule | Where | Finding |\n|---|---|---|---|---|\n| GC1 | Critical | planning.md D4 | tickets | defect: a gap |\n\nVerdict: CHANGES ${planned}\n`);
+    write(path.join(wt, 'docs/devteam/project/reviews/cards/graph-3.md'), `- Reviewer: reviewer-b\n\n| Id | Severity | Rule | Where | Finding |\n|---|---|---|---|---|\n| GC1 | Important | planning.md D4 | tickets | defect: a gap |\n\nVerdict: CHANGES ${planned}\n`);
     commit('a table with no Disposition column');
     refused(gate(ruling), /graph-3\.md has no findings table the kit can read/, 'a table with no Disposition column');
+    F.g(['reset', '-q', '--hard', capped], wt);
+    // the words that stop a ruling, anywhere in a record and in any form: every bypass the finals found
+    const base = (extra) => `${rec(planned, 'CHANGES', [['GC1', 'Important'], ['GC2', 'Important'], ['GC3', 'Important']]).replace(/\nVerdict:/, `${extra}\n\nVerdict:`)}`;
+    const anywhere = {
+      'a second table': '| Id | Severity |\n|---|---|\n| X1 | Critical |',
+      'a numeric second table': '| # | Severity | Finding |\n|---|---|---|\n| 1 | Critical | data loss |',
+      'a bullet': '- GC9 critical: drops the ledger',
+      'a list item': '1. CRITICAL - drops the ledger',
+      'a pipe-less row': 'GC9 Critical planning.md D4 tickets defect: drops the ledger',
+      'two spaces': 'GC9 needs the owner  only',
+      'bold': 'GC9 is **Owner**-only',
+      'a zero-width space': 'GC9 is a one\u200bway door',
+      'a tab': 'GC9 is a one-way\tdoor',
+      '"constitution, §4"': 'GC9: see constitution, §4',
+      '"section 4"': 'GC9: the Constitution section 4',
+      '".md#4"': 'GC9: see [doors](../../governance/constitution.md#4)',
+    };
+    for (const [how, extra] of Object.entries(anywhere)) {
+      write(path.join(wt, 'docs/devteam/project/reviews/cards/graph-3.md'), base(extra));
+      commit(`stopped: ${how}`);
+      refused(gate(ruling), /graph-3\.md says "(critical|owneronly|onewaydoor|constitution)"/, `stopped: ${how}`);
+      assert.doesNotMatch(gate(null).said, /after pass 3 the supervisor may rule/, `no hint: ${how}`);
+      F.g(['reset', '-q', '--hard', capped], wt);
+    }
+    // in the Where column too
+    write(path.join(wt, 'docs/devteam/project/reviews/cards/graph-3.md'), rec(planned, 'CHANGES', [['GC1', 'Important'], ['GC2', 'Important'], ['GC3', 'Important']]).replace('| GC2 | Important | planning.md D4 | tickets |', '| GC2 | Important | planning.md D4 | a one‑way door in tickets |'));
+    commit('stopped: the Where column');
+    refused(gate(ruling), /graph-3\.md says "onewaydoor"/, 'stopped: the Where column');
+    F.g(['reset', '-q', '--hard', capped], wt);
+    // the record format quality.md shows (heading, Reviewer, Date, Reviewed, table, Verdict) stops nothing
+    tick();
+    const shown = (sha, id) => `# Graph review, pass 3\n\n- Reviewer: reviewer-b (fresh subagent, claude-opus)\n- Date: 2026-11-20T19:40Z\n- Reviewed: ${sha.slice(0, 4)}…${sha.slice(-4)} (the whole branch)\n\n| Id | Severity | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n| ${id} | Important | L-LOGIC-3 | src/domain/session.ts:41 | defect: error returned as a string, not the typed sum | |\n| ${id}b | Minor | spec §3 | src/domain/session.ts:70 | other: expiry comment restates the code | |\n\nVerdict: CHANGES ${sha}\n`;
+    write(path.join(wt, 'docs/devteam/project/reviews/cards/graph-3.md'), shown(planned, 'GC1'));
+    F.ok(wt, ['ticket', 'set', 'card-01-capture', '--json', '{"notes":"GC1 fixed, as the format shows"}'], PL);
+    const shownAt = commit('pass 3 in the format quality.md shows').slice(0, 12);
+    const fmt = gate(decide(`cards: graph-3.md GC1 and design-3.md DC1 fixed at ${shownAt}`));
+    assert.equal(fmt.status, 0, `the format quality.md shows: ${fmt.said}`);
+    // a Reviewer line filled in after the commit the ruling names (a mechanical fill-in) changes nothing
+    write(path.join(wt, 'docs/devteam/project/reviews/cards/graph-3.md'), shown(planned, 'GC1').replace('- Reviewer: reviewer-b (fresh subagent, claude-opus)\n', ''));
+    F.ok(wt, ['ticket', 'set', 'card-01-capture', '--json', '{"notes":"GC1 fixed, its reviewer unnamed"}'], PL);
+    const unnamedAt = commit('pass 3 with no Reviewer line, then the fixes').slice(0, 12);
+    write(path.join(wt, 'docs/devteam/project/reviews/cards/graph-3.md'), shown(planned, 'GC1'));
+    commit('its Reviewer line filled in');
+    const filled = gate(decide(`cards: graph-3.md GC1 and design-3.md DC1 fixed at ${unnamedAt}`));
+    assert.equal(filled.status, 0, `a Reviewer line filled in after the named commit: ${filled.said}`);
     F.g(['reset', '-q', '--hard', capped], wt);
     // an Important in markup is still one the ruling must name
     reviews(3, planned, [['GC1', 'Important'], ['GC2', 'Important'], ['GC3', 'Important'], ['GC5', '**Important**']], [['DC1', 'Important']]);
@@ -141,7 +186,7 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     // a finding on what only the owner settles stops a ruling as a Critical does
     reviews(3, planned, [['GC1', 'Important'], ['GC2', 'Important', 'owner-only (constitution §1)'], ['GC3', 'Important']], [['DC1', 'Important', 'a one-way door (constitution §4)']]);
     commit('owner-only findings at pass 3');
-    refused(gate(ruling), /graph-3\.md's GC2 cites owner-only or a one-way door: the owner settles it, never a ruling/, 'an owner-only finding');
+    refused(gate(ruling), /graph-3\.md says "owneronly", "constitution"/, 'an owner-only finding');
     assert.doesNotMatch(gate(null).said, /after pass 3 the supervisor may rule/, 'no hint past an owner-only finding');
     F.g(['reset', '-q', '--hard', capped], wt);
     // one plan, one hint: a design track that bars a ruling takes it off the graph line too
@@ -152,11 +197,11 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     assert.doesNotMatch(oneHint.said, /after pass 3 the supervisor may rule/, 'no hint on either line while the design track bars a ruling');
     F.g(['reset', '-q', '--hard', capped], wt);
     // in every spelling the kit uses, in the rule or the finding's text, and the constitution's sections on them
-    const spellings = [['one-way-door'], ['owner only'], ['a one-way-doors call'], ['constitution §4'], ['constitution.md §1'], ['§1'], ['constitution Authority'], ['planning.md step 2', 'undecided: one-way doors not yet answered'], ['planning.md D4', 'defect: an Owner-Only class decided here'], ['one\u2011way door'], ['owner\u2013only'], ['owner_only'], ['one\u00a0way door'], ['[§4](../../governance/constitution.md)']];
+    const spellings = [['one-way-door'], ['owner only'], ['a one-way-doors call'], ['constitution §4'], ['constitution.md §1'], ['constitution Authority'], ['planning.md step 2', 'undecided: one-way doors not yet answered'], ['planning.md D4', 'defect: an Owner-Only class decided here'], ['one\u2011way door'], ['owner\u2013only'], ['owner_only'], ['one\u00a0way door'], ['[§4](../../governance/constitution.md)']];
     for (const [rule, text] of spellings) {
       reviews(3, planned, [['GC1', 'Important'], ['GC2', 'Important', rule, text], ['GC3', 'Important']], [['DC1', 'Important']]);
       commit(`owner's alone: ${rule} ${text ?? ''}`);
-      refused(gate(ruling), /graph-3\.md's GC2 cites owner-only or a one-way door/, `owner's alone: ${rule} ${text ?? ''}`);
+      refused(gate(ruling), /graph-3\.md says "(owneronly|onewaydoor|constitution)"/, `owner's alone: ${rule} ${text ?? ''}`);
       F.g(['reset', '-q', '--hard', capped], wt);
     }
     // and nothing else: another document's §1 or §4 is a rule like any
@@ -175,7 +220,7 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     // the same in the design track
     reviews(3, planned, [['GC1', 'Important'], ['GC2', 'Important'], ['GC3', 'Important']], [['DC1', 'Critical']]);
     commit('a Critical at design pass 3');
-    refused(gate(ruling), /design-3\.md has a Critical finding \(DC1\)/, 'a design Critical at pass 3');
+    refused(gate(ruling), /design-3\.md says "critical"/, 'a design Critical at pass 3');
     F.g(['reset', '-q', '--hard', capped], wt);
 
     // the plan changed after the commit the ruling names: it no longer holds
@@ -196,12 +241,13 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     // merge checks the ruling's class and plan itself
     assert.match(F.fails(['merge', '--plan', 'cards', '--no-gates', '--ruling', decide(`cards: graph-3.md, design-3.md: GC1-GC3 and DC1 fixed at ${at4}`, 'replan-within-feature'), '--title', 'plan-cards: cards', '--body-file', body], F.SUP), /--ruling d-\S+ is not the supervisor's approve-feature-plan decision/);
     const preMerge = F.g(['rev-parse', 'origin/main'], F.old);
-    // a --decision given beside the ruling is still the one the act cites
+    // the ruling is the decision the merge carries out: a --decision beside it is refused
     const approval = tick() && F.sup(['decide', '--class', 'approve-feature-plan', '--scope', 'plan-cards', '--refs', 'plan-cards', '--', 'cards: approve the plan as revision 4 reads']).split('\n')[0].trim();
-    F.sup(['merge', '--plan', 'cards', '--no-gates', '--ruling', ruling, '--decision', approval, '--title', 'plan-cards: cards', '--body-file', body]);
+    assert.match(F.fails(['merge', '--plan', 'cards', '--no-gates', '--ruling', ruling, '--decision', approval, '--title', 'plan-cards: cards', '--body-file', body], F.SUP), /--ruling is the decision this merge carries out: give it alone, without --decision/);
+    F.sup(['merge', '--plan', 'cards', '--no-gates', '--ruling', ruling, '--title', 'plan-cards: cards', '--body-file', body]);
     const planAct = JSON.parse(F.sup(['log', '--type', 'act', '--json'])).filter((x) => x.class === 'approve-feature-plan').pop();
     assert.equal(planAct.ruling, ruling, 'the act names the ruling');
-    assert.equal(planAct.decision, approval, 'and cites the --decision given');
+    assert.equal(planAct.decision, ruling, 'and cites it as its decision');
     assert.match(planAct.what, new RegExp(`; under ruling ${ruling}`), 'and says so');
     // main's checkout as merge left origin's main: the landed plan in its tree
     F.g(['fetch', '-q', 'origin'], F.old);

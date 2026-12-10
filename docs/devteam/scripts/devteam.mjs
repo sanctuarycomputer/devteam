@@ -8708,6 +8708,8 @@ function parseReview(file, text) {
     file, stage: m ? m[1] : file.replace(/\.md$/, ''), pass: m ? Number(m[2]) : 0, variant: m ? m[3] : '',
     verdict: verdict ? verdict[1] : null, sha: verdict ? verdict[2] : null, shaValid: verdict ? /^[0-9a-f]{40}$/.test(verdict[2]) : false,
     reviewer: reviewerRaw && !reviewerRaw.startsWith('<') ? reviewerRaw : null, findings, table, odd, doors, doorPicks,
+    // the whole text lowercased, every character but a-z and 0-9 dropped (RULING_STOPS reads it)
+    plain: text.toLowerCase().replace(/[^a-z0-9]/g, ''),
     records: recordsRaw && /^[0-9a-f]{40}$/.test(recordsRaw) ? recordsRaw : null,
     proofCites, proofCitesBad: citeLines.length - proofCites.length,
     // a date after now is author-asserted and would sit in last_7d forever: undated
@@ -8748,30 +8750,22 @@ function latestPerTrack(records, stage) {
 // The supervisor's ruling at the pass cap (quality.md §3, Passes): a design or graph review still
 // at CHANGES after pass 3 goes to the supervisor, and an approve-feature-plan decision on exactly one
 // plan stands in for its APPROVE only when rulingBar finds nothing in that record (a real pass 3 or
-// later, above the floor of any correction, every row and severity readable, no Critical, nothing
-// the owner's alone), the decision names the record's file and each of its Important findings
-// (DC1-DC8 names a run), and a commit it names holds at the head and holds that record as it stands,
-// Disposition cells aside (so a pass written after that commit, which may reuse its ids, is never
-// ruled on unseen). The commit is the supervisor's claim that the fixes are there; nothing here
+// later, above the floor of any correction, no word that stops a ruling anywhere in its text, its
+// findings table readable), the decision names the record's file and each of its Important findings
+// (DC1-DC8 names a run), and a commit it names holds at the head and has that record (so a pass
+// written after that commit, which may reuse its ids, is never ruled on unseen; a rewrite since
+// already voids the commit). The commit is the supervisor's claim that the fixes are there; nothing here
 // reads the fixes, and nothing here reads a git date. all: the plan's design and graph records;
 // dir: this stage's, under project/. A landed plan (head null) is history: its records may have
 // been squashed, rebased or filled in on main since, so the merge act's ruling is trusted then and
 // only its correction read. '' when there is no ruling (at the head, with a hint only when no
 // open track of either stage bars a ruling), null when it covers.
-// Critical in any form ("Critical (data loss)", **critical**)
-const isCritical = (f) => /critical/i.test(String(f.severity ?? ''));
 const SEVERITIES = /^(critical|important|minor|suggestion)$/i;
-// a cell as a citation reads: every Unicode dash or hyphen, the minus sign, a no-break space and an
-// underscore as "-" (a markdown link needs nothing: its text and target are matched as written)
-const plainCite = (s) => String(s ?? '').replace(/[\u2010-\u2015\u2212\u00A0\u2007\u202F\u2060\uFE58\uFE63\uFF0D_]/g, '-');
-// what only the owner settles, named in a finding's rule or text: owner-only or a one-way door in
-// any spelling, or a citation of the constitution's sections on them (§1 Authority, §4 One-way
-// doors), a bare §1 or §4 for a rule being the constitution's. Words alone: a synonym
-// ("irreversible") isn't matched, and the Critical stop is the backstop.
-const ownersAlone = (f) => {
-  const rule = plainCite(f.rule).trim(); const s = `${rule} ${plainCite(f.text)}`;
-  return /owner[- ]only|one[- ]way[- ]doors?/i.test(s) || s.split(/[,;]/).some((p) => /constitution/i.test(p) && /§\s*[14](?!\d)|\bauthority\b/i.test(p)) || /^§\s*[14](?!\d)/.test(rule);
-};
+// Words that stop a ruling wherever they stand in a record (quality.md §3): a Critical, and what is
+// the owner's alone (owner-only, a one-way door, anything citing the constitution). Read on
+// parseReview's plain text (lowercased, every character but a-z and 0-9 dropped), so no markup,
+// spacing, dash or second table hides one; "critical path" and "not a one-way door" stop it too.
+const RULING_STOPS = ['critical', 'owneronly', 'onewaydoor', 'constitution'];
 // why a decision is not a ruling on plan-<fid> alone, or null
 const rulingPlanGap = (d, id, fid) => (d?.type !== 'decision' || d.class !== 'approve-feature-plan' ? `${id} is not the supervisor's approve-feature-plan decision` : [...new Set([d.scope, ...(d.refs ?? [])].filter((r) => /^plan-/.test(String(r))))].join() !== `plan-${fid}` ? `${id} is not a ruling on plan-${fid} alone (its scope or refs name exactly that plan)` : null);
 // the plans an approve-feature-plan decision names (plan-<fid>), its scope and refs
@@ -8812,22 +8806,18 @@ function rulingBar(r, fid, all) {
   if (gaps.length) return `${r.file} is no pass ${r.pass}: ${r.stage} pass${gaps.length > 1 ? 'es' : ''} ${gaps.join(', ')} of its track ${gaps.length > 1 ? 'are' : 'is'} missing`;
   const floor = rulingFloor(fid, all);
   if (floor !== null && r.pass - 2 <= floor) return `the owner corrected a ruling on plan-${fid} when its passes went up to ${floor}: a new ruling needs three passes numbered above that (pass ${floor + 3} or later), and ${r.file} is pass ${r.pass}`;
-  // every CHANGES record of the track from pass 3 on must read whole: a row or severity the parser
-  // can't classify could hide a Critical
+  // every CHANGES record of the track from pass 3 on: no stopping word anywhere, and a findings table
+  // the kit reads whole, so the Importants a ruling must name are all listed
   for (const x of mine.filter((y) => y.verdict === 'CHANGES' && y.pass >= 3).sort((a, b) => b.pass - a.pass)) {
+    const stops = RULING_STOPS.filter((w) => x.plain.includes(w));
+    if (stops.length) return `${x.file} says ${stops.map((w) => `"${w}"`).join(', ')} (read with case, markup, spaces and punctuation dropped): a Critical or what is the owner's alone stops a ruling, so the owner settles it or the reviews go on`;
     if (!x.table) return `${x.file} has no findings table the kit can read (a header row with a Disposition column), so no ruling stands in for it`;
     if (x.odd.length) return `${x.file} has a findings row the kit can't read (${x.odd.map((c) => JSON.stringify(c)).join(', ')}; an id is a capital prefix and a number, F1), so no ruling stands in for it`;
-    const crit = x.findings.filter(isCritical).map((f) => f.id);
-    if (crit.length) return `${x.file} has a Critical finding (${crit.join(', ')}), which stops the plan: no ruling lands it`;
     const odd = x.findings.filter((f) => !SEVERITIES.test(severityWord(f.severity))).map((f) => `${f.id} "${f.severity}"`);
     if (odd.length) return `${x.file}'s severity ${odd.join(', ')} is none of Critical, Important, Minor or Suggestion, so no ruling stands in for it`;
-    const owners = x.findings.filter(ownersAlone).map((f) => f.id);
-    if (owners.length) return `${x.file}'s ${owners.join(', ')} cite${owners.length > 1 ? '' : 's'} owner-only or a one-way door: the owner settles ${owners.length > 1 ? 'them' : 'it'}, never a ruling`;
   }
   return null;
 }
-// a review record as a ruling reads it: everything but its Disposition cells
-const ruledShape = (r) => JSON.stringify([r.verdict, r.sha, r.reviewer, r.findings.map(({ disposition, cells, width, ...f }) => f), r.table, r.odd]);
 const openRecords = (all, stages) => stages.flatMap((s) => latestPerTrack(all, s)).filter((x) => x.verdict !== 'APPROVE');
 function capRulingGap(id, fid, all, stage, dir, head) {
   // the hint: once per plan, on every open track of both stages, only where a ruling could stand
@@ -8851,12 +8841,9 @@ function capRulingGap(id, fid, all, stage, dir, head) {
   }
   const held = [...new Set(what.match(/\b[0-9a-f]{7,40}\b/g) ?? [])].map((c) => resolveCommit(c)).filter((c) => verdictHolds(c, head, `${projectRel}/reviews/`));
   if (!held.length) return `; ${id} names no commit that holds at the head (nothing but review records changed since)`;
-  // the record as the commit it names holds it: one written after that commit is unseen (a rewrite
-  // since already voids the commit)
-  for (const r of open) {
-    const rel = `${projectRel}/${dir}/${r.file}`;
-    if (!held.some((c) => { const t = cwdGit(['show', `${c}:${rel}`]); return t !== null && ruledShape(parseReview(r.file, t)) === ruledShape(r); })) return `; ${r.file} is not in the commit ${id} names as it stands (Disposition cells aside): a ruling covers only the records it saw`;
-  }
+  // the record is in the commit it names: one written after that commit is unseen (a rewrite since
+  // voids the commit, and only mechanical fill-ins keep it holding)
+  for (const r of open) if (!held.some((c) => cwdGit(['cat-file', '-e', `${c}:${projectRel}/${dir}/${r.file}`]) !== null)) return `; ${r.file} is not in the commit ${id} names: a ruling covers only the records it saw`;
   return null;
 }
 // The latest act that merged a feature's plan (merge --plan), or undefined.
@@ -13817,6 +13804,7 @@ function cmdMerge() {
     const d = logGet(ruling);
     const gap = rulingPlanGap(d, ruling, plan);
     if (gap) die(`--ruling ${gap}: decide --class approve-feature-plan --scope plan-${plan} -- "…"`);
+    if (flags.decision !== undefined) die('--ruling is the decision this merge carries out: give it alone, without --decision');
   }
   // set by checkPr: whether validate took the ruling in place of a CHANGES (else nothing records it)
   const ruled = {};
