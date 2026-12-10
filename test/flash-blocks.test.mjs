@@ -235,6 +235,14 @@ test('flash A4: text, detail, more, labels, keys and toast text holding markup r
   // each field shows, escaped: text, detail, the Details pane, the action's label, the toast's text, mono and Undo
   const e = '&lt;img src=x onerror=alert(1)&gt;';
   for (const [what, s] of [['text', `<b>${e}</b>`], ['detail', `<span class="fl-d">${e}</span>`], ['label', `>${e}</button>`], ['more', `<pre class="fl-more">${e}</pre>`], ['key', `data-key="k${e}"`]]) assert.ok(html.includes(s), `the ${what} shows as text`);
+  // a raw entry's tone, given to flashHtml straight, is one of the four whatever it holds: an unknown one
+  // draws as info, on a bar and on the summary (final-1 F1)
+  const tb = '"><img src=x onerror=alert(1)>';
+  const one = flashHtml([{ key: 't', tone: tb, seq: 1, text: 'x' }]);
+  const two = flashHtml([{ key: 't', tone: tb, seq: 1, text: 'x' }, { key: 'u', tone: tb, seq: 2, text: 'y' }], { open: true });
+  for (const h of [one, two]) assert.doesNotMatch(h, /<img|onerror|undefined/i, 'a markup tone is no element, no attribute and no missing icon');
+  assert.ok(one.startsWith('<div class="flash info" role="status"'), 'an unknown tone draws as info');
+  assert.ok(two.startsWith('<div class="flash sum info'), 'a summary of unknown tones draws as info');
   for (const [what, s] of [['text', `<span class="tt">${e}`], ['mono', `<span class="tt-mono">${e}</span>`], ['Undo label', `data-toast="undo">${e}</button>`]]) assert.ok(t.includes(s), `the toast's ${what} shows as text`);
 });
 

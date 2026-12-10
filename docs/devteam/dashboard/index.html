@@ -3232,7 +3232,7 @@ function flashSummary(list) {
   for (const f of l) n[f.tone] = (n[f.tone] || 0) + 1;
   const parts = ['error', 'warning', 'info'].filter((t) => n[t]).map((t) => `${n[t]} ${FLASH_WORDS[t][n[t] > 1 ? 1 : 0]}`);
   const lead = `${l.length} messages`;
-  return { tone: l.length ? l[0].tone : 'info', lead, parts, text: parts.length ? `${lead} · ${parts.join(', ')}` : lead };
+  return { tone: l.length && Object.hasOwn(FLASH_RANK, l[0].tone) ? l[0].tone : 'info', lead, parts, text: parts.length ? `${lead} · ${parts.join(', ')}` : lead };
 }
 // The messages and their clocks, with no DOM: flash, unflash, dismiss, dismissAll, run, hover, list, on.
 function flashStore(clock = flashClock()) {
@@ -3350,11 +3350,13 @@ function toastQueue(clock = flashClock()) {
 }
 // One bar's markup: the tone's icon, the text (bold lead and detail), Details, the action, then ×.
 function flashBarHtml(e, { more = false, fresh = false, sub = false } = {}) {
+  // one of the four, whatever a raw entry holds: an unknown tone draws as info
+  const tone = Object.hasOwn(FLASH_RANK, e.tone) ? e.tone : 'info';
   const k = flashEsc(e.key);
   const det = e.more ? `<button type="button" class="fl-b" data-fl="more" data-key="${k}" aria-expanded="${more}">Details</button>` : '';
   const act = e.action ? `<button type="button" class="fl-b" data-fl="run" data-key="${k}"${e.busy ? ' disabled' : ''}>${flashEsc(e.busy ? e.action.busy : e.action.label)}</button>` : '';
   const tx = `<b>${flashEsc(e.text)}</b>${e.detail ? ` <span class="fl-d">${flashEsc(e.detail)}</span>` : ''}`;
-  return `<div class="flash ${e.tone}${fresh ? ' new' : ''}${sub ? ' sub' : ''}" role="${e.tone === 'error' ? 'alert' : 'status'}" data-key="${k}">${FLASH_ICON[e.tone]}<div class="fl-tx">${tx}</div><div class="fl-acts">${det}${act}<button type="button" class="fl-b fl-x" data-fl="x" data-key="${k}" aria-label="Dismiss">×</button></div>${e.clears === 'auto' ? `<span class="fl-timer" style="animation-duration:${Math.max(0, Math.round(e.left))}ms;animation-delay:${-Math.max(0, Math.round(e.left - (e.remain ?? e.left)))}ms"></span>` : ''}</div>${e.more && more ? `<pre class="fl-more">${flashEsc(e.more)}</pre>` : ''}`;
+  return `<div class="flash ${tone}${fresh ? ' new' : ''}${sub ? ' sub' : ''}" role="${tone === 'error' ? 'alert' : 'status'}" data-key="${k}">${FLASH_ICON[tone]}<div class="fl-tx">${tx}</div><div class="fl-acts">${det}${act}<button type="button" class="fl-b fl-x" data-fl="x" data-key="${k}" aria-label="Dismiss">×</button></div>${e.clears === 'auto' ? `<span class="fl-timer" style="animation-duration:${Math.max(0, Math.round(e.left))}ms;animation-delay:${-Math.max(0, Math.round(e.left - (e.remain ?? e.left)))}ms"></span>` : ''}</div>${e.more && more ? `<pre class="fl-more">${flashEsc(e.more)}</pre>` : ''}`;
 }
 // A zone's markup: nothing, one bar, or the summary bar (with the list under it when open).
 function flashHtml(list, { open = false, more = [], fresh = [] } = {}) {
