@@ -473,6 +473,40 @@
   .mem-holds td.share span { display: block; height: 6px; border-radius: 3px; background: var(--series-1); min-width: 2px; }
   .mem-holds tr.sub td:first-child { padding-left: 14px; color: var(--fg-2); }
   @media (max-width: 560px) { .mem-bar { flex: 1 1 100%; width: auto; } .mem-spark { max-width: none; } .mem-open { margin-left: 0; } }
+  /* the box strip (kit-847): the lead, four tiles that each open a panel, the open panel, the foot */
+  #ov-body > .bh { margin-top: 12px; border: 1px solid var(--line); background: var(--surface); border-radius: 8px; color: var(--fg); }
+  .bh .amber { color: var(--amber-fg); }
+  .bh .dim { color: var(--fg-2); }
+  .bh-mark { display: inline-block; width: 12px; height: 12px; vertical-align: -1px; }
+  .bh-lead { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: flex-start; padding: 12px 14px; }
+  .bh-words { margin: 0; max-width: var(--measure); min-width: 0; }
+  .bh-big { font-size: 16px; font-weight: 600; }
+  .bh-asof { color: var(--muted); }
+  .bh-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line); }
+  .bh-tile { all: unset; box-sizing: border-box; display: flex; flex-direction: column; padding: 10px 14px; border-right: 1px solid var(--line); cursor: pointer; min-width: 0; }
+  .bh-tile:last-child { border-right: 0; }
+  .bh-tile:hover, .bh-tile[aria-expanded="true"] { background: var(--hover); }
+  .bh-tile:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+  .bh-k { display: flex; flex-wrap: wrap; gap: 8px; color: var(--fg-2); font-size: 12px; }
+  .bh-v { font-size: 18px; font-weight: 600; letter-spacing: -.01em; overflow-wrap: anywhere; }
+  .bh-v small { font-size: 12px; font-weight: 400; color: var(--fg-2); letter-spacing: 0; }
+  .bh-tile svg:not(.bh-mark) { display: block; width: 100%; height: 26px; margin: 4px 0; overflow: visible; }
+  .bh-tile .ln { fill: none; stroke: var(--series-1); stroke-width: 2; }
+  .bh-tile .ln.full { stroke: var(--amber); }
+  .bh-s { font-size: 12px; color: var(--fg-2); }
+  .bh-open { border-top: 1px solid var(--line); padding: 12px 14px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: start; }
+  .bh-open h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+  .bh-open p { margin: 6px 0 0; max-width: var(--measure); color: var(--fg-2); }
+  .bh-open table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .bh-open caption { text-align: left; font-weight: 600; padding-bottom: 4px; }
+  .bh-open td { padding: 3px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+  .bh-open td.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; padding-left: 12px; }
+  .bh-cores { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 2px; }
+  .bh-cores i { height: 26px; background: var(--well); border-radius: 2px; position: relative; overflow: hidden; }
+  .bh-cores i::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: var(--h); background: var(--series-1); }
+  .bh-open .mem-spark { max-width: none; }
+  .bh-foot { display: flex; flex-wrap: wrap; gap: 2px 18px; border-top: 1px solid var(--line); padding: 8px 14px; color: var(--fg-2); font-size: 12px; }
+  @media (max-width: 760px) { .bh-tiles { grid-template-columns: 1fr 1fr; } .bh-tile:nth-child(2) { border-right: 0; } .bh-tile:nth-child(n+3) { border-top: 1px solid var(--line); } .bh-open { grid-template-columns: minmax(0, 1fr); } }
   /* box-health-whatif-css start */
   /* kit-850's what-if stepper */
   /* box-health-whatif-css end */
@@ -3172,6 +3206,8 @@ function memoryStart() {
   MEM.started = true;
   memoryTick();
   setInterval(memoryTick, MEMORY_ASK_MS);
+  // the box strip asks on its own clock (kit-847)
+  boxHealthStart();
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || !MEM.open || e.defaultPrevented || selected !== OVERVIEW) return;
     // only from the line itself or from nowhere: the ⋯ menu's own Escape runs first and puts the
@@ -3206,8 +3242,10 @@ function memoryTable(caption, rows) {
   t.append(body);
   return t;
 }
-// the section under the head, or null with no reading to show
+// the section under the head: the box strip when the hub gives box health (kit-847), else the memory
+// line, or null with no reading to show
 function memoryEl() {
+  if (bhShown()) { const strip = boxHealthEl(); if (strip) return strip; }
   const v = memoryView(MEM.day, Date.now());
   if (!v) return null;
   if (!v.kinds) MEM.open = false;
@@ -3470,6 +3508,161 @@ function boxHealthView(a, failed) {
     typeof b.kit === 'string' && `${onBox ? 'Box kit' : 'Kit'} ${b.kit}${typeof b.latest === 'string' ? (b.latest === b.kit ? ', the latest' : `, ${b.latest} is out`) : ''}`,
   ].filter(Boolean);
   return { lead, tiles: [cpuTile, memTile, diskTile, ioTile], panels: { cpu: cpuPanel, mem: memPanel, disk: diskPanel, io: ioPanel }, foot };
+}
+// ----- the strip on the page: the answer it holds, asking for it, and the section it draws ------------
+// Which tile is open lives here, not in the DOM, so a repaint (the strip's own every 5 s, the Overview's
+// every 10 s) keeps it open; a tick swaps only the strip's node, so a card's open ⋯ menu stays open.
+const BH = { answer: null, failed: false, route: null, whole: false, askedAt: 0, inFlight: false, open: null, started: false };
+const BH_TILES = ['cpu', 'mem', 'disk', 'io'];
+const bhShown = () => Boolean(BH.answer) && BH.route !== false;
+async function boxHealthTick() {
+  if (document.hidden || selected !== OVERVIEW) return;
+  const url = boxHealthPlan(BH, Date.now());
+  if (!url) return;
+  const had = bhShown();
+  BH.inFlight = true;
+  BH.askedAt = Date.now();
+  let status = 0, body = null;
+  // a hub that never answers costs this ask, not every one after it
+  const stop = new AbortController();
+  const limit = setTimeout(() => stop.abort(), 20000);
+  try {
+    const r = await fetch(url, { cache: 'no-store', signal: stop.signal });
+    status = r.status;
+    try { body = await r.json(); } catch { body = null; }
+  } catch { status = 0; } finally { clearTimeout(limit); }
+  Object.assign(BH, boxHealthAnswer(BH, url, status, body, Date.now()));
+  // the strip before and after: only its node; one that came or went: the Overview; neither: nothing
+  const has = bhShown();
+  if (has && ovBody.querySelector(':scope > .bh')) boxHealthPaint();
+  else if (has || had) paintOverview();
+  // an after= refused: the whole answer now, not in 5 s
+  if (BH.whole && !BH.askedAt) return boxHealthTick();
+}
+// once, from memoryStart: an ask now, then one every 5 s; and Escape closes an open panel
+function boxHealthStart() {
+  if (BH.started) return;
+  BH.started = true;
+  boxHealthTick();
+  setInterval(boxHealthTick, BH_ASK_MS);
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !BH.open || e.defaultPrevented || selected !== OVERVIEW) return;
+    // as the memory line's: only from the strip or from nowhere, so an open ⋯ menu closes first
+    const sec = ovBody.querySelector(':scope > .bh');
+    const at = document.activeElement;
+    if (!sec || !(at === document.body || at === null || sec.contains(at))) return;
+    const k = BH.open;
+    BH.open = null;
+    boxHealthPaint();
+    ovBody.querySelector(`:scope > .bh [data-tile="${k}"]`)?.focus({ preventScroll: true });
+  });
+}
+// the strip's node swapped in place: the keyboard back where it was, then the pins follow the cards
+function boxHealthPaint() {
+  const old = ovBody.querySelector(':scope > .bh');
+  if (!old) return;
+  const at = old.contains(document.activeElement) ? document.activeElement.dataset.k : null;
+  const sec = boxHealthEl();
+  if (!sec) return paintOverview();
+  old.replaceWith(sec);
+  if (at) [...sec.querySelectorAll('[data-k]')].find((e) => e.dataset.k === at)?.focus({ preventScroll: true });
+  tlDraw();
+}
+// amber's mark: a warning triangle beside its word
+function bhMark() {
+  const s = memorySvg('svg', { class: 'bh-mark', width: 12, height: 12, viewBox: '0 0 12 12', 'aria-hidden': 'true' });
+  s.append(memorySvg('path', { d: 'M6 1 11.5 11H.5Z', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.3, 'stroke-linejoin': 'round' }), memorySvg('path', { d: 'M6 4.6v3M6 9.2v.4', stroke: 'currentColor', 'stroke-width': 1.3 }));
+  return s;
+}
+const bhAmber = (word) => { const a = el('span', 'amber'); a.append(bhMark(), ` ${word}`); return a; };
+function bhTable(caption, rows) {
+  const t = el('table');
+  t.append(el('caption', '', caption));
+  const body = el('tbody');
+  for (const [k, v] of rows) { const tr = el('tr'); tr.append(el('td', '', k), el('td', 'n', v)); body.append(tr); }
+  t.append(body);
+  return t;
+}
+function bhTile(t) {
+  const b = el('button', 'bh-tile');
+  b.type = 'button';
+  b.dataset.k = `overview:bh:${t.k}`;
+  b.dataset.tile = t.k;
+  b.setAttribute('aria-expanded', String(BH.open === t.k));
+  b.setAttribute('aria-controls', 'bh-open');
+  const k = el('span', 'bh-k', t.name);
+  if (t.amber) k.append(bhAmber(t.amber));
+  const v = el('span', 'bh-v', t.value);
+  v.append(' ', el('small', '', t.unit));
+  const svg = memorySvg('svg', { viewBox: `0 0 ${BH_W} ${BH_H}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' });
+  if (t.spark) svg.append(memorySvg('path', { d: t.spark, class: t.amber ? 'ln full' : 'ln', 'vector-effect': 'non-scaling-stroke' }));
+  b.append(k, v, svg, el('span', 'bh-s', t.sub));
+  b.onclick = () => { BH.open = BH.open === t.k ? null : t.k; boxHealthPaint(); };
+  return b;
+}
+// the memory line's 24 hours, drawn as the line draws them (its gaps and its ceiling)
+function bhMemoryDay() {
+  const v = memoryView(MEM.day, Date.now());
+  if (!v) return el('p', 'dim', 'None');
+  const spark = el('div', 'mem-spark');
+  spark.setAttribute('aria-hidden', 'true');
+  const svg = memorySvg('svg', { viewBox: `0 0 ${MEMORY_W} ${MEMORY_H}`, preserveAspectRatio: 'none' });
+  for (const g of v.spark.gaps) svg.append(memorySvg('rect', { x: g.x, y: 0, width: Math.max(1, g.w), height: MEMORY_H, class: 'gap' }));
+  if (v.spark.ceilY !== null) svg.append(memorySvg('line', { x1: 0, x2: MEMORY_W, y1: v.spark.ceilY, y2: v.spark.ceilY, class: 'ceil' }));
+  svg.append(memorySvg('path', { d: v.spark.d, class: v.spark.full ? 'ws full' : 'ws', 'vector-effect': 'non-scaling-stroke' }));
+  spark.append(svg);
+  return spark;
+}
+function bhPanel(v, k) {
+  const box = el('div', 'bh-open');
+  box.id = 'bh-open';
+  const side = el('div');
+  if (k === 'cpu') {
+    const p = v.panels.cpu, cores = el('div', 'bh-cores');
+    cores.setAttribute('role', 'img');
+    cores.setAttribute('aria-label', p.title);
+    for (const x of p.cores) { const i = el('i'); i.style.setProperty('--h', `${x}%`); cores.append(i); }
+    side.append(el('h3', '', p.title), cores);
+    if (p.note) side.append(el('p', '', p.note));
+    box.append(side, bhTable(p.caption, p.rows));
+  } else if (k === 'mem') {
+    side.append(el('h3', '', v.panels.mem.title), bhMemoryDay());
+    box.append(side, bhTable(v.panels.mem.caption, v.panels.mem.rows));
+  } else if (k === 'disk') {
+    for (const t of v.panels.disk.tables) box.append(bhTable(t.caption, t.rows));
+  } else {
+    const p = v.panels.io;
+    box.append(p.line ? el('p', '', p.line) : bhTable(p.caption, p.rows));
+  }
+  return box;
+}
+// the strip, or null with no answer to draw
+function boxHealthEl() {
+  const v = boxHealthView(BH.answer, BH.failed);
+  if (!v) return null;
+  if (!BH_TILES.includes(BH.open)) BH.open = null;
+  const sec = el('section', 'bh');
+  sec.setAttribute('aria-label', 'Box health');
+  const lead = el('div', 'bh-lead');
+  const words = el('p', 'bh-words');
+  if (v.lead.big) {
+    const big = el('b', v.lead.amber ? 'bh-big amber' : 'bh-big');
+    if (v.lead.amber) big.append(bhMark(), ' ');
+    big.append(v.lead.big);
+    words.append(big, el('br'));
+  }
+  words.append(el('span', 'dim', v.lead.words));
+  if (v.lead.asOf) words.append(' ', el('span', 'bh-asof', v.lead.asOf));
+  lead.append(words);
+  const whatIf = boxHealthWhatIfEl(BH.answer);
+  if (whatIf) lead.append(whatIf);
+  const tiles = el('div', 'bh-tiles');
+  for (const t of v.tiles) tiles.append(bhTile(t));
+  sec.append(lead, tiles);
+  if (BH.open) sec.append(bhPanel(v, BH.open));
+  for (const part of [boxHealthClaudeEl(BH.answer), boxHealthPoolEl(BH.answer)]) if (part) sec.append(part);
+  if (v.foot.length) { const foot = el('div', 'bh-foot'); for (const x of v.foot) foot.append(el('span', '', x)); sec.append(foot); }
+  return sec;
 }
 /* box-health-whatif start */
 // kit-850's what-if stepper, beside the lead: a node, or null to leave the place empty

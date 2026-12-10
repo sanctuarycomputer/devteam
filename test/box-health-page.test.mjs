@@ -11,10 +11,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import vm from 'node:vm';
-import { kit } from './lib/kit.mjs';
-import { answer, STATES, MORE, NOW, CLAUDE_WHY, CLAUDE_WHY_OTHER } from './fixtures/box-health/contract/answer.mjs';
+import { kit, testDir, until } from './lib/kit.mjs';
+import { canDrive, openChrome } from './lib/chrome.mjs';
+import { answer, respond, STATES, MORE, NOW, CLAUDE_WHY, CLAUDE_WHY_OTHER } from './fixtures/box-health/contract/answer.mjs';
 
 const hubHtml = () => fs.readFileSync(path.join(kit, 'dashboard', 'hub.html'), 'utf8');
 const plain = (v) => JSON.parse(JSON.stringify(v)); // out of the vm's realm, for deepEqual
@@ -277,4 +279,212 @@ test('A16: the three stub regions sit inside box-memory and box-memory-css', () 
   }
   const { boxHealthClaudeEl, boxHealthPoolEl, boxHealthWhatIfEl } = (() => { const from = html.indexOf('/* box-memory start */'); const ctx = vm.createContext({}); vm.runInContext(`${html.slice(from, html.indexOf('/* box-memory end */'))}\n;globalThis.api = { boxHealthClaudeEl, boxHealthPoolEl, boxHealthWhatIfEl };`, ctx); return ctx.api; })();
   for (const f of [boxHealthClaudeEl, boxHealthPoolEl, boxHealthWhatIfEl]) assert.equal(f(answer('normal')), null, 'empty until its ticket');
+});
+
+// ----- the page, in headless Chrome ---------------------------------------------------------------
+const READINGS = fs.readFileSync(path.join(testDir, 'fixtures', 'box-memory', 'readings.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+function defer(t, fn) { t.after(fn); }
+async function listenOn(t, srv) {
+  await new Promise((r, j) => { srv.once('error', j); srv.listen(0, '127.0.0.1', r); });
+  defer(t, () => new Promise((r) => { srv.closeAllConnections?.(); srv.close(() => r()); }));
+  return srv.address().port;
+}
+// the memory day moved so its last reading is a minute old
+const shifted = (readings, lastAgo = 60000) => { const by = Date.now() - lastAgo - Date.parse(readings.at(-1).at); return readings.map((r) => ({ ...r, at: new Date(Date.parse(r.at) + by).toISOString().replace('.000Z', 'Z') })); };
+function hello(name, port) {
+  return { devteam: 1, name, root: `/srv/${name}`, port, kit: 'v0.64.0', viewer: 1, inbox: 0, threads: { you: 0, waiting: 0, ready: 0 }, fleet: { mode: 'run', workers: 1 }, pulse: { state: 'moving', blocking: null, working: 1, last_activity: new Date().toISOString(), activity: Array(84).fill(0), activity_of: 'commits', attention: [], open_tickets: 2, done_tickets: 1, blocked_tickets: 0, goals_open: 1, goal: { title: `${name}'s goal`, done: 1, total: 3 } } };
+}
+// A hub serving hub.html, instances.json, /memory.json (the fixture day) and /box-health.json from the
+// fake's respond(F.state, url), or F.mode: ok, 404, 502, 500, drop (the socket destroyed); F.patch
+// changes a 200's answer; F.asks holds each /box-health.json query, F.memAsks each /memory.json one
+async function stripHub(t, { state = 'normal', mode = 'ok', projects = ['alpha'] } = {}) {
+  const F = { state, mode, patch: null, asks: [], memAsks: [], list: [], readings: shifted(READINGS) };
+  for (const name of projects) {
+    const port = await listenOn(t, http.createServer((q, s) => { s.writeHead(200, { 'content-type': 'text/html' }); s.end('<!doctype html><title>stand-in</title>'); }));
+    F.list.push(hello(name, port));
+  }
+  const hubPort = await listenOn(t, http.createServer((q, s) => {
+    const u = new URL(q.url, 'http://x');
+    const send = (code, body, type = 'application/json') => { s.writeHead(code, { 'content-type': type }); s.end(typeof body === 'string' ? body : JSON.stringify(body)); };
+    if (u.pathname === '/') return send(200, hubHtml(), 'text/html');
+    if (u.pathname === '/instances.json') return send(200, { hub: 1, kit: 'v0.64.0', instances: F.list });
+    if (u.pathname === '/memory.json') { F.memAsks.push(u.search.slice(1)); return send(200, { v: 1, readings: F.readings }); }
+    if (u.pathname === '/box-health.json') {
+      F.asks.push(u.search.slice(1));
+      if (F.mode === 'drop') return q.socket.destroy();
+      if (F.mode !== 'ok') return send(Number(F.mode), { error: 'the hub isn\'t answering' });
+      const r = respond(F.state, q.url);
+      if (r.status !== 200 || !F.patch) return send(r.status, r.body);
+      const a = JSON.parse(r.body);
+      F.patch(a);
+      return send(200, a);
+    }
+    send(404, {});
+  }));
+  F.url = `http://127.0.0.1:${hubPort}/#overview`;
+  return F;
+}
+// Chrome on the hub, at a size and in a theme, with the page's errors kept in window.__errs
+async function hubPage(t, url, { width = 1440, height = 900, scheme = 'light' } = {}) {
+  const chrome = await openChrome();
+  defer(t, () => chrome.close());
+  const p = await chrome.newPage();
+  defer(t, () => p.close());
+  await p.send('Page.enable');
+  await p.send('Runtime.enable');
+  await p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+  await p.send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.__errs = []; addEventListener("error", (e) => __errs.push(String(e.message))); addEventListener("unhandledrejection", (e) => __errs.push(String(e.reason)));' });
+  await p.send('Page.navigate', { url });
+  p.until = (what, expr) => until(() => p.ev(expr).catch(() => false), what);
+  return p;
+}
+const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 };
+const tokenColor = (prop, token) => `(() => { const d = document.createElement('div'); d.style.${prop} = 'var(${token})'; document.body.append(d); const c = getComputedStyle(d).${prop}; d.remove(); return c; })()`;
+// one ask now, whatever the timer: the whole answer when fresh is set
+const tick = (p, fresh = false) => p.ev(`(async () => { ${fresh ? 'BH.answer = null; BH.whole = false;' : ''} BH.askedAt = 0; await boxHealthTick(); return true; })()`);
+// what the strip shows, read from the page
+const SHOWN = `(() => {
+  const s = document.querySelector('#ov-body > .bh');
+  if (!s) return null;
+  const big = s.querySelector('.bh-big');
+  return {
+    big: big ? big.textContent.trim() : null, amber: !!big?.classList.contains('amber'), words: s.querySelector('.bh-words > .dim').textContent,
+    tiles: [...s.querySelectorAll('.bh-tile')].map((b) => [b.querySelector('.bh-k').firstChild.textContent, b.querySelector('.bh-v').firstChild.textContent, b.querySelector('.bh-v small').textContent, b.querySelector('.bh-s').textContent, (b.querySelector('.bh-k .amber')?.textContent ?? '').trim()]),
+    foot: [...s.querySelectorAll('.bh-foot span')].map((x) => x.textContent),
+  };
+})()`;
+
+test('A7: each state on the Overview: the lead, the tiles, the foot; the Memory tile holds the 24 hours', CHROME, async (t) => {
+  const F = await stripHub(t);
+  const p = await hubPage(t, F.url);
+  await p.until('the strip and the card', `!!document.querySelector('#ov-body > .bh') && document.querySelectorAll('.ov-card').length === 1`);
+  assert.deepEqual(await p.ev('[...document.querySelector("#ov-body").children].map((c) => c.className.split(" ")[0])'), ['ov-head', 'bh', 'g12'], 'under the head, before the cards');
+  for (const state of STATES) {
+    F.state = state;
+    await tick(p, true);
+    const want = SAY[state];
+    assert.deepEqual(await p.ev(SHOWN), { big: want.lead[0], amber: want.lead[1], words: want.lead[2], tiles: want.tiles, foot: want.foot ?? SAY.normal.foot }, state);
+  }
+  F.state = 'normal';
+  await tick(p, true);
+  await p.click('.bh-tile[data-tile="mem"]');
+  await p.until('the Memory panel', `!!document.querySelector('#bh-open .mem-spark path')`);
+  const m = await p.ev(`[document.querySelector('#bh-open h3').textContent, document.querySelector('#bh-open .mem-spark path').getAttribute('d'), memoryView(MEM.day, Date.now()).spark.d, document.querySelector('#bh-open caption').textContent, document.querySelector('.bh-tile[data-tile="mem"]').getAttribute('aria-expanded')]`);
+  assert.equal(m[0], 'Last 24 hours');
+  // the same points as the memory line draws them (x moves with the clock between the two reads; y doesn't)
+  const ys = (d) => d.trim().split(/[ML]/).filter(Boolean).map((q) => q.trim().split(',')[1]);
+  assert.ok(m[1].length > 100, 'a 24-hour path');
+  assert.deepEqual(ys(m[1]), ys(m[2]), 'the memory line\'s own 24-hour path');
+  assert.deepEqual(m.slice(3), ['Memory now', 'true']);
+  // each other tile opens its own panel, and a second press closes it
+  for (const [k, head] of [['cpu', "Each of the host's 32 cores"], ['disk', 'Where worktrees live'], ['io', 'Disk waits']]) {
+    await p.click(`.bh-tile[data-tile="${k}"]`);
+    await p.until(k, `document.querySelector('.bh-tile[data-tile="${k}"]').getAttribute('aria-expanded') === 'true'`);
+    assert.equal(await p.ev(`(document.querySelector('#bh-open h3') ?? document.querySelector('#bh-open caption')).textContent`), head);
+  }
+  await p.click('.bh-tile[data-tile="io"]');
+  await p.until('closed', `!document.getElementById('bh-open')`);
+  assert.deepEqual(await p.ev('window.__errs'), []);
+});
+
+test('A8: amber is the amber colour, with the mark and a word', CHROME, async (t) => {
+  const F = await stripHub(t, { state: 'cpu-full' });
+  const p = await hubPage(t, F.url);
+  await p.until('the strip', `!!document.querySelector('#ov-body > .bh')`);
+  const amberFg = await p.ev(tokenColor('color', '--amber-fg'));
+  const read = `[...document.querySelectorAll('#ov-body > .bh .amber')].map((a) => [getComputedStyle(a).color, !!a.querySelector('svg[aria-hidden="true"]'), a.textContent.trim()])`;
+  for (const [state, words] of [['cpu-full', ['Full: no room for more workers', 'full']], ['claude-runs-out', ['Full: no room for more workers']]]) {
+    F.state = state;
+    await tick(p, true);
+    assert.deepEqual(await p.ev(read), words.map((w) => [amberFg, true, w]), state);
+  }
+  assert.equal(await p.ev(`getComputedStyle(document.querySelector('.bh-tile[data-tile="cpu"] path.ln')).stroke`) === await p.ev(tokenColor('color', '--amber')), false, 'claude-runs-out\'s CPU is not amber');
+  F.state = 'cpu-full';
+  await tick(p, true);
+  assert.equal(await p.ev(`getComputedStyle(document.querySelector('.bh-tile[data-tile="cpu"] path.ln')).stroke`), await p.ev(tokenColor('color', '--amber')), 'the full tile\'s line is amber');
+  F.state = 'normal';
+  await tick(p, true);
+  assert.deepEqual(await p.ev(read), [], 'none in normal');
+});
+
+test('A9: it asks every 5 s while the Overview is shown, then only with after=', CHROME, async (t) => {
+  const F = await stripHub(t);
+  const p = await hubPage(t, F.url);
+  await p.until('the strip', `!!document.querySelector('#ov-body > .bh')`);
+  const from = F.asks.length;
+  await new Promise((r) => setTimeout(r, 12000));
+  const asked = F.asks.slice(from);
+  assert.ok(asked.length >= 2 && asked.length <= 4, `2 to 4 asks in 12 s: ${asked.length}`);
+  assert.equal(F.asks[0], '', 'the first ask is whole');
+  assert.ok(F.asks.slice(1).every((q) => /^after=/.test(q)), `then after=: ${F.asks.join(' | ')}`);
+  // hidden: nothing
+  let n = F.asks.length;
+  await p.ev(`(async () => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); BH.askedAt = 0; await boxHealthTick(); delete document.hidden; })()`);
+  assert.equal(F.asks.length, n, 'nothing while hidden');
+  // off the Overview: nothing
+  await p.ev('select(SETTINGS)');
+  await p.ev('(async () => { BH.askedAt = 0; await boxHealthTick(); })()');
+  assert.equal(F.asks.length, n, 'nothing on Settings');
+  await p.ev('select(OVERVIEW)');
+  await tick(p);
+  assert.equal(F.asks.length, n + 1, 'and again on the Overview');
+  assert.deepEqual(await p.ev('window.__errs'), []);
+});
+
+test('A10: an open tile and the keyboard stay across the repaints, and so does a card\'s menu', CHROME, async (t) => {
+  const F = await stripHub(t);
+  const p = await hubPage(t, F.url);
+  await p.until('the strip and the card', `!!document.querySelector('#ov-body > .bh') && document.querySelectorAll('.ov-card').length === 1`);
+  await p.ev('MEM.askedAt = Date.now()');
+  await p.click('.bh-tile[data-tile="disk"]');
+  await p.until('open', `!!document.getElementById('bh-open')`);
+  const state = `[document.querySelector('.bh-tile[data-tile="disk"]').getAttribute('aria-expanded'), !!document.getElementById('bh-open'), document.activeElement?.dataset.k]`;
+  assert.deepEqual(await p.ev(state), ['true', true, 'overview:bh:disk']);
+  for (let k = 0; k < 5; k++) await p.ev('draw()');
+  await p.ev('paintOverview()');
+  assert.deepEqual(await p.ev(state), ['true', true, 'overview:bh:disk'], 'across the 10 s repaint');
+  await tick(p);
+  await tick(p);
+  assert.deepEqual(await p.ev(state), ['true', true, 'overview:bh:disk'], 'across the strip\'s ticks');
+  // Escape closes it, the keyboard on its tile
+  await p.key('Escape');
+  await p.until('closed by Escape', `!document.getElementById('bh-open')`);
+  assert.equal(await p.ev('document.activeElement?.dataset.k'), 'overview:bh:disk');
+  // a card's ⋯ menu open: two ticks leave it open
+  await p.click('.ov-card .menu-btn');
+  await p.until('the menu', `!!document.querySelector('.menu-pop')`);
+  await tick(p);
+  await tick(p);
+  assert.equal(await p.ev(`!!document.querySelector('.menu-pop')`), true, 'the menu stays open');
+  // with the route failing and no strip, the ticks leave it open too
+  const G = await stripHub(t, { mode: '502' });
+  const q = await hubPage(t, G.url);
+  await q.until('the card', `document.querySelectorAll('.ov-card').length === 1 && ${0} === 0`);
+  await until(() => G.asks.length >= 1, 'the first ask');
+  await q.ev('MEM.askedAt = Date.now()');
+  await q.click('.ov-card .menu-btn');
+  await q.until('the menu', `!!document.querySelector('.menu-pop')`);
+  await tick(q);
+  await tick(q);
+  assert.equal(await q.ev(`!!document.querySelector('.menu-pop')`), true, 'the menu stays open with no strip');
+  assert.ok(G.asks.length >= 3);
+  assert.deepEqual(await p.ev('window.__errs'), []);
+  assert.deepEqual(await q.ev('window.__errs'), []);
+});
+
+test('A11: names holding markup are text', CHROME, async (t) => {
+  const bad = '<img src=x onerror="window.__xss=1">';
+  const F = await stripHub(t);
+  F.patch = (a) => { a.headroom.ready_unknown = [bad]; a.box.kit = bad; a.box.latest = bad; };
+  const p = await hubPage(t, F.url);
+  await p.until('the strip', `!!document.querySelector('#ov-body > .bh')`);
+  const seen = await p.ev(`[document.querySelectorAll('#ov-body > .bh img').length, window.__xss ?? null, document.querySelector('.bh-words > .dim').textContent, [...document.querySelectorAll('.bh-foot span')].at(-1).textContent]`);
+  assert.deepEqual(seen, [0, null, `Memory limits it: 7 fit by memory, 9 by CPU; 12 by Claude capacity; 11 tickets are ready. ${bad} isn't counted: its count isn't known.`, `Box kit ${bad}, the latest`]);
+});
+
+test('A16: the strip calls each stub', () => {
+  const html = hubHtml();
+  const body = html.slice(html.indexOf('function boxHealthEl() {'), html.indexOf('/* box-health-whatif start */'));
+  for (const fn of ['boxHealthWhatIfEl(BH.answer)', 'boxHealthClaudeEl(BH.answer)', 'boxHealthPoolEl(BH.answer)']) assert.ok(body.includes(fn), `boxHealthEl calls ${fn}`);
 });
