@@ -170,6 +170,18 @@ check('a page within its rate stays open when the server stood still; one over i
   assert.equal(await closedWithin(d), 1008, '120 more a second later: the stall\'s share was spent');
 });
 
+check('a page open long before a short stall is owed the stall, not its time open', async () => {
+  // kit-1447: a page's share is the stall's, however long the page was open before it
+  const B = await board();
+  await B.make('short');
+  const c = await join(B.url, 'short', person('p-ana', 'Ana'));
+  await sleep(6000);
+  process.kill(B.dash.p.pid, 'SIGSTOP');
+  try { await sleep(500); } finally { process.kill(B.dash.p.pid, 'SIGCONT'); }
+  c.raw(Buffer.concat(Array.from({ length: 120 }, () => c.build(Buffer.from('{"t":"x"}')))));
+  assert.equal(await closedWithin(c), 1008, '120 at once after half a second\'s stall, from a page open 6 s');
+});
+
 check('a git that never answers holds up no page\'s document', async () => {
   const F = project('canvas-slow-git', { DEVTEAM_GH_TIMEOUT_MS: '1000' });
   let dash = null;
