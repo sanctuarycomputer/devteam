@@ -705,3 +705,97 @@ test('terminal A14b: a slow read backs off to 2 s and a fast one comes back', { 
   const gf = fast.slice(1).map((e, i) => e.start - fast[i].end);
   assert.ok(gf.every((g) => g < 400), `fast reads: back to 150 ms (${gf})`);
 });
+
+
+// kit-800, terminal@1 §7: the wheel past the top of the screen reads the history above it into xterm's scrollback.
+// Each step compares xterm's whole buffer with the lines it should hold: in order, none twice, none missed.
+const EARLY = Array.from({ length: 1200 }, (_, i) => `early ${String(i + 1).padStart(4, '0')}`);
+const ROWS = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => `screen ${String(a + i).padStart(2, '0')}`);
+const NEXT = (n) => Array.from({ length: n }, (_, i) => `next ${i + 1}`);
+const MORE = Array.from({ length: 64 }, (_, i) => `more ${String(i + 1).padStart(2, '0')}`);
+const BUFFER = `(() => { const b = termTab('supervisor').term.buffer.active, out = []; for (let i = 0; i < b.length; i++) out.push(b.getLine(i).translateToString(true)); while (out.length && out.at(-1) === '') out.pop(); return JSON.stringify(out); })()`;
+// xterm's whole buffer, waited for until it is want; else the first line that differs, with its neighbours
+async function bufferIs(R, want, what) {
+  let got = '[]';
+  for (const end = Date.now() + 15000; Date.now() < end; await sleep(100)) if ((got = await R.p.ev(BUFFER)) === JSON.stringify(want)) return;
+  const g = JSON.parse(got), first = g.findIndex((l, i) => l !== want[i]);
+  assert.fail(`${what}: ${g.length} lines for ${want.length}; first difference at ${first}: ${JSON.stringify(g.slice(Math.max(0, first - 2), first + 3))} for ${JSON.stringify(want.slice(Math.max(0, first - 2), first + 3))}`);
+}
+// one wheel turn up over the screen
+async function wheel(R) {
+  const at = await R.p.at('.term-box[data-term="supervisor"] .term-screen');
+  await R.p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...at, deltaX: 0, deltaY: -2000 });
+}
+// the wheel turned up until line shows in xterm's rows
+async function wheelTo(R, line) {
+  for (const end = Date.now() + 20000; Date.now() < end; ) {
+    await wheel(R);
+    await sleep(150);
+    if (await R.p.ev(`${screenText()}.split('\\n').includes(${JSON.stringify(line)})`)) return true;
+  }
+  return false;
+}
+test('terminal S1: the wheel past the top reads earlier lines from history, in order, meeting the live screen with none twice', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' }, async (t) => {
+  // 1200 lines written before the page opened, 24 on the screen
+  const R = await open(t, { hash: '#overview?th=supervisor', fake: { history: EARLY, lines: ROWS(1, 24) } });
+  await R.soon(`${screenText()}.includes('screen 24')`, 'the screen drawn');
+  assert.ok(await wheelTo(R, 'early 0701'), `S1a: wheeling up shows a line written before the page opened (history reads: ${R.term(/\/history$/).length})`);
+  await bufferIs(R, [...EARLY.slice(700), ...ROWS(1, 24)], 'S1a: the 500 lines above the screen, in order');
+  // the screen scrolls 3 lines: they join the scrollback's end once
+  R.fake.set({ history: [...EARLY, ...ROWS(1, 3)], lines: [...ROWS(4, 24), ...NEXT(3)] });
+  await bufferIs(R, [...EARLY.slice(700), ...ROWS(1, 24), ...NEXT(3)], 'S1b: lines that scrolled off the screen join the history once');
+  // at the history limit: 3 more scroll off and the 3 oldest drop, history_size stays 1203
+  R.fake.set({ history: [...EARLY, ...ROWS(1, 6)].slice(3), lines: [...ROWS(7, 24), ...NEXT(6)] });
+  await bufferIs(R, [...EARLY.slice(700), ...ROWS(1, 24), ...NEXT(6)], 'S1c: at the history limit the lines that scrolled off join once');
+  // 3 more scroll off at the limit while the page's screen reads are held, so the next older read meets numbers
+  // shifted by 3 that no screen told it of: it finds the held lines by their text, and the line at the top stays in
+  // view (a read that lost them would start again from the screen)
+  let release = null;
+  const held = new Promise((r) => { release = r; });
+  R.fr.hooks.delay = (p) => (p.endsWith('/screen') ? held : 0);
+  await sleep(400);
+  R.fake.set({ history: [...EARLY, ...ROWS(1, 9)].slice(6), lines: [...ROWS(10, 24), ...NEXT(9)] });
+  const top = `termTab('supervisor').term.buffer.active.viewportY`;
+  for (const end = Date.now() + 20000; (await R.p.ev(top)) !== 0 && Date.now() < end; await sleep(150)) await wheel(R);
+  const reads = R.term(/\/history$/).length;
+  for (const end = Date.now() + 10000; R.term(/\/history$/).length === reads && Date.now() < end; await sleep(150)) await wheel(R);
+  await R.soon(`!termTab('supervisor').histBusy`, 'the older read answered');
+  await sleep(300);
+  assert.equal(await R.p.ev(`${screenText()}.split('\\n')[0]`), 'early 0701', 'S1d: the read of older lines keeps the line at the top in view');
+  R.fr.hooks.delay = () => 0;
+  release();
+  // the held screen comes: its 3 lines join the history found through the shift, which is still held (a history
+  // let go here would be read again by the next wheel, so this is the one place a drop shows)
+  await bufferIs(R, [...EARLY.slice(235), ...ROWS(1, 24), ...NEXT(9)], 'S1d: the screen held back meets the history read through the shift');
+  // then on up to the oldest line tmux still holds
+  assert.ok(await wheelTo(R, 'early 0007'), 'S1d: wheeling on up shows the oldest line left');
+  await bufferIs(R, [...EARLY.slice(6), ...ROWS(1, 24), ...NEXT(9)], 'S1d: the older lines and the held screen meet the held ones with none twice');
+  // the screen changes with nothing scrolled off (a spinner, say): the history stays as it was
+  const now = [...ROWS(10, 24), ...NEXT(8), 'next 9 changed'];
+  R.fake.set({ lines: now });
+  await bufferIs(R, [...EARLY.slice(6), ...ROWS(1, 24), ...NEXT(8), 'next 9 changed'], 'S1e: a screen change with nothing scrolled off keeps the history');
+  // 64 lines scroll off between two screens at the limit (more than one short read looks past): all join, once
+  R.fake.set({ history: [...EARLY, ...ROWS(1, 9), ...now, ...MORE.slice(0, 40)].slice(6 + 64), lines: MORE.slice(40) });
+  await bufferIs(R, [...EARLY.slice(6), ...ROWS(1, 24), ...NEXT(8), 'next 9 changed', ...MORE], 'S1f: 64 lines scrolled off at the limit join once');
+});
+
+test('terminal S2: a pane that shrinks with its cursor on the last row leaves no old rows in the scrollback', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' }, async (t) => {
+  const OLD = Array.from({ length: 100 }, (_, i) => `old ${String(i + 1).padStart(3, '0')}`);
+  const R = await open(t, { hash: '#overview?th=supervisor', fake: { history: OLD, lines: ROWS(1, 24) } });
+  await R.soon(`${screenText()}.includes('screen 24')`, 'the screen drawn');
+  // the cursor to the last row: 23 Enters, echoed by the fake as new rows with no scroll
+  await focusScreen(R);
+  for (let i = 0; i < 23; i++) await R.p.key('Enter');
+  await R.soon(`termTab('supervisor').screen?.cursor.y === 23`, 'the cursor on the last row');
+  // 24 rows to 20: the fake's top 4 rows go to its history; xterm's scrollback, read or not, holds none of them
+  R.fake.set({ rows: 20 });
+  await bufferIs(R, ROWS(5, 24), 'S2a: with no history read, the buffer is the screen alone');
+  assert.ok(await wheelTo(R, 'old 001'), 'S2b: wheeling up shows the first line');
+  await bufferIs(R, [...OLD, ...ROWS(1, 24)], 'S2b: the history above the screen');
+  // 20 rows to 16 while the owner reads the history (scrolled up): the 4 rows join it once (the buffer it should be
+  // is the one before, so it is read only once the 16-row screen is drawn)
+  R.fake.set({ rows: 16 });
+  await R.soon(`termTab('supervisor').term.rows === 16 && !termTab('supervisor').histBusy`, 'the 16-row screen drawn');
+  await sleep(300);
+  await bufferIs(R, [...OLD, ...ROWS(1, 24)], 'S2b: after a shrink with the history held, none twice');
+});
