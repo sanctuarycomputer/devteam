@@ -16,6 +16,16 @@
       "cause": "the gateway's own port lost to another listener (EADDRINUSE, fixed in this change), then a cascade: a failed test leaves its hub on the file's hub port and later ones fail EADDRINUSE until the watchdog. Other shapes seen once each (/dev/ lists '/srv/beta', the lens test 74). Listed until the fix shows in CI",
       "until": "2027-01-03"
     },
+    "test/gateway.public.test.mjs": {
+      "reason": "5 of 77 fresh flaky jobs (3 failed, 2 timed out), 7 older",
+      "cause": "the gateway's own port lost to another listener (EADDRINUSE, fixed in this change), then a cascade: a failed test leaves its hub on the file's hub port and later ones fail EADDRINUSE until the watchdog. Other shapes seen once each (/dev/ lists '/srv/beta', the lens test 74). Listed until the fix shows in CI",
+      "until": "2027-01-03"
+    },
+    "test/gateway.presses.test.mjs": {
+      "reason": "5 of 77 fresh flaky jobs (3 failed, 2 timed out), 7 older",
+      "cause": "the gateway's own port lost to another listener (EADDRINUSE, fixed in this change), then a cascade: a failed test leaves its hub on the file's hub port and later ones fail EADDRINUSE until the watchdog. Other shapes seen once each (/dev/ lists '/srv/beta', the lens test 74). Listed until the fix shows in CI",
+      "until": "2027-01-03"
+    },
     "test/artifact-note-shots-page.test.mjs": {
       "reason": "3 of 77 fresh flaky jobs, 6 older, all K1",
       "cause": "K1 (WebRTC): Chrome's setLocalDescription fails to apply the answer sdp now and then; seen on Node 18, 20 and 24. Not found",
