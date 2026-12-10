@@ -72,10 +72,10 @@ async function readLastEnded(url, n0, what, ms = 30000) {
 
 test('a moving log with builds slower than DATA_WAIT_MS (part 1 of 2: no stale note while builds keep up)', { timeout: 300000 }, async (t) => {
   // builds of 7 s, over the 5 s wait: the served build is always older than the wait, never overdue
-  setSleep(3500);
+  setSleep(4000);
   const n0 = builds().length;
-  // kit-1211: the clock is halved for this part (wait 2.5 s, reuse 0.5 s, 3.5 s builds, reads every 1 s for 16 s; spec "data-at-once's test 3")
-  const url = await start({ DEVTEAM_DATA_WAIT_MS: '2500', DEVTEAM_DATA_REUSE_MS: '500' });
+  // kit-1211: a shorter clock for this part (wait 3 s, reuse 0.5 s, 4 s builds, reads every 1 s for 16 s; spec "data-at-once's test 3", its fallback)
+  const url = await start({ DEVTEAM_DATA_WAIT_MS: '3000', DEVTEAM_DATA_REUSE_MS: '500' });
   await until(() => builds().length > n0 && allEnded(), 'its own warm build');
   // the warm build has said it ended, but its output reaches the dashboard a moment later: until
   // then a read answers at once from the copy the last test kept, rightly marked stale (out of date,
@@ -98,7 +98,7 @@ test('a moving log with builds slower than DATA_WAIT_MS (part 1 of 2: no stale n
     }
     assert.ok(builds().length >= 4, `builds kept coming (${builds().length})`);
     assert.ok(!seen.includes('STALE'), `no read marked stale while builds keep up (${seen.join(' ')})`);
-    t.diagnostic(`largest gap between build ends: ${builds().map((b) => b.end).filter((e) => e !== null && e >= end - 16000 && e <= end).sort((a, b) => a - b).reduce((m, e, i, a) => (i === 0 ? m : Math.max(m, e - a[i - 1])), 0)} ms`);
+    t.diagnostic(`largest rise of a build's length over the one before: ${builds().slice(n0).filter((b) => b.end !== null).map((b) => b.end - b.start).reduce((m, l, k, a) => (k === 0 ? m : Math.max(m, l - a[k - 1])), 0)} ms (a read is marked stale once the running build is the last one's length plus the 3000 ms wait old)`);
   } finally {
     clearInterval(appends);
     setSleep(0);
