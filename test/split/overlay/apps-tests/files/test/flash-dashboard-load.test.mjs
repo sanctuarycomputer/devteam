@@ -6,9 +6,9 @@
 // Ports: +21/+22 (pinned)
 //
 // Ported to the apps (kit-1450): "index.html" is now the dashboard app's sources for that page: src() is the .ts and
-// .tsx of apps/dashboard/src/views/** but views/canvas/** and views/design-system/** (pages of their own, with their own
-// #banner) and src/lib/**, joined, with JSX's className= read as class=; css() is the .css of the same folders and
-// src/shared/**. Two hooks are keyed on what the built app does: the poll is stopped by its function (window.load,
+// .tsx of apps/dashboard/src/** but views/canvas/** and views/design-system/** (pages of their own, with their own
+// #banner) and shared/ui/** (the design system's specimens, which show the old banners), joined, with JSX's className=
+// read as class=; css() is the .css of the same files. Two hooks are keyed on what the built app does: the poll is stopped by its function (window.load,
 // the function views/data/boot.ts passes to setInterval), since the build minifies its name; and A3's draw failure is
 // raised by render's first write (#title's textContent, an own setter deleted after), since drawOrHold calls its
 // imported render, not window.render. Every assert is main's.
@@ -24,11 +24,11 @@ import { soonIn } from './lib/dashboard-page.mjs';
 
 const APP = fileURLToPath(new URL('../apps/dashboard/src/', import.meta.url));
 const walk = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)])) : []);
-// index.html's page: the views but the canvas's and the design system's, and lib/ (shared/ui's specimens are not on it)
-const PAGE = ['views', 'lib'].flatMap((d) => walk(path.join(APP, d))).filter((f) => !/[\\/]views[\\/](?:canvas|design-system)[\\/]/.test(f)).sort();
+// index.html's page: the app's sources but the canvas's and the design system's pages and shared/ui's specimens
+const PAGE = walk(APP).filter((f) => !/[\\/](?:views[\\/](?:canvas|design-system)|shared[\\/]ui)[\\/]/.test(f)).sort();
 const src = () => PAGE.filter((f) => /\.tsx?$/.test(f)).map((f) => fs.readFileSync(f, 'utf8')).join('\n').replace(/\bclassName=/g, 'class=');
 // the page's CSS files, so a class named only in markup or script doesn't count as a rule
-const css = () => [...PAGE, ...walk(path.join(APP, 'shared')).sort()].filter((f) => /\.css$/.test(f)).map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+const css = () => PAGE.filter((f) => /\.css$/.test(f)).map((f) => fs.readFileSync(f, 'utf8')).join('\n');
 
 // Each /api/data read: failed while LD.fail > 0 (a fetch that never reached the server, as when it is
 // down), else the server's answer with x-devteam-page set to LD.page and x-devteam-stale to "true"
