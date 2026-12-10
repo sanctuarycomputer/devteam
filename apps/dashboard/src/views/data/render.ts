@@ -88,7 +88,7 @@ export function render(d: Loose) {
   document.querySelectorAll('textarea[data-know-note]').forEach((t: Loose) => { shell.drafts[`know:${t.dataset.knowNote}`] = t.value; });
   keepSecretDrafts();
   const kept = [...document.querySelectorAll('textarea[data-reason], textarea[data-overrule]')].filter((el: Loose) => !layerField(el)).map((el: Loose) => [el.dataset.reason ? `textarea[data-reason="${el.dataset.reason}"]` : `textarea[data-overrule="${el.dataset.overrule}"]`, el.value]);
-  const keptChecks = [...document.querySelectorAll('input[data-rulebox]:checked, input[data-auto]:checked')].filter((el: Loose) => !layerField(el) && !el.closest('#drawer')).map((el: Loose) => el.dataset.rulebox ? `input[data-rulebox="${el.dataset.rulebox}"]` : `input[data-auto="${el.dataset.auto}"][value="${el.value}"]`);
+  const keptChecks = [...document.querySelectorAll('input[data-rulebox]:checked, input[data-auto]:checked, input[data-dq-chip]:checked')].filter((el: Loose) => !layerField(el) && !el.closest('#drawer')).map((el: Loose) => el.dataset.dqChip ? `input[data-dq-chip="${el.dataset.dqChip}"][value="${CSS.escape(el.value)}"]` : el.dataset.rulebox ? `input[data-rulebox="${el.dataset.rulebox}"]` : `input[data-auto="${el.dataset.auto}"][value="${el.value}"]`);
   const openForms = [...document.querySelectorAll('[data-correct-form]')].filter((f: Loose) => !f.hidden).map((f: Loose) => f.dataset.correctForm);
   // kept while a thread's copy still says open: a read of the threads begun before the answer can land after this
   for (const qid of [...attachmentsState.ANSWERED.keys()]) if (!(d as Loose).questions.some((q: Loose) => q.id === qid) && !(threadsPanelState as Loose).TL.threads.some((t: Loose) => t.questions?.some((q: Loose) => q.id === qid && q.status === 'open'))) (attachmentsState as Loose).ANSWERED.delete(qid);
@@ -129,7 +129,7 @@ export function render(d: Loose) {
   // goes back wherever it was, the goal peek's Wrong? form included.
   const pageField = (sel: Loose) => [...document.querySelectorAll(sel)].find((el: Loose) => !layerField(el));
   for (const [sel, v] of (kept as Loose)) { const el = (pageField as Loose)(sel); if (el) el.value = v; }
-  for (const sel of (keptChecks as Loose)) { const el = [...(document as Loose).querySelectorAll(sel)].find((c: Loose) => !layerField(c) && !c.closest('#drawer')); if (el) el.checked = true; }
+  for (const sel of (keptChecks as Loose)) { const el = [...(document as Loose).querySelectorAll(sel)].find((c: Loose) => !layerField(c) && !c.closest('#drawer')); if (el) { el.checked = true; if (el.dataset.dqChip) el.closest('.choice')?.classList.add('picked'); } }
   (restoreSecretDrafts as Loose)();
   // the page's global, as index.html calls it: expose() registers it and a test may wrap it (compat.ts), as trust.ts
   // calls tlStart
