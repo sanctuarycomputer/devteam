@@ -13687,7 +13687,10 @@ function tlTurns(t, fold = false) {
   // an owner turn a person on the box gave names them (kit-252); older lines, a laptop and a pending turn say You
   // a ticket's or planner's turn names its session (kit-109): who()'s words, capitalised
   const label = (w) => { const n = who(w); return esc(`${n.charAt(0).toUpperCase()}${n.slice(1)}`); };
-  const name = (u) => (u.by === 'owner' ? (u.person ? esc(u.person.name) : 'You') : typeof u.writer === 'string' && (ticketMap().has(u.writer) || /^plan-[a-z0-9]/.test(u.writer)) ? label(u.writer) : 'Supervisor');
+  // a turn a computer posted names it too (kit-74): "<name> via <computer>", the label flattened as the
+  // pane line has it (a control, format or separator character a space) and escaped
+  const viaLabel = (s) => String(s).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/g, ' ').trim() || 'a computer';
+  const name = (u) => (u.by === 'owner' ? `${u.person ? esc(u.person.name) : 'You'}${typeof u.via_label === 'string' ? ` via ${esc(viaLabel(u.via_label))}` : ''}` : typeof u.writer === 'string' && (ticketMap().has(u.writer) || /^plan-[a-z0-9]/.test(u.writer)) ? label(u.writer) : 'Supervisor');
   // a turn's Copy link (kit-271), for a turn with an id in a thread that has one (not a pending send's)
   const link = (u) => (u.id && !String(t.id ?? '').startsWith('pending-') ? ` ${copyLinkButton('turn', { data: { u: u.id } })}` : '');
   // who and when under each bubble (kit-714, D8): the age, kept current by tlCardBody, the time in its title; then,
