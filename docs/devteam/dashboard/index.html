@@ -10114,6 +10114,111 @@ window.addEventListener('keydown', (e) => {
   if (grip || reopen) avStep.stop(e);
 }, true);
 /* avStep end */
+/* note-rounds start */
+// ---- one thread per hand-over (kit-939, log.schema.json@artifact-notes-2 from kit-938) ----
+// An artifact note belongs to a round: the notes one Hand over sent (its message's id), else its version's open round
+// (never handed) or the notes handed before rounds. The server says each note's round and pin (/api/threads); the page
+// only groups by them: one row, one card and one count per round, and its pins numbered within it. Each note keeps its
+// own thread: a reply, a Resolve or Show acts on that note alone.
+// NR: the round whose card is up (open; shown once the viewer has shown it), the round last in focus, the card's HTML.
+const NR = { open: null, shown: false, focus: null, html: '' };
+const NR_ORDER = { ready: 0, you: 1, wait: 2, with: 3 };
+const NR_ID = /^m-\d{8}-\d{9}-[a-z0-9]+(-[a-z0-9]+)*$/;
+// A note's version, kit-938's rule as far as the page can see it: main and a published tree are main's; any other place
+// (a draft, a copy on a branch) is its own. The page can't tell a draft whose worktree is gone (main's, to the server)
+// from a live one equal to main (kit-947): the Library lists neither. A gone draft's round still opens on main, as the
+// viewer asks the server and opens main for a draft it no longer has.
+const nrVersion = (s) => { const at = String(s?.at ?? 'main'); return at === 'main' || at.startsWith('tree:') ? 'main' : at; };
+// A note's round: m:<its hand-over's id>, else open: or before: with its slug and version; null for any other thread,
+// and for a note on a canvas (kit-665: a node's, or one on an artifact the Library says is a canvas), which keeps its own
+// row, page and pin
+const nrCanvas = (s) => s.anchor?.node !== undefined || (typeof DATA !== 'undefined' && (DATA?.library?.artifacts ?? []).some((a) => a.slug === s.slug && a.canvas === true));
+function nrKey(t) {
+  if (t?.subject?.kind !== 'artifact' || typeof t.round !== 'string' || nrCanvas(t.subject)) return null;
+  if (NR_ID.test(t.round)) return `m:${t.round}`;
+  return `${t.round === 'before' ? 'before' : 'open'}:${t.subject.slug}:${nrVersion(t.subject)}`;
+}
+// A round's hand-over time: its id's (kit-938: the message's at, to the millisecond)
+const nrIdTime = (id) => { const m = /^m-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(\d{3})-/.exec(id); return m ? `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}.${m[7]}Z` : null; };
+// The rounds of the threads read, by key, worked out once per read: each with its notes in pin order (the server's pin;
+// a note it hasn't numbered yet, one just placed, after them by when it began), each note's number, its state by the
+// count rule (ready, else you, else wait, else with, over its open notes; null when all are resolved) and how many to check.
+function nrRounds(threads = TL.threads) {
+  if (nrRounds.of === threads) return nrRounds.by;
+  const by = new Map();
+  for (const t of threads) {
+    const key = nrKey(t);
+    if (!key) continue;
+    let r = by.get(key);
+    if (!r) by.set(key, (r = { key, kind: key.slice(0, key.indexOf(':')), id: key.startsWith('m:') ? key.slice(2) : null, slug: t.subject.slug, version: nrVersion(t.subject), notes: [] }));
+    r.notes.push(t);
+  }
+  for (const r of by.values()) {
+    const num = (t) => (Number.isInteger(t.pin) && t.pin > 0 ? t.pin : Infinity);
+    r.notes.sort((a, b) => num(a) - num(b) || String(a.created_at).localeCompare(String(b.created_at)) || String(a.id).localeCompare(String(b.id)));
+    r.pin = new Map();
+    let top = 0;
+    for (const t of r.notes) { const n = num(t) === Infinity ? top + 1 : num(t); top = Math.max(top, n); r.pin.set(t.id, n); }
+    r.state = r.notes.filter((t) => t.status === 'open').map(tState).sort((a, b) => NR_ORDER[a] - NR_ORDER[b])[0] ?? null;
+    r.check = r.notes.filter((t) => tNoteState(t) === 'check').length;
+    r.at = r.id ? nrIdTime(r.id) : null;
+  }
+  Object.assign(nrRounds, { of: threads, by });
+  return by;
+}
+const nrOf = (t) => nrRounds().get(nrKey(t)) ?? null;
+// A round's other notes in a list: no row (feedRows leaves them out of the panel's lists and counts)
+const NR_NONE = '<!-- in its round -->';
+// A round's order among its version's: those handed before rounds, then each hand-over by its time, the open round last;
+// its place, 1 for the first
+const nrRank = (r) => (r.kind === 'before' ? '0' : r.kind === 'm' ? `1${r.id.slice(2, 20)}` : '2');
+const nrPlace = (r) => [...nrRounds().values()].filter((x) => x.slug === r.slug && x.version === r.version).sort((a, b) => nrRank(a).localeCompare(nrRank(b))).indexOf(r) + 1;
+// The note whose row stands for its round in a list of one status: of an open list a note the supervisor asks the owner
+// in (its row carries the ask, D6), else the most pressing open note (the newest of those); of the resolved list, a round
+// all resolved, its newest; else none (the round's row is the open list's).
+const nrAsking = (t) => (t.questions || []).some((q) => q.status === 'open');
+function nrLead(r, status) {
+  if (status === 'open') return r.notes.filter((t) => t.status === 'open').sort((a, b) => nrAsking(b) - nrAsking(a) || NR_ORDER[tState(a)] - NR_ORDER[tState(b)] || String(b.activity_at).localeCompare(String(a.activity_at)))[0] ?? null;
+  if (r.notes.some((t) => t.status === 'open')) return null;
+  return [...r.notes].sort((a, b) => String(b.resolved_at ?? '').localeCompare(String(a.resolved_at ?? '')))[0] ?? null;
+}
+// Its title (the Library's, for its version, else any of the artifact's, else its slug), its pages, its state in words
+function nrTitle(r) {
+  const lib = typeof DATA !== 'undefined' ? DATA?.library?.artifacts ?? [] : [];
+  return (lib.find((a) => a.slug === r.slug && a.at === r.version && a.title) ?? lib.find((a) => a.slug === r.slug && a.title))?.title || r.slug;
+}
+const nrFile = (t) => (t.subject.path || 'index.html').split('#')[0] || 'index.html';
+const nrPages = (r) => [...new Set(r.notes.map(nrFile))];
+const nrWith = (t) => t.with ?? t.handed?.to ?? 'the supervisor';
+function nrWords(r) {
+  const live = r.notes.filter((t) => t.status === 'open');
+  if (r.check) return `${r.check} to check`;
+  if (live.some((t) => tNoteState(t) === 'open')) return 'Open · not handed over yet';
+  const w = live.find((t) => tNoteState(t) === 'with');
+  if (w) return `With ${nrWith(w)}`;
+  return live.length ? TH_MARK[r.state][1] : 'Resolved';
+}
+const nrCount = (n) => `${n} note${n === 1 ? '' : 's'}`;
+// The round's one row in the Threads tab (thRow draws it for its lead note): its mark by the count rule, its pages, the
+// time since its newest activity, "<title> · <N> notes" and its state in words. A press opens its card (thOpenRow). Under it,
+// each note to check keeps kit-145's block on the row: its number, its picture and Show me.
+function nrRow(r, lead, feed) {
+  // the feed's ask on the note that stands for it (feedThread's line): the owner's move, and the ask in place of its words
+  const st = feed?.ask && r.state !== 'ready' ? 'you' : r.state;
+  const words = feed?.ask ? `${feed.line} · note ${r.pin.get(lead.id)}` : nrWords(r);
+  const said = feed?.ask ? TH_MARK.you[1] : words;
+  const mark = !st ? '' : st === 'ready' ? `<i class="th-st ok icon-check" role="img" aria-label="${esc(said)}" title="${esc(said)}"></i>` : `<span class="th-st ${TH_MARK[st][0]}" role="img" aria-label="${esc(said)}" title="${esc(said)}"></span>`;
+  const at = st ? r.notes.filter((t) => t.status === 'open').map((t) => String(t.activity_at)).sort().pop() : lead.resolved_at;
+  const on = NR.open === r.key;
+  const kind = feed ? '<span class="k k-thread">Thread</span>' : '';
+  return `<li><button type="button" class="th-row nr-row${st ? ` st-${st}` : ''}${feed && !st ? ' done' : ''}${on ? ' on' : ''}"${feed ? ` data-feed="thread:${esc(lead.id)}"` : ''} data-tl-open="${esc(lead.id)}" data-nr-row="${esc(r.key)}"${on ? ' aria-current="true"' : ''}>${mark}<span class="th-s">${kind}<span class="th-where">${esc(nrPages(r).join(', '))}</span></span><span class="th-tm">${esc(thAgo(at))}</span><span class="th-w">${esc(`${nrTitle(r)} · ${nrCount(r.notes.length)}`)}</span><span class="th-last nr-words${feed?.ask ? ' nr-asks' : ''}">${esc(words)}</span></button>${r.notes.filter((t) => tNoteState(t) === 'check').map((t) => `<div class="th-check"><span class="badge">to check</span><span class="small muted">Note ${r.pin.get(t.id)}</span><span class="grow"></span>${tShot(t, true)}${avShowMe.to(t) ? `<button type="button" class="ghost" data-tl-show="${esc(t.id)}">Show me</button>` : ''}</div>`).join('')}</li>`;
+}
+// The round's card: Task 2 of kit-939 opens it on the stage; here only the round is set open
+function nrOpen(key) {
+  NR.open = key;
+  tlDraw();
+}
+/* note-rounds end */
 // The note Show me is opening ({ id, gone }), for the one open that follows: no head carries it, so a reload or
 // Back opens the artifact on its first page.
 let SHOW_NOTE = null;
@@ -14641,7 +14746,16 @@ const TH_TITLES = { supervisor: "The supervisor's own terminal", shell: "A shell
 const tState = (t) => (t.ready || tNoteState(t) === 'check' ? 'ready' : t.waiting === 'owner' ? 'you' : t.waiting === 'session' ? 'with' : 'wait');
 function tCounts(threads) {
   const c = { open: 0, you: 0, ready: 0, wait: 0, with: 0 };
-  for (const t of threads) if (t.status === 'open') { c.open++; c[tState(t)]++; }
+  // an artifact note's round counts once (kit-939, kit-938's rule): its most pressing state, ready over you over wait over with
+  const rounds = new Map();
+  for (const t of threads) {
+    if (t.status !== 'open') continue;
+    const k = typeof nrKey === 'function' ? nrKey(t) : null, s = tState(t);
+    if (!k) { c.open++; c[s]++; continue; }
+    const was = rounds.get(k);
+    if (!was || NR_ORDER[s] < NR_ORDER[was]) rounds.set(k, s);
+  }
+  for (const s of rounds.values()) { c.open++; c[s]++; }
   return c;
 }
 // The Inbox button's thread count: one class for the most pressing state, its number and its words.
@@ -14665,6 +14779,10 @@ const thGone = (t) => (t.subject?.kind === 'item' && !tlHome(t.subject)) || tlRo
 // feedThread's), also its key, the kind "Thread", one line under the title (ask: the blue "Asks you" line), an open
 // ask's thread marked the owner's move; a resolved one has no mark, as without it.
 function thRow(t, nums, feed = null) {
+  // an artifact note (kit-939): its round's one row, in every list, drawn for the note that stands for it; nothing for
+  // the others (NR_NONE, which feedRows leaves out)
+  const nr = typeof nrKey === 'function' && nrKey(t) ? nrOf(t) : null;
+  if (nr) { const lead = nrLead(nr, t.status); return lead?.id === t.id ? nrRow(nr, lead, feed) : NR_NONE; }
   const st = t.status === 'open' ? (feed?.st ?? tState(t)) : null;
   const [cls, mw] = st ? TH_MARK[st] : [];
   const note = t.subject?.kind === 'artifact' && typeof tNoteState === 'function' ? tNoteState(t) : null;
@@ -14697,7 +14815,7 @@ function thListHtml() {
     : TL.threads.filter((t) => t.status === 'open').sort((a, b) => b.activity_at.localeCompare(a.activity_at));
   const nums = new Map(tPins(TL.threads).flatMap((g) => g.ids.map((id) => [id, g.n])));
   const body = !TL.have ? '<p class="empty">Reading the threads…</p>'
-    : rows.length ? `<ul class="thread-list" id="tl-list">${rows.map((t) => thRow(t, nums)).join('')}</ul>`
+    : rows.some((t) => thRow(t, nums) !== NR_NONE) ? `<ul class="thread-list" id="tl-list">${rows.map((t) => thRow(t, nums)).join('')}</ul>`
     : empty('None');
   return `<div id="ask-threads"></div>${body}`;
 }
@@ -15159,6 +15277,8 @@ function thBack() {
 function thOpenRow(id) {
   const t = TL.threads.find((x) => x.id === id);
   if (!t) return;
+  // a round's row (kit-939): the round's card, never the note's own
+  if (typeof nrKey === 'function' && nrKey(t) && document.querySelector(`#tl-list [data-nr-row][data-tl-open="${CSS.escape(id)}"]`)) return void nrOpen(nrKey(t));
   // the feed's place, for Back (kit-713), and th the filter's value
   if (tlInPanel(t)) { FEED.back = { filter: TH.th, scroll: $('th-body')?.scrollTop ?? 0, key: `thread:${id}` }; return void thGo({ th: TH.th || 'inbox', t: id, focus: true }); }
   const s = t.subject;
@@ -15710,7 +15830,7 @@ function feedRows(f) {
     const rows = [
       ...(o?.answered || []).map((q) => ({ key: `answered:${q.id}`, el: `a-${q.id}`, done: true, k: 'Question', at: q.answered_at, title: qplain(q.question, q.links), last: qDoneWords(q) })),
       ...kept.map((k) => ({ key: `kept:${k.id}`, href: `#lesson/${encodeURIComponent(k.id)}`, done: true, k: 'Lesson', at: (k.updates || []).filter((u) => u.status !== undefined).pop()?.at ?? k.created_at, title: k.plain || k.statement, last: 'Kept' })),
-      ...threads.filter((t) => t.status === 'resolved').sort((a, b) => (b.resolved_at || '').localeCompare(a.resolved_at || '')).slice(0, 50).map((t) => ({ key: `thread:${t.id}`, at: t.resolved_at, html: thRow(t, nums, { line: t.outcome || 'Resolved' }) })),
+      ...threads.filter((t) => t.status === 'resolved').sort((a, b) => (b.resolved_at || '').localeCompare(a.resolved_at || '')).slice(0, 50).map((t) => ({ key: `thread:${t.id}`, at: t.resolved_at, html: thRow(t, nums, { line: t.outcome || 'Resolved' }) })).filter((r) => r.html !== NR_NONE),
     ];
     return rows.sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')));
   }
@@ -15724,7 +15844,7 @@ function feedRows(f) {
   const ts = threads.filter((t) => t.status === 'open' && !(t.subject?.kind === 'item' && chats.has(t.subject.ref)));
   const mine = (t) => feedAsks(t).length > 0 || tState(t) === 'ready' || tState(t) === 'you';
   const byAct = (a, b) => b.activity_at.localeCompare(a.activity_at);
-  const tRows = [...ts.filter(mine).sort(byAct), ...ts.filter((t) => !mine(t)).sort(byAct)].map((t) => feedThread(t, nums));
+  const tRows = [...ts.filter(mine).sort(byAct), ...ts.filter((t) => !mine(t)).sort(byAct)].map((t) => feedThread(t, nums)).filter((r) => r.html !== NR_NONE);
   const goals = new Map((o?.goals || []).map((g) => [g.id, g.title]));
   const qRows = shown.map((q) => {
     const door = q.kind === 'one-way-door' || q.class === 'one-way-door';
