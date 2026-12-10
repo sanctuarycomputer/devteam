@@ -44,7 +44,14 @@ test('an open stack is never ended by re-stacking: a new dependency neither stac
     const wr = F.run(F.old, ['worker', T], S.SUP);
     assert.notEqual(wr.status, 0);
     assert.match(S.said(wr), /s-02-stacked is still stacked on b-01-base, which hasn't landed .*until the supervisor runs unstack s-02-stacked.*; nothing was started/);
-    assert.equal(JSON.parse(F.sup(['dashboard-data'])).tickets.find((t) => t.id === T)?.stacked_on?.ticket, B);
+    // the Board's cards read progress's rows: the pill's stacked_on is there
+    const dd = JSON.parse(F.sup(['dashboard-data']));
+    assert.equal(dd.tickets.find((t) => t.id === T)?.stacked_on?.ticket, B);
+    assert.equal(dd.progress.tickets.find((t) => t.id === T)?.stacked_on?.ticket, B, 'the Board card shows the stack');
+    // its branch gone too (no commits of its own left to say it isn't stackable): its move still doesn't stack it on C
+    const tw = S.wts[T];
+    F.g(['checkout', '-q', '--detach'], tw); F.g(['branch', '-D', `ticket/${T}`], tw); F.g(['push', '-q', 'origin', '--delete', `ticket/${T}`], tw);
+    assert.equal(moveOf(F, T)?.move, 'waits-for-ticket', 'its move waits; it is not a start on C');
     // C merges: T has no unmerged dependency, and still doesn't build or merge while on B
     F.sup(['merge', C, '--no-gates']);
     assert.match(JSON.parse(F.sup(['ready', '--json'])).waiting.find((w) => w.id === T)?.why ?? '', /still stacked on b-01-base/);
