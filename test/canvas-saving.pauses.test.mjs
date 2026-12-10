@@ -11,6 +11,9 @@ import { request, shapeErrors, startCanvasFake } from './lib/canvas-fake.mjs';
 import { ART, WAIT, board as shared, check, client, closeAll, draw, heard, join, person, project, sleep, until } from './lib/canvas-saving-fixture.mjs';
 
 const board = () => shared('canvas-saving-pauses');
+// the code a page is closed with, or 'open' if it is still open after `ms` (kit-1447: a limit taken away fails
+// its own assertion, not the test's timeout)
+const closedWithin = (c, ms = WAIT) => { let t; return Promise.race([c.closed, new Promise((r) => { t = setTimeout(() => r('open'), ms); })]).finally(() => clearTimeout(t)); };
 
 check('saving pauses, and welcome says so, while something else is staged, the worktree is gone or canvas.json is someone else\'s; the edits outlive the last page', async () => {
   const B = await board();
@@ -155,7 +158,7 @@ check('a page within its rate stays open when the server stood still; one over i
   assert.equal(end?.ack?.seq, 40, `every edit applied, the page still open (${JSON.stringify(end)})`);
   await sleep(6500); // what the stall allowed has run out
   c.raw(Buffer.concat(Array.from({ length: 120 }, () => c.build(Buffer.from('{"t":"x"}')))));
-  assert.equal(await c.closed, 1008, '120 at once, with no stall');
+  assert.equal(await closedWithin(c), 1008, '120 at once, with no stall');
   // a stall with the page silent: what it allowed is spent by a burst, and not given again the next second
   const d = await join(B.url, 'stall', person('p-ana', 'Ana'));
   process.kill(B.dash.p.pid, 'SIGSTOP');
@@ -164,7 +167,7 @@ check('a page within its rate stays open when the server stood still; one over i
   burst(110);
   assert.equal(await Promise.race([d.closed, sleep(1200).then(() => 'open')]), 'open', '110 at once, just after the stall');
   burst(120);
-  assert.equal(await d.closed, 1008, '120 more a second later: the stall\'s share was spent');
+  assert.equal(await closedWithin(d), 1008, '120 more a second later: the stall\'s share was spent');
 });
 
 check('a git that never answers holds up no page\'s document', async () => {
