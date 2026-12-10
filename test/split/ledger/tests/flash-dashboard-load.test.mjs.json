@@ -1,7 +1,7 @@
 {
   "file": "test/flash-dashboard-load.test.mjs",
   "ticket": "kit-1450-apps-port-flash-hub",
-  "sha256": "3a16bc2f5c8c293e2ce9a401f76a242f92199d1f8c53e57fb46d843b36377bfe",
+  "sha256": "a33a99726d0f571394050b4882b62bf3086fd1f2baadc97986ba52f1aadf3b8b",
   "source_sha256": "3462d3fc7fe690daf82cfd7f4b30b914d6acd4f9d87e5efa357c18d8bf8c9877",
-  "note": "kit-1450: kit-731's test with its index.html reads reading the app's index.html page (views but canvas and design-system, and lib; className= read as class=; their CSS and shared's), the poll hook keyed on f === window.load (the built app minifies the name), and A3's draw failure raised by render's first write (#title's textContent), since drawOrHold calls its imported render, not window.render; every assert as kit-731's."
+  "note": "kit-1450: kit-731's test with its index.html reads reading the app's index.html page (the dashboard's src but the canvas's and design system's pages and shared/ui's specimens, task-2 F2; className= read as class=; the same files' CSS), the poll hook keyed on f === window.load (the built app minifies the name), and A3's draw failure raised by render's first write (#title's textContent), since drawOrHold calls its imported render, not window.render; every assert as kit-731's. Before: kit-1450: kit-731's test with its index.html reads reading the app's index.html page (views but canvas and design-system, and lib; className= read as class=; their CSS and shared's), the poll hook keyed on f === window.load (the built app minifies the name), and A3's draw failure raised by render's first write (#title's textContent), since drawOrHold calls its imported render, not window.render; every assert as kit-731's."
 }

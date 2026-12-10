@@ -1,0 +1,7 @@
+{
+  "file": "test/hub-overview.switch.test.mjs",
+  "ticket": "kit-1450-apps-port-flash-hub",
+  "sha256": "3ed6a50cb50207319899beaf42b6e5f79e14cca2c381444baa0a46b967e90016",
+  "source_sha256": "bbe17351892357128a3fcbce3528504f32cb55372833ac61adc91e3dad4a5006",
+  "note": "kit-1450: the Chrome Park case is hub-overview's copy's, whole, with kit-1012's adaptations: the viewer's sign (VIEWER_UP, not index.html's VIEWER), beta's frame-ancestors refusal taken and asserted, the hub's tab brought to the front (d-20261210-191126329, m-20261210-210438253)."
+}
