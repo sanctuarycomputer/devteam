@@ -1543,6 +1543,15 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 .term-hint:empty { display: none; }
 .term-hint kbd { font: 11px var(--mono); border: 1px solid var(--line-2); border-radius: 4px; padding: 0 4px; color: var(--fg-2); }
 /* term-css end */
+/* terminal-paste-style start */
+/* a pasted image's note under the tab's screen (kit-692): one line, its words wrapping, a × that dismisses it */
+.term-paste-note { flex: none; display: flex; align-items: flex-start; gap: 8px; padding: 6px var(--panel-pad); border-top: 1px solid var(--line); font-size: 13px; color: var(--fg-2); overflow-wrap: anywhere; }
+.term-paste-note[hidden] { display: none; }
+.term-paste-note[data-kind="err"] { color: var(--red-fg, var(--red)); }
+.term-paste-note span { flex: 1; min-width: 0; }
+.term-paste-note button { flex: none; padding: 0 6px; line-height: 1.4; }
+.term-paste-note:not([data-kind="err"]) button { display: none; }
+/* terminal-paste-style end */
 /* qt-tabs-css start */
 /* Terminal's Supervisor | Shell (kit-712): a sub tab bar drawn as the segmented control (one border, 28px tabs
    sharing the width, the selected one on --well, no underline, no transition); the tab panel under it a flex column
@@ -16370,7 +16379,7 @@ async function termPump(w) {
   if (s.inflight || !s.queue.length) return;
   const item = s.queue.shift();
   s.inflight = true;
-  const body = { which: w, pane: s.screen?.pane, page: TERM.page, seq: ++s.seq, ...(item.data ? { data: termHex(item.data) } : { paste: item.paste }), token: TERM.token };
+  const body = { which: w, pane: item.pane ?? s.screen?.pane, page: TERM.page, seq: ++s.seq, ...(item.data ? { data: termHex(item.data) } : { paste: item.paste }), token: TERM.token };
   let r = null, j = null;
   try { r = await fetch(`/api/term/${w}/keys`, { method: 'POST', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); j = await r.json().catch(() => null); } catch { r = null; }
   s.inflight = false;
@@ -16378,9 +16387,14 @@ async function termPump(w) {
     if (j.taken) { const b = item.data; s.own = b && (b[b.length - 1] === 0x0d || b[b.length - 1] === 0x03) ? 'done' : 'open'; }
     s.err = '';
     termScreen(w, j);
+    item.done?.(true, r, j);
     return void termPump(w);
   }
+  // a paste waiting behind it is told it was dropped (kit-692), so it can say its stored path
+  const dropped = s.queue;
   s.queue = [];
+  item.done?.(false, r, j);
+  for (const d of dropped) d.done?.(false, r, j);
   s.err = termWords(r, j);
   if (r?.status === 403 && j?.why) { TERM.why = j.why; TERM.token = null; thDraw(); termRedraw(); }
   // the pane moved or went: read it again now
@@ -16478,6 +16492,124 @@ if (!VIEWER) {
   matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { for (const w of TERM_IDS) if (termTab(w).term) termTab(w).term.options.theme = termTheme(); });
 }
 /* term-js end */
+/* terminal-paste start */
+// An image pasted in the side panel's Supervisor or Shell tab (kit-692; design paste-images-from-the-clipboard-
+// into-ter.md, The side panel's Supervisor and Shell tabs): stored by POST /upload, then its path typed into the
+// pane the tab showed at the paste, as one paste post of terminal@1 through the tab's own key queue (one post in
+// flight, never retried, no Enter). The rules are kit-691's pasteRules and pasteFiles. The page reads the
+// clipboard only in the owner's own paste: nothing here calls navigator.clipboard.
+const TPASTE_DONE = 'Pasted. In Claude Code, images arrive as attachments.';
+const TPASTE_MS = 5000;
+// uploads go one paste at a time, in the order pasted
+let tpasteChain = Promise.resolve();
+// A path as the gateway's dropPaste quotes it (cloud/gateway.mjs shellQuote): bare when it is only safe
+// characters, else in single quotes.
+const tpasteQuote = (p) => (/^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`);
+// The note under the tab's screen: 'busy' while it uploads, 'done' (goes after 5 s or a click), or 'err' (stays
+// until its × or the next paste, so a stored path can be copied).
+function tpasteNote(w, text, kind) {
+  const s = termTab(w);
+  if (!s.box) return;
+  let n = s.box.querySelector(':scope > .term-paste-note');
+  if (!n) {
+    n = document.createElement('div');
+    n.className = 'term-paste-note';
+    n.setAttribute('role', 'status');
+    n.innerHTML = '<span></span><button type="button" class="ghost" data-term-paste-close aria-label="Dismiss">×</button>';
+    n.querySelector('button').addEventListener('click', () => tpasteNote(w, '', ''));
+    s.box.insertBefore(n, s.box.querySelector(':scope > .term-hint'));
+  }
+  clearTimeout(n.timer);
+  n.querySelector('span').textContent = text;
+  n.dataset.kind = kind;
+  n.hidden = !text;
+  if (kind === 'done') n.timer = setTimeout(() => { if (n.dataset.kind === 'done') tpasteNote(w, '', ''); }, TPASTE_MS);
+}
+// a click anywhere takes a done note away
+document.addEventListener('click', () => { for (const w of TERM_IDS) if (termTab(w).box?.querySelector(':scope > .term-paste-note[data-kind="done"]:not([hidden])')) tpasteNote(w, '', ''); }, true);
+// One file to POST /upload (kit-170), with its progress; { path } or { why } in the drop's words (kit-171's reasonOf).
+function tpasteUpload(file, progress) {
+  return new Promise((done) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', `/upload?name=${encodeURIComponent(file.name)}`);
+    x.upload.onprogress = (ev) => progress(ev.loaded);
+    x.onload = async () => {
+      if (x.status >= 200 && x.status < 300) {
+        let j = null;
+        try { j = JSON.parse(x.responseText); } catch {}
+        return void done(j && typeof j.path === 'string' ? { path: j.path } : { why: `HTTP ${x.status}` });
+      }
+      let why = `HTTP ${x.status}`;
+      try { why = await reasonOf(new Response(x.responseText, { status: x.status })); } catch {}
+      done({ why });
+    };
+    x.onerror = x.onabort = () => done({ why: ATT_CUT });
+    x.send(file);
+  });
+}
+// A refused post's words, as the note ends them: the pane that changed in its own words, else termWords'.
+const tpasteWhy = (r, j) => (r?.status === 423 ? 'the pane changed' : termWords(r, j).replace(/^./, (c) => c.toLowerCase()));
+// One paste, after the ones before it: its images named and redrawn (pasteFiles), uploaded one at a time, then
+// their paths as one paste post to the tab and pane bound at the paste.
+async function tpasteRun(job) {
+  const { w } = job;
+  const notes = job.note ? [job.note] : [];
+  const { files, note } = await pasteFiles(job.images, job.at);
+  if (note) notes.push(note);
+  const total = files.reduce((n, f) => n + f.size, 0) || 1;
+  const words = files.length > 1 ? `Pasting ${files.length} images…` : 'Pasting image…';
+  let sent = 0;
+  const paths = [];
+  for (const f of files) {
+    tpasteNote(w, `${words} ${Math.floor((sent * 100) / total)}%`, 'busy');
+    const r = await tpasteUpload(f, (n) => tpasteNote(w, `${words} ${Math.min(99, Math.floor(((sent + n) * 100) / total))}%`, 'busy'));
+    sent += f.size;
+    if (r.path) paths.push(r.path);
+    else notes.push(r.why);
+  }
+  if (!paths.length) return void tpasteNote(w, notes.join(' '), 'err');
+  const text = paths.map(tpasteQuote).join(' ');
+  tpasteNote(w, `${words} 100%`, 'busy');
+  await new Promise((settled) => {
+    termTab(w).queue.push({
+      paste: text, pane: job.pane,
+      done: (ok, r, j) => {
+        if (ok) tpasteNote(w, [TPASTE_DONE, ...notes].join(' '), notes.length ? 'err' : 'done');
+        // no answer at all: the post may have been typed before the connection went, so the note says it may have
+        else if (!r) tpasteNote(w, [`Stored at ${text}. The dashboard didn't answer, so it may or may not have been typed: look at the screen before pasting it again.`, ...notes].join(' '), 'err');
+        else tpasteNote(w, [`Stored at ${text}, but not sent: ${tpasteWhy(r, j)}`, ...notes].join(' '), 'err');
+        settled();
+      },
+    });
+    termPump(w);
+  });
+}
+// The paste, caught in the capture phase before xterm.js's own handler (term-js's screen listener): an image (P2,
+// P2b) or other files alone (P3) are taken from the browser, so no clipboard text is typed; text (P1) and an empty
+// paste (P4) are left to it, as today. Only on a tab whose keys are on: the tab and its pane are bound here.
+document.addEventListener('paste', (e) => {
+  const box = e.target?.closest?.('.term-box[data-term]');
+  const w = box?.dataset.term;
+  if (!box || !isTermTab(w) || termTab(w).box !== box || !termKeysOn(w)) return;
+  const r = pasteRules(e.clipboardData);
+  if (r.take === 'text' || (r.take === 'none' && !r.note)) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  if (!r.images.length) return void tpasteNote(w, r.note, 'err');
+  const job = { w, pane: termTab(w).screen.pane, images: r.images, note: r.note, at: new Date() };
+  tpasteNote(w, `${r.images.length > 1 ? `Pasting ${r.images.length} images…` : 'Pasting image…'} 0%`, 'busy');
+  tpasteChain = tpasteChain.then(() => tpasteRun(job)).catch(() => {});
+}, true);
+// Ctrl+V on Windows and Linux: xterm.js types it as ^V and prevents the browser's paste. Stopped here, before
+// xterm.js sees it, and never prevented, so the browser pastes. keyCode follows the keyboard's layout, as the
+// browser's own shortcut does. A Mac's Cmd+V already pastes, and its Ctrl+V stays ^V. Shift+Insert needs nothing:
+// xterm.js 5.5 neither types nor prevents it. Ctrl+Shift+V is the browser's Paste and Match Style: text only.
+const TPASTE_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
+document.addEventListener('keydown', (e) => {
+  if (TPASTE_MAC || e.altKey || e.metaKey || !e.ctrlKey || e.keyCode !== 86) return;
+  if (e.target?.closest?.('.term-box[data-term] .term-screen')) e.stopPropagation();
+}, true);
+/* terminal-paste end */
 
 // Not under someone mid-action: a redraw replaces the controls it draws, so typing, an IME
 // composition, an open select or file picker, a press not yet released (the click would land on
