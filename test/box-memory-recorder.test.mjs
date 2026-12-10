@@ -77,7 +77,7 @@ async function startHub(t, { proc = PROC, cgroup = CGROUP, roots = [], file = nu
   if (file !== null) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, file); }
   const e = { ...process.env, HOME: home, DEVTEAM_HUB_PORT: String(port), DEVTEAM_PORT_BASE: String(PORTS + 50), DEVTEAM_PROC: proc, DEVTEAM_CGROUP: cgroup, DEVTEAM_MEMINFO: NOWHERE, ...env };
   for (const k of ['DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_RUN', 'DEVTEAM_HOME', 'DEVTEAM_IMAGE_HUB', 'TMUX', 'TMUX_PANE']) delete e[k];
-  if (record) delete e.DEVTEAM_MEMORY_RECORD;
+  if (record) e.DEVTEAM_MEMORY_RECORD = 'on';
   for (const [k, v] of Object.entries(e)) if (v === undefined) delete e[k];
   const p = spawn(process.execPath, [SCRIPT, 'hub'], { cwd: home, env: e, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   // a watcher holding a pipe from this process ends the hub's group if this process dies first (a
@@ -696,7 +696,7 @@ test('C4g: a hub that takes the port late (another held it) still records (plan-
   t.after(() => (closed ? undefined : new Promise((r) => holder.close(r))));
   const home = newHome();
   const e = { ...process.env, HOME: home, DEVTEAM_HUB_PORT: String(port), DEVTEAM_PORT_BASE: String(PORTS + 50), DEVTEAM_PROC: NOWHERE, DEVTEAM_CGROUP: CGROUP, DEVTEAM_MEMINFO: NOWHERE, DEVTEAM_HUB_RETRY_MS: '200' };
-  for (const k of ['DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_RUN', 'DEVTEAM_HOME', 'DEVTEAM_IMAGE_HUB', 'TMUX', 'TMUX_PANE', 'DEVTEAM_MEMORY_RECORD']) delete e[k];
+  for (const k of ['DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_RUN', 'DEVTEAM_HOME', 'DEVTEAM_IMAGE_HUB', 'TMUX', 'TMUX_PANE']) delete e[k]; e.DEVTEAM_MEMORY_RECORD = 'on';
   const p = spawn(process.execPath, [SCRIPT, 'hub'], { cwd: home, env: e, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   // the same watcher as startHub's: a test process killed outright leaves no hub behind (plan-2 P2-3)
   const w = spawn(process.execPath, ['-e', HUB_WATCH, String(p.pid)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });

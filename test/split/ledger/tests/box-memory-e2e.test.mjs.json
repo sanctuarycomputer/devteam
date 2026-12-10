@@ -1,6 +1,6 @@
 {
   "file": "test/box-memory-e2e.test.mjs",
-  "ticket": "kit-756-memory-day-under-cap",
-  "sha256": "52ad461b2bcc4f6fee04fe12cceadfc5b86fb49b3968eefd43137b38b25f2094",
-  "source_sha256": "422c01218c27c8859370cc578c860017ed2fa6a51c0686f2c2dceb3fd11cbe74"
+  "ticket": "kit-337-memory-record-sweeps",
+  "sha256": "8ab76522dae1ba1c5b7d398a3f37241bf8eac34f126127e7020f7673f694f4f2",
+  "source_sha256": "7ea32b13de030b8503e058ac6cbc199c7f1700e617a96aad4bc1d8aca4371d7a"
 }
