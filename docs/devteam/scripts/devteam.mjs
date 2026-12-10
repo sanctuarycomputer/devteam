@@ -29165,8 +29165,15 @@ function collectMetrics(since, reviewsSince = 0) {
   }
   // lesson-unkept: a candidate is the supervisor's to accept or retire (supervisor.md §4), and only
   // orient lists it, so one nobody judged never reaches a prompt: a fleet's retro found ten that had
-  // sat as candidates for weeks. One sent to the owner waits on them, and raises nothing here.
-  for (const k of logObjects('knowledge').filter((x) => x.status === 'candidate' && !forOwner(x) && now - Date.parse(x.created_at) > LESSON_UNKEPT_HOURS * 3600000)) add('medium', 'lesson-unkept', k.id, `a ${k.kind ?? 'knowledge'} candidate for ${Math.floor((now - Date.parse(k.created_at)) / 3600000)} h: no prompt carries it until it is accepted`, `judge it: knowledge set ${k.id} --status accepted if its evidence holds, else --status retired (supervisor.md §4)`);
+  // sat as candidates for weeks. One finding for the fleet, as owner-unread is, so forty candidates are
+  // one observation and one orient signal, not forty that outlive the judging; an ack lasts its window
+  // and the ack budget, so it can't keep a lesson that goes stale later quiet for good. One sent to the
+  // owner waits on them and counts for nothing here. (One about a call only the owner makes never
+  // reads as the supervisor's candidate: the fold ignores it unless it was sent to them.)
+  {
+    const stale = logObjects('knowledge').filter((x) => x.status === 'candidate' && !forOwner(x) && now - Date.parse(x.created_at) > LESSON_UNKEPT_HOURS * 3600000).sort(byTime);
+    if (stale.length) add('medium', 'lesson-unkept', 'knowledge', `${stale.length} candidate${stale.length === 1 ? '' : 's'} unjudged, the oldest for ${Math.floor((now - Date.parse(stale[0].created_at)) / 3600000)} h: ${stale.slice(0, 5).map((k) => k.id).join(', ')}${stale.length > 5 ? ', …' : ''}; no prompt carries one until it is accepted`, `judge each (knowledge --status candidate): knowledge set <id> --status accepted if its evidence holds, else --status retired (supervisor.md §4)`);
+  }
   // log-unsynced: run/log's lines past what origin holds by over a day, kept on this disk alone
   const lu = logUnsynced();
   if (lu) add('medium', 'log-unsynced', 'log-sync', `run/log's newest line is ${lu.hours} h past ${lu.from ? lu.from : `the log's first line (${lu.held}), and it has never been synced`}: those lines are on this machine's disk alone`, `run devteam.mjs log-sync now, and in every tick after (supervisor.md §3 step 12); it clears once the push lands`);
