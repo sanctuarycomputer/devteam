@@ -583,11 +583,13 @@ test('paste e2e page gone: an owner\'s post whose page has gone before the box a
   const B = await theBox();
   const beta = `beta.${B.host}`;
   const n = B.late.asked.length;
-  // the browser's connection, as the gateway's server holds it
+  // the browser's connection, as the gateway's server holds it: found by its port, since Chrome's pages from the
+  // tests before may open connections of their own at any time
   const all = sockets.get(B.g.server);
-  const before = new Set(all);
   const c = http.request({ host: '127.0.0.1', port: B.port, agent: false, method: 'POST', path: '/api/thread-say', setHost: false, headers: { host: beta, origin: `http://${beta}`, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', cookie: `devteam_session=${B.owner}` } });
   c.on('error', () => {});
+  let localPort = null;
+  c.on('socket', (x) => x.once('connect', () => { localPort = x.localPort; }));
   // an answer before the relay is a refusal: kept, for the failure's words
   let early = null;
   c.on('response', (x) => { const b = []; x.on('data', (d) => b.push(d)); x.on('end', () => { early = `${x.statusCode} ${Buffer.concat(b)}`; }); });
@@ -596,7 +598,8 @@ test('paste e2e page gone: an owner\'s post whose page has gone before the box a
   assert.equal(early, null, 'the gateway relayed the post, not answered it');
   const { q, r } = B.late.asked[n];
   assert.ok(q.headers['x-devteam-gateway-sig'], `the owner's turn, signed by the gateway: ${J(Object.keys(q.headers))}`);
-  const mine = [...all].filter((x) => !before.has(x));
+  await until(() => localPort !== null && [...all].some((x) => x.remotePort === localPort), 'the browser\'s connection, at the gateway');
+  const mine = [...all].filter((x) => x.remotePort === localPort);
   assert.equal(mine.length, 1, 'the browser\'s one connection');
   c.destroy();
   await until(() => mine[0].destroyed && !all.has(mine[0]), 'the gateway saw the browser go');
@@ -616,5 +619,10 @@ test('paste e2e page gone: every pipeline in the gateway goes through its guard 
   assert.equal(calls.length, 1, `one pipeline call, in pipeQuiet: ${J(calls)}`);
   const body = src.slice(src.indexOf('function pipeQuiet(src, dest) {'), src.indexOf('\n}\n', src.indexOf('function pipeQuiet(src, dest) {')));
   assert.ok(body.includes('if (dest.destroyed) { src.destroy(); return; }'), `pipeQuiet starts no pipeline into a destroyed stream: ${body}`);
-  assert.ok((src.match(/\bpipeQuiet\(/g) ?? []).length >= 12, 'pipeQuiet at each of the eleven sites');
+  // each of the eleven sites, its source and destination as they were (spec S30), and no other use
+  const SITES = { 'pipeQuiet(ur, res);': 3, 'pipeQuiet(req, up);': 2, 'pipeQuiet(fs.createReadStream(file), res);': 1, 'pipeQuiet(fh.createReadStream(), res);': 1, 'pipeQuiet(up, socket);': 2, 'pipeQuiet(socket, up);': 2 };
+  const uses = src.split('\n').map((l) => l.trim()).filter((l) => !l.startsWith('//') && !l.startsWith('function pipeQuiet(')).flatMap((l) => l.match(/\bpipeQuiet\(.*?\);/g) ?? []);
+  const counted = {};
+  for (const u of uses) counted[u] = (counted[u] ?? 0) + 1;
+  assert.deepEqual(counted, SITES, 'pipeQuiet at each of the eleven sites, each (source, destination) as the site had it');
 });

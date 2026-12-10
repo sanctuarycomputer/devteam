@@ -102,8 +102,9 @@ import zlib from 'node:zlib';
 // A relay into a stream (a browser's response or socket, an upstream request) that may already be gone: a page that
 // closed while its answer was on the way. Node 24's pipeline throws (ERR_STREAM_UNABLE_TO_PIPE) when its destination
 // is already closed or destroyed, and at these sites, in event callbacks, nothing catches it; Node 22 only calls back.
-// So none is started: the source is let go instead. A response, request or socket is never closed before it is
-// destroyed, so destroyed alone is Node's test here.
+// So none is started: the source is let go instead. On what these sites pipe into (a server's response, a socket, an
+// upstream request made just before or with no agent) closed and destroyed turn true together, so destroyed alone is
+// Node's test here; a request handed back to a keep-alive agent is closed but not destroyed, and none is piped into.
 function pipeQuiet(src, dest) {
   if (dest.destroyed) { src.destroy(); return; }
   pipeline(src, dest, () => {});
