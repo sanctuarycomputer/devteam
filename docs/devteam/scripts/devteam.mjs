@@ -2831,6 +2831,21 @@ function fold(all) {
       ignored.push({ line: l, why: 'the question has no default' });
       continue;
     }
+    // kit-761: the supervisor moves a thread's subject (the owner's, at the owner's rank) only to what its reply in that
+    // thread made and named (made_in), from the subject it has now (subject_was), once per reply; else the whole line goes.
+    // From threads and turns alone, so the dashboard's reader, which folds only those and questions, folds it the same.
+    let moved = obj.type === 'thread' && 'subject' in l;
+    if (moved) {
+      const u = objects.get(l.made_in);
+      const ref = isObj(l.subject) && l.subject.kind === 'item' && typeof l.subject.ref === 'string' ? l.subject.ref : '';
+      const was = l.subject_was ?? null;
+      const why = !/^(goal|ticket|question):./.test(ref) ? 'a subject moves only to a goal, a ticket or a question'
+        : u?.type !== 'turn' || u.thread !== obj.id || u.created_by !== 'supervisor' ? "made_in is the supervisor's reply in this thread"
+        : !(Array.isArray(u.refs) && u.refs.includes(ref)) || !(u.created_at <= l.at) ? 'made_in names the new subject, before this line'
+        : (was === null ? !!obj.subject : !obj.subject || subjectKey(was) !== subjectKey(obj.subject)) ? 'subject_was is not the subject it has'
+        : obj.updates.some((x) => x.made_in === l.made_in) ? 'that reply moved the subject already' : null;
+      if (why) { ignored.push({ line: l, why: `kit-761: ${why}` }); continue; }
+    }
     const rank = RANK[cls];
     const changed = holdLine ? holdWith(holdLine) : {};
     for (const [k, val] of Object.entries(l)) {
@@ -2839,7 +2854,7 @@ function fold(all) {
       if (ENVELOPE.includes(k) || k.startsWith('__') || k === 'hold' || k === 'person' || (obj.type === 'goal' && holdKey(k)) || (notOwnTag && k === 'kit_lesson')) continue;
       // an order line's priority is the owner's answer, at the owner's rank; its approved stays the
       // supervisor's, so a later answer's approved still lands and is seen as used
-      const r = byOrder && k === 'priority' ? RANK.owner : rank;
+      const r = (byOrder && k === 'priority') || (moved && k === 'subject') ? RANK.owner : rank;
       if ((obj.__rank[k] ?? -1) > r) continue;
       // a question's rating as first asked, so its history can show what a later rate replaced
       if (obj.type === 'question' && QUESTION_RATING.includes(k) && !(k in (obj.__asked ??= {}))) obj.__asked[k] = obj[k];
