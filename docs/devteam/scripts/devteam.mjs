@@ -6253,9 +6253,10 @@ const windowLive = (name) => { const names = liveWindowNames(); return names ===
 // The parts lock of one repo (planning.md D4): held around reading the live holders fresh (the log and
 // tmux read again) and marking what takes parts (a build start's in-flight file, a phase line into a
 // code phase), so of two that race on one part exactly one goes.
+const PARTS_LOCKS = runPath('locks');
 function partsLock(repoName, fn) {
-  fs.mkdirSync(path.join(runDir, 'locks'), { recursive: true });
-  return withLock(path.join(runDir, 'locks', `parts-${slug(String(repoName))}`), () => { dropLogCache(); return fn(); }, { staleMs: 60000, waitMs: 60000 });
+  fs.mkdirSync(PARTS_LOCKS, { recursive: true });
+  return withLock(path.join(PARTS_LOCKS, `parts-${slug(String(repoName))}`), () => { dropLogCache(); return fn(); }, { staleMs: 60000, waitMs: 60000 });
 }
 const buildStartsInFlight = () => memo('build-starts-in-flight', () => new Set(startsInFlight().filter((f) => f.role === 'worker' && f.build !== false).map((f) => f.id)));
 // What refuses ticket release <id> (cmdTicket), and so what its move offers instead: the tickets
