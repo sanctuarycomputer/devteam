@@ -8,10 +8,15 @@
 // does when the app comes back (headless Chrome never hides a page by itself); a restore's pageshow likewise.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PORTS } from './lib/kit.mjs';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { PORTS, bareProject, kit, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
-import { defer, hello } from './lib/hub-overview-fixture.mjs';
-import { fixtureHub, freePorts, tabOf } from './lib/hub-overview-chrome-fixture.mjs';
+import { defer, hello, hubHtml } from './lib/hub-overview-fixture.mjs';
+import { fixtureHub, freePorts, listenOn, tabOf } from './lib/hub-overview-chrome-fixture.mjs';
 
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 };
 const HUB_PORT = PORTS + 2;
@@ -152,4 +157,55 @@ test('H3: counts a frame posted are dropped when the page is hidden, and after 3
   await p.ev('window.__restore()');
   await p.until('a draw after the restore', `window.__drawn > ${n}`);
   assert.equal(await p.ev(countsOf('alpha')), JSON.stringify({ q: '1', th: '' }), "H3b alpha's tab back at its list's 1 once its frame's counts are 30 s old");
+});
+
+test("F1: the dashboard posts the hub-counts only to the hub's origin it accepted", async () => {
+  const src = fs.readFileSync(path.join(kit, 'dashboard', 'index.html'), 'utf8');
+  const part = /\/\* hubCountsPost start \*\/([\s\S]*?)\/\* hubCountsPost end \*\//.exec(src)?.[1];
+  assert.ok(part, 'F1 index.html has the hubCountsPost part');
+  const posts = [...part.matchAll(/postMessage\(([^;]*)\)/g)].map((m) => m[1]);
+  assert.ok(posts.length > 0 && posts.every((a) => /,\s*HUB_ORIGIN\s*\)?\s*$/.test(a)), `F1 every postMessage there goes to HUB_ORIGIN: ${JSON.stringify(posts)}`);
+});
+
+// A real dashboard on a project of its own, framed by the real hub on the hub's loopback port (which the
+// dashboard's frame-ancestors names). The hub's list says 0 and never changes: only the frame can change the tab.
+async function dashFixture(t) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-fresh-'));
+  defer(t, () => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const env = { ...process.env, HOME: base, DEVTEAM_HUB_PORT: String(HUB_PORT), DEVTEAM_PORT_BASE: String(PORTS + 3), CLAUDE_CONFIG_DIR: path.join(base, 'claude'), CODEX_HOME: path.join(base, 'codex') };
+  for (const k of Object.keys(env)) if (k.startsWith('DEVTEAM_') && !['DEVTEAM_HUB_PORT', 'DEVTEAM_PORT_BASE'].includes(k)) delete env[k];
+  env.DEVTEAM_IMAGE_HUB = String(HUB_PORT);
+  for (const k of ['TMUX', 'TMUX_PANE']) delete env[k];
+  const root = bareProject(base, 'fresh');
+  const dt = (args, role = 'supervisor') => {
+    const r = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: root, env: role ? { ...env, DEVTEAM_ROLE: role } : env, encoding: 'utf8' });
+    assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  const ask = (q) => dt(['ask', '--question', q, '--recommendation', 'Yes', '--choices', '[{"label":"Yes"},{"label":"No"}]', '--stake', '1', '--urgency', '1']);
+  ask('Ship it?');
+  const { dash, port } = await dashboardOnFreePort(root, env);
+  defer(t, () => dash.stop());
+  const list = [hello('fresh', port, { root: fs.realpathSync(root), inbox: 0 })];
+  await listenOn(t, http.createServer((q, s) => {
+    const u = new URL(q.url, 'http://x');
+    if (u.pathname === '/') { s.writeHead(200, { 'content-type': 'text/html' }); return s.end(hubHtml()); }
+    if (u.pathname === '/instances.json') { s.writeHead(200, { 'content-type': 'application/json' }); return s.end(JSON.stringify({ hub: 1, kit: 'v0.57.0', instances: list })); }
+    s.writeHead(404, { 'content-type': 'application/json' });
+    s.end('{}');
+  }), HUB_PORT);
+  const p = await hubOpen(t, `http://127.0.0.1:${HUB_PORT}/#fresh`);
+  const origin = `http://127.0.0.1:${port}`;
+  await until(() => p.evIn(origin, "!!document.querySelector('main') && !document.querySelector('main.waiting')").catch(() => false), 'the dashboard drawn in its frame', 60000);
+  return { p, dt, ask, origin };
+}
+
+test("D1: a real dashboard in the hub's frame puts its Inbox and open threads on its tab, and the tab follows each change", CHROME, async (t) => {
+  const { p, dt, ask } = await dashFixture(t);
+  await p.until("D1 the tab at the dashboard's 1 open question, though the hub's list says 0", shows('fresh', 1), 30000);
+  // the owner starts a thread: one open, waiting on the supervisor
+  dt(['thread', 'new', 'A plain thread'], null);
+  await p.until("D2 the tab at the dashboard's 1 open thread", shows('fresh', 1, 1), 30000);
+  ask('And this?');
+  await p.until("D3 the tab at the dashboard's 2 open questions", shows('fresh', 2, 1), 30000);
 });
