@@ -598,11 +598,18 @@ test('C43: today\'s dashboard, which leaves a second load in one tab unanswered,
   t.after(() => chrome.close());
   const today = await pageServer({ route: '/', html: fs.readFileSync(path.join(root, 'docs/devteam/dashboard/index.html')) });
   t.after(() => today.close());
-  assert.equal(typeof await firstData(chrome, `${today.origin}/`, { loads: 2 }), 'number');
+  // Page.close is answered before Chrome drops the tab from its list (on the box it is still listed up to
+  // 91 ms after the answer, kit-1452), so one read of the list races the tab's own close. The query tab
+  // opens before the loads, and the list is read until no tab at the page's origin is in it, for at most
+  // 5 s: a tab really left open is still listed then.
   const q = await chrome.newPage();
+  const atOrigin = async () => (await q.send('Target.getTargets')).targetInfos.filter((x) => x.type === 'page' && x.url.startsWith(today.origin)).map((x) => x.url);
   let left;
-  try { left = (await q.send('Target.getTargets')).targetInfos.filter((x) => x.type === 'page' && x.url.startsWith(today.origin)).map((x) => x.url); }
-  finally { await q.send('Page.close').catch(() => {}); q.close(); }
+  try {
+    assert.equal(typeof await firstData(chrome, `${today.origin}/`, { loads: 2 }), 'number');
+    const end = Date.now() + 5000;
+    for (left = await atOrigin(); left.length && Date.now() < end; left = await atOrigin()) await new Promise((r) => setTimeout(r, 50));
+  } finally { await q.send('Page.close').catch(() => {}); q.close(); }
   assert.deepEqual(left, [], 'no tab at the page\'s origin is left');
 });
 
