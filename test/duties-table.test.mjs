@@ -80,6 +80,39 @@ test('a retro 9 days old, every 7 days: its row reads overdue by 2 days, on duti
   } finally { F.done(); }
 });
 
+test("a feature finished after the day's retro closed waits for the next date's retro: no duty:retro move before 00:00Z", () => {
+  const F = setup('retro-twice');
+  try {
+    const H = 3600000;
+    const today = iso(Date.now()).slice(0, 10);
+    const yesterday = iso(Date.now() - DAY).slice(0, 10);
+    const moves = () => JSON.parse(F.ok(['moves', '--json'])).moves.filter((m) => m.subject === 'duty:retro');
+    const midnight = Date.parse(`${today}T00:00:00Z`);
+    // yesterday's retro closed at 01:00 and a feature finished at 02:00: it went into today's retro,
+    // due from 00:00Z today, not owed since yesterday 02:00
+    F.hand({ type: 'observation', source: 'supervisor', kind: 'retro', subject: 'project', detail: 'retro', source_ref: `project/retros/${yesterday}.md`, refs: [] }, midnight - DAY + H);
+    F.merged('ops-05-export-csv', midnight - DAY + 2 * H, { feature: 'export', kind: 'fix' });
+    const [d] = moves();
+    assert.equal(d?.since, iso(midnight), `due since 00:00Z: ${JSON.stringify(moves())}`);
+    // today's retro closed 3 hours ago (its file is retros/<today>.md, one per UTC date); a feature finished since
+    F.hand({ type: 'observation', source: 'supervisor', kind: 'retro', subject: 'project', detail: 'retro', source_ref: `project/retros/${today}.md`, refs: [] }, Date.now() - 3 * H);
+    F.merged('ops-06-import-csv', Date.now() - H, { feature: 'import', kind: 'fix' });
+    const tomorrow = iso(Date.parse(`${today}T00:00:00Z`) + DAY);
+    const r = F.duties().retro;
+    assert.deepEqual([r.state, r.next_due], ['ok', tomorrow.replace(/\.\d{3}Z$/, 'Z')], `due at 00:00Z, not now: ${JSON.stringify(r)}`);
+    const due = F.dt(['retro', '--due']);
+    assert.equal(due.status, 1, due.text);
+    assert.match(due.out, new RegExp(`due at ${tomorrow.slice(0, 10)} 00:00Z, in the next date's retro`));
+    assert.deepEqual(moves(), [], 'no move owed before the date turns');
+    // the same feature after a retro whose file is yesterday's (closed past midnight): today's date is free, so it is due now
+    F.hand({ type: 'observation', source: 'supervisor', kind: 'retro', subject: 'project', detail: 'retro', source_ref: `project/retros/${yesterday}.md`, refs: [] }, Date.now() - 2 * H);
+    assert.match(F.ok(['retro', '--due']), /feature import finished/);
+    const [m] = moves();
+    assert.equal(m?.move, 'hold-retro', JSON.stringify(moves()));
+    assert.equal(Math.round((Date.now() - Date.parse(m.since)) / H), 1, 'due since the feature finished');
+  } finally { F.done(); }
+});
+
 test("a feature's spike doesn't reset research; a merged research spike does", () => {
   const F = setup('research');
   try {
