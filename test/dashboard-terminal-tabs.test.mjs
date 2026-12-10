@@ -816,3 +816,60 @@ test('terminal S3: lines that scroll off while the first history read is out joi
   // the read, asked from the older screen, meets the newer one: the 3 lines between join once
   await bufferIs(R, [...EARLY.slice(700), ...ROWS(1, 24), ...NEXT(3)], 'S3: lines that scrolled off during the first read join it once');
 });
+
+test('terminal S4: a screen that comes while a history read is out, with history held, is drawn after it and its lines join once', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' }, async (t) => {
+  const R = await open(t, { hash: '#overview?th=supervisor', fake: { history: EARLY, lines: ROWS(1, 24) } });
+  await R.soon(`${screenText()}.includes('screen 24')`, 'the screen drawn');
+  assert.ok(await wheelTo(R, 'early 0701'), 'S4: the first read shows early 0701');
+  await bufferIs(R, [...EARLY.slice(700), ...ROWS(1, 24)], 'S4: the first read held');
+  // history reads held: the screen scrolls 3 lines and its seam read goes out; 3 more scroll off while it is out
+  let release = null;
+  let held = new Promise((r) => { release = r; });
+  R.fr.hooks.delay = (p) => (p.endsWith('/history') ? held : 0);
+  R.fake.set({ history: [...EARLY, ...ROWS(1, 3)], lines: [...ROWS(4, 24), ...NEXT(3)] });
+  await R.soon(`termTab('supervisor').histBusy`, 'S4a: the seam read out');
+  R.fake.set({ history: [...EARLY, ...ROWS(1, 6)], lines: [...ROWS(7, 24), ...NEXT(6)] });
+  await R.soon(`termTab('supervisor').seamAgain`, 'S4a: the newer screen waiting');
+  R.fr.hooks.delay = () => 0;
+  release();
+  await bufferIs(R, [...EARLY.slice(700), ...ROWS(1, 24), ...NEXT(6)], 'S4a: a screen that came while the seam read was out is drawn after it, its lines once');
+  // an older read held at the top while 3 more scroll off: the screen waits for it, then joins once
+  held = new Promise((r) => { release = r; });
+  R.fr.hooks.delay = (p) => (p.endsWith('/history') ? held : 0);
+  const top = `termTab('supervisor').term.buffer.active.viewportY`;
+  for (const end = Date.now() + 20000; (await R.p.ev(top)) !== 0 && Date.now() < end; await sleep(150)) await wheel(R);
+  for (const end = Date.now() + 10000; !(await R.p.ev(`termTab('supervisor').histBusy`)) && Date.now() < end; await sleep(150)) await wheel(R);
+  await R.soon(`termTab('supervisor').histBusy`, 'S4b: the older read out');
+  R.fake.set({ history: [...EARLY, ...ROWS(1, 9)], lines: [...ROWS(10, 24), ...NEXT(9)] });
+  await R.soon(`termTab('supervisor').seamAgain`, 'S4b: the newer screen waiting');
+  R.fr.hooks.delay = () => 0;
+  release();
+  await bufferIs(R, [...EARLY.slice(232), ...ROWS(1, 24), ...NEXT(9)], 'S4b: a screen that came while the older read was out is drawn after it, its lines once');
+});
+
+test('terminal S5: at the history limit, a held top of repeated lines is found at its one true place, none doubled', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' }, async (t) => {
+  // 600 lines, then 40 the same, then 460: the first read holds the last 500, so its top is the 40 repeated lines
+  const A = Array.from({ length: 600 }, (_, i) => `a ${String(i + 1).padStart(4, '0')}`);
+  const SAME = Array(40).fill('~ same ~');
+  const B = Array.from({ length: 460 }, (_, i) => `b ${String(i + 1).padStart(3, '0')}`);
+  const HIST = [...A, ...SAME, ...B];
+  const R = await open(t, { hash: '#overview?th=supervisor', fake: { history: HIST, lines: ROWS(1, 24) } });
+  await R.soon(`${screenText()}.includes('screen 24')`, 'the screen drawn');
+  assert.ok(await wheelTo(R, '~ same ~'), 'S5: the first read shows the repeated lines');
+  await bufferIs(R, [...SAME, ...B, ...ROWS(1, 24)], 'S5: the first read held');
+  // at the limit, 3 scroll off and the 3 oldest drop while the page's screen reads are held: the older read meets
+  // numbers shifted by 3 that no screen told it of, and its held top matches at 4 places
+  let release = null;
+  const held = new Promise((r) => { release = r; });
+  R.fr.hooks.delay = (p) => (p.endsWith('/screen') ? held : 0);
+  await sleep(400);
+  R.fake.set({ history: [...HIST, ...ROWS(1, 3)].slice(3), lines: [...ROWS(4, 24), ...NEXT(3)] });
+  const top = `termTab('supervisor').term.buffer.active.viewportY`;
+  for (const end = Date.now() + 20000; (await R.p.ev(top)) !== 0 && Date.now() < end; await sleep(150)) await wheel(R);
+  const reads = R.term(/\/history$/).length;
+  for (const end = Date.now() + 10000; R.term(/\/history$/).length === reads && Date.now() < end; await sleep(150)) await wheel(R);
+  await R.soon(`!termTab('supervisor').histBusy`, 'S5: the older read answered');
+  R.fr.hooks.delay = () => 0;
+  release();
+  await bufferIs(R, [...A.slice(167), ...SAME, ...B, ...ROWS(1, 24), ...NEXT(3)], 'S5: the older read through a shift past repeated lines, none doubled');
+});

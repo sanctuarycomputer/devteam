@@ -16636,16 +16636,29 @@ function termHistDrop(w) { const s = termTab(w); s.hist = null; s.pre = null; s.
 // The held lines' first line number: `to` (the line after the last held) is the only number kept, in the newest
 // read's numbering, so a shift found by one read is never counted again by the next.
 const termHistTop = (h) => h.to - h.lines.length;
+// Where the held lines b[0, n) sit in the read a: the one place, -1 for none, -2 for more than one (a repeated run).
+const termOlderAt = (a, b, n) => { let p = -1; for (let i = a.length - n; i >= 0; i--) if (termSame(a, i, b, 0, n)) { if (p >= 0) return -2; p = i; } return p; };
 // A wheel up at the top: the lines above the oldest held (above the screen, the first time).
 async function termOlder(w) {
   const s = termTab(w), sc = s.screen, h = s.hist;
   if (!s.term || s.histBusy || h?.done || sc?.state !== 'live' || !termLive(w) || (h && h.pane !== sc.pane)) return;
-  const have = h ? Math.min(TERM_HIST.overlap, h.lines.length) : 0;
-  const before = h ? termHistTop(h) + have : sc.history_size;
-  const count = Math.min(TERM_HIST.count, before, TERM_HIST.keep - (h?.lines.length ?? 0) + have);
+  let have = h ? Math.min(TERM_HIST.overlap, h.lines.length) : 0, got = null, p = -1;
+  const ask = () => { const before = h ? termHistTop(h) + have : sc.history_size; return [before, Math.min(TERM_HIST.count, before, TERM_HIST.keep - (h?.lines.length ?? 0) + have)]; };
+  let [before, count] = ask();
   if (count <= have) { if (h) h.done = true; return; }
   s.histBusy = true;
-  const got = await termHistRead(w, before, count, sc.pane);
+  for (;;) {
+    got = await termHistRead(w, before, count, sc.pane);
+    if (!got || !h || s.hist !== h || s.screen?.pane !== sc.pane) break;
+    // the held first lines sit at the read's end, or higher by d when d lines dropped off the top since. A held top
+    // that repeats (a run of blank lines, say) matches at more than one place: read again with twice the held lines
+    // until one place is left; when no more fit, the older lines stop there (p stays -2), none doubled
+    p = termOlderAt(got, h.lines, have);
+    if (p !== -2 || have === h.lines.length) break;
+    have = Math.min(h.lines.length, have * 2);
+    [before, count] = ask();
+    if (count <= have) break;
+  }
   s.histBusy = false;
   // the owner's place, in rows from the buffer's end: lines written above it don't move it
   const b = s.term.buffer.active, fromEnd = b.length - b.viewportY;
@@ -16657,17 +16670,13 @@ async function termOlder(w) {
     s.full = true; s.at = fromEnd;
     // a newer screen drawn while it was out (no history held then, so no seam ran): its scrolled-off lines join now
     if (s.screen !== sc) s.seamAgain = true;
-  } else {
-    // the held first lines sit at the read's end, or higher by d when d lines dropped off the top since
-    let p = -1;
-    for (let at = got.length - have; at >= 0; at--) if (termSame(got, at, h.lines, 0, have)) { p = at; break; }
-    if (p < 0) termHistDrop(w);
-    else {
-      h.lines = got.slice(0, p).concat(h.lines);
-      h.to -= got.length - have - p;
-      h.done = termHistTop(h) === 0 || h.lines.length >= TERM_HIST.keep;
-      s.full = true; s.at = fromEnd;
-    }
+  } else if (p === -2) h.done = true;
+  else if (p < 0) termHistDrop(w);
+  else {
+    h.lines = got.slice(0, p).concat(h.lines);
+    h.to -= got.length - have - p;
+    h.done = termHistTop(h) === 0 || h.lines.length >= TERM_HIST.keep;
+    s.full = true; s.at = fromEnd;
   }
   if (s.seamAgain) { s.seamAgain = false; return void termSeam(w); }
   termPaint(w);
