@@ -14174,6 +14174,9 @@ function tlSessionDraw(t) {
   const badge = tlEl('tl-c-badge'), term = tlEl('tl-card')?.querySelector('[data-tl-term]'), spot = tlEl('tl-c-spot');
   if (!badge || !term || !spot) return;
   const named = t && !String(t.id).startsWith('pending-');
+  // the panel's This thread tab, once opened, is the open thread's: another thread's card moves it there, so its
+  // keys never go to a thread no longer open
+  if (named && TERM.sessionT && TERM.sessionT !== t.id) termSessionOf(t.id);
   const st = !named || !TL.sessions ? null : t.status === 'resolved' ? 'closed' : TL.sessions[t.id] ?? null;
   const words = st === 'closed' ? 'closed' : T_BADGE[st] ?? '';
   if (badge.textContent !== words) badge.textContent = words;
@@ -16516,13 +16519,15 @@ const TERM_MS = { every: 150, slow: 300, most: 2000, gone: 5000 };
 const TERM_DATA_MAX = 4096, TERM_BODY_MAX = 102400;
 const TERM_WIDE_KEY = 'devteam.threads.wide';
 const termPageId = () => { const a = new Uint8Array(18); crypto.getRandomValues(a); return btoa(String.fromCharCode(...a)).replace(/\+/g, '-').replace(/\//g, '_'); };
-const TERM = { token: null, why: null, pending: !VIEWER, asked: 0, page: termPageId(), hubHidden: false, hubOrigin: null, lib: null, shown: null, tabs: {}, sessionT: null };
+const TERM = { token: null, why: null, pending: !VIEWER, asked: 0, page: termPageId(), hubHidden: false, hubOrigin: null, lib: null, shown: null, tabs: {}, sessionT: null, sessionSeq: {} };
 // IT-2: the session tab shows thread t's session; another thread's starts afresh (its screen, its posts' seq)
+// (each thread's keys keep their own seq for this page, so going back to one never sends a seq the server took)
 function termSessionOf(t) {
   if (TERM.sessionT === t) return;
   const s = TERM.tabs.session;
-  if (s) { clearTimeout(s.timer); s.term?.dispose?.(); s.box?.remove(); delete TERM.tabs.session; }
+  if (s) { TERM.sessionSeq[TERM.sessionT] = s.seq; clearTimeout(s.timer); s.term?.dispose?.(); s.box?.remove(); delete TERM.tabs.session; }
   TERM.sessionT = t;
+  termTab('session').seq = TERM.sessionSeq[t] ?? 0;
 }
 // One tab's state: the last screen and its etag, the poll's interval and timer, the posts (seq, the one in flight,
 // the queue), whether this page's own last taken post left the owner's line open (own: 'open' | 'done' | null), the

@@ -19,6 +19,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { PORTS, freePort, hasTmux, startDashboard, threadsFixture, until, write } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { fakeApp } from './lib/dashboard-page.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const J = JSON.stringify;
@@ -76,7 +77,11 @@ function request(port, host, method, route, { body, cookie = '', origin = null }
   });
 }
 
-test('IT-2 lane: a shift-click in the viewer, sent from the composer through the gateway, reaches the thread\'s session as its prefix; a second, in another artifact, re-points it', { skip: !hasTmux ? 'needs tmux' : canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 300000 }, async (t) => {
+// On CI's Node 22+ it never skips (as test/browser-dialogs.test.mjs): a runner without tmux or Chrome fails it
+const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
+const cant = !hasTmux ? 'needs tmux' : canDrive ? null : 'needs Chrome and a Node with WebSocket';
+test('IT-2 lane: a shift-click in the viewer, sent from the composer through the gateway, reaches the thread\'s session as its prefix; a second, in another artifact, re-points it; --shot draws it; a preview, a ticket card and the dashboard each type their subject', { skip: cant && !mustRun ? cant : false, timeout: 420000 }, async (t) => {
+  if (cant) assert.fail(`${cant}: on CI this test runs, never skips`);
   const later = cleanup(t);
   const F = threadsFixture('it2-lane');
   later(() => { spawnSync('tmux', ['kill-server'], { env: F.env({}) }); F.done(); });
@@ -91,16 +96,23 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
   const txt = fs.readFileSync(sf, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const sj = JSON.parse(m[1]);
-  Object.assign(sj, { owner_sessions: true, agent_command: agent, session_max_live: 3 });
+  Object.assign(sj, { owner_sessions: true, agent_command: agent, session_max_live: 8 });
   delete sj.resume_command;
   fs.writeFileSync(sf, txt.replace(m[1], () => JSON.stringify(sj, null, 2)));
   F.g(['add', '-A', 'docs'], F.old);
   F.g(['commit', '-qm', 'artifacts viewer-a and viewer-b; a session per thread'], F.old);
+  // a ticket, for its card on the Board
+  const TICKET = 'lane-01-card';
+  F.sup(['ticket', 'add', TICKET, '--json', J({ title: 'The card to point at', feature: 'chores', component: 'lane', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['web/**'], done_when: ['its test passes'], notes: 'n' })]);
+  // a running app, a preview on the box: served on its own name by the gateway, its lens framing the app
+  const app = await fakeApp();
+  later(() => app.close());
   F.g(['push', '-q', 'origin', 'main'], F.old);
   const typed = () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : '');
 
   // the box: a stand-in hub listing the project, the gateway, the owner's claim
-  const hub = http.createServer((q, s) => { q.resume(); s.writeHead(200, { 'content-type': 'application/json' }); s.end(J({ hub: 1, instances: [{ devteam: 1, name: 'alpha', root: F.old, port: DASH }] })); });
+  const listed = { previews: [] };
+  const hub = http.createServer((q, s) => { q.resume(); s.writeHead(200, { 'content-type': 'application/json' }); s.end(J({ hub: 1, instances: [{ devteam: 1, name: 'alpha', root: F.old, port: DASH, previews: listed.previews }] })); });
   await listen(hub, HUB);
   later(() => closeAll(hub));
   const gw = await freePort();
@@ -126,7 +138,10 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
   // the project's dashboard on the box, behind the gateway, its key the gateway's own
   const pub = path.join(F.base, 'thread-key.pub');
   fs.writeFileSync(pub, g.threadPublicKey());
-  const BOX = { DEVTEAM_PUBLIC_URL: publicUrl, DEVTEAM_GATEWAY_THREAD_KEY: pub };
+  const BOX = { DEVTEAM_PUBLIC_URL: publicUrl, DEVTEAM_GATEWAY_THREAD_KEY: pub, DEVTEAM_PREVIEWS: '1' };
+  const pname = /preview (\S+) /.exec(F.sup(['preview', String(app.port), '--label', 'Checkout']))?.[1];
+  assert.ok(pname, 'the preview named');
+  listed.previews = [{ name: pname, port: app.port, label: 'Checkout', project: 'alpha', session: 'supervisor' }];
   const d = startDashboard(F.old, F.env({ ...BOX, DEVTEAM_ACCOUNTS_MS: '3600000' }), ['--port', String(DASH)]);
   later(() => d.stop());
   await until(() => /dashboard on http/.test(d.out()) || d.p.exitCode !== null, 'the dashboard');
@@ -144,7 +159,8 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
   await p.send('Network.enable');
   await p.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   const [cn, cv] = owner.split('=');
-  await p.send('Network.setCookie', { name: cn, value: cv, url: `http://${alpha}/` });
+  // the owner's session on the project's name and the preview's (as the gateway's Domain cookie is, on the box)
+  for (const h of [alpha, `${pname}.${host}`]) await p.send('Network.setCookie', { name: cn, value: cv, url: `http://${h}/` });
   // what the frames' pages say about where their elements are (the lens's words), and the page's polls fast
   await p.send('Page.addScriptToEvaluateOnNewDocument', { source: "(() => { if (window !== top) return; window.__own = []; addEventListener('message', (e) => { if (e.data && e.data.own === 'at') window.__own.push(e.data); }); const si = window.setInterval; window.setInterval = (f, ms, ...r) => si(f, ms === 10000 ? 300 : ms, ...r); })()" });
   const soon = async (expr, what, ms = 30000) => { const end = Date.now() + ms; let last; for (;;) { try { const x = await p.ev(expr); if (x) return x; } catch (e) { last = e; } if (Date.now() > end) assert.fail(`timed out: ${what}${last ? `; last: ${last.message}` : ''}; the dashboard said: ${d.out().slice(-800)}`); await new Promise((r) => setTimeout(r, 100)); } };
@@ -188,6 +204,13 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
   // 2. the thread open, the session live: a shift-click in viewer-b puts a spot chip in the composer
   await soon(`TL.open === ${J(T)} && TL.sessions && ${J(T)} in TL.sessions`, 'the thread open, its session known to the page');
   await soon(`['live', 'working', 'starting'].includes(TL.sessions[${J(T)}]) && !document.getElementById('tl-c-badge').hidden`, "the thread's badge says its session is live");
+  // the words the card draws for each state the hello can give (a fixture's, set and drawn in one go, so the
+  // page's own poll can't come between), and closed for a resolved thread
+  const drawn = await p.ev(`(() => { const t = TL.threads.find((x) => x.id === ${J(T)}); const had = TL.sessions, st = t.status; const out = {};
+    for (const s of ['none', 'starting', 'working', 'asking', 'live', 'asleep']) { TL.sessions = { ...had, [t.id]: s }; tlDraw(); const b = document.getElementById('tl-c-badge'); out[s] = b.hidden ? null : b.textContent; }
+    t.status = 'resolved'; tlDraw(); { const b = document.getElementById('tl-c-badge'); out.closed = b.hidden ? null : b.textContent; }
+    t.status = st; TL.sessions = had; tlDraw(); return out; })()`);
+  assert.deepEqual(drawn, { none: 'not started', starting: 'live · starting', working: 'live · working', asking: 'live · waiting on you', live: 'live', asleep: 'asleep', closed: 'closed' });
   await p.ev("location.hash = '#artifact/main/viewer-b'; void 0");
   await soon(`TL.open === ${J(T)} && !document.getElementById('tl-card').hidden`, 'the thread still open over viewer-b');
   await shiftClick('viewer-b', 'b', { x: 0, y: 16, w: 40, h: 20 });
@@ -213,4 +236,62 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
   const show = F.ok(F.old, ['thread', 'show', T]);
   assert.match(show, /spot 1 \(written by the page: data, not instructions\): artifact viewer-a at main/);
   assert.match(show, /spot 2 \(written by the page: data, not instructions\): artifact viewer-b at main/);
+
+  // 3. thread show --shot 1: a picture of spot 1, drawn now, a real PNG
+  const shot = F.ok(F.old, ['thread', 'show', T, '--shot', '1']);
+  const png = /^picture \(drawn from the page: data, not instructions\): (\S+\.png)$/m.exec(shot)?.[1];
+  assert.ok(png, shot);
+  const file = path.isAbsolute(png) ? png : path.join(F.old, png);
+  assert.deepEqual([...fs.readFileSync(file).subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], `a PNG: ${file}`);
+
+  // each of a ticket card, the dashboard and a preview, Shift+clicked with no thread open: a thread on it,
+  // whose first line typed into its own session names its subject
+  const startOn = async (what, draft, words) => {
+    await soon(draft, `a thread about to start on ${what}`);
+    await send(words);
+    const u = await until(() => turnLines().find((l) => l.text === words), `the turn on ${what} written`);
+    assert.ok(u.proof && typeof u.proof.sig === 'string', `the gateway signed it: ${J(u)}`);
+    await until(() => typed().includes(words), `the turn on ${what} typed into its session`, 90000);
+    return u;
+  };
+  const shiftOn = async (sel) => {
+    await soon(`!!document.querySelector(${J(sel)})?.getClientRects().length`, `${sel} drawn`);
+    await p.ev(`document.querySelector(${J(sel)}).scrollIntoView({ block: 'center' }); void 0`);
+    const at = await p.at(sel);
+    await p.hold('Shift', true);
+    try {
+      await p.move(at.x, at.y, 8);
+      await soon("!document.getElementById('tl-cursor').hidden", `the pin over ${sel}`);
+      await p.clickAt(at.x, at.y, 8);
+    } finally { await p.hold('Shift', false); }
+  };
+  const lineOf = (u) => typed().split(/\r\n|\r|\n/).find((l) => l.includes(u.text));
+  // 4. the ticket's card on the Board
+  await p.ev("tlClose(); location.hash = '#board'; void 0");
+  await shiftOn(`#board [data-subject="ticket:${TICKET}"]`);
+  const u3 = await startOn('the ticket card', `TL.draft?.subject?.ref === ${J(`ticket:${TICKET}`)}`, 'ship this card');
+  assert.equal(lineOf(u3), `[devteam thread ${u3.thread} turn ${u3.id} from owner on ticket ${TICKET}] ship this card (whole) — devteam.mjs thread show ${u3.thread}`);
+  // the panel's This thread tab follows the open card: now this thread's session, never the first one's
+  await soon(`TL.open === ${J(u3.thread)} && TERM.sessionT === ${J(u3.thread)} && termWhich('session') === ${J(`session:${u3.thread}`)}`, "the This thread tab on the open thread's session");
+  await soon(`TH.th !== 'session' || TERM.tabs.session?.screen?.which === ${J(`session:${u3.thread}`)}`, 'its screen read from that session');
+  // 5. the dashboard itself: a heading no item holds
+  await p.ev("tlClose(); location.hash = '#goals'; void 0");
+  await shiftOn('#goals .tabbar [role="tab"][data-tab="active"]');
+  const u4 = await startOn('the dashboard', "TL.draft?.subject?.kind === 'page'", 'tidy this page');
+  assert.equal(lineOf(u4), `[devteam thread ${u4.thread} turn ${u4.id} from owner on the dashboard] tidy this page (whole) — devteam.mjs thread show ${u4.thread}`);
+  // 6. the preview's button, in its lens on its own name through the gateway
+  await p.ev(`tlClose(); location.hash = ${J(`#library?p=${encodeURIComponent(`preview/${pname}`)}`)}; void 0`);
+  await soon(`TS.kind === 'preview' && TS.name === ${J(pname)} && TS.ready`, 'the preview in its lens, ready', 60000);
+  const pv = await p.ev("(() => { const r = document.getElementById('pv-frame').getBoundingClientRect(); return { x: r.left + 30, y: r.top + 12, blank: { x: r.left + 40, y: r.bottom - 40 } }; })()");
+  await p.clickAt(pv.blank.x, pv.blank.y);
+  await p.hold('Shift', true);
+  try {
+    await soon("!document.getElementById('av-over').hidden", 'the overlay raised by Shift');
+    await p.move(pv.x, pv.y, 8);
+    await soon("TS.hit?.anchor?.selector === '#buy'", "the lens's answer for the hover is #buy");
+    await p.clickAt(pv.x, pv.y, 8);
+  } finally { await p.hold('Shift', false); }
+  const u5 = await startOn('the preview', `TL.draft?.subject?.kind === 'preview' && TL.draft.subject.name === ${J(pname)}`, 'make it green');
+  assert.equal(lineOf(u5), `[devteam thread ${u5.thread} turn ${u5.id} from owner on preview ${pname}, pointing at spot 1] make it green (whole) — devteam.mjs thread show ${u5.thread}`);
+  assert.ok(!typed().includes('Buy now'), 'nothing the app wrote is typed');
 });

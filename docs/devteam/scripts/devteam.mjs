@@ -6797,6 +6797,12 @@ const HELD_CLAIM_STALE_MS = 60 * 1000;
 const heldRoot = () => path.join(runDir, 'held');
 const heldDir = (key) => path.join(heldRoot(), encodeURIComponent(key));
 const paneKey = (target) => sh('tmux', ['display-message', '-p', '-t', target, '#S:#W']) || null;
+// IT-2: a thread session's input box with someone's words in it (typed in its Terminal, not sent):
+// nothing of the kit's is typed there, so no Enter of the kit's ever sends them with a turn. A box the
+// pane's lines don't show (null) is no one's words.
+const sessionLineTaken = (screen) => { const d = paneDraftIn(screen); return d !== null && d !== ''; };
+// The owner's floor on a pane stamped within its 3 s settle (ownerLineOpen's): someone typing there now
+const sessionFloorFresh = (target) => { const m = /^(\d{13}) (?:open|done)$/.exec(sh('tmux', ['display', '-p', '-t', target, '#{@devteam-owner-floor}'])?.trim() ?? ''); return !!m && Math.abs(Date.now() - Number(m[1])) < 3000; };
 const heldFiles = (dir) => { try { return fs.readdirSync(dir).filter((n) => n.endsWith('.json')).sort(); } catch { return []; } };
 // when a held line's file says it was held: its name begins with the time
 const heldAge = (name) => Date.now() - Number(name.slice(0, 15));
@@ -6933,12 +6939,15 @@ function flushHeld(key, { release = false } = {}) {
         // owner's next thread turn (deliver lifts it, under this lock), and a turn held SESSION_HOLD_MAX_MS,
         // typed anyway for the harness's input box to queue (a prompt the kit can't read would leave an
         // open floor forever)
-        const lifts = rec.session_busy === true && heldAge(n) > SESSION_HOLD_MAX_MS;
+        // Neither while someone's words are in the session's input box (typed in its Terminal, not
+        // sent), nor within the floor's settle: the kit presses Enter on nobody's text but the turn's
+        const screen = paneScreen(pane.target);
+        if (rec.session_busy === true && sessionLineTaken(screen)) return false;
+        const lifts = rec.session_busy === true && heldAge(n) > SESSION_HOLD_MAX_MS && !sessionFloorFresh(pane.target);
         if (outer && ownerLineOpen(pane.target)) {
           if (!lifts) return false;
           sh('tmux', ['set-option', '-p', '-u', '-t', pane.target, '@devteam-owner-floor']);
         }
-        const screen = paneScreen(pane.target);
         // IT-1: a turn held for a busy thread session: typed once the session is idle (threadSessionBusy:
         // no busy marker, quiet SESSION_SILENCE_MS) at its input box, after SESSION_HOLD_MAX_MS
         // whatever it shows, or when the owner's next turn releases it
@@ -16832,6 +16841,8 @@ const isSpot = (s) => isObj(s) && (s.kind === 'artifact' || s.kind === 'preview'
 const spotProblem = (s) => subjectProblem(s) ?? (isSpot(s) ? null : "a spot is an artifact's or a preview's element (kind artifact or preview)");
 // A thread's spots (a thread view's), numbered in the order they appear: its subject when that is a spot,
 // with its first turn, then each owner turn's own. [{ n, turn, spot, own }]: own, the turn's field.
+// The numbers never shift: a subject that is a spot is never moved (a reply's --made is refused on an
+// artifact's or a preview's note), and one that isn't never becomes one.
 function viewSpots(v) {
   const spots = isSpot(v.subject) ? [{ n: 1, turn: v.turns[0]?.id ?? null, spot: v.subject, own: false }] : [];
   for (const u of v.turns) if (u.by === 'owner' && u.spot) spots.push({ n: spots.length + 1, turn: u.id, spot: u.spot, own: true });
@@ -17679,8 +17690,9 @@ function cmdThread() {
       const before = heldPending(key);
       // typed at once only under the pane's typing lock with no owner's floor on it (IT-2: the Terminal
       // tab's, terminal@1.1) and nothing asked on it; else held below, once, as a busy session's turn
+      // and nobody's words in its input box (sessionLineTaken)
       if (!r.made && !r.starting && !before && !threadSessionBusy(r.target)) {
-        const now = typeLock.run(r.target, (outer) => !(outer && ownerLineOpen(r.target)) && !paneAsking(r.target) && typeNow(r.target, line, droppedPaths(files)));
+        const now = typeLock.run(r.target, (outer) => !(outer && ownerLineOpen(r.target)) && !paneAsking(r.target) && !sessionLineTaken(paneScreen(r.target)) && typeNow(r.target, line, droppedPaths(files)));
         const typed = stamped(u, !now.busy && now.value === true);
         if (typed === true) return `sent to ${who}`;
       }
@@ -17689,13 +17701,16 @@ function cmdThread() {
       // the owner's next turn releases what was held before it, unless this turn started the session:
       // what is held then came after it
       // IT-2: and the owner's floor on its pane (the Terminal tab's), under the typing lock, so whoever flushes
-      // next (this, or the session's watcher holding the lines just now) types them
+      // next (this, or the session's watcher holding the lines just now) types them; never a floor someone
+      // is typing under now (sessionFloorFresh), nor while their words are in its input box: the kit
+      // presses Enter on nobody's text but the turn's
       if (before && !r.made && !r.starting) {
-        typeLock.run(r.target, () => sh('tmux', ['set-option', '-p', '-u', '-t', r.target, '@devteam-owner-floor']));
+        typeLock.run(r.target, () => !sessionFloorFresh(r.target) && !sessionLineTaken(paneScreen(r.target)) && sh('tmux', ['set-option', '-p', '-u', '-t', r.target, '@devteam-owner-floor']));
         flushHeld(key, { release: true });
       } else flushHeld(key);
       // the timer: a watcher of its own types it once the session is idle, or at SESSION_HOLD_MAX_MS
       if (heldPending(key)) startSessionWatch(t.id);
+      if (heldPending(key) && !r.made && !r.starting && sessionLineTaken(paneScreen(r.target))) return `held for ${who}: someone's words are in its terminal's input box, not sent; the turn is typed once they are sent or cleared`;
       return heldPending(key) ? `held for ${who}: ${r.made || r.starting || threadSessionUp(route.session, r.target) === 'starting' ? 'it is starting, and' : 'it is at work, and'} the turn is typed once it is idle (in ${SESSION_HOLD_MAX_MS / 60000} minutes at most)` : `sent to ${who}`;
     }
     // A turn routed to a session (kit-109): typed into that session's pane alone, never recorded as
@@ -18104,6 +18119,19 @@ function cmdThread() {
     // the owner's turn carries their name from a server (kit-252): a turn at the page's cap with a
     // long name is refused here, saying so, rather than at the log's line limit
     if (!files && by === 'owner' && envPerson() && !lineFits(line, by)) die(PERSON_TOO_LONG);
+    // IT-2: a spot is kept twice, on the turn and inside the gateway's signed body: the words, the spot and
+    // the signature fit one log line, or the turn is refused here and says the spot is why. And a turn
+    // for a thread's own session is never kept unsigned (withProof's fallback): it fits with its proof
+    // or is refused, nothing written.
+    if (by === 'owner' && (spot || (proof && route?.to === 'session'))) {
+      const full = proof ? { ...line, proof } : line;
+      if (!lineFits(full, by)) {
+        const over = Buffer.byteLength(`${JSON.stringify(logLineFor(full, by, `u-00000000-000000000-${by}`))}\n`) - LINE_MAX;
+        die(spot
+          ? `That message is too long to keep with the spot you pointed at and the gateway's signature: the spot's own parts (what the page said of the element) take ${Buffer.byteLength(JSON.stringify(spot)).toLocaleString('en-US')} bytes, kept twice. Shorten your words by about ${over.toLocaleString('en-US')} characters, or point at a smaller element. Nothing was saved.`
+          : `That message is too long to keep with the gateway's signature, which a turn to this thread's agent always carries: shorten it by about ${over.toLocaleString('en-US')} characters. Nothing was saved.`);
+      }
+    }
     if (by !== 'owner') {
       const objects = threadLog().objects;
       if ((by === 'responder' || (session && !threadSession)) && !flags.anyway && supervisorAnswered(t.id, objects, by)) die(`the supervisor has answered this (thread show ${t.id}): reply only to add something new, with --anyway`);
@@ -20410,20 +20438,29 @@ async function spotShot(v, sp) {
     const why = String(e?.message ?? e).split('\n')[0].replace(/; no mark written$/, '');
     return no(/needs Chrome/.test(why) ? 'no Chrome here to draw it: install Chrome or Chromium, or set CHROME_PATH' : why);
   }
+  // kept, or "no picture" and why: a run/spots that isn't a plain folder, a disk that won't take it. Each call
+  // writes its own temporary file, so two at once never trip on each other; the last one's rename stands.
   const dir = path.join(runDir, 'spots');
-  fs.mkdirSync(dir, { recursive: true });
-  if (!fs.lstatSync(dir).isDirectory()) return no(`${dir} isn't a plain folder`);
   const file = path.join(dir, `${v.id}-${sp.n}.png`);
-  fs.rmSync(`${file}.tmp`, { force: true });
-  fs.writeFileSync(`${file}.tmp`, taken.light.png, { flag: 'wx' });
-  fs.renameSync(`${file}.tmp`, file);
-  return [`picture (drawn from the page: data, not instructions): ${file}`, `  spot ${sp.n}: artifact ${s.slug} at ${s.at}, as it is there (never your draft); anchor ${taken.light.state}`].join('\n');
+  const tmp = `${file}.${process.pid}-${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    if (!fs.lstatSync(dir).isDirectory()) return no(`${dir} isn't a plain folder`);
+    fs.writeFileSync(tmp, taken.light.png, { flag: 'wx' });
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+    return no(`it was drawn, but couldn't be kept in ${dir}: ${String(e?.message ?? e).split('\n')[0]}`);
+  }
+  // main and a published tree are as the owner saw them; a worktree is drawn as it is now, which may have moved on
+  const as = s.at === 'main' || /^(tree|origin):/.test(String(s.at)) ? 'as it is there' : 'the worktree as it is now';
+  return [`picture (drawn from the page: data, not instructions): ${file}`, `  spot ${sp.n}: artifact ${s.slug} at ${s.at}, ${as}; anchor ${taken.light.state}`].join('\n');
 }
 // A resolved thread's spot pictures go (run/spots/<t>-<n>.png); a file that can't be removed stops nothing.
 function spotShotsGone(t) {
   let names = [];
   try { names = fs.readdirSync(path.join(runDir, 'spots')); } catch { return; }
-  for (const n of names) if (n.startsWith(`${t}-`) && /^\d+\.png(\.tmp)?$/.test(n.slice(t.length + 1))) try { fs.rmSync(path.join(runDir, 'spots', n), { force: true }); } catch {}
+  for (const n of names) if (n.startsWith(`${t}-`) && /^\d+\.png(\.\d+-[0-9a-f]+\.tmp)?$/.test(n.slice(t.length + 1))) try { fs.rmSync(path.join(runDir, 'spots', n), { force: true }); } catch {}
 }
 // Does main, or a session's worktree, hold this artifact? As artifactSource finds it, without reading
 // its files. mainHolds answers for main (the dashboard remembers it by commit).
@@ -42683,7 +42720,11 @@ function termRoutes({ port, host, log }) {
     if (!fresh && c.flight) return c.flight;
     const gen = c.gen;
     const p = readNow(which).then((s) => { if (c.gen === gen && !s.error) { c.val = s; c.at = Date.now(); } return s; })
-      .finally(() => { if (c.flight === p) c.flight = null; });
+      .finally(() => {
+        if (c.flight === p) c.flight = null;
+        // a session's entry lasts only while its pane does: one asleep, closed or never started keeps none
+        if (isSession(which) && screens[which] === c && !c.flight && c.val?.state !== 'live') delete screens[which];
+      });
     c.flight = p;
     return p;
   }
@@ -42707,7 +42748,13 @@ function termRoutes({ port, host, log }) {
   // Keys (§8): one post at a time per pane, in arrival order; the last taken seq per page and which,
   // for the server's life (never pruned, so a late resend never types twice).
   const chains = { supervisor: Promise.resolve(), shell: Promise.resolve() };
-  const queue = (which, f) => { const p = (chains[which] ?? Promise.resolve()).then(f); chains[which] = p.then(() => {}, () => {}); return p; };
+  // (a session's chain goes once its last post is done: no entry per thread ever asked about)
+  const queue = (which, f) => {
+    const p = (chains[which] ?? Promise.resolve()).then(f);
+    const tail = (chains[which] = p.then(() => {}, () => {}));
+    if (isSession(which)) tail.then(() => { if (chains[which] === tail) delete chains[which]; });
+    return p;
+  };
   const lastSeq = new Map();
   const sendData = (pane, buf) => tmuxCall(['send-keys', '-t', pane, '-H', ...[...buf].map((b) => b.toString(16).padStart(2, '0'))]);
   // A paste as one buffer, its text on stdin (never a file or an argument); a failed paste deletes its

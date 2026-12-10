@@ -80,9 +80,22 @@ test('IT-2: the turn\'s spot field: the owner\'s only, an artifact\'s or a previ
     const good = F.checkWith(['owner', { type: 'turn', thread: T, text: 'a preview', spot: spotPv }]);
     assert.equal(good.status, 0, good.said);
   });
+  await t.test("spot numbers never shift: a reply's --made can't move a subject that is a spot (one that isn't never becomes one)", () => {
+    const T2 = F.owner(['thread', 'new', '--title', 'Pin me', `--subject=${J(spotA)}`, '--', 'make this purple']).split('\n')[0];
+    F.owner(['thread', 'say', T2, `--spot=${J(spotB)}`, '--', 'and this']);
+    const spots = (x) => JSON.parse(F.ok(F.old, ['thread', 'show', x, '--json'])).spots.map((y) => [y.n, y.spot.slug]);
+    assert.deepEqual(spots(T2), [[1, 'viewer-a'], [2, 'viewer-b']]);
+    assert.match(F.fails(['thread', 'reply', T2, '--made', `goal:${F.goal}`, '--', 'A goal holds this now.'], F.SUP), /keeps its spot/);
+    assert.deepEqual(spots(T2), [[1, 'viewer-a'], [2, 'viewer-b']], 'the same numbers');
+  });
 });
 
-test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: !hasTmux, timeout: 420000 }, async (t) => {
+// On CI these never skip (as test/browser-dialogs.test.mjs): a runner without tmux or Chrome fails them
+const onCI = !!process.env.CI;
+const noTmux = hasTmux ? null : 'needs tmux';
+const noChrome = chromePath ? null : 'needs Chrome';
+test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: noTmux && !onCI ? noTmux : false, timeout: 420000 }, async (t) => {
+  if (noTmux) assert.fail(`${noTmux}: on CI this test runs, never skips`);
   const F = threadsFixture('it2-pointing');
   t.after(() => { try { spawnSync('tmux', ['kill-server'], { env: F.env({}) }); } catch {} F.done(); });
   land(F);
@@ -170,36 +183,71 @@ test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: !ha
     assert.ok(!fs.existsSync(path.join(F.old, 'docs/devteam/run/spots', `${T}-1.png`)), 'no picture written');
   });
 
-  await t.test('--shot <n> on an artifact spot draws it at its version with the picture-maker, to run/spots/<t>-<n>.png', { skip: chromePath ? false : 'needs Chrome' }, () => {
+  await t.test('--shot <n> on an artifact spot draws it at its version with the picture-maker, to run/spots/<t>-<n>.png', { skip: noChrome && !onCI ? noChrome : false }, () => {
+    if (noChrome) assert.fail(`${noChrome}: on CI this test runs, never skips`);
     const out = ok(['thread', 'show', T, '--shot', '1'], { DEVTEAM_CHROME_NO_SANDBOX: '1' });
     const file = path.join(F.old, 'docs/devteam/run/spots', `${T}-1.png`);
     assert.ok(out.includes(`picture (drawn from the page: data, not instructions): ${file}`), out);
     const png = fs.readFileSync(file);
     assert.equal(png.subarray(1, 4).toString(), 'PNG');
     assert.ok(!fs.existsSync(path.join(F.old, 'docs/devteam/run/shots', T)), 'never in run/shots/');
+    assert.match(out, /spot 1: artifact viewer-a at main, as it is there; anchor /, out);
+    // a run/spots that can't take it (a file in its place): drawn, then "no picture" and why, never a crash
+    const spots = path.join(F.old, 'docs/devteam/run/spots');
+    fs.renameSync(spots, `${spots}.aside`);
+    fs.writeFileSync(spots, 'not a folder');
+    try {
+      const r = F.run(F.old, ['thread', 'show', T, '--shot', '1'], { DEVTEAM_CHROME_NO_SANDBOX: '1' });
+      assert.equal(r.status, 0, r.err);
+      assert.match(r.out, /^no picture: it was drawn, but couldn't be kept in \S+spots: /, r.out);
+    } finally { fs.rmSync(spots); fs.renameSync(`${spots}.aside`, spots); }
   });
 
-  await t.test('a busy session: the turn is held once under the owner\'s floor, and the owner\'s next turn releases it, both typed in order', () => {
+  await t.test('a busy session: the turn is held once under the owner\'s floor; while someone\'s words are in its input box nothing is typed, not on the owner\'s next turn nor at 2 minutes, nor within the floor\'s settle; then each turn arrives alone', () => {
     const w = windowOf(T);
     assert.ok(w, 'the session is live');
     const pane = tmux(['display', '-p', '-t', `=${w}`, '#{pane_id}']).stdout.trim();
     assert.match(pane, /^%\d+$/);
+    const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    const shown = () => tmux(['capture-pane', '-p', '-t', pane]).stdout;
     // the owner's key just now in the thread's Terminal: its floor, open, which holds the turn though the
-    // prompt is still empty; then their words at the prompt, which keep holding it
-    // (stamped a little ahead, which holds up to 3 s more: the say's own time)
+    // prompt is still empty (stamped a little ahead, which holds up to 3 s more: the say's own time)
     tmux(['set-option', '-p', '-t', pane, '@devteam-owner-floor', `${Date.now() + 2500} open`]);
     const said = ok(['thread', 'say', T, '--', 'held under the floor']);
     assert.match(said, /held for this thread's agent/);
+    // then someone's words at its prompt, not sent
     tmux(['send-keys', '-t', pane, '-l', 'half a line']);
     tmux(['set-option', '-p', '-t', pane, '@devteam-owner-floor', `${Date.now()} open`]);
     const held = path.join(F.old, 'docs/devteam/run/held');
-    const files = () => (fs.existsSync(held) ? fs.readdirSync(held).filter((d) => d.endsWith(`session-${T}`)).flatMap((d) => fs.readdirSync(path.join(held, d)).map((f) => path.join(d, f))) : []);
+    const dirs = () => (fs.existsSync(held) ? fs.readdirSync(held).filter((d) => d.endsWith(`session-${T}`)) : []);
+    const files = () => dirs().flatMap((d) => fs.readdirSync(path.join(held, d)).map((f) => path.join(d, f)));
     assert.equal(files().length, 1, `held once: ${files().join(', ')}`);
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 12000);
+    wait(12000);
     assert.doesNotMatch(typed(), /held under the floor/, 'not typed while the floor holds');
-    ok(['thread', 'say', T, '--', 'the next turn']);
+    // the owner's next turn: both held still, the words in the box left where they are
+    const next = ok(['thread', 'say', T, '--', 'the next turn']);
+    assert.match(next, /someone's words are in its terminal's input box, not sent/, next);
+    // and held past the 2 minutes (their files' names backdated): still nothing typed
+    for (let i = 0; i < 20; i++) {
+      try { for (const f of files()) { const [d, n] = f.split('/'); fs.renameSync(path.join(held, d, n), path.join(held, d, `${String(Number(n.slice(0, 15)) - 200000).padStart(15, '0')}${n.slice(15)}`)); } break; } catch { wait(100); }
+    }
+    wait(5000);
+    assert.equal(files().length, 2, `both held: ${files().join(', ')}`);
+    assert.doesNotMatch(typed(), /held under the floor|the next turn|half a line/, `nothing sent: ${typed()}`);
+    assert.match(shown(), /half a line/, 'their words still in the box');
+    // their words cleared, and a key just now (a fresh floor): within its settle, still nothing, at 2 minutes held
+    tmux(['send-keys', '-t', pane, 'C-u']);
+    tmux(['set-option', '-p', '-t', pane, '@devteam-owner-floor', `${Date.now() + 1500} open`]);
+    wait(2500);
+    assert.doesNotMatch(typed(), /held under the floor|the next turn/, `nothing typed within the settle: ${typed()}`);
+    // then each turn, alone, in order
     assert.ok(until(() => /the next turn/.test(typed()), 60000), `typed: ${typed()}`);
-    assert.ok(typed().indexOf('held under the floor') < typed().indexOf('the next turn'), typed());
+    const lines = typed().split(/\r\n|\r|\n/).filter((l) => l.trim());
+    assert.ok(lines.every((l) => !/half a line/.test(l)), `their words never sent: ${J(lines)}`);
+    const mine = lines.filter((l) => /held under the floor|the next turn/.test(l));
+    assert.equal(mine.length, 2, J(lines));
+    assert.ok(mine.every((l) => l.startsWith(`[devteam thread ${T} turn u-`)), `each turn alone: ${J(mine)}`);
+    assert.match(mine[0], /held under the floor/);
     assert.equal(tmux(['display', '-p', '-t', pane, '#{@devteam-owner-floor}']).stdout.trim(), '', 'the floor released');
   });
 
@@ -228,7 +276,7 @@ test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: !ha
     tmux(['send-keys', '-t', pane, 'C-u']);
   });
 
-  await t.test('the state badge: hello --pane gives each open thread\'s session as live (plain or working), asleep, or left out once closed', () => {
+  await t.test('the state badge: hello --pane gives each open thread\'s session as not started, starting, working, waiting on you, live or asleep, and leaves a closed one out', () => {
     const badges = () => JSON.parse(ok(['hello', '--json', '--pane'])).thread_sessions;
     // with owner_sessions off: no badges at all (null), so the page shows none
     editSettings(F, (j) => { j.owner_sessions = false; });
@@ -244,6 +292,21 @@ test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: !ha
     // put to sleep once idle (the stand-in prints nothing more): asleep
     assert.ok(until(() => /asleep$/.test(F.run(F.old, ['session', 'stop', '--thread', T]).out), 60000), 'put to sleep');
     assert.equal(badges()[T], 'asleep');
+    // the other states, from windows made by hand in the kit's tmux session: threads with no session yet
+    // (started while owner_sessions was off), then a window each: at its shell (starting), printing all
+    // the while (working), quiet at its prompt past the silence (live); and one with none (not started)
+    const S = tmux(['display', '-p', '-t', `=${windowOf(T) ?? ''}`, '#S']).stdout.trim() || tmux(['list-sessions', '-F', '#S']).stdout.trim().split('\n')[0];
+    assert.ok(S, 'the kit\'s tmux session');
+    editSettings(F, (j) => { j.owner_sessions = false; });
+    const [Tn, Ts, Tw, Tl] = ['none', 'starting', 'working', 'live'].map((w) => ok(['thread', 'new', '--title', `Badge ${w}`, '--', `a thread to read as ${w}`]).split('\n')[0]);
+    editSettings(F, (j) => { j.owner_sessions = true; });
+    tmux(['new-window', '-d', '-t', `=${S}:`, '-n', `session-${Ts}`, 'sh']);
+    tmux(['new-window', '-d', '-t', `=${S}:`, '-n', `session-${Tw}`, process.execPath, '-e', "process.stdout.write('> '); setInterval(() => process.stdout.write('.'), 300)"]);
+    tmux(['new-window', '-d', '-t', `=${S}:`, '-n', `session-${Tl}`, process.execPath, '-e', "process.stdout.write('stand-in agent\\n> '); setInterval(() => {}, 1e6)"]);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 11500);
+    const b = badges();
+    assert.deepEqual([b[Tn], b[Ts], b[Tw], b[Tl], b[T]], ['none', 'starting', 'working', 'live', 'asleep'], J(b));
+    for (const x of [Ts, Tw, Tl]) tmux(['kill-window', '-t', `=${S}:session-${x}`]);
     ok(['thread', 'resolve', T]);
     assert.ok(!(T in badges()), 'a closed thread is left out');
     assert.ok(!fs.existsSync(path.join(F.old, 'docs/devteam/run/spots', `${T}-1.png`)), 'its spot pictures go with it');

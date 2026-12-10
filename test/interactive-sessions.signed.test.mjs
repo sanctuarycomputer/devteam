@@ -67,6 +67,29 @@ test('IT-1: signed owner turns, thread ask --turn --paths and answer --from-turn
     assert.match(again.err, /that press was taken already/);
   });
 
+  await t.test('IT-2: a turn with its spot is kept with its signature, or refused up front saying the spot is why: never kept unsigned', () => {
+    // as the dashboard runs it for the press { id, text, spot }
+    // a thread of its own, so the turns here are no other case's newest
+    const T2 = F.ok(F.old, ['thread', 'new', '--title', 'Pointing', '--', 'about the viewer'], BOX).split('\n')[0];
+    const sayAt = (text, spot, proof) => F.run(F.old, ['thread', 'say', T2, `--spot=${JSON.stringify(spot)}`, '--', text], { ...BOX, DEVTEAM_TURN_PROOF: 'stdin' }, JSON.stringify({ proof }));
+    const small = { kind: 'artifact', slug: 'viewer-a', at: 'main', anchor: { selector: '#pin-me', tag: 'button', text: 'Pin me' } };
+    const W1 = 'Make this one purple.';
+    const ok1 = sayAt(W1, small, proofOf(JSON.stringify({ id: T2, text: W1, spot: small })));
+    assert.equal(ok1.status, 0, ok1.err);
+    const l1 = rawLine(ok1.out.split('\n')[0]);
+    assert.deepEqual([l1.spot, typeof l1.proof?.sig], [small, 'string'], 'kept, with its spot and its signature');
+    // the spot at its caps (its element's html near 1,024 bytes) and words the page takes: too long for one
+    // log line twice over, so refused before anything is written, the spot named as the cause
+    const big = { ...small, anchor: { ...small.anchor, text: 'p'.repeat(80), html: `<button id="pin-me">${'x'.repeat(980)}</button>` } };
+    const W2 = 'Make this one much bigger, please. '.repeat(50).trim();
+    const before = rawLines().length;
+    const no = sayAt(W2, big, proofOf(JSON.stringify({ id: T2, text: W2, spot: big })));
+    assert.notEqual(no.status, 0, no.out);
+    assert.match(no.err, /too long to keep with the spot you pointed at and the gateway's signature: the spot's own parts .* take [\d,]+ bytes, kept twice\. Shorten your words by about [\d,]+ characters, or point at a smaller element\. Nothing was saved\./);
+    assert.equal(rawLines().length, before, 'nothing written');
+    assert.ok(!rawLines().some((l) => l.type === 'turn' && l.text === W2), 'no turn kept unsigned');
+  });
+
   await t.test('thread say refuses a signature that is not the gateway\'s for this press', () => {
     const body = JSON.stringify({ id: T, text: 'Ship it.' });
     for (const [why, p, re] of [
