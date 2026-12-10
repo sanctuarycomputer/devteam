@@ -82,9 +82,11 @@ test('a retro 9 days old, every 7 days: its row reads overdue by 2 days, on duti
 
 test("a feature finished after the day's retro closed waits for the next date's retro: no duty:retro move before 00:00Z", () => {
   // every time here is from today's 00:00Z, so the steps keep their order at any hour: the first
-  // minute of the day is waited out
+  // minute of the day is waited out, and so are the last two (a run that crossed 00:00Z would fail)
   const H = 3600000;
-  if (Date.now() % DAY < 60000) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000 - (Date.now() % DAY) + 1000);
+  const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  if (Date.now() % DAY > DAY - 120000) wait(DAY - (Date.now() % DAY) + 1000);
+  if (Date.now() % DAY < 60000) wait(60000 - (Date.now() % DAY) + 1000);
   const F = setup('retro-twice');
   try {
     const midnight = Date.now() - (Date.now() % DAY);
