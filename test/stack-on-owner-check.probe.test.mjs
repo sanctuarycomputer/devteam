@@ -41,7 +41,7 @@ test('probe: answers, pushes, risk, re-asks, supersede, unstack, copies, resets 
     // over; the stack, unstack, whether the stacked branch is clean of the base; and every merge
     const m = { phase: 'awaiting-word', code: 1, tracks: { '': 1 }, risk: 'normal', text: 'x', q: null, np: false, passed: false, declined: new Set(), asked: new Set(), noQ: null, rewritten: false, oldHeads: [], superseded: false, started: false, stackBase: null, repointed: false, unstacked: false, clean: false, baseMerged: null, r8Merged: false, stackedMerged: false };
     const pass = { [B]: 1, [T]: 0 };
-    const reviewAs = (id, track) => { const w = S.wts[id]; const h = F.g(['rev-parse', 'HEAD'], w); const n = ++pass[id]; write(path.join(w, `docs/devteam/project/tickets/${id}/reviews/final-${n}${track}.md`), review(track ? 'reviewer-c' : 'reviewer-b', h)); F.g(['add', '-A'], w); F.g(['commit', '-qm', `review ${n}${track}`], w); F.g(['push', '-q', '-f', 'origin', `ticket/${id}`], w); };
+    const reviewAs = (id, track, check = null) => { const w = S.wts[id]; const h = F.g(['rev-parse', 'HEAD'], w); const n = ++pass[id]; write(path.join(w, `docs/devteam/project/tickets/${id}/reviews/final-${n}${track}.md`), (check ? `- Stack check: ${check}\n` : '') + review(track ? 'reviewer-c' : 'reviewer-b', h)); F.g(['add', '-A'], w); F.g(['commit', '-qm', `review ${n}${track}`], w); F.g(['push', '-q', '-f', 'origin', `ticket/${id}`], w); };
     const reviewsOk = () => Object.values(m.tracks).every((v) => v === m.code) && (m.risk === 'normal' || Object.keys(m.tracks).length >= 2);
     const finished = () => !m.superseded && !m.baseMerged && m.phase === 'awaiting-word' && reviewsOk();
     // asking for the word: at a head it never asked at, an earlier no is spent
@@ -53,7 +53,8 @@ test('probe: answers, pushes, risk, re-asks, supersede, unstack, copies, resets 
     const live = () => !m.superseded && !m.baseMerged;
     const tw = () => S.wts[T];
     const onMainNow = () => { F.g(['checkout', '-q', '-B', `ticket/${T}`, 'origin/main'], tw()); };
-    const pushT = () => { F.g(['push', '-q', '-f', 'origin', `ticket/${T}`], tw()); reviewAs(T, ''); };
+    // once unstacked, the worker's next final review is the fresh full one its prompt asks for (stackFails)
+    const pushT = () => { F.g(['push', '-q', '-f', 'origin', `ticket/${T}`], tw()); reviewAs(T, '', m.unstacked ? B : null); };
     const acts = {
       ask: () => { if (!live() || m.q || m.phase !== 'awaiting-word') return false; m.q = S.ask(B); return true; },
       pass: () => answer(S.pass, true),

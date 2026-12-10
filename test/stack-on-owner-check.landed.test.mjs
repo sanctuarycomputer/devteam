@@ -57,13 +57,18 @@ test('a base closed done elsewhere: flagged until its own commits stand alone on
     F.g(['commit', '-qm', `${T}: its own work`], w); F.g(['push', '-q', '-f', 'origin', `ticket/${T}`], w);
     S.finalReview(T, 'APPROVE', 4);
     assert.deepEqual(S.statusRow(T).stacked_on.flags, []);
+    // closed done elsewhere, its own branch never merged: a fresh full review is owed, as after unstack
+    const owed = S.merge(T, '--dry-run');
+    assert.notEqual(owed.status, 0);
+    assert.match(S.said(owed), /its stack on b-01-base ended without b-01-base merging.*"- Stack check: b-01-base"/);
+    S.finalReview(T, 'APPROVE', 5, B);
     const ok = S.merge(T);
     assert.equal(ok.status, 0, S.said(ok));
     assert.equal(S.onMain('web/a/x.js'), null, 'none of the base on main');
   } finally { F.done(); }
 });
 
-test('unstack takes only the owner\'s no, and only one given since the stack began', () => {
+test('unstack takes only the owner\'s no, and only one given since the stack began and since the base last asked at a new head', () => {
   const S = fleet('stack-unstack-when');
   const { F } = S;
   try {
@@ -79,8 +84,14 @@ test('unstack takes only the owner\'s no, and only one given since the stack beg
     const passed = S.ask(B);
     S.pass(passed);
     refused(passed, /is the owner's pass of b-01-base: it keeps the base/);
+    const old = S.ask(B);
+    S.words(old, 'Still broken, please start over');
+    // the base changed and asked for the word again at its new head: that no was about the old one
+    S.commit(B, 'web/a/x.js', 'x, fixed\n');
+    S.phase(B, 'awaiting-word', 'build'); S.phase(B, 'build', 'awaiting-word');
+    refused(old, /before b-01-base last asked for the word at a new head .*: that answer is about an older b-01-base/);
     const no = S.ask(B);
-    S.words(no, 'Still broken, please start over');
+    S.words(no, 'Still broken at the new head too');
     S.unstack(T, no);
     assert.equal(S.statusRow(T).stacked_on, undefined);
   } finally { F.done(); }

@@ -88,6 +88,11 @@ test('every answer but the pass flags; a declined, superseded base never lands t
     F.g(['push', '-q', '-f', 'origin', `ticket/${T}`], w);
     S.finalReview(T, 'APPROVE', 3);
     assert.deepEqual(S.findings(T), [], 'its own commits alone: no flag');
+    // its reviews so far read only its work on top of the declined base: a fresh full one is owed
+    r = S.merge(T, '--dry-run');
+    assert.notEqual(r.status, 0);
+    assert.match(S.said(r), /its stack on b-01-base ended without b-01-base merging, so its reviews read only its work on top of b-01-base: it needs a fresh full final review of main\.\.\.HEAD at its head, by a reviewer told to check none of b-01-base's declined content is carried, whose record says "- Stack check: b-01-base"/);
+    S.finalReview(T, 'APPROVE', 4, B);
     r = S.merge(T);
     assert.equal(r.status, 0, S.said(r));
     assert.ok(S.statusRow(T).merge_sha, 'it lands');
@@ -155,7 +160,7 @@ test('a rebase, a partial rebase, a squash, a cherry-pick or a hand copy of a de
     F.g(['checkout', '-q', '-B', `ticket/${T}`, 'origin/main'], w);
     pick(mine);
     F.g(['push', '-q', '-f', 'origin', `ticket/${T}`], w);
-    S.finalReview(T, 'APPROVE', n++);
+    S.finalReview(T, 'APPROVE', n++, B);
     const r = S.merge(T);
     assert.equal(r.status, 0, S.said(r));
     for (const f of ['web/a/x.js', 'web/a/z.js', 'web/a/logo.bin', `docs/devteam/project/tickets/${B}/spec.md`]) assert.equal(S.onMain(f), null, `${f} never reached main`);
@@ -240,6 +245,7 @@ test('a replacement that lands the old base\'s commits itself frees the re-point
     assert.deepEqual(S.findings(T), ['stacked-base-moved', 'stacked-base-rejected'], 'still stacked on the superseded base, which moved on');
     assert.notEqual(S.merge(T, '--dry-run').status, 0);
     S.unstack(T, no);
+    S.finalReview(T, 'APPROVE', 3, B);
     const r = S.merge(T, '--dry-run');
     assert.deepEqual(S.findings(T), []);
     assert.equal(r.status, 0, S.said(r));

@@ -30,6 +30,16 @@ test('a dependent stacks only on a finished dependency that waits on nothing but
     assert.deepEqual(r.owner_check, [q]);
     assert.equal(r.overlaps_active, undefined, 'its base\'s overlap never holds it: it starts on the base\'s files');
     assert.match(F.sup(['ready']), new RegExp(`stacked +s-02-stacked .*on ticket/b-01-base at ${head.slice(0, 8)}, which waits only on the owner: ${q}`));
+    // a branch of its own: at main (a plan-ahead start that stopped cut it), it still stacks; with a
+    // commit past main it continues from that, never on the base
+    const mainSha = F.g(['rev-parse', 'origin/main'], F.old);
+    F.g(['update-ref', 'refs/heads/ticket/s-02-stacked', mainSha], F.old);
+    assert.equal(S.row('s-02-stacked')?.mode, 'stacked', 'a branch at main has nothing to continue from');
+    const own = F.g(['commit-tree', `${mainSha}^{tree}`, '-p', mainSha, '-m', 'its own plan'], F.old);
+    F.g(['update-ref', 'refs/heads/ticket/s-02-stacked', own], F.old);
+    assert.notEqual(S.row('s-02-stacked')?.mode, 'stacked', 'a commit of its own past main: not stacked');
+    F.g(['update-ref', '-d', 'refs/heads/ticket/s-02-stacked'], F.old);
+    assert.equal(S.row('s-02-stacked')?.mode, 'stacked');
     assert.equal(S.row('x-04-two'), null, 'two unmerged dependencies: never stacked (one base per worktree)');
     assert.equal(S.row('d-05-deep'), null, 'behind the stacked ticket: depth 1, never a stack on a stack');
     S.branch('g-06-mid', 'origin/main', { 'web/g/z.js': 'z\n' });
@@ -189,6 +199,10 @@ test('worker <id> starts a stacked ticket from its base\'s head, not main, and s
     S.phase('b-01-base', null, 'starting'); S.phase('b-01-base', 'starting', 'build'); S.phase('b-01-base', 'build', 'awaiting-word');
     S.approve('b-01-base');
     const q = S.ask('b-01-base');
+    // a plan-ahead start that stopped left its branch at main, pushed: nothing to continue from, so it stacks
+    const mainSha = F.g(['rev-parse', 'origin/main'], F.old);
+    F.g(['push', '-q', 'origin', `${mainSha}:refs/heads/ticket/s-02-stacked`], F.old);
+    F.g(['fetch', '-q', 'origin'], F.old);
     const said = F.sup(['worker', 's-02-stacked']);
     assert.match(said, /made worker s-02-stacked/);
     const wt = path.join(F.old, '.worktrees', 's-02-stacked');
@@ -209,6 +223,18 @@ test('worker <id> starts a stacked ticket from its base\'s head, not main, and s
     F.sup(['worker', 's-02-stacked', '--resume', '--force']);
     assert.match(prompt(), /Now: stacked-base-moved: ticket\/b-01-base is at [0-9a-f]{8}, which ticket\/s-02-stacked doesn't hold.*; merge ticket\/b-01-base into ticket\/s-02-stacked/);
     assert.doesNotMatch(prompt(), /Build on it|Keep building on it/);
+    // unstacked on the owner's no: a fresh start names the carry flag and its step, and the fresh review owed
+    const no = S.ask('b-01-base');
+    S.pick(no, 'Still broken');
+    S.unstack('s-02-stacked', no);
+    F.sup(['worker', 's-02-stacked', '--resume', '--force']);
+    assert.match(prompt(), /Was stacked: this ticket's branch started from ticket\/b-01-base at [0-9a-f]{8}, not main, and that stack ended without b-01-base merging\. Now: stacked-base-rejected: ticket\/s-02-stacked still carries content of b-01-base.*; put s-02-stacked's own commits alone on main/);
+    assert.match(prompt(), /Your next final review must be fresh and full \(main\.\.\.HEAD at your head\), its reviewer told to check none of b-01-base's declined content is carried, and its record says "- Stack check: b-01-base"/);
+    // a ticket with commits of its own and an unmerged dependency starts from them, and says it isn't stacked
+    const own = F.g(['commit-tree', `${mainSha}^{tree}`, '-p', mainSha, '-m', 'its own plan'], F.old);
+    F.g(['update-ref', 'refs/heads/ticket/d-05-deep', own], F.old);
+    const d5 = F.run(F.old, ['worker', 'd-05-deep'], S.SUP);
+    assert.match(S.said(d5), /d-05-deep starts from ticket\/d-05-deep, which has commits of its own past main, so it is not stacked on its unmerged dependency/);
     // an unstacked ticket still starts from main
     F.sup(['worker', 'c-03-other']);
     assert.equal(F.g(['rev-parse', 'HEAD'], path.join(F.old, '.worktrees', 'c-03-other')), F.g(['rev-parse', 'origin/main'], F.old));

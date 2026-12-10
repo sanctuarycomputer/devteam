@@ -7956,11 +7956,25 @@ function stackBaseOf(t, ts = tickets()) {
   const d = open[0];
   const dt = ts.get(d);
   if (!dt || repoOfTicketLink(dt) !== repoOfTicketLink(t) || (dt.depends_on ?? []).some((x) => !landedSha(x))) return null;
+  // every open question on it passable: any answer to one that isn't would flag the stack. Read first,
+  // so a fleet whose bases wait on no such question never runs the gate's checks for a stack
+  const asked = boundQuestions(d, dt).filter((q) => q.status === 'open');
+  if (!asked.length || !asked.every(passable)) return null;
   if (notPassedSince(d, dt, newAskAt(d))) return null;
+  // a ticket whose own branch has commits main lacks continues from them (worker <id>), never on a base,
+  // unless it was stacked on this one already (a stopped stacked launch)
+  if (stackedOn(t.id)?.on !== d && ownCommits(t.id)) return null;
   const head = finishedHead(d, ts);
-  // every open question on it passable: any answer to one that isn't would flag the stack
-  const asked = head ? boundQuestions(d, dt).filter((q) => q.status === 'open') : [];
-  return asked.length && asked.every(passable) ? { ticket: d, head, questions: asked.map((q) => q.id) } : null;
+  return head ? { ticket: d, head, questions: asked.map((q) => q.id) } : null;
+}
+// Whether ticket id's branch (here, else origin's) has commits its repo's main lacks. A branch a start
+// cut and left at main (a plan-ahead start that stopped) has none: it is no branch to continue from.
+function ownCommits(id) {
+  const R = factsRepo(id);
+  const ref = R ? ticketBranchRef(id) : null;
+  const sha = ref ? R.resolveCommit(ref) : null;
+  const main = sha ? R.mainRef() : null;
+  return !!main && R.git(['merge-base', '--is-ancestor', sha, main]) === null;
 }
 // Every stack a ticket was started on, oldest first, [{ on, base, at, unstacked }]: each launch act the
 // kit wrote with stacked_on (a fresh start on the same base repeats it), and the unstack act `unstack`
@@ -7988,6 +8002,9 @@ function stacksOf(id) {
 const stackedOn = (id) => { const s = stacksOf(id).at(-1); return s && !s.unstacked ? s : null; };
 // Lines of nothing but brackets, punctuation and space are not content.
 const TRIVIAL_LINE = /^[\s{}()[\];,.]*$/;
+// A line as the content rule compares it: runs of whitespace one space, none at either end, so a
+// reindent (a function moved into a class), CRLF endings or trailing spaces carry the same line.
+const normLine = (x) => x.replace(/\s+/g, ' ').trim();
 // A path as a patch prints it: quoted, with C escapes and octal bytes, when its name holds a control
 // character, a quote or a backslash (core.quotePath=false leaves other bytes as they are); a
 // "---"/"+++" line ends in a tab when the name holds a space, quoted or not (a tab in a name is
@@ -8010,7 +8027,8 @@ function headerPath(r) {
   const n = (r.length - 5) / 2;
   return Number.isInteger(n) && n > 0 && r.slice(n + 2, n + 5) === ' b/' ? r.slice(2, n + 2) : null;
 }
-// A diff's content by path, Map(path -> { add: Set(lines), del: Set(lines), binary, mode }), or null when
+// A diff's content by path, Map(path -> { add: Set(lines), del: Set(lines), binary, mode }), lines as
+// normLine has them, or null when
 // git can't give it: the combined diff of a range (main...head), or with `each`, also every commit's own
 // in it (main..head), so a line a later commit replaced still counts.
 function diffContent(R, range, each = null) {
@@ -8036,8 +8054,8 @@ function diffContent(R, range, each = null) {
       continue;
     }
     if (l.startsWith('@@')) continue;
-    if (cur && l.startsWith('+')) cur.add.add(l.slice(1));
-    else if (cur && l.startsWith('-')) cur.del.add(l.slice(1));
+    if (cur && l.startsWith('+')) cur.add.add(normLine(l.slice(1)));
+    else if (cur && l.startsWith('-')) cur.del.add(normLine(l.slice(1)));
   }
   return m;
 }
@@ -8056,7 +8074,8 @@ function stackBaseHeads(s, R) {
 // got there. Each base head is diffed from where it left main (main...head), and so is each of its
 // commits main lacks (main..head). What the base changed that main never got:
 //   added lines  every non-trivial line one added that main's file at that path lacks
-//   blobs        every binary file's bytes at a base head that main's file at that path differs from
+//   blobs        every binary file's bytes at a base head that main's file at that path differs from,
+//                and every binary path a base head changed (any bytes there but main's fail closed)
 //   removed      every line one removed that main's file still has, at that path
 //   deleted      every binary path a base head deleted that main has
 //   modes        every mode a base head set on a path that main's differs from
@@ -8079,12 +8098,14 @@ function stackContentFails(id, R, sha) {
   if (!landing) return [`its diff against ${R.settings.main_branch} can't be read, so what it would land of its stack base can't be checked`];
   if (!landing.size) return [];
   const onMain = new Map();
-  const mainLines = (f) => { if (!onMain.has(f)) { const t = R.git(['show', `${main}:${f}`]); onMain.set(f, new Set(t === null ? [] : t.split('\n'))); } return onMain.get(f); };
+  const mainLines = (f) => { if (!onMain.has(f)) { const t = R.git(['show', `${main}:${f}`]); onMain.set(f, new Set(t === null ? [] : t.split('\n').map(normLine))); } return onMain.get(f); };
   const blob = (c, f) => R.git(['rev-parse', '--verify', '--quiet', `${c}:${f}`]);
   const modeAt = (c, f) => (R.git(['ls-tree', c, '--', f]) ?? '').split(' ')[0] || null;
-  // whether any text file on main has the line, whole (git grep finds it within lines; null when none)
+  // whether any text file on main has the line, whole, as normLine reads it (git grep finds it with any
+  // whitespace between its words; null when none)
   const anywhere = new Map();
-  const onMainAnywhere = (x) => { if (!anywhere.has(x)) anywhere.set(x, (R.git(['grep', '-h', '-I', '-F', '-e', x, main]) ?? '').split('\n').includes(x)); return anywhere.get(x); };
+  const ere = (x) => x.replace(/[.[\]()*+?{}|^$\\]/g, '\\$&').split(' ').join('[[:space:]]+');
+  const onMainAnywhere = (x) => { if (!anywhere.has(x)) anywhere.set(x, (R.git(['grep', '-h', '-I', '-E', '-e', ere(x), main]) ?? '').split('\n').map(normLine).includes(x)); return anywhere.get(x); };
   const records = (f) => f.startsWith(`${R.projectRel ?? projectRel}/tickets/`);
   const fails = [];
   for (const s of stacks) {
@@ -8092,6 +8113,7 @@ function stackContentFails(id, R, sha) {
     const blobs = new Set();
     const removed = new Map();
     const deleted = new Set();
+    const binPaths = new Set();
     const modes = new Map();
     const { heads, missing } = stackBaseHeads(s, R);
     if (missing.length) fails.push(`${s.on}'s head${missing.length > 1 ? 's' : ''} ${missing.map((h) => h.slice(0, 12)).join(', ')} ${missing.length > 1 ? 'are' : 'is'} not in this clone, so what it would land of ${s.on} can't be checked: fetch ${missing.length > 1 ? 'them' : 'it'} (git fetch origin)`);
@@ -8103,17 +8125,20 @@ function stackContentFails(id, R, sha) {
         const lines = mainLines(f);
         for (const x of b.add) if (!TRIVIAL_LINE.test(x) && !lines.has(x)) { if (!added.has(x)) added.set(x, new Set()); added.get(x).add(f); }
         for (const x of b.del) if (!TRIVIAL_LINE.test(x) && lines.has(x)) { if (!removed.has(f)) removed.set(f, new Set()); removed.get(f).add(x); }
-        if (b.binary) { const theirs = blob(h, f); const ours = blob(main, f); if (theirs && theirs !== ours) blobs.add(theirs); else if (!theirs && ours) deleted.add(f); }
+        if (b.binary) { binPaths.add(f); const theirs = blob(h, f); const ours = blob(main, f); if (theirs && theirs !== ours) blobs.add(theirs); else if (!theirs && ours) deleted.add(f); }
         if (b.mode && modeAt(h, f) === b.mode && modeAt(main, f) !== b.mode) modes.set(f, b.mode);
       }
     }
     const hits = new Set();
     const bins = new Set();
     for (const [g, l] of landing) {
-      if (l.binary || deleted.has(g)) {
+      if (l.binary || deleted.has(g) || binPaths.has(g)) {
         const mine = blob(sha, g);
-        if (mine && blobs.has(mine) && mine !== blob(main, g)) bins.add(`${g} (its bytes)`);
-        else if (!mine && deleted.has(g) && blob(main, g)) bins.add(`${g} (deleted)`);
+        const ours = blob(main, g);
+        if (mine && blobs.has(mine) && mine !== ours) bins.add(`${g} (its bytes)`);
+        else if (!mine && deleted.has(g) && ours) bins.add(`${g} (deleted)`);
+        // a binary path the base changed: any bytes there but main's fail closed (a binary can't be read for whose they are)
+        else if (binPaths.has(g) && mine !== ours) bins.add(`${g} (a binary ${s.on} changed)`);
       }
       if (l.mode && modes.get(g) === l.mode) hits.add(`${g} (mode ${l.mode})`);
       const add = added.size ? [...l.add].find((x) => added.has(x) && !mainLines(g).has(x) && (added.get(x).has(g) || ([...added.get(x)].some((f) => !records(f)) && !onMainAnywhere(x)))) : undefined;
@@ -8173,12 +8198,18 @@ function stackFlags(id) {
 }
 // What a stacked worker's prompt says of its base. A first start: build on it. A fresh start later
 // (a stopped launch, a moved fleet) says what holds now, from stackFlags: what to do about a base
-// that moved, was sent back or landed; that the owner passed it and it waits to merge; else, still
-// waiting on the owner, build on it. '' once it landed and the branch holds it, or it was unstacked.
+// that moved, was sent back or landed, or one it was unstacked from that it still carries; that its
+// next final review must be fresh when the stack ended without the base merging (stackFails); that
+// the owner passed it and it waits to merge; else, still waiting on the owner, build on it. '' once
+// it merged and the branch holds it.
 function stackPromptWords(id, stk, first, mb) {
   const flags = first ? [] : stackFlags(id);
-  if (flags.length) return ` Stacked: this ticket's branch started from ticket/${stk.on} at ${String(stk.base).slice(0, 8)}, not ${mb}. Now: ${flags.map((f) => `${f.kind}: ${f.detail}; ${f.act}`).join('. ')} (worker.md, Stacked tickets).`;
-  if (landedSha(stk.on)) return '';
+  // a stack that ended without its base merging (unstacked, superseded, done elsewhere): a fresh review
+  const ended = first ? [] : stackEndedBases(id);
+  const fresh = ended.map((b) => ` Your next final review must be fresh and full (${mb}...HEAD at your head), its reviewer told to check none of ${b}'s declined content is carried, and its record says "- Stack check: ${b}".`).join('');
+  const was = stk.unstacked || ended.includes(stk.on) ? `Was stacked: this ticket's branch started from ticket/${stk.on} at ${String(stk.base).slice(0, 8)}, not ${mb}, and that stack ended without ${stk.on} merging.` : `Stacked: this ticket's branch started from ticket/${stk.on} at ${String(stk.base).slice(0, 8)}, not ${mb}.`;
+  if (flags.length || fresh) return ` ${was}${flags.length ? ` Now: ${flags.map((f) => `${f.kind}: ${f.detail}; ${f.act}`).join('. ')}.` : ''}${fresh} (worker.md, Stacked tickets)`;
+  if (stk.unstacked || landedSha(stk.on)) return '';
   const dt = tickets().get(stk.on);
   const passed = !first && dt && !boundQuestions(stk.on, dt).some((q) => q.status === 'open');
   if (passed) return ` Stacked: this ticket's branch starts from ticket/${stk.on} at ${String(stk.base).slice(0, 8)}, not ${mb}: the owner has passed ${stk.on} and it waits to merge. Keep building on it; your own work is ${String(stk.base).slice(0, 8)}..HEAD, so review that. You can't merge before ${stk.on} merges; once it has, merge ${mb} into your branch and run your reviews again at the new head (worker.md, Stacked tickets).`;
@@ -8967,6 +8998,8 @@ function parseReview(file, text) {
     date: Number.isFinite(dateMs) && dateMs <= Date.now() + 5 * 60000 ? dateMs : null,
     // a fast task that had to be redone on strong (worker.md §3): "- Model miss: fast"
     model_miss: /^-[ \t]*Model miss:[ \t]*fast\b/im.test(text),
+    // a full review of a once-stacked ticket whose base never landed (stackFails): "- Stack check: <base>"
+    stack_check: text.match(/^-[ \t]*Stack check:[ \t]*(\S+)/im)?.[1] ?? null,
   };
 }
 const reviewRecordsIn = (src, relDir) => srcList(src, relDir).filter((f) => f.endsWith('.md')).map((f) => parseReview(f, srcRead(src, `${relDir}/${f}`) ?? ''));
@@ -10370,8 +10403,17 @@ function stackFails(id, R, sha) {
   const landed = merged ?? (doneElsewhereOnMain(de, R) ? de.commit : null);
   if (landed && R.git(['merge-base', '--is-ancestor', landed, sha]) === null) fails.push(`it was stacked on ${s.on}, which ${merged ? 'has merged' : `was closed done elsewhere at ${landed.slice(0, 12)}`}, and ${sha.slice(0, 12)} doesn't hold that ${merged ? `merge: merge ${R.settings.main_branch} into it and run its reviews again` : `commit: ${ownAlone(id, s, R.settings.main_branch)}`}`);
   if (s) for (const f of stackFlags(id)) if (f.kind !== 'stacked-base-landed') fails.push(`it was stacked on ${s.on}: ${f.kind}, ${f.detail}`);
+  // a stack that ended with its base unlanded: the reviews it had read only its own work on top of that
+  // base, so it needs a fresh full final review whose reviewer checked none of the base's content is carried
+  const ended = stackEndedBases(id);
+  const finals = ended.length ? latestPerTrack(ticketReviews(id, { ref: sha }), 'final').filter((r) => r.verdict === 'APPROVE') : [];
+  for (const b of ended) if (!finals.some((r) => r.stack_check === b)) fails.push(freshReviewWords(id, b, R.settings.main_branch));
   return [...fails, ...stackContentFails(id, R, sha)];
 }
+// The bases a ticket was stacked on whose stack ended without their own merge: unstacked, superseded or
+// gone, or closed done elsewhere. Its reviews before read only its work on top of each.
+const stackEndedBases = (id) => [...new Set(stacksOf(id).filter((s) => { if (mergeShaFor(s.on)) return false; const dt = tickets().get(s.on); return s.unstacked || !dt || !isActive(dt) || !!landedSha(s.on); }).map((s) => s.on))];
+const freshReviewWords = (id, b, mb) => `its stack on ${b} ended without ${b} merging, so its reviews read only its work on top of ${b}: it needs a fresh full final review of ${mb}...HEAD at its head, by a reviewer told to check none of ${b}'s declined content is carried, whose record says "- Stack check: ${b}"`;
 // unstack <id> --answer <q-id>: the owner has answered about a stacked ticket's base (declined it, or
 // replaced it), so the ticket stands on main again. Only this act, with that answer, ends a stack its
 // base never merged; its merge still refuses any content of the base main never got.
@@ -10392,6 +10434,8 @@ function cmdUnstack() {
   // older than the stack was already there when it was stacked
   if (ownerPassed(q)) die(`${qid} is the owner's pass of ${s.on}: it keeps the base, so it ends no stack`);
   if (String(q.answered_at) < String(s.at)) die(`${qid} was answered ${q.answered_at}, before ${id} was stacked on ${s.on} (${s.at}): a stack ends only on an answer given since`);
+  const asked = newAskAt(s.on);
+  if (asked && String(q.answered_at) <= String(asked)) die(`${qid} was answered ${q.answered_at}, before ${s.on} last asked for the word at a new head (${asked}): that answer is about an older ${s.on}; a stack ends only on an answer about its base as it is`);
   appendLog({ type: 'act', class: 'worker-slots', what: `unstacked ${id} from ticket/${s.on} on the owner's answer ${qid}`, refs: [id, s.on], reversible: false, approved_by: qid, unstacked_from: s.on }, 'supervisor');
   out(`${id} stands on ${mb} again; its merge still refuses any of ${s.on}'s content ${mb} never got`);
 }
@@ -46831,11 +46875,15 @@ function makeSession(role) {
     const names = R.git(['symbolic-ref', '--quiet', `refs/heads/${branch}`], R.root);
     if (names !== null) die(`${branch} here is a symbolic ref to ${names}, so nothing was started: delete it (git symbolic-ref --delete refs/heads/${branch})`);
     const local = R.resolveCommit(`refs/heads/${branch}`);
-    // a ticket never started, with no branch anywhere, whose one unmerged dependency waits only on the
-    // owner starts from that dependency's approved head, which this checkout holds (it resolved it)
-    if (role === 'worker' && !ranBefore && !at.branch && !local) stack = stackBaseOf(tickets().get(id));
+    // a ticket with no branch of its own, or one at main (a plan-ahead start that stopped cut it, with
+    // nothing past main), whose one unmerged dependency waits only on the owner starts from that
+    // dependency's approved head, which this checkout holds (it resolved it)
+    const bare = (c) => !c || R.git(['merge-base', '--is-ancestor', c, at.main], R.root) !== null;
+    const t0 = tickets().get(id);
+    if (role === 'worker' && bare(at.branch) && bare(local)) stack = stackBaseOf(t0);
+    else if (role === 'worker' && (t0?.depends_on ?? []).some((d) => !landedSha(d))) out(`${id} starts from ${branch}, which has commits of its own past ${R.settings.main_branch}, so it is not stacked on its unmerged dependency`);
     if (stack && responderGit(['cat-file', '-e', `${stack.head}^{commit}`], R.root).status !== 0) die(`${id} stacks on ${stack.ticket} at ${stack.head.slice(0, 8)}, which ${R.name} doesn't hold; fetch ticket/${stack.ticket} there; nothing was started`);
-    const base = at.branch ?? stack?.head ?? at.main;
+    const base = stack?.head ?? at.branch ?? at.main;
     // no grafts file or commit-graph a session wrote counts as a commit's history
     const history = (args) => responderGit(['-c', 'core.commitGraph=false', '-c', 'advice.graftFileDeprecated=false', ...args], R.root, { GIT_GRAFT_FILE: '/dev/null' });
     const cannot = (r) => die(`git could not compare ${branch} with origin's: ${redactUrl(firstLine(r.stderr).replace(/^fatal: /, '')) || `exit ${r.status}`}; nothing was started`);
@@ -46992,7 +47040,7 @@ function makeSession(role) {
   // the stack record is the first launch's (stacksOf: a later launch line never ends one); a fresh
   // start of a stacked ticket (a stopped launch, a moved fleet) is told it again
   const stackAct = stack ? { stacked_on: stack.ticket, stack_base: stack.head } : {};
-  const stk = stack ? { on: stack.ticket, base: stack.head } : role === 'worker' ? stackedOn(id) : null;
+  const stk = stack ? { on: stack.ticket, base: stack.head } : role === 'worker' ? stacksOf(id).at(-1) ?? null : null;
   const stackWords = stk ? stackPromptWords(id, stk, !!stack, mb) : '';
   const text = `${promptFor(role, id, R)}${held ? ` ${idBlockText(held)}` : ''}${stackWords}`;
   const handoff = handoffBlock(name);

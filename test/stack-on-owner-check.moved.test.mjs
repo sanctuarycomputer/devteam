@@ -58,7 +58,8 @@ test('a declined base\'s file moved or copied elsewhere by the stacked ticket, t
     const bytes = Buffer.from([0, 1, 2, 3, 255, 0, 10, 0, 9]);
     // a line main already has in another file is no one's content: the base's import of it is not
     const IMP = 'import { thing } from "lib";';
-    write(path.join(F.old, 'web/c/common.js'), `${IMP}\n`);
+    // main has it indented and spaced its own way: the same line as normLine reads it
+    write(path.join(F.old, 'web/c/common.js'), `export function common() {\n    ${IMP.replace(' from', '   from')}\n}\n`);
     F.g(['add', '-A'], F.old); F.g(['commit', '-qm', 'common'], F.old); F.g(['push', '-q', 'origin', 'HEAD:main'], F.old); F.g(['fetch', '-q', 'origin'], F.old);
     // the base's spec says what the owner checks; the ticket's own spec may quote it (records, not code)
     const WHY = 'The owner checks the mini player with the screen locked.';
@@ -91,7 +92,7 @@ test('a declined base\'s file moved or copied elsewhere by the stacked ticket, t
     F.g(['rm', '-q', 'web/s/img.bin'], w);
     write(path.join(w, `docs/devteam/project/tickets/${T}/spec.md`), `# spec\n\nBuilt on ${B}. ${WHY}\n${WHY}\n`);
     F.g(['add', '-A'], w); F.g(['commit', '-qm', 'its own lines'], w); F.g(['push', '-q', 'origin', `ticket/${T}`], w);
-    S.finalReview(T, 'APPROVE', 3);
+    S.finalReview(T, 'APPROVE', 3, B);
     assert.deepEqual(S.findings(T), []);
     const m = S.merge(T);
     assert.equal(m.status, 0, S.said(m));
@@ -125,6 +126,43 @@ test('a declined base\'s chmod, and its change to a quoted name with a space, ne
     assert.notEqual(r.status, 0);
     assert.match(S.said(r), /web\/a\/run\.sh \(mode 100755\)/, 'the chmod alone is the base\'s content');
     assert.match(S.said(r), /web\/a\/my "q" f\.js: -"keep this line"/, 'a name git quotes and ends in a tab is read by its name');
+  } finally { F.done(); }
+});
+
+test('a declined function moved into a class, with CRLF endings or trailing spaces, and other bytes on its binary, never land', () => {
+  const S = fleet('stack-norm');
+  const { F } = S;
+  try {
+    const FN = 'export function total(xs) {\n  return xs.reduce((sum, x) => sum + x * 2, 0);\n}\n';
+    declined(S, { 'web/a/fn.js': FN });
+    const wb = S.wts[B];
+    fs.writeFileSync(path.join(wb, 'web/a/logo.bin'), Buffer.from([0, 9, 8, 7, 0, 1]));
+    F.g(['add', '-A'], wb); F.g(['commit', '-qm', 'a logo'], wb); F.g(['push', '-q', 'origin', `ticket/${B}`], wb);
+    // the ticket's own branch on main: the function reindented into a class, with CRLF, with trailing
+    // spaces, and its own bytes at the base's binary path
+    const w = S.wts[T];
+    F.g(['fetch', '-q', 'origin'], w);
+    const had = F.g(['rev-parse', 'HEAD'], w);
+    F.g(['checkout', '-q', '-B', `ticket/${T}`, 'origin/main'], w);
+    F.g(['checkout', had, '--', `docs/devteam/project/tickets/${T}`], w);
+    write(path.join(w, 'web/s/a.js'), `export class Cart {\n    total(xs) {\n        return xs.reduce((sum,  x) => sum + x * 2, 0);\n    }\n}\n`);
+    write(path.join(w, 'web/s/b.js'), FN.replace(/\n/g, '\r\n'));
+    write(path.join(w, 'web/s/c.js'), FN.replace(/\n/g, '   \n'));
+    fs.mkdirSync(path.join(w, 'web/a'), { recursive: true });
+    fs.writeFileSync(path.join(w, 'web/a/logo.bin'), Buffer.from([0, 5, 5, 5, 0, 1]));
+    F.g(['add', '-A'], w); F.g(['commit', '-qm', `${T}: its own work`], w); F.g(['push', '-q', '-f', 'origin', `ticket/${T}`], w);
+    S.finalReview(T, 'APPROVE', 2, B);
+    let r = S.merge(T, '--dry-run');
+    assert.notEqual(r.status, 0);
+    assert.match(S.said(r), /web\/a\/logo\.bin \(a binary b-01-base changed\)/, 'other bytes at a binary path the base changed: closed');
+    assert.match(S.said(r), /web\/s\/a\.js: \+"return xs\.reduce\(\(sum, x\) => sum \+ x \* 2, 0\);"/, 'reindented, with its spacing changed');
+    assert.match(S.said(r), /web\/s\/b\.js: \+"export function total\(xs\) \{"/, 'CRLF');
+    // the trailing-space copy alone
+    F.g(['rm', '-q', 'web/s/a.js', 'web/s/b.js', 'web/a/logo.bin'], w); F.g(['commit', '-qm', 'two out'], w); F.g(['push', '-q', 'origin', `ticket/${T}`], w);
+    S.finalReview(T, 'APPROVE', 3, B);
+    r = S.merge(T, '--dry-run');
+    assert.notEqual(r.status, 0);
+    assert.match(S.said(r), /web\/s\/c\.js: \+"export function total\(xs\) \{"/, 'trailing spaces');
   } finally { F.done(); }
 });
 

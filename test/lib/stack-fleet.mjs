@@ -39,10 +39,11 @@ export function fleet(name) {
     F.g(['add', '-A'], w); F.g(['commit', '-qm', `${id}: work`], w);
     return finalReview(id, verdict);
   };
-  const finalReview = (id, verdict = 'APPROVE', pass = 1) => {
+  // check: the base a fresh full review checked none of whose declined content is carried
+  const finalReview = (id, verdict = 'APPROVE', pass = 1, check = null) => {
     const w = wts[id];
     const head = F.g(['rev-parse', 'HEAD'], w);
-    const text = verdict === 'APPROVE' ? review('reviewer-b', head) : `- Reviewer: reviewer-b\n\n| Id | Severity | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n| F1 | Important | r | w | broken | fixed in the next commit |\n\nVerdict: CHANGES ${head}\n`;
+    const text = (check ? `- Stack check: ${check}\n` : '') + (verdict === 'APPROVE' ? review('reviewer-b', head) : `- Reviewer: reviewer-b\n\n| Id | Severity | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n| F1 | Important | r | w | broken | fixed in the next commit |\n\nVerdict: CHANGES ${head}\n`);
     write(path.join(w, `docs/devteam/project/tickets/${id}/reviews/final-${pass}.md`), text);
     F.g(['add', '-A'], w); F.g(['commit', '-qm', `review ${pass}`], w); F.g(['push', '-q', 'origin', `ticket/${id}`], w);
     return F.g(['rev-parse', 'HEAD'], w);
