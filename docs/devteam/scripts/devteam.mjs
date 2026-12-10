@@ -17325,7 +17325,20 @@ function supervisorThreadCap(views) {
 // has, artifact-notes-1; the key only when one does), else waiting (on the supervisor).
 function threadCounts() {
   const r = { you: 0, waiting: 0, ready: 0, with: 0 };
-  for (const v of threadViews(readLog().objects)) if (v.status === 'open') r[v.ready || v.check ? 'ready' : v.waiting === 'owner' ? 'you' : v.waiting === 'session' ? 'with' : 'waiting']++;
+  const kind = (v) => (v.ready || v.check ? 'ready' : v.waiting === 'owner' ? 'you' : v.waiting === 'session' ? 'with' : 'waiting');
+  // artifact-notes-2 (kit-938): an artifact round counts once, as its most pressing open note:
+  // ready, else you, else waiting, else with; a round with none open counts nothing
+  const ORDER = ['ready', 'you', 'waiting', 'with'];
+  const rounds = new Map();
+  const live = noteDraftsLive();
+  for (const v of threadViews(readLog().objects)) {
+    if (v.status !== 'open') continue;
+    const g = noteRoundGroup(v, live);
+    if (g === null) { r[kind(v)]++; continue; }
+    const k = kind(v);
+    if (!rounds.has(g) || ORDER.indexOf(k) < ORDER.indexOf(rounds.get(g))) rounds.set(g, k);
+  }
+  for (const k of rounds.values()) r[k]++;
   if (!r.with) delete r.with;
   return r;
 }

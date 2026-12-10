@@ -120,6 +120,14 @@ test('R2: each case\'s round and pin, by thread list and thread show', fresh(() 
   });
 }));
 
+test("R3: hello's thread counts count a round once", fresh(() => {
+  for (const f of CASES.cases) withCases([f], () => {
+    assert.deepEqual(JSON.parse(F.owner(['hello', '--json'])).threads, expected(f).counts, `${f}: ${expected(f).about}`);
+  });
+  // two rounds of five notes count 2, whichever cases they are
+  withCases(['r01-three-then-two', 'r10-round-all-resolved'], () => assert.deepEqual(JSON.parse(F.owner(['hello', '--json'])).threads, { you: 1, waiting: 0, ready: 0, with: 1 }));
+}));
+
 test('R4: /api/threads carries round and pin', fresh(async () => {
   place(['r06-handed-before-rounds', 'r11-handed-to-the-supervisor']);
   const started = await dashboardOnFreePort(F.old, F.env({}));

@@ -205,11 +205,19 @@ test('artifact-notes-contract A3: the readers of waiting (thread show and list, 
       assert.match(F.owner(['thread', 'list']), new RegExp(`^${T} \\[open, with plan-pricing\\] `, 'm'));
     }));
 
-    await t.test("A3b: hello's thread counts: with, and a note to check counted as ready", fresh(() => {
+    await t.test("A3b: hello's thread counts: with, and a note to check counted as ready; notes handed before rounds on one version count once", fresh(() => {
+      const hello = () => JSON.parse(F.owner(['hello', '--json'])).threads;
+      const bare = F.snapLog();
       placeLogs(F, ['c02-handed-then-addressed', 'c20-open-never-handed']);
-      assert.deepEqual(JSON.parse(F.owner(['hello', '--json'])).threads, { you: 1, waiting: 0, ready: 1 }, 'none with a session: no with key');
+      assert.deepEqual(hello(), { you: 1, waiting: 0, ready: 1 }, 'none with a session: no with key');
+      // artifact-notes-2: c01 and c02 were both handed before rounds, at plan-pricing: one 'before' round, counted once
       placeLogs(F, [C1]);
-      assert.deepEqual(JSON.parse(F.owner(['hello', '--json'])).threads, { you: 1, waiting: 0, ready: 1, with: 1 });
+      assert.deepEqual(hello(), { you: 1, waiting: 0, ready: 1 }, "c01 joins c02's round, which counts as ready");
+      for (const c of ['c02-handed-then-addressed', 'c20-open-never-handed']) F.hand('owner', { id: expected(c).thread, type: 'thread', op: 'set', status: 'resolved', outcome: null }, MIN);
+      assert.deepEqual(hello(), { you: 0, waiting: 0, ready: 0, with: 1 }, 'c01 alone open: with');
+      F.restoreLog(bare);
+      placeLogs(F, [C1, 'c02-handed-then-addressed']);
+      assert.deepEqual(hello(), { you: 0, waiting: 0, ready: 1 }, 'c01 and c02 alone: one round, as ready');
     }));
 
     await t.test('A3c: thread-waiting on a note handed to the supervisor counts from the hand-over', fresh(() => {
