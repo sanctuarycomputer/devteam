@@ -16179,6 +16179,8 @@ function turnAnswer(what, v) {
   const u = logGet(uid);
   if (u?.type !== 'turn') die(`--from-turn ${uid}: no such turn`);
   if (u.created_by !== 'owner') die(`--from-turn ${uid}: that turn is the ${u.created_by}'s; only the owner's words settle a question`);
+  // kit-74: a turn a computer posted without owner:act is never the owner's answer or decision
+  { const g = grantTurnWhy(u, uid); if (g) die(g); }
   // IT-1: an owner's-word question (thread ask --turn --paths) is settled only by clauses of the turn
   // it is about, and only when the box's gateway signed that turn for the owner: else it takes the
   // normal route, the owner's own answer in the Inbox card
@@ -16570,6 +16572,8 @@ function detailReanswer(v, { by, fromChat, fromTurn, files, typed, picks }) {
     const u = logGet(uid);
     if (u?.type !== 'turn') die(`--from-turn ${uid}: no such turn`);
     if (u.created_by !== 'owner') die(`--from-turn ${uid}: that turn is the ${u.created_by}'s; only the owner's words answer a question`);
+    // kit-74: nor a computer's, without owner:act
+    { const g = grantTurnWhy(u, uid); if (g) die(g); }
     // said to this question: in its own thread, a thread on it (the card's "Start a thread"), or a
     // thread where the supervisor named it before the turn
     const ref = logGet(u.thread)?.subject?.ref ?? null;
@@ -18155,6 +18159,8 @@ function cmdThread() {
       if (flags.at !== undefined && flags['owner-said'] === undefined) die('--at goes with --owner-said: which match of a repeated clause');
       about = { about_turn: uid };
       if (flags['owner-said'] !== undefined) {
+        // kit-74: a computer's turn, without owner:act, lifts nothing
+        { const g = grantTurnWhy(u, uid, '--turn'); if (g) die(g); }
         if (flagStr('class') !== 'production-remediation' || ['trust', 'proposal'].includes(flagStr('kind'))) die("--owner-said with --turn lifts the owner's no on a production-remediation question (not a trust or proposal one); this one has no hold to lift");
         const c = turnClause(u.text, flagStr('owner-said'), clauseAt());
         if (c.why) die(`--owner-said: ${c.why}`);
@@ -24620,6 +24626,8 @@ function cmdCorrect() {
     const u = logGet(uid);
     if (u?.type !== 'turn') die(`--from-turn ${uid}: no such turn`);
     if (u.created_by !== 'owner') die(`--from-turn ${uid}: that turn is the ${u.created_by}'s; only the owner's words correct a call`);
+    // kit-74: nor a computer's, without owner:act
+    { const g = grantTurnWhy(u, uid); if (g) die(g); }
     const ref = logGet(u.thread)?.subject?.ref ?? null;
     const via = ref?.startsWith('act:') ? logGet(ref.slice(4)) : null;
     // or a detail question's thread, for an act the kit or detail wrote on its answer (round 8; round 10,
@@ -33364,6 +33372,13 @@ const flatLabel = (s) => String(s).replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g,
 // The mark a turn's line carries, as its readers show it: { label, owner_act } or null. A line with
 // via_label is a computer's post; owner_act is true only when the line says so.
 const turnGrant = (u) => (isObj(u) && typeof u.via_label === 'string' ? { label: u.via_label, owner_act: u.owner_act === true } : null);
+const GRANT_NOT_RULING = "a post from a computer is not the owner's ruling; ask the owner in the Inbox";
+// A turn the owner's computer posted without owner:act: never the owner's ruling. Read from the turn's
+// own line (owner_act false, or via with owner_act anything but true), never from this process's env.
+const grantTurn = (u) => isObj(u) && u.owner_act !== true && (u.owner_act === false || u.via !== undefined);
+const grantFrom = (u) => (typeof u?.via_label === 'string' ? flatLabel(u.via_label) || 'a computer' : 'a computer');
+// Why --from-turn <uid> refuses a grant turn, or null.
+const grantTurnWhy = (u, uid, flag = '--from-turn') => (grantTurn(u) ? `${flag} ${uid}: that turn was posted from ${grantFrom(u)} (a computer's sign-in), and ${GRANT_NOT_RULING}` : null);
 /* personHeader end */
 // An owner action a server runs (a dashboard's, or the hub's for the operator's threads): replied to
 // as soon as the child says it is done (its reply pipe, fd 3), before it types into a pane; what it
