@@ -16,16 +16,17 @@ export type FlashOptions = {
   key: string; tone?: FlashTone; text?: string | null; detail?: string | null; more?: string | null;
   action?: FlashAction | null; clears?: 'fix' | 'sticky' | 'auto'; at?: string;
 };
-/** A message as the store keeps it. */
+/** A message as the store keeps it, with its clock (left, since, paused, timer; remain as list() reports it). flash()
+    returns its key, or null when it was refused. */
 export type FlashItem = {
   key: string; tone: FlashTone; text: string; detail: string; more: string;
   action: { label: string; busy: string; run: () => unknown } | null; clears: 'fix' | 'sticky' | 'auto'; at: string;
-  seq: number; busy: boolean; remain?: number;
+  seq: number; busy: boolean; timer: unknown; left: number; since: number; paused: boolean; remain?: number;
 };
 export type FlashSummaryWords = { tone: FlashTone; lead: string; parts: string[]; text: string };
 export type FlashClock = { now(): number; later(f: () => void, ms: number): unknown; cancel(id: unknown): void };
 export type FlashStateApi = {
-  flash(o: FlashOptions): FlashItem | null; unflash(k: string): void; dismiss(k: string): void;
+  flash(o: FlashOptions): string | null; unflash(k: string): void; dismiss(k: string): void;
   dismissAll(keys?: Iterable<string>): void; run(k: string): Promise<void> | null; hover(k: string, on: boolean): void;
   list(): FlashItem[]; on(f: () => void): () => boolean; dismissed(k: string): boolean;
 };
@@ -35,8 +36,8 @@ export type ToastStateApi = {
   show(text: string, o?: ToastOptions): boolean; leave(): void; undo(): void; hover(on: boolean): void;
   on(f: () => void): () => boolean; current(): ToastItem | null; waiting(): ToastItem[];
 };
-/** bindFlash's options: the header the zone lines up with, and the zone's at. */
-export type BindFlashOptions = { align?: string | null; at?: string };
+/** bindFlash's options: the header the zone lines up with (its side padding and height are the bar's), and the zone's at. */
+export type BindFlashOptions = { align?: Element | null; at?: string };
 
 /* devteam-flash-js start */
 // The flash bar and the toast (flash@1, test/contracts/flash.md), byte-identical in index.html and
@@ -217,7 +218,7 @@ export let TOAST_QUEUE: ToastStateApi | null = null;
 export const flashState = (): FlashStateApi => (FLASH_STORE ??= flashStore());
 export const toastState = (): ToastStateApi => (TOAST_QUEUE ??= toastQueue());
 // The page's calls. A throw inside is caught and logged; the page goes on.
-export function flash(o: FlashOptions): FlashItem | null { try { return flashState().flash(o); } catch (e) { flashLog(e); return null; } }
+export function flash(o: FlashOptions): string | null { try { return flashState().flash(o); } catch (e) { flashLog(e); return null; } }
 export function unflash(k: string): void { try { flashState().unflash(k); } catch (e) { flashLog(e); } }
 export function toast(text: string, o?: ToastOptions): boolean { try { return toastState().show(text, o); } catch (e) { flashLog(e); return false; } }
 // A zone: the messages raised with its at (and, for 'page', those whose zone isn't bound), drawn under

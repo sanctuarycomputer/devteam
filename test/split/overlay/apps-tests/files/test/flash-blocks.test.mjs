@@ -79,7 +79,8 @@ test('flash A1: one of each block per page, byte-identical across the pages; the
   for (const app of ['dashboard', 'hub']) {
     const code = SRC[app].filter((x) => !x.file.startsWith('apps/dashboard/src/shared/flash/'));
     assert.ok(code.some((x) => /(?:@import\s+|import\s+)["'](?:@shared|[./]+shared)\/flash\/flash\.css["']/.test(x.text)), `the ${app} app imports flash.css`);
-    assert.ok(code.some((x) => /\bfrom\s+["'](?:@shared|[./]+shared)\/flash\/flash["']/.test(x.text)), `the ${app} app imports flash.ts`);
+    // a value import, not `import type` (which brings no code in)
+    assert.ok(code.some((x) => /^import\s+(?!type\b)[^;]*?\bfrom\s+["'](?:@shared|[./]+shared)\/flash\/flash["']/m.test(x.text)), `the ${app} app imports flash.ts`);
   }
   // no window, no document, no page function: evaluating it reads none
   assert.doesNotThrow(() => vm.runInContext(JS, vm.createContext({})));
