@@ -42,14 +42,14 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     // a first review saved as pass 3 is no pass 3: its track's passes 1 and 2 are missing
     reviews(3, planned, [['GC1', 'Important']], [['DC1', 'Important']]);
     commit('a lone pass 3');
-    refused(gate(decide(`cards: graph-3.md, design-3.md: GC1 and DC1 fixed at ${at}`)), /graph-3\.md is no pass 3: graph passes 1, 2 of its track are missing/, 'a lone pass 3');
+    refused(gate(decide(`cards: graph-3.md, design-3.md: GC1 and DC1 fixed at ${at}`)), /graph-3\.md is no pass 3: graph passes 1, 2 of its track have no record/, 'a lone pass 3');
     assert.doesNotMatch(gate(null).said, /after pass 3 the supervisor may rule/, 'no hint on a lone pass 3, which a ruling can\'t stand in for');
     F.g(['reset', '-q', '--hard', planned], wt);
     // nor do empty files make passes 1 and 2: an earlier pass is a review, with a verdict and a reviewer
     for (const n of [1, 2]) for (const f of [`cards/graph-${n}.md`, `self-serve-billing/design-${n}.md`]) write(path.join(wt, `docs/devteam/project/reviews/${f}`), '');
     reviews(3, planned, [['GC1', 'Important']], [['DC1', 'Important']]);
     commit('empty passes 1 and 2');
-    refused(gate(decide(`cards: graph-3.md, design-3.md: GC1 and DC1 fixed at ${at}`)), /graph-3\.md is no pass 3: graph passes 1, 2 of its track are missing/, 'empty earlier passes');
+    refused(gate(decide(`cards: graph-3.md, design-3.md: GC1 and DC1 fixed at ${at}`)), /graph-3\.md is no pass 3: graph-1\.md has no Verdict line the kit reads[^]*the way on: write that line as quality\.md §3 has it/, 'empty earlier passes');
     F.g(['reset', '-q', '--hard', planned], wt);
 
     // pass 2 at CHANGES: the cap is not reached, so no ruling stands in
@@ -67,8 +67,15 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     const fixed = commit('revision 4');
     const capped = fixed;
     const at4 = fixed.slice(0, 12);
-    refused(gate(null), /feature cards: the latest graph review is not APPROVE \(after pass 3 the supervisor may rule: merge --plan cards --ruling <d-id>, quality\.md §3\)/, 'no ruling, at the cap');
-    assert.match(gate(null).said, /feature cards: the latest design review is not APPROVE \(after pass 3 the supervisor may rule/, 'and on the design line');
+    // a forge's bare check-pr: where only a ruling is wanting it warns and passes (merge is the wall, below)
+    const bare = gate(null);
+    assert.equal(bare.status, 0, `a bare check at the cap passes: ${bare.said}`);
+    assert.match(bare.said, /warn: feature cards: the latest graph review is not APPROVE \(after pass 3 the supervisor may rule: merge --plan cards --ruling <d-id>, quality\.md §3\); merge --plan needs the supervisor's --ruling/, 'no ruling, at the cap');
+    assert.match(bare.said, /warn: feature cards: the latest design review is not APPROVE \(after pass 3 the supervisor may rule/, 'and on the design line');
+    // validate --strict itself, as merge runs it, still refuses
+    const strict = F.run(wt, ['validate', '--strict', '--plan', 'cards'], F.SUP);
+    assert.notEqual(strict.status, 0, strict.out);
+    assert.match(strict.out, /error: feature cards: the latest graph review is not APPROVE \(after pass 3/, strict.out);
     // a ruling naming every Important finding (GC1-GC3 a run), at a commit that holds at the head
     const ruling = decide(`cards at the pass-3 cap: graph-3.md GC1-GC3 and design-3.md DC1 fixed at ${at4}; no fourth pass`);
     const ok = gate(ruling);
@@ -112,7 +119,7 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     // (a record that contradicts itself is the reviewer's error), and no hint offers a ruling
     reviews(3, planned, [['GC1', 'Important'], ['GC2', '**Critical**']], [['DC1', 'Important']]);
     const critAt = commit('a Critical at pass 3').slice(0, 12);
-    refused(gate(ruling), new RegExp(`graph-3\\.md's row GC2 is Critical\\. The way on: ask the owner, devteam\\.mjs ask --question "plan-cards: project/reviews/cards/graph-3\\.md has a Critical row \\(GC2\\)\\. How should the plan go\\?" --goal ${goal} --recommendation`), 'a Critical at pass 3');
+    refused(gate(ruling), new RegExp(`graph-3\\.md's row GC2 is Critical\\. The way on: ask the owner, devteam\\.mjs ask --question "plan-cards: project/reviews/cards/graph-3\\.md has a Critical row \\(GC2\\)\\. How should the plan go\\?" --goal ${goal} --links '\\[\\{"title":"graph-3\\.md","ref":"plan/cards","path":"docs/devteam/project/reviews/cards/graph-3\\.md"\\}\\]' --stake 2 --urgency 2 \\(add --recommendation`), 'a Critical at pass 3');
     // a ruling the design record alone would take (it names the commit that has both records):
     // validate fails on the graph, so it says nothing stands in for anything
     const half = gate(decide(`cards: graph-3.md GC1, GC2 and design-3.md DC1 fixed at ${critAt}`));
@@ -170,6 +177,56 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
       assert.doesNotMatch(gate(null).said, /after pass 3 the supervisor may rule/, `no hint: ${when}`);
       F.g(['reset', '-q', '--hard', capped], wt);
     }
+    // owner matters always reach the owner: a value naming a finding, however worded or continued;
+    // a value with no id that isn't none is a slip; and the reading's edges
+    const more = [
+      [['GC2 (a one-way door)', 'none'], /graph-3\.md declares a Critical[^]*The way on: ask the owner/, 'GC2 (a one-way door)'],
+      [['none', 'GC2: pricing'], /graph-3\.md declares a matter only the owner settles[^]*The way on: ask the owner[^]*\(GC2\)/, 'GC2: pricing'],
+      [['none', 'none', '', '  GC3 is the owner\'s pricing call\n', 'owners'], /graph-3\.md declares a matter only the owner settles[^]*\(GC3\)/, 'a continuation naming GC3'],
+      [['none', 'none', '', 'pricing is theirs\n', 'owners'], /graph-3\.md says "- Owner's alone: none pricing is theirs", which is neither[^]*the way on: another pass/, 'a lazy continuation with no id'],
+      [['GC2', 'none', '```code```\n'], /graph-3\.md declares a Critical/, 'a one-line ``` opens no fence'],
+      [['none', 'none', '- Crit​ical: GC2\n'], /graph-3\.md declares a Critical/, 'a zero-width space in the label'],
+      [['none', 'none', '> - Critical: GC2\n'], /graph-3\.md declares a Critical/, 'a blockquote'],
+    ];
+    for (const [[c, o, extra = '', after = '', where = ''], re, when] of more) {
+      reviews(3, planned, rows3, [['DC1', 'Important']], [c, o]);
+      const g3 = path.join(wt, 'docs/devteam/project/reviews/cards/graph-3.md');
+      let t = fs.readFileSync(g3, 'utf8').replace('- Reviewer: reviewer-b\n', `- Reviewer: reviewer-b\n${extra}`);
+      if (where === 'owners') t = t.replace("- Owner's alone: none\n", `- Owner's alone: none\n${after}`);
+      write(g3, t);
+      commit(when);
+      refused(gate(ruling), re, when);
+      F.g(['reset', '-q', '--hard', capped], wt);
+    }
+    // inline code in a value is read, markup dropped: `none` is none
+    tick();
+    reviews(3, planned, rows3, [['DC1', 'Important']], ['`none`', 'none']);
+    const inlineAt = commit('inline code none').slice(0, 12);
+    const inline = gate(decide(`cards: graph-3.md GC1-GC3 and design-3.md DC1 fixed at ${inlineAt}`));
+    assert.equal(inline.status, 0, `inline code none: ${inline.said}`);
+    F.g(['reset', '-q', '--hard', capped], wt);
+    // an earlier pass is read by its verdict word and sha, text after them aside; and it needs its reviewer
+    tick();
+    { const g2 = path.join(wt, 'docs/devteam/project/reviews/cards/graph-2.md'); write(g2, fs.readFileSync(g2, 'utf8').replace(/^(Verdict: CHANGES [0-9a-f]{40})$/m, '$1 (three Importants)')); }
+    const textAt = commit('text after an earlier pass\'s sha').slice(0, 12);
+    const textAfter = gate(decide(`cards: graph-3.md GC1-GC3 and design-3.md DC1 fixed at ${textAt}`));
+    assert.equal(textAfter.status, 0, `text after an earlier pass's sha: ${textAfter.said}`);
+    F.g(['reset', '-q', '--hard', capped], wt);
+    tick();
+    { const g2 = path.join(wt, 'docs/devteam/project/reviews/cards/graph-2.md'); write(g2, fs.readFileSync(g2, 'utf8').replace('- Reviewer: reviewer-b\n', '')); }
+    const noRevAt = commit('an earlier pass with no reviewer').slice(0, 12);
+    const noRevRuling = decide(`cards: graph-3.md GC1-GC3 and design-3.md DC1 fixed at ${noRevAt}`);
+    refused(gate(noRevRuling), /graph-3\.md is no pass 3: graph-2\.md has no "- Reviewer:" line; the way on: fill it in/, 'an earlier pass with no reviewer');
+    { const g2 = path.join(wt, 'docs/devteam/project/reviews/cards/graph-2.md'); write(g2, fs.readFileSync(g2, 'utf8').replace(/^/, '- Reviewer: reviewer-b\n')); }
+    commit('its reviewer filled in');
+    const revFilled = gate(noRevRuling);
+    assert.equal(revFilled.status, 0, `the way on: the reviewer filled in: ${revFilled.said}`);
+    F.g(['reset', '-q', '--hard', capped], wt);
+    // the latest record's Verdict line with text after its sha says so, with the way on
+    { const g3 = path.join(wt, 'docs/devteam/project/reviews/cards/graph-3.md'); write(g3, fs.readFileSync(g3, 'utf8').replace(/^(Verdict: CHANGES [0-9a-f]{40})$/m, '$1 (see GC1)')); }
+    commit('text after the latest sha');
+    refused(gate(ruling), /graph-3\.md's Verdict line has more on it than "Verdict: CHANGES <sha>"[^]*the way on: write that line as quality\.md §3 has it/, 'text after the latest sha');
+    F.g(['reset', '-q', '--hard', capped], wt);
     // a fence holding a stray line beside the real two changes nothing
     tick();
     reviews(3, planned, rows3, [['DC1', 'Important']]);
@@ -271,12 +328,19 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     reviews(3, planned, rows3, [['DC1', 'Important']], ['none', 'GC2']);
     commit('an owner\'s matter at pass 3');
     const way = gate(ruling).said;
-    const asked = /devteam\.mjs ask --question ("[^"]*") --goal (g-[A-Za-z0-9_-]+) --recommendation "<what you would do>" --stake 2 --urgency 2;/.exec(way);
+    assert.doesNotMatch(way, /<what you would do>/, 'no placeholder recommendation');
+    const asked = /devteam\.mjs ask --question ("[^"]*") --goal (g-[A-Za-z0-9_-]+) --links '([^']*)' --stake 2 --urgency 2 /.exec(way);
     assert.ok(asked, way);
     assert.equal(asked[2], goal, 'the question is on the feature\'s goal');
-    const qid = F.sup(['ask', '--question', JSON.parse(asked[1]), '--goal', asked[2], '--recommendation', 'keep cards first', '--stake', '2', '--urgency', '2']).split('\n')[0].trim();
+    assert.deepEqual(JSON.parse(asked[3]), [{ title: 'graph-3.md', ref: 'plan/cards', path: 'docs/devteam/project/reviews/cards/graph-3.md' }], 'the record, linked on the plan branch');
+    // the planner hands the findings over; the owner's answer comes back as the supervisor's move
+    F.ok(wt, ['send', 'supervisor', 'cards: pass 3 declares an owner\'s matter', '--kind', 'blocked'], PL);
+    const cardsMove = () => JSON.parse(F.sup(['moves', '--json'])).moves.find((m) => m.subject === 'planner:cards');
+    const qid = F.sup(['ask', '--question', JSON.parse(asked[1]), '--goal', asked[2], '--links', asked[3], '--recommendation', 'keep cards first', '--stake', '2', '--urgency', '2']).split('\n')[0].trim();
     assert.match(qid, /^q-/, qid);
+    assert.deepEqual([cardsMove()?.move, cardsMove()?.holder], ['answer-question', 'owner'], 'the owner holds it while the question is open');
     F.owner(['answer', qid, 'yes, cards first']);
+    assert.deepEqual([cardsMove()?.move, cardsMove()?.holder], ['answer-planner', 'supervisor'], 'answered, the planner\'s message is the supervisor\'s move');
     F.ok(wt, ['ticket', 'set', 'card-01-capture', '--json', `{"notes":"cards first, as the owner answered (${qid})"}`], PL);
     const revised = commit('revised to the owner\'s answer');
     write(path.join(wt, 'docs/devteam/project/reviews/cards/graph-4.md'), rec(revised, 'APPROVE', []));
