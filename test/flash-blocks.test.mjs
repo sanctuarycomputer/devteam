@@ -280,8 +280,9 @@ test('flash regions: index.html\'s banners, reload listener and click handler si
   const inside = (name) => plain(L.slice(R[name].from, R[name].to - 1));
   assert.deepEqual(inside('html-flash'), ['<div id="flashes" class="flashes"></div>']);
   assert.equal(L[R['html-flash'].from - 2], '<!-- html-pagebar end -->', 'the zone right after the page bar');
-  assert.deepEqual(inside('html-banners').map((l) => l.match(/id="([\w-]+)"/)?.[1]), ['banner', 'updated', 'held', 'stale']);
-  assert.deepEqual(inside('reload-wiring'), ["$('reload-page').addEventListener('click', () => location.reload());"]);
+  // kit-731: the banners and the Reload listener are flashes now; the markers stay, so no other part moves
+  assert.deepEqual(inside('html-banners'), ['  <!-- the page\'s load, draw, stale, updated and held messages are flashes in #flashes (kit-731) -->']);
+  assert.deepEqual(inside('reload-wiring'), ['// Reload is the page-updated flash\'s action (loadNow)']);
   const c = inside('click-actions');
   assert.equal(c[0], "document.addEventListener('click', async (ev) => {");
   assert.match(c[1], /closest\('\[data-hold-id\]'\)/);
