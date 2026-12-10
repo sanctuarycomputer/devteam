@@ -1814,7 +1814,7 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
     <div id="side-fleet" data-fleet-slot="switch"></div>
     <div id="side-state" class="fleet-state" data-fleet-slot="state"></div>
     <a class="set" href="#settings"><i class="icon-settings" aria-hidden="true"></i>Settings</a>
-    <div class="foot"><span id="when"></span> <span id="saving" class="muted" role="status" hidden>· saving…</span><br><span id="logline"></span></div>
+    <div class="foot"><span id="when"></span><br><span id="logline"></span></div>
   </div>
 </aside>
 <!-- html-side end -->
@@ -10827,17 +10827,18 @@ function overlaid(raw) {
   return d;
 }
 const redrawNow = () => { if (RAW) drawOrHold(HELD ?? RAW, true); };
-const savingNote = () => { const el = $('saving'); if (el) el.hidden = SAVING === 0; };
-addEventListener('beforeunload', (e) => { if (SAVING) { e.preventDefault(); e.returnValue = ''; } });
 // The servers' (the dashboard's, the hub's, the gateway's) terse refusal of a body they couldn't
 // read says nothing the owner can act on: it is said in plain words, the press's own (plain) if it
 // has some. Any other refusal is the server's own words.
 const TERSE_REFUSAL = /^(missing or invalid fields\b|bad json$)/;
 const PLAIN_REFUSAL = 'the server didn\'t take what this page sent, and nothing was recorded. Reload the page and try again.';
 const GOAL_REFUSAL = 'the server didn\'t take this approval as sent, and nothing was recorded. Reload the page and press Approve, Refine or Let go again.';
-function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError, plain }) {
+// A refusal with an errId is one error flash (flash@1), "Not saved: <reason>", keyed by what was pressed
+// (press:<key>, shared by every copy of a card), at the surface its control is on (its e-<errId> anchor in
+// a peek, in Threads, or on the page), with Open: the caller's open, else the anchor's control scrolled to
+// and focused. That control's next success clears it, and every success toasts saved ("Saved"; false: none).
+function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError, plain, saved = 'Saved', open }) {
   SAVING++;
-  savingNote();
   const ov = overlay ? { ...overlay, confirmedAt: 0 } : null;
   if (ov) OVERLAYS.set(key, ov);
   try { apply?.(); } catch (e) { console.error(e); }
@@ -10860,18 +10861,39 @@ function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError
       try { onError?.(error); } catch (e) { console.error(e); }
       redrawNow();
       try { restore?.(); } catch (e) { console.error(e); }
-      const el = !onError && errId && $(`e-${errId}`);
-      if (el) el.textContent = `Not saved: ${error}`;
+      if (errId) {
+        // the anchor as drawn now (looked up again when Open is pressed: a redraw replaces it)
+        const anchor = () => document.getElementById(`e-${errId}`);
+        const a = anchor();
+        const at = a?.closest('#drawer') ? 'peek' : a?.closest('#threads') ? 'threads' : 'page';
+        const goTo = () => {
+          const el = anchor();
+          if (!el) return;
+          const box = el.closest('[data-qcard], .holdbar, .row-inline, .rowline, .lib-card, .card') || el.parentElement;
+          const ok = (c) => !c.disabled && !c.hidden && c.getClientRects().length > 0;
+          const pick = (sel) => [...(box?.querySelectorAll(sel) ?? [])].find(ok);
+          const c = pick('textarea') || pick('input:not([type=hidden]), select') || pick('button');
+          if (!c) return;
+          c.scrollIntoView({ block: 'center' });
+          c.focus({ preventScroll: true });
+        };
+        unflash(`press:${key}`);
+        flash({ key: `press:${key}`, tone: 'error', clears: 'sticky', text: `Not saved: ${error}`, at, action: { label: 'Open', run: open || goTo } });
+      }
       return false;
     }
     if (ov) ov.confirmedAt = Date.now();
     try { onOk?.(out); } catch (e) { console.error(e); }
+    unflash(`press:${key}`);
+    if (saved !== false) toast(saved || 'Saved');
     load({ force: true });
     return true;
-  }).finally(() => { SAVING--; savingNote(); if (PRESSES.get(key) === run) PRESSES.delete(key); });
+  }).finally(() => { SAVING--; if (PRESSES.get(key) === run) PRESSES.delete(key); });
   PRESSES.set(key, run);
   return run;
 }
+// leaving mid-save asks first
+addEventListener('beforeunload', (e) => { if (SAVING) { e.preventDefault(); e.returnValue = ''; } });
 // What the owner had in a question card (the note, the pick, the trust and rule boxes), to put back
 // if the server refuses the answer.
 function cardFields(id, card) {
