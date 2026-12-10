@@ -86,12 +86,14 @@ const ERRS = "window.__errs = []; addEventListener('error', (e) => window.__errs
 const FRAMED = "(() => { const hub = { postMessage() {} }; for (const k of ['parent', 'top']) { try { Object.defineProperty(window, k, { value: hub, configurable: true }); } catch {} } })();";
 // A tab of the file's Chrome at `at` (a path with its query and hash), closed after the test; errors the page
 // throws are kept in window.__errs (the dashboard's and the canvas page's alike); framed: FRAMED on each document.
-async function tab(t, at, { framed = false } = {}) {
+// headers: sent on each of the tab's requests (a person, as the box's gateway would put it)
+async function tab(t, at, { framed = false, headers = null } = {}) {
   const chrome = await fileChrome();
   const dt = await devtoolsOf(chrome);
   const had = new Set(await tabsOf(dt));
   t.after(() => closeTabs(dt, had));
   const { p } = await tabOn(chrome, d.port);
+  if (headers) { await p.send('Network.enable'); await p.send('Network.setExtraHTTPHeaders', { headers }); }
   await p.send('Page.enable');
   await p.send('Page.addScriptToEvaluateOnNewDocument', { source: framed ? `${ERRS}\n${FRAMED}` : ERRS });
   await p.send('Page.navigate', { url: `${base}${at}` });
@@ -243,6 +245,47 @@ test('T7: a plain artifact\'s thread still opens the frame viewer, and its viewe
     assert.equal(await p.ev(`location.pathname === '/view/artifact/plain' && ${framing}`), true, 'T7 the viewer tab still frames plain');
     assert.deepEqual(await p.ev('window.__errs'), [], 'T7 no error');
   }
+});
+
+// kit-1444: a pin card names the person who wrote each owner-channel turn (the turn's person, kit-252);
+// an owner turn with no person (the owner on a laptop, an older line) stays "Owner"
+const ANN = { id: 'p-annannannann', name: 'Ann Member' };
+const ANN_SAYS = 'Ann says: make it blue';
+// a pin thread begun by the owner (no person), then Ann's turn on it; its id, both turns checked in /api/threads
+async function annsPin(t, tag) {
+  openClean(P);
+  const id = pin(t);
+  P.ok(['thread', 'say', id, ANN_SAYS], { DEVTEAM_PERSON: JSON.stringify(ANN) });
+  const turns = await (await fetch(`${base}/api/threads`)).json().then((j) => j.threads.find((x) => x.id === id)?.turns ?? []);
+  assert.deepEqual(turns.map((u) => [u.by, u.person?.name ?? null]), [['owner', null], ['owner', ANN.name]], `${tag} /api/threads: the owner's turn has no person, Ann's names her (positive control)`);
+  return id;
+}
+// the pin card's turns, each [label, words], once both are drawn
+async function cardTurns(p, soon, tag) {
+  await soon("document.querySelectorAll('#pinCard .turn').length === 2", `${tag} both turns on the card`);
+  return JSON.parse(await p.ev("JSON.stringify([...document.querySelectorAll('#pinCard .turn')].map((u) => [u.querySelector('.who').textContent, u.querySelector('.text').textContent]))"));
+}
+
+test('W1: on the owner\'s page a pin card labels a member\'s turn with their name and the owner\'s turn as Owner', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 60000 }, async (t) => {
+  const id = await annsPin(t, 'W1');
+  const { p, soon } = await tab(t, '/view/canvas/demo#node=n-card');
+  await atPin(p, soon, id, 'W1');
+  const [owner, ann] = await cardTurns(p, soon, 'W1');
+  assert.equal(owner[0], 'Owner', 'W1 the owner\'s turn (no person) labelled Owner');
+  assert.deepEqual(ann, [ANN.name, ANN_SAYS], 'W1 Ann\'s turn labelled with her name, not Owner');
+  assert.deepEqual(await p.ev('window.__errs'), [], 'W1 no error');
+});
+
+test('W2: on a member\'s own page her turn on a pin card is under her name, never Owner', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 60000 }, async (t) => {
+  const id = await annsPin(t, 'W2');
+  // Ann's page: her person on every request, as the box's gateway sends it
+  const { p, soon } = await tab(t, '/view/canvas/demo#node=n-card', { headers: { 'x-devteam-person': `${ANN.id};name=${encodeURIComponent(ANN.name)}`, 'x-devteam-level': 'full' } });
+  await atPin(p, soon, id, 'W2');
+  const welcome = await p.ev("new Promise((res) => { const ws = new WebSocket(`ws://${location.host}/presence`); ws.onmessage = (e) => { res(e.data); ws.close(); }; ws.onerror = () => res('error'); setTimeout(() => res('none'), 5000); })");
+  assert.equal(JSON.parse(welcome)?.you?.id, ANN.id, 'W2 the page is Ann\'s: presence welcomes her (positive control)');
+  const [, ann] = await cardTurns(p, soon, 'W2');
+  assert.deepEqual(ann, [ANN.name, ANN_SAYS], 'W2 Ann sees her own turn under her name, never as Owner');
+  assert.deepEqual(await p.ev('window.__errs'), [], 'W2 no error');
 });
 
 test('T8: the dashboard framed in the hub (window.parent another window) still sends T2\'s thread to the canvas page', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 60000 }, async (t) => {
