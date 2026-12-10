@@ -333,6 +333,10 @@ test('G2: answer, goal decide, correct and thread ask refuse a grant turn and it
     say(Tc, 'Archive\u034fthe caf\u0065\u0301 menu', grantEnv(false));
     const q3 = ask('Archive the menu?');
     assert.match(fails(['answer', q3, 'Yes', '--from-chat', '--said', 'Archivethe caf\u00e9 menu']), NOT_RULING);
+    // spec-4 F1: U+034F between a letter and its accent; the quote has the letter composed
+    say(Tc, 'Reprint the r\u0065\u034f\u0301sum\u0065\u0301 cards', grantEnv(false));
+    const q4 = ask('Reprint the cards?');
+    assert.match(fails(['answer', q4, 'Yes', '--from-chat', '--said', 'Reprint the r\u00e9sum\u00e9 cards']), NOT_RULING);
   });
   await t.test('G2i a match is by whole words: "ok" is not in "looked"', () => {
     const q = ask('Is that ok?');

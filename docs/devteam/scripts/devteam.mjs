@@ -15502,6 +15502,8 @@ function askLine({ thread, about, reask } = {}) {
   // the owner's own words, recorded like a chat answer's --said; never a way to bring back a default
   if (flagStr('owner-said') !== undefined && !flagStr('owner-said').trim()) die('--owner-said is the owner\'s words, verbatim; it can\'t be blank');
   if (flagStr('owner-said') && def) die('--owner-said goes without --default: the owner asked to be asked (or said no before), so only their answer settles it');
+  // kit-74: words a computer posted in a thread lately are never the owner's own words asking
+  if (flagStr('owner-said') && !about?.about_turn) { const g = grantWordsWhy('--owner-said', flagStr('owner-said')); if (g) die(g); }
   if (cls === 'production-remediation' && !['trust', 'proposal'].includes(kind)) {
     const rs = blocks.filter((b) => b.startsWith('remediation:'));
     if (rs.length !== 1) die('a production-remediation question names its remediation in --blocks remediation:<action> (and, for a rollback, release:<version>)');
@@ -15991,6 +15993,8 @@ function ownerTurnsRead(threadId, after) {
 function chatAnswer(what) {
   if (process.env.DEVTEAM_ROLE !== 'supervisor' || logWriter() !== 'supervisor') die(`${what} --from-chat: the supervisor records what the owner said in its session; in your own terminal, answer directly`);
   if (!flagStr('said')?.trim()) die(`${what} --from-chat needs --said "<the owner's words, verbatim>"`);
+  // kit-74: words a computer posted in a thread lately are never the owner's word from chat
+  { const g = grantWordsWhy(`${what} --from-chat`, flagStr('said')); if (g) die(g); }
   return flagStr('said').trim();
 }
 // An Inbox question in a thread: the supervisor's turn there, before the owner's, that names it (thread
@@ -24602,6 +24606,8 @@ function cmdCorrect() {
     for (const k of ['severity', 'impact', 'reason', 'retro']) if (flags[k] !== undefined) die(`correct --${flags['from-turn'] !== undefined ? 'from-turn' : 'from-chat'}: --${k} isn't taken; the reason is the owner's words (--said), and the rest is the owner's own correct`);
     if (!flagStr('said')?.trim()) die('correct --from-turn or --from-chat needs --said "<the owner\'s words>"');
     if (flags['from-chat'] !== undefined && flags.at !== undefined) die('correct --at goes with --from-turn: which match of a repeated clause');
+    // kit-74: words a computer posted in a thread lately are never the owner's correction from chat
+    if (flags['from-chat'] !== undefined) { const g = grantWordsWhy('correct --from-chat', flagStr('said')); if (g) die(g); }
   } else for (const k of ['said', 'at']) if (flags[k] !== undefined) die(`correct --${k} goes with --from-turn or --from-chat`);
   const by = heard ? ownerWriter(null, { heard: true }).by : flags.retro ? (supervisorOnly('correct --retro'), 'supervisor') : ownerWriter().by;
   const act = logGet(actId);
@@ -33379,6 +33385,44 @@ const grantTurn = (u) => isObj(u) && u.owner_act !== true && (u.owner_act === fa
 const grantFrom = (u) => (typeof u?.via_label === 'string' ? flatLabel(u.via_label) || 'a computer' : 'a computer');
 // Why --from-turn <uid> refuses a grant turn, or null.
 const grantTurnWhy = (u, uid, flag = '--from-turn') => (grantTurn(u) ? `${flag} ${uid}: that turn was posted from ${grantFrom(u)} (a computer's sign-in), and ${GRANT_NOT_RULING}` : null);
+const GRANT_WORDS_DAYS = 7;
+// Words as they are compared: NFC, lower case, curly quotes straight, whitespace collapsed (as
+// chatQuotesNotFound reads the owner's chat), each in three renderings: a control or bidi character a
+// space (as the pane line shows it); removed (as thread show does); and every character a reader
+// doesn't see removed too (Cf and the default-ignorables: a zero-width space, a soft hyphen, a combining
+// grapheme joiner, a variation selector). NFC again after each, so a letter and its accent split by a
+// removed character compose as the same letter typed whole does. A quote in any rendering of the turn
+// is caught.
+const grantFold = (x) => String(x ?? '').normalize('NFC').toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"');
+const grantRenderings = (x) => [...new Set([[UNSAFE_TEXT_ALL, ' '], [UNSAFE_TEXT_ALL, ''], [/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}]/gu, '']].map(([re, r]) => grantFold(x).replace(re, r).normalize('NFC').replace(/\s+/g, ' ').trim()))];
+// Whether needle is in hay as whole words: never starting or ending inside a word ("ok" is not in "look").
+function grantWordsIn(hay, needle) {
+  const word = /[\p{L}\p{N}]/u;
+  for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + 1)) {
+    const before = i > 0 ? hay[i - 1] : '';
+    const after = hay[i + needle.length] ?? '';
+    if (!(word.test(needle[0]) && word.test(before)) && !(word.test(needle[needle.length - 1]) && word.test(after))) return true;
+  }
+  return false;
+}
+// The newest owner turn of the last GRANT_WORDS_DAYS days that grantTurn refuses and whose words hold
+// these (grantRenderings of both, by whole words: ruling d-20261210-174941436), or null: words the
+// supervisor quotes from chat (--from-chat, --owner-said) that it may have read there. It catches the
+// honest slip, not a rewording.
+function grantWordsTurn(said, objects = readLog().objects, now = Date.now()) {
+  const qs = grantRenderings(said).filter(Boolean);
+  if (!qs.length) return null;
+  let hit = null;
+  for (const o of objects.values()) {
+    if (o?.type !== 'turn' || o.created_by !== 'owner' || !grantTurn(o)) continue;
+    if (!(now - Date.parse(o.created_at) <= GRANT_WORDS_DAYS * 86400000)) continue;
+    const hs = grantRenderings(o.text);
+    if (qs.some((q) => hs.some((h) => grantWordsIn(h, q))) && (!hit || String(o.created_at) > String(hit.created_at))) hit = o;
+  }
+  return hit;
+}
+// Why words quoted under flag are refused, or null.
+const grantWordsWhy = (flag, said) => { const u = grantWordsTurn(said); return u ? `${flag}: those words are in ${u.id}, posted from ${grantFrom(u)} within ${GRANT_WORDS_DAYS} days, and ${GRANT_NOT_RULING}` : null; };
 /* personHeader end */
 // An owner action a server runs (a dashboard's, or the hub's for the operator's threads): replied to
 // as soon as the child says it is done (its reply pipe, fd 3), before it types into a pane; what it
