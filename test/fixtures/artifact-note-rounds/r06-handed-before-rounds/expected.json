@@ -1,0 +1,26 @@
+{
+ "about": "notes handed before kit-938 (handed, no round) are round 'before', numbered by version; a never-handed one is open",
+ "notes": [
+  {
+   "thread": "t-20261126-100106000-owner",
+   "round": "before",
+   "pin": 1
+  },
+  {
+   "thread": "t-20261126-100206000-owner",
+   "round": "before",
+   "pin": 2
+  },
+  {
+   "thread": "t-20261126-101106000-owner",
+   "round": "open",
+   "pin": 1
+  }
+ ],
+ "counts": {
+  "you": 1,
+  "waiting": 0,
+  "ready": 0,
+  "with": 1
+ }
+}

@@ -1,0 +1,106 @@
+// Artifact note rounds (kit-938, log.schema.json@artifact-notes-2): one Hand over makes its notes one
+// round (thread.round, the hand-over message's id, written by the owner's artifact handoff), each note
+// numbered in it (pin), and a round counts once (hello's thread counts). The fake is
+// test/fixtures/artifact-note-rounds/: one folder per case (log/ and the expected.json its view must
+// equal) and cases.json; build.mjs there writes them. Each test is named by its check in the spec.
+// No tmux and no Chrome: nothing here types into a pane or takes a picture.
+// Run: env -u TMUX node --test test/artifact-note-rounds.test.mjs
+import { after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { testDir, threadsFixture } from './lib/kit.mjs';
+
+// the fixture's end stops its own tmux server with the parent's environment: never inside another's
+if (process.env.TMUX) throw new Error('run with TMUX unset (env -u TMUX)');
+
+const FAKE = path.join(testDir, 'fixtures', 'artifact-note-rounds');
+const CASES = JSON.parse(fs.readFileSync(path.join(FAKE, 'cases.json'), 'utf8'));
+const SCHEMA = JSON.parse(fs.readFileSync(path.join(testDir, '..', 'docs', 'devteam', 'schema', 'log.schema.json'), 'utf8'));
+const expected = (f) => JSON.parse(fs.readFileSync(path.join(FAKE, f, 'expected.json'), 'utf8'));
+const MIN = 60000;
+const SLUG = 'pricing-mock';
+// the supervisor's pane is never one on this machine: a hand-over's nudge goes nowhere
+const NOPANE = { DEVTEAM_SUPERVISOR: 'no-such-session:0' };
+
+const F = threadsFixture('note-rounds');
+after(() => F.done());
+// plan-pricing is a live draft (its worktree stands); plan-gone's never existed, so it is gone
+fs.mkdirSync(path.join(F.old, '.worktrees', 'plan-pricing'), { recursive: true });
+
+const filesOf = (root) => {
+  const m = new Map();
+  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else m.set(path.relative(root, p), fs.readFileSync(p, 'utf8')); } };
+  walk(root);
+  return m;
+};
+const place = (folders) => { for (const f of folders) for (const n of fs.readdirSync(path.join(FAKE, f, 'log'))) fs.appendFileSync(path.join(F.logDir, n), fs.readFileSync(path.join(FAKE, f, 'log', n))); };
+// fn runs on the live log with the cases' lines in it, which is put back after
+const withCases = (folders, fn) => { const snap = F.snapLog(); try { place(folders); return fn(); } finally { F.restoreLog(snap); } };
+const fresh = (fn) => async () => { const snap = F.snapLog(); try { await fn(); } finally { F.restoreLog(snap); } };
+const views = () => JSON.parse(F.owner(['thread', 'list', '--all', '--json']));
+const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+const ownerLines = () => fs.readdirSync(F.logDir).filter((f) => f.startsWith('owner-')).sort().flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+
+test('R0: build.mjs writes exactly the committed fake', () => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'note-rounds-build-'));
+  try {
+    const r = spawnSync(process.execPath, [path.join(FAKE, 'build.mjs'), out], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 });
+    assert.equal(r.status, 0, r.stderr);
+    const built = filesOf(out);
+    const committed = filesOf(FAKE);
+    committed.delete('build.mjs');
+    assert.deepEqual([...built.keys()].sort(), [...committed.keys()].sort(), 'the same files');
+    for (const [p, text] of built) assert.equal(committed.get(p), text, `${p} is as build.mjs writes it`);
+  } finally { fs.rmSync(out, { recursive: true, force: true }); }
+});
+
+test('R1a: the schema carries thread.round, artifact-notes-2, the owner\'s alone and set later', () => {
+  const th = SCHEMA.$defs.types.thread;
+  const p = th.properties.round;
+  assert.ok(p, 'thread.round is in the schema');
+  assert.match(p.description, /^artifact-notes-2\. /, "its description starts 'artifact-notes-2.'");
+  assert.equal(p.type, 'string');
+  assert.match(p.pattern, /^\^m-/, 'its pattern starts ^m-');
+  assert.ok(th['x-set-only'].includes('round'), 'round is set later, never on the new line');
+  const set = SCHEMA['x-authority'].set.thread;
+  assert.ok(set.owner.includes('round'), 'the owner sets it');
+  for (const [cls, keys] of Object.entries(set)) if (cls !== 'owner') assert.ok(!keys.includes('round'), `${cls} does not`);
+  assert.match(th.description, /artifact-notes-2/);
+});
+
+test('R1b: log-check accepts every case but the read-only ones, and refuses a round that is not the owner\'s or not a message id', fresh(() => {
+  const check = () => { const r = F.run(F.old, ['log-check']); return { status: r.status, said: `${r.out}\n${r.err}` }; };
+  for (const f of CASES.cases.filter((x) => !CASES.readOnly.includes(x))) withCases([f], () => {
+    const r = check();
+    assert.equal(r.status, 0, `${f}: ${r.said}`);
+    assert.doesNotMatch(r.said, /newer kit/i, `${f}: ${r.said}`);
+  });
+  for (const f of CASES.readOnly) withCases([f], () => assert.match(check().said, /supervisor may not set thread\.round/, f));
+  const T = expected('r01-three-then-two').notes[0].thread;
+  const M = expected('r01-three-then-two').notes[0].round;
+  withCases(['r01-three-then-two'], () => {
+    for (const [why, by, line] of [
+      [/supervisor may not set thread\.round/, 'supervisor', { id: T, type: 'thread', op: 'set', round: M }],
+      [/planner may not change thread lines/, 'plan-pricing', { id: T, type: 'thread', op: 'set', round: M }],
+      [/thread\.round "q-1" does not match/, 'owner', { id: T, type: 'thread', op: 'set', round: 'q-1' }],
+      [/thread\.round must be string/, 'owner', { id: T, type: 'thread', op: 'set', round: null }],
+      [/thread\.round is set later, not at creation/, 'owner', { type: 'thread', title: 'New', round: M }],
+    ]) {
+      const r = F.checkWith([by, line]);
+      assert.equal(r.status, 1, `${why}: ${r.said}`);
+      assert.match(r.said, why);
+    }
+  });
+}));
+
+test('D1: supervisor.md states the round, the set, the numbering and the count', () => {
+  const doc = fs.readFileSync(path.join(testDir, '..', 'docs', 'devteam', 'process', 'supervisor.md'), 'utf8');
+  const sec = doc.split('### Artifact notes')[1].split(/^## /m)[0];
+  for (const s of ['log.schema.json@artifact-notes-2', '- `round`:', '- `pin`:', "`'open'`", "`'before'`", 'round alone', 'first round', 'counts once', 'newest first', '`origin:<branch>`) is itself', "hands main's whole set", '`"whole": "main"`', "A round's time is its id's"])
+    assert.ok(sec.includes(s), `the section names ${s}`);
+  const blocks = [...sec.matchAll(/^```json\n([\s\S]*?)^```$/gm)].map((x) => JSON.parse(x[1]));
+  assert.ok('round' in blocks[0] && 'pin' in blocks[0], "the view's block has round and pin");
+});

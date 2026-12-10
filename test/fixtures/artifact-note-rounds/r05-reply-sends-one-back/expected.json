@@ -1,0 +1,25 @@
+{
+ "about": "a reply on round 1's pin 2 sends it back to open and leaves it round 1 pin 2; the round counts once, as yours",
+ "notes": [
+  {
+   "thread": "t-20261126-100105000-owner",
+   "round": "m-20261126-101005000-owner",
+   "pin": 1
+  },
+  {
+   "thread": "t-20261126-100205000-owner",
+   "round": "m-20261126-101005000-owner",
+   "pin": 2
+  },
+  {
+   "thread": "t-20261126-100305000-owner",
+   "round": "m-20261126-101005000-owner",
+   "pin": 3
+  }
+ ],
+ "counts": {
+  "you": 1,
+  "waiting": 0,
+  "ready": 0
+ }
+}

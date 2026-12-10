@@ -1,0 +1,25 @@
+{
+ "about": "a round with a note to check and one sent back counts once, as ready",
+ "notes": [
+  {
+   "thread": "t-20261126-100115000-owner",
+   "round": "m-20261126-101015000-owner",
+   "pin": 1
+  },
+  {
+   "thread": "t-20261126-100215000-owner",
+   "round": "m-20261126-101015000-owner",
+   "pin": 2
+  },
+  {
+   "thread": "t-20261126-100315000-owner",
+   "round": "m-20261126-101015000-owner",
+   "pin": 3
+  }
+ ],
+ "counts": {
+  "you": 0,
+  "waiting": 0,
+  "ready": 1
+ }
+}
