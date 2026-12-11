@@ -124,7 +124,7 @@ test('IT-1: a thread\'s own session: started by the owner\'s turn, held while it
     assert.ok(until(() => /the darker purple/.test(typed())), `typed: ${typed()}`);
     const k = typed();
     assert.ok(k.indexOf('make the buy button purple') < k.indexOf('the darker purple'), k);
-    assert.match(k, new RegExp(`\\[devteam thread ${T} from owner`));
+    assert.match(k, new RegExp(`\\[devteam thread ${T} turn u-[0-9a-z-]+ from owner`));
   });
 
   await t.test('the cap: one live (session_max_live 1), one more while it is at work, then the hard ceiling', () => {
