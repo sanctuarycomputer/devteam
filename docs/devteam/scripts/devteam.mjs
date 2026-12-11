@@ -6337,7 +6337,10 @@ const TMUX_MISSING = /no server running|can't find session|session not found|no 
 const liveWindowNames = () => memo('live-window-names', () => {
   const r = spawnSync('tmux', ['list-windows', '-t', `=${tmuxSession()}`, '-F', '#W'], { encoding: 'utf8', timeout: 5000 });
   if (!r.error && r.status === 0) return new Set(String(r.stdout).split('\n').filter(Boolean));
-  return !r.error && TMUX_MISSING.test(String(r.stderr)) ? new Set() : null;
+  if (r.error || !TMUX_MISSING.test(String(r.stderr))) return null;
+  const none = new Set();
+  none.missing = true;
+  return none;
 });
 // A worker's liveness, read one way for the holders, the moves, status and the starts: 'live' (its
 // window is open), 'down' (tmux says it isn't: its window, the fleet's session or the server is not
@@ -8719,7 +8722,7 @@ function idsAwaitingReply() {
 function statusRows() {
   const rd = readyNow();
   const waits = new Map(rd.rows.map((r) => [r.id, r.waits_behind ? `waits behind ${r.waits_behind.map((w) => `${w.id} for ${w.parts.join(', ')}`).join('; ')}` : r.waits_turn ? `waits its turn behind ${r.waits_turn.behind} for ${r.waits_turn.parts.join(', ')}` : null]).filter(([, w]) => w));
-  const could = [...rd.ts.values()].some((t) => { const p = workerState(t.id)?.phase; return !!p && p !== 'done' && !landedSha(t.id) && (!!partsWaitLine(t.id) || ((p === 'parked' || workerLive(t) !== 'live') && waitsForParts(t, rd.holders))); });
+  const could = [...rd.ts.values()].some((t) => { const p = workerState(t.id)?.phase; return !!p && p !== 'done' && !landedSha(t.id) && (!!partsWaitLine(t.id) || ((p === 'parked' || windowGone(t.id)) && waitsForParts(t, rd.holders))); });
   const moves = could ? ticketMoves() : new Map();
   return deriveStatus().map((r) => {
     if (r.stage === 'ready' && waits.has(r.id)) return { ...r, stage: 'waiting', waits: waits.get(r.id) };
@@ -33247,7 +33250,10 @@ function plannerDown(p) {
   return null;
 }
 // Whether a window is gone from a session that is up (workerLive: down; unknown is not gone).
-const windowGone = (name) => workerLive(name) === 'down';
+// A window gone from a session that is up; with no session or server at all (after a restart), only one
+// that was writing code then (restartPending: the tick brings it back), so the moves of one the kit never
+// launched here read as before.
+const windowGone = (name) => workerLive(name) === 'down' && (!liveWindowNames()?.missing || restartPending(name));
 // The planner rows, P1 to P4.
 function plannerMove(p) {
   const by = `plan-${p.feature}`;
