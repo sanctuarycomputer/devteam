@@ -56,8 +56,8 @@ test('overview: header, sections, numbers, autonomy, goals, needs you, commit hi
   const labels = await p.ev(`[...${OV}.querySelectorAll('.sec > .lbl')].map((l) => ({ t: l.textContent, f: getComputedStyle(l).fontFamily }))`);
   assert.deepEqual(labels.map((l) => l.t), ['Status', 'Numbers', 'Autonomy', 'Goals', 'Needs you', 'Commit history']);
   for (const l of labels) assert.match(l.f, /monospace/, `${l.t} is monospace`);
-  // the down banner stays, above the sections
-  assert.ok(await p.ev(`(() => { const b = document.getElementById('down-banner'); return ${OV}.contains(b) && !!(b.compareDocumentPosition(${OV}.querySelector('.sec')) & Node.DOCUMENT_POSITION_FOLLOWING); })()`), 'the down banner above the sections');
+  // no down banner: a sensor down is a flash under the page bar (kit-733)
+  assert.equal(await p.ev("document.getElementById('down-banner')"), null, 'no down banner on Overview');
   const secOf = (name) => `[...${OV}.querySelectorAll('.sec')].find((s) => s.querySelector('.lbl').textContent === ${JSON.stringify(name)})`;
 
   // Status: Supervisor from /api/threads' question as askSet keeps it (P12), else hello's last activity
