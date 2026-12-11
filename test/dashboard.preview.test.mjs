@@ -107,7 +107,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
   await t.test('the stage here frames the lens on the relay, sandboxed with no top navigation, and the lens frames the app', async () => {
     await p.send('Page.reload');
     await soon(`TS.kind === 'preview' && TS.ready && TS.route === '/'`, 'the lens to say ready');
-    assert.equal(await p.ev(`flashState().list().some((e) => e.text === 'Reload to view this preview')`), false, 'no flash once the page names the relay');
+    assert.deepEqual(await p.ev(`[flashState().list().some((e) => e.key.startsWith('viewer:')), document.getElementById('av-note').hidden]`), [false, true], 'no viewer flash and no note once the page names the relay');
     const f = await p.ev(`(() => { const f = document.getElementById('pv-frame'); return [f.hidden, f.getAttribute('sandbox'), new URL(f.src).pathname, document.getElementById('av-frame').hidden, document.getElementById('av-frame').hasAttribute('src')]; })()`);
     assert.deepEqual(f, [false, 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-pointer-lock allow-downloads', '/.devteam/lens', true, false]);
     assert.doesNotMatch(f[1], /top-navigation/);

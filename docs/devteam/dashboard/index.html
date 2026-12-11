@@ -1189,7 +1189,7 @@ try {
   #av-frame[hidden], #pv-frame[hidden] { display: none; }
   @media (max-width: 600px) { #artifact-view:not([hidden]) { inset: 8px; } }
   /* there, while the page zone holds a message, the viewer starts under it, so a message about the viewer is never under it (kit-739) */
-  @media (max-width: 600px) { .app:has(.main > .flashes > .flash) ~ #artifact-view:not([hidden]) { top: calc(var(--bar-h, 49px) + var(--flash-h, 0px)); } }
+  @media (max-width: 600px) { html:not(.viewer) .app:has(.main > .flashes > .flash) ~ #artifact-view:not([hidden]) { top: calc(var(--bar-h, 49px) + var(--flash-h, 0px)); } }
   #av-stage { position: relative; flex: 1 1 auto; min-height: 0; display: flex; }
   /* a note's picture, full size over the stage (kit-145) */
   #av-shot { position: absolute; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center; padding: 16px; background: color-mix(in srgb, var(--bg) 70%, transparent); }
