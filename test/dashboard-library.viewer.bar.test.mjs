@@ -261,7 +261,7 @@ test("a viewer tab on the project's host: ⋯'s links name the project", { ...CH
   await moreOpen(p, soon);
   await p.click('#av-more-menu [data-copy]');
   await soon(`!${shown('av-more-menu')}`, 'a pick closes ⋯');
-  await soon("document.querySelector('#av-more-menu [data-copy]').textContent !== 'Copy public link'", 'it said Copied (or Select and copy)');
+  await soon("/Copied/.test(document.getElementById('toasts')?.textContent ?? '') || flashState().list().some((x) => x.key === 'copy')", 'it said Copied (or Select and copy)');
   await moreOpen(p, soon);
   assert.equal(await p.ev("document.querySelector('#av-more-menu [data-copy]').textContent"), 'Copy public link', 'afresh on opening');
   assert.deepEqual(await p.ev(ERRORS), []);
