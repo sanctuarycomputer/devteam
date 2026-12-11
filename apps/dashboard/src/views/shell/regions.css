@@ -4,6 +4,7 @@
    attachment-pill.css before drop-box.css: no rule of one meets the other's, and it is the order next.config.mjs's
    cssChunking 'graph' emits (apps-css-order O5). A new region's file goes here, at its index.html place (apps-css-order O1). */
 @import "../../shared/layout/layout.css";
+@import "../../shared/flash/flash.css";
 @import "./shell.css";
 @import "../../shared/ui/stepper.css";
 @import "../settings/settings.css";
