@@ -223,7 +223,8 @@ const theBox = () => (shared ??= (async () => {
   cleanups.push(() => closeAll(late.server));
   const betaRoot = path.join(scratch, 'beta');
   fs.mkdirSync(betaRoot, { recursive: true });
-  const hub = http.createServer((q, r) => { q.resume(); r.writeHead(200, { 'content-type': 'application/json' }); r.end(J({ hub: 1, instances: [{ devteam: 1, name: 'alpha', root: T.root, port: BOX_DASH }, { devteam: 1, name: 'beta', root: betaRoot, port: latePort }] })); });
+  // each row says turn_route: 1, as this kit's hello does: the gateway binds the owner turn's route for it
+  const hub = http.createServer((q, r) => { q.resume(); r.writeHead(200, { 'content-type': 'application/json' }); r.end(J({ hub: 1, instances: [{ devteam: 1, name: 'alpha', root: T.root, port: BOX_DASH, turn_route: 1 }, { devteam: 1, name: 'beta', root: betaRoot, port: latePort, turn_route: 1 }] })); });
   await listen(hub, GW_HUB);
   cleanups.push(() => closeAll(hub));
   const port = await freePort();

@@ -119,9 +119,10 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
   F.g(['push', '-q', 'origin', 'main'], F.old);
   const typed = () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : '');
 
-  // the box: a stand-in hub listing the project, the gateway, the owner's claim
+  // the box: a stand-in hub listing the project (turn_route: 1, as this kit's hello says: the gateway
+  // binds the owner turn's route for it), the gateway, the owner's claim
   const listed = { previews: [] };
-  const hub = http.createServer((q, s) => { q.resume(); s.writeHead(200, { 'content-type': 'application/json' }); s.end(J({ hub: 1, instances: [{ devteam: 1, name: 'alpha', root: F.old, port: DASH, previews: listed.previews }] })); });
+  const hub = http.createServer((q, s) => { q.resume(); s.writeHead(200, { 'content-type': 'application/json' }); s.end(J({ hub: 1, instances: [{ devteam: 1, name: 'alpha', root: F.old, port: DASH, turn_route: 1, previews: listed.previews }] })); });
   await listen(hub, HUB);
   later(() => closeAll(hub));
   const gw = await freePort();
