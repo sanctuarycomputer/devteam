@@ -18,13 +18,6 @@
   .empty code { font-size: 11px; }
   .empty a { color: var(--fg-2); text-decoration: underline; text-underline-offset: 2px; }
   .banner { border: 1px solid color-mix(in srgb, var(--red) 45%, var(--line)); background: color-mix(in srgb, var(--red) 7%, var(--surface)); border-radius: 8px; padding: 10px 14px; margin-bottom: 20px; font-size: 12px; }
-  .banner.updated { border-color: color-mix(in srgb, var(--blue-fg, var(--fg-2)) 45%, var(--line)); background: color-mix(in srgb, var(--blue-fg, var(--fg-2)) 7%, var(--surface)); }
-  .banner.updated button { margin: 0 0 0 8px; }
-  .held { position: fixed; right: 16px; bottom: 64px; z-index: 30; margin: 0; box-shadow: var(--shadow); }
-  /* fixed, so it never moves what is under the cursor; at the top under the page bar, as both bottom corners are taken,
-     over the content, not the nav (below it on a phone, where staleNote measures the nav), under a
-     drawer or review, and never in the way of a click */
-  .stale-note { position: fixed; top: calc(var(--bar-h) + 12px); left: calc(232px + 16px); right: 16px; width: fit-content; margin: 0 auto; z-index: 19; pointer-events: none; padding: 4px 12px; text-align: center; border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--line)); border-radius: 12px; background: color-mix(in srgb, var(--amber) 12%, var(--surface)); color: var(--amber-fg); font-size: 12px; box-shadow: var(--shadow); }
   .banner b { color: var(--red-fg); }
   .banner pre { margin: 6px 0 0; max-height: 9em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.5 var(--mono); color: var(--fg-2); }
   .banner.stale { border-color: color-mix(in srgb, var(--amber) 45%, var(--line)); background: color-mix(in srgb, var(--amber) 7%, var(--surface)); }
@@ -73,10 +66,10 @@
     .settings .fleet-switch .msg, .settings .fleet-switch .err { flex-basis: 100%; line-height: 16px; }
     .settings .fleet-switch:not(:has(> .msg, > .err))::after { content: ''; flex-basis: 100%; height: 16px; }
     .settings .fleet-state { min-height: 2.8em; }
-    .settings .foot #err { display: block; min-height: 1.6em; }
   }
   .main { min-width: 0; }
   .pagebar .tt { margin-top: 0; }
+  .main > .flashes { position: sticky; top: var(--bar-h); z-index: 4; }
   .pagebar .tt .n.q { color: var(--red-fg); }
   main.page > section[data-page]:not(.on) { display: none; }
   main.page > section[data-page] { margin-top: 0; }

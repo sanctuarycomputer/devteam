@@ -3587,6 +3587,10 @@ function logLineFor(fields, by, id, at = nowIso()) {
   // that has person, and here so that lineFits counts it as appendLog writes it
   const person = by === 'owner' && SCHEMA.$defs.types[type]?.properties?.person ? envPerson() : null;
   if (person) line.person = person;
+  // which computer posted it (kit-74, personHeader): the owner's new lines alone (a set, such as a
+  // turn's typed_at stamp, never re-marks a record), of a type that has via
+  const grant = by === 'owner' && line.op === 'new' && SCHEMA.$defs.types[type]?.properties?.via ? envGrant() : null;
+  if (grant) Object.assign(line, { via: `grant:${grant.id}`, via_label: grant.label, owner_act: grant.owner_act });
   return line;
 }
 // Whether these fields' line fits LINE_MAX, built as appendLog will, with a placeholder id of the
@@ -15361,6 +15365,8 @@ function askLine({ thread, about, reask } = {}) {
     const blocks = recurringBlocks(change, onMain, declines);
     if (blocks.length && reask === undefined) die(blocks.map(recurringDeclinedText).join('\n'));
     if (reask !== undefined && !blocks.length) die('thread ask --turn: a recurring-edit question is never asked about an earlier turn: only the owner\'s Yes after the question, to the exact change it shows, approves it; ask it in the thread without --turn (final-12b F1). --turn only cites the owner\'s turn when asking a declined job again, and nothing here is declined');
+    // kit-74: a turn a computer posted, without owner:act, never lifts the owner's no
+    if (reask !== undefined) { const g = grantTurnWhy(logGet(reask), reask, '--turn'); if (g) die(g); }
     if (reask !== undefined) recurringReask(thread, reask, blocks);
     // one pending question per job
     for (const p of R.pending()) {
@@ -15504,6 +15510,8 @@ function askLine({ thread, about, reask } = {}) {
   // the owner's own words, recorded like a chat answer's --said; never a way to bring back a default
   if (flagStr('owner-said') !== undefined && !flagStr('owner-said').trim()) die('--owner-said is the owner\'s words, verbatim; it can\'t be blank');
   if (flagStr('owner-said') && def) die('--owner-said goes without --default: the owner asked to be asked (or said no before), so only their answer settles it');
+  // kit-74: words a computer posted in a thread lately are never the owner's own words asking
+  if (flagStr('owner-said') && !about?.about_turn) { const g = grantWordsWhy('--owner-said', flagStr('owner-said')); if (g) die(g); }
   if (cls === 'production-remediation' && !['trust', 'proposal'].includes(kind)) {
     const rs = blocks.filter((b) => b.startsWith('remediation:'));
     if (rs.length !== 1) die('a production-remediation question names its remediation in --blocks remediation:<action> (and, for a rollback, release:<version>)');
@@ -15993,6 +16001,8 @@ function ownerTurnsRead(threadId, after) {
 function chatAnswer(what) {
   if (process.env.DEVTEAM_ROLE !== 'supervisor' || logWriter() !== 'supervisor') die(`${what} --from-chat: the supervisor records what the owner said in its session; in your own terminal, answer directly`);
   if (!flagStr('said')?.trim()) die(`${what} --from-chat needs --said "<the owner's words, verbatim>"`);
+  // kit-74: words a computer posted in a thread lately are never the owner's word from chat
+  { const g = grantWordsWhy(`${what} --from-chat`, flagStr('said')); if (g) die(g); }
   return flagStr('said').trim();
 }
 // An Inbox question in a thread: the supervisor's turn there, before the owner's, that names it (thread
@@ -16181,6 +16191,8 @@ function turnAnswer(what, v) {
   const u = logGet(uid);
   if (u?.type !== 'turn') die(`--from-turn ${uid}: no such turn`);
   if (u.created_by !== 'owner') die(`--from-turn ${uid}: that turn is the ${u.created_by}'s; only the owner's words settle a question`);
+  // kit-74: a turn a computer posted without owner:act is never the owner's answer or decision
+  { const g = grantTurnWhy(u, uid); if (g) die(g); }
   // IT-1: an owner's-word question (thread ask --turn --paths) is settled only by clauses of the turn
   // it is about, and only when the box's gateway signed that turn for the owner: else it takes the
   // normal route, the owner's own answer in the Inbox card
@@ -16572,6 +16584,8 @@ function detailReanswer(v, { by, fromChat, fromTurn, files, typed, picks }) {
     const u = logGet(uid);
     if (u?.type !== 'turn') die(`--from-turn ${uid}: no such turn`);
     if (u.created_by !== 'owner') die(`--from-turn ${uid}: that turn is the ${u.created_by}'s; only the owner's words answer a question`);
+    // kit-74: nor a computer's, without owner:act
+    { const g = grantTurnWhy(u, uid); if (g) die(g); }
     // said to this question: in its own thread, a thread on it (the card's "Start a thread"), or a
     // thread where the supervisor named it before the turn
     const ref = logGet(u.thread)?.subject?.ref ?? null;
@@ -17150,7 +17164,7 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = 
   // person (kit-252): which of the box's people said an owner turn, when its line names a well-formed one
   // unseen (review 14): a planner's turn the supervisor's kit hasn't stamped, nor an owner's turn pinned:
   // at places it newest, and said_at is the time its line gives, which is what a reader shows, marked unseen
-  const turns = ts.map((u) => ({ id: u.id, by: u.created_by === 'owner' ? 'owner' : 'supervisor', writer: u.created_by, at: turnAt(u, seen), ...(unseenTurn(u, seen) ? { unseen: true, said_at: String(u.created_at ?? '') } : {}), ...(u.created_by === 'owner' && personOk(u.person) ? { person: { id: u.person.id, name: u.person.name } } : {}), ...answersOf(u), text: String(u.text ?? ''), refs: Array.isArray(u.refs) ? u.refs.filter((r) => typeof r === 'string') : [], question: typeof u.question === 'string' ? u.question : null, files: Array.isArray(u.files) ? u.files.filter(isObj).map((f) => ({ name: String(f.name ?? ''), path: String(f.path ?? ''), bytes: Number.isInteger(f.bytes) ? f.bytes : 0 })) : [], ...(u.created_by === 'owner' ? { routed_to: ['supervisor', 'responder', 'session'].includes(u.routed_to) ? u.routed_to : null, delivered: u.delivered === 'typed' || u.delivered === 'queued' ? u.delivered : null, ...(u.routed_to === 'session' && typeof u.routed_session === 'string' ? { routed_session: u.routed_session } : {}), ...(typeof u.typed_at === 'string' ? { typed_at: u.typed_at } : {}) } : {}) }));
+  const turns = ts.map((u) => ({ id: u.id, by: u.created_by === 'owner' ? 'owner' : 'supervisor', writer: u.created_by, at: turnAt(u, seen), ...(unseenTurn(u, seen) ? { unseen: true, said_at: String(u.created_at ?? '') } : {}), ...(u.created_by === 'owner' && personOk(u.person) ? { person: { id: u.person.id, name: u.person.name } } : {}), ...(u.created_by === 'owner' && turnGrant(u) ? { via_label: turnGrant(u).label || 'a computer', owner_act: u.owner_act === true } : {}), ...answersOf(u), text: String(u.text ?? ''), refs: Array.isArray(u.refs) ? u.refs.filter((r) => typeof r === 'string') : [], question: typeof u.question === 'string' ? u.question : null, files: Array.isArray(u.files) ? u.files.filter(isObj).map((f) => ({ name: String(f.name ?? ''), path: String(f.path ?? ''), bytes: Number.isInteger(f.bytes) ? f.bytes : 0 })) : [], ...(u.created_by === 'owner' ? { routed_to: ['supervisor', 'responder', 'session'].includes(u.routed_to) ? u.routed_to : null, delivered: u.delivered === 'typed' || u.delivered === 'queued' ? u.delivered : null, ...(u.routed_to === 'session' && typeof u.routed_session === 'string' ? { routed_session: u.routed_session } : {}), ...(typeof u.typed_at === 'string' ? { typed_at: u.typed_at } : {}) } : {}) }));
   // whose reply is owed (owedIn, kit-104): the supervisor's when a turn routed to it, or with no
   // route, is owed; else the responder's when one routed to it is; else the owner's move
   const owed = owedIn(ts, t);
@@ -17229,18 +17243,23 @@ const subjectIds = (s) => (!isObj(s) ? [] : s.kind === 'item' && SUBJECT_REF.tes
 // fit are marked (whole), so the agent can answer from the line and skip thread show (supervisor.md
 // §13): about two turns in five fit. True once typed; 'kept' on an artifact note.
 const OWNER_TURN_TYPED = 300;
-function deliverOwnerTurn(t, text, files, pane = supervisorTarget()) {
+// mark: the turn's computer (turnGrant), named on the line it is typed as (kit-74)
+function deliverOwnerTurn(t, text, files, pane = supervisorTarget(), mark = null) {
   // on an artifact note it goes to nobody: Hand over is how it reaches a session
   if (t.subject?.kind === 'artifact') return 'kept';
   const { target, problem } = resolvePane(pane);
   if (problem) return false;
-  return typeInto(target, ownerTurnLine(t, text, files), droppedPaths(files));
+  return typeInto(target, ownerTurnLine(t, text, files, mark), droppedPaths(files));
 }
 // The line an owner's turn is typed as (deliverOwnerTurn), also what is held for a suspended session.
-function ownerTurnLine(t, text, files) {
+// A turn a computer posted (mark, kit-74) says which, its label flattened as the words are, and that it
+// is not a ruling unless its grant may act for the owner.
+function ownerTurnLine(t, text, files, mark = null) {
   const flat = text.replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim();
   const said = Buffer.byteLength(flat) > OWNER_TURN_TYPED ? `${capBytes(flat, OWNER_TURN_TYPED)}…` : `${flat} (whole)`;
-  return `[devteam thread ${t.id} from owner${subjectWords(t.subject)}] ${said} — devteam.mjs thread show ${t.id}${droppedWords(files)}`;
+  const via = mark ? ` via ${flatLabel(mark.label) || 'a computer'}` : '';
+  const ruling = mark && mark.owner_act !== true ? ', not a ruling' : '';
+  return `[devteam thread ${t.id} from owner${via}${subjectWords(t.subject)}${ruling}] ${said} — devteam.mjs thread show ${t.id}${droppedWords(files)}`;
 }
 // Never "supervisor's pane" (the page reads that as typed) nor "recorded and held" for a turn no
 // terminal took: it says so, and when the supervisor last checked.
@@ -17610,7 +17629,7 @@ function cmdThread() {
       const r = startThreadSession(t.id);
       const turnMs = (() => { const m = /^u-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(\d{3})-/.exec(String(u?.id ?? '')); return m ? Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6], +m[7]) : Date.now(); })();
       const key = `${tmuxSession()}:${route.session}`;
-      const line = ownerTurnLine(t, words, files);
+      const line = ownerTurnLine(t, words, files, turnGrant(u));
       // no room now (the hard ceiling, a drained or parked fleet, memory at its ceiling): the turn is
       // held for the session's window, said in the thread, and the tick starts the session once there is room
       if (r.problem && r.wait) {
@@ -17642,10 +17661,10 @@ function cmdThread() {
     // undelivered (session-overdue reaches the supervisor once it is SESSION_OVERDUE_MS old)
     if (route.to === 'session') {
       const who = sessionWords(route.session);
-      let typed = stamped(u, deliverOwnerTurn(t, words, files, tmuxTarget(route.session)));
+      let typed = stamped(u, deliverOwnerTurn(t, words, files, tmuxTarget(route.session), turnGrant(u)));
       if (typed === true) return `sent to ${who}`;
       // a suspended session: the turn's line is held for its window, which wakes it (accounts-tick)
-      if (!typed && holdForSuspended(route.session, ownerTurnLine(t, words, files), droppedPaths(files))) typed = 'held-suspended';
+      if (!typed && holdForSuspended(route.session, ownerTurnLine(t, words, files, turnGrant(u)), droppedPaths(files))) typed = 'held-suspended';
       // every hold names whose terminal it is, so the card can say which session has the turn
       if (typed) { const h = heldWords(typed, `${who}'s`); return h.includes(`${who}'s terminal`) ? h : `${h} (${who}'s terminal)`; }
       return `not delivered: ${who}'s terminal didn't take it; the turn stays with it, and the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
@@ -17653,12 +17672,12 @@ function cmdThread() {
     if (route.to === 'responder') {
       if (route.delivered === 'queued') return 'the responder is busy; it takes this next';
       const pane = responderWindow().target;
-      const typed = stamped(u, deliverOwnerTurn(t, words, files, pane));
+      const typed = stamped(u, deliverOwnerTurn(t, words, files, pane, turnGrant(u)));
       if (typed === true) return 'sent to the responder';
       if (typed) return heldWords(typed, "the responder's");
       return `not delivered to the responder: ${resolvePane(pane).problem ?? 'the typing failed'}; it stays owed, and the supervisor takes it once it is ${RESPONDER_OVERDUE_MS / 60000} minutes old`;
     }
-    const typed = stamped(u, deliverOwnerTurn(t, words, files));
+    const typed = stamped(u, deliverOwnerTurn(t, words, files, undefined, turnGrant(u)));
     if (typed === 'kept') return 'kept with the note: Hand over sends it to the session drawing it';
     if (typed === false) withLock(UNDELIVERED_FILE, () => {
       const m = undeliveredTurns(Date.now(), { entries: true });
@@ -17878,7 +17897,7 @@ function cmdThread() {
     // with the owner's name on both (kit-252) too, which only files made too long before
     // (round 20, final O's minor: with the Send's id, which the turn carries too)
     const turn0 = { type: 'turn', thread: `t-00000000-000000000-${by}`, text: words, files, ...routedFields(route), ...sent };
-    if ((files || (by === 'owner' && envPerson())) && !(lineFits({ type: 'thread', title, subject, frame }, by) && lineFits(turn0, by))) die(files ? FILES_TOO_LONG : PERSON_TOO_LONG);
+    if ((files || (by === 'owner' && (envPerson() || envGrant()))) && !(lineFits({ type: 'thread', title, subject, frame }, by) && lineFits(turn0, by))) die(files ? FILES_TOO_LONG : PERSON_TOO_LONG);
     // round 20 (final O's minor): words that won't fit one line beside the Send's id are refused here, before the
     // thread line, so a refused first turn never leaves a thread with none (which would hold its subject)
     if (client && !lineFits(turn0, by)) die(ownerTooLong(Buffer.byteLength(`${JSON.stringify(logLineFor(turn0, by, `u-00000000-000000000-${by}`))}\n`) - LINE_MAX));
@@ -18041,7 +18060,7 @@ function cmdThread() {
     if (files && !lineFits(line, by)) die(FILES_TOO_LONG);
     // the owner's turn carries their name from a server (kit-252): a turn at the page's cap with a
     // long name is refused here, saying so, rather than at the log's line limit
-    if (!files && by === 'owner' && envPerson() && !lineFits(line, by)) die(PERSON_TOO_LONG);
+    if (!files && by === 'owner' && (envPerson() || envGrant()) && !lineFits(line, by)) die(PERSON_TOO_LONG);
     if (by !== 'owner') {
       const objects = threadLog().objects;
       if ((by === 'responder' || (session && !threadSession)) && !flags.anyway && supervisorAnswered(t.id, objects, by)) die(`the supervisor has answered this (thread show ${t.id}): reply only to add something new, with --anyway`);
@@ -18063,7 +18082,7 @@ function cmdThread() {
       // written as the follow-up it is, so show marks it and reOf sees the turn followed up (task-3-2 F2-1)
       if (implied.re) { line.re = implied.re; if (!lineFits(line, by)) die('That reply is too long with its links; shorten it.'); }
       // the owner's turns this reply answers, before it is written: on stderr, so the id stays the first line out
-      for (const o of owedTurns(t.id, objects).filter((o) => answersTurn(o, by))) process.stderr.write(`answering ${o.id}: "${turnGist(o.text)}"\n`);
+      for (const o of owedTurns(t.id, objects).filter((o) => answersTurn(o, by))) process.stderr.write(`answering ${o.id}${viaWords(o) ? ` (owner${viaWords(o)})` : ''}: "${turnGist(o.text)}"\n`);
       // and the responder's open promise it closes (pendingOpen), so the supervisor sees it takes that
       // work over: the responder's follow-up is refused after it (final-3 F2, final-3b F1)
       if (by === 'supervisor') {
@@ -18157,6 +18176,8 @@ function cmdThread() {
       if (flags.at !== undefined && flags['owner-said'] === undefined) die('--at goes with --owner-said: which match of a repeated clause');
       about = { about_turn: uid };
       if (flags['owner-said'] !== undefined) {
+        // kit-74: a computer's turn, without owner:act, lifts nothing
+        { const g = grantTurnWhy(u, uid, '--turn'); if (g) die(g); }
         if (flagStr('class') !== 'production-remediation' || ['trust', 'proposal'].includes(flagStr('kind'))) die("--owner-said with --turn lifts the owner's no on a production-remediation question (not a trust or proposal one); this one has no hold to lift");
         const c = turnClause(u.text, flagStr('owner-said'), clauseAt());
         if (c.why) die(`--owner-said: ${c.why}`);
@@ -18187,7 +18208,7 @@ function cmdThread() {
     const q = askLine({ thread: t.id, about, reask });
     // the question's turn answers every owed owner turn before it, as a reply does (final-1b F1): named
     // on stderr before it is written, so the supervisor sees each one, the responder's included
-    for (const o of owedTurns(t.id).filter((o) => answersTurn(o, 'supervisor'))) process.stderr.write(`answering ${o.id}: "${turnGist(o.text)}"\n`);
+    for (const o of owedTurns(t.id).filter((o) => answersTurn(o, 'supervisor'))) process.stderr.write(`answering ${o.id}${viaWords(o) ? ` (owner${viaWords(o)})` : ''}: "${turnGist(o.text)}"\n`);
     // its turn sits below the planner's turns the supervisor's kit had before it (review 14)
     if (plannerThreads(readLog().objects).has(t.id)) notePlannerSeen();
     appendLog({ type: 'turn', thread: t.id, text: capBytes(`${lead}${q.question}`, TURN_MAX), question: q.id, off_subject: off }, 'supervisor');
@@ -18386,7 +18407,7 @@ function cmdThread() {
       // the responder's turns name it (the view keeps them on the supervisor's side); a pending one says so
       // an owner turn names its route (kit-104), so the responder can see which turns are the supervisor's
       // a planner's turn the supervisor's kit hasn't seen: the time its line gives, marked so (it sits newest)
-      out(`${u.unseen ? `${u.said_at} (unseen by the supervisor's kit; shown newest)` : u.at} ${u.writer === 'responder' ? 'responder' : ['ticket', 'planner'].includes(writerClass(u.writer)) ? `${sessionWords(u.writer)} (${u.writer})` : u.by} (${u.id})${lines.get(u.id)?.pending === true ? ' (pending)' : ''}${typeof lines.get(u.id)?.re === 'string' ? ` (following up ${lines.get(u.id).re})` : ''}${u.routed_to === 'session' && typeof u.routed_session === 'string' ? `, routed to ${sessionWords(u.routed_session)} (${u.routed_session})` : u.routed_to ? `, routed to the ${u.routed_to}` : ''}${u.question ? `, asking ${u.question}` : ''}${u.answers ? (u.answered ? `, answered ${u.answers}${u.sent_for ? ` (sent while answering ${u.sent_for}; if it wasn't your answer to ${u.answers}: answer ${u.answers} --unrebind)` : ''}` : `, sent while ${u.answers} was open (the supervisor decides if it answers it)`) : u.unlinked ? `, not linked: ${u.unlinked_why === 'overflow' ? "too long to link; the supervisor will read it" : 'the question changed or a newer turn arrived'} (${u.unlinked})` : u.unused ? `, not used for ${u.unused}: it was recorded from another turn or closed, and nothing was recorded from this one` : ''}${typeof lines.get(u.id)?.off_subject === 'string' ? `, off subject: ${quoteData(lines.get(u.id).off_subject)}` : ''}${typeof lines.get(u.id)?.no_ask === 'string' ? `, no ask: ${quoteData(lines.get(u.id).no_ask)}` : ''}:`);
+      out(`${u.unseen ? `${u.said_at} (unseen by the supervisor's kit; shown newest)` : u.at} ${u.writer === 'responder' ? 'responder' : ['ticket', 'planner'].includes(writerClass(u.writer)) ? `${sessionWords(u.writer)} (${u.writer})` : u.by === 'owner' && viaWords(u) ? `owner${viaWords(u)}` : u.by} (${u.id})${lines.get(u.id)?.pending === true ? ' (pending)' : ''}${typeof lines.get(u.id)?.re === 'string' ? ` (following up ${lines.get(u.id).re})` : ''}${u.routed_to === 'session' && typeof u.routed_session === 'string' ? `, routed to ${sessionWords(u.routed_session)} (${u.routed_session})` : u.routed_to ? `, routed to the ${u.routed_to}` : ''}${u.question ? `, asking ${u.question}` : ''}${u.answers ? (u.answered ? `, answered ${u.answers}${u.sent_for ? ` (sent while answering ${u.sent_for}; if it wasn't your answer to ${u.answers}: answer ${u.answers} --unrebind)` : ''}` : `, sent while ${u.answers} was open (the supervisor decides if it answers it)`) : u.unlinked ? `, not linked: ${u.unlinked_why === 'overflow' ? "too long to link; the supervisor will read it" : 'the question changed or a newer turn arrived'} (${u.unlinked})` : u.unused ? `, not used for ${u.unused}: it was recorded from another turn or closed, and nothing was recorded from this one` : ''}${typeof lines.get(u.id)?.off_subject === 'string' ? `, off subject: ${quoteData(lines.get(u.id).off_subject)}` : ''}${typeof lines.get(u.id)?.no_ask === 'string' ? `, no ask: ${quoteData(lines.get(u.id).no_ask)}` : ''}:`);
       // its own line breaks, a tab as the space it stands for, and nothing else a terminal acts on
       // (an escape, a bidi override, a CR)
       out(u.text.replace(/\t/g, ' ').replace(UNSAFE_TEXT_ALL, (c) => (c === '\n' ? c : '')).split('\n').map((l) => `  ${l}`).join('\n'));
@@ -18408,10 +18429,11 @@ function cmdThread() {
     if (flags.with !== undefined) for (const k of ['waiting', 'all', 'open', 'responder']) if (flags[k]) die(`--with lists a session's notes: it takes no --${k}`);
     if (flags.responder && !flags.waiting) die('--responder goes with --waiting: thread list --waiting --responder');
     if (flags.responder) {
-      const q = responderQueue(threadLog().objects);
+      const objs = threadLog().objects;
+      const q = responderQueue(objs);
       if (flags.json) return json(q);
       if (!q.length) return out('no turn is waiting on the responder');
-      for (const x of q) out(`${x.turn} in ${x.thread} (${Math.max(0, Math.round((Date.now() - Date.parse(x.at)) / 60000))} min) "${turnGist(x.text)}"`);
+      for (const x of q) out(`${x.turn} in ${x.thread} (${Math.max(0, Math.round((Date.now() - Date.parse(x.at)) / 60000))} min)${viaWords(objs.get(x.turn))} "${turnGist(x.text)}"`);
       return;
     }
     const objects = threadLog().objects;
@@ -20939,8 +20961,9 @@ function artifactNotesCmd(slug, at) {
     out(threadDataFrame(v));
     if (v.addressed) out(`  addressed.note: ${quoteData(v.addressed.note)} (by ${v.addressed.by} at ${v.addressed.at})`);
     if (v.unready) out(`  unready.reason: ${quoteData(v.unready.reason)}`);
+    // a note a computer posted names it, and that it is no ruling (kit-74)
     for (const u of v.turns) if (u.by === 'owner') {
-      out(`owner (${u.id}) ${u.at}:`);
+      out(`owner${viaWords(u)} (${u.id}) ${u.at}:`);
       out(u.text.replace(/\t/g, ' ').replace(UNSAFE_TEXT_ALL, (c) => (c === '\n' ? c : '')).split('\n').map((l) => `  ${l}`).join('\n'));
       for (const l of turnFiles(u)) out(l);
     }
@@ -24598,6 +24621,8 @@ function cmdCorrect() {
     for (const k of ['severity', 'impact', 'reason', 'retro']) if (flags[k] !== undefined) die(`correct --${flags['from-turn'] !== undefined ? 'from-turn' : 'from-chat'}: --${k} isn't taken; the reason is the owner's words (--said), and the rest is the owner's own correct`);
     if (!flagStr('said')?.trim()) die('correct --from-turn or --from-chat needs --said "<the owner\'s words>"');
     if (flags['from-chat'] !== undefined && flags.at !== undefined) die('correct --at goes with --from-turn: which match of a repeated clause');
+    // kit-74: words a computer posted in a thread lately are never the owner's correction from chat
+    if (flags['from-chat'] !== undefined) { const g = grantWordsWhy('correct --from-chat', flagStr('said')); if (g) die(g); }
   } else for (const k of ['said', 'at']) if (flags[k] !== undefined) die(`correct --${k} goes with --from-turn or --from-chat`);
   const by = heard ? ownerWriter(null, { heard: true }).by : flags.retro ? (supervisorOnly('correct --retro'), 'supervisor') : ownerWriter().by;
   const act = logGet(actId);
@@ -24622,6 +24647,8 @@ function cmdCorrect() {
     const u = logGet(uid);
     if (u?.type !== 'turn') die(`--from-turn ${uid}: no such turn`);
     if (u.created_by !== 'owner') die(`--from-turn ${uid}: that turn is the ${u.created_by}'s; only the owner's words correct a call`);
+    // kit-74: nor a computer's, without owner:act
+    { const g = grantTurnWhy(u, uid); if (g) die(g); }
     const ref = logGet(u.thread)?.subject?.ref ?? null;
     const via = ref?.startsWith('act:') ? logGet(ref.slice(4)) : null;
     // or a detail question's thread, for an act the kit or detail wrote on its answer (round 8; round 10,
@@ -33284,7 +33311,9 @@ function requestPerson(req) {
   return cut ? { id: m[1], name: cut } : { bad: true };
 }
 // This command's person, from its server: null unset; set but not a person, it dies before anything
-// is written.
+// is written. Checked as the script loads too (with envGrant, below): a command handed a bad one does
+// nothing at all (a secret posted to its sink and then refused at its log line would be one done and
+// not recorded).
 let envPersonRead;
 function envPerson() {
   if (ENV_PERSON === undefined) return null;
@@ -33298,9 +33327,128 @@ function envPerson() {
 }
 // An owner action's env with its request's person, for that child alone.
 const personEnv = (env, person) => (person ? { ...env, DEVTEAM_PERSON: JSON.stringify({ id: person.id, name: person.name }) } : env);
-// Checked now, as the script loads: a command handed a bad one does nothing at all (a secret posted
-// to its sink and then refused at its log line would be one done and not recorded).
 envPerson();
+// kit-74 (hub-grant@1 §11, §12): which computer posted it. The box's gateway marks a request made
+// through a grant (a computer's sign-in) with x-devteam-grant: <grant id>;owner-act=<0|1>;label=<the
+// computer's label, percent-encoded>. A dashboard checks it as it checks the person (400 when
+// malformed), takes it only on a post to a thread (403 on any other owner action), and hands it to
+// that child alone as DEVTEAM_GRANT (JSON { id, label, owner_act }). The child's owner lines carry it
+// as via, via_label and owner_act (logLineFor). A line with owner_act false is the owner's words to
+// talk with, never their decision: every path that records an answer, a decision, a correction or the
+// owner's words from a turn or from chat refuses it (grantTurn, grantWordsTurn), and every place that
+// shows the turn names the computer (ownerTurnLine, threadView, thread show, the dashboard's thread).
+// Read once, as the script loads, and taken out of this process's environment by envGrant's check
+// there, as the person is (one load-time line: lib/state.mjs sits at its cap).
+const ENV_GRANT = process.env.DEVTEAM_GRANT;
+const GRANT_ID = /^g-[A-Za-z0-9_-]{1,64}$/;
+const GRANT_MARK = /^(g-[A-Za-z0-9_-]{1,64});owner-act=([01]);label=((?:[A-Za-z0-9\-_.!~*'()]|%[0-9A-Fa-f]{2})+)$/;
+const GRANT_LABEL_BYTES = 40;
+const GRANT_MALFORMED = "the request's computer (x-devteam-grant) is malformed";
+const GRANT_THREADS_ONLY = "a computer's sign-in only posts to a thread; nothing was done";
+// §5's rule, on a label as decoded: 1 to 40 bytes of UTF-8; no Cc, Cf, Zl or Zp character, and no [,
+// ], ; or %; no Zs at either end. Why it breaks it, or null.
+function grantLabelProblem(label) {
+  if (typeof label !== 'string' || label === '') return 'it is empty';
+  if (LONE_SURROGATE.test(label)) return 'it is not whole';
+  if (Buffer.byteLength(label) > GRANT_LABEL_BYTES) return `it is over ${GRANT_LABEL_BYTES} bytes`;
+  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\[\];%]/u.test(label)) return 'it holds a control, format or separator character, or [, ], ; or %';
+  if (/^\p{Zs}|\p{Zs}$/u.test(label)) return 'it starts or ends with a space';
+  return null;
+}
+// A request's mark: null with none, { bad: true } for anything §11 refuses (a second header, counted in
+// rawHeaders whatever its case, included), else { id, owner_act, label }, the label decoded.
+function requestGrant(req) {
+  const vs = [];
+  for (let i = 0; i < req.rawHeaders.length; i += 2) if (req.rawHeaders[i].toLowerCase() === 'x-devteam-grant') vs.push(req.rawHeaders[i + 1]);
+  if (!vs.length) return null;
+  const m = vs.length === 1 ? GRANT_MARK.exec(vs[0]) : null;
+  if (!m) return { bad: true };
+  // decodeURIComponent refuses a sequence that isn't UTF-8 (a surrogate's included)
+  let label;
+  try { label = decodeURIComponent(m[3]); } catch { return { bad: true }; }
+  return grantLabelProblem(label) ? { bad: true } : { id: m[1], owner_act: m[2] === '1', label };
+}
+// This command's mark, from its dashboard: null unset; set but not one (a bad id, owner_act not a
+// boolean, a label not a whole string of 1 to 40 bytes), or set on any command but the two a dashboard
+// runs for a post to a thread, it dies before anything is written. The label's characters are the
+// dashboard's to check (§11's reader); wherever it is shown it is flattened (flatLabel).
+let envGrantRead;
+function envGrant() {
+  delete process.env.DEVTEAM_GRANT;
+  if (ENV_GRANT === undefined) return null;
+  if (envGrantRead === undefined) {
+    let g = null;
+    try { g = JSON.parse(ENV_GRANT); } catch {}
+    const ok = isObj(g) && Object.keys(g).length === 3 && typeof g.id === 'string' && GRANT_ID.test(g.id) && typeof g.owner_act === 'boolean' && typeof g.label === 'string' && g.label !== '' && !LONE_SURROGATE.test(g.label) && Buffer.byteLength(g.label) <= GRANT_LABEL_BYTES;
+    if (!ok) die("DEVTEAM_GRANT is not a computer's mark");
+    if (!(process.argv[2] === 'thread' && ['new', 'say'].includes(process.argv[3]))) die(`${GRANT_THREADS_ONLY} (DEVTEAM_GRANT is set)`);
+    envGrantRead = { id: g.id, label: g.label, owner_act: g.owner_act };
+  }
+  return envGrantRead;
+}
+// A post's env with its request's mark, for that child alone.
+const grantEnv = (env, grant) => (grant ? { ...env, DEVTEAM_GRANT: JSON.stringify({ id: grant.id, label: grant.label, owner_act: grant.owner_act }) } : env);
+envGrant();
+// A label as a pane or a terminal shows it: flattened as a turn's text is before it is typed.
+const flatLabel = (s) => String(s).replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim();
+// The mark a turn's line carries, as its readers show it: { label, owner_act } or null. A line with
+// via_label is a computer's post, and so is any line grantTurn refuses (one with via or owner_act false,
+// its label '' then, shown as "a computer"), so what is refused is always named; owner_act is true only
+// when the line says so.
+const turnGrant = (u) => (isObj(u) && (typeof u.via_label === 'string' || grantTurn(u)) ? { label: typeof u.via_label === 'string' ? u.via_label : '', owner_act: u.owner_act === true } : null);
+const GRANT_NOT_RULING = "a post from a computer is not the owner's ruling; ask the owner in the Inbox";
+// A turn the owner's computer posted without owner:act: never the owner's ruling. Read from the turn's
+// own line (owner_act false, or via or a string via_label with owner_act anything but true), never from
+// this process's env.
+const grantTurn = (u) => isObj(u) && u.owner_act !== true && (u.owner_act === false || u.via !== undefined || typeof u.via_label === 'string');
+const grantFrom = (u) => (typeof u?.via_label === 'string' ? flatLabel(u.via_label) || 'a computer' : 'a computer');
+// Why --from-turn <uid> refuses a grant turn, or null.
+const grantTurnWhy = (u, uid, flag = '--from-turn') => (grantTurn(u) ? `${flag} ${uid}: that turn was posted from ${grantFrom(u)} (a computer's sign-in), and ${GRANT_NOT_RULING}` : null);
+const GRANT_WORDS_DAYS = 7;
+// Words as they are compared: NFC, lower case, curly quotes straight, whitespace collapsed (as
+// chatQuotesNotFound reads the owner's chat), each in three renderings: a control or bidi character a
+// space (as the pane line shows it); removed (as thread show does); and every character a reader
+// doesn't see removed too (Cf and the default-ignorables: a zero-width space, a soft hyphen, a combining
+// grapheme joiner, a variation selector). NFC again after each, so a letter and its accent split by a
+// removed character compose as the same letter typed whole does. A quote in any rendering of the turn
+// is caught.
+const grantFold = (x) => String(x ?? '').normalize('NFC').toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"');
+const grantRenderings = (x) => [...new Set([[UNSAFE_TEXT_ALL, ' '], [UNSAFE_TEXT_ALL, ''], [/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}]/gu, '']].map(([re, r]) => grantFold(x).replace(re, r).normalize('NFC').replace(/\s+/g, ' ').trim()))];
+// Whether needle is in hay as whole words: never starting or ending inside a word ("ok" is not in "look").
+function grantWordsIn(hay, needle) {
+  const word = /[\p{L}\p{N}]/u;
+  for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + 1)) {
+    const before = i > 0 ? hay[i - 1] : '';
+    const after = hay[i + needle.length] ?? '';
+    if (!(word.test(needle[0]) && word.test(before)) && !(word.test(needle[needle.length - 1]) && word.test(after))) return true;
+  }
+  return false;
+}
+// The newest owner turn of the last GRANT_WORDS_DAYS days that grantTurn refuses and whose words hold
+// these (grantRenderings of both, by whole words: ruling d-20261210-174941436), or null: words the
+// supervisor quotes from chat (--from-chat, --owner-said) that it may have read there. It catches the
+// honest slip, not a rewording.
+function grantWordsTurn(said, objects = readLog().objects, now = Date.now()) {
+  // as quoted, and trimmed of what isn't a letter, a mark or a number at each end, so a slip of the
+  // quote's punctuation or quotes there ("Merge it now." for "Merge it now!") is caught too (final-1b 1),
+  // while a quote of an emoji or punctuation alone is still matched as it is (final-2b 1) and a word
+  // ending in a vowel sign or an accent keeps it (final-2 1)
+  const qs = [...new Set(grantRenderings(said).flatMap((q) => [q, q.replace(/^[^\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu, '')]))].filter(Boolean);
+  if (!qs.length) return null;
+  let hit = null;
+  for (const o of objects.values()) {
+    if (o?.type !== 'turn' || o.created_by !== 'owner' || !grantTurn(o)) continue;
+    if (!(now - Date.parse(o.created_at) <= GRANT_WORDS_DAYS * 86400000)) continue;
+    const hs = grantRenderings(o.text);
+    if (qs.some((q) => hs.some((h) => grantWordsIn(h, q))) && (!hit || String(o.created_at) > String(hit.created_at))) hit = o;
+  }
+  return hit;
+}
+// Why words quoted under flag are refused, or null.
+const grantWordsWhy = (flag, said) => { const u = grantWordsTurn(said); return u ? `${flag}: those words are in ${u.id}, posted from ${grantFrom(u)} within ${GRANT_WORDS_DAYS} days, and ${GRANT_NOT_RULING}` : null; };
+// " via <computer>[, not a ruling]" for a turn a computer posted, '' for any other: how a terminal
+// names it (thread show, the responder's queue, a reply's answering lines).
+const viaWords = (u) => { const g = turnGrant(u); return g ? ` via ${flatLabel(g.label) || 'a computer'}${g.owner_act ? '' : ', not a ruling'}` : ''; };
 /* personHeader end */
 // An owner action a server runs (a dashboard's, or the hub's for the operator's threads): replied to
 // as soon as the child says it is done (its reply pipe, fd 3), before it types into a pane; what it
@@ -33344,8 +33492,9 @@ function runOwnerAction(args, { env, timeout = 0, input = null, log = () => {}, 
 // action as the supervisor's (TMUX stays, so the children's tmux finds the same server).
 function ownerActionEnv(channel) {
   const env = { ...process.env, DEVTEAM_CHANNEL: channel };
-  // and never the server's own person (kit-252): a child gets only its request's (personEnv)
-  for (const k of ['TMUX_PANE', 'DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_PERSON']) delete env[k];
+  // and never the server's own person (kit-252) or computer (kit-74): a child gets only its
+  // request's (personEnv, grantEnv)
+  for (const k of ['TMUX_PANE', 'DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_PERSON', 'DEVTEAM_GRANT']) delete env[k];
   return env;
 }
 // The hub: every dashboard tries to serve 127.0.0.1:HUB_PORT (unless the box's image serves it:
@@ -44472,6 +44621,12 @@ async function dashRoutesOwner(D, req, res, q) {
   // browser is held to this: a process on this machine can send both headers, and still gets in.
   const strict = isSecret || isReview || isPane || isOwnerSetting;
   if (ownerPostGuard(req, { okHost: q.okHost, origin: strict ? 'both' : 'either' })) return send(res, 403, 'application/json', JSON.stringify({ error: "owner actions only from this dashboard's own page, in a browser (Sec-Fetch-Site same-origin or this page's Origin)" }));
+  // The computer's mark (kit-74), checked once, before any branch reads its body: a malformed one is
+  // 400, and a good one 403 on anything but a post to a thread (the generic thread-new and thread-say);
+  // there it is kept in grant, for that child alone (grantEnv).
+  const grant = requestGrant(req);
+  if (grant?.bad) return send(res, 400, 'application/json', JSON.stringify({ error: GRANT_MALFORMED }));
+  if (grant && !(action && (name === 'thread-new' || name === 'thread-say'))) return send(res, 403, 'application/json', JSON.stringify({ error: GRANT_THREADS_ONLY }));
   // A review's result or draft is up to 4 MB, plus its envelope.
   // An answer or a goal's notes hold the owner's words whole, up to OWNER_WORDS_CHARS characters: room
   // for them JSON-escaped (a line break is two bytes, a character outside plain English up to three).
@@ -44651,7 +44806,9 @@ async function dashRoutesOwner(D, req, res, q) {
     const gw = (k) => { const v = req.headers[`x-devteam-gateway-${k}`]; return typeof v === 'string' ? v : null; };
     const turnProof = ['thread-say', 'thread-new'].includes(name) && threadsNeedGateway() && gw('ts') && gw('nonce') && gw('sig') ? { port: D.port, ts: gw('ts'), nonce: gw('nonce'), sig: gw('sig'), body: Buffer.from(body, 'utf8').toString('base64') } : null;
     // the two never meet: words on stdin are answer and goal-decide's, a turn's proof thread say and new's
-    const r = await runAction(args, { timeout: ACTION_MS[name] ?? 0, person, ...(turnProof ? { env: { DEVTEAM_TURN_PROOF: 'stdin' }, input: JSON.stringify({ proof: turnProof }) } : { input }) });
+    // and the computer's mark (kit-74), on that child's env alone, as the person is
+    const env = grantEnv(turnProof ? { DEVTEAM_TURN_PROOF: 'stdin' } : {}, grant);
+    const r = await runAction(args, { timeout: ACTION_MS[name] ?? 0, person, env, ...(turnProof ? { input: JSON.stringify({ proof: turnProof }) } : { input }) });
     // what the hub lists (the Inbox count, the fleet's mode) follows an owner action at once
     if (r.ok) refreshHello();
     if (r.ok && ACTION_JSON.has(name)) {
@@ -44734,6 +44891,8 @@ async function cmdDashboard() {
   // in the background: the hub probes every port with a 300 ms budget, and /api/data takes far longer.
   // One run at a time, each given 20 s; the kit's version is read once, on the first run.
   // viewer: 1 says this kit has /view/ and /artifact/tree/: the gateway's owner wrapper waits for it (spec §8).
+  // grant_mark: 1 says it records a computer's mark on a thread post (kit-74): the gateway forwards a
+  // grant's thread-new and thread-say only to a dashboard that says so (kit-1238).
   let hello = null;
   let kit = null;
   // the kit's version as this process started on it, from its first hello: the restart's "from"
@@ -44761,7 +44920,7 @@ async function cmdDashboard() {
   // in a second (kit-223). Anything that isn't a number of at least 0 is the default.
   const HELLO_MS = ((n) => (process.env.DEVTEAM_HELLO_MS?.trim() && Number.isFinite(n) && n >= 0 ? n : 30000))(Number(process.env.DEVTEAM_HELLO_MS));
   every(refreshHello, HELLO_MS);
-  const helloBody = () => JSON.stringify({ devteam: 1, root: fs.realpathSync(mainRoot), name: loadSettings().project ?? path.basename(mainRoot), port, kit, viewer: 1, inbox: hello?.inbox ?? null, prompts: hello?.prompts ?? null, threads: hello?.threads ?? null, fleet: hello?.fleet ?? null, ...(hello?.alert ? { alert: hello.alert } : {}), ...(hello?.box_alert ? { box_alert: hello.box_alert } : {}), pulse: hello?.pulse ?? null, previews: readPreviews().slice(0, PREVIEW_MAX).map((r) => previewHelloRow(r, previewUp.get(r.name) ?? null)), ...presence.present() });
+  const helloBody = () => JSON.stringify({ devteam: 1, root: fs.realpathSync(mainRoot), name: loadSettings().project ?? path.basename(mainRoot), port, kit, viewer: 1, grant_mark: 1, inbox: hello?.inbox ?? null, prompts: hello?.prompts ?? null, threads: hello?.threads ?? null, fleet: hello?.fleet ?? null, ...(hello?.alert ? { alert: hello.alert } : {}), ...(hello?.box_alert ? { box_alert: hello.box_alert } : {}), pulse: hello?.pulse ?? null, previews: readPreviews().slice(0, PREVIEW_MAX).map((r) => previewHelloRow(r, previewUp.get(r.name) ?? null)), ...presence.present() });
   // Previews: the tick's probes feed hello and the Library, one run at a time so a tmux that has
   // stalled never stacks them up. A file in run/previews that isn't a preview is named once.
   const previewsNamedBad = new Set();
@@ -59322,18 +59481,41 @@ function browserViewInput(ctx, v, text) {
   }
 }
 // The view server: GET or HEAD / (Host one of the two loopback forms) is browser.html, read once here;
-// an upgrade passes five guards in order, each refusal a short HTTP answer and a FIN. One viewer.
+// GET /key is a key for the socket; an upgrade passes six guards in order, each refusal a short HTTP
+// answer and a FIN. One viewer.
+// The socket is the page's alone (kit-883): it brings a key the page asked /key for, 32 random bytes,
+// taken once and good for 30 s, at most 16 waiting. A key is never logged, written or echoed. Only the
+// Map is made here: the rest is read when a key is asked for or brought.
 function browserViewServer(ctx) {
   // its page, read now and kept for its life: browser.html must match this daemon's code
   const D = { keep: {} };
   servePage(D, null, null, 'browser');
   const plain = (code) => `${http.STATUS_CODES[code].toLowerCase()}\n`;
+  const keys = new Map(); // key -> when it ends (ms on the monotonic clock: a clock step can't stretch it)
+  const mint = () => {
+    const now = performance.now();
+    for (const [k, end] of keys) if (end <= now) keys.delete(k);
+    while (keys.size >= 16) keys.delete(keys.keys().next().value); // the oldest goes
+    const k = crypto.randomBytes(32).toString('hex');
+    keys.set(k, now + browserHook('DEVTEAM_TEST_BROWSER_KEY_MS', 30000));
+    return k;
+  };
   const server = http.createServer((req, res) => {
     req.on('error', () => {});
     res.on('error', () => {});
     req.resume();
     const no = (code, extra = {}) => { res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', connection: 'close', ...extra }); res.end(plain(code)); };
-    if (!browserViewHost(req, server.address()?.port)) return no(403);
+    const port = server.address()?.port;
+    if (!browserViewHost(req, port)) return no(403);
+    // the page's own fetch: a GET, same-origin (a browser always says so), from no other origin
+    if (req.url === '/key') {
+      if (req.method !== 'GET') return no(405, { allow: 'GET' });
+      const origin = browserOneHeader(req, 'origin');
+      if (browserOneHeader(req, 'sec-fetch-site') !== 'same-origin' || (req.headers.origin !== undefined && ![`http://127.0.0.1:${port}`, `http://localhost:${port}`].includes(origin))) return no(403);
+      const body = JSON.stringify({ k: mint() });
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
+      return res.end(body);
+    }
     if (String(req.url).split('?')[0] !== '/') return servePageAsset(req, res, 'browser') !== DASH_NEXT ? undefined : no(404);
     if (req.method !== 'GET' && req.method !== 'HEAD') return no(405, { allow: 'GET, HEAD' });
     servePage(D, req, res, 'browser', "frame-ancestors 'self'", { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
@@ -59350,11 +59532,16 @@ function browserViewServer(ctx) {
         t.unref?.();
         sock.once('close', () => clearTimeout(t));
       };
-      if (req.url !== '/socket') return refuse(404);
+      if (String(req.url).split('?')[0] !== '/socket') return refuse(404);
       if (!browserViewHost(req, port)) return refuse(403);
       if (![`http://127.0.0.1:${port}`, `http://localhost:${port}`].includes(browserOneHeader(req, 'origin'))) return refuse(403);
       const key = browserOneHeader(req, 'sec-websocket-key');
       if (req.method !== 'GET' || String(browserOneHeader(req, 'upgrade')).toLowerCase() !== 'websocket' || browserOneHeader(req, 'sec-websocket-version') !== '13' || !/^[A-Za-z0-9+/]{22}==$/.test(key ?? '')) return refuse(400);
+      // the page's key: taken out whether or not it was good, so none is used twice
+      const k = /^\/socket\?k=([0-9a-f]{64})$/.exec(req.url)?.[1];
+      const until = k ? keys.get(k) : undefined;
+      if (k) keys.delete(k);
+      if (!(until > performance.now())) return refuse(403);
       if (ctx.stopping || (!ctx.ready && !ctx.closing)) return refuse(503);
       const accept = crypto.createHash('sha1').update(key + BROWSER_WS_GUID).digest('base64');
       sock.write(`HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${accept}\r\n\r\n`);
