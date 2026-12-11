@@ -82,6 +82,8 @@ function moveErrors(m) {
   if ('via' in m && m.via !== null && !VIA_KINDS.includes(`${kindOf(m.via)}:`)) no('via', String(m.via));
   if ('flag' in m && !FLAGS.includes(m.flag)) no('flag', String(m.flag));
   if ('rung' in m && !RUNGS.includes(m.rung)) no('rung', JSON.stringify(m.rung));
+  // set_aside: the move as it was raised (flag owed or stalled, its rung), the ack's kind (the flag's own), reason and until, and the since it ages from
+  if ('set_aside' in m) { const s = m.set_aside; if (!isObj(s) || !({ owed: 'move-owed', stalled: 'move-stalled' })[s.flag] || s.kind !== ({ owed: 'move-owed', stalled: 'move-stalled' })[s.flag] || ![1, 2].includes(s.rung) || typeof s.words !== 'string' || !s.words.trim() || typeof s.reason !== 'string' || !s.reason.trim() || !isIso(s.until) || !isIso(s.since) || Object.keys(s).sort().join() !== 'flag,kind,reason,rung,since,until,words' || m.flag !== 'waiting') no('set-aside', JSON.stringify(s)); }
   // C4 by its move (kit-176, kit-177): C1b, C2 and C2b with no PR are owed like any supervisor move
   const c4 = kind === 'chore' && isObj(m.chore) && m.chore.pr === null && !['apply-drop', 'land-or-close', 'ask-idle'].includes(m.move);
   if (m.quiet && m.flag !== null) no('quiet-flag', `a quiet move is never flagged (${m.flag})`);
