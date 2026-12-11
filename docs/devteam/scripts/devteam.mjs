@@ -2370,6 +2370,12 @@ function integrity(o, file) {
     if (o.type === 'message' && o.selfcheck !== undefined && (o.kind !== 'review-request' || cls !== 'ticket')) return "selfcheck is on a worker's review-request";
     if (o.type === 'message' && isObj(o.selfcheck) && ((o.selfcheck.skipped === undefined) !== (o.selfcheck.unchecked === undefined) || (o.selfcheck.unchecked ?? []).some((s) => !(o.selfcheck.stages ?? []).includes(s)))) return "a review-request's selfcheck has skipped and unchecked together, and unchecked names stages it covered";
     if (o.type === 'thread' && o.frame !== undefined && !(isObj(o.subject) && o.subject.kind === 'artifact')) return "frame is on an artifact note's first line";
+    // artifact-notes-3 (kit-1507): a notes thread, the pin a turn answers and the frame a turn's spot was
+    // placed in are the owner's; a pin on a message is a session's mark on it
+    if (o.type === 'thread' && 'notes' in o && cls !== 'owner') return "notes is on the owner's own thread only: their annotation session";
+    if (o.type === 'turn' && 'on' in o && cls !== 'owner') return "on is on the owner's own turn only: the pin they answer";
+    if (o.type === 'turn' && 'frame' in o && cls !== 'owner') return "frame on a turn is on the owner's own turn only, beside the spot it brings";
+    if (o.type === 'message' && 'pin' in o && o.kind !== 'addressed') return 'pin is on an addressed message: the pin it marks';
     if (o.type === 'turn' && o.routed_session !== undefined && cls !== 'owner') return "routed_session is on the owner's turns, with routed_to session";
     if (o.type === 'turn' && (o.routed_to !== undefined || o.delivered !== undefined) && cls !== 'owner') return "routed_to and delivered are on the owner's turns";
     if (o.type === 'turn' && o.delivered !== undefined && o.routed_to !== 'responder') return 'delivered goes with routed_to responder';
@@ -2434,7 +2440,10 @@ function envelopeErrors(o, file) {
   if (file && writerOfFile(file) !== o.by) errs.push(`by "${o.by}" does not match the file's writer "${writerOfFile(file) ?? '(not a log file)'}"`);
   return errs;
 }
-function checkLine(o, file) {
+// numbers: false leaves out the spot and pin numbers' check against the thread (threadLineProblems):
+// check-pr checks a log PR's added lines against the landed log alone, which may lack the line's
+// thread's other files (log-sync holds a file with an invalid line back and lands the rest)
+function checkLine(o, file, { numbers = true } = {}) {
   if (!o || typeof o !== 'object' || Array.isArray(o)) return ['not a JSON object'];
   const envelope = Object.fromEntries(ENVELOPE.filter((k) => k in o).map((k) => [k, o[k]]));
   const errs = schemaErrors({ ...SCHEMA, $defs: undefined }, envelope, 'line').map((e) => e.replace(/^line\./, ''));
@@ -2479,7 +2488,7 @@ function checkLine(o, file) {
   const t = SCHEMA.$defs.types[o.type];
   const body = Object.fromEntries(Object.entries(o).filter(([k]) => !ENVELOPE.includes(k)));
   errs.push(...schemaErrors(t, body, o.type));
-  if (o.type === 'thread' || o.type === 'turn' || o.type === 'message') errs.push(...threadLineProblems(o));
+  if (o.type === 'thread' || o.type === 'turn' || o.type === 'message') errs.push(...threadLineProblems(o, { numbers }));
   if (o.op === 'new') {
     for (const k of t['x-required-new'] ?? []) if (!(k in body)) errs.push(`${o.type}.${k} is required`);
     for (const k of t['x-set-only'] ?? []) if (k in body) errs.push(`${o.type}.${k} is set later, not at creation`);
@@ -2498,7 +2507,7 @@ function checkLine(o, file) {
 // unknown instead (log-check says upgrade), never to errors: it grants nothing, since nothing here
 // reads it. Writers stay strict: appendLog runs checkLine on the line as given.
 // skip: a line it says to leave out is never parsed (threadLog's), and the rest keep their numbers.
-function parseLines(text, file, { firstLine = 1, validate = true, skip = null } = {}) {
+function parseLines(text, file, { firstLine = 1, validate = true, skip = null, numbers = true } = {}) {
   const lines = [];
   const errors = [];
   const unknown = [];
@@ -2525,7 +2534,7 @@ function parseLines(text, file, { firstLine = 1, validate = true, skip = null } 
       if (o.op === 'set' && !Object.keys(o).some((k) => !ENVELOPE.includes(k))) return void aside(`${o.type}.${extra.join(', ')}`);
       unknown.push(`${file}:${n}: ${o.type}.${extra.join(', ')}`);
     }
-    const errs = validate ? checkLine(o, file) : [integrity(o, file)].filter(Boolean);
+    const errs = validate ? checkLine(o, file, { numbers }) : [integrity(o, file)].filter(Boolean);
     if (errs.length) errors.push(`${file}:${n}: ${errs.join('; ')}`);
     else lines.push({ ...o, __file: file, __line: n });
   });
@@ -4787,7 +4796,7 @@ function logRule(headRef, sha, R = repo('home')) {
     const prev = before === null ? '' : `${before}\n`;
     const next = `${after}\n`;
     if (!next.startsWith(prev)) { fails.push(`project/log/${name}: existing lines were changed or removed`); continue; }
-    const added = parseLines(next.slice(prev.length), name, { firstLine: prev.split('\n').filter(Boolean).length + 1 });
+    const added = parseLines(next.slice(prev.length), name, { firstLine: prev.split('\n').filter(Boolean).length + 1, numbers: false });
     fails.push(...added.errors.map((e) => `added ${e}`));
     const lastAt = (t) => t.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l).at ?? ''; } catch { return ''; } }).pop() ?? '';
     let prevAt = lastAt(prev);
@@ -16971,7 +16980,17 @@ const subjectKey = (s) => { const spot = () => (s.anchor?.node !== undefined ? `
 // What a thread, turn or message line holds beyond what the schema's walk can say: sizes in bytes, a
 // title of one line, a subject with only its kind's keys, the supervisor's fields on its own turns,
 // and (artifact-notes-1) the hand-over's, withdrawal's, frame's, picture's and mark's text and times.
-function threadLineProblems(o) {
+// each thread's spot times (its owner turns' own spots), indexed once per fold
+const threadSpotIndex = new WeakMap();
+function threadSpotTimes(objects) {
+  let m = threadSpotIndex.get(objects);
+  if (m) return m;
+  m = new Map();
+  for (const u of objects.values()) if (u.type === 'turn' && u.created_by === 'owner' && isSpot(u.spot) && !spotProblem(u.spot)) { const a = m.get(u.thread); if (a) a.push(u.created_at); else m.set(u.thread, [u.created_at]); }
+  threadSpotIndex.set(objects, m);
+  return m;
+}
+function threadLineProblems(o, { numbers = true } = {}) {
   const errs = [];
   const over = (k, v, max) => { if (typeof v === 'string' && Buffer.byteLength(v) > max) errs.push(`${o.type}.${k} is ${Buffer.byteLength(v)} bytes; at most ${max}`); };
   // artifact-notes-1: one line of text within its bytes; a time as the log stamps it; a picture
@@ -16979,8 +16998,27 @@ function threadLineProblems(o) {
   const oneLine = (v, min, max) => typeof v !== 'string' || (!UNSAFE_TEXT.test(v) && Buffer.byteLength(v) >= min && Buffer.byteLength(v) <= max);
   const iso = (k, v) => { if (typeof v === 'string' && !READY_AT.test(v)) errs.push(`${o.type}.${k} is an ISO timestamp (2026-11-10T10:30:00.000Z)`); };
   if (isObj(o.shot) && (o.shot.dark === true) !== (isObj(o.shot.sum) && o.shot.sum.dark !== undefined)) errs.push(`${o.type}.shot.dark goes with sum.dark`);
+  // artifact-notes-3 (kit-1507): a spot or pin number names one its thread has when the line is written:
+  // its spots before the line (the subject's, then each owner turn's own), a notes thread's being its pins.
+  // Only when the log holds the thread: a line about one it lacks is left to the views, which ignore it.
+  // Not in check-pr (numbers false): the landed log it reads may lack another file's lines of the thread.
+  const spotsBefore = (id, pins) => {
+    const { objects } = threadLog();
+    const th = typeof id === 'string' ? objects.get(id) : null;
+    if (th?.type !== 'thread') return null;
+    if (pins && th.notes !== true) return 0;
+    let n = isSpot(th.subject) ? 1 : 0;
+    for (const at of threadSpotTimes(objects).get(id) ?? []) if (at < o.at) n++;
+    return n;
+  };
+  const named = (what, id, ns, pins = true) => {
+    const k = numbers && ns.some(Number.isInteger) ? spotsBefore(id, pins) : null;
+    const over = k === null ? undefined : ns.find((x) => Number.isInteger(x) && x > k);
+    if (over !== undefined) errs.push(`${what} names ${pins ? 'pin' : 'spot'} ${over}, and thread ${id} has ${k} ${pins ? 'pin' : 'spot'}${k === 1 ? '' : 's'}`);
+  };
   if (o.type === 'message') {
     if (o.kind === 'addressed' && !oneLine(o.text, 0, 300)) errs.push("an addressed message's text is one line of at most 300 bytes");
+    if (o.pin !== undefined) named('message.pin', o.thread, [o.pin]);
     return errs;
   }
   if (o.type === 'thread') {
@@ -16993,6 +17031,11 @@ function threadLineProblems(o) {
       if (!oneLine(o.unready.reason, 12, 300)) errs.push('thread.unready.reason is one line of 12 to 300 bytes');
     }
     if (isObj(o.frame) && !oneLine(o.frame.hash, 0, 200)) errs.push('thread.frame.hash is one line of at most 200 bytes');
+    // artifact-notes-3: a notes thread is about an artifact page's element; its pins are its spots
+    if (o.notes !== undefined && !(isObj(o.subject) && o.subject.kind === 'artifact' && o.subject.anchor?.node === undefined)) errs.push("thread.notes is on a thread about an artifact page's element (subject kind artifact, never a canvas node)");
+    if (isObj(o.handed) && Array.isArray(o.handed.pins)) named('thread.handed.pins', o.id, o.handed.pins);
+    if (isObj(o.unready) && o.unready.pin !== undefined) named('thread.unready.pin', o.id, [o.unready.pin]);
+    if (isObj(o.accepted)) { iso('accepted.at', o.accepted.at); named('thread.accepted.pin', o.id, [o.accepted.pin]); }
     if (typeof o.title === 'string' && UNSAFE_TEXT.test(o.title)) errs.push('thread.title is one line of plain text');
     if (o.subject !== undefined) { const p = subjectProblem(o.subject); if (p) errs.push(`thread.subject: ${p}`); }
     // kit-761: the subject moves on a set line only with the reply that made it and the subject it replaces (the fold checks they hold)
@@ -17013,6 +17056,11 @@ function threadLineProblems(o) {
     if (o.by !== 'owner' && o.files !== undefined) errs.push("files are on the owner's own turns");
     if (o.by === 'owner' && (o.re !== undefined || o.off_subject !== undefined)) errs.push("re and off_subject are on a reply, never the owner's turn");
     if (o.spot !== undefined) { const p = spotProblem(o.spot); if (p) errs.push(`turn.spot: ${p}`); }
+    // artifact-notes-3: a turn brings a spot or answers one (on), never both; a frame comes with the spot it brings
+    if (o.spot !== undefined && o.on !== undefined) errs.push('a turn carries spot or on, never both');
+    if (o.frame !== undefined && o.spot === undefined) errs.push('turn.frame goes with turn.spot: the frame the owner saw when placing it');
+    if (isObj(o.frame) && !oneLine(o.frame.hash, 0, 200)) errs.push('turn.frame.hash is one line of at most 200 bytes');
+    if (o.on !== undefined && o.spot === undefined) named('turn.on', o.thread, [o.on], false);
     if (typeof o.off_subject === 'string' && UNSAFE_TEXT.test(o.off_subject)) errs.push('turn.off_subject is one line of plain text');
     over('off_subject', o.off_subject, OUTCOME_MAX);
     if (o.by === 'owner' && o.no_ask !== undefined) errs.push("no_ask is on a reply, never the owner's turn");

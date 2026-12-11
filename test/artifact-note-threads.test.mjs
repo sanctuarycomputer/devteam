@@ -105,6 +105,76 @@ test('S2: log-check accepts every case, setting none of it aside', fresh(() => {
   });
 }));
 
+test("S3: log-check refuses a notes field from the wrong writer, a turn with both spot and on, and a spot or pin its thread lacks", fresh(() => {
+  const T = expected('n01-three-pins').thread;
+  const artifact = { kind: 'artifact', slug: 'pricing-mock', at: 'main', path: 'index.html', anchor: { selector: '#x', text: 'X' } };
+  const spot = { ...artifact, anchor: { selector: '#y', text: 'Y' } };
+  const frame = { w: 1400, h: 860, hash: '' };
+  withCases(['n01-three-pins'], () => {
+    for (const [why, by, line] of [
+      [/notes is on the owner's own thread only/, 'supervisor', { type: 'thread', title: 'Notes', subject: artifact, notes: true }],
+      [/on is on the owner's own turn only/, 'supervisor', { type: 'turn', thread: T, text: 'On pin 1.', on: 1 }],
+      [/frame on a turn is on the owner's own turn only/, 'supervisor', { type: 'turn', thread: T, text: 'Framed.', frame }],
+      [/supervisor may not set thread\.handed/, 'supervisor', { id: T, type: 'thread', op: 'set', handed: { to: 'responder', at: '2026-12-11T11:00:00.000Z', pins: [1] } }],
+      [/supervisor may not set thread\.accepted/, 'supervisor', { id: T, type: 'thread', op: 'set', accepted: { pin: 1, at: '2026-12-11T11:00:00.000Z' } }],
+      [/owner may not set thread\.notes/, 'owner', { id: T, type: 'thread', op: 'set', notes: true }],
+      [/thread\.accepted is set later, not at creation/, 'owner', { type: 'thread', title: 'Notes', subject: artifact, notes: true, accepted: { pin: 1, at: '2026-12-11T11:00:00.000Z' } }],
+      [/a turn carries spot or on, never both/, 'owner', { type: 'turn', thread: T, text: 'Both.', spot, on: 1 }],
+      [/turn\.frame goes with turn\.spot/, 'owner', { type: 'turn', thread: T, text: 'Framed.', frame }],
+      [/turn\.frame\.hash is one line of at most 200 bytes/, 'owner', { type: 'turn', thread: T, text: 'Spot 4.', spot, frame: { ...frame, hash: '#a\nb' } }],
+      [/turn\.frame\.hash is one line of at most 200 bytes/, 'owner', { type: 'turn', thread: T, text: 'Spot 4.', spot, frame: { ...frame, hash: `#${'a'.repeat(200)}` } }],
+      [/thread\.accepted\.at is an ISO timestamp/, 'owner', { id: T, type: 'thread', op: 'set', accepted: { pin: 1, at: 'yesterday' } }],
+      [/turn\.on names spot 4, and thread t-\S+ has 3 spots/, 'owner', { type: 'turn', thread: T, text: 'On 4.', on: 4 }],
+      [/thread\.unready\.pin names pin 4, and thread t-\S+ has 3 pins/, 'supervisor', { id: T, type: 'thread', op: 'set', ready: null, unready: { at: '2026-12-11T11:00:00.000Z', reason: 'The mark is not on the page.', pin: 4 } }],
+      [/thread\.handed\.pins names pin 4, and thread t-\S+ has 3 pins/, 'owner', { id: T, type: 'thread', op: 'set', handed: { to: 'responder', at: '2026-12-11T11:00:00.000Z', pins: [2, 4] } }],
+      [/thread\.accepted\.pin names pin 4, and thread t-\S+ has 3 pins/, 'owner', { id: T, type: 'thread', op: 'set', accepted: { pin: 4, at: '2026-12-11T11:00:00.000Z' } }],
+      [/message\.pin names pin 4, and thread t-\S+ has 3 pins/, 'supervisor', { id: 'm-20261211-110000000-supervisor', type: 'message', to: 'owner', kind: 'addressed', thread: T, pin: 4, text: 'Spot 4 fixed.' }],
+      [/pin is on an addressed message/, 'supervisor', { id: 'm-20261211-110000000-supervisor', type: 'message', to: 'owner', kind: 'info', thread: T, pin: 1, text: 'About pin 1.', re: null }],
+      [/thread\.notes is on a thread about an artifact page's element/, 'owner', { type: 'thread', title: 'Notes', subject: { kind: 'item', ref: 'goal:g-1' }, notes: true }],
+      [/thread\.notes is on a thread about an artifact page's element/, 'owner', { type: 'thread', title: 'Notes', subject: { ...artifact, anchor: { node: 'n1' } }, notes: true }],
+    ]) {
+      const r = F.checkWith([by, line]);
+      assert.equal(r.status, 1, `${why}: ${r.said}`);
+      assert.match(r.said, why);
+    }
+    // and each of those shapes, from the right writer naming a pin the thread has, is accepted
+    for (const [by, line] of [
+      ['owner', { type: 'turn', thread: T, text: 'On 3.', on: 3 }],
+      ['owner', { type: 'turn', thread: T, text: 'Spot 4.', spot, frame }],
+      ['owner', { id: T, type: 'thread', op: 'set', handed: { to: 'responder', at: '2026-12-11T11:00:00.000Z', pins: [1, 3] } }],
+      ['supervisor', { id: T, type: 'thread', op: 'set', ready: null, unready: { at: '2026-12-11T11:00:00.000Z', reason: 'The mark is not on the page.', pin: 3 } }],
+      ['owner', { type: 'turn', thread: T, text: 'Spot 4, at 200 bytes.', spot, frame: { ...frame, hash: `#${'a'.repeat(199)}` } }],
+      // a thread the log lacks: left to the views, which ignore the line
+      ['supervisor', { id: 'm-20261211-110000000-supervisor', type: 'message', to: 'owner', kind: 'addressed', thread: 't-20261211-090000000-owner', pin: 5, text: 'Spot 5 fixed.' }],
+    ]) { const r = F.checkWith([by, line]); assert.equal(r.status, 0, `${JSON.stringify(line)}: ${r.said}`); }
+  });
+  // a thread that isn't a notes thread has no pins (a legacy note's own number is kit-938's pin, never these)
+  withCases(['n15-legacy-beside'], () => {
+    const L = expected('n15-legacy-beside').legacy[0].thread;
+    for (const [why, by, line] of [
+      [/message\.pin names pin 1, and thread t-\S+ has 0 pins/, 'supervisor', { id: 'm-20261211-110000000-supervisor', type: 'message', to: 'owner', kind: 'addressed', thread: L, pin: 1, text: 'Spot 9 fixed.' }],
+      [/thread\.handed\.pins names pin 1, and thread t-\S+ has 0 pins/, 'owner', { id: L, type: 'thread', op: 'set', handed: { to: 'responder', at: '2026-12-11T11:00:00.000Z', pins: [1] } }],
+    ]) {
+      const r = F.checkWith([by, line]);
+      assert.equal(r.status, 1, `${why}: ${r.said}`);
+      assert.match(r.said, why);
+    }
+    // its spots are still spots: an owner's on naming its subject's spot is accepted
+    const r = F.checkWith(['owner', { type: 'turn', thread: L, text: 'Not yet.', on: 1 }]);
+    assert.equal(r.status, 0, r.said);
+  });
+  // counted as the thread stood at the line's own time: an on: 3 written between spot 2's turn and spot 3's
+  withCases(['n01-three-pins'], () => {
+    fs.appendFileSync(path.join(F.logDir, 'owner-2026-12.jsonl'), early(T));
+    const r = F.run(F.old, ['log-check']);
+    assert.equal(r.status, 1, `${r.out}\n${r.err}`);
+    assert.match(`${r.out}\n${r.err}`, /turn\.on names spot 3, and thread t-\S+ has 2 spots/);
+  });
+}));
+
+// an owner's on: 3 on n01's thread, dated after spot 2's turn (10:02:01) and before spot 3's (10:03:01)
+const early = (T) => `${JSON.stringify({ v: 1, id: 'u-20261211-100230000-owner', type: 'turn', op: 'new', thread: T, text: 'Before spot 3.', on: 3, at: '2026-12-11T10:02:30.000Z', by: 'owner', channel: 'cli' })}\n`;
+
 test("D1: supervisor.md states the notes thread, the gathering thread, the pins' states, the pickup, the counts, the release rule and the actions", () => {
   const doc = fs.readFileSync(path.join(KIT, 'process', 'supervisor.md'), 'utf8');
   const sec = doc.split('### Artifact notes')[1].split(/^## /m)[0];
@@ -115,4 +185,49 @@ test("D1: supervisor.md states the notes thread, the gathering thread, the pins'
   assert.ok(view, "a block gives a notes thread's view");
   for (const p of view.pins) assert.deepEqual(Object.keys(p), PIN_KEYS, "the doc's pin has the view's keys");
   assert.deepEqual(labelled('notes-actions'), ACTIONS, "the doc's actions block is the fixture's actions.json");
+});
+
+test("X1: log-sync and check-pr never refuse a pin for a thread line another file holds back", () => {
+  // the owner's file stays behind (an invalid line in it) with the turn that brought spot 3, while the
+  // responder's mark on pin 3 lands: the log PR's check reads only the landed log, which has 2 spots
+  const X = fleetFixture('note-threads-sync');
+  const SUP = { DEVTEAM_ROLE: 'supervisor' };
+  try {
+    const t0 = Date.now() - 10 * MIN;
+    const at = (s) => new Date(t0 + s * 1000).toISOString();
+    const id = (p, s, by) => `${p}-${at(s).slice(0, 10).replace(/-/g, '')}-${at(s).slice(11, 23).replace(/[:.]/g, '')}-${by}`;
+    const live = path.join(X.old, 'docs/devteam/run/log');
+    const owner = path.join(live, `owner-${at(0).slice(0, 7)}.jsonl`);
+    fs.mkdirSync(live, { recursive: true });
+    const put = (file, o) => fs.appendFileSync(file, `${JSON.stringify({ v: 1, ...o })}\n`);
+    const T = id('t', 0, 'owner');
+    const spot = (k) => ({ kind: 'artifact', slug: 'pricing-mock', at: 'main', path: 'index.html', anchor: { selector: `#spot-${k}`, text: `Spot ${k}` } });
+    const mine = (s, o) => put(owner, { op: 'new', ...o, at: at(s), by: 'owner', channel: 'cli' });
+    mine(0, { id: T, type: 'thread', title: 'Notes on pricing-mock', subject: spot(1), notes: true });
+    mine(0, { id: id('u', 0, 'owner'), type: 'turn', thread: T, text: 'Spot 1.' });
+    mine(60, { id: id('u', 60, 'owner'), type: 'turn', thread: T, text: 'Spot 2.', spot: spot(2) });
+    const first = X.run(X.old, ['log-sync'], SUP);
+    assert.equal(first.status, 0, first.err || first.out);
+    mine(120, { id: id('u', 120, 'owner'), type: 'turn', thread: T, text: 'Spot 3.', spot: spot(3) });
+    mine(130, { id: id('u', 130, 'owner'), type: 'turn', thread: T, text: 'Both.', spot: spot(4), on: 1 });
+    put(path.join(live, 'responder.jsonl'), { id: id('m', 180, 'responder'), type: 'message', op: 'new', to: 'owner', kind: 'addressed', thread: T, pin: 3, text: 'Spot 3 fixed.', sha: '3f7c2a9e1b0d4c5f6a7b8c9d0e1f2a3b4c5d6e7f', draft: 'chore-artifact-pricing-mock', at: at(180), by: 'responder' });
+    const sync = X.run(X.old, ['log-sync'], SUP);
+    assert.equal(sync.status, 0, sync.err || sync.out);
+    assert.match(`${sync.err}\n${sync.out}`, /owner-\S+ not synced: .*a turn carries spot or on, never both/, 'the owner file stays behind');
+    assert.doesNotMatch(`${sync.err}\n${sync.out}`, /responder\.jsonl not synced/, "the responder's file lands");
+    const landed = (f) => X.g(['show', `chore-log:docs/devteam/project/log/${f}`], X.old);
+    assert.match(landed('responder.jsonl'), /"pin":3/);
+    assert.doesNotMatch(landed(path.basename(owner)), /Spot 3\./, "spot 3's turn is not on the log branch");
+    // the check merge runs on the log PR, as a forge's CI runs it: in a clone at the PR's head, which
+    // has the landed log alone (a worktree would still read the box's live log)
+    const wt = path.join(X.base, 'ci-clone');
+    X.g(['clone', '-q', '--no-local', X.old, wt], X.base);
+    X.g(['checkout', '-q', '--detach', X.g(['rev-parse', 'chore-log'], X.old)], wt);
+    assert.ok(!fs.existsSync(path.join(wt, 'docs/devteam/run/log')), 'the clone has no live log');
+    const body = path.join(X.base, 'body.md');
+    fs.writeFileSync(body, '## One-way doors\n\nNone.\n');
+    const c = X.run(wt, ['check-pr', '--head-ref', 'chore-log', '--sha', X.g(['rev-parse', 'chore-log'], X.old), '--title', 'chore-log: log', '--body-file', body]);
+    assert.equal(c.status, 0, c.err || c.out);
+    assert.doesNotMatch(`${c.out}\n${c.err}`, /names pin/);
+  } finally { X.done(); }
 });
