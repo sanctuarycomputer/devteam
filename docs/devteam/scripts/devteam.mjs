@@ -1181,6 +1181,7 @@ function ownerSettingsChanged(base, head) {
   // does one where either side has no kit scripts at all.
   let owner = OWNER_SETTINGS;
   let drifted = () => null;
+  let added = () => false;
   const unread = [];
   const scripts = kitRel.startsWith('..') ? null : `${kitRel ? `${kitRel}/` : ''}scripts`;
   // every path here is from the repo's top, wherever merge runs from (:(top), --full-tree, --full-name)
@@ -1200,11 +1201,21 @@ function ownerSettingsChanged(base, head) {
       b = { ...db, ...rb };
       const shown = (v) => { if (v === undefined) return 'none'; const s = canonical(v); return s.length > 120 ? `${s.slice(0, 119)}…` : s; };
       drifted = (k) => (!Object.hasOwn(ra, k) && !Object.hasOwn(rb, k) && canonical(da[k]) !== canonical(db[k]) ? `${k}'s default changes from ${shown(da[k])} to ${shown(db[k])}, and settings.md leaves it unset` : null);
+      // A key new with the head's kit (kit sync): the base's kit never names it in its scripts (no
+      // default, no owner class, no read), so there was nothing of the owner's to change. Left unset,
+      // or written in at the head kit's own default, it changes no value the project or owner set:
+      // the release's default is the release's behaviour, as its new code is. Any other value written
+      // in is the owner's, as is a key settings.md had or the base's kit already named (a moved
+      // default stays drifted, above). "Never names it": no word k in any base script, comments
+      // included, so a default or an owner class there names it too (git grep on the ref read() just
+      // read SETTINGS_DEFAULTS from, so a miss is no match, not an unreadable ref).
+      const fresh = (k) => git(['grep', '-q', '-w', '-F', '-e', k, base, '--', mjs]) === null;
+      added = (k) => !Object.hasOwn(ra, k) && (!Object.hasOwn(rb, k) || canonical(rb[k]) === canonical(db[k])) && fresh(k);
     }
   }
   // gates run in their order, one after another in one checkout, so their order is the owner's too:
   // compared as written (key order included), not canonically
-  const differs = (k) => (k === 'gates' ? JSON.stringify(a[k]) !== JSON.stringify(b[k]) : canonical(a[k]) !== canonical(b[k]));
+  const differs = (k) => !added(k) && (k === 'gates' ? JSON.stringify(a[k]) !== JSON.stringify(b[k]) : canonical(a[k]) !== canonical(b[k]));
   return [...unread, ...Object.entries(owner).filter(([k]) => differs(k)).map(([key, cls]) => ({ key: drifted(key) ?? key, cls })), ...linkOwnerChanges(a.links, b.links)];
   // `const <name> = <value>` (or `export const`) at the start of a line, in exactly one .mjs
   // under <kit>/scripts/ at ref, once, read as data: strings ('…' or "…", simple escapes), numbers,
