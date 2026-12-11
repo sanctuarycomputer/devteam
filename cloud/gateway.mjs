@@ -3278,8 +3278,12 @@ export function createGateway(opts = {}) {
   const vapid = () => {
     const now = store.load();
     if (now.vapid) return now.vapid;
-    const jwk = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'jwk' });
-    const made = { jwk, publicKey: b64u(Buffer.concat([Buffer.from([4]), unb64u(jwk.x), unb64u(jwk.y)])) };
+    // by ECDH: a JWK export of a generated key can stop Node 18 and 20 on a lock for good (kit-873)
+    const ecdh = crypto.createECDH('prime256v1');
+    ecdh.generateKeys();
+    const point = ecdh.getPublicKey(); // 04, x, y
+    const jwk = { kty: 'EC', x: b64u(point.subarray(1, 33)), y: b64u(point.subarray(33)), crv: 'P-256', d: b64u(Buffer.concat([Buffer.alloc(32), ecdh.getPrivateKey()]).subarray(-32)) }; // export's key order; d can come short
+    const made = { jwk, publicKey: b64u(point) };
     store.save({ ...now, vapid: made });
     return made;
   };
