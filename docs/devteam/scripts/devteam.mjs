@@ -8828,9 +8828,23 @@ const FINDING_ID = /^[A-Z]{1,4}\d+(?:-\d+)?[a-z]?$/;
 const blocking = (sev) => /^(critical|important)$/i.test(sev);
 const disposed = (d) => /^(fixed|wrong|wont-fix\b|won't-fix\b)/i.test(d ?? '');
 
-// The rule a finding cites, as one key: a Law, value or refusal id (L-LOGIC-3, V2, R1) alone; a
-// document and its section (spec §3, quality.md §6) as written, capped.
-const ruleKey = (rule) => { const t = String(rule).trim().replace(/\s+/g, ' '); const id = t.match(/^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*\b/); return (id && /\d/.test(id[0]) ? id[0] : t).slice(0, 40); };
+// The rule a finding cites, as one key: a Law, value or refusal id (L-LOGIC-3, V2, R1) alone; else
+// the first document and section it names (spec §3, quality.md §6), by the document's file name, with
+// no path, backticks or gloss: reviewers write one rule many ways ("worker.md §4 (buildable as
+// written)", "`process/worker.md` §4 (the plan is buildable…)"), and each spelling kept apart split its
+// count and filled selfcheck's three rules with one rule, none matching its hint; else the text, capped.
+// Only a document is keyed so: a name ending in .md, or a kit document named bare ("quality §3" is
+// quality.md §3); "design §7", "spec §3" or "the spec's §3" keep their text.
+const RULE_DOC_SECTION = /(?:^|[\s(`'"/])([\w.-]+)`?\s*§\s*(\d+)/g;
+const RULE_BARE_DOCS = new Set(['quality', 'worker', 'planning', 'supervisor', 'constitution']);
+const ruleDoc = (name) => (/\.md$/i.test(name) ? name : RULE_BARE_DOCS.has(name.toLowerCase()) ? `${name.toLowerCase()}.md` : null);
+const ruleKey = (rule) => {
+  const t = String(rule).trim().replace(/\s+/g, ' ');
+  const id = t.match(/^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*\b/);
+  if (id && /\d/.test(id[0])) return id[0].slice(0, 40);
+  for (const m of t.matchAll(RULE_DOC_SECTION)) { const doc = ruleDoc(m[1]); if (doc) return `${doc} §${m[2]}`.slice(0, 40); }
+  return t.slice(0, 40);
+};
 // since: count only first passes dated on or after it (metrics --since); undated ones are left out
 // then, and counted in `undated`. Each stage also carries last_7d, its dated first passes of the
 // last seven days, so a lever's effect shows apart from the all-time rate it would barely move.
@@ -24594,8 +24608,10 @@ const REVIEW_PAGE_REQUEST = /^review ready:/i;
 const SELFCHECK_KIT_RULES = { spec: ['worker.md §4'], plan: ['worker.md §4', 'quality.md §6'] };
 // what to read the draft for, per rule; a rule not here is "re-read it and check the draft against it"
 const SELFCHECK_RULE_HINTS = {
-  'worker.md §4': { spec: 'every done-when has a check; each check was run against broken code and its red seen cell is the line it failed with; every code claim is in Today (sources)', plan: 'every task names its files (inside touches), its test first and the command that shows it passing; the check table covers every spec check' },
-  'quality.md §6': { spec: 'the spec says the approach in plain words, and nothing the done-whens do not ask for', plan: 'open the task each TL;DR bullet cites and confirm it does exactly what the bullet says; no claimed step without a task (final review, the PR, cleanup, the mutation runs)' },
+  // plan: what plan reviewers block on under each rule, the shape aside (the checks above read it):
+  // a step that can't run as written, and a TL;DR bullet its cited task does only in part
+  'worker.md §4': { spec: 'every done-when has a check; each check was run against broken code and its red seen cell is the line it failed with; every code claim is in Today (sources)', plan: "walk the tasks in order as the build will: run each step's command as written (its path, from the folder it runs in, with the node and tools it gets), on what the steps before it leave (a file not yet made, a database dropped, a commit made after a proof), and see it print what the plan says; a choice the build would have to make is decided in the plan; each check fails when the behaviour breaks, and its red run is its own assertion, seen failing; the check table covers every spec check" },
+  'quality.md §6': { spec: 'the spec says the approach in plain words, and nothing the done-whens do not ask for', plan: "open the task each TL;DR bullet cites and confirm it does exactly what the bullet says: an \"every\", \"all\", \"each\" or \"full\" covers all that its task covers, and no less; each finishing step it names (main's merge, the gates, the test proof, CI, the reruns at the head, the final review, the PR, cleanup) cites the task that does it, not the task before" },
   'quality.md §3': { spec: 'the acceptance table is the scoped shape the spec reviewer re-runs', plan: 'each spec check maps to a task and the command that proves it' },
 };
 const SELFCHECK_MIN_EVIDENCE = 20;
@@ -45211,12 +45227,38 @@ async function cmdDashboard() {
   // the kit as this process loaded it, printed first, before any wait (kit-288): a sync landing
   // while it starts is then a change it sees
   const startPrint = kitPrint(fileURLToPath(import.meta.url));
+  // But Node read its modules before this line ran, compiling them first (kit-1432): a printed
+  // module (.mjs) whose inode changed (ctime) after this process began and by now may be bytes this
+  // process never loaded, so its entry is marked unknown, with a size and mtime no stat has (kitPrint
+  // hashes it again) and a sha no file has, and the watch hands over to the files on disk. A ctime
+  // ahead of now is a clock's skew, not a write in the window.
+  // A filesystem that keeps whole seconds (2 s on FAT) stores a ctime up to 2 s below the write, so a
+  // whole-second ctime is held against the start's 2 s boundary: a pull up to 2 s before the start
+  // costs one restart, a pull in the window is never missed. The upper bound is the process's own
+  // monotonic clock. A test stands in for such a filesystem with DEVTEAM_TEST_CTIME_GRAIN_MS (read only
+  // while DEVTEAM_TEST is set): each ctime is cut down to that grain.
+  const loadedAs = (() => {
+    const grain = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_CTIME_GRAIN_MS) || 0 : 0;
+    const origin = performance.timeOrigin;
+    const seen = [];
+    for (const f of [...startPrint.keys()].filter((k) => k.endsWith('.mjs'))) {
+      let ct = NaN;
+      try { ct = fs.statSync(f).ctimeMs; } catch {}
+      if (grain > 0) ct = Math.floor(ct / grain) * grain;
+      const from = ct % 1000 === 0 ? Math.floor(origin / 2000) * 2000 : origin;
+      if (!(ct >= from && ct <= origin + performance.now())) continue;
+      startPrint.set(f, { size: -1, mtime: -1, sha: `changed while process ${process.pid} (begun ${performance.timeOrigin}) loaded it` });
+      seen.push(`${path.relative(kitDir, f).split(path.sep).join('/')} changed at ${new Date(ct).toISOString()}`);
+    }
+    return seen.length ? seen.join(', ') : null;
+  })();
   const picked = await pickDashboardPort();
   let port = picked.port;
   const host = flagStr('host') ?? '127.0.0.1';
   const log = dashboardLogger();
   if (picked.warn) { log(picked.warn); process.stderr.write(`devteam dashboard: ${picked.warn}\n`); }
   processLog(log, 'dashboard');
+  if (loadedAs) log(`kit watch: ${loadedAs}, while this process loaded it; it hands over to the files on disk`);
   // the terminal's routes (terminal@1): the port as a getter, since it is re-picked when taken
   const term = termRoutes({ port: () => port, host, log });
   const page = path.join(kitDir, 'dashboard', 'index.html');

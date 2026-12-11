@@ -39,8 +39,8 @@ export const FEED: Loose = { d: null, open: null, title: '', th: null, html: nul
 // it has none.
 export const inboxCardOf = (i: Loose) => (typeof i === 'string' && i ? $('questions')?.querySelector(`:scope > [id="${CSS.escape(`${i.startsWith('k-') ? 'k' : 'q'}-${i}`)}"]`) ?? null : null);
 export const feedAt = (x: Loose) => x.asked_at ?? x.created_at ?? '';
-// a thread's open asks (thread ask), oldest first, as the thread view lists them
-export const feedAsks = (t: Loose) => (t.questions || []).filter((q: Loose) => q.status === 'open');
+// a thread's open asks (thread ask), oldest first, as the thread view lists them; less those answered on this page (ANSWERED): the row moves on with the answer, as the bar does, not when the threads read lands (kit-1464)
+export const feedAsks = (t: Loose) => (t.questions || []).filter((q: Loose) => q.status === 'open' && !attachmentsState.ANSWERED.has(q.id));
 export function feedRows(f: Loose) {
   const d: Loose = FEED.d, o = d?.ooda;
   const threads = threadsPanelState.TL.threads || [], nums = feedNums();
