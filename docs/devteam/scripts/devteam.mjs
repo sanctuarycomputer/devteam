@@ -20099,6 +20099,21 @@ const SHOT_LIMIT_MS = 20000;
 const SHOT_LATE = 'the picture took longer than 20 s (a page that never settles, or a script that loops); no mark written';
 const SHOT_ANSWER = 'the page answered the picture with something else';
 const shotHook = (line) => { const f = browserTestEnv('DEVTEAM_TEST_SHOT_SEEN'); if (f) fs.appendFileSync(f, `${line}\n`); };
+// The picture's Chrome's flags. Its walls are the kit's one list, shared with the browser's daemon
+// (kit-913): CHROME_WALL_FLAGS, and CHROME_WALL_FEATURES, which chromeDisableFeatures puts after its own
+// IsolateSandboxedIframes, which keeps the artifact's frame in its page's own process, laid out and
+// asked with it.
+function shotChromeArgs({ profile, extraArgs = [], noSandbox = false }) {
+  return [
+    '--headless=new', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check',
+    '--disable-extensions', '--disable-component-update', '--disable-background-networking', '--disable-sync', '--hide-scrollbars',
+    chromeDisableFeatures(['IsolateSandboxedIframes']),
+    // no dump of a page that crashed is kept
+    '--disable-breakpad', '--disable-crash-reporter',
+    '--renderer-process-limit=2', '--js-flags=--max-old-space-size=256', ...CHROME_WALL_FLAGS,
+    ...extraArgs, ...(noSandbox ? ['--no-sandbox'] : []), 'about:blank',
+  ];
+}
 // One Chrome, up once it answers on its pipe, with a page attached; { started: false } when it exits or
 // says nothing in 8 s. cap.launch is the Chrome the 20 s limit kills.
 async function shotLaunch({ noSandbox = false, extraArgs = [], cap }) {
@@ -20110,18 +20125,7 @@ async function shotLaunch({ noSandbox = false, extraArgs = [], cap }) {
   const t = browserChromeTmp(profile);
   launch.tmp = t.own;
   shotHook(`launch sandbox=${noSandbox ? 'no' : 'yes'} profile=${profile}`);
-  const child = launch.child = spawn(bin, [
-    '--headless=new', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check',
-    '--disable-extensions', '--disable-component-update', '--disable-background-networking', '--disable-sync', '--hide-scrollbars',
-    // the artifact's frame in its page's own process, laid out and asked with it; and a page's WebRTC
-    // joins no mDNS group and asks the network for no .local name (kit-813, as the browser's kit-805);
-    // and no Cast or DIAL discovery (kit-912). One list: of two --disable-features Chrome keeps only the last.
-    '--disable-features=IsolateSandboxedIframes,WebRtcHideLocalIpsWithMdns,MediaRouter',
-    // no dump of a page that crashed is kept
-    '--disable-breakpad', '--disable-crash-reporter',
-    '--renderer-process-limit=2', '--js-flags=--max-old-space-size=256', ...['', 'force-'].map((f) => `--${f}webrtc-ip-handling-policy=disable_non_proxied_udp`), '--disable-quic',
-    ...extraArgs, ...(noSandbox ? ['--no-sandbox'] : []), 'about:blank',
-  ], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], env: { ...process.env, TMPDIR: t.tmpdir } });
+  const child = launch.child = spawn(bin, shotChromeArgs({ profile, extraArgs, noSandbox }), { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], env: { ...process.env, TMPDIR: t.tmpdir } });
   launch.gone = new Promise((resolve) => { child.once('exit', resolve); child.once('error', resolve); });
   // a child that never spawned has no pipe that closes
   child.once('error', () => { for (const s of child.stdio) s?.destroy(); });
@@ -58701,6 +58705,29 @@ function browserUserAgent(bin) {
   const v = /(\d+\.\d+\.\d+\.\d+)/.exec(spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'] }).stdout ?? '')?.[1];
   return v ? `Mozilla/5.0 (${process.platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10_15_7' : 'X11; Linux x86_64'}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${v} Safari/537.36` : null;
 }
+// The walls of every Chrome the kit opens on a page it doesn't trust, one list for the browser's daemon
+// (kit-805) and the note picture's Chrome (kit-813, kit-912), so the two can't drift (kit-913). WebRTC
+// is kept to the proxy: its policy under both its names (Chromium 156 reads the first), which leaves no
+// address for mDNS to hide; and no QUIC. The features go in a Chrome's one --disable-features (of two,
+// Chrome keeps only the last), after its own: a page's WebRTC joins no mDNS group and asks the network
+// for no .local name, and there is no Cast or DIAL discovery. Both are frozen: no launch can take a wall
+// out of them, or add one, for the launches after it.
+const CHROME_WALL_FLAGS = Object.freeze([...['', 'force-'].map((f) => `--${f}webrtc-ip-handling-policy=disable_non_proxied_udp`), '--disable-quic']);
+const CHROME_WALL_FEATURES = Object.freeze(['WebRtcHideLocalIpsWithMdns', 'MediaRouter']);
+const chromeDisableFeatures = (own = []) => `--disable-features=${[...own, ...CHROME_WALL_FEATURES].join(',')}`;
+// The daemon's Chrome's flags, a retry's --no-sandbox and the page: what browserLaunchChrome spawns. It
+// reads no environment: the launcher passes the box's public URL (a headed Chrome there is headless).
+function browserChromeArgs({ profile, port, headed, ua, noSandbox = false, publicUrl, platform = process.platform }) {
+  return [
+    ...(headed && !publicUrl ? [] : ['--headless=new']), `--user-data-dir=${profile}`, '--remote-debugging-pipe',
+    `--proxy-server=127.0.0.1:${port}`, '--proxy-bypass-list=<-loopback>',
+    // every name is left to the guard to look up
+    ...CHROME_WALL_FLAGS, '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', chromeDisableFeatures(),
+    '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-component-update', '--disable-background-networking', '--disable-sync',
+    ...(platform === 'linux' ? ['--password-store=basic'] : []), ...(ua ? [`--user-agent=${ua}`] : []),
+    ...(noSandbox ? ['--no-sandbox'] : []), 'about:blank',
+  ];
+}
 // Chrome, detached in its own group, its DevTools on a pipe (fds 3 and 4, kit-316 S2: no port, and no
 // DevToolsActivePort), up once it answers Browser.getVersion there within 30 s. No usable sandbox: once
 // more with --no-sandbox, and a note. Its stderr is kept (the last 64 KiB) only until then, for the
@@ -58733,16 +58760,6 @@ function browserChromeTmp(profile, { base = os.tmpdir(), uid = process.getuid(),
 async function browserLaunchChrome(ctx, { headed }) {
   // read once per daemon (a spawn of Chrome, most of a second): a close or a forget relaunches the same binary
   if (ctx.ua === undefined) ctx.ua = browserUserAgent(ctx.bin);
-  const ua = ctx.ua;
-  const args = [
-    ...(headed && !process.env.DEVTEAM_PUBLIC_URL ? [] : ['--headless=new']), `--user-data-dir=${ctx.profile}`, '--remote-debugging-pipe',
-    `--proxy-server=127.0.0.1:${ctx.guard.port}`, '--proxy-bypass-list=<-loopback>', '--disable-quic',
-    // WebRTC is kept to the proxy (kit-805): its policy under both its names (Chromium 156 reads the first),
-    // every name left to the guard to look up, and no mDNS. The policy leaves no address for mDNS to hide.
-    ...['', 'force-'].map((f) => `--${f}webrtc-ip-handling-policy=disable_non_proxied_udp`), '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--disable-features=WebRtcHideLocalIpsWithMdns',
-    '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-component-update', '--disable-background-networking', '--disable-sync',
-    ...(process.platform === 'linux' ? ['--password-store=basic'] : []), ...(ua ? [`--user-agent=${ua}`] : []),
-  ];
   // Chrome's own temp folders (org.chromium.Chromium.*, its singleton socket among them) go in one short
   // folder per profile (browserChromeTmp), made afresh at each launch and removed at stop: a Chrome that
   // is killed leaves them behind, and loose in the machine's temp folder they piled up by the thousand.
@@ -58759,7 +58776,7 @@ async function browserLaunchChrome(ctx, { headed }) {
     const t = browserChromeTmp(ctx.profile);
     ctx.chromeTmp = t.own;
     if (t.note && !ctx.notes.includes(t.note)) ctx.notes.push(t.note);
-    const chrome = spawn(ctx.bin, [...args, ...(tries ? ['--no-sandbox'] : []), 'about:blank'], { detached: true, stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], env: { ...process.env, TMPDIR: t.tmpdir } });
+    const chrome = spawn(ctx.bin, browserChromeArgs({ profile: ctx.profile, port: ctx.guard.port, headed, ua: ctx.ua, noSandbox: tries > 0, publicUrl: process.env.DEVTEAM_PUBLIC_URL }), { detached: true, stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], env: { ...process.env, TMPDIR: t.tmpdir } });
     ctx.chrome = chrome;
     const r = await new Promise((resolve) => {
       let buf = '', over = false;

@@ -244,7 +244,16 @@ test('B2 Chrome\'s flags', opts, async () => {
   await liveA();
   const s = readState(a);
   const args = cmdline(s.chrome_pid);
-  for (const f of [`--proxy-server=127.0.0.1:${s.guard_port}`, '--proxy-bypass-list=<-loopback>', '--webrtc-ip-handling-policy=disable_non_proxied_udp', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--disable-features=WebRtcHideLocalIpsWithMdns', '--disable-quic', `--user-data-dir=${a.profile}`]) assert.ok(args.includes(f), `${f} in ${args.join(' ')}`);
+  for (const f of [`--proxy-server=127.0.0.1:${s.guard_port}`, '--proxy-bypass-list=<-loopback>', '--webrtc-ip-handling-policy=disable_non_proxied_udp', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--disable-features=WebRtcHideLocalIpsWithMdns,MediaRouter', '--disable-quic', `--user-data-dir=${a.profile}`]) assert.ok(args.includes(f), `${f} in ${args.join(' ')}`);
+  // kit-913: every wall of the kit's one list, read from its source, and its features in the one --disable-features
+  const src = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
+  const line = (decl) => src.slice(src.indexOf(`\n${decl}`) + 1, src.indexOf('\n', src.indexOf(`\n${decl}`) + 1));
+  const walls = new Function(`${line('const CHROME_WALL_FLAGS =')}\n${line('const CHROME_WALL_FEATURES =')}\nreturn { flags: CHROME_WALL_FLAGS, features: CHROME_WALL_FEATURES };`)();
+  for (const f of walls.flags) assert.ok(args.includes(f), `the wall ${f} in ${args.join(' ')}`);
+  assert.deepEqual(args.filter((x) => x.startsWith('--disable-features=')).map((x) => x.slice(19).split(',')).map((l) => walls.features.filter((f) => !l.includes(f))), [[]], `every wall feature in one --disable-features: ${args.join(' ')}`);
+  // no later flag undoes a wall (Chrome keeps a switch's last value)
+  for (const f of walls.flags) { const sw = f.split('=')[0]; assert.deepEqual(args.filter((x) => x === sw || x.startsWith(`${sw}=`)), [f], `${sw} once, as the wall: ${args.join(' ')}`); }
+  assert.ok(!args.includes('--enable-quic') && !args.filter((x) => x.startsWith('--enable-features=')).flatMap((x) => x.slice(18).split(',')).some((f) => walls.features.includes(f)), `nothing turns a wall back on: ${args.join(' ')}`);
   const ua = args.find((x) => x.startsWith('--user-agent='));
   assert.ok(ua && ua.includes('Chrome/') && !ua.includes('Headless'), ua);
   assert.ok(!args.some((x) => x.startsWith('--remote-allow-origins')));
