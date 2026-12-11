@@ -4617,6 +4617,9 @@ function ticketPills(t, crit) {
   // closed by the supervisor as done elsewhere: it merged nothing, so its close skipped merge's gates
   if (t.done_elsewhere) ps.push(['done elsewhere', 'medium', `Closed by the supervisor as done elsewhere, at ${String(t.done_elsewhere.commit).slice(0, 12)}${t.done_elsewhere.pr ? ` (#${t.done_elsewhere.pr})` : ''}: ${t.done_elsewhere.why}. It merged nothing: its close skipped merge's gates and reviews.`]);
   if (t.phase && !['blocked', 'done'].includes(t.phase) && !['merged', 'released'].includes(t.stage)) ps.push([`${PHASE_WORDS[t.phase] || words(t.phase).toLowerCase()}${t.task ? `, task ${String(t.task).replace(/^T(?=\d)/i, '')}` : ''}`, '']);
+  // built on a dependency that waits for the owner's check (stacked); a flag on it is the worker's to act on
+  // the stack as it stands (progress's pill words, from status's stackView)
+  if (t.stacked_on?.pill) { const f = t.stacked_on.flags || []; ps.push([t.stacked_on.pill, f.length ? 'high' : 'medium', `Built on ${t.stacked_on.ticket}'s branch${f.length ? `; ${f.join(', ')}` : ''}`]); }
   if (t.waiting) ps.push(t.waiting.kind === 'limit' ? ['usage limit', 'medium', t.waiting.line] : ['stuck on a prompt', 'high', t.waiting.line]);
   if (t.held) ps.push(['held', 'medium', t.held]);
   if (t.risk === 'high') ps.push(['high risk', 'high']);

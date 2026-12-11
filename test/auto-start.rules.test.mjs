@@ -64,6 +64,10 @@ test('only what ready lists: never a ticket off its list (held, parked, deps unm
   // a plan-ahead row is not ready to build
   assert.equal(started(base({ ready: [row('a-01', { mode: 'plan-ahead' })] })), null);
   assert.match(refusal('a-01', base({ ready: [row('a-01', { mode: 'plan-ahead' })] })), /not ready to build/);
+  // nor is a stacked one (supervisor.md §5: only the supervisor starts a stacked ticket), even alone
+  assert.equal(started(base({ ready: [row('a-01', { mode: 'stacked', stacked_on: 'b-02', base: 'f'.repeat(40) })] })), null);
+  assert.match(refusal('a-01', base({ ready: [row('a-01', { mode: 'stacked' })] })), /not ready to build/);
+  assert.equal(started(base({ ready: [row('a-01', { mode: 'stacked' }), row('a-02')] })), 'a-02', 'the build row behind it starts');
 });
 
 test('the fleet parked, drained or under an old drain starts nothing', () => {

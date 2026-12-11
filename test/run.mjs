@@ -106,7 +106,8 @@ export const ALONE = ['test/bounds.test.mjs', 'test/browser-handover.close.test.
 // ack-budget waits on real clocks (ack windows, a move's minute ticking over): about 310 s here.
 // dashboard-data-at-once waits on real builds and is load-sensitive: about 163 s on CI, up to 249 s
 // on a loaded box, with a worst case near 280 s (its moving-log subtest alone may take 300 s).
-export const LONG = { 'test/recurring-registry.test.mjs': 600, 'test/auto-start.e2e.test.mjs': 600, 'test/auto-start.flight.e2e.test.mjs': 600, 'test/ack-budget.test.mjs': 600, 'test/dashboard-data-at-once.test.mjs': 600, 'test/upkeep-move-matrix.test.mjs': 600, 'test/upkeep-move-matrix-moves.test.mjs': 600, 'test/upkeep-move-ended.test.mjs': 900, 'test/upkeep-move-future.test.mjs': 900, 'test/upkeep-never-paused.test.mjs': 600 };
+// the stacked-ticket probe walks two seeded runs of 28 steps, each step a merge, status and metrics.
+export const LONG = { 'test/recurring-registry.test.mjs': 600, 'test/auto-start.e2e.test.mjs': 600, 'test/auto-start.flight.e2e.test.mjs': 600, 'test/ack-budget.test.mjs': 600, 'test/dashboard-data-at-once.test.mjs': 600, 'test/stack-on-owner-check.probe.test.mjs': 600, 'test/upkeep-move-matrix.test.mjs': 600, 'test/upkeep-move-matrix-moves.test.mjs': 600, 'test/upkeep-move-ended.test.mjs': 900, 'test/upkeep-move-future.test.mjs': 900, 'test/upkeep-never-paused.test.mjs': 600 };
 export const GROUPS = ['chain', 'alone', 'chrome', 'rest'];
 // test/flaky.json (above): the files a failure retries once, by name. Never more than this many.
 export const FLAKY_MAX = 20;

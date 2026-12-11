@@ -2910,6 +2910,29 @@
             "additionalProperties": false,
             "x-tip": "The ticket numbers reserved for a planner's feature."
           },
+          "stacked_on": {
+            "description": "On the act that made a worker (worker-slots): the ticket it was stacked on, its one unmerged dependency, finished and waiting only on the owner's check, whose branch head the worktree started from instead of main (the owner, 2026-12-03). The ticket still merges only after that one; status and metrics read it to flag a base that moved, was sent back, was declined or landed.",
+            "type": "string",
+            "minLength": 1,
+            "x-tip": "The ticket a worker was started on top of."
+          },
+          "stack_base": {
+            "description": "With stacked_on: the commit of that ticket's branch the worktree started from.",
+            "type": "string",
+            "pattern": "^[0-9a-f]{40,64}$",
+            "x-tip": "The commit a stacked worker started from."
+          },
+          "unstacked_from": {
+            "description": "On the act unstack writes (worker-slots): the base ticket the first ref was stacked on; that ticket stands on main again. On an active base the owner's answer in approved_by ends it (any answer but their pass of the base's own check or a deferral); on a base gone, superseded or closed done elsewhere no answer is needed, and unstack_reason says which. Only this act, or the base's merge, ends a stack; a launch act without stacked_on never does.",
+            "type": "string",
+            "minLength": 1,
+            "x-tip": "The base a stacked ticket was taken off."
+          },
+          "unstack_reason": {
+            "description": "With unstacked_from, when no owner's answer was needed: why the base never lands as it is.",
+            "enum": ["gone", "superseded", "done-elsewhere"],
+            "x-tip": "Why a stack ended without the owner's answer."
+          },
           "entry_hash": {
             "description": "On a registry-edit act (link add|set|rm), or a governance-edit or gate-change act from link … --approved: the link entry it wrote, as sha256:<hex> of its canonical JSON, or null when it removed the link. merge lands a change to a url link only when an act naming the link recorded exactly the entry that lands, and a change to a repo link only when an act of the --approved answer naming the link did. An act without it (written before it existed) never matches.",
             "type": [
