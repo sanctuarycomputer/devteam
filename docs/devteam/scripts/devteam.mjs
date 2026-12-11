@@ -29653,7 +29653,7 @@ function replyLatency(objects, lines, now, { budgetS, working = {} }) {
     const resolvedAt = (t.updates ?? []).filter((x) => x.status === 'resolved').map((x) => String(x.at)).sort().pop() ?? '';
     ts.forEach((u, i) => {
       if (u.created_by !== 'owner' || ts[i - 1]?.created_by === 'owner' || at(u.created_at) < since) return;
-      const later = ts.slice(i + 1).filter((x) => x.created_by !== 'owner');
+      const later = ts.slice(i + 1).filter((x) => x.created_by !== 'owner' && !isSessionNotice(x));
       const w = working[id];
       const mark = !later.length && isObj(w) && typeof w.at === 'string' && w.at >= u.created_at ? w.at : null;
       const first = later[0]?.created_at ?? mark;
@@ -29687,7 +29687,7 @@ function replyLatency(objects, lines, now, { budgetS, working = {} }) {
     });
   }
   const supTurn = new Map();
-  for (const ts of turns.values()) for (const u of ts) if (u.created_by === 'supervisor') (supTurn.get(u.thread) ?? supTurn.set(u.thread, []).get(u.thread)).push(u.created_at);
+  for (const ts of turns.values()) for (const u of ts) if (u.created_by === 'supervisor' && !isSessionNotice(u)) (supTurn.get(u.thread) ?? supTurn.set(u.thread, []).get(u.thread)).push(u.created_at);
   // a hand-off is settled by the supervisor's re alone (handledMessages, ruling a-20261123-051656528):
   // another session's line naming it settles nothing
   const reOf = new Map();
@@ -46666,7 +46666,7 @@ function settledByLanding(m, objects = null) {
     const log = objects ?? readLog().objects;
     if (settledByLanding.log !== log) {
       const last = new Map();
-      for (const u of log.values()) if (u.type === 'turn' && u.created_by === 'supervisor' && typeof u.thread === 'string' && !(last.get(u.thread) >= u.created_at)) last.set(u.thread, u.created_at);
+      for (const u of log.values()) if (u.type === 'turn' && u.created_by === 'supervisor' && !isSessionNotice(u) && typeof u.thread === 'string' && !(last.get(u.thread) >= u.created_at)) last.set(u.thread, u.created_at);
       Object.assign(settledByLanding, { log, last });
     }
     return (settledByLanding.last.get(m.thread) ?? '') > m.created_at;
@@ -60480,6 +60480,11 @@ const logTurns = (threadId, objects = readLog().objects) => [...objects.values()
 // only what was routed to it (contract-1 F3).
 // Every "the owner said it" here is a line's writer (created_by), never its text.
 const answersTurn = (u, by) => by !== 'owner' && (by === 'supervisor' || (u.routed_to === 'session' ? by === u.routed_session : !u.routed_to ? !['ticket', 'planner'].includes(writerClass(by)) : by === u.routed_to));
+// A kit notice about a thread's session (threadSessionNotice: a start, a wait, a failed start). It is
+// written as the supervisor's but is no reply: it answers no owner turn (owedIn), settles no handoff
+// (settledByLanding), doesn't stand for the supervisor's answer (supervisorAnswered) and isn't a
+// first reply (replyLatency) (kit-1273)
+const isSessionNotice = (u) => u?.created_by === 'supervisor' && u?.no_ask === 'a notice';
 // The owner's turns still owed an answer, from a thread's turns (log lines, oldest first) and the
 // thread: an owner turn is answered by a turn in the thread at or after it (a tie answers) whose
 // writer answers it (answersTurn), and a resolve of the thread after it leaves it owed nothing, by
@@ -60487,7 +60492,7 @@ const answersTurn = (u, by) => by !== 'owner' && (by === 'supervisor' || (u.rout
 // threadView.waiting, thread list --waiting, thread-waiting and responder-overdue (kit-104).
 function owedIn(ts, thread) {
   const resolvedAt = (thread?.updates ?? []).filter((u) => u.status === 'resolved').map((u) => String(u.at)).sort().pop() ?? '';
-  return ts.filter((u) => u.created_by === 'owner' && String(u.created_at) > resolvedAt && !ts.some((w) => w.created_at >= u.created_at && answersTurn(u, w.created_by)));
+  return ts.filter((u) => u.created_by === 'owner' && String(u.created_at) > resolvedAt && !ts.some((w) => !isSessionNotice(w) && w.created_at >= u.created_at && answersTurn(u, w.created_by)));
 }
 // The owner's turns in a thread still owed an answer (owedIn on the log's own lines).
 const owedTurns = (threadId, objects = readLog().objects) => owedIn(logTurns(threadId, objects), objects.get(threadId));
@@ -60530,7 +60535,7 @@ function supervisorAnswered(threadId, objects = readLog().objects, writer = 'res
   const ts = logTurns(threadId, objects);
   if (writer === 'responder' && pendingOpen(ts, objects.get(threadId), objects)) return false;
   const mine = ts.filter((u) => u.created_by === writer).pop()?.created_at ?? '';
-  const sup = ts.filter((u) => u.created_by === 'supervisor').pop();
+  const sup = ts.filter((u) => u.created_by === 'supervisor' && !isSessionNotice(u)).pop();
   // an owner turn since, routed to this writer (kit-109: a session's by routed_session)
   const toMe = (u) => (writer === 'responder' ? u.routed_to === 'responder' : u.routed_to === 'session' && u.routed_session === writer);
   return !!sup && sup.created_at > mine && !ts.some((u) => u.created_by === 'owner' && u.created_at > sup.created_at && (!sup.question || toMe(u)));
@@ -61263,6 +61268,8 @@ function startThreadSession(t, { resume = null } = {}) {
         fs.mkdirSync(path.dirname(sessionLaunchedFile(name)), { recursive: true });
         fs.writeFileSync(sessionLaunchedFile(name), `${nowIso()}\n`);
         appendLog({ type: 'act', class: 'worker-slots', what: `${again ? 'resumed' : 'made'} session ${name} in ${session}:${name} at ${wt}`, refs: [t], reversible: true }, 'supervisor');
+        // its start, said in the thread once per launch (kit-1273)
+        threadSessionNotice(t, again ? "This thread's agent woke up; it reads this thread and replies here." : "This thread's agent started; it reads this thread and replies here.");
         return { target, made: true, resumed: again };
       });
     } finally {
