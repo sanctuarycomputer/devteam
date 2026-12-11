@@ -4106,7 +4106,7 @@ function doorDeclined(v) {
   const label = v.label ?? v.choice ?? null;
   const how = 'rescope the ticket without it (ticket set <id> --json \'{"one_way_doors": []}\' and re-plan without the door) or drop it';
   if (!label || DECLINING_LABEL.test(String(label))) return `the owner declined this door (${v.id}: "${String(v.answer ?? '').slice(0, 80)}"); ${how}. There is nothing to carry out (--carries) and nothing to ask again`;
-  return `the owner picked "${label}" on this door (${v.id}), a choice it didn't mark "approves", with no words of their own: there is nothing to carry out (--carries); ${how}`;
+  return `the owner answered this door "${label}" (${v.id}), not its recommendation ("${v.recommendation}") nor a choice it marked "approves" that the owner picked themselves, with no words of their own: there is nothing to carry out (--carries); ${how}`;
 }
 // Why a door answer that took another branch can't be carried out by this plan, or null: only the
 // owner's own answer (not a default, not rewritten, not recorded from chat or a turn), their latest word

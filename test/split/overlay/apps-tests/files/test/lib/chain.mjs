@@ -3252,7 +3252,7 @@ http.createServer((req, res) => {
     const Dz = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, question: 'Retire the old gate tomorrow?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Keep it 30 days', approves: true }, { label: 'no' }] });
     must(['answer', Dz, 'no']);
     covers(Dx, Dz);
-    assert.match(ap('--approved', Dz).err, /was answered "no", not its recommendation/, 'a declining choice approves nothing');
+    assert.match(ap('--approved', Dz).err, new RegExp(`${Dz}: the owner declined this door .*rescope the ticket without it`), 'a declining choice approves nothing: the ticket is rescoped without the door');
     assert.match(ap('--approved', Dx).err, new RegExp(`${Dx} was answered "Keep it 30 days", a choice it marked "approves" but not its recommendation: the plan approves only when it is built on that pick and both the plan and its latest approving plan review say so`), 'the plan must name the pick');
     // a loose mention is no naming: only the exact line counts, in the plan as in its review
     write(path.join(tdir, 'plan.md'), `# plan\n\n## TL;DR\n\n- move the gate into packages/gate; not ${Dx}'s keep it 30 days\n\n## Tasks\n\n- T1 gate\n`);
@@ -3289,7 +3289,7 @@ http.createServer((req, res) => {
     const Dhold = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, question: 'Retire the gate webhooks?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Hold for now', approves: true }] });
     must(['answer', Dhold, '--choice', 'Hold for now']);
     covers(Dhold, Dz);
-    assert.match(ap('--approved', Dhold).err, /not its recommendation \("yes"\) nor a choice it marked "approves" that the owner picked themselves/, 'a marked "Hold" is still a no');
+    assert.match(ap('--approved', Dhold).err, new RegExp(`${Dhold}: the owner declined this door .*rescope the ticket without it`), 'a marked "Hold" is still a no');
     // only the owner's own keyed pick counts: the same label in their words, or recorded from chat, approves nothing
     const Dw = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, question: 'Retire the old gate this week?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Keep it 30 days', approves: true }, { label: 'no' }] });
     must(['answer', Dw, 'Keep it 30 days — actually no']);

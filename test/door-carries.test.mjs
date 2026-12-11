@@ -159,7 +159,7 @@ test('a door answer that took another branch is carried out once, with the owner
     const QZ = askLong(Z, 1);
     F.ok(old, ['answer', QZ, '--choice', 'Detect them from the deploy config instead']);
     bind(Z, { plan: [QZ, 'Detect them from the deploy config'], review: [QZ, 'Detect them from the deploy config'] });
-    refused(plan(Z, QZ, '--carries', 'Detect them from the deploy config'), /a choice it didn't mark "approves", with no words of their own: there is nothing to carry out .*rescope the ticket/, 'a label marked approves: false');
+    refused(plan(Z, QZ, '--carries', 'Detect them from the deploy config'), /the owner answered this door "Detect them from the deploy config instead" .*nor a choice it marked "approves" that the owner picked themselves, with no words of their own: there is nothing to carry out .*rescope the ticket/, 'a label marked approves: false');
     // a declining pick with words of their own: the words carry, the label beside them never does
     const V = ticket('api-15-sensors');
     const QV = firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', V, '--question', 'Is the sensor list frozen until the owner signs off each entry?', '--choices', LONG, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP));
