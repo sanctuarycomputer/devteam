@@ -339,8 +339,7 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     assert.deepEqual(await V.p.ev(`[(NR.pressed = null, NR.html = '', nrDraw(), ${text('#e-nr')}), ${says}.length]`), [long, 6], 'too many words: the card says so through its redraws, and nothing is posted');
   });
 
-  // kit-1469: skipped in the apps tree, the app opens no published tree (viewer/stage.ts openArtifact has no tree/ branch, kit-273's 2741bf434); kit-1476 ports it
-  await t.test('V7: on a published tree, Hand over counts and names main\'s whole open set, and hands that many', { skip: 'the app opens no published tree (viewer/stage.ts openArtifact has no tree/ branch, kit-273\'s 2741bf434); its port is the supervisor\'s ticket (kit-1476)' }, async () => {
+  await t.test('V7: on a published tree, Hand over counts and names main\'s whole open set, and hands that many', async () => {
     const tree = F.g(['rev-parse', 'HEAD:docs/devteam/project/artifacts/pricing'], F.old).trim();
     const onTree = F.owner(['thread', 'new', 'On the tree', '--subject', J({ kind: 'artifact', slug: 'pricing', at: `tree:${tree}`, path: 'index.html', point: { x: 600, y: 90 } })]).split('\n')[0].trim();
     const V = await tabOf({ [N.onMain]: {}, [onTree]: {} });

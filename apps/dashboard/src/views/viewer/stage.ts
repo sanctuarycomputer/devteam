@@ -256,9 +256,9 @@ export async function openPreview(raw: Loose) {
   $('av-close')!.focus();
 }
 export function openArtifact(raw: Loose) {
-  const m = /^artifact\/(main|wt\/([^/]+))\/([^/]+)$/.exec(raw);
+  const m = /^artifact\/(main|wt\/([^/]+)|tree\/([0-9a-f]{40}|[0-9a-f]{64}))\/([^/]+)$/.exec(raw);
   let at: Loose = null, slug: Loose = null;
-  if (m) try { at = m[1] === 'main' ? 'main' : decodeURIComponent(m[2]); slug = decodeURIComponent(m[3]); } catch {}
+  if (m) try { at = m[1] === 'main' ? 'main' : m[3] ? `tree:${m[3]}` : decodeURIComponent(m[2]); slug = decodeURIComponent(m[4]); } catch {}
   const note = AV_NOTE, show = viewerNotesState.SHOW_NOTE;
   AV_NOTE = null;
   viewerNotesState.SHOW_NOTE = null;
