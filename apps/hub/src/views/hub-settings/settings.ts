@@ -8,6 +8,7 @@ import { OA, SEC, oaBusy, oaDrawPeople, oaDrawSignIn, oaFreshNote, oaGroups, oaL
 import { boxLine, el } from '../hub-overview';
 import { tLine } from '../hub-threads';
 import { hubSettingsState } from './state';
+import { flash, toast, unflash } from '@shared/flash/flash';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- nodes with attached fields, and the box's JSON
 type Loose = any;
@@ -85,17 +86,18 @@ export function paintSettings(): void {
       b.type = 'button';
       b.dataset.k = 'settings:test';
       b.onclick = async () => {
+        unflash('push-test');
         b.disabled = true;
         try {
           if (hs.box?.push) {
             const r = await fetch('/push/test', pushTestInit((hubSettingsState.pushSub as Loose).endpoint));
-            b.textContent = r.ok ? 'Test sent' : `Test failed: ${(await r.json()).error}`;
+            if (!r.ok) throw new Error((await r.json()).error);
           } else {
             new Notification('devteam', { body: 'A test notification from this hub' });
-            b.textContent = 'Test sent';
           }
-        } catch (e) { b.textContent = `Test failed: ${(e as Loose).message}`; }
-        setTimeout(() => { b.textContent = 'Send a test'; b.disabled = false; }, 4000);
+          toast('Test sent');
+        } catch (e) { flash({ key: 'push-test', tone: 'error', text: `Test failed: ${(e as Loose).message}` }); }
+        finally { b.disabled = false; }
       };
     }
     const b = testBtn;

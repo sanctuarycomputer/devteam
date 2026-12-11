@@ -122,6 +122,8 @@ The state files:
 
 `apps/dashboard/src/shared/` holds what more than one view or both apps use: the layout CSS and tokens, the shell, the router, the thread layer and the plain-words helpers, as the ports move them in; and from this contract `paths.ts`, `compat.ts`, `poll.ts` and `back-link.tsx`.
 
+kit-1450: `apps/dashboard/src/shared/flash/` holds flash@1 (`test/contracts/flash.md`, kit-730): `flash.css`, index.html's `devteam-flash-css` moved as is, and `flash.ts`, its `devteam-flash-js` laid out as `shared/shell/shell.ts` is (its only changes `export ` and the types). Both apps import both: the dashboard's `views/shell/regions.css` imports `flash.css` after `layout.css` and `views/shell/page.ts` binds `#flashes` and `#toasts` in `bootShell()`; the hub's `views/hub-shell/index.tsx` imports `@shared/flash/flash.css` after `@shared/layout/layout.css` and `views/hub-shell/boot.ts` binds them in `bootHub()`.
+
 `apps/dashboard/src/shared/ui/` holds the shared UI components (`apps-src@2`, below), one per file with its specimens beside it; the hub imports one as `@shared/ui/<name>`.
 
 The hub imports it as `@shared/<module>` (its `tsconfig.json` maps `@shared/*` to `../dashboard/src/shared/*`; Turbopack's root is `apps/`). The hub holds no copy: there is no `apps/hub/src/shared/`.
@@ -267,6 +269,8 @@ The shell view (index.html at 8ea96ace). Its 34 functions other views call:
 - `viewOnly`: line 9567; called by data
 - `viewToast`: line 9529; called by viewer
 - `withPage`: line 1897; called by board, threads-panel
+
+kit-1450: `flash`, `unflash`, `toast`, `flashState` and `toastState` (flash@1, `shared/flash/flash.ts`) are window globals, carry-overs registered by `bootShell()` right after its binds, so a page never has them before its zone is bound, as index.html's one script never does (final-1 F1): `flashState` called in the page by test/flash-dashboard-load.test.mjs:56 and test/dashboard.typing.test.mjs:140; `flash` (:19), `unflash` (:18), `toast` and `toastState` (:204) by test/flash-measure.test.mjs. `drawOrHold` is one too, registered by data's client (test/flash-dashboard-load.test.mjs:238; :249 in its apps tree copy).
 
 ### `apps/dashboard/src/views/attachments/index.tsx`
 
@@ -780,6 +784,8 @@ The hub-shell view (hub.html at 8ea96ace). Its 7 functions other views call:
 - `select`: line 964; called by hub-overview
 - `setFleet`: line 1137; called by hub-overview
 - `tlHash`: line 1337; called by hub-threads
+
+kit-1450: hub-shell also exports `keyOf`, called by hub-overview (a switch's press unflashes its project's `fleet:<key>`), and `selectOverview`, called by hub-threads (a refused operator-thread post's Open). `bootHub()` registers flash@1's five names right after its binds, as hub.html's one script has them only with a bound zone (final-1 F1): `flashState` called in the page by test/flash-hub.test.mjs:93, test/hub-project-hosts.test.mjs:168, test/hub-text-box.test.mjs:35, test/hub-overview.switch.test.mjs (:20 in its apps tree copy) and test/hub-overview.test.mjs (:747 in its apps tree copy); `unflash` by test/hub-text-box.test.mjs:434 and test/flash-measure.test.mjs:18; `flash` (:19), `toast` and `toastState` (:204) by test/flash-measure.test.mjs. The hub's clients register the carry-overs test/flash-hub.test.mjs reads in the page: hub-shell's `SETTINGS` (:130) and `GONE_MS` (:193), constants, and `pushControl` (:296); hub-settings' `pushSub` (:256, assigned); hub-threads' `tlFresh` (:366, :377-378), `tBytes`, `T_TURN_MAX` and `T_ENCODED_MAX` (:440, :454).
 
 ### `apps/hub/src/views/hub-overview/index.tsx`
 

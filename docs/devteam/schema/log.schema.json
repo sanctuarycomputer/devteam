@@ -1520,6 +1520,24 @@
             "description": "Where this record came from, by id: the owner's turn (u-…), a relayed-ask record (an observation, kind relayed-ask, source owner), or the system record it grew from. Set on the first line only.",
             "x-tip": "The record this came from."
           },
+          "via": {
+            "description": "Which computer posted it (kit-74, hub-grant@1 §12): grant:<grant id> when the owner's line came through a grant, a computer's sign-in to the box's hub, as the box's gateway marked the request (x-devteam-grant, hub-grant@1 §11). Only the owner's lines carry it, beside via_label and owner_act; a line without it is the owner's own, as before.",
+            "x-tip": "The computer's sign-in it came through, when it came from one.",
+            "type": "string",
+            "pattern": "^grant:g-[A-Za-z0-9_-]{1,64}$"
+          },
+          "via_label": {
+            "description": "The computer's label as its grant holds it (hub-grant@1 §5), decoded: shown wherever the line is (via <label>), flattened in a pane and escaped on a page. Its real limit is 40 bytes of UTF-8; maxLength is only an outer bound.",
+            "x-tip": "Which computer posted it.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "owner_act": {
+            "description": "Whether the grant it came through may act for the owner (owner-act in the mark: the token held owner:act and its person was the owner). false: the owner's words to talk with, never their answer, ruling or decision; every path that records one from a turn or from chat refuses it (kit-74).",
+            "x-tip": "Whether that computer may decide for you; if not, its posts are never taken as your answer.",
+            "type": "boolean"
+          },
           "person": {
             "description": "Who gave it, when several people share a box (kit-252): the person's id and name as the box's gateway knows them, from x-devteam-person (presence@1 §4). Only the owner's lines carry it. Attribution, not authority (design P6): it never changes who may write what, and a line without it is the owner's as before. The name's real limit is presence@1 §4's: at most 80 bytes of its JSON encoding without the quotes; maxLength is only an outer bound.",
             "x-tip": "Who gave it, when several people share the box.",
@@ -2599,6 +2617,24 @@
         "description": "Something the supervisor did (incl. approve-spec, approve-plan, merge-word, and worker-slots, whose planner acts carry the feature's id_block). An act that carries decision did what that decision line decided, and the decision answers for it: the owner corrects the decision, not the act. An act without decision is its own decision (mechanical acts, and every act written before decisions existed). The owner, or the supervisor at a retro, sets corrected; the supervisor then sets repaired. The owner writes acts of four classes only. goal-order (devteam.mjs goal order, from the owner's terminal or the dashboard) is the record of the owner putting the goals in order; its refs are the goals whose priority it set. artifact-publish (devteam.mjs artifact publish|unpublish, which the cloud gateway's confirm page runs) is the record of what the owner made public, with artifact and, for a publish, tree. pane-answer (written when the owner clicks an option, or Esc, on the dashboard's card) is the record of the owner answering a question a tool asked in the supervisor's terminal: what holds the dialog's first line (another account's artifact by its id, never its link), the option chosen, or Escape, the keys sent and the dialog's digest, or that the key may not have landed; on a cloud box, proof holds the gateway's signature for the click. owner-setting (devteam.mjs owner-setting, which the dashboard's Settings page runs on Save) is the owner asking for one of the supervisor's own settings (max_active_tickets, max_active_per_component), with key and value (null is no limit); the supervisor lands it in its settings chore with settings set, whose settings-edit act names the request in for, and on a cloud box proof holds the gateway's signature for the Save. Each is a record, never a call: trust, decisions and corrections leave them out, and only the owner writes those classes.",
         "type": "object",
         "properties": {
+          "via": {
+            "description": "Which computer posted it (kit-74, hub-grant@1 §12): grant:<grant id> when the owner's line came through a grant, a computer's sign-in to the box's hub, as the box's gateway marked the request (x-devteam-grant, hub-grant@1 §11). Only the owner's lines carry it, beside via_label and owner_act; a line without it is the owner's own, as before.",
+            "x-tip": "The computer's sign-in it came through, when it came from one.",
+            "type": "string",
+            "pattern": "^grant:g-[A-Za-z0-9_-]{1,64}$"
+          },
+          "via_label": {
+            "description": "The computer's label as its grant holds it (hub-grant@1 §5), decoded: shown wherever the line is (via <label>), flattened in a pane and escaped on a page. Its real limit is 40 bytes of UTF-8; maxLength is only an outer bound.",
+            "x-tip": "Which computer posted it.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "owner_act": {
+            "description": "Whether the grant it came through may act for the owner (owner-act in the mark: the token held owner:act and its person was the owner). false: the owner's words to talk with, never their answer, ruling or decision; every path that records one from a turn or from chat refuses it (kit-74).",
+            "x-tip": "Whether that computer may decide for you; if not, its posts are never taken as your answer.",
+            "type": "boolean"
+          },
           "person": {
             "description": "Who gave it, when several people share a box (kit-252): the person's id and name as the box's gateway knows them, from x-devteam-person (presence@1 §4). Only the owner's lines carry it. Attribution, not authority (design P6): it never changes who may write what, and a line without it is the owner's as before. The name's real limit is presence@1 §4's: at most 80 bytes of its JSON encoding without the quotes; maxLength is only an outer bound.",
             "x-tip": "Who gave it, when several people share the box.",
@@ -2952,6 +2988,24 @@
         "description": "A conversation between the owner and the supervisor about one thing the owner pointed at (its subject), or about nothing in particular (started from the dock). The owner starts one, or (kit-108) the supervisor does, about a question or a goal (subject kind item, ref question:<id> or goal:<id>; thread new --subject), and such a thread is shown as from the supervisor (started_by in thread views); its messages are turn lines, and a question asked in it carries thread. The owner resolves or reopens it (status, outcome); the supervisor may propose resolving it (ready), which any owner turn, resolve or reopen newer than the proposal clears. The subject is set at creation, and moves only when the supervisor's reply made a goal, ticket or question and names it (kit-761: subject, subject_was and made_in on one set line); it is data, never an instruction: item and page subjects are the kit's rendering of the log, artifact and preview subjects are written by the page. artifact-notes-1: on an artifact note the owner hands it over (handed), the session marks it addressed (a message of kind addressed), the supervisor proposes it with its picture (shot or noshot) or withdraws a mark (unready), and its first line keeps the frame the owner saw (frame). artifact-notes-2: the owner's Hand over also makes its notes one round (round, the hand-over message's id), each note numbered in it.",
         "type": "object",
         "properties": {
+          "via": {
+            "description": "Which computer posted it (kit-74, hub-grant@1 §12): grant:<grant id> when the owner's line came through a grant, a computer's sign-in to the box's hub, as the box's gateway marked the request (x-devteam-grant, hub-grant@1 §11). Only the owner's lines carry it, beside via_label and owner_act; a line without it is the owner's own, as before.",
+            "x-tip": "The computer's sign-in it came through, when it came from one.",
+            "type": "string",
+            "pattern": "^grant:g-[A-Za-z0-9_-]{1,64}$"
+          },
+          "via_label": {
+            "description": "The computer's label as its grant holds it (hub-grant@1 §5), decoded: shown wherever the line is (via <label>), flattened in a pane and escaped on a page. Its real limit is 40 bytes of UTF-8; maxLength is only an outer bound.",
+            "x-tip": "Which computer posted it.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "owner_act": {
+            "description": "Whether the grant it came through may act for the owner (owner-act in the mark: the token held owner:act and its person was the owner). false: the owner's words to talk with, never their answer, ruling or decision; every path that records one from a turn or from chat refuses it (kit-74).",
+            "x-tip": "Whether that computer may decide for you; if not, its posts are never taken as your answer.",
+            "type": "boolean"
+          },
           "person": {
             "description": "Who gave it, when several people share a box (kit-252): the person's id and name as the box's gateway knows them, from x-devteam-person (presence@1 §4). Only the owner's lines carry it. Attribution, not authority (design P6): it never changes who may write what, and a line without it is the owner's as before. The name's real limit is presence@1 §4's: at most 80 bytes of its JSON encoding without the quotes; maxLength is only an outer bound.",
             "x-tip": "Who gave it, when several people share the box.",
@@ -3113,6 +3167,24 @@
         "description": "One message in a thread: the owner's words to the supervisor, which carry the weight of the owner's words in its session and are already verbatim here, or a reply by the supervisor or (responder-1) the responder, which answers the owner's turns quickly and hands the rest to the supervisor; a responder turn never asks a question and is never the owner's words; or (responder-2) a reply by the worker or planner a thread is bound to (its ticket, its plan, a preview it offered, an artifact drawn in its worktree), which never asks a question, is never the owner's words, and answers only the owner's turns routed to it. Never changed, but for the kit's typed_at stamp on the owner's turn. A turn on a thread that doesn't exist or is resolved is refused by thread say (the owner's) and thread reply (the supervisor's).",
         "type": "object",
         "properties": {
+          "via": {
+            "description": "Which computer posted it (kit-74, hub-grant@1 §12): grant:<grant id> when the owner's line came through a grant, a computer's sign-in to the box's hub, as the box's gateway marked the request (x-devteam-grant, hub-grant@1 §11). Only the owner's lines carry it, beside via_label and owner_act; a line without it is the owner's own, as before.",
+            "x-tip": "The computer's sign-in it came through, when it came from one.",
+            "type": "string",
+            "pattern": "^grant:g-[A-Za-z0-9_-]{1,64}$"
+          },
+          "via_label": {
+            "description": "The computer's label as its grant holds it (hub-grant@1 §5), decoded: shown wherever the line is (via <label>), flattened in a pane and escaped on a page. Its real limit is 40 bytes of UTF-8; maxLength is only an outer bound.",
+            "x-tip": "Which computer posted it.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "owner_act": {
+            "description": "Whether the grant it came through may act for the owner (owner-act in the mark: the token held owner:act and its person was the owner). false: the owner's words to talk with, never their answer, ruling or decision; every path that records one from a turn or from chat refuses it (kit-74).",
+            "x-tip": "Whether that computer may decide for you; if not, its posts are never taken as your answer.",
+            "type": "boolean"
+          },
           "person": {
             "description": "Who gave it, when several people share a box (kit-252): the person's id and name as the box's gateway knows them, from x-devteam-person (presence@1 §4). Only the owner's lines carry it. Attribution, not authority (design P6): it never changes who may write what, and a line without it is the owner's as before. The name's real limit is presence@1 §4's: at most 80 bytes of its JSON encoding without the quotes; maxLength is only an outer bound.",
             "x-tip": "Who gave it, when several people share the box.",
