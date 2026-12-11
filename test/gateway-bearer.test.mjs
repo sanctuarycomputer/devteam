@@ -519,6 +519,31 @@ test('B6: Authorization is stripped from what reaches the hub and a dashboard; a
     assert.deepEqual([shared.status, shared.body], [bySession.status, bySession.body], 'the same as a session gets');
     assert.equal(dash.seen.length, 0, 'neither twin got it');
     assert.equal(dev.seen.length, 0, 'the preview got none of them');
+    // a gateway token in any other form (kit-73 final-1b F1): every word of each Authorization value is
+    // looked up, and every access_token in the query; refused on a preview's host with a session, the
+    // terminal's, their sockets, and (the query) every host, and forwarded nowhere
+    const hide = (v) => v.split(t.root).join('<token>');
+    const forms = [t.root, `Basic ${t.root}`, `Token ${t.root}`, `Bearer ${t.root} x`, `Bearer ${t.root},`, `Bearer x, Bearer ${t.root}`, `Digest token="${t.root}"`];
+    clear();
+    for (const v of forms) {
+      for (const on of ['cool-tiger', 'term']) {
+        const r = await gw.call('GET', '/', { on, cookie, headers: { authorization: v } });
+        assert.equal(r.status, 400, `${on}, Authorization ${hide(v)}: refused (${r.status} ${r.body.slice(0, 80)})`);
+        assert.equal(await gw.upgrade('/ws', { on, headers: { authorization: v, cookie } }), 400, `${on}'s socket, Authorization ${hide(v)}: refused`);
+      }
+    }
+    for (const q of [`?access_token=${t.root}`, `?x=1&access_token=${ended.refresh}`, `?access_token=a&access_token=${t.mcp}`]) {
+      const what = q.replace(/[\w-]{43}/g, '<token>');
+      for (const on of ['cool-tiger', 'term', 'alpha', 'box']) assert.equal((await gw.call('GET', `/${q}`, { on, cookie })).status, 400, `${on}, ${what}: refused`);
+      assert.equal((await gw.call('GET', `/api/data${q}`, { on: 'alpha', cookie })).status, 400, `alpha's /api/data, ${what}: refused`);
+      for (const on of ['cool-tiger', 'term']) assert.equal(await gw.upgrade(`/ws${q}`, { on, headers: { cookie } }), 400, `${on}'s socket, ${what}: refused`);
+      assert.equal(await gw.upgrade(`/presence${q}`, { on: 'alpha', headers: { cookie } }), 400, `alpha's presence socket, ${what}: refused`);
+    }
+    assert.equal(dev.seen.length + dash.seen.length, 0, `no other form reached the preview or the dashboard (${[...dev.seen, ...dash.seen].map((x) => x.url).join(' ')})`);
+    // a preview's own query and Bearer, not this gateway's, still reach it
+    const theirs = u(crypto.randomBytes(32));
+    assert.equal((await gw.call('GET', `/?access_token=${theirs}`, { on: 'cool-tiger', cookie, headers: { authorization: `Bearer ${theirs}` } })).status, 200, 'a preview\'s own token');
+    assert.deepEqual([dev.seen[0]?.url, dev.seen[0]?.headers.authorization], [`/?access_token=${theirs}`, `Bearer ${theirs}`], 'reaches the preview as sent');
   } finally { await gw.close(); }
 });
 
@@ -675,6 +700,26 @@ test('B13: a threads:write token\'s upload to a project\'s /upload passes its Or
     }
     assert.equal(fs.readdirSync(gw.uploadsDir).length, before, 'nothing more stored');
     assert.equal(dash.seen.length, 0, 'nothing forwarded');
+  } finally { await gw.close(); }
+});
+
+// --- B15: `Bearer`, exactly one space, one token (§8; kit-73 final-1 F1) --------------------------------
+test('B15: Bearer followed by two spaces, a tab, or a trailing word is 400 and nothing is forwarded; one space goes on', async () => {
+  const gw = await box('one-space');
+  try {
+    const t = await owner(gw, 'hub:read threads:write mcp');
+    clear();
+    for (const v of [`Bearer  ${t.root}`, `Bearer ${t.root} x`, `Bearer\t${t.root}`]) {
+      for (const [m, route, on] of [['GET', '/api/data', 'alpha'], ['POST', '/api/thread-say', 'alpha'], ['GET', '/box.json', 'box']]) {
+        const r = await send(gw, m, route, on, null, { headers: { authorization: v } });
+        const what = `${m} ${route}, ${JSON.stringify(v.split(t.root).join('<token>'))}`;
+        assert.equal(r.status, 400, `${what}: refused (${r.status} ${r.body})`);
+        assert.equal(r.body, 'Authorization: Bearer <token>', `${what}: in words that say the form`);
+      }
+    }
+    assert.equal(dash.seen.length, 0, 'the dashboard got none');
+    assert.equal(hub.seen.filter((x) => !x.url.startsWith('/instances.json')).length, 0, 'nor the hub');
+    assert.equal((await send(gw, 'POST', '/api/thread-say', 'alpha', t.root)).status, 200, 'one space: forwarded');
   } finally { await gw.close(); }
 });
 

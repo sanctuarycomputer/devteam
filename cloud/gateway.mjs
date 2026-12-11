@@ -3863,8 +3863,12 @@ export function createGateway(opts = {}) {
   const TEXT = 'text/plain; charset=utf-8';
   // every Authorization header as sent: req.headers keeps only the first
   const authsOf = (req) => { const out = []; for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) if (req.rawHeaders[i].toLowerCase() === 'authorization') out.push(req.rawHeaders[i + 1]); return out; };
-  // one of this gateway's tokens, live or ended, in any Bearer form: never forwarded (§8)
-  const ourToken = (v) => { const m = /^\s*bearer\s+(\S+)\s*$/i.exec(v); return Boolean(m && hubGrant.isGrantToken(m[1])); };
+  // one of this gateway's tokens, live or ended, anywhere in a value: every run of base64url
+  // characters a token long (43, §8) is looked up, so a bare token, another scheme, or a Bearer value
+  // with a trailing word or comma is caught as `Bearer <token>` is (kit-73 final-1b F1); never forwarded (§8)
+  const ourToken = (v) => String(v).split(/[^A-Za-z0-9_-]+/).some((w) => w.length === 43 && hubGrant.isGrantToken(w));
+  // the same for every access_token in a query string, on every host and socket
+  const ourQuery = (search) => new URLSearchParams(search).getAll('access_token').some(ourToken);
   const passkeyCookie = (req) => String(req.headers.cookie ?? '').split(';').some((p) => p.split('=')[0].trim() === COOKIE);
   const challenge = (res, status, params, why) => send(res, status, TEXT, why, { 'www-authenticate': `Bearer ${params}` });
   const onMcpTo = (onMcp) => (onMcp ? `, resource_metadata="${PRM}", scope="mcp"` : '');
@@ -3904,6 +3908,7 @@ export function createGateway(opts = {}) {
   // terminal's), false once answered, else { found, grant }: the label's class, looked up once, and
   // for a token's request the person it goes on as and the headers it is forwarded with (§11).
   const bearerGate = async (req, res, url, { isBox, isTerm, label, own }) => {
+    if (ourQuery(url.search)) return send(res, 400, TEXT, 'a token comes in one Authorization: Bearer header, never in the query'), false;
     const auths = authsOf(req);
     if (!auths.length) return null;
     const ours = auths.some(ourToken);
@@ -4593,6 +4598,8 @@ export function createGateway(opts = {}) {
     const label = labelOf(req.headers.host);
     // hub-grant@1 §8: no socket takes a token in this version, and none of this gateway's is forwarded
     // anywhere; a preview's own Authorization still reaches it, with a session
+    const qs = req.url.indexOf('?');
+    try { if (qs >= 0 && ourQuery(req.url.slice(qs))) return refuse(400, 'Bad Request'); } catch { return refuse(503, 'Service Unavailable'); }
     if (authsOf(req).length) {
       let no;
       try { no = authsOf(req).some(ourToken) || req.headers.host === pubUrl.host || (label && !(store.load().passkeys.length && sessionOf(req) && resolveLabel(label)?.preview)); } catch { return refuse(503, 'Service Unavailable'); }
