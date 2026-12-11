@@ -12803,7 +12803,7 @@ function outsideAllowed(system) {
 // before they are written: one `gitleaks stdin` over the lines, one JSON line each, with the
 // project's .gitleaks.toml when it has one (as CI scans the landed line), from home's root (its
 // extend path is relative to it), and with --ignore-gitleaks-allow: outside text is anyone's, so a
-// gitleaks:allow in it hides nothing. Each hit's
+// gitleaks allow marker in it hides nothing. Each hit's
 // secret (its Secret, else its Match; or that text unescaped from JSON) is looked for in the line's
 // redactable values: subject, detail, and imported.props' strings and string array items. Every
 // occurrence there becomes [secret]; nothing else on the line changes. redacted counts the hits so
