@@ -4952,22 +4952,27 @@ const termDrop = (uploadMax) => Buffer.from(`<script>(() => {
   // --- a pasted image: only in the owner's own paste, and never in place of text ---
   const IMAGES_ONLY = 'Only images paste here. Drop other files instead.';
   // The text of a paste that only names its files: a copied image's address, or a copied file's name.
-  // Browsers wrap a copied image's HTML differently, so it is judged by what is left in its body.
+  // Browsers and apps wrap a copied image's HTML differently (Slack's <span>, Google Docs' <b id="docs-internal-guid-…">),
+  // so it is judged by the text a reader would see in its body: none, and the image is the paste (kit-1583).
   const onlyNames = (text, html, files) => {
     const line = text.replace(/[\\r\\n]+$/, '');
     // the HTML first, even with no text, as the text box judges it (kit-1445's ruling)
     if (html) {
       const body = new DOMParser().parseFromString(html, 'text/html').body;
-      const els = Array.from(body.querySelectorAll('*')).filter((e) => e.tagName !== 'META');
-      if (els.length !== 1 || els[0].tagName !== 'IMG' || body.textContent.trim()) return false;
+      // what a <style>, <script> or <template> holds is never shown
+      for (const e of body.querySelectorAll('style, script, template, noscript, title')) e.remove();
+      if (body.textContent.trim()) return false;
     }
-    if (!line) return true;
+    // blanks, and U+FFFC (where a rich text copy had its attachment), name nothing (kit-1583)
+    if (!/[^\\s\\uFFFC]/.test(line)) return true;
     // every line break there is, not only the ones a browser writes
     if (/[\\r\\n\\v\\f\\x85\\u2028\\u2029]/.test(line)) return false;
-    // wholly an address, a file's own name or a path ending in it, or one word ending in an image's extension:
-    // words that only end in a name or an extension ("see the logo") are real text (kit-691's D1, the text box's rule)
+    // wholly an address, a file's own name or a path ending in it, an absolute path to an image with spaces allowed
+    // (a screenshot tool's: ~/, /<folder>/ or C:\\, kit-1583), or one word ending in an image's extension: words that
+    // only end in a name or an extension ("see the logo") are real text (kit-691's D1, the text box's rule)
     return /^(https?|file|data):\\S+$/i.test(line)
       || files.some((f) => f.name && (line === f.name || line.endsWith('/' + f.name) || line.endsWith('\\\\' + f.name)))
+      || /^(?:~[/\\\\]|\\/[^/\\\\]+\\/|[A-Za-z]:\\\\)(?:[^/\\\\]+[/\\\\])*[^/\\\\]+\\.(png|jpe?g|gif|webp|heic|tiff?|bmp)$/i.test(line)
       || /^\\S+\\.(png|jpe?g|gif|webp|heic|tiff?|bmp)$/i.test(line);
   };
   const pastedName = (file, at) => {
