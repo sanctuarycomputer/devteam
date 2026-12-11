@@ -16057,8 +16057,8 @@ const inboxCardOf = (i) => (typeof i === 'string' && i ? $('questions')?.querySe
   for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => { const mine = press; setTimeout(() => { if (!FEED.pressed || press !== mine) return; FEED.pressed = null; if ($('th-inbox') && !$('th-inbox').hidden) feedDraw(); }, 0); }, true);
 }
 const feedAt = (x) => x.asked_at ?? x.created_at ?? '';
-// a thread's open asks (thread ask), oldest first, as the thread view lists them
-const feedAsks = (t) => (t.questions || []).filter((q) => q.status === 'open');
+// a thread's open asks (thread ask), oldest first, as the thread view lists them; less those answered on this page (ANSWERED): the row moves on with the answer, as the bar does, not when the threads read lands (kit-1464)
+const feedAsks = (t) => (t.questions || []).filter((q) => q.status === 'open' && !ANSWERED.has(q.id));
 function feedRows(f) {
   const d = FEED.d, o = d?.ooda;
   const threads = TL.threads || [], nums = feedNums();
