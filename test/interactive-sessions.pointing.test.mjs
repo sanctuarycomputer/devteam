@@ -98,7 +98,7 @@ const noChrome = chromePath ? null : 'needs Chrome';
 // The session's input box as sessionLineTaken reads a capture (the text given, no tmux): the kit's own
 // function, read from the kit, on machine.tell's fixture box. Only dim runs are the harness's own: a colour's
 // own parameters (38/48/58 with 5;n or 2;r;g;b) never start one, and 0, 22 or a bare reset ends one.
-test('IT-2: the session\'s input box, read from a capture: only dim runs are dropped; words in any colour, after a dim span, or under a rule typed in a draft, hold', () => {
+test('IT-2: the session\'s input box, read from a capture: only dim runs are dropped; words in any colour, after a dim span, a paste\'s or a picture\'s chip, or under a rule typed in a draft, hold', () => {
   const src = fs.readFileSync(path.join(here, '../docs/devteam/scripts/devteam.mjs'), 'utf8');
   const line = (start) => { const i = src.indexOf(`\n${start}`) + 1; assert.ok(i > 0, start); return src.slice(i, src.indexOf('\n', i)); };
   const k = src.indexOf('\nconst sessionLineTaken = ') + 1;
@@ -119,8 +119,18 @@ test('IT-2: the session\'s input box, read from a capture: only dim runs are dro
     ['words in other 256-colour indexes', '\x1b[38;5;22mplease\x1b[39m \x1b[38;5;244mship it\x1b[39m'],
     ['words after one 24-bit-coloured cell', '\x1b[38;2;1;2;3mx\x1b[39m please ship it'],
     ['words after one index-2 cell', '\x1b[38;5;2mx\x1b[39m please ship it'],
+    ['words in a 24-bit colour whose blue is 2', '\x1b[38;2;0;0;2mplease ship it\x1b[39m'],
+    ['words on a 24-bit background whose blue is 2', '\x1b[48;2;0;0;2mplease ship it\x1b[49m'],
+    ['words in a 24-bit underline colour whose blue is 2', '\x1b[4;58;2;0;0;2mplease ship it\x1b[24;59m'],
+    ['words in index 2, its selector written 05', '\x1b[38;05;2mplease ship it\x1b[39m'],
+    ['words in a 24-bit colour, its selector written 02', '\x1b[38;02;9;9;9mplease ship it\x1b[39m'],
+    // a paste's or a picture's chip, whatever its colour: what it stands for is someone's, and an Enter sends it
+    ['a dim paste chip alone', '\x1b[2m[Pasted text #1 +12 lines]\x1b[22m'],
+    ['a paste chip in a colour', '\x1b[38;5;244m[Pasted text #2]\x1b[39m'],
+    ['a dim picture chip alone', '\x1b[2m[Image #1]\x1b[0m'],
+    ['a picture chip, plain', '[Image #3]'],
     ['words after a dim run 2;0 opens and shuts', '\x1b[2;0mplease ship it'],
-    ['words after a dim span (a chip), ended by 22', '\x1b[2m[Pasted text #1]\x1b[22m please also do this'],
+    ['words after a dim span (a chip), ended by 22', '\x1b[2m[a chip]\x1b[22m please also do this'],
     ['words after a dim span, ended by 0', '\x1b[2m[image]\x1b[0m please also do this'],
     ['words after a dim span, ended by a bare reset', '\x1b[2m[image]\x1b[m please also do this'],
     ['words on the row under a dim one', '\x1b[2m[image]\x1b[0m\n  please also do this'],

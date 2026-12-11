@@ -6824,12 +6824,15 @@ const sessionLineTaken = (target, text = null) => {
     // order, a colour's own (38, 48, 58 with 5;n or 2;r;g;b; a colon form is no number) skipped whole; a lone 2
     // starts a run, 0, 22 or none ends it
     let dim = false;
-    const words = [first.slice(at + 1), ...raw.slice(i + 1, end)].join('\n').replace(/\x1b\[([\d;:]*)m|[^\x1b]+|\x1b/g, (m, sgr) => {
+    const box = [first.slice(at + 1), ...raw.slice(i + 1, end)].join('\n');
+    // a paste's or a picture's chip, in any colour, is someone's content an Enter would send: taken
+    if (/\[(?:Pasted text #\d+|Image #\d+\])/.test(plainText(box))) return true;
+    const words = box.replace(/\x1b\[([\d;:]*)m|[^\x1b]+|\x1b/g, (m, sgr) => {
       if (sgr === undefined) return dim ? '' : m;
       const ps = sgr.split(';');
       for (let k = 0; k < ps.length; k++) {
         const n = Number(ps[k] || 0);
-        if ([38, 48, 58].includes(n)) k += ps[k + 1] === '5' ? 2 : ps[k + 1] === '2' ? 4 : 0;
+        if ([38, 48, 58].includes(n)) k += Number(ps[k + 1]) === 5 ? 2 : Number(ps[k + 1]) === 2 ? 4 : 0;
         else if (n === 2) dim = true;
         else if (n === 0 || n === 22) dim = false;
       }
