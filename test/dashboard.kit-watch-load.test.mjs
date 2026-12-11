@@ -59,16 +59,26 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 export async function load(url, context, next) {
   const r = await next(url, context);
-  if (process.env.KWL_FROM && url.startsWith('file:') && fs.realpathSync(fileURLToPath(url)) === process.env.KWL_SCRIPT) {
+  if ((process.env.KWL_FROM || process.env.KWL_WRITE) && url.startsWith('file:') && fs.realpathSync(fileURLToPath(url)) === process.env.KWL_SCRIPT) {
     let first = false;
     try { fs.writeFileSync(process.env.KWL_MARK, '', { flag: 'wx' }); first = true; } catch {}
-    if (first) {
+    if (first && process.env.KWL_WRITE) {
+      fs.writeFileSync(process.env.KWL_SCRIPT, fs.readFileSync(process.env.KWL_WRITE));
+      fs.appendFileSync(process.env.KWL_MARK, 'wrote while loading at ' + Date.now() + '\\n');
+    } else if (first) {
       execFileSync('git', ['pull', '-q', '--ff-only', process.env.KWL_FROM, 'main'], { cwd: process.env.KWL_ROOT, stdio: 'ignore', timeout: 20000 });
       fs.appendFileSync(process.env.KWL_MARK, 'pulled while loading ' + (typeof r.source === 'string' ? r.source.length : r.source.byteLength) + ' bytes\\n');
     }
   }
   return r;
 }
+`);
+  // a start held until just after the next 2 s boundary, the time it aimed at appended to the file named
+  write(path.join(base, 'hook/align.cjs'), `const fs = require('fs');
+const t = Math.ceil((Date.now() + 50) / 2000) * 2000 + 20;
+fs.appendFileSync(process.argv[2], t + '\\n');
+const w = t - Date.now();
+if (w > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, w);
 `);
   write(path.join(base, 'hook/preload.mjs'), `import { register } from 'node:module';\nregister('./loader.mjs', import.meta.url);\n`);
   return { base, root, dt, clone, mark, preload: path.join(base, 'hook/preload.mjs'), env: kwEnv(base, { KWL_SCRIPT: dt, KWL_MARK: mark, KWL_ROOT: root }), later };
@@ -78,7 +88,8 @@ function write(f, s) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.wr
 // its own, ended when the test is done (or by the watcher when the test process dies any way at all).
 async function loopedDashboard(F, port, extra = {}) {
   const env = { ...F.env, ...extra };
-  const loop = `while kill -0 ${process.pid} 2>/dev/null && [ -d '${F.root}' ]; do '${process.execPath}' --import '${F.preload}' '${F.dt}' dashboard --port ${port}; sleep 1; done`;
+  const align = env.KWL_AIM ? `'${process.execPath}' '${path.join(F.base, 'hook/align.cjs')}' '${env.KWL_AIM}' && ` : '';
+  const loop = `while kill -0 ${process.pid} 2>/dev/null && [ -d '${F.root}' ]; do ${align}'${process.execPath}' --import '${F.preload}' '${F.dt}' dashboard --port ${port}; sleep 1; done`;
   const p = spawn('sh', ['-c', loop], { cwd: F.root, env, stdio: 'ignore', detached: true });
   p.on('error', () => {});
   const w = spawn(process.execPath, ['-e', KW_WATCH, String(p.pid)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
@@ -148,4 +159,29 @@ test('kit watch: a start with no pull in the load window restarts nothing', { sk
   const lines = d.log().split('\n').filter((l) => /restarting: |older code than its files/.test(l));
   assert.match(lines[0], /restarting: kit files changed \(dashboard\/index\.html\) from /, `the first restart is the page's alone: ${lines[0]}`);
   assert.equal(d.starts()[0].pid, first.pid, 'the first start is the one that ran until the page changed');
+});
+
+test('kit watch: on a filesystem with whole-second ctimes, a pull in the window still restarts the dashboard', { skip: noHooks, timeout: 180000 }, async (t) => {
+  const F = kwFixture(t, 'kwlsec');
+  const bText = path.join(F.base, 'kit-b.mjs');
+  fs.writeFileSync(bText, execFileSync('git', ['show', 'HEAD:docs/devteam/scripts/devteam.mjs'], { cwd: F.clone, maxBuffer: 64 << 20 }));
+  const aim = path.join(F.base, 'aim');
+  const port = await freePort();
+  // ctimes cut to the second (DEVTEAM_TEST_CTIME_GRAIN_MS), the first start held until just after a 2 s
+  // boundary, and kit B written over the script once Node has read it
+  const d = await loopedDashboard(F, port, { KWL_WRITE: bText, KWL_AIM: aim, DEVTEAM_TEST: '1', DEVTEAM_TEST_CTIME_GRAIN_MS: '1000' });
+  const wrote = Number(fs.readFileSync(F.mark, 'utf8').match(/wrote while loading at (\d+)/)?.[1]);
+  const boundary = Number(fs.readFileSync(aim, 'utf8').split('\n')[0]) - 20;
+  // staged: the write landed in the second the first process began in, so its ctime, cut to the second,
+  // reads as before the process began
+  assert.ok(wrote >= boundary && wrote < boundary + 1000, `the write landed in the start's second: wrote at ${wrote}, the start at ${boundary + 20}`);
+  const first = d.starts()[0];
+  assert.equal(first.b, false, `the first process runs kit A: ${first.line}`);
+  for (let i = 0; ; i++) {
+    const b = d.starts().find((s) => s.b);
+    if (b && kwAlive(b.pid) && (await kwHello(port))) break;
+    if (i >= 300) assert.fail(`no process on kit B's code within 30 s; the dashboard still runs kit A. Its log:\n${d.log().slice(-1500)}`);
+    await kwSleep(100);
+  }
+  assert.equal(kwAlive(first.pid), false, 'the kit A process is gone');
 });

@@ -45093,12 +45093,21 @@ async function cmdDashboard() {
   // process never loaded, so its entry is marked unknown, with a size and mtime no stat has (kitPrint
   // hashes it again) and a sha no file has, and the watch hands over to the files on disk. A ctime
   // ahead of now is a clock's skew, not a write in the window.
+  // A filesystem that keeps whole seconds (2 s on FAT) stores a ctime up to 2 s below the write, so a
+  // whole-second ctime is held against the start's 2 s boundary: a pull up to 2 s before the start
+  // costs one restart, a pull in the window is never missed. The upper bound is the process's own
+  // monotonic clock. A test stands in for such a filesystem with DEVTEAM_TEST_CTIME_GRAIN_MS (read only
+  // while DEVTEAM_TEST is set): each ctime is cut down to that grain.
   const loadedAs = (() => {
+    const grain = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_CTIME_GRAIN_MS) || 0 : 0;
+    const origin = performance.timeOrigin;
     const seen = [];
     for (const f of [...startPrint.keys()].filter((k) => k.endsWith('.mjs'))) {
       let ct = NaN;
       try { ct = fs.statSync(f).ctimeMs; } catch {}
-      if (!(ct >= performance.timeOrigin && ct <= Date.now())) continue;
+      if (grain > 0) ct = Math.floor(ct / grain) * grain;
+      const from = ct % 1000 === 0 ? Math.floor(origin / 2000) * 2000 : origin;
+      if (!(ct >= from && ct <= origin + performance.now())) continue;
       startPrint.set(f, { size: -1, mtime: -1, sha: `changed while process ${process.pid} (begun ${performance.timeOrigin}) loaded it` });
       seen.push(`${path.relative(kitDir, f).split(path.sep).join('/')} changed at ${new Date(ct).toISOString()}`);
     }
