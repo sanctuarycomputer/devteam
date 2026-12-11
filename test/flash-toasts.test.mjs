@@ -200,9 +200,12 @@ test('flash toast: confirmations on a scratch dashboard', { skip: canDrive ? fal
     return card;
   };
 
-  await t.test("flash toast A2: an answer's card leaves at once, with no 'Answered' note in its place", async () => {
+  await t.test("flash toast A2: an answer's card leaves at once, with no 'Answered' note in its place; a thread's copy says it is answered", async () => {
     await reset();
     const card = await openCard(Q1);
+    // a thread's copy of the same question (t-q-<id>), drawn as a thread draws it: it stays, saying so (final-1 F1)
+    await p.ev(`(() => { const q = DATA.questions.find((x) => x.id === ${J(Q1)}); document.querySelector('.main').insertAdjacentHTML('afterbegin', '<div id="kit734" class="card"></div>'); document.getElementById('kit734').innerHTML = questionCard(q, DATA.ooda, {}, true); return true; })()`);
+    assert.equal(await p.ev(`!!document.getElementById(${J(`t-q-${Q1}`)})`), true, "the thread's copy drawn");
     await p.ev(`document.querySelector(${J(`${card} input[data-pick][value="Left"]`)}).click(); true`);
     await hold();
     await press(`${card} [data-answer]`);
@@ -210,6 +213,8 @@ test('flash toast: confirmations on a scratch dashboard', { skip: canDrive ? fal
     await soon(`!document.querySelector(${J(card)}) || /Answered: Left/.test(document.getElementById('th-inbox').textContent)`, 'the card answered at once');
     assert.equal(await p.ev(`!!document.querySelector(${J(card)})`), false, 'the card leaves');
     assert.equal(await p.ev(`/Answered: Left/.test(document.getElementById('th-inbox').textContent)`), false, 'no Answered note in its place');
+    const thread = await p.ev(`(() => { const c = document.getElementById(${J(`t-q-${Q1}`)}); return c && [c.classList.contains('done'), /Answered: Left/.test(c.textContent)]; })()`);
+    assert.deepEqual(thread, [true, true], "the thread's copy stays, answered");
   });
 
   await t.test("flash toast A2: the answer toasts 'Answered: <text>' only once the server accepts it", async () => {
