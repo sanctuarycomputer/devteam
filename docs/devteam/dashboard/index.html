@@ -14567,6 +14567,8 @@ function tlMarkRow() {
 // read begun before the answer doesn't put it back; a yes is confirmed by a toast, and a refusal stays in a flash.
 const ASK = { q: null, since: 0, sent: null, sentAt: 0, busy: false };
 const ASK_DRAWN = new WeakMap();
+// unused since kit-734 (a yes is a toast, with no card in its place); kit-1484 removes it with the threads layer's rework
+const ASK_NOTE_MS = 20000;
 // how long a card's buttons wait after it appears or changes
 const ASK_ARM_MS = 1000;
 const askShown = () => (ASK.q && ASK.q.digest !== ASK.sent ? ASK.q : null);
