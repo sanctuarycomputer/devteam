@@ -254,13 +254,13 @@ test('the viewer: one artifact on a stage the size of the tab, the threads and h
     for (const [fault, what] of [['new Response(\'{}\', { status: 500 })', 'a 500'], ['Promise.reject(new TypeError(\'Failed to fetch\'))', 'a network error']]) {
       const { identifier } = await p.send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const f = window.fetch; window.fetch = (u, o) => (String(u).startsWith('/api/view') ? ${fault} : f(u, o)); })();` });
       await go(`${B}/view/artifact/viewer-mock?at=tree:${T}`);
-      await soon(`document.getElementById('av-note').textContent === 'This artifact could not be read'`, `the note, for ${what}`);
-      assert.deepEqual(await p.ev(`[document.getElementById('av-note').hidden, document.getElementById('av-frame').getAttribute('src'), TS.at]`), [false, `/artifact/tree/${T}/viewer-mock/`, `tree:${T}`], `${what}: the version asked for, not main`);
+      await soon(`flashState().list().some((e) => e.at === 'viewer' && e.text === 'This artifact could not be read')`, `the flash, for ${what}`);
+      assert.deepEqual(await p.ev(`[document.getElementById('av-note').hidden, document.getElementById('av-frame').getAttribute('src'), TS.at]`), [true, `/artifact/tree/${T}/viewer-mock/`, `tree:${T}`], `${what}: the version asked for, not main`);
       await p.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
     }
     // an artifact not there at all, even on main
     await go(`${B}/view/artifact/no-such-mock`);
-    await soon(`document.getElementById('av-note').textContent === 'This artifact is not here'`, 'the note, for nothing there');
+    await soon(`flashState().list().some((e) => e.at === 'viewer' && e.text === 'This artifact is not here') && document.getElementById('av-note').hidden`, 'the flash, for nothing there');
   });
 
   await t.test('Escape leaves it where it is: a viewer has nothing to go back to', async () => {

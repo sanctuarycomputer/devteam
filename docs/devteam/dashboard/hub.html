@@ -894,11 +894,16 @@ const threadsTabs = (() => {
     list() {
       return tabs.map((t) => { let n = null; try { n = t.count ? t.count() : null; } catch { n = null; } return { id: t.id, label: t.label, count: n, disabled: !!t.disabled }; });
     },
-    // one tab's pane: a tab whose render throws shows its error, and the panel keeps working
-    render(id, el) {
+    // one tab's pane: a tab whose render throws shows its error, and the panel keeps working. With onError the
+    // page shows it (kit-739: a flash) and the shell writes nothing; without, the pane gets the red line
+    render(id, el, { onError } = {}) {
       const t = tabs.find((x) => x.id === id);
       if (!t || t.disabled || !t.render) { el.innerHTML = ''; return false; }
-      try { t.render(el); return true; } catch (e) { el.innerHTML = `<p class="err">${escHtml(`${t.label} could not draw: ${e && e.message ? e.message : e}`)}</p>`; return false; }
+      try { t.render(el); return true; } catch (e) {
+        const m = `${t.label} could not draw: ${e && e.message ? e.message : e}`;
+        if (typeof onError === 'function') onError(m); else el.innerHTML = `<p class="err">${escHtml(m)}</p>`;
+        return false;
+      }
     },
   };
 })();
