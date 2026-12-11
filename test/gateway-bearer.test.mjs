@@ -689,4 +689,39 @@ test('B16: a grant\'s thread-new and thread-say through the gateway are written 
   // the row as the hub makes it: the dashboard's own hello, and its port (devteam.mjs probeAll)
   const hello = await new Promise((ok, no) => http.get({ host: '127.0.0.1', port: BETA, path: '/api/hello', headers: { host: `127.0.0.1:${BETA}` } }, (res) => { let b = ''; res.on('data', (c) => { b += c; }); res.on('end', () => { try { ok(JSON.parse(b)); } catch (e) { no(e); } }); }).on('error', no));
   assert.equal(hello.grant_mark, 1, 'the dashboard says it records the mark');
+  const { grant_mark: _, ...unsaid } = hello;
+  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  // the same dashboard listed without grant_mark: refused at the gateway, and nothing written
+  hubList.rows = [...ROWS(), { ...unsaid, name: 'beta', port: BETA }];
+  const before = lines().length;
+  const held = await box('e2e-unsaid');
+  try {
+    const no = await send(held, 'POST', '/api/thread-new', 'beta', (await owner(held)).write, { body: { title: 'Not yet', text: 'held' } });
+    assert.equal(no.status, 403, `a dashboard not saying grant_mark: refused (${no.status} ${no.body})`);
+    assert.equal(lines().length, before, 'nothing written');
+  } finally { await held.close(); }
+  hubList.rows = [...ROWS(), { ...hello, name: 'beta', port: BETA }];
+  const gw = await box('e2e');
+  try {
+    const o = await owner(gw); // o.write: threads:write alone, so owner-act=0; o.root holds owner:act
+    const marked = (l, ownerAct) => assert.deepEqual([l.by, l.via, l.via_label, l.owner_act, l.proof ?? null], ['owner', `grant:${o.id}`, 'Alex\'s MacBook', ownerAct, null], `${l.type} ${l.id}: the computer's mark`);
+    const post = async (route, tok, body) => { const r = await send(gw, 'POST', route, 'beta', tok, { body }); assert.equal(r.status, 200, `${route}: ${r.body}`); return r.json.out.split('\n')[0].trim(); };
+    // thread-new: the thread and its first turn carry the mark
+    const T = await post('/api/thread-new', o.write, { title: 'From the laptop', text: 'Look at the pricing page' });
+    assert.match(T, /^t-/, 'a thread id');
+    marked(lines().find((l) => l.type === 'thread' && l.id === T && l.op === 'new'), false);
+    marked(lines().find((l) => l.type === 'turn' && l.thread === T && l.op === 'new'), false);
+    // thread-say on a thread about a question: the turn is marked, and answer --from-turn refuses it
+    const q = F.sup(['ask', '--question', 'Ship the pricing page this week?', '--choices', JSON.stringify([{ label: 'Yes' }, { label: 'No' }]), '--recommendation', 'Yes', '--stake', '1', '--urgency', '1']).match(/q-\d{8}-\d{9}-[a-z0-9-]+/)[0];
+    const Tq = F.owner(['thread', 'new', 'Tell me more about this', '--subject', JSON.stringify({ kind: 'item', ref: `question:${q}` })]).split('\n')[0].trim();
+    const ua = await post('/api/thread-say', o.write, { id: Tq, text: 'Yes, ship it' });
+    const turn = lines().find((l) => l.type === 'turn' && l.id === ua);
+    assert.ok(turn, `the turn ${ua} is written`);
+    marked(turn, false);
+    assert.match(F.fails(['answer', q, 'Yes', '--from-turn', ua], F.SUP), /a post from a computer is not the owner's ruling/, 'never taken as the owner\'s ruling');
+    assert.equal(JSON.parse(F.owner(['questions', '--id', q, '--json']))[0].status, 'open', 'nothing recorded');
+    // the owner's owner:act token: the mark says so, owner_act true
+    const ub = await post('/api/thread-say', o.root, { id: T, text: 'Ship it' });
+    marked(lines().find((l) => l.type === 'turn' && l.id === ub), true);
+  } finally { await gw.close(); }
 });
