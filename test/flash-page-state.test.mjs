@@ -68,7 +68,7 @@ test('flash state A2: index.html draws no red line for governance, unpriced mode
   assert.deepEqual(left, [], 'no red line left for them');
 });
 
-test('flash state: a sensor down, governance, unpriced models and Library row errors are flashes', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 }, async (t) => {
+test('flash state: a sensor down, governance, unpriced models and Library row errors are flashes', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 280000 }, async (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-flash-state-'));
   const later = cleanup(t);
   later(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
@@ -118,7 +118,10 @@ test('flash state: a sensor down, governance, unpriced models and Library row er
   await p.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
   await p.send('Page.addScriptToEvaluateOnNewDocument', { source: FX });
-  const soon = soonIn(p, 20000, () => dash.out());
+  // a wait that needs a data build (a sensor up, a commit) gets 60 s, as other build-bound dashboard tests: a busy or
+  // low-priority run can take past 20 s (test-proof's nice run on a box at load 36 did). Four such waits failing on
+  // main fit the test's 280 s, under CI's 300 s watchdog for a file
+  const soon = soonIn(p, 60000, () => dash.out());
   const url = `http://127.0.0.1:${port}/`;
   const press = async (sel) => {
     await soon(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) return false; b.scrollIntoView({ block: 'center' }); const r = b.getBoundingClientRect(); const e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!e && b.contains(e); })()`, `${sel} ready to press`);
