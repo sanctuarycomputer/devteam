@@ -79,7 +79,8 @@ test('N5: a sync that also changes governance text the release does not have sti
     assert.notEqual(r.status, 0, `refused: ${r.text}`);
     assert.doesNotMatch(r.text, /approved by settings\.upstream_sync "adopt"/);
     assert.match(r.text, /constitution\.md/);
-    assert.doesNotMatch(r.text, /fresh_knob/);
+    // the kit files aren't the release's, so the new key gets no relief either
+    assert.match(r.text, /fresh_knob's default changes from none to null/);
   } finally { F.done(); }
 });
 
