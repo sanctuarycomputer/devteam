@@ -306,11 +306,6 @@ try {
   .empty { color: var(--muted); font-size: 12px; margin: 0; }
   .empty code { font-size: 11px; }
   .empty a { color: var(--fg-2); text-decoration: underline; text-underline-offset: 2px; }
-  .banner { border: 1px solid color-mix(in srgb, var(--red) 45%, var(--line)); background: color-mix(in srgb, var(--red) 7%, var(--surface)); border-radius: 8px; padding: 10px 14px; margin-bottom: 20px; font-size: 12px; }
-  .banner b { color: var(--red-fg); }
-  .banner pre { margin: 6px 0 0; max-height: 9em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.5 var(--mono); color: var(--fg-2); }
-  .banner.stale { border-color: color-mix(in srgb, var(--amber) 45%, var(--line)); background: color-mix(in srgb, var(--amber) 7%, var(--surface)); }
-  .banner.stale b { color: var(--amber-fg); }
   .loading { color: var(--muted); font-size: 12px; }
   [hidden] { display: none !important; }
 
@@ -994,7 +989,8 @@ try {
   /* the review opens as a wide side panel over the page: a slim header, the agent's page filling
      the height, and a compact answer bar whose row list scrolls inside it */
   /* above the Threads panel (22) and its in-panel pins (24), so a review opened from the Inbox tab is full size (kit-100 spec §2.8) */
-  #review-view:not([hidden]) { position: fixed; top: 0; right: 0; bottom: 0; width: min(1600px, 96vw); z-index: 25; background: var(--surface); border-left: 1px solid var(--line); box-shadow: -16px 0 48px rgba(0,0,0,.28); display: flex; flex-direction: column; gap: 6px; padding: 10px 16px 0; overflow: hidden; }
+  /* its top is under the page bar and the page's flash zone (kit-735), as the viewer's is: a review's messages are flashes there */
+  #review-view:not([hidden]) { position: fixed; top: calc(var(--bar-h, 49px) + var(--flash-h, 0px)); right: 0; bottom: 0; width: min(1600px, 96vw); z-index: 25; background: var(--surface); border-left: 1px solid var(--line); box-shadow: -16px 0 48px rgba(0,0,0,.28); display: flex; flex-direction: column; gap: 6px; padding: 10px 16px 0; overflow: hidden; }
   @media (max-width: 900px) { #review-view:not([hidden]) { width: 100vw; padding: 8px 10px 0; } }
   .rv-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .rv-top h4 { flex: 1; min-width: 0; margin: 0; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1012,6 +1008,7 @@ try {
   .rv-rows > summary { cursor: pointer; list-style: none; }
   .rv-rows > summary::-webkit-details-marker { display: none; }
   #review-view { margin-top: 0; }
+  .main:has(> main.reviewing) > .flashes { z-index: 26; }
   .rv-back { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-2); margin: 0 0 10px; }
   .rv-back:hover { color: var(--fg); }
   .rv-head { max-width: none; }
@@ -1045,10 +1042,6 @@ try {
   .jtree .jl { margin-left: 14px; overflow-wrap: anywhere; }
   .jtree .jk { color: var(--fg-2); }
   .jtree .jv.string { color: var(--green-fg); } .jtree .jv.number, .jtree .jv.boolean { color: var(--blue-fg); }
-  .rv-link { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin: 10px 0 0; }
-  .rv-link code { overflow-wrap: anywhere; }
-  .rv-link a.go { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: 6px; background: var(--fg); color: var(--bg); font-size: 12px; font-weight: 500; }
-  .rv-link button { margin: 0; height: 26px; }
   /* on a phone the panel follows the page instead of covering it */
   @media (max-width: 900px) { .rv-panel { position: static; grid-template-columns: minmax(0, 1fr); max-height: none; } #rv-preview { overflow: visible; } }
 
@@ -1971,7 +1964,6 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
 <!-- html-review start -->
   <section id="review-view" class="no-shell" hidden>
     <div id="rv-head"></div>
-    <div id="rv-link" class="banner stale rv-link" role="alert" hidden></div>
     <div id="rv-frame-wrap"></div>
     <div class="rv-panel" id="rv-panel" hidden>
       <div id="rv-preview" aria-live="polite"></div>
@@ -6090,7 +6082,6 @@ async function openReview(raw) {
   $('rv-head').innerHTML = '<p class="loading">Loading the review…</p>';
   $('rv-frame-wrap').innerHTML = '';
   $('rv-panel').hidden = true;
-  $('rv-link').hidden = true;
   if (preview) {
     const path = params.get('path') || '', ref = params.get('ref') || '', dataPath = params.get('data') || '';
     let data = null, note = '';
@@ -6116,10 +6107,15 @@ async function openReview(raw) {
     info = await r.json();
     if (!r.ok) throw new Error(info.error || `HTTP ${r.status}`);
   } catch (e) {
-    if (RV === me) $('rv-head').innerHTML = `<div class="card"><p class="err">${esc(e.message)}</p></div>`;
+    // the head keeps only Close; what failed is the flash, and Retry reads it again
+    if (RV !== me) return;
+    $('rv-head').innerHTML = `<div class="rv-top"><h4>${esc(qid)}</h4>${RV_CLOSE}</div>`;
+    unflash('review-load');
+    flash({ key: 'review-load', tone: 'error', clears: 'fix', text: 'The review didn’t load:', detail: e.message, action: { label: 'Retry', run: () => { if (RV !== me) return; RV = null; return openReview(raw); } } });
     return;
   }
   if (RV !== me) return;
+  unflash('review-load');
   me.info = info;
   me.readonly = info.status !== 'open';
   renderReviewHead();
@@ -6138,7 +6134,8 @@ function closeReview() {
   document.body.style.overflow = '';
   $('rv-frame-wrap').innerHTML = '';
   $('rv-panel').hidden = true;
-  $('rv-link').hidden = true;
+  // its messages are about it: they go with it
+  unflash('review-*');
   return true;
 }
 function mountFrame(src, title) {
@@ -6180,7 +6177,7 @@ function renderReviewHead(note = '') {
   $('rv-head').innerHTML = `<div class="rv-top"><i class="icon-${KIND_ICON.review}" aria-hidden="true"></i><span class="badge low">Review</span>${state}<h4 title="${esc(qplain(info.question, links))}">${esc(rv.title || qplain(info.question, links))}</h4>${CLOSE}</div>
     <div class="rv-sub">${(info.blocks || []).length ? `<span>holds up ${info.blocks.map(tlink).join(', ')}</span>` : info.ticket ? `<span>about ${tlink(info.ticket)}</span>` : ''}${rv.data ? `<span>${esc(rv.data.rows)} rows</span>` : ''}${ok ? '<span class="badge good">verified</span>' : `<span class="badge high">${esc(info.result_status)}</span>`}<span id="rv-progress"></span>
       <details><summary>The question in full</summary><div>${more}</div></details></div>
-    ${ok ? '' : '<div class="banner"><b>The page or data changed since the supervisor asked.</b> Nothing can be answered here. Tell the supervisor to ask again.</div>'}`;
+    ${ok ? '' : '<p class="err">The page or data changed since the supervisor asked. Nothing can be answered here. Tell the supervisor to ask again.</p>'}`;
   showProgress();
 }
 function showProgress() {
@@ -6257,7 +6254,11 @@ function showSaved() {
   const s = RV?.saved;
   if (!el || !s) return;
   const t = new Date(s.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' });
-  el.textContent = `Saved ${t} · ${s.local ? 'this browser' : 'not in this browser'}${s.server === 'ok' ? ' + on disk' : s.server === 'pending' ? ', on disk shortly' : `; not on disk: ${s.server}`}`;
+  const off = s.server !== 'ok' && s.server !== 'pending';
+  el.textContent = `Saved ${t} · ${s.local ? 'this browser' : 'not in this browser'}${s.server === 'ok' ? ' + on disk' : s.server === 'pending' ? ', on disk shortly' : ''}`;
+  // a save that didn't reach the disk is a warning until one does (pending leaves it as it is)
+  if (s.server === 'ok') unflash('review-disk');
+  else if (off) flash({ key: 'review-disk', tone: 'warning', clears: 'fix', text: `Your progress is not on disk: ${s.server}`, detail: s.local ? 'It is saved in this browser; the next change tries the disk again.' : 'It isn’t in this browser either: keep this page open, or it is lost.' });
 }
 function saveDraft(state) {
   const me = RV;
@@ -6289,13 +6290,13 @@ function openFromReview(m) {
   if (m.href) {
     let u;
     try { u = new URL(m.href); } catch { return; }
-    const bar = $('rv-link');
     const known = new Set(lsGet(sitesKey()) || []).has(u.host);
-    if (known) window.open(u.href, '_blank', 'noopener,noreferrer');
-    bar.innerHTML = known
-      ? `<span>Opened <code>${esc(u.href)}</code> in a new tab.</span><a href="${esc(u.href)}" target="_blank" rel="noopener noreferrer">Open it again</a><button class="ghost" data-rv-link-close>Close</button>`
-      : `<span>The page wants to open a link on <b>${esc(u.host)}</b>: <code>${esc(u.href)}</code></span><a class="go" href="${esc(u.href)}" target="_blank" rel="noopener noreferrer" data-rv-link-ok="${esc(u.host)}">Open it</a><button class="ghost" data-rv-link-close>Don’t open</button><span class="small dim">Opening it lets this question’s page open ${esc(u.host)} links without asking.</span>`;
-    bar.hidden = false;
+    const open = () => { window.open(u.href, '_blank', 'noopener,noreferrer'); toast(`Opened ${u.host}`); };
+    if (known) return void open();
+    // the owner's own click opens it, the first time per site per question; × is Don't open. A new request is a new message.
+    const key = sitesKey();
+    unflash('review-link');
+    flash({ key: 'review-link', tone: 'info', clears: 'sticky', text: `The page wants to open a link on ${u.host}:`, detail: `${u.href}. Opening it lets this question’s page open ${u.host} links without asking.`, action: { label: 'Open it', run: () => { lsSet(key, [...new Set([...(lsGet(key) || []), u.host])]); unflash('review-link'); open(); } } });
     return;
   }
   // a committed file opens in the file view, over the review, at the pinned commit by default
@@ -6356,18 +6357,20 @@ async function reviewAnswer(btn) {
   await press(`q:${me.qid}`, {
     build: () => ({ action: 'review-answer', body }),
     // at once: the panel says it is answered and takes no second press; the Inbox card likewise
-    apply: () => { $('rv-actions').innerHTML = '<div class="small"><b>Answered</b> · saving…</div><span class="err" id="e-rv"></span>'; markAnswered(me.qid, 'Answered'); },
+    apply: () => { $('rv-actions').innerHTML = '<div class="small"><b>Answered</b></div><span class="err" id="e-rv"></span>'; markAnswered(me.qid, 'Answered'); },
     undo: () => putBackCard(me.qid, f),
     restore: () => { if (RV === me) renderReviewActions(); },
     onOk: (out) => {
       clearTimeout(me.saveTimer);
       me.pending = null;
       lsDel(rvKey(me.qid, me.info.review.page.sha256));
+      unflash('review-disk');
       markAnswered(me.qid, String(out.out || '').replace(/^answered \S+: /, '') || 'Answered');
       // the record: the same page, read-only, with the result as stored
       if (RV === me) { RV = null; openReview(location.hash.slice(1)); }
     },
     errId: 'rv',
+    saved: 'Answered',
   });
 }
 async function reviewDecline(id, note, errId, btn) {
@@ -6381,18 +6384,16 @@ async function reviewDecline(id, note, errId, btn) {
   const seen = seenHash(id);
   const me = errId === 'rv' && RV?.qid === id ? RV : null;
   // in the panel, at once: it says it was sent back and takes no second press
-  if (me) $('rv-actions').innerHTML = '<div class="small"><b>Sent back</b> · saving…</div><span class="err" id="e-rv"></span>';
-  const ok = await answerPress(id, document.querySelector(`[data-qcard="${CSS.escape(id)}"]`), errId, `Sent back: ${note}`, () => ({ action: 'answer', body: { id, answer: note, decline: true, autonomy: auto ? Number(auto) : undefined, seen, ...(files.length ? { files } : {}) } }), { stays: false, files });
+  if (me) $('rv-actions').innerHTML = '<div class="small"><b>Sent back</b></div><span class="err" id="e-rv"></span>';
+  const ok = await answerPress(id, document.querySelector(`[data-qcard="${CSS.escape(id)}"]`), errId, `Sent back: ${note}`, () => ({ action: 'answer', body: { id, answer: note, decline: true, autonomy: auto ? Number(auto) : undefined, seen, ...(files.length ? { files } : {}) } }), { stays: false, files, saved: 'Sent back' });
   if (!me || RV !== me) return;
   if (!ok) {
-    const e = $('e-rv')?.textContent;
     renderReviewActions();
     $('rv-decline-form').hidden = false;
     $('rv-decline-note').value = note;
-    if (e) $('e-rv').textContent = e;
     return;
   }
-  clearTimeout(me.saveTimer); me.pending = null; RV = null; openReview(location.hash.slice(1));
+  clearTimeout(me.saveTimer); me.pending = null; unflash('review-disk'); RV = null; openReview(location.hash.slice(1));
 }
 
 // A hold's state in words. Parking and draining are transitions, shown until that goal's own sessions
@@ -17963,9 +17964,6 @@ document.addEventListener('click', async (ev) => {
     if (pre?.classList.contains('rv-raw')) { pre.hidden = !pre.hidden; ev.target.textContent = pre.hidden ? 'Show raw JSON' : 'Hide raw JSON'; if (RV) RV.rawOpen = !pre.hidden; }
     return;
   }
-  const lok = ev.target.closest('[data-rv-link-ok]');
-  if (lok) { lsSet(sitesKey(), [...new Set([...(lsGet(sitesKey()) || []), lok.dataset.rvLinkOk])]); $('rv-link').hidden = true; return; }
-  if (ev.target.closest('[data-rv-link-close]')) { $('rv-link').hidden = true; return; }
   const rva = ev.target.closest('[data-rv-answer]');
   if (rva) return void reviewAnswer(rva);
   if (ev.target.closest('[data-rv-decline-open]')) {
