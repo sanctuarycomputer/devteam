@@ -73,13 +73,13 @@ test('a door answer that took another branch is carried out once, with the owner
     const QA = ask(A);
     no(QA);
     // every refusal offers the honest ways on: (a) carry it out, with the exact form, (b) rescope; never "declined"
-    const WAYS = (q, t) => new RegExp(`Its ways on: \\(a\\) carry out what they asked for: act --class approve-plan --refs ${t} --approved ${q} --carries .*\\(b\\) rescope the ticket without the door, or drop it: ticket set ${t} .*- One-way door ${q}: rescoped without it`);
+    const WAYS = (q, t) => new RegExp(`Its ways on: \\(a\\) carry out their words: act --class approve-plan --refs ${t} --approved ${q} --carries .*\\(b\\) re-plan ${t} without the door \\(ticket set ${t} .*\\), or drop it`);
     refused(plan(A, QA), WAYS(QA, A), 'without --carries, the refusal names the ways on');
     assert.doesNotMatch(plan(A, QA).err, /declined|no words of their own/, 'the owner typed words: never "declined"');
     // DS-5: without --approved, the refusal names the answered door and the exact form
     refused(F.run(old, ['act', '--class', 'approve-plan', '--refs', A, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], SUP), new RegExp(`${A} lists one-way doors, and ${QA} was answered .*${WAYS(QA, A).source}`), 'no --approved names the answer and the form, with --refs');
-    refused(plan(A, QA, '--carries', 'You should aim to guess this'), /is not the owner's own words .*nor a choice they picked that carries/, 'a quote not in the answer');
-    refused(plan(A, QA, '--carries', 'No'), /is the choice they picked, which declines: it carries nothing out/, 'a lone No carries nothing');
+    refused(plan(A, QA, '--carries', 'You should aim to guess this'), /is not the owner's own words .*quote what they wrote, verbatim/, 'a quote not in the answer');
+    refused(plan(A, QA, '--carries', 'No'), /--carries "No" is the label they picked; only the owner's own words are carried/, 'the label beside their words is never carried');
     refused(plan(A, QA, '--carries', 'You should aim'), /is part of the owner's words: quote all of them .*or 20 characters or more/, 'a short part of their words');
     // asking the same door again is refused, and names the way to carry the answer out
     refused(F.run(old, ['ask', '--kind', 'one-way-door', '--ticket', A, '--question', ASKS[0], '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP), WAYS(QA, A), 'a re-ask of a settled answer is refused, naming the same ways on as act');
@@ -150,100 +150,91 @@ test('a door answer that took another branch is carried out once, with the owner
     bind(S, { plan: [QS, QUOTE], review: [QS, QUOTE], file: 'plan-5.md', verdict: 'CHANGES' });
     refused(plan(S, QS, '--carries', QUOTE), /main track .* is plan-5\.md, CHANGES/, 'in either file order');
 
-    // DS-1: a bare decline has nothing to carry out; the way on is to rescope the ticket without the door
+    // a label picked alone, whatever it says: no words to carry, so only the re-plan is offered, in neutral words
     const X = ticket('api-12-sensors');
     const QX = ask(X);
     F.ok(old, ['answer', QX, '--choice', 'No']);
-    // a bare No: nothing to carry out, so only the rescope is offered, and it is never asked again
-    const RESCOPE = (q, t) => new RegExp(`Its ways on: \\(b\\) rescope the ticket without the door, or drop it: ticket set ${t} .*- One-way door ${q}: rescoped without it`);
-    refused(plan(X, QX), RESCOPE(QX, X), 'no --carries: the honest exit');
-    assert.doesNotMatch(plan(X, QX).err, /\(a\) carry|\(c\) ask/, 'no carry, no re-ask offered for a bare No');
-    refused(plan(X, QX, '--carries', 'No, not this time around at all'), RESCOPE(QX, X), 'with --carries');
-    refused(F.run(old, ['act', '--class', 'approve-plan', '--refs', X, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], SUP), RESCOPE(QX, X), 'without --approved');
-    refused(F.run(old, ['ask', '--kind', 'one-way-door', '--ticket', X, '--question', ASKS[n - 1], '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP), RESCOPE(QX, X), 'a re-ask');
+    const REPLAN = (q, t) => new RegExp(`${q} was answered "[^"]*", not its recommendation .*Its ways on: \\(b\\) re-plan ${t} without the door \\(ticket set ${t} --json '\\{"one_way_doors": \\[\\]\\}', then a new plan and its review\\), or drop it`);
+    const NEUTRAL = (r) => assert.doesNotMatch(r.err, /declin|no words|\(a\) carry|\(c\)/, 'neutral, and only the re-plan');
+    refused(plan(X, QX), REPLAN(QX, X), 'no --carries');
+    NEUTRAL(plan(X, QX));
+    refused(plan(X, QX, '--carries', 'No'), /--carries "No" is the label they picked; only the owner's own words are carried \(they typed none\)/, 'the label');
+    refused(F.run(old, ['act', '--class', 'approve-plan', '--refs', X, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], SUP), new RegExp(`${X} lists one-way doors, and ${REPLAN(QX, X).source}`), 'without --approved');
+    // F1: asking an answered door again always needs --new-because
+    refused(F.run(old, ['ask', '--kind', 'one-way-door', '--ticket', X, '--question', ASKS[n - 1], '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP), /--new-because/, 'a re-ask');
     F.ok(old, ['ticket', 'set', X, '--json', JSON.stringify({ one_way_doors: [] })], SUP);
     bind(X, { tldr: 'detect production sensors from the deploy config, no door' });
     const xOk = F.run(old, ['act', '--class', 'approve-plan', '--refs', X, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], SUP);
-    assert.equal(xOk.status, 0, `the rescoped plan, with no door, approves normally: ${xOk.err}`);
+    assert.equal(xOk.status, 0, `the re-planned ticket, with no door, approves normally: ${xOk.err}`);
 
-    // DR-F2 / DS-2: a choice label is never carried, a declining one or one not marked "approves"
+    // F3: a label is carried only as a pick of the recommendation or of a choice marked "approves": true,
+    // with no words; any other label, marked false, unmarked or declining, is never carried nor offered
     const LONG = JSON.stringify([{ label: 'Yes: only my marked sensors count' }, { label: 'Not now: park this until next quarter' }, { label: 'Detect them from the deploy config instead', approves: false }]);
-    const askLong = (id, i) => firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', id, '--question', ['Should the pager wait for the owner to mark each production sensor?', 'Does alert routing wait for a hand-kept sensor list?'][i], '--choices', LONG, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP));
-    const Y = ticket('api-13-sensors');
-    const QY = askLong(Y, 0);
-    F.ok(old, ['answer', QY, '--choice', 'Not now: park this until next quarter']);
-    bind(Y, { plan: [QY, 'Not now: park this until next'], review: [QY, 'Not now: park this until next'] });
-    refused(plan(Y, QY, '--carries', 'Not now: park this until next'), RESCOPE(QY, Y), 'part of a declining label');
-    refused(plan(Y, QY, '--carries', 'Not now: park this until next quarter'), /is the choice they picked, which declines: it carries nothing out/, 'a declining label');
+    const askLong = (id, q) => firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', id, '--question', q, '--choices', LONG, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP));
     const Z = ticket('api-14-sensors');
-    const QZ = askLong(Z, 1);
+    const QZ = askLong(Z, 'Does alert routing wait for a hand-kept sensor list?');
     F.ok(old, ['answer', QZ, '--choice', 'Detect them from the deploy config instead']);
-    bind(Z, { plan: [QZ, 'Detect them from the deploy config'], review: [QZ, 'Detect them from the deploy config'] });
-    refused(plan(Z, QZ, '--carries', 'Detect them from the deploy config instead'), /is the choice they picked, which the question marked "approves": false: it carries nothing out/, 'a label marked approves: false');
-    // DY F2 / DX F2: an "approves": false pick that isn't a no leaves more to settle: asking again is offered, and ask takes it
-    refused(plan(Z, QZ), new RegExp(`\\(b\\) rescope .*\\(c\\) ask again: their answer asks something back or leaves more to settle`), 'act offers the re-ask');
-    const reZ = F.run(old, ['ask', '--kind', 'one-way-door', '--ticket', Z, '--question', 'Does alert routing wait for a hand-kept sensor list?', '--choices', LONG, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP);
-    assert.equal(reZ.status, 0, `the door is asked again: ${reZ.err}`);
-    // a declining pick with words of their own: the words carry, the label beside them never does
-    const V = ticket('api-15-sensors');
-    const QV = firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', V, '--question', 'Is the sensor list frozen until the owner signs off each entry?', '--choices', LONG, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP));
+    bind(Z, { plan: [QZ, 'Detect them from the deploy config instead'], review: [QZ, 'Detect them from the deploy config instead'] });
+    refused(plan(Z, QZ, '--carries', 'Detect them from the deploy config instead'), /is the label they picked; only the owner's own words are carried/, 'a label marked approves: false');
+    refused(plan(Z, QZ), REPLAN(QZ, Z), 'an approves: false pick is offered only the re-plan');
+    NEUTRAL(plan(Z, QZ));
+    assert.doesNotMatch(plan(Z, QZ).err, /carries "<?Detect/, 'the label is never offered to carry');
+    refused(F.run(old, ['ask', '--kind', 'one-way-door', '--ticket', Z, '--question', 'Does alert routing wait for a hand-kept sensor list?', '--choices', LONG, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP), /--new-because/, 'and is not asked again without --new-because');
+    // an unmarked concrete label ("No editor"), keyed or on an older line, is not carried either
+    const NE = ticket('api-17-sensors');
+    const QNE = firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', NE, '--question', 'Which editor do members get for the sensor notes page?', '--choices', JSON.stringify([{ label: 'The rich editor' }, { label: 'No editor', approves: false }]), '--recommendation', 'The rich editor', ...RATE], SUP));
+    F.ok(old, ['answer', QNE, '--choice', 'No editor']);
+    bind(NE, { plan: [QNE, 'No editor'], review: [QNE, 'No editor'] });
+    refused(plan(NE, QNE, '--carries', 'No editor'), /is the label they picked/, 'F3: "No editor", marked false');
+    NEUTRAL(plan(NE, QNE));
+    const OY = ticket('api-18-sensors');
+    const QOY = hand('supervisor', { type: 'question', kind: 'one-way-door', ticket: OY, question: 'Who may invite members to the sensor workspace?', recommendation: 'Any member invites', choices: [{ label: 'Any member invites' }, { label: 'Only you invite' }] }, 40000);
+    hand('owner', { type: 'question', op: 'set', id: QOY, answer: 'Only you invite' }, 30000);
+    bind(OY, { plan: [QOY, 'Only you invite'], review: [QOY, 'Only you invite'] });
+    refused(plan(OY, QOY, '--carries', 'Only you invite'), /is the label they picked/, 'an unmarked label on an older answer line');
+    // F2: a label with words beside it is never carried as a label; the words are what is carried
+    const KD = ticket('api-15-sensors');
+    const KDQ = 'How long are raw sensor readings kept?';
+    const QKD = firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', KD, '--question', KDQ, '--choices', JSON.stringify([{ label: 'Keep it 7 days' }, { label: 'Keep it 30 days', approves: true }]), '--recommendation', 'Keep it 7 days', ...RATE], SUP));
+    F.ok(old, ['answer', QKD, 'actually no, do not do this at all', '--choice', 'Keep it 30 days']);
+    bind(KD, { plan: [QKD, 'Keep it 30 days'], review: [QKD, 'Keep it 30 days'], pick: [QKD, 'Keep it 30 days'] });
+    refused(plan(KD, QKD, '--carries', 'Keep it 30 days'), /is the label they picked; only the owner's own words are carried \("actually no, do not do this at all"\)/, 'F2 keyed: the label beside words that take it back');
+    refused(plan(KD, QKD), WAYS(QKD, KD), 'F2: a marked pick with words beside it is read as words');
+    const KF = ticket('api-16-sensors');
+    const QKF = hand('supervisor', { type: 'question', kind: 'one-way-door', ticket: KF, question: KDQ, recommendation: 'Keep it 7 days', choices: [{ label: 'Keep it 7 days' }, { label: 'Keep it 30 days', approves: true }] }, 40000);
+    hand('owner', { type: 'question', op: 'set', id: QKF, answer: 'Keep it 30 days — actually no, do not do this at all' }, 30000);
+    bind(KF, { plan: [QKF, 'Keep it 30 days'], review: [QKF, 'Keep it 30 days'] });
+    refused(plan(KF, QKF, '--carries', 'Keep it 30 days'), /is the label they picked/, 'F2 as free text');
+    bind(KF, { plan: [QKF, 'actually no, do not do this at all'], review: [QKF, 'actually no, do not do this at all'] });
+    const kf = plan(KF, QKF, '--carries', 'actually no, do not do this at all');
+    assert.equal(kf.status, 0, `their words, verbatim, carry: ${kf.err}`);
+    // a declining pick with words of their own: the words carry
+    const V = ticket('api-13-sensors');
+    const QV = askLong(V, 'Is the sensor list frozen until the owner signs off each entry?');
     F.ok(old, ['answer', QV, 'go ahead and detect the sensors yourself', '--choice', 'Not now: park this until next quarter']);
-    bind(V, { plan: [QV, 'Not now: park this until next'], review: [QV, 'Not now: park this until next'] });
-    refused(plan(V, QV, '--carries', 'Not now: park this until next'), /is not the owner's own words \("go ahead and detect the sensors yourself"\)/, 'part of the label beside their words');
     bind(V, { plan: [QV, 'go ahead and detect the sensors yourself'], review: [QV, 'go ahead and detect the sensors yourself'] });
     const vOk = plan(V, QV, '--carries', 'go ahead and detect the sensors yourself');
     assert.equal(vOk.status, 0, `their own words beside the label carry: ${vOk.err}`);
-    // an older answer line with no choice key: a label alone is no words of theirs
-    const U = ticket('api-16-sensors');
-    const QU = firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', U, '--question', 'Will the on-call rota be paged only for sensors the owner listed?', '--choices', LONG, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP));
-    hand('owner', { type: 'question', op: 'set', id: QU, answer: 'Detect them from the deploy config instead' }, 0);
-    bind(U, { plan: [QU, 'Detect them from the deploy config'], review: [QU, 'Detect them from the deploy config'] });
-    refused(plan(U, QU, '--carries', 'Detect them from the deploy config instead'), /marked "approves": false: it carries nothing out/, 'an approves: false label on an older answer line');
 
-    // DY F2: a picked label that is a concrete choice carries ("No editor" is not a no), keyed or on an older line
-    const NE = ticket('api-17-sensors');
-    const QNE = firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', NE, '--question', 'Which editor do members get for the sensor notes page?', '--choices', JSON.stringify([{ label: 'The rich editor' }, { label: 'No editor' }]), '--recommendation', 'The rich editor', ...RATE], SUP));
-    F.ok(old, ['answer', QNE, '--choice', 'No editor']);
-    refused(plan(NE, QNE), new RegExp(`\\(a\\) carry out what they asked for: .*the choice they picked, "No editor"`), 'the picked label is offered');
-    bind(NE, { plan: [QNE, 'No editor'], review: [QNE, 'No editor'] });
-    const ne = plan(NE, QNE, '--carries', 'No editor');
-    assert.equal(ne.status, 0, `a picked concrete label carries: ${ne.err}`);
-    assert.match(F.ok(old, ['log', '--id', firstId(ne.out)]), /carries the choice they picked: No editor/, 'the log says it is the picked choice');
-    const OY = ticket('api-18-sensors');
-    // (asked before ask made a door mark its choices, so the unmarked label is no "approves": false)
-    const QOY = hand('supervisor', { type: 'question', kind: 'one-way-door', ticket: OY, question: 'Who may invite members to the sensor workspace?', recommendation: 'Any member invites', choices: [{ label: 'Any member invites' }, { label: 'Only you invite' }] }, Date.now() - Date.parse('2026-11-16T21:07:01Z'));
-    hand('owner', { type: 'question', op: 'set', id: QOY, answer: 'Only you invite' }, Date.now() - Date.parse('2026-11-16T22:00:00Z'));
-    bind(OY, { plan: [QOY, 'Only you invite'], review: [QOY, 'Only you invite'] });
-    const oy = plan(OY, QOY, '--carries', 'Only you invite');
-    assert.equal(oy.status, 0, `a label on an older answer line carries: ${oy.err}`);
-
-    // DX F1: a short instruction is carried in full, never called a decline
+    // DX F1: a short instruction is carried in full
     const SQ = ticket('api-19-sensors');
     const QSQ = firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', SQ, '--question', 'Does the sensor store move to Postgres this quarter?', '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP));
-    F.ok(old, ['answer', QSQ, 'Use SQLite instead', '--choice', 'No']);
+    F.ok(old, ['answer', QSQ, 'Use SQLite instead. Why would we ever need Postgres here?', '--choice', 'No']);
     refused(plan(SQ, QSQ), WAYS(QSQ, SQ), 'a short instruction is offered to carry');
-    bind(SQ, { plan: [QSQ, 'Use SQLite instead'], review: [QSQ, 'Use SQLite instead'] });
-    const sq = plan(SQ, QSQ, '--carries', 'Use SQLite instead');
-    assert.equal(sq.status, 0, `the whole of a short instruction carries: ${sq.err}`);
-    // an answer that asks something back is asked again; act offers that beside the carry
-    const AB = ticket('api-20-sensors');
-    const ABQ = 'Do sensor alerts go to the shared channel before the on-call engineer?';
-    const QAB = firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', AB, '--question', ABQ, '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP));
-    F.ok(old, ['answer', QAB, 'Why do I need to? Explain what the shared channel adds first', '--choice', 'No']);
-    refused(plan(AB, QAB), new RegExp(`${WAYS(QAB, AB).source}.*\\(c\\) ask again`), 'all three ways on');
-    const reAB = F.run(old, ['ask', '--kind', 'one-way-door', '--ticket', AB, '--question', ABQ, '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP);
-    assert.equal(reAB.status, 0, `an answer that asked back is asked again: ${reAB.err}`);
-    // words that only decline ("Nope.") are no instruction: nothing is offered to carry
-    const BD = ticket('api-22-sensors');
-    const QBD = firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', BD, '--question', 'Are sensor readings kept past ninety days?', '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP));
-    F.ok(old, ['answer', QBD, 'Nope.', '--choice', 'No']);
-    refused(plan(BD, QBD), RESCOPE(QBD, BD), 'a bare word of decline: rescope');
-    assert.doesNotMatch(plan(BD, QBD).err, /\(a\) carry/, 'nothing to carry in "Nope."');
-    // a no that waits on something ("not until …") is asked again once it has happened
-    const WT = ticket('api-21-sensors');
-    const QWT = firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', WT, '--question', 'Do sensor alerts page the client contact directly?', '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP));
-    F.ok(old, ['answer', QWT, 'not until the new billing ships', '--choice', 'No']);
-    refused(plan(WT, QWT), /\(c\) ask again/, 'a no that waits offers the re-ask');
+    assert.doesNotMatch(plan(SQ, QSQ).err, /declin|no words|\(c\)/, 'neutral');
+    // F1: words that ask something back, or wait on something, are not read: no re-ask without --new-because
+    refused(F.run(old, ['ask', '--kind', 'one-way-door', '--ticket', SQ, '--question', 'Does the sensor store move to Postgres this quarter?', '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP), /--new-because/, 'F1: a question in the answer');
+    bind(SQ, { plan: [QSQ, 'Use SQLite instead. Why would we ever need Postgres here?'], review: [QSQ, 'Use SQLite instead. Why would we ever need Postgres here?'] });
+    const sq = plan(SQ, QSQ, '--carries', 'Use SQLite instead. Why would we ever need Postgres here?');
+    assert.equal(sq.status, 0, `the whole of their words carries: ${sq.err}`);
+    for (const [i, said] of [['24', 'Detect the sensors yourself unless I have already marked one by hand'], ['25', 'Not yet']].entries()) {
+      const T2 = ticket(`api-${said[0]}-sensors`);
+      const Q2 = `Do sensor alerts page the client contact directly (${i})?`;
+      const q2 = firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', T2, '--question', Q2, '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP));
+      F.ok(old, ['answer', q2, said[1], '--choice', 'No']);
+      refused(plan(T2, q2), WAYS(q2, T2), `F1 "${said[1]}": carry or re-plan`);
+      refused(F.run(old, ['ask', '--kind', 'one-way-door', '--ticket', T2, '--question', Q2, '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP), /--new-because/, `F1 "${said[1]}": no re-ask`);
+    }
 
     // (a) only the owner's own answer: one recorded from chat, one to an older wording, a default
     const D = ticket('api-04-sensors');
@@ -275,14 +266,22 @@ test('a door answer that took another branch is carried out once, with the owner
     // --carries is only for an approve-plan citing a door answer
     refused(F.run(old, ['act', '--class', 'approve-spec', '--refs', H, '--no-selfcheck', 'a test fixture: no worker draft to check', '--carries', QUOTE, '--', 'ok'], SUP), /--carries goes with an approve-plan act/, 'carries on another class');
 
-    // unchanged: an answer that took the recommendation approves with no --carries, and refuses one
+    // the recommendation picked alone approves with no --carries, and refuses one
     const R = ticket('api-09-sensors');
     const QR = ask(R);
-    F.ok(old, ['answer', QR, 'go', '--choice', 'Yes: only my marked sensors count']);
-    refused(plan(R, QR, '--carries', QUOTE), /answered as recommended .*leave out --carries/, 'carries on an agreed door');
+    F.ok(old, ['answer', QR, '--choice', 'Yes: only my marked sensors count']);
+    refused(plan(R, QR, '--carries', QUOTE), /answered as recommended .*approves the plan built on the recommendation as it is; leave out --carries/, 'carries on an agreed door');
     const r = plan(R, QR);
     assert.equal(r.status, 0, r.err);
     assert.equal(JSON.parse(F.ok(old, ['log', '--id', firstId(r.out), '--json']))[0].carries, undefined, 'nothing carried');
+    // "Yes, but use X": the words beside the recommendation are read as an instruction, and carried
+    const RB = ticket('api-23-sensors');
+    const QRB = firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', RB, '--question', 'Do production sensors come from a list the owner keeps?', '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP));
+    F.ok(old, ['answer', QRB, 'but use the deploy config as the list', '--choice', 'Yes: only my marked sensors count']);
+    refused(plan(RB, QRB, '--carries', QUOTE), /answered as recommended, and the words beside it \("but use the deploy config as the list"\) are read as an instruction: --carries quotes them/, 'the words beside the recommendation');
+    bind(RB, { plan: [QRB, 'but use the deploy config as the list'], review: [QRB, 'but use the deploy config as the list'] });
+    const rb = plan(RB, QRB, '--carries', 'but use the deploy config as the list');
+    assert.equal(rb.status, 0, `the instruction beside the recommendation carries: ${rb.err}`);
 
     // a marked pick names its choice; --carries on it is refused, not dropped
     const K = ticket('api-10-sensors');
@@ -338,7 +337,7 @@ test('a door answer that took another branch is carried out once, with the owner
     hand('supervisor', { id: A4, type: 'act', class: 'approve-plan', what: 'plan ok', rung: 3, refs: [R], reversible: true, approved_by: QSV, carries: 'the supervisor typed these words for the owner' }, -5000);
     const lc4 = F.run(old, ['log-check']);
     const lc4s = `${lc4.out}\n${lc4.err}`;
-    assert.match(lc4s, /a-20261211-000000003-supervisor: carries "No" on q-\S+: --carries "No" is the choice they picked, which declines/, 'a declining label fails log-check');
+    assert.match(lc4s, /a-20261211-000000003-supervisor: carries "No" on q-\S+: --carries "No" is the label they picked/, 'a label fails log-check');
     assert.match(lc4s, new RegExp(`${A4}: carries "the supervisor typed these words for the owner" on q-\\S+: the owner gave no answer it could quote`), 'words only the supervisor wrote fail log-check');
     // DX F7: the log shows the answer that stood when the act was made, not a later one
     hand('owner', { type: 'question', op: 'set', id: QA, answer: 'No — Actually, keep only my marked sensors for now, I changed my mind', choice: 'No' }, -60000);
