@@ -1,7 +1,7 @@
 {
   "file": "test/dashboard.viewer.test.mjs",
-  "ticket": "kit-638-presence-live-changes",
+  "ticket": "kit-739-overlay-flashes",
   "sha256": "c5f886f7be5b0e9394e949b18b9b65360e1969fb4d38044afbd105d605379842",
-  "source_sha256": "21dde1710952d5f5529892d234da895336da111fd5401be7ed7a87240235c936",
-  "note": "kit-638: its check of the threads' polls holds only while presence is not live (they rest while it is); the tree's text, kit-1000-dashboard-viewer's, is unchanged."
+  "source_sha256": "7a318761e0629289c59f3efc6cc9831bb4ac9518b622d5cf438fdc92866101da",
+  "note": "kit-739-overlay-flashes: the source reads the overlay failures as flashes where it read a red line or #av-note; the tree's copy is left as main has it (the patch, if any, regenerated from this source to main's tree copy, as kit-734 did): the app's port of these flashes is a follow-up. Before: kit-638: its check of the threads' polls holds only while presence is not live (they rest while it is); the tree's text, kit-1000-dashboard-viewer's, is unchanged."
 }

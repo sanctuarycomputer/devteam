@@ -60,9 +60,10 @@ test('K2 the bounds merge gives gh are pinned: 60 s for gh pr merge, 15 s for a 
 
 test('K3 every gh call in pinRecords, landRecords and cmdMerge carries its bound', () => {
   for (const name of MERGE_FNS) {
-    const calls = body(name).split('\n').filter((l) => /\.gh\(\[/.test(l));
+    // every .gh( call, whatever its first argument (a list, a variable, a ternary): kit-793 final-1 F2
+    const calls = body(name).split('\n').filter((l) => /\.gh\(/.test(l));
     assert.ok(calls.length > 0, `${name} calls gh`);
     // as many bounds as calls on each line, so one bounded call can't cover an unbounded one beside it (spec-1 F2)
-    for (const l of calls) assert.equal((l.match(/\], (ghRead|ghMerge)\)/g) ?? []).length, (l.match(/\.gh\(\[/g) ?? []).length, `${name}: unbounded gh call: ${l.trim().slice(0, 120)}`);
+    for (const l of calls) assert.equal((l.match(/, (ghRead|ghMerge)\)/g) ?? []).length, (l.match(/\.gh\(/g) ?? []).length, `${name}: unbounded gh call: ${l.trim().slice(0, 120)}`);
   }
 });
