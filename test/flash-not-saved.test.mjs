@@ -90,9 +90,14 @@ test('flash saved A5: a thread send passes saved: false (its card says "Sent.")'
 test("flash saved A5: a thread card's acts and its unrebind pass saved: false (the card shows what happened)", () => {
   assert.equal(/\bsaved: false\b/.test(fnText('tlAct')), true, 'saved: false in tlAct');
   const s = src(), i = s.indexOf('press(`unrebind:${id}`, {');
+  // final-1 F1: each has its own Open (the card's button, else the composer); F3: a new thread's success clears its
+  // earlier refused try's flash; F4: an owner-action record is its own box for Open
+  assert.equal(/\bopen: \(\) =>/.test(fnText('tlAct')), true, 'an open in tlAct');
+  assert.equal(/if \(!t\) unflash\('press:tl:pending-\*'\)/.test(fnText('tlSend')), true, "a new thread's success clears press:tl:pending-*");
+  assert.equal(/closest\('\.oa-rec, /.test(fnText('press')), true, ".oa-rec in Open's boxes");
   assert.ok(i >= 0, 'the unrebind press');
   const call = s.slice(i, s.indexOf('\n  });', i));
-  assert.deepEqual([/\berrId: 'tl'/.test(call), /\bsaved: false\b/.test(call)], [true, true], "the unrebind press: errId 'tl' (its flash in Threads), saved: false");
+  assert.deepEqual([/\berrId: 'tl'/.test(call), /\bsaved: false\b/.test(call), /\bopen: \(\) =>/.test(call)], [true, true, true], "the unrebind press: errId 'tl' (its flash in Threads), saved: false, its own Open");
 });
 
 test('flash saved: refusals, saves and checks on a scratch dashboard', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 600000 }, async (t) => {
@@ -117,7 +122,10 @@ test('flash saved: refusals, saves and checks on a scratch dashboard', { skip: c
   const Q2 = dt(['ask', '--question', 'Ship it?', '--choices', '[{"label":"Yes"},{"label":"No"}]']);
   // C10's own: Q1 is answered by the copies check before it
   const Q3 = dt(['ask', '--question', 'Which port?', '--choices', '[{"label":"8080"},{"label":"9090"}]']);
-  for (const id of [A, B, Q1, Q2, Q3]) assert.match(id, /^[A-Za-z0-9_-]+$/, 'an id fits in a selector as is');
+  // a thread to reply in (final-1 F1): the owner's, with the supervisor's answer
+  const T = /\bt-[A-Za-z0-9_-]+/.exec(dt(['thread', 'new', 'Hello there', '--title', 'A talk'], null))?.[0] ?? '';
+  dt(['thread', 'reply', T, 'Hello back.']);
+  for (const id of [A, B, Q1, Q2, Q3, T]) assert.match(id, /^[A-Za-z0-9_-]+$/, 'an id fits in a selector as is');
   const { dash, port } = await dashboardOnFreePort(root, env);
   later(() => dash.stop());
   const chrome = await openChrome();
@@ -303,6 +311,28 @@ test('flash saved: refusals, saves and checks on a scratch dashboard', { skip: c
     await soon(`!!(${one('press:fleet')}) && !!(${one('press:owner-setting:max_active_tickets')})`, 'both refusals showing');
     const s = await soon(`document.querySelector('#flashes .flash.sum')?.textContent.trim() ?? false`, 'the summary bar');
     assert.match(s, /^2 messages · 2 errors/);
+  });
+
+  await t.test("flash saved A1: Open on a refused thread send focuses the composer, with the words put back (final-1 F1)", async () => {
+    await reset();
+    await p.ev(`void (location.hash = ${J(`#overview?th=threads&t=${T}`)})`);
+    await soon(`TL.open === ${J(T)} && !document.getElementById('tl-card').hidden && !!document.querySelector('#tl-card [data-tl-send]')`, 'the thread open');
+    await p.ev(`(() => { window.__rf.refuse['thread-say'] = 'the log is busy'; const f = document.getElementById('tl-c-text'); f.focus(); f.value = 'One more thing'; f.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    await press('#tl-card [data-tl-send]');
+    const e = await soon(one(`press:tl:${T}`), 'the Not saved flash');
+    assert.deepEqual({ tone: e.tone, text: e.text, action: e.action, at: e.at }, { tone: 'error', text: 'Not saved: the log is busy', action: 'Open', at: 'threads' });
+    await settled();
+    assert.equal(await p.ev(`document.getElementById('tl-c-text').value`), 'One more thing', 'the words put back');
+    await p.ev('document.activeElement?.blur?.(); true');
+    await press(`[data-key="press:tl:${T}"] [data-fl="run"]`);
+    await soon(`document.activeElement?.id === 'tl-c-text'`, 'Open focuses the composer');
+    await p.ev(`(() => { window.__rf.refuse = {}; const f = document.getElementById('tl-c-text'); f.value = ''; f.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    // the panel closed again, as the owner would, so the pages after it are uncovered
+    await p.ev("unflash('press:*'); thGo({ th: null, t: null }); true");
+    await soon(`!document.body.classList.contains('threads-open') && !/[?&]th=/.test(location.hash)`, 'Threads closed');
+    // back on Settings, where the checks after this one start
+    await p.ev("location.hash = '#settings'; true");
+    await soon(`location.hash === '#settings' && !!document.querySelector('#settings [data-checknow]')`, 'Settings again');
   });
 
   await t.test("flash saved A4: \"Couldn't check: …\" is an error flash with Check now, cleared by the next good check", async () => {

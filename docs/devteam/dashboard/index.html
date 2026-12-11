@@ -11156,7 +11156,7 @@ function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError
         const goTo = () => {
           const el = anchor();
           if (!el) return;
-          const box = el.closest('[data-qcard], .holdbar, .row-inline, .rowline, .lib-card, .card') || el.parentElement;
+          const box = el.closest('.oa-rec, [data-qcard], .holdbar, .row-inline, .rowline, .lib-card, .card') || el.parentElement;
           const ok = (c) => !c.disabled && !c.hidden && c.getClientRects().length > 0;
           const pick = (sel) => [...(box?.querySelectorAll(sel) ?? [])].find(ok);
           const c = pick('textarea') || pick('input:not([type=hidden]), select') || pick('button');
@@ -11232,7 +11232,7 @@ function holdOverlay(id, mode) {
 }
 // An answer, at once: the card says so, and the server is told. The answer names the question as
 // this page showed it; one changed since is refused, and the card comes back (REFUSED keeps it), the
-// refusal being press's flash. stays: false keeps the caller's own one-off error line (a review's).
+// refusal being press's flash. stays: false (a review's) doesn't keep the card: its refusal is the flash too.
 // files: the box's files that go with it (kit-171), out of the box while it is on its way, back with the words
 // if it is refused.
 function answerPress(id, card, errId, text, build, { stays = true, plain, files } = {}) {
@@ -14468,6 +14468,8 @@ document.addEventListener('click', (e) => {
     onOk: () => { tlRefresh(); },
     // its refusal is the Not saved flash in Threads (#e-tl, the card's anchor); the card shows the answer unlinked
     errId: 'tl',
+    // Open: its own button again, else the composer
+    open: () => { const c = document.querySelector(`[data-tl-unrebind="${CSS.escape(id)}"]`) || tlEl('tl-c-text'); if (c) { c.scrollIntoView({ block: 'center' }); c.focus({ preventScroll: true }); } },
     saved: false,
   });
 });
@@ -14841,6 +14843,8 @@ function tlSend() {
     onOk: (out) => {
       p.confirmed = true;
       taken = null;
+      // a new thread's earlier refused try was keyed by its own pending id: its words went through now
+      if (!t) unflash('press:tl:pending-*');
       if (!p.real) p.real = String(out.out || '').split('\n')[0].trim();
       // files dropped while the thread was being started go on with it, under its id (the box's key too)
       if (p.real && p.real !== p.thread) moveAttach(`tl:${p.thread}`, `tl:${p.real}`);
@@ -14867,6 +14871,8 @@ function tlSend() {
       if (/this Send id was already used/.test(String(error))) TL.retry = null;
     },
     errId: 'tl',
+    // Open: the words, put back in the composer
+    open: () => { const c = tlEl('tl-c-text'); if (c) { c.scrollIntoView({ block: 'center' }); c.focus({ preventScroll: true }); } },
     // its card says "Sent." itself
     saved: false,
   });
@@ -15668,6 +15674,12 @@ function tlAct(action, body) {
     // refused (the note changed): read again, so the card shows the note as it is now; the words stay
     restore: () => { if (action.startsWith('thread-accept')) tlRefresh(); },
     errId: 'tl',
+    // Open: the card's button for this act again, else its composer
+    open: () => {
+      const sel = { 'thread-resolve': '[data-tl-resolve-go]', 'thread-accept': '[data-tl-accept]', 'thread-accept-addressed': '[data-tl-accept]', 'thread-reopen': '[data-tl-reopen]', 'thread-say': '[data-tl-notyet]' }[action];
+      const c = (sel && [...document.querySelectorAll(`#tl-card ${sel}`)].find((x) => !x.disabled && x.getClientRects().length)) || tlEl('tl-c-text');
+      if (c) { c.scrollIntoView({ block: 'center' }); c.focus({ preventScroll: true }); }
+    },
     // the card shows what happened (resolved, reopened, the turn), and a toast at the foot would lie over its Send
     saved: false,
   });
