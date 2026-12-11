@@ -284,6 +284,9 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
   const shiftOn = async (sel, want, { jolt = false } = {}) => {
     const drew = [];
     for (let i = 0; ; i++) {
+      // the jolt's bar alone, before the card is aimed at: with another bar up (data-stale, on a slow box) the zone draws
+      // one summary bar, which the jolt's joins without moving the page, and a bar leaving after the aim moves the card
+      if (jolt && i === 0) await soon("!document.querySelector('#flashes .flash')", 'no flash bar up before the jolt');
       await soon(`!!document.querySelector(${J(sel)})?.getClientRects().length`, `${sel} drawn`);
       await p.ev(`document.querySelector(${J(sel)}).scrollIntoView({ block: 'center' }); void 0`);
       const at = await p.at(sel);
@@ -292,9 +295,6 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
         await p.move(at.x, at.y, 8);
         await soon("!document.getElementById('tl-cursor').hidden", `the pin over ${sel}`);
         if (jolt && i === 0) {
-          // the only bar: with another up (data-stale, on a slow box) the zone draws one summary bar, which the jolt's
-          // bar joins without moving the page
-          await soon("!document.querySelector('#flashes .flash')", 'no flash bar up before the jolt');
           await p.ev("flash({ key: 'lane-jolt', tone: 'warning', clears: 'sticky', text: 'A bar entering under the press.' }); void 0");
           await soon(`document.querySelector(${J(sel)}).getBoundingClientRect().top > ${at.y} - 1`, `${sel} pushed down past the pointer`);
         }
