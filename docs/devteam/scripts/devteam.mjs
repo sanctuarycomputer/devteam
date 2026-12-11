@@ -721,7 +721,7 @@ if (process.env.DEVTEAM_RUN && command && !['help', '--help', 'machine', 'operat
 // What run/ holds that the kit made and rebuilds (or that is this machine's alone by nature);
 // anything else in it was put there by hand and doesn't move. A writer names its file through
 // runPath where it defines the path, so the list can't fall behind the files.
-const RUN_KNOWN = new Set(['log', 'prompts', 'questions', 'sent', 'cache', 'agent', 'pr', 'supervisor-pane', 'supervisor-pane-role', 'wait-since', 'owner-cursor.json', 'tmux-session', 'dashboard-port', 'dashboard.log', 'supervisor-prompt.txt', 'previews', 'held', 'held-locks', 'browser', 'canvas', 'canvas-token', '.DS_Store']);
+const RUN_KNOWN = new Set(['session-account', 'log', 'prompts', 'questions', 'sent', 'cache', 'agent', 'pr', 'supervisor-pane', 'supervisor-pane-role', 'wait-since', 'owner-cursor.json', 'tmux-session', 'dashboard-port', 'dashboard.log', 'supervisor-prompt.txt', 'previews', 'held', 'held-locks', 'browser', 'canvas', 'canvas-token', '.DS_Store']);
 const runPath = (name) => { RUN_KNOWN.add(name); return path.join(runDir, name); };
 // Where this machine's checkouts of repo links are, when not where settings say.
 const LINKS_LOCAL = runPath('links.local.json');
@@ -35576,7 +35576,8 @@ function claimRestart(name, budget, now = Date.now()) {
 // than resume it. One file a session in run/session-account/, written by every fresh launch;
 // machine-local, like accounts.json. Unknown (no file, no cswap) is never "differs".
 const launchAccount = {
-  dir: runPath('session-account'),
+  // a getter: no work while the module loads (the split's load-time rule); RUN_KNOWN names the folder
+  get dir() { return path.join(runDir, 'session-account'); },
   file(name) { return path.join(this.dir, `${name}.json`); },
   of(name) {
     try { const o = JSON.parse(readText(this.file(name)) ?? 'null'); return o && typeof o === 'object' && typeof o.account === 'string' && o.account ? o.account : null; } catch { return null; }
