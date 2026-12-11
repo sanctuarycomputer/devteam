@@ -11853,21 +11853,29 @@ const PASTE_IMAGES_ONLY = 'Only images paste here. Drop other files instead.';
 const PASTE_UNREADABLE = "That image can't be read here. Save it and drop the file.";
 // the types Claude Code attaches go as they are; any other image is redrawn as a PNG
 const PASTE_ASIS = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
-// Text that only names the paste's files (P2): no HTML, or HTML of one <img> and nothing else, and one line that is
-// wholly an address, a file's own name or a path ending in it, or one word ending in an image's extension. Words
-// that only end in a name or an extension ("see the logo", "look at chart.png") are real text (spec D1).
+// Text that only names the paste's files (P2): no HTML, or HTML with no text a reader sees, whatever wraps its <img>
+// (Slack's <span>, Google Docs' <b id="docs-internal-guid-…">: kit-1583), and one line that is wholly an address, a
+// file's own name or a path ending in it, an absolute path to an image with spaces allowed (a screenshot tool's,
+// kit-1583), or one word ending in an image's extension. Words that only end in a name or an extension ("see the
+// logo", "look at chart.png") are real text (spec D1).
 function pasteNamesOnly(text, html, files) {
   const line = String(text ?? '').replace(/[\r\n]+$/, '');
   if (html) {
     const body = new DOMParser().parseFromString(html, 'text/html').body;
-    const els = [...body.querySelectorAll('*')].filter((e) => e.tagName !== 'META');
-    if (els.length !== 1 || els[0].tagName !== 'IMG' || body.textContent.trim()) return false;
+    // what a <style>, <script> or <template> holds is never shown
+    for (const e of body.querySelectorAll('style, script, template, noscript, title')) e.remove();
+    // a table is a spreadsheet's cells, never the image, even one holding only an <img> (P1, kit-1445's D1 order)
+    if (body.querySelector('table')) return false;
+    if (body.textContent.trim()) return false;
   }
-  if (!line) return true;
+  // blanks, and U+FFFC (where a rich text copy had its attachment), name nothing (kit-1583)
+  if (!/[^\s\uFFFC]/.test(line)) return true;
   // every line break there is, not only the ones a browser writes
   if (/[\r\n\v\f\x85\u2028\u2029]/.test(line)) return false;
   if (/^(https?|file|data):\S+$/i.test(line)) return true;
   if (files.some((f) => f.name && (line === f.name || line.endsWith(`/${f.name}`) || line.endsWith(`\\${f.name}`)))) return true;
+  // a path from its root: ~/, /<folder>/ (one folder at least, so "/giphy party.gif" is words) or C:\
+  if (/^(?:~[/\\]|\/[^/\\]+\/|[A-Za-z]:\\)(?:[^/\\]+[/\\])*[^/\\]+\.(png|jpe?g|gif|webp|heic|tiff?|bmp)$/i.test(line)) return true;
   return /^\S+\.(png|jpe?g|gif|webp|heic|tiff?|bmp)$/i.test(line);
 }
 // The paste rules, P1 to P4: { take: 'images' | 'text' | 'none', images, note }. 'text' leaves the paste to the
