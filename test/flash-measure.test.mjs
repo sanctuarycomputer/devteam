@@ -335,5 +335,6 @@ test('flash@2: each live zone is one bar, empty, in its header\'s background and
   await p.ev("(unflash('*'), true)");
   await p.ev(SETTLE);
   const s = await p.ev(STRIP('#flashes', 'body > header'));
+  assert.ok(s.headH >= 40, `the hub's header row has its height (${s.headH}px)`);
   await strip('hub zone', '#flashes', 'body > header', s.headH);
 });
