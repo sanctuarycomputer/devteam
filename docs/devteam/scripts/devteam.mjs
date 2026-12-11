@@ -1168,7 +1168,7 @@ function settingsAt(ref, { orNull = false } = {}) {
 // The classed settings a commit changes against a base: [{ key, cls }], or null if unreadable.
 // Whole keys as before, then the links registry entry by entry: an owner's class needs an
 // owner answer, a registry-edit the supervisor's act (merge checks both).
-function ownerSettingsChanged(base, head) {
+function ownerSettingsChanged(base, head, { sync = false } = {}) {
   let a = settingsAt(base), b = settingsAt(head);
   if (!a || !b) return null;
   // Each side is what that side's kit runs (kit-978): settings.md over the defaults of the kit's
@@ -1182,6 +1182,7 @@ function ownerSettingsChanged(base, head) {
   let owner = OWNER_SETTINGS;
   let drifted = () => null;
   let added = () => false;
+  let dropped = [], gone = [];
   const unread = [];
   const scripts = kitRel.startsWith('..') ? null : `${kitRel ? `${kitRel}/` : ''}scripts`;
   // every path here is from the repo's top, wherever merge runs from (:(top), --full-tree, --full-name)
@@ -1201,22 +1202,36 @@ function ownerSettingsChanged(base, head) {
       b = { ...db, ...rb };
       const shown = (v) => { if (v === undefined) return 'none'; const s = canonical(v); return s.length > 120 ? `${s.slice(0, 119)}…` : s; };
       drifted = (k) => (!Object.hasOwn(ra, k) && !Object.hasOwn(rb, k) && canonical(da[k]) !== canonical(db[k]) ? `${k}'s default changes from ${shown(da[k])} to ${shown(db[k])}, and settings.md leaves it unset` : null);
-      // A key new with the head's kit (kit sync): the base's kit never names it in its scripts (no
-      // default, no owner class, no read), so there was nothing of the owner's to change. Left unset,
-      // or written in at the head kit's own default, it changes no value the project or owner set:
-      // the release's default is the release's behaviour, as its new code is. Any other value written
-      // in is the owner's, as is a key settings.md had or the base's kit already named (a moved
-      // default stays drifted, above). "Never names it": no word k in any base script, comments
-      // included, so a default or an owner class there names it too (git grep on the ref read() just
-      // read SETTINGS_DEFAULTS from, so a miss is no match, not an unreadable ref).
+      // An owner key the base's kit had (its OWNER_SETTINGS) that settings.md sets and the head's kit
+      // no longer has (neither a default nor an owner class there): a rename (alpha to alpha_v2, to
+      // Alpha, to alpha-v2) or a drop, so the owner's value silently stops being read. Each one
+      // settings.md still sets in what lands is the owner's, in the class the base gave it; one it
+      // set only on main shows as that key's own change. A base whose OWNER_SETTINGS doesn't read
+      // as data can't tell, and below lets nothing pass as new.
+      const oa = read(base, 'OWNER_SETTINGS')?.v;
+      const baseOwner = oa && typeof oa === 'object' && !Array.isArray(oa) ? oa : null;
+      dropped = baseOwner ? Object.keys(baseOwner).filter((k) => (Object.hasOwn(ra, k) || Object.hasOwn(rb, k)) && !Object.hasOwn(ob, k) && !Object.hasOwn(db, k)) : [];
+      gone = dropped.filter((k) => Object.hasOwn(rb, k)).map((k) => ({ k, key: `settings.md sets ${k}, which this kit no longer reads`, cls: baseOwner[k] }));
+      // A key new with the head's kit, in a kit sync only (a chore-devteam-sync-<tag>; any other PR
+      // that changes kit scripts compares as before): the base's kit never names it in its scripts
+      // (no default, no owner class, no read), so there was nothing of the owner's to change. Left
+      // unset, or written in at the head kit's own default, it changes no value the project or owner
+      // set: the release's default is the release's behaviour, as its new code is. Any other value
+      // written in is the owner's, as is a key settings.md had or the base's kit already named (a
+      // moved default stays drifted, above), and nothing passes as new in a landing that drops an
+      // owner key settings.md sets (above): the new key may be its new name. "Never names it": no
+      // word k in any base script, comments included, so a default or an owner class there names it
+      // too (git grep on the ref read() just read SETTINGS_DEFAULTS from, so a miss is no match,
+      // not an unreadable ref); run last, after the cheap comparisons.
       const fresh = (k) => git(['grep', '-q', '-w', '-F', '-e', k, base, '--', mjs]) === null;
-      added = (k) => !Object.hasOwn(ra, k) && (!Object.hasOwn(rb, k) || canonical(rb[k]) === canonical(db[k])) && fresh(k);
+      if (sync && baseOwner && !dropped.length) added = (k) => !Object.hasOwn(ra, k) && (!Object.hasOwn(rb, k) || canonical(rb[k]) === canonical(db[k])) && fresh(k);
     }
   }
   // gates run in their order, one after another in one checkout, so their order is the owner's too:
   // compared as written (key order included), not canonically
-  const differs = (k) => !added(k) && (k === 'gates' ? JSON.stringify(a[k]) !== JSON.stringify(b[k]) : canonical(a[k]) !== canonical(b[k]));
-  return [...unread, ...Object.entries(owner).filter(([k]) => differs(k)).map(([key, cls]) => ({ key: drifted(key) ?? key, cls })), ...linkOwnerChanges(a.links, b.links)];
+  const differs = (k) => (k === 'gates' ? JSON.stringify(a[k]) !== JSON.stringify(b[k]) : canonical(a[k]) !== canonical(b[k])) && !added(k);
+  const named = new Set(gone.map((c) => c.k));
+  return [...unread, ...gone.map(({ key, cls }) => ({ key, cls })), ...Object.entries(owner).filter(([k]) => !named.has(k) && differs(k)).map(([key, cls]) => ({ key: drifted(key) ?? key, cls })), ...linkOwnerChanges(a.links, b.links)];
   // `const <name> = <value>` (or `export const`) at the start of a line, in exactly one .mjs
   // under <kit>/scripts/ at ref, once, read as data: strings ('…' or "…", simple escapes), numbers,
   // true, false, null, arrays and objects (comments and trailing commas allowed), and a bare name of
@@ -10978,7 +10993,7 @@ function cmdCheckPr() {
     const main = mainSha();
     const OL = ownerSettingsLanding(main, sha, R.settings.merge_method);
     // main's own settings landing are no change, as merge reads them
-    const all = OL.problem || OL.ref === main ? [] : ownerSettingsChanged(main, OL.ref)?.filter((c) => !SUPERVISOR_LINK_CLASSES.includes(c.cls)) ?? null;
+    const all = OL.problem || OL.ref === main ? [] : ownerSettingsChanged(main, OL.ref, { sync: /^(?:refs\/heads\/)?chore-devteam-sync-/.test(headRef ?? '') })?.filter((c) => !SUPERVISOR_LINK_CLASSES.includes(c.cls)) ?? null;
     // a chore's gate additions alone are the supervisor's own, as merge takes them out (gateAdditions)
     const gatesAdded = /^(?:refs\/heads\/)?chore-/.test(headRef) && all?.some((c) => c.key === 'gates') && gateAdditions(main, OL.ref).added?.length > 0;
     const changed = gatesAdded ? all.filter((c) => c.key !== 'gates') : all;
@@ -14012,7 +14027,7 @@ function cmdMerge() {
     if (OL?.problem) fails.push(OL.problem);
     const landed = OL?.ref ?? null;
     // main's own settings landing are no change, whatever main's block holds (spec-2 F2)
-    const classed0 = landed && landed !== checkedMain ? ownerSettingsChanged(checkedMain, landed) : [];
+    const classed0 = landed && landed !== checkedMain ? ownerSettingsChanged(checkedMain, landed, { sync: !!chore?.startsWith('devteam-sync-') }) : [];
     // clearing an artifact's private flag is the owner's, as an owner setting is (privateCleared)
     const cleared = base && projectInRepo ? privateCleared(base, sha).map((s) => ({ key: `artifacts.${s}.private`, cls: 'governance-edit' })) : [];
     const classed = classed0 && [...classed0, ...cleared, ...(jobsChanged ? [{ key: 'recurring', cls: 'recurring-edit' }] : [])];

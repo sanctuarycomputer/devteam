@@ -11,14 +11,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fleetFixture } from './lib/kit.mjs';
-import { chore, editSettings, merge, onMain, SCRIPT, swap } from './lib/kit-1205-owner-default-drift.mjs';
+import { ask, chore, editSettings, merge, onMain, SCRIPT, swap } from './lib/kit-1205-owner-default-drift.mjs';
 
 const CONSTITUTION = 'docs/devteam/governance/constitution.md';
 
-// An upstream whose v0.2.0 is this instance's kit and whose v0.3.0 adds fresh_knob, the owner's, with
-// default `value`; main on v0.2.0 under "adopt". Returns sync(edit): a chore-devteam-sync-v0.3.0 that
-// copies the tag's script verbatim, bumps upstream_base, then runs edit (settings, other files).
-function release(F, value = null) {
+// the release's script edit: add fresh_knob, the owner's, with default value
+const addKnob = (value) => (s) => swap(swap(s, '\n  alpha: true,\n', `\n  alpha: true,\n  fresh_knob: ${JSON.stringify(value)},\n`), '\nconst OWNER_SETTINGS = {\n', '\nconst OWNER_SETTINGS = {\n  fresh_knob: \'governance-edit\',\n');
+// the release's script edit: rename the owner's alpha to name (default true, the same class)
+const renameAlpha = (name) => (s) => swap(swap(s, '\n  alpha: true,\n', `\n  ${JSON.stringify(name)}: true,\n`), " alpha: 'governance-edit',", ` ${JSON.stringify(name)}: 'governance-edit',`);
+
+// An upstream whose v0.2.0 is this instance's kit and whose v0.3.0 is the script edit (by default
+// adding fresh_knob with default `value`); main on v0.2.0 under "adopt". Returns sync(edit, slug): a
+// chore (chore-devteam-sync-v0.3.0 unless slug) that copies the tag's script verbatim, bumps
+// upstream_base, then runs edit (settings, other files).
+function release(F, value = null, scriptEdit = addKnob(value)) {
   const up = path.join(F.base, 'upstream');
   const g = (args) => F.g(args, up);
   fs.mkdirSync(up);
@@ -31,14 +37,11 @@ function release(F, value = null) {
   g(['commit', '-qm', 'the release this instance is on']);
   g(['tag', 'v0.2.0']);
   const script = path.join(up, SCRIPT);
-  let s = fs.readFileSync(script, 'utf8');
-  s = swap(s, '\n  alpha: true,\n', `\n  alpha: true,\n  fresh_knob: ${JSON.stringify(value)},\n`);
-  s = swap(s, '\nconst OWNER_SETTINGS = {\n', '\nconst OWNER_SETTINGS = {\n  fresh_knob: \'governance-edit\',\n');
-  fs.writeFileSync(script, s);
+  fs.writeFileSync(script, scriptEdit(fs.readFileSync(script, 'utf8')));
   g(['commit', '-qam', 'a new owner setting']);
   g(['tag', 'v0.3.0']);
   onMain(F, (j) => { j.upstream_repo = up; j.upstream_base = 'v0.2.0'; j.upstream_sync = 'adopt'; });
-  return (edit = () => {}) => chore(F, 'devteam-sync-v0.3.0', (w) => {
+  return (edit = () => {}, slug = 'devteam-sync-v0.3.0') => chore(F, slug, (w) => {
     fs.writeFileSync(path.join(w, SCRIPT), execFileSync('git', ['show', `v0.3.0:${SCRIPT}`], { cwd: up, maxBuffer: 64 * 1024 * 1024 }));
     editSettings(w, (j) => { j.upstream_base = 'v0.3.0'; });
     edit(w);
@@ -130,4 +133,29 @@ test('N7: a new key the project had already set, which the sync puts back to the
     assert.notEqual(r.status, 0, `refused: ${r.text}`);
     assert.match(r.text, /changes owner settings: fresh_knob \(governance-edit\); the owner's answer is needed/);
   } finally { F.done(); }
+});
+
+test('N8: outside a kit sync, a chore that brings the same new key is compared as before: the owner\'s', () => {
+  const F = fleetFixture('newkey-notsync');
+  try {
+    release(F)(() => {}, 'kit-newknob');
+    const r = merge(F, 'kit-newknob', '--approved', ask(F, 'gate-change'));
+    assert.notEqual(r.status, 0, `refused: ${r.text}`);
+    assert.match(r.text, /fresh_knob's default changes from none to null, and settings\.md leaves it unset \(governance-edit\)/);
+  } finally { F.done(); }
+});
+
+test('N9: a release that renames an owner key settings.md sets (alpha_v2, Alpha, alpha-v2) is the owner\'s, naming the dropped key', () => {
+  for (const name of ['alpha_v2', 'Alpha', 'alpha-v2']) {
+    const F = fleetFixture(`newkey-rename-${name.replace(/_/g, '-').toLowerCase()}`);
+    try {
+      const sync = release(F, null, renameAlpha(name));
+      onMain(F, (j) => { j.alpha = false; });
+      sync();
+      const r = merge(F, 'devteam-sync-v0.3.0');
+      assert.notEqual(r.status, 0, `${name}: refused: ${r.text}`);
+      assert.match(r.text, /changes owner settings: settings\.md sets alpha, which this kit no longer reads \(governance-edit\)/, name);
+      assert.match(r.text, new RegExp(`${name.replace(/[-_]/g, '[-_]')}'s default changes from none to true`), name);
+    } finally { F.done(); }
+  }
 });
