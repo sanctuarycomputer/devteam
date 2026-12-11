@@ -112,8 +112,14 @@ async function open(t) {
 const SEEN = '(el) => !!el && el.getClientRects().length > 0 && !el.closest("[hidden]")';
 const frames = (p) => p.ev('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
 async function openThread({ p, soon }, id) {
+  // an artifact note is one of its round's notes in the panel's lists (kit-939), with no row of its own: opened by its
+  // own link (kit-268's #talk/<id>); every other thread by its row
+  if (await p.ev(`TL.threads.find((t) => t.id === ${JSON.stringify(id)})?.subject?.kind === 'artifact'`)) {
+    await p.ev(`location.hash = ${JSON.stringify(`#talk/${id}`)}; void 0`);
+  } else {
   await soon(`(${SEEN})(document.querySelector('#tl-list [data-feed="thread:${id}"]'))`, `thread ${id}'s row`);
   await p.ev(`(() => { const r = document.querySelector('#tl-list [data-feed="thread:${id}"]'); r.scrollIntoView({ block: 'center' }); r.click(); })(); void 0`);
+  }
   await soon(`TL.open === ${JSON.stringify(id)} && !!document.querySelector('#tl-c-ctx .sj-card')`, `thread ${id} open`);
   // at 900px and below an artifact spot's thread opens on its stage, over the panel, and its card waits under it: the
   // panel closed by its ×, as the owner would, the card shows beside the pin
