@@ -35576,21 +35576,21 @@ function claimRestart(name, budget, now = Date.now()) {
 // than resume it. One file a session in run/session-account/, written by every fresh launch;
 // machine-local, like accounts.json. Unknown (no file, no cswap) is never "differs".
 const launchAccount = {
-  // a getter: no work while the module loads (the split's load-time rule); RUN_KNOWN names the folder
-  get dir() { return path.join(runDir, 'session-account'); },
-  file(name) { return path.join(this.dir, `${name}.json`); },
-  of(name) {
-    try { const o = JSON.parse(readText(this.file(name)) ?? 'null'); return o && typeof o === 'object' && typeof o.account === 'string' && o.account ? o.account : null; } catch { return null; }
+  // arrows, so nothing here runs while the module loads (the split's load-time rule); run/ knows the folder by name
+  dir: () => path.join(runDir, 'session-account'),
+  file: (name) => path.join(launchAccount.dir(), `${name}.json`),
+  of: (name) => {
+    try { const o = JSON.parse(readText(launchAccount.file(name)) ?? 'null'); return o && typeof o === 'object' && typeof o.account === 'string' && o.account ? o.account : null; } catch { return null; }
   },
-  differs(name, active) {
+  differs: (name, active) => {
     if (typeof active !== 'string' || !active) return false;
-    const was = this.of(name);
+    const was = launchAccount.of(name);
     return !!was && was !== active;
   },
   // Claude Code's login-changed stop as the pane's last word, with nothing typed: loginChangedStop's
   // own guards, less its typing lock and the owner's floor, which guard a typed prompt (nothing is
-  // typed for a fresh start). Its own copy of loginChangedStop's stopHead.
-  loginStopped(raw) {
+  // typed for a fresh start); its own copy of loginChangedStop's stopHead
+  loginStopped: (raw) => {
     const stopHead = /^\s*(?:[⎿⏺●■✖!]\s*)?Automatic continue stopped · your login changed\b/;
     const at = raw.findLastIndex((l) => !PANE_CODE.test(l.trim()) && stopHead.test(l));
     if (at === -1) return false;
@@ -35601,17 +35601,18 @@ const launchAccount = {
     const [, promptRe] = PANE_WAITS.find(([k]) => k === 'prompt');
     return !raw.map((l) => l.trim()).some((l) => PANE_BUSY.test(l) || promptRe.test(l) || PANE_TRUST.test(l) || /Enter to confirm/.test(l) || LIMIT_MENU.test(l));
   },
-  // Written by temp file and rename; null removes it (a fresh launch with no account known).
-  note(name, account) {
-    const f = this.file(name);
+  // written by temp file and rename; null removes it (a fresh launch with no account known)
+  note: (name, account) => {
+    const f = launchAccount.file(name);
     try {
       if (!account) { fs.rmSync(f, { force: true }); return; }
-      fs.mkdirSync(this.dir, { recursive: true });
+      fs.mkdirSync(launchAccount.dir(), { recursive: true });
       fs.writeFileSync(`${f}.${process.pid}`, JSON.stringify({ account, at: new Date().toISOString() }));
       fs.renameSync(`${f}.${process.pid}`, f);
     } catch (e) { warn(`the account record of ${name}: ${e?.message ?? e}`); }
   },
 };
+
 // `worker|planner <id> --resume <flag>` (or `responder --resume`, with no flag), as the supervisor, but not from its pane: rememberSupervisorPane
 // needs both markers, and TMUX stays so the child talks to this tmux server. Its worktree_setup is
 // given DEVTEAM_SETUP_DEADLINE, 5 s before the child's own SIGKILL, or the one this process was
