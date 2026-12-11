@@ -185,8 +185,11 @@ test('flash review: the review pane and threads on a scratch dashboard', { skip:
     await p.ev(`window.__rf.refuse['review-draft'] = 'the disk is full'; onBridge({ type: 'draft', state: { n: 9 } }); pushDraft(RV).then(() => true)`);
     await soon(one('review-disk'), 'a not-on-disk flash');
     await p.ev(`delete window.__rf.refuse['review-draft']; true`);
+    // and a link request still waiting (final-1 F1): it is about the draft's page, not the record's
+    await p.ev(`onBridge({ type: 'open', href: 'https://example.com/r' }); true`);
+    await soon(one('review-link'), 'a link flash');
   };
-  await t.test('flash review A1: an answer the server took drops the not-on-disk flash', async () => {
+  await t.test('flash review A1: an answer the server took drops the not-on-disk flash and the link request', async () => {
     await reset();
     await openRv(R6);
     await diskFails();
@@ -195,10 +198,11 @@ test('flash review: the review pane and threads on a scratch dashboard', { skip:
     await settled();
     await soon(`window.__toasts.includes('Answered') && RV?.readonly === true`, 'answered, the record open');
     await soon(gone('review-disk'), 'the not-on-disk flash gone with the draft');
+    await soon(gone('review-link'), 'the link request gone with the draft');
     await closeRv();
   });
 
-  await t.test('flash review A1: a send-back the server took drops the not-on-disk flash', async () => {
+  await t.test('flash review A1: a send-back the server took drops the not-on-disk flash and the link request', async () => {
     await reset();
     await openRv(R7);
     await diskFails();
@@ -208,6 +212,7 @@ test('flash review: the review pane and threads on a scratch dashboard', { skip:
     await settled();
     await soon(`window.__toasts.includes('Sent back') && RV?.readonly === true`, 'sent back, the record open');
     await soon(gone('review-disk'), 'the not-on-disk flash gone with the draft');
+    await soon(gone('review-link'), 'the link request gone with the draft');
     await closeRv();
   });
 

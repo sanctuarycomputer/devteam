@@ -6364,7 +6364,8 @@ async function reviewAnswer(btn) {
       clearTimeout(me.saveTimer);
       me.pending = null;
       lsDel(rvKey(me.qid, me.info.review.page.sha256));
-      unflash('review-disk');
+      // the draft's messages go with it: the pane reopens as the record without closeReview (final-1 F1)
+      unflash('review-disk'); unflash('review-link');
       markAnswered(me.qid, String(out.out || '').replace(/^answered \S+: /, '') || 'Answered');
       // the record: the same page, read-only, with the result as stored
       if (RV === me) { RV = null; openReview(location.hash.slice(1)); }
@@ -6393,7 +6394,7 @@ async function reviewDecline(id, note, errId, btn) {
     $('rv-decline-note').value = note;
     return;
   }
-  clearTimeout(me.saveTimer); me.pending = null; unflash('review-disk'); RV = null; openReview(location.hash.slice(1));
+  clearTimeout(me.saveTimer); me.pending = null; unflash('review-disk'); unflash('review-link'); RV = null; openReview(location.hash.slice(1));
 }
 
 // A hold's state in words. Parking and draining are transitions, shown until that goal's own sessions
