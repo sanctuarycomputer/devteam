@@ -20067,15 +20067,25 @@ const blobOid = (buf) => crypto.createHash('sha1').update(`blob ${buf.length}\0`
 let oidCache = null;
 const OID_CACHE = () => path.join(runDir, 'cache', 'artifact-oids.json');
 function diskOid(e) {
+  // the cache (in the file and in this process) keeps at most 10,000 entries, the oldest written
+  // dropped first (kit-1532): a hit changes nothing, so a refresh of unchanged drafts writes nothing
+  const OID_CACHE_MAX = 10000;
   if (e.size > ARTIFACT_FILE_MAX) return `big:${e.size}:${e.mtime}`;
-  if (!oidCache) { oidCache = { data: {}, dirty: false }; try { oidCache.data = JSON.parse(fs.readFileSync(OID_CACHE(), 'utf8')); } catch {} process.on('exit', () => { if (oidCache.dirty) try { fs.mkdirSync(path.dirname(OID_CACHE()), { recursive: true }); fs.writeFileSync(OID_CACHE(), JSON.stringify(oidCache.data)); } catch {} }); }
+  if (!oidCache) {
+    oidCache = { data: new Map(), dirty: false };
+    try { const was = JSON.parse(fs.readFileSync(OID_CACHE(), 'utf8')); if (was && typeof was === 'object' && !Array.isArray(was)) oidCache.data = new Map(Object.entries(was).filter(([, v]) => typeof v === 'string').slice(-OID_CACHE_MAX)); } catch {}
+    process.on('exit', () => { if (oidCache.dirty) try { fs.mkdirSync(path.dirname(OID_CACHE()), { recursive: true }); fs.writeFileSync(OID_CACHE(), JSON.stringify(Object.fromEntries(oidCache.data))); } catch {} });
+  }
   const key = `${e.abs}\0${e.size}\0${e.mtime}`;
-  if (oidCache.data[key]) return oidCache.data[key];
+  const had = oidCache.data.get(key);
+  if (had) return had;
   const buf = e.read();
   if (!buf) return `unreadable:${e.size}:${e.mtime}`;
-  oidCache.data[key] = blobOid(buf);
+  const oid = blobOid(buf);
+  oidCache.data.set(key, oid);
+  for (const k of oidCache.data.keys()) { if (oidCache.data.size <= OID_CACHE_MAX) break; oidCache.data.delete(k); }
   oidCache.dirty = true;
-  return oidCache.data[key];
+  return oid;
 }
 const fingerprint = (entries) => sha256([...entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)).map((e) => `${e.path}\0${e.oid ?? (e.abs ? diskOid(e) : blobOid(e.read() ?? Buffer.alloc(0)))}\n`).join(''));
 // A folder's entries as { path, mode, size, read }, by lstat: a symlink is listed (mode 120000),
@@ -20168,11 +20178,14 @@ const WT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 // reviewer's (review-*), a scratch one (tmp-*), or the responder's (a copy of main that ages
 // between its starts, kit-103). Its real path, or null.
 function draftWorktree(name) {
-  if (!WT_NAME.test(name ?? '') || /^(review|tmp)-/.test(name) || name === 'responder') return null;
+  // judged on the folder the name resolves to, which must carry the name itself (kit-1532): a link in
+  // .worktrees never reaches an excluded folder, and the names are matched in any case, as a
+  // case-blind disk opens them
+  if (!WT_NAME.test(name ?? '') || /^(review|tmp)-/i.test(name) || name.toLowerCase() === 'responder') return null;
   try {
     const root = fs.realpathSync(path.join(mainRoot, '.worktrees'));
     const real = fs.realpathSync(path.join(root, name));
-    return path.dirname(real) === root && fs.statSync(real).isDirectory() ? real : null;
+    return path.dirname(real) === root && path.basename(real) === name && fs.statSync(real).isDirectory() ? real : null;
   } catch { return null; }
 }
 // A draft's folder is where it says it is: no symlink on the way to it (the slug folder, artifacts/,
