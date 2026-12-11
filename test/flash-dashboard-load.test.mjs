@@ -1,6 +1,6 @@
 // The dashboard's own load, draw, stale, updated and held messages, as flashes (kit-731, flash@1,
 // test/contracts/flash.md): A1-A4. The old #banner, #updated, #held, .stale-note and the sidebar's
-// #err text are gone from index.html; the base .banner rules stay (the review pane's #rv-link uses them).
+// #err text are gone from index.html, and since kit-735 (the review pane's #rv-link became a flash) every .banner rule too.
 // One scratch dashboard in headless Chrome. The page's /api/data reads go through a hook (LD below)
 // that can fail them, or mark them stale or from another page version, as the server would.
 // Ports: +21/+22 (pinned)
@@ -50,7 +50,7 @@ const gone = (key) => `!(${SHOWN}).some((e) => e.key === ${JSON.stringify(key)})
 const READ = 'load({ force: true }).then(() => true)';
 const shownAt = 'new Date(DATA.generated_at).toLocaleTimeString()';
 
-test('flash load A1: index.html drops #banner, the sidebar\'s #err text, the .banner.updated rules and .stale-note; the base .banner rules stay', () => {
+test('flash load A1: index.html drops #banner, the sidebar\'s #err text, the .banner.updated rules and .stale-note; no .banner rule is left (kit-735)', () => {
   const s = src(), c = css();
   assert.doesNotMatch(s, /id="banner"/, '#banner is gone');
   assert.doesNotMatch(s, /\$\('banner'\)/, 'nothing writes #banner');
@@ -59,21 +59,21 @@ test('flash load A1: index.html drops #banner, the sidebar\'s #err text, the .ba
   assert.doesNotMatch(s, /could not (load|draw) \(see the top of the page\)/, 'the sidebar foot\'s words are gone');
   assert.doesNotMatch(c, /\.banner\.updated/, 'the .banner.updated rules are gone');
   assert.doesNotMatch(s, /stale-note/, '.stale-note is gone, rules and element');
-  assert.match(c, /^\s*\.banner \{/m, 'the base .banner rule stays (kit-735)');
-  assert.match(c, /^\s*\.banner b \{/m, 'the base .banner b rule stays');
-  assert.match(c, /^\s*\.banner pre \{/m, 'the base .banner pre rule stays');
+  assert.doesNotMatch(c, /^\s*\.banner \{/m, 'the base .banner rule is gone (kit-735)');
+  assert.doesNotMatch(c, /^\s*\.banner b \{/m, 'the base .banner b rule is gone');
+  assert.doesNotMatch(c, /^\s*\.banner pre \{/m, 'the base .banner pre rule is gone');
 });
 
-test('flash load A4: index.html drops #updated, #held and their listeners; the .banner rules the review pane uses stay', () => {
+test('flash load A4: index.html drops #updated, #held and their listeners, and the review pane\'s #rv-link banner and its rules (kit-735)', () => {
   const s = src(), c = css();
   assert.doesNotMatch(s, /id="updated"/, '#updated is gone');
   assert.doesNotMatch(s, /id="held"/, '#held is gone');
   assert.doesNotMatch(s, /id="reload-page"/, 'the Reload button is gone');
   assert.doesNotMatch(s, /\$\('(held|updated|reload-page)'\)/, 'no listener or write reaches them');
   assert.doesNotMatch(c, /^\s*\.held \{/m, 'the .held rule is gone');
-  assert.match(s, /id="rv-link" class="banner stale rv-link"/, 'the review pane\'s banner is still drawn');
-  assert.match(c, /^\s*\.banner\.stale \{/m, 'its .banner.stale rule stays');
-  assert.match(c, /^\s*\.banner\.stale b \{/m, 'its .banner.stale b rule stays');
+  assert.doesNotMatch(s, /id="rv-link"/, 'the review pane\'s banner is gone (its link request is a flash)');
+  assert.doesNotMatch(c, /^\s*\.banner\.stale \{/m, 'its .banner.stale rule is gone');
+  assert.doesNotMatch(c, /^\s*\.banner\.stale b \{/m, 'its .banner.stale b rule is gone');
 });
 
 test('flash load: the dashboard\'s load, draw, stale, updated and held messages are flashes', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 }, async (t) => {

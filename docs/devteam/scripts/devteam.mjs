@@ -12803,7 +12803,7 @@ function outsideAllowed(system) {
 // before they are written: one `gitleaks stdin` over the lines, one JSON line each, with the
 // project's .gitleaks.toml when it has one (as CI scans the landed line), from home's root (its
 // extend path is relative to it), and with --ignore-gitleaks-allow: outside text is anyone's, so a
-// gitleaks:allow in it hides nothing. Each hit's
+// gitleaks allow marker in it hides nothing. Each hit's
 // secret (its Secret, else its Match; or that text unescaped from JSON) is looked for in the line's
 // redactable values: subject, detail, and imported.props' strings and string array items. Every
 // occurrence there becomes [secret]; nothing else on the line changes. redacted counts the hits so
@@ -58334,8 +58334,9 @@ function browserDeleteSession(profile) {
     } catch (e) { if (e.code !== 'ENOENT') throw new Error(`browser: couldn't delete ${f} (${e.code ?? 'error'}): Chrome would bring its tabs back`); }
   }
 }
-// Default/Preferences: passwords and autofill off, and restore_on_startup 1 (session cookies kept,
-// no tabs: the session files are gone). Every other key kept; tmp, then rename.
+// Default/Preferences: passwords and autofill off, restore_on_startup 1 (session cookies kept, no
+// tabs: the session files are gone), and a Crashed exit_type made Normal (kit-1434). Every other key
+// kept; tmp, then rename.
 function browserWritePrefs(profile) {
   const d = path.join(profile, 'Default'), f = path.join(d, 'Preferences');
   fs.mkdirSync(d, { recursive: true, mode: 0o700 });
@@ -58348,6 +58349,9 @@ function browserWritePrefs(profile) {
   set(['autofill', 'profile_enabled'], false);
   set(['autofill', 'credit_card_enabled'], false);
   set(['session', 'restore_on_startup'], 1);
+  // a Chrome killed after it flushed its prefs leaves exit_type Crashed, and Chrome then keeps session
+  // saving off on the profile (kit-1433, kit-1434): Normal again
+  if (p.profile.exit_type === 'Crashed') p.profile.exit_type = 'Normal';
   const tmp = `${f}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(p), { mode: 0o600 });
   fs.renameSync(tmp, f);
@@ -58975,7 +58979,9 @@ async function browserLaunchChrome(ctx, { headed }) {
   }
 }
 // One Chrome ended: Browser.close on its pipe, then (not gone in 5 s) its group SIGTERM, SIGKILL 2 s
-// later; its helpers killed with the group; its pipe closed. The stop path's and a forget's.
+// later; its helpers killed with the group; its pipe closed. The stop path's and a forget's. An end by
+// signal can leave the profile's exit_type Crashed (a SIGKILL always does), which the next start's
+// browserWritePrefs resets (kit-1434).
 async function browserEndChrome(cdp, pid) {
   if (pid && browserAlive(pid)) {
     await Promise.race([cdp?.send('Browser.close').catch(() => {}), browserSleep(5000)]);
