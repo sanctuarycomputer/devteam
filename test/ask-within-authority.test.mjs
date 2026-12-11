@@ -35,7 +35,7 @@ test('ask: within the supervisor\'s own authority it is decided, not asked', () 
     asked(['--kind', 'owner-decision', '--reasons', 'owner-only', '--question', "Should the rule you gave web, 'flags first', become the default for every project on devteam?", '--recommendation', 'yes'], "operator.md's classless governance question");
     asked(['--kind', 'clarification', '--reasons', 'owner-only', '--question', 'Do you want card refunds at all?', '--recommendation', 'yes'], 'a classless clarification');
     asked(['--class', 'chore-start', '--reasons', 'owner-only', '--question', 'Delete the test record?', '--recommendation', 'yes'], 'a kit class the ladder does not list');
-    asked(['--kind', 'owner-action', '--reasons', 'owner-only', '--question', 'Please renew the certificate', '--recommendation', 'renew it'], 'an owner-action');
+    asked(['--kind', 'owner-action', '--reasons', 'owner-only', '--question', 'Please renew the certificate'], 'an owner-action');
     asked(['--kind', 'proposal', '--reasons', 'owner-only', '--question', 'Add a goal for faster exports?', '--recommendation', 'yes'], 'a proposal');
     asked(['--kind', 'goal-definition', '--reasons', 'owner-only', '--question', 'What does done mean for exports?', '--recommendation', 'under a second'], 'a goal-definition');
     // a review-depth trial is the owner's each time (quality.md §3): asked as supervisor.md §9 says,
@@ -112,7 +112,7 @@ test('ask: within the supervisor\'s own authority it is decided, not asked', () 
     refused(['--class', 'new-feature', '--question', 'Should we build the audit feature at all?', '--recommendation', 'no'], /--reasons serves-no-goal \(planning\.md/, 'the refusal names that route');
     // the kinds whose job is to ask stay untouched on rung 3
     asked(['--kind', 'one-way-door', '--class', 'new-feature', '--reasons', 'owner-only', '--question', 'Make the reports public?', '--recommendation', 'no'], 'a one-way door with owner-only');
-    asked(['--kind', 'owner-action', '--class', 'new-feature', '--question', 'Please invite the reports reviewer', '--recommendation', 'invite them'], 'an owner-action on a rung-3 class');
+    asked(['--kind', 'owner-action', '--class', 'new-feature', '--question', 'Please invite the reports reviewer'], 'an owner-action on a rung-3 class');
     const door = asked(['--class', 'new-feature', '--reasons', 'one-way-door', '--question', 'Start the public reports feature?', '--recommendation', 'yes'], 'a rung-3 class with one-way-door');
     assert.equal(door.default, undefined);
     asked(['--class', 'new-feature', '--reasons', 'missing-info', '--question', 'Which customers is the audit feature for?', '--recommendation', 'yes', '--default', 'yes'], 'a rung-3 class with missing-info');
