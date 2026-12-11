@@ -2259,11 +2259,16 @@ const threadsTabs = (() => {
     list() {
       return tabs.map((t) => { let n = null; try { n = t.count ? t.count() : null; } catch { n = null; } return { id: t.id, label: t.label, count: n, disabled: !!t.disabled }; });
     },
-    // one tab's pane: a tab whose render throws shows its error, and the panel keeps working
-    render(id, el) {
+    // one tab's pane: a tab whose render throws shows its error, and the panel keeps working. With onError the
+    // page shows it (kit-739: a flash) and the shell writes nothing; without, the pane gets the red line
+    render(id, el, { onError } = {}) {
       const t = tabs.find((x) => x.id === id);
       if (!t || t.disabled || !t.render) { el.innerHTML = ''; return false; }
-      try { t.render(el); return true; } catch (e) { el.innerHTML = `<p class="err">${escHtml(`${t.label} could not draw: ${e && e.message ? e.message : e}`)}</p>`; return false; }
+      try { t.render(el); return true; } catch (e) {
+        const m = `${t.label} could not draw: ${e && e.message ? e.message : e}`;
+        if (typeof onError === 'function') onError(m); else el.innerHTML = `<p class="err">${escHtml(m)}</p>`;
+        return false;
+      }
     },
   };
 })();
@@ -15264,7 +15269,17 @@ function thDraw({ view = false } = {}) {
   try { html = sel === 'terminal' ? termBarHtml(TH.th) : inboxPaneHtml(); } catch (e) { console.error(e); html = `error: ${e}`; }
   // (and This thread's by the thread it shows: another thread's card moves it, IT-2)
   const key = `${sel}:${TH.th}:${TH.th === 'session' ? TERM.sessionT : ''}:${html}`;
-  if (key !== TH.pane && (view || !tlHeld(pane))) { TH.pane = key; threadsTabs.render(sel, pane); askDraw(); }
+  // a tab whose render throws (kit-739): the pane left empty and an error flash under the Threads head (in the page
+  // zone while the sidebar is beside the page), whose Retry draws it again; a tab drawn clears it
+  if (key !== TH.pane && (view || !tlHeld(pane))) {
+    TH.pane = key;
+    const drawn = threadsTabs.render(sel, pane, { onError: (m) => {
+      pane.innerHTML = '';
+      flash({ key: `tab-draw:${sel}`, tone: 'error', clears: 'fix', at: 'threads', text: m, action: { label: 'Retry', run: () => { TH.pane = null; thDraw({ view: true }); } } });
+    } });
+    if (drawn) unflash('tab-draw:*');
+    askDraw();
+  }
   // a thread or a + draft shown in the panel wins on any filter: the card slot, not the Inbox
   const cur = sel === 'inbox' && !!thCurrent(), f = panelFilter(TH.th);
   // the Inbox (its feed, kit-713): shown on every filter while the panel is open (a closed panel keeps its boxes,
