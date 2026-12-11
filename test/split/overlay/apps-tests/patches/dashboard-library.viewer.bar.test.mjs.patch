@@ -1,5 +1,5 @@
 diff --git a/test/dashboard-library.viewer.bar.test.mjs b/test/dashboard-library.viewer.bar.test.mjs
-index 50d52daa02bc52d542975a243cb3a8fefef43d53..588b7c5d0b1e8084e9c048126a92977b685e9bd6 100644
+index c2a054c7decdc016eacdd5ec42962111d8303d36..588b7c5d0b1e8084e9c048126a92977b685e9bd6 100644
 --- a/test/dashboard-library.viewer.bar.test.mjs
 +++ b/test/dashboard-library.viewer.bar.test.mjs
 @@ -2,14 +2,14 @@ import { after, test } from 'node:test';
@@ -19,6 +19,15 @@ index 50d52daa02bc52d542975a243cb3a8fefef43d53..588b7c5d0b1e8084e9c048126a92977b
    await soon(`${frameIs(`/artifact/main/${VERS}/`)} && document.getElementById('av-title').textContent === ${JSON.stringify(VERS_TITLE)} && ${shown('av-pub')}`, 'the landed version in the viewer, with its tile');
    const m = await p.ev(`(() => { const r = (s) => document.querySelector(s).getBoundingClientRect(), bar = r('.av-bar');
      return { bar: bar.height, ver: r('#av-ver').height, badge: r('#av-kind').height, kind: document.getElementById('av-kind').matches('span.badge'), icon: !!document.querySelector('.av-bar > i.av-kind.icon-layout-dashboard:first-child'),
+@@ -102,7 +102,7 @@ test('the version pill: the versions, an earlier one read-only, Escape closes on
+   await p.click(cardTitle(VERS));
+   await soon(frameIs(`/artifact/wt/${VERS_WT}/${VERS}/`), 'the draft again');
+   await p.click('#av-ver');
+-  await soon(`!${LIST_OPEN} && flashState().list().some((e) => e.key === ${JSON.stringify(`versions:${VERS}`)} && e.text === 'Versions could not be read')`, 'the failure said, in a flash, the list closed');
++  await soon(`${LIST_OPEN} && document.getElementById('av-vers').textContent.includes('Versions could not be read')`, 'the failure said');
+   assert.equal(await p.ev('window.__versReads'), 2, 'a new open reads them again');
+   assert.deepEqual(await p.ev('window.__errors'), []);
+ });
 @@ -139,7 +139,12 @@ async function moreOpen(p, soon) {
  }
  
@@ -91,7 +100,7 @@ index 50d52daa02bc52d542975a243cb3a8fefef43d53..588b7c5d0b1e8084e9c048126a92977b
    await moreOpen(p, soon);
    assert.equal(await p.ev("document.querySelector('#av-more-menu [data-copy]').textContent"), 'Copy public link', 'afresh on opening');
    assert.deepEqual(await p.ev(ERRORS), []);
-@@ -293,18 +304,20 @@ test("a viewer tab off the box: ⋯'s Make public disabled, saying where publish
+@@ -293,22 +304,21 @@ test("a viewer tab off the box: ⋯'s Make public disabled, saying where publish
  
  test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) => {
    const { patch, ids } = libraryFixture();
@@ -113,9 +122,13 @@ index 50d52daa02bc52d542975a243cb3a8fefef43d53..588b7c5d0b1e8084e9c048126a92977b
 -  await go(`#library?p=${encodeURIComponent(`preview/${name}`)}`);
 +  await go(`#preview/${name}`);
    await soon(`document.querySelectorAll('#av-run button').length === 2`, 'Start and Stop');
+-  // a preview not offered here says so in a flash above the viewer (kit-739); let go, so the press's flash is the page zone's only one
+-  await soon(`flashState().list().find((x) => x.key === 'viewer:${name}')?.text === 'This preview is not offered here now'`, 'the preview\'s flash');
+-  await p.ev("(unflash('viewer:*'), true)");
    // refused: the error beside the buttons, the page's only element with that id, kept through polls
    // a press within a second of its coming up is refused with its words (kit-145); once it has settled, the same press goes
-@@ -335,20 +348,16 @@ test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) =>
+   const live = `(() => { const b = document.querySelector('${start}'); return !!b && performance.now() - avStep.press.last <= 250 && [...avStep.press.seen.values()].some((r) => r.el === b && avStep.settled(r)); })()`;
+@@ -338,20 +348,16 @@ test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) =>
    await soon(`document.getElementById('av-held')?.textContent === 'That moved just now. Press again in a second.' && !document.getElementById('av-held').hidden`, 'the press refused, with its words');
    assert.equal(await p.ev('window.__starts ?? 0'), 0, 'refused: nothing sent');
    await pressStart('Start is live');
