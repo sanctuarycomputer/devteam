@@ -138,8 +138,16 @@ export function fleetFixture(name, { home: ownHome = false } = {}) {
     g(['commit', '-qm', 'chore-log: log through now'], old);
     g(['push', '-q', 'origin', 'main'], old);
   };
-  // retried: a dashboard's child can still be writing its cache (run/cache) a moment after it stopped
-  const done = () => { spawnSync('tmux', ['kill-server'], { env: { ...process.env, TMUX_TMPDIR: tmuxDir } }); fs.rmSync(tmuxDir, { recursive: true, force: true }); if (!process.env.DEVTEAM_TEST_KEEP) fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); else console.log(`${name} fixture kept at ${base}`); };
+  // retried: a dashboard's child can still be writing its cache (run/cache) a moment after it stopped. The
+  // panes' processes are waited for after kill-server, up to 5 s: one that writes under the fixture as it
+  // exits on the hang-up (bash's ~/.bash_history, with a HOME of its own) would race the removal (kit-1529)
+  const done = () => {
+    const tenv = { ...process.env, TMUX_TMPDIR: tmuxDir };
+    const pids = (spawnSync('tmux', ['list-panes', '-a', '-F', '#{pane_pid}'], { env: tenv, encoding: 'utf8' }).stdout ?? '').split('\n').map(Number).filter((n) => n > 0);
+    spawnSync('tmux', ['kill-server'], { env: tenv });
+    const live = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+    for (const end = Date.now() + 5000; pids.some(live) && Date.now() < end;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    fs.rmSync(tmuxDir, { recursive: true, force: true }); if (!process.env.DEVTEAM_TEST_KEEP) fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); else console.log(`${name} fixture kept at ${base}`); };
   return { base, org, old, neu, home, env, run, ok, g, land, done };
 }
 
