@@ -368,6 +368,29 @@ test('D5h: a folder at the draft\'s path whose .git names a ticket\'s admin dir 
   } finally { F.done(); }
 });
 
+// kit-1532: the admin dir must be one of git's own (in the main checkout's .git/worktrees); a copy
+// elsewhere that names the folder back, and works, is still refused
+test('D5j: a folder at the draft\'s path whose .git names an admin dir outside .git/worktrees that names it back is refused before any fetch', () => {
+  const { F, head, admin, D, swapRun } = swapFixture('responder-draft-copied-admin');
+  try {
+    F.ok(F.rw, ['responder', 'draft', 'demo'], RESPONDER);
+    const was = head();
+    fs.renameSync(D, `${D}.aside`);
+    fs.mkdirSync(D);
+    const copy = path.join(F.base, 'admin-copy');
+    fs.cpSync(admin, copy, { recursive: true });
+    fs.writeFileSync(path.join(copy, 'gitdir'), `${path.join(D, '.git')}\n`);
+    fs.writeFileSync(path.join(copy, 'commondir'), `${path.dirname(path.dirname(admin))}\n`);
+    fs.writeFileSync(path.join(D, '.git'), `gitdir: ${copy}\n`);
+    assert.equal(F.g(['rev-parse', '--show-toplevel'], D), fs.realpathSync(D), 'the planted folder works as a worktree');
+    const r = swapRun('exit 0\n');
+    assert.deepEqual(head(), was, 'the ticket\'s worktree stays on its branch at its commit');
+    assert.notEqual(r.status, 0, `refused: ${r.out}`);
+    assert.match(r.err, REFUSED);
+    assert.ok(!r.swapped, 'refused before any fetch');
+  } finally { F.done(); }
+});
+
 test('D5i: after its second check the responder fetches nothing more, so a swap on a later fetch has none to ride, and the draft starts again from main', () => {
   const { F, w, head, D, swapRun } = swapFixture('responder-draft-swap-late');
   try {
