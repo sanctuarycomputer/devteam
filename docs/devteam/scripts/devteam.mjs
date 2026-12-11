@@ -33237,12 +33237,13 @@ const MOVES_CACHE = () => path.join(runPath('cache'), 'next-moves.json');
 // The running goals' moves as the last metrics run cached them, counted: stalled (stuck behind a
 // root, and those roots' ids) and waiting (a valid wait in line), for hello's pulse, machine status
 // and fleet status. null when there is no cache. Flags as moveFlag works them out again by age.
-// hello passes the cache it read (readMovesCache), so it reads the file once.
+// hello passes the cache it read (readMovesCache), so it reads the file once. A line stalled again
+// once its root's set-aside lapsed (moveFlag) names its lead root, the one that stalls it.
 function goalMoveCounts(c = readMovesCache()) {
   if (!Array.isArray(c?.moves)) return null;
   const ms = c.moves.filter((m) => isObj(m) && typeof m.since === 'string');
   const stalled = ms.filter((m) => moveFlag(m).flag === 'stalled');
-  const roots = [...new Set(stalled.flatMap((m) => { const r = Array.isArray(m.chain?.roots) ? m.chain.roots.filter((x) => x?.stuck).map((x) => String(x.id)) : []; return r.length ? r : typeof m.via === 'string' ? [m.via.replace(/^ticket:/, '')] : []; }))].sort();
+  const roots = [...new Set(stalled.flatMap((m) => { const rs = Array.isArray(m.chain?.roots) ? m.chain.roots : null; const r = (rs ?? []).filter((x) => x?.stuck).map((x) => String(x.id)); return r.length ? r : rs?.length ? [String(rs[0].id)] : typeof m.via === 'string' ? [m.via.replace(/^ticket:/, '')] : []; }))].sort();
   return { stalled: stalled.length, waiting: ms.filter((m) => moveFlag(m).flag === 'waiting').length, roots };
 }
 // High findings nobody has acted on: open (not acked) for longer than two ticks (tick_minutes, so 30

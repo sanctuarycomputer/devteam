@@ -273,6 +273,8 @@ test('next-moves: a broken copy fails the checker, one per rule', () => {
     ['covered-by', set(goal, (m) => { m.covered_by = [{ subject: '*' }]; })],
     ['quiet', set(goal, (m) => { m.quiet = 'nap'; })],
     ['via', set(goal, (m) => { m.via = 'feature:x'; })],
+    ['set-aside', set(goal, (m) => { m.flag = 'waiting'; m.rung = 0; m.set_aside = { flag: 'stalled', rung: 2, words: 'w', kind: 'move-owed', reason: 'r', until: m.since, since: m.since }; })],
+    ['set-aside', set(goal, (m) => { m.set_aside = { flag: 'stalled', rung: 2, words: 'w', kind: 'move-stalled', reason: 'r', until: m.since, since: m.since }; })],
     ['via', set(goal, (m) => { m.via = 'thread:t-20261118-120000000-owner'; })],
     ['wait-extra', set(goal, (m) => { m.wait = waiting().wait; })],
     ['wait-shape', set(waiting, (m) => { m.wait.causes = []; })],

@@ -224,6 +224,7 @@ test('a line behind a set-aside root: once the ack lapses, the cache reads it as
     lapse(until);
     assert.equal(goalMove(P, GL).flag, 'stalled', 'fresh: stalled behind the root');
     assert.deepEqual(cached(), fresh(), 'lapsed');
+    assert.deepEqual(hello(P).goal_moves.roots, ['ch-41-root'], 'the line names its root as the stuck one');
   });
 
   await t.test('the root only owed: an old line behind it stays a valid wait from the cache too', () => {
