@@ -61047,7 +61047,9 @@ function threadSessionUp(name, target = tmuxTarget(name)) {
   try {
     const at = fs.statSync(path.join(runDir, 'prompts', `${name}.txt`)).mtimeMs;
     if (!(Date.now() - at < SESSION_HOLD_MAX_MS)) return false;
-    try { if (fs.statSync(sessionExitFile(name)).mtimeMs >= at - 1000) return false; } catch {}
+    // the mark names the launch it ends (its prompt file's mtime): another launch's is ignored, however
+    // late it was written (kit-1273); an empty one (an older kit's launch line) keeps the 1 s slack
+    try { const mark = fs.readFileSync(sessionExitFile(name), 'utf8').trim(); if (mark ? mark === String(at) : fs.statSync(sessionExitFile(name)).mtimeMs >= at - 1000) return false; } catch {}
     return 'starting';
   } catch { return false; }
 }
@@ -61243,6 +61245,7 @@ function startThreadSession(t, { resume = null } = {}) {
         fs.mkdirSync(path.dirname(sessionExitFile(name)), { recursive: true });
         const promptFile = path.join(runDir, 'prompts', `${name}.txt`);
         fs.writeFileSync(promptFile, `${sessionPrompt(t)}\n`);
+        const launchId = String(fs.statSync(promptFile).mtimeMs);
         let fresh = false;
         if (!tmux(['has-session', '-t', `=${session}`])) { fresh = sh('tmux', ['new-session', '-d', '-s', session, '-n', name, '-c', wt], { env: tmuxServerEnv() }) !== null; if (!fresh) return { problem: 'could not start tmux' }; }
         if (!fresh && !threadSessionWindows().has(name)) tmux(['new-window', '-d', '-t', `=${session}`, '-n', name, '-c', wt]);
@@ -61253,9 +61256,10 @@ function startThreadSession(t, { resume = null } = {}) {
         let cmd = threadSessionCommand(s, again);
         // Claude Code by its name or its path: its policy (deny rules, the stop hook) travels with the launch
         if (/^(?:\S*\/)?claude(\s|$)/.test(cmd ?? '')) cmd = cmd.replace(/^((?:\S*\/)?claude)/, `$1 --settings '${claudePolicy(name, { ...s, worker_denied_commands: [...(s.worker_denied_commands ?? []), ...SESSION_DENIED] }, mb, { stopHook: true })}'`);
-        // the agent's end marks its exit file (any shell: `;` and `true >` are everywhere), so a crash
-        // right after launch reads as ended at once, not as starting (threadSessionUp)
-        if (!typeNow(target, `${sessionMarkerPrefix()}${cmd} ${shq(promptPointer(promptFile))}; true > ${shq(sessionExitFile(name))}`)) return { problem: `could not start the agent in ${session}:${name}` };
+        // the agent's end marks its exit file with this launch's id (any shell: `;` and `echo >` are
+        // everywhere), so a crash right after launch reads as ended at once, not as starting, and the
+        // previous launch's late mark never ends this one (threadSessionUp)
+        if (!typeNow(target, `${sessionMarkerPrefix()}${cmd} ${shq(promptPointer(promptFile))}; echo ${shq(launchId)} > ${shq(sessionExitFile(name))}`)) return { problem: `could not start the agent in ${session}:${name}` };
         fs.mkdirSync(path.dirname(sessionLaunchedFile(name)), { recursive: true });
         fs.writeFileSync(sessionLaunchedFile(name), `${nowIso()}\n`);
         appendLog({ type: 'act', class: 'worker-slots', what: `${again ? 'resumed' : 'made'} session ${name} in ${session}:${name} at ${wt}`, refs: [t], reversible: true }, 'supervisor');
