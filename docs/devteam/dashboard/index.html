@@ -1489,6 +1489,9 @@ try {
   .row-inline > .cb-row { flex: 1 1 260px; margin-top: 0; }
   .tl-compose > .row-inline { margin-top: 2px; }
   .tl-chip { display: flex; gap: 6px; align-items: baseline; padding: 2px 0; overflow-wrap: anywhere; }
+  /* IT-2: the thread's session's state, beside its title */
+  .tl-badge { margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--well); color: var(--fg-2); white-space: nowrap; }
+  .tl-badge[data-state="asking"] { color: var(--fg); box-shadow: inset 0 0 0 1px var(--fg-2); }
   .tl-ready > .cb-row { margin-top: 4px; }
 /* compound-box-css end */
 /* css-goals start */
@@ -13440,7 +13443,7 @@ function tFrameOn(s, stage) {
 // about it. It lives in #tl, outside <main>, which the 10 s refresh rebuilds, so a card, its draft and
 // the dock keep their state. Its window listeners in the capture phase are registered here, before
 // the page's own (PRESSED below), so a click it takes reaches nothing else.
-const TL = { retry: null, chipFor: null, chipOff: new Set(), chipSeen: new Map(), chipHold: new Map(), chipPick: new Map(), chipSig: '', threads: [], raw: [], pend: [], pane: false, open: null, draft: null, hit: null, pin: false, via: null, swallowUntil: 0, typed: {}, sig: '', polling: null, seq: 0, have: 0, openAt: -1, polled: false, busy: false, resolving: false, readyKey: '', acts: '', pressed: null, route: null, prompts: [] };
+const TL = { retry: null, chipFor: null, chipOff: new Set(), chipSeen: new Map(), chipHold: new Map(), chipPick: new Map(), chipSig: '', threads: [], raw: [], pend: [], pane: false, open: null, draft: null, hit: null, pin: false, via: null, swallowUntil: 0, typed: {}, sig: '', polling: null, seq: 0, have: 0, openAt: -1, polled: false, busy: false, resolving: false, readyKey: '', acts: '', pressed: null, route: null, prompts: [], sessions: null, spot: null };
 const tlEl = (id) => document.getElementById(id);
 // The layer's own: #tl and the Threads panel (a press there held, its focus leaving redraws it, its clicks
 // let through the Shift-point capture, no pin over it, its fields hold no page redraw), except the panel's
@@ -13571,6 +13574,17 @@ for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click',
 // A subject with an open thread opens that thread instead (kit-97): one per subject, by tKey, as the kit
 // refuses a second (subjectKey); a Settings or suggestion row by its view alone, wherever on it (spec §8).
 function tlStart(hit) {
+  // IT-2: an artifact's or a preview's element shift-clicked while a thread with a session of its own is open re-points
+  // that thread (the composer's spot chip), wherever the element is; one that has its own open thread is linked from
+  // the chip. With no session (owner_sessions off), a new thread as before.
+  const cur = TL.open ? TL.threads.find((t) => t.id === TL.open && t.status === 'open' && !String(t.id).startsWith('pending-')) : null;
+  if (cur && TL.sessions && cur.id in TL.sessions && ['artifact', 'preview'].includes(hit.subject.kind)) {
+    const sk = tKey(tFit(hit.subject));
+    const has = TL.threads.find((t) => t.id !== cur.id && t.status === 'open' && t.subject && sk !== null && tKey(t.subject) === sk)?.id ?? null;
+    TL.spot = { thread: cur.id, subject: tFit(hit.subject), has };
+    tlDraw();
+    return void tlEl('tl-c-text')?.focus();
+  }
   const key = hit.subject.kind === 'page' ? parseSettingView(hit.subject.view) ?? parseSuggView(hit.subject.view) : null;
   const k = tKey(tFit(hit.subject));
   const had = TL.threads.find((t) => t.status === 'open' && t.subject && ((k !== null && tKey(t.subject) === k) || (key !== null && t.subject.kind === 'page' && t.subject.view === hit.subject.view)));
@@ -13894,9 +13908,9 @@ function tArtFpNow(s) {
 }
 // The card: its head, then the chat, then the bar at its foot (kit-714): the bar's head (the state line, Resolve or
 // Reopen at its top right), the resolve side (#tl-c-ready) or the reply box, and the error line both sides share.
-const tlCardFrame = () => `<div class="tl-head"><button type="button" class="linkish" id="tl-c-nr" hidden></button><span class="tl-title" id="tl-c-title"></span><span class="grow"></span><button type="button" class="ghost" data-tl-close aria-label="Close">×</button></div>
+const tlCardFrame = () => `<div class="tl-head"><button type="button" class="linkish" id="tl-c-nr" hidden></button><span class="tl-title" id="tl-c-title"></span><span class="tl-badge small" id="tl-c-badge" hidden></span><span class="grow"></span><button type="button" class="ghost mini" data-tl-term hidden title="This thread's agent, in its own terminal">Terminal</button><button type="button" class="ghost" data-tl-close aria-label="Close">×</button></div>
   <div id="tl-c-ask"></div><div id="tl-c-ctx"></div><div class="tl-turns" id="tl-c-turns"></div>
-  <div class="tl-compose tl-bar" id="tl-c-bar"><div class="tl-bar-h"><div class="tl-st small muted"><span id="tl-c-state" role="status" aria-live="polite"></span></div><span id="tl-c-prop" class="tl-prop" hidden>An outcome is proposed</span><span id="tl-c-acts"></span></div><div id="tl-c-ready"></div><div id="tl-c-chip"></div><div class="tl-reply">${compoundBox({ key: '', field: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>', button: '<button type="button" data-tl-send>Send</button>' })}</div><div class="row-inline"><span class="small dim" id="tl-c-bytes"></span><span class="grow"></span><span class="err" id="e-tl"></span></div></div>`;
+  <div class="tl-compose tl-bar" id="tl-c-bar"><div class="tl-bar-h"><div class="tl-st small muted"><span id="tl-c-state" role="status" aria-live="polite"></span></div><span id="tl-c-prop" class="tl-prop" hidden>An outcome is proposed</span><span id="tl-c-acts"></span></div><div id="tl-c-ready"></div><div id="tl-c-spot"></div><div id="tl-c-chip"></div><div class="tl-reply">${compoundBox({ key: '', field: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>', button: '<button type="button" data-tl-send>Send</button>' })}</div><div class="row-inline"><span class="small dim" id="tl-c-bytes"></span><span class="grow"></span><span class="err" id="e-tl"></span></div></div>`;
 // The card's head: its subject as one card (sjCard, kit-717), or with no subject one plain line (its title, the note).
 // Every value escaped: a subject's text is data, the log's (or, in a later kit's viewers, the page's).
 function tlCtx(s, title, note) {
@@ -14360,6 +14374,7 @@ function tlCard() {
   card.hidden = false;
   tlCardBody(t);
   tlChipDraw(t);
+  tlSessionDraw(t);
   tlPlaceCard(t);
   // the composer had the focus when a rebuild took the card away (a forced redraw under it): it has it again
   if (lost && TL.cardFocus && document.activeElement !== tlEl('tl-c-text')) tlEl('tl-c-text')?.focus({ preventScroll: true });
@@ -14436,6 +14451,37 @@ document.addEventListener('click', (e) => {
   const t = TL.open ? TL.threads.find((x) => x.id === TL.open) : null;
   if (id) TL.chipSeen.delete(`${tChipKey(t)}|${id}`);
   tlChipDraw(t);
+});
+// IT-2 (interactive threads, Pointing): the thread's own session. Its state badge, from /api/threads' sessions (the
+// hello's look, every 10 s): not started; live as starting, working, waiting on you or plain; asleep; closed. Its
+// Terminal button, while it is live (asleep it has no pane and takes no keys): the panel's Terminal tab on it. And
+// the spot chip over the reply box: an element shift-clicked while the thread is open (tlStart) re-points it, sent
+// with the next words as the turn's spot; × takes it off; one with its own open thread links to it.
+const T_BADGE = { none: 'not started', starting: 'live · starting', working: 'live · working', asking: 'live · waiting on you', live: 'live', asleep: 'asleep' };
+function tlSessionDraw(t) {
+  const badge = tlEl('tl-c-badge'), term = tlEl('tl-card')?.querySelector('[data-tl-term]'), spot = tlEl('tl-c-spot');
+  if (!badge || !term || !spot) return;
+  const named = t && !String(t.id).startsWith('pending-');
+  // the panel's This thread tab, once opened, is the open thread's: another thread's card moves it there, so its
+  // keys never go to a thread no longer open
+  if (named && TERM.sessionT && TERM.sessionT !== t.id) termSessionOf(t.id);
+  const st = !named || !TL.sessions ? null : t.status === 'resolved' ? 'closed' : TL.sessions[t.id] ?? null;
+  const words = st === 'closed' ? 'closed' : T_BADGE[st] ?? '';
+  if (badge.textContent !== words) badge.textContent = words;
+  badge.hidden = !words;
+  badge.dataset.state = st ?? '';
+  term.hidden = !['starting', 'working', 'asking', 'live'].includes(st) || !!VIEWER || termTabsOff();
+  const sp = named && TL.spot?.thread === t.id ? TL.spot : null;
+  const html = sp ? `<div class="tl-chip small" data-tl-spot><span class="muted">Pointing at</span> <b>${esc(sjLine(sp.subject))}</b>${sp.has ? ` <a href="#" class="linkish" data-tl-spot-thread="${esc(sp.has)}">its own thread</a>` : ''} <button type="button" class="ghost mini" data-tl-spot-off aria-label="Take the spot off: your words won't point at it" title="Take the spot off: your words won't point at it">×</button></div>` : '';
+  if (spot.dataset.sig !== html) { spot.dataset.sig = html; spot.innerHTML = html; }
+}
+// a spot's one line: what it is, never the page's own words but its tag (the kind and the slug or name, and where)
+const sjLine = (s) => (s?.kind === 'artifact' ? `${s.slug}${s.path && s.path !== 'index.html' ? ` / ${s.path}` : ''}` : `${s?.name ?? ''}${s?.route ? ` ${s.route}` : ''}`) + (s?.anchor?.tag ? ` · ${s.anchor.tag}` : '');
+document.addEventListener('click', (e) => {
+  if (e.target.closest?.('[data-tl-spot-off]')) { TL.spot = null; return void tlDraw(); }
+  const go = e.target.closest?.('[data-tl-spot-thread]');
+  if (go) { e.preventDefault(); return void tlOpen(go.dataset.tlSpotThread); }
+  if (e.target.closest?.('[data-tl-term]') && TL.open) { termSessionOf(TL.open); thGo({ th: 'session', focus: true }); }
 });
 function tlDraw() { tlMarkRow(); tlCard(); thDraw(); tlPins(); avNotes.draw(); askDraw(); presHere(); }
 // The open thread's Settings row is marked (.tl-marked) while its card is open: Settings draws the mark.
@@ -14546,6 +14592,8 @@ async function tlRefresh() {
     TL.sup = { checked: typeof j.supervisor?.checked === 'string' ? j.supervisor.checked : null, undelivered: Array.isArray(j.supervisor?.undelivered) ? j.supervisor.undelivered : [] };
     // the sessions holding a thread's newest turn, for the card's line: a map, else none
     TL.working = j.working && typeof j.working === 'object' && !Array.isArray(j.working) ? j.working : {};
+    // IT-2: each open thread's own session's state (the badge), null with owner_sessions off
+    TL.sessions = j.sessions && typeof j.sessions === 'object' && !Array.isArray(j.sessions) ? j.sessions : null;
     askSet(j.supervisor?.question);
     // the workers' and planners' sessions at a permission prompt: red questions, answered in their terminals
     TL.prompts = Array.isArray(j.supervisor?.prompts) ? j.supervisor.prompts.filter((x) => x && typeof x.window === 'string') : [];
@@ -14682,12 +14730,14 @@ function tlSend() {
   // (round 20: and the same question picked; the server refuses an id sent with other words or another pick)
   // (round 21, final Q's N1 and N2: and the same files, and for a new thread the same card: its draft's key and
   // subject, so a Yes typed into another card's new thread is a Send of its own; the server binds both too)
-  const rk = t ? t.id : `new|${key ?? ''}|${JSON.stringify(draft?.subject ?? null)}`;
+  const rk = t ? `${t.id}|${JSON.stringify(named && !resolved && TL.spot?.thread === t.id ? TL.spot.subject : null)}` : `new|${key ?? ''}|${JSON.stringify(draft?.subject ?? null)}`;
   const pick = tAnswering(chip).answering ?? null;
   const fk = JSON.stringify(files.map((f) => [f?.name ?? '', f?.path ?? '', f?.bytes ?? null]));
   const client = TL.retry && TL.retry.key === rk && TL.retry.text === text && TL.retry.pick === pick && TL.retry.files === fk ? TL.retry.client : tClientId();
   TL.retry = null;
-  const sent = { ...(files.length ? { files } : {}), ...(named ? tShown(t) : {}), ...tAnswering(chip), client };
+  // IT-2: the spot chip's, on a say into this thread: the turn's spot, taken off the chip once sent
+  const spot = named && !resolved && TL.spot?.thread === t.id ? TL.spot.subject : null;
+  const sent = { ...(files.length ? { files } : {}), ...(named ? tShown(t) : {}), ...tAnswering(chip), ...(spot ? { spot } : {}), client };
   const p = { thread: t ? t.id : `pending-${++tlFresh}`, real: named ? t.id : null, turn: tPendingTurn(words, new Date().toISOString(), files), had: t ? tHad(t, words) : 0, fresh: t ? null : { title: draft?.title || tLine(text || files[0].name, T_TITLE_MAX), subject: draft?.subject || null }, confirmed: false };
   if (t && !named) p.firstOf = TL.pend.find((x) => x.fresh && tPendId(x) === t.id);
   // a new note on the artifact shown goes with the frame it was made in (kit-145), within the server's bounds (kit-147)
@@ -14713,6 +14763,8 @@ function tlSend() {
       // fix 18 (final K F3): the chip is held while the words are on their way, spent only once the server takes
       // them; a new thread's chip state goes with it to its pending id
       tlChipHeld(t, chip);
+      // IT-2: the spot goes with these words; a refused send gives it back (undo)
+      if (spot) TL.spot = null;
       if (!t) tlChipMove('new', p.thread);
       if (!t) { TL.draft = null; TL.open = p.thread; TL.openAt = TL.seq; }
       // a + draft in the panel becomes its thread in the URL once the threads have it (thAdopt); so does a draft in a
@@ -14727,6 +14779,7 @@ function tlSend() {
       // a refused send gives the chip back with the words (final K F3): a new thread's state back under new
       if (!t) tlChipMove(p.thread, 'new');
       tlChipBack(t ? t.id : 'new');
+      if (spot && !TL.spot) TL.spot = { thread: t.id, subject: spot, has: null };
       TL.retry = { key: rk, text, client, pick, files: fk };
       if (TH.adopt === p.thread || (p.real && TH.adopt === p.real)) TH.adopt = null;
       TL.pend = TL.pend.filter((x) => x !== p);
@@ -14921,8 +14974,8 @@ function tlPinsInto(box, pins, held) {
 const TH = { th: null, t: null, i: null, tabs: null, pane: null, focus: null, focusRow: null, opened: null, adopt: null, ask: null, front: false, lesson: null };
 // the panel's th values (dashboard-shell@4): the Inbox filter's four, the terminal's two, and open, read as threads
 // (an old link or a remembered panel carries it, and the card openers still write it)
-const TH_LISTS = ['open', 'resolved', 'inbox', 'questions', 'threads', 'supervisor', 'shell'];
-const TH_TITLES = { supervisor: "The supervisor's own terminal", shell: "A shell at the project's root, in its own window" };
+const TH_LISTS = ['open', 'resolved', 'inbox', 'questions', 'threads', 'supervisor', 'shell', 'session'];
+const TH_TITLES = { supervisor: "The supervisor's own terminal", shell: "A shell at the project's root, in its own window", session: "The open thread's own agent, in its own terminal" };
 // An open thread's one state, by kit-84's rule (the hub's threads: { you, waiting, ready }), so the button
 // here and the hub's tab agree: ready to accept, else your move (the supervisor spoke last, or no turns),
 // else waiting on the supervisor. The owner's pending presses are laid over TL.threads, so a send moves it.
@@ -15007,7 +15060,7 @@ function thListHtml() {
 /* th-tab-wiring start */
 threadsTabs.register({ id: 'inbox', label: 'Inbox', render: (el) => { el.innerHTML = inboxPaneHtml(); } });
 // Terminal (kit-614, terminal@1): Supervisor | Shell, then the shown one's box, drawn by #term-js; disabled in the /view/ tab
-threadsTabs.register({ id: 'terminal', label: 'Terminal', disabled: !!VIEWER, render: (el) => { const w = isTermTab(TH.th) ? TH.th : 'supervisor'; el.innerHTML = termBarHtml(w); termRender(w, $('th-term')); } });
+threadsTabs.register({ id: 'terminal', label: 'Terminal', disabled: !!VIEWER, render: (el) => { const w = isTermTab(TH.th) && (TH.th !== 'session' || TERM.sessionT) ? TH.th : 'supervisor'; el.innerHTML = termBarHtml(w); termRender(w, $('th-term')); } });
 // The button: its thread count (none with no open thread) and its words, each written only when it changed,
 // so a press on it survives every poll. #tt-peek copies its content, label and title.
 function thButton() {
@@ -15054,7 +15107,8 @@ function thDraw({ view = false } = {}) {
   // the pane by its tab, its th and its HTML (the box Terminal moves in isn't HTML), so any change of th redraws it
   let html = '';
   try { html = sel === 'terminal' ? termBarHtml(TH.th) : inboxPaneHtml(); } catch (e) { console.error(e); html = `error: ${e}`; }
-  const key = `${sel}:${TH.th}:${html}`;
+  // (and This thread's by the thread it shows: another thread's card moves it, IT-2)
+  const key = `${sel}:${TH.th}:${TH.th === 'session' ? TERM.sessionT : ''}:${html}`;
   if (key !== TH.pane && (view || !tlHeld(pane))) { TH.pane = key; threadsTabs.render(sel, pane); askDraw(); }
   // a thread or a + draft shown in the panel wins on any filter: the card slot, not the Inbox
   const cur = sel === 'inbox' && !!thCurrent(), f = panelFilter(TH.th);
@@ -15964,8 +16018,8 @@ function panelNow() {
 // Terminal's pane head: Supervisor | Shell, a sub tab bar (role=tablist, arrow keys), each tab with its data-thf hook
 // (thFocus('thf') finds it) and its title; then the tab panel the shown one's box is moved into (termRender).
 function termBarHtml(sel) {
-  const tabs = [{ id: 'supervisor', label: 'Supervisor' }, { id: 'shell', label: 'Shell' }];
-  const bar = tabBar({ tabs, selected: sel, panel: 'th-term', size: 'sub' }).replace(/ data-tab="(supervisor|shell)"/g, (m, id) => ` data-tab="${id}" data-thf="${id}" title="${escHtml(TH_TITLES[id])}"`);
+  const tabs = [{ id: 'supervisor', label: 'Supervisor' }, { id: 'shell', label: 'Shell' }, ...(TERM.sessionT ? [{ id: 'session', label: 'This thread' }] : [])];
+  const bar = tabBar({ tabs, selected: sel, panel: 'th-term', size: 'sub' }).replace(/ data-tab="(supervisor|shell|session)"/g, (m, id) => ` data-tab="${id}" data-thf="${id}" title="${escHtml(TH_TITLES[id])}"`);
   return `<div class="th-filter th-term-bar">${bar}</div>${tabPanel({ panel: 'th-term', tabs, selected: sel }, '')}`;
 }
 // the pins on the Inbox's cards placed again with the page's scroll under Questions too (as under th=inbox), TH synced first (thSync, as every handler that compares with TH.th)
@@ -16762,15 +16816,26 @@ const TERM_LIB = {
   js: 'https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js', jsSri: 'sha384-M169f14mRZOXm3hD/v2Ti0ThIT/RnAQagXA9nlE15yHAtrW19gdePJh/HaTzUOe/',
   css: 'https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css', cssSri: 'sha384-8Xk9wy/gzEDUKrXtrmCFa2bBuK3BpjpDuL/p0SeKQX19Khl/M+lHOgD/CyYf7efP',
 };
-const TERM_IDS = ['supervisor', 'shell'];
+// IT-2 (terminal@1.1): session, the open thread's own session's pane (TERM.sessionT's), session:<t> to the server
+const TERM_IDS = ['supervisor', 'shell', 'session'];
 const isTermTab = (id) => TERM_IDS.includes(id);
+const termWhich = (w) => (w === 'session' ? `session:${TERM.sessionT}` : w);
 // The poll (design, Polling): 150 ms; a read over 300 ms doubles it up to 2 s, a fast one brings it back; 5 s while
 // the supervisor isn't running. A key post carries at most 4096 bytes; a body over 100 KB is refused here.
 const TERM_MS = { every: 150, slow: 300, most: 2000, gone: 5000 };
 const TERM_DATA_MAX = 4096, TERM_BODY_MAX = 102400;
 const TERM_WIDE_KEY = 'devteam.threads.wide';
 const termPageId = () => { const a = new Uint8Array(18); crypto.getRandomValues(a); return btoa(String.fromCharCode(...a)).replace(/\+/g, '-').replace(/\//g, '_'); };
-const TERM = { token: null, why: null, pending: !VIEWER, asked: 0, page: termPageId(), hubHidden: false, hubOrigin: null, lib: null, shown: null, tabs: {} };
+const TERM = { token: null, why: null, pending: !VIEWER, asked: 0, page: termPageId(), hubHidden: false, hubOrigin: null, lib: null, shown: null, tabs: {}, sessionT: null, sessionSeq: {} };
+// IT-2: the session tab shows thread t's session; another thread's starts afresh (its screen, its posts' seq)
+// (each thread's keys keep their own seq for this page, so going back to one never sends a seq the server took)
+function termSessionOf(t) {
+  if (TERM.sessionT === t) return;
+  const s = TERM.tabs.session;
+  if (s) { TERM.sessionSeq[TERM.sessionT] = s.seq; clearTimeout(s.timer); s.term?.dispose?.(); s.box?.remove(); delete TERM.tabs.session; }
+  TERM.sessionT = t;
+  termTab('session').seq = TERM.sessionSeq[t] ?? 0;
+}
 // One tab's state: the last screen and its etag, the poll's interval and timer, the posts (seq, the one in flight,
 // the queue), whether this page's own last taken post left the owner's line open (own: 'open' | 'done' | null), the
 // last error, whether its box is on screen (seen), and Shell's open (opened: posted once; live: was ever live).
@@ -16840,7 +16905,7 @@ function termRender(w, el) {
     s.box = document.createElement('div');
     s.box.className = 'term-box';
     s.box.dataset.term = w;
-    s.box.innerHTML = `<div class="term-bar"><span class="where">${w === 'supervisor' ? "The supervisor's terminal" : "Shell at the project's root"}</span><span class="live off" data-term-live><i class="dot" aria-hidden="true"></i><span></span></span></div><div class="term-state" hidden></div><div class="term-wrap"><div class="term-screen"></div><pre class="term-plain" hidden></pre></div><div class="term-ask" hidden role="group" aria-label="Paste"></div><div class="term-hint small muted" aria-live="polite"></div>`;
+    s.box.innerHTML = `<div class="term-bar"><span class="where">${w === 'supervisor' ? "The supervisor's terminal" : w === 'session' ? "This thread's agent" : "Shell at the project's root"}</span><span class="live off" data-term-live><i class="dot" aria-hidden="true"></i><span></span></span></div><div class="term-state" hidden></div><div class="term-wrap"><div class="term-screen"></div><pre class="term-plain" hidden></pre></div><div class="term-ask" hidden role="group" aria-label="Paste"></div><div class="term-hint small muted" aria-live="polite"></div>`;
     s.box.addEventListener('click', (e) => termClick(w, e));
     new IntersectionObserver((es) => { for (const e of es) s.seen = e.isIntersecting; termSync(); }).observe(s.box);
   }
@@ -16849,7 +16914,7 @@ function termRender(w, el) {
 }
 // Live: polled, typed into. Only the shown tab, only while the page is visible, its box on screen, and the hub hasn't
 // said its frame is hidden; never without a token or with the tabs refused.
-const termLive = (w) => !VIEWER && TERM.shown === w && document.visibilityState === 'visible' && termTab(w).seen && !TERM.hubHidden && !!TERM.token;
+const termLive = (w) => !VIEWER && TERM.shown === w && document.visibilityState === 'visible' && termTab(w).seen && !TERM.hubHidden && !!TERM.token && (w !== 'session' || !!TERM.sessionT);
 // Which tab is shown (thDraw's, null for none): the + hidden and Wide shown on a terminal tab, the shown tab's poll
 // started, every other one stopped.
 function termSync(shown = TERM.shown) {
@@ -16857,7 +16922,8 @@ function termSync(shown = TERM.shown) {
   TERM.shown = shown;
   const root = document.documentElement;
   root.classList.toggle('th-term', !!shown);
-  root.classList.toggle('th-wide', !!shown && termWide());
+  // a thread's session is 100 columns wide (terminal@1.1 §10): its view always takes the wide panel
+  root.classList.toggle('th-wide', !!shown && (termWide() || shown === 'session'));
   termWideButton();
   for (const w of TERM_IDS) {
     const s = termTab(w);
@@ -16882,7 +16948,7 @@ async function termRead(w) {
   const opens = s.opens ?? 0;
   const t0 = performance.now();
   let r = null;
-  try { r = await fetch(`/api/term/${w}/screen`, { cache: 'no-store', headers: s.etag ? { 'if-none-match': `"${s.etag}"` } : {} }); } catch { r = null; }
+  try { r = await fetch(`/api/term/${termWhich(w)}/screen`, { cache: 'no-store', headers: s.etag ? { 'if-none-match': `"${s.etag}"` } : {} }); } catch { r = null; }
   const took = performance.now() - t0;
   let j = null;
   if (r && r.status !== 304) j = await r.json().catch(() => null);
@@ -17077,6 +17143,8 @@ function termPaint(w) {
   const sc = s.screen;
   if (w === 'shell' && sc?.state === 'gone' && s.live) return void state('<h3>The shell ended.</h3><button type="button" data-term-newshell>Open a new shell</button>', 'ended');
   if (w === 'shell' && s.openErr) return void state(`<p>${esc(s.openErr)}</p><button type="button" data-term-newshell>Try again</button>`, 'not open');
+  // IT-2: a thread's session asleep, starting or closed has no pane, and takes no keys
+  if (w === 'session' && sc?.state === 'gone') return void state(`<h3>This thread's agent isn't running.</h3><p>${TL.sessions?.[TERM.sessionT] === 'asleep' ? "It is asleep: your next message in the thread wakes it." : "It starts with your next message in the thread."}</p>`, 'not running');
   if (w === 'supervisor' && sc?.state === 'gone') {
     const box = hostHere(location, pageHello(location)?.name)?.box;
     return void state(`<h3>The supervisor isn't running.</h3><p>To bring it back, run this in a terminal on this machine:</p><code>node docs/devteam/scripts/devteam.mjs recover</code>${box ? `<p><a class="linkish" data-term-terminal href="${esc(`${location.protocol}//${box}/#terminal`)}" target="_top">Open the Terminal page</a></p>` : ''}`, 'not running');
@@ -17146,7 +17214,7 @@ function termKeys(w, bytes) {
 function termPaste(w, text) {
   const s = termTab(w);
   if (!termKeysOn(w)) return;
-  if (termBytes(JSON.stringify({ which: w, pane: s.screen.pane, page: TERM.page, seq: s.seq + 1, paste: text, token: TERM.token })).length > TERM_BODY_MAX) { s.err = 'That paste is too large to send in one piece, so nothing was sent.'; return void termHint(w); }
+  if (termBytes(JSON.stringify({ which: termWhich(w), pane: s.screen.pane, page: TERM.page, seq: s.seq + 1, paste: text, token: TERM.token })).length > TERM_BODY_MAX) { s.err = 'That paste is too large to send in one piece, so nothing was sent.'; return void termHint(w); }
   const n = text.split(/\r\n|\r|\n/).length;
   if (n < 2) { s.queue.push({ paste: text }); return void termPump(w); }
   s.ask = { text, n };
@@ -17162,9 +17230,9 @@ async function termPump(w) {
   if (s.inflight || !s.queue.length) return;
   const item = s.queue.shift();
   s.inflight = true;
-  const body = { which: w, pane: item.pane ?? s.screen?.pane, page: TERM.page, seq: ++s.seq, ...(item.data ? { data: termHex(item.data) } : { paste: item.paste }), token: TERM.token };
+  const body = { which: termWhich(w), pane: item.pane ?? s.screen?.pane, page: TERM.page, seq: ++s.seq, ...(item.data ? { data: termHex(item.data) } : { paste: item.paste }), token: TERM.token };
   let r = null, j = null;
-  try { r = await fetch(`/api/term/${w}/keys`, { method: 'POST', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); j = await r.json().catch(() => null); } catch { r = null; }
+  try { r = await fetch(`/api/term/${termWhich(w)}/keys`, { method: 'POST', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); j = await r.json().catch(() => null); } catch { r = null; }
   s.inflight = false;
   if (r?.ok && j?.v === 1) {
     if (j.taken) { const b = item.data; s.own = b && (b[b.length - 1] === 0x0d || b[b.length - 1] === 0x03) ? 'done' : 'open'; }

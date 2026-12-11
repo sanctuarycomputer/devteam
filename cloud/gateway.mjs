@@ -345,8 +345,8 @@ export function ownerSettingSignature(privateKeyPem, port, body, ts = Date.now()
 }
 // The same for the owner's own turn in one of an instance's threads (/api/thread-say, /api/thread-new;
 // interactive threads IT-1): its own name, and the signer's role in the signed bytes, so the proof the
-// kit keeps on the turn line says whose press it was. Signed only for the box's owner; anyone else's
-// turn goes on unsigned.
+// kit keeps on the turn line says whose press it was (IT-2: and the route, `route:thread-say` and so on,
+// as a field). Signed only for the box's owner; anyone else's turn goes on unsigned.
 // fields: lines a later ticket binds into the signed bytes after the role (IT-3's `merge:<pr> <sha>`),
 // one per line; none, the default, signs the v1 bytes unchanged
 export function ownerTurnSignature(privateKeyPem, port, body, ts = Date.now(), nonce = b64u(crypto.randomBytes(24)), fields = []) {
@@ -2955,10 +2955,10 @@ export function createGateway(opts = {}) {
   // The body is read whole (it is small) so its hash is what is signed; whatever signature headers
   // the browser sent are replaced.
   const SIGNED_POSTS = { '/api/pane-answer': paneSignature, '/api/owner-setting': ownerSettingSignature };
-  // The owner's own turns (IT-1): signed for the box's owner alone; anyone else's go on unsigned (with
+  // The owner's own turns (IT-1; IT-2: a reopen's words too): signed for the box's owner alone; anyone else's go on unsigned (with
   // whatever signature headers they sent dropped, as upstreamHeaders drops them on every request), and
   // the kit keeps such a turn as unsigned: it never settles an owner's-word question.
-  const OWNER_TURN_POSTS = new Set(['/api/thread-say', '/api/thread-new']);
+  const OWNER_TURN_POSTS = new Set(['/api/thread-say', '/api/thread-new', '/api/thread-reopen']);
   const signedPost = (req, res, port, publicOrigin, route, signer, person = null, level = 'full', { cap = 20000, cut = Infinity, leave = false, over = (extra) => send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }), extra) } = {}) => {
     const chunks = [];
     let size = 0;
@@ -2994,7 +2994,7 @@ export function createGateway(opts = {}) {
   // never gets here: viewRefusal's rule 0 answers it first.
   const TERM_CAP = 102400;
   const termPost = (p) => {
-    const m = /^\/api\/term\/(supervisor|shell)\/keys$/.exec(p);
+    const m = /^\/api\/term\/(supervisor|shell|session:t-\d{8}-\d{9}-[a-z0-9]+(?:-[a-z0-9]+)*)\/keys$/.exec(p); // IT-2, terminal@1.1: and a thread's session:<t>
     if (m) return (key, port, body) => termSignature(key, 'devteam-term-keys-v1', port, m[1], body);
     return p === '/api/term/shell/open' ? (key, port, body) => termSignature(key, 'devteam-term-open-v1', port, 'shell', body) : null;
   };
@@ -4126,7 +4126,7 @@ export function createGateway(opts = {}) {
         const prefix = req.method === 'GET' && ['iframe', 'document'].includes(req.headers['sec-fetch-dest']) && ['same-origin', 'none'].includes(req.headers['sec-fetch-site']) ? ARTIFACT.exec(rawPath)?.[0] : null;
         if (prefix) return redirect(res, `${capFor(label, port, prefix, session)}${req.url}`);
         if (req.method === 'POST' && Object.hasOwn(SIGNED_POSTS, rawPath)) return signedPost(req, res, port, own, rawPath, SIGNED_POSTS[rawPath], personH, levelOf(person));
-        if (req.method === 'POST' && OWNER_TURN_POSTS.has(rawPath) && isOwner(person) && !grant) return signedPost(req, res, port, own, rawPath, ownerTurnSignature, personH, levelOf(person));
+        if (req.method === 'POST' && OWNER_TURN_POSTS.has(rawPath) && isOwner(person) && !grant) return signedPost(req, res, port, own, rawPath, (k, p, d) => ownerTurnSignature(k, p, d, undefined, undefined, [`route:${rawPath.slice(5)}`]), personH, levelOf(person));
         const termSigner = req.method === 'POST' ? termPost(p) : null;
         if (termSigner) return signedPost(req, res, port, own, p, termSigner, personH, levelOf(person), termCap(res));
         // the viewer, by its path as the kit resolves it: the box may frame it only under the wrapper's grant
