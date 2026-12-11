@@ -377,15 +377,24 @@ describe('flash overlay: a scratch dashboard', { skip: canDrive ? false : 'needs
     // draw of the peek (a late read, a refresh) takes the stand-in diagram away while it is read
     await p.ev("(window.__k739redraw = redraw, redraw = () => {}, true)");
     await p.ev(HOLD);
+    const dkey = `diagram:file/${file}`;
     try {
       await p.ev("(MERMAID = Promise.resolve({ initialize() {}, render: async () => { throw new Error('Parse error on line 2:\\nflowchart LR'); } }), true)");
-      const dkey = `diagram:file/${file}`;
       await p.ev("(() => { const d = document.createElement('div'); d.className = 'md'; d.id = 'k739-md'; d.innerHTML = '<pre><code class=\"language-mermaid\">flowchart LR\\n a --> </code></pre>'; $('drawer-body').append(d); renderMermaid(d); return true; })()");
       await soon(`${one(dkey)} !== null`, 'the diagram flash');
       assert.deepEqual(await p.ev(`(({ seq, ...e }) => e)(${one(dkey)})`), { key: dkey, tone: 'error', at: 'peek', text: "This diagram didn't render:", detail: 'Parse error on line 2:', action: null });
       await soon(inZone('#peek-flashes', dkey), 'the diagram\'s flash under the peek\'s head');
       assert.deepEqual(await p.ev("[document.querySelectorAll('#k739-md .err').length, !!document.querySelector('#k739-md pre > code.language-mermaid')]"), [0, true], 'no red line; the source stays as code');
     } finally { await p.ev('(redraw = window.__k739redraw, true)'); await p.ev(UNHOLD); }
+    // closed, then opened again where its diagram renders: the message, moved to the page zone, goes (final-1 F1)
+    await p.ev("(location.hash = '#overview', true)");
+    await soon(`!document.body.classList.contains('peek-open') && ${inZone('#flashes', dkey)}`, 'the diagram: closed, its message in the page zone');
+    await p.ev("(MERMAID = Promise.resolve({ initialize() {}, render: async () => ({ svg: '<svg></svg>' }) }), true)");
+    try {
+      await peekUp(`#file?path=${file}`, 'the file again');
+      await p.ev("(() => { const d = window.__k739md = document.createElement('div'); d.className = 'md'; d.innerHTML = '<pre><code class=\"language-mermaid\">flowchart LR\\n a --> b</code></pre>'; $('drawer-body').append(d); renderMermaid(d); return true; })()");
+      await soon(`${gone(dkey)} && !!window.__k739md.querySelector('figure.diagram')`, 'the diagram: opened again and drawn, its message gone');
+    } finally { await p.ev('(MERMAID = null, true)'); }
     // a file main lacks is no such file, not a failed read: its line stays, and nothing flashes
     const nf = 'docs/no-such-file.md';
     await peekUp(`#file?path=${nf}`, 'the missing file');
