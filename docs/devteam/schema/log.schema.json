@@ -2986,6 +2986,12 @@
             "minLength": 1,
             "x-tip": "The owner's own words this plan carries out."
           },
+          "not_in_plan": {
+            "description": "On an approve-plan act for a ticket that no longer lists a one-way door the owner answered other than as recommended: each such door's question, and the one-line why its main-track approving review of the plan as committed now gives on the line \"- One-way door <qid>: not in this plan — <why>\" (constitution.md §4). log-check fails one naming a question that is not such a door of the act's ticket.",
+            "type": "array",
+            "items": { "type": "object", "properties": { "id": { "type": "string", "minLength": 1 }, "why": { "type": "string", "minLength": 1 } }, "required": ["id", "why"], "additionalProperties": false },
+            "x-tip": "The doors this plan leaves out after the owner's answer, and why."
+          },
           "detail": {
             "description": "On a carry-answer act that detail <qid> writes: a record of what the owner's answer to the detail question (q) came to. work: the ticket that carries it, or null when nothing needs to change (why, which the owner reads; evidence, a ticket their card links; landed, the named work that had landed when it was written). pick: the option that work carries, as the supervisor states it. answer: when the owner gave the answer it carries. The newest record for a work stands, and a corrected act counts for nothing. An act without this field records nothing.",
             "type": "object",
