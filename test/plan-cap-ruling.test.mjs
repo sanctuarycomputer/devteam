@@ -74,16 +74,18 @@ test('merge --plan at the pass cap: the findings table routes the plan, and the 
     assert.match(F.fails(['merge', '--plan', 'cards', '--rule', ...FORGE], F.SUP), /merge --plan cards --rule: no ruling can stand in at [0-9a-f]{12}: graph-3\.md has a Critical row \(GC2\)/);
     assert.equal(decisions(), before, 'no decision written');
     F.g(['reset', '-q', '--hard', capped], wt);
-    // a malformed severity: a slip, another pass; the engine takes it, and a ruling lands on pass 4
+    // a Severity cell the kit can't read: the record is unreadable, refused outright (EJ2); the way
+    // on is to rewrite it as the template's table, and a ruling lands on the pass after that
     tick();
     reviews(3, planned, [['GC1', 'Important'], ['GC2', 'Critіcal']], [['DC1', 'Important']]);
     commit('a look-alike severity at pass 3');
-    refused(gate(ruling), /graph-3\.md line 6's GC2 has the severity "Critіcal", which is none of Critical, Important, Minor, Suggestion or Owner; the way on: another pass whose record follows quality\.md §3/, 'a look-alike Critical');
+    refused(gate(ruling), /graph-3\.md is unreadable: line 6's GC2 has the severity "Critіcal", which is none of Critical, Important, Minor, Suggestion or Owner; rewrite the findings as the template's top-level table \(quality\.md §3\)/, 'a look-alike Critical');
+    reviews(3, planned, [['GC1', 'Important'], ['GC2', 'Critical']], [['DC1', 'Important']]);
     write(path.join(wt, 'docs/devteam/project/reviews/cards/graph-4.md'), rec(planned, 'CHANGES', [['GC1', 'Important'], ['GC2', 'Important']]));
     F.ok(wt, ['ticket', 'set', 'card-01-capture', '--json', '{"notes":"GC1, GC2 fixed after pass 4"}'], PL);
-    const pass4At = commit('pass 4 in the format, then the fixes').slice(0, 12);
+    const pass4At = commit('pass 3 rewritten in the format, pass 4, then the fixes').slice(0, 12);
     const p4 = gate(decide(`cards: graph-4.md GC1, GC2 and design-3.md DC1 fixed at ${pass4At}`));
-    assert.equal(p4.status, 0, `a ruling on pass 4 after a slip at pass 3: ${p4.said}`);
+    assert.equal(p4.status, 0, `a ruling on pass 4 after pass 3 is rewritten: ${p4.said}`);
     F.g(['reset', '-q', '--hard', capped], wt);
 
     // an Owner row: the owner's matter. The refusal gives the ask; the planner's P2 offers that same
@@ -92,9 +94,9 @@ test('merge --plan at the pass cap: the findings table routes the plan, and the 
     commit('an owner\'s matter at pass 3');
     F.g(['push', '-q', '-f', 'origin', 'plan/cards'], wt);
     const way = gate(ruling).said;
-    const asked = /devteam\.mjs (ask --question "[^"]*" --goal \S+ --links '[^']*' --stake 2 --urgency 2) \(add --recommendation with what you would do\)/.exec(way);
+    const asked = /devteam\.mjs (ask --question "[^"]*" --owner-row \S+ --goal \S+ --links '[^']*' --stake 2 --urgency 2) \(add --recommendation with what you would do/.exec(way);
     assert.ok(asked, way);
-    assert.match(asked[1], /^ask --question "plan-cards: GC2 in project\/reviews\/cards\/graph-3\.md is yours to settle: which way\?" --goal g-\S+ --links '\[\{"title":"graph-3\.md","ref":"plan\/cards","path":"docs\/devteam\/project\/reviews\/cards\/graph-3\.md"\}\]'/);
+    assert.match(asked[1], /^ask --question "plan-cards: the Owner row GC2 in project\/reviews\/cards\/graph-3\.md is yours to settle: which way\?" --owner-row plan-cards:project\/reviews\/cards\/graph-3\.md:GC2:[0-9a-f]{8} --goal g-\S+ --links '\[\{"title":"graph-3\.md","ref":"plan\/cards","path":"docs\/devteam\/project\/reviews\/cards\/graph-3\.md"\}\]'/);
     assert.doesNotMatch(gate(null).said, /after pass 3 the supervisor may rule/, 'no hint past an Owner row');
     const early = F.ok(wt, ['send', 'supervisor', 'cards: pass 3 has an Owner row', '--kind', 'blocked'], PL).split('\n')[0].trim();
     const askMove = cardsMove();

@@ -26,8 +26,8 @@ function planCards(F) {
   const wt = path.join(F.base, 'plan-cards');
   F.g(['worktree', 'add', '-q', '-b', 'plan/cards', wt, 'origin/main'], F.old);
   const commit = (msg) => { F.g(['add', '-A'], wt); F.g(['commit', '-qm', msg], wt); return F.g(['rev-parse', 'HEAD'], wt); };
-  // a review record: its findings table from rows [id, severity]
-  const rec = (sha, verdict, rows) => `- Reviewer: reviewer-b\n\n| Id | Severity | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n${rows.map(([id, sev]) => `| ${id} | ${sev} | planning.md D4 | tickets | defect: a gap | |`).join('\n')}\n\nVerdict: ${verdict} ${sha}\n`;
+  // a review record: its findings table from rows [id, severity, finding], prose before it (extra)
+  const rec = (sha, verdict, rows, extra = '') => `- Reviewer: reviewer-b\n\n${extra}| Id | Severity | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n${rows.map(([id, sev, finding = 'defect: a gap']) => `| ${id} | ${sev} | planning.md D4 | tickets | ${finding} | |`).join('\n')}\n\nVerdict: ${verdict} ${sha}\n`;
   const reviews = (n, sha, graphRows, designRows) => {
     write(path.join(wt, `docs/devteam/project/reviews/cards/graph-${n}.md`), rec(sha, 'CHANGES', graphRows));
     write(path.join(wt, `docs/devteam/project/reviews/self-serve-billing/design-${n}.md`), rec(sha, 'CHANGES', designRows));

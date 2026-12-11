@@ -6,29 +6,35 @@ import { write } from './lib/kit.mjs';
 import { planCapFixture, steps } from './lib/plan-cap-fixture.mjs';
 
 // quality.md §3, end to end, beside plan-cap-ruling.test.mjs: an Owner row bars a plan's landing in
-// any design or graph record of its tracks, whatever its verdict or pass, until the owner answers the
-// question built for it (EA F1, ED2, EE F5); every path builds that question alike, from the plan's
-// own log (EE F1); an APPROVE over a Critical row is CHANGES; a hand ruling must have seen the record
-// (EA F2); --rule writes its ruling only once every other check passes (DZ X-4); a row GitHub renders
-// with no leading pipe is read (DZ X-1).
+// any design or graph record of its tracks, whatever its verdict or pass, until the owner answers its
+// own question (EA F1, ED2, EE F5): one question per row, keyed to it (ask --owner-row), never
+// defaulted (EJ4), quoting the row's finding (EK4); a row carried forward cites its question, so a
+// renumbered matter isn't asked twice and a new matter under an answered id isn't skipped (EJ3,
+// EK1), and a record holding an answered row and a new one asks about the new one alone (EJ5);
+// every path builds that question alike, from the plan's own log (EE F1); an APPROVE over a Critical
+// row is CHANGES; a hand ruling must have seen the record (EA F2); --rule writes its ruling only once
+// every other check passes (DZ X-4); a row GitHub renders with no leading pipe is read (DZ X-1).
 
-const ASK = /devteam\.mjs (ask --question "[^"]*" --goal \S+ --links '[^']*' --stake 2 --urgency 2)/g;
+const ASK = /devteam\.mjs (ask --question "[^"]*" --owner-row \S+ --goal \S+ --links '[^']*' --stake 2 --urgency 2)/g;
 
-test('Owner rows bar the landing until answered, one ask on every path; the ruling is written last', () => {
+test('Owner rows bar the landing until their own question is answered: one ask per row, never defaulted, cited forward; the ruling is written last', () => {
   const { F, PL, wt, commit, rec, reviews, gate, refused, tick, decide, cardsMove, body, FORGE, runMove, planned } = planCapFixture('capowner');
   try {
     const decisions = () => JSON.parse(F.sup(['log', '--type', 'decision', '--json'])).length;
-    const qOf = (re) => JSON.parse(F.sup(['log', '--type', 'question', '--json'])).find((x) => re.test(x.question ?? ''))?.id;
+    const qs = () => JSON.parse(F.sup(['log', '--type', 'question', '--json']));
+    const qOf = (re) => qs().filter((x) => re.test(x.question ?? '')).pop()?.id;
+    const keyed = (p, id) => qs().filter((x) => x.owner_row?.path === p && x.owner_row?.id === id).pop();
     const g = (n, verdict, rows, at = planned) => write(path.join(wt, `docs/devteam/project/reviews/cards/graph-${n}.md`), rec(at, verdict, rows));
     const d = (n, verdict, rows, at = planned) => write(path.join(wt, `docs/devteam/project/reviews/self-serve-billing/design-${n}.md`), rec(at, verdict, rows));
     const push = () => F.g(['push', '-q', '-f', 'origin', 'plan/cards'], wt);
+    const G1 = 'project/reviews/cards/graph-1.md';
 
     // EA F1: a pass-1 APPROVE with an Owner row is CHANGES: check-pr, merge and --rule refuse it
-    g(1, 'APPROVE', [['GO1', 'Owner']]);
+    g(1, 'APPROVE', [['GO1', 'Owner', 'undecided: drop the v1 export?']]);
     d(1, 'APPROVE', []);
     commit('pass 1 approves, with an Owner row');
     push();
-    refused(gate(null), /feature cards: the graph review graph-1\.md has an Owner row \(GO1\), a matter only the owner settles: an Owner row means CHANGES, whatever its Verdict line says \(quality\.md §3\)\. The way on: ask the owner, devteam\.mjs ask --question "plan-cards: GO1 in project\/reviews\/cards\/graph-1\.md is yours to settle: which way\?" --goal g-/, 'an APPROVE with an Owner row');
+    refused(gate(null), /feature cards: the graph review graph-1\.md has an Owner row \(GO1\), a matter only the owner settles: an Owner row means CHANGES, whatever its Verdict line says, until the owner answers its question \(quality\.md §3\)\. The way on: ask the owner, one question per Owner row: devteam\.mjs ask --question "plan-cards: the Owner row GO1 in project\/reviews\/cards\/graph-1\.md is yours to settle: which way\?" --owner-row plan-cards:project\/reviews\/cards\/graph-1\.md:GO1:[0-9a-f]{8} --goal g-/, 'an APPROVE with an Owner row');
     assert.match(F.fails(['merge', '--plan', 'cards', ...FORGE], F.SUP), /graph-1\.md has an Owner row \(GO1\)/, 'merge --plan refuses it');
     const before = decisions();
     assert.match(F.fails(['merge', '--plan', 'cards', '--rule', ...FORGE], F.SUP), /merge --plan cards --rule: no ruling can stand in at [0-9a-f]{12}: graph-1\.md has an Owner row \(GO1\)/, '--rule refuses it');
@@ -37,25 +43,82 @@ test('Owner rows bar the landing until answered, one ask on every path; the ruli
     const pv = F.run(wt, ['validate'], PL);
     assert.match(pv.out + pv.err, /warning: feature cards: the graph review graph-1\.md has an Owner row \(GO1\)[^\n]*The way on: hand it to the supervisor, devteam\.mjs send supervisor "…" --kind blocked \(naming graph-1\.md and GO1\); it asks the owner/, pv.out);
     assert.doesNotMatch(pv.out, /devteam\.mjs ask --question/, 'no ask in the planner\'s words');
-    // the planner's P2 offers the owner's ask; run as offered, the refusal says the question is open
+    // the planner's P2 offers the owner's ask, keyed to the row
     const msg = F.ok(wt, ['send', 'supervisor', 'cards: graph-1 has an Owner row', '--kind', 'blocked'], PL).split('\n')[0].trim();
     const askMove = cardsMove();
-    assert.match(askMove.command, /^ask --question "plan-cards: GO1 in project\/reviews\/cards\/graph-1\.md is yours to settle: which way\?" --goal g-\S+ --links '[^']*' --stake 2 --urgency 2 --recommendation "…"$/, JSON.stringify(askMove));
-    runMove(askMove, 'keep cards first');
-    const q1 = qOf(/GO1 in project\/reviews\/cards\/graph-1\.md is yours to settle/);
-    assert.match(q1 ?? '', /^q-/);
+    assert.match(askMove.command, /^ask --question "plan-cards: the Owner row GO1 in project\/reviews\/cards\/graph-1\.md is yours to settle: which way\?" --owner-row plan-cards:project\/reviews\/cards\/graph-1\.md:GO1:[0-9a-f]{8} --goal g-\S+ --links '[^']*' --stake 2 --urgency 2 --recommendation "…"$/, JSON.stringify(askMove));
+    const argv = steps(askMove.command, 'keep v1')[0];
+    // EJ4: never defaulted
+    assert.match(F.fails([...argv, '--default', 'keep v1'], F.SUP), /an Owner row's question has no --default: the owner's matters are never defaulted, and only their answer settles the row/);
+    // a key no record's Owner row has is refused
+    assert.match(F.fails([...argv.slice(0, -2), '--owner-row', `plan-cards:${G1}:GO1:00000000`], F.SUP), /has no Owner row GO1 with that finding/);
+    runMove(askMove, 'keep v1');
+    const q1 = keyed(G1, 'GO1');
+    assert.match(q1?.id ?? '', /^q-/);
+    assert.deepEqual({ ...q1.owner_row, hash: 'h' }, { plan: 'plan-cards', track: 'graph', path: G1, id: 'GO1', hash: 'h' });
+    // EK4: what the owner decides, in the review's words
+    assert.match(q1.context, /^The review's Owner row GO1 \(project\/reviews\/cards\/graph-1\.md on plan\/cards\) says: "undecided: drop the v1 export\?"$/);
+    // one question per row: asked again, refused
+    assert.match(F.fails(argv, F.SUP), new RegExp(`the owner's question ${q1.id} already asks about the Owner row GO1 in ${G1} \\(open\\): one question per row`));
     const open = gate(null);
-    refused(open, new RegExp(`The owner's question ${q1} is open: the way on is their answer`), 'asked, not answered');
+    refused(open, new RegExp(`The way on: the owner's question ${q1.id} \\(GO1\\) is open: the way on is their answer`), 'asked, not answered');
     assert.doesNotMatch(open.said, /devteam\.mjs ask/, 'asked: no second ask');
+    // EK2 (M2): asked, P2 offers no second ask; withdrawn, every path asks again, P2 too
+    const held = cardsMove();
+    assert.deepEqual([held.move, held.holder], ['answer-question', 'owner'], 'asked: the owner holds it (P1)');
+    assert.doesNotMatch(held.command ?? '', /^ask /, 'asked: no second ask');
+    F.sup(['withdraw', q1.id, '--reason', 'asked again with a recommendation']);
+    assert.match(gate(null).said, /devteam\.mjs ask --question "plan-cards: the Owner row GO1 in /, 'withdrawn: check-pr asks again');
+    const again = cardsMove();
+    assert.equal(again.command, askMove.command, 'withdrawn: P2 asks again');
+    runMove(again, 'keep v1');
+    const q1b = keyed(G1, 'GO1');
+    assert.notEqual(q1b.id, q1.id);
     // answered: the row is settled, and every path lets the plan land on its APPROVE
-    F.owner(['answer', q1, 'yes, cards first']);
+    F.owner(['answer', q1b.id, 'keep v1']);
     assert.equal(gate(null).status, 0, 'answered: check-pr passes');
     assert.doesNotMatch(gate(null).said, /Owner row/);
-    // EE F5: a later pass carrying the answered row forward doesn't bar again
-    g(2, 'APPROVE', [['GO1', 'Owner']]);
-    commit('pass 2 carries GO1 forward');
-    assert.equal(gate(null).status, 0, 'a carried-forward answered row');
-    F.sup(['send', 'plan-cards', `the owner answered ${q1}: cards first`, '--kind', 'ruling', '--re', msg]);
+    // a citation of the withdrawn question settles nothing
+    const c1 = F.g(['rev-parse', 'HEAD'], wt);
+    g(2, 'APPROVE', [['G2-1', 'Owner', `undecided: drop the v1 export? kept (${q1.id})`]]);
+    commit('pass 2 cites the withdrawn question');
+    refused(gate(null), /graph-2\.md has an Owner row \(G2-1\)/, 'a withdrawn question cited');
+    F.g(['reset', '-q', '--hard', c1], wt);
+    // EK1 (b): a later pass renumbers the matter and cites its question: settled, nobody asked twice
+    g(2, 'APPROVE', [['G2-1', 'Owner', `undecided: drop the v1 export? kept (${q1b.id})`]]);
+    commit('pass 2 carries GO1 forward as G2-1, citing its question');
+    assert.equal(gate(null).status, 0, 'a carried-forward row citing the answer');
+    // EK1 (a), EJ3: a new matter under the answered id, uncited, is a new row: asked (each pass its
+    // own record: a record rewritten since its verdict voids it)
+    g(3, 'APPROVE', [['GO1', 'Owner', 'undecided: rename the cards API?']]);
+    const c3 = commit('pass 3 reuses GO1 for a new matter');
+    refused(gate(null), /graph-3\.md has an Owner row \(GO1\)/, 'a reused id');
+    // EJ6: its ask is no near-copy of graph-1's GO1: a new key, asked
+    const m2 = cardsMove();
+    assert.match(m2.command, /--owner-row plan-cards:project\/reviews\/cards\/graph-3\.md:GO1:[0-9a-f]{8} /, JSON.stringify(m2));
+    runMove(m2, 'no rename');
+    const q2 = keyed('project/reviews/cards/graph-3.md', 'GO1');
+    assert.match(q2?.id ?? '', /^q-/, 'asked, not refused as a near-copy');
+    F.owner(['answer', q2.id, 'no rename']);
+    assert.equal(gate(null).status, 0, 'answered');
+    // a citation of another track's question settles nothing: a design row cites graph-3's answer
+    d(2, 'APPROVE', [['DO1', 'Owner', `undecided: rename the cards API? (${q2.id})`]]);
+    commit('the design cites the graph question');
+    refused(gate(null), /design-2\.md has an Owner row \(DO1\)/, 'a citation of another track');
+    F.g(['reset', '-q', '--hard', c3], wt);
+    // EJ5: a record carrying answered rows (cited) and a new one asks about the new one alone
+    g(4, 'APPROVE', [['G4-1', 'Owner', `undecided: drop the v1 export? kept (${q1b.id})`], ['G4-2', 'Owner', `undecided: rename the cards API? no (${q2.id})`], ['GO2', 'Owner', 'undecided: keep the old card form?']]);
+    commit('pass 4: two answered rows cited, one new');
+    const two = gate(null);
+    refused(two, /graph-4\.md has an Owner row \(GO2\), a matter/, 'the new row');
+    assert.doesNotMatch(two.said, /Owner row \((G4-1|G4-2|GO1)/, 'the cited rows are settled');
+    const m3 = cardsMove();
+    assert.match(m3.command, /--owner-row plan-cards:project\/reviews\/cards\/graph-4\.md:GO2:/);
+    runMove(m3, 'keep it');
+    F.owner(['answer', keyed('project/reviews/cards/graph-4.md', 'GO2').id, 'keep it']);
+    const all3 = gate(null);
+    assert.equal(all3.status, 0, `each row answered: check-pr passes: ${all3.said}`);
+    F.sup(['send', 'plan-cards', `the owner answered ${q1b.id}: keep v1`, '--kind', 'ruling', '--re', msg]);
     F.g(['reset', '-q', '--hard', planned], wt);
 
     // ED2: a later pass that drops an unanswered Owner row doesn't settle it
@@ -76,7 +139,7 @@ test('Owner rows bar the landing until answered, one ask on every path; the ruli
     reviews(1, planned, [['GC1', 'Important']], [['DC1', 'Important']]);
     reviews(2, planned, [['GC1', 'Important']], [['DC1', 'Important'], ['DO1', 'Owner']]);
     commit('pass 2, an Owner row');
-    refused(gate(null), /feature cards: the latest design review is not APPROVE; design-2\.md has an Owner row \(DO1\), a matter only the owner settles: an Owner row means CHANGES[^]*devteam\.mjs ask --question "plan-cards: DO1 in project\/reviews\/self-serve-billing\/design-2\.md is yours to settle: which way\?"/, 'a pass-2 CHANGES with an Owner row');
+    refused(gate(null), /feature cards: the latest design review is not APPROVE; design-2\.md has an Owner row \(DO1\), a matter only the owner settles: an Owner row means CHANGES[^]*devteam\.mjs ask --question "plan-cards: the Owner row DO1 in project\/reviews\/self-serve-billing\/design-2\.md is yours to settle: which way\?" --owner-row plan-cards:project\/reviews\/self-serve-billing\/design-2\.md:DO1:/, 'a pass-2 CHANGES with an Owner row');
     F.g(['reset', '-q', '--hard', planned], wt);
 
     // EE F1: at the cap, --rule's refusal, check-pr's and the planner's move give the same ask for a
@@ -89,8 +152,8 @@ test('Owner rows bar the landing until answered, one ask on every path; the ruli
     push();
     const ruleAsks = [...F.fails(['merge', '--plan', 'cards', '--rule', ...FORGE], F.SUP).matchAll(ASK)].map((m) => m[1]);
     assert.equal(ruleAsks.length, 2, 'one ask per record');
-    assert.match(ruleAsks[0], /GO3 in project\/reviews\/cards\/graph-3\.md is yours to settle[^]*--goal g-\S+ --links '\[\{"title":"graph-3\.md","ref":"plan\/cards","path":"docs\/devteam\/project\/reviews\/cards\/graph-3\.md"\}\]'/);
-    assert.match(ruleAsks[1], /DO3 in project\/reviews\/self-serve-billing\/design-3\.md is yours to settle[^]*--goal g-\S+ --links '\[\{"title":"design-3\.md","ref":"plan\/cards","path":"docs\/devteam\/project\/reviews\/self-serve-billing\/design-3\.md"\}\]'/);
+    assert.match(ruleAsks[0], /the Owner row GO3 in project\/reviews\/cards\/graph-3\.md is yours to settle[^]*--goal g-\S+ --links '\[\{"title":"graph-3\.md","ref":"plan\/cards","path":"docs\/devteam\/project\/reviews\/cards\/graph-3\.md"\}\]'/);
+    assert.match(ruleAsks[1], /the Owner row DO3 in project\/reviews\/self-serve-billing\/design-3\.md is yours to settle[^]*--goal g-\S+ --links '\[\{"title":"design-3\.md","ref":"plan\/cards","path":"docs\/devteam\/project\/reviews\/self-serve-billing\/design-3\.md"\}\]'/);
     const gateAsks = [...gate(null).said.matchAll(ASK)].map((m) => m[1]);
     for (const a of gateAsks) assert.ok(ruleAsks.includes(a), `check-pr's ask is --rule's: ${a}`);
     const capMsg = F.ok(wt, ['send', 'supervisor', 'cards: pass 3 has Owner rows', '--kind', 'blocked'], PL).split('\n')[0].trim();
@@ -98,7 +161,7 @@ test('Owner rows bar the landing until answered, one ask on every path; the ruli
       const m = cardsMove();
       assert.equal(m.command, `${ruleAsks[i]} --recommendation "…"`, `P2 is --rule's ask for ${re}`);
       runMove(m, 'go on');
-      const q = qOf(new RegExp(`^plan-cards: ${re.source} in `));
+      const q = qOf(new RegExp(`^plan-cards: the Owner row ${re.source} in `));
       assert.equal(JSON.parse(F.sup(['log', '--type', 'question', '--json'])).find((x) => x.id === q)?.question, steps(m.command, '')[0][2]);
       F.owner(['answer', q, 'yes']);
     }

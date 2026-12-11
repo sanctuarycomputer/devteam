@@ -4170,7 +4170,7 @@ function questionView(q) {
     default: q.default ?? null, deadline: q.deadline ? (writerClass(q.created_by) === 'planner' && (status === 'open' || plannerSeen().q[q.id]) ? plannerDeadline(q.id) : q.deadline) : null, blocks: q.blocks ?? [], stake: ratingOf(q.stake), urgency: ratingOf(q.urgency), settles: Array.isArray(q.settles) ? q.settles.filter((x) => typeof x === 'string') : [], settles_if: typeof q.settles_if === 'string' ? q.settles_if : null, settles_label: [...(q.choices ?? []).map((c) => c?.label), ...(q.options ?? [])].find((l) => sameAnswer(l, q.settles_if)) ?? null, rating_history: ratingHistory(q), approves: q.approves ?? [], evidence: q.evidence ?? [], note: q.note ?? null, new_because: q.new_because ?? null, no_default: q.no_default ?? null, why_asked: q.why_asked ?? null,
     secrets: (q.secrets ?? []).map((x) => ({ ...x, to: sinkWords(x.sink), sink_type: SINK_RE.exec(x.sink ?? '')?.[1] ?? null, warning: sinkWarning(x.sink), ...(x.from !== undefined ? { from_words: sourceWords(x), from_repo: SOURCE_RE.exec(x.from)?.[1] ?? null } : {}) })), secrets_posted: q.updates.filter((u) => u.secrets_posted !== undefined && writerClass(u.by) === 'owner').pop()?.secrets_posted ?? [],
     ...((q.secrets ?? []).some((x) => x.from !== undefined) ? { from_grant: (() => { const done = q.updates.filter((u) => u.secrets_posted !== undefined && writerClass(u.by) === 'owner').pop()?.secrets_posted ?? []; const open = (q.secrets ?? []).filter((x) => !done.some((p) => p.name === x.name)); return open.some((x) => x.from !== undefined) ? copyGrant(q.id, open) : undefined; })() } : {}),
-    status, answer, answered_by: answeredBy, answered_at: answeredAt, matched, hash, rewritten,
+    status, answer, answered_by: answeredBy, answered_at: answeredAt, matched, hash, rewritten, owner_row: isObj(q.owner_row) ? q.owner_row : null,
     // which of the box's people answered (kit-252): only a well-formed one (personOk), else nobody named
     answered_person: ans && personOk(ans.person) ? { id: ans.person.id, name: ans.person.name } : null,
     labels, choice, words, in_words: keyed ? choice === null : null, label, reading, read_by: reading ? 'supervisor' : null, agreed_by_owner: agreedByOwner,
@@ -7348,10 +7348,15 @@ function cmdValidate() {
       // an Owner row in any record of its tracks bars the landing, any verdict at any pass, until the
       // owner answers it (ownerRowsOf, quality.md §3); on the plan branch the words are the planner's
       const owners = !landed || fid === planFeature ? ownerRowsOf(fid, [...reviews, ...designReviews]) : [];
+      // a record of the open plan the kit can't read (capRoute's unreadable: a severity outside its
+      // findings table, a Severity cell it can't read) is refused outright, any pass, any verdict,
+      // the planner's validate too: what it decides can't be known (quality.md §3). A landed plan's
+      // records are history.
+      if (!landed || fid === planFeature) for (const u of unreadableOf(fid, [...reviews, ...designReviews])) errors.push(`feature ${fid}: review ${u.why}`);
       const ownerOf = (stage) => owners.find((x) => x.r.stage === stage);
       const forPlanner = sink === warnings;
       // a Critical row in a track's latest record bars it too, whatever its Verdict line says
-      const critOf = (stage) => (!landed || fid === planFeature ? latestPerTrack([...reviews, ...designReviews], stage).map((r) => ({ r, ids: capTable(r.text ?? '').rows.filter((x) => x.severity === 'critical').map((x) => x.id) })).find((x) => x.ids.length && x.r.verdict === 'APPROVE') : null);
+      const critOf = (stage) => (!landed || fid === planFeature ? approveOverCritical([...reviews, ...designReviews], [stage]) : null);
       const critWhy = ({ r, ids }) => `${r.file} says APPROVE over a Critical row (${ids.join(', ')}): a Critical means CHANGES, whatever the Verdict line says (quality.md §3); the way on: have it fixed, then another pass`;
       const ownerAdd = (stage, gap) => (ownerOf(stage) && !gap.why.includes(' has an Owner row ') ? `; ${ownerBarWhy(fid, ownerOf(stage), f, forPlanner)}` : '');
       const lg = latestPerTrack(reviews, 'graph');
@@ -8947,13 +8952,23 @@ function rulingFloor(fid, all) {
 // table, a quote, a list item, a line of prose with a |), a table in a list item, an indented row
 // under a table, an HTML <table> outside a code span. What GitHub hides or shows as code (a fenced
 // block, an HTML comment block, indented code) is no table, and ends one.
-// { rows: [{ id, severity, line }], bad: [what…] }, severity lower case.
+// Fail-closed past all that (unread): the kit never chases how GitHub might render a line. A line it
+// didn't place in the findings table (its header or a row it read) that still holds a
+// severity a ruling turns on (Critical, Important or Owner) as a cell or a |-separated token, HTML
+// tags and markdown stripped, and a Severity cell in the table it can't read exactly, make the record
+// unreadable: whatever GitHub shows there, the kit can't say what it decides.
+// { rows: [{ id, severity, line, text, cites }], bad: [what…], unread: [what…] }, severity lower
+// case; text: the row's finding (its Finding cell, else its cells but the id, severity and
+// disposition), cites: the q-… ids its line names.
 const CAP_SEVERITIES = ['critical', 'important', 'minor', 'suggestion', 'owner'];
 // the allowed word for another scale's severity, named in its slip
 const CAP_INSTEAD = { major: 'Critical or Important', high: 'Critical or Important', blocker: 'Critical', medium: 'Minor or Suggestion', low: 'Minor or Suggestion', nit: 'Minor or Suggestion', nitpick: 'Minor or Suggestion' };
 function capTable(text) {
   const rows = [];
   const bad = [];
+  const unread = [];
+  // the lines the reader placed in a findings table: its header and the rows it read
+  const placed = new Set();
   const lines = String(text).split(/\r\n?|\n/);
   const pipe = (l) => /(?<!\\)\|/.test(l);
   const delim = (l) => pipe(l ?? '') && /^[ \t]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/.test(l);
@@ -9004,8 +9019,9 @@ function capTable(text) {
     if (!at && pipe(line) && (line.trim().startsWith('|') || delim(lines[i + 1]))) {
       // a table's first row is its header
       const head = tableCells(line).map((c) => plain(c).toLowerCase());
-      at = { sev: head.indexOf('severity'), disp: head.indexOf('disposition') };
+      at = { sev: head.indexOf('severity'), disp: head.indexOf('disposition'), finding: head.indexOf('finding') };
       if (at.disp >= 0) tables++;
+      if (at.disp >= 0 && at.sev >= 0 && head.filter((c) => c === 'severity').length === 1) placed.add(n);
       if (head.filter((c) => c === 'severity').length > 1) { heads++; bad.push(`line ${n} starts a table with two Severity columns: keep one`); }
       if (at.disp >= 0 && at.sev < 0) { heads++; bad.push(`line ${n} starts a findings table (it has a Disposition column) with no Severity column: add one`); }
       if (at.disp < 0 && at.sev >= 0) { heads++; bad.push(`line ${n} starts a table with a Severity column and no Disposition column, which the kit doesn't read as findings: add a Disposition column`); }
@@ -9029,20 +9045,51 @@ function capTable(text) {
     const word = plain(cells[at.sev]);
     if (!/^[A-Za-z]+$/.test(word) || !CAP_SEVERITIES.includes(word.toLowerCase())) {
       const instead = /^[A-Za-z]+$/.test(word) ? CAP_INSTEAD[word.toLowerCase()] : null;
-      bad.push(`line ${n}'s ${id} has the severity ${JSON.stringify(cells[at.sev] ?? '')}, which is none of Critical, Important, Minor, Suggestion or Owner${instead ? `: write ${instead}` : ''}`);
+      unread.push(`line ${n}'s ${id} has the severity ${JSON.stringify(cells[at.sev] ?? '')}, which is none of Critical, Important, Minor, Suggestion or Owner${instead ? `: write ${instead}` : ''}`);
       return;
     }
-    rows.push({ id, severity: word.toLowerCase(), line: n });
+    placed.add(n);
+    const skip = new Set([0, at.sev, at.disp]);
+    const finding = at.finding >= 0 ? cells[at.finding] ?? '' : cells.filter((c, k) => !skip.has(k)).join(' | ');
+    rows.push({ id, severity: word.toLowerCase(), line: n, text: finding, cites: [...line.matchAll(/\bq-\d{8}-\d{9}-[a-z0-9]+(?:-[a-z0-9]+)*/g)].map((m) => m[0]) });
+  });
+  // every line the reader didn't place, fenced, commented, indented, quoted, listed or prose alike
+  lines.forEach((line, i) => {
+    if (placed.has(i + 1)) return;
+    const word = capSeverityToken(line);
+    if (word) unread.push(`line ${i + 1} has ${JSON.stringify(word)} outside the findings table`);
   });
   if (!tables && !heads) bad.unshift('has no findings table (a header row with Severity and Disposition columns)');
-  return { rows, bad };
+  return { rows, bad, unread };
 }
-// A record's route at the cap, from its findings table alone (quality.md §3): 'blocked' on any
+// The severity a ruling turns on (Critical, Important, Owner) that a line holds as a cell or a
+// |-separated token, or null: HTML tags are cell edges, entities decoded, markdown (emphasis, code
+// marks, links, a heading's, quote's or list item's marker) and invisible characters stripped.
+const CAP_RULING_WORDS = ['critical', 'important', 'owner'];
+function capSeverityToken(line) {
+  const t = String(line)
+    .replace(/[\u00ad\u200b-\u200f\u2060\ufeff]|&shy;/gi, '')
+    .replace(/&#x([0-9a-f]{1,6});?/gi, (_, h) => String.fromCodePoint(Math.min(parseInt(h, 16), 0x10ffff)))
+    .replace(/&#(\d{1,7});?/g, (_, d) => String.fromCodePoint(Math.min(Number(d), 0x10ffff)))
+    .replace(/&(nbsp|amp|lt|gt|quot|apos|vert|verbar);/gi, ' ')
+    .replace(/<[^>]*>/g, '|')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/[*_`~\\]/g, '');
+  for (const cell of t.split('|')) {
+    const w = cell.replace(/^[\s>]*(?:(?:[-+]|\d{1,9}[.)])\s+)?#*/, '').replace(/^[\s:.,;!?()[\]"']+|[\s:.,;!?()[\]"']+$/g, '').toLowerCase();
+    if (CAP_RULING_WORDS.includes(w)) return w;
+  }
+  return null;
+}
+// A record's route at the cap, from its findings table alone (quality.md §3): 'unreadable' on any
+// line or cell the reader couldn't place (capTable's unread: no ruling, no landing, at any pass);
 // Critical row (the supervisor's, never the owner's); 'slip' on a malformed table (another pass in
 // the format: a cell the kit can't read might be a Critical); 'owner' on any Owner row, the matters
 // only the owner settles (ids: their finding ids); null when a ruling may stand.
+const CAP_REWRITE = "rewrite the findings as the template's top-level table (quality.md §3): one markdown table at a line's start, its header Id | Severity | … | Disposition, a row per finding, each severity Critical, Important, Minor, Suggestion or Owner, and no severity anywhere else";
 function capRoute(file, text) {
   const t = capTable(text);
+  if (t.unread.length) return { kind: 'unreadable', why: `${file} is unreadable: ${t.unread.slice(0, 3).join('; ')}${t.unread.length > 3 ? `; and ${t.unread.length - 3} more` : ''}; ${CAP_REWRITE}` };
   const of = (sev) => t.rows.filter((r) => r.severity === sev).map((r) => r.id);
   if (of('critical').length) return { kind: 'blocked', ids: of('critical'), why: `${file} has a Critical row (${of('critical').join(', ')})` };
   if (t.bad.length) return { kind: 'slip', why: `${file} ${t.bad.slice(0, 3).join('; ')}${t.bad.length > 3 ? `; and ${t.bad.length - 3} more` : ''}` };
@@ -9060,57 +9107,93 @@ const recordBar = (r) => capRoute(r.file, r.text ?? '');
 // then the plan revised to the answer and a further pass. The command carries nothing the record
 // wrote but its path and its Owner rows' finding ids, each a strict name.
 const SAFE = /^[A-Za-z0-9_-]+$/;
-// The owner's question for record r's Owner rows (ids), as the supervisor runs it: rulingWayOn gives
-// it in a refusal and the planner's P2 move offers it, the same words. question: its question text.
-// feat: the feature as the plan reads it (its design and goals), where this checkout's graph has no
-// such feature yet (a plan branch read from main).
-function ownerAsk(fid, r, ids, feat = features().get(fid)) {
-  const design = feat?.design;
-  const dir = r.stage === 'design' && design ? path.basename(design, '.md') : fid;
-  const at = [dir, r.file.replace(/\.md$/, '')].every((p) => SAFE.test(p)) ? `project/reviews/${dir}/${r.file}` : `the ${r.stage} review`;
-  const safe = ids.filter((i) => SAFE.test(i));
+// One Owner row's key (quality.md §3, The owner): its plan, its record's track and path, its finding
+// id and a short hash of its finding text (q-… citations and markup aside). The owner's question for
+// the row stores it (ask --owner-row), so one question is one row: an answer to it settles that row,
+// a row carried forward cites it, and another row's question is never refused as a near-copy of it.
+const KIT_Q_CITE = /\bq-\d{8}-\d{9}-[a-z0-9]+(?:-[a-z0-9]+)*/g;
+const ownerRowHash = (text) => crypto.createHash('sha256').update(String(text ?? '').replace(KIT_Q_CITE, ' ').replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim().toLowerCase()).digest('hex').slice(0, 8);
+const OWNER_ROW_KEY = /^plan-([A-Za-z0-9_-]+):(project\/reviews\/[A-Za-z0-9_-]+\/(design|graph)-\d+([a-z]?)\.md):([A-Z]{1,4}\d+(?:-\d+)?[a-z]?):([0-9a-f]{8})$/;
+const ownerRowKey = (fid, dir, r, row) => ({ plan: `plan-${fid}`, track: `${r.stage}${r.variant ? `-${r.variant}` : ''}`, path: `project/reviews/${dir}/${r.file}`, id: row.id, hash: ownerRowHash(row.text) });
+const ownerKeyText = (k) => `${k.plan}:${k.path}:${k.id}:${k.hash}`;
+const sameOwnerRow = (a, b) => isObj(a) && isObj(b) && ownerKeyText(a) === ownerKeyText(b);
+// The owner's latest question keyed to a row, a withdrawn one aside, or null.
+const ownerRowQuestion = (key) => questions().filter((x) => x.status !== 'withdrawn' && sameOwnerRow(x.owner_row, key)).pop() ?? null;
+// Whether question q settles an Owner row with this key: the owner's own answer (never a default, a
+// withdrawal, or an answer to words rewritten since) to a question keyed to the same plan and track.
+const settlesOwnerRow = (q, key) => !!q && q.status === 'answered' && q.answered_by === 'owner' && isObj(q.owner_row) && q.owner_row.plan === key.plan && q.owner_row.track === key.track;
+// The question a row cites by its id (a q-… id in its line), read as written or, run on into the
+// next word, with its trailing -parts dropped.
+const citedQuestion = (cite) => { const parts = cite.split('-'); for (let n = parts.length; n >= 4; n--) { const q = questions().find((x) => x.id === parts.slice(0, n).join('-')); if (q) return q; } return null; };
+// The question that settles an Owner row, or null: one it cites, or the one keyed to it exactly.
+const ownerRowSettled = (row) => [...row.cites.map(citedQuestion), questions().filter((x) => x.status === 'answered' && sameOwnerRow(x.owner_row, row.key)).pop()].find((q) => settlesOwnerRow(q, row.key)) ?? null;
+// The owner's question for one Owner row (row: its id, text and key, ownerRowsOf), as the supervisor
+// runs it: rulingWayOn gives it in a refusal and the planner's P2 move offers it, the same words. The
+// command carries nothing the record wrote but its path and the row's id, each a strict name, and its
+// key; ask --owner-row reads the row's finding from the record and quotes it to the owner. command is
+// null where a name isn't plain (no key can carry it).
+function ownerAsk(fid, row, feat = features().get(fid)) {
+  const key = ownerKeyText(row.key);
+  if (!OWNER_ROW_KEY.test(key)) return { question: null, command: null, key: row.key };
   const goal = (feat?.goals ?? []).find((g) => SAFE.test(g));
-  // the record linked on the plan branch, by its path there (every part a strict name, or no link)
-  const link = SAFE.test(fid) && at.startsWith('project/') && projectRel.split('/').every((p) => SAFE.test(p)) ? ` --links '[{"title":"${r.file}","ref":"plan/${fid}","path":"${projectRel}/${at.slice('project/'.length)}"}]'` : '';
-  // short, so two records' questions differ past the re-ask check's likeness (nearlySameQuestion):
-  // an answer to one never refuses the ask for another
-  const question = `plan-${SAFE.test(fid) ? fid : 'this plan'}: ${safe.length ? safe.join(', ') : 'the matter'} in ${at} is yours to settle: which way?`;
-  return { question, command: `ask --question "${question}"${goal ? ` --goal ${goal}` : ''}${link} --stake 2 --urgency 2` };
+  const file = path.basename(row.key.path);
+  // the record linked on the plan branch, by its path there
+  const link = projectRel.split('/').every((p) => SAFE.test(p)) ? ` --links '[{"title":"${file}","ref":"plan/${fid}","path":"${projectRel}/${row.key.path.slice('project/'.length)}"}]'` : '';
+  const question = `plan-${fid}: the Owner row ${row.id} in ${row.key.path} is yours to settle: which way?`;
+  return { question, key: row.key, command: `ask --question "${question}" --owner-row ${key}${goal ? ` --goal ${goal}` : ''}${link} --stake 2 --urgency 2` };
 }
 // feat: the feature as the plan reads it (planFeatureAt); planner: the words are the planner's (its
 // own validate on the plan branch), who hands an owner's matter to the supervisor
 function rulingWayOn(fid, r, bar, feat = features().get(fid), planner = false) {
+  if (bar.kind === 'unreadable') return '';
   if (bar.kind === 'slip') return '; the way on: another pass whose record follows quality.md §3 (its findings table, each severity Critical, Important, Minor, Suggestion or Owner); a ruling can then land';
   if (bar.kind === 'blocked') return '; a Critical goes to the supervisor as blocked (quality.md §3), never to a ruling: the way on is to have it fixed, then another pass, on which a ruling can land once nothing in it is Critical';
-  const ask = ownerAsk(fid, r, bar.ids, feat);
-  if (planner) return `. The way on: hand it to the supervisor, devteam.mjs send supervisor "…" --kind blocked (naming ${r.file} and ${bar.ids.join(', ')}); it asks the owner, and you revise the plan to the answer`;
-  const after = `have the plan revised to it, run a further review pass, and land the plan on its APPROVE (merge --plan ${fid}), or on a ruling once that pass has no Owner row`;
-  // the owner's question for these rows, once asked: its answer is the way on, not another ask (an
-  // answered one settles the rows, ownerRowsOf, so no refusal names them)
-  const q = questions().filter((x) => x.question === ask.question).pop();
-  if (q?.status === 'open') return `. The owner's question ${q.id} is open: the way on is their answer; then send it to the planner, ${after}`;
-  return `. The way on: ask the owner, devteam.mjs ${ask.command} (add --recommendation with what you would do); once they answer, the planner's message waits on you: send it the answer, ${after}`;
+  if (planner) return `. The way on: hand it to the supervisor, devteam.mjs send supervisor "…" --kind blocked (naming ${r.file} and ${bar.ids.join(', ')}); it asks the owner, one question per Owner row, and you revise the plan to the answer`;
+  const after = `have the plan revised to it, run a further review pass (a row it carries forward cites the question, q-… in the row), and land the plan on its APPROVE (merge --plan ${fid}), or on a ruling once no Owner row is unsettled`;
+  // each row's own question, once asked: its answer is the way on, not another ask (an answered one
+  // settles the row, ownerRowsOf, so no refusal names it); a defaulted one never settles: ask again
+  const rows = (bar.rows ?? []).map((row) => ({ row, q: ownerRowQuestion(row.key) }));
+  const open = rows.filter((x) => x.q?.status === 'open');
+  const next = rows.filter((x) => !x.q || x.q.status === 'defaulted');
+  const said = [];
+  if (open.length) said.push(`the owner's question${open.length > 1 ? 's' : ''} ${open.map((x) => `${x.q.id} (${x.row.id})`).join(', ')} ${open.length > 1 ? 'are' : 'is'} open: the way on is their answer`);
+  const ask = next.length ? ownerAsk(fid, next[0].row, feat) : null;
+  if (ask?.command) said.push(`ask the owner, one question per Owner row: devteam.mjs ${ask.command} (add --recommendation with what you would do, and --context with what they need beyond the row, which the kit quotes; never --default: only their answer settles it)${next.length > 1 ? `, then the same for ${next.slice(1).map((x) => x.row.id).join(', ')}` : ''}`);
+  else if (ask) said.push(`ask the owner by hand: ${r.file}'s folder or the plan's name isn't a plain name, so the kit can't key the question to the row (rename it)`);
+  return `. The way on: ${said.join('; ')}; once they answer, the planner's message waits on you: send it the answer, ${after}`;
 }
-// The Owner rows that bar plan-<fid>'s landing (quality.md §3: an Owner row means CHANGES): one in
-// any design or graph record of its tracks, any verdict at any pass above a correction's floor, until
-// the owner's question ownerAsk builds for a record of the same track naming that id is answered or
-// defaulted. A row a later pass carries forward is settled by that answer, and a row a later pass
-// drops still bars until then. [{ r, ids }], the unsettled ids, earliest pass first. feat: the
-// feature as the plan reads it (planFeatureAt).
-function ownerRowsOf(fid, all, feat = features().get(fid)) {
+// A plan's design and graph records with the folder each is in: the graph records of all (from
+// reviews/<fid>), its design records (from its design's folder), and the design records of every
+// other design its plan log named (a plan that switched design keeps the old one's rows), at src.
+function planRecordSet(fid, all, feat = features().get(fid), src = WORKTREE) {
+  const slugOf = (d) => path.basename(d, '.md');
+  const here = feat?.design ? slugOf(feat.design) : null;
+  const past = [...new Set((feat?.designs ?? planFeatureAt(fid, null).designs).map(slugOf))].filter((s) => s !== here && SAFE.test(s));
+  return [
+    ...all.filter((r) => r.stage === 'graph').map((r) => ({ r, dir: fid })),
+    ...(here ? all.filter((r) => r.stage === 'design').map((r) => ({ r, dir: here })) : []),
+    ...past.flatMap((s) => reviewRecordsIn(src, `reviews/${s}`).filter((r) => r.stage === 'design').map((r) => ({ r, dir: s }))),
+  ];
+}
+// The Owner rows that bar plan-<fid>'s landing (quality.md §3: an Owner row means CHANGES): each in
+// any design or graph record of the plan (planRecordSet), any verdict at any pass above a
+// correction's floor, until the owner answers its question: one the row cites, or the one keyed to
+// the row (ownerRowSettled). A new row under an answered row's id is a new matter, and a row a later
+// pass renumbers is settled by citing the question. [{ r, ids, rows: [{ id, text, cites, key }] }],
+// the unsettled rows, earliest pass first.
+function ownerRowsOf(fid, all, feat = features().get(fid), src = WORKTREE) {
   const floor = rulingFloor(fid, all) ?? 0;
-  const track = (r) => `${r.stage}:${r.variant ?? ''}`;
-  const rows = all.filter((r) => ['design', 'graph'].includes(r.stage) && r.pass > floor).sort((a, b) => a.pass - b.pass).map((r) => ({ r, ids: capTable(r.text ?? '').rows.filter((x) => x.severity === 'owner').map((x) => x.id) })).filter((x) => x.ids.length);
-  const settled = new Map();
-  for (const { r, ids } of rows) {
-    const ask = ownerAsk(fid, r, ids, feat);
-    const q = questions().filter((x) => x.question === ask.question).pop();
-    if (q && ['answered', 'defaulted'].includes(q.status)) settled.set(track(r), new Set([...(settled.get(track(r)) ?? []), ...ids]));
-  }
-  return rows.map(({ r, ids }) => ({ r, ids: ids.filter((i) => !settled.get(track(r))?.has(i)) })).filter((x) => x.ids.length);
+  return planRecordSet(fid, all, feat, src).filter(({ r }) => r.pass > floor).sort((a, b) => a.r.pass - b.r.pass)
+    .map(({ r, dir }) => ({ r, rows: capTable(r.text ?? '').rows.filter((x) => x.severity === 'owner').map((x) => ({ id: x.id, text: x.text, cites: x.cites, key: ownerRowKey(fid, dir, r, x) })).filter((row) => !ownerRowSettled(row)) }))
+    .filter((x) => x.rows.length).map((x) => ({ ...x, ids: x.rows.map((row) => row.id) }));
 }
+// The plan's records the kit can't read (capRoute's unreadable), with their folders: a hard refusal
+// at any pass and verdict while the plan is open (validate, merge --plan, --rule).
+const unreadableOf = (fid, all, feat = features().get(fid), src = WORKTREE) => planRecordSet(fid, all, feat, src).map(({ r, dir }) => ({ r, dir, route: recordBar(r) })).filter((x) => x.route?.kind === 'unreadable').map((x) => ({ ...x, why: `project/reviews/${x.dir}/${x.route.why}` }));
+// A track's latest record saying APPROVE over a Critical row, { r, ids }, or undefined.
+const approveOverCritical = (all, stages = ['design', 'graph']) => stages.flatMap((s) => latestPerTrack(all, s)).filter((r) => r.verdict === 'APPROVE').map((r) => ({ r, ids: capTable(r.text ?? '').rows.filter((x) => x.severity === 'critical').map((x) => x.id) })).find((x) => x.ids.length);
 // The refusal for an Owner row in record r (ownerRowsOf), with the way on (rulingWayOn).
-const ownerBarWhy = (fid, { r, ids }, feat = features().get(fid), planner = false) => `${r.file} has an Owner row (${ids.join(', ')}), a matter only the owner settles: an Owner row means CHANGES, whatever its Verdict line says (quality.md §3)${rulingWayOn(fid, r, { kind: 'owner', ids }, feat, planner)}`;
+const ownerBarWhy = (fid, { r, ids, rows }, feat = features().get(fid), planner = false) => `${r.file} has an Owner row (${ids.join(', ')}), a matter only the owner settles: an Owner row means CHANGES, whatever its Verdict line says, until the owner answers its question (quality.md §3)${rulingWayOn(fid, r, { kind: 'owner', ids, rows }, feat, planner)}`;
 // Why a ruling can't stand in for a latest record r, whatever the decision says, or null: one
 // predicate for the refusal, the hint and the planner's P2, so none offers a ruling that would be
 // refused. { why, kind, ids }: kind 'record' (no real pass past the cap, or below a correction's
@@ -9140,8 +9223,8 @@ function rulingBarOf(r, fid, all, feat = features().get(fid), planner = false) {
   let own = recordBar(r);
   // an Owner row the owner has answered (ownerRowsOf) bars no more
   if (own?.kind === 'owner') {
-    const left = ownerRowsOf(fid, all, feat).find((x) => x.r === r)?.ids ?? [];
-    own = left.length ? { ...own, ids: left, why: `${r.file} has an Owner row (${left.join(', ')}), a matter only the owner settles` } : null;
+    const left = ownerRowsOf(fid, all, feat).find((x) => x.r === r);
+    own = left ? { ...own, ids: left.ids, rows: left.rows, why: `${r.file} has an Owner row (${left.ids.join(', ')}), a matter only the owner settles` } : null;
   }
   return own ? { ...own, why: `${own.why}${rulingWayOn(fid, r, own, feat, planner)}` } : null;
 }
@@ -9156,15 +9239,23 @@ function capRulingGap(id, fid, all, stage, dir, head, planner = false) {
   // the hint: once per plan, on every open track of both stages, only where a ruling could stand
   if (!id) {
     const open = openRecords(all, ['design', 'graph']);
-    const hint = !!head && open.length > 0 && open.every((r) => !rulingBar(r, fid, all)) && !ownerRowsOf(fid, all).length;
+    // and nothing else in the plan bars one: an unsettled Owner row in any record, an unreadable
+    // record, an APPROVE over a Critical
+    const owners = head ? ownerRowsOf(fid, all) : [];
+    const unread = head ? unreadableOf(fid, all) : [];
+    const hint = !!head && open.length > 0 && open.every((r) => !rulingBar(r, fid, all)) && !owners.length && !unread.length && !approveOverCritical(all);
     if (hint) return { ok: false, hint, why: ` (after pass 3 the supervisor may rule: merge --plan ${fid} --rule, quality.md §3)` };
     // past pass 3, what bars a ruling on this stage and the way on (the owner's ask, another pass)
     const bar = head ? openRecords(all, [stage]).filter((r) => r.pass >= 3).map((r) => rulingBar(r, fid, all, undefined, planner)).find(Boolean) : null;
     if (bar) return no(`; no ruling can stand in: ${bar}`);
     // this stage's records would take one, but the other stage's bar it: say so, and where to look
     const other = stage === 'graph' ? 'design' : 'graph';
-    const waits = head && openRecords(all, [stage]).some((r) => r.pass >= 3) && openRecords(all, [other]).some((r) => rulingBar(r, fid, all));
-    return no(waits ? `; no ruling can stand in until the ${other} review can take one (its line says why and the way on)` : '');
+    const capped = head && openRecords(all, [stage]).some((r) => r.pass >= 3);
+    if (capped && openRecords(all, [other]).some((r) => rulingBar(r, fid, all))) return no(`; no ruling can stand in until the ${other} review can take one (its line says why and the way on)`);
+    // elsewhere in the plan: an Owner row in an earlier or other record, an unreadable record
+    if (capped && owners.length) return no(`; no ruling can stand in while an Owner row is unsettled: ${ownerBarWhy(fid, owners[0], undefined, planner)}`);
+    if (capped && unread.length) return no(`; no ruling can stand in while a record of the plan is unreadable: ${unread[0].why}`);
+    return no('');
   }
   const d = logGet(id);
   const plan = rulingPlanGap(d, id, fid);
@@ -9197,7 +9288,8 @@ function capRulingGap(id, fid, all, stage, dir, head, planner = false) {
 function planFeatureAt(fid, ref) {
   const feat = { ...(features().get(fid) ?? {}) };
   const designs = feat.design ? [feat.design] : [];
-  for (const l of String((ref && git(['show', `${ref}:${projectRel}/log/plan-${fid}.jsonl`])) ?? '').split('\n')) {
+  // ref null: this checkout's plan log
+  for (const l of String((ref ? git(['show', `${ref}:${projectRel}/log/plan-${fid}.jsonl`]) : projectFileText(`log/plan-${fid}.jsonl`)) ?? '').split('\n')) {
     let o = null;
     try { o = JSON.parse(l); } catch { continue; }
     if (o?.type !== 'feature' || o.id !== fid) continue;
@@ -9218,8 +9310,12 @@ function planCap(fid) {
   const all = [...recs.graph, ...recs.design];
   const open = openRecords(all, ['design', 'graph']);
   const bars = open.map((r) => [r, rulingBarOf(r, fid, all, feat)]);
-  const owner = ownerRowsOf(fid, all, feat)[0];
-  return { rule: open.length > 0 && bars.every(([, b]) => !b) && !owner, ask: owner ? ownerAsk(fid, owner.r, owner.ids, feat) : null };
+  const owners = ownerRowsOf(fid, all, feat, { ref });
+  // the first unsettled row whose own question isn't asked yet (open or answered): a withdrawn or
+  // defaulted one is asked again
+  const next = owners.flatMap((o) => o.rows).find((row) => !['open', 'answered'].includes(ownerRowQuestion(row.key)?.status));
+  const ask = next ? ownerAsk(fid, next, feat) : null;
+  return { rule: open.length > 0 && bars.every(([, b]) => !b) && !owners.length && !unreadableOf(fid, all, feat, { ref }).length && !approveOverCritical(all), ask: ask?.command ? ask : null };
 }
 // merge --plan <fid> --rule (quality.md §3, Ruling at the cap): the supervisor's ruling, drafted at
 // the PR's head sha once every open design and graph record there would take one (rulingBar, the
@@ -9235,8 +9331,12 @@ function planRuling(fid, sha) {
   const at = planRecords(fid, feat.design ?? null, { ref: sha });
   const all = [...at.graph, ...at.design];
   const open = openRecords(all, ['design', 'graph']);
-  const owners = ownerRowsOf(fid, all, feat);
+  const unread = unreadableOf(fid, all, feat, { ref: sha });
+  if (unread.length) die(`merge --plan ${fid} --rule: no ruling can stand in at ${sha.slice(0, 12)}: ${unread.map((x) => x.why).join(' | ')}`);
+  const owners = ownerRowsOf(fid, all, feat, { ref: sha });
   if (owners.length) die(`merge --plan ${fid} --rule: no ruling can stand in at ${sha.slice(0, 12)}: ${owners.map((o) => ownerBarWhy(fid, o, feat)).join(' | ')}`);
+  const crit = approveOverCritical(all);
+  if (crit) die(`merge --plan ${fid} --rule: no ruling can stand in at ${sha.slice(0, 12)}: ${crit.r.file} says APPROVE over a Critical row (${crit.ids.join(', ')}): a Critical means CHANGES, whatever the Verdict line says (quality.md §3); the way on: have it fixed, then another pass`);
   if (!open.length) die(`merge --plan ${fid} --rule: every latest design and graph review at ${sha.slice(0, 12)} says APPROVE, so there is nothing to rule on: merge --plan ${fid}`);
   const bars = open.map((r) => rulingBar(r, fid, all, feat)).filter(Boolean);
   if (bars.length) die(`merge --plan ${fid} --rule: no ruling can stand in at ${sha.slice(0, 12)}: ${bars.join(' | ')}`);
@@ -15648,14 +15748,17 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause, by = 's
   const close = ix.docs.map((d) => ({ d, ...searchSimilar(ix, text, d) })).filter((c) => c.coverage >= 0.6 && c.ratio >= 0.3).sort((a, b) => b.ratio - a.ratio);
   const line = (s) => quoteData(capBytes300(s));
   const reaskable = (k, secrets) => !(k === 'owner-action' && !(secrets ?? []).length);
-  const like = (c) => c.d.q && c.d.q.answered_by === 'owner' && !REASK_EXEMPT(c.d.q.class, c.d.q.kind) && reaskable(c.d.q.kind, c.d.q.secrets) && settlesClass(c.d.q, cls, kind) && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q) && !clearsOther(c.d.q);
+  // an Owner row's question is its row (ask --owner-row): another row's, whatever its words, is
+  // another matter, and the same row's was refused before this (ownerRowAsked)
+  const otherRow = (v) => !!about.ownerRow && isObj(v.owner_row);
+  const like = (c) => c.d.q && !otherRow(c.d.q) && c.d.q.answered_by === 'owner' && !REASK_EXEMPT(c.d.q.class, c.d.q.kind) && reaskable(c.d.q.kind, c.d.q.secrets) && settlesClass(c.d.q, cls, kind) && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q) && !clearsOther(c.d.q);
   const clearsOther = (v) => { const k = (c) => (isObj(c?.artifacts) ? Object.keys(c.artifacts).sort().join() : null), a = k(jsonFlag('change')), b = k(v.change); return !!a && !!b && a !== b; }; // two clearings of different artifacts are two questions
   const same = close.find(like);
   if (same && !REASK_EXEMPT(cls, kind) && !about.sensor && reaskable(kind, about.secrets) && !newBecause) die(reaskWords(same.d.q));
   // planner-asks-1: a planner's clarification the owner already answered (theirs or the supervisor's,
   // about the same work) is never asked again, though a clarification is otherwise exempt: the planner
   // reads that answer (questions --id), or says with --new-because what materially changed
-  const answeredBefore = writerClass(by) === 'planner' ? close.find((c) => c.d.q && c.d.q.answered_by === 'owner' && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q)) : null;
+  const answeredBefore = writerClass(by) === 'planner' ? close.find((c) => c.d.q && !otherRow(c.d.q) && c.d.q.answered_by === 'owner' && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q)) : null;
   if (answeredBefore && !newBecause) { const v = answeredBefore.d.q; die(`the owner already answered this: ${v.id} ${quoteData(capBytes300(v.question))} (answered ${quoteData(capBytes300(v.answer))} on ${String(v.answered_at).slice(0, 10)}). Plan with their answer (questions --id ${v.id}); never ask it again. If something material changed since, ask again with --new-because "<what changed>", which the owner reads first`); }
   // asked again: the owner reads why only on a question that asks again what they decided
   if (newBecause && !same && !answeredBefore) { warn('--new-because is for asking again a decision the owner made; nothing they answered is that decision, so it is left off'); newBecause = null; }
@@ -15809,6 +15912,26 @@ function askClassCheck(cls) {
 }
 // about (thread ask --turn): the owner's turn it asks about, the newest owner turn read, and a hold's
 // lift from a clause of that turn (owner_said as the raw slice), all checked by cmdThread first.
+// ask --owner-row <key> (ownerAsk gives it): the Owner row it asks about, as a plan's review has it
+// (the plan branch, local or origin, else this checkout): { key, finding }. Refused with --default
+// (one-way doors and the owner's matters are never defaulted: only their answer settles the row), in
+// a thread, for a key no record's Owner row has, and where a question keyed to the row is open or
+// answered (one question per row).
+function ownerRowAsked(text, def, thread) {
+  const m = String(text ?? '').trim().match(OWNER_ROW_KEY);
+  if (!m) die("--owner-row is plan-<feature>:project/reviews/<folder>/<design|graph>-<n>[track].md:<finding id>:<hash>, as a refusal or the planner's move gives it");
+  if (def !== null) die("an Owner row's question has no --default: the owner's matters are never defaulted, and only their answer settles the row (quality.md §3)");
+  if (thread) die('--owner-row is for ask on the log, not a thread ask');
+  const [, fid, p, stage, variant, id, hash] = m;
+  const key = { plan: `plan-${fid}`, track: `${stage}${variant ? `-${variant}` : ''}`, path: p, id, hash };
+  const rel = p.slice('project/'.length);
+  const texts = [`refs/heads/plan/${fid}`, `refs/remotes/origin/plan/${fid}`].map((ref) => (git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]) === null ? null : git(['show', `${ref}:${projectRel}/${rel}`]))).concat([projectFileText(rel)]);
+  const row = texts.filter(Boolean).flatMap((t) => capTable(t).rows).find((x) => x.severity === 'owner' && x.id === id && ownerRowHash(x.text) === hash);
+  if (!row) die(`--owner-row ${m[0]}: ${p} has no Owner row ${id} with that finding on plan/${fid} or here (changed since? the refusal or the planner's move gives the key as it is now)`);
+  const same = questions().find((x) => sameOwnerRow(x.owner_row, key) && ['open', 'answered'].includes(x.status));
+  if (same) die(`the owner's question ${same.id} already asks about the Owner row ${id} in ${p} (${same.status}): one question per row; ${same.status === 'answered' ? `their answer settles it, and a row carrying it forward cites ${same.id}` : 'their answer is the way on'}`);
+  return { key, finding: row.text };
+}
 function askLine({ thread, about, reask } = {}) {
   const by = askWriter(thread);
   // --from (kit-1084): the one log record this question came from, checked before anything is written
@@ -16050,6 +16173,8 @@ function askLine({ thread, about, reask } = {}) {
   const onLadder = cls && L.classes[cls];
   if (kind === 'trust' && !onLadder) die(`a trust question needs --class, one of: ${Object.keys(L.classes).join(', ')}`);
   const def = flagStr('default') ?? null;
+  // the owner's question for one Owner row of a plan's review (quality.md §3, The owner): keyed to it
+  const ownerRow = flags['owner-row'] === undefined ? null : ownerRowAsked(flagStr('owner-row'), def, thread);
   const reasons = asList(flags.reasons);
   const known = L.reasons.map((r) => r.id);
   for (const r of reasons) if (known.length && !known.includes(r)) warn(`reason "${r}" is not in constitution.md's table`);
@@ -16159,6 +16284,8 @@ function askLine({ thread, about, reask } = {}) {
   if (remediationPin) context = [context, `This runs ${remediationPin.name} at script blob ${remediationPin.sha}.`].filter(Boolean).join('\n\n');
   if (ownerSaid) context = [context, `The owner said: ${ownerSaid}`].filter(Boolean).join('\n\n');
   if (goalMet) context = [context, goalMet.words, goalMet.left, goalMet.listing].filter(Boolean).join('\n\n');
+  // what the owner decides, in the review's own words: the row's finding, quoted
+  if (ownerRow) context = [`The review's Owner row ${ownerRow.key.id} (${ownerRow.key.path} on plan/${ownerRow.key.plan.slice('plan-'.length)}) says: ${quoteData(capBytes300(ownerRow.finding))}`, context].filter(Boolean).join('\n\n');
   if (goalMet) recommendation = GOAL_MET_CHOICES[0].label;
   if (recurringText) [context, recommendation] = [[context, recurringText].filter(Boolean).join('\n\n'), 'Yes'];
   if (cls === 'incident-fix' && !['trust', 'proposal'].includes(kind)) {
@@ -16448,7 +16575,7 @@ function askLine({ thread, about, reask } = {}) {
   if (newBecause !== undefined && !newBecause.trim()) die('--new-because says what materially changed since the owner answered; it can\'t be blank');
   // a recurring-edit question is its exact change, not its words: one pending question per job
   // and "main already has exactly this" (above) say when it may be asked again
-  if (cls !== 'recurring-edit') try { newBecause = askLikeWarnings({ text: textOf(q, flagStr('context'), flagStr('recommendation'), [].concat(jsonFlag('choices') ?? []).map((c) => c?.label)), question: q, cls, kind, about: { goal: flagStr('goal'), ticket: flagStr('ticket'), blocks, secrets, links, sensor: flagStr('sensor') }, newBecause: newBecause?.trim(), by }); } catch (e) { warn(`the check for earlier answers failed (${e.message}); the question is asked anyway`); }
+  if (cls !== 'recurring-edit') try { newBecause = askLikeWarnings({ text: textOf(q, flagStr('context'), flagStr('recommendation'), [].concat(jsonFlag('choices') ?? []).map((c) => c?.label)), question: q, cls, kind, about: { goal: flagStr('goal'), ticket: flagStr('ticket'), blocks, secrets, links, sensor: flagStr('sensor'), ownerRow: ownerRow?.key }, newBecause: newBecause?.trim(), by }); } catch (e) { warn(`the check for earlier answers failed (${e.message}); the question is asked anyway`); }
   // rung (c), the decisions about objectives and strategy: these say where they came from (kit-1084)
   const rungC = ['strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) || !!orderAsked;
   // read before the no-from refusal, so a bad --change is refused for itself (kit-1088)
@@ -16465,7 +16592,7 @@ function askLine({ thread, about, reask } = {}) {
     return { dry: true };
   }
   const asked = {
-    type: 'question', kind, class: cls ?? undefined, scope: scope ?? undefined, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
+    type: 'question', kind, class: cls ?? undefined, scope: scope ?? undefined, owner_row: ownerRow?.key, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
     rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? goalMet.choices ?? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : acksAsked ? [{ label: 'Yes', detail: `Set the reminder aside for ${plural(acksAsked.days, 'day')}, or until what it says changes.` }, { label: 'No', detail: 'Keep it up: the fleet acts on it.' }] : jsonFlag('choices')?.map((c) => (isObj(c) && c.approves === false ? (({ approves: _, ...x }) => x)(c) : c)), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
     // a planner's default waits at least the 15 minutes integrity holds its line to, however short the
     // setting, counted from the line's own time (appendLog, after any wait for the file's lock: review
@@ -33444,7 +33571,7 @@ function plannerMove(p) {
   // ruling, which merge --plan --rule writes; where a record's Owner row is what bars one, the
   // owner's question first, the ask the refusal gives, until it is asked (then P1, then this send)
   const cap = msg ? planCap(p.feature) : null;
-  const ask = cap?.ask && !questions().some((x) => x.question === cap.ask.question) ? cap.ask : null;
+  const ask = cap?.ask ?? null;
   if (msg && ask) return at({ move: 'answer-planner', words: `Answer the planner: ${msg.kind} (its review has an Owner row: ask the owner first)`, holder: 'supervisor', ref: { kind: 'm', id: msg.id }, since: logGet(msg.id)?.created_at ?? p.last_seen ?? nowIso(), command: `${ask.command} --recommendation "…"`, covered_by: [{ kind: 'unanswered-message', subject: msg.id }, { kind: 'blocked-without-question', subject: by }] }); // P2, the owner's matter
   if (msg) return at({ move: 'answer-planner', words: `Answer the planner: ${msg.kind}${cap?.rule ? ' (past pass 3, a ruling can land the plan)' : ''}`, holder: 'supervisor', ref: { kind: 'm', id: msg.id }, since: logGet(msg.id)?.created_at ?? p.last_seen ?? nowIso(), command: `${cap?.rule ? `merge --plan ${p.feature} --rule, then ` : ''}send ${by} "…" --kind ruling --re ${msg.id}`, covered_by: [{ kind: 'unanswered-message', subject: msg.id }, { kind: 'blocked-without-question', subject: by }] }); // P2
   const seen = p.last_seen ?? nowIso();
@@ -62259,6 +62386,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); a password or one-time code goes in on stdin, never as an argument (other local users can read a command line): browser type <ref> --stdin
   preview start <name>            run a kit-started preview again, on its name and port; on the supervisor's browser's record, starts the browser (browser start: the supervisor's only)
   ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r (an owner-decision in strategy-change, self-change, exterior-change, governance-edit, process-edit, gate-change, goal-change or merge-chore needs one)] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' (a one-way door with --ticket or --goal: "approves":true|false on each choice but the recommendation and a plain no) | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question; goal-change: with --change '{"<field>":…}', every field that changes, each in full)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids | --detail] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
+  ask --question q --owner-row <key> [--goal g] [--links …] [--recommendation r] [--context c] --stake 1-3 --urgency 1-3   the owner's question for one Owner row of a plan's design or graph review (quality.md §3): the key and command a refusal or the planner's move gives; the row's finding is quoted to the owner; never --default, one question per row
   ask --kind clarification --goal <g-id>|--ticket <id> --question q --context c --recommendation r --default d [--choices …] [--stake 1-3 --urgency 1-3]   planner: a clarification about its own feature or its goal's design (planning.md §2); anything decision-shaped is the supervisor's
   secret post <qid> [--file NAME=path] [--json] [--from-sources [--grant <digest>]]   owner: post a question's secrets straight to their sinks; never logged (secret sinks lists them; --from-sources copies those named from another repo's store, after a typed yes or with the dashboard's --grant)
   ask --kind review --page <repo path> --ref <branch|sha> [--data <repo path>] [--result-schema <repo path>] [--allow-partial] --question q [--context c] [--class c] [--reasons r…] [--ticket id] [--blocks ids] [--re m-…]

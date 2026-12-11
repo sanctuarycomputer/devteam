@@ -1920,6 +1920,19 @@
             "description": "The supervisor's note.",
             "type": "string"
           },
+          "owner_row": {
+            "description": "On the owner's question for one Owner row of a plan's design or graph review (ask --owner-row, quality.md §3): the row's key. The owner's answer settles that row, and a row carrying the matter forward cites this question's id; another row's question is never refused as a near-copy of it, and the same key is asked once.",
+            "type": "object",
+            "properties": {
+              "plan": { "type": "string", "pattern": "^plan-[A-Za-z0-9_-]+$" },
+              "track": { "type": "string", "pattern": "^(design|graph)(-[a-z])?$" },
+              "path": { "type": "string", "pattern": "^project/reviews/[A-Za-z0-9_-]+/(design|graph)-\\d+[a-z]?\\.md$" },
+              "id": { "type": "string", "pattern": "^[A-Z]{1,4}\\d+(?:-\\d+)?[a-z]?$" },
+              "hash": { "type": "string", "pattern": "^[0-9a-f]{8}$" }
+            },
+            "required": ["plan", "track", "path", "id", "hash"],
+            "additionalProperties": false
+          },
           "why_asked": {
             "description": "Why it came to you: the rung and ceiling of its class, and the reasons.",
             "type": "object",
@@ -2699,12 +2712,11 @@
             "additionalProperties": false
           },
           "repaired": {
-            "description": "What the supervisor did about the correction (replanned: merge --plan landed the plan the corrected ruling was on again).",
+            "description": "What the supervisor did about the correction.",
             "enum": [
               "undo",
               "fix-ticket",
-              "none",
-              "replanned"
+              "none"
             ]
           }
         },
