@@ -112,7 +112,9 @@ test('the Efficiency page', { skip: canDrive ? false : 'needs Chrome and a Node 
     assert.match(await block('Tokens'), /output\s*3\.1M/);
     const src = await text('#efficiency .eff-src');
     assert.match(src, /Measured from the agents' own session logs/);
-    assert.match(src, /Unpriced: gpt-x/);
+    // the unpriced model is a warning flash, not a red line in the source line (kit-733)
+    assert.doesNotMatch(src, /Unpriced/);
+    assert.equal(await p.ev("flashState().list().find((e) => e.key === 'unpriced')?.text ?? null"), 'Unpriced: gpt-x');
     await load(efficiencyFixture({ source: 'reported' }));
     await drawn();
     assert.match(await text('#efficiency .eff-src'), /Nothing measured: spend shows only what agents reported/);
