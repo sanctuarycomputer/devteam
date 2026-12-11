@@ -122,6 +122,10 @@ test('flash state: a sensor down, governance, unpriced models and Library row er
   // low-priority run can take past 20 s (test-proof's nice run on a box at load 36 did). Four such waits failing on
   // main fit the test's 280 s, under CI's 300 s watchdog for a file
   const soon = soonIn(p, 60000, () => dash.out());
+  // a wait on state the server reads (a sensor's state file, a commit) reads again on each try: neither moves the
+  // dashboard's dataEpoch, so a read can be answered by a build that started before the change (devteam.mjs's
+  // usable()), and with the page's poll blocked nothing else would read again
+  const soonRead = (expr, what) => soon(`(async () => { const v = (${expr}); if (v) return v; await load({ force: true }); return (${expr}); })()`, what);
   const url = `http://127.0.0.1:${port}/`;
   const press = async (sel) => {
     await soon(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) return false; b.scrollIntoView({ block: 'center' }); const r = b.getBoundingClientRect(); const e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!e && b.contains(e); })()`, `${sel} ready to press`);
@@ -147,7 +151,7 @@ test('flash state: a sensor down, governance, unpriced models and Library row er
   await t.test('flash state A1: a sensor down shows a warning flash "<sensor> is down since …" with Open, which opens its peek; it clears when the sensor is up', async () => {
     sensorState({ state: 'down', since, fails: 3, last: { error: 'no answer on port 443' } });
     await fresh('#overview');
-    const e = await soon(one('sensor:web'), 'the sensor:web flash');
+    const e = await soonRead(one('sensor:web'), 'the sensor:web flash');
     assert.equal(e.tone, 'warning');
     assert.equal(e.text, `web is down since ${await p.ev(`when(${JSON.stringify(since)})`)}`);
     assert.equal(e.detail, 'no answer on port 443', 'its last error, as the detail');
@@ -163,7 +167,7 @@ test('flash state: a sensor down, governance, unpriced models and Library row er
     await soon("!document.body.classList.contains('peek-open')", 'the peek closed');
     sensorState({ state: 'up', fails: 0 });
     assert.equal(await p.ev(READ), true);
-    await soon(gone('sensor:web'), 'the flash cleared once the sensor is up');
+    await soonRead(gone('sensor:web'), 'the flash cleared once the sensor is up');
   });
 
   await t.test('flash state A2: governance files failing to load show an error flash with Retry, cleared by a good load; no .err line on the page', async () => {
@@ -210,7 +214,7 @@ test('flash state: a sensor down, governance, unpriced models and Library row er
     manifest('{ "v": 1, "title": ');
     commit('the artifact broken');
     await fresh('#library');
-    const e = await soon(one('library:bad-page'), 'the library:bad-page flash');
+    const e = await soonRead(one('library:bad-page'), 'the library:bad-page flash');
     assert.equal(e.tone, 'error');
     assert.equal(e.text, 'bad-page is broken:');
     assert.ok(e.detail, 'the row\'s error, as the detail');
@@ -229,12 +233,12 @@ test('flash state: a sensor down, governance, unpriced models and Library row er
     manifest(GOOD);
     commit('the artifact fixed');
     assert.equal(await p.ev(READ), true);
-    await soon(gone('library:bad-page'), 'the flash cleared once the row is fine');
+    await soonRead(gone('library:bad-page'), 'the flash cleared once the row is fine');
     // broken again, then archived: an archived row has left the Library (kit-934), so still broken it flashes nothing
     manifest('{ "v": 1, "title": ');
     commit('the artifact broken again');
     assert.equal(await p.ev(READ), true);
-    await soon(one('library:bad-page'), 'the flash back once the row is broken again');
+    await soonRead(one('library:bad-page'), 'the flash back once the row is broken again');
     await p.ev("window.__fx.archive = ['bad-page']; true");
     assert.equal(await p.ev(READ), true);
     await soon(gone('library:bad-page'), 'an archived broken row flashes nothing');
