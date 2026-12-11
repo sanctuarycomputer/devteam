@@ -17001,6 +17001,9 @@ function threadLineProblems(o) {
     if (o.by === 'owner' && o.no_ask !== undefined) errs.push("no_ask is on a reply, never the owner's turn");
     if (typeof o.no_ask === 'string' && UNSAFE_TEXT.test(o.no_ask)) errs.push('turn.no_ask is one line of plain text');
     over('no_ask', o.no_ask, OUTCOME_MAX);
+    // kit-819: news is the supervisor's own turn as devteam.mjs news writes it, and never asks
+    if (o.news !== undefined && o.by !== 'supervisor') errs.push("news is on the supervisor's own turns, as devteam.mjs news writes them");
+    if (o.news !== undefined && o.question !== undefined) errs.push('a news turn asks nothing: no question on it');
   }
   return errs;
 }
