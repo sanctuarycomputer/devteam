@@ -932,8 +932,6 @@ try {
   .status-trail { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .handoff pre { white-space: pre-wrap; margin: 0; font-size: 12px; }
   .tcard.inert { cursor: default; }
-  .down-banner { margin: 0 0 12px; padding: 10px 14px; border-radius: 8px; background: color-mix(in srgb, var(--red) 14%, var(--surface)); border: 1px solid color-mix(in srgb, var(--red) 45%, var(--line)); color: var(--red-fg); font-weight: 500; }
-  .down-banner a { color: inherit; }
   .mon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 12px; }
   .mon-card h4 { margin: 0; display: flex; align-items: center; gap: 8px; }
   .mon-card .mon-url { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; margin: 2px 0 8px; }
@@ -1329,6 +1327,8 @@ try {
   .th-st.you, .th-st.wait { display: block; width: 7px; height: 7px; margin-top: 5px; border-radius: 50%; box-sizing: border-box; }
   .th-st.you { background: var(--blue); }
   .th-st.wait { border: 1.5px solid var(--muted); }
+  /* a News thread (kit-819): nothing waits on anyone, a small muted square */
+  .th-st.news { display: block; width: 7px; height: 7px; margin-top: 5px; border-radius: 2px; background: var(--muted); opacity: .5; }
   .th-st.ok { display: block; color: var(--green-fg); font-size: 12px; line-height: 1; margin-top: 2px; font-style: normal; }
   .pinchip { display: inline-block; width: 20px; height: 20px; margin-right: 6px; border-radius: 50%; background: var(--blue); color: #fff; font-size: 11px; line-height: 20px; text-align: center; vertical-align: middle; }
   /* the Inbox button's thread count, coloured by the most pressing state; the button hides while the panel is open */
@@ -1855,7 +1855,6 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
 <!-- html-overview start -->
   <section id="overview" data-page="overview">
     <div id="ov-head" class="ov-head"></div>
-    <div id="down-banner" class="down-banner" role="alert" hidden></div>
     <div id="ov-secs"></div>
   </section>
 <!-- html-overview end -->
@@ -3765,7 +3764,15 @@ function effWhere(d) {
     ['coins', 'Tokens', effBars({ input: tk.input, output: tk.output, 'cache reads': tk.cache_read, 'cache writes': tk.cache_write }, effM)],
   ];
   const c = m.cost || {}, un = Object.keys(c.unpriced_models || {});
-  const said = `${c.source === 'measured' ? 'Measured from the agents\' own session logs' : 'Nothing measured: spend shows only what agents reported'}${un.length ? ` · <span class="err">Unpriced: ${esc(un.join(', '))}</span>` : ''}`;
+  // models with no price are a warning flash (kit-733, flash@1), flashed when the list changes and cleared once
+  // every model is priced
+  const unSaid = un.length ? `Unpriced: ${un.join(', ')}` : '';
+  if (unSaid !== effWhere.said) {
+    effWhere.said = unSaid;
+    if (unSaid) flash({ key: 'unpriced', tone: 'warning', clears: 'fix', text: unSaid, detail: 'Spend undercounts until each has a price (model_prices in settings).' });
+    else unflash('unpriced');
+  }
+  const said = c.source === 'measured' ? 'Measured from the agents\' own session logs' : 'Nothing measured: spend shows only what agents reported';
   return `<div class="eff-where">${blocks.map(([ic, h, b]) => `<div class="eff-obs"><h4 class="props-h"><i class="icon-${ic}" aria-hidden="true"></i> ${h}</h4>${b}</div>`).join('')}</div><p class="eff-src">${said}</p>`;
 }
 // The card, drawn into #efficiency only when it changed, so a redraw keeps focus and a pin's element;
@@ -4238,10 +4245,16 @@ function governanceRows(files, group) {
 }
 // The page, written into #governance only when its HTML changed, so a redraw keeps focus and a pin's element
 function renderGovernance() {
-  // a failed read's error, above the last listing when there is one (its paragraphs stay pinnable)
-  const err = GOV.error ? `<p class="err">The governance files didn't load: ${esc(GOV.error)}</p>` : '';
-  const body = err + (GOV.files ? GOV_GROUPS.map(([g, l]) => effSection(l, pageTable(`gov:${g}`, ['File', 'Path', 'Last change'], governanceRows(GOV.files, g)))).join('')
-    : err ? '' : '<p class="loading">Loading…</p>');
+  // a failed read is an error flash with Retry (kit-733, flash@1), flashed when its error changes and cleared by a
+  // good read; the last listing stays below, and with none the page is left blank
+  const said = GOV.error ?? '';
+  if (said !== renderGovernance.said) {
+    renderGovernance.said = said;
+    if (said) flash({ key: 'governance', tone: 'error', clears: 'fix', text: "The governance files didn't load:", detail: said, action: { label: 'Retry', run: () => loadGovernance(true) } });
+    else unflash('governance');
+  }
+  const body = GOV.files ? GOV_GROUPS.map(([g, l]) => effSection(l, pageTable(`gov:${g}`, ['File', 'Path', 'Last change'], governanceRows(GOV.files, g)))).join('')
+    : said ? '' : '<p class="loading">Loading…</p>';
   const html = `<div class="card flush gov-card">${cardHead('scale', 'Files')}${body}</div>`;
   const el = $('governance');
   if (!el || el.__html === html) return;
@@ -8260,9 +8273,18 @@ function incidentBoard(incs) {
 function renderMonitoring(d) {
   const ms = d.sensors || [];
   const down = ms.filter((m) => m.state === 'down');
-  const banner = down.length ? `<i class="icon-triangle-alert" aria-hidden="true"></i> ${down.map((m) => `<a href="#sensor/${encodeURIComponent(m.name)}">${esc(m.name)}</a> is down since ${esc(when(m.since))}${m.last?.error ? ` (${esc(m.last.error)})` : ''}`).join('; ')}` : '';
-  // only when it changes, so a screen reader announces an outage once
-  if ($('down-banner').innerHTML !== banner) { $('down-banner').innerHTML = banner; $('down-banner').hidden = !down.length; }
+  // a sensor down is a warning flash (kit-733, flash@1), keyed sensor:<name>, Open its peek: flashed only when its
+  // words change, so a screen reader announces an outage once; cleared when it is up or gone. Its card keeps its own
+  // last error and failed checks.
+  const said = (renderMonitoring.down ??= new Map());
+  const now = new Map(down.map((m) => [m.name, JSON.stringify([`${m.name} is down since ${when(m.since)}`, m.last?.error ?? ''])]));
+  for (const n of [...said.keys()]) if (!now.has(n)) { said.delete(n); unflash(`sensor:${n}`); }
+  for (const [n, w] of now) {
+    if (said.get(n) === w) continue;
+    said.set(n, w);
+    const [text, detail] = JSON.parse(w);
+    flash({ key: `sensor:${n}`, tone: 'warning', clears: 'fix', text, detail, action: { label: 'Open', run: () => { location.hash = peekFor('sensor', n); } } });
+  }
   // the page (kit-93): its tabs, then Production or Fleet, written only when its HTML changed (focus kept)
   const fs = d.metrics?.findings || [];
   const sensorTabs = [{ id: 'production', label: 'Production', count: ms.length }, { id: 'fleet', label: 'Fleet', count: fs.length, waiting: true }];
@@ -10172,7 +10194,9 @@ window.addEventListener('keydown', (e) => {
 // only groups by them: one row, one card and one count per round, and its pins numbered within it. Each note keeps its
 // own thread: a reply, a Resolve or Show acts on that note alone.
 // NR: the round whose card is up (open; shown once the viewer has shown it), the round last in focus, the card's HTML.
-const NR = { open: null, shown: false, focus: null, html: '', pressed: null };
+// retry: the last Send refused, { id, text, client }, whose id the same words on the same note carry again (tlSend's TL.retry);
+// err: the card's refusal line, drawn with it so a redraw keeps it
+const NR = { open: null, shown: false, focus: null, html: '', pressed: null, retry: null, err: '' };
 const NR_ORDER = { ready: 0, you: 1, wait: 2, with: 3 };
 const NR_ID = /^m-\d{8}-\d{9}-[a-z0-9]+(-[a-z0-9]+)*$/;
 // A note's version, kit-938's rule as far as the page can see it: main and a published tree are main's; any other place
@@ -10290,7 +10314,7 @@ function nrOpen(key) {
   const r = nrRounds().get(key);
   if (!r) return;
   if (TL.open || TL.draft) tlClose();
-  Object.assign(NR, { open: key, focus: key, shown: false, html: '' });
+  Object.assign(NR, { open: key, focus: key, shown: false, html: '', err: '' });
   const up = !!AV && !AV.preview && AV.slug === r.slug && nrVersion({ slug: r.slug, at: AV.at }) === r.version && !$('artifact-view').hidden;
   if (!up) tlGoTo({ kind: 'artifact', slug: r.slug, at: r.version });
   tlDraw();
@@ -10321,7 +10345,7 @@ function nrItem(r, t) {
 const nrWhen = (r) => new Date(r.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 function nrCardHtml(r) {
   const when = r.id ? `Handed over ${nrWhen(r)}` : r.kind === 'before' ? 'Handed over earlier' : 'Open · not handed over yet';
-  return `<div class="nr-head"><div class="nr-h"><b class="nr-title">Notes on ${esc(nrTitle(r))}</b><div class="small muted nr-sub">${esc(`${when} · ${nrCount(r.notes.length)} · ${nrWords(r)}`)}</div></div><button type="button" class="ghost" data-nr-close aria-label="Close">×</button></div><ol class="nr-list">${r.notes.map((t) => nrItem(r, t)).join('')}</ol><div class="err" id="e-nr"></div>`;
+  return `<div class="nr-head"><div class="nr-h"><b class="nr-title">Notes on ${esc(nrTitle(r))}</b><div class="small muted nr-sub">${esc(`${when} · ${nrCount(r.notes.length)} · ${nrWords(r)}`)}</div></div><button type="button" class="ghost" data-nr-close aria-label="Close">×</button></div><ol class="nr-list">${r.notes.map((t) => nrItem(r, t)).join('')}</ol><div class="err" id="e-nr">${esc(NR.err)}</div>`;
 }
 // The card drawn on every draw of the layer (avNotes.draw): shown while its round is on the stage, gone once the viewer
 // closes under it or a one-thread card opens; redrawn only when it changed and never under a press in it (NR.pressed), the words typed in
@@ -10352,7 +10376,7 @@ function nrDraw() {
   if (c.querySelector('[data-nr-accept]') || r.notes.some((t) => t.status === 'resolved')) avStep.watch();
 }
 // A reply, Resolve or the like on one item's thread, as the one card's tlAct does it (the owner's press laid over the
-// threads until a read shows it), its refusal said in the card
+// threads until a read shows it), its refusal press's one error flash and its success said by the card (no Saved toast)
 function nrAct(action, body) {
   // a reply's box: emptied once the reply is taken (its turn shows), its words back if the server refuses it
   const box = () => document.querySelector(`#nr-card textarea[data-nr-text="${CSS.escape(body.id)}"]`);
@@ -10363,11 +10387,18 @@ function nrAct(action, body) {
   if (TL.pend.some((x) => !x.confirmed && x.thread === body.id && (status ? x.status === status : x.act && x.turn.text === body.text))) return;
   press(`tl:${body.id}`, {
     build: () => ({ action, body }),
-    apply: () => { const e = $('e-nr'); if (e) e.textContent = ''; const b = body.text ? box() : null; if (b && b.value.trim() === body.text) b.value = ''; TL.pend.push(p); tlRelay(); tlDraw(); },
-    undo: () => { TL.pend = TL.pend.filter((x) => x !== p); const b = body.text ? box() : null; if (b && !b.value.trim()) b.value = body.text; tlRelay(); tlDraw(); },
-    onOk: () => { p.confirmed = true; tlRefresh(); },
+    // a kept Send id is spent once its Send is on its way
+    apply: () => { if (body.client) NR.retry = null; NR.err = ''; const b = body.text ? box() : null; if (b && b.value.trim() === body.text) b.value = ''; TL.pend.push(p); tlRelay(); tlDraw(); },
+    undo: () => { TL.pend = TL.pend.filter((x) => x !== p); const b = body.text ? box() : null; if (b && !b.value.trim()) b.value = body.text; if (body.client) NR.retry = { id: body.id, text: body.text, client: body.client }; tlRelay(); tlDraw(); },
+    // a Send the server had already taken (its id's turn, written by the Send whose answer was lost) is that turn: one
+    // fewer of the words before it, so it lands with that turn and is never shown twice
+    onOk: (out) => { p.confirmed = true; if (p.turn && /(^|\n)already taken: /.test(String(out?.out ?? ''))) p.had = Math.max(0, p.had - 1); tlRefresh(); },
+    // the server refused the Send id as used for other words: the next Send makes a new one (tlSend's onError); the
+    // refusal itself is press's error flash, as tlSend's is (NR.err is only the card's own too-long line)
+    onError: (error) => { if (/this Send id was already used/.test(String(error))) NR.retry = null; },
     restore: () => { if (action.startsWith('thread-accept')) tlRefresh(); },
     errId: 'nr',
+    saved: false,
   });
 }
 // A press in the card holds its redraw until the click it is half of has landed (the layer's TL.pressed is only the
@@ -10395,10 +10426,14 @@ document.addEventListener('click', (e) => {
   const box = c.querySelector(`textarea[data-nr-text="${CSS.escape(id)}"]`), text = box?.value.trim() ?? '';
   if (!text) return void box?.focus();
   // the one-thread card's bounds (tlSend): the words, and the words as sent
-  if (tBytes(text) > T_TURN_MAX || tBytes(JSON.stringify(text)) - 2 > T_ENCODED_MAX) { $('e-nr').textContent = tTooLong(text); return; }
+  if (tBytes(text) > T_TURN_MAX || tBytes(JSON.stringify(text)) - 2 > T_ENCODED_MAX) { NR.err = tTooLong(text); nrDraw(); return; }
   // on a resolved note, its reopening with the words, as the one-thread card's resolved Send (tlSend; the server takes no
   // thread-say on a resolved thread)
-  nrAct(t.status === 'resolved' ? 'thread-reopen' : 'thread-say', { id, text, ...tShown(t) });
+  // the page's id for this Send, as tlSend's: the same words sent again on this note after a failure carry the same one,
+  // so a Send the server took before the network failed gives back its turn instead of a second (and a reopen taken
+  // so, sent again as a say once the note reads open)
+  const client = NR.retry && NR.retry.id === id && NR.retry.text === text ? NR.retry.client : tClientId();
+  nrAct(t.status === 'resolved' ? 'thread-reopen' : 'thread-say', { id, text, ...tShown(t), client });
 });
 /* note-rounds end */
 // The note Show me is opening ({ id, gone }), for the one open that follows: no head carries it, so a reload or
@@ -12168,6 +12203,16 @@ function renderLibrary(lib) {
   const items = libraryItems({ ...(DATA ?? {}), library: lib }, Date.now(), { previewState, artHref, artViewer, pvViewer, fileHref }).map(canvasItem);
   // one per artifact and preview card the grid shows with no filter: an archived one isn't counted
   $('n-library').textContent = items.filter((x) => (x.art || x.preview) && !x.archived).length || '';
+  // a broken artifact is an error flash (kit-733, flash@1), keyed library:<slug>, Open its Library peek: flashed
+  // when its error changes, cleared once the row is fine or gone; its card keeps the broken badge
+  const bad = (renderLibrary.bad ??= new Map());
+  const nowBad = new Map(items.filter((x) => x.error && x.art && !x.archived).map((x) => [x.art.slug, x]));
+  for (const s of [...bad.keys()]) if (!nowBad.has(s)) { bad.delete(s); unflash(`library:${s}`); }
+  for (const [s, x] of nowBad) {
+    if (bad.get(s) === x.error) continue;
+    bad.set(s, x.error);
+    flash({ key: `library:${s}`, tone: 'error', clears: 'fix', text: `${s} is broken:`, detail: String(x.error), action: { label: 'Open', run: () => { location.hash = peekFor('lib', x.id); } } });
+  }
   const pvHere = previewHere(location, PREVIEWS);
   const onBoxWithout = !PREVIEWS && /^\d{1,5}\.[a-z]/i.test(location.host);
   const me = PUBLIC ? publicHere(location, lib) : null;
@@ -12237,7 +12282,7 @@ function renderLibrary(lib) {
     // publish details (libPubWords) and the span a refused Forget writes to; Make public (a restore) is in ⋯ (kit-751)
     const pub = !ps?.rec ? '' : `<div class="lib-pub small">${libPubWords(ps).filter(Boolean).join(' · ')}<span class="err" id="e-pub-${esc(x.landed.slug)}"></span></div>`;
     const p = x.preview;
-    const details = x.error ? `<div class="err">${esc(x.error)}</div>`
+    const details = x.error ? ''
       : p ? `<div class="lib-meta small muted">${[`<code>${esc(p.name)}</code>`, esc(p.project), linkify(p.session), p.at ? `offered ${esc(when(p.at))}` : '', x.pstate.since ? `down since ${esc(when(x.pstate.since))}` : ''].filter(Boolean).join(' · ')}</div>`
       : x.link ? (() => { const l = x.link, loc = libLinkLoc(l);
         return `<div class="lib-meta small muted"><span class="badge">${esc(l.kind)}</span><code>${esc(l.id)}</code>${loc ? ` · <span class="loc">${esc(loc)}</span>` : ''}${l.for?.length ? ` · ${forOf(l.for)}` : ''}</div>`; })()
@@ -15024,7 +15069,7 @@ const TH_TITLES = { supervisor: "The supervisor's own terminal", shell: "A shell
 // An open thread's one state, by kit-84's rule (the hub's threads: { you, waiting, ready }), so the button
 // here and the hub's tab agree: ready to accept, else your move (the supervisor spoke last, or no turns),
 // else waiting on the supervisor. The owner's pending presses are laid over TL.threads, so a send moves it.
-const tState = (t) => (t.ready || tNoteState(t) === 'check' ? 'ready' : t.waiting === 'owner' ? 'you' : t.waiting === 'session' ? 'with' : 'wait');
+const tState = (t) => (t.ready || tNoteState(t) === 'check' ? 'ready' : t.waiting === 'nobody' ? 'news' : t.waiting === 'owner' ? 'you' : t.waiting === 'session' ? 'with' : 'wait');
 function tCounts(threads) {
   const c = { open: 0, you: 0, ready: 0, wait: 0, with: 0 };
   // an artifact note's round counts once (kit-939, kit-938's rule): its most pressing state, ready over you over wait over with
@@ -15032,6 +15077,8 @@ function tCounts(threads) {
   for (const t of threads) {
     if (t.status !== 'open') continue;
     const k = nrKey(t), s = tState(t);
+    // a News thread (kit-819) is in no count
+    if (s === 'news') continue;
     if (!k) { c.open++; c[s]++; continue; }
     const was = rounds.get(k);
     if (!was || NR_ORDER[s] < NR_ORDER[was]) rounds.set(k, s);
@@ -15046,7 +15093,7 @@ function tButton(c) {
   if (c.wait) { const w = `${c.wait} waiting on the supervisor`; return { cls: 'wait', n: c.wait, title: w, label: w }; }
   return { cls: null, n: 0, title: '', label: '' };
 }
-const TH_MARK = { ready: ['ok', 'Ready to accept'], you: ['you', 'Your move'], wait: ['wait', 'Waiting on the supervisor'], with: ['with', 'With a session'] };
+const TH_MARK = { ready: ['ok', 'Ready to accept'], you: ['you', 'Your move'], wait: ['wait', 'Waiting on the supervisor'], with: ['with', 'With a session'], news: ['news', 'News'] };
 // The time since a thread's last activity, short.
 function thAgo(iso) {
   const m = Math.floor((Date.now() - Date.parse(iso)) / 60000);
@@ -15073,7 +15120,7 @@ function thRow(t, nums, feed = null) {
   const gone = thGone(t);
   const n = st && !gone ? nums.get(t.id) : null;
   // a thread the supervisor started (kit-108) says so first
-  const where = [t.started_by === 'supervisor' ? 'From the supervisor' : '', t.subject ? `${tWhere(t.subject)}${gone ? ' · subject gone' : ''}` : '', note === 'open' ? 'Open · not handed over yet' : note === 'with' && wth ? `With ${wth}` : ''].filter(Boolean).join(' · ');
+  const where = [st === 'news' ? 'News' : t.started_by === 'supervisor' ? 'From the supervisor' : '', t.subject ? `${tWhere(t.subject)}${gone ? ' · subject gone' : ''}` : '', note === 'open' ? 'Open · not handed over yet' : note === 'with' && wth ? `With ${wth}` : ''].filter(Boolean).join(' · ');
   const on = TL.open === t.id;
   // a note on an artifact to check (kit-145): what it waits for, its picture and Show me, beside the row's button
   const toCheck = t.subject?.kind === 'artifact' && tNoteState(t) === 'check' ? `<div class="th-check"><span class="badge">to check</span><span class="grow"></span>${tShot(t, true)}${avShowMe.to(t) ? `<button type="button" class="ghost" data-tl-show="${esc(t.id)}">Show me</button>` : ''}</div>` : '';
@@ -18390,7 +18437,7 @@ function hubCountsPost() {
     if (HUB_BASE === null || !HUB_ORIGIN || !INBOX_D || !TL.have) return;
     const threads = { you: 0, waiting: 0, ready: 0, with: 0 };
     const key = { ready: 'ready', you: 'you', with: 'with', wait: 'waiting' };
-    for (const t of TL.threads) if (t.status === 'open') threads[key[tState(t)]]++;
+    for (const t of TL.threads) if (t.status === 'open' && tState(t) !== 'news') threads[key[tState(t)]]++;
     if (!threads.with) delete threads.with;
     const msg = { devteam: 'hub-counts', inbox: inboxCount(), threads };
     const sig = JSON.stringify(msg);

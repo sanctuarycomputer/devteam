@@ -25,6 +25,7 @@
     { "name": "ask", "from": { "decl": "KIT_WORDED" } },
     { "name": "answers", "from": { "region": "turnClause" } },
     { "name": "threads", "from": { "banner": "threads:" } },
+    { "name": "threads/command", "from": { "decl": "cmdThread" } },
     { "name": "lens", "from": { "banner": "review questions:" } },
     { "name": "previews", "from": { "banner": "previews:" } },
     { "name": "artifacts", "from": { "banner": "artifacts:" } },
