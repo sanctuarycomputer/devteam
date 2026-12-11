@@ -116,11 +116,26 @@ process.stdin.on('data',(d)=>{fs.appendFileSync(C+'/keys.txt',String(d));process
       try { return fs.readdirSync(path.join(d, k)).filter((n) => n.endsWith('.json')); } catch { return []; }
     });
   };
+  // how long ago the kit last typed a line into its pane, in ms, as lastTypedMs reads it: the pane's
+  // run/sent/<key>.json, or a claim of it (<key>.json.claim-…); Infinity when it never did, NaN when
+  // it has no window
+  const typedAge = (T) => {
+    const w = windowOf(T);
+    const key = w ? tmux(['display-message', '-p', '-t', w, '#S:#W']).stdout?.trim() : '';
+    if (!key) return NaN;
+    const dir = path.join(F.old, 'docs/devteam/run/sent');
+    const base = `${encodeURIComponent(key)}.json`;
+    let at = -Infinity;
+    let names = [];
+    try { names = fs.readdirSync(dir).filter((n) => n === base || n.startsWith(`${base}.claim-`)); } catch {}
+    for (const n of names) { try { const x = Date.parse(JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')).at); if (x > at) at = x; } catch {} }
+    return Date.now() - at;
+  };
   // settled: no turn still held for it (a turn held while it started is typed after SESSION_SILENCE_MS),
   // and the kit's last line into it over a second old, so a sleep's last-typed read sees nothing new
   const settle = (T) => {
     assert.ok(until(() => heldFor(T).length === 0, 60000), 'nothing held for it');
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
+    assert.ok(until(() => typedAge(T) > 1000, 20000), `the kit's last line into it over a second old: ${typedAge(T)} ms`);
   };
   // up at its prompt, its record written by this launch (its pid alive)
   const up = (T, pidBefore = null) => {

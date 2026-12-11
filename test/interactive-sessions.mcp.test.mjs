@@ -81,6 +81,22 @@ process.stdin.on('data', (d) => {
     const w = (spawnSync('tmux', ['list-windows', '-a', '-F', '#S:#I #W'], { env: F.env({}), encoding: 'utf8' }).stdout ?? '').split('\n').find((l) => l.endsWith(` session-${th}`));
     return w ? spawnSync('tmux', ['capture-pane', '-p', '-t', w.split(' ')[0]], { env: F.env({}), encoding: 'utf8' }).stdout ?? '' : '';
   };
+  // kit-1273: a sleep keeps a session the kit typed into within the last second (its launch line, a
+  // turn), so each sleep here waits until that line, the pane's run/sent/<key>.json or a claim of it,
+  // is over a second old, as lastTypedMs reads it
+  const typedAge = (th) => {
+    const w = (spawnSync('tmux', ['list-windows', '-a', '-F', '#S:#I #W'], { env: F.env({}), encoding: 'utf8' }).stdout ?? '').split('\n').find((l) => l.endsWith(` session-${th}`));
+    const key = w ? (spawnSync('tmux', ['display-message', '-p', '-t', w.split(' ')[0], '#S:#W'], { env: F.env({}), encoding: 'utf8' }).stdout ?? '').trim() : '';
+    if (!key) return NaN;
+    const dir = path.join(F.old, 'docs/devteam/run/sent');
+    const base = `${encodeURIComponent(key)}.json`;
+    let at = -Infinity;
+    let names = [];
+    try { names = fs.readdirSync(dir).filter((n) => n === base || n.startsWith(`${base}.claim-`)); } catch {}
+    for (const n of names) { try { const x = Date.parse(JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')).at); if (x > at) at = x; } catch {} }
+    return Date.now() - at;
+  };
+  const settled = (th) => assert.ok(until(() => typedAge(th) > 1000), `the kit's last line into it over a second old: ${typedAge(th)} ms`);
   // a live start: its agent up with its stdio server, which really sits on sockets, and the stand-in
   // back at its prompt after every line typed so far
   const upWithServer = (n) => {
@@ -116,6 +132,7 @@ process.stdin.on('data', (d) => {
 
   await t.test('session stop puts it to sleep though its agent runs a stdio server', () => {
     const pid = serverPids()[0];
+    settled(T);
     assert.match(ok(['session', 'stop', '--thread', T], sup), /asleep/);
     assert.equal(state(T), 'asleep');
     assert.equal(slots(), 0, 'its slot freed');
@@ -127,6 +144,7 @@ process.stdin.on('data', (d) => {
     upWithServer(2);
     assert.ok(until(() => /^> ?$/m.test(screen(T))), 'at its prompt');
     setSettings(F, (j) => { j.owner_sessions = false; });
+    settled(T);
     run(['accounts-tick'], sup);
     assert.equal(state(T), 'asleep');
     assert.equal(slots(), 0);
@@ -157,6 +175,7 @@ process.stdin.on('data', (d) => {
     upWithServer(4);
     assert.ok(until(() => /^> ?$/m.test(screen(T))), 'at its prompt');
     ok(['thread', 'resolve', T]);
+    settled(T);
     run(['accounts-tick'], sup);
     assert.equal(state(T), 'closed');
     assert.ok(!windows().includes(`session-${T}`), `its window is gone: ${windows().join(', ')}`);
