@@ -932,8 +932,6 @@ try {
   .status-trail { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .handoff pre { white-space: pre-wrap; margin: 0; font-size: 12px; }
   .tcard.inert { cursor: default; }
-  .down-banner { margin: 0 0 12px; padding: 10px 14px; border-radius: 8px; background: color-mix(in srgb, var(--red) 14%, var(--surface)); border: 1px solid color-mix(in srgb, var(--red) 45%, var(--line)); color: var(--red-fg); font-weight: 500; }
-  .down-banner a { color: inherit; }
   .mon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 12px; }
   .mon-card h4 { margin: 0; display: flex; align-items: center; gap: 8px; }
   .mon-card .mon-url { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; margin: 2px 0 8px; }
@@ -1855,7 +1853,6 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
 <!-- html-overview start -->
   <section id="overview" data-page="overview">
     <div id="ov-head" class="ov-head"></div>
-    <div id="down-banner" class="down-banner" role="alert" hidden></div>
     <div id="ov-secs"></div>
   </section>
 <!-- html-overview end -->
@@ -3765,7 +3762,15 @@ function effWhere(d) {
     ['coins', 'Tokens', effBars({ input: tk.input, output: tk.output, 'cache reads': tk.cache_read, 'cache writes': tk.cache_write }, effM)],
   ];
   const c = m.cost || {}, un = Object.keys(c.unpriced_models || {});
-  const said = `${c.source === 'measured' ? 'Measured from the agents\' own session logs' : 'Nothing measured: spend shows only what agents reported'}${un.length ? ` · <span class="err">Unpriced: ${esc(un.join(', '))}</span>` : ''}`;
+  // models with no price are a warning flash (kit-733, flash@1), flashed when the list changes and cleared once
+  // every model is priced
+  const unSaid = un.length ? `Unpriced: ${un.join(', ')}` : '';
+  if (unSaid !== effWhere.said) {
+    effWhere.said = unSaid;
+    if (unSaid) flash({ key: 'unpriced', tone: 'warning', clears: 'fix', text: unSaid, detail: 'Spend undercounts until each has a price (model_prices in settings).' });
+    else unflash('unpriced');
+  }
+  const said = c.source === 'measured' ? 'Measured from the agents\' own session logs' : 'Nothing measured: spend shows only what agents reported';
   return `<div class="eff-where">${blocks.map(([ic, h, b]) => `<div class="eff-obs"><h4 class="props-h"><i class="icon-${ic}" aria-hidden="true"></i> ${h}</h4>${b}</div>`).join('')}</div><p class="eff-src">${said}</p>`;
 }
 // The card, drawn into #efficiency only when it changed, so a redraw keeps focus and a pin's element;
@@ -4238,10 +4243,16 @@ function governanceRows(files, group) {
 }
 // The page, written into #governance only when its HTML changed, so a redraw keeps focus and a pin's element
 function renderGovernance() {
-  // a failed read's error, above the last listing when there is one (its paragraphs stay pinnable)
-  const err = GOV.error ? `<p class="err">The governance files didn't load: ${esc(GOV.error)}</p>` : '';
-  const body = err + (GOV.files ? GOV_GROUPS.map(([g, l]) => effSection(l, pageTable(`gov:${g}`, ['File', 'Path', 'Last change'], governanceRows(GOV.files, g)))).join('')
-    : err ? '' : '<p class="loading">Loading…</p>');
+  // a failed read is an error flash with Retry (kit-733, flash@1), flashed when its error changes and cleared by a
+  // good read; the last listing stays below, and with none the page is left blank
+  const said = GOV.error ?? '';
+  if (said !== renderGovernance.said) {
+    renderGovernance.said = said;
+    if (said) flash({ key: 'governance', tone: 'error', clears: 'fix', text: "The governance files didn't load:", detail: said, action: { label: 'Retry', run: () => loadGovernance(true) } });
+    else unflash('governance');
+  }
+  const body = GOV.files ? GOV_GROUPS.map(([g, l]) => effSection(l, pageTable(`gov:${g}`, ['File', 'Path', 'Last change'], governanceRows(GOV.files, g)))).join('')
+    : said ? '' : '<p class="loading">Loading…</p>';
   const html = `<div class="card flush gov-card">${cardHead('scale', 'Files')}${body}</div>`;
   const el = $('governance');
   if (!el || el.__html === html) return;
@@ -8260,9 +8271,18 @@ function incidentBoard(incs) {
 function renderMonitoring(d) {
   const ms = d.sensors || [];
   const down = ms.filter((m) => m.state === 'down');
-  const banner = down.length ? `<i class="icon-triangle-alert" aria-hidden="true"></i> ${down.map((m) => `<a href="#sensor/${encodeURIComponent(m.name)}">${esc(m.name)}</a> is down since ${esc(when(m.since))}${m.last?.error ? ` (${esc(m.last.error)})` : ''}`).join('; ')}` : '';
-  // only when it changes, so a screen reader announces an outage once
-  if ($('down-banner').innerHTML !== banner) { $('down-banner').innerHTML = banner; $('down-banner').hidden = !down.length; }
+  // a sensor down is a warning flash (kit-733, flash@1), keyed sensor:<name>, Open its peek: flashed only when its
+  // words change, so a screen reader announces an outage once; cleared when it is up or gone. Its card keeps its own
+  // last error and failed checks.
+  const said = (renderMonitoring.down ??= new Map());
+  const now = new Map(down.map((m) => [m.name, JSON.stringify([`${m.name} is down since ${when(m.since)}`, m.last?.error ?? ''])]));
+  for (const n of [...said.keys()]) if (!now.has(n)) { said.delete(n); unflash(`sensor:${n}`); }
+  for (const [n, w] of now) {
+    if (said.get(n) === w) continue;
+    said.set(n, w);
+    const [text, detail] = JSON.parse(w);
+    flash({ key: `sensor:${n}`, tone: 'warning', clears: 'fix', text, detail, action: { label: 'Open', run: () => { location.hash = peekFor('sensor', n); } } });
+  }
   // the page (kit-93): its tabs, then Production or Fleet, written only when its HTML changed (focus kept)
   const fs = d.metrics?.findings || [];
   const sensorTabs = [{ id: 'production', label: 'Production', count: ms.length }, { id: 'fleet', label: 'Fleet', count: fs.length, waiting: true }];
@@ -12168,6 +12188,16 @@ function renderLibrary(lib) {
   const items = libraryItems({ ...(DATA ?? {}), library: lib }, Date.now(), { previewState, artHref, artViewer, pvViewer, fileHref }).map(canvasItem);
   // one per artifact and preview card the grid shows with no filter: an archived one isn't counted
   $('n-library').textContent = items.filter((x) => (x.art || x.preview) && !x.archived).length || '';
+  // a broken artifact is an error flash (kit-733, flash@1), keyed library:<slug>, Open its Library peek: flashed
+  // when its error changes, cleared once the row is fine or gone; its card keeps the broken badge
+  const bad = (renderLibrary.bad ??= new Map());
+  const nowBad = new Map(items.filter((x) => x.error && x.art && !x.archived).map((x) => [x.art.slug, x]));
+  for (const s of [...bad.keys()]) if (!nowBad.has(s)) { bad.delete(s); unflash(`library:${s}`); }
+  for (const [s, x] of nowBad) {
+    if (bad.get(s) === x.error) continue;
+    bad.set(s, x.error);
+    flash({ key: `library:${s}`, tone: 'error', clears: 'fix', text: `${s} is broken:`, detail: String(x.error), action: { label: 'Open', run: () => { location.hash = peekFor('lib', x.id); } } });
+  }
   const pvHere = previewHere(location, PREVIEWS);
   const onBoxWithout = !PREVIEWS && /^\d{1,5}\.[a-z]/i.test(location.host);
   const me = PUBLIC ? publicHere(location, lib) : null;
@@ -12237,7 +12267,7 @@ function renderLibrary(lib) {
     // publish details (libPubWords) and the span a refused Forget writes to; Make public (a restore) is in ⋯ (kit-751)
     const pub = !ps?.rec ? '' : `<div class="lib-pub small">${libPubWords(ps).filter(Boolean).join(' · ')}<span class="err" id="e-pub-${esc(x.landed.slug)}"></span></div>`;
     const p = x.preview;
-    const details = x.error ? `<div class="err">${esc(x.error)}</div>`
+    const details = x.error ? ''
       : p ? `<div class="lib-meta small muted">${[`<code>${esc(p.name)}</code>`, esc(p.project), linkify(p.session), p.at ? `offered ${esc(when(p.at))}` : '', x.pstate.since ? `down since ${esc(when(x.pstate.since))}` : ''].filter(Boolean).join(' · ')}</div>`
       : x.link ? (() => { const l = x.link, loc = libLinkLoc(l);
         return `<div class="lib-meta small muted"><span class="badge">${esc(l.kind)}</span><code>${esc(l.id)}</code>${loc ? ` · <span class="loc">${esc(loc)}</span>` : ''}${l.for?.length ? ` · ${forOf(l.for)}` : ''}</div>`; })()
