@@ -85,6 +85,16 @@ test('flash saved A5: a thread send passes saved: false (its card says "Sent.")'
   assert.equal(/\bsaved: false\b/.test(fnText('tlSend')), true, 'saved: false in tlSend');
 });
 
+// ruling d-20261211-025325934: a toast at the foot lies over a thread card's Send for its 4 s, so the card's own presses
+// say nothing either: the card shows what happened
+test("flash saved A5: a thread card's acts and its unrebind pass saved: false (the card shows what happened)", () => {
+  assert.equal(/\bsaved: false\b/.test(fnText('tlAct')), true, 'saved: false in tlAct');
+  const s = src(), i = s.indexOf('press(`unrebind:${id}`, {');
+  assert.ok(i >= 0, 'the unrebind press');
+  const call = s.slice(i, s.indexOf('\n  });', i));
+  assert.deepEqual([/\berrId: 'tl'/.test(call), /\bsaved: false\b/.test(call)], [true, true], "the unrebind press: errId 'tl' (its flash in Threads), saved: false");
+});
+
 test('flash saved: refusals, saves and checks on a scratch dashboard', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 600000 }, async (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-flash-saved-'));
   const later = cleanup(t);

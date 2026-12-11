@@ -8,10 +8,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { PORTS, dashboardOnFreePort, fleetFixture, until } from './lib/kit.mjs';
+import { PORTS, dashboardOnFreePort, fleetFixture } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
+// each wait gives up at 30 s, inside CI's per-file watchdog (fitted from this file's time, 120 s at least), so a wait
+// that sticks is named in the log rather than the file timing out with nothing said
+async function until(f, what = 'the condition') {
+  for (let i = 0; i < 300; i++) { const v = await f(); if (v) return v; await new Promise((r) => setTimeout(r, 100)); }
+  assert.fail(`timed out after 30 s waiting for ${what}`);
+}
 
 test('Settings with home\'s origin gone: the check fails, the card shows the plain read\'s blockers under the error', { skip: SKIP, timeout: 600000 }, async (t) => {
   const F = fleetFixture('setoffline');
@@ -57,6 +63,18 @@ test('Settings with home\'s origin gone: the check fails, the card shows the pla
     };
   })()`);
   const S = '#settings';
+  // Check now pressed once it has held still (the Couldn't check and plain-read flashes come and go above the page,
+  // which moves it) and until a check is posted: a click on the place it just left posts nothing
+  const checkNow = async () => {
+    for (let i = 0; i < 3; i++) {
+      await until(() => p.ev(`!FLEET.busy && document.querySelector('${S} .ready-card [data-checknow]')?.disabled === false`), 'Check now ready');
+      const n = await p.ev('window.__checks');
+      await until(() => p.ev(`(() => { const b = document.querySelector('${S} .ready-card [data-checknow]'); b.scrollIntoView({ block: 'center' }); const r = b.getBoundingClientRect(); const at = [r.left, r.top].join(); const still = window.__at === at; window.__at = at; const e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); window.__hit = [at, e ? e.outerHTML.slice(0, 120) : null, innerHeight, scrollY]; return still && !!e && b.contains(e); })()`), 'Check now still').catch(async (x) => { throw new Error(`${x.message}: ${await p.ev('JSON.stringify(window.__hit)')}`); });
+      await p.click(`${S} .ready-card [data-checknow]`);
+      for (let w = 0; w < 20; w++) { if (await p.ev(`window.__checks > ${n}`)) return; await new Promise((r) => setTimeout(r, 100)); }
+    }
+    assert.fail('Check now posted no check in three presses');
+  };
   const blockers = () => p.ev(`JSON.stringify([...document.querySelectorAll('${S} .ready-card .ready-blocker')].map((r) => r.textContent.trim()))`);
   const err = () => p.ev(`['fleet-check', 'fleet-plain'].map((k) => flashState().list().find((x) => x.key === k)?.text).filter(Boolean).map((x, i, a) => (i < a.length - 1 ? x.replace(/\\.?$/, '.') : x)).join(' ')`);
   const badge = () => p.ev(`document.querySelector('${S} .ready-card .card-head .badge')?.textContent ?? null`);
@@ -71,7 +89,7 @@ test('Settings with home\'s origin gone: the check fails, the card shows the pla
 
   // C2: Check now again, still offline, with an answer drawn: no read, the answer stays, marked old
   await p.ev('window.__fleetGets = 0; window.__checks = 0; true');
-  await p.click(`${S} .ready-card [data-checknow]`);
+  await checkNow();
   await until(() => p.ev(`window.__checks === 1 && !FLEET.busy && document.querySelector('${S} .ready-card [data-checknow]')?.disabled === false`), 'the second check answered');
   assert.equal(await p.ev('window.__fleetGets'), 0, 'no plain read over an answer already drawn');
   assert.match(await err(), /^Couldn't check: home: could not fetch origin: /, 'the check\'s error');
@@ -82,14 +100,14 @@ test('Settings with home\'s origin gone: the check fails, the card shows the pla
   // C2b (final-1 F1): a good check, then a failed one: no read, the checked answer stays, marked old
   F.g(['remote', 'set-url', 'origin', F.org], F.old);
   await p.ev('FLEET.data = null; FLEET.error = null; true');
-  await p.click(`${S} .ready-card [data-checknow]`);
+  await checkNow();
   await until(() => p.ev(`!FLEET.busy && !!FLEET.data && !FLEET.error && document.querySelector('${S} .ready-card [data-checknow]')?.disabled === false`), 'a good check with origin back');
   const checked = await blockers();
   assert.ok(JSON.parse(checked).length > 0, `the good check's blockers drawn: ${checked}`);
   assert.match(await badge(), /^(not )?ready to move$/, 'a good check: not marked old');
   F.g(['remote', 'set-url', 'origin', path.join(F.base, 'gone.git')], F.old);
   await p.ev('window.__fleetGets = 0; window.__checks = 0; true');
-  await p.click(`${S} .ready-card [data-checknow]`);
+  await checkNow();
   await until(() => p.ev(`window.__checks === 1 && !FLEET.busy && !!FLEET.error && document.querySelector('${S} .ready-card [data-checknow]')?.disabled === false`), 'the failed check after the good one');
   assert.equal(await p.ev('window.__fleetGets'), 0, 'no plain read over a checked answer');
   assert.equal(await blockers(), checked, 'the checked blockers stay');
@@ -99,7 +117,7 @@ test('Settings with home\'s origin gone: the check fails, the card shows the pla
   // C3: nothing drawn and the plain read fails too: the check's error, no blockers, nothing thrown
   await p.ev('window.__errors = []; window.addEventListener("unhandledrejection", (e) => window.__errors.push(String(e.reason))); window.addEventListener("error", (e) => window.__errors.push(String(e.message))); true');
   await p.ev('FLEET.data = null; FLEET.error = null; window.__fleetGets = 0; window.__checks = 0; window.__failFleet = true; true');
-  await p.click(`${S} .ready-card [data-checknow]`);
+  await checkNow();
   await until(() => p.ev(`window.__checks === 1 && window.__fleetGets === 1 && !FLEET.busy && document.querySelector('${S} .ready-card [data-checknow]')?.disabled === false`), 'the check and the failed read answered');
   assert.match(await err(), /^Couldn't check: home: could not fetch origin: /, 'the check\'s error, not the read\'s');
   assert.doesNotMatch(await err(), /the read failed|plain read/, 'the read\'s failure does not replace it');
@@ -107,7 +125,7 @@ test('Settings with home\'s origin gone: the check fails, the card shows the pla
   assert.equal(await p.ev('FLEET.data'), null, 'no data');
   // and a read whose fetch rejects (the network): the same
   await p.ev('FLEET.data = null; FLEET.error = null; window.__fleetGets = 0; window.__checks = 0; window.__failFleet = false; window.__throwFleet = true; true');
-  await p.click(`${S} .ready-card [data-checknow]`);
+  await checkNow();
   await until(() => p.ev(`window.__checks === 1 && window.__fleetGets === 1 && !FLEET.busy && document.querySelector('${S} .ready-card [data-checknow]')?.disabled === false`), 'the check and the rejected read answered');
   assert.match(await err(), /^Couldn't check: home: could not fetch origin: /, 'the check\'s error, not the rejection\'s');
   assert.doesNotMatch(await err(), /Failed to fetch|plain read/, 'the rejection does not replace it');

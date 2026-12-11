@@ -14451,7 +14451,9 @@ document.addEventListener('click', (e) => {
     apply: () => { b.disabled = true; },
     restore: () => { b.disabled = false; },
     onOk: () => { tlRefresh(); },
-    errId: 'e-tl',
+    // its refusal is the Not saved flash in Threads (#e-tl, the card's anchor); the card shows the answer unlinked
+    errId: 'tl',
+    saved: false,
   });
 });
 // fix 18, fix 19: the owner's pick between the open questions named in the thread
@@ -15612,6 +15614,8 @@ function tlAct(action, body) {
     // refused (the note changed): read again, so the card shows the note as it is now; the words stay
     restore: () => { if (action.startsWith('thread-accept')) tlRefresh(); },
     errId: 'tl',
+    // the card shows what happened (resolved, reopened, the turn), and a toast at the foot would lie over its Send
+    saved: false,
   });
 }
 // ---- the stage's lens (spec §4, §6): what is where in the framed page ----
