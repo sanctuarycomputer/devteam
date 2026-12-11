@@ -32,7 +32,8 @@ test('the Inbox in the panel (part 7 of 9: every control: q1 to q3)', { skip: SK
     // the body posted to url for a question (or lesson) id
     const posted = (url, id) => soon(`window.__posts.find((x) => x.url === ${JSON.stringify(url)} && x.body?.id === ${JSON.stringify(id)})?.body`, `${url} posted for ${id}`);
     // timed out, it says what the card's error line says
-    const gone = (id) => soon(`!document.querySelector(${JSON.stringify(IN(`[data-qcard="${id}"]`))})`, `${id}'s card left the Inbox`)
+    // kit-734: an answer's card leaves at the press, so its going no longer says a read without it was drawn: the data's too
+    const gone = (id) => soon(`!document.querySelector(${JSON.stringify(IN(`[data-qcard="${id}"]`))}) && !RAW.questions.some((q) => q.id === '${id}')`, `${id}'s card left the Inbox, and the data`)
       .catch(async (e) => assert.fail(`${e.message}; its error line: ${JSON.stringify(await p.ev(`document.getElementById('e-${id}')?.textContent ?? null`))}; its posts: ${JSON.stringify(await p.ev(`window.__posts.filter((x) => x.body?.id === '${id}').map((x) => [x.url, x.status, x.out])`))}`));
     await p.send('Page.bringToFront');
     // at 1440 (a peek opens beside the panel), whatever size an earlier subtest left
@@ -189,7 +190,8 @@ test('the Inbox in the panel (part 9 of 9: every control: the terminal\'s card, 
     // the body posted to url for a question (or lesson) id
     const posted = (url, id) => soon(`window.__posts.find((x) => x.url === ${JSON.stringify(url)} && x.body?.id === ${JSON.stringify(id)})?.body`, `${url} posted for ${id}`);
     // timed out, it says what the card's error line says
-    const gone = (id) => soon(`!document.querySelector(${JSON.stringify(IN(`[data-qcard="${id}"]`))})`, `${id}'s card left the Inbox`)
+    // kit-734: an answer's card leaves at the press, so its going no longer says a read without it was drawn: the data's too
+    const gone = (id) => soon(`!document.querySelector(${JSON.stringify(IN(`[data-qcard="${id}"]`))}) && !RAW.questions.some((q) => q.id === '${id}')`, `${id}'s card left the Inbox, and the data`)
       .catch(async (e) => assert.fail(`${e.message}; its error line: ${JSON.stringify(await p.ev(`document.getElementById('e-${id}')?.textContent ?? null`))}; its posts: ${JSON.stringify(await p.ev(`window.__posts.filter((x) => x.body?.id === '${id}').map((x) => [x.url, x.status, x.out])`))}`));
     await p.send('Page.bringToFront');
     // at 1440 (a peek opens beside the panel), whatever size an earlier subtest left
