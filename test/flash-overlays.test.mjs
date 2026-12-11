@@ -57,6 +57,16 @@ const MARKED = (q) => `(async () => { const b = document.querySelector(${JSON.st
 // only a Retry may read while held: the drawer's refresh does nothing and a kept peek failure stays fresh
 const HOLD = "(window.__k739rd = refreshDrawer, refreshDrawer = () => {}, [...PEEK_FAIL.values()].forEach((f) => { f.at = Date.now() + 3600e3; }), true)";
 const UNHOLD = '(refreshDrawer = window.__k739rd, true)';
+// failing again, closed, then opened again once it reads: the message, moved to the page zone, goes (final-1 F1)
+const REOPEN_FINE = async (p, soon, { arm, disarm, hash, key, shown, what }) => {
+  await p.ev(`(${arm}, PEEKS.clear(), PEEK_FAIL.clear(), FILES.clear(), redraw(), true)`);
+  await soon(`flashState().list().some((e) => e.key === ${JSON.stringify(key)})`, `${what}: failing again`);
+  await p.ev("(location.hash = '#overview', true)");
+  await soon(`!document.body.classList.contains('peek-open') && flashState().list().some((e) => e.key === ${JSON.stringify(key)} && e.at === 'page')`, `${what}: closed, its message in the page zone`);
+  await p.ev(`(${disarm}, PEEKS.clear(), PEEK_FAIL.clear(), FILES.clear(), true)`);
+  await p.ev(`(location.hash = ${JSON.stringify(hash)}, true)`);
+  await soon(`document.body.classList.contains('peek-open') && (${shown}) && !flashState().list().some((e) => e.key === ${JSON.stringify(key)})`, `${what}: opened again and read fine, its message gone`);
+};
 const NO_RED = (root) => `document.querySelectorAll(${JSON.stringify(`${root} .err`)}).length`;
 const ART = 'flash-art';
 
@@ -195,6 +205,7 @@ describe('flash overlay: a scratch dashboard', { skip: canDrive ? false : 'needs
         await soon(`(window.__k739.reads['/api/peek'] || 0) > ${reads}`, `${kind}: Retry reads the peek again`);
         await soon(gone(key), `${kind}: the flash cleared once it loads`);
       } finally { await p.ev(UNHOLD); }
+      await REOPEN_FINE(p, soon, { arm: `window.__k739.peek = [${JSON.stringify(`${kind}:${id}`)}]`, disarm: 'window.__k739.peek = []', hash: `#${kind}/${id}`, key, shown: "!!document.querySelector('#drawer-body #drawer-title, #drawer-bar-title .dtitle')", what: kind });
     }
   });
 
@@ -217,6 +228,7 @@ describe('flash overlay: a scratch dashboard', { skip: canDrive ? false : 'needs
         await p.ev(press('#peek-flashes', tkey));
         await soon(`${gone(tkey)} && /the coupons ticket says hi/.test($('drawer-body').textContent)`, `${where}: Retry read the thread, its flash gone, the thread shown`);
       } finally { await p.ev(UNHOLD); }
+      await REOPEN_FINE(p, soon, { arm: "window.__k739.peek = ['ticket:pay-06-coupons']", disarm: 'window.__k739.peek = []', hash: `#thread/${mid}`, key: tkey, shown: "/the coupons ticket says hi/.test($('drawer-body').textContent)", what: `${where} thread` });
       // a Threads tab whose render throws: under the Threads head while the sidebar covers the page, else the page zone
       await fresh();
       await p.ev("(document.getElementById('inbox-btn').click(), true)");
@@ -360,6 +372,7 @@ describe('flash overlay: a scratch dashboard', { skip: canDrive ? false : 'needs
     await soon(`${one(key)} !== null && ${inZone('#peek-flashes', key)}`, 'the file failing again');
     await p.ev('(window.__k739.file = [], refreshDrawer(), true)');
     await soon(`${gone(key)} && !!document.querySelector('#drawer-body .viewer')`, 'read by the refresh, the file drawn clears its flash');
+    await REOPEN_FINE(p, soon, { arm: `window.__k739.file = [${JSON.stringify(file)}]`, disarm: 'window.__k739.file = []', hash: `#file?path=${file}`, key, shown: "!!document.querySelector('#drawer-body .viewer')", what: 'the file' });
     // a diagram that doesn't render (Mermaid stood in for: its render throws), in the open peek; redraws held, so no
     // draw of the peek (a late read, a refresh) takes the stand-in diagram away while it is read
     await p.ev("(window.__k739redraw = redraw, redraw = () => {}, true)");
