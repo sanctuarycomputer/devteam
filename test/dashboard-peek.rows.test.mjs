@@ -132,6 +132,10 @@ test('the frame (part 2 of 2: slide out survives, the viewer over the scrim, the
     await load('#library');
     await p.ev("location.hash = '#library?p=preview%2Fcalm-river'");
     await soon("!document.getElementById('artifact-view').hidden && document.body.classList.contains('overlay-open') && !document.getElementById('scrim').hidden && getComputedStyle(document.getElementById('scrim')).opacity === '1'", 'the preview over the scrim');
+    // the preview's note is a flash above the viewer (kit-739), whose bar slides in and moves the viewer down: let it go and
+    // let the viewer stand still before aiming at its close
+    await p.ev("(unflash('viewer:*'), true)");
+    await soon("(async () => { const top = () => document.getElementById('artifact-view').getBoundingClientRect().top; const a = top(); await new Promise((r) => setTimeout(r, 300)); return top() === a; })()", 'the viewer settled');
     await p.click('#av-close');
     await soon("document.getElementById('artifact-view').hidden && !document.body.classList.contains('overlay-open') && document.getElementById('scrim').hidden", 'the preview closed, overlay-open cleared');
   });
