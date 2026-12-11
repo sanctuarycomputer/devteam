@@ -3728,9 +3728,10 @@ function wordsWhole(l, parts) {
 // rule covers these forms the gateway would still route with the token intact: a query before the
 // fragment, %23 for #, the whole link percent-encoded, a backslash or %5C for a slash, and up to four
 // '.' or %2e segments between auth and claim (kit-1532; capped, so the rule stays linear). An x/..
-// pair or a fifth dot segment there is not covered: only the token's holder writes one. It is cloud/gateway.mjs's CLAIM_LINK
-// byte for byte (test/org-access.invites.test.mjs compares them). A redacted link doesn't match, so
-// it is idempotent. Strings anywhere in an object or array, keys kept.
+// pair or a fifth dot segment there is not covered: only the token's holder writes one. It is
+// cloud/gateway.mjs's CLAIM_LINK byte for byte (test/org-access.invites.test.mjs compares them). A
+// redacted link doesn't match, so it is idempotent. Strings anywhere in an object or array, keys
+// kept.
 function redactClaimLinks(v, depth = 0) {
   const CLAIM_LINK = /((?:[\\/]|%2F|%5C)auth(?:[\\/]|%2F|%5C)(?:(?:\.|%2E)(?:[\\/]|%2F|%5C)){0,4}claim(?:\?[^\s#"'<>`]*)?(?:#|%23))(?!…)[^\s"'<>`)\]}…]+/gi;
   if (typeof v === 'string') return v.replace(CLAIM_LINK, '$1…');
