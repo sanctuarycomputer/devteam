@@ -335,10 +335,11 @@ test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) =>
   await soon(`document.getElementById('av-held')?.textContent === 'That moved just now. Press again in a second.' && !document.getElementById('av-held').hidden`, 'the press refused, with its words');
   assert.equal(await p.ev('window.__starts ?? 0'), 0, 'refused: nothing sent');
   await pressStart('Start is live');
-  await soon(`document.getElementById('e-preview-${name}')?.textContent === 'Not saved: no'`, 'the refusal in the bar');
-  assert.deepEqual(await p.ev(`[document.querySelectorAll('[id="e-preview-${name}"]').length, !!document.getElementById('e-preview-${name}').closest('.av-bar'), !!document.getElementById('e-preview-${name}').closest('#av-run')]`), [1, true, false]);
+  const REFUSAL = `flashState().list().find((x) => x.key === 'press:preview:${name}')?.text`;
+  await soon(`${REFUSAL} === 'Not saved: no'`, 'the refusal, as the Not saved flash');
+  assert.deepEqual(await p.ev(`[document.querySelectorAll('#flashes .flash[data-key="press:preview:${name}"]').length, !document.querySelector('#av-run [data-key="press:preview:${name}"]')]`), [1, true]);
   await polls(p, soon);
-  assert.equal(await p.ev(`document.getElementById('e-preview-${name}').textContent`), 'Not saved: no', 'a poll leaves it');
+  assert.equal(await p.ev(REFUSAL), 'Not saved: no', 'a poll leaves it');
   assert.deepEqual((await p.ev(RUN)).run, ['Start', 'Stop'], 'Start back as it was');
   // closed and opened again: the span is emptied (written once per opening, never by a poll)
   await p.click('#av-close');

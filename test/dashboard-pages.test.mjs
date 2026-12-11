@@ -194,16 +194,17 @@ test('settings area', { skip: SKIP, timeout: 600000 }, async (t) => {
   assert.equal(await mode(), 'park', 'the mode stays park');
   assert.equal(JSON.parse(await posts()).length, 3, 'Drain on a parked fleet posts nothing');
 
-  // a refusal: its error in the switch, the mode the data's again, focus back on the button
+  // a refusal: its error the "Not saved" flash (press:fleet), the mode the data's again, focus back on the button
+  const refusal = `(flashState().list().find((x) => x.key === 'press:fleet')?.text ?? '')`;
   await p.ev("window.__stub = 'fail'");
   await p.click(btn('run'));
-  await until(() => p.ev(`(document.querySelector(${JSON.stringify(`${SW} .err`)})?.textContent ?? '').includes('nope')`), 'the error in the switch');
+  await until(() => p.ev(`${refusal}.includes('nope')`), 'the error in the Not saved flash');
   await until(async () => (await mode()) === 'park', 'the mode back to park');
   await idle();
   assert.equal(await posts(), JSON.stringify([{ op: 'drain' }, { op: 'resume' }, { op: 'park' }, { op: 'resume' }]), 'the refused Run posted once');
   assert.ok(await focused('run'), 'focus back on Run after a refusal');
   await p.ev('render(DATA)');
-  assert.ok(await p.ev(`(document.querySelector(${JSON.stringify(`${SW} .err`)})?.textContent ?? '').includes('nope')`), 'a redraw keeps the error');
+  assert.ok(await p.ev(`${refusal}.includes('nope')`), 'a redraw keeps the error');
   // a redraw with nothing changed leaves the switch's node in place (final-1 F3: a rewrite could drop a click)
   assert.ok(await p.ev(`(() => { window.__sw = document.querySelector(${JSON.stringify(SW)}); render(DATA); render(DATA); return window.__sw === document.querySelector(${JSON.stringify(SW)}); })()`), 'two redraws keep the switch node while it shows an error');
 
