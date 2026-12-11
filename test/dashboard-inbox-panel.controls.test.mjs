@@ -32,7 +32,8 @@ test('the Inbox in the panel (part 7 of 9: every control: q1 to q3)', { skip: SK
     // the body posted to url for a question (or lesson) id
     const posted = (url, id) => soon(`window.__posts.find((x) => x.url === ${JSON.stringify(url)} && x.body?.id === ${JSON.stringify(id)})?.body`, `${url} posted for ${id}`);
     // timed out, it says what the card's error line says
-    const gone = (id) => soon(`!document.querySelector(${JSON.stringify(IN(`[data-qcard="${id}"]`))})`, `${id}'s card left the Inbox`)
+    // kit-734: an answer's card leaves at the press, so its going no longer says a read without it was drawn: the data's too
+    const gone = (id) => soon(`!document.querySelector(${JSON.stringify(IN(`[data-qcard="${id}"]`))}) && !RAW.questions.some((q) => q.id === '${id}')`, `${id}'s card left the Inbox, and the data`)
       .catch(async (e) => assert.fail(`${e.message}; its error line: ${JSON.stringify(await p.ev(`document.getElementById('e-${id}')?.textContent ?? null`))}; its posts: ${JSON.stringify(await p.ev(`window.__posts.filter((x) => x.body?.id === '${id}').map((x) => [x.url, x.status, x.out])`))}`));
     await p.send('Page.bringToFront');
     // at 1440 (a peek opens beside the panel), whatever size an earlier subtest left
@@ -79,7 +80,9 @@ test('the Inbox in the panel (part 7 of 9: every control: q1 to q3)', { skip: SK
       .catch(async (e) => assert.fail(`${e.message}: ${JSON.stringify(await p.ev(`[window.__staleN, ${COUNTS}]`))}`));
     await p.ev(FRAMES);
     // q1 gone, the terminal's prompt still up: q 7 (five questions, the review and the prompt), .tt and the title 9
-    assert.deepEqual(await p.ev(COUNTS), ['7', '9', '9'], 'the tab says q, 7; .tt and the title say 9');
+    // kit-734: q1's card leaves at the press, so its going no longer says a read was drawn: the counts are waited for
+    await soon(`RAW.questions.some((q) => q.id === '${q1}') && JSON.stringify(${COUNTS}) === '["7","9","9"]'`, 'the tab says q, 7; .tt and the title say 9, with q1 still open in the data')
+      .catch(async (e) => assert.fail(`${e.message}: ${JSON.stringify(await p.ev(COUNTS))}`));
     await p.ev('window.__stale = false; void 0');
     await gone(q1);
     // one redraw after the data says q1 is answered: Q's subject is no longer in the Inbox, so no pin of Q's in the panel
@@ -187,7 +190,8 @@ test('the Inbox in the panel (part 9 of 9: every control: the terminal\'s card, 
     // the body posted to url for a question (or lesson) id
     const posted = (url, id) => soon(`window.__posts.find((x) => x.url === ${JSON.stringify(url)} && x.body?.id === ${JSON.stringify(id)})?.body`, `${url} posted for ${id}`);
     // timed out, it says what the card's error line says
-    const gone = (id) => soon(`!document.querySelector(${JSON.stringify(IN(`[data-qcard="${id}"]`))})`, `${id}'s card left the Inbox`)
+    // kit-734: an answer's card leaves at the press, so its going no longer says a read without it was drawn: the data's too
+    const gone = (id) => soon(`!document.querySelector(${JSON.stringify(IN(`[data-qcard="${id}"]`))}) && !RAW.questions.some((q) => q.id === '${id}')`, `${id}'s card left the Inbox, and the data`)
       .catch(async (e) => assert.fail(`${e.message}; its error line: ${JSON.stringify(await p.ev(`document.getElementById('e-${id}')?.textContent ?? null`))}; its posts: ${JSON.stringify(await p.ev(`window.__posts.filter((x) => x.body?.id === '${id}').map((x) => [x.url, x.status, x.out])`))}`));
     await p.send('Page.bringToFront');
     // at 1440 (a peek opens beside the panel), whatever size an earlier subtest left
@@ -221,7 +225,7 @@ test('the Inbox in the panel (part 9 of 9: every control: the terminal\'s card, 
     await press(IN(`#ask-inbox [data-ask="${menu.digest}"] [data-ask-option="1"]`), "the terminal card's option 1");
     await soon('window.__paneAnswers.length === 1', 'the option posted');
     assert.deepEqual(await p.ev('window.__paneAnswers[0]'), { digest: menu.digest, option: 1, token: menu.token });
-    await soon(`/Sent to the supervisor's terminal: 1\\. Yes/.test(document.getElementById('ask-inbox').textContent)`, 'the option said sent');
+    await soon(`/Sent to the supervisor's terminal.*1\\. Yes/.test(document.getElementById('toasts')?.textContent ?? '')`, 'the option said sent');
 
     // Esc (spec §2.9): shown only where the hint says Esc cancels; its click posts exactly { digest, escape: true, token }
     const esc = paneMenu({ hint: 'Esc to cancel', digest: 'c3'.repeat(20) });
@@ -232,7 +236,7 @@ test('the Inbox in the panel (part 9 of 9: every control: the terminal\'s card, 
     await press(IN(`#ask-inbox [data-ask="${esc.digest}"] [data-ask-esc]`), 'Esc');
     await soon('window.__paneAnswers.length === 2', 'Esc posted');
     assert.deepEqual(await p.ev('window.__paneAnswers[1]'), { digest: esc.digest, escape: true, token: esc.token }, 'exactly { digest, escape: true, token }');
-    await soon(`/Sent to the supervisor's terminal: Esc/.test(document.getElementById('ask-inbox').textContent)`, 'Esc said sent');
+    await soon(`/Sent to the supervisor's terminal.*Esc/.test(document.getElementById('toasts')?.textContent ?? '')`, 'Esc said sent');
     for (const [i, hint] of ['Enter to confirm · Esc to exit', 'Esc to cancel · Esc to quit', 'Enter to confirm'].entries()) {
       const m = paneMenu({ hint, digest: `d${i}`.repeat(20) });
       await p.ev(`window.__pane = ${JSON.stringify(m)}; void 0`);
