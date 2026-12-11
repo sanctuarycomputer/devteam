@@ -1,6 +1,6 @@
 {
   "file": "test/org-access.invites.test.mjs",
-  "ticket": "kit-1532-hardening-leftovers",
+  "ticket": "kit-1021-hub-gateway-tree",
   "sha256": "ac9de706680b09ee167534ed76594bbcc1b274de79aaf254c9dc5cb6a9fce8de",
   "source_sha256": "eef06ed52a6b218e6e7822483df56fad0070596546a3a65800f5e5429a152740"
 }
