@@ -433,7 +433,8 @@ test('presence A17e: a viewer tab says page view with art <slug>@<version> in a 
 // ---- A20: off the socket ----
 const FACES = "document.querySelectorAll('[data-presence-faces] .pres-face[data-face]').length";
 
-test('presence A20a: after a drop while refused, the faces grey out with Reconnecting, and the page still polls /api/data', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
+// kit-1587 soak, reverted in the next commit: A20a twenty times on CI's Chrome shard
+for (let n = 1; n <= 20; n++) test(`presence A20a #${n}: after a drop while refused, the faces grey out with Reconnecting, and the page still polls /api/data`, { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
   const { port } = await fleet();
   const fake = await startPresenceFake();
   t.after(() => fake.close());
