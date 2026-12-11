@@ -294,20 +294,6 @@ const listFlag = (k) => {
   if (!Array.isArray(parsed) || !parsed.every((x) => typeof x === 'string')) die(`--${k}: "${v}" looks like JSON but is not an array of strings; pass a JSON array of strings ('["a","b"]') or separate values ("a" "b")`);
   return parsed;
 };
-// Each time flag k is given, its values (parseArgs keeps only the last): ['--acks', 'a', 'b', '--acks', 'c']
-// reads [['a', 'b'], ['c']]. A bare --k is one empty list.
-const flagEach = (k) => {
-  const dash = argv.indexOf('--');
-  const own = dash === -1 ? argv : argv.slice(0, dash);
-  const each = [];
-  for (let i = 0; i < own.length; i++) {
-    if (own[i] !== `--${k}` && !own[i].startsWith(`--${k}=`)) continue;
-    let j = i + 1;
-    while (j < own.length && !own[j].startsWith('--')) j++;
-    each.push(asList(parseArgs(own.slice(i, j)).flags[k]).map(String));
-  }
-  return each;
-};
 const flagStr = (k) => (flags[k] === undefined || flags[k] === true ? undefined : Array.isArray(flags[k]) ? flags[k].join(' ') : String(flags[k]));
 const flagNum = (k) => (flagStr(k) === undefined ? undefined : Number(flagStr(k)));
 // --words-stdin: the owner's words (an answer, a goal's notes) on stdin as UTF-8, never as an argument,
@@ -31124,6 +31110,20 @@ function ownerRuling(o, now = Date.now()) {
   if (logObjects('question').some((x) => x.id !== q.id && acksList(x.acks).some((y) => y.kind === a.kind && y.subject === a.subject) && String(x.created_at) > String(q.created_at) && ['open', 'answered'].includes(questionView(x).status))) return null;
   return { until: new Date(until).toISOString(), facts: ackFacts(a.detail, a.kind, a.severity), severity: a.severity, ...(typeof a.sev === 'number' ? { sev: a.sev } : {}), question: q.id };
 }
+// Each time flag k is given, its values (parseArgs keeps only the last): ['--acks', 'a', 'b', '--acks', 'c']
+// reads [['a', 'b'], ['c']]. A bare --k is one empty list.
+const flagEach = (k) => {
+  const dash = argv.indexOf('--');
+  const own = dash === -1 ? argv : argv.slice(0, dash);
+  const each = [];
+  for (let i = 0; i < own.length; i++) {
+    if (own[i] !== `--${k}` && !own[i].startsWith(`--${k}=`)) continue;
+    let j = i + 1;
+    while (j < own.length && !own[j].startsWith('--')) j++;
+    each.push(asList(parseArgs(own.slice(i, j)).flags[k]).map(String));
+  }
+  return each;
+};
 // ask --acks "<finding-kind> <subject>" [--acks "<finding-kind> <subject>"]… [--for-days n]: the
 // findings the question names, checked: each is live now, named once, and no other open question asks
 // about it. --acks once per finding, or one JSON array of them ('["kind subject","kind subject"]').
