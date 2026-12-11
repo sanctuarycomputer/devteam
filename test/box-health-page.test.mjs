@@ -300,9 +300,10 @@ function hello(name, port) {
 // A hub serving hub.html, instances.json, /memory.json (the fixture day) and /box-health.json from the
 // fake's respond(F.state, url), or F.mode: ok, 404, 502, 500, drop (the socket destroyed); F.patch
 // changes a 200's answer; F.hold keeps each /box-health.json answer back that many ms (its mode read as
-// the ask arrives); F.asks holds each /box-health.json query, F.memAsks each /memory.json one
+// the ask arrives); F.asks holds each /box-health.json query, F.memAsks each /memory.json one, F.listAsks
+// the time of each /instances.json ask (the page's 10 s repaint starts with one)
 async function stripHub(t, { state = 'normal', mode = 'ok', projects = ['alpha'] } = {}) {
-  const F = { state, mode, patch: null, hold: 0, asks: [], times: [], memAsks: [], list: [], readings: shifted(READINGS) };
+  const F = { state, mode, patch: null, hold: 0, asks: [], times: [], memAsks: [], listAsks: [], list: [], readings: shifted(READINGS) };
   for (const name of projects) {
     const port = await listenOn(t, http.createServer((q, s) => { s.writeHead(200, { 'content-type': 'text/html' }); s.end('<!doctype html><title>stand-in</title>'); }));
     F.list.push(hello(name, port));
@@ -311,7 +312,7 @@ async function stripHub(t, { state = 'normal', mode = 'ok', projects = ['alpha']
     const u = new URL(q.url, 'http://x');
     const send = (code, body, type = 'application/json') => { s.writeHead(code, { 'content-type': type }); s.end(typeof body === 'string' ? body : JSON.stringify(body)); };
     if (u.pathname === '/') return send(200, hubHtml(), 'text/html');
-    if (u.pathname === '/instances.json') return send(200, { hub: 1, kit: 'v0.64.0', instances: F.list });
+    if (u.pathname === '/instances.json') { F.listAsks.push(Date.now()); return send(200, { hub: 1, kit: 'v0.64.0', instances: F.list }); }
     if (u.pathname === '/memory.json') { F.memAsks.push(u.search.slice(1)); return send(200, { v: 1, readings: F.readings }); }
     if (u.pathname === '/box-health.json') {
       F.asks.push(u.search.slice(1));
@@ -355,6 +356,15 @@ const tokenColor = (prop, token) => `(() => { const d = document.createElement('
 // ask is out (boxHealthPlan), so this waits for that one to land first: at most 8 s (the fixture answers at
 // once, or after its hold), so the wait and the ask stay inside Chrome's 30 s for one call (test/lib/chrome.mjs)
 const tick = (p, fresh = false) => p.ev(`(async () => { const end = Date.now() + 8000; while (BH.inFlight) { if (Date.now() > end) throw new Error('tick: the page ask is still out after 8 s'); await new Promise((r) => setTimeout(r, 20)); } ${fresh ? 'BH.answer = null; BH.whole = false;' : ''} BH.askedAt = 0; await boxHealthTick(); return true; })()`);
+// just after one of the page's 10 s repaints, which end in paintOverview and so close an open ⋯ menu: what
+// follows has most of 10 s before the next one. The hub notes the repaint's instances.json ask, and the page
+// the time of each paint (paintOverview, wrapped once here)
+async function afterRepaint(F, p) {
+  await p.ev('window.__paintAt ??= (() => { const paint = paintOverview; paintOverview = function () { window.__paintAt = Date.now(); return paint(); }; return 0; })()');
+  const n = F.listAsks.length;
+  await until(() => F.listAsks.length > n, 'the next 10 s repaint');
+  await p.until('its paint', `window.__paintAt >= ${F.listAsks[n]}`);
+}
 // what the strip shows, read from the page
 const SHOWN = `(() => {
   const s = document.querySelector('#ov-body > .bh');
@@ -465,7 +475,8 @@ test('A10: an open tile and the keyboard stay across the repaints, and so does a
   await p.key('Escape');
   await p.until('closed by Escape', `!document.getElementById('bh-open')`);
   assert.equal(await p.ev('document.activeElement?.dataset.k'), 'overview:bh:disk');
-  // a card's ⋯ menu open: two ticks leave it open
+  // a card's ⋯ menu open: two ticks leave it open (from just after a 10 s repaint, which closes it)
+  await afterRepaint(F, p);
   await p.click('.ov-card .menu-btn');
   await p.until('the menu', `!!document.querySelector('.menu-pop')`);
   await tick(p);
@@ -477,6 +488,7 @@ test('A10: an open tile and the keyboard stay across the repaints, and so does a
   await q.until('the card', `document.querySelectorAll('.ov-card').length === 1 && ${0} === 0`);
   await until(() => G.asks.length >= 1, 'the first ask');
   await q.ev('MEM.askedAt = Date.now()');
+  await afterRepaint(G, q);
   await q.click('.ov-card .menu-btn');
   await q.until('the menu', `!!document.querySelector('.menu-pop')`);
   await tick(q);
