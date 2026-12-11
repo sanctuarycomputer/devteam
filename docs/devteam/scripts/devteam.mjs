@@ -4176,12 +4176,13 @@ function doorQuoteGap(p, quote) {
   if (p.words && p.words.includes(Q)) return `--carries "${Q}" is part of the owner's words: quote all of them ("${p.words.slice(0, 120)}"), or 20 characters or more`;
   return `--carries "${Q.slice(0, 80)}" is not the owner's own words (${p.words ? `"${p.words.slice(0, 120)}"` : 'none typed'}) nor a choice they picked that carries (${p.label ? `"${p.label}"` : 'none picked'}); quote what they wrote, or the label they picked`;
 }
-// The door an act's carries cites, and the owner's answer line that stood when the act was made.
+// The door an act's carries cites, and the owner's answer line that stood when the act was made
+// (an answer update is the owner's, as questionView reads it: the fold drops one written by anyone else).
 function actDoor(a) {
   const qid = a.approved_by ?? logGet(a.decision ?? '')?.approved_by;
   const q = typeof qid === 'string' ? logGet(qid) : null;
   if (q?.type !== 'question') return { qid: qid ?? null, q: null, u: null };
-  const u = (q.updates ?? []).filter((x) => typeof x.answer === 'string' && writerClass(x.by) === 'owner' && String(x.at ?? '') <= String(a.created_at ?? '')).pop() ?? null;
+  const u = (q.updates ?? []).filter((x) => typeof x.answer === 'string' && String(x.at ?? '') <= String(a.created_at ?? '')).pop() ?? null;
   return { qid, q, u };
 }
 // Why an act's carries (act --carries) doesn't stand, or null: it is on an approve-plan act citing a

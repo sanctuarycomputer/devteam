@@ -146,6 +146,9 @@ test('a door answer that took another branch is carried out once, with the owner
     bind(S, { plan: [QS, QUOTE], review: [QS, QUOTE], file: 'plan-4.md' });
     bind(S, { plan: [QS, QUOTE], review: [QS, QUOTE], file: 'plan-04.md', verdict: 'CHANGES' });
     refused(plan(S, QS, '--carries', QUOTE), /main track .* is plan-04\.md, CHANGES/, 'a CHANGES file for the same pass stands');
+    bind(S, { plan: [QS, QUOTE], review: [QS, QUOTE], file: 'plan-05.md' });
+    bind(S, { plan: [QS, QUOTE], review: [QS, QUOTE], file: 'plan-5.md', verdict: 'CHANGES' });
+    refused(plan(S, QS, '--carries', QUOTE), /main track .* is plan-5\.md, CHANGES/, 'in either file order');
 
     // DS-1: a bare decline has nothing to carry out; the way on is to rescope the ticket without the door
     const X = ticket('api-12-sensors');
@@ -327,12 +330,16 @@ test('a door answer that took another branch is carried out once, with the owner
     assert.match(`${lc3.out}\n${lc3.err}`, /carries is on an approve-plan act only/, 'and one on another class');
     // DX F4: log-check applies act's rule: a declining label carries nothing; only the owner's lines count
     hand('supervisor', { id: 'a-20261211-000000003-supervisor', type: 'act', class: 'approve-plan', what: 'plan ok', rung: 3, refs: [X], reversible: true, approved_by: QX, carries: 'No' }, 0);
-    hand('supervisor', { type: 'question', op: 'set', id: QR, answer: 'the supervisor typed these words for the owner' }, 0);
-    hand('supervisor', { id: 'a-20261211-000000004-supervisor', type: 'act', class: 'approve-plan', what: 'plan ok', rung: 3, refs: [R], reversible: true, approved_by: QR, carries: 'the supervisor typed these words for the owner' }, -1000);
+    // (a door the owner never answered: an answer line the supervisor wrote never stands behind a carries)
+    const QSV = hand('supervisor', { type: 'question', kind: 'one-way-door', ticket: R, question: 'Should the sensor list be mirrored to the staging fleet?', recommendation: 'Yes', choices: [{ label: 'Yes' }, { label: 'No' }] }, 2000);
+    hand('supervisor', { type: 'question', op: 'set', id: QSV, answer: 'the supervisor typed these words for the owner', channel: 'chat', said: 'the supervisor typed these words for the owner' }, 1000);
+    const later = new Date(Date.now() + 5000).toISOString();
+    const A4 = `a-${later.slice(0, 10).replace(/-/g, '')}-${later.slice(11, 23).replace(/[:.]/g, '')}-supervisor`;
+    hand('supervisor', { id: A4, type: 'act', class: 'approve-plan', what: 'plan ok', rung: 3, refs: [R], reversible: true, approved_by: QSV, carries: 'the supervisor typed these words for the owner' }, -5000);
     const lc4 = F.run(old, ['log-check']);
     const lc4s = `${lc4.out}\n${lc4.err}`;
     assert.match(lc4s, /a-20261211-000000003-supervisor: carries "No" on q-\S+: --carries "No" is the choice they picked, which declines/, 'a declining label fails log-check');
-    assert.match(lc4s, /a-20261211-000000004-supervisor: carries "the supervisor typed these words for the owner" on q-\S+: .*is not the owner's own words/, 'words only the supervisor wrote fail log-check');
+    assert.match(lc4s, new RegExp(`${A4}: carries "the supervisor typed these words for the owner" on q-\\S+: the owner gave no answer it could quote`), 'words only the supervisor wrote fail log-check');
     // DX F7: the log shows the answer that stood when the act was made, not a later one
     hand('owner', { type: 'question', op: 'set', id: QA, answer: 'No — Actually, keep only my marked sensors for now, I changed my mind', choice: 'No' }, -60000);
     assert.match(F.ok(old, ['log', '--id', aid]), /their whole answer then: "No — Don't make it so/, 'the answer at the act\'s time');
