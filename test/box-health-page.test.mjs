@@ -352,8 +352,8 @@ async function hubPage(t, url, { width = 1440, height = 900, scheme = 'light', c
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 };
 const tokenColor = (prop, token) => `(() => { const d = document.createElement('div'); d.style.${prop} = 'var(${token})'; document.body.append(d); const c = getComputedStyle(d).${prop}; d.remove(); return c; })()`;
 // one ask now, whatever the timer: the whole answer when fresh is set. The page asks nothing while its own
-// ask is out (boxHealthPlan), so this waits for that one to land first: at most 8 s (the fixture answers at once, or after its hold), so
-// the wait and the ask stay inside Chrome's 30 s for one call (test/lib/chrome.mjs)
+// ask is out (boxHealthPlan), so this waits for that one to land first: at most 8 s (the fixture answers at
+// once, or after its hold), so the wait and the ask stay inside Chrome's 30 s for one call (test/lib/chrome.mjs)
 const tick = (p, fresh = false) => p.ev(`(async () => { const end = Date.now() + 8000; while (BH.inFlight) { if (Date.now() > end) throw new Error('tick: the page ask is still out after 8 s'); await new Promise((r) => setTimeout(r, 20)); } ${fresh ? 'BH.answer = null; BH.whole = false;' : ''} BH.askedAt = 0; await boxHealthTick(); return true; })()`);
 // what the strip shows, read from the page
 const SHOWN = `(() => {
