@@ -149,6 +149,8 @@ test('N9: a release that renames an owner key settings.md sets (alpha_v2, Alpha,
   for (const name of ['alpha_v2', 'Alpha', 'alpha-v2']) {
     const F = fleetFixture(`newkey-rename-${name.replace(/_/g, '-').toLowerCase()}`);
     try {
+      // the base kit never names the new name, so only the dropped-key guard keeps it the owner's
+      assert.ok(!new RegExp(`(^|[^\\w-])${name}([^\\w-]|$)`).test(fs.readFileSync(path.join(F.old, SCRIPT), 'utf8')), `the kit never names ${name}`);
       const sync = release(F, null, renameAlpha(name));
       onMain(F, (j) => { j.alpha = false; });
       sync();

@@ -1203,8 +1203,8 @@ function ownerSettingsChanged(base, head, { sync = false } = {}) {
       const shown = (v) => { if (v === undefined) return 'none'; const s = canonical(v); return s.length > 120 ? `${s.slice(0, 119)}…` : s; };
       drifted = (k) => (!Object.hasOwn(ra, k) && !Object.hasOwn(rb, k) && canonical(da[k]) !== canonical(db[k]) ? `${k}'s default changes from ${shown(da[k])} to ${shown(db[k])}, and settings.md leaves it unset` : null);
       // An owner key the base's kit had (its OWNER_SETTINGS) that settings.md sets and the head's kit
-      // no longer has (neither a default nor an owner class there): a rename (alpha to alpha_v2, to
-      // Alpha, to alpha-v2) or a drop, so the owner's value silently stops being read. Each one
+      // no longer has (neither a default nor an owner class there): a rename (a new name, another
+      // case, `_` for `-`) or a drop, so the owner's value silently stops being read. Each one
       // settings.md still sets in what lands is the owner's, in the class the base gave it; one it
       // set only on main shows as that key's own change. A base whose OWNER_SETTINGS doesn't read
       // as data can't tell, and below lets nothing pass as new.
