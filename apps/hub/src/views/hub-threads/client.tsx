@@ -11,12 +11,12 @@
 // (hub.html's load-time listeners and presence), behind this module's flag, so a remount adds nothing twice.
 import { useEffect } from 'react';
 import { expose } from '@shared/compat';
-import { tThread, when } from '../../lib/hub-threads-rules';
+import { T_ENCODED_MAX, T_TURN_MAX, tBytes, tThread, when } from '../../lib/hub-threads-rules';
 import { bootThreads } from './boot';
 import { tlDraw } from './card';
 import { ATTACH, drawPills } from './compound-box';
 import { tlStart } from './layer';
-import { tlOpen, tlRefresh, tlRelay, tlSend } from './send';
+import { setTlFresh, tlFresh, tlOpen, tlRefresh, tlRelay, tlSend } from './send';
 import { hubThreadsState } from './state';
 
 expose('tThread', tThread);
@@ -28,11 +28,21 @@ expose('tlStart', tlStart);
 expose('when', when);
 expose('tlSend', tlSend);
 expose('drawPills', drawPills);
+// kit-1450: carry-overs outside COMPAT that test/flash-hub.test.mjs reads in the page: tBytes (:440, :454) exposed
+expose('tBytes', tBytes);
 
 // hub.html's top-level TL, read by operator-threads.hub's cases as the page's own
 if (typeof window !== 'undefined') Object.defineProperty(window, 'TL', { get: () => hubThreadsState.TL, configurable: false });
 // hub.html's top-level ATTACH (hub-compound-box), read by hub-text-box's cases as the page's own
 if (typeof window !== 'undefined') Object.defineProperty(window, 'ATTACH', { get: () => ATTACH, configurable: false });
+// kit-1450: hub.html's let tlFresh (test/flash-hub.test.mjs:366, :377-378) over send.ts's binding, and its consts
+// T_TURN_MAX and T_ENCODED_MAX (:440, :454), which can't be assigned
+if (typeof window !== 'undefined') {
+  const constant = (name: string) => () => { throw new TypeError(`Assignment to constant variable ${name}.`); };
+  Object.defineProperty(window, 'tlFresh', { get: () => tlFresh, set: (v: number) => setTlFresh(v), configurable: false });
+  Object.defineProperty(window, 'T_TURN_MAX', { get: () => T_TURN_MAX, set: constant('T_TURN_MAX'), configurable: false });
+  Object.defineProperty(window, 'T_ENCODED_MAX', { get: () => T_ENCODED_MAX, set: constant('T_ENCODED_MAX'), configurable: false });
+}
 
 let booted = false; // bootThreads() has run
 

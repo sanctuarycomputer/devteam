@@ -1,0 +1,7 @@
+{
+  "file": "test/hub-overview.switch.test.mjs",
+  "ticket": "kit-1450-apps-port-flash-hub",
+  "sha256": "31d6a3d13c4581932fc35ce4a66ba0d06aa90b8460699ccdf629a33f6ebe2d07",
+  "source_sha256": "3ad65e2eed4d13c548e8474d7aa24f1eef4aa14e22b2450803847dd9d9257840",
+  "note": "kit-1450: main's test (kit-1453's pressK included) with kit-1012's four additions to its Chrome Park case, from hub-overview's copy: the viewer's sign (VIEWER_UP, not index.html's VIEWER), beta's frame-ancestors refusal taken and asserted, the hub's tab brought to the front (d-20261210-191126329, m-20261210-210438253). Before: kit-1450: the Chrome Park case is hub-overview's copy's, whole, with kit-1012's adaptations: the viewer's sign (VIEWER_UP, not index.html's VIEWER), beta's frame-ancestors refusal taken and asserted, the hub's tab brought to the front (d-20261210-191126329, m-20261210-210438253)."
+}

@@ -12,13 +12,14 @@
   @media (max-width: 900px) {
     /* minmax(0, …): the board's columns must scroll inside it, not widen the page */
     /* the second row takes the spare height: with no content yet, the nav would get half of it */
-    .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; }
-    /* .main spans the three rows on a subgrid, with the nav row laid over its second: the page bar and the
+    .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto 1fr; }
+    /* .main spans the four rows on a subgrid, with the nav row laid over its third (the flash zone is its second): the page bar and the
        page stay inside .main's box (display: contents would leave .main no box to hold them) */
-    .main { grid-column: 1; grid-row: 1 / 4; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: subgrid; }
+    .main { grid-column: 1; grid-row: 1 / 5; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: subgrid; }
     .pagebar { grid-row: 1; }
-    main.page { grid-row: 3; width: 100%; min-width: 0; }
-    .side { grid-column: 1; grid-row: 2; top: var(--bar-h); height: auto; flex-direction: row; align-items: center; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 8px 12px; gap: 4px; z-index: 5; }
+    .main > .flashes { grid-row: 2; }
+    main.page { grid-row: 4; width: 100%; min-width: 0; }
+    .side { grid-column: 1; grid-row: 3; top: calc(var(--bar-h) + var(--flash-h, 0px)); height: auto; flex-direction: row; align-items: center; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 8px 12px; gap: 4px; z-index: 5; }
     .side .eyebrow { display: none; }
     .settings { flex-direction: row; align-items: center; margin: 0 0 0 auto; border-top: 0; padding: 0 0 0 8px; flex: none; }
     .settings .foot { display: none; }
@@ -27,7 +28,6 @@
     .side .brand { padding: 0 8px 0 0; }
     .side .nav { display: flex; gap: 2px; }
     :where(.no-shell) .side .foot { display: none; }
-    .stale-note { top: calc(var(--bar-h) + 60px); left: 16px; }
     .nav a { white-space: nowrap; }
     /* a long URL or id wraps; it doesn't widen the page */
     :where(.no-shell) main { padding: 16px 16px 64px; overflow-wrap: anywhere; }

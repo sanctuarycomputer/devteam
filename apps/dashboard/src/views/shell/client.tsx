@@ -28,6 +28,8 @@ expose('tabBar', tabBar);
 expose('viewOnly', viewOnly);
 expose('viewToast', viewToast);
 
+// kit-1450: flash@1's five names are registered by bootShell(), once its zone is bound (page.ts; final-1 F1)
+
 export default function ShellClient(): null {
   useEffect(() => bootShell(), []);
   return null;
