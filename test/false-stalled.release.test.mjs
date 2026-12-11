@@ -116,7 +116,7 @@ test('the release before the goal-met question: notes, the question, the owner\'
     assert.match(m.words, /^You said no to releasing v0\.1\.2 that carries ch-14-later: ask you whether the goal is met without it, or wait for newer work on main/);
     assert.match(m.command, new RegExp(`^ask --class goal-met --goal ${G4}`));
     assert.match(refusedOffered(P, ask), new RegExp(q2), 'the same question');
-    assert.match(refusedOffered(P, ask.replace('to production,', 'to production at last,')), new RegExp(`the owner said no \\(${q2}\\)`), 'the same range in other words');
+    assert.match(refusedOffered(P, `${ask} --new-because "the notes changed"`), new RegExp(`the owner said no \\(${q2}\\)`), 'the same range, said to be new');
   });
 
   await t.test('on rung 2 the question carries a default of yes, and a default that applied releases as a yes does', () => {
