@@ -193,7 +193,7 @@ test('a goal approval from the phone', { skip: canDrive ? false : 'needs Chrome 
   const onServer = async (f, what, q) => {
     const end = Date.now() + 30000;
     while (!(await f())) {
-      if (Date.now() > end) assert.fail(`timed out: ${what}; the card says: ${JSON.stringify(await p.ev(`${card(q)}?.querySelector('[data-refused]')?.textContent ?? ${card(q)}?.querySelector('.err')?.textContent ?? 'no card'`))}`);
+      if (Date.now() > end) assert.fail(`timed out: ${what}; the card says: ${JSON.stringify(await p.ev(`flashState().list().find((x) => x.key === 'press:q:${q}')?.text ?? ${card(q)}?.querySelector('.err')?.textContent ?? 'no card'`))}`);
       await new Promise((r) => setTimeout(r, 100));
     }
   };
@@ -222,11 +222,11 @@ test('a goal approval from the phone', { skip: canDrive ? false : 'needs Chrome 
     await soon(`${card(GR.q)}.querySelector('textarea[data-q]').value === 'a smaller measure'`, 'the note typed');
     await still(() => p.click(`#q-${GR.q} [data-answer]`));
     // timed out, it says what the card showed instead: its error line, the pick, what was posted
-    for (const end = Date.now() + 30000; !(await p.ev(`!!${card(GR.q)}?.querySelector('[data-refused]')`));) {
+    for (const end = Date.now() + 30000; !(await p.ev(`flashState().list().some((x) => x.key === 'press:q:${GR.q}')`));) {
       if (Date.now() > end) assert.fail(`timed out: the refusal, on the card; it shows ${await p.ev(`JSON.stringify({ err: document.getElementById('e-${GR.q}')?.textContent ?? null, pick: picks['${GR.q}'] ?? null, posts: (window.__posts ?? []).map((x) => x.url) })`)}`);
       await new Promise((r) => setTimeout(r, 50));
     }
-    const said = await p.ev(`${card(GR.q)}.querySelector('[data-refused]').textContent`);
+    const said = await p.ev(`flashState().list().find((x) => x.key === 'press:q:${GR.q}').text`);
     assert.match(said, /^Not saved: the server didn't take this approval as sent, and nothing was recorded\. Reload the page and press Approve, Refine or Let go again\./, said);
     assert.doesNotMatch(said, /missing or invalid fields/, 'never the server\'s terse words');
     assert.equal(await p.ev(`${card(GR.q)}.querySelector('input[data-pick][value="Refine"]').checked`), true, 'the pick back');
@@ -241,7 +241,7 @@ test('a goal approval from the phone', { skip: canDrive ? false : 'needs Chrome 
 
   await t.test("any other press's refusal of a body the server can't read is said plainly too", async () => {
     // the goal's own Let go and Restore post goal-decide as well: their refusal names no Approve or Refine
-    const said = await p.ev(`(async () => { const s = document.createElement('span'); s.id = 'e-plain-probe'; document.body.append(s); await press('plain-probe', { build: () => ({ action: 'goal-decide', body: { id: '${GR.g}', verdict: 'nonsense' } }), errId: 'plain-probe' }); const t = s.textContent; s.remove(); return t; })()`);
+    const said = await p.ev(`(async () => { const s = document.createElement('span'); s.id = 'e-plain-probe'; document.body.append(s); await press('plain-probe', { build: () => ({ action: 'goal-decide', body: { id: '${GR.g}', verdict: 'nonsense' } }), errId: 'plain-probe' }); const t = flashState().list().find((x) => x.key === 'press:plain-probe')?.text; unflash('press:plain-probe'); s.remove(); return t; })()`);
     assert.equal(said, "Not saved: the server didn't take what this page sent, and nothing was recorded. Reload the page and try again.");
   });
 

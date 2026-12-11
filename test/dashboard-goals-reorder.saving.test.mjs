@@ -137,10 +137,10 @@ test('saving the goal order: the menu and the keyboard (part 2 of 2: focus, AC6 
     await shows([A, B, D, C], 'the moved order while held (the overlay)');
     await p.ev("window.__held.resolve(false, 400, { error: 'nope' })");
     await shows([A, B, C, D], "the cards back in the server's order");
-    await soon(`document.querySelector('#e-goal-order')?.textContent === 'Not saved: nope'`, 'the reason');
+    await soon(`flashState().list().find((x) => x.key === 'press:goal-order')?.text === 'Not saved: nope'`, 'the reason');
     await settled(p, port, [A, B, C, D], 'the order after the refusal');
     await p.ev(`(() => { GOALS_HTML = ''; renderGoals(); })()`);
-    assert.equal(await p.ev(`document.querySelector('#e-goal-order').textContent`), 'Not saved: nope', 'a redraw keeps the reason');
+    assert.equal(await p.ev(`flashState().list().find((x) => x.key === 'press:goal-order')?.text`), 'Not saved: nope', 'a redraw keeps the reason');
     assert.equal((await p.ev('window.__orders')).length, 1);
   });
 
@@ -160,6 +160,6 @@ test('saving the goal order: the menu and the keyboard (part 2 of 2: focus, AC6 
     await settled(p, port, [B, C, A, D], 'the order after both');
     assert.deepEqual(await p.ev('window.__orders'), [{ ids: [B, A, C, D] }, { ids: [B, C, A, D] }], 'each the order shown when it was made');
     assert.deepEqual(await order(p), ['upkeep', B, C, A, D]);
-    assert.equal(await p.ev(`document.querySelector('#e-goal-order').textContent`), '', 'no error');
+    assert.equal(await p.ev(`flashState().list().some((x) => x.key === 'press:goal-order')`), false, 'no error');
   });
 });

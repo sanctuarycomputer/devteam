@@ -303,7 +303,6 @@ try {
   .oa-recs { display: grid; gap: 6px; margin: 8px 0; }
   .oa-rec { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; min-width: 0; }
   .oa-rec .oa-what { min-width: 0; overflow-wrap: anywhere; }
-  .refused { margin: 8px 0 0; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
   .empty { color: var(--muted); font-size: 12px; margin: 0; }
   .empty code { font-size: 11px; }
   .empty a { color: var(--fg-2); text-decoration: underline; text-underline-offset: 2px; }
@@ -1837,7 +1836,7 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
     <div id="side-fleet" data-fleet-slot="switch"></div>
     <div id="side-state" class="fleet-state" data-fleet-slot="state"></div>
     <a class="set" href="#settings"><i class="icon-settings" aria-hidden="true"></i>Settings</a>
-    <div class="foot"><span id="when"></span> <span id="saving" class="muted" role="status" hidden>· saving…</span><br><span id="logline"></span></div>
+    <div class="foot"><span id="when"></span><br><span id="logline"></span></div>
   </div>
 </aside>
 <!-- html-side end -->
@@ -6718,9 +6717,10 @@ function postFleet(op) {
     overlay: { data: (d) => ({ ...d, fleet: { ...(d.fleet || {}), ...fleetNow, reason: fleetNow.mode ? d.fleet?.reason ?? null : null } }), agrees: (raw) => (raw.fleet?.mode ?? null) === (fleetNow.mode ?? null) },
     apply: () => { FLEET = { ...FLEET, data: null, at: 0 }; redrawNow(); drawFleet(); },
     onOk: () => { FLEET_UI.busy = null; drawFleet(); fleetRefocus(); loadFleet(); },
-    // drawn here with the buttons enabled, so focus can go back; press redraws after
-    onError: (error) => { Object.assign(FLEET_UI, { busy: null, error: `Not saved: ${error}` }); drawFleet(); fleetRefocus(); },
+    // drawn here with the buttons enabled, so focus can go back; the refusal shows as the Not saved flash
+    onError: () => { FLEET_UI.busy = null; drawFleet(); fleetRefocus(); },
     errId: 'fleet',
+    open: () => { const m = op === 'resume' ? 'run' : op; const el = document.querySelector(`#side-fleet [data-fleet="${m}"]`); if (el) { el.scrollIntoView({ block: 'center' }); el.focus({ preventScroll: true }); } },
   });
 }
 bindFleetSwitch(document.querySelector('.app'), {
@@ -6746,26 +6746,38 @@ bindFleetSwitch(document.querySelector('.app'), {
 // out is kept in FLEET.wantFetch and runs once that read ends, so arriving on Settings always checks again.
 // A check that failed otherwise (502: origin unreachable; 500) with nothing drawn yet reads too, so the card
 // still has its blockers under the error (kit-341); over an answer already drawn, that answer stays, marked old.
+// FLEET.error is the check's own words and FLEET.plain says a plain read stands in; each is a flash
+// (fleet-check, fleet-plain) while it holds, shown once (a redraw doesn't bring back a dismissed one) and
+// cleared when it goes. A check the owner asked for that fails again is news: it shows again after ×.
 async function loadFleet(fetchToo = false) {
   if (FLEET.busy) { if (fetchToo) FLEET.wantFetch = true; return; }
   FLEET.busy = true;
   drawSettings(); // Check now disabled while the read is out
-  const PLAIN = ' What shows is a plain read, not checked against origin.';
+  FLEET.plain = false;
   try {
     let r = await (fetchToo ? fetch('/api/fleet-check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }) : fetch('/api/fleet'));
     // refused: a plain read instead, said to be one
     let refused = null;
     if (fetchToo && r.status === 403) { const e = (await r.json().catch(() => ({})))?.error; refused = typeof e === 'string' && e.trim() ? e.trim() : "This session can't run a check"; r = await fetch('/api/fleet'); }
-    if (r.ok) FLEET = { ...FLEET, data: await r.json(), at: Date.now(), error: refused ? `${refused.replace(/\.$/, '')}.${PLAIN}` : null };
+    if (r.ok) FLEET = { ...FLEET, data: await r.json(), at: Date.now(), error: refused, plain: !!refused };
     else {
       const j = await r.json().catch(() => ({}));
       const error = String(j.error ?? `HTTP ${r.status}`);
       // a read that fails (an answer, a throw, a body that isn't JSON) leaves the check's error alone
       const plain = fetchToo && !refused && !FLEET.data ? await fetch('/api/fleet').then((p) => (p.ok ? p.json() : null)).catch(() => null) : null;
-      if (plain) FLEET = { ...FLEET, data: plain, at: Date.now(), error: `${error.replace(/\.?$/, '.')}${PLAIN}` };
+      if (plain) FLEET = { ...FLEET, data: plain, at: Date.now(), error, plain: true };
       else FLEET.error = error;
     }
   } catch (e) { FLEET.error = String(e?.message ?? e); }
+  const showing = (key, text) => flashState().list().some((x) => x.key === key && x.text === text);
+  if (FLEET.error) {
+    const text = `Couldn't check: ${FLEET.error}`;
+    if (fetchToo) unflash('fleet-check');
+    if (!showing('fleet-check', text)) flash({ key: 'fleet-check', tone: 'error', clears: 'fix', text, action: { label: 'Check now', run: () => loadFleet(true) } });
+  } else unflash('fleet-check');
+  const PLAIN = 'What shows is a plain read, not checked against origin.';
+  if (FLEET.plain) { if (!showing('fleet-plain', PLAIN)) flash({ key: 'fleet-plain', tone: 'warning', text: PLAIN }); }
+  else unflash('fleet-plain');
   const wasReady = !!FLEET.prevReady;
   FLEET.busy = false;
   FLEET.prevReady = !!FLEET.data?.ready;
@@ -6808,7 +6820,7 @@ const limitShown = (key) => (SET_UI[key].pending !== undefined ? SET_UI[key].pen
 // the No limit / number control, then Save while the value differs from the one asked for (the mock's limitControl)
 function limitControl(key) {
   const u = SET_UI[key], v = limitShown(key), dis = u.busy ? ' disabled' : '';
-  return `<span class="limit" data-limit="${key}"><span class="seg" role="group" aria-label="Limit"><button type="button" aria-pressed="${v === null}" data-limit-none="${key}"${dis}>No limit</button><span class="stepper"><button type="button" class="ghost" data-limit-step="-1" data-k="${key}" aria-label="Fewer"${dis}>−</button><b>${v ?? '–'}</b><button type="button" class="ghost" data-limit-step="1" data-k="${key}" aria-label="More"${dis}>+</button></span></span><button type="button" class="mini" data-limit-save="${key}"${v === limitAsked(key) ? ' hidden' : ''}${dis}>Save</button>${u.busy ? '<span class="msg dim">saving…</span>' : ''}${u.error ? `<span class="err" role="alert">${esc(u.error)}</span>` : ''}</span>`;
+  return `<span class="limit" data-limit="${key}"><span class="seg" role="group" aria-label="Limit"><button type="button" aria-pressed="${v === null}" data-limit-none="${key}"${dis}>No limit</button><span class="stepper"><button type="button" class="ghost" data-limit-step="-1" data-k="${key}" aria-label="Fewer"${dis}>−</button><b>${v ?? '–'}</b><button type="button" class="ghost" data-limit-step="1" data-k="${key}" aria-label="More"${dis}>+</button></span></span><button type="button" class="mini" data-limit-save="${key}"${v === limitAsked(key) ? ' hidden' : ''}${dis}>Save</button>${u.busy ? '<span class="msg dim">saving…</span>' : ''}</span>`;
 }
 // One setting's row (data-setting: a thread target, marked while its thread's card is open), and its
 // description under it. A limit's description adds the value in force and the server's label for it.
@@ -6823,7 +6835,7 @@ function settingRowHtml(e) {
 // running fleet with nothing checked yet, the words are today's strip's. Until the first answer the
 // card holds a line for what is left and one for the parity, so the rows below don't jump when it comes
 // (the common answer: one blocker or none, and the parity). After a failed check the last good answer
-// stays, marked old: the badge goes neutral and says when that check was.
+// stays, marked old: the badge goes neutral and says when that check was (why is the fleet-check flash).
 function readyCard(d) {
   const f = d.fleet || {};
   const held = !!(f.mode || f.op);
@@ -6831,7 +6843,6 @@ function readyCard(d) {
   const old = !!(st && FLEET.error);
   const badge = old ? `<span class="badge">last check failed; this is from ${esc(when(FLEET.at))}</span>` : st ? (st.ready ? '<span class="badge good">ready to move</span>' : `<span class="badge${held ? ' medium' : ''}">not ready to move</span>`) : held || FLEET.busy ? '<span class="dim">checking…</span>' : '';
   const rows = [`<div class="rowline"><span class="t">${held ? 'Held' : 'Fleet'}</span><span class="r">${fleetStateLine(f, st)}</span></div>`];
-  if (FLEET.error) rows.push(`<div class="rowline"><span class="err" role="alert">Couldn't check: ${esc(FLEET.error)}</span></div>`);
   if (!st) {
     rows.push(`<div class="rowline ready-pending"><span class="t dim">${held || FLEET.busy ? 'checking what a move needs…' : 'A move is fleet park --move (or drain --move) from the supervisor; Park and Drain here pause the fleet on this machine. Check now says what a move needs'}</span></div>`);
     rows.push('<div class="rowline ready-pending"><span class="t">Parity</span><span class="r dim">–</span></div>');
@@ -6856,13 +6867,16 @@ function drawSettings() {
   // a pending value back at the one asked for is no change
   for (const k of LIMITS) if (SET_UI[k].pending !== undefined && !SET_UI[k].busy && SET_UI[k].pending === limitAsked(k)) SET_UI[k].pending = undefined;
   const all = Array.isArray(DATA.settings_all) ? DATA.settings_all : null;
+  // an older server without the list: a warning on any page while it lasts, shown once, cleared once it reads
+  const UNREAD = "The settings list can't be read from this dashboard's server; only the two worker limits show.";
+  if (all) unflash('settings-unread');
+  else if (!flashState().list().some((x) => x.key === 'settings-unread')) flash({ key: 'settings-unread', tone: 'warning', text: UNREAD });
   const groups = new Map();
   for (const e of all ?? LIMITS.map((key) => ({ key, group: 'Fleet and capacity', name: LIMIT_NAMES[key], description: '', owner_only: null }))) {
     if (!groups.has(e.group)) groups.set(e.group, []);
     groups.get(e.group).push(e);
   }
   const html = readyCard(DATA)
-    + (all ? '' : `<p class="dim set-unread">The settings list can't be read from this dashboard's server; only the two worker limits show.</p>`)
     + [...groups].map(([g, rows]) => `<div class="sec"><div class="lbl">${esc(g)}</div><div class="rows">${rows.map(settingRowHtml).join('')}</div></div>`).join('');
   if (html === SET_DRAWN) return;
   const ae = document.activeElement;
@@ -6879,7 +6893,7 @@ function drawSettings() {
   }
 }
 // Save: POST /api/owner-setting { key, value } through press(). The overlay shows the value asked for
-// until the server's data says so; a refusal keeps the owner's value and shows the reason by the control.
+// until the server's data says so; a refusal keeps the owner's value; it is told as the Not saved flash.
 function saveLimit(key, value) {
   const u = SET_UI[key];
   const prevAct = DATA?.asked_settings?.[key]?.act ?? null;
@@ -6891,8 +6905,9 @@ function saveLimit(key, value) {
     },
     apply: () => { Object.assign(u, { busy: true, error: null, pending: undefined }); redrawNow(); drawSettings(); },
     onOk: () => { u.busy = false; drawSettings(); },
-    onError: (error) => { Object.assign(u, { busy: false, pending: value, error: `Not saved: ${error}` }); },
+    onError: (error) => { Object.assign(u, { busy: false, pending: value }); },
     errId: `set-${key}`,
+    open: () => { const el = document.querySelector(`[data-limit-save="${key}"]:not([hidden])`) || document.querySelector(`[data-limit-none="${key}"]`); if (el) { el.scrollIntoView({ block: 'center' }); el.focus({ preventScroll: true }); } },
   });
 }
 $('settings').addEventListener('click', (e) => {
@@ -6975,9 +6990,8 @@ function renderGoals() {
     const list = GOALS_TAB === 'met' ? met : gone;
     body = list.length ? grid(list.map((g) => closedGoalCardHtml(g, R, openQs))) : '<p class="empty">None</p>';
   }
-  // the Active tab's reorder error (GOAL_ORDER_ERR, kept in page memory so every redraw keeps it), right under the tab bar
   const html = tabBar({ tabs: goalTabs, selected: GOALS_TAB, panel: 'goals-pane' })
-    + tabPanel({ panel: 'goals-pane', tabs: goalTabs, selected: GOALS_TAB }, (GOALS_TAB === 'active' ? `<span class="err" id="e-goal-order">${esc(GOAL_ORDER_ERR)}</span>` : '') + body);
+    + tabPanel({ panel: 'goals-pane', tabs: goalTabs, selected: GOALS_TAB }, body);
   const list = $('goals-list');
   const ae = document.activeElement;
   const inList = !!ae && ae !== document.body && list.contains(ae);
@@ -6992,8 +7006,6 @@ function renderGoals() {
   if (el && el !== now) el.focus(to === had ? { preventScroll: true } : undefined);
 }
 // ---- the goal order (kit-234): Move up / Move down in a goal's ⋯, ArrowUp / ArrowDown on its handle ----
-// A refused order's reason, drawn under the Active tab's bar on every redraw until the next move.
-let GOAL_ORDER_ERR = '';
 // Where focus belongs after a move ({ id, what: 'grip' | 'menu' }): the moved goal's handle or ⋯ summary.
 // Cleared once the owner moves on: focus anywhere else (not the page, which is a redraw dropping it), or a
 // press off it.
@@ -7035,7 +7047,7 @@ function activeGoalOrder() {
 }
 // Save ids (every active goal, first to last) as the goal order: one POST /api/goal-order through press (all
 // keyed goal-order, so moves post in turn, each with the order it was made with). The overlay draws the
-// order at once (each goal's priority its new place); a refusal drops it and keeps the reason. focus: where
+// order at once (each goal's priority its new place); a refusal drops it and is the "Not saved" flash. focus: where
 // focus goes after (the moved goal id's 'grip' or 'menu'), null for none.
 function saveGoalOrder(ids, { id = null, focus = null } = {}) {
   ids = [...ids];
@@ -7046,8 +7058,9 @@ function saveGoalOrder(ids, { id = null, focus = null } = {}) {
       data: (d) => ({ ...d, ooda: { ...d.ooda, goals: d.ooda.goals.map((g) => (ids.includes(g.id) ? { ...g, priority: ids.indexOf(g.id) + 1 } : g)) } }),
       agrees: (raw) => ids.every((g, i) => raw.ooda.goals.find((x) => x.id === g)?.priority === i + 1),
     },
-    apply: () => { GOAL_ORDER_ERR = ''; redrawNow(); },
-    onError: (e) => { GOAL_ORDER_ERR = `Not saved: ${e}`; },
+    apply: () => { redrawNow(); },
+    errId: 'goal-order',
+    open: () => { const to = GOAL_FOCUS && goalControlEl(GOAL_FOCUS); const el = to || document.querySelector('#goals-list .goal-grip'); if (el) { el.scrollIntoView({ block: 'center' }); el.focus({ preventScroll: true }); } },
   });
 }
 // Move goal id to index to among the active goals and save; null (nothing done) when to is out of range or
@@ -9840,6 +9853,7 @@ async function avHandOver(opts) {
   if (opts) {
     const { slug, at, done } = opts;
     return press('avn', {
+      saved: false,
       build: () => ({ action: 'artifact-handoff', body: { slug, at } }),
       onOk: (out) => { AV_REMIND.held.delete(slug); done(out, typedLine(out)); tlRefresh(); },
       onError: (error) => done({ error }),
@@ -9853,6 +9867,7 @@ async function avHandOver(opts) {
   const say = (words, gone) => { if (AV === av) { av.handed = { words, ids: gone, until: Date.now() + 10000 }; avNotes.draw(); setTimeout(avNotes.draw, 10050); } };
   try {
     await press('avn', {
+      saved: false,
       build: () => ({ action: 'artifact-handoff', body: { slug: av.slug, at: av.at } }),
       apply: () => { avNotes.say(''); av.handed = null; },
       onOk: (out) => {
@@ -11111,17 +11126,18 @@ function overlaid(raw) {
   return d;
 }
 const redrawNow = () => { if (RAW) drawOrHold(HELD ?? RAW, true); };
-const savingNote = () => { const el = $('saving'); if (el) el.hidden = SAVING === 0; };
-addEventListener('beforeunload', (e) => { if (SAVING) { e.preventDefault(); e.returnValue = ''; } });
 // The servers' (the dashboard's, the hub's, the gateway's) terse refusal of a body they couldn't
 // read says nothing the owner can act on: it is said in plain words, the press's own (plain) if it
 // has some. Any other refusal is the server's own words.
 const TERSE_REFUSAL = /^(missing or invalid fields\b|bad json$)/;
 const PLAIN_REFUSAL = 'the server didn\'t take what this page sent, and nothing was recorded. Reload the page and try again.';
 const GOAL_REFUSAL = 'the server didn\'t take this approval as sent, and nothing was recorded. Reload the page and press Approve, Refine or Let go again.';
-function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError, plain }) {
+// A refusal with an errId is one error flash (flash@1), "Not saved: <reason>", keyed by what was pressed
+// (press:<key>, shared by every copy of a card), at the surface its control is on (its e-<errId> anchor in
+// a peek, in Threads, or on the page), with Open: the caller's open, else the anchor's control scrolled to
+// and focused. That control's next success clears it, and every success toasts saved ("Saved"; false: none).
+function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError, plain, saved = 'Saved', open }) {
   SAVING++;
-  savingNote();
   const ov = overlay ? { ...overlay, confirmedAt: 0 } : null;
   if (ov) OVERLAYS.set(key, ov);
   try { apply?.(); } catch (e) { console.error(e); }
@@ -11144,18 +11160,39 @@ function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError
       try { onError?.(error); } catch (e) { console.error(e); }
       redrawNow();
       try { restore?.(); } catch (e) { console.error(e); }
-      const el = !onError && errId && $(`e-${errId}`);
-      if (el) el.textContent = `Not saved: ${error}`;
+      if (errId) {
+        // the anchor as drawn now (looked up again when Open is pressed: a redraw replaces it)
+        const anchor = () => document.getElementById(`e-${errId}`);
+        const a = anchor();
+        const at = a?.closest('#drawer') ? 'peek' : a?.closest('#threads') ? 'threads' : 'page';
+        const goTo = () => {
+          const el = anchor();
+          if (!el) return;
+          const box = el.closest('.oa-rec, [data-qcard], .holdbar, .row-inline, .rowline, .lib-card, .card') || el.parentElement;
+          const ok = (c) => !c.disabled && !c.hidden && c.getClientRects().length > 0;
+          const pick = (sel) => [...(box?.querySelectorAll(sel) ?? [])].find(ok);
+          const c = pick('textarea') || pick('input:not([type=hidden]), select') || pick('button');
+          if (!c) return;
+          c.scrollIntoView({ block: 'center' });
+          c.focus({ preventScroll: true });
+        };
+        unflash(`press:${key}`);
+        flash({ key: `press:${key}`, tone: 'error', clears: 'sticky', text: `Not saved: ${error}`, at, action: { label: 'Open', run: open || goTo } });
+      }
       return false;
     }
     if (ov) ov.confirmedAt = Date.now();
     try { onOk?.(out); } catch (e) { console.error(e); }
+    unflash(`press:${key}`);
+    if (saved !== false) toast(saved || 'Saved');
     load({ force: true });
     return true;
-  }).finally(() => { SAVING--; savingNote(); if (PRESSES.get(key) === run) PRESSES.delete(key); });
+  }).finally(() => { SAVING--; if (PRESSES.get(key) === run) PRESSES.delete(key); });
   PRESSES.set(key, run);
   return run;
 }
+// leaving mid-save asks first
+addEventListener('beforeunload', (e) => { if (SAVING) { e.preventDefault(); e.returnValue = ''; } });
 // What the owner had in a question card (the note, the pick, the trust and rule boxes), to put back
 // if the server refuses the answer.
 function cardFields(id, card) {
@@ -11206,8 +11243,8 @@ function holdOverlay(id, mode) {
   };
 }
 // An answer, at once: the card says so, and the server is told. The answer names the question as
-// this page showed it; one changed since is refused, and the card comes back, saying why until the
-// owner dismisses it (REFUSED). stays: false keeps the caller's own one-off error line (a review's).
+// this page showed it; one changed since is refused, and the card comes back (REFUSED keeps it), the
+// refusal being press's flash. stays: false (a review's) doesn't keep the card: its refusal is the flash too.
 // files: the box's files that go with it (kit-171), out of the box while it is on its way, back with the words
 // if it is refused.
 function answerPress(id, card, errId, text, build, { stays = true, plain, files } = {}) {
@@ -11215,7 +11252,9 @@ function answerPress(id, card, errId, text, build, { stays = true, plain, files 
   let taken = null;
   return press(`q:${id}`, {
     build,
-    apply: () => { REFUSED.delete(id); if (files?.length) taken = takeAttach(`q:${id}`); markAnswered(id, text); },
+    // a peek's copy changed here is no longer what the drawer last drew: its next draw writes it whole, so a
+    // refusal puts the card back even when the card's HTML is the same as before the press
+    apply: () => { REFUSED.delete(id); if (files?.length) taken = takeAttach(`q:${id}`); if ($('drawer-body')?.querySelector(`[data-qcard="${CSS.escape(id)}"]`)) LAST_HTML = null; markAnswered(id, text); },
     undo: () => { putBackCard(id, f); putAttach(`q:${id}`, taken); taken = null; },
     restore: () => putBackBoxes(id, f),
     onOk: () => { taken = null; REFUSED.delete(id); delete drafts[id]; delete picks[id]; [...SECRET_DRAFTS.keys()].filter((k) => k.startsWith(`${id}:`)).forEach((k) => SECRET_DRAFTS.delete(k)); },
@@ -11815,9 +11854,10 @@ const seenHash = (id) => (DATA?.questions || []).find((x) => x.id === id)?.hash;
 // answered on this page (markAnswered), until a refusal puts the card back (putBackCard): their Inbox view's i is
 // dropped with no peek once the card leaves (thDecide), where one answered elsewhere becomes its p
 const ANSWERED = new Map(), ANSWERED_HERE = new Set();
-// An answer the server refused, per question: { reason, n }, drawn on every copy of its card until the
-// owner dismisses it, presses again, the answer goes through or the question closes. n counts every
-// refusal, so a second one with the same reason still redraws a thread's copy.
+// An answer the server refused, per question: { reason, n }. It keeps the card open and its copies
+// redrawn until the owner presses again, the answer goes through or the question closes; the refusal
+// itself is the "Not saved" flash. n counts every refusal, so a second one with the same reason still
+// redraws a thread's copy.
 const REFUSED = new Map();
 let REFUSALS = 0;
 // The card a control is on, and its error line: the Inbox's copy of a question (q-<id>) or a thread
@@ -14438,7 +14478,11 @@ document.addEventListener('click', (e) => {
     apply: () => { b.disabled = true; },
     restore: () => { b.disabled = false; },
     onOk: () => { tlRefresh(); },
-    errId: 'e-tl',
+    // its refusal is the Not saved flash in Threads (#e-tl, the card's anchor); the card shows the answer unlinked
+    errId: 'tl',
+    // Open: its own button again, else the composer
+    open: () => { const c = document.querySelector(`[data-tl-unrebind="${CSS.escape(id)}"]`) || tlEl('tl-c-text'); if (c) { c.scrollIntoView({ block: 'center' }); c.focus({ preventScroll: true }); } },
+    saved: false,
   });
 });
 // fix 18, fix 19: the owner's pick between the open questions named in the thread
@@ -14811,6 +14855,8 @@ function tlSend() {
     onOk: (out) => {
       p.confirmed = true;
       taken = null;
+      // a new thread's earlier refused try was keyed by its own pending id: its words went through now
+      if (!t) unflash('press:tl:pending-*');
       if (!p.real) p.real = String(out.out || '').split('\n')[0].trim();
       // files dropped while the thread was being started go on with it, under its id (the box's key too)
       if (p.real && p.real !== p.thread) moveAttach(`tl:${p.thread}`, `tl:${p.real}`);
@@ -14832,13 +14878,15 @@ function tlSend() {
       tlRefresh();
     },
     // round 20: the server refused this Send's id as already used for other words or another pick: the next Send
-    // makes a new one (the refusal is shown as any other)
+    // makes a new one (the refusal is the "Not saved" flash, as any other)
     onError: (error) => {
       if (/this Send id was already used/.test(String(error))) TL.retry = null;
-      const el = tlEl('e-tl');
-      if (el) el.textContent = `Not saved: ${error}`;
     },
     errId: 'tl',
+    // Open: the words, put back in the composer
+    open: () => { const c = tlEl('tl-c-text'); if (c) { c.scrollIntoView({ block: 'center' }); c.focus({ preventScroll: true }); } },
+    // its card says "Sent." itself
+    saved: false,
   });
 }
 document.addEventListener('input', (e) => { if (e.target.id !== 'tl-c-text') return; tlDraftSet(tlEl('tl-card').dataset.key, e.target.value); tlBytes(); });
@@ -15638,6 +15686,14 @@ function tlAct(action, body) {
     // refused (the note changed): read again, so the card shows the note as it is now; the words stay
     restore: () => { if (action.startsWith('thread-accept')) tlRefresh(); },
     errId: 'tl',
+    // Open: the card's button for this act again, else its composer
+    open: () => {
+      const sel = { 'thread-resolve': '[data-tl-resolve-go]', 'thread-accept': '[data-tl-accept]', 'thread-accept-addressed': '[data-tl-accept]', 'thread-reopen': '[data-tl-reopen]', 'thread-say': '[data-tl-notyet]' }[action];
+      const c = (sel && [...document.querySelectorAll(`#tl-card ${sel}`)].find((x) => !x.disabled && x.getClientRects().length)) || tlEl('tl-c-text');
+      if (c) { c.scrollIntoView({ block: 'center' }); c.focus({ preventScroll: true }); }
+    },
+    // the card shows what happened (resolved, reopened, the turn), and a toast at the foot would lie over its Send
+    saved: false,
   });
 }
 // ---- the stage's lens (spec §4, §6): what is where in the framed page ----
@@ -16069,8 +16125,8 @@ const inboxCardOf = (i) => (typeof i === 'string' && i ? $('questions')?.querySe
   for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => { const mine = press; setTimeout(() => { if (!FEED.pressed || press !== mine) return; FEED.pressed = null; if ($('th-inbox') && !$('th-inbox').hidden) feedDraw(); }, 0); }, true);
 }
 const feedAt = (x) => x.asked_at ?? x.created_at ?? '';
-// a thread's open asks (thread ask), oldest first, as the thread view lists them
-const feedAsks = (t) => (t.questions || []).filter((q) => q.status === 'open');
+// a thread's open asks (thread ask), oldest first, as the thread view lists them; less those answered on this page (ANSWERED): the row moves on with the answer, as the bar does, not when the threads read lands (kit-1464)
+const feedAsks = (t) => (t.questions || []).filter((q) => q.status === 'open' && !ANSWERED.has(q.id));
 function feedRows(f) {
   const d = FEED.d, o = d?.ooda;
   const threads = TL.threads || [], nums = feedNums();
@@ -16327,7 +16383,7 @@ function qAnswer(q, heading, { pre = '', ask = false, o = null, reasonText = {} 
   const door = `<p class="qv-door">${qDoor(q) ? '<b>One-way door.</b> Hard to undo once acted on.' : '<b>Two-way door.</b> You can change it later.'}</p>`;
   const approves = (q.approves || []).length ? `<div class="meta qv-approves">Your answer approves each of these, once: ${q.approves.map((a) => !/^(chore|plan)-/.test(a) ? tlink(a) : `<code>${esc(a)}</code>`).join(', ')}</div>` : '';
   const def = qDefaultHtml(q);
-  const tail = `${door}${approves}${def}${nextTime(q, cls, 'data-auto', pre)}${REFUSED.has(q.id) ? `<p class="err refused" data-refused="${id}"><span>Not saved: ${esc(REFUSED.get(q.id).reason)}</span><button class="ghost" data-dismiss-refused="${id}">Dismiss</button></p>` : ''}${isOa(q) ? oaAnyway(q) : ''}`;
+  const tail = `${door}${approves}${def}${nextTime(q, cls, 'data-auto', pre)}${isOa(q) ? oaAnyway(q) : ''}`;
   // a secrets card: its fields, then its note and Post, Reply and Can't right now (or Don't use this sensor)
   if ((q.secrets || []).length) {
     const post = (q.secrets || []).some((x) => !x.from && !(q.secrets_posted || []).some((p) => p.name === x.name)) || !copyFrom(q) ? `<button data-post-secrets="${id}">Post</button>` : '';
@@ -17881,16 +17937,6 @@ document.addEventListener('click', async (ev) => {
     if (answer.length > Q_WORDS_MAX) { const e = $(`e-${errId}`); if (e) e.textContent = qTooLong('That answer', answer.length, Q_WORDS_MAX); return; }
     const seen = seenHash(id);
     answerPress(id, card, errId, answer, () => ({ action: 'answer', body: { id, answer, seen } }));
-    return;
-  }
-  // a refused answer's line, dismissed: from every copy of the card at once (a focused button in a
-  // thread's turns would hold that copy's redraw)
-  const dis = ev.target.closest('[data-dismiss-refused]');
-  if (dis) {
-    const id = dis.dataset.dismissRefused;
-    REFUSED.delete(id);
-    for (const el of document.querySelectorAll(`[data-refused="${CSS.escape(id)}"]`)) el.remove();
-    redrawNow();
     return;
   }
   // A named record's own control on an owner-action card: what the Knowledge page and the goal's hold

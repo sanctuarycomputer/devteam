@@ -56,6 +56,8 @@ test('settings page (part 1 of 3: Ready to move on a running fleet, Check now he
   const blockers = () => p.ev(`JSON.stringify([...document.querySelectorAll('${S} .ready-card .ready-blocker')].map((r) => r.textContent.trim()))`);
   const badge = () => p.ev(`document.querySelector('${S} .ready-card .card-head .badge')?.textContent ?? null`);
   const checkBtn = `${S} .ready-card [data-checknow]`;
+  // a flash bar sliding in moves the page: Check now is pressed once it holds still
+  const clickCheck = async () => { let was = null, n = 0; await until(async () => { const r = await p.ev(`JSON.stringify(document.querySelector('${checkBtn}').getBoundingClientRect())`); n = r === was ? n + 1 : 0; was = r; await new Promise((x) => setTimeout(x, 100)); return n >= 3; }, 'Check now at rest'); await p.click(checkBtn); };
   await until(() => p.ev(`!!document.querySelector('${S} .ready-card') && !FLEET.busy && !!FLEET.data`), 'Ready to move? on a running fleet, checked');
   const st0 = await api('/api/fleet');
   assert.ok(Array.isArray(st0.blockers), 'fleet status');
@@ -94,13 +96,13 @@ test('settings page (part 1 of 3: Ready to move on a running fleet, Check now he
 
   // a failed check after a good one: the old answer marked old, no green ready badge (final-2 F2-1)
   await p.ev('window.__failCheck = true');
-  await p.click(checkBtn);
-  await until(() => p.ev(`!!document.querySelector('${S} .ready-card .err')`), 'the failed check on the card');
+  await clickCheck();
+  await until(() => p.ev(`flashState().list().some((x) => x.key === 'fleet-check')`), 'the failed check, as the fleet-check flash');
   assert.equal(await p.ev(`!!document.querySelector('${S} .ready-card .badge.good')`), false, 'no green ready badge after a failed check');
   assert.match(await badge(), /^last check failed; this is from \S/, 'the badge says the answer is old, and from when');
   await p.ev('window.__failCheck = false');
-  await p.click(checkBtn);
-  await until(() => p.ev(`!document.querySelector('${S} .ready-card .err') && !FLEET.busy`), 'a good check after the failure');
+  await clickCheck();
+  await until(() => p.ev(`!flashState().list().some((x) => x.key === 'fleet-check') && !FLEET.busy`), 'a good check after the failure');
   // (this check is the server's own answer, ready or not)
   assert.match(await badge(), /^(not )?ready to move$/, 'a good check clears the old mark');
 
@@ -109,7 +111,7 @@ test('settings page (part 1 of 3: Ready to move on a running fleet, Check now he
   const rowTop = () => p.ev(`document.querySelector('${S} [data-setting="max_active_tickets"]').getBoundingClientRect().top`);
   for (const answer of [{ ready: false, blockers: ['one thing left'], parity: { hash: 'abc12345' } }, { ready: true, blockers: [], parity: { hash: 'abc12345' } }]) {
     await p.ev("FLEET.data = null; FLEET.error = null; window.__holdCheck = true; window.__releaseCheck = null; true");
-    await p.click(checkBtn);
+    await clickCheck();
     await until(() => p.ev("typeof window.__releaseCheck === 'function'"), 'a check out with nothing known');
     await until(() => p.ev(`!!document.querySelector('${S} .ready-card .ready-pending')`), 'the pending lines');
     const top0 = await rowTop();
@@ -120,24 +122,24 @@ test('settings page (part 1 of 3: Ready to move on a running fleet, Check now he
 
   // Check now fails: the error on the card, kept across a redraw; the button back
   await p.ev('window.__failCheck = true');
-  await p.click(checkBtn);
-  await until(() => p.ev(`/origin unreachable/.test(document.querySelector('${S} .ready-card .err')?.textContent ?? '')`), 'the error on the card');
+  await clickCheck();
+  await until(() => p.ev(`/origin unreachable/.test(flashState().list().find((x) => x.key === 'fleet-check')?.text ?? '')`), 'the error, as the fleet-check flash');
   await until(() => p.ev(`document.querySelector('${checkBtn}')?.disabled === false`), 'Check now enabled after a failure');
   await p.ev('render(DATA)');
-  assert.match(await p.ev(`document.querySelector('${S} .ready-card .err')?.textContent ?? ''`), /origin unreachable/, 'a redraw keeps the error');
+  assert.match(await p.ev(`flashState().list().find((x) => x.key === 'fleet-check')?.text ?? ''`), /origin unreachable/, 'a redraw keeps the error');
   await p.ev('window.__failCheck = false');
   // a good check clears it
-  await p.click(checkBtn);
-  await until(() => p.ev(`!document.querySelector('${S} .ready-card .err') && !FLEET.busy`), 'a good check clears the error');
+  await clickCheck();
+  await until(() => p.ev(`!flashState().list().some((x) => x.key === 'fleet-check') && !FLEET.busy`), 'a good check clears the error');
 
   // a check refused (403: a view session's answer for any POST, or an owner-side refusal): the card shows
   // a plain read instead, and says it was not checked against origin, with the server's reason (kit-251)
   await p.ev("FLEET.data = null; window.__gets = []; window.__checks = 0; window.__refuseCheck = true; true");
-  await p.click(checkBtn);
+  await clickCheck();
   await until(() => p.ev("window.__checks === 1 && window.__gets.includes('/api/fleet') && !FLEET.busy"), 'a plain read after the refused check');
   const plain = await api('/api/fleet');
   await until(async () => (await p.ev(`JSON.stringify([...document.querySelectorAll('${S} .ready-card .ready-blocker')].map((r) => r.textContent.trim()))`)) === JSON.stringify(plain.blockers), "the plain read's blockers on the card");
-  await until(() => p.ev(`/^Couldn't check: a view session changes nothing\\. What shows is a plain read, not checked against origin\\.$/.test(document.querySelector('${S} .ready-card .err')?.textContent ?? '')`), 'the card says the read was not checked against origin, and why');
+  await until(() => p.ev(`/^Couldn't check: a view session changes nothing\\. What shows is a plain read, not checked against origin\\.$/.test(['fleet-check', 'fleet-plain'].map((k) => flashState().list().find((x) => x.key === k)?.text).filter(Boolean).map((x, i, a) => (i < a.length - 1 ? x.replace(/\\.?$/, '.') : x)).join(' '))`), 'the flashes say the read was not checked against origin, and why');
   assert.match(await badge(), /^last check failed; this is from \S/, 'the badge says the check failed');
   await p.ev('window.__refuseCheck = false');
 });
@@ -271,9 +273,9 @@ test('settings page (part 2 of 3: every setting under its group, a limit stepped
 
   // a refusal: the server's reason by the control
   await p.ev("saveLimit('max_active_tickets', 0)");
-  await until(() => p.ev(`/whole number from 1 to 20/.test(document.querySelector('${L} .err')?.textContent ?? '')`), "the server's reason by the control");
+  await until(() => p.ev(`/whole number from 1 to 20/.test(flashState().list().find((x) => x.key === 'press:owner-setting:max_active_tickets')?.text ?? '')`), "the server's reason, as the Not saved flash");
   await until(() => p.ev('SAVING === 0'), 'the refusal done');
-  assert.match(await p.ev(`document.querySelector('${L} .err').textContent`), /whole number from 1 to 20/, 'a redraw keeps the reason');
+  assert.match(await p.ev(`flashState().list().find((x) => x.key === 'press:owner-setting:max_active_tickets').text`), /whole number from 1 to 20/, 'a redraw keeps the reason');
 
   // below 700px a row's value sits under its name
   await size(690, 800);
