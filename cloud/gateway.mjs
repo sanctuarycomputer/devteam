@@ -3203,7 +3203,7 @@ export function createGateway(opts = {}) {
     const ok = Array.isArray(list) ? list : [];
     const byPort = listedByPort(ok, BLOCK);
     const names = new Map();
-    for (const [port, x] of byPort) if (typeof x.name === 'string' && HOST_LABEL.test(x.name) && !RESERVED_LABELS.includes(x.name)) names.set(x.name, [...(names.get(x.name) ?? []), { port, root: x.root, viewer: x.viewer === 1 }]);
+    for (const [port, x] of byPort) if (typeof x.name === 'string' && HOST_LABEL.test(x.name) && !RESERVED_LABELS.includes(x.name)) names.set(x.name, [...(names.get(x.name) ?? []), { port, root: x.root, viewer: x.viewer === 1, mark: x.grant_mark === 1 }]);
     // every name the list gives, host or not: an older page may be stored under one that can't be
     listed = new Map();
     for (const x of byPort.values()) if (typeof x.name === 'string') listed.set(x.name, (listed.get(x.name) ?? 0) + 1);
@@ -3221,7 +3221,7 @@ export function createGateway(opts = {}) {
   // One listed project, else a name two share (no dashboard), else a listed preview.
   const resolveLabel = (l) => {
     const c = projects.get(l);
-    if (c?.length === 1) return { port: c[0].port };
+    if (c?.length === 1) return { port: c[0].port, mark: c[0].mark };
     if (c) return { shared: true };
     return previews.has(l) ? { preview: l } : null;
   };

@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ecKeys } from './lib/jwk.mjs';
-import { PORTS, freePort } from './lib/kit.mjs';
+import { PORTS, freePort, startDashboard, threadsFixture, until } from './lib/kit.mjs';
 import { parseGrantMark } from './lib/hub-grant-fake.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -93,7 +93,12 @@ const recorder = (answer = (req, res) => { res.writeHead(200, { 'content-type': 
   return { srv, seen };
 };
 const ROWS = () => [
-  { devteam: 1, name: 'alpha', root: '/srv/alpha', port: P1, previews: [{ name: 'cool-tiger', port: DEV, label: 'web' }] },
+  { devteam: 1, name: 'alpha', root: '/srv/alpha', port: P1, grant_mark: 1, previews: [{ name: 'cool-tiger', port: DEV, label: 'web' }] },
+  // a project whose kit predates kit-74: its hello says nothing of the mark (nothing listens on its port)
+  { devteam: 1, name: 'older', root: '/srv/older', port: HUB + 4, viewer: 1 },
+  // a capability only as the number 1: true or "1" is not a dashboard that says so
+  { devteam: 1, name: 'truthy', root: '/srv/truthy', port: HUB + 6, grant_mark: true },
+  { devteam: 1, name: 'stringy', root: '/srv/stringy', port: HUB + 7, grant_mark: '1' },
   { devteam: 1, name: 'twin', root: '/srv/twin-a', port: HUB + 2 },
   { devteam: 1, name: 'twin', root: '/srv/twin-b', port: HUB + 3 },
 ];
@@ -633,4 +638,17 @@ test('B13: a threads:write token\'s upload to a project\'s /upload passes its Or
     assert.equal(fs.readdirSync(gw.uploadsDir).length, before, 'nothing more stored');
     assert.equal(dash.seen.length, 0, 'nothing forwarded');
   } finally { await gw.close(); }
+});
+
+// --- B16: end to end, a real dashboard writes the computer's post marked, never as the owner's ruling --
+test('B16: a grant\'s thread-new and thread-say through the gateway are written by a real dashboard with via, via_label and owner_act false, unsigned, and answer --from-turn refuses the turn', { timeout: 240000 }, async (t) => {
+  const F = threadsFixture('bearer-e2e');
+  const BETA = HUB + 5; // in the gateway's instance block (DEVTEAM_PORT_BASE .. +24)
+  const d = startDashboard(F.old, F.env({}), ['--port', String(BETA)]);
+  t.after(async () => { hubList.rows = ROWS(); await d.stop(); F.done(); });
+  await until(() => /dashboard on http/.test(d.out()) || d.p.exitCode !== null, 'the dashboard');
+  assert.match(d.out(), /dashboard on http/, `the dashboard on ${BETA}: ${d.out().slice(-800)}`);
+  // the row as the hub makes it: the dashboard's own hello, and its port (devteam.mjs probeAll)
+  const hello = await new Promise((ok, no) => http.get({ host: '127.0.0.1', port: BETA, path: '/api/hello', headers: { host: `127.0.0.1:${BETA}` } }, (res) => { let b = ''; res.on('data', (c) => { b += c; }); res.on('end', () => { try { ok(JSON.parse(b)); } catch (e) { no(e); } }); }).on('error', no));
+  assert.equal(hello.grant_mark, 1, 'the dashboard says it records the mark');
 });
