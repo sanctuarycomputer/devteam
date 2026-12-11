@@ -605,7 +605,7 @@ The first block gives one example value of each field's type; no one note has th
 
 - **The gathering thread** of an artifact version is the newest open notes thread on that slug whose version (as for Rounds: a standing draft is itself, a tree and a gone draft are `main`) is that version and none of whose pins was ever handed over. A new note on that version joins it as its next pin; with none, it starts a notes thread. The kit computes it: `gatheringThread(slug, version)`.
 - **A turn about one pin.** An owner turn may carry `on: n`, naming a spot its thread has when the turn is written, never together with `spot`. That is the reply to pin n, its "not yet". A turn with neither is about the whole thread and changes no pin.
-- **The hand-over** is the owner's set line `handed: {to, at, pins}`, listing the pins it hands, and one message to the recipient naming the thread. A pin's hand-over is the newest `handed` line that lists it, so a later hand-over of other pins leaves it as it was. The thread's own `handed` is the newest hand-over's `{to, at}` while a pin it listed is still with that session, else null.
+- **The hand-over** is the owner's set line `handed: {to, at, pins}`, listing the pins it hands, and one message to the recipient naming the thread. A pin's hand-over is the newest `handed` line that lists it, so a later hand-over of other pins leaves it as it was. The thread's own `handed` is the newest hand-over's `{to, at}` while a pin it listed is still with that session, else null. A `handed` line without `pins` on a notes thread (an older kit's) hands no pin: it is no pin's hand-over, and no pickup follows it.
 - **A mark on a pin** is an `addressed` message with `pin: n`; your withdrawal of one is `unready` with `pin: n`. A pin's live mark is the newest `addressed` message naming it, by its hand-over's session or by you, newer than that hand-over, the pin's last word and its newest withdrawal. The owner's accept is a set line `accepted: {pin, at}`, the `at` of the mark they saw: it resolves the pin when that is the pin's live mark at the time of the line, and otherwise resolves nothing and changes nothing. An accepted pin stays resolved: a reply on it changes nothing, and what the owner wants next is a new note, a new pin. Every `handed`, `unready` and `accepted` line counts, not only the newest.
 - **A pin's last word** is the owner's turn that brought it, its `on` turns and the thread's reopens. A turn about the whole thread is none.
 - **Each pin's state** is the first of these that holds:
@@ -627,6 +627,7 @@ The block labelled `notes-view` gives a notes thread's view, shortened to the ke
   "id": "t-20261211-100104000-owner",
   "notes": true,
   "waiting": "owner",
+  "with": null,
   "handed": {
     "to": "responder",
     "at": "2026-12-11T10:10:04.000Z"
@@ -638,6 +639,7 @@ The block labelled `notes-view` gives a notes thread's view, shortened to the ke
   "addressed": null,
   "check": null,
   "shot": null,
+  "noshot": null,
   "unready": null,
   "ready": null,
   "source": null,
