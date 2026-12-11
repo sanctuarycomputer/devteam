@@ -8369,7 +8369,12 @@ function cmdStatus() {
     // in its repo's merge line (mergeLines); alone in it, it waits on the supervisor like any other
     const q = mergeLines().get(r.id);
     const line = q ? mergeLineStatus(q, r.minutes_silent > stale) : null;
-    const flag = r.waiting ? ` WAITING ON A ${r.waiting.kind === 'limit' ? 'USAGE LIMIT' : 'PROMPT'}: ${r.waiting.line}` : held ? ` HELD: ${held}` : line !== null ? line : isStale ? ' STALE' : waiting && r.minutes_silent > stale ? waitsOn : r.minutes_silent > stale && !['done', 'parked'].includes(r.phase) && !r.merge_sha && !r.not_started && backgroundWork(r.id, r.minutes_silent) ? ` WORKING IN THE BACKGROUND: ${backgroundWork(r.id, r.minutes_silent)}` : '';
+    // a session at another account's dialog (kit-1486) is no prompt to answer: nothing should answer it.
+    // Its line is the dialog's heading or the notice; with the heading clipped it is an account line
+    // ("Started as <email>"), so anything but the heading's words reads as the heading, never an account.
+    const accountLine = (l) => (/^This session belongs to another account\b/.test(l) ? l : 'This session belongs to another account');
+    const waitsAt = r.waiting?.kind === 'account' ? ` AT ANOTHER ACCOUNT'S DIALOG (nothing answers it: accounts-tick starts it fresh; by hand, worker ${r.id} --end --reason "<why>", then worker ${r.id}): ${accountLine(r.waiting.line)}` : r.waiting ? ` WAITING ON A ${r.waiting.kind === 'limit' ? 'USAGE LIMIT' : 'PROMPT'}: ${r.waiting.line}` : '';
+    const flag = r.waiting ? waitsAt : held ? ` HELD: ${held}` : line !== null ? line : isStale ? ' STALE' : waiting && r.minutes_silent > stale ? waitsOn : r.minutes_silent > stale && !['done', 'parked'].includes(r.phase) && !r.merge_sha && !r.not_started && backgroundWork(r.id, r.minutes_silent) ? ` WORKING IN THE BACKGROUND: ${backgroundWork(r.id, r.minutes_silent)}` : '';
     const shown = r.not_started && !held && !r.waiting ? '  [not started: no window or worktree]' : `  [${r.phase}${r.task ? ` ${r.task}` : ''}, ${r.minutes_silent}m${flag}]`;
     // suspended while it waits (suspend_idle_minutes): its agent is down on purpose
     const asleep = r.phase && !r.merge_sha && !r.not_started && sessionSuspended(r.id) ? '  [suspended: a line sent to it resumes it]' : '';
