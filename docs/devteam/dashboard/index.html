@@ -10154,7 +10154,9 @@ window.addEventListener('keydown', (e) => {
 // only groups by them: one row, one card and one count per round, and its pins numbered within it. Each note keeps its
 // own thread: a reply, a Resolve or Show acts on that note alone.
 // NR: the round whose card is up (open; shown once the viewer has shown it), the round last in focus, the card's HTML.
-const NR = { open: null, shown: false, focus: null, html: '', pressed: null };
+// retry: the last Send refused, { id, text, client }, whose id the same words on the same note carry again (tlSend's TL.retry);
+// err: the card's refusal line, drawn with it so a redraw keeps it
+const NR = { open: null, shown: false, focus: null, html: '', pressed: null, retry: null, err: '' };
 const NR_ORDER = { ready: 0, you: 1, wait: 2, with: 3 };
 const NR_ID = /^m-\d{8}-\d{9}-[a-z0-9]+(-[a-z0-9]+)*$/;
 // A note's version, kit-938's rule as far as the page can see it: main and a published tree are main's; any other place
@@ -10272,7 +10274,7 @@ function nrOpen(key) {
   const r = nrRounds().get(key);
   if (!r) return;
   if (TL.open || TL.draft) tlClose();
-  Object.assign(NR, { open: key, focus: key, shown: false, html: '' });
+  Object.assign(NR, { open: key, focus: key, shown: false, html: '', err: '' });
   const up = !!AV && !AV.preview && AV.slug === r.slug && nrVersion({ slug: r.slug, at: AV.at }) === r.version && !$('artifact-view').hidden;
   if (!up) tlGoTo({ kind: 'artifact', slug: r.slug, at: r.version });
   tlDraw();
@@ -10303,7 +10305,7 @@ function nrItem(r, t) {
 const nrWhen = (r) => new Date(r.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 function nrCardHtml(r) {
   const when = r.id ? `Handed over ${nrWhen(r)}` : r.kind === 'before' ? 'Handed over earlier' : 'Open · not handed over yet';
-  return `<div class="nr-head"><div class="nr-h"><b class="nr-title">Notes on ${esc(nrTitle(r))}</b><div class="small muted nr-sub">${esc(`${when} · ${nrCount(r.notes.length)} · ${nrWords(r)}`)}</div></div><button type="button" class="ghost" data-nr-close aria-label="Close">×</button></div><ol class="nr-list">${r.notes.map((t) => nrItem(r, t)).join('')}</ol><div class="err" id="e-nr"></div>`;
+  return `<div class="nr-head"><div class="nr-h"><b class="nr-title">Notes on ${esc(nrTitle(r))}</b><div class="small muted nr-sub">${esc(`${when} · ${nrCount(r.notes.length)} · ${nrWords(r)}`)}</div></div><button type="button" class="ghost" data-nr-close aria-label="Close">×</button></div><ol class="nr-list">${r.notes.map((t) => nrItem(r, t)).join('')}</ol><div class="err" id="e-nr">${esc(NR.err)}</div>`;
 }
 // The card drawn on every draw of the layer (avNotes.draw): shown while its round is on the stage, gone once the viewer
 // closes under it or a one-thread card opens; redrawn only when it changed and never under a press in it (NR.pressed), the words typed in
@@ -10345,9 +10347,15 @@ function nrAct(action, body) {
   if (TL.pend.some((x) => !x.confirmed && x.thread === body.id && (status ? x.status === status : x.act && x.turn.text === body.text))) return;
   press(`tl:${body.id}`, {
     build: () => ({ action, body }),
-    apply: () => { const e = $('e-nr'); if (e) e.textContent = ''; const b = body.text ? box() : null; if (b && b.value.trim() === body.text) b.value = ''; TL.pend.push(p); tlRelay(); tlDraw(); },
-    undo: () => { TL.pend = TL.pend.filter((x) => x !== p); const b = body.text ? box() : null; if (b && !b.value.trim()) b.value = body.text; tlRelay(); tlDraw(); },
-    onOk: () => { p.confirmed = true; tlRefresh(); },
+    // a kept Send id is spent once its Send is on its way
+    apply: () => { if (body.client) NR.retry = null; NR.err = ''; const b = body.text ? box() : null; if (b && b.value.trim() === body.text) b.value = ''; TL.pend.push(p); tlRelay(); tlDraw(); },
+    undo: () => { TL.pend = TL.pend.filter((x) => x !== p); const b = body.text ? box() : null; if (b && !b.value.trim()) b.value = body.text; if (body.client) NR.retry = { id: body.id, text: body.text, client: body.client }; tlRelay(); tlDraw(); },
+    // a Send the server had already taken (its id's turn, written by the Send whose answer was lost) is that turn: one
+    // fewer of the words before it, so it lands with that turn and is never shown twice
+    onOk: (out) => { p.confirmed = true; if (p.turn && /(^|\n)already taken: /.test(String(out?.out ?? ''))) p.had = Math.max(0, p.had - 1); tlRefresh(); },
+    // the server refused the Send id as used for other words: the next Send makes a new one (tlSend's onError); the
+    // refusal kept in NR.err, drawn with the card (press would write it into #e-nr, which the card's next redraw replaces)
+    onError: (error) => { if (/this Send id was already used/.test(String(error))) NR.retry = null; NR.err = `Not saved: ${error}`; nrDraw(); },
     restore: () => { if (action.startsWith('thread-accept')) tlRefresh(); },
     errId: 'nr',
   });
@@ -10377,10 +10385,14 @@ document.addEventListener('click', (e) => {
   const box = c.querySelector(`textarea[data-nr-text="${CSS.escape(id)}"]`), text = box?.value.trim() ?? '';
   if (!text) return void box?.focus();
   // the one-thread card's bounds (tlSend): the words, and the words as sent
-  if (tBytes(text) > T_TURN_MAX || tBytes(JSON.stringify(text)) - 2 > T_ENCODED_MAX) { $('e-nr').textContent = tTooLong(text); return; }
+  if (tBytes(text) > T_TURN_MAX || tBytes(JSON.stringify(text)) - 2 > T_ENCODED_MAX) { NR.err = tTooLong(text); nrDraw(); return; }
   // on a resolved note, its reopening with the words, as the one-thread card's resolved Send (tlSend; the server takes no
   // thread-say on a resolved thread)
-  nrAct(t.status === 'resolved' ? 'thread-reopen' : 'thread-say', { id, text, ...tShown(t) });
+  // the page's id for this Send, as tlSend's: the same words sent again on this note after a failure carry the same one,
+  // so a Send the server took before the network failed gives back its turn instead of a second (and a reopen taken
+  // so, sent again as a say once the note reads open)
+  const client = NR.retry && NR.retry.id === id && NR.retry.text === text ? NR.retry.client : tClientId();
+  nrAct(t.status === 'resolved' ? 'thread-reopen' : 'thread-say', { id, text, ...tShown(t), client });
 });
 /* note-rounds end */
 // The note Show me is opening ({ id, gone }), for the one open that follows: no head carries it, so a reload or
