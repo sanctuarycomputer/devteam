@@ -1842,6 +1842,18 @@
             },
             "x-tip": "The tickets, chores or plans its answer approves, each once."
           },
+          "release": {
+            "description": "On a release-production question (ask --release <tag>@<sha>): the release it asks about, the tag and the commit it would tag, and the repo link when not home. A yes releases that commit and tag only (release, act --approved).",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["tag", "sha"],
+            "properties": {
+              "tag": { "type": "string", "minLength": 1 },
+              "sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+              "repo": { "type": "string", "minLength": 1 }
+            },
+            "x-tip": "The release it asks about: the tag and the commit."
+          },
           "evidence": {
             "description": "Records behind the recommendation.",
             "type": "array",

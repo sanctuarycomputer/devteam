@@ -82,8 +82,8 @@ function moveErrors(m) {
   if ('via' in m && m.via !== null && !VIA_KINDS.includes(`${kindOf(m.via)}:`)) no('via', String(m.via));
   if ('flag' in m && !FLAGS.includes(m.flag)) no('flag', String(m.flag));
   if ('rung' in m && !RUNGS.includes(m.rung)) no('rung', JSON.stringify(m.rung));
-  // set_aside: the move as it was raised (flag owed or stalled, its rung), the ack's kind (the flag's own), reason and until, and the since it ages from
-  if ('set_aside' in m) { const s = m.set_aside; if (!isObj(s) || !({ owed: 'move-owed', stalled: 'move-stalled' })[s.flag] || s.kind !== ({ owed: 'move-owed', stalled: 'move-stalled' })[s.flag] || ![1, 2].includes(s.rung) || typeof s.words !== 'string' || !s.words.trim() || typeof s.reason !== 'string' || !s.reason.trim() || !isIso(s.until) || !isIso(s.since) || Object.keys(s).sort().join() !== 'flag,kind,reason,rung,since,until,words' || m.flag !== 'waiting') no('set-aside', JSON.stringify(s)); }
+  // set_aside: the move as it was raised (flag owed or stalled, its rung), the ack's kind (the flag's own) and until (its reason is in the move's words), and the since it ages from
+  if ('set_aside' in m) { const s = m.set_aside; if (!isObj(s) || !({ owed: 'move-owed', stalled: 'move-stalled' })[s.flag] || s.kind !== ({ owed: 'move-owed', stalled: 'move-stalled' })[s.flag] || ![1, 2].includes(s.rung) || typeof s.words !== 'string' || !s.words.trim() || !isIso(s.until) || !isIso(s.since) || Object.keys(s).sort().join() !== 'flag,kind,rung,since,until,words' || m.flag !== 'waiting') no('set-aside', JSON.stringify(s)); }
   // C4 by its move (kit-176, kit-177): C1b, C2 and C2b with no PR are owed like any supervisor move
   const c4 = kind === 'chore' && isObj(m.chore) && m.chore.pr === null && !['apply-drop', 'land-or-close', 'ask-idle'].includes(m.move);
   if (m.quiet && m.flag !== null) no('quiet-flag', `a quiet move is never flagged (${m.flag})`);
@@ -273,8 +273,8 @@ test('next-moves: a broken copy fails the checker, one per rule', () => {
     ['covered-by', set(goal, (m) => { m.covered_by = [{ subject: '*' }]; })],
     ['quiet', set(goal, (m) => { m.quiet = 'nap'; })],
     ['via', set(goal, (m) => { m.via = 'feature:x'; })],
-    ['set-aside', set(goal, (m) => { m.flag = 'waiting'; m.rung = 0; m.set_aside = { flag: 'stalled', rung: 2, words: 'w', kind: 'move-owed', reason: 'r', until: m.since, since: m.since }; })],
-    ['set-aside', set(goal, (m) => { m.set_aside = { flag: 'stalled', rung: 2, words: 'w', kind: 'move-stalled', reason: 'r', until: m.since, since: m.since }; })],
+    ['set-aside', set(goal, (m) => { m.flag = 'waiting'; m.rung = 0; m.set_aside = { flag: 'stalled', rung: 2, words: 'w', kind: 'move-owed', until: m.since, since: m.since }; })],
+    ['set-aside', set(goal, (m) => { m.set_aside = { flag: 'stalled', rung: 2, words: 'w', kind: 'move-stalled', until: m.since, since: m.since }; })],
     ['via', set(goal, (m) => { m.via = 'thread:t-20261118-120000000-owner'; })],
     ['wait-extra', set(goal, (m) => { m.wait = waiting().wait; })],
     ['wait-shape', set(waiting, (m) => { m.wait.causes = []; })],

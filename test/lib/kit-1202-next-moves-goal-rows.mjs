@@ -62,8 +62,8 @@ function moveErrors(m) {
   if ('via' in m && m.via !== null && !VIA_KINDS.includes(`${kindOf(m.via)}:`)) no('via', String(m.via));
   if ('flag' in m && !FLAGS.includes(m.flag)) no('flag', String(m.flag));
   if ('rung' in m && !RUNGS.includes(m.rung)) no('rung', JSON.stringify(m.rung));
-  // set_aside: the move as it was raised (flag owed or stalled, its rung), the ack's kind (the flag's own), reason and until, and the since it ages from
-  if ('set_aside' in m) { const s = m.set_aside; if (!isObj(s) || !({ owed: 'move-owed', stalled: 'move-stalled' })[s.flag] || s.kind !== ({ owed: 'move-owed', stalled: 'move-stalled' })[s.flag] || ![1, 2].includes(s.rung) || typeof s.words !== 'string' || !s.words.trim() || typeof s.reason !== 'string' || !s.reason.trim() || !isIso(s.until) || !isIso(s.since) || Object.keys(s).sort().join() !== 'flag,kind,reason,rung,since,until,words' || m.flag !== 'waiting') no('set-aside', JSON.stringify(s)); }
+  // set_aside: the move as it was raised (flag owed or stalled, its rung), the ack's kind (the flag's own) and until (its reason is in the move's words), and the since it ages from
+  if ('set_aside' in m) { const s = m.set_aside; if (!isObj(s) || !({ owed: 'move-owed', stalled: 'move-stalled' })[s.flag] || s.kind !== ({ owed: 'move-owed', stalled: 'move-stalled' })[s.flag] || ![1, 2].includes(s.rung) || typeof s.words !== 'string' || !s.words.trim() || !isIso(s.until) || !isIso(s.since) || Object.keys(s).sort().join() !== 'flag,kind,rung,since,until,words' || m.flag !== 'waiting') no('set-aside', JSON.stringify(s)); }
   if (m.quiet && m.flag !== null) no('quiet-flag', `a quiet move is never flagged (${m.flag})`);
   if (m.quiet && m.rung !== 0) no('quiet-rung', `a quiet move stays at rung 0 (${m.rung})`);
   if (m.flag === 'owed' && m.holder !== 'supervisor') no('owed-holder', `owed is the supervisor's (${m.holder})`);

@@ -66,17 +66,22 @@ export const ghStub = (P) => {
   fs.chmodSync(path.join(dir, 'gh'), 0o755);
   return { PATH: `${dir}${path.delimiter}${process.env.PATH}`, calls: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '') };
 };
-// Every command a move offers, run as written from home's main checkout: its steps ("; then "), the
-// kit's own (notes, ask, act) by the fleet's devteam.mjs as the supervisor, git, gh and cd by the shell
+// A command a move offers, run as written from home's main checkout by the fleet's devteam.mjs as the
+// supervisor: one command, nothing joined to it (no "; then ", no shell)
 export const runOffered = (P, command, extra = {}) => {
   assert.ok(command, 'the move offers a command');
+  assert.doesNotMatch(command, /; then |&&|\|\||[<>|]/, 'one command, runnable as it is');
   const DT = path.join(P.F.old, 'docs/devteam/scripts/devteam.mjs');
   const env = { ...P.F.env({ DEVTEAM_ROLE: 'supervisor' }), ...extra };
-  return command.split('; then ').map((step) => {
-    const sh = /^(git|gh|cd) /.test(step) ? step : `"${process.execPath}" "${DT}" ${step}`;
-    const r = spawnSync('bash', ['-c', sh], { cwd: P.F.old, env, encoding: 'utf8' });
-    assert.equal(r.status, 0, `${step}: ${r.stderr || r.stdout}`);
-    return r.stdout.trim();
-  });
+  const r = spawnSync('bash', ['-c', `"${process.execPath}" "${DT}" ${command}`], { cwd: P.F.old, env, encoding: 'utf8' });
+  assert.equal(r.status, 0, `${command}: ${r.stderr || r.stdout}`);
+  return r.stdout.trim();
+};
+// The same, expected to be refused: its message
+export const refusedOffered = (P, command, extra = {}) => {
+  const DT = path.join(P.F.old, 'docs/devteam/scripts/devteam.mjs');
+  const r = spawnSync('bash', ['-c', `"${process.execPath}" "${DT}" ${command}`], { cwd: P.F.old, env: { ...P.F.env({ DEVTEAM_ROLE: 'supervisor' }), ...extra }, encoding: 'utf8' });
+  assert.notEqual(r.status, 0, `${command} is refused`);
+  return r.stderr;
 };
 export { json, execFileSync };

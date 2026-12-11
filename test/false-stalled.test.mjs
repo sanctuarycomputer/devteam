@@ -56,7 +56,7 @@ test('a goal borrowing a ticket\'s give-word carries its since and flag; an ack 
     const tm = P.need('ticket:ch-01-word');
     assert.deepEqual([tm.flag, tm.rung, tm.since], ['waiting', 0, began]);
     assert.equal(tm.words, `Give the word, or merge; set aside until ${by.slice(0, 16)}Z: ${reason}`);
-    assert.deepEqual(tm.set_aside, { flag: 'stalled', rung: 2, words: 'Give the word, or merge', kind: 'move-stalled', reason, until: by, since: began });
+    assert.deepEqual(tm.set_aside, { flag: 'stalled', rung: 2, words: 'Give the word, or merge', kind: 'move-stalled', until: by, since: began });
     const gm = goalMove(P, G);
     assert.deepEqual([gm.via, gm.flag, gm.rung, gm.since, gm.words], ['ticket:ch-01-word', 'waiting', 0, began, tm.words]);
     assert.deepEqual(gm.set_aside, tm.set_aside, 'the goal\'s copy carries set_aside');
@@ -94,7 +94,7 @@ test('moveFlag (the watchdog and hello read the cache with it): a set-aside move
   // (a plain object of this realm: the context's own Object prototype is another)
   const moveFlag = (x) => ({ ...flagIn(x) });
   const ago = (h) => iso(Date.now() - h * H);
-  const m = (o = {}, sa = {}) => ({ subject: 'goal:g', move: 'give-word', holder: 'supervisor', since: ago(72), quiet: null, flag: 'waiting', rung: 0, ...o, set_aside: { flag: 'stalled', rung: 2, words: 'w', kind: 'move-stalled', reason: 'r', until: iso(Date.now() + H), since: ago(72), ...sa } });
+  const m = (o = {}, sa = {}) => ({ subject: 'goal:g', move: 'give-word', holder: 'supervisor', since: ago(72), quiet: null, flag: 'waiting', rung: 0, ...o, set_aside: { flag: 'stalled', rung: 2, words: 'w', kind: 'move-stalled', until: iso(Date.now() + H), since: ago(72), ...sa } });
   const waiting = { flag: 'waiting', rung: 0 }, stalled = { flag: 'stalled', rung: 2 }, owed = { flag: 'owed', rung: 1 };
   assert.deepEqual(moveFlag(m()), waiting, 'its ack holds');
   assert.deepEqual(moveFlag(m({}, { until: ago(1) })), stalled, 'lapsed: stalled by its age');
@@ -225,6 +225,13 @@ test('a line behind a set-aside root: once the ack lapses, the cache reads it as
     assert.equal(goalMove(P, GL).flag, 'stalled', 'fresh: stalled behind the root');
     assert.deepEqual(cached(), fresh(), 'lapsed');
     assert.deepEqual(hello(P).goal_moves.roots, ['ch-41-root'], 'the line names its root as the stuck one');
+    // the line's own words from the cache, as a fresh read words them: stalled behind its root (the
+    // root's goal left out of the cache, so the line is pulse.next)
+    const c = JSON.parse(fs.readFileSync(cacheFile(P), 'utf8'));
+    fs.writeFileSync(cacheFile(P), JSON.stringify({ ...c, moves: c.moves.filter((m) => m.subject !== `goal:${GR}`) }));
+    const next = hello(P).next;
+    assert.deepEqual([next?.flag, next?.words], ['stalled', goalMove(P, GL).words], 'pulse.next: stalled behind the root, in a fresh read\'s words');
+    assert.match(next.words, /^Stalled behind ch-41-root \(give the word, or merge\): /);
   });
 
   await t.test('the root only owed: an old line behind it stays a valid wait from the cache too', () => {
