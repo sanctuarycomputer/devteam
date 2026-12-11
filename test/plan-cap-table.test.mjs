@@ -83,7 +83,7 @@ test('anything else in a severity cell slips, naming the line, the row and the c
   for (const [what, cell] of Object.entries(cells)) {
     const r = route(record([['GC1', 'Important'], ['GC2', cell]]));
     assert.equal(r?.kind, 'slip', `${what}: ${JSON.stringify(r)}`);
-    assert.match(r.why, /^graph-3\.md line 9's GC2 has the severity "[^]*", which is none of Critical, Important, Minor, Suggestion or Owner$/, `${what}: ${r.why}`);
+    assert.match(r.why, /^graph-3\.md line 9's GC2 has the severity "[^]*", which is none of Critical, Important, Minor, Suggestion or Owner(: write [A-Za-z ]+)?$/, `${what}: ${r.why}`);
   }
 });
 
@@ -96,13 +96,14 @@ test('prose is not read: a record says Critical or the owner in prose, lands on 
 test('a malformed table slips, saying how', () => {
   const why = (text) => route(text)?.why ?? 'lands';
   assert.match(why('- Reviewer: x\n\nNo table here.\n\nVerdict: CHANGES ' + 'a'.repeat(40)), /^graph-3\.md has no findings table \(a header row with Severity and Disposition columns\)$/);
-  assert.match(why(record([['GC1', 'Important']], { head: '| Id | Severity | Rule | Where | Finding |\n|---|---|---|---|---|\n' })), /has no findings table[^]*line 6 starts a table with a Severity column and no Disposition column/);
-  assert.match(why(record([['GC1', 'Important']], { head: '| Id | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|\n' })), /line 6 starts a findings table with no Severity column/);
+  // DZ X-2: a Severity column with no Disposition, and a Disposition column with no Severity, each named as itself
+  assert.ok(why(record([['GC1', 'Important']], { head: '| Id | Severity | Rule | Where | Finding |\n|---|---|---|---|---|\n' })).startsWith("graph-3.md line 6 starts a table with a Severity column and no Disposition column, which the kit doesn't read as findings: add a Disposition column; line 8 has finding GC1 outside"));
+  assert.equal(why(record([['GC1', 'Important']], { head: '| Id | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|\n' })), 'graph-3.md line 6 starts a findings table (it has a Disposition column) with no Severity column: add one');
   for (const [id, label] of [['F-1', 'F-1'], ['1', 'a bare number'], ['gc1', 'lower case'], ['GС1', 'a Cyrillic С'], ['[GC1](#)', 'a link'], ['GC1 GC2', 'two ids']]) {
     assert.match(why(record([['GC1', 'Important'], [id, 'Minor']])), /line 9's row "[^"]*" has no finding id \(a capital prefix and a number: GC1, F4-1\)/, label);
   }
   // a finding outside the findings table: a second table with no Disposition column
-  assert.match(why(record([['GC1', 'Important']]).replace('\nVerdict:', '\n| Id | Note |\n|---|---|\n| GC9 | Critical, see above |\n\nVerdict:')), /line \d+ has finding GC9 in a table with no Disposition column/);
+  assert.match(why(record([['GC1', 'Important']]).replace('\nVerdict:', '\n| Id | Note |\n|---|---|\n| GC9 | Critical, see above |\n\nVerdict:')), /line 12 has finding GC9 outside a findings table \(a header row with Severity and Disposition columns\)/);
   // a second table with a Severity column and no Disposition column
   assert.match(why(record([['GC1', 'Important']]).replace('\nVerdict:', '\n| Id | Severity |\n|---|---|\n| GC9 | Critical |\n\nVerdict:')), /starts a table with a Severity column and no Disposition column/);
   // a table row in a blockquote
@@ -117,4 +118,58 @@ test('line ends: CRLF and CR read as LF', () => {
   const t = record([['GC1', 'Important'], ['GC2', 'Owner']]);
   assert.deepEqual(route(t.replace(/\n/g, '\r\n')), route(t));
   assert.deepEqual(route(t.replace(/\n/g, '\r')), route(t));
+});
+
+test('another scale\'s severity slips, saying which word to write', () => {
+  const said = (sev) => route(record([['GC1', sev]]))?.why;
+  for (const [sev, instead] of [['Major', 'Critical or Important'], ['major', 'Critical or Important'], ['High', 'Critical or Important'], ['Blocker', 'Critical'], ['Medium', 'Minor or Suggestion'], ['low', 'Minor or Suggestion'], ['Nit', 'Minor or Suggestion'], ['**Nit**', 'Minor or Suggestion']]) {
+    assert.equal(said(sev), `graph-3.md line 8's GC1 has the severity ${JSON.stringify(sev)}, which is none of Critical, Important, Minor, Suggestion or Owner: write ${instead}`, sev);
+  }
+  // a look-alike gets no suggestion: it isn't another scale's word
+  assert.doesNotMatch(said('Mаjor'), /: write/);
+});
+
+// DZ X-1: GitHub renders a row with no leading |, a table with no leading pipes, and an HTML table;
+// each is read as a row (so its Critical blocks and its Owner goes to the owner) or slips
+test('rows GitHub renders are read or slip: no leading pipe, a pipe-less table, an HTML table, a stray id', () => {
+  const base = record([['GC1', 'Important']]);
+  const after = (extra) => base.replace(`${row('GC1', 'Important')}\n`, `${row('GC1', 'Important')}\n${extra}\n`);
+  const at = (extra) => base.replace('\nVerdict:', `\n${extra}\n\nVerdict:`);
+  const bare = (id, sev) => `${id} | ${sev} | planning.md D4 | tickets | defect: a gap |`;
+  // a row under the header with no leading | (GFM example 202's row shape)
+  assert.deepEqual(route(after(bare('GC2', 'Critical'))), { kind: 'blocked', ids: ['GC2'], why: 'graph-3.md has a Critical row (GC2)' });
+  assert.equal(kind(after(bare('GC2', 'Owner'))), 'owner');
+  assert.equal(kind(after(bare('GC2', 'Minor'))), null);
+  // a line with no | in the table is a one-cell row (GFM example 202): no Severity cell, so it says
+  // no severity, and the rows after it are still read; a lone finding id there slips
+  assert.equal(kind(after('GC2 loses data, Critical')), null);
+  assert.equal(kind(after(`a note under the table\n${bare('GC3', 'Critical')}`)), 'blocked');
+  assert.match(route(after('**GC2**'))?.why ?? '', /line 9's GC2 has the severity "", which is none/);
+  // another block ends the table: a finding id after it is outside a findings table, never a row
+  assert.match(route(after(`- a note\n${bare('GC2', 'Owner')}`))?.why ?? '', /line 10 has finding GC2 outside a findings table/);
+  // the Verdict line under the table with no blank line is a one-cell row with no severity
+  assert.equal(route(base.replace('\n\nVerdict:', '\nVerdict:')), null);
+  // a blank line, or another block (a heading, a list, a quote, a fence, a rule), ends the table
+  for (const end of ['', '## Next', '- a note', '1. a note', '> a quote', '```', '---', '***']) assert.equal(kind(after(`${end}\nGC2 loses data, Critical`)), null, JSON.stringify(end));
+  // a second table with no leading pipes: read as a findings table
+  const pipeless = (sev) => at(`Id | Severity | Rule | Where | Finding | Disposition\n---|---|---|---|---|---\n${bare('GC9', sev)}`);
+  assert.deepEqual(route(pipeless('Critical')), { kind: 'blocked', ids: ['GC9'], why: 'graph-3.md has a Critical row (GC9)' });
+  assert.equal(kind(pipeless('Owner')), 'owner');
+  assert.match(route(pipeless('Major'))?.why ?? '', /line 12's GC9 has the severity "Major"/);
+  // one with no Disposition column: its finding id is outside a findings table
+  assert.match(route(at(`Id | Note\n---|---\n${bare('GC9', 'Owner')}`))?.why ?? '', /line 12 has finding GC9 outside a findings table/);
+  // a finding id leading a line of prose with a |, with or without a leading |, or in a quote
+  for (const [line, what] of [[bare('GC9', 'Critical'), 'prose'], [`**GC9** | Owner |`, 'marked'], [`| GC9 | Owner |`, 'a lone row']]) assert.match(route(at(`Some prose.\n\n${line}`))?.why ?? '', /line 12 has finding GC9 outside a findings table|line 12 starts a table/, what);
+  assert.match(route(at(`> ${bare('GC9', 'Critical')}`))?.why ?? '', /line 10 is a table row in a blockquote/);
+  // an HTML table, whatever it holds: a slip, never read
+  for (const sev of ['Critical', 'Owner', 'Minor']) {
+    const r = route(at(`<table><tr><th>Id</th><th>Severity</th><th>Disposition</th></tr><tr><td>GC9</td><td>${sev}</td><td></td></tr></table>`));
+    assert.equal(r?.kind, 'slip', sev);
+    assert.match(r.why, /line 10 has an HTML <table>, which the kit doesn't read: write the findings as a markdown table/);
+  }
+  assert.equal(kind(at('<TABLE>\n<tr><td>GC9</td></tr>\n</TABLE>')), 'slip', 'any case');
+  // a <table> in a code span is text, as GitHub shows it: a finding may name one
+  assert.equal(route(record([['GC1', 'Important']]).replace('defect: a gap', 'rows keyed `backfill:<table>:<row id>`')), null);
+  // an id-like word that isn't the first cell is no finding
+  assert.equal(kind(at('See GC1 | it is fixed')), null);
 });
