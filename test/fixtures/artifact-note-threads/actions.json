@@ -1,0 +1,67 @@
+{
+ "thread-new": {
+  "request": {
+   "title": "Notes on pricing-mock",
+   "subject": {
+    "kind": "artifact",
+    "slug": "pricing-mock",
+    "at": "plan-pricing",
+    "path": "index.html",
+    "anchor": {
+     "selector": "#spot-1",
+     "text": "Spot 1"
+    }
+   },
+   "frame": {
+    "w": 1400,
+    "h": 860,
+    "hash": ""
+   },
+   "text": "Make the trial button primary."
+  },
+  "answer": {
+   "thread": "t-20261211-100101000-owner",
+   "pin": 1
+  }
+ },
+ "thread-say": {
+  "request": {
+   "id": "t-20261211-100101000-owner",
+   "text": "Not yet: make it green too.",
+   "on": 2
+  },
+  "answer": {
+   "ok": true
+  }
+ },
+ "thread-accept-addressed": {
+  "request": {
+   "id": "t-20261211-100101000-owner",
+   "at": "2026-12-11T10:12:04.000Z",
+   "pin": 2
+  },
+  "answer": {
+   "ok": true
+  }
+ },
+ "artifact-handoff": {
+  "request": {
+   "slug": "pricing-mock",
+   "at": "plan-pricing"
+  },
+  "answer": {
+   "to": "plan-pricing",
+   "threads": [
+    {
+     "id": "t-20261211-100101000-owner",
+     "pins": [
+      1,
+      2,
+      3
+     ]
+    }
+   ],
+   "typing": "started"
+  }
+ }
+}
