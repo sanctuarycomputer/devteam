@@ -7593,10 +7593,26 @@ function storedRows(type, fields, docType, ctx, prefix = '') {
 function attrs({ id, idTip, peek, type, docType, pick = null, prefix = '', computed = [], ctx = {}, noRecord = false, kind = DRAWER.kind, rec = null, rename = {}, front = [] }) {
   const r = peek?.record ?? null;
   const fields = r ? (pick ? pick(r.fields) : r.fields) : null;
+  // a peek that failed to load (not "no such object"): its cards' empty states, and an error flash under the
+  // peek's head (kit-739) whose Retry reads it again; flashed again only when the error changes (said), cleared
+  // once it loads. Its key is the open peek's (#<kind>/<id>), so it moves to the page zone when the peek closes.
+  const said = (attrs.said ??= new Map());
+  const dk = DRAWER.kind, did = DRAWER.id, dq = DRAWER.q || {}, key = `peek-load:${dk}/${did}`;
+  if (peek?.transient) {
+    if (said.get(key) !== peek.error) {
+      said.set(key, peek.error);
+      flash({ key, tone: 'error', clears: 'fix', at: 'peek', text: 'Could not load it just now.', detail: String(peek.error ?? ''), action: { label: 'Retry', run: async () => {
+        const pk = peekKey(dk, did, dq);
+        PEEK_FAIL.delete(pk);
+        await fetchPeek(dk, did, dq);
+        if (PEEKS.has(pk)) { said.delete(key); unflash(key); }
+      } } });
+    }
+  } else if (peek !== undefined && said.delete(key)) unflash(key);
   const c = { id, record: r, set_by: r?.set_by ?? {}, peek, ...ctx };
   const made = r && !pick ? [attrRow('Created', `${esc(when(r.created_at))} by ${esc(who(r.created_by))}`), r.updated_at ? attrRow('Last changed', `${esc(when(r.updated_at))} by ${esc(who(r.updated_by))}`) : null] : [];
   const stored = fields ? storedRows(type, fields, docType ?? type, c, prefix)
-    : noRecord ? [] : [attrRow('Record', `<span class="muted">${peek === undefined ? 'loading…' : peek?.transient ? 'could not load it just now' : 'not in the log'}</span>`)];
+    : noRecord ? [] : [attrRow('Record', `<span class="muted">${peek === undefined ? 'loading…' : peek?.transient ? 'None' : 'not in the log'}</span>`)];
   const idTipped = `${idTip ?? (tipFor('_', 'id') || KEY_TIPS.ID)} Copy ID copies exactly this.`;
   let own = [attrRow('ID', `<code>${esc(id)}</code>`, idTipped), ...stored, ...made, howItChanges(kind, { id, ...(rec || {}), record: r })].filter(Boolean)
     .map((x) => (Object.hasOwn(rename, x[0]) ? [rename[x[0]], x[1], keyTip(rename[x[0]])] : x));
@@ -7921,6 +7937,8 @@ function peekHide({ now = false } = {}) {
   body.classList.remove('peek-open');
   // the peek's messages the owner hasn't dismissed move to the page zone, so none is lost with it (flash@1, kit-738)
   for (const e of flashState().list()) if (e.at === 'peek') flash({ ...e, at: 'page' });
+  // and what the peek's draws said is forgotten, so the same failure opened again is raised under the peek's head (kit-739)
+  for (const f of [attrs, openThread, openFile, renderMermaid]) f.said?.clear();
   // the viewer, a preview or a review it was under keeps the scrim (and the page's scroll held)
   const hide = () => { if (PEEK_HIDE) PEEK_HIDE.cancel(); d.hidden = true; if (!body.classList.contains('overlay-open')) { $('scrim').hidden = true; body.style.overflow = ''; } };
   const cs = getComputedStyle(document.documentElement).getPropertyValue('--dur').trim();
@@ -8019,7 +8037,6 @@ function lineView(l, self) {
 function historySection(peek, self) {
   const card = (html) => psect('History', html);
   if (peek === undefined) return card('<p class="loading">Loading…</p>');
-  if (peek?.transient) return card(empty('Could not load it just now.'));
   if (!peek || peek.error) return card(empty('None'));
   if (DRAWER.kind === 'file') {
     const cs = peek.history || [];
@@ -8171,7 +8188,7 @@ function progressBlock(items) {
     <h3>Tickets</h3>${live.length ? `<div class="board board-peek" style="--cols:${new Set(live.map(columnOf)).size}">${boardCols(live, new Set(DATA.critical_path), { only: true })}</div>` : empty('None')}</div>`;
 }
 const uniq = (xs) => [...new Set(xs.filter((x) => x !== undefined && x !== null && x !== ''))];
-const notFound = (kind, id, peek, text, { noRecord = false, rec = null } = {}) => showDrawer(`<h2 id="drawer-title">${esc(id)}</h2>${attrs({ id, peek, type: kind, noRecord, rec })}${peek?.transient ? `<p class="err">Could not load it just now (${esc(peek.error)}); trying again.</p>` : text ? `<p class="muted">${text}</p>` : ''}${historySection(peek, id)}`);
+const notFound = (kind, id, peek, text, { noRecord = false, rec = null } = {}) => showDrawer(`<h2 id="drawer-title">${esc(id)}</h2>${attrs({ id, peek, type: kind, noRecord, rec })}${!peek?.transient && text ? `<p class="muted">${text}</p>` : ''}${historySection(peek, id)}`);
 // How long each phase took, as one bar: from each phase line to the next (or to the merge, or now).
 function phaseStrip(lines, endAt) {
   const ps = lines.filter((l) => l.type === 'phase' && l.to !== 'supervisor').sort((a, b) => a.at.localeCompare(b.at));
@@ -8539,7 +8556,7 @@ function openJob(name) {
     }
   }
   // kit-166 final-1 F1: a job that isn't found has no History to show
-  if (!row && !e) return showDrawer(p === undefined ? `<h2 id="drawer-title">${esc(name)}</h2><p class="loading">Loading…</p>` : `<h2 id="drawer-title">${esc(name)}</h2>${attrs({ id: `recurring.${name}`, peek: p, type: 'recurring', noRecord: true })}${p?.transient ? `<p class="err">Could not load it just now (${esc(p.error)}); trying again.</p>` : '<p class="muted">No such job.</p>'}`);
+  if (!row && !e) return showDrawer(p === undefined ? `<h2 id="drawer-title">${esc(name)}</h2><p class="loading">Loading…</p>` : `<h2 id="drawer-title">${esc(name)}</h2>${attrs({ id: `recurring.${name}`, peek: p, type: 'recurring', noRecord: true })}${p?.transient ? '' : '<p class="muted">No such job.</p>'}`);
   const j = { ...(row || {}), ...(e || {}), name };
   const check = j.kind === 'check';
   const runs = p && !p.error && Array.isArray(p.runs) ? p.runs.filter((r) => r && typeof r === 'object') : null;
@@ -9137,9 +9154,23 @@ async function openThread(mid) {
   while (root?.re && byId.has(root.re)) root = byId.get(root.re);
   const inThread = (m) => { let x = m; while (x) { if (x.id === root?.id) return true; x = x.re ? byId.get(x.re) : null; } return false; };
   const thread = root ? msgs.filter(inThread).sort((a, b) => a.at.localeCompare(b.at)) : [];
+  // its ticket's peek failed (kit-739): the thread's place is left empty and an error flash under the peek's head
+  // says why, with Retry reading it again; flashed again only when the error changes, cleared once it loads
+  const said = (openThread.said ??= new Map()), key = `thread-load:${mid}`;
+  if (tp?.error) {
+    if (said.get(key) !== tp.error) {
+      said.set(key, tp.error);
+      flash({ key, tone: 'error', clears: 'fix', at: 'peek', text: 'Could not load the thread:', detail: String(tp.error), action: { label: 'Retry', run: async () => {
+        const pk = peekKey('ticket', ticket, {});
+        PEEK_FAIL.delete(pk);
+        await fetchPeek('ticket', ticket, {});
+        if (PEEKS.has(pk) && !PEEKS.get(pk).error) { said.delete(key); unflash(key); }
+      } } });
+    }
+  } else if (tp && said.delete(key)) unflash(key);
   showDrawer(`<h2 id="drawer-title">${ticket ? `Thread on ${tlink(ticket)}` : 'Message'}</h2>
     ${attrs({ id: mid, peek: p, type: 'message', computed: [['From', esc(who(by)), 'Who sent it.']] })}
-    ${!ticket ? '<p class="muted">Its thread is on the ticket\'s timeline.</p>' : tp === undefined ? '<p class="muted">Loading the thread…</p>' : tp.error ? `<p class="err">Could not load the thread: ${esc(tp.error)}</p>` : thread.length ? psect('The thread', thread.map((m) => `<div class="card small ${m.id === mid ? 'qcard' : ''}"><div class="meta">${esc(who(m.by))} → ${esc(who(m.to))} · ${esc(words(m.kind || 'message'))} · ${esc(when(m.at))}</div><div>${linkify(m.text)}</div></div>`).join('')) : `<p class="muted">Not on ${esc(ticket)}'s timeline.</p>`}
+    ${!ticket ? '<p class="muted">Its thread is on the ticket\'s timeline.</p>' : tp === undefined ? '<p class="muted">Loading the thread…</p>' : tp.error ? '' : thread.length ? psect('The thread', thread.map((m) => `<div class="card small ${m.id === mid ? 'qcard' : ''}"><div class="meta">${esc(who(m.by))} → ${esc(who(m.to))} · ${esc(words(m.kind || 'message'))} · ${esc(when(m.at))}</div><div>${linkify(m.text)}</div></div>`).join('')) : `<p class="muted">Not on ${esc(ticket)}'s timeline.</p>`}
     ${ticket ? peekArtSection(peekArtifacts(DATA, `ticket:${ticket}`, PEEK_ART_CTX())) : ''}
     ${historySection(p, mid)}`);
 }
@@ -9289,6 +9320,9 @@ function openFile(params) {
     : path === `docs/devteam/project/${k}.md`));
   const txt = FILES.get(url);
   if (txt === undefined) { refetchFile(url); return showDrawer(`${head}<p class="loading">Loading…</p>${tail}`); }
+  // a read that failed (kit-739): flashed again only when its error changes (said), cleared once it reads
+  openFile.said ??= new Map();
+  const fkey = `file-load:${url}`;
   if (typeof txt !== 'string') {
     // The server answers `not found:` both for a file main lacks and for one over its read cap (kit-909). For the
     // project's Self or Exterior, main's listing of the file's folder (git show of a tree lists its names) tells
@@ -9304,8 +9338,20 @@ function openFile(params) {
       if (typeof ls === 'string' && ls.split('\n').includes(`${wk}.md`)) line = `The ${name} is too big to show here: main's ${wk}.md is larger than the dashboard reads.`;
       else if (typeof ls !== 'string' && !/^not found: /.test(String(ls.error))) line = null;
     }
-    return showDrawer(`${head}${line ? `<div class="viewer"><div class="md"><p>${esc(line)}</p></div></div>` : `<p class="err">${esc(txt.error)}</p>`}${tail}`);
+    // a file main lacks is no such file, not a read that failed: its line stays in the peek, and no flash
+    const missing = !line && /^not found: /.test(String(txt.error));
+    if (line || missing) { if (openFile.said.delete(fkey)) unflash(fkey); }
+    else if (openFile.said.get(fkey) !== txt.error) {
+      openFile.said.set(fkey, txt.error);
+      flash({ key: fkey, tone: 'error', clears: 'fix', at: 'peek', text: 'Could not read the file:', detail: String(txt.error ?? ''), action: { label: 'Retry', run: async () => {
+        FILES.delete(url);
+        await refetchFile(url);
+        if (typeof FILES.get(url) === 'string') { openFile.said.delete(fkey); unflash(fkey); }
+      } } });
+    }
+    return showDrawer(`${head}${line ? `<div class="viewer"><div class="md"><p>${esc(line)}</p></div></div>` : missing ? `<p class="err nf">${esc(txt.error)}</p>` : ''}${tail}`);
   }
+  if (openFile.said.delete(fkey)) unflash(fkey);
   const where = `<code>${esc(path)}</code>${ref ? ` at <code>${esc(ref)}</code>` : ''}`;
   // Markdown renders (sanitized: agents write these files) with a toggle back to the raw text.
   const isMd = ['md', 'markdown'].includes(ext) && window.marked && window.DOMPurify;
@@ -9372,6 +9418,10 @@ async function drawMermaid(text) {
   return DOMPurify.sanitize(svg, { USE_PROFILES: { svg: true, svgFilters: true }, ADD_TAGS: ['style'] });
 }
 async function renderMermaid(root) {
+  // a diagram that doesn't render keeps its source as a code block, and an error flash under the peek's head says
+  // why (kit-739): the first one's error, and how many; flashed again only when that changes (said), and gone
+  // once the file's diagrams all render. The key is the peek's as it opened, before the waits below.
+  const key = `diagram:${DRAWER.kind}/${DRAWER.id}`, failed = [], said = (renderMermaid.said ??= new Map());
   const blocks = root ? [...root.querySelectorAll('pre > code.language-mermaid')] : [];
   if (!blocks.length) return;
   try { await loadMermaid(); } catch { return; }
@@ -9383,9 +9433,14 @@ async function renderMermaid(root) {
       fig.innerHTML = await drawMermaid(code.textContent);
       pre.replaceWith(fig);
     } catch (e) {
-      pre.insertAdjacentHTML('beforebegin', `<p class="err">This diagram didn't render: ${esc(String(e?.message ?? e).split('\n')[0])}</p>`);
+      failed.push(String(e?.message ?? e).split('\n')[0]);
     }
   }
+  if (!failed.length) { if (said.delete(key)) unflash(key); return; }
+  const text = failed.length === 1 ? "This diagram didn't render:" : `${failed.length} diagrams didn't render; the first:`;
+  if (said.get(key) === `${text}\n${failed[0]}`) return;
+  said.set(key, `${text}\n${failed[0]}`);
+  flash({ key, tone: 'error', clears: 'fix', at: 'peek', text, detail: failed[0] });
 }
 // ---- artifacts: a page the fleet drew, in a centered frame; the server's sandbox policy holds it ----
 let AV = null;
