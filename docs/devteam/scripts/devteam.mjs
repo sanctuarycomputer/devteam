@@ -14233,13 +14233,14 @@ function cmdMerge() {
         const cmd = typeof spec === 'string' ? spec : spec.cmd;
         const started = Date.now();
         const gp = gentlePlan();
+        const graph0 = graphGate(cmd) ? graphState() : undefined;
         let ok = true;
         try {
           execFileSync(...gentleArgv(gp, 'sh', ['-c', cmd]), { cwd: wt, stdio: 'inherit', env: gateEnv(!plan && !chore ? id : null, R) });
         } catch {
           ok = false;
         }
-        const ran = gentleFields(gp);
+        const ran = { ...gentleFields(gp), ...graphField(graph0) };
         const tests = typeof spec === 'object' && spec.junit ? readJunit(path.join(wt, spec.junit)) : [];
         const ms = Date.now() - started;
         // A ratchet gate that fails here and also fails at the merge base is pre-existing debt, not
@@ -14271,9 +14272,10 @@ function cmdMerge() {
       for (const [name, spec] of gateAdds) {
         const started = Date.now();
         const gp = gentlePlan();
+        const graph0 = graphGate(spec) ? graphState() : undefined;
         let ok = true;
         try { execFileSync(...gentleArgv(gp, 'sh', ['-c', typeof spec === 'string' ? spec : spec.cmd]), { cwd: wt, stdio: 'inherit', env: gateEnv(null, R) }); } catch { ok = false; }
-        appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, sha, tests_total: 0, tests: [], preexisting: !ok && spec.mode === 'ratchet' ? true : undefined, ...gentleFields(gp) }, 'supervisor');
+        appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, sha, tests_total: 0, tests: [], preexisting: !ok && spec.mode === 'ratchet' ? true : undefined, ...gentleFields(gp), ...graphField(graph0) }, 'supervisor');
         if (!ok && spec.mode !== 'ratchet') fails.push(`the gate ${name} this PR adds fails at ${sha.slice(0, 12)}: fix it, or add it with "mode": "ratchet", since a failing gate would refuse every merge after it`);
       }
     } finally {
@@ -28738,6 +28740,41 @@ function readJunit(file) {
 const keepTests = (tests) => [...tests.filter((t) => t.failed).slice(0, 30), ...tests.filter((t) => !t.failed).sort((a, b) => b.ms - a.ms).slice(0, 10)];
 
 const GATE_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+// The kit's own graph gate (a command that runs devteam.mjs validate) judges more than its commit: it
+// reads the shared ticket graph (tickets, their touches and D4 overlaps, features, goals) from the log
+// and main. A supervisor adding a ticket with broad touches can fail it at one commit, and narrowing
+// them pass it again at the same one: a real change, not a flake. Such a gate's line carries graph,
+// a hash of that state, and a fail then pass counts as flaky only when both were the same.
+const GRAPH_GATE = /(?:^|[\s/'"])devteam\.mjs['"]?\s+validate(?:[\s'";&|)]|$)/;
+const graphGate = (cmd) => GRAPH_GATE.test(Array.isArray(cmd) ? cmd.join(' ') : gateCmd(cmd) ?? '');
+// The graph a validate run reads, as a hash: main's sha and the folded tickets, features and goals,
+// read again (no cached fold, main read anew). null when it can't be read.
+function graphState() {
+  try {
+    mainRefCache = undefined;
+    dropLogCache();
+    const L = readLog();
+    return sha256(JSON.stringify([mainSha() ?? null, ...['ticket', 'feature', 'goal'].map((t) => L.byType.get(t) ?? [])])).slice(0, 16);
+  } catch {
+    return null;
+  }
+}
+// A graph gate's line field, from the state read before it ran and again after: the same, that is
+// the graph it read; else (it changed while the gate ran, or couldn't be read) none, which metrics
+// reads as unknown, never a flip. Any other gate: nothing.
+const graphField = (before) => {
+  if (before === undefined) return {};
+  const after = before ? graphState() : null;
+  return before && after === before ? { graph: before } : {};
+};
+// The gate names a repo's settings run validate under (home's and every repo link's): their lines
+// without graph (any written before it, or with the graph unknown) never count as a flip.
+function graphGateNames() {
+  const S = loadSettings();
+  const names = new Set();
+  for (const gates of [S.gates, ...Object.values(S.links ?? {}).map((l) => (isObj(l) ? l.gates : null))]) for (const [n, spec] of Object.entries(isObj(gates) ? gates : {})) if (graphGate(spec)) names.add(n);
+  return names;
+}
 const LOAD_FAIL_MIN_RUNS = 10;
 // and at least this many high-load failures (one red in ten against none is chance, not load)
 const LOAD_FAIL_MIN_FAILED = 3;
@@ -28766,15 +28803,20 @@ function loadVsFailure(runs) {
   if (o.high.runs && o.low.runs && o.low.failed) o.ratio = +((o.high.failed / o.high.runs) / (o.low.failed / o.low.runs)).toFixed(2);
   return o;
 }
-function gateStats(runs) {
+function gateStats(runs, graphNames = new Set()) {
   runs = runs.filter((r) => GATE_NAME.test(r.gate ?? ''));
   const byGate = new Map();
   for (const r of runs) (byGate.get(r.gate) ?? byGate.set(r.gate, []).get(r.gate)).push(r);
   const gates = [];
   const flakyGates = [];
   for (const [g, rs] of byGate) {
+    // a graph gate's runs flip only at the same commit and the same graph; one with no graph is unknown
+    const graphed = graphNames.has(g) || rs.some((r) => r.graph !== undefined);
     const bySha = new Map();
-    for (const r of rs.filter((x) => !x.dirty)) (bySha.get(r.sha) ?? bySha.set(r.sha, []).get(r.sha)).push(r);
+    for (const r of rs.filter((x) => !x.dirty && (!graphed || typeof x.graph === 'string'))) {
+      const k = graphed ? `${r.sha}\0${r.graph}` : r.sha;
+      (bySha.get(k) ?? bySha.set(k, []).get(k)).push(r);
+    }
     const flips = [...bySha.values()].filter((x) => x.some((r) => r.ok) && x.some((r) => !r.ok));
     if (flips.length) flakyGates.push({ gate: g, commits: flips.length, last_flip: flips.flat().map((r) => r.created_at).sort().pop() ?? null });
     gates.push({ gate: g, runs: rs.length, fail_rate: +(rs.filter((r) => !r.ok && !r.preexisting).length / rs.length).toFixed(2), preexisting_fails: rs.filter((r) => r.preexisting).length, median_seconds: +(median(rs.map((r) => r.ms)) / 1000).toFixed(1), max_seconds: +(Math.max(...rs.map((r) => r.ms)) / 1000).toFixed(1) });
@@ -30061,7 +30103,7 @@ function collectMetrics(since, reviewsSince = 0) {
 
   const reviews = reviewStats(reviewsSince);
   const approvals = approvalStats(since, ts);
-  const gates = gateStats(logObjects('gate').filter((g) => Date.parse(g.created_at) >= since));
+  const gates = gateStats(logObjects('gate').filter((g) => Date.parse(g.created_at) >= since), graphGateNames());
   const round = (o) => Object.fromEntries(Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, +v.toFixed(2)]));
   const m = {
     since: since ? new Date(since).toISOString() : null,
@@ -47025,13 +47067,15 @@ function cmdGate() {
   const started = Date.now();
   const gp = gentlePlan();
   const argv = gentleFlags(gp, rest);
+  // a command run through sh -c names validate inside its one string, which graphGate reads too
+  const graph0 = graphGate(rest) ? graphState() : undefined;
   let ok = true;
   try {
     execFileSync(...gentleArgv(gp, argv[0], argv.slice(1)), { stdio: 'inherit', env: process.env });
   } catch {
     ok = false;
   }
-  const ran = gentleFields(gp, argv !== rest);
+  const ran = { ...gentleFields(gp, argv !== rest), ...graphField(graph0) };
   const tests = readJunit(flagStr('junit'));
   appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, ...repoField(cwdRepo()), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, dirty: cwdGit(['status', '--porcelain']) ? true : undefined, tests_total: tests.length, tests: keepTests(tests), ...ran });
   process.stderr.write(`devteam: gate ${name} ${ok ? 'passed' : 'FAILED'} in ${((Date.now() - started) / 1000).toFixed(1)}s\n`);
@@ -47205,6 +47249,7 @@ function cmdTestProof() {
   const diff = dirtyHash(ctx.codeExclude);
   const by = logWriter();
   const started = new Date();
+  const graph0 = graphGate(argv) ? graphState() : undefined;
   const chunks = [];
   return new Promise((resolve) => {
     const child = spawn(...gentleArgv(gp, argv[0], argv.slice(1)), { cwd: runIn, stdio: ['inherit', 'pipe', 'inherit'], env: asGate ? gateEnv(id, ctx.codeR) : process.env });
@@ -47225,7 +47270,7 @@ function cmdTestProof() {
         node: process.version, started: started.toISOString(), ended: ended.toISOString(), exit_code: exit, ...(signal ? { signal } : {}),
         counts, output: `${base}.tap`, output_sha256: sha256(output), output_bytes: output.length, by,
       };
-      const line = appendLog({ type: 'gate', gate: gateName, ok: exit === 0, ms: ended - started, ...repoField(ctx.codeR), sha, dirty: dirty || undefined, tests_total: counts.tests, tests: [], proof: proofHash(record), proof_cmd: proofRunKey(argv, cwd), proof_passed: proofResult(exit, counts) === 'passed', ...gentleFields(gp, !asGate && argv !== rest) }, by);
+      const line = appendLog({ type: 'gate', gate: gateName, ok: exit === 0, ms: ended - started, ...repoField(ctx.codeR), sha, dirty: dirty || undefined, tests_total: counts.tests, tests: [], proof: proofHash(record), proof_cmd: proofRunKey(argv, cwd), proof_passed: proofResult(exit, counts) === 'passed', ...gentleFields(gp, !asGate && argv !== rest), ...graphField(graph0) }, by);
       record.log = line.id;
       const abs = path.join(ctx.writeRoot, ctx.dir);
       fs.mkdirSync(abs, { recursive: true });
@@ -47416,10 +47461,11 @@ function gateAll() {
     const cmd = typeof spec === 'string' ? spec : spec.cmd;
     const started = Date.now();
     const gp = gentlePlan();
+    const graph0 = graphGate(cmd) ? graphState() : undefined;
     let ok = true;
     try { execFileSync(...gentleArgv(gp, 'sh', ['-c', cmd]), { stdio: ['ignore', 'ignore', 'inherit'], env: gateEnv(null, R) }); } catch { ok = false; }
     const ms = Date.now() - started;
-    appendLog({ type: 'gate', gate: name, ok, ms, ...repoField(R), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, tests_total: 0, tests: [], ...gentleFields(gp) });
+    appendLog({ type: 'gate', gate: name, ok, ms, ...repoField(R), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, tests_total: 0, tests: [], ...gentleFields(gp), ...graphField(graph0) });
     rows.push({ name, ok, ms, mode: spec.mode ?? 'enforced' });
     out(`${ok ? 'pass' : 'FAIL'}  ${name.padEnd(20)} ${(ms / 1000).toFixed(1)}s  ${spec.mode ?? 'enforced'}`);
   }
