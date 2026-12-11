@@ -21,7 +21,7 @@ All on 2026-12-01 (UTC), about one signal key, `checkout-errors`, and three sens
 - `o-20261201-100200000-supervisor`: sensor `api` down, trust `stale`, unconfirmed, fail_kind `mismatch`, lag_ms 12.
 - `o-20261201-100300000-supervisor`: a metrics note (detector `metrics`, kind `stale-worker`), domain `process`.
 - `o-20261201-100400000-supervisor`: a pane note (detector `pane`, kind `resent-enter`), domain `telemetry`.
-- `d-20261201-101000000-supervisor`: a `signal-judgment` on `checkout-errors`: signals one key, confidence 0.8, judgment (route `act`, s 0.71, inputs the four notes on the key).
+- `d-20261201-101000000-supervisor`: a `signal-judgment` on `checkout-errors`: signals one key, confidence 0.8, judgment (route `act`, s 0.71, inputs the four observations on the key).
 - `a-20261201-101100000-supervisor`: an act with signals (the key and the owner's observation).
 - `a-20261201-101200000-supervisor`: an act with signals (site's down key).
 - `d-20261201-102000000-supervisor`: a `signal-tuning` of `production_sensors` (mark `site`), evidence site's down, no from_turn.
