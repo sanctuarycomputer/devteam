@@ -70,7 +70,10 @@ export function tlSend() {
   // the pending turn's words are what the server will record (files alone: "1 file dropped"), so it lands on
   // the server's turn once (tLanded, tOverlay); the words sent are as typed, empty for files alone
   const words = text || filesWords(files.length);
-  const sent = files.length ? { files } : {};
+  // IT-2 (Pointing): the spot chip's (index.html's TL.spot), on a say into this thread: the turn's spot. This app draws no
+  // chip yet (index.html does), so only a spot its page set is sent; taken off once the send is taken
+  const spot = named && !resolved && threadsPanelState.TL.spot?.thread === t.id ? threadsPanelState.TL.spot.subject : null;
+  const sent = { ...(files.length ? { files } : {}), ...(spot ? { spot } : {}) };
   const p = { thread: t ? t.id : `pending-${++threadsPanelState.tlFresh}`, real: named ? t.id : null, turn: tPendingTurn(words, new Date().toISOString(), files), had: t ? tHad(t, words) : 0, fresh: t ? null : { title: draft?.title || tLine(text || files[0].name, threadsCoreState.T_TITLE_MAX), subject: draft?.subject || null }, confirmed: false };
   if (t && !named) (p as Loose).firstOf = threadsPanelState.TL.pend.find((x: Loose) => x.fresh && tPendId(x) === t.id);
   // a new note on the artifact shown goes with the frame it was made in (kit-145), within the server's bounds (kit-147)
@@ -88,6 +91,7 @@ export function tlSend() {
     },
     apply: () => {
       threadsPanelState.TL.pend.push(p);
+      if (spot) threadsPanelState.TL.spot = null;
       if (files.length) taken = takeAttach(`tl:${key}`);
       err.textContent = '';
       lsDel(tlDraftKey(key));

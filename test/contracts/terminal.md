@@ -1,16 +1,19 @@
 # The terminal routes
 
-Contract `terminal@1`. Provided by the dashboard server (`docs/devteam/scripts/devteam.mjs`) and, for the View deny and the signatures, by the gateway (`cloud/gateway.mjs`). Used by the dashboard's side panel (`index.html`'s Supervisor and Shell tabs), the gateway, and every writer to the supervisor's pane in `devteam.mjs` (§11). `test/terminal-contract.test.mjs` holds this document and its fake (`test/fixtures/term-fake.mjs`, §14) to it.
+Contract `terminal@1.1`. Provided by the dashboard server (`docs/devteam/scripts/devteam.mjs`) and, for the View deny and the signatures, by the gateway (`cloud/gateway.mjs`). Used by the dashboard's side panel (`index.html`'s Supervisor and Shell tabs, and its This thread tab), the gateway, and every writer to the supervisor's pane or a thread's session's pane in `devteam.mjs` (§11).
 
-The routes let the owner watch and type into the supervisor's own tmux pane, and a plain shell at the project's root, from the dashboard. They are a snapshot relay over the dashboard's own HTTP: the server reads a pane and types bytes into it; the page draws the screen with xterm.js and posts the keys. There is no new transport.
+Changes in 1.1 (interactive threads, IT-2): `<which>` gains `session:<t>`, the pane of owner thread `<t>`'s own agent session (§10); its keys are signed by the gateway like the other two (§3) and take the owner's floor and the typing lock as the supervisor's do (§8, §11); its pane is made at a fixed 100 columns by 40 rows (§10). Nothing in 1.0 changed. `test/terminal-contract.test.mjs` holds this document and its fake (`test/fixtures/term-fake.mjs`, §14) to it.
 
-Sizes are in bytes; a KB is 1024 bytes. `<which>` is `supervisor` or `shell`.
+The routes let the owner watch and type into the supervisor's own tmux pane, a plain shell at the project's root, and each owner thread's own agent session, from the dashboard. They are a snapshot relay over the dashboard's own HTTP: the server reads a pane and types bytes into it; the page draws the screen with xterm.js and posts the keys. There is no new transport.
+
+Sizes are in bytes; a KB is 1024 bytes. `<which>` is `supervisor`, `shell` or `session:<t>`, where `<t>` is an owner thread's id (`t-<8 digits>-<9 digits>-<writer>`); a path naming anything else under `/api/term/` is 404.
 
 ## 1. Consumers
 
 | Consumer | What it uses |
 |---|---|
 | `index.html`'s Supervisor and Shell tabs | every route; the `why` codes (§4); `held` (§6); the fake in its tests |
+| `index.html`'s This thread tab (1.1) | the `session:<t>` screen, history and keys routes, for the thread open in the panel |
 | the gateway (`cloud/gateway.mjs`) | signs the two POSTs with their own domains (§3); denies View on `/api/term/*` (§4); caps the POST bodies (§3) |
 | every writer in `devteam.mjs` | the owner's floor and the typing lock (§11) |
 | the end-to-end test | every route, in headless Chrome against a real tmux on a scratch socket |
@@ -122,7 +125,7 @@ Line 0 is the oldest line in the scrollback, and `history_size` is the first vis
 - A post refused before its send (any 4xx, or 503) doesn't use up its `seq`.
 - The page keeps one post in flight per tab and queues the rest. It merges queued `data` into one post, up to 4096 bytes, never across a paste. It never retries a key post by itself: on a failure it shows the error and drops the queue.
 
-**Success.** For `supervisor`: take the pane's typing lock, record the owner's floor (§11), send, release the lock. If the floor can't be recorded (a `set-option` error or timeout), nothing is sent, the post answers 503, and its `seq` isn't used up. For `shell`: send. Then wait up to 50 ms for the screen to change, and answer the screen. A taken post and a dropped repeat both answer the screen with `taken: true` or `taken: false` added.
+**Success.** For `supervisor` and `session:<t>`: take the pane's typing lock, check the pane is still the route's, record the owner's floor (§11), send, release the lock. If the floor can't be recorded (a `set-option` error or timeout), nothing is sent, the post answers 503, and its `seq` isn't used up. For `shell`: send. Then wait up to 50 ms for the screen to change, and answer the screen. A taken post and a dropped repeat both answer the screen with `taken: true` or `taken: false` added.
 
 ## 9. Shell open
 
@@ -139,10 +142,12 @@ It is idempotent: a second call finds the tagged window. The server never closes
 - `supervisorPaneIn` skips any pane tagged `@devteam-shell`, in every mode, unless it is the marked supervisor pane. So whatever the owner runs in the Shell tab, the tick never takes it for the supervisor.
 - The `shell` routes find their pane only by the tag, with a value equal to this project's root, in this project's session, so each project's Shell is its own; if two panes carry it, the one with the numerically lowest pane id (`%9` before `%10`). They refuse (423) a tagged pane that equals `markedPane(runDir)`.
 - The `supervisor` routes refuse (423) a pane that carries the tag.
+- The `session:<t>` routes (1.1) find their pane each time by its window, `session-<t>`, in this project's session (`tmuxSession()`), never the marked pane or a tagged one. A session asleep or not started has no window: its screen reads `state: gone` and its keys are 409 ("this thread's agent isn't running: it is asleep, starting or closed"). A pane at a shell (the session starting, or its agent gone) reads `gone` too. A woken session gets a new pane, so a page's old pane id is 423. Its `held` is the session window's held lines, as the supervisor's is (§6).
+- A session's pane is made at a fixed size, 100 columns by 40 rows: `session start` sets its window's `window-size` to `manual` and resizes it to 100x40, so a tmux client that attaches never resizes it and the panel can always show it whole; the page widens the panel for it. No route sizes it.
 
 ## 11. Writers
 
-The owner's line comes first. The floor and the lock cover the supervisor's pane only: no kit writer types into the Shell pane, so its keys route takes neither.
+The owner's line comes first. The floor and the lock cover the supervisor's pane only, and (1.1) each thread's session's pane, which the kit types the thread's turns into: no kit writer types into the Shell pane, so its keys route takes neither. On a session's pane the floor has one more release, the owner's next thread turn to that session (it unsets the floor, under the lock, and the held turns are typed), and a turn held there for 2 minutes is typed anyway, for the harness's input box to queue: a prompt the kit can't read would otherwise leave an `open` floor there forever. Neither release happens within the floor's 3 s settle, and neither while the session's input box shows anyone's words: the kit types nothing there then, so no Enter of its own ever sends someone's unsent text with a turn; the turns stay held until those words are sent or cleared. The kit reads that box as `paneState` reads one, with its colours: dim text is the harness's own suggestion, not anyone's words, and every other character in the box is, before a dim span or after it. A box it can't read (no prompt mark where the box starts, the mark scrolled out of what it reads, a rule typed in a draft, no box at all) counts as taken, never as empty. A kit line for a session's pane (a send, a relay) waits on the same box, and a held one is typed only once it reads empty.
 
 **The floor.** While the owner is typing a line in the Supervisor tab, they have the floor: the kit types nothing into the supervisor's pane, and presses no Enter there, until the line has ended.
 
