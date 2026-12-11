@@ -5485,35 +5485,79 @@ function releaseState(gid) {
 }
 // The release a release-production question asked about (ask --release): { tag, sha, repo }, else null.
 const releaseOfAsk = (q) => (q?.class === 'release-production' && isObj(q.release) && typeof q.release.sha === 'string' ? q.release : null);
-// Its answer: true for the owner's yes or a default of yes that applied, false for any other answer, null unanswered.
-const releaseYes = (q) => (q.status === 'answered' ? !!q.matched : q.status === 'defaulted' ? sameAnswer(q.answer, q.recommendation) : null);
+// The owner's ruling on a bound release question, read from the answer itself, never from whether it
+// matched the recommendation: yes for an answer that starts with an explicit yes (the owner's, or a
+// default of yes that applied, on rung 2 or more), with the tag it names if it names one (the owner's
+// own word for it), else the one asked; no for an explicit no; unclear for anything else. Null while
+// open or withdrawn, or for a question that names no commit.
+const RELEASE_TAG_WORD = /(?:[\w-]+\/)?v?\d+\.\d+\.\d+(?:-[\w.]+)?/g;
+function releaseRuling(q) {
+  const r = releaseOfAsk(q);
+  if (!r || !['answered', 'defaulted'].includes(q.status)) return null;
+  if (q.status === 'defaulted' && rungFor('release-production') < 2) return { said: 'unclear' };
+  const a = String(q.answer ?? '').trim();
+  if (/^no\b/i.test(a)) return { said: 'no' };
+  const tags = [...new Set(a.match(RELEASE_TAG_WORD) ?? [])];
+  return /^yes\b/i.test(a) && tags.length <= 1 ? { said: 'yes', tag: tags[0] ?? r.tag } : { said: 'unclear' };
+}
+// The release questions about u's work: those asked with --release in its repo whose tag (the owner's
+// on a yes, else the one asked) isn't made yet. q rules it: an approved one whose commit holds the work (a later question about a newer range, declined,
+// doesn't undo that yes), else the latest that holds it. ahead: with none, one open or approved for an
+// earlier range, so the work ships in the release after that one. legacy: with neither, a question asked
+// without --release that names the ticket, which can't say what to tag.
+function releaseQuestionFor(u) {
+  const qs = questions().filter((x) => releaseOfAsk(x) && x.status !== 'withdrawn' && (x.release.repo ?? null) === u.repo && !u.R.git(['rev-parse', '--verify', '--quiet', `refs/tags/${releaseRuling(x)?.tag ?? x.release.tag}`])).sort((a, b) => a.asked_at.localeCompare(b.asked_at));
+  const holds = qs.filter((x) => !!ancestorOf(u.sha, x.release.sha, u.R.root));
+  const q = holds.filter((x) => releaseRuling(x)?.said === 'yes').at(-1) ?? holds.at(-1) ?? null;
+  const ahead = q ? null : qs.find((x) => x.status === 'open' || releaseRuling(x)?.said === 'yes') ?? null;
+  const legacy = q || ahead ? null : questions().filter((x) => x.class === 'release-production' && !releaseOfAsk(x) && x.status !== 'withdrawn' && (x.ticket === u.id || (x.approves ?? []).includes(u.id)) && x.asked_at >= u.since).at(-1) ?? null;
+  return { q, ahead, legacy };
+}
+// What the goal-met question waits for while no release carries u's work, in words, or null when it
+// waits for none: the owner said no to that release (ask goal-met without it).
+function releaseWait(u) {
+  const { q, ahead } = releaseQuestionFor(u);
+  const open = q?.status === 'open' ? q : ahead?.status === 'open' ? ahead : null;
+  if (open) return `the owner holds the release question (${open.id})`;
+  if (q && releaseRuling(q)?.said === 'no') return null;
+  return 'release it first (quality.md §5; moves names the step)';
+}
+// Text safe inside a double-quoted shell word, one line, at most n characters.
+const shellPlain = (x, n = 300) => String(x ?? '').replace(/["$`\\]/g, '').replace(/\s+/g, ' ').trim().slice(0, n);
 // The supervisor's next step to that release (quality.md §5): one command, run as written from home's
-// main checkout, each step's done changing what the next read offers. The question that covers the work
-// is the latest release-production one whose recorded commit holds its merge, in its repo (so one
-// question serves every goal its release carries), or, asked without --release, one naming the ticket.
-// While it is open, the move is the owner's (askedMove). On a yes (or a default of yes), release the
-// commit it named, never main's tip, saying when main has moved on. On a no to this same range, the
-// goal-met question without the release (o, the row's own); a newer range is asked about again.
-// Otherwise the notes (notes … --out), then the question (rung 2 with --default Yes), or on rung 3 the
-// release. The tag it proposes is the last one with its last number raised; the supervisor may pick another.
+// main checkout, each step's done changing what the next read offers (releaseQuestionFor names the
+// question). Open: the owner's (askedMove). Yes: release the commit it named, as the tag the owner said,
+// never main's tip, saying when main has moved on. No: the goal-met question without that release, a
+// valid wait for newer work (a later goal's question about a newer range covers this work too; a commit
+// with no goal's work, a chore or the log, reopens nothing). An answer neither yes nor no, or a question
+// that named no commit: ask again, saying why (--new-because), withdrawing an open one first. Behind an
+// open or approved question for an earlier range: waiting, it ships in the release after that. Otherwise
+// the notes (notes … --out), then the question (rung 2 with --default Yes), or on rung 3 the release. The
+// tag it proposes is the last one with its last number raised; the supervisor may pick another.
 function releaseMove(u, o) {
-  const covers = (x) => { const r = releaseOfAsk(x); return r ? (r.repo ?? null) === u.repo && !!ancestorOf(u.sha, r.sha, u.R.root) : x.class === 'release-production' && (x.ticket === u.id || (x.approves ?? []).includes(u.id)) && x.asked_at >= u.since; };
-  const q = questions().filter(covers).sort((a, b) => a.asked_at.localeCompare(b.asked_at)).at(-1);
+  const { q, ahead, legacy } = releaseQuestionFor(u);
+  const ruling = releaseRuling(q);
   if (q?.status === 'open') return { ...askedMove(q), move: 'answer-release' };
-  const yes = q && releaseYes(q) ? q : null;
-  const said = releaseOfAsk(q);
-  if (q && releaseYes(q) === false && (said ? said.sha === u.tip : Date.parse(q.asked_at) >= commitDateOf(u.tip, u.R.root))) return { ...o, ref: qRef(q), since: q.answered_at, words: `You said no to releasing ${said?.tag ?? 'the work'} that carries ${u.id}: ask you whether the goal is met without it, or wait for newer work on main and ask about that release` };
-  const at = (yes && releaseOfAsk(yes)?.sha) || u.tip;
-  const next = (yes && releaseOfAsk(yes)?.tag) || u.tag.replace(/\d+$/, (d) => String(Number(d) + 1));
+  if (ruling?.said === 'no') return { ...o, ref: qRef(q), since: q.answered_at, waiting: true, words: `You said no to releasing ${q.release.tag} (${q.id}): it waits for newer work on main and a question about that release, or ask you whether the goal is met without it` };
+  if (ahead) return { move: 'waits-for-release', holder: ahead.status === 'open' ? 'owner' : 'supervisor', ref: qRef(ahead), since: u.since, waiting: true, words: `Waits for ${ahead.release.tag} to ship first (${ahead.status === 'open' ? 'your answer' : 'its release'}): ${u.id} merged after it, so it ships in the release after that`, command: null };
+  const yes = ruling?.said === 'yes' ? q : null;
+  const at = yes ? q.release.sha : u.tip;
+  const next = yes ? ruling.tag : u.tag.replace(/\d+$/, (d) => String(Number(d) + 1));
   const file = path.join(runDir, `release-${next.replaceAll('/', '-')}-${at.slice(0, 12)}.md`);
   const inR = u.repo ? ` --repo ${u.repo}` : '';
-  const release = `act --class release-production --release ${next} --at ${at} --notes-file ${file} --refs ${u.id}${inR}${yes ? ` --approved ${yes.id}` : ''}`;
   const rung = rungFor('release-production');
-  const base = { move: 'waits-for-release', holder: 'supervisor', ref: yes ? qRef(yes) : { kind: 'ticket', id: u.id }, since: q?.answered_at ?? u.since };
+  const base = { move: 'waits-for-release', holder: 'supervisor', ref: q ? qRef(q) : legacy ? qRef(legacy) : { kind: 'ticket', id: u.id }, since: q?.answered_at ?? u.since };
+  if (legacy?.status === 'open' && rung < 3) return { ...base, words: `${legacy.id} asks you about the release without the commit it would tag, so no answer to it can be carried out: withdraw it, then ask again with the commit`, command: `withdraw ${legacy.id} --reason "asked again with the commit it would release"` };
   if (!fs.existsSync(file)) return { ...base, words: `Draft the notes for ${next}, the work since ${u.tag} that carries ${u.id} (quality.md §5); then ${yes || rung >= 3 ? 'release it' : 'ask you to release it'}`, command: `notes ${u.tag} ${at}${inR} --out ${file}` };
+  const release = `act --class release-production --release ${next} --at ${at} --notes-file ${file} --refs ${u.id}${inR}${yes ? ` --approved ${yes.id}` : ''}`;
   if (yes) return { ...base, words: `Release ${next} at ${at.slice(0, 12)}, which you approved: tag it, publish it and log the act (quality.md §5)${at === u.tip ? '' : '; main has moved on since, and that work waits for the next release'}; the goal-met question follows`, command: release };
   if (rung >= 3) return { ...base, words: `Release ${next}, which carries ${u.id}: tag it, publish it and report the act (quality.md §5, release-production on rung 3); the goal-met question follows`, command: release };
-  return { ...base, words: `Ask you to release ${next}, which carries ${u.id} (quality.md §5); the goal-met question follows once it ships`, command: `ask --class release-production --ticket ${u.id} --release ${next}@${at}${inR} --question "Release ${next}${u.repo ? ` of ${u.repo}` : ''} to production, the work merged since ${u.tag}?" --context "The notes: ${file}" --recommendation Yes --stake 2 --urgency 1${rung >= 2 ? ' --default Yes' : ''}` };
+  // why it is asked again: an answer neither yes nor no, a question with no commit, or newer work since a question about this tag
+  const prev = questions().filter((x) => releaseOfAsk(x) && (x.release.repo ?? null) === u.repo && x.release.tag === next && ['answered', 'defaulted'].includes(x.status)).at(-1);
+  const why = q ? `the owner answered ${q.id} (${shellPlain(q.answer, 80)}), neither a plain yes nor a no` : legacy ? `${legacy.id} named no commit to release` : prev ? `newer work since ${prev.id}: ${u.id}` : null;
+  // the notes, in short, as the question's context (the owner reads it in the Inbox, not on this machine)
+  const notes = shellPlain((readText(file) ?? '').split('\n').filter((l) => /^- /.test(l) && !/^- none\s*$/i.test(l)).map((l) => l.slice(2)).join('; '), 600);
+  return { ...base, words: why ? `Ask you again about releasing ${next}: ${why}` : `Ask you to release ${next}, which carries ${u.id} (quality.md §5); the goal-met question follows once it ships`, command: `ask --class release-production --ticket ${u.id} --release ${next}@${at}${inR} --question "Release ${next}${u.repo ? ` of ${u.repo}` : ''} to production, the work merged since ${u.tag}?" --context "The notes: ${notes || 'no tickets with stories'}" --recommendation Yes --stake 2 --urgency 1${rung >= 2 ? ' --default Yes' : ''}${why ? ` --new-because "${why}"` : ''}` };
 }
 // act --class release-production --release <tag> --at <sha> --notes-file <file> --refs <ids> [--repo <link>]
 // [--approved <q-id>]: tag that commit, push the tag, publish the GitHub release with the notes, and log
@@ -5532,9 +5576,17 @@ function releaseAct() {
   const sha = R.resolveCommit(at) ?? die(`no commit ${at}${rid ? ` in ${rid}` : ''}`);
   if (!ancestorOf(sha, R.mainRef(), R.root)) die(`${sha.slice(0, 12)} is not on main${rid ? ` in ${rid}` : ''}: a release is a tag on main (quality.md §5)`);
   if (!readText(path.resolve(file))?.trim()) die(`no notes in ${file}: draft them first (notes <previous-tag> ${sha.slice(0, 12)}${rid ? ` --repo ${rid}` : ''} --out ${file})`);
+  // an approval is a question asked with --release whose answer is a yes (releaseRuling: the owner's
+  // explicit yes, or a default of yes on rung 2 or more), for exactly this commit, tag and repo
   const approved = flagStr('approved') ?? null;
-  const said = releaseOfAsk(approved ? logGet(approved) : null);
-  if (said && (said.sha !== sha || said.tag !== tag || (said.repo ?? null) !== (rid ?? null))) die(`${approved} asked about ${said.tag} at ${said.sha.slice(0, 12)}${said.repo ? ` in ${said.repo}` : ''}; the owner's yes releases that, not ${tag} at ${sha.slice(0, 12)}: release it as asked, or ask about the newer range`);
+  if (approved) {
+    const v = logGet(approved)?.type === 'question' ? questionView(logGet(approved)) : null;
+    const said = releaseOfAsk(v);
+    if (!said) die(`${approved} is no release question asked with --release, so it names no commit to release: ask again with --release <tag>@<sha>, citing it in --new-because`);
+    const ruling = releaseRuling(v);
+    if (ruling?.said !== 'yes') die(`${approved} is not a yes to this release (${v.status === 'open' ? 'still open' : `answered ${JSON.stringify(shellPlain(v.answer, 80))}`}): only the owner's yes, or a default of yes on rung 2 or more, releases`);
+    if (said.sha !== sha || ruling.tag !== tag || (said.repo ?? null) !== (rid ?? null)) die(`${approved} asked about ${said.tag} at ${said.sha.slice(0, 12)}${said.repo ? ` in ${said.repo}` : ''}, and the owner's yes releases that${ruling.tag !== said.tag ? ` as ${ruling.tag}` : ''}, not ${tag} at ${sha.slice(0, 12)}: release it as they said, or ask about the newer range`);
+  }
   const auth = authorise('release-production', null, approved, refs, 'act');
   const have = R.git(['rev-parse', '--verify', '--quiet', `refs/tags/${tag}^{commit}`]);
   if (have && have !== sha) die(`${tag} is already a tag, on ${have.slice(0, 12)}, not ${sha.slice(0, 12)}`);
@@ -15596,7 +15648,7 @@ function askLine({ thread, about, reask } = {}) {
     if (flagStr('default') !== undefined) die('a goal-met question has no --default: only the owner says a goal is met');
     if (flags.choices !== undefined || flags.options !== undefined) die('a goal-met question\'s choices are the kit\'s (Yes and No, and "A hand check failed" when the goal has owed hand checks)');
     if (questions().some((x) => x.class === 'goal-met' && x.goal === g.id && x.status === 'open')) die(`a goal-met question for ${g.id} is already open; withdraw it first`);
-    { const u = releaseState(g.id); if (u && !u.released) warn(`no release carries ${u.id} yet, so the owner can't see ${g.id}'s work: release it first (quality.md §5; moves names the step), then ask`); }
+    { const u = releaseState(g.id); const w = u && !u.released ? releaseWait(u) : null; if (w) warn(`no release carries ${u.id} yet, so the owner can't see ${g.id}'s work: ${w}, then ask`); }
     let reading = null;
     if (m.source !== 'owner') {
       const r = goalAtTarget(g);
@@ -16057,7 +16109,7 @@ function askLine({ thread, about, reask } = {}) {
     return { dry: true };
   }
   // --release <tag>@<sha> [--repo <link>]: the release a release-production question is about, with the
-  // commit it would tag, so release tags exactly what the owner said yes to; a range they said no to
+  // commit it would tag, so act --release tags exactly what the owner said yes to; a range they said no to
   // is not asked again (a newer one, once more work is on main, is)
   let releaseAsk;
   if (flags.release !== undefined) {
@@ -16066,8 +16118,11 @@ function askLine({ thread, about, reask } = {}) {
     const rid = flagStr('repo') === 'home' ? undefined : flagStr('repo');
     const sha = repo(rid ?? 'home').resolveCommit(m[2]) ?? die(`--release: no commit ${m[2]}${rid ? ` in ${rid}` : ''}`);
     releaseAsk = { tag: m[1], sha, repo: rid };
-    const no = questions().find((x) => releaseOfAsk(x)?.sha === sha && (x.release.repo ?? null) === (rid ?? null) && releaseYes(x) === false);
+    const no = questions().find((x) => releaseOfAsk(x)?.sha === sha && (x.release.repo ?? null) === (rid ?? null) && releaseRuling(x)?.said === 'no');
     if (no) die(`you asked about releasing ${sha.slice(0, 12)} before, and the owner said no (${no.id}): ask about a newer range once more work is on main, or ask whether the goal is met without it`);
+    // one open question per release: work merged after it waits for the release after that one
+    const open = questions().find((x) => x.status === 'open' && releaseOfAsk(x)?.tag === m[1] && (x.release.repo ?? null) === (rid ?? null));
+    if (open) die(`${open.id} already asks about releasing ${m[1]} (at ${open.release.sha.slice(0, 12)}), still open: the work after it ships in the release after that one; or withdraw it first and ask again`);
   }
   const asked = {
     type: 'question', kind, class: cls ?? undefined, scope: scope ?? undefined, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
@@ -24546,6 +24601,8 @@ function cmdDecide() {
   // a noise ruling explains observations by citing them (orientClusters); one that cites none explains nothing
   // (or the fixed incident it rules there is nothing to learn from: incidentDebt)
   if (cls === 'orient-noise' && !refs.some((r) => { const x = logGet(r); return x?.type === 'observation' || (x?.type === 'problem' && isIncident(x) && x.status === 'resolved'); })) die('a noise ruling names the observations it explains: --refs <signal key> <o-…>… (or a fixed incident with nothing to keep: --refs <p-…>)');
+  // a yes to a release question names the commit it releases, carried out by act --release, never by a decision that uses it up
+  if (releaseOfAsk(approved ? logGet(approved) : null)) die(`${approved} is a release question: its yes is carried out by act --class release-production --release <tag> --at <its commit> … --approved ${approved} (moves names the step), not by a decision`);
   const a = authorise(cls, scope, approved, refs, 'decide');
   if (a.doorCited && a.approval.ticket !== refs[0] && !(features().get(tickets().get(refs[0])?.feature)?.goals ?? []).includes(a.approval.goal)) die(`${approved} answered a one-way door for ${a.approval.ticket ?? a.approval.goal ?? 'something else'}, not for ${refs[0]} or a goal its feature serves`);
   const line = appendLog({
@@ -24595,7 +24652,8 @@ function cmdAct() {
   const { approval, doorCited } = auth;
   // a yes to a release question that recorded its commit (ask --release) covers that tag on that commit only
   const said = cls === 'release-production' ? releaseOfAsk(approval) : null;
-  if (said) { const on = repo(said.repo ?? 'home').git(['rev-parse', '--verify', '--quiet', `refs/tags/${said.tag}^{commit}`]); if (on !== said.sha) die(`${approved} approved ${said.tag} at ${said.sha.slice(0, 12)}; ${on ? `${said.tag} is on ${on.slice(0, 12)}` : `there is no tag ${said.tag} yet`}; act --class release-production --release ${said.tag} --at ${said.sha} … tags that commit and logs the act`); }
+  if (said && releaseRuling(approval)?.said !== 'yes') die(`${approved} is not a yes to that release: only the owner's yes, or a default of yes on rung 2 or more, approves it`);
+  if (said) { const t = releaseRuling(approval).tag; const on = repo(said.repo ?? 'home').git(['rev-parse', '--verify', '--quiet', `refs/tags/${t}^{commit}`]); if (on !== said.sha) die(`${approved} approved ${t} at ${said.sha.slice(0, 12)}; ${on ? `${t} is on ${on.slice(0, 12)}` : `there is no tag ${t} yet`}; act --class release-production --release ${t} --at ${said.sha} … tags that commit and logs the act`); }
   // Classes that are about one ticket name it first in refs; checkTicket finds approvals by it.
   if (['approve-spec', 'approve-plan'].includes(cls) && !tickets().has(refs[0])) die(`${cls} names the ticket first: --refs <ticket-id> [other ids]`);
   // one ticket per approval: the checks below (the self-check, the one-way doors, the TL;DR) read the first
@@ -30581,7 +30639,8 @@ function collectMetrics(since, reviewsSince = 0) {
       const m = measureOf(g);
       // its work not in a release yet: the release comes first (the goal's move, waits-for-release)
       const u = releaseState(g.id);
-      if (u && !u.released) { add('medium', 'goal-at-target', g.id, `"${g.title}" reads ${r.measure.value}${m.unit ? ` ${m.unit}` : ''} (${r.created_at.slice(0, 10)}), its target ${m.target}, and waits for the release that carries ${u.id}`, `release it first (quality.md §5; moves names the step); ask goal-met once it ships`); continue; }
+      const w = u && !u.released ? releaseWait(u) : null;
+      if (w) { add('medium', 'goal-at-target', g.id, `"${g.title}" reads ${r.measure.value}${m.unit ? ` ${m.unit}` : ''} (${r.created_at.slice(0, 10)}), its target ${m.target}, and waits for the release that carries ${u.id}`, `${w}; ask goal-met once it ships`); continue; }
       add('medium', 'goal-at-target', g.id, `"${g.title}" reads ${r.measure.value}${m.unit ? ` ${m.unit}` : ''} (${r.created_at.slice(0, 10)}), its target ${m.target}, and is still running: only the owner marks it met`, `ask the owner in the Inbox, never only in chat: ask --class goal-met --goal ${g.id} --recommendation yes (the kit writes the question; planning.md §1)`);
     }
     // only once the supervisor has rated one: a project that hasn't taken up the rating sees nothing
@@ -31710,9 +31769,9 @@ function holdCauseWords(ref) {
 //   set_aside   on a move owed or stalled by age whose own finding of that kind (move-owed while
 //               owed, move-stalled while stalled, the latter only dated: ack --next --by) the
 //               supervisor or the owner set aside since its since, while that ack lives (moveAckWait),
-//               and on its copies; absent on every other: { "flag", "rung", "words": the move as it was
-//               raised, "kind": the ack's (move-owed | move-stalled), "until": when the ack ends,
-//               "since": the time it ages from (a line's root's) }. The move reads waiting at
+//               and on its copies; absent on every other: { "kind": the ack's (move-owed | move-stalled;
+//               the move was raised owed at rung 1, or stalled at rung 2), "words": the move's as
+//               raised, "until": when the ack ends, "since": the time it ages from (a line's root's) }. The move reads waiting at
 //               rung 0, its words naming the reason and until; past until it ages again (moveFlag), so
 //               a cached copy does too
 // Every field but chore, wait, chain and set_aside is always present; ref, command, quiet, via and flag carry null,
@@ -32248,13 +32307,13 @@ function newMove(subject, title, o) {
   if (m.rung === 1 && moveAcked(m)) m.rung = 2;
   // owed or stalled by age alone, and set aside with a reason since it began: a recorded wait, not a
   // stuck one, while that ack lives (a broken graph, T9b and T9c, stays stuck; so does one acked
-  // through the budget). set_aside keeps the flag, rung and words it was set aside from (the reason is in the words), the
-  // ack's kind and until, and the since it ages from: moveFindings and stuckItems read the move through it (its finding is still
+  // through the budget). set_aside keeps the ack's kind (which says the flag and rung it was set aside from), the words
+  // it was raised with (the reason is in the move's), the ack's until and the since it ages from: moveFindings and stuckItems read the move through it (its finding is still
   // raised, so metrics lists it as acknowledged with that ack, and the stuck-work digest, which the
   // supervisor's acks never quiet, still names it), and moveFlag ages a cached copy again once until
   // has gone by
   const w = !o.stalledNow && ['owed', 'stalled'].includes(m.flag) && !moveAcked(m) ? moveAckWait(m) : null;
-  if (w) Object.assign(m, { flag: 'waiting', rung: 0, words: `${m.words}; set aside until ${w.until.slice(0, 16)}Z: ${w.reason}`, set_aside: { flag: m.flag, rung: m.rung, words: m.words, kind: w.kind, until: w.until, since: m.since } });
+  if (w) Object.assign(m, { flag: 'waiting', rung: 0, words: `${m.words}; set aside until ${w.until.slice(0, 16)}Z: ${w.reason}`, set_aside: { kind: w.kind, words: m.words, until: w.until, since: m.since } });
   return m;
 }
 // The newest live ack on a move's own finding of the kind it is in now (move-owed while owed,
@@ -33235,7 +33294,7 @@ const moveAgeWords = (since, now = Date.now()) => { const t = Date.parse(since);
 // list goes unread.
 const moveKeyOf = (m) => `${m.subject} ${m.move}:${m.ref?.id ?? ''}`;
 // A move set aside by an ack (newMove's set_aside) as it was raised: its flag, rung and words then.
-const asRaised = (m) => (m.set_aside ? { ...m, flag: m.set_aside.flag, rung: m.set_aside.rung, words: m.set_aside.words } : m);
+const asRaised = (m) => (m.set_aside ? { ...m, ...(m.set_aside.kind === 'move-owed' ? { flag: 'owed', rung: 1 } : { flag: 'stalled', rung: 2 }), words: m.set_aside.words } : m);
 const stuckKey = (m) => moveKeyOf(m).replace(/^(chore:\S+) (?:merge-chore|open-pr|open-or-merge-pr):\S*$/, '$1 land-chore:');
 // Whose move it is, as the owner reads it.
 const whoseMove = (holder) => (holder === 'owner' ? 'your' : holder === 'nobody' ? "nobody's" : `the ${holder}'s`);
@@ -61955,7 +62014,7 @@ const HELP_LOG = `The log
   sensor triage [--all] [--peek] [--json] | sensor ignore|unignore <fingerprint> --reason r [--owner] | sensor incident <fingerprint…> --title t | sensor incident <p-id> --add <fingerprint…>   what changed since the last triage, ignores, incidents (supervisor)
   remediate <action> --decision d-… [--to <release>]   run a reviewed remediation from settings (production-remediation; a rollback across a production migration needs the owner's own answer)`;
 const HELP_DASHBOARD = `Dashboard and releases
-  dashboard [--port p] [--host h] | dashboard-data | notes <from-tag> [<to>] [--repo <link>] [--out <file>]
+  dashboard [--port p] [--host h] | dashboard-data | notes <from-tag> [<to>] [--repo <link>] [--out <file>]   notes drafts a release's notes; the release is asked with ask --class release-production --release <tag>@<sha> and made with act --class release-production --release <tag> --at <sha> … (quality.md §5; moves names each step)
   box-pins verify [--release vX.Y.Z] | check [--json] | bump --release vX.Y.Z [--dry-run]  (each [--dockerfile p])   in the kit's own checkout: the box image's tool pins in cloud/Dockerfile (Claude Code, claude-swap, gh, ttyd, mise, uv). verify checks them and the release stamp offline; check says which are behind upstream (exit 1 stale, 3 some unknown, 0 none, 2 no file or one that doesn't verify); bump moves every tool not held (a "# hold: <reason>" line above its _VERSION ARG) to its latest, with sums from the downloaded assets, and stamps the release. Only the top package of the npm and PyPI tools is pinned: their dependencies resolve when the image is built
   box-pins installed   inside the box image: each tool's version, asked at its path in the image (never through PATH), against DEVTEAM_BOX_TOOLS
   hub [--release vX.Y.Z]   the machine's hub alone, on 127.0.0.1:4320, retrying while anything holds it; logs to ~/.devteam/hub-<port>.log (the box's boot runs it from the image's kit with the image's release)`;

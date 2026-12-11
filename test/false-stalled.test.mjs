@@ -56,7 +56,7 @@ test('a goal borrowing a ticket\'s give-word carries its since and flag; an ack 
     const tm = P.need('ticket:ch-01-word');
     assert.deepEqual([tm.flag, tm.rung, tm.since], ['waiting', 0, began]);
     assert.equal(tm.words, `Give the word, or merge; set aside until ${by.slice(0, 16)}Z: ${reason}`);
-    assert.deepEqual(tm.set_aside, { flag: 'stalled', rung: 2, words: 'Give the word, or merge', kind: 'move-stalled', until: by, since: began });
+    assert.deepEqual(tm.set_aside, { kind: 'move-stalled', words: 'Give the word, or merge', until: by, since: began });
     const gm = goalMove(P, G);
     assert.deepEqual([gm.via, gm.flag, gm.rung, gm.since, gm.words], ['ticket:ch-01-word', 'waiting', 0, began, tm.words]);
     assert.deepEqual(gm.set_aside, tm.set_aside, 'the goal\'s copy carries set_aside');
@@ -94,7 +94,7 @@ test('moveFlag (the watchdog and hello read the cache with it): a set-aside move
   // (a plain object of this realm: the context's own Object prototype is another)
   const moveFlag = (x) => ({ ...flagIn(x) });
   const ago = (h) => iso(Date.now() - h * H);
-  const m = (o = {}, sa = {}) => ({ subject: 'goal:g', move: 'give-word', holder: 'supervisor', since: ago(72), quiet: null, flag: 'waiting', rung: 0, ...o, set_aside: { flag: 'stalled', rung: 2, words: 'w', kind: 'move-stalled', until: iso(Date.now() + H), since: ago(72), ...sa } });
+  const m = (o = {}, sa = {}) => ({ subject: 'goal:g', move: 'give-word', holder: 'supervisor', since: ago(72), quiet: null, flag: 'waiting', rung: 0, ...o, set_aside: { words: 'w', kind: 'move-stalled', until: iso(Date.now() + H), since: ago(72), ...sa } });
   const waiting = { flag: 'waiting', rung: 0 }, stalled = { flag: 'stalled', rung: 2 }, owed = { flag: 'owed', rung: 1 };
   assert.deepEqual(moveFlag(m()), waiting, 'its ack holds');
   assert.deepEqual(moveFlag(m({}, { until: ago(1) })), stalled, 'lapsed: stalled by its age');
@@ -128,7 +128,7 @@ test('what sets a move aside: its own kind of ack, the supervisor\'s or the owne
     assert.deepEqual([P.need('ticket:ch-21-owed').flag], ['owed']);
     ackLine(P, 'move-owed', own('ch-21-owed'), { until: later, reason: 'the soak runs till Friday' });
     const m = P.need('ticket:ch-21-owed');
-    assert.deepEqual([m.flag, m.set_aside?.flag, m.set_aside?.kind], ['waiting', 'owed', 'move-owed']);
+    assert.deepEqual([m.flag, m.set_aside?.kind], ['waiting', 'move-owed']);
     assert.deepEqual(setAside(P, own('ch-21-owed')).map((x) => x[0]), ['move-owed']);
     // a day on: the phase began 25 h ago
     const f = path.join(P.F.old, 'docs/devteam/run/log', 'ch-21-owed.jsonl');
