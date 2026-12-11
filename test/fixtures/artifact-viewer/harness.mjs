@@ -455,7 +455,7 @@ export async function harness(t, fixture) {
   // and the page, loaded without it in its policy, says to reload; every tab after loads with it.
   {
     const V = await visit(PV);
-    await V.soon("(document.getElementById('av-note').textContent === 'Reload to view this preview' && !document.getElementById('av-note').hidden) || (TS.kind === 'preview' && TS.ready)", 'setup: the first look at the preview opened its relay');
+    await V.soon("(flashState().list().some((e) => e.text === 'Reload to view this preview')) || (TS.kind === 'preview' && TS.ready)", 'setup: the first look at the preview opened its relay');
     await V.reload();
     await V.soon("TS.kind === 'preview' && TS.ready && TS.route === '/'", 'setup: the preview shown through its relay once the page names it');
   }
