@@ -40,6 +40,8 @@ const mergeAt = (P, id, at) => {
 };
 // the move findings on these subjects (a fixture fleet raises others of its own, a retro's)
 const moveFindings = (P, ...on) => json(P.sup(['metrics', '--json'])).findings.filter((x) => /^move-|^no-next-move$/.test(x.kind) && on.some((s) => x.subject.startsWith(`${s} `)));
+// the move findings set aside, with their acks (metrics' acknowledged)
+const setAside = (P, subject) => json(P.sup(['metrics', '--json'])).acknowledged.filter((x) => /^move-/.test(x.kind) && x.subject === subject).map((x) => [x.kind, x.ack.until, x.ack.reason]);
 const statusNext = (P, G) => { const L = P.sup(['status']).split('\n'); const i = L.findIndex((l) => l.includes(G)); assert.ok(i >= 0, `status names ${G}`); return L[i + 1]; };
 
 test('a goal borrowing a ticket\'s give-word carries its since and flag; an ack with a reason makes both read waiting until it ends', async (t) => {
@@ -85,6 +87,7 @@ test('a goal borrowing a ticket\'s give-word carries its since and flag; an ack 
     assert.doesNotMatch(next, /stalled/);
     assert.ok(Array.isArray(json(P.sup(['status', '--json'])).tickets), 'status --json still reads');
     assert.deepEqual(moveFindings(P, 'ticket:ch-01-word', `goal:${G}`), []);
+    assert.deepEqual(setAside(P, own), [['move-stalled', by, 'the owner said go after the cutoff; promote tomorrow']], 'its finding is listed as set aside, with the ack');
   });
 });
 
@@ -122,5 +125,6 @@ test('the goal-met question waits for the release that carries the last merged t
     assert.equal(m.words, `Ask you whether it is met; set aside until ${by.slice(0, 16)}Z: the measure needs its first scheduled run`);
     assert.match(statusNext(P, G), /set aside until .*: the measure needs its first scheduled run {2}3 d {2}waiting$/);
     assert.deepEqual(moveFindings(P, 'ticket:ch-11-ship', `goal:${G}`), []);
+    assert.deepEqual(setAside(P, own), [['move-stalled', by, 'the measure needs its first scheduled run']]);
   });
 });

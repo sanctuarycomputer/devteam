@@ -31774,9 +31774,14 @@ function newMove(subject, title, o) {
   // stuck one, while that ack lives (a broken graph, T9b and T9c, stays stuck; so does one acked
   // through the budget)
   const w = !m.quiet && !o.stalledNow && ['owed', 'stalled'].includes(m.flag) && !moveAcked(m) ? moveAckWait(m) : null;
-  if (w) Object.assign(m, { flag: 'waiting', rung: 0, words: `${m.words}; set aside until ${w.until.slice(0, 16)}Z: ${w.reason}` });
+  // (its flag and words as they were stay on it, out of JSON, set_aside: its finding is still raised
+  // from them, so metrics lists it as acknowledged with that ack, and the stuck-work digest, which the
+  // supervisor's acks never quiet, still reads it as stalled)
+  if (w) { setAside(m, { flag: m.flag, rung: m.rung, words: m.words }); Object.assign(m, { flag: 'waiting', rung: 0, words: `${m.words}; set aside until ${w.until.slice(0, 16)}Z: ${w.reason}` }); }
   return m;
 }
+// set_aside (newMove) on a move, out of JSON (moveFindings and stuckItems read a move with it undone)
+const setAside = (m, v) => (v ? Object.defineProperty(m, 'set_aside', { value: v, enumerable: false }) : m);
 // The newest live ack with a reason on a move's own finding (move-owed or move-stalled on
 // "<subject> <move>:<ref id>"), by the supervisor or the owner (ack: source ack), written since the move
 // began: { reason, until }, or null. It lives as metrics reads it: a dated ack (ack --next --by) until
@@ -31811,7 +31816,9 @@ function moveAcked(m) {
 }
 // A copied move: its source's holder, since, flag and rung (and what it is, unless the row says),
 // on this subject, via the source. Never its wait: that is the held ticket's own (next-move@1).
-const copiedMove = (subject, title, src, o = {}) => { const { wait, ...rest } = src; return { ...rest, ...o, subject, title, via: src.subject }; };
+// A source set aside with a reason passes its set_aside on, out of JSON, so a goal behind it is read
+// as stalled where the source is (moveFindings, stuckItems).
+const copiedMove = (subject, title, src, o = {}) => { const { wait, ...rest } = src; const m = { ...rest, ...o, subject, title, via: src.subject }; return src.set_aside ? Object.defineProperty(m, 'set_aside', { value: src.set_aside, enumerable: false }) : m; };
 // Waiting or stalled (one rule, wherever a wait shows). A move that waits on tickets is resolved down
 // to its roots: the tickets in its line that wait on no other (in flight, held, asking the owner,
 // ready, or stuck). It is waiting while every root is healthy, and stalled only when one is stuck:
@@ -32651,14 +32658,17 @@ function moveFindings(moves, raised, now = Date.now()) {
   const stalledHint = (m) => (m.holder === 'owner' ? 'remind the owner what it holds up; a question that needn\'t be the owner\'s is withdrawn and decided (W1)'
     : m.holder === 'supervisor' ? `${m.command ? `${m.command}: ` : ''}do it, or record why it waits (ack with a reason)`
       : 'look at its pane (capture it), and unstick it or record why it waits');
+  // a move set aside with a reason (newMove's set_aside) raises the finding it was set aside from,
+  // which its ack keeps acknowledged
+  const raw = (m) => (m.set_aside ? { ...m, ...m.set_aside } : m);
   const behind = new Map();
-  for (const g of moves) {
+  for (const g of moves.map(raw)) {
     if (!g.subject.startsWith('goal:') || g.flag !== 'stalled' || !g.via) continue;
     const roots = g.chain ? g.chain.roots.filter((r) => r.stuck).map((r) => `ticket:${r.id}`) : [g.via];
     for (const r of roots) behind.set(r, [...(behind.get(r) ?? []), g.title]);
   }
   const out = [];
-  for (const m of moves) {
+  for (const m of moves.map(raw)) {
     const kind = KIND[m.flag];
     if (!kind || m.quiet || m.via || covered(m)) continue;
     const subject = `${m.subject} ${m.move}:${m.ref?.id ?? ''}`;
@@ -32793,7 +32803,9 @@ function stuckRoot(m, ctx) {
 // word leaves one out: their Inbox Yes (ask --acks, ownerRuling) to its move-stalled, given since the
 // move began, while the finding reads as when asked (rulingHolds). The supervisor's acks never do, nor
 // ack --owner: a supervisor's shell with its variables cleared can run that with no question asked.
-function stuckItems(moves, now = Date.now()) {
+function stuckItems(moves0, now = Date.now()) {
+  // a move the supervisor set aside with a reason (newMove's set_aside) is read as it was raised
+  const moves = moves0.map((m) => (m.set_aside ? { ...m, ...m.set_aside } : m));
   const over = 2 * moveSetting('next_move_stall_hours') * 3600000;
   const yes = logObjects('observation').map((o) => [o, ownerRuling(o, now)]).filter(([, r]) => r);
   const raised = yes.length ? new Map(moveFindings(moves, [], now).map((f) => [f.subject, f])) : null;
