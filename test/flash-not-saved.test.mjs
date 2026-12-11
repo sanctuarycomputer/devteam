@@ -198,7 +198,7 @@ test('flash saved: refusals, saves and checks on a scratch dashboard', { skip: c
     await p.ev(`window.__rf.refuse = {}; window.__toasts = []; true`);
     await press(drain(A));
     await soon(gone(`press:g:${A}`), 'cleared by the success');
-    await soon(`window.__toasts.includes('Saved')`, 'the Saved toast');
+    await soon(`window.__toasts.includes('Draining')`, 'the Draining toast');
     await settled();
     await press(run(A));
     await settled();

@@ -119,9 +119,10 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
   F.g(['push', '-q', 'origin', 'main'], F.old);
   const typed = () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : '');
 
-  // the box: a stand-in hub listing the project, the gateway, the owner's claim
+  // the box: a stand-in hub listing the project (turn_route: 1, as this kit's hello says: the gateway
+  // binds the owner turn's route for it), the gateway, the owner's claim
   const listed = { previews: [] };
-  const hub = http.createServer((q, s) => { q.resume(); s.writeHead(200, { 'content-type': 'application/json' }); s.end(J({ hub: 1, instances: [{ devteam: 1, name: 'alpha', root: F.old, port: DASH, previews: listed.previews }] })); });
+  const hub = http.createServer((q, s) => { q.resume(); s.writeHead(200, { 'content-type': 'application/json' }); s.end(J({ hub: 1, instances: [{ devteam: 1, name: 'alpha', root: F.old, port: DASH, turn_route: 1, previews: listed.previews }] })); });
   await listen(hub, HUB);
   later(() => closeAll(hub));
   const gw = await freePort();
@@ -274,21 +275,59 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
     await within(SESSION_TYPED_MS, () => typed().includes(words), `the turn on ${what} typed into its session`);
     return u;
   };
-  const shiftOn = async (sel) => {
-    await soon(`!!document.querySelector(${J(sel)})?.getClientRects().length`, `${sel} drawn`);
-    await p.ev(`document.querySelector(${J(sel)}).scrollIntoView({ block: 'center' }); void 0`);
-    const at = await p.at(sel);
-    await p.hold('Shift', true);
-    try {
-      await p.move(at.x, at.y, 8);
-      await soon("!document.getElementById('tl-cursor').hidden", `the pin over ${sel}`);
-      await p.clickAt(at.x, at.y, 8);
-    } finally { await p.hold('Shift', false); }
+  // A Shift+click on sel that drafts a thread on want, pressed again when the page changes under the press (kit-1471,
+  // the ticket card's flake in CI): the third press that misses on its own fails (the fifth with jolt). A flash bar entering or leaving (flash@1: in the page's
+  // flow, 0 to its height over --dur) moves the card from under the still pointer, and the press's own move finds what
+  // slid there (the Board's section): that draft is let go. A data redraw between the press and its release replaces
+  // the pressed card, so no click comes and nothing is drafted: the layer's press doesn't hold a redraw (kit-1484).
+  // jolt: a flash before the first press, and the card's node swapped for a copy inside the second (as a redraw swaps
+  // it), so both misses are pressed past every time, whether or not a redraw is held by then.
+  const shiftOn = async (sel, want, { jolt = false } = {}) => {
+    const drew = [];
+    for (let i = 0; ; i++) {
+      // the jolt's bar alone, before the card is aimed at: with another bar up (data-stale, on a slow box) the zone draws
+      // one summary bar, which the jolt's joins without moving the page, and a bar leaving after the aim moves the card
+      if (jolt && i === 0) await soon("!document.querySelector('#flashes .flash')", 'no flash bar up before the jolt');
+      await soon(`!!document.querySelector(${J(sel)})?.getClientRects().length`, `${sel} drawn`);
+      await p.ev(`document.querySelector(${J(sel)}).scrollIntoView({ block: 'center' }); void 0`);
+      const at = await p.at(sel);
+      await p.hold('Shift', true);
+      try {
+        await p.move(at.x, at.y, 8);
+        await soon("!document.getElementById('tl-cursor').hidden", `the pin over ${sel}`);
+        if (jolt && i === 0) {
+          await p.ev("flash({ key: 'lane-jolt', tone: 'warning', clears: 'sticky', text: 'A bar entering under the press.' }); void 0");
+          await soon(`document.querySelector(${J(sel)}).getBoundingClientRect().top > ${at.y} - 1`, `${sel} pushed down past the pointer`);
+        }
+        if (jolt && i === 1) {
+          await p.move(at.x, at.y, 8);
+          await p.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: at.x, y: at.y, modifiers: 8, button: 'left', buttons: 1, clickCount: 1 });
+          await p.ev(`(() => { const c = document.querySelector(${J(sel)}); c.replaceWith(c.cloneNode(true)); })(); void 0`);
+          await p.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: at.x, y: at.y, modifiers: 8, button: 'left', buttons: 0, clickCount: 1 });
+        } else await p.clickAt(at.x, at.y, 8);
+      } finally { await p.hold('Shift', false); }
+      if (jolt && i === 0) {
+        await p.ev("unflash('lane-jolt'); void 0");
+        await soon("!document.querySelector('.flash[data-key=\"lane-jolt\"]')", 'the bar gone');
+      }
+      // the press drafts a thread (TL.draft) within 5 s: on want, done; on anything else, let go; none, pressed again
+      const end = Date.now() + 5000;
+      let got = null;
+      while (!(got = await p.ev('TL.draft?.subject ?? null')) && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
+      if (got && (await p.ev(want))) {
+        // the jolt's two presses are its forced misses: one that drafts the card means the miss no longer happens
+        assert.ok(!jolt || i >= 2, `the jolt's press ${i + 1} drafted the card: the miss it forces no longer happens`);
+        return;
+      }
+      drew.push(got);
+      if (i + 1 >= (jolt ? 5 : 3)) assert.fail(`the Shift+click on ${sel} drafted no thread on it (pressed ${i + 1} times; each drafted: ${J(drew)})`);
+      if (got) await p.ev('tlClose(); void 0');
+    }
   };
   const lineOf = (u) => typed().split(/\r\n|\r|\n/).find((l) => l.includes(u.text));
   // 4. the ticket's card on the Board
   await p.ev("tlClose(); location.hash = '#board'; void 0");
-  await shiftOn(`#board [data-subject="ticket:${TICKET}"]`);
+  await shiftOn(`#board [data-subject="ticket:${TICKET}"]`, `TL.draft?.subject?.ref === ${J(`ticket:${TICKET}`)}`, { jolt: true });
   const u3 = await startOn('the ticket card', `TL.draft?.subject?.ref === ${J(`ticket:${TICKET}`)}`, 'ship this card');
   assert.equal(lineOf(u3), `[devteam thread ${u3.thread} turn ${u3.id} from owner on ticket ${TICKET}] ship this card (whole) — devteam.mjs thread show ${u3.thread}`);
   // the panel's This thread tab follows the open card: now this thread's session, never the first one's
@@ -296,7 +335,7 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
   await soon(`TH.th !== 'session' || TERM.tabs.session?.screen?.which === ${J(`session:${u3.thread}`)}`, 'its screen read from that session');
   // 5. the dashboard itself: a heading no item holds
   await p.ev("tlClose(); location.hash = '#goals'; void 0");
-  await shiftOn('#goals .tabbar [role="tab"][data-tab="active"]');
+  await shiftOn('#goals .tabbar [role="tab"][data-tab="active"]', "TL.draft?.subject?.kind === 'page'");
   const u4 = await startOn('the dashboard', "TL.draft?.subject?.kind === 'page'", 'tidy this page');
   assert.equal(lineOf(u4), `[devteam thread ${u4.thread} turn ${u4.id} from owner on the dashboard] tidy this page (whole) — devteam.mjs thread show ${u4.thread}`);
   // 6. the preview's button, in its lens on its own name through the gateway

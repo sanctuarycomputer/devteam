@@ -1055,9 +1055,56 @@
         ]
       },
       "observation": {
-        "description": "Something noticed: a metrics finding, a slow test, a goal reading (kind reading), a trial's outcome (kind outcome), an escaped defect, a retro (kind retro, source_ref = its file), a week's learning record (kind learning: its week and figures). Deduped on source_key.",
+        "description": "Something noticed: a metrics finding, a slow test, a goal reading (kind reading), a trial's outcome (kind outcome), an escaped defect, a retro (kind retro, source_ref = its file), a week's learning record (kind learning: its week and figures). Deduped on source_key. observation-signal@1 (kit-1302) adds what salience reads, every field optional so an older line stays valid: domain, the kit's sensor fields (trust, confirmed, fail_kind, lag_ms) and the judged inputs (clarity, stake, urgency). trust is written only by the kit's sensor writers, and readers believe it only on a line from a sensor (fromSensor): on any other line it counts for nothing.",
         "type": "object",
         "properties": {
+          "domain": {
+            "description": "observation-signal@1. What area it is about. telemetry is housekeeping (pane reflexes, acks, resolutions, daily readings): still logged and counted, but left out of what steers attention (orient, the Awareness score, the dashboard feed, salience). A line without one is classed when read from the kit's kind table, so history is never rewritten.",
+            "x-tip": "What area it is about.",
+            "enum": ["production", "business", "users", "security", "engineering", "process", "telemetry"]
+          },
+          "trust": {
+            "description": "observation-signal@1. On a sensor's line: production when the sensor is marked in production_sensors and its check matches the pinned hash; stale when it is marked but its check changed; unmarked for every other sensor. Written only by the kit's sensor writers, and believed only on a line from a sensor (fromSensor): on any other line it counts for nothing.",
+            "x-tip": "Whether the sensor that saw it is trusted to watch production.",
+            "enum": ["production", "unmarked", "stale"]
+          },
+          "confirmed": {
+            "description": "observation-signal@1. On a sensor's down or slow line: whether it is confirmed (an error answer confirms itself; a hang or a wrong page only when a marked corroborator agrees in the same window). An unconfirmed one is still written, with false.",
+            "x-tip": "Whether the failure was confirmed.",
+            "type": "boolean"
+          },
+          "fail_kind": {
+            "description": "observation-signal@1. On a sensor's failure line: how the check failed. http-5xx, refused, dns and tls are error answers; timeout a hang; mismatch an answer that isn't the expected page; degraded a timeout or slow check during which the prober's own timer ran late (lag_ms over degraded_lag_ms), a neutral round.",
+            "x-tip": "How the check failed.",
+            "enum": ["http-5xx", "refused", "timeout", "mismatch", "dns", "tls", "degraded"]
+          },
+          "lag_ms": {
+            "description": "observation-signal@1. On a sensor's sample and failure lines: the prober's worst timer lateness over the check, in whole milliseconds.",
+            "x-tip": "How late the prober's own timer ran, in milliseconds.",
+            "type": "integer",
+            "minimum": 0
+          },
+          "clarity": {
+            "description": "observation-signal@1. How clear the signal is, 0 to 1, as its writer judged it (observe --clarity); without it the kit's table gives one by source (salience-settings@1).",
+            "x-tip": "How clear it is, 0 to 1.",
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "stake": {
+            "description": "observation-signal@1. What rides on it, 1 to 3, as its writer judged it (observe --stake); without it the kit's table gives one by source.",
+            "x-tip": "What rides on it: 3 a lot, 1 a detail.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3
+          },
+          "urgency": {
+            "description": "observation-signal@1. How soon it matters, 1 to 3, as its writer judged it (observe --urgency); without it the kit's table gives one by source.",
+            "x-tip": "How soon it matters: 3 now, 1 nothing waits yet.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3
+          },
           "from": {
             "type": "string",
             "pattern": "^[a-z]-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$",
@@ -1406,6 +1453,16 @@
         "description": "Something wrong (realized) or that could go wrong (a risk), with a lifecycle. An incident is a problem the sensors found: it holds their fingerprints, and its severity is computed from their observations.",
         "type": "object",
         "properties": {
+          "signals": {
+            "description": "observation-signal@1. The signals this problem answers: each a signal key (what signalKeyOf gives: a sensor's triage fingerprint, else the observation's source_key, else kind:subject) or an observation's id (o-…), at most 20; a key is as long as it is, so no entry has a length cap but the line's own. Salience reads it as a record naming the key (salience-settings@1); it grants nothing.",
+            "x-tip": "The signals it answers.",
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
           "title": {
             "description": "The problem in a few words.",
             "type": "string"
@@ -1514,6 +1571,16 @@
         "description": "The supervisor asking the owner, or (planner-asks-1) a planner asking a clarification about its own feature or its goal's design: kind clarification, no class, no secrets, nothing it approves; its answer is typed into the planner's pane, and a thread about it is the supervisor's while it is open, which records the owner's answer there. why_asked says the class, its rung and ceiling, and the reasons. The owner's answer (a set) may carry an autonomy direction and a standing rule; an answer equal to the recommendation counts as agreement. stake, urgency, settles and settles_if are the supervisor's rating (a planner gives its own question's first stake and urgency when it asks): it may set them again while the question is open, and they are left out of the hash the owner's answer records, so a new rating never reopens an answered question.",
         "type": "object",
         "properties": {
+          "signals": {
+            "description": "observation-signal@1. The signals this question answers: each a signal key (what signalKeyOf gives: a sensor's triage fingerprint, else the observation's source_key, else kind:subject) or an observation's id (o-…), at most 20; a key is as long as it is, so no entry has a length cap but the line's own. Salience reads it as a record naming the key (salience-settings@1); it grants nothing.",
+            "x-tip": "The signals it answers.",
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
           "from": {
             "type": "string",
             "pattern": "^[a-z]-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$",
@@ -2429,6 +2496,46 @@
         "description": "What the supervisor decided and under what trust: the class and scope, the options it weighed, why, and the authority it acted on, snapshotted when it decided (the class's rung and ceiling, and the owner's answer, default or standing rule it rests on). Acts that carry it out cite it with decision. Trust is earned and lost on decisions: a correction on a decision drops its class to rung 1. The owner, or the supervisor at a retro, sets corrected; the supervisor then sets repaired.",
         "type": "object",
         "properties": {
+          "signals": {
+            "description": "observation-signal@1. The signals this decision answers (a signal-judgment names exactly one key): each a signal key (what signalKeyOf gives: a sensor's triage fingerprint, else the observation's source_key, else kind:subject) or an observation's id (o-…), at most 20; a key is as long as it is, so no entry has a length cap but the line's own. Salience reads it as a record naming the key (salience-settings@1); it grants nothing.",
+            "x-tip": "The signals it answers.",
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "tuning": {
+            "description": "observation-signal@1. On a decision of class signal-tuning: a change to one of the supervisor's salience settings (salience-settings@1), which merge binds to. key is the setting; from and to its whole value before and after; evidence the ids behind the change; from_turn, for the owner's tweak, the owner's turn it carries out.",
+            "x-tip": "The setting it changed, from what to what, and why.",
+            "type": "object",
+            "properties": {
+              "key": { "enum": ["production_sensors", "salience"], "description": "The setting changed." },
+              "from": { "type": "object", "description": "Its whole value before." },
+              "to": { "type": "object", "description": "Its whole value after." },
+              "evidence": { "type": "array", "items": { "type": "string", "pattern": "^[a-z]-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$" }, "description": "The ids of the records behind the change: every one, bounded only by the line's own size." },
+              "from_turn": { "type": "string", "pattern": "^u-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$", "description": "The owner's turn (u-…) this change carries out, for the owner's tweak." }
+            },
+            "required": ["key", "from", "to"],
+            "additionalProperties": false
+          },
+          "judgment": {
+            "description": "observation-signal@1. On a decision of class signal-judgment (signal judge): the supervisor's judgment of one key over the act bar, with signals naming that key and confidence its p. It records a judgment and grants nothing: act still runs the ladder. action is what it would do; class the ladder class of that action; target what it would act on; undoable whether it can be undone; route what the kit routed it to (act, ask, wait, or covered by an id); s the key's salience when judged, 0 to 1; inputs the ids of the items behind s, highest s first, bounded only by the line's own size (a writer that can't fit them all keeps the highest and says so in what).",
+            "x-tip": "What the supervisor judged a strong signal called for, and where it was routed.",
+            "type": "object",
+            "properties": {
+              "action": { "type": "string", "minLength": 1, "maxLength": 500, "description": "What it would do." },
+              "class": { "type": "string", "minLength": 1, "maxLength": 100, "description": "The ladder class of that action." },
+              "target": { "type": "string", "minLength": 1, "maxLength": 200, "description": "What it would act on." },
+              "undoable": { "type": "boolean", "description": "Whether the action can be undone." },
+              "route": { "type": "string", "minLength": 1, "maxLength": 200, "description": "Where the kit routed it: act, ask, wait, or covered by an id." },
+              "s": { "type": "number", "minimum": 0, "maximum": 1, "description": "The key's salience when judged." },
+              "inputs": { "type": "array", "items": { "type": "string", "pattern": "^[a-z]-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$" }, "description": "The ids of the items behind s, highest s first." }
+            },
+            "required": ["action", "class", "target", "undoable", "route", "s", "inputs"],
+            "additionalProperties": false
+          },
           "class": {
             "description": "The kind of decision on the trust ladder.",
             "type": "string"
@@ -2611,6 +2718,16 @@
         "description": "Something the supervisor did (incl. approve-spec, approve-plan, merge-word, and worker-slots, whose planner acts carry the feature's id_block). An act that carries decision did what that decision line decided, and the decision answers for it: the owner corrects the decision, not the act. An act without decision is its own decision (mechanical acts, and every act written before decisions existed). The owner, or the supervisor at a retro, sets corrected; the supervisor then sets repaired. The owner writes acts of four classes only. goal-order (devteam.mjs goal order, from the owner's terminal or the dashboard) is the record of the owner putting the goals in order; its refs are the goals whose priority it set. artifact-publish (devteam.mjs artifact publish|unpublish, which the cloud gateway's confirm page runs) is the record of what the owner made public, with artifact and, for a publish, tree. pane-answer (written when the owner clicks an option, or Esc, on the dashboard's card) is the record of the owner answering a question a tool asked in the supervisor's terminal: what holds the dialog's first line (another account's artifact by its id, never its link), the option chosen, or Escape, the keys sent and the dialog's digest, or that the key may not have landed; on a cloud box, proof holds the gateway's signature for the click. owner-setting (devteam.mjs owner-setting, which the dashboard's Settings page runs on Save) is the owner asking for one of the supervisor's own settings (max_active_tickets, max_active_per_component), with key and value (null is no limit); the supervisor lands it in its settings chore with settings set, whose settings-edit act names the request in for, and on a cloud box proof holds the gateway's signature for the Save. Each is a record, never a call: trust, decisions and corrections leave them out, and only the owner writes those classes.",
         "type": "object",
         "properties": {
+          "signals": {
+            "description": "observation-signal@1. The signals this act answers: each a signal key (what signalKeyOf gives: a sensor's triage fingerprint, else the observation's source_key, else kind:subject) or an observation's id (o-…), at most 20; a key is as long as it is, so no entry has a length cap but the line's own. Salience reads it as a record naming the key (salience-settings@1); it grants nothing.",
+            "x-tip": "The signals it answers.",
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
           "via": {
             "description": "Which computer posted it (kit-74, hub-grant@1 §12): grant:<grant id> when the owner's line came through a grant, a computer's sign-in to the box's hub, as the box's gateway marked the request (x-devteam-grant, hub-grant@1 §11). Only the owner's lines carry it, beside via_label and owner_act; a line without it is the owner's own, as before.",
             "x-tip": "The computer's sign-in it came through, when it came from one.",

@@ -171,6 +171,8 @@ export function tlCardFrame(...a: Parameters<typeof Panel.tlCardFrame>): ReturnT
   return Panel.tlCardFrame(...a);
 }
 
+// kit-1469: the round card opens a round's page through it (index.html's tlGoTo)
+export function tlGoTo(...a: Parameters<typeof Panel.tlGoTo>): ReturnType<typeof Panel.tlGoTo> { return Panel.tlGoTo(...a); }
 export function tlClose(...a: Parameters<typeof Panel.tlClose>): ReturnType<typeof Panel.tlClose> {
   return Panel.tlClose(...a);
 }
