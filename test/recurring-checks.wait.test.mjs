@@ -40,6 +40,9 @@ test('A2b: a check committed to main while wait runs is started', async () => {
     T.g(['push', '-q', 'origin', 'main']);
     T.g(['fetch', '-q', 'origin']);
     await until(() => T.runs('late').length === 1 || W.child.exitCode !== null, 'the new job run');
+    // wait traces the start with its next snapshot, after a cycle's messages and metrics children: on a loaded
+    // runner the run's own line can come first, so the starts are counted once the trace has it (kit-1594)
+    await until(() => W.starts().length >= 1 || W.child.exitCode !== null, 'the start in the trace');
     assert.equal(W.starts().length, 1, JSON.stringify(W.lines().map((l) => l.children)));
     await until(() => T.readLock() === null, 'the runner finished');
   } finally { await W.stop(); T.done(); }
