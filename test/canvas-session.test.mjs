@@ -402,7 +402,11 @@ check('each edit sees the folder\'s images as they are, and goes on when the wor
   assert.equal((await add('i1')).t, 'refused', 'an image not in the folder');
   B.canvas('files', MINIMAL, [png]);
   assert.equal((await add('i1')).t, 'ops', 'once it is there');
-  fs.rmSync(path.join(B.F.old, '.worktrees/chore-canvas-files'), { recursive: true });
+  // Node 24's rmSync can return with part of the tree left when an entry vanishes mid-walk (the server's
+  // own save writes in it): the worktree goes in one step, a rename, then its copy is removed (kit-1464)
+  const wt = path.join(B.F.old, '.worktrees/chore-canvas-files');
+  fs.renameSync(wt, `${wt}.gone`);
+  fs.rmSync(`${wt}.gone`, { recursive: true, force: true });
   assert.equal((await add('i2')).t, 'ops', 'and with the worktree gone');
 });
 
