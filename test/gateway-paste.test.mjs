@@ -61,6 +61,7 @@ each('rules', [
     for (const words of ['/giphy party.gif', '/Users/o/Desktop/notes and chart.pdf']) assert.equal(await p.paste({ files: [SHOT], text: words }), false, `words, not a path to an image: ${words}`);
     assert.equal(await p.paste({ files: [SHOT], text: 'a cat', html: IMG }), false, 'an img\'s alt words as text, beside HTML of that img');
     assert.equal(await p.paste({ files: [SHOT], text: 'https://x.test/a\r\n', html: '<table><tr><td>https://x.test/a</td></tr></table>' }), false, 'a cell holding an address: its HTML has text a reader sees');
+    assert.equal(await p.paste({ files: [SHOT], text: URL1, html: `<p><a href="${URL1}">${URL1}</a></p><span>${IMG}</span>` }), false, 'a link\'s words beside an img: its HTML has text a reader sees');
   }],
 ]);
 

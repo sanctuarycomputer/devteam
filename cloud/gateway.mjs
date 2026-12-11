@@ -4961,6 +4961,8 @@ const termDrop = (uploadMax) => Buffer.from(`<script>(() => {
       const body = new DOMParser().parseFromString(html, 'text/html').body;
       // what a <style>, <script> or <template> holds is never shown
       for (const e of body.querySelectorAll('style, script, template, noscript, title')) e.remove();
+      // a table is a spreadsheet's cells, never the image, even one holding only an <img> (P1, kit-1445's D1 order)
+      if (body.querySelector('table')) return false;
       if (body.textContent.trim()) return false;
     }
     // blanks, and U+FFFC (where a rich text copy had its attachment), name nothing (kit-1583)

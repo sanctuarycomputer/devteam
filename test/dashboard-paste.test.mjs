@@ -167,6 +167,9 @@ const WRAPPED = [
   { name: "an <img>'s alt words as text (HTML of a lone <img alt>)", c: { files: [IMG], text: 'a cat on a mat', html: '<img alt="a cat on a mat" src="https://x.test/a.png">' }, text: true, real: true },
   { name: "a slash word and words ending in an image extension ('/giphy party.gif')", c: { files: [IMG], text: '/giphy party.gif' }, text: true },
   { name: "a path to a PDF with spaces ('/Users/o/Desktop/notes and chart.pdf')", c: { files: [IMG], text: '/Users/o/Desktop/notes and chart.pdf' }, text: true },
+  { name: "a link's words beside an <img>, the address as text (a chat message: its HTML has visible text)", c: { files: [IMG], text: 'https://x.test/p', html: `<p><a href="https://x.test/p">https://x.test/p</a></p><span>${WRAP_IMG}</span>` }, text: true },
+  { name: "an <img> alone in a table's cell, its address as text (a spreadsheet's picture, P1)", c: { files: [IMG], text: 'https://x.test/a.png', html: `<table><tr><td>${WRAP_IMG}</td></tr></table>` }, text: true },
+  { name: "an <img> alone in a table's cell, no text: left to the browser (P1, as on the Terminal page)", c: { files: [IMG], html: `<table><tr><td>${WRAP_IMG}</td></tr></table>` }, text: true },
 ];
 test('text box paste, wrapped images (kit-1583): in an Inbox answer\'s note, an image whose HTML has no visible text, or whose text is only an absolute path to an image, is one pill and one upload, pasted or by a real Ctrl+V; an alt text, a slash word and a path to a PDF stay text', ON, async (t) => {
   const [bname, open, field] = ruleBoxes()[0];
