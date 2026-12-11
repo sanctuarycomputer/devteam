@@ -352,6 +352,9 @@ async function tabPage(t, B, base, w, cookieHost) {
 async function replyPage(t, B) {
   const p = await open(t, B, `http://${B.alpha}/#talk/${B.thread}`, { cookieHost: B.alpha });
   await p.soon(`${DRAWN} && !!document.getElementById('tl-c-text') && document.getElementById('tl-card')?.dataset.key === ${J(B.thread)} && !document.getElementById('tl-card').hidden`, "the thread's card, its reply box drawn");
+  // kit-1481: the panel slides in (transform over --dur) from the moment the card is drawn; a press read mid-slide
+  // lands where Send no longer is (CI run 48855752501: x 1476, past the page's edge). Wait for it to come to rest.
+  await p.soon("getComputedStyle(document.getElementById('threads')).transform === 'none'", 'the panel at rest');
   return p;
 }
 // how long a case is watched after its outcome, for anything more that must not come (a late upload, a second post)
