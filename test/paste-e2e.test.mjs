@@ -566,12 +566,18 @@ const SEND_WATCH = `(() => {
 // What a miss saw, one labelled line each. A page that can't be read says so on each of its lines; the thread's log
 // lines and the dashboard's output (its first 600 and last 2400 characters) are read here, so they still print.
 async function sendMissed(B, p, waited, lines) {
+  // each field is read on its own, so one that throws says why and the rest still print; a page reloaded since the
+  // watch has no __posts or __presses, and says so rather than read as none
   const page = await p.ev(`(() => {
-    const ta = document.getElementById('tl-c-text'), r = document.querySelector('[data-tl-send]')?.getBoundingClientRect();
-    return { posts: window.__posts, presses: window.__presses, send: r ? [r.left, r.top, r.width, r.height].map(Math.round) : null, error: document.getElementById('e-tl')?.textContent ?? null,
-      flashes: [...document.querySelectorAll('.flash')].map((f) => f.textContent.trim()), pills: (ATTACH.get(ta?.closest('.cbox')?.dataset.drop) ?? []).map((x) => ({ name: x.sendName, path: x.path, state: x.state })), words: ta?.value ?? null };
-  })()`).catch((e) => ({ unreadable: `page unreadable: ${e.message}` }));
-  const say = (k) => page.unreadable ?? J(page[k]);
+    const one = (f) => { try { return f(); } catch (e) { return 'unreadable: ' + e.message; } };
+    const ta = document.getElementById('tl-c-text');
+    return { posts: one(() => window.__posts ?? 'watch gone (page reloaded?)'), presses: one(() => window.__presses ?? 'watch gone (page reloaded?)'),
+      send: one(() => { const r = document.querySelector('[data-tl-send]')?.getBoundingClientRect(); return r ? [r.left, r.top, r.width, r.height].map(Math.round) : null; }),
+      error: one(() => document.getElementById('e-tl')?.textContent ?? null), flashes: one(() => [...document.querySelectorAll('.flash')].map((f) => f.textContent.trim())),
+      pills: one(() => (ATTACH.get(ta?.closest('.cbox')?.dataset.drop) ?? []).map((x) => ({ name: x.sendName, path: x.path, state: x.state }))), words: one(() => ta?.value ?? null) };
+  })()`).catch((e) => ({ unreadable: `page unreadable: ${String(e.message).split('\n')[0].slice(0, 200)}` }));
+  // a page that can't be read at all says why once, on the first line
+  const say = (k) => (page.unreadable ? (k === 'posts' ? page.unreadable : 'page unreadable (as above)') : J(page[k]));
   const out = B.dashOut();
   return [
     `no turn of the owner's recorded within 30 s of Send (waited ${waited} ms)`,
