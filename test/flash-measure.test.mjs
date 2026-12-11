@@ -1,6 +1,6 @@
-// The flash bar and the toast in headless Chrome (flash@1, test/contracts/flash.md): on the dashboard
-// and the hub, every bar lines up with its header to the pixel (A5); the zone pushes the page down,
-// takes its own row at 900 px and below, keeps a focused field in place, caps its list, and the toast
+// The flash bar and the toast in headless Chrome (flash@2, test/contracts/flash.md): on the dashboard
+// and the hub, every bar lines up with its header to the pixel (A5); the zone keeps its place, one bar
+// tall when empty (flash@2), takes its own row at 900 px and below, keeps a focused field in place, caps its list, and the toast
 // is the chip the owner chose (A6). One dashboard, with the hub it starts on DEVTEAM_HUB_PORT.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -134,7 +134,7 @@ test('flash A5: on both pages, every bar lines up with its header to the pixel, 
   assert.deepEqual(off, [], 'every bar lines up');
 });
 
-test('flash A6: the zone pushes the page down and covers nothing, sits between the page bar and the nav strip at 720x800, keeps a focused field in place, caps its list at 30vh; the toast is the chip', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 280000 }, async (t) => {
+test('flash A6: the zone keeps its place and covers nothing, sits between the page bar and the nav strip at 720x800, keeps a focused field in place, caps its list at 30vh; the toast is the chip', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 280000 }, async (t) => {
   const { p, dashUrl, hubUrl } = await boot(t);
   const R = (sel) => `(() => { const e = document.querySelector(${JSON.stringify(sel)}); const r = e.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right), h: Math.round(r.height) }; })()`;
   await open(p, dashUrl, DASH_READY);
@@ -271,4 +271,69 @@ test('flash A6: the zone pushes the page down and covers nothing, sits between t
     assert.equal(z.top, hd.bottom, `hub ${w}x${h}: the zone starts under the header`);
     assert.equal(m.top, z.bottom, `hub ${w}x${h}: the frames start where the zone ends`);
   }
+});
+
+// flash@2 (kit-1479): a live zone is one bar tall with no message, a strip in its header's background and blur
+// with a line under it; a zone that isn't live holds no height; a system theme flip recolours the strip (C5)
+test('flash@2: each live zone is one bar, empty, in its header\'s background and blur; a dead zone is 0 tall; a theme flip recolours it', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 280000 }, async (t) => {
+  const { p, dashUrl, hubUrl } = await boot(t);
+  // a zone's height and line, and its background and blur against its header's
+  const STRIP = (zone, head) => `(() => {
+    const z = document.querySelector(${JSON.stringify(zone)}), h = document.querySelector(${JSON.stringify(head)});
+    const zc = getComputedStyle(z), hc = getComputedStyle(h);
+    return { h: Math.round(z.getBoundingClientRect().height), headH: Math.round(h.getBoundingClientRect().height), line: zc.borderBottomWidth, bars: z.querySelectorAll('.flash').length, bg: zc.backgroundColor, headBg: hc.backgroundColor, blur: zc.backdropFilter, headBlur: hc.backdropFilter };
+  })()`;
+  const strip = async (where, zone, head, h = 49) => {
+    const s = await p.ev(STRIP(zone, head));
+    assert.equal(s.bars, 0, `${where}: no message`);
+    assert.equal(s.h, h, `${where}: the zone is one bar tall with no message (${s.h}px)`);
+    assert.equal(s.line, '1px', `${where}: a line under it`);
+    assert.equal(s.bg, s.headBg, `${where}: its background is its header's`);
+    assert.equal(s.blur, s.headBlur, `${where}: its blur is its header's`);
+    return s;
+  };
+  const threads = async (on) => {
+    await p.ev(`(() => { if (document.body.classList.contains('threads-open') !== ${on}) document.getElementById(${JSON.stringify(on ? 'inbox-btn' : 'th-close')}).click(); return true; })()`);
+    await until(() => p.ev(`document.body.classList.contains('threads-open') === ${on}`).catch(() => false), `Threads ${on ? 'open' : 'closed'}`);
+    await p.ev(SETTLE);
+  };
+  await open(p, dashUrl, DASH_READY);
+  await theme(p, 'light');
+  await p.ev("(unflash('*'), true)");
+  for (const [w, h] of [[1440, 900], [720, 800]]) {
+    await size(p, w, h);
+    await p.ev(SETTLE);
+    await strip(`page zone ${w}x${h}`, '#flashes', '.pagebar');
+    assert.equal(await p.ev("getComputedStyle(document.querySelector('.shell')).getPropertyValue('--flash-h').trim()"), '49px', `${w}x${h}: --flash-h is the strip's height`);
+  }
+  // the theme flips: the strip takes the page bar's new background
+  await size(p, 1440, 900);
+  const light = await strip('page zone, light', '#flashes', '.pagebar');
+  await theme(p, 'dark');
+  await p.ev(SETTLE);
+  const dark = await strip('page zone, dark', '#flashes', '.pagebar');
+  assert.notEqual(dark.headBg, light.headBg, 'the page bar\'s background changed with the theme');
+  await theme(p, 'light');
+  await p.ev(SETTLE);
+  // the peek's zone, under the drawer head
+  await p.ev("(location.hash = '#file?path=docs/devteam/project/settings.md', true)");
+  await until(() => p.ev("document.body.classList.contains('peek-open') && !document.getElementById('drawer').hidden").catch(() => false), 'the peek');
+  await p.ev(SETTLE);
+  await strip('peek zone', '#peek-flashes', '#drawer .drawer-head');
+  await p.ev("(location.hash = '#overview', true)");
+  await until(() => p.ev("!document.body.classList.contains('peek-open')").catch(() => false), 'the peek closed');
+  // Threads' zone: live (one bar) at 720 with Threads open, dead (0 tall) at 1440
+  await size(p, 720, 800);
+  await threads(true);
+  await strip('Threads zone 720x800', '#th-flashes', '#threads .threads-head');
+  await size(p, 1440, 900);
+  await p.ev(SETTLE);
+  assert.equal(await p.ev("Math.round(document.getElementById('th-flashes').getBoundingClientRect().height)"), 0, 'Threads zone at 1440: not live, 0 tall');
+  await threads(false);
+  // the hub: the zone is its header row's height, in the header's background
+  await open(p, hubUrl, "document.getElementById('flashes')");
+  await p.ev("(unflash('*'), true)");
+  await p.ev(SETTLE);
+  const s = await p.ev(STRIP('#flashes', 'body > header'));
+  await strip('hub zone', '#flashes', 'body > header', s.headH);
 });
