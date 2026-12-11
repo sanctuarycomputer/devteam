@@ -15724,7 +15724,12 @@ function tlAct(action, body) {
       if (floating && t && TH.t === t.id && !location.hash.startsWith('#talk/')) thGo({ th: TH.th, t: null });
     },
     undo: () => { TL.pend = TL.pend.filter((x) => x !== p); if (status === 'resolved') TL.open = wasOpen; tlRelay(); tlDraw(); },
-    onOk: () => { p.confirmed = true; tlRefresh(); },
+    onOk: () => {
+      p.confirmed = true;
+      tlRefresh();
+      // the one toast a thread card's act gives (the design's Which goes where): Undo is the Reopen button's own act
+      if (status === 'resolved') toast('Thread resolved', { undo: { run: () => { const n = TL.threads.find((x) => x.id === body.id); return tlAct('thread-reopen', { id: body.id, ...(n ? tShown(n) : {}) }); } } });
+    },
     // refused (the note changed): read again, so the card shows the note as it is now; the words stay
     restore: () => { if (action.startsWith('thread-accept')) tlRefresh(); },
     errId: 'tl',
