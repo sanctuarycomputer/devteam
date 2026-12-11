@@ -127,7 +127,9 @@ test('the gap-audit rows off a box', { ...CHROME, timeout: 300000 }, async (t) =
   // the broken card
   assert.deepEqual(await badges(`artifact:${ids.broken}`), ['broken']);
   assert.equal(await p.ev(`${art(ids.broken)}.querySelector('.card-head .badge').matches('.badge.high')`), true);
-  assert.ok((await text(`artifact:${ids.broken}`)).includes('manifest.json: title is missing'), 'its error');
+  // its error is an error flash, not a red line on the card (kit-733)
+  assert.ok(!(await text(`artifact:${ids.broken}`)).includes('manifest.json: title is missing'), 'no red line on the card');
+  assert.match(await p.ev(`flashState().list().find((e) => e.key === ${JSON.stringify(`library:${ids.broken}`)})?.detail ?? ''`), /manifest\.json: title is missing/, 'its error, flashed');
   // each link: kind badge, id, location, for, notes
   for (const l of patch.library.links) {
     const id = `link:${l.id}`;
