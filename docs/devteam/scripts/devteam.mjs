@@ -35570,13 +35570,54 @@ function claimRestart(name, budget, now = Date.now()) {
     });
   } catch { return null; }
 }
+// The Claude account each session's conversation began under (kit-1486): Claude Code won't continue
+// a conversation begun under another account without an account choice (its "This session belongs
+// to another account" dialog), which no agent makes. So the tick starts such a session fresh rather
+// than resume it. One file a session in run/session-account/, written by every fresh launch;
+// machine-local, like accounts.json. Unknown (no file, no cswap) is never "differs".
+const launchAccount = {
+  dir: runPath('session-account'),
+  file(name) { return path.join(this.dir, `${name}.json`); },
+  of(name) {
+    try { const o = JSON.parse(readText(this.file(name)) ?? 'null'); return o && typeof o === 'object' && typeof o.account === 'string' && o.account ? o.account : null; } catch { return null; }
+  },
+  differs(name, active) {
+    if (typeof active !== 'string' || !active) return false;
+    const was = this.of(name);
+    return !!was && was !== active;
+  },
+  // Claude Code's login-changed stop as the pane's last word, with nothing typed: loginChangedStop's
+  // own guards, less its typing lock and the owner's floor, which guard a typed prompt (nothing is
+  // typed for a fresh start). Its own copy of loginChangedStop's stopHead.
+  loginStopped(raw) {
+    const stopHead = /^\s*(?:[⎿⏺●■✖!]\s*)?Automatic continue stopped · your login changed\b/;
+    const at = raw.findLastIndex((l) => !PANE_CODE.test(l.trim()) && stopHead.test(l));
+    if (at === -1) return false;
+    if (raw.slice(at + 1).map((l) => l.trim()).some((l) => /^[⏺●⎿]/.test(l))) return false;
+    if (paneDraftIn(raw) !== '') return false;
+    const [, promptRe] = PANE_WAITS.find(([k]) => k === 'prompt');
+    return !raw.map((l) => l.trim()).some((l) => PANE_BUSY.test(l) || promptRe.test(l) || PANE_TRUST.test(l) || /Enter to confirm/.test(l) || LIMIT_MENU.test(l));
+  },
+  // Written by temp file and rename; null removes it (a fresh launch with no account known).
+  note(name, account) {
+    const f = this.file(name);
+    try {
+      if (!account) { fs.rmSync(f, { force: true }); return; }
+      fs.mkdirSync(this.dir, { recursive: true });
+      fs.writeFileSync(`${f}.${process.pid}`, JSON.stringify({ account, at: new Date().toISOString() }));
+      fs.renameSync(`${f}.${process.pid}`, f);
+    } catch (e) { warn(`the account record of ${name}: ${e?.message ?? e}`); }
+  },
+};
 // `worker|planner <id> --resume <flag>` (or `responder --resume`, with no flag), as the supervisor, but not from its pane: rememberSupervisorPane
 // needs both markers, and TMUX stays so the child talks to this tmux server. Its worktree_setup is
 // given DEVTEAM_SETUP_DEADLINE, 5 s before the child's own SIGKILL, or the one this process was
 // given if that is still ahead and earlier (one handed down is never moved later; a past one is ignored).
-function relaunchChild(launch, flag, budget) {
+function relaunchChild(launch, flag, budget, extra = {}) {
   const env = { ...process.env, DEVTEAM_ROLE: 'supervisor' };
-  for (const k of ['TMUX_PANE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE']) delete env[k];
+  for (const k of ['TMUX_PANE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_ACCOUNT_NOW', 'DEVTEAM_FRESH_WHY']) delete env[k];
+  // what the tick tells the child (kit-1486: the account now, why it starts fresh)
+  for (const [k, v] of Object.entries(extra)) if (v != null && v !== '') env[k] = String(v);
   const now = Date.now();
   const own = process.env.DEVTEAM_SETUP_DEADLINE ? Number(process.env.DEVTEAM_SETUP_DEADLINE) : NaN;
   const mine = now + budget - 5000;
@@ -35629,9 +35670,33 @@ function loginChangedStop(target, name, budget, ours) {
 // would, in a fresh process on the active account, continuing the same conversation. makeSession
 // replaces the old process itself, after everything that can refuse, and no key is sent to it.
 // (A session stopped by a login change is another matter: loginChangedStop, above.)
-function restartPane(name, launch, budget) {
+function restartPane(name, launch, budget, active) {
   const { target, problem } = resolvePane(tmuxTarget(name));
   if (problem || !target) return null;
+  // kit-1486: a session at Claude Code's other-account dialog, or one whose conversation began under
+  // another account (launchAccount) stopped at its limit or by a login change, is started fresh on
+  // its worktree: resumed or prompted, it would only meet that dialog, which no agent answers.
+  // One pane, no person at it, and the kit's own launch; nothing is typed, and the caps are shared.
+  let fresh = null;
+  if ((sh('tmux', ['list-panes', '-t', target, '-F', '#{pane_id}']) ?? '').split('\n').filter(Boolean).length === 1 && !clientActiveOn(target)) {
+    const bottom = paneBottom(target);
+    if (otherAccountDialog(bottom)) fresh = 'dialog';
+    else if (launchAccount.differs(name, active) && (paneStoppedAtLimit(target) || launchAccount.loginStopped(bottom))) fresh = 'began-under';
+    if (fresh && !launchedByKit(target, name, launch[0])) fresh = null;
+  }
+  if (fresh) {
+    const now = Date.now();
+    const verdict = claimRestart(name, budget, now);
+    if (verdict !== 'go') return verdict;
+    const r = relaunchChild(launch, ['--replace-agent', '--fresh'], budget, { DEVTEAM_ACCOUNT_NOW: active, DEVTEAM_FRESH_WHY: fresh });
+    if (r.status === setupSlots.SLOT_WAIT) { releaseRestart(name, now); return 'slot-held'; }
+    const ok = r.status === 0;
+    const why = (r.stderr || r.error?.message || `exit ${r.status}`).trim().slice(0, 200);
+    const was = fresh === 'dialog' ? "stopped at Claude Code's other-account dialog" : 'whose conversation began under another account';
+    appendLog({ type: 'observation', source: 'pane', kind: 'other-account-restarted', subject: name, detail: ok ? `a session ${was} was started fresh on its worktree, unanswered` : `a session ${was} could not be started fresh: ${why}`, detector: 'pane', source_key: `other-account-restarted ${name} ${now}` });
+    if (!ok) out(`could not start ${name} fresh: ${why}`);
+    return ok ? `fresh-${fresh}` : 'failed';
+  }
   // the stop can sit under an old limit banner: it is the newer state, so a prompt, not a relaunch
   const login = loginChangedStop(target, name, budget, () => launchedByKit(target, name, launch[0]));
   if (login !== false) return login;
@@ -41802,6 +41867,8 @@ function cmdAccountsTick() {
   let supervisorRefused = null;
   // sessions sent a prompt after a login change (loginChangedStop), not restarted: in resumed too
   const continued = new Set();
+  // started fresh at another account's dialog, or begun under another account (kit-1486): name to why
+  const freshWhy = new Map();
   // only the kit's own sessions, and only those it would launch now: a held one stays as it is
   const launchOf = (name) => (name.startsWith('plan-') ? ['planner', name.slice('plan-'.length)] : tickets().has(name) ? ['worker', name] : null);
   // a ticket's held field holds it too: nothing runs for a held ticket
@@ -41855,15 +41922,17 @@ function cmdAccountsTick() {
         for (const { name } of ourWindows(tmuxSession())) {
           const launch = launchOf(name);
           if (!launch || held(name)) continue;
-          const did = restartPane(name, launch, budget());
+          const did = restartPane(name, launch, budget(), state.active);
           if (did === 'gave-up') state.restart_gave_up.push(name);
           else if (did === 'slot-held') state.slot_held += 1;
           else if (did) tries += 1;
-          if (did === 'restarted' || did === 'continued') state.resumed.push(name);
+          // a fresh start is booked as a restart: no held line is flushed into it while it comes up
+          if (did === 'fresh-dialog' || did === 'fresh-began-under') freshWhy.set(name, did === 'fresh-dialog' ? "it was stopped at another account's dialog" : 'its conversation began under another account');
+          if (did === 'restarted' || did === 'continued' || freshWhy.has(name)) state.resumed.push(name);
           if (did === 'continued') continued.add(name);
         }
       }
-      for (const w of state.resumed) out(continued.has(w) ? `continued ${w}: its login changed while it was stopped` : `restarted ${w}: it had stopped at a usage limit`);
+      for (const w of state.resumed) out(freshWhy.has(w) ? `started ${w} fresh: ${freshWhy.get(w)}` : continued.has(w) ? `continued ${w}: its login changed while it was stopped` : `restarted ${w}: it had stopped at a usage limit`);
     }
   }
   // After a dead machine, with or without cswap. Not onto an account known to be full: the session
@@ -47773,6 +47842,11 @@ function makeSession(role) {
   // all, so it can never type into a live agent. Decided under the launch lock below.
   const ifGone = !!flags['if-gone'] && !!flags.resume;
   if (flags['if-gone'] && !flags.resume) die('--if-gone goes with --resume');
+  // accounts-tick's fresh start of a session it can't resume (kit-1486): at Claude Code's
+  // other-account dialog, or begun under another account; its why in DEVTEAM_FRESH_WHY
+  const freshStart = !!flags.fresh;
+  if (freshStart && !replaceAgent && !ifGone) die('--fresh goes with --replace-agent or --if-gone');
+  const freshAtDialog = freshStart && process.env.DEVTEAM_FRESH_WHY === 'dialog';
   const id = positional[0] ?? die(`usage: ${role} <${role === 'worker' ? 'ticket-id' : 'feature'}> [--resume] [--force]`);
   if (repoRoot !== mainRoot) die(`run this from the main checkout (${mainRoot})`);
   if (role === 'worker' && !tickets().has(id)) die(`no ticket ${id} (devteam.mjs ticket show ${id})`);
@@ -48073,6 +48147,8 @@ function makeSession(role) {
     warn(`no ${role} session to resume for ${name}: its worktree was just made here, so the agent has no earlier session in it (a new machine, or the worktree was removed); starting it fresh with agent_command${handoffFor(name) ? ' and its handoff note' : ''} instead`);
     resume = false;
   }
+  // a fresh start, after every refusal and setup of the resume it is part of
+  if (freshStart) resume = false;
   seedWorktree(wt, { repo: R, session: true });
   // the relaunch's deadline is the setup's alone: no tmux server, window or agent started below inherits it
   delete process.env.DEVTEAM_SETUP_DEADLINE;
@@ -48093,7 +48169,9 @@ function makeSession(role) {
   const text = `${promptFor(role, id, R)}${held ? ` ${idBlockText(held)}` : ''}`;
   const handoff = handoffBlock(name);
   const previews = previewsBlock(name);
-  fs.writeFileSync(promptFile, `${text}${handoff ? `\n\n${handoff}` : ''}${previews ? `\n\n${previews}` : ''}${links ? `\n\n${links}` : ''}${arts ? `\n\n${arts}` : ''}${knowledge ? `\n\n${knowledge}` : ''}\n`);
+  const thing = role === 'worker' ? 'ticket' : 'plan';
+  const freshNote = !freshStart ? null : `${freshAtDialog ? `Your last session on this ${thing} stopped at Claude Code's "This session belongs to another account" dialog, which no agent answers, so the kit ended it and started you fresh.` : `Your last session on this ${thing} began under another Claude account than the machine's now, which Claude Code won't continue without an account choice no agent makes, so the kit started you fresh.`} Your worktree, branch and records are as it left them: catch up from them, the log and your messages, and carry on.`;
+  fs.writeFileSync(promptFile, `${text}${handoff ? `\n\n${handoff}` : ''}${freshNote ? `\n\n${freshNote}` : ''}${previews ? `\n\n${previews}` : ''}${links ? `\n\n${links}` : ''}${arts ? `\n\n${arts}` : ''}${knowledge ? `\n\n${knowledge}` : ''}\n`);
   // One step under a lock per session, the look at the window through the act that records the
   // launch, so two launches of one session at the same moment can't both type into it: whichever
   // comes second finds the first's window and leaves it alone. withLock clears a lock older than
@@ -48129,7 +48207,15 @@ function makeSession(role) {
     const env = `export DEVTEAM_HOME=${shq(mainRoot)} DEVTEAM_RUN='${runDir}' DEVTEAM_ROLE='${role}' ${role === 'worker' ? `DEVTEAM_TICKET='${id}'` : `DEVTEAM_FEATURE='${id}'`}`;
     if (replaceAgent) {
       // worktree_setup can take minutes: the owner may have quit the agent and started something since
-      if (resolvePane(target).problem || !paneStoppedAtLimit(target)) refuse(`--replace-agent: ${shown} no longer shows a limit stop; left as it is`);
+      // a fresh start's stop: still the dialog, a limit stop or the login-changed stop (kit-1486)
+      const stillStopped = () => {
+        if (paneStoppedAtLimit(target)) return true;
+        if ((sh('tmux', ['list-panes', '-t', target, '-F', '#{pane_id}']) ?? '').split('\n').filter(Boolean).length !== 1 || clientActiveOn(target)) return false;
+        const bottom = paneBottom(target);
+        return !!otherAccountDialog(bottom) || launchAccount.loginStopped(bottom);
+      };
+      if (freshStart && (resolvePane(target).problem || !stillStopped())) refuse(`--replace-agent: ${shown} no longer shows the stop it was restarted for; left as it is`);
+      if (!freshStart && (resolvePane(target).problem || !paneStoppedAtLimit(target))) refuse(`--replace-agent: ${shown} no longer shows a limit stop; left as it is`);
       const failed = replacePaneProcess(target, wt);
       if (failed) refuse(failed);
     }
@@ -48160,7 +48246,9 @@ function makeSession(role) {
     if (role === 'worker' && !resume) appendLog({ type: 'phase', from: null, to: 'starting', note: `started in ${shown}` }, id);
     // a planner parked by a park is running again
     if (role === 'planner' && lastPhaseOf(name)?.to === 'parked') appendLog({ type: 'phase', from: 'parked', to: 'starting', note: `started in ${shown}` }, name);
-    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}${compact ? `, with a ${compact}-token compact window` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, compact_window: compactSet ? compact : undefined, for: autoFor }, 'supervisor');
+    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${freshStart ? `, started fresh: ${freshAtDialog ? "its conversation stopped at another account's dialog" : 'its conversation began under another account'}` : ''}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}${compact ? `, with a ${compact}-token compact window` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, compact_window: compactSet ? compact : undefined, for: autoFor }, 'supervisor');
+    // the account this conversation begins under (kit-1486): the tick's, else cswap's active one, else unknown
+    if (!resume) launchAccount.note(name, process.env.DEVTEAM_ACCOUNT_NOW || accountsState()?.active || null);
     out(`${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown} at ${wt}${block ? `; ticket numbers ${padNN(block.from)}-${padNN(block.to)} reserved` : ''}`);
     });
   } catch (e) {
