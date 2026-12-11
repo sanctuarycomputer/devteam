@@ -250,6 +250,8 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
 
   await sub('V11: the card\'s Send carries the one-thread card\'s Send id: a reply the server took before the network failed, sent again, adds no second turn', async () => {
     const V = await tabOf(R01(), '#library?th=threads');
+    // every toast the page shows, in order
+    await V.p.ev(`(window.__toasts = [], toastState().on(() => { const c = toastState().current(); if (c) window.__toasts.push(c.text); }), true)`);
     // the first reply reaches the server, which takes it; its answer is lost on the way back
     await V.p.ev(`(() => { const f = window.fetch; let n = 0; window.fetch = async (u, o) => { const r = await f(u, o); if (String(u).endsWith('/api/thread-say') && ++n === 1) throw new TypeError('Failed to fetch'); return r; }; return true; })()`);
     await V.soon(`!!document.querySelector('[data-nr-row="${KEY_M}"]')`, 'setup: the round\'s row');
@@ -261,8 +263,9 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     await V.p.click(`${card} [data-nr-send="${N.plans}"]`);
     await V.soon(`${says}.length === 1 && SAVING === 0 && document.querySelector('${box}')?.value === ${J(words)}`, 'setup: the first Send failed, its words back in the box');
     const why = 'Not saved: could not send: Failed to fetch';
-    await V.settle(`${text('#e-nr')} === ${J(why)}`, 4000);
-    assert.equal(await V.p.ev(`(NR.pressed = null, NR.html = '', nrDraw(), ${text('#e-nr')})`), why, 'the card says why the Send failed, and keeps saying it when it redraws');
+    const said = `[flashState().list().filter((x) => x.key === ${J(`press:tl:${N.plans}`)}).map((x) => x.text), ${text('#e-nr')}]`;
+    await V.settle(`${said}[0].length > 0`, 4000);
+    assert.deepEqual(await V.p.ev(said), [[why], ''], 'the refused Send is said once, as its error flash, and not again in the card');
     // the next read shows the turn the server took, before the Send again
     await V.p.ev('tlRefresh()');
     await V.soon(`(TL.raw.find((x) => x.id === ${J(N.plans)})?.turns ?? []).some((u) => u.by === 'owner' && u.text === ${J(words)})`, 'setup: the read shows the turn taken');
@@ -291,6 +294,8 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     await V.soon(`${says}.length === 4 && SAVING === 0`, 'setup: the other words answered');
     const third = await V.p.ev(`${says}[3].body.client`);
     assert.ok(/^c-[0-9a-f]{32}$/.test(third) && third !== ids[0], `other words carry a new id: ${J(third)}`);
+    // three Sends taken, none toasting Saved: the card's turn says it
+    assert.deepEqual(await V.p.ev('window.__toasts.filter((x) => x === \'Saved\')'), [], 'the card\'s Sends toast nothing: their turns show them taken');
     // the server refuses an id as used for other words: the same words sent again carry a new one
     const used = '--client c-0: this Send id was already used for other words or another question picked (u-1 in t-1); nothing new was written';
     await V.soon(`document.querySelector('${box}')?.value === ''`, 'setup: the box emptied');

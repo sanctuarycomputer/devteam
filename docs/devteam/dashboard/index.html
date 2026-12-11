@@ -10354,7 +10354,7 @@ function nrDraw() {
   if (c.querySelector('[data-nr-accept]') || r.notes.some((t) => t.status === 'resolved')) avStep.watch();
 }
 // A reply, Resolve or the like on one item's thread, as the one card's tlAct does it (the owner's press laid over the
-// threads until a read shows it), its refusal said in the card
+// threads until a read shows it), its refusal press's one error flash and its success said by the card (no Saved toast)
 function nrAct(action, body) {
   // a reply's box: emptied once the reply is taken (its turn shows), its words back if the server refuses it
   const box = () => document.querySelector(`#nr-card textarea[data-nr-text="${CSS.escape(body.id)}"]`);
@@ -10372,10 +10372,11 @@ function nrAct(action, body) {
     // fewer of the words before it, so it lands with that turn and is never shown twice
     onOk: (out) => { p.confirmed = true; if (p.turn && /(^|\n)already taken: /.test(String(out?.out ?? ''))) p.had = Math.max(0, p.had - 1); tlRefresh(); },
     // the server refused the Send id as used for other words: the next Send makes a new one (tlSend's onError); the
-    // refusal kept in NR.err, drawn with the card (press would write it into #e-nr, which the card's next redraw replaces)
-    onError: (error) => { if (/this Send id was already used/.test(String(error))) NR.retry = null; NR.err = `Not saved: ${error}`; nrDraw(); },
+    // refusal itself is press's error flash, as tlSend's is (NR.err is only the card's own too-long line)
+    onError: (error) => { if (/this Send id was already used/.test(String(error))) NR.retry = null; },
     restore: () => { if (action.startsWith('thread-accept')) tlRefresh(); },
     errId: 'nr',
+    saved: false,
   });
 }
 // A press in the card holds its redraw until the click it is half of has landed (the layer's TL.pressed is only the
