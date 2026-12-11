@@ -71,6 +71,10 @@ test('clicks open the viewer, links a new tab', { ...CHROME, timeout: 300000 }, 
   await soon(`location.hash === ${JSON.stringify(PV_P)} && !document.getElementById('artifact-view').hidden`, 'the preview in the viewer');
   const nav = await p.send('Page.getNavigationHistory');
   assert.deepEqual([nav.currentIndex, nav.entries.length], [i0 + 1, i0 + 2], "the title's own entry, none from the rewrite");
+  // the preview's note is a flash above the viewer (kit-739), whose bar slides in and moves the viewer down: let it go and
+  // let the viewer stand still before aiming at its close
+  await p.ev("(unflash('viewer:*'), true)");
+  await soon("(async () => { const top = () => document.getElementById('artifact-view').getBoundingClientRect().top; const a = top(); await new Promise((r) => setTimeout(r, 300)); return top() === a; })()", 'the viewer settled');
   await p.click('#av-close');
   await soon("document.getElementById('artifact-view').hidden && location.hash.startsWith('#library')", 'closed');
   await p.click(`[data-lib-id="review:${ids.reviewQ}"] .lib-title`);
