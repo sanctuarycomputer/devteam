@@ -313,7 +313,11 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
       const end = Date.now() + 5000;
       let got = null;
       while (!(got = await p.ev('TL.draft?.subject ?? null')) && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
-      if (got && (await p.ev(want))) return;
+      if (got && (await p.ev(want))) {
+        // the jolt's two presses are its forced misses: one that drafts the card means the miss no longer happens
+        assert.ok(!jolt || i >= 2, `the jolt's press ${i + 1} drafted the card: the miss it forces no longer happens`);
+        return;
+      }
       drew.push(got);
       if (i + 1 >= (jolt ? 5 : 3)) assert.fail(`the Shift+click on ${sel} drafted no thread on it (pressed ${i + 1} times; each drafted: ${J(drew)})`);
       if (got) await p.ev('tlClose(); void 0');
