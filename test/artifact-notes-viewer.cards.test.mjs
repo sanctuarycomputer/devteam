@@ -171,7 +171,7 @@ test('the viewer: Hand over, the stepper, the cards, the picture and Show me (pa
     await V.p.ev(`(window.__reread = 0, window.__real = tlRefresh, tlRefresh = (...a) => { if (/restore/.test(new Error().stack)) window.__reread++; return window.__real(...a); }, true)`);
     await counts(V, '#tl-card [data-tl-accept]', `window.__posts.some((x) => x.action === 'thread-accept-addressed')`, 'Resolve posted');
     assert.deepEqual(await V.p.ev(`window.__posts.filter((x) => x.action === 'thread-accept-addressed').map((x) => x.body)`), [{ id: N.trial, at: AT }], 'the at as drawn');
-    assert.ok(await V.settle(`${text('#e-tl')} === 'Not saved: The note changed; read it again'`, 4000), 'the refusal shown');
+    assert.ok(await V.settle(`flashState().list().find((x) => x.key === ${J(`press:tl:${N.trial}`)})?.text === 'Not saved: The note changed; read it again'`, 4000), 'the refusal shown');
     assert.ok(await V.settle(`${text('#tl-card .tl-addr .tx')} === 'Now the button is green too'`, 3000), 'the card re-read and redrawn with the new note');
     assert.equal(await V.p.ev('window.__reread'), 1, 'the card re-read and redrawn: the refusal reads the threads');
   });

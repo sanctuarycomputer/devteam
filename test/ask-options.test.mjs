@@ -12,7 +12,7 @@ import { threadsFixture } from './lib/kit.mjs';
 test('ask refuses joined choices and one-choice decisions; separate values and JSON arrays work', () => {
   const F = threadsFixture('ask-options');
   try {
-    const ask = (extra, kind = 'owner-decision') => spawnSync(process.execPath, [path.join(F.old, 'docs/devteam/scripts/devteam.mjs'), 'ask', '--kind', kind, '--goal', F.goal, '--question', 'Can I merge #12 so the check passes?', '--recommendation', 'yes', ...extra], { cwd: F.old, env: F.env(F.SUP), encoding: 'utf8' });
+    const ask = (extra, kind = 'owner-decision') => spawnSync(process.execPath, [path.join(F.old, 'docs/devteam/scripts/devteam.mjs'), 'ask', '--kind', kind, '--goal', F.goal, '--question', 'Can I merge #12 so the check passes?', ...(kind === 'owner-action' ? [] : ['--recommendation', 'yes']), ...extra], { cwd: F.old, env: F.env(F.SUP), encoding: 'utf8' });
     const refused = (r, re) => { assert.notEqual(r.status, 0, r.stdout); assert.match(r.stderr, re); };
     refused(ask(['--options', 'yes|no']), /--options takes each choice as its own value: --options "yes" "no"/);
     refused(ask(['--options', 'yes,no']), /--options takes each choice as its own value: --options "yes" "no"/);
