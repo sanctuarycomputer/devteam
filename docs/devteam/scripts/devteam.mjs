@@ -35737,7 +35737,7 @@ function suspendable(name, role, idleMs, now = Date.now()) {
   if ((sh('tmux', ['list-windows', '-t', `=${tmuxSession()}`, '-F', '#{window_id}']) ?? '').split('\n').filter(Boolean).length < 2) return null;
   if (clientActiveOn(target) || ownerLineOpen(target, { release: false }) || heldPending(suspendedHeldKey(name))) return null;
   if ((restartTimes(now)[name] ?? []).length >= RESTART_MAX - 1) return null;
-  if (!paneIdleAtPrompt(target) || paneAgentChildren(target) !== 0) return null;
+  if (!paneIdleAtPrompt(target) || paneAgentChildren(target) !== 0 || agentOwnWork(target)) return null;
   return { target, waits, idle_ms: idle };
 }
 // Suspend one: under its launch lock (no launch of it runs beside this) and its pane's typing lock
@@ -35751,7 +35751,7 @@ function suspendSession(name, role, { target, waits }, idleMs) {
         const idle = Date.now() - windowActivityMs(target);
         // a line the kit typed lately, even one the pane hasn't echoed yet, means it is spoken to:
         // its window stays, and the line with it
-        if (!(idle >= idleMs) || !(Date.now() - lastTypedMs(target) >= idleMs) || heldPending(suspendedHeldKey(name)) || !paneIdleAtPrompt(target) || paneAgentChildren(target) !== 0) return false;
+        if (!(idle >= idleMs) || !(Date.now() - lastTypedMs(target) >= idleMs) || heldPending(suspendedHeldKey(name)) || !paneIdleAtPrompt(target) || paneAgentChildren(target) !== 0 || agentOwnWork(target)) return false;
         // one already suspended whose window would not close gets no second line, only the close
         if (!sessionSuspended(name)) appendLog({ type: 'act', class: 'worker-slots', what: `suspended ${role} ${name}: idle at its prompt for ${Math.round(idle / 60000)} min, waiting on ${waits}; a line sent to it resumes it`, refs: [role === 'worker' ? name : `plan/${name.slice('plan-'.length)}`], reversible: true }, 'supervisor');
         return !!tmux(['kill-window', '-t', tmuxTarget(name)]);
@@ -36180,7 +36180,57 @@ function stdioServer(pid) {
 // kit-1261), read as suspend reads them (paneIdleAtPrompt's PANE_SHELL, paneAgentChildren). Not
 // counted for sure is not idle.
 function agentOwnWork(target) {
-  if (paneScreen(target).some((l) => PANE_SHELL.test(l.trim()))) return 'its pane shows a background shell running';
+  const screen = paneScreen(target);
+  if (screen.some((l) => PANE_SHELL.test(l.trim()))) return 'its pane shows a background shell running';
+  // kit-1273: Claude Code's background subagents run inside its own process, with no child while they
+  // wait on the API. Its screen says so once its turn is over ("✻ Waiting for 1 background agent to
+  // finish"), and its records do: ~/.claude/sessions/<pid>.json (its session id and folder, trusted only
+  // when its procStart is this process's), then that session's subagents/agent-<id>.meta.json, one
+  // running while its meta has no finished, its transcript written since the session started and not
+  // ending on a stop (TaskStop leaves the meta unfinished). Codex, OpenCode, or no record: nothing more
+  // is read, and the answer is as before.
+  if (screen.some((l) => /^\W*Waiting for \d+ background agents? to finish\b/.test(l.trim()))) return 'its pane shows a background agent running';
+  const subagents = (() => {
+    try {
+      if (process.platform !== 'linux') return 0;
+      let pid = Number(sh('tmux', ['display-message', '-p', '-t', target, '#{pane_pid}']));
+      if (!Number.isInteger(pid) || pid <= 1) return 0;
+      let args = processInfo(pid)?.args ?? [];
+      if (SHELLS.has(path.basename(args[0] ?? '').replace(/^-/, ''))) {
+        const kids = (sh('pgrep', ['-P', String(pid)]) ?? '').split('\n').filter(Boolean);
+        if (kids.length !== 1) return 0;
+        pid = Number(kids[0]);
+        args = processInfo(pid)?.args ?? [];
+      }
+      if (args.slice(0, 2).some((a) => /(?:^|\/)(codex|opencode)(?:\.[cm]?js)?$/.test(a))) return 0;
+      // its records are under the config folder the agent itself was started with: its CLAUDE_CONFIG_DIR,
+      // else its HOME's .claude; an environment that can't be read leaves the kit's own
+      const envs = processInfo(pid)?.env ?? [];
+      const own = (k) => envs.find((e) => e.startsWith(`${k}=`))?.slice(k.length + 1);
+      const cfg = own('CLAUDE_CONFIG_DIR') || (envs.length ? path.join(own('HOME') || os.homedir(), '.claude') : process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'));
+      const rec = readJson(path.join(cfg, 'sessions', `${pid}.json`));
+      const start = processStart(pid);
+      if (rec?.pid !== pid || !start || String(rec.procStart) !== String(start) || !/^[\w-]+$/.test(String(rec.sessionId)) || typeof rec.cwd !== 'string' || !Number.isFinite(rec.startedAt)) return 0;
+      const dir = path.join(cfg, 'projects', rec.cwd.replace(/[^a-zA-Z0-9]/g, '-'), rec.sessionId, 'subagents');
+      let n = 0;
+      for (const f of fs.readdirSync(dir).filter((x) => /^agent-[\w-]+\.meta\.json$/.test(x))) {
+        try {
+          if (readJson(path.join(dir, f))?.finished === true) continue;
+          const file = path.join(dir, f.replace(/\.meta\.json$/, '.jsonl'));
+          const fd = fs.openSync(file, 'r');
+          let tail;
+          try { const st = fs.fstatSync(fd); if (!(st.mtimeMs >= rec.startedAt)) continue; const len = Math.min(st.size, 4096); const b = Buffer.alloc(len); tail = b.toString('utf8', 0, fs.readSync(fd, b, 0, len, st.size - len)); } finally { fs.closeSync(fd); }
+          const last = tail.split('\n').filter((l) => l.trim()).pop() ?? '';
+          let stopped = false;
+          // a stop between tool calls or during one: "[Request interrupted by user]", "… for tool use]"
+          try { const o = JSON.parse(last); const c = o.message?.content; stopped = o.type === 'user' && (typeof c === 'string' ? [c] : Array.isArray(c) ? c.map((x) => x?.text) : []).some((x) => typeof x === 'string' && x.startsWith('[Request interrupted by user')); } catch {}
+          if (!stopped) n++;
+        } catch {}
+      }
+      return n;
+    } catch { return 0; }
+  })();
+  if (subagents) return `its agent still runs ${subagents} background agent${subagents === 1 ? '' : 's'}`;
   const kids = paneAgentChildren(target, { pids: true });
   if (kids === null) return `could not count the processes its agent runs in ${target}`;
   const servers = kids.map(stdioServer);
