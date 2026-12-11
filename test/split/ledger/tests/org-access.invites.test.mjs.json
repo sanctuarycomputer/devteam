@@ -1,6 +1,6 @@
 {
   "file": "test/org-access.invites.test.mjs",
-  "ticket": "kit-1021-hub-gateway-tree",
-  "sha256": "64143914acef79404fc491cf327b322829c658608082f42ed85a4585640d67a6",
-  "source_sha256": "83256ca2ddac40f28796dccd09e3a238cf8916c6677a0250055b6eb96fc3b354"
+  "ticket": "kit-1532-hardening-leftovers",
+  "sha256": "ac9de706680b09ee167534ed76594bbcc1b274de79aaf254c9dc5cb6a9fce8de",
+  "source_sha256": "eef06ed52a6b218e6e7822483df56fad0070596546a3a65800f5e5429a152740"
 }
