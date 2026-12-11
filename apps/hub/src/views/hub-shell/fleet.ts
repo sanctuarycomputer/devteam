@@ -4,7 +4,8 @@
 // whether a message is that answer is the lib's (C1-C4); nothing else is listened to.
 import { hubShellState as hs } from './state';
 import { paintOverview } from '../hub-overview';
-import { frameFor, frameRefused } from './panes';
+import { frameFor, frameRefused, keyOf } from './panes';
+import { type FlashOptions, flash, unflash } from '@shared/flash/flash';
 import { draw } from './boot';
 import { nonceOf } from '../../lib/hub-shell-box';
 import { takeFleetDone, type FleetAnswer, type FleetWait } from '../../lib/hub-shell-frames';
@@ -64,13 +65,22 @@ export async function fleetAsk(it: Loose, mode: string, all = false): Promise<Fl
 }
 export async function setFleet(roots: string[], mode: string) {
   const words: Record<string, string> = { park: 'Parking…', drain: 'Draining…', run: 'Resuming…' };
-  for (const r of roots) hs.fleetBusy.set(r, { asking: words[mode] });
+  for (const r of roots) { hs.fleetBusy.set(r, { asking: words[mode] }); const it = hs.items.get(r); unflash(`fleet:${it ? keyOf(it) : r}`); }
   paintOverview();
+  const refusals: FlashOptions[] = [];
   await Promise.all(roots.map(async (r) => {
     const it = hs.items.get(r);
     const res = it ? await fleetAsk(it, mode, roots.length > 1) : { ok: false, error: 'gone' };
-    if (res.ok) { hs.fleetBusy.delete(r); hs.fleetSet.set(r, { mode, until: Date.now() + 30000 }); } else hs.fleetBusy.set(r, { error: res.error ?? 'it didn\'t work' });
+    const key = `fleet:${it ? keyOf(it) : r}`;
+    if (res.ok) { hs.fleetBusy.delete(r); hs.fleetSet.set(r, { mode, until: Date.now() + 30000 }); unflash(key); } else {
+      const error = res.error ?? 'it didn\'t work';
+      hs.fleetBusy.set(r, { error });
+      refusals.push({ key, tone: 'error', text: `${it ? it.x.name : r}: ${error}`, clears: 'sticky' });
+    }
   }));
   await draw();
   paintOverview();
+  // the refusals show once the switch is drawn free again (post clears its busy in the same turn), so a
+  // press on what the flash names lands on a live button
+  for (const f of refusals) flash(f);
 }

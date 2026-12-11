@@ -10,16 +10,18 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
-import { canDrive } from './lib/chrome.mjs';
+import { ecKeys } from './lib/jwk.mjs';
+import { canDrive, openChrome } from './lib/chrome.mjs';
 import { until, PORTS } from './lib/kit.mjs';
-import { PAGE, tmp, sleep, site, a, kitCli, browser, ok, alive, devWindows, readState, recFile, readRec, get, ws, isFrame, BUTTON, within, view, s1, liveState, running, dashboard, viewer, onRecord, viewFile } from './lib/browser-view-fixture.mjs';
+import { PAGE, tmp, sleep, site, a, kitCli, browser, ok, alive, devWindows, readState, recFile, readRec, get, ws, isFrame, BUTTON, within, view, s1, liveState, running, dashboard, viewer, onRecord, viewKey } from './lib/browser-view-fixture.mjs';
+import { dsite, other, dialogsFile, up, s1Close, isDialog, hold, release, heldDialog, pageGot } from './lib/browser-dialogs-fixture.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
 const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
 const skip = canDrive ? false : 'needs Chrome and Node 22+';
 const opts = { skip, timeout: 120000 };
 if (mustRun && !canDrive) test('Chrome is needed on CI\'s Node 22+', () => assert.fail('Chrome is needed on CI\'s Node 22+: this file must run there, not skip'));
-viewFile();
+dialogsFile();
 
 // The gateway reads its hub port and instance block once, at import: a stand-in hub and a block of
 // this file's own (+60, +61..85 of lib/kit.mjs's block), apart from the hub (+0) the dashboard binds.
@@ -43,8 +45,7 @@ function cbor(v) {
 const sha = (b) => crypto.createHash('sha256').update(b).digest();
 const b64u = (b) => Buffer.from(b).toString('base64url');
 function authenticator() {
-  const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const jwk = publicKey.export({ format: 'jwk' });
+  const { jwk } = ecKeys();
   const cose = new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x, 'base64url')], [-3, Buffer.from(jwk.y, 'base64url')]]);
   const id = crypto.randomBytes(16);
   return {
@@ -240,6 +241,8 @@ test('G1 through the real gateway with a passkey session', opts, async () => {
     assert.equal(page.status, 200, page.body.toString().slice(0, 300));
     assert.ok(page.body.equals(PAGE), 'browser.html through the gateway');
     const t0 = Date.now();
+    // the page's key, asked for through the gateway as the page asks (kit-883)
+    assert.match(await viewKey(gw.port, { host, cookie: gw.cookie }) ?? '', /^[0-9a-f]{64}$/, 'a key through the gateway');
     const c = await ws(gw.port, { host, origin: `http://${host}`, cookie: gw.cookie });
     assert.equal(c.status, 101, c.head.split('\r\n')[0]);
     await c.wait(isFrame, Math.max(1, 2000 - (Date.now() - t0)));
@@ -254,6 +257,224 @@ test('G2 without a session the gateway refuses the view', opts, async () => {
     assert.equal((await ws(gw.port, { host, origin: `http://${host}` })).status, 401, 'a socket without a session');
     assert.equal((await get(gw.port, '/', host, { 'sec-fetch-mode': 'cors' })).status, 401, 'a GET without a session');
   } finally { await close(); }
+});
+
+// --- the view's socket is the owner's page's alone (kit-883): it brings a key the page was given ---
+const CLICK = { t: 'mouse', type: 'click', x: BUTTON.x, y: BUTTON.y, button: 'left', clicks: 1 };
+const clicks = (from) => site.events().slice(from).filter((x) => x.kind === 'click').length;
+
+// No viewer open, and none left over: the owner's own socket takes the view, then closes.
+async function noViewer() {
+  const c = await viewer();
+  c.close();
+  await sleep(300);
+}
+// The browser up with the dialog pages allowed: a daemon started by another check may not allow them.
+async function dialogsUp() {
+  await ok(a, ['stop']);
+  await up();
+}
+
+test('O1 a socket that passes Host and Origin but brings no key of the page is refused', opts, async () => {
+  await noViewer();
+  const c = await ws(view.port, { key: false });
+  try {
+    assert.equal(c.status, 403, c.head.split('\r\n')[0]);
+  } finally { c.close(); await sleep(300); }
+});
+
+test('O2 such a socket types nothing into the browser; the owner\'s, with its key, still does', opts, async () => {
+  await onRecord();
+  await noViewer();
+  const c = await ws(view.port, { key: false });
+  try {
+    await sleep(500);
+    const before = site.events().length;
+    c.send(CLICK);
+    await sleep(2000);
+    assert.equal(clicks(before), 0, 'a click from a socket with no key reached the page');
+  } finally { c.close(); await sleep(300); }
+  const o = await ws(view.port);
+  assert.equal(o.status, 101, o.head.split('\r\n')[0]);
+  await o.wait(isFrame, 2000);
+  const from = site.events().length;
+  o.send(CLICK);
+  await within(2000, () => clicks(from) > 0, 'the owner\'s click');
+  o.close();
+  await sleep(300);
+});
+
+test('O3 such a socket can\'t answer a held dialog; the owner\'s page, connecting after it, still can', opts, async () => {
+  await dialogsUp();
+  const { c, qid, d } = await heldDialog();
+  try {
+    c.close();
+    await sleep(500);
+    const x = await ws(readState(a).view_port, { key: false });
+    try {
+      x.send({ t: 'dialog', id: d.id, accept: true });
+      await sleep(2000);
+      assert.equal(dsite.answered, null, 'a socket with no key answered the dialog');
+    } finally { x.close(); await sleep(300); }
+    const o = await ws(readState(a).view_port);
+    assert.deepEqual(await o.wait(isDialog, 5000), d);
+    o.send({ t: 'dialog', id: d.id, accept: false });
+    await pageGot('false');
+    o.close();
+  } finally { await release(qid); }
+});
+
+test('O4 the owner\'s page, reloaded, reopened, and kept open while the daemon restarts, connects again and answers a held dialog', opts, async () => {
+  await dialogsUp();
+  s1Close();
+  await sleep(300);
+  const chrome = await openChrome();
+  try {
+    const origin = `http://127.0.0.1:${readState(a).view_port}`;
+    const live = async (p, what) => {
+      await within(30000, () => p.ev(`location.origin === ${JSON.stringify(origin)} && document.readyState === 'complete' && !window.__kit883old`).catch(() => false), `${what}: loaded`);
+      // Live, and still Live a second later: a bye after the open (another window has the view) hides the chip
+      const isLive = () => p.ev(`!document.getElementById('chip').hidden && document.getElementById('chip').textContent === 'Live'`).catch(() => false);
+      await within(10000, isLive, `${what}: Live`);
+      await sleep(1000);
+      assert.equal(await isLive(), true, `${what}: still Live`);
+    };
+    const p = await chrome.newPage();
+    await p.send('Page.enable');
+    await p.send('Page.navigate', { url: `${origin}/` });
+    await live(p, 'opened');
+    await p.ev('window.__kit883old = true');
+    await p.send('Page.reload', {});
+    await live(p, 'reloaded');
+    // the tab closed, as the owner closes it, not only this test's DevTools socket to it
+    await p.send('Page.close').catch(() => {});
+    p.close();
+    await sleep(500);
+    const q = await chrome.newPage();
+    await q.send('Page.enable');
+    await q.send('Page.navigate', { url: `${origin}/` });
+    await live(q, 'reopened');
+    // the daemon gone under the open page and brought back on its record's port: while it is down the
+    // page's /key requests fail, and it keeps trying until one is answered (spec A12)
+    const s = readState(a);
+    process.kill(s.daemon_pid, 'SIGTERM');
+    await until(() => !alive(s.daemon_pid) && !alive(s.chrome_pid), 'the daemon gone');
+    assert.ok(fs.existsSync(recFile(a, view.name)), 'the record is kept');
+    const back = await kitCli(a, ['preview', 'start', view.name], { DEVTEAM_TEST_BROWSER_ALLOW: `${site.port},${dsite.address().port},${other.address().port}` });
+    assert.equal(back.status, 0, back.err || back.out);
+    assert.equal(readState(a).view_port, s.view_port, 'the same port');
+    await within(20000, () => q.ev(`!document.getElementById('chip').hidden && document.getElementById('chip').textContent === 'Live' && !document.getElementById('area').classList.contains('down')`).catch(() => false), 'the open page Live again after the restart');
+    dsite.go = false;
+    dsite.answered = null;
+    await ok(a, ['open', `${dsite.origin}/hconfirm`]);
+    const qid = await hold();
+    try {
+      dsite.go = true;
+      await within(8000, () => q.ev(`document.getElementById('ask').open`), 'the dialog in the reopened page');
+      await within(5000, () => q.ev(`!document.getElementById('ask-yes').disabled`), 'OK armed');
+      const r = await q.ev(`(() => { const b = document.getElementById('ask-yes').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+      for (const type of ['mousePressed', 'mouseReleased']) await q.send('Input.dispatchMouseEvent', { type, ...r, button: 'left', clickCount: 1 });
+      await pageGot('true');
+    } finally { await release(qid); }
+    q.close();
+  } finally { await chrome.close(); }
+});
+
+test('G3 through the gateway, the owner\'s session without the page\'s key is refused', opts, async () => {
+  await onRecord();
+  await noViewer();
+  const { gw, host, close } = await gatewayOnView();
+  try {
+    const c = await ws(gw.port, { host, origin: `http://${host}`, cookie: gw.cookie, key: false });
+    try {
+      assert.equal(c.status, 403, c.head.split('\r\n')[0]);
+    } finally { c.close(); await sleep(300); }
+  } finally { await close(); }
+});
+
+const SAME = { 'sec-fetch-site': 'same-origin' };
+const noKey = (r) => !/"k"/.test(r.body.toString('utf8'));
+
+test('O5 /key answers only the page\'s own same-origin GET on its own address, and a refused request gets no key', opts, async () => {
+  await running();
+  const port = view.port;
+  // a key the owner is waiting to use, taken before the refusals: a refused request mints nothing, so none can push it out
+  const held = await aKey();
+  for (const [what, args, code] of [
+    ['another Host', ['/key', `evil.example:${port}`, SAME], 403],
+    ['HEAD', ['/key', `127.0.0.1:${port}`, SAME, 'HEAD'], 405],
+    ['POST', ['/key', `127.0.0.1:${port}`, SAME, 'POST'], 405],
+    ['no sec-fetch-site', ['/key', `127.0.0.1:${port}`, {}], 403],
+    ['sec-fetch-site cross-site', ['/key', `127.0.0.1:${port}`, { 'sec-fetch-site': 'cross-site' }], 403],
+    ['sec-fetch-site same-site', ['/key', `127.0.0.1:${port}`, { 'sec-fetch-site': 'same-site' }], 403],
+    ['sec-fetch-site none', ['/key', `127.0.0.1:${port}`, { 'sec-fetch-site': 'none' }], 403],
+    ['a foreign Origin', ['/key', `127.0.0.1:${port}`, { ...SAME, origin: 'http://evil.example' }], 403],
+  ]) {
+    const r = await get(port, ...args);
+    assert.equal(r.status, code, `${what}: ${r.status}`);
+    assert.ok(noKey(r), `${what}: no key`);
+  }
+  for (let i = 0; i < 16; i++) assert.equal((await get(port, '/key', `127.0.0.1:${port}`, { 'sec-fetch-site': 'cross-site' })).status, 403, `refused request ${i + 1}`);
+  assert.equal(await withKey(held), 101, 'the key taken before 24 refused requests is still live');
+  for (const origin of [`http://127.0.0.1:${port}`, `http://localhost:${port}`]) {
+    assert.match(await viewKey(port, { headers: { origin } }) ?? '', /^[0-9a-f]{64}$/, `the page's own Origin ${origin}`);
+  }
+  const k1 = await viewKey(port), k2 = await viewKey(port, { host: `localhost:${port}` });
+  assert.match(k1 ?? '', /^[0-9a-f]{64}$/, 'the page\'s request, by 127.0.0.1');
+  assert.match(k2 ?? '', /^[0-9a-f]{64}$/, 'the page\'s request, by localhost');
+  assert.notEqual(k1, k2, 'each key its own');
+});
+
+// a key from /key, required to be one: a missing key fails here, never opens a bare /socket
+async function aKey(opts) {
+  const k = await viewKey(view.port, opts);
+  assert.match(k ?? '', /^[0-9a-f]{64}$/, 'a key from /key');
+  return k;
+}
+// a socket with exactly this key, its status, closed again
+async function withKey(k) {
+  const c = await ws(view.port, { key: k });
+  c.close();
+  await sleep(300);
+  return c.status;
+}
+
+test('O6 a key is taken once, never after its lifetime, and the seventeenth pushes out the first', opts, async () => {
+  await noViewer();
+  const k = await aKey();
+  assert.equal(await withKey(k), 101, 'the key, first used');
+  assert.equal(await withKey(k), 403, 'the same key again');
+  const many = [];
+  for (let i = 0; i < 17; i++) many.push(await aKey());
+  assert.equal(await withKey(many[0]), 403, 'the first of seventeen, pushed out');
+  assert.equal(await withKey(many[1]), 101, 'the second, kept');
+  assert.equal(await withKey(many[15]), 101, 'the sixteenth, kept');
+  assert.equal(await withKey(many[16]), 101, 'the seventeenth');
+  await ok(a, ['stop']);
+  try {
+    await running({ DEVTEAM_TEST_BROWSER_KEY_MS: '1500' });
+    const old = await aKey();
+    await sleep(2000);
+    assert.equal(await withKey(old), 403, 'a key past its lifetime');
+    assert.equal(await withKey(await aKey()), 101, 'a fresh one');
+  } finally { await ok(a, ['stop']); }
+});
+
+test('O7 only a key this view server gave is taken', opts, async () => {
+  await noViewer();
+  const before = await aKey();
+  await ok(a, ['stop']);
+  await running();
+  await noViewer();
+  for (const [what, k] of [
+    ['the previous daemon\'s key', before],
+    ['a key nobody gave', '0'.repeat(64)],
+    ['upper case', (await aKey()).toUpperCase()],
+    ['63 hex', (await aKey()).slice(1)],
+  ]) assert.equal(await withKey(k), 403, what);
+  const good = await aKey();
+  assert.equal(await withKey(`${good}&k=${good}`), 403, 'two k');
+  assert.equal(await withKey(await aKey()), 101, 'a key it gave, alone');
 });
 
 test('V7 preview stop on it stops the browser, whoever runs it', opts, async () => {

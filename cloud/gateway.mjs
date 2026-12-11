@@ -3203,7 +3203,7 @@ export function createGateway(opts = {}) {
     const ok = Array.isArray(list) ? list : [];
     const byPort = listedByPort(ok, BLOCK);
     const names = new Map();
-    for (const [port, x] of byPort) if (typeof x.name === 'string' && HOST_LABEL.test(x.name) && !RESERVED_LABELS.includes(x.name)) names.set(x.name, [...(names.get(x.name) ?? []), { port, root: x.root, viewer: x.viewer === 1 }]);
+    for (const [port, x] of byPort) if (typeof x.name === 'string' && HOST_LABEL.test(x.name) && !RESERVED_LABELS.includes(x.name)) names.set(x.name, [...(names.get(x.name) ?? []), { port, root: x.root, viewer: x.viewer === 1, mark: x.grant_mark === 1 }]);
     // every name the list gives, host or not: an older page may be stored under one that can't be
     listed = new Map();
     for (const x of byPort.values()) if (typeof x.name === 'string') listed.set(x.name, (listed.get(x.name) ?? 0) + 1);
@@ -3221,7 +3221,7 @@ export function createGateway(opts = {}) {
   // One listed project, else a name two share (no dashboard), else a listed preview.
   const resolveLabel = (l) => {
     const c = projects.get(l);
-    if (c?.length === 1) return { port: c[0].port };
+    if (c?.length === 1) return { port: c[0].port, mark: c[0].mark };
     if (c) return { shared: true };
     return previews.has(l) ? { preview: l } : null;
   };
@@ -3856,15 +3856,19 @@ export function createGateway(opts = {}) {
   // path, on its own audience's host, as its person is now (hubGrant.lookup, §10); everything it
   // forwards carries the mark (§11) and no Authorization (upstreamHeaders); /mcp answers §13.
   const PRM = `${PUB}/.well-known/oauth-protected-resource/mcp`;
-  const HELD = ['/api/thread-new', '/api/thread-say'];
+  const THREAD_POSTS = ['/api/thread-new', '/api/thread-say'];
   const BEARER_ROUTES = [['GET', '/box.json', 'box', 'hub:read'], ['GET', '/instances.json', 'box', 'hub:read'], ['GET', '/memory.json', 'box', 'hub:read'], ['GET', '/api/data', 'project', 'hub:read'], ['GET', '/api/threads', 'project', 'hub:read'], ['POST', '/api/thread-new', 'project', 'threads:write'], ['POST', '/api/thread-say', 'project', 'threads:write'], ['POST', '/upload', 'project', 'threads:write']];
   const MCP_VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25', '2026-07-28'];
   const MCP_MAX = 1024 * 1024;
   const TEXT = 'text/plain; charset=utf-8';
   // every Authorization header as sent: req.headers keeps only the first
   const authsOf = (req) => { const out = []; for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) if (req.rawHeaders[i].toLowerCase() === 'authorization') out.push(req.rawHeaders[i + 1]); return out; };
-  // one of this gateway's tokens, live or ended, in any Bearer form: never forwarded (§8)
-  const ourToken = (v) => { const m = /^\s*bearer\s+(\S+)\s*$/i.exec(v); return Boolean(m && hubGrant.isGrantToken(m[1])); };
+  // one of this gateway's tokens, live or ended, anywhere in a value: every run of base64url
+  // characters a token long (43, §8) is looked up, so a bare token, another scheme, or a Bearer value
+  // with a trailing word or comma is caught as `Bearer <token>` is (kit-73 final-1b F1); never forwarded (§8)
+  const ourToken = (v) => String(v).split(/[^A-Za-z0-9_-]+/).some((w) => w.length === 43 && hubGrant.isGrantToken(w));
+  // the same for every access_token in a query string, on every host and socket
+  const ourQuery = (search) => new URLSearchParams(search).getAll('access_token').some(ourToken);
   const passkeyCookie = (req) => String(req.headers.cookie ?? '').split(';').some((p) => p.split('=')[0].trim() === COOKIE);
   const challenge = (res, status, params, why) => send(res, status, TEXT, why, { 'www-authenticate': `Bearer ${params}` });
   const onMcpTo = (onMcp) => (onMcp ? `, resource_metadata="${PRM}", scope="mcp"` : '');
@@ -3904,6 +3908,9 @@ export function createGateway(opts = {}) {
   // terminal's), false once answered, else { found, grant }: the label's class, looked up once, and
   // for a token's request the person it goes on as and the headers it is forwarded with (§11).
   const bearerGate = async (req, res, url, { isBox, isTerm, label, own }) => {
+    // the raw request line's query, as it is forwarded: a URL's search stops at a #, the request line doesn't
+    const qs = req.url.indexOf('?');
+    if (qs >= 0 && ourQuery(req.url.slice(qs))) return send(res, 400, TEXT, 'a token comes in one Authorization: Bearer header, never in the query'), false;
     const auths = authsOf(req);
     if (!auths.length) return null;
     const ours = auths.some(ourToken);
@@ -3928,11 +3935,14 @@ export function createGateway(opts = {}) {
     if (!route) return challenge(res, 403, 'error="insufficient_scope"', 'a sign-in can\'t reach this'), false;
     if (t.resource !== `${PUB}/` || !t.scopes.includes(route[3])) return challenge(res, 403, `error="insufficient_scope", scope="${route[3]}"`, `this needs ${route[3]}`), false;
     if (req.headers.origin !== undefined && req.headers.origin !== own) return send(res, 403, TEXT, 'only from this box\'s own pages'), false;
-    // Held by ruling d-20261204-010038885: no sign-in writes into a thread until each dashboard records
-    // which computer wrote it (kit-74, §12); a follow-up ticket opens these two after it.
-    if (HELD.includes(route[1])) return send(res, 403, TEXT, 'a sign-in can\'t post to a thread yet: that opens once each dashboard records which computer posted'), false;
+    const post = THREAD_POSTS.includes(route[1]);
+    // fail closed (ruling d-20261210-233127641): a post goes on only to a dashboard whose hello says it
+    // records the mark (grant_mark: 1, kit-74), never to an older one that would write it as the owner's
+    if (post && !found?.mark) return send(res, 403, TEXT, 'this project\'s devteam can\'t record which computer posted yet: update its kit, then post again'), false;
     const mark = `${t.grant.id};owner-act=${t.ownerAct ? 1 : 0};label=${encodeURIComponent(t.grant.label)}`;
-    return { found, grant: { person: t.person, headers: () => ({ 'x-devteam-grant': mark }) } };
+    // a thread post goes on as the dashboard's own page's (§8), as the hub's own posts do: the mark,
+    // which the dashboard records on the turn (kit-74, §12), says which computer wrote it
+    return { found, grant: { person: t.person, headers: (port) => ({ 'x-devteam-grant': mark, ...(post ? { origin: `http://127.0.0.1:${port}`, 'sec-fetch-site': 'same-origin' } : {}) }) } };
   };
   // Room for a jar a page has stuffed; past it, see clientError below.
   const server = http.createServer({ maxHeaderSize: 64 * 1024 }, async (req, res) => {
@@ -4116,7 +4126,7 @@ export function createGateway(opts = {}) {
         const prefix = req.method === 'GET' && ['iframe', 'document'].includes(req.headers['sec-fetch-dest']) && ['same-origin', 'none'].includes(req.headers['sec-fetch-site']) ? ARTIFACT.exec(rawPath)?.[0] : null;
         if (prefix) return redirect(res, `${capFor(label, port, prefix, session)}${req.url}`);
         if (req.method === 'POST' && Object.hasOwn(SIGNED_POSTS, rawPath)) return signedPost(req, res, port, own, rawPath, SIGNED_POSTS[rawPath], personH, levelOf(person));
-        if (req.method === 'POST' && OWNER_TURN_POSTS.has(rawPath) && isOwner(person)) return signedPost(req, res, port, own, rawPath, ownerTurnSignature, personH, levelOf(person));
+        if (req.method === 'POST' && OWNER_TURN_POSTS.has(rawPath) && isOwner(person) && !grant) return signedPost(req, res, port, own, rawPath, ownerTurnSignature, personH, levelOf(person));
         const termSigner = req.method === 'POST' ? termPost(p) : null;
         if (termSigner) return signedPost(req, res, port, own, p, termSigner, personH, levelOf(person), termCap(res));
         // the viewer, by its path as the kit resolves it: the box may frame it only under the wrapper's grant
@@ -4590,6 +4600,8 @@ export function createGateway(opts = {}) {
     const label = labelOf(req.headers.host);
     // hub-grant@1 §8: no socket takes a token in this version, and none of this gateway's is forwarded
     // anywhere; a preview's own Authorization still reaches it, with a session
+    const qs = req.url.indexOf('?');
+    try { if (qs >= 0 && ourQuery(req.url.slice(qs))) return refuse(400, 'Bad Request'); } catch { return refuse(503, 'Service Unavailable'); }
     if (authsOf(req).length) {
       let no;
       try { no = authsOf(req).some(ourToken) || req.headers.host === pubUrl.host || (label && !(store.load().passkeys.length && sessionOf(req) && resolveLabel(label)?.preview)); } catch { return refuse(503, 'Service Unavailable'); }

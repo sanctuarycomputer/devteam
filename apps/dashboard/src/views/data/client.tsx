@@ -8,7 +8,7 @@
 // carry-over (test/inbox-feed.test.mjs:243 calls it in the page; APPS.md, the kit-1116 line).
 import { useEffect } from 'react';
 import { expose } from '../../shared/compat';
-import { bootData, drawHeld, inboxCount, load, promptCount } from './boot';
+import { bootData, drawHeld, drawOrHold, inboxCount, load, promptCount } from './boot';
 import { press, redrawNow } from './press';
 import { render } from './render';
 import { hideDrawer, route, showTab } from './router';
@@ -26,6 +26,10 @@ expose('render', render);
 expose('route', route);
 expose('showTab', showTab);
 expose('viewerBoot', viewerBoot);
+
+// kit-1450: a carry-over, not a COMPAT global: test/flash-dashboard-load.test.mjs:238 (:249 in its apps tree copy)
+// calls it in the page (APPS.md, the kit-1450 line)
+expose('drawOrHold', drawOrHold);
 
 let booted = false; // bootData() has run
 

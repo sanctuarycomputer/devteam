@@ -524,7 +524,9 @@ const onDashSig = (s) => process.exit(128 + (s === 'SIGINT' ? 2 : 15));
 // the groups killed before any other exit hook (the fixtures' removal among them)
 const dashHooks = (on) => { if (on) process.prependListener('exit', killDashGroups); else process.off('exit', killDashGroups); for (const s of ['SIGINT', 'SIGTERM']) process[on ? 'on' : 'off'](s, onDashSig); };
 export function startDashboard(root, env, args = []) {
-  const p = spawn(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), 'dashboard', ...args], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  // a dashboard a test starts never records the machine's memory unless its env says so (kit-337): a DEVTEAM_* sweep that dropped the switch gets it back off
+  const e = env ?? process.env;
+  const p = spawn(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), 'dashboard', ...args], { cwd: root, env: { ...e, DEVTEAM_MEMORY_RECORD: e.DEVTEAM_MEMORY_RECORD ?? 'off' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   p.on('error', () => {});
   const group = (sig) => { try { process.kill(-p.pid, sig); return true; } catch { return false; } };
   let watcher = null;

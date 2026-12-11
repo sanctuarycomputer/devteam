@@ -8,10 +8,14 @@ import { useEffect } from 'react';
 import { expose } from '@shared/compat';
 import { bootSettings, oaDrawPeople, oaLoad } from './access';
 import { paintSettings } from './settings';
+import { hubSettingsState } from './state';
 
 expose('oaDrawPeople', oaDrawPeople);
 expose('oaLoad', oaLoad);
 expose('paintSettings', paintSettings);
+// kit-1450: hub.html's top-level let pushSub, a carry-over outside COMPAT that test/flash-hub.test.mjs:256 assigns in
+// the page (Send a test posts its endpoint), a getter and setter over hubSettingsState
+if (typeof window !== 'undefined') Object.defineProperty(window, 'pushSub', { get: () => hubSettingsState.pushSub, set: (v) => { hubSettingsState.pushSub = v; }, configurable: false });
 
 let booted = false; // bootSettings() has run
 

@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import net from 'node:net';
+import { ecKeys } from './jwk.mjs';
 // the suite's shared env scrub and this process's ports: the hub's is PORTS, the instances' PORTS + 1 …
 import { PORTS } from './kit.mjs';
 import { openChrome } from './chrome.mjs';
@@ -33,8 +34,7 @@ function cbor(v) {
   throw new Error(`cbor: ${typeof v}`);
 }
 function authenticator() {
-  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const jwk = publicKey.export({ format: 'jwk' });
+  const { privateKey, jwk } = ecKeys();
   const cose = new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x, 'base64url')], [-3, Buffer.from(jwk.y, 'base64url')]]);
   const id = crypto.randomBytes(16);
   let count = 0;

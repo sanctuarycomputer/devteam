@@ -1,6 +1,7 @@
 // kit-989: data's hold guard, read and Inbox counts (index.html:12258-12416), and bootData(): the statements
 // index.html ran at load, in its order (8115-12898), which DataClient's effect runs once.
 import { HINT_AFTER, PICK_HOLD, PRESS_HOLD, typingIn } from '../../lib/data-hold';
+import { flash, flashState, unflash } from '../../shared/flash/flash';
 import { ownerLesson } from '../../lib/data-inbox';
 import { later } from '../../lib/data-later';
 import { READ_GIVE_UP_MS } from '../../lib/data-load';
@@ -69,12 +70,14 @@ export function drawOrHold(d: Loose, force: Loose = false) {
       HELD_SINCE ||= Date.now();
       inboxTitle(overlaid(d));
       thDraw();
-      if (Date.now() - HELD_SINCE > HINT_AFTER) $('held')!.hidden = false;
+      // held long enough that it could matter (a field left focused): say so, one press from fresh; flashed
+      // once, so a poll doesn't redraw the bar under the pointer
+      if (Date.now() - HELD_SINCE > HINT_AFTER && !flashState().list().some((x) => x.key === 'data-held')) flash({ key: 'data-held', tone: 'info', clears: 'fix', text: 'New data.', action: { label: 'Refresh', run: () => { if (dataState.HELD) drawOrHold(dataState.HELD, true); } } });
       return;
     }
     dataState.HELD = null;
     HELD_SINCE = 0;
-    $('held')!.hidden = true;
+    unflash('data-held');
     const shown = overlaid(d);
     render(shown);
     if (first) route();
@@ -88,12 +91,11 @@ export function drawOrHold(d: Loose, force: Loose = false) {
     tlCard();
     tlPins();
     later(tlRefresh);
+    unflash('data-draw');
   } catch (e) {
-    $('err')!.textContent = 'could not draw (see the top of the page)';
-    const b = $('banner');
-    b!.className = 'banner';
-    b!.innerHTML = `<b>The data loaded but the page failed to draw it.</b> Some sections may be blank or out of date. Please report this upstream with the error below.<pre>${esc((e as Loose).stack || (e as Loose).message || e)}</pre>`;
-    b!.hidden = false;
+    const more = String((e as Loose)?.stack || (e as Loose)?.message || e);
+    // the same error again (a poll) leaves the bar as it is, so a press on Details or Retry is never drawn away
+    if (!flashState().list().some((x) => x.key === 'data-draw' && x.more === more)) flash({ key: 'data-draw', tone: 'error', clears: 'fix', text: 'The data loaded but the page failed to draw it.', detail: 'Some sections may be blank or out of date. Please report this upstream with the error under Details.', more, action: { label: 'Retry', run: () => load({ force: true }) } });
   }
 }
 
@@ -119,7 +121,10 @@ export async function loadNow() {
     // the body first: a read given up on mid-body leaves none of what its headers say applied
     const body = await r.text();
     const pv = r.headers.get('x-devteam-page');
-    if (pv) { if (!shell.PAGE_VERSION) shell.PAGE_VERSION = pv; else if (pv !== shell.PAGE_VERSION) $('updated')!.hidden = false; }
+    if (pv) {
+      if (!shell.PAGE_VERSION) shell.PAGE_VERSION = pv;
+      else if (pv !== shell.PAGE_VERSION && !flashState().list().some((x) => x.key === 'page-updated')) flash({ key: 'page-updated', tone: 'info', clears: 'sticky', text: 'The dashboard was updated since this tab opened, so some of what you see may be out of date.', action: { label: 'Reload', run: () => location.reload() } });
+    }
     // what the cloud box serves; absent on a laptop, and a header that doesn't parse counts as absent
     shell.PUBLIC = null;
     try { if (r.headers.get('x-devteam-public')) shell.PUBLIC = JSON.parse(r.headers.get('x-devteam-public') as Loose); } catch {}
@@ -128,11 +133,9 @@ export async function loadNow() {
     try { d = JSON.parse(body); } catch { throw new Error(r.ok ? 'the server sent something that is not JSON' : `${r.status} ${body.slice(0, 400)}`); }
     if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
   } catch (e) {
-    $('err')!.textContent = 'could not load (see the top of the page)';
     return showFailure(stop.signal.aborted ? `the server did not answer in ${READ_GIVE_UP_MS / 1000} s; trying again` : (e as Loose).message || String(e));
   } finally { clearTimeout((late as Loose)); }
-  $('err')!.textContent = '';
-  $('banner')!.hidden = true;
+  unflash('data-load');
   $('loading')!.hidden = true;
   document.querySelector('main')!.classList.remove('waiting');
   drawOrHold(d);
@@ -144,17 +147,16 @@ export async function loadNow() {
   }
 }
 
-// The server answers a slow read with the last data it had, marked stale: say so where it shows on
-// any screen, with the time of what is drawn (not of a read held while the owner types), until a
-// fresh read lands. A banner at the top says more, and the note gives way to it.
+// The server answers a slow read with the last data it had, marked stale: say so in a warning flash
+// (data-stale), with the time of what is drawn (not of a read held while the owner types), until a
+// fresh read lands; fresh data unflashes it, so × hides it only until then.
 export function staleNote() {
-  const n = $('stale');
-  n!.hidden = !STALE || !shell.DATA || !$('banner')!.hidden || !$('updated')!.hidden;
-  if (n!.hidden) return;
+  if (!STALE || !shell.DATA) return void unflash('data-stale');
   const at = new Date((shell.DATA as Loose).generated_at);
-  const t = `Showing data from ${at.toDateString() === new Date().toDateString() ? at.toLocaleTimeString() : at.toLocaleString()}. Newer data is taking a while to load; this page will update by itself.`;
-  if (n!.textContent !== t) n!.textContent = t; // unchanged, a screen reader isn't told again
-  n!.style.top = matchMedia('(max-width: 900px)').matches ? `${Math.max(0, document.querySelector('.side')!.getBoundingClientRect().bottom) + 8}px` : '';
+  const text = `Showing data from ${at.toDateString() === new Date().toDateString() ? at.toLocaleTimeString() : at.toLocaleString()}.`;
+  // unchanged, a screen reader isn't told again
+  if (flashState().list().some((x) => x.key === 'data-stale' && x.text === text)) return;
+  flash({ key: 'data-stale', tone: 'warning', clears: 'fix', text, detail: 'Newer data is taking a while to load; this page will update by itself.' });
 }
 
 // The Inbox's number (kit-100 spec §2.2): the open questions not answered on this page yet (ANSWERED), the
@@ -214,15 +216,18 @@ export function bootData() {
   document.addEventListener('focusout', letGo, true);
   document.addEventListener('compositionstart', () => { COMPOSING = true; }, true);
   document.addEventListener('compositionend', () => { COMPOSING = false; letGo(); }, true);
-  $('held')!.addEventListener('mousedown', (e: Loose) => e.preventDefault());
-  $('held')!.addEventListener('click', () => { if (dataState.HELD) drawOrHold(dataState.HELD, true); });
-  $('reload-page')!.addEventListener('click', () => location.reload());
+  // The data-held flash's Refresh (drawOrHold) doesn't take focus when pressed, so the field and its caret stay.
+  $('flashes')!.addEventListener('mousedown', (e: Loose) => { if (e.target.closest?.('[data-key="data-held"] [data-fl="run"]')) e.preventDefault(); });
+  /* reload-wiring start */
+  // Reload is the page-updated flash's action (loadNow)
+  /* reload-wiring end */
   document.addEventListener('input', (e: Loose) => {
     const t = e.target;
     if (!t.matches?.('textarea[data-q]') || layerField(t)) return;
     shell.drafts[t.dataset.q] = t.value;
     for (const o of document.querySelectorAll(`textarea[data-q="${CSS.escape(t.dataset.q)}"]`)) if (o !== t && !layerField(o)) (o as Loose).value = t.value;
   });
+  /* click-actions start */
   document.addEventListener('click', async (ev: Loose) => {
     const hb = ev.target.closest('[data-hold-id]');
     if (hb) {
@@ -608,6 +613,7 @@ export function bootData() {
       return;
     }
   });
+  /* click-actions end */
   document.addEventListener('click', (e: Loose) => {
     const a = viewer() && e.target.closest?.('a[href^="#"]:not([href^="#talk/"])');
     if (!a) return;
