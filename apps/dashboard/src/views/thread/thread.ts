@@ -4,6 +4,7 @@
 // kit-1128: kit-715's lines (36c3fc12, index.html:11074-11336): a question's own thread mounted in its view
 // (tlCardBody's qv, tlPlaceCard's parking, tlCard's slot and the card kept by reference, TL.cardEl), and kit-1125's
 // askDraw() after the frame is rebuilt (b3db855b).
+// kit-1466: kit-74's via label (60117367, index.html:13676-13679): tlTurns' viaLabel and name.
 import { ASK_DRAWN, ASK_NOTE_MS, TL_SEEN, askArmed, askEscCancels, askShown, tlDraftKey, tlHeld, tlOpenWarn, tlPinsInto, qNowAnswer, tsMint, cutOutcome } from '../../lib/thread-rules';
 import { chipsHtml, compoundBox, drawPills, filesWords, isFilled, moveAttach, putAttach, sendable, takeAttach } from '../attachments';
 import { MAC } from '../attachments/compound-box';
@@ -52,7 +53,10 @@ export function tlTurns(t: Loose) {
   // an owner turn a person on the box gave names them (kit-252); older lines, a laptop and a pending turn say You
   // a ticket's or planner's turn names its session (kit-109): who()'s words, capitalised
   const label = (w: Loose) => { const n = who(w); return esc(`${n.charAt(0).toUpperCase()}${n.slice(1)}`); };
-  const name = (u: Loose) => (u.by === 'owner' ? (u.person ? esc(u.person.name) : 'You') : typeof u.writer === 'string' && (ticketMap().has(u.writer) || /^plan-[a-z0-9]/.test(u.writer)) ? label(u.writer) : 'Supervisor');
+  // a turn a computer posted names it too (kit-74): "<name> via <computer>", the label flattened as the
+  // pane line has it (a control, format or separator character a space) and escaped
+  const viaLabel = (s: Loose) => String(s).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/g, ' ').trim() || 'a computer';
+  const name = (u: Loose) => (u.by === 'owner' ? `${u.person ? esc(u.person.name) : 'You'}${typeof u.via_label === 'string' ? ` via ${esc(viaLabel(u.via_label))}` : ''}` : typeof u.writer === 'string' && (ticketMap().has(u.writer) || /^plan-[a-z0-9]/.test(u.writer)) ? label(u.writer) : 'Supervisor');
   // who and when under each bubble (kit-714, D8): the age, kept current by tlCardBody, the time in its title; then,
   // while a session responds, the typing dot (qt-stream)
   return t.turns.map((u: Loose) => `<div class="tl-turn ${u.by}">${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}<div class="meta">${name(u)} · <span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span></div></div>`).join('') + tlTyping(t);

@@ -8828,9 +8828,23 @@ const FINDING_ID = /^[A-Z]{1,4}\d+(?:-\d+)?[a-z]?$/;
 const blocking = (sev) => /^(critical|important)$/i.test(sev);
 const disposed = (d) => /^(fixed|wrong|wont-fix\b|won't-fix\b)/i.test(d ?? '');
 
-// The rule a finding cites, as one key: a Law, value or refusal id (L-LOGIC-3, V2, R1) alone; a
-// document and its section (spec §3, quality.md §6) as written, capped.
-const ruleKey = (rule) => { const t = String(rule).trim().replace(/\s+/g, ' '); const id = t.match(/^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*\b/); return (id && /\d/.test(id[0]) ? id[0] : t).slice(0, 40); };
+// The rule a finding cites, as one key: a Law, value or refusal id (L-LOGIC-3, V2, R1) alone; else
+// the first document and section it names (spec §3, quality.md §6), by the document's file name, with
+// no path, backticks or gloss: reviewers write one rule many ways ("worker.md §4 (buildable as
+// written)", "`process/worker.md` §4 (the plan is buildable…)"), and each spelling kept apart split its
+// count and filled selfcheck's three rules with one rule, none matching its hint; else the text, capped.
+// Only a document is keyed so: a name ending in .md, or a kit document named bare ("quality §3" is
+// quality.md §3); "design §7", "spec §3" or "the spec's §3" keep their text.
+const RULE_DOC_SECTION = /(?:^|[\s(`'"/])([\w.-]+)`?\s*§\s*(\d+)/g;
+const RULE_BARE_DOCS = new Set(['quality', 'worker', 'planning', 'supervisor', 'constitution']);
+const ruleDoc = (name) => (/\.md$/i.test(name) ? name : RULE_BARE_DOCS.has(name.toLowerCase()) ? `${name.toLowerCase()}.md` : null);
+const ruleKey = (rule) => {
+  const t = String(rule).trim().replace(/\s+/g, ' ');
+  const id = t.match(/^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*\b/);
+  if (id && /\d/.test(id[0])) return id[0].slice(0, 40);
+  for (const m of t.matchAll(RULE_DOC_SECTION)) { const doc = ruleDoc(m[1]); if (doc) return `${doc} §${m[2]}`.slice(0, 40); }
+  return t.slice(0, 40);
+};
 // since: count only first passes dated on or after it (metrics --since); undated ones are left out
 // then, and counted in `undated`. Each stage also carries last_7d, its dated first passes of the
 // last seven days, so a lever's effect shows apart from the all-time rate it would barely move.
@@ -20099,6 +20113,21 @@ const SHOT_LIMIT_MS = 20000;
 const SHOT_LATE = 'the picture took longer than 20 s (a page that never settles, or a script that loops); no mark written';
 const SHOT_ANSWER = 'the page answered the picture with something else';
 const shotHook = (line) => { const f = browserTestEnv('DEVTEAM_TEST_SHOT_SEEN'); if (f) fs.appendFileSync(f, `${line}\n`); };
+// The picture's Chrome's flags. Its walls are the kit's one list, shared with the browser's daemon
+// (kit-913): CHROME_WALL_FLAGS, and CHROME_WALL_FEATURES, which chromeDisableFeatures puts after its own
+// IsolateSandboxedIframes, which keeps the artifact's frame in its page's own process, laid out and
+// asked with it.
+function shotChromeArgs({ profile, extraArgs = [], noSandbox = false }) {
+  return [
+    '--headless=new', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check',
+    '--disable-extensions', '--disable-component-update', '--disable-background-networking', '--disable-sync', '--hide-scrollbars',
+    chromeDisableFeatures(['IsolateSandboxedIframes']),
+    // no dump of a page that crashed is kept
+    '--disable-breakpad', '--disable-crash-reporter',
+    '--renderer-process-limit=2', '--js-flags=--max-old-space-size=256', ...CHROME_WALL_FLAGS,
+    ...extraArgs, ...(noSandbox ? ['--no-sandbox'] : []), 'about:blank',
+  ];
+}
 // One Chrome, up once it answers on its pipe, with a page attached; { started: false } when it exits or
 // says nothing in 8 s. cap.launch is the Chrome the 20 s limit kills.
 async function shotLaunch({ noSandbox = false, extraArgs = [], cap }) {
@@ -20110,18 +20139,7 @@ async function shotLaunch({ noSandbox = false, extraArgs = [], cap }) {
   const t = browserChromeTmp(profile);
   launch.tmp = t.own;
   shotHook(`launch sandbox=${noSandbox ? 'no' : 'yes'} profile=${profile}`);
-  const child = launch.child = spawn(bin, [
-    '--headless=new', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check',
-    '--disable-extensions', '--disable-component-update', '--disable-background-networking', '--disable-sync', '--hide-scrollbars',
-    // the artifact's frame in its page's own process, laid out and asked with it; and a page's WebRTC
-    // joins no mDNS group and asks the network for no .local name (kit-813, as the browser's kit-805);
-    // and no Cast or DIAL discovery (kit-912). One list: of two --disable-features Chrome keeps only the last.
-    '--disable-features=IsolateSandboxedIframes,WebRtcHideLocalIpsWithMdns,MediaRouter',
-    // no dump of a page that crashed is kept
-    '--disable-breakpad', '--disable-crash-reporter',
-    '--renderer-process-limit=2', '--js-flags=--max-old-space-size=256', ...['', 'force-'].map((f) => `--${f}webrtc-ip-handling-policy=disable_non_proxied_udp`), '--disable-quic',
-    ...extraArgs, ...(noSandbox ? ['--no-sandbox'] : []), 'about:blank',
-  ], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], env: { ...process.env, TMPDIR: t.tmpdir } });
+  const child = launch.child = spawn(bin, shotChromeArgs({ profile, extraArgs, noSandbox }), { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], env: { ...process.env, TMPDIR: t.tmpdir } });
   launch.gone = new Promise((resolve) => { child.once('exit', resolve); child.once('error', resolve); });
   // a child that never spawned has no pipe that closes
   child.once('error', () => { for (const s of child.stdio) s?.destroy(); });
@@ -24471,8 +24489,10 @@ const REVIEW_PAGE_REQUEST = /^review ready:/i;
 const SELFCHECK_KIT_RULES = { spec: ['worker.md §4'], plan: ['worker.md §4', 'quality.md §6'] };
 // what to read the draft for, per rule; a rule not here is "re-read it and check the draft against it"
 const SELFCHECK_RULE_HINTS = {
-  'worker.md §4': { spec: 'every done-when has a check; each check was run against broken code and its red seen cell is the line it failed with; every code claim is in Today (sources)', plan: 'every task names its files (inside touches), its test first and the command that shows it passing; the check table covers every spec check' },
-  'quality.md §6': { spec: 'the spec says the approach in plain words, and nothing the done-whens do not ask for', plan: 'open the task each TL;DR bullet cites and confirm it does exactly what the bullet says; no claimed step without a task (final review, the PR, cleanup, the mutation runs)' },
+  // plan: what plan reviewers block on under each rule, the shape aside (the checks above read it):
+  // a step that can't run as written, and a TL;DR bullet its cited task does only in part
+  'worker.md §4': { spec: 'every done-when has a check; each check was run against broken code and its red seen cell is the line it failed with; every code claim is in Today (sources)', plan: "walk the tasks in order as the build will: run each step's command as written (its path, from the folder it runs in, with the node and tools it gets), on what the steps before it leave (a file not yet made, a database dropped, a commit made after a proof), and see it print what the plan says; a choice the build would have to make is decided in the plan; each check fails when the behaviour breaks, and its red run is its own assertion, seen failing; the check table covers every spec check" },
+  'quality.md §6': { spec: 'the spec says the approach in plain words, and nothing the done-whens do not ask for', plan: "open the task each TL;DR bullet cites and confirm it does exactly what the bullet says: an \"every\", \"all\", \"each\" or \"full\" covers all that its task covers, and no less; each finishing step it names (main's merge, the gates, the test proof, CI, the reruns at the head, the final review, the PR, cleanup) cites the task that does it, not the task before" },
   'quality.md §3': { spec: 'the acceptance table is the scoped shape the spec reviewer re-runs', plan: 'each spec check maps to a task and the command that proves it' },
 };
 const SELFCHECK_MIN_EVIDENCE = 20;
@@ -58727,6 +58747,29 @@ function browserUserAgent(bin) {
   const v = /(\d+\.\d+\.\d+\.\d+)/.exec(spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'] }).stdout ?? '')?.[1];
   return v ? `Mozilla/5.0 (${process.platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10_15_7' : 'X11; Linux x86_64'}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${v} Safari/537.36` : null;
 }
+// The walls of every Chrome the kit opens on a page it doesn't trust, one list for the browser's daemon
+// (kit-805) and the note picture's Chrome (kit-813, kit-912), so the two can't drift (kit-913). WebRTC
+// is kept to the proxy: its policy under both its names (Chromium 156 reads the first), which leaves no
+// address for mDNS to hide; and no QUIC. The features go in a Chrome's one --disable-features (of two,
+// Chrome keeps only the last), after its own: a page's WebRTC joins no mDNS group and asks the network
+// for no .local name, and there is no Cast or DIAL discovery. Both are frozen: no launch can take a wall
+// out of them, or add one, for the launches after it.
+const CHROME_WALL_FLAGS = Object.freeze([...['', 'force-'].map((f) => `--${f}webrtc-ip-handling-policy=disable_non_proxied_udp`), '--disable-quic']);
+const CHROME_WALL_FEATURES = Object.freeze(['WebRtcHideLocalIpsWithMdns', 'MediaRouter']);
+const chromeDisableFeatures = (own = []) => `--disable-features=${[...own, ...CHROME_WALL_FEATURES].join(',')}`;
+// The daemon's Chrome's flags, a retry's --no-sandbox and the page: what browserLaunchChrome spawns. It
+// reads no environment: the launcher passes the box's public URL (a headed Chrome there is headless).
+function browserChromeArgs({ profile, port, headed, ua, noSandbox = false, publicUrl, platform = process.platform }) {
+  return [
+    ...(headed && !publicUrl ? [] : ['--headless=new']), `--user-data-dir=${profile}`, '--remote-debugging-pipe',
+    `--proxy-server=127.0.0.1:${port}`, '--proxy-bypass-list=<-loopback>',
+    // every name is left to the guard to look up
+    ...CHROME_WALL_FLAGS, '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', chromeDisableFeatures(),
+    '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-component-update', '--disable-background-networking', '--disable-sync',
+    ...(platform === 'linux' ? ['--password-store=basic'] : []), ...(ua ? [`--user-agent=${ua}`] : []),
+    ...(noSandbox ? ['--no-sandbox'] : []), 'about:blank',
+  ];
+}
 // Chrome, detached in its own group, its DevTools on a pipe (fds 3 and 4, kit-316 S2: no port, and no
 // DevToolsActivePort), up once it answers Browser.getVersion there within 30 s. No usable sandbox: once
 // more with --no-sandbox, and a note. Its stderr is kept (the last 64 KiB) only until then, for the
@@ -58759,16 +58802,6 @@ function browserChromeTmp(profile, { base = os.tmpdir(), uid = process.getuid(),
 async function browserLaunchChrome(ctx, { headed }) {
   // read once per daemon (a spawn of Chrome, most of a second): a close or a forget relaunches the same binary
   if (ctx.ua === undefined) ctx.ua = browserUserAgent(ctx.bin);
-  const ua = ctx.ua;
-  const args = [
-    ...(headed && !process.env.DEVTEAM_PUBLIC_URL ? [] : ['--headless=new']), `--user-data-dir=${ctx.profile}`, '--remote-debugging-pipe',
-    `--proxy-server=127.0.0.1:${ctx.guard.port}`, '--proxy-bypass-list=<-loopback>', '--disable-quic',
-    // WebRTC is kept to the proxy (kit-805): its policy under both its names (Chromium 156 reads the first),
-    // every name left to the guard to look up, and no mDNS. The policy leaves no address for mDNS to hide.
-    ...['', 'force-'].map((f) => `--${f}webrtc-ip-handling-policy=disable_non_proxied_udp`), '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--disable-features=WebRtcHideLocalIpsWithMdns',
-    '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-component-update', '--disable-background-networking', '--disable-sync',
-    ...(process.platform === 'linux' ? ['--password-store=basic'] : []), ...(ua ? [`--user-agent=${ua}`] : []),
-  ];
   // Chrome's own temp folders (org.chromium.Chromium.*, its singleton socket among them) go in one short
   // folder per profile (browserChromeTmp), made afresh at each launch and removed at stop: a Chrome that
   // is killed leaves them behind, and loose in the machine's temp folder they piled up by the thousand.
@@ -58785,7 +58818,7 @@ async function browserLaunchChrome(ctx, { headed }) {
     const t = browserChromeTmp(ctx.profile);
     ctx.chromeTmp = t.own;
     if (t.note && !ctx.notes.includes(t.note)) ctx.notes.push(t.note);
-    const chrome = spawn(ctx.bin, [...args, ...(tries ? ['--no-sandbox'] : []), 'about:blank'], { detached: true, stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], env: { ...process.env, TMPDIR: t.tmpdir } });
+    const chrome = spawn(ctx.bin, browserChromeArgs({ profile: ctx.profile, port: ctx.guard.port, headed, ua: ctx.ua, noSandbox: tries > 0, publicUrl: process.env.DEVTEAM_PUBLIC_URL }), { detached: true, stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], env: { ...process.env, TMPDIR: t.tmpdir } });
     ctx.chrome = chrome;
     const r = await new Promise((resolve) => {
       let buf = '', over = false;
