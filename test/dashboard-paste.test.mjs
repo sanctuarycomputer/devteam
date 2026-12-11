@@ -118,12 +118,12 @@ async function runCase(field, k) {
 
 // The text cases pasted for real, through the browser's own clipboard (Ctrl+V), in an open box: the text lands at
 // the caret with no pill; and a real screenshot is one pill with the field untouched.
-async function realPastes(bname, field) {
+async function realPastes(bname, field, cases) {
   const origin = await P.p.ev('location.origin');
   await P.p.send('Emulation.setFocusEmulationEnabled', { enabled: true });
   await P.p.send('Browser.grantPermissions', { origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
   try {
-    const REAL = [
+    const REAL = cases ?? [
       ...CASES.filter((k) => k.text && k.c.files?.every((f) => f.name === 'image.png') && !/\u2028/.test(k.c.text)),
       CASES[0],
     ];
@@ -148,6 +148,48 @@ async function realPastes(bname, field) {
     await P.p.ev(`__clear(${J(field)})`);
   }
 }
+
+// --- kit-1583: an image whose HTML wraps its <img>, or whose text is only its file's path ----------------------------
+// What Slack, Notion and Google Docs put beside a copied image, and a screenshot tool's path with spaces: before
+// kit-1583 each was left to the browser, which typed the path or, with no text, nothing at all. Each case is its own
+// subtest, so each goes red on its own; the last ones must stay text.
+const WRAP_IMG = '<img src="https://x.test/a.png" width="2" height="2">';
+const WRAPPED = [
+  { name: "Slack's or Notion's copy (a PNG, HTML of <span><img></span>, no text)", c: { files: [IMG], html: `<meta charset="utf-8"><span>${WRAP_IMG}</span>` }, pills: 1, real: true },
+  { name: "Google Docs' copy (a PNG, HTML of <b id=docs-internal-guid-…><img></b>, empty text)", c: { files: [IMG], text: '', html: `<meta charset="utf-8"><b style="font-weight:normal;" id="docs-internal-guid-1a2b3c4d-7fff-0e1f-2a3b-4c5d6e7f8a9b">${WRAP_IMG}</b>` }, pills: 1, real: true },
+  { name: 'HTML with no visible text: a comment, a <style>, a <script>, an empty paragraph and two <img>', c: { files: [IMG], html: `<div><!--x--><style>p { color: red }</style><script>go()</script><p><br></p>${WRAP_IMG}<img src="https://x.test/b.png"></div>` }, pills: 1 },
+  { name: "blank text beside wrapped HTML (a PNG, <span><img></span>, text ' \\n')", c: { files: [IMG], text: ' \n', html: `<span>${WRAP_IMG}</span>` }, pills: 1 },
+  { name: "an attachment's U+FFFC as the only text, no HTML (a rich text copy)", c: { files: [IMG], text: '\uFFFC' }, pills: 1 },
+  { name: 'a linked image (HTML of <a href><img></a>, the link as text): the image, not the link', c: { files: [IMG], text: 'https://x.test/p', html: `<a href="https://x.test/p">${WRAP_IMG}</a>` }, pills: 1 },
+  { name: "a screenshot tool's path with spaces as text (/Users/o/Desktop/CleanShot … .png, the image named image.png)", c: { files: [IMG], text: '/Users/o/Desktop/CleanShot 2026-12-11 at 14.20.00@2x.png' }, pills: 1, real: true },
+  { name: 'a home path with spaces as text (~/Desktop/Screen Shot 1.png)', c: { files: [IMG], text: '~/Desktop/Screen Shot 1.png' }, pills: 1 },
+  { name: 'a Windows path with spaces as text, not the image\'s name (C:\\Users\\o\\Pictures\\Screen Shot 2.jpg)', c: { files: [IMG], text: 'C:\\Users\\o\\Pictures\\Screen Shot 2.jpg' }, pills: 1 },
+  { name: "an <img>'s alt words as text (HTML of a lone <img alt>)", c: { files: [IMG], text: 'a cat on a mat', html: '<img alt="a cat on a mat" src="https://x.test/a.png">' }, text: true, real: true },
+  { name: "a slash word and words ending in an image extension ('/giphy party.gif')", c: { files: [IMG], text: '/giphy party.gif' }, text: true },
+  { name: "a path to a PDF with spaces ('/Users/o/Desktop/notes and chart.pdf')", c: { files: [IMG], text: '/Users/o/Desktop/notes and chart.pdf' }, text: true },
+];
+test('text box paste, wrapped images (kit-1583): in an Inbox answer\'s note, an image whose HTML has no visible text, or whose text is only an absolute path to an image, is one pill and one upload, pasted or by a real Ctrl+V; an alt text, a slash word and a path to a PDF stay text', ON, async (t) => {
+  const [bname, open, field] = ruleBoxes()[0];
+  await open(P);
+  await helpers();
+  for (const k of WRAPPED) {
+    await t.test(`text box paste, wrapped images: ${k.name}`, async () => {
+      const { prevented, s, uploads } = await runCase(field, k);
+      const at = `${bname}, ${k.name}`;
+      if (k.text) {
+        assert.equal(prevented, false, `${at}: the paste is left to the browser (its text)`);
+        assert.deepEqual([s.pills, uploads, s.note], [[], 0, ''], `${at}: no pill, no upload, no note`);
+        return;
+      }
+      assert.deepEqual([prevented, s.pills.length, uploads, s.value], [true, 1, 1, ''], `${at}: taken from the browser, one pill, one POST /upload, no text typed (${J(s.pills)})`);
+      assert.ok(s.pills[0].startsWith('ok '), `${at}: the pill uploaded (${J(s.pills)})`);
+    });
+  }
+  for (const k of WRAPPED.filter((x) => x.real)) {
+    await t.test(`text box paste, wrapped images: a real Ctrl+V of ${k.name}`, () => realPastes(bname, field, [k]));
+  }
+  await P.p.ev(`__clear(${J(field)})`);
+});
 
 // --- done-when 1: the rules -----------------------------------------------------------------------------------------
 test('text box paste rules: in an Inbox answer\'s note, a thread reply and a new thread, each case of the design\'s paste rules (P1 to P4) gives its outcome; an image is one kit-171 pill uploaded by POST /upload, text stays the browser\'s and lands at the caret, a PDF adds no pill and says so', ON, async (t) => {
