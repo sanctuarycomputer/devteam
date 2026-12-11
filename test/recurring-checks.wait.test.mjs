@@ -7,7 +7,9 @@ import { check, iso, JOBS, RUN, setup, startWait } from './lib/kit-1202-recurrin
 import { until, write } from './lib/kit.mjs';
 
 test('A2: with a 1h check last run 61 minutes ago, wait starts one detached recurring run --due and keeps cycling', async () => {
-  const T = setup('wait', { ci: check({ every: '1h', run: 'sleep 15; echo done' }) });
+  // the check runs until the test releases it, once wait has cycled three times while it ran: a fixed 15 s holds
+  // too few of wait's snapshots on a loaded runner (kit-1594). Its checkout is <main>/.worktrees/<x>; bounded at 110 s
+  const T = setup('wait', { ci: check({ every: '1h', run: 'i=0; while [ ! -e ../../.git/a2-release ] && [ $i -lt 1100 ]; do sleep 0.1; i=$((i+1)); done; echo done' }) });
   const W = { async stop() {} };
   try {
     T.addRun('ci', { slot: iso(Date.now() - 2 * 3600000), at: iso(Date.now() - 61 * 60000) });
@@ -15,6 +17,10 @@ test('A2: with a 1h check last run 61 minutes ago, wait starts one detached recu
     const said = path.join(T.old, RUN, 'recurring', 'runner.log');
     write(said, `${'an earlier line\n'.repeat(8000)}the last earlier line\n`);
     Object.assign(W, startWait(T));
+    // three snapshots after the one that traced the start, each over a second old, so all fall before the run line by 1 s
+    const cycled = () => { const s = W.starts()[0]; return s ? W.lines().filter((l) => l.at > s.at && l.at < Date.now() - 1000).length : 0; };
+    await until(() => cycled() >= 3 || W.child.exitCode !== null, 'three snapshots while the check runs');
+    write(path.join(T.old, '.git', 'a2-release'), '');
     await until(() => T.runs('ci').length === 2 || W.child.exitCode !== null, 'the run line');
     const kept = fs.readFileSync(said, 'utf8');
     assert.ok(kept.length <= 65536 && kept.includes('the last earlier line\n') && kept.startsWith('an earlier line\n'), `runner.log kept to its last 64 KB (${kept.length})`);
