@@ -6407,10 +6407,14 @@ function paneWaitingIn(window) {
   let found = null;
   const { target, problem } = resolvePane(tmuxTarget(window));
   paneGone.set(window, problem && /no agent is running|has exited/.test(problem) ? problem : null);
-  const lines = target ? (sh('tmux', ['capture-pane', '-p', '-t', target]) ?? '').split('\n').map((l) => l.trim()).filter(Boolean).slice(-15) : [];
+  const capture = target ? (sh('tmux', ['capture-pane', '-p', '-t', target]) ?? '').split('\n') : [];
+  const lines = capture.map((l) => l.trim()).filter(Boolean).slice(-15);
+  // another account's dialog or notice (kit-1486): read with leading spaces kept, before the rest
+  const account = otherAccountDialog(capture);
+  if (account) found = { kind: 'account', line: account };
   // a busy agent is working, not stopped at a limit; what it shows (code, diffs) is never its banner
   const busy = lines.some((l) => PANE_BUSY.test(l));
-  for (const [kind, re] of PANE_WAITS) {
+  if (!found) for (const [kind, re] of PANE_WAITS) {
     if (kind === 'limit' && busy) continue;
     const hit = lines.find((l) => !PANE_CODE.test(l) && re.test(l));
     if (hit) { found = { kind, line: hit.slice(0, 200) }; break; }
@@ -6662,6 +6666,44 @@ function paneDraftIn(rawLines) {
   }
   return null;
 }
+// Claude Code's "This session belongs to another account" dialog (Started as / Logged in as or
+// Using, and its choices, with no input box), or the notice a line sent to such a session gets
+// ("…, so nothing was sent", the input box back under it): the matched line, or null. Answering it
+// chooses an account, which no agent does (kit-1486). Read by its whole shape, not its words: an
+// agent's reply or a tool's output quoting them sits under a ⏺ line, or has one after it. Lines
+// keep their leading spaces (the notice at column 0 is Claude Code's own).
+function otherAccountDialog(rawLines) {
+  const all = rawLines.map((l) => String(l).trimEnd());
+  const idx = all.map((l, i) => (l.trim() ? i : -1)).filter((i) => i >= 0);
+  if (!idx.length) return null;
+  const lines = all.slice(idx[Math.max(0, idx.length - 25)]);
+  if (lines.some((l) => PANE_WORKING.test(l))) return null;
+  const lead = String.raw`^\s*(?:[│|]\s*)?(?:[❯›>]\s*)?(?:\d+\.\s*)?`;
+  const heading = new RegExp(`${lead}This session belongs to another account\\s*[│|]?$`);
+  const started = new RegExp(`${lead}Started as\\s+\\S`);
+  const login = new RegExp(`${lead}(?:Logged in as|Using)\\s+\\S`);
+  const choice = new RegExp(`${lead}(?:Continue this session as|Change login|Exit Claude Code)\\b`);
+  const agentLine = /^\s*[⏺●]/;
+  const u = unboxed(lines);
+  const boxAt = (i) => PANE_INPUT.test(u[i].trim()) && inputBoxAt(u, i) !== null;
+  const boxShows = u.some((_, i) => boxAt(i));
+  const cut = (l) => l.replace(/^[\s│|]+/, '').replace(/[\s│|]+$/, '').slice(0, 200);
+  const s = lines.findIndex((l) => started.test(l));
+  if (s !== -1 && lines.some((l) => login.test(l)) && lines.some((l) => choice.test(l)) && !lines.slice(s + 1).some((l) => agentLine.test(l)) && !boxShows) {
+    const h = lines.find((l) => heading.test(l));
+    return cut(h ?? lines[s]);
+  }
+  const notice = /^\s*(?:[⎿■✖!│|]\s*)*This session belongs to another account\b/;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!notice.test(lines[i])) continue;
+    if (lines.slice(i + 1).some((l) => agentLine.test(l)) || !u.slice(i + 1).some((_, k) => boxAt(i + 1 + k))) return null;
+    let a = i - 1;
+    while (a >= 0 && !lines[a].trim()) a--;
+    const own = lines[i].startsWith('This session') || (a >= 0 && /^\s*[>❯]\s+\S/.test(lines[a]) && inputBoxAt(u, a) === null);
+    return own ? cut(lines[i].replace(/^\s*(?:[⎿■✖!│|]\s*)*/, '')) : null;
+  }
+  return null;
+}
 // Whether a line typed into the pane now, with its Enter, would answer something instead of being
 // read. { kind: 'menu', … } is one the owner can answer from the dashboard; 'limit' the usage-limit
 // menu (accounts-tick's to clear); 'dialog' anything else that is up, answered in the terminal: text
@@ -6671,9 +6713,11 @@ function paneAskingIn(rawLines) {
   const raw = rawLines.map((l) => String(l).trimEnd());
   const lines = unboxed(raw);
   const limit = lines.some((l) => LIMIT_OPTION.test(l));
+  const shown = () => { const t = raw.slice(-25); while (t.length && !t[0].trim()) t.shift(); while (t.length && !t[t.length - 1].trim()) t.pop(); return t.join('\n'); };
+  // another account's dialog, or its notice: answered at the terminal by a person, never a menu card
+  if (otherAccountDialog(raw)) return { kind: 'dialog', text: shown(), digest: crypto.createHash('sha1').update(shown()).digest('hex') };
   const q = paneQuestionIn(raw);
   if (q && !limit) return { kind: 'menu', ...q };
-  const shown = () => { const t = raw.slice(-25); while (t.length && !t[0].trim()) t.shift(); while (t.length && !t[t.length - 1].trim()) t.pop(); return t.join('\n'); };
   const dialog = () => ({ kind: limit ? 'limit' : 'dialog', text: shown(), digest: crypto.createHash('sha1').update(shown()).digest('hex') });
   if (q) return dialog();
   const idx = lines.map((l, i) => (l.trim() ? i : -1)).filter((i) => i >= 0);
