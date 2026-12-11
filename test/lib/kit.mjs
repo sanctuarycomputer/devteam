@@ -147,8 +147,8 @@ export function fleetFixture(name, { home: ownHome = false } = {}) {
 // hand dated there), and a thread's rules compare when the owner and the supervisor last spoke. A
 // goal to point at, the owner's and the supervisor's commands, a stand-in supervisor pane that logs
 // what is typed into it, and lines written by hand at a time the test picks.
-export function threadsFixture(name = 'threads') {
-  const F = fleetFixture(name);
+export function threadsFixture(name = 'threads', { home = false } = {}) {
+  const F = fleetFixture(name, { home });
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
   const DT = path.join(F.old, 'docs/devteam/scripts/devteam.mjs');
   // The supervisor's pane is only ever the one a test names: a DEVTEAM_SUPERVISOR from the session
