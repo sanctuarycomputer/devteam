@@ -1,5 +1,5 @@
 diff --git a/test/dashboard-library.viewer.bar.test.mjs b/test/dashboard-library.viewer.bar.test.mjs
-index f81765f50710702ac7bb5b97d603b70cfdfd9ed6..588b7c5d0b1e8084e9c048126a92977b685e9bd6 100644
+index 50d52daa02bc52d542975a243cb3a8fefef43d53..588b7c5d0b1e8084e9c048126a92977b685e9bd6 100644
 --- a/test/dashboard-library.viewer.bar.test.mjs
 +++ b/test/dashboard-library.viewer.bar.test.mjs
 @@ -2,14 +2,14 @@ import { after, test } from 'node:test';
@@ -82,6 +82,15 @@ index f81765f50710702ac7bb5b97d603b70cfdfd9ed6..588b7c5d0b1e8084e9c048126a92977b
    assert.equal(new URL(at).hostname, 'kit92.box.localhost');
    const publish = `http://box.localhost:${port}/public/publish?project=kit92&slug=${VERS}`;
    const unpublish = `http://box.localhost:${port}/public/unpublish?project=kit92&slug=${VERS}`;
+@@ -261,7 +272,7 @@ test("a viewer tab on the project's host: ⋯'s links name the project", { ...CH
+   await moreOpen(p, soon);
+   await p.click('#av-more-menu [data-copy]');
+   await soon(`!${shown('av-more-menu')}`, 'a pick closes ⋯');
+-  await soon("/Copied/.test(document.getElementById('toasts')?.textContent ?? '') || flashState().list().some((x) => x.key === 'copy')", 'it said Copied (or Select and copy)');
++  await soon("document.querySelector('#av-more-menu [data-copy]').textContent !== 'Copy public link'", 'it said Copied (or Select and copy)');
+   await moreOpen(p, soon);
+   assert.equal(await p.ev("document.querySelector('#av-more-menu [data-copy]').textContent"), 'Copy public link', 'afresh on opening');
+   assert.deepEqual(await p.ev(ERRORS), []);
 @@ -293,18 +304,20 @@ test("a viewer tab off the box: ⋯'s Make public disabled, saying where publish
  
  test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) => {
@@ -106,7 +115,19 @@ index f81765f50710702ac7bb5b97d603b70cfdfd9ed6..588b7c5d0b1e8084e9c048126a92977b
    await soon(`document.querySelectorAll('#av-run button').length === 2`, 'Start and Stop');
    // refused: the error beside the buttons, the page's only element with that id, kept through polls
    // a press within a second of its coming up is refused with its words (kit-145); once it has settled, the same press goes
-@@ -343,11 +356,8 @@ test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) =>
+@@ -335,20 +348,16 @@ test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) =>
+   await soon(`document.getElementById('av-held')?.textContent === 'That moved just now. Press again in a second.' && !document.getElementById('av-held').hidden`, 'the press refused, with its words');
+   assert.equal(await p.ev('window.__starts ?? 0'), 0, 'refused: nothing sent');
+   await pressStart('Start is live');
+-  const REFUSAL = `flashState().list().find((x) => x.key === 'press:preview:${name}')?.text`;
+-  await soon(`${REFUSAL} === 'Not saved: no'`, 'the refusal, as the Not saved flash');
+-  assert.deepEqual(await p.ev(`[document.querySelectorAll('#flashes .flash[data-key="press:preview:${name}"]').length, !document.querySelector('#av-run [data-key="press:preview:${name}"]')]`), [1, true]);
++  await soon(`document.getElementById('e-preview-${name}')?.textContent === 'Not saved: no'`, 'the refusal in the bar');
++  assert.deepEqual(await p.ev(`[document.querySelectorAll('[id="e-preview-${name}"]').length, !!document.getElementById('e-preview-${name}').closest('.av-bar'), !!document.getElementById('e-preview-${name}').closest('#av-run')]`), [1, true, false]);
+   await polls(p, soon);
+-  assert.equal(await p.ev(REFUSAL), 'Not saved: no', 'a poll leaves it');
++  assert.equal(await p.ev(`document.getElementById('e-preview-${name}').textContent`), 'Not saved: no', 'a poll leaves it');
+   assert.deepEqual((await p.ev(RUN)).run, ['Start', 'Stop'], 'Start back as it was');
    // closed and opened again: the span is emptied (written once per opening, never by a poll)
    await p.click('#av-close');
    await soon(`!${VIEWING}`, 'closed');

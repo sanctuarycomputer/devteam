@@ -694,8 +694,9 @@ test('the Autonomy pages (part 2 of 4: Awareness and Governance)', { skip: canDr
     const fx = autonomyFixture();
     fx.governance = 500;
     await load(fx, '#governance');
-    await soon("/boom/.test(document.getElementById('governance').textContent)", 'the error shown');
-    assert.equal(await p.ev("!!document.querySelector('#governance .err')"), true);
+    // the error is the governance flash, not a red line in the page (kit-733)
+    await soon(`/boom/.test(flashState().list().find((e) => e.key === 'governance')?.detail ?? '')`, 'the error flashed');
+    assert.equal(await p.ev("document.querySelectorAll('#governance .err').length"), 0, 'no red line in the page');
     await polls(2);
     assert.deepEqual(await p.ev('window.__errors'), []);
   });
@@ -704,7 +705,8 @@ test('the Autonomy pages (part 2 of 4: Awareness and Governance)', { skip: canDr
     const fx = autonomyFixture();
     fx.governance = { nope: 1 };
     await load(fx, '#governance');
-    await soon("!!document.querySelector('#governance .err')", 'the error shown');
+    await soon(`!!flashState().list().find((e) => e.key === 'governance')`, 'the error flashed');
+    assert.equal(await p.ev("document.querySelectorAll('#governance .err').length"), 0, 'no red line in the page');
     assert.equal(await p.ev("document.querySelectorAll('#governance .sec').length"), 0, 'no empty sections');
     assert.deepEqual(await p.ev('window.__errors'), []);
   });
@@ -715,12 +717,12 @@ test('the Autonomy pages (part 2 of 4: Awareness and Governance)', { skip: canDr
     await govDrawn();
     const before = await govSec('Governance');
     await p.ev('window.__fx.governance = 500; loadGovernance(true); void 0');
-    await soon("/boom/.test(document.querySelector('#governance .err')?.textContent ?? '')", 'the error shown');
+    await soon(`/boom/.test(flashState().list().find((e) => e.key === 'governance')?.detail ?? '')`, 'the error flashed');
     assert.deepEqual(await govSec('Governance'), before, 'the last listing still shown');
-    assert.equal(await p.ev("(() => { const e = document.querySelector('#governance .err'), s = document.querySelector('#governance .sec'); return !!(e.compareDocumentPosition(s) & Node.DOCUMENT_POSITION_FOLLOWING); })()"), true, 'the error above the listing');
-    // read again, the error goes
+    assert.equal(await p.ev("document.querySelectorAll('#governance .err').length"), 0, 'no red line above the listing');
+    // read again, the flash goes
     await p.ev(`window.__fx.governance = ${JSON.stringify(fx.governance)}; loadGovernance(true); void 0`);
-    await soon("!document.querySelector('#governance .err')", 'the error gone');
+    await soon(`!flashState().list().find((e) => e.key === 'governance')`, 'the flash gone');
     assert.deepEqual(await govSec('Governance'), before);
     assert.deepEqual(await p.ev('window.__errors'), []);
   });

@@ -12803,7 +12803,7 @@ function outsideAllowed(system) {
 // before they are written: one `gitleaks stdin` over the lines, one JSON line each, with the
 // project's .gitleaks.toml when it has one (as CI scans the landed line), from home's root (its
 // extend path is relative to it), and with --ignore-gitleaks-allow: outside text is anyone's, so a
-// gitleaks:allow in it hides nothing. Each hit's
+// gitleaks allow marker in it hides nothing. Each hit's
 // secret (its Secret, else its Match; or that text unescaped from JSON) is looked for in the line's
 // redactable values: subject, detail, and imported.props' strings and string array items. Every
 // occurrence there becomes [secret]; nothing else on the line changes. redacted counts the hits so
@@ -15854,6 +15854,9 @@ function askLine({ thread, about, reask } = {}) {
     if (!recommendation.trim()) die('--detail needs --recommendation: the detail the work ships with until the owner answers');
     if (def !== null || flags['no-default'] !== undefined) die('--detail takes no --default or --no-default: nothing waits on it, and the work ships with the recommendation');
   }
+  // an owner-action takes no --recommendation (kit-1085): its card offers only Done and Can't right now,
+  // so a recommendation means the owner has something to choose, and that is a decision
+  if (kind === 'owner-action' && flags.recommendation !== undefined) die(`an owner-action question takes no --recommendation: its card offers only Done and Can't right now, so a recommendation means the owner has something to choose. A "May …?" permission question is --kind owner-decision, with its choices and --recommendation; an act's steps go in --context (supervisor.md §6, Owner actions)`);
   const wantsDefault = !detail && !silenceNeverYes && (kind === 'clarification' ? !onLadder || rungNow >= 2 : kind === 'owner-decision' && onLadder && rungNow >= 2);
   if (wantsDefault && def === null && !noDefault) die(`${kind === 'clarification' ? 'a clarification' : `${cls}${scope ? ` (${scope})` : ''} is on rung ${rungNow} (${RUNG[rungNow]}), so this question`} needs --default: the choice you would act on if the owner hasn't answered by the deadline, so the work goes on. If silence can't be a yes here, say why: --no-default "<why it can't go ahead without the owner>" (supervisor.md §6)`);
   if (noDefault && !wantsDefault) { warn('--no-default is for a question that would otherwise need a --default; this one doesn\'t, so it is left off'); noDefault = undefined; }
@@ -17015,6 +17018,9 @@ function threadLineProblems(o) {
     if (o.by === 'owner' && o.no_ask !== undefined) errs.push("no_ask is on a reply, never the owner's turn");
     if (typeof o.no_ask === 'string' && UNSAFE_TEXT.test(o.no_ask)) errs.push('turn.no_ask is one line of plain text');
     over('no_ask', o.no_ask, OUTCOME_MAX);
+    // kit-819: news is the supervisor's own turn as devteam.mjs news writes it, and never asks
+    if (o.news !== undefined && o.by !== 'supervisor') errs.push("news is on the supervisor's own turns, as devteam.mjs news writes them");
+    if (o.news !== undefined && o.question !== undefined) errs.push('a news turn asks nothing: no question on it');
   }
   return errs;
 }
@@ -17272,12 +17278,15 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = 
   const turns = ts.map((u) => ({ id: u.id, by: u.created_by === 'owner' ? 'owner' : 'supervisor', writer: u.created_by, at: turnAt(u, seen), ...(unseenTurn(u, seen) ? { unseen: true, said_at: String(u.created_at ?? '') } : {}), ...(u.created_by === 'owner' && personOk(u.person) ? { person: { id: u.person.id, name: u.person.name } } : {}), ...(u.created_by === 'owner' && turnGrant(u) ? { via_label: turnGrant(u).label || 'a computer', owner_act: u.owner_act === true } : {}), ...answersOf(u), text: String(u.text ?? ''), refs: Array.isArray(u.refs) ? u.refs.filter((r) => typeof r === 'string') : [], question: typeof u.question === 'string' ? u.question : null, files: Array.isArray(u.files) ? u.files.filter(isObj).map((f) => ({ name: String(f.name ?? ''), path: String(f.path ?? ''), bytes: Number.isInteger(f.bytes) ? f.bytes : 0 })) : [], ...(u.created_by === 'owner' ? { routed_to: ['supervisor', 'responder', 'session'].includes(u.routed_to) ? u.routed_to : null, delivered: u.delivered === 'typed' || u.delivered === 'queued' ? u.delivered : null, ...(u.routed_to === 'session' && typeof u.routed_session === 'string' ? { routed_session: u.routed_session } : {}), ...(typeof u.typed_at === 'string' ? { typed_at: u.typed_at } : {}), ...(isSpot(u.spot) && !spotProblem(u.spot) ? { spot: u.spot } : {}) } : {}) }));
   // whose reply is owed (owedIn, kit-104): the supervisor's when a turn routed to it, or with no
   // route, is owed; else the responder's when one routed to it is; else the owner's move
-  const owed = owedIn(ts, t);
+  // kit-819: a news turn is never a reply (it answers no owner turn), and while the newest turn is news
+  // with nothing owed, the thread waits on nobody
+  const news = (u) => u?.news === true && u.created_by === 'supervisor';
+  const owed = owedIn(ts.filter((u) => !news(u)), t);
   // kit-109: else, when the oldest owed turn is routed to a session, that session's (waiting 'session',
   // with: W, kit-143's values)
   const supOwes = owed.some((u) => u.routed_to !== 'responder' && u.routed_to !== 'session');
   const routedWith = !supOwes && owed[0]?.routed_to === 'session' && typeof owed[0].routed_session === 'string' ? owed[0].routed_session : null;
-  let waiting = supOwes ? 'supervisor' : routedWith ? 'session' : owed.length ? 'responder' : 'owner';
+  let waiting = supOwes ? 'supervisor' : routedWith ? 'session' : owed.length ? 'responder' : news(ts.at(-1)) ? 'nobody' : 'owner';
   const status = t.status === 'resolved' ? 'resolved' : 'open';
   const proposed = t.updates.filter((u) => u.ready !== undefined).pop() ?? null;
   const ownerSince = !!proposed && (turns.some((u) => u.by === 'owner' && u.at > proposed.at) || t.updates.some((u) => u.status !== undefined && u.at > proposed.at));
@@ -17457,6 +17466,117 @@ function supervisorThreadCap(views) {
   if (mine.length < MAX) return null;
   return `${mine.length} threads you started are open, the most you keep (${MAX}): propose resolving one the owner has read (thread ready <t-id> --outcome "<line>"), or say it in the most related of them with --off-subject "<why>". The oldest: ${mine.slice(0, 3).map((x) => x.id).join(', ')}`;
 }
+// kit-819 (recent-activity, Just letting you know): the News thread. One quiet message, at most one a day,
+// of how the stories the system started on its own ended (recentStories, mark Started on its own):
+// confirmed, can't be sure, or came back. Each story by its latest ending, never one a news turn's refs
+// name already, three at most, oldest first; the rest wait for the next. Fixed words from recorded
+// values only, each title flattened to one line and cut by bytes on a character's boundary, so three
+// lines and their refs fit one turn. It writes nothing while the owner's words in News are owed a reply,
+// asks nothing, types into no pane and sends no message: its thread waits on nobody (threadView).
+function cmdNews() {
+  const NEWS_TITLE = 'What I started on my own';
+  const NEWS_GAP_MS = 24 * 3600000;
+  const NEWS_MOST = 3;
+  const NEWS_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const newsTurn = (u) => u?.type === 'turn' && u.news === true && u.created_by === 'supervisor';
+  // one line of plain words: no control character, line break, code or bold mark of its own
+  const newsFlat = (s, n) => capBytes(String(s ?? '').replace(UNSAFE_TEXT_ALL, ' ').replace(/`/g, "'").replace(/\*/g, '∗').replace(/\s+/g, ' ').trim(), n);
+  const newsDay = (iso) => { const d = new Date(iso); const p = (x) => String(x).padStart(2, '0'); return `${d.getUTCDate()} ${NEWS_MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${p(d.getUTCHours())}:${p(d.getUTCMinutes())} UTC`; };
+  // What news would tell, from a fold: { told: the endings named already, last: the newest news turn, items: [{ at, end, ticket, line }] }, oldest first
+  function newsItems(objects) {
+    const all = [...objects.values()];
+    const said = all.filter(newsTurn).sort(byTime);
+    const told = new Set(said.flatMap((u) => (Array.isArray(u.refs) ? u.refs : []).filter((r) => typeof r === 'string' && r.startsWith('observation:')).map((r) => r.slice('observation:'.length))));
+    // each ticket's earliest merge, as the dashboard's reader keeps it
+    const merges = new Map();
+    const acts = all.filter((o) => o.type === 'act' && o.class === 'merge-word').map((o) => ({ ...o, by: o.created_by, at: o.created_at, op: 'new' }));
+    for (const e of recentEvents(acts, Date.now())) if (e.kind === 'merged' && (!merges.has(e.ref.id) || e.at < merges.get(e.ref.id).at)) merges.set(e.ref.id, e);
+    const ENDS = { 'Fixed and confirmed': 'confirmed', "Fixed, can't be sure": 'unsure', 'Came back': 'back' };
+    const items = [];
+    const stories = recentStories(objects, merges);
+    // a story's ending is told once an ending of its problem at least as new was told: a told return
+    // can leave its story (recentStories joins a return to the problem's newest story with an outcome),
+    // so each told ending's problem is read from its refs, as recentStories reads them
+    const problemOf = (e) => e.id.slice(0, e.id.length - e.ref.id.length - 1);
+    const toldAt = new Map();
+    for (const id of told) {
+      const o = objects.get(id);
+      const refs = o?.type === 'observation' && Array.isArray(o.refs) ? o.refs.filter((r) => typeof r === 'string') : [];
+      const ps = o?.kind === 'recurred' ? refs.slice(0, 1) : refs.filter((r) => objects.get(r)?.type === 'problem');
+      for (const k of ps) if (!(toldAt.get(k) >= o.created_at)) toldAt.set(k, o.created_at);
+    }
+    for (const e of stories) {
+      const s = e.story;
+      // fixed: its ticket merged (an outcome on a fix never merged is no fix told)
+      if (s.mark !== 'Started on its own' || !Object.hasOwn(ENDS, s.words) || !s.steps.some((x) => x.step === 'merged')) continue;
+      const end = s.steps.filter((x) => (x.step === 'checked' || x.step === 'came-back') && x.ref.type === 'observation').at(-1);
+      const o = end ? objects.get(end.ref.id) : null;
+      if (!o || told.has(o.id) || toldAt.get(problemOf(e)) >= o.created_at) continue;
+      // the story's words are its latest ending's
+      const how = o.kind === 'outcome' ? (o.valence === 1 ? 'confirmed' : 'unsure') : 'back';
+      if (how !== ENDS[s.words]) continue;
+      const t = objects.get(e.ref.id);
+      const p = objects.get(problemOf(e));
+      if (p?.type !== 'problem' || t?.type !== 'ticket') continue;
+      const rel = s.steps.filter((x) => x.step === 'released').at(-1);
+      const version = rel && rel.text !== 'Assumed released' ? newsFlat(rel.text, 60) : '';
+      const dep = rel ? objects.get(rel.ref.id) : null;
+      const v = isObj(p.verify) ? p.verify : {};
+      const timed = (x) => typeof x === 'string' && Number.isFinite(Date.parse(x));
+      const window = typeof v.commit === 'string' && typeof dep?.source_key === 'string' && dep.source_key === `sensor:fix-deployed:${p.id}:${v.commit}` && timed(v.from) && timed(v.until) ? `was quiet from ${newsDay(v.from)} to ${newsDay(v.until)}` : '';
+      const ending = how === 'back' ? "The fix didn't hold: it came back."
+        : how === 'unsure' ? 'It has been quiet, but was seen too rarely to be sure.'
+          : version ? `It was released in ${version} and ${window || 'has been quiet since'}.`
+            : `Its release is assumed, and it ${window || 'has been quiet since'}.`;
+      const line = `- I spotted “${newsFlat(p.title, 120)}” in ${newsFlat(p.sensor, 60) || 'a sensor'} and fixed it: ${newsFlat(t.title, 120)}. ${ending} See the ticket: ${t.id}`;
+      items.push({ at: o.created_at, end: o.id, ticket: t.id, line });
+    }
+    items.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.end < b.end ? -1 : a.end > b.end ? 1 : 0));
+    return { told, last: said.at(-1) ?? null, items };
+  }
+  // The message itself: its words and refs
+  function newsMessage(items, goalId) {
+    const now = items.slice(0, NEWS_MOST), more = items.length - now.length;
+    return {
+      text: ['Started on my own:', ...now.map((x) => x.line), ...(more ? ['', `And ${more} more tomorrow.`] : [])].join('\n'),
+      refs: [`goal:${goalId}`, ...now.flatMap((x) => [`observation:${x.end}`, `ticket:${x.ticket}`])],
+    };
+  }
+  supervisorOnly('news');
+  if (positional.length) die('news takes no arguments: run it each tick');
+  fs.mkdirSync(runDir, { recursive: true });
+  const was = dieThrows;
+  let r;
+  dieThrows = true;
+  try {
+    // the log read fresh and both lines written under one lock, so two ticks at once write one message
+    r = withLock(runPath('news'), () => {
+      dropLogCache();
+      const objects = readLog().objects;
+      const { last, items } = newsItems(objects);
+      if (last && Date.now() - Date.parse(last.created_at) < NEWS_GAP_MS) return { no: `the last news was at ${last.created_at} (${last.id}): at most one a day, so the next can be written from ${new Date(Date.parse(last.created_at) + NEWS_GAP_MS).toISOString()}; nothing was written` };
+      if (!items.length) return { said: ['nothing to tell: no story started on its own has ended since the last news; nothing was written'] };
+      const up = upkeepGoal();
+      const views = threadViews(objects);
+      const first = (v) => objects.get(v.turns[0]?.id);
+      const open = up ? views.find((v) => v.status === 'open' && v.started_by === 'supervisor' && v.subject?.kind === 'item' && v.subject.ref === `goal:${up.id}` && newsTurn(first(v))) : null;
+      if (open) {
+        const owed = owedIn(logTurns(open.id, objects).filter((u) => !newsTurn(u)), objects.get(open.id));
+        if (owed.length) return { said: [`news waits: the owner's words in ${open.id} (${owed.map((u) => u.id).join(', ')}) are owed a reply first (thread reply ${open.id} "…"); nothing was written`] };
+      } else {
+        const capped = supervisorThreadCap(views);
+        if (capped) return { no: `news starts its own thread, and ${capped}; nothing was written` };
+      }
+      const goal = up ?? appendLog({ type: 'goal', kind: 'upkeep', title: 'Upkeep' }, 'supervisor');
+      const m = newsMessage(items, goal.id);
+      const t = open ?? appendLog({ type: 'thread', title: NEWS_TITLE, subject: { kind: 'item', ref: `goal:${goal.id}` } }, 'supervisor');
+      const u = appendLog({ type: 'turn', thread: t.id, text: m.text, refs: m.refs, news: true }, 'supervisor');
+      return { said: [t.id, `${u.id}: told ${Math.min(items.length, NEWS_MOST)} of ${items.length}${items.length > NEWS_MOST ? `; ${items.length - NEWS_MOST} wait for the next` : ''}`] };
+    }, { staleMs: 25000, waitMs: 30000 });
+  } catch (e) { r = { no: e.message }; } finally { dieThrows = was; }
+  if (r.no) die(`news: ${r.no}`);
+  for (const l of r.said) out(l);
+}
 // Open threads by whose move: ready (the supervisor's proposal, or a session's mark on an artifact
 // note, awaits the owner's check), else you (the owner's move), else with (an artifact note a session
 // has, artifact-notes-1; the key only when one does), else waiting (on the supervisor).
@@ -17470,6 +17590,8 @@ function threadCounts() {
   const live = noteDraftsLive();
   for (const v of threadViews(readLog().objects)) {
     if (v.status !== 'open') continue;
+    // kit-819: a News thread waiting on nobody is in no count
+    if (v.waiting === 'nobody' && !v.ready && !v.check) continue;
     const g = noteRoundGroup(v, live);
     if (g === null) { r[kind(v)]++; continue; }
     const k = kind(v);
@@ -45158,12 +45280,38 @@ async function cmdDashboard() {
   // the kit as this process loaded it, printed first, before any wait (kit-288): a sync landing
   // while it starts is then a change it sees
   const startPrint = kitPrint(fileURLToPath(import.meta.url));
+  // But Node read its modules before this line ran, compiling them first (kit-1432): a printed
+  // module (.mjs) whose inode changed (ctime) after this process began and by now may be bytes this
+  // process never loaded, so its entry is marked unknown, with a size and mtime no stat has (kitPrint
+  // hashes it again) and a sha no file has, and the watch hands over to the files on disk. A ctime
+  // ahead of now is a clock's skew, not a write in the window.
+  // A filesystem that keeps whole seconds (2 s on FAT) stores a ctime up to 2 s below the write, so a
+  // whole-second ctime is held against the start's 2 s boundary: a pull up to 2 s before the start
+  // costs one restart, a pull in the window is never missed. The upper bound is the process's own
+  // monotonic clock. A test stands in for such a filesystem with DEVTEAM_TEST_CTIME_GRAIN_MS (read only
+  // while DEVTEAM_TEST is set): each ctime is cut down to that grain.
+  const loadedAs = (() => {
+    const grain = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_CTIME_GRAIN_MS) || 0 : 0;
+    const origin = performance.timeOrigin;
+    const seen = [];
+    for (const f of [...startPrint.keys()].filter((k) => k.endsWith('.mjs'))) {
+      let ct = NaN;
+      try { ct = fs.statSync(f).ctimeMs; } catch {}
+      if (grain > 0) ct = Math.floor(ct / grain) * grain;
+      const from = ct % 1000 === 0 ? Math.floor(origin / 2000) * 2000 : origin;
+      if (!(ct >= from && ct <= origin + performance.now())) continue;
+      startPrint.set(f, { size: -1, mtime: -1, sha: `changed while process ${process.pid} (begun ${performance.timeOrigin}) loaded it` });
+      seen.push(`${path.relative(kitDir, f).split(path.sep).join('/')} changed at ${new Date(ct).toISOString()}`);
+    }
+    return seen.length ? seen.join(', ') : null;
+  })();
   const picked = await pickDashboardPort();
   let port = picked.port;
   const host = flagStr('host') ?? '127.0.0.1';
   const log = dashboardLogger();
   if (picked.warn) { log(picked.warn); process.stderr.write(`devteam dashboard: ${picked.warn}\n`); }
   processLog(log, 'dashboard');
+  if (loadedAs) log(`kit watch: ${loadedAs}, while this process loaded it; it hands over to the files on disk`);
   // the terminal's routes (terminal@1): the port as a getter, since it is re-picked when taken
   const term = termRoutes({ port: () => port, host, log });
   const page = path.join(kitDir, 'dashboard', 'index.html');
@@ -45203,6 +45351,9 @@ async function cmdDashboard() {
   // viewer: 1 says this kit has /view/ and /artifact/tree/: the gateway's owner wrapper waits for it (spec §8).
   // grant_mark: 1 says it records a computer's mark on a thread post (kit-74): the gateway forwards a
   // grant's thread-new and thread-say only to a dashboard that says so (kit-1238).
+  // turn_route: 1 says it checks the route in the owner's turn's signature (IT-2, route:thread-say and
+  // so on): the gateway binds the route only for a dashboard that says so or is on v0.119.0 or later,
+  // and signs the v1 bytes for an older one. Its check (cmdThread's turnProof) always wants the route.
   let hello = null;
   let kit = null;
   // the kit's version as this process started on it, from its first hello: the restart's "from"
@@ -45230,7 +45381,7 @@ async function cmdDashboard() {
   // in a second (kit-223). Anything that isn't a number of at least 0 is the default.
   const HELLO_MS = ((n) => (process.env.DEVTEAM_HELLO_MS?.trim() && Number.isFinite(n) && n >= 0 ? n : 30000))(Number(process.env.DEVTEAM_HELLO_MS));
   every(refreshHello, HELLO_MS);
-  const helloBody = () => JSON.stringify({ devteam: 1, root: fs.realpathSync(mainRoot), name: loadSettings().project ?? path.basename(mainRoot), port, kit, viewer: 1, grant_mark: 1, inbox: hello?.inbox ?? null, prompts: hello?.prompts ?? null, threads: hello?.threads ?? null, fleet: hello?.fleet ?? null, ...(hello?.alert ? { alert: hello.alert } : {}), ...(hello?.box_alert ? { box_alert: hello.box_alert } : {}), pulse: hello?.pulse ?? null, previews: readPreviews().slice(0, PREVIEW_MAX).map((r) => previewHelloRow(r, previewUp.get(r.name) ?? null)), ...presence.present() });
+  const helloBody = () => JSON.stringify({ devteam: 1, root: fs.realpathSync(mainRoot), name: loadSettings().project ?? path.basename(mainRoot), port, kit, viewer: 1, grant_mark: 1, turn_route: 1, inbox: hello?.inbox ?? null, prompts: hello?.prompts ?? null, threads: hello?.threads ?? null, fleet: hello?.fleet ?? null, ...(hello?.alert ? { alert: hello.alert } : {}), ...(hello?.box_alert ? { box_alert: hello.box_alert } : {}), pulse: hello?.pulse ?? null, previews: readPreviews().slice(0, PREVIEW_MAX).map((r) => previewHelloRow(r, previewUp.get(r.name) ?? null)), ...presence.present() });
   // Previews: the tick's probes feed hello and the Library, one run at a time so a tmux that has
   // stalled never stacks them up. A file in run/previews that isn't a preview is named once.
   const previewsNamedBad = new Set();
@@ -58236,8 +58387,9 @@ function browserDeleteSession(profile) {
     } catch (e) { if (e.code !== 'ENOENT') throw new Error(`browser: couldn't delete ${f} (${e.code ?? 'error'}): Chrome would bring its tabs back`); }
   }
 }
-// Default/Preferences: passwords and autofill off, and restore_on_startup 1 (session cookies kept,
-// no tabs: the session files are gone). Every other key kept; tmp, then rename.
+// Default/Preferences: passwords and autofill off, restore_on_startup 1 (session cookies kept, no
+// tabs: the session files are gone), and a Crashed exit_type made Normal (kit-1434). Every other key
+// kept; tmp, then rename.
 function browserWritePrefs(profile) {
   const d = path.join(profile, 'Default'), f = path.join(d, 'Preferences');
   fs.mkdirSync(d, { recursive: true, mode: 0o700 });
@@ -58250,6 +58402,9 @@ function browserWritePrefs(profile) {
   set(['autofill', 'profile_enabled'], false);
   set(['autofill', 'credit_card_enabled'], false);
   set(['session', 'restore_on_startup'], 1);
+  // a Chrome killed after it flushed its prefs leaves exit_type Crashed, and Chrome then keeps session
+  // saving off on the profile (kit-1433, kit-1434): Normal again
+  if (p.profile.exit_type === 'Crashed') p.profile.exit_type = 'Normal';
   const tmp = `${f}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(p), { mode: 0o600 });
   fs.renameSync(tmp, f);
@@ -58877,7 +59032,9 @@ async function browserLaunchChrome(ctx, { headed }) {
   }
 }
 // One Chrome ended: Browser.close on its pipe, then (not gone in 5 s) its group SIGTERM, SIGKILL 2 s
-// later; its helpers killed with the group; its pipe closed. The stop path's and a forget's.
+// later; its helpers killed with the group; its pipe closed. The stop path's and a forget's. An end by
+// signal can leave the profile's exit_type Crashed (a SIGKILL always does), which the next start's
+// browserWritePrefs resets (kit-1434).
 async function browserEndChrome(cdp, pid) {
   if (pid && browserAlive(pid)) {
     await Promise.race([cdp?.send('Browser.close').catch(() => {}), browserSleep(5000)]);
@@ -60680,7 +60837,7 @@ function relaunchResponder(budget) {
   return ok ? 'relaunched' : 'failed';
 }
 // A thread's state in the supervisor's words (thread list, show): whose reply is owed, or the owner's move.
-const waitingWords = (v, overdue = false) => (v.waiting === 'supervisor' ? 'waiting on the supervisor' : v.waiting === 'responder' ? `the responder has it${overdue ? ' · overdue' : ''}` : "the owner's move");
+const waitingWords = (v, overdue = false) => (v.waiting === 'nobody' ? 'nothing is waiting' : v.waiting === 'supervisor' ? 'waiting on the supervisor' : v.waiting === 'responder' ? `the responder has it${overdue ? ' · overdue' : ''}` : "the owner's move");
 // Whether the worktree at dir changed <slug>'s folder since it left main: a tracked change against
 // its merge-base with origin's main (committed or not), or an untracked file there. A copy older than
 // main's but unchanged since the worktree was cut draws nothing. 'unreadable' when git can't say
@@ -61623,7 +61780,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   answer <qid> --review-result <file|-> | answer <qid> "<why>" --decline   (owner) a review: validate and hash its result, or send it back
   answer <qid> "<text>" [--autonomy 1|2|3 [--scope s]] [--rule "<standing rule>"]   (owner)   |   answer <qid> "<text>" --from-chat --said "<owner's words>" [--autonomy n] [--rule "…"] | answer <qid> "<text>" --from-turn <u-id> [--autonomy n] [--rule "…"] [--rebind "<why>": a turn sent while answering another open question of the same planner, written where <qid> was before the owner: the planner's thread, <qid>'s card thread, or a thread where a turn named <qid> before theirs; the chip's question gets a whole default window again] | answer <qid> "<text>" --from-turn <u-id> --said "<whole clauses>" [--at <n>] [--seen-turn <u-id>]   (a question asked with thread ask --turn) | answer <qid> --defaulted [--seen-turn <u-id>]   (supervisor; --seen-turn: on a planner's question, the owner's newest turn in the planner's thread since it was asked, read and not an answer; a turn in its card's thread is recorded, never passed)   |   answer <qid> --not-answer <u-id>   (supervisor: on a planner's question, the owner's turn sent with its answering chip in any thread but the question's own (the planner's, or another of its questions' card threads), pending on it, read and not their answer: it and their older turns in that thread only; never one in the question's own thread; once none is pending the question is theirs again with a whole window; --defaulted refuses while any is pending, in any thread)   |   answer <qid> --unrebind   (owner: an answer recorded from your turn with --rebind wasn't your answer to it; it is open again)
   thread new "<first words>" [--title "<line>"] [--subject '<json>'] | thread say <t-id> "<words>" [--shown=<the newest u-id shown>] [--answering=<q-id>:<hash>, the question they answer, as thread show prints it] [--client=c-<hex>, the page's id for one Send: sent again, the turn it wrote comes back] [--spot '<json>', a new spot it points at: an artifact's or a preview's element] | thread resolve <t-id> [--outcome "<line>" | --accept [--at <when it was proposed>] | --accept-addressed --at <when it was marked>] | thread reopen <t-id> ["<words>"] [--client=c-<hex>]   (owner; the dashboard's Shift+click)   a thread with the supervisor about one thing; words may follow --; refused in the supervisor's own pane
-  thread new --subject '{"kind":"item","ref":"question:q-…"}' [--title "<line>"] [--no-ask "<why>"] -- "<words>"   (supervisor)   your own thread about a question or goal (or goal:g-…), for what belongs to no open thread; at most 20 open; nothing is typed anywhere, the owner sees it as from you
+  thread new --subject '{"kind":"item","ref":"question:q-…"}' [--title "<line>"] [--no-ask "<why>"] -- "<words>"   (supervisor)   your own thread about a question or goal (or goal:g-…), for what belongs to no open thread; at most 20 open; nothing is typed anywhere, the owner sees it as from you   |   news   (supervisor)   each tick: one quiet message in the News thread ("What I started on my own", about Upkeep) of how the stories the system started on its own ended; at most one a day, never a question, typed nowhere; writes nothing when there is nothing to tell or the owner's words there are owed a reply
   settings set <key> <1..20|none> [--for <act-id>]   (the supervisor sets max_active_tickets or max_active_per_component in its settings chore, .worktrees/chore-settings; none is no limit; --for names the owner's owner-setting act it lands, which must be the latest for the key with this value. It applies once merge --chore settings lands it)
   owner-setting <key> <1..20|none>   (the owner asks for one of the supervisor's own settings, max_active_tickets or max_active_per_component; none is no limit. The dashboard's Settings page runs it on Save; the supervisor lands it with settings set in its settings chore)
   pane question [--json]   (what the supervisor's terminal is asking; the owner answers it on the dashboard's card, which sends that option's digit key and nothing else: no command answers it)
@@ -61725,7 +61882,7 @@ const COMMANDS_SESSIONS = {
   phase: cmdPhase, gate: cmdGate, selfcheck: cmdSelfcheck, 'test-proof': cmdTestProof, send: cmdSend, messages: cmdMessages, 'stop-ok': cmdStopOk, 'prune-scratch': cmdPruneScratch,
 };
 const COMMANDS_DECIDE = {
-  ask: cmdAsk, detail: cmdDetail, answer: cmdAnswer, unread: cmdUnread, thread: cmdThread, session: cmdSession, pane: cmdPane, 'owner-setting': cmdOwnerSetting, review: cmdReview, secret: cmdSecret, withdraw: cmdWithdraw, rate: cmdRate, next: cmdNext, questions: cmdQuestions, decide: cmdDecide, decisions: cmdDecisions, act: cmdAct, correct: cmdCorrect, repair: cmdRepair, trust: cmdTrust,
+  ask: cmdAsk, detail: cmdDetail, news: cmdNews, answer: cmdAnswer, unread: cmdUnread, thread: cmdThread, session: cmdSession, pane: cmdPane, 'owner-setting': cmdOwnerSetting, review: cmdReview, secret: cmdSecret, withdraw: cmdWithdraw, rate: cmdRate, next: cmdNext, questions: cmdQuestions, decide: cmdDecide, decisions: cmdDecisions, act: cmdAct, correct: cmdCorrect, repair: cmdRepair, trust: cmdTrust,
 };
 const COMMANDS_OBSERVE = {
   observe: cmdObserve, 'observe-link': cmdObserveLink, 'observe-metrics': cmdObserveMetrics, 'observe-spend': cmdObserveSpend, orient: cmdOrient, metrics: cmdMetrics, ack: cmdAck, timeline: cmdTimeline, governance: cmdGovernance, self: cmdSelf, exterior: cmdExterior, knowledge: cmdKnowledge, search: cmdSearch, problem: cmdProblem,

@@ -1,7 +1,7 @@
 {
   "file": "test/dashboard-library.card.test.mjs",
-  "ticket": "kit-273-viewer-permalinks",
+  "ticket": "kit-733-page-state-flashes",
   "sha256": "9e837429273415ecf24a88f6d6512a892b5296e61e1cf1fa8be403d9b2bb74d5",
-  "source_sha256": "09d10f8c7b7d7e8f3ddbabe57bf2ac75da9b66ac6c6986201bec24208c9fe01f",
-  "note": "kit-273-viewer-permalinks: the source opens its viewers on their own heads (#library?p=…); the tree's copy left as main has it: the app's router opens a viewer only from the old head (apps/dashboard/src/views/data/router.ts), and this ticket changes nothing under apps/; the app's port is a follow-up. Before: kit-1131-dashboard-files-split-rest: split from dashboard-library.test.mjs, cut from the tree's copy by the kit's own layout; no line of a test changed. Before: kit-1002-dashboard-library"
+  "source_sha256": "02dce866a6dc6fc73db3627e32bb149ee9498658848f95a0dc2c4cd078103ab6",
+  "note": "kit-733-page-state-flashes: the source reads a broken card's error from its library:<slug> flash, not a red line on the card; the tree's copy left as it is (apps/dashboard keeps the line until a port, ruling m-20261210-232000839). Before: kit-732-not-saved-flashes: the source reads a refused save as the Not saved flash (flashState, press:<key>) where it read the e-<id> span; the tree's copy is left as main has it: the app's port of the flash is a follow-up. Before: kit-273-viewer-permalinks: the source opens its viewers on their own heads (#library?p=\u2026); the tree's copy left as main has it: the app's router opens a viewer only from the old head (apps/dashboard/src/views/data/router.ts), and this ticket changes nothing under apps/; the app's port is a follow-up. Before: kit-1131-dashboard-files-split-rest: split from dashboard-library.test.mjs, cut from the tree's copy by the kit's own layout; no line of a test changed. Before: kit-1002-dashboard-library"
 }

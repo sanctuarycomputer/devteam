@@ -353,6 +353,20 @@ export function ownerTurnSignature(privateKeyPem, port, body, ts = Date.now(), n
   const msg = Buffer.from(`devteam-owner-turn-v1\n${port}\nowner\n${fields.map((f) => `${f}\n`).join('')}${ts}\n${nonce}\n${crypto.createHash('sha256').update(body).digest('hex')}`);
   return { 'x-devteam-gateway-ts': String(ts), 'x-devteam-gateway-nonce': nonce, 'x-devteam-gateway-sig': b64u(crypto.sign(null, msg, crypto.createPrivateKey(privateKeyPem))) };
 }
+// Whether a dashboard checks IT-2's route in an owner turn's signed bytes, by its hello as the hub's
+// list gives it: one that says turn_route: 1, or one on kit v0.119.0 or later (that release checks the
+// route but doesn't say so; +local keeps its base's release). A kit before it checks the v1 bytes with
+// no fields and refuses a bound turn ("its signature is not the gateway's"), so the gateway signs its
+// owner's turns as before IT-2, unbound. Anything else (no kit yet, an unreleased one, turn_route as
+// true or "1") is unbound. A dashboard that checks the route never takes an unbound turn, so a list
+// that wrongly says unbound costs that press a refusal, never a turn taken unchecked.
+export function turnRouteBound(x) {
+  if (x?.turn_route === 1) return true;
+  const m = /^v(\d+)\.(\d+)\.(\d+)(?:\+local)?$/.exec(typeof x?.kit === 'string' ? x.kit : '');
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return a > 0 || b >= 119;
+}
 // The same for the owner's terminal posts on an instance's dashboard (terminal@1 §3): keys under
 // devteam-term-keys-v1 and the shell's open under devteam-term-open-v1, each naming its which, so a
 // signature for one route, or one which, is never good for another, nor for a pane answer or a setting.
@@ -2958,6 +2972,9 @@ export function createGateway(opts = {}) {
   // The owner's own turns (IT-1; IT-2: a reopen's words too): signed for the box's owner alone; anyone else's go on unsigned (with
   // whatever signature headers they sent dropped, as upstreamHeaders drops them on every request), and
   // the kit keeps such a turn as unsigned: it never settles an owner's-word question.
+  // IT-2's route (route:thread-say and so on) is bound into the bytes only for a dashboard that checks it
+  // (turnRouteBound, from the hub's list as last read: at most PUSH_POLL_MS old on a box); for an older
+  // kit's dashboard they are the v1 bytes, which it checks.
   const OWNER_TURN_POSTS = new Set(['/api/thread-say', '/api/thread-new', '/api/thread-reopen']);
   const signedPost = (req, res, port, publicOrigin, route, signer, person = null, level = 'full', { cap = 20000, cut = Infinity, leave = false, over = (extra) => send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }), extra) } = {}) => {
     const chunks = [];
@@ -3203,7 +3220,7 @@ export function createGateway(opts = {}) {
     const ok = Array.isArray(list) ? list : [];
     const byPort = listedByPort(ok, BLOCK);
     const names = new Map();
-    for (const [port, x] of byPort) if (typeof x.name === 'string' && HOST_LABEL.test(x.name) && !RESERVED_LABELS.includes(x.name)) names.set(x.name, [...(names.get(x.name) ?? []), { port, root: x.root, viewer: x.viewer === 1, mark: x.grant_mark === 1 }]);
+    for (const [port, x] of byPort) if (typeof x.name === 'string' && HOST_LABEL.test(x.name) && !RESERVED_LABELS.includes(x.name)) names.set(x.name, [...(names.get(x.name) ?? []), { port, root: x.root, viewer: x.viewer === 1, mark: x.grant_mark === 1, turnRoute: turnRouteBound(x) }]);
     // every name the list gives, host or not: an older page may be stored under one that can't be
     listed = new Map();
     for (const x of byPort.values()) if (typeof x.name === 'string') listed.set(x.name, (listed.get(x.name) ?? 0) + 1);
@@ -3221,7 +3238,7 @@ export function createGateway(opts = {}) {
   // One listed project, else a name two share (no dashboard), else a listed preview.
   const resolveLabel = (l) => {
     const c = projects.get(l);
-    if (c?.length === 1) return { port: c[0].port, mark: c[0].mark };
+    if (c?.length === 1) return { port: c[0].port, mark: c[0].mark, turnRoute: c[0].turnRoute };
     if (c) return { shared: true };
     return previews.has(l) ? { preview: l } : null;
   };
@@ -3278,8 +3295,12 @@ export function createGateway(opts = {}) {
   const vapid = () => {
     const now = store.load();
     if (now.vapid) return now.vapid;
-    const jwk = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'jwk' });
-    const made = { jwk, publicKey: b64u(Buffer.concat([Buffer.from([4]), unb64u(jwk.x), unb64u(jwk.y)])) };
+    // by ECDH: a JWK export of a generated key can stop Node 18 and 20 on a lock for good (kit-873)
+    const ecdh = crypto.createECDH('prime256v1');
+    ecdh.generateKeys();
+    const point = ecdh.getPublicKey(); // 04, x, y
+    const jwk = { kty: 'EC', x: b64u(point.subarray(1, 33)), y: b64u(point.subarray(33)), crv: 'P-256', d: b64u(Buffer.concat([Buffer.alloc(32), ecdh.getPrivateKey()]).subarray(-32)) }; // export's key order; d can come short
+    const made = { jwk, publicKey: b64u(point) };
     store.save({ ...now, vapid: made });
     return made;
   };
@@ -4096,6 +4117,8 @@ export function createGateway(opts = {}) {
       // Only now, with the session, does the name mean anything: a miss asks the hub once, shared.
       let port = null;
       let pv = null;
+      // whether this project's dashboard checks the route in an owner turn's signature (turnRouteBound)
+      let turnRoute = false;
       if (label) {
         let found = gate?.found ?? resolveLabel(label);
         if (!found) { await refreshWithin(1000); found = resolveLabel(label); }
@@ -4107,6 +4130,7 @@ export function createGateway(opts = {}) {
         }
         port = found.port ?? null;
         pv = found.preview ?? null;
+        turnRoute = found.turnRoute === true;
       }
       const viewNo = viewRefusal(req, person, { isBox, isTerm, project: Boolean(port && !pv), p });
       if (viewNo) return send(res, 403, viewNo.type === 'text' ? 'text/plain; charset=utf-8' : 'application/json', viewNo.body);
@@ -4126,7 +4150,7 @@ export function createGateway(opts = {}) {
         const prefix = req.method === 'GET' && ['iframe', 'document'].includes(req.headers['sec-fetch-dest']) && ['same-origin', 'none'].includes(req.headers['sec-fetch-site']) ? ARTIFACT.exec(rawPath)?.[0] : null;
         if (prefix) return redirect(res, `${capFor(label, port, prefix, session)}${req.url}`);
         if (req.method === 'POST' && Object.hasOwn(SIGNED_POSTS, rawPath)) return signedPost(req, res, port, own, rawPath, SIGNED_POSTS[rawPath], personH, levelOf(person));
-        if (req.method === 'POST' && OWNER_TURN_POSTS.has(rawPath) && isOwner(person) && !grant) return signedPost(req, res, port, own, rawPath, (k, p, d) => ownerTurnSignature(k, p, d, undefined, undefined, [`route:${rawPath.slice(5)}`]), personH, levelOf(person));
+        if (req.method === 'POST' && OWNER_TURN_POSTS.has(rawPath) && isOwner(person) && !grant) return signedPost(req, res, port, own, rawPath, (k, p, d) => ownerTurnSignature(k, p, d, undefined, undefined, turnRoute ? [`route:${rawPath.slice(5)}`] : []), personH, levelOf(person));
         const termSigner = req.method === 'POST' ? termPost(p) : null;
         if (termSigner) return signedPost(req, res, port, own, p, termSigner, personH, levelOf(person), termCap(res));
         // the viewer, by its path as the kit resolves it: the box may frame it only under the wrapper's grant

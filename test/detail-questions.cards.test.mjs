@@ -153,6 +153,6 @@ test('the closed card\'s late answer is confirmed as an answer, never "Overruled
     assert.ok(at > 0, `${name}: the send handler`);
     const body = src.slice(at, src.indexOf('restore:', at));
     assert.match(body, /const late = over\.dataset\.lateAnswer === '1';/, `${name}: knows a late answer`);
-    assert.match(body, /\$\{late \? 'Your answer is in' : 'Overruled'\}: <b>/, `${name}: says so`);
+    assert.match(body, /\$\{late \? 'Your answer is in' : 'Overruled'\}: (<b>|\$\{)/, `${name}: says so`);
   }
 });

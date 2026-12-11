@@ -1,5 +1,5 @@
-// The browser view's script (browser.html 91-480), ported as it is: start() wires the server-rendered
-// markup to the socket at /socket and to the owner's input. Nothing runs at import; start() runs once.
+// The browser view's script (browser.html 91-492, kit-883's key included), ported as it is: start() wires the
+// server-rendered markup to the socket at /socket and to the owner's input. Nothing runs at import; start() runs once.
 
 // browser@1's view messages from the server (test/contracts/browser.schema.json); a message
 // that doesn't match its shape is ignored
@@ -32,6 +32,7 @@ export function start(): void {
   let pendingUrl: string | null = null;
   let wait = 500;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let tries = 0; // each connect's number: only the latest one opens a socket
   let opened = false; // a socket has opened at least once
   let ended = false; // the server said bye: no reconnect until the owner asks
 
@@ -109,9 +110,20 @@ export function start(): void {
     }
   }
 
+  // The socket takes a key this page asks the server for, a fresh one each try (kit-883). No key (the
+  // server down or restarting) is an empty one: that socket is refused or fails, and its close tries again.
   function connect() {
     clearTimeout(timer);
-    const s = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/socket`);
+    const n = ++tries;
+    fetch('/key', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null).then((j) => {
+      if (n !== tries || ended) return;
+      // an older socket's close may have set a retry while this key was on its way: this try is the one
+      clearTimeout(timer);
+      openSocket(j && typeof j.k === 'string' && /^[0-9a-f]{64}$/.test(j.k) ? j.k : '');
+    });
+  }
+  function openSocket(k: string) {
+    const s = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/socket?k=${k}`);
     socket = s;
     drawnSeq = -1;
     // nothing held down on an earlier socket gets its up on this one

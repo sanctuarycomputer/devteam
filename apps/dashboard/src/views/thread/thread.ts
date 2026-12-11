@@ -5,6 +5,7 @@
 // (tlCardBody's qv, tlPlaceCard's parking, tlCard's slot and the card kept by reference, TL.cardEl), and kit-1125's
 // askDraw() after the frame is rebuilt (b3db855b).
 // kit-1466: kit-74's via label (60117367, index.html:13676-13679): tlTurns' viaLabel and name.
+// kit-1469: kit-939's note rounds (5c67dd9b, index.html:14064-14071): tlCardBody's "Note n of N" (#tl-c-nr).
 import { ASK_DRAWN, ASK_NOTE_MS, TL_SEEN, askArmed, askEscCancels, askShown, tlDraftKey, tlHeld, tlOpenWarn, tlPinsInto, qNowAnswer, tsMint, cutOutcome } from '../../lib/thread-rules';
 import { chipsHtml, compoundBox, drawPills, filesWords, isFilled, moveAttach, putAttach, sendable, takeAttach } from '../attachments';
 import { MAC } from '../attachments/compound-box';
@@ -21,7 +22,7 @@ import { tBytes, tCardState, tFrameTitle, tKey, tLine, tPendingTurn, tPins, tPla
 import { threadsCoreState } from '../threads-core/state';
 import { dataAnswered, inInbox, presHere, qvAskWords, qvOf, qvRef, qvSlot, qvThread, tArtFpNow, tHad, thDraw, thGo, thWidth, tlCardFrame, tlCtx, tlEl, tlHide, tlHome, tlInPanel, tlInboxHome, tlMark, tlRef, tlRefresh, tlRelay, tlRowOf, tlSettingOf, tlStart, tlSuggOf, tlTargetRect, tlVisible, tsPins, tsWatch } from '../threads-panel';
 import { threadsPanelState } from '../threads-panel/state';
-import { avNotes, avShowMe, avStep, tNoteState, tShot, tsBar, tsForget } from '../viewer';
+import { avNotes, avShowMe, avStep, nrKey, nrOf, tNoteState, tShot, tsBar, tsForget } from '../viewer';
 import { viewerState } from '../viewer/state';
 import { linkify, oaSig, qblock, qinline, questionCard, ticketMap, when, who } from '../words';
 import { wordsState } from '../words/state';
@@ -67,6 +68,14 @@ export function tlCardBody(t: Loose) {
   const s = t ? t.subject : threadsPanelState.TL.draft.subject;
   const title = t ? t.title : threadsPanelState.TL.draft.title || 'A new thread';
   tlEl('tl-c-title')!.textContent = title;
+  // an artifact note's place in its round, "Note 3 of 7", a link to the round's card (kit-939)
+  const nrb = tlEl('tl-c-nr') as Loose, nr = t && nrKey(t) ? nrOf(t) : null;
+  if (nrb) {
+    const w = nr ? `Note ${nr.pin.get(t.id)} of ${nr.notes.length}` : '';
+    if (nrb.textContent !== w) nrb.textContent = w;
+    if (nrb.hidden !== !nr) nrb.hidden = !nr;
+    if (nr && nrb.dataset.nrRound !== nr.key) nrb.dataset.nrRound = nr.key;
+  }
   // a question's own thread, or a draft about it, mounted in its view (kit-715, tlCard): the chat inside the view
   // (.qv-chat), Back for its acts, never the resolve side, a proposal drawn as a supervisor turn
   const qv = !!tlEl('tl-card')!.parentElement?.classList.contains('qv-chat-slot');
