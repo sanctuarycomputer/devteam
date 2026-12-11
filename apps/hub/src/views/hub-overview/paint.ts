@@ -3,8 +3,6 @@
 // hub-threads' tlDraw, imported from that view (kit-1012 removed kit-1008's guard).
 import { hubShellState as hs } from '../hub-shell/state';
 import { machineMode, plural, relCmp, relNums } from '../../lib/hub-overview-rules';
-import * as A from '../../lib/hub-overview-alerts';
-import { hubOverviewState } from './state';
 import { STATES, closeMenu, el, menuPop, modeOf, overviewCard, pinOn, stateOf, steerable, switchEl } from './cards';
 import { memoryEl } from './memory';
 import { tlDraw } from '../hub-threads';
@@ -13,8 +11,6 @@ import { tlDraw } from '../hub-threads';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Loose = any;
 
-// the box's alert now (lib/hub-overview-alerts.ts over the shell's items and the Overview's BOXMEM)
-const boxAlertNow = () => A.boxAlertNow(hs.items, hubOverviewState.BOXMEM);
 
 export function paintOverview(): void {
   if (!hs.ovTab || hs.selected !== hs.OVERVIEW) return;
@@ -47,13 +43,9 @@ export function paintOverview(): void {
   // the page is redrawn whole every 10 s and on each press: whatever had the keyboard keeps it, so
   // Park and then Confirm park are two presses of one key
   const at = hs.ovBody.contains(document.activeElement) ? (document.activeElement as Loose).dataset.k : null;
-  // the box's alert, once, under the header: it is every project's, so no card repeats it
-  const box = boxAlertNow();
-  const boxUl = box ? el('ul', 'ov-att') : null;
-  if (boxUl) boxUl.append(el('li', 'red', box));
   // the machine's memory under the head, when the hub has a reading (kit-593)
   const mem = memoryEl();
-  hs.ovBody.replaceChildren(head, ...(boxUl ? [boxUl] : []), ...(mem ? [mem] : []), ...(all.length ? [grid] : []));
+  hs.ovBody.replaceChildren(head, ...(mem ? [mem] : []), ...(all.length ? [grid] : []));
   if (at) [...hs.ovEl.querySelectorAll('[data-k]')].find((e: Loose) => e.dataset.k === at && !e.disabled)?.focus({ preventScroll: true });
   else if (fromMenu !== null) [...hs.ovBody.querySelectorAll('.menu-btn')].find((b: Loose) => b.dataset.k === `${fromMenu}:menu`)?.focus({ preventScroll: true });
   // every card is new: the pins, the dock's "not on the Overview now" and an open card find their places again

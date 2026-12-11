@@ -1,7 +1,7 @@
 {
   "file": "test/hub-overview.test.mjs",
-  "ticket": "kit-736-hub-messages",
-  "sha256": "62a4cded4c1e0e8da50516f658d0d78ff8c36d0d22c697b9807eed559c6036c3",
+  "ticket": "kit-1450-apps-port-flash-hub",
+  "sha256": "2126c469f52a505a0750deb4355b4467b9a5250a6f03865cb84bfeb04007046f",
   "source_sha256": "b5da9ed6cc60df31b6ecb8abd48bd896fc3377b3dcd07d1de097062197326f01",
-  "note": "kit-1012: the box line's regexes read hs.box and hs.hubSeen, and findBox's image in boxFrom; Park waits on a sign bootViewer sets (#av-filter's change listener), not index.html's VIEWER; takes beta's deliberate frame-ancestors refusal of the other page, and brings the hub's tab back to the front before its last ask (T3b). Before: kit-1110: kit-721's six lines (090b7127): Ctrl+Enter in the composer, [data-cb-clip] among the hub's writes."
+  "note": "kit-1450: kit-736's one edit (98300ff6): draw's body matches boxAlertNow(), read from the app's sources; and kit-736's hunks of hub-overview.switch and hub-overview.settings (6 lines replaced, 2 added) applied to this copy's same pre-split cases (m-20261210-210438253). Before: kit-1012: the box line's regexes read hs.box and hs.hubSeen, and findBox's image in boxFrom; Park waits on a sign bootViewer sets (#av-filter's change listener), not index.html's VIEWER; takes beta's deliberate frame-ancestors refusal of the other page, and brings the hub's tab back to the front before its last ask (T3b). Before: kit-1110: kit-721's six lines (090b7127): Ctrl+Enter in the composer, [data-cb-clip] among the hub's writes."
 }

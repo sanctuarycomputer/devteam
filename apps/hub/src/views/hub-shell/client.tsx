@@ -9,7 +9,7 @@ import { dbTable, fleetSwitch, goalSteps, heartbeat, props, statusPill, tabBar }
 import { hubShellState } from './state';
 import { getTerm, keyOf, select, setTerm } from './panes';
 import { fleetAsk } from './fleet';
-import { bootHub, draw, findBox, paintOvTab, paintTab, viewOnly } from './boot';
+import { GONE_MS, bootHub, draw, findBox, paintOvTab, paintTab, pushControl, viewOnly } from './boot';
 
 expose('dbTable', dbTable);
 expose('fleetSwitch', fleetSwitch);
@@ -26,6 +26,9 @@ expose('paintOvTab', paintOvTab);
 expose('paintTab', paintTab);
 expose('select', select);
 expose('viewOnly', viewOnly);
+// kit-1450: flash@1's five names are registered by bootHub(), once its zone is bound (boot.ts; final-1 F1)
+// kit-1450: a carry-over, not a COMPAT function: test/flash-hub.test.mjs:296 calls it in the page
+expose('pushControl', pushControl);
 
 // hub.html's top-level box and term, read and written by the ported tests as the page's own (COMPAT values);
 // items, urlOf and selected too, carry-overs outside COMPAT that kit-1012 folds in (rulings 9, m-20261128-113317215)
@@ -35,6 +38,11 @@ if (typeof window !== 'undefined') {
   Object.defineProperty(window, 'selected', { get: () => hubShellState.selected, set: (v) => { hubShellState.selected = v; }, configurable: false });
   Object.defineProperty(window, 'urlOf', { get: () => hubShellState.urlOf, set: (v) => { hubShellState.urlOf = v; }, configurable: false });
   Object.defineProperty(window, 'term', { get: getTerm, set: setTerm, configurable: false });
+  // kit-1450: hub.html's consts SETTINGS (test/flash-hub.test.mjs:130) and GONE_MS (:193), carry-overs read in the page;
+  // a const can't be assigned, so neither can these
+  const constant = (name: string) => () => { throw new TypeError(`Assignment to constant variable ${name}.`); };
+  Object.defineProperty(window, 'SETTINGS', { get: () => hubShellState.SETTINGS, set: constant('SETTINGS'), configurable: false });
+  Object.defineProperty(window, 'GONE_MS', { get: () => GONE_MS, set: constant('GONE_MS'), configurable: false });
 }
 
 export default function HubShellClient(): null {

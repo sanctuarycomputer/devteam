@@ -83,7 +83,7 @@ export default function Shell() {
             <div id="side-fleet" data-fleet-slot="switch"></div>
             <div id="side-state" className="fleet-state" data-fleet-slot="state"></div>
             <a className="set" href="#settings"><i className="icon-settings" aria-hidden="true"></i>Settings</a>
-            <div className="foot"><span id="when"></span>{' '}<span id="saving" className="muted" role="status" hidden>· saving…</span><br /><span id="logline"></span><br /><span className="err" id="err"></span></div>
+            <div className="foot"><span id="when"></span>{' '}<span id="saving" className="muted" role="status" hidden>· saving…</span><br /><span id="logline"></span></div>
           </div>
         </aside>
         {/* html-side end */}
@@ -91,11 +91,13 @@ export default function Shell() {
           {/* html-pagebar start */}
           <header className="pagebar"><h1 id="page-title">Overview</h1><span className="extra"></span><button className="ghost tt" id="inbox-btn" type="button" title="Open questions"><i className="icon-inbox" aria-hidden="true"></i>Inbox{' '}<span className="n q" id="inbox-btn-n"></span></button></header>
           {/* html-pagebar end */}
+          {/* html-flash start */}
+          <div id="flashes" className="flashes"></div>
+          {/* html-flash end */}
           <main className="page waiting">
-            <div className="banner" id="banner" role="alert" hidden></div>
-            <div className="banner updated" id="updated" role="status" hidden>The dashboard was updated since this tab opened, so some of what you see may be out of date.{' '}<button id="reload-page">Reload</button></div>
-            <button className="held" id="held" type="button" tabIndex={-1} hidden>New data. Click to refresh</button>
-            <div className="stale-note" id="stale" role="status" hidden></div>
+            {/* html-banners start */}
+            {/* the page's load, draw, stale, updated and held messages are flashes in #flashes (kit-731) */}
+            {/* html-banners end */}
             <p className="loading" id="loading">Loading…</p>
             <Overview />
             <Goals />
@@ -111,6 +113,8 @@ export default function Shell() {
       <Peeks />
       <Viewer />
       <ThreadsPanel />
+      {/* the toasts' mount (flash@1): on <body>, outside .app, over the peek and the Threads panel */}
+      <div id="toasts" className="toasts" aria-live="polite"></div>
       <Data />
       <Words />
       <PeekKinds />
