@@ -90,7 +90,7 @@ test('settings page (part 3 of 3: Ready to move parked and draining, settings_al
   await p.ev('FLEET.busy = true; DATA = { ...DATA, settings_all: undefined }; render(DATA)');
   assert.ok(await p.ev(`!!document.querySelector('${S} [data-setting="max_active_tickets"] .limit') && !!document.querySelector('${S} [data-setting="max_active_per_component"] .limit')`), 'the limits still draw');
   assert.ok(await p.ev(`!!document.querySelector('${S} .ready-card')`), 'the card still draws');
-  assert.match(await p.ev(`document.querySelector('${S}').textContent`), /settings list can't be read/, "a line says the list can't be read");
+  assert.match(await p.ev(`flashState().list().find((x) => x.key === 'settings-unread')?.text ?? ''`), /settings list can't be read/, "a flash says the list can't be read");
   assert.equal(await p.ev(`document.querySelectorAll('${S} .set-row').length`), 2, 'only the limits');
   await p.ev('FLEET.busy = false');
 });
