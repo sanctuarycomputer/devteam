@@ -221,7 +221,7 @@ test('the Inbox in the panel (part 9 of 9: every control: the terminal\'s card, 
     await press(IN(`#ask-inbox [data-ask="${menu.digest}"] [data-ask-option="1"]`), "the terminal card's option 1");
     await soon('window.__paneAnswers.length === 1', 'the option posted');
     assert.deepEqual(await p.ev('window.__paneAnswers[0]'), { digest: menu.digest, option: 1, token: menu.token });
-    await soon(`/Sent to the supervisor's terminal: 1\\. Yes/.test(document.getElementById('ask-inbox').textContent)`, 'the option said sent');
+    await soon(`/Sent to the supervisor's terminal.*1\\. Yes/.test(document.getElementById('toasts')?.textContent ?? '')`, 'the option said sent');
 
     // Esc (spec §2.9): shown only where the hint says Esc cancels; its click posts exactly { digest, escape: true, token }
     const esc = paneMenu({ hint: 'Esc to cancel', digest: 'c3'.repeat(20) });
@@ -232,7 +232,7 @@ test('the Inbox in the panel (part 9 of 9: every control: the terminal\'s card, 
     await press(IN(`#ask-inbox [data-ask="${esc.digest}"] [data-ask-esc]`), 'Esc');
     await soon('window.__paneAnswers.length === 2', 'Esc posted');
     assert.deepEqual(await p.ev('window.__paneAnswers[1]'), { digest: esc.digest, escape: true, token: esc.token }, 'exactly { digest, escape: true, token }');
-    await soon(`/Sent to the supervisor's terminal: Esc/.test(document.getElementById('ask-inbox').textContent)`, 'Esc said sent');
+    await soon(`/Sent to the supervisor's terminal.*Esc/.test(document.getElementById('toasts')?.textContent ?? '')`, 'Esc said sent');
     for (const [i, hint] of ['Enter to confirm · Esc to exit', 'Esc to cancel · Esc to quit', 'Enter to confirm'].entries()) {
       const m = paneMenu({ hint, digest: `d${i}`.repeat(20) });
       await p.ev(`window.__pane = ${JSON.stringify(m)}; void 0`);

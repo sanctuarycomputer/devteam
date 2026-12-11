@@ -220,7 +220,7 @@ test('typing in the dashboard: a refresh never takes the field, the caret or the
       // held by the test, not by a clock: on a loaded runner the polls below can outlast any fixed delay
       await p.ev('window.__answerHold = new Promise((r) => { window.__answerGo = r; }); void 0');
       await p.click(`button[data-answer="${Q}"]`);
-      assert.match(await p.ev(`document.querySelector('[data-qcard="${Q}"]')?.textContent ?? ''`), /Answered: /, 'answered on the click, the post still held');
+      assert.equal(await p.ev(`!document.querySelector('#questions [data-qcard="${Q}"]')`), true, 'answered on the click (the card gone), the post still held');
       await polls();
       assert.equal(await p.ev(`!!document.querySelector('${box}')`), false, 'a refresh mid-post never brings the card back');
       await p.ev('window.__answerGo(); void 0');

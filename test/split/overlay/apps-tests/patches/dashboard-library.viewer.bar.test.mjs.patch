@@ -1,5 +1,5 @@
 diff --git a/test/dashboard-library.viewer.bar.test.mjs b/test/dashboard-library.viewer.bar.test.mjs
-index 53f8b818d0053e6735689b48d694afad8856ed1e..588b7c5d0b1e8084e9c048126a92977b685e9bd6 100644
+index 50d52daa02bc52d542975a243cb3a8fefef43d53..588b7c5d0b1e8084e9c048126a92977b685e9bd6 100644
 --- a/test/dashboard-library.viewer.bar.test.mjs
 +++ b/test/dashboard-library.viewer.bar.test.mjs
 @@ -2,14 +2,14 @@ import { after, test } from 'node:test';
@@ -82,6 +82,15 @@ index 53f8b818d0053e6735689b48d694afad8856ed1e..588b7c5d0b1e8084e9c048126a92977b
    assert.equal(new URL(at).hostname, 'kit92.box.localhost');
    const publish = `http://box.localhost:${port}/public/publish?project=kit92&slug=${VERS}`;
    const unpublish = `http://box.localhost:${port}/public/unpublish?project=kit92&slug=${VERS}`;
+@@ -261,7 +272,7 @@ test("a viewer tab on the project's host: ⋯'s links name the project", { ...CH
+   await moreOpen(p, soon);
+   await p.click('#av-more-menu [data-copy]');
+   await soon(`!${shown('av-more-menu')}`, 'a pick closes ⋯');
+-  await soon("/Copied/.test(document.getElementById('toasts')?.textContent ?? '') || flashState().list().some((x) => x.key === 'copy')", 'it said Copied (or Select and copy)');
++  await soon("document.querySelector('#av-more-menu [data-copy]').textContent !== 'Copy public link'", 'it said Copied (or Select and copy)');
+   await moreOpen(p, soon);
+   assert.equal(await p.ev("document.querySelector('#av-more-menu [data-copy]').textContent"), 'Copy public link', 'afresh on opening');
+   assert.deepEqual(await p.ev(ERRORS), []);
 @@ -293,18 +304,20 @@ test("a viewer tab off the box: ⋯'s Make public disabled, saying where publish
  
  test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) => {

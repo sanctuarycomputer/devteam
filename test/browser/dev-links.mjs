@@ -287,7 +287,7 @@ async function throughCard({ hubUrl, dashUrl, name, previewUrl, socketPrefix, ap
   await until(() => browser.evalIn(dashUrl, `!!document.querySelector('${card} .badge.good')`), 'the Previews card to read live', 60000);
   stepOk('the framed Library shows the card as live');
   await browser.click(hubUrl, dashUrl, `${card} [data-copy]`);
-  await until(() => browser.evalIn(dashUrl, `document.querySelector('${card} [data-copy]').textContent === 'Copied'`), 'Copy link to say Copied');
+  await until(() => browser.evalIn(dashUrl, `/Copied/.test(document.querySelector('#toasts .toast')?.textContent ?? '') && document.querySelector('${card} [data-copy]').textContent === 'Copy link'`), 'the Copied toast, Copy link keeping its label');
   const clip = await browser.readClipboard(dashUrl);
   assert.equal(clip, previewUrl);
   stepOk(`Copy link put ${clip} on the clipboard, from the hub's frame`);

@@ -498,14 +498,14 @@ test('rows and cards', { skip: SKIP, timeout: 600000 }, async (t) => {
     const copy = (ok) => p.ev(`(async () => { window.__copied = []; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (s) => { window.__copied.push(s); return ${ok ? 'Promise.resolve()' : "Promise.reject(new Error('refused'))"}; } } });
       const d = ${tcard}.querySelector('details.menu'); d.open = true; const b = d.querySelector('[data-copy]'); window.__cp = b; b.click(); return true; })()`);
     await copy(true);
-    await soon("window.__cp.textContent === 'Copied'", 'Copied');
+    await soon("/Copied/.test(document.getElementById('toasts')?.textContent ?? '') && window.__cp.textContent !== 'Copied'", 'the Copied toast, the label kept');
     assert.deepEqual(await p.ev('window.__copied'), [T], 'called with the id');
     await settle();
     assert.equal(await p.ev("location.hash === '#board' && !document.body.classList.contains('peek-open')"), true, 'Copy ID opens nothing');
     await st.test('copy refused', async () => {
       await on('#board');
       await copy(false);
-      await soon("window.__cp.textContent === 'Select and copy'", 'Select and copy');
+      await soon("flashState().list().some((x) => x.key === 'copy' && x.text === 'Select and copy') && window.__cp.textContent !== 'Select and copy'", 'the Select and copy flash, the label kept');
       assert.deepEqual(await p.ev('window.__copied'), [T]);
       assert.equal(await p.ev(`${tcard}.querySelector('details.menu .kv code')?.textContent`), T, 'the id is there to select');
     });
