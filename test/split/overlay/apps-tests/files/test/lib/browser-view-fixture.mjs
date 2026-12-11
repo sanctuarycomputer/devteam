@@ -96,7 +96,19 @@ export function frameOf(op, payload, { masked = true, fin = true, rsv = 0 } = {}
 // (lastPong: when it sent its last).
 // Each message from the server is checked against browser@1 as it comes (bad holds what failed); a
 // frame's data is kept only as its length and its first 64 characters, so a long test holds little.
-export function ws(port, { host = `127.0.0.1:${port}`, origin = `http://${host}`, route = '/socket', cookie, headers = {}, pong = true } = {}) {
+// A key for the socket, asked for as browser.html asks (kit-883): GET /key on the same address, Host and
+// cookie, same-origin; its k, or null when none is given (a refused Host, a server with no /key).
+export async function viewKey(port, { host = `127.0.0.1:${port}`, cookie, headers = {} } = {}) {
+  let r;
+  try { r = await get(port, '/key', host, { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty', ...(cookie ? { cookie } : {}), ...headers }); } catch { return null; }
+  if (r.status !== 200) return null;
+  try { const k = JSON.parse(r.body.toString('utf8')).k; return typeof k === 'string' ? k : null; } catch { return null; }
+}
+// key: 'fetch' (the default) asks for one first, as the page does, and adds ?k=<key> to /socket; false
+// sends none; a string is sent as it is.
+export async function ws(port, { host = `127.0.0.1:${port}`, origin = `http://${host}`, route = '/socket', cookie, headers = {}, pong = true, key = 'fetch' } = {}) {
+  const k = key === 'fetch' ? await viewKey(port, { host, cookie }) : key || null;
+  if (k !== null && route === '/socket') route = `/socket?k=${k}`;
   return new Promise((resolve) => {
     const sock = net.connect(port, '127.0.0.1');
     const c = { status: 0, head: '', msgs: [], bad: [], closed: null, pings: 0, lastPong: 0, sock };

@@ -1,6 +1,7 @@
 {
   "file": "test/lib/browser-view-page-fixture.mjs",
-  "ticket": "kit-1019-browser-view",
-  "sha256": "38c9ff049b74e1c083dccf8f10c053a4cdeed79b9406331d996578f60ef651e5",
-  "source_sha256": "2b382c509cedcbea7f04a27038d108aec8a6252fb77fc185b41cd25af6b11d08"
+  "ticket": "kit-1462-view-socket-key-tree",
+  "sha256": "90f2ecc1c48600649a951ed206b616eb4632f26e7fcf32069e8e986713322b32",
+  "source_sha256": "ca8c54b869341729e2b4fc594f469d6840cdd2b1c5d58cd27e9aa1f9557189f1",
+  "note": "kit-1462: kit-883's source (the fake server's /key, and urls and keys) with the tree's page: the build's browser/index.html under its header policy, and its /_next files."
 }
