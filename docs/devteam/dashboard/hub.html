@@ -238,6 +238,8 @@
   :where(.flashes.fl-live) { position: relative; }
   .flashes.fl-live:empty { border-bottom: 1px solid var(--line); }
   .flashes.fl-live > :not(:first-child) { position: absolute; left: 0; right: 0; top: 100%; z-index: 1; box-shadow: 0 10px 24px rgba(0, 0, 0, .18); }
+  /* the list or Details open: the zone rises over what sits under it (a page raises it further over its own layers) */
+  .flashes.fl-live.fl-drop { z-index: 6; }
   .flash { --c: var(--blue); --cf: var(--blue-fg); position: relative; box-sizing: border-box; height: var(--flash-bar-h, var(--bar-h)); display: flex; align-items: center; gap: 10px; padding: 0 var(--fl-pad-r, var(--header-pad)) 0 var(--fl-pad-l, var(--header-pad)); background: color-mix(in srgb, var(--c) 7%, var(--bg)); border-bottom: 1px solid color-mix(in srgb, var(--c) 28%, var(--line)); overflow: hidden; color: var(--fg); font: 13px/18px var(--sans); text-align: left; }
   .flash.error { --c: var(--red); --cf: var(--red-fg); }
   .flash.warning { --c: var(--amber); --cf: var(--amber-fg); }
@@ -2070,6 +2072,7 @@ function bindFlash(el, { align = null, at = 'page', live = null } = {}) {
     for (const k of [...z.more]) if (!z.seen.has(k)) z.more.delete(k);
     el.innerHTML = flashHtml(l, { open: z.open, more: [...z.more], fresh });
     el.classList.toggle('fl-live', flashLive(z));
+    el.classList.toggle('fl-drop', el.childElementCount > 1);
     if (focus) { const b = [...el.querySelectorAll('[data-fl]')].find((x) => x.dataset.fl === focus.fl && (x.dataset.key || null) === (focus.key || null)); if (b) b.focus(); }
     publish();
     if (below) {

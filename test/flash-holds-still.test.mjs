@@ -120,13 +120,15 @@ test('flash holds still: a press during a new bar lands on the control under the
     await soon(`window.__rf.posts.length > 0`, `${sel}: its POST`);
     await p.ev(`(${SAMPLE(sels, `flashState().list().some((e) => e.key === ${J(key)})`)}, window.__rel(), window.__rf.hold = null, true)`);
     const ref = await soon('window.__ref', `${sel}: the refusal's message`);
+    // the first press's record cleared, so only the press 120 ms in is judged
+    await p.ev('window.__hsClicks = []; true');
     await wait(120);
     await p.clickAt(ref.x, ref.y);
     await soon('window.__sampled', `${sel}: sampled`);
     const out = await p.ev('({ ref: window.__ref, frames: window.__frames, clicks: window.__hsClicks })');
     assert.ok(out.frames.length >= 3, `${sel}: frames sampled: ${J(out.frames)}`);
     assert.deepEqual(moved(out, sels), [], `${sel}: nothing moved after the bar came`);
-    assert.equal(out.clicks.at(-1), true, `${sel}: the press 120 ms in lands on it: ${J(out.clicks)}`);
+    assert.deepEqual(out.clicks, [true], `${sel}: the press 120 ms in lands on it: ${J(out.clicks)}`);
     return out;
   };
   const checkNow = '#settings [data-checknow]';
@@ -201,6 +203,36 @@ test('flash holds still: a press during a new bar lands on the control under the
     });
   });
 
+  // C9c: what drops down is on top: each bar of the open list, and Details' text, is what a point on it hits, at
+  // 1280 and at 720 (the nav strip under the zone) and with the Library viewer open (as flash-surfaces A4 opens it)
+  const onTop = (sel) => `[...document.querySelectorAll(${J(sel)})].map((e) => { const r = e.getBoundingClientRect(); const x = document.elementFromPoint(r.left + 60, r.top + r.height / 2); return !!x && e.contains(x) ? 'ok' : (x ? (x.id || x.className || x.tagName) : 'none'); })`;
+  const viewer = (on) => p.ev(on
+    ? "(document.getElementById('scrim').hidden = false, document.body.classList.add('overlay-open', 'av-open'), document.getElementById('artifact-view').hidden = false, true)"
+    : "(document.getElementById('artifact-view').hidden = true, document.body.classList.remove('overlay-open', 'av-open'), document.getElementById('scrim').hidden = true, true)");
+  await t.test('C9c: the open list and Details are on top, over the page, the nav strip and the viewer', async () => {
+    for (const [what, w, h, av] of [['1280x800', 1280, 800, false], ['720x800', 720, 800, false], ['the viewer open', 1280, 800, true]]) {
+      await reset();
+      await size(w, h);
+      try {
+        await settings();
+        if (av) await viewer(true);
+        await p.ev("flash({ key: 'h-1', tone: 'error', clears: 'sticky', text: 'One refused.', more: 'line 1\\nline 2\\nline 3' }); flash({ key: 'h-2', tone: 'warning', clears: 'sticky', text: 'Two held.' }); true");
+        await soon("!!document.querySelector('#flashes .flash.sum')", `${what}: the summary bar`);
+        await p.ev("(document.querySelector('#flashes .flash.sum').click(), true)");
+        await soon("document.querySelectorAll('#flashes .fl-list .flash').length === 2", `${what}: the list open`);
+        assert.deepEqual(await p.ev(onTop('#flashes .fl-list .flash')), ['ok', 'ok'], `${what}: each bar of the list is on top`);
+        await p.ev("(document.querySelector('#flashes .flash.sum').click(), unflash('h-2'), true)");
+        await soon("!document.querySelector('#flashes .flash.sum') && !!document.querySelector('#flashes [data-key=\"h-1\"] [data-fl=\"more\"]')", `${what}: one bar`);
+        await p.ev("(document.querySelector('#flashes [data-key=\"h-1\"] [data-fl=\"more\"]').click(), true)");
+        await soon("!!document.querySelector('#flashes .fl-more')", `${what}: Details open`);
+        assert.deepEqual(await p.ev(onTop('#flashes .fl-more')), ['ok'], `${what}: Details' text is on top`);
+      } finally {
+        if (av) await viewer(false);
+        await size(1280, 800);
+      }
+    }
+  });
+
   await t.test("C8: an open thread's Send at 1280x800 still holds when its refusal's bar comes", async () => {
     await reset();
     await p.ev(`void (location.hash = ${J(`#overview?th=threads&t=${T}`)})`);
@@ -237,12 +269,13 @@ test("flash holds still: the round card's Send in the viewer, pressed again duri
     // the reference is the frame the refusal's bar is first in the page zone (probe V, spec S10)
     await V.p.ev(`(${SAMPLE([send], "!!document.querySelector('#flashes .flash')")}, window.__rel(), true)`);
     const ref = await V.soon('window.__ref', "the refusal's message");
+    await V.p.ev('window.__hsClicks = []; true');
     await wait(120);
     await V.p.clickAt(ref.x, ref.y);
     await V.soon('window.__sampled', 'sampled');
     const out = await V.p.ev('({ ref: window.__ref, frames: window.__frames, clicks: window.__hsClicks })');
     assert.ok(out.frames.length >= 3, `frames sampled: ${J(out.frames)}`);
     assert.deepEqual(moved(out, [send]), [], "the round card's Send held still after the bar came");
-    assert.equal(out.clicks.at(-1), true, `the press 120 ms in lands on Send: ${J(out.clicks)}`);
+    assert.deepEqual(out.clicks, [true], `the press 120 ms in lands on Send: ${J(out.clicks)}`);
   });
 });
