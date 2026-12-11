@@ -3,7 +3,11 @@
 // `export ` before each top-level declaration, the types, the reads of state through its objects (viewerState,
 // viewerNotesState, threadState, threadsPanelState, shell) and viewer() for VIEWER; tNoteState is src/lib's, and the
 // 17 load statements are bootViewerNotes()'s body (spec, The design).
+// kit-1469: kit-939's note rounds (5c67dd9b, index.html:9780-10055 and the note-rounds region :10150-10385): avNotes'
+// round order, Hand over's "on main", the stepper in the round in focus, the round card's controls held as decisions,
+// and the region after avStep (its two window statements are bootNoteRounds(), run by bootViewerNotes()).
 import { VIEW_WRITES } from '../../../lib/shell-view-only';
+import { TH_MARK, thAgo } from '../../../lib/threads-panel-rules';
 import { tNoteState } from '../../../lib/viewer-notes';
 import { expose } from '../../../shared/compat';
 import { seenHash } from '../../attachments';
@@ -12,10 +16,11 @@ import { lsGet, lsSet } from '../../review';
 import { esc, viewToast } from '../../shell';
 import { $ } from '../../shell/page';
 import { shell, viewer } from '../../shell/state';
-import { sendKey, tlDraw, tsFrame, tsOn } from '../../thread';
+import { sendKey, tState, tlDraw, tsFrame, tsOn } from '../../thread';
 import { threadState } from '../../thread/state';
-import { tFrameOn, tKey, tPins } from '../../threads-core';
-import { tlOpen, tlRefresh } from '../../threads-panel';
+import { tBytes, tFrameOn, tKey, tPendingTurn, tPins } from '../../threads-core';
+import { threadsCoreState } from '../../threads-core/state';
+import { tHad, tlClose, tlGoTo, tlOpen, tlRefresh, tlRelay } from '../../threads-panel';
 import { threadsPanelState } from '../../threads-panel/state';
 import { artHref, ticketMap } from '../../words';
 import { artSrc, artViewer, leaveArtifact } from '../stage';
@@ -39,11 +44,17 @@ export { tNoteState } from '../../../lib/viewer-notes';
 export function avNotes() {
   if (!viewerState.AV || viewerState.AV.preview || viewerState.TS.kind !== 'artifact') return [];
   const listed = (shell.DATA as Loose)?.library?.artifacts ?? null;
+  // a published tree is main's version (kit-938): its notes are main's set, as main's are its
+  const main = viewerState.AV.at === 'main' || String(viewerState.AV.at).startsWith('tree:');
   const here = (s: Loose, t: Loose) => (tNoteState(t) === 'check' && t.source?.slug === viewerState.AV.slug && t.source.at === viewerState.AV.at)
-    || (s.slug === viewerState.AV.slug && (s.at === viewerState.AV.at || (viewerState.AV.at === 'main' && (String(s.at).startsWith('tree:') || (!!listed && !String(s.at).startsWith('origin:') && !listed.some((a: Loose) => a.slug === s.slug && a.at === s.at))))));
+    || (s.slug === viewerState.AV.slug && (s.at === viewerState.AV.at || (main && (s.at === 'main' || String(s.at).startsWith('tree:') || (!!listed && !String(s.at).startsWith('origin:') && !listed.some((a: Loose) => a.slug === s.slug && a.at === s.at))))));
+  // by round (its place on its version), then by pin (kit-939); a note in no round (a canvas note) after them, in
+  // the dock's pin order, as before rounds
   const at = new Map(tPins(threadsPanelState.TL.threads).flatMap((g: Loose) => g.ids).map((id: Loose, i: Loose) => [id, i]));
+  const ord = (t: Loose) => { const r = nrOf(t); return r ? [nrPlace(r), r.pin.get(t.id)] : [Infinity, at.get(t.id) ?? Infinity]; };
+  const cmp = (x: Loose, y: Loose) => (x === y ? 0 : x < y ? -1 : 1);
   return threadsPanelState.TL.threads.filter((t: Loose) => t.subject?.kind === 'artifact' && tNoteState(t) !== 'resolved' && here(t.subject, t))
-    .sort((a: Loose, b: Loose) => (at.get(a.id) ?? Infinity) - (at.get(b.id) ?? Infinity));
+    .map((t: Loose) => [t, ord(t)]).sort((a: Loose, b: Loose) => cmp(a[1][0], b[1][0]) || cmp(a[1][1], b[1][1])).map(([t]: Loose) => t);
 }
 // what the bar says of Hand over: cut where there is no room, whole in its title
 // (for: how long, when it isn't until the next)
@@ -72,11 +83,13 @@ avNotes.draw = () => {
   const words = viewerState.AV?.handed?.words ?? (withs ? `With ${withs.with ?? withs.handed?.to}` : '');
   $('av-notes')!.hidden = !notes.length;
   $('av-handover')!.hidden = !open.length;
-  const label = `Hand over (${open.length})`;
+  // on a published tree it hands main's whole set, and says so (kit-938 ruling d-20261210-133556845)
+  const label = `Hand over (${open.length})${String(viewerState.AV?.at).startsWith('tree:') ? ' on main' : ''}`;
   if ($('av-handover')!.textContent !== label) $('av-handover')!.textContent = label;
   $('av-with')!.hidden = !words;
   if ($('av-with')!.textContent !== words) { $('av-with')!.textContent = words; $('av-with')!.title = words; }
   avStep.draw(notes);
+  nrDraw();
 };
 // Hand over: the version's open notes to the session the server picks (kit-144). One request at a time (press
 // would queue a second behind the first), and its answer written only while that version is still shown.
@@ -137,6 +150,9 @@ avStep.filter = (notes: Loose = avNotes()) => {
   return ['check', 'open', 'all'].includes(kept) ? kept : notes.some((t: Loose) => tNoteState(t) === 'check') ? 'check' : 'open';
 };
 avStep.list = (notes: Loose = avNotes()) => {
+  // the round in focus only (kit-939)
+  const k = notes.length ? nrFocus(notes) : null;
+  if (k) notes = notes.filter((t: Loose) => nrKey(t) === k);
   const f = avStep.filter(notes);
   return notes.filter((t: Loose) => f === 'all' || (tNoteState(t) === 'check') === (f === 'check'));
 };
@@ -237,9 +253,10 @@ avStep.REMIND = '#av-remind:not([hidden]) #av-remind-hand, #av-ask:not([hidden])
 avStep.reminds = () => !!document.querySelector(avStep.REMIND);
 // The decisions: not a field, a link, or Send of plain words (Send on a resolved thread reopens it)
 avStep.decides = (el: Loose) => {
-  const c = el?.closest?.(VIEW_WRITES) || el?.closest?.(avStep.REMIND);
+  const c = el?.closest?.(VIEW_WRITES) || el?.closest?.(avStep.REMIND) || el?.closest?.('#nr-card [data-nr-accept], #nr-card [data-nr-send]');
   if (!c || c.matches('textarea, input, a') || c.closest('.dropbox')) return null;
   if (c.matches('[data-tl-send]') && threadsPanelState.TL.threads.find((t: Loose) => t.id === threadsPanelState.TL.open)?.status !== 'resolved') return null;
+  if (c.matches('[data-nr-send]') && threadsPanelState.TL.threads.find((t: Loose) => t.id === c.dataset.nrSend)?.status !== 'resolved') return null;
   return c;
 };
 // In scope: with a stage up, the card's and the bar's; with none, a to-check block's Resolve (no page to move the rest);
@@ -248,6 +265,7 @@ avStep.held = (el: Loose) => {
   const c = avStep.decides(el);
   if (!c) return null;
   if (c.matches('[data-tl-accept]') && c.closest('.tl-addr')) return c;
+  if (c.matches('#nr-card [data-nr-accept], #nr-card [data-nr-send]')) return c;
   if (c.matches(avStep.REMIND)) return c;
   return avStep.up() && c.closest('#tl-card, .av-bar') ? c : null;
 };
@@ -276,8 +294,8 @@ avStep.sample = () => {
   // frames that stopped: what stood before them says nothing of now
   if (now - P.last > 250) was.clear();
   P.last = now;
-  const roots = `${avStep.up() ? '#tl-card, .av-bar, #av-ask:not([hidden])' : '#tl-card .tl-addr'}, #av-remind:not([hidden])`;
-  for (const root of document.querySelectorAll(roots)) for (const el of root.querySelectorAll(`${VIEW_WRITES}, #av-remind-hand, #av-ask-hand`)) {
+  const roots = `${avStep.up() ? '#tl-card, .av-bar, #av-ask:not([hidden]), #nr-card:not([hidden])' : '#tl-card .tl-addr'}, #av-remind:not([hidden])`;
+  for (const root of document.querySelectorAll(roots)) for (const el of root.querySelectorAll(`${VIEW_WRITES}, #av-remind-hand, #av-ask-hand, [data-nr-accept], [data-nr-send]`)) {
     if (avStep.held(el) !== el) continue;
     const key = avStep.deed(el), n = count.get(key) ?? 0, k = `${n} ${key}`;
     count.set(key, n + 1);
@@ -286,7 +304,7 @@ avStep.sample = () => {
     const same = p && bare && p.bare && ['left', 'top', 'width', 'height'].every((x: Loose) => Math.abs(p.box[x] - (r as Loose)[x]) <= 0.5);
     const rec = { el, bare, box: same ? p.box : { left: r.left, top: r.top, width: r.width, height: r.height }, since: same ? p.since : now };
     next.set(k, rec);
-    if (el.matches('[data-tl-accept]') && el.closest('.tl-addr')) {
+    if ((el.matches('[data-tl-accept]') && el.closest('.tl-addr')) || el.matches('[data-nr-accept]')) {
       const wait = !avStep.settled(rec);
       el.classList.toggle('waiting', wait);
       const title = wait ? 'Read it first' : '';
@@ -348,6 +366,258 @@ avStep.bared = () => performance.now() - avStep.press.closed < threadState.ASK_A
 // (a person who may only look gets viewStop's own words)
 avStep.looks = () => document.body.classList.contains('view-only');
 /* avStep end */
+/* note-rounds start */
+// ---- one thread per hand-over (kit-939, log.schema.json@artifact-notes-2 from kit-938) ----
+// An artifact note belongs to a round: the notes one Hand over sent (its message's id), else its version's open round
+// (never handed) or the notes handed before rounds. The server says each note's round and pin (/api/threads); the page
+// only groups by them: one row, one card and one count per round, and its pins numbered within it. Each note keeps its
+// own thread: a reply, a Resolve or Show acts on that note alone.
+// NR: the round whose card is up (open; shown once the viewer has shown it), the round last in focus, the card's HTML.
+export const NR = { open: null, shown: false, focus: null, html: '', pressed: null } as Loose;
+export const NR_ORDER = { ready: 0, you: 1, wait: 2, with: 3 } as Loose;
+export const NR_ID = /^m-\d{8}-\d{9}-[a-z0-9]+(-[a-z0-9]+)*$/;
+// A note's version, kit-938's rule as far as the page can see it: main and a published tree are main's; any other place
+// (a draft, a copy on a branch) is its own. The page can't tell a draft whose worktree is gone (main's, to the server)
+// from a live one equal to main (kit-947): the Library lists neither. A gone draft's round still opens on main, as the
+// viewer asks the server and opens main for a draft it no longer has.
+export const nrVersion = (s: Loose) => { const at = String(s?.at ?? 'main'); return at === 'main' || at.startsWith('tree:') ? 'main' : at; };
+// A note's round: m:<its hand-over's id>, else open: or before: with its slug and version; null for any other thread,
+// and for a note on a canvas (kit-665: a node's, or one on an artifact the Library says is a canvas), which keeps its own
+// row, page and pin
+export const nrCanvas = (s: Loose) => s.anchor?.node !== undefined || (typeof shell.DATA !== 'undefined' && ((shell.DATA as Loose)?.library?.artifacts ?? []).some((a: Loose) => a.slug === s.slug && a.canvas === true));
+export function nrKey(t: Loose) {
+  if (t?.subject?.kind !== 'artifact' || typeof t.round !== 'string' || nrCanvas(t.subject)) return null;
+  if (NR_ID.test(t.round)) return `m:${t.round}`;
+  return `${t.round === 'before' ? 'before' : 'open'}:${t.subject.slug}:${nrVersion(t.subject)}`;
+}
+// A round's hand-over time: its id's (kit-938: the message's at, to the millisecond)
+export const nrIdTime = (id: Loose) => { const m = /^m-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(\d{3})-/.exec(id); return m ? `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}.${m[7]}Z` : null; };
+// The rounds of the threads read, by key, worked out once per read: each with its notes in pin order (the server's pin;
+// a note it hasn't numbered yet, one just placed, after them by when it began), each note's number, its state by the
+// count rule (ready, else you, else wait, else with, over its open notes; null when all are resolved) and how many to check.
+export function nrRounds(threads: Loose = threadsPanelState.TL.threads) {
+  if ((nrRounds as Loose).of === threads) return (nrRounds as Loose).by;
+  const by = new Map();
+  for (const t of threads) {
+    const key = nrKey(t);
+    if (!key) continue;
+    let r = by.get(key);
+    if (!r) by.set(key, (r = { key, kind: key.slice(0, key.indexOf(':')), id: key.startsWith('m:') ? key.slice(2) : null, slug: t.subject.slug, version: nrVersion(t.subject), notes: [] }));
+    r.notes.push(t);
+  }
+  for (const r of by.values()) {
+    const num = (t: Loose) => (Number.isInteger(t.pin) && t.pin > 0 ? t.pin : Infinity);
+    r.notes.sort((a: Loose, b: Loose) => num(a) - num(b) || String(a.created_at).localeCompare(String(b.created_at)) || String(a.id).localeCompare(String(b.id)));
+    r.pin = new Map();
+    let top = 0;
+    for (const t of r.notes) { const n = num(t) === Infinity ? top + 1 : num(t); top = Math.max(top, n); r.pin.set(t.id, n); }
+    r.state = r.notes.filter((t: Loose) => t.status === 'open').map(tState).sort((a: Loose, b: Loose) => NR_ORDER[a] - NR_ORDER[b])[0] ?? null;
+    r.check = r.notes.filter((t: Loose) => tNoteState(t) === 'check').length;
+    r.at = r.id ? nrIdTime(r.id) : null;
+  }
+  Object.assign(nrRounds, { of: threads, by });
+  return by;
+}
+export const nrOf = (t: Loose) => nrRounds().get(nrKey(t)) ?? null;
+// A round's other notes in a list: no row (feedRows leaves them out of the panel's lists and counts)
+export const NR_NONE = '<!-- in its round -->';
+// A round's order among its version's: those handed before rounds, then each hand-over by its time, the open round last;
+// its place, 1 for the first
+export const nrRank = (r: Loose) => (r.kind === 'before' ? '0' : r.kind === 'm' ? `1${r.id.slice(2, 20)}` : '2');
+export const nrPlace = (r: Loose) => [...nrRounds().values()].filter((x: Loose) => x.slug === r.slug && x.version === r.version).sort((a: Loose, b: Loose) => nrRank(a).localeCompare(nrRank(b))).indexOf(r) + 1;
+// The note whose row stands for its round in a list of one status: of an open list a note the supervisor asks the owner
+// in (its row carries the ask, D6), else the most pressing open note (the newest of those); of the resolved list, a round
+// all resolved, its newest; else none (the round's row is the open list's).
+export const nrAsking = (t: Loose) => (t.questions || []).some((q: Loose) => q.status === 'open');
+export function nrLead(r: Loose, status: Loose) {
+  if (status === 'open') return r.notes.filter((t: Loose) => t.status === 'open').sort((a: Loose, b: Loose) => nrAsking(b) - nrAsking(a) || NR_ORDER[tState(a)] - NR_ORDER[tState(b)] || String(b.activity_at).localeCompare(String(a.activity_at)))[0] ?? null;
+  if (r.notes.some((t: Loose) => t.status === 'open')) return null;
+  return [...r.notes].sort((a: Loose, b: Loose) => String(b.resolved_at ?? '').localeCompare(String(a.resolved_at ?? '')))[0] ?? null;
+}
+// Its title (the Library's, for its version, else any of the artifact's, else its slug), its pages, its state in words
+export function nrTitle(r: Loose) {
+  const lib = typeof shell.DATA !== 'undefined' ? (shell.DATA as Loose)?.library?.artifacts ?? [] : [];
+  return (lib.find((a: Loose) => a.slug === r.slug && a.at === r.version && a.title) ?? lib.find((a: Loose) => a.slug === r.slug && a.title))?.title || r.slug;
+}
+export const nrFile = (t: Loose) => (t.subject.path || 'index.html').split('#')[0] || 'index.html';
+export const nrPages = (r: Loose) => [...new Set(r.notes.map(nrFile))];
+export const nrWith = (t: Loose) => t.with ?? t.handed?.to ?? 'the supervisor';
+export function nrWords(r: Loose) {
+  const live = r.notes.filter((t: Loose) => t.status === 'open');
+  if (r.check) return `${r.check} to check`;
+  if (live.some((t: Loose) => tNoteState(t) === 'open')) return 'Open · not handed over yet';
+  const w = live.find((t: Loose) => tNoteState(t) === 'with');
+  if (w) return `With ${nrWith(w)}`;
+  return live.length ? TH_MARK[r.state][1] : 'Resolved';
+}
+export const nrCount = (n: Loose) => `${n} note${n === 1 ? '' : 's'}`;
+// The round's one row in the Threads tab (thRow draws it for its lead note): its mark by the count rule, its pages, the
+// time since its newest activity, "<title> · <N> notes" and its state in words. A press opens its card (thOpenRow). Under it,
+// each note to check keeps kit-145's block on the row: its number, its picture and Show me.
+export function nrRow(r: Loose, lead: Loose, feed: Loose) {
+  // the feed's ask on the note that stands for it (feedThread's line): the owner's move, and the ask in place of its words
+  const st = feed?.ask && r.state !== 'ready' ? 'you' : r.state;
+  const words = feed?.ask ? `${feed.line} · note ${r.pin.get(lead.id)}` : nrWords(r);
+  const said = feed?.ask ? TH_MARK.you[1] : words;
+  const mark = !st ? '' : st === 'ready' ? `<i class="th-st ok icon-check" role="img" aria-label="${esc(said)}" title="${esc(said)}"></i>` : `<span class="th-st ${TH_MARK[st][0]}" role="img" aria-label="${esc(said)}" title="${esc(said)}"></span>`;
+  const at = st ? r.notes.filter((t: Loose) => t.status === 'open').map((t: Loose) => String(t.activity_at)).sort().pop() : lead.resolved_at;
+  const on = NR.open === r.key;
+  const kind = feed ? '<span class="k k-thread">Thread</span>' : '';
+  return `<li><button type="button" class="th-row nr-row${st ? ` st-${st}` : ''}${feed && !st ? ' done' : ''}${on ? ' on' : ''}"${feed ? ` data-feed="thread:${esc(lead.id)}"` : ''} data-tl-open="${esc(lead.id)}" data-nr-row="${esc(r.key)}"${on ? ' aria-current="true"' : ''}>${mark}<span class="th-s">${kind}<span class="th-where">${esc(nrPages(r).join(', '))}</span></span><span class="th-tm">${esc(thAgo(at))}</span><span class="th-w">${esc(`${nrTitle(r)} · ${nrCount(r.notes.length)}`)}</span><span class="th-last nr-words${feed?.ask ? ' nr-asks' : ''}">${esc(words)}</span></button>${r.notes.filter((t: Loose) => tNoteState(t) === 'check').map((t: Loose) => `<div class="th-check"><span class="badge">to check</span><span class="small muted">Note ${r.pin.get(t.id)}</span><span class="grow"></span>${tShot(t, true)}${(avShowMe as Loose).to(t) ? `<button type="button" class="ghost" data-tl-show="${esc(t.id)}">Show me</button>` : ''}</div>`).join('')}</li>`;
+}
+// The round in focus on the viewer's version: its card's, else the open card's note's, else the one last in focus while it
+// has a note here, else the open round, else the newest. notes: the version's (avNotes)
+export function nrFocus(notes: Loose = avNotes()) {
+  const here = new Set(notes.map(nrKey));
+  const t = threadsPanelState.TL.open ? threadsPanelState.TL.threads.find((x: Loose) => x.id === threadsPanelState.TL.open) : null;
+  const k = (NR.open && here.has(NR.open) ? NR.open : null) ?? (t && nrKey(t) && t.subject.slug === viewerState.AV?.slug ? nrKey(t) : null);
+  if (k) return (NR.focus = k);
+  if (NR.focus && here.has(NR.focus)) return NR.focus;
+  const open = viewerState.AV ? `open:${viewerState.AV.slug}:${nrVersion({ slug: viewerState.AV.slug, at: viewerState.AV.at })}` : null;
+  if (open && here.has(open)) return open;
+  return [...here].map((x: Loose) => nrRounds().get(x)).filter(Boolean).sort((a: Loose, b: Loose) => nrRank(b).localeCompare(nrRank(a)))[0]?.key ?? null;
+}
+// The pin of a note on the stage: its number in its round; another round's than the one in focus, where the view shows
+// more than one, muted and <k>.<n> (k: its round's place on its version). keys: the rounds of the pins drawn.
+export function nrPin(t: Loose, keys: Loose, focus: Loose) {
+  const r = nrOf(t);
+  if (!r) return null;
+  const n = r.pin.get(t.id), muted = keys.size > 1 && r.key !== focus;
+  return { muted, html: muted ? `${nrPlace(r)}.${n}` : `${n}`, label: `Note ${n} of ${r.notes.length}${muted ? `, ${r.kind === 'm' ? `handed over ${nrWhen(r)}` : r.kind === 'open' ? 'not handed over yet' : 'handed over earlier'}` : ''}` };
+}
+// The round's card: opened from its row or a pin's card, on the stage of its artifact at its version (the viewer opened
+// there when it isn't up), never through TL.open: the one-thread card closes for it, and comes back over it.
+export function nrOpen(key: Loose) {
+  const r = nrRounds().get(key);
+  if (!r) return;
+  if (threadsPanelState.TL.open || threadsPanelState.TL.draft) tlClose();
+  Object.assign(NR, { open: key, focus: key, shown: false, html: '' });
+  const up = !!viewerState.AV && !viewerState.AV.preview && viewerState.AV.slug === r.slug && nrVersion({ slug: r.slug, at: viewerState.AV.at }) === r.version && !$('artifact-view')!.hidden;
+  if (!up) tlGoTo({ kind: 'artifact', slug: r.slug, at: r.version });
+  tlDraw();
+}
+export function nrClose() {
+  NR.open = null;
+  NR.shown = false;
+  tlDraw();
+}
+// One item: its number, page and title, the owner's words, its state, its open asks; to check, the mark and its picture
+// (kit-145, kit-147), Show me and Resolve; else Show (Answer when it asks); a reply box on every note (on a resolved one,
+// its Send reopens it, under the press guard).
+export function nrItem(r: Loose, t: Loose) {
+  const n = r.pin.get(t.id), ns = tNoteState(t);
+  const said = t.turns.filter((u: Loose) => u.by === 'owner').map((u: Loose) => `<div class="nr-tx">${esc(u.text)}</div>`).join('');
+  const st = { open: 'Open · not handed over yet', with: `With ${nrWith(t)}`, check: 'To check', resolved: 'Resolved' }[ns];
+  const check = ns === 'check' ? (t.check === 'addressed' ? t.addressed : t.ready) : null;
+  const mark = check ? `<div class="nr-mark"><div class="small muted">${t.check === 'addressed' ? `Addressed by ${esc(check.by)}` : 'Proposed by the supervisor'}</div><div class="nr-tx">${esc(t.check === 'addressed' ? check.note : check.outcome)}</div>${tShot(t)}</div>` : '';
+  const asks = (t.questions || []).filter((q: Loose) => q.status === 'open').map((q: Loose) => `<div class="nr-ask small">Asks you: ${esc(q.question)}</div>`).join('');
+  const show = (avShowMe as Loose).to(t) ? `<button type="button" class="ghost" data-nr-show="${esc(t.id)}">${asks ? 'Answer' : ns === 'check' ? 'Show me' : 'Show'}</button>` : '';
+  const resolve = check ? `<button type="button" data-nr-accept="${esc(t.id)}" data-nr-at="${esc(check.at ?? '')}">Resolve</button>` : '';
+  // resolved: its outcome, and a box whose Send reopens it (the one-thread card's resolved Send, under the press guard)
+  const done = ns === 'resolved' ? `<div class="small muted">${esc(t.outcome ? `Resolved: ${t.outcome}` : 'Resolved')}</div>` : '';
+  const reply = `${done}<textarea data-nr-text="${esc(t.id)}" rows="2" aria-label="Reply to note ${n}" placeholder="${ns === 'check' ? 'Not yet? Say what is still wrong' : ns === 'resolved' ? 'Reopen it: say what is still wrong' : 'Reply'}"></textarea><div class="nr-acts">${show}<span class="grow"></span><button type="button" class="ghost" data-nr-send="${esc(t.id)}">Send</button>${resolve}</div>`;
+  return `<li class="nr-item" data-nr-item="${esc(t.id)}"><span class="pinchip">${n}</span><div class="nr-body"><div class="small muted">${esc(nrFile(t))} · ${esc(t.title)}</div>${said}<div class="nr-st small">${esc(st)}</div>${asks}${mark}${reply}</div></li>`;
+}
+// A hand-over's time, short
+export const nrWhen = (r: Loose) => new Date(r.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+export function nrCardHtml(r: Loose) {
+  const when = r.id ? `Handed over ${nrWhen(r)}` : r.kind === 'before' ? 'Handed over earlier' : 'Open · not handed over yet';
+  return `<div class="nr-head"><div class="nr-h"><b class="nr-title">Notes on ${esc(nrTitle(r))}</b><div class="small muted nr-sub">${esc(`${when} · ${nrCount(r.notes.length)} · ${nrWords(r)}`)}</div></div><button type="button" class="ghost" data-nr-close aria-label="Close">×</button></div><ol class="nr-list">${r.notes.map((t: Loose) => nrItem(r, t)).join('')}</ol><div class="err" id="e-nr"></div>`;
+}
+// The card drawn on every draw of the layer (avNotes.draw): shown while its round is on the stage, gone once the viewer
+// closes under it or a one-thread card opens; redrawn only when it changed and never under a press in it (NR.pressed), the words typed in
+// its boxes, the focus and the caret kept.
+export function nrDraw() {
+  let c: Loose = document.getElementById('nr-card');
+  const r = NR.open ? nrRounds().get(NR.open) ?? null : null;
+  const up = !!r && !!viewerState.AV && !viewerState.AV.preview && viewerState.AV.slug === r.slug && !$('artifact-view')!.hidden;
+  if (up) NR.shown = true;
+  if (NR.open && (!r || threadsPanelState.TL.open || (!up && NR.shown))) { NR.open = null; NR.shown = false; }
+  if (!up || !NR.open) { if (c) c.hidden = true; return; }
+  if (!c) { c = document.createElement('div'); c.id = 'nr-card'; c.setAttribute('role', 'dialog'); $('av-stage')!.append(c); }
+  const label = `Notes on ${nrTitle(r)}`;
+  if (c.getAttribute('aria-label') !== label) c.setAttribute('aria-label', label);
+  const html = nrCardHtml(r);
+  if (html !== NR.html && !(NR.pressed && c.contains(NR.pressed))) {
+    const kept = new Map([...c.querySelectorAll('textarea[data-nr-text]')].map((x: Loose) => [x.dataset.nrText, x.value]));
+    const on: Loose = document.activeElement?.closest?.('#nr-card') ? document.activeElement : null;
+    const focus = on?.dataset?.nrText ? { id: on.dataset.nrText, a: on.selectionStart, b: on.selectionEnd } : null;
+    NR.html = html;
+    c.innerHTML = html;
+    for (const x of c.querySelectorAll('textarea[data-nr-text]')) if (kept.has(x.dataset.nrText)) x.value = kept.get(x.dataset.nrText);
+    const back = focus && c.querySelector(`textarea[data-nr-text="${CSS.escape(focus.id)}"]`);
+    if (back) { back.focus(); back.setSelectionRange(focus.a, focus.b); }
+  }
+  c.hidden = false;
+  // its Resolve under kit-145's press guard, sampled while the card shows
+  if (c.querySelector('[data-nr-accept]') || r.notes.some((t: Loose) => t.status === 'resolved')) avStep.watch();
+}
+// kit-1469: index.html's tShown (:7690, from 75a2231f) and tTooLong (:13077, from bdfd4375), which the app has not
+// ported; copied here for nrAct and the card's Send until their own ports replace them
+// review 15: the newest turn a thread's view shows (the server's, never a pending one), sent with the
+// owner's words as shown: what they bind to is judged against what they saw
+const tShown = (t: Loose) => { const id = (t?.turns || []).filter((u: Loose) => typeof u.id === 'string' && /^u-/.test(u.id)).pop()?.id; return id ? { shown: id } : {}; };
+// A message past what one turn holds, in the owner's terms: how much to cut (a plain letter is one byte; an accented
+// letter or emoji two to four; a quotation mark, line break or backslash takes two places in the record), and that
+// the words are still in the box.
+function tTooLong(text: Loose) {
+  const bytes = tBytes(text), enc = tBytes(JSON.stringify(text)) - 2;
+  const cut = Math.max(bytes - threadsCoreState.T_TURN_MAX, enc - threadsCoreState.T_ENCODED_MAX);
+  return `That message is too long to send: shorten it by about ${cut.toLocaleString('en-US')} characters (fewer if it has accented letters, emoji, quotation marks or line breaks, which take more room). Your text is still in the box; nothing was sent.`;
+}
+// A reply, Resolve or the like on one item's thread, as the one card's tlAct does it (the owner's press laid over the
+// threads until a read shows it), its refusal said in the card
+export function nrAct(action: Loose, body: Loose) {
+  // a reply's box: emptied once the reply is taken (its turn shows), its words back if the server refuses it
+  const box = (): Loose => document.querySelector(`#nr-card textarea[data-nr-text="${CSS.escape(body.id)}"]`);
+  const t = threadsPanelState.TL.threads.find((x: Loose) => x.id === body.id);
+  if (!t || String(t.id).startsWith('pending-')) return;
+  const status = { 'thread-accept': 'resolved', 'thread-accept-addressed': 'resolved' }[action] ?? null;
+  const p = status ? { thread: body.id, real: body.id, status, confirmed: false } : { thread: body.id, real: body.id, turn: tPendingTurn(body.text, new Date().toISOString()), had: tHad(t, body.text), confirmed: false, act: true };
+  if (threadsPanelState.TL.pend.some((x: Loose) => !x.confirmed && x.thread === body.id && (status ? x.status === status : x.act && x.turn.text === body.text))) return;
+  press(`tl:${body.id}`, {
+    build: () => ({ action, body }),
+    apply: () => { const e = $('e-nr'); if (e) e.textContent = ''; const b = body.text ? box() : null; if (b && b.value.trim() === body.text) b.value = ''; threadsPanelState.TL.pend.push(p); tlRelay(); tlDraw(); },
+    undo: () => { threadsPanelState.TL.pend = threadsPanelState.TL.pend.filter((x: Loose) => x !== p); const b = body.text ? box() : null; if (b && !b.value.trim()) b.value = body.text; tlRelay(); tlDraw(); },
+    onOk: () => { p.confirmed = true; tlRefresh(); },
+    restore: () => { if (action.startsWith('thread-accept')) tlRefresh(); },
+    errId: 'nr',
+  });
+}
+// kit-1469: the region's two window statements, run once by bootViewerNotes() (after avStep's listeners, as the page)
+export function bootNoteRounds() {
+  // A press in the card holds its redraw until the click it is half of has landed (the layer's TL.pressed is only the
+  // layer's and the pins'; the card is on the stage)
+  {
+    let n = 0;
+    window.addEventListener('pointerdown', (e: Loose) => { n++; NR.pressed = e.target?.closest?.('#nr-card') ? e.target : null; }, true);
+    for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => { const mine = n; setTimeout(() => { if (!NR.pressed || n !== mine) return; NR.pressed = null; nrDraw(); }, 0); }, true);
+  }
+  // The card's controls and a pin card's "Note n of N": their own handler, each acting on its item's thread by its id
+  document.addEventListener('click', (e: Loose) => {
+    const of = e.target.closest?.('#tl-c-nr');
+    if (of?.dataset.nrRound) return void nrOpen(of.dataset.nrRound);
+    const c = e.target.closest?.('#nr-card');
+    if (!c) return;
+    if (e.target.closest('[data-nr-close]')) return void nrClose();
+    const show = e.target.closest('[data-nr-show]');
+    if (show) { NR.open = null; NR.shown = false; return void avShowMe(show.dataset.nrShow); }
+    const send = e.target.closest('[data-nr-send]'), acc = e.target.closest('[data-nr-accept]');
+    if (!send && !acc) return;
+    if (document.body.classList.contains('view-only')) return void viewToast();
+    const id = (send ?? acc).dataset[send ? 'nrSend' : 'nrAccept'], t = threadsPanelState.TL.threads.find((x: Loose) => x.id === id);
+    if (!t) return;
+    if (acc) return void nrAct(t.check === 'addressed' ? 'thread-accept-addressed' : 'thread-accept', { id, at: acc.dataset.nrAt });
+    const box = c.querySelector(`textarea[data-nr-text="${CSS.escape(id)}"]`), text = box?.value.trim() ?? '';
+    if (!text) return void box?.focus();
+    // the one-thread card's bounds (tlSend): the words, and the words as sent
+    if (tBytes(text) > threadsCoreState.T_TURN_MAX || tBytes(JSON.stringify(text)) - 2 > threadsCoreState.T_ENCODED_MAX) { $('e-nr')!.textContent = tTooLong(text); return; }
+    // on a resolved note, its reopening with the words, as the one-thread card's resolved Send (tlSend; the server takes no
+    // thread-say on a resolved thread)
+    nrAct(t.status === 'resolved' ? 'thread-reopen' : 'thread-say', { id, text, ...tShown(t) });
+  });
+}
+/* note-rounds end */
 // The note Show me is opening ({ id, gone }), for the one open that follows: no head carries it, so a reload or
 // Back opens the artifact on its first page.
 // kit-1086: SHOW_NOTE: viewerNotesState (./state) holds it (index.html:7605)
@@ -649,6 +919,7 @@ export function bootViewerNotes() {
     const reopen = e.key === 'Enter' && sendKey(e) && e.target.id === 'tl-c-text' && threadsPanelState.TL.threads.find((t: Loose) => t.id === threadsPanelState.TL.open)?.status === 'resolved';
     if (grip || reopen) avStep.stop(e);
   }, true);
+  bootNoteRounds();
   document.addEventListener('click', (e: Loose) => { const b = e.target.closest?.('[data-tl-show]'); if (b) avShowMe(b.dataset.tlShow); });
   // before every other listener of these (the card's and the viewer's Escape): the picture alone closes
   window.addEventListener('keydown', (e: Loose) => { if (e.key === 'Escape' && tShot.close()) { e.preventDefault(); e.stopImmediatePropagation(); } else if (e.key === 'Tab') tShot.tab(e); }, true);
@@ -724,6 +995,11 @@ export function bootViewerNotes() {
 expose('avShowMe', avShowMe);
 expose('avStep', avStep);
 expose('avNotes', avNotes);
+expose('nrDraw', nrDraw);
+expose('nrRounds', nrRounds);
+expose('nrWhen', nrWhen);
+expose('nrKey', nrKey);
+if (typeof window !== 'undefined') Object.defineProperty(window, 'NR', { get: () => NR, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
 if (typeof window !== 'undefined') {
   Object.defineProperty(window, 'SHOW_NOTE', { get: () => viewerNotesState.SHOW_NOTE, set: (v: Loose) => { viewerNotesState.SHOW_NOTE = v; }, configurable: false });
 }
