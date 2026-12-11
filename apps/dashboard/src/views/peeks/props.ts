@@ -212,7 +212,7 @@ export function howItChanges(kind: Loose, rec: Loose = {}) {
     }
     case 'q': {
       const listed = ((shell.DATA as Loose)?.ooda?.answered || []).find((x: Loose) => x.id === id);
-      html = listed?.status === 'defaulted' ? `<a class="linkish" href="#inbox" data-answered-go="${esc(id)}">Overrule it from its card in the Inbox</a>` : `Settled; to raise it again, ${threadOn('q', id)}`;
+      html = listed?.status === 'defaulted' ? `<a class="linkish" href="#inbox" data-answered-go="${esc(id)}">Overrule it from its card in the Inbox</a>` : listed?.detail_closed ? `<a class="linkish" href="#inbox" data-answered-go="${esc(id)}">Answer it from its card in the Inbox</a>` : `Settled; to raise it again, ${threadOn('q', id)}`;
       break;
     }
     case 'thread': {

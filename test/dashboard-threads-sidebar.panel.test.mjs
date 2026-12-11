@@ -142,7 +142,7 @@ test('the panel and its button', { skip: SKIP, timeout: 300000 }, async (t) => {
   assert.deepEqual(await p.ev('threadsTabs.list().map((t) => [t.id, t.disabled])'), [['inbox', false], ['terminal', false]]);
   const tabs = await p.ev("[...document.querySelectorAll('#th-tabs [role=\"tab\"]')].map((b) => ({ id: b.dataset.tab, sel: b.getAttribute('aria-selected'), dis: b.getAttribute('aria-disabled'), title: b.getAttribute('title'), n: b.querySelector('.n.th')?.className ?? null, nt: b.querySelector('.n.th')?.textContent ?? null, text: b.textContent }))");
   assert.deepEqual(tabs.map((x) => [x.id, x.sel, x.dis]), [['inbox', 'false', null], ['terminal', 'false', null]].map((x, i) => (i === 0 ? ['inbox', 'true', null] : x)));
-  assert.deepEqual(await p.ev('TH_TITLES'), { supervisor: "The supervisor's own terminal", shell: "A shell at the project's root, in its own window" });
+  assert.deepEqual(await p.ev('TH_TITLES'), { supervisor: "The supervisor's own terminal", shell: "A shell at the project's root, in its own window", session: "The open thread's own agent, in its own terminal" });
   // kit-712 (was: the Threads tab's blue 2, the two your-move threads A and G): the Inbox tab's t is the Inbox
   // button's rule (tButton(tCounts)) over the threads that are not an open question's: A asks one (the question in
   // it), so A is in q, not t. The rest are B (waiting), C (ready), G (your move), X (waiting): ready 1 + your move 1

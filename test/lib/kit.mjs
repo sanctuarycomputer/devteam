@@ -97,15 +97,18 @@ export function pastDeadline(root, qid) {
 
 // Moving the fleet: its own throwaway repo, an old machine and a fresh clone standing in for the new one.
 // A throwaway origin, an old machine and a new one, for the fleet tests.
-export function fleetFixture(name) {
+// { home: true }: its commands run with HOME in the fixture too, so nothing they write under ~ (laptop
+// uploads in ~/.devteam/uploads, PR #961 round 6) reaches the real one
+export function fleetFixture(name, { home: ownHome = false } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), `devteam-${name}-`));
   const org = path.join(base, 'origin.git');
   const old = path.join(base, 'old');
   const neu = path.join(base, 'new');
   const home = path.join(base, 'home');
+  if (ownHome) fs.mkdirSync(home, { recursive: true });
   const tmuxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-tmux-'));
   const env = (role) => {
-    return { ...process.env, CLAUDE_CONFIG_DIR: path.join(home, 'claude'), CODEX_HOME: path.join(home, 'codex'), TMUX_TMPDIR: tmuxDir, ...role };
+    return { ...process.env, CLAUDE_CONFIG_DIR: path.join(home, 'claude'), CODEX_HOME: path.join(home, 'codex'), TMUX_TMPDIR: tmuxDir, ...(ownHome ? { HOME: home } : {}), ...role };
   };
   const run = (cwd, args, role = {}, input) => { const r = runNode(path.join(cwd, 'docs/devteam/scripts/devteam.mjs'), args, { cwd, env: env(role), input }); return { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() }; };
   const ok = (cwd, args, role, input) => { const r = run(cwd, args, role, input); assert.equal(r.status, 0, `${args.join(' ')}: ${r.err || r.out}`); return r.out; };
@@ -381,8 +384,8 @@ export function coverageClean(r) {
 
 // A monorepo: home with three apps and its own kit, forge git, one gate. Lines are set with
 // lines(...) and land on main as the supervisor's chore would.
-export function monoFixture(name) {
-  const F = fleetFixture(name);
+export function monoFixture(name, opts = {}) {
+  const F = fleetFixture(name, opts);
   const { old, g } = F;
   for (const f of ['api/app.rb', 'api/lib/x.rb', 'web/src/index.js', 'web/package.json', 'ops/deploy.sh', 'README.md', '.github/workflows/ci.yml']) write(path.join(old, f), `${f}\n`);
   g(['add', '-A'], old);
@@ -406,8 +409,8 @@ export function monoFixture(name) {
 // Three repos: home (the kit, project/, its log) and two siblings, each a bare remote plus a
 // checkout laid out where path says (../<id>), forge git so no GitHub is needed. Console's main
 // branch is trunk.
-export function multiFixture(name) {
-  const F = monoFixture(name);
+export function multiFixture(name, opts = {}) {
+  const F = monoFixture(name, opts);
   const { base, g, old } = F;
   const sibling = (id, branch, files) => {
     const bare = path.join(base, `${id}.git`);
@@ -521,7 +524,9 @@ const onDashSig = (s) => process.exit(128 + (s === 'SIGINT' ? 2 : 15));
 // the groups killed before any other exit hook (the fixtures' removal among them)
 const dashHooks = (on) => { if (on) process.prependListener('exit', killDashGroups); else process.off('exit', killDashGroups); for (const s of ['SIGINT', 'SIGTERM']) process[on ? 'on' : 'off'](s, onDashSig); };
 export function startDashboard(root, env, args = []) {
-  const p = spawn(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), 'dashboard', ...args], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  // a dashboard a test starts never records the machine's memory unless its env says so (kit-337): a DEVTEAM_* sweep that dropped the switch gets it back off
+  const e = env ?? process.env;
+  const p = spawn(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), 'dashboard', ...args], { cwd: root, env: { ...e, DEVTEAM_MEMORY_RECORD: e.DEVTEAM_MEMORY_RECORD ?? 'off' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   p.on('error', () => {});
   const group = (sig) => { try { process.kill(-p.pid, sig); return true; } catch { return false; } };
   let watcher = null;

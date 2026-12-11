@@ -180,6 +180,20 @@ export function linkify(text?: Loose) {
 
 export const syncTag = (x?: Loose) => x.replace(/^(v\d+)-(\d+)-(\d+)/, '$1.$2.$3');
 
+// A carry-answer act: a record of what a detail question's answer came to (detail <qid>). Its line says
+// where the work it names stands now (detail_outcome.works), never that the answer was carried before that
+// work merged. null for any other act (the usual line).
+export function detailActView(a?: Loose, q?: Loose) {
+  if (!q || !a.detail) return null;
+  const what = String(a.what || '');
+  if (!a.detail.work) return { head: `Nothing changed for your answer (${qlink(q)}), the supervisor said`, detail: linkify(what) };
+  const d = (shell.DATA.ooda.answered || []).find((x?: Loose) => x.id === q);
+  const w = ((d && d.detail_outcome && d.detail_outcome.works) || []).find((x?: Loose) => x.name === a.detail.work);
+  const where = ` in ${linkify(a.detail.work)}, with “${esc(a.detail.pick)}”`;
+  const head = !w ? `Named work to carry your answer (${qlink(q)})${where}` : w.state === 'landed' ? `Shipped your answer (${qlink(q)})${where}` : w.state === 'pending' ? `Will ship your answer (${qlink(q)})${where}` : `Won’t ship your answer (${qlink(q)})${where}: it won’t land`;
+  return { head, detail: linkify(what) };
+}
+
 export function actView(a?: Loose) {
   const ref = (a.refs || []).find((r?: Loose) => ticketMap().has(r));
   const t = ref ? tlink(ref) : '';
@@ -208,7 +222,7 @@ export function actView(a?: Loose) {
       return { head };
     }
     case 'approve-feature-plan': return { head: `Approved the plan for feature ${esc((a.refs || [])[0] || '')}` };
-    case 'carry-answer': { const q = (a.refs || []).find((r?: Loose) => r.startsWith('q-')); const g = (a.refs || []).find((r?: Loose) => r.startsWith('g-')); const goal = (shell.DATA.ooda.goals || []).find((x?: Loose) => x.id === g); return { head: `Carried your earlier answer forward${q ? ` (${qlink(q)})` : ''}${goal ? ` to <a class="linkish" href="#goal/${encodeURIComponent(g)}">${esc(goal.title)}</a>` : ''}`, detail: linkify(String(a.what).replace(/^applied your earlier answer to \S+ /, '')) }; }
+    case 'carry-answer': { const q = (a.refs || []).find((r?: Loose) => r.startsWith('q-')); const g = (a.refs || []).find((r?: Loose) => r.startsWith('g-')); const goal = (shell.DATA.ooda.goals || []).find((x?: Loose) => x.id === g); const dv = detailActView(a, q); if (dv) return dv; return { head: `Carried your earlier answer forward${q ? ` (${qlink(q)})` : ''}${goal ? ` to <a class="linkish" href="#goal/${encodeURIComponent(g)}">${esc(goal.title)}</a>` : ''}`, detail: linkify(String(a.what).replace(/^applied your earlier answer to \S+ /, '')) }; }
     case 'withdraw-question': { const m = String(a.what).match(/withdrew (q-\S+?):?\s+(.*)$/); return { head: `Withdrew a question: ${m ? qlink(m[1]) : linkify(a.what)}`, detail: m ? linkify(m[2]) : '' }; }
     case 'apply-default': { const id = (a.refs || [])[0]; return { head: `Went with the default for ${id ? qlink(id) : 'a question'}, unanswered in time`, detail: strip(/^applied the default to \S+:\s*/) }; }
     case 'upstream-pr': return { head: 'Proposed an improvement to devteam itself', detail: linkify(a.what) };
@@ -422,9 +436,20 @@ const pendingSpent = (p: Loose) => `<div class="meta qv-pending" data-pending-tu
 export const plannerPending = (q?: Loose) => qPendingAll(q).map((p: Loose) => (p.spent_on ? pendingSpent(p) : `<div class="meta qv-pending" data-pending-turn="${esc(p.id)}">You wrote in ${typeof p.thread === 'string' ? `<a class="linkish" href="#talk/${encodeURIComponent(p.thread)}">${pendingPlace(p, esc)}</a>` : esc(pendingPlace(p))} with this question picked: <b>${esc(`“${String(p.text ?? '')}”`)}</b> (sent ${esc(when(p.at))}). The supervisor reads it and records it if it answers this; you can answer here too.</div>`)).join('');
 // index.html's qDefaultHtml: a question's default line, or why it has none (round 25, final Z N2: its own export, so
 // test/planner-asks-owner.fix-25 holds it to index.html's words)
-export const qDefaultHtml = (q: Loose) => (q.default ? `<p class="meta qv-default"${qPending(q) ? ' data-default-waits' : ''}>If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b>${qPending(q) ? `, and not before it has read what you wrote in ${pendingPlaces(q, esc)}` : ''}</p>`
+export const qDefaultHtml = (q: Loose) => {
+  if (q.detail) {
+    // a detail question (ask --detail) holds nothing up: the work ships with the recommendation (once
+    // answered, answeredCard draws it: detailAnswered)
+    // and says plainly when it leaves the Inbox (round 9): question_default_after_hours after its ticket
+    // merged (or was superseded), counted from no earlier than when it was asked; answerable after that
+    // from its card among the answered
+    const detailCloses = q.detail_closes && q.detail_closes.at ? `It leaves your Inbox ${esc(when(q.detail_closes.at))}${q.detail_closes.from === 'superseded' ? ' (its ticket was superseded)' : q.detail_closes.from === 'parked' ? ' (its ticket’s goal is parked)' : ''}; after that, answer it from its card among the answered.` : `It leaves your Inbox ${esc(String((q.detail_closes && q.detail_closes.hours) || 24))} hours after ${q.ticket ? esc(q.ticket) : 'its ticket'} merges; after that, answer it from its card among the answered.`;
+    return `<p class="meta qv-default qv-detail"><b>Won’t block anything.</b> The work goes ahead with ${q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation'}; changed later if you differ. ${detailCloses}</p>`;
+  }
+  return q.default ? `<p class="meta qv-default"${qPending(q) ? ' data-default-waits' : ''}>If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b>${qPending(q) ? `, and not before it has read what you wrote in ${pendingPlaces(q, esc)}` : ''}</p>`
   : q.no_default ? `<p class="meta qv-default"><b>No default, because:</b> ${esc(q.no_default)}</p>`
-  : qDoor(q) ? '<p class="meta qv-default"><b>No default, because:</b> a one-way door waits for you.</p>' : '');
+    : qDoor(q) ? '<p class="meta qv-default"><b>No default, because:</b> a one-way door waits for you.</p>' : '';
+};
 export const nextChip = (q?: Loose) => (q.id === NEXT_ID() ? '<span class="chip-next">Next</span>' : '');
 
 // ui-candidate: question-card (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup)
@@ -438,7 +463,8 @@ export function questionCard(q?: Loose, o?: Loose, reasonText?: Loose, copy: Loo
   const goalAsk = q.kind === 'goal-approval';
   // the recommended choice preselected, in picks too, so every copy draws it checked and Answer alone sends it
   // (kit-715); never an owner-action's, and nothing when no choice is recommended
-  if (wordsState.picks[q.id] === undefined && q.kind !== 'owner-action') { const rec = choicesOf(q).find((c?: Loose) => c.rec); if (rec) wordsState.picks[q.id] = rec.label; }
+  // nor a detail question's: nothing waits on it, and only an option the owner chooses is their pick (PR #961, AC4)
+  if (wordsState.picks[q.id] === undefined && q.kind !== 'owner-action' && !q.detail) { const rec = choicesOf(q).find((c?: Loose) => c.rec); if (rec) wordsState.picks[q.id] = rec.label; }
   // A question's view (kit-715): its context (.qv-ctx), the slot its own thread is drawn in (.qv-chat-slot), then
   // its whole answer (qAnswer, qt-question), all inside the one [data-qcard] card
   return `
@@ -676,19 +702,70 @@ export const NUMBERED = /^\(?(\d{1,2})[.)]\s+(.*)$/;
 
 export const qplain = (text?: Loose, links?: Loose) => String(text ?? '').replace(new RegExp(NAME_REF.source, 'g'), (all?: Loose, n?: Loose) => (links || []).find((x?: Loose) => x.name === n)?.title ?? all);
 
+// An answered detail question (ask --detail): the owner's own words (said, when the supervisor recorded
+// the answer from chat or a thread: its label only sums them up, so the card shows the words instead),
+// what shipped, and where their answer stands (detail_outcome, round 25): their pick, nothing to change,
+// "Nothing changed" with the supervisor's reason, on its way in the work named, or owed (why); or,
+// nobody having answered, closed unanswered (detail_closed), with an answer box
+// below, as a defaulted question keeps Overrule (round 9); its button says Answer, since nothing was
+// decided over the owner (round 10). Round 13 (Z1): every answered card keeps "Change my answer" (a new
+// answer, no one's call corrected).
+export function detailAnswered(q?: Loose, inPeek = false) {
+  if (!q.detail) return '';
+  const rec = q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation';
+  const work = q.ticket ? linkify(q.ticket) : 'The work';
+  // nobody answered, and its work merged (or its ticket was superseded) long enough ago (round 8): it
+  // went with the recommendation. The card keeps an answer box (round 9): a late answer still counts
+  // round 11 (N2): on a parked goal nothing has shipped, so it is set aside, not gone ahead
+  // round 13 (Z3): a let-go goal is let go, not parked, and nothing is promised for it
+  if (q.detail_closed && q.detail_closed.from === 'parked' && q.detail_closed.let_go) return `<div class="muted qv-detail">Set aside: its goal was let go, so ${work} isn’t being built, and nothing waits on your answer. You can still answer below.</div>`;
+  if (q.detail_closed && q.detail_closed.from === 'parked') return `<div class="muted qv-detail">Set aside while its goal is parked: ${work} goes ahead with ${rec} if the goal runs again, and nothing waits on your answer. If you differ, answer below: the supervisor follows it up.</div>`;
+  if (q.detail_closed) return `<div class="muted qv-detail">Closed unanswered: went with ${rec}. ${work} ${q.detail_closed.from === 'superseded' ? 'was superseded' : 'merged with it'}, and nothing waited on your answer. If you differ, answer below: the supervisor follows it up.</div>`;
+  if (q.status !== 'answered') return '';
+  const o = q.detail_outcome || {};
+  // round 25: their answer now, their pick, what shipped (the newest merged work and the pick its record
+  // states), and where their answer stands: as detail <qid> and the finding read it (detailOutcome)
+  const fresh = o.fresh ? `${o.fresh_via === 'question' ? 'You changed your answer' : 'You corrected it'}${o.fresh_from === 'chat' ? ' in chat, as the supervisor recorded it (check it is what you said)' : ''}: “${esc(o.fresh)}”. ` : '';
+  const pick = o.pick ? `Your pick: <b>${esc(o.pick)}</b>. ` : '';
+  const shipped = o.shipped ? (o.shipped.pick == null ? `${linkify(o.shipped.name)} merged; its record was corrected.` : `${linkify(o.shipped.name)} shipped <b>${esc(o.shipped.pick)}</b>.`) : o.let_go ? `${work} isn’t being built: its goal was let go.` : !o.building ? `${work} didn’t merge.` : o.building.pick == null ? `${work} is being built; its record was corrected.` : o.parked ? `${work} will be built with <b>${esc(o.building.pick)}</b> once its goal runs again.` : `${work} is being built with <b>${esc(o.building.pick)}</b>.`;
+  // round 28 (AV2): what the own ticket is being built with is what the record naming it states (building),
+  // never the recommendation or the owner's pick
+  const where = o.state === 'logged' ? (o.nothing ? `Nothing changed for your answer: ${esc(o.nothing.why)}${o.nothing.evidence ? ` (see ${linkify(o.nothing.evidence)})` : ''}.` : 'That is your answer: nothing to change.')
+    : o.state === 'pending' ? (o.carried ? 'That is what it is built with: nothing to change.' : `The supervisor applies your answer in ${linkify(o.target)}, on its way.`)
+    : o.let_go ? 'Its goal was let go: nothing is being built with your answer unless the goal comes back.'
+    : o.parked ? `Its goal is parked: the supervisor applies your answer once it runs again, before ${work} merges, or in a small follow-up.`
+    : `${o.why ? `${esc(o.why)}. ` : ''}The supervisor applies your answer ${o.state === 'apply-in-ticket' ? `before ${work} merges, or ` : ''}in a small follow-up.`;
+  return `<div class="muted qv-detail">${q.said ? `You said: “${esc(q.said)}”. ` : ''}${fresh}${pick}${shipped} ${where}</div>`;
+}
+
+// Round 14: a detail question's options, the recommendation first when the options leave it out: the
+// chips its answer boxes show (labels: the options or choices it was asked with)
+export function detailOptions(q?: Loose) {
+  const list = (q.labels || q.options || []).filter((x?: Loose) => typeof x === 'string' && x.trim());
+  return q.recommendation && !list.includes(q.recommendation) ? [q.recommendation, ...list] : list;
+}
+// The "Change my answer" (or a closed card's Answer) box's chips: one radio per option, none checked
+// (round 15, AC4: only a chip the owner chooses is their pick). Sent as their own pick, with any words
+// typed beside it; words alone post no pick, and never change it.
+export function detailChips(q?: Loose) {
+  const opts = detailOptions(q);
+  if (!opts.length) return '';
+  return `<div class="choices dq-chips" role="radiogroup" aria-label="Your pick">${opts.map((l?: Loose) => `<label class="choice${l === q.recommendation ? ' rec' : ''}"><input type="radio" name="dq-${esc(q.id)}" value="${esc(l)}" data-dq-chip="${esc(q.id)}"><span><b>${esc(l)}</b>${l === q.recommendation ? '<span class="tag">Recommended</span>' : ''}</span></label>`).join('')}</div>`;
+}
 // ui-candidate: answered-card (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup)
 export function answeredCard(q?: Loose, { inPeek = false }: Loose = {}) {
   // who answered, when one of the box's people did (kit-252): how is escaped where it is drawn
-  const how = q.status === 'defaulted' ? 'went with the default; you didn’t answer in time' : q.status === 'withdrawn' ? 'withdrawn by the supervisor' : `${q.answered_person ? `${q.answered_person.name} answered` : 'answered'} ${wordsState.CHANNEL_WORDS[q.channel] || ''}`;
+  const how = q.detail_closed ? (q.detail_closed.from === 'parked' ? (q.detail_closed.let_go ? 'set aside: its goal was let go' : 'set aside while its goal is parked') : 'closed unanswered') : q.status === 'defaulted' ? 'went with the default; you didn’t answer in time' : q.status === 'withdrawn' ? 'withdrawn by the supervisor' : `${q.answered_person ? `${q.answered_person.name} answered` : 'answered'} ${wordsState.CHANNEL_WORDS[q.channel] || ''}`;
   return `<div class="card small"${inPeek ? '' : ` id="a-${esc(q.id)}"`}${subj('question', q.id, qplain(q.question, q.links))}>
     <div>${qlink(q.id, q.question)}</div>
-    ${q.answer && !isFilled(q.answer, q.files) ? `<div><b>${esc(q.answer)}</b></div>` : ''}
-    ${chipsHtml(q.files ?? [])}
-    ${q.said ? `<div class="muted">You said: “${esc(q.said)}”</div>` : ''}
+    ${q.detail && q.status === 'answered' && q.detail_outcome && q.detail_outcome.fresh ? `<div><b>${esc(q.detail_outcome.fresh)}</b></div>` : q.answer && !isFilled(q.answer, q.files) && !(q.detail && q.said) ? `<div><b>${esc(q.answer)}</b></div>` : ''}
+    ${chipsHtml((q.detail_outcome || {}).files ?? q.files ?? [])}
+    ${q.said && !q.detail ? `<div class="muted">You said: “${esc(q.said)}”</div>` : ''}
+    ${detailAnswered(q, inPeek)}
     ${q.autonomy ? `<div class="muted">From then on, for ${esc(words(q.autonomy.class))}: the supervisor ${esc(wordsState.RUNG_WORDS[q.autonomy.rung])}.</div>` : ''}
     ${q.standing_rule ? `<div class="muted">Standing rule: ${esc(q.standing_rule)}</div>` : ''}
     ${q.kind === 'review' ? `<div class="meta"><a class="linkish" href="#review/${encodeURIComponent(q.id)}">See the review as you answered it</a>${q.result_status && !['verified', 'declined'].includes(q.result_status) ? ` <span class="badge high">${esc(q.result_status)}</span>` : ''}</div>` : ''}
-    <div class="meta${q.channel === 'thread' && q.turn_thread ? ' from-thread' : ''}">${esc(how)}${q.channel === 'thread' && q.turn_thread ? `: <a class="linkish" href="#talk/${encodeURIComponent(q.turn_thread)}">${esc(q.turn_thread_title || 'a conversation with the supervisor')}</a>` : ''}${q.answered_at ? ` · ${when(q.answered_at)}` : ''}</div>
-    ${q.status === 'defaulted' && !inPeek ? `<div class="row-inline">${compoundBox({ key: `ov:${q.id}`, field: `<textarea data-overrule="${esc(q.id)}" rows="1" placeholder="Your answer instead"></textarea>`, button: `<button class="ghost" data-overrule-send="${esc(q.id)}">Overrule</button>` })}<span class="err" id="e-${esc(q.id)}"></span></div>` : ''}
+    <div class="meta${q.channel === 'thread' && q.turn_thread ? ' from-thread' : ''}">${esc(how)}${q.channel === 'thread' && q.turn_thread ? `: <a class="linkish" href="#talk/${encodeURIComponent(q.turn_thread)}">${esc(q.turn_thread_title || 'a conversation with the supervisor')}</a>` : ''}${q.answered_at ? ` · ${when(q.answered_at)}` : q.detail_closed ? ` · ${when(q.detail_closed.at)}` : ''}</div>
+    ${(q.status === 'defaulted' || q.detail_closed || (q.detail && q.status === 'answered')) && !inPeek ? `${q.detail ? detailChips(q) : ''}<div class="row-inline">${compoundBox({ key: `ov:${q.id}`, field: `<textarea data-overrule="${esc(q.id)}" rows="1" placeholder="${q.detail ? (detailOptions(q).length ? 'Your words (optional)' : q.detail_closed ? 'Your answer' : 'Your answer now') : 'Your answer instead'}"></textarea>`, button: q.detail_closed ? `<button class="ghost" data-overrule-send="${esc(q.id)}" data-late-answer="1">Answer</button>` : q.detail ? `<button class="ghost" data-overrule-send="${esc(q.id)}" data-late-answer="1">Change my answer</button>` : `<button class="ghost" data-overrule-send="${esc(q.id)}">Overrule</button>` })}<span class="err" id="e-${esc(q.id)}"></span></div>` : ''}
   </div>`;
 }

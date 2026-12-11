@@ -1,0 +1,20 @@
+{
+ "about": "a note on a branch fetched from origin is its own version's open round, never main's",
+ "notes": [
+  {
+   "thread": "t-20261126-100118000-owner",
+   "round": "open",
+   "pin": 1
+  },
+  {
+   "thread": "t-20261126-100218000-owner",
+   "round": "open",
+   "pin": 1
+  }
+ ],
+ "counts": {
+  "you": 2,
+  "waiting": 0,
+  "ready": 0
+ }
+}

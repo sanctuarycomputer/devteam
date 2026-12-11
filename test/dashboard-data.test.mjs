@@ -47,6 +47,7 @@ const NOT_CLASSES = new Set([
   'owner-only', // a reason
   'goal-definition', // a question kind
   'chore-registry', // a ref
+  'no-change', // a detail reading, on a carry-answer act's line (PR #961 round 8)
 ]);
 const knownClasses = () => {
   const block = JSON.parse(fs.readFileSync(path.join(kit, 'governance/constitution.md'), 'utf8').match(/```json devteam\s*\n([\s\S]*?)\n```/)[1]);
@@ -495,7 +496,7 @@ test('the governance listing, read-only, with what changed here', { timeout: 300
 });
 
 // The settings groups, in the page's order
-const SETTING_GROUPS = ['Fleet and capacity', 'Agents and sessions', 'Merging and checks', 'Questions and findings', 'Upstream and releases', 'Production', 'Rhythm', 'Project and links'];
+const SETTING_GROUPS = ['Fleet and capacity', 'Agents and sessions', 'Merging and checks', 'Questions and findings', 'Upstream and releases', 'Production', 'Attention', 'Rhythm', 'Project and links'];
 const SETTINGS_BLOCK_RE = /```json devteam\s*\n([\s\S]*?)\n```/;
 // a const's object literal in the kit's source, from its opening line to the next `};`
 const sourceBlock = (src, start) => { const i = src.indexOf(start); assert.ok(i >= 0, `${start} in the kit`); const rest = src.slice(i); return rest.slice(0, rest.search(/^}\)?;/m) + 2); };
@@ -517,7 +518,7 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
     'sensor_scrub',
   ]);
   // kit-162 moved `recurring` out of SETTINGS_DEFAULTS into project/recurring.json: one fewer than main's count
-  assert.equal(union.size, 83, 'every setting the kit reads, 83 today (worker_compact_window; kit-178: untracked_after_hours; kit-889: generated_regions; kit-177: chore_idle_days, chore_idle_open; selfcheck_timeout_minutes; IT-1: owner_sessions, session_idle_minutes, session_max_live; background_work_max_hours; review_build_nice, review_build_ionice, review_build_jobs; kit-103: responder, responder_command; kit-288: next_move_owed_minutes, next_move_stall_hours; kit-109: session_threads; kit-953: package_name, alpha; kit-1050: package_source; owner_absence_days; ack_budget; standing_high_hours; reply_slow_seconds, supervisor_reply_slow_seconds, reply_slow_turns, handoff_slow_minutes; owed_message_minutes; suspend_idle_minutes; auto_start_ready, auto_start_max_load; kit-179: chore_max_lines; kit-577: answer_carry_since)');
+  assert.equal(union.size, 86, 'every setting the kit reads, 86 today (kit-1303: production_sensors, salience, telemetry_kinds; worker_compact_window; kit-178: untracked_after_hours; kit-889: generated_regions; kit-177: chore_idle_days, chore_idle_open; selfcheck_timeout_minutes; IT-1: owner_sessions, session_idle_minutes, session_max_live; background_work_max_hours; review_build_nice, review_build_ionice, review_build_jobs; kit-103: responder, responder_command; kit-288: next_move_owed_minutes, next_move_stall_hours; kit-109: session_threads; kit-953: package_name, alpha; kit-1050: package_source; owner_absence_days; ack_budget; standing_high_hours; reply_slow_seconds, supervisor_reply_slow_seconds, reply_slow_turns, handoff_slow_minutes; owed_message_minutes; suspend_idle_minutes; auto_start_ready, auto_start_max_load; kit-179: chore_max_lines; kit-577: answer_carry_since)');
   // every direct read names a key in the union (spec §6, F3-3: its reach)
   const reads = [...src.matchAll(/loadSettings\(\)\.([a-z_]+)/g), ...src.matchAll(/settingsAt\([^)]*\)\??\.([a-z_]+)/g)].map((m) => m[1]);
   assert.ok(reads.length > 50, `the read sites found (${reads.length})`);
@@ -574,7 +575,7 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   const all = data(F).settings_all;
   assert.ok(Array.isArray(all), 'settings_all');
   // keys
-  assert.equal(all.length, 83);
+  assert.equal(all.length, 86);
   assert.deepEqual(new Set(all.map((e) => e.key)), union);
   // order: each group once, in the page's order
   const groups = all.map((e) => e.group).filter((g, i, a) => g !== a[i - 1]);
@@ -582,7 +583,7 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   // the show kinds (F3-4)
   const kinds = {};
   for (const e of all) kinds[e.shown] = (kinds[e.shown] ?? 0) + 1;
-  assert.deepEqual(kinds, { value: 65, hidden: 7, names: 7, count: 4 }); // worker_compact_window is a value; kit-178: untracked_after_hours is a value; kit-577: answer_carry_since is a value; kit-162: recurring left SETTINGS_DEFAULTS (it was a names kind); kit-889: generated_regions is a count
+  assert.deepEqual(kinds, { value: 66, hidden: 7, names: 8, count: 5 }); // kit-1303: salience a value, production_sensors names, telemetry_kinds a count; worker_compact_window is a value; kit-178: untracked_after_hours is a value; kit-577: answer_carry_since is a value; kit-162: recurring left SETTINGS_DEFAULTS (it was a names kind); kit-889: generated_regions is a count
   for (const e of all) {
     for (const f of ['key', 'group', 'name', 'description', 'shown', 'value', 'set', 'default', 'owner_only']) assert.ok(f in e, `${e.key} has ${f}`);
     assert.equal(e.set, mainKeys.has(e.key), `${e.key}: set is whether main's file has it`);

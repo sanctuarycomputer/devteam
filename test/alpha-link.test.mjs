@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { ecKeys } from './lib/jwk.mjs';
 import { execFileSync } from 'node:child_process';
 import { PORTS, HARNESS_ENV, testDir, bareProject, dashboardOnFreePort, until, freePort } from './lib/kit.mjs';
 import { canDrive, openChrome, cleanup } from './lib/chrome.mjs';
@@ -106,8 +107,7 @@ function cbor(v) {
 }
 const u = (b) => Buffer.from(b).toString('base64url');
 function passkey(opts, origin) {
-  const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const jwk = publicKey.export({ format: 'jwk' });
+  const { jwk } = ecKeys();
   const cose = new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x, 'base64url')], [-3, Buffer.from(jwk.y, 'base64url')]]);
   const id = crypto.randomBytes(16);
   const cd = Buffer.from(JSON.stringify({ type: 'webauthn.create', challenge: opts.challenge, origin }));
@@ -190,11 +190,13 @@ test('L0 every server runs with a scratch HOME, ports away from 4320 and no DEVT
 });
 
 // ---- in Chrome --------------------------------------------------------------------------------------
-async function open(chrome, keep, s) {
+// init: a script Chrome runs in the page before the page's own (L8, L9)
+async function open(chrome, keep, s, init) {
   const tab = await chrome.newPage();
   keep(() => tab.close());
   await tab.send('Page.enable');
   await tab.send('Runtime.enable');
+  if (init) await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: init });
   const origin = s.origin ?? `http://127.0.0.1:${s.port}`;
   if (s.cookie) {
     const [name, value] = s.cookie.split('=');
@@ -361,5 +363,68 @@ test('L7 a status the page can\'t take (a 401, any non-2xx, a body that isn\'t J
     const { tab } = await open(chrome, keep, s);
     await shown(tab, s, `L7 ${s.name}`);
     await unreadable(tab, s, `L7 ${s.name}`);
+  }
+});
+
+// ---- the status read held, and turns that answer out of order (kit-1415) -----------------------------
+// HOLD(status, on): a stand-in window.fetch, in place before the page's own script runs, that keeps each
+// read of the status URL pending while window.__alphaHold is true (from the start when on), in
+// window.__alphaHeld, until the test lets it go: go() with no answer reads the server, go(answer)
+// answers that JSON with a 200. Every other read, and every status read while not held, goes through.
+// It also keeps the ids setInterval gives, so L9 can stop the hub's 10 s draw.
+const HOLD = (status, on) => `(() => {
+  const real = window.fetch.bind(window);
+  window.__alphaHold = ${on ? 'true' : 'false'};
+  window.__alphaHeld = [];
+  window.fetch = (u, o) => {
+    if (!window.__alphaHold || new URL(String(u), location.href).pathname !== ${JSON.stringify(status)}) return real(u, o);
+    return new Promise((resolve, reject) => window.__alphaHeld.push({ go: (answer) => (answer ? Promise.resolve(new Response(JSON.stringify(answer), { status: 200, headers: { 'content-type': 'application/json' } })) : real(u, o)).then(resolve, reject) }));
+  };
+  window.__intervals = [];
+  const every = window.setInterval.bind(window);
+  window.setInterval = (...a) => { const id = every(...a); window.__intervals.push(id); return id; };
+})();`;
+// until the page holds n status reads (up to 30 s)
+async function held(tab, n, what) {
+  let k = 0;
+  for (let i = 0; i < 300; i++) { k = await tab.ev('window.__alphaHeld.length'); if (k >= n) break; await new Promise((r) => setTimeout(r, 100)); }
+  assert.ok(k >= n, `${what}: ${n} status read(s) held (${k})`);
+  return k;
+}
+const OFF = { on: false, verified: true, release: '0.101.0', why: 'off' };
+
+test('L8 while the status read is held pending as the page loads, the link is there and hidden, on the dashboard and the laptop hub; let go, it shows', { skip: canDrive ? false : 'needs Chrome and Node 22 or later (a WebSocket)', timeout: 180000 }, async (t) => {
+  const keep = cleanup(t);
+  const chrome = await openChrome();
+  keep(() => chrome.close());
+  for (const s of [S.dash, S.hub]) {
+    await says(s, ON, `L8 ${s.name}`);
+    const { tab } = await open(chrome, keep, s, HOLD(s.status, true));
+    await held(tab, 1, `L8 ${s.name}`);
+    const link = await tab.ev(LINK);
+    assert.deepEqual(link && { hidden: link.hidden, drawn: link.drawn, read: link.read }, { hidden: true, drawn: false, read: null }, `L8 ${s.name}: while the status read is held, the link is there, hidden and not drawn (${JSON.stringify(link)})`);
+    await tab.ev('window.__alphaHold = false; for (const h of window.__alphaHeld.splice(0)) h.go(); true');
+    await shown(tab, s, `L8 ${s.name}, the read let go`);
+  }
+});
+
+test('L9 on the hub, two overlapping reads that answer out of order (the older last) leave the link as the newer answer says, either way', { skip: canDrive ? false : 'needs Chrome and Node 22 or later (a WebSocket)', timeout: 180000 }, async (t) => {
+  const keep = cleanup(t);
+  const chrome = await openChrome();
+  keep(() => chrome.close());
+  await says(S.hub, ON, 'L9');
+  const { tab } = await open(chrome, keep, S.hub, HOLD(S.hub.status, false));
+  await shown(tab, S.hub, 'L9 the laptop hub at load');
+  // no more turns of draw: only the two reads below run
+  await tab.ev('window.__intervals.forEach((id) => clearInterval(id)); window.__alphaHold = true; true');
+  for (const [newer, older, show] of [[OFF, ON, false], [ON, OFF, true]]) {
+    const what = `L9 the newer read says ${newer.on ? 'on' : 'off'}, the older ${older.on ? 'on' : 'off'}, last`;
+    await tab.ev('window.__alphaHeld = []; window.__older = alphaLink(); window.__newer = alphaLink(); true');
+    assert.equal(await held(tab, 2, what), 2, `${what}: exactly the two reads held`);
+    assert.equal(await tab.ev(`window.__alphaHeld[1].go(${JSON.stringify(newer)}); window.__newer`), show, `${what}: the newer read resolves to ${show}`);
+    await tab.ev(`window.__alphaHeld[0].go(${JSON.stringify(older)}); window.__older`);
+    const link = await tab.ev(LINK);
+    assert.deepEqual({ hidden: link.hidden, drawn: link.drawn, read: link.read }, { hidden: !show, drawn: show, read: show ? 'shown' : 'hidden' }, `${what}: the link is as the newer read says (${JSON.stringify(link)})`);
+    assert.equal(await tab.ev('window.__older'), show, `${what}: the older read resolves to what the newer said`);
   }
 });

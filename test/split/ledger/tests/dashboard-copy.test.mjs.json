@@ -1,7 +1,7 @@
 {
   "file": "test/dashboard-copy.test.mjs",
-  "ticket": "kit-273-viewer-permalinks",
-  "sha256": "08a8b9e6963c9f99fb1c7a1b95176cd523e58c2a90c6f12f0c1e2c98ebe64fe4",
-  "source_sha256": "be46d75b2263242fe1e650b5878a634dc9c2474ee2454d3de9275c0f67c99ef1",
-  "note": "kit-273-viewer-permalinks: no copy edit: the source gained the 'Not that version' note in NOT_EMPTY_STATES, and the patch applies unchanged. Before: kit-1012-hub-e2e: kit-1012: C3b's hub text is apps/hub/src plus the hub's built index.html and _next/static/chunks/*.js (FLEET_MODES ships from @shared/shell). Before: kit-1113: no copy edit: the source gained kit-714's placeholder (7aa5681a), and the patch applies unchanged."
+  "ticket": "kit-847-overview-strip",
+  "sha256": "f9e0824901d05a61baa64d0de54077b08f9074a945834daef5f83b6c8af06d2d",
+  "source_sha256": "6809db0640e5c3173932a42f2277516b8154b2cf1c76e7beefc69bef3fe36298",
+  "note": "kit-847-overview-strip: no copy edit: the source gained box-health@1's two claude_why sentences in NOT_EMPTY_STATES, and the patch applies unchanged; the entry had been void on main since e0e3c530 (#961 round 25). Before: PR #961 (operator/nonblocking-taste): no copy edit: the source gained the detail question's Not right / Nothing changed for strings in NOT_EMPTY_STATES, and the patch applies unchanged. Before: kit-273-viewer-permalinks: no copy edit: the source gained the 'Not that version' note in NOT_EMPTY_STATES, and the patch applies unchanged. Before: kit-1012-hub-e2e: kit-1012: C3b's hub text is apps/hub/src plus the hub's built index.html and _next/static/chunks/*.js (FLEET_MODES ships from @shared/shell). Before: kit-1113: no copy edit: the source gained kit-714's placeholder (7aa5681a), and the patch applies unchanged."
 }

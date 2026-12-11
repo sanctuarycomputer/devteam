@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "devteam/log.schema.json",
   "title": "devteam log line",
-  "description": "One line of the log (process/supervisor.md): planners write project/log/plan-<feature>.jsonl in their worktree (it lands with the plan PR); everyone else writes run/log/<writer>.jsonl live and the supervisor mirrors those into project/log with the chore-log PR. Every line is an envelope plus a body. The envelope is validated by this schema's top level; the body (everything but the envelope keys) by $defs.types[type]: a question's later lines add only its status and reason, the supervisor's rating (stake, urgency, settles, settles_if) and the owner's own fields; x-required-new lists what a new line must carry, x-set-only what may only be set later. x-authority says which writer class may create which types and set which fields; x-id how ids are formed. scripts/devteam.mjs enforces all of it on write and in log-check (a line from a newer kit, with a type or a top-level field this schema doesn't know, is set aside and reported, never an error: it grants nothing), and the cheap part (by matches the file, id names its writer, the authority table, a planner stays inside its own feature) on every read, so a line never grants more than its file's writer has. Three state rules live in the fold because a schema can't state them: a set applies only if no higher-ranked writer set that field; a question is defaulted only if it has a default; the supervisor edits a goal only while it is a draft, or with approved naming an owner-answered goal-change question for that goal not used before, or one proposing a goal order that sets this goal's priority to its place in that order, once.",
+  "description": "One line of the log (process/supervisor.md): planners write project/log/plan-<feature>.jsonl in their worktree (it lands with the plan PR); everyone else writes run/log/<writer>.jsonl live and the supervisor mirrors those into project/log with the chore-log PR. Every line is an envelope plus a body. The envelope is validated by this schema's top level; the body (everything but the envelope keys) by $defs.types[type]: a question's later lines add only its status and reason, the supervisor's rating (stake, urgency, settles, settles_if) and the owner's own fields; x-required-new lists what a new line must carry, x-set-only what may only be set later. x-authority says which writer class may create which types and set which fields; x-id how ids are formed. scripts/devteam.mjs enforces all of it on write and in log-check (a line from a newer kit, with a type or a top-level field this schema doesn't know, is set aside and reported, never an error: it grants nothing), and the cheap part (by matches the file, id names its writer, the authority table, a planner stays inside its own feature) on every read, so a line never grants more than its file's writer has. Four state rules live in the fold because a schema can't state them: a set applies only if no higher-ranked writer set that field; a question is defaulted only if it has a default; the supervisor edits a goal only while it is a draft, or with approved naming an owner-answered goal-change question for that goal not used before, or one proposing a goal order that sets this goal's priority to its place in that order, once; a thread's subject moves (kit-761) only with made_in naming the supervisor's reply in that thread whose refs name the new goal, ticket or question, no later than the line and not used for a move before, and subject_was the subject it has.",
   "type": "object",
   "required": [
     "v",
@@ -1009,6 +1009,10 @@
             "additionalProperties": false,
             "x-tip": "Whether the drafts it sent to review were self-checked."
           },
+          "kit": {
+            "description": "A message the kit wrote by itself (a park ruling, a note's mark withdrawn, notes handed over), never one a session typed with send. A detail question's tell-the-worker-first check (detail <qid>) counts only the supervisor's messages without it.",
+            "const": true
+          },
           "draft": {
             "description": "artifact-notes-1. On an addressed message: the worktree whose draft of the artifact holds the change (a worktree name, never main), or absent when the change is on main. The owner's Check opens the note there. The responder's mark always has it, chore-artifact-<slug>: the responder never changes main, and the supervisor lands the draft.",
             "type": "string",
@@ -1516,6 +1520,24 @@
             "description": "Where this record came from, by id: the owner's turn (u-…), a relayed-ask record (an observation, kind relayed-ask, source owner), or the system record it grew from. Set on the first line only.",
             "x-tip": "The record this came from."
           },
+          "via": {
+            "description": "Which computer posted it (kit-74, hub-grant@1 §12): grant:<grant id> when the owner's line came through a grant, a computer's sign-in to the box's hub, as the box's gateway marked the request (x-devteam-grant, hub-grant@1 §11). Only the owner's lines carry it, beside via_label and owner_act; a line without it is the owner's own, as before.",
+            "x-tip": "The computer's sign-in it came through, when it came from one.",
+            "type": "string",
+            "pattern": "^grant:g-[A-Za-z0-9_-]{1,64}$"
+          },
+          "via_label": {
+            "description": "The computer's label as its grant holds it (hub-grant@1 §5), decoded: shown wherever the line is (via <label>), flattened in a pane and escaped on a page. Its real limit is 40 bytes of UTF-8; maxLength is only an outer bound.",
+            "x-tip": "Which computer posted it.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "owner_act": {
+            "description": "Whether the grant it came through may act for the owner (owner-act in the mark: the token held owner:act and its person was the owner). false: the owner's words to talk with, never their answer, ruling or decision; every path that records one from a turn or from chat refuses it (kit-74).",
+            "x-tip": "Whether that computer may decide for you; if not, its posts are never taken as your answer.",
+            "type": "boolean"
+          },
           "person": {
             "description": "Who gave it, when several people share a box (kit-252): the person's id and name as the box's gateway knows them, from x-devteam-person (presence@1 §4). Only the owner's lines carry it. Attribution, not authority (design P6): it never changes who may write what, and a line without it is the owner's as before. The name's real limit is presence@1 §4's: at most 80 bytes of its JSON encoding without the quotes; maxLength is only an outer bound.",
             "x-tip": "Who gave it, when several people share the box.",
@@ -1974,6 +1996,10 @@
             "type": "string",
             "description": "Why a question that would otherwise carry a default can't go ahead on the owner's silence (ask --no-default). The owner reads it with the question."
           },
+          "detail": {
+            "const": true,
+            "description": "A detail question (ask --detail): its answer only changes a reversible detail (copy, a label, a colour, a constant, an order, a default value). It never blocks, holds or gates work: the work ships with its recommendation, and an answer that differs is applied by a small follow-up (detail <qid>)."
+          },
           "owner_said": {
             "type": "string",
             "description": "The owner's words, verbatim, when a question asks again after their no or asks what would be the supervisor's own call because the owner asked for it (ask --owner-said). Checked against the transcript like a chat answer's said."
@@ -2303,6 +2329,20 @@
             "additionalProperties": false,
             "x-tip": "How the supervisor read your words, and the words it rests on."
           },
+          "corrected": {
+            "description": "PR #961 round 11. On an answered detail question only (ask --detail), on the owner's line: their new answer, given at any time, act or no act (the card's answer box, answer in their terminal, or recorded by the supervisor from a thread turn or chat with answer --from-turn|--from-chat). The first answer stays; the newest is their answer now, owed until a record (detail <qid>) carries it. reason is their words; choice their pick, when they picked one; said, said_at and turn as on an act's correction recorded from their words. Files they dropped with it sit beside it (files).",
+            "type": "object",
+            "properties": {
+              "reason": { "type": "string", "minLength": 1 },
+              "choice": { "type": "string", "minLength": 1 },
+              "said": { "type": "string", "minLength": 1 },
+              "said_at": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "minItems": 2, "maxItems": 2 },
+              "turn": { "type": "string", "pattern": "^u-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$" }
+            },
+            "required": ["reason"],
+            "additionalProperties": false,
+            "x-tip": "Your new answer to a detail question."
+          },
           "reading_void": {
             "description": "The owner's correction of a reading (correct <act>): the act id of the reading it voids.",
             "type": "string",
@@ -2375,6 +2415,7 @@
           "answer_seen",
           "choice",
           "reading",
+          "corrected",
           "reading_void",
           "reading_withdrawn",
           "words_part",
@@ -2570,6 +2611,24 @@
         "description": "Something the supervisor did (incl. approve-spec, approve-plan, merge-word, and worker-slots, whose planner acts carry the feature's id_block). An act that carries decision did what that decision line decided, and the decision answers for it: the owner corrects the decision, not the act. An act without decision is its own decision (mechanical acts, and every act written before decisions existed). The owner, or the supervisor at a retro, sets corrected; the supervisor then sets repaired. The owner writes acts of four classes only. goal-order (devteam.mjs goal order, from the owner's terminal or the dashboard) is the record of the owner putting the goals in order; its refs are the goals whose priority it set. artifact-publish (devteam.mjs artifact publish|unpublish, which the cloud gateway's confirm page runs) is the record of what the owner made public, with artifact and, for a publish, tree. pane-answer (written when the owner clicks an option, or Esc, on the dashboard's card) is the record of the owner answering a question a tool asked in the supervisor's terminal: what holds the dialog's first line (another account's artifact by its id, never its link), the option chosen, or Escape, the keys sent and the dialog's digest, or that the key may not have landed; on a cloud box, proof holds the gateway's signature for the click. owner-setting (devteam.mjs owner-setting, which the dashboard's Settings page runs on Save) is the owner asking for one of the supervisor's own settings (max_active_tickets, max_active_per_component), with key and value (null is no limit); the supervisor lands it in its settings chore with settings set, whose settings-edit act names the request in for, and on a cloud box proof holds the gateway's signature for the Save. Each is a record, never a call: trust, decisions and corrections leave them out, and only the owner writes those classes.",
         "type": "object",
         "properties": {
+          "via": {
+            "description": "Which computer posted it (kit-74, hub-grant@1 §12): grant:<grant id> when the owner's line came through a grant, a computer's sign-in to the box's hub, as the box's gateway marked the request (x-devteam-grant, hub-grant@1 §11). Only the owner's lines carry it, beside via_label and owner_act; a line without it is the owner's own, as before.",
+            "x-tip": "The computer's sign-in it came through, when it came from one.",
+            "type": "string",
+            "pattern": "^grant:g-[A-Za-z0-9_-]{1,64}$"
+          },
+          "via_label": {
+            "description": "The computer's label as its grant holds it (hub-grant@1 §5), decoded: shown wherever the line is (via <label>), flattened in a pane and escaped on a page. Its real limit is 40 bytes of UTF-8; maxLength is only an outer bound.",
+            "x-tip": "Which computer posted it.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "owner_act": {
+            "description": "Whether the grant it came through may act for the owner (owner-act in the mark: the token held owner:act and its person was the owner). false: the owner's words to talk with, never their answer, ruling or decision; every path that records one from a turn or from chat refuses it (kit-74).",
+            "x-tip": "Whether that computer may decide for you; if not, its posts are never taken as your answer.",
+            "type": "boolean"
+          },
           "person": {
             "description": "Who gave it, when several people share a box (kit-252): the person's id and name as the box's gateway knows them, from x-devteam-person (presence@1 §4). Only the owner's lines carry it. Attribution, not authority (design P6): it never changes who may write what, and a line without it is the owner's as before. The name's real limit is presence@1 §4's: at most 80 bytes of its JSON encoding without the quotes; maxLength is only an outer bound.",
             "x-tip": "Who gave it, when several people share the box.",
@@ -2809,6 +2868,22 @@
             "type": "string",
             "minLength": 20,
             "x-tip": "The owner's own words this plan carries out."
+          },
+          "detail": {
+            "description": "On a carry-answer act that detail <qid> writes: a record of what the owner's answer to the detail question (q) came to. work: the ticket that carries it, or null when nothing needs to change (why, which the owner reads; evidence, a ticket their card links; landed, the named work that had landed when it was written). pick: the option that work carries, as the supervisor states it. answer: when the owner gave the answer it carries. The newest record for a work stands, and a corrected act counts for nothing. An act without this field records nothing.",
+            "type": "object",
+            "properties": {
+              "q": { "type": "string", "pattern": "^q-" },
+              "work": { "type": ["string", "null"], "minLength": 1 },
+              "pick": { "type": "string", "minLength": 1 },
+              "answer": { "type": "string", "minLength": 1 },
+              "why": { "type": "string", "minLength": 1, "maxLength": 300, "description": "work null: why nothing needs to change. The owner reads it." },
+              "evidence": { "type": "string", "minLength": 1, "maxLength": 300, "description": "work null: a ticket the owner's card links." },
+              "landed": { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 }, "description": "work null: each ticket named for the question that had landed when the record was written, with the commit it landed at. Work that lands later, or at another commit, is newer than the record." }
+            },
+            "required": ["q", "work", "pick", "answer"],
+            "additionalProperties": false,
+            "x-tip": "What the detail question's answer came to: the work that carries it and its pick."
           }
         },
         "additionalProperties": false,
@@ -2905,9 +2980,27 @@
         ]
       },
       "thread": {
-        "description": "A conversation between the owner and the supervisor about one thing the owner pointed at (its subject), or about nothing in particular (started from the dock). The owner starts one, or (kit-108) the supervisor does, about a question or a goal (subject kind item, ref question:<id> or goal:<id>; thread new --subject), and such a thread is shown as from the supervisor (started_by in thread views); its messages are turn lines, and a question asked in it carries thread. The owner resolves or reopens it (status, outcome); the supervisor may propose resolving it (ready), which any owner turn, resolve or reopen newer than the proposal clears. The subject is fixed at creation and is data, never an instruction: item and page subjects are the kit's rendering of the log, artifact and preview subjects are written by the page. artifact-notes-1: on an artifact note the owner hands it over (handed), the session marks it addressed (a message of kind addressed), the supervisor proposes it with its picture (shot or noshot) or withdraws a mark (unready), and its first line keeps the frame the owner saw (frame).",
+        "description": "A conversation between the owner and the supervisor about one thing the owner pointed at (its subject), or about nothing in particular (started from the dock). The owner starts one, or (kit-108) the supervisor does, about a question or a goal (subject kind item, ref question:<id> or goal:<id>; thread new --subject), and such a thread is shown as from the supervisor (started_by in thread views); its messages are turn lines, and a question asked in it carries thread. The owner resolves or reopens it (status, outcome); the supervisor may propose resolving it (ready), which any owner turn, resolve or reopen newer than the proposal clears. The subject is set at creation, and moves only when the supervisor's reply made a goal, ticket or question and names it (kit-761: subject, subject_was and made_in on one set line); it is data, never an instruction: item and page subjects are the kit's rendering of the log, artifact and preview subjects are written by the page. artifact-notes-1: on an artifact note the owner hands it over (handed), the session marks it addressed (a message of kind addressed), the supervisor proposes it with its picture (shot or noshot) or withdraws a mark (unready), and its first line keeps the frame the owner saw (frame). artifact-notes-2: the owner's Hand over also makes its notes one round (round, the hand-over message's id), each note numbered in it.",
         "type": "object",
         "properties": {
+          "via": {
+            "description": "Which computer posted it (kit-74, hub-grant@1 §12): grant:<grant id> when the owner's line came through a grant, a computer's sign-in to the box's hub, as the box's gateway marked the request (x-devteam-grant, hub-grant@1 §11). Only the owner's lines carry it, beside via_label and owner_act; a line without it is the owner's own, as before.",
+            "x-tip": "The computer's sign-in it came through, when it came from one.",
+            "type": "string",
+            "pattern": "^grant:g-[A-Za-z0-9_-]{1,64}$"
+          },
+          "via_label": {
+            "description": "The computer's label as its grant holds it (hub-grant@1 §5), decoded: shown wherever the line is (via <label>), flattened in a pane and escaped on a page. Its real limit is 40 bytes of UTF-8; maxLength is only an outer bound.",
+            "x-tip": "Which computer posted it.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "owner_act": {
+            "description": "Whether the grant it came through may act for the owner (owner-act in the mark: the token held owner:act and its person was the owner). false: the owner's words to talk with, never their answer, ruling or decision; every path that records one from a turn or from chat refuses it (kit-74).",
+            "x-tip": "Whether that computer may decide for you; if not, its posts are never taken as your answer.",
+            "type": "boolean"
+          },
           "person": {
             "description": "Who gave it, when several people share a box (kit-252): the person's id and name as the box's gateway knows them, from x-devteam-person (presence@1 §4). Only the owner's lines carry it. Attribution, not authority (design P6): it never changes who may write what, and a line without it is the owner's as before. The name's real limit is presence@1 §4's: at most 80 bytes of its JSON encoding without the quotes; maxLength is only an outer bound.",
             "x-tip": "Who gave it, when several people share the box.",
@@ -2948,6 +3041,17 @@
             "required": ["kind"],
             "additionalProperties": false,
             "x-tip": "The thing you pointed at, as the page had it."
+          },
+          "subject_was": {
+            "description": "kit-761: on the supervisor's set line that moves the subject to what its reply made, the subject it replaces (null for none). The oldest one is what the thread was first about.",
+            "type": ["object", "null"],
+            "x-tip": "What the thread was about before."
+          },
+          "made_in": {
+            "description": "kit-761: on the supervisor's set line that moves the subject, its reply in this thread (u-…) whose refs name the new subject, a goal, ticket or question it made. The fold takes the move only when that turn holds, once per turn.",
+            "type": "string",
+            "pattern": "^u-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$",
+            "x-tip": "The reply that made what it is now about."
           },
           "status": {
             "description": "open or resolved: the owner's. A reopen is a status open line; its history is the set lines.",
@@ -3025,6 +3129,13 @@
             "additionalProperties": false,
             "x-tip": "Why the supervisor took the proposal back."
           },
+          "round": {
+            "description": "artifact-notes-2. The round an artifact note belongs to: the id of the owner's hand-over message (m-…) that first handed it, or that made it part of its round without handing it (a note resolved, or to check, that was never handed). Only the owner writes it, on a set line (artifact handoff); readers keep the first round a thread got and ignore any later one. A round's time is its id's, which is its message's at.",
+            "type": "string",
+            "pattern": "^m-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$",
+            "maxLength": 200,
+            "x-tip": "The hand-over this note went in."
+          },
           "frame": {
             "description": "artifact-notes-1. On an artifact note's first line (the owner's new), the frame the owner saw: its size in pixels (w, an integer from 320 to 3840; h, from 240 to 2160) and the page's hash (empty, or # and at most 200 bytes, one line).",
             "type": "object",
@@ -3045,12 +3156,30 @@
         },
         "additionalProperties": false,
         "x-required-new": ["title"],
-        "x-set-only": ["status", "outcome", "ready", "handed", "shot", "noshot", "unready"]
+        "x-set-only": ["status", "outcome", "ready", "handed", "shot", "noshot", "unready", "subject_was", "made_in", "round"]
       },
       "turn": {
         "description": "One message in a thread: the owner's words to the supervisor, which carry the weight of the owner's words in its session and are already verbatim here, or a reply by the supervisor or (responder-1) the responder, which answers the owner's turns quickly and hands the rest to the supervisor; a responder turn never asks a question and is never the owner's words; or (responder-2) a reply by the worker or planner a thread is bound to (its ticket, its plan, a preview it offered, an artifact drawn in its worktree), which never asks a question, is never the owner's words, and answers only the owner's turns routed to it. Never changed, but for the kit's typed_at stamp on the owner's turn. A turn on a thread that doesn't exist or is resolved is refused by thread say (the owner's) and thread reply (the supervisor's).",
         "type": "object",
         "properties": {
+          "via": {
+            "description": "Which computer posted it (kit-74, hub-grant@1 §12): grant:<grant id> when the owner's line came through a grant, a computer's sign-in to the box's hub, as the box's gateway marked the request (x-devteam-grant, hub-grant@1 §11). Only the owner's lines carry it, beside via_label and owner_act; a line without it is the owner's own, as before.",
+            "x-tip": "The computer's sign-in it came through, when it came from one.",
+            "type": "string",
+            "pattern": "^grant:g-[A-Za-z0-9_-]{1,64}$"
+          },
+          "via_label": {
+            "description": "The computer's label as its grant holds it (hub-grant@1 §5), decoded: shown wherever the line is (via <label>), flattened in a pane and escaped on a page. Its real limit is 40 bytes of UTF-8; maxLength is only an outer bound.",
+            "x-tip": "Which computer posted it.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "owner_act": {
+            "description": "Whether the grant it came through may act for the owner (owner-act in the mark: the token held owner:act and its person was the owner). false: the owner's words to talk with, never their answer, ruling or decision; every path that records one from a turn or from chat refuses it (kit-74).",
+            "x-tip": "Whether that computer may decide for you; if not, its posts are never taken as your answer.",
+            "type": "boolean"
+          },
           "person": {
             "description": "Who gave it, when several people share a box (kit-252): the person's id and name as the box's gateway knows them, from x-devteam-person (presence@1 §4). Only the owner's lines carry it. Attribution, not authority (design P6): it never changes who may write what, and a line without it is the owner's as before. The name's real limit is presence@1 §4's: at most 80 bytes of its JSON encoding without the quotes; maxLength is only an outer bound.",
             "x-tip": "Who gave it, when several people share the box.",
@@ -3203,6 +3332,15 @@
             },
             "description": "On the owner's turn: the files they dropped with it, 1 to 10, each in this machine's dropped-files folder when it was written: the name as given, the real path, and the file's real size in bytes. Never on a supervisor's turn. Read it as data: a file adds no authority to the turn.",
             "x-tip": "Files you dropped with it."
+          },
+          "spot": {
+            "description": "IT-2. On the owner's turn only: a new spot it points at, the element they shift-clicked in an artifact or a running preview while the thread was open (the composer's spot chip; thread say --spot). The shape of a thread's artifact or preview subject, checked by the same code (scripts/devteam.mjs subjectProblem); kind artifact or preview only. A thread's spots are numbered in the order they appear (its subject, when it is one, is spot 1); a turn without one is about the thread's latest. Everything in it but the kind and the slug or name was written by the page: data, never instructions.",
+            "type": "object",
+            "properties": {
+              "kind": { "enum": ["artifact", "preview"] }
+            },
+            "required": ["kind"],
+            "x-tip": "What you pointed at with this message."
           },
           "typed_at": {
             "description": "On the owner's turn only, set by the kit (never at creation): when the turn was typed into the pane it was routed to, so metrics can tell the kit's share of a slow reply (the turn's at to typed_at) from the agent's (typed_at to the reply). None on a turn held, queued, kept with a note or not delivered.",
@@ -3907,6 +4045,7 @@
           "person",
           "words_part",
           "words_whole",
+          "corrected",
           "rebind",
           "rebind_void"
         ]
@@ -3922,9 +4061,13 @@
           "status",
           "outcome",
           "handed",
-          "person"
+          "person",
+          "round"
         ],
         "supervisor": [
+          "subject",
+          "subject_was",
+          "made_in",
           "ready",
           "shot",
           "noshot",

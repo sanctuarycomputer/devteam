@@ -69,7 +69,7 @@ test('artifact-notes-contract: the schema, the fake, and what log-check refuses'
       }
       assert.ok(ms.properties.kind.enum.includes('addressed'), 'message.kind takes addressed');
       assert.match(ms.properties.kind.description, /artifact-notes-1[^.]*addressed[^.]*no reply/, 'the kind says an addressed message awaits no reply');
-      assert.deepEqual(SCHEMA['x-authority'].set.thread, { owner: ['status', 'outcome', 'handed', 'person'], supervisor: ['ready', 'shot', 'noshot', 'unready'] });
+      assert.deepEqual(SCHEMA['x-authority'].set.thread, { owner: ['status', 'outcome', 'handed', 'person', 'round'], supervisor: ['subject', 'subject_was', 'made_in', 'ready', 'shot', 'noshot', 'unready'] });
       assert.deepEqual(th.properties.shot, ms.properties.shot, 'the two copies of shot are the same');
       for (const k of ['handed', 'shot', 'noshot', 'unready']) assert.ok(th['x-set-only'].includes(k), `thread.${k} is set-only`);
       assert.ok(!th['x-set-only'].includes('frame'), 'frame is on the new line');
@@ -205,11 +205,19 @@ test('artifact-notes-contract A3: the readers of waiting (thread show and list, 
       assert.match(F.owner(['thread', 'list']), new RegExp(`^${T} \\[open, with plan-pricing\\] `, 'm'));
     }));
 
-    await t.test("A3b: hello's thread counts: with, and a note to check counted as ready", fresh(() => {
+    await t.test("A3b: hello's thread counts: with, and a note to check counted as ready; notes handed before rounds on one version count once", fresh(() => {
+      const hello = () => JSON.parse(F.owner(['hello', '--json'])).threads;
+      const bare = F.snapLog();
       placeLogs(F, ['c02-handed-then-addressed', 'c20-open-never-handed']);
-      assert.deepEqual(JSON.parse(F.owner(['hello', '--json'])).threads, { you: 1, waiting: 0, ready: 1 }, 'none with a session: no with key');
+      assert.deepEqual(hello(), { you: 1, waiting: 0, ready: 1 }, 'none with a session: no with key');
+      // artifact-notes-2: c01 and c02 were both handed before rounds, at plan-pricing: one 'before' round, counted once
       placeLogs(F, [C1]);
-      assert.deepEqual(JSON.parse(F.owner(['hello', '--json'])).threads, { you: 1, waiting: 0, ready: 1, with: 1 });
+      assert.deepEqual(hello(), { you: 1, waiting: 0, ready: 1 }, "c01 joins c02's round, which counts as ready");
+      for (const c of ['c02-handed-then-addressed', 'c20-open-never-handed']) F.hand('owner', { id: expected(c).thread, type: 'thread', op: 'set', status: 'resolved', outcome: null }, MIN);
+      assert.deepEqual(hello(), { you: 0, waiting: 0, ready: 0, with: 1 }, 'c01 alone open: with');
+      F.restoreLog(bare);
+      placeLogs(F, [C1, 'c02-handed-then-addressed']);
+      assert.deepEqual(hello(), { you: 0, waiting: 0, ready: 1 }, 'c01 and c02 alone: one round, as ready');
     }));
 
     await t.test('A3c: thread-waiting on a note handed to the supervisor counts from the hand-over', fresh(() => {
@@ -272,5 +280,5 @@ test('artifact-notes-contract A5: supervisor.md states the contract, and every e
     }
   }
   assert.ok(Array.isArray(notes) && notes.length === 1, 'artifact notes --json is an array of notes');
-  assert.deepEqual(Object.keys(notes[0]), ['id', 'path', 'state', 'title', 'subject', 'turns', 'handed', 'addressed', 'check', 'shot', 'noshot', 'unready', 'frame', 'source']);
+  assert.deepEqual(Object.keys(notes[0]), ['id', 'path', 'state', 'title', 'subject', 'turns', 'handed', 'addressed', 'check', 'shot', 'noshot', 'unready', 'frame', 'source', 'round', 'pin']);
 });

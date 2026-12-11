@@ -225,6 +225,52 @@
   /* (@9) others' cursors: one layer over the page that takes no pointer; a cursor styles itself, so a layer inside .no-shell draws the same */
   :where(.shell) .pres-layer:not(:where(.no-shell, .no-shell *)) { position: fixed; inset: 0; z-index: 29; overflow: hidden; pointer-events: none; }
   /* devteam-layout end */
+  /* devteam-flash-css start */
+  /* The flash bar and the toast (flash@1, test/contracts/flash.md), byte-identical in index.html and hub.html.
+     A zone (.flashes) is in the page's flow under its header, so a bar pushes the page down; bindFlash gives it
+     the header's side padding (--fl-pad-l, --fl-pad-r) and height (--flash-bar-h). Its buttons are the
+     header's 28 px bordered ones, styled here at a specificity no page rule for a bare button reaches. */
+  .flashes { flex: none; min-width: 0; }
+  .flash { --c: var(--blue); --cf: var(--blue-fg); position: relative; box-sizing: border-box; height: var(--flash-bar-h, var(--bar-h)); display: flex; align-items: center; gap: 10px; padding: 0 var(--fl-pad-r, var(--header-pad)) 0 var(--fl-pad-l, var(--header-pad)); background: color-mix(in srgb, var(--c) 7%, var(--bg)); border-bottom: 1px solid color-mix(in srgb, var(--c) 28%, var(--line)); overflow: hidden; color: var(--fg); font: 13px/18px var(--sans); text-align: left; }
+  .flash.error { --c: var(--red); --cf: var(--red-fg); }
+  .flash.warning { --c: var(--amber); --cf: var(--amber-fg); }
+  .flash.success { --c: var(--green); --cf: var(--green-fg); }
+  .flash.new { animation: fl-in var(--dur) var(--ease); }
+  .flash .fl-i { width: 15px; height: 15px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .flash > .fl-i { color: var(--cf); }
+  .flash .fl-tx { flex: 1; min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+  .flash .fl-tx b { font-weight: 600; }
+  .flash .fl-tx .fl-d { color: var(--fg-2); }
+  .flash .fl-acts { flex: none; display: flex; align-items: center; gap: 4px; }
+  .flashes .flash .fl-b { box-sizing: border-box; height: 28px; margin: 0; padding: 0 10px; border-radius: 6px; border: 1px solid var(--line-2); background: var(--surface); color: var(--fg); font: 500 12px/1 var(--sans); display: inline-flex; align-items: center; justify-content: center; white-space: nowrap; cursor: pointer; opacity: 1; transition: background .12s; }
+  .flashes .flash .fl-b:hover { background: var(--hover); }
+  .flashes .flash .fl-b:disabled { opacity: .6; cursor: default; }
+  .flashes .flash .fl-b:focus-visible, .flash.sum:focus-visible { outline: 2px solid var(--blue-fg); outline-offset: -2px; }
+  .flashes .flash .fl-x { width: 28px; padding: 0; color: var(--fg-2); font-size: 15px; }
+  .flash .fl-timer { position: absolute; left: 0; bottom: 0; width: 100%; height: 2px; background: var(--cf); opacity: .5; transform-origin: left; animation: fl-shrink linear forwards; }
+  .flash:hover .fl-timer { animation-play-state: paused; }
+  .flash.sum { cursor: pointer; }
+  .flash.sum .fl-chev { display: inline-block; vertical-align: -3px; margin-left: 4px; color: var(--fg-2); transition: transform var(--dur) var(--ease); }
+  .flash.sum.open .fl-chev { transform: rotate(180deg); }
+  .flashes .fl-list { max-height: min(calc(var(--flash-bar-h, var(--bar-h)) * 4), 30vh); overflow-y: auto; }
+  .flashes .fl-more { margin: 0; padding: 8px var(--fl-pad-r, var(--header-pad)) 8px var(--fl-pad-l, var(--header-pad)); max-height: calc(9 * 18px + 16px); overflow: auto; font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); background: var(--well); border-bottom: 1px solid var(--line); }
+  @media (max-width: 560px) { .flash { gap: 8px; } .flash .fl-tx { font-size: 12.5px; } }
+  @keyframes fl-in { from { height: 0; opacity: 0; } to { height: var(--flash-bar-h, var(--bar-h)); opacity: 1; } }
+  @keyframes fl-shrink { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+  /* the toast: one chip at the bottom centre, --fg on --bg (near-black on the light theme, white on the dark) */
+  .toasts { position: fixed; left: 0; right: 0; bottom: calc(24px + env(safe-area-inset-bottom)); z-index: 90; display: flex; justify-content: center; padding: 0 16px; pointer-events: none; }
+  .toast { pointer-events: auto; box-sizing: border-box; height: 30px; max-width: min(440px, 100%); display: flex; align-items: center; padding: 0 14px; border-radius: 999px; border: 1px solid var(--fg); background: var(--fg); color: var(--bg); box-shadow: 0 8px 28px rgba(0, 0, 0, .24); font: 12.5px/1 var(--sans); animation: fl-t-up 320ms var(--ease); }
+  .toast.out { animation: fl-t-down 220ms ease-in forwards; }
+  .toast .tt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .toast .tt-mono { font: 12px var(--mono); }
+  .toast .tt-dot { color: color-mix(in srgb, var(--bg) 55%, var(--fg)); }
+  .toasts .toast .tt-undo { all: unset; cursor: pointer; color: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; text-decoration-color: color-mix(in srgb, var(--bg) 50%, var(--fg)); }
+  .toasts .toast .tt-undo:hover { text-decoration-color: currentColor; }
+  .toasts .toast .tt-undo:focus-visible { outline: 2px solid var(--blue-fg); outline-offset: 2px; border-radius: 3px; }
+  @keyframes fl-t-up { from { opacity: 0; transform: translateY(56px); } to { opacity: 1; transform: none; } }
+  @keyframes fl-t-down { to { opacity: 0; transform: translateY(56px); } }
+  @media (prefers-reduced-motion: reduce) { .flash.new, .flash.sum .fl-chev, .toast, .toast.out { animation-duration: 1ms; transition: none; } }
+  /* devteam-flash-css end */
   :root { --sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif; --mono: ui-monospace, SFMono-Regular, Menlo, monospace; }
   * { box-sizing: border-box; }
   html, body { height: 100%; }
@@ -427,6 +473,49 @@
   .mem-holds td.share span { display: block; height: 6px; border-radius: 3px; background: var(--series-1); min-width: 2px; }
   .mem-holds tr.sub td:first-child { padding-left: 14px; color: var(--fg-2); }
   @media (max-width: 560px) { .mem-bar { flex: 1 1 100%; width: auto; } .mem-spark { max-width: none; } .mem-open { margin-left: 0; } }
+  /* the box strip (kit-847): the lead, four tiles that each open a panel, the open panel, the foot */
+  #ov-body > .bh { margin-top: 12px; border: 1px solid var(--line); background: var(--surface); border-radius: 8px; color: var(--fg); }
+  .bh .amber { color: var(--amber-fg); }
+  .bh .dim { color: var(--fg-2); }
+  .bh-mark { display: inline-block; width: 12px; height: 12px; vertical-align: -1px; }
+  .bh-lead { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: flex-start; padding: 12px 14px; }
+  .bh-words { margin: 0; max-width: var(--measure); min-width: 0; }
+  .bh-big { font-size: 16px; font-weight: 600; }
+  .bh-asof { color: var(--muted); }
+  .bh-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line); }
+  .bh-tile { all: unset; box-sizing: border-box; display: flex; flex-direction: column; padding: 10px 14px; border-right: 1px solid var(--line); cursor: pointer; min-width: 0; }
+  .bh-tile:last-child { border-right: 0; }
+  .bh-tile:hover, .bh-tile[aria-expanded="true"] { background: var(--hover); }
+  .bh-tile:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+  .bh-k { display: flex; flex-wrap: wrap; gap: 8px; color: var(--fg-2); font-size: 12px; }
+  .bh-v { font-size: 18px; font-weight: 600; letter-spacing: -.01em; overflow-wrap: anywhere; }
+  .bh-v small { font-size: 12px; font-weight: 400; color: var(--fg-2); letter-spacing: 0; }
+  .bh-tile svg:not(.bh-mark) { display: block; width: 100%; height: 26px; margin: 4px 0; overflow: visible; }
+  .bh-tile .ln { fill: none; stroke: var(--series-1); stroke-width: 2; }
+  .bh-tile .ln.full { stroke: var(--amber); }
+  .bh-s { font-size: 12px; color: var(--fg-2); }
+  .bh-open { border-top: 1px solid var(--line); padding: 12px 14px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: start; }
+  .bh-open h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+  .bh-open p { margin: 6px 0 0; max-width: var(--measure); color: var(--fg-2); }
+  .bh-open table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .bh-open caption { text-align: left; font-weight: 600; padding-bottom: 4px; }
+  .bh-open td { padding: 3px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+  .bh-open td.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; padding-left: 12px; }
+  .bh-cores { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 2px; }
+  .bh-cores i { height: 26px; background: var(--well); border-radius: 2px; position: relative; overflow: hidden; }
+  .bh-cores i::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: var(--h); background: var(--series-1); }
+  .bh-open .mem-spark { max-width: none; }
+  .bh-foot { display: flex; flex-wrap: wrap; gap: 2px 18px; border-top: 1px solid var(--line); padding: 8px 14px; color: var(--fg-2); font-size: 12px; }
+  @media (max-width: 760px) { .bh-tiles { grid-template-columns: 1fr 1fr; } .bh-tile:nth-child(2) { border-right: 0; } .bh-tile:nth-child(n+3) { border-top: 1px solid var(--line); } .bh-open { grid-template-columns: minmax(0, 1fr); } }
+  /* box-health-whatif-css start */
+  /* kit-850's what-if stepper */
+  /* box-health-whatif-css end */
+  /* box-health-claude-css start */
+  /* kit-848's Claude capacity */
+  /* box-health-claude-css end */
+  /* box-health-pool-css start */
+  /* kit-849's worker pool */
+  /* box-health-pool-css end */
   /* box-memory-css end */
   /* hub-tabbar-css start */
   /* the hub's tabs are the shell's tab bar (dashboard-shell@3): its look over the old .tab box, whose
@@ -561,6 +650,10 @@
 <header>
   <nav id="tabs" role="tablist" aria-label="devteam instances"></nav>
 </header>
+<!-- html-flash start -->
+<div id="flashes" class="flashes"></div>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<!-- html-flash end -->
 <!-- the notifications control: kept here, shown in the hub's Settings (its New Inbox items row) -->
 <div id="hub-later" hidden><span id="notify"></span></div>
 <main id="frames"><p id="empty">Looking for devteam dashboards on this machine…</p><section id="overview" hidden aria-label="Overview of every project"><div id="ov-body" class="page"></div><div id="tl-pins" class="tl-pins"></div></section><section id="settings-view" hidden aria-label="This machine's settings"><div id="hub-settings" class="page"></div></section></main>
@@ -1739,6 +1832,299 @@ const presence = (() => {
   };
 })();
 /* devteam-shell-js end */
+/* devteam-flash-js start */
+// The flash bar and the toast (flash@1, test/contracts/flash.md), byte-identical in index.html and
+// hub.html. Nothing here touches the DOM until bindFlash or bindToasts is called, and nothing reads a
+// page global, so the block runs in node:vm; the clock (Date.now, setTimeout) is read only when a store
+// or queue is made without one. Every string goes in as text.
+const FLASH_RANK = { error: 0, warning: 1, info: 2, success: 3 };
+const FLASH_CLEARS = { error: 'sticky', warning: 'fix', info: 'sticky', success: 'auto' };
+const FLASH_WORDS = { error: ['error', 'errors'], warning: ['warning', 'warnings'], info: ['note', 'notes'] };
+const FLASH_AUTO_MS = 8000;
+const FLASH_RESUME_MS = 800;
+const TOAST_MS = 4000;
+const TOAST_WAIT = 3;
+const flashEsc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const flashLog = (e) => { try { console.error('flash:', e); } catch {} };
+const flashClock = () => ({ now: () => Date.now(), later: (f, ms) => setTimeout(f, ms), cancel: (id) => clearTimeout(id) });
+const FLASH_ICON = {
+  error: '<svg class="fl-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>',
+  warning: '<svg class="fl-i" viewBox="0 0 24 24" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/></svg>',
+  success: '<svg class="fl-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>',
+  info: '<svg class="fl-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>',
+  chev: '<svg class="fl-i fl-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
+};
+// Errors first, then warnings, info and success; within a tone the newest (highest seq) first.
+function flashOrder(list) {
+  return [...(list || [])].sort((a, b) => (FLASH_RANK[a.tone] ?? 2) - (FLASH_RANK[b.tone] ?? 2) || (b.seq || 0) - (a.seq || 0));
+}
+// The summary bar's words and tone: "3 messages · 2 errors, 1 warning" in the worst tone. Info is
+// named as notes; success counts toward the number and is not named.
+function flashSummary(list) {
+  const l = flashOrder(list);
+  const n = {};
+  for (const f of l) n[f.tone] = (n[f.tone] || 0) + 1;
+  const parts = ['error', 'warning', 'info'].filter((t) => n[t]).map((t) => `${n[t]} ${FLASH_WORDS[t][n[t] > 1 ? 1 : 0]}`);
+  const lead = `${l.length} messages`;
+  return { tone: l.length && Object.hasOwn(FLASH_RANK, l[0].tone) ? l[0].tone : 'info', lead, parts, text: parts.length ? `${lead} · ${parts.join(', ')}` : lead };
+}
+// The messages and their clocks, with no DOM: flash, unflash, dismiss, dismissAll, run, hover, list, on.
+function flashStore(clock = flashClock()) {
+  const shown = new Map();
+  const gone = new Set();
+  const subs = new Set();
+  let seq = 0;
+  const tell = () => { for (const f of subs) try { f(); } catch (e) { flashLog(e); } };
+  const stop = (e) => { if (e.timer) clock.cancel(e.timer); e.timer = 0; };
+  const arm = (e, ms) => { stop(e); e.left = ms; e.since = clock.now(); e.paused = false; e.timer = clock.later(() => { if (shown.get(e.key) === e) { shown.delete(e.key); tell(); } }, ms); };
+  const str = (v) => (v == null ? '' : String(v));
+  function flash(o) {
+    if (!o || typeof o.key !== 'string' || !o.key) return null;
+    if (gone.has(o.key)) return null;
+    const tone = Object.hasOwn(FLASH_RANK, o.tone) ? o.tone : 'info';
+    const clears = ['fix', 'sticky', 'auto'].includes(o.clears) ? o.clears : FLASH_CLEARS[tone];
+    const a = o.action && typeof o.action.run === 'function' && o.action.label ? o.action : null;
+    const label = a ? String(a.label) : '';
+    const action = a ? { label, busy: a.busy != null ? String(a.busy) : label === 'Retry' ? 'Retrying…' : `${label}…`, run: a.run } : null;
+    const old = shown.get(o.key);
+    if (old) stop(old);
+    const e = { key: o.key, tone, text: str(o.text), detail: str(o.detail), more: str(o.more), action, clears, at: typeof o.at === 'string' && o.at ? o.at : 'page', seq: old ? old.seq : ++seq, busy: !!(old && old.busy && action), timer: 0, left: 0, since: 0, paused: false };
+    shown.set(o.key, e);
+    if (clears === 'auto') arm(e, FLASH_AUTO_MS);
+    tell();
+    return o.key;
+  }
+  const match = (k) => (typeof k === 'string' && k.endsWith('*') ? (x) => x.startsWith(k.slice(0, -1)) : (x) => x === k);
+  function unflash(k) {
+    if (typeof k !== 'string' || !k) return;
+    const m = match(k);
+    let changed = false;
+    for (const [key, e] of [...shown]) if (m(key)) { stop(e); shown.delete(key); changed = true; }
+    for (const key of [...gone]) if (m(key)) gone.delete(key);
+    if (changed) tell();
+  }
+  function dismiss(k) {
+    const e = shown.get(k);
+    if (!e) return;
+    stop(e);
+    shown.delete(k);
+    gone.add(k);
+    tell();
+  }
+  function dismissAll(keys) {
+    const ks = keys ? [...keys] : [...shown.keys()];
+    for (const k of ks) { const e = shown.get(k); if (e) { stop(e); shown.delete(k); gone.add(k); } }
+    if (ks.length) tell();
+  }
+  // the message's action: while what it returns is pending, the message is busy (its button disabled)
+  function run(k) {
+    const e = shown.get(k);
+    if (!e || !e.action || e.busy) return null;
+    let r;
+    try { r = e.action.run(); } catch (err) { flashLog(err); return null; }
+    if (r && typeof r.then === 'function') {
+      e.busy = true;
+      tell();
+      const done = () => { const c = shown.get(k); if (c && c.busy) { c.busy = false; tell(); } };
+      return Promise.resolve(r).then(done, (err) => { flashLog(err); done(); });
+    }
+    return null;
+  }
+  // a success's clock stops while the pointer is on its bar, and goes on with at least 0.8 s left
+  function hover(k, on) {
+    const e = shown.get(k);
+    if (!e || e.clears !== 'auto') return;
+    if (on && !e.paused) { const left = e.left - (clock.now() - e.since); stop(e); e.left = left; e.paused = true; }
+    else if (!on && e.paused) arm(e, Math.max(FLASH_RESUME_MS, e.left));
+  }
+  const list = () => { const t = clock.now(); for (const e of shown.values()) e.remain = e.clears !== 'auto' ? 0 : e.paused ? e.left : Math.max(0, e.left - (t - e.since)); return flashOrder([...shown.values()]); };
+  const on = (f) => { subs.add(f); return () => subs.delete(f); };
+  return { flash, unflash, dismiss, dismissAll, run, hover, list, on, dismissed: (k) => gone.has(k) };
+}
+// One toast at a time, up to TOAST_WAIT waiting (a further one is dropped); the same text and mono as
+// the one showing restarts its clock; undo runs and the toast leaves at once.
+function toastQueue(clock = flashClock()) {
+  let cur = null;
+  const q = [];
+  const subs = new Set();
+  let timer = 0, left = 0, since = 0, paused = false;
+  const tell = () => { for (const f of subs) try { f(); } catch (e) { flashLog(e); } };
+  const stop = () => { if (timer) clock.cancel(timer); timer = 0; };
+  const arm = (ms) => { stop(); left = ms; since = clock.now(); paused = false; timer = clock.later(leave, ms); };
+  function show(text, o = {}) {
+    if (text == null || text === '') return false;
+    const u = o && o.undo && typeof o.undo.run === 'function' ? { label: o.undo.label ? String(o.undo.label) : 'Undo', run: o.undo.run } : null;
+    const t = { text: String(text), mono: o && o.mono != null ? String(o.mono) : '', undo: u };
+    if (cur && cur.text === t.text && cur.mono === t.mono) { cur = t; arm(TOAST_MS); tell(); return true; }
+    if (cur) { if (q.length >= TOAST_WAIT) return false; q.push(t); return true; }
+    cur = t;
+    arm(TOAST_MS);
+    tell();
+    return true;
+  }
+  function leave() {
+    stop();
+    cur = q.shift() || null;
+    if (cur) arm(TOAST_MS);
+    tell();
+  }
+  function undo() {
+    if (!cur || !cur.undo) return;
+    const r = cur.undo.run;
+    leave();
+    try { r(); } catch (e) { flashLog(e); }
+  }
+  function hover(on) {
+    if (!cur) return;
+    if (on && !paused) { left -= clock.now() - since; stop(); paused = true; }
+    else if (!on && paused) arm(Math.max(FLASH_RESUME_MS, left));
+  }
+  const on = (f) => { subs.add(f); return () => subs.delete(f); };
+  return { show, leave, undo, hover, on, current: () => cur, waiting: () => q.slice() };
+}
+// One bar's markup: the tone's icon, the text (bold lead and detail), Details, the action, then ×.
+function flashBarHtml(e, { more = false, fresh = false, sub = false } = {}) {
+  // one of the four, whatever a raw entry holds: an unknown tone draws as info
+  const tone = Object.hasOwn(FLASH_RANK, e.tone) ? e.tone : 'info';
+  const k = flashEsc(e.key);
+  const det = e.more ? `<button type="button" class="fl-b" data-fl="more" data-key="${k}" aria-expanded="${more}">Details</button>` : '';
+  const act = e.action ? `<button type="button" class="fl-b" data-fl="run" data-key="${k}"${e.busy ? ' disabled' : ''}>${flashEsc(e.busy ? e.action.busy : e.action.label)}</button>` : '';
+  const tx = `<b>${flashEsc(e.text)}</b>${e.detail ? ` <span class="fl-d">${flashEsc(e.detail)}</span>` : ''}`;
+  return `<div class="flash ${tone}${fresh ? ' new' : ''}${sub ? ' sub' : ''}" role="${tone === 'error' ? 'alert' : 'status'}" data-key="${k}">${FLASH_ICON[tone]}<div class="fl-tx">${tx}</div><div class="fl-acts">${det}${act}<button type="button" class="fl-b fl-x" data-fl="x" data-key="${k}" aria-label="Dismiss">×</button></div>${e.clears === 'auto' ? `<span class="fl-timer" style="animation-duration:${Math.max(0, Math.round(e.left))}ms;animation-delay:${-Math.max(0, Math.round(e.left - (e.remain ?? e.left)))}ms"></span>` : ''}</div>${e.more && more ? `<pre class="fl-more">${flashEsc(e.more)}</pre>` : ''}`;
+}
+// A zone's markup: nothing, one bar, or the summary bar (with the list under it when open).
+function flashHtml(list, { open = false, more = [], fresh = [] } = {}) {
+  const l = flashOrder(list);
+  const m = new Set(more), f = new Set(fresh);
+  if (!l.length) return '';
+  if (l.length === 1) return flashBarHtml(l[0], { more: m.has(l[0].key), fresh: f.has(l[0].key) });
+  const s = flashSummary(l);
+  const bar = `<div class="flash sum ${s.tone}${open ? ' open' : ''}${l.some((e) => f.has(e.key)) ? ' new' : ''}" role="${s.tone === 'error' ? 'alert' : 'status'}" tabindex="0" aria-expanded="${open}" data-fl="list">${FLASH_ICON[s.tone]}<div class="fl-tx"><b>${flashEsc(s.lead)}</b>${s.parts.length ? ` <span class="fl-d">· ${flashEsc(s.parts.join(', '))}</span>` : ''}${FLASH_ICON.chev}</div><div class="fl-acts"><button type="button" class="fl-b" data-fl="all">Dismiss all</button></div></div>`;
+  return bar + (open ? `<div class="fl-list">${l.map((e) => flashBarHtml(e, { more: m.has(e.key), sub: true })).join('')}</div>` : '');
+}
+function toastHtml(t) {
+  if (!t) return '';
+  return `<div class="toast" role="status"><span class="tt">${flashEsc(t.text)}${t.mono ? ` <span class="tt-mono">${flashEsc(t.mono)}</span>` : ''}${t.undo ? ` <span class="tt-dot">·</span> <button type="button" class="tt-undo" data-toast="undo">${flashEsc(t.undo.label)}</button>` : ''}</span></div>`;
+}
+let FLASH_STORE = null;
+let TOAST_QUEUE = null;
+const flashState = () => (FLASH_STORE ??= flashStore());
+const toastState = () => (TOAST_QUEUE ??= toastQueue());
+// The page's calls. A throw inside is caught and logged; the page goes on.
+function flash(o) { try { return flashState().flash(o); } catch (e) { flashLog(e); return null; } }
+function unflash(k) { try { flashState().unflash(k); } catch (e) { flashLog(e); } }
+function toast(text, o) { try { return toastState().show(text, o); } catch (e) { flashLog(e); return false; } }
+// A zone: the messages raised with its at (and, for 'page', those whose zone isn't bound or isn't live),
+// drawn under align, the header it lines up with: its side padding and its height are the bar's. live,
+// when given, says whether the zone's surface is the one the owner is looking at: while it is false the
+// zone draws nothing and its messages show in the page zone. It is read on every draw, and every zone
+// draws again when it changes: on a resize, and when the class of the page's root or body changes.
+const FLASH_ZONES = new Map();
+const flashLive = (z) => { if (!z) return false; if (!z.live) return true; try { return !!z.live(); } catch (e) { flashLog(e); return false; } };
+function flashRelive() {
+  let changed = false;
+  for (const z of FLASH_ZONES.values()) { const v = flashLive(z); if (v !== z.was) { z.was = v; changed = true; } }
+  if (changed) for (const z of FLASH_ZONES.values()) z.draw();
+}
+function bindFlash(el, { align = null, at = 'page', live = null } = {}) {
+  if (!el) return null;
+  const st = flashState();
+  const z = { el, align, at, live: typeof live === 'function' ? live : null, was: true, draw: () => {}, open: false, more: new Set(), seen: new Set(), h: 0 };
+  z.was = flashLive(z);
+  FLASH_ZONES.set(at, z);
+  const win = el.ownerDocument.defaultView;
+  const mine = () => (z.at !== 'page' && !flashLive(z) ? [] : st.list().filter((e) => e.at === z.at || (z.at === 'page' && !flashLive(FLASH_ZONES.get(e.at)))));
+  const fit = () => {
+    if (!z.align) return;
+    const cs = win.getComputedStyle(z.align);
+    el.style.setProperty('--fl-pad-l', cs.paddingLeft);
+    el.style.setProperty('--fl-pad-r', cs.paddingRight);
+    el.style.setProperty('--flash-bar-h', `${z.align.getBoundingClientRect().height}px`);
+  };
+  const publish = () => {
+    const h = el.getBoundingClientRect().height;
+    // the page zone's height is --flash-h; another zone's is --flash-h-<at>, so a peek's never moves the page
+    if (h !== z.h) { z.h = h; (el.closest('.shell') || el.ownerDocument.documentElement).style.setProperty(z.at === 'page' ? '--flash-h' : `--flash-h-${String(z.at).replace(/[^\w-]/g, '')}`, `${h}px`); }
+  };
+  const draw = () => {
+    const l = mine();
+    if (l.length < 2) z.open = false;
+    const doc = el.ownerDocument, a = doc.activeElement;
+    // a field the owner is typing in, below the zone, keeps its place on the screen
+    const field = a && !el.contains(a) && a.matches && a.matches('input, textarea, select, [contenteditable]:not([contenteditable="false"])') ? a : null;
+    const y0 = field ? field.getBoundingClientRect().top : 0;
+    const below = field && y0 >= el.getBoundingClientRect().bottom - 1;
+    const focus = el.contains(a) && a.dataset ? { fl: a.dataset.fl, key: a.dataset.key } : null;
+    const fresh = below ? [] : l.filter((e) => !z.seen.has(e.key)).map((e) => e.key);
+    z.seen = new Set(l.map((e) => e.key));
+    for (const k of [...z.more]) if (!z.seen.has(k)) z.more.delete(k);
+    el.innerHTML = flashHtml(l, { open: z.open, more: [...z.more], fresh });
+    if (focus) { const b = [...el.querySelectorAll('[data-fl]')].find((x) => x.dataset.fl === focus.fl && (x.dataset.key || null) === (focus.key || null)); if (b) b.focus(); }
+    publish();
+    if (below) {
+      const d = field.getBoundingClientRect().top - y0;
+      if (d) win.scrollBy(0, d);
+      win.requestAnimationFrame(() => { const d2 = field.getBoundingClientRect().top - y0; if (Math.abs(d2) >= 1) win.scrollBy(0, d2); });
+    }
+  };
+  el.addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-fl]');
+    if (!b || !el.contains(b)) return;
+    const k = b.dataset.key;
+    const act = b.dataset.fl;
+    if (act === 'x') st.dismiss(k);
+    else if (act === 'all') st.dismissAll(mine().map((e) => e.key));
+    else if (act === 'run') st.run(k);
+    else if (act === 'more') { if (z.more.has(k)) z.more.delete(k); else z.more.add(k); draw(); }
+    else if (act === 'list') { z.open = !z.open; draw(); }
+  });
+  el.addEventListener('keydown', (ev) => {
+    if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.dataset && ev.target.dataset.fl === 'list') { ev.preventDefault(); z.open = !z.open; draw(); }
+  });
+  el.addEventListener('mouseover', (ev) => { const b = ev.target.closest('.flash[data-key]'); if (b) st.hover(b.dataset.key, true); });
+  el.addEventListener('mouseout', (ev) => { const b = ev.target.closest('.flash[data-key]'); if (b && !b.contains(ev.relatedTarget)) st.hover(b.dataset.key, false); });
+  z.draw = draw;
+  win.addEventListener('resize', () => { fit(); draw(); flashRelive(); });
+  if (z.live && typeof win.MutationObserver === 'function') {
+    const mo = new win.MutationObserver(flashRelive);
+    for (const n of [el.ownerDocument.documentElement, el.ownerDocument.body]) if (n) mo.observe(n, { attributes: true, attributeFilter: ['class'] });
+  }
+  if (typeof win.ResizeObserver === 'function') {
+    new win.ResizeObserver(publish).observe(el);
+    if (z.align) new win.ResizeObserver(fit).observe(z.align);
+  } else el.addEventListener('animationend', publish);
+  fit();
+  st.on(draw);
+  draw();
+  return { draw, fit };
+}
+function bindToasts(el) {
+  if (!el) return null;
+  const q = toastState();
+  const win = el.ownerDocument.defaultView;
+  let showing = null, out = 0;
+  const draw = () => {
+    const t = q.current();
+    if (t === showing) return;
+    const old = el.firstElementChild;
+    win.clearTimeout(out);
+    const put = () => { showing = t; el.innerHTML = toastHtml(t); };
+    // the same toast again is drawn in place; another waits for the last one to slide down
+    if (old && showing && t && t.text === showing.text && t.mono === showing.mono) put();
+    else if (old) { old.classList.add('out'); out = win.setTimeout(put, 220); }
+    else put();
+  };
+  el.addEventListener('click', (ev) => { if (ev.target.closest('[data-toast="undo"]')) q.undo(); });
+  el.addEventListener('mouseover', () => q.hover(true));
+  el.addEventListener('mouseleave', () => q.hover(false));
+  q.on(draw);
+  draw();
+  return { draw };
+}
+/* devteam-flash-js end */
+// the hub's flash zone under its header, and its toasts (flash@1, test/contracts/flash.md)
+bindFlash(document.getElementById('flashes'), { align: document.querySelector('body > header') });
+bindToasts(document.getElementById('toasts'));
 // An app, not a page: iOS ignores user-scalable=no for pinches, so its gesture events are cancelled.
 for (const t of ['gesturestart', 'gesturechange']) document.addEventListener(t, (e) => e.preventDefault(), { passive: false });
 // The hub's page: a tab per devteam instance on the machine (its name, and a badge when its Inbox
@@ -1899,15 +2285,16 @@ function frameFor(it) {
     it.frame.setAttribute('role', 'tabpanel');
     it.frame.setAttribute('aria-label', String(it.x.name));
     it.frame.hidden = selected !== it.x.root;
-    const say = el('p', '', 'The hub doesn\'t know this project yet: the box hasn\'t caught up with it. Reload this page in a moment.');
-    say.style.maxWidth = 'var(--measure)';
-    it.frame.append(el('h2', '', it.x.name), say);
+    it.frame.append(el('h2', '', it.x.name));
     it.addr = urlOf(it.x);
+    const fk = frameFor.key(it.addr);
+    if (fk) flash({ key: fk, tone: 'warning', text: it.x.name, detail: 'The hub doesn\'t know this project yet: the box hasn\'t caught up with it.', action: { label: 'Reload', run: () => location.reload() }, clears: 'fix' });
     it.loaded = Promise.resolve();
     framesEl.append(it.frame);
   }
   if (!it.frame) {
     it.addr = urlOf(it.x);
+    unflash(frameFor.key(it.addr));
     it.frame = document.createElement('iframe');
     it.frame.title = String(it.x.name);
     it.frame.className = 'no-shell';
@@ -1929,6 +2316,8 @@ function frameFor(it) {
   }
   return it.frame;
 }
+// the flash key of a project's address (its host, the port included); none for no address
+frameFor.key = (addr) => { try { return addr ? `frame:${new URL(addr).host}` : null; } catch { return null; } };
 // A project frame the hub's own Content-Security-Policy refused (box: 2: the gateway's frame-src names
 // each project's host as it knew them when it served this page, fixed until a reload). The selected
 // tab's reloads the page once per host (sessionStorage, across the reload; the hash is kept), and if
@@ -2033,15 +2422,24 @@ async function fleetAsk(it, mode, all = false) {
 }
 async function setFleet(roots, mode) {
   const words = { park: 'Parking…', drain: 'Draining…', run: 'Resuming…' };
-  for (const r of roots) fleetBusy.set(r, { asking: words[mode] });
+  for (const r of roots) { fleetBusy.set(r, { asking: words[mode] }); const it = items.get(r); unflash(`fleet:${it ? keyOf(it) : r}`); }
   paintOverview();
+  const refusals = [];
   await Promise.all(roots.map(async (r) => {
     const it = items.get(r);
     const res = it ? await fleetAsk(it, mode, roots.length > 1) : { ok: false, error: 'gone' };
-    if (res.ok) { fleetBusy.delete(r); fleetSet.set(r, { mode, until: Date.now() + 30000 }); } else fleetBusy.set(r, { error: res.error ?? 'it didn\'t work' });
+    const key = `fleet:${it ? keyOf(it) : r}`;
+    if (res.ok) { fleetBusy.delete(r); fleetSet.set(r, { mode, until: Date.now() + 30000 }); unflash(key); } else {
+      const error = res.error ?? 'it didn\'t work';
+      fleetBusy.set(r, { error });
+      refusals.push({ key, tone: 'error', text: `${it ? it.x.name : r}: ${error}`, clears: 'sticky' });
+    }
   }));
   await draw();
   paintOverview();
+  // the refusals show once the switch is drawn free again (post clears its busy in the same turn), so a
+  // press on what the flash names lands on a live button
+  for (const f of refusals) flash(f);
 }
 // ----- the Overview: every project on one page, to see at a glance that each is moving ----------
 // Each card is that project's own hello (its pulse), as text. A dashboard on an older kit sends no
@@ -2121,9 +2519,7 @@ async function post(key, m) {
   const verb = { park: 'Parking', drain: 'Draining', run: 'Resuming' }[m];
   swSet(key, { confirming: null, busy: key === 'machine' ? `${verb} ${plural(roots.length, 'project')}…` : `${verb}…`, error: null });
   await setFleet(roots, m);
-  const failed = roots.find((r) => fleetBusy.get(r)?.error);
-  const why = failed ? fleetBusy.get(failed).error : null;
-  swSet(key, { busy: null, error: !failed ? null : key === 'machine' ? `${items.get(failed)?.x.name ?? failed}: ${why}` : why });
+  swSet(key, { busy: null, error: null });
 }
 // a switch, drawn by the shell's builder; its buttons named for the redraw's focus, Run asking
 // first on a project partly held (it runs every goal)
@@ -2131,7 +2527,7 @@ function switchEl(key, { scope, mode, counts, runConfirm = false }) {
   const s_ = swGet(key);
   const fb = scope === 'row' ? fleetBusy.get(key) : null;
   const div = el('div', 'sw');
-  div.innerHTML = fleetSwitch({ scope, mode, counts, confirming: s_.confirming === 'park', busy: s_.busy ?? fb?.asking ?? null, error: s_.error ?? fb?.error ?? null });
+  div.innerHTML = fleetSwitch({ scope, mode, counts, confirming: s_.confirming === 'park', busy: s_.busy ?? fb?.asking ?? null, error: null });
   for (const b of div.querySelectorAll('[data-fleet]')) b.dataset.k = `${key}:${b.dataset.fleet}`;
   if (s_.confirming === 'run' && runConfirm) {
     const b = div.querySelector('[data-fleet=run]');
@@ -2144,6 +2540,7 @@ function switchEl(key, { scope, mode, counts, runConfirm = false }) {
     onPress: (m) => {
       // a new press: the last error (this switch's, or a machine op's on this card) goes
       if (fleetBusy.get(key)?.error) fleetBusy.delete(key);
+      if (scope === 'row') { const it = items.get(key); unflash(`fleet:${it ? keyOf(it) : key}`); } else unflash('fleet:*');
       // Run on a partly held project asks first even when it runs (it runs every goal); any other press of the mode it is in does nothing
       if (m === 'run' && runConfirm) return swSet(key, { confirming: 'run', error: null });
       if (m === mode) return;
@@ -2155,6 +2552,39 @@ function switchEl(key, { scope, mode, counts, runConfirm = false }) {
   });
   return div;
 }
+// A project's Inbox number and open threads, as its own dashboard in its frame counts them (hub-counts, kit-286):
+// the frame tells the hub whenever they change, and again with its reads, so the tab agrees with the page under
+// it at once rather than with a hello up to 10 s old. Taken only from that project's frame window, on its
+// project's origin, as { inbox, threads: { you, waiting, ready[, with] } } in whole numbers; anything else is
+// ignored. Kept for FRAME_HOLD_MS after the last post, and while the page stays shown; then the list's counts.
+const FRAME_HOLD_MS = 30000;
+const COUNT_MAX = 1000000;
+const countN = (v) => Number.isInteger(v) && v >= 0 && v <= COUNT_MAX;
+window.addEventListener('message', (ev) => {
+  const m = ev.data;
+  if (!m || typeof m !== 'object' || m.devteam !== 'hub-counts') return;
+  const th = m.threads;
+  if (!countN(m.inbox) || !th || typeof th !== 'object' || Array.isArray(th) || !['you', 'waiting', 'ready'].every((k) => countN(th[k])) || (th.with !== undefined && !countN(th.with))) return;
+  const it = [...items.values()].find((o) => o.frame instanceof HTMLIFrameElement && o.frame.contentWindow === ev.source);
+  if (!it || !ev.source) return;
+  let origin = null;
+  try { origin = new URL(urlOf(it.x)).origin; } catch {}
+  if (!origin || ev.origin !== origin) return;
+  const was = countsOf(it);
+  it.fc = { inbox: m.inbox, threads: { you: th.you, waiting: th.waiting, ready: th.ready, ...(th.with !== undefined ? { with: th.with } : {}) }, at: Date.now() };
+  // held 30 s from this post; drawn again only when a number the tab or Inbox stat shows changed (a redraw of the
+  // Overview closes an open ⋯ menu, and the frame sends the same counts again every few seconds)
+  if (sameCounts(was, countsOf(it))) return;
+  paintTab(it);
+  if (selected === OVERVIEW) paintOverview();
+});
+// what a project's tab and Inbox stat count: its frame's, while they hold, else its list's
+function countsOf(it) {
+  const f = it.fc;
+  return f && it.frame && Date.now() - f.at < FRAME_HOLD_MS ? { ...it.x, inbox: f.inbox, threads: f.threads } : it.x;
+}
+// two of countsOf's answers, the same in every number they draw
+const sameCounts = (a, b) => a.inbox === b.inbox && ['you', 'waiting', 'ready', 'with'].every((k) => a.threads?.[k] === b.threads?.[k]);
 // a project's counts, as its tab and its Inbox stat show them: red questions, then its threads in
 // their most pressing state's colour (tabCounts); on the stat, 0 when there are none
 function countsEl(x, stat = false) {
@@ -2485,7 +2915,7 @@ function overviewCard(it, newest) {
   inbox.type = 'button';
   inbox.dataset.k = `${x.root}:inbox`;
   inbox.title = `Open ${x.name}'s Inbox`;
-  inbox.append(typeof x.inbox === 'number' ? countsEl(x, true) : document.createTextNode('–'));
+  inbox.append(typeof x.inbox === 'number' ? countsEl(countsOf(it), true) : document.createTextNode('–'));
   inbox.onclick = () => openAt(x.root, '#overview?th=inbox');
   stat('inbox', 'Inbox', inbox);
   stat('working', 'Working', p ? p.working : x.fleet ? x.fleet.workers : '–');
@@ -2776,6 +3206,8 @@ function memoryStart() {
   MEM.started = true;
   memoryTick();
   setInterval(memoryTick, MEMORY_ASK_MS);
+  // the box strip asks on its own clock (kit-847)
+  boxHealthStart();
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || !MEM.open || e.defaultPrevented || selected !== OVERVIEW) return;
     // only from the line itself or from nowhere: the ⋯ menu's own Escape runs first and puts the
@@ -2810,8 +3242,10 @@ function memoryTable(caption, rows) {
   t.append(body);
   return t;
 }
-// the section under the head, or null with no reading to show
+// the section under the head: the box strip when the hub gives box health (kit-847), else the memory
+// line, or null with no reading to show
 function memoryEl() {
+  if (bhShown()) { const strip = boxHealthEl(); if (strip) return strip; }
   const v = memoryView(MEM.day, Date.now());
   if (!v) return null;
   if (!v.kinds) MEM.open = false;
@@ -2857,6 +3291,391 @@ function memoryEl() {
   }
   return sec;
 }
+// ----- the box strip (kit-847): the hub's /box-health.json (box-health@1) in the memory line's place ----
+// The pure part reads only what it is given, so test/box-health-page.test.mjs runs it in vm over every
+// answer of the contract's fake. GB here is bytes / 1e9, as machine health writes it; the memory line
+// above keeps its 2^30. Every time is the answer's own (its at), so the words don't move with the clock.
+const BH_ASK_MS = 5000; // the strip asks every 5 s while the Overview is shown
+const BH_GONE_MS = 60000; // after a 404 (no route: an older hub or gateway), once a minute
+const BH_W = 240, BH_H = 26; // a tile's line over the hour
+const BH_POINTS_MS = 6 * 3600e3; // claude.points: the hub's six hours of account readings
+// box-health@1's headroom.claude_why, in the contract's sentences (as machine health says them); no-cswap
+// is left to the Claude section, and a word this page doesn't know reads BH_CLAUDE_WHY_OTHER
+const BH_CLAUDE_WHY = {
+  measuring: 'The token forecast needs more readings.',
+  'no-projection': 'There is no token forecast now.',
+  'no-claude-use': "No Claude use was measured on this machine in the last hour.",
+  'none-by-workers': "None of the last hour's measured Claude use is by a worker.",
+  lasts: "Claude capacity doesn't limit it.",
+};
+const BH_CLAUDE_WHY_OTHER = 'There is no Claude limit to state now.';
+const bhFin = (v) => typeof v === 'number' && Number.isFinite(v);
+const bhOne = (n) => String(Number(n.toFixed(1)));
+const bhGb = (b) => bhOne(b / 1e9);
+const bhPct = (n) => `${Math.round(n)}%`;
+const bhPlural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const bhClock = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? `${new Date(t).toISOString().slice(11, 16)} UTC` : null; };
+function bhAgo(ms) {
+  const min = Math.max(0, Math.floor(ms / 60000));
+  if (min < 60) return bhPlural(min, 'minute');
+  const h = Math.floor(min / 60);
+  return h < 48 ? bhPlural(h, 'hour') : bhPlural(Math.floor(h / 24), 'day');
+}
+// a held list and an answer's newer one, one per instant (the newer wins), oldest first, from `from` on
+function bhMerge(held, fresh, from = -Infinity) {
+  const by = new Map();
+  for (const x of [...(Array.isArray(held) ? held : []), ...(Array.isArray(fresh) ? fresh : [])]) {
+    const t = memoryMap(x) ? Date.parse(x.at) : NaN;
+    if (Number.isFinite(t) && t >= from) by.set(t, x);
+  }
+  return [...by.entries()].sort((a, b) => a[0] - b[0]).map(([, x]) => x);
+}
+const bhIsAnswer = (b) => memoryMap(b) && b.v === 1 && memoryMap(b.now) && Array.isArray(b.samples);
+// what to ask the hub now, or null: the whole answer first (or after a refused after=), then only the
+// newer samples; never while a request is out; every 5 s, or once a minute after a 404 (a second's slack,
+// as memoryPlan has)
+function boxHealthPlan(state, now) {
+  if (state.inFlight) return null;
+  const gap = state.route === false ? BH_GONE_MS : BH_ASK_MS;
+  if (state.askedAt && now - state.askedAt < gap - 1000) return null;
+  const held = state.answer?.samples;
+  if (state.whole || !Array.isArray(held) || !held.length) return 'box-health.json';
+  return `box-health.json?after=${encodeURIComponent(held[held.length - 1].at)}`;
+}
+// the state after an answer: a whole answer replaces what is held; an after= one replaces all but its
+// samples and claude.points, which join the held ones (samples kept to the answer's window, points to six
+// hours); a 404 is no
+// route (the memory line); a 400 to an after= keeps the strip and asks whole at once; anything else keeps
+// the strip, marked as of its time
+function boxHealthAnswer(state, url, status, body, now) {
+  const next = { ...state, inFlight: false };
+  const after = /[?&]after=/.test(url);
+  if (status === 200 && bhIsAnswer(body)) {
+    let a = body;
+    if (after && state.answer) {
+      const at = Date.parse(body.at), win = bhFin(body.window_s) ? body.window_s * 1000 : 3600e3;
+      a = { ...body, samples: bhMerge(state.answer.samples, body.samples, Number.isFinite(at) ? at - win : -Infinity) };
+      if (memoryMap(body.claude) && Array.isArray(body.claude.points)) a.claude = { ...body.claude, points: bhMerge(state.answer.claude?.points, body.claude.points, Number.isFinite(at) ? at - BH_POINTS_MS : -Infinity) };
+    }
+    return { ...next, answer: a, failed: false, whole: false, route: true };
+  }
+  if (status === 404) return { ...next, answer: null, failed: false, whole: false, route: false };
+  if (status === 400 && after) return { ...next, whole: true, askedAt: 0 };
+  return { ...next, failed: true };
+}
+// a tile's line: each sample's share of its limit across the hour before the answer's at
+function bhSpark(a, share) {
+  const end = Date.parse(a.at), win = bhFin(a.window_s) && a.window_s > 0 ? a.window_s * 1000 : 3600e3;
+  if (!Number.isFinite(end)) return '';
+  let d = '';
+  for (const s of a.samples) {
+    const t = memoryMap(s) ? Date.parse(s.at) : NaN, v = memoryMap(s) ? share(s) : null;
+    if (!Number.isFinite(t) || !bhFin(v) || t < end - win || t > end) continue;
+    const x = ((t - (end - win)) / win) * BH_W, y = BH_H - Math.min(1, Math.max(0, v)) * (BH_H - 2);
+    d += `${d ? 'L' : 'M'}${Number(x.toFixed(1))},${Number(y.toFixed(1))} `;
+  }
+  return d.trim();
+}
+// the disk's last hour in words
+function bhTrend(d) {
+  const bph = d.bytes_per_hour;
+  if (!bhFin(bph)) return 'measuring';
+  if (Math.abs(bph) < 0.05e9) return 'steady over the last hour';
+  if (bph > 0) return `growing ${bhGb(bph)} GB an hour`;
+  const hours = bhFin(d.free) ? d.free / -bph : null;
+  const full = hours === null ? '' : `, full in about ${hours < 48 ? bhPlural(Math.round(hours), 'hour') : bhPlural(Math.round(hours / 24), 'day')}`;
+  return `shrinking ${bhGb(-bph)} GB an hour${full}`;
+}
+// the lead: room for workers, what limits it, and what isn't counted
+function bhLead(a) {
+  const h = memoryMap(a.headroom) ? a.headroom : {}, c = memoryMap(a.now.cpu) ? a.now.cpu : {};
+  if (!bhFin(h.room)) return { big: null, amber: false, words: "Room for workers isn't measured on this machine." };
+  const n = (k) => (bhFin(h[k]) ? h[k] : null);
+  const m = n('memory'), cp = n('cpu'), cl = n('claude'), ready = n('ready'), starts = n('starts');
+  const join = (xs, sep) => xs.filter(Boolean).join(sep);
+  const fit = join([m !== null && `${m} fit by memory`, cp !== null && `${cp} by CPU`], ', ');
+  const words = [];
+  if (h.binds === 'memory') {
+    const why = join([fit, cl !== null && `${cl} by Claude capacity`, ready !== null && (ready === 1 ? '1 ticket is ready' : `${ready} tickets are ready`)], '; ');
+    words.push(why ? `Memory limits it: ${why}.` : 'Memory limits it.');
+  } else if (h.binds === 'cpu') {
+    const use = bhFin(c.used) && bhFin(c.limit) ? `${bhOne(c.used)} of ${bhOne(c.limit)} cores in use` : null;
+    const wait = bhFin(c.some60) ? `tasks waited for CPU ${bhPct(c.some60)} of the last minute` : null;
+    words.push(use || wait ? `CPU limits it: ${join([use, wait], ', ')}.` : 'CPU limits it.');
+    if (m !== null) words.push(`Memory has room for ${m}.`);
+  } else if (h.binds === 'claude') {
+    const p = memoryMap(a.claude) && memoryMap(a.claude.projection) ? a.claude.projection : null;
+    const out = p ? Date.parse(p.runs_out_at) : NaN, at = Date.parse(a.at), reset = p ? Date.parse(p.next_reset_at) : NaN;
+    if (!Number.isFinite(out) || !Number.isFinite(at)) words.push('Claude capacity limits it.');
+    else if (out <= at) words.push('Claude capacity limits it: every account is used up now.');
+    else words.push(`Claude capacity limits it: at this rate every account is used up about ${bhPlural(Math.round((out - at) / 3600e3), 'hour')} from now${Number.isFinite(reset) && out < reset ? ', before the next reset' : ''}.`);
+    const by = join([m !== null && `By memory ${m} fit`, cp !== null && `by CPU ${cp}`], ', ');
+    if (by) words.push(`${by.charAt(0).toUpperCase()}${by.slice(1)}.`);
+  } else if (h.binds === 'ready') {
+    const rest = join([m !== null && `memory has room for ${m}`, cp !== null && `CPU for ${cp}`], ', ');
+    words.push(`Ready tickets limit it${starts !== null ? `: ${starts} can start now` : ''}${rest ? `; ${rest}` : ''}.`);
+  } else if (fit) words.push(`${fit}.`);
+  const unknown = Array.isArray(h.ready_unknown) ? h.ready_unknown.filter((x) => typeof x === 'string') : [];
+  if (unknown.length === 1) words.push(`${unknown[0]} isn't counted: its count isn't known.`);
+  else if (unknown.length) words.push(`${unknown.join(', ')} aren't counted: their counts aren't known.`);
+  if (typeof h.claude_why === 'string' && h.claude_why !== 'no-cswap') words.push(Object.hasOwn(BH_CLAUDE_WHY, h.claude_why) ? BH_CLAUDE_WHY[h.claude_why] : BH_CLAUDE_WHY_OTHER);
+  return { big: h.room === 0 ? 'Full: no room for more workers' : `Room for ${bhPlural(h.room, 'more worker', 'more workers')}`, amber: h.room === 0, words: words.join(' ') };
+}
+// what the strip says, or null with no answer: the lead, the four tiles, their panels and the foot
+function boxHealthView(a, failed) {
+  if (!memoryMap(a) || !memoryMap(a.now)) return null;
+  const at = Date.parse(a.at);
+  if (!Array.isArray(a.samples)) a = { ...a, samples: [] };
+  const lead = { ...bhLead(a), asOf: failed ? (bhClock(a.at) ? `as of ${bhClock(a.at)}` : null) : null };
+  const c = memoryMap(a.now.cpu) ? a.now.cpu : {}, mem = memoryMap(a.now.memory) ? a.now.memory : {};
+  const disks = Array.isArray(a.now.disks) ? a.now.disks.filter(memoryMap) : [];
+  const io = memoryMap(a.now.io) ? a.now.io : null;
+  const row = (k, v) => (v === null || v === undefined ? null : [k, v]);
+  const rows = (...l) => l.filter(Boolean);
+  // CPU
+  const cpuTile = {
+    k: 'cpu', name: 'CPU', value: bhFin(c.used) ? bhOne(c.used) : '—', unit: bhFin(c.limit) ? `of ${bhOne(c.limit)} cores` : 'cores',
+    sub: bhFin(c.some60) ? `waiting for CPU ${bhPct(c.some60)} of the last minute` : Array.isArray(c.load) && bhFin(c.load[0]) ? `load ${bhOne(c.load[0])}` : '',
+    amber: bhFin(c.some60) && c.some60 >= 40 ? 'full' : '',
+  };
+  cpuTile.spark = bhFin(c.limit) && c.limit > 0 ? bhSpark(a, (s) => (bhFin(s.cpu) ? s.cpu / c.limit : null)) : '';
+  const cores = Array.isArray(c.host_cores) ? c.host_cores.filter(bhFin).map((x) => Math.round(Math.min(1, Math.max(0, x)) * 100)) : [];
+  const loads = Array.isArray(c.load) && c.load.length && c.load.every(bhFin) ? c.load.map(bhOne).join(' ') : null;
+  const cpuPanel = {
+    title: c.shared === true ? `Each of the host's ${cores.length} cores` : 'Each core',
+    note: c.shared === true && bhFin(c.limit) ? `The box may use ${bhOne(c.limit)} of these; other machines share the rest, so the bars are the host's.` : null,
+    cores, caption: 'CPU now',
+    rows: rows(
+      row('In use', bhFin(c.used) ? (bhFin(c.limit) ? `${bhOne(c.used)} of ${bhOne(c.limit)} cores` : `${bhOne(c.used)} cores`) : null),
+      row(c.load_scope === 'host' ? 'Host load over 1, 5 and 15 minutes' : 'Load over 1, 5 and 15 minutes', loads),
+      row('Tasks waiting for CPU, last minute', bhFin(c.some60) ? bhPct(c.some60) : null),
+      row(bhFin(c.limit) ? `Held at the ${bhOne(c.limit)}-core limit, last minute` : 'Held at the core limit, last minute', bhFin(c.throttled) ? bhPct(c.throttled * 100) : null),
+    ),
+  };
+  // memory
+  const ceil = bhFin(mem.ceiling) && bhFin(mem.max) ? mem.ceiling * mem.max : null;
+  const full = ceil !== null && bhFin(mem.used) && mem.used >= ceil;
+  const memTile = {
+    k: 'mem', name: 'Memory', value: bhFin(mem.used) ? bhGb(mem.used) : '—', unit: bhFin(mem.max) ? `of ${bhGb(mem.max)} GB` : 'GB',
+    sub: full ? 'new work waits for room' : ceil !== null && bhFin(mem.used) ? `${bhGb(ceil - mem.used)} GB below the ceiling` : bhFin(mem.available) ? `${bhGb(mem.available)} GB available` : '',
+    amber: full ? 'at the ceiling' : '',
+  };
+  memTile.spark = bhFin(mem.max) && mem.max > 0 ? bhSpark(a, (s) => (bhFin(s.mem) ? s.mem / mem.max : null)) : '';
+  const memPanel = {
+    title: 'Last 24 hours', caption: 'Memory now',
+    rows: rows(
+      row('In use', bhFin(mem.used) ? (bhFin(mem.max) ? `${bhGb(mem.used)} of ${bhGb(mem.max)} GB` : `${bhGb(mem.used)} GB`) : null),
+      row('Available', bhFin(mem.available) ? `${bhGb(mem.available)} GB` : null),
+      row('New work waits at (the ceiling)', ceil !== null ? `${bhGb(ceil)} GB` : null),
+      row('Swap', mem.swap_max === 0 ? 'none on this box' : bhFin(mem.swap_used) && bhFin(mem.swap_max) ? `${bhGb(mem.swap_used)} of ${bhGb(mem.swap_max)} GB` : null),
+      row('Tasks waiting for memory, last minute', bhFin(mem.some60) ? bhPct(mem.some60) : null),
+    ),
+  };
+  // disk: the first volume on the tile, every volume in the panel
+  const d0 = disks[0] ?? null;
+  const diskTile = {
+    k: 'disk', name: 'Disk', value: d0 && bhFin(d0.free) ? bhGb(d0.free) : '—', unit: d0 && bhFin(d0.total) ? `GB free of ${bhGb(d0.total)}` : 'GB free',
+    sub: d0 ? bhTrend(d0) : '', amber: '',
+  };
+  diskTile.spark = d0 && bhFin(d0.total) && d0.total > 0 ? bhSpark(a, (s) => (bhFin(s.disk) ? (d0.total - s.disk) / d0.total : null)) : '';
+  const diskPanel = {
+    tables: disks.map((d, i) => ({
+      caption: disks.length === 1 ? 'Where worktrees live' : `Volume ${i + 1}`,
+      rows: rows(
+        row('Free', bhFin(d.free) ? (bhFin(d.total) ? `${bhGb(d.free)} of ${bhGb(d.total)} GB` : `${bhGb(d.free)} GB`) : null),
+        row('Inodes free', bhFin(d.inodes_free) && bhFin(d.inodes) ? `${bhOne(d.inodes_free / 1e6)} of ${bhOne(d.inodes / 1e6)} million` : null),
+        row('Over the last hour', bhTrend(d)),
+      ),
+    })),
+  };
+  // disk waits
+  const ioTile = io && bhFin(io.some60)
+    ? { k: 'io', name: 'Disk waits', value: String(Math.round(io.some60)), unit: '% of the last minute', sub: bhFin(io.full60) ? `every task waiting ${bhPct(io.full60)}` : '', amber: '' }
+    : { k: 'io', name: 'Disk waits', value: '—', unit: 'not read here', sub: '', amber: '' };
+  ioTile.spark = bhSpark(a, (s) => (bhFin(s.io) ? s.io / 100 : null));
+  const ioPanel = io
+    ? { caption: 'Disk waits', rows: rows(row('Some tasks waiting, last 10 s', bhFin(io.some10) ? bhPct(io.some10) : null), row('Some tasks waiting, last minute', bhFin(io.some60) ? bhPct(io.some60) : null), row('Every task waiting, last minute', bhFin(io.full60) ? bhPct(io.full60) : null)), line: null }
+    : { caption: 'Disk waits', rows: [], line: "Disk waits aren't read on this machine." };
+  // the foot: the box's own state
+  const b = memoryMap(a.box) ? a.box : {}, onBox = bhFin(b.oom_kills);
+  const started = typeof b.started_at === 'string' ? Date.parse(b.started_at) : NaN;
+  const g = memoryMap(b.github) && bhFin(b.github.left) && bhFin(b.github.limit) ? b.github : null;
+  const num = (x) => x.toLocaleString('en-US');
+  const foot = [
+    Number.isFinite(started) && Number.isFinite(at) && (onBox ? `Restarted ${bhAgo(at - started)} ago` : `Up ${bhAgo(at - started)}`),
+    onBox && `Out-of-memory kills since ${b.oom_kills}`,
+    g && `GitHub ${num(g.left)} of ${num(g.limit)} left${bhClock(g.resets_at) ? `, resets ${bhClock(g.resets_at)}` : ''}`,
+    typeof b.kit === 'string' && `${onBox ? 'Box kit' : 'Kit'} ${b.kit}${typeof b.latest === 'string' ? (b.latest === b.kit ? ', the latest' : `, ${b.latest} is out`) : ''}`,
+  ].filter(Boolean);
+  return { lead, tiles: [cpuTile, memTile, diskTile, ioTile], panels: { cpu: cpuPanel, mem: memPanel, disk: diskPanel, io: ioPanel }, foot };
+}
+// ----- the strip on the page: the answer it holds, asking for it, and the section it draws ------------
+// Which tile is open lives here, not in the DOM, so a repaint (the strip's own every 5 s, the Overview's
+// every 10 s) keeps it open; a tick swaps only the strip's node, so a card's open ⋯ menu stays open.
+const BH = { answer: null, failed: false, route: null, whole: false, askedAt: 0, inFlight: false, open: null, started: false };
+const BH_TILES = ['cpu', 'mem', 'disk', 'io'];
+const bhShown = () => Boolean(BH.answer) && BH.route !== false;
+async function boxHealthTick() {
+  if (document.hidden || selected !== OVERVIEW) return;
+  const url = boxHealthPlan(BH, Date.now());
+  if (!url) return;
+  const had = bhShown();
+  BH.inFlight = true;
+  BH.askedAt = Date.now();
+  let status = 0, body = null;
+  // a hub that never answers costs this ask, not every one after it
+  const stop = new AbortController();
+  const limit = setTimeout(() => stop.abort(), 20000);
+  try {
+    const r = await fetch(url, { cache: 'no-store', signal: stop.signal });
+    status = r.status;
+    try { body = await r.json(); } catch { body = null; }
+  } catch { status = 0; } finally { clearTimeout(limit); }
+  Object.assign(BH, boxHealthAnswer(BH, url, status, body, Date.now()));
+  // the strip before and after: only its node; one that came or went: the Overview; neither: nothing
+  const has = bhShown();
+  if (has && ovBody.querySelector(':scope > .bh')) boxHealthPaint();
+  else if (has || had) paintOverview();
+  // an after= refused: the whole answer now, not in 5 s
+  if (BH.whole && !BH.askedAt) return boxHealthTick();
+}
+// once, from memoryStart: an ask now, then one every 5 s; and Escape closes an open panel
+function boxHealthStart() {
+  if (BH.started) return;
+  BH.started = true;
+  boxHealthTick();
+  setInterval(boxHealthTick, BH_ASK_MS);
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !BH.open || e.defaultPrevented || selected !== OVERVIEW) return;
+    // as the memory line's: only from the strip or from nowhere, so an open ⋯ menu closes first
+    const sec = ovBody.querySelector(':scope > .bh');
+    const at = document.activeElement;
+    if (!sec || !(at === document.body || at === null || sec.contains(at))) return;
+    const k = BH.open;
+    BH.open = null;
+    boxHealthPaint();
+    ovBody.querySelector(`:scope > .bh [data-tile="${k}"]`)?.focus({ preventScroll: true });
+  });
+}
+// the strip's node swapped in place: the keyboard back where it was, then the pins follow the cards
+function boxHealthPaint() {
+  const old = ovBody.querySelector(':scope > .bh');
+  if (!old) return;
+  const at = old.contains(document.activeElement) ? document.activeElement.dataset.k : null;
+  const sec = boxHealthEl();
+  if (!sec) return paintOverview();
+  old.replaceWith(sec);
+  if (at) [...sec.querySelectorAll('[data-k]')].find((e) => e.dataset.k === at)?.focus({ preventScroll: true });
+  tlDraw();
+}
+// amber's mark: a warning triangle beside its word
+function bhMark() {
+  const s = memorySvg('svg', { class: 'bh-mark', width: 12, height: 12, viewBox: '0 0 12 12', 'aria-hidden': 'true' });
+  s.append(memorySvg('path', { d: 'M6 1 11.5 11H.5Z', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.3, 'stroke-linejoin': 'round' }), memorySvg('path', { d: 'M6 4.6v3M6 9.2v.4', stroke: 'currentColor', 'stroke-width': 1.3 }));
+  return s;
+}
+const bhAmber = (word) => { const a = el('span', 'amber'); a.append(bhMark(), ` ${word}`); return a; };
+function bhTable(caption, rows) {
+  const t = el('table');
+  t.append(el('caption', '', caption));
+  const body = el('tbody');
+  for (const [k, v] of rows) { const tr = el('tr'); tr.append(el('td', '', k), el('td', 'n', v)); body.append(tr); }
+  t.append(body);
+  return t;
+}
+function bhTile(t) {
+  const b = el('button', 'bh-tile');
+  b.type = 'button';
+  b.dataset.k = `overview:bh:${t.k}`;
+  b.dataset.tile = t.k;
+  b.setAttribute('aria-expanded', String(BH.open === t.k));
+  b.setAttribute('aria-controls', 'bh-open');
+  const k = el('span', 'bh-k', t.name);
+  if (t.amber) k.append(bhAmber(t.amber));
+  const v = el('span', 'bh-v', t.value);
+  v.append(' ', el('small', '', t.unit));
+  const svg = memorySvg('svg', { viewBox: `0 0 ${BH_W} ${BH_H}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' });
+  if (t.spark) svg.append(memorySvg('path', { d: t.spark, class: t.amber ? 'ln full' : 'ln', 'vector-effect': 'non-scaling-stroke' }));
+  b.append(k, v, svg, el('span', 'bh-s', t.sub));
+  b.onclick = () => { BH.open = BH.open === t.k ? null : t.k; boxHealthPaint(); };
+  return b;
+}
+// the memory line's 24 hours, drawn as the line draws them (its gaps and its ceiling)
+function bhMemoryDay() {
+  const v = memoryView(MEM.day, Date.now());
+  if (!v) return el('p', 'dim', 'None');
+  const spark = el('div', 'mem-spark');
+  spark.setAttribute('aria-hidden', 'true');
+  const svg = memorySvg('svg', { viewBox: `0 0 ${MEMORY_W} ${MEMORY_H}`, preserveAspectRatio: 'none' });
+  for (const g of v.spark.gaps) svg.append(memorySvg('rect', { x: g.x, y: 0, width: Math.max(1, g.w), height: MEMORY_H, class: 'gap' }));
+  if (v.spark.ceilY !== null) svg.append(memorySvg('line', { x1: 0, x2: MEMORY_W, y1: v.spark.ceilY, y2: v.spark.ceilY, class: 'ceil' }));
+  svg.append(memorySvg('path', { d: v.spark.d, class: v.spark.full ? 'ws full' : 'ws', 'vector-effect': 'non-scaling-stroke' }));
+  spark.append(svg);
+  return spark;
+}
+function bhPanel(v, k) {
+  const box = el('div', 'bh-open');
+  box.id = 'bh-open';
+  const side = el('div');
+  if (k === 'cpu') {
+    const p = v.panels.cpu, cores = el('div', 'bh-cores');
+    cores.setAttribute('role', 'img');
+    cores.setAttribute('aria-label', p.title);
+    for (const x of p.cores) { const i = el('i'); i.style.setProperty('--h', `${x}%`); cores.append(i); }
+    side.append(el('h3', '', p.title), cores);
+    if (p.note) side.append(el('p', '', p.note));
+    box.append(side, bhTable(p.caption, p.rows));
+  } else if (k === 'mem') {
+    side.append(el('h3', '', v.panels.mem.title), bhMemoryDay());
+    box.append(side, bhTable(v.panels.mem.caption, v.panels.mem.rows));
+  } else if (k === 'disk') {
+    for (const t of v.panels.disk.tables) box.append(bhTable(t.caption, t.rows));
+  } else {
+    const p = v.panels.io;
+    box.append(p.line ? el('p', '', p.line) : bhTable(p.caption, p.rows));
+  }
+  return box;
+}
+// the strip, or null with no answer to draw
+function boxHealthEl() {
+  const v = boxHealthView(BH.answer, BH.failed);
+  if (!v) return null;
+  if (!BH_TILES.includes(BH.open)) BH.open = null;
+  const sec = el('section', 'bh');
+  sec.setAttribute('aria-label', 'Box health');
+  const lead = el('div', 'bh-lead');
+  const words = el('p', 'bh-words');
+  if (v.lead.big) {
+    const big = el('b', v.lead.amber ? 'bh-big amber' : 'bh-big');
+    if (v.lead.amber) big.append(bhMark(), ' ');
+    big.append(v.lead.big);
+    words.append(big, el('br'));
+  }
+  words.append(el('span', 'dim', v.lead.words));
+  if (v.lead.asOf) words.append(' ', el('span', 'bh-asof', v.lead.asOf));
+  lead.append(words);
+  const whatIf = boxHealthWhatIfEl(BH.answer);
+  if (whatIf) lead.append(whatIf);
+  const tiles = el('div', 'bh-tiles');
+  for (const t of v.tiles) tiles.append(bhTile(t));
+  sec.append(lead, tiles);
+  if (BH.open) sec.append(bhPanel(v, BH.open));
+  for (const part of [boxHealthClaudeEl(BH.answer), boxHealthPoolEl(BH.answer)]) if (part) sec.append(part);
+  if (v.foot.length) { const foot = el('div', 'bh-foot'); for (const x of v.foot) foot.append(el('span', '', x)); sec.append(foot); }
+  return sec;
+}
+/* box-health-whatif start */
+// kit-850's what-if stepper, beside the lead: a node, or null to leave the place empty
+function boxHealthWhatIfEl(answer) { return null; }
+/* box-health-whatif end */
+/* box-health-claude start */
+// kit-848's Claude capacity, after the open panel: a node, or null
+function boxHealthClaudeEl(answer) { return null; }
+/* box-health-claude end */
+/* box-health-pool start */
+// kit-849's worker pool, after Claude capacity: a node, or null
+function boxHealthPoolEl(answer) { return null; }
+/* box-health-pool end */
 /* box-memory end */
 function paintOverview() {
   if (!ovTab || selected !== OVERVIEW) return;
@@ -2889,13 +3708,9 @@ function paintOverview() {
   // the page is redrawn whole every 10 s and on each press: whatever had the keyboard keeps it, so
   // Park and then Confirm park are two presses of one key
   const at = ovBody.contains(document.activeElement) ? document.activeElement.dataset.k : null;
-  // the box's alert, once, under the header: it is every project's, so no card repeats it
-  const box = boxAlertNow();
-  const boxUl = box ? el('ul', 'ov-att') : null;
-  if (boxUl) boxUl.append(el('li', 'red', box));
   // the machine's memory under the head, when the hub has a reading (kit-593)
   const mem = memoryEl();
-  ovBody.replaceChildren(head, ...(boxUl ? [boxUl] : []), ...(mem ? [mem] : []), ...(all.length ? [grid] : []));
+  ovBody.replaceChildren(head, ...(mem ? [mem] : []), ...(all.length ? [grid] : []));
   if (at) [...ovEl.querySelectorAll('[data-k]')].find((e) => e.dataset.k === at && !e.disabled)?.focus({ preventScroll: true });
   else if (fromMenu !== null) [...ovBody.querySelectorAll('.menu-btn')].find((b) => b.dataset.k === `${fromMenu}:menu`)?.focus({ preventScroll: true });
   // every card is new: the pins, the dock's "not on the Overview now" and an open card find their places again
@@ -2980,17 +3795,18 @@ function paintSettings() {
       b.type = 'button';
       b.dataset.k = 'settings:test';
       b.onclick = async () => {
+        unflash('push-test');
         b.disabled = true;
         try {
           if (box?.push) {
             const r = await fetch('push/test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ endpoint: pushSub.endpoint }) });
-            b.textContent = r.ok ? 'Test sent' : `Test failed: ${(await r.json()).error}`;
+            if (!r.ok) throw new Error((await r.json()).error);
           } else {
             new Notification('devteam', { body: 'A test notification from this hub' });
-            b.textContent = 'Test sent';
           }
-        } catch (e) { b.textContent = `Test failed: ${e.message}`; }
-        setTimeout(() => { b.textContent = 'Send a test'; b.disabled = false; }, 4000);
+          toast('Test sent');
+        } catch (e) { flash({ key: 'push-test', tone: 'error', text: `Test failed: ${e.message}` }); }
+        finally { b.disabled = false; }
       };
     }
     const b = testBtn;
@@ -4248,6 +5064,8 @@ function tlSend() {
   const key = $('tl-card').dataset.key;
   const t = TL.open ? TL.threads.find((x) => x.id === TL.open) : null;
   const draft = TL.draft;
+  // a draft a refusal put back carries that refusal's key: its own send took a pending id this one doesn't share
+  const was = t ? null : draft?.refused ?? null;
   const named = t && !String(t.id).startsWith('pending-');
   const p = { thread: t ? t.id : `pending-${++tlFresh}`, real: named ? t.id : null, turn: tPendingTurn(text, new Date().toISOString()), had: t ? tHad(t, text) : 0, fresh: t ? null : { title: draft?.title || tLine(text, T_TITLE_MAX), subject: draft?.subject || null }, confirmed: false };
   if (t && !named) p.firstOf = TL.pend.find((x) => x.fresh && tPendId(x) === t.id);
@@ -4256,6 +5074,8 @@ function tlSend() {
   // until the server names it
   TL.pend.push(p);
   err.textContent = '';
+  unflash(`op-thread:${p.thread}`);
+  if (was) unflash(was);
   lsDel(tlDraftKey(key));
   ta.value = '';
   cbGrow(ta);
@@ -4268,6 +5088,7 @@ function tlSend() {
     const id = p.real ?? p.firstOf?.real ?? null;
     let r;
     // the first words were refused, so there is no thread to say this into
+    if (id && id !== p.thread) unflash(`op-thread:${id}`);
     if (!id && p.firstOf) r = { error: "the thread wasn't started (its first words weren't saved), so this wasn't sent either" };
     else {
       if (id) p.real = id;
@@ -4280,7 +5101,11 @@ function tlSend() {
       TL.pend = TL.pend.filter((x) => x !== p);
       // a first send's card was its own: what was added there goes back to the draft it came from
       if (!t) resolveAttach(p.thread, key);
-      if (!t && TL.open === p.thread) { TL.open = null; TL.draft = draft; }
+      const fk = `op-thread:${id ?? p.thread}`;
+      // the draft this refusal puts back (now, or on Open) holds its key, so the draft's next send clears it
+      const back = draft ?? { subject: null, title: '' };
+      if (!t) back.refused = fk;
+      if (!t && TL.open === p.thread) { TL.open = null; TL.draft = draft ? back : null; }
       tlRelay();
       tlDraw();
       const box = $('tl-c-text');
@@ -4288,9 +5113,19 @@ function tlSend() {
       if (box && typed) { box.value = box.value.trim() ? `${box.value}\n${typed}` : typed; tlDraftSet($('tl-card').dataset.key, box.value); tlBytes(); cbGrow(box); }
       // the files go back to the card they were sent from, whichever card shows now
       putAttach(key, taken);
-      if ($('e-tl')) $('e-tl').textContent = `Not sent: ${r.error}`;
+      // Open: an existing thread's card, or the draft card (the new-thread button's own steps) holding the words, its box focused
+      const run = () => {
+        if (selected !== OVERVIEW) selectOverview();
+        if (t) return tlOpen(id ?? t.id);
+        $('tl-panel').hidden = true; $('tl-pill').setAttribute('aria-expanded', 'false');
+        TL.open = null; TL.draft = back; tlDraw();
+        $('tl-c-text')?.focus();
+      };
+      flash({ key: fk, tone: 'error', text: `Not sent: ${r.error}`, action: { label: 'Open', run } });
       return;
     }
+    unflash(`op-thread:${id ?? p.thread}`);
+    if (was) unflash(was);
     // the first line of the command's output is the thread's id; the second says whether the
     // operator's session took it, or why it was only recorded
     const [first, second = ''] = r.out.split('\n');
@@ -4314,12 +5149,18 @@ function tlAct(action, id) {
   const p = { thread: id, real: id, status, confirmed: false };
   const wasOpen = TL.open;
   TL.pend.push(p);
+  unflash(`op-thread:${id}`);
   if (status === 'closed') TL.open = null;
   tlRelay();
   tlDraw();
   tlQueue(id, async () => {
     const r = await tlPost(action, { id });
-    if (r.error) { TL.pend = TL.pend.filter((x) => x !== p); if (status === 'closed') TL.open = wasOpen; tlRelay(); tlDraw(); if ($('e-tl')) $('e-tl').textContent = `Not saved: ${r.error}`; return; }
+    if (r.error) {
+      TL.pend = TL.pend.filter((x) => x !== p); if (status === 'closed') TL.open = wasOpen; tlRelay(); tlDraw();
+      flash({ key: `op-thread:${id}`, tone: 'error', text: `Not saved: ${r.error}`, action: { label: 'Open', run: () => { if (selected !== OVERVIEW) selectOverview(); return tlOpen(id); } } });
+      return;
+    }
+    unflash(`op-thread:${id}`);
     p.confirmed = true;
     await tlRefresh();
   });
@@ -4327,8 +5168,16 @@ function tlAct(action, id) {
 // The dock's own button: the laptop's operator, started (never a second one: the kit checks).
 async function tlStartOperator(b) {
   b.disabled = true;
+  unflash('op-thread:start');
   const r = await tlPost('start', {});
-  TL.opNote = r.error ? `Not started: ${r.error}` : '';
+  TL.opNote = '';
+  if (r.error) {
+    b.disabled = false;
+    flash({ key: 'op-thread:start', tone: 'error', text: `Not started: ${r.error}`, action: { label: 'Open', run: () => {
+      if (selected !== OVERVIEW) selectOverview();
+      $('tl-panel').hidden = false; $('tl-pill').setAttribute('aria-expanded', 'true'); tlDock();
+    } } });
+  }
   await tlRefresh();
   tlDock();
 }
@@ -4494,7 +5343,7 @@ function paintTab(it) {
   tab.replaceChildren();
   // its state's dot (red pulses, except under reduced motion), its name, the Inbox button's counts for it
   tab.append(el('span', `dot${S.tone ? ` ${S.tone}` : ''}${S.tone === 'red' ? ' pulse' : ''}`), el('span', '', x.name));
-  const c = countsEl(x);
+  const c = countsEl(countsOf(it));
   if (c) tab.append(c);
   const own = ownAlert(x);
   if (own) {
@@ -4539,13 +5388,14 @@ async function pushControl() {
     b.textContent = 'Notify me of new Inbox items';
     // asked first and at once: Safari allows the prompt only straight from the click
     b.onclick = async () => {
+      unflash('push-perm');
       try {
         if (await Notification.requestPermission() === 'granted') {
           const ready = await navigator.serviceWorker.ready;
           await pushSave(await ready.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushKey(box.push) }));
         }
         await paint();
-      } catch (e) { say(`Couldn't turn on notifications: ${e.message}`); }
+      } catch (e) { flash({ key: 'push-perm', tone: 'error', text: `Couldn't turn on notifications: ${e.message}` }); }
     };
     el.replaceChildren(b);
     paintSettings();
@@ -4574,8 +5424,11 @@ function notifyControl() {
 // last child right after the tabs (kit-250), and drawn last by the flex order. Shown only when GET /alpha.json says the alpha is on and its install
 // verified (the laptop hub's and the gateway's), else hidden, as when the status can't be read. draw
 // asks on each of its turns, before the list, so a list that fails still asks; resolves to whether
-// the link shows, and marks it data-alpha="shown" or "hidden" once each read is done.
-async function alphaLink() {
+// the link shows, and marks it data-alpha="shown" or "hidden" once each read is done. Each call is a
+// turn (alphaLink.turn): a read that answers after a newer turn began writes nothing and resolves to
+// what the newest turn's read resolves to (alphaLink.last), so a slow older answer never overrides a
+// newer one (kit-1415).
+function alphaLink() {
   let a = document.getElementById('alpha-link');
   if (!a) {
     a = document.createElement('a');
@@ -4588,11 +5441,15 @@ async function alphaLink() {
     a.textContent = 'Try the alpha';
     document.querySelector('body > header')?.prepend(a);
   }
-  let s = null;
-  try { const r = await fetch('/alpha.json', { cache: 'no-store' }); if (r.ok) s = await r.json(); } catch {}
-  a.hidden = !(s?.on === true && s?.verified === true);
-  a.dataset.alpha = a.hidden ? 'hidden' : 'shown';
-  return !a.hidden;
+  const turn = alphaLink.turn = (alphaLink.turn ?? 0) + 1;
+  return alphaLink.last = (async () => {
+    let s = null;
+    try { const r = await fetch('/alpha.json', { cache: 'no-store' }); if (r.ok) s = await r.json(); } catch {}
+    if (turn !== alphaLink.turn) return alphaLink.last;
+    a.hidden = !(s?.on === true && s?.verified === true);
+    a.dataset.alpha = a.hidden ? 'hidden' : 'shown';
+    return !a.hidden;
+  })();
 }
 
 async function draw() {
@@ -4605,10 +5462,16 @@ async function draw() {
     const r = await fetch('instances.json', { cache: 'no-store' });
     // behind a gateway, a session that ended: load the page again, which signs in first
     if (r.status === 401) return location.reload();
+    if (!r.ok) throw new Error(`the hub answered ${r.status}`);
     data = await r.json();
     if (!data || typeof data !== 'object') throw new Error('not a list');
     hubSeen = data;
-  } catch { hubSeen = null; paintOverview(); paintSettings(); return; }
+  } catch {
+    hubSeen = null;
+    flash({ key: 'hub-list', tone: 'error', text: "Could not reach this machine's dashboards.", action: { label: 'Retry', run: () => draw() }, clears: 'fix' });
+    paintOverview(); paintSettings(); return;
+  }
+  unflash('hub-list');
   const now = Date.now();
   const seen = new Set();
   // One tab per root: if two answers claim one root (a second dashboard of one repo, or something
@@ -4643,6 +5506,9 @@ async function draw() {
     if (seen.has(root)) continue;
     it.goneAt ??= now;
     if (now - it.goneAt > GONE_MS) {
+      // a refused frame's flash leaves with the project, not on a missed answer: one back within GONE_MS keeps
+      // its panel, and frameFor never flashes again for an item with its frame
+      unflash(frameFor.key(it.addr));
       it.tab.remove();
       it.frame?.remove();
       items.delete(root);
@@ -4655,6 +5521,7 @@ async function draw() {
     if (!it.frame) continue;
     const url = urlOf(it.x);
     if (url === it.addr) continue;
+    unflash(frameFor.key(it.addr));
     // at its kept head, so the view on screen survives the move
     if (url && it.addr && it.frame instanceof HTMLIFrameElement) { it.frame.src = `${url}${hubKept(it)}`; it.addr = url; continue; }
     it.frame.remove();
@@ -4669,6 +5536,13 @@ async function draw() {
   else if (viewTermTab) tabsEl.prepend(viewTermTab);
   for (const it of items.values()) paintTab(it);
   paintOvTab();
+  // the box's alert is a flash under the header: re-flashed only when its text changes, so a dismissed one stays gone
+  const boxNow = boxAlertNow();
+  if (boxNow !== (draw.boxFlashed ?? '')) {
+    unflash('box-alert');
+    if (boxNow) flash({ key: 'box-alert', tone: 'warning', text: boxNow, clears: 'fix' });
+    draw.boxFlashed = boxNow;
+  }
   empty.hidden = items.size > 0 || Boolean(term) || selected === OVERVIEW || selected === SETTINGS;
   if (!items.size) empty.textContent = 'No projects running';
   if (!selected || (selected !== TERM && selected !== OVERVIEW && selected !== SETTINGS && !items.has(selected))) {
@@ -4820,6 +5694,15 @@ ovTab.onclick = selectOverview;
 tabsEl.append(ovTab);
 findBox().then(() => { notifyControl(); return draw(); });
 setInterval(draw, 10000);
+// A phone holds back a hidden page's timers, so the 10 s draw can be minutes late when the page comes back:
+// shown again, or restored from the back-forward cache, the hub draws at once (kit-286). Hidden, the counts the
+// frames posted are dropped: they go stale with the page, and the list read on coming back is newer.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') return void draw();
+  for (const it of items.values()) it.fc = null;
+});
+// a pageshow that isn't a restore is the page's first load, which draws at once above
+window.addEventListener('pageshow', (e) => { if (e.persisted) draw(); });
 presConnect();
 presVisibility();
 </script>

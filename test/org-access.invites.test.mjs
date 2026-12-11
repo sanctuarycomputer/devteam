@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ecKeys } from './lib/jwk.mjs';
 // the suite's shared env scrub and tmux shim, and this process's block of ports: the gateway's hub
 // is PORTS, its instances PORTS + 1 … PORTS + 25
 import { PORTS, threadsFixture, hasTmux, until } from './lib/kit.mjs';
@@ -57,8 +58,7 @@ function cbor(v) {
   throw new Error(`cbor: ${typeof v}`);
 }
 function authenticator() {
-  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const jwk = publicKey.export({ format: 'jwk' });
+  const { privateKey, jwk } = ecKeys();
   const cose = new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x, 'base64url')], [-3, Buffer.from(jwk.y, 'base64url')]]);
   const id = crypto.randomBytes(16);
   let count = 0;

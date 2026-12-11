@@ -137,12 +137,12 @@ test('typing in the dashboard: a refresh never takes the field, the caret or the
       const y = await p.click(box).then(() => p.ev(TH_Y));
       const q = 'Urgent while you were idle?';
       await newQuestion(q);
-      assert.equal(await p.ev(`getComputedStyle($('held')).display`), 'none', 'no hint while typing normally');
+      assert.equal(await p.ev("flashState().list().some((e) => e.key === 'data-held')"), false, 'no hint while typing normally');
       await p.ev('(() => { const n = Date.now; Date.now = () => n() + 300000; })()');
-      await soon(`!$('held').hidden`, 'the hint');
-      await p.click('#held');
+      await soon("flashState().list().some((e) => e.key === 'data-held') && !!document.querySelector('#flashes [data-key=\"data-held\"] [data-fl=\"run\"]')", 'the hint');
+      await p.click('#flashes [data-key="data-held"] [data-fl="run"]');
       await soon(`document.querySelector('#questions').textContent.includes(${JSON.stringify(q)})`, 'the held data after the hint');
-      assert.equal(await p.ev(`$('held').hidden`), true, 'the hint goes once drawn');
+      assert.equal(await p.ev("flashState().list().some((e) => e.key === 'data-held')"), false, 'the hint goes once drawn');
       const s = await state();
       assert.equal(s.value, 'hello Xworld');
       assert.equal(s.focus, true, 'still in the field');
@@ -231,7 +231,7 @@ test('typing in the dashboard: a refresh never takes the field, the caret or the
   }
 });
 
-test('a stale read is said on the page: a note at the top with the time of what is shown, on a phone too', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
+test('a stale read is said on the page: a warning flash with the time of what is shown, on a phone too', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-stale-note-'));
   const later = cleanup(t);
   later(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
@@ -253,11 +253,13 @@ test('a stale read is said on the page: a note at the top with the time of what 
   await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/` });
   const soon = soonIn(p, 30000, () => dash.out());
   await soon(`DATA && window.__reads?.length >= 1 && window.__reads[0].ms !== null`, 'the first read drawn');
-  // one check, in the page, so a read landing between two can't split them: shown, inside a phone's
-  // width, below the nav, naming the time of what is drawn
+  // one check, in the page, so a read landing between two can't split them: the flash shown, inside a
+  // phone's width, under the page bar, naming the time of what is drawn
   await soon(`(() => {
-    const n = $('stale'), r = n.getBoundingClientRect(), nav = document.querySelector('.side').getBoundingClientRect();
-    const want = 'Showing data from ' + new Date(DATA.generated_at).toLocaleTimeString() + '. Newer data is taking a while to load; this page will update by itself.';
-    return !n.hidden && getComputedStyle(n).display !== 'none' && r.left >= 0 && r.right <= innerWidth && r.top >= nav.bottom && n.textContent === want;
-  })()`, 'the note, once a read is stale, saying what it shows');
+    const e = flashState().list().find((x) => x.key === 'data-stale'), b = document.querySelector('#flashes .flash[data-key="data-stale"]');
+    if (!e || !b) return false;
+    const r = b.getBoundingClientRect(), bar = document.querySelector('.pagebar').getBoundingClientRect();
+    const want = 'Showing data from ' + new Date(DATA.generated_at).toLocaleTimeString() + '.';
+    return e.tone === 'warning' && e.text === want && e.detail === 'Newer data is taking a while to load; this page will update by itself.' && r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.top >= bar.bottom - 1;
+  })()`, 'the warning flash, once a read is stale, saying what it shows');
 });

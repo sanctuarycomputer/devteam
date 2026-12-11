@@ -135,9 +135,9 @@ test('Settings: the Notify button is the live control, the Test row once notific
   await p.ev('paintSettings()');
   assert.equal(await p.ev(`document.activeElement === ${send}`), true, 'its focus outlives a repaint');
   await p.ev(`${send}.click()`);
-  await p.until('sent', `${send}.textContent === 'Test sent'`);
+  await p.until('sent', `[...document.querySelectorAll('#toasts .toast')].some((x) => x.textContent === 'Test sent')`);
   await p.ev('paintSettings()');
-  assert.equal(await p.ev(`${send}.textContent`), 'Test sent', 'its answer outlives a repaint');
+  assert.equal(await p.ev(`${send}.textContent`), 'Send a test', 'its label outlives a repaint');
 });
 
 test("Settings on a box: Your sign-in and People in place of Signing in › Passkeys, and Serving, boxLine's parts", CHROME, async (t) => {

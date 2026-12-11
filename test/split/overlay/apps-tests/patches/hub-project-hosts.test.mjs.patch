@@ -1,11 +1,11 @@
 diff --git a/test/hub-project-hosts.test.mjs b/test/hub-project-hosts.test.mjs
-index 42b381f9e277486df7edbe5ba6b8f26b4720240d..bed2fd1581be1fd6075ec0dd29af056ff6745806 100644
+index 18db8136322c21409ff5cf68b854afedfb4e880c..18afa4487fcfa381c1d44d82f9b83f1a53b920cb 100644
 --- a/test/hub-project-hosts.test.mjs
 +++ b/test/hub-project-hosts.test.mjs
-@@ -12,7 +12,21 @@ import { canDrive, openChrome } from './lib/chrome.mjs';
+@@ -12,7 +12,21 @@ import { openChrome } from './lib/chrome.mjs';
+ import { FIX, defer, hello, STAND_IN, listenOn, box2, freePorts, CHROME, cardOf, hasTerminal, shown, open, menuOf } from './lib/kit-1211-hub-project-hosts.mjs';
  import { cliRead } from './lib/cli-source.mjs';
  
- const FIX = JSON.parse(cliRead(fs.readFileSync, fs, path.join(testDir, 'fixtures', 'project-hosts.json'), 'utf8'));
 -const hubHtml = () => cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'hub.html'), 'utf8');
 +const hubHtml = () => cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'hub', 'index.html'), 'utf8');
 +// The built hub's other files, as the gateway's asset hook serves the export (kit-1021): a regular
@@ -23,9 +23,9 @@ index 42b381f9e277486df7edbe5ba6b8f26b4720240d..bed2fd1581be1fd6075ec0dd29af056f
 +  return true;
 +}
  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
- 
- // A test's cleanup: the last step added runs first, every step runs, each bounded; the first error is thrown.
-@@ -78,6 +92,7 @@ async function fixture(t, { box = null, csp = false, standIns = [], hold = 0 } =
+ // box(F): box.json's body, or null for none (404). csp: send frame-src naming F.allowed (read at each
+ // load) and the terminal. hold: ms every hub load after the first waits before it is answered, so the
+@@ -34,6 +48,7 @@ async function fixture(t, { box = null, csp = false, standIns = [], hold = 0 } =
        if (u.pathname === '/instances.json') { s.writeHead(200, { 'content-type': 'application/json' }); return s.end(JSON.stringify({ hub: 1, kit: 'v0.57.0', instances: F.list })); }
        const b = u.pathname === '/box.json' && box ? box(F) : null;
        if (b) { s.writeHead(200, { 'content-type': 'application/json' }); return s.end(JSON.stringify(b)); }
@@ -33,10 +33,10 @@ index 42b381f9e277486df7edbe5ba6b8f26b4720240d..bed2fd1581be1fd6075ec0dd29af056f
        s.writeHead(404, { 'content-type': 'application/json' });
        return s.end('{}');
      }
-@@ -103,12 +118,19 @@ async function fixture(t, { box = null, csp = false, standIns = [], hold = 0 } =
- const box2 = (F, over = {}) => ({ ...FIX.boxJson, terminal: F.at('term'), project: `http://{project}.localhost:${F.port}/`, passkeys: F.at('auth'), previews: F.at('previews'), ...over });
- // ports a hello can name; nothing listens on them, and none is the hub's
- async function freePorts(n, not = []) { const out = []; while (out.length < n) { const p = await freePort(); if (!out.includes(p) && !not.includes(p)) out.push(p); } return out; }
+@@ -55,12 +70,19 @@ async function fixture(t, { box = null, csp = false, standIns = [], hold = 0 } =
+   F.seenFrom = (host) => F.seen.filter((x) => x.host === host).length;
+   return F;
+ }
 -// Chrome on the hub at hub.localhost: a page that can't load it fails the test (CI's chrome jobs can)
 -async function hubPage(t, url) {
 +// Chrome on the hub at hub.localhost: a page that can't load it fails the test (CI's chrome jobs can).
@@ -55,7 +55,7 @@ index 42b381f9e277486df7edbe5ba6b8f26b4720240d..bed2fd1581be1fd6075ec0dd29af056f
    await p.send('Page.enable');
    await p.send('Runtime.enable');
    await p.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-@@ -289,7 +311,7 @@ test('box: 2: the selected tab\'s frame refused reloads the hub once, hash kept,
+@@ -180,7 +202,7 @@ test('box: 2: the selected tab\'s frame refused reloads the hub once, hash kept,
    F.allowed = [F.at('alpha').replace(/\/$/, '')];
    F.list = [hello('alpha', PA), hello('beta-app', PB)];
    // C2.4
@@ -64,15 +64,15 @@ index 42b381f9e277486df7edbe5ba6b8f26b4720240d..bed2fd1581be1fd6075ec0dd29af056f
    await until(() => F.loads >= 2, 'the hub reloaded');
    await p.until('the "doesn\'t know yet" panel', `(() => { const v = ${viewOf('/srv/beta-app')}; return v.page && v.visible; })()`);
    const v = await p.ev(viewOf('/srv/beta-app'));
-@@ -299,6 +321,7 @@ test('box: 2: the selected tab\'s frame refused reloads the hub once, hash kept,
-   assert.ok(v.text.includes(UNKNOWN_PANEL), `the panel's words: ${v.text}`);
+@@ -192,6 +214,7 @@ test('box: 2: the selected tab\'s frame refused reloads the hub once, hash kept,
+   assert.equal(fl?.text, 'beta-app');
    assert.equal(await p.ev('location.hash'), '#beta-app', 'the hash kept');
    assert.equal(F.loads, 2, 'reloaded once');
 +  assert.ok(p.refusals > 0, 'the frame was refused by the policy');
    assert.deepEqual(await p.ev(REFUSED), [beta], 'the origin kept for the reload');
    await pause(12000);
    assert.equal(F.loads, 2, 'and not again, past a draw');
-@@ -334,10 +357,11 @@ test('box: 2: a hidden frame refused (the Overview\'s Park) shows the card\'s er
+@@ -227,10 +250,11 @@ test('box: 2: a hidden frame refused (the Overview\'s Park) shows the card\'s er
    const [PA, PB] = await freePorts(2, [F.port]);
    F.allowed = [F.at('alpha').replace(/\/$/, '')];
    F.list = [hello('alpha', PA), hello('beta-app', PB)];

@@ -48,7 +48,7 @@ const outsideRegions = (css) => {
 // index.html's regions, in its order (its <style>, 27-1586 at kit-1075). Held here because the cutover tree, where CI's
 // parity jobs run this file against the built app, has no index.html (the pages-docs overlay deletes the old pages);
 // O0 checks the list against index.html wherever the file is.
-const REGIONS = ['devteam-ui tokens', 'devteam-layout', 'css-base', 'css-shell', 'css-frame', 'css-settings', 'css-common', 'css-efficiency',
+const REGIONS = ['devteam-ui tokens', 'devteam-layout', 'devteam-flash-css', 'css-base', 'css-shell', 'css-frame', 'css-settings', 'css-common', 'css-efficiency',
   'css-autonomy-pages', 'css-progress', 'css-board', 'css-loop', 'css-inbox', 'css-loop-tabs', 'css-loop-tables', 'css-goals-old', 'css-chrome',
   'css-planners', 'css-acts', 'css-peek', 'css-misc', 'css-review', 'css-library', 'css-viewer', 'css-av-ask', 'css-threads', 'thread-links-css',
   'css-attachments', 'compound-box-css', 'css-goals', 'next-move-css', 'css-overview', 'css-view-only', 'term-css', 'terminal-paste-style', 'qt-tabs-css', 'qt-feed-css',

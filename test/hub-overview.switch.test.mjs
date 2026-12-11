@@ -11,7 +11,27 @@ import { canDrive, openChrome } from './lib/chrome.mjs';
 import { defer, hello } from './lib/hub-overview-fixture.mjs';
 import { fixtureHub, freePorts, hubPage, cardOf, kBtn, focusK, textK } from './lib/hub-overview-chrome-fixture.mjs';
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 };
+// in the page: the text of the flash under a key (the hub's refusals are flashes, not .err paragraphs)
+const FT = (key) => `flashState().list().find((x) => x.key === ${JSON.stringify(key)})?.text`;
 const focusedK = `(document.activeElement?.dataset.k ?? null)`;
+// The space bar on the button that has the keyboard, until the page hears its click. A press reaches Chrome as keyDown then
+// keyUp, and a button acts only when both land on it: a redraw between them (the Overview is rebuilt whole, the keyboard put
+// on the new button) loses the press, and a wait for what it does would run its full 120 s (kit-1453). A lost press did
+// nothing, so the next one is still the first; a press the page heard is never sent again. between(n) runs inside press n,
+// after its keyDown (the test of this helper forces a redraw there).
+const CLICKS = `(window.__clicks ?? (document.addEventListener('click', () => { window.__clicks++; }, true), window.__clicks = 0))`;
+const SPACE = { key: ' ', code: 'Space', windowsVirtualKeyCode: 32 };
+async function pressK(p, k, { between = null, tries = 3 } = {}) {
+  for (let n = 1; n <= tries; n++) {
+    assert.equal(await p.ev(focusedK), k, `the keyboard on ${k} for press ${n}`);
+    const heard = await p.ev(CLICKS);
+    await p.send('Input.dispatchKeyEvent', { type: 'keyDown', ...SPACE, text: ' ' });
+    if (between) await between(n);
+    await p.send('Input.dispatchKeyEvent', { type: 'keyUp', ...SPACE });
+    if (await p.ev(CLICKS) > heard) return n;
+  }
+  assert.fail(`the space bar on ${k} never reached the page (${tries} presses)`);
+}
 
 test('the machine switch: shared mode, Mixed, Park confirms with the count, Run resumes all, Escape cancels', CHROME, async (t) => {
   const [A, B] = await freePorts(2);
@@ -25,7 +45,7 @@ test('the machine switch: shared mode, Mixed, Park confirms with the count, Run 
   assert.deepEqual(await p.ev(`(() => { const a = document.querySelector('#ov-body > .ov-head .acts a.set'); return a && [a.getAttribute('href'), a.textContent, a.closest('.acts').contains(${m})]; })()`), ['#settings', 'Settings', true]);
   assert.equal(await p.ev(`[...document.querySelectorAll('#ov-body button')].some((b) => /^(Park all|Resume all)/.test(b.textContent))`), false, 'no Park all, no Resume all');
   await focusK(p, 'machine:park');
-  await p.key(' ');
+  await pressK(p, 'machine:park');
   await p.until('the confirm', `${textK('machine:park')} === 'Park 2 projects?'`);
   assert.equal(await p.ev(focusedK), 'machine:park');
   await p.ev('paintOverview()');
@@ -33,9 +53,9 @@ test('the machine switch: shared mode, Mixed, Park confirms with the count, Run 
   await p.key('Escape');
   await p.until('cancelled', `${textK('machine:park')} === 'Park'`);
   assert.deepEqual([F.asks.get(A), F.asks.get(B)], [[], []], 'nothing asked');
-  await p.key(' ');
+  await pressK(p, 'machine:park');
   await p.until('the confirm', `${textK('machine:park')} === 'Park 2 projects?'`);
-  await p.key(' ');
+  await pressK(p, 'machine:park');
   await until(() => F.asks.get(A).length && F.asks.get(B).length, 'both asked');
   assert.deepEqual([F.asks.get(A), F.asks.get(B)], [[{ mode: 'park', all: true }], [{ mode: 'park', all: true }]]);
   // a new mix: reload, so nothing the hub just set colours it
@@ -53,7 +73,7 @@ test('the machine switch: shared mode, Mixed, Park confirms with the count, Run 
   await p.until('running', `${m}?.querySelector('[data-fleet=run]').getAttribute('aria-pressed') === 'true'`);
   F.fail.set(B, 'no way');
   await p.ev(`${kBtn('machine:drain')}.click()`);
-  await p.until('the error', `${m}?.querySelector('.err')?.textContent.startsWith('beta: no way') ?? false`);
+  await p.until('the error', `(${FT('fleet:beta')} ?? '').startsWith('beta: no way')`);
 });
 
 test("a card's switch: Park confirms, busy, error; pressing the current mode does nothing", CHROME, async (t) => {
@@ -67,19 +87,19 @@ test("a card's switch: Park confirms, busy, error; pressing the current mode doe
   await new Promise((r) => setTimeout(r, 700));
   assert.deepEqual(F.asks.get(A), [], 'the pressed mode does nothing');
   await focusK(p, '/srv/alpha:park');
-  await p.key(' ');
+  await pressK(p, '/srv/alpha:park');
   await p.until('the confirm', `${textK('/srv/alpha:park')} === 'Confirm park'`);
   await p.ev('paintOverview()');
   assert.equal(await p.ev(focusedK), '/srv/alpha:park');
   F.delay.set(A, 1000);
-  await p.key(' ');
+  await pressK(p, '/srv/alpha:park');
   await p.until('busy', `${cardOf('alpha')}.querySelector('.fleet-switch .msg')?.textContent === 'Parking…'`);
   await until(() => F.asks.get(A).length === 1, 'alpha asked');
   assert.deepEqual(F.asks.get(A), [{ mode: 'park', all: false }]);
   await p.until('done', `!${cardOf('alpha')}.querySelector('.fleet-switch .msg')`);
   F.fail.set(B, 'it broke');
   await p.ev(`${kBtn('/srv/beta:drain')}.click()`);
-  await p.until('the error', `${cardOf('beta')}.querySelector('.fleet-switch .err')?.textContent === 'it broke'`);
+  await p.until('the error', `${FT('fleet:beta')} === 'beta: it broke'`);
 });
 
 test('a machine op: its busy words, the cards disabled while it runs; a confirm with nothing to do clears; a new press clears the error', CHROME, async (t) => {
@@ -114,9 +134,9 @@ test('a machine op: its busy words, the cards disabled while it runs; a confirm 
   await p.until('running', `!!${kBtn('/srv/alpha:drain')} && ${kBtn('/srv/alpha:run')}.getAttribute('aria-pressed') === 'true'`);
   F.fail.set(A, 'it broke');
   await p.ev(`${kBtn('/srv/alpha:drain')}.click()`);
-  await p.until('the error', `${cardOf('alpha')}.querySelector('.fleet-switch .err')?.textContent === 'it broke'`);
+  await p.until('the error', `${FT('fleet:alpha')} === 'alpha: it broke'`);
   await p.ev(`${kBtn('/srv/alpha:park')}.click()`);
-  await p.until('the confirm, the error gone', `${textK('/srv/alpha:park')} === 'Confirm park' && !${cardOf('alpha')}.querySelector('.fleet-switch .err')`);
+  await p.until('the confirm, the error gone', `${textK('/srv/alpha:park')} === 'Confirm park' && ${FT('fleet:alpha')} === undefined`);
 });
 
 test('a partly held card: Run asks "Run every goal?" in place, posts on the second press, Escape cancels', CHROME, async (t) => {
@@ -128,18 +148,32 @@ test('a partly held card: Run asks "Run every goal?" in place, posts on the seco
   for (const [name, port] of [['alpha', A], ['beta', B]]) {
     const k = `/srv/${name}:run`;
     await focusK(p, k);
-    await p.key(' ');
+    await pressK(p, k);
     await p.until('the confirm', `${textK(k)} === 'Run every goal?' && ${cardOf(name)}.querySelector('.fleet-switch[data-confirming="1"]') !== null`);
     assert.equal(await p.ev(focusedK), k);
     assert.deepEqual(F.asks.get(port), [], 'nothing asked yet');
     await p.key('Escape');
     await p.until('cancelled', `${textK(k)} === 'Run'`);
-    await p.key(' ');
+    await pressK(p, k);
     await p.until('the confirm', `${textK(k)} === 'Run every goal?'`);
-    await p.key(' ');
+    await pressK(p, k);
     await until(() => F.asks.get(port).length === 1, `${name} asked`);
     assert.deepEqual(F.asks.get(port), [{ mode: 'run', all: false }]);
   }
+});
+
+test('a space bar press a redraw splits is pressed again, once: the confirm shows', CHROME, async (t) => {
+  const [A, B] = await freePorts(2);
+  const F = await fixtureHub(t, { ports: [A, B] });
+  F.setList([hello('alpha', A, { fleet: { mode: 'run', workers: 1, goals: { run: 2, drain: 0, park: 9 } } }), hello('beta', B)]);
+  const p = await hubPage(t, F.url('/'));
+  const k = '/srv/alpha:run';
+  await p.until('the switch', `!!${kBtn(k)}`);
+  await focusK(p, k);
+  // the first press split by a redraw, as a post's last draws or the 10 s one can: it did nothing, so it is pressed again
+  assert.equal(await pressK(p, k, { between: (n) => (n === 1 ? p.ev('paintOverview()') : null) }), 2, 'pressed twice');
+  await p.until('the confirm', `${textK(k)} === 'Run every goal?'`);
+  assert.deepEqual(F.asks.get(A), [], 'one press of Run asks first: the confirm was not pressed');
 });
 
 // The hub can't post an owner action. Its Overview asks the project's dashboard, in its frame, and
@@ -180,10 +214,12 @@ test('the Overview in Chrome: Park by keyboard on a card, the machine switch\'s 
 
   // Park, by keyboard: two presses of the space bar on one button, across the redraw between them
   await p.ev(`${park('alpha')}.focus()`);
-  await p.key(' ');
+  const parkK = await p.ev(focusedK);
+  assert.ok(parkK, "alpha's Park has the keyboard");
+  await pressK(p, parkK);
   await page('the press asking to be confirmed', `document.activeElement?.textContent === 'Confirm park'`);
   assert.equal(mode(A), 'run', 'one press parks nothing');
-  await p.key(' ');
+  await pressK(p, parkK);
   await until(() => mode(A) === 'park', 'alpha parked');
   assert.equal(mode(B), 'run', 'and only alpha');
   // the card says so as soon as alpha's dashboard answers, not a hello later

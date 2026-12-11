@@ -32,7 +32,7 @@ const QUIET = 1500;
 // Wraps the fetch of the window at `at` (an expression, evaluated in a page of the dashboard's
 // origin): a POST to /api/fleet is recorded in that window's __fleetPosts (its body, parsed) and
 // answered with __fleetAnswer ({ status, body }, 200 {} unless the test sets it), never sent. Says
-// where that window is, whether it holds the dashboard's shell (#banner, in index.html and in the
+// where that window is, whether it holds the dashboard's shell (#inbox-btn, in index.html and in the
 // app's shell alike), and whether its parent is the top, so a test knows it wrapped the one it meant.
 const wrap = (at) => `(() => {
   const w = ${at};
@@ -53,7 +53,7 @@ const wrap = (at) => `(() => {
       return real.apply(this, arguments);
     };
   }
-  return { path: w.location.pathname, shell: !!w.document.getElementById('banner'), underTop: w.parent === w.top, framed: w.parent !== w };
+  return { path: w.location.pathname, shell: !!w.document.getElementById('inbox-btn'), underTop: w.parent === w.top, framed: w.parent !== w };
 })()`;
 
 describe('the hub-fleet ask in Chrome: who is heard, what is posted, what is answered', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 240000 }, () => {

@@ -49,7 +49,16 @@ export function tlPinsInto(box: Loose, pins: Loose, held: Loose) {
   }
 }
 // Before resolving, by either button: a question asked in the thread and still open stays in the Inbox (§10).
-export const tlOpenWarn = (t: Loose) => { const n = t.questions.filter((q: Loose) => q.status === 'open').length; return n ? `<div class="small err">${n} question${n > 1 ? 's' : ''} asked here ${n > 1 ? 'are' : 'is'} still open; ${n > 1 ? 'they stay' : 'it stays'} in the Inbox.</div>` : ''; };
+// Round 14 (AB F2, F3): a question that isn't open, as it is listed: a detail question's answer now (its
+// latest word, detail_outcome.fresh, never the first answer it replaced), and one closed unanswered said
+// so (closed unanswered, or set aside), never a bare "Done:"
+// Round 15 (AD3): "picked" is only for the owner's own pick; other words are theirs as said.
+export const qOwnPick = (a: Loose) => !(a.detail && a.status === 'answered') || (a.detail_outcome ? !!a.detail_outcome.picked : !a.said);
+export const qNowAnswer = (a: Loose) => { const o = a.detail_outcome ?? {}, now = (a.detail && a.status === 'answered' ? o.fresh ?? a.said : null) ?? a.answer; return qOwnPick(a) ? now : `You said: “${now ?? ''}”${o.pick ? `. Your pick: ${o.pick}` : ''}`; };
+export const qDoneWords = (a: Loose) => (a.detail_closed ? (a.detail_closed.from === 'parked' ? (a.detail_closed.let_go ? 'Set aside: its goal was let go' : 'Set aside while its goal is parked') : `Closed unanswered: went with ${a.detail_closed.went_with ?? a.recommendation ?? ''}`) : a.status === 'withdrawn' ? 'Withdrawn' : `${qOwnPick(a) ? 'Done: ' : ''}${qNowAnswer(a) ?? ''}${a.detail_outcome?.nothing ? `. Nothing changed: ${a.detail_outcome.nothing.why}` : ''}`);
+// the questions asked here still open in the Inbox: gone(q) is one the page lists as no longer open (a detail
+// question closed unanswered stays open in the thread's read, but has left the Inbox: AB F2)
+export const tlOpenWarn = (t: Loose, gone: (q: Loose) => boolean) => { const n = t.questions.filter((q: Loose) => q.status === 'open' && !gone(q)).length; return n ? `<div class="small err">${n} question${n > 1 ? 's' : ''} asked here ${n > 1 ? 'are' : 'is'} still open; ${n > 1 ? 'they stay' : 'it stays'} in the Inbox.</div>` : ''; };
 // An id for one real pointer event, the newest 20 kept: only a reply to one of these is a hit.
 export function tsMint(x: Loose, y: Loose) { const id = `h${++viewerState.TS.seq}`; viewerState.TS.minted.set(id, { x, y }); if (viewerState.TS.minted.size > 20) viewerState.TS.minted.delete(viewerState.TS.minted.keys().next().value); return id; }
 // An anchor the lens gave for a point, only when its box holds that point (a few pixels' slack for

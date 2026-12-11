@@ -1,5 +1,5 @@
 diff --git a/test/split-parity.test.mjs b/test/split-parity.test.mjs
-index 151a28d11cab07e61730178b7433bd36afb66e11..0e9dfbe3a54a82fa46790c5ff5b35d77c0c1c410 100644
+index 566214f0d60a2fcca4a00f57992fe2e1aa4194bb..de03ce5291386c0c4c1ead93094c5bc1e80c884e 100644
 --- a/test/split-parity.test.mjs
 +++ b/test/split-parity.test.mjs
 @@ -596,7 +596,9 @@ test('C42: first data opens a tab per load, navigates it to the page once, and e
@@ -11,5 +11,5 @@ index 151a28d11cab07e61730178b7433bd36afb66e11..0e9dfbe3a54a82fa46790c5ff5b35d77
 +  const appOut = path.join(root, 'docs/devteam/apps/dashboard');
 +  const today = await pageServer({ route: '/', html: fs.readFileSync(path.join(appOut, 'index.html')), out: appOut });
    t.after(() => today.close());
-   assert.equal(typeof await firstData(chrome, `${today.origin}/`, { loads: 2 }), 'number');
-   const q = await chrome.newPage();
+   // Page.close is answered before Chrome drops the tab from its list (on the box it is still listed up to
+   // 91 ms after the answer, kit-1452), so one read of the list races the tab's own close. The query tab

@@ -157,6 +157,8 @@ before(() => {
   // an incident's id (an unknown kind to the rule): written as the kit would, as ask refuses a name it can't find
   ids.qIncident = T.hand('supervisor', { type: 'question', kind: 'clarification', question: 'Is the incident over?', recommendation: 'yes', blocks: ['p-20261201-000000000-supervisor'] }, 1000);
   ids.qNothing = ask('Anything else?', []);
+  // a detail question on the superseded ticket waits on nothing and closes itself: never "withdraw" (#961 round 25)
+  ids.qDetail = T.sup(['ask', '--detail', '--ticket', 'ch-02-gone', '--question', 'Should the button read "Save"?', '--recommendation', 'Save', '--stake', '1', '--urgency', '1']).split('\n')[0].trim();
   snaps.before = snapshot();
   spy = gitShim(T);
   tick(spy.env);
@@ -180,7 +182,7 @@ test('the tick writes run/cache/untracked.json with first_seen per item, after o
 test('one fixture per kind is an item; its accounted-for twin is not', () => {
   const subjects = items().map((x) => x.subject);
   for (const s of ['branch:dev', 'worktree:scratch', 'pr:dev', `thread:${ids.stale}`, `question:${ids.qEnded}`]) assert.ok(subjects.includes(s), `${s} is an item: ${JSON.stringify(subjects)}`);
-  for (const s of ['branch:ticket/ch-01-live', `branch:session/${ids.twin}`, 'branch:plan/uw-plan', 'branch:main', 'branch:chore-rec', 'branch:chore-dropped', 'branch:chore-fleet-handoff', 'worktree:ch-01-live', 'worktree:responder', 'worktree:review-ch-01-live-0123abcd', 'worktree:records-ch-01-live', 'worktree:linked-x', `thread:${ids.choreRef}`, `thread:${ids.prRef}`, `thread:${ids.owed}`, `thread:${ids.note}`, `thread:${ids.fresh}`, 'pr:ticket/ch-01-live', 'pr:chore-unpr', `thread:${ids.twin}`, `question:${ids.qLive}`, `question:${ids.qIncident}`, `question:${ids.qNothing}`]) assert.ok(!subjects.includes(s), `${s} is accounted for`);
+  for (const s of ['branch:ticket/ch-01-live', `branch:session/${ids.twin}`, 'branch:plan/uw-plan', 'branch:main', 'branch:chore-rec', 'branch:chore-dropped', 'branch:chore-fleet-handoff', 'worktree:ch-01-live', 'worktree:responder', 'worktree:review-ch-01-live-0123abcd', 'worktree:records-ch-01-live', 'worktree:linked-x', `thread:${ids.choreRef}`, `thread:${ids.prRef}`, `thread:${ids.owed}`, `thread:${ids.note}`, `thread:${ids.fresh}`, 'pr:ticket/ch-01-live', 'pr:chore-unpr', `thread:${ids.twin}`, `question:${ids.qLive}`, `question:${ids.qIncident}`, `question:${ids.qNothing}`, `question:${ids.qDetail}`]) assert.ok(!subjects.includes(s), `${s} is accounted for`);
   assert.ok(subjects.includes('branch:chore-unrec') && item('branch:chore-unrec').chore === true, 'an open chore with no record is an item, marked chore');
   assert.ok(subjects.includes('pr:chore-dropped'), 'a dropped chore\'s open PR is an item');
   assert.ok(subjects.includes('branch:gone'), 'a branch on origin only is an item');

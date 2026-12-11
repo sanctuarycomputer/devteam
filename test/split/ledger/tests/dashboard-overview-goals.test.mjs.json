@@ -1,7 +1,7 @@
 {
   "file": "test/dashboard-overview-goals.test.mjs",
   "ticket": "kit-1131-dashboard-files-split-rest",
-  "sha256": "cbd4ce3fa0f71b8607699c449e593f1de41efc52ac9c3c9a9bfbb06ed220e6d0",
-  "source_sha256": "f8bbe098a6bdc03d5b176e316b68e940f2abd0e310dbaa27854bfbc39f341eca",
-  "note": "kit-1131-dashboard-files-split-rest: the tests left in dashboard-overview-goals.test.mjs after its split, cut from the tree's copy by the kit's own layout; no line of a test changed. Before: kit-1116-apps-port-kit-713: kit-1116: kit-713's hunk for this file (3f3d465a): the next question's card opened from its row before it is measured. Before: kit-1012: the hub half reads apps/hub/src: no copy of either shell block, and an import of the very file the index half reads. Before: kit-1110: kit-712's filter press (d5597321). Before: kit-1103: kit-711's hunk for this file (e20693e7): the correction's reason is a textarea (textarea[data-reason]); since kit-1131's split that line is in dashboard-overview-goals.peek."
+  "sha256": "dfdfa0292e5daa26c8399605ff2c80997578600d27f8ecc950d997b3d501aacd",
+  "source_sha256": "70cabeeeb15780f5211b39db7bf3c6a4b2fec5837ce720a579adc30a3619b47e",
+  "note": "PR #961 (operator/nonblocking-taste): the tree's copy gains the same goalBlock case as the source (a detail question holds nothing up). Before: kit-1131-dashboard-files-split-rest: the tests left in dashboard-overview-goals.test.mjs after its split, cut from the tree's copy by the kit's own layout; no line of a test changed. Before: kit-1116-apps-port-kit-713: kit-1116: kit-713's hunk for this file (3f3d465a): the next question's card opened from its row before it is measured. Before: kit-1012: the hub half reads apps/hub/src: no copy of either shell block, and an import of the very file the index half reads. Before: kit-1110: kit-712's filter press (d5597321). Before: kit-1103: kit-711's hunk for this file (e20693e7): the correction's reason is a textarea (textarea[data-reason]); since kit-1131's split that line is in dashboard-overview-goals.peek."
 }

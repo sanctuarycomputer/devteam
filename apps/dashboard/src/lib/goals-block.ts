@@ -6,7 +6,7 @@ type Loose = any;
 
 /* goal-block start */
 // How blocked a goal is: 'full' when every piece of its work waits on the owner (an open question with
-// no default, a hold, a blocked phase, or a planner waiting for a word), 'partial' when some does, null
+// no default that isn't a detail question, a hold, a blocked phase, or a planner waiting for a word), 'partial' when some does, null
 // otherwise. Uses nothing but its arguments.
 export function goalBlock(goal: Loose, data: Loose) {
   if (!goal || goal.status === 'met' || goal.status === 'abandoned') return null;
@@ -15,7 +15,8 @@ export function goalBlock(goal: Loose, data: Loose) {
   const feats = new Set((((data.ooda || {}).roadmap || {}).goals || []).filter((g: Loose) => g.id === goal.id).flatMap((g: Loose) => g.features || []));
   const live = (data.tickets || []).filter((t: Loose) => feats.has(t.feature) && !['merged', 'released', 'superseded'].includes(t.stage));
   const planners = (data.planners || []).filter((p: Loose) => (p.goals || []).includes(goal.id));
-  const asks = (data.questions || []).filter((q: Loose) => q.status === 'open' && q.default == null);
+  // a detail question (ask --detail) holds nothing up: the work ships with its recommendation
+  const asks = (data.questions || []).filter((q: Loose) => q.status === 'open' && q.default == null && !q.detail);
   const askIds = new Set(asks.map((q: Loose) => q.id));
   const named = new Set(asks.flatMap((q: Loose) => [...(q.blocks || []), ...(q.ticket ? [q.ticket] : [])]));
   const stuck = new Set(live.filter((t: Loose) => askIds.has(t.held_by) || t.held || t.phase === 'blocked' || named.has(t.id)).map((t: Loose) => t.id));
