@@ -35800,13 +35800,15 @@ function hasWorktreeSetup(name, [role]) {
 // Bring one back in a new window: 'relaunched', 'failed', 'gave-up', 'slot-held' (its setup found no
 // slot before the deadline: the attempt given back, tried next tick), or null when not due. --if-gone
 // refuses if the window has appeared meanwhile, which is not a failure: someone else got there first.
-function relaunchGone(name, launch, budget) {
+// fresh (kit-1486): its conversation began under another account than active (the tick read
+// launchAccount before the call), so it starts fresh with agent_command, never resumed onto the dialog
+function relaunchGone(name, launch, budget, active = null, fresh = false) {
   const now = Date.now();
   const verdict = claimRestart(name, budget, now);
   if (verdict !== 'go') return verdict;
   // before the child: its own "resumed …" act would read as a newer launch
   const launchedAt = lastLaunches().get(name)?.at;
-  const r = relaunchChild(launch, '--if-gone', budget);
+  const r = fresh ? relaunchChild(launch, ['--if-gone', '--fresh'], budget, { DEVTEAM_ACCOUNT_NOW: active, DEVTEAM_FRESH_WHY: 'began-under' }) : relaunchChild(launch, '--if-gone', budget);
   if (r.status === IF_GONE_LEFT) return 'left';
   if (r.status === setupSlots.SLOT_WAIT) { releaseRestart(name, now); return 'slot-held'; }
   const ok = r.status === 0;
@@ -35815,7 +35817,7 @@ function relaunchGone(name, launch, budget) {
   const down = fleetDownAt(Number.isFinite(launchedAt) ? new Date(launchedAt).toISOString() : null, Date.now());
   const iso = (t) => new Date(t).toISOString();
   const clause = down.unknown ? `; the fleet's down time is unknown: ${down.unknown}` : `; down ${down.seconds} s: from the last log line before this machine started (${iso(down.last)}) to the first after it (${iso(down.first)}); the machine started at ${iso(down.started)}, by ${down.by}`;
-  appendLog({ type: 'observation', source: 'pane', kind: 'session-relaunched', subject: name, detail: `${ok ? 'a session whose window was gone after the machine stopped was relaunched' : `a session whose window was gone could not be relaunched: ${why}`}${clause}`, detector: 'pane', source_key: `session-relaunched ${name} ${now}`, ...(down.unknown ? {} : { measure: { value: down.seconds, unit: 's' } }) });
+  appendLog({ type: 'observation', source: 'pane', kind: 'session-relaunched', subject: name, detail: `${ok ? `a session whose window was gone after the machine stopped was relaunched${fresh ? '; started fresh: its conversation began under another account' : ''}` : `a session whose window was gone could not be relaunched: ${why}`}${clause}`, detector: 'pane', source_key: `session-relaunched ${name} ${now}`, ...(down.unknown ? {} : { measure: { value: down.seconds, unit: 's' } }) });
   if (!ok) out(`could not relaunch ${name}: ${why}`);
   return ok ? 'relaunched' : 'failed';
 }
@@ -36053,11 +36055,12 @@ function wakeVerdict(name, launch, s = loadSettings()) {
 // report.why), 'gave-up', 'slot-held', 'left' (its window is there after all: someone resumed it
 // first), or null when not due. Its "resumed …" act is the record, and ends the suspend
 // (sessionSuspended); one woken with --force says so in that act.
-function wakeSuspended(name, launch, budget, force = false, report = {}) {
+function wakeSuspended(name, launch, budget, force = false, report = {}, active = null, fresh = false) {
   const now = Date.now();
   const verdict = claimRestart(name, budget, now);
   if (verdict !== 'go') return verdict;
-  const r = relaunchChild(launch, force ? ['--if-gone', '--force'] : '--if-gone', budget);
+  // fresh (kit-1486): as relaunchGone's
+  const r = relaunchChild(launch, ['--if-gone', ...(force ? ['--force'] : []), ...(fresh ? ['--fresh'] : [])], budget, fresh ? { DEVTEAM_ACCOUNT_NOW: active, DEVTEAM_FRESH_WHY: 'began-under' } : {});
   if (r.status === IF_GONE_LEFT) { releaseRestart(name, now); return 'left'; }
   if (r.status === setupSlots.SLOT_WAIT) { releaseRestart(name, now); return 'slot-held'; }
   if (r.status !== 0) {
@@ -41978,12 +41981,14 @@ function cmdAccountsTick() {
       const full = memoryFull(settings);
       const could = full ? budget(3) : 0;
       if (full) said = full;
-      const did = relaunchGone(name, launch, full ? 0 : budget(3, tries && tries < 3 && hasWorktreeSetup(name, launch) ? RESTART_CHILD_MS : RESTART_MIN_MS));
+      // read before the child, which rewrites the record (kit-1486)
+      const fresh = launchAccount.differs(name, state.active);
+      const did = relaunchGone(name, launch, full ? 0 : budget(3, tries && tries < 3 && hasWorktreeSetup(name, launch) ? RESTART_CHILD_MS : RESTART_MIN_MS), state.active, fresh);
       if (did === 'gave-up') state.restart_gave_up.push(name);
       else if (did === 'slot-held') state.slot_held += 1;
       else if (did) tries += 1;
       else if (could) state.memory_held += 1;
-      if (did === 'relaunched') { state.relaunched.push(name); out(`relaunched ${name}: its window was gone`); }
+      if (did === 'relaunched') { state.relaunched.push(name); out(`relaunched ${name}: its window was gone${fresh ? '; started fresh: its conversation began under another account' : ''}`); }
     }
     if (state.memory_held && state.memory_held !== before?.memory_held) out(`${plural(state.memory_held, 'gone session')} wait${state.memory_held === 1 ? 's' : ''} for room to relaunch: ${said.words}`);
   }
@@ -42010,14 +42015,15 @@ function cmdAccountsTick() {
       if (dropLiftedParkRulings(name, launch) && !heldPending(suspendedHeldKey(name))) continue;
       const v = wakeVerdict(name, launch, settings);
       const report = {};
-      const did = v.wait ? null : wakeSuspended(name, launch, budget(3, tries && tries < 3 && hasWorktreeSetup(name, launch) ? RESTART_CHILD_MS : RESTART_MIN_MS), v.force, report);
+      const fresh = launchAccount.differs(name, state.active);
+      const did = v.wait ? null : wakeSuspended(name, launch, budget(3, tries && tries < 3 && hasWorktreeSetup(name, launch) ? RESTART_CHILD_MS : RESTART_MIN_MS), v.force, report, state.active, fresh);
       if (v.wait) state.wake_waiting += 1;
       if (did === 'gave-up') state.restart_gave_up.push(name);
       else if (did === 'slot-held') state.slot_held += 1;
       else if (did && did !== 'left') tries += 1;
       if (did === 'failed') state.wake_refused[name] = report.why;
       else if (!['woken', 'left'].includes(did) && typeof refusedBefore[name] === 'string') state.wake_refused[name] = refusedBefore[name];
-      if (did === 'woken') { woken.push(name); out(`resumed ${name}: it was suspended and a line is held for it${v.force ? ', the park ruling its hold sent it (--force)' : ''}`); }
+      if (did === 'woken') { woken.push(name); out(`resumed ${name}: it was suspended and a line is held for it${v.force ? ', the park ruling its hold sent it (--force)' : ''}${fresh ? '; started fresh: its conversation began under another account' : ''}`); }
     }
     if (state.wake_waiting && state.wake_waiting !== before?.wake_waiting) out(`${plural(state.wake_waiting, 'suspended session')} with a line held wait${state.wake_waiting === 1 ? 's' : ''} to be resumed`);
   }
