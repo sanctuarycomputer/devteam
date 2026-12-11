@@ -57848,15 +57848,19 @@ function guardTunnel(client, head, sock) {
   for (const [a, b] of [[client, sock], [sock, client]]) { a.on('error', () => b.destroy()); a.on('close', () => b.destroy()); a.pipe(b); }
 }
 // { refuse: { rule, address?, range? } }, { fail: why } (a 502) or { address } to dial. lookup is
-// dns.lookup, called once for a name.
+// dns.lookup, called once for a name. A lookup that hasn't answered in 10 s is a failure of its own
+// (kit-1532): the request gets its 502 then, though the lookup itself can't be stopped and holds its
+// libuv thread until getaddrinfo returns.
 async function guardDecide(t, lookup) {
+  const LOOKUP_MS = 10000;
   const named = guardNameRule(t.name);
   if (named) return { refuse: { rule: named } };
   const literal = guardAddr(t.name);
   let addrs = literal ? [literal] : null;
   if (!addrs) {
-    let list;
-    try { list = await new Promise((resolve, reject) => lookup(t.name, { all: true, verbatim: true }, (e, l) => (e ? reject(e) : resolve(l)))); } catch (e) { return { fail: `no address for it (${e?.code ?? 'lookup failed'})` }; }
+    let list, timer;
+    const late = new Promise((resolve, reject) => { timer = setTimeout(() => reject({ code: 'timeout' }), LOOKUP_MS); timer.unref?.(); });
+    try { list = await Promise.race([new Promise((resolve, reject) => lookup(t.name, { all: true, verbatim: true }, (e, l) => (e ? reject(e) : resolve(l)))), late]); } catch (e) { return { fail: e?.code === 'timeout' ? 'no address for it (the lookup took over 10 s)' : `no address for it (${e?.code ?? 'lookup failed'})` }; } finally { clearTimeout(timer); }
     // before any rule or the test exception: none, or one it can't read, never reaches a dial
     if (!Array.isArray(list) || !list.length) return { fail: 'no address for it' };
     addrs = [];
