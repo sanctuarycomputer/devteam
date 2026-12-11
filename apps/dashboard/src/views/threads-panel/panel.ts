@@ -4,7 +4,11 @@
 // kit-1128: kit-715's lines (36c3fc12, index.html:10872-12298): the route's i (a question's view) in subjectHead, tlRoute,
 // thDraw, thGo, thRoute, thDecide, tlInPanel, thCurrent and thBack; feed.ts and question.ts are read only inside
 // functions.
+// kit-1469: kit-939's note rounds (5c67dd9b, index.html:13873-13908, 14980-15041, 15513): tsPins' round pins, the card
+// head's #tl-c-nr, tCounts counting a round once, thRow's one row per round, thListHtml's drawn rows, thOpenRow's
+// round card; thButton is a global, as the page's.
 import { SHELL_ROUTES } from '../../lib/shell-routes';
+import { expose } from '../../shared/compat';
 import { THREADS_KEY, TH_ID, TH_MARK, inInbox, settingRow, tButton, thAgo, thSeen, tlCursor, tlEl, tlHome, tlMark, tlOwn, tlVisible } from '../../lib/threads-panel-rules';
 import { escHtml, tabPanel, tabSelected, threadsTabs } from '../../shared/shell/shell';
 import { compoundBox } from '../attachments';
@@ -21,7 +25,7 @@ import { askDraw, tState, thAdopt, tlCard, tlDraftPrune, tlDraw, tlHeld, tlMarkR
 import { threadState } from '../thread/state';
 import { parseSettingView, parseSuggView, tFit, tFrameOn, tGoRoute, tKey, tLanded, tOverlay, tPendId, tPins, tSubjectAt, tWhere } from '../threads-core';
 import { threadsCoreState } from '../threads-core/state';
-import { avShowMe, tNoteState, tShot } from '../viewer';
+import { NR_NONE, NR_ORDER, avShowMe, nrFocus, nrKey, nrLead, nrOf, nrOpen, nrPin, nrRow, tNoteState, tShot } from '../viewer';
 import { viewerState } from '../viewer/state';
 import { artHref, dlink, glink, qlink, tlink, words } from '../words';
 import { threadsPanelState } from './state';
@@ -319,12 +323,17 @@ export function tsWatch() {
 // The stage's pins, in the frame's coordinates over it: one per subject on the page it shows.
 export function tsPins() {
   // none until this page's lens is ready: a point is only where the last page's pin was
-  const pins = !tsOn() || !viewerState.TS.ready ? [] : tPins(threadsPanelState.TL.threads).filter((g: Loose) => tFrameOn(g.subject, viewerState.TS)).map((g: Loose) => {
+  const groups = !tsOn() || !viewerState.TS.ready ? [] : tPins(threadsPanelState.TL.threads).filter((g: Loose) => tFrameOn(g.subject, viewerState.TS));
+  // an artifact note's pin (kit-939): its number in its round, the round in focus drawn as before and another muted
+  const last = (g: Loose) => threadsPanelState.TL.threads.find((t: Loose) => t.id === g.ids[g.ids.length - 1]);
+  const keys = new Set(groups.map((g: Loose) => nrKey(last(g))).filter(Boolean)), focus = keys.size ? nrFocus() : null;
+  const pins = groups.map((g: Loose) => {
     const r = tsRect(g.subject);
+    const nr = g.subject.kind === 'artifact' ? nrPin(last(g), keys, focus) : null;
     // a note with a session has a ring, one to check a check; a pin of several says the one that waits on the owner
     const states = threadsPanelState.TL.threads.filter((t: Loose) => g.ids.includes(t.id)).map(tNoteState);
     const note = g.subject.kind !== 'artifact' ? '' : (states as Loose).includes('check') ? ' check' : (states as Loose).includes('with') ? ' handed' : '';
-    return r && { id: g.ids[g.ids.length - 1], cls: `tl-pin${g.ids.includes(threadsPanelState.TL.open) ? ' on' : ''}${note}`, left: `${Math.round(r.fx - 11)}px`, top: `${Math.round(r.fy - 11)}px`, label: `Thread ${g.n}${g.ids.length > 1 ? `, and ${g.ids.length - 1} more on this` : ''}`, html: `${g.n}${g.ids.length > 1 ? `<sup>${g.ids.length}</sup>` : ''}` };
+    return r && { id: g.ids[g.ids.length - 1], cls: `tl-pin${g.ids.includes(threadsPanelState.TL.open) ? ' on' : ''}${note}${nr?.muted ? ' nr-muted' : ''}`, left: `${Math.round(r.fx - 11)}px`, top: `${Math.round(r.fy - 11)}px`, label: `${nr ? nr.label : `Thread ${g.n}`}${g.ids.length > 1 ? `, and ${g.ids.length - 1} more on this` : ''}`, html: `${nr ? nr.html : g.n}${g.ids.length > 1 ? `<sup>${g.ids.length}</sup>` : ''}` };
   }).filter(Boolean);
   // a stage pin pressed or focused is kept through a redraw as a page pin is (tlHeld): the press is
   // recorded for it too (the layer's pointerdown), though it sits on the stage, outside #tl
@@ -340,7 +349,7 @@ export function tArtFpNow(s: Loose) {
 }
 // The card: its head, then the chat, then the bar at its foot (kit-714): the bar's head (the state line, Resolve or
 // Reopen at its top right), the resolve side (#tl-c-ready) or the reply box, and the error line both sides share.
-export const tlCardFrame = () => `<div class="tl-head"><span class="tl-title" id="tl-c-title"></span><span class="grow"></span><button type="button" class="ghost" data-tl-close aria-label="Close">×</button></div>
+export const tlCardFrame = () => `<div class="tl-head"><button type="button" class="linkish" id="tl-c-nr" hidden></button><span class="tl-title" id="tl-c-title"></span><span class="grow"></span><button type="button" class="ghost" data-tl-close aria-label="Close">×</button></div>
   <div id="tl-c-ask"></div><div id="tl-c-ctx"></div><div class="tl-turns" id="tl-c-turns"></div>
   <div class="tl-compose tl-bar" id="tl-c-bar"><div class="tl-bar-h"><div class="tl-st small muted"><span id="tl-c-state" role="status" aria-live="polite"></span></div><span id="tl-c-prop" class="tl-prop" hidden>An outcome is proposed</span><span id="tl-c-acts"></span></div><div id="tl-c-ready"></div><div class="tl-reply">${compoundBox({ key: '', field: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>', button: '<button type="button" data-tl-send>Send</button>' })}</div><div class="row-inline"><span class="small dim" id="tl-c-bytes"></span><span class="grow"></span><span class="err" id="e-tl"></span></div></div>`;
 // The subject as one tight line (an icon, its name, where it is), opening to what was captured.
@@ -444,7 +453,16 @@ export async function tlOpen(id: Loose, go: Loose = true) {
 export const tHad = (t: Loose, text: Loose) => t.turns.filter((u: Loose) => u.by === 'owner' && u.text === text && !u.pending).length + threadsPanelState.TL.pend.filter((x: Loose) => !x.confirmed && x.turn?.text === text && tPendId(x) === t.id).length;
 export function tCounts(threads: Loose) {
   const c = { open: 0, you: 0, ready: 0, wait: 0, with: 0 };
-  for (const t of threads) if (t.status === 'open') { c.open++; c[tState(t)]++; }
+  // an artifact note's round counts once (kit-939, kit-938's rule): its most pressing state, ready over you over wait over with
+  const rounds = new Map();
+  for (const t of threads) {
+    if (t.status !== 'open') continue;
+    const k = nrKey(t), s = tState(t);
+    if (!k) { c.open++; (c as Loose)[s]++; continue; }
+    const was = rounds.get(k);
+    if (!was || NR_ORDER[s] < NR_ORDER[was]) rounds.set(k, s);
+  }
+  for (const s of rounds.values()) { c.open++; (c as Loose)[s]++; }
   return c;
 }
 // An item subject no longer drawn anywhere, or a Settings or Efficiency row that isn't.
@@ -454,6 +472,10 @@ export const thGone = (t: Loose) => (t.subject?.kind === 'item' && !tlHome(t.sub
 // feedThread's), also its key, the kind "Thread", one line under the title (ask: the blue "Asks you" line), an open
 // ask's thread marked the owner's move; a resolved one has no mark, as without it.
 export function thRow(t: Loose, nums: Loose, feed: { st?: ReturnType<typeof tState>; line?: string; ask?: boolean } | null = null) {
+  // an artifact note (kit-939): its round's one row, in every list, drawn for the note that stands for it; nothing for
+  // the others (NR_NONE, which feedRows leaves out)
+  const nr = nrKey(t) ? nrOf(t) : null;
+  if (nr) { const lead = nrLead(nr, t.status); return lead?.id === t.id ? nrRow(nr, lead, feed) : NR_NONE; }
   const st = t.status === 'open' ? (feed?.st ?? tState(t)) : null;
   const [cls, mw] = (st ? TH_MARK[st] : []) as Loose;
   const note = t.subject?.kind === 'artifact' && typeof tNoteState === 'function' ? tNoteState(t) : null;
@@ -483,8 +505,10 @@ export function thListHtml() {
     ? threadsPanelState.TL.threads.filter((t: Loose) => t.status === 'resolved').sort((a: Loose, b: Loose) => (b.resolved_at || '').localeCompare(a.resolved_at || '')).slice(0, 50)
     : threadsPanelState.TL.threads.filter((t: Loose) => t.status === 'open').sort((a: Loose, b: Loose) => b.activity_at.localeCompare(a.activity_at));
   const nums = new Map(tPins(threadsPanelState.TL.threads).flatMap((g: Loose) => g.ids.map((id: Loose) => [id, g.n])));
+  // a round's other notes draw nothing (NR_NONE): a list of only those is empty
+  const drawn = rows.map((t: Loose) => thRow(t, nums));
   const body = !threadsPanelState.TL.have ? '<p class="empty">Reading the threads…</p>'
-    : rows.length ? `<ul class="thread-list" id="tl-list">${rows.map((t: Loose) => thRow(t, nums)).join('')}</ul>`
+    : drawn.some((h: Loose) => h !== NR_NONE) ? `<ul class="thread-list" id="tl-list">${drawn.join('')}</ul>`
     : empty('None');
   return `<div id="ask-threads"></div>${body}`;
 }
@@ -875,6 +899,9 @@ export function thBack() {
 export function thOpenRow(id: Loose) {
   const t = threadsPanelState.TL.threads.find((x: Loose) => x.id === id);
   if (!t) return;
+  // a round's row (kit-939): the round's card, never the note's own
+  // (not on /view/, which has no stage for it: there the row opens its lead's own card)
+  if (!viewer() && nrKey(t) && document.querySelector(`#tl-list [data-nr-row][data-tl-open="${CSS.escape(id)}"]`)) return void nrOpen(nrKey(t));
   // the feed's place, for Back (kit-713), and th the filter's value
   if (tlInPanel(t)) { FEED.back = { filter: threadState.TH.th, scroll: $('th-body')?.scrollTop ?? 0, key: `thread:${id}` }; return void thGo({ th: threadState.TH.th || 'inbox', t: id, focus: true }); }
   const s = t.subject;
@@ -965,3 +992,5 @@ export function inboxPaneHtml() {
 }
 // index.html's top-level `let INBOX_AT` (index.html:10341), read by test/dashboard-inbox-panel.test.mjs
 if (typeof window !== 'undefined') Object.defineProperty(window, 'INBOX_AT', { get: () => INBOX_AT, set: (v: any) => { INBOX_AT = v; }, configurable: false });
+// kit-1469: kit-939's tests call thButton as index.html's top-level function
+expose('thButton', thButton);

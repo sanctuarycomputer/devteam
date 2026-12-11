@@ -125,7 +125,7 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
     await still(async () => {
       await p.click(`#tl-c-bar #t-qa-${Q} button[data-answer="${Q}"]`);
       await soon(`[...document.querySelectorAll('#tl-c-turns .tl-turn.qa')].some((c) => /You picked: Yes/.test(c.textContent))`, 'the thread copy marked answered at once');
-      await soon(`document.getElementById('q-${Q}')?.classList.contains('done') && document.getElementById('q-${Q}').textContent.includes('Yes')`, 'the Inbox copy marked answered at once');
+      await soon(`!document.getElementById('q-${Q}')`, 'the Inbox copy gone at once');
     });
     const q = await until(() => { const x = JSON.parse(F.owner(['questions', '--id', Q, '--json']))[0]; return x.status === 'answered' && x; }, 'the answer');
     assert.deepEqual([q.answer, q.channel], ['Yes', 'dashboard']);

@@ -81,13 +81,14 @@ test('presses: the page answers before the server, and a refusal puts it back', 
     await hold();
     await still(() => p.click(`${'#questions'} [data-qcard="${Q1}"] input[data-pick][value="Left"]`));
     await still(() => p.click(`#questions [data-qcard="${Q1}"] [data-answer]`));
-    await soon(`/Answered: Left/.test(${card(Q1)}?.textContent ?? '')`, 'drawn while the post is held');
+    await soon(`!${card(Q1)}`, 'the card gone while the post is held');
     assert.equal(await p.ev('SAVING > 0'), true, 'the page counts the save in flight (no sidebar line says it)');
     assert.equal(answeredOnServer(Q1), false, 'and the server has not got it yet');
     await polls(2);
-    assert.match(await p.ev(`${card(Q1)}?.textContent ?? 'gone'`), /Answered: Left|gone/, 'a refresh mid-press keeps it answered');
+    assert.equal(await p.ev(`${card(Q1)}?.textContent ?? 'gone'`), 'gone', 'a refresh mid-press keeps it answered (gone)');
     await letGo();
     await until(() => answeredOnServer(Q1), 'the answer in the log');
+    await soon(`/Answered: Left/.test(document.getElementById('toasts')?.textContent ?? '')`, 'the Answered toast once the post is through');
     await soon('SAVING === 0', 'saving done');
   });
 
@@ -110,7 +111,7 @@ test('presses: the page answers before the server, and a refusal puts it back', 
       await soon(`document.querySelector('#questions [data-qcard="${Q2}"] textarea[data-q]')?.value === 'not this week'`, 'the note typed');
       await hold();
       await p.click(`#questions [data-qcard="${Q2}"] [data-answer]`);
-      await soon(`/Answered: No — not this week/.test(${card(Q2)}?.textContent ?? '')`, 'the card answered while the post is held');
+      await soon(`!${card(Q2)}`, 'the card gone while the post is held');
       dt(['withdraw', Q2, '--reason', 'moot'], SUP);
       await letGo();
       await soon(`/^Not saved:/.test(flashState().list().find((x) => x.key === 'press:q:${Q2}')?.text ?? '')`, 'the refusal, on the card');
@@ -305,6 +306,10 @@ test('an answer posts the pick and the words on the first press, with no which-c
   });
 
   await t.test("a thread's copy: words with no pick posted at once, no step on either copy", async () => {
+    // kit-734: the last answer's toast ("Answered: …", up to 440 px) sits where its Answer was pressed, under the parked
+    // pointer, which holds it (flash@1's hover); the pointer moved off and the toast gone, nothing covers this press
+    await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+    await soon(`!document.querySelector('#toasts .toast')`, "the last answer's toast gone");
     await p.ev(`(() => { const q = DATA.questions.find((x) => x.id === '${D4}'); const d = document.createElement('div'); d.dataset.testCopy = ''; d.innerHTML = questionCard(q, DATA.ooda, {}, true); $('tl').appendChild(d); })()`);
     try {
       await write(`#t-q-${D4} textarea[data-q]`, 'fine');
