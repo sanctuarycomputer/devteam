@@ -17421,7 +17421,7 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = 
   let had = isSpot(t.subject) ? 1 : 0;
   ts.forEach((u, i) => { if (turns[i].spot) had++; else if (turns[i].by === 'owner' && posInt(u.on) && u.on <= had) turns[i].on = u.on; });
   const spots = viewSpots({ subject: t.subject, turns });
-  const pinHands = t.updates.filter((u) => handOk(u) && Array.isArray(u.handed.pins)).map((u) => ({ to: u.handed.to, at: u.at, pins: u.handed.pins.filter(posInt) }));
+  const pinHands = t.updates.filter((u) => handOk(u) && Array.isArray(u.handed.pins)).map((u) => ({ to: u.handed.to, at: u.at, pins: u.handed.pins.filter(posInt) })).filter((h) => h.pins.length);
   const pinUnready = t.updates.filter((u) => u.by === 'supervisor' && isObj(u.unready) && typeof u.unready.reason === 'string' && posInt(u.unready.pin));
   const pinAccepts = t.updates.filter((u) => u.by === 'owner' && isObj(u.accepted) && posInt(u.accepted.pin) && typeof u.accepted.at === 'string');
   const reopens = t.updates.filter((u) => u.by === 'owner' && u.status === 'open').map((u) => u.at);

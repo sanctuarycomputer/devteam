@@ -234,6 +234,16 @@ test('V3: a notes thread\'s view holds nothing that reads a clock: its keys are 
   });
 }));
 
+test('V4: a hand-edited handed line naming no pin the thread has hides no hand-over', fresh(() => {
+  // n02 (handed, not picked up), then an owner set line no writer can append (pins [0]), as a hand edit
+  // leaves it: the views read it, and it is no pin's hand-over, so n02's thread reads as it did
+  withCases(['n02-handed-no-pickup'], () => {
+    const T = expected('n02-handed-no-pickup').thread;
+    fs.appendFileSync(path.join(F.logDir, 'owner-2026-12.jsonl'), `${JSON.stringify({ v: 1, id: T, type: 'thread', op: 'set', handed: { to: 'plan-pricing', at: '2026-12-11T10:12:02.000Z', pins: [0] }, at: '2026-12-11T10:12:02.000Z', by: 'owner', channel: 'cli' })}\n`);
+    sameView('n02-handed-no-pickup', views().find((x) => x.id === T));
+  });
+}));
+
 test("C1: hello's thread counts count a notes thread once", fresh(() => {
   for (const f of CASES) withCases([f], () => assert.deepEqual(JSON.parse(F.owner(['hello', '--json'])).threads, expected(f).counts, `${f}: ${expected(f).about}`));
 }));
