@@ -15854,6 +15854,9 @@ function askLine({ thread, about, reask } = {}) {
     if (!recommendation.trim()) die('--detail needs --recommendation: the detail the work ships with until the owner answers');
     if (def !== null || flags['no-default'] !== undefined) die('--detail takes no --default or --no-default: nothing waits on it, and the work ships with the recommendation');
   }
+  // an owner-action takes no --recommendation (kit-1085): its card offers only Done and Can't right now,
+  // so a recommendation means the owner has something to choose, and that is a decision
+  if (kind === 'owner-action' && flags.recommendation !== undefined) die(`an owner-action question takes no --recommendation: its card offers only Done and Can't right now, so a recommendation means the owner has something to choose. A "May …?" permission question is --kind owner-decision, with its choices and --recommendation; an act's steps go in --context (supervisor.md §6, Owner actions)`);
   const wantsDefault = !detail && !silenceNeverYes && (kind === 'clarification' ? !onLadder || rungNow >= 2 : kind === 'owner-decision' && onLadder && rungNow >= 2);
   if (wantsDefault && def === null && !noDefault) die(`${kind === 'clarification' ? 'a clarification' : `${cls}${scope ? ` (${scope})` : ''} is on rung ${rungNow} (${RUNG[rungNow]}), so this question`} needs --default: the choice you would act on if the owner hasn't answered by the deadline, so the work goes on. If silence can't be a yes here, say why: --no-default "<why it can't go ahead without the owner>" (supervisor.md §6)`);
   if (noDefault && !wantsDefault) { warn('--no-default is for a question that would otherwise need a --default; this one doesn\'t, so it is left off'); noDefault = undefined; }

@@ -110,7 +110,7 @@ test('answers: a refusal stays on its card, and a moved link disables Answer', {
   const soon = soonIn(p, 15000, () => dash.out());
   const polls = async (n = 2) => { const at = await p.ev('window.__polls'); await soon(`window.__polls >= ${at + n}`, `${n} polls`); };
   const card = (q) => `document.querySelector('#questions [data-qcard="${q}"]')`;
-  const refusedLine = (q) => `${card(q)}?.querySelector('[data-refused]')?.textContent ?? ''`;
+  const refusedLine = (q) => `flashState().list().find((x) => x.key === 'press:q:${q}')?.text ?? ''`;
   const answerPosts = (q) => p.ev(`window.__posts.filter((x) => x.url === '/api/answer' && JSON.parse(x.body).id === ${JSON.stringify(q)}).length`);
   await soon(`!!${card(Q1)} && !!${card(Q2)}`, 'the question cards');
   // #questions opens the panel's Inbox tab (kit-100): a click takes a box's centre once, so the panel's slide ends first
@@ -140,16 +140,16 @@ test('answers: a refusal stays on its card, and a moved link disables Answer', {
     assert.equal(await p.ev(`${card(Q1)}.querySelector('input[data-pick][value="No"]').checked`), true, 'the pick still chosen');
     assert.equal(await p.ev(`${card(Q1)}.querySelector('textarea[data-q]').value`), 'not this week', 'the note still in its box');
     // (kit-713: the card is open in the panel; press its button once it is at rest)
-    const dis = `#questions [data-qcard="${Q1}"] [data-dismiss-refused]`;
+    const dis = `[data-key="press:q:${Q1}"] [data-fl="x"]`;
     await soon(`(() => { const e = document.querySelector('${dis}'); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__disAt; window.__disAt = k; return was === k; })()`, 'Dismiss at rest');
-    await p.click(`#questions [data-qcard="${Q1}"] [data-dismiss-refused]`);
-    try { await soon(`document.querySelectorAll('[data-qcard="${Q1}"] [data-refused]').length === 0`, 'dismissed, on every copy'); } catch (e) {
+    await p.click(dis);
+    try { await soon(`!flashState().list().some((x) => x.key === 'press:q:${Q1}')`, 'dismissed'); } catch (e) {
       // what the page held when the dismiss didn't land: each copy, its refusal and button, and the press point
       e.message += `; state: ${await p.ev(`JSON.stringify({ hash: location.hash, copies: [...document.querySelectorAll('[data-qcard="${Q1}"]')].map((c) => ({ in: c.parentElement?.id, hidden: c.hidden || !c.getClientRects().length, refused: !!c.querySelector('[data-refused]'), dismiss: !!c.querySelector('[data-dismiss-refused]') })), ae: document.activeElement?.tagName + '.' + (document.activeElement?.className || ''), posts: window.__posts.slice(-3).map((x) => x.url) })`)}`;
       throw e;
     }
     await polls(2);
-    assert.equal(await p.ev(`document.querySelectorAll('[data-qcard="${Q1}"] [data-refused]').length`), 0, 'still gone after redraws');
+    assert.equal(await p.ev(`flashState().list().some((x) => x.key === 'press:q:${Q1}')`), false, 'still gone after redraws');
     assert.equal(await p.ev(`${card(Q1)}.querySelector('textarea[data-q]').value`), 'not this week', 'the note kept after dismissing');
   });
 
