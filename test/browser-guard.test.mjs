@@ -604,3 +604,123 @@ test('a site\'s odd answer, a client that leaves early, a chunked body, an origi
     for (const s of [odd1, odd2, counter, echo]) await new Promise((r) => { s.close(() => r()); s.closeAllConnections?.(); });
   }
 });
+
+// kit-913: the walls of both Chromes the kit opens on a page it doesn't trust come from one list. The
+// daemon's (browserChromeArgs) and the note picture's (shotChromeArgs) flags are cut from the kit's
+// source with the list and run here, so no Chrome is needed. Spec: tickets/kit-913-shared-webrtc-walls
+// (home), W1 to W3.
+const WALL_SRC = fs.readFileSync(KIT, 'utf8');
+// One top-level declaration's text: a const's one line, or a function to its lone closing brace.
+function wallCut(decl) {
+  const at = WALL_SRC.indexOf(`\n${decl}`);
+  assert.ok(at >= 0, `${decl} is in the kit`);
+  const end = /^(?:async )?function /.test(decl) ? WALL_SRC.indexOf('\n}\n', at + 1) + 2 : WALL_SRC.indexOf('\n', at + 1);
+  return WALL_SRC.slice(at + 1, end);
+}
+const WALL_LIST = ['const CHROME_WALL_FLAGS =', 'const CHROME_WALL_FEATURES ='];
+const WALL_USE = ['const chromeDisableFeatures =', 'function browserChromeArgs(', 'function shotChromeArgs('];
+// The two builders over the kit's list, or over `list` ({ flags, features }) put in its place, run
+// with `proc` as their process (an environment of their own).
+function wallKit(list, proc = process) {
+  const head = list ? `const CHROME_WALL_FLAGS = ${JSON.stringify(list.flags)};\nconst CHROME_WALL_FEATURES = ${JSON.stringify(list.features)};` : WALL_LIST.map(wallCut).join('\n');
+  return new Function('process', `${head}\n${WALL_USE.map(wallCut).join('\n')}\nreturn { flags: CHROME_WALL_FLAGS, features: CHROME_WALL_FEATURES, chromeDisableFeatures, browserChromeArgs, shotChromeArgs };`)(proc);
+}
+// Every way each Chrome is launched: the daemon headed or not, with a public URL or not, on Linux or
+// macOS, with a user agent or none, first or as the retry without the sandbox (a public URL unset is
+// undefined, as the launch passes it); the picture with the
+// sandbox or without, with extra flags or none.
+const DAEMONS = [true, false].flatMap((headed) => [undefined, '', 'https://box.example'].flatMap((publicUrl) => ['linux', 'darwin'].flatMap((platform) => ['UA/1', null].flatMap((ua) => [false, true].map((noSandbox) => ({ profile: '/p', port: 4321, headed, publicUrl, platform, ua, noSandbox }))))));
+const SHOTS = [false, true].flatMap((noSandbox) => [[], ['--proxy-server=http://127.0.0.1:9', '--x']].map((extraArgs) => ({ profile: '/p', extraArgs, noSandbox })));
+const launches = (k) => [...DAEMONS.map((o) => ['daemon', o, k.browserChromeArgs(o)]), ...SHOTS.map((o) => ['picture', o, k.shotChromeArgs(o)])];
+// Each wall in a launch: every flag, and every feature in its one --disable-features.
+function wallsIn(argv, { flags, features }, what) {
+  for (const f of flags) assert.ok(argv.includes(f), `${what} leaves out ${f}: ${argv.join(' ')}`);
+  const off = argv.filter((x) => x.startsWith('--disable-features='));
+  assert.equal(off.length, 1, `${what} has one --disable-features: ${argv.join(' ')}`);
+  const names = off[0].slice('--disable-features='.length).split(',');
+  for (const f of features) assert.ok(names.includes(f), `${what} leaves out the feature ${f}: ${off[0]}`);
+  wallsOnce(argv, { flags, features }, what);
+}
+// No later flag undoes a wall: Chrome keeps the last value of a switch, so each wall's switch is in the
+// launch once, as the wall; no --enable-<x> follows a --disable-<x> wall, and no --enable-features names
+// a wall feature.
+function wallsOnce(argv, { flags, features }, what) {
+  for (const f of flags) {
+    const sw = f.split('=')[0];
+    assert.deepEqual(argv.filter((x) => x === sw || x.startsWith(`${sw}=`)), [f], `${what}: ${sw} once, as the wall: ${argv.join(' ')}`);
+    if (sw.startsWith('--disable-')) assert.ok(!argv.some((x) => x === `--enable-${sw.slice(10)}` || x.startsWith(`--enable-${sw.slice(10)}=`)), `${what}: nothing turns ${sw} back on: ${argv.join(' ')}`);
+  }
+  const on = argv.filter((x) => x.startsWith('--enable-features=')).flatMap((x) => x.slice(18).split(','));
+  for (const f of features) assert.ok(!on.includes(f), `${what}: --enable-features turns ${f} back on: ${argv.join(' ')}`);
+}
+
+test('W1 both launches carry every wall of the one list', () => {
+  const k = wallKit();
+  assert.deepEqual(k.flags, ['--webrtc-ip-handling-policy=disable_non_proxied_udp', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--disable-quic'], 'the list\'s flags');
+  assert.deepEqual(k.features, ['WebRtcHideLocalIpsWithMdns', 'MediaRouter'], 'the list\'s features');
+  assert.ok(Object.isFrozen(k.flags) && Object.isFrozen(k.features), 'the list is frozen: no launch changes it for the next');
+  for (const [who, o, argv] of launches(k)) wallsIn(argv, k, `the ${who}'s Chrome (${JSON.stringify(o)})`);
+});
+
+test('W2 both launchers read the same list, and spell no wall of their own', () => {
+  // a wall added to the list reaches both Chromes; one taken out of it leaves both
+  const k = wallKit({ flags: ['--kit-913-wall'], features: ['Kit913Wall'] });
+  for (const [who, o, argv] of launches(k)) {
+    wallsIn(argv, k, `the ${who}'s Chrome (${JSON.stringify(o)})`);
+    for (const x of ['webrtc-ip-handling-policy', 'disable-quic', 'WebRtcHideLocalIpsWithMdns', 'MediaRouter']) assert.ok(!argv.join(' ').includes(x), `the ${who}'s Chrome spells ${x} itself: ${argv.join(' ')}`);
+  }
+  // each wall is written once in the kit, in the list, and each launch spawns its builder's flags
+  for (const x of ['webrtc-ip-handling-policy', "'--disable-quic'", "'WebRtcHideLocalIpsWithMdns'", "'MediaRouter'", '--disable-features=']) assert.equal(WALL_SRC.split(x).length - 1, 1, `${x} written once in the kit`);
+  // each builder's name is in the kit twice, at its declaration and in its launcher's spawn: nothing
+  // reassigns or wraps it
+  for (const name of ['browserChromeArgs', 'shotChromeArgs']) assert.equal(WALL_SRC.match(new RegExp(`\\b${name}\\b`, 'g'))?.length, 2, `${name} named twice in the kit`);
+  // each launcher has one spawn, and it spawns its builder's flags as they are, on every launch
+  const fn = (name) => wallCut(`async function ${name}(`);
+  for (const [name, call] of [['browserLaunchChrome', 'spawn(ctx.bin, browserChromeArgs({ profile: ctx.profile, port: ctx.guard.port, headed, ua: ctx.ua, noSandbox: tries > 0, publicUrl: process.env.DEVTEAM_PUBLIC_URL }), {'], ['shotLaunch', 'spawn(bin, shotChromeArgs({ profile, extraArgs, noSandbox }), {']]) {
+    assert.equal(fn(name).split('spawn(').length - 1, 1, `${name} has one spawn`);
+    assert.ok(fn(name).includes(call), `${name} spawns ${call}`);
+    assert.equal(fn(name).split('ChromeArgs(').length - 1, 1, `${name} calls its builder once`);
+    assert.ok(!/CHROME_WALL_|chromeDisableFeatures/.test(fn(name)), `${name} leaves the list to its builder`);
+    // and starts no other process: Chrome's binary goes only to its builder's spawn (and the daemon's
+    // --version read, browserUserAgent)
+    assert.deepEqual(fn(name).match(/\b(?:execFile|execFileSync|execSync|exec|spawnSync|fork|spawn|Worker)\s*\(/g), ['spawn('], `${name} starts one process, its Chrome`);
+    assert.equal(fn(name).match(name === 'shotLaunch' ? /(?<![.\w])bin\b/g : /\bctx\.bin\b/g)?.length, 2, `${name} hands Chrome's binary only to its spawn`);
+  }
+});
+
+// main's launch lines before kit-913 (9f0f5fcf), the inputs as the builders take them; the daemon's
+// ends as main's spawn ended it (a retry's --no-sandbox, then the page).
+const mainDaemon = ({ profile, port, headed, ua, publicUrl, platform, noSandbox }) => [
+  ...(headed && !publicUrl ? [] : ['--headless=new']), `--user-data-dir=${profile}`, '--remote-debugging-pipe',
+  `--proxy-server=127.0.0.1:${port}`, '--proxy-bypass-list=<-loopback>', '--disable-quic',
+  '--webrtc-ip-handling-policy=disable_non_proxied_udp', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--disable-features=WebRtcHideLocalIpsWithMdns',
+  '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-component-update', '--disable-background-networking', '--disable-sync',
+  ...(platform === 'linux' ? ['--password-store=basic'] : []), ...(ua ? [`--user-agent=${ua}`] : []),
+  ...(noSandbox ? ['--no-sandbox'] : []), 'about:blank',
+];
+const mainShot = ({ profile, extraArgs, noSandbox }) => [
+  '--headless=new', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check',
+  '--disable-extensions', '--disable-component-update', '--disable-background-networking', '--disable-sync', '--hide-scrollbars',
+  '--disable-features=IsolateSandboxedIframes,WebRtcHideLocalIpsWithMdns,MediaRouter',
+  '--disable-breakpad', '--disable-crash-reporter',
+  '--renderer-process-limit=2', '--js-flags=--max-old-space-size=256', '--webrtc-ip-handling-policy=disable_non_proxied_udp', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--disable-quic',
+  ...extraArgs, ...(noSandbox ? ['--no-sandbox'] : []), 'about:blank',
+];
+
+test('W3 each Chrome\'s other flags are main\'s; the daemon\'s walls only tighten', () => {
+  const k = wallKit();
+  const walls = (x) => k.flags.includes(x) || x.startsWith('--disable-features=');
+  const features = (argv) => argv.find((x) => x.startsWith('--disable-features=')).slice(19).split(',');
+  for (const o of DAEMONS) {
+    const now = k.browserChromeArgs(o), was = mainDaemon(o);
+    assert.deepEqual(now.filter((x) => !walls(x)), was.filter((x) => !walls(x)), `the daemon's other flags, in order (${JSON.stringify(o)})`);
+    for (const x of was.filter((y) => !y.startsWith('--disable-features='))) assert.ok(now.includes(x), `the daemon keeps ${x}`);
+    for (const f of features(was)) assert.ok(features(now).includes(f), `the daemon keeps the feature ${f} off`);
+    assert.deepEqual(features(now), ['WebRtcHideLocalIpsWithMdns', 'MediaRouter'], 'the daemon gains MediaRouter off, and only that');
+  }
+  for (const o of SHOTS) assert.deepEqual(k.shotChromeArgs(o), mainShot(o), `the picture's flags are main's, byte for byte (${JSON.stringify(o)})`);
+  // the builders read no environment: a box's public URL in it changes no launch the inputs don't name
+  const bare = wallKit(undefined, { env: {}, platform: process.platform }), box = wallKit(undefined, { env: { DEVTEAM_PUBLIC_URL: 'https://box.example' }, platform: process.platform });
+  for (const o of DAEMONS) assert.deepEqual(box.browserChromeArgs(o), bare.browserChromeArgs(o), `the daemon's flags with DEVTEAM_PUBLIC_URL set (${JSON.stringify(o)})`);
+  for (const o of SHOTS) assert.deepEqual(box.shotChromeArgs(o), bare.shotChromeArgs(o), `the picture's flags with DEVTEAM_PUBLIC_URL set (${JSON.stringify(o)})`);
+});
