@@ -79,7 +79,9 @@ test('the Inbox in the panel (part 7 of 9: every control: q1 to q3)', { skip: SK
       .catch(async (e) => assert.fail(`${e.message}: ${JSON.stringify(await p.ev(`[window.__staleN, ${COUNTS}]`))}`));
     await p.ev(FRAMES);
     // q1 gone, the terminal's prompt still up: q 7 (five questions, the review and the prompt), .tt and the title 9
-    assert.deepEqual(await p.ev(COUNTS), ['7', '9', '9'], 'the tab says q, 7; .tt and the title say 9');
+    // kit-734: q1's card leaves at the press, so its going no longer says a read was drawn: the counts are waited for
+    await soon(`RAW.questions.some((q) => q.id === '${q1}') && JSON.stringify(${COUNTS}) === '["7","9","9"]'`, 'the tab says q, 7; .tt and the title say 9, with q1 still open in the data')
+      .catch(async (e) => assert.fail(`${e.message}: ${JSON.stringify(await p.ev(COUNTS))}`));
     await p.ev('window.__stale = false; void 0');
     await gone(q1);
     // one redraw after the data says q1 is answered: Q's subject is no longer in the Inbox, so no pin of Q's in the panel
