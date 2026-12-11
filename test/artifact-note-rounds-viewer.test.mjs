@@ -262,7 +262,7 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     await V.soon(`${says}.length === 1 && SAVING === 0 && document.querySelector('${box}')?.value === ${J(words)}`, 'setup: the first Send failed, its words back in the box');
     const why = 'Not saved: could not send: Failed to fetch';
     await V.settle(`${text('#e-nr')} === ${J(why)}`, 4000);
-    assert.equal(await V.p.ev(`(NR.html = '', nrDraw(), ${text('#e-nr')})`), why, 'the card says why the Send failed, and keeps saying it when it redraws');
+    assert.equal(await V.p.ev(`(NR.pressed = null, NR.html = '', nrDraw(), ${text('#e-nr')})`), why, 'the card says why the Send failed, and keeps saying it when it redraws');
     // the next read shows the turn the server took, before the Send again
     await V.p.ev('tlRefresh()');
     await V.soon(`(TL.raw.find((x) => x.id === ${J(N.plans)})?.turns ?? []).some((u) => u.by === 'owner' && u.text === ${J(words)})`, 'setup: the read shows the turn taken');
@@ -303,12 +303,13 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     const re = await V.p.ev(`${says}.slice(4).map((x) => x.body.client)`);
     assert.ok(/^c-[0-9a-f]{32}$/.test(re[1]) && re[1] !== re[0], `after the id is refused as used, the same words carry a new one: ${J(re)}`);
     // words over the turn's cap are refused in the card, nothing posted, and the card keeps saying why when it redraws
+    // (the forced redraws let go of the press guard's hold first: NR.pressed, the Send's press, would skip them)
     await V.soon(`document.querySelector('${box}')?.value === ''`, 'setup: the box emptied');
     await V.p.ev(`(document.querySelector('${box}').value = 'x'.repeat(T_TURN_MAX + 1), true)`);
     await V.p.click(`${card} [data-nr-send="${N.plans}"]`);
     const long = await V.p.ev(`tTooLong('x'.repeat(T_TURN_MAX + 1)).replace(/\\s+/g, ' ').trim()`);
     await V.settle(`${text('#e-nr')} === ${J(long)}`, 4000);
-    assert.deepEqual(await V.p.ev(`[(NR.html = '', nrDraw(), ${text('#e-nr')}), ${says}.length]`), [long, 6], 'too many words: the card says so through its redraws, and nothing is posted');
+    assert.deepEqual(await V.p.ev(`[(NR.pressed = null, NR.html = '', nrDraw(), ${text('#e-nr')}), ${says}.length]`), [long, 6], 'too many words: the card says so through its redraws, and nothing is posted');
   });
 
   await sub('V7: on a published tree, Hand over counts and names main\'s whole open set, and hands that many', async () => {
