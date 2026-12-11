@@ -52,7 +52,7 @@ const REQUESTS = (F) => ({
   'dash /presence': [[400, '/presence']],
   'dash /presence?*': [[400, '/presence?x=1']],
   'term /api/term/token': [[200, '/api/term/token']],
-  'term re:^\\/api\\/term\\/(supervisor|shell)\\/(screen|history|keys)$': [[200, '/api/term/supervisor/screen'], [200, '/api/term/shell/screen'], [200, '/api/term/supervisor/history?before=0&count=10'], [200, '/api/term/shell/history?before=0&count=10']],
+  'term re:^\\/api\\/term\\/(supervisor|shell|session:t-[a-z0-9-]+)\\/(screen|history|keys)$': [[200, '/api/term/supervisor/screen'], [200, '/api/term/shell/screen'], [200, '/api/term/supervisor/history?before=0&count=10'], [200, '/api/term/shell/history?before=0&count=10'], [200, '/api/term/session:t-20260101-000000000-owner/screen']],
   'hub /presence': [[400, '/presence']],
   'hub /presence?*': [[400, '/presence?x=1']],
   'hub /': [[200, '/']],
@@ -76,7 +76,7 @@ const REQUESTS = (F) => ({
 const LAPTOP_PARTS = [
   ['dash /upload/*', 'dash /api/hello', 'dash /', 'dash /index.html', 'dash /api/data*', 'dash re:^\\/view\\/artifact\\/([^/]+)$', 'dash re:^\\/view\\/preview\\/([^/]+)$', 'dash /api/artifact-fp', 'dash /api/view', 'dash /api/artifact-versions', 'dash /api/artifact-remote', 'dash /api/threads'],
   ['dash /api/recent', 'dash /api/fleet', 'dash /api/record', 'dash /api/peek', 'dash /api/sensor', 'dash /api/schema', 'dash /api/timeline', 'dash /api/governance', 'dash /api/file', 'dash /api/review', 'dash /public-manifest/*'],
-  ['dash re:^\\/api\\/shot\\/(t-\\d{8}-\\d{9}-[a-z0-9]+(?:-[a-z0-9]+)*)\\/(\\d{8}-\\d{9}-(?:light|dark)\\.png)$', 'dash /artifact/*', 'dash re:^\\/review\\/([^/]+)\\/([^/]*)$', 'dash /presence', 'dash /presence?*', 'term /api/term/token', 'term re:^\\/api\\/term\\/(supervisor|shell)\\/(screen|history|keys)$', 'hub /presence', 'hub /presence?*', 'hub /', 'hub /alpha.json', 'hub /instances.json', 'hub /upload/*', 'hub /memory.json', 'hub /memory.json?*', 'hub /box-health.json', 'hub /box-health.json?*', 'hub /operator/threads'],
+  ['dash re:^\\/api\\/shot\\/(t-\\d{8}-\\d{9}-[a-z0-9]+(?:-[a-z0-9]+)*)\\/(\\d{8}-\\d{9}-(?:light|dark)\\.png)$', 'dash /artifact/*', 'dash re:^\\/review\\/([^/]+)\\/([^/]*)$', 'dash /presence', 'dash /presence?*', 'term /api/term/token', 'term re:^\\/api\\/term\\/(supervisor|shell|session:t-[a-z0-9-]+)\\/(screen|history|keys)$', 'hub /presence', 'hub /presence?*', 'hub /', 'hub /alpha.json', 'hub /instances.json', 'hub /upload/*', 'hub /memory.json', 'hub /memory.json?*', 'hub /box-health.json', 'hub /box-health.json?*', 'hub /operator/threads'],
 ];
 const PARTS = { laptop: LAPTOP_PARTS, box: [LAPTOP_PARTS.flat()] };
 
