@@ -127,7 +127,7 @@ test('self.md and exterior.md beside the strategy, as documents', { skip: canDri
   };
   const drawerOpen = "!document.getElementById('drawer').hidden && document.body.classList.contains('peek-open')";
   // the peek of a file, opened by its link, drawn (no loading marker, its rendered Markdown or an error there)
-  const peekReady = (file) => `${drawerOpen} && DRAWER.kind === 'file' && DRAWER.id === ${JSON.stringify(file)} && !document.querySelector('#drawer-body .loading') && !!document.querySelector('#drawer-body .md, #drawer-body .err')`;
+  const peekReady = (file) => `${drawerOpen} && DRAWER.kind === 'file' && DRAWER.id === ${JSON.stringify(file)} && !document.querySelector('#drawer-body .loading') && (!!document.querySelector('#drawer-body .md, #drawer-body .err') || flashState().list().some((e) => e.key.startsWith('file-load:')))`;
   const openPeek = async (file, title, extra = '') => {
     await p.ev(`location.hash = ${JSON.stringify(`#file?path=${encodeURIComponent(file)}&title=${encodeURIComponent(title)}${extra}`)}; void 0`);
     await soon(peekReady(file), `the ${title} peek`);
@@ -272,7 +272,9 @@ test('self.md and exterior.md beside the strategy, as documents', { skip: canDri
     // a read that fails for another reason is its error, not "not drafted"
     await load({ self: null, exterior: null }, '#overview', { fail: [SELF] });
     await openPeek(SELF, 'Self');
-    assert.equal(await p.ev("[...document.querySelectorAll('#drawer-body .err')].map((e) => e.textContent.trim()).join('|')"), 'the read broke', 'another failure: its error');
+    // a read that failed is an error flash under the peek's head (kit-739), not a red line in it
+    assert.equal(await p.ev("flashState().list().find((e) => e.key.startsWith('file-load:'))?.detail ?? null"), 'the read broke', 'another failure: its error');
+    assert.equal(await p.ev("document.querySelectorAll('#drawer-body .err').length"), 0, 'another failure: no red line');
     assert.equal(await p.ev("/not drafted yet/.test(document.getElementById('drawer-body').textContent)"), false, 'another failure: not said to be undrafted');
     await closePeek();
   });

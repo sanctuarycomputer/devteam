@@ -22,7 +22,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { request, startCanvasFake } from './lib/canvas-fake.mjs';
 import { startPresenceFake } from './lib/presence-fake.mjs';
-import { CANVAS, devtools, pageClient, serve } from './lib/canvas-cursors-fixture.mjs';
+import { CANVAS, devtools, ofKind, pageClient, serve } from './lib/canvas-cursors-fixture.mjs';
 import { threadsFixture, dashboardOnFreePort, until } from './lib/kit.mjs';
 
 const SLUGS = ['pins-place', 'pins-follow', 'pins-gone', 'pins-view'];
@@ -292,13 +292,16 @@ test('canvas pins: a View person sees pins and their threads, with no Comment to
   const slug = 'pins-view';
   const id = openPin(s, slug, 'n-card', 'Bigger title?');
   s.F.sup(['thread', 'reply', id, 'Done.']);
-  // Ana, Full, on the canvas first (final-1 F2): so Vic's people list holds a Full entry that is not
-  // his own, and only his own entry may set his level
+  // Vic, View, on the canvas first and Ana, Full, after him (final-1 F2, kit-1529): Vic's people list
+  // then holds his own entry and Ana's Full one after it, so a level read from any entry but his own
+  // reads full, whichever entry is read last
+  const V = await pageFor(t, s, s.vic);
+  await load(V, slug);
   const A = await pageFor(t, s, s.ana);
   await load(A, slug);
   await within(() => visible(A, '#pinTool'), "Ana's Comment tool on the same canvas");
-  const V = await pageFor(t, s, s.vic);
-  await load(V, slug);
+  const people = () => (ofKind(V.rec.pgot, 'people').at(-1)?.m.people ?? []).map((p) => `${p.id}:${p.level}`);
+  await within(async () => { const o = people(); return o.includes('vic:view') && o.indexOf('ana:full') > o.indexOf('vic:view'); }, "Vic's people list: his View entry, then Ana's Full one", async () => JSON.stringify(people()));
   // P5a: Vic sees the pin and its thread's turns
   await within(() => pinOnCorner(V, id, 'n-card'), "Vic's pin on n-card's corner", () => show(V, id, 'n-card'));
   await V.click(pinSel(id));
