@@ -8762,13 +8762,17 @@ const disposed = (d) => /^(fixed|wrong|wont-fix\b|won't-fix\b)/i.test(d ?? '');
 // no path, backticks or gloss: reviewers write one rule many ways ("worker.md §4 (buildable as
 // written)", "`process/worker.md` §4 (the plan is buildable…)"), and each spelling kept apart split its
 // count and filled selfcheck's three rules with one rule, none matching its hint; else the text, capped.
-const RULE_DOC_SECTION = /(?:^|[\s(`'"/])([\w.-]+)`?\s*§\s*(\d+)/;
+// Only a document is keyed so: a name ending in .md, or a kit document named bare ("quality §3" is
+// quality.md §3); "design §7", "spec §3" or "the spec's §3" keep their text.
+const RULE_DOC_SECTION = /(?:^|[\s(`'"/])([\w.-]+)`?\s*§\s*(\d+)/g;
+const RULE_BARE_DOCS = new Set(['quality', 'worker', 'planning', 'supervisor', 'constitution']);
+const ruleDoc = (name) => (/\.md$/i.test(name) ? name : RULE_BARE_DOCS.has(name.toLowerCase()) ? `${name.toLowerCase()}.md` : null);
 const ruleKey = (rule) => {
   const t = String(rule).trim().replace(/\s+/g, ' ');
   const id = t.match(/^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*\b/);
   if (id && /\d/.test(id[0])) return id[0].slice(0, 40);
-  const doc = t.match(RULE_DOC_SECTION);
-  return (doc ? `${doc[1]} §${doc[2]}` : t).slice(0, 40);
+  for (const m of t.matchAll(RULE_DOC_SECTION)) { const doc = ruleDoc(m[1]); if (doc) return `${doc} §${m[2]}`.slice(0, 40); }
+  return t.slice(0, 40);
 };
 // since: count only first passes dated on or after it (metrics --since); undated ones are left out
 // then, and counted in `undated`. Each stage also carries last_7d, its dated first passes of the
@@ -24279,7 +24283,7 @@ const SELFCHECK_KIT_RULES = { spec: ['worker.md §4'], plan: ['worker.md §4', '
 const SELFCHECK_RULE_HINTS = {
   // plan: what plan reviewers block on under each rule, the shape aside (the checks above read it):
   // a step that can't run as written, and a TL;DR bullet its cited task does only in part
-  'worker.md §4': { spec: 'every done-when has a check; each check was run against broken code and its red seen cell is the line it failed with; every code claim is in Today (sources)', plan: "walk the tasks in order as the build will: run each step's command as written (its path, from the folder it runs in, with the node and tools it gets), on what the steps before it leave (a file not yet made, a database dropped, a commit made after a proof), and see it print what the plan says; a choice the build would have to make is decided in the plan; the check table covers every spec check" },
+  'worker.md §4': { spec: 'every done-when has a check; each check was run against broken code and its red seen cell is the line it failed with; every code claim is in Today (sources)', plan: "walk the tasks in order as the build will: run each step's command as written (its path, from the folder it runs in, with the node and tools it gets), on what the steps before it leave (a file not yet made, a database dropped, a commit made after a proof), and see it print what the plan says; a choice the build would have to make is decided in the plan; each check fails when the behaviour breaks, and its red run is its own assertion, seen failing; the check table covers every spec check" },
   'quality.md §6': { spec: 'the spec says the approach in plain words, and nothing the done-whens do not ask for', plan: "open the task each TL;DR bullet cites and confirm it does exactly what the bullet says: an \"every\", \"all\", \"each\" or \"full\" covers all that its task covers, and no less; each finishing step it names (main's merge, the gates, the test proof, CI, the reruns at the head, the final review, the PR, cleanup) cites the task that does it, not the task before" },
   'quality.md §3': { spec: 'the acceptance table is the scoped shape the spec reviewer re-runs', plan: 'each spec check maps to a task and the command that proves it' },
 };

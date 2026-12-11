@@ -81,13 +81,18 @@ test('A3b: a rule written many ways is one rule, by its document and section, an
     const today = new Date().toISOString().slice(0, 10);
     const rec = (rows) => `- Reviewer: sub\n- Date: ${today}\n\n| Id | Severity | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n${rows.map((r, i) => `| F${i + 1} | Important | ${r} | plan | defect: x | fixed |\n`).join('')}\nVerdict: CHANGES ${'a'.repeat(40)}\n`;
     add('sc-32-other');
-    commit('sc-32-other', { 'reviews/plan-1.md': rec(['worker.md §4 (buildable as written)', '`process/worker.md` §4 (the plan is buildable as written: the command)', 'quality.md §6; worker.md §4 (TL;DR)', 'L-TEST-1 (a test per behaviour)']) });
+    // an id is the key even when the rule also cites a document's section
+    commit('sc-32-other', { 'reviews/plan-1.md': rec(['worker.md §4 (buildable as written)', '`process/worker.md` §4 (the plan is buildable as written: the command)', 'quality.md §6; worker.md §4 (TL;DR)', 'L-TEST-1 (a test per behaviour, worker.md §4)']) });
     add('sc-33-other');
-    commit('sc-33-other', { 'reviews/plan-1.md': rec(['worker.md §4 (plan buildable as written)', '`governance/quality.md` §6 (a TL;DR that says something)']) });
+    // a kit document named bare is that document; a name that is no document keeps its text
+    commit('sc-33-other', { 'reviews/plan-1.md': rec(['worker §4 (plan buildable as written)', 'Worker §4 (the commands run)', '`governance/quality.md` §6 (a TL;DR that says something)', 'quality §6 (the TL;DR)', 'L-TEST-1', 'design §7 (the layout)', "the spec's §3 (its check)"]) });
     const o = sc('sc-31-rules', ['plan']).out;
-    assert.deepEqual(o.rules.map((r) => [r.rule, r.count]), [['worker.md §4', 3], ['quality.md §6', 2], ['L-TEST-1', 1]], 'each spelling counts toward one rule, and the three slots hold three rules');
+    assert.deepEqual(o.rules.map((r) => [r.rule, r.count]), [['worker.md §4', 4], ['quality.md §6', 3], ['L-TEST-1', 2]], 'each spelling counts toward one rule, and the three slots hold three rules');
+    const top = JSON.parse(F.sup(['metrics', '--json'])).reviews.by_stage.plan.last_7d.top_blocking_rules;
+    assert.deepEqual(top.slice(3).map((r) => r.rule).sort(), ['design §7 (the layout)', "the spec's §3 (its check)"], 'a section of what is no document keeps its text');
     const hint = (rule) => o.rules.find((r) => r.rule === rule).hint;
     assert.match(hint('worker.md §4'), /run each step's command as written/, 'buildable as written asks for the steps run in order, not their shape');
+    assert.match(hint('worker.md §4'), /each check fails when the behaviour breaks, and its red run is its own assertion, seen failing/, 'and for each check seen red on its own assertion');
     assert.match(hint('quality.md §6'), /"every", "all", "each" or "full"/, 'the TL;DR rule names the overclaim and the finishing steps');
     assert.match(hint('L-TEST-1'), /^re-read L-TEST-1/, 'a rule with no hint of its own is re-read');
   } finally { F.done(); }
