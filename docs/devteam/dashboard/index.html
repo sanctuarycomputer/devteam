@@ -1330,6 +1330,8 @@ try {
   .th-st.you, .th-st.wait { display: block; width: 7px; height: 7px; margin-top: 5px; border-radius: 50%; box-sizing: border-box; }
   .th-st.you { background: var(--blue); }
   .th-st.wait { border: 1.5px solid var(--muted); }
+  /* a News thread (kit-819): nothing waits on anyone, a small muted square */
+  .th-st.news { display: block; width: 7px; height: 7px; margin-top: 5px; border-radius: 2px; background: var(--muted); opacity: .5; }
   .th-st.ok { display: block; color: var(--green-fg); font-size: 12px; line-height: 1; margin-top: 2px; font-style: normal; }
   .pinchip { display: inline-block; width: 20px; height: 20px; margin-right: 6px; border-radius: 50%; background: var(--blue); color: #fff; font-size: 11px; line-height: 20px; text-align: center; vertical-align: middle; }
   /* the Inbox button's thread count, coloured by the most pressing state; the button hides while the panel is open */
@@ -14976,7 +14978,7 @@ const TH_TITLES = { supervisor: "The supervisor's own terminal", shell: "A shell
 // An open thread's one state, by kit-84's rule (the hub's threads: { you, waiting, ready }), so the button
 // here and the hub's tab agree: ready to accept, else your move (the supervisor spoke last, or no turns),
 // else waiting on the supervisor. The owner's pending presses are laid over TL.threads, so a send moves it.
-const tState = (t) => (t.ready || tNoteState(t) === 'check' ? 'ready' : t.waiting === 'owner' ? 'you' : t.waiting === 'session' ? 'with' : 'wait');
+const tState = (t) => (t.ready || tNoteState(t) === 'check' ? 'ready' : t.waiting === 'nobody' ? 'news' : t.waiting === 'owner' ? 'you' : t.waiting === 'session' ? 'with' : 'wait');
 function tCounts(threads) {
   const c = { open: 0, you: 0, ready: 0, wait: 0, with: 0 };
   // an artifact note's round counts once (kit-939, kit-938's rule): its most pressing state, ready over you over wait over with
@@ -14984,6 +14986,8 @@ function tCounts(threads) {
   for (const t of threads) {
     if (t.status !== 'open') continue;
     const k = nrKey(t), s = tState(t);
+    // a News thread (kit-819) is in no count
+    if (s === 'news') continue;
     if (!k) { c.open++; c[s]++; continue; }
     const was = rounds.get(k);
     if (!was || NR_ORDER[s] < NR_ORDER[was]) rounds.set(k, s);
@@ -14998,7 +15002,7 @@ function tButton(c) {
   if (c.wait) { const w = `${c.wait} waiting on the supervisor`; return { cls: 'wait', n: c.wait, title: w, label: w }; }
   return { cls: null, n: 0, title: '', label: '' };
 }
-const TH_MARK = { ready: ['ok', 'Ready to accept'], you: ['you', 'Your move'], wait: ['wait', 'Waiting on the supervisor'], with: ['with', 'With a session'] };
+const TH_MARK = { ready: ['ok', 'Ready to accept'], you: ['you', 'Your move'], wait: ['wait', 'Waiting on the supervisor'], with: ['with', 'With a session'], news: ['news', 'News'] };
 // The time since a thread's last activity, short.
 function thAgo(iso) {
   const m = Math.floor((Date.now() - Date.parse(iso)) / 60000);
@@ -15025,7 +15029,7 @@ function thRow(t, nums, feed = null) {
   const gone = thGone(t);
   const n = st && !gone ? nums.get(t.id) : null;
   // a thread the supervisor started (kit-108) says so first
-  const where = [t.started_by === 'supervisor' ? 'From the supervisor' : '', t.subject ? `${tWhere(t.subject)}${gone ? ' · subject gone' : ''}` : '', note === 'open' ? 'Open · not handed over yet' : note === 'with' && wth ? `With ${wth}` : ''].filter(Boolean).join(' · ');
+  const where = [st === 'news' ? 'News' : t.started_by === 'supervisor' ? 'From the supervisor' : '', t.subject ? `${tWhere(t.subject)}${gone ? ' · subject gone' : ''}` : '', note === 'open' ? 'Open · not handed over yet' : note === 'with' && wth ? `With ${wth}` : ''].filter(Boolean).join(' · ');
   const on = TL.open === t.id;
   // a note on an artifact to check (kit-145): what it waits for, its picture and Show me, beside the row's button
   const toCheck = t.subject?.kind === 'artifact' && tNoteState(t) === 'check' ? `<div class="th-check"><span class="badge">to check</span><span class="grow"></span>${tShot(t, true)}${avShowMe.to(t) ? `<button type="button" class="ghost" data-tl-show="${esc(t.id)}">Show me</button>` : ''}</div>` : '';
@@ -18344,7 +18348,7 @@ function hubCountsPost() {
     if (HUB_BASE === null || !HUB_ORIGIN || !INBOX_D || !TL.have) return;
     const threads = { you: 0, waiting: 0, ready: 0, with: 0 };
     const key = { ready: 'ready', you: 'you', with: 'with', wait: 'waiting' };
-    for (const t of TL.threads) if (t.status === 'open') threads[key[tState(t)]]++;
+    for (const t of TL.threads) if (t.status === 'open' && tState(t) !== 'news') threads[key[tState(t)]]++;
     if (!threads.with) delete threads.with;
     const msg = { devteam: 'hub-counts', inbox: inboxCount(), threads };
     const sig = JSON.stringify(msg);
