@@ -82,7 +82,7 @@ test('the Inbox in the panel (part 8 of 9: every control: the secrets, the overr
     await p.type('9090');
     await press(IN(`[data-overrule-send="${fx.defaulted}"]`), 'Overrule');
     assert.equal((await posted('/api/answer', fx.defaulted)).answer, '9090', 'overruled');
-    await soon(`/Overruled: 9090/.test(document.getElementById('answered').textContent)`, 'the overrule said on its card');
+    await soon(`/Overruled: 9090/.test(document.getElementById('toasts')?.textContent ?? '')`, 'the overrule said in its toast');
 
     // the lessons: Keep it on L1 with its note, Retire it on L2
     await toFilter(p, soon, 'inbox');
