@@ -1,7 +1,7 @@
 {
   "file": "test/dashboard-overview-goals.overview.test.mjs",
-  "ticket": "kit-1131-dashboard-files-split-rest",
+  "ticket": "kit-733-page-state-flashes",
   "sha256": "44eda85dbedde64e68a938fc1f1d73dffe6c2f58afd89ce323ab58bc073499a5",
-  "source_sha256": "7b339143379943570d93cd85146f64858640d4a47dbb41eb98747eb85658f149",
-  "note": "kit-1131-dashboard-files-split-rest: split from dashboard-overview-goals.test.mjs, cut from the tree's copy by the kit's own layout; no line of a test changed. Before: kit-1116-apps-port-kit-713: kit-1116: kit-713's hunk for this file (3f3d465a): the next question's card opened from its row before it is measured. Before: kit-1012: the hub half reads apps/hub/src: no copy of either shell block, and an import of the very file the index half reads. Before: kit-1110: kit-712's filter press (d5597321)."
+  "source_sha256": "4d91673d9a4eeaa9b0277b5e07ed378e837508d8f017888a130fd4cef9131fc1",
+  "note": "kit-733-page-state-flashes: the source asserts no down banner on Overview (a sensor down is a flash); the tree's copy left as it is (apps/dashboard keeps its banner until a port, ruling m-20261210-221346765). Before: kit-1131-dashboard-files-split-rest: split from dashboard-overview-goals.test.mjs, cut from the tree's copy by the kit's own layout; no line of a test changed. Before: kit-1116-apps-port-kit-713: kit-1116: kit-713's hunk for this file (3f3d465a): the next question's card opened from its row before it is measured. Before: kit-1012: the hub half reads apps/hub/src: no copy of either shell block, and an import of the very file the index half reads. Before: kit-1110: kit-712's filter press (d5597321)."
 }
