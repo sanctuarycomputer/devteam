@@ -61058,15 +61058,28 @@ function sleepThreadSession(t, why) {
   const name = threadSessionName(t);
   const target = tmuxTarget(name);
   if (!threadSessionWindows().has(name)) return false;
+  const look = Date.now();
   const up = threadSessionUp(name, target);
   // the suspend machinery's checks (kit's worker suspend): never one starting, and an agent only at its
   // prompt with nothing of its own still running; a window whose agent has exited (its pane at a
   // shell, past the start) closes whatever it shows
   if (up === 'starting' || (up === true && !threadSessionSleepable(target))) return false;
+  // tests only: the gap between the look and the lock held open while this file is there (60 s at most);
+  // <file>.at says the look's time
+  const gap = process.env.DEVTEAM_TEST_SLEEP_GAP_FILE;
+  if (gap && fs.existsSync(gap)) {
+    try { fs.writeFileSync(`${gap}.at`, `${look}\n`); } catch {}
+    for (let i = 0; i < 240 && fs.existsSync(gap); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+  }
   const held = typeLock.run(target, () => {
-    // looked at again under the lock (IT-1 final-o's follow-up): a line typed between the first look and
-    // the lock (in its input box, or the agent at work on it) is never closed with the window
+    // everything read again under the lock (IT-1 final-o's follow-ups, kit-1273), so a turn that came
+    // between the first look and the lock is never closed with the window: the pane's look (a line in
+    // its input box, or the agent at work on it), a line the kit typed into it since the look (typeNow
+    // records it right after its keys, before the pane shows anything: a second's slack), and a line
+    // held for it
     if (up === true && !threadSessionSleepable(target)) return false;
+    // (an agent that has exited loses nothing with its window: those reads are for a live one)
+    if (up === true && (lastTypedMs(target) >= look - 1000 || heldPending(`${tmuxSession()}:${name}`))) return false;
     appendLog({ type: 'act', class: 'worker-slots', what: `slept session ${name}: ${why}`, refs: [t], reversible: true }, 'supervisor');
     return !!tmux(['kill-window', '-t', target]);
   });
