@@ -5,8 +5,9 @@
 // agents and cswap throughout.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { hasTmux, json, until, write } from './lib/kit.mjs';
 import { findings, fixture, MENU, OFF, ROOM, supervisorPane, UNDER } from './lib/recovery-fixture.mjs';
@@ -146,6 +147,29 @@ test('A4: after a restart, a session whose conversation began under another acco
     assert.ok(acts(F).some((x) => /^resumed worker demo-91-same in /.test(x)), 'A4: resumed');
     assert.equal(json(fs.readFileSync(record(F, 'demo-90-other'), 'utf8')).account, 'b@x', 'A4: its new conversation is b@x\'s');
   } finally { F.done(); }
+});
+
+test('A4b: a fresh relaunch that starts the tmux server leaves neither the account nor its why in that server\'s environment', { skip: !hasTmux }, async () => {
+  const F = fixture('oa-boot');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-tmux-oa-'));
+  const own = { encoding: 'utf8', env: { ...process.env, TMUX_TMPDIR: dir } };
+  try {
+    F.worker('demo-97-boot');
+    began(F, 'demo-97-boot', 'a@x');
+    write(F.list, JSON.stringify(on('b@x')));
+    assert.match(F.tick({ ...UNDER(F), ...cswap(F), TMUX_TMPDIR: dir }), /relaunched demo-97-boot: its window was gone; started fresh/);
+    assert.ok(acts(F).some((x) => /^made worker demo-97-boot in \S+, started fresh: /.test(x)), 'A4b: made, fresh');
+    assert.equal(spawnSync('tmux', ['has-session', '-t', `=${F.session}`], own).status, 0, 'the server the relaunch started is up');
+    for (const v of ['DEVTEAM_ACCOUNT_NOW', 'DEVTEAM_FRESH_WHY']) {
+      const shown = spawnSync('tmux', ['show-environment', '-g', v], own);
+      if (shown.status === 0) assert.doesNotMatch(shown.stdout, new RegExp(`^${v}=`, 'm'), `A4b: the server's environment has no ${v}`);
+      else assert.match(shown.stderr, /unknown variable/, `the server answered, without ${v}: ${shown.stderr}`);
+    }
+  } finally {
+    spawnSync('tmux', ['kill-server'], own);
+    fs.rmSync(dir, { recursive: true, force: true });
+    F.done();
+  }
 });
 
 test('A5: a limit stop or a login-changed stop on a conversation begun under another account starts fresh at once, nothing typed; on the same account, as today', { skip: !hasTmux }, async () => {
