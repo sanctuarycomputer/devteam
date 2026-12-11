@@ -32,6 +32,8 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
   await sub('V1: the Threads tab shows one row per round, "<title> · <N> notes", its pages and its state; no row per note', async () => {
     const V = await tabOf(R01(), '#library?th=threads');
     await V.soon(`!!document.querySelector('#tl-list .th-row')`, 'setup: the Threads list drawn');
+    // the rows' titles are the Library's once it has loaded (the slug until then)
+    await V.settle(`${rowsOf}.filter((r) => ${J(Object.values(N))}.includes(r.open)).every((r) => r.title.startsWith('Pricing mock ·'))`, 4000);
     const rows = await pricing(V);
     assert.deepEqual(rows.map((r) => [r.round, r.title, r.where, r.words]).sort(), [
       [KEY_M, 'Pricing mock · 3 notes', 'index.html', 'With plan-pricing'],
@@ -50,11 +52,26 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     await V.p.ev(`location.hash = '#library?th=inbox'; void 0`);
     assert.ok(await V.settle(`${rowsOf}.filter((r) => ${J(Object.values(N))}.includes(r.open)).map((r) => r.round).sort().join() === ${J([KEY_M, KEY_OPEN].sort().join())}`, 4000), `All: one row per round, none per note: ${J(await pricing(V))}`);
     assert.equal(await V.p.ev(`feedRows('inbox').filter((r) => r.key?.startsWith('thread:') && ${J(Object.values(N))}.includes(r.key.slice(7))).length`), 2, 'All\'s rows for the five notes are two, as drawn');
+    // the round's row stands for its most pressing note (kit-1468): an older note that is the owner's move leads over a
+    // newer one with a session, which newest-first alone would pick
+    await V.p.ev(`location.hash = '#library?th=threads'; void 0`);
+    await V.rows({ [N.trial]: inM(1, { ...ROW.C20(), activity_at: '2026-11-26T10:00:00.000Z' }), [N.plans]: inM(2, { ...ROW.C1(), activity_at: '2026-11-26T11:00:00.000Z' }) });
+    assert.ok(await V.settle(`${rowsOf}.some((r) => r.round === ${J(KEY_M)} && r.title === 'Pricing mock · 2 notes')`, 4000), `setup: round M's row of two: ${J(await pricing(V))}`);
+    assert.equal(await V.p.ev(`document.querySelector('[data-nr-row="${KEY_M}"]').dataset.tlOpen`), N.trial, "the older note, the owner's move, leads over the newer one with plan-pricing");
     // all resolved: one row under Resolved, "Resolved"
     const done = (pin, id) => inM(pin, { ...ROW.C1(), status: 'resolved', resolved_at: `2026-11-26T10:2${pin}:00.000Z`, outcome: `done ${id}` });
     const W = await tabOf({ [N.trial]: done(1, 'a'), [N.plans]: done(2, 'b'), [N.annual]: done(3, 'c') }, '#library?th=resolved');
     await W.soon(`!!document.querySelector('#tl-list .th-row')`, 'setup: the Resolved list drawn');
+    await W.settle(`${rowsOf}.filter((r) => ${J(Object.values(N))}.includes(r.open)).every((r) => r.title.startsWith('Pricing mock ·'))`, 4000);
     assert.deepEqual((await pricing(W)).map((r) => [r.round, r.title, r.words]), [[KEY_M, 'Pricing mock · 3 notes', 'Resolved']], 'one resolved row');
+    // the resolved row stands for the round's newest resolved note and shows its time (kit-1468): not the first in pin
+    // order, nor the oldest
+    const ago = (h) => new Date(Date.now() - h * 3600e3).toISOString();
+    const doneAt = (pin, id, h) => inM(pin, { ...ROW.C1(), status: 'resolved', resolved_at: ago(h), outcome: `done ${id}` });
+    await W.rows({ [N.trial]: doneAt(1, 'a', 30), [N.plans]: doneAt(2, 'b', 2), [N.annual]: doneAt(3, 'c', 75) });
+    const lead = `(() => { const b = document.querySelector('[data-nr-row="${KEY_M}"]'); return b ? [b.dataset.tlOpen, b.querySelector('.th-tm').textContent] : null; })()`;
+    await W.settle(`${lead}?.[0] === ${J(N.plans)}`, 4000);
+    assert.deepEqual(await W.p.ev(lead), [N.plans, '2h'], 'the newest resolved note leads the Resolved row, and the row shows its time');
   });
 
   await sub('V2: the row opens one card: its notes in pin order, each with the owner\'s words, its state, a reply box and Show or Show me; to check, the mark, its picture and Resolve', async () => {
@@ -172,6 +189,7 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     await V.p.click(`${item} [data-nr-send]`);
     await V.soon(`window.__posts.some((x) => x.action === 'thread-reopen' || x.action === 'thread-say')`, 'the reply posted');
     assert.deepEqual(await V.p.ev(`window.__posts.filter((x) => x.action === 'thread-reopen' || x.action === 'thread-say').map((x) => [x.action, x.body.id, x.body.text])`), [['thread-reopen', N.plans, 'Still too small']], 'Send on the resolved note reopens it with the words, as the one-thread card\'s (tlSend)');
+    assert.match(String(await V.p.ev(`window.__posts.find((x) => x.action === 'thread-reopen').body.client`)), /^c-[0-9a-f]{32}$/, "the reopen carries the page's Send id, as tlSend's");
     // the server's next read has it open: the item reopens, its words on it
     await V.rows(R01());
     assert.ok(await V.settle(`(() => { const li = document.querySelector('${item}'); return !!li && li.querySelector('.nr-st').textContent !== 'Resolved' && li.textContent.includes('Still too small'); })()`, 4000), `the item reopens with the words: ${J(await V.p.ev(`document.querySelector('${item}')?.textContent ?? null`))}`);
@@ -228,6 +246,81 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     await has(V, card, 'the round\'s card');
     const fit = await V.p.ev(`(() => { const c = document.getElementById('nr-card'), r = c.getBoundingClientRect(); return { left: r.left, right: r.right, w: innerWidth, sw: c.scrollWidth, cw: c.clientWidth, page: document.documentElement.scrollWidth }; })()`);
     assert.ok(fit.left >= 0 && fit.right <= fit.w && fit.sw <= fit.cw && fit.page <= fit.w, `the card inside the window, nothing scrolls sideways: ${J(fit)}`);
+  });
+
+  await sub('V11: the card\'s Send carries the one-thread card\'s Send id: a reply the server took before the network failed, sent again, adds no second turn', async () => {
+    const V = await tabOf(R01(), '#library?th=threads');
+    // every toast the page shows, in order
+    await V.p.ev(`(window.__toasts = [], toastState().on(() => { const c = toastState().current(); if (c) window.__toasts.push(c.text); }), true)`);
+    // the first reply reaches the server, which takes it; its answer is lost on the way back
+    await V.p.ev(`(() => { const f = window.fetch; let n = 0; window.fetch = async (u, o) => { const r = await f(u, o); if (String(u).endsWith('/api/thread-say') && ++n === 1) throw new TypeError('Failed to fetch'); return r; }; return true; })()`);
+    await V.soon(`!!document.querySelector('[data-nr-row="${KEY_M}"]')`, 'setup: the round\'s row');
+    await V.p.click(`[data-nr-row="${KEY_M}"]`);
+    await has(V, card, 'setup: the round\'s card');
+    const box = `${card} textarea[data-nr-text="${N.plans}"]`, words = 'The heading, once';
+    const says = `window.__posts.filter((x) => x.action === 'thread-say')`;
+    // a refusal's error bar slides in (flash@1's fl-in, --dur) and pushes the page, the card's Send with it, 48px down;
+    // a loaded machine can show its first frame after pressAt finds Send at rest, and the press lands above it
+    // (d-20261211-084405254): each press after a refusal waits for the bar to finish (the shift itself: kit-1479)
+    const barIn = () => V.soon(`!document.getAnimations().some((a) => a.animationName === 'fl-in')`, 'setup: the error bar in place');
+    await V.p.ev(`(document.querySelector('${box}').value = ${J(words)}, true)`);
+    await V.p.click(`${card} [data-nr-send="${N.plans}"]`);
+    await V.soon(`${says}.length === 1 && SAVING === 0 && document.querySelector('${box}')?.value === ${J(words)}`, 'setup: the first Send failed, its words back in the box');
+    const why = 'Not saved: could not send: Failed to fetch';
+    const said = `[flashState().list().filter((x) => x.key === ${J(`press:tl:${N.plans}`)}).map((x) => x.text), ${text('#e-nr')}]`;
+    await V.settle(`${said}[0].length > 0`, 4000);
+    assert.deepEqual(await V.p.ev(said), [[why], ''], 'the refused Send is said once, as its error flash, and not again in the card');
+    // the next read shows the turn the server took, before the Send again
+    await V.p.ev('tlRefresh()');
+    await V.soon(`(TL.raw.find((x) => x.id === ${J(N.plans)})?.turns ?? []).some((u) => u.by === 'owner' && u.text === ${J(words)})`, 'setup: the read shows the turn taken');
+    await barIn();
+    await V.p.click(`${card} [data-nr-send="${N.plans}"]`);
+    await V.soon(`${says}.length === 2 && SAVING === 0`, 'setup: the Send again answered');
+    const mine = () => JSON.parse(F.owner(['thread', 'show', N.plans, '--json'])).turns.filter((u) => u.by === 'owner' && u.text === words).length;
+    assert.equal(mine(), 1, 'one turn with the words, after the Send again');
+    const ids = await V.p.ev(`${says}.map((x) => x.body.client)`);
+    assert.ok(/^c-[0-9a-f]{32}$/.test(ids[0]) && ids[1] === ids[0], `the Send again carries the first one's id: ${J(ids)}`);
+    // the card shows the words once, nothing of that Send left pending, once a read has landed
+    await V.p.ev('tlRefresh()');
+    const once = `[[...document.querySelectorAll('${card} [data-nr-item="${N.plans}"] .nr-tx')].filter((x) => x.textContent === ${J(words)}).length, TL.pend.filter((x) => tPendId(x) === ${J(N.plans)}).length]`;
+    await V.settle(`${once}.join() === '1,0'`, 4000);
+    assert.deepEqual(await V.p.ev(once), [1, 0], 'the card shows the words once, and nothing pending for the note');
+    // the kept id is spent by the Send again: the same words sent once more are a Send of their own, a second turn
+    await V.soon(`document.querySelector('${box}')?.value === ''`, 'setup: the box emptied');
+    await V.p.ev(`(document.querySelector('${box}').value = ${J(words)}, true)`);
+    await V.p.click(`${card} [data-nr-send="${N.plans}"]`);
+    await V.soon(`${says}.length === 3 && SAVING === 0`, 'setup: the same words answered');
+    const again = await V.p.ev(`${says}[2].body.client`);
+    assert.deepEqual([mine(), /^c-[0-9a-f]{32}$/.test(again) && again !== ids[0]], [2, true], `the same words sent once more are a second turn, under a new id: ${J(again)}`);
+    // other words on the same note are a Send of their own
+    await V.soon(`document.querySelector('${box}')?.value === ''`, 'setup: the box emptied');
+    await V.p.ev(`(document.querySelector('${box}').value = 'And the price', true)`);
+    await V.p.click(`${card} [data-nr-send="${N.plans}"]`);
+    await V.soon(`${says}.length === 4 && SAVING === 0`, 'setup: the other words answered');
+    const third = await V.p.ev(`${says}[3].body.client`);
+    assert.ok(/^c-[0-9a-f]{32}$/.test(third) && third !== ids[0], `other words carry a new id: ${J(third)}`);
+    // three Sends taken, none toasting Saved: the card's turn says it
+    assert.deepEqual(await V.p.ev('window.__toasts.filter((x) => x === \'Saved\')'), [], 'the card\'s Sends toast nothing: their turns show them taken');
+    // the server refuses an id as used for other words: the same words sent again carry a new one
+    const used = '--client c-0: this Send id was already used for other words or another question picked (u-1 in t-1); nothing new was written';
+    await V.soon(`document.querySelector('${box}')?.value === ''`, 'setup: the box emptied');
+    await V.p.ev(`(window.__replies['thread-say'] = { status: 400, body: { error: ${J(used)} } }, document.querySelector('${box}').value = 'Once more', true)`);
+    await V.p.click(`${card} [data-nr-send="${N.plans}"]`);
+    await V.soon(`${says}.length === 5 && SAVING === 0 && document.querySelector('${box}')?.value === 'Once more'`, 'setup: the id refused, the words back');
+    await V.p.ev(`(delete window.__replies['thread-say'], true)`);
+    await barIn();
+    await V.p.click(`${card} [data-nr-send="${N.plans}"]`);
+    await V.soon(`${says}.length === 6 && SAVING === 0`, 'setup: sent again');
+    const re = await V.p.ev(`${says}.slice(4).map((x) => x.body.client)`);
+    assert.ok(/^c-[0-9a-f]{32}$/.test(re[1]) && re[1] !== re[0], `after the id is refused as used, the same words carry a new one: ${J(re)}`);
+    // words over the turn's cap are refused in the card, nothing posted, and the card keeps saying why when it redraws
+    // (the forced redraws let go of the press guard's hold first: NR.pressed, the Send's press, would skip them)
+    await V.soon(`document.querySelector('${box}')?.value === ''`, 'setup: the box emptied');
+    await V.p.ev(`(document.querySelector('${box}').value = 'x'.repeat(T_TURN_MAX + 1), true)`);
+    await V.p.click(`${card} [data-nr-send="${N.plans}"]`);
+    const long = await V.p.ev(`tTooLong('x'.repeat(T_TURN_MAX + 1)).replace(/\\s+/g, ' ').trim()`);
+    await V.settle(`${text('#e-nr')} === ${J(long)}`, 4000);
+    assert.deepEqual(await V.p.ev(`[(NR.pressed = null, NR.html = '', nrDraw(), ${text('#e-nr')}), ${says}.length]`), [long, 6], 'too many words: the card says so through its redraws, and nothing is posted');
   });
 
   await sub('V7: on a published tree, Hand over counts and names main\'s whole open set, and hands that many', async () => {
