@@ -306,11 +306,6 @@ try {
   .empty { color: var(--muted); font-size: 12px; margin: 0; }
   .empty code { font-size: 11px; }
   .empty a { color: var(--fg-2); text-decoration: underline; text-underline-offset: 2px; }
-  .banner { border: 1px solid color-mix(in srgb, var(--red) 45%, var(--line)); background: color-mix(in srgb, var(--red) 7%, var(--surface)); border-radius: 8px; padding: 10px 14px; margin-bottom: 20px; font-size: 12px; }
-  .banner b { color: var(--red-fg); }
-  .banner pre { margin: 6px 0 0; max-height: 9em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.5 var(--mono); color: var(--fg-2); }
-  .banner.stale { border-color: color-mix(in srgb, var(--amber) 45%, var(--line)); background: color-mix(in srgb, var(--amber) 7%, var(--surface)); }
-  .banner.stale b { color: var(--amber-fg); }
   .loading { color: var(--muted); font-size: 12px; }
   [hidden] { display: none !important; }
 
@@ -994,7 +989,8 @@ try {
   /* the review opens as a wide side panel over the page: a slim header, the agent's page filling
      the height, and a compact answer bar whose row list scrolls inside it */
   /* above the Threads panel (22) and its in-panel pins (24), so a review opened from the Inbox tab is full size (kit-100 spec §2.8) */
-  #review-view:not([hidden]) { position: fixed; top: 0; right: 0; bottom: 0; width: min(1600px, 96vw); z-index: 25; background: var(--surface); border-left: 1px solid var(--line); box-shadow: -16px 0 48px rgba(0,0,0,.28); display: flex; flex-direction: column; gap: 6px; padding: 10px 16px 0; overflow: hidden; }
+  /* its top is under the page bar and the page's flash zone (kit-735), as the viewer's is: a review's messages are flashes there */
+  #review-view:not([hidden]) { position: fixed; top: calc(var(--bar-h, 49px) + var(--flash-h, 0px)); right: 0; bottom: 0; width: min(1600px, 96vw); z-index: 25; background: var(--surface); border-left: 1px solid var(--line); box-shadow: -16px 0 48px rgba(0,0,0,.28); display: flex; flex-direction: column; gap: 6px; padding: 10px 16px 0; overflow: hidden; }
   @media (max-width: 900px) { #review-view:not([hidden]) { width: 100vw; padding: 8px 10px 0; } }
   .rv-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .rv-top h4 { flex: 1; min-width: 0; margin: 0; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1012,6 +1008,7 @@ try {
   .rv-rows > summary { cursor: pointer; list-style: none; }
   .rv-rows > summary::-webkit-details-marker { display: none; }
   #review-view { margin-top: 0; }
+  .main:has(> main.reviewing) > .flashes { z-index: 26; }
   .rv-back { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-2); margin: 0 0 10px; }
   .rv-back:hover { color: var(--fg); }
   .rv-head { max-width: none; }
@@ -1045,10 +1042,6 @@ try {
   .jtree .jl { margin-left: 14px; overflow-wrap: anywhere; }
   .jtree .jk { color: var(--fg-2); }
   .jtree .jv.string { color: var(--green-fg); } .jtree .jv.number, .jtree .jv.boolean { color: var(--blue-fg); }
-  .rv-link { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin: 10px 0 0; }
-  .rv-link code { overflow-wrap: anywhere; }
-  .rv-link a.go { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: 6px; background: var(--fg); color: var(--bg); font-size: 12px; font-weight: 500; }
-  .rv-link button { margin: 0; height: 26px; }
   /* on a phone the panel follows the page instead of covering it */
   @media (max-width: 900px) { .rv-panel { position: static; grid-template-columns: minmax(0, 1fr); max-height: none; } #rv-preview { overflow: visible; } }
 
@@ -1971,7 +1964,6 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
 <!-- html-review start -->
   <section id="review-view" class="no-shell" hidden>
     <div id="rv-head"></div>
-    <div id="rv-link" class="banner stale rv-link" role="alert" hidden></div>
     <div id="rv-frame-wrap"></div>
     <div class="rv-panel" id="rv-panel" hidden>
       <div id="rv-preview" aria-live="polite"></div>
@@ -6090,7 +6082,6 @@ async function openReview(raw) {
   $('rv-head').innerHTML = '<p class="loading">Loading the review…</p>';
   $('rv-frame-wrap').innerHTML = '';
   $('rv-panel').hidden = true;
-  $('rv-link').hidden = true;
   if (preview) {
     const path = params.get('path') || '', ref = params.get('ref') || '', dataPath = params.get('data') || '';
     let data = null, note = '';
@@ -6116,10 +6107,15 @@ async function openReview(raw) {
     info = await r.json();
     if (!r.ok) throw new Error(info.error || `HTTP ${r.status}`);
   } catch (e) {
-    if (RV === me) $('rv-head').innerHTML = `<div class="card"><p class="err">${esc(e.message)}</p></div>`;
+    // the head keeps only Close; what failed is the flash, and Retry reads it again
+    if (RV !== me) return;
+    $('rv-head').innerHTML = `<div class="rv-top"><h4>${esc(qid)}</h4>${RV_CLOSE}</div>`;
+    unflash('review-load');
+    flash({ key: 'review-load', tone: 'error', clears: 'fix', text: 'The review didn’t load:', detail: e.message, action: { label: 'Retry', run: () => { if (RV !== me) return; RV = null; return openReview(raw); } } });
     return;
   }
   if (RV !== me) return;
+  unflash('review-load');
   me.info = info;
   me.readonly = info.status !== 'open';
   renderReviewHead();
@@ -6138,7 +6134,8 @@ function closeReview() {
   document.body.style.overflow = '';
   $('rv-frame-wrap').innerHTML = '';
   $('rv-panel').hidden = true;
-  $('rv-link').hidden = true;
+  // its messages are about it: they go with it
+  unflash('review-*');
   return true;
 }
 function mountFrame(src, title) {
@@ -6180,7 +6177,7 @@ function renderReviewHead(note = '') {
   $('rv-head').innerHTML = `<div class="rv-top"><i class="icon-${KIND_ICON.review}" aria-hidden="true"></i><span class="badge low">Review</span>${state}<h4 title="${esc(qplain(info.question, links))}">${esc(rv.title || qplain(info.question, links))}</h4>${CLOSE}</div>
     <div class="rv-sub">${(info.blocks || []).length ? `<span>holds up ${info.blocks.map(tlink).join(', ')}</span>` : info.ticket ? `<span>about ${tlink(info.ticket)}</span>` : ''}${rv.data ? `<span>${esc(rv.data.rows)} rows</span>` : ''}${ok ? '<span class="badge good">verified</span>' : `<span class="badge high">${esc(info.result_status)}</span>`}<span id="rv-progress"></span>
       <details><summary>The question in full</summary><div>${more}</div></details></div>
-    ${ok ? '' : '<div class="banner"><b>The page or data changed since the supervisor asked.</b> Nothing can be answered here. Tell the supervisor to ask again.</div>'}`;
+    ${ok ? '' : '<p class="err">The page or data changed since the supervisor asked. Nothing can be answered here. Tell the supervisor to ask again.</p>'}`;
   showProgress();
 }
 function showProgress() {
@@ -6257,7 +6254,11 @@ function showSaved() {
   const s = RV?.saved;
   if (!el || !s) return;
   const t = new Date(s.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' });
-  el.textContent = `Saved ${t} · ${s.local ? 'this browser' : 'not in this browser'}${s.server === 'ok' ? ' + on disk' : s.server === 'pending' ? ', on disk shortly' : `; not on disk: ${s.server}`}`;
+  const off = s.server !== 'ok' && s.server !== 'pending';
+  el.textContent = `Saved ${t} · ${s.local ? 'this browser' : 'not in this browser'}${s.server === 'ok' ? ' + on disk' : s.server === 'pending' ? ', on disk shortly' : ''}`;
+  // a save that didn't reach the disk is a warning until one does (pending leaves it as it is)
+  if (s.server === 'ok') unflash('review-disk');
+  else if (off) flash({ key: 'review-disk', tone: 'warning', clears: 'fix', text: `Your progress is not on disk: ${s.server}`, detail: s.local ? 'It is saved in this browser; the next change tries the disk again.' : 'It isn’t in this browser either: keep this page open, or it is lost.' });
 }
 function saveDraft(state) {
   const me = RV;
@@ -6289,13 +6290,13 @@ function openFromReview(m) {
   if (m.href) {
     let u;
     try { u = new URL(m.href); } catch { return; }
-    const bar = $('rv-link');
     const known = new Set(lsGet(sitesKey()) || []).has(u.host);
-    if (known) window.open(u.href, '_blank', 'noopener,noreferrer');
-    bar.innerHTML = known
-      ? `<span>Opened <code>${esc(u.href)}</code> in a new tab.</span><a href="${esc(u.href)}" target="_blank" rel="noopener noreferrer">Open it again</a><button class="ghost" data-rv-link-close>Close</button>`
-      : `<span>The page wants to open a link on <b>${esc(u.host)}</b>: <code>${esc(u.href)}</code></span><a class="go" href="${esc(u.href)}" target="_blank" rel="noopener noreferrer" data-rv-link-ok="${esc(u.host)}">Open it</a><button class="ghost" data-rv-link-close>Don’t open</button><span class="small dim">Opening it lets this question’s page open ${esc(u.host)} links without asking.</span>`;
-    bar.hidden = false;
+    const open = () => { window.open(u.href, '_blank', 'noopener,noreferrer'); toast(`Opened ${u.host}`); };
+    if (known) return void open();
+    // the owner's own click opens it, the first time per site per question; × is Don't open. A new request is a new message.
+    const key = sitesKey();
+    unflash('review-link');
+    flash({ key: 'review-link', tone: 'info', clears: 'sticky', text: `The page wants to open a link on ${u.host}:`, detail: `${u.href}. Opening it lets this question’s page open ${u.host} links without asking.`, action: { label: 'Open it', run: () => { lsSet(key, [...new Set([...(lsGet(key) || []), u.host])]); unflash('review-link'); open(); } } });
     return;
   }
   // a committed file opens in the file view, over the review, at the pinned commit by default
@@ -6356,18 +6357,21 @@ async function reviewAnswer(btn) {
   await press(`q:${me.qid}`, {
     build: () => ({ action: 'review-answer', body }),
     // at once: the panel says it is answered and takes no second press; the Inbox card likewise
-    apply: () => { $('rv-actions').innerHTML = '<div class="small"><b>Answered</b> · saving…</div><span class="err" id="e-rv"></span>'; markAnswered(me.qid, 'Answered'); },
+    apply: () => { $('rv-actions').innerHTML = '<div class="small"><b>Answered</b></div><span class="err" id="e-rv"></span>'; markAnswered(me.qid, 'Answered'); },
     undo: () => putBackCard(me.qid, f),
     restore: () => { if (RV === me) renderReviewActions(); },
     onOk: (out) => {
       clearTimeout(me.saveTimer);
       me.pending = null;
       lsDel(rvKey(me.qid, me.info.review.page.sha256));
+      // the draft's messages go with it: the pane reopens as the record without closeReview (final-1 F1)
+      unflash('review-disk'); unflash('review-link');
       markAnswered(me.qid, String(out.out || '').replace(/^answered \S+: /, '') || 'Answered');
       // the record: the same page, read-only, with the result as stored
       if (RV === me) { RV = null; openReview(location.hash.slice(1)); }
     },
     errId: 'rv',
+    saved: 'Answered',
   });
 }
 async function reviewDecline(id, note, errId, btn) {
@@ -6381,18 +6385,16 @@ async function reviewDecline(id, note, errId, btn) {
   const seen = seenHash(id);
   const me = errId === 'rv' && RV?.qid === id ? RV : null;
   // in the panel, at once: it says it was sent back and takes no second press
-  if (me) $('rv-actions').innerHTML = '<div class="small"><b>Sent back</b> · saving…</div><span class="err" id="e-rv"></span>';
-  const ok = await answerPress(id, document.querySelector(`[data-qcard="${CSS.escape(id)}"]`), errId, `Sent back: ${note}`, () => ({ action: 'answer', body: { id, answer: note, decline: true, autonomy: auto ? Number(auto) : undefined, seen, ...(files.length ? { files } : {}) } }), { stays: false, files });
+  if (me) $('rv-actions').innerHTML = '<div class="small"><b>Sent back</b></div><span class="err" id="e-rv"></span>';
+  const ok = await answerPress(id, document.querySelector(`[data-qcard="${CSS.escape(id)}"]`), errId, `Sent back: ${note}`, () => ({ action: 'answer', body: { id, answer: note, decline: true, autonomy: auto ? Number(auto) : undefined, seen, ...(files.length ? { files } : {}) } }), { stays: false, files, saved: 'Sent back' });
   if (!me || RV !== me) return;
   if (!ok) {
-    const e = $('e-rv')?.textContent;
     renderReviewActions();
     $('rv-decline-form').hidden = false;
     $('rv-decline-note').value = note;
-    if (e) $('e-rv').textContent = e;
     return;
   }
-  clearTimeout(me.saveTimer); me.pending = null; RV = null; openReview(location.hash.slice(1));
+  clearTimeout(me.saveTimer); me.pending = null; unflash('review-disk'); unflash('review-link'); RV = null; openReview(location.hash.slice(1));
 }
 
 // A hold's state in words. Parking and draining are transitions, shown until that goal's own sessions
@@ -11265,12 +11267,13 @@ function holdOverlay(id, mode) {
     },
   };
 }
-// An answer, at once: the card says so, and the server is told. The answer names the question as
+// An answer, at once: the Inbox's card leaves (a thread's or a peek's copy says so, markAnswered), the
+// server is told, and its yes is the toast (saved: "Answered: <text>" unless the caller gives its words). The answer names the question as
 // this page showed it; one changed since is refused, and the card comes back (REFUSED keeps it), the
 // refusal being press's flash. stays: false (a review's) doesn't keep the card: its refusal is the flash too.
 // files: the box's files that go with it (kit-171), out of the box while it is on its way, back with the words
 // if it is refused.
-function answerPress(id, card, errId, text, build, { stays = true, plain, files } = {}) {
+function answerPress(id, card, errId, text, build, { stays = true, plain, files, saved = `Answered: ${text}` } = {}) {
   const f = cardFields(id, card);
   let taken = null;
   return press(`q:${id}`, {
@@ -11284,6 +11287,7 @@ function answerPress(id, card, errId, text, build, { stays = true, plain, files 
     ...(stays ? { onError: (e) => REFUSED.set(id, { reason: e, n: ++REFUSALS }) } : {}),
     errId,
     plain,
+    saved,
   });
 }
 /* attachments start */
@@ -11889,8 +11893,11 @@ const qcardOf = (el) => { const card = el.closest('[data-qcard]'); const pre = /
 function markAnswered(id, text) {
   ANSWERED.set(id, text);
   ANSWERED_HERE.add(id);
-  // both copies: the Inbox's and a thread card's
-  for (const card of document.querySelectorAll(`[data-qcard="${CSS.escape(id)}"]`)) { card.classList.add('done'); card.innerHTML = `<div class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Answered: <b>${esc(text)}</b></div>`; }
+  // the Inbox's copy (q-<id>) leaves at once, the toast being the word; a thread's (t-) and a peek's (p-) copy stay, saying so
+  for (const card of document.querySelectorAll(`[data-qcard="${CSS.escape(id)}"]`)) {
+    if (!/^[tp]-/.test(card.id)) { card.remove(); continue; }
+    card.classList.add('done'); card.innerHTML = `<div class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Answered: <b>${esc(text)}</b></div>`;
+  }
 }
 
 /* preview-cards start */
@@ -14589,10 +14596,10 @@ function tlMarkRow() {
 // The buttons are dead for a second after the card appears or changes, so a question that swaps in
 // under the pointer isn't answered by a click meant for the last one. One answered here stays
 // hidden until the server's next look at the terminal shows it gone or another (30 s at most), so a
-// read begun before the answer doesn't put it back; what was sent is said in its place for 20 s.
-const ASK = { q: null, since: 0, sent: null, sentAt: 0, note: '', busy: false, err: '' };
+// read begun before the answer doesn't put it back; a yes is confirmed by a toast, and a refusal stays in a flash.
+const ASK = { q: null, since: 0, sent: null, sentAt: 0, busy: false };
 const ASK_DRAWN = new WeakMap();
-// how long "Sent to the supervisor's terminal" stays where the card was
+// unused since kit-734 (a yes is a toast, with no card in its place); kit-1484 removes it with the threads layer's rework
 const ASK_NOTE_MS = 20000;
 // how long a card's buttons wait after it appears or changes
 const ASK_ARM_MS = 1000;
@@ -14610,18 +14617,17 @@ function promptsHtml() {
 }
 function askHtml() {
   const q = askShown();
-  if (!q) return ASK.note && Date.now() - ASK.sentAt < ASK_NOTE_MS ? `<div class="card small ask done"><i class="icon-circle-check" aria-hidden="true"></i> Sent to the supervisor's terminal: <b>${esc(ASK.note)}</b></div>` : '';
-  const err = `<div class="err small">${esc(ASK.err)}</div>`;
+  if (!q) return '';
   if (q.kind !== 'menu') return `<div class="card ask" data-ask-kind="${esc(q.kind)}"><div><i class="icon-triangle-alert" aria-hidden="true"></i> <b>${q.kind === 'limit' ? 'The supervisor is stopped at a usage limit' : "The supervisor's terminal needs you"}</b></div>
     <pre class="ask-q">${esc(q.text || '(nothing readable)')}</pre>
-    <div class="small muted">${q.kind === 'limit' ? 'Nothing to click here. With account rotation set up, the dashboard restarts it once an account has room; otherwise answer it in the terminal.' : 'This one has no buttons here: answer it in the terminal.'} Messages for the supervisor wait until it is answered; words in a thread never answer it.</div>${err}</div>`;
+    <div class="small muted">${q.kind === 'limit' ? 'Nothing to click here. With account rotation set up, the dashboard restarts it once an account has room; otherwise answer it in the terminal.' : 'This one has no buttons here: answer it in the terminal.'} Messages for the supervisor wait until it is answered; words in a thread never answer it.</div></div>`;
   const off = ASK.busy || !askArmed() || typeof q.token !== 'string';
   const escOk = askEscCancels(q.hint);
   return `<div class="card ask" data-ask="${esc(q.digest)}"><div><i class="icon-triangle-alert" aria-hidden="true"></i> <b>The supervisor's terminal is asking</b></div>
     <pre class="ask-q">${esc(q.question || '(no words above the options)')}</pre>
     <div class="ask-opts">${q.options.map((o) => `<button type="button" class="ghost" data-ask-option="${esc(o.n)}"${off || !(o.n >= 1 && o.n <= 9) ? ' disabled' : ''}>${esc(`${o.n}. ${o.label}`)}</button>`).join('')}${escOk ? `<button type="button" class="ghost" data-ask-esc${off ? ' disabled' : ''}>Esc</button>` : ''}</div>
     ${q.hint ? `<div class="small muted ask-hint">${esc(q.hint)}</div>` : ''}
-    <div class="small muted">Your click sends that option's number${escOk ? ', or Esc,' : ''} to the terminal and nothing else. Words in a thread never answer it; they wait until it is answered.</div>${err}</div>`;
+    <div class="small muted">Your click sends that option's number${escOk ? ', or Esc,' : ''} to the terminal and nothing else. Words in a thread never answer it; they wait until it is answered.</div></div>`;
 }
 function askDraw() {
   if (ASK.sent && (!ASK.q || ASK.q.digest !== ASK.sent || Date.now() - ASK.sentAt > 30000)) ASK.sent = null;
@@ -14634,7 +14640,7 @@ function askDraw() {
 // The question as a read of the threads has it: another one (or the same one back) arms its buttons a second later.
 function askSet(q) {
   const next = q && typeof q.digest === 'string' && (q.kind !== 'menu' || Array.isArray(q.options)) ? q : null;
-  if (next?.digest !== ASK.q?.digest || next?.kind !== ASK.q?.kind) { ASK.since = Date.now(); ASK.err = ''; if (next) setTimeout(askDraw, ASK_ARM_MS + 20); }
+  if (next?.digest !== ASK.q?.digest || next?.kind !== ASK.q?.kind) { ASK.since = Date.now(); if (next) setTimeout(askDraw, ASK_ARM_MS + 20); }
   // a read with no token (not this page's own) never takes away the one this page has
   ASK.q = next && ASK.q && next.digest === ASK.q.digest && !next.token && ASK.q.token ? { ...next, token: ASK.q.token } : next;
 }
@@ -14644,17 +14650,19 @@ document.addEventListener('click', async (e) => {
   const q = askShown();
   // only the question this page is showing now, a second after it appeared
   if (!b || b.disabled || !digest || ASK.busy || !q || q.kind !== 'menu' || q.digest !== digest || !askArmed()) return;
+  // the surface is read first: askDraw redraws the card and detaches the button
+  const at = b.closest('#drawer') ? 'peek' : b.closest('#threads') ? 'threads' : 'page';
+  unflash('ask');
   ASK.busy = true;
-  ASK.err = '';
   askDraw();
   try {
     // Esc (kit-100 spec §2.9): exactly { digest, escape: true, token }, which kit-241's server takes only where Esc cancels
     const isEsc = b.dataset.askEsc !== undefined;
     const r = await fetch('/api/pane-answer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(isEsc ? { digest, escape: true, token: q.token } : { digest, option: Number(b.dataset.askOption), token: q.token }) });
     const j = await r.json().catch(() => ({}));
-    if (r.ok) { ASK.sent = digest; ASK.sentAt = Date.now(); ASK.note = isEsc ? 'Esc' : String(j.out || '').replace(/^answered: /, ''); setTimeout(askDraw, ASK_NOTE_MS + 100); }
-    else ASK.err = String(j.error || `the dashboard answered ${r.status}`);
-  } catch { ASK.err = 'The dashboard did not answer; look at the terminal before trying again.'; }
+    if (r.ok) { ASK.sent = digest; ASK.sentAt = Date.now(); toast("Sent to the supervisor's terminal", { mono: isEsc ? 'Esc' : String(j.out || '').replace(/^answered: /, '') }); }
+    else flash({ key: 'ask', tone: 'error', clears: 'sticky', text: String(j.error || `the dashboard answered ${r.status}`), at });
+  } catch { flash({ key: 'ask', tone: 'error', clears: 'sticky', text: 'The dashboard did not answer; look at the terminal before trying again.', at }); }
   ASK.busy = false;
   askDraw();
   // the server reads the terminal again after an answer, taken or refused: its next word is the state
@@ -15717,7 +15725,12 @@ function tlAct(action, body) {
       if (floating && t && TH.t === t.id && !location.hash.startsWith('#talk/')) thGo({ th: TH.th, t: null });
     },
     undo: () => { TL.pend = TL.pend.filter((x) => x !== p); if (status === 'resolved') TL.open = wasOpen; tlRelay(); tlDraw(); },
-    onOk: () => { p.confirmed = true; tlRefresh(); },
+    onOk: () => {
+      p.confirmed = true;
+      tlRefresh();
+      // the one toast a thread card's act gives (the design's Which goes where): Undo is the Reopen button's own act
+      if (status === 'resolved') toast('Thread resolved', { undo: { run: () => { const n = TL.threads.find((x) => x.id === body.id); return tlAct('thread-reopen', { id: body.id, ...(n ? tShown(n) : {}) }); } } });
+    },
     // refused (the note changed): read again, so the card shows the note as it is now; the words stay
     restore: () => { if (action.startsWith('thread-accept')) tlRefresh(); },
     errId: 'tl',
@@ -17795,6 +17808,7 @@ document.addEventListener('click', async (ev) => {
     press(`g:${id}`, {
       build: () => (['let-go', 'restore'].includes(mode) ? { action: 'goal-decide', body: { id, verdict: mode } } : { action: 'goal-hold', body: { id, mode } }),
       overlay: holdOverlay(id, mode),
+      saved: ({ run: 'Running', drain: 'Draining', park: 'Parking', 'let-go': 'Let go', restore: 'Restoring' })[mode],
       apply: () => { redrawNow(); redraw(); },
       onOk: () => { loadFleet(); },
       errId,
@@ -17810,6 +17824,7 @@ document.addEventListener('click', async (ev) => {
     // the button says so at once; the goal shows met only once the server has checked it and agreed
     press(`g:${id}`, {
       build: () => ({ action: 'goal-met', body: { id } }),
+      saved: 'Marked met',
       apply: () => { mb.disabled = true; mb.textContent = 'Marking met…'; },
       restore: () => { const b = document.querySelector(`[data-met-id="${CSS.escape(id)}"]`); if (b) { b.disabled = false; b.textContent = 'Mark met'; } },
       onOk: () => { redraw(); },
@@ -17844,7 +17859,12 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   const cp = ev.target.closest('[data-copy]');
-  if (cp) { try { await navigator.clipboard.writeText(cp.dataset.copy); cp.textContent = 'Copied'; } catch { cp.textContent = 'Select and copy'; } return; }
+  if (cp) {
+    // the surface is read before the await: the button may be gone by the time the clipboard answers
+    const at = cp.closest('#drawer') ? 'peek' : cp.closest('#threads') ? 'threads' : 'page';
+    try { await navigator.clipboard.writeText(cp.dataset.copy); unflash('copy'); toast('Copied', { mono: cp.dataset.copy }); } catch { flash({ key: 'copy', tone: 'info', text: 'Select and copy', detail: cp.dataset.copy, at }); }
+    return;
+  }
   // Forget: record an unpublish through the kit's own action, for a publish line the owner won't
   // restore (the page is already not live; nothing on the box changes). Twice, as Let go is.
   const fg = ev.target.closest('[data-forget]');
@@ -17855,7 +17875,8 @@ document.addEventListener('click', async (ev) => {
     fg.classList.remove('confirm');
     press(`pub:${slug}`, {
       build: () => ({ action: 'artifact-publish', body: { op: 'unpublish', slug } }),
-      apply: () => { fg.disabled = true; fg.textContent = 'Forgotten'; },
+      apply: () => { fg.disabled = true; },
+      saved: 'Forgotten',
       restore: () => { const b = document.querySelector(`[data-forget="${CSS.escape(slug)}"]`); if (b) { b.disabled = false; b.innerHTML = b.dataset.was ?? 'Forget'; } },
       errId: `pub-${slug}`,
     });
@@ -17885,6 +17906,7 @@ document.addEventListener('click', async (ev) => {
     cs.disabled = true; cs.textContent = 'Copying…';
     press(`q:${id}`, {
       build: () => ({ action: 'secret', body: { id, from_sources: true, grant } }),
+      saved: 'Posted',
       onOk: (out) => { if (/is answered/.test(out.out || '')) markAnswered(id, 'Posted'); },
       restore: () => { const b = document.querySelector(`[data-copy-secrets="${CSS.escape(id)}"]`); if (b) { b.disabled = false; b.textContent = label; } },
       errId: id,
@@ -17918,6 +17940,7 @@ document.addEventListener('click', async (ev) => {
     inputs.forEach((el) => { el.value = ''; });
     press(`q:${id}`, {
       build: () => ({ action: 'secret', body: { id, values } }),
+      saved: 'Posted',
       onOk: (out) => { if (/is answered/.test(out.out || '')) markAnswered(id, 'Posted'); },
       restore: () => { const b = document.querySelector(`[data-post-secrets="${CSS.escape(id)}"]`); if (b) { b.disabled = false; b.textContent = 'Post'; } },
       errId: id,
@@ -17947,9 +17970,6 @@ document.addEventListener('click', async (ev) => {
     if (pre?.classList.contains('rv-raw')) { pre.hidden = !pre.hidden; ev.target.textContent = pre.hidden ? 'Show raw JSON' : 'Hide raw JSON'; if (RV) RV.rawOpen = !pre.hidden; }
     return;
   }
-  const lok = ev.target.closest('[data-rv-link-ok]');
-  if (lok) { lsSet(sitesKey(), [...new Set([...(lsGet(sitesKey()) || []), lok.dataset.rvLinkOk])]); $('rv-link').hidden = true; return; }
-  if (ev.target.closest('[data-rv-link-close]')) { $('rv-link').hidden = true; return; }
   const rva = ev.target.closest('[data-rv-answer]');
   if (rva) return void reviewAnswer(rva);
   if (ev.target.closest('[data-rv-decline-open]')) {
@@ -17999,6 +18019,7 @@ document.addEventListener('click', async (ev) => {
     press(`g:${id}`, {
       build: () => ({ action: 'goal-decide', body: { id, verdict: 'let-go' } }),
       overlay: holdOverlay(id, 'let-go'),
+      saved: 'Let go',
       apply: () => { OA_SET.set(id, { status: 'abandoned', at: new Date().toISOString() }); oaPaint(); redrawNow(); redraw(); },
       undo: () => { OA_SET.delete(id); oaPaint(); },
       onOk: () => { loadFleet(); },
@@ -18119,18 +18140,20 @@ document.addEventListener('click', async (ev) => {
     // bound to the question as this page showed it, like every answer
     const seen = (DATA?.ooda?.answered || []).find((x) => x.id === id)?.hash ?? seenHash(id);
     const row = over.closest('.row-inline');
-    const was = row?.innerHTML;
-    // the answered card keeps its place; the row says what was sent, and comes back if refused
+    // the row leaves at once, and comes back if refused
     press(`q:${id}`, {
       // typed text with no picker: the owner's words alone, never read as a choice; with chips, the chip is the pick
       build: () => ({ action: 'answer', body: { id, answer, choice: chip || null, ...(files.length ? { files } : {}), ...(seen ? { seen } : {}) } }),
+      saved: `${late ? 'Your answer is in' : 'Overruled'}: ${shown || filesWords(files.length)}`,
       apply: () => {
         if (files.length) taken = takeAttach(`ov:${id}`);
-        if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> ${late ? 'Your answer is in' : 'Overruled'}: <b>${esc(shown || filesWords(files.length))}</b></span><span class="err" id="e-${esc(id)}"></span>`;
+        if (row) row.hidden = true;
       },
       restore: () => {
         const f = document.querySelector(`textarea[data-overrule="${CSS.escape(id)}"]`);
-        if (f) f.value = typed; else if (row && was) row.innerHTML = was;
+        const r = f?.closest('.row-inline') ?? row;
+        if (r) r.hidden = false;
+        if (f) f.value = typed;
         putAttach(`ov:${id}`, taken);
         taken = null;
       },
@@ -18155,9 +18178,9 @@ document.addEventListener('click', async (ev) => {
       build: () => ({ action: 'correct', body: { id: id.replace(/^(dec|imp):/, ''), reason, ...(level ? { impact: Number(level) } : {}), ...(files.length ? { files } : {}) } }),
       undo: () => { putAttach(`c:${id}`, taken); taken = null; },
       onOk: () => { taken = null; },
-      apply: () => { if (files.length) taken = takeAttach(`c:${id}`); if (form) { form.hidden = true; form.insertAdjacentHTML('afterend', `<p class="small answered-note" data-correct-sent="${esc(id)}"><i class="icon-circle-check" aria-hidden="true"></i> Correction sent</p>`); } },
+      apply: () => { if (files.length) taken = takeAttach(`c:${id}`); if (form) form.hidden = true; },
+      saved: 'Correction sent',
       restore: () => {
-        document.querySelectorAll(`[data-correct-sent="${CSS.escape(id)}"]`).forEach((el) => el.remove());
         const f = document.querySelector(`[data-correct-form="${CSS.escape(id)}"]`);
         if (f) { f.hidden = false; const r = f.querySelector(`textarea[data-reason="${CSS.escape(id)}"]`); if (r) r.value = typed; }
       },

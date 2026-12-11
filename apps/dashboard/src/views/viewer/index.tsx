@@ -77,3 +77,5 @@ export const avShowMe = N.avShowMe;
 export const avStep = N.avStep;
 export const tNoteState = N.tNoteState;
 export const tShot = N.tShot;
+// kit-1469: the note rounds' names other views read (live bindings: the cycle reads them only at call time)
+export { NR, NR_NONE, NR_ORDER, nrFocus, nrKey, nrLead, nrOf, nrOpen, nrPin, nrRow } from './notes';
