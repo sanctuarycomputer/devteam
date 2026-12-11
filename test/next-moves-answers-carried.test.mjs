@@ -16,7 +16,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 
 /* the next-move@1 checker, as test/next-moves.test.mjs has it */
 // The contract's closed lists, as the checker knows them.
-const FIELDS = ['subject', 'move', 'words', 'holder', 'ref', 'title', 'since', 'command', 'covered_by', 'quiet', 'via', 'flag', 'rung', 'chore', 'wait', 'chain'];
+const FIELDS = ['subject', 'move', 'words', 'holder', 'ref', 'title', 'since', 'command', 'covered_by', 'quiet', 'via', 'flag', 'rung', 'chore', 'wait', 'chain', 'parts'];
 // next-move@1 as kit-287 landed it, and the waits goal's additions (kit-570)
 const FIRST_SUBJECT_KINDS = ['goal:', 'ticket:', 'planner:', 'chore:'];
 const SUBJECT_KINDS = [...FIRST_SUBJECT_KINDS, 'follow-up:', 'thread:', 'answer:', 'duty:', 'record:'];
@@ -29,8 +29,8 @@ const FLAGS = [null, 'owed', 'stalled', 'none', 'waiting'];
 const RUNGS = [0, 1, 2];
 const CHORE_KEYS = ['branch', 'ahead', 'pr', 'for'];
 const WAIT_STATES = ['open', 'resolved', 'failed'];
-const ALWAYS = FIELDS.filter((f) => f !== 'chore' && f !== 'wait' && f !== 'chain');
-const LISTS = { fields: FIELDS, subject: SUBJECT_KINDS, holder: HOLDERS, 'ref.kind': REF_KINDS, quiet: QUIET, via: VIA_KINDS, flag: FLAGS, rung: RUNGS, chore: CHORE_KEYS, 'wait.state': WAIT_STATES };
+const ALWAYS = FIELDS.filter((f) => f !== 'chore' && f !== 'wait' && f !== 'chain' && f !== 'parts');
+const LISTS = { fields: FIELDS, subject: SUBJECT_KINDS, holder: HOLDERS, 'ref.kind': REF_KINDS, quiet: QUIET, via: VIA_KINDS, flag: FLAGS, rung: RUNGS, chore: CHORE_KEYS, 'wait.state': WAIT_STATES, 'parts.by': ['holder', 'turn'] };
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const isIso = (s) => typeof s === 'string' && ISO.test(s) && !Number.isNaN(Date.parse(s));
@@ -77,6 +77,18 @@ function moveErrors(m) {
   if ('via' in m && m.via !== null && !VIA_KINDS.includes(`${kindOf(m.via)}:`)) no('via', String(m.via));
   if ('flag' in m && !FLAGS.includes(m.flag)) no('flag', String(m.flag));
   if ('rung' in m && !RUNGS.includes(m.rung)) no('rung', JSON.stringify(m.rung));
+  // parts: on a wait for parts only (waits-for-slot): { behind: [ids], by: holder | turn, parts: [entries], stuck }
+  if ('parts' in m) {
+    const p = m.parts;
+    if (m.move !== 'waits-for-slot') no('parts-extra', `a ${m.move} move carries no parts`);
+    if (!isObj(p) || Object.keys(p).sort().join() !== 'behind,by,parts,stuck') no('parts', JSON.stringify(p));
+    else {
+      if (!Array.isArray(p.behind) || !p.behind.length || !p.behind.every(nonEmpty)) no('parts-behind', JSON.stringify(p.behind));
+      if (!['holder', 'turn'].includes(p.by)) no('parts-by', String(p.by));
+      if (!Array.isArray(p.parts) || !p.parts.length || !p.parts.every(nonEmpty)) no('parts-parts', JSON.stringify(p.parts));
+      if (typeof p.stuck !== 'boolean') no('parts-stuck', JSON.stringify(p.stuck));
+    }
+  }
   const c4 = kind === 'chore' && isObj(m.chore) && m.chore.pr === null;
   if (m.quiet && m.flag !== null) no('quiet-flag', `a quiet move is never flagged (${m.flag})`);
   if (m.quiet && m.rung !== 0) no('quiet-rung', `a quiet move stays at rung 0 (${m.rung})`);

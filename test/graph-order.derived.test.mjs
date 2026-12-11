@@ -197,6 +197,8 @@ test('graph --order: every open edge with its kind; each ordering-only one a can
 
 test('a ticket holds its parts only while a worker can write code now (a code phase, its window open or its build start in flight); only a start that takes parts is checked, so of two down the first in the start order goes; every move offered is accepted', () => {
   const P = orderProject('resume');
+  // the fleet's session stays up (its supervisor's window), so a closed window reads as down, not unknown
+  P.window('r-00-keep');
   for (const [id, goal, touch, o] of [['r-01-a', 'hi', 'a'], ['r-02-b', 'lo', 'a'], ['r-03-c', 'lo', 'c'], ['r-04-d', 'hi', 'c'], ['r-05-e', 'hi', 'e'], ['r-06-f', 'lo', 'e', { depends_on: ['r-15-dep'] }], ['r-07-g', 'hi', 'g'], ['r-08-h', 'lo', 'g'], ['r-09-i', 'hi', 'i'], ['r-10-j', 'lo', 'i'], ['r-11-k', 'hi', 'k'], ['r-12-l', 'lo', 'k'], ['r-13-m', 'hi', 'm'], ['r-14-n', 'lo', 'm'], ['r-15-dep', 'hi', 'z'], ['r-16-p', 'lo', 'p', { depends_on: ['r-15-dep'] }], ['r-17-q', 'hi', 'p']]) P.ticket(id, goal, [`src/${touch}.js`], o);
   const refused = (args, re) => { const no = noTmux(P, args); assert.notEqual(no.status, 0, args.join(' ')); assert.match(no.said, re, args.join(' ')); assert.doesNotMatch(no.said, /tmux not found/); };
   const starts = (args) => assert.match(noTmux(P, args).said, /tmux not found/, args.join(' '));
@@ -268,15 +270,11 @@ test('a ticket holds its parts only while a worker can write code now (a code ph
   assert.deepEqual(P.row('r-08-h').overlaps_active, ['r-07-g']);
   refused(['worker', 'r-08-h'], /r-08-h waits behind r-07-g for src\/g\.js/);
   assert.equal(P.move('r-08-h').words, 'Waits for r-07-g');
-  // forced beside it, releasing the held one is refused, and its move offers the end instead
+  // forced beside it, the two both hold src/g.js: validate warns of it (DC-F8: no separate release
+  // refusal), and the held one's release goes through
   P.run('r-08-h');
-  const before = P.logBytes();
-  const rel = P.raw(['ticket', 'release', 'r-07-g']);
-  assert.notEqual(rel.status, 0);
-  assert.match(rel.err, /r-07-g's worker is still alive, and r-08-h for src\/g\.js started on its parts while it was held/);
-  assert.equal(P.logBytes(), before, 'a refused release writes nothing');
-  assert.match(P.move('r-07-g').command, /^worker r-07-g --end/);
-  assert.match(P.move('r-07-g').words, /but its worker still runs and r-08-h started on its parts with --force: end its worker first, then release it/);
+  const val = P.raw(['validate']);
+  assert.match(val.out + val.err, /r-07-g and r-08-h both hold their parts \(live, in a code phase\) and both touch "src\/g\.js"/);
   P.close('r-07-g');
   P.close('r-08-h');
   assert.equal(P.row('r-08-h'), undefined, 'r-08-h runs (a phase line), so it is no ready row');

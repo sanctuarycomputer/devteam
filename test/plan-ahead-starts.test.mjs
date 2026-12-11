@@ -59,16 +59,16 @@ test('idle-capacity names the plan-ahead tickets worth a worker, begun lines fir
     assert.equal(idle(), 'make workers for: pa-01-base; then for plan-ahead tickets, whose spec and plan can start now: pa-03-begun, pa-02-next, pa-14-behind-stopped');
 
     // pa-01-base held: nothing can start (pa-12-overlap waits on pa-04-running's touches), and
-    // pa-04-running's worker is silent past stale_after_minutes, so fleet-idle speaks. The ready chore it
-    // names stays first, then the same plan-ahead tickets, before a chore made up.
+    // pa-04-running's worker is silent past stale_after_minutes, so fleet-idle speaks. It names no start the
+    // kit would refuse (DC-F1: pa-12-overlap overlaps a holder), so the same plan-ahead tickets come first.
     F.sup(['ticket', 'hold', 'pa-01-base', '--for', 'external:copy', '--until', new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10), '--reason', 'waits on the copy answer']);
     const fs1 = JSON.parse(F.sup(['metrics', '--json'])).findings;
     assert.ok(!fs1.some((x) => x.kind === 'idle-capacity'), JSON.stringify(fs1.map((x) => x.kind)));
     const fi = fs1.find((x) => x.kind === 'fleet-idle');
     assert.ok(fi, JSON.stringify(fs1.map((x) => x.kind)));
     assert.match(fi.detail, /\(3 can plan ahead\)$/);
-    assert.match(fi.suggestion, /^in order: 1\. start a ready chore \(worker pa-12-overlap\); 2\. start a plan-ahead ticket, so its spec and plan are done when its dependencies merge \(pa-03-begun, pa-02-next, pa-14-behind-stopped\); 3\. split /);
-    assert.doesNotMatch(fi.suggestion, /add a chore/);
+    assert.match(fi.suggestion, /^in order: 1\. start a plan-ahead ticket, so its spec and plan are done when its dependencies merge \(pa-03-begun, pa-02-next, pa-14-behind-stopped\); 2\. add a chore /);
+    assert.doesNotMatch(fi.suggestion, /pa-12-overlap/);
     F.sup(['ticket', 'release', 'pa-01-base']);
 
     // nothing to plan ahead: the suggestion is the workers alone

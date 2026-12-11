@@ -5,7 +5,7 @@ type Loose = any;
 
 
 // ---- kanban board ----
-export const COLUMNS = [['Backlog', ['planned']], ['Ready', ['ready']], ['Planning', ["spec'd", 'planned-in-detail']], ['Building', ['building']], ['Review', ['in-review']], ['Merged', ['merged']], ['Released', ['released']]];
+export const COLUMNS = [['Backlog', ['planned']], ['Ready', ['ready', 'waiting']], ['Planning', ["spec'd", 'planned-in-detail']], ['Building', ['building']], ['Review', ['in-review']], ['Merged', ['merged']], ['Released', ['released']]];
 // The stage moves on approvals and reviews; a worker already writing the spec or the code belongs
 // in that column, not in Ready, or "workers active" and the board disagree.
 // Waiting for a word or blocked says nothing about how far along it is: at least Planning, and the

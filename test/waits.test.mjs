@@ -296,7 +296,7 @@ test('waits A2: waitCause() reads each cause form, the contract carries the new 
     assert.equal(next_move, 1);
     for (const m of moves) {
       const at = `${m.subject} ${m.move}`;
-      for (const f of fields.filter((x) => !['chore', 'wait', 'chain'].includes(x))) assert.ok(f in m, `${at}: has ${f}`);
+      for (const f of fields.filter((x) => !['chore', 'wait', 'chain', 'parts'].includes(x))) assert.ok(f in m, `${at}: has ${f}`);
       for (const f of Object.keys(m)) assert.ok(fields.includes(f), `${at}: ${f} is a field of the contract`);
       assert.ok(kindOf(m.subject), `${at}: a known subject`);
       assert.ok(holders.includes(m.holder), `${at}: holder`);
