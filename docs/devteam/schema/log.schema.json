@@ -1019,6 +1019,17 @@
             "additionalProperties": false,
             "x-tip": "Whether the drafts it sent to review were self-checked."
           },
+          "parts": {
+            "description": "planning.md D4. On the supervisor's ruling to a ticket's worker about its parts: act go-on (send --go-on), a waiter told the parts it waited for are free, which then holds them; or act yield with to (send --yield <id>), a holder told to park so that ticket goes first on them. The ticket moves read this field, never the words.",
+            "type": "object",
+            "properties": {
+              "act": { "description": "go-on or yield.", "enum": ["go-on", "yield"] },
+              "to": { "description": "On a yield: the ticket that goes first.", "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" }
+            },
+            "required": ["act"],
+            "additionalProperties": false,
+            "x-tip": "A go-on or a yield on parts."
+          },
           "kit": {
             "description": "A message the kit wrote by itself (a park ruling, a note's mark withdrawn, notes handed over), never one a session typed with send. A detail question's tell-the-worker-first check (detail <qid>) counts only the supervisor's messages without it.",
             "const": true

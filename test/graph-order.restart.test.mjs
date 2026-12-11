@@ -167,9 +167,9 @@ test('DK-F1: a ticket never waits for parts behind one that depends on it, direc
   const y = P.move('p-03-t');
   assert.equal(y.move, 'yield-parts');
   assert.match(y.words, /^Park it: d-02-t, which it depends on, needs its parts \(src\/x\.js\) and goes first$/);
-  assert.match(y.command, /^send p-03-t "Park: d-02-t, which this ticket depends on/);
+  assert.match(y.command, /^send p-03-t "Park: d-02-t \(this ticket depends on it\) needs the parts you hold \(src\/x\.js\)[^"]*You resume once it merges\." --kind ruling --yield d-02-t$/);
   // the send, run as offered: the move then waits for it to park, offering nothing more
-  const sent = P.raw(['send', 'p-03-t', /^send p-03-t "(.*)" --kind ruling$/.exec(y.command)[1], '--kind', 'ruling']);
+  const sent = P.raw(['send', 'p-03-t', /^send p-03-t "(.*)" --kind ruling --yield d-02-t$/.exec(y.command)[1], '--kind', 'ruling', '--yield', 'd-02-t']);
   assert.equal(sent.status, 0, sent.err);
   const w = P.move('p-03-t');
   assert.deepEqual([w.move, w.holder, w.command], ['yield-parts', 'worker', null]);
@@ -230,8 +230,11 @@ test('DL-R7, DK minor, DL-R5, DL-R6: a go-on is offered once and then holds; a s
   P.close('g-01-hold');
   P.land('g-01-hold');
   const m = P.move('g-02-wait');
-  assert.match(m.command, /^send g-02-wait "The parts you waited for are free/);
-  assert.equal(P.raw(['send', 'g-02-wait', 'The parts you waited for are free: log phase build and carry on', '--kind', 'ruling']).status, 0);
+  assert.match(m.command, /^send g-02-wait "The parts you waited for are free[^"]*" --kind ruling --go-on$/);
+  // a ruling without --go-on, whatever its words, is no go-on: the move still offers it
+  assert.equal(P.raw(['send', 'g-02-wait', 'The parts you waited for are free soon', '--kind', 'ruling']).status, 0);
+  assert.equal(P.move('g-02-wait').holder, 'supervisor');
+  assert.equal(P.raw(['send', 'g-02-wait', 'The parts you waited for are free: log phase build and carry on', '--kind', 'ruling', '--go-on']).status, 0);
   const after = P.move('g-02-wait');
   assert.deepEqual([after.holder, after.command], ['worker', null]);
   // it holds its parts now: a higher one added since waits behind it, and no go-on goes to another

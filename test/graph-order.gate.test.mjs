@@ -97,7 +97,7 @@ test('a worker\'s move into code is refused while a live worker holds a part it 
   const go = P.move('g-02-b', 1);
   assert.equal(go.move, 'send-next-step');
   assert.match(go.words, /^Tell it to go on to build: the parts it waited for are free/);
-  assert.match(go.command, /^send g-02-b "The parts you waited for are free: log phase build and carry on" --kind ruling$/);
+  assert.match(go.command, /^send g-02-b "The parts you waited for are free: log phase build and carry on" --kind ruling --go-on$/);
   assert.ok(Math.abs(Date.parse(go.since) - (Date.now() + 0.5 * 3600000)) < 120000 && Date.parse(go.since) > blockedAt + 0.4 * 3600000, `since is when A merged: ${go.since}`);
   const cm = P.move('g-03-c', 1);
   assert.equal(cm.words, 'Waits behind g-02-b: that ticket is next in line on its parts (src/a.js); resume it once it has gone');
