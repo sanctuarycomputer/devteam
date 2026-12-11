@@ -200,12 +200,12 @@ test('salience C4: the fake holds every line the done-when names', () => {
   assert.ok(L.filter((l) => l.type === 'act' && l.signals?.length > 0).length >= 2, 'the fake has two acts with signals');
   has('a signal-tuning decision without from_turn', (l) => l.type === 'decision' && l.class === 'signal-tuning' && l.tuning && !('from_turn' in l.tuning));
   has('a signal-tuning decision with from_turn', (l) => l.type === 'decision' && l.class === 'signal-tuning' && l.tuning?.from_turn);
-  // the owner's tweak: its turn is the owner's, in a thread about the Settings page, and says only the tweak
+  // the owner's tweak: its turn is the owner's, in a thread about the Settings row salience (tSubjectAt), and says only the tweak
   const tweak = L.find((l) => l.type === 'decision' && l.tuning?.from_turn);
   const turn = L.find((l) => l.id === tweak.tuning.from_turn);
   assert.ok(turn && turn.type === 'turn' && turn.by === 'owner', 'from_turn is an owner turn of the fake');
   const thread = L.find((l) => l.type === 'thread' && l.id === turn.thread);
-  assert.deepEqual([thread?.subject?.kind, thread?.subject?.view], ['page', '#settings'], "the tweak's thread is about the Settings page");
+  assert.deepEqual([thread?.subject?.kind, thread?.subject?.view], ['page', '#settings?key=salience'], "the tweak's thread is about the Settings row salience");
   assert.ok(!L.some((l) => l.type === 'turn' && l.thread === turn.thread && l.id !== turn.id), 'the tweak is the only turn in its thread');
   // every id a fake line names is a line in the fake
   const ids = new Set(L.map((l) => l.id));

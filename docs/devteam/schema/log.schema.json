@@ -1074,7 +1074,7 @@
             "type": "boolean"
           },
           "fail_kind": {
-            "description": "observation-signal@1. On a sensor's failure line: how the check failed. http-5xx, refused, dns and tls are error answers; timeout a hang; mismatch an answer that isn't the expected page; degraded a timeout during which the prober's own timer ran late (lag_ms over degraded_lag_ms), a neutral round.",
+            "description": "observation-signal@1. On a sensor's failure line: how the check failed. http-5xx, refused, dns and tls are error answers; timeout a hang; mismatch an answer that isn't the expected page; degraded a timeout or slow check during which the prober's own timer ran late (lag_ms over degraded_lag_ms), a neutral round.",
             "x-tip": "How the check failed.",
             "enum": ["http-5xx", "refused", "timeout", "mismatch", "dns", "tls", "degraded"]
           },
@@ -1454,7 +1454,7 @@
         "type": "object",
         "properties": {
           "signals": {
-            "description": "observation-signal@1. The signals this problem answers: each a signal key (an observation's source_key) or an observation's id (o-…), at most 20; a key is as long as its source_key is, so no entry has a length cap but the line's own. Salience reads it as a record naming the key (salience-settings@1); it grants nothing.",
+            "description": "observation-signal@1. The signals this problem answers: each a signal key (what signalKeyOf gives: a sensor's triage fingerprint, else the observation's source_key, else kind:subject) or an observation's id (o-…), at most 20; a key is as long as it is, so no entry has a length cap but the line's own. Salience reads it as a record naming the key (salience-settings@1); it grants nothing.",
             "x-tip": "The signals it answers.",
             "type": "array",
             "maxItems": 20,
@@ -1572,7 +1572,7 @@
         "type": "object",
         "properties": {
           "signals": {
-            "description": "observation-signal@1. The signals this question answers: each a signal key (an observation's source_key) or an observation's id (o-…), at most 20; a key is as long as its source_key is, so no entry has a length cap but the line's own. Salience reads it as a record naming the key (salience-settings@1); it grants nothing.",
+            "description": "observation-signal@1. The signals this question answers: each a signal key (what signalKeyOf gives: a sensor's triage fingerprint, else the observation's source_key, else kind:subject) or an observation's id (o-…), at most 20; a key is as long as it is, so no entry has a length cap but the line's own. Salience reads it as a record naming the key (salience-settings@1); it grants nothing.",
             "x-tip": "The signals it answers.",
             "type": "array",
             "maxItems": 20,
@@ -2497,7 +2497,7 @@
         "type": "object",
         "properties": {
           "signals": {
-            "description": "observation-signal@1. The signals this decision answers (a signal-judgment names exactly one key): each a signal key (an observation's source_key) or an observation's id (o-…), at most 20; a key is as long as its source_key is, so no entry has a length cap but the line's own. Salience reads it as a record naming the key (salience-settings@1); it grants nothing.",
+            "description": "observation-signal@1. The signals this decision answers (a signal-judgment names exactly one key): each a signal key (what signalKeyOf gives: a sensor's triage fingerprint, else the observation's source_key, else kind:subject) or an observation's id (o-…), at most 20; a key is as long as it is, so no entry has a length cap but the line's own. Salience reads it as a record naming the key (salience-settings@1); it grants nothing.",
             "x-tip": "The signals it answers.",
             "type": "array",
             "maxItems": 20,
@@ -2719,7 +2719,7 @@
         "type": "object",
         "properties": {
           "signals": {
-            "description": "observation-signal@1. The signals this act answers: each a signal key (an observation's source_key) or an observation's id (o-…), at most 20; a key is as long as its source_key is, so no entry has a length cap but the line's own. Salience reads it as a record naming the key (salience-settings@1); it grants nothing.",
+            "description": "observation-signal@1. The signals this act answers: each a signal key (what signalKeyOf gives: a sensor's triage fingerprint, else the observation's source_key, else kind:subject) or an observation's id (o-…), at most 20; a key is as long as it is, so no entry has a length cap but the line's own. Salience reads it as a record naming the key (salience-settings@1); it grants nothing.",
             "x-tip": "The signals it answers.",
             "type": "array",
             "maxItems": 20,

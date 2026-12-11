@@ -9,7 +9,7 @@ All on 2026-12-01 (UTC), about one signal key, `checkout-errors`, and three sens
 - `t-20261201-090000000-owner`: a thread, "Checkout errors".
 - `u-20261201-090000000-owner`: the owner's turn in it, an ask.
 - `o-20261201-090100000-owner`: an observation the owner wrote: kind `ask`, domain `business`, clarity 1, stake 3, urgency 2.
-- `t-20261201-090500000-owner`: a second thread, "Salience", about the Settings page (subject `{kind: page, view: #settings, quote: Salience}`), as a Settings row's shift-click opens one.
+- `t-20261201-090500000-owner`: a second thread, "Setting · Salience (salience)", about the Settings row `salience` (subject `{kind: page, view: #settings?key=salience, quote: Salience}`), the shape the dashboard's shift-click on a Settings row makes today (`tSubjectAt`, `T_SETTING_VIEW`, kit-87). The `salience` row itself is a later salience ticket's, so this thread stands in for the one its shift-click will open.
 - `u-20261201-090500000-owner`: the owner's tweak, the only turn in it: lower the act bar to 0.4.
 
 `log/supervisor-2026-12.jsonl`, the supervisor and the kit's writers:
