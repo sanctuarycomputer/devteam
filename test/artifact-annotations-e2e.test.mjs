@@ -350,10 +350,15 @@ test('artifact annotations, end to end', { skip: canDrive ? false : 'needs Chrom
     assert.equal(told.length, 1, `C5f: one info to ${PLAN} naming N4 and the reason (${told.length})`);
     assert.ok(told[0].text.includes(`artifact notes ${SLUG}`), `C5f: the info names \`artifact notes ${SLUG}\`: ${told[0].text}`);
     assert.equal(noteStates()[id], `with ${PLAN}`, `C5f: N4 is with ${PLAN} in artifact notes`);
+    // N4 in its hand-over's row (kit-939: one row per round), and on that round's card With plan-pricing
+    const round = JSON.parse(ok(F, 'owner', ['thread', 'show', id, '--json'])).round;
     const V = await visit('#library?th=open', WIN);
-    const where = `document.querySelector('#tl-list [data-tl-open="${id}"] .th-where')?.textContent ?? null`;
-    const ends = await V.settle(`(${where} ?? '').endsWith('With ${PLAN}')`, 5000);
-    assert.ok(ends, `C5f: N4's Threads row ends "With ${PLAN}": ${J(await V.p.ev(where))}`);
+    const row = `#tl-list [data-nr-row="m:${round}"]`;
+    assert.ok(await V.settle(`!!document.querySelector(${J(row)})`, 5000), `C5f: N4's hand-over has its row (${round})`);
+    await V.p.click(row);
+    const where = `document.querySelector('#nr-card [data-nr-item="${id}"] .nr-st')?.textContent ?? null`;
+    const ends = await V.settle(`${where} === 'With ${PLAN}'`, 8000);
+    assert.ok(ends, `C5f: N4 on its round's card reads "With ${PLAN}": ${J(await V.p.ev(where))}`);
     ok(F, 'planner', ['artifact', 'addressed', id, '--note', 'The cancel question is answered at the top now']);
     assert.equal(noteStates()[id], 'to check', 'C5f: N4 is to check once the planner marks it again');
   });
