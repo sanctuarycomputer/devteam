@@ -41,7 +41,7 @@ test('the reorder controls: on active goal cards only', { ...CHROME, timeout: 30
     const up = await p.ev(`(() => { const c = document.querySelector('#goals .card.goal[data-subject="goal:upkeep"]'); return { grips: c.querySelectorAll('.goal-grip').length, moves: c.querySelectorAll('[data-goal-move]').length, card: c.hasAttribute('data-goal-card') }; })()`);
     assert.deepEqual(up, { grips: 0, moves: 0, card: false }, 'Upkeep has no reorder controls');
     assert.equal(await p.ev(`document.querySelectorAll('#goals .goal-grip').length`), 4, 'four handles in all');
-    assert.equal(await p.ev(`!!document.querySelector('#goals #e-goal-order.err')`), true, 'the reorder error line on the Active tab');
+    assert.equal(await p.ev(`!document.querySelector('#e-goal-order')`), true, 'no reorder error line on the Active tab (a refusal is the Not saved flash)');
   });
 
   await t.test('AC5: a click on a handle, or on Move up, opens no peek', async () => {

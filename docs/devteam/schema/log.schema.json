@@ -3301,6 +3301,11 @@
             "maxLength": 300,
             "x-tip": "Why it asks you nothing."
           },
+          "news": {
+            "description": "turn-news-1 (kit-819). On the supervisor's own turn only, and only as devteam.mjs news writes it: a quiet note of what the system started on its own and how it ended, never a question. While a thread's newest turn is news and nothing the owner said in it is owed a reply, the thread waits on nobody: no Your move, in no Inbox, hub or your-move count. Any other newest turn makes it an ordinary thread. An older kit ignores it and shows the thread as the owner's move.",
+            "const": true,
+            "x-tip": "A note of what was done on its own; nothing waits on you."
+          },
           "files": {
             "type": "array",
             "minItems": 1,

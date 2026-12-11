@@ -253,7 +253,7 @@ test('A7b: log-check names each bad shape of a subject move', () => {
 });
 
 test('A9: supervisor.md §6 and §13 say to use it', () => {
-  const doc = fs.readFileSync(path.join(import.meta.dirname, '..', 'docs/devteam/process/supervisor.md'), 'utf8');
+  const doc = fs.readFileSync(new URL('../docs/devteam/process/supervisor.md', import.meta.url), 'utf8');
   const sec = (h) => doc.slice(doc.indexOf(h), doc.indexOf('\n## ', doc.indexOf(h) + 4));
   assert.match(sec('## 6. Questions to the owner'), /thread reply <t-id> "…" --made/, '§6');
   assert.match(sec('## 13. The responder'), /--made/, '§13');

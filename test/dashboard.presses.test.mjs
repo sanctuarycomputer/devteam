@@ -82,13 +82,13 @@ test('presses: the page answers before the server, and a refusal puts it back', 
     await still(() => p.click(`${'#questions'} [data-qcard="${Q1}"] input[data-pick][value="Left"]`));
     await still(() => p.click(`#questions [data-qcard="${Q1}"] [data-answer]`));
     await soon(`/Answered: Left/.test(${card(Q1)}?.textContent ?? '')`, 'drawn while the post is held');
-    assert.equal(await p.ev(`$('saving').hidden`), false, 'the page says it is saving');
+    assert.equal(await p.ev('SAVING > 0'), true, 'the page counts the save in flight (no sidebar line says it)');
     assert.equal(answeredOnServer(Q1), false, 'and the server has not got it yet');
     await polls(2);
     assert.match(await p.ev(`${card(Q1)}?.textContent ?? 'gone'`), /Answered: Left|gone/, 'a refresh mid-press keeps it answered');
     await letGo();
     await until(() => answeredOnServer(Q1), 'the answer in the log');
-    await soon(`$('saving').hidden`, 'saving done');
+    await soon('SAVING === 0', 'saving done');
   });
 
   await t.test('refused: the card comes back with the pick and the note, and says why', async () => {
@@ -113,7 +113,7 @@ test('presses: the page answers before the server, and a refusal puts it back', 
       await soon(`/Answered: No — not this week/.test(${card(Q2)}?.textContent ?? '')`, 'the card answered while the post is held');
       dt(['withdraw', Q2, '--reason', 'moot'], SUP);
       await letGo();
-      await soon(`/Not saved:/.test(${card(Q2)}?.querySelector('[data-refused]')?.textContent ?? '')`, 'the refusal, on the card');
+      await soon(`/^Not saved:/.test(flashState().list().find((x) => x.key === 'press:q:${Q2}')?.text ?? '')`, 'the refusal, on the card');
       assert.equal(await p.ev(`document.querySelector('#questions [data-qcard="${Q2}"] textarea[data-q]').value`), 'not this week', 'the note back');
       assert.equal(await p.ev(`document.querySelector('#questions [data-qcard="${Q2}"] input[data-pick][value="No"]').checked`), true, 'the pick back');
     } finally { await p.ev('window.__open?.(); window.__gate = null; window.__let?.(); window.__postHold = null; void 0'); }
@@ -341,7 +341,7 @@ test('an answer posts the pick and the words on the first press, with no which-c
     await p.ev(`(() => { const f0 = window.fetch; window.fetch = (u, o) => { if (String(u).startsWith('/api/answer') && String(o?.method).toUpperCase() === 'POST') { window.fetch = f0; return Promise.resolve(new Response(JSON.stringify({ error: 'refused by the test' }), { status: 409, headers: { 'content-type': 'application/json' } })); } return f0(u, o); }; })()`);
     await still(() => p.click(`${card(D12)} input[data-pick][value="Yes"]`));
     await still(() => p.click(`${card(D12)} [data-answer]`));
-    await soon(`/refused by the test/.test(document.querySelector('${card(D12)}')?.textContent ?? '') && !ANSWERED.has('${D12}')`, 'the refusal, on the card put back');
+    await soon(`/refused by the test/.test(flashState().list().find((x) => x.key === 'press:q:${D12}')?.text ?? '') && !ANSWERED.has('${D12}')`, 'the refusal, as the Not saved flash, the card put back');
     assert.equal(await p.ev(`location.hash.includes('i=${D12}')`), true, 'its view kept');
     // answered elsewhere: another client's post
     await api({ id: D12, answer: '', choice: 'No' });

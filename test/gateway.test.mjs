@@ -253,6 +253,7 @@ test('behind the gateway the kit runs as on a laptop: hub, dashboard, owner acti
     const boxJson = (await gw.req('GET', '/box.json')).json;
     assert.deepEqual(boxJson, { box: 2, terminal: `${gw.term}/`, project: `http://{project}.box.localhost:${gw.port}/`, passkeys: `${gw.auth}/auth/passkeys`, previews: `${gw.auth}/dev/`, push: boxJson.push, image: null, role: 'owner', level: 'full', people: `${gw.auth}/auth/people/list` }, 'the hub learns where projects are, who it is, its level, and where People are');
     assert.equal(Buffer.from(boxJson.push, 'base64url').length, 65, 'and the key that signs its notifications');
+    madeKey(gw.dir, boxJson.push); // kit-1456: the key the gateway made, as it keeps it
 
     // a dashboard on its own subdomain, exactly as the kit serves it, its policy pointed at the box
     const dash = await gw.req('GET', '/', { on: 'alpha' });
@@ -477,6 +478,24 @@ function browserKeys() {
   ecdh.generateKeys();
   const auth = crypto.randomBytes(16);
   return { ecdh, auth, keys: { p256dh: u(ecdh.getPublicKey()), auth: u(auth) } };
+}
+// The push-signing key a gateway makes and keeps in its state.json (kit-1456): a P-256 private JWK in
+// KeyObject.export's shape, whose public half is the 65-byte point box.json gives, and which signs.
+// Returns that public half as a key, for checking a push's signature.
+function madeKey(dir, push) {
+  const { jwk, publicKey } = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).vapid;
+  assert.deepEqual(Object.keys(jwk), ['kty', 'x', 'y', 'crv', 'd'], "the key is kept in export's shape");
+  assert.deepEqual([jwk.kty, jwk.crv], ['EC', 'P-256'], 'on the curve push services take (RFC 8292)');
+  const [x, y, d] = [jwk.x, jwk.y, jwk.d].map((v) => Buffer.from(v, 'base64url'));
+  assert.deepEqual([x.length, y.length, d.length], [32, 32, 32], 'each number 32 bytes, padded as export pads them');
+  assert.equal(publicKey, push, 'box.json gives the key that is kept');
+  assert.equal(push, u(Buffer.concat([Buffer.from([4]), x, y])), 'the uncompressed point of the same key');
+  let pub;
+  assert.doesNotThrow(() => { pub = crypto.createPublicKey({ format: 'jwk', key: { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y } }); }, 'a point on P-256');
+  const msg = Buffer.from('kit-1456');
+  const sig = crypto.sign('sha256', msg, { key: crypto.createPrivateKey({ format: 'jwk', key: jwk }), dsaEncoding: 'ieee-p1363' });
+  assert.ok(crypto.verify('sha256', msg, { key: pub, dsaEncoding: 'ieee-p1363' }, sig), 'its private half signs for its public half');
+  return pub;
 }
 // What a browser does with a push (RFC 8291), written apart from the gateway's half.
 function openPush(body, { ecdh, auth }) {
@@ -772,6 +791,8 @@ test('the gateway tells every subscribed browser when an Inbox goes up, with no 
     assert.ok(toPhone.init.headers.authorization.endsWith(`, k=${key}`));
     const aud = JSON.parse(Buffer.from(toPhone.init.headers.authorization.split(' ')[1].slice(2).split('.')[1], 'base64url')).aud;
     assert.equal(aud, 'https://web.push.apple.com');
+    const [th, tc, ts] = toPhone.init.headers.authorization.split(' ')[1].slice(2, -1).split('.');
+    assert.ok(crypto.verify('sha256', Buffer.from(`${th}.${tc}`), { key: madeKey(gw.dir, key), dsaEncoding: 'ieee-p1363' }, Buffer.from(ts, 'base64url')), 'the push is signed by the key box.json gives');
 
     // the hub's test: one push, to the device that asked, and only the owner may ask
     sent.length = 0;
