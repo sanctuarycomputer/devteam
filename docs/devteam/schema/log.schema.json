@@ -893,7 +893,7 @@
             "x-tip": "Whether this kept test run passed (exit 0 and its TAP says so)."
           },
           "graph": {
-            "description": "For a gate that runs devteam.mjs validate: a hash of the ticket graph it read (main's sha and the folded tickets, features and goals), the same before and after the run. A fail then pass counts as flaky only at the same commit and the same graph; absent on such a gate's line means unknown, never a flip.",
+            "description": "For a gate that runs devteam.mjs validate: a hash of the ticket graph it read (home's main and each readable repo link's main, and the folded tickets, features, goals and merge-word acts), the same before and after the run. A fail then pass counts as flaky only at the same commit and the same graph; absent on such a gate's line means unknown, never a flip.",
             "type": "string",
             "pattern": "^[0-9a-f]{16}$",
             "x-tip": "Which state of the ticket graph this graph check read."
