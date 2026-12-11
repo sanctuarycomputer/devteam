@@ -77,6 +77,12 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     const strict = F.run(wt, ['validate', '--strict', '--plan', 'cards'], F.SUP);
     assert.notEqual(strict.status, 0, strict.out);
     assert.match(strict.out, /error: feature cards: the latest graph review is not APPROVE \(after pass 3/, strict.out);
+    // DE-4: a planner's message in the hint case: the supervisor's answer is its ruling
+    const capMsg = F.ok(wt, ['send', 'supervisor', 'cards: pass 3 says CHANGES, both lines none', '--kind', 'blocked'], PL).split('\n')[0].trim();
+    const capMove = JSON.parse(F.sup(['moves', '--json'])).moves.find((m) => m.subject === 'planner:cards');
+    assert.equal(capMove?.command, `decide --class approve-feature-plan --scope plan-cards -- "…", then merge --plan cards --ruling <d-id>, then send plan-cards "…" --kind ruling --re ${capMsg}`, JSON.stringify(capMove));
+    assert.match(capMove.words, /past pass 3, a ruling can land the plan/);
+    F.sup(['send', 'plan-cards', 'ruling at the cap', '--kind', 'ruling', '--re', capMsg]);
     // a ruling naming every Important finding (GC1-GC3 a run), at a commit that holds at the head
     const ruling = decide(`cards at the pass-3 cap: graph-3.md GC1-GC3 and design-3.md DC1 fixed at ${at4}; no fourth pass`);
     const ok = gate(ruling);
@@ -131,11 +137,9 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     F.g(['reset', '-q', '--hard', capped], wt);
     // a row or a severity the kit can't read; a record with no findings table
     const unread = [
-      [[['GC1', 'Important'], ['GC2', 'Critical (data loss)']], /graph-3\.md calls something Critical \(line \d+\)/, 'Critical (data loss): the word, a slip'],
       [[['GC1', 'Important'], ['F-1', 'Important']], /graph-3\.md has a findings row the kit can't read \("F-1"/, 'an id F-1'],
       [[['GC1', 'Important'], ['1', 'Important']], /graph-3\.md has a findings row the kit can't read \("1"/, 'an id 1'],
       [[['GC1', 'Important'], ['GC2: Important, see planning.md D4', '']], /graph-3\.md has a findings row the kit can't read/, 'an unparseable row'],
-      [[['GC1', 'Important'], ['GC2', 'Important (maybe Critical)']], /graph-3\.md calls something Critical \(line \d+\)/, 'a qualified severity naming Critical'],
       [[['GC1', 'Important'], ['GC2', 'High']], /graph-3\.md's row GC2 "High" has a severity that is none of Critical, Important, Minor or Suggestion/, 'a severity the kit can\'t classify'],
       [[['GC1', 'Important'], ['GC2', 'Major']], /graph-3\.md's row GC2 "Major" has a severity that is none of Critical, Important, Minor or Suggestion: the kit can't tell whether it means Critical/, 'Major'],
     ];
@@ -166,6 +170,7 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     // the word critical outside the two lines: a slip, never blocked (blunt: a fixed Critical costs a rewording pass)
     const CRITW = /graph-3\.md calls something Critical \(line \d+\): if it's an open Critical, mark it in the table, otherwise reword/;
     // a value that isn't exactly a negative and doesn't reach the owner or blocked
+    const MARKUP = (what) => new RegExp(`graph-3\\.md has ${what}: markup the kit can't read as shown; write plain text`);
     const EXACT = (line) => new RegExp(`graph-3\\.md says ${JSON.stringify(line).replace(/[.()]/g, '\\$&')}: write exactly \`none\`, or name the open matter's id`);
     // each case: what the graph-3 record's two lines become (or the record, by a function), what it says, and its route
     const lines = [
@@ -182,10 +187,17 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
       [() => `${LINES}- Owner's alone: GC2\n`, /graph-3\.md has 2 "- Owner's alone:" lines/, SLIP, 'two Owner\'s alone lines, one naming GC2'],
       // the owner: the one line, naming an id or saying something
       [() => "- Critical: none\n- Owner's alone: GC2, GC3\n", /graph-3\.md declares a matter only the owner settles \("- Owner's alone: GC2, GC3"\)/, new RegExp(`${OWNER.source} \\(GC2, GC3\\)\\.`), 'an owner\'s matter named by id'],
-      [() => "- Critical: none\n- Owner's alone: a one-way pricing call\n", /graph-3\.md declares a matter only the owner settles \("- Owner's alone: a one-way pricing call"\)/, new RegExp(`${OWNER.source}\\. How should`), 'an owner\'s matter in words'],
+      [() => "- Critical: none\n- Owner's alone: q-20261201-000000000-supervisor\n", /declares a matter only the owner settles \("- Owner's alone: q-20261201-000000000-supervisor"\)/, new RegExp(`${OWNER.source} \\(q-20261201-000000000-supervisor\\)\\.`), 'an owner\'s matter named by a question id'],
+      // DD R-2: only an id-shaped token reaches the owner; words alone, or a negative written otherwise, slip
+      [() => "- Critical: none\n- Owner's alone: a one-way pricing call\n", EXACT("- Owner's alone: a one-way pricing call"), SLIP, 'an owner\'s matter in words, no id'],
+      [() => "- Critical: none\n- Owner's alone: Nope\n", EXACT("- Owner's alone: Nope"), SLIP, 'Nope'],
+      [() => "- Critical: none\n- Owner's alone: zero\n", EXACT("- Owner's alone: zero"), SLIP, 'zero'],
+      [() => "- Critical: none\n- Owner's alone: All clear\n", EXACT("- Owner's alone: All clear"), SLIP, 'All clear'],
+      [() => "- Critical: none\n- Owner's alone: There are none\n", EXACT("- Owner's alone: There are none"), SLIP, 'There are none'],
+      [() => "- Critical: none\n- Owner's alone: ~~G3-2~~ none\n", MARKUP('strikethrough'), SLIP, 'a struck-out id before none'],
       [() => "- Critical: none\n- Owner's alone:\n  - GC2 is the owner's pricing call\n", /declares a matter only the owner settles \("- Owner's alone:  GC2 is the owner's pricing call"\)/, new RegExp(`${OWNER.source} \\(GC2\\)\\.`), 'a nested sub-item naming GC2 under an empty value'],
       [() => "- Critical: none\n- Owner's alone:\n  1. GC3 is a one-way door\n", /declares a matter only the owner settles[^]*\(GC3\)/, OWNER, 'a numbered sub-item'],
-      [() => "- Critical: none\n- Owner's alone:\n\n  pricing is theirs to settle.\n", /declares a matter only the owner settles \("- Owner's alone:  pricing is theirs to settle\."\)/, OWNER, 'a paragraph inside the item, in words'],
+      [() => "- Critical: none\n- Owner's alone:\n\n  GC2 is theirs to settle.\n", /declares a matter only the owner settles \("- Owner's alone:  GC2 is theirs to settle\."\)/, OWNER, 'a paragraph inside the item naming GC2'],
       // under a none, anything that belongs to the item makes it no exact negative: a slip, never the owner
       [() => `${LINES}  - GC2 is the owner's pricing call\n`, EXACT("- Owner's alone: none GC2 is the owner's pricing call"), SLIP, 'a sub-item under none'],
       [() => `${LINES}pricing is theirs\n`, EXACT("- Owner's alone: none pricing is theirs"), SLIP, 'a lazy line under none'],
@@ -194,7 +206,25 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
       [() => "- Critical: none\n- Owner\\'s alone: GC2\n", /declares a matter only the owner settles \("- Owner's alone: GC2"\)/, OWNER, 'a backslash-escaped apostrophe'],
       [() => "- Critical: none\n- \u041ewner’s \u0430lone\uff1a GC2\n", /declares a matter only the owner settles \("- Owner's alone: GC2"\)/, OWNER, 'Cyrillic look-alikes, a curly apostrophe and a full-width colon'],
       [() => "- Critical: none\n- Owner&#39;s alone&#58; GC2\n", /declares a matter only the owner settles \("- Owner's alone: GC2"\)/, OWNER, 'HTML entities'],
-      [() => "- Critical: none\n- Own\u200ber's al\u00adone: GC2\n", /declares a matter only the owner settles \("- Owner's alone: GC2"\)/, OWNER, 'format characters in the label'],
+      // DD R-1: markup the kit can't read as shown slips, never lands
+      [() => "- Critical: none\n- Own\u200ber's al\u00adone: GC2\n", MARKUP('a soft hyphen or a zero-width character'), SLIP, 'format characters in the label'],
+      [() => `- Crit&shy;ical: G3-2 data loss\n${LINES}`, MARKUP('a named HTML entity'), SLIP, 'a &shy; in a second Critical label'],
+      [() => `${LINES}\nCrit<a>ical</a> data loss in G3-2.\n`, MARKUP('an inline HTML tag'), SLIP, 'a tag inside the word'],
+      [() => `${LINES}\ncrit<wbr>ical data loss in G3-2.\n`, MARKUP('an inline HTML tag'), SLIP, 'a <wbr> inside the word'],
+      [() => `${LINES}\n[Crit](#)[ical](#) data loss in G3-2.\n`, CRITW, SLIP, 'a word split over two links'],
+      [() => "- [Crit](#)[ical](#): G3-2\n- Owner's alone: none\n", /graph-3\.md declares a Critical \("- Critical: G3-2"\)/, BLOCKED, 'a Critical label split over two links'],
+      [() => `${LINES}\nCrit&ZeroWidthSpace;ical data loss.\n`, MARKUP('a named HTML entity'), SLIP, 'a &ZeroWidthSpace; split'],
+      [() => `${LINES}\nCrit&zwnj;ical data loss.\n`, MARKUP('a named HTML entity'), SLIP, 'a &zwnj; split'],
+      [() => `${LINES}\nCrit&#8203;ical data loss.\n`, MARKUP('a soft hyphen or a zero-width character'), SLIP, 'a numeric zero-width space'],
+      [() => "- Critical: none\n- Own&shy;er's alone: G3-2 pricing call\n- Owner's alone: none\n", MARKUP('a named HTML entity'), SLIP, 'a &shy; in a second owner label'],
+      [(t) => t.replace('\nVerdict:', '\n| Id | Severity |\n|---|---|\n| GC9 | Crit&shy;ical |\n\nVerdict:'), MARKUP('a named HTML entity'), SLIP, 'a &shy; in a second table\'s cell'],
+      [() => `${LINES}\ncr\u0131tical data loss in G3-2.\n`, CRITW, SLIP, 'a dotless i'],
+      [() => `${LINES}\nCritica1 data loss in G3-2.\n`, CRITW, SLIP, 'a 1 for l'],
+      [() => `${LINES}\nOwner's aIone: G3-2\n`, SCAN, SLIP, 'a capital I for l in alone'],
+      [() => `${LINES}\n0wner only: G3-2\n`, SCAN, SLIP, 'a 0 for o in owner'],
+      // DE-3: a severity cell naming Critical is a table Critical
+      [() => LINES, /graph-3\.md has a Critical row \(GC1\)/, BLOCKED, 'a Critical (data loss) severity cell', (t) => t.replace('| GC1 | Important', '| GC1 | Critical (data loss)')],
+      [() => LINES, /graph-3\.md has a Critical row \(GC1\)/, BLOCKED, 'an Important (maybe Critical) severity cell', (t) => t.replace('| GC1 | Important', '| GC1 | Important (maybe Critical)')],
       // a Critical never goes to the owner: blocked, the supervisor's
       [() => "- Critical: data loss on export\n- Owner's alone: none\n", /graph-3\.md declares a Critical \("- Critical: data loss on export"\)/, BLOCKED, 'a Critical in words'],
       [() => "- Critical: GC2\n- Owner's alone: none\n", /graph-3\.md declares a Critical \("- Critical: GC2"\)/, BLOCKED, 'a Critical line naming an id'],
@@ -211,8 +241,8 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
       [(t) => t.replace('\nVerdict:', '\n| Id | Severity |\n|---|---|\n| GC9 | Critical |\n\nVerdict:'), /graph-3\.md has a Critical row \(GC9\)/, BLOCKED, 'a Critical row in a second table'],
       [(t) => t.replace('\nVerdict:', '\n<table><tr><td>GC9</td><td><b>Critical</b></td></tr></table>\n\nVerdict:'), /graph-3\.md has a cell reading Critical in a table/, BLOCKED, 'an HTML table'],
       [(t) => t.replace(/^(\|.*)$/gm, '> $1').replace('| GC1 | Important', '| GC1 | Critical'), /graph-3\.md has a cell reading Critical in a table/, BLOCKED, 'a blockquoted Critical row'],
-      [() => "- Critical: none\n- Owner's alone: GC2\n", /graph-3\.md has a cell reading Critical/, BLOCKED, 'a Critical beside an owner\'s matter', (t) => t.replace('| GC1 | Important', '| GC1 | Crit\u0456cal')],
-      [() => LINES, /graph-3\.md has a cell reading Critical/, BLOCKED, 'a full-width Critical cell', (t) => t.replace('| GC1 | Important', '| GC1 | \uff23\uff52\uff49\uff54\uff49\uff43\uff41\uff4c')],
+      [() => "- Critical: none\n- Owner's alone: GC2\n", /graph-3\.md has a Critical row \(GC1\)/, BLOCKED, 'a Critical beside an owner\'s matter', (t) => t.replace('| GC1 | Important', '| GC1 | Crit\u0456cal')],
+      [() => LINES, /graph-3\.md has a Critical row \(GC1\)/, BLOCKED, 'a full-width Critical cell', (t) => t.replace('| GC1 | Important', '| GC1 | \uff23\uff52\uff49\uff54\uff49\uff43\uff41\uff4c')],
       // what the broad scan finds outside the two lines: a slip, never the owner
       [() => `${LINES}\nOwner\\'s alone: GC2\n`, SCAN, SLIP, 'an escaped label outside its line'],
       [() => `${LINES}\n~~~\n- Owner's alone: GC2\n~~~\n`, SCAN, SLIP, 'a line in a fence'],
@@ -260,6 +290,11 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
       ["- Critical: `none`\n- Owner's only: **none**\n", 'markup around none; Owner\'s only'],
       ["- Critical: none found\n- Owners alone: N/A\n\n```code```\n", 'none found, N/A; Owners alone; a one-line ``` opens no fence'],
       ["- Critical: nothing\n- Owner's alone: no.\n", 'nothing, no.'],
+      // DD R-2: a negative behind punctuation or a task box reads as none
+      ["- Critical: (none)\n- Owner's alone: \"none\"\n", '(none) and "none"'],
+      ["- Critical: \u2013 none\n- Owner's alone: [x] none\n", '– none and [x] none'],
+      // code spans and autolinks hold no tag
+      ["- Critical: none\n- Owner's alone: none\n\nRun `merge --plan cards --ruling <d-id>`; see <https://example.com/x>.\n", 'a placeholder in code, an autolink'],
       ["- Critical: none\n- Owner's alone: none\n\nThe critical path is unchanged; GC3 is not critical, and there is no critical gap.\n", 'critical path, not critical, no critical'],
       ["- Critical: none\n- Owner's alone: none\n\nGC1 holds; see the One-way doors section, where a one-way door is named.\n", 'a one-way door, the design\'s own word, is no trigger'],
     ];
@@ -297,10 +332,10 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     F.g(['reset', '-q', '--hard', capped], wt);
     // nothing the record wrote reaches the command: a probe in the owner's line stays out of the
     // ask, which names the path and the ids alone; one in a Critical row asks nothing
-    reviews(3, planned, rows3, [['DC1', 'Important']], ['none', '$(touch /tmp/pwned) `id`']);
+    reviews(3, planned, rows3, [['DC1', 'Important']], ['none', 'GC2 $(touch /tmp/pwned) `id`']);
     commit('a probe in the lines');
     const probe = /devteam\.mjs ask [^;]*;/.exec(gate(ruling).said)?.[0] ?? '';
-    assert.match(probe, /--question "plan-cards: project\/reviews\/cards\/graph-3\.md declares a matter only the owner settles\. How should the plan go\?"/, probe);
+    assert.match(probe, /--question "plan-cards: project\/reviews\/cards\/graph-3\.md declares a matter only the owner settles \(GC2\)\. How should the plan go\?"/, probe);
     assert.doesNotMatch(probe, /\$\(|`|pwned/, probe);
     F.g(['reset', '-q', '--hard', capped], wt);
     reviews(3, planned, [['GC1', 'Important'], ['GC2', 'Critical', 'planning.md D4', 'defect: $(touch /tmp/pwned) and `id`']], [['DC1', 'Important']]);
@@ -534,36 +569,35 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     assert.match(rm.subject, /^record:a-\S+$/);
     // the fixture is this move, its ids and times aside
     const fx = JSON.parse(fs.readFileSync(new URL('./fixtures/next-moves/ruling-corrected.json', import.meta.url), 'utf8')).moves[0];
-    const plainMove = (m) => ({ ...m, subject: 'record:a', ref: { ...m.ref, id: 'a' }, since: 't', words: m.words.replace(/\(d-\S+\)$/, '(d)') });
+    const plainMove = (m) => ({ ...m, subject: 'record:a', ref: { ...m.ref, id: 'a' }, since: 't', words: m.words.replace(/\(d-\S+\)$/, '(d)'), command: m.command.replace(/\bd-\S+,/, 'd,').replace(/--re m-\S+$/, '--re m') });
     assert.deepEqual(plainMove(rm), plainMove(fx));
     assert.deepEqual(rm.ref, { kind: 'a', id: rm.subject.slice('record:'.length) });
-    assert.equal(rm.command, 'planner cards', 'no planner window: a fresh planner');
-    // DA-1: the planner's window there, the move reaches it and tells it of the correction
-    {
-      const tmux = (args) => spawnSync('tmux', args, { env: F.env({}), encoding: 'utf8' });
-      const s = sessionOf(F.old, 'capruling');
-      const rr = () => JSON.parse(F.sup(['moves', '--json'])).moves.find((m) => m.move === 're-review-plan');
-      const TELL = `send plan-cards "the owner corrected ruling ${ruling}, which plan-cards landed under: re-review the plan (quality.md §3)" --kind ruling`;
-      assert.equal(tmux(['new-session', '-d', '-s', s, '-n', 'keep', 'sleep 600']).status, 0);
-      try {
-        // its window there, its agent exited (a shell at the prompt): resumed, then told, the send
-        // closing its own message still open to the supervisor
-        assert.match(early, /^m-/, early);
-        assert.equal(tmux(['new-window', '-d', '-t', s, '-n', 'plan-cards', 'sh']).status, 0);
-        assert.equal(rr()?.command, `planner cards --resume, then ${TELL} --re ${early}`, 'an exited planner is resumed and told');
-        F.sup(['send', 'plan-cards', 'noted', '--kind', 'ruling', '--re', early]);
-        assert.equal(rr()?.command, `planner cards --resume, then ${TELL}`, 'with nothing open, no --re');
-        // an idle planner still running from before the correction: told, with no --resume (which refuses a live agent)
-        tmux(['kill-window', '-t', `${s}:plan-cards`]);
-        assert.equal(tmux(['new-window', '-d', '-t', s, '-n', 'plan-cards', 'sleep 600']).status, 0);
-        assert.equal(rr()?.command, TELL, 'a live planner from before the correction is told, and its window is no re-review under way');
-        // launched after the correction: the re-review is under way, no move
-        const snapL = F.snapLog();
-        F.hand('supervisor', { type: 'act', id: `a-${new Date().toISOString().slice(0, 23).replace(/[-:T.]/g, '').replace(/^(\d{8})/, '$1-')}-supervisor`, class: 'worker-slots', what: `made planner plan-cards in ${F.old}`, reversible: true }, 0);
-        assert.equal(rr(), undefined, 'a planner launched after the correction is the re-review under way');
-        F.restoreLog(snapL);
-      } finally { tmux(['kill-session', '-t', s]); }
-    }
+    // DA-1, DD C-1/C-2, DE-1: one honest move for each state of the planner, each telling it why
+    const tmux = (args) => spawnSync('tmux', args, { env: F.env({}), encoding: 'utf8' });
+    const tses = sessionOf(F.old, 'capruling');
+    const rr = () => JSON.parse(F.sup(['moves', '--json'])).moves.filter((m) => m.move === 're-review-plan');
+    const TELL = `send plan-cards "the owner corrected ruling ${ruling}, which plan-cards landed under: re-review the plan (quality.md §3)" --kind ruling`;
+    const cardsMoves = () => JSON.parse(F.sup(['moves', '--json'])).moves.filter((m) => m.subject === 'planner:cards');
+    const planWin = (cmd) => { tmux(['kill-window', '-t', `${tses}:plan-cards`]); assert.equal(tmux(['new-window', '-d', '-t', tses, '-n', 'plan-cards', cmd]).status, 0); };
+    assert.match(early, /^m-/, early);
+    // no window: a planner started, then told (--re its own message still open to the supervisor)
+    assert.equal(rm.command, `planner cards, then ${TELL} --re ${early}`, 'no window: started, then told');
+    assert.equal(tmux(['new-session', '-d', '-s', tses, '-n', 'keep', 'sleep 600']).status, 0);
+    try {
+      // its window there, its agent exited (a shell at the prompt): resumed, then told
+      planWin('sh');
+      assert.deepEqual(rr().map((m) => m.command), [`planner cards --resume, then ${TELL} --re ${early}`], 'exited: resumed, then told');
+      // an idle planner still running from before the correction: told alone (--resume refuses a live agent)
+      planWin('sleep 600');
+      assert.deepEqual(rr().map((m) => [m.holder, m.command]), [['supervisor', `${TELL} --re ${early}`]], 'live from before: told');
+      // told: the move is the planner's, waiting on it, and never offers the send again
+      F.sup(['send', 'plan-cards', `the owner corrected ruling ${ruling}, which plan-cards landed under: re-review the plan (quality.md §3)`, '--kind', 'ruling', '--re', early]);
+      assert.deepEqual(rr().map((m) => [m.holder, m.command]), [['planner', null]], 'told: waiting on the planner');
+      assert.match(rr()[0].words, /told \(m-\S+\), the planner re-reviews it/);
+      // its agent exits: told before, it is resumed and told again
+      planWin('sh');
+      assert.deepEqual(rr().map((m) => m.command), [`planner cards --resume, then ${TELL}`], 'exited after being told: resumed, then told');
+    } finally { tmux(['kill-session', '-t', tses]); }
 
     // the re-review: after a correction only passes numbered above those there were then count, so a pass 4 lands no new ruling;
     // three fresh passes (4, 5, 6) do
@@ -579,8 +613,19 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     tick();
     F.ok(w3, ['ticket', 'set', 'card-01-capture', '--json', '{"notes":"re-planned after the correction"}'], PL);
     const re = c3('re-plan cards');
-    // the re-review is under way (plan/cards has a commit main doesn't): its move clears, the finding stays
-    assert.deepEqual(JSON.parse(F.sup(['moves', '--json'])).moves.filter((m) => m.move === 're-review-plan'), [], 'the planner is running');
+    // DE-1: a commit on plan/cards since the correction is the re-review under way only while its planner runs
+    assert.deepEqual(rr().map((m) => m.command), [`planner cards, then ${TELL}`], 'a commit, no planner: started, then told');
+    assert.equal(tmux(['new-session', '-d', '-s', tses, '-n', 'keep', 'sleep 600']).status, 0);
+    try {
+      planWin('sleep 600');
+      // under way: the supervisor's move clears, and the planner's own (planners keeps a corrected plan's re-review) carries it
+      assert.deepEqual(rr(), [], 'a commit and a running planner: under way');
+      assert.equal(cardsMoves().length, 1, 'the re-review planner has its move');
+      // a commit made, then the planner exited: the move stays, offering the resume
+      planWin('sh');
+      assert.deepEqual(rr().map((m) => m.command), [`planner cards --resume, then ${TELL}`], 'a commit, then the planner exited: resumed, then told');
+      assert.deepEqual(cardsMoves(), [], 'and one move only: the planner, not running, is no planner:cards row');
+    } finally { tmux(['kill-session', '-t', tses]); }
     assert.match(F.sup(['metrics', '--json']), /plan-ruling-corrected/, 'the finding stays until the re-land');
     const FLOOR3 = (n) => new RegExp(`the owner corrected a ruling on plan-cards when its passes went up to 3: a new ruling needs three passes numbered above that \\(pass 6 or later\\), and graph-${n}\\.md is pass ${n}`);
     // Dispositions filled in on the old passes after the correction (quality.md allows it) make

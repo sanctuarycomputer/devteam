@@ -6976,12 +6976,13 @@ function plannersNow() {
     const feature = b.slice('plan/'.length);
     const by = `plan-${feature}`;
     // landed once its plan file is on main (a fresh planner's branch sits at main's tip, uncommitted)
-    if (main && hasPathAt(main, `${projectRel}/log/${by}.jsonl`)) return null;
+    // (a corrected plan's re-review under way stays: its planner's moves carry it)
+    if (main && hasPathAt(main, `${projectRel}/log/${by}.jsonl`) && !reReviewing(feature)) return null;
     // or once its branch came into main by a merge (its tip in main, off main's own first-parent
     // line): a design-change planner that wrote into another plan's file and merged through it.
     // A fresh planner's branch sits on a first-parent commit of main, so it still shows.
     const tip = git(['rev-parse', b]);
-    if (main && tip && git(['merge-base', '--is-ancestor', tip, main]) !== null && !mainLog().some((c) => c.sha === tip)) return null;
+    if (main && tip && git(['merge-base', '--is-ancestor', tip, main]) !== null && !mainLog().some((c) => c.sha === tip) && !reReviewing(feature)) return null;
     const wt = path.join(mainRoot, '.worktrees', by);
     const planFile = path.join(wt, projectRel, 'log', `${by}.jsonl`);
     const graph = readText(planFile) ?? git(['show', `${b}:${projectRel}/log/${by}.jsonl`]) ?? '';
@@ -8699,17 +8700,37 @@ const tableCells = (row) => row.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, 
 const FOLD_FROM = '\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u0501\u051d\u04cf\u04bb\u0578\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0425\u0406\u0408\u0405\u04c0\u03b1\u03bf\u03b9\u03ba\u03bd\u03b5\u03c4\u03c1\u03c5\u0391\u0392\u0395\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a7\u03a5\u0396';
 const FOLD_TO = 'aeopcyxijsdwlhnABEKMHOPCTXIJSlaoikvetpuABEHIKMNOPTXYZ';
 const ENTITY = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', colon: ':', hyphen: '-', dash: '-', ndash: '-', mdash: '-', lsquo: "'", rsquo: "'", lpar: '(', rpar: ')', ast: '*', lowbar: '_', grave: '`', num: '#', vert: '|', verbar: '|' };
+const decodeEntities = (text) => String(text).replace(/\r\n?/g, '\n')
+  .replace(/&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z]+));/g, (m, d, h, n) => { const c = d ? Number(d) : h ? parseInt(h, 16) : null; return c !== null ? (c <= 0x10ffff ? String.fromCodePoint(c) : m) : (ENTITY[n.toLowerCase()] ?? m); });
 function readAsShown(text) {
-  return String(text).replace(/\r\n?/g, '\n')
-    .replace(/&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z]+));/g, (m, d, h, n) => { const c = d ? Number(d) : h ? parseInt(h, 16) : null; return c !== null ? (c <= 0x10ffff ? String.fromCodePoint(c) : m) : (ENTITY[n.toLowerCase()] ?? m); })
+  return decodeEntities(text)
     .normalize('NFKC')
     .replace(/[\p{Cf}\u034f\ufe00-\ufe0f\u115f\u1160\u3164\uffa0]/gu, '')
     .replace(/[\u0370-\u03ff\u0400-\u052f]/g, (c) => { const i = FOLD_FROM.indexOf(c); return i < 0 ? c : FOLD_TO[i]; })
     .replace(/[\u2018\u2019\u201b\u2032\u02b9\u02bc\u00b4]/g, "'")
     .replace(/\\([!-/:-@[-`{-~])/g, '$1');
 }
-// a line's words: emphasis, code and strike markers and inline HTML tags dropped
-const wordsOf = (line) => line.replace(/<\/?(?:code|b|i|em|strong|span|kbd|s|u|mark|sup|sub|small|del|ins)\b[^>]*>/gi, '').replace(/[*_`~]/g, '');
+// a line's words: markdown links read as their text, emphasis, code and strike markers and inline
+// HTML tags dropped
+const wordsOf = (line) => line.replace(/!?\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])/g, '$1').replace(/<\/?(?:code|b|i|em|strong|span|kbd|s|u|mark|sup|sub|small|del|ins)\b[^>]*>/gi, '').replace(/[*_`~]/g, '');
+// Markup a reader can't be sure it reads as shown, fail-closed (a slip, quality.md §3): a named
+// entity the decoding doesn't know, a soft hyphen or zero-width space or non-joiner (written or
+// as an entity), strikethrough, or an inline HTML tag outside code (a code span or fence shows
+// its text as written; an autolink is a link). null when there is none.
+function markupLeft(text) {
+  const raw = String(text).replace(/\r\n?/g, '\n');
+  if (/&[A-Za-z][A-Za-z0-9]*;/.test(raw.replace(/&([A-Za-z]+);/g, (m, n) => (n.toLowerCase() in ENTITY ? '' : m)))) return 'a named HTML entity';
+  if (/[\u00ad\u200b\u200c]/.test(decodeEntities(raw))) return 'a soft hyphen or a zero-width character';
+  let fence = null;
+  const shown = raw.split('\n').map((line) => {
+    const f = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (f) { if (!fence) fence = f[1]; else if (f[1][0] === fence[0] && f[1].length >= fence.length) fence = null; return ''; }
+    return fence ? '' : line.replace(/(`+)[^`]*?\1/g, '');
+  }).join('\n');
+  if (/~~/.test(shown)) return 'strikethrough';
+  if (/(?<!\\)<\/?[A-Za-z][A-Za-z0-9-]*(?:[\s/][^>]*)?>/.test(shown.replace(/<(?:https?|mailto):[^>\s]*>/gi, ''))) return 'an inline HTML tag';
+  return null;
+}
 // A record's two declarations and what else it says about a Critical or the owner, read fail-closed
 // from readAsShown's text: only a whole top-level line "- Critical: <value>" or "- Owner's alone:
 // <value>" (also Owner alone, Owners alone, Owner's only; any case, markers aside), outside fenced
@@ -8721,9 +8742,14 @@ const wordsOf = (line) => line.replace(/<\/?(?:code|b|i|em|strong|span|kbd|s|u|m
 // decide (scan). It never reads meaning: the supervisor reads the record before ruling. odd: what
 // can hide a line (an HTML comment; a table straight after a line; a quoted table row).
 const DECL_LINE = /^-[ \t]+(critical|owner(?:'s|s)?[ \t]+(?:alone|only))[ \t]*:[ \t]*(.*?)[ \t]*$/i;
-const LOOSE = [/\bowners?(?:'s)?\W+(?:\w+\W+){0,2}?(?:alone|only|one-way|settles?|decides?)\b/i, /\b(?:alone|only|settles?|decides?)\W+(?:\w+\W+){0,2}?owners?\b/i];
+// critical, owner and alone as matched, each i, l and o also its look-alike (dotless i, 1, |, 0)
+const LOOK = (w) => w.replace(/[ilo]/g, (c) => (c === 'o' ? '[o0]' : '[il1|\u0131]'));
+const [CRIT, OWNER, ALONE] = ['critical', 'owner', 'alone'].map(LOOK);
+const LOOSE = [new RegExp(`\\b${OWNER}s?(?:'s)?\\W+(?:\\w+\\W+){0,2}?(?:${ALONE}|only|one-way|settles?|decides?)\\b`, 'i'), new RegExp(`\\b(?:${ALONE}|only|settles?|decides?)\\W+(?:\\w+\\W+){0,2}?${OWNER}s?\\b`, 'i')];
 // the word critical, but for the three phrases that say no Critical is there
-const critWord = (l) => /critical/i.test(l.replace(/\bcritical\s+paths?\b|\bno(?:t)?\s+criticals?\b/gi, ''));
+const CRIT_OK = new RegExp(`\\b${CRIT}\\s+paths?\\b|\\bno(?:t)?\\s+${CRIT}s?\\b`, 'gi');
+const CRIT_RE = new RegExp(CRIT, 'i');
+const critWord = (l) => CRIT_RE.test(l.replace(CRIT_OK, ''));
 function declarationsOf(text) {
   const lines = readAsShown(text).split('\n');
   const plain = lines.map(wordsOf);
@@ -8819,12 +8845,10 @@ function parseReview(file, text) {
     if (FINDING_ID.test(cells[0] ?? '')) findings.push({ id: cells[0], severity: cells[sevIdx] ?? '', disposition, ...(findIdx > 0 && cells[findIdx] ? { text: cells[findIdx] } : {}), category: findIdx < 0 ? 'none' : category(cells[findIdx]), ...(ruleIdx > 0 && cells[ruleIdx] ? { rule: cells[ruleIdx] } : {}), ...(width && cells.length !== width ? { cells: cells.length, width } : {}) });
     else if (inTable && !cells.every((c) => /^:?-+:?$/.test(c))) odd.push(cells[0] ?? '');
   }
-  return {
+  const rec = {
     file, stage: m ? m[1] : file.replace(/\.md$/, ''), pass: m ? Number(m[2]) : 0, variant: m ? m[3] : '',
     verdict: verdict ? verdict[1] : null, sha: verdict ? verdict[2] : null, shaValid: verdict ? /^[0-9a-f]{40}$/.test(verdict[2]) : false,
     reviewer: reviewerRaw && !reviewerRaw.startsWith('<') ? reviewerRaw : null, findings, table, odd, doors, doorPicks,
-    // a pass-3+ design or graph review's two declarations and what can hide one (quality.md §3)
-    ...declarationsOf(text),
     said: said ? { verdict: said[1], sha: said[2] } : null,
     records: recordsRaw && /^[0-9a-f]{40}$/.test(recordsRaw) ? recordsRaw : null,
     proofCites, proofCitesBad: citeLines.length - proofCites.length,
@@ -8833,6 +8857,10 @@ function parseReview(file, text) {
     // a fast task that had to be redone on strong (worker.md §3): "- Model miss: fast"
     model_miss: /^-[ \t]*Model miss:[ \t]*fast\b/im.test(text),
   };
+  // its text, for the two declarations of a pass-3+ design or graph review, read only there
+  // (recordBar): not enumerable, so no copy or JSON of a record carries it
+  Object.defineProperty(rec, 'text', { value: text });
+  return rec;
 }
 const reviewRecordsIn = (src, relDir) => srcList(src, relDir).filter((f) => f.endsWith('.md')).map((f) => parseReview(f, srcRead(src, `${relDir}/${f}`) ?? ''));
 // A ticket's review records, from its own repo: a sibling's WORKTREE reads that repo's main.
@@ -8929,42 +8957,54 @@ function rulingFloor(fid, all) {
   return Math.max(...corrected.map((x) => { const f = correctionOf(x).floor; return Math.max(ruled(x), ...(Number.isInteger(f) ? [f] : all.map((r) => r.pass))); }));
 }
 // A record's own refusal of a ruling, or null: { why, kind } where kind says whose it is (quality.md
-// §3). 'blocked': a Critical, the supervisor's, as blocked: a table cell reading Critical, a Critical
+// §3). 'blocked': a Critical, the supervisor's, as blocked: a severity naming Critical, a table cell
+// reading Critical, a Critical
 // line that names something, an Owner's alone line that calls something Critical (a Critical never
-// reaches the owner). 'owner': the one top-level Owner's alone line names an id or real words and
+// reaches the owner). 'owner': the one top-level Owner's alone line names an id-shaped token and
 // doesn't start with a negative, the only route to the owner. 'slip': anything else, another pass in
-// §3's format: the word critical anywhere else, a line missing, repeated, empty or not exactly a
-// negative, an HTML comment, an owner's matter or label outside the two lines, a table straight
+// §3's format: markup the kit can't read as shown (markupLeft), the word critical anywhere else, a
+// line missing, repeated, empty or not exactly a negative, an HTML comment, an owner's matter or label outside the two lines, a table straight
 // after a line, a quoted row, a row, table or severity the kit can't read. A value is none only
 // when it is exactly none, none found, n/a, nothing or no, with an optional period.
-const ID_TOKEN = /[A-Z]+[0-9]+(?:-[0-9]+)?[a-z]?/g;
+// an id-shaped token: a finding or decision id (G3-2, D4, AA10) or a question or decision's log id
+const ID_TOKEN = /\b(?:[A-Z]{1,4}[0-9]+(?:-[0-9]+)?[a-z]?|[qd]-\d{8}-\d{6,9}(?:-[A-Za-z0-9-]+)?)\b/g;
 const NONE_WORDS = /^(?:none(?: found)?|no|n\/a|nothing)\.?$/i;
 const NEGATIVE = /^(?:none|no|not|nothing|n\/?a|nil|nobody|neither)\b/i;
-// a declaration's parts read: 'none' (exactly a negative), 'slip' (a negative with more, or nothing),
-// else 'says' (an id or real words)
-function partsSay(parts) {
-  if (parts.length === 1 && NONE_WORDS.test(parts[0])) return 'none';
-  if (NEGATIVE.test(parts[0]) || !parts.some((p) => (p.match(ID_TOKEN) ?? []).length || /[A-Za-z]{2}/.test(p))) return 'slip';
+// a value with leading punctuation, symbols or a task box and trailing closers off: (none), "none",
+// – none and [x] none read as none
+const bareValue = (p) => p.replace(/^(?:\[[ xX]\]|[\s\p{P}\p{S}])+/u, '').replace(/[\s)\]"'\u201d\u2019\u00bb]+$/u, '');
+// a declaration's parts read: 'none' (exactly a negative), 'slip' (a negative with more, or nothing
+// to name), else 'says'. ids: only an id-shaped token names something (the Owner's alone line);
+// else any id or real words do (the Critical line, which can only block)
+function partsSay(parts, ids = false) {
+  const first = bareValue(parts[0]);
+  if (parts.length === 1 && NONE_WORDS.test(first)) return 'none';
+  const hasId = (p) => (p.match(ID_TOKEN) ?? []).length > 0;
+  if (NEGATIVE.test(first) || !parts.some((p) => hasId(p) || (!ids && /[A-Za-z]{2}/.test(p)))) return 'slip';
   return 'says';
 }
-function recordBar(x) {
+function recordBar(r) {
+  const x = { ...r, ...declarationsOf(r.text ?? '') };
   const idsIn = (parts) => [...new Set(parts.join(' ').match(ID_TOKEN) ?? [])];
   const quote = (name, parts) => JSON.stringify(`- ${name}: ${parts.join(' ')}`);
   const blocked = (why) => ({ kind: 'blocked', why: `${x.file} ${why}` });
   const slip = (why) => ({ kind: 'slip', why: `${x.file} ${why}` });
-  const rows = x.findings.filter((f) => /^critical$/i.test(severityWord(f.severity))).map((f) => f.id);
+  // a severity cell that names Critical at all (Critical (data loss), Critical.) is a table Critical
+  const rows = x.findings.filter((f) => critWord(wordsOf(readAsShown(severityWord(f.severity))))).map((f) => f.id);
   if (rows.length) return blocked(`has a Critical row (${rows.join(', ')})`);
   if (x.crit) return blocked('has a cell reading Critical in a table');
-  const said = [...x.critical, ...x.owners.filter((p) => critWord(p.join(' ')))].filter((p) => partsSay(p) === 'says');
+  const said = [...x.critical.filter((p) => partsSay(p) === 'says'), ...x.owners.filter((p) => critWord(p.join(' ')) && partsSay(p, true) === 'says')];
   if (said.length) return blocked(`declares a Critical (${said.map((p) => quote(x.critical.includes(p) ? 'Critical' : "Owner's alone", p)).join(', ')})`);
+  const markup = markupLeft(r.text ?? '');
+  if (markup) return slip(`has ${markup}: markup the kit can't read as shown; write plain text`);
   if (x.critLines.length) return slip(`calls something Critical (line ${x.critLines.join(', ')}): if it's an open Critical, mark it in the table, otherwise reword`);
-  if (x.owners.length === 1 && partsSay(x.owners[0]) === 'says') return { kind: 'owner', ids: idsIn(x.owners[0]), why: `${x.file} declares a matter only the owner settles (${quote("Owner's alone", x.owners[0])})` };
+  if (x.owners.length === 1 && partsSay(x.owners[0], true) === 'says') return { kind: 'owner', ids: idsIn(x.owners[0]), why: `${x.file} declares a matter only the owner settles (${quote("Owner's alone", x.owners[0])})` };
   if (x.declOdd.length) return slip(x.declOdd[0]);
   if (x.scan.length) return slip(`has an owner's matter or a declaration label outside its line (line ${x.scan.join(', ')}): if it's an open matter only the owner settles, put its id on the Owner's alone line; otherwise reword it`);
   for (const [name, vals] of [['Critical', x.critical], ["Owner's alone", x.owners]]) {
     if (!vals.length) return slip(`has no "- ${name}: none" line at the top level (a list item of that one line), and a ruling needs its reviewer's one`);
     if (vals.length > 1) return slip(`has ${vals.length} "- ${name}:" lines, and a ruling needs its reviewer's one`);
-    if (partsSay(vals[0]) !== 'none') return slip(`says ${quote(name, vals[0])}: write exactly \`none\`, or name the open matter's id`);
+    if (partsSay(vals[0], name !== 'Critical') !== 'none') return slip(`says ${quote(name, vals[0])}: write exactly \`none\`, or name the open matter's id`);
   }
   if (!x.table) return slip('has no findings table the kit can read (a header row with a Disposition column)');
   if (x.odd.length) return slip(`has a findings row the kit can't read (${x.odd.map((c) => JSON.stringify(c)).join(', ')}; an id is a capital prefix and a number, F1)`);
@@ -9063,12 +9103,24 @@ function capRulingGap(id, fid, all, stage, dir, head) {
   for (const r of open) if (!held.some((c) => cwdGit(['cat-file', '-e', `${c}:${projectRel}/${dir}/${r.file}`]) !== null)) return no(`; ${r.file} is not in the commit ${id} names: a ruling covers only the records it saw`);
   return COVERS;
 }
+// Whether plan/<fid>'s open design and graph records, as committed on that branch, would each take
+// a ruling now (validate --strict's hint case): the planner's question is then the supervisor's ruling.
+function planAtCap(fid) {
+  const ref = `refs/heads/plan/${fid}`;
+  if (git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]) === null) return false;
+  const design = [...String(git(['show', `${ref}:${projectRel}/log/plan-${fid}.jsonl`]) ?? '').matchAll(/"design"\s*:\s*"(project\/designs\/[^"/]+\.md)"/g)].pop()?.[1] ?? null;
+  const recs = planRecords(fid, design, { ref });
+  const all = [...recs.graph, ...recs.design];
+  const open = openRecords(all, ['design', 'graph']);
+  return open.length > 0 && open.every((r) => !rulingBar(r, fid, all));
+}
 // The latest act that merged a feature's plan (merge --plan), or undefined.
 const latestPlanAct = (fid) => logObjects('act').filter((a) => a.class === 'approve-feature-plan' && (a.refs ?? [])[0] === fid).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))).pop();
 // Landed plans whose ruling at the pass cap the owner corrected (quality.md §3): the latest act that
 // merged each feature's plan names a ruling now corrected. Each is the high plan-ruling-corrected
 // finding and the supervisor's re-review-plan move, until a later merge of that plan.
-function correctedRulings() {
+function correctedRulings() { return memo('corrected-rulings', correctedRulingsNow); }
+function correctedRulingsNow() {
   const fids = new Set(logObjects('act').filter((a) => a.class === 'approve-feature-plan' && typeof (a.refs ?? [])[0] === 'string').map((a) => a.refs[0]));
   return [...fids].map((fid) => ({ fid, act: latestPlanAct(fid) })).filter((x) => x.act?.ruling).map((x) => ({ ...x, c: correctionOf(logGet(x.act.ruling) ?? { updates: [] }) })).filter((x) => x.c).map(({ fid, act, c }) => ({ feature: fid, ruling: act.ruling, act: act.id, at: c.at ?? act.created_at }));
 }
@@ -31641,29 +31693,38 @@ function nextMoves() {
 }
 // A landed plan whose ruling the owner corrected (correctedRulings): the supervisor's to re-review.
 // next-move@1's record:<id>: the act that landed the plan, under a ruling now corrected
-// a corrected plan's re-review is under way: its planner runs, launched after the correction (one
-// from before hasn't heard of it), or plan/<f> has a commit main doesn't, made after the correction
-// (a squash landing leaves the old ones off main); the finding stays until the plan lands again
+// at or after a correction's time, which a commit or a log line may hold in whole seconds
+const atOrAfter = (at, since) => Date.parse(at) >= Math.floor(Date.parse(since) / 1000) * 1000;
+// a corrected plan's re-review is under way only while its planner runs and plan/<f> has a commit
+// main doesn't, made after the correction (a squash landing leaves the old ones off main): then it
+// is the planner's own, kept in planners() whose P1-P4 moves carry it. A commit with the planner
+// down, or a running planner with none yet, is the supervisor's re-review-plan. The finding stays
+// until the plan lands again.
 function replanning(fid, since) {
-  if (resolvePane(tmuxTarget(`plan-${fid}`)).target && (lastLaunches().get(`plan-${fid}`)?.at ?? 0) >= Math.floor(Date.parse(since) / 1000) * 1000) return true;
+  if (!resolvePane(tmuxTarget(`plan-${fid}`)).target) return false;
   const main = mainRef();
   if (!main || git(['rev-parse', '--verify', '--quiet', `refs/heads/plan/${fid}^{commit}`]) === null) return false;
   const newest = git(['log', '-1', '--format=%cI', `${main}..refs/heads/plan/${fid}`]);
-  // a commit time is in whole seconds
-  return !!newest && Date.parse(newest) >= Math.floor(Date.parse(since) / 1000) * 1000;
+  return !!newest && atOrAfter(newest, since);
 }
-// The move's command reaches the planner where it is: no window, a fresh planner (it continues the
-// branch); its window there with its agent exited, resumed; either that or one still running from
-// before the correction, told of it (--re its own open message to the supervisor, if any).
+// a landed plan whose ruling the owner corrected, its re-review under way (replanning)
+const reReviewing = (fid) => { const c = correctedRulings().find((x) => x.feature === fid); return !!c && replanning(fid, c.at); };
+// The move's command reaches the planner where it is and tells it why: no window, a planner started
+// (it continues the branch) and then told; its window there with its agent exited, resumed and then
+// told; one running, told (--re its own open message to the supervisor, if any). Once told since the
+// correction while it runs, the move is the planner's: it waits on the planner, offering nothing.
 function rulingMove(x) {
   const by = `plan-${x.feature}`;
   const pane = resolvePane(tmuxTarget(by));
+  const base = { move: 're-review-plan', words: `Re-review plan-${x.feature}: the owner corrected the ruling it landed under (${x.ruling})`, holder: 'supervisor', ref: { kind: 'a', id: x.act }, since: x.at, covered_by: [{ kind: 'plan-ruling-corrected', subject: by }] };
+  const told = pane.target ? logObjects('message').filter((m) => m.to === by && m.kind === 'ruling' && m.created_by === 'supervisor' && atOrAfter(m.created_at, x.at)).pop() : null;
+  if (told) return newMove(`record:${x.act}`, x.feature, { ...base, words: `${base.words}; told (${told.id}), the planner re-reviews it`, holder: 'planner', since: told.created_at });
   const exited = /no agent is running|has exited/.test(pane.problem ?? '');
-  const handled = pane.target || exited ? handledMessages() : null;
-  const open = handled ? logObjects('message').filter((m) => m.created_by === by && m.to === 'supervisor' && !['info', 'ruling', 'answer', 'addressed'].includes(m.kind) && !handled.has(m.id)).pop() : null;
+  const handled = handledMessages();
+  const open = logObjects('message').filter((m) => m.created_by === by && m.to === 'supervisor' && !['info', 'ruling', 'answer', 'addressed'].includes(m.kind) && !handled.has(m.id)).pop();
   const tell = `send ${by} "the owner corrected ruling ${x.ruling}, which plan-${x.feature} landed under: re-review the plan (quality.md §3)" --kind ruling${open ? ` --re ${open.id}` : ''}`;
-  const command = pane.target ? tell : exited ? `planner ${x.feature} --resume, then ${tell}` : `planner ${x.feature}`;
-  return newMove(`record:${x.act}`, x.feature, { move: 're-review-plan', words: `Re-review plan-${x.feature}: the owner corrected the ruling it landed under (${x.ruling})`, holder: 'supervisor', ref: { kind: 'a', id: x.act }, since: x.at, command, covered_by: [{ kind: 'plan-ruling-corrected', subject: by }] });
+  const command = pane.target ? tell : `planner ${x.feature}${exited ? ' --resume' : ''}, then ${tell}`;
+  return newMove(`record:${x.act}`, x.feature, { ...base, command });
 }
 // A follow-up (kit-574): an observation of kind follow-up in this log. A ticket's from and a chore's
 // --for cite one by its o- id.
@@ -32922,7 +32983,9 @@ function plannerMove(p) {
   const q = p.waiting_on_owner.map((id) => questions().find((x) => x.id === id)).filter(Boolean).sort((a, b) => a.asked_at.localeCompare(b.asked_at))[0];
   if (q) return at(askedMove(q)); // P1
   const msg = p.waiting_on_supervisor[0];
-  if (msg) return at({ move: 'answer-planner', words: `Answer the planner: ${msg.kind}`, holder: 'supervisor', ref: { kind: 'm', id: msg.id }, since: logGet(msg.id)?.created_at ?? p.last_seen ?? nowIso(), command: `send ${by} "…" --kind ruling --re ${msg.id}`, covered_by: [{ kind: 'unanswered-message', subject: msg.id }, { kind: 'blocked-without-question', subject: by }] }); // P2
+  // at the pass-3 cap where a ruling could stand (the hint case), the answer is the ruling (quality.md §3)
+  const cap = msg ? planAtCap(p.feature) : false;
+  if (msg) return at({ move: 'answer-planner', words: `Answer the planner: ${msg.kind}${cap ? ' (past pass 3, a ruling can land the plan)' : ''}`, holder: 'supervisor', ref: { kind: 'm', id: msg.id }, since: logGet(msg.id)?.created_at ?? p.last_seen ?? nowIso(), command: `${cap ? `decide --class approve-feature-plan --scope plan-${p.feature} -- "…", then merge --plan ${p.feature} --ruling <d-id>, then ` : ''}send ${by} "…" --kind ruling --re ${msg.id}`, covered_by: [{ kind: 'unanswered-message', subject: msg.id }, { kind: 'blocked-without-question', subject: by }] }); // P2
   const seen = p.last_seen ?? nowIso();
   const held = p.goals.length && p.goals.every((id) => ['park', 'let-go'].includes(goalMode(logGet(id))));
   if (p.parked || held) return at({ move: 'parked', words: 'Parked', holder: 'planner', quiet: 'hold', since: lastPhaseOf(by)?.created_at ?? seen }); // P3
