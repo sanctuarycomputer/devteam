@@ -192,11 +192,12 @@ test('salience C4: the fake holds every line the done-when names', () => {
   has("a supervisor's relayed-ask", (l) => l.type === 'observation' && l.by === 'supervisor' && l.kind === 'relayed-ask');
   has("a supervisor's line with source owner-thread", (l) => l.type === 'observation' && l.by === 'supervisor' && l.source === 'owner-thread');
   for (const trust of ['production', 'unmarked', 'stale']) has(`a sensor line with trust ${trust}`, (l) => l.type === 'observation' && l.detector === 'sensor' && l.trust === trust);
+  for (const fk of ['http-5xx', 'timeout', 'mismatch']) has(`a sensor down with fail_kind ${fk}`, (l) => l.type === 'observation' && l.detector === 'sensor' && l.kind === 'down' && l.fail_kind === fk);
   has('a metrics note', (l) => l.type === 'observation' && l.detector === 'metrics');
-  has('a pane note', (l) => l.type === 'observation' && l.detector === 'pane');
+  has('a pane note in domain telemetry', (l) => l.type === 'observation' && l.detector === 'pane' && l.domain === 'telemetry');
   has("an agent's note", (l) => l.type === 'observation' && /-\d{2,}-/.test(l.by));
   has('a signal-judgment', (l) => l.type === 'decision' && l.class === 'signal-judgment' && l.judgment && l.signals?.length === 1);
-  has('an act with signals', (l) => l.type === 'act' && l.signals?.length > 0);
+  assert.ok(L.filter((l) => l.type === 'act' && l.signals?.length > 0).length >= 2, 'the fake has two acts with signals');
   has('a signal-tuning decision without from_turn', (l) => l.type === 'decision' && l.class === 'signal-tuning' && l.tuning && !('from_turn' in l.tuning));
   has('a signal-tuning decision with from_turn', (l) => l.type === 'decision' && l.class === 'signal-tuning' && l.tuning?.from_turn);
   // the owner's tweak: its turn is the owner's, in a thread about the Settings page, and says only the tweak
