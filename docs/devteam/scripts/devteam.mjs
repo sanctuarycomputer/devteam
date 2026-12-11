@@ -5507,7 +5507,7 @@ function releaseMove(u, o) {
   const next = (yes && releaseOfAsk(yes)?.tag) || u.tag.replace(/\d+$/, (d) => String(Number(d) + 1));
   const file = path.join(runDir, `release-${next.replaceAll('/', '-')}-${at.slice(0, 12)}.md`);
   const inR = u.repo ? ` --repo ${u.repo}` : '';
-  const release = `release ${next} --at ${at} --notes-file ${file} --refs ${u.id}${inR}${yes ? ` --approved ${yes.id}` : ''}`;
+  const release = `act --class release-production --release ${next} --at ${at} --notes-file ${file} --refs ${u.id}${inR}${yes ? ` --approved ${yes.id}` : ''}`;
   const rung = rungFor('release-production');
   const base = { move: 'waits-for-release', holder: 'supervisor', ref: yes ? qRef(yes) : { kind: 'ticket', id: u.id }, since: q?.answered_at ?? u.since };
   if (!fs.existsSync(file)) return { ...base, words: `Draft the notes for ${next}, the work since ${u.tag} that carries ${u.id} (quality.md §5); then ${yes || rung >= 3 ? 'release it' : 'ask you to release it'}`, command: `notes ${u.tag} ${at}${inR} --out ${file}` };
@@ -5515,18 +5515,18 @@ function releaseMove(u, o) {
   if (rung >= 3) return { ...base, words: `Release ${next}, which carries ${u.id}: tag it, publish it and report the act (quality.md §5, release-production on rung 3); the goal-met question follows`, command: release };
   return { ...base, words: `Ask you to release ${next}, which carries ${u.id} (quality.md §5); the goal-met question follows once it ships`, command: `ask --class release-production --ticket ${u.id} --release ${next}@${at}${inR} --question "Release ${next}${u.repo ? ` of ${u.repo}` : ''} to production, the work merged since ${u.tag}?" --context "The notes: ${file}" --recommendation Yes --stake 2 --urgency 1${rung >= 2 ? ' --default Yes' : ''}` };
 }
-// release <tag> --at <sha> --notes-file <file> --refs <ids> [--repo <link>] [--approved <q-id>]: tag that
-// commit, push the tag, publish the GitHub release with the notes, and log the release-production act
-// (quality.md §5), as releaseMove offers it. A yes to a question that recorded its commit (ask --release)
+// act --class release-production --release <tag> --at <sha> --notes-file <file> --refs <ids> [--repo <link>]
+// [--approved <q-id>]: tag that commit, push the tag, publish the GitHub release with the notes, and log
+// the release-production act (quality.md §5), as releaseMove offers it. A yes to a question that recorded its commit (ask --release)
 // releases that commit and tag only; without --approved, release-production must be on rung 3. A tag
 // already there is kept when it is on that commit (a run cut short runs again), refused otherwise.
-function cmdRelease() {
-  const [tag] = positional;
+function releaseAct() {
+  const tag = flagStr('release');
   const at = flagStr('at');
   const file = flagStr('notes-file');
   const refs = asList(flags.refs);
-  if (!tag || !at || !file || !refs.length) die('usage: release <tag> --at <sha> --notes-file <file> --refs <ids> [--repo <link>] [--approved <q-id>]');
-  supervisorOnly('release');
+  if (flagStr('class') !== 'release-production' || !tag || !at || !file || !refs.length) die('usage: act --class release-production --release <tag> --at <sha> --notes-file <file> --refs <ids> [--repo <link>] [--approved <q-id>]');
+  supervisorOnly('act');
   const rid = flagStr('repo') === 'home' ? undefined : flagStr('repo');
   const R = repo(rid ?? 'home');
   const sha = R.resolveCommit(at) ?? die(`no commit ${at}${rid ? ` in ${rid}` : ''}`);
@@ -24556,6 +24556,7 @@ function cmdDecide() {
 }
 
 function cmdAct() {
+  if (flags.release !== undefined) return releaseAct();
   const what = rest ? rest.join(' ') : flagStr('what');
   const decision = flagStr('decision') ? decisionFor(flagStr('decision')) : null;
   if (decision && flagStr('class') && flagStr('class') !== decision.class) die(`${decision.id} is in class ${decision.class}; an act carrying it out takes its class`);
@@ -24594,7 +24595,7 @@ function cmdAct() {
   const { approval, doorCited } = auth;
   // a yes to a release question that recorded its commit (ask --release) covers that tag on that commit only
   const said = cls === 'release-production' ? releaseOfAsk(approval) : null;
-  if (said) { const on = repo(said.repo ?? 'home').git(['rev-parse', '--verify', '--quiet', `refs/tags/${said.tag}^{commit}`]); if (on !== said.sha) die(`${approved} approved ${said.tag} at ${said.sha.slice(0, 12)}; ${on ? `${said.tag} is on ${on.slice(0, 12)}` : `there is no tag ${said.tag} yet`}: release ${said.tag} --at ${said.sha} tags that commit and logs the act`); }
+  if (said) { const on = repo(said.repo ?? 'home').git(['rev-parse', '--verify', '--quiet', `refs/tags/${said.tag}^{commit}`]); if (on !== said.sha) die(`${approved} approved ${said.tag} at ${said.sha.slice(0, 12)}; ${on ? `${said.tag} is on ${on.slice(0, 12)}` : `there is no tag ${said.tag} yet`}; act --class release-production --release ${said.tag} --at ${said.sha} … tags that commit and logs the act`); }
   // Classes that are about one ticket name it first in refs; checkTicket finds approvals by it.
   if (['approve-spec', 'approve-plan'].includes(cls) && !tickets().has(refs[0])) die(`${cls} names the ticket first: --refs <ticket-id> [other ids]`);
   // one ticket per approval: the checks below (the self-check, the one-way doors, the TL;DR) read the first
@@ -61875,7 +61876,6 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); a password or one-time code goes in on stdin, never as an argument (other local users can read a command line): browser type <ref> --stdin
   preview start <name>            run a kit-started preview again, on its name and port; on the supervisor's browser's record, starts the browser (browser start: the supervisor's only)
   ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r (an owner-decision in strategy-change, self-change, exterior-change, governance-edit, process-edit, gate-change, goal-change or merge-chore needs one)] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' (a one-way door with --ticket or --goal: "approves":true|false on each choice but the recommendation and a plain no) | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question; goal-change: with --change '{"<field>":…}', every field that changes, each in full)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids | --detail] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
-  ask --class release-production --release <tag>@<sha> [--repo <link>] --ticket <id> --question q …   a release question records the commit it would tag; release tags exactly that one, and a range the owner said no to is not asked again
   ask --kind clarification --goal <g-id>|--ticket <id> --question q --context c --recommendation r --default d [--choices …] [--stake 1-3 --urgency 1-3]   planner: a clarification about its own feature or its goal's design (planning.md §2); anything decision-shaped is the supervisor's
   secret post <qid> [--file NAME=path] [--json] [--from-sources [--grant <digest>]]   owner: post a question's secrets straight to their sinks; never logged (secret sinks lists them; --from-sources copies those named from another repo's store, after a typed yes or with the dashboard's --grant)
   ask --kind review --page <repo path> --ref <branch|sha> [--data <repo path>] [--result-schema <repo path>] [--allow-partial] --question q [--context c] [--class c] [--reasons r…] [--ticket id] [--blocks ids] [--re m-…]
@@ -61902,8 +61902,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   next [--json]   the owner's next best step: the top of the Inbox, and why it is there
   decide --class c [--scope s] [--approved qid|kid] [--options a b] [--rationale r] [--confidence 0-1] [--refs ids] [--irreversible] -- "<what>"   a judgment call and the trust it rests on; prints d-…
   act --decision d-… -- "<what>"   carry out a decision (merge, ticket, withdraw, goal hold, worker, planner, fleet and link take --decision too)
-  act --class c [--scope s] [--approved qid|kid] [--refs ids] [--irreversible] [--repo <link>] -- "<what>"   an act that is its own decision; --repo names the repo a release, staging or production act was in
-  release <tag> --at <sha> --notes-file <file> --refs <ids> [--repo <link>] [--approved <q-id>]   tag that commit, push the tag, publish the GitHub release and log the release-production act (quality.md §5); a yes to ask --release <tag>@<sha> releases that commit only
+  act --class c [--scope s] [--approved qid|kid] [--refs ids] [--irreversible] [--repo <link>] -- "<what>"   an act that is its own decision; --repo names the repo a release, staging or production act was in; act --class release-production --release <tag> --at <sha> --notes-file <file> --refs <ids> [--repo <link>] [--approved <q-id>] tags that commit, pushes the tag, publishes the GitHub release and logs the act (a yes to ask --release <tag>@<sha> releases that commit only)
   decisions [--who owner|supervisor] [--class c] [--corrected] [--tail n] [--json]   every call, who made it and under what
   correct <decision-or-act-id> --reason r [--severity n]   (owner; --retro for the supervisor) | correct <id> --from-turn <u-id> --said "<whole clauses>" [--at <n>] | correct <id> --from-chat --said "<owner's words>"   (supervisor, the owner's correction) | repair <id> --how undo|fix-ticket|none
   correct <goal-impact d-id> --reason r --impact 1-4   (owner) give the goal's impact yourself; it stands until you give another
@@ -62007,7 +62006,7 @@ const COMMANDS_HOLDS = {
   drain: cmdDrain, undrain: cmdUndrain, fleet: cmdFleet, handoff: cmdHandoff, wait: cmdWait,
 };
 const COMMANDS_DASHBOARD = {
-  dashboard: cmdDashboard, 'dashboard-data': cmdDashboardData, notes: cmdNotes, release: cmdRelease, hub: cmdHub, 'box-pins': cmdBoxPins, 'browser-guard': cmdBrowserGuard, browser: cmdBrowser,
+  dashboard: cmdDashboard, 'dashboard-data': cmdDashboardData, notes: cmdNotes, hub: cmdHub, 'box-pins': cmdBoxPins, 'browser-guard': cmdBrowserGuard, browser: cmdBrowser,
 };
 const COMMANDS_RECURRING = {
   recurring: cmdRecurring,

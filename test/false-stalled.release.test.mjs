@@ -81,7 +81,7 @@ test('the release before the goal-met question: notes, the question, the owner\'
     const m = goalMove(P, G);
     assert.deepEqual([m.move, m.holder, m.ref, m.flag], ['waits-for-release', 'supervisor', { kind: 'q', id: q }, null]);
     assert.match(m.words, new RegExp(`^Release v0\\.1\\.1 at ${asked.slice(0, 12)}, which you approved: tag it, publish it and log the act \\(quality\\.md §5\\); main has moved on since`));
-    assert.match(m.command, new RegExp(`^release v0\\.1\\.1 --at ${asked} --notes-file \\S+ --refs ch-11-ship --approved ${q}$`));
+    assert.match(m.command, new RegExp(`^act --class release-production --release v0\\.1\\.1 --at ${asked} --notes-file \\S+ --refs ch-11-ship --approved ${q}$`));
     // the yes is for that commit and tag only
     assert.match(refusedOffered(P, m.command.replace(asked, tip()), { PATH: gh.PATH }), new RegExp(`${q} asked about v0\\.1\\.1 at ${asked.slice(0, 12)}`));
     assert.match(refusedOffered(P, `act --class release-production --approved ${q} --refs ch-11-ship -- "released v0.1.1"`), /there is no tag v0\.1\.1 yet/);
@@ -144,7 +144,7 @@ test('the release before the goal-met question: notes, the question, the owner\'
     const m = goalMove(P, G3);
     assert.deepEqual([m.move, m.holder], ['waits-for-release', 'supervisor']);
     assert.match(m.words, /^Release v0\.1\.3, which carries ch-13-later: tag it, publish it and report the act/);
-    assert.match(m.command, new RegExp(`^release v0\\.1\\.3 --at ${tip()} --notes-file \\S+ --refs ch-13-later$`));
+    assert.match(m.command, new RegExp(`^act --class release-production --release v0\\.1\\.3 --at ${tip()} --notes-file \\S+ --refs ch-13-later$`));
     runOffered(P, m.command, { PATH: gh.PATH });
     assert.equal(goalMove(P, G3).move, 'ask-goal-met');
   });
@@ -193,7 +193,7 @@ test('a repo link: the release step only with maintain.releases, and then every 
     assert.match(move().command, new RegExp(`^ask --class release-production --ticket console-01-a --release v1\\.0\\.1@${SHA} --repo console `));
     const q = runOffered(P, move().command).split('\n').pop().trim();
     okIn(old, ['answer', q, 'Yes']);
-    assert.match(move().command, new RegExp(`^release v1\\.0\\.1 --at ${SHA} --notes-file \\S+ --refs console-01-a --repo console --approved ${q}$`));
+    assert.match(move().command, new RegExp(`^act --class release-production --release v1\\.0\\.1 --at ${SHA} --notes-file \\S+ --refs console-01-a --repo console --approved ${q}$`));
     const gh = ghStub(P);
     runOffered(P, move().command, { PATH: gh.PATH });
     assert.match(g(['ls-remote', '--tags', 'origin'], F.console), /refs\/tags\/v1\.0\.1/);
