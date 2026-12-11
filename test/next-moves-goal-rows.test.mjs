@@ -217,7 +217,7 @@ test('next-moves: planner rows: the owner\'s question, the supervisor\'s answer,
     assert.equal(p.move, 'planning');
     assert.equal(p.holder, 'planner');
     assert.equal(p.since, seen);
-    assert.deepEqual(p.covered_by.map((c) => c.kind), ['stale-planner', 'planner-gone', 'agent-exited', 'blocked-prompt']);
+    assert.deepEqual(p.covered_by.map((c) => c.kind), ['stale-planner', 'planner-gone', 'agent-exited', 'blocked-prompt', 'other-account']);
     assert.ok(p.covered_by.every((c) => c.subject === 'plan-pfour'));
   });
   await t.test('a message to the supervisor unanswered: the supervisor answers (P2)', () => {

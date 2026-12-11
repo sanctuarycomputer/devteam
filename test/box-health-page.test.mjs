@@ -299,9 +299,11 @@ function hello(name, port) {
 }
 // A hub serving hub.html, instances.json, /memory.json (the fixture day) and /box-health.json from the
 // fake's respond(F.state, url), or F.mode: ok, 404, 502, 500, drop (the socket destroyed); F.patch
-// changes a 200's answer; F.asks holds each /box-health.json query, F.memAsks each /memory.json one
+// changes a 200's answer; F.hold keeps each /box-health.json answer back that many ms (its mode read as
+// the ask arrives); F.asks holds each /box-health.json query, F.memAsks each /memory.json one, F.listAsks
+// the time of each /instances.json ask (the page's 10 s repaint starts with one)
 async function stripHub(t, { state = 'normal', mode = 'ok', projects = ['alpha'] } = {}) {
-  const F = { state, mode, patch: null, asks: [], times: [], memAsks: [], list: [], readings: shifted(READINGS) };
+  const F = { state, mode, patch: null, hold: 0, asks: [], times: [], memAsks: [], listAsks: [], list: [], readings: shifted(READINGS) };
   for (const name of projects) {
     const port = await listenOn(t, http.createServer((q, s) => { s.writeHead(200, { 'content-type': 'text/html' }); s.end('<!doctype html><title>stand-in</title>'); }));
     F.list.push(hello(name, port));
@@ -310,18 +312,22 @@ async function stripHub(t, { state = 'normal', mode = 'ok', projects = ['alpha']
     const u = new URL(q.url, 'http://x');
     const send = (code, body, type = 'application/json') => { s.writeHead(code, { 'content-type': type }); s.end(typeof body === 'string' ? body : JSON.stringify(body)); };
     if (u.pathname === '/') return send(200, hubHtml(), 'text/html');
-    if (u.pathname === '/instances.json') return send(200, { hub: 1, kit: 'v0.64.0', instances: F.list });
+    if (u.pathname === '/instances.json') { F.listAsks.push(Date.now()); return send(200, { hub: 1, kit: 'v0.64.0', instances: F.list }); }
     if (u.pathname === '/memory.json') { F.memAsks.push(u.search.slice(1)); return send(200, { v: 1, readings: F.readings }); }
     if (u.pathname === '/box-health.json') {
       F.asks.push(u.search.slice(1));
       F.times.push(Date.now());
-      if (F.mode === 'drop') return q.socket.destroy();
-      if (F.mode !== 'ok') return send(Number(F.mode), { error: 'the hub isn\'t answering' });
-      const r = respond(F.state, q.url);
-      if (r.status !== 200 || !F.patch) return send(r.status, r.body);
-      const a = JSON.parse(r.body);
-      F.patch(a);
-      return send(200, a);
+      const mode = F.mode;
+      const answer = () => {
+        if (mode === 'drop') return q.socket.destroy();
+        if (mode !== 'ok') return send(Number(mode), { error: 'the hub isn\'t answering' });
+        const r = respond(F.state, q.url);
+        if (r.status !== 200 || !F.patch) return send(r.status, r.body);
+        const a = JSON.parse(r.body);
+        F.patch(a);
+        return send(200, a);
+      };
+      return F.hold ? setTimeout(answer, F.hold) : answer();
     }
     send(404, {});
   }));
@@ -346,8 +352,19 @@ async function hubPage(t, url, { width = 1440, height = 900, scheme = 'light', c
 }
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 };
 const tokenColor = (prop, token) => `(() => { const d = document.createElement('div'); d.style.${prop} = 'var(${token})'; document.body.append(d); const c = getComputedStyle(d).${prop}; d.remove(); return c; })()`;
-// one ask now, whatever the timer: the whole answer when fresh is set
-const tick = (p, fresh = false) => p.ev(`(async () => { ${fresh ? 'BH.answer = null; BH.whole = false;' : ''} BH.askedAt = 0; await boxHealthTick(); return true; })()`);
+// one ask now, whatever the timer: the whole answer when fresh is set. The page asks nothing while its own
+// ask is out (boxHealthPlan), so this waits for that one to land first: at most 8 s (the fixture answers at
+// once, or after its hold), so the wait and the ask stay inside Chrome's 30 s for one call (test/lib/chrome.mjs)
+const tick = (p, fresh = false) => p.ev(`(async () => { const end = Date.now() + 8000; while (BH.inFlight) { if (Date.now() > end) throw new Error('tick: the page ask is still out after 8 s'); await new Promise((r) => setTimeout(r, 20)); } ${fresh ? 'BH.answer = null; BH.whole = false;' : ''} BH.askedAt = 0; await boxHealthTick(); return true; })()`);
+// just after one of the page's 10 s repaints, which end in paintOverview and so close an open ⋯ menu: what
+// follows has most of 10 s before the next one. The hub notes the repaint's instances.json ask, and the page
+// the time of each paint (paintOverview, wrapped once here)
+async function afterRepaint(F, p) {
+  await p.ev('window.__paintAt ??= (() => { const paint = paintOverview; paintOverview = function () { window.__paintAt = Date.now(); return paint(); }; return 0; })()');
+  const n = F.listAsks.length;
+  await until(() => F.listAsks.length > n, 'the next 10 s repaint');
+  await p.until('its paint', `window.__paintAt >= ${F.listAsks[n]}`);
+}
 // what the strip shows, read from the page
 const SHOWN = `(() => {
   const s = document.querySelector('#ov-body > .bh');
@@ -431,7 +448,9 @@ test('A9: it asks every 5 s while the Overview is shown, then only with after=',
   await p.ev('select(SETTINGS)');
   await p.ev('(async () => { BH.askedAt = 0; await boxHealthTick(); })()');
   assert.equal(F.asks.length, n, 'nothing on Settings');
-  await p.ev('select(OVERVIEW)');
+  // back on the Overview, marked asked in the same call, so a fire of the page's timer before the tick asks
+  // nothing: one ask, the tick's
+  await p.ev('select(OVERVIEW); BH.askedAt = Date.now()');
   await tick(p);
   assert.equal(F.asks.length, n + 1, 'and again on the Overview');
   assert.deepEqual(await p.ev('window.__errs'), []);
@@ -456,7 +475,8 @@ test('A10: an open tile and the keyboard stay across the repaints, and so does a
   await p.key('Escape');
   await p.until('closed by Escape', `!document.getElementById('bh-open')`);
   assert.equal(await p.ev('document.activeElement?.dataset.k'), 'overview:bh:disk');
-  // a card's ⋯ menu open: two ticks leave it open
+  // a card's ⋯ menu open: two ticks leave it open (from just after a 10 s repaint, which closes it)
+  await afterRepaint(F, p);
   await p.click('.ov-card .menu-btn');
   await p.until('the menu', `!!document.querySelector('.menu-pop')`);
   await tick(p);
@@ -468,6 +488,7 @@ test('A10: an open tile and the keyboard stay across the repaints, and so does a
   await q.until('the card', `document.querySelectorAll('.ov-card').length === 1 && ${0} === 0`);
   await until(() => G.asks.length >= 1, 'the first ask');
   await q.ev('MEM.askedAt = Date.now()');
+  await afterRepaint(G, q);
   await q.click('.ov-card .menu-btn');
   await q.until('the menu', `!!document.querySelector('.menu-pop')`);
   await tick(q);
@@ -567,6 +588,22 @@ test('A12: no route through a real gateway in front of a hub without it', CHROME
   assert.deepEqual(await p.ev('window.__errs'), []);
 });
 
+test('A12: a tick made while the page\'s own ask is out waits for it, then the minute holds', CHROME, async (t) => {
+  // the page's first ask, answered 404 (no route) 2 s late
+  const F = await stripHub(t, { mode: '404' });
+  F.hold = 2000;
+  const p = await hubPage(t, F.url);
+  await until(() => F.asks.length >= 1, 'the first ask, held');
+  assert.equal(await p.ev('BH.inFlight'), true, 'the page\'s own ask is out');
+  await tick(p);
+  await p.until('the page\'s own ask landed', '!BH.inFlight');
+  // the tick asked after the 404 landed, so the minute counts from its ask
+  const n = F.asks.length;
+  await p.ev('(async () => { await boxHealthTick(); })()');
+  assert.equal(F.asks.length, n, 'not again within the minute');
+  assert.deepEqual(await p.ev('window.__errs'), []);
+});
+
 test('A13: a failure keeps the strip, says when it was read, and asks again', CHROME, async (t) => {
   const F = await stripHub(t);
   const p = await hubPage(t, F.url);
@@ -593,6 +630,24 @@ test('A13: a failure keeps the strip, says when it was read, and asks again', CH
   F.mode = 'ok';
   await tick(p);
   assert.equal(await p.ev(`!!document.querySelector('#ov-body > .bh .bh-asof')`), false);
+  assert.deepEqual(await p.ev('window.__errs'), []);
+});
+
+test('A13: a tick made while the page\'s own ask is out waits for it, then asks', CHROME, async (t) => {
+  const F = await stripHub(t);
+  const p = await hubPage(t, F.url);
+  await p.until('the strip', `!!document.querySelector('#ov-body > .bh')`);
+  // the page's timer asks; the hub refuses it, 2 s late
+  F.mode = '502';
+  F.hold = 2000;
+  const n = F.asks.length;
+  await until(() => F.asks.length > n, 'an ask of the page\'s timer, held');
+  assert.equal(await p.ev('BH.inFlight'), true, 'the page\'s own ask is out');
+  F.mode = 'ok';
+  await tick(p);
+  await p.until('the page\'s own ask landed', '!BH.inFlight');
+  // the refusal landed first, then the tick's own ask, answered: no "as of"
+  assert.equal(await p.ev(`!!document.querySelector('#ov-body > .bh .bh-asof')`), false, 'the tick\'s answer is the last');
   assert.deepEqual(await p.ev('window.__errs'), []);
 });
 
