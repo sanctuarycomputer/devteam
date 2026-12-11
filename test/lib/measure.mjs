@@ -98,7 +98,10 @@ export function measureInPage(o) {
       }
       return el.getBoundingClientRect().top;
     };
-    if (first) { const gap = visualTop(first) - bar.getBoundingClientRect().bottom; if (Math.abs(gap - pageTop) > 1) fail('page-top', `${name(first)} starts ${Math.round(gap)}px below the bar, not --page-top ${pageTop}px`); }
+    // the flash zone under the bar (flash@1) pushes the page down by its height: the page starts below it (kit-733)
+    const zone = document.getElementById('flashes');
+    const under = Math.max(bar.getBoundingClientRect().bottom, zone && shown(zone) ? zone.getBoundingClientRect().bottom : -Infinity);
+    if (first) { const gap = visualTop(first) - under; if (Math.abs(gap - pageTop) > 1) fail('page-top', `${name(first)} starts ${Math.round(gap)}px below the bar, not --page-top ${pageTop}px`); }
   }
   for (const tab of all.filter((t) => t.matches('[role="tab"]'))) {
     for (const [cs, part] of [[getComputedStyle(tab), 'the tab'], [getComputedStyle(tab, '::after'), 'its underline']]) {
