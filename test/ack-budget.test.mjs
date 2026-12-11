@@ -9,10 +9,10 @@ import vm from 'node:vm';
 import { at, constText, DAY, fnText, H, moveFixture, now, SUP } from './lib/kit-1202-ack-budget.mjs';
 import { json } from './lib/kit.mjs';
 
-// ackCount, ackSpent and moveAcked, alone, over the observations given, with ack_budget at budget
+// ackCount, ackSpent and moveAcked (with moveKeyOf), alone, over the observations given, with ack_budget at budget
 function load(observations, budget = 3) {
   const ctx = vm.createContext({ DAY: 864e5, memo: (k, fn) => fn(), logObjects: (type) => (type === 'observation' ? observations : []), moveSetting: (k) => (k === 'ack_budget' ? budget : assert.fail(k)) });
-  return vm.runInContext(`${constText('ackIndex', '\n});\n')}${constText('ackSpent', ';\n')}${fnText('ackCount')}${fnText('moveAcked')}\n;({ ackCount, ackSpent, moveAcked })`, ctx);
+  return vm.runInContext(`${constText('ackIndex', '\n});\n')}${constText('ackSpent', ';\n')}${fnText('ackCount')}${constText('moveKeyOf', ';\n')}${fnText('moveAcked')}\n;({ ackCount, ackSpent, moveAcked })`, ctx);
 }
 
 const loadAckCount = (observations) => load(observations).ackCount;

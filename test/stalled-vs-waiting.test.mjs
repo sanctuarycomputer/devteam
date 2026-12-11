@@ -18,7 +18,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const SRC = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
 const cut = (head) => { const i = SRC.indexOf(`\n${head}`); assert.ok(i > 0, head); const j = SRC.indexOf('\n}\n', i); return SRC.slice(i, j + 2); };
 const line = (head) => { const i = SRC.indexOf(`\n${head}`); assert.ok(i > 0, head); return SRC.slice(i, SRC.indexOf('\n', i + 1)); };
-const R = vm.runInContext(`${line('const PARALLEL_RATIO')}${line('const LONG_WAIT_DAYS')}${cut('function depCycles(')}${cut('function graphShape(')}${cut('function parallelismFinding(')}${cut('function longChainFindings(')}${cut('function moveFindings(')}${cut('function rootStuck(')}${cut('function staleGoals(')}
+const R = vm.runInContext(`${line('const PARALLEL_RATIO')}${line('const LONG_WAIT_DAYS')}${cut('function depCycles(')}${cut('function graphShape(')}${cut('function parallelismFinding(')}${cut('function longChainFindings(')}${cut('function moveFindings(')}${line('const ROOT_BROKEN_MOVES')}${cut('function rootStuck(')}${cut('function staleGoals(')}
 ;({ depCycles, graphShape, parallelismFinding, longChainFindings, moveFindings, rootStuck, staleGoals })`, vm.createContext({}));
 // the context's own objects are plain JSON again here, so deepEqual compares values
 const plain = (x) => (x === undefined ? x : JSON.parse(JSON.stringify(x)));

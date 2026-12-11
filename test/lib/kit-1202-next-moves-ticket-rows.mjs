@@ -6,14 +6,14 @@ import path from 'node:path';
 import { fleetFixture, json, write } from './kit.mjs';
 
 /* the next-move@1 checker, as test/next-moves.test.mjs has it */
-const FIELDS = ['subject', 'move', 'words', 'holder', 'ref', 'title', 'since', 'command', 'covered_by', 'quiet', 'via', 'flag', 'rung', 'chore', 'wait', 'chain'];
+const FIELDS = ['subject', 'move', 'words', 'holder', 'ref', 'title', 'since', 'command', 'covered_by', 'quiet', 'via', 'flag', 'rung', 'chore', 'wait', 'chain', 'set_aside'];
 const HOLDERS = ['owner', 'supervisor', 'planner', 'worker', 'nobody'];
 const REF_KINDS = ['q', 'm', 'ticket', 'goal', 'chore', 'pr', 'o', 't', 'a'];
 const QUIET = [null, 'hold', 'drain', 'queue'];
 const VIA_KINDS = [null, 'ticket:', 'planner:', 'goal:', 'chore:'];
 const FLAGS = [null, 'owed', 'stalled', 'none', 'waiting'];
 const RUNGS = [0, 1, 2];
-const ALWAYS = FIELDS.filter((f) => f !== 'chore' && f !== 'wait' && f !== 'chain');
+const ALWAYS = FIELDS.filter((f) => f !== 'chore' && f !== 'wait' && f !== 'chain' && f !== 'set_aside');
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const isIso = (s) => typeof s === 'string' && ISO.test(s) && !Number.isNaN(Date.parse(s));
 const KEBAB = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -56,6 +56,8 @@ function moveErrors(m) {
   if ('via' in m && m.via !== null && !VIA_KINDS.includes(`${kindOf(m.via)}:`)) no('via', String(m.via));
   if ('flag' in m && !FLAGS.includes(m.flag)) no('flag', String(m.flag));
   if ('rung' in m && !RUNGS.includes(m.rung)) no('rung', JSON.stringify(m.rung));
+  // set_aside: the ack's kind (move-owed or move-stalled, which says the flag it was raised with), the words it was raised with, the ack's until, and the since it ages from
+  if ('set_aside' in m) { const s = m.set_aside; if (!isObj(s) || !['move-owed', 'move-stalled'].includes(s.kind) || typeof s.words !== 'string' || !s.words.trim() || !isIso(s.until) || !isIso(s.since) || Object.keys(s).sort().join() !== 'kind,since,until,words' || m.flag !== 'waiting') no('set-aside', JSON.stringify(s)); }
   if (m.quiet && m.flag !== null) no('quiet-flag', `a quiet move is never flagged (${m.flag})`);
   if (m.quiet && m.rung !== 0) no('quiet-rung', `a quiet move stays at rung 0 (${m.rung})`);
   if (m.flag === 'owed' && m.holder !== 'supervisor') no('owed-holder', `owed is the supervisor's (${m.holder})`);
