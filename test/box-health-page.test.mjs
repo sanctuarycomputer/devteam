@@ -299,9 +299,10 @@ function hello(name, port) {
 }
 // A hub serving hub.html, instances.json, /memory.json (the fixture day) and /box-health.json from the
 // fake's respond(F.state, url), or F.mode: ok, 404, 502, 500, drop (the socket destroyed); F.patch
-// changes a 200's answer; F.asks holds each /box-health.json query, F.memAsks each /memory.json one
+// changes a 200's answer; F.hold keeps each /box-health.json answer back that many ms (its mode read as
+// the ask arrives); F.asks holds each /box-health.json query, F.memAsks each /memory.json one
 async function stripHub(t, { state = 'normal', mode = 'ok', projects = ['alpha'] } = {}) {
-  const F = { state, mode, patch: null, asks: [], times: [], memAsks: [], list: [], readings: shifted(READINGS) };
+  const F = { state, mode, patch: null, hold: 0, asks: [], times: [], memAsks: [], list: [], readings: shifted(READINGS) };
   for (const name of projects) {
     const port = await listenOn(t, http.createServer((q, s) => { s.writeHead(200, { 'content-type': 'text/html' }); s.end('<!doctype html><title>stand-in</title>'); }));
     F.list.push(hello(name, port));
@@ -315,13 +316,17 @@ async function stripHub(t, { state = 'normal', mode = 'ok', projects = ['alpha']
     if (u.pathname === '/box-health.json') {
       F.asks.push(u.search.slice(1));
       F.times.push(Date.now());
-      if (F.mode === 'drop') return q.socket.destroy();
-      if (F.mode !== 'ok') return send(Number(F.mode), { error: 'the hub isn\'t answering' });
-      const r = respond(F.state, q.url);
-      if (r.status !== 200 || !F.patch) return send(r.status, r.body);
-      const a = JSON.parse(r.body);
-      F.patch(a);
-      return send(200, a);
+      const mode = F.mode;
+      const answer = () => {
+        if (mode === 'drop') return q.socket.destroy();
+        if (mode !== 'ok') return send(Number(mode), { error: 'the hub isn\'t answering' });
+        const r = respond(F.state, q.url);
+        if (r.status !== 200 || !F.patch) return send(r.status, r.body);
+        const a = JSON.parse(r.body);
+        F.patch(a);
+        return send(200, a);
+      };
+      return F.hold ? setTimeout(answer, F.hold) : answer();
     }
     send(404, {});
   }));
@@ -567,6 +572,22 @@ test('A12: no route through a real gateway in front of a hub without it', CHROME
   assert.deepEqual(await p.ev('window.__errs'), []);
 });
 
+test('A12: a tick made while the page\'s own ask is out waits for it, then the minute holds', CHROME, async (t) => {
+  // the page's first ask, answered 404 (no route) 2 s late
+  const F = await stripHub(t, { mode: '404' });
+  F.hold = 2000;
+  const p = await hubPage(t, F.url);
+  await until(() => F.asks.length >= 1, 'the first ask, held');
+  assert.equal(await p.ev('BH.inFlight'), true, 'the page\'s own ask is out');
+  await tick(p);
+  await p.until('the page\'s own ask landed', '!BH.inFlight');
+  // the tick asked after the 404 landed, so the minute counts from its ask
+  const n = F.asks.length;
+  await p.ev('(async () => { await boxHealthTick(); })()');
+  assert.equal(F.asks.length, n, 'not again within the minute');
+  assert.deepEqual(await p.ev('window.__errs'), []);
+});
+
 test('A13: a failure keeps the strip, says when it was read, and asks again', CHROME, async (t) => {
   const F = await stripHub(t);
   const p = await hubPage(t, F.url);
@@ -593,6 +614,24 @@ test('A13: a failure keeps the strip, says when it was read, and asks again', CH
   F.mode = 'ok';
   await tick(p);
   assert.equal(await p.ev(`!!document.querySelector('#ov-body > .bh .bh-asof')`), false);
+  assert.deepEqual(await p.ev('window.__errs'), []);
+});
+
+test('A13: a tick made while the page\'s own ask is out waits for it, then asks', CHROME, async (t) => {
+  const F = await stripHub(t);
+  const p = await hubPage(t, F.url);
+  await p.until('the strip', `!!document.querySelector('#ov-body > .bh')`);
+  // the page's timer asks; the hub refuses it, 2 s late
+  F.mode = '502';
+  F.hold = 2000;
+  const n = F.asks.length;
+  await until(() => F.asks.length > n, 'an ask of the page\'s timer, held');
+  assert.equal(await p.ev('BH.inFlight'), true, 'the page\'s own ask is out');
+  F.mode = 'ok';
+  await tick(p);
+  await p.until('the page\'s own ask landed', '!BH.inFlight');
+  // the refusal landed first, then the tick's own ask, answered: no "as of"
+  assert.equal(await p.ev(`!!document.querySelector('#ov-body > .bh .bh-asof')`), false, 'the tick\'s answer is the last');
   assert.deepEqual(await p.ev('window.__errs'), []);
 });
 
