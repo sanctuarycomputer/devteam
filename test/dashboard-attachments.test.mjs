@@ -524,7 +524,7 @@ test('the page: drop files into the Inbox answer, a reply and a new thread; pill
     await p.ev(`${pdf}.click(); void 0`);
     await soon(`${pdf}?.classList.contains('gone') && /gone/.test(${pdf}.textContent)`, 'the chip says gone');
     await p.ev("[...document.querySelectorAll('#tl-c-turns .file-chip')].find((c) => c.querySelector('.chip-name')?.textContent === 'Look.png').click(); void 0");
-    await soon("!document.getElementById('av-note').hidden && document.getElementById('av-note').textContent === 'This file is gone: dropped files are kept 7 days'", "the viewer's note");
+    await soon("flashState().list().some((e) => e.at === 'viewer' && e.text === 'This file is gone: dropped files are kept 7 days') && document.getElementById('av-note').hidden", "the viewer's flash, and no note");
     await p.ev("document.getElementById('av-close').click(); void 0");
     await soon("document.getElementById('artifact-view').hidden", 'closed');
   });

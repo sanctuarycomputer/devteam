@@ -1188,6 +1188,8 @@ try {
   #av-frame, #pv-frame { flex: 1 1 auto; min-height: 0; width: 100%; border: 0; background: #fff; display: block; }
   #av-frame[hidden], #pv-frame[hidden] { display: none; }
   @media (max-width: 600px) { #artifact-view:not([hidden]) { inset: 8px; } }
+  /* there, while the page zone holds a message, the viewer starts under it, so a message about the viewer is never under it (kit-739) */
+  @media (max-width: 600px) { .app:has(.main > .flashes > .flash) ~ #artifact-view:not([hidden]) { top: calc(var(--bar-h, 49px) + var(--flash-h, 0px)); } }
   #av-stage { position: relative; flex: 1 1 auto; min-height: 0; display: flex; }
   /* a note's picture, full size over the stage (kit-145) */
   #av-shot { position: absolute; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center; padding: 16px; background: color-mix(in srgb, var(--bg) 70%, transparent); }
@@ -1205,7 +1207,11 @@ try {
   /* the viewer: the stage is the whole tab below a --bar-h band for the Inbox button (kit-89 spec §2.8), and nothing
      else of the dashboard shows */
   .viewer .app, .viewer .scrim, .viewer #av-close, .viewer #av-tab { display: none !important; }
-  .viewer #artifact-view:not([hidden]) { inset: var(--bar-h) 0 0; border: 0; border-radius: 0; box-shadow: none; }
+  .viewer #artifact-view:not([hidden]) { inset: calc(var(--bar-h) + var(--flash-h-viewer, 0px)) 0 0; border: 0; border-radius: 0; box-shadow: none; }
+  /* the viewer tab's flash zone (kit-739): under the --bar-h band, over the stage's top, which moves down by its height;
+     on the dashboard it is never shown, and the viewer's messages show in the page zone above the viewer */
+  #av-flashes { display: none; }
+  .viewer #av-flashes { display: block; position: fixed; top: var(--bar-h); left: 0; right: 0; z-index: 23; }
   /* the reminder on close (kit-148): a card at the bottom centre over the page, under the scrim (20), a peek (21) and
      the Threads panel (22); beside the open panel above 900px, under it at 900px and below, where it is the whole window */
   #av-remind:not([hidden]) { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 19; width: min(440px, calc(100vw - 32px)); box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,.18); font-size: 13px; }
@@ -1987,6 +1993,7 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
 <button class="ghost tt" id="tt-peek" type="button"></button>
 <!-- html-drawer end -->
 <!-- html-viewer start -->
+<div id="av-flashes" class="flashes"></div>
 <div id="artifact-view" class="no-shell" role="dialog" aria-modal="true" aria-labelledby="av-title" hidden>
 <!-- html-viewer-bar start -->
   <!-- --head-h tall: the kind, the title, the version pill (its list under it) and what the page says at the left; one group of
@@ -7969,6 +7976,8 @@ function peekHide({ now = false } = {}) {
 // the zones under an open peek's head, and under the Threads head while the panel is the whole window (900px and
 // below; above it the panel is beside the page and its messages show in the page zone): flash@1, kit-738
 bindFlash($('peek-flashes'), { align: document.querySelector('#drawer .drawer-head'), at: 'peek', live: () => document.body.classList.contains('peek-open') });
+// the viewer tab's zone (at: 'viewer', kit-739): live there only; on the dashboard the viewer's messages show in the page zone
+bindFlash($('av-flashes'), { at: 'viewer', live: () => document.documentElement.classList.contains('viewer') });
 bindFlash($('th-flashes'), { align: document.querySelector('#threads .threads-head'), at: 'threads', live: () => document.body.classList.contains('threads-open') && window.matchMedia('(max-width: 900px)').matches });
 // Closing a peek (×, Escape, the scrim): to the page under it, by closeTarget (test/contracts/shell.md §7): Back
 // over every entry this visit pushed down to the page, else in place to the page in its stamp.
@@ -9745,8 +9754,11 @@ function showPreview(name, info) {
   $('av-title').textContent = info?.label || name;
   $('av-tab').href = pvViewer(name);
   const note = !info ? 'This preview is not offered here now' : !info.lens ? "This box's gateway doesn't show previews in a viewer yet; open its link instead" : info.opened ? 'Reload to view this preview' : null;
-  $('av-note').hidden = !note;
-  $('av-note').textContent = note ?? '';
+  $('av-note').hidden = true;
+  $('av-note').textContent = '';
+  // what the viewer can't show is a warning flash above it (kit-739): in the viewer tab's zone, else the page's
+  if (note) flash({ key: `viewer:${name}`, tone: 'warning', clears: 'fix', at: 'viewer', text: note, action: info?.opened ? { label: 'Reload', run: () => location.reload() } : undefined });
+  else unflash(`viewer:${name}`);
   // what goes to the lens goes to its origin only; with none known, nothing is framed to hear it
   if (TS.kind !== 'preview' || TS.name !== name || TS.origin !== (info?.origin ?? null)) tsSet('preview', { name, route: '/', target: info?.origin ?? 'null', origin: info?.origin ?? null, session: info?.session ?? null });
   TS.up = info?.up ?? null;
@@ -9767,8 +9779,7 @@ document.addEventListener('securitypolicyviolation', (e) => {
   if (TS.kind !== 'preview' || !String(e.violatedDirective).startsWith('frame-src')) return;
   // the blocked address's origin must be the lens's exactly: a longer port (:48011) shares its prefix
   try { if (new URL(e.blockedURI).origin !== new URL($('pv-frame').getAttribute('src'), location.href).origin) return; } catch { return; }
-  $('av-note').hidden = false;
-  $('av-note').textContent = 'Reload to view this preview';
+  flash({ key: `viewer:${TS.name}`, tone: 'warning', clears: 'fix', at: 'viewer', text: 'Reload to view this preview', action: { label: 'Reload', run: () => location.reload() } });
 });
 const previewInfo = async (name) => { try { const r = await fetch(`/api/view?${new URLSearchParams({ kind: 'preview', name })}`); return r.ok ? await r.json() : null; } catch { return null; } };
 // #preview/<name>: the stage here, over the scrim, as an artifact's
@@ -11589,6 +11600,7 @@ function showUpload(url, name) {
   document.querySelector('.av-pub-wrap').hidden = true;
   $('av-note').hidden = true;
   $('av-note').textContent = '';
+  unflash(`viewer:${name}`);
   $('av-tab').href = url;
   // a covered page's frame only hidden, never emptied (it is shown again as it was); over nothing, both let go of
   if (AV_UNDER) { $('av-frame').hidden = true; $('pv-frame').hidden = true; } else { avFreshFrame('av-frame').hidden = true; avFreshFrame('pv-frame').hidden = true; }
@@ -11602,8 +11614,7 @@ function showUpload(url, name) {
     if ($('av-img') !== img) return;
     // a copy the page kept is not shown as if the file were there
     img.hidden = true;
-    $('av-note').hidden = false;
-    $('av-note').textContent = 'This file is gone: dropped files are kept 7 days';
+    flash({ key: `viewer:${name}`, tone: 'warning', clears: 'fix', at: 'viewer', text: 'This file is gone: dropped files are kept 7 days' });
   };
   img.addEventListener('error', gone);
   fetch(url, { method: 'HEAD' }).then((r) => { if (r.status === 404) gone(); }, () => {});
@@ -12653,9 +12664,23 @@ async function avVersOpen() {
   list.innerHTML = '<p class="av-pop-msg">Loading…</p>';
   avPop(list, true);
   const d = await avVersions(slug);
-  if (AV?.slug !== slug || list.hidden) return;
-  list.innerHTML = !d ? '<p class="av-pop-msg">Versions could not be read</p>'
-    : d.versions.map((v) => { const at = avVersionAt(v); return `<button type="button" role="option" data-at="${esc(at)}" data-earlier="${v.kind === 'earlier' ? '1' : ''}" aria-selected="${at === AV.at}">${esc(avVersionLabel(v))}</button>`; }).join('');
+  if (AV?.slug !== slug) return;
+  // not read (kit-739): the list closes and an error flash above the viewer says so. Its Retry reads them again (the
+  // failed read is kept on AV.vers, so it is let go first) and opens the list after the press, which, outside the
+  // list, would otherwise close it at once; a read that works clears the flash
+  if (!d) {
+    avPop(list, false);
+    flash({ key: `versions:${slug}`, tone: 'error', clears: 'fix', at: 'viewer', text: 'Versions could not be read', action: { label: 'Retry', run: () => {
+      // the viewer that listed them is closed or shows another artifact: there is no list to read for, so the message goes
+      if (AV?.slug !== slug) return void unflash(`versions:${slug}`);
+      AV.vers = null;
+      return new Promise((r) => setTimeout(() => r(avVersOpen())));
+    } } });
+    return;
+  }
+  unflash(`versions:${slug}`);
+  if (list.hidden) return;
+  list.innerHTML = d.versions.map((v) => { const at = avVersionAt(v); return `<button type="button" role="option" data-at="${esc(at)}" data-earlier="${v.kind === 'earlier' ? '1' : ''}" aria-selected="${at === AV.at}">${esc(avVersionLabel(v))}</button>`; }).join('');
   avVerDraw();
 }
 // a version picked: shown on the stage (showArtifact), its fingerprints from the Library's rows where it has one
@@ -18285,7 +18310,12 @@ async function viewerArtifact() {
   // browser gives it (percent-encoded), at most 200 characters, no whitespace
   const h = location.hash;
   const anchor = /^#[^\s]{1,200}$/.test(h) && !h.startsWith('#talk/') ? h : '';
-  showArtifact(VIEWER.name, at, { title: d?.title || VIEWER.name, note: held ?? (d ? note : got.status === 404 ? 'This artifact is not here' : 'This artifact could not be read'), fp: d?.fp ?? null, mainFp: d?.main_fp ?? null, anchor, canvas: d?.canvas === true });
+  // nothing there, or a describe that failed (kit-739): a flash above the viewer, an error with Retry for the second
+  const key = `viewer:${VIEWER.name}`;
+  if (d || held) unflash(key);
+  else if (got.status === 404) flash({ key, tone: 'warning', clears: 'fix', at: 'viewer', text: 'This artifact is not here' });
+  else flash({ key, tone: 'error', clears: 'fix', at: 'viewer', text: 'This artifact could not be read', action: { label: 'Retry', run: () => viewerArtifact() } });
+  showArtifact(VIEWER.name, at, { title: d?.title || VIEWER.name, note: held ?? (d ? note : null), fp: d?.fp ?? null, mainFp: d?.main_fp ?? null, anchor, canvas: d?.canvas === true });
 }
 /* presenceLive start */
 // What someone else adds, shown as it comes (kit-638, the design's "Live changes"). presStart's hook reads the threads

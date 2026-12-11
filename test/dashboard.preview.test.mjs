@@ -90,24 +90,24 @@ test('Shift over a preview, through the relay: what the app has under the pointe
     // the legacy head (kit-273): the old head loaded cold lands on its p over #library, in place
     const PV_OLD = `#preview/${name}`, n0 = await p.ev('history.length');
     await p.send('Page.navigate', { url: `${B}/${PV_OLD}` });
-    await soon(`document.getElementById('av-note').textContent === 'Reload to view this preview' && !document.getElementById('av-note').hidden`, 'the note');
+    await soon(`flashState().list().some((e) => e.text === 'Reload to view this preview') && document.getElementById('av-note').hidden`, 'the flash, and no note');
     assert.deepEqual(await p.ev('[location.hash, history.length]'), [`#library?p=${encodeURIComponent(`preview/${name}`)}`, n0 + 1], "the old head, loaded cold, lands on #library?p=: the load's own entry, none from the rewrite");
     assert.equal(await p.ev('TS.ready'), false, 'the lens is outside this page\'s policy');
     // only the lens's own refusal says to reload: another frame's is not this note's to say
-    await p.ev(`(() => { const n = document.getElementById('av-note'); n.hidden = true; n.textContent = ''; document.dispatchEvent(new SecurityPolicyViolationEvent('securitypolicyviolation', { violatedDirective: 'frame-src', blockedURI: 'http://127.0.0.1:1/other', originalPolicy: '' })); return true; })()`);
-    assert.equal(await p.ev(`document.getElementById('av-note').hidden`), true, 'a refusal of another address says nothing');
+    await p.ev(`(() => { unflash('viewer:*'); document.dispatchEvent(new SecurityPolicyViolationEvent('securitypolicyviolation', { violatedDirective: 'frame-src', blockedURI: 'http://127.0.0.1:1/other', originalPolicy: '' })); return true; })()`);
+    assert.equal(await p.ev(`flashState().list().some((e) => e.text === 'Reload to view this preview')`), false, 'a refusal of another address says nothing');
     // the lens's address with a longer port after it is another address, not the lens
     await p.ev(`(() => { document.dispatchEvent(new SecurityPolicyViolationEvent('securitypolicyviolation', { violatedDirective: 'frame-src', blockedURI: new URL(document.getElementById('pv-frame').src).origin + '9/.devteam/lens', originalPolicy: '' })); return true; })()`);
-    assert.equal(await p.ev(`document.getElementById('av-note').hidden`), true, 'a refusal of a longer port says nothing');
+    assert.equal(await p.ev(`flashState().list().some((e) => e.text === 'Reload to view this preview')`), false, 'a refusal of a longer port says nothing');
     await p.ev(`(() => { document.dispatchEvent(new SecurityPolicyViolationEvent('securitypolicyviolation', { violatedDirective: 'frame-src', blockedURI: new URL(document.getElementById('pv-frame').src).origin + '/.devteam/lens', originalPolicy: '' })); return true; })()`);
-    assert.equal(await p.ev(`document.getElementById('av-note').textContent`), 'Reload to view this preview', 'the lens\'s own does');
+    assert.equal(await p.ev(`flashState().list().some((e) => e.text === 'Reload to view this preview')`), true, 'the lens\'s own does');
     assert.equal(await p.ev(`document.getElementById('av-title').textContent`), 'Checkout');
   });
 
   await t.test('the stage here frames the lens on the relay, sandboxed with no top navigation, and the lens frames the app', async () => {
     await p.send('Page.reload');
     await soon(`TS.kind === 'preview' && TS.ready && TS.route === '/'`, 'the lens to say ready');
-    assert.equal(await p.ev(`document.getElementById('av-note').hidden`), true, 'no note once the page names the relay');
+    assert.equal(await p.ev(`flashState().list().some((e) => e.text === 'Reload to view this preview')`), false, 'no flash once the page names the relay');
     const f = await p.ev(`(() => { const f = document.getElementById('pv-frame'); return [f.hidden, f.getAttribute('sandbox'), new URL(f.src).pathname, document.getElementById('av-frame').hidden, document.getElementById('av-frame').hasAttribute('src')]; })()`);
     assert.deepEqual(f, [false, 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-pointer-lock allow-downloads', '/.devteam/lens', true, false]);
     assert.doesNotMatch(f[1], /top-navigation/);
