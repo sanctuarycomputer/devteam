@@ -2096,8 +2096,8 @@
             "x-tip": "The kit's record of which stuck work this covers."
           },
           "acks": {
-            "type": "object",
-            "description": "On a question asked with ask --acks (ask writes it): the metrics finding the owner's own Yes sets aside, as it was when asked: its kind, subject, detail and severity (and sev, where it has one), and the days the set-aside lasts (1 to 90). The answer writes the owner's finding-ack (source question, citing this question); it counts while the owner's own answer stands (their Yes pick, or a leading Yes typed in their own terminal; never chat, a thread, a default, words alone or an answer the question was rewritten after), for those days, while the finding's detail reads as it did (its clock aside), its severity has not risen, and no later --acks question on the same finding is open or answered.",
+            "type": ["object", "array"],
+            "description": "On a question asked with ask --acks (ask writes it): the metrics finding the owner's own Yes sets aside, as it was when asked (an object; where the question names several findings, ask --acks given once per finding, a list of two or more of them, each set aside by its own finding-ack and each ruled on alone): its kind, subject, detail and severity (and sev, where it has one), and the days the set-aside lasts (1 to 90). The answer writes the owner's finding-ack (source question, citing this question); it counts while the owner's own answer stands (their Yes pick, or a leading Yes typed in their own terminal; never chat, a thread, a default, words alone or an answer the question was rewritten after), for those days, while the finding's detail reads as it did (its clock aside), its severity has not risen, and no later --acks question on the same finding is open or answered.",
             "properties": {
               "kind": { "type": "string" },
               "subject": { "type": "string" },
@@ -2108,7 +2108,21 @@
             },
             "required": ["kind", "subject", "detail", "days"],
             "additionalProperties": false,
-            "x-tip": "The finding a Yes sets aside, and for how long."
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": { "type": "string" },
+                "subject": { "type": "string" },
+                "detail": { "type": "string" },
+                "severity": { "type": "string", "enum": ["low", "medium", "high"] },
+                "sev": { "type": "integer" },
+                "days": { "type": "integer", "minimum": 1, "maximum": 90 }
+              },
+              "required": ["kind", "subject", "detail", "days"],
+              "additionalProperties": false
+            },
+            "minItems": 2,
+            "x-tip": "The finding (or findings) a Yes sets aside, and for how long."
           },
           "met": {
             "type": "object",
