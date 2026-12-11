@@ -94,7 +94,7 @@ test('merge --plan at the pass cap: the findings table routes the plan, and the 
     const way = gate(ruling).said;
     const asked = /devteam\.mjs (ask --question "[^"]*" --goal \S+ --links '[^']*' --stake 2 --urgency 2) \(add --recommendation with what you would do\)/.exec(way);
     assert.ok(asked, way);
-    assert.match(asked[1], /^ask --question "plan-cards: project\/reviews\/cards\/graph-3\.md has a matter only the owner settles \(GC2\)\. How should the plan go\?" --goal g-\S+ --links '\[\{"title":"graph-3\.md","ref":"plan\/cards","path":"docs\/devteam\/project\/reviews\/cards\/graph-3\.md"\}\]'/);
+    assert.match(asked[1], /^ask --question "plan-cards: GC2 in project\/reviews\/cards\/graph-3\.md is yours to settle: which way\?" --goal g-\S+ --links '\[\{"title":"graph-3\.md","ref":"plan\/cards","path":"docs\/devteam\/project\/reviews\/cards\/graph-3\.md"\}\]'/);
     assert.doesNotMatch(gate(null).said, /after pass 3 the supervisor may rule/, 'no hint past an Owner row');
     const early = F.ok(wt, ['send', 'supervisor', 'cards: pass 3 has an Owner row', '--kind', 'blocked'], PL).split('\n')[0].trim();
     const askMove = cardsMove();
@@ -106,8 +106,10 @@ test('merge --plan at the pass cap: the findings table routes the plan, and the 
     assert.deepEqual([cardsMove()?.move, cardsMove()?.holder], ['answer-question', 'owner'], 'asked: the owner holds it');
     F.owner(['answer', qid, 'yes, cards first']);
     const relay = cardsMove();
-    assert.deepEqual([relay.move, relay.holder, relay.command], ['answer-planner', 'supervisor', `send plan-cards "…" --kind ruling --re ${early}`], 'answered: relay it, never ask again');
-    runMove(relay, `the owner answered ${qid}: cards first; revise the plan to it and review again`);
+    // answered: never asked again; the row is settled (ED2, EE F5), so P2 is the ruling or the relay
+    assert.deepEqual([relay.move, relay.holder, relay.command], ['answer-planner', 'supervisor', `merge --plan cards --rule, then send plan-cards "…" --kind ruling --re ${early}`], 'answered: never ask again');
+    // here the supervisor relays the answer for a revision instead of ruling: the send, as offered
+    F.sup(steps(relay.command, `the owner answered ${qid}: cards first; revise the plan to it and review again`)[1]);
     assert.notEqual(cardsMove()?.move, 'answer-planner', 'relayed: the message is closed');
     F.ok(wt, ['ticket', 'set', 'card-01-capture', '--json', `{"notes":"cards first, as the owner answered (${qid})"}`], PL);
     const revised = commit('revised to the owner\'s answer');

@@ -173,3 +173,50 @@ test('rows GitHub renders are read or slip: no leading pipe, a pipe-less table, 
   // an id-like word that isn't the first cell is no finding
   assert.equal(kind(at('See GC1 | it is fixed')), null);
 });
+
+// ED1: a table in a list item is read one column off by a naive split (the marker is a cell); the
+// kit slips it, and a finding id leading a list item. Hidden tables (a comment, indented code, a
+// fence) are no tables and set no columns for a visible one
+test('a table in a list item slips; a hidden table is none and ends one', () => {
+  const head = '| Id | Severity | Was | Disposition |';
+  const lrow = (id, sev) => `| ${id} | ${sev} | Minor | |`;
+  for (const m of ['-', '*', '+', '1.', '1)', '12.']) {
+    for (const sev of ['Owner', 'Critical']) {
+      const text = `- Reviewer: r\n\n${m} ${head}\n  |---|---|---|---|\n  ${lrow('GC1', sev)}\n\n${HEAD}${row('GC2', 'Minor')}\n\nVerdict: CHANGES ${'a'.repeat(40)}\n`;
+      const r = route(text);
+      assert.equal(r?.kind, 'slip', `${m} ${sev}: ${JSON.stringify(r)}`);
+      assert.match(r.why, /line 3 starts a table in a list item, which the kit doesn't read: write the findings table at a line's start/, `${m} ${sev}`);
+      assert.match(r.why, /line 5 has finding GC1 outside a findings table/, `${m} ${sev}`);
+    }
+  }
+  // the rows as list items too
+  assert.match(route(`- Reviewer: r\n\n- ${head}\n- |---|---|---|---|\n- ${lrow('GC1', 'Owner')}\n\nVerdict: CHANGES x\n`)?.why ?? '', /line 5 has finding GC1 outside a findings table/);
+  // a lone list-item row with a finding id right after a table: an outside id
+  const base = record([['GC1', 'Important']]);
+  const after = (extra) => base.replace(`${row('GC1', 'Important')}\n`, `${row('GC1', 'Important')}\n${extra}\n`);
+  for (const m of ['-', '1.']) assert.match(route(after(`${m} GC2 | Owner | x | y | z |`))?.why ?? '', /line 9 has finding GC2 outside a findings table/, m);
+  // a list item with a | and no id or header is prose
+  assert.equal(route(after('- see a | b')), null);
+  // a hidden header can't set the columns: Severity is the third column in the hidden one
+  const hidden = (wrap) => `- Reviewer: r\n\n${wrap('| Id | Was | Severity | Disposition |\n|---|---|---|---|')}\n${HEAD}${row('GC1', 'Owner')}\n${row('GC2', 'Critical')}\n\nVerdict: CHANGES ${'a'.repeat(40)}\n`;
+  for (const [what, wrap] of [
+    ['a comment', (t) => `<!--\n${t}\n-->`],
+    ['a one-line comment then the table', (t) => `<!-- ${t.split('\n')[0]} -->`],
+    ['indented code', (t) => t.split('\n').map((l) => `    ${l}`).join('\n')],
+    ['a backtick fence', (t) => `\`\`\`\n${t}\n\`\`\``],
+    ['a tilde fence', (t) => `~~~md\n${t}\n~~~`],
+  ]) {
+    assert.deepEqual(route(hidden(wrap)), { kind: 'blocked', ids: ['GC2'], why: 'graph-3.md has a Critical row (GC2)' }, what);
+    assert.deepEqual(capTable(hidden(wrap)).rows.map((r) => r.severity), ['owner', 'critical'], what);
+  }
+  // a fence, a comment or indented code under a table ends it: what is inside is not read
+  for (const hide of ['```\n| GC9 | Critical | x | y | z | |\n```', '<!--\n| GC9 | Critical | x | y | z | |\n-->', '    not a row']) assert.equal(route(after(hide)), null, hide);
+  // but an indented line with a | right under a table might be its row to GitHub: a slip
+  assert.match(route(after('    | GC9 | Critical | x | y | z | |'))?.why ?? '', /line 9 is an indented table row, which the kit doesn't read/);
+  // an unclosed fence hides the rest, as GitHub does
+  assert.equal(route(after('```\n| GC9 | Critical | x | y | z | |')), null);
+});
+
+test('two Severity columns slip', () => {
+  assert.match(route(record([['GC1', 'Minor']], { head: '| Id | Severity | Rule | Severity | Finding | Disposition |\n|---|---|---|---|---|---|\n' }))?.why ?? '', /line 6 starts a table with two Severity columns: keep one/);
+});

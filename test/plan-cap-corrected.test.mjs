@@ -107,8 +107,17 @@ test('a corrected ruling: the re-review move, the floor, and the re-land', () =>
     c3('pass 6');
     F.ok(w3, ['ticket', 'set', 'card-01-capture', '--json', '{"notes":"GC9, DC9 fixed"}'], PL);
     const fix6 = c3('revision after pass 6').slice(0, 12);
-    const fresh = gate3(decide(`cards: graph-6.md, design-6.md: GC9 and DC9 fixed at ${fix6}`));
+    const r6 = decide(`cards: graph-6.md, design-6.md: GC9 and DC9 fixed at ${fix6}`);
+    const fresh = gate3(r6);
     assert.equal(fresh.status, 0, `three passes since the correction: ${fresh.said}`);
+    // an Owner row at or below the correction's floor is history: it bars nothing (ownerRowsOf). A
+    // record added on a second track, pass 2 (a rewrite of a record would void the ruling's commit)
+    const at6 = F.g(['rev-parse', 'HEAD'], w3);
+    write(path.join(w3, 'docs/devteam/project/reviews/cards/graph-2b.md'), rec(at6, 'APPROVE', [['GO2', 'Owner']]));
+    c3('an Owner row in pass 2, below the floor');
+    const below = gate3(r6);
+    assert.equal(below.status, 0, `an Owner row below the floor: ${below.said}`);
+    F.g(['reset', '-q', '--hard', at6], w3);
     // a correction logged before corrections recorded a floor: the highest pass present now
     const snap = F.snapLog();
     const rL = decide(`cards: an older ruling on graph-3.md, fixed at ${re.slice(0, 12)}`);
@@ -116,7 +125,7 @@ test('a corrected ruling: the re-review move, the floor, and the re-land', () =>
     refused(gate3(decide(`cards: graph-6.md, design-6.md: GC9 and DC9 fixed at ${fix6}`)), /when its passes went up to 6: a new ruling needs three passes numbered above that \(pass 9 or later\), and graph-6\.md is pass 6/, 'a correction with no floor recorded');
     F.restoreLog(snap);
     refused(gate3(rule), /d-\S+ was corrected/, 'the corrected ruling stands in for nothing');
-    // a real re-land (merge --plan, here on APPROVE) marks the corrected ruling repaired, and the finding clears
+    // a real re-land (merge --plan, here on APPROVE) is the corrected ruling's repair: the finding and its moves clear
     tick();
     const top = F.g(['rev-parse', 'HEAD'], w3);
     write(path.join(w3, 'docs/devteam/project/reviews/cards/graph-7.md'), rec(top, 'APPROVE', []));
@@ -124,7 +133,8 @@ test('a corrected ruling: the re-review move, the floor, and the re-land', () =>
     c3('pass 7 approves');
     F.g(['push', '-q', '-f', 'origin', 'plan/cards'], w3);
     F.sup(['merge', '--plan', 'cards', ...FORGE]);
-    assert.equal(JSON.parse(F.sup(['log', '--type', 'decision', '--json'])).find((x) => x.id === rule)?.repaired, 'replanned', 'the re-land repaired the corrected ruling');
+    // EE F4: the later plan act is the repair; nothing more is stored on the ruling
+    assert.equal(JSON.parse(F.sup(['log', '--type', 'decision', '--json'])).find((x) => x.id === rule)?.repaired, undefined, 'no repair stored');
     assert.doesNotMatch(F.sup(['metrics', '--json']), /plan-ruling-corrected/, 'the finding clears');
     assert.deepEqual(moves().filter((m) => m.subject === `record:${rule}` || m.move === 're-review-plan'), [], 'no move left for it');
   } finally { F.done(); }
