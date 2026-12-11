@@ -8757,9 +8757,19 @@ const FINDING_ID = /^[A-Z]{1,4}\d+(?:-\d+)?[a-z]?$/;
 const blocking = (sev) => /^(critical|important)$/i.test(sev);
 const disposed = (d) => /^(fixed|wrong|wont-fix\b|won't-fix\b)/i.test(d ?? '');
 
-// The rule a finding cites, as one key: a Law, value or refusal id (L-LOGIC-3, V2, R1) alone; a
-// document and its section (spec §3, quality.md §6) as written, capped.
-const ruleKey = (rule) => { const t = String(rule).trim().replace(/\s+/g, ' '); const id = t.match(/^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*\b/); return (id && /\d/.test(id[0]) ? id[0] : t).slice(0, 40); };
+// The rule a finding cites, as one key: a Law, value or refusal id (L-LOGIC-3, V2, R1) alone; else
+// the first document and section it names (spec §3, quality.md §6), by the document's file name, with
+// no path, backticks or gloss: reviewers write one rule many ways ("worker.md §4 (buildable as
+// written)", "`process/worker.md` §4 (the plan is buildable…)"), and each spelling kept apart split its
+// count and filled selfcheck's three rules with one rule, none matching its hint; else the text, capped.
+const RULE_DOC_SECTION = /(?:^|[\s(`'"/])([\w.-]+)`?\s*§\s*(\d+)/;
+const ruleKey = (rule) => {
+  const t = String(rule).trim().replace(/\s+/g, ' ');
+  const id = t.match(/^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*\b/);
+  if (id && /\d/.test(id[0])) return id[0].slice(0, 40);
+  const doc = t.match(RULE_DOC_SECTION);
+  return (doc ? `${doc[1]} §${doc[2]}` : t).slice(0, 40);
+};
 // since: count only first passes dated on or after it (metrics --since); undated ones are left out
 // then, and counted in `undated`. Each stage also carries last_7d, its dated first passes of the
 // last seven days, so a lever's effect shows apart from the all-time rate it would barely move.
@@ -24267,8 +24277,10 @@ const REVIEW_PAGE_REQUEST = /^review ready:/i;
 const SELFCHECK_KIT_RULES = { spec: ['worker.md §4'], plan: ['worker.md §4', 'quality.md §6'] };
 // what to read the draft for, per rule; a rule not here is "re-read it and check the draft against it"
 const SELFCHECK_RULE_HINTS = {
-  'worker.md §4': { spec: 'every done-when has a check; each check was run against broken code and its red seen cell is the line it failed with; every code claim is in Today (sources)', plan: 'every task names its files (inside touches), its test first and the command that shows it passing; the check table covers every spec check' },
-  'quality.md §6': { spec: 'the spec says the approach in plain words, and nothing the done-whens do not ask for', plan: 'open the task each TL;DR bullet cites and confirm it does exactly what the bullet says; no claimed step without a task (final review, the PR, cleanup, the mutation runs)' },
+  // plan: what plan reviewers block on under each rule, the shape aside (the checks above read it):
+  // a step that can't run as written, and a TL;DR bullet its cited task does only in part
+  'worker.md §4': { spec: 'every done-when has a check; each check was run against broken code and its red seen cell is the line it failed with; every code claim is in Today (sources)', plan: "walk the tasks in order as the build will: run each step's command as written (its path, from the folder it runs in, with the node and tools it gets), on what the steps before it leave (a file not yet made, a database dropped, a commit made after a proof), and see it print what the plan says; a choice the build would have to make is decided in the plan; the check table covers every spec check" },
+  'quality.md §6': { spec: 'the spec says the approach in plain words, and nothing the done-whens do not ask for', plan: "open the task each TL;DR bullet cites and confirm it does exactly what the bullet says: an \"every\", \"all\", \"each\" or \"full\" covers all that its task covers, and no less; each finishing step it names (main's merge, the gates, the test proof, CI, the reruns at the head, the final review, the PR, cleanup) cites the task that does it, not the task before" },
   'quality.md §3': { spec: 'the acceptance table is the scoped shape the spec reviewer re-runs', plan: 'each spec check maps to a task and the command that proves it' },
 };
 const SELFCHECK_MIN_EVIDENCE = 20;
