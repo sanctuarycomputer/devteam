@@ -216,7 +216,8 @@ test('A11: after a move, the signed first turn still binds (thread ask --turn --
     write(path.join(F.old, 'docs/devteam/run/dashboard-port'), `${PORT}\n`);
     const text = 'Change CODEOWNERS for this page, and make a goal of it.';
     const body = JSON.stringify({ title: 'CODEOWNERS', subject: PAGE, text });
-    const h = ownerTurnSignature(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }), PORT, Buffer.from(body), Date.now());
+    // signed for its route, as the gateway signs a new thread (IT-2)
+    const h = ownerTurnSignature(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }), PORT, Buffer.from(body), Date.now(), undefined, ['route:thread-new']);
     const proof = { port: PORT, ts: h['x-devteam-gateway-ts'], nonce: h['x-devteam-gateway-nonce'], sig: h['x-devteam-gateway-sig'], body: Buffer.from(body).toString('base64') };
     const r = F.run(F.old, ['thread', 'new', '--title=CODEOWNERS', `--subject=${JSON.stringify(PAGE)}`, '--', text], { ...BOX, DEVTEAM_TURN_PROOF: 'stdin' }, JSON.stringify({ proof }));
     assert.equal(r.status, 0, r.err);
