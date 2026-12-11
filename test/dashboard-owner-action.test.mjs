@@ -1,6 +1,6 @@
 // An owner-action card carries the owner's own controls for the records its context names (Retire it,
 // Keep it, Let go then Confirm let go), posting what the Knowledge and Goals pages post; its answers are
-// always Done and Can't right now, a recommendation is a line of text, and Done never answers while a
+// always Done and Can't right now, an owner-action carries no recommendation (kit-1085), and Done never answers while a
 // named record is unchanged. Real headless Chrome over a real dashboard; posts are recorded, not stubbed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -87,7 +87,7 @@ test('owner-action: the named records\' own controls, Done and Can\'t right now,
   const T = mk(['thread', 'new', 'Tidy the leftovers']);
   const Q = mk(['thread', 'ask', T, '--kind', 'owner-action', '--question', 'Please tidy six records on the dashboard',
     '--context', `- Retire ${KA} and ${KR}.\n- Keep ${KO}.\n- Let go ${G}, ${GT} and ${GL}.`,
-    '--recommendation', 'Do all four', '--goal', GQ, '--evidence', KE, '--stake', '1', '--urgency', '1'], SUP);
+    '--goal', GQ, '--evidence', KE, '--stake', '1', '--urgency', '1'], SUP);
   const Q2 = mk(['ask', '--kind', 'owner-action', '--question', 'Please renew the certificate', '--context', 'It expires next week.', '--goal', GQ, '--evidence', KE, '--stake', '1', '--urgency', '1'], SUP);
   const Q3 = mk(['ask', '--kind', 'owner-action', '--question', 'Please look at one rule', '--context', `Retire ${KC} if it no longer holds.`, '--stake', '1', '--urgency', '1'], SUP);
   const statusOf = (id) => JSON.parse(dt(['log', '--type', 'knowledge', '--json'])).filter((o) => o.id === id).map((o) => o.status).filter(Boolean).pop();
@@ -123,10 +123,10 @@ test('owner-action: the named records\' own controls, Done and Can\'t right now,
   };
   await soon(`!!${card(Q)} && !!${card(Q2)} && !!${card(Q3)}`, 'the owner-action cards');
 
-  await t.test('answers: Done and Can\'t right now, the recommendation a line of text, a row per record its context names', async () => {
+  await t.test('answers: Done and Can\'t right now, no Suggested line, a row per record its context names', async () => {
     assert.deepEqual(await p.ev(`[...${card(Q)}.querySelectorAll('input[data-pick]')].map((x) => x.value)`), ['Done', 'Can’t right now']);
     assert.equal(await p.ev(`[...${card(Q)}.querySelectorAll('button, input, label.choice')].filter((x) => /Do all four/.test(x.textContent + (x.value || ''))).length`), 0, 'the recommendation is no button or choice');
-    assert.equal(await p.ev(`${card(Q)}.querySelector('[data-oa-suggest]')?.textContent.trim()`), 'Suggested: Do all four');
+    assert.equal(await p.ev(`${card(Q)}.querySelector('[data-oa-suggest]')`), null, 'an owner-action carries no recommendation, so no Suggested line (kit-1085, superseding kit-236)');
     assert.deepEqual(await p.ev(`[...${card(Q)}.querySelectorAll('[data-oa-rec]')].map((x) => x.dataset.oaRec)`), [KA, KR, KO, G, GT, GL], 'the context\'s records, not its evidence or its own goal');
     assert.match(await p.ev(`${row(Q, KO)}.textContent`), /The project is built with one standard tool/, 'an owner lesson in its plain words');
     assert.equal(await p.ev(`${card(Q2)}.querySelectorAll('[data-oa-rec]').length`), 0, 'a question citing a rule and serving a goal names no record');
