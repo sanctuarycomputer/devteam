@@ -233,6 +233,8 @@ test("terminal A9: each terminal post is signed under its own domain, which and 
     ['/api/term/supervisor/keys', KEYS, 'supervisor', JSON.stringify({ which: 'supervisor', pane: '%1', page: 'page-0123456789abcdef', seq: 1, data: '61', token: 't' })],
     ['/api/term/shell/keys', KEYS, 'shell', JSON.stringify({ which: 'shell', pane: '%2', page: 'page-0123456789abcdef', seq: 1, paste: 'x'.repeat(5000), token: 't' })],
     ['/api/term/shell/open', OPEN, 'shell', JSON.stringify({ which: 'shell', page: 'page-0123456789abcdef', cols: 80, rows: 24, token: 't' })],
+    // IT-2 (terminal@1.1): a thread's own session's pane, its which in the bytes
+    ['/api/term/session:t-20261210-120000000-owner/keys', KEYS, 'session:t-20261210-120000000-owner', JSON.stringify({ which: 'session:t-20261210-120000000-owner', pane: '%3', page: 'page-0123456789abcdef', seq: 1, data: '61', token: 't' })],
   ];
   for (const [route, domain, which, body] of cases) {
     const r = await send(route, body);
@@ -255,7 +257,7 @@ test("terminal A9: each terminal post is signed under its own domain, which and 
   // nothing else under /api/term/ is signed: the reads, another which, another verb, a path the
   // dashboard doesn't route; and never on a preview's name or the terminal's
   B.rec.length = 0;
-  for (const [method, route] of [['GET', '/api/term/token'], ['GET', '/api/term/supervisor/screen'], ['POST', '/api/term/other/keys'], ['POST', '/api/term/supervisor/open'], ['POST', '/api/term/supervisor/screen'], ['POST', '/api/term/%73hell/keys'], ['POST', '/api/term/supervisor/keys/']]) {
+  for (const [method, route] of [['GET', '/api/term/token'], ['GET', '/api/term/supervisor/screen'], ['POST', '/api/term/other/keys'], ['POST', '/api/term/supervisor/open'], ['POST', '/api/term/supervisor/screen'], ['POST', '/api/term/%73hell/keys'], ['POST', '/api/term/supervisor/keys/'], ['POST', '/api/term/session:t-1/keys'], ['POST', '/api/term/session:t-20261210-120000000-owner/open']]) {
     const r = await B.at(rec, method, route, { cookie: B.owner, headers: SAME, ...(method === 'POST' ? { body: '{}' } : {}) });
     assert.equal(r.status, 200, `${method} ${route}: ${r.text}`);
     assert.equal(B.rec.length, 1, `${method} ${route}: forwarded once`);
@@ -432,7 +434,7 @@ test("terminal A10b: the gateway's View refusal of /api/term/* is 403 applicatio
   assert.deepEqual(B.rec.map((x) => `${x.method} ${x.url}`), [], 'nothing reached the instance');
 });
 
-// Interactive threads IT-1: the owner's own turn (/api/thread-say, /api/thread-new) is signed under
+// Interactive threads IT-1: the owner's own turn (/api/thread-say, /api/thread-new; IT-2 /api/thread-reopen) is signed under
 // devteam-owner-turn-v1 with the signer's role in the bytes, for the box's owner alone: a full-level
 // person who isn't the owner posts the same, and it reaches the dashboard unsigned, with the
 // signature headers they sent dropped.
@@ -449,12 +451,16 @@ test('gateway IT-1: the owner\'s turns are signed under their own name with the 
   fs.writeFileSync(`${file}.tmp`, JSON.stringify(next, null, 2), { mode: 0o600 });
   fs.renameSync(`${file}.tmp`, file);
   const full = `devteam_session=${u(tok)}`;
-  for (const [route, body] of [['/api/thread-say', JSON.stringify({ id: 't-20261205-000000000-owner', text: 'Change CODEOWNERS, please.' })], ['/api/thread-new', JSON.stringify({ title: 'CI', text: 'Make CI faster.' })]]) {
+  // (IT-2: and a reopen's words, which a thread's own session is typed only signed)
+  for (const [route, body] of [['/api/thread-say', JSON.stringify({ id: 't-20261205-000000000-owner', text: 'Change CODEOWNERS, please.' })], ['/api/thread-new', JSON.stringify({ title: 'CI', text: 'Make CI faster.' })], ['/api/thread-reopen', JSON.stringify({ id: 't-20261205-000000000-owner', text: 'One more thing.' })]]) {
     const r = await B.at(rec, 'POST', route, { cookie: B.owner, body, headers: { ...SAME, ...FORGED } });
     assert.equal(r.status, 200, `${route}: ${r.text}`);
     const h = B.rec.at(-1).h;
-    const bytes = (role) => Buffer.from(`devteam-owner-turn-v1\n${REC}\n${role}\n${h['x-devteam-gateway-ts']}\n${h['x-devteam-gateway-nonce']}\n${sha(Buffer.from(body)).toString('hex')}`);
-    assert.equal(verifies(pub, bytes('owner'), h), true, `${route}: the owner's, signed under devteam-owner-turn-v1 with the role`);
+    // IT-2: the route a field after the role (route:thread-say and so on), so a say's proof is never a reopen's
+    const bytes = (role, at = route) => Buffer.from(`devteam-owner-turn-v1\n${REC}\n${role}\nroute:${at.slice(5)}\n${h['x-devteam-gateway-ts']}\n${h['x-devteam-gateway-nonce']}\n${sha(Buffer.from(body)).toString('hex')}`);
+    assert.equal(verifies(pub, bytes('owner'), h), true, `${route}: the owner's, signed under devteam-owner-turn-v1 with the role and the route`);
+    for (const other of ['/api/thread-say', '/api/thread-new', '/api/thread-reopen'].filter((x) => x !== route)) assert.equal(verifies(pub, bytes('owner', other), h), false, `${route}: never good for ${other}`);
+    assert.equal(verifies(pub, Buffer.from(`devteam-owner-turn-v1\n${REC}\nowner\n${h['x-devteam-gateway-ts']}\n${h['x-devteam-gateway-nonce']}\n${sha(Buffer.from(body)).toString('hex')}`), h), false, `${route}: the route is in the signed bytes`);
     assert.equal(verifies(pub, Buffer.from(`devteam-owner-setting-v1\n${REC}\n${h['x-devteam-gateway-ts']}\n${h['x-devteam-gateway-nonce']}\n${sha(Buffer.from(body)).toString('hex')}`), h), false, `${route}: never good as a Settings Save`);
     assert.equal(verifies(pub, bytes('member'), h), false, `${route}: the role is in the signed bytes`);
     B.rec.length = 0;

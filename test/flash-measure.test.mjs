@@ -64,7 +64,8 @@ async function boot(t) {
   later(() => p.close());
   await p.send('Page.enable');
   await p.send('Runtime.enable');
-  return { p, dashUrl: `http://127.0.0.1:${port}/#overview`, hubUrl: `http://127.0.0.1:${HUB}/#overview` };
+  // the dashboard without #overview: a load event after the first data scrolls Chrome to the shown section (kit-1464)
+  return { p, dashUrl: `http://127.0.0.1:${port}/`, hubUrl: `http://127.0.0.1:${HUB}/#overview` };
 }
 async function open(p, url, ready) {
   await p.send('Page.navigate', { url });

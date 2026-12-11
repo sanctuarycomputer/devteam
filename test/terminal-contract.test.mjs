@@ -23,7 +23,7 @@ function section(md, word) {
 test('terminal C1: the contract states the routes', () => {
   const md = contract();
   for (const n of [
-    'terminal@1',
+    'terminal@1', 'terminal@1.1', '`session:<t>`', '100 columns by 40 rows', '`window-size` to `manual`',
     '`GET /api/term/token` answers `{ token }`', 'GET /api/term/<which>/screen', 'GET /api/term/<which>/history?before=<n>&count=<k>',
     'POST /api/term/<which>/keys', 'POST /api/term/shell/open',
     '`pane`', '`state`', '`cols`', '`rows`', '`cursor`', '`modes`', '`history_size`', '`lines`', '`etag`', '`held`',
