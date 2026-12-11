@@ -32,6 +32,8 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
   await sub('V1: the Threads tab shows one row per round, "<title> · <N> notes", its pages and its state; no row per note', async () => {
     const V = await tabOf(R01(), '#library?th=threads');
     await V.soon(`!!document.querySelector('#tl-list .th-row')`, 'setup: the Threads list drawn');
+    // the rows' titles are the Library's once it has loaded (the slug until then)
+    await V.settle(`${rowsOf}.filter((r) => ${J(Object.values(N))}.includes(r.open)).every((r) => r.title.startsWith('Pricing mock ·'))`, 4000);
     const rows = await pricing(V);
     assert.deepEqual(rows.map((r) => [r.round, r.title, r.where, r.words]).sort(), [
       [KEY_M, 'Pricing mock · 3 notes', 'index.html', 'With plan-pricing'],
@@ -60,6 +62,7 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     const done = (pin, id) => inM(pin, { ...ROW.C1(), status: 'resolved', resolved_at: `2026-11-26T10:2${pin}:00.000Z`, outcome: `done ${id}` });
     const W = await tabOf({ [N.trial]: done(1, 'a'), [N.plans]: done(2, 'b'), [N.annual]: done(3, 'c') }, '#library?th=resolved');
     await W.soon(`!!document.querySelector('#tl-list .th-row')`, 'setup: the Resolved list drawn');
+    await W.settle(`${rowsOf}.filter((r) => ${J(Object.values(N))}.includes(r.open)).every((r) => r.title.startsWith('Pricing mock ·'))`, 4000);
     assert.deepEqual((await pricing(W)).map((r) => [r.round, r.title, r.words]), [[KEY_M, 'Pricing mock · 3 notes', 'Resolved']], 'one resolved row');
     // the resolved row stands for the round's newest resolved note and shows its time (kit-1468): not the first in pin
     // order, nor the oldest
@@ -299,6 +302,13 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     await V.soon(`${says}.length === 6 && SAVING === 0`, 'setup: sent again');
     const re = await V.p.ev(`${says}.slice(4).map((x) => x.body.client)`);
     assert.ok(/^c-[0-9a-f]{32}$/.test(re[1]) && re[1] !== re[0], `after the id is refused as used, the same words carry a new one: ${J(re)}`);
+    // words over the turn's cap are refused in the card, nothing posted, and the card keeps saying why when it redraws
+    await V.soon(`document.querySelector('${box}')?.value === ''`, 'setup: the box emptied');
+    await V.p.ev(`(document.querySelector('${box}').value = 'x'.repeat(T_TURN_MAX + 1), true)`);
+    await V.p.click(`${card} [data-nr-send="${N.plans}"]`);
+    const long = await V.p.ev(`tTooLong('x'.repeat(T_TURN_MAX + 1)).replace(/\\s+/g, ' ').trim()`);
+    await V.settle(`${text('#e-nr')} === ${J(long)}`, 4000);
+    assert.deepEqual(await V.p.ev(`[(NR.html = '', nrDraw(), ${text('#e-nr')}), ${says}.length]`), [long, 6], 'too many words: the card says so through its redraws, and nothing is posted');
   });
 
   await sub('V7: on a published tree, Hand over counts and names main\'s whole open set, and hands that many', async () => {
