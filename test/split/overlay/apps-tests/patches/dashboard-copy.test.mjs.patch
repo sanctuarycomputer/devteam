@@ -1,4 +1,5 @@
 diff --git a/test/dashboard-copy.test.mjs b/test/dashboard-copy.test.mjs
+index 79b171f0337d7f18a9c00c4baced5a2c4e8586fb..5163596f27b48ce131c4b381f884403d0d1caf46 100644
 --- a/test/dashboard-copy.test.mjs
 +++ b/test/dashboard-copy.test.mjs
 @@ -4,13 +4,41 @@
@@ -43,7 +44,7 @@ diff --git a/test/dashboard-copy.test.mjs b/test/dashboard-copy.test.mjs
  function fileParts() {
    const src = read('scripts/devteam.mjs');
    const a = src.indexOf('/* parts start */'), b = src.indexOf('/* parts end */');
-@@ -23,22 +51,44 @@
+@@ -23,22 +51,44 @@ const LOOP_PARTS = [
    'html-loop', 'ooda-learning', 'ooda-observe', 'ooda-orient', 'ooda-decide', 'ooda-act', 'renderDecisions', 'decideRows',
    'DEC_KIND', 'howItChanges', 'openLesson', 'openAct', 'openDecision', 'css-loop', 'css-loop-tabs', 'learningSection',
  ];
@@ -102,7 +103,16 @@ diff --git a/test/dashboard-copy.test.mjs b/test/dashboard-copy.test.mjs
  
  // the list (spec § The list): each phrase's fixed text, so a count inside it can't hide it
  const GONE_INDEX = [
-@@ -108,19 +158,24 @@
+@@ -69,7 +119,7 @@ const KEPT_INDEX = [
+   '<div class="ctx">${qblock(q.context, q.links)}</div>', 'Opening it lets this question’s page open',
+   'Nothing is planned or built for it; any planning stops.',
+   'Workers finish what they have; nothing new starts', 'Every session stops where it is',
+-  "The settings list can't be read from this dashboard's server", 'No kind of decision by that name.',
++  'Could not load it just now.', "The settings list can't be read from this dashboard's server", 'No kind of decision by that name.',
+   'The page or data changed since the supervisor asked.', 'Nothing can be answered here. Tell the supervisor to ask again.',
+   "'How it changes', 'Shift+click it and say so in a thread'",
+ ];
+@@ -111,19 +161,24 @@ const allowed = (s) => NOT_EMPTY_STATES.some((k) => (typeof k === 'string' ? s =
  // the text after a quote (single, double or backtick) or a tag's end, as far as the next quote, tag or ${
  const EMPTY_START = /(?:['"`>])((?:No|Nothing|None|Not)\b(?:[^'"`<]|'(?=[a-z])){0,160})/g;
  // a ${…} inside text reads as …, so the words after it are read too (task-1 T1-1)
@@ -134,7 +144,7 @@ diff --git a/test/dashboard-copy.test.mjs b/test/dashboard-copy.test.mjs
    };
    assert.deepEqual(Object.fromEntries(Object.entries(bad).filter(([, v]) => v.length)), {});
  });
-@@ -128,40 +183,54 @@
+@@ -131,40 +186,54 @@ test('the explanatory copy is gone from the dashboard (outside the Loop) and the
  test('every empty state outside the Loop reads None', () => {
    const ix = noTitles(indexOutsideLoop()), hub = noTitles(hubText());
    const bad = [];
@@ -157,7 +167,7 @@ diff --git a/test/dashboard-copy.test.mjs b/test/dashboard-copy.test.mjs
    // empty(<arg>) and effNone(<arg>) on the dashboard: a literal None (the helpers' definitions have no `empty(`)
    for (const m of ix.matchAll(/\b(empty|effNone)\(([^)]*)\)/g)) {
      const a = m[2].trim();
--    if ((m[1] === 'effNone' && a === '') || ["'None'", "'None this week'", "'Could not load it just now.'"].includes(a)) continue;
+-    if ((m[1] === 'effNone' && a === '') || ["'None'", "'None this week'"].includes(a)) continue;
 -    bad.push(`index.html:${lineOf(ix, m.index)} ${m[1]}(${a.slice(0, 80)})`);
 +    // (a view's stub of the shell's empty forwards its arguments, ...a: APPS.md, the shell's cycle)
 +    if ((m[1] === 'effNone' && a === '') || a === '...a' || a === '...a: Parameters<typeof Page.empty>' ||["'None'", "'None this week'", "'Could not load it just now.'"].includes(a)) continue;
