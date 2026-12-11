@@ -7,7 +7,8 @@ import { PULSE_STATES, fleetSwitch, bindFleetSwitch } from '@shared/shell/shell'
 import { buttonHtml } from '@shared/ui/button';
 import { menuPopHtml } from '@shared/ui/menu-pop';
 import { hubShellState as hs } from '../hub-shell/state';
-import { frameFor, select, setFleet } from '../hub-shell';
+import { frameFor, keyOf, select, setFleet } from '../hub-shell';
+import { unflash } from '@shared/flash/flash';
 import { agoText, heldPill, plural, relCmp, relNums, tabCounts } from '../../lib/hub-overview-rules';
 import { tLine } from '../../lib/hub-overview-alerts';
 import * as A from '../../lib/hub-overview-alerts';
@@ -92,9 +93,7 @@ export async function post(key: string, m: Loose): Promise<void> {
   const verb = ({ park: 'Parking', drain: 'Draining', run: 'Resuming' } as Record<string, string>)[m];
   swSet(key, { confirming: null, busy: key === 'machine' ? `${verb} ${plural(roots.length, 'project')}…` : `${verb}…`, error: null });
   await setFleet(roots, m);
-  const failed = roots.find((r: string) => hs.fleetBusy.get(r)?.error);
-  const why = failed ? hs.fleetBusy.get(failed).error : null;
-  swSet(key, { busy: null, error: !failed ? null : key === 'machine' ? `${hs.items.get(failed)?.x.name ?? failed}: ${why}` : why });
+  swSet(key, { busy: null, error: null });
 }
 // a switch, drawn by the shell's builder; its buttons named for the redraw's focus, Run asking
 // first on a project partly held (it runs every goal)
@@ -102,7 +101,7 @@ export function switchEl(key: string, { scope, mode, counts, runConfirm = false 
   const s_ = swGet(key);
   const fb = scope === 'row' ? hs.fleetBusy.get(key) : null;
   const div = el('div', 'sw');
-  div.innerHTML = fleetSwitch({ scope, mode, counts, confirming: s_.confirming === 'park', busy: s_.busy ?? fb?.asking ?? null, error: s_.error ?? fb?.error ?? null });
+  div.innerHTML = fleetSwitch({ scope, mode, counts, confirming: s_.confirming === 'park', busy: s_.busy ?? fb?.asking ?? null, error: null });
   for (const b of div.querySelectorAll('[data-fleet]') as NodeListOf<HTMLElement>) b.dataset.k = `${key}:${b.dataset.fleet}`;
   if (s_.confirming === 'run' && runConfirm) {
     const b: Loose = div.querySelector('[data-fleet=run]');
@@ -115,6 +114,7 @@ export function switchEl(key: string, { scope, mode, counts, runConfirm = false 
     onPress: (m) => {
       // a new press: the last error (this switch's, or a machine op's on this card) goes
       if (hs.fleetBusy.get(key)?.error) hs.fleetBusy.delete(key);
+      if (scope === 'row') { const it = hs.items.get(key); unflash(`fleet:${it ? keyOf(it) : key}`); } else unflash('fleet:*');
       // Run on a partly held project asks first even when it runs (it runs every goal); any other press of the mode it is in does nothing
       if (m === 'run' && runConfirm) return swSet(key, { confirming: 'run', error: null });
       if (m === mode) return;

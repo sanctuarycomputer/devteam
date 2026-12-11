@@ -6,6 +6,8 @@
 // bootShell() runs what the old script ran at its top level, once the markup exists.
 import './pages';
 import { shellPages } from '../../shared/shell/shell';
+import { bindFlash, bindToasts, flash, flashState, toast, toastState, unflash } from '../../shared/flash/flash';
+import { expose } from '../../shared/compat';
 import { VIEW_TOAST, writes } from '../../lib/shell-view-only';
 import { shell, viewer } from './state';
 import { drawSettings, loadFleet } from '../settings';
@@ -96,8 +98,8 @@ export function viewToast(): void {
   // the viewer's step: a function with properties; its stub has no clear, so this does nothing until its port
   (avStep as unknown as { clear?: () => void }).clear?.();
   clearTimeout(t._hide);
-  const toast = t;
-  t._hide = setTimeout(() => { toast.hidden = true; }, 2500);
+  const bar = t;
+  t._hide = setTimeout(() => { bar.hidden = true; }, 2500);
 }
 
 export function viewStop(e: Event): void {
@@ -136,6 +138,14 @@ export function viewOnly(level?: string | null): void {
 export function bootShell(): void {
   if (booted) return;
   booted = true;
+  // the page's flash zone under its page bar, and its toasts (flash@1, test/contracts/flash.md)
+  bindFlash(document.getElementById('flashes'), { align: document.querySelector('.pagebar') });
+  bindToasts(document.getElementById('toasts'));
+  // kit-1450 (final-1 F1): flash@1's five names on window only now, once the zone is bound, as index.html's one script
+  // has them: never a flash() a test can call before a zone draws it. The tests call them in the page (APPS.md, the
+  // kit-1450 line): flashState by test/flash-dashboard-load.test.mjs:56 and test/dashboard.typing.test.mjs:140; flash
+  // (:19), unflash (:18), toast and toastState (:204) by test/flash-measure.test.mjs
+  for (const [name, fn] of [['flash', flash], ['flashState', flashState], ['toast', toast], ['toastState', toastState], ['unflash', unflash]] as const) expose(name, fn);
   // An app, not a page: iOS ignores user-scalable=no for pinches, so its gesture events are cancelled.
   for (const t of ['gesturestart', 'gesturechange']) document.addEventListener(t, (e) => e.preventDefault(), { passive: false });
   // The Inbox button opens the side panel on its Inbox tab (kit-100 spec §2.3); in the /view/ tab, on Threads (its

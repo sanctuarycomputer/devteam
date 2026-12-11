@@ -46,7 +46,7 @@ export async function until(fn, what, ms = 5000) {
 }
 const valid = (m) => assert.deepEqual(message('from_page', m), [], `a from_page message: ${JSON.stringify(m)}`);
 
-// ----- the fake server: the page at /, a minimal RFC 6455 socket at /socket --------------------
+// ----- the fake server: the page at /, a key at /key, a minimal RFC 6455 socket at /socket -------
 function wsFrame(op, payload) {
   const n = payload.length;
   const head = n < 126 ? Buffer.from([0x80 | op, n]) : n < 65536 ? Buffer.from([0x80 | op, 126, n >> 8, n & 255]) : Buffer.concat([Buffer.from([0x80 | op, 127]), (() => { const b = Buffer.alloc(8); b.writeBigUInt64BE(BigInt(n)); return b; })()]);
@@ -57,16 +57,20 @@ export async function startServer({ page = () => fs.readFileSync(PAGE) } = {}) {
   let refusing = false;
   let others = 0;
   const attempts = []; // when each upgrade to /socket came, refused or not
+  const urls = []; // each upgrade's URL, as the page sent it
+  let keys = 0; // the keys the page asked for (kit-883): the page's own, never counted in others
   const srv = http.createServer((q, s) => {
     if (q.url === '/') { s.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); return s.end(page()); }
+    if (q.url === '/key') { keys++; s.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); return s.end(JSON.stringify({ k: crypto.randomBytes(32).toString('hex') })); }
     if (q.url === '/blank') { s.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return s.end('<!doctype html><title>blank</title>'); }
     others++;
     s.writeHead(404); s.end();
   });
   srv.on('upgrade', (q, sock) => {
     sock.on('error', () => {});
-    if (q.url === '/socket') attempts.push(Date.now());
-    if (q.url !== '/socket' || refusing) return sock.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+    const route = q.url.split('?')[0];
+    if (route === '/socket') { attempts.push(Date.now()); urls.push(q.url); }
+    if (route !== '/socket' || refusing) return sock.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
     const accept = crypto.createHash('sha1').update(`${q.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
     sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     const c = {
@@ -100,9 +104,10 @@ export async function startServer({ page = () => fs.readFileSync(PAGE) } = {}) {
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const port = srv.address().port;
   return {
-    port, conns, attempts,
+    port, conns, attempts, urls,
     origin: `http://127.0.0.1:${port}`,
     get others() { return others; },
+    get keys() { return keys; },
     refuse: (v) => { refusing = v; },
     last: () => conns.at(-1),
     waitConn: (n, ms = 3000) => until(() => conns.length >= n && conns[n - 1].open, `connection ${n}`, ms),
