@@ -175,6 +175,76 @@ test("S3: log-check refuses a notes field from the wrong writer, a turn with bot
 // an owner's on: 3 on n01's thread, dated after spot 2's turn (10:02:01) and before spot 3's (10:03:01)
 const early = (T) => `${JSON.stringify({ v: 1, id: 'u-20261211-100230000-owner', type: 'turn', op: 'new', thread: T, text: 'Before spot 3.', on: 3, at: '2026-12-11T10:02:30.000Z', by: 'owner', channel: 'cli' })}\n`;
 
+// a case's notes thread as the views give it, against its expected.json
+const sameView = (f, v) => {
+  const e = expected(f);
+  assert.ok(v, `${f}: ${e.thread} is listed`);
+  assert.equal(v.notes, true, `${f}: a notes thread`);
+  assert.deepEqual({ waiting: v.waiting, with: v.with ?? null, handed: v.handed, pickup: v.pickup }, e.view, `${f}: ${e.about}`);
+  assert.deepEqual(v.pins.map((p) => ({ n: p.n, state: p.state, handed: p.handed, addressed: p.addressed && { by: p.addressed.by, at: p.addressed.at }, unready: p.unready?.at ?? null })), e.pins, `${f}: its pins (${e.about})`);
+  for (const k of ['addressed', 'check', 'shot', 'ready', 'round']) assert.equal(v[k], null, `${f}: the thread's own ${k} is null`);
+};
+
+test("V1: each case's notes thread, its pins and any legacy note beside it, by thread list", fresh(() => {
+  // every case at once: their ids are their own, and each notes thread reads by its own lines
+  withCases(CASES.filter((f) => f !== 'n16-gathering'), () => {
+    const vs = views();
+    for (const f of CASES.filter((x) => x !== 'n16-gathering')) {
+      sameView(f, vs.find((x) => x.id === expected(f).thread));
+      for (const l of expected(f).legacy) {
+        const v = vs.find((x) => x.id === l.thread);
+        assert.deepEqual([v.round, v.pin, v.notes, v.pins], [l.round, l.pin, undefined, undefined], `${f}: the legacy note keeps kit-938's round and pin`);
+      }
+    }
+  });
+}));
+
+test('V2: a pin carries its turn, spot, frame, words and mark; a turn carries the pin it answers', fresh(() => {
+  const read = (f) => withCases([f], () => JSON.parse(F.owner(['thread', 'show', expected(f).thread, '--json'])));
+  const v = read('n04-pin-two-marked');
+  sameView('n04-pin-two-marked', v);
+  const owner = v.turns.filter((u) => u.by === 'owner');
+  assert.deepEqual(v.pins.map((p) => p.turn), owner.map((u) => u.id), 'pin n is brought by the owner\'s n-th turn');
+  assert.deepEqual(v.pins.map((p) => p.said), owner.map((u) => u.text));
+  assert.deepEqual(v.pins[0].spot, v.subject, 'pin 1 is the subject');
+  assert.deepEqual(v.pins.slice(1).map((p) => p.spot), owner.slice(1).map((u) => u.spot), 'pins 2 and 3 are their turns\' spots');
+  assert.deepEqual(v.pins.map((p) => p.frame), [v.frame, { w: 390, h: 844, hash: '#annual' }, { w: 390, h: 844, hash: '#annual' }], "each pin's frame: the thread's, then its turn's");
+  assert.deepEqual(v.pins.map((p) => p.check), [null, 'addressed', null]);
+  assert.deepEqual(v.pins[1].addressed, { by: 'responder', at: v.pins[1].addressed.at, note: 'Spot 2 fixed: the button is green now.', sha: '3f7c2a9e1b0d4c5f6a7b8c9d0e1f2a3b4c5d6e7f', draft: 'chore-artifact-pricing-mock' });
+  assert.deepEqual(v.pins.map((p) => p.source), [null, PIN2_SOURCE, null], "a pin to check says where its mark shows now; the others none");
+  const on = read('n05-on-two').turns.filter((u) => 'on' in u);
+  assert.deepEqual(on.map((u) => [u.by, u.on, u.text]), [['owner', 2, 'Not yet: make it green too.']], 'the reply turn names the pin it answers');
+  const ahead = withCases(['n01-three-pins'], () => { fs.appendFileSync(path.join(F.logDir, 'owner-2026-12.jsonl'), early(expected('n01-three-pins').thread)); return JSON.parse(F.owner(['thread', 'show', expected('n01-three-pins').thread, '--json'])); });
+  assert.deepEqual(ahead.turns.filter((u) => u.text === 'Before spot 3.').map((u) => u.on), [undefined], 'an on naming a spot the thread did not have yet at that turn is not shown');
+  const unready = read('n07-unready-pin-three').pins[2].unready;
+  assert.deepEqual(unready, { at: expected('n07-unready-pin-three').pins[2].unready, reason: 'The mark no longer matches the page.' });
+}));
+
+test('V3: a notes thread\'s view holds nothing that reads a clock: its keys are the contract\'s, and two reads are equal', fresh(async () => {
+  withCases(CASES, () => {
+    const a = views().filter((v) => v.notes);
+    const want = CASES.filter((c) => c !== 'n16-gathering').map((c) => expected(c).thread);
+    assert.deepEqual(a.map((v) => v.id).filter((id) => want.includes(id)).sort(), [...want].sort(), 'every case\'s thread reads as a notes thread');
+    for (const v of a) {
+      assert.deepEqual(Object.keys(v).filter((k) => !['with', 'planner_held', 'answering'].includes(k)).sort(), ['activity_at', 'addressed', 'check', 'created_at', 'first_reply_ms', 'first_subject', 'frame', 'handed', 'id', 'made', 'noshot', 'notes', 'outcome', 'pickup', 'pins', 'questions', 'ready', 'resolved_at', 'round', 'shot', 'source', 'started_by', 'status', 'subject', 'title', 'turns', 'unready', 'waiting'], `${v.id}: the view's keys`);
+      for (const p of v.pins) assert.deepEqual(Object.keys(p), PIN_KEYS, `${v.id} pin ${p.n}: its keys`);
+    }
+    spawnSync('sleep', ['1.1']);
+    assert.deepEqual(views().filter((v) => v.notes), a, 'a second read a second later gives the same views');
+  });
+}));
+
+test('A1: /api/threads carries notes, pins and pickup', fresh(async () => {
+  place(['n04-pin-two-marked', 'n14-handed-to-a-planner-one-open']);
+  const started = await dashboardOnFreePort(F.old, F.env({}));
+  try {
+    const r = await fetch(`http://127.0.0.1:${started.port}/api/threads`);
+    assert.equal(r.status, 200);
+    const threads = (await r.json()).threads;
+    for (const f of ['n04-pin-two-marked', 'n14-handed-to-a-planner-one-open']) sameView(f, threads.find((x) => x.id === expected(f).thread));
+  } finally { await started.dash.stop(); }
+}));
+
 test("D1: supervisor.md states the notes thread, the gathering thread, the pins' states, the pickup, the counts, the release rule and the actions", () => {
   const doc = fs.readFileSync(path.join(KIT, 'process', 'supervisor.md'), 'utf8');
   const sec = doc.split('### Artifact notes')[1].split(/^## /m)[0];

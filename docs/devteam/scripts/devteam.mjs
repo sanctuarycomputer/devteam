@@ -17118,10 +17118,19 @@ function threadViews(objects) {
     const chip = answeringChip(t, ts, objects);
     if (chip) v = { ...v, answering: chip };
     // the responder draws in no worktree of its name (its draft is chore-artifact-<slug>): never gone here
-    if (v.status === 'open' && v.subject?.kind === 'artifact' && v.handed && !v.check && v.handed.to !== 'supervisor' && v.handed.to !== 'responder' && gone(v.handed.to)) {
+    if (v.status === 'open' && v.subject?.kind === 'artifact' && !v.notes && v.handed && !v.check && v.handed.to !== 'supervisor' && v.handed.to !== 'responder' && gone(v.handed.to)) {
       // waiting as for a note handed to the supervisor: its reply or the responder's, not the gone session's own words
       v = { ...v, with: 'supervisor', waiting: v.turns.some((u) => u.by !== 'owner' && u.writer !== v.handed.to && u.at > v.handed.at) ? 'session' : 'supervisor' };
     }
+    // artifact-notes-3: a notes thread waiting on a session whose worktree is gone waits on the supervisor,
+    // as a note does (above): its pins stay with that session, the thread's move is the supervisor's
+    if (v.notes && v.status === 'open' && v.with && v.with !== 'supervisor' && v.with !== 'responder' && gone(v.with)) {
+      const was = v.with;
+      const since = v.pins.filter((p) => p.state === 'with' && p.handed?.to === was).map((p) => p.handed.at).sort().pop() ?? '';
+      v = { ...v, with: 'supervisor', waiting: v.turns.some((u) => u.by !== 'owner' && u.writer !== was && u.at > since) ? 'session' : 'supervisor' };
+    }
+    // artifact-notes-3: a notes thread's pins to check, each where its mark shows now
+    if (v.notes && v.pins.some((p) => p.check)) v = { ...v, pins: v.pins.map((p) => (p.check ? { ...p, source: noteSource({ subject: { slug: v.subject.slug, at: typeof p.spot?.at === 'string' ? p.spot.at : v.subject.at }, check: 'addressed', shot: null, addressed: p.addressed }, (holds ??= shotHoldsOnce())) } : p)) };
     return noteToCheck(v) ? { ...v, source: noteSource(v, (holds ??= shotHoldsOnce())) } : v;
   });
   // artifact-notes-2 (kit-938): each artifact note's pin, its place by creation among every note of its
@@ -17375,7 +17384,7 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = 
   // threadViews numbers it (pin) among its round's notes.
   const firstRound = art ? t.updates.find((u) => u.by === 'owner' && noteRoundId(u.round)) : null;
   const round = art ? (firstRound ? firstRound.round : t.updates.some(handOk) ? 'before' : 'open') : null;
-  return {
+  const view = {
     // started_by: who started it, from the thread line's writer (kit-108): the owner, or the supervisor
     id: t.id, title: String(t.title ?? ''), subject: isObj(t.subject) ? t.subject : null, started_by: t.created_by === 'supervisor' ? 'supervisor' : 'owner', status, outcome: status === 'resolved' ? t.outcome ?? null : null, ready, first_subject: moves.length && isObj(moves[0].subject_was) ? moves[0].subject_was : null, made,
     turns, questions: qs.map(threadQuestion), waiting, ...(withSession ? { with: withSession } : {}),
@@ -17384,6 +17393,77 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = 
     activity_at: [t.created_at, ...turns.map((u) => u.at), ...t.updates.filter((u) => !Object.keys(u).every((k) => ['at', 'by', 'channel', 'person', 'round'].includes(k))).map((u) => u.at)].sort().pop(),
     first_reply_ms: firstReply ? Date.parse(firstReply.at) - Date.parse(firstOwner.at) : null,
   };
+  if (!(art && t.notes === true)) return view;
+  // artifact-notes-3 (kit-1507; supervisor.md, Artifact notes, Notes threads): a notes thread, the owner's
+  // annotation session on a page. Its spots are its pins, and each pin has the per-note state of
+  // artifact-notes-1 from its own lines: its hand-over (the newest owner handed line listing it), its
+  // marks (addressed messages naming it), the supervisor's withdrawals naming it, the owner's accepts
+  // naming it, and its last word (the turn that brought it, its on turns, the thread's reopens).
+  // Each from its line's own at; a field of the wrong shape is no field. Nothing here reads a clock.
+  const posInt = (x) => Number.isInteger(x) && x >= 1;
+  // an owner turn's on, when it names a spot the thread had by then and brings none itself
+  let had = isSpot(t.subject) ? 1 : 0;
+  ts.forEach((u, i) => { if (turns[i].spot) had++; else if (turns[i].by === 'owner' && posInt(u.on) && u.on <= had) turns[i].on = u.on; });
+  const spots = viewSpots({ subject: t.subject, turns });
+  const pinHands = t.updates.filter((u) => handOk(u) && Array.isArray(u.handed.pins)).map((u) => ({ to: u.handed.to, at: u.at, pins: u.handed.pins.filter(posInt) }));
+  const pinUnready = t.updates.filter((u) => u.by === 'supervisor' && isObj(u.unready) && typeof u.unready.reason === 'string' && posInt(u.unready.pin));
+  const pinAccepts = t.updates.filter((u) => u.by === 'owner' && isObj(u.accepted) && posInt(u.accepted.pin) && typeof u.accepted.at === 'string');
+  const reopens = t.updates.filter((u) => u.by === 'owner' && u.status === 'open').map((u) => u.at);
+  const pinMarks = ms.filter((m) => typeof m.text === 'string' && posInt(m.pin));
+  const okFrame = (f) => (isObj(f) && Number.isInteger(f.w) && Number.isInteger(f.h) && typeof f.hash === 'string' ? { w: f.w, h: f.h, hash: f.hash } : null);
+  // asOf: the pin as it stood just before that time (an accept is judged by the mark live then); none: now
+  const before = (a, asOf) => asOf === undefined || a < asOf;
+  const pins = spots.map((s) => {
+    const n = s.n;
+    const brought = turns.find((u) => u.id === s.turn) ?? null;
+    const words = [brought?.at ?? t.created_at, ...turns.filter((u) => u.on === n).map((u) => u.at), ...reopens];
+    const hand = (asOf) => pinHands.filter((h) => h.pins.includes(n) && before(h.at, asOf)).pop() ?? null;
+    const lastWord = (asOf) => words.filter((a) => before(a, asOf)).sort().pop() ?? '';
+    const withdrawn = (asOf) => pinUnready.filter((u) => u.unready.pin === n && before(u.at, asOf)).pop() ?? null;
+    // the live mark: the newest addressed message for this pin, by its hand-over's session or the
+    // supervisor, newer than that hand-over, the pin's last word and its newest withdrawal
+    const liveMark = (asOf) => {
+      const h = hand(asOf);
+      if (!h) return null;
+      const floor = [h.at, lastWord(asOf), withdrawn(asOf)?.at ?? ''].sort().pop();
+      return pinMarks.filter((m) => m.pin === n && (m.created_by === h.to || m.created_by === 'supervisor') && m.created_at > floor && before(m.created_at, asOf)).pop() ?? null;
+    };
+    const accepted = pinAccepts.some((a) => a.accepted.pin === n && liveMark(a.at)?.created_at === a.accepted.at);
+    const h = hand();
+    const mark = liveMark();
+    const state = status === 'resolved' || accepted ? 'resolved' : mark ? 'to check' : h && h.at > lastWord() ? 'with' : 'open';
+    const w = withdrawn();
+    const raw = s.turn ? ts.find((u) => u.id === s.turn) : null;
+    return {
+      n, turn: s.turn, spot: s.spot, frame: n === 1 ? frame : okFrame(raw?.frame), said: brought?.text ?? '', state,
+      handed: h ? { to: h.to, at: h.at } : null,
+      addressed: state === 'to check' ? { by: mark.created_by, at: mark.created_at, note: mark.text, sha: typeof mark.sha === 'string' ? mark.sha : null, draft: typeof mark.draft === 'string' ? mark.draft : null } : null,
+      check: state === 'to check' ? 'addressed' : null,
+      shot: state === 'to check' && isObj(mark.shot) ? mark.shot : null,
+      unready: (state === 'with' || state === 'open') && w && w.at > lastWord() ? { at: w.at, reason: w.unready.reason } : null,
+      source: null,
+    };
+  });
+  // the newest hand-over, the thread's handed while a pin it listed is still with that session, and its pickup
+  const last = pinHands.at(-1) ?? null;
+  const withPins = pins.filter((p) => p.state === 'with');
+  const handedNow = status === 'open' && last && withPins.some((p) => last.pins.includes(p.n)) ? { to: last.to, at: last.at } : null;
+  const first = last ? turns.find((u) => u.writer === last.to && u.at > last.at) : null;
+  const pickup = first ? { by: first.writer, at: first.at } : null;
+  // whose move, the first that applies: handed and not picked up; a pin to check or open; a pin with a
+  // session (the supervisor's until its first turn after that hand-over); every pin resolved, the owner's
+  let wait = view.waiting;
+  let withWho = null;
+  if (status === 'open') {
+    if (handedNow && !pickup) { wait = handedNow.to === 'supervisor' ? 'supervisor' : 'session'; withWho = handedNow.to; } else if (pins.some((p) => p.state === 'to check' || p.state === 'open') || !withPins.length) wait = 'owner';
+    else {
+      const p = withPins.reduce((a, b) => (b.handed.at > a.handed.at ? b : a));
+      wait = p.handed.to === 'supervisor' && !turns.some((u) => u.writer === 'supervisor' && u.at > p.handed.at) ? 'supervisor' : 'session';
+      withWho = p.handed.to;
+    }
+  }
+  const { with: _legacyWith, ...rest } = view;
+  return { ...rest, waiting: wait, ...(withWho ? { with: withWho } : {}), ready: null, handed: handedNow, addressed: null, check: null, shot: null, noshot: null, unready: null, source: null, round: null, notes: true, pins, pickup };
 }
 const threadViewOf = (id, objects = readLog().objects) => threadViews(objects).find((x) => x.id === id) ?? null;
 // How a pane line names a subject: its kind and stable id, never its title or capture, which may be
