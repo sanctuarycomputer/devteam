@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { threadsFixture, hasTmux, write } from './lib/kit.mjs';
 import { chromePath } from './lib/chrome.mjs';
@@ -94,6 +95,47 @@ test('IT-2: the turn\'s spot field: the owner\'s only, an artifact\'s or a previ
 const onCI = !!process.env.CI;
 const noTmux = hasTmux ? null : 'needs tmux';
 const noChrome = chromePath ? null : 'needs Chrome';
+// The session's input box as sessionLineTaken reads a capture (the text given, no tmux): the kit's own
+// function, read from the kit, on machine.tell's fixture box. Only dim runs are the harness's own: a colour's
+// own parameters (38/48/58 with 5;n or 2;r;g;b) never start one, and 0, 22 or a bare reset ends one.
+test('IT-2: the session\'s input box, read from a capture: only dim runs are dropped; words in any colour, after a dim span, or under a rule typed in a draft, hold', () => {
+  const src = fs.readFileSync(path.join(here, '../docs/devteam/scripts/devteam.mjs'), 'utf8');
+  const line = (start) => { const i = src.indexOf(`\n${start}`) + 1; assert.ok(i > 0, start); return src.slice(i, src.indexOf('\n', i)); };
+  const k = src.indexOf('\nconst sessionLineTaken = ') + 1;
+  const code = [...['const PANE_INPUT =', 'const ANY_RULE =', 'const HINT_LINES_MAX =', 'const unboxed =', 'const plainText ='].map(line), src.slice(k, src.indexOf('\n};\n', k) + 3), ';sessionLineTaken'].join('\n');
+  const taken = vm.runInNewContext(code, { execFileSync: () => { throw new Error('no tmux here'); }, TMUX_TIMEOUT_MS: 1 });
+  const rule = `\x1b[38;5;244m${'─'.repeat(60)}\x1b[39m`;
+  const prompt = '❯\u00a0';
+  const box = (inside) => `the agent's last output\n${rule}\n${inside}\n${rule}\n\x1b[38;5;211mstatus\x1b[39m\n`;
+  const read = (inside) => taken('%1', box(`${prompt}${inside}`));
+  for (const [why, inside] of [
+    ['words in a 24-bit colour', '\x1b[38;2;200;100;50mplease ship it\x1b[39m'],
+    ['words in a 24-bit colour, reset by 0', '\x1b[38;2;200;100;50mplease ship it\x1b[0m'],
+    ['words on a 24-bit background', '\x1b[48;2;1;2;3mplease ship it\x1b[49m'],
+    ['words in a 24-bit underline colour', '\x1b[4;58;2;1;2;3mplease ship it\x1b[24;59m'],
+    ['words in a 24-bit colour, colon form', '\x1b[38:2::1:2:3mplease ship it\x1b[39m'],
+    ['words in 256-colour index 2', '\x1b[38;5;2mplease ship it\x1b[39m'],
+    ['words on 256-colour index 2', '\x1b[48;5;2mplease ship it\x1b[49m'],
+    ['words in other 256-colour indexes', '\x1b[38;5;22mplease\x1b[39m \x1b[38;5;244mship it\x1b[39m'],
+    ['words after one 24-bit-coloured cell', '\x1b[38;2;1;2;3mx\x1b[39m please ship it'],
+    ['words after one index-2 cell', '\x1b[38;5;2mx\x1b[39m please ship it'],
+    ['words after a dim run 2;0 opens and shuts', '\x1b[2;0mplease ship it'],
+    ['words after a dim span (a chip), ended by 22', '\x1b[2m[Pasted text #1]\x1b[22m please also do this'],
+    ['words after a dim span, ended by 0', '\x1b[2m[image]\x1b[0m please also do this'],
+    ['words after a dim span, ended by a bare reset', '\x1b[2m[image]\x1b[m please also do this'],
+    ['words on the row under a dim one', '\x1b[2m[image]\x1b[0m\n  please also do this'],
+    ['a rule and a bare mark typed in a draft', 'please delete the branch\n  ' + '─'.repeat(40) + '\n  >'],
+    ['the same at the left edge', `please delete the branch\n${rule}\n>`],
+  ]) assert.equal(read(inside), true, `held: ${why}`);
+  assert.equal(taken('%1', `  draft line\n  ${'─'.repeat(40)}\n  >\n${rule}\nstatus\n`), true, 'held: a rule in a draft taller than the pane');
+  for (const [why, inside] of [
+    ['an empty box', ''],
+    ["machine.tell's dim suggestion", '\x1b[2mcopy the .env.local files\x1b[0m'],
+    ['a dim suggestion in a 256 colour', '\x1b[2;38;5;244mTry "fix lint"\x1b[22;39m'],
+    ['a dim suggestion in a 24-bit colour', '\x1b[38;2;9;9;9;2mTry "fix lint"\x1b[0m'],
+  ]) assert.equal(read(inside), false, `empty: ${why}`);
+});
+
 test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: noTmux && !onCI ? noTmux : false, timeout: 420000 }, async (t) => {
   if (noTmux) assert.fail(`${noTmux}: on CI this test runs, never skips`);
   const F = threadsFixture('it2-pointing');
@@ -267,7 +309,7 @@ test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: noT
     assert.ok(typed().split(/\r\n|\r|\n/).filter((l) => /after their words/.test(l)).every((l) => l.startsWith(`[devteam thread ${T} turn u-`) && !/other words/.test(l)), typed());
   });
 
-  await t.test("its input box read as paneState reads one: a dim suggestion (machine.tell's fixture) is the harness's own, and the turn is typed; a 20-row and a 40-row draft, words after a dim span, a rule typed in a draft, or a screen with no box the kit can read, hold it, at 2 minutes too, and a kit line (a send, a relay) with it", () => {
+  await t.test("its input box read as paneState reads one: a dim suggestion (machine.tell's fixture) is the harness's own, and the turn is typed; a 20-row and a 40-row draft, or a screen with no box the kit can read, hold it, at 2 minutes too, and a kit line (a send, a relay) with it (the reader's other boxes: the test before)", () => {
     const w = windowOf(T);
     const pane = tmux(['display', '-p', '-t', `=${w}`, '#{pane_id}']).stdout.trim();
     const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -302,13 +344,6 @@ test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: noT
       holds.push(words);
       assert.match(ok(['thread', 'say', T, '--', words]), /held for this thread's agent: someone's words are in its terminal's input box/);
     }
-    // real words after a dim span (a chip, a placeholder), and a rule then a bare mark typed in a draft: held
-    for (const [inside, words] of [[`${prompt}\x1b[2m[Pasted text #1]\x1b[22m please also do this`, 'behind words after a dim span'], [`${prompt}please delete the branch\n  ${'─'.repeat(40)}\n  >`, 'behind a rule in a draft']]) {
-      draw(box(inside));
-      wait(11000);
-      holds.push(words);
-      assert.match(ok(['thread', 'say', T, '--', words]), /held for this thread's agent: someone's words are in its terminal's input box/);
-    }
     // rules with no mark where the box starts (a frame the kit can't read as a box): held
     draw(`the agent's last output\n${rule}\nrow 7 of someone's draft\nrow 8 of it\n${rule}\n\x1b[38;5;211mstatus\x1b[39m\n`);
     wait(11000);
@@ -321,7 +356,7 @@ test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: noT
     assert.match(ok(['thread', 'say', T, '--', 'behind no box']), /held for this thread's agent: someone's words are in its terminal's input box \(or it shows no box the kit can read\)/);
     backdate();
     wait(5000);
-    assert.equal(files().length, 7, `all held: ${files().join(', ')}`);
+    assert.equal(files().length, 5, `all held: ${files().join(', ')}`);
     assert.ok([kitLine, ...holds].every((h) => !typed().includes(h)), `nothing typed: ${typed()}`);
     // an empty box again: the kit line and each held turn typed, alone, in order
     draw(box(prompt));

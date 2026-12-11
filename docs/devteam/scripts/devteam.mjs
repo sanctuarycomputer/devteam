@@ -6820,8 +6820,21 @@ const sessionLineTaken = (target, text = null) => {
   const typed = (i, end) => {
     const first = raw[i];
     const at = first.indexOf(plain[i].trim()[0]);
-    // each dim run (an SGR with 2 in it, to the next reset) dropped: all else is words, before it or after
-    const words = [first.slice(at + 1), ...raw.slice(i + 1, end)].join('\n').replace(/\x1b\[(?:[\d;]*;)?2(?:;[\d;]*)?m[\s\S]*?(?=\x1b\[(?:[\d;]*;)?(?:0|22)?(?:;[\d;]*)?m|$)/g, '');
+    // each dim run dropped, all else is words, before it or after: each SGR's parameters read as numbers, in
+    // order, a colour's own (38, 48, 58 with 5;n or 2;r;g;b; a colon form is no number) skipped whole; a lone 2
+    // starts a run, 0, 22 or none ends it
+    let dim = false;
+    const words = [first.slice(at + 1), ...raw.slice(i + 1, end)].join('\n').replace(/\x1b\[([\d;:]*)m|[^\x1b]+|\x1b/g, (m, sgr) => {
+      if (sgr === undefined) return dim ? '' : m;
+      const ps = sgr.split(';');
+      for (let k = 0; k < ps.length; k++) {
+        const n = Number(ps[k] || 0);
+        if ([38, 48, 58].includes(n)) k += ps[k + 1] === '5' ? 2 : ps[k + 1] === '2' ? 4 : 0;
+        else if (n === 2) dim = true;
+        else if (n === 0 || n === 22) dim = false;
+      }
+      return m;
+    });
     return plainText(words).trim() !== '';
   };
   const rules = filled.filter((i) => ANY_RULE.test(plain[i]));
