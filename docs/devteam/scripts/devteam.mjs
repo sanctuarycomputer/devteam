@@ -29819,7 +29819,7 @@ function replyLatency(objects, lines, now, { budgetS, working = {} }) {
     const resolvedAt = (t.updates ?? []).filter((x) => x.status === 'resolved').map((x) => String(x.at)).sort().pop() ?? '';
     ts.forEach((u, i) => {
       if (u.created_by !== 'owner' || ts[i - 1]?.created_by === 'owner' || at(u.created_at) < since) return;
-      const later = ts.slice(i + 1).filter((x) => x.created_by !== 'owner');
+      const later = ts.slice(i + 1).filter((x) => x.created_by !== 'owner' && !isSessionNotice(x));
       const w = working[id];
       const mark = !later.length && isObj(w) && typeof w.at === 'string' && w.at >= u.created_at ? w.at : null;
       const first = later[0]?.created_at ?? mark;
@@ -29853,7 +29853,7 @@ function replyLatency(objects, lines, now, { budgetS, working = {} }) {
     });
   }
   const supTurn = new Map();
-  for (const ts of turns.values()) for (const u of ts) if (u.created_by === 'supervisor') (supTurn.get(u.thread) ?? supTurn.set(u.thread, []).get(u.thread)).push(u.created_at);
+  for (const ts of turns.values()) for (const u of ts) if (u.created_by === 'supervisor' && !isSessionNotice(u)) (supTurn.get(u.thread) ?? supTurn.set(u.thread, []).get(u.thread)).push(u.created_at);
   // a hand-off is settled by the supervisor's re alone (handledMessages, ruling a-20261123-051656528):
   // another session's line naming it settles nothing
   const reOf = new Map();
@@ -35977,7 +35977,7 @@ function suspendable(name, role, idleMs, now = Date.now()) {
   if ((sh('tmux', ['list-windows', '-t', `=${tmuxSession()}`, '-F', '#{window_id}']) ?? '').split('\n').filter(Boolean).length < 2) return null;
   if (clientActiveOn(target) || ownerLineOpen(target, { release: false }) || heldPending(suspendedHeldKey(name))) return null;
   if ((restartTimes(now)[name] ?? []).length >= RESTART_MAX - 1) return null;
-  if (!paneIdleAtPrompt(target) || paneAgentChildren(target) !== 0) return null;
+  if (!paneIdleAtPrompt(target) || paneAgentChildren(target) !== 0 || agentOwnWork(target)) return null;
   return { target, waits, idle_ms: idle };
 }
 // Suspend one: under its launch lock (no launch of it runs beside this) and its pane's typing lock
@@ -35991,7 +35991,7 @@ function suspendSession(name, role, { target, waits }, idleMs) {
         const idle = Date.now() - windowActivityMs(target);
         // a line the kit typed lately, even one the pane hasn't echoed yet, means it is spoken to:
         // its window stays, and the line with it
-        if (!(idle >= idleMs) || !(Date.now() - lastTypedMs(target) >= idleMs) || heldPending(suspendedHeldKey(name)) || !paneIdleAtPrompt(target) || paneAgentChildren(target) !== 0) return false;
+        if (!(idle >= idleMs) || !(Date.now() - lastTypedMs(target) >= idleMs) || heldPending(suspendedHeldKey(name)) || !paneIdleAtPrompt(target) || paneAgentChildren(target) !== 0 || agentOwnWork(target)) return false;
         // one already suspended whose window would not close gets no second line, only the close
         if (!sessionSuspended(name)) appendLog({ type: 'act', class: 'worker-slots', what: `suspended ${role} ${name}: idle at its prompt for ${Math.round(idle / 60000)} min, waiting on ${waits}; a line sent to it resumes it`, refs: [role === 'worker' ? name : `plan/${name.slice('plan-'.length)}`], reversible: true }, 'supervisor');
         return !!tmux(['kill-window', '-t', tmuxTarget(name)]);
@@ -36421,7 +36421,57 @@ function stdioServer(pid) {
 // kit-1261), read as suspend reads them (paneIdleAtPrompt's PANE_SHELL, paneAgentChildren). Not
 // counted for sure is not idle.
 function agentOwnWork(target) {
-  if (paneScreen(target).some((l) => PANE_SHELL.test(l.trim()))) return 'its pane shows a background shell running';
+  const screen = paneScreen(target);
+  if (screen.some((l) => PANE_SHELL.test(l.trim()))) return 'its pane shows a background shell running';
+  // kit-1273: Claude Code's background subagents run inside its own process, with no child while they
+  // wait on the API. Its screen says so once its turn is over ("✻ Waiting for 1 background agent to
+  // finish"), and its records do: ~/.claude/sessions/<pid>.json (its session id and folder, trusted only
+  // when its procStart is this process's), then that session's subagents/agent-<id>.meta.json, one
+  // running while its meta has no finished, its transcript written since the session started and not
+  // ending on a stop (TaskStop leaves the meta unfinished). Codex, OpenCode, or no record: nothing more
+  // is read, and the answer is as before.
+  if (screen.some((l) => /^\W*Waiting for \d+ background agents? to finish\b/.test(l.trim()))) return 'its pane shows a background agent running';
+  const subagents = (() => {
+    try {
+      if (process.platform !== 'linux') return 0;
+      let pid = Number(sh('tmux', ['display-message', '-p', '-t', target, '#{pane_pid}']));
+      if (!Number.isInteger(pid) || pid <= 1) return 0;
+      let args = processInfo(pid)?.args ?? [];
+      if (SHELLS.has(path.basename(args[0] ?? '').replace(/^-/, ''))) {
+        const kids = (sh('pgrep', ['-P', String(pid)]) ?? '').split('\n').filter(Boolean);
+        if (kids.length !== 1) return 0;
+        pid = Number(kids[0]);
+        args = processInfo(pid)?.args ?? [];
+      }
+      if (args.slice(0, 2).some((a) => /(?:^|\/)(codex|opencode)(?:\.[cm]?js)?$/.test(a))) return 0;
+      // its records are under the config folder the agent itself was started with: its CLAUDE_CONFIG_DIR,
+      // else its HOME's .claude; an environment that can't be read leaves the kit's own
+      const envs = processInfo(pid)?.env ?? [];
+      const own = (k) => envs.find((e) => e.startsWith(`${k}=`))?.slice(k.length + 1);
+      const cfg = own('CLAUDE_CONFIG_DIR') || (envs.length ? path.join(own('HOME') || os.homedir(), '.claude') : process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'));
+      const rec = readJson(path.join(cfg, 'sessions', `${pid}.json`));
+      const start = processStart(pid);
+      if (rec?.pid !== pid || !start || String(rec.procStart) !== String(start) || !/^[\w-]+$/.test(String(rec.sessionId)) || typeof rec.cwd !== 'string' || !Number.isFinite(rec.startedAt)) return 0;
+      const dir = path.join(cfg, 'projects', rec.cwd.replace(/[^a-zA-Z0-9]/g, '-'), rec.sessionId, 'subagents');
+      let n = 0;
+      for (const f of fs.readdirSync(dir).filter((x) => /^agent-[\w-]+\.meta\.json$/.test(x))) {
+        try {
+          if (readJson(path.join(dir, f))?.finished === true) continue;
+          const file = path.join(dir, f.replace(/\.meta\.json$/, '.jsonl'));
+          const fd = fs.openSync(file, 'r');
+          let tail;
+          try { const st = fs.fstatSync(fd); if (!(st.mtimeMs >= rec.startedAt)) continue; const len = Math.min(st.size, 4096); const b = Buffer.alloc(len); tail = b.toString('utf8', 0, fs.readSync(fd, b, 0, len, st.size - len)); } finally { fs.closeSync(fd); }
+          const last = tail.split('\n').filter((l) => l.trim()).pop() ?? '';
+          let stopped = false;
+          // a stop between tool calls or during one: "[Request interrupted by user]", "… for tool use]"
+          try { const o = JSON.parse(last); const c = o.message?.content; stopped = o.type === 'user' && (typeof c === 'string' ? [c] : Array.isArray(c) ? c.map((x) => x?.text) : []).some((x) => typeof x === 'string' && x.startsWith('[Request interrupted by user')); } catch {}
+          if (!stopped) n++;
+        } catch {}
+      }
+      return n;
+    } catch { return 0; }
+  })();
+  if (subagents) return `its agent still runs ${subagents} background agent${subagents === 1 ? '' : 's'}`;
   const kids = paneAgentChildren(target, { pids: true });
   if (kids === null) return `could not count the processes its agent runs in ${target}`;
   const servers = kids.map(stdioServer);
@@ -46893,7 +46943,7 @@ function settledByLanding(m, objects = null) {
     const log = objects ?? readLog().objects;
     if (settledByLanding.log !== log) {
       const last = new Map();
-      for (const u of log.values()) if (u.type === 'turn' && u.created_by === 'supervisor' && typeof u.thread === 'string' && !(last.get(u.thread) >= u.created_at)) last.set(u.thread, u.created_at);
+      for (const u of log.values()) if (u.type === 'turn' && u.created_by === 'supervisor' && !isSessionNotice(u) && typeof u.thread === 'string' && !(last.get(u.thread) >= u.created_at)) last.set(u.thread, u.created_at);
       Object.assign(settledByLanding, { log, last });
     }
     return (settledByLanding.last.get(m.thread) ?? '') > m.created_at;
@@ -60737,6 +60787,11 @@ const logTurns = (threadId, objects = readLog().objects) => [...objects.values()
 // only what was routed to it (contract-1 F3).
 // Every "the owner said it" here is a line's writer (created_by), never its text.
 const answersTurn = (u, by) => by !== 'owner' && (by === 'supervisor' || (u.routed_to === 'session' ? by === u.routed_session : !u.routed_to ? !['ticket', 'planner'].includes(writerClass(by)) : by === u.routed_to));
+// A kit notice about a thread's session (threadSessionNotice: a start, a wait, a failed start). It is
+// written as the supervisor's but is no reply: it answers no owner turn (owedIn), settles no handoff
+// (settledByLanding), doesn't stand for the supervisor's answer (supervisorAnswered) and isn't a
+// first reply (replyLatency) (kit-1273)
+const isSessionNotice = (u) => u?.created_by === 'supervisor' && u?.no_ask === 'a notice';
 // The owner's turns still owed an answer, from a thread's turns (log lines, oldest first) and the
 // thread: an owner turn is answered by a turn in the thread at or after it (a tie answers) whose
 // writer answers it (answersTurn), and a resolve of the thread after it leaves it owed nothing, by
@@ -60744,7 +60799,7 @@ const answersTurn = (u, by) => by !== 'owner' && (by === 'supervisor' || (u.rout
 // threadView.waiting, thread list --waiting, thread-waiting and responder-overdue (kit-104).
 function owedIn(ts, thread) {
   const resolvedAt = (thread?.updates ?? []).filter((u) => u.status === 'resolved').map((u) => String(u.at)).sort().pop() ?? '';
-  return ts.filter((u) => u.created_by === 'owner' && String(u.created_at) > resolvedAt && !ts.some((w) => w.created_at >= u.created_at && answersTurn(u, w.created_by)));
+  return ts.filter((u) => u.created_by === 'owner' && String(u.created_at) > resolvedAt && !ts.some((w) => !isSessionNotice(w) && w.created_at >= u.created_at && answersTurn(u, w.created_by)));
 }
 // The owner's turns in a thread still owed an answer (owedIn on the log's own lines).
 const owedTurns = (threadId, objects = readLog().objects) => owedIn(logTurns(threadId, objects), objects.get(threadId));
@@ -60787,7 +60842,7 @@ function supervisorAnswered(threadId, objects = readLog().objects, writer = 'res
   const ts = logTurns(threadId, objects);
   if (writer === 'responder' && pendingOpen(ts, objects.get(threadId), objects)) return false;
   const mine = ts.filter((u) => u.created_by === writer).pop()?.created_at ?? '';
-  const sup = ts.filter((u) => u.created_by === 'supervisor').pop();
+  const sup = ts.filter((u) => u.created_by === 'supervisor' && !isSessionNotice(u)).pop();
   // an owner turn since, routed to this writer (kit-109: a session's by routed_session)
   const toMe = (u) => (writer === 'responder' ? u.routed_to === 'responder' : u.routed_to === 'session' && u.routed_session === writer);
   return !!sup && sup.created_at > mine && !ts.some((u) => u.created_by === 'owner' && u.created_at > sup.created_at && (!sup.question || toMe(u)));
@@ -61304,7 +61359,9 @@ function threadSessionUp(name, target = tmuxTarget(name)) {
   try {
     const at = fs.statSync(path.join(runDir, 'prompts', `${name}.txt`)).mtimeMs;
     if (!(Date.now() - at < SESSION_HOLD_MAX_MS)) return false;
-    try { if (fs.statSync(sessionExitFile(name)).mtimeMs >= at - 1000) return false; } catch {}
+    // the mark names the launch it ends (its prompt file's mtime): another launch's is ignored, however
+    // late it was written (kit-1273); an empty one (an older kit's launch line) keeps the 1 s slack
+    try { const mark = fs.readFileSync(sessionExitFile(name), 'utf8').trim(); if (mark ? mark === String(at) : fs.statSync(sessionExitFile(name)).mtimeMs >= at - 1000) return false; } catch {}
     return 'starting';
   } catch { return false; }
 }
@@ -61365,15 +61422,28 @@ function sleepThreadSession(t, why) {
   const name = threadSessionName(t);
   const target = tmuxTarget(name);
   if (!threadSessionWindows().has(name)) return false;
+  const look = Date.now();
   const up = threadSessionUp(name, target);
   // the suspend machinery's checks (kit's worker suspend): never one starting, and an agent only at its
   // prompt with nothing of its own still running; a window whose agent has exited (its pane at a
   // shell, past the start) closes whatever it shows
   if (up === 'starting' || (up === true && !threadSessionSleepable(target))) return false;
+  // tests only: the gap between the look and the lock held open while this file is there (60 s at most);
+  // <file>.at says the look's time
+  const gap = process.env.DEVTEAM_TEST_SLEEP_GAP_FILE;
+  if (gap && fs.existsSync(gap)) {
+    try { fs.writeFileSync(`${gap}.at`, `${look}\n`); } catch {}
+    for (let i = 0; i < 240 && fs.existsSync(gap); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+  }
   const held = typeLock.run(target, () => {
-    // looked at again under the lock (IT-1 final-o's follow-up): a line typed between the first look and
-    // the lock (in its input box, or the agent at work on it) is never closed with the window
+    // everything read again under the lock (IT-1 final-o's follow-ups, kit-1273), so a turn that came
+    // between the first look and the lock is never closed with the window: the pane's look (a line in
+    // its input box, or the agent at work on it), a line the kit typed into it since the look (typeNow
+    // records it right after its keys, before the pane shows anything: a second's slack), and a line
+    // held for it
     if (up === true && !threadSessionSleepable(target)) return false;
+    // (an agent that has exited loses nothing with its window: those reads are for a live one)
+    if (up === true && (lastTypedMs(target) >= look - 1000 || heldPending(`${tmuxSession()}:${name}`))) return false;
     appendLog({ type: 'act', class: 'worker-slots', what: `slept session ${name}: ${why}`, refs: [t], reversible: true }, 'supervisor');
     return !!tmux(['kill-window', '-t', target]);
   });
@@ -61487,6 +61557,7 @@ function startThreadSession(t, { resume = null } = {}) {
         fs.mkdirSync(path.dirname(sessionExitFile(name)), { recursive: true });
         const promptFile = path.join(runDir, 'prompts', `${name}.txt`);
         fs.writeFileSync(promptFile, `${sessionPrompt(t)}\n`);
+        const launchId = String(fs.statSync(promptFile).mtimeMs);
         let fresh = false;
         if (!tmux(['has-session', '-t', `=${session}`])) { fresh = sh('tmux', ['new-session', '-d', '-s', session, '-n', name, '-c', wt], { env: tmuxServerEnv() }) !== null; if (!fresh) return { problem: 'could not start tmux' }; }
         if (!fresh && !threadSessionWindows().has(name)) tmux(['new-window', '-d', '-t', `=${session}`, '-n', name, '-c', wt]);
@@ -61497,12 +61568,15 @@ function startThreadSession(t, { resume = null } = {}) {
         let cmd = threadSessionCommand(s, again);
         // Claude Code by its name or its path: its policy (deny rules, the stop hook) travels with the launch
         if (/^(?:\S*\/)?claude(\s|$)/.test(cmd ?? '')) cmd = cmd.replace(/^((?:\S*\/)?claude)/, `$1 --settings '${claudePolicy(name, { ...s, worker_denied_commands: [...(s.worker_denied_commands ?? []), ...SESSION_DENIED] }, mb, { stopHook: true })}'`);
-        // the agent's end marks its exit file (any shell: `;` and `true >` are everywhere), so a crash
-        // right after launch reads as ended at once, not as starting (threadSessionUp)
-        if (!typeNow(target, `${sessionMarkerPrefix()}${cmd} ${shq(promptPointer(promptFile))}; true > ${shq(sessionExitFile(name))}`)) return { problem: `could not start the agent in ${session}:${name}` };
+        // the agent's end marks its exit file with this launch's id (any shell: `;` and `echo >` are
+        // everywhere), so a crash right after launch reads as ended at once, not as starting, and the
+        // previous launch's late mark never ends this one (threadSessionUp)
+        if (!typeNow(target, `${sessionMarkerPrefix()}${cmd} ${shq(promptPointer(promptFile))}; echo ${shq(launchId)} > ${shq(sessionExitFile(name))}`)) return { problem: `could not start the agent in ${session}:${name}` };
         fs.mkdirSync(path.dirname(sessionLaunchedFile(name)), { recursive: true });
         fs.writeFileSync(sessionLaunchedFile(name), `${nowIso()}\n`);
         appendLog({ type: 'act', class: 'worker-slots', what: `${again ? 'resumed' : 'made'} session ${name} in ${session}:${name} at ${wt}`, refs: [t], reversible: true }, 'supervisor');
+        // its start, said in the thread once per launch (kit-1273)
+        threadSessionNotice(t, again ? "This thread's agent woke up; it reads this thread and replies here." : "This thread's agent started; it reads this thread and replies here.");
         return { target, made: true, resumed: again };
       });
     } finally {
