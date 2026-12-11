@@ -34,11 +34,11 @@ test("the viewer's box, its narrowing for the panel, and the frames that fill a 
     assert.equal(await V.p.ev(`${BOX}.split('/')[0] === (parseFloat(${BAR_H}) + parseFloat(getComputedStyle(document.body).getPropertyValue('--flash-h'))) + 'px'`), true, 'top is --bar-h + --flash-h');
   });
 
-  await sub('DW5: in the viewer tab the box is the bar, then the whole tab', async () => {
+  await sub('DW5: in the viewer tab the box is the bar and the strip, then the whole tab', async () => {
     const V = await visit('', { path: 'view/artifact/viewer-a' });
     await V.soon("TS.kind === 'artifact' && TS.slug === 'viewer-a' && TS.ready", "setup: the viewer tab's lens ready");
     assert.equal(await V.p.ev(BAR_H), '49px', '--bar-h on :root');
-    assert.equal(await V.p.ev(BOX), '49px/0px/0px/0px', "the viewer tab's box (top/right/bottom/left)");
+    assert.equal(await V.p.ev(BOX), '98px/0px/0px/0px', "the viewer tab's box (top/right/bottom/left): its zone is a strip too (flash@2, m-20261211-231929861)");
   });
 
   await sub('DW6: the Inbox panel narrows the viewer, and a pin and a new thread are placed from the narrowed frame', async () => {
