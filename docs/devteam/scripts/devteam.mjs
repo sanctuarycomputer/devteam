@@ -721,7 +721,7 @@ if (process.env.DEVTEAM_RUN && command && !['help', '--help', 'machine', 'operat
 // What run/ holds that the kit made and rebuilds (or that is this machine's alone by nature);
 // anything else in it was put there by hand and doesn't move. A writer names its file through
 // runPath where it defines the path, so the list can't fall behind the files.
-const RUN_KNOWN = new Set(['log', 'prompts', 'questions', 'sent', 'cache', 'agent', 'pr', 'supervisor-pane', 'supervisor-pane-role', 'wait-since', 'owner-cursor.json', 'tmux-session', 'dashboard-port', 'dashboard.log', 'supervisor-prompt.txt', 'previews', 'held', 'held-locks', 'browser', 'canvas', 'canvas-token', '.DS_Store']);
+const RUN_KNOWN = new Set(['session-account', 'log', 'prompts', 'questions', 'sent', 'cache', 'agent', 'pr', 'supervisor-pane', 'supervisor-pane-role', 'wait-since', 'owner-cursor.json', 'tmux-session', 'dashboard-port', 'dashboard.log', 'supervisor-prompt.txt', 'previews', 'held', 'held-locks', 'browser', 'canvas', 'canvas-token', '.DS_Store']);
 const runPath = (name) => { RUN_KNOWN.add(name); return path.join(runDir, name); };
 // Where this machine's checkouts of repo links are, when not where settings say.
 const LINKS_LOCAL = runPath('links.local.json');
@@ -6418,10 +6418,14 @@ function paneWaitingIn(window) {
   let found = null;
   const { target, problem } = resolvePane(tmuxTarget(window));
   paneGone.set(window, problem && /no agent is running|has exited/.test(problem) ? problem : null);
-  const lines = target ? (sh('tmux', ['capture-pane', '-p', '-t', target]) ?? '').split('\n').map((l) => l.trim()).filter(Boolean).slice(-15) : [];
+  const capture = target ? (sh('tmux', ['capture-pane', '-p', '-t', target]) ?? '').split('\n') : [];
+  const lines = capture.map((l) => l.trim()).filter(Boolean).slice(-15);
+  // another account's dialog or notice (kit-1486): read with leading spaces kept, before the rest
+  const account = otherAccountDialog(capture);
+  if (account) found = { kind: 'account', line: account };
   // a busy agent is working, not stopped at a limit; what it shows (code, diffs) is never its banner
   const busy = lines.some((l) => PANE_BUSY.test(l));
-  for (const [kind, re] of PANE_WAITS) {
+  if (!found) for (const [kind, re] of PANE_WAITS) {
     if (kind === 'limit' && busy) continue;
     const hit = lines.find((l) => !PANE_CODE.test(l) && re.test(l));
     if (hit) { found = { kind, line: hit.slice(0, 200) }; break; }
@@ -6673,6 +6677,44 @@ function paneDraftIn(rawLines) {
   }
   return null;
 }
+// Claude Code's "This session belongs to another account" dialog (Started as / Logged in as or
+// Using, and its choices, with no input box), or the notice a line sent to such a session gets
+// ("…, so nothing was sent", the input box back under it): the matched line, or null. Answering it
+// chooses an account, which no agent does (kit-1486). Read by its whole shape, not its words: an
+// agent's reply or a tool's output quoting them sits under a ⏺ line, or has one after it. Lines
+// keep their leading spaces (the notice at column 0 is Claude Code's own).
+function otherAccountDialog(rawLines) {
+  const all = rawLines.map((l) => String(l).trimEnd());
+  const idx = all.map((l, i) => (l.trim() ? i : -1)).filter((i) => i >= 0);
+  if (!idx.length) return null;
+  const lines = all.slice(idx[Math.max(0, idx.length - 25)]);
+  if (lines.some((l) => PANE_WORKING.test(l))) return null;
+  const lead = String.raw`^\s*(?:[│|]\s*)?(?:[❯›>]\s*)?(?:\d+\.\s*)?`;
+  const heading = new RegExp(`${lead}This session belongs to another account\\s*[│|]?$`);
+  const started = new RegExp(`${lead}Started as\\s+\\S`);
+  const login = new RegExp(`${lead}(?:Logged in as|Using)\\s+\\S`);
+  const choice = new RegExp(`${lead}(?:Continue this session as|Change login|Exit Claude Code)\\b`);
+  const agentLine = /^\s*[⏺●]/;
+  const u = unboxed(lines);
+  const boxAt = (i) => PANE_INPUT.test(u[i].trim()) && inputBoxAt(u, i) !== null;
+  const boxShows = u.some((_, i) => boxAt(i));
+  const cut = (l) => l.replace(/^[\s│|]+/, '').replace(/[\s│|]+$/, '').slice(0, 200);
+  const s = lines.findIndex((l) => started.test(l));
+  if (s !== -1 && lines.some((l) => login.test(l)) && lines.some((l) => choice.test(l)) && !lines.slice(s + 1).some((l) => agentLine.test(l)) && !boxShows) {
+    const h = lines.find((l) => heading.test(l));
+    return cut(h ?? lines[s]);
+  }
+  const notice = /^\s*(?:[⎿■✖!│|]\s*)*This session belongs to another account\b/;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!notice.test(lines[i])) continue;
+    if (lines.slice(i + 1).some((l) => agentLine.test(l)) || !u.slice(i + 1).some((_, k) => boxAt(i + 1 + k))) return null;
+    let a = i - 1;
+    while (a >= 0 && !lines[a].trim()) a--;
+    const own = lines[i].startsWith('This session') || (a >= 0 && /^\s*[>❯]\s+\S/.test(lines[a]) && inputBoxAt(u, a) === null);
+    return own ? cut(lines[i].replace(/^\s*(?:[⎿■✖!│|]\s*)*/, '')) : null;
+  }
+  return null;
+}
 // Whether a line typed into the pane now, with its Enter, would answer something instead of being
 // read. { kind: 'menu', … } is one the owner can answer from the dashboard; 'limit' the usage-limit
 // menu (accounts-tick's to clear); 'dialog' anything else that is up, answered in the terminal: text
@@ -6682,9 +6724,11 @@ function paneAskingIn(rawLines) {
   const raw = rawLines.map((l) => String(l).trimEnd());
   const lines = unboxed(raw);
   const limit = lines.some((l) => LIMIT_OPTION.test(l));
+  const shown = () => { const t = raw.slice(-25); while (t.length && !t[0].trim()) t.shift(); while (t.length && !t[t.length - 1].trim()) t.pop(); return t.join('\n'); };
+  // another account's dialog, or its notice: answered at the terminal by a person, never a menu card
+  if (otherAccountDialog(raw)) return { kind: 'dialog', text: shown(), digest: crypto.createHash('sha1').update(shown()).digest('hex') };
   const q = paneQuestionIn(raw);
   if (q && !limit) return { kind: 'menu', ...q };
-  const shown = () => { const t = raw.slice(-25); while (t.length && !t[0].trim()) t.shift(); while (t.length && !t[t.length - 1].trim()) t.pop(); return t.join('\n'); };
   const dialog = () => ({ kind: limit ? 'limit' : 'dialog', text: shown(), digest: crypto.createHash('sha1').update(shown()).digest('hex') });
   if (q) return dialog();
   const idx = lines.map((l, i) => (l.trim() ? i : -1)).filter((i) => i >= 0);
@@ -8336,7 +8380,12 @@ function cmdStatus() {
     // in its repo's merge line (mergeLines); alone in it, it waits on the supervisor like any other
     const q = mergeLines().get(r.id);
     const line = q ? mergeLineStatus(q, r.minutes_silent > stale) : null;
-    const flag = r.waiting ? ` WAITING ON A ${r.waiting.kind === 'limit' ? 'USAGE LIMIT' : 'PROMPT'}: ${r.waiting.line}` : held ? ` HELD: ${held}` : line !== null ? line : isStale ? ' STALE' : waiting && r.minutes_silent > stale ? waitsOn : r.minutes_silent > stale && !['done', 'parked'].includes(r.phase) && !r.merge_sha && !r.not_started && backgroundWork(r.id, r.minutes_silent) ? ` WORKING IN THE BACKGROUND: ${backgroundWork(r.id, r.minutes_silent)}` : '';
+    // a session at another account's dialog (kit-1486) is no prompt to answer: nothing should answer it.
+    // Its line is the dialog's heading or the notice; with the heading clipped it is an account line
+    // ("Started as <email>"), so anything but the heading's words reads as the heading, never an account.
+    const accountLine = (l) => (/^This session belongs to another account\b/.test(l) ? l : 'This session belongs to another account');
+    const waitsAt = r.waiting?.kind === 'account' ? ` AT ANOTHER ACCOUNT'S DIALOG (nothing answers it: accounts-tick starts it fresh; by hand, worker ${r.id} --end --reason "<why>", then worker ${r.id}): ${accountLine(r.waiting.line)}` : r.waiting ? ` WAITING ON A ${r.waiting.kind === 'limit' ? 'USAGE LIMIT' : 'PROMPT'}: ${r.waiting.line}` : '';
+    const flag = r.waiting ? waitsAt : held ? ` HELD: ${held}` : line !== null ? line : isStale ? ' STALE' : waiting && r.minutes_silent > stale ? waitsOn : r.minutes_silent > stale && !['done', 'parked'].includes(r.phase) && !r.merge_sha && !r.not_started && backgroundWork(r.id, r.minutes_silent) ? ` WORKING IN THE BACKGROUND: ${backgroundWork(r.id, r.minutes_silent)}` : '';
     const shown = r.not_started && !held && !r.waiting ? '  [not started: no window or worktree]' : `  [${r.phase}${r.task ? ` ${r.task}` : ''}, ${r.minutes_silent}m${flag}]`;
     // suspended while it waits (suspend_idle_minutes): its agent is down on purpose
     const asleep = r.phase && !r.merge_sha && !r.not_started && sessionSuspended(r.id) ? '  [suspended: a line sent to it resumes it]' : '';
@@ -29786,7 +29835,7 @@ function replyLatency(objects, lines, now, { budgetS, working = {} }) {
     const resolvedAt = (t.updates ?? []).filter((x) => x.status === 'resolved').map((x) => String(x.at)).sort().pop() ?? '';
     ts.forEach((u, i) => {
       if (u.created_by !== 'owner' || ts[i - 1]?.created_by === 'owner' || at(u.created_at) < since) return;
-      const later = ts.slice(i + 1).filter((x) => x.created_by !== 'owner');
+      const later = ts.slice(i + 1).filter((x) => x.created_by !== 'owner' && !isSessionNotice(x));
       const w = working[id];
       const mark = !later.length && isObj(w) && typeof w.at === 'string' && w.at >= u.created_at ? w.at : null;
       const first = later[0]?.created_at ?? mark;
@@ -29820,7 +29869,7 @@ function replyLatency(objects, lines, now, { budgetS, working = {} }) {
     });
   }
   const supTurn = new Map();
-  for (const ts of turns.values()) for (const u of ts) if (u.created_by === 'supervisor') (supTurn.get(u.thread) ?? supTurn.set(u.thread, []).get(u.thread)).push(u.created_at);
+  for (const ts of turns.values()) for (const u of ts) if (u.created_by === 'supervisor' && !isSessionNotice(u)) (supTurn.get(u.thread) ?? supTurn.set(u.thread, []).get(u.thread)).push(u.created_at);
   // a hand-off is settled by the supervisor's re alone (handledMessages, ruling a-20261123-051656528):
   // another session's line naming it settles nothing
   const reOf = new Map();
@@ -30296,7 +30345,9 @@ function collectMetrics(since, reviewsSince = 0) {
   for (const id of ts.keys()) {
     const w = workerState(id);
     const wait = paneWaiting(id);
-    if (wait) add('high', 'blocked-prompt', id, wait.kind === 'limit' ? `a usage-limit banner in its pane: "${wait.line}"` : `waiting on a prompt in its pane: "${wait.line}"`, `look (tmux select-window -t '${tmuxTarget(id)}') and clear it (supervisor.md §11); a permission prompt a worker should never see means agent_command or its deny rules need a fix, and a folder-trust dialog that agent_trust_command could pre-trust the worktree`);
+    // another account's dialog (kit-1486): its own finding, nothing answers it
+    if (wait?.kind === 'account') add('high', 'other-account', id, `stopped at Claude Code's "This session belongs to another account" dialog: "${wait.line}"`, `nothing answers it (an account choice no agent makes): accounts-tick starts it fresh on its worktree once cswap's active account has settled and has room, within the restart caps (restart-gave-up says when they are spent); otherwise, by hand: worker ${id} --end --reason "<why>", then worker ${id}`);
+    else if (wait) add('high', 'blocked-prompt', id, wait.kind === 'limit' ? `a usage-limit banner in its pane: "${wait.line}"` : `waiting on a prompt in its pane: "${wait.line}"`, `look (tmux select-window -t '${tmuxTarget(id)}') and clear it (supervisor.md §11); a permission prompt a worker should never see means agent_command or its deny rules need a fix, and a folder-trust dialog that agent_trust_command could pre-trust the worktree`);
     // held on purpose, or a launch stopped before it ran (stoppedLaunch), is not stale either.
     // waiting is not stale: an open owner question that blocks the ticket, or the worker's own
     // request to the supervisor still unanswered (the unanswered-message finding covers that)
@@ -30304,13 +30355,14 @@ function collectMetrics(since, reviewsSince = 0) {
     const waitingOnSupervisor = openMsgs.some((m) => m.created_by === id);
     const exited = activeWorker(id) ? agentExited(id) : null;
     if (exited) add('high', 'agent-exited', id, exited.replace(/; resume it first$/, ''), `resume it: worker ${id} --resume (supervisor.md, recovery)`);
-    else if (activeWorker(id) && !inLine.has(id) && !['awaiting-word', 'blocked'].includes(w.phase) && !waitingOnOwner && !waitingOnSupervisor && w.minutes_silent > settings.stale_after_minutes && !isHeld(ts.get(id)) && !stoppedLaunch(id) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id))) && !backgroundWork(id, w.minutes_silent, settings) && !endedSinceLaunch(id)) add('high', 'stale-worker', id, ...(windowGone(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}) and ${sessionSuspended(id) ? 'it is suspended with no line held to wake it' : 'its tmux window is gone'}`, `resume it: worker ${id} --resume (supervisor.md, recovery)`] : [...(idleOnApiError(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), stopped on an API or network error`, `nudge it: send ${id} "the network dropped; carry on from where you were"`] : idleWithShell(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), idle at its prompt with a background shell still running${pastBackgroundCap(w.minutes_silent, settings) ? ` past background_work_max_hours (${backgroundWorkHours(settings)} h): a hung command, or a result it lost` : ' and nothing under it using CPU'}`, `nudge it: send ${id} "check your background shell's result and carry on" (an agent can lose the result across a compaction)`] : [`silent for ${w.minutes_silent} min (phase ${w.phase})`, 'check its pane; resume it (supervisor.md, recovery)'])]));
+    else if (activeWorker(id) && wait?.kind !== 'account' && !inLine.has(id) && !['awaiting-word', 'blocked'].includes(w.phase) && !waitingOnOwner && !waitingOnSupervisor && w.minutes_silent > settings.stale_after_minutes && !isHeld(ts.get(id)) && !stoppedLaunch(id) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id))) && !backgroundWork(id, w.minutes_silent, settings) && !endedSinceLaunch(id)) add('high', 'stale-worker', id, ...(windowGone(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}) and ${sessionSuspended(id) ? 'it is suspended with no line held to wake it' : 'its tmux window is gone'}`, `resume it: worker ${id} --resume (supervisor.md, recovery)`] : [...(idleOnApiError(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), stopped on an API or network error`, `nudge it: send ${id} "the network dropped; carry on from where you were"`] : idleWithShell(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), idle at its prompt with a background shell still running${pastBackgroundCap(w.minutes_silent, settings) ? ` past background_work_max_hours (${backgroundWorkHours(settings)} h): a hung command, or a result it lost` : ' and nothing under it using CPU'}`, `nudge it: send ${id} "check your background shell's result and carry on" (an agent can lose the result across a compaction)`] : [`silent for ${w.minutes_silent} min (phase ${w.phase})`, 'check its pane; resume it (supervisor.md, recovery)'])]));
   }
   for (const p of planners()) {
     const who = `plan-${p.feature}`;
     // a planner parked by a drain stopped on purpose: not gone, exited or stale
     if (p.parked) continue;
-    if (p.waiting) add('high', 'blocked-prompt', who, p.waiting.kind === 'limit' ? `a usage-limit banner in its pane: "${p.waiting.line}"` : `waiting on a prompt in its pane: "${p.waiting.line}"`, `look (tmux select-window -t '${tmuxTarget(who)}') and clear it (supervisor.md §11); a folder-trust dialog means agent_trust_command could pre-trust the worktree`);
+    if (p.waiting?.kind === 'account') add('high', 'other-account', who, `stopped at Claude Code's "This session belongs to another account" dialog: "${p.waiting.line}"`, `nothing answers it (an account choice no agent makes): accounts-tick starts it fresh on its worktree once cswap's active account has settled and has room, within the restart caps (restart-gave-up says when they are spent); otherwise, by hand: planner ${p.feature} --end --reason "<why>", then planner ${p.feature}`);
+    else if (p.waiting) add('high', 'blocked-prompt', who, p.waiting.kind === 'limit' ? `a usage-limit banner in its pane: "${p.waiting.line}"` : `waiting on a prompt in its pane: "${p.waiting.line}"`, `look (tmux select-window -t '${tmuxTarget(who)}') and clear it (supervisor.md §11); a folder-trust dialog means agent_trust_command could pre-trust the worktree`);
     const down = plannerDown(p)?.kind;
     if (down === 'agent-exited') add('high', 'agent-exited', who, p.problem.replace(/; resume it first$/, ''), `resume it: planner ${p.feature} --resume (supervisor.md §11)`);
     else if (down === 'planner-gone') add('medium', 'planner-gone', who, `plan/${p.feature} isn't on main and its window is gone (${p.problem})`, `resume it (planner ${p.feature} --resume) or, if the plan was dropped, delete the branch`);
@@ -32772,7 +32824,7 @@ function ticketMoves() {
       // silent past stale_after_minutes (stale-worker's rule): a root that is stuck, not one in line
       // (background work of its own, up to background_work_max_hours, is working: backgroundWork)
       if (phase in PHASE_WORDS && !notStarted && w.minutes_silent > (s.stale_after_minutes ?? SETTINGS_DEFAULTS.stale_after_minutes) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id))) && !backgroundWork(id, w.minutes_silent, s)) stale.add(id);
-      if (phase in PHASE_WORDS && !notStarted) return at({ move: phase === 'final-review' ? 'final-review' : phase, words: PHASE_WORDS[phase], holder: 'worker', since: run, covered_by: [...['stale-worker', 'agent-exited', 'blocked-prompt'].map((kind) => ({ kind, subject: id })), ...stuck] }); // T8
+      if (phase in PHASE_WORDS && !notStarted) return at({ move: phase === 'final-review' ? 'final-review' : phase, words: PHASE_WORDS[phase], holder: 'worker', since: run, covered_by: [...['stale-worker', 'agent-exited', 'blocked-prompt', 'other-account'].map((kind) => ({ kind, subject: id })), ...stuck] }); // T8
       if ((notStarted || phase === 'blocked') && depOpen) {
         const since = isoOf(readySince(t));
         const open = openDeps(t);
@@ -32902,7 +32954,7 @@ function plannerMove(p) {
   const down = plannerDown(p);
   if (down?.kind === 'stale-planner') return at({ move: 'wake-planner', words: `Wake the planner (${down.why})`, holder: 'supervisor', since: seen, command: `send ${by} "…"` }); // P4b, idle at its prompt
   if (down?.sessionUp) return at({ move: 'resume-planner', words: `Resume the planner (${down.why})`, holder: 'supervisor', since: seen, command: `planner ${p.feature} --resume` }); // P4b
-  return at({ move: 'planning', words: 'Planning', holder: 'planner', since: seen, covered_by: ['stale-planner', 'planner-gone', 'agent-exited', 'blocked-prompt'].map((kind) => ({ kind, subject: by })) }); // P4
+  return at({ move: 'planning', words: 'Planning', holder: 'planner', since: seen, covered_by: ['stale-planner', 'planner-gone', 'agent-exited', 'blocked-prompt', 'other-account'].map((kind) => ({ kind, subject: by })) }); // P4
 }
 // The move whose subject is this one ("goal:<g-id>", …), or null.
 function nextMoveOf(subject) {
@@ -35534,13 +35586,58 @@ function claimRestart(name, budget, now = Date.now()) {
     });
   } catch { return null; }
 }
+// The Claude account each session's conversation began under (kit-1486): Claude Code won't continue
+// a conversation begun under another account without an account choice (its "This session belongs
+// to another account" dialog), which no agent makes. So the tick starts such a session fresh rather
+// than resume it. One file a session in run/session-account/, written by every fresh launch;
+// machine-local, like accounts.json. Unknown (no file, no cswap) is never "differs".
+const launchAccount = {
+  // arrows, so nothing here runs while the module loads (the split's load-time rule); run/ knows the folder by name
+  dir: () => path.join(runDir, 'session-account'),
+  file: (name) => path.join(launchAccount.dir(), `${name}.json`),
+  of: (name) => {
+    try { const o = JSON.parse(readText(launchAccount.file(name)) ?? 'null'); return o && typeof o === 'object' && typeof o.account === 'string' && o.account ? o.account : null; } catch { return null; }
+  },
+  differs: (name, active) => {
+    if (typeof active !== 'string' || !active) return false;
+    const was = launchAccount.of(name);
+    return !!was && was !== active;
+  },
+  // Claude Code's login-changed stop as the pane's last word, with nothing typed: loginChangedStop's
+  // own guards, less its typing lock and the owner's floor, which guard a typed prompt (nothing is
+  // typed for a fresh start); its own copy of loginChangedStop's stopHead
+  loginStopped: (raw) => {
+    const stopHead = /^\s*(?:[⎿⏺●■✖!]\s*)?Automatic continue stopped · your login changed\b/;
+    const at = raw.findLastIndex((l) => !PANE_CODE.test(l.trim()) && stopHead.test(l));
+    if (at === -1) return false;
+    const below = raw.slice(at + 1).map((l) => l.trim());
+    if (below.some((l) => /^[⏺●⎿]/.test(l))) return false;
+    // its input read as loginChangedStop reads it: any draft, the kit's own prompt included, isn't empty
+    if (below.map((l) => INPUT_LINE.exec(l)).filter(Boolean).pop()?.[1]) return false;
+    const [, promptRe] = PANE_WAITS.find(([k]) => k === 'prompt');
+    return !raw.map((l) => l.trim()).some((l) => PANE_BUSY.test(l) || promptRe.test(l) || PANE_TRUST.test(l) || /Enter to confirm/.test(l) || LIMIT_MENU.test(l));
+  },
+  // written by temp file and rename; null removes it (a fresh launch with no account known)
+  note: (name, account) => {
+    const f = launchAccount.file(name);
+    try {
+      if (!account) { fs.rmSync(f, { force: true }); return; }
+      fs.mkdirSync(launchAccount.dir(), { recursive: true });
+      fs.writeFileSync(`${f}.${process.pid}`, JSON.stringify({ account, at: new Date().toISOString() }));
+      fs.renameSync(`${f}.${process.pid}`, f);
+    } catch (e) { warn(`the account record of ${name}: ${e?.message ?? e}`); }
+  },
+};
+
 // `worker|planner <id> --resume <flag>` (or `responder --resume`, with no flag), as the supervisor, but not from its pane: rememberSupervisorPane
 // needs both markers, and TMUX stays so the child talks to this tmux server. Its worktree_setup is
 // given DEVTEAM_SETUP_DEADLINE, 5 s before the child's own SIGKILL, or the one this process was
 // given if that is still ahead and earlier (one handed down is never moved later; a past one is ignored).
-function relaunchChild(launch, flag, budget) {
+function relaunchChild(launch, flag, budget, extra = {}) {
   const env = { ...process.env, DEVTEAM_ROLE: 'supervisor' };
-  for (const k of ['TMUX_PANE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE']) delete env[k];
+  for (const k of ['TMUX_PANE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_ACCOUNT_NOW', 'DEVTEAM_FRESH_WHY']) delete env[k];
+  // what the tick tells the child (kit-1486: the account now, why it starts fresh)
+  for (const [k, v] of Object.entries(extra)) if (v != null && v !== '') env[k] = String(v);
   const now = Date.now();
   const own = process.env.DEVTEAM_SETUP_DEADLINE ? Number(process.env.DEVTEAM_SETUP_DEADLINE) : NaN;
   const mine = now + budget - 5000;
@@ -35593,9 +35690,33 @@ function loginChangedStop(target, name, budget, ours) {
 // would, in a fresh process on the active account, continuing the same conversation. makeSession
 // replaces the old process itself, after everything that can refuse, and no key is sent to it.
 // (A session stopped by a login change is another matter: loginChangedStop, above.)
-function restartPane(name, launch, budget) {
+function restartPane(name, launch, budget, active) {
   const { target, problem } = resolvePane(tmuxTarget(name));
   if (problem || !target) return null;
+  // kit-1486: a session at Claude Code's other-account dialog, or one whose conversation began under
+  // another account (launchAccount) stopped at its limit or by a login change, is started fresh on
+  // its worktree: resumed or prompted, it would only meet that dialog, which no agent answers.
+  // One pane, no person at it, and the kit's own launch; nothing is typed, and the caps are shared.
+  let fresh = null;
+  if ((sh('tmux', ['list-panes', '-t', target, '-F', '#{pane_id}']) ?? '').split('\n').filter(Boolean).length === 1 && !clientActiveOn(target)) {
+    const bottom = paneBottom(target);
+    if (otherAccountDialog(bottom)) fresh = 'dialog';
+    else if (launchAccount.differs(name, active) && (paneStoppedAtLimit(target) || launchAccount.loginStopped(bottom))) fresh = 'began-under';
+    if (fresh && !launchedByKit(target, name, launch[0])) fresh = null;
+  }
+  if (fresh) {
+    const now = Date.now();
+    const verdict = claimRestart(name, budget, now);
+    if (verdict !== 'go') return verdict;
+    const r = relaunchChild(launch, ['--replace-agent', '--fresh'], budget, { DEVTEAM_ACCOUNT_NOW: active, DEVTEAM_FRESH_WHY: fresh });
+    if (r.status === setupSlots.SLOT_WAIT) { releaseRestart(name, now); return 'slot-held'; }
+    const ok = r.status === 0;
+    const why = (r.stderr || r.error?.message || `exit ${r.status}`).trim().slice(0, 200);
+    const was = fresh === 'dialog' ? "stopped at Claude Code's other-account dialog" : 'whose conversation began under another account';
+    appendLog({ type: 'observation', source: 'pane', kind: 'other-account-restarted', subject: name, detail: ok ? `a session ${was} was started fresh on its worktree, unanswered` : `a session ${was} could not be started fresh: ${why}`, detector: 'pane', source_key: `other-account-restarted ${name} ${now}` });
+    if (!ok) out(`could not start ${name} fresh: ${why}`);
+    return ok ? `fresh-${fresh}` : 'failed';
+  }
   // the stop can sit under an old limit banner: it is the newer state, so a prompt, not a relaunch
   const login = loginChangedStop(target, name, budget, () => launchedByKit(target, name, launch[0]));
   if (login !== false) return login;
@@ -35699,13 +35820,15 @@ function hasWorktreeSetup(name, [role]) {
 // Bring one back in a new window: 'relaunched', 'failed', 'gave-up', 'slot-held' (its setup found no
 // slot before the deadline: the attempt given back, tried next tick), or null when not due. --if-gone
 // refuses if the window has appeared meanwhile, which is not a failure: someone else got there first.
-function relaunchGone(name, launch, budget) {
+// fresh (kit-1486): its conversation began under another account than active (the tick read
+// launchAccount before the call), so it starts fresh with agent_command, never resumed onto the dialog
+function relaunchGone(name, launch, budget, active = null, fresh = false) {
   const now = Date.now();
   const verdict = claimRestart(name, budget, now);
   if (verdict !== 'go') return verdict;
   // before the child: its own "resumed …" act would read as a newer launch
   const launchedAt = lastLaunches().get(name)?.at;
-  const r = relaunchChild(launch, '--if-gone', budget);
+  const r = fresh ? relaunchChild(launch, ['--if-gone', '--fresh'], budget, { DEVTEAM_ACCOUNT_NOW: active, DEVTEAM_FRESH_WHY: 'began-under' }) : relaunchChild(launch, '--if-gone', budget);
   if (r.status === IF_GONE_LEFT) return 'left';
   if (r.status === setupSlots.SLOT_WAIT) { releaseRestart(name, now); return 'slot-held'; }
   const ok = r.status === 0;
@@ -35714,7 +35837,7 @@ function relaunchGone(name, launch, budget) {
   const down = fleetDownAt(Number.isFinite(launchedAt) ? new Date(launchedAt).toISOString() : null, Date.now());
   const iso = (t) => new Date(t).toISOString();
   const clause = down.unknown ? `; the fleet's down time is unknown: ${down.unknown}` : `; down ${down.seconds} s: from the last log line before this machine started (${iso(down.last)}) to the first after it (${iso(down.first)}); the machine started at ${iso(down.started)}, by ${down.by}`;
-  appendLog({ type: 'observation', source: 'pane', kind: 'session-relaunched', subject: name, detail: `${ok ? 'a session whose window was gone after the machine stopped was relaunched' : `a session whose window was gone could not be relaunched: ${why}`}${clause}`, detector: 'pane', source_key: `session-relaunched ${name} ${now}`, ...(down.unknown ? {} : { measure: { value: down.seconds, unit: 's' } }) });
+  appendLog({ type: 'observation', source: 'pane', kind: 'session-relaunched', subject: name, detail: `${ok ? `a session whose window was gone after the machine stopped was relaunched${fresh ? '; started fresh: its conversation began under another account' : ''}` : `a session whose window was gone could not be relaunched: ${why}`}${clause}`, detector: 'pane', source_key: `session-relaunched ${name} ${now}`, ...(down.unknown ? {} : { measure: { value: down.seconds, unit: 's' } }) });
   if (!ok) out(`could not relaunch ${name}: ${why}`);
   return ok ? 'relaunched' : 'failed';
 }
@@ -35870,7 +35993,7 @@ function suspendable(name, role, idleMs, now = Date.now()) {
   if ((sh('tmux', ['list-windows', '-t', `=${tmuxSession()}`, '-F', '#{window_id}']) ?? '').split('\n').filter(Boolean).length < 2) return null;
   if (clientActiveOn(target) || ownerLineOpen(target, { release: false }) || heldPending(suspendedHeldKey(name))) return null;
   if ((restartTimes(now)[name] ?? []).length >= RESTART_MAX - 1) return null;
-  if (!paneIdleAtPrompt(target) || paneAgentChildren(target) !== 0) return null;
+  if (!paneIdleAtPrompt(target) || paneAgentChildren(target) !== 0 || agentOwnWork(target)) return null;
   return { target, waits, idle_ms: idle };
 }
 // Suspend one: under its launch lock (no launch of it runs beside this) and its pane's typing lock
@@ -35884,7 +36007,7 @@ function suspendSession(name, role, { target, waits }, idleMs) {
         const idle = Date.now() - windowActivityMs(target);
         // a line the kit typed lately, even one the pane hasn't echoed yet, means it is spoken to:
         // its window stays, and the line with it
-        if (!(idle >= idleMs) || !(Date.now() - lastTypedMs(target) >= idleMs) || heldPending(suspendedHeldKey(name)) || !paneIdleAtPrompt(target) || paneAgentChildren(target) !== 0) return false;
+        if (!(idle >= idleMs) || !(Date.now() - lastTypedMs(target) >= idleMs) || heldPending(suspendedHeldKey(name)) || !paneIdleAtPrompt(target) || paneAgentChildren(target) !== 0 || agentOwnWork(target)) return false;
         // one already suspended whose window would not close gets no second line, only the close
         if (!sessionSuspended(name)) appendLog({ type: 'act', class: 'worker-slots', what: `suspended ${role} ${name}: idle at its prompt for ${Math.round(idle / 60000)} min, waiting on ${waits}; a line sent to it resumes it`, refs: [role === 'worker' ? name : `plan/${name.slice('plan-'.length)}`], reversible: true }, 'supervisor');
         return !!tmux(['kill-window', '-t', tmuxTarget(name)]);
@@ -35952,11 +36075,12 @@ function wakeVerdict(name, launch, s = loadSettings()) {
 // report.why), 'gave-up', 'slot-held', 'left' (its window is there after all: someone resumed it
 // first), or null when not due. Its "resumed …" act is the record, and ends the suspend
 // (sessionSuspended); one woken with --force says so in that act.
-function wakeSuspended(name, launch, budget, force = false, report = {}) {
+function wakeSuspended(name, launch, budget, force = false, report = {}, active = null, fresh = false) {
   const now = Date.now();
   const verdict = claimRestart(name, budget, now);
   if (verdict !== 'go') return verdict;
-  const r = relaunchChild(launch, force ? ['--if-gone', '--force'] : '--if-gone', budget);
+  // fresh (kit-1486): as relaunchGone's
+  const r = relaunchChild(launch, ['--if-gone', ...(force ? ['--force'] : []), ...(fresh ? ['--fresh'] : [])], budget, fresh ? { DEVTEAM_ACCOUNT_NOW: active, DEVTEAM_FRESH_WHY: 'began-under' } : {});
   if (r.status === IF_GONE_LEFT) { releaseRestart(name, now); return 'left'; }
   if (r.status === setupSlots.SLOT_WAIT) { releaseRestart(name, now); return 'slot-held'; }
   if (r.status !== 0) {
@@ -36313,7 +36437,57 @@ function stdioServer(pid) {
 // kit-1261), read as suspend reads them (paneIdleAtPrompt's PANE_SHELL, paneAgentChildren). Not
 // counted for sure is not idle.
 function agentOwnWork(target) {
-  if (paneScreen(target).some((l) => PANE_SHELL.test(l.trim()))) return 'its pane shows a background shell running';
+  const screen = paneScreen(target);
+  if (screen.some((l) => PANE_SHELL.test(l.trim()))) return 'its pane shows a background shell running';
+  // kit-1273: Claude Code's background subagents run inside its own process, with no child while they
+  // wait on the API. Its screen says so once its turn is over ("✻ Waiting for 1 background agent to
+  // finish"), and its records do: ~/.claude/sessions/<pid>.json (its session id and folder, trusted only
+  // when its procStart is this process's), then that session's subagents/agent-<id>.meta.json, one
+  // running while its meta has no finished, its transcript written since the session started and not
+  // ending on a stop (TaskStop leaves the meta unfinished). Codex, OpenCode, or no record: nothing more
+  // is read, and the answer is as before.
+  if (screen.some((l) => /^\W*Waiting for \d+ background agents? to finish\b/.test(l.trim()))) return 'its pane shows a background agent running';
+  const subagents = (() => {
+    try {
+      if (process.platform !== 'linux') return 0;
+      let pid = Number(sh('tmux', ['display-message', '-p', '-t', target, '#{pane_pid}']));
+      if (!Number.isInteger(pid) || pid <= 1) return 0;
+      let args = processInfo(pid)?.args ?? [];
+      if (SHELLS.has(path.basename(args[0] ?? '').replace(/^-/, ''))) {
+        const kids = (sh('pgrep', ['-P', String(pid)]) ?? '').split('\n').filter(Boolean);
+        if (kids.length !== 1) return 0;
+        pid = Number(kids[0]);
+        args = processInfo(pid)?.args ?? [];
+      }
+      if (args.slice(0, 2).some((a) => /(?:^|\/)(codex|opencode)(?:\.[cm]?js)?$/.test(a))) return 0;
+      // its records are under the config folder the agent itself was started with: its CLAUDE_CONFIG_DIR,
+      // else its HOME's .claude; an environment that can't be read leaves the kit's own
+      const envs = processInfo(pid)?.env ?? [];
+      const own = (k) => envs.find((e) => e.startsWith(`${k}=`))?.slice(k.length + 1);
+      const cfg = own('CLAUDE_CONFIG_DIR') || (envs.length ? path.join(own('HOME') || os.homedir(), '.claude') : process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'));
+      const rec = readJson(path.join(cfg, 'sessions', `${pid}.json`));
+      const start = processStart(pid);
+      if (rec?.pid !== pid || !start || String(rec.procStart) !== String(start) || !/^[\w-]+$/.test(String(rec.sessionId)) || typeof rec.cwd !== 'string' || !Number.isFinite(rec.startedAt)) return 0;
+      const dir = path.join(cfg, 'projects', rec.cwd.replace(/[^a-zA-Z0-9]/g, '-'), rec.sessionId, 'subagents');
+      let n = 0;
+      for (const f of fs.readdirSync(dir).filter((x) => /^agent-[\w-]+\.meta\.json$/.test(x))) {
+        try {
+          if (readJson(path.join(dir, f))?.finished === true) continue;
+          const file = path.join(dir, f.replace(/\.meta\.json$/, '.jsonl'));
+          const fd = fs.openSync(file, 'r');
+          let tail;
+          try { const st = fs.fstatSync(fd); if (!(st.mtimeMs >= rec.startedAt)) continue; const len = Math.min(st.size, 4096); const b = Buffer.alloc(len); tail = b.toString('utf8', 0, fs.readSync(fd, b, 0, len, st.size - len)); } finally { fs.closeSync(fd); }
+          const last = tail.split('\n').filter((l) => l.trim()).pop() ?? '';
+          let stopped = false;
+          // a stop between tool calls or during one: "[Request interrupted by user]", "… for tool use]"
+          try { const o = JSON.parse(last); const c = o.message?.content; stopped = o.type === 'user' && (typeof c === 'string' ? [c] : Array.isArray(c) ? c.map((x) => x?.text) : []).some((x) => typeof x === 'string' && x.startsWith('[Request interrupted by user')); } catch {}
+          if (!stopped) n++;
+        } catch {}
+      }
+      return n;
+    } catch { return 0; }
+  })();
+  if (subagents) return `its agent still runs ${subagents} background agent${subagents === 1 ? '' : 's'}`;
   const kids = paneAgentChildren(target, { pids: true });
   if (kids === null) return `could not count the processes its agent runs in ${target}`;
   const servers = kids.map(stdioServer);
@@ -41766,6 +41940,8 @@ function cmdAccountsTick() {
   let supervisorRefused = null;
   // sessions sent a prompt after a login change (loginChangedStop), not restarted: in resumed too
   const continued = new Set();
+  // started fresh at another account's dialog, or begun under another account (kit-1486): name to why
+  const freshWhy = new Map();
   // only the kit's own sessions, and only those it would launch now: a held one stays as it is
   const launchOf = (name) => (name.startsWith('plan-') ? ['planner', name.slice('plan-'.length)] : tickets().has(name) ? ['worker', name] : null);
   // a ticket's held field holds it too: nothing runs for a held ticket
@@ -41819,15 +41995,17 @@ function cmdAccountsTick() {
         for (const { name } of ourWindows(tmuxSession())) {
           const launch = launchOf(name);
           if (!launch || held(name)) continue;
-          const did = restartPane(name, launch, budget());
+          const did = restartPane(name, launch, budget(), state.active);
           if (did === 'gave-up') state.restart_gave_up.push(name);
           else if (did === 'slot-held') state.slot_held += 1;
           else if (did) tries += 1;
-          if (did === 'restarted' || did === 'continued') state.resumed.push(name);
+          // a fresh start is booked as a restart: no held line is flushed into it while it comes up
+          if (did === 'fresh-dialog' || did === 'fresh-began-under') freshWhy.set(name, did === 'fresh-dialog' ? "it was stopped at another account's dialog" : 'its conversation began under another account');
+          if (did === 'restarted' || did === 'continued' || freshWhy.has(name)) state.resumed.push(name);
           if (did === 'continued') continued.add(name);
         }
       }
-      for (const w of state.resumed) out(continued.has(w) ? `continued ${w}: its login changed while it was stopped` : `restarted ${w}: it had stopped at a usage limit`);
+      for (const w of state.resumed) out(freshWhy.has(w) ? `started ${w} fresh: ${freshWhy.get(w)}` : continued.has(w) ? `continued ${w}: its login changed while it was stopped` : `restarted ${w}: it had stopped at a usage limit`);
     }
   }
   // After a dead machine, with or without cswap. Not onto an account known to be full: the session
@@ -41873,12 +42051,14 @@ function cmdAccountsTick() {
       const full = memoryFull(settings);
       const could = full ? budget(3) : 0;
       if (full) said = full;
-      const did = relaunchGone(name, launch, full ? 0 : budget(3, tries && tries < 3 && hasWorktreeSetup(name, launch) ? RESTART_CHILD_MS : RESTART_MIN_MS));
+      // read before the child, which rewrites the record (kit-1486)
+      const fresh = launchAccount.differs(name, state.active);
+      const did = relaunchGone(name, launch, full ? 0 : budget(3, tries && tries < 3 && hasWorktreeSetup(name, launch) ? RESTART_CHILD_MS : RESTART_MIN_MS), state.active, fresh);
       if (did === 'gave-up') state.restart_gave_up.push(name);
       else if (did === 'slot-held') state.slot_held += 1;
       else if (did) tries += 1;
       else if (could) state.memory_held += 1;
-      if (did === 'relaunched') { state.relaunched.push(name); out(`relaunched ${name}: its window was gone`); }
+      if (did === 'relaunched') { state.relaunched.push(name); out(`relaunched ${name}: its window was gone${fresh ? '; started fresh: its conversation began under another account' : ''}`); }
     }
     if (state.memory_held && state.memory_held !== before?.memory_held) out(`${plural(state.memory_held, 'gone session')} wait${state.memory_held === 1 ? 's' : ''} for room to relaunch: ${said.words}`);
   }
@@ -41905,14 +42085,15 @@ function cmdAccountsTick() {
       if (dropLiftedParkRulings(name, launch) && !heldPending(suspendedHeldKey(name))) continue;
       const v = wakeVerdict(name, launch, settings);
       const report = {};
-      const did = v.wait ? null : wakeSuspended(name, launch, budget(3, tries && tries < 3 && hasWorktreeSetup(name, launch) ? RESTART_CHILD_MS : RESTART_MIN_MS), v.force, report);
+      const fresh = launchAccount.differs(name, state.active);
+      const did = v.wait ? null : wakeSuspended(name, launch, budget(3, tries && tries < 3 && hasWorktreeSetup(name, launch) ? RESTART_CHILD_MS : RESTART_MIN_MS), v.force, report, state.active, fresh);
       if (v.wait) state.wake_waiting += 1;
       if (did === 'gave-up') state.restart_gave_up.push(name);
       else if (did === 'slot-held') state.slot_held += 1;
       else if (did && did !== 'left') tries += 1;
       if (did === 'failed') state.wake_refused[name] = report.why;
       else if (!['woken', 'left'].includes(did) && typeof refusedBefore[name] === 'string') state.wake_refused[name] = refusedBefore[name];
-      if (did === 'woken') { woken.push(name); out(`resumed ${name}: it was suspended and a line is held for it${v.force ? ', the park ruling its hold sent it (--force)' : ''}`); }
+      if (did === 'woken') { woken.push(name); out(`resumed ${name}: it was suspended and a line is held for it${v.force ? ', the park ruling its hold sent it (--force)' : ''}${fresh ? '; started fresh: its conversation began under another account' : ''}`); }
     }
     if (state.wake_waiting && state.wake_waiting !== before?.wake_waiting) out(`${plural(state.wake_waiting, 'suspended session')} with a line held wait${state.wake_waiting === 1 ? 's' : ''} to be resumed`);
   }
@@ -45312,6 +45493,9 @@ async function cmdDashboard() {
   // viewer: 1 says this kit has /view/ and /artifact/tree/: the gateway's owner wrapper waits for it (spec §8).
   // grant_mark: 1 says it records a computer's mark on a thread post (kit-74): the gateway forwards a
   // grant's thread-new and thread-say only to a dashboard that says so (kit-1238).
+  // turn_route: 1 says it checks the route in the owner's turn's signature (IT-2, route:thread-say and
+  // so on): the gateway binds the route only for a dashboard that says so or is on v0.119.0 or later,
+  // and signs the v1 bytes for an older one. Its check (cmdThread's turnProof) always wants the route.
   let hello = null;
   let kit = null;
   // the kit's version as this process started on it, from its first hello: the restart's "from"
@@ -45339,7 +45523,7 @@ async function cmdDashboard() {
   // in a second (kit-223). Anything that isn't a number of at least 0 is the default.
   const HELLO_MS = ((n) => (process.env.DEVTEAM_HELLO_MS?.trim() && Number.isFinite(n) && n >= 0 ? n : 30000))(Number(process.env.DEVTEAM_HELLO_MS));
   every(refreshHello, HELLO_MS);
-  const helloBody = () => JSON.stringify({ devteam: 1, root: fs.realpathSync(mainRoot), name: loadSettings().project ?? path.basename(mainRoot), port, kit, viewer: 1, grant_mark: 1, inbox: hello?.inbox ?? null, prompts: hello?.prompts ?? null, threads: hello?.threads ?? null, fleet: hello?.fleet ?? null, ...(hello?.alert ? { alert: hello.alert } : {}), ...(hello?.box_alert ? { box_alert: hello.box_alert } : {}), pulse: hello?.pulse ?? null, previews: readPreviews().slice(0, PREVIEW_MAX).map((r) => previewHelloRow(r, previewUp.get(r.name) ?? null)), ...presence.present() });
+  const helloBody = () => JSON.stringify({ devteam: 1, root: fs.realpathSync(mainRoot), name: loadSettings().project ?? path.basename(mainRoot), port, kit, viewer: 1, grant_mark: 1, turn_route: 1, inbox: hello?.inbox ?? null, prompts: hello?.prompts ?? null, threads: hello?.threads ?? null, fleet: hello?.fleet ?? null, ...(hello?.alert ? { alert: hello.alert } : {}), ...(hello?.box_alert ? { box_alert: hello.box_alert } : {}), pulse: hello?.pulse ?? null, previews: readPreviews().slice(0, PREVIEW_MAX).map((r) => previewHelloRow(r, previewUp.get(r.name) ?? null)), ...presence.present() });
   // Previews: the tick's probes feed hello and the Library, one run at a time so a tmux that has
   // stalled never stacks them up. A file in run/previews that isn't a preview is named once.
   const previewsNamedBad = new Set();
@@ -46775,7 +46959,7 @@ function settledByLanding(m, objects = null) {
     const log = objects ?? readLog().objects;
     if (settledByLanding.log !== log) {
       const last = new Map();
-      for (const u of log.values()) if (u.type === 'turn' && u.created_by === 'supervisor' && typeof u.thread === 'string' && !(last.get(u.thread) >= u.created_at)) last.set(u.thread, u.created_at);
+      for (const u of log.values()) if (u.type === 'turn' && u.created_by === 'supervisor' && !isSessionNotice(u) && typeof u.thread === 'string' && !(last.get(u.thread) >= u.created_at)) last.set(u.thread, u.created_at);
       Object.assign(settledByLanding, { log, last });
     }
     return (settledByLanding.last.get(m.thread) ?? '') > m.created_at;
@@ -47737,6 +47921,16 @@ function makeSession(role) {
   // all, so it can never type into a live agent. Decided under the launch lock below.
   const ifGone = !!flags['if-gone'] && !!flags.resume;
   if (flags['if-gone'] && !flags.resume) die('--if-gone goes with --resume');
+  // accounts-tick's fresh start of a session it can't resume (kit-1486): at Claude Code's
+  // other-account dialog, or begun under another account; its why in DEVTEAM_FRESH_WHY
+  const freshStart = !!flags.fresh;
+  if (freshStart && !replaceAgent && !ifGone) die('--fresh goes with --replace-agent or --if-gone');
+  const freshAtDialog = freshStart && process.env.DEVTEAM_FRESH_WHY === 'dialog';
+  // read once and taken out of this process's env: a tmux server this launch starts (a dead
+  // machine's relaunch) would keep them for every window, and each later launch would record them
+  const accountNow = process.env.DEVTEAM_ACCOUNT_NOW || null;
+  delete process.env.DEVTEAM_ACCOUNT_NOW;
+  delete process.env.DEVTEAM_FRESH_WHY;
   const id = positional[0] ?? die(`usage: ${role} <${role === 'worker' ? 'ticket-id' : 'feature'}> [--resume] [--force]`);
   if (repoRoot !== mainRoot) die(`run this from the main checkout (${mainRoot})`);
   if (role === 'worker' && !tickets().has(id)) die(`no ticket ${id} (devteam.mjs ticket show ${id})`);
@@ -48037,6 +48231,8 @@ function makeSession(role) {
     warn(`no ${role} session to resume for ${name}: its worktree was just made here, so the agent has no earlier session in it (a new machine, or the worktree was removed); starting it fresh with agent_command${handoffFor(name) ? ' and its handoff note' : ''} instead`);
     resume = false;
   }
+  // a fresh start, after every refusal and setup of the resume it is part of
+  if (freshStart) resume = false;
   seedWorktree(wt, { repo: R, session: true });
   // the relaunch's deadline is the setup's alone: no tmux server, window or agent started below inherits it
   delete process.env.DEVTEAM_SETUP_DEADLINE;
@@ -48057,7 +48253,9 @@ function makeSession(role) {
   const text = `${promptFor(role, id, R)}${held ? ` ${idBlockText(held)}` : ''}`;
   const handoff = handoffBlock(name);
   const previews = previewsBlock(name);
-  fs.writeFileSync(promptFile, `${text}${handoff ? `\n\n${handoff}` : ''}${previews ? `\n\n${previews}` : ''}${links ? `\n\n${links}` : ''}${arts ? `\n\n${arts}` : ''}${knowledge ? `\n\n${knowledge}` : ''}\n`);
+  const thing = role === 'worker' ? 'ticket' : 'plan';
+  const freshNote = !freshStart ? null : `${freshAtDialog ? `Your last session on this ${thing} stopped at Claude Code's "This session belongs to another account" dialog, which no agent answers, so the kit ended it and started you fresh.` : `Your last session on this ${thing} began under another Claude account than the machine's now, which Claude Code won't continue without an account choice no agent makes, so the kit started you fresh.`} Your worktree, branch and records are as it left them: catch up from them, the log and your messages, and carry on.`;
+  fs.writeFileSync(promptFile, `${text}${handoff ? `\n\n${handoff}` : ''}${freshNote ? `\n\n${freshNote}` : ''}${previews ? `\n\n${previews}` : ''}${links ? `\n\n${links}` : ''}${arts ? `\n\n${arts}` : ''}${knowledge ? `\n\n${knowledge}` : ''}\n`);
   // One step under a lock per session, the look at the window through the act that records the
   // launch, so two launches of one session at the same moment can't both type into it: whichever
   // comes second finds the first's window and leaves it alone. withLock clears a lock older than
@@ -48093,7 +48291,15 @@ function makeSession(role) {
     const env = `export DEVTEAM_HOME=${shq(mainRoot)} DEVTEAM_RUN='${runDir}' DEVTEAM_ROLE='${role}' ${role === 'worker' ? `DEVTEAM_TICKET='${id}'` : `DEVTEAM_FEATURE='${id}'`}`;
     if (replaceAgent) {
       // worktree_setup can take minutes: the owner may have quit the agent and started something since
-      if (resolvePane(target).problem || !paneStoppedAtLimit(target)) refuse(`--replace-agent: ${shown} no longer shows a limit stop; left as it is`);
+      // a fresh start's stop: still the dialog, a limit stop or the login-changed stop (kit-1486)
+      const stillStopped = () => {
+        if (paneStoppedAtLimit(target)) return true;
+        if ((sh('tmux', ['list-panes', '-t', target, '-F', '#{pane_id}']) ?? '').split('\n').filter(Boolean).length !== 1 || clientActiveOn(target)) return false;
+        const bottom = paneBottom(target);
+        return !!otherAccountDialog(bottom) || launchAccount.loginStopped(bottom);
+      };
+      if (freshStart && (resolvePane(target).problem || !stillStopped())) refuse(`--replace-agent: ${shown} no longer shows the stop it was restarted for; left as it is`);
+      if (!freshStart && (resolvePane(target).problem || !paneStoppedAtLimit(target))) refuse(`--replace-agent: ${shown} no longer shows a limit stop; left as it is`);
       const failed = replacePaneProcess(target, wt);
       if (failed) refuse(failed);
     }
@@ -48124,7 +48330,9 @@ function makeSession(role) {
     if (role === 'worker' && !resume) appendLog({ type: 'phase', from: null, to: 'starting', note: `started in ${shown}` }, id);
     // a planner parked by a park is running again
     if (role === 'planner' && lastPhaseOf(name)?.to === 'parked') appendLog({ type: 'phase', from: 'parked', to: 'starting', note: `started in ${shown}` }, name);
-    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}${compact ? `, with a ${compact}-token compact window` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, compact_window: compactSet ? compact : undefined, for: autoFor }, 'supervisor');
+    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${freshStart ? `, started fresh: ${freshAtDialog ? "its conversation stopped at another account's dialog" : 'its conversation began under another account'}` : ''}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}${compact ? `, with a ${compact}-token compact window` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, compact_window: compactSet ? compact : undefined, for: autoFor }, 'supervisor');
+    // the account this conversation begins under (kit-1486): the tick's, else cswap's active one, else unknown
+    if (!resume) launchAccount.note(name, accountNow || accountsState()?.active || null);
     out(`${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown} at ${wt}${block ? `; ticket numbers ${padNN(block.from)}-${padNN(block.to)} reserved` : ''}`);
     });
   } catch (e) {
@@ -60595,6 +60803,11 @@ const logTurns = (threadId, objects = readLog().objects) => [...objects.values()
 // only what was routed to it (contract-1 F3).
 // Every "the owner said it" here is a line's writer (created_by), never its text.
 const answersTurn = (u, by) => by !== 'owner' && (by === 'supervisor' || (u.routed_to === 'session' ? by === u.routed_session : !u.routed_to ? !['ticket', 'planner'].includes(writerClass(by)) : by === u.routed_to));
+// A kit notice about a thread's session (threadSessionNotice: a start, a wait, a failed start). It is
+// written as the supervisor's but is no reply: it answers no owner turn (owedIn), settles no handoff
+// (settledByLanding), doesn't stand for the supervisor's answer (supervisorAnswered) and isn't a
+// first reply (replyLatency) (kit-1273)
+const isSessionNotice = (u) => u?.created_by === 'supervisor' && u?.no_ask === 'a notice';
 // The owner's turns still owed an answer, from a thread's turns (log lines, oldest first) and the
 // thread: an owner turn is answered by a turn in the thread at or after it (a tie answers) whose
 // writer answers it (answersTurn), and a resolve of the thread after it leaves it owed nothing, by
@@ -60602,7 +60815,7 @@ const answersTurn = (u, by) => by !== 'owner' && (by === 'supervisor' || (u.rout
 // threadView.waiting, thread list --waiting, thread-waiting and responder-overdue (kit-104).
 function owedIn(ts, thread) {
   const resolvedAt = (thread?.updates ?? []).filter((u) => u.status === 'resolved').map((u) => String(u.at)).sort().pop() ?? '';
-  return ts.filter((u) => u.created_by === 'owner' && String(u.created_at) > resolvedAt && !ts.some((w) => w.created_at >= u.created_at && answersTurn(u, w.created_by)));
+  return ts.filter((u) => u.created_by === 'owner' && String(u.created_at) > resolvedAt && !ts.some((w) => !isSessionNotice(w) && w.created_at >= u.created_at && answersTurn(u, w.created_by)));
 }
 // The owner's turns in a thread still owed an answer (owedIn on the log's own lines).
 const owedTurns = (threadId, objects = readLog().objects) => owedIn(logTurns(threadId, objects), objects.get(threadId));
@@ -60645,7 +60858,7 @@ function supervisorAnswered(threadId, objects = readLog().objects, writer = 'res
   const ts = logTurns(threadId, objects);
   if (writer === 'responder' && pendingOpen(ts, objects.get(threadId), objects)) return false;
   const mine = ts.filter((u) => u.created_by === writer).pop()?.created_at ?? '';
-  const sup = ts.filter((u) => u.created_by === 'supervisor').pop();
+  const sup = ts.filter((u) => u.created_by === 'supervisor' && !isSessionNotice(u)).pop();
   // an owner turn since, routed to this writer (kit-109: a session's by routed_session)
   const toMe = (u) => (writer === 'responder' ? u.routed_to === 'responder' : u.routed_to === 'session' && u.routed_session === writer);
   return !!sup && sup.created_at > mine && !ts.some((u) => u.created_by === 'owner' && u.created_at > sup.created_at && (!sup.question || toMe(u)));
@@ -61162,7 +61375,9 @@ function threadSessionUp(name, target = tmuxTarget(name)) {
   try {
     const at = fs.statSync(path.join(runDir, 'prompts', `${name}.txt`)).mtimeMs;
     if (!(Date.now() - at < SESSION_HOLD_MAX_MS)) return false;
-    try { if (fs.statSync(sessionExitFile(name)).mtimeMs >= at - 1000) return false; } catch {}
+    // the mark names the launch it ends (its prompt file's mtime): another launch's is ignored, however
+    // late it was written (kit-1273); an empty one (an older kit's launch line) keeps the 1 s slack
+    try { const mark = fs.readFileSync(sessionExitFile(name), 'utf8').trim(); if (mark ? mark === String(at) : fs.statSync(sessionExitFile(name)).mtimeMs >= at - 1000) return false; } catch {}
     return 'starting';
   } catch { return false; }
 }
@@ -61223,15 +61438,28 @@ function sleepThreadSession(t, why) {
   const name = threadSessionName(t);
   const target = tmuxTarget(name);
   if (!threadSessionWindows().has(name)) return false;
+  const look = Date.now();
   const up = threadSessionUp(name, target);
   // the suspend machinery's checks (kit's worker suspend): never one starting, and an agent only at its
   // prompt with nothing of its own still running; a window whose agent has exited (its pane at a
   // shell, past the start) closes whatever it shows
   if (up === 'starting' || (up === true && !threadSessionSleepable(target))) return false;
+  // tests only: the gap between the look and the lock held open while this file is there (60 s at most);
+  // <file>.at says the look's time
+  const gap = process.env.DEVTEAM_TEST_SLEEP_GAP_FILE;
+  if (gap && fs.existsSync(gap)) {
+    try { fs.writeFileSync(`${gap}.at`, `${look}\n`); } catch {}
+    for (let i = 0; i < 240 && fs.existsSync(gap); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+  }
   const held = typeLock.run(target, () => {
-    // looked at again under the lock (IT-1 final-o's follow-up): a line typed between the first look and
-    // the lock (in its input box, or the agent at work on it) is never closed with the window
+    // everything read again under the lock (IT-1 final-o's follow-ups, kit-1273), so a turn that came
+    // between the first look and the lock is never closed with the window: the pane's look (a line in
+    // its input box, or the agent at work on it), a line the kit typed into it since the look (typeNow
+    // records it right after its keys, before the pane shows anything: a second's slack), and a line
+    // held for it
     if (up === true && !threadSessionSleepable(target)) return false;
+    // (an agent that has exited loses nothing with its window: those reads are for a live one)
+    if (up === true && (lastTypedMs(target) >= look - 1000 || heldPending(`${tmuxSession()}:${name}`))) return false;
     appendLog({ type: 'act', class: 'worker-slots', what: `slept session ${name}: ${why}`, refs: [t], reversible: true }, 'supervisor');
     return !!tmux(['kill-window', '-t', target]);
   });
@@ -61345,6 +61573,7 @@ function startThreadSession(t, { resume = null } = {}) {
         fs.mkdirSync(path.dirname(sessionExitFile(name)), { recursive: true });
         const promptFile = path.join(runDir, 'prompts', `${name}.txt`);
         fs.writeFileSync(promptFile, `${sessionPrompt(t)}\n`);
+        const launchId = String(fs.statSync(promptFile).mtimeMs);
         let fresh = false;
         if (!tmux(['has-session', '-t', `=${session}`])) { fresh = sh('tmux', ['new-session', '-d', '-s', session, '-n', name, '-c', wt], { env: tmuxServerEnv() }) !== null; if (!fresh) return { problem: 'could not start tmux' }; }
         if (!fresh && !threadSessionWindows().has(name)) tmux(['new-window', '-d', '-t', `=${session}`, '-n', name, '-c', wt]);
@@ -61355,12 +61584,15 @@ function startThreadSession(t, { resume = null } = {}) {
         let cmd = threadSessionCommand(s, again);
         // Claude Code by its name or its path: its policy (deny rules, the stop hook) travels with the launch
         if (/^(?:\S*\/)?claude(\s|$)/.test(cmd ?? '')) cmd = cmd.replace(/^((?:\S*\/)?claude)/, `$1 --settings '${claudePolicy(name, { ...s, worker_denied_commands: [...(s.worker_denied_commands ?? []), ...SESSION_DENIED] }, mb, { stopHook: true })}'`);
-        // the agent's end marks its exit file (any shell: `;` and `true >` are everywhere), so a crash
-        // right after launch reads as ended at once, not as starting (threadSessionUp)
-        if (!typeNow(target, `${sessionMarkerPrefix()}${cmd} ${shq(promptPointer(promptFile))}; true > ${shq(sessionExitFile(name))}`)) return { problem: `could not start the agent in ${session}:${name}` };
+        // the agent's end marks its exit file with this launch's id (any shell: `;` and `echo >` are
+        // everywhere), so a crash right after launch reads as ended at once, not as starting, and the
+        // previous launch's late mark never ends this one (threadSessionUp)
+        if (!typeNow(target, `${sessionMarkerPrefix()}${cmd} ${shq(promptPointer(promptFile))}; echo ${shq(launchId)} > ${shq(sessionExitFile(name))}`)) return { problem: `could not start the agent in ${session}:${name}` };
         fs.mkdirSync(path.dirname(sessionLaunchedFile(name)), { recursive: true });
         fs.writeFileSync(sessionLaunchedFile(name), `${nowIso()}\n`);
         appendLog({ type: 'act', class: 'worker-slots', what: `${again ? 'resumed' : 'made'} session ${name} in ${session}:${name} at ${wt}`, refs: [t], reversible: true }, 'supervisor');
+        // its start, said in the thread once per launch (kit-1273)
+        threadSessionNotice(t, again ? "This thread's agent woke up; it reads this thread and replies here." : "This thread's agent started; it reads this thread and replies here.");
         return { target, made: true, resumed: again };
       });
     } finally {
