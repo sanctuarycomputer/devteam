@@ -8,6 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { canDrive, chromePath } from './lib/chrome.mjs';
 import { until } from './lib/kit.mjs';
 import { validate } from './fixtures/browser/check.mjs';
@@ -123,6 +124,26 @@ hygiene.push(['F4 stop deletes them', async (h) => {
   await until(() => sessionsWritten(h), 'Chrome writes a session file');
   await stopped(h);
   assert.deepEqual(sessionLeft(h), [], 'no Sessions* entry and none of the four files after stop');
+}]);
+
+// kit-1434: a profile whose last Chrome was killed after its prefs were flushed reads exit_type
+// Crashed, and Chrome then saves no session at all (kit-1433's probes). The start resets it to Normal,
+// so the page opened after it reaches the session files within 15 s (6x Chrome's 2.5 s save delay).
+const sessionHas = (P, text) => { const d = path.join(P.profile, 'Default', 'Sessions'); try { return fs.readdirSync(d).some((n) => fs.readFileSync(path.join(d, n)).includes(text)); } catch { return false; } };
+hygiene.push(['F5 a Crashed exit_type is reset at start, so the session is saved', async (h) => {
+  await stopped(h);
+  let p = {};
+  try { p = JSON.parse(fs.readFileSync(PREFS(h), 'utf8')); } catch {}
+  p.profile = { ...p.profile, exit_type: 'Crashed' };
+  fs.mkdirSync(path.dirname(PREFS(h)), { recursive: true });
+  fs.writeFileSync(PREFS(h), JSON.stringify(p));
+  await started(h);
+  await opened(h, `${site.origin}/record`);
+  for (const t0 = Date.now(); !sessionHas(h, '/record');) {
+    if (Date.now() - t0 > 15000) assert.fail(`/record not in Chrome's session files within 15000 ms of the open, on a profile planted exit_type Crashed`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  await stopped(h);
 }]);
 
 // kit-316 S2: Chrome's DevTools pipe closes with the daemon, so Chrome goes with it (P7).
@@ -301,14 +322,52 @@ hygiene.push(['I3 the last hyphen splits', async (h) => {
 
 
 
-test('profile hygiene on every start and stop: F1 to F4, G1 to G3, H1 to H3, I1 to I3 (part 1 of 2: F1 to F4 and H1 to H3)', { skip, timeout: 280000, concurrency: 2 }, async (t) => {
+// ----- kit-1434: browserWritePrefs cut out of devteam.mjs (with isObj) and run under node:vm on a
+// profile the test plants: no Chrome, so it runs on every Node. -----
+const kitSrc = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
+function writePrefsFn() {
+  const o = kitSrc.match(/^const isObj = .*$/m)?.[0];
+  const i = kitSrc.indexOf('function browserWritePrefs('), j = kitSrc.indexOf('\n// Every start step before Chrome launches', i);
+  assert.ok(o && i >= 0 && j > i, 'isObj and browserWritePrefs in devteam.mjs');
+  return vm.runInContext(`${o}\n${kitSrc.slice(i, j)}\n;browserWritePrefs`, vm.createContext({ fs, path, process, JSON }));
+}
+// What the kit sets on every start, beside exit_type.
+const KIT_PREFS = { credentials_enable_service: false, profile: { password_manager_enabled: false }, autofill: { profile_enabled: false, credit_card_enabled: false }, session: { restore_on_startup: 1 } };
+function plantPrefs(prefs) {
+  const profile = fs.mkdtempSync(path.join(tmp, 'wp-')), f = path.join(profile, 'Default', 'Preferences');
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  if (prefs !== undefined) fs.writeFileSync(f, JSON.stringify(prefs));
+  const ino = prefs === undefined ? null : fs.statSync(f).ino;
+  writePrefsFn()(profile);
+  return { after: JSON.parse(fs.readFileSync(f, 'utf8')), ino, nowIno: fs.statSync(f).ino, left: fs.readdirSync(path.dirname(f)) };
+}
+test('kit-1434: the prefs written before each Chrome start read exit_type Normal where they read Crashed', async (t) => {
+  const planted = { profile: { exit_type: 'Crashed', name: 'kept', nested: { a: [1, 2] } }, other: { x: 1 }, session: { restore_on_startup: 4, keep: true } };
+  const { after, ino, nowIno, left } = plantPrefs(planted);
+  await t.test('K1 every other key kept', () => {
+    const { exit_type, ...rest } = after.profile;
+    assert.deepEqual({ ...after, profile: rest }, { ...planted, ...KIT_PREFS, profile: { name: 'kept', nested: { a: [1, 2] }, password_manager_enabled: false }, session: { restore_on_startup: 1, keep: true } });
+  });
+  await t.test('K2 written whole: a new file renamed over it, no temp file left', () => {
+    assert.notEqual(nowIno, ino, 'Preferences is a new file (tmp, then rename), not the planted one written over');
+    assert.deepEqual(left, ['Preferences']);
+  });
+  await t.test('K3 Crashed reads Normal', () => assert.equal(after.profile.exit_type, 'Normal'));
+  await t.test('K4 any other exit_type, or none, is left as it is', () => {
+    for (const v of ['Normal', 'SessionEnded', 'crashed', 7]) assert.equal(plantPrefs({ profile: { exit_type: v } }).after.profile.exit_type, v, `exit_type ${JSON.stringify(v)}`);
+    assert.equal('exit_type' in plantPrefs({ profile: { name: 'x' } }).after.profile, false, 'no exit_type: none added');
+    assert.equal('exit_type' in plantPrefs(undefined).after.profile, false, 'no Preferences: none added');
+  });
+});
+
+test('profile hygiene on every start and stop: F1 to F5, G1 to G3, H1 to H3, I1 to I3 (part 1 of 2: F1 to F5 and H1 to H3)', { skip, timeout: 280000, concurrency: 2 }, async (t) => {
   const chain = (P, ids) => t.test(`on ${P.name}`, { concurrency: 1 }, async (c) => {
     for (const [name, fn] of hygiene.filter(([x]) => ids.test(x))) await c.test(name, { timeout: 120000 }, () => fn(P));
   });
   await Promise.all([chain(h, /^F/), chain(g, /^H/)]);
 });
 
-test('profile hygiene on every start and stop: F1 to F4, G1 to G3, H1 to H3, I1 to I3 (part 2 of 2: G1 to G3 and I1 to I3)', { skip, timeout: 280000, concurrency: 2 }, async (t) => {
+test('profile hygiene on every start and stop: F1 to F5, G1 to G3, H1 to H3, I1 to I3 (part 2 of 2: G1 to G3 and I1 to I3)', { skip, timeout: 280000, concurrency: 2 }, async (t) => {
   const chain = (P, ids) => t.test(`on ${P.name}`, { concurrency: 1 }, async (c) => {
     for (const [name, fn] of hygiene.filter(([x]) => ids.test(x))) await c.test(name, { timeout: 120000 }, () => fn(P));
   });
