@@ -6235,11 +6235,12 @@ const activeWorker = (id) => { const w = workerState(id); return !!w && w.phase 
 // spec or plan. A pause (starting, blocked, awaiting-word, parked) keeps the phase before it.
 const CODE_PHASES = new Set(['contract', 'build', 'verify', 'final-review', 'merging']);
 const PAUSE_PHASES = new Set(['starting', 'blocked', 'awaiting-word', 'parked']);
-const codePhase = (id) => {
+const workPhase = (id) => {
   const ps = linesOfWriter(id).filter((l) => l.type === 'phase').sort((a, b) => a.at.localeCompare(b.at));
-  for (let i = ps.length - 1; i >= 0; i--) if (!PAUSE_PHASES.has(ps[i].to)) return CODE_PHASES.has(ps[i].to);
-  return false;
+  for (let i = ps.length - 1; i >= 0; i--) if (!PAUSE_PHASES.has(ps[i].to)) return ps[i].to;
+  return null;
 };
+const codePhase = (id) => CODE_PHASES.has(workPhase(id));
 // A worker start that writes code (a build start): its dependencies all merged, ready's build mode.
 // Only such a start is checked for overlap and holds parts while in flight; a plan-ahead start never.
 const buildStart = (t) => !!t && (t.depends_on ?? []).every((d) => landedSha(d));
@@ -6319,13 +6320,15 @@ function relaunchKeepsParts(t) {
 const waitsForParts = (t, holders = workersActive().holders) => takesParts(t) && (partsCandidate(t) ? !relaunchKeepsParts(t) : !holders.includes(t.id));
 // Whether a ticket others depend on could take its parts now, ignoring the ones that depend on it
 // (overlapsActive never sets it behind them): a ready build row the kit would start (readyData's
-// startable), or a started worker that takes parts: holding them already, or held back by nothing
-// else (partsBlock).
+// startable), or a started worker that takes parts: holding them already with code left to write
+// (contract, build or verify: one in final review or merging has written it, and a dependent can't
+// merge before it, so parking that dependent frees nothing), or held back by nothing else (partsBlock).
 function dependsGoesNow(d, holders = workersActive().holders) {
   if (!takesParts(d) || !buildStart(d)) return false;
   const row = readyNow().rows.find((r) => r.id === d.id);
   if (row) return row.mode === 'build' && !!row.startable;
-  return !!workerState(d.id)?.phase && workerState(d.id).phase !== 'done' && (holders.includes(d.id) || !partsBlock(d, { holders }));
+  if (!workerState(d.id)?.phase || workerState(d.id).phase === 'done') return false;
+  return holders.includes(d.id) ? ['contract', 'build', 'verify'].includes(workPhase(d.id)) : !partsBlock(d, { holders });
 }
 // A gone worker the tick would relaunch or wake whose start is refused for its parts now (partsBlock):
 // it waits, said in its move, and the tick leaves it without spending a try.

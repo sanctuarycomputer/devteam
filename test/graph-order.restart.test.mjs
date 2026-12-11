@@ -188,6 +188,15 @@ test('DK-F1: a ticket never waits for parts behind one that depends on it, direc
   P.run('j-52-t', 'contract');
   assert.deepEqual(P.row('j-51-t').overlaps_active, ['j-50-t']);
   assert.notEqual(P.move('j-52-t').move, 'yield-parts');
+  // a dependency that has written its code (final review or merging) parks nobody either; one still in
+  // verify does (a fleet on the box: the dependency waiting to merge, its dependent in final review)
+  dep('h-31-t', 'hi', ['src/h.js'], []);
+  dep('h-32-t', 'hi', ['src/h.js'], ['h-31-t']);
+  P.run('h-31-t', 'merging');
+  P.run('h-32-t', 'final-review');
+  assert.notEqual(P.move('h-32-t').move, 'yield-parts');
+  P.phase('h-31-t', 'merging', 'verify');
+  assert.equal(P.move('h-32-t').move, 'yield-parts');
   // docs-463's shape: parked in build with its dependency open, its window gone: it claims nothing, and
   // its dependency on the same part starts
   dep('g-21-t', 'hi', ['src/w.js'], []);
