@@ -35593,8 +35593,10 @@ const launchAccount = {
     const stopHead = /^\s*(?:[⎿⏺●■✖!]\s*)?Automatic continue stopped · your login changed\b/;
     const at = raw.findLastIndex((l) => !PANE_CODE.test(l.trim()) && stopHead.test(l));
     if (at === -1) return false;
-    if (raw.slice(at + 1).map((l) => l.trim()).some((l) => /^[⏺●⎿]/.test(l))) return false;
-    if (paneDraftIn(raw) !== '') return false;
+    const below = raw.slice(at + 1).map((l) => l.trim());
+    if (below.some((l) => /^[⏺●⎿]/.test(l))) return false;
+    // its input read as loginChangedStop reads it: any draft, the kit's own prompt included, isn't empty
+    if (below.map((l) => INPUT_LINE.exec(l)).filter(Boolean).pop()?.[1]) return false;
     const [, promptRe] = PANE_WAITS.find(([k]) => k === 'prompt');
     return !raw.map((l) => l.trim()).some((l) => PANE_BUSY.test(l) || promptRe.test(l) || PANE_TRUST.test(l) || /Enter to confirm/.test(l) || LIMIT_MENU.test(l));
   },
@@ -47853,6 +47855,11 @@ function makeSession(role) {
   const freshStart = !!flags.fresh;
   if (freshStart && !replaceAgent && !ifGone) die('--fresh goes with --replace-agent or --if-gone');
   const freshAtDialog = freshStart && process.env.DEVTEAM_FRESH_WHY === 'dialog';
+  // read once and taken out of this process's env: a tmux server this launch starts (a dead
+  // machine's relaunch) would keep them for every window, and each later launch would record them
+  const accountNow = process.env.DEVTEAM_ACCOUNT_NOW || null;
+  delete process.env.DEVTEAM_ACCOUNT_NOW;
+  delete process.env.DEVTEAM_FRESH_WHY;
   const id = positional[0] ?? die(`usage: ${role} <${role === 'worker' ? 'ticket-id' : 'feature'}> [--resume] [--force]`);
   if (repoRoot !== mainRoot) die(`run this from the main checkout (${mainRoot})`);
   if (role === 'worker' && !tickets().has(id)) die(`no ticket ${id} (devteam.mjs ticket show ${id})`);
@@ -48254,7 +48261,7 @@ function makeSession(role) {
     if (role === 'planner' && lastPhaseOf(name)?.to === 'parked') appendLog({ type: 'phase', from: 'parked', to: 'starting', note: `started in ${shown}` }, name);
     appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${freshStart ? `, started fresh: ${freshAtDialog ? "its conversation stopped at another account's dialog" : 'its conversation began under another account'}` : ''}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}${compact ? `, with a ${compact}-token compact window` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, compact_window: compactSet ? compact : undefined, for: autoFor }, 'supervisor');
     // the account this conversation begins under (kit-1486): the tick's, else cswap's active one, else unknown
-    if (!resume) launchAccount.note(name, process.env.DEVTEAM_ACCOUNT_NOW || accountsState()?.active || null);
+    if (!resume) launchAccount.note(name, accountNow || accountsState()?.active || null);
     out(`${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown} at ${wt}${block ? `; ticket numbers ${padNN(block.from)}-${padNN(block.to)} reserved` : ''}`);
     });
   } catch (e) {
