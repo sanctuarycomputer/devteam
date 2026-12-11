@@ -448,7 +448,7 @@ export function nrWords(r: Loose) {
   if (live.some((t: Loose) => tNoteState(t) === 'open')) return 'Open · not handed over yet';
   const w = live.find((t: Loose) => tNoteState(t) === 'with');
   if (w) return `With ${nrWith(w)}`;
-  return live.length ? TH_MARK[r.state][1] : 'Resolved';
+  return live.length ? (TH_MARK as Loose)[r.state][1] : 'Resolved';
 }
 export const nrCount = (n: Loose) => `${n} note${n === 1 ? '' : 's'}`;
 // The round's one row in the Threads tab (thRow draws it for its lead note): its mark by the count rule, its pages, the
@@ -459,7 +459,7 @@ export function nrRow(r: Loose, lead: Loose, feed: Loose) {
   const st = feed?.ask && r.state !== 'ready' ? 'you' : r.state;
   const words = feed?.ask ? `${feed.line} · note ${r.pin.get(lead.id)}` : nrWords(r);
   const said = feed?.ask ? TH_MARK.you[1] : words;
-  const mark = !st ? '' : st === 'ready' ? `<i class="th-st ok icon-check" role="img" aria-label="${esc(said)}" title="${esc(said)}"></i>` : `<span class="th-st ${TH_MARK[st][0]}" role="img" aria-label="${esc(said)}" title="${esc(said)}"></span>`;
+  const mark = !st ? '' : st === 'ready' ? `<i class="th-st ok icon-check" role="img" aria-label="${esc(said)}" title="${esc(said)}"></i>` : `<span class="th-st ${(TH_MARK as Loose)[st][0]}" role="img" aria-label="${esc(said)}" title="${esc(said)}"></span>`;
   const at = st ? r.notes.filter((t: Loose) => t.status === 'open').map((t: Loose) => String(t.activity_at)).sort().pop() : lead.resolved_at;
   const on = NR.open === r.key;
   const kind = feed ? '<span class="k k-thread">Thread</span>' : '';
@@ -507,7 +507,7 @@ export function nrClose() {
 export function nrItem(r: Loose, t: Loose) {
   const n = r.pin.get(t.id), ns = tNoteState(t);
   const said = t.turns.filter((u: Loose) => u.by === 'owner').map((u: Loose) => `<div class="nr-tx">${esc(u.text)}</div>`).join('');
-  const st = { open: 'Open · not handed over yet', with: `With ${nrWith(t)}`, check: 'To check', resolved: 'Resolved' }[ns];
+  const st = ({ open: 'Open · not handed over yet', with: `With ${nrWith(t)}`, check: 'To check', resolved: 'Resolved' } as Loose)[ns];
   const check = ns === 'check' ? (t.check === 'addressed' ? t.addressed : t.ready) : null;
   const mark = check ? `<div class="nr-mark"><div class="small muted">${t.check === 'addressed' ? `Addressed by ${esc(check.by)}` : 'Proposed by the supervisor'}</div><div class="nr-tx">${esc(t.check === 'addressed' ? check.note : check.outcome)}</div>${tShot(t)}</div>` : '';
   const asks = (t.questions || []).filter((q: Loose) => q.status === 'open').map((q: Loose) => `<div class="nr-ask small">Asks you: ${esc(q.question)}</div>`).join('');
@@ -572,8 +572,8 @@ export function nrAct(action: Loose, body: Loose) {
   const box = (): Loose => document.querySelector(`#nr-card textarea[data-nr-text="${CSS.escape(body.id)}"]`);
   const t = threadsPanelState.TL.threads.find((x: Loose) => x.id === body.id);
   if (!t || String(t.id).startsWith('pending-')) return;
-  const status = { 'thread-accept': 'resolved', 'thread-accept-addressed': 'resolved' }[action] ?? null;
-  const p = status ? { thread: body.id, real: body.id, status, confirmed: false } : { thread: body.id, real: body.id, turn: tPendingTurn(body.text, new Date().toISOString()), had: tHad(t, body.text), confirmed: false, act: true };
+  const status = ({ 'thread-accept': 'resolved', 'thread-accept-addressed': 'resolved' } as Loose)[action] ?? null;
+  const p = status ? { thread: body.id, real: body.id, status, confirmed: false } : { thread: body.id, real: body.id, turn: (tPendingTurn as Loose)(body.text, new Date().toISOString()), had: tHad(t, body.text), confirmed: false, act: true };
   if (threadsPanelState.TL.pend.some((x: Loose) => !x.confirmed && x.thread === body.id && (status ? x.status === status : x.act && x.turn.text === body.text))) return;
   press(`tl:${body.id}`, {
     build: () => ({ action, body }),
