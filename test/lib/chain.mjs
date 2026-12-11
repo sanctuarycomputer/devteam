@@ -3190,7 +3190,7 @@ http.createServer((req, res) => {
     const ap = (...extra) => dt(['act', '--class', 'approve-plan', '--refs', 'bill-09-door', ...extra, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], sup);
     assert.match(ap().err, /lists one-way doors; /, 'nothing cited, nothing answered for the ticket');
     assert.match(ap('--approved', Dd).err, /was not answered by the owner; a one-way door needs the owner's answer, never a default/, 'a defaulted door approves nothing');
-    assert.match(ap('--approved', Dn).err, new RegExp(`${Dn}: the owner declined this door .*rescope the ticket without it`), "the owner's bare no approves no plan: the ticket is rescoped without the door");
+    assert.match(ap('--approved', Dn).err, new RegExp(`${Dn} was answered .*not its recommendation \\("yes"\\) nor a choice it marked "approves" that the owner picked themselves.*\\(b\\) rescope the ticket without the door`), "the owner's bare no approves no plan: the ticket is rescoped without the door");
     assert.match(ap('--approved', Dk).err, /was asked for bill-02-vault, not bill-09-door/, "another ticket's door, though it names the goal");
     assert.match(ap('--approved', Df).err, /is not an answered question/, "the supervisor's own lines answer nothing");
     assert.match(ap('--approved', Dp).err, /was asked in class \(none\), not approve-plan/, 'a class set by the supervisor counts for nothing');
@@ -3239,7 +3239,7 @@ http.createServer((req, res) => {
     const Dz = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, question: 'Retire the old gate tomorrow?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Keep it 30 days', approves: true }, { label: 'no' }] });
     must(['answer', Dz, 'no']);
     covers(Dx, Dz);
-    assert.match(ap('--approved', Dz).err, new RegExp(`${Dz}: the owner declined this door .*rescope the ticket without it`), 'a declining choice approves nothing: the ticket is rescoped without the door');
+    assert.match(ap('--approved', Dz).err, new RegExp(`${Dz} was answered .*not its recommendation \\("yes"\\) nor a choice it marked "approves" that the owner picked themselves.*\\(b\\) rescope the ticket without the door`), 'a declining choice approves nothing: the ticket is rescoped without the door');
     assert.match(ap('--approved', Dx).err, new RegExp(`${Dx} was answered "Keep it 30 days", a choice it marked "approves" but not its recommendation: the plan approves only when it is built on that pick and both the plan and its latest approving plan review say so`), 'the plan must name the pick');
     // a loose mention is no naming: only the exact line counts, in the plan as in its review
     write(path.join(tdir, 'plan.md'), `# plan\n\n## TL;DR\n\n- move the gate into packages/gate; not ${Dx}'s keep it 30 days\n\n## Tasks\n\n- T1 gate\n`);
@@ -3276,7 +3276,7 @@ http.createServer((req, res) => {
     const Dhold = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, question: 'Retire the gate webhooks?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Hold for now', approves: true }] });
     must(['answer', Dhold, '--choice', 'Hold for now']);
     covers(Dhold, Dz);
-    assert.match(ap('--approved', Dhold).err, new RegExp(`${Dhold}: the owner declined this door .*rescope the ticket without it`), 'a marked "Hold" is still a no');
+    assert.match(ap('--approved', Dhold).err, new RegExp(`${Dhold} was answered .*not its recommendation \\("yes"\\) nor a choice it marked "approves" that the owner picked themselves.*\\(b\\) rescope the ticket without the door`), 'a marked "Hold" is still a no');
     // only the owner's own keyed pick counts: the same label in their words, or recorded from chat, approves nothing
     const Dw = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, question: 'Retire the old gate this week?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Keep it 30 days', approves: true }, { label: 'no' }] });
     must(['answer', Dw, 'Keep it 30 days — actually no']);
