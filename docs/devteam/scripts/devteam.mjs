@@ -17141,6 +17141,22 @@ function threadViews(objects) {
   for (const vs of rounds.values()) vs.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)).forEach((v, i) => pins.set(v.id, i + 1));
   return pins.size ? views.map((v) => (pins.has(v.id) ? { ...v, pin: pins.get(v.id) } : v)) : views;
 }
+// artifact-notes-3 (kit-1507): the gathering thread of an artifact version, the notes thread a new note on
+// it joins: the newest open notes thread on that slug whose version (noteVersion) is that version and
+// none of whose pins was ever handed over; null when there is none. Its view, from views (every
+// thread's, as threadViews gives them).
+function gatheringThread(slug, version, views = threadViews(threadLog().objects), live = noteDraftsLive()) {
+  const here = views.filter((v) => v.notes === true && v.status === 'open' && v.subject?.slug === slug && noteVersion(v.subject.at, live) === version && !v.pins.some((p) => p.handed));
+  return here.sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id))[0] ?? null;
+}
+// artifact-notes-3 (kit-1507): whether a notes thread's hand-over is late to be picked up, by the
+// reader's own clock (now, in ms): handed, no pickup, and 2 minutes or more since the hand-over. A
+// view is a fold of the log and says nothing late itself; any other thread is never late here.
+function pickupLate(view, now) {
+  if (view?.notes !== true || !view.handed || typeof view.handed.at !== 'string' || view.pickup) return false;
+  const at = Date.parse(view.handed.at);
+  return Number.isFinite(at) && Number(now) - at >= 2 * 60000;
+}
 // What the kit saw when the owner wrote in a thread about a planner's work (its plan, or one of its
 // questions): the planner's open questions, and the newest turn there naming one of them. Written
 // on the owner's turn, so questionBound never orders a planner's lines by the times it wrote.
@@ -17710,7 +17726,10 @@ function cmdNews() {
 // has, artifact-notes-1; the key only when one does), else waiting (on the supervisor).
 function threadCounts() {
   const r = { you: 0, waiting: 0, ready: 0, with: 0 };
-  const kind = (v) => (v.ready || v.check ? 'ready' : v.waiting === 'owner' ? 'you' : v.waiting === 'session' ? 'with' : 'waiting');
+  // artifact-notes-3 (kit-1507): a notes thread counts once, as its most pressing pin: ready if any is to
+  // check, else you if any is open (or every pin is resolved, the owner's to resolve), else waiting, else with
+  const notesKind = (v) => (v.pins.some((p) => p.state === 'to check') ? 'ready' : v.pins.some((p) => p.state === 'open') || v.waiting === 'owner' ? 'you' : v.waiting === 'supervisor' ? 'waiting' : 'with');
+  const kind = (v) => (v.notes ? notesKind(v) : v.ready || v.check ? 'ready' : v.waiting === 'owner' ? 'you' : v.waiting === 'session' ? 'with' : 'waiting');
   // artifact-notes-2 (kit-938): an artifact round counts once, as its most pressing open note:
   // ready, else you, else waiting, else with; a round with none open counts nothing
   const ORDER = ['ready', 'you', 'waiting', 'with'];

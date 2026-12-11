@@ -234,6 +234,37 @@ test('V3: a notes thread\'s view holds nothing that reads a clock: its keys are 
   });
 }));
 
+test("C1: hello's thread counts count a notes thread once", fresh(() => {
+  for (const f of CASES) withCases([f], () => assert.deepEqual(JSON.parse(F.owner(['hello', '--json'])).threads, expected(f).counts, `${f}: ${expected(f).about}`));
+}));
+
+test('L1: pickupLate is the reader\'s clock on the view: late 2 minutes after a hand-over not picked up', fresh(() => {
+  const { pickupLate } = vm.runInContext(`${fnText('pickupLate')};({ pickupLate })`, vm.createContext({}));
+  withCases(['n02-handed-no-pickup', 'n03-picked-up', 'n12-handed-to-the-supervisor', 'n15-legacy-beside'], () => {
+    const vs = views();
+    const v = (f) => vs.find((x) => x.id === expected(f).thread);
+    const handed = Date.parse(v('n02-handed-no-pickup').handed.at);
+    assert.equal(pickupLate(v('n02-handed-no-pickup'), handed + 1 * MIN), false, '1 minute on: not late');
+    assert.equal(pickupLate(v('n02-handed-no-pickup'), handed + 2 * MIN), true, '2 minutes on: late');
+    assert.equal(pickupLate(v('n12-handed-to-the-supervisor'), Date.parse(v('n12-handed-to-the-supervisor').handed.at) + 2 * MIN), true, 'handed to the supervisor, 2 minutes on: late');
+    assert.equal(pickupLate(v('n03-picked-up'), handed + 10 * MIN), false, 'picked up: never late');
+    const legacy = vs.find((x) => x.id === expected('n15-legacy-beside').legacy[0].thread);
+    assert.ok(legacy.handed, 'the legacy note is handed');
+    assert.equal(pickupLate(legacy, Date.parse(legacy.handed.at) + 10 * MIN), false, 'a legacy note is never late here');
+  });
+}));
+
+test("G1: gatheringThread is the newest open notes thread of the version never handed over", fresh(() => {
+  const ctx = vm.createContext({ threadViews: () => assert.fail('views are given'), threadLog: () => assert.fail('views are given'), noteDraftsLive: () => assert.fail('live is given') });
+  const { gatheringThread } = vm.runInContext(`${constText('WT_NAME')}${fnText('noteVersion')}${fnText('gatheringThread')};({ gatheringThread })`, ctx);
+  const e = expected('n16-gathering');
+  withCases(['n16-gathering'], () => {
+    const vs = views();
+    const live = (n) => n === 'plan-pricing';
+    for (const g of e.gathering) assert.equal(gatheringThread(g.slug, g.version, vs, live)?.id ?? null, g.thread, `${g.slug} at ${g.version}`);
+  });
+}));
+
 test('A1: /api/threads carries notes, pins and pickup', fresh(async () => {
   place(['n04-pin-two-marked', 'n14-handed-to-a-planner-one-open']);
   const started = await dashboardOnFreePort(F.old, F.env({}));
