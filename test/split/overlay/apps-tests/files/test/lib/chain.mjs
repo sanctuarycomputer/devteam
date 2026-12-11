@@ -3203,7 +3203,7 @@ http.createServer((req, res) => {
     const ap = (...extra) => dt(['act', '--class', 'approve-plan', '--refs', 'bill-09-door', ...extra, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], sup);
     assert.match(ap().err, /lists one-way doors; /, 'nothing cited, nothing answered for the ticket');
     assert.match(ap('--approved', Dd).err, /was not answered by the owner; a one-way door needs the owner's answer, never a default/, 'a defaulted door approves nothing');
-    assert.match(ap('--approved', Dn).err, /was answered "no", not its recommendation \("yes"\) nor a choice it marked "approves"/, "the owner's no approves no plan");
+    assert.match(ap('--approved', Dn).err, new RegExp(`${Dn}: the owner declined this door .*rescope the ticket without it`), "the owner's bare no approves no plan: the ticket is rescoped without the door");
     assert.match(ap('--approved', Dk).err, /was asked for bill-02-vault, not bill-09-door/, "another ticket's door, though it names the goal");
     assert.match(ap('--approved', Df).err, /is not an answered question/, "the supervisor's own lines answer nothing");
     assert.match(ap('--approved', Dp).err, /was asked in class \(none\), not approve-plan/, 'a class set by the supervisor counts for nothing');
