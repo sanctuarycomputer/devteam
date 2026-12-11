@@ -206,15 +206,23 @@ test('flash holds still: a press during a new bar lands on the control under the
   // C9c: what drops down is on top: each bar of the open list, and Details' text, is what a point on it hits, at
   // 1280 and at 720 (the nav strip under the zone) and with the Library viewer open (as flash-surfaces A4 opens it)
   const onTop = (sel) => `[...document.querySelectorAll(${J(sel)})].map((e) => { const r = e.getBoundingClientRect(); const x = document.elementFromPoint(r.left + 60, r.top + r.height / 2); return !!x && e.contains(x) ? 'ok' : (x ? (x.id || x.className || x.tagName) : 'none'); })`;
+  // the peek a viewer is opened over (the router leaves the drawer open), and a review under the viewer (its class on the page)
+  const peek = async (on) => {
+    await p.ev(on ? "(location.hash = '#file?path=docs/devteam/project/settings.md', true)" : "(location.hash = '#settings', true)");
+    await soon(on ? "document.body.classList.contains('peek-open') && !document.getElementById('drawer').hidden" : "!document.body.classList.contains('peek-open')", on ? 'the peek' : 'the peek closed');
+  };
+  const review = (on) => p.ev(`(document.querySelector('main.page').classList.toggle('reviewing', ${on}), true)`);
   const viewer = (on) => p.ev(on
     ? "(document.getElementById('scrim').hidden = false, document.body.classList.add('overlay-open', 'av-open'), document.getElementById('artifact-view').hidden = false, true)"
     : "(document.getElementById('artifact-view').hidden = true, document.body.classList.remove('overlay-open', 'av-open'), document.getElementById('scrim').hidden = true, true)");
   await t.test('C9c: the open list and Details are on top, over the page, the nav strip and the viewer', async () => {
-    for (const [what, w, h, av] of [['1280x800', 1280, 800, false], ['720x800', 720, 800, false], ['the viewer open', 1280, 800, true]]) {
+    for (const [what, w, h, av, over] of [['1280x800', 1280, 800, false], ['720x800', 720, 800, false], ['the viewer open', 1280, 800, true], ['the viewer over a peek', 1280, 800, true, 'peek'], ['the viewer in a review', 1280, 800, true, 'review']]) {
       await reset();
       await size(w, h);
       try {
         await settings();
+        if (over === 'peek') await peek(true);
+        if (over === 'review') await review(true);
         if (av) await viewer(true);
         await p.ev("flash({ key: 'h-1', tone: 'error', clears: 'sticky', text: 'One refused.', more: 'line 1\\nline 2\\nline 3' }); flash({ key: 'h-2', tone: 'warning', clears: 'sticky', text: 'Two held.' }); true");
         await soon("!!document.querySelector('#flashes .flash.sum')", `${what}: the summary bar`);
@@ -228,6 +236,8 @@ test('flash holds still: a press during a new bar lands on the control under the
         assert.deepEqual(await p.ev(onTop('#flashes .fl-more')), ['ok'], `${what}: Details' text is on top`);
       } finally {
         if (av) await viewer(false);
+        if (over === 'review') await review(false);
+        if (over === 'peek') await peek(false);
         await size(1280, 800);
       }
     }

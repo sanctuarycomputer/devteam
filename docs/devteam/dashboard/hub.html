@@ -2107,8 +2107,11 @@ function bindFlash(el, { align = null, at = 'page', live = null } = {}) {
     for (const n of [el.ownerDocument.documentElement, el.ownerDocument.body]) if (n) mo.observe(n, { attributes: true, attributeFilter: ['class'] });
   }
   if (typeof win.ResizeObserver === 'function') {
-    new win.ResizeObserver(publish).observe(el);
-    if (z.align) new win.ResizeObserver(fit).observe(z.align);
+    // each a frame later: fit sets the zone's height (a live zone is one bar), and publish the surfaces' tops,
+    // so a change made inside an observer's callback would resize what an observer watches in the same frame
+    const later = (f) => { let q = 0; return () => { if (!q) q = win.requestAnimationFrame(() => { q = 0; f(); }); }; };
+    new win.ResizeObserver(later(publish)).observe(el);
+    if (z.align) new win.ResizeObserver(later(fit)).observe(z.align);
   } else el.addEventListener('animationend', publish);
   fit();
   st.on(draw);
