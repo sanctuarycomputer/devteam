@@ -259,6 +259,10 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     await has(V, card, 'setup: the round\'s card');
     const box = `${card} textarea[data-nr-text="${N.plans}"]`, words = 'The heading, once';
     const says = `window.__posts.filter((x) => x.action === 'thread-say')`;
+    // a refusal's error bar slides in (flash@1's fl-in, --dur) and pushes the page, the card's Send with it, 48px down;
+    // a loaded machine can show its first frame after pressAt finds Send at rest, and the press lands above it
+    // (d-20261211-084405254): each press after a refusal waits for the bar to finish (the shift itself: kit-1479)
+    const barIn = () => V.soon(`!document.getAnimations().some((a) => a.animationName === 'fl-in')`, 'setup: the error bar in place');
     await V.p.ev(`(document.querySelector('${box}').value = ${J(words)}, true)`);
     await V.p.click(`${card} [data-nr-send="${N.plans}"]`);
     await V.soon(`${says}.length === 1 && SAVING === 0 && document.querySelector('${box}')?.value === ${J(words)}`, 'setup: the first Send failed, its words back in the box');
@@ -269,6 +273,7 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     // the next read shows the turn the server took, before the Send again
     await V.p.ev('tlRefresh()');
     await V.soon(`(TL.raw.find((x) => x.id === ${J(N.plans)})?.turns ?? []).some((u) => u.by === 'owner' && u.text === ${J(words)})`, 'setup: the read shows the turn taken');
+    await barIn();
     await V.p.click(`${card} [data-nr-send="${N.plans}"]`);
     await V.soon(`${says}.length === 2 && SAVING === 0`, 'setup: the Send again answered');
     const mine = () => JSON.parse(F.owner(['thread', 'show', N.plans, '--json'])).turns.filter((u) => u.by === 'owner' && u.text === words).length;
@@ -303,6 +308,7 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     await V.p.click(`${card} [data-nr-send="${N.plans}"]`);
     await V.soon(`${says}.length === 5 && SAVING === 0 && document.querySelector('${box}')?.value === 'Once more'`, 'setup: the id refused, the words back');
     await V.p.ev(`(delete window.__replies['thread-say'], true)`);
+    await barIn();
     await V.p.click(`${card} [data-nr-send="${N.plans}"]`);
     await V.soon(`${says}.length === 6 && SAVING === 0`, 'setup: sent again');
     const re = await V.p.ev(`${says}.slice(4).map((x) => x.body.client)`);
