@@ -619,10 +619,11 @@ function wallCut(decl) {
 }
 const WALL_LIST = ['const CHROME_WALL_FLAGS =', 'const CHROME_WALL_FEATURES ='];
 const WALL_USE = ['const chromeDisableFeatures =', 'function browserChromeArgs(', 'function shotChromeArgs('];
-// The two builders over the kit's list, or over `list` ({ flags, features }) put in its place.
-function wallKit(list) {
+// The two builders over the kit's list, or over `list` ({ flags, features }) put in its place, run
+// with `proc` as their process (an environment of their own).
+function wallKit(list, proc = process) {
   const head = list ? `const CHROME_WALL_FLAGS = ${JSON.stringify(list.flags)};\nconst CHROME_WALL_FEATURES = ${JSON.stringify(list.features)};` : WALL_LIST.map(wallCut).join('\n');
-  return new Function('process', `${head}\n${WALL_USE.map(wallCut).join('\n')}\nreturn { flags: CHROME_WALL_FLAGS, features: CHROME_WALL_FEATURES, chromeDisableFeatures, browserChromeArgs, shotChromeArgs };`)(process);
+  return new Function('process', `${head}\n${WALL_USE.map(wallCut).join('\n')}\nreturn { flags: CHROME_WALL_FLAGS, features: CHROME_WALL_FEATURES, chromeDisableFeatures, browserChromeArgs, shotChromeArgs };`)(proc);
 }
 // Every way each Chrome is launched: the daemon headed or not, with a public URL or not, on Linux or
 // macOS, with a user agent or none, first or as the retry without the sandbox (a public URL unset is
@@ -675,7 +676,7 @@ test('W2 both launchers read the same list, and spell no wall of their own', () 
   for (const name of ['browserChromeArgs', 'shotChromeArgs']) assert.equal(WALL_SRC.match(new RegExp(`\\b${name}\\b`, 'g'))?.length, 2, `${name} named twice in the kit`);
   // each launcher has one spawn, and it spawns its builder's flags as they are, on every launch
   const fn = (name) => wallCut(`async function ${name}(`);
-  for (const [name, call] of [['browserLaunchChrome', 'spawn(ctx.bin, browserChromeArgs({ profile: ctx.profile, port: ctx.guard.port, headed, ua: ctx.ua, noSandbox: tries > 0 }), {'], ['shotLaunch', 'spawn(bin, shotChromeArgs({ profile, extraArgs, noSandbox }), {']]) {
+  for (const [name, call] of [['browserLaunchChrome', 'spawn(ctx.bin, browserChromeArgs({ profile: ctx.profile, port: ctx.guard.port, headed, ua: ctx.ua, noSandbox: tries > 0, publicUrl: process.env.DEVTEAM_PUBLIC_URL }), {'], ['shotLaunch', 'spawn(bin, shotChromeArgs({ profile, extraArgs, noSandbox }), {']]) {
     assert.equal(fn(name).split('spawn(').length - 1, 1, `${name} has one spawn`);
     assert.ok(fn(name).includes(call), `${name} spawns ${call}`);
     assert.equal(fn(name).split('ChromeArgs(').length - 1, 1, `${name} calls its builder once`);
@@ -718,4 +719,8 @@ test('W3 each Chrome\'s other flags are main\'s; the daemon\'s walls only tighte
     assert.deepEqual(features(now), ['WebRtcHideLocalIpsWithMdns', 'MediaRouter'], 'the daemon gains MediaRouter off, and only that');
   }
   for (const o of SHOTS) assert.deepEqual(k.shotChromeArgs(o), mainShot(o), `the picture's flags are main's, byte for byte (${JSON.stringify(o)})`);
+  // the builders read no environment: a box's public URL in it changes no launch the inputs don't name
+  const bare = wallKit(undefined, { env: {}, platform: process.platform }), box = wallKit(undefined, { env: { DEVTEAM_PUBLIC_URL: 'https://box.example' }, platform: process.platform });
+  for (const o of DAEMONS) assert.deepEqual(box.browserChromeArgs(o), bare.browserChromeArgs(o), `the daemon's flags with DEVTEAM_PUBLIC_URL set (${JSON.stringify(o)})`);
+  for (const o of SHOTS) assert.deepEqual(box.shotChromeArgs(o), bare.shotChromeArgs(o), `the picture's flags with DEVTEAM_PUBLIC_URL set (${JSON.stringify(o)})`);
 });
