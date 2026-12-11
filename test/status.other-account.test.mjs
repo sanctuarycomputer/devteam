@@ -12,6 +12,8 @@ const RULE = '─'.repeat(60);
 const BOX = ['', RULE, '> ', RULE, '  ⏵⏵ bypass permissions on'];
 // the dialog as Claude Code draws it: a heading, who started the session and who is logged in, its choices
 const DIALOG = [RULE, ' This session belongs to another account', '', ' Started as    a@x', ' Logged in as  b@x', '', ' ❯ 1. Continue this session as b@x', '   2. Change login', '   3. Exit Claude Code', '', ' Enter to confirm · Esc to cancel'];
+// the same dialog with its heading clipped (a short pane, or the box cut at its top): its first line names an account
+const CLIPPED = DIALOG.filter((l) => !l.includes('belongs to another account'));
 // the notice a line typed into such a session gets
 const NOTICE = ['> carry on', '  ⎿  This session belongs to another account, so nothing was sent. Send a message to choose which account to use.', ...BOX];
 // an ordinary permission prompt
@@ -28,7 +30,7 @@ async function statusOf(name, shown) {
   try {
     for (const id of Object.keys(shown)) quietWorker(F, id);
     const panes = Object.entries(shown).map(([id, lines]) => F.agent(id, lines));
-    await until(() => panes.every((p) => /another account|proceed/.test(p.shows())), 'the panes drawn');
+    await until(() => panes.every((p) => /another account|Started as|proceed/.test(p.shows())), 'the panes drawn');
     const r = F.run(['status']);
     assert.equal(r.status, 0, r.stderr);
     return r.stdout;
@@ -50,4 +52,10 @@ test('S2: a worker at an ordinary prompt still reads WAITING ON A PROMPT', { ski
   const p = lineOf(await statusOf('status-prompt', { 'demo-82-prompt': PROMPT }), 'demo-82-prompt');
   assert.match(p, /WAITING ON A PROMPT: Do you want to proceed\?/, `S2: an ordinary prompt reads as before: ${p}`);
   assert.doesNotMatch(p, /ANOTHER ACCOUNT/, `S2: ${p}`);
+});
+
+test('S3: a worker at the dialog with its heading clipped reads as an account dialog under the fixed heading, never naming an account', { skip: !hasTmux }, async () => {
+  const l = lineOf(await statusOf('status-clipped', { 'demo-83-clipped': CLIPPED }), 'demo-83-clipped');
+  assert.match(l, /AT ANOTHER ACCOUNT'S DIALOG \(.*\): This session belongs to another account\]/, `S3: the fixed heading stands for the pane's line: ${l}`);
+  assert.doesNotMatch(l, /a@x|b@x|Started as/, `S3: no account named: ${l}`);
 });
