@@ -5503,7 +5503,7 @@ function releaseMove(u) {
   const base = { move: 'waits-for-release', holder: 'supervisor', ref: yes ? qRef(yes) : { kind: 'ticket', id: u.id }, since: yes?.answered_at ?? q?.answered_at ?? u.since };
   if (yes) return { ...base, words: `Release ${next}, which you approved: tag it, publish it and log the act (quality.md §5); the goal-met question follows`, command: publish };
   if (rungFor('release-production') >= 3) return { ...base, words: `Release ${next}, which carries ${u.id}: draft the notes, tag it, publish it and report the act (quality.md §5, release-production on rung 3); the goal-met question follows`, command: `${notes}; then ${publish}` };
-  return { ...base, words: `Release the work that carries ${u.id}: draft the notes and ask you release-production for ${next} (quality.md §5); the goal-met question follows once it ships`, command: `${notes}; then ask --class release-production --ticket ${u.id} --question "Release ${next}${u.repo ? ` of ${u.repo}` : ''} at ${u.tip.slice(0, 12)}, which carries ${u.id}?" --context "The notes: ${file}" --recommendation Yes` };
+  return { ...base, words: `Release the work that carries ${u.id}: draft the notes and ask you release-production for ${next} (quality.md §5); the goal-met question follows once it ships`, command: `${notes}; then ask --class release-production --ticket ${u.id} --question "Release ${next}${u.repo ? ` of ${u.repo}` : ''} to production, the work merged since ${u.tag}?" --context "At ${u.tip.slice(0, 12)}; the notes: ${file}" --recommendation Yes --stake 2 --urgency 1` };
 }
 
 // ---- the changelog (Progress's Changelog tab): read from each repo's first-parent log, which finding a
