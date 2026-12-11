@@ -4,10 +4,13 @@
 // apps-src@2). FEED stays a module object, outside threadsPanelState; window.FEED is a getter over it (client.tsx).
 // kit-1128: kit-715's lines (36c3fc12, index.html:12709-12840): FEED without follow, inboxCardOf, feedSync in place of
 // feedFollow, feedDraw's view lines, feedOpen's i; panel.ts and question.ts are read only inside functions.
+// kit-1469: kit-939's note rounds (5c67dd9b, index.html:16062-16077): feedRows leaves out a round's other notes
+// (NR_NONE); feedRows is a global, as the page's.
 // index.html's TL, TH, VIEWER, ANSWERED and REFUSED are threadsPanelState.TL, threadState.TH, viewer() and
 // attachmentsState's two maps.
 import { pendingLast } from '../../lib/data-inbox';
 import { SHELL_ROUTES } from '../../lib/shell-routes';
+import { expose } from '../../shared/compat';
 import { thAgo } from '../../lib/threads-panel-rules';
 import { qDoneWords, tlHeld } from '../../lib/thread-rules';
 import { attachmentsState } from '../attachments/state';
@@ -19,6 +22,7 @@ import { tState, tlCard } from '../thread';
 import { tlTyping } from '../thread/bar';
 import { threadState } from '../thread/state';
 import { tPins } from '../threads-core';
+import { NR_NONE } from '../viewer';
 import { choicesOf, qplain } from '../words';
 import { panelFilter, thDecide, thDraw, thGo, thHead, thRow, thSync } from './panel';
 import { threadsPanelState } from './state';
@@ -49,7 +53,7 @@ export function feedRows(f: Loose) {
     const rows: Loose[] = [
       ...(o?.answered || []).map((q: Loose) => ({ key: `answered:${q.id}`, el: `a-${q.id}`, done: true, k: 'Question', at: q.answered_at, title: qplain(q.question, q.links), last: qDoneWords(q) })),
       ...kept.map((k: Loose) => ({ key: `kept:${k.id}`, href: `#lesson/${encodeURIComponent(k.id)}`, done: true, k: 'Lesson', at: (k.updates || []).filter((u: Loose) => u.status !== undefined).pop()?.at ?? k.created_at, title: k.plain || k.statement, last: 'Kept' })),
-      ...threads.filter((t: Loose) => t.status === 'resolved').sort((a: Loose, b: Loose) => (b.resolved_at || '').localeCompare(a.resolved_at || '')).slice(0, 50).map((t: Loose) => ({ key: `thread:${t.id}`, at: t.resolved_at, html: thRow(t, nums, { line: t.outcome || 'Resolved' }) })),
+      ...threads.filter((t: Loose) => t.status === 'resolved').sort((a: Loose, b: Loose) => (b.resolved_at || '').localeCompare(a.resolved_at || '')).slice(0, 50).map((t: Loose) => ({ key: `thread:${t.id}`, at: t.resolved_at, html: thRow(t, nums, { line: t.outcome || 'Resolved' }) })).filter((r: Loose) => r.html !== NR_NONE),
     ];
     return rows.sort((a: Loose, b: Loose) => String(b.at ?? '').localeCompare(String(a.at ?? '')));
   }
@@ -63,7 +67,7 @@ export function feedRows(f: Loose) {
   const ts = threads.filter((t: Loose) => t.status === 'open' && !(t.subject?.kind === 'item' && chats.has(t.subject.ref)));
   const mine = (t: Loose) => feedAsks(t).length > 0 || tState(t) === 'ready' || tState(t) === 'you';
   const byAct = (a: Loose, b: Loose) => b.activity_at.localeCompare(a.activity_at);
-  const tRows = [...ts.filter(mine).sort(byAct), ...ts.filter((t: Loose) => !mine(t)).sort(byAct)].map((t: Loose) => feedThread(t, nums));
+  const tRows = [...ts.filter(mine).sort(byAct), ...ts.filter((t: Loose) => !mine(t)).sort(byAct)].map((t: Loose) => feedThread(t, nums)).filter((r: Loose) => r.html !== NR_NONE);
   const goals = new Map((o?.goals || []).map((g: Loose) => [g.id, g.title]));
   const qRows = shown.map((q: Loose) => {
     const door = q.kind === 'one-way-door' || q.class === 'one-way-door';
@@ -196,3 +200,5 @@ export function bootFeed() {
   });
 }
 /* qt-feed end */
+// kit-1469: kit-939's tests call feedRows as index.html's top-level function
+expose('feedRows', feedRows);

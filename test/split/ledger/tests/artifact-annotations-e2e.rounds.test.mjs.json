@@ -1,0 +1,7 @@
+{
+  "file": "test/artifact-annotations-e2e.rounds.test.mjs",
+  "ticket": "kit-1469-apps-port-note-rounds",
+  "sha256": "e81ecb19bbf2900282204b7700ae0a6758aadf778c56e2fa2f133331de7c19b4",
+  "source_sha256": "359291eb6a4d5d5730e0241709223b30ba8839ce7137cb195cbf001480065e30",
+  "note": "kit-1469-apps-port-note-rounds: before step 9 (a)'s and 9 (c)'s Library title reads, a wait for the app's Library to list the draft (probe-9a: the app reads the drafts after its first draw)."
+}
