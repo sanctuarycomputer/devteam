@@ -280,7 +280,7 @@ const theBox = () => (shared ??= (async () => {
   assert.ok(thread, `the thread's id: ${made.out}`);
   const chrome = await openChrome();
   cleanups.push(() => chrome.close());
-  return { T, s, g, port, host, alpha, term: `term.${host}`, at, owner, view: u64(tok), uploads, thread, chrome, late };
+  return { T, s, g, port, host, alpha, term: `term.${host}`, at, owner, view: u64(tok), uploads, thread, chrome, late, dashOut: () => d.out() };
 })());
 
 // ---- pages ----
@@ -535,17 +535,74 @@ test('paste e2e supervisor tab: through the gateway a PNG pasted into the Superv
 });
 
 // --- done-when 4: a thread reply -------------------------------------------------------------------------------------
+// kit-1474: this test failed twice in CI with nothing but "timed out waiting for the turn recorded" after 120 s, and
+// never in 40 runs here. So from the paste on, the page keeps what was pressed and posted, the wait after Send is
+// 30 s, and a miss fails saying what the page and the box saw (kit-1481 names the cause from it). Send goes once: a
+// retry would hide a reply path that drops the owner's turn.
+const SEND_WAIT_MS = 30000;
+// Each press (its target, its point, and Send's box at that moment: a flash entering above can move Send under the
+// pointer) and each POST to /api/ with its status and the start of its answer. fetch is wrapped in place, around
+// WATCH's; the page's press() calls the global fetch when it sends, so this wrapper sees the Send.
+const SEND_WATCH = `(() => {
+  window.__presses = []; window.__posts = [];
+  const box = (e) => { const r = e?.getBoundingClientRect(); return r ? [r.left, r.top, r.width, r.height].map(Math.round) : null; };
+  const who = (el) => el?.tagName ? el.tagName + (el.id ? '#' + el.id : '') + (typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\\s+/).join('.') : '') : String(el);
+  for (const type of ['mousedown', 'mouseup', 'click']) document.addEventListener(type, (e) => {
+    window.__presses.push({ type, at: Math.round(performance.now()), target: who(e.target), onSend: !!e.target?.closest?.('[data-tl-send]'), x: e.clientX, y: e.clientY, send: box(document.querySelector('[data-tl-send]')) });
+  }, true);
+  const f0 = window.fetch;
+  window.fetch = (u, opt) => {
+    const r = f0(u, opt);
+    const p = new URL(String(u), location.href).pathname;
+    if (((opt && opt.method) || 'GET') === 'POST' && p.startsWith('/api/')) {
+      const rec = { path: p, at: Math.round(performance.now()), status: null, answer: null };
+      window.__posts.push(rec);
+      r.then(async (res) => { rec.status = res.status; try { rec.answer = (await res.clone().text()).slice(0, 400); } catch (e) { rec.answer = 'unreadable: ' + e.message; } }, (e) => { rec.status = 'ERR ' + (e?.message ?? e); });
+    }
+    return r;
+  };
+  return true;
+})()`;
+// What a miss saw, one labelled line each. A page that can't be read says so on each of its lines; the thread's log
+// lines and the dashboard's output (its first 600 and last 2400 characters) are read here, so they still print.
+async function sendMissed(B, p, waited, lines) {
+  // each field is read on its own, so one that throws says why and the rest still print; a page reloaded since the
+  // watch has no __posts or __presses, and says so rather than read as none
+  const page = await p.ev(`(() => {
+    const one = (f) => { try { return f(); } catch (e) { return 'unreadable: ' + e.message; } };
+    const ta = document.getElementById('tl-c-text');
+    return { posts: one(() => window.__posts ?? 'watch gone (page reloaded?)'), presses: one(() => window.__presses ?? 'watch gone (page reloaded?)'),
+      send: one(() => { const r = document.querySelector('[data-tl-send]')?.getBoundingClientRect(); return r ? [r.left, r.top, r.width, r.height].map(Math.round) : null; }),
+      error: one(() => document.getElementById('e-tl')?.textContent ?? null), flashes: one(() => [...document.querySelectorAll('.flash')].map((f) => f.textContent.trim())),
+      pills: one(() => (ATTACH.get(ta?.closest('.cbox')?.dataset.drop) ?? []).map((x) => ({ name: x.sendName, path: x.path, state: x.state }))), words: one(() => ta?.value ?? null) };
+  })()`).catch((e) => ({ unreadable: `page unreadable: ${String(e.message).split('\n')[0].slice(0, 200)}` }));
+  // a page that can't be read at all says why once, on the first line
+  const say = (k) => (page.unreadable ? (k === 'posts' ? page.unreadable : 'page unreadable (as above)') : J(page[k]));
+  const out = B.dashOut();
+  return [
+    `no turn of the owner's recorded within 30 s of Send (waited ${waited} ms)`,
+    `posts: ${say('posts')}`, `presses: ${say('presses')}`, `send box: ${say('send')}`, `error line: ${say('error')}`, `flashes: ${say('flashes')}`, `pills: ${say('pills')}`, `words: ${say('words')}`,
+    `thread log: ${J(lines)}`,
+    `dashboard output: ${out.length <= 3000 ? out : `${out.slice(0, 600)}\n…\n${out.slice(-2400)}`}`,
+  ].join('\n');
+}
 test('paste e2e reply: a PNG pasted into a thread reply and sent with Reply records a turn whose files[0].path is the stored file, and GET /upload/<folder>/<name> serves it as image/png', CHROME, async (t) => {
   const B = await theBox();
   const p = await replyPage(t, B);
+  await p.ev(SEND_WATCH);
   const before = stored(B.uploads);
   assert.equal(await p.ev(PASTE({ files: [SHOT] }, '#tl-c-text')), true, 'taken from the browser');
   await p.soon(`(() => { const x = ATTACH.get(document.getElementById('tl-c-text').closest('.cbox').dataset.drop) ?? []; return x.length === 1 && x[0].state === 'ok'; })()`, 'one pill, uploaded');
   const words = 'here is the picture';
   await p.ev(`(() => { const f = document.getElementById('tl-c-text'); f.value = ${J(words)}; f.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
   await p.click('[data-tl-send]');
-  const turns = () => fs.readdirSync(path.join(B.T.root, 'docs/devteam/run/log')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(B.T.root, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'turn' && l.thread === B.thread && l.text === words);
-  await until(() => turns().length === 1, 'the turn recorded');
+  const t0 = Date.now();
+  const lines = () => fs.readdirSync(path.join(B.T.root, 'docs/devteam/run/log')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(B.T.root, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.thread === B.thread);
+  const turns = () => lines().filter((l) => l.type === 'turn' && l.text === words);
+  while (turns().length !== 1 && Date.now() - t0 < SEND_WAIT_MS) await sleep(100);
+  const waited = Date.now() - t0;
+  // kit-1474: no retry: one Send, and a miss says what the page and the box saw
+  if (turns().length !== 1) assert.fail(await sendMissed(B, p, waited, lines().map((l) => ({ type: l.type, by: l.by, text: l.text, files: l.files, at: l.at }))));
   const [turn] = turns();
   assert.equal(turn.by, 'owner', "the owner's turn");
   const added = stored(B.uploads).filter((f) => !before.includes(f));
