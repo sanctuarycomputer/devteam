@@ -15421,6 +15421,7 @@ function askLine({ thread, about, reask } = {}) {
     if (flagStr('default') !== undefined) die('a goal-met question has no --default: only the owner says a goal is met');
     if (flags.choices !== undefined || flags.options !== undefined) die('a goal-met question\'s choices are the kit\'s (Yes and No, and "A hand check failed" when the goal has owed hand checks)');
     if (questions().some((x) => x.class === 'goal-met' && x.goal === g.id && x.status === 'open')) die(`a goal-met question for ${g.id} is already open; withdraw it first`);
+    { const u = unreleasedWork(g.id); if (u) warn(`no release carries ${u.id} yet, so the owner can't see ${g.id}'s work: release it first (quality.md §5; moves names the step), then ask`); }
     let reading = null;
     if (m.source !== 'owner') {
       const r = goalAtTarget(g);
@@ -30125,6 +30126,9 @@ function collectMetrics(since, reviewsSince = 0) {
       // a No about this same value stands until the value moves or the goal changes
       if (goalAtTargetQuiet(g, r, all)) continue;
       const m = measureOf(g);
+      // its work not in a release yet: the release comes first (the goal's move, waits-for-release)
+      const u = unreleasedWork(g.id);
+      if (u) { add('medium', 'goal-at-target', g.id, `"${g.title}" reads ${r.measure.value}${m.unit ? ` ${m.unit}` : ''} (${r.created_at.slice(0, 10)}), its target ${m.target}, and waits for the release that carries ${u.id}`, `release it first (quality.md §5; moves names the step); ask goal-met once it ships`); continue; }
       add('medium', 'goal-at-target', g.id, `"${g.title}" reads ${r.measure.value}${m.unit ? ` ${m.unit}` : ''} (${r.created_at.slice(0, 10)}), its target ${m.target}, and is still running: only the owner marks it met`, `ask the owner in the Inbox, never only in chat: ask --class goal-met --goal ${g.id} --recommendation yes (the kit writes the question; planning.md §1)`);
     }
     // only once the supervisor has rated one: a project that hasn't taken up the rating sees nothing
@@ -30563,7 +30567,8 @@ function collectMetrics(since, reviewsSince = 0) {
   // more than ACK_BY_MAX_DAYS from when it was written, whatever a hand-edited until says.
   const dated = (o) => o.source === 'ack' && typeof o.until === 'string';
   const ackUntil = datedAckEnd;
-  const acks = logObjects('observation').filter((o) => o.kind === 'finding-ack' && (o.source === 'question' ? !!ownerRuling(o, now) : (dated(o) ? now < ackUntil(o) : lasting(o) || now - Date.parse(o.created_at) < ackWindow)));
+  // (a move's own finding is set aside by the supervisor or the owner only, as its move reads it: moveAckWait)
+  const acks = logObjects('observation').filter((o) => o.kind === 'finding-ack' && (!/^(?:move-owed|move-stalled|no-next-move) /.test(String(o.subject ?? '')) || ['supervisor', 'owner'].includes(writerClass(o.created_by))) && (o.source === 'question' ? !!ownerRuling(o, now) : (dated(o) ? now < ackUntil(o) : lasting(o) || now - Date.parse(o.created_at) < ackWindow)));
   // An ack of a move finding sets aside that move only: its subject names the move's kind, not the move,
   // so the next move of that kind on that subject (a new stage word) shares it. An ack written before
   // the move's since is of an earlier move and doesn't count, the move found as ackCount finds it
@@ -31250,7 +31255,14 @@ function holdCauseWords(ref) {
 //               as held_for gives it (ref), in words, and its state open | resolved | failed
 //               (waitCause()); until the hold's held_until. A page shows what the hold waits on from it
 //               without a second read
-// Every field but chore, wait and chain is always present; ref, command, quiet, via and flag carry null,
+//   set_aside   on a move owed or stalled by age whose own finding of that kind (move-owed while
+//               owed, move-stalled while stalled, the latter only dated: ack --next --by) the
+//               supervisor or the owner set aside since its since, while that ack lives (moveAckWait),
+//               and on its copies; absent on every other: { "flag", "rung", "words": the move as it was
+//               raised, "reason": the ack's, "until": when the ack ends }. The move reads waiting at
+//               rung 0, its words naming the reason and until; past until it ages again (moveFlag), so
+//               a cached copy does too
+// Every field but chore, wait, chain and set_aside is always present; ref, command, quiet, via and flag carry null,
 // never go missing.
 //
 // Its five places:
@@ -31266,7 +31278,7 @@ function holdCauseWords(ref) {
 // test/fixtures/next-moves/, and for the waits goal's additions (its subjects, ref kinds o, t and a, and
 // wait) test/fixtures/waits/. via gains no values: the new rows copy moves from tickets and chores.
 // The closed lists, one per line (test/next-moves.test.mjs reads them):
-// values fields: subject | move | words | holder | ref | title | since | command | covered_by | quiet | via | flag | rung | chore | wait | chain
+// values fields: subject | move | words | holder | ref | title | since | command | covered_by | quiet | via | flag | rung | chore | wait | chain | set_aside
 // values subject: goal: | ticket: | planner: | chore: | follow-up: | thread: | answer: | duty: | record:
 // values holder: owner | supervisor | planner | worker | nobody
 // values ref.kind: q | m | ticket | goal | chore | pr | o | t | a
@@ -31749,7 +31761,8 @@ function moveFlag(m) {
   if (m.quiet) return { flag: null, rung: 0 };
   // a valid wait (a hold, a place in line behind healthy roots) is never aged into stalled
   // (a cached merge line is stopped 3 h after its clock: a supervisor that runs no metrics lands nothing)
-  if (m.flag === 'waiting') return m.move === 'merge-line' && Date.now() - Date.parse(m.since) > MERGE_LINE_STOPPED_MS ? { flag: 'stalled', rung: 2 } : { flag: 'waiting', rung: 0 };
+  // (a move set aside by an ack, set_aside, ages again once its until has gone by: a cached copy too)
+  if (m.flag === 'waiting' && !(m.set_aside && typeof m.set_aside === 'object' && !(Date.parse(m.set_aside.until) > Date.now()))) return m.move === 'merge-line' && Date.now() - Date.parse(m.since) > MERGE_LINE_STOPPED_MS ? { flag: 'stalled', rung: 2 } : { flag: 'waiting', rung: 0 };
   // stalled at once (T9b, T9c, a line behind a stuck root) stays stalled when read back from the cache
   if (m.flag === 'stalled') return { flag: 'stalled', rung: 2 };
   if (m.holder === 'nobody') return { flag: 'none', rung: 0 };
@@ -31772,36 +31785,40 @@ function newMove(subject, title, o) {
   if (m.rung === 1 && moveAcked(m)) m.rung = 2;
   // owed or stalled by age alone, and set aside with a reason since it began: a recorded wait, not a
   // stuck one, while that ack lives (a broken graph, T9b and T9c, stays stuck; so does one acked
-  // through the budget)
+  // through the budget). set_aside keeps the flag, rung and words it was set aside from, with the ack's
+  // reason and until: moveFindings and stuckItems read the move through it (its finding is still
+  // raised, so metrics lists it as acknowledged with that ack, and the stuck-work digest, which the
+  // supervisor's acks never quiet, still names it), and moveFlag ages a cached copy again once until
+  // has gone by
   const w = !m.quiet && !o.stalledNow && ['owed', 'stalled'].includes(m.flag) && !moveAcked(m) ? moveAckWait(m) : null;
-  // (its flag and words as they were stay on it, out of JSON, set_aside: its finding is still raised
-  // from them, so metrics lists it as acknowledged with that ack, and the stuck-work digest, which the
-  // supervisor's acks never quiet, still reads it as stalled)
-  if (w) { setAside(m, { flag: m.flag, rung: m.rung, words: m.words }); Object.assign(m, { flag: 'waiting', rung: 0, words: `${m.words}; set aside until ${w.until.slice(0, 16)}Z: ${w.reason}` }); }
+  if (w) Object.assign(m, { flag: 'waiting', rung: 0, words: `${m.words}; set aside until ${w.until.slice(0, 16)}Z: ${w.reason}`, set_aside: { flag: m.flag, rung: m.rung, words: m.words, reason: w.reason, until: w.until } });
   return m;
 }
-// set_aside (newMove) on a move, out of JSON (moveFindings and stuckItems read a move with it undone)
-const setAside = (m, v) => (v ? Object.defineProperty(m, 'set_aside', { value: v, enumerable: false }) : m);
-// The newest live ack with a reason on a move's own finding (move-owed or move-stalled on
-// "<subject> <move>:<ref id>"), by the supervisor or the owner (ack: source ack), written since the move
-// began: { reason, until }, or null. It lives as metrics reads it: a dated ack (ack --next --by) until
-// datedAckEnd, any other finding_ack_hours from when it was written. An ack of a cover is on the
-// cover, never on the move.
+// The newest live ack with a reason on a move's own finding of the kind it is in now (move-owed while
+// owed, move-stalled while stalled: metrics' ackOf), written since the move began by the supervisor or
+// the owner (writerClass, as metrics counts them for a move finding); an owner's Inbox ruling is
+// metrics' own (ownerRuling) and is not read here. It lives as metrics reads it: a dated ack (ack
+// --next --by: source ack with an until) until datedAckEnd, any other finding_ack_hours from when it
+// was written; a stalled move only by a dated one (supervisor.md §3, step 9: a stuck move is set
+// aside only with --next and --by). { reason, until }, or null. An ack of a cover is on the cover,
+// never on the move, and a move-owed ack never carries over once the move stalls.
 function moveAckWait(m, now = Date.now()) {
-  const own = `${m.subject} ${m.move}:${m.ref?.id ?? ''}`;
+  const key = `${m.flag === 'owed' ? 'move-owed' : 'move-stalled'} ${m.subject} ${m.move}:${m.ref?.id ?? ''}`;
   const since = Date.parse(m.since);
   const hours = loadSettings().finding_ack_hours;
-  const end = (a) => (typeof a.until === 'string' ? datedAckEnd(a) : Date.parse(a.created_at) + hours * 3600000);
-  const a = (moveAckLines().get(own) ?? []).filter((x) => !(Date.parse(x.created_at) < since) && end(x) > now).sort(byTime).at(-1);
+  const dated = (a) => a.source === 'ack' && typeof a.until === 'string';
+  const end = (a) => (dated(a) ? datedAckEnd(a) : Date.parse(a.created_at) + hours * 3600000);
+  const a = (moveAckLines().get(key) ?? []).filter((x) => !(Date.parse(x.created_at) < since) && (m.flag !== 'stalled' || dated(x)) && end(x) > now).sort(byTime).at(-1);
   return a ? { reason: a.detail.trim(), until: new Date(end(a)).toISOString() } : null;
 }
-// The acks with a reason on move findings, by the move they name ("<subject> <move>:<ref id>").
+// The acks with a reason on move findings (ack: source ack) by the supervisor or the owner, by their
+// subject ("move-owed|move-stalled <subject> <move>:<ref id>").
 const moveAckLines = () => memo('move-ack-lines', () => {
   const out = new Map();
   for (const o of logObjects('observation')) {
-    if (o.kind !== 'finding-ack' || o.source !== 'ack' || typeof o.detail !== 'string' || !o.detail.trim()) continue;
-    const k = /^(?:move-owed|move-stalled) (.+)$/.exec(String(o.subject ?? ''))?.[1];
-    if (k) (out.get(k) ?? out.set(k, []).get(k)).push(o);
+    if (o.kind !== 'finding-ack' || o.source !== 'ack' || !['supervisor', 'owner'].includes(writerClass(o.created_by)) || typeof o.detail !== 'string' || !o.detail.trim()) continue;
+    const k = String(o.subject ?? '');
+    if (/^(?:move-owed|move-stalled) /.test(k)) (out.get(k) ?? out.set(k, []).get(k)).push(o);
   }
   return out;
 });
@@ -31816,9 +31833,8 @@ function moveAcked(m) {
 }
 // A copied move: its source's holder, since, flag and rung (and what it is, unless the row says),
 // on this subject, via the source. Never its wait: that is the held ticket's own (next-move@1).
-// A source set aside with a reason passes its set_aside on, out of JSON, so a goal behind it is read
-// as stalled where the source is (moveFindings, stuckItems).
-const copiedMove = (subject, title, src, o = {}) => { const { wait, ...rest } = src; const m = { ...rest, ...o, subject, title, via: src.subject }; return src.set_aside ? Object.defineProperty(m, 'set_aside', { value: src.set_aside, enumerable: false }) : m; };
+// A source set aside with a reason passes its set_aside on, so a goal behind it reads as its source does.
+const copiedMove = (subject, title, src, o = {}) => { const { wait, ...rest } = src; return { ...rest, ...o, subject, title, via: src.subject }; };
 // Waiting or stalled (one rule, wherever a wait shows). A move that waits on tickets is resolved down
 // to its roots: the tickets in its line that wait on no other (in flight, held, asking the owner,
 // ready, or stuck). It is waiting while every root is healthy, and stalled only when one is stuck:
@@ -31850,7 +31866,9 @@ function waitMove(subject, title, ch, o) {
   const words = stuck.length ? `Stalled behind ${one(stuck[0])}${stuck.length > 1 ? ` and ${stuck.length - 1} more stuck` : ''}: ${ahead}`
     : `Waiting behind ${one(roots[0])}${roots.length > 1 ? ` and ${roots.length - 1} more` : ''}: ${ahead}`;
   const chain = { ahead: n, depth: ch.depth, roots: roots.map((r) => ({ id: r.id, move: r.m.move, words: r.m.words, holder: r.m.holder, stuck: r.stuck })) };
-  return { ...copiedMove(subject, title, roots[0].m, { move: 'waits-for-ticket', words, ...o, chain }), quiet: null, flag: stuck.length ? 'stalled' : 'waiting', rung: stuck.length ? 2 : 0 };
+  // a line waiting behind a root set aside by an ack carries its set_aside; a stalled one doesn't
+  const { set_aside: aside, ...c } = copiedMove(subject, title, roots[0].m, { move: 'waits-for-ticket', words, ...o, chain });
+  return { ...c, ...(aside && !stuck.length ? { set_aside: aside } : {}), quiet: null, flag: stuck.length ? 'stalled' : 'waiting', rung: stuck.length ? 2 : 0 };
 }
 // The cycles in a dependency graph (Map id -> [ids it depends on]): every id in a strongly connected
 // component with a cycle (two or more ids, or one on itself) maps to { key: the component's least id,
@@ -31981,10 +31999,12 @@ function metGoalLeftovers(g, qs = questions(), ps = planners()) {
   return { tickets: ts, planners: pl, questions: q, counts, parts: GOAL_MET_CHOICES.leftParts(counts), n: ts.length + pl.length + q.length };
 }
 // The goal's work not yet in the release that ships it: its last merged ticket (by when it merged),
-// where that ticket's repo ships by tag (release "tag", with a release tag on its main, as release-due
-// reads it) and no release tag holds the merge (releasedIn, as status's released stage): { id, since:
-// its merge }. Null otherwise: nothing merged, the last closed as done elsewhere (no merge of ours to
-// tag), or a repo that ships at merge (release "merge" or a branch) or has never tagged a release.
+// where that ticket's repo's release is "tag" with a release tag on its main (as release-due reads it)
+// and no release tag holds the merge (releasedIn, as status's released stage): { id, since: its merge,
+// tag: the last release on main, repo: the link's name or null for home }. Null otherwise: nothing
+// merged, the last closed as done elsewhere (no merge of ours to tag), a repo that has never tagged a
+// release, or one whose release is not "tag": "merge" ships at merge, and a production branch (whose
+// releases are tags too) is read as before, the goal-met question asked once its work has merged.
 function unreleasedWork(gid) {
   const feats = goalFeatures(gid);
   const last = [...tickets().values()].filter((t) => isActive(t) && feats.includes(t.feature) && landedSha(t.id)).sort((a, b) => (freedAt(a.id) ?? 0) - (freedAt(b.id) ?? 0)).at(-1);
@@ -31993,8 +32013,9 @@ function unreleasedWork(gid) {
   const rel = releaseOf(last);
   const R = rel.repo ?? repo('home');
   const ref = R.mainRef();
-  if ((R.settings?.release ?? 'tag') !== 'tag' || !ref || !R.git(['describe', '--tags', '--abbrev=0', '--match', rel.pattern ?? 'v*', '--exclude', '*-rc*', ref])) return null;
-  return releasedIn(sha, rel) ? null : { id: last.id, since: isoOf(freedAt(last.id)) };
+  const tag = (R.settings?.release ?? 'tag') === 'tag' && ref ? R.git(['describe', '--tags', '--abbrev=0', '--match', rel.pattern ?? 'v*', '--exclude', '*-rc*', ref]) : null;
+  if (!tag) return null;
+  return releasedIn(sha, rel) ? null : { id: last.id, since: isoOf(freedAt(last.id)), tag, repo: R.name === 'home' ? null : R.name };
 }
 // The goal rows, G1 to G20, first match wins (designs/every-goal-always-has-a-next-move.md). G16
 // takes the lead ticket's move, or with no open ticket the oldest open chore
@@ -32093,8 +32114,9 @@ function goalMovesNow({ only = null, ticketMove = null } = {}) {
     const r = goalAtTarget(g);
     const ask = `ask --class goal-met --goal ${id} --recommendation yes`;
     // the owner judges what reached them: where the goal's last merged ticket ships in a release not
-    // made yet, the question waits for it (G12, G13), a valid wait
-    const shipped = (o) => { const u = unreleasedWork(id); return at(u ? { move: 'waits-for-release', words: `Waits for the release that carries ${u.id}`, holder: 'supervisor', ref: { kind: 'ticket', id: u.id }, since: u.since, waiting: true } : o); };
+    // made yet, the move before the question (G12, G13) is the release, the supervisor's to prepare
+    // and ask (quality.md §5), aging from that merge like any move of the supervisor's
+    const shipped = (o) => { const u = unreleasedWork(id); return at(u ? { move: 'waits-for-release', words: `Release the work that carries ${u.id}: draft the notes and ask release-production (quality.md §5); the goal-met question follows once it ships`, holder: 'supervisor', ref: { kind: 'ticket', id: u.id }, since: u.since, command: `notes ${u.tag}${u.repo ? ` --repo ${u.repo}` : ''}, then ask --class release-production --approves ${u.id} --question "…" --recommendation Yes; on its yes, git tag -a vX.Y.Z <sha> -m vX.Y.Z && git push origin vX.Y.Z && gh release create vX.Y.Z --verify-tag --notes-file <notes>` } : o); };
     if (r && !goalAtTargetQuiet(g, r, qs)) return shipped({ move: 'ask-goal-met', words: 'Ask you whether it is met', holder: 'supervisor', since: r.created_at, command: ask, covered_by: [{ kind: 'goal-at-target', subject: id }] }); // G12
     const feats = goalFeatures(id);
     const ts = [...tickets().values()].filter((t) => isActive(t) && feats.includes(t.feature)).sort((a, b) => a.created_at.localeCompare(b.created_at));
@@ -32729,6 +32751,8 @@ function longChainFindings(moves, now = Date.now(), why = () => null) {
   const out = [];
   for (const m of moves) {
     if (!m.subject.startsWith('goal:') || m.flag !== 'waiting') continue;
+    // set aside by an ack, or the release before the goal-met question: no line to shorten
+    if (m.set_aside || m.move === 'waits-for-release') continue;
     // waiting on the owner (its own move, or a root's): the question names it, no cut can help
     if (m.holder === 'owner' || (m.chain?.roots ?? []).some((r) => r.holder === 'owner')) continue;
     const days = (now - Date.parse(m.since)) / 86400000;
@@ -55544,6 +55568,8 @@ function hubGoalMoves(c, goals) {
     .filter((m) => isObj(m) && typeof m.subject === 'string' && byId.has(m.subject.replace(/^goal:/, '')) && typeof m.words === 'string' && m.words.trim() && Number.isFinite(Date.parse(m.since)))
     .map((m) => ({ m, g: byId.get(m.subject.replace(/^goal:/, '')) }))
     .sort((a, b) => rank(a.g) - rank(b.g) || (a.g.status === 'ready' ? 0 : 1) - (b.g.status === 'ready' ? 0 : 1) || String(a.g.id).localeCompare(String(b.g.id)));
+  // the cache's flag is the one read, but a move set aside by an ack ages again once its until goes by
+  for (const x of ms) if (x.m.set_aside) x.m = { ...x.m, ...moveFlag(x.m) };
   const top = ms.find((x) => HUB_FLAGGED.includes(x.m.flag)) ?? ms[0] ?? null;
   return { next: top ? top.m : null, owed: ms.filter((x) => ['owed', 'none'].includes(x.m.flag)) };
 }
