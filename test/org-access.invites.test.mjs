@@ -540,15 +540,28 @@ test('org-access A2: a claim link spelled with backslashes or dot segments loses
   for (const s of ['/auth/claims#x1', '/auth/../claim#x1', '/auth/x/claim#x1', 'auth/claim#x1', '/auth/claim#…']) assert.equal(G.redactClaimLinks(s), s, `kept: ${s}`);
 });
 
-// kit-1532: the widened rule stays linear: dot segments between auth and claim are capped, so a
-// long run of them (or of slashes) is read in one pass. Today's rule takes milliseconds on these;
-// an uncapped repeat takes minutes on the first.
+// kit-1532: the widened rule has no repeat before auth, so a long run of dot segments (or of
+// slashes) is read in one pass; a repeat before auth (\/(?:\.\/)*auth…) takes minutes on the first.
 test('org-access A2: the claim-link rule reads 200,000 characters of dot segments in under 2 s', () => {
   for (const evil of ['/auth' + '/.'.repeat(100000), '/.'.repeat(100000) + 'x', '\\'.repeat(200000), '/auth/./././.' + '/%2e'.repeat(50000)]) {
     const t0 = Date.now();
     G.redactClaimLinks(evil);
     assert.ok(Date.now() - t0 < 2000, `${evil.slice(0, 16)}…: ${Date.now() - t0} ms`);
   }
+});
+
+// kit-1532 final-1 F1: each claim path starts a scan of its query, so the query is capped (2,048
+// characters); 200,000 characters of claim paths, each with a query and no fragment, take under a
+// second capped and about 20 s with the query uncapped.
+test('org-access A2: the claim-link rule reads 200,000 characters of claim paths with queries in under 5 s', () => {
+  for (const unit of ['/auth/claim?', '\\auth\\claim?', '/auth/./claim?']) {
+    const evil = unit.repeat(Math.ceil(200000 / unit.length)).slice(0, 200000);
+    const t0 = Date.now();
+    G.redactClaimLinks(evil);
+    assert.ok(Date.now() - t0 < 5000, `${unit} × ${Math.ceil(200000 / unit.length)}: ${Date.now() - t0} ms`);
+  }
+  const tok = u(crypto.randomBytes(32));
+  assert.ok(!G.redactClaimLinks(`/auth/claim?${'q'.repeat(2048)}#${tok}`).includes(tok), 'a 2,048-character query is covered');
 });
 
 test('org-access A2: an older gateway\'s raw press leaves no token in threads.jsonl, proof included', async () => {
