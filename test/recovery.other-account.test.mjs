@@ -152,7 +152,11 @@ test('A4: after a restart, a session whose conversation began under another acco
 test('A4b: a fresh relaunch that starts the tmux server leaves neither the account nor its why in that server\'s environment', { skip: !hasTmux }, async () => {
   const F = fixture('oa-boot');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-tmux-oa-'));
-  const own = { encoding: 'utf8', env: { ...process.env, TMUX_TMPDIR: dir } };
+  // the test's own server, never the one TMUX names (the box's, when run from a pane)
+  const ownEnv = { ...process.env, TMUX_TMPDIR: dir };
+  delete ownEnv.TMUX;
+  delete ownEnv.TMUX_PANE;
+  const own = { encoding: 'utf8', env: ownEnv };
   try {
     F.worker('demo-97-boot');
     began(F, 'demo-97-boot', 'a@x');
