@@ -14,7 +14,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { ecKeys } from './lib/jwk.mjs';
-import { PORTS, freePort, startDashboard, until } from './lib/kit.mjs';
+import { PORTS, freePort, startDashboard, threadsFixture, until } from './lib/kit.mjs';
 import { keysBody, openBody, post as direct, shellWindows, termFixture } from './lib/terminal-server-fixture.mjs';
 
 // The gateway reads both once, as it loads: its hub (a stand-in, +2) and its instance block (+50..+74),
@@ -85,7 +85,9 @@ function recorder(only = null) {
 }
 
 // --- the box: a stand-in hub listing alpha (the real dashboard), rec (the recorder) and a preview --
-async function box(t, name, { real = null } = {}) {
+// rec: more of rec's row, as its hello would give them (turn_route, kit); B.relist changes a row and
+// has the gateway read the list again, as its poll does every PUSH_POLL_MS on a box
+async function box(t, name, { real = null, rec: recRow = {} } = {}) {
   const rec = recorder(`127.0.0.1:${REC}`);
   await listen(rec.srv, REC);
   const app = recorder();
@@ -93,7 +95,7 @@ async function box(t, name, { real = null } = {}) {
   const list = [
     ...(real ? [{ devteam: 1, name: 'alpha', root: real.root, port: DASH }] : []),
     { devteam: 1, name: 'sib', root: '/srv/sib', port: PORTS + 52 },
-    { devteam: 1, name: 'rec', root: '/srv/rec', port: REC, previews: [{ name: 'cool-tiger', port: appPort, project: 'rec', session: 'api-01-x', label: 'app', at: '2026-11-10', up: true, run: false }] },
+    { devteam: 1, name: 'rec', root: '/srv/rec', port: REC, previews: [{ name: 'cool-tiger', port: appPort, project: 'rec', session: 'api-01-x', label: 'app', at: '2026-11-10', up: true, run: false }], ...recRow },
   ];
   const hub = http.createServer((q, s) => { q.resume(); s.writeHead(200, { 'content-type': 'application/json' }); s.end(JSON.stringify({ hub: 1, instances: list })); });
   await listen(hub, HUB);
@@ -171,7 +173,13 @@ async function box(t, name, { real = null } = {}) {
   await until(async () => (await at(on('rec'), 'GET', '/ready', { cookie: owner })).status === 200, 'rec through the gateway');
   rec.seen.length = 0;
   rec.arrived.length = 0;
-  return { g, dir, port, publicUrl, host, on, at, stall, scan, quiet, owner, view, rec: rec.seen, held: rec.held, app: app.seen, arrived: rec.arrived };
+  // name's row becomes row(the row as listed), or is added as row(null) when it isn't listed
+  const relist = async (name, row) => {
+    const i = list.findIndex((x) => x.name === name);
+    if (i < 0) list.push(row(null)); else list[i] = row(list[i]);
+    await g.pollPush();
+  };
+  return { g, dir, port, publicUrl, host, on, at, stall, scan, quiet, owner, view, relist, rec: rec.seen, held: rec.held, app: app.seen, arrived: rec.arrived };
 }
 // What the gateway signed: the bytes of terminal@1 §3, from the headers an instance received.
 const signedBytes = (domain, port, which, h, body) => Buffer.from(`${domain}\n${port}\n${which}\n${h['x-devteam-gateway-ts']}\n${h['x-devteam-gateway-nonce']}\n${sha(body).toString('hex')}`);
@@ -439,7 +447,8 @@ test("terminal A10b: the gateway's View refusal of /api/term/* is 403 applicatio
 // person who isn't the owner posts the same, and it reaches the dashboard unsigned, with the
 // signature headers they sent dropped.
 test('gateway IT-1: the owner\'s turns are signed under their own name with the role in the bytes; a full-level non-owner\'s go on unsigned', async (t) => {
-  const B = await box(t, 'it1-turns');
+  // rec's hello says it checks the route (turn_route: 1), as a dashboard from v0.120.0 on does
+  const B = await box(t, 'it1-turns', { rec: { turn_route: 1 } });
   const pub = crypto.createPublicKey(B.g.threadPublicKey());
   const rec = B.on('rec');
   // a full-level member and a session of theirs, written as the gateway writes them (people@1)
@@ -471,4 +480,123 @@ test('gateway IT-1: the owner\'s turns are signed under their own name with the 
     assert.equal(mh['x-devteam-level'], 'full', `${route}: the member's level`);
     B.rec.length = 0;
   }
+});
+
+// v0.119.0 bound IT-2's route into the owner's turn's signed bytes; a dashboard on an older kit checks
+// the v1 bytes with no fields, so every owner turn there failed ("its signature is not the gateway's").
+// The gateway binds the route only for a dashboard whose hello says turn_route: 1 or whose kit is
+// v0.119.0 or later (turnRouteBound), and signs the v1 bytes, exactly as before IT-2, for any other.
+const turnBytes = (port, h, body, route = null) => Buffer.from(`devteam-owner-turn-v1\n${port}\nowner\n${route ? `route:${route}\n` : ''}${h['x-devteam-gateway-ts']}\n${h['x-devteam-gateway-nonce']}\n${sha(Buffer.from(body)).toString('hex')}`);
+test('gateway route compat: the route is bound only for a dashboard whose hello says it checks it, by turn_route: 1 or a kit from v0.119.0, and the list read again decides the next press', async (t) => {
+  const B = await box(t, 'route-compat');
+  const pub = crypto.createPublicKey(B.g.threadPublicKey());
+  const rec = B.on('rec');
+  const cases = [
+    [{}, false, 'no kit, no turn_route'],
+    [{ kit: 'v0.117.0' }, false, 'v0.117.0'],
+    [{ kit: 'v0.118.0' }, false, 'v0.118.0'],
+    [{ kit: 'v0.118.0+local' }, false, 'v0.118.0+local'],
+    [{ kit: 'v0.119.0' }, true, 'v0.119.0, which checks the route but does not say so'],
+    [{ kit: 'v0.119.0+local' }, true, 'v0.119.0+local'],
+    [{ kit: 'v0.120.3' }, true, 'v0.120.3'],
+    [{ kit: 'v1.0.0' }, true, 'v1.0.0'],
+    [{ turn_route: 1 }, true, 'turn_route: 1 with no kit yet'],
+    [{ turn_route: 1, kit: 'unreleased' }, true, 'turn_route: 1 on an unreleased kit'],
+    [{ turn_route: true }, false, 'turn_route: true (only the number 1 says so)'],
+    [{ turn_route: '1' }, false, 'turn_route: "1"'],
+    [{ kit: 'unreleased' }, false, 'an unreleased kit'],
+    [{ kit: 'v0.119.0-rc1' }, false, 'a candidate'],
+    [{ kit: 119 }, false, 'a kit that is no string'],
+    [{ kit: 'v0.118.0', turn_route: 0 }, false, 'v0.118.0 with turn_route: 0'],
+  ];
+  for (const [fields, bound, what] of cases) {
+    await B.relist('rec', (x) => { const { kit: _k, turn_route: _r, ...rest } = x; return { ...rest, ...fields }; });
+    for (const route of ['/api/thread-say', '/api/thread-new', '/api/thread-reopen']) {
+      const body = JSON.stringify({ id: 't-20261205-000000000-owner', text: `As ${what}.` });
+      const r = await B.at(rec, 'POST', route, { cookie: B.owner, body, headers: { ...SAME, ...FORGED } });
+      assert.equal(r.status, 200, `${what} ${route}: ${r.text}`);
+      const h = B.rec.at(-1).h;
+      assert.equal(verifies(pub, turnBytes(REC, h, body, route.slice(5)), h), bound, `${what} ${route}: ${bound ? 'the route bound' : 'no route bound'}`);
+      assert.equal(verifies(pub, turnBytes(REC, h, body), h), !bound, `${what} ${route}: ${bound ? 'never good as the v1 bytes' : 'the v1 bytes, as before IT-2'}`);
+      B.rec.length = 0;
+    }
+  }
+});
+
+// End to end: a real dashboard on this kit (its hello as the hub lists it), and a stand-in for one on
+// v0.117.0 or v0.118.0 whose check is theirs line for line, both behind the gateway, with the owner's
+// thread-say. And the downgrade: the new dashboard listed as if it were older (a stale or forged list)
+// gets the v1 bytes, which it refuses: it checks the route whatever the list says, so a wrong read
+// costs that press, never a turn taken without its route checked.
+test('gateway route compat, end to end: an old kit\'s dashboard takes the owner\'s turn unbound, a new one takes it bound, and a new one listed as old refuses it', { timeout: 240000 }, async (t) => {
+  const NEW = PORTS + 53, OLD = PORTS + 54; // in the gateway's instance block (DASH .. DASH + 24)
+  const B = await box(t, 'route-e2e');
+  const F = threadsFixture('route-compat-e2e');
+  const pubFile = path.join(F.base, 'thread-key.pub');
+  fs.writeFileSync(pubFile, B.g.threadPublicKey());
+  const home = path.join(F.base, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  const BOX = { HOME: home, DEVTEAM_BOX: 'off', DEVTEAM_PUBLIC_URL: 'https://box.example.com', DEVTEAM_GATEWAY_THREAD_KEY: pubFile };
+  const T = F.ok(F.old, ['thread', 'new', '--title', 'Route compat', '--', 'about the route'], BOX).split('\n')[0];
+  const d = startDashboard(F.old, F.env(BOX), ['--port', String(NEW)]);
+  // v0.117.0 and v0.118.0's check of an owner turn, as their devteam.mjs has it:
+  //   const ownerTurnSigned = (port, ts, nonce, body, fields = []) => Buffer.from(`devteam-owner-turn-v1\n${port}\nowner\n${fields.map((f) => `${f}\n`).join('')}${ts}\n${nonce}\n${sha256(body)}`);
+  //   const ownerTurnProofProblem = (proof, now = Date.now()) => dashboardProofProblem(proof, ownerTurnSigned, now);
+  // so no fields, whatever the proof carries
+  const pub = crypto.createPublicKey(B.g.threadPublicKey());
+  const oldTook = [];
+  const old = http.createServer((q, s) => {
+    const parts = [];
+    q.on('data', (c) => parts.push(c));
+    q.on('end', () => {
+      const h = q.headers;
+      const ok = q.method === 'POST' && q.url === '/api/thread-say' && verifies(pub, Buffer.from(`devteam-owner-turn-v1\n${OLD}\nowner\n${h['x-devteam-gateway-ts']}\n${h['x-devteam-gateway-nonce']}\n${sha(Buffer.concat(parts)).toString('hex')}`), h);
+      if (ok) oldTook.push(Buffer.concat(parts).toString('utf8'));
+      s.writeHead(ok ? 200 : 403, { 'content-type': 'application/json' });
+      s.end(JSON.stringify(ok ? { ok: true } : { error: "thread say: the gateway's signature on this turn doesn't hold: its signature is not the gateway's; nothing was written" }));
+    });
+  });
+  await listen(old, OLD);
+  t.after(async () => { await closeAll(old); await d.stop(); F.done(); });
+  await until(() => /dashboard on http/.test(d.out()) || d.p.exitCode !== null, 'the dashboard');
+  assert.match(d.out(), /dashboard on http/, d.out().slice(-800));
+  const hello = await new Promise((ok, no) => http.get({ host: '127.0.0.1', port: NEW, path: '/api/hello', headers: { host: `127.0.0.1:${NEW}` } }, (res) => { let b = ''; res.on('data', (c) => { b += c; }); res.on('end', () => { try { ok(JSON.parse(b)); } catch (e) { no(e); } }); }).on('error', no));
+  assert.equal(hello.turn_route, 1, 'this kit\'s dashboard says it checks the route');
+  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const turnSaid = (text) => lines().find((l) => l.type === 'turn' && l.thread === T && l.op === 'new' && l.text === text);
+  const say = (label, text) => B.at(B.on(label), 'POST', '/api/thread-say', { cookie: B.owner, body: { id: T, text }, headers: { ...SAME, ...FORGED } });
+
+  // the new dashboard, listed by its own hello: bound, taken, the route kept on the turn
+  await B.relist('fresh', () => ({ ...hello, name: 'fresh', port: NEW }));
+  const a = await say('fresh', 'Bound, and taken.');
+  assert.equal(a.status, 200, a.text);
+  assert.equal(turnSaid('Bound, and taken.')?.proof?.route, 'thread-say', 'the turn keeps the route the gateway bound');
+  // the downgrade: the same dashboard listed as an older kit's (no turn_route, kit v0.118.0): the v1
+  // bytes, which it refuses, and nothing is written
+  const { turn_route: _r, ...unsaid } = hello;
+  await B.relist('fresh', () => ({ ...unsaid, kit: 'v0.118.0', name: 'fresh', port: NEW }));
+  const n0 = lines().length;
+  const down = await say('fresh', 'Unbound, so refused.');
+  assert.notEqual(down.status, 200, down.text);
+  assert.match(down.text, /its signature is not the gateway's/, 'the new dashboard checks the route whatever the list says');
+  assert.equal(lines().length, n0, 'nothing written');
+  assert.equal(turnSaid('Unbound, so refused.'), undefined);
+
+  // the old kit's dashboard, listed as its hello gives it (kit v0.118.0, no turn_route): unbound, taken
+  await B.relist('older', () => ({ devteam: 1, name: 'older', root: '/srv/older', port: OLD, kit: 'v0.118.0', viewer: 1 }));
+  const o = await say('older', 'Unbound, and taken.');
+  assert.equal(o.status, 200, o.text);
+  assert.deepEqual(oldTook.map((b) => JSON.parse(b).text), ['Unbound, and taken.'], 'the old kit\'s check took it');
+  // the bug this fixes: the same dashboard listed as one that checks the route gets it bound, which
+  // its check refuses; so it is the hello that decides, and an old kit is never sent the route
+  await B.relist('older', (x) => ({ ...x, turn_route: 1 }));
+  const bug = await say('older', 'Bound, so an old kit refuses it.');
+  assert.equal(bug.status, 403, bug.text);
+  assert.match(bug.text, /its signature is not the gateway's/);
+  assert.equal(oldTook.length, 1, 'the old kit took nothing more');
+  // and listed by its hello again (a kit upgrade undone, a stale read put right): taken
+  await B.relist('older', (x) => { const { turn_route: _t, ...rest } = x; return rest; });
+  const again = await say('older', 'Unbound again, and taken.');
+  assert.equal(again.status, 200, again.text);
+  assert.equal(oldTook.length, 2);
 });
