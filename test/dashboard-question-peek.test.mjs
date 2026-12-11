@@ -160,11 +160,11 @@ test('an open question is answered from its side peek, with the Inbox card', { s
         await set('p', peek);
         await set('', inbox);
         await p.ev(`document.querySelector(${J(`[id="p-q-${apart}"] [data-answer]`)}).click()`);
-        await soon(`!!document.querySelector(${J(`[id="p-q-${apart}"] [data-refused]`)})`, "the refusal on the peek's card");
+        await soon(`flashState().list().some((x) => x.key === ${J(`press:q:${apart}`)}) && [${J(`p-q-${apart}`)}, ${J(`q-${apart}`)}, ${J(`t-qa-${apart}`)}].every((c) => !!document.getElementById(c)?.querySelector('input[data-rulebox]'))`, "the refusal, as the Not saved flash, the cards put back");
         await polls();
         assert.deepEqual(await boxes(), [peek, inbox, false], 'each copy keeps its own box after a refusal');
-        await p.ev(`document.querySelector(${J(`[id="p-q-${apart}"] [data-dismiss-refused]`)}).click()`);
-        await soon(`!document.querySelector(${J(`[id="p-q-${apart}"] [data-refused]`)})`, 'the refusal dismissed');
+        await p.ev(`document.querySelector(${J(`[data-key="press:q:${apart}"] [data-fl="x"]`)}).click()`);
+        await soon(`!flashState().list().some((x) => x.key === ${J(`press:q:${apart}`)})`, 'the refusal dismissed');
       }
     } finally { await p.ev('window.fetch = window.__fetch1; void 0'); }
     assert.equal(answers(apart).length, 0, 'nothing recorded');
@@ -198,11 +198,11 @@ test('an open question is answered from its side peek, with the Inbox card', { s
         await set(ic, inbox);
         await p.ev('document.activeElement?.blur?.()');
         await p.ev(`${inCard(pc)}.querySelector('[data-answer]').click()`);
-        await soon(`!!${inCard(pc)}?.querySelector('[data-refused]')`, "the refusal on the peek's card");
+        await soon(`flashState().list().some((x) => x.key === ${J(`press:q:${Q.trustBack}`)}) && [${J(pc)}, ${J(ic)}].every((c) => !!document.getElementById(c)?.querySelector('input[data-auto]:checked'))`, "the refusal, as the Not saved flash, the cards put back");
         await polls();
         assert.deepEqual(await read(), [peek, inbox], 'each copy keeps its own trust choice after a refusal');
-        await p.ev(`${inCard(pc)}.querySelector('[data-dismiss-refused]').click()`);
-        await soon(`!${inCard(pc)}.querySelector('[data-refused]')`, 'the refusal dismissed');
+        await p.ev(`document.querySelector(${J(`[data-key="press:q:${Q.trustBack}"] [data-fl="x"]`)}).click()`);
+        await soon(`!flashState().list().some((x) => x.key === ${J(`press:q:${Q.trustBack}`)})`, 'the refusal dismissed');
       }
     } finally { await p.ev('window.fetch = window.__fetch2; void 0'); }
     assert.equal(answers(Q.trustBack).length, 0, 'nothing recorded');
@@ -271,13 +271,13 @@ test('an open question is answered from its side peek, with the Inbox card', { s
     await p.ev(`(() => { const f = window.fetch; window.__fetch0 = f; window.fetch = (u, o) => (/^\\/api\\/(knowledge|goal-decide)$/.test(String(u)) ? Promise.resolve(new Response(JSON.stringify({ error: 'refused here' }), { status: 400 })) : f(u, o)); })()`);
     try {
       await p.ev(`${inPeek(`[data-oa-know="${K}"][data-status="retired"]`)}.click()`);
-      await soon(`/Not saved/.test(${el(line('p-', K))}?.textContent ?? '')`, "Retire's refusal on the peek's line");
+      await soon(`/Not saved/.test(flashState().list().find((x) => x.key === ${J(`press:k:${K}`)} && x.at === 'peek')?.text ?? '')`, "Retire's refusal, as a flash at the peek");
       assert.equal(await p.ev(`${el(line('', K))}.textContent`), '', "no refusal on the Inbox's line");
       await p.ev(`${inPeek(`[data-oa-goal="${G2}"]`)}.click()`);
       await soon(`/Confirm/.test(${inPeek(`[data-oa-goal="${G2}"]`)}?.textContent ?? '')`, 'Confirm let go');
       assert.deepEqual(await p.ev(`[document.querySelectorAll(${J(`[id="${line('', G2)}"]`)}).length, document.querySelectorAll(${J(`[id="${line('p-', G2)}"]`)}).length]`), [1, 1], 'after a repaint, one error line each');
       await p.ev(`${inPeek(`[data-oa-goal="${G2}"]`)}.click()`);
-      await soon(`/Not saved/.test(${el(line('p-', G2))}?.textContent ?? '')`, "Let go's refusal on the peek's line");
+      await soon(`/Not saved/.test(flashState().list().find((x) => x.key === ${J(`press:g:${G2}`)} && x.at === 'peek')?.text ?? '')`, "Let go's refusal, as a flash at the peek");
       assert.equal(await p.ev(`${el(line('', G2))}.textContent`), '', "no refusal on the Inbox's line");
     } finally { await p.ev('window.fetch = window.__fetch0; void 0'); }
   });

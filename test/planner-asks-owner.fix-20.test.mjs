@@ -239,9 +239,10 @@ test("planner-asks-1 round 20, page: the Send id is reused only for the same wor
   o = send('Yearly');
   assert.equal(o.build().body.client, id2, 'a resend of the same Send');
   failed(o);
-  // the server refused the id (already used for other words or another pick): the next Send makes a new one, and says why
+  // the server refused the id (already used for other words or another pick): the next Send makes a new one, and
+  // press says why (its errId: the "Not saved" flash), not the composer's line
   o.onError(`--client ${id2}: this Send id was already used for other words or another question picked (u-9 in t-1); nothing new was written`);
-  assert.match(els['e-tl'].textContent, /^Not saved: .*this Send id was already used/);
+  assert.deepEqual([o.errId, els['e-tl'].textContent], ['tl', ''], 'the refusal is press\'s flash');
   o = send('Yearly');
   assert.notEqual(o.build().body.client, id2, 'a new id after the refusal');
 });
