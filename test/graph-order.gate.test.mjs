@@ -121,17 +121,17 @@ test('two racing on one part: exactly one goes, at a start and at the phase gate
   P.ticket('x-03-c', 'hi', ['src/c.js']);
   P.ticket('x-04-d', 'lo', ['src/c.js']);
   P.ticket('x-05-e', 'lo', ['src/a.js']);
-  // x-01-a mid-build, x-02-b in plan, no window. With no tmux session at all (as after a restart)
-  // liveness is unknown (DC-F2): x-01-a, in a code phase, counts as holding for a new start
+  // x-01-a mid-build, x-02-b in plan, no window, and no launch of either by the kit: with no tmux
+  // session at all, tmux says no window is open, so they are down and nothing holds (a worker the kit
+  // launched before a restart is another case: graph-order.claim); x-05-e is refused only by its turn,
+  // behind x-02-b (down in plan with its dependencies merged, first in the start order)
   P.run('x-01-a', 'build', 0, { window: false });
   P.run('x-02-b', 'plan', 0, { window: false });
-  assert.match(start(P, ['worker', 'x-05-e']).said, /x-05-e waits behind x-01-a for src\/a\.js: their touches overlap/, 'no session: unknown, so it holds');
-  // once the session is up and their windows aren't in it, they are down: x-05-e is refused only by its
-  // turn, behind x-02-b (down in plan with its dependencies merged, first in the start order)
-  P.window('x-00-other');
   const none = start(P, ['worker', 'x-05-e']).said;
-  assert.match(none, /x-05-e waits its turn behind x-02-b for src\/a\.js/);
+  assert.match(none, /x-05-e waits its turn behind x-02-b for src\/a\.js/, 'no session: down');
   assert.doesNotMatch(none, /live/);
+  P.window('x-00-other');
+  assert.match(start(P, ['worker', 'x-05-e']).said, /x-05-e waits its turn behind x-02-b for src\/a\.js/, 'the session up: down');
   P.window('x-02-b');
   // x-01-a's resume (next in line once x-02-b is live, so its turn check passes) races x-02-b's move into
   // build (live, in plan, checked as one of the queue: first in it by priority, so its turn check passes
@@ -157,11 +157,13 @@ test('two racing on one part: exactly one goes, at a start and at the phase gate
   assert.doesNotMatch(start(P, ['worker', 'x-05-e']).said, /live/, 'readable: their windows are closed, so nothing holds');
   const blind = start(P, ['worker', 'x-05-e'], bin(P, 'blind-bin', { unreadable: true }));
   assert.match(blind.said, /x-05-e waits behind x-0[12]-[ab] for src\/a\.js(; x-0[12]-[ab] for src\/a\.js)?: their touches overlap/);
-  // CX-F3, DC-F2: a socket tmux may not open (Permission denied) fails closed, and so does a missing
-  // server (No such file or directory): unknown either way
-  for (const stderr of ['error connecting to /tmp/tmux-1000/default (Permission denied)', 'error connecting to /tmp/tmux-1000/default (No such file or directory)', 'no server running on /tmp/tmux-1000/default']) {
+  // CX-F3: a socket tmux may not open (Permission denied) fails closed (unknown); a missing one (No such
+  // file or directory, no server running) means no server, so no window is open (down)
+  const denied = start(P, ['worker', 'x-05-e'], bin(P, 'denied-bin', { stderr: 'error connecting to /tmp/tmux-1000/default (Permission denied)' }));
+  assert.match(denied.said, /x-05-e waits behind x-0[12]-[ab] for src\/a\.js.*: their touches overlap/);
+  for (const stderr of ['error connecting to /tmp/tmux-1000/default (No such file or directory)', 'no server running on /tmp/tmux-1000/default']) {
     const r = start(P, ['worker', 'x-05-e'], bin(P, `err-${stderr.length}`, { stderr }));
-    assert.match(r.said, /x-05-e waits behind x-0[12]-[ab] for src\/a\.js.*: their touches overlap/, stderr);
+    assert.doesNotMatch(r.said, /their touches overlap/, stderr);
   }
 });
 

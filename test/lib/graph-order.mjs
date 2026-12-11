@@ -65,6 +65,9 @@ export function orderProject(name, goals = { hi: 1, lo: 5 }) {
       assert.equal(r.status, 0, r.stderr);
     },
     close: (id) => { const r = spawnSync('tmux', ['kill-window', '-t', `=${session()}:${id}`], { env: F.env(F.SUP), encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); },
+    // the supervisor's act for a worker's launch, agoMs ago (what lastLaunches reads: after a restart, a
+    // worker launched before the fleet's tmux session was made comes back by itself, restartPending)
+    launched: (id, ago = 90000) => F.hand('supervisor', { id: `a-${stamp(new Date(Date.now() - ago))}-supervisor`, type: 'act', decision: 'a test', class: 'worker-slots', what: `made worker ${id} in .worktrees/${id} (a test)`, refs: [id] }, ago),
     // a running worker: its phase lines, its worktree and its window (live: window: false for one whose
     // window is gone)
     run: (id, phase = 'build', hours = 0, { window = true } = {}) => {

@@ -46,26 +46,6 @@ function agree(P) {
   return moves;
 }
 
-test('DC-F2: after a restart (no tmux server) a new start on held parts fails closed, and a worker\'s own --resume --if-gone relaunch is accepted, as its move says', () => {
-  const P = orderProject('restart');
-  P.ticket('kit-732-a', 'hi', ['src/a.js']);
-  P.ticket('kit-939-b', 'lo', ['src/a.js', 'src/b.js']);
-  P.ticket('kit-950-c', 'lo', ['src/a.js']);
-  // both mid-build when the machine restarted: no tmux server, so neither window can be read
-  P.run('kit-732-a', 'build', 0, { window: false });
-  P.run('kit-939-b', 'build', 0, { window: false });
-  assert.match(start(P, ['worker', 'kit-950-c']), /kit-950-c waits behind kit-(732-a|939-b) for src\/a\.js.*: their touches overlap/, 'a new start fails closed');
-  // each one's own relaunch is never refused for parts, though the other overlaps it
-  for (const id of ['kit-732-a', 'kit-939-b']) {
-    assert.ok(passes(start(P, ['worker', id, '--resume', '--if-gone'])), `${id} relaunches`);
-    const m = P.move(id);
-    assert.equal(m.parts, undefined, `${id}: its move waits for no parts`);
-    assert.doesNotMatch(m.words, /waits (its turn )?behind/, m.words);
-    if (/^worker /.test(m.command ?? '')) assert.ok(passes(start(P, m.command.split(' '))), m.command);
-  }
-  agree(P);
-});
-
 test('DB-F1: with one slot, held by a live low-priority worker gated on its parts, a ready high-priority one claims no turn, and the gated one goes on', () => {
   const P = orderProject('deadlock');
   P.ticket('k-01-hi', 'hi', ['src/a.js']);

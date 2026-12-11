@@ -117,3 +117,24 @@ test('a box that counts the page cache: the cache counts toward the ceiling, rea
     await until(() => F.relaunched().length === 3, 'all three resumed');
   } finally { F.done(); }
 });
+
+test('two builders on one part after a restart: the first in the start order comes back, the other waits for its parts without spending a try (DK-F2, DK-F4)', { skip: !hasTmux }, async () => {
+  const F = fixture('parts');
+  try {
+    // both mid-build when the machine stopped, on one part; demo-90-a is older, so first in the order
+    F.worker('demo-90-a', { extra: { touches: ['src/a.js'] } }); phase(F, 'demo-90-a', 'build');
+    F.worker('demo-91-b', { extra: { touches: ['src/a.js', 'src/b.js'] } }); phase(F, 'demo-91-b', 'build');
+    F.tick(UNDER(F));
+    assert.deepEqual(F.state().relaunched, ['demo-90-a']);
+    assert.equal(F.state().parts_waiting, 1);
+    const tries = () => json(fs.existsSync(F.restartsFile) ? fs.readFileSync(F.restartsFile, 'utf8') : '{}');
+    assert.equal(tries()['demo-91-b'], undefined, 'no try spent on it');
+    await until(() => F.relaunched().length === 1, 'demo-90-a resumed');
+    // the next tick: demo-90-a is back, and demo-91-b still waits for it
+    F.tick(UNDER(F));
+    assert.deepEqual(F.state().relaunched, []);
+    assert.equal(F.state().parts_waiting, 1);
+    assert.equal(tries()['demo-91-b'], undefined);
+    assert.deepEqual(F.relaunched(), ['demo-90-a']);
+  } finally { F.done(); }
+});
