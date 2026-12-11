@@ -61099,23 +61099,43 @@ function responderDraft() {
   try { there = fs.lstatSync(wt); } catch {}
   if (there) {
     // a link planted at the draft's path (to a ticket's worktree, say) is never taken as the draft,
-    // and no git runs there: only the folder itself, at .worktrees/<name> (final-1 F1)
+    // and no git runs there: only the folder itself, at .worktrees/<name> (final-1 F1). Its .git file
+    // names git's own admin dir for a worktree, which names this folder back, read from the files
+    // before any git runs in it; checked again after the fetch, since the path can change meanwhile
+    // (kit-1532, kit-105 final-2 F1)
     const notHere = () => die(`.worktrees/${name} is not a git worktree: move it aside, then responder draft ${slug} again`);
-    if (there.isSymbolicLink() || realPath(wt) !== path.join(realPath(path.join(mainRoot, '.worktrees')), name)) notHere();
-    const top = responderGit(['rev-parse', '--show-toplevel'], wt);
-    if (top.status !== 0 || realPath(top.stdout.trim()) !== realPath(wt)) notHere();
+    const ownDraft = () => {
+      try {
+        const st = fs.lstatSync(wt);
+        if (st.isSymbolicLink() || !st.isDirectory() || realPath(wt) !== path.join(realPath(path.join(mainRoot, '.worktrees')), name)) return false;
+        if (!fs.lstatSync(path.join(wt, '.git')).isFile()) return false;
+        const to = /^gitdir: (.+?)\r?\n?$/.exec(fs.readFileSync(path.join(wt, '.git'), 'utf8'))?.[1];
+        const common = responderGit(['rev-parse', '--absolute-git-dir']).stdout.trim();
+        if (!to || !common) return false;
+        const admin = realPath(path.resolve(wt, to));
+        if (path.dirname(admin) !== realPath(path.join(common, 'worktrees'))) return false;
+        if (realPath(path.dirname(fs.readFileSync(path.join(admin, 'gitdir'), 'utf8').trim())) !== realPath(wt)) return false;
+        const top = responderGit(['rev-parse', '--show-toplevel'], wt);
+        return top.status === 0 && realPath(top.stdout.trim()) === realPath(wt);
+      } catch { return false; }
+    };
+    if (!ownDraft()) notHere();
     if (flags.new) die(`.worktrees/${name} is already there: responder draft ${slug} edits it`);
     const st = responderGit(['status', '--porcelain'], wt);
     if (st.status !== 0) die(`.worktrees/${name}: git status failed: ${(st.stderr || '').trim()}`);
     if (st.stdout.trim()) { touch(); return out(realPath(wt)); }
     const fetched = responderOrigin(['fetch', '--quiet', 'origin', main]);
     if (fetched.status !== 0) die(`responder draft: fetching origin's ${main} failed: ${(fetched.stderr || '').trim() || `exit ${fetched.status}`}`);
+    if (!ownDraft()) notHere();
     const head = responderGit(['rev-parse', 'HEAD'], wt).stdout?.trim();
     const onMain = responderGit(['merge-base', '--is-ancestor', 'HEAD', `origin/${main}`], wt).status === 0;
     // landed (merged, squashed, or never committed to): start again from main as it is now; a
-    // pushed chore commit not yet merged is kept
-    if (onMain || (head && mergedAtSha(name, head))) choreWorktree(`artifact-${slug}`, { responder: true, reset: true });
-    else touch();
+    // pushed chore commit not yet merged is kept. The reset is the one choreWorktree's would run,
+    // without its fetch: this run's own fetch just ran, and none follows the check above (kit-1532)
+    if (onMain || (head && mergedAtSha(name, head))) {
+      const r = responderGit(['-c', 'core.useReplaceRefs=false', 'checkout', '--quiet', '-B', name, `origin/${main}`], wt);
+      if (r.status !== 0) die(`responder draft: resetting .worktrees/${name} failed: ${(r.stderr || '').trim() || `exit ${r.status}`}`);
+    } else touch();
     return out(realPath(wt));
   }
   // a session drawing the slug: refused, naming each one

@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { spawnSync } from 'node:child_process';
 import { fleetFixture, kit } from './lib/kit.mjs';
 import { runNode } from './lib/cli.mjs';
 
@@ -292,6 +293,92 @@ test('D5: anyone but the responder is refused, and nothing is made', () => {
       assert.deepEqual(head(w), was, 'the ticket\'s worktree stays on its branch at its commit');
     }
     fs.unlinkSync(draftOf('demo'));
+  } finally { F.done(); }
+});
+
+// kit-1532 (kit-105 final-2 F1): the draft's checks hold after the fetch too. A git shim on the
+// responder's PATH runs a swap script once, as the fetch starts: it moves the landed, clean draft
+// aside and puts in its place a link to a ticket's worktree, or a folder whose .git names that
+// ticket's own git admin dir. Either way the draft is refused, and the ticket's worktree stays on its
+// branch at its commit. A folder like that planted before the run is refused before any fetch.
+function swapFixture(name) {
+  const F = fixture(name);
+  const { old, g, draftOf } = F;
+  const w = path.join(old, '.worktrees', 'web-02-a');
+  g(['worktree', 'add', '-q', '-b', 'ticket/web-02-a', w, 'origin/main'], old);
+  const head = () => [g(['rev-parse', '--abbrev-ref', 'HEAD'], w), g(['rev-parse', 'HEAD'], w)];
+  const admin = /^gitdir: (.+)$/m.exec(fs.readFileSync(path.join(w, '.git'), 'utf8'))[1];
+  const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  const shim = path.join(F.base, 'shim');
+  fs.mkdirSync(shim);
+  fs.writeFileSync(path.join(shim, 'git'), `#!/bin/sh\nfor a in "$@"; do if [ "$a" = fetch ]; then echo f >> "$SWAP.count"; if [ "$(wc -l < "$SWAP.count")" -eq "\${SWAP_AT:-1}" ]; then : > "$SWAP.done"; sh "$SWAP"; fi; fi; done\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  const D = draftOf('demo');
+  // the next responder draft demo, with the shim first on PATH and the swap given
+  const swapRun = (swap, at = 1) => {
+    const script = path.join(F.base, 'swap.sh');
+    fs.writeFileSync(script, swap);
+    const r = F.run(F.rw, ['responder', 'draft', 'demo'], { ...RESPONDER, PATH: `${shim}:${process.env.PATH}`, SWAP: script, SWAP_AT: String(at) });
+    let fetches = 0;
+    try { fetches = fs.readFileSync(`${script}.count`, 'utf8').split('\n').filter(Boolean).length; } catch {}
+    return { ...r, swapped: fs.existsSync(`${script}.done`), fetches };
+  };
+  return { F, w, head, admin, D, swapRun };
+}
+const REFUSED = /chore-artifact-demo is not a git worktree: move it aside/;
+
+test('D5f: a draft swapped for a link to a ticket\'s worktree while origin is fetched is refused, and the ticket stays as it was', () => {
+  const { F, w, head, D, swapRun } = swapFixture('responder-draft-swap-link');
+  try {
+    F.ok(F.rw, ['responder', 'draft', 'demo'], RESPONDER);
+    const was = head();
+    const r = swapRun(`mv "${D}" "${D}.aside" && ln -s "${w}" "${D}"\n`);
+    assert.ok(r.swapped, 'the swap ran during the fetch');
+    assert.deepEqual(head(), was, 'the ticket\'s worktree stays on its branch at its commit');
+    assert.notEqual(r.status, 0, `refused: ${r.out}`);
+    assert.match(r.err, REFUSED);
+  } finally { F.done(); }
+});
+
+test('D5g: a draft swapped for a folder whose .git names a ticket\'s admin dir while origin is fetched is refused, and the ticket stays as it was', () => {
+  const { F, head, admin, D, swapRun } = swapFixture('responder-draft-swap-admin');
+  try {
+    F.ok(F.rw, ['responder', 'draft', 'demo'], RESPONDER);
+    const was = head();
+    const r = swapRun(`mv "${D}" "${D}.aside" && mkdir "${D}" && printf 'gitdir: %s\\n' "${admin}" > "${D}/.git"\n`);
+    assert.ok(r.swapped, 'the swap ran during the fetch');
+    assert.deepEqual(head(), was, 'the ticket\'s worktree stays on its branch at its commit');
+    assert.notEqual(r.status, 0, `refused: ${r.out}`);
+    assert.match(r.err, REFUSED);
+  } finally { F.done(); }
+});
+
+test('D5h: a folder at the draft\'s path whose .git names a ticket\'s admin dir is refused before any fetch, and the ticket stays as it was', () => {
+  const { F, head, admin, D, swapRun } = swapFixture('responder-draft-planted-admin');
+  try {
+    F.ok(F.rw, ['responder', 'draft', 'demo'], RESPONDER);
+    const was = head();
+    fs.renameSync(D, `${D}.aside`);
+    fs.mkdirSync(D);
+    fs.writeFileSync(path.join(D, '.git'), `gitdir: ${admin}\n`);
+    const r = swapRun('exit 0\n');
+    assert.deepEqual(head(), was, 'the ticket\'s worktree stays on its branch at its commit');
+    assert.notEqual(r.status, 0, `refused: ${r.out}`);
+    assert.match(r.err, REFUSED);
+    assert.ok(!r.swapped, 'refused before any fetch');
+  } finally { F.done(); }
+});
+
+test('D5i: after its second check the responder fetches nothing more, so a swap on a later fetch has none to ride, and the draft starts again from main', () => {
+  const { F, w, head, D, swapRun } = swapFixture('responder-draft-swap-late');
+  try {
+    F.ok(F.rw, ['responder', 'draft', 'demo'], RESPONDER);
+    const was = head();
+    const now = F.landElsewhere('.gitignore', '# moved on\n');
+    const r = swapRun(`mv "${D}" "${D}.aside" && ln -s "${w}" "${D}"\n`, 2);
+    assert.deepEqual(head(), was, 'the ticket\'s worktree stays on its branch at its commit');
+    assert.equal(r.fetches, 1, 'one fetch of origin');
+    assert.equal(r.status, 0, r.err);
+    assert.equal(F.g(['rev-parse', 'HEAD'], D), now, 'the draft is at origin\'s main');
   } finally { F.done(); }
 });
 
