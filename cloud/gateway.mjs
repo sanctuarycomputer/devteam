@@ -3908,7 +3908,9 @@ export function createGateway(opts = {}) {
   // terminal's), false once answered, else { found, grant }: the label's class, looked up once, and
   // for a token's request the person it goes on as and the headers it is forwarded with (§11).
   const bearerGate = async (req, res, url, { isBox, isTerm, label, own }) => {
-    if (ourQuery(url.search)) return send(res, 400, TEXT, 'a token comes in one Authorization: Bearer header, never in the query'), false;
+    // the raw request line's query, as it is forwarded: a URL's search stops at a #, the request line doesn't
+    const qs = req.url.indexOf('?');
+    if (qs >= 0 && ourQuery(req.url.slice(qs))) return send(res, 400, TEXT, 'a token comes in one Authorization: Bearer header, never in the query'), false;
     const auths = authsOf(req);
     if (!auths.length) return null;
     const ours = auths.some(ourToken);

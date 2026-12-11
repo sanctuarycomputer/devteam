@@ -532,7 +532,7 @@ test('B6: Authorization is stripped from what reaches the hub and a dashboard; a
         assert.equal(await gw.upgrade('/ws', { on, headers: { authorization: v, cookie } }), 400, `${on}'s socket, Authorization ${hide(v)}: refused`);
       }
     }
-    for (const q of [`?access_token=${t.root}`, `?x=1&access_token=${ended.refresh}`, `?access_token=a&access_token=${t.mcp}`]) {
+    for (const q of [`?access_token=${t.root}`, `?x=1&access_token=${ended.refresh}`, `?access_token=a&access_token=${t.mcp}`, `?x=1#&access_token=${t.root}`]) {
       const what = q.replace(/[\w-]{43}/g, '<token>');
       for (const on of ['cool-tiger', 'term', 'alpha', 'box']) assert.equal((await gw.call('GET', `/${q}`, { on, cookie })).status, 400, `${on}, ${what}: refused`);
       assert.equal((await gw.call('GET', `/api/data${q}`, { on: 'alpha', cookie })).status, 400, `alpha's /api/data, ${what}: refused`);
