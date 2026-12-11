@@ -117,7 +117,7 @@ test("the viewer's box, its narrowing for the panel, and the frames that fill a 
     assert.ok(Math.abs(r.h - r.stage) <= 1, `#av-frame's height ${r.h} is #av-stage's ${r.stage}`);
     // a preview's tab (the relay is open already; a page that still says to reload is reloaded once, as the kit's preview test does)
     V = await visit('', { path: `view/preview/${PV.slice('#preview/'.length)}`, width: 1440, height: 900 });
-    if (await V.p.ev("!document.getElementById('av-note').hidden && document.getElementById('av-note').textContent === 'Reload to view this preview'")) await V.reload();
+    if (await V.p.ev("flashState().list().some((e) => e.text === 'Reload to view this preview')")) await V.reload();
     await V.soon("TS.kind === 'preview' && TS.ready", "setup: the preview tab's lens ready");
     r = await V.p.ev(fits('pv-frame'));
     assert.ok(Math.abs(r.bottom - r.inner) <= 1, `#pv-frame's bottom ${r.bottom} is the window's ${r.inner}`);
