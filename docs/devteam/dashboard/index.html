@@ -14807,13 +14807,13 @@ function tlSend() {
       tlRefresh();
     },
     // round 20: the server refused this Send's id as already used for other words or another pick: the next Send
-    // makes a new one (the refusal is shown as any other)
+    // makes a new one (the refusal is the "Not saved" flash, as any other)
     onError: (error) => {
       if (/this Send id was already used/.test(String(error))) TL.retry = null;
-      const el = tlEl('e-tl');
-      if (el) el.textContent = `Not saved: ${error}`;
     },
     errId: 'tl',
+    // its card says "Sent." itself
+    saved: false,
   });
 }
 document.addEventListener('input', (e) => { if (e.target.id !== 'tl-c-text') return; tlDraftSet(tlEl('tl-card').dataset.key, e.target.value); tlBytes(); });
