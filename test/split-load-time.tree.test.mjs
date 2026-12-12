@@ -296,6 +296,11 @@ if (made.status === 0) try {
     for (const e of fs.readdirSync(path.join(INST, 'docs/devteam'))) if (kitOwn(e)) fs.rmSync(path.join(INST, 'docs/devteam', e), { recursive: true });
     const from = path.join(KIT, 'docs/devteam');
     for (const e of fs.readdirSync(from)) if (kitOwn(e)) fs.cpSync(path.join(from, e), path.join(INST, 'docs/devteam', e), { recursive: true });
+    // and names the release it adopts, as a sync does: one answer covers a kit adoption's files (kit-1534)
+    const sf2 = path.join(INST, 'docs/devteam/project/settings.md');
+    const st2 = fs.readFileSync(sf2, 'utf8');
+    const m2 = st2.match(/```json devteam\s*\n([\s\S]*?)\n```/);
+    fs.writeFileSync(sf2, st2.replace(m2[1], () => JSON.stringify({ ...JSON.parse(m2[1]), upstream_base: 'v9.9.9' }, null, 2)));
   });
   syncs.intoTree = idt(['merge', '--chore', 'sync-tree', '--dry-run', '--approved', gateChange()]);
   // as if it landed: main is the tree, and the tree's kit runs (its devteam.mjs, the launcher)
