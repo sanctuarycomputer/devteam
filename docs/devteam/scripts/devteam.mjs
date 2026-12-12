@@ -46098,6 +46098,16 @@ async function cmdDashboard() {
   let startKit = null;
   let kitAt = { main: null, at: 0 };
   let helloRunning = false;
+  // When the last good hello was taken (hello_at in /api/hello), and the current failure streak's first
+  // reason, logged once a streak (a child that errs or times out keeps the last hello, so a big repo
+  // under load could serve an hours-old one without a word).
+  let helloAt = null;
+  let helloFailing = null;
+  const helloFailed = (why) => {
+    if (helloFailing) return;
+    helloFailing = why;
+    log(`hello refresh failed (${why}); serving the hello from ${helloAt ?? 'never (none yet)'}`);
+  };
   const refreshHello = () => {
     if (helloRunning) return;
     helloRunning = true;
@@ -46106,10 +46116,16 @@ async function cmdDashboard() {
     execFile('git', ['rev-parse', '--verify', '--quiet', mainRef() ?? 'HEAD'], { cwd: mainRoot, encoding: 'utf8', timeout: 10000 }, (gerr, gout) => {
       const main = mainRef() && !gerr ? gout.trim() || null : null;
       const fresh = !kit || main !== kitAt.main || Date.now() - kitAt.at > 600000;
-      execFile(...kitChild([self, 'hello', '--json', '--pane', ...(fresh ? [] : ['--no-kit'])]), { cwd: mainRoot, env: ownerEnv, timeout: 20000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+      execFile(...kitChild([self, 'hello', '--json', '--pane', ...(fresh ? [] : ['--no-kit'])]), { cwd: mainRoot, env: ownerEnv, timeout: 20000, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
         helloRunning = false;
-        if (err) return;
-        try { hello = JSON.parse(stdout); if (fresh && hello.kit) { kit = hello.kit; kitAt = { main, at: Date.now() }; startKit ??= hello.kit; } } catch {}
+        if (err) {
+          const said = String(stderr ?? '').trim().split('\n').pop()?.slice(0, 160);
+          return helloFailed(err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'its output passed 1 MB' : err.killed ? 'timeout 20s' : `exit ${err.code ?? err.signal ?? '?'}${said ? `: ${said}` : ''}`);
+        }
+        try { hello = JSON.parse(stdout); } catch { return helloFailed('its output was not JSON'); }
+        helloAt = nowIso();
+        if (helloFailing) { log(`hello refresh works again (it failed from ${helloFailing})`); helloFailing = null; }
+        if (fresh && hello.kit) { kit = hello.kit; kitAt = { main, at: Date.now() }; startKit ??= hello.kit; }
       });
     });
   };
@@ -46119,7 +46135,16 @@ async function cmdDashboard() {
   // in a second (kit-223). Anything that isn't a number of at least 0 is the default.
   const HELLO_MS = ((n) => (process.env.DEVTEAM_HELLO_MS?.trim() && Number.isFinite(n) && n >= 0 ? n : 30000))(Number(process.env.DEVTEAM_HELLO_MS));
   every(refreshHello, HELLO_MS);
-  const helloBody = () => JSON.stringify({ devteam: 1, root: fs.realpathSync(mainRoot), name: loadSettings().project ?? path.basename(mainRoot), port, kit, viewer: 1, grant_mark: 1, turn_route: 1, inbox: hello?.inbox ?? null, prompts: hello?.prompts ?? null, threads: hello?.threads ?? null, fleet: hello?.fleet ?? null, ...(hello?.alert ? { alert: hello.alert } : {}), ...(hello?.box_alert ? { box_alert: hello.box_alert } : {}), pulse: hello?.pulse ?? null, previews: readPreviews().slice(0, PREVIEW_MAX).map((r) => previewHelloRow(r, previewUp.get(r.name) ?? null)), ...presence.present() });
+  // The box's alert is read here, as /api/hello is served, never kept from the hello child: an alert the
+  // operator cleared goes at once, and a new one shows, whether or not the last refresh worked. alert is
+  // the project's own part (the child's alert less the box text it folded at its end, alertLessBox) with
+  // the live box text folded back at its end, for older readers.
+  const helloAlerts = () => {
+    const box = boxAlert();
+    const alert = [alertLessBox(hello?.alert, hello?.box_alert), box].filter(Boolean).join(' · ') || null;
+    return { ...(alert ? { alert } : {}), ...(box ? { box_alert: box } : {}) };
+  };
+  const helloBody = () => JSON.stringify({ devteam: 1, root: fs.realpathSync(mainRoot), name: loadSettings().project ?? path.basename(mainRoot), port, kit, viewer: 1, grant_mark: 1, turn_route: 1, inbox: hello?.inbox ?? null, prompts: hello?.prompts ?? null, threads: hello?.threads ?? null, fleet: hello?.fleet ?? null, ...helloAlerts(), hello_at: helloAt, pulse: hello?.pulse ?? null, previews: readPreviews().slice(0, PREVIEW_MAX).map((r) => previewHelloRow(r, previewUp.get(r.name) ?? null)), ...presence.present() });
   // Previews: the tick's probes feed hello and the Library, one run at a time so a tmux that has
   // stalled never stacks them up. A file in run/previews that isn't a preview is named once.
   const previewsNamedBad = new Set();
