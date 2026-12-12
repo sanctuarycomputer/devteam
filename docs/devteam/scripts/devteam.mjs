@@ -54606,18 +54606,237 @@ function sensorProblems(s) {
       if (m.uses !== undefined && (!Array.isArray(m.uses) || m.uses.some((c) => !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(String(c))))) errors.push(`${at}: uses is a list of command names`);
     }
     if (m.params !== undefined && (!isObj(m.params) || Object.entries(m.params).some(([k, v]) => CREDENTIAL_PARAM.test(k) || (typeof v === 'string' && hasCredentials(v))))) errors.push(`${at}: params is an object of plain values, with no credentials (a probe reads those from credentials)`);
+    // watch-rule@1 (kit-1332): the revenue mark, its door, the watch rules and a fingerprint's quiet spell
+    if (kind === 'http') {
+      for (const k of ['revenue', 'revenue_door', 'watch']) if (m[k] !== undefined) errors.push(`${at}: no ${k} on a URL check (kind http): ${k === 'watch' ? 'watch rules go on a probe or stream sensor\'s metrics; a URL check\'s samples are its own checks' : 'the revenue mark is for a probe or stream sensor\'s metrics'}`);
+    } else {
+      if (m.revenue !== undefined && typeof m.revenue !== 'boolean') errors.push(`${at}: revenue is true or false (false: its metrics are no sales, payments or income; left out, they count as revenue)`);
+      if (m.revenue_door !== undefined && !(typeof m.revenue_door === 'string' && /^q-\d{8}-\d{9}-[a-z0-9]+(-[a-z0-9]+)*$/.test(m.revenue_door))) errors.push(`${at}: revenue_door is the id of the owner's revenue one-way-door question (q-…)`);
+      if (m.watch !== undefined && !isObj(m.watch)) errors.push(`${at}: watch is an object of named rules, { "<rule>": { "metric": "…", "rule": "${Object.keys(WATCH_RULE_SHAPE.rules).join('|')}", … } }`);
+      else if (m.watch !== undefined) {
+        const names = Object.keys(m.watch);
+        if (names.length > WATCH_RULE_SHAPE.max_rules) errors.push(`${at}: watch has ${names.length} rules, at most ${WATCH_RULE_SHAPE.max_rules}`);
+        const sampleDays = m.sample_days ?? (isObj(defs) ? defs.sample_days : undefined) ?? SENSOR_DEFAULTS.sample_days;
+        for (const rn of names.slice(0, WATCH_RULE_SHAPE.max_rules)) errors.push(...watchRuleProblems(name, rn, m.watch[rn], { sample_days: sampleDays }));
+      }
+    }
+    const tri = m.triage ?? (isObj(defs) ? defs.triage : undefined);
+    if (isObj(tri) && tri.quiet_days !== undefined) {
+      const cache = m.cache_days ?? (isObj(defs) ? defs.cache_days : undefined) ?? SENSOR_DEFAULTS.cache_days;
+      if (!(Number.isInteger(tri.quiet_days) && tri.quiet_days >= 1 && tri.quiet_days < cache)) errors.push(`${at}: triage.quiet_days is a whole number of days from 1 to below its cache_days (${JSON.stringify(cache)}): how long a fingerprint is quiet before its return is reported again`);
+    }
   }
+  // watch-rule@1 (kit-1332): the revenue mark, its door and the rules are each sensor's own, never a default
+  if (isObj(defs)) for (const k of ['revenue', 'revenue_door', 'watch']) if (Object.hasOwn(defs, k)) errors.push(`settings sensor_defaults: no "${k}" field (each sensor says its own${k === 'revenue' ? '; one without it counts as revenue' : ''})`);
   return errors;
 }
+// series@1 (kit-1332). A series ref names one series of numbers the loop can read: sensor:<sensor>/<metric>
+// (the metric samples a probe or stream wrote: <sensor> a sensor's name, which holds no '/', <metric> a
+// probe's metric name; the first '/' splits them), or record:<type>/<aggregate>, kept for typed records
+// and refused until they come. The pattern is the schema's (an observation's concerns items), so the
+// kit and log-check never read a ref differently. At most 7 + 64 + 1 + 100 characters. It is compiled on
+// first use: an initializer reading SCHEMA as the kit loads would move into the split tree's init
+// (cli-modules@1), so SERIES_REF is { test, source } over the one RegExp made when first asked.
+const SERIES_REF = (() => {
+  let rx = null;
+  const re = () => (rx ??= new RegExp(SCHEMA.$defs.types.observation.properties.concerns.items.pattern));
+  return Object.freeze({ test: (s) => re().test(s), get source() { return re().source; } });
+})();
+// A series ref read: { kind: 'sensor', sensor, metric }, or { error } (one plain sentence) for anything
+// else, a record: ref included. Pure: it reads no settings, so a sensor it names need not exist.
+function parseSeriesRef(ref) {
+  if (typeof ref !== 'string') return { error: 'a series ref is text: sensor:<sensor>/<metric>' };
+  const shown = JSON.stringify(ref.slice(0, 80));
+  if (ref.startsWith('record:')) return { error: SERIES_REF.test(ref) ? 'record series come with typed records (not yet)' : `${shown} is no series ref: record:<type>/<aggregate> is kept for typed records, which come later` };
+  if (!ref.startsWith('sensor:')) return { error: `${shown} is no series ref: sensor:<sensor>/<metric>` };
+  const cut = ref.indexOf('/');
+  if (cut < 0) return { error: `${shown} names no metric: sensor:<sensor>/<metric>` };
+  const sensor = ref.slice(7, cut), metric = ref.slice(cut + 1);
+  if (!SENSOR_NAME.test(sensor)) return { error: `${shown}: the sensor is a sensor's name, letters, digits, dot, dash or underscore (at most 64)` };
+  if (!SERIES_REF.test(ref)) return { error: `${shown}: the metric is a probe's metric name, letters, digits and _ . : / - (at most 100)` };
+  return { kind: 'sensor', sensor, metric };
+}
+// A goal's check that reads a series (series@1): exactly `node docs/devteam/scripts/devteam.mjs series
+// value <ref>` (or `devteam.mjs series value <ref>`, the kit on the PATH), then at most one --reduce
+// <last|sum|mean|max|min> and one --window-days <1-366>, in either order, single spaces, nothing else (no
+// pipe, no second command, no quotes): the ref, a sensor series parseSeriesRef reads, or null. With
+// { full: true }: { ref, reduce, window_days } (null for a flag left out, series value's default).
+function seriesCheckRef(check, { full = false } = {}) {
+  if (typeof check !== 'string') return null;
+  const m = /^(?:node docs\/devteam\/scripts\/devteam\.mjs|devteam\.mjs) series value (\S+)((?: --[a-z-]+ \S+)*)$/.exec(check);
+  if (!m || parseSeriesRef(m[1]).kind !== 'sensor') return null;
+  const got = { ref: m[1], reduce: null, window_days: null };
+  const words = m[2].split(' ').slice(1);
+  for (let i = 0; i < words.length; i += 2) {
+    const [k, v] = [words[i], words[i + 1]];
+    if (k === '--reduce' && got.reduce === null && ['last', 'sum', 'mean', 'max', 'min'].includes(v)) got.reduce = v;
+    else if (k === '--window-days' && got.window_days === null && /^[1-9]\d{0,2}$/.test(v) && Number(v) <= 366) got.window_days = Number(v);
+    else return null;
+  }
+  return full ? got : got.ref;
+}
+// watch-rule@1 (kit-1332): the rules a project declares on a probe or stream sensor's metrics
+// (settings.sensors.<name>.watch, { "<rule name>": { metric, rule, … } }), as data. common: the fields
+// every rule takes; rules: each rule's own, with its defaults (a field left out is its default; a
+// rule's defaults change a common one's: severity 3 for budget, clear_hours 6 for change). A field is
+// { type, required?, default?, min?, max?, gt? (above, not at), values? (an enum) }; one_of: fields of
+// which at least one is given; needs: a field required when another is given (or has a value). A
+// counting rule (stale, runway's rate, budget per sample) says how its samples count: delta (each the
+// count since the run before) or total (a running total that resets at each UTC day). The kit holds
+// only these shapes and the arithmetic (watchEval, kit-1333); names, bounds and caps are the project's.
+const WATCH_RULE_SHAPE = (function freeze(o) { for (const v of Object.values(o)) if (typeof v === 'object' && v) freeze(v); return Object.freeze(o); })({
+  max_rules: 50,
+  common: {
+    metric: { type: 'metric', required: true },
+    severity: { type: 'int', min: 0, max: 4, default: 2 },
+    title: { type: 'text', max: 80 },
+    clear_hours: { type: 'number', min: 0, max: 168, default: 1 },
+  },
+  rules: {
+    threshold: { fields: { above: { type: 'number' }, below: { type: 'number' }, for: { type: 'int', min: 1, max: 1000, default: 1 } }, one_of: ['above', 'below'] },
+    change: { fields: { direction: { type: 'enum', values: ['up', 'down', 'any'], default: 'any' }, to: { type: 'number' } }, defaults: { clear_hours: 6 } },
+    stale: { fields: { counting: { type: 'enum', values: ['delta', 'total'], required: true }, window_days: { type: 'int', min: 1, max: 366, default: 28 }, p: { type: 'number', gt: 0, max: 0.5, default: 0.01 }, min_events: { type: 'int', min: 1, max: 100000, default: 3 } } },
+    baseline: { fields: { direction: { type: 'enum', values: ['up', 'down', 'both'], default: 'both' }, k: { type: 'number', gt: 0, max: 20, default: 3 }, window_days: { type: 'int', min: 1, max: 366, default: 14 }, min_samples: { type: 'int', min: 1, max: 100000, default: 48 }, counting: { type: 'enum', values: ['delta', 'total'] } } },
+    runway: { fields: { below_days: { type: 'number', gt: 0, max: 366, required: true }, rate_metric: { type: 'metric' }, counting: { type: 'enum', values: ['delta', 'total'] }, window_days: { type: 'int', min: 1, max: 366, default: 14 } }, needs: [{ field: 'counting', when: 'rate_metric' }] },
+    budget: { fields: { cap: { type: 'number', gt: 0, required: true }, period: { type: 'enum', values: ['day', 'week', 'month'], default: 'month' }, warn_at: { type: 'number', gt: 0, max: 1, default: 0.8 }, cumulative: { type: 'bool', default: true }, counting: { type: 'enum', values: ['delta', 'total'] } }, needs: [{ field: 'counting', when: 'cumulative', is: false }], defaults: { severity: 3 } },
+  },
+});
+// What is wrong with one watch rule (watch-rule@1), as validate words it: each line names the rule
+// (settings sensors.<sensor>.watch.<rule>). Guards in order, the first three stopping the rest: the
+// name (SENSOR_NAME, as it keys a state and an episode); an object; a known rule; then each field it
+// doesn't know; metric; each field's type and range (a window_days at most the sensor's sample_days,
+// as the samples go no further back); one_of; needs. [] when it is good.
+function watchRuleProblems(sensor, name, rule, { sample_days = SENSOR_DEFAULTS.sample_days } = {}) {
+  const shown = (x) => (typeof x === 'number' ? String(x) : JSON.stringify(x) ?? String(x)).slice(0, 60);
+  if (!SENSOR_NAME.test(name)) return [`settings sensors.${sensor}.watch.${shown(name)}: a rule's name is letters, digits, dot, dash or underscore (at most 64)`];
+  const at = `settings sensors.${sensor}.watch.${name}`;
+  if (!isObj(rule)) return [`${at}: an object { "metric": "…", "rule": "${Object.keys(WATCH_RULE_SHAPE.rules).join('|')}", … }`];
+  const shape = typeof rule.rule === 'string' && Object.hasOwn(WATCH_RULE_SHAPE.rules, rule.rule) ? WATCH_RULE_SHAPE.rules[rule.rule] : null;
+  if (!shape) return [`${at}: rule is ${shown(rule.rule)}, not one of ${Object.keys(WATCH_RULE_SHAPE.rules).join(', ')}`];
+  const fields = { ...WATCH_RULE_SHAPE.common, ...shape.fields };
+  const errors = [];
+  for (const k of Object.keys(rule)) if (k !== 'rule' && !Object.hasOwn(fields, k)) errors.push(`${at}: no ${shown(k)} field on a ${rule.rule} rule (it takes ${Object.keys(fields).join(', ')})`);
+  for (const [k, f] of Object.entries(fields)) {
+    const v = rule[k];
+    if (v === undefined) { if (f.required) errors.push(`${at}: ${k} is required on a ${rule.rule} rule`); continue; }
+    const max = k === 'window_days' ? Math.min(f.max, sample_days) : f.max;
+    const range = f.gt !== undefined ? ` above ${f.gt}${max !== undefined ? ` and at most ${max}` : ''}` : f.min !== undefined ? ` from ${f.min} to ${max}` : '';
+    const bad = f.type === 'metric' ? !(typeof v === 'string' && /^[\w.:/-]{1,100}$/.test(v)) && 'a probe\'s metric name (letters, digits and _ . : / -, at most 100)'
+      : f.type === 'text' ? !(typeof v === 'string' && v.trim() && v.length <= f.max && !CONTROL_CHARS.test(v)) && `plain text of at most ${f.max} characters`
+      : f.type === 'enum' ? !f.values.includes(v) && `one of ${f.values.join(', ')}`
+      : f.type === 'bool' ? typeof v !== 'boolean' && 'true or false'
+      : f.type === 'int' ? !(Number.isInteger(v) && v >= f.min && v <= max) && `a whole number${range}`
+      : !(typeof v === 'number' && Number.isFinite(v) && (f.gt !== undefined ? v > f.gt : f.min === undefined || v >= f.min) && (max === undefined || v <= max)) && `a number${range}`;
+    if (bad) errors.push(`${at}: ${k} is ${shown(v)}: ${bad}${k === 'window_days' && Number.isInteger(v) && v > max && v <= f.max ? ` (the sensor keeps ${sample_days} days of samples)` : ''}`);
+  }
+  if (shape.one_of && !shape.one_of.some((k) => rule[k] !== undefined)) errors.push(`${at}: a ${rule.rule} rule needs ${shape.one_of.join(' or ')}`);
+  for (const n of shape.needs ?? []) if (rule[n.field] === undefined && rule[n.when] !== undefined && (n.is === undefined || rule[n.when] === n.is)) errors.push(`${at}: ${n.field} is required on a ${rule.rule} rule with ${n.when}${n.is === undefined ? '' : ` ${JSON.stringify(n.is)}`} (how its samples count: delta or total)`);
+  return errors;
+}
+// The Revenue gate (series@1, kit-1332): may anything the kit computes from sensor m's series (an
+// episode, a reading, a series' figures, a scenario or its score) reach the log? Yes when m says
+// revenue: false (its metrics are no sales, payments or income); otherwise (no revenue field, true, or
+// anything else: the mark fails closed) only when its revenue_door names a one-way-door question the
+// owner answered Yes themselves to this instance's revenue question (class one-way-door, scope revenue;
+// ruling d-20261212-153530300-supervisor) (ownerSaysYes: their own pick, never an answer recorded from chat or a
+// thread, nor one rewritten since), or when origin is one GitHub repo (one fetch url, every push url
+// the same repo) that gh repo view says is exactly PRIVATE. That read is gh's own (never
+// repoVisibility's, which counts INTERNAL as private), host-qualified and without GH_HOST or GH_REPO,
+// within 5 s (DEVTEAM_GH_TIMEOUT_MS, a positive whole number, for tests), and made at most once per
+// process (the first call that gets that far), its answer kept for the process's life: a poll or a
+// command is a short process. INTERNAL, PUBLIC, any other answer, a failed read and a timeout all hold.
+// Returns { ok: true, via: 'not-revenue' | 'door' | 'private', question? } or { ok: false, reason, why }:
+// reason bad-sensor, repo-unknown, repo-timeout, repo-unread, repo-public or repo-internal; why one plain
+// sentence, which names no figure.
+const seriesAllowed = (() => {
+  let read = null;
+  const visibility = () => (read ??= (() => {
+    const urls = (push) => String(git(['remote', 'get-url', ...(push ? ['--push'] : []), '--all', 'origin']) ?? '').split('\n').map((x) => x.trim()).filter(Boolean);
+    const fetches = urls(false);
+    if (fetches.length !== 1) return { reason: 'repo-unknown', why: `origin has ${fetches.length} fetch urls, not one, so no one repo can be read as private` };
+    // a repo is named only by a name of strict shape, [host[:port]/]owner/repo, as outsideAllowed names it:
+    // ghSpec's host is anything but '/' and '@', so a token in a query, fragment or port before the path
+    // would be named, in gh's arguments and in why
+    const repoOf = (u) => { const s = ghSpec(u); return s && /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::\d+)?\/)?(?!\.+\/)[\w.-]+\/(?!\.+$)[\w.-]+$/i.test(s) ? s : null; };
+    const spec = repoOf(fetches[0]);
+    if (!spec) return { reason: 'repo-unknown', why: "origin names no GitHub owner/repo, so GitHub can't say this repo is private" };
+    if (urls(true).some((u) => repoOf(u) !== spec)) return { reason: 'repo-unknown', why: `origin pushes somewhere other than ${spec}, the repo whose visibility would be read` };
+    const ghRepo = spec.split('/').length === 2 ? `github.com/${spec}` : spec;
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'GH_HOST' && k !== 'GH_REPO'));
+    const t = Number(process.env.DEVTEAM_GH_TIMEOUT_MS);
+    const ms = Number.isInteger(t) && t > 0 ? t : 5000;
+    const r = spawnSync('gh', ['repo', 'view', ghRepo, '--json', 'visibility', '--jq', '.visibility'], { cwd: mainRoot, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: ms, killSignal: 'SIGKILL' });
+    if (r.error?.code === 'ETIMEDOUT') return { reason: 'repo-timeout', why: `gh repo view ${spec} didn't answer within ${ms / 1000} s, so ${spec} isn't known to be private` };
+    if (r.error || r.status !== 0) return { reason: 'repo-unread', why: `gh repo view ${spec} failed (${r.error?.code === 'ENOENT' ? 'gh is not on the path' : r.error?.code ?? (r.signal ? `killed by ${r.signal}` : `exit ${r.status}`)}), so ${spec} isn't known to be private` };
+    const said = String(r.stdout ?? '').trim();
+    if (said === 'PRIVATE') return { said };
+    if (said === 'PUBLIC') return { reason: 'repo-public', why: `${spec} is public` };
+    if (said === 'INTERNAL') return { reason: 'repo-internal', why: `${spec} is internal (every member of its enterprise can read it)` };
+    return { reason: 'repo-unread', why: `gh says ${spec}'s visibility is ${JSON.stringify(said.slice(0, 40))}, not PRIVATE` };
+  })());
+  // A question's fields that bind it to nothing: who posted it, what it asks and how it is rated, and its
+  // answer. Every other field of the question type binds it to something else (approves, blocks, re, goal,
+  // ticket, sensor, thread, settles, …), so its Yes is also that thing's; a field the schema gains is a
+  // binding until it is named here, and the revenue door fails closed (ruling d-20261212-201258523-supervisor).
+  // The bindings are read from the schema on first use, so nothing reads it as the kit loads
+  const UNBOUND = new Set(['from', 'via', 'via_label', 'owner_act', 'person', 'kind', 'class', 'scope', 'question', 'context', 'options', 'choices', 'links', 'rule_scope', 'recommendation', 'confidence', 'default', 'deadline', 'stake', 'urgency', 'evidence', 'note', 'why_asked', 'new_because', 'no_default', 'owner_said', 'owner_said_turn', 'owner_said_at', 'status', 'reason', 'answer', 'said', 'turn', 'said_at', 'answer_seen', 'autonomy', 'standing_rule', 'secrets_posted', 'result', 'declined', 'question_hash', 'files', 'choice', 'reading', 'corrected', 'reading_void', 'reading_withdrawn', 'rebind', 'rebind_void', 'not_answer', 'words_part', 'words_whole']);
+  let bindings = null;
+  const empty = (x) => x === undefined || x === null || x === '' || x === false || (Array.isArray(x) && !x.length) || (isObj(x) && !Object.keys(x).length);
+  const boundBy = (q) => (bindings ??= Object.keys(SCHEMA.$defs.types.question.properties).filter((k) => !UNBOUND.has(k))).find((k) => !empty(q[k])) ?? null;
+  return function seriesAllowed(m) {
+    if (!isObj(m) || typeof m.name !== 'string') return { ok: false, reason: 'bad-sensor', why: 'the Revenue gate reads a sensor entry from settings' };
+    if (m.revenue === false) return { ok: true, via: 'not-revenue' };
+    let door = '';
+    if (m.revenue_door !== undefined) {
+      // the one question, read without questions()' side notes (the gate only reads)
+      const q = typeof m.revenue_door === 'string' ? logGet(m.revenue_door) : null;
+      const v = q?.type === 'question' ? questionView(q) : null;
+      // only this instance's revenue question (supervisor.md Revenue; ruling d-20261212-153530300-supervisor):
+      // a one-way door asked --class one-way-door --scope revenue and bound to nothing (a design's, a ticket's or
+      // other acts' door on money is not it; rulings d-20261212-181215579, d-20261212-192038603 and
+      // d-20261212-201258523, supervisor). Another door's Yes never opens it
+      const bound = v ? boundBy(q) : null;
+      const revenueDoor = v && isDoorQuestion(v) && v.class === 'one-way-door' && v.scope === 'revenue' && bound === null;
+      if (revenueDoor && ownerSaysYes(v)) return { ok: true, via: 'door', question: v.id };
+      door = typeof m.revenue_door !== 'string' ? `, and its revenue_door ${String(JSON.stringify(m.revenue_door)).slice(0, 60)} is not a q- id` : `, and its revenue_door ${JSON.stringify(m.revenue_door.slice(0, 60))} ${!v ? 'names no question' : !isDoorQuestion(v) ? 'is not a one-way-door question' : !revenueDoor ? `is not this instance's revenue question (a one-way door asked --class one-way-door --scope revenue and bound to nothing${bound ? `; its ${bound} binds it` : ''})` : 'has no Yes of the owner\'s own'}`;
+    }
+    const vis = visibility();
+    if (vis.said === 'PRIVATE') return { ok: true, via: 'private' };
+    return { ok: false, reason: vis.reason, why: `sensor ${m.name} counts as revenue (no revenue: false), ${vis.why}${door}: its figures reach the log only on a private repo, or with the owner's Yes to its revenue door` };
+  };
+})();
 // A sensor URL, or text that may hold one (a fetch error), as it may be shown or logged: no
 // userinfo and no query or fragment, whose values may be secrets whatever they are named.
 const sensorShown = (text) => redactUrl(text).replace(/\b(https?:\/\/[^\s?#]*)[?#][^\s'"<>)]*/gi, '$1?…');
 // Defaults, then sensor_defaults, then the kind's own (a probe every 5 minutes even where URL
 // checks run every minute), then the entry, then its name from its key, last, so neither the entry
-// nor the defaults can rename its folder. An entry validate refuses is never polled.
+// nor the defaults can rename its folder. An entry validate refuses is never polled, but for its
+// watch rules (watch-rule@1, kit-1332): a rule validate refuses drops only itself, warned, and the
+// sensor polls with the rest (all of them, when watch is no object or the sensor a URL check). No
+// sensor takes revenue, revenue_door or watch from sensor_defaults: they are left out of the defaults,
+// warned, so a default can't mark every sensor not revenue (validate refuses them there).
 const sensorEntries = (sensors, defaults) => {
-  const defs = isObj(defaults) ? defaults : {};
-  return Object.entries(isObj(sensors) ? sensors : {}).filter(([name, m]) => {
+  const OWN = ['revenue', 'revenue_door', 'watch'];
+  const defs = isObj(defaults) ? Object.fromEntries(Object.entries(defaults).filter(([k]) => !OWN.includes(k))) : {};
+  if (isObj(defaults) && OWN.some((k) => Object.hasOwn(defaults, k))) warn(`sensor_defaults: ${OWN.filter((k) => Object.hasOwn(defaults, k)).join(', ')} ignored: each sensor says its own`);
+  return Object.entries(isObj(sensors) ? sensors : {}).map(([name, m]) => {
+    if (!SENSOR_NAME.test(name) || !isObj(m) || m.watch === undefined) return [name, m];
+    const kind = m.kind ?? defs.kind ?? 'http';
+    const drop = (rule, why) => warn(`sensor "${sensorShown(name)}" watch rule ${rule} ignored: ${why}`);
+    if (kind === 'http' || !isObj(m.watch)) {
+      drop('(all)', kind === 'http' ? 'no watch on a URL check (kind http): watch rules go on a probe or stream sensor\'s metrics' : 'watch is an object of named rules');
+      const { watch, ...rest } = m;
+      return [name, rest];
+    }
+    const sampleDays = m.sample_days ?? defs.sample_days ?? SENSOR_DEFAULTS.sample_days;
+    const kept = {};
+    for (const [rn, r] of Object.entries(m.watch)) {
+      const why = Object.keys(kept).length >= WATCH_RULE_SHAPE.max_rules ? `past the ${WATCH_RULE_SHAPE.max_rules} rules a sensor takes` : watchRuleProblems(name, rn, r, { sample_days: sampleDays })[0];
+      if (why) drop(JSON.stringify(rn).slice(0, 66), why);
+      else kept[rn] = r;
+    }
+    return [name, { ...m, watch: kept }];
+  }).filter(([name, m]) => {
     const why = sensorProblems({ sensors: { [name]: m }, sensor_defaults: defs })[0];
     return !why || (warn(`sensor "${sensorShown(name)}" ignored: ${why}`), false);
   }).map(([name, m]) => {
