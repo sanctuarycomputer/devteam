@@ -54378,8 +54378,8 @@ const SERIES_REF = new RegExp(SCHEMA.$defs.types.observation.properties.concerns
 // A series ref read: { kind: 'sensor', sensor, metric }, or { error } (one plain sentence) for anything
 // else, a record: ref included. Pure: it reads no settings, so a sensor it names need not exist.
 function parseSeriesRef(ref) {
-  const shown = JSON.stringify(String(ref ?? '').slice(0, 80));
   if (typeof ref !== 'string') return { error: 'a series ref is text: sensor:<sensor>/<metric>' };
+  const shown = JSON.stringify(ref.slice(0, 80));
   if (ref.startsWith('record:')) return { error: SERIES_REF.test(ref) ? 'record series come with typed records (not yet)' : `${shown} is no series ref: record:<type>/<aggregate> is kept for typed records, which come later` };
   if (!ref.startsWith('sensor:')) return { error: `${shown} is no series ref: sensor:<sensor>/<metric>` };
   const cut = ref.indexOf('/');

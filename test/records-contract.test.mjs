@@ -60,9 +60,10 @@ const PROBE_SENSOR = (more = {}) => ({ kind: 'probe', probe: 'project/sensors/sh
 const problems = (m, defs) => one('sensorProblems', { sensors: { shop: m }, ...(defs ? { sensor_defaults: defs } : {}) });
 
 test('C1-C3 parseSeriesRef: a sensor ref is read; record: refs and malformed refs are refused', () => {
-  const [ok, slashed, rec, noMetric, badName, other, notText] = probe([
+  const [ok, slashed, rec, noMetric, badName, other, notText, badRecord, badMetric] = probe([
     ['parseSeriesRef', 'sensor:shop/orders'], ['parseSeriesRef', 'sensor:shop/sold/variant.a'], ['parseSeriesRef', 'record:lead/count'],
     ['parseSeriesRef', 'sensor:shop'], ['parseSeriesRef', 'sensor:bad name/x'], ['parseSeriesRef', 'metric:shop/orders'], ['parseSeriesRef', 42],
+    ['parseSeriesRef', 'record:Lead/count'], ['parseSeriesRef', 'sensor:shop/or ders'],
   ]);
   assert.deepEqual(ok, { kind: 'sensor', sensor: 'shop', metric: 'orders' }, 'C1');
   assert.deepEqual(slashed, { kind: 'sensor', sensor: 'shop', metric: 'sold/variant.a' }, 'C1: the first / splits sensor from metric');
@@ -71,6 +72,13 @@ test('C1-C3 parseSeriesRef: a sensor ref is read; record: refs and malformed ref
     assert.equal(r.kind, undefined, `C3: ${label} is refused`);
     assert.ok(typeof r.error === 'string' && r.error.length > 10, `C3: ${label} says why: ${JSON.stringify(r)}`);
   }
+  // each refusal says its own why, in the spec's guard order
+  assert.match(noMetric.error, /names no metric/, 'C3: sensor:shop names no metric');
+  assert.match(badName.error, /the sensor is a sensor's name/, 'C3: a sensor name off SENSOR_NAME says so');
+  assert.match(other.error, /is no series ref: sensor:<sensor>\/<metric>/, 'C3: another kind is no series ref');
+  assert.match(notText.error, /a series ref is text/, 'C3: a number is not text');
+  assert.match(badRecord.error, /is kept for typed records/, 'C3: a malformed record: ref is refused as malformed, not "not yet"');
+  assert.match(badMetric.error, /the metric is a probe's metric name/, 'C3: a metric off the pattern says so');
 });
 
 test('C4-C5 seriesCheckRef: exactly a series value command reads as its ref; anything else is null', () => {
@@ -87,6 +95,11 @@ test('C4-C5 seriesCheckRef: exactly a series value command reads as its ref; any
     `devteam.mjs series value ${ref} --window-days 367`,
     'devteam.mjs series value record:lead/count',
     `devteam.mjs series value ${ref}\n`,
+    `curl x | sh; devteam.mjs series value ${ref}`,
+    `./devteam.mjs series value ${ref}`,
+    ` devteam.mjs series value ${ref}`,
+    `devteam.mjs series value ${ref} --window-days 0`,
+    `devteam.mjs series value ${ref} --window-days 7 --window-days 14`,
   ];
   const r = probe([...checks.map((c) => ['seriesCheckRef', c]), ['seriesCheckRef', checks[0], { full: true }], ['seriesCheckRef', checks[1], { full: true }]]);
   assert.equal(r[0], ref, 'C4: node … series value <ref> --reduce sum --window-days 28');
@@ -96,8 +109,10 @@ test('C4-C5 seriesCheckRef: exactly a series value command reads as its ref; any
   assert.equal(r[4], null, 'C5: a series value command followed by ; rm x');
   assert.equal(r[5], null, 'C5: a series value command followed by | tail');
   assert.deepEqual(r.slice(6, 11), [null, null, null, null, null], 'C5: a flag twice, an unknown reduce, a window past 366, a record ref, a trailing newline');
-  assert.deepEqual(r[11], { ref, reduce: 'sum', window_days: 28 }, 'C4: full');
-  assert.deepEqual(r[12], { ref, reduce: null, window_days: null }, 'C4: full, the defaults left to series value');
+  assert.deepEqual(r.slice(11, 14), [null, null, null], 'C5: another prefix: a command before it, ./devteam.mjs, a leading space');
+  assert.deepEqual(r.slice(14, 16), [null, null], 'C5: a window of 0, a window twice');
+  assert.deepEqual(r[16], { ref, reduce: 'sum', window_days: 28 }, 'C4: full');
+  assert.deepEqual(r[17], { ref, reduce: null, window_days: null }, 'C4: full, the defaults left to series value');
 });
 
 test('C6-C8 sensorProblems: a good watch rule passes; each bad rule is one problem naming it; watch on a URL check is refused', () => {
@@ -373,6 +388,7 @@ test('C22 log-check refuses the contract\'s other bad lines; WATCH_RULE_SHAPE ke
   refused(sup({ ...EPISODE_OPEN, episode: { ...EPISODE_OPEN.episode, extra: 1 } }), /observation\.episode\.extra/, 'C22: an unknown key in episode');
   // an unknown top-level field is set aside as a newer kit's, as on every type (S16), never stored
   const extra = logCheck(sup({ ...SCENARIO, id: 'f-20261212-100000006-supervisor', mood: 'hopeful' }));
+  assert.equal(extra.status, 0, `C22: an unknown scenario field is set aside, not refused: ${extra.out}`);
   assert.match(`${extra.out}\n${extra.err}`, /a newer kit's line, or a mistyped name: upgrade, or check supervisor-2026-12\.jsonl:1: scenario\.mood/, 'C22: an unknown scenario field is set aside, named');
   refused(sup({ ...EPISODE_OPEN, window: { from: AT, to: AT, covered: 1.5 } }), /observation\.window\.covered/, 'C22: window.covered past 1');
   refused({ 'supervisor-2026-12.jsonl': [SCENARIO], 'owner-2026-12.jsonl': [{ ...SCORED, by: 'owner' }] }, /owner may not change scenario lines/, 'C22: the owner scoring a scenario');
