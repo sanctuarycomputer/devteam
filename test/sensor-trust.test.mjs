@@ -1,0 +1,208 @@
+// Sensors you can trust (kit-1305, salience SAL-S1), part 1: degraded rounds. A URL check measures how
+// late the prober's own timer ran (lag_ms: a 200 ms timer re-armed from the first try's start to the
+// result); a timeout, or a slow answer, while it ran later than salience.degraded_lag_ms is a neutral
+// round (fail_kind degraded), and an error answer counts on every round. No real-clock window is
+// asserted: the lag comes from a test-only stall (DEVTEAM_TEST_SENSOR_STALL_MS, Atomics.wait, no CPU),
+// asserted only from below, and the bar sits at 2500 ms so a punctual round on a throttled runner stays
+// under it. Part 2 (confirmed) is sensor-trust.confirm.test.mjs, part 3 (trust, status) sensor-trust.status.test.mjs.
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { scratch, STALL, BAR, SALIENCE, freePort, server, fixture } from './lib/sensor-trust-fixture.mjs';
+
+scratch('dt-sensor-trust-');
+
+// The tests wait far more than they work (timeouts, a stall that holds no CPU, fixtures), so they run
+// at once: the file stays well inside the 300 s a test file gets in CI on every Node major.
+describe('sensor-trust', { concurrency: 4 }, () => {
+  test('salience T1: lag_ms is the worst lateness of a re-armed timer across both tries, on the sample', async () => {
+    const S = await server('lag');
+    const F = fixture('lag', { sensors: { web: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 } }, salience: SALIENCE });
+    await F.poll('web');
+    const plain = F.samples('web').at(-1);
+    assert.ok(Number.isInteger(plain.lag_ms) && plain.lag_ms >= 0, `a punctual check records lag_ms, whole ms (${JSON.stringify(plain)})`);
+    // the first try hangs, the second answers; the stall is on the second try: a meter that stopped after
+    // the first try, or never ran, reads far under it
+    S.set('hang-once');
+    await F.poll('web', { stall: STALL, on: 2 });
+    const s = F.samples('web').at(-1);
+    assert.ok(s.retried, `the check was retried (${JSON.stringify(s)})`);
+    assert.equal(s.ok, true, 'the second try answered');
+    assert.ok(s.lag_ms >= STALL - 500, `a ${STALL} ms stall on the second try reads as lag (${s.lag_ms} ms)`);
+  });
+  test('salience T1: a timeout while the timer ran late is degraded and neutral: it neither counts nor resets the count', async () => {
+    const S = await server('neutral');
+    const F = fixture('neutral', { sensors: { web: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 } }, salience: SALIENCE });
+    S.set('hang');
+    await F.poll('web', { stall: STALL });
+    const s = F.samples('web').at(-1);
+    assert.equal(s.fail_kind, 'degraded', `a starved timeout is degraded (${JSON.stringify(s)})`);
+    assert.equal(s.degraded, true, 'and the sample says so');
+    assert.equal(F.state('web').fails ?? 0, 0, 'it does not count toward down_after');
+    assert.equal(F.kinds('web', 'down').length, 0, 'down_after 1: still no down');
+    // one real failure, then a degraded round: the count stays where it was
+    F.set({ sensors: { web: { kind: 'http', url: S.url, timeout_s: 1, down_after: 3 } }, salience: SALIENCE });
+    S.set('fail');
+    await F.poll('web');
+    const before = F.state('web');
+    assert.equal(before.fails, 1, 'a 502 counts');
+    S.set('hang');
+    await F.poll('web', { stall: STALL });
+    const st = F.state('web');
+    assert.equal(st.fails, 1, 'a degraded round does not reset the count');
+    assert.equal(st.failing_since, before.failing_since, 'nor the streak\'s start');
+    assert.equal(st.degraded, true, 'the state says the last round was degraded');
+    assert.equal(F.kinds('web', 'up').length, 0, 'and writes no up');
+  });
+  test('salience T1: a 5xx, refused, DNS or TLS failure counts on a degraded round', async () => {
+    const S = await server('errs');
+    const O = await server('errs-ok');
+    const closed = await freePort();
+    S.set('fail');
+    const F = fixture('errs', { sensors: {
+      five: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 },
+      gone: { kind: 'http', url: `http://127.0.0.1:${closed}/up`, timeout_s: 1, down_after: 1 },
+      nx: { kind: 'http', url: `http://dt-nohost-${crypto.randomBytes(4).toString('hex')}.invalid/up`, timeout_s: 1, down_after: 1 },
+      tls: { kind: 'http', url: `https://127.0.0.1:${O.port}/up`, timeout_s: 1, down_after: 1 },
+    }, salience: SALIENCE });
+    await F.poll(null, { stall: STALL });
+    for (const [n, kind] of [['five', 'http-5xx'], ['gone', 'refused'], ['nx', 'dns'], ['tls', 'tls']]) {
+      const s = F.samples(n).at(-1);
+      assert.ok(s.lag_ms > BAR, `${n}: the round was starved (${s.lag_ms} ms)`);
+      assert.equal(s.fail_kind, kind, `${n}: ${kind} (${JSON.stringify(s)})`);
+      assert.equal(F.kinds(n, 'down').length, 1, `${n}: it counts on that round: down_after 1 writes a down`);
+    }
+  });
+  test('salience T1: a wrong status or a missing text counts on a degraded round', async () => {
+    const N = await server('mm-404');
+    const O = await server('mm-ok');
+    N.set('notfound');
+    const F = fixture('mismatch', { sensors: {
+      nf: { kind: 'http', url: N.url, timeout_s: 1, down_after: 1 },
+      text: { kind: 'http', url: O.url, timeout_s: 1, down_after: 1, expect: { contains: 'not on the page' } },
+    }, salience: SALIENCE });
+    await F.poll(null, { stall: STALL });
+    for (const n of ['nf', 'text']) {
+      const s = F.samples(n).at(-1);
+      assert.ok(s.lag_ms > BAR, `${n}: the round was starved (${s.lag_ms} ms)`);
+      assert.equal(s.fail_kind, 'mismatch', `${n}: a mismatch, not degraded (${JSON.stringify(s)})`);
+      assert.equal(F.kinds(n, 'down').length, 1, `${n}: it counts on that round: down_after 1 writes a down`);
+    }
+  });
+  test('salience T1: a probe\'s ingest in the same poll as a hung check still yields down', async () => {
+    const H = await server('ingest-hang');
+    H.set('hang');
+    const probe = 'docs/devteam/project/sensors/pr.mjs';
+    // a handful of new error fingerprints: each one a log write at ingest
+    const text = `for (let i = 0; i < 8; i++) console.log(JSON.stringify({ kind: 'log', fingerprint: 'F' + i, level: 'error', template: 'boom ' + i, count: 1 }));\n`;
+    const F = fixture('ingest', { sensors: {
+      hang: { kind: 'http', url: H.url, timeout_s: 4, down_after: 1 },
+      pr: { kind: 'probe', probe: 'sensors/pr.mjs' },
+    }, salience: SALIENCE }, { [probe]: text });
+    // the ingest blocks the thread 3 s (a test-only stall), past the 2.5 s bar: inside the open check it
+    // would read as the hang's own lag
+    const r = await F.dt(['sensor', 'poll', '--json'], { DEVTEAM_TEST_SENSOR_INGEST_STALL_MS: String(STALL) });
+    assert.equal(r.status, 0, `sensor poll: ${r.stderr}`);
+    assert.ok(F.state('pr').last?.events > 0, `the probe ran and its events were ingested (${JSON.stringify(F.state('pr').last)})`);
+    const s = F.samples('hang').at(-1);
+    assert.ok(s.lag_ms < BAR, `the ingest waited for the open check: the hang's lag stays low (${JSON.stringify(s)})`);
+    assert.equal(s.fail_kind, 'timeout', 'a real hang, not degraded');
+    assert.equal(F.kinds('hang', 'down').length, 1, 'it counts: down_after 1 writes a down');
+  });
+  test('salience T1: a stream listed before or after a hung check drains and ingests before the check opens: still down', async () => {
+    const H = await server('stream-hang');
+    H.set('hang');
+    const probe = 'docs/devteam/project/sensors/st.mjs';
+    // one stream before the URL sensor and one after it, in the same Promise.all: neither's work may land
+    // inside the open check, whatever the order
+    const F = fixture('stream', { sensors: {
+      st1: { kind: 'stream', probe: 'sensors/st.mjs' },
+      hang: { kind: 'http', url: H.url, timeout_s: 4, down_after: 1 },
+      st2: { kind: 'stream', probe: 'sensors/st.mjs' },
+    }, salience: SALIENCE }, { [probe]: 'setInterval(() => {}, 1000);\n' });
+    // spooled events, as a collector leaves them, so each drain has something to ingest
+    for (const n of ['st1', 'st2']) {
+      fs.mkdirSync(F.dir(n), { recursive: true });
+      fs.writeFileSync(path.join(F.dir(n), 'stream.jsonl'), Array.from({ length: 8 }, (_, i) => `${JSON.stringify({ event: { kind: 'log', fingerprint: `${n}-${i}`, level: 'error', template: `${n} ${i}`, count: 1 } })}\n`).join(''));
+    }
+    // each ingest blocks the thread 3 s (a test-only stall), past the 2.5 s bar
+    const r = await F.dt(['sensor', 'poll', '--json'], { DEVTEAM_TEST_SENSOR_INGEST_STALL_MS: String(STALL) });
+    assert.equal(r.status, 0, `sensor poll: ${r.stderr}`);
+    for (const n of ['st1', 'st2']) assert.ok(F.state(n).last?.events > 0, `${n} drained its spool (${JSON.stringify(F.state(n).last)})`);
+    const s = F.samples('hang').at(-1);
+    assert.ok(s.lag_ms < BAR, `the streams' work ran before the check opened: the hang's lag stays low (${JSON.stringify(s)})`);
+    assert.equal(s.fail_kind, 'timeout', 'a real hang, not degraded');
+    assert.equal(F.kinds('hang', 'down').length, 1, 'it counts: down_after 1 writes a down');
+  });
+  test('salience T1: 502, degraded, 502 with down_after 2 is a down, and a degraded round inside a down does not end it', async () => {
+    const S = await server('seq');
+    const F = fixture('seq', { sensors: { web: { kind: 'http', url: S.url, timeout_s: 1, down_after: 2 } }, salience: SALIENCE });
+    S.set('fail');
+    await F.poll('web');
+    S.set('hang');
+    await F.poll('web', { stall: STALL });
+    assert.equal(F.kinds('web', 'down').length, 0, 'one 502 and a degraded round: not down yet');
+    S.set('fail');
+    await F.poll('web');
+    const downs = F.kinds('web', 'down');
+    assert.equal(downs.length, 1, 'the second 502 makes two failures: down');
+    assert.equal(F.state('web').state, 'down');
+    S.set('hang');
+    await F.poll('web', { stall: STALL });
+    assert.equal(F.state('web').state, 'down', 'a degraded round inside the down keeps it');
+    assert.equal(F.state('web').down_id, downs[0].id, 'the same down');
+    assert.equal(F.kinds('web', 'up').length, 0, 'no up');
+    // the control: a punctual answer does end it
+    S.set('ok');
+    await F.poll('web');
+    assert.equal(F.kinds('web', 'up').length, 1, 'an answer ends the down');
+  });
+  test('salience T1: a slow answer while the timer ran late is degraded and neutral, inside a down too; a punctual one is judged', async () => {
+    const S = await server('slow');
+    const F = fixture('slow', { sensors: { web: { kind: 'http', url: S.url, timeout_s: 10, slo: { p95_ms: 100 }, slow_after: 1, down_after: 1 } }, salience: SALIENCE });
+    // an hour of slow answers, so the p95 is over the target from the first poll
+    fs.mkdirSync(F.dir('web'), { recursive: true });
+    const at = (m) => new Date(Date.now() - m * 60000).toISOString();
+    fs.writeFileSync(path.join(F.dir('web'), 'samples.jsonl'), Array.from({ length: 25 }, (_, i) => `${JSON.stringify({ at: at(40 - i), ok: true, status: 200, ms: 900, error: null })}\n`).join(''));
+    // down first, so a round that counted as an answer would end it
+    S.set('fail');
+    await F.poll('web');
+    const down = F.state('web');
+    assert.equal(down.state, 'down', 'a 502 at down_after 1: down');
+    S.set('ok');
+    await F.poll('web', { stall: STALL });
+    const s = F.samples('web').at(-1);
+    assert.equal(s.ok, true, 'it answered');
+    assert.equal(s.degraded, true, `a slow answer on a starved round is degraded (${JSON.stringify(s)})`);
+    assert.equal(s.fail_kind, 'degraded', 'fail_kind degraded, as a slow check during which the timer ran late is');
+    assert.equal(F.kinds('web', 'up').length, 0, 'it writes no up');
+    const st = F.state('web');
+    assert.equal(st.state, 'down', 'the down goes on');
+    assert.equal(st.fails, down.fails, 'the count is not reset');
+    assert.equal(F.kinds('web', 'slow').length, 0, 'and it writes no slow');
+    await F.poll('web');
+    assert.equal(F.kinds('web', 'up').length, 1, 'a punctual answer ends the down');
+    const slow = F.kinds('web', 'slow');
+    assert.equal(slow.length, 1, 'a punctual round is judged: slow');
+    assert.equal(slow[0].confirmed, false, 'a slow line with no corroborator is unconfirmed');
+    assert.equal(slow[0].trust, 'unmarked', 'and says its trust');
+  });
+
+  test('salience T1: a degraded answer is left out of the p95, and a punctual round clears degraded', async () => {
+    const S = await server('p95');
+    const F = fixture('p95', { sensors: { web: { kind: 'http', url: S.url, timeout_s: 10, slo: { p95_ms: 100 }, slow_after: 1 } }, salience: SALIENCE });
+    // 25 fast answers: two starved ones (3 s or more) would put the p95 over the target if they counted
+    fs.mkdirSync(F.dir('web'), { recursive: true });
+    const at = (m) => new Date(Date.now() - m * 60000).toISOString();
+    fs.writeFileSync(path.join(F.dir('web'), 'samples.jsonl'), Array.from({ length: 25 }, (_, i) => `${JSON.stringify({ at: at(40 - i), ok: true, status: 200, ms: 20, error: null })}\n`).join(''));
+    await F.poll('web', { stall: STALL });
+    await F.poll('web', { stall: STALL });
+    assert.equal(F.samples('web').filter((x) => x.degraded).length, 2, 'two degraded answers');
+    assert.equal(F.state('web').degraded, true, 'the state says the last round was degraded');
+    await F.poll('web');
+    assert.equal(F.kinds('web', 'slow').length, 0, 'the punctual round\'s p95 leaves the degraded answers out: not slow');
+    assert.equal(F.state('web').degraded, false, 'and it clears degraded');
+  });
+});
