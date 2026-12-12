@@ -54196,6 +54196,12 @@ function timerLag(every = 200) {
   h.unref?.();
   return { stop: () => { clearTimeout(h); return Math.max(0, Math.round(Math.max(worst, performance.now() - due))); } };
 }
+// Resolves once no URL check of this process is running, on the turn after the last one ends (at once
+// when none is). A poll writes only after it: its log and git work then lands inside no open check,
+// where a check's timer would read it as load and its real timeout as degraded.
+function httpChecksDone() {
+  return httpCheck.running ? new Promise((go) => (httpCheck.waiting ??= []).push(go)) : Promise.resolve();
+}
 // lag_ms covers the whole check, from the first try's start to the result: both tries and the pause.
 async function httpCheck(m) {
   // the checks of this process still running: a poll judges only once none is, so its work (the log,
@@ -54418,19 +54424,56 @@ async function pollSensorLocked(m, { rollupDay = null } = {}) {
   delete r.done;
   return r;
 }
+// A round is degraded when the prober's own timer ran later than salience.degraded_lag_ms and the check
+// timed out, or answered slower than the sensor's p95 target: a starved prober, not a slow site. It is
+// neutral: it neither counts toward down_after nor resets the count, writes no line, and leaves the slow
+// streak be. An error answer (5xx, refused, DNS, TLS) counts on every round and confirms itself; a
+// hang or a wrong page is confirmed only when a marked corroborator (the mark's confirm_with, each
+// itself marked and not stale) is down, failed, or wrote a down or a severity-3 line in the same window.
 async function pollHttp(m, st) {
+  // the check starts a turn later: every sensor of the poll has run its synchronous start by then (a
+  // stream's drain and ingest, a probe's spawn), so none of it lands inside an open check
+  await new Promise((go) => setImmediate(go));
   const sample = { at: nowIso(), ...(await httpCheck(m)) };
+  const bar = salienceSettings().degraded_lag_ms;
+  const degraded = sample.lag_ms > bar && (sample.fail_kind === 'timeout' || (sample.ok && m.slo?.p95_ms > 0 && sample.ms > m.slo.p95_ms));
+  if (degraded) Object.assign(sample, { degraded: true, fail_kind: 'degraded' });
   fs.appendFileSync(path.join(sensorDir(m.name), 'samples.jsonl'), `${JSON.stringify(sample)}\n`);
   SAMPLES.delete(m.name);
   const alerts = [];
   st.last = sample;
   st.last_at = sample.at;
-  if (!sample.ok) {
+  st.degraded = degraded;
+  // judged once every check of this poll is done: the work below never stalls another sensor's check, and
+  // a corroborator's failure in this same poll is on disk by then
+  await httpChecksDone();
+  const trust = sensorTrust(m);
+  // a corroborator agrees from `fromMs` on: down now, a failed sample that wasn't degraded, or its line
+  const corroborated = (fromMs) => {
+    const s = loadSettings();
+    const names = Array.isArray(trust.mark?.confirm_with) ? trust.mark.confirm_with : [];
+    return names.some((c) => {
+      const cm = sensorList().find((x) => x.name === c);
+      if (!cm || c === m.name || sensorTrust(cm, s).trust !== 'production') return false;
+      const from = fromMs - cm.every_minutes * 60000 - 60000;
+      if (sensorState(c).state === 'down') return true;
+      SAMPLES.delete(c);
+      if (sensorSamples(c, from).some((x) => x.ok === false && !x.degraded)) return true;
+      return logObjects('observation').some((o) => fromSensor(o) && o.subject === sensorSubject(c) && (o.kind === 'down' || o.severity >= 3) && Date.parse(o.created_at) >= from);
+    });
+  };
+  if (degraded) {
+    // neutral: nothing counted, nothing reset, nothing written
+  } else if (!sample.ok) {
     st.fails = (st.fails ?? 0) + 1;
     st.failing_since ??= sample.at;
     if (st.fails >= m.down_after && st.state !== 'down') {
-      const o = sensorObserve(m, { kind: 'down', detail: `${m.name} is down: ${sample.error} (${st.fails} failed check${st.fails === 1 ? '' : 's'} in a row)`, severity: 4, valence: -2, measure: { value: st.fails, unit: 'checks' }, source_key: `sensor:${m.name}:down:${st.failing_since}` });
-      Object.assign(st, { state: 'down', since: st.failing_since, down_id: o.id });
+      // an error answer confirms itself, but through a proxy a 502, 503 or 504 or a refused connection may be
+      // the proxy's own (ruling d-20261212-094505376): those need a corroborator, as a hang does
+      const proxyOwn = sample.proxied && (sample.fail_kind === 'refused' || [502, 503, 504].includes(sample.status));
+      const confirmed = (['http-5xx', 'refused', 'dns', 'tls'].includes(sample.fail_kind) && !proxyOwn) || corroborated(Date.parse(st.failing_since));
+      const o = sensorObserve(m, { kind: 'down', detail: `${m.name} is down: ${sample.error} (${st.fails} failed check${st.fails === 1 ? '' : 's'} in a row)`, severity: 4, valence: -2, measure: { value: st.fails, unit: 'checks' }, source_key: `sensor:${m.name}:down:${st.failing_since}`, confirmed, ...(sample.fail_kind ? { fail_kind: sample.fail_kind } : {}), lag_ms: sample.lag_ms });
+      Object.assign(st, { state: 'down', since: st.failing_since, down_id: o.id, confirmed });
       alerts.push(`${m.name} is down: ${sample.error} (${sensorShown(m.url)}; ${o.id})`);
     }
   } else {
@@ -54439,15 +54482,16 @@ async function pollHttp(m, st) {
       sensorObserve(m, { kind: 'up', detail: `${m.name} is up again after ${mins} min down`, severity: 0, valence: 1, measure: { value: mins, unit: 'min' }, refs: st.down_id ? [st.down_id] : [], source_key: `sensor:${m.name}:up:${st.since}` });
     }
     if (st.state !== 'up') st.since = sample.at;
-    Object.assign(st, { state: 'up', fails: 0, failing_since: null, down_id: null });
-    // slow: the p95 of the last hour's good checks (at least 20 of them) over the target for
-    // slow_after checks in a row, once per breach; one slow answer among fast ones is not slow
+    Object.assign(st, { state: 'up', fails: 0, failing_since: null, down_id: null, confirmed: null });
+    // slow: the p95 of the last hour's good checks (at least 20 of them, degraded ones left out) over
+    // the target for slow_after checks in a row, once per breach; one slow answer among fast ones is not slow
     if (m.slo?.p95_ms) {
-      const recent = sensorSamples(m.name, Date.now() - 3600000).filter((s) => s.ok).map((s) => s.ms);
+      const recent = sensorSamples(m.name, Date.now() - 3600000).filter((s) => s.ok && !s.degraded).map((s) => s.ms);
       const p95 = recent.length >= 20 ? quantile(recent, 0.95) : null;
       st.slow_streak = p95 != null && p95 > m.slo.p95_ms ? (st.slow_streak ?? 0) + 1 : 0;
       if (st.slow_streak >= m.slow_after && !st.slow) {
-        sensorObserve(m, { kind: 'slow', detail: `${m.name} is slow: p95 ${fmtMs(p95)} over the ${fmtMs(m.slo.p95_ms)} target for ${st.slow_streak} checks`, severity: 2, valence: -1, measure: { value: p95, unit: 'ms' }, source_key: `sensor:${m.name}:slow:${sample.at}` });
+        const confirmed = corroborated(Date.now() - st.slow_streak * m.every_minutes * 60000);
+        sensorObserve(m, { kind: 'slow', detail: `${m.name} is slow: p95 ${fmtMs(p95)} over the ${fmtMs(m.slo.p95_ms)} target for ${st.slow_streak} checks`, severity: 2, valence: -1, measure: { value: p95, unit: 'ms' }, source_key: `sensor:${m.name}:slow:${sample.at}`, confirmed, lag_ms: sample.lag_ms });
         st.slow = true;
       } else if (!st.slow_streak) st.slow = false;
     }
@@ -54464,13 +54508,20 @@ async function pollProbe(m, st) {
   const day = dayStats(st, at.slice(0, 10));
   let res;
   if (m.kind === 'stream') {
+    // the drain reads its spool at once: never inside an open URL check
+    await httpChecksDone();
     res = drainStream(m);
     // listening time since the last poll (capped, so a long gap between polls isn't counted)
     if (res.listening && st.last_at) day.listen_ms += Math.min(Date.now() - Date.parse(st.last_at), 10 * 60000);
   } else {
     const since = st.cursor ?? new Date(Date.now() - m.every_minutes * 60000).toISOString();
     res = await runSensorProbe(m, { since });
+    // the run itself goes on beside the URL checks; its ingest (log writes) waits for them
+    await httpChecksDone();
   }
+  // tests only: an ingest that holds the thread, as a large one does
+  const stall = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_SENSOR_INGEST_STALL_MS ?? 0) : 0;
+  if (stall > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, stall);
   day.runs++;
   day.ms_sum += res.ms ?? 0;
   st.last_at = at;
