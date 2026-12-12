@@ -9,10 +9,18 @@
 import { useEffect } from 'react';
 import { expose } from '../../shared/compat';
 import { bridgeMessage } from '../../lib/review-bridge';
-import { holdState, pageHide, themeChange } from '../../lib/review-page';
+import { holdState, onBridge, pageHide, pushDraft, renderReviewHead, setProposal, themeChange } from '../../lib/review-page';
+import { reviewState } from './state';
 import './wire';
 
 expose('holdState', holdState);
+// kit-1539: carry-overs test/flash-review-threads.test.mjs reads in the page (APPS.md): RV, review's state value, as a
+// getter and setter over reviewState.RV; onBridge, pushDraft, setProposal and renderReviewHead, the lib's own functions
+expose('onBridge', onBridge);
+expose('pushDraft', pushDraft);
+expose('setProposal', setProposal);
+expose('renderReviewHead', renderReviewHead);
+if (typeof window !== 'undefined') Object.defineProperty(window, 'RV', { get: () => reviewState.RV, set: (v: unknown) => { reviewState.RV = v; }, configurable: false });
 
 let listening = false; // the three listeners are added
 

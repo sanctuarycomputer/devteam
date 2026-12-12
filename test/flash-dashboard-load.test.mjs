@@ -3,10 +3,13 @@
 // #err text are gone from index.html, and since kit-735 (the review pane's #rv-link became a flash) every .banner rule too.
 // One scratch dashboard in headless Chrome. The page's /api/data reads go through a hook (LD below)
 // that can fail them, or mark them stale or from another page version, as the server would.
+// kit-1537: R1-R8, an updated page reloading a tab with nothing unsent by itself (reload-wiring).
 // Ports: +21/+22 (pinned)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,13 +26,25 @@ const css = () => [...src().matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => 
 // down), else the server's answer with x-devteam-page set to LD.page and x-devteam-stale to "true"
 // while LD.stale. The page's own 10 s poll (setInterval(load, 10000)) is never started, so every read
 // after the first is one a step starts (a press, or READ): a poll can't stand in for Retry or Refresh.
+// kit-1537: reload-wiring's 1 s check is counted in window.__checks, so a step waits for checks, not a clock;
+// a beforeunload listener is skipped while window.__noLeaveAsk; a GET of this page fails while LD.pageDown,
+// and waits for LD.release() while LD.pageHold (LD.pageAsked says it came).
 const LD = `(() => {
   const si = window.setInterval;
-  window.setInterval = function (f, ms, ...a) { return f && f.name === 'load' && ms === 10000 ? 0 : si.call(this, f, ms, ...a); };
+  window.__checks = 0;
+  window.setInterval = function (f, ms, ...a) {
+    if (f && f.name === 'load' && ms === 10000) return 0;
+    if (f && f.name === 'check' && ms === 1000) return si.call(this, function () { window.__checks++; return f.apply(this, arguments); }, ms, ...a);
+    return si.call(this, f, ms, ...a);
+  };
+  const ael = window.addEventListener;
+  window.addEventListener = function (t, f, o) { return ael.call(this, t, t === 'beforeunload' ? (e) => { if (!window.__noLeaveAsk) return f(e); } : f, o); };
   const f0 = window.fetch;
-  const S = window.__ld = { fail: sessionStorage.getItem('ld-fail') === '1' ? Infinity : 0, page: null, stale: false, reads: 0 };
+  const S = window.__ld = { fail: sessionStorage.getItem('ld-fail') === '1' ? Infinity : 0, page: null, stale: false, reads: 0, pageDown: false, pageHold: false, pageAsked: false, release: () => {} };
   sessionStorage.removeItem('ld-fail');
   window.fetch = async (u, o) => {
+    if (S.pageDown && String(u) === location.pathname) throw new TypeError('Failed to fetch');
+    if (S.pageHold && String(u) === location.pathname) { S.pageAsked = true; await new Promise((r) => { S.release = r; }); }
     if (!String(u).startsWith('/api/data')) return f0(u, o);
     S.reads++;
     if (S.fail > 0) { S.fail--; throw new TypeError('Failed to fetch'); }
@@ -80,10 +95,15 @@ test('flash load: the dashboard\'s load, draw, stale, updated and held messages 
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-flash-load-'));
   const later = cleanup(t);
   later(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
-  const env = { ...process.env, HOME: base, DEVTEAM_HUB_PORT: String(PORTS + 21), DEVTEAM_PORT_BASE: String(PORTS + 22), CLAUDE_CONFIG_DIR: path.join(base, 'claude'), CODEX_HOME: path.join(base, 'codex') };
-  for (const k of Object.keys(env)) if (k.startsWith('DEVTEAM_') && !['DEVTEAM_HUB_PORT', 'DEVTEAM_PORT_BASE'].includes(k)) delete env[k];
+  // DEVTEAM_BOX off: the laptop's upload route, for R3's file in a box
+  const env = { ...process.env, HOME: base, DEVTEAM_BOX: 'off', DEVTEAM_HUB_PORT: String(PORTS + 21), DEVTEAM_PORT_BASE: String(PORTS + 22), CLAUDE_CONFIG_DIR: path.join(base, 'claude'), CODEX_HOME: path.join(base, 'codex') };
+  for (const k of Object.keys(env)) if (k.startsWith('DEVTEAM_') && !['DEVTEAM_HUB_PORT', 'DEVTEAM_PORT_BASE', 'DEVTEAM_BOX'].includes(k)) delete env[k];
   for (const k of ['TMUX', 'TMUX_PANE']) delete env[k];
   const root = bareProject(base, 'flash-load');
+  // one open Yes/No question (the owner's shape, its note shown), for R1-R4's Inbox note
+  const asked = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), 'ask', '--question', 'Ship the reload?', '--choices', JSON.stringify([{ label: 'Yes' }, { label: 'No' }])], { cwd: root, env: { ...env, DEVTEAM_ROLE: 'supervisor' }, encoding: 'utf8', timeout: 120000 });
+  assert.equal(asked.status, 0, asked.stderr);
+  const Q = asked.stdout.trim().split('\n')[0];
   const { dash, port } = await dashboardOnFreePort(root, env);
   later(() => dash.stop());
   const chrome = await openChrome();
@@ -103,6 +123,16 @@ test('flash load: the dashboard\'s load, draw, stale, updated and held messages 
     await soon(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) return false; b.scrollIntoView({ block: 'center' }); const r = b.getBoundingClientRect(); const e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!e && b.contains(e); })()`, `${sel} ready to press`);
     await p.click(sel);
   };
+  // kit-1537: a step's tab told of a newer page stays: two of reload-wiring's checks start with the page-updated
+  // flash up and the tab's window.__before mark still set, or the tab reloaded (the mark gone), which fails here
+  const stays = async (what) => {
+    const n = await p.ev('window.__checks');
+    await soon(`window.__before !== 1 || (window.__checks >= ${n + 2} && !!(${one('page-updated')}))`, `${what}: two checks`);
+    assert.equal(await p.ev('window.__before'), 1, `${what}: the tab did not reload`);
+    assert.ok(await p.ev(one('page-updated')), `${what}: the updated flash still shows`);
+  };
+  const fresh = "Object.assign(window.__ld, { fail: 0, stale: false, page: null, pageDown: false, pageHold: false, pageAsked: false }); sessionStorage.removeItem('devteam-auto-reloads'); true";
+  const newer = "window.__before = 1; window.__ld.page = 'a-newer-page'; void load({ force: true }); true";
 
   await t.test('flash load A1: the first read failing shows one error flash with Retry; Retry reads again; the next good read clears it', async () => {
     // the origin first, so the hook can be told to fail from the page's first read on
@@ -232,22 +262,181 @@ test('flash load: the dashboard\'s load, draw, stale, updated and held messages 
     await p.ev("document.getElementById('ld-field').remove(); true");
   });
 
-  await t.test('flash load A4: a changed x-devteam-page shows an info flash with Reload, which reloads', async () => {
+  await t.test('flash load A4: a changed x-devteam-page shows an info flash with Reload, which reloads (words in a box, so the tab waits: kit-1537)', async () => {
     await p.ev('if (window.__render) window.render = window.__render; true');
     // nothing held from the check before (a field it left focused would hold every read)
     await p.ev("document.getElementById('ld-field')?.remove(); if (HELD) drawOrHold(HELD, true); true");
-    await p.ev("Object.assign(window.__ld, { fail: 0, stale: false, page: null }); true");
+    await p.ev(fresh);
     await p.ev(READ);
-    // a newer page: Reload reloads
-    await p.ev("window.__ld.page = 'a-newer-page'; true");
-    await p.ev(READ);
-    const u = await soon(one('page-updated'), 'the updated flash');
+    // words typed in a textarea hold the tab's own reload (kit-1537), so the flash stays for Reload; blurred, and
+    // in no drafts entry, so the textarea's words are all that holds it
+    await p.ev("(() => { const a = document.createElement('textarea'); a.id = 'ld-words'; document.querySelector('main').prepend(a); a.focus(); return true; })()");
+    await p.type('unsent');
+    await p.ev("document.getElementById('ld-words').blur(); true");
+    // a newer page: the flash, and Reload reloads
+    await p.ev(newer);
+    await stays('words in a textarea');
+    const u = await p.ev(one('page-updated'));
     assert.equal(u.tone, 'info');
     assert.equal(u.text, 'The dashboard was updated since this tab opened, so some of what you see may be out of date.');
     assert.equal(u.action, 'Reload');
-    await p.ev('window.__before = 1; true');
     await press('#flashes [data-key="page-updated"] [data-fl="run"]');
     await soon('window.__before === undefined && document.readyState === "complete" && !!DATA', 'the page reloaded');
     assert.equal(await p.ev(gone('page-updated')), true, 'a fresh tab says nothing');
+  });
+
+  // kit-1537: an updated page reloads a tab with nothing unsent by itself. The Inbox card's note is the box.
+  const card = `document.querySelector('#questions [data-qcard="${Q}"]')`;
+  const note = `${card}?.querySelector('textarea[data-q]')`;
+  // the Inbox's note, the panel at rest, focused for typing
+  const typeIn = async (words) => {
+    await soon(`!!${note}?.getClientRects().length && document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'`, 'the Inbox panel at rest');
+    await p.ev(`${note}.focus(); true`);
+    await soon(`document.activeElement === ${note}`, 'the note focused');
+    await p.type(words);
+    await soon(`${note}.value.endsWith(${JSON.stringify(words)})`, 'the words typed');
+  };
+  // one step's hold given up and the next one's taken in one evaluation, so the tab is never left with nothing unsent between them
+  const swap = (js) => p.ev(`(() => { ${js}; return true; })()`);
+  let h0 = null;
+
+  await t.test('reload R1: with nothing unsent, rewriting the served index.html reloads the tab by itself into the new page, keeping its hash', async () => {
+    await p.ev(`location.hash = '#overview?th=inbox&i=${Q}'; true`);
+    await soon(`!!${note}?.getClientRects().length`, 'the Inbox card and its empty note');
+    h0 = await p.ev('location.hash');
+    await p.ev(fresh);
+    await p.ev(READ);
+    // the server's own page changes (S2): one comment more in the fixture's index.html
+    const served = path.join(root, 'docs/devteam/dashboard/index.html');
+    fs.appendFileSync(served, '\n<!-- kit-1537 R1 -->\n');
+    const sha = crypto.createHash('sha256').update(fs.readFileSync(served)).digest('hex').slice(0, 16);
+    await p.ev("window.__before = 1; void load({ force: true }); true");
+    await soon('window.__before === undefined && document.readyState === "complete" && !!DATA', 'the tab reloaded by itself');
+    assert.equal(await p.ev("new XMLSerializer().serializeToString(document).includes('kit-1537 R1')"), true, 'the new page is the new file');
+    assert.equal(await p.ev('location.hash'), h0, 'the hash kept');
+    assert.equal(await p.ev(gone('page-updated')), true, 'the new page says nothing');
+    assert.equal(await p.ev('PAGE_VERSION'), sha, 'the new page\'s version is the new file\'s');
+  });
+
+  await t.test('reload R2: words typed in the Inbox note hold the tab and the flash; so, each alone, does a focused empty box, words or a secret (words or a file) kept for a box not drawn, a secret\'s file chosen in its input, and a save, a send or a terminal answer on its way', async () => {
+    await soon(`!!${note}`, 'the note');
+    await p.ev(fresh);
+    await typeIn('not sent yet');
+    await p.ev(newer);
+    await stays('words in the note');
+    assert.equal(await p.ev(`${note}.value`), 'not sent yet', 'the words still in the note');
+    // the note emptied, still focused: the focus alone
+    await swap(`const t = ${note}; t.value = ''; t.dispatchEvent(new Event('input', { bubbles: true }))`);
+    await soon(`!String(drafts['${Q}'] ?? '').trim() && document.activeElement === ${note}`, 'the note empty and focused');
+    await stays('a focused empty box');
+    // words kept for a box not drawn (an Inbox card off the page keeps its note in drafts): no textarea holds them
+    await swap(`drafts['q-not-drawn'] = 'kept words'; ${note}.blur()`);
+    await soon(`document.activeElement === document.body && ![...document.querySelectorAll('textarea')].some((t) => t.value.trim())`, 'nothing focused, no box holds words');
+    await stays('words kept for a box not drawn');
+    await swap("SECRET_DRAFTS.set('q-not-drawn:TOKEN', 'kept secret'); delete drafts['q-not-drawn']");
+    await stays('a secret kept for a box not drawn');
+    await swap("SECRET_DRAFTS.set('q-not-drawn:TOKEN', new File(['s3cret'], 'token.txt'))");
+    await stays('a secret chosen as a file');
+    // a secret's file chosen in its input, drawn (input[type=file][data-secret]) and not yet kept
+    await swap("const i = document.createElement('input'); i.type = 'file'; i.dataset.secret = 'probe-file'; i.hidden = true; const dt = new DataTransfer(); dt.items.add(new File(['s3cret'], 'token.txt')); i.files = dt.files; document.querySelector('main').append(i); SECRET_DRAFTS.delete('q-not-drawn:TOKEN')");
+    await stays('a secret\'s file chosen in its input');
+    // a save, then a send, on its way; a reload under a save would ask before leaving, so the question is off here
+    await swap("window.__noLeaveAsk = true; SAVING++; document.querySelector('input[data-secret=\"probe-file\"]').remove()");
+    await stays('a save on its way');
+    await swap('SENDING++; SAVING--');
+    await stays('a send on its way');
+    await swap('ASK.busy = true; SENDING--');
+    await stays('a terminal question\'s answer on its way');
+    // words again before the answer ends, so R3 starts with the tab held
+    await swap("drafts['q-not-drawn'] = 'kept words'; ASK.busy = false; window.__noLeaveAsk = false");
+  });
+
+  await t.test('reload R3: a file in the box, with no words, keeps the tab and the flash', async () => {
+    await p.ev(`(() => { const dt = new DataTransfer(); dt.items.add(new File(['hello'], 'notes.txt', { type: 'text/plain' })); const el = ${note}; for (const k of ['dragenter', 'dragover', 'drop']) el.dispatchEvent(new DragEvent(k, { bubbles: true, cancelable: true, dataTransfer: dt })); return true; })()`);
+    await soon(`ATTACH.get('q:${Q}')?.length === 1 && ATTACH.get('q:${Q}')[0].state === 'ok'`, 'the file uploaded, a pill in the box');
+    // R2's kept words go only now, with the pill in
+    await swap("delete drafts['q-not-drawn']; document.activeElement?.blur()");
+    await stays('a file and no words');
+  });
+
+  await t.test('reload R4: once the answer with its file is sent, every box is empty and its toast has gone, the tab reloads by itself, still on the Inbox', async () => {
+    await typeIn('sent now');
+    // what the tab showed as it unloaded
+    await p.ev("addEventListener('pagehide', () => sessionStorage.setItem('ld-toast', toastState().current() ? 'showing' : 'none')); true");
+    await p.ev(`(() => { const c = ${card}; c.querySelector('input[data-pick][value="Yes"]').click(); c.querySelector('[data-answer]').click(); return true; })()`);
+    await soon('window.__before === undefined && document.readyState === "complete" && !!DATA', 'the tab reloaded once the answer was sent');
+    assert.equal(await p.ev("sessionStorage.getItem('ld-toast')"), 'none', 'the tab waited for the Answered toast to leave');
+    // the answered card's i= leaves the hash as the card goes (the router); the exact hash kept is R1's
+    assert.equal(await p.ev("location.hash.startsWith('#overview?th=inbox')"), true, 'still on the Inbox');
+    assert.equal(await p.ev(`(DATA.questions ?? []).some((q) => q.id === '${Q}')`), false, 'the answer reached the server before the reload');
+  });
+
+  await t.test('reload R5: a flash that says work wasn\'t kept, the Library viewer framing a page, or a page the server can\'t serve yet hold the tab; a state warning and an image in the viewer don\'t, and once nothing holds it reloads', async () => {
+    await p.ev(fresh);
+    await p.ev(READ);
+    // a refusal's "Not saved" (press:<key>), sticky, with nothing in any box
+    await swap("flash({ key: 'press:probe', tone: 'error', clears: 'sticky', text: 'Not saved: the probe was refused' })");
+    await p.ev(newer);
+    await stays('a refusal\'s flash');
+    await swap("flash({ key: 'review-disk', tone: 'warning', clears: 'fix', text: 'Your progress is not on disk: probe' }); unflash('press:probe')");
+    await stays('the review page\'s progress not on disk');
+    await swap("flash({ key: 'ask', tone: 'error', clears: 'sticky', text: 'The dashboard did not answer; look at the terminal before trying again.' }); unflash('review-disk')");
+    await stays('a terminal answer\'s refusal');
+    await swap("flash({ key: 'data-load', tone: 'warning', clears: 'fix', text: 'Showing data from probe; refreshing failed.' }); unflash('ask')");
+    await stays('the data not loading');
+    // the Library's viewer open over an artifact
+    await swap("window.__av = AV; AV = { at: 'main', slug: 'probe' }; unflash('data-load')");
+    await stays('the viewer framing a page');
+    // the page itself not served (a server restarting): GET of this page fails; meanwhile a state warning
+    // (an unpriced model's, say) and an image in the viewer come up, neither of which holds
+    await swap("window.__ld.pageDown = true; AV = { upload: '/probe.png' }; flash({ key: 'unpriced', tone: 'warning', clears: 'fix', text: 'A model has no price: probe' })");
+    await stays('the page not served');
+    await p.ev('window.__ld.pageDown = false; true');
+    await soon('window.__before === undefined && document.readyState === "complete" && !!DATA', 'the tab reloaded once nothing held it (a state warning and an image in the viewer don\'t)');
+  });
+
+  await t.test('reload R6: a tab that reloaded itself three times in ten minutes stays, with the flash; once they are ten minutes old it reloads', async () => {
+    await p.ev(fresh);
+    await p.ev(READ);
+    await p.ev("sessionStorage.setItem('devteam-auto-reloads', JSON.stringify([Date.now(), Date.now(), Date.now()])); true");
+    await p.ev(newer);
+    await stays('three reloads already');
+    // the three aged past ten minutes: it reloads
+    await p.ev("sessionStorage.setItem('devteam-auto-reloads', JSON.stringify([1, 2, 3].map((k) => Date.now() - 600000 - k * 1000))); true");
+    await soon('window.__before === undefined && document.readyState === "complete" && !!DATA', 'the tab reloaded once under the cap');
+  });
+
+  await t.test('reload R8: an empty box focused in a window without focus, or in a hidden tab, doesn\'t hold the tab; a flash dismissed while the page is asked for does', async () => {
+    await p.ev(fresh);
+    await p.ev(READ);
+    // the owner left the window with the cursor in an empty box (a composer the page focused itself)
+    await p.ev("(() => { const a = document.createElement('textarea'); a.id = 'ld-empty'; document.querySelector('main').prepend(a); a.focus(); document.hasFocus = () => false; return true; })()");
+    await p.ev(newer);
+    await soon('window.__before === undefined && document.readyState === "complete" && !!DATA', 'the tab reloaded with only an empty box focused in a window without focus');
+    // the same in a tab the owner switched away from (hidden), its window still focused
+    await p.ev(fresh);
+    await p.ev(READ);
+    await p.ev("(() => { const a = document.createElement('textarea'); a.id = 'ld-empty'; document.querySelector('main').prepend(a); a.focus(); document.hasFocus = () => true; Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); return true; })()");
+    await p.ev(newer);
+    await soon('window.__before === undefined && document.readyState === "complete" && !!DATA', 'the tab reloaded with only an empty box focused in a hidden tab');
+    // the page asked for and held; the flash dismissed meanwhile: no reload once the server answers
+    await p.ev(fresh);
+    await p.ev(READ);
+    await p.ev('window.__ld.pageHold = true; true');
+    await p.ev(newer);
+    await soon('window.__ld.pageAsked', 'the page asked for');
+    await p.ev("flashState().dismiss('page-updated'); window.__ld.pageHold = false; window.__ld.release(); true");
+    const n = await p.ev('window.__checks');
+    await soon(`window.__before !== 1 || window.__checks >= ${n + 2}`, 'two checks after the dismissal');
+    assert.equal(await p.ev('window.__before'), 1, 'dismissed while the page was asked for: the tab did not reload');
+  });
+
+  await t.test('reload R7: a viewer tab never reloads by itself', async () => {
+    await p.send('Page.navigate', { url: `${url}view/artifact/no-such-art` });
+    await soon('document.readyState === "complete" && !!VIEWER', 'the viewer tab');
+    // nothing in a viewer tab checks, so there is no check to count: this waits 5 s, five of another tab's checks
+    await p.ev("sessionStorage.removeItem('devteam-auto-reloads'); window.__before = 1; flash({ key: 'page-updated', tone: 'info', clears: 'sticky', text: 'The dashboard was updated since this tab opened, so some of what you see may be out of date.' }); true");
+    await new Promise((r) => setTimeout(r, 5000));
+    assert.equal(await p.ev('window.__before'), 1, 'a viewer tab: the tab did not reload');
   });
 });

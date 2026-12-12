@@ -2,6 +2,6 @@
   "file": "test/artifact-note-rounds-viewer.test.mjs",
   "ticket": "kit-1476-apps-tree-head-route",
   "sha256": "ad81237419b322019038c5961aed9a95c3f4b28b7f65cfe42e24bd119e972f44",
-  "source_sha256": "22211e1ea15614e4551e71fa55ccfd3ff798434d3b4a9217878aba5e0eeb26a9",
+  "source_sha256": "91c431e289a504ccdbf7fc484fdfb6760b3a9312ebba51d1c9bfe03eee037adc",
   "note": "kit-1469-apps-port-note-rounds: kit-939's viewer test in the apps tree. region() reads the app's sources (note-rounds from viewer/notes/index.ts; the layer from every file of views/thread/ and views/threads-panel/); V4 adds two canvas asserts (a canvas node's note and one on a Library canvas are in no round); V7 runs since kit-1476 (the app's openArtifact takes tree/) and V9 skipped (the app's openArtifact has no 404-to-main fallback, kit-273's 2741bf434; kit-1478), by ruling d-20261211-080412723. Rebuilt on main 040ca9f5 (kit-1468's additions): its V8 Send-id assert left out and V11 skipped (no tClientId, no press refusal flash in the app), by ruling d-20261211-103311062; kit-1483 restores both."
 }

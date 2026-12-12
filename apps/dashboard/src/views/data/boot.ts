@@ -14,7 +14,7 @@ import { goalsState } from '../goals/state';
 import { helloLoad } from '../overview';
 import { closeDrawer, loadSchemaDocs, peekIsOpen, peekKey, redraw } from '../peeks';
 import { peeksState } from '../peeks/state';
-import { lsGet, lsSet, renderReviewPreview, reviewAnswer, reviewDecline, sitesKey } from '../review';
+import { renderReviewPreview, reviewAnswer, reviewDecline } from '../review';
 import { reviewState } from '../review/state';
 import { loadFleet } from '../settings';
 import { esc } from '../shell';
@@ -400,9 +400,6 @@ export function bootData() {
       if (pre?.classList.contains('rv-raw')) { pre.hidden = !pre.hidden; ev.target.textContent = pre.hidden ? 'Show raw JSON' : 'Hide raw JSON'; if (reviewState.RV) reviewState.RV.rawOpen = !pre.hidden; }
       return;
     }
-    const lok = ev.target.closest('[data-rv-link-ok]');
-    if (lok) { lsSet(sitesKey(), [...new Set([...(lsGet(sitesKey()) || []), lok.dataset.rvLinkOk])]); $('rv-link')!.hidden = true; return; }
-    if (ev.target.closest('[data-rv-link-close]')) { $('rv-link')!.hidden = true; return; }
     const rva = ev.target.closest('[data-rv-answer]');
     if (rva) return void later(reviewAnswer, rva);
     if (ev.target.closest('[data-rv-decline-open]')) {

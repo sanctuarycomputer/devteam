@@ -13,7 +13,6 @@ export default function View() {
     <>
       <NoShell as="section" id="review-view" hidden>
         <div id="rv-head"></div>
-        <div id="rv-link" className="banner stale rv-link" role="alert" hidden></div>
         <div id="rv-frame-wrap"></div>
         <div className="rv-panel" id="rv-panel" hidden>
           <div id="rv-preview" aria-live="polite"></div>

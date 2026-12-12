@@ -17,7 +17,7 @@ type Fn = (...a: Loose[]) => Loose;
 declare const marked: Loose, DOMPurify: Loose;
 let shell: Loose, reviewState: typeof ReviewState, peeksState: Loose, viewerState: Loose, goalsState: Loose, wordsState: Loose;
 const wired: { [k: string]: Fn } = {};
-const SEAMS = ["$","esc","subj","empty","cardHead","nextChip","nextTime","rankWhy","tlink","when","who","words","qplain","qinline","qblock","linkOf","rankRow","press","cardFields","putBackCard","answerPress","markAnswered","seenHash","peekHide","openFile","sha256Js","compoundBox","qSubject","qRiskAge","qAnswer"] as const;
+const SEAMS = ["$","esc","subj","empty","cardHead","nextChip","nextTime","rankWhy","tlink","when","who","words","qplain","qinline","qblock","linkOf","rankRow","press","cardFields","putBackCard","answerPress","markAnswered","seenHash","peekHide","openFile","sha256Js","compoundBox","qSubject","qRiskAge","qAnswer","flash","unflash","toast"] as const;
 export type ReviewWire = { shell: Loose; reviewState: typeof ReviewState; peeksState: Loose; viewerState: Loose; goalsState: Loose; wordsState: Loose } & { [k in (typeof SEAMS)[number]]: Fn };
 // each key given replaces that key; the rest keep theirs
 export function wireReview(w: Partial<ReviewWire>): void {
@@ -64,6 +64,10 @@ const qSubject = (...a: Loose[]) => need('qSubject')(...a);
 const qRiskAge = (...a: Loose[]) => need('qRiskAge')(...a);
 const qAnswer = (...a: Loose[]) => need('qAnswer')(...a);
 const compoundBox = (...a: Loose[]) => need('compoundBox')(...a);
+// kit-1539: flash@1's three names (kit-735's review messages); toast is wired through window, so a test's wrap sees it
+const flash = (...a: Loose[]) => need('flash')(...a);
+const unflash = (...a: Loose[]) => need('unflash')(...a);
+const toast = (...a: Loose[]) => need('toast')(...a);
 
 // ---- review questions: the agent's page in a sandboxed frame; the answer in the dashboard's own panel ----
 // The page may only propose a result. The panel below it shows that exact result, drawn by this
@@ -243,7 +247,6 @@ export async function openReview(raw?: Loose) {
   $('rv-head').innerHTML = '<p class="loading">Loading the review…</p>';
   $('rv-frame-wrap').innerHTML = '';
   $('rv-panel').hidden = true;
-  $('rv-link').hidden = true;
   if (preview) {
     const path = params.get('path') || '', ref = params.get('ref') || '', dataPath = params.get('data') || '';
     let data = null, note = '';
@@ -269,10 +272,15 @@ export async function openReview(raw?: Loose) {
     info = await r.json();
     if (!r.ok) throw new Error(info.error || `HTTP ${r.status}`);
   } catch (e: Loose) {
-    if (reviewState.RV === me) $('rv-head').innerHTML = `<div class="card"><p class="err">${esc(e.message)}</p></div>`;
+    // the head keeps only Close; what failed is the flash, and Retry reads it again
+    if (reviewState.RV !== me) return;
+    $('rv-head').innerHTML = `<div class="rv-top"><h4>${esc(qid)}</h4>${RV_CLOSE}</div>`;
+    unflash('review-load');
+    flash({ key: 'review-load', tone: 'error', clears: 'fix', text: 'The review didn’t load:', detail: e.message, action: { label: 'Retry', run: () => { if (reviewState.RV !== me) return; reviewState.RV = null; return openReview(raw); } } });
     return;
   }
   if (reviewState.RV !== me) return;
+  unflash('review-load');
   me.info = info;
   me.readonly = info.status !== 'open';
   renderReviewHead();
@@ -292,7 +300,8 @@ export function closeReview() {
   document.body.style.overflow = '';
   $('rv-frame-wrap').innerHTML = '';
   $('rv-panel').hidden = true;
-  $('rv-link').hidden = true;
+  // its messages are about it: they go with it
+  unflash('review-*');
   return true;
 }
 
@@ -340,7 +349,7 @@ export function renderReviewHead(note: Loose = '') {
   $('rv-head').innerHTML = `<div class="rv-top"><i class="icon-${wordsState.KIND_ICON.review}" aria-hidden="true"></i><span class="badge low">Review</span>${state}<h4 title="${esc(qplain(info.question, links))}">${esc(rv.title || qplain(info.question, links))}</h4>${CLOSE}</div>
     <div class="rv-sub">${(info.blocks || []).length ? `<span>holds up ${info.blocks.map(tlink).join(', ')}</span>` : info.ticket ? `<span>about ${tlink(info.ticket)}</span>` : ''}${rv.data ? `<span>${esc(rv.data.rows)} rows</span>` : ''}${ok ? '<span class="badge good">verified</span>' : `<span class="badge high">${esc(info.result_status)}</span>`}<span id="rv-progress"></span>
       <details><summary>The question in full</summary><div>${more}</div></details></div>
-    ${ok ? '' : '<div class="banner"><b>The page or data changed since the supervisor asked.</b> Nothing can be answered here. Tell the supervisor to ask again.</div>'}`;
+    ${ok ? '' : '<p class="err">The page or data changed since the supervisor asked. Nothing can be answered here. Tell the supervisor to ask again.</p>'}`;
   showProgress();
 }
 
@@ -426,7 +435,11 @@ export function showSaved() {
   const s = reviewState.RV?.saved;
   if (!el || !s) return;
   const t = new Date(s.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' });
-  el.textContent = `Saved ${t} · ${s.local ? 'this browser' : 'not in this browser'}${s.server === 'ok' ? ' + on disk' : s.server === 'pending' ? ', on disk shortly' : `; not on disk: ${s.server}`}`;
+  const off = s.server !== 'ok' && s.server !== 'pending';
+  el.textContent = `Saved ${t} · ${s.local ? 'this browser' : 'not in this browser'}${s.server === 'ok' ? ' + on disk' : s.server === 'pending' ? ', on disk shortly' : ''}`;
+  // a save that didn't reach the disk is a warning until one does (pending leaves it as it is)
+  if (s.server === 'ok') unflash('review-disk');
+  else if (off) flash({ key: 'review-disk', tone: 'warning', clears: 'fix', text: `Your progress is not on disk: ${s.server}`, detail: s.local ? 'It is saved in this browser; the next change tries the disk again.' : 'It isn’t in this browser either: keep this page open, or it is lost.' });
 }
 
 export function saveDraft(state?: Loose) {
@@ -458,18 +471,17 @@ export async function pushDraft(me?: Loose) {
 // time per site per question; after that, at once (the owner's click in the page lets it open).
 export const sitesKey = () => `devteam.review.${reviewState.RV?.qid ?? 'preview'}.sites`;
 
-// ui-candidate: link-bar (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup)
 export function openFromReview(m?: Loose) {
   if (m.href) {
     let u;
     try { u = new URL(m.href); } catch { return; }
-    const bar = $('rv-link');
     const known = new Set(lsGet(sitesKey()) || []).has(u.host);
-    if (known) window.open(u.href, '_blank', 'noopener,noreferrer');
-    bar.innerHTML = known
-      ? `<span>Opened <code>${esc(u.href)}</code> in a new tab.</span><a href="${esc(u.href)}" target="_blank" rel="noopener noreferrer">Open it again</a><button class="ghost" data-rv-link-close>Close</button>`
-      : `<span>The page wants to open a link on <b>${esc(u.host)}</b>: <code>${esc(u.href)}</code></span><a class="go" href="${esc(u.href)}" target="_blank" rel="noopener noreferrer" data-rv-link-ok="${esc(u.host)}">Open it</a><button class="ghost" data-rv-link-close>Don’t open</button><span class="small dim">Opening it lets this question’s page open ${esc(u.host)} links without asking.</span>`;
-    bar.hidden = false;
+    const open = () => { window.open(u.href, '_blank', 'noopener,noreferrer'); toast(`Opened ${u.host}`); };
+    if (known) return void open();
+    // the owner's own click opens it, the first time per site per question; × is Don't open. A new request is a new message.
+    const key = sitesKey();
+    unflash('review-link');
+    flash({ key: 'review-link', tone: 'info', clears: 'sticky', text: `The page wants to open a link on ${u.host}:`, detail: `${u.href}. Opening it lets this question’s page open ${u.host} links without asking.`, action: { label: 'Open it', run: () => { lsSet(key, [...new Set([...(lsGet(key) || []), u.host])]); unflash('review-link'); open(); } } });
     return;
   }
   // a committed file opens in the file view, over the review, at the pinned commit by default
@@ -524,18 +536,21 @@ export async function reviewAnswer(btn?: Loose) {
   await press(`q:${me.qid}`, {
     build: () => ({ action: 'review-answer', body }),
     // at once: the panel says it is answered and takes no second press; the Inbox card likewise
-    apply: () => { $('rv-actions').innerHTML = '<div class="small"><b>Answered</b> · saving…</div><span class="err" id="e-rv"></span>'; markAnswered(me.qid, 'Answered'); },
+    apply: () => { $('rv-actions').innerHTML = '<div class="small"><b>Answered</b></div><span class="err" id="e-rv"></span>'; markAnswered(me.qid, 'Answered'); },
     undo: () => putBackCard(me.qid, f),
     restore: () => { if (reviewState.RV === me) renderReviewActions(); },
     onOk: (out?: Loose) => {
       clearTimeout(me.saveTimer);
       me.pending = null;
       lsDel(rvKey(me.qid, me.info.review.page.sha256));
+      // the draft's messages go with it: the pane reopens as the record without closeReview (final-1 F1)
+      unflash('review-disk'); unflash('review-link');
       markAnswered(me.qid, String(out.out || '').replace(/^answered \S+: /, '') || 'Answered');
       // the record: the same page, read-only, with the result as stored
       if (reviewState.RV === me) { reviewState.RV = null; openReview(location.hash.slice(1)); }
     },
     errId: 'rv',
+    saved: 'Answered',
   });
 }
 
@@ -545,8 +560,8 @@ export async function reviewDecline(id?: Loose, note?: Loose, errId?: Loose, btn
   const seen = seenHash(id);
   const me = errId === 'rv' && reviewState.RV?.qid === id ? reviewState.RV : null;
   // in the panel, at once: it says it was sent back and takes no second press
-  if (me) $('rv-actions').innerHTML = '<div class="small"><b>Sent back</b> · saving…</div><span class="err" id="e-rv"></span>';
-  const ok = await answerPress(id, document.querySelector(`[data-qcard="${CSS.escape(id)}"]`), errId, `Sent back: ${note}`, () => ({ action: 'answer', body: { id, answer: note, decline: true, autonomy: auto ? Number(auto) : undefined, seen } }), { stays: false });
+  if (me) $('rv-actions').innerHTML = '<div class="small"><b>Sent back</b></div><span class="err" id="e-rv"></span>';
+  const ok = await answerPress(id, document.querySelector(`[data-qcard="${CSS.escape(id)}"]`), errId, `Sent back: ${note}`, () => ({ action: 'answer', body: { id, answer: note, decline: true, autonomy: auto ? Number(auto) : undefined, seen } }), { stays: false, saved: 'Sent back' });
   if (!me || reviewState.RV !== me) return;
   if (!ok) {
     const e = $('e-rv')?.textContent;
@@ -556,7 +571,7 @@ export async function reviewDecline(id?: Loose, note?: Loose, errId?: Loose, btn
     if (e) $('e-rv').textContent = e;
     return;
   }
-  clearTimeout(me.saveTimer); me.pending = null; reviewState.RV = null; openReview(location.hash.slice(1));
+  clearTimeout(me.saveTimer); me.pending = null; unflash('review-disk'); unflash('review-link'); reviewState.RV = null; openReview(location.hash.slice(1));
 }
 
 export const fleetMoveReady = () => !!(goalsState.FLEET.data && goalsState.FLEET.data.ready);
