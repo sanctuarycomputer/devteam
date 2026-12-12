@@ -17953,19 +17953,20 @@ function inboxTitle(d) {
     || (!!AV && !AV.upload);
   // this tab's own reloads in the last RELOAD_SPAN_MS (sessionStorage is per tab)
   const recent = () => { try { const n = Date.now(), l = JSON.parse(sessionStorage.getItem(KEY) || '[]'); return Array.isArray(l) ? l.filter((x) => typeof x === 'number' && n - x < RELOAD_SPAN_MS) : []; } catch { return []; } };
-  let asking = false;
+  let asking = false, stopped = false;
   const check = async () => {
-    if (asking || !updated() || unsent() || recent().length >= RELOAD_MAX) return;
+    if (stopped || asking || !updated() || unsent() || recent().length >= RELOAD_MAX) return;
     // the server answers for the page first: one restarting would leave the tab on the browser's error page
     asking = true;
     let up = false;
-    try { up = (await fetch(location.pathname, { cache: 'no-store' })).ok; } catch {} finally { asking = false; }
+    // only its status: the body is let go, so the page isn't downloaded twice
+    try { const r = await fetch(location.pathname, { cache: 'no-store' }); up = r.ok; r.body?.cancel().catch(() => {}); } catch {} finally { asking = false; }
     // and nothing changed while it answered: the flash dismissed, words typed
     if (!up || !updated() || unsent()) return;
     const r = recent();
     if (r.length >= RELOAD_MAX) return;
-    // a tab that can't keep its count doesn't reload by itself: it couldn't stop
-    try { sessionStorage.setItem(KEY, JSON.stringify([...r, Date.now()])); } catch { return; }
+    // a tab that can't keep its count doesn't reload by itself (it couldn't stop), and checks no more
+    try { sessionStorage.setItem(KEY, JSON.stringify([...r, Date.now()])); } catch { stopped = true; return; }
     location.reload();
   };
   flashState().on(check);
