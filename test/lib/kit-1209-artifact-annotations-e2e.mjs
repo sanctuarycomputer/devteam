@@ -1,10 +1,10 @@
-// kit-1209: test/artifact-annotations-e2e.test.mjs's world and shared code, for its files (test/artifact-annotations-e2e.test.mjs, test/artifact-annotations-e2e.close.test.mjs, test/artifact-annotations-e2e.hand.test.mjs, test/artifact-annotations-e2e.stepper.test.mjs, test/artifact-annotations-e2e.resolve.test.mjs, test/artifact-annotations-e2e.faq.test.mjs).
+// kit-1209: test/artifact-annotations-e2e.test.mjs's world and shared code, for its files (test/artifact-annotations-e2e.test.mjs, test/artifact-annotations-e2e.close.test.mjs, test/artifact-annotations-e2e.hand.test.mjs, test/artifact-annotations-e2e.stepper.test.mjs, test/artifact-annotations-e2e.stepper.showme.test.mjs, test/artifact-annotations-e2e.resolve.test.mjs, test/artifact-annotations-e2e.resolve.reply.test.mjs, test/artifact-annotations-e2e.preview.test.mjs, test/artifact-annotations-e2e.faq.test.mjs).
 // Moved from that file byte for byte but for the edits tools/build-layout.json lists: the module code a block or two files name (exported), the setup its parts share (one function per block), and each setup let a block assigns and a part reads, hoisted.
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { chromePath } from './chrome.mjs';
 import { harness, J, FRAMES, VIEWER_UP } from '../fixtures/artifact-viewer/harness.mjs';
-import { buildStack, cli, ok, markLine, draftChange, writeNoSandboxChrome, SLUG, FAQ, PLAN, CHORE, OLD } from '../fixtures/artifact-annotations-e2e/stack.mjs';
+import { buildStack, ok, markLine, draftChange, writeNoSandboxChrome, SLUG, FAQ, PLAN, CHORE, OLD } from '../fixtures/artifact-annotations-e2e/stack.mjs';
 
 export const WIN = { width: 1100, height: 800 };
 export const HEAD_P = `#artifact/wt/${PLAN}/${SLUG}`;
@@ -240,6 +240,7 @@ export async function storyWorld(t) {
 }
 
 // kit-1209: replays (new code)
+import { spawn } from 'node:child_process';
 // Each is (ctx, w) => Promise<object>, run in a file's world build after storyWorld, and leaves what the base's
 // earlier subtests left for the parts that file holds (probes/state-annotations.md §5). The same CLI commands as the
 // base's subtests or what the page's controls run (devteam.mjs's 'artifact-handoff' action is `artifact handoff`),
@@ -248,6 +249,28 @@ export async function storyWorld(t) {
 // step 2's four notes, by the owner's CLI with the subjects step 2 placed in the base's CI run (its "# N1 ... subject"
 // lines) and the frame each was placed over (w: #av-frame's clientWidth at 1100x800, as step 6b's notes give it).
 // C2a reads the real placement's width, so a file with these notes holds no C2a.
+// d-20261212-220026044: the notes and the marks are built in parallel. cliLater is stack.mjs's cli() (the same roles,
+// cwd and environment, DEVTEAM_CHROME_NO_SANDBOX=1) as a child that runs beside the others: the four notes at once
+// (the owner's, each log line written under the log's lock), then the hand-over, then the planner's two marks in
+// turn (one worktree) beside the supervisor's (the main checkout). Each child is killed after 120 s.
+const NO_MACHINE = (F) => path.join(F.base, 'dt-no-such-machine');
+function cliLater(F, who, args, extra = {}) {
+  const at = { owner: [F.old, {}], supervisor: [F.old, { DEVTEAM_ROLE: 'supervisor' }], planner: [path.join(F.old, '.worktrees', PLAN), { DEVTEAM_ROLE: 'planner', DEVTEAM_FEATURE: 'pricing' }] }[who];
+  assert.ok(at, `cliLater: no such role ${who}`);
+  const [cwd, role] = at;
+  const env = { DEVTEAM_CGROUP: NO_MACHINE(F), DEVTEAM_MEMINFO: NO_MACHINE(F), ...F.env({ ...role, DEVTEAM_CHROME_NO_SANDBOX: '1', ...extra }) };
+  return new Promise((resolve) => {
+    const c = spawn(process.execPath, [path.join(cwd, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '', err = '';
+    const kill = setTimeout(() => c.kill('SIGKILL'), 120000);
+    c.stdout.on('data', (d) => { out += d; });
+    c.stderr.on('data', (d) => { err += d; });
+    c.on('error', (e) => { clearTimeout(kill); resolve({ status: null, out: '', err: String(e) }); });
+    c.on('close', (status) => { clearTimeout(kill); resolve({ status, out: out.trim(), err: err.trim() }); });
+  });
+}
+const okLater = async (F, who, args, extra) => { const r = await cliLater(F, who, args, extra); assert.equal(r.status, 0, `${who}: ${args.join(' ')}: ${r.err || r.out}`); return r.out; };
+
 const NOTES = {
   N1: ['Make the monthly plan stand out', {"kind":"artifact","slug":"pricing","at":"plan-pricing","fp":"726fa737d71fc8abd4efa001da4f0b70bfdf9c8bad62ec81ee8f4e9e384ce062","path":"a.html","anchor":{"selector":"#plan-monthly","tag":"div","role":"","text":"Monthly plan","name":"Monthly plan","html":"<div id=\"plan-monthly\">Monthly plan</div>","rect":{"x":80,"y":200,"w":200,"h":80},"point":{"x":100,"y":40}},"point":{"x":180,"y":240}}, ''],
   N2: ['Show the saving on the annual price', {"kind":"artifact","slug":"pricing","at":"plan-pricing","fp":"726fa737d71fc8abd4efa001da4f0b70bfdf9c8bad62ec81ee8f4e9e384ce062","path":"a.html","anchor":{"selector":"#annual-price","tag":"div","role":"","text":"Annual price","name":"Annual price","html":"<div id=\"annual-price\">Annual price</div>","rect":{"x":80,"y":200,"w":200,"h":80},"point":{"x":100,"y":40}},"point":{"x":180,"y":240}}, '#tab2'],
@@ -255,8 +278,9 @@ const NOTES = {
   N4: ['Answer the cancel question first', {"kind":"artifact","slug":"pricing","at":"plan-pricing","fp":"726fa737d71fc8abd4efa001da4f0b70bfdf9c8bad62ec81ee8f4e9e384ce062","path":"b.html","anchor":{"selector":"#faq-cancel","tag":"div","role":"","text":"Can I cancel?","name":"Can I cancel?","html":"<div id=\"faq-cancel\">Can I cancel?</div>","rect":{"x":80,"y":60,"w":240,"h":60},"point":{"x":120,"y":30}},"point":{"x":200,"y":90}}, '#section-2'],
 };
 export async function replayNotes(t, w) {
-  for (const [key, [text, subject, hash]] of Object.entries(NOTES)) {
-    const out = ok(w.F, 'owner', ['thread', 'new', text, '--subject', J(subject), '--frame', J({ w: 1068, h: 690, hash })]);
+  const made = await Promise.all(Object.entries(NOTES).map(([, [text, subject, hash]]) => okLater(w.F, 'owner', ['thread', 'new', text, '--subject', J(subject), '--frame', J({ w: 1068, h: 690, hash })])));
+  for (const [i, [key]] of Object.entries(NOTES).entries()) {
+    const out = made[i];
     const id = out.split('\n')[0].trim();
     assert.match(id, /^t-/, `setup: the owner's note ${key} was made: ${out}`);
     const th = w.threads().find((x) => x.id === id);
@@ -280,11 +304,15 @@ export async function replayMarks(t, w) {
   assert.ok(chromePath, 'setup: a Chrome to wrap');
   draftChange(F, stack.WT);
   const wrapper = writeNoSandboxChrome(F.base, chromePath);
-  const r2 = cli(F, 'planner', ['artifact', 'addressed', notes.N2.id, '--note', 'The annual price now shows the saving'], { CHROME_PATH: wrapper });
-  assert.equal(r2.status, 0, `setup: the planner's mark on N2: ${r2.err || r2.out}`);
-  shots.N2 = marked('N2', r2.out);
-  shots.N4 = marked('N4', ok(F, 'planner', ['artifact', 'addressed', notes.N4.id, '--note', 'The cancel question is answered first now']));
-  shots.N1 = marked('N1', ok(F, 'supervisor', ['thread', 'ready', notes.N1.id, '--outcome', 'The monthly plan stands out in draft 2']));
+  const planner = (async () => {
+    const r2 = await cliLater(F, 'planner', ['artifact', 'addressed', notes.N2.id, '--note', 'The annual price now shows the saving'], { CHROME_PATH: wrapper });
+    assert.equal(r2.status, 0, `setup: the planner's mark on N2: ${r2.err || r2.out}`);
+    return [r2.out, await okLater(F, 'planner', ['artifact', 'addressed', notes.N4.id, '--note', 'The cancel question is answered first now'])];
+  })();
+  const [[o2, o4], o1] = await Promise.all([planner, okLater(F, 'supervisor', ['thread', 'ready', notes.N1.id, '--outcome', 'The monthly plan stands out in draft 2'])]);
+  shots.N2 = marked('N2', o2);
+  shots.N4 = marked('N4', o4);
+  shots.N1 = marked('N1', o1);
   return {};
 }
 
@@ -302,5 +330,16 @@ export async function replayPanel(t, w) {
   const V = await w.visit('#library', WIN);
   await V.p.ev(`localStorage.setItem('devteam.threads.open', ${J(J({ th: 'open' }))}); void 0`);
   assert.equal(await V.p.ev("localStorage.getItem('devteam.threads.open')"), J({ th: 'open' }), 'setup: the panel key is set');
+  return {};
+}
+
+// step 7 (g)'s first piece (d-20261212-220026044), for the file of its second: N4 resolved as its Resolve does it
+// (the page posts thread-accept-addressed: thread resolve --accept-addressed --at=<the addressed note's time>)
+export async function replayResolve(t, w) {
+  const { F, notes } = w;
+  const th = JSON.parse(ok(F, 'owner', ['thread', 'show', notes.N4.id, '--json']));
+  assert.ok(th.addressed?.at, `setup: N4 has an addressed note: ${J(th.addressed ?? null)}`);
+  ok(F, 'owner', ['thread', 'resolve', notes.N4.id, '--accept-addressed', `--at=${th.addressed.at}`]);
+  assert.equal(JSON.parse(ok(F, 'owner', ['thread', 'show', notes.N4.id, '--json'])).status, 'resolved', 'setup: N4 is resolved');
   return {};
 }
