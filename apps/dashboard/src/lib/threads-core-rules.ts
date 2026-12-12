@@ -406,8 +406,11 @@ export function tGoRoute(r: Loose, origin: Loose) {
 // A page that is no page in it (a dot segment, an absolute path) is its index.
 export function tArtPath(p: Loose, slug: Loose) {
   const m = /\/artifact\/(?:main|wt\/[^/]+|tree\/[0-9a-f]+)\/([^/]+)\/(.*)$/.exec(String(p ?? ''));
-  if (!m || m[1] !== slug || m[2].startsWith('/') || m[2].split('/').some((x) => x === '..' || x === '.')) return 'index.html';
-  return tCut(m[2], threadsCoreState.T_CAPS.path) || 'index.html';
+  // the page is the path before any ? or #, and a dot segment is one however a URL would read it:
+  // %2e for a dot, a backslash for a slash, a tab or newline dropped (kit-1532)
+  const page = m ? m[2].split(/[?#]/)[0] : '';
+  if (!m || m[1] !== slug || page.startsWith('/') || page.split(/[\\/]/).some((x) => { const d = x.replace(/[\t\n\r]/g, '').replace(/%2e/gi, '.'); return d === '.' || d === '..'; })) return 'index.html';
+  return tCut(page, threadsCoreState.T_CAPS.path) || 'index.html';
 }
 // A thread's title for a spot in a framed page: what is there as the page names it (button "Buy
 // now"), or the page itself. Page-written, so data like the rest of the capture (spec §1).
