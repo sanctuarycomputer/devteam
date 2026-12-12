@@ -10292,7 +10292,7 @@ window.addEventListener('keydown', (e) => {
 // only groups by them: one row, one card and one count per round, and its pins numbered within it. Each note keeps its
 // own thread: a reply, a Resolve or Show acts on that note alone.
 // NR: the round whose card is up (open; shown once the viewer has shown it), the round last in focus, the card's HTML.
-// retry: the last Send refused, { id, text, client }, whose id the same words on the same note carry again (tlSend's TL.retry);
+// retry: the last Send refused, { id, text, files, client }, whose id the same words and files on the same note carry again (tlSend's TL.retry);
 // err: the card's refusal line, drawn with it so a redraw keeps it
 const NR = { open: null, shown: false, focus: null, html: '', pressed: null, retry: null, err: '' };
 const NR_ORDER = { ready: 0, you: 1, wait: 2, with: 3 };
@@ -10440,8 +10440,10 @@ function nrItem(r, t) {
   const done = ns === 'resolved' ? `<div class="small muted">${esc(t.outcome ? `Resolved: ${t.outcome}` : 'Resolved')}</div>` : '';
   const field = `<textarea data-nr-text="${esc(t.id)}" rows="1" aria-label="Reply to note ${n}" placeholder="${ns === 'check' ? 'Not yet? Say what is still wrong' : ns === 'resolved' ? 'Reopen it: say what is still wrong' : 'Reply'}"></textarea>`;
   // a pill's markup holds no </div>, so this empties only the pills
-  const cbox = compoundBox({ key: `nr:${t.id}`, field }).replace(/<div class="pills">[\s\S]*?<\/div><div class="cbar">/, '<div class="pills"></div><div class="cbar">');
-  const reply = `${done}${cbox}<div class="nr-acts">${show}<span class="grow"></span><button type="button" class="ghost" data-nr-send="${esc(t.id)}">Send</button>${resolve}</div>`;
+  // Send is the box's main button: to its right, bottom-aligned (kit-711's row); Show and Resolve stay on the row under it
+  const send = `<button type="button" class="ghost" data-nr-send="${esc(t.id)}">Send</button>`;
+  const cbox = compoundBox({ key: `nr:${t.id}`, field, button: send }).replace(/<div class="pills">[\s\S]*?<\/div><div class="cbar">/, '<div class="pills"></div><div class="cbar">');
+  const reply = `${done}${cbox}${show || resolve ? `<div class="nr-acts">${show}<span class="grow"></span>${resolve}</div>` : ''}`;
   return `<li class="nr-item" data-nr-item="${esc(t.id)}"><span class="pinchip">${n}</span><div class="nr-body"><div class="small muted">${esc(nrFile(t))} · ${esc(t.title)}</div>${said}<div class="nr-st small">${esc(st)}</div>${asks}${mark}${reply}</div></li>`;
 }
 // A hand-over's time, short

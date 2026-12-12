@@ -67,6 +67,9 @@ test('the note-review reply box takes a pasted image as a pill, uploads it and s
     await clear();
     const shape = await V.p.ev(`[${J(N.trial)}, ${J(N.plans)}].map((id) => { const b = document.querySelector('#nr-card textarea[data-nr-text="' + id + '"]')?.closest('.cbox.dropbox'); return b ? [b.dataset.drop, !!b.querySelector(':scope > .pills'), !!b.querySelector(':scope > .cbar [data-cb-clip]'), !!b.querySelector(':scope > .cbar .cb-hint')] : null; })`);
     assert.deepEqual(shape, [[key(N.trial), true, true, true], [key(N.plans), true, true, true]], `each box: its key, pills row, paperclip and hint: ${J(shape)}`);
+    // Send is the box's main button: in its row, to the box's right, bottom-aligned (the owner's rule; final-1 F1)
+    const place = await V.p.ev(`[${J(N.trial)}, ${J(N.plans)}].map((id) => { const b = document.querySelector('#nr-card textarea[data-nr-text="' + id + '"]')?.closest('.cbox'); const s = b?.closest('.cb-row')?.querySelector(':scope > button[data-nr-send="' + id + '"]'); if (!b || !s) return null; const r = b.getBoundingClientRect(), q = s.getBoundingClientRect(); return [q.left >= r.right - 0.5, Math.abs(q.bottom - r.bottom) <= 1]; })`);
+    assert.deepEqual(place, [[true, true], [true, true]], `each Send right of its box and level with its bottom: ${J(place)}`);
     await V.p.ev(`__dropAt(${J(box(N.trial))})`);
     assert.ok(await V.settle(`__pills(${J(box(N.trial))}).some((x) => x === 'ok dropped.png')`, 10000), `a dropped file is a taken pill in the box: ${J(await V.p.ev(`__pills(${J(box(N.trial))})`))}`);
   });
