@@ -73,24 +73,26 @@ test('C2: check-pr on a chore-devteam-sync head whose script is not the release\
 // The kit's one read of alpha, and the release that moves it onto a new key, live_alpha, keeping
 // alpha declared (its default and its owner class) so nothing reads as dropped.
 const ALPHA_READ = '      on = s?.alpha !== false;\n';
-const moveAlpha = ({ dummy = false } = {}) => (s) => {
-  let t = addOwnerKey('live_alpha')(swap(s, ALPHA_READ, '      on = s?.live_alpha !== false;\n'));
-  // another mention of alpha, so the count of its reads stays the same
-  if (dummy) t = swap(t, '\nconst OWNER_SETTINGS = {\n', '\nconst keepAlpha = (s) => s?.alpha;\nconst OWNER_SETTINGS = {\n');
+// mode 'rewrite': the read becomes another line reading live_alpha (alpha read in one place fewer);
+// mode 'swap': the same line with the name swapped, and another mention of alpha added, so the
+// count of its reads stays the same
+const moveAlpha = (mode = 'rewrite') => (s) => {
+  let t = addOwnerKey('live_alpha')(swap(s, ALPHA_READ, mode === 'swap' ? '      on = s?.live_alpha !== false;\n' : '      on = !(s?.live_alpha === false);\n'));
+  if (mode === 'swap') t = swap(t, '\nconst OWNER_SETTINGS = {\n', '\nconst keepAlpha = (s) => s?.alpha;\nconst OWNER_SETTINGS = {\n');
   return t;
 };
 
 test('R1: a release that moves the read of an owner key settings.md sets onto a new key is the owner\'s (fewer reads, or a swapped read)', () => {
-  for (const dummy of [false, true]) {
-    const F = fleetFixture(`newkey-moveread-${dummy}`);
+  for (const mode of ['rewrite', 'swap']) {
+    const F = fleetFixture(`newkey-moveread-${mode}`);
     try {
       assert.ok(fs.readFileSync(path.join(F.old, SCRIPT), 'utf8').includes(ALPHA_READ), 'the kit reads alpha on that line');
-      const sync = release(F, null, moveAlpha({ dummy }));
+      const sync = release(F, null, moveAlpha(mode));
       onMain(F, (j) => { j.alpha = false; });
       sync();
       const r = merge(F, 'devteam-sync-v0.3.0');
-      assert.notEqual(r.status, 0, `refused (${dummy ? 'a dummy keeps the count' : 'one read fewer'}): ${r.text}`);
-      assert.match(r.text, /live_alpha's default changes from none to null, and settings\.md leaves it unset \(governance-edit\)/);
+      assert.notEqual(r.status, 0, `refused (${mode}): ${r.text}`);
+      assert.match(r.text, /live_alpha's default changes from none to null, and settings\.md leaves it unset \(governance-edit\)/, mode);
     } finally { F.done(); }
   }
 });
