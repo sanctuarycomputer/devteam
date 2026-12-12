@@ -1,0 +1,39 @@
+{
+ "about": "three notes are one notes thread with pins 1 to 3, all open: the owner's move",
+ "thread": "t-20261211-100101000-owner",
+ "view": {
+  "waiting": "owner",
+  "with": null,
+  "handed": null,
+  "pickup": null
+ },
+ "pins": [
+  {
+   "n": 1,
+   "state": "open",
+   "handed": null,
+   "addressed": null,
+   "unready": null
+  },
+  {
+   "n": 2,
+   "state": "open",
+   "handed": null,
+   "addressed": null,
+   "unready": null
+  },
+  {
+   "n": 3,
+   "state": "open",
+   "handed": null,
+   "addressed": null,
+   "unready": null
+  }
+ ],
+ "legacy": [],
+ "counts": {
+  "you": 1,
+  "waiting": 0,
+  "ready": 0
+ }
+}

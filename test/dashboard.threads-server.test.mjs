@@ -472,6 +472,13 @@ test("the thread layer's rules: what the pointer is on, a subject that fits, whe
   assert.equal(A.tArtPath('/elsewhere', 'pricing-mock'), 'index.html');
   assert.equal(A.tArtPath(null, 'pricing-mock'), 'index.html');
   assert.equal(A.tArtPath('/artifact/main/pricing-mock/../../../etc/passwd', 'pricing-mock'), 'index.html', 'no dot segments');
+  // kit-1532: a page-written path's query or fragment is no part of its page, and a dot segment
+  // spelled with %2e or a backslash (both a URL reads as one) is one too
+  assert.equal(A.tArtPath('/artifact/main/pricing-mock/sub/p.html?v=2', 'pricing-mock'), 'sub/p.html', 'cut at ?');
+  assert.equal(A.tArtPath('/artifact/main/pricing-mock/sub/p.html#top', 'pricing-mock'), 'sub/p.html', 'cut at #');
+  assert.equal(A.tArtPath('/artifact/main/pricing-mock/?x', 'pricing-mock'), 'index.html', 'nothing before ? is the index');
+  for (const p of ['%2e%2e/%2e%2e/etc/passwd', '%2E%2e/x.html', '.%2e/x.html', '%2e/x.html', 'sub\\..\\..\\x.html', 'sub/%2e%2e\\x.html', '.\t./x.html', '%2e\n%2e/x.html']) assert.equal(A.tArtPath(`/artifact/main/pricing-mock/${p}`, 'pricing-mock'), 'index.html', `no dot segment, however spelled: ${p}`);
+  assert.equal(A.tArtPath('/artifact/main/pricing-mock/a%2ex.html', 'pricing-mock'), 'a%2ex.html', 'an encoded dot inside a name stays');
   assert.equal(A.tArtPath('/artifact/main/pricing-mock/a/./b.html', 'pricing-mock'), 'index.html');
   assert.equal(A.tArtPath('/artifact/main/pricing-mock//etc/passwd', 'pricing-mock'), 'index.html', 'no absolute path');
   // the cap is the page's own path's: a long prefix takes nothing from it

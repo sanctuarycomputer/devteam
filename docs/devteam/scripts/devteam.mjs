@@ -2370,6 +2370,12 @@ function integrity(o, file) {
     if (o.type === 'message' && o.selfcheck !== undefined && (o.kind !== 'review-request' || cls !== 'ticket')) return "selfcheck is on a worker's review-request";
     if (o.type === 'message' && isObj(o.selfcheck) && ((o.selfcheck.skipped === undefined) !== (o.selfcheck.unchecked === undefined) || (o.selfcheck.unchecked ?? []).some((s) => !(o.selfcheck.stages ?? []).includes(s)))) return "a review-request's selfcheck has skipped and unchecked together, and unchecked names stages it covered";
     if (o.type === 'thread' && o.frame !== undefined && !(isObj(o.subject) && o.subject.kind === 'artifact')) return "frame is on an artifact note's first line";
+    // artifact-notes-3 (kit-1507): a notes thread, the pin a turn answers and the frame a turn's spot was
+    // placed in are the owner's; a pin on a message is a session's mark on it
+    if (o.type === 'thread' && 'notes' in o && cls !== 'owner') return "notes is on the owner's own thread only: their annotation session";
+    if (o.type === 'turn' && 'on' in o && cls !== 'owner') return "on is on the owner's own turn only: the pin they answer";
+    if (o.type === 'turn' && 'frame' in o && cls !== 'owner') return "frame on a turn is on the owner's own turn only, beside the spot it brings";
+    if (o.type === 'message' && 'pin' in o && o.kind !== 'addressed') return 'pin is on an addressed message: the pin it marks';
     if (o.type === 'turn' && o.routed_session !== undefined && cls !== 'owner') return "routed_session is on the owner's turns, with routed_to session";
     if (o.type === 'turn' && (o.routed_to !== undefined || o.delivered !== undefined) && cls !== 'owner') return "routed_to and delivered are on the owner's turns";
     if (o.type === 'turn' && o.delivered !== undefined && o.routed_to !== 'responder') return 'delivered goes with routed_to responder';
@@ -2434,7 +2440,10 @@ function envelopeErrors(o, file) {
   if (file && writerOfFile(file) !== o.by) errs.push(`by "${o.by}" does not match the file's writer "${writerOfFile(file) ?? '(not a log file)'}"`);
   return errs;
 }
-function checkLine(o, file) {
+// numbers: false leaves out the spot and pin numbers' check against the thread (threadLineProblems):
+// check-pr checks a log PR's added lines against the landed log alone, which may lack the line's
+// thread's other files (log-sync holds a file with an invalid line back and lands the rest)
+function checkLine(o, file, { numbers = true } = {}) {
   if (!o || typeof o !== 'object' || Array.isArray(o)) return ['not a JSON object'];
   const envelope = Object.fromEntries(ENVELOPE.filter((k) => k in o).map((k) => [k, o[k]]));
   const errs = schemaErrors({ ...SCHEMA, $defs: undefined }, envelope, 'line').map((e) => e.replace(/^line\./, ''));
@@ -2479,7 +2488,7 @@ function checkLine(o, file) {
   const t = SCHEMA.$defs.types[o.type];
   const body = Object.fromEntries(Object.entries(o).filter(([k]) => !ENVELOPE.includes(k)));
   errs.push(...schemaErrors(t, body, o.type));
-  if (o.type === 'thread' || o.type === 'turn' || o.type === 'message') errs.push(...threadLineProblems(o));
+  if (o.type === 'thread' || o.type === 'turn' || o.type === 'message') errs.push(...threadLineProblems(o, { numbers }));
   if (o.op === 'new') {
     for (const k of t['x-required-new'] ?? []) if (!(k in body)) errs.push(`${o.type}.${k} is required`);
     for (const k of t['x-set-only'] ?? []) if (k in body) errs.push(`${o.type}.${k} is set later, not at creation`);
@@ -2498,7 +2507,7 @@ function checkLine(o, file) {
 // unknown instead (log-check says upgrade), never to errors: it grants nothing, since nothing here
 // reads it. Writers stay strict: appendLog runs checkLine on the line as given.
 // skip: a line it says to leave out is never parsed (threadLog's), and the rest keep their numbers.
-function parseLines(text, file, { firstLine = 1, validate = true, skip = null } = {}) {
+function parseLines(text, file, { firstLine = 1, validate = true, skip = null, numbers = true } = {}) {
   const lines = [];
   const errors = [];
   const unknown = [];
@@ -2525,7 +2534,7 @@ function parseLines(text, file, { firstLine = 1, validate = true, skip = null } 
       if (o.op === 'set' && !Object.keys(o).some((k) => !ENVELOPE.includes(k))) return void aside(`${o.type}.${extra.join(', ')}`);
       unknown.push(`${file}:${n}: ${o.type}.${extra.join(', ')}`);
     }
-    const errs = validate ? checkLine(o, file) : [integrity(o, file)].filter(Boolean);
+    const errs = validate ? checkLine(o, file, { numbers }) : [integrity(o, file)].filter(Boolean);
     if (errs.length) errors.push(`${file}:${n}: ${errs.join('; ')}`);
     else lines.push({ ...o, __file: file, __line: n });
   });
@@ -3725,12 +3734,16 @@ function wordsWhole(l, parts) {
 // A box's claim and invite links carry their token after the fragment (/auth/claim#<token>): one
 // pasted into a turn, an answer or a pane answer would sit in the log, in threads.jsonl and in a
 // pane for anyone on the box to reuse. The token goes, the link's shape stays (/auth/claim#…). The
-// rule covers every form the gateway would still route with the token intact: a query before the
-// fragment, %23 for #, and the whole link percent-encoded. It is cloud/gateway.mjs's CLAIM_LINK
-// byte for byte (test/org-access.invites.test.mjs compares them). A redacted link doesn't match, so
-// it is idempotent. Strings anywhere in an object or array, keys kept.
+// rule covers these forms the gateway would still route with the token intact: a query before the
+// fragment, %23 for #, the whole link percent-encoded, a backslash or %5C for a slash, and up to
+// four '.' or %2e segments between auth and claim (kit-1532). The query is capped at 2,048
+// characters and the dot segments at four, so a long run of claim paths is read in near-linear
+// time (test/org-access.invites.test.mjs times it). An x/.. pair, a fifth dot segment or a longer
+// query is not covered: only the token's holder writes one. It is cloud/gateway.mjs's CLAIM_LINK byte for
+// byte (test/org-access.invites.test.mjs compares them). A redacted link doesn't match, so it is
+// idempotent. Strings anywhere in an object or array, keys kept.
 function redactClaimLinks(v, depth = 0) {
-  const CLAIM_LINK = /((?:\/|%2F)auth(?:\/|%2F)claim(?:\?[^\s#"'<>`]*)?(?:#|%23))(?!…)[^\s"'<>`)\]}…]+/gi;
+  const CLAIM_LINK = /((?:[\\/]|%2F|%5C)auth(?:[\\/]|%2F|%5C)(?:(?:\.|%2E)(?:[\\/]|%2F|%5C)){0,4}claim(?:\?[^\s#"'<>`]{0,2048})?(?:#|%23))(?!…)[^\s"'<>`)\]}…]+/gi;
   if (typeof v === 'string') return v.replace(CLAIM_LINK, '$1…');
   if (!v || typeof v !== 'object' || depth >= 8) return v;
   if (Array.isArray(v)) return v.map((x) => redactClaimLinks(x, depth + 1));
@@ -4788,7 +4801,7 @@ function logRule(headRef, sha, R = repo('home')) {
     const prev = before === null ? '' : `${before}\n`;
     const next = `${after}\n`;
     if (!next.startsWith(prev)) { fails.push(`project/log/${name}: existing lines were changed or removed`); continue; }
-    const added = parseLines(next.slice(prev.length), name, { firstLine: prev.split('\n').filter(Boolean).length + 1 });
+    const added = parseLines(next.slice(prev.length), name, { firstLine: prev.split('\n').filter(Boolean).length + 1, numbers: false });
     fails.push(...added.errors.map((e) => `added ${e}`));
     const lastAt = (t) => t.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l).at ?? ''; } catch { return ''; } }).pop() ?? '';
     let prevAt = lastAt(prev);
@@ -14232,6 +14245,8 @@ function cmdMerge() {
     try {
       for (const [name, spec] of gates.filter(applies).filter(([n]) => !coveredNow.has(n))) {
         const cmd = typeof spec === 'string' ? spec : spec.cmd;
+        // the graph a validate gate reads, before and after it and outside its ms
+        const graph0 = graphGate(spec) ? graphState(graphScope(!plan && !chore ? id : null, false)) : undefined;
         const started = Date.now();
         const gp = gentlePlan();
         let ok = true;
@@ -14243,6 +14258,7 @@ function cmdMerge() {
         const ran = gentleFields(gp);
         const tests = typeof spec === 'object' && spec.junit ? readJunit(path.join(wt, spec.junit)) : [];
         const ms = Date.now() - started;
+        Object.assign(ran, graphField(graph0));
         // A ratchet gate that fails here and also fails at the merge base is pre-existing debt, not
         // this PR's: it passes with a warning (quality.md §2, modes), and its line says so, so the
         // gate's fail rate counts only failures that were the PR's.
@@ -14270,11 +14286,13 @@ function cmdMerge() {
     const wt = detachedWorktree(sha, `gate-add-${slug(branch)}`, R);
     try {
       for (const [name, spec] of gateAdds) {
+        const graph0 = graphGate(spec) ? graphState(graphScope(null, false)) : undefined;
         const started = Date.now();
         const gp = gentlePlan();
         let ok = true;
         try { execFileSync(...gentleArgv(gp, 'sh', ['-c', typeof spec === 'string' ? spec : spec.cmd]), { cwd: wt, stdio: 'inherit', env: gateEnv(null, R) }); } catch { ok = false; }
-        appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, sha, tests_total: 0, tests: [], preexisting: !ok && spec.mode === 'ratchet' ? true : undefined, ...gentleFields(gp) }, 'supervisor');
+        const ms = Date.now() - started;
+        appendLog({ type: 'gate', gate: name, ok, ms, sha, tests_total: 0, tests: [], preexisting: !ok && spec.mode === 'ratchet' ? true : undefined, ...gentleFields(gp), ...graphField(graph0) }, 'supervisor');
         if (!ok && spec.mode !== 'ratchet') fails.push(`the gate ${name} this PR adds fails at ${sha.slice(0, 12)}: fix it, or add it with "mode": "ratchet", since a failing gate would refuse every merge after it`);
       }
     } finally {
@@ -17025,7 +17043,17 @@ const subjectKey = (s) => { const spot = () => (s.anchor?.node !== undefined ? `
 // What a thread, turn or message line holds beyond what the schema's walk can say: sizes in bytes, a
 // title of one line, a subject with only its kind's keys, the supervisor's fields on its own turns,
 // and (artifact-notes-1) the hand-over's, withdrawal's, frame's, picture's and mark's text and times.
-function threadLineProblems(o) {
+// each thread's spot times (its owner turns' own spots), indexed once per fold
+const threadSpotIndex = new WeakMap();
+function threadSpotTimes(objects) {
+  let m = threadSpotIndex.get(objects);
+  if (m) return m;
+  m = new Map();
+  for (const u of objects.values()) if (u.type === 'turn' && u.created_by === 'owner' && isSpot(u.spot) && !spotProblem(u.spot)) { const a = m.get(u.thread); if (a) a.push(u.created_at); else m.set(u.thread, [u.created_at]); }
+  threadSpotIndex.set(objects, m);
+  return m;
+}
+function threadLineProblems(o, { numbers = true } = {}) {
   const errs = [];
   const over = (k, v, max) => { if (typeof v === 'string' && Buffer.byteLength(v) > max) errs.push(`${o.type}.${k} is ${Buffer.byteLength(v)} bytes; at most ${max}`); };
   // artifact-notes-1: one line of text within its bytes; a time as the log stamps it; a picture
@@ -17033,8 +17061,27 @@ function threadLineProblems(o) {
   const oneLine = (v, min, max) => typeof v !== 'string' || (!UNSAFE_TEXT.test(v) && Buffer.byteLength(v) >= min && Buffer.byteLength(v) <= max);
   const iso = (k, v) => { if (typeof v === 'string' && !READY_AT.test(v)) errs.push(`${o.type}.${k} is an ISO timestamp (2026-11-10T10:30:00.000Z)`); };
   if (isObj(o.shot) && (o.shot.dark === true) !== (isObj(o.shot.sum) && o.shot.sum.dark !== undefined)) errs.push(`${o.type}.shot.dark goes with sum.dark`);
+  // artifact-notes-3 (kit-1507): a spot or pin number names one its thread has when the line is written:
+  // its spots before the line (the subject's, then each owner turn's own), a notes thread's being its pins.
+  // Only when the log holds the thread: a line about one it lacks is left to the views, which ignore it.
+  // Not in check-pr (numbers false): the landed log it reads may lack another file's lines of the thread.
+  const spotsBefore = (id, pins) => {
+    const { objects } = threadLog();
+    const th = typeof id === 'string' ? objects.get(id) : null;
+    if (th?.type !== 'thread') return null;
+    if (pins && th.notes !== true) return 0;
+    let n = isSpot(th.subject) ? 1 : 0;
+    for (const at of threadSpotTimes(objects).get(id) ?? []) if (at < o.at) n++;
+    return n;
+  };
+  const named = (what, id, ns, pins = true) => {
+    const k = numbers && ns.some(Number.isInteger) ? spotsBefore(id, pins) : null;
+    const over = k === null ? undefined : ns.find((x) => Number.isInteger(x) && x > k);
+    if (over !== undefined) errs.push(`${what} names ${pins ? 'pin' : 'spot'} ${over}, and thread ${id} has ${k} ${pins ? 'pin' : 'spot'}${k === 1 ? '' : 's'}`);
+  };
   if (o.type === 'message') {
     if (o.kind === 'addressed' && !oneLine(o.text, 0, 300)) errs.push("an addressed message's text is one line of at most 300 bytes");
+    if (o.pin !== undefined) named('message.pin', o.thread, [o.pin]);
     return errs;
   }
   if (o.type === 'thread') {
@@ -17047,6 +17094,11 @@ function threadLineProblems(o) {
       if (!oneLine(o.unready.reason, 12, 300)) errs.push('thread.unready.reason is one line of 12 to 300 bytes');
     }
     if (isObj(o.frame) && !oneLine(o.frame.hash, 0, 200)) errs.push('thread.frame.hash is one line of at most 200 bytes');
+    // artifact-notes-3: a notes thread is about an artifact page's element; its pins are its spots
+    if (o.notes !== undefined && !(isObj(o.subject) && o.subject.kind === 'artifact' && o.subject.anchor?.node === undefined)) errs.push("thread.notes is on a thread about an artifact page's element (subject kind artifact, never a canvas node)");
+    if (isObj(o.handed) && Array.isArray(o.handed.pins)) named('thread.handed.pins', o.id, o.handed.pins);
+    if (isObj(o.unready) && o.unready.pin !== undefined) named('thread.unready.pin', o.id, [o.unready.pin]);
+    if (isObj(o.accepted)) { iso('accepted.at', o.accepted.at); named('thread.accepted.pin', o.id, [o.accepted.pin]); }
     if (typeof o.title === 'string' && UNSAFE_TEXT.test(o.title)) errs.push('thread.title is one line of plain text');
     if (o.subject !== undefined) { const p = subjectProblem(o.subject); if (p) errs.push(`thread.subject: ${p}`); }
     // kit-761: the subject moves on a set line only with the reply that made it and the subject it replaces (the fold checks they hold)
@@ -17067,6 +17119,11 @@ function threadLineProblems(o) {
     if (o.by !== 'owner' && o.files !== undefined) errs.push("files are on the owner's own turns");
     if (o.by === 'owner' && (o.re !== undefined || o.off_subject !== undefined)) errs.push("re and off_subject are on a reply, never the owner's turn");
     if (o.spot !== undefined) { const p = spotProblem(o.spot); if (p) errs.push(`turn.spot: ${p}`); }
+    // artifact-notes-3: a turn brings a spot or answers one (on), never both; a frame comes with the spot it brings
+    if (o.spot !== undefined && o.on !== undefined) errs.push('a turn carries spot or on, never both');
+    if (o.frame !== undefined && o.spot === undefined) errs.push('turn.frame goes with turn.spot: the frame the owner saw when placing it');
+    if (isObj(o.frame) && !oneLine(o.frame.hash, 0, 200)) errs.push('turn.frame.hash is one line of at most 200 bytes');
+    if (o.on !== undefined && o.spot === undefined) named('turn.on', o.thread, [o.on], false);
     if (typeof o.off_subject === 'string' && UNSAFE_TEXT.test(o.off_subject)) errs.push('turn.off_subject is one line of plain text');
     over('off_subject', o.off_subject, OUTCOME_MAX);
     if (o.by === 'owner' && o.no_ask !== undefined) errs.push("no_ask is on a reply, never the owner's turn");
@@ -17124,10 +17181,19 @@ function threadViews(objects) {
     const chip = answeringChip(t, ts, objects);
     if (chip) v = { ...v, answering: chip };
     // the responder draws in no worktree of its name (its draft is chore-artifact-<slug>): never gone here
-    if (v.status === 'open' && v.subject?.kind === 'artifact' && v.handed && !v.check && v.handed.to !== 'supervisor' && v.handed.to !== 'responder' && gone(v.handed.to)) {
+    if (v.status === 'open' && v.subject?.kind === 'artifact' && !v.notes && v.handed && !v.check && v.handed.to !== 'supervisor' && v.handed.to !== 'responder' && gone(v.handed.to)) {
       // waiting as for a note handed to the supervisor: its reply or the responder's, not the gone session's own words
       v = { ...v, with: 'supervisor', waiting: v.turns.some((u) => u.by !== 'owner' && u.writer !== v.handed.to && u.at > v.handed.at) ? 'session' : 'supervisor' };
     }
+    // artifact-notes-3: a notes thread waiting on a session whose worktree is gone waits on the supervisor,
+    // as a note does (above): its pins stay with that session, the thread's move is the supervisor's
+    if (v.notes && v.status === 'open' && v.with && v.with !== 'supervisor' && v.with !== 'responder' && gone(v.with)) {
+      const was = v.with;
+      const since = v.pins.filter((p) => p.state === 'with' && p.handed?.to === was).map((p) => p.handed.at).sort().pop() ?? '';
+      v = { ...v, with: 'supervisor', waiting: v.turns.some((u) => u.by !== 'owner' && u.writer !== was && u.at > since) ? 'session' : 'supervisor' };
+    }
+    // artifact-notes-3: a notes thread's pins to check, each where its mark shows now
+    if (v.notes && v.pins.some((p) => p.check)) v = { ...v, pins: v.pins.map((p) => (p.check ? { ...p, source: noteSource({ subject: { slug: v.subject.slug, at: typeof p.spot?.at === 'string' ? p.spot.at : v.subject.at }, check: 'addressed', shot: null, addressed: p.addressed }, (holds ??= shotHoldsOnce())) } : p)) };
     return noteToCheck(v) ? { ...v, source: noteSource(v, (holds ??= shotHoldsOnce())) } : v;
   });
   // artifact-notes-2 (kit-938): each artifact note's pin, its place by creation among every note of its
@@ -17137,6 +17203,22 @@ function threadViews(objects) {
   const pins = new Map();
   for (const vs of rounds.values()) vs.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)).forEach((v, i) => pins.set(v.id, i + 1));
   return pins.size ? views.map((v) => (pins.has(v.id) ? { ...v, pin: pins.get(v.id) } : v)) : views;
+}
+// artifact-notes-3 (kit-1507): the gathering thread of an artifact version, the notes thread a new note on
+// it joins: the newest open notes thread on that slug whose version (noteVersion) is that version and
+// none of whose pins was ever handed over; null when there is none. Its view, from views (every
+// thread's, as threadViews gives them).
+function gatheringThread(slug, version, views = threadViews(threadLog().objects), live = noteDraftsLive()) {
+  const here = views.filter((v) => v.notes === true && v.status === 'open' && v.subject?.slug === slug && noteVersion(v.subject.at, live) === version && !v.pins.some((p) => p.handed));
+  return here.sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id))[0] ?? null;
+}
+// artifact-notes-3 (kit-1507): whether a notes thread's hand-over is late to be picked up, by the
+// reader's own clock (now, in ms): handed, no pickup, and 2 minutes or more since the hand-over. A
+// view is a fold of the log and says nothing late itself; any other thread is never late here.
+function pickupLate(view, now) {
+  if (view?.notes !== true || !view.handed || typeof view.handed.at !== 'string' || view.pickup) return false;
+  const at = Date.parse(view.handed.at);
+  return Number.isFinite(at) && Number(now) - at >= 2 * 60000;
 }
 // What the kit saw when the owner wrote in a thread about a planner's work (its plan, or one of its
 // questions): the planner's open questions, and the newest turn there naming one of them. Written
@@ -17381,7 +17463,7 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = 
   // threadViews numbers it (pin) among its round's notes.
   const firstRound = art ? t.updates.find((u) => u.by === 'owner' && noteRoundId(u.round)) : null;
   const round = art ? (firstRound ? firstRound.round : t.updates.some(handOk) ? 'before' : 'open') : null;
-  return {
+  const view = {
     // started_by: who started it, from the thread line's writer (kit-108): the owner, or the supervisor
     id: t.id, title: String(t.title ?? ''), subject: isObj(t.subject) ? t.subject : null, started_by: t.created_by === 'supervisor' ? 'supervisor' : 'owner', status, outcome: status === 'resolved' ? t.outcome ?? null : null, ready, first_subject: moves.length && isObj(moves[0].subject_was) ? moves[0].subject_was : null, made,
     turns, questions: qs.map(threadQuestion), waiting, ...(withSession ? { with: withSession } : {}),
@@ -17390,6 +17472,77 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = 
     activity_at: [t.created_at, ...turns.map((u) => u.at), ...t.updates.filter((u) => !Object.keys(u).every((k) => ['at', 'by', 'channel', 'person', 'round'].includes(k))).map((u) => u.at)].sort().pop(),
     first_reply_ms: firstReply ? Date.parse(firstReply.at) - Date.parse(firstOwner.at) : null,
   };
+  if (!(art && t.notes === true)) return view;
+  // artifact-notes-3 (kit-1507; supervisor.md, Artifact notes, Notes threads): a notes thread, the owner's
+  // annotation session on a page. Its spots are its pins, and each pin has the per-note state of
+  // artifact-notes-1 from its own lines: its hand-over (the newest owner handed line listing it), its
+  // marks (addressed messages naming it), the supervisor's withdrawals naming it, the owner's accepts
+  // naming it, and its last word (the turn that brought it, its on turns, the thread's reopens).
+  // Each from its line's own at; a field of the wrong shape is no field. Nothing here reads a clock.
+  const posInt = (x) => Number.isInteger(x) && x >= 1;
+  // an owner turn's on, when it names a spot the thread had by then and brings none itself
+  let had = isSpot(t.subject) ? 1 : 0;
+  ts.forEach((u, i) => { if (turns[i].spot) had++; else if (turns[i].by === 'owner' && posInt(u.on) && u.on <= had) turns[i].on = u.on; });
+  const spots = viewSpots({ subject: t.subject, turns });
+  const pinHands = t.updates.filter((u) => handOk(u) && Array.isArray(u.handed.pins)).map((u) => ({ to: u.handed.to, at: u.at, pins: u.handed.pins.filter(posInt) })).filter((h) => h.pins.length);
+  const pinUnready = t.updates.filter((u) => u.by === 'supervisor' && isObj(u.unready) && typeof u.unready.reason === 'string' && posInt(u.unready.pin));
+  const pinAccepts = t.updates.filter((u) => u.by === 'owner' && isObj(u.accepted) && posInt(u.accepted.pin) && typeof u.accepted.at === 'string');
+  const reopens = t.updates.filter((u) => u.by === 'owner' && u.status === 'open').map((u) => u.at);
+  const pinMarks = ms.filter((m) => typeof m.text === 'string' && posInt(m.pin));
+  const okFrame = (f) => (isObj(f) && Number.isInteger(f.w) && Number.isInteger(f.h) && typeof f.hash === 'string' ? { w: f.w, h: f.h, hash: f.hash } : null);
+  // asOf: the pin as it stood just before that time (an accept is judged by the mark live then); none: now
+  const before = (a, asOf) => asOf === undefined || a < asOf;
+  const pins = spots.map((s) => {
+    const n = s.n;
+    const brought = turns.find((u) => u.id === s.turn) ?? null;
+    const words = [brought?.at ?? t.created_at, ...turns.filter((u) => u.on === n).map((u) => u.at), ...reopens];
+    const hand = (asOf) => pinHands.filter((h) => h.pins.includes(n) && before(h.at, asOf)).pop() ?? null;
+    const lastWord = (asOf) => words.filter((a) => before(a, asOf)).sort().pop() ?? '';
+    const withdrawn = (asOf) => pinUnready.filter((u) => u.unready.pin === n && before(u.at, asOf)).pop() ?? null;
+    // the live mark: the newest addressed message for this pin, by its hand-over's session or the
+    // supervisor, newer than that hand-over, the pin's last word and its newest withdrawal
+    const liveMark = (asOf) => {
+      const h = hand(asOf);
+      if (!h) return null;
+      const floor = [h.at, lastWord(asOf), withdrawn(asOf)?.at ?? ''].sort().pop();
+      return pinMarks.filter((m) => m.pin === n && (m.created_by === h.to || m.created_by === 'supervisor') && m.created_at > floor && before(m.created_at, asOf)).pop() ?? null;
+    };
+    const accepted = pinAccepts.some((a) => a.accepted.pin === n && liveMark(a.at)?.created_at === a.accepted.at);
+    const h = hand();
+    const mark = liveMark();
+    const state = status === 'resolved' || accepted ? 'resolved' : mark ? 'to check' : h && h.at > lastWord() ? 'with' : 'open';
+    const w = withdrawn();
+    const raw = s.turn ? ts.find((u) => u.id === s.turn) : null;
+    return {
+      n, turn: s.turn, spot: s.spot, frame: n === 1 ? frame : okFrame(raw?.frame), said: brought?.text ?? '', state,
+      handed: h ? { to: h.to, at: h.at } : null,
+      addressed: state === 'to check' ? { by: mark.created_by, at: mark.created_at, note: mark.text, sha: typeof mark.sha === 'string' ? mark.sha : null, draft: typeof mark.draft === 'string' ? mark.draft : null } : null,
+      check: state === 'to check' ? 'addressed' : null,
+      shot: state === 'to check' && isObj(mark.shot) ? mark.shot : null,
+      unready: (state === 'with' || state === 'open') && w && w.at > lastWord() ? { at: w.at, reason: w.unready.reason } : null,
+      source: null,
+    };
+  });
+  // the newest hand-over, the thread's handed while a pin it listed is still with that session, and its pickup
+  const last = pinHands.at(-1) ?? null;
+  const withPins = pins.filter((p) => p.state === 'with');
+  const handedNow = status === 'open' && last && withPins.some((p) => last.pins.includes(p.n)) ? { to: last.to, at: last.at } : null;
+  const first = last ? turns.find((u) => u.writer === last.to && u.at > last.at) : null;
+  const pickup = first ? { by: first.writer, at: first.at } : null;
+  // whose move, the first that applies: handed and not picked up; a pin to check or open; a pin with a
+  // session (the supervisor's until its first turn after that hand-over); every pin resolved, the owner's
+  let wait = view.waiting;
+  let withWho = null;
+  if (status === 'open') {
+    if (handedNow && !pickup) { wait = handedNow.to === 'supervisor' ? 'supervisor' : 'session'; withWho = handedNow.to; } else if (pins.some((p) => p.state === 'to check' || p.state === 'open') || !withPins.length) wait = 'owner';
+    else {
+      const p = withPins.reduce((a, b) => (b.handed.at > a.handed.at ? b : a));
+      wait = p.handed.to === 'supervisor' && !turns.some((u) => u.writer === 'supervisor' && u.at > p.handed.at) ? 'supervisor' : 'session';
+      withWho = p.handed.to;
+    }
+  }
+  const { with: _legacyWith, ...rest } = view;
+  return { ...rest, waiting: wait, ...(withWho ? { with: withWho } : {}), ready: null, handed: handedNow, addressed: null, check: null, shot: null, noshot: null, unready: null, source: null, round: null, notes: true, pins, pickup };
 }
 const threadViewOf = (id, objects = readLog().objects) => threadViews(objects).find((x) => x.id === id) ?? null;
 // How a pane line names a subject: its kind and stable id, never its title or capture, which may be
@@ -17636,7 +17789,10 @@ function cmdNews() {
 // has, artifact-notes-1; the key only when one does), else waiting (on the supervisor).
 function threadCounts() {
   const r = { you: 0, waiting: 0, ready: 0, with: 0 };
-  const kind = (v) => (v.ready || v.check ? 'ready' : v.waiting === 'owner' ? 'you' : v.waiting === 'session' ? 'with' : 'waiting');
+  // artifact-notes-3 (kit-1507): a notes thread counts once, as its most pressing pin: ready if any is to
+  // check, else you if any is open (or every pin is resolved, the owner's to resolve), else waiting, else with
+  const notesKind = (v) => (v.pins.some((p) => p.state === 'to check') ? 'ready' : v.pins.some((p) => p.state === 'open') || v.waiting === 'owner' ? 'you' : v.waiting === 'supervisor' ? 'waiting' : 'with');
+  const kind = (v) => (v.notes ? notesKind(v) : v.ready || v.check ? 'ready' : v.waiting === 'owner' ? 'you' : v.waiting === 'session' ? 'with' : 'waiting');
   // artifact-notes-2 (kit-938): an artifact round counts once, as its most pressing open note:
   // ready, else you, else waiting, else with; a round with none open counts nothing
   const ORDER = ['ready', 'you', 'waiting', 'with'];
@@ -20072,15 +20228,25 @@ const blobOid = (buf) => crypto.createHash('sha1').update(`blob ${buf.length}\0`
 let oidCache = null;
 const OID_CACHE = () => path.join(runDir, 'cache', 'artifact-oids.json');
 function diskOid(e) {
+  // the cache (in the file and in this process) keeps at most 10,000 entries, the oldest written
+  // dropped first (kit-1532): a hit changes nothing, so a refresh of unchanged drafts writes nothing
+  const OID_CACHE_MAX = 10000;
   if (e.size > ARTIFACT_FILE_MAX) return `big:${e.size}:${e.mtime}`;
-  if (!oidCache) { oidCache = { data: {}, dirty: false }; try { oidCache.data = JSON.parse(fs.readFileSync(OID_CACHE(), 'utf8')); } catch {} process.on('exit', () => { if (oidCache.dirty) try { fs.mkdirSync(path.dirname(OID_CACHE()), { recursive: true }); fs.writeFileSync(OID_CACHE(), JSON.stringify(oidCache.data)); } catch {} }); }
+  if (!oidCache) {
+    oidCache = { data: new Map(), dirty: false };
+    try { const was = JSON.parse(fs.readFileSync(OID_CACHE(), 'utf8')); if (was && typeof was === 'object' && !Array.isArray(was)) oidCache.data = new Map(Object.entries(was).filter(([, v]) => typeof v === 'string').slice(-OID_CACHE_MAX)); } catch {}
+    process.on('exit', () => { if (oidCache.dirty) try { fs.mkdirSync(path.dirname(OID_CACHE()), { recursive: true }); fs.writeFileSync(OID_CACHE(), JSON.stringify(Object.fromEntries(oidCache.data))); } catch {} });
+  }
   const key = `${e.abs}\0${e.size}\0${e.mtime}`;
-  if (oidCache.data[key]) return oidCache.data[key];
+  const had = oidCache.data.get(key);
+  if (had) return had;
   const buf = e.read();
   if (!buf) return `unreadable:${e.size}:${e.mtime}`;
-  oidCache.data[key] = blobOid(buf);
+  const oid = blobOid(buf);
+  oidCache.data.set(key, oid);
+  for (const k of oidCache.data.keys()) { if (oidCache.data.size <= OID_CACHE_MAX) break; oidCache.data.delete(k); }
   oidCache.dirty = true;
-  return oidCache.data[key];
+  return oid;
 }
 const fingerprint = (entries) => sha256([...entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)).map((e) => `${e.path}\0${e.oid ?? (e.abs ? diskOid(e) : blobOid(e.read() ?? Buffer.alloc(0)))}\n`).join(''));
 // A folder's entries as { path, mode, size, read }, by lstat: a symlink is listed (mode 120000),
@@ -20173,11 +20339,14 @@ const WT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 // reviewer's (review-*), a scratch one (tmp-*), or the responder's (a copy of main that ages
 // between its starts, kit-103). Its real path, or null.
 function draftWorktree(name) {
-  if (!WT_NAME.test(name ?? '') || /^(review|tmp)-/.test(name) || name === 'responder') return null;
+  // judged on the folder the name resolves to, which must carry the name itself (kit-1532): a link in
+  // .worktrees never reaches an excluded folder, and the names are matched in any case, as a
+  // case-blind disk opens them
+  if (!WT_NAME.test(name ?? '') || /^(review|tmp)-/i.test(name) || name.toLowerCase() === 'responder') return null;
   try {
     const root = fs.realpathSync(path.join(mainRoot, '.worktrees'));
     const real = fs.realpathSync(path.join(root, name));
-    return path.dirname(real) === root && fs.statSync(real).isDirectory() ? real : null;
+    return path.dirname(real) === root && path.basename(real) === name && fs.statSync(real).isDirectory() ? real : null;
   } catch { return null; }
 }
 // A draft's folder is where it says it is: no symlink on the way to it (the slug folder, artifacts/,
@@ -28743,6 +28912,98 @@ function readJunit(file) {
 const keepTests = (tests) => [...tests.filter((t) => t.failed).slice(0, 30), ...tests.filter((t) => !t.failed).sort((a, b) => b.ms - a.ms).slice(0, 10)];
 
 const GATE_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+// The kit's own graph gate (a command that runs devteam.mjs validate) judges more than its commit: it
+// reads the shared ticket graph (tickets, their touches and D4 overlaps, features, goals, questions,
+// which are merged) from the log, home's main and the repo links' mains, and judges D4 for the ticket
+// it is scoped to. A supervisor adding a ticket with broad touches can fail it at one commit, and
+// narrowing them pass it again at the same one: a real change, not a flake. Such a gate's line
+// carries graph, a hash of that state, and a fail then pass counts as flaky only when both were the
+// same.
+const GRAPH_GATE = /(?:^|[\s/'"])devteam\.mjs['"]?\s+validate(?:[\s'";&|)]|$)/;
+// The shell text without its comments: a # that starts a word outside quotes, to the line's end,
+// runs nothing, so names no command; one inside quotes is text.
+function shellCode(s) {
+  let o = '', q = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) { o += c; if (c === '\\' && q === '"' && i + 1 < s.length) o += s[++i]; else if (c === q) q = null; continue; }
+    if (c === '\\' && i + 1 < s.length) { o += c + s[++i]; continue; }
+    if (c === "'" || c === '"') { q = c; o += c; continue; }
+    if (c === '#' && (i === 0 || /[\s;&|()]/.test(s[i - 1]))) { while (i + 1 < s.length && s[i + 1] !== '\n') i++; continue; }
+    o += c;
+  }
+  return o;
+}
+const graphGate = (cmd) => GRAPH_GATE.test(shellCode(Array.isArray(cmd) ? cmd.join(' ') : gateCmd(cmd) ?? ''));
+// A gate run by name (gate <name>, test-proof --gate): classed by its settings entry in the repo it
+// runs for when it has one (metrics classes its lines by that entry too), else by the command run.
+const graphGateRun = (name, cmd, R) => { const spec = isObj(R?.settings?.gates) ? ownEntry(R.settings.gates, name) : undefined; return spec !== undefined ? graphGate(spec) : graphGate(cmd); };
+// The ticket validate's D4 is scoped to in a gate (validate's own rule: DEVTEAM_GATE_TICKET, else the
+// session's ticket): ticket is the one the gate's env names; here, whether the gate runs in this
+// checkout (a detached worktree has no ticket branch, so only DEVTEAM_TICKET could name one there).
+function graphScope(ticket, here) {
+  if (ticket) return ticket;
+  if (process.env.DEVTEAM_GATE_TICKET) return process.env.DEVTEAM_GATE_TICKET;
+  try { return (here ? currentTicketId() : process.env.DEVTEAM_TICKET) || null; } catch { return null; }
+}
+// A repo's main commit read fresh from git (no cache: main may move while a gate runs), else null.
+const freshMain = (root, branch) => { for (const r of [`origin/${branch}`, branch]) { const x = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${r}^{commit}`], { cwd: root, encoding: 'utf8' }); if (x.status === 0 && x.stdout.trim()) return x.stdout.trim(); } return null; };
+// What a graph read rests on, cheap to read: home's main and each readable repo link's main, the scope,
+// and every log file's name, size and mtime (run/log and project/log). Equal means a fold would read
+// the same lines at the same mains (as logKey, with no cache of the process touched).
+function graphKey(scope) {
+  const S = loadSettings();
+  const mains = [['home', freshMain(mainRoot, S.main_branch)]];
+  for (const name of Object.keys(isObj(S.links) ? S.links : {}).sort()) {
+    let sha = null;
+    try { if (repoReadable(name)) { const R = repo(name); sha = freshMain(R.root, R.settings.main_branch); } } catch { sha = null; }
+    mains.push([name, sha]);
+  }
+  const files = [];
+  for (const [tag, d] of [['run', liveLogDir()], ['project', durableLogDir()]]) {
+    let names = [];
+    try { names = fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).sort(); } catch {}
+    for (const f of names) { try { const st = fs.statSync(path.join(d, f)); files.push(`${tag}/${f} ${st.size} ${st.mtimeMs}`); } catch {} }
+  }
+  return JSON.stringify([mains, scope ?? null, files]);
+}
+// The graph a validate run reads, as a hash: the mains and scope of graphKey, and the folded
+// tickets, features, goals, questions and merge-word acts. A fold of its own, so no cache this
+// process holds is touched. null when it can't be read.
+function graphState(scope) {
+  try {
+    const key = graphKey(scope);
+    const [mains] = JSON.parse(key);
+    const L = foldLog();
+    const of = (t) => L.byType.get(t) ?? [];
+    const hash = sha256(JSON.stringify([mains, scope ?? null, of('ticket'), of('feature'), of('goal'), of('question'), of('act').filter((a) => a.class === 'merge-word')])).slice(0, 16);
+    return { key, hash, scope };
+  } catch {
+    return null;
+  }
+}
+// A graph gate's line field, from the state read before it ran and again after: the same, that is
+// the graph it read; else (it changed while the gate ran, or couldn't be read) none, which metrics
+// reads as unknown, never a flip. Any other gate: nothing. The after read folds again only when the
+// key moved. Both reads stay outside the run's ms.
+const graphField = (before) => {
+  if (!before) return {};
+  let key = null;
+  try { key = graphKey(before.scope); } catch { key = null; }
+  if (key !== null && key === before.key) return { graph: before.hash };
+  return graphState(before.scope)?.hash === before.hash ? { graph: before.hash } : {};
+};
+// How the settings class each gate, by repo and name ("home\0devteam", "<link>\0test"): true when
+// that repo's entry runs validate. A line is a graph gate's by its own repo's entry; a name its repo's
+// settings don't hold, by whether that repo's lines of it carry graph.
+function graphGateNames() {
+  const S = loadSettings();
+  const names = new Map();
+  const add = (repoName, gates) => { for (const [n, spec] of Object.entries(isObj(gates) ? gates : {})) names.set(`${repoName}\0${n}`, graphGate(spec)); };
+  add('home', S.gates);
+  for (const [l, link] of Object.entries(isObj(S.links) ? S.links : {})) if (isObj(link)) add(l, link.gates);
+  return names;
+}
 const LOAD_FAIL_MIN_RUNS = 10;
 // and at least this many high-load failures (one red in ten against none is chance, not load)
 const LOAD_FAIL_MIN_FAILED = 3;
@@ -28771,17 +29032,30 @@ function loadVsFailure(runs) {
   if (o.high.runs && o.low.runs && o.low.failed) o.ratio = +((o.high.failed / o.high.runs) / (o.low.failed / o.low.runs)).toFixed(2);
   return o;
 }
-function gateStats(runs) {
+function gateStats(runs, graphNames = new Map()) {
   runs = runs.filter((r) => GATE_NAME.test(r.gate ?? ''));
   const byGate = new Map();
   for (const r of runs) (byGate.get(r.gate) ?? byGate.set(r.gate, []).get(r.gate)).push(r);
   const gates = [];
   const flakyGates = [];
   for (const [g, rs] of byGate) {
+    // a graph gate's runs flip only at the same commit and the same graph; one with no graph is unknown.
+    // Each line is classed by its own repo (absent: home): that repo's settings entry of the name
+    // first, else whether that repo's lines of it carry graph. A plain gate of the same name in
+    // another repo keeps its lines, grouped by commit alone.
+    const carries = new Set(rs.filter((r) => r.graph !== undefined).map((r) => r.repo ?? 'home'));
+    const graphLine = (r) => { const k = `${r.repo ?? 'home'}\0${g}`; return graphNames.has(k) ? graphNames.get(k) : carries.has(r.repo ?? 'home'); };
     const bySha = new Map();
-    for (const r of rs.filter((x) => !x.dirty)) (bySha.get(r.sha) ?? bySha.set(r.sha, []).get(r.sha)).push(r);
+    for (const r of rs.filter((x) => !x.dirty)) {
+      const gl = graphLine(r);
+      if (gl && typeof r.graph !== 'string') continue;
+      const k = gl ? `${r.sha}\0graph\0${r.graph}` : r.sha;
+      (bySha.get(k) ?? bySha.set(k, []).get(k)).push(r);
+    }
     const flips = [...bySha.values()].filter((x) => x.some((r) => r.ok) && x.some((r) => !r.ok));
-    if (flips.length) flakyGates.push({ gate: g, commits: flips.length, last_flip: flips.flat().map((r) => r.created_at).sort().pop() ?? null });
+    // graph: true when a flip is a graph gate's (at the same commit and the same graph)
+    const graphFlip = flips.some((x) => graphLine(x[0]));
+    if (flips.length) flakyGates.push({ gate: g, commits: flips.length, last_flip: flips.flat().map((r) => r.created_at).sort().pop() ?? null, ...(graphFlip ? { graph: true } : {}) });
     gates.push({ gate: g, runs: rs.length, fail_rate: +(rs.filter((r) => !r.ok && !r.preexisting).length / rs.length).toFixed(2), preexisting_fails: rs.filter((r) => r.preexisting).length, median_seconds: +(median(rs.map((r) => r.ms)) / 1000).toFixed(1), max_seconds: +(Math.max(...rs.map((r) => r.ms)) / 1000).toFixed(1) });
   }
   const flakyTests = new Map();
@@ -30066,7 +30340,7 @@ function collectMetrics(since, reviewsSince = 0) {
 
   const reviews = reviewStats(reviewsSince);
   const approvals = approvalStats(since, ts);
-  const gates = gateStats(logObjects('gate').filter((g) => Date.parse(g.created_at) >= since));
+  const gates = gateStats(logObjects('gate').filter((g) => Date.parse(g.created_at) >= since), graphGateNames());
   const round = (o) => Object.fromEntries(Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, +v.toFixed(2)]));
   const m = {
     since: since ? new Date(since).toISOString() : null,
@@ -30278,7 +30552,8 @@ function collectMetrics(since, reviewsSince = 0) {
   // A flake is a finding while it's recent: one that hasn't flipped for a week was fixed or
   // explained, and its history stays in gates.flaky_gates without raising it again every day.
   const flakyRecent = (at) => !!at && now - Date.parse(at) < 7 * 24 * 3600000;
-  for (const g of gates.flaky_gates.filter((x) => flakyRecent(x.last_flip))) add('high', 'flaky-gate', g.gate, `failed then passed at the same commit ${g.commits} time(s), last ${g.last_flip.slice(0, 10)}`, 'find the flaky tests (run with --junit) and fix or quarantine them');
+  // a graph gate's flip is at the same commit and the same graph: validate itself gave two answers
+  for (const g of gates.flaky_gates.filter((x) => flakyRecent(x.last_flip))) add('high', 'flaky-gate', g.gate, `failed then passed at the same commit${g.graph ? ' and graph' : ''} ${g.commits} time(s), last ${g.last_flip.slice(0, 10)}`, g.graph ? 'validate gave two answers for one commit and one graph: run it again there, and report what differs to the kit' : 'find the flaky tests (run with --junit) and fix or quarantine them');
   // Gates that fail more under load (owner, 2026-12-03): enough runs on both sides, and the high-load
   // rate at least twice the low one and ten points above it.
   // Compared in whole numbers from the counts (0.15 - 0.05 is under 0.1 in floating point).
@@ -47066,6 +47341,8 @@ function cmdGate() {
   // A gate's name is a short word (test, lint, model-size): a stray shell expansion once recorded
   // node's help text as hundreds of "gates".
   if (!GATE_NAME.test(name)) die(`gate name "${name.slice(0, 60)}" must be a short lowercase word or words joined by hyphens (test, lint, model-size)`);
+  // a command run through sh -c names validate inside its one string, which graphGate reads too
+  const graph0 = graphGateRun(name, rest, cwdRepo() ?? repo('home')) ? graphState(graphScope(null, true)) : undefined;
   const started = Date.now();
   const gp = gentlePlan();
   const argv = gentleFlags(gp, rest);
@@ -47077,8 +47354,10 @@ function cmdGate() {
   }
   const ran = gentleFields(gp, argv !== rest);
   const tests = readJunit(flagStr('junit'));
-  appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, ...repoField(cwdRepo()), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, dirty: cwdGit(['status', '--porcelain']) ? true : undefined, tests_total: tests.length, tests: keepTests(tests), ...ran });
-  process.stderr.write(`devteam: gate ${name} ${ok ? 'passed' : 'FAILED'} in ${((Date.now() - started) / 1000).toFixed(1)}s\n`);
+  const ms = Date.now() - started;
+  Object.assign(ran, graphField(graph0));
+  appendLog({ type: 'gate', gate: name, ok, ms, ...repoField(cwdRepo()), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, dirty: cwdGit(['status', '--porcelain']) ? true : undefined, tests_total: tests.length, tests: keepTests(tests), ...ran });
+  process.stderr.write(`devteam: gate ${name} ${ok ? 'passed' : 'FAILED'} in ${(ms / 1000).toFixed(1)}s\n`);
   process.exit(ok ? 0 : 1);
 }
 
@@ -47248,6 +47527,7 @@ function cmdTestProof() {
   const tree = cwdGit(['rev-parse', 'HEAD^{tree}']);
   const diff = dirtyHash(ctx.codeExclude);
   const by = logWriter();
+  const graph0 = graphGateRun(gateName, argv, ctx.codeR) ? graphState(graphScope(asGate ? id : null, true)) : undefined;
   const started = new Date();
   const chunks = [];
   return new Promise((resolve) => {
@@ -47269,7 +47549,7 @@ function cmdTestProof() {
         node: process.version, started: started.toISOString(), ended: ended.toISOString(), exit_code: exit, ...(signal ? { signal } : {}),
         counts, output: `${base}.tap`, output_sha256: sha256(output), output_bytes: output.length, by,
       };
-      const line = appendLog({ type: 'gate', gate: gateName, ok: exit === 0, ms: ended - started, ...repoField(ctx.codeR), sha, dirty: dirty || undefined, tests_total: counts.tests, tests: [], proof: proofHash(record), proof_cmd: proofRunKey(argv, cwd), proof_passed: proofResult(exit, counts) === 'passed', ...gentleFields(gp, !asGate && argv !== rest) }, by);
+      const line = appendLog({ type: 'gate', gate: gateName, ok: exit === 0, ms: ended - started, ...repoField(ctx.codeR), sha, dirty: dirty || undefined, tests_total: counts.tests, tests: [], proof: proofHash(record), proof_cmd: proofRunKey(argv, cwd), proof_passed: proofResult(exit, counts) === 'passed', ...gentleFields(gp, !asGate && argv !== rest), ...graphField(graph0) }, by);
       record.log = line.id;
       const abs = path.join(ctx.writeRoot, ctx.dir);
       fs.mkdirSync(abs, { recursive: true });
@@ -47458,12 +47738,13 @@ function gateAll() {
   const rows = [];
   for (const [name, spec] of gates) {
     const cmd = typeof spec === 'string' ? spec : spec.cmd;
+    const graph0 = graphGate(spec) ? graphState(graphScope(null, true)) : undefined;
     const started = Date.now();
     const gp = gentlePlan();
     let ok = true;
     try { execFileSync(...gentleArgv(gp, 'sh', ['-c', cmd]), { stdio: ['ignore', 'ignore', 'inherit'], env: gateEnv(null, R) }); } catch { ok = false; }
     const ms = Date.now() - started;
-    appendLog({ type: 'gate', gate: name, ok, ms, ...repoField(R), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, tests_total: 0, tests: [], ...gentleFields(gp) });
+    appendLog({ type: 'gate', gate: name, ok, ms, ...repoField(R), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, tests_total: 0, tests: [], ...gentleFields(gp), ...graphField(graph0) });
     rows.push({ name, ok, ms, mode: spec.mode ?? 'enforced' });
     out(`${ok ? 'pass' : 'FAIL'}  ${name.padEnd(20)} ${(ms / 1000).toFixed(1)}s  ${spec.mode ?? 'enforced'}`);
   }
@@ -57892,15 +58173,19 @@ function guardTunnel(client, head, sock) {
   for (const [a, b] of [[client, sock], [sock, client]]) { a.on('error', () => b.destroy()); a.on('close', () => b.destroy()); a.pipe(b); }
 }
 // { refuse: { rule, address?, range? } }, { fail: why } (a 502) or { address } to dial. lookup is
-// dns.lookup, called once for a name.
+// dns.lookup, called once for a name. A lookup that hasn't answered in 10 s is a failure of its own
+// (kit-1532): the request gets its 502 then, though the lookup itself can't be stopped and holds its
+// libuv thread until getaddrinfo returns.
 async function guardDecide(t, lookup) {
+  const LOOKUP_MS = 10000;
   const named = guardNameRule(t.name);
   if (named) return { refuse: { rule: named } };
   const literal = guardAddr(t.name);
   let addrs = literal ? [literal] : null;
   if (!addrs) {
-    let list;
-    try { list = await new Promise((resolve, reject) => lookup(t.name, { all: true, verbatim: true }, (e, l) => (e ? reject(e) : resolve(l)))); } catch (e) { return { fail: `no address for it (${e?.code ?? 'lookup failed'})` }; }
+    let list, timer;
+    const late = new Promise((resolve, reject) => { timer = setTimeout(() => reject({ code: 'timeout' }), LOOKUP_MS); timer.unref?.(); });
+    try { list = await Promise.race([new Promise((resolve, reject) => lookup(t.name, { all: true, verbatim: true }, (e, l) => (e ? reject(e) : resolve(l)))), late]); } catch (e) { return { fail: e?.code === 'timeout' ? 'no address for it (the lookup took over 10 s)' : `no address for it (${e?.code ?? 'lookup failed'})` }; } finally { clearTimeout(timer); }
     // before any rule or the test exception: none, or one it can't read, never reaches a dial
     if (!Array.isArray(list) || !list.length) return { fail: 'no address for it' };
     addrs = [];
@@ -60359,7 +60644,7 @@ async function browserStatus() {
 // for a \r\n) and in time, decoded once at the end so a character split across reads stays whole,
 // with one trailing \n or \r\n dropped and then held to max. A refusal never echoes the text.
 function browserReadStdin({ max, ms }) {
-  if (process.stdin.isTTY || browserTestEnv('DEVTEAM_TEST_BROWSER_STDIN_TTY') === '1') die('browser type --stdin reads the text from a pipe: printf %s "$SECRET" | devteam.mjs browser type <ref> --stdin');
+  if (process.stdin.isTTY || browserTestEnv('DEVTEAM_TEST_BROWSER_STDIN_TTY') === '1') die('browser type --stdin reads the text from a pipe or a file (devteam.mjs browser type <ref> --stdin < note.txt), for long text or text with quotes; never a password or one-time code: the owner types those in a handover (browser handover)');
   const over = `browser type --stdin: the text is over ${max} bytes`;
   return new Promise((resolve) => {
     const chunks = [];
@@ -61124,23 +61409,43 @@ function responderDraft() {
   try { there = fs.lstatSync(wt); } catch {}
   if (there) {
     // a link planted at the draft's path (to a ticket's worktree, say) is never taken as the draft,
-    // and no git runs there: only the folder itself, at .worktrees/<name> (final-1 F1)
+    // and no git runs there: only the folder itself, at .worktrees/<name> (final-1 F1). Its .git file
+    // names git's own admin dir for a worktree, which names this folder back, read from the files
+    // before any git runs in it; checked again after the fetch, since the path can change meanwhile
+    // (kit-1532, kit-105 final-2 F1)
     const notHere = () => die(`.worktrees/${name} is not a git worktree: move it aside, then responder draft ${slug} again`);
-    if (there.isSymbolicLink() || realPath(wt) !== path.join(realPath(path.join(mainRoot, '.worktrees')), name)) notHere();
-    const top = responderGit(['rev-parse', '--show-toplevel'], wt);
-    if (top.status !== 0 || realPath(top.stdout.trim()) !== realPath(wt)) notHere();
+    const ownDraft = () => {
+      try {
+        const st = fs.lstatSync(wt);
+        if (st.isSymbolicLink() || !st.isDirectory() || realPath(wt) !== path.join(realPath(path.join(mainRoot, '.worktrees')), name)) return false;
+        if (!fs.lstatSync(path.join(wt, '.git')).isFile()) return false;
+        const to = /^gitdir: (.+?)\r?\n?$/.exec(fs.readFileSync(path.join(wt, '.git'), 'utf8'))?.[1];
+        const common = responderGit(['rev-parse', '--absolute-git-dir']).stdout.trim();
+        if (!to || !common) return false;
+        const admin = realPath(path.resolve(wt, to));
+        if (path.dirname(admin) !== realPath(path.join(common, 'worktrees'))) return false;
+        if (realPath(path.dirname(fs.readFileSync(path.join(admin, 'gitdir'), 'utf8').trim())) !== realPath(wt)) return false;
+        const top = responderGit(['rev-parse', '--show-toplevel'], wt);
+        return top.status === 0 && realPath(top.stdout.trim()) === realPath(wt);
+      } catch { return false; }
+    };
+    if (!ownDraft()) notHere();
     if (flags.new) die(`.worktrees/${name} is already there: responder draft ${slug} edits it`);
     const st = responderGit(['status', '--porcelain'], wt);
     if (st.status !== 0) die(`.worktrees/${name}: git status failed: ${(st.stderr || '').trim()}`);
     if (st.stdout.trim()) { touch(); return out(realPath(wt)); }
     const fetched = responderOrigin(['fetch', '--quiet', 'origin', main]);
     if (fetched.status !== 0) die(`responder draft: fetching origin's ${main} failed: ${(fetched.stderr || '').trim() || `exit ${fetched.status}`}`);
+    if (!ownDraft()) notHere();
     const head = responderGit(['rev-parse', 'HEAD'], wt).stdout?.trim();
     const onMain = responderGit(['merge-base', '--is-ancestor', 'HEAD', `origin/${main}`], wt).status === 0;
     // landed (merged, squashed, or never committed to): start again from main as it is now; a
-    // pushed chore commit not yet merged is kept
-    if (onMain || (head && mergedAtSha(name, head))) choreWorktree(`artifact-${slug}`, { responder: true, reset: true });
-    else touch();
+    // pushed chore commit not yet merged is kept. The reset is the one choreWorktree's would run,
+    // without its fetch: this run's own fetch just ran, and none follows the check above (kit-1532)
+    if (onMain || (head && mergedAtSha(name, head))) {
+      const r = responderGit(['-c', 'core.useReplaceRefs=false', 'checkout', '--quiet', '-B', name, `origin/${main}`], wt);
+      if (r.status !== 0) die(`responder draft: resetting .worktrees/${name} failed: ${(r.stderr || '').trim() || `exit ${r.status}`}`);
+    } else touch();
     return out(realPath(wt));
   }
   // a session drawing the slug: refused, naming each one
@@ -61963,7 +62268,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   preview url [<name>]            the link, as the owner will open it
   preview stop <name> | --all     unregister (--all: your own; a name is any session's, there is no ownership check); stops the server if the kit started it; on the supervisor's browser's record, stops the browser too (browser stop)
   browser-guard [--port n]        the browser's egress guard on its own (browser serve starts it; for tests): a loopback forward proxy that refuses this machine's network; prints {"browser":1,"port":n}
-  ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); a password or one-time code goes in on stdin, never as an argument (other local users can read a command line): browser type <ref> --stdin
+  ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); type --stdin takes long text, or text with quotes, from a pipe or a file; never type a password or one-time code: hand a login to the owner with browser handover
   preview start <name>            run a kit-started preview again, on its name and port; on the supervisor's browser's record, starts the browser (browser start: the supervisor's only)
   ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r (an owner-decision in strategy-change, self-change, exterior-change, governance-edit, process-edit, gate-change, goal-change or merge-chore needs one)] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' (a one-way door with --ticket or --goal: "approves":true|false on each choice but the recommendation and a plain no) | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question; goal-change: with --change '{"<field>":…}', every field that changes, each in full)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids | --detail] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
   ask --kind clarification --goal <g-id>|--ticket <id> --question q --context c --recommendation r --default d [--choices …] [--stake 1-3 --urgency 1-3]   planner: a clarification about its own feature or its goal's design (planning.md §2); anything decision-shaped is the supervisor's

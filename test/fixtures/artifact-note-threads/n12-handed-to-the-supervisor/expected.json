@@ -1,0 +1,51 @@
+{
+ "about": "handed to the supervisor, before its first turn: waiting on it",
+ "thread": "t-20261211-100112000-owner",
+ "view": {
+  "waiting": "supervisor",
+  "with": "supervisor",
+  "handed": {
+   "to": "supervisor",
+   "at": "2026-12-11T10:10:12.000Z"
+  },
+  "pickup": null
+ },
+ "pins": [
+  {
+   "n": 1,
+   "state": "with",
+   "handed": {
+    "to": "supervisor",
+    "at": "2026-12-11T10:10:12.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  },
+  {
+   "n": 2,
+   "state": "with",
+   "handed": {
+    "to": "supervisor",
+    "at": "2026-12-11T10:10:12.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  },
+  {
+   "n": 3,
+   "state": "with",
+   "handed": {
+    "to": "supervisor",
+    "at": "2026-12-11T10:10:12.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  }
+ ],
+ "legacy": [],
+ "counts": {
+  "you": 0,
+  "waiting": 1,
+  "ready": 0
+ }
+}
