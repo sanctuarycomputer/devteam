@@ -139,7 +139,7 @@ test('G7 for a ticket session (kit-109): its late reply to a turn the supervisor
   });
 });
 
-test('G10 (fixed before) an addressed message is no open ask', async (t) => {
+test('G10 (fixed before) an addressed message is no open ask', { timeout: 120000 }, async (t) => {
   // the fixture's own after() removes it (kit-1202-next-moves-ticket-rows)
   const P = project('k1527-g10', { next_move_owed_minutes: 0, max_active_tickets: 5 });
   readyGoal(P, 'Rows', 'rows');

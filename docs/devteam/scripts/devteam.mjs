@@ -61337,13 +61337,12 @@ function pendingOpen(ts, thread, objects = null) {
   }
   return mine;
 }
-// The responder's guard: since its own last turn in the thread (or ever, with none) the supervisor
-// has written, and the owner has said nothing it answers after that (kit-1527: once the supervisor
-// answered a turn routed to it, words routed elsewhere don't count; with none routed to it, any do).
-// A reply then would answer what the
-// supervisor already answered (both backstop cases of the spine's Failure modes). Never while its
-// own promise there is open (pendingOpen): the follow-up it owes is its to write. After the
-// supervisor's own question (thread ask) only owner words routed to the responder lift it: the
+// The responder's guard: since its own last turn in the thread (or ever, with none) the supervisor has
+// written, and the owner has said nothing it answers after that (kit-1527: once the supervisor answered
+// a turn routed to it, words routed elsewhere don't count; with none routed to it, any do). A reply then
+// would answer what the supervisor already answered (both backstop cases of the spine's Failure modes).
+// Never while its own promise there is open (pendingOpen): the follow-up it owes is its to write. After
+// the supervisor's own question (thread ask) only owner words routed to the responder lift it: the
 // owner's answer to that question is the supervisor's (final-3b F2).
 function supervisorAnswered(threadId, objects = readLog().objects, writer = 'responder') {
   const ts = logTurns(threadId, objects);
