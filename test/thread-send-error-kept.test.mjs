@@ -75,7 +75,16 @@ test('send error: a refused first Send in a new thread, and a Send on its way', 
     await soon(`!document.getElementById('tl-card').hidden && !!document.getElementById('tl-c-text') && TL.open === null`, 'a new thread\'s card');
   };
   // a subtest starts clean whatever the one before left: no POST held, no refusal set, no flash, every press ended
-  const clean = async () => { await p.ev(LET_GO); await p.ev("(() => { window.__rf.refuse = {}; unflash('press:*'); return true; })()"); await settled(); };
+  const clean = async () => {
+    await p.ev(LET_GO);
+    await p.ev("(() => { window.__rf.refuse = {}; unflash('press:*'); return true; })()");
+    await settled();
+    // a Send that started a thread puts it in the URL once a read shows it (thAdopt), and the route opens it: wait
+    // for that, then leave it, so New isn't pressed under a route still on its way
+    await soon("TH.adopt === null && (TH.t ?? null) === new URLSearchParams(location.hash.split('?')[1] ?? '').get('t')", 'the last thread in the URL, and its route drawn');
+    await p.ev("thGo({ th: 'threads', t: null }); true");
+    await soon("!TH.t && TL.open === null && !/[?&]t=/.test(location.hash)", 'no thread open');
+  };
   const send = (words) => p.ev(`(() => { const f = document.getElementById('tl-c-text'); f.value = ${J(words)}; f.dispatchEvent(new Event('input', { bubbles: true })); tlSend(); return true; })()`);
 
   await t.test("send error E1: a refused first Send's reason stays until dismissed; the second Send's message shows beside it", async () => {
