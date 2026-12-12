@@ -54503,8 +54503,10 @@ async function httpCheckOnce(m, attempt = 1) {
     const err = e?.name === 'TimeoutError' ? `no answer in ${m.timeout_s}s` : words[code] ?? sensorShown(String(code ?? e?.cause?.message ?? e?.message ?? e).split(m.url).join(sensorShown(m.url))).slice(0, 160);
     const c = String(code ?? '');
     // a reset may come from the prober's own side (a proxy, a full socket table): no kind, so it needs a
-    // corroborator; a TLS handshake that ran out of time is a hang, not a certificate's answer
-    const kind = httpTimedOut(e) || ['ETIMEDOUT', 'ERR_TLS_HANDSHAKE_TIMEOUT'].includes(c) ? 'timeout' : c === 'ECONNREFUSED' ? 'refused' : ['ENOTFOUND', 'EAI_AGAIN'].includes(c) ? 'dns' : /CERT|TLS|SSL|SIGNATURE/.test(c) || c === 'EPROTO' ? 'tls' : null;
+    // corroborator; so does EAI_AGAIN, a resolver that didn't answer, which a starved or offline box
+    // causes (ENOTFOUND, a name that doesn't exist, is the target's own: dns); a TLS handshake that ran
+    // out of time is a hang, not a certificate's answer (ruling d-20261212-131755195)
+    const kind = httpTimedOut(e) || ['ETIMEDOUT', 'ERR_TLS_HANDSHAKE_TIMEOUT'].includes(c) ? 'timeout' : c === 'ECONNREFUSED' ? 'refused' : c === 'ENOTFOUND' ? 'dns' : /CERT|TLS|SSL|SIGNATURE/.test(c) || c === 'EPROTO' ? 'tls' : null;
     return { ok: false, status: null, ms: Math.round(performance.now() - t0), error: err, ...(kind ? { fail_kind: kind } : {}), timedOut: httpTimedOut(e) };
   }
 }
@@ -54675,7 +54677,8 @@ async function pollHttp(m, st) {
   await new Promise((go) => setImmediate(go));
   const sample = { at: nowIso(), ...(await httpCheck(m)) };
   const bar = salienceSettings().degraded_lag_ms;
-  const degraded = sample.lag_ms > bar && (sample.fail_kind === 'timeout' || (sample.ok && m.slo?.p95_ms > 0 && sample.ms > m.slo.p95_ms));
+  const timedOut = sample.fail_kind === 'timeout';
+  const degraded = sample.lag_ms > bar && (timedOut || (sample.ok && m.slo?.p95_ms > 0 && sample.ms > m.slo.p95_ms));
   if (degraded) Object.assign(sample, { degraded: true, fail_kind: 'degraded' });
   fs.appendFileSync(path.join(sensorDir(m.name), 'samples.jsonl'), `${JSON.stringify(sample)}\n`);
   SAMPLES.delete(m.name);
@@ -54683,6 +54686,12 @@ async function pollHttp(m, st) {
   st.last = sample;
   st.last_at = sample.at;
   st.degraded = degraded;
+  // a stopgap bound (ruling d-20261212-131755195): degraded rounds that have gone on 30 minutes since
+  // the last punctual one stop swallowing a hang. A timeout counts again, and its down is unconfirmed,
+  // since a prober whose own timer runs late can't confirm its own timeout
+  if (degraded) st.degraded_since ??= sample.at;
+  else st.degraded_since = null;
+  const starved = degraded && timedOut && Date.parse(sample.at) - Date.parse(st.degraded_since) >= 30 * 60000;
   // judged once every check of this poll is done: the work below never stalls another sensor's check, and
   // a corroborator's failure in this same poll is on disk by then
   await httpChecksDone();
@@ -54701,16 +54710,17 @@ async function pollHttp(m, st) {
       return logObjects('observation').some((o) => fromSensor(o) && o.subject === sensorSubject(c) && (o.kind === 'down' || o.severity >= 3) && Date.parse(o.created_at) >= from);
     });
   };
-  if (degraded) {
+  if (degraded && !starved) {
     // neutral: nothing counted, nothing reset, nothing written
   } else if (!sample.ok) {
     st.fails = (st.fails ?? 0) + 1;
     st.failing_since ??= sample.at;
     if (st.fails >= m.down_after && st.state !== 'down') {
-      // an error answer confirms itself, but through a proxy a 502, 503 or 504 or a refused connection may be
-      // the proxy's own (ruling d-20261212-094505376): those need a corroborator, as a hang does
-      const proxyOwn = sample.proxied && (sample.fail_kind === 'refused' || [502, 503, 504].includes(sample.status));
-      const confirmed = (['http-5xx', 'refused', 'dns', 'tls'].includes(sample.fail_kind) && !proxyOwn) || corroborated(Date.parse(st.failing_since));
+      // an error answer confirms itself, but through a proxy a 502, 503 or 504, a refused connection or a
+      // DNS failure may be the proxy's own (rulings d-20261212-094505376, d-20261212-131755195): those need
+      // a corroborator, as a hang does
+      const proxyOwn = sample.proxied && (['refused', 'dns'].includes(sample.fail_kind) || [502, 503, 504].includes(sample.status));
+      const confirmed = !starved && ((['http-5xx', 'refused', 'dns', 'tls'].includes(sample.fail_kind) && !proxyOwn) || corroborated(Date.parse(st.failing_since)));
       const o = sensorObserve(m, { kind: 'down', detail: `${m.name} is down: ${sample.error} (${st.fails} failed check${st.fails === 1 ? '' : 's'} in a row)`, severity: 4, valence: -2, measure: { value: st.fails, unit: 'checks' }, source_key: `sensor:${m.name}:down:${st.failing_since}`, confirmed, ...(sample.fail_kind ? { fail_kind: sample.fail_kind } : {}), lag_ms: sample.lag_ms });
       Object.assign(st, { state: 'down', since: st.failing_since, down_id: o.id, confirmed });
       alerts.push(`${m.name} is down: ${sample.error} (${sensorShown(m.url)}; ${o.id})`);
@@ -55132,6 +55142,9 @@ async function runSensorProbe(m, { since = null, working = false, credentials = 
   const copy = probeCopy(src.text);
   let r;
   try { r = await spawnCapped(process.execPath, [copy.file], { cwd: mainRoot, env, timeoutMs: m.probe_timeout_s * 1000, maxBytes: PROBE_MAX_BYTES }); } finally { copy.done(); }
+  // its output (up to 2 MB, split, redacted and scrubbed) is parsed only once no URL check of this
+  // process is open: inside one, the parse would read as the prober's own lag (ruling d-20261212-131755195)
+  await httpChecksDone();
   // tests only: a parse that holds the thread, as a large output's does
   const parseStall = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_SENSOR_PARSE_STALL_MS ?? 0) : 0;
   if (parseStall > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, parseStall);
