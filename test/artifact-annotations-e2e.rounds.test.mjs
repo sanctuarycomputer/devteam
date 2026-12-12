@@ -3,7 +3,7 @@
 // (x-01-old), whose notes are made by the owner's CLI, as a press of the panel's would. Its own file, beside the e2e, so
 // each stays well under the 300 s watchdog (ruling d-20261210-180525372-supervisor). One top-level test, a subtest per
 // step, each reading what the last left.
-// kit-1209: split from test/artifact-annotations-e2e.rounds.test.mjs (9b-9e, 9a)
+// kit-1209: split from test/artifact-annotations-e2e.rounds.test.mjs (9a, 9b-9e)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
@@ -15,6 +15,24 @@ import { oneWorld } from './lib/kit-1206-world.mjs';
 const WIN = { width: 1100, height: 800 };
 
 const WORLD = oneWorld(async (t) => { const w1 = await roundsWorld(t); return { ...w1 }; }, canDrive ? false : 'needs Chrome and a Node with WebSocket');
+
+test('artifact annotations, end to end: one thread per hand-over (kit-939): 9a', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 280000 }, async (t) => {
+  const { visit, step, R, noteOn, openOld, labelsAre, oldRows } = await WORLD(t);
+
+  await step('step 9 (a): three notes show as one row and pins 1-3', async () => {
+    // points of their own: a subject's key leaves out its version (L1 and L2 hold the faq's two anchors)
+    noteOn('R1', { point: { x: 300, y: 80 } });
+    noteOn('R2', { point: { x: 300, y: 140 } });
+    noteOn('R3', { point: { x: 300, y: 200 } });
+    const V = await visit('#library?th=threads', WIN);
+    const title = await V.p.ev(`DATA.library.artifacts.find((a) => a.slug === ${J(FAQ)} && a.at === ${J(OLD)}).title`);
+    assert.ok(await V.settle(`${J(R.R3)} && !!document.querySelector('#tl-list [data-nr-row="open:${FAQ}:${OLD}"]')`, 6000), 'R9a: the older faq\'s round has its row');
+    assert.deepEqual(await oldRows(V), [[`open:${FAQ}:${OLD}`, `${title} · 3 notes`, 'Open · not handed over yet']], 'R9a: one row for the three notes, not handed over yet');
+    await openOld(V);
+    await labelsAre(V, ['R1', 'R2', 'R3'], ['1', '2', '3'], 'R9a: pins 1-3');
+  });
+
+});
 
 test('artifact annotations, end to end: one thread per hand-over (kit-939): 9b-9e', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 280000 }, async (t) => {
   const { F, visit, step, ASK, pressGuarded, R, noteOn, viewOf, openOld, labelsAre, oldRows, handovers } = await WORLD(t);
@@ -74,22 +92,4 @@ test('artifact annotations, end to end: one thread per hand-over (kit-939): 9b-9
     const of = (k) => list.find((n) => n.id === R[k]);
     assert.deepEqual(['R2', 'R4', 'R5'].map((k) => [of(k)?.state, of(k)?.round, of(k)?.pin]), [[`with ${OLD}`, round1, 2], [`with ${OLD}`, round2, 1], [`with ${OLD}`, round2, 2]], 'R9e: R2 handed again in round 1; R4 and R5 are round 2, pins 1-2');
   });
-});
-
-test('artifact annotations, end to end: one thread per hand-over (kit-939): 9a', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 280000 }, async (t) => {
-  const { visit, step, R, noteOn, openOld, labelsAre, oldRows } = await WORLD(t);
-
-  await step('step 9 (a): three notes show as one row and pins 1-3', async () => {
-    // points of their own: a subject's key leaves out its version (L1 and L2 hold the faq's two anchors)
-    noteOn('R1', { point: { x: 300, y: 80 } });
-    noteOn('R2', { point: { x: 300, y: 140 } });
-    noteOn('R3', { point: { x: 300, y: 200 } });
-    const V = await visit('#library?th=threads', WIN);
-    const title = await V.p.ev(`DATA.library.artifacts.find((a) => a.slug === ${J(FAQ)} && a.at === ${J(OLD)}).title`);
-    assert.ok(await V.settle(`${J(R.R3)} && !!document.querySelector('#tl-list [data-nr-row="open:${FAQ}:${OLD}"]')`, 6000), 'R9a: the older faq\'s round has its row');
-    assert.deepEqual(await oldRows(V), [[`open:${FAQ}:${OLD}`, `${title} · 3 notes`, 'Open · not handed over yet']], 'R9a: one row for the three notes, not handed over yet');
-    await openOld(V);
-    await labelsAre(V, ['R1', 'R2', 'R3'], ['1', '2', '3'], 'R9a: pins 1-3');
-  });
-
 });
