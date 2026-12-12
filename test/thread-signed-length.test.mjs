@@ -4,7 +4,7 @@
 // long to keep with the gateway's signature". The kept proof now holds the press with its words cut out, and a
 // check rebuilds the signed bytes from the line's own text. Run with TMUX unset: the turns are routed to each
 // thread's own session (owner_sessions on), which starts where a tmux is found and fails to start where none
-// is; only what holds either way is asserted. S2 to S5 run with sessions off: they check the kept proof alone.
+// is; only what holds either way is asserted. S1 and S8 alone run with sessions on: the rest check the kept proof alone.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -68,6 +68,20 @@ test('signed length S1: a signed new thread, say and reopen at the page\'s 2,000
   assert.equal(u1.text, W1, 'the words kept whole');
   assert.deepEqual([u1.routed_to, typeof u1.proof?.sig, typeof line(T).proof?.sig], ['session', 'string', 'string'], 'both lines signed, the turn for its session');
   assert.ok(u1.bytes <= LINE_MAX && line(T).bytes <= LINE_MAX, `each line within LINE_MAX: ${u1.bytes}, ${line(T).bytes}`);
+  const cut = (l) => [typeof l.proof?.press, 'body' in (l.proof ?? {})];
+  assert.deepEqual([cut(line(T)), cut(u1)], [['object', false], ['object', false]], 'the thread line and its turn each keep the press cut, never the whole body');
+  // thread new on a spot (a 301-byte subject), the same words: both lines hold the subject beside the proof's own
+  // (its anchor's selector within its own 200-byte cap, the rest of the 301 in its text)
+  const BIG = { ...SPOT, anchor: { ...SPOT.anchor, selector: `#pin-me${'x'.repeat(143)}`, text: '' } };
+  BIG.anchor.text = 'p'.repeat(301 - Buffer.byteLength(JSON.stringify(BIG)));
+  assert.equal(Buffer.byteLength(JSON.stringify(BIG)), 301);
+  const W0 = WORDS('spot');
+  const r0 = signed(['thread', 'new', '--title=Pin', `--subject=${JSON.stringify(BIG)}`, '--', W0], JSON.stringify({ title: 'Pin', subject: BIG, text: W0 }), 'thread-new');
+  assert.equal(r0.status, 0, r0.err);
+  const T0 = r0.out.split('\n')[0];
+  const u0 = raw().find((l) => l.type === 'turn' && l.thread === T0);
+  assert.deepEqual([u0.text, line(T0).subject, cut(line(T0)), cut(u0)], [W0, BIG, ['object', false], ['object', false]], 'kept on its spot, both lines signed and cut');
+  assert.ok(u0.bytes <= LINE_MAX && line(T0).bytes <= LINE_MAX, `each line within LINE_MAX: ${u0.bytes}, ${line(T0).bytes}`);
   // thread say with a spot, the words at the cap, sent with a space before and a line break after (the page posts
   // them as typed; the dashboard trims them for the command, and the kept press holds what was trimmed)
   const W2 = WORDS('say');
@@ -112,7 +126,7 @@ test('signed length S2: the kept signature still verifies and binds the turn\'s 
 });
 
 // the ask a turn binds only when the gateway signed it for its words (thread ask --turn --paths runs signedTurnProblem)
-const ask = (F, BOX, T, U) => F.run(F.old, ['thread', 'ask', T, '--turn', U, '--paths', 'CODEOWNERS', '--question', 'Change CODEOWNERS as you asked?', '--goal', F.goal, ...RATE], { ...BOX, ...F.SUP });
+const ask = (F, BOX, T, U, seen = U) => F.run(F.old, ['thread', 'ask', T, '--turn', U, '--seen-turn', seen, '--paths', 'CODEOWNERS', '--question', 'Change CODEOWNERS as you asked?', '--goal', F.goal, ...RATE], { ...BOX, ...F.SUP });
 
 test('signed length S3: a turn whose words were changed after signing fails the check', (t) => {
   const { F, BOX, signed, line } = world(t, 'kit1611-s3');
@@ -184,4 +198,90 @@ test('signed length S8: words that fit only unsigned are refused up front, nothi
   const plain = F.run(F.old, ['thread', 'say', T, '--', W], BOX);
   assert.equal(plain.status, 0, plain.err);
   assert.ok(raw().some((l) => l.type === 'turn' && l.text === W && !l.proof), 'kept unsigned');
+});
+
+// final-1: every way a kept press, or the line beside it, can be changed after signing binds nothing. Each case
+// rewrites the line in place (its id and nonce its own, so no reused-nonce check stands in for the one named).
+test('signed length S9: a kept press forged after signing (title, subject, spot, time, whitespace, any proof field) binds nothing', (t) => {
+  const { F, BOX, signed, line } = world(t, 'kit1611-s9');
+  const GOAL = { kind: 'item', ref: `goal:${F.goal}` };
+  const W = 'Change CODEOWNERS and the CI workflow, please.';
+  const r1 = signed(['thread', 'new', '--title=CI rules', `--subject=${JSON.stringify(GOAL)}`, '--', W], JSON.stringify({ title: 'CI rules', subject: GOAL, text: W }), 'thread-new');
+  assert.equal(r1.status, 0, r1.err);
+  const T = r1.out.split('\n')[0];
+  const snap = () => new Map(fs.readdirSync(F.logDir).map((f) => [path.join(F.logDir, f), fs.readFileSync(path.join(F.logDir, f), 'utf8')]));
+  const turnOf = (text) => [...snap().values()].join('\n').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.type === 'turn' && l.op === 'new' && l.text === text);
+  const U = turnOf(W).id;
+  const W2 = 'And CODEOWNERS for the docs, please.';
+  const r2 = signed(['thread', 'say', T, `--spot=${JSON.stringify(SPOT)}`, '--', W2], JSON.stringify({ id: T, text: ` ${W2}\n`, spot: SPOT }), 'thread-say');
+  assert.equal(r2.status, 0, r2.err);
+  const V = r2.out.split('\n')[0];
+  for (const id of [U, V]) assert.deepEqual([typeof line(id).proof?.press, line(id).proof?.body], ['object', undefined], 'a cut press');
+  const before = snap();
+  // the turn asked about after one line is changed, then the log put back: what the refusal says, or 'binds'
+  const after = (turn, id, change) => {
+    for (const [f, txt] of before) fs.writeFileSync(f, txt.split('\n').map((l) => {
+      const o = l ? JSON.parse(l) : null;
+      if (o?.id !== id || o.op !== 'new') return l;
+      change(o);
+      return JSON.stringify(o);
+    }).join('\n'));
+    const q = ask(F, BOX, T, turn, V);
+    for (const f of fs.readdirSync(F.logDir)) if (!before.has(path.join(F.logDir, f))) fs.unlinkSync(path.join(F.logDir, f));
+    for (const [f, txt] of before) fs.writeFileSync(f, txt);
+    return q.status === 0 ? 'binds' : q.err.match(/doesn't hold \((.*?)\)/)?.[1] ?? q.err;
+  };
+  const NOT = "its signature is not the gateway's", BAD = 'its signature is malformed';
+  const cases = [
+    ['nothing changed: the first turn', U, U, () => {}, 'binds'],
+    ['nothing changed: the say', V, V, () => {}, 'binds'],
+    ['the title changed', U, T, (o) => { o.title = 'Other rules'; }, "the gateway signed another title than this thread's"],
+    ['the subject changed', U, T, (o) => { o.subject = { kind: 'page', view: 'board' }; }, "the gateway signed another subject than this thread's"],
+    ['the subject dropped', U, T, (o) => { delete o.subject; }, "the gateway signed another subject than this thread's"],
+    ['the title changed in the press', U, U, (o) => { o.proof.press.title = 'Other rules'; }, NOT],
+    ['the spot changed', V, V, (o) => { o.spot.anchor.text = 'Other'; }, "the gateway signed another spot than this turn's"],
+    ['the spot dropped from the line and the press', V, V, (o) => { delete o.spot; delete o.proof.press.spot; }, NOT],
+    ['the time moved an hour back', U, U, (o) => { o.at = new Date(Date.parse(o.at) - 3600000).toISOString(); }, 'its signature is too old'],
+    ['the time moved an hour on', V, V, (o) => { o.at = new Date(Date.parse(o.at) + 3600000).toISOString(); }, 'its signature is too old'],
+    ['a space moved from the press to the words', V, V, (o) => { o.text = ` ${o.text}`; delete o.proof.press.text.lead; }, "the gateway signed other words than this turn's"],
+    ['a space added to the press', V, V, (o) => { o.proof.press.text.lead = '  '; }, NOT],
+    ['the route changed', V, V, (o) => { o.proof.route = 'thread-new'; }, NOT],
+    ['no route', V, V, (o) => { delete o.proof.route; }, NOT],
+    ['no port', V, V, (o) => { delete o.proof.port; }, BAD],
+    ['no ts', V, V, (o) => { delete o.proof.ts; }, BAD],
+    ['no nonce', V, V, (o) => { delete o.proof.nonce; }, BAD],
+    ['no sig', V, V, (o) => { delete o.proof.sig; }, BAD],
+    ['no press', V, V, (o) => { delete o.proof.press; }, "its signed body can't be read"],
+  ];
+  assert.deepEqual(cases.map(([name, turn, id, change]) => [name, after(turn, id, change)]), cases.map(([name, , , , want]) => [name, want]));
+});
+
+// final-1: a box's capability (a live token for the owner's session) in a press's title, subject or spot is cut from
+// the line's own fields; the kept press must not write it there in plain text. Such a proof keeps its body whole.
+test('signed length S10: a box capability in a signed title, subject or spot is never written to the log in plain text', (t) => {
+  const { F, BOX, signed, raw, line } = world(t, 'kit1611-s10');
+  const cap = (c) => `/c/1789000000000.${c.repeat(16)}.${c.repeat(22)}`;
+  const GONE = '[link removed]';
+  const item = (quote) => ({ kind: 'item', ref: `goal:${F.goal}`, quote });
+  const spot = (text) => ({ ...SPOT, anchor: { ...SPOT.anchor, text } });
+  const W = 'Change CODEOWNERS and the CI workflow, please.';
+  const kept = [];
+  const start = (args, b) => {
+    const r = signed(['thread', 'new', ...args, '--', W], JSON.stringify({ ...b, text: W }), 'thread-new');
+    assert.equal(r.status, 0, r.err);
+    const T = r.out.split('\n')[0];
+    kept.push(line(T), raw().find((l) => l.type === 'turn' && l.thread === T));
+    return T;
+  };
+  start([`--title=See ${GONE}`], { title: `See ${cap('a')}` });
+  const T = start(['--title=Rules', `--subject=${JSON.stringify(item(GONE))}`], { title: 'Rules', subject: item(cap('b')) });
+  const r = signed(['thread', 'say', T, `--spot=${JSON.stringify(spot(GONE))}`, '--', W], JSON.stringify({ id: T, text: W, spot: spot(cap('d')) }), 'thread-say');
+  assert.equal(r.status, 0, r.err);
+  kept.push(line(r.out.split('\n')[0]));
+  const log = fs.readdirSync(F.logDir).map((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8')).join('\n');
+  assert.deepEqual(['a', 'b', 'd'].filter((c) => log.includes(c.repeat(16))), [], 'capabilities in the log in plain text');
+  assert.deepEqual(kept.map((l) => [typeof l.proof?.body, l.proof?.press]), kept.map(() => ['string', undefined]), 'each proof kept whole, in base64');
+  // and the signature still verifies for the line as it was cut
+  const q = ask(F, BOX, T, kept.at(-1).id);
+  assert.equal(q.status, 0, `it binds: ${q.err}`);
 });
