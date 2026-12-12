@@ -30340,7 +30340,7 @@ function collectMetrics(since, reviewsSince = 0) {
     const w = workerState(id);
     const wait = paneWaiting(id);
     // another account's dialog (kit-1486): its own finding, nothing answers it
-    if (wait?.kind === 'account') add('high', 'other-account', id, `stopped at Claude Code's "This session belongs to another account" dialog: "${wait.line}"`, `nothing answers it (an account choice no agent makes): accounts-tick starts it fresh on its worktree once cswap's active account has settled and has room, within the restart caps (restart-gave-up says when they are spent); otherwise, by hand: worker ${id} --end --reason "<why>", then worker ${id}`);
+    if (wait?.kind === 'account') add('high', 'other-account', id, `stopped at Claude Code's "This session belongs to another account" dialog: "${wait.line}"`, `nothing answers it (an account choice no agent makes): accounts-tick starts it fresh on its worktree once cswap's active account has settled and has room, within the restart caps (restart-gave-up says when they are spent); otherwise, by hand: worker ${id} --end --reason "<why>", then worker ${id}. A box sets CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1, which turns the dialog off, so there it meets only a session started before that`);
     else if (wait) add('high', 'blocked-prompt', id, wait.kind === 'limit' ? `a usage-limit banner in its pane: "${wait.line}"` : `waiting on a prompt in its pane: "${wait.line}"`, `look (tmux select-window -t '${tmuxTarget(id)}') and clear it (supervisor.md §11); a permission prompt a worker should never see means agent_command or its deny rules need a fix, and a folder-trust dialog that agent_trust_command could pre-trust the worktree`);
     // held on purpose, or a launch stopped before it ran (stoppedLaunch), is not stale either.
     // waiting is not stale: an open owner question that blocks the ticket, or the worker's own
@@ -30355,7 +30355,7 @@ function collectMetrics(since, reviewsSince = 0) {
     const who = `plan-${p.feature}`;
     // a planner parked by a drain stopped on purpose: not gone, exited or stale
     if (p.parked) continue;
-    if (p.waiting?.kind === 'account') add('high', 'other-account', who, `stopped at Claude Code's "This session belongs to another account" dialog: "${p.waiting.line}"`, `nothing answers it (an account choice no agent makes): accounts-tick starts it fresh on its worktree once cswap's active account has settled and has room, within the restart caps (restart-gave-up says when they are spent); otherwise, by hand: planner ${p.feature} --end --reason "<why>", then planner ${p.feature}`);
+    if (p.waiting?.kind === 'account') add('high', 'other-account', who, `stopped at Claude Code's "This session belongs to another account" dialog: "${p.waiting.line}"`, `nothing answers it (an account choice no agent makes): accounts-tick starts it fresh on its worktree once cswap's active account has settled and has room, within the restart caps (restart-gave-up says when they are spent); otherwise, by hand: planner ${p.feature} --end --reason "<why>", then planner ${p.feature}. A box sets CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1, which turns the dialog off, so there it meets only a session started before that`);
     else if (p.waiting) add('high', 'blocked-prompt', who, p.waiting.kind === 'limit' ? `a usage-limit banner in its pane: "${p.waiting.line}"` : `waiting on a prompt in its pane: "${p.waiting.line}"`, `look (tmux select-window -t '${tmuxTarget(who)}') and clear it (supervisor.md §11); a folder-trust dialog means agent_trust_command could pre-trust the worktree`);
     const down = plannerDown(p)?.kind;
     if (down === 'agent-exited') add('high', 'agent-exited', who, p.problem.replace(/; resume it first$/, ''), `resume it: planner ${p.feature} --resume (supervisor.md §11)`);
@@ -46559,7 +46559,9 @@ function tmuxWindowList(session, format = '#W') {
   return r.ok ? r.out.split('\n').filter(Boolean) : r.none ? [] : null;
 }
 // Environment variables that mark a process as inside one running agent session (Claude Code's).
-const SESSION_MARKERS = /^(CLAUDECODE|CLAUDE_CODE_[A-Z0-9_]+|CLAUDE_PID)$/;
+// CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG is no marker but a setting every session should keep: the box
+// sets it so an account switch (cswap) stops no session at "This session belongs to another account".
+const SESSION_MARKERS = /^(CLAUDECODE|CLAUDE_CODE_(?!DISABLE_ACCOUNT_DIALOG$)[A-Z0-9_]+|CLAUDE_PID)$/;
 // `env -u` for the session markers this process or the tmux server carries; empty when there are none.
 function sessionMarkerPrefix(session = tmuxSession()) {
   const markers = [...new Set([...Object.keys(process.env), ...(sh('tmux', ['show-environment', '-g']) ?? '').split('\n'), ...(sh('tmux', ['show-environment', '-t', `=${session}`]) ?? '').split('\n')].map((l) => l.replace(/^-/, '').split('=')[0]).filter((k) => SESSION_MARKERS.test(k)))].sort();
