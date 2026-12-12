@@ -61379,11 +61379,12 @@ function pendingOpen(ts, thread, objects = null) {
   }
   return mine;
 }
-// The responder's guard: since its own last turn in the thread (or ever, with none) the supervisor
-// has written, and the owner has said nothing after that. A reply then would answer what the
-// supervisor already answered (both backstop cases of the spine's Failure modes). Never while its
-// own promise there is open (pendingOpen): the follow-up it owes is its to write. After the
-// supervisor's own question (thread ask) only owner words routed to the responder lift it: the
+// The responder's guard: since its own last turn in the thread (or ever, with none) the supervisor has
+// written, and the owner has said nothing it answers after that (kit-1527: once the supervisor answered
+// a turn routed to it, words routed elsewhere don't count; with none routed to it, any do). A reply then
+// would answer what the supervisor already answered (both backstop cases of the spine's Failure modes).
+// Never while its own promise there is open (pendingOpen): the follow-up it owes is its to write. After
+// the supervisor's own question (thread ask) only owner words routed to the responder lift it: the
 // owner's answer to that question is the supervisor's (final-3b F2).
 function supervisorAnswered(threadId, objects = readLog().objects, writer = 'responder') {
   const ts = logTurns(threadId, objects);
@@ -61392,7 +61393,12 @@ function supervisorAnswered(threadId, objects = readLog().objects, writer = 'res
   const sup = ts.filter((u) => u.created_by === 'supervisor' && !isSessionNotice(u)).pop();
   // an owner turn since, routed to this writer (kit-109: a session's by routed_session)
   const toMe = (u) => (writer === 'responder' ? u.routed_to === 'responder' : u.routed_to === 'session' && u.routed_session === writer);
-  return !!sup && sup.created_at > mine && !ts.some((u) => u.created_by === 'owner' && u.created_at > sup.created_at && (!sup.question || toMe(u)));
+  if (!sup || sup.created_at <= mine) return false;
+  // kit-1527: when the supervisor answered an owner turn routed to this writer, only owner words this
+  // writer answers (answersTurn) lift it, so its late reply to that turn needs --anyway; with none
+  // routed to it before the supervisor's answer, any owner words since do (kit-103 R6c)
+  const hadMine = ts.some((u) => u.created_by === 'owner' && u.created_at > mine && u.created_at <= sup.created_at && toMe(u));
+  return !ts.some((u) => u.created_by === 'owner' && u.created_at > sup.created_at && (sup.question ? toMe(u) : !hadMine || answersTurn(u, writer)));
 }
 // A turn's first n characters on one line, for a terminal: control characters and runs of
 // whitespace as one space, … when cut.
@@ -61424,8 +61430,8 @@ function turnsByThread(objects) {
 }
 // Whether the responder can take a turn now, from tmux alone: { problem } (the fleet's session or
 // its window missing, its pane exited or at a shell; session says whether the fleet's session is
-// up), { stuck: line } (a blocked-prompt pattern, or a menu or dialog the kit reads, which would
-// hold a typed line), or { target } (an agent, asking nothing).
+// up), { stuck: line } (a blocked-prompt pattern with no input box under it, or a menu or dialog the
+// kit reads, which would hold a typed line), or { target } (an agent, asking nothing).
 function responderHealth() {
   const w = responderWindow();
   // a lookup that failed is unknown: no problem, so no responder-down and no relaunch
@@ -61435,8 +61441,13 @@ function responderHealth() {
   const { target, problem, unknown } = resolvePane(w.target);
   if (unknown) return { unknown: problem, session: true };
   if (problem) return { problem, session: true };
+  // a prompt line with the agent's input box under it is the pane's content (an owner's typed turn,
+  // the agent's own words), never a dialog: a dialog stands in place of the input box (kit-1527)
   const waits = paneWaitingIn(RESPONDER_NAME);
-  if (waits) return { stuck: waits.line, target, session: true };
+  const tail = paneTails.get(RESPONDER_NAME) ?? [];
+  const hit = waits?.kind === 'prompt' ? tail.findLastIndex((l) => l.slice(0, 200) === waits.line) : -1;
+  const boxUnder = hit >= 0 && tail.some((l, i) => i > hit && PANE_INPUT.test(l) && inputBoxAt(tail, i) !== null);
+  if (waits && !boxUnder) return { stuck: waits.line, target, session: true };
   const asking = paneAsking(target);
   if (asking) {
     const lines = String(asking.kind === 'menu' ? asking.question ?? '' : asking.text ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
@@ -61445,11 +61456,14 @@ function responderHealth() {
   return { target, session: true };
 }
 // Idle: no owner turn routed to it and typed is still owed, and its own newest turn (any thread)
-// is not a pending one under RESPONDER_PENDING_MS old. Turns queued for it never make it busy.
+// is not a pending one under RESPONDER_PENDING_MS old whose promise is still open (pendingOpen).
+// Turns queued for it never make it busy.
 function responderIdle(objects, now = Date.now(), byThread = turnsByThread(objects)) {
   for (const [id, ts] of byThread) if (owedIn(ts, objects.get(id)).some((u) => u.routed_to === 'responder' && u.delivered === 'typed')) return false;
   const mine = [...byThread.values()].flat().filter((u) => u.created_by === 'responder').sort(byTime).pop();
-  return !(mine?.pending === true && now - Date.parse(mine.created_at) < RESPONDER_PENDING_MS);
+  if (mine?.pending !== true || now - Date.parse(mine.created_at) >= RESPONDER_PENDING_MS) return true;
+  // a promise its thread's resolve or a supervisor turn settled since keeps it busy no longer (kit-1527)
+  return pendingOpen(byThread.get(mine.thread) ?? [], objects.get(mine.thread), objects)?.id !== mine.id;
 }
 // The responder's overdue turns, per open thread: an owner turn routed to it, still owed, older
 // than RESPONDER_OVERDUE_MS; or its open promise (pendingOpen) older than RESPONDER_PENDING_MS.
