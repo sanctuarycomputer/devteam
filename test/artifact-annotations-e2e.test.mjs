@@ -393,8 +393,8 @@ test('artifact annotations, end to end', { skip: canDrive ? false : 'needs Chrom
   const idOfKey = (key) => notes[key].id;
   const cardUp = (key) => `TL.open === ${J(idOfKey(key))} && !document.getElementById('tl-card').hidden`;
   // the middle of the element sel finds, as the pointer will meet it: brought into view first (scroll: false for a
-  // guarded control, which a scroll would unsettle), and what the page shows at that point named
-  const rectOf = (V, sel, scroll = true) => V.p.ev(`(() => { const e = document.querySelector(${J(sel)}); if (!e) return null; if (${scroll}) e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, hit = document.elementFromPoint(x, y); return { x, y, on: !!hit && e.contains(hit), hit: hit ? hit.id || hit.className || hit.tagName : null }; })()`);
+  // guarded control, which a scroll would unsettle), and what the page shows at that point named (toast: it is a toast)
+  const rectOf = (V, sel, scroll = true) => V.p.ev(`(() => { const e = document.querySelector(${J(sel)}); if (!e) return null; if (${scroll}) e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, hit = document.elementFromPoint(x, y); return { x, y, on: !!hit && e.contains(hit), hit: hit ? hit.id || hit.className || hit.tagName : null, toast: !!hit && !!hit.closest('#toasts') }; })()`);
   // a real press on the first element sel finds (what: the click target's id or tag, as the harness names it); a guarded
   // control (Resolve) is pressed only once avStep.ready says it has sat still, found again by sel on every try
   // each try: the control found again, (guarded) settled, its box the same on four reads running (a picture arriving late
@@ -409,8 +409,17 @@ test('artifact annotations, end to end', { skip: canDrive ? false : 'needs Chrom
       if (guard) await V.soon(guard, `setup: ${sel} settled under the press guard`);
       await V.soon(`(() => { const e = document.querySelector(${J(sel)}); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(), s = window.__still; window.__still = s && s.k === k ? { k, n: s.n + 1 } : { k, n: 0 }; return window.__still.n >= 4; })()`, `setup: ${sel} at rest`);
       await V.p.ev(FRAMES);
-      const at = await rectOf(V, sel, false);
+      let at = await rectOf(V, sel, false);
       assert.ok(at, `setup: ${sel} has a box to press`);
+      // a toast over the point (Resolve's "Thread resolved", bottom centre for 4 s, lies over the thread card's Send) is
+      // waited out, as the owner sees it go, and the point found again: never a press through it
+      if (!at.on && at.toast) {
+        t.diagnostic(`press ${sel}: a toast (${at.hit}) lies over it; waiting for it to go`);
+        await V.soon("!document.querySelector('#toasts .toast')", `setup: the toast over ${sel} (${at.hit}) went`);
+        await V.p.ev(FRAMES);
+        at = await rectOf(V, sel, false);
+        assert.ok(at, `setup: ${sel} has a box to press once the toast went`);
+      }
       assert.ok(at.on, `setup: the point at ${sel} (${at.x},${at.y}) is covered by ${at.hit}`);
       try { await V.press(at.x, at.y, what); } catch (e) { why = e.message; t.diagnostic(`press ${sel}: ${why}`); continue; }
       if (!until || await V.settle(until, 3000)) return;

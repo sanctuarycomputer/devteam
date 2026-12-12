@@ -14245,6 +14245,8 @@ function cmdMerge() {
     try {
       for (const [name, spec] of gates.filter(applies).filter(([n]) => !coveredNow.has(n))) {
         const cmd = typeof spec === 'string' ? spec : spec.cmd;
+        // the graph a validate gate reads, before and after it and outside its ms
+        const graph0 = graphGate(spec) ? graphState(graphScope(!plan && !chore ? id : null, false)) : undefined;
         const started = Date.now();
         const gp = gentlePlan();
         let ok = true;
@@ -14256,6 +14258,7 @@ function cmdMerge() {
         const ran = gentleFields(gp);
         const tests = typeof spec === 'object' && spec.junit ? readJunit(path.join(wt, spec.junit)) : [];
         const ms = Date.now() - started;
+        Object.assign(ran, graphField(graph0));
         // A ratchet gate that fails here and also fails at the merge base is pre-existing debt, not
         // this PR's: it passes with a warning (quality.md §2, modes), and its line says so, so the
         // gate's fail rate counts only failures that were the PR's.
@@ -14283,11 +14286,13 @@ function cmdMerge() {
     const wt = detachedWorktree(sha, `gate-add-${slug(branch)}`, R);
     try {
       for (const [name, spec] of gateAdds) {
+        const graph0 = graphGate(spec) ? graphState(graphScope(null, false)) : undefined;
         const started = Date.now();
         const gp = gentlePlan();
         let ok = true;
         try { execFileSync(...gentleArgv(gp, 'sh', ['-c', typeof spec === 'string' ? spec : spec.cmd]), { cwd: wt, stdio: 'inherit', env: gateEnv(null, R) }); } catch { ok = false; }
-        appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, sha, tests_total: 0, tests: [], preexisting: !ok && spec.mode === 'ratchet' ? true : undefined, ...gentleFields(gp) }, 'supervisor');
+        const ms = Date.now() - started;
+        appendLog({ type: 'gate', gate: name, ok, ms, sha, tests_total: 0, tests: [], preexisting: !ok && spec.mode === 'ratchet' ? true : undefined, ...gentleFields(gp), ...graphField(graph0) }, 'supervisor');
         if (!ok && spec.mode !== 'ratchet') fails.push(`the gate ${name} this PR adds fails at ${sha.slice(0, 12)}: fix it, or add it with "mode": "ratchet", since a failing gate would refuse every merge after it`);
       }
     } finally {
@@ -28907,6 +28912,98 @@ function readJunit(file) {
 const keepTests = (tests) => [...tests.filter((t) => t.failed).slice(0, 30), ...tests.filter((t) => !t.failed).sort((a, b) => b.ms - a.ms).slice(0, 10)];
 
 const GATE_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+// The kit's own graph gate (a command that runs devteam.mjs validate) judges more than its commit: it
+// reads the shared ticket graph (tickets, their touches and D4 overlaps, features, goals, questions,
+// which are merged) from the log, home's main and the repo links' mains, and judges D4 for the ticket
+// it is scoped to. A supervisor adding a ticket with broad touches can fail it at one commit, and
+// narrowing them pass it again at the same one: a real change, not a flake. Such a gate's line
+// carries graph, a hash of that state, and a fail then pass counts as flaky only when both were the
+// same.
+const GRAPH_GATE = /(?:^|[\s/'"])devteam\.mjs['"]?\s+validate(?:[\s'";&|)]|$)/;
+// The shell text without its comments: a # that starts a word outside quotes, to the line's end,
+// runs nothing, so names no command; one inside quotes is text.
+function shellCode(s) {
+  let o = '', q = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) { o += c; if (c === '\\' && q === '"' && i + 1 < s.length) o += s[++i]; else if (c === q) q = null; continue; }
+    if (c === '\\' && i + 1 < s.length) { o += c + s[++i]; continue; }
+    if (c === "'" || c === '"') { q = c; o += c; continue; }
+    if (c === '#' && (i === 0 || /[\s;&|()]/.test(s[i - 1]))) { while (i + 1 < s.length && s[i + 1] !== '\n') i++; continue; }
+    o += c;
+  }
+  return o;
+}
+const graphGate = (cmd) => GRAPH_GATE.test(shellCode(Array.isArray(cmd) ? cmd.join(' ') : gateCmd(cmd) ?? ''));
+// A gate run by name (gate <name>, test-proof --gate): classed by its settings entry in the repo it
+// runs for when it has one (metrics classes its lines by that entry too), else by the command run.
+const graphGateRun = (name, cmd, R) => { const spec = isObj(R?.settings?.gates) ? ownEntry(R.settings.gates, name) : undefined; return spec !== undefined ? graphGate(spec) : graphGate(cmd); };
+// The ticket validate's D4 is scoped to in a gate (validate's own rule: DEVTEAM_GATE_TICKET, else the
+// session's ticket): ticket is the one the gate's env names; here, whether the gate runs in this
+// checkout (a detached worktree has no ticket branch, so only DEVTEAM_TICKET could name one there).
+function graphScope(ticket, here) {
+  if (ticket) return ticket;
+  if (process.env.DEVTEAM_GATE_TICKET) return process.env.DEVTEAM_GATE_TICKET;
+  try { return (here ? currentTicketId() : process.env.DEVTEAM_TICKET) || null; } catch { return null; }
+}
+// A repo's main commit read fresh from git (no cache: main may move while a gate runs), else null.
+const freshMain = (root, branch) => { for (const r of [`origin/${branch}`, branch]) { const x = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${r}^{commit}`], { cwd: root, encoding: 'utf8' }); if (x.status === 0 && x.stdout.trim()) return x.stdout.trim(); } return null; };
+// What a graph read rests on, cheap to read: home's main and each readable repo link's main, the scope,
+// and every log file's name, size and mtime (run/log and project/log). Equal means a fold would read
+// the same lines at the same mains (as logKey, with no cache of the process touched).
+function graphKey(scope) {
+  const S = loadSettings();
+  const mains = [['home', freshMain(mainRoot, S.main_branch)]];
+  for (const name of Object.keys(isObj(S.links) ? S.links : {}).sort()) {
+    let sha = null;
+    try { if (repoReadable(name)) { const R = repo(name); sha = freshMain(R.root, R.settings.main_branch); } } catch { sha = null; }
+    mains.push([name, sha]);
+  }
+  const files = [];
+  for (const [tag, d] of [['run', liveLogDir()], ['project', durableLogDir()]]) {
+    let names = [];
+    try { names = fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).sort(); } catch {}
+    for (const f of names) { try { const st = fs.statSync(path.join(d, f)); files.push(`${tag}/${f} ${st.size} ${st.mtimeMs}`); } catch {} }
+  }
+  return JSON.stringify([mains, scope ?? null, files]);
+}
+// The graph a validate run reads, as a hash: the mains and scope of graphKey, and the folded
+// tickets, features, goals, questions and merge-word acts. A fold of its own, so no cache this
+// process holds is touched. null when it can't be read.
+function graphState(scope) {
+  try {
+    const key = graphKey(scope);
+    const [mains] = JSON.parse(key);
+    const L = foldLog();
+    const of = (t) => L.byType.get(t) ?? [];
+    const hash = sha256(JSON.stringify([mains, scope ?? null, of('ticket'), of('feature'), of('goal'), of('question'), of('act').filter((a) => a.class === 'merge-word')])).slice(0, 16);
+    return { key, hash, scope };
+  } catch {
+    return null;
+  }
+}
+// A graph gate's line field, from the state read before it ran and again after: the same, that is
+// the graph it read; else (it changed while the gate ran, or couldn't be read) none, which metrics
+// reads as unknown, never a flip. Any other gate: nothing. The after read folds again only when the
+// key moved. Both reads stay outside the run's ms.
+const graphField = (before) => {
+  if (!before) return {};
+  let key = null;
+  try { key = graphKey(before.scope); } catch { key = null; }
+  if (key !== null && key === before.key) return { graph: before.hash };
+  return graphState(before.scope)?.hash === before.hash ? { graph: before.hash } : {};
+};
+// How the settings class each gate, by repo and name ("home\0devteam", "<link>\0test"): true when
+// that repo's entry runs validate. A line is a graph gate's by its own repo's entry; a name its repo's
+// settings don't hold, by whether that repo's lines of it carry graph.
+function graphGateNames() {
+  const S = loadSettings();
+  const names = new Map();
+  const add = (repoName, gates) => { for (const [n, spec] of Object.entries(isObj(gates) ? gates : {})) names.set(`${repoName}\0${n}`, graphGate(spec)); };
+  add('home', S.gates);
+  for (const [l, link] of Object.entries(isObj(S.links) ? S.links : {})) if (isObj(link)) add(l, link.gates);
+  return names;
+}
 const LOAD_FAIL_MIN_RUNS = 10;
 // and at least this many high-load failures (one red in ten against none is chance, not load)
 const LOAD_FAIL_MIN_FAILED = 3;
@@ -28935,17 +29032,30 @@ function loadVsFailure(runs) {
   if (o.high.runs && o.low.runs && o.low.failed) o.ratio = +((o.high.failed / o.high.runs) / (o.low.failed / o.low.runs)).toFixed(2);
   return o;
 }
-function gateStats(runs) {
+function gateStats(runs, graphNames = new Map()) {
   runs = runs.filter((r) => GATE_NAME.test(r.gate ?? ''));
   const byGate = new Map();
   for (const r of runs) (byGate.get(r.gate) ?? byGate.set(r.gate, []).get(r.gate)).push(r);
   const gates = [];
   const flakyGates = [];
   for (const [g, rs] of byGate) {
+    // a graph gate's runs flip only at the same commit and the same graph; one with no graph is unknown.
+    // Each line is classed by its own repo (absent: home): that repo's settings entry of the name
+    // first, else whether that repo's lines of it carry graph. A plain gate of the same name in
+    // another repo keeps its lines, grouped by commit alone.
+    const carries = new Set(rs.filter((r) => r.graph !== undefined).map((r) => r.repo ?? 'home'));
+    const graphLine = (r) => { const k = `${r.repo ?? 'home'}\0${g}`; return graphNames.has(k) ? graphNames.get(k) : carries.has(r.repo ?? 'home'); };
     const bySha = new Map();
-    for (const r of rs.filter((x) => !x.dirty)) (bySha.get(r.sha) ?? bySha.set(r.sha, []).get(r.sha)).push(r);
+    for (const r of rs.filter((x) => !x.dirty)) {
+      const gl = graphLine(r);
+      if (gl && typeof r.graph !== 'string') continue;
+      const k = gl ? `${r.sha}\0graph\0${r.graph}` : r.sha;
+      (bySha.get(k) ?? bySha.set(k, []).get(k)).push(r);
+    }
     const flips = [...bySha.values()].filter((x) => x.some((r) => r.ok) && x.some((r) => !r.ok));
-    if (flips.length) flakyGates.push({ gate: g, commits: flips.length, last_flip: flips.flat().map((r) => r.created_at).sort().pop() ?? null });
+    // graph: true when a flip is a graph gate's (at the same commit and the same graph)
+    const graphFlip = flips.some((x) => graphLine(x[0]));
+    if (flips.length) flakyGates.push({ gate: g, commits: flips.length, last_flip: flips.flat().map((r) => r.created_at).sort().pop() ?? null, ...(graphFlip ? { graph: true } : {}) });
     gates.push({ gate: g, runs: rs.length, fail_rate: +(rs.filter((r) => !r.ok && !r.preexisting).length / rs.length).toFixed(2), preexisting_fails: rs.filter((r) => r.preexisting).length, median_seconds: +(median(rs.map((r) => r.ms)) / 1000).toFixed(1), max_seconds: +(Math.max(...rs.map((r) => r.ms)) / 1000).toFixed(1) });
   }
   const flakyTests = new Map();
@@ -30230,7 +30340,7 @@ function collectMetrics(since, reviewsSince = 0) {
 
   const reviews = reviewStats(reviewsSince);
   const approvals = approvalStats(since, ts);
-  const gates = gateStats(logObjects('gate').filter((g) => Date.parse(g.created_at) >= since));
+  const gates = gateStats(logObjects('gate').filter((g) => Date.parse(g.created_at) >= since), graphGateNames());
   const round = (o) => Object.fromEntries(Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, +v.toFixed(2)]));
   const m = {
     since: since ? new Date(since).toISOString() : null,
@@ -30442,7 +30552,8 @@ function collectMetrics(since, reviewsSince = 0) {
   // A flake is a finding while it's recent: one that hasn't flipped for a week was fixed or
   // explained, and its history stays in gates.flaky_gates without raising it again every day.
   const flakyRecent = (at) => !!at && now - Date.parse(at) < 7 * 24 * 3600000;
-  for (const g of gates.flaky_gates.filter((x) => flakyRecent(x.last_flip))) add('high', 'flaky-gate', g.gate, `failed then passed at the same commit ${g.commits} time(s), last ${g.last_flip.slice(0, 10)}`, 'find the flaky tests (run with --junit) and fix or quarantine them');
+  // a graph gate's flip is at the same commit and the same graph: validate itself gave two answers
+  for (const g of gates.flaky_gates.filter((x) => flakyRecent(x.last_flip))) add('high', 'flaky-gate', g.gate, `failed then passed at the same commit${g.graph ? ' and graph' : ''} ${g.commits} time(s), last ${g.last_flip.slice(0, 10)}`, g.graph ? 'validate gave two answers for one commit and one graph: run it again there, and report what differs to the kit' : 'find the flaky tests (run with --junit) and fix or quarantine them');
   // Gates that fail more under load (owner, 2026-12-03): enough runs on both sides, and the high-load
   // rate at least twice the low one and ten points above it.
   // Compared in whole numbers from the counts (0.15 - 0.05 is under 0.1 in floating point).
@@ -47230,6 +47341,8 @@ function cmdGate() {
   // A gate's name is a short word (test, lint, model-size): a stray shell expansion once recorded
   // node's help text as hundreds of "gates".
   if (!GATE_NAME.test(name)) die(`gate name "${name.slice(0, 60)}" must be a short lowercase word or words joined by hyphens (test, lint, model-size)`);
+  // a command run through sh -c names validate inside its one string, which graphGate reads too
+  const graph0 = graphGateRun(name, rest, cwdRepo() ?? repo('home')) ? graphState(graphScope(null, true)) : undefined;
   const started = Date.now();
   const gp = gentlePlan();
   const argv = gentleFlags(gp, rest);
@@ -47241,8 +47354,10 @@ function cmdGate() {
   }
   const ran = gentleFields(gp, argv !== rest);
   const tests = readJunit(flagStr('junit'));
-  appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, ...repoField(cwdRepo()), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, dirty: cwdGit(['status', '--porcelain']) ? true : undefined, tests_total: tests.length, tests: keepTests(tests), ...ran });
-  process.stderr.write(`devteam: gate ${name} ${ok ? 'passed' : 'FAILED'} in ${((Date.now() - started) / 1000).toFixed(1)}s\n`);
+  const ms = Date.now() - started;
+  Object.assign(ran, graphField(graph0));
+  appendLog({ type: 'gate', gate: name, ok, ms, ...repoField(cwdRepo()), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, dirty: cwdGit(['status', '--porcelain']) ? true : undefined, tests_total: tests.length, tests: keepTests(tests), ...ran });
+  process.stderr.write(`devteam: gate ${name} ${ok ? 'passed' : 'FAILED'} in ${(ms / 1000).toFixed(1)}s\n`);
   process.exit(ok ? 0 : 1);
 }
 
@@ -47412,6 +47527,7 @@ function cmdTestProof() {
   const tree = cwdGit(['rev-parse', 'HEAD^{tree}']);
   const diff = dirtyHash(ctx.codeExclude);
   const by = logWriter();
+  const graph0 = graphGateRun(gateName, argv, ctx.codeR) ? graphState(graphScope(asGate ? id : null, true)) : undefined;
   const started = new Date();
   const chunks = [];
   return new Promise((resolve) => {
@@ -47433,7 +47549,7 @@ function cmdTestProof() {
         node: process.version, started: started.toISOString(), ended: ended.toISOString(), exit_code: exit, ...(signal ? { signal } : {}),
         counts, output: `${base}.tap`, output_sha256: sha256(output), output_bytes: output.length, by,
       };
-      const line = appendLog({ type: 'gate', gate: gateName, ok: exit === 0, ms: ended - started, ...repoField(ctx.codeR), sha, dirty: dirty || undefined, tests_total: counts.tests, tests: [], proof: proofHash(record), proof_cmd: proofRunKey(argv, cwd), proof_passed: proofResult(exit, counts) === 'passed', ...gentleFields(gp, !asGate && argv !== rest) }, by);
+      const line = appendLog({ type: 'gate', gate: gateName, ok: exit === 0, ms: ended - started, ...repoField(ctx.codeR), sha, dirty: dirty || undefined, tests_total: counts.tests, tests: [], proof: proofHash(record), proof_cmd: proofRunKey(argv, cwd), proof_passed: proofResult(exit, counts) === 'passed', ...gentleFields(gp, !asGate && argv !== rest), ...graphField(graph0) }, by);
       record.log = line.id;
       const abs = path.join(ctx.writeRoot, ctx.dir);
       fs.mkdirSync(abs, { recursive: true });
@@ -47622,12 +47738,13 @@ function gateAll() {
   const rows = [];
   for (const [name, spec] of gates) {
     const cmd = typeof spec === 'string' ? spec : spec.cmd;
+    const graph0 = graphGate(spec) ? graphState(graphScope(null, true)) : undefined;
     const started = Date.now();
     const gp = gentlePlan();
     let ok = true;
     try { execFileSync(...gentleArgv(gp, 'sh', ['-c', cmd]), { stdio: ['ignore', 'ignore', 'inherit'], env: gateEnv(null, R) }); } catch { ok = false; }
     const ms = Date.now() - started;
-    appendLog({ type: 'gate', gate: name, ok, ms, ...repoField(R), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, tests_total: 0, tests: [], ...gentleFields(gp) });
+    appendLog({ type: 'gate', gate: name, ok, ms, ...repoField(R), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, tests_total: 0, tests: [], ...gentleFields(gp), ...graphField(graph0) });
     rows.push({ name, ok, ms, mode: spec.mode ?? 'enforced' });
     out(`${ok ? 'pass' : 'FAIL'}  ${name.padEnd(20)} ${(ms / 1000).toFixed(1)}s  ${spec.mode ?? 'enforced'}`);
   }
