@@ -1,4 +1,4 @@
-// kit-1209: test/artifact-notes-viewer.cards.test.mjs's world and shared code, for its files (test/artifact-notes-viewer.cards.test.mjs, test/artifact-notes-viewer.cards.a23.test.mjs, test/artifact-notes-viewer.cards.showme.test.mjs, test/artifact-notes-viewer.cards.picture.test.mjs).
+// kit-1209: test/artifact-notes-viewer.cards.test.mjs's world and shared code, for its files (test/artifact-notes-viewer.cards.test.mjs, test/artifact-notes-viewer.cards.armed.test.mjs, test/artifact-notes-viewer.cards.a23.test.mjs, test/artifact-notes-viewer.cards.showme.test.mjs, test/artifact-notes-viewer.cards.picture.test.mjs).
 // Moved from that file byte for byte but for the edits tools/build-layout.json lists: the module code a block or two files name (exported), the setup its parts share (one function per block), and each setup let a block assigns and a part reads, hoisted.
 import assert from 'node:assert/strict';
 import { J } from '../fixtures/artifact-viewer/harness.mjs';
