@@ -138,6 +138,11 @@ test('A4: the extra answers: a past run-out, an unknown reason, and the contract
   const ends = (state, s) => { const w = view(answer(state)).lead.words; assert.ok(w.endsWith(` ${s}`), `${state}: ${w}`); };
   ends('why-unknown', CLAUDE_WHY_OTHER);
   ends('top-step-lasts', "Claude capacity doesn't limit it.");
+  // the machine's last prune, beside the disk figure and in its panel
+  const rc = view(answer('top-step-lasts'));
+  assert.match(rc.tiles[2].sub, / · reclaimable: 41 GB, 3 processes$/);
+  assert.ok(rc.panels.disk.tables[0].rows.some((r) => r[0] === 'Reclaimable (machine prune)' && r[1] === '41 GB, 3 processes'), JSON.stringify(rc.panels.disk.tables[0].rows));
+  assert.ok(!JSON.stringify(view(answer('normal')).tiles).includes('reclaimable'), 'no prune: no words');
   ends('no-claude-use', CLAUDE_WHY['no-claude-use']);
   ends('none-by-workers', CLAUDE_WHY['none-by-workers']);
   ends('no-projection', CLAUDE_WHY['no-projection']);

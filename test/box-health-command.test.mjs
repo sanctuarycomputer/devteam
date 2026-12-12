@@ -110,6 +110,11 @@ test('H1: every fixture state prints one line a section it has, in order, and no
   }
 });
 
+test('H1b: box says what the machine\'s last prune could free', async () => {
+  const box = (await health('top-step-lasts')).find((l) => l.startsWith('box: '));
+  assert.match(box, /; reclaimable: 41 GB, 3 processes \(machine prune\)$/);
+});
+
 test('H2: normal, laptop and just-restarted print these lines exactly', async () => {
   assert.deepEqual(await health('normal'), [
     'room: 7 more workers, held by memory (memory 7, CPU 9, Claude 12); 11 tickets ready, 7 can start now',

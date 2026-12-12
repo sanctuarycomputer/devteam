@@ -508,3 +508,21 @@ test('B9: with gh stuck past its kill, no second of its kind starts while it is 
   assert.equal(s.spawned.length, 3, 'once it ends, the next of its kind starts');
   assert.equal(s.box().github.left, 3120);
 });
+
+test('B10: reclaim is the machine\'s last prune (machine prune), read each tick, only while under 48 hours old and whole', async () => {
+  const file = path.join(scratch, 'nowhere', '.devteam', 'prune-20002.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  try {
+    const s = stateStarted();
+    assert.equal(s.box().reclaim, undefined, 'no prune yet: left out');
+    fs.writeFileSync(file, JSON.stringify({ v: 1, at: iso(T0 - 5 * 3600000), reclaimable_bytes: 41e9, reclaimable_processes: 3, needs: [] }));
+    assert.deepEqual(s.box().reclaim, { bytes: 41e9, processes: 3, at: iso(T0 - 5 * 3600000) });
+    assert.equal(boxHealthProblem(whole(s.box())), null, 'box-health@1 takes it');
+    for (const bad of [{ at: iso(T0 - 49 * 3600000) }, { reclaimable_bytes: -1 }, { reclaimable_processes: 1.5 }, { at: 'soon' }]) {
+      fs.writeFileSync(file, JSON.stringify({ v: 1, at: iso(T0 - 3600000), reclaimable_bytes: 1e9, reclaimable_processes: 0, ...bad }));
+      assert.equal(s.box().reclaim, undefined, JSON.stringify(bad));
+    }
+    fs.writeFileSync(file, 'not json');
+    assert.equal(s.box().reclaim, undefined, 'a file that does not parse says nothing');
+  } finally { fs.rmSync(path.dirname(file), { recursive: true, force: true }); }
+});

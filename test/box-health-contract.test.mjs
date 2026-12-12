@@ -376,7 +376,7 @@ test('C16 the comment above each check states every field, in its own object’s
     ['pool.strays[]', '`strays`', '`what_if`'], ['pool.what_if', '`what_if`', '`tokens`    `state`'], ['pool.what_if.steps[]', '`steps` (', '`memory_full_at`'],
     ...['pool.allocated[].tokens', 'pool.recent[].tokens'].flatMap((p) => [[p, '`tokens`    `state`', '`claude`    '], [`${p}.points[]`, '`points`* (ten-minute', '`claude`    ']]),
     ['claude', '`claude`    ', '`box`  '], ['claude.accounts[]', '`accounts`*, at', '`rate` ('], ['claude.points[]', '`points` (measured', '`projection`:'], ['claude.projection', '`projection`:', '`park`:'], ['claude.projection.points[]', '`points` (measured', '`projection`:'],
-    ['claude.park[]', '`park`:', '`box`  '], ['claude.park[].goals[]', '`goals`* (', '`box`  '], ['box', '`box`  ', '// `port`'], ['box.github', '`github` (', '// `port`'],
+    ['claude.park[]', '`park`:', '`box`  '], ['claude.park[].goals[]', '`goals`* (', '`box`  '], ['box', '`box`  ', '// `port`'], ['box.github', '`github` (', '// `port`'], ['box.reclaim', '`reclaim` (', '// `port`'],
   ];
   const POOL = [['', '// pool@1,', '// pool@1 ends'], ['goals[]', '`goals`   ', '`workers`  '], ['workers[]', '`workers`  ', '`recent`  '], ['recent[]', '`recent`  ', '`other`  '], ['other', '`other`  ', '`tokens`    `state`'],
     ...['workers[].tokens', 'recent[].tokens'].flatMap((p) => [[p, '`tokens`    `state`', '// `usd_hour` and'], [`${p}.points[]`, '`points` (ten-minute', '// `usd_hour` and']])];
@@ -466,7 +466,7 @@ test('C20 every field refuses what is just outside its kind, and takes what is j
     [/^claude\.park\[\]\.goals\[\]\.title$/, 'title'], [/^box\.(kit|latest)$/, 'text'], [/^now\.cpu\.host_cores\[\]$/, 'share'], [/recent\[\]\.why$/, 'ended'], [/^now$|^pool$/, null],
   ];
   const NAMES = Object.fromEntries(Object.entries({
-    count: 'used max available swap_used swap_max free total inodes_free inodes mem swap disk room starts claude ready workers planners cap rss n new cached reviews_new oldest_s most_that_lasts measured now memory_full_at cpu_full_at oom_kills left limit new_hour reviews_new_hour',
+    count: 'used max available swap_used swap_max free total inodes_free inodes mem swap disk room starts claude ready workers planners cap rss n new cached reviews_new oldest_s most_that_lasts measured now memory_full_at cpu_full_at oom_kills left limit new_hour reviews_new_hour bytes processes',
     hour: 'window_s', whole: 'priority', amount: 'cpu load per_hour rate safe_rate', signed: 'bytes_per_hour', percent: 'some10 some60 full60 week_left five_left', share: 'throttled share', ceiling: 'ceiling', hours: 'rate_hours',
     time: 'at since disk_at left_at runs_out_at paused_until week_resets_at five_resets_at next_reset_at started_at resets_at hour_end', text: 'name project phase fleet id', title: 'title', label: 'label', word: 'status', port: 'port',
     price: 'usd_hour reviews_usd_hour', bool: 'agent active lasts enough', yes: 'shared', one: 'v', goal: 'goal', reason: 'reason', state: 'state', binds: 'binds', host: 'load_scope', strayKind: 'kind',

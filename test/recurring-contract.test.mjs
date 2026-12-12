@@ -369,7 +369,7 @@ const DASHBOARD_SHAPE = closed({
       signals: { type: 'array', items: closed({ kind: { enum: SIGNALS }, since: time, text: str, may: str, evidence: { type: 'array', minItems: 1, items: { type: 'string', pattern: '^o-' } } }) },
     }),
   },
-  builtin: { type: 'array', items: closed({ name: { enum: ['retro', 'research', 'kit-sync', 'sensors'] }, every: str, last_at: { type: ['string', 'null'], pattern: ISO }, next_at: { type: ['string', 'null'], pattern: ISO }, next_due: { type: ['string', 'null'], pattern: ISO }, state: { enum: ['ok', 'due', 'overdue', null] }, overdue_days: { type: ['integer', 'null'], minimum: 0 }, note: { type: 'string', minLength: 1 }, setting: { enum: ['retro_every_days', 'research_every_days', 'upstream_check_hours', null] } }) },
+  builtin: { type: 'array', items: closed({ name: { enum: ['retro', 'research', 'kit-sync', 'sensors', 'prune'] }, every: str, last_at: { type: ['string', 'null'], pattern: ISO }, next_at: { type: ['string', 'null'], pattern: ISO }, next_due: { type: ['string', 'null'], pattern: ISO }, state: { enum: ['ok', 'due', 'overdue', null] }, overdue_days: { type: ['integer', 'null'], minimum: 0 }, note: { type: 'string', minLength: 1 }, setting: { enum: ['retro_every_days', 'research_every_days', 'upstream_check_hours', null] } }) },
   proposals: { type: 'array', items: closed({ qid: { type: 'string', pattern: '^q-' }, name: str, title: str, asked_at: time, status: { enum: ['open', 'registering', 'stopping'] } }) },
 });
 
@@ -510,7 +510,7 @@ test('dashboard.json is C5\'s upkeep.recurring', () => {
   }
   // a job's runs and signals come after it was registered
   for (const e of E.filter((x) => x.registered)) for (const t of [e.last?.at, ...e.signals.flatMap((g) => g.evidence.map(idTime))].filter(Boolean)) assert.ok(t > e.registered.at, `${e.name}: ${t} after registered`);
-  assert.deepEqual(d.builtin.map((b) => [b.name, b.setting]), [['retro', 'retro_every_days'], ['research', 'research_every_days'], ['kit-sync', 'upstream_check_hours'], ['sensors', null]]);
+  assert.deepEqual(d.builtin.map((b) => [b.name, b.setting]), [['retro', 'retro_every_days'], ['research', 'research_every_days'], ['kit-sync', 'upstream_check_hours'], ['sensors', null], ['prune', null]]);
   assert.deepEqual(d.proposals.map((p) => p.status).sort(), ['open', 'registering', 'stopping']);
   for (const v of Object.values(peek)) {
     const { status, at, seconds, excerpt } = v.runs[0];

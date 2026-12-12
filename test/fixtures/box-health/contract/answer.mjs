@@ -199,6 +199,8 @@ function more(name) {
     w.most_that_lasts = w.steps.at(-1).workers;
     delete a.headroom.claude;
     a.headroom.claude_why = 'lasts';
+    // and the machine's last prune (machine prune): what it could free
+    a.box.reclaim = { bytes: 41 * GB, processes: 3, at: at(-5 * HOUR) };
   } else if (name === 'park-together') for (const p of c.park) { p.enough = false; p.share = { 4322: 0.12, 4323: 0.11, 4324: 0.05 }[p.port]; } else if (name === 'park-not-enough') for (const p of c.park) { p.enough = false; p.share = { 4322: 0.06, 4323: 0.04, 4324: 0.02 }[p.port]; } else {
     for (const x of c.accounts) if (x.week_left !== undefined) x.week_left = 0;
     c.points = c.points.map((p, i) => ({ ...p, room: round(0.85 * (359 - i) / 359, 3) }));
