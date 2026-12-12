@@ -169,7 +169,7 @@ test('H4: a frame posting the counts it posted before redraws nothing (an open c
   await p.until("alpha's tab at 7 and 2 from its frame", shows('alpha', 7, 2));
   await p.ev("(location.hash = '#overview', true)");
   await p.until("alpha's Overview Inbox stat at 7 and 2", ovShows(7, 2));
-  // alpha's card's ⋯ menu, open (a redraw of the Overview closes it)
+  // alpha's card's ⋯ menu, open (the same counts posted again redraw nothing, so it stays the same node)
   await p.ev("(document.querySelector('#ov-body .menu-btn[data-k=\"/srv/alpha:menu\"]').click(), true)");
   await p.until("alpha's card menu open", "(() => { window.__menu = document.querySelector('.menu-pop[data-root=\"/srv/alpha\"]'); return !!window.__menu; })()");
   await p.evIn(oA, post(seven));
