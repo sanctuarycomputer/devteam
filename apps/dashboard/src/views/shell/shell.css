@@ -13,7 +13,6 @@
   .oa-recs { display: grid; gap: 6px; margin: 8px 0; }
   .oa-rec { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; min-width: 0; }
   .oa-rec .oa-what { min-width: 0; overflow-wrap: anywhere; }
-  .refused { margin: 8px 0 0; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
   .empty { color: var(--muted); font-size: 12px; margin: 0; }
   .empty code { font-size: 11px; }
   .empty a { color: var(--fg-2); text-decoration: underline; text-underline-offset: 2px; }
