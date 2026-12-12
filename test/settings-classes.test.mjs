@@ -88,3 +88,18 @@ test('S7: a chore named devteam-sync- that adopts no release (upstream_base wher
   assert.match(r.text, /docs\/devteam\/governance\/quality\.md \(governance-edit\).*needs the owner's answer in a governance-edit question, and q-\S+ is gate-change/s);
   assert.equal(named('--approved', answer(F, 'governance-edit')).status, 0, 'its own class lands it');
 });
+
+test('S8: a chore named devteam-sync- that keeps the upstream_base main already names adopts nothing, and is held to its files\' classes', () => {
+  // main names a release first (last in the file: the chores above read main without one)
+  const sf = path.join(F.old, 'docs/devteam/project/settings.md');
+  const txt = fs.readFileSync(sf, 'utf8');
+  const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
+  fs.writeFileSync(sf, txt.replace(m[1], () => JSON.stringify({ ...JSON.parse(m[1]), upstream_base: 'v9.2.0' }, null, 2)));
+  F.g(['commit', '-qam', 'main names v9.2.0'], F.old);
+  F.g(['push', '-q', 'origin', 'main'], F.old);
+  const kept = choreOf(F, 'devteam-sync-v9-2-0', [GOV], { upstreamBase: 'v9.2.0' });
+  const r = kept('--approved', answer(F, 'gate-change'));
+  assert.notEqual(r.status, 0, 'upstream_base set to what main has is no adoption: a gate-change answer does not land its governance/ file');
+  assert.match(r.text, /docs\/devteam\/governance\/quality\.md \(governance-edit\).*needs the owner's answer in a governance-edit question, and q-\S+ is gate-change/s);
+  assert.equal(kept('--approved', answer(F, 'governance-edit')).status, 0, 'its own class lands it');
+});
