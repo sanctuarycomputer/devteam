@@ -61,9 +61,12 @@ function tick(parts, { walks = true } = {}) {
   const got = boxHealthRoom.part(ctx, { ...(walks ? { processes: walk(T0) } : {}), now: reading(), samples: [{ at: iso(T0), cpu: 2 }], pool: pool(), ...parts });
   const whole = { v: 1, at: iso(T0), window_s: 3600, now: {}, samples: [], headroom: got.answer.headroom };
   if (got.answer.pool) whole.pool = { projects: [], allocated: [], recent: [], ...got.answer.pool };
+  if (got.sample) whole.samples = [{ at: iso(T0), ...got.sample }];
   assert.equal(boxHealthProblem(whole), null, 'box-health@1 accepts it');
+  lastSample = got.sample;
   return got.answer.headroom.max_workers;
 }
+let lastSample;
 
 test('M1 the max is the least of the limits, each a total of workers, and names the one that binds', () => {
   // claude: burn 1 + W at rate 2 lasts to W = 4; cpu 1 + 8; memory 1 + 31; disk 1 + 100 ÷ 10
@@ -127,6 +130,15 @@ test('M4 the contract change is additive: every old answer still passes, max_wor
   assert.match(boxHealthProblem(base({ now: 3, other: 1 })), /other is not a field of headroom\.max_workers/);
 });
 
+test('M7 each sample records the workers holding a slot, the max and the next limit; one not measured is absent', () => {
+  tick({ claude: claude(2), disk: disk([10e9]) });
+  assert.deepEqual(lastSample, { room: 3, workers: 1, max: 4, next: 9 }, 'claude 4 binds, CPU 9 next');
+  tick({ now: { ...reading(), disks: [] } }, { walks: false });
+  assert.deepEqual(lastSample, { workers: 1 }, 'no limit measured: workers only, no max or next (a gap, not 0)');
+  tick({}, { walks: false });
+  assert.deepEqual(lastSample, { workers: 1, max: 51 }, 'one limit: a max and no next');
+});
+
 // ----- machine health's max: line, against a fake hub -----
 const PORT = PORTS + 7;
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'max-workers-'));
@@ -161,8 +173,15 @@ function bhMax(a) {
   const html = fs.readFileSync(path.join(path.dirname(SCRIPT), '..', 'dashboard', 'hub.html'), 'utf8');
   const block = html.slice(html.indexOf('/* box-memory start */'), html.indexOf('/* box-memory end */'));
   const ctx = vm.createContext({});
-  vm.runInContext(`${block}\n;globalThis.api = { bhMax };`, ctx);
+  vm.runInContext(`${block}\n;globalThis.api = { bhMax, bhWorkersView, boxHealthAnswer };`, ctx);
   return JSON.parse(JSON.stringify(ctx.api.bhMax(a)));
+}
+function pageApi() {
+  const html = fs.readFileSync(path.join(path.dirname(SCRIPT), '..', 'dashboard', 'hub.html'), 'utf8');
+  const block = html.slice(html.indexOf('/* box-memory start */'), html.indexOf('/* box-memory end */'));
+  const ctx = vm.createContext({});
+  vm.runInContext(`${block}\n;globalThis.api = { bhWorkersView, boxHealthAnswer };`, ctx);
+  return { view: (a) => JSON.parse(JSON.stringify(ctx.api.bhWorkersView(a))), answer: ctx.api.boxHealthAnswer };
 }
 
 test('M6 the Overview names the bottleneck, the others with their numbers, today\'s workers, and the suggestions', () => {
@@ -178,4 +197,35 @@ test('M6 the Overview names the bottleneck, the others with their numbers, today
   });
   assert.deepEqual(bhMax(withMax({ now: 4 })).big, "Maximum workers isn't measured yet");
   assert.equal(bhMax(answer('normal')), null, 'no max_workers: no figure');
+});
+
+test('M8 the Overview charts the workers and the max over the hour, gaps where a value is missing, and keeps the history across answers', () => {
+  const page = pageApi();
+  const a = answer('max-workers');
+  const v = page.view(a);
+  const moves = (d) => (d.match(/M/g) ?? []).length;
+  assert.ok(v.actual && v.max && v.next, 'three lines');
+  assert.equal(moves(v.actual), 1, 'the workers are read at every sample: one unbroken line');
+  assert.equal(moves(v.max), 2, 'the max is not read from the second sample to a quarter in: a gap, not a drop to 0');
+  assert.ok(Number(v.max.split(' ')[1].slice(1).split(',')[0]) > 50, 'it starts again a quarter of the hour in');
+  assert.deepEqual(v.legend, [['wk-act', 'Holding a slot 12'], ['wk-max', 'Maximum 19, held by Memory'], ['wk-next', 'Next limit 21']], 'the binding limit is named');
+  // a gap in the middle: a sample with no max splits the max line in two
+  const holed = answer('max-workers');
+  const mid = Math.floor(holed.samples.length * 0.75);
+  delete holed.samples[mid].max;
+  assert.equal(moves(page.view(holed).max), 3, 'one missing value breaks the line, never drawn as 0');
+  // a stretch with no samples at all (the hub was down) breaks every line
+  const cut = answer('max-workers');
+  cut.samples.splice(Math.floor(cut.samples.length * 0.6), 10);
+  assert.equal(moves(page.view(cut).actual), 2);
+  // no workers or max read: no chart
+  assert.equal(page.view(answer('normal')), null);
+  // history: an after= answer's newer samples join the held ones, fields and all
+  const held = { answer: answer('max-workers'), failed: false, whole: false, route: true };
+  const last = held.answer.samples.at(-1);
+  const next = { ...answer('max-workers'), at: new Date(Date.parse(last.at) + 5000).toISOString().replace('.000Z', 'Z'), samples: [{ at: new Date(Date.parse(last.at) + 5000).toISOString().replace('.000Z', 'Z'), workers: 13, max: 19, next: 21 }] };
+  const got = JSON.parse(JSON.stringify(page.answer(held, `box-health.json?after=${last.at}`, 200, next, 0)));
+  assert.deepEqual(got.answer.samples.at(-1), next.samples[0], 'the newer sample is added');
+  assert.equal(got.answer.samples.at(-2).workers, last.workers, 'the held ones stay');
+  assert.match(page.view(got.answer).legend[0][1], /13$/);
 });

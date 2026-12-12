@@ -1369,3 +1369,21 @@ test('S36: a pid a run/ file records stays known while the budget is held, and i
   assert.deepEqual([first, held], [0, 0], 'its pid keeps it from being a stray while the run/ files can\'t be read');
   assert.ok(s.files.filter((f) => f === up).length > opened, 'supervisor-up.json is read again once the budget is free');
 });
+
+test('S37: the workers holding a slot, the max and the next limit are kept in the hour\'s samples, a tick without one leaving a gap (max-workers)', async () => {
+  // the room part's sample over four ticks: the third has no max or next (not measured), never a 0
+  const given = [{ workers: 4, max: 9, next: 20 }, { workers: 5, max: 9, next: 20 }, { workers: 5 }, { workers: 6, max: 11, next: 20 }];
+  let i = 0;
+  const parts = PARTS.map((n) => [n, { start() {}, part: () => (n === 'room' ? { answer: { headroom: {} }, sample: given[Math.min(i, given.length - 1)] } : undefined), stop() {} }]);
+  const s = load({ env: nowhere(), parts });
+  await s.health.start();
+  for (i = 1; i < given.length; i++) await step(s);
+  const a = answer(s.health);
+  ok(a);
+  const kept = a.json.samples.map(({ workers, max, next }) => ({ workers, max, next }));
+  assert.deepEqual(JSON.parse(JSON.stringify(kept)), [{ workers: 4, max: 9, next: 20 }, { workers: 5, max: 9, next: 20 }, { workers: 5 }, { workers: 6, max: 11, next: 20 }], 'each tick\'s, in order; the gap is absent, not 0');
+  // after= gives only the newer samples, with their fields
+  const newer = answer(s.health, `/box-health.json?after=${encodeURIComponent(a.json.samples[1].at)}`);
+  assert.deepEqual(newer.json.samples.map((x) => x.workers), [5, 6]);
+  s.health.stop();
+});

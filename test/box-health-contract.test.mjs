@@ -463,7 +463,7 @@ test('C20 every field refuses what is just outside its kind, and takes what is j
   // a field's kind by its path first, then by its name
   const PATHS = [
     [/^headroom\.(memory|cpu)$/, 'count'], [/^headroom\.max_workers\.(now|memory|cpu|claude|claude_at_least|disk|most)$/, 'count'], [/^headroom\.max_workers\.binds$/, 'maxBinds'],
-    [/^headroom\.max_workers\.disk_per_worker$/, 'least1'], [/^headroom\.max_workers\.disk_estimate$/, 'yes'], [/^headroom\.max_workers\.worker_rate$/, 'amount'], [/^headroom\.max_workers\.suggest\[\]$/, 'tip'], [/^headroom\.ready_unknown\[\]$/, 'text'], [/^now\.cpu\.limit$/, 'more'], [/^now\.cpu\.used$/, 'amount'], [/^(claude|claude\.projection)\.points\[\]\.room$/, 'amount'], [/^(samples\[\]|now\.cpu\.load\[\]).*load|^now\.cpu\.load\[\]$/, 'amount'],
+    [/^samples\[\]\.(workers|max|next)$/, 'count'], [/^headroom\.max_workers\.disk_per_worker$/, 'least1'], [/^headroom\.max_workers\.disk_estimate$/, 'yes'], [/^headroom\.max_workers\.worker_rate$/, 'amount'], [/^headroom\.max_workers\.suggest\[\]$/, 'tip'], [/^headroom\.ready_unknown\[\]$/, 'text'], [/^now\.cpu\.limit$/, 'more'], [/^now\.cpu\.used$/, 'amount'], [/^(claude|claude\.projection)\.points\[\]\.room$/, 'amount'], [/^(samples\[\]|now\.cpu\.load\[\]).*load|^now\.cpu\.load\[\]$/, 'amount'],
     [/^(claude\.accounts|pool\.strays)\[\]\.n$/, 'least1'], [/^pool\.strays\[\]\.why$/, 'strayWhy'], [/^pool\.what_if\.why$|^headroom\.claude_why$/, 'word'], [/^(samples\[\]|now\.memory|now\.io)\..*some|^samples\[\]\.io$/, 'percent'],
     [/^claude\.park\[\]\.goals\[\]\.title$/, 'title'], [/^box\.(kit|latest)$/, 'text'], [/^now\.cpu\.host_cores\[\]$/, 'share'], [/recent\[\]\.why$/, 'ended'], [/^now$|^pool$/, null],
   ];

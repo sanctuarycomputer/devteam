@@ -204,6 +204,8 @@ function more(name) {
   } else if (name === 'max-workers') {
     a.headroom.max_workers = { now: 12, memory: 19, cpu: 21, claude: 24, disk: 41, disk_per_worker: 1500000000, worker_rate: 0.18, most: 19, binds: 'memory',
       suggest: ['Move to a bigger machine with more memory: this box has 48 GB.', 'End idle sessions that hold memory: 1 worker holds a slot with no agent running.', 'Run fewer test and build runs at once: 1 running inside workers now.', 'Move to a bigger machine with more cores: this box may use 12.'] };
+    // the workers and the max over the hour; the max and next not read from the second sample to a quarter in (a gap)
+    a.samples = a.samples.map((x, i, all) => ({ ...x, workers: 10 + (i % 3), ...(i > 0 && i < all.length / 4 ? {} : { max: i < all.length / 2 ? 18 : 19, next: 21 }) }));
   } else if (name === 'max-workers-far') {
     a.headroom.max_workers = { now: 12, memory: 19, claude_at_least: 32, disk: 34, disk_per_worker: 2000000000, disk_estimate: true, most: 19, binds: 'memory',
       suggest: ['Move to a bigger machine with more memory: this box has 48 GB.', "Remove merged worktrees (the supervisor's job): a worktree here holds about 2 GB, an estimate."] };

@@ -40083,6 +40083,7 @@ const BOX_HEALTH_SHAPE = healthObject({
   samples: healthList(healthObject({ at: HEALTH_TIME }, {
     cpu: HEALTH_AMOUNT, cpu_some: HEALTH_PERCENT, throttled: HEALTH_SHARE, load: HEALTH_AMOUNT, mem: HEALTH_COUNT, mem_some: HEALTH_PERCENT,
     swap: HEALTH_COUNT, disk: HEALTH_COUNT, inodes: HEALTH_COUNT, io: HEALTH_PERCENT, room: HEALTH_COUNT,
+    workers: HEALTH_COUNT, max: HEALTH_COUNT, next: HEALTH_COUNT,
   }), 720),
 }, {
   headroom: healthObject({}, {
@@ -40204,7 +40205,9 @@ function healthBytes(s) {
 //               free; below zero is shrinking). `io`: `some10`, `some60`, `full60` percents.
 //   `samples`*  every 5 s for an hour, oldest first, at most 720: `at`*, `cpu` cores, `cpu_some`
 //               percent, `throttled`, `load` (1 minute), `mem` bytes, `mem_some` percent, `swap` bytes, `disk`
-//               and `inodes` free on the first of `disks`, `io` (some60), `room`
+//               and `inodes` free on the first of `disks`, `io` (some60), `room`, and, added within
+//               box-health@1 with max_workers, `workers` (holding a slot), `max` (max_workers' most) and
+//               `next` (the next limit up): each absent when not read, never 0 for unknown
 //   `headroom`  `room` (how many more workers the box could hold: the least of `memory`, `cpu` and
 //               `claude`), `starts` (the least of room and ready; absent with a name in ready_unknown),
 //               `binds` ("memory", "cpu", "claude" or "ready": what limits it), `memory`, `cpu`,
@@ -42114,7 +42117,8 @@ const boxHealthPark = (() => {
 //   most, binds   the least of memory, cpu, claude and disk, and its name (ties in that order); absent
 //                 with none of them. A limit not measured is left out, never 0
 //   suggest       words to raise it, chosen by binds, then by the next limit up; at most 8, never an act
-// sample.room is room. pool.what_if, once the first walk kept is five minutes old and
+// sample.room is room; sample.workers, max and next are max_workers' now, most and the next limit up
+// (each absent without it). pool.what_if, once the first walk kept is five minutes old and
 // parts.pool is there: now, measured, steps (each with the forecast's fields when there is one; none
 // over 60 workers), most_that_lasts, memory_full_at and cpu_full_at (now + that room + 1), why. It gives
 // the same object while nothing in it changed.
@@ -42321,7 +42325,9 @@ const boxHealthRoom = (() => {
         if (!f.steps) w.why = f.why;
         answer.pool = { what_if: w };
       }
-      const given = { answer, ...(headroom.room !== undefined ? { sample: { room: headroom.room } } : {}) };
+      const mxs = headroom.max_workers, lims = mxs ? ['memory', 'cpu', 'claude', 'disk'].map((k) => mxs[k]).filter(num).sort((a, b) => a - b) : [];
+      const sample = boxHealthPresent({ room: headroom.room, workers: mxs?.now, max: lims[0], next: lims[1] });
+      const given = { answer, ...(Object.keys(sample).length ? { sample } : {}) };
       const key = JSON.stringify(given);
       if (key === r.key) return r.given;
       r.key = key;

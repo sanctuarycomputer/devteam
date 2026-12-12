@@ -492,6 +492,17 @@
   .bh-big { font-size: 16px; font-weight: 600; }
   .bh-asof { color: var(--muted); }
   .bh-max { max-width: var(--measure); min-width: 0; }
+  .bh-wk { margin: 8px 0 0; }
+  .bh-wk svg { display: block; width: 100%; height: 60px; overflow: visible; border-bottom: 1px solid var(--grid); }
+  .bh-wk path { fill: none; stroke-width: 2; }
+  .bh-wk path.wk-act { stroke: var(--series-1); }
+  .bh-wk path.wk-max { stroke: var(--amber-fg); stroke-dasharray: 4 3; }
+  .bh-wk path.wk-next { stroke: var(--muted); stroke-width: 1; opacity: .6; }
+  .bh-wk figcaption { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 12px; color: var(--fg-2); }
+  .bh-wk figcaption span::before { content: ''; display: inline-block; width: 12px; height: 0; margin-right: 5px; vertical-align: middle; border-top: 2px solid; }
+  .bh-wk figcaption .wk-act::before { border-color: var(--series-1); }
+  .bh-wk figcaption .wk-max::before { border-top-style: dashed; border-color: var(--amber-fg); }
+  .bh-wk figcaption .wk-next::before { border-top-width: 1px; border-color: var(--muted); }
   .bh-tips { margin: 6px 0 0; padding-left: 18px; color: var(--fg-2); font-size: 12.5px; }
   .bh-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line); }
   .bh-tile { all: unset; box-sizing: border-box; display: flex; flex-direction: column; padding: 10px 14px; border-right: 1px solid var(--line); cursor: pointer; min-width: 0; }
@@ -3469,6 +3480,38 @@ function bhMax(a) {
   const suggest = known && Array.isArray(x.suggest) ? x.suggest.filter((t) => typeof t === 'string' && t) : [];
   return { big: known ? `Maximum workers: about ${x.most}` : "Maximum workers isn't measured yet", words: words.join(' '), suggest };
 }
+// the worker pool over the answer's hour (samples' workers, max and next): three lines on one scale, a
+// sample with no value or a missing stretch of samples breaking its line (a gap, never a 0); null when
+// no sample has workers or max. binds is the max's limit now, from headroom.max_workers.
+const BH_WK_H = 60, BH_WK_GAP_MS = 15000;
+function bhWorkersView(a) {
+  const end = Date.parse(a.at), win = bhFin(a.window_s) && a.window_s > 0 ? a.window_s * 1000 : 3600e3;
+  if (!Number.isFinite(end) || !Array.isArray(a.samples)) return null;
+  const pts = a.samples.map((s) => (memoryMap(s) ? { t: Date.parse(s.at), s } : null)).filter((p) => p && Number.isFinite(p.t) && p.t >= end - win && p.t <= end);
+  const vals = (k) => pts.map((p) => p.s[k]).filter(bhFin);
+  if (!vals('workers').length && !vals('max').length) return null;
+  const top = Math.max(1, ...vals('workers'), ...vals('max')) * 1.15;
+  const line = (k) => {
+    let d = '', prev = null;
+    for (const p of pts) {
+      const v = p.s[k];
+      if (!bhFin(v)) { prev = null; continue; }
+      const x = ((p.t - (end - win)) / win) * BH_W, y = BH_WK_H - (Math.min(v, top) / top) * (BH_WK_H - 2);
+      d += `${prev === null || p.t - prev > BH_WK_GAP_MS ? 'M' : 'L'}${Number(x.toFixed(1))},${Number(y.toFixed(1))} `;
+      prev = p.t;
+    }
+    return d.trim();
+  };
+  const x = memoryMap(a.headroom) && memoryMap(a.headroom.max_workers) ? a.headroom.max_workers : {};
+  const binds = Object.hasOwn(BH_LIMITS, x.binds) ? BH_LIMITS[x.binds] : null;
+  const last = (k) => { const v = vals(k); return v.length ? v[v.length - 1] : null; };
+  const w = last('workers'), m = last('max'), n = last('next');
+  return {
+    actual: line('workers'), max: line('max'), next: line('next'), top: Math.round(top), binds,
+    legend: [w !== null && ['wk-act', `Holding a slot ${w}`], m !== null && ['wk-max', `Maximum ${m}${binds ? `, held by ${binds}` : ''}`], n !== null && ['wk-next', `Next limit ${n}`]].filter(Boolean),
+    label: `Workers over the last hour: ${[w !== null ? `${w} holding a slot now` : 'workers not read', m !== null ? `a maximum of ${m}${binds ? ` held by ${binds}` : ''}` : 'the maximum not measured'].join(', ')}.`,
+  };
+}
 // what the strip says, or null with no answer: the lead, the four tiles, their panels and the foot
 function boxHealthView(a, failed) {
   if (!memoryMap(a) || !memoryMap(a.now)) return null;
@@ -3711,6 +3754,16 @@ function boxHealthEl() {
       ul.setAttribute('aria-label', 'To run more workers');
       for (const t of mx.suggest) ul.append(el('li', '', t));
       box.append(ul);
+    }
+    const wk = bhWorkersView(BH.answer);
+    if (wk) {
+      const fig = el('figure', 'bh-wk');
+      const svg = memorySvg('svg', { viewBox: `0 0 ${BH_W} ${BH_WK_H}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': wk.label });
+      for (const [k, cls] of [['next', 'wk-next'], ['max', 'wk-max'], ['actual', 'wk-act']]) if (wk[k]) svg.append(memorySvg('path', { d: wk[k], class: cls, 'vector-effect': 'non-scaling-stroke' }));
+      const cap = el('figcaption');
+      for (const [cls, t] of wk.legend) cap.append(el('span', cls, t));
+      fig.append(svg, cap);
+      box.append(fig);
     }
     lead.append(box);
   }
