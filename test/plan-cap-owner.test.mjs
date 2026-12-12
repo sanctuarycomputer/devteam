@@ -138,19 +138,19 @@ test('Owner rows bar the landing until their own question is answered: one ask p
     F.owner(['answer', keyed('project/reviews/cards/graph-4.md', 'GO2').id, 'keep it']);
     const all3 = gate(null);
     assert.equal(all3.status, 0, `each row answered: check-pr passes: ${all3.said}`);
-    // FE2: the row stands as written only on the owner's go-ahead; No, Never, Don't and No objection
-    // all mean revise: the plan can't land while the track's latest record still holds the row, and a
+    // FE2: the row stands as written only on the owner's go-ahead; No, Never, Don't, No objection and
+    // words that are no go-ahead (Ask finance first) all mean revise: the plan can't land while the track's latest record still holds the row, and a
     // later pass that drops it lands
-    const nays = [['GO5', 'undecided: delete the old card records?', 'Never, keep them'], ['GO6', 'undecided: email every admin?', "Don't, it is noise"], ['GO7', 'undecided: move the card form?', 'No objection, go ahead'], ['GO8', 'undecided: keep the old card API?', 'No']];
+    const nays = [['GO5', 'undecided: delete the old card records?', 'Never, keep them'], ['GO6', 'undecided: email every admin?', "Don't, it is noise"], ['GO7', 'undecided: move the card form?', 'No objection, go ahead'], ['GO8', 'undecided: keep the old card API?', 'No'], ['GO9', 'undecided: price cards per seat?', 'Ask finance first']];
     g(5, 'APPROVE', nays.map(([id, finding]) => [id, 'Owner', finding]));
     commit('pass 5: three new Owner rows');
     // GO8's answer is its recommendation, a No: agreeing with a declining recommendation is no go-ahead
     const nayQs = nays.map(([id, , said]) => { runMove(cardsMove(), id === 'GO8' ? 'No' : 'ask me'); const q = keyed('project/reviews/cards/graph-5.md', id); F.owner(['answer', q.id, said]); return q; });
     const held5 = gate(null);
-    refused(held5, /graph-5\.md has an Owner row \(GO5, GO6, GO7, GO8\)/, 'no go-ahead: each still in the latest record');
+    refused(held5, /graph-5\.md has an Owner row \(GO5, GO6, GO7, GO8, GO9\)/, 'no go-ahead: each still in the latest record');
     for (const [k, q] of nayQs.entries()) assert.match(held5.said, new RegExp(`the owner didn't go ahead with it \\([^\\n]*${q.id} to ${nays[k][0]}`), nays[k][2]);
     g(6, 'APPROVE', []);
-    commit('pass 6 drops GO5 to GO8');
+    commit('pass 6 drops GO5 to GO9');
     const dropped = gate(null);
     assert.equal(dropped.status, 0, `no go-ahead, the rows dropped: ${dropped.said}`);
     F.sup(['send', 'plan-cards', `the owner answered ${q1b.id}: keep v1`, '--kind', 'ruling', '--re', msg]);

@@ -119,6 +119,8 @@ test('a malformed table slips, saying how', () => {
   assert.equal(why(record([['GC1', 'Minor']], { head: '| Id | Severity | Rule | Where | Finding |\n|---|---|---|---|---|\n' })), 'graph-3.md line 6 starts a findings table with no Disposition column: add one');
   assert.equal(kind(record([['GC1', 'Important']], { head: '| Id | Severity | Rule | Where | Finding |\n|---|---|---|---|---|\n' })), 'slip');
   assert.equal(kind(record([['GC1', 'Critical']], { head: '| Id | Severity | Finding | Cites |\n|---|---|---|---|\n' })), 'blocked');
+  // its header is the table's own: an Owner column there is no severity
+  assert.equal(kind(record([['GC1', 'Important']], { head: '| Id | Severity | Owner | Where | Finding |\n|---|---|---|---|---|\n' })), 'slip');
   assert.deepEqual(capTable(record([['GC1', 'Owner']], { head: '| Id | Severity | Finding | Cites |\n|---|---|---|---|\n' })).rows.map((r) => [r.id, r.severity]), [['GC1', 'owner']]);
   assert.equal(why(record([['GC1', 'Minor']], { head: '| Id | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|\n' })), 'graph-3.md line 6 starts a findings table (it has a Disposition column) with no Severity column: add one');
   assert.match(why(record([['GC1', 'Owner']], { head: '| Id | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|\n' })), /^graph-3\.md is unreadable: line 8 has "owner" outside/);
