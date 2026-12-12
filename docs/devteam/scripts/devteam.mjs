@@ -7395,8 +7395,10 @@ function cmdValidate() {
       const owners = !landed || fid === planFeature ? ownerRowsOf(fid, [...reviews, ...designReviews]) : [];
       // a record of the open plan the kit can't read (capRoute's unreadable: a severity outside its
       // findings table, a Severity cell it can't read) is refused outright, any pass, any verdict,
-      // the planner's validate too: what it decides can't be known (quality.md §3). A landed plan's
-      // records are history.
+      // the planner's validate too: what it decides can't be known (quality.md §3). Judged for each
+      // record the plan adds or changes: one on main as it is is history (unreadableOf,
+      // recordOnMain), a landed plan's past passes among them; a landed plan another PR doesn't
+      // re-plan isn't read at all (the guard spares main's validate a read of every record).
       if (!landed || fid === planFeature) for (const u of unreadableOf(fid, [...reviews, ...designReviews])) errors.push(`feature ${fid}: review ${u.why}`);
       const ownerOf = (stage) => owners.find((x) => x.r.stage === stage);
       const forPlanner = sink === warnings;
@@ -9106,6 +9108,8 @@ function capTable(text) {
     const word = plain(cells[at.sev]);
     if (!/^[A-Za-z]+$/.test(word) || !CAP_SEVERITIES.includes(word.toLowerCase())) {
       const instead = /^[A-Za-z]+$/.test(word) ? CAP_INSTEAD[word.toLowerCase()] : null;
+      // named once: its row is read, as unreadable
+      placed.add(n);
       unread.push(`line ${n}'s ${id} has the severity ${JSON.stringify(cells[at.sev] ?? '')}, which is none of Critical, Important, Minor, Suggestion or Owner${instead ? `: write ${instead}` : ''}`);
       return;
     }
