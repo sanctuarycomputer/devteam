@@ -46088,7 +46088,7 @@ async function cmdDashboard() {
   // (kit-595; it was 10 s: each run is a child holding about 140 MB, so the hub's pulse is at most
   // about 40 s old, the beat plus a run) and after an owner action
   // in the background: the hub probes every port with a 300 ms budget, and /api/data takes far longer.
-  // One run at a time, each given 20 s; the kit's version is read once, on the first run.
+  // One run at a time, each given HELLO_TIMEOUT_MS (below); the kit's version is read once, on the first run.
   // viewer: 1 says this kit has /view/ and /artifact/tree/: the gateway's owner wrapper waits for it (spec §8).
   // grant_mark: 1 says it records a computer's mark on a thread post (kit-74): the gateway forwards a
   // grant's thread-new and thread-say only to a dashboard that says so (kit-1238).
@@ -46101,6 +46101,25 @@ async function cmdDashboard() {
   let startKit = null;
   let kitAt = { main: null, at: 0 };
   let helloRunning = false;
+  // How long one hello child may take (90 s; it was 20 s, and `hello --json --pane` on a big repo at a
+  // load of 28 takes about 19 s, so a dashboard restarted under load served no hello at all). HELLO_MS
+  // stays the cadence and helloRunning keeps runs from overlapping, so a slow run just finishes.
+  // DEVTEAM_HELLO_TIMEOUT_MS: a whole number of ms, at least 1000; anything else is the default.
+  const HELLO_TIMEOUT_MS = ((n) => (process.env.DEVTEAM_HELLO_TIMEOUT_MS?.trim() && Number.isInteger(n) && n >= 1000 ? n : 90000))(Number(process.env.DEVTEAM_HELLO_TIMEOUT_MS));
+  // When the last good hello was taken (hello_at in /api/hello), and the current failure streak (a child
+  // that errs or times out keeps the last hello, so a big repo under load could serve an hours-old one
+  // without a word). The log names a streak once it is 2 refreshes long, at most once in 10 minutes, and
+  // its end only when it named it: a hello that flaps between a timeout and a good run writes nothing.
+  let helloAt = null;
+  const failing = { n: 0, why: null, logged: false, loggedAt: 0 };
+  const helloFailed = (why) => {
+    failing.n += 1;
+    failing.why ??= why;
+    if (failing.n < 2 || failing.logged || Date.now() - failing.loggedAt < 600000) return;
+    failing.logged = true;
+    failing.loggedAt = Date.now();
+    log(`hello refresh failed (${failing.why}); serving the hello from ${helloAt ?? 'never (none yet)'}`);
+  };
   const refreshHello = () => {
     if (helloRunning) return;
     helloRunning = true;
@@ -46109,10 +46128,17 @@ async function cmdDashboard() {
     execFile('git', ['rev-parse', '--verify', '--quiet', mainRef() ?? 'HEAD'], { cwd: mainRoot, encoding: 'utf8', timeout: 10000 }, (gerr, gout) => {
       const main = mainRef() && !gerr ? gout.trim() || null : null;
       const fresh = !kit || main !== kitAt.main || Date.now() - kitAt.at > 600000;
-      execFile(...kitChild([self, 'hello', '--json', '--pane', ...(fresh ? [] : ['--no-kit'])]), { cwd: mainRoot, env: ownerEnv, timeout: 20000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+      execFile(...kitChild([self, 'hello', '--json', '--pane', ...(fresh ? [] : ['--no-kit'])]), { cwd: mainRoot, env: ownerEnv, timeout: HELLO_TIMEOUT_MS, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
         helloRunning = false;
-        if (err) return;
-        try { hello = JSON.parse(stdout); if (fresh && hello.kit) { kit = hello.kit; kitAt = { main, at: Date.now() }; startKit ??= hello.kit; } } catch {}
+        if (err) {
+          const said = String(stderr ?? '').trim().split('\n').pop()?.slice(0, 160);
+          return helloFailed(err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'its output passed 1 MB' : err.killed ? `timeout ${HELLO_TIMEOUT_MS / 1000}s` : `exit ${err.code ?? err.signal ?? '?'}${said ? `: ${said}` : ''}`);
+        }
+        try { hello = JSON.parse(stdout); } catch { return helloFailed('its output was not JSON'); }
+        helloAt = nowIso();
+        if (failing.logged) log(`hello refresh works again after ${failing.n} failed (it failed from ${failing.why})`);
+        Object.assign(failing, { n: 0, why: null, logged: false });
+        if (fresh && hello.kit) { kit = hello.kit; kitAt = { main, at: Date.now() }; startKit ??= hello.kit; }
       });
     });
   };
@@ -46122,7 +46148,16 @@ async function cmdDashboard() {
   // in a second (kit-223). Anything that isn't a number of at least 0 is the default.
   const HELLO_MS = ((n) => (process.env.DEVTEAM_HELLO_MS?.trim() && Number.isFinite(n) && n >= 0 ? n : 30000))(Number(process.env.DEVTEAM_HELLO_MS));
   every(refreshHello, HELLO_MS);
-  const helloBody = () => JSON.stringify({ devteam: 1, root: fs.realpathSync(mainRoot), name: loadSettings().project ?? path.basename(mainRoot), port, kit, viewer: 1, grant_mark: 1, turn_route: 1, inbox: hello?.inbox ?? null, prompts: hello?.prompts ?? null, threads: hello?.threads ?? null, fleet: hello?.fleet ?? null, ...(hello?.alert ? { alert: hello.alert } : {}), ...(hello?.box_alert ? { box_alert: hello.box_alert } : {}), pulse: hello?.pulse ?? null, previews: readPreviews().slice(0, PREVIEW_MAX).map((r) => previewHelloRow(r, previewUp.get(r.name) ?? null)), ...presence.present() });
+  // The box's alert is read here, as /api/hello is served, never kept from the hello child: an alert the
+  // operator cleared goes at once, and a new one shows, whether or not the last refresh worked. alert is
+  // the project's own part (the child's alert less the box text it folded at its end, alertLessBox) with
+  // the live box text folded back at its end, for older readers.
+  const helloAlerts = () => {
+    const box = boxAlert();
+    const alert = [alertLessBox(hello?.alert, hello?.box_alert), box].filter(Boolean).join(' · ') || null;
+    return { ...(alert ? { alert } : {}), ...(box ? { box_alert: box } : {}) };
+  };
+  const helloBody = () => JSON.stringify({ devteam: 1, root: fs.realpathSync(mainRoot), name: loadSettings().project ?? path.basename(mainRoot), port, kit, viewer: 1, grant_mark: 1, turn_route: 1, inbox: hello?.inbox ?? null, prompts: hello?.prompts ?? null, threads: hello?.threads ?? null, fleet: hello?.fleet ?? null, ...helloAlerts(), hello_at: helloAt, pulse: hello?.pulse ?? null, previews: readPreviews().slice(0, PREVIEW_MAX).map((r) => previewHelloRow(r, previewUp.get(r.name) ?? null)), ...presence.present() });
   // Previews: the tick's probes feed hello and the Library, one run at a time so a tmux that has
   // stalled never stacks them up. A file in run/previews that isn't a preview is named once.
   const previewsNamedBad = new Set();
@@ -56601,7 +56636,8 @@ function boxAlert() {
 // stays: the change is additive); a reader on this kit takes it off again (alertLessBox).
 // The box's alert stays the LAST part of alert: alertLessBox, the hub's ownAlert and the gateway's
 // alertNews all take it off as a suffix.
-// Worked out once a process: cmdHello reads it twice.
+// Worked out once a process: cmdHello reads it twice. box is the box's alert as cmdHello read it, once,
+// so alert's end and box_alert always agree.
 const helloAlert = (() => {
   let memo;
   const undelivered = () => {
@@ -56621,7 +56657,7 @@ const helloAlert = (() => {
     if (!(q?.looks >= SUPERVISOR_QUIET_LOOKS)) return null;
     return quietWords(q).alert;
   };
-  return () => (memo !== undefined ? memo : (memo = [accountsState()?.supervisor_limit ? 'The supervisor stopped at a usage limit: type "continue" in its terminal' : null, quiet(), undelivered(), ownerAbsent(), stuck(), boxAlert()].filter(Boolean).join(' · ') || null));
+  return (box) => (memo !== undefined ? memo : (memo = [accountsState()?.supervisor_limit ? 'The supervisor stopped at a usage limit: type "continue" in its terminal' : null, quiet(), undelivered(), ownerAbsent(), stuck(), box].filter(Boolean).join(' · ') || null));
 })();
 // A question with no default stops the work behind it until the owner answers; the supervisor can
 // only remind (owner-question-waiting), and the hub's pulse says "blocked" to someone already
@@ -56856,9 +56892,11 @@ function cmdHello() {
   // the Inbox as the dashboard counts it: open questions and the lessons sent to the owner to keep
   const inbox = questions().filter(inInbox).length + logObjects('knowledge').filter(forOwner).length;
   const workers = ourWindows(tmuxSession()).length;
+  // the box's alert, read once a run: alert's end and box_alert are the same text
+  const box = boxAlert();
   // --pane: whether the supervisor has a pane the kit can type into, for the dashboard's 10 s run of
   // this (its threads' "hasn't replied yet"), so the dashboard's own process never asks tmux itself
-  const r = { devteam: 1, root: fs.realpathSync(mainRoot), name: s.project ?? path.basename(mainRoot), kit: flags['no-kit'] ? null : kitVersion(), inbox, threads: threadCounts(), fleet: { mode: fleetMode() ?? 'run', workers, goals: goalModeCounts(), moving: movingFleet() }, ...(helloAlert() ? { alert: helloAlert() } : {}), ...(boxAlert() ? { box_alert: boxAlert() } : {}), pulse: helloPulse(), unattended: readUnattended(), duties: overdueDuties(), ...(flags.pane ? { supervisor_pane: !resolvePane(supervisorTarget()).problem } : {}) };
+  const r = { devteam: 1, root: fs.realpathSync(mainRoot), name: s.project ?? path.basename(mainRoot), kit: flags['no-kit'] ? null : kitVersion(), inbox, threads: threadCounts(), fleet: { mode: fleetMode() ?? 'run', workers, goals: goalModeCounts(), moving: movingFleet() }, ...(helloAlert(box) ? { alert: helloAlert(box) } : {}), ...(box ? { box_alert: box } : {}), pulse: helloPulse(), unattended: readUnattended(), duties: overdueDuties(), ...(flags.pane ? { supervisor_pane: !resolvePane(supervisorTarget()).problem } : {}) };
   // and what its terminal is asking, if anything: the dashboard's card, and the hub's Overview
   if (flags.pane) {
     const a = supervisorAsk();
