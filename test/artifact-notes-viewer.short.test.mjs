@@ -1,19 +1,19 @@
 // kit-882's to-check card in a short window, in headless Chrome on the setup of fixtures/artifact-notes-viewer.
 // kit-1239: split from test/artifact-notes-viewer.test.mjs, its lines moved byte for byte, so each file is well under its
 // watchdog at CI's chrome concurrency. Skipped where Chrome can't be driven, as the kit's other Chrome tests are.
-// kit-1209: split from test/artifact-notes-viewer.short.test.mjs (844x390, 667x375)
+// kit-1209: split from test/artifact-notes-viewer.short.test.mjs (844x390)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
-import { shortWorld } from './lib/kit-1209-artifact-notes-viewer.short.mjs';
+import { shortWorld, replayShortCard } from './lib/kit-1209-artifact-notes-viewer.short.mjs';
 import { oneWorld } from './lib/kit-1206-world.mjs';
 
-const WORLD = oneWorld(async (t) => { const w1 = await shortWorld(t); return { ...w1 }; }, canDrive ? false : 'needs Chrome and a Node with WebSocket');
+const WORLD = oneWorld(async (t) => { const w1 = await shortWorld(t); Object.assign(w1, await replayShortCard(t, w1)); return { ...w1 }; }, canDrive ? false : 'needs Chrome and a Node with WebSocket');
 
-test('the viewer: the to-check card in a short window (kit-882): 844x390, 667x375', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 240000 }, async (t) => {
+test('the viewer: the to-check card in a short window (kit-882): 844x390', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 240000 }, async (t) => {
   const { sub, shortCard } = await WORLD(t);
 
-  for (const [w, h] of [[844, 390], [667, 375]]) await sub(`A28: at ${w}x${h} every control of the to-check card is inside the window and under nothing`, async () => {
+  for (const [w, h] of [[844, 390]]) await sub(`A28: at ${w}x${h} every control of the to-check card is inside the window and under nothing`, async () => {
     const { each } = await shortCard();
     const bad = [];
     {

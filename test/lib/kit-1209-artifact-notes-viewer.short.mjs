@@ -1,5 +1,6 @@
-// kit-1209: test/artifact-notes-viewer.short.test.mjs's world and shared code, for its files (test/artifact-notes-viewer.short.test.mjs, test/artifact-notes-viewer.short.narrow.test.mjs, test/artifact-notes-viewer.short.tall.test.mjs).
+// kit-1209: test/artifact-notes-viewer.short.test.mjs's world and shared code, for its files (test/artifact-notes-viewer.short.test.mjs, test/artifact-notes-viewer.short.phone.test.mjs, test/artifact-notes-viewer.short.narrow.test.mjs, test/artifact-notes-viewer.short.wide.test.mjs, test/artifact-notes-viewer.short.tall.test.mjs).
 // Moved from that file byte for byte but for the edits tools/build-layout.json lists: the module code a block or two files name (exported), the setup its parts share (one function per block), and each setup let a block assigns and a part reads, hoisted.
+import assert from 'node:assert/strict';
 import { J, FRAMES } from '../fixtures/artifact-viewer/harness.mjs';
 import { notes, SHOT, ADDR, ROW, V_C11, V_C12 } from '../fixtures/artifact-notes-viewer/kit.mjs';
 
@@ -86,3 +87,12 @@ export async function shortWorld(t) {
   return { X, sub, N, plant, tabOf, cardOf, holdPoll, openAt, spot, AV_MAIN, SHORT, shortCard, shortTab };
 }
 
+// kit-1209: replays (new code)
+// Each is (ctx, w) => Promise<object>, run in a file's world build after shortWorld (d-20261212-215204343: A28 cut
+// by viewport). The to-check card's tab, as the first A28 or A29 case opens it (shortCard: once per file), opened in
+// the build, so each file's test is judged net of it.
+export async function replayShortCard(t, w) {
+  const { each } = await w.shortCard();
+  assert.equal(typeof each, 'function', 'setup: the short card\'s tab is open');
+  return {};
+}
