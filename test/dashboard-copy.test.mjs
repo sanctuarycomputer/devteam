@@ -68,7 +68,7 @@ const KEPT_INDEX = [
   '<div class="ctx">${qblock(q.context, q.links)}</div>', 'Opening it lets this question’s page open',
   'Nothing is planned or built for it; any planning stops.',
   'Workers finish what they have; nothing new starts', 'Every session stops where it is',
-  'Could not load it just now.', "The settings list can't be read from this dashboard's server", 'No kind of decision by that name.',
+  "The settings list can't be read from this dashboard's server", 'No kind of decision by that name.',
   'The page or data changed since the supervisor asked.', 'Nothing can be answered here. Tell the supervisor to ask again.',
   "'How it changes', 'Shift+click it and say so in a thread'",
 ];
@@ -145,7 +145,7 @@ test('every empty state outside the Loop reads None', () => {
   // empty(<arg>) and effNone(<arg>) on the dashboard: a literal None (the helpers' definitions have no `empty(`)
   for (const m of ix.matchAll(/\b(empty|effNone)\(([^)]*)\)/g)) {
     const a = m[2].trim();
-    if ((m[1] === 'effNone' && a === '') || ["'None'", "'None this week'", "'Could not load it just now.'"].includes(a)) continue;
+    if ((m[1] === 'effNone' && a === '') || ["'None'", "'None this week'"].includes(a)) continue;
     bad.push(`index.html:${lineOf(ix, m.index)} ${m[1]}(${a.slice(0, 80)})`);
   }
   // the hub's page-wide #empty, with no heading over it: once it has looked, with no project listed, it names its subject in
