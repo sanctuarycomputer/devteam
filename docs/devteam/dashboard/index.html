@@ -244,11 +244,20 @@ try {
   :where(.shell) .pres-layer:not(:where(.no-shell, .no-shell *)) { position: fixed; inset: 0; z-index: 29; overflow: hidden; pointer-events: none; }
   /* devteam-layout end */
   /* devteam-flash-css start */
-  /* The flash bar and the toast (flash@1, test/contracts/flash.md), byte-identical in index.html and hub.html.
-     A zone (.flashes) is in the page's flow under its header, so a bar pushes the page down; bindFlash gives it
-     the header's side padding (--fl-pad-l, --fl-pad-r) and height (--flash-bar-h). Its buttons are the
-     header's 28 px bordered ones, styled here at a specificity no page rule for a bare button reaches. */
+  /* The flash bar and the toast (flash@2, test/contracts/flash.md), byte-identical in index.html and hub.html.
+     A zone (.flashes) is in the page's flow under its header; while it is live (.fl-live) it is one bar tall,
+     a message or none, so a bar coming or going moves nothing below it. Empty, it is a strip in its header's
+     background and blur (--fl-bg, --fl-blur). The summary's list and a bar's Details drop down over the page
+     under it. bindFlash gives it the header's side padding (--fl-pad-l, --fl-pad-r), height (--flash-bar-h),
+     background and blur. Its buttons are the header's 28 px bordered ones, styled here at a specificity no
+     page rule for a bare button reaches. */
   .flashes { flex: none; min-width: 0; }
+  .flashes.fl-live { box-sizing: border-box; height: var(--flash-bar-h, var(--bar-h)); background: var(--fl-bg, var(--bg)); backdrop-filter: var(--fl-blur, none); -webkit-backdrop-filter: var(--fl-blur, none); }
+  :where(.flashes.fl-live) { position: relative; }
+  .flashes.fl-live:empty { border-bottom: 1px solid var(--line); }
+  .flashes.fl-live > :not(:first-child) { position: absolute; left: 0; right: 0; top: 100%; z-index: 1; box-shadow: 0 10px 24px rgba(0, 0, 0, .18); }
+  /* the list or Details open: the zone rises over what sits under it (a page raises it further over its own layers) */
+  .flashes.fl-live.fl-drop { z-index: 6; }
   .flash { --c: var(--blue); --cf: var(--blue-fg); position: relative; box-sizing: border-box; height: var(--flash-bar-h, var(--bar-h)); display: flex; align-items: center; gap: 10px; padding: 0 var(--fl-pad-r, var(--header-pad)) 0 var(--fl-pad-l, var(--header-pad)); background: color-mix(in srgb, var(--c) 7%, var(--bg)); border-bottom: 1px solid color-mix(in srgb, var(--c) 28%, var(--line)); overflow: hidden; color: var(--fg); font: 13px/18px var(--sans); text-align: left; }
   .flash.error { --c: var(--red); --cf: var(--red-fg); }
   .flash.warning { --c: var(--amber); --cf: var(--amber-fg); }
@@ -273,7 +282,7 @@ try {
   .flashes .fl-list { max-height: min(calc(var(--flash-bar-h, var(--bar-h)) * 4), 30vh); overflow-y: auto; }
   .flashes .fl-more { margin: 0; padding: 8px var(--fl-pad-r, var(--header-pad)) 8px var(--fl-pad-l, var(--header-pad)); max-height: calc(9 * 18px + 16px); overflow: auto; font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); background: var(--well); border-bottom: 1px solid var(--line); }
   @media (max-width: 560px) { .flash { gap: 8px; } .flash .fl-tx { font-size: 12.5px; } }
-  @keyframes fl-in { from { height: 0; opacity: 0; } to { height: var(--flash-bar-h, var(--bar-h)); opacity: 1; } }
+  @keyframes fl-in { from { opacity: 0; } to { opacity: 1; } }
   @keyframes fl-shrink { from { transform: scaleX(1); } to { transform: scaleX(0); } }
   /* the toast: one chip at the bottom centre, --fg on --bg (near-black on the light theme, white on the dark) */
   .toasts { position: fixed; left: 0; right: 0; bottom: calc(24px + env(safe-area-inset-bottom)); z-index: 90; display: flex; justify-content: center; padding: 0 16px; pointer-events: none; }
@@ -1102,6 +1111,10 @@ try {
   /* while the viewer is open the page's flash zone, between the page bar and the viewer's top, is above the scrim (20) and
      under a peek (21, later in the page) and the viewer (22), so a page flash over the viewer can be read and pressed (kit-738) */
   .shell.av-open .main > .flashes { z-index: 21; }
+  /* the page zone's list or Details open (flash@2: they drop down over the page): over the viewer (22), which is over
+     a peek it was opened from, and under Threads (23, later in the page); in a review, over the viewer there (26) */
+  .shell.av-open .main > .flashes.fl-drop { z-index: 23; }
+  .shell .main:has(> main.reviewing) > .flashes.fl-live.fl-drop { z-index: 27; }
   /* a viewer opened over a review stays above it: the review sits above the panel (z 25, kit-100) */
   .app:has(main.reviewing) ~ #artifact-view:not([hidden]) { z-index: 26; }
 /* css-viewer-bar start */
@@ -1188,8 +1201,9 @@ try {
   #av-frame, #pv-frame { flex: 1 1 auto; min-height: 0; width: 100%; border: 0; background: #fff; display: block; }
   #av-frame[hidden], #pv-frame[hidden] { display: none; }
   @media (max-width: 600px) { #artifact-view:not([hidden]) { inset: 8px; } }
-  /* there, while the page zone holds a message, the viewer starts under it, so a message about the viewer is never under it (kit-739) */
-  @media (max-width: 600px) { html:not(.viewer) .app:has(.main > .flashes > .flash) ~ #artifact-view:not([hidden]) { top: calc(var(--bar-h, 49px) + var(--flash-h, 0px)); } }
+  /* there the viewer starts under the page zone, so a message about the viewer is never under it (kit-739); the zone is a
+     strip whether it holds a message or not (flash@2), so a bar coming or going never moves the viewer (kit-1479) */
+  @media (max-width: 600px) { html:not(.viewer) .app ~ #artifact-view:not([hidden]) { top: calc(var(--bar-h, 49px) + var(--flash-h, 0px)); } }
   #av-stage { position: relative; flex: 1 1 auto; min-height: 0; display: flex; }
   /* a note's picture, full size over the stage (kit-145) */
   #av-shot { position: absolute; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center; padding: 16px; background: color-mix(in srgb, var(--bg) 70%, transparent); }
@@ -3401,7 +3415,8 @@ function flash(o) { try { return flashState().flash(o); } catch (e) { flashLog(e
 function unflash(k) { try { flashState().unflash(k); } catch (e) { flashLog(e); } }
 function toast(text, o) { try { return toastState().show(text, o); } catch (e) { flashLog(e); return false; } }
 // A zone: the messages raised with its at (and, for 'page', those whose zone isn't bound or isn't live),
-// drawn under align, the header it lines up with: its side padding and its height are the bar's. live,
+// drawn under align, the header it lines up with: its side padding, its height, its background and its blur
+// are the zone's (flash@2: a live zone is one bar tall, empty or not, so a bar never moves the page). live,
 // when given, says whether the zone's surface is the one the owner is looking at: while it is false the
 // zone draws nothing and its messages show in the page zone. It is read on every draw, and every zone
 // draws again when it changes: on a resize, and when the class of the page's root or body changes.
@@ -3426,6 +3441,8 @@ function bindFlash(el, { align = null, at = 'page', live = null } = {}) {
     el.style.setProperty('--fl-pad-l', cs.paddingLeft);
     el.style.setProperty('--fl-pad-r', cs.paddingRight);
     el.style.setProperty('--flash-bar-h', `${z.align.getBoundingClientRect().height}px`);
+    el.style.setProperty('--fl-bg', cs.backgroundColor);
+    el.style.setProperty('--fl-blur', cs.backdropFilter || cs.webkitBackdropFilter || 'none');
   };
   const publish = () => {
     const h = el.getBoundingClientRect().height;
@@ -3445,6 +3462,8 @@ function bindFlash(el, { align = null, at = 'page', live = null } = {}) {
     z.seen = new Set(l.map((e) => e.key));
     for (const k of [...z.more]) if (!z.seen.has(k)) z.more.delete(k);
     el.innerHTML = flashHtml(l, { open: z.open, more: [...z.more], fresh });
+    el.classList.toggle('fl-live', flashLive(z));
+    el.classList.toggle('fl-drop', el.childElementCount > 1);
     if (focus) { const b = [...el.querySelectorAll('[data-fl]')].find((x) => x.dataset.fl === focus.fl && (x.dataset.key || null) === (focus.key || null)); if (b) b.focus(); }
     publish();
     if (below) {
@@ -3471,13 +3490,19 @@ function bindFlash(el, { align = null, at = 'page', live = null } = {}) {
   el.addEventListener('mouseout', (ev) => { const b = ev.target.closest('.flash[data-key]'); if (b && !b.contains(ev.relatedTarget)) st.hover(b.dataset.key, false); });
   z.draw = draw;
   win.addEventListener('resize', () => { fit(); draw(); flashRelive(); });
+  // a system theme flip recolours the strip: the header's colours are read again
+  const dark = typeof win.matchMedia === 'function' ? win.matchMedia('(prefers-color-scheme: dark)') : null;
+  if (dark && typeof dark.addEventListener === 'function') dark.addEventListener('change', fit);
   if (z.live && typeof win.MutationObserver === 'function') {
     const mo = new win.MutationObserver(flashRelive);
     for (const n of [el.ownerDocument.documentElement, el.ownerDocument.body]) if (n) mo.observe(n, { attributes: true, attributeFilter: ['class'] });
   }
   if (typeof win.ResizeObserver === 'function') {
-    new win.ResizeObserver(publish).observe(el);
-    if (z.align) new win.ResizeObserver(fit).observe(z.align);
+    // each a frame later: fit sets the zone's height (a live zone is one bar), and publish the surfaces' tops,
+    // so a change made inside an observer's callback would resize what an observer watches in the same frame
+    const later = (f) => { let q = 0; return () => { if (!q) q = win.requestAnimationFrame(() => { q = 0; f(); }); }; };
+    new win.ResizeObserver(later(publish)).observe(el);
+    if (z.align) new win.ResizeObserver(later(fit)).observe(z.align);
   } else el.addEventListener('animationend', publish);
   fit();
   st.on(draw);
@@ -10267,7 +10292,7 @@ window.addEventListener('keydown', (e) => {
 // only groups by them: one row, one card and one count per round, and its pins numbered within it. Each note keeps its
 // own thread: a reply, a Resolve or Show acts on that note alone.
 // NR: the round whose card is up (open; shown once the viewer has shown it), the round last in focus, the card's HTML.
-// retry: the last Send refused, { id, text, client }, whose id the same words on the same note carry again (tlSend's TL.retry);
+// retry: the last Send refused, { id, text, files, client }, whose id the same words and files on the same note carry again (tlSend's TL.retry);
 // err: the card's refusal line, drawn with it so a redraw keeps it
 const NR = { open: null, shown: false, focus: null, html: '', pressed: null, retry: null, err: '' };
 const NR_ORDER = { ready: 0, you: 1, wait: 2, with: 3 };
@@ -10399,7 +10424,9 @@ function nrClose() {
 }
 // One item: its number, page and title, the owner's words, its state, its open asks; to check, the mark and its picture
 // (kit-145, kit-147), Show me and Resolve; else Show (Answer when it asks); a reply box on every note (on a resolved one,
-// its Send reopens it, under the press guard).
+// its Send reopens it, under the press guard). The box is the one compound box (kit-711) keyed nr:<the note's id>, so a
+// pasted or dropped file is kit-171's pill (kit-1538); its pills are drawn empty here and filled by drawPills, so the
+// card's HTML never changes with a pill (nrDraw keeps the box itself across a redraw).
 function nrItem(r, t) {
   const n = r.pin.get(t.id), ns = tNoteState(t);
   const said = t.turns.filter((u) => u.by === 'owner').map((u) => `<div class="nr-tx">${esc(u.text)}</div>`).join('');
@@ -10411,7 +10438,12 @@ function nrItem(r, t) {
   const resolve = check ? `<button type="button" data-nr-accept="${esc(t.id)}" data-nr-at="${esc(check.at ?? '')}">Resolve</button>` : '';
   // resolved: its outcome, and a box whose Send reopens it (the one-thread card's resolved Send, under the press guard)
   const done = ns === 'resolved' ? `<div class="small muted">${esc(t.outcome ? `Resolved: ${t.outcome}` : 'Resolved')}</div>` : '';
-  const reply = `${done}<textarea data-nr-text="${esc(t.id)}" rows="2" aria-label="Reply to note ${n}" placeholder="${ns === 'check' ? 'Not yet? Say what is still wrong' : ns === 'resolved' ? 'Reopen it: say what is still wrong' : 'Reply'}"></textarea><div class="nr-acts">${show}<span class="grow"></span><button type="button" class="ghost" data-nr-send="${esc(t.id)}">Send</button>${resolve}</div>`;
+  const field = `<textarea data-nr-text="${esc(t.id)}" rows="1" aria-label="Reply to note ${n}" placeholder="${ns === 'check' ? 'Not yet? Say what is still wrong' : ns === 'resolved' ? 'Reopen it: say what is still wrong' : 'Reply'}"></textarea>`;
+  // a pill's markup holds no </div>, so this empties only the pills
+  // Send is the box's main button: to its right, bottom-aligned (kit-711's row); Show and Resolve stay on the row under it
+  const send = `<button type="button" class="ghost" data-nr-send="${esc(t.id)}">Send</button>`;
+  const cbox = compoundBox({ key: `nr:${t.id}`, field, button: send }).replace(/<div class="pills">[\s\S]*?<\/div><div class="cbar">/, '<div class="pills"></div><div class="cbar">');
+  const reply = `${done}${cbox}${show || resolve ? `<div class="nr-acts">${show}<span class="grow"></span>${resolve}</div>` : ''}`;
   return `<li class="nr-item" data-nr-item="${esc(t.id)}"><span class="pinchip">${n}</span><div class="nr-body"><div class="small muted">${esc(nrFile(t))} · ${esc(t.title)}</div>${said}<div class="nr-st small">${esc(st)}</div>${asks}${mark}${reply}</div></li>`;
 }
 // A hand-over's time, short
@@ -10422,7 +10454,8 @@ function nrCardHtml(r) {
 }
 // The card drawn on every draw of the layer (avNotes.draw): shown while its round is on the stage, gone once the viewer
 // closes under it or a one-thread card opens; redrawn only when it changed and never under a press in it (NR.pressed), the words typed in
-// its boxes, the focus and the caret kept.
+// its boxes, the focus and the caret kept. Each reply box is kept whole across the redraw (kit-1538): its file chooser
+// (open or not), its paste note and its pills are the same nodes, its field taking the new one's placeholder and label.
 function nrDraw() {
   let c = document.getElementById('nr-card');
   const r = NR.open ? nrRounds().get(NR.open) ?? null : null;
@@ -10438,8 +10471,16 @@ function nrDraw() {
     const kept = new Map([...c.querySelectorAll('textarea[data-nr-text]')].map((x) => [x.dataset.nrText, x.value]));
     const on = document.activeElement?.closest?.('#nr-card') ? document.activeElement : null;
     const focus = on?.dataset?.nrText ? { id: on.dataset.nrText, a: on.selectionStart, b: on.selectionEnd } : null;
+    const boxes = new Map([...c.querySelectorAll('.cbox[data-drop]')].map((b) => [b.dataset.drop, b]));
     NR.html = html;
     c.innerHTML = html;
+    for (const b of c.querySelectorAll('.cbox[data-drop]')) {
+      const old = boxes.get(b.dataset.drop);
+      if (!old) { drawPills(b.dataset.drop); continue; }
+      const nf = b.querySelector('textarea'), of = old.querySelector('textarea');
+      if (nf && of) for (const a of ['placeholder', 'aria-label']) of.setAttribute(a, nf.getAttribute(a) ?? '');
+      b.replaceWith(old);
+    }
     for (const x of c.querySelectorAll('textarea[data-nr-text]')) if (kept.has(x.dataset.nrText)) x.value = kept.get(x.dataset.nrText);
     const back = focus && c.querySelector(`textarea[data-nr-text="${CSS.escape(focus.id)}"]`);
     if (back) { back.focus(); back.setSelectionRange(focus.a, focus.b); }
@@ -10456,16 +10497,21 @@ function nrAct(action, body) {
   const t = TL.threads.find((x) => x.id === body.id);
   if (!t || String(t.id).startsWith('pending-')) return;
   const status = { 'thread-accept': 'resolved', 'thread-accept-addressed': 'resolved' }[action] ?? null;
-  const p = status ? { thread: body.id, real: body.id, status, confirmed: false } : { thread: body.id, real: body.id, turn: tPendingTurn(body.text, new Date().toISOString()), had: tHad(t, body.text), confirmed: false, act: true };
-  if (TL.pend.some((x) => !x.confirmed && x.thread === body.id && (status ? x.status === status : x.act && x.turn.text === body.text))) return;
+  // the box's files (kit-1538): the pending turn's words are what the server records (files alone: "1 file dropped", as
+  // tlSend's), so it lands on the server's turn once; the pills go with the press and come back if it is refused
+  const files = body.files || [], words = body.text || (files.length ? filesWords(files.length) : '');
+  const fk = JSON.stringify(files.map((f) => [f?.name ?? '', f?.path ?? '', f?.bytes ?? null]));
+  const p = status ? { thread: body.id, real: body.id, status, confirmed: false } : { thread: body.id, real: body.id, turn: tPendingTurn(words, new Date().toISOString(), files), had: tHad(t, words), confirmed: false, act: true };
+  if (TL.pend.some((x) => !x.confirmed && x.thread === body.id && (status ? x.status === status : x.act && x.turn.text === words))) return;
+  let taken = null;
   press(`tl:${body.id}`, {
     build: () => ({ action, body }),
     // a kept Send id is spent once its Send is on its way
-    apply: () => { if (body.client) NR.retry = null; NR.err = ''; const b = body.text ? box() : null; if (b && b.value.trim() === body.text) b.value = ''; TL.pend.push(p); tlRelay(); tlDraw(); },
-    undo: () => { TL.pend = TL.pend.filter((x) => x !== p); const b = body.text ? box() : null; if (b && !b.value.trim()) b.value = body.text; if (body.client) NR.retry = { id: body.id, text: body.text, client: body.client }; tlRelay(); tlDraw(); },
+    apply: () => { if (body.client) NR.retry = null; NR.err = ''; if (files.length) taken = takeAttach(`nr:${body.id}`); const b = body.text ? box() : null; if (b && b.value.trim() === body.text) b.value = ''; TL.pend.push(p); tlRelay(); tlDraw(); },
+    undo: () => { TL.pend = TL.pend.filter((x) => x !== p); putAttach(`nr:${body.id}`, taken); taken = null; const b = body.text ? box() : null; if (b && !b.value.trim()) b.value = body.text; if (body.client) NR.retry = { id: body.id, text: body.text, files: fk, client: body.client }; tlRelay(); tlDraw(); },
     // a Send the server had already taken (its id's turn, written by the Send whose answer was lost) is that turn: one
     // fewer of the words before it, so it lands with that turn and is never shown twice
-    onOk: (out) => { p.confirmed = true; if (p.turn && /(^|\n)already taken: /.test(String(out?.out ?? ''))) p.had = Math.max(0, p.had - 1); tlRefresh(); },
+    onOk: (out) => { p.confirmed = true; taken = null; if (p.turn && /(^|\n)already taken: /.test(String(out?.out ?? ''))) p.had = Math.max(0, p.had - 1); tlRefresh(); },
     // the server refused the Send id as used for other words: the next Send makes a new one (tlSend's onError); the
     // refusal itself is press's error flash, as tlSend's is (NR.err is only the card's own too-long line)
     onError: (error) => { if (/this Send id was already used/.test(String(error))) NR.retry = null; },
@@ -10497,7 +10543,13 @@ document.addEventListener('click', (e) => {
   if (!t) return;
   if (acc) return void nrAct(t.check === 'addressed' ? 'thread-accept-addressed' : 'thread-accept', { id, at: acc.dataset.nrAt });
   const box = c.querySelector(`textarea[data-nr-text="${CSS.escape(id)}"]`), text = box?.value.trim() ?? '';
-  if (!text) return void box?.focus();
+  // the box's files go with the words, or alone (tlSend's rules, kit-1538): none while one is uploading or refused,
+  // and none onto a resolved note, whose reopen takes words only
+  const s = sendable(`nr:${id}`);
+  if (s.why) { NR.err = s.why; nrDraw(); return; }
+  const files = s.files;
+  if (t.status === 'resolved' && files.length) { NR.err = 'Files go on an open note: send your words first to reopen it, then the files.'; nrDraw(); return; }
+  if (!text && !files.length) return void box?.focus();
   // the one-thread card's bounds (tlSend): the words, and the words as sent
   if (tBytes(text) > T_TURN_MAX || tBytes(JSON.stringify(text)) - 2 > T_ENCODED_MAX) { NR.err = tTooLong(text); nrDraw(); return; }
   // on a resolved note, its reopening with the words, as the one-thread card's resolved Send (tlSend; the server takes no
@@ -10505,8 +10557,18 @@ document.addEventListener('click', (e) => {
   // the page's id for this Send, as tlSend's: the same words sent again on this note after a failure carry the same one,
   // so a Send the server took before the network failed gives back its turn instead of a second (and a reopen taken
   // so, sent again as a say once the note reads open)
-  const client = NR.retry && NR.retry.id === id && NR.retry.text === text ? NR.retry.client : tClientId();
-  nrAct(t.status === 'resolved' ? 'thread-reopen' : 'thread-say', { id, text, ...tShown(t), client });
+  // (and the same files: the server binds the id to them too)
+  const fk = JSON.stringify(files.map((f) => [f?.name ?? '', f?.path ?? '', f?.bytes ?? null]));
+  const client = NR.retry && NR.retry.id === id && NR.retry.text === text && NR.retry.files === fk ? NR.retry.client : tClientId();
+  nrAct(t.status === 'resolved' ? 'thread-reopen' : 'thread-say', { id, text, ...(files.length ? { files } : {}), ...tShown(t), client });
+});
+// Ctrl+Enter (Cmd+Enter on a Mac) in a note's reply box presses that note's Send, as th-keys does for every other box;
+// not through th-keys' submitOf, which is the threads layer's, and the layer holds none of the card's controls
+document.addEventListener('keydown', (e) => {
+  const box = e.target.closest?.('#nr-card textarea[data-nr-text]');
+  if (!box || !sendKey(e)) return;
+  e.preventDefault();
+  if (!e.repeat) document.querySelector(`#nr-card [data-nr-send="${CSS.escape(box.dataset.nrText)}"]`)?.click();
 });
 /* note-rounds end */
 // The note Show me is opening ({ id, gone }), for the one open that follows: no head carries it, so a reload or
