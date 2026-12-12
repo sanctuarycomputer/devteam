@@ -583,7 +583,7 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   // the show kinds (F3-4)
   const kinds = {};
   for (const e of all) kinds[e.shown] = (kinds[e.shown] ?? 0) + 1;
-  assert.deepEqual(kinds, { value: 66, hidden: 7, names: 8, count: 5 }); // kit-1303: salience a value, production_sensors names, telemetry_kinds a count; worker_compact_window is a value; kit-178: untracked_after_hours is a value; kit-577: answer_carry_since is a value; kit-162: recurring left SETTINGS_DEFAULTS (it was a names kind); kit-889: generated_regions is a count
+  assert.deepEqual(kinds, { value: 68, hidden: 7, names: 8, count: 5 }); // machine prune: agent_unattended_minutes and prune_off_box are values; kit-1303: salience a value, production_sensors names, telemetry_kinds a count; worker_compact_window is a value; kit-178: untracked_after_hours is a value; kit-577: answer_carry_since is a value; kit-162: recurring left SETTINGS_DEFAULTS (it was a names kind); kit-889: generated_regions is a count
   for (const e of all) {
     for (const f of ['key', 'group', 'name', 'description', 'shown', 'value', 'set', 'default', 'owner_only']) assert.ok(f in e, `${e.key} has ${f}`);
     assert.equal(e.set, mainKeys.has(e.key), `${e.key}: set is whether main's file has it`);

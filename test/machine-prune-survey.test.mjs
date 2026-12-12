@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fleetFixture, json, write } from './lib/kit.mjs';
 import { runNode } from './lib/cli.mjs';
@@ -36,10 +37,13 @@ function setup(name) {
   const bin = path.join(base, 'bin');
   fs.mkdirSync(tmp, { recursive: true });
   fs.mkdirSync(bin, { recursive: true });
+  // a tmux folder of its own that no server listens in: tmux answers "no server", never the box's
+  fs.mkdirSync(path.join(base, 'dt-tmux-none'), { recursive: true, mode: 0o700 });
   const spawned = [];
-  const env = (extra = {}) => ({ ...F.env({}), HOME: home, TMPDIR: tmp, TMUX_TMPDIR: path.join(base, 'tmux-none'), PATH: `${bin}:${process.env.PATH}`, DEVTEAM_HUB_PORT: port, DEVTEAM_TEST: '1', DEVTEAM_PRUNE_MIN_AGE_S: '0', DEVTEAM_PRUNE_GRACE_MS: '400', DEVTEAM_PRUNE_SAMPLE_MS: '0', DEVTEAM_PRUNE_SIGNAL_PIDS: spawned.join(','), DEVTEAM_PRUNE_SCAN_PIDS: spawned.join(','), DEVTEAM_BOX: 'off', DEVTEAM_PUBLIC_URL: undefined, DEVTEAM_PREVIEWS: undefined, ...extra });
+  const env = (extra = {}) => ({ ...F.env({}), HOME: home, TMPDIR: tmp, TMUX_TMPDIR: path.join(base, 'dt-tmux-none'), PATH: `${bin}:${process.env.PATH}`, DEVTEAM_HUB_PORT: port, DEVTEAM_TEST: '1', DEVTEAM_PRUNE_MIN_AGE_S: '0', DEVTEAM_PRUNE_GRACE_MS: '400', DEVTEAM_PRUNE_SAMPLE_MS: '0', DEVTEAM_PRUNE_SIGNAL_PIDS: spawned.join(','), DEVTEAM_PRUNE_SCAN_PIDS: spawned.join(','), DEVTEAM_BOX: 'off', DEVTEAM_PUBLIC_URL: undefined, DEVTEAM_PREVIEWS: undefined, ...extra });
   const DT = path.join(old, 'docs/devteam/scripts/devteam.mjs');
-  const run = (args, extra = {}, cwd = base) => { const e = env(extra); for (const k of Object.keys(e)) if (e[k] === undefined) delete e[k]; const r = runNode(DT, args, { cwd, env: e }); return { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() }; };
+  const run = (args, extra = {}, cwd = base) => { const e = env(extra); for (const k of Object.keys(e)) if (e[k] === undefined) delete e[k]; // an --apply run is a plain node process (no warm runner): it signals processes and waits on them
+    const r = runNode(DT, args, { cwd, env: e, cold: args.includes('--apply') }); return { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() || (r.status !== 0 ? `(no output; ${JSON.stringify(fs.readdirSync(path.join(home, '.devteam')).filter((n) => n.startsWith('prune')).map((n) => [n, n.endsWith('.log') ? fs.readFileSync(path.join(home, '.devteam', n), 'utf8').slice(-1500) : '']))})` : '') }; };
   const prune = (args = [], extra = {}) => { const r = run(['machine', 'prune', '--json', ...args], extra); assert.equal(r.status, 0, `machine prune ${args.join(' ')}: ${r.err || r.out}`); return json(r.out); };
   const ok = (cwd, args, role = {}) => { const r = run(args, role, cwd); assert.equal(r.status, 0, `${args.join(' ')}: ${r.err || r.out}`); return r.out; };
   write(path.join(home, '.devteam', `repos-${port}`, 'a.json'), JSON.stringify({ root: fs.realpathSync(old), at: new Date().toISOString() }));
@@ -69,6 +73,11 @@ test('the survey\'s files: scratch, temp, caches, toolchains, transcripts, logs,
     const busyKey = path.join(scratchRoot, key('/somewhere/live'));
     write(path.join(busyKey, 'now', 'f.txt'), 'x');
     const oldSession = path.join(busyKey, 'old-session'); write(path.join(oldSession, 'f.txt'), 'x'); age(oldSession, 4);
+    const mut = path.join(sFresh, 'mut2'); write(path.join(mut, 'copy', 'f.txt'), 'x'); age(mut, 4);
+    // stacksbot's and the operator's own are reported, never acted on
+    const botScratch = path.join(scratchRoot, 'stacksbot-eval'); write(path.join(botScratch, 'f'), 'x'); age(botScratch, 4);
+    const opTmp = path.join(home, 'operator', 'wt', 'review-1292-tmp'); write(path.join(opTmp, 'f'), 'x'); age(opTmp, 8);
+    const tsx = path.join(tmp, 'tsx-1000'); for (let i = 0; i < 120; i++) write(path.join(tsx, `${i}.cjs`), 'x');
     const withGit = path.join(scratchRoot, 'eval-356'); write(path.join(withGit, 'wt', '.git'), 'gitdir: /nowhere\n'); age(withGit, 4);
     // e: temp: a one-run yarn and mktemp, a browser profile, a group of six week-old entries, a kept cache, a dupe, a leak
     const yarn = path.join(tmp, 'yarn--1765-abc'); write(path.join(yarn, 'f'), 'x'); age(yarn, 2);
@@ -128,13 +137,15 @@ test('the survey\'s files: scratch, temp, caches, toolchains, transcripts, logs,
     write(path.join(idleWt, 'node_modules', 'left-pad', 'index.js'), 'x'.repeat(500));
     write(lock, ''); age(lock, 0.2);
 
-    const knobs = { DEVTEAM_PRUNE_DUPE_MIN: '1000', DEVTEAM_PRUNE_LEAK_MIN: '5', DEVTEAM_PRUNE_CACHE_MIN: '1000', DEVTEAM_PRUNE_BACKUP_MIN: '1000', DEVTEAM_PRUNE_TRANSCRIPT_MIN: '1000', DEVTEAM_PRUNE_LOG_MIN: '1000', DEVTEAM_PRUNE_LOG_GROW_MIN: '100', DEVTEAM_PRUNE_GIT_LOOSE_MIN: '1', DEVTEAM_PRUNE_WT_IDLE_S: '0',
+    const knobs = { DEVTEAM_PRUNE_DUPE_MIN: '1000', DEVTEAM_PRUNE_LEAK_MIN: '5', DEVTEAM_PRUNE_CACHE_MIN: '1000', DEVTEAM_PRUNE_BACKUP_MIN: '1000', DEVTEAM_PRUNE_TRANSCRIPT_MIN: '1000', DEVTEAM_PRUNE_LOG_MIN: '1000', DEVTEAM_PRUNE_LOG_GROW_MIN: '100', DEVTEAM_PRUNE_GIT_LOOSE_MIN: '1', DEVTEAM_PRUNE_WT_IDLE_S: '0', DEVTEAM_PRUNE_INODES_MIN: '120',
       DEVTEAM_PRUNE_FACTS: JSON.stringify({ cpu_some60: 87, mem_some60: 0, throttled_share: 0.99, free_bytes: 20e9, total_bytes: 492e9, inodes_used_share: 0.85 }) };
     const r = F.prune([], knobs);
-    const safeOf = (cls) => of(r, cls).every((f) => f.safe);
     // scratch: s/ and loose entries and the old session SAFE, the checkout reported, the fresh ones left
-    assert.deepEqual(where(r, 'scratch-session'), [looseFile, loose, oldSession, sOld].sort());
-    assert.ok(safeOf('scratch-session'));
+    assert.deepEqual(where(r, 'scratch-session'), [looseFile, loose, oldSession, sOld, mut, botScratch].sort());
+    assert.deepEqual(of(r, 'scratch-session').filter((f) => !f.safe).map((f) => f.where), [botScratch], 'stacksbot\'s: reported only');
+    assert.match(of(r, 'scratch-session').find((f) => f.where === botScratch).why, /never acted on/);
+    assert.deepEqual(where(r, 'operator-scratch'), [opTmp]);
+    assert.deepEqual(where(r, 'temp-inodes'), [path.join(fs.realpathSync(tmp), 'tsx-1000')]);
     assert.deepEqual(where(r, 'scratch-checkout'), [withGit]);
     // temp
     assert.deepEqual(where(r, 'temp-ephemeral'), [mk, yarn].sort());
@@ -145,7 +156,7 @@ test('the survey\'s files: scratch, temp, caches, toolchains, transcripts, logs,
     assert.deepEqual(grouped.items.map((i) => i.where).sort(), audits.map((p) => path.join(fs.realpathSync(tmp), path.basename(p))).sort());
     assert.match(grouped.what, /^6 temp entries build-audit-\*$/);
     assert.ok(!r.findings.some((f) => f.class === 'temp-stale' && f.where.includes('node-compile-cache')), 'a cache the box keeps is no stale temp');
-    assert.deepEqual(where(r, 'temp-cache'), [path.join(fs.realpathSync(tmp), 'node-compile-cache')]);
+    assert.deepEqual(where(r, 'temp-cache'), ['node-compile-cache', 'tsx-1000'].map((n) => path.join(fs.realpathSync(tmp), n)));
     assert.equal(of(r, 'temp-dupe').length, 1);
     assert.match(of(r, 'temp-dupe')[0].what, /^2 copies of USB-Club\.zip$/);
     assert.equal(of(r, 'temp-leak').length, 1);
@@ -182,14 +193,14 @@ test('the survey\'s files: scratch, temp, caches, toolchains, transcripts, logs,
     assert.match(of(r, 'box-pressure')[0].why, /waited for CPU 87%.*99% of periods/);
     assert.match(of(r, 'disk-pressure')[0].why, /20 GB free; 85% of inodes used; free space fell 20 GB/);
     // every REPORT class here is report only, every SAFE one says what it would do
-    for (const f of r.findings) assert.equal(f.safe, ['scratch-session', 'temp-ephemeral', 'browser-profile-stale', 'temp-stale', 'cache-gh-logs', 'cache-npx', 'devteam-litter', 'scratch-stale', 'log-rotated', 'worktree-finished'].includes(f.class), `${f.class}: SAFE or REPORT`);
+    for (const f of r.findings) if (f.where !== botScratch) assert.equal(f.safe, ['scratch-session', 'temp-ephemeral', 'browser-profile-stale', 'temp-stale', 'cache-gh-logs', 'cache-npx', 'devteam-litter', 'scratch-stale', 'log-rotated', 'worktree-finished'].includes(f.class), `${f.class}: SAFE or REPORT`);
 
     // --apply: the SAFE ones go (a group's items each), nothing a REPORT names
     const a = F.prune(['--apply'], knobs);
     for (const f of a.findings) assert.equal(f.done === undefined, !f.safe, `${f.class}: ${f.done}`);
     assert.match(a.findings.find((f) => f.items && f.class === 'temp-stale').done, /^removed 6 of 6$/);
-    for (const p of [sOld, loose, looseFile, oldSession, yarn, mk, profile, scoped, ...audits, ghOld, npx, litter, litter2]) assert.ok(!fs.existsSync(p), `${p} removed`);
-    for (const p of [sFresh, withGit, kept, ghNew, tools, backup, path.join(mise, '12.19.0'), orphanT, bigT, memsnap, clone, liveClone, keptClone, lock, core, elsewhere, path.join(idleWt, 'node_modules'), tmpJson, path.join(home, '.claude', 'sessions', `${deadPid}.json`)]) assert.ok(fs.existsSync(p), `${p} kept`);
+    for (const p of [sOld, loose, looseFile, oldSession, mut, yarn, mk, profile, scoped, ...audits, ghOld, npx, litter, litter2]) assert.ok(!fs.existsSync(p), `${p} removed`);
+    for (const p of [sFresh, path.join(sFresh, 'f.txt'), botScratch, opTmp, tsx, withGit, kept, ghNew, tools, backup, path.join(mise, '12.19.0'), orphanT, bigT, memsnap, clone, liveClone, keptClone, lock, core, elsewhere, path.join(idleWt, 'node_modules'), tmpJson, path.join(home, '.claude', 'sessions', `${deadPid}.json`)]) assert.ok(fs.existsSync(p), `${p} kept`);
     const log = fs.readFileSync(path.join(home, '.devteam', `prune-${F.port}.log`), 'utf8');
     assert.match(log, /removed 6 of 6 temp-stale 6 temp entries build-audit-\*/);
     // the state keeps the sizes growth is measured against
@@ -225,8 +236,8 @@ test('the survey\'s processes: spring, tail -f, zombies, long tests, listeners, 
     // a listener whose folder is gone, one on localhost re-parented
     const listen = (host) => `require('net').createServer().listen(0, '${host}'); setInterval(() => {}, 1000)`;
     const portDir = path.join(base, 'nf6-repro', 'serve1');
-    const portGone = F.detached(portDir, process.execPath, '-e', listen('0.0.0.0'));
-    const portLocal = F.detached(path.join(base, 'serve2'), process.execPath, '-e', listen('127.0.0.1'));
+    const portGone = F.detached(portDir, process.execPath, '-e', listen('127.0.0.1'));
+    const portLocal = F.detached(path.join(base, 'serve2'), process.execPath, '-e', listen('0.0.0.0'));
     // a postgres whose data folder is in temp (a script named postgres), and psql answering for it
     const pgBin = path.join(base, 'pgbin');
     F.script(path.join(pgBin, 'postgres'), `${sleep} 300`);
@@ -236,17 +247,18 @@ test('the survey\'s processes: spring, tail -f, zombies, long tests, listeners, 
   *) printf 'stacks_test_stacks_419_chat\\t30000000\\t0\\t200000\\nstacks_test_stacks_418_x\\t20000000\\t0\\t200000\\nstacks_test_stacks_77_x\\t1\\t0\\t200000\\nmothership_test_app01\\t1\\t0\\t200000\\nstacks_test_stacks_420_y\\t1\\t1\\t200000\\nstacks_test_stacks_421_z\\t1\\t0\\t60\\nstacks_dev\\t1\\t0\\t200000\\n' ;;
 esac`);
     fs.mkdirSync(path.join(old, '.worktrees', 'stacks-77-x'), { recursive: true });
-    // watchman: two daemons (scripts named watchman), a client on PATH answering watch-list and logging watch-del
+    // watchman: two daemons (scripts named watchman), its state file naming its roots, and a client on
+    // PATH that logs every call (only watch-del --no-spawn may come: the command would start a daemon)
     const wmd = path.join(base, 'wmd');
     F.script(path.join(wmd, 'watchman'), `${sleep} 300`);
     const wm1 = F.detached(base, path.join(wmd, 'watchman'));
     const wm2 = F.detached(base, path.join(wmd, 'watchman'));
     const wmLog = path.join(base, 'watchman.log');
-    const goneRoot = path.join(tmp, 'tzprobe-gone');
-    F.script(path.join(bin, 'watchman'), `case "$*" in
-  *watch-list*) printf '{"roots":["${fs.realpathSync(old)}","${goneRoot}","${base}"]}' ;;
-  *watch-del*) echo "$@" >> "${wmLog}"; echo '{}' ;;
-esac`);
+    const goneRoot = path.join(base, 'tzprobe-gone');
+    const tmpRoot = path.join(tmp, 's-177', 'scratchpad', 'tzprobe');
+    fs.mkdirSync(tmpRoot, { recursive: true });
+    write(path.join(tmp, `${os.userInfo().username}-state`, 'state'), JSON.stringify({ version: '2024.01.01.00', watched: [fs.realpathSync(old), goneRoot, path.join(base, 'watched'), tmpRoot].map((p) => ({ path: p, triggers: [] })) }));
+    F.script(path.join(bin, 'watchman'), `echo "$@" >> "${wmLog}"; echo '{}'`);
     // inotify: a node watching four files
     const watched = path.join(base, 'watched');
     for (const n of ['a', 'b', 'c', 'd']) write(path.join(watched, n), 'x');
@@ -277,7 +289,9 @@ esac`);
     assert.deepEqual(dbs.map((f) => f.where).sort(), ['localhost:5999/stacks_test_stacks_418_x', 'localhost:5999/stacks_test_stacks_419_chat'], 'not a live ticket\'s, not a shared one, not a connected one, not a young one, not a non-test one');
     assert.ok(dbs.every((f) => !f.safe), 'databases are never touched');
     assert.deepEqual(of(r, 'db-idle-transaction').map((f) => f.what), ['postgres backend 4242 on stacks_test_stacks_419_chat']);
-    assert.deepEqual(where(r, 'watchman-root'), [fs.realpathSync(old), goneRoot].sort(), 'a root holding .worktrees/ and a gone one; not a plain folder');
+    assert.deepEqual(where(r, 'watchman-root'), [goneRoot, tmpRoot].sort(), 'a gone root and a temp one are SAFE');
+    assert.deepEqual(where(r, 'watchman-repo'), [fs.realpathSync(old)], 'a whole repo is reported; a plain folder is neither');
+    assert.ok(!fs.existsSync(wmLog), 'the report never runs the watchman command');
     assert.equal(of(r, 'daemon-duplicate').length, 1);
     assert.deepEqual(pids('inotify-pressure'), [watcher]);
     assert.match(of(r, 'inotify-pressure')[0].why, /holds 4 inotify watches/);
@@ -288,9 +302,9 @@ esac`);
     // --apply: the SAFE processes stop, watchman drops the two roots; every REPORT one still runs
     const a = F.prune(['--apply'], knobs);
     for (const f of a.findings) assert.equal(f.done === undefined, !f.safe, `${f.class}: ${f.done}`);
-    for (const p of [springGone, tailOrphan, portGone]) assert.ok(waitGone(p), `pid ${p} stopped`);
+    for (const p of [springGone, tailOrphan, portGone]) assert.ok(waitGone(p), `pid ${p} stopped: ${JSON.stringify(a.findings.filter((f) => f.pid === p).map((f) => [f.class, f.done, f.why]))}`);
     for (const p of [springIdle, tailFile, zParent, testRun, portLocal, pg, wm1, wm2, watcher, sensor, ...waits]) assert.ok(alive(p), `pid ${p} still running`);
-    assert.deepEqual(fs.readFileSync(wmLog, 'utf8').trim().split('\n').map((l) => l.split(' ').pop()).sort(), [fs.realpathSync(old), goneRoot].sort());
+    assert.deepEqual(fs.readFileSync(wmLog, 'utf8').trim().split('\n').sort(), [goneRoot, tmpRoot].map((p) => `--no-spawn --no-pretty watch-del ${p}`).sort());
   } finally { F.done(); }
 });
 
@@ -300,7 +314,7 @@ test('a test\'s leaked tmux server is killed; panes: an agent in an unknown wind
   const servers = [];
   try {
     // a leaked test server: its socket under a dtr-* run folder in temp (tmux -L prune there)
-    const dtr = path.join(tmp, 'dtr-ZzgVfT');
+    const dtr = path.join(tmp, 'dtr-ZzgVfT', 'dt-tmux-ZzgVfT');
     fs.mkdirSync(dtr, { recursive: true });
     const tm = (dir, args) => execFileSync('tmux', ['-L', 'prune', '-f', '/dev/null', ...args], { encoding: 'utf8', env: { ...process.env, TMUX_TMPDIR: dir, TMUX: '' } }).trim();
     tm(dtr, ['new-session', '-d', '-s', 'devteam-sleep-races-8b5199', 'sleep 300']);
@@ -309,7 +323,7 @@ test('a test\'s leaked tmux server is killed; panes: an agent in an unknown wind
     const leakPane = Number(tm(dtr, ['display-message', '-p', '#{pane_pid}']));
     F.spawned.push(leak, leakPane);
     // the panes' own server (the fixture's default), with a claude in a window no launcher names
-    const panesDir = path.join(base, 'tmuxa');
+    const panesDir = path.join(base, 'dt-tmux-panes');
     fs.mkdirSync(panesDir, { recursive: true });
     const agentDir = path.join(base, 'agents', 'odd');
     fs.mkdirSync(agentDir, { recursive: true });

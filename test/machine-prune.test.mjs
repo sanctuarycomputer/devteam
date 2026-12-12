@@ -285,5 +285,24 @@ test("Upkeep's prune duty: a built-in duty, daily per machine, and each project'
     assert.match(ran.note, /Last run: removed 0, stopped 0, \d+ to report \(report only\)/);
     // the operator reads duties too
     assert.ok(json(F.ok(old, ['duties', '--json'], { DEVTEAM_ROLE: 'operator' })).duties.some((d) => d.name === 'prune'));
+    // between the daily runs, the tick checks the process classes alone, at most every 10 minutes
+    if (linux) {
+      const gone = F.ticket(31);
+      F.g(['worktree', 'remove', gone.wt], old);
+      const leftover = F.orphan(path.join(F.scratch(gone.wt), 's', 'scratchpad'));
+      // the ticks above already ran the process check (with nothing to find); a 0 s spacing lets this one run now
+      const t1 = tick({ DEVTEAM_PRUNE_DUTY: 'on', DEVTEAM_PRUNE_TICK_APPLY: '1', DEVTEAM_PRUNE_TICK_S: '0' });
+      assert.match(t1, new RegExp(`^prune \\(tick\\): stopped \\(SIGTERM\\) process-orphan sleep \\(pid ${leftover}\\)`, 'm'), t1);
+      assert.ok(waitGone(leftover), 'the tick stopped the orphan');
+      assert.ok(fs.existsSync(path.join(home, '.devteam', `prune-tick-${F.port}.json`)));
+      assert.match(fs.readFileSync(path.join(home, '.devteam', `prune-${F.port}.log`), 'utf8'), /tick: stopped \(SIGTERM\) process-orphan/);
+      const again = F.orphan(path.join(F.scratch(gone.wt), 's', 'scratchpad'));
+      const t2 = tick({ DEVTEAM_PRUNE_DUTY: 'on', DEVTEAM_PRUNE_TICK_APPLY: '1' });
+      assert.ok(!/^prune/m.test(t2), `not again within 10 minutes: ${t2}`);
+      assert.ok(alive(again));
+      const t3 = tick({ DEVTEAM_PRUNE_DUTY: 'on', DEVTEAM_PRUNE_TICK_APPLY: '1', DEVTEAM_PRUNE_TICK_S: '0' });
+      assert.match(t3, new RegExp(`^prune \\(tick\\): stopped \\(SIGTERM\\) process-orphan sleep \\(pid ${again}\\)`, 'm'), t3);
+      assert.ok(waitGone(again));
+    }
   } finally { F.done(); }
 });

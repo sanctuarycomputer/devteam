@@ -195,10 +195,10 @@ test('Upkeep\'s peek: Jobs and Proposed jobs computed rows, then Jobs, Built in 
   assert.match(jr[0][3], /^error /, 'ci-main\'s last run: error and its time');
   assert.equal(jr[4][3], 'not run yet');
   assert.equal(jr[8][4], 'waits for Upkeep', 'a held chore waits for Upkeep');
-  // Built in, the kit's four
+  // Built in, the kit's five
   const BI = PEEK.sect('Built in');
   assert.deepEqual(await p.ev(heads(BI)), ['Job', 'Every', 'Last', 'Next']);
-  assert.deepEqual((await p.ev(rows(BI))).map((r) => r[0]), ['Retro', 'Research', 'Kit sync', 'Sensors']);
+  assert.deepEqual((await p.ev(rows(BI))).map((r) => r[0]), ['Retro', 'Research', 'Kit sync', 'Sensors', 'Prune']);
   // Proposed jobs
   const PJ = PEEK.sect('Proposed jobs');
   assert.deepEqual(await p.ev(heads(PJ)), ['Proposed job', 'Status', 'Asked']);

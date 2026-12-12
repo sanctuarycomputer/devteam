@@ -8473,7 +8473,7 @@ const recLast = (last) => (last ? `${recResult(last.status)} ${esc(last.at ? whe
 // redraws the peek, a row opens its record
 const REC_BIND = () => bindPageTables($('drawer-body'), redraw);
 const recBind = () => { if (!AFTER.includes(REC_BIND)) AFTER.push(REC_BIND); };
-const REC_BUILTIN = { retro: 'Retro', research: 'Research', 'kit-sync': 'Kit sync', sensors: 'Sensors' };
+const REC_BUILTIN = { retro: 'Retro', research: 'Research', 'kit-sync': 'Kit sync', sensors: 'Sensors', prune: 'Prune' };
 // a built-in duty's Next: when it is due (next_due, else the older next_at), and a badge once it is due or
 // overdue, so a duty nothing forces still shows how late it is in Upkeep's Built in table
 const recBuiltinNext = (b) => {
