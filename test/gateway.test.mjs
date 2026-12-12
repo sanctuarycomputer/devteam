@@ -734,7 +734,8 @@ test('the owner\'s threads with the operator reach the hub through the box\'s na
     assert.equal(took.status, 0, took.stderr);
     assert.match(took.stdout, /^ot-/);
     assert.equal(kitRun('').status, 1, 'without it, refused');
-    for (const a of ['thread-new', 'thread-close', 'thread-reopen', 'start']) assert.equal((await gw.req('POST', `/operator/${a}`, { body: {} })).status, 200, a);
+    // and the hub page's report of a failure it saw (action-failure), signed and passed on as a press is
+    for (const a of ['thread-new', 'thread-close', 'thread-reopen', 'start', 'action-failure']) assert.equal((await gw.req('POST', `/operator/${a}`, { body: {} })).status, 200, a);
     assert.equal((await gw.req('POST', '/operator/thread-say', { body: [1] })).status, 400, 'a body is an object');
     assert.equal((await gw.req('POST', '/operator/instances.json', { body: {} })).status, 404, 'only the thread actions');
     assert.equal((await gw.req('POST', '/operator/../instances.json', { body: {} })).status, 404);

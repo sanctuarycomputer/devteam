@@ -5072,6 +5072,19 @@ async function tlPost(action, body) {
     return { out: String(j.out ?? '') };
   } catch (e) { return { error: `could not send: ${e.message || e}` }; }
 }
+// A failure this page saw, kept by the hub for the box's operator (POST operator/action-failure, the
+// hub's ~/.devteam/hub-<port>-action-failures.jsonl; devteam.mjs failures --hub reads it): one report
+// per failure, fire-and-forget, never the owner's words. cause: the earlier failure this one follows
+// from (a second Send after the first one's thread-new was refused).
+function tlReport({ action, message, cause, id, files } = {}) {
+  try {
+    const b = { action: /^[a-z][a-z0-9-]{0,59}$/.test(action || '') ? action : 'unknown', message: String(message || 'failed').slice(0, 2000) };
+    if (cause) b.cause = String(cause).slice(0, 2000);
+    if (typeof id === 'string' && /^[A-Za-z0-9][\w.:-]{0,119}$/.test(id)) { b.id = id; if (/^o?t-/.test(id)) b.thread = id; }
+    if (Number.isInteger(files) && files >= 0 && files <= 100) b.files = files;
+    fetch('operator/action-failure', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b), keepalive: true }).catch(() => {});
+  } catch {}
+}
 // One request at a time per thread, in the order pressed: a second Send on a thread still being
 // started waits for the first, and by then knows the thread's name.
 function tlQueue(key, job) {
@@ -5090,11 +5103,14 @@ function tlSend() {
   const err = $('e-tl');
   const { why, files } = sendable($('tl-card').dataset.key);
   if (!typed && !files.length) return;
-  if (why) { err.textContent = why; return; }
+  const open0 = TL.open ? TL.threads.find((x) => x.id === TL.open) : null;
+  // a Send refused here, before anything is sent, is said under the box and reported for the operator
+  const refused = (w) => { err.textContent = w; tlReport({ action: !open0 ? 'thread-new' : open0.status === 'closed' ? 'thread-reopen' : 'thread-say', message: w, id: open0?.id, files: files.length }); };
+  if (why) return void refused(why);
   const text = typed || filesWords(files.length);
-  if (tBytes(text) > T_TURN_MAX || tBytes(JSON.stringify(text)) - 2 > T_ENCODED_MAX) { err.textContent = tTooLong(text); return; }
+  if (tBytes(text) > T_TURN_MAX || tBytes(JSON.stringify(text)) - 2 > T_ENCODED_MAX) return void refused(tTooLong(text));
   const key = $('tl-card').dataset.key;
-  const t = TL.open ? TL.threads.find((x) => x.id === TL.open) : null;
+  const t = open0;
   const draft = TL.draft;
   // a draft a refusal put back carries that refusal's key: its own send took a pending id this one doesn't share
   const was = t ? null : draft?.refused ?? null;
@@ -5130,6 +5146,9 @@ function tlSend() {
       else r = await tlPost(id ? (closed ? 'thread-reopen' : 'thread-say') : 'thread-new', id ? { id, text, ...with_ } : { title: p.fresh.title, subject: tWire(p.fresh.subject), text, ...with_ });
     }
     if (r.error) {
+      // the root cause, kept with a follow-on refusal (the first Send's), and reported for the operator
+      p.failed = r.error;
+      tlReport({ action: id ? (closed ? 'thread-reopen' : 'thread-say') : p.firstOf ? 'thread-say' : 'thread-new', message: r.error, cause: !id && p.firstOf ? p.firstOf.failed : null, id: id ?? p.thread, files: files.length });
       TL.pend = TL.pend.filter((x) => x !== p);
       // a first send's card was its own: what was added there goes back to the draft it came from
       if (!t) resolveAttach(p.thread, key);
@@ -5188,6 +5207,7 @@ function tlAct(action, id) {
   tlQueue(id, async () => {
     const r = await tlPost(action, { id });
     if (r.error) {
+      tlReport({ action, message: r.error, id });
       TL.pend = TL.pend.filter((x) => x !== p); if (status === 'closed') TL.open = wasOpen; tlRelay(); tlDraw();
       flash({ key: `op-thread:${id}`, tone: 'error', text: `Not saved: ${r.error}`, action: { label: 'Open', run: () => { if (selected !== OVERVIEW) selectOverview(); return tlOpen(id); } } });
       return;

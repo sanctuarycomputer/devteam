@@ -3164,7 +3164,8 @@ export function createGateway(opts = {}) {
   // Each press is signed (hubSignature), with a key kept with the passkeys: every agent runs as the
   // hub's own Unix user and can send the hub any header, so on a box the hub takes a press only
   // with this signature, checked against the public half the boot gave root (gateway.mjs thread-key).
-  const HUB_POSTS = ['thread-new', 'thread-say', 'thread-close', 'thread-reopen', 'start'];
+  // action-failure: the hub page's report of a failure it saw (devteam.mjs appendActionFailure), signed and passed on as a press is
+  const HUB_POSTS = ['thread-new', 'thread-say', 'thread-close', 'thread-reopen', 'start', 'action-failure'];
   const hubAsk = (method, p, body = null, person = null) => new Promise((settle) => {
     let deadline = null;
     const resolve = (v) => { clearTimeout(deadline); settle(v); };

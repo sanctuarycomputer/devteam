@@ -11291,11 +11291,29 @@ const redrawNow = () => { if (RAW) drawOrHold(HELD ?? RAW, true); };
 const TERSE_REFUSAL = /^(missing or invalid fields\b|bad json$)/;
 const PLAIN_REFUSAL = 'the server didn\'t take what this page sent, and nothing was recorded. Reload the page and try again.';
 const GOAL_REFUSAL = 'the server didn\'t take this approval as sent, and nothing was recorded. Reload the page and press Approve, Refine or Let go again.';
+// A failure this page saw, kept on the server for the box's operator (POST /api/action-failure, the
+// server's run/action-failures.jsonl; devteam.mjs failures reads it): one report per failure,
+// fire-and-forget, never the owner's words. cause: an earlier failure this one follows from (a second
+// Send after the first one's thread-new was refused), so the root cause is kept with it.
+const FAILED_PRESS = new Map(); // press key -> the last refusal's reason, while the page has it
+function reportFailure({ action, message, cause, status, id, client, files } = {}) {
+  try {
+    const safe = (v) => typeof v === 'string' && /^[A-Za-z0-9][\w.:-]{0,119}$/.test(v);
+    const b = { action: /^[a-z][a-z0-9-]{0,59}$/.test(action || '') ? action : 'unknown', message: String(message || 'failed').slice(0, 2000) };
+    if (cause) b.cause = String(cause).slice(0, 2000);
+    if (Number.isInteger(status) && status >= 0 && status <= 599) b.status = status;
+    if (safe(id)) { b.id = id; if (/^o?t-/.test(id)) b.thread = id; else if (id.startsWith('q-')) b.question = id; else if (id.startsWith('g-')) b.goal = id; }
+    if (safe(client)) b.client = client;
+    if (Number.isInteger(files) && files >= 0 && files <= 100) b.files = files;
+    fetch('/api/action-failure', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b), keepalive: true }).catch(() => {});
+  } catch {}
+}
 // A refusal with an errId is one error flash (flash@1), "Not saved: <reason>", keyed by what was pressed
 // (press:<key>, shared by every copy of a card), at the surface its control is on (its e-<errId> anchor in
 // a peek, in Threads, or on the page), with Open: the caller's open, else the anchor's control scrolled to
 // and focused. That control's next success clears it, and every success toasts saved ("Saved"; false: none).
-function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError, plain, saved = 'Saved', open }) {
+// report: what a failure report says when build() threw before anything was sent ({ action, id, client, cause }).
+function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError, plain, saved = 'Saved', open, report }) {
   SAVING++;
   const ov = overlay ? { ...overlay, confirmedAt: 0 } : null;
   if (ov) OVERLAYS.set(key, ov);
@@ -11304,13 +11322,25 @@ function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError
   const run = prev.then(async () => {
     let out = null;
     let error = null;
+    let sent = null;
+    let status = null;
     try {
       const { action, body } = build();
+      sent = { action, body };
       const r = await sending(() => fetch(`/api/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+      status = r.status;
       try { out = await r.json(); } catch { out = null; }
       if (!r.ok || !out) error = TERSE_REFUSAL.test(out?.error ?? '') ? plain || PLAIN_REFUSAL : [out?.error || `the server answered ${r.status}`, out?.out].filter(Boolean).join(' · ');
     } catch (e) { error = `could not send: ${e.message || e}`; }
     if (error) {
+      // the operator sees it too: the server's own refusals are in its file already, and this says what the page showed
+      try {
+        const rp = (() => { try { return report?.() ?? {}; } catch { return {}; } })();
+        const b = sent?.body ?? {};
+        const what = out?.error && out.error !== error ? `${error} (the server said: ${out.error})` : error;
+        reportFailure({ action: sent?.action ?? rp.action ?? String(key).split(':')[0], message: what, cause: rp.cause, status, id: typeof b.id === 'string' ? b.id : rp.id, client: typeof b.client === 'string' ? b.client : rp.client, files: Array.isArray(b.files) ? b.files.length : undefined });
+      } catch {}
+      FAILED_PRESS.set(key, error);
       // what the server did before it refused (a partly posted set of secrets) shows on the next read
       load({ force: true });
       if (ov && OVERLAYS.get(key) === ov) OVERLAYS.delete(key);
@@ -11341,6 +11371,7 @@ function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError
       return false;
     }
     if (ov) ov.confirmedAt = Date.now();
+    FAILED_PRESS.delete(key);
     try { onOk?.(out); } catch (e) { console.error(e); }
     unflash(`press:${key}`);
     if (saved !== false) toast(saved || 'Saved');
@@ -14960,12 +14991,14 @@ function tlSend() {
   // the files dropped into the composer go with the words, or alone; none while one is uploading or refused,
   // and none onto a resolved thread (thread reopen takes words only)
   const s = sendable(`tl:${key}`);
-  if (s.why) { err.textContent = s.why; return; }
+  // a Send refused here, before anything is sent, is said under the box and reported for the operator
+  const refused = (why) => { err.textContent = why; reportFailure({ action: !t ? 'thread-new' : resolved ? 'thread-reopen' : 'thread-say', message: why, id: t?.id }); };
+  if (s.why) return void refused(s.why);
   const files = s.files;
-  if (resolved && files.length) { err.textContent = 'Files go on an open thread: press Reopen, then send them.'; return; }
+  if (resolved && files.length) return void refused('Files go on an open thread: press Reopen, then send them.');
   if (!text && !files.length) return;
-  if (tBytes(text) > T_TURN_MAX) { err.textContent = tTooLong(text); return; }
-  if (tBytes(JSON.stringify(text)) - 2 > T_ENCODED_MAX) { err.textContent = tTooLong(text); return; }
+  if (tBytes(text) > T_TURN_MAX) return void refused(tTooLong(text));
+  if (tBytes(JSON.stringify(text)) - 2 > T_ENCODED_MAX) return void refused(tTooLong(text));
   const draft = TL.draft;
   // the turn is in the card at once; a new thread opens with it, under an id of the page's own until
   // the server names it. A second Send waits for the first, and by then knows that name.
@@ -15006,6 +15039,8 @@ function tlSend() {
       if (id) { p.real = id; return { action: resolved ? 'thread-reopen' : 'thread-say', body: { id, text, ...sent } }; }
       return { action: 'thread-new', body: { title: p.fresh.title, subject: p.fresh.subject || undefined, text, ...frame, ...sent } };
     },
+    // a Send refused before it went: the first Send's refusal is its root cause, kept with it
+    report: () => ({ action: resolved ? 'thread-reopen' : 'thread-say', id: p.thread, client, cause: p.firstOf ? FAILED_PRESS.get(`tl:${p.firstOf.thread}`) : null }),
     apply: () => {
       TL.pend.push(p);
       if (files.length) taken = takeAttach(`tl:${key}`);
