@@ -24,7 +24,19 @@ export const STALL = 3000; // the injected stall, ms
 export const BAR = 2500; // salience.degraded_lag_ms in these fixtures: under the stall's least lateness (STALL - 200), far over a punctual round's
 export const SALIENCE = { degraded_lag_ms: BAR };
 
-export const freePort = () => new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
+// A port nothing listens on, for a refused connection or a down proxy. Not a port freed from port 0: the next
+// server asking for port 0 (another test's, in this process or not) may get it and answer 404 (final-3's
+// proof run). Ports 2 to 5 are under the ephemeral range, so no server here can take one, and off fetch's
+// bad-port list (port 1 is on it); the first one refused is used.
+const refused = (port) => new Promise((resolve) => {
+  const c = net.connect(port, '127.0.0.1');
+  c.once('connect', () => { c.destroy(); resolve(false); });
+  c.once('error', (e) => resolve(e.code === 'ECONNREFUSED'));
+});
+export const closedPort = async () => {
+  for (const port of [2, 3, 4, 5]) if (await refused(port)) return port;
+  throw new Error('something listens on each of 127.0.0.1 ports 2 to 5; these tests need one closed');
+};
 
 // A server whose answer its mode file picks: ok (200 "ok"), slow (200 "ok" after 300 ms), fail (502), err500 (500), err503 (503), err504 (504), notfound (404), hang (never
 // answers), hang-once (the first request after set() hangs, the rest answer ok). Only its own random

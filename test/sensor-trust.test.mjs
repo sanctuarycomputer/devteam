@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { scratch, STALL, BAR, SALIENCE, freePort, server, checkOf, fixture } from './lib/sensor-trust-fixture.mjs';
+import { scratch, STALL, BAR, SALIENCE, closedPort, server, checkOf, fixture } from './lib/sensor-trust-fixture.mjs';
 
 scratch('dt-sensor-trust-');
 
@@ -62,7 +62,7 @@ describe('sensor-trust', { concurrency: 4 }, () => {
   test('salience T1: a 5xx, refused, DNS or TLS failure counts on a degraded round', async () => {
     const S = await server('errs');
     const O = await server('errs-ok');
-    const closed = await freePort();
+    const closed = await closedPort();
     S.set('fail');
     const F = fixture('errs', { sensors: {
       // timeout_s over the stall, as in C1a: each answers at once, so a held answer never races its abort
@@ -277,7 +277,7 @@ describe('sensor-trust', { concurrency: 4 }, () => {
     assert.ok(Date.parse(F.state('web').degraded_since) > Date.parse(back), 'degraded_since starts again at this round');
   });
   test('salience T1: a sensor with a long timeout_s still reaches the bound: rounds spaced by its own worst-case poll are no gap', async () => {
-    const closed = await freePort();
+    const closed = await closedPort();
     // every_minutes 1 and timeout_s 90: a hung check takes two tries of 90 s, so its rounds come about 227 s apart,
     // over three intervals; the gap allows the poll's worst case (3-M1, ruling d-20261212-195144739)
     const F = fixture('longto', { sensors: { web: { kind: 'http', url: `http://127.0.0.1:${closed}/up`, every_minutes: 1, timeout_s: 90, down_after: 1 } }, salience: SALIENCE });

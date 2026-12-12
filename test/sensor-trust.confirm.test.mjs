@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { scratch, SALIENCE, freePort, server, proxy, checkOf, fixture } from './lib/sensor-trust-fixture.mjs';
+import { scratch, SALIENCE, closedPort, server, proxy, checkOf, fixture } from './lib/sensor-trust-fixture.mjs';
 
 scratch('dt-sensor-trust.confirm-');
 
@@ -18,7 +18,7 @@ describe('sensor-trust.confirm', { concurrency: 4 }, () => {
   test('salience T2: a 5xx, refused, DNS or TLS failure confirms itself', async () => {
     const S = await server('self');
     const O = await server('self-ok');
-    const closed = await freePort();
+    const closed = await closedPort();
     S.set('fail');
     const F = fixture('self', { sensors: {
       five: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 },
@@ -123,7 +123,7 @@ describe('sensor-trust.confirm', { concurrency: 4 }, () => {
     const S = {};
     for (const [n, mode] of [['p502', 'fail'], ['p503', 'err503'], ['p504', 'err504'], ['p500', 'err500']]) { S[n] = await server(`via-${n}`); S[n].set(mode); }
     const plain = await server('via-plain');
-    const closed = await freePort();
+    const closed = await closedPort();
     const F = fixture('proxied', { sensors: {
       ...Object.fromEntries(Object.entries(S).map(([n, s]) => [n, { kind: 'http', url: s.url, timeout_s: 2, down_after: 1 }])),
       pref: { kind: 'http', url: `http://127.0.0.1:${closed}/up`, timeout_s: 2, down_after: 1 },
@@ -192,7 +192,7 @@ describe('sensor-trust.confirm', { concurrency: 4 }, () => {
     }
   });
   test('salience T2: a resolver that did not answer (EAI_AGAIN) needs a corroborator, a host that does not exist (ENOTFOUND) confirms itself, and through a proxy any DNS failure needs one', async () => {
-    const closed = await freePort();
+    const closed = await closedPort();
     const url = `http://127.0.0.1:${closed}/up`;
     const F = fixture('dns', { sensors: {
       again: { kind: 'http', url, timeout_s: 2, down_after: 1 },
@@ -218,7 +218,7 @@ describe('sensor-trust.confirm', { concurrency: 4 }, () => {
   });
 
   test('salience T2: a reset or an unreachable host has no kind, and a connect or TLS handshake timeout is a timeout: none confirms itself', async () => {
-    const closed = await freePort();
+    const closed = await closedPort();
     const url = `http://127.0.0.1:${closed}/up`;
     const cases = [['reset', 'ECONNRESET', undefined], ['unreach', 'EHOSTUNREACH', undefined], ['tlsto', 'ERR_TLS_HANDSHAKE_TIMEOUT', 'timeout'], ['connto', 'ETIMEDOUT', 'timeout']];
     const F = fixture('kinds', { sensors: Object.fromEntries(cases.map(([n]) => [n, { kind: 'http', url, timeout_s: 2, down_after: 1 }])), salience: SALIENCE });
@@ -234,7 +234,7 @@ describe('sensor-trust.confirm', { concurrency: 4 }, () => {
     }
   });
   test('salience T2: two sensors failing for the same box-side cause never confirm each other: EAI_AGAIN, a proxied refused, an unconfirmed down or its line', async () => {
-    const closed = await freePort();
+    const closed = await closedPort();
     const url = `http://127.0.0.1:${closed}/up`;
     const pair = (name) => {
       const s = { sensors: { a: { kind: 'http', url, timeout_s: 2, down_after: 1 }, b: { kind: 'http', url, timeout_s: 2, down_after: 1 } }, salience: SALIENCE };
@@ -276,7 +276,7 @@ describe('sensor-trust.confirm', { concurrency: 4 }, () => {
     }
   });
   test('salience T2: through a proxy a TLS failure needs a corroborator; without one it confirms itself', async () => {
-    const closed = await freePort();
+    const closed = await closedPort();
     const url = `http://127.0.0.1:${closed}/up`;
     const F = fixture('tls', { sensors: { tls: { kind: 'http', url, timeout_s: 2, down_after: 1 }, ptls: { kind: 'http', url, timeout_s: 2, down_after: 1 } }, salience: SALIENCE });
     const poll = async (n, env) => { const r = await F.dt(['sensor', 'poll', '--name', n, '--json'], env); assert.equal(r.status, 0, `sensor poll ${n}: ${r.stderr}`); };
