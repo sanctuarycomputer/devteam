@@ -305,6 +305,7 @@ test('C16-C19 seriesAllowed: revenue false is allowed; otherwise only a private 
   const calls = () => fake.ghCalls().length;
   let n = calls();
   assert.deepEqual(one('seriesAllowed', PROBE_SENSOR({ name: 'shop' })), { ok: true, via: 'not-revenue' }, 'C16');
+  assert.deepEqual(probe([['seriesAllowed', null], ['seriesAllowed', { revenue: false }]]).map((r) => r.reason), ['bad-sensor', 'bad-sensor'], 'C16: no entry, or one without its name: bad-sensor');
   assert.equal(calls(), n, 'C16: no visibility read for a sensor that is not revenue');
   const revenue = [PROBE_SENSOR({ name: 'shop', revenue: undefined }), PROBE_SENSOR({ name: 'shop', revenue: true })];
   for (const [vis, reason] of [['PUBLIC', 'repo-public'], ['INTERNAL', 'repo-internal'], ['FAIL', 'repo-unread'], ['HANG', 'repo-timeout'], ['private', 'repo-unread'], ['PRIVATE extra', 'repo-unread']]) {
@@ -314,6 +315,7 @@ test('C16-C19 seriesAllowed: revenue false is allowed; otherwise only a private 
       assert.equal(got[i].ok, false, `C17: ${label} on ${vis} is held: ${JSON.stringify(got[i])}`);
       assert.equal(got[i].reason, reason, `C17: ${label} on ${vis}`);
       assert.match(got[i].why, /counts as revenue/, `C17: ${label} on ${vis} says why`);
+      if (vis === 'HANG') assert.match(got[i].why, /within 1 s/, 'C17: DEVTEAM_GH_TIMEOUT_MS sets the timeout');
     }
   }
   fake.visibility('PRIVATE');
@@ -321,10 +323,13 @@ test('C16-C19 seriesAllowed: revenue false is allowed; otherwise only a private 
   assert.deepEqual(fake.ghCalls().at(-1).args, ['repo', 'view', 'github.com/acme-co/widgets', '--json', 'visibility', '--jq', '.visibility'], "C18: origin's repo by name, on github.com");
   // the owner's Yes to a revenue one-way door opens it on a public repo, with no visibility read
   fake.visibility('PUBLIC');
-  const q = F.ok(old, ['ask', '--question', 'May this instance record revenue (order counts from the shop sensor) in its log, in git for good and public on a public repo?', '--kind', 'one-way-door', '--choices', YN, '--recommendation', 'Yes', '--stake', '1', '--urgency', '1'], SUP).split('\n')[0].trim();
+  const q = F.ok(old, ['ask', '--question', 'May this instance record revenue (order counts from the shop sensor) in its log, in git for good and public on a public repo?', '--class', 'one-way-door', '--scope', 'revenue', '--kind', 'one-way-door', '--choices', YN, '--recommendation', 'Yes', '--stake', '1', '--urgency', '1'], SUP).split('\n')[0].trim();
   const asked = F.ok(old, ['ask', '--question', 'May this instance write order counts to its log for the stock sensor?', '--kind', 'one-way-door', '--choices', YN, '--recommendation', 'Yes', '--stake', '1', '--urgency', '1'], SUP).split('\n')[0].trim();
   const plain = F.ok(old, ['ask', '--question', 'Should the shop sensor\'s order counts be shown weekly?', '--choices', YN, '--recommendation', 'Yes', '--stake', '1', '--urgency', '1'], SUP).split('\n')[0].trim();
   F.ok(old, ['answer', plain, '--choice', 'Yes']);
+  F.ok(old, ['answer', asked, '--choice', 'Yes']);
+  const scoped = F.ok(old, ['ask', '--question', 'May this instance delete the old release branch for good?', '--class', 'one-way-door', '--scope', 'release', '--kind', 'one-way-door', '--choices', YN, '--recommendation', 'Yes', '--stake', '1', '--urgency', '1'], SUP).split('\n')[0].trim();
+  F.ok(old, ['answer', scoped, '--choice', 'Yes']);
   n = calls();
   const before = probe([['seriesAllowed', PROBE_SENSOR({ name: 'shop', revenue: true, revenue_door: q })]])[0];
   assert.equal(before.ok, false, `C18: the door unanswered holds: ${JSON.stringify(before)}`);
@@ -338,12 +343,16 @@ test('C16-C19 seriesAllowed: revenue false is allowed; otherwise only a private 
     ['seriesAllowed', PROBE_SENSOR({ name: 'shop', revenue: true, revenue_door: plain })],
     ['seriesAllowed', PROBE_SENSOR({ name: 'shop', revenue: true, revenue_door: 'q-20261212-000000000-supervisor' })],
   ]);
-  assert.deepEqual(shut.map((r) => r.ok), [false, false, false], 'C18: an unanswered door, a question that is no door, and no question each hold on a public repo');
+  assert.deepEqual(shut.map((r) => r.ok), [false, false, false], 'C18: another door the owner answered Yes, a question that is no door, and no question each hold on a public repo');
+  assert.match(shut[0].why, /is not this instance's revenue question/, 'C18: another one-way door\'s Yes leaves the gate shut (ruling d-20261212-153530300)');
+  const other = one('seriesAllowed', PROBE_SENSOR({ name: 'shop', revenue: true, revenue_door: scoped }));
+  assert.equal(other.ok, false, `C18: a door of class one-way-door with another scope, answered Yes, holds: ${JSON.stringify(other)}`);
+  assert.match(other.why, /is not this instance's revenue question/, 'C18: and says so');
   assert.match(shut[1].why, /not a one-way-door question/, 'C18: no door');
   assert.match(shut[2].why, /names no question/, 'C18: no question');
-  const noDoor = F.ok(old, ['ask', '--question', 'May this instance record revenue (refund counts from the shop sensor) in its log, in git for good?', '--kind', 'one-way-door', '--choices', YN, '--recommendation', 'Yes', '--stake', '1', '--urgency', '1', '--new-because', 'a different figure from the same sensor'], SUP).split('\n')[0].trim();
+  const noDoor = F.ok(old, ['ask', '--question', 'May this instance record revenue (refund counts from the shop sensor) in its log, in git for good?', '--class', 'one-way-door', '--scope', 'revenue', '--kind', 'one-way-door', '--choices', YN, '--recommendation', 'Yes', '--stake', '1', '--urgency', '1', '--new-because', 'a different figure from the same sensor'], SUP).split('\n')[0].trim();
   F.ok(old, ['answer', noDoor, '--choice', 'No']);
-  const chatDoor = F.ok(old, ['ask', '--question', 'May this instance record revenue (basket sizes from the shop sensor) in its log, in git for good?', '--kind', 'one-way-door', '--choices', YN, '--recommendation', 'Yes', '--stake', '1', '--urgency', '1', '--new-because', 'a different figure from the same sensor'], SUP).split('\n')[0].trim();
+  const chatDoor = F.ok(old, ['ask', '--question', 'May this instance record revenue (basket sizes from the shop sensor) in its log, in git for good?', '--class', 'one-way-door', '--scope', 'revenue', '--kind', 'one-way-door', '--choices', YN, '--recommendation', 'Yes', '--stake', '1', '--urgency', '1', '--new-because', 'a different figure from the same sensor'], SUP).split('\n')[0].trim();
   F.ok(old, ['answer', chatDoor, 'Yes', '--from-chat', '--said', 'Yes, go ahead'], SUP);
   const doors = probe([['seriesAllowed', PROBE_SENSOR({ name: 'shop', revenue: true, revenue_door: noDoor })], ['seriesAllowed', PROBE_SENSOR({ name: 'shop', revenue: true, revenue_door: chatDoor })]]);
   assert.equal(doors[0].ok, false, `C18: a door the owner answered No holds: ${JSON.stringify(doors[0])}`);
@@ -359,6 +368,7 @@ test('C16-C19 seriesAllowed: revenue false is allowed; otherwise only a private 
     const r = probe([['seriesAllowed', PROBE_SENSOR({ name: 'shop', revenue: true })]])[0];
     assert.equal(r.reason, 'repo-unknown', `C17: ${label} is held: ${JSON.stringify(r)}`);
     assert.equal(calls(), n, `C17: ${label}: no gh read`);
+    assert.doesNotMatch(r.why, /SECRET/, `C17: ${label}: why names no part of a credential`);
   };
   try {
     origin(['set-url', '--push', 'origin', 'git@github.com:acme-co/public-mirror.git']);
@@ -373,6 +383,16 @@ test('C16-C19 seriesAllowed: revenue false is allowed; otherwise only a private 
     origin(['set-url', 'origin', path.join(F.base, 'origin.git')]);
     unknown('origin naming no GitHub repo');
   } finally { origin(['set-url', 'origin', 'git@github.com:acme-co/widgets.git']); }
+  for (const u of ['https://github.com?access_token=SECRET123/acme-co/widgets', 'https://ghe.example.com#SECRET123/acme-co/widgets', 'https://ghe.example.com:SECRET123/acme-co/widgets']) {
+    try {
+      origin(['set-url', 'origin', u]);
+      unknown(`an origin with a token before its path (${u.split('SECRET')[0]}…)`);
+    } finally { origin(['set-url', 'origin', 'git@github.com:acme-co/widgets.git']); }
+  }
+  try {
+    origin(['set-url', '--push', 'origin', 'https://github.com?access_token=SECRET123/acme-co/widgets']);
+    unknown('a push url with a token before its path');
+  } finally { F.g(['config', '--unset-all', 'remote.origin.pushurl'], old); }
   assert.equal(probe([['seriesAllowed', PROBE_SENSOR({ name: 'shop', revenue: true })]])[0].ok, true, 'C18: origin put back, PRIVATE allows again');
   // gh reads the repo by its full name, without GH_HOST or GH_REPO
   probe([['seriesAllowed', PROBE_SENSOR({ name: 'shop', revenue: true })]], { env: { GH_HOST: 'ghe.example.com', GH_REPO: 'acme-co/public' } });

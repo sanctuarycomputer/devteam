@@ -54491,7 +54491,8 @@ function watchRuleProblems(sensor, name, rule, { sample_days = SENSOR_DEFAULTS.s
 // episode, a reading, a series' figures, a scenario or its score) reach the log? Yes when m says
 // revenue: false (its metrics are no sales, payments or income); otherwise (no revenue field, true, or
 // anything else: the mark fails closed) only when its revenue_door names a one-way-door question the
-// owner answered Yes themselves (ownerSaysYes: their own pick, never an answer recorded from chat or a
+// owner answered Yes themselves to this instance's revenue question (class one-way-door, scope revenue;
+// ruling d-20261212-153530300-supervisor) (ownerSaysYes: their own pick, never an answer recorded from chat or a
 // thread, nor one rewritten since), or when origin is one GitHub repo (one fetch url, every push url
 // the same repo) that gh repo view says is exactly PRIVATE. That read is gh's own (never
 // repoVisibility's, which counts INTERNAL as private), host-qualified and without GH_HOST or GH_REPO,
@@ -54507,9 +54508,13 @@ const seriesAllowed = (() => {
     const urls = (push) => String(git(['remote', 'get-url', ...(push ? ['--push'] : []), '--all', 'origin']) ?? '').split('\n').map((x) => x.trim()).filter(Boolean);
     const fetches = urls(false);
     if (fetches.length !== 1) return { reason: 'repo-unknown', why: `origin has ${fetches.length} fetch urls, not one, so no one repo can be read as private` };
-    const spec = ghSpec(fetches[0]);
+    // a repo is named only by a name of strict shape, [host[:port]/]owner/repo, as outsideAllowed names it:
+    // ghSpec's host is anything but '/' and '@', so a token in a query, fragment or port before the path
+    // would be named, in gh's arguments and in why
+    const repoOf = (u) => { const s = ghSpec(u); return s && /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::\d+)?\/)?(?!\.+\/)[\w.-]+\/(?!\.+$)[\w.-]+$/i.test(s) ? s : null; };
+    const spec = repoOf(fetches[0]);
     if (!spec) return { reason: 'repo-unknown', why: "origin names no GitHub owner/repo, so GitHub can't say this repo is private" };
-    if (urls(true).some((u) => ghSpec(u) !== spec)) return { reason: 'repo-unknown', why: `origin pushes somewhere other than ${spec}, the repo whose visibility would be read` };
+    if (urls(true).some((u) => repoOf(u) !== spec)) return { reason: 'repo-unknown', why: `origin pushes somewhere other than ${spec}, the repo whose visibility would be read` };
     const ghRepo = spec.split('/').length === 2 ? `github.com/${spec}` : spec;
     const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'GH_HOST' && k !== 'GH_REPO'));
     const t = Number(process.env.DEVTEAM_GH_TIMEOUT_MS);
@@ -54528,9 +54533,14 @@ const seriesAllowed = (() => {
     if (m.revenue === false) return { ok: true, via: 'not-revenue' };
     let door = '';
     if (m.revenue_door !== undefined) {
-      const v = typeof m.revenue_door === 'string' ? questions().find((q) => q.id === m.revenue_door) : null;
-      if (v && isDoorQuestion(v) && ownerSaysYes(v)) return { ok: true, via: 'door', question: v.id };
-      door = `, and its revenue_door ${JSON.stringify(String(m.revenue_door).slice(0, 60))} ${!v ? 'names no question' : !isDoorQuestion(v) ? 'is not a one-way-door question' : 'has no Yes of the owner\'s own'}`;
+      // the one question, read without questions()' side notes (the gate only reads)
+      const q = typeof m.revenue_door === 'string' ? logGet(m.revenue_door) : null;
+      const v = q?.type === 'question' ? questionView(q) : null;
+      // only this instance's revenue question (supervisor.md Revenue; ruling d-20261212-153530300-supervisor):
+      // a one-way door asked --class one-way-door --scope revenue. Another door's Yes never opens it
+      const revenueDoor = v && isDoorQuestion(v) && v.class === 'one-way-door' && v.scope === 'revenue';
+      if (revenueDoor && ownerSaysYes(v)) return { ok: true, via: 'door', question: v.id };
+      door = `, and its revenue_door ${JSON.stringify(String(m.revenue_door).slice(0, 60))} ${!v ? 'names no question' : !isDoorQuestion(v) ? 'is not a one-way-door question' : !revenueDoor ? 'is not this instance\'s revenue question (a one-way door asked --class one-way-door --scope revenue)' : 'has no Yes of the owner\'s own'}`;
     }
     const vis = visibility();
     if (vis.said === 'PRIVATE') return { ok: true, via: 'private' };
