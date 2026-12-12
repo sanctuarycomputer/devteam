@@ -60,14 +60,27 @@ test('the viewer: what a framed page cannot do to a press, the bar, the card (pa
 test('the viewer: what a framed page cannot do to a press, the bar, the card (part 11 of 16: A24b (send))', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 240000 }, async (t) => {
   const { sub, N, AV_WT, openAt, tabOf, cardOf, holdPoll, press, SETTLE, counts } = await WORLD(t);
   await sub('A24b: Send of plain words is not held; Send that reopens a resolved thread is', async () => {
+    // at rest by the page's own frames, its crop drawn and, where the page watches its note, beside its pin: the framed
+    // page's place and the crop come late, and a busy runner can draw nothing new for longer than two quick reads take (kit-1605)
+    const REST = `(async () => { const th = TL.threads.find((x) => x.id === TL.open), k = th && TS.keyOf.get(tKey(th.subject)); if (!th || (k && !TS.rects.get(k)?.rect) || document.querySelector('#tl-card sj-crop[data-sj-crop="wait"]')) return false; const was = ${SETTLE('[data-tl-send]')}; for (let i = 0; i < 3; i++) await new Promise((f) => requestAnimationFrame(f)); return ${SETTLE('[data-tl-send]')} === was; })()`;
     for (const [row, want] of [[{ ...ROW.C20() }, 1], [{ ...ROW.C20(), status: 'resolved' }, 0]]) {
       const V = await tabOf({ [N.trial]: row });
       await openAt(V, AV_WT, 'plan-pricing');
       await cardOf(V, N.trial);
       await holdPoll(V);
-      await V.soon(`(() => { const k = ${SETTLE('[data-tl-send]')}; const was = window.__at; window.__at = k; return was === k; })()`, 'setup: the card at rest');
-      await V.p.ev(`(window.__s = 0, window.addEventListener('pointerdown', (e) => { window.__on = e.target.closest('button')?.outerHTML ?? e.target.className; }, true), document.addEventListener('click', (e) => { if (e.target.closest('[data-tl-send]')) window.__s++; }, true), document.getElementById('tl-card').style.marginLeft = '2px', true)`);
-      await press(V, '[data-tl-send]');
+      await V.p.ev(`(window.__s = 0, window.addEventListener('pointerdown', (e) => { window.__on = e.target.closest('button')?.outerHTML ?? e.target.className; window.__hit = !!e.target.closest('[data-tl-send]'); }, true), addEventListener('pointerup', (e) => { window.__up = !!e.target.closest('[data-tl-send]'); }, true), document.addEventListener('click', (e) => { if (e.target.closest('[data-tl-send]')) window.__s++; else { e.preventDefault(); e.stopImmediatePropagation(); } }, true), true)`);
+      // a press that Send moved away from after it was read (down or up beside it) says nothing of holding: it lands on
+      // nothing that acts, and is made again, moved just now again; one that never reached this page went into the framed
+      // page, which REST is there to prevent, so it is red
+      for (let k = 0; ; k++) {
+        await V.soon(REST, 'setup: the card at rest');
+        await V.p.ev(`(window.__hit = null, window.__up = null, window.__on = null, document.getElementById('tl-card').style.marginLeft = '${2 + (k % 2) * 2}px', true)`);
+        await press(V, '[data-tl-send]');
+        const hit = await V.p.ev('window.__hit === null ? null : window.__hit && window.__up === true');
+        assert.notEqual(hit, null, `setup: the press reached the page (pressed ${await V.p.ev('window.__on')})`);
+        if (hit) break;
+        assert.ok(k < 3, `setup: a press lands on Send (pressed ${await V.p.ev('window.__on')})`);
+      }
       assert.equal(await V.p.ev('window.__s'), want, `${want ? 'plain words: at once' : 'it would reopen: held'} (pressed ${await V.p.ev('window.__on')})`);
       if (!want) { await counts(V, '[data-tl-send]', 'window.__s > 0', 'settled: it goes'); assert.equal(await V.p.ev('window.__s'), 1, 'settled: once'); }
     }

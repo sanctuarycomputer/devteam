@@ -9525,6 +9525,62 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
   if (approvers.size < need) fails.push(`needs ${need} final APPROVE review(s) at this head from different named reviewers; found ${approvers.size}`);
   for (const r of reviews) for (const f of r.findings) if (blocking(f.severity) && !disposed(f.disposition)) fails.push(`${r.file} ${f.id} (${f.severity}) has no disposition${f.disposition ? ` ("${f.disposition.slice(0, 40)}" isn't one)` : ''}: the author starts its Disposition cell with fixed, wont-fix <reason> or wrong <reason>`);
   if (finals) return fails;
+  // kit-1606: every build task of the plan has an approving task review (worker.md §4), the latest
+  // pass of reviews/task-<n>.md (task-<n>-<pass>.md) saying APPROVE with a named reviewer. A build
+  // task is a "Task N" heading whose Files names a path that overlaps the ticket's touches (a name
+  // with no folder, by the touch's file name); a records-only or "none changed" task is not one.
+  // Files is a "- Files:" bullet with the lines nested under it, or a bare "**Files:**" line with the
+  // list right after it (writing-plans' "- Create:"/"- Modify:"); either may carry a parenthetical
+  // before its colon ("- Files (all in touches):"). A lighter ticket in a review-depth
+  // trial the owner said yes to skips task reviews (quality.md §3): the supervisor's mark, an
+  // improvement-trial act naming the ticket alone and that trial, neither corrected, as
+  // reviewDepthNeedsYes lets one be written. On a forge's check the mark may be in a log that hasn't
+  // landed: a warning there.
+  const planText = read('plan.md');
+  if (planText !== null) {
+    const pl = planText.split('\n');
+    const tasks = new Map();
+    pl.forEach((l, i) => {
+      const m = l.trim().match(/^(#{2,4})\s+Task\s+(\d+)\b/i);
+      if (!m || tasks.has(m[2])) return;
+      const body = [];
+      for (const x of pl.slice(i + 1)) { const h = x.trim().match(/^(#{1,6})\s/); if (h && h[1].length <= m[1].length) break; body.push(x); }
+      tasks.set(m[2], body);
+    });
+    const indent = (l) => l.match(/^\s*/)[0].replace(/\t/g, '    ').length;
+    const filesOf = (body) => {
+      const k = body.findIndex((l) => /^\s*(?:[-*+]\s+)?(?:\*\*|__)?Files\b(?:\s*\([^)\n]*\))?(?:\*\*|__)?\s*:/i.test(l));
+      if (k < 0) return [];
+      const item = (x) => /^\s*[-*+]\s/.test(x);
+      const bullet = item(body[k]);
+      const out = [body[k]];
+      // a bullet: the lines nested under it, blank lines included; a bare line: the list after it, to its first blank or other line
+      for (const x of body.slice(k + 1)) { if (bullet ? x.trim() && indent(x) <= indent(body[k]) : !item(x) && !(x.trim() && indent(x) > indent(body[k]))) break; out.push(x); }
+      const text = out.join('\n');
+      const spans = [...text.matchAll(/`([^`\n]+)`/g)].map((s) => s[1]);
+      const bare = text.replace(/`[^`\n]*`/g, ' ').split(/\s+/).filter((w) => w.includes('/'));
+      return [...spans, ...bare].map((w) => w.trim().replace(/^\.\//, '').replace(/[,.;:)]+$/, '').replace(/#.*$/, '')).filter((w) => w && !/\s/.test(w) && !/^[$~]/.test(w));
+    };
+    const base = (p) => p.slice(p.lastIndexOf('/') + 1);
+    // a name with no folder is held to the touch's file name, never to a bare * or ** (lib/** names no file)
+    const touched = (tok) => (t.touches ?? []).some((e) => { const p = trimSlash(touchPath(e)); const b = base(p); return tok.includes('/') ? globsOverlap(p, trimSlash(tok)) : /^\*+$/.test(b) ? false : hasWild(b) ? pathMatches(b, tok) : b === tok; });
+    const build = [...tasks].filter(([, body]) => filesOf(body).some(touched)).map(([n]) => n);
+    // by pass, and within a pass by its letter: task-2b.md comes after task-2.md
+    const latestTask = (n) => reviews.map((r) => ({ r, m: r.file.match(/^task-(\d+)(?:-(\d+))?([a-z]?)\.md$/) })).filter((x) => x.m && x.m[1] === n).sort((a, b) => (Number(b.m[2] ?? 1) - Number(a.m[2] ?? 1)) || b.m[3].localeCompare(a.m[3]))[0]?.r ?? null;
+    const gaps = build.map((n) => {
+      const r = latestTask(n);
+      const why = !r ? `reviews/task-${n}.md is missing` : r.verdict === 'CHANGES' ? `its latest, ${r.file}, says CHANGES` : r.verdict !== 'APPROVE' ? `its latest, ${r.file}, has no verdict line` : !r.reviewer ? `its latest, ${r.file}, has no "- Reviewer:" line` : null;
+      return why && `plan Task ${n} has no approving task review: ${why}; every build task (one whose Files name a path the ticket touches) gets one (worker.md §4), unless the supervisor marked this ticket a lighter one in a review-depth trial the owner said yes to (quality.md §3)`;
+    }).filter(Boolean);
+    if (gaps.length) {
+      const depthYes = (qid) => { const q = logGet(qid ?? ''); if (q?.type !== 'question' || !REVIEW_DEPTH.test(String(q.question ?? ''))) return false; const v = questionView(q); return v.status === 'answered' && !!v.matched; };
+      const trialOf = (o) => (o?.class !== 'improvement-trial' || correctionOf(o) ? null : o.type === 'decision' ? o : o.type === 'act' ? (o.decision ? trialOf(logGet(o.decision)) : o) : null);
+      const yesTrial = (o) => { const tr = trialOf(o); return !!tr && depthYes(tr.approved_by) && (REVIEW_DEPTH.test(String(tr.what ?? '')) || REVIEW_DEPTH.test(String(o.what ?? ''))); };
+      const widens = /\b(every|all|standing|keep|keeps|kept|extend|extends|widen|widens|permanent|for good)\b/i;
+      const lighter = logObjects('act').some((a) => a.class === 'improvement-trial' && !a.approved_by && (a.refs ?? []).includes(id) && (a.refs ?? []).filter((r) => tickets().has(r)).length === 1 && REVIEW_DEPTH.test(String(a.what ?? '')) && !widens.test(String(a.what ?? '')) && !correctionOf(a) && (a.refs ?? []).some((r) => r !== id && yesTrial(logGet(r))));
+      if (!lighter) for (const f of gaps) { if (forge) warn(`${f} (on a forge's CI the lighter ticket's mark may be in a log that hasn't landed yet: merge checks it)`); else fails.push(f); }
+    }
+  }
   // a row whose cell count differs from its header reads fine here, but not to a reviewer, and dispose
   // refuses it: say how to fix its shape, then fill it
   for (const r of reviews) for (const f of r.findings) if (f.cells) warn(`${r.file} ${f.id}: its row has ${f.cells} cells and the header ${f.width}, so dispose refuses it: ${f.cells > f.width ? 'a "|" inside a cell (a code span too) splits it; escape each as "\\|" (or remove a stray cell)' : 'a cell is missing (an empty Disposition is a cell too, "| |"); add it'}, then fill its Disposition with devteam.mjs dispose ${'<ticket>'} ${r.file} ${f.id} "fixed"`);
@@ -18959,6 +19015,8 @@ function cmdThread() {
     return out(`responding: ${t.id} (the owner's card says so until you reply; run this again every few minutes of longer work)`);
   }
   if (sub === 'show') {
+    // the box's operator reads a thread (OPERATOR_READS) and writes nothing: --shot draws and keeps a picture
+    if (flags.shot !== undefined && process.env.DEVTEAM_ROLE === 'operator') die('thread show --shot: the operator only reads, and --shot keeps a picture under run/spots; thread show <t-id> [--json] gives each spot\'s fields');
     const t = threadLog().objects.get(id ?? '');
     if (t?.type !== 'thread') die(`no thread ${id ?? '(none given)'}`);
     // the supervisor's kit stamps a planner's turns it reads here (review 14), as questions does, so
@@ -20333,7 +20391,8 @@ function diskOid(e) {
   if (!oidCache) {
     oidCache = { data: new Map(), dirty: false };
     try { const was = JSON.parse(fs.readFileSync(OID_CACHE(), 'utf8')); if (was && typeof was === 'object' && !Array.isArray(was)) oidCache.data = new Map(Object.entries(was).filter(([, v]) => typeof v === 'string').slice(-OID_CACHE_MAX)); } catch {}
-    process.on('exit', () => { if (oidCache.dirty) try { fs.mkdirSync(path.dirname(OID_CACHE()), { recursive: true }); fs.writeFileSync(OID_CACHE(), JSON.stringify(Object.fromEntries(oidCache.data))); } catch {} });
+    // the box's operator only reads (thread show of a draft's note among them): it hashes again next time
+    process.on('exit', () => { if (oidCache.dirty && process.env.DEVTEAM_ROLE !== 'operator') try { fs.mkdirSync(path.dirname(OID_CACHE()), { recursive: true }); fs.writeFileSync(OID_CACHE(), JSON.stringify(Object.fromEntries(oidCache.data))); } catch {} });
   }
   const key = `${e.abs}\0${e.size}\0${e.mtime}`;
   const had = oidCache.data.get(key);
@@ -21064,7 +21123,7 @@ function treeFingerprint(tree) {
     const k = { data: {}, dirty: false };
     try { const d = JSON.parse(fs.readFileSync(file, 'utf8')); if (isObj(d)) k.data = d; } catch {}
     process.on('exit', () => {
-      if (!k.dirty) return;
+      if (!k.dirty || process.env.DEVTEAM_ROLE === 'operator') return;
       const ids = Object.keys(k.data);
       for (const id of ids.slice(0, Math.max(0, ids.length - 20000))) delete k.data[id];
       try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(k.data)); } catch {}
@@ -21091,7 +21150,7 @@ function draftChangedAt(row) {
     const k = { data: {}, dirty: false };
     try { const d = JSON.parse(fs.readFileSync(file, 'utf8')); if (isObj(d)) k.data = d; } catch {}
     process.on('exit', () => {
-      if (!k.dirty) return;
+      if (!k.dirty || process.env.DEVTEAM_ROLE === 'operator') return;
       const keys = Object.keys(k.data);
       for (const key of keys.slice(0, Math.max(0, keys.length - 2000))) delete k.data[key];
       try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(k.data)); } catch {}
@@ -21236,7 +21295,7 @@ function landedArtifacts() {
     next[tree] = d;
     return { ...d, tree };
   }).filter(Boolean);
-  if (canonical(next) !== canonical(cache)) try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(next)); } catch {}
+  if (canonical(next) !== canonical(cache) && process.env.DEVTEAM_ROLE !== 'operator') try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(next)); } catch {}
   return res;
 }
 // A worktree's copy identical to the landed one is not a draft: a merged branch's worktree not yet
@@ -21252,7 +21311,7 @@ function draftArtifacts(landed = landedArtifacts()) {
     const file = path.join(runDir, 'cache', 'artifacts-main-fps.json');
     const k = { data: { sha: null, slugs: {} }, dirty: false };
     try { const d = JSON.parse(fs.readFileSync(file, 'utf8')); if (isObj(d) && typeof d.sha === 'string' && isObj(d.slugs)) k.data = d; } catch {}
-    process.on('exit', () => { if (k.dirty) try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(k.data)); } catch {} });
+    process.on('exit', () => { if (k.dirty && process.env.DEVTEAM_ROLE !== 'operator') try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(k.data)); } catch {} });
     return k;
   })();
   if (msha && mf.data.sha !== msha) { mf.data = { sha: msha, slugs: {} }; mf.dirty = true; }
@@ -46319,7 +46378,7 @@ async function cmdDashboard() {
   // (kit-595; it was 10 s: each run is a child holding about 140 MB, so the hub's pulse is at most
   // about 40 s old, the beat plus a run) and after an owner action
   // in the background: the hub probes every port with a 300 ms budget, and /api/data takes far longer.
-  // One run at a time, each given 20 s; the kit's version is read once, on the first run.
+  // One run at a time, each given HELLO_TIMEOUT_MS (below); the kit's version is read once, on the first run.
   // viewer: 1 says this kit has /view/ and /artifact/tree/: the gateway's owner wrapper waits for it (spec §8).
   // grant_mark: 1 says it records a computer's mark on a thread post (kit-74): the gateway forwards a
   // grant's thread-new and thread-say only to a dashboard that says so (kit-1238).
@@ -46332,6 +46391,25 @@ async function cmdDashboard() {
   let startKit = null;
   let kitAt = { main: null, at: 0 };
   let helloRunning = false;
+  // How long one hello child may take (90 s; it was 20 s, and `hello --json --pane` on a big repo at a
+  // load of 28 takes about 19 s, so a dashboard restarted under load served no hello at all). HELLO_MS
+  // stays the cadence and helloRunning keeps runs from overlapping, so a slow run just finishes.
+  // DEVTEAM_HELLO_TIMEOUT_MS: a whole number of ms, at least 1000; anything else is the default.
+  const HELLO_TIMEOUT_MS = ((n) => (process.env.DEVTEAM_HELLO_TIMEOUT_MS?.trim() && Number.isInteger(n) && n >= 1000 ? n : 90000))(Number(process.env.DEVTEAM_HELLO_TIMEOUT_MS));
+  // When the last good hello was taken (hello_at in /api/hello), and the current failure streak (a child
+  // that errs or times out keeps the last hello, so a big repo under load could serve an hours-old one
+  // without a word). The log names a streak once it is 2 refreshes long, at most once in 10 minutes, and
+  // its end only when it named it: a hello that flaps between a timeout and a good run writes nothing.
+  let helloAt = null;
+  const failing = { n: 0, why: null, logged: false, loggedAt: 0 };
+  const helloFailed = (why) => {
+    failing.n += 1;
+    failing.why ??= why;
+    if (failing.n < 2 || failing.logged || Date.now() - failing.loggedAt < 600000) return;
+    failing.logged = true;
+    failing.loggedAt = Date.now();
+    log(`hello refresh failed (${failing.why}); serving the hello from ${helloAt ?? 'never (none yet)'}`);
+  };
   const refreshHello = () => {
     if (helloRunning) return;
     helloRunning = true;
@@ -46340,10 +46418,17 @@ async function cmdDashboard() {
     execFile('git', ['rev-parse', '--verify', '--quiet', mainRef() ?? 'HEAD'], { cwd: mainRoot, encoding: 'utf8', timeout: 10000 }, (gerr, gout) => {
       const main = mainRef() && !gerr ? gout.trim() || null : null;
       const fresh = !kit || main !== kitAt.main || Date.now() - kitAt.at > 600000;
-      execFile(...kitChild([self, 'hello', '--json', '--pane', ...(fresh ? [] : ['--no-kit'])]), { cwd: mainRoot, env: ownerEnv, timeout: 20000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+      execFile(...kitChild([self, 'hello', '--json', '--pane', ...(fresh ? [] : ['--no-kit'])]), { cwd: mainRoot, env: ownerEnv, timeout: HELLO_TIMEOUT_MS, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
         helloRunning = false;
-        if (err) return;
-        try { hello = JSON.parse(stdout); if (fresh && hello.kit) { kit = hello.kit; kitAt = { main, at: Date.now() }; startKit ??= hello.kit; } } catch {}
+        if (err) {
+          const said = String(stderr ?? '').trim().split('\n').pop()?.slice(0, 160);
+          return helloFailed(err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'its output passed 1 MB' : err.killed ? `timeout ${HELLO_TIMEOUT_MS / 1000}s` : `exit ${err.code ?? err.signal ?? '?'}${said ? `: ${said}` : ''}`);
+        }
+        try { hello = JSON.parse(stdout); } catch { return helloFailed('its output was not JSON'); }
+        helloAt = nowIso();
+        if (failing.logged) log(`hello refresh works again after ${failing.n} failed (it failed from ${failing.why})`);
+        Object.assign(failing, { n: 0, why: null, logged: false });
+        if (fresh && hello.kit) { kit = hello.kit; kitAt = { main, at: Date.now() }; startKit ??= hello.kit; }
       });
     });
   };
@@ -46353,7 +46438,16 @@ async function cmdDashboard() {
   // in a second (kit-223). Anything that isn't a number of at least 0 is the default.
   const HELLO_MS = ((n) => (process.env.DEVTEAM_HELLO_MS?.trim() && Number.isFinite(n) && n >= 0 ? n : 30000))(Number(process.env.DEVTEAM_HELLO_MS));
   every(refreshHello, HELLO_MS);
-  const helloBody = () => JSON.stringify({ devteam: 1, root: fs.realpathSync(mainRoot), name: loadSettings().project ?? path.basename(mainRoot), port, kit, viewer: 1, grant_mark: 1, turn_route: 1, inbox: hello?.inbox ?? null, prompts: hello?.prompts ?? null, threads: hello?.threads ?? null, fleet: hello?.fleet ?? null, ...(hello?.alert ? { alert: hello.alert } : {}), ...(hello?.box_alert ? { box_alert: hello.box_alert } : {}), pulse: hello?.pulse ?? null, previews: readPreviews().slice(0, PREVIEW_MAX).map((r) => previewHelloRow(r, previewUp.get(r.name) ?? null)), ...presence.present() });
+  // The box's alert is read here, as /api/hello is served, never kept from the hello child: an alert the
+  // operator cleared goes at once, and a new one shows, whether or not the last refresh worked. alert is
+  // the project's own part (the child's alert less the box text it folded at its end, alertLessBox) with
+  // the live box text folded back at its end, for older readers.
+  const helloAlerts = () => {
+    const box = boxAlert();
+    const alert = [alertLessBox(hello?.alert, hello?.box_alert), box].filter(Boolean).join(' · ') || null;
+    return { ...(alert ? { alert } : {}), ...(box ? { box_alert: box } : {}) };
+  };
+  const helloBody = () => JSON.stringify({ devteam: 1, root: fs.realpathSync(mainRoot), name: loadSettings().project ?? path.basename(mainRoot), port, kit, viewer: 1, grant_mark: 1, turn_route: 1, inbox: hello?.inbox ?? null, prompts: hello?.prompts ?? null, threads: hello?.threads ?? null, fleet: hello?.fleet ?? null, ...helloAlerts(), hello_at: helloAt, pulse: hello?.pulse ?? null, previews: readPreviews().slice(0, PREVIEW_MAX).map((r) => previewHelloRow(r, previewUp.get(r.name) ?? null)), ...presence.present() });
   // Previews: the tick's probes feed hello and the Library, one run at a time so a tmux that has
   // stalled never stacks them up. A file in run/previews that isn't a preview is named once.
   const previewsNamedBad = new Set();
@@ -56832,7 +56926,8 @@ function boxAlert() {
 // stays: the change is additive); a reader on this kit takes it off again (alertLessBox).
 // The box's alert stays the LAST part of alert: alertLessBox, the hub's ownAlert and the gateway's
 // alertNews all take it off as a suffix.
-// Worked out once a process: cmdHello reads it twice.
+// Worked out once a process: cmdHello reads it twice. box is the box's alert as cmdHello read it, once,
+// so alert's end and box_alert always agree.
 const helloAlert = (() => {
   let memo;
   const undelivered = () => {
@@ -56852,7 +56947,7 @@ const helloAlert = (() => {
     if (!(q?.looks >= SUPERVISOR_QUIET_LOOKS)) return null;
     return quietWords(q).alert;
   };
-  return () => (memo !== undefined ? memo : (memo = [accountsState()?.supervisor_limit ? 'The supervisor stopped at a usage limit: type "continue" in its terminal' : null, quiet(), undelivered(), ownerAbsent(), stuck(), boxAlert()].filter(Boolean).join(' · ') || null));
+  return (box) => (memo !== undefined ? memo : (memo = [accountsState()?.supervisor_limit ? 'The supervisor stopped at a usage limit: type "continue" in its terminal' : null, quiet(), undelivered(), ownerAbsent(), stuck(), box].filter(Boolean).join(' · ') || null));
 })();
 // A question with no default stops the work behind it until the owner answers; the supervisor can
 // only remind (owner-question-waiting), and the hub's pulse says "blocked" to someone already
@@ -57087,9 +57182,11 @@ function cmdHello() {
   // the Inbox as the dashboard counts it: open questions and the lessons sent to the owner to keep
   const inbox = questions().filter(inInbox).length + logObjects('knowledge').filter(forOwner).length;
   const workers = ourWindows(tmuxSession()).length;
+  // the box's alert, read once a run: alert's end and box_alert are the same text
+  const box = boxAlert();
   // --pane: whether the supervisor has a pane the kit can type into, for the dashboard's 10 s run of
   // this (its threads' "hasn't replied yet"), so the dashboard's own process never asks tmux itself
-  const r = { devteam: 1, root: fs.realpathSync(mainRoot), name: s.project ?? path.basename(mainRoot), kit: flags['no-kit'] ? null : kitVersion(), inbox, threads: threadCounts(), fleet: { mode: fleetMode() ?? 'run', workers, goals: goalModeCounts(), moving: movingFleet() }, ...(helloAlert() ? { alert: helloAlert() } : {}), ...(boxAlert() ? { box_alert: boxAlert() } : {}), pulse: helloPulse(), unattended: readUnattended(), duties: overdueDuties(), ...(flags.pane ? { supervisor_pane: !resolvePane(supervisorTarget()).problem } : {}) };
+  const r = { devteam: 1, root: fs.realpathSync(mainRoot), name: s.project ?? path.basename(mainRoot), kit: flags['no-kit'] ? null : kitVersion(), inbox, threads: threadCounts(), fleet: { mode: fleetMode() ?? 'run', workers, goals: goalModeCounts(), moving: movingFleet() }, ...(helloAlert(box) ? { alert: helloAlert(box) } : {}), ...(box ? { box_alert: box } : {}), pulse: helloPulse(), unattended: readUnattended(), duties: overdueDuties(), ...(flags.pane ? { supervisor_pane: !resolvePane(supervisorTarget()).problem } : {}) };
   // and what its terminal is asking, if anything: the dashboard's card, and the hub's Overview
   if (flags.pane) {
     const a = supervisorAsk();
@@ -62844,7 +62941,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   pane question [--json]   (what the supervisor's terminal is asking; the owner answers it on the dashboard's card, which sends that option's digit key and nothing else: no command answers it)
   thread reply <t-id> "<words>" [--refs <type>:<id>…] [--pending] [--re <u-id>] [--off-subject "<why>"] [--no-ask "<why>"] [--anyway] | thread reply <t-id> --part <n> "<words>", then thread reply <t-id> --after-parts ["<last words>"] [reply's flags] | thread ask <t-id> --question "…" [--off-subject "<why>"] <ask's flags> | thread ask <t-id> --turn <u-id> [--seen-turn <u-id>] [--owner-said "<whole clauses>" [--at <n>]] --question "…" <ask's flags> | thread ready <t-id> --outcome "<line>" [--no-change "<why>"] | thread unready <t-id> --reason "<line>"   (supervisor; the responder replies too)   reply, ask an Inbox question in it, propose resolving it (on an artifact note only once the change is on main, or with --no-change "<why>" when the page needed none; it takes a picture of the spot: look at it), withdraw a proposal or a session's mark; a turn nothing waits on (no owner turn owed, no open handoff) names its --refs on the thread's subject, or follows up your --pending turn with --re <that turn>, or says --off-subject "<why>"
   thread working <t-id> [--done]   (the session holding the owner's turn: the card shows it is responding until you reply)
-  thread show <t-id> [--json | --shot <n>] | thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   the thread, its subject framed as data; --waiting: open threads where the supervisor owes a reply; --waiting --responder: the owner's turns owed and routed to the responder, oldest first; --with: the artifact notes handed to that session, not yet marked
+  thread show <t-id> [--json | --shot <n>] | thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   the thread, its subject framed as data; --waiting: open threads where the supervisor owes a reply; --waiting --responder: the owner's turns owed and routed to the responder, oldest first; --with: the artifact notes handed to that session, not yet marked; any role, the operator's included (it writes nothing; --shot is refused it)
   withdraw <qid> [--reason r] | questions [--all] [--id q] [--json]   questions print in Inbox order: the most valuable first. detail <qid> [--applied-in <ticket-id> | --follow-up <ticket-id> [--pick "<option>"] | --no-change --reason "<plain words>" [--evidence <ticket-id>]]: without a flag, what the owner answered on a detail question (ask --detail), what shipped and what is owed; with one, record the work that carries their latest answer (and the option it carries: their latest pick unless --pick), its worker told first, or that nothing needs to change
   ask … --stake 1-3 --urgency 1-3 [--settles <qid>… --settles-if "<answer>"]   rate every question: how much of what the fleet does next rides on the answer, how soon waiting costs, and the open questions one answer would settle (stake 3, same goal or feature)
   rate <qid> [--stake 1-3] [--urgency 1-3] [--settles <qid>… | --settles none] [--unsettles <qid>…] [--settles-if "<answer>"]   supervisor: rate an open question again; --settles adds to what it settles
@@ -62921,8 +63018,10 @@ ${[HELP_SETUP, HELP_HOLDS, HELP_GRAPH, HELP_CHECKS, HELP_SESSIONS, HELP_DECIDE, 
 // recover, machine and operator-thread write, and are allowed by name below: bringing a supervisor
 // back, the machine's digest, word to a supervisor and alert, and its own replies to the owner are
 // what the operator's for (operator-thread holds each of its verbs to the owner or the operator).
-const OPERATOR_READS = new Set(['search', 'status', 'moves', 'graph', 'ready', 'metrics', 'hello', 'settings', 'supervisor-session', 'prompt', 'validate', 'questions', 'next', 'unread', 'log', 'messages', 'knowledge', 'goal', 'goal list', 'goal show', 'fleet status', 'fleet host', 'trust', 'problem', 'sensor status', 'sensor series', 'peek', 'recurring list', 'recurring show', 'duties', 'failures']);
-const OPERATOR_SUBCOMMANDED = new Set(['fleet', 'goal', 'knowledge', 'problem', 'sensor', 'settings', 'unread', 'recurring']);
+// thread show and thread list let the operator debug a repo's owner and supervisor threads: neither
+// stamps, picks up or caches anything for it (thread show --shot, which keeps a picture, is refused).
+const OPERATOR_READS = new Set(['search', 'status', 'moves', 'graph', 'ready', 'metrics', 'hello', 'settings', 'supervisor-session', 'prompt', 'validate', 'questions', 'next', 'unread', 'log', 'messages', 'knowledge', 'goal', 'goal list', 'goal show', 'fleet status', 'fleet host', 'trust', 'problem', 'sensor status', 'sensor series', 'peek', 'recurring list', 'recurring show', 'duties', 'failures', 'thread show', 'thread list']);
+const OPERATOR_SUBCOMMANDED = new Set(['fleet', 'goal', 'knowledge', 'problem', 'sensor', 'settings', 'unread', 'recurring', 'thread']);
 /* commandGroups start */
 // The commands that read the whole project and change nothing: one answer per git question, and each
 // ticket's reviews read once, as a dashboard refresh has it (a status on a big project was thousands
