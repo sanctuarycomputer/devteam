@@ -3191,7 +3191,7 @@ exit 0
       "key": "prune_off_box",
       "group": "Rhythm",
       "name": "Prune off a box",
-      "description": "whether the daily prune acts on a laptop too (unset: it only reports there)",
+      "description": "whether the daily prune acts on a laptop too, once every project on it says so (unset: it only reports there)",
       "shown": "value",
       "value": null,
       "set": false,
