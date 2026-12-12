@@ -81,6 +81,11 @@ test('waits A16: check-ticket refuses an unrecorded deferral in the two phrases,
       'a soft hyphen': ver('The push path is de\u00adferred to beta.'),
       'an &nbsp;': ver('The push path is deferred&nbsp;to beta.'),
       'a zero-width space': ver('The push path is deferred\u200b to beta.'),
+      // kit-1533: one case per other zero-width character plain strips, each inside a word, since \s matches U+FEFF
+      'a zero-width non-joiner': ver('The push path is defer\u200cred to beta.'),
+      'a zero-width joiner': ver('The push path is defer\u200dred to beta.'),
+      'a word joiner': ver('The push path is defer\u2060red to beta.'),
+      'a zero-width no-break space': ver('The push path is defer\ufeffred to beta.'),
       'nine words, no connective, ending in is': ver('No phone was on this box today the real-phone check is deferred to beta.'),
       'words between that end in no verb': ver('No phone available deferred to beta.'),
       'a heading, then Nothing with an exception': ver('## Deferred to beta\n\nNothing except push.'),
@@ -122,6 +127,11 @@ test('waits A16: check-ticket refuses an unrecorded deferral in the two phrases,
       // the connective list is closed, so fail-open (ruling m-20261209-145642028): widening it is a deliberate change
       'a cause joined by an unlisted word (fail-open)': ver('No phone here given it is deferred to beta.'),
       'got as the verb': ver('None of it got deferred to beta.'),
+      // kit-1533 spec: only the named &nbsp; is stripped; numeric and other entities split the phrase (fail-open, out of scope)
+      'a decimal nbsp entity (fail-open)': ver('The push path is deferred&#160;to beta.'),
+      'a hex nbsp entity (fail-open)': ver('The push path is deferred&#xa0;to beta.'),
+      'a named soft-hyphen entity (fail-open)': ver('The push path is de&shy;ferred to beta.'),
+      'a decimal soft-hyphen entity (fail-open)': ver('The push path is de&#173;ferred to beta.'),
     };
     for (const [what, verification] of Object.entries(pass)) assert.deepEqual(deferralFails(ID, { verification, body: undefined, doneWhen: [] }, false), [], `${what}: no deferral`);
     assert.deepEqual(deferralFails(ID, { verification: ver(''), body: "it says 'withheld until' and `deferred to beta`", doneWhen: ["or whose PR body or a done-when says 'withheld until'"] }, false), [], 'mentions in the body and a done-when');
