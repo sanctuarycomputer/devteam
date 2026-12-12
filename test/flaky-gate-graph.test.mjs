@@ -29,11 +29,12 @@ const G = (c) => c.repeat(16);
 const gateLines = (dir) => { const d = path.join(dir, 'docs/devteam/run/log'); return fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((o) => o.type === 'gate').sort((a, b) => a.at.localeCompare(b.at)); };
 
 // settings' gates: two that run validate (a string and an {cmd}), one that doesn't, and two that only
-// look as if they did (another tool's validate, and validate in a shell comment)
-const GATES = { devteam: VALIDATE, test: 'true', graph: { cmd: VALIDATE }, npmv: 'npm run validate --if-present', commented: `true # ${VALIDATE}` };
-function fixture(name) {
+// look as if they did (another tool's validate, and validate in a shell comment); a # inside quotes
+// is text, so the last one does run validate
+const GATES = { devteam: VALIDATE, test: 'true', graph: { cmd: VALIDATE }, npmv: 'npm run validate --if-present', commented: `true # ${VALIDATE}`, quoted: `echo "a #b"; ${VALIDATE}` };
+function fixture(name, links = null) {
   const F = threadsFixture(name);
-  editSettings(F.old, (j) => { j.gates = GATES; });
+  editSettings(F.old, (j) => { j.gates = GATES; if (links) j.links = { ...(j.links ?? {}), ...links }; });
   F.g(['commit', '-qam', 'gates'], F.old);
   F.g(['push', '-q', 'origin', 'main'], F.old);
   F.sup(['feature', 'add', 'flaky', '--json', JSON.stringify({ title: 'Fg', goals: [F.goal], stories: [{ id: 'FG-S1', text: 'gates read right', release: 'v1.0.0' }] })]);
@@ -42,14 +43,16 @@ function fixture(name) {
 }
 
 test('flaky-gate: a graph gate flips only at the same commit and graph; old lines are unknown; settings class first; other gates unchanged', () => {
-  const { F } = fixture('flaky-graph-stats');
+  // a repo link (never cloned here) whose settings run validate under lv, and give devteam, home's
+  // validate gate's name, a plain command
+  const { F } = fixture('flaky-graph-stats', { console: { kind: 'repo', title: 'Console', remote: '/nonexistent/console.git', gates: { lv: VALIDATE, devteam: 'true' } } });
   try {
     const file = path.join(F.logDir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`);
     let n = 0;
-    const gate = (g, s, ok, graph) => {
+    const gate = (g, s, ok, graph, repo) => {
       const d = new Date(Date.now() - 3600000 + (n++) * 1000);
       const stamp = `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
-      fs.appendFileSync(file, line({ id: `r-${stamp}-supervisor`, type: 'gate', op: 'new', at: d.toISOString(), by: 'supervisor', gate: g, ok, ms: 1000, sha: s, tests_total: 0, tests: [], ...(graph ? { graph } : {}) }));
+      fs.appendFileSync(file, line({ id: `r-${stamp}-supervisor`, type: 'gate', op: 'new', at: d.toISOString(), by: 'supervisor', gate: g, ok, ms: 1000, sha: s, tests_total: 0, tests: [], ...(repo ? { repo } : {}), ...(graph ? { graph } : {}) }));
     };
     const snap = F.snapLog();
     const flaky = () => {
@@ -83,9 +86,19 @@ test('flaky-gate: a graph gate flips only at the same commit and graph; old line
     gate('npmv', sha('6'), true, G('2'));
     gate('commented', sha('5'), false, G('1'));
     gate('commented', sha('5'), true, G('2'));
+    // validate with a # in quotes before it is still validate: old lines unknown
+    gate('quoted', sha('4'), false);
+    gate('quoted', sha('4'), true);
+    // per repo: the link's own validate gate, old lines only, is unknown; the link's plain devteam
+    // flips by its commit, though home's devteam runs validate
+    gate('lv', sha('3'), false, null, 'console');
+    gate('lv', sha('3'), true, null, 'console');
+    gate('devteam', sha('2'), false, null, 'console');
+    gate('devteam', sha('2'), true, null, 'console');
     let r = flaky();
-    assert.deepEqual(r.gates, { test: 1, npmv: 1, commented: 1 }, 'a changed graph or an unknown one is no flip; a gate the settings give no validate flips by its commit');
-    assert.deepEqual(r.graphed, []);
+    assert.deepEqual(r.gates, { test: 1, npmv: 1, commented: 1, devteam: 1 }, "a changed graph or an unknown one is no flip; a gate its own repo's settings give no validate flips by its commit");
+    assert.deepEqual(r.graphed, [], "the link's plain devteam flip is no graph gate's");
+    assert.match(r.found.devteam.detail, /^failed then passed at the same commit 1 time\(s\)/);
     assert.match(r.found.test.detail, /^failed then passed at the same commit 1 time\(s\)/, 'a plain gate says the commit alone');
     assert.match(r.found.test.suggestion, /--junit/);
 
@@ -95,9 +108,9 @@ test('flaky-gate: a graph gate flips only at the same commit and graph; old line
     gate('check', sha('8'), true, G('7'));
     gate('check', sha('8'), false, G('7'));
     r = flaky();
-    assert.deepEqual(r.gates, { test: 1, npmv: 1, commented: 1, devteam: 1, check: 1 }, 'a fail and a pass at one commit and one graph is a flake');
+    assert.deepEqual(r.gates, { test: 1, npmv: 1, commented: 1, devteam: 2, check: 1 }, 'a fail and a pass at one commit and one graph is a flake');
     assert.deepEqual(r.graphed, ['check', 'devteam']);
-    assert.match(r.found.devteam.detail, /^failed then passed at the same commit and graph 1 time\(s\)/, 'a graph gate says the commit and the graph');
+    assert.match(r.found.devteam.detail, /^failed then passed at the same commit and graph 2 time\(s\)/, 'a graph gate says the commit and the graph');
     assert.doesNotMatch(r.found.devteam.suggestion, /--junit/, 'and no junit hunt for validate');
     assert.match(r.found.test.detail, /^failed then passed at the same commit 1 time\(s\)/);
     F.restoreLog(snap);
@@ -154,6 +167,23 @@ test('flaky-gate: gate, gate --all, test-proof and a gate a PR adds record the g
     run(['gate', 'devteam', '--', 'sh', '-c', VALIDATE]);
     assert.match(last().graph ?? '', HASH);
     assert.notEqual(last().graph, g3, 'a merge-word act, another hash');
+    // and each other thing validate reads: a feature's stories, a goal, a question, the D4 scope
+    const now = () => { run(['gate', 'devteam', '--', 'sh', '-c', VALIDATE]); return last().graph; };
+    const seen = new Set([g1, g2, g3, last().graph]);
+    const moved = (what) => { const h = now(); assert.match(h ?? '', HASH, what); assert.ok(!seen.has(h), `${what}: another hash`); seen.add(h); return h; };
+    F.sup(['feature', 'set', 'flaky', '--json', JSON.stringify({ stories: [{ id: 'FG-S1', text: 'gates read right', release: 'v1.0.0' }, { id: 'FG-S2', text: 'and say so', release: 'v1.0.0' }] })]);
+    moved('a story added to a feature');
+    F.sup(['goal', 'set', F.goal, '--priority', '2']);
+    moved('a goal changed');
+    F.sup(['ask', '--question', 'Keep the flaky gate keyed by graph?', '--recommendation', 'Yes', '--choices', JSON.stringify([{ label: 'Yes' }, { label: 'No' }]), '--stake', '1', '--urgency', '1']);
+    const unscoped = moved('a question asked');
+    const scoped = (env) => { F.run(F.old, ['gate', 'devteam', '--', 'sh', '-c', VALIDATE], { ...SUP, ...env }); return gateLines(F.old).at(-1).graph; };
+    const s1 = scoped({ DEVTEAM_GATE_TICKET: 'web-01-a' });
+    assert.match(s1 ?? '', HASH);
+    assert.notEqual(s1, unscoped, "a gate scoped to a ticket's D4 reads another graph than an unscoped one");
+    assert.equal(scoped({ DEVTEAM_TICKET: 'web-01-a' }), s1, "the session's ticket is the same scope");
+    assert.notEqual(scoped({ DEVTEAM_GATE_TICKET: 'web-02-b' }), s1, 'another ticket, another scope');
+    assert.equal(now(), unscoped, 'and unscoped again, the same as before');
 
     // the graph changes while the gate runs: which it read is unknown, so none
     run(['gate', 'devteam', '--', 'sh', '-c', `${VALIDATE}; node docs/devteam/scripts/devteam.mjs ticket set web-02-b --json '{"touches":["src/b/x/**"]}'`]);
@@ -168,13 +198,16 @@ test('flaky-gate: gate, gate --all, test-proof and a gate a PR adds record the g
     assert.notEqual(all.devteam, g3, 'the touches set in the run above count');
     assert.equal(all.graph, all.devteam, 'an object spec ({cmd}) is read too');
     assert.deepEqual([all.test, all.npmv, all.commented], [null, null, null], 'none on a plain gate');
+    assert.equal(all.quoted, all.devteam, 'a # in quotes is text: validate runs, and the line carries graph');
     const g4 = all.devteam;
 
     // test-proof runs a configured gate: graph on the validate one, none on another
     run(['test-proof', '--ticket', 'web-01-a', '--gate', 'devteam']);
     assert.equal(last().gate, 'devteam');
     assert.ok(last().proof, 'a test-proof line');
-    assert.equal(last().graph, g4, 'test-proof: the validate gate carries graph');
+    assert.match(last().graph ?? '', HASH, 'test-proof: the validate gate carries graph');
+    assert.notEqual(last().graph, g4, "test-proof runs a configured gate scoped to its ticket's D4");
+    assert.equal(scoped({ DEVTEAM_GATE_TICKET: 'web-01-a' }), gateLines(F.old).filter((o) => o.proof).at(-1).graph, 'the same graph as a gate scoped to that ticket');
     run(['test-proof', '--ticket', 'web-01-a', '--gate', 'test']);
     assert.equal(last().gate, 'test');
     assert.ok(last().proof);
