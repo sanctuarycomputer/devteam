@@ -276,6 +276,31 @@ describe('sensor-trust', { concurrency: 4 }, () => {
     assert.equal(F.kinds('web', 'down').length, 1, `after a gap no down: the streak restarted (${JSON.stringify(F.state('web'))})`);
     assert.ok(Date.parse(F.state('web').degraded_since) > Date.parse(back), 'degraded_since starts again at this round');
   });
+  test('salience T1: a sensor with a long timeout_s still reaches the bound: rounds spaced by its own worst-case poll are no gap', async () => {
+    const closed = await freePort();
+    // every_minutes 1 and timeout_s 90: a hung check takes two tries of 90 s, so its rounds come about 227 s apart,
+    // over three intervals; the gap allows the poll's worst case (3-M1, ruling d-20261212-195144739)
+    const F = fixture('longto', { sensors: { web: { kind: 'http', url: `http://127.0.0.1:${closed}/up`, every_minutes: 1, timeout_s: 90, down_after: 1 } }, salience: SALIENCE });
+    // a connect timeout (a test-only error code, no real 90 s wait) on a starved prober: degraded
+    const env = { DEVTEAM_TEST_SENSOR_ERROR_CODE: 'UND_ERR_CONNECT_TIMEOUT', DEVTEAM_TEST_SENSOR_STALL_MS: String(STALL), DEVTEAM_TEST_SENSOR_STALL_TRY: '1' };
+    const poll = async () => { const r = await F.dt(['sensor', 'poll', '--name', 'web', '--json'], env); assert.equal(r.status, 0, `sensor poll: ${r.stderr}`); };
+    await poll();
+    assert.equal(F.samples('web').at(-1).fail_kind, 'degraded', `a starved timeout is degraded (${JSON.stringify(F.samples('web').at(-1))})`);
+    const file = path.join(F.dir('web'), 'state.json');
+    // the streak began 31 minutes ago and the last round ran 220 s ago, as rounds of this sensor do
+    const at = (s) => new Date(Date.now() - s * 1000).toISOString();
+    const set = (since, last) => fs.writeFileSync(file, JSON.stringify({ ...F.state('web'), degraded_since: since, last_at: last, last: { ...F.state('web').last, at: last } }));
+    set(at(31 * 60), at(220));
+    await poll();
+    assert.equal(F.kinds('web', 'down').length, 1, `rounds 220 s apart are no gap for it: the streak reaches the bound and the timeout counts (${JSON.stringify(F.state('web'))})`);
+    // a real gap, past three intervals plus its worst-case poll (180 s + 182 s), still restarts the streak
+    fs.writeFileSync(file, JSON.stringify({ state: 'up', fails: 0 }));
+    await poll();
+    set(at(31 * 60), at(400));
+    await poll();
+    assert.equal(F.kinds('web', 'down').length, 1, `after a 400 s gap no new down: the streak restarted (${JSON.stringify(F.state('web'))})`);
+    assert.ok(Date.parse(F.state('web').degraded_since) > Date.now() - 120000, 'degraded_since starts again at this round');
+  });
   test('salience T1: 502, degraded, 502 with down_after 2 is a down, and a degraded round inside a down does not end it', async () => {
     const S = await server('seq');
     const F = fixture('seq', { sensors: { web: { kind: 'http', url: S.url, timeout_s: 1, down_after: 2 } }, salience: SALIENCE });

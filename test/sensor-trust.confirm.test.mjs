@@ -217,6 +217,22 @@ describe('sensor-trust.confirm', { concurrency: 4 }, () => {
     assert.equal(F.kinds('pnx', 'down')[0]?.confirmed, false, `through a proxy a DNS failure needs a corroborator (${JSON.stringify(F.kinds('pnx', 'down')[0])})`);
   });
 
+  test('salience T2: a reset or an unreachable host has no kind, and a connect or TLS handshake timeout is a timeout: none confirms itself', async () => {
+    const closed = await freePort();
+    const url = `http://127.0.0.1:${closed}/up`;
+    const cases = [['reset', 'ECONNRESET', undefined], ['unreach', 'EHOSTUNREACH', undefined], ['tlsto', 'ERR_TLS_HANDSHAKE_TIMEOUT', 'timeout'], ['connto', 'ETIMEDOUT', 'timeout']];
+    const F = fixture('kinds', { sensors: Object.fromEntries(cases.map(([n]) => [n, { kind: 'http', url, timeout_s: 2, down_after: 1 }])), salience: SALIENCE });
+    // the test-only error-code hook, one sensor per poll: the code applies to every sensor of the process
+    for (const [n, code, kind] of cases) {
+      const r = await F.dt(['sensor', 'poll', '--name', n, '--json'], { DEVTEAM_TEST_SENSOR_ERROR_CODE: code });
+      assert.equal(r.status, 0, `sensor poll ${n}: ${r.stderr}`);
+      const s = F.samples(n).at(-1);
+      assert.equal(s.fail_kind, kind, `${code}: ${kind ?? 'no kind'}, a cause a starved or proxied box can make (${JSON.stringify(s)})`);
+      const [d] = F.kinds(n, 'down');
+      assert.ok(d, `${code}: down_after 1 writes a down`);
+      assert.equal(d.confirmed, false, `${code}: its down needs a corroborator (${JSON.stringify(d)})`);
+    }
+  });
   test('salience T2: two sensors failing for the same box-side cause never confirm each other: EAI_AGAIN, a proxied refused, an unconfirmed down or its line', async () => {
     const closed = await freePort();
     const url = `http://127.0.0.1:${closed}/up`;
