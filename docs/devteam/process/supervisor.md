@@ -531,7 +531,7 @@ An artifact is a page you or a session draws to show the owner something instead
 
 ### Artifact notes
 
-An artifact note is a thread whose subject is an artifact (`subject.kind` is `artifact`): the owner pinned a spot on a page in the Library and wrote about it. The contract `log.schema.json@artifact-notes-1` adds what lets the owner hand a note to the session that draws the page, lets that session mark it addressed, and lets the owner check the change; `log.schema.json@artifact-notes-2` adds the round, which makes the notes one Hand over sends one thread (Rounds, below). This kit reads and checks every field below, and writes `frame`, `shot`, `unready` and `source` (the pictures, below). It writes the hand-over and the marks too (`artifact handoff`, `artifact addressed`), and the viewer's Hand over and Check are kit-145's.
+An artifact note is a thread whose subject is an artifact (`subject.kind` is `artifact`): the owner pinned a spot on a page in the Library and wrote about it. The contract `log.schema.json@artifact-notes-1` adds what lets the owner hand a note to the session that draws the page, lets that session mark it addressed, and lets the owner check the change; `log.schema.json@artifact-notes-2` adds the round, which makes the notes one Hand over sends one thread (Rounds, below); `log.schema.json@artifact-notes-3` makes the owner's notes on a page one thread from the first note, its pins numbered within it (Notes threads, below). This kit reads and checks every field below, and writes `frame`, `shot`, `unready` and `source` (the pictures, below). It writes the hand-over and the marks too (`artifact handoff`, `artifact addressed`), and the viewer's Hand over and Check are kit-145's.
 
 **The fields.** `thread show --json`, `thread list --json` and `/api/threads` give each thread these, null when unset (the first block below):
 
@@ -599,6 +599,193 @@ The first block gives one example value of each field's type; no one note has th
 [
   { "id": "t-20261120-100000000-owner", "path": "index.html", "state": "with plan-pricing", "title": "Start trial", "subject": { "kind": "artifact", "slug": "pricing-mock", "at": "plan-pricing", "path": "index.html" }, "turns": [{ "id": "u-20261120-100000000-owner", "by": "owner", "at": "2026-11-20T10:00:00.000Z", "text": "Make the trial button the primary one." }], "handed": { "to": "plan-pricing", "at": "2026-11-20T10:01:00.000Z" }, "addressed": null, "check": null, "shot": null, "noshot": null, "unready": null, "frame": null, "source": null, "round": "m-20261120-100100000-owner", "pin": 1 }
 ]
+```
+
+**Notes threads.** From `log.schema.json@artifact-notes-3`, the owner's notes on an artifact page are one thread from the first note: a notes thread. Everything above (the fields, Rounds, the state) is how a legacy note reads, one thread per note, and stays so for every note made before. A notes thread is a thread whose `new` line carries `notes: true` (the owner's alone, and only on a thread about an artifact page's element: a canvas note, one whose anchor is a `node` or on an artifact the Library marks canvas, stays a thread of its own). Its spots are its pins: spot 1 is its subject, and spot n is the owner turn that brought it, which carries that spot's `frame` too, the size the owner saw when placing it. The pin number is the spot number, and never changes.
+
+- **The gathering thread** of an artifact version is the newest open notes thread on that slug whose version (as for Rounds: a standing draft is itself, a tree and a gone draft are `main`) is that version and none of whose pins was ever handed over. A new note on that version joins it as its next pin; with none, it starts a notes thread. The kit computes it: `gatheringThread(slug, version)`.
+- **A turn about one pin.** An owner turn may carry `on: n`, naming a spot its thread has when the turn is written, never together with `spot`. That is the reply to pin n, its "not yet". A turn with neither is about the whole thread and changes no pin.
+- **The hand-over** is the owner's set line `handed: {to, at, pins}`, listing the pins it hands, and one message to the recipient naming the thread. A pin's hand-over is the newest `handed` line that lists it, so a later hand-over of other pins leaves it as it was. The thread's own `handed` is the newest hand-over's `{to, at}` while a pin it listed is still with that session, else null. A `handed` line without `pins` on a notes thread (an older kit's) hands no pin: it is no pin's hand-over, and no pickup follows it.
+- **A mark on a pin** is an `addressed` message with `pin: n`; your withdrawal of one is `unready` with `pin: n`. A pin's live mark is the newest `addressed` message naming it, by its hand-over's session or by you, newer than that hand-over, the pin's last word and its newest withdrawal. The owner's accept is a set line `accepted: {pin, at}`, the `at` of the mark they saw: it resolves the pin when that is the pin's live mark at the time of the line, and otherwise resolves nothing and changes nothing. An accepted pin stays resolved: a reply on it changes nothing, and what the owner wants next is a new note, a new pin. Every `handed`, `unready` and `accepted` line counts, not only the newest.
+- **A pin's last word** is the owner's turn that brought it, its `on` turns and the thread's reopens. A turn about the whole thread is none.
+- **Each pin's state** is the first of these that holds:
+
+  resolved; to check; with <session>; open
+
+  Resolved: the thread is resolved, or an `accepted` line resolved it (it stays resolved when the thread is reopened). To check: it has a live mark (`check` is `'addressed'`). With: its hand-over is newer than its last word. A reopen counts as a last word for the pins that aren't resolved, so they turn open.
+- **The view.** `thread show --json`, `thread list --json` and `/api/threads` give a notes thread `notes: true`, `pins` and `pickup`; its own `addressed`, `check`, `shot`, `noshot`, `unready`, `ready`, `source` and `round` are null, and it has no `pin`. Each pin is `{n, turn, spot, frame, said, state, handed, addressed, check, shot, unready, source}`: its number, the turn that brought it, its spot, its frame, the owner's words that brought it, its state (`'open'`, `'with'`, `'to check'` or `'resolved'`), its hand-over `{to, at}` (null when never handed, kept when it no longer stands: the state says), and while it is to check its mark, `'addressed'`, the mark's picture and where it shows now, as the fields above give them for a note; `unready` while it is with a session or open after your withdrawal. An owner turn's `on`, when it names a spot the thread had, shows on that turn.
+- **The pickup.** `pickup` is `{by, at}`, the first turn written by the newest hand-over's session after it, else null: the session's "On it". The view reads no clock. Whether a pickup is late is the reader's: `pickupLate(view, now)` is true on a notes thread whose `handed` is set and `pickup` null, 2 or more minutes after `handed.at`, by the clock of whoever asks.
+- **Whose move.** `waiting` of an open notes thread is the first that applies: handed and not picked up, `'supervisor'` when it was handed to you, else `'session'`, `with` naming the session, even while another pin is open; a pin to check or open, `'owner'`; a pin with a session, `'session'` with `with` naming it (the newest hand-over's among them), or `'supervisor'` for one handed to you until your first turn after that hand-over; every pin resolved, `'owner'` (theirs to resolve). As for a note, a thread that would wait on a session whose worktree is gone (never the responder) waits on you instead: `with` is `'supervisor'`, `waiting` `'supervisor'` until another session's turn after that hand-over, its pins still with the gone session.
+- **The counts.** `hello`'s thread counts (and `/api/data`'s) count a notes thread once: ready if any pin is to check, else the owner's (`you`) if any is open or every pin is resolved, else `waiting` if it waits on you, else `with`.
+- **The actions.** The dashboard's actions on notes threads answer as the block below gives (kit-1508 and kit-1509 build them): `thread-new` on an artifact page answers `{thread, pin}` (pin 1 for a new notes thread); `thread-say` takes `on: n`; `thread-accept-addressed` takes `pin: n`; `artifact-handoff` answers `{to, threads: [{id, pins}], typing: 'started'}`, with no `typed`: the typing runs after the answer.
+- **The release rule.** kit-1507 is in a kit release before kit-1508 or kit-1509 merges: an older kit refuses `notes`, `on`, `pins`, `pin` and `accepted`, or sets them aside, so a note written with them must not reach a kit without them.
+
+The block labelled `notes-view` gives a notes thread's view, shortened to the keys this section adds (its turns and other fields as for any thread); `notes-actions`, one example of each action's request and answer.
+
+```json notes-view
+{
+  "id": "t-20261211-100104000-owner",
+  "notes": true,
+  "waiting": "owner",
+  "with": null,
+  "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:04.000Z"
+  },
+  "pickup": {
+    "by": "responder",
+    "at": "2026-12-11T10:11:04.000Z"
+  },
+  "addressed": null,
+  "check": null,
+  "shot": null,
+  "noshot": null,
+  "unready": null,
+  "ready": null,
+  "source": null,
+  "round": null,
+  "pins": [
+    {
+      "n": 1,
+      "turn": "u-20261211-100104000-owner",
+      "spot": {
+        "kind": "artifact",
+        "slug": "pricing-mock",
+        "at": "main",
+        "path": "index.html",
+        "anchor": {
+          "selector": "#spot-1",
+          "text": "Spot 1"
+        }
+      },
+      "frame": {
+        "w": 1400,
+        "h": 860,
+        "hash": ""
+      },
+      "said": "Make the trial button primary.",
+      "state": "with",
+      "handed": {
+        "to": "responder",
+        "at": "2026-12-11T10:10:04.000Z"
+      },
+      "addressed": null,
+      "check": null,
+      "shot": null,
+      "unready": null,
+      "source": null
+    },
+    {
+      "n": 2,
+      "turn": "u-20261211-100204000-owner",
+      "spot": {
+        "kind": "artifact",
+        "slug": "pricing-mock",
+        "at": "main",
+        "path": "plans.html",
+        "anchor": {
+          "selector": "#spot-2",
+          "text": "Spot 2"
+        }
+      },
+      "frame": {
+        "w": 390,
+        "h": 844,
+        "hash": "#annual"
+      },
+      "said": "Fix spot 2.",
+      "state": "to check",
+      "handed": {
+        "to": "responder",
+        "at": "2026-12-11T10:10:04.000Z"
+      },
+      "addressed": {
+        "by": "responder",
+        "at": "2026-12-11T10:12:04.000Z",
+        "note": "Spot 2 fixed: the button is green now.",
+        "sha": "3f7c2a9e1b0d4c5f6a7b8c9d0e1f2a3b4c5d6e7f",
+        "draft": "chore-artifact-pricing-mock"
+      },
+      "check": "addressed",
+      "shot": null,
+      "unready": null,
+      "source": {
+        "at": "main",
+        "slug": "pricing-mock"
+      }
+    }
+  ]
+}
+```
+
+```json notes-actions
+{
+  "thread-new": {
+    "request": {
+      "title": "Notes on pricing-mock",
+      "subject": {
+        "kind": "artifact",
+        "slug": "pricing-mock",
+        "at": "plan-pricing",
+        "path": "index.html",
+        "anchor": {
+          "selector": "#spot-1",
+          "text": "Spot 1"
+        }
+      },
+      "frame": {
+        "w": 1400,
+        "h": 860,
+        "hash": ""
+      },
+      "text": "Make the trial button primary."
+    },
+    "answer": {
+      "thread": "t-20261211-100101000-owner",
+      "pin": 1
+    }
+  },
+  "thread-say": {
+    "request": {
+      "id": "t-20261211-100101000-owner",
+      "text": "Not yet: make it green too.",
+      "on": 2
+    },
+    "answer": {
+      "ok": true
+    }
+  },
+  "thread-accept-addressed": {
+    "request": {
+      "id": "t-20261211-100101000-owner",
+      "at": "2026-12-11T10:12:04.000Z",
+      "pin": 2
+    },
+    "answer": {
+      "ok": true
+    }
+  },
+  "artifact-handoff": {
+    "request": {
+      "slug": "pricing-mock",
+      "at": "plan-pricing"
+    },
+    "answer": {
+      "to": "plan-pricing",
+      "threads": [
+        {
+          "id": "t-20261211-100101000-owner",
+          "pins": [
+            1,
+            2,
+            3
+          ]
+        }
+      ],
+      "typing": "started"
+    }
+  }
+}
 ```
 
 ## 10. Retros
