@@ -319,6 +319,22 @@ describe('sensor-trust', { concurrency: 4 }, () => {
     assert.equal(r2.status, 0, `sensor poll: ${r2.stderr}`);
     assert.equal(F.kinds('web', 'down').length, 1, `rounds 300 s apart, as slow's checks space them, are no gap for web: the timeout counts (${JSON.stringify(F.state('web'))})`);
   });
+  test('salience T1: a quick check that ends beside a hung one works out its streak after the hung check ends: still down', async () => {
+    const O = await server('streak-ok');
+    const H = await server('streak-hang');
+    H.set('hang');
+    const F = fixture('streak', { sensors: { quick: { kind: 'http', url: O.url, timeout_s: 4 }, hang: { kind: 'http', url: H.url, timeout_s: 4, down_after: 1 } }, salience: SALIENCE });
+    // quick has an earlier round, so its gap is worked out, which reads the sensor list and so, after a
+    // stream's ingest, may parse the whole log again: 3 s here, past the 2.5 s bar (task-9-2 F1)
+    await F.poll('quick');
+    assert.ok(F.state('quick').last_at, 'quick has an earlier round');
+    const r = await F.dt(['sensor', 'poll', '--json'], { DEVTEAM_TEST_SENSOR_LIST_STALL_MS: String(STALL) });
+    assert.equal(r.status, 0, `sensor poll: ${r.stderr}`);
+    const s = F.samples('hang').at(-1);
+    assert.ok(s.lag_ms < BAR, `quick's streak stayed out of the open check (${JSON.stringify(s)})`);
+    assert.equal(s.fail_kind, 'timeout', 'a real hang, not degraded');
+    assert.equal(F.kinds('hang', 'down').length, 1, 'it counts: down_after 1 writes a down');
+  });
   test('salience T1: 502, degraded, 502 with down_after 2 is a down, and a degraded round inside a down does not end it', async () => {
     const S = await server('seq');
     const F = fixture('seq', { sensors: { web: { kind: 'http', url: S.url, timeout_s: 1, down_after: 2 } }, salience: SALIENCE });

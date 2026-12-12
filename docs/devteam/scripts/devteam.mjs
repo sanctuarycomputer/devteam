@@ -54809,7 +54809,13 @@ async function pollHttp(m, st) {
   // so on a starved box rounds come the slowest sensor's worst case apart on top of the interval: a poll's
   // budget (sensorPollBudgetMs, over every sensor, as wait gives it) is allowed too (final-3 M1, ruling
   // d-20261212-195144739; task-9 F1). Once that reaches 30 minutes, no shorter stop restarts the streak.
-  const gap = prevAt && Date.parse(sample.at) - Date.parse(prevAt) > 3 * m.every_minutes * 60000 + sensorPollBudgetMs([m, ...sensorList()]);
+  const gapMs = () => {
+    // tests only: the sensor list read slowly (it may parse the whole log again), its thread held
+    const stall = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_SENSOR_LIST_STALL_MS) || 0 : 0;
+    if (stall > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, stall);
+    return 3 * m.every_minutes * 60000 + sensorPollBudgetMs([m, ...sensorList()]);
+  };
+  const gap = prevAt && Date.parse(sample.at) - Date.parse(prevAt) > gapMs();
   if (degraded) st.degraded_since = gap || !st.degraded_since ? sample.at : st.degraded_since;
   else st.degraded_since = null;
   const starved = degraded && timedOut && Date.parse(sample.at) - Date.parse(st.degraded_since) >= 30 * 60000;
