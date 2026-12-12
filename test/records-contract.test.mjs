@@ -357,6 +357,45 @@ test('C16-C19 seriesAllowed: revenue false is allowed; otherwise only a private 
   assert.equal(calls() - n, 1, 'C19: one gh read in a process where each is held');
 });
 
+// The ruling on task-1 (m-20261212-140944291-supervisor): the schema's other refusals, and the
+// rule defaults kit-1333 reads, each pinned.
+test('C22 log-check refuses the contract\'s other bad lines; WATCH_RULE_SHAPE keeps its defaults and required fields', () => {
+  const refused = (files, re, label) => {
+    const r = logCheck(files);
+    assert.notEqual(r.status, 0, `${label}: log-check fails: ${r.out}`);
+    assert.match(`${r.out}\n${r.err}`, re, label);
+  };
+  const sup = (o) => ({ 'supervisor-2026-12.jsonl': [o] });
+  refused(sup({ ...EPISODE_OPEN, concerns: ['sensor:shop/orders', 'sensor:shop/orders'] }), /observation\.concerns/, 'C22: a ref repeated in concerns');
+  refused(sup({ ...EPISODE_OPEN, concerns: [] }), /observation\.concerns/, 'C22: concerns empty');
+  const { series, ...noSeries } = SCENARIO;
+  refused(sup({ ...noSeries, id: 'f-20261212-100000005-supervisor' }), /scenario\.series/, 'C22: a scenario new line without its series');
+  refused(sup({ ...EPISODE_OPEN, episode: { ...EPISODE_OPEN.episode, extra: 1 } }), /observation\.episode\.extra/, 'C22: an unknown key in episode');
+  // an unknown top-level field is set aside as a newer kit's, as on every type (S16), never stored
+  const extra = logCheck(sup({ ...SCENARIO, id: 'f-20261212-100000006-supervisor', mood: 'hopeful' }));
+  assert.match(`${extra.out}\n${extra.err}`, /a newer kit's line, or a mistyped name: upgrade, or check supervisor-2026-12\.jsonl:1: scenario\.mood/, 'C22: an unknown scenario field is set aside, named');
+  refused(sup({ ...EPISODE_OPEN, window: { from: AT, to: AT, covered: 1.5 } }), /observation\.window\.covered/, 'C22: window.covered past 1');
+  refused({ 'supervisor-2026-12.jsonl': [SCENARIO], 'owner-2026-12.jsonl': [{ ...SCORED, by: 'owner' }] }, /owner may not change scenario lines/, 'C22: the owner scoring a scenario');
+  // the defaults and required fields, as one table
+  const shape = one('WATCH_RULE_SHAPE');
+  const defaults = (fields) => Object.fromEntries(Object.entries(fields).filter(([, d]) => d.default !== undefined).map(([k, d]) => [k, d.default]));
+  const required = (fields) => Object.keys(fields).filter((k) => fields[k].required);
+  assert.deepEqual({
+    max_rules: shape.max_rules, common: defaults(shape.common), common_required: required(shape.common),
+    rules: Object.fromEntries(Object.entries(shape.rules).map(([n, r]) => [n, { defaults: { ...defaults(r.fields), ...(r.defaults ?? {}) }, required: required(r.fields), one_of: r.one_of ?? null, needs: r.needs ?? null }])),
+  }, {
+    max_rules: 50, common: { severity: 2, clear_hours: 1 }, common_required: ['metric'],
+    rules: {
+      threshold: { defaults: { for: 1 }, required: [], one_of: ['above', 'below'], needs: null },
+      change: { defaults: { direction: 'any', clear_hours: 6 }, required: [], one_of: null, needs: null },
+      stale: { defaults: { window_days: 28, p: 0.01, min_events: 3 }, required: ['counting'], one_of: null, needs: null },
+      baseline: { defaults: { direction: 'both', k: 3, window_days: 14, min_samples: 48 }, required: [], one_of: null, needs: null },
+      runway: { defaults: { window_days: 14 }, required: ['below_days'], one_of: null, needs: [{ field: 'counting', when: 'rate_metric' }] },
+      budget: { defaults: { period: 'month', warn_at: 0.8, cumulative: true, severity: 3 }, required: ['cap'], one_of: null, needs: [{ field: 'counting', when: 'cumulative', is: false }] },
+    },
+  }, 'C22: WATCH_RULE_SHAPE\'s defaults, required fields, one_of and needs');
+});
+
 test('C20 seriesFake reads the fixtures as seriesSamples will; SERIES_REF is the schema\'s pattern, in the kit and in the fake', () => {
   const read = seriesFake();
   assert.deepEqual(read('sensor:shop/orders'), [

@@ -54375,6 +54375,39 @@ function sensorProblems(s) {
 // and refused until they come. The pattern is the schema's (an observation's concerns items), so the
 // kit and log-check never read a ref differently. At most 7 + 64 + 1 + 100 characters.
 const SERIES_REF = new RegExp(SCHEMA.$defs.types.observation.properties.concerns.items.pattern);
+// A series ref read: { kind: 'sensor', sensor, metric }, or { error } (one plain sentence) for anything
+// else, a record: ref included. Pure: it reads no settings, so a sensor it names need not exist.
+function parseSeriesRef(ref) {
+  const shown = JSON.stringify(String(ref ?? '').slice(0, 80));
+  if (typeof ref !== 'string') return { error: 'a series ref is text: sensor:<sensor>/<metric>' };
+  if (ref.startsWith('record:')) return { error: SERIES_REF.test(ref) ? 'record series come with typed records (not yet)' : `${shown} is no series ref: record:<type>/<aggregate> is kept for typed records, which come later` };
+  if (!ref.startsWith('sensor:')) return { error: `${shown} is no series ref: sensor:<sensor>/<metric>` };
+  const cut = ref.indexOf('/');
+  if (cut < 0) return { error: `${shown} names no metric: sensor:<sensor>/<metric>` };
+  const sensor = ref.slice(7, cut), metric = ref.slice(cut + 1);
+  if (!SENSOR_NAME.test(sensor)) return { error: `${shown}: the sensor is a sensor's name, letters, digits, dot, dash or underscore (at most 64)` };
+  if (!SERIES_REF.test(ref)) return { error: `${shown}: the metric is a probe's metric name, letters, digits and _ . : / - (at most 100)` };
+  return { kind: 'sensor', sensor, metric };
+}
+// A goal's check that reads a series (series@1): exactly `node docs/devteam/scripts/devteam.mjs series
+// value <ref>` (or `devteam.mjs series value <ref>`, the kit on the PATH), then at most one --reduce
+// <last|sum|mean|max|min> and one --window-days <1-366>, in either order, single spaces, nothing else (no
+// pipe, no second command, no quotes): the ref, a sensor series parseSeriesRef reads, or null. With
+// { full: true }: { ref, reduce, window_days } (null for a flag left out, series value's default).
+function seriesCheckRef(check, { full = false } = {}) {
+  if (typeof check !== 'string') return null;
+  const m = /^(?:node docs\/devteam\/scripts\/devteam\.mjs|devteam\.mjs) series value (\S+)((?: --[a-z-]+ \S+)*)$/.exec(check);
+  if (!m || parseSeriesRef(m[1]).kind !== 'sensor') return null;
+  const got = { ref: m[1], reduce: null, window_days: null };
+  const words = m[2].split(' ').slice(1);
+  for (let i = 0; i < words.length; i += 2) {
+    const [k, v] = [words[i], words[i + 1]];
+    if (k === '--reduce' && got.reduce === null && ['last', 'sum', 'mean', 'max', 'min'].includes(v)) got.reduce = v;
+    else if (k === '--window-days' && got.window_days === null && /^[1-9]\d{0,2}$/.test(v) && Number(v) <= 366) got.window_days = Number(v);
+    else return null;
+  }
+  return full ? got : got.ref;
+}
 // watch-rule@1 (kit-1332): the rules a project declares on a probe or stream sensor's metrics
 // (settings.sensors.<name>.watch, { "<rule name>": { metric, rule, … } }), as data. common: the fields
 // every rule takes; rules: each rule's own, with its defaults (a field left out is its default; a
