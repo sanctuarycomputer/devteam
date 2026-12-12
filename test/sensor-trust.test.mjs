@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { scratch, STALL, BAR, SALIENCE, freePort, server, fixture } from './lib/sensor-trust-fixture.mjs';
+import { scratch, STALL, BAR, SALIENCE, freePort, server, checkOf, fixture } from './lib/sensor-trust-fixture.mjs';
 
 scratch('dt-sensor-trust-');
 
@@ -164,7 +164,12 @@ describe('sensor-trust', { concurrency: 4 }, () => {
   test('salience T1: degraded rounds that have gone on 30 minutes count a timeout again, as an unconfirmed down', async () => {
     const S = await server('bound');
     S.set('hang');
-    const F = fixture('bound', { sensors: { web: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 } }, salience: SALIENCE });
+    // web is marked with a marked corroborator, b, that is down: even so the bound's down is unconfirmed
+    const s = { sensors: { web: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 }, b: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 } }, salience: SALIENCE };
+    s.production_sensors = { web: { check: checkOf(s, 'web'), confirm_with: ['b'] }, b: { check: checkOf(s, 'b') } };
+    const F = fixture('bound', s);
+    fs.mkdirSync(F.dir('b'), { recursive: true });
+    fs.writeFileSync(path.join(F.dir('b'), 'state.json'), JSON.stringify({ state: 'down', since: new Date(Date.now() - 60000).toISOString(), fails: 1 }));
     await F.poll('web', { stall: STALL });
     assert.equal(F.samples('web').at(-1).fail_kind, 'degraded', 'a starved timeout is degraded');
     assert.equal(F.kinds('web', 'down').length, 0, 'under 30 minutes of degraded rounds: neutral, no down');
@@ -176,7 +181,7 @@ describe('sensor-trust', { concurrency: 4 }, () => {
     await F.poll('web', { stall: STALL });
     const downs = F.kinds('web', 'down');
     assert.equal(downs.length, 1, `30 minutes of degraded rounds: the timeout counts, down_after 1 writes a down (${JSON.stringify(F.state('web'))})`);
-    assert.equal(downs[0].confirmed, false, 'an unconfirmed down: a starved prober can\'t confirm its own timeout');
+    assert.equal(downs[0].confirmed, false, `an unconfirmed down, though its marked corroborator is down: a starved prober can't confirm its own timeout (${JSON.stringify(downs[0])})`);
     // a punctual round ends the degraded streak
     S.set('ok');
     await F.poll('web');
