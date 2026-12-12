@@ -1,0 +1,7 @@
+{
+  "file": "test/flash-review-threads.test.mjs",
+  "ticket": "kit-1539-apps-port-review-flashes",
+  "sha256": "28cdb4cbf069ee7f921f28e40795544c01f6d084a88e95967ac3c7e1f86d88b3",
+  "source_sha256": "82fac81832bf6fe4e5459b6680ef5b5f197262d70fe278682e74e0a8f8510b37",
+  "note": "kit-1539: kit-735's test with its index.html reads reading the app's sources (views but canvas and design-system, shared/ui included; className= read as class=; their CSS), fnText taking the lib's export, and the poll hook keyed on f === window.load (the built app minifies the name). The Answered and Sent back toasts are dropped from A1 (the subtests wait for the record instead), and the #e-rv copy-back check, the Thread resolved toast and the refused first words' press flash are skipped, each naming kit-1601 (kit-732's and kit-734's press, unported); every other assert as kit-735's."
+}
