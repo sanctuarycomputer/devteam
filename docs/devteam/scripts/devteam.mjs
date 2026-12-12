@@ -25322,6 +25322,74 @@ function provenanceOf(o) {
 }
 // A record as the views show it: its stage, and an observation's provenance.
 const withOoda = (o) => (o?.type === 'observation' ? { ...o, stage: stageOf(o), provenance: provenanceOf(o) } : { ...o, stage: stageOf(o) });
+// What area an observation is about (observation-signal@1, kit-1307), for a line written without one:
+// a row for each kind the kit itself writes, so no writer changes and history is classed when read.
+// A detector's row (sensor:reading) wins over the kind's own, and detector:* is the default for the
+// detectors only the kit writes (observe refuses them by hand), so a metrics finding added later is
+// process with no row of its own; the metrics rows name today's findings so that telemetry_kinds can
+// refuse each one. null is a kind the kit gives a meaning to whose area is its writer's to say.
+// telemetry is housekeeping, kept out of what steers attention (isTelemetry). Every kind named here
+// is the kit's: telemetry_kinds may not name one (salienceSettingsProblems) and never demotes one.
+const DOMAIN_OF_KIND = {
+  // the pane check's reflexes
+  'pane:*': 'telemetry', 'resent-enter': 'telemetry', 'held-dropped': 'telemetry', 'login-continued': 'telemetry', 'other-account-restarted': 'telemetry',
+  'limit-restarted': 'telemetry', 'idle-restarted': 'telemetry', 'session-relaunched': 'telemetry',
+  // set-asides, resolutions, a check's routine runs and the sensors' daily readings
+  'finding-ack': 'telemetry', 'thread-resolved': 'telemetry', 'sensor-ignored': 'telemetry', 'sensor-unignored': 'telemetry', 'recurring-run': 'telemetry',
+  'sensor:reading': 'telemetry', 'sensor:discovery': 'telemetry',
+  // what the sensors saw, and an incident's course
+  'sensor:*': 'production', down: 'production', up: 'production', slow: 'production', exception: 'production', 'log-error': 'production', 'platform-error': 'production',
+  spike: 'production', deploy: 'production', remediation: 'production', 'remediation-failed': 'production', 'verify-paused': 'production', recurred: 'production',
+  'fix-deployed': 'production', 'fix-regressed': 'production', 'sensor:outcome': 'production', 'suspected-escaped-defect': 'production',
+  // the loop's own working: metrics findings, the week's learning, goals, retros, recurring checks, the fleet
+  'metrics:*': 'process', learning: 'process', reading: 'process', 'hand-check': 'process', 'hand-check-dropped': 'process', 'owner-action-failed': 'process',
+  retro: 'process', 'recurring-failed': 'process', 'recurring-recovered': 'process', 'recurring-reopen': 'process', 'sensor-reconsidered': 'process',
+  'setup-slot-taken-over': 'process', 'host-claimed': 'process', 'footprint-refusal': 'process', link: 'process',
+  // the metrics findings the kit names today (collectMetrics and its helpers, SPEND_FINDINGS, EVERY_REPORT_FINDINGS)
+  ...Object.fromEntries([
+    'account-needs-login accounts-capacity-gap accounts-exhausted agent-exited approval-unchecked blocked blocked-by-goal-hold blocked-on-owner',
+    'blocked-prompt blocked-without-question cert-expiring chat-quote-not-found chore-outgrown cost-hotspot cost-per-point-rising costly-ticket',
+    'dashboard-down detail-follow-up done-elsewhere-gone escaped-defects exterior-drift exterior-stale fast-tasks-unrouted fix-unverified',
+    'flaky-gate flaky-test fleet-idle goal-at-target goal-drained goal-unjudged held-done-elsewhere held-long idle-capacity idle-planning',
+    'inbox-stalled incident-unowned kit-memory lesson-unkept line-empty line-pressure link-behind-auth link-prs-unread link-unreachable',
+    'load-failures log-unsynced long-chain low-cache-hit memory-full merged-out-of-order merged-without-merge mis-rated observe-metrics-overdue',
+    'other-account owner-question-waiting owner-setting-unlanded owner-unread package-pin-skipped package-source-differs package-source-npm-ready',
+    'parallelism-low park-unsent park-unsettled parked-under-run phase-hotspot planner-answer-unrecorded planner-gone planner-rebind',
+    'planner-rebind-corrected pr-changes-unanswered pr-unreviewed priority-inversion probe-costly probe-drift probe-merged probe-missed',
+    'probe-noisy probe-split production-key-in-worktrees question-link-changed question-unrated rating-inflated records-without-code',
+    'recurring-failing recurring-invalid recurring-landing-stalled recurring-stale recurring-stuck release-due reply-slow repo-unreachable',
+    'responder-down responder-overdue responder-stuck restart-gave-up review-churn review-file-missing review-unlanded self-drift self-unlinked',
+    'sensor-credential-ready sensor-discovery-due sensor-down sensor-failing sensor-stale sensor-untriaged session-overdue settled-not-withdrawn',
+    'setup-slot-wait slo-breach-week slow-gate slow-test stale-planner stale-worker strategy-unwritten supervisor-at-limit supervisor-quiet',
+    'suspended-not-woken thread-answer-unbound thread-turn-unbound thread-undelivered thread-waiting tracked-runtime-file unanswered-message',
+    'unowned-files unpriced-model upkeep-move-future upkeep-move-stale upkeep-moves-cycled waiting-heavy waiting-on-supervisor worktree-orphaned',
+  ].join(' ').split(' ').map((k) => [`metrics:${k}`, 'process'])),
+  // the code and the kit's package
+  'package-pinned': 'engineering', 'package-pin-skipped': 'engineering', 'package-source-differs': 'engineering', 'package-source-npm-ready': 'engineering',
+  // kinds the kit reads a meaning in, whose area is the writer's
+  ask: null, 'relayed-ask': null, 'follow-up': null, idea: null, outcome: null, 'escaped-defect': null,
+};
+// An observation's domain: the one written, when the kit knows it; else the table's (the detector's
+// row, the kind's, the detector's default); else telemetry when the kind is one the supervisor demotes
+// (telemetry_kinds, or the list given) and no kind of the kit's; else null. Pure over the record.
+// o is a folded record (created_by, as logObjects gives it and provenanceOf takes), not a raw log
+// line (by): on a raw line the detector is never seen. A detector counts only from the kit's own writer, as provenanceOf reads it: the supervisor's process
+// (a sensor's also the owner's, fromSensor); a hand line that names one is read by its kind alone.
+function domainOf(o, demoted = loadSettings().telemetry_kinds) {
+  const domains = SCHEMA.$defs.types.observation.properties.domain.enum;
+  if (domains.includes(o?.domain)) return o.domain;
+  const kind = typeof o?.kind === 'string' ? o.kind : null;
+  if (kind === null) return null;
+  const det = ['sensor', 'metrics', 'pane'].includes(o.detector) && (o.created_by === 'supervisor' || (o.detector === 'sensor' && o.created_by === 'owner')) ? o.detector : null;
+  const row = (k) => (Object.hasOwn(DOMAIN_OF_KIND, k) ? { d: DOMAIN_OF_KIND[k] } : null);
+  const hit = (det && row(`${det}:${kind}`)) ?? row(kind) ?? (det && row(`${det}:*`));
+  if (hit) return hit.d;
+  // a kind any row names, under any detector, is the kit's: never demoted, whoever wrote the line
+  const kitKind = ['sensor', 'metrics', 'pane'].some((d) => Object.hasOwn(DOMAIN_OF_KIND, `${d}:${kind}`));
+  return !kitKind && Array.isArray(demoted) && demoted.includes(kind) ? 'telemetry' : null;
+}
+// Housekeeping: still logged and counted, left out of orient, the Awareness score, the feed and salience.
+const isTelemetry = (o, demoted) => domainOf(o, demoted) === 'telemetry';
 function cmdObserve() {
   const by = flags.owner ? ownerWriter().by : logWriter();
   // --from (kit-1084): the one log record this observation came from, checked before anything is written
@@ -25370,11 +25438,24 @@ function cmdObserve() {
     if (!found) die(`observe --kind follow-up --subject ${s}: no ticket, chore, goal, thread, feature or component ${s} (a follow-up names where it was found)`);
   }
   if (kind === 'idea' && !from && writerClass(by) !== 'owner') die("no --from: where this idea came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
+  // observation-signal@1 (kit-1307): the writer's own judgment of the line, each checked before anything is written
+  const domains = SCHEMA.$defs.types.observation.properties.domain.enum;
+  const domain = flags.domain === undefined ? undefined : flagStr('domain') ?? '';
+  const echo = (v) => (v.length > 60 ? `${v.slice(0, 60)}…` : v);
+  if (domain !== undefined && !domains.includes(domain)) die(`observe --domain ${echo(domain)}: one of ${domains.join(', ')}`);
+  const judged = (k, lo, hi, whole) => {
+    if (flags[k] === undefined) return undefined;
+    const v = (flagStr(k) ?? '').trim(), n = /^-?(\d+\.?\d*|\.\d+)$/.test(v) ? Number(v) : NaN;
+    if (!(n >= lo && n <= hi) || (whole && !Number.isInteger(n))) die(`observe --${k} ${echo(v)}: ${whole ? 'a whole number' : 'a number'} from ${lo} to ${hi}`);
+    return n;
+  };
+  const clarity = judged('clarity', 0, 1, false), stake = judged('stake', 1, 3, true), urgency = judged('urgency', 1, 3, true);
   const line = appendLog({
     type: 'observation', source: flagStr('source') ?? writerClass(by), subject, kind, from,
     detail, detector: flagStr('detector'), severity: flagNum('severity'), valence: flagNum('valence'),
     source_key: flagStr('key'), source_ref: flagStr('ref'), refs: asList(flags.refs), fix_hint: flagStr('fix'),
     measure: flagStr('value') !== undefined ? { value: Number(flagStr('value')), unit: flagStr('unit') } : undefined,
+    domain, clarity, stake, urgency,
   }, by);
   out(line.id);
 }
@@ -54135,6 +54216,22 @@ function salienceSettingsProblems(s, { ranges = true } = {}) {
       }
     }
   }
+  // telemetry_kinds (kit-1307): the supervisor's demotions, hand-written kinds only. A kind the kit
+  // writes is in DOMAIN_OF_KIND, or on a line of the kit's own detectors (sensor, metrics, pane) in the
+  // log, from the kit's own writer (domainOf's rule): a finding added after the table is refused once seen
+  const tk = s.telemetry_kinds;
+  if (tk !== undefined && !Array.isArray(tk)) errors.push(`settings telemetry_kinds is ${shown(tk)}: a list of observation kinds, each written by hand`);
+  else if (tk !== undefined) {
+    const bad = tk.filter((k) => typeof k !== 'string' || !k.trim() || k.length > 100);
+    for (const k of bad) errors.push(`settings telemetry_kinds: ${shown(k)} is not a kind (a kind is a word of at most 100 characters)`);
+    const asked = tk.filter((k) => !bad.includes(k));
+    if (ranges && asked.length) {
+      const kit = new Set(Object.keys(DOMAIN_OF_KIND).map((k) => k.replace(/^(sensor|metrics|pane):/, '')).filter((k) => k !== '*'));
+      const kitWrote = (o) => ['sensor', 'metrics', 'pane'].includes(o.detector) && (o.created_by === 'supervisor' || (o.detector === 'sensor' && o.created_by === 'owner'));
+      for (const o of logObjects('observation')) if (kitWrote(o)) kit.add(o.kind);
+      for (const k of asked) if (kit.has(k)) errors.push(`settings telemetry_kinds: ${shown(k)} is a kind the kit writes; only a hand-written kind can be demoted to telemetry`);
+    }
+  }
   return errors;
 }
 function sensorProblems(s) {
@@ -62343,7 +62440,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   correct <goal-impact d-id> --reason r --impact 1-4   (owner) give the goal's impact yourself; it stands until you give another
   trust [--json]                  the ladder: rung, ceiling, agreement, corrections per class`;
 const HELP_OBSERVE = `Observe and orient
-  observe --subject s --kind k --detail d [--source owner-chat|owner-answer|owner-thread|retro|…] [--severity 0-4] [--valence -2..2] [--key k] [--refs ids] [--fix f] [--value n --unit u]
+  observe --subject s --kind k --detail d [--source owner-chat|owner-answer|owner-thread|retro|…] [--severity 0-4] [--valence -2..2] [--key k] [--refs ids] [--fix f] [--value n --unit u] [--domain production|business|users|security|engineering|process|telemetry] [--clarity 0-1] [--stake 1-3] [--urgency 1-3]   the last four: what area it is about (else the kit's table says, when read) and how clear, how much rides on it and how soon, as you judge them
   observe-link --url u | --path p --title t [--for scope…] [--notes n] [--owner]   a resource the work uses; orient proposes it for the registry
   wait [--minutes n]   supervisor, between ticks: blocks until a new message to you, a new owner line, a new high finding, or the tick is due (tick_minutes, default 15); an open high finding returns at once until acted on or acked; every report ends with log-unsynced and observe-metrics-overdue while open and not acked
   observe-metrics | observe-spend | orient [--json] | metrics [--since date] [--json]   (observe-metrics records spend lines too, and each ended week's learning record)
