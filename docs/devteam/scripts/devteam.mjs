@@ -54397,9 +54397,11 @@ function sensorProblems(s) {
 // kit and log-check never read a ref differently. At most 7 + 64 + 1 + 100 characters. It is compiled on
 // first use: an initializer reading SCHEMA as the kit loads would move into the split tree's init
 // (cli-modules@1), so SERIES_REF is { test, source } over the one RegExp made when first asked.
-let seriesRefRx = null;
-const seriesRefRe = () => (seriesRefRx ??= new RegExp(SCHEMA.$defs.types.observation.properties.concerns.items.pattern));
-const SERIES_REF = Object.freeze({ test: (s) => seriesRefRe().test(s), get source() { return seriesRefRe().source; } });
+const SERIES_REF = (() => {
+  let rx = null;
+  const re = () => (rx ??= new RegExp(SCHEMA.$defs.types.observation.properties.concerns.items.pattern));
+  return Object.freeze({ test: (s) => re().test(s), get source() { return re().source; } });
+})();
 // A series ref read: { kind: 'sensor', sensor, metric }, or { error } (one plain sentence) for anything
 // else, a record: ref included. Pure: it reads no settings, so a sensor it names need not exist.
 function parseSeriesRef(ref) {
