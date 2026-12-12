@@ -18221,6 +18221,9 @@ function cmdThread() {
     let b = null;
     try { b = JSON.parse(Buffer.from(proof.body, 'base64').toString('utf8')); } catch {}
     if (!isObj(b) || typeof b.text !== 'string' || b.text.trim() !== words) return proof;
+    // a box capability (a live token) the page didn't cut from the title, subject or spot stays in base64, never in plain text
+    const fields = { ...b, text: '' };
+    if (JSON.stringify(uncapped(fields)) !== JSON.stringify(fields)) return proof;
     const lead = b.text.slice(0, b.text.length - b.text.trimStart().length), trail = b.text.slice(lead.length + words.length);
     const { body, ...rest } = proof;
     const kept = { ...rest, press: { ...b, text: { ...(lead ? { lead } : {}), ...(trail ? { trail } : {}) } } };
