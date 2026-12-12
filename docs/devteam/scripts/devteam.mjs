@@ -54641,6 +54641,15 @@ const seriesAllowed = (() => {
     if (said === 'INTERNAL') return { reason: 'repo-internal', why: `${spec} is internal (every member of its enterprise can read it)` };
     return { reason: 'repo-unread', why: `gh says ${spec}'s visibility is ${JSON.stringify(said.slice(0, 40))}, not PRIVATE` };
   })());
+  // A question's fields that bind it to nothing: who posted it, what it asks and how it is rated, and its
+  // answer. Every other field of the question type binds it to something else (approves, blocks, re, goal,
+  // ticket, sensor, thread, settles, …), so its Yes is also that thing's; a field the schema gains is a
+  // binding until it is named here, and the revenue door fails closed (ruling d-20261212-201258523-supervisor).
+  // The bindings are read from the schema on first use, so nothing reads it as the kit loads
+  const UNBOUND = new Set(['from', 'via', 'via_label', 'owner_act', 'person', 'kind', 'class', 'scope', 'question', 'context', 'options', 'choices', 'links', 'rule_scope', 'recommendation', 'confidence', 'default', 'deadline', 'stake', 'urgency', 'evidence', 'note', 'why_asked', 'new_because', 'no_default', 'owner_said', 'owner_said_turn', 'owner_said_at', 'status', 'reason', 'answer', 'said', 'turn', 'said_at', 'answer_seen', 'autonomy', 'standing_rule', 'secrets_posted', 'result', 'declined', 'question_hash', 'files', 'choice', 'reading', 'corrected', 'reading_void', 'reading_withdrawn', 'rebind', 'rebind_void', 'not_answer', 'words_part', 'words_whole']);
+  let bindings = null;
+  const empty = (x) => x === undefined || x === null || x === '' || x === false || (Array.isArray(x) && !x.length) || (isObj(x) && !Object.keys(x).length);
+  const boundBy = (q) => (bindings ??= Object.keys(SCHEMA.$defs.types.question.properties).filter((k) => !UNBOUND.has(k))).find((k) => !empty(q[k])) ?? null;
   return function seriesAllowed(m) {
     if (!isObj(m) || typeof m.name !== 'string') return { ok: false, reason: 'bad-sensor', why: 'the Revenue gate reads a sensor entry from settings' };
     if (m.revenue === false) return { ok: true, via: 'not-revenue' };
@@ -54650,12 +54659,13 @@ const seriesAllowed = (() => {
       const q = typeof m.revenue_door === 'string' ? logGet(m.revenue_door) : null;
       const v = q?.type === 'question' ? questionView(q) : null;
       // only this instance's revenue question (supervisor.md Revenue; ruling d-20261212-153530300-supervisor):
-      // a one-way door asked --class one-way-door --scope revenue, with no --goal or --ticket (a design's or a
-      // ticket's door on money is not it; rulings d-20261212-181215579-supervisor, d-20261212-192038603-supervisor).
-      // Another door's Yes never opens it
-      const revenueDoor = v && isDoorQuestion(v) && v.class === 'one-way-door' && v.scope === 'revenue' && v.goal === null && v.ticket === null;
+      // a one-way door asked --class one-way-door --scope revenue and bound to nothing (a design's, a ticket's or
+      // other acts' door on money is not it; rulings d-20261212-181215579, d-20261212-192038603 and
+      // d-20261212-201258523, supervisor). Another door's Yes never opens it
+      const bound = v ? boundBy(q) : null;
+      const revenueDoor = v && isDoorQuestion(v) && v.class === 'one-way-door' && v.scope === 'revenue' && bound === null;
       if (revenueDoor && ownerSaysYes(v)) return { ok: true, via: 'door', question: v.id };
-      door = typeof m.revenue_door !== 'string' ? `, and its revenue_door ${String(JSON.stringify(m.revenue_door)).slice(0, 60)} is not a q- id` : `, and its revenue_door ${JSON.stringify(m.revenue_door.slice(0, 60))} ${!v ? 'names no question' : !isDoorQuestion(v) ? 'is not a one-way-door question' : !revenueDoor ? 'is not this instance\'s revenue question (a one-way door asked --class one-way-door --scope revenue, with no --goal or --ticket)' : 'has no Yes of the owner\'s own'}`;
+      door = typeof m.revenue_door !== 'string' ? `, and its revenue_door ${String(JSON.stringify(m.revenue_door)).slice(0, 60)} is not a q- id` : `, and its revenue_door ${JSON.stringify(m.revenue_door.slice(0, 60))} ${!v ? 'names no question' : !isDoorQuestion(v) ? 'is not a one-way-door question' : !revenueDoor ? `is not this instance's revenue question (a one-way door asked --class one-way-door --scope revenue and bound to nothing${bound ? `; its ${bound} binds it` : ''})` : 'has no Yes of the owner\'s own'}`;
     }
     const vis = visibility();
     if (vis.said === 'PRIVATE') return { ok: true, via: 'private' };

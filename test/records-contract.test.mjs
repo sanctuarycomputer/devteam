@@ -371,7 +371,43 @@ test('C16-C19 seriesAllowed: revenue false is allowed; otherwise only a private 
   assert.equal(strict[1].ok, false, `C18: a door scoped Revenue, answered Yes, holds: ${JSON.stringify(strict[1])}`);
   assert.equal(strict[2].ok, false, `C18: a door scoped 'revenue ', answered Yes, holds: ${JSON.stringify(strict[2])}`);
   assert.equal(strict[3].ok, false, `C18: a ticket's one-way door scoped revenue, answered Yes, holds: ${JSON.stringify(strict[3])}`);
-  for (const r of strict) assert.match(r.why, /is not this instance's revenue question \(a one-way door asked --class one-way-door --scope revenue, with no --goal or --ticket\)/, 'C18: and says so');
+  // a door that approves other acts (ruling d-20261212-201258523), answered Yes, holds
+  const approvesDoor = ask('discount totals', ['--scope', 'revenue', '--approves', 'chore-aaa,chore-bbb']);
+  F.ok(old, ['answer', approvesDoor, '--choice', 'Yes']);
+  const ap = one('seriesAllowed', PROBE_SENSOR({ name: 'shop', revenue: true, revenue_door: approvesDoor }));
+  assert.equal(ap.ok, false, `C18: a door that approves other acts, answered Yes, holds: ${JSON.stringify(ap)}`);
+  for (const r of strict) assert.match(r.why, /is not this instance's revenue question \(a one-way door asked --class one-way-door --scope revenue and bound to nothing[;)]/, 'C18: and says so');
+  assert.match(strict[0].why, /; its goal binds it\)/, 'C18: the goal named');
+  assert.match(strict[3].why, /; its ticket binds it\)/, 'C18: the ticket named');
+  // every binding shuts it, not one more case (ruling d-20261212-201258523): the door asked with --approves,
+  // answered Yes, holds; and so does a door with any binding field of the question type, as the schema has
+  // them, each named in why. A field the schema gains is a binding until the kit names it as binding nothing
+  assert.match(ap.why, /and bound to nothing; its approves binds it\)/, `C18: the approves named: ${ap.why}`);
+  const UNBOUND = ['from', 'via', 'via_label', 'owner_act', 'person', 'kind', 'class', 'scope', 'question', 'context', 'options', 'choices', 'links', 'rule_scope', 'recommendation', 'confidence', 'default', 'deadline', 'stake', 'urgency', 'evidence', 'note', 'why_asked', 'new_because', 'no_default', 'owner_said', 'owner_said_turn', 'owner_said_at', 'status', 'reason', 'answer', 'said', 'turn', 'said_at', 'answer_seen', 'autonomy', 'standing_rule', 'secrets_posted', 'result', 'declined', 'question_hash', 'files', 'choice', 'reading', 'corrected', 'reading_void', 'reading_withdrawn', 'rebind', 'rebind_void', 'not_answer', 'words_part', 'words_whole'];
+  const props = SCHEMA.$defs.types.question.properties;
+  const BINDINGS = Object.keys(props).filter((k) => !UNBOUND.includes(k));
+  for (const k of ['approves', 'blocks', 're', 'goal', 'ticket', 'sensor']) assert.ok(BINDINGS.includes(k), `C18: ${k} is a binding`);
+  // the door's own new line, in whichever file of the log holds it
+  const [logFile, doorLine] = fs.readdirSync(LOG).map((n) => path.join(LOG, n)).flatMap((p) => fs.readFileSync(p, 'utf8').split('\n').filter(Boolean).map((l) => [p, JSON.parse(l)])).find(([, o]) => o.id === q && o.type === 'question' && o.op === 'new');
+  const sample = (p) => { const t = [].concat(p.type ?? 'string').find((x) => x !== 'null'); return t === 'array' ? ['x'] : t === 'object' ? { x: 'y' } : t === 'boolean' ? true : t === 'number' || t === 'integer' ? 1 : 'x'; };
+  const t0 = Date.now() - 200;
+  const bound = BINDINGS.map((k, i) => {
+    const at = new Date(t0 + i).toISOString();
+    const id = `q-${at.slice(0, 10).replaceAll('-', '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-supervisor`;
+    // a field that goes with another (paths and seen ride on about_turn) carries it, as the reader keeps it
+    const turn = { about_turn: 'u-20261212-100000000-owner', seen: 'u-20261212-100000000-owner' };
+    const more = k === 'paths' ? turn : k === 'seen' ? { about_turn: turn.about_turn } : {};
+    return { ...doorLine, id, at, question: `${doorLine.question} (bound by ${k})`, [k]: sample(props[k]), ...more };
+  });
+  fs.appendFileSync(logFile, bound.map(({ v: _, ...o }) => line(o)).join(''));
+  const each = probe(bound.map((o) => ['seriesAllowed', PROBE_SENSOR({ name: 'shop', revenue: true, revenue_door: o.id })]));
+  BINDINGS.forEach((k, i) => {
+    const full = (x) => !(x === undefined || x === null || x === '' || x === false || (Array.isArray(x) && !x.length) || (typeof x === 'object' && !Object.keys(x).length));
+    const named = BINDINGS.find((b) => full(bound[i][b]));
+    assert.equal(each[i].ok, false, `C18: a revenue door bound by its ${k} holds: ${JSON.stringify(each[i])}`);
+    assert.match(each[i].why, new RegExp(`and bound to nothing; its ${named} binds it\\)`), `C18: a revenue door bound by its ${k} says so: ${each[i].why}`);
+  });
+  assert.deepEqual(one('seriesAllowed', PROBE_SENSOR({ name: 'shop', revenue: true, revenue_door: q })), { ok: true, via: 'door', question: q }, 'C18: the instance\'s own door, bound to nothing, still opens');
   // a revenue_door that is no text says it is not a q- id, even when it holds one
   const arr = one('seriesAllowed', PROBE_SENSOR({ name: 'shop', revenue: true, revenue_door: [q] }));
   assert.equal(arr.ok, false, `C18: a revenue_door that is a list holds: ${JSON.stringify(arr)}`);
