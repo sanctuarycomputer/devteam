@@ -115,6 +115,29 @@ describe('sensor-trust', { concurrency: 4 }, () => {
     assert.equal(s.fail_kind, 'timeout', 'a real hang, not degraded');
     assert.equal(F.kinds('hang', 'down').length, 1, 'it counts: down_after 1 writes a down');
   });
+  test('salience T1: a probe that fails before it runs (its CLI missing), listed before or after a hung check, does its work before the check opens: still down', async () => {
+    const H = await server('probefail-hang');
+    H.set('hang');
+    // a probe whose CLI is missing fails in the poll's first turn; its state save, rollup and ingest-stall
+    // spot must still land before the URL checks open a turn later (task-8 F1)
+    const probe = { kind: 'probe', probe: 'sensors/pf.mjs', uses: ['nosuchcli-kit1305'] };
+    const F = fixture('probefail', { sensors: {
+      pf1: { ...probe },
+      hang: { kind: 'http', url: H.url, timeout_s: 4, down_after: 1 },
+      pf2: { ...probe },
+    }, salience: SALIENCE }, { 'docs/devteam/project/sensors/pf.mjs': 'console.log("{}")\n' });
+    const r = await F.dt(['sensor', 'poll', '--json'], { DEVTEAM_TEST_SENSOR_INGEST_STALL_MS: String(STALL) });
+    assert.equal(r.status, 0, `sensor poll: ${r.stderr}`);
+    for (const n of ['pf1', 'pf2']) {
+      const last = F.state(n).last;
+      assert.equal(last?.ok, false, `${n} failed before it ran (${JSON.stringify(last)})`);
+      assert.match(String(last?.error), /not installed/, `${n}: its CLI is missing`);
+    }
+    const s = F.samples('hang').at(-1);
+    assert.ok(s.lag_ms < BAR, `the failed probes' work stayed out of the open check (${JSON.stringify(s)})`);
+    assert.equal(s.fail_kind, 'timeout', 'a real hang, not degraded');
+    assert.equal(F.kinds('hang', 'down').length, 1, 'down_after 1 writes its down');
+  });
   test('salience T1: a stream listed before or after a hung check drains and ingests before the check opens: still down', async () => {
     const H = await server('stream-hang');
     H.set('hang');
