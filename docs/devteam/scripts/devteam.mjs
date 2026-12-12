@@ -54686,8 +54686,8 @@ async function pollHttp(m, st) {
   st.last = sample;
   st.last_at = sample.at;
   st.degraded = degraded;
-  // a stopgap bound (ruling d-20261212-131755195): degraded rounds that have gone on 30 minutes since
-  // the last punctual one stop swallowing a hang. A timeout counts again, and its down is unconfirmed,
+  // a stopgap bound (ruling d-20261212-131755195): degraded rounds that have gone on 30 minutes, with
+  // no round between them that wasn't degraded, stop swallowing a hang. A timeout counts again, and its down is unconfirmed,
   // since a prober whose own timer runs late can't confirm its own timeout
   if (degraded) st.degraded_since ??= sample.at;
   else st.degraded_since = null;
@@ -54704,10 +54704,13 @@ async function pollHttp(m, st) {
       const cm = sensorList().find((x) => x.name === c);
       if (!cm || c === m.name || sensorTrust(cm, s).trust !== 'production') return false;
       const from = fromMs - cm.every_minutes * 60000 - 60000;
-      if (sensorState(c).state === 'down') return true;
+      // a down the degraded-streak bound wrote (its state starved, its line fail_kind degraded) rests on
+      // degraded rounds only, so it corroborates nothing (task-7 F1)
+      const cs = sensorState(c);
+      if (cs.state === 'down' && !cs.starved) return true;
       SAMPLES.delete(c);
       if (sensorSamples(c, from).some((x) => x.ok === false && !x.degraded)) return true;
-      return logObjects('observation').some((o) => fromSensor(o) && o.subject === sensorSubject(c) && (o.kind === 'down' || o.severity >= 3) && Date.parse(o.created_at) >= from);
+      return logObjects('observation').some((o) => fromSensor(o) && o.subject === sensorSubject(c) && o.fail_kind !== 'degraded' && (o.kind === 'down' || o.severity >= 3) && Date.parse(o.created_at) >= from);
     });
   };
   if (degraded && !starved) {
@@ -54722,7 +54725,7 @@ async function pollHttp(m, st) {
       const proxyOwn = sample.proxied && (['refused', 'dns'].includes(sample.fail_kind) || [502, 503, 504].includes(sample.status));
       const confirmed = !starved && ((['http-5xx', 'refused', 'dns', 'tls'].includes(sample.fail_kind) && !proxyOwn) || corroborated(Date.parse(st.failing_since)));
       const o = sensorObserve(m, { kind: 'down', detail: `${m.name} is down: ${sample.error} (${st.fails} failed check${st.fails === 1 ? '' : 's'} in a row)`, severity: 4, valence: -2, measure: { value: st.fails, unit: 'checks' }, source_key: `sensor:${m.name}:down:${st.failing_since}`, confirmed, ...(sample.fail_kind ? { fail_kind: sample.fail_kind } : {}), lag_ms: sample.lag_ms });
-      Object.assign(st, { state: 'down', since: st.failing_since, down_id: o.id, confirmed });
+      Object.assign(st, { state: 'down', since: st.failing_since, down_id: o.id, confirmed, starved: starved || null });
       alerts.push(`${m.name} is down: ${sample.error} (${sensorShown(m.url)}; ${o.id})`);
     }
   } else {
@@ -54731,7 +54734,7 @@ async function pollHttp(m, st) {
       sensorObserve(m, { kind: 'up', detail: `${m.name} is up again after ${mins} min down`, severity: 0, valence: 1, measure: { value: mins, unit: 'min' }, refs: st.down_id ? [st.down_id] : [], source_key: `sensor:${m.name}:up:${st.since}` });
     }
     if (st.state !== 'up') st.since = sample.at;
-    Object.assign(st, { state: 'up', fails: 0, failing_since: null, down_id: null, confirmed: null });
+    Object.assign(st, { state: 'up', fails: 0, failing_since: null, down_id: null, confirmed: null, starved: null });
     // slow: the p95 of the last hour's good checks (at least 20 of them, degraded ones left out) over
     // the target for slow_after checks in a row, once per breach; one slow answer among fast ones is not slow
     if (m.slo?.p95_ms) {
@@ -55130,7 +55133,9 @@ function probeOutput(text, redact) {
 // Run a probe once. Resolves { ok, error, events, invalid, cursor, ms, costly, from }.
 async function runSensorProbe(m, { since = null, working = false, credentials = true } = {}) {
   const t0 = performance.now();
-  const ms = () => Math.round(performance.now() - t0);
+  // the run's own time: the wait for the URL checks below is left out (task-7 F3)
+  let waited = 0;
+  const ms = () => Math.round(performance.now() - t0 - waited);
   const fail = (error, extra = {}) => ({ ok: false, error, events: [], invalid: [], ms: ms(), ...extra });
   let src, env, redact;
   try {
@@ -55144,7 +55149,9 @@ async function runSensorProbe(m, { since = null, working = false, credentials = 
   try { r = await spawnCapped(process.execPath, [copy.file], { cwd: mainRoot, env, timeoutMs: m.probe_timeout_s * 1000, maxBytes: PROBE_MAX_BYTES }); } finally { copy.done(); }
   // its output (up to 2 MB, split, redacted and scrubbed) is parsed only once no URL check of this
   // process is open: inside one, the parse would read as the prober's own lag (ruling d-20261212-131755195)
+  const w0 = performance.now();
   await httpChecksDone();
+  waited = performance.now() - w0;
   // tests only: a parse that holds the thread, as a large output's does
   const parseStall = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_SENSOR_PARSE_STALL_MS ?? 0) : 0;
   if (parseStall > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, parseStall);
