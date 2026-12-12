@@ -54650,11 +54650,12 @@ const seriesAllowed = (() => {
       const q = typeof m.revenue_door === 'string' ? logGet(m.revenue_door) : null;
       const v = q?.type === 'question' ? questionView(q) : null;
       // only this instance's revenue question (supervisor.md Revenue; ruling d-20261212-153530300-supervisor):
-      // a one-way door asked --class one-way-door --scope revenue, with no --goal (a design's door on money is
-      // not it; ruling d-20261212-181215579-supervisor). Another door's Yes never opens it
-      const revenueDoor = v && isDoorQuestion(v) && v.class === 'one-way-door' && v.scope === 'revenue' && v.goal === null;
+      // a one-way door asked --class one-way-door --scope revenue, with no --goal or --ticket (a design's or a
+      // ticket's door on money is not it; rulings d-20261212-181215579-supervisor, d-20261212-192038603-supervisor).
+      // Another door's Yes never opens it
+      const revenueDoor = v && isDoorQuestion(v) && v.class === 'one-way-door' && v.scope === 'revenue' && v.goal === null && v.ticket === null;
       if (revenueDoor && ownerSaysYes(v)) return { ok: true, via: 'door', question: v.id };
-      door = typeof m.revenue_door !== 'string' ? `, and its revenue_door ${String(JSON.stringify(m.revenue_door)).slice(0, 60)} is not a q- id` : `, and its revenue_door ${JSON.stringify(m.revenue_door.slice(0, 60))} ${!v ? 'names no question' : !isDoorQuestion(v) ? 'is not a one-way-door question' : !revenueDoor ? 'is not this instance\'s revenue question (a one-way door asked --class one-way-door --scope revenue, with no --goal)' : 'has no Yes of the owner\'s own'}`;
+      door = typeof m.revenue_door !== 'string' ? `, and its revenue_door ${String(JSON.stringify(m.revenue_door)).slice(0, 60)} is not a q- id` : `, and its revenue_door ${JSON.stringify(m.revenue_door.slice(0, 60))} ${!v ? 'names no question' : !isDoorQuestion(v) ? 'is not a one-way-door question' : !revenueDoor ? 'is not this instance\'s revenue question (a one-way door asked --class one-way-door --scope revenue, with no --goal or --ticket)' : 'has no Yes of the owner\'s own'}`;
     }
     const vis = visibility();
     if (vis.said === 'PRIVATE') return { ok: true, via: 'private' };

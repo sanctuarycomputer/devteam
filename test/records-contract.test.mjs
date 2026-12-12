@@ -358,18 +358,20 @@ test('C16-C19 seriesAllowed: revenue false is allowed; otherwise only a private 
   assert.equal(doors[0].ok, false, `C18: a door the owner answered No holds: ${JSON.stringify(doors[0])}`);
   assert.equal(doors[1].ok, false, `C18: a Yes the supervisor recorded from chat holds: ${JSON.stringify(doors[1])}`);
   for (const r of doors) assert.match(r.why, /has no Yes of the owner's own/, 'C18: and says so');
-  // only the instance's own question (supervisor.md Revenue; ruling d-20261212-181215579): asked with no --goal,
-  // its scope exactly revenue; a goal's revenue door, or a scope in another case or with a space, holds when answered Yes
+  // only the instance's own question (supervisor.md Revenue; rulings d-20261212-181215579, d-20261212-192038603): asked with no --goal or --ticket,
+  // its scope exactly revenue; a goal's or a ticket's revenue door, or a scope in another case or with a space, holds when answered Yes
   const ask = (figure, extra) => F.ok(old, ['ask', '--question', `May this instance record revenue (${figure} from the shop sensor) in its log, in git for good?`, '--class', 'one-way-door', '--kind', 'one-way-door', '--choices', YN, '--recommendation', 'Yes', '--stake', '1', '--urgency', '1', '--new-because', 'a different figure from the same sensor', ...extra], SUP).split('\n')[0].trim();
   const goalDoor = ask('return counts', ['--scope', 'revenue', '--goal', 'g-20261212-000000000-supervisor']);
   const upper = ask('coupon counts', ['--scope', 'Revenue']);
   const spaced = ask('cart counts', ['--scope', 'revenue ']);
-  for (const id of [goalDoor, upper, spaced]) F.ok(old, ['answer', id, '--choice', 'Yes']);
-  const strict = probe([goalDoor, upper, spaced].map((id) => ['seriesAllowed', PROBE_SENSOR({ name: 'shop', revenue: true, revenue_door: id })]));
+  const ticketDoor = ask('refund amounts', ['--scope', 'revenue', '--ticket', 'kit-9-shop-refunds']);
+  for (const id of [goalDoor, upper, spaced, ticketDoor]) F.ok(old, ['answer', id, '--choice', 'Yes']);
+  const strict = probe([goalDoor, upper, spaced, ticketDoor].map((id) => ['seriesAllowed', PROBE_SENSOR({ name: 'shop', revenue: true, revenue_door: id })]));
   assert.equal(strict[0].ok, false, `C18: a goal's one-way door scoped revenue, answered Yes, holds: ${JSON.stringify(strict[0])}`);
   assert.equal(strict[1].ok, false, `C18: a door scoped Revenue, answered Yes, holds: ${JSON.stringify(strict[1])}`);
   assert.equal(strict[2].ok, false, `C18: a door scoped 'revenue ', answered Yes, holds: ${JSON.stringify(strict[2])}`);
-  for (const r of strict) assert.match(r.why, /is not this instance's revenue question \(a one-way door asked --class one-way-door --scope revenue, with no --goal\)/, 'C18: and says so');
+  assert.equal(strict[3].ok, false, `C18: a ticket's one-way door scoped revenue, answered Yes, holds: ${JSON.stringify(strict[3])}`);
+  for (const r of strict) assert.match(r.why, /is not this instance's revenue question \(a one-way door asked --class one-way-door --scope revenue, with no --goal or --ticket\)/, 'C18: and says so');
   // a revenue_door that is no text says it is not a q- id, even when it holds one
   const arr = one('seriesAllowed', PROBE_SENSOR({ name: 'shop', revenue: true, revenue_door: [q] }));
   assert.equal(arr.ok, false, `C18: a revenue_door that is a list holds: ${JSON.stringify(arr)}`);
