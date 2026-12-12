@@ -54446,11 +54446,14 @@ function timerLag(every = 200) {
   h.unref?.();
   return { stop: () => { clearTimeout(h); return Math.max(0, Math.round(Math.max(worst, performance.now() - due))); } };
 }
-// Resolves once no URL check of this process is running, on the turn after the last one ends (at once
-// when none is). A poll writes only after it: its log and git work then lands inside no open check,
-// where a check's timer would read it as load and its real timeout as degraded.
-function httpChecksDone() {
-  return httpCheck.running ? new Promise((go) => (httpCheck.waiting ??= []).push(go)) : Promise.resolve();
+// Resolves once no URL check of this process is running, and always a turn later (setImmediate), even
+// when none is: every poll whose check ended in the same turn has written its sample before any judges
+// (final-2b F3). A poll writes only after it: its log and git work then lands inside no open check,
+// where a check's timer would read it as load and its real timeout as degraded. A stream's drain passes
+// turn: false: in the poll's first turn it must run before any check opens, a turn later.
+async function httpChecksDone({ turn = true } = {}) {
+  if (httpCheck.running) await new Promise((go) => (httpCheck.waiting ??= []).push(go));
+  if (turn) await new Promise((go) => setImmediate(go));
 }
 // lag_ms covers the whole check, from the first try's start to the result: both tries and the pause.
 async function httpCheck(m) {
@@ -54696,20 +54699,32 @@ async function pollHttp(m, st) {
   fs.appendFileSync(path.join(sensorDir(m.name), 'samples.jsonl'), `${JSON.stringify(sample)}\n`);
   SAMPLES.delete(m.name);
   const alerts = [];
+  const prevAt = st.last_at;
   st.last = sample;
   st.last_at = sample.at;
   st.degraded = degraded;
   // a stopgap bound (ruling d-20261212-131755195): degraded rounds that have gone on 30 minutes, with
   // no round between them that wasn't degraded, stop swallowing a hang. A timeout counts again, and its down is unconfirmed,
   // since a prober whose own timer runs late can't confirm its own timeout
-  if (degraded) st.degraded_since ??= sample.at;
+  // a gap in polling over three intervals (wait stopped, the box asleep) starts the streak again: it
+  // counts rounds that ran (final-2 F2, ruling d-20261212-154925281)
+  const gap = prevAt && Date.parse(sample.at) - Date.parse(prevAt) > 3 * m.every_minutes * 60000;
+  if (degraded) st.degraded_since = gap || !st.degraded_since ? sample.at : st.degraded_since;
   else st.degraded_since = null;
   const starved = degraded && timedOut && Date.parse(sample.at) - Date.parse(st.degraded_since) >= 30 * 60000;
   // judged once every check of this poll is done: the work below never stalls another sensor's check, and
   // a corroborator's failure in this same poll is on disk by then
   await httpChecksDone();
   const trust = sensorTrust(m);
-  // a corroborator agrees from `fromMs` on: down now, a failed sample that wasn't degraded, or its line
+  // a failure confirms itself when it is an error answer (5xx, refused, DNS, TLS) the target gave: through
+  // a proxy a 502, 503 or 504, a refused connection, a DNS or a TLS failure may be the proxy's own
+  // (rulings d-20261212-094505376, d-20261212-131755195, d-20261212-154925281)
+  const proxyOwn = (x) => x.proxied && (['refused', 'dns', 'tls'].includes(x.fail_kind) || [502, 503, 504].includes(x.status));
+  const selfConfirms = (x) => ['http-5xx', 'refused', 'dns', 'tls'].includes(x.fail_kind) && !proxyOwn(x);
+  // a corroborator agrees from `fromMs` on only through a failure that confirms itself: a confirmed down,
+  // a failed sample of such a kind, or a confirmed down line. An unconfirmed down, a timeout, a mismatch,
+  // a failure with no kind or a proxied one never agrees, so two sensors failing for one box-side cause
+  // (a resolver, a proxy, a starved timer) never confirm each other (final-2b F1, ruling d-20261212-154925281)
   const corroborated = (fromMs) => {
     const s = loadSettings();
     const names = Array.isArray(trust.mark?.confirm_with) ? trust.mark.confirm_with : [];
@@ -54717,13 +54732,11 @@ async function pollHttp(m, st) {
       const cm = sensorList().find((x) => x.name === c);
       if (!cm || c === m.name || sensorTrust(cm, s).trust !== 'production') return false;
       const from = fromMs - cm.every_minutes * 60000 - 60000;
-      // a down the degraded-streak bound wrote (its state starved, its line fail_kind degraded) rests on
-      // degraded rounds only, so it corroborates nothing (task-7 F1)
       const cs = sensorState(c);
-      if (cs.state === 'down' && !cs.starved) return true;
+      if (cs.state === 'down' && cs.confirmed === true) return true;
       SAMPLES.delete(c);
-      if (sensorSamples(c, from).some((x) => x.ok === false && !x.degraded)) return true;
-      return logObjects('observation').some((o) => fromSensor(o) && o.subject === sensorSubject(c) && o.fail_kind !== 'degraded' && (o.kind === 'down' || o.severity >= 3) && Date.parse(o.created_at) >= from);
+      if (sensorSamples(c, from).some((x) => x.ok === false && !x.degraded && selfConfirms(x))) return true;
+      return logObjects('observation').some((o) => fromSensor(o) && o.subject === sensorSubject(c) && (o.kind === 'down' ? o.confirmed === true : o.severity >= 3) && Date.parse(o.created_at) >= from);
     });
   };
   if (degraded && !starved) {
@@ -54732,13 +54745,10 @@ async function pollHttp(m, st) {
     st.fails = (st.fails ?? 0) + 1;
     st.failing_since ??= sample.at;
     if (st.fails >= m.down_after && st.state !== 'down') {
-      // an error answer confirms itself, but through a proxy a 502, 503 or 504, a refused connection or a
-      // DNS failure may be the proxy's own (rulings d-20261212-094505376, d-20261212-131755195): those need
-      // a corroborator, as a hang does
-      const proxyOwn = sample.proxied && (['refused', 'dns'].includes(sample.fail_kind) || [502, 503, 504].includes(sample.status));
-      const confirmed = !starved && ((['http-5xx', 'refused', 'dns', 'tls'].includes(sample.fail_kind) && !proxyOwn) || corroborated(Date.parse(st.failing_since)));
+      // a down the degraded-streak bound wrote is unconfirmed: a prober whose timer runs late can't confirm its own timeout
+      const confirmed = !starved && (selfConfirms(sample) || corroborated(Date.parse(st.failing_since)));
       const o = sensorObserve(m, { kind: 'down', detail: `${m.name} is down: ${sample.error} (${st.fails} failed check${st.fails === 1 ? '' : 's'} in a row)`, severity: 4, valence: -2, measure: { value: st.fails, unit: 'checks' }, source_key: `sensor:${m.name}:down:${st.failing_since}`, confirmed, ...(sample.fail_kind ? { fail_kind: sample.fail_kind } : {}), lag_ms: sample.lag_ms });
-      Object.assign(st, { state: 'down', since: st.failing_since, down_id: o.id, confirmed, starved: starved || null });
+      Object.assign(st, { state: 'down', since: st.failing_since, down_id: o.id, confirmed });
       alerts.push(`${m.name} is down: ${sample.error} (${sensorShown(m.url)}; ${o.id})`);
     }
   } else {
@@ -54747,7 +54757,7 @@ async function pollHttp(m, st) {
       sensorObserve(m, { kind: 'up', detail: `${m.name} is up again after ${mins} min down`, severity: 0, valence: 1, measure: { value: mins, unit: 'min' }, refs: st.down_id ? [st.down_id] : [], source_key: `sensor:${m.name}:up:${st.since}` });
     }
     if (st.state !== 'up') st.since = sample.at;
-    Object.assign(st, { state: 'up', fails: 0, failing_since: null, down_id: null, confirmed: null, starved: null });
+    Object.assign(st, { state: 'up', fails: 0, failing_since: null, down_id: null, confirmed: null });
     // slow: the p95 of the last hour's good checks (at least 20 of them, degraded ones left out) over
     // the target for slow_after checks in a row, once per breach; one slow answer among fast ones is not slow
     if (m.slo?.p95_ms) {
@@ -54773,8 +54783,8 @@ async function pollProbe(m, st) {
   const day = dayStats(st, at.slice(0, 10));
   let res;
   if (m.kind === 'stream') {
-    // the drain reads its spool at once: never inside an open URL check
-    await httpChecksDone();
+    // the drain reads its spool at once: never inside an open URL check (and in the first turn, before any opens)
+    await httpChecksDone({ turn: false });
     res = drainStream(m);
     // listening time since the last poll (capped, so a long gap between polls isn't counted)
     if (res.listening && st.last_at) day.listen_ms += Math.min(Date.now() - Date.parse(st.last_at), 10 * 60000);
