@@ -140,6 +140,48 @@ describe('sensor-trust', { concurrency: 4 }, () => {
     assert.equal(s.fail_kind, 'timeout', 'a real hang, not degraded');
     assert.equal(F.kinds('hang', 'down').length, 1, 'it counts: down_after 1 writes a down');
   });
+  test('salience T1: a probe printing about 2 MB beside a hung check is parsed after the check ends: still down', async () => {
+    const H = await server('parse-hang');
+    H.set('hang');
+    const probe = 'docs/devteam/project/sensors/big.mjs';
+    // 4,900 lines of about 390 bytes, about 1.9 MB, under the 2 MB and 5,000-event caps; one fingerprint,
+    // so the ingest stays small and the parse is the work
+    const text = "const pad = 'x'.repeat(300); for (let i = 0; i < 4900; i++) console.log(JSON.stringify({ kind: 'log', fingerprint: 'BIG', level: 'info', template: 'line ' + i + ' ' + pad, count: 1 }));\n";
+    const F = fixture('parse', { sensors: {
+      hang: { kind: 'http', url: H.url, timeout_s: 4, down_after: 1 },
+      big: { kind: 'probe', probe: 'sensors/big.mjs' },
+    }, salience: SALIENCE }, { [probe]: text });
+    // the parse holds the thread 3 s (a test-only stall at the parse), past the 2.5 s bar: inside the open
+    // check it would read as the hang's own lag
+    const r = await F.dt(['sensor', 'poll', '--json'], { DEVTEAM_TEST_SENSOR_PARSE_STALL_MS: String(STALL) });
+    assert.equal(r.status, 0, `sensor poll: ${r.stderr}`);
+    assert.ok(F.state('big').last?.events > 0, `the probe ran and its output was parsed (${JSON.stringify(F.state('big').last)})`);
+    const s = F.samples('hang').at(-1);
+    assert.ok(s.lag_ms < BAR, `the parse waited for the open check: the hang's lag stays low (${JSON.stringify(s)})`);
+    assert.equal(s.fail_kind, 'timeout', 'a real hang, not degraded');
+    assert.equal(F.kinds('hang', 'down').length, 1, 'it counts: down_after 1 writes a down');
+  });
+  test('salience T1: degraded rounds that have gone on 30 minutes count a timeout again, as an unconfirmed down', async () => {
+    const S = await server('bound');
+    S.set('hang');
+    const F = fixture('bound', { sensors: { web: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 } }, salience: SALIENCE });
+    await F.poll('web', { stall: STALL });
+    assert.equal(F.samples('web').at(-1).fail_kind, 'degraded', 'a starved timeout is degraded');
+    assert.equal(F.kinds('web', 'down').length, 0, 'under 30 minutes of degraded rounds: neutral, no down');
+    const since = F.state('web').degraded_since;
+    assert.ok(since && !Number.isNaN(Date.parse(since)), `the state keeps when the degraded rounds began (${JSON.stringify(F.state('web'))})`);
+    // the rounds began 31 minutes ago (the state's own clock, rewritten: no real wait)
+    const file = path.join(F.dir('web'), 'state.json');
+    fs.writeFileSync(file, JSON.stringify({ ...F.state('web'), degraded_since: new Date(Date.now() - 31 * 60000).toISOString() }));
+    await F.poll('web', { stall: STALL });
+    const downs = F.kinds('web', 'down');
+    assert.equal(downs.length, 1, `30 minutes of degraded rounds: the timeout counts, down_after 1 writes a down (${JSON.stringify(F.state('web'))})`);
+    assert.equal(downs[0].confirmed, false, 'an unconfirmed down: a starved prober can\'t confirm its own timeout');
+    // a punctual round ends the degraded streak
+    S.set('ok');
+    await F.poll('web');
+    assert.equal(F.state('web').degraded_since ?? null, null, 'a punctual round clears degraded_since');
+  });
   test('salience T1: 502, degraded, 502 with down_after 2 is a down, and a degraded round inside a down does not end it', async () => {
     const S = await server('seq');
     const F = fixture('seq', { sensors: { web: { kind: 'http', url: S.url, timeout_s: 1, down_after: 2 } }, salience: SALIENCE });
@@ -192,6 +234,14 @@ describe('sensor-trust', { concurrency: 4 }, () => {
     assert.equal(slow.length, 1, 'a punctual round is judged: slow');
     assert.equal(slow[0].confirmed, false, 'a slow line with no corroborator is unconfirmed');
     assert.equal(slow[0].trust, 'unmarked', 'and says its trust');
+    // a punctual answer that is really slow (the server waits 300 ms, over the 100 ms target) is an
+    // answer, not degraded: only a late timer makes a slow answer degraded
+    S.set('slow');
+    await F.poll('web');
+    const late = F.samples('web').at(-1);
+    assert.ok(late.ok && late.ms >= 300, `the server took its 300 ms (${JSON.stringify(late)})`);
+    assert.notEqual(late.degraded, true, `a slow answer on a punctual round is not degraded (${JSON.stringify(late)})`);
+    assert.equal(late.fail_kind, undefined, 'and has no fail_kind');
   });
 
   test('salience T1: a degraded answer is left out of the p95, and a punctual round clears degraded', async () => {

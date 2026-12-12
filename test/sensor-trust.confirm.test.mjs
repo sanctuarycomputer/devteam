@@ -189,4 +189,29 @@ describe('sensor-trust.confirm', { concurrency: 4 }, () => {
       assert.equal(d.confirmed, false, `${n}: unconfirmed: ${why} (${JSON.stringify(d)})`);
     }
   });
+  test('salience T2: a resolver that did not answer (EAI_AGAIN) needs a corroborator, a host that does not exist (ENOTFOUND) confirms itself, and through a proxy any DNS failure needs one', async () => {
+    const closed = await freePort();
+    const url = `http://127.0.0.1:${closed}/up`;
+    const F = fixture('dns', { sensors: {
+      again: { kind: 'http', url, timeout_s: 2, down_after: 1 },
+      nx: { kind: 'http', url, timeout_s: 2, down_after: 1 },
+      pnx: { kind: 'http', url, timeout_s: 2, down_after: 1 },
+    }, salience: SALIENCE });
+    // a test-only hook fails the fetch with this error code, as getaddrinfo would: no resolver of this box is asked
+    const poll = async (n, env) => { const r = await F.dt(['sensor', 'poll', '--name', n, '--json'], env); assert.equal(r.status, 0, `sensor poll ${n}: ${r.stderr}`); };
+    await poll('again', { DEVTEAM_TEST_SENSOR_ERROR_CODE: 'EAI_AGAIN' });
+    await poll('nx', { DEVTEAM_TEST_SENSOR_ERROR_CODE: 'ENOTFOUND' });
+    // through a proxy, a lookup failure may be the proxy's own host
+    await poll('pnx', { DEVTEAM_TEST_SENSOR_ERROR_CODE: 'ENOTFOUND', NODE_USE_ENV_PROXY: '1', HTTP_PROXY: `http://127.0.0.1:${closed}` });
+    const again = F.samples('again').at(-1);
+    assert.equal(again.fail_kind, undefined, `EAI_AGAIN has no kind: the resolver didn't answer, which a starved or offline box causes (${JSON.stringify(again)})`);
+    assert.equal(F.kinds('again', 'down')[0]?.confirmed, false, 'so its down needs a corroborator');
+    const nx = F.samples('nx').at(-1);
+    assert.equal(nx.fail_kind, 'dns', `ENOTFOUND is dns: the name doesn't exist (${JSON.stringify(nx)})`);
+    assert.equal(F.kinds('nx', 'down')[0]?.confirmed, true, 'a host that does not exist confirms itself');
+    const pnx = F.samples('pnx').at(-1);
+    assert.equal(pnx.proxied, true, 'proxied');
+    assert.equal(pnx.fail_kind, 'dns', 'still dns');
+    assert.equal(F.kinds('pnx', 'down')[0]?.confirmed, false, `through a proxy a DNS failure needs a corroborator (${JSON.stringify(F.kinds('pnx', 'down')[0])})`);
+  });
 });

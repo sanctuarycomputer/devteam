@@ -3,6 +3,8 @@
 // no mark is unmarked, and sensor status --json and /api/data carry trust, confirmed and degraded.
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { scratch, STALL, SALIENCE, server, checkOf, fixture } from './lib/sensor-trust-fixture.mjs';
 
 scratch('dt-sensor-trust.status-');
@@ -80,5 +82,29 @@ describe('sensor-trust.status', { concurrency: 4 }, () => {
     assert.equal(d.status, 0, `dashboard-data: ${d.stderr}`);
     const api = Object.fromEntries(JSON.parse(d.stdout).sensors.map((x) => [x.name, x]));
     for (const [n, w] of Object.entries(want)) assert.deepEqual({ trust: api[n]?.trust, confirmed: api[n]?.confirmed, degraded: api[n]?.degraded }, w, `/api/data sensors: ${n}`);
+  });
+  test('salience T3: a stand-in line (an incident\'s verify-paused) carries no trust, though it names a marked sensor', async () => {
+    const S = await server('standin');
+    const s = { sensors: { web: { kind: 'http', url: S.url, timeout_s: 2, down_after: 1 } } };
+    s.production_sensors = { web: { check: checkOf(s, 'web') } };
+    const F = fixture('standin', s);
+    // an incident on web whose status the owner set: the poll's verification writes verify-paused for it
+    // under a { name } stand-in, whose sensor may not be the one the line is about
+    const logDir = path.join(F.root, 'docs/devteam/run/log');
+    fs.mkdirSync(logDir, { recursive: true });
+    const d = new Date(Date.now() - 60000);
+    const stamp = `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
+    const id = `p-${stamp}-supervisor`;
+    const month = d.toISOString().slice(0, 7);
+    fs.appendFileSync(path.join(logDir, `supervisor-${month}.jsonl`), `${JSON.stringify({ v: 1, op: 'new', type: 'problem', title: 'web errors', severity: 2, realized: true, status: 'open', fingerprints: ['web:boom'], sensor: 'web', id, at: d.toISOString(), by: 'supervisor' })}\n`);
+    fs.appendFileSync(path.join(logDir, `owner-${month}.jsonl`), `${JSON.stringify({ v: 1, op: 'set', channel: 'cli', type: 'problem', id, status: 'mitigated', at: new Date(d.getTime() + 1000).toISOString(), by: 'owner' })}\n`);
+    await F.poll('web');
+    // its subject is the incident, not sensor:web: read the log for it
+    const all = fs.readdirSync(logDir).filter((x) => x.endsWith('.jsonl')).flatMap((x) => fs.readFileSync(path.join(logDir, x), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+    const paused = all.find((o) => o.type === 'observation' && o.kind === 'verify-paused' && o.subject === id);
+    assert.ok(paused, `the poll wrote verify-paused for the incident (${JSON.stringify(all.filter((o) => o.type === 'observation').map((o) => o.kind))})`);
+    assert.equal(paused.source, 'web', 'under the sensor the incident names');
+    assert.equal(paused.trust, undefined, `a stand-in's line carries no trust (${JSON.stringify(paused)})`);
+    assert.equal(F.samples('web').at(-1).ok, true, 'web itself answered');
   });
 });

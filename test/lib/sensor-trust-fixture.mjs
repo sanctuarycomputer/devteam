@@ -26,7 +26,7 @@ export const SALIENCE = { degraded_lag_ms: BAR };
 
 export const freePort = () => new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
 
-// A server whose answer its mode file picks: ok (200 "ok"), fail (502), err500 (500), err503 (503), err504 (504), notfound (404), hang (never
+// A server whose answer its mode file picks: ok (200 "ok"), slow (200 "ok" after 300 ms), fail (502), err500 (500), err503 (503), err504 (504), notfound (404), hang (never
 // answers), hang-once (the first request after set() hangs, the rest answer ok). Only its own random
 // path counts; anything else is a 404 (a neighbour's stray request is not the sensor's).
 export async function server(name) {
@@ -46,6 +46,7 @@ const s = http.createServer((req, res) => {
   if (m === 'err503') { res.writeHead(503); return res.end('unavailable'); }
   if (m === 'err504') { res.writeHead(504); return res.end('gateway timeout'); }
   if (m === 'hang') return;
+  if (m === 'slow') { setTimeout(() => { res.writeHead(200); res.end('ok'); }, 300); return; }
   if (m === 'hang-once' && !fs.existsSync(${JSON.stringify(hung)})) { fs.writeFileSync(${JSON.stringify(hung)}, ''); return; }
   res.writeHead(200); res.end('ok'); });
 s.listen(0, '127.0.0.1', () => { fs.writeFileSync(${JSON.stringify(`${up}.tmp`)}, String(s.address().port)); fs.renameSync(${JSON.stringify(`${up}.tmp`)}, ${JSON.stringify(up)}); });`);

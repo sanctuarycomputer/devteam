@@ -54474,7 +54474,9 @@ async function httpCheckOnce(m, attempt = 1) {
   try {
     // A redirect is an answer, not up: a health URL that 302s to a login or maintenance page fails
     // unless the sensor expects that status (or sets follow_redirects).
-    const pending = fetch(m.url, { signal: AbortSignal.timeout(m.timeout_s * 1000), redirect: m.follow_redirects ? 'follow' : 'manual', headers: { 'user-agent': 'devteam-sensor' } });
+    // tests only: the fetch fails with this error code, as getaddrinfo or a socket would (no resolver asked)
+    const fake = process.env.DEVTEAM_TEST ? process.env.DEVTEAM_TEST_SENSOR_ERROR_CODE : '';
+    const pending = fake ? Promise.reject(Object.assign(new Error(`fetch failed: ${fake}`), { cause: { code: fake } })) : fetch(m.url, { signal: AbortSignal.timeout(m.timeout_s * 1000), redirect: m.follow_redirects ? 'follow' : 'manual', headers: { 'user-agent': 'devteam-sensor' } });
     // tests only: a starved prober, its thread held without CPU while the request is out
     const stall = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_SENSOR_STALL_MS) || 0 : 0;
     if (stall > 0 && attempt === (Number(process.env.DEVTEAM_TEST_SENSOR_STALL_TRY) || 1)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, stall);
@@ -55130,6 +55132,9 @@ async function runSensorProbe(m, { since = null, working = false, credentials = 
   const copy = probeCopy(src.text);
   let r;
   try { r = await spawnCapped(process.execPath, [copy.file], { cwd: mainRoot, env, timeoutMs: m.probe_timeout_s * 1000, maxBytes: PROBE_MAX_BYTES }); } finally { copy.done(); }
+  // tests only: a parse that holds the thread, as a large output's does
+  const parseStall = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_SENSOR_PARSE_STALL_MS ?? 0) : 0;
+  if (parseStall > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, parseStall);
   const tail = probeTail(r.err, redact);
   if (r.timedOut) return fail(`no answer in ${m.probe_timeout_s}s (probe_timeout_s)`, { costly: 'timed out', from: src.from });
   if (r.over) return fail('printed over 2 MB in one run: it reads too much at once (a narrower window, or a page at a time)', { costly: 'over 2 MB', from: src.from });
