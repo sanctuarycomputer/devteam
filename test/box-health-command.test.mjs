@@ -93,6 +93,7 @@ const line = (lines, label) => lines.find((l) => l.startsWith(`${label}: `));
 // out has no line.
 const SECTIONS = [
   ['room', (a) => a.headroom !== undefined],
+  ['max', (a) => a.headroom?.max_workers !== undefined],
   ['cpu', (a) => a.now.cpu !== undefined],
   ['memory', (a) => a.now.memory !== undefined],
   ['disk', (a) => (a.now.disks ?? []).length > 0],

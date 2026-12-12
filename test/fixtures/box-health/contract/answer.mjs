@@ -9,7 +9,10 @@ export const STATES = ['normal', 'cpu-full', 'claude-runs-out', 'few-ready', 'no
 // More answers, each a normal one but for what it is named for: one for each reason without a token
 // forecast (no-cswap's is the state of that name, measuring's is just-restarted) and an unknown reason,
 // a top step that lasts, and the park cases beside claude-runs-out's (one enough).
-export const MORE = ['no-projection', 'too-many', 'no-claude-use', 'none-measured', 'none-by-workers', 'why-unknown', 'top-step-lasts', 'park-together', 'park-not-enough', 'park-no-rate'];
+// max-workers, max-workers-far and max-workers-bound carry headroom.max_workers: one with every limit
+// measured; one whose Claude lasts past the forecast's reach below the rest (at least so many) and whose
+// disk is the estimate; one whose Claude limit is a bound until a reset.
+export const MORE = ['no-projection', 'too-many', 'no-claude-use', 'none-measured', 'none-by-workers', 'why-unknown', 'top-step-lasts', 'park-together', 'park-not-enough', 'park-no-rate', 'max-workers', 'max-workers-far', 'max-workers-bound'];
 // The one plain sentence the page shows for what_if.why, and for a word it doesn't know.
 export const WHY = {
   'no-cswap': "Token use isn't forecast without cswap's numbers.",
@@ -201,6 +204,16 @@ function more(name) {
     a.headroom.claude_why = 'lasts';
     // and the machine's last prune (machine prune): what it could free
     a.box.reclaim = { bytes: 41 * GB, processes: 3, at: at(-5 * HOUR) };
+  } else if (name === 'max-workers') {
+    a.headroom.max_workers = { now: 12, memory: 19, cpu: 21, claude: 24, disk: 41, disk_per_worker: 1500000000, worker_rate: 0.18, most: 19, binds: 'memory',
+      suggest: ['If your host offers a bigger machine, move to one with more memory: this box has 48 GB.', 'End idle sessions that hold memory: 1 worker holds a slot with no agent running.', 'Run fewer test and build runs at once: 1 running inside workers now.', 'If your host offers a bigger machine, move to one with more cores: this box may use 12.'] };
+    // the workers and the max over the hour; the max and next not read from the second sample to a quarter in (a gap)
+    a.samples = a.samples.map((x, i, all) => ({ ...x, workers: 10 + (i % 3), ...(i > 0 && i < all.length / 4 ? {} : { max: i < all.length / 2 ? 18 : 19, next: 21 }) }));
+  } else if (name === 'max-workers-far') {
+    a.headroom.max_workers = { now: 12, memory: 40, claude_at_least: 32, disk: 34, disk_per_worker: 2000000000, disk_estimate: true, most: 32, most_at_least: true, binds: 'claude',
+      suggest: ['Cut cache rebuilds: a fresh or compacted session writes its whole prompt cache again.', "Remove merged worktrees (the supervisor's job): a worktree here holds about 2 GB, an estimate."] };
+  } else if (name === 'max-workers-bound') {
+    a.headroom.max_workers = { now: 12, memory: 19, cpu: 21, claude: 12, claude_now: true, most: 12, binds: 'claude', suggest: ['Add Claude accounts: each one raises how many workers last past every reset.'] };
   } else if (name === 'park-together') for (const p of c.park) { p.enough = false; p.share = { 4322: 0.12, 4323: 0.11, 4324: 0.05 }[p.port]; } else if (name === 'park-not-enough') for (const p of c.park) { p.enough = false; p.share = { 4322: 0.06, 4323: 0.04, 4324: 0.02 }[p.port]; } else {
     for (const x of c.accounts) if (x.week_left !== undefined) x.week_left = 0;
     c.points = c.points.map((p, i) => ({ ...p, room: round(0.85 * (359 - i) / 359, 3) }));
