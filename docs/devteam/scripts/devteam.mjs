@@ -46085,7 +46085,7 @@ async function cmdDashboard() {
   // (kit-595; it was 10 s: each run is a child holding about 140 MB, so the hub's pulse is at most
   // about 40 s old, the beat plus a run) and after an owner action
   // in the background: the hub probes every port with a 300 ms budget, and /api/data takes far longer.
-  // One run at a time, each given 20 s; the kit's version is read once, on the first run.
+  // One run at a time, each given HELLO_TIMEOUT_MS (below); the kit's version is read once, on the first run.
   // viewer: 1 says this kit has /view/ and /artifact/tree/: the gateway's owner wrapper waits for it (spec §8).
   // grant_mark: 1 says it records a computer's mark on a thread post (kit-74): the gateway forwards a
   // grant's thread-new and thread-say only to a dashboard that says so (kit-1238).
@@ -46098,6 +46098,11 @@ async function cmdDashboard() {
   let startKit = null;
   let kitAt = { main: null, at: 0 };
   let helloRunning = false;
+  // How long one hello child may take (90 s; it was 20 s, and `hello --json --pane` on a big repo at a
+  // load of 28 takes about 19 s, so a dashboard restarted under load served no hello at all). HELLO_MS
+  // stays the cadence and helloRunning keeps runs from overlapping, so a slow run just finishes.
+  // DEVTEAM_HELLO_TIMEOUT_MS: a whole number of ms, at least 1000; anything else is the default.
+  const HELLO_TIMEOUT_MS = ((n) => (process.env.DEVTEAM_HELLO_TIMEOUT_MS?.trim() && Number.isInteger(n) && n >= 1000 ? n : 90000))(Number(process.env.DEVTEAM_HELLO_TIMEOUT_MS));
   // When the last good hello was taken (hello_at in /api/hello), and the current failure streak (a child
   // that errs or times out keeps the last hello, so a big repo under load could serve an hours-old one
   // without a word). The log names a streak once it is 2 refreshes long, at most once in 10 minutes, and
@@ -46120,11 +46125,11 @@ async function cmdDashboard() {
     execFile('git', ['rev-parse', '--verify', '--quiet', mainRef() ?? 'HEAD'], { cwd: mainRoot, encoding: 'utf8', timeout: 10000 }, (gerr, gout) => {
       const main = mainRef() && !gerr ? gout.trim() || null : null;
       const fresh = !kit || main !== kitAt.main || Date.now() - kitAt.at > 600000;
-      execFile(...kitChild([self, 'hello', '--json', '--pane', ...(fresh ? [] : ['--no-kit'])]), { cwd: mainRoot, env: ownerEnv, timeout: 20000, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
+      execFile(...kitChild([self, 'hello', '--json', '--pane', ...(fresh ? [] : ['--no-kit'])]), { cwd: mainRoot, env: ownerEnv, timeout: HELLO_TIMEOUT_MS, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
         helloRunning = false;
         if (err) {
           const said = String(stderr ?? '').trim().split('\n').pop()?.slice(0, 160);
-          return helloFailed(err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'its output passed 1 MB' : err.killed ? 'timeout 20s' : `exit ${err.code ?? err.signal ?? '?'}${said ? `: ${said}` : ''}`);
+          return helloFailed(err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'its output passed 1 MB' : err.killed ? `timeout ${HELLO_TIMEOUT_MS / 1000}s` : `exit ${err.code ?? err.signal ?? '?'}${said ? `: ${said}` : ''}`);
         }
         try { hello = JSON.parse(stdout); } catch { return helloFailed('its output was not JSON'); }
         helloAt = nowIso();
