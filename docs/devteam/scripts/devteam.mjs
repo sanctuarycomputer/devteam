@@ -38110,6 +38110,8 @@ function machineTell(words) {
 }
 // ===== machine prune: what a machine holds that nothing needs any more =====
 /* machine-prune start */
+// /proc's files go away with their process between any check and the read: read, never check first
+const pruneProcRead = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return null; } };
 // machine prune [--apply] [--json] [--only <class>[,<class>…]]: every project recorded on the machine
 // (machineProjects) and the machine itself, surveyed for what nothing needs any more: finished
 // worktrees, processes left behind by sessions that ended, agents nobody is waiting on, scratch, temp
@@ -38193,7 +38195,7 @@ function pruneProcs(sampleMs = pruneKnob('DEVTEAM_PRUNE_SAMPLE_MS', 1000)) {
     const m = new Map();
     let pids = [];
     try { pids = fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)); } catch { return m; }
-    for (const p of pids) { const t = readText(`/proc/${p}/stat`) ?? ''; const st = procStat(t); if (st) m.set(Number(p), { ...st, state: t.charAt(t.lastIndexOf(')') + 2) }); }
+    for (const p of pids) { const t = pruneProcRead(`/proc/${p}/stat`) ?? ''; const st = procStat(t); if (st) m.set(Number(p), { ...st, state: t.charAt(t.lastIndexOf(')') + 2) }); }
     return m;
   };
   const first = stats();
@@ -38247,7 +38249,7 @@ function pruneContext({ fresh = false, quick = false } = {}) {
   const tmuxServer = ts?.status === 0 ? Number(ts.stdout.trim()) || null : null;
   // this command and every process above it: never a finding
   const mine = new Set();
-  for (let p = process.pid, i = 0; p > 1 && i < 64; i++) { mine.add(p); p = all?.get(p)?.ppid ?? Number(procStat(readText(`/proc/${p}/stat`) ?? '')?.ppid ?? 0); }
+  for (let p = process.pid, i = 0; p > 1 && i < 64; i++) { mine.add(p); p = all?.get(p)?.ppid ?? Number(procStat(pruneProcRead(`/proc/${p}/stat`) ?? '')?.ppid ?? 0); }
   const ancestors = (pid) => { const up = []; for (let p = all?.get(pid)?.ppid, i = 0; p && p > 1 && i < 64; i++, p = all?.get(p)?.ppid) up.push(p); return up; };
   // under a pane: the process or an ancestor is a pane's process (null panes: every process is, so nothing is stopped)
   // (or under any tmux server at all: a pane of another server is still someone's pane)
@@ -38530,7 +38532,7 @@ const PRUNE_RULES = [
     rule: '~/.claude/sessions/<pid>.json whose process is gone, and ~/.claude.json.tmp.* over an hour old: ~/.claude is never touched here',
     match: (x) => pruneClaudeLitterFindings(x) },
   { id: 'scratch-session', group: 'e', safe: true, does: 'remove it',
-    rule: 'in <tmp>/claude-<uid>/: an s/<n> folder, an entry outside any session, or a session folder of a live folder whose session no live agent runs, untouched for 3 days, with no pane, process, command, socket or open file in it and no checkout inside',
+    rule: 'in <tmp>/claude-<uid>/: an s/<n> folder, an entry outside any session, a session folder of a live folder whose session no live agent runs, or a subfolder of an s/<n> or session scratchpad still in use (a mutation run\'s copies), untouched for 3 days, with no pane, process, command, socket or open file in it and no checkout inside',
     match: (x) => pruneScratchDeepFindings(x).filter((f) => f.class === 'scratch-session'),
     recheck: (f, x) => pruneRecheckPaths(pruneScratchDeepFindings(x).filter((g) => g.class === 'scratch-session')) },
   { id: 'temp-ephemeral', group: 'e', safe: true, does: 'remove it',
@@ -39035,7 +39037,7 @@ function pruneInotifyFindings(x) {
     let fds = [];
     try { fds = fs.readdirSync(`/proc/${p.pid}/fd`); } catch { continue; }
     let n = 0;
-    for (const fd of fds) { try { if (fs.readlinkSync(`/proc/${p.pid}/fd/${fd}`) === 'anon_inode:inotify') n += ((readText(`/proc/${p.pid}/fdinfo/${fd}`) ?? '').match(/^inotify wd:/gm) ?? []).length; } catch {} }
+    for (const fd of fds) { try { if (fs.readlinkSync(`/proc/${p.pid}/fd/${fd}`) === 'anon_inode:inotify') n += ((pruneProcRead(`/proc/${p.pid}/fdinfo/${fd}`) ?? '').match(/^inotify wd:/gm) ?? []).length; } catch {} }
     total += n;
     if (n >= pruneK('INOTIFY_MIN', 100000)) { const pl = x.placeOf(p.cwd); found.push(pruneFinding(pruneRule('inotify-pressure'), { what: `${p.comm} (pid ${p.pid})`, where: p.cwd ?? '?', pid: p.pid, rss: p.rss, age_s: p.age_s, watches: n, project: pl?.project, root: pl?.root, why: `holds ${n} inotify watches${max ? ` of the user's ${max}` : ''}: every other watcher (vite, next dev, tsc -w) shares what is left`, supervisor: x.supervisorOf(pl) })); }
   }
@@ -39569,7 +39571,7 @@ function pruneLogAct(line) { try { fs.mkdirSync(path.dirname(pruneLogFile()), { 
 const pruneMaySignal = (pid) => !process.env.DEVTEAM_TEST || String(process.env.DEVTEAM_PRUNE_SIGNAL_PIDS ?? '').split(',').map(Number).includes(pid);
 function pruneStop(f) {
   if (!pruneMaySignal(f.pid)) return 'not stopped: a test run signals only the pids it names';
-  const same = () => procStat(readText(`/proc/${f.pid}/stat`) ?? '')?.start === f.start;
+  const same = () => procStat(pruneProcRead(`/proc/${f.pid}/stat`) ?? '')?.start === f.start;
   if (!same()) return 'already gone';
   try { process.kill(f.pid, 'SIGTERM'); } catch (e) { return e.code === 'ESRCH' ? 'already gone' : `not stopped: ${e.code}`; }
   const end = Date.now() + pruneKnob('DEVTEAM_PRUNE_GRACE_MS', 10000);
@@ -39600,7 +39602,7 @@ function pruneAct(f, fresh) {
     if (!pruneMaySignal(f.pid)) return 'not stopped: a test run signals only the pids it names';
     spawnSync('tmux', ['-S', f.where, 'kill-server'], { encoding: 'utf8', timeout: TMUX_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
     const end = Date.now() + pruneKnob('DEVTEAM_PRUNE_GRACE_MS', 10000);
-    const same = () => procStat(readText(`/proc/${f.pid}/stat`) ?? '')?.start === f.start;
+    const same = () => procStat(pruneProcRead(`/proc/${f.pid}/stat`) ?? '')?.start === f.start;
     while (Date.now() < end && same()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
     return same() ? pruneStop(f) : 'stopped (tmux kill-server)';
   }
