@@ -2842,7 +2842,7 @@ function closeMenu(back = false) {
   menuPop = null;
   if (back) [...ovBody.querySelectorAll('.menu-btn')].find((b) => b.dataset.k === `${root}:menu`)?.focus({ preventScroll: true });
 }
-function cardMenu(btn, it) {
+function cardMenu(btn, it, { focus = true } = {}) {
   const again = menuPop?.dataset.root === it.x.root;
   closeMenu();
   if (again) return;
@@ -2864,7 +2864,7 @@ function cardMenu(btn, it) {
   const r = btn.getBoundingClientRect();
   m.style.top = `${Math.round(r.bottom + 4)}px`;
   m.style.left = `${Math.round(Math.max(8, Math.min(r.right - m.offsetWidth, innerWidth - m.offsetWidth - 8)))}px`;
-  open.focus({ preventScroll: true });
+  if (focus) open.focus({ preventScroll: true });
 }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && menuPop) closeMenu(true); });
 window.addEventListener('pointerdown', (e) => { if (menuPop && !menuPop.contains(e.target) && !e.target.closest?.('.menu-btn')) closeMenu(); }, true);
@@ -3704,8 +3704,9 @@ function boxHealthPoolEl(answer) { return null; }
 /* box-memory end */
 function paintOverview() {
   if (!ovTab || selected !== OVERVIEW) return;
-  // the redraw closes an open ⋯ menu; the keyboard, if it was in the menu, goes back to its ⋯ below
-  const fromMenu = menuPop?.contains(document.activeElement) ? menuPop.dataset.root : null;
+  // an open ⋯ menu outlives the redraw (kit-1584): it is drawn again below, for its project as it is now and under
+  // its ⋯ where that is now; the keyboard, if it was in the menu, goes back to the same item, and is never moved if not
+  const was = menuPop ? { root: menuPop.dataset.root, item: menuPop.contains(document.activeElement) ? document.activeElement.textContent : null } : null;
   closeMenu();
   const all = [...items.values()];
   const newest = all.map((it) => relNums(it.x.kit)).filter(Boolean).sort(relCmp).pop() ?? null;
@@ -3737,7 +3738,13 @@ function paintOverview() {
   const mem = memoryEl();
   ovBody.replaceChildren(head, ...(mem ? [mem] : []), ...(all.length ? [grid] : []));
   if (at) [...ovEl.querySelectorAll('[data-k]')].find((e) => e.dataset.k === at && !e.disabled)?.focus({ preventScroll: true });
-  else if (fromMenu !== null) [...ovBody.querySelectorAll('.menu-btn')].find((b) => b.dataset.k === `${fromMenu}:menu`)?.focus({ preventScroll: true });
+  // the menu again, only while its project has its card here: a project gone from the list takes its menu with it
+  const again = was && items.has(was.root) ? [...ovBody.querySelectorAll('.menu-btn')].find((b) => b.dataset.k === `${was.root}:menu`) : null;
+  if (again) {
+    cardMenu(again, items.get(was.root), { focus: false });
+    const mis = [...menuPop.querySelectorAll('[role=menuitem]')];
+    if (was.item !== null) (mis.find((b) => b.textContent === was.item) ?? mis[0])?.focus({ preventScroll: true });
+  }
   // every card is new: the pins, the dock's "not on the Overview now" and an open card find their places again
   tlDraw();
 }
