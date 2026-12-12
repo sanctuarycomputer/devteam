@@ -128,6 +128,13 @@ test('C6-C8 sensorProblems: a good watch rule passes; each bad rule is one probl
     ['budget without cap', PROBE_SENSOR({ watch: { spend: { metric: 'spend_usd', rule: 'budget' } } }), /sensors\.shop\.watch\.spend: cap is required/],
     ['runway without below_days', PROBE_SENSOR({ watch: { stock: { metric: 'units_on_hand', rule: 'runway' } } }), /sensors\.shop\.watch\.stock: below_days is required/],
     ['a rule name failing SENSOR_NAME', PROBE_SENSOR({ watch: { 'no orders!': { metric: 'orders', rule: 'stale', counting: 'delta' } } }), /sensors\.shop\.watch\."no orders!": a rule's name is/],
+    ['rule as a list', PROBE_SENSOR({ watch: { 'no-orders': { metric: 'orders', rule: ['stale'], counting: 'delta' } } }), /sensors\.shop\.watch\.no-orders: rule is \["stale"\], not one of/],
+    ['rule toString', PROBE_SENSOR({ watch: { t: { metric: 'orders', rule: 'toString' } } }), /sensors\.shop\.watch\.t: rule is "toString", not one of/],
+    ['a constructor field', PROBE_SENSOR({ watch: { 'no-orders': { metric: 'orders', rule: 'stale', counting: 'delta', constructor: 1 } } }), /sensors\.shop\.watch\.no-orders: no "constructor" field/],
+    ['a control character in a title', PROBE_SENSOR({ watch: { 'no-orders': { metric: 'orders', rule: 'stale', counting: 'delta', title: 'No\u0007orders' } } }), /watch\.no-orders: title is .*plain text of at most 80/],
+    ['counting off its list', PROBE_SENSOR({ watch: { 'no-orders': { metric: 'orders', rule: 'stale', counting: 'x' } } }), /watch\.no-orders: counting is "x": one of delta, total/],
+    ['a metric off the pattern', PROBE_SENSOR({ watch: { 'no-orders': { metric: 'or ders', rule: 'stale', counting: 'delta' } } }), /watch\.no-orders: metric is "or ders": a probe's metric name/],
+    ['a long bad rule name cut to 60', PROBE_SENSOR({ watch: { [`${'x'.repeat(100)} `]: { metric: 'orders', rule: 'stale', counting: 'delta' } } }), /watch\."x{59}: a rule's name/],
   ];
   const got = probe(cases.map(([, m]) => ['sensorProblems', { sensors: { shop: m } }]));
   cases.forEach(([label, , re], i) => {
@@ -149,8 +156,14 @@ test('C6-C8 sensorProblems: a good watch rule passes; each bad rule is one probl
   assert.deepEqual(more[3], ['settings sensors.shop: watch has 51 rules, at most 50'], 'C7: at most 50 rules');
   assert.match(more[4].join('\n'), /revenue_door is the id of the owner's revenue one-way-door question/, 'C7: revenue_door not a question id');
   assert.match(more[5].join('\n'), /sensors\.shop: watch is an object of named rules/, 'C7: watch not an object');
+  assert.match(problems(PROBE_SENSOR({ watch: { w: { metric: 'orders', rule: 'stale', counting: 'delta', window_days: 28 } } }), { sample_days: 14 }).join('\n'), /watch\.w: window_days is 28: a whole number from 1 to 14/, 'C7: sensor_defaults\' sample_days bounds a window in validate');
+  assert.match(problems({ url: 'https://example.com/', triage: { quiet_days: 0 } }).join('\n'), /triage\.quiet_days is a whole number/, 'C9: quiet_days is checked on a URL check too');
+  const bad52 = problems(PROBE_SENSOR({ watch: Object.fromEntries(Array.from({ length: 52 }, (_, i) => [`r${i}`, { metric: 'orders', rule: 'nope' }])) }));
+  assert.equal(bad52.length, 51, 'C7: 52 bad rules: the cap, and the first 50 rules\' problems');
+  assert.ok(!bad52.some((e) => /watch\.r5[01]:/.test(e)), 'C7: rules past the 50th are not checked');
   const defsBad = one('sensorProblems', { sensors: { shop: PROBE_SENSOR() }, sensor_defaults: { revenue: false, revenue_door: 'q-20261206-201211822-supervisor', watch: { x: { metric: 'orders', rule: 'stale', counting: 'delta' } } } });
   for (const k of ['revenue', 'revenue_door', 'watch']) assert.ok(defsBad.some((e) => e.startsWith(`settings sensor_defaults: no "${k}" field`)), `C7: ${k} in sensor_defaults is refused: ${JSON.stringify(defsBad)}`);
+  assert.ok(defsBad.length >= 3 && defsBad.slice(-3).every((e) => e.startsWith('settings sensor_defaults: no ')), `C7: sensor_defaults' problems come after each sensor's: ${JSON.stringify(defsBad)}`);
   // every rule of the design, written fully and well, passes
   const all = {
     t: { metric: 'depth', rule: 'threshold', above: 100, for: 3, severity: 3, title: 'Queue backed up', clear_hours: 2 },
@@ -196,8 +209,12 @@ test('C10-C11 sensorEntries keeps a sensor with a bad rule, polling with its goo
   assert.match(stderr, /sensor "shop" watch rule "broken" ignored: settings sensors\.shop\.watch\.broken: counting is required/, 'C10: a warning naming the bad rule');
   // watch on a URL check, or watch no object: the sensor polls without it, warned
   const { results: [[web], [notObj]], stderr: e2 } = probeRun([['sensorEntries', { web: { url: 'https://example.com/', watch: { a: { metric: 'x', rule: 'stale', counting: 'delta' } } } }, {}], ['sensorEntries', { shop: PROBE_SENSOR({ watch: 'stale' }) }, {}]]);
-  assert.equal(web?.watch, undefined, 'C10: a URL check polls, its watch dropped');
-  assert.equal(notObj?.watch, undefined, 'C10: watch no object: the sensor polls without it');
+  assert.ok(web, 'C10: a URL check with watch still polls');
+  assert.equal(web.watch, undefined, 'C10: a URL check polls, its watch dropped');
+  assert.ok(notObj, 'C10: a sensor whose watch is no object still polls');
+  assert.equal(notObj.watch, undefined, 'C10: watch no object: the sensor polls without it');
+  const { results: [[kindDef]] } = probeRun([['sensorEntries', { shop: { probe: 'project/sensors/shop.mjs', watch: { 'no-orders': { metric: 'orders', rule: 'stale', counting: 'delta' } } } }, { kind: 'probe' }]]);
+  assert.deepEqual(Object.keys(kindDef?.watch ?? {}), ['no-orders'], 'C10: a probe by sensor_defaults\' kind keeps its rules');
   assert.match(e2, /sensor "web" watch rule \(all\) ignored: .*no watch on a URL check/, 'C10: warned');
   // a sensor-level problem still drops the whole sensor
   const many = Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`r${i}`, { metric: 'orders', rule: 'stale', counting: 'delta' }]));

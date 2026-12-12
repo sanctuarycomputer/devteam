@@ -54343,8 +54343,6 @@ function sensorProblems(s) {
   else {
     if (Object.hasOwn(defs, 'name')) errors.push('settings sensor_defaults: no "name" field (a sensor\'s name is its key)');
     if (Object.hasOwn(defs, 'url')) errors.push('settings sensor_defaults: no "url" field (each sensor names its own)');
-    // watch-rule@1 (kit-1332): the revenue mark, its door and the rules are each sensor's own, never a default
-    for (const k of ['revenue', 'revenue_door', 'watch']) if (Object.hasOwn(defs, k)) errors.push(`settings sensor_defaults: no "${k}" field (each sensor says its own${k === 'revenue' ? '; one without it counts as revenue' : ''})`);
   }
   const declined = declinedSensors();
   for (const [name, m] of Object.entries(ms)) {
@@ -54388,6 +54386,8 @@ function sensorProblems(s) {
       if (!(Number.isInteger(tri.quiet_days) && tri.quiet_days >= 1 && tri.quiet_days < cache)) errors.push(`${at}: triage.quiet_days is a whole number of days from 1 to below its cache_days (${JSON.stringify(cache)}): how long a fingerprint is quiet before its return is reported again`);
     }
   }
+  // watch-rule@1 (kit-1332): the revenue mark, its door and the rules are each sensor's own, never a default
+  if (isObj(defs)) for (const k of ['revenue', 'revenue_door', 'watch']) if (Object.hasOwn(defs, k)) errors.push(`settings sensor_defaults: no "${k}" field (each sensor says its own${k === 'revenue' ? '; one without it counts as revenue' : ''})`);
   return errors;
 }
 // series@1 (kit-1332). A series ref names one series of numbers the loop can read: sensor:<sensor>/<metric>
@@ -54461,11 +54461,11 @@ const WATCH_RULE_SHAPE = (function freeze(o) { for (const v of Object.values(o))
 // doesn't know; metric; each field's type and range (a window_days at most the sensor's sample_days,
 // as the samples go no further back); one_of; needs. [] when it is good.
 function watchRuleProblems(sensor, name, rule, { sample_days = SENSOR_DEFAULTS.sample_days } = {}) {
-  const shown = (x) => (JSON.stringify(x) ?? String(x)).slice(0, 60);
+  const shown = (x) => (typeof x === 'number' ? String(x) : JSON.stringify(x) ?? String(x)).slice(0, 60);
   if (!SENSOR_NAME.test(name)) return [`settings sensors.${sensor}.watch.${shown(name)}: a rule's name is letters, digits, dot, dash or underscore (at most 64)`];
   const at = `settings sensors.${sensor}.watch.${name}`;
   if (!isObj(rule)) return [`${at}: an object { "metric": "…", "rule": "${Object.keys(WATCH_RULE_SHAPE.rules).join('|')}", … }`];
-  const shape = Object.hasOwn(WATCH_RULE_SHAPE.rules, rule.rule) ? WATCH_RULE_SHAPE.rules[rule.rule] : null;
+  const shape = typeof rule.rule === 'string' && Object.hasOwn(WATCH_RULE_SHAPE.rules, rule.rule) ? WATCH_RULE_SHAPE.rules[rule.rule] : null;
   if (!shape) return [`${at}: rule is ${shown(rule.rule)}, not one of ${Object.keys(WATCH_RULE_SHAPE.rules).join(', ')}`];
   const fields = { ...WATCH_RULE_SHAPE.common, ...shape.fields };
   const errors = [];
