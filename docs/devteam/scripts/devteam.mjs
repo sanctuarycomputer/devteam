@@ -54446,14 +54446,16 @@ function timerLag(every = 200) {
   h.unref?.();
   return { stop: () => { clearTimeout(h); return Math.max(0, Math.round(Math.max(worst, performance.now() - due))); } };
 }
-// Resolves once no URL check of this process is running, and always a turn later (setImmediate), even
-// when none is: every poll whose check ended in the same turn has written its sample before any judges
-// (final-2b F3). A poll writes only after it: its log and git work then lands inside no open check,
-// where a check's timer would read it as load and its real timeout as degraded. A stream's drain passes
-// turn: false: in the poll's first turn it must run before any check opens, a turn later.
+// Waits a turn (setImmediate), then until no URL check of this process is running. The turn comes first:
+// every poll whose check ended in the same turn has written its sample before any judges (final-2b F3),
+// and work that reaches here in a poll's first turn (a probe that failed before it ran) waits for the
+// checks that open in the next one instead of running inside them (task-8 F1). A poll writes only after
+// it: its log and git work then lands inside no open check, where a check's timer would read it as load
+// and its real timeout as degraded. A stream's drain passes turn: false: in the poll's first turn it
+// must run before any check opens.
 async function httpChecksDone({ turn = true } = {}) {
-  if (httpCheck.running) await new Promise((go) => (httpCheck.waiting ??= []).push(go));
   if (turn) await new Promise((go) => setImmediate(go));
+  while (httpCheck.running) await new Promise((go) => (httpCheck.waiting ??= []).push(go));
 }
 // lag_ms covers the whole check, from the first try's start to the result: both tries and the pause.
 async function httpCheck(m) {
@@ -54684,9 +54686,11 @@ async function pollSensorLocked(m, { rollupDay = null } = {}) {
 // A round is degraded when the prober's own timer ran later than salience.degraded_lag_ms and the check
 // timed out, or answered slower than the sensor's p95 target: a starved prober, not a slow site. It is
 // neutral: it neither counts toward down_after nor resets the count, writes no line, and leaves the slow
-// streak be. An error answer (5xx, refused, DNS, TLS) counts on every round and confirms itself; a
-// hang or a wrong page is confirmed only when a marked corroborator (the mark's confirm_with, each
-// itself marked and not stale) is down, failed, or wrote a down or a severity-3 line in the same window.
+// streak be. An error answer (5xx, refused, DNS, TLS) counts on every round and confirms itself, but
+// through a proxy a 502, 503, 504, refused, DNS or TLS failure doesn't; a hang or a wrong page is
+// confirmed only when a marked corroborator (the mark's confirm_with, each itself marked and not stale)
+// has a failure that confirms itself in the same window: a confirmed down, such a failed sample, a
+// confirmed down line or a probe's severity-3 line (ruling d-20261212-154925281).
 async function pollHttp(m, st) {
   // the check starts a turn later: every sensor of the poll has run its synchronous start by then (a
   // stream's drain and ingest, a probe's spawn), so none of it lands inside an open check
