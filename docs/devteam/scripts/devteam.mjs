@@ -36013,13 +36013,13 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
       const sendRes = (_, ...a) => send(...a);
       if (req.method === 'POST' && (req.url === '/upload' || req.url.startsWith('/upload?'))) {
         clearTimeout(bodyTimer);
-        const name = new URL(req.url, 'http://x').searchParams.get('name');
+        let name = null; // read in the try below (a bad URL is its 500)
         // a refused upload is a failed owner action too (appendActionFailure): its reason, size and type, never its name
         const upSend = (_, status, type, payload, ...rest) => {
           if (status >= 400) appendActionFailure(hubFailuresFile(), { req, port: HUB_PORT, repo: null, action: 'upload', status, error: sentError(payload), bodyBytes: Number(req.headers['content-length']) || undefined, fileType: fileExt(name) || undefined, scrub: name ? [name] : [] });
           return send(status, type, payload, ...rest);
         };
-        try { return await receiveLaptopUpload(req, res, name, upSend, { dir: hubDir, hub: true }); } catch (e) {
+        try { name = new URL(req.url, 'http://x').searchParams.get('name'); return await receiveLaptopUpload(req, res, name, upSend, { dir: hubDir, hub: true }); } catch (e) {
           log(`hub: a dropped file could not be stored: ${e.message}`);
           if (!res.headersSent && !res.destroyed) return upSend(res, 500, 'application/json', JSON.stringify({ error: 'this machine could not store this file' }), { connection: 'close' });
           return void req.destroy();
@@ -45478,13 +45478,13 @@ async function dashRoutesUpload(D, req, res, q) {
   // a file dropped on the page: before every other route, and before a byte of its body is read
   if (req.method === 'POST' && (req.url === '/upload' || req.url.startsWith('/upload?'))) {
     clearTimeout(q.bodyTimer);
-    const name = new URL(req.url, 'http://x').searchParams.get('name');
+    let name = null; // read in the try below (a bad URL is its 500)
     // a refused upload is a failed owner action too (appendActionFailure): its reason, size and type, never its name
     const upSend = (r, status, type, payload, ...rest) => {
       if (status >= 400) appendActionFailure(actionFailuresFile(), { req, port: D.port, repo: path.basename(mainRoot), action: 'upload', status, error: sentError(payload), bodyBytes: Number(req.headers['content-length']) || undefined, fileType: fileExt(name) || undefined, scrub: name ? [name] : [] });
       return send(r, status, type, payload, ...rest);
     };
-    try { return await receiveLaptopUpload(req, res, name, upSend); } catch (e) {
+    try { name = new URL(req.url, 'http://x').searchParams.get('name'); return await receiveLaptopUpload(req, res, name, upSend); } catch (e) {
       process.stderr.write(`a dropped file could not be stored: ${e.message}\n`);
       if (!res.headersSent && !res.destroyed) return upSend(res, 500, 'application/json', JSON.stringify({ error: 'this machine could not store this file' }), { connection: 'close' });
       return void req.destroy();
