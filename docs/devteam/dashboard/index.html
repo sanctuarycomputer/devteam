@@ -12728,7 +12728,7 @@ function avPop(el, open) {
   $({ 'av-vers': 'av-ver', 'av-pub-menu': 'av-pub', 'av-more-menu': 'av-more' }[el.id])?.setAttribute('aria-expanded', String(open));
 }
 function avPopsClose() { for (const id of ['av-vers', 'av-pub-menu', 'av-more-menu']) { const el = $(id); if (el && !el.hidden) avPop(el, false); } }
-// the list: loading, then the versions in kit-172's order (drafts, landed, earlier), the shown one selected
+// the list: loading, then the versions in one list, newest first, the shown one selected
 async function avVersOpen() {
   const list = $('av-vers'), slug = AV?.slug;
   if (!slug) return;
