@@ -1,7 +1,16 @@
 diff --git a/test/dashboard-exterior.test.mjs b/test/dashboard-exterior.test.mjs
-index 1b99a84bb..913616cd5 100644
+index 4e4e4cb4c684d4d699085e3690eb2bace99ed1d7..913616cd502c21053e352072e5d3f1d70bbd9117 100644
 --- a/test/dashboard-exterior.test.mjs
 +++ b/test/dashboard-exterior.test.mjs
+@@ -128,7 +128,7 @@ test('self.md and exterior.md beside the strategy, as documents', { skip: canDri
+   };
+   const drawerOpen = "!document.getElementById('drawer').hidden && document.body.classList.contains('peek-open')";
+   // the peek of a file, opened by its link, drawn (no loading marker, its rendered Markdown or an error there)
+-  const peekReady = (file) => `${drawerOpen} && DRAWER.kind === 'file' && DRAWER.id === ${JSON.stringify(file)} && !document.querySelector('#drawer-body .loading') && (!!document.querySelector('#drawer-body .md, #drawer-body .err') || flashState().list().some((e) => e.key.startsWith('file-load:')))`;
++  const peekReady = (file) => `${drawerOpen} && DRAWER.kind === 'file' && DRAWER.id === ${JSON.stringify(file)} && !document.querySelector('#drawer-body .loading') && !!document.querySelector('#drawer-body .md, #drawer-body .err')`;
+   const openPeek = async (file, title, extra = '') => {
+     await p.ev(`location.hash = ${JSON.stringify(`#file?path=${encodeURIComponent(file)}&title=${encodeURIComponent(title)}${extra}`)}; void 0`);
+     await soon(peekReady(file), `the ${title} peek`);
 @@ -252,9 +252,14 @@ test('self.md and exterior.md beside the strategy, as documents', { skip: canDri
    });
  
@@ -19,3 +28,14 @@ index 1b99a84bb..913616cd5 100644
      assert.equal(await p.ev("typeof worldBlocks"), 'undefined', 'worldBlocks on the page');
    });
  
+@@ -273,9 +278,7 @@ test('self.md and exterior.md beside the strategy, as documents', { skip: canDri
+     // a read that fails for another reason is its error, not "not drafted"
+     await load({ self: null, exterior: null }, '#overview', { fail: [SELF] });
+     await openPeek(SELF, 'Self');
+-    // a read that failed is an error flash under the peek's head (kit-739), not a red line in it
+-    assert.equal(await p.ev("flashState().list().find((e) => e.key.startsWith('file-load:'))?.detail ?? null"), 'the read broke', 'another failure: its error');
+-    assert.equal(await p.ev("document.querySelectorAll('#drawer-body .err').length"), 0, 'another failure: no red line');
++    assert.equal(await p.ev("[...document.querySelectorAll('#drawer-body .err')].map((e) => e.textContent.trim()).join('|')"), 'the read broke', 'another failure: its error');
+     assert.equal(await p.ev("/not drafted yet/.test(document.getElementById('drawer-body').textContent)"), false, 'another failure: not said to be undrafted');
+     await closePeek();
+   });

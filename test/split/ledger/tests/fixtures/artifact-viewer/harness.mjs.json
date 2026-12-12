@@ -1,7 +1,7 @@
 {
   "file": "test/fixtures/artifact-viewer/harness.mjs",
-  "ticket": "kit-273-viewer-permalinks",
+  "ticket": "kit-739-overlay-flashes",
   "sha256": "27257793b85ab08e11c7b034698e395c8ae3815d043c80aba56ec5f238543824",
-  "source_sha256": "01f27bcf3f3a5d97cc29e3148e8a20098fdaff46d1e9cbded4974a96a7708e3b",
-  "note": "kit-273-viewer-permalinks: the source opens its viewers on their own heads (#library?p=…); the tree's copy left as main has it: the app's router opens a viewer only from the old head (apps/dashboard/src/views/data/router.ts), and this ticket changes nothing under apps/; the app's port is a follow-up. Before: kit-1007-dashboard-e2e"
+  "source_sha256": "23f4b8a411a2d005488253645e327cb059f66851c2eb221136f139f85d0b535d",
+  "note": "kit-739-overlay-flashes: the source reads the overlay failures as flashes where it read a red line or #av-note; the tree's copy is left as main has it (the patch, if any, regenerated from this source to main's tree copy, as kit-734 did): the app's port of these flashes is a follow-up. Before: kit-273-viewer-permalinks: the source opens its viewers on their own heads (#library?p=…); the tree's copy left as main has it: the app's router opens a viewer only from the old head (apps/dashboard/src/views/data/router.ts), and this ticket changes nothing under apps/; the app's port is a follow-up. Before: kit-1007-dashboard-e2e"
 }

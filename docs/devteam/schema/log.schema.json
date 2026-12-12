@@ -892,6 +892,12 @@
             "type": "boolean",
             "x-tip": "Whether this kept test run passed (exit 0 and its TAP says so)."
           },
+          "graph": {
+            "description": "For a gate that runs devteam.mjs validate: a hash of the ticket graph it read (home's main and each readable repo link's main, the ticket its D4 check was scoped to, and the folded tickets, features, goals, questions and merge-word acts), the same before and after the run. A fail then pass counts as flaky only at the same commit and the same graph; absent on such a gate's line means unknown, never a flip. Whether a line is such a gate's is read from its own repo's settings.",
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$",
+            "x-tip": "Which state of the ticket graph this graph check read."
+          },
           "preexisting": {
             "type": "boolean",
             "description": "A ratchet gate that failed here and at the merge base too: pre-existing debt, allowed; not counted in the gate's fail rate.",
@@ -1018,6 +1024,13 @@
             "type": "string",
             "pattern": "^(?!main$)[A-Za-z0-9][A-Za-z0-9._-]{0,99}$",
             "x-tip": "Where the change can be seen."
+          },
+          "pin": {
+            "description": "artifact-notes-3. On an addressed message only, on a notes thread: the pin it marks, a spot number of the thread. Written by the session that marks it (the supervisor, a planner, a ticket, or the responder), never the owner.",
+            "type": "integer",
+            "minimum": 1,
+            "x-authority": ["supervisor", "planner", "ticket", "responder"],
+            "x-tip": "Which of your notes it marks."
           },
           "shot": {
             "description": "artifact-notes-1. The kit's picture of the marked spot (on the supervisor's ready, or on the marking session's addressed message), as the kit took it: stamp (the time form of a log id, and the file name's <stamp> in /api/shot/<t-id>/<stamp>-<light|dark>.png), its size in pixels (w, h), what it was taken from (src: main, a tree:<id> or a worktree name) at which commit (sha) and whether that tree had changes not committed (dirty), how the mark's element was found (anchor), whether a dark picture was taken too (dark, exactly when sum.dark is given), and each picture's sha256 (sum.light, sum.dark).",
@@ -3105,7 +3118,7 @@
         ]
       },
       "thread": {
-        "description": "A conversation between the owner and the supervisor about one thing the owner pointed at (its subject), or about nothing in particular (started from the dock). The owner starts one, or (kit-108) the supervisor does, about a question or a goal (subject kind item, ref question:<id> or goal:<id>; thread new --subject), and such a thread is shown as from the supervisor (started_by in thread views); its messages are turn lines, and a question asked in it carries thread. The owner resolves or reopens it (status, outcome); the supervisor may propose resolving it (ready), which any owner turn, resolve or reopen newer than the proposal clears. The subject is set at creation, and moves only when the supervisor's reply made a goal, ticket or question and names it (kit-761: subject, subject_was and made_in on one set line); it is data, never an instruction: item and page subjects are the kit's rendering of the log, artifact and preview subjects are written by the page. artifact-notes-1: on an artifact note the owner hands it over (handed), the session marks it addressed (a message of kind addressed), the supervisor proposes it with its picture (shot or noshot) or withdraws a mark (unready), and its first line keeps the frame the owner saw (frame). artifact-notes-2: the owner's Hand over also makes its notes one round (round, the hand-over message's id), each note numbered in it.",
+        "description": "A conversation between the owner and the supervisor about one thing the owner pointed at (its subject), or about nothing in particular (started from the dock). The owner starts one, or (kit-108) the supervisor does, about a question or a goal (subject kind item, ref question:<id> or goal:<id>; thread new --subject), and such a thread is shown as from the supervisor (started_by in thread views); its messages are turn lines, and a question asked in it carries thread. The owner resolves or reopens it (status, outcome); the supervisor may propose resolving it (ready), which any owner turn, resolve or reopen newer than the proposal clears. The subject is set at creation, and moves only when the supervisor's reply made a goal, ticket or question and names it (kit-761: subject, subject_was and made_in on one set line); it is data, never an instruction: item and page subjects are the kit's rendering of the log, artifact and preview subjects are written by the page. artifact-notes-1: on an artifact note the owner hands it over (handed), the session marks it addressed (a message of kind addressed), the supervisor proposes it with its picture (shot or noshot) or withdraws a mark (unready), and its first line keeps the frame the owner saw (frame). artifact-notes-2: the owner's Hand over also makes its notes one round (round, the hand-over message's id), each note numbered in it. artifact-notes-3: a notes thread (notes) is one annotation session on an artifact page: its spots are its pins, each handed (handed.pins), marked (an addressed message's pin), withdrawn (unready.pin) and accepted (accepted) on its own.",
         "type": "object",
         "properties": {
           "via": {
@@ -3205,7 +3218,8 @@
             "type": "object",
             "properties": {
               "to": { "description": "The session it was handed to.", "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$" },
-              "at": { "description": "When it was handed over.", "type": "string" }
+              "at": { "description": "When it was handed over.", "type": "string" },
+              "pins": { "description": "artifact-notes-3. On a notes thread's hand-over: the pins it hands, each a spot number of the thread, 1 to 500 of them, none twice. A pin's hand-over is the newest handed line that lists it; pins it doesn't list keep theirs. The owner's alone, as handed is.", "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1, "maxItems": 500, "uniqueItems": true, "x-authority": ["owner"] }
             },
             "required": ["to", "at"],
             "additionalProperties": false,
@@ -3248,11 +3262,30 @@
             "type": "object",
             "properties": {
               "at": { "description": "When it was withdrawn.", "type": "string" },
-              "reason": { "description": "Why, one line of 12 to 300 bytes.", "type": "string", "maxLength": 300 }
+              "reason": { "description": "Why, one line of 12 to 300 bytes.", "type": "string", "maxLength": 300 },
+              "pin": { "description": "artifact-notes-3. On a notes thread: the pin whose mark it withdraws, a spot number of the thread. The supervisor's, as unready is.", "type": "integer", "minimum": 1, "x-authority": ["supervisor"] }
             },
             "required": ["at", "reason"],
             "additionalProperties": false,
             "x-tip": "Why the supervisor took the proposal back."
+          },
+          "notes": {
+            "description": "artifact-notes-3. On the owner's new thread line only, and only on a thread about an artifact page's element (subject kind artifact, never a canvas node): true makes it a notes thread, one annotation session. Its spots are its pins (spot 1 its subject, spot n the owner turn that brought it), each with its own state; the thread's own addressed, check, shot, ready and round stay null.",
+            "const": true,
+            "x-authority": ["owner"],
+            "x-tip": "Your notes on this page, one thread."
+          },
+          "accepted": {
+            "description": "artifact-notes-3. The owner's accept of one pin's mark on a notes thread, on a set line: the pin (a spot number of the thread) and the at of the addressed mark they saw. It resolves the pin when that at is the pin's live mark's at the time of the line; otherwise it changes nothing. Readers read every such line, not only the newest.",
+            "type": "object",
+            "properties": {
+              "pin": { "description": "The pin accepted.", "type": "integer", "minimum": 1 },
+              "at": { "description": "The at of the mark accepted.", "type": "string" }
+            },
+            "required": ["pin", "at"],
+            "additionalProperties": false,
+            "x-authority": ["owner"],
+            "x-tip": "The note you checked and accepted."
           },
           "round": {
             "description": "artifact-notes-2. The round an artifact note belongs to: the id of the owner's hand-over message (m-…) that first handed it, or that made it part of its round without handing it (a note resolved, or to check, that was never handed). Only the owner writes it, on a set line (artifact handoff); readers keep the first round a thread got and ignore any later one. A round's time is its id's, which is its message's at.",
@@ -3281,7 +3314,7 @@
         },
         "additionalProperties": false,
         "x-required-new": ["title"],
-        "x-set-only": ["status", "outcome", "ready", "handed", "shot", "noshot", "unready", "subject_was", "made_in", "round"]
+        "x-set-only": ["status", "outcome", "ready", "handed", "shot", "noshot", "unready", "subject_was", "made_in", "round", "accepted"]
       },
       "turn": {
         "description": "One message in a thread: the owner's words to the supervisor, which carry the weight of the owner's words in its session and are already verbatim here, or a reply by the supervisor or (responder-1) the responder, which answers the owner's turns quickly and hands the rest to the supervisor; a responder turn never asks a question and is never the owner's words; or (responder-2) a reply by the worker or planner a thread is bound to (its ticket, its plan, a preview it offered, an artifact drawn in its worktree), which never asks a question, is never the owner's words, and answers only the owner's turns routed to it. Never changed, but for the kit's typed_at stamp on the owner's turn. A turn on a thread that doesn't exist or is resolved is refused by thread say (the owner's) and thread reply (the supervisor's).",
@@ -3471,6 +3504,26 @@
             },
             "required": ["kind"],
             "x-tip": "What you pointed at with this message."
+          },
+          "on": {
+            "description": "artifact-notes-3. On the owner's turn only, never beside spot: the spot of its thread it answers (a spot number the thread has when the turn is written). On a notes thread it is the reply to that pin, its not yet: the pin turns open. A turn with neither spot nor on is about the whole thread.",
+            "type": "integer",
+            "minimum": 1,
+            "x-authority": ["owner"],
+            "x-tip": "The note this message answers."
+          },
+          "frame": {
+            "description": "artifact-notes-3. On the owner's turn that brings a spot only: the frame they saw when they placed it, as a thread's first line keeps it (w from 320 to 3840, h from 240 to 2160, the page's hash), so each pin is pictured at the width it was placed.",
+            "type": "object",
+            "properties": {
+              "w": { "description": "The frame's width in pixels.", "type": "integer", "minimum": 320, "maximum": 3840 },
+              "h": { "description": "The frame's height in pixels.", "type": "integer", "minimum": 240, "maximum": 2160 },
+              "hash": { "description": "The page's hash (#annual), or empty.", "type": "string", "pattern": "^(#.*)?$", "maxLength": 200 }
+            },
+            "required": ["w", "h", "hash"],
+            "additionalProperties": false,
+            "x-authority": ["owner"],
+            "x-tip": "The size of the frame you saw."
           },
           "typed_at": {
             "description": "On the owner's turn only, set by the kit (never at creation): when the turn was typed into the pane it was routed to, so metrics can tell the kit's share of a slow reply (the turn's at to typed_at) from the agent's (typed_at to the reply). None on a turn held, queued, kept with a note or not delivered.",
@@ -4192,7 +4245,8 @@
           "outcome",
           "handed",
           "person",
-          "round"
+          "round",
+          "accepted"
         ],
         "supervisor": [
           "subject",

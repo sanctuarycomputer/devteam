@@ -320,7 +320,7 @@ export function threadKey(store) {
 // The preview the hub labels so is the supervisor's browser view: the owner's alone (kit-248).
 const BROWSER_VIEW = "Supervisor's browser";
 export function redactClaimLinks(v, depth = 0) {
-  const CLAIM_LINK = /((?:\/|%2F)auth(?:\/|%2F)claim(?:\?[^\s#"'<>`]*)?(?:#|%23))(?!…)[^\s"'<>`)\]}…]+/gi;
+  const CLAIM_LINK = /((?:[\\/]|%2F|%5C)auth(?:[\\/]|%2F|%5C)(?:(?:\.|%2E)(?:[\\/]|%2F|%5C)){0,4}claim(?:\?[^\s#"'<>`]{0,2048})?(?:#|%23))(?!…)[^\s"'<>`)\]}…]+/gi;
   if (typeof v === 'string') return v.replace(CLAIM_LINK, '$1…');
   if (!v || typeof v !== 'object' || depth >= 6) return v;
   if (Array.isArray(v)) return v.map((x) => redactClaimLinks(x, depth + 1));

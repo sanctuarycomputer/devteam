@@ -1,5 +1,5 @@
 diff --git a/test/dashboard.preview.test.mjs b/test/dashboard.preview.test.mjs
-index 8f175cb2df131a37fd7bb23ae61af114096898cd..30dc93028eed3f59c4967fc2ff8a63ff034cdd50 100644
+index d5088352bf91383da73b1b23823eb12a7c209f36..4cecea7c08a782480eb61a7f5bd60aba20d7a88c 100644
 --- a/test/dashboard.preview.test.mjs
 +++ b/test/dashboard.preview.test.mjs
 @@ -67,6 +67,12 @@ test('Shift over a preview, through the relay: what the app has under the pointe
@@ -15,7 +15,7 @@ index 8f175cb2df131a37fd7bb23ae61af114096898cd..30dc93028eed3f59c4967fc2ff8a63ff
    await p.send('Page.enable');
    await p.send('Runtime.enable');
    await p.send('Emulation.setDeviceMetricsOverride', { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
-@@ -85,13 +91,33 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+@@ -85,29 +91,49 @@ test('Shift over a preview, through the relay: what the app has under the pointe
    const heard = () => p.ev(`window.__own.filter((m) => m.own === 'heard').map((m) => m.data)`);
    const aFrame = () => p.ev('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
    const frameMs = () => p.ev('new Promise((r) => { const t = performance.now(); requestAnimationFrame(() => r(performance.now() - t)); })');
@@ -33,6 +33,8 @@ index 8f175cb2df131a37fd7bb23ae61af114096898cd..30dc93028eed3f59c4967fc2ff8a63ff
 -    // the legacy head (kit-273): the old head loaded cold lands on its p over #library, in place
 -    const PV_OLD = `#preview/${name}`, n0 = await p.ev('history.length');
 -    await p.send('Page.navigate', { url: `${B}/${PV_OLD}` });
+-    await soon(`flashState().list().some((e) => e.text === 'Reload to view this preview') && document.getElementById('av-note').hidden`, 'the flash, and no note');
+-    assert.deepEqual(await p.ev('[location.hash, history.length]'), [`#library?p=${encodeURIComponent(`preview/${name}`)}`, n0 + 1], "the old head, loaded cold, lands on #library?p=: the load's own entry, none from the rewrite");
 +    await p.send('Page.navigate', { url: `${B}/#preview/${name}` });
 +    // kit-1007 (row B): and on this first look the page refuses its lens at the relay, opened after it loaded, as it
 +    // is built to (the note below). The relay's origin is known only once the page has asked for it: once a
@@ -48,11 +50,31 @@ index 8f175cb2df131a37fd7bb23ae61af114096898cd..30dc93028eed3f59c4967fc2ff8a63ff
 +    const relayOrigin = (await (await fetch(`${B}/api/view?${new URLSearchParams({ kind: 'preview', name })}`)).json()).origin;
 +    assert.match(String(relayOrigin), /^http:\/\/127\.0\.0\.1:\d+$/, 'the relay the page opened');
 +    assert.equal(p.violations((v) => v.directive === 'frame-src' && v.blocked === relayOrigin).length, 1, 'its lens refused once, at that origin');
-     await soon(`document.getElementById('av-note').textContent === 'Reload to view this preview' && !document.getElementById('av-note').hidden`, 'the note');
--    assert.deepEqual(await p.ev('[location.hash, history.length]'), [`#library?p=${encodeURIComponent(`preview/${name}`)}`, n0 + 1], "the old head, loaded cold, lands on #library?p=: the load's own entry, none from the rewrite");
++    await soon(`document.getElementById('av-note').textContent === 'Reload to view this preview' && !document.getElementById('av-note').hidden`, 'the note');
      assert.equal(await p.ev('TS.ready'), false, 'the lens is outside this page\'s policy');
      // only the lens's own refusal says to reload: another frame's is not this note's to say
-     await p.ev(`(() => { const n = document.getElementById('av-note'); n.hidden = true; n.textContent = ''; document.dispatchEvent(new SecurityPolicyViolationEvent('securitypolicyviolation', { violatedDirective: 'frame-src', blockedURI: 'http://127.0.0.1:1/other', originalPolicy: '' })); return true; })()`);
+-    await p.ev(`(() => { unflash('viewer:*'); document.dispatchEvent(new SecurityPolicyViolationEvent('securitypolicyviolation', { violatedDirective: 'frame-src', blockedURI: 'http://127.0.0.1:1/other', originalPolicy: '' })); return true; })()`);
+-    assert.equal(await p.ev(`flashState().list().some((e) => e.text === 'Reload to view this preview')`), false, 'a refusal of another address says nothing');
++    await p.ev(`(() => { const n = document.getElementById('av-note'); n.hidden = true; n.textContent = ''; document.dispatchEvent(new SecurityPolicyViolationEvent('securitypolicyviolation', { violatedDirective: 'frame-src', blockedURI: 'http://127.0.0.1:1/other', originalPolicy: '' })); return true; })()`);
++    assert.equal(await p.ev(`document.getElementById('av-note').hidden`), true, 'a refusal of another address says nothing');
+     // the lens's address with a longer port after it is another address, not the lens
+     await p.ev(`(() => { document.dispatchEvent(new SecurityPolicyViolationEvent('securitypolicyviolation', { violatedDirective: 'frame-src', blockedURI: new URL(document.getElementById('pv-frame').src).origin + '9/.devteam/lens', originalPolicy: '' })); return true; })()`);
+-    assert.equal(await p.ev(`flashState().list().some((e) => e.text === 'Reload to view this preview')`), false, 'a refusal of a longer port says nothing');
++    assert.equal(await p.ev(`document.getElementById('av-note').hidden`), true, 'a refusal of a longer port says nothing');
+     await p.ev(`(() => { document.dispatchEvent(new SecurityPolicyViolationEvent('securitypolicyviolation', { violatedDirective: 'frame-src', blockedURI: new URL(document.getElementById('pv-frame').src).origin + '/.devteam/lens', originalPolicy: '' })); return true; })()`);
+-    assert.equal(await p.ev(`flashState().list().some((e) => e.text === 'Reload to view this preview')`), true, 'the lens\'s own does');
++    assert.equal(await p.ev(`document.getElementById('av-note').textContent`), 'Reload to view this preview', 'the lens\'s own does');
+     assert.equal(await p.ev(`document.getElementById('av-title').textContent`), 'Checkout');
+   });
+ 
+   await t.test('the stage here frames the lens on the relay, sandboxed with no top navigation, and the lens frames the app', async () => {
+     await p.send('Page.reload');
+     await soon(`TS.kind === 'preview' && TS.ready && TS.route === '/'`, 'the lens to say ready');
+-    assert.deepEqual(await p.ev(`[flashState().list().some((e) => e.key.startsWith('viewer:')), document.getElementById('av-note').hidden]`), [false, true], 'no viewer flash and no note once the page names the relay');
++    assert.equal(await p.ev(`document.getElementById('av-note').hidden`), true, 'no note once the page names the relay');
+     const f = await p.ev(`(() => { const f = document.getElementById('pv-frame'); return [f.hidden, f.getAttribute('sandbox'), new URL(f.src).pathname, document.getElementById('av-frame').hidden, document.getElementById('av-frame').hasAttribute('src')]; })()`);
+     assert.deepEqual(f, [false, 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-pointer-lock allow-downloads', '/.devteam/lens', true, false]);
+     assert.doesNotMatch(f[1], /top-navigation/);
 @@ -142,7 +168,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
      assert.deepEqual(s.errors, ['Failed at [link removed] on purpose']);
      await p.type('Make it green');
@@ -102,7 +124,7 @@ index 8f175cb2df131a37fd7bb23ae61af114096898cd..30dc93028eed3f59c4967fc2ff8a63ff
      await patient(2000);
      const at = await frameAt(60, 60);
      await p.hold('Shift', true);
-@@ -299,7 +330,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+@@ -302,7 +333,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
      assert.deepEqual(await p.ev(`[document.querySelectorAll('#tl img').length, window.__pwned ?? null]`), [0, null], "its markup never became the page's");
      await p.type('Who wrote this');
      await p.key('Enter', 2);
@@ -111,7 +133,7 @@ index 8f175cb2df131a37fd7bb23ae61af114096898cd..30dc93028eed3f59c4967fc2ff8a63ff
      assert.doesNotMatch(JSON.stringify(th), /1767225600000/, 'nothing written carries it');
      assert.equal(th.subject.anchor.text, 'Pay at [link removed] now');
      await p.ev('tlClose()');
-@@ -309,6 +340,8 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+@@ -312,6 +343,8 @@ test('Shift over a preview, through the relay: what the app has under the pointe
  
    await t.test("nothing sent to the preview's frame carries the owner's words: questions only, by ids the page minted", async () => {
      const all = await heard();
@@ -120,7 +142,7 @@ index 8f175cb2df131a37fd7bb23ae61af114096898cd..30dc93028eed3f59c4967fc2ff8a63ff
      assert.ok(all.some((m) => m.type === 'hello') && all.some((m) => m.type === 'hit') && all.some((m) => m.type === 'resolve') && all.some((m) => m.type === 'go'), JSON.stringify([...new Set(all.map((m) => m.type))]));
      assert.deepEqual([...new Set(all.map((m) => m.type))].filter((k) => !['hello', 'hit', 'resolve', 'scroll-by', 'go'].includes(k)), [], 'only questions');
      assert.deepEqual(all.filter((m) => m.id !== undefined && !(typeof m.id === 'string' && /^[hr]\d+$/.test(m.id))), [], 'string ids only');
-@@ -323,6 +356,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+@@ -331,6 +364,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
    await t.test('the viewer tab for a preview: the same stage, the whole tab, its state from hello', async () => {
      await p.ev(`sessionStorage.__loads = '0'`);
      await p.send('Page.navigate', { url: `${B}/view/preview/${name}` });
@@ -128,7 +150,7 @@ index 8f175cb2df131a37fd7bb23ae61af114096898cd..30dc93028eed3f59c4967fc2ff8a63ff
      await soon(`TS.kind === 'preview' && TS.ready && !!document.querySelector('#av-pins .tl-pin')`, 'the viewer, the lens, the pin');
      assert.equal(await p.ev(`document.documentElement.classList.contains('viewer')`), true);
      await soon(`/ · live$/.test(document.getElementById('av-where').textContent)`, 'its state, from hello');
-@@ -342,6 +376,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+@@ -350,6 +384,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
    });
  
    await t.test("an artifact's viewer never shows a preview: not by its route, not by a preview's thread", async () => {
@@ -136,7 +158,7 @@ index 8f175cb2df131a37fd7bb23ae61af114096898cd..30dc93028eed3f59c4967fc2ff8a63ff
      const T = threads().find((x) => x.subject?.kind === 'preview' && x.subject.route === '/').id;
      await p.send('Page.navigate', { url: `${B}/view/artifact/some-mock#preview/${name}` });
      await soon(`TS.kind === 'artifact' && TL.threads.some((x) => x.id === ${JSON.stringify(T)})`, 'the artifact viewer, with the threads');
-@@ -365,6 +400,12 @@ test("the Library's preview card opens the stage here and the viewer in a tab; a
+@@ -373,6 +408,12 @@ test("the Library's preview card opens the stage here and the viewer in a tab; a
    later(() => chrome.close());
    const p = await chrome.newPage();
    later(() => p.close());
@@ -149,7 +171,7 @@ index 8f175cb2df131a37fd7bb23ae61af114096898cd..30dc93028eed3f59c4967fc2ff8a63ff
    await p.send('Page.enable');
    await p.send('Runtime.enable');
    await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/#library` });
-@@ -381,7 +422,7 @@ test("the Library's preview card opens the stage here and the viewer in a tab; a
+@@ -389,7 +430,7 @@ test("the Library's preview card opens the stage here and the viewer in a tab; a
    assert.equal(await p.ev(`document.querySelector('${card} [data-copy]').dataset.copy`), `http://127.0.0.1:${app.port}/`, 'Copy link is still its own link');
    // where the stage was opened from is taken once the preview is known, and not at all for an ask the owner left
    await p.ev(`(() => { const f = window.fetch; window.fetch = (u, ...a) => (String(u).includes('/api/view') ? new Promise((r) => setTimeout(r, 400)).then(() => f(u, ...a)) : f(u, ...a)); return true; })()`);

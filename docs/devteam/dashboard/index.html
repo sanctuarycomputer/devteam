@@ -1188,6 +1188,8 @@ try {
   #av-frame, #pv-frame { flex: 1 1 auto; min-height: 0; width: 100%; border: 0; background: #fff; display: block; }
   #av-frame[hidden], #pv-frame[hidden] { display: none; }
   @media (max-width: 600px) { #artifact-view:not([hidden]) { inset: 8px; } }
+  /* there, while the page zone holds a message, the viewer starts under it, so a message about the viewer is never under it (kit-739) */
+  @media (max-width: 600px) { html:not(.viewer) .app:has(.main > .flashes > .flash) ~ #artifact-view:not([hidden]) { top: calc(var(--bar-h, 49px) + var(--flash-h, 0px)); } }
   #av-stage { position: relative; flex: 1 1 auto; min-height: 0; display: flex; }
   /* a note's picture, full size over the stage (kit-145) */
   #av-shot { position: absolute; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center; padding: 16px; background: color-mix(in srgb, var(--bg) 70%, transparent); }
@@ -1205,7 +1207,11 @@ try {
   /* the viewer: the stage is the whole tab below a --bar-h band for the Inbox button (kit-89 spec §2.8), and nothing
      else of the dashboard shows */
   .viewer .app, .viewer .scrim, .viewer #av-close, .viewer #av-tab { display: none !important; }
-  .viewer #artifact-view:not([hidden]) { inset: var(--bar-h) 0 0; border: 0; border-radius: 0; box-shadow: none; }
+  .viewer #artifact-view:not([hidden]) { inset: calc(var(--bar-h) + var(--flash-h-viewer, 0px)) 0 0; border: 0; border-radius: 0; box-shadow: none; }
+  /* the viewer tab's flash zone (kit-739): under the --bar-h band, over the stage's top, which moves down by its height;
+     on the dashboard it is never shown, and the viewer's messages show in the page zone above the viewer */
+  #av-flashes { display: none; }
+  .viewer #av-flashes { display: block; position: fixed; top: var(--bar-h); left: 0; right: 0; z-index: 23; }
   /* the reminder on close (kit-148): a card at the bottom centre over the page, under the scrim (20), a peek (21) and
      the Threads panel (22); beside the open panel above 900px, under it at 900px and below, where it is the whole window */
   #av-remind:not([hidden]) { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 19; width: min(440px, calc(100vw - 32px)); box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,.18); font-size: 13px; }
@@ -1987,6 +1993,7 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
 <button class="ghost tt" id="tt-peek" type="button"></button>
 <!-- html-drawer end -->
 <!-- html-viewer start -->
+<div id="av-flashes" class="flashes"></div>
 <div id="artifact-view" class="no-shell" role="dialog" aria-modal="true" aria-labelledby="av-title" hidden>
 <!-- html-viewer-bar start -->
   <!-- --head-h tall: the kind, the title, the version pill (its list under it) and what the page says at the left; one group of
@@ -2259,11 +2266,16 @@ const threadsTabs = (() => {
     list() {
       return tabs.map((t) => { let n = null; try { n = t.count ? t.count() : null; } catch { n = null; } return { id: t.id, label: t.label, count: n, disabled: !!t.disabled }; });
     },
-    // one tab's pane: a tab whose render throws shows its error, and the panel keeps working
-    render(id, el) {
+    // one tab's pane: a tab whose render throws shows its error, and the panel keeps working. With onError the
+    // page shows it (kit-739: a flash) and the shell writes nothing; without, the pane gets the red line
+    render(id, el, { onError } = {}) {
       const t = tabs.find((x) => x.id === id);
       if (!t || t.disabled || !t.render) { el.innerHTML = ''; return false; }
-      try { t.render(el); return true; } catch (e) { el.innerHTML = `<p class="err">${escHtml(`${t.label} could not draw: ${e && e.message ? e.message : e}`)}</p>`; return false; }
+      try { t.render(el); return true; } catch (e) {
+        const m = `${t.label} could not draw: ${e && e.message ? e.message : e}`;
+        if (typeof onError === 'function') onError(m); else el.innerHTML = `<p class="err">${escHtml(m)}</p>`;
+        return false;
+      }
     },
   };
 })();
@@ -7593,10 +7605,26 @@ function storedRows(type, fields, docType, ctx, prefix = '') {
 function attrs({ id, idTip, peek, type, docType, pick = null, prefix = '', computed = [], ctx = {}, noRecord = false, kind = DRAWER.kind, rec = null, rename = {}, front = [] }) {
   const r = peek?.record ?? null;
   const fields = r ? (pick ? pick(r.fields) : r.fields) : null;
+  // a peek that failed to load (not "no such object"): its cards' empty states, and an error flash under the
+  // peek's head (kit-739) whose Retry reads it again; flashed again only when the error changes (said), cleared
+  // once it loads. Its key is the open peek's (#<kind>/<id>), so it moves to the page zone when the peek closes.
+  const said = (attrs.said ??= new Map());
+  const dk = DRAWER.kind, did = DRAWER.id, dq = DRAWER.q || {}, key = `peek-load:${dk}/${did}`;
+  if (peek?.transient) {
+    if (said.get(key) !== peek.error) {
+      said.set(key, peek.error);
+      flash({ key, tone: 'error', clears: 'fix', at: 'peek', text: 'Could not load it just now.', detail: String(peek.error ?? ''), action: { label: 'Retry', run: async () => {
+        const pk = peekKey(dk, did, dq);
+        PEEK_FAIL.delete(pk);
+        await fetchPeek(dk, did, dq);
+        if (PEEKS.has(pk)) { said.delete(key); unflash(key); }
+      } } });
+    }
+  } else if (peek !== undefined) { said.delete(key); unflash(key); }
   const c = { id, record: r, set_by: r?.set_by ?? {}, peek, ...ctx };
   const made = r && !pick ? [attrRow('Created', `${esc(when(r.created_at))} by ${esc(who(r.created_by))}`), r.updated_at ? attrRow('Last changed', `${esc(when(r.updated_at))} by ${esc(who(r.updated_by))}`) : null] : [];
   const stored = fields ? storedRows(type, fields, docType ?? type, c, prefix)
-    : noRecord ? [] : [attrRow('Record', `<span class="muted">${peek === undefined ? 'loading…' : peek?.transient ? 'could not load it just now' : 'not in the log'}</span>`)];
+    : noRecord ? [] : [attrRow('Record', `<span class="muted">${peek === undefined ? 'loading…' : peek?.transient ? 'None' : 'not in the log'}</span>`)];
   const idTipped = `${idTip ?? (tipFor('_', 'id') || KEY_TIPS.ID)} Copy ID copies exactly this.`;
   let own = [attrRow('ID', `<code>${esc(id)}</code>`, idTipped), ...stored, ...made, howItChanges(kind, { id, ...(rec || {}), record: r })].filter(Boolean)
     .map((x) => (Object.hasOwn(rename, x[0]) ? [rename[x[0]], x[1], keyTip(rename[x[0]])] : x));
@@ -7921,6 +7949,8 @@ function peekHide({ now = false } = {}) {
   body.classList.remove('peek-open');
   // the peek's messages the owner hasn't dismissed move to the page zone, so none is lost with it (flash@1, kit-738)
   for (const e of flashState().list()) if (e.at === 'peek') flash({ ...e, at: 'page' });
+  // and what the peek's draws said is forgotten, so the same failure opened again is raised under the peek's head (kit-739)
+  for (const f of [attrs, openThread, openFile, renderMermaid]) f.said?.clear();
   // the viewer, a preview or a review it was under keeps the scrim (and the page's scroll held)
   const hide = () => { if (PEEK_HIDE) PEEK_HIDE.cancel(); d.hidden = true; if (!body.classList.contains('overlay-open')) { $('scrim').hidden = true; body.style.overflow = ''; } };
   const cs = getComputedStyle(document.documentElement).getPropertyValue('--dur').trim();
@@ -7946,6 +7976,8 @@ function peekHide({ now = false } = {}) {
 // the zones under an open peek's head, and under the Threads head while the panel is the whole window (900px and
 // below; above it the panel is beside the page and its messages show in the page zone): flash@1, kit-738
 bindFlash($('peek-flashes'), { align: document.querySelector('#drawer .drawer-head'), at: 'peek', live: () => document.body.classList.contains('peek-open') });
+// the viewer tab's zone (at: 'viewer', kit-739): live there only; on the dashboard the viewer's messages show in the page zone
+bindFlash($('av-flashes'), { at: 'viewer', live: () => document.documentElement.classList.contains('viewer') });
 bindFlash($('th-flashes'), { align: document.querySelector('#threads .threads-head'), at: 'threads', live: () => document.body.classList.contains('threads-open') && window.matchMedia('(max-width: 900px)').matches });
 // Closing a peek (×, Escape, the scrim): to the page under it, by closeTarget (test/contracts/shell.md §7): Back
 // over every entry this visit pushed down to the page, else in place to the page in its stamp.
@@ -8019,7 +8051,6 @@ function lineView(l, self) {
 function historySection(peek, self) {
   const card = (html) => psect('History', html);
   if (peek === undefined) return card('<p class="loading">Loading…</p>');
-  if (peek?.transient) return card(empty('Could not load it just now.'));
   if (!peek || peek.error) return card(empty('None'));
   if (DRAWER.kind === 'file') {
     const cs = peek.history || [];
@@ -8171,7 +8202,7 @@ function progressBlock(items) {
     <h3>Tickets</h3>${live.length ? `<div class="board board-peek" style="--cols:${new Set(live.map(columnOf)).size}">${boardCols(live, new Set(DATA.critical_path), { only: true })}</div>` : empty('None')}</div>`;
 }
 const uniq = (xs) => [...new Set(xs.filter((x) => x !== undefined && x !== null && x !== ''))];
-const notFound = (kind, id, peek, text, { noRecord = false, rec = null } = {}) => showDrawer(`<h2 id="drawer-title">${esc(id)}</h2>${attrs({ id, peek, type: kind, noRecord, rec })}${peek?.transient ? `<p class="err">Could not load it just now (${esc(peek.error)}); trying again.</p>` : text ? `<p class="muted">${text}</p>` : ''}${historySection(peek, id)}`);
+const notFound = (kind, id, peek, text, { noRecord = false, rec = null } = {}) => showDrawer(`<h2 id="drawer-title">${esc(id)}</h2>${attrs({ id, peek, type: kind, noRecord, rec })}${!peek?.transient && text ? `<p class="muted">${text}</p>` : ''}${historySection(peek, id)}`);
 // How long each phase took, as one bar: from each phase line to the next (or to the merge, or now).
 function phaseStrip(lines, endAt) {
   const ps = lines.filter((l) => l.type === 'phase' && l.to !== 'supervisor').sort((a, b) => a.at.localeCompare(b.at));
@@ -8539,7 +8570,7 @@ function openJob(name) {
     }
   }
   // kit-166 final-1 F1: a job that isn't found has no History to show
-  if (!row && !e) return showDrawer(p === undefined ? `<h2 id="drawer-title">${esc(name)}</h2><p class="loading">Loading…</p>` : `<h2 id="drawer-title">${esc(name)}</h2>${attrs({ id: `recurring.${name}`, peek: p, type: 'recurring', noRecord: true })}${p?.transient ? `<p class="err">Could not load it just now (${esc(p.error)}); trying again.</p>` : '<p class="muted">No such job.</p>'}`);
+  if (!row && !e) return showDrawer(p === undefined ? `<h2 id="drawer-title">${esc(name)}</h2><p class="loading">Loading…</p>` : `<h2 id="drawer-title">${esc(name)}</h2>${attrs({ id: `recurring.${name}`, peek: p, type: 'recurring', noRecord: true })}${p?.transient ? '' : '<p class="muted">No such job.</p>'}`);
   const j = { ...(row || {}), ...(e || {}), name };
   const check = j.kind === 'check';
   const runs = p && !p.error && Array.isArray(p.runs) ? p.runs.filter((r) => r && typeof r === 'object') : null;
@@ -9137,9 +9168,23 @@ async function openThread(mid) {
   while (root?.re && byId.has(root.re)) root = byId.get(root.re);
   const inThread = (m) => { let x = m; while (x) { if (x.id === root?.id) return true; x = x.re ? byId.get(x.re) : null; } return false; };
   const thread = root ? msgs.filter(inThread).sort((a, b) => a.at.localeCompare(b.at)) : [];
+  // its ticket's peek failed (kit-739): the thread's place is left empty and an error flash under the peek's head
+  // says why, with Retry reading it again; flashed again only when the error changes, cleared once it loads
+  const said = (openThread.said ??= new Map()), key = `thread-load:${mid}`;
+  if (tp?.error) {
+    if (said.get(key) !== tp.error) {
+      said.set(key, tp.error);
+      flash({ key, tone: 'error', clears: 'fix', at: 'peek', text: 'Could not load the thread:', detail: String(tp.error), action: { label: 'Retry', run: async () => {
+        const pk = peekKey('ticket', ticket, {});
+        PEEK_FAIL.delete(pk);
+        await fetchPeek('ticket', ticket, {});
+        if (PEEKS.has(pk) && !PEEKS.get(pk).error) { said.delete(key); unflash(key); }
+      } } });
+    }
+  } else if (tp) { said.delete(key); unflash(key); }
   showDrawer(`<h2 id="drawer-title">${ticket ? `Thread on ${tlink(ticket)}` : 'Message'}</h2>
     ${attrs({ id: mid, peek: p, type: 'message', computed: [['From', esc(who(by)), 'Who sent it.']] })}
-    ${!ticket ? '<p class="muted">Its thread is on the ticket\'s timeline.</p>' : tp === undefined ? '<p class="muted">Loading the thread…</p>' : tp.error ? `<p class="err">Could not load the thread: ${esc(tp.error)}</p>` : thread.length ? psect('The thread', thread.map((m) => `<div class="card small ${m.id === mid ? 'qcard' : ''}"><div class="meta">${esc(who(m.by))} → ${esc(who(m.to))} · ${esc(words(m.kind || 'message'))} · ${esc(when(m.at))}</div><div>${linkify(m.text)}</div></div>`).join('')) : `<p class="muted">Not on ${esc(ticket)}'s timeline.</p>`}
+    ${!ticket ? '<p class="muted">Its thread is on the ticket\'s timeline.</p>' : tp === undefined ? '<p class="muted">Loading the thread…</p>' : tp.error ? '' : thread.length ? psect('The thread', thread.map((m) => `<div class="card small ${m.id === mid ? 'qcard' : ''}"><div class="meta">${esc(who(m.by))} → ${esc(who(m.to))} · ${esc(words(m.kind || 'message'))} · ${esc(when(m.at))}</div><div>${linkify(m.text)}</div></div>`).join('')) : `<p class="muted">Not on ${esc(ticket)}'s timeline.</p>`}
     ${ticket ? peekArtSection(peekArtifacts(DATA, `ticket:${ticket}`, PEEK_ART_CTX())) : ''}
     ${historySection(p, mid)}`);
 }
@@ -9289,6 +9334,9 @@ function openFile(params) {
     : path === `docs/devteam/project/${k}.md`));
   const txt = FILES.get(url);
   if (txt === undefined) { refetchFile(url); return showDrawer(`${head}<p class="loading">Loading…</p>${tail}`); }
+  // a read that failed (kit-739): flashed again only when its error changes (said), cleared once it reads
+  openFile.said ??= new Map();
+  const fkey = `file-load:${url}`;
   if (typeof txt !== 'string') {
     // The server answers `not found:` both for a file main lacks and for one over its read cap (kit-909). For the
     // project's Self or Exterior, main's listing of the file's folder (git show of a tree lists its names) tells
@@ -9304,8 +9352,20 @@ function openFile(params) {
       if (typeof ls === 'string' && ls.split('\n').includes(`${wk}.md`)) line = `The ${name} is too big to show here: main's ${wk}.md is larger than the dashboard reads.`;
       else if (typeof ls !== 'string' && !/^not found: /.test(String(ls.error))) line = null;
     }
-    return showDrawer(`${head}${line ? `<div class="viewer"><div class="md"><p>${esc(line)}</p></div></div>` : `<p class="err">${esc(txt.error)}</p>`}${tail}`);
+    // a file main lacks is no such file, not a read that failed: its line stays in the peek, and no flash
+    const missing = !line && /^not found: /.test(String(txt.error));
+    if (line || missing) { openFile.said.delete(fkey); unflash(fkey); }
+    else if (openFile.said.get(fkey) !== txt.error) {
+      openFile.said.set(fkey, txt.error);
+      flash({ key: fkey, tone: 'error', clears: 'fix', at: 'peek', text: 'Could not read the file:', detail: String(txt.error ?? ''), action: { label: 'Retry', run: async () => {
+        FILES.delete(url);
+        await refetchFile(url);
+        if (typeof FILES.get(url) === 'string') { openFile.said.delete(fkey); unflash(fkey); }
+      } } });
+    }
+    return showDrawer(`${head}${line ? `<div class="viewer"><div class="md"><p>${esc(line)}</p></div></div>` : missing ? `<p class="err nf">${esc(txt.error)}</p>` : ''}${tail}`);
   }
+  openFile.said.delete(fkey); unflash(fkey);
   const where = `<code>${esc(path)}</code>${ref ? ` at <code>${esc(ref)}</code>` : ''}`;
   // Markdown renders (sanitized: agents write these files) with a toggle back to the raw text.
   const isMd = ['md', 'markdown'].includes(ext) && window.marked && window.DOMPurify;
@@ -9372,6 +9432,10 @@ async function drawMermaid(text) {
   return DOMPurify.sanitize(svg, { USE_PROFILES: { svg: true, svgFilters: true }, ADD_TAGS: ['style'] });
 }
 async function renderMermaid(root) {
+  // a diagram that doesn't render keeps its source as a code block, and an error flash under the peek's head says
+  // why (kit-739): the first one's error, and how many; flashed again only when that changes (said), and gone
+  // once the file's diagrams all render. The key is the peek's as it opened, before the waits below.
+  const key = `diagram:${DRAWER.kind}/${DRAWER.id}`, failed = [], said = (renderMermaid.said ??= new Map());
   const blocks = root ? [...root.querySelectorAll('pre > code.language-mermaid')] : [];
   if (!blocks.length) return;
   try { await loadMermaid(); } catch { return; }
@@ -9383,9 +9447,14 @@ async function renderMermaid(root) {
       fig.innerHTML = await drawMermaid(code.textContent);
       pre.replaceWith(fig);
     } catch (e) {
-      pre.insertAdjacentHTML('beforebegin', `<p class="err">This diagram didn't render: ${esc(String(e?.message ?? e).split('\n')[0])}</p>`);
+      failed.push(String(e?.message ?? e).split('\n')[0]);
     }
   }
+  if (!failed.length) { said.delete(key); unflash(key); return; }
+  const text = failed.length === 1 ? "This diagram didn't render:" : `${failed.length} diagrams didn't render; the first:`;
+  if (said.get(key) === `${text}\n${failed[0]}`) return;
+  said.set(key, `${text}\n${failed[0]}`);
+  flash({ key, tone: 'error', clears: 'fix', at: 'peek', text, detail: failed[0] });
 }
 // ---- artifacts: a page the fleet drew, in a centered frame; the server's sandbox policy holds it ----
 let AV = null;
@@ -9685,8 +9754,11 @@ function showPreview(name, info) {
   $('av-title').textContent = info?.label || name;
   $('av-tab').href = pvViewer(name);
   const note = !info ? 'This preview is not offered here now' : !info.lens ? "This box's gateway doesn't show previews in a viewer yet; open its link instead" : info.opened ? 'Reload to view this preview' : null;
-  $('av-note').hidden = !note;
-  $('av-note').textContent = note ?? '';
+  $('av-note').hidden = true;
+  $('av-note').textContent = '';
+  // what the viewer can't show is a warning flash above it (kit-739): in the viewer tab's zone, else the page's
+  if (note) flash({ key: `viewer:${name}`, tone: 'warning', clears: 'fix', at: 'viewer', text: note, action: info?.opened ? { label: 'Reload', run: () => location.reload() } : undefined });
+  else unflash(`viewer:${name}`);
   // what goes to the lens goes to its origin only; with none known, nothing is framed to hear it
   if (TS.kind !== 'preview' || TS.name !== name || TS.origin !== (info?.origin ?? null)) tsSet('preview', { name, route: '/', target: info?.origin ?? 'null', origin: info?.origin ?? null, session: info?.session ?? null });
   TS.up = info?.up ?? null;
@@ -9707,8 +9779,7 @@ document.addEventListener('securitypolicyviolation', (e) => {
   if (TS.kind !== 'preview' || !String(e.violatedDirective).startsWith('frame-src')) return;
   // the blocked address's origin must be the lens's exactly: a longer port (:48011) shares its prefix
   try { if (new URL(e.blockedURI).origin !== new URL($('pv-frame').getAttribute('src'), location.href).origin) return; } catch { return; }
-  $('av-note').hidden = false;
-  $('av-note').textContent = 'Reload to view this preview';
+  flash({ key: `viewer:${TS.name}`, tone: 'warning', clears: 'fix', at: 'viewer', text: 'Reload to view this preview', action: { label: 'Reload', run: () => location.reload() } });
 });
 const previewInfo = async (name) => { try { const r = await fetch(`/api/view?${new URLSearchParams({ kind: 'preview', name })}`); return r.ok ? await r.json() : null; } catch { return null; } };
 // #preview/<name>: the stage here, over the scrim, as an artifact's
@@ -11529,6 +11600,7 @@ function showUpload(url, name) {
   document.querySelector('.av-pub-wrap').hidden = true;
   $('av-note').hidden = true;
   $('av-note').textContent = '';
+  unflash(`viewer:${name}`);
   $('av-tab').href = url;
   // a covered page's frame only hidden, never emptied (it is shown again as it was); over nothing, both let go of
   if (AV_UNDER) { $('av-frame').hidden = true; $('pv-frame').hidden = true; } else { avFreshFrame('av-frame').hidden = true; avFreshFrame('pv-frame').hidden = true; }
@@ -11542,8 +11614,7 @@ function showUpload(url, name) {
     if ($('av-img') !== img) return;
     // a copy the page kept is not shown as if the file were there
     img.hidden = true;
-    $('av-note').hidden = false;
-    $('av-note').textContent = 'This file is gone: dropped files are kept 7 days';
+    flash({ key: `viewer:${name}`, tone: 'warning', clears: 'fix', at: 'viewer', text: 'This file is gone: dropped files are kept 7 days' });
   };
   img.addEventListener('error', gone);
   fetch(url, { method: 'HEAD' }).then((r) => { if (r.status === 404) gone(); }, () => {});
@@ -12601,9 +12672,23 @@ async function avVersOpen() {
   list.innerHTML = '<p class="av-pop-msg">Loading…</p>';
   avPop(list, true);
   const d = await avVersions(slug);
-  if (AV?.slug !== slug || list.hidden) return;
-  list.innerHTML = !d ? '<p class="av-pop-msg">Versions could not be read</p>'
-    : d.versions.map((v) => { const at = avVersionAt(v); return `<button type="button" role="option" data-at="${esc(at)}" data-earlier="${v.kind === 'earlier' ? '1' : ''}" aria-selected="${at === AV.at}">${esc(avVersionLabel(v))}</button>`; }).join('');
+  if (AV?.slug !== slug) return;
+  // not read (kit-739): the list closes and an error flash above the viewer says so. Its Retry reads them again (the
+  // failed read is kept on AV.vers, so it is let go first) and opens the list after the press, which, outside the
+  // list, would otherwise close it at once; a read that works clears the flash
+  if (!d) {
+    avPop(list, false);
+    flash({ key: `versions:${slug}`, tone: 'error', clears: 'fix', at: 'viewer', text: 'Versions could not be read', action: { label: 'Retry', run: () => {
+      // the viewer that listed them is closed or shows another artifact: there is no list to read for, so the message goes
+      if (AV?.slug !== slug) return void unflash(`versions:${slug}`);
+      AV.vers = null;
+      return new Promise((r) => setTimeout(() => r(avVersOpen())));
+    } } });
+    return;
+  }
+  unflash(`versions:${slug}`);
+  if (list.hidden) return;
+  list.innerHTML = d.versions.map((v) => { const at = avVersionAt(v); return `<button type="button" role="option" data-at="${esc(at)}" data-earlier="${v.kind === 'earlier' ? '1' : ''}" aria-selected="${at === AV.at}">${esc(avVersionLabel(v))}</button>`; }).join('');
   avVerDraw();
 }
 // a version picked: shown on the stage (showArtifact), its fingerprints from the Library's rows where it has one
@@ -13509,8 +13594,11 @@ function tGoRoute(r, origin) {
 // A page that is no page in it (a dot segment, an absolute path) is its index.
 function tArtPath(p, slug) {
   const m = /\/artifact\/(?:main|wt\/[^/]+|tree\/[0-9a-f]+)\/([^/]+)\/(.*)$/.exec(String(p ?? ''));
-  if (!m || m[1] !== slug || m[2].startsWith('/') || m[2].split('/').some((x) => x === '..' || x === '.')) return 'index.html';
-  return tCut(m[2], T_CAPS.path) || 'index.html';
+  // the page is the path before any ? or #, and a dot segment is one however a URL would read it:
+  // %2e for a dot, a backslash for a slash, a tab or newline dropped (kit-1532)
+  const page = m ? m[2].split(/[?#]/)[0] : '';
+  if (!m || m[1] !== slug || page.startsWith('/') || page.split(/[\\/]/).some((x) => { const d = x.replace(/[\t\n\r]/g, '').replace(/%2e/gi, '.'); return d === '.' || d === '..'; })) return 'index.html';
+  return tCut(page, T_CAPS.path) || 'index.html';
 }
 // A thread's title for a spot in a framed page: what is there as the page names it (button "Buy
 // now"), or the page itself. Page-written, so data like the rest of the capture (spec §1).
@@ -15217,7 +15305,17 @@ function thDraw({ view = false } = {}) {
   try { html = sel === 'terminal' ? termBarHtml(TH.th) : inboxPaneHtml(); } catch (e) { console.error(e); html = `error: ${e}`; }
   // (and This thread's by the thread it shows: another thread's card moves it, IT-2)
   const key = `${sel}:${TH.th}:${TH.th === 'session' ? TERM.sessionT : ''}:${html}`;
-  if (key !== TH.pane && (view || !tlHeld(pane))) { TH.pane = key; threadsTabs.render(sel, pane); askDraw(); }
+  // a tab whose render throws (kit-739): the pane left empty and an error flash under the Threads head (in the page
+  // zone while the sidebar is beside the page), whose Retry draws it again; a tab drawn clears it
+  if (key !== TH.pane && (view || !tlHeld(pane))) {
+    TH.pane = key;
+    const drawn = threadsTabs.render(sel, pane, { onError: (m) => {
+      pane.innerHTML = '';
+      flash({ key: `tab-draw:${sel}`, tone: 'error', clears: 'fix', at: 'threads', text: m, action: { label: 'Retry', run: () => { TH.pane = null; thDraw({ view: true }); } } });
+    } });
+    if (drawn) unflash('tab-draw:*');
+    askDraw();
+  }
   // a thread or a + draft shown in the panel wins on any filter: the card slot, not the Inbox
   const cur = sel === 'inbox' && !!thCurrent(), f = panelFilter(TH.th);
   // the Inbox (its feed, kit-713): shown on every filter while the panel is open (a closed panel keeps its boxes,
@@ -18223,7 +18321,12 @@ async function viewerArtifact() {
   // browser gives it (percent-encoded), at most 200 characters, no whitespace
   const h = location.hash;
   const anchor = /^#[^\s]{1,200}$/.test(h) && !h.startsWith('#talk/') ? h : '';
-  showArtifact(VIEWER.name, at, { title: d?.title || VIEWER.name, note: held ?? (d ? note : got.status === 404 ? 'This artifact is not here' : 'This artifact could not be read'), fp: d?.fp ?? null, mainFp: d?.main_fp ?? null, anchor, canvas: d?.canvas === true });
+  // nothing there, or a describe that failed (kit-739): a flash above the viewer, an error with Retry for the second
+  const key = `viewer:${VIEWER.name}`;
+  if (d || held) unflash(key);
+  else if (got.status === 404) flash({ key, tone: 'warning', clears: 'fix', at: 'viewer', text: 'This artifact is not here' });
+  else flash({ key, tone: 'error', clears: 'fix', at: 'viewer', text: 'This artifact could not be read', action: { label: 'Retry', run: () => viewerArtifact() } });
+  showArtifact(VIEWER.name, at, { title: d?.title || VIEWER.name, note: held ?? (d ? note : null), fp: d?.fp ?? null, mainFp: d?.main_fp ?? null, anchor, canvas: d?.canvas === true });
 }
 /* presenceLive start */
 // What someone else adds, shown as it comes (kit-638, the design's "Live changes"). presStart's hook reads the threads

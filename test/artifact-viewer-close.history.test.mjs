@@ -108,7 +108,7 @@ test('the viewer closes, whatever the page inside it did: DW3 e to g, and a clos
     await sub(`DW3 e: a cold link to ${head.startsWith('#preview/') ? 'a preview' : 'an artifact'}: X replaces to #library`, async () => {
       const V = await visit(head);
       // the relay is open already, so the page names it; a page that still says to reload is reloaded once
-      if (head === PV && await V.p.ev("!document.getElementById('av-note').hidden && document.getElementById('av-note').textContent === 'Reload to view this preview'")) await V.reload();
+      if (head === PV && await V.p.ev("flashState().list().some((e) => e.text === 'Reload to view this preview')")) await V.reload();
       await V.up(head, 0);
       const n = await V.before();
       await V.close('x');
