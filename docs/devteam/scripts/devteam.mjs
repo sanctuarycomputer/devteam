@@ -8951,11 +8951,15 @@ function planRecords(fid, design, src = WORKTREE) {
 }
 // Whether this checkout's branch changes plan-<fid>'s files since main: its plan log, its graph
 // records, or its design's records (slug); true with no main to diff against.
+let planChangedFiles;
 function planChanged(fid, slug) {
-  const base = mainRef() ? git(['merge-base', mainRef(), 'HEAD']) : null;
-  if (!base) return true;
+  if (planChangedFiles === undefined) {
+    const base = mainRef() ? git(['merge-base', mainRef(), 'HEAD']) : null;
+    planChangedFiles = base ? changedFiles(base, 'HEAD') : null;
+  }
+  if (!planChangedFiles) return true;
   const dirs = [`reviews/${fid}/`, ...(slug ? [`reviews/${slug}/`] : [])].map((d) => `${projectRel}/${d}`);
-  return changedFiles(base, 'HEAD').some((f) => f === `${projectRel}/log/plan-${fid}.jsonl` || dirs.some((d) => f.startsWith(d)));
+  return planChangedFiles.some((f) => f === `${projectRel}/log/plan-${fid}.jsonl` || dirs.some((d) => f.startsWith(d)));
 }
 // The highest pass number of plan-<fid>'s graph records and its design's design records anywhere
 // now: this checkout, main, and the plan branch's tip (local and origin). The owner's correction of
@@ -9017,8 +9021,10 @@ function capTable(text) {
   const rows = [];
   const bad = [];
   const unread = [];
-  // the lines the reader placed in a findings table: its header and the rows it read
+  // the lines the reader placed in a findings table: its header and the rows it read; and where each
+  // other line is, to name it when it holds a severity (EY3)
   const placed = new Set();
+  const where = new Map();
   const lines = String(text).split(/\r\n?|\n/);
   const pipe = (l) => /(?<!\\)\|/.test(l);
   const delim = (l) => pipe(l ?? '') && /^[ \t]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/.test(l);
@@ -9038,19 +9044,21 @@ function capTable(text) {
     // what GitHub shows as code or hides is no table, and ends one: a fenced block, an HTML comment
     // block, indented code (where a table is open, an indented line with a | might still be its
     // row to GitHub: a slip)
-    if (fence) { if (new RegExp(`^ {0,3}${fence.ch === '`' ? '`' : '~'}{${fence.len},}[ \\t]*$`).test(line)) fence = null; return; }
-    if (comment) { if (line.includes('-->')) comment = false; return; }
+    if (fence) { where.set(n, 'in a fenced block'); if (new RegExp(`^ {0,3}${fence.ch === '`' ? '`' : '~'}{${fence.len},}[ \\t]*$`).test(line)) fence = null; return; }
+    if (comment) { where.set(n, 'in an HTML comment'); if (line.includes('-->')) comment = false; return; }
     const f = line.match(/^ {0,3}(`{3,}(?!.*`)|~{3,})/);
-    if (f) { at = null; fence = { ch: f[1][0], len: f[1].length }; return; }
-    if (/^ {0,3}<!--/.test(line)) { at = null; comment = !line.slice(line.indexOf('<!--') + 4).includes('-->'); return; }
+    if (f) { where.set(n, 'in a fenced block'); at = null; fence = { ch: f[1][0], len: f[1].length }; return; }
+    if (/^ {0,3}<!--/.test(line)) { where.set(n, 'in an HTML comment'); at = null; comment = !line.slice(line.indexOf('<!--') + 4).includes('-->'); return; }
     if (/<table\b/i.test(line.replace(/`[^`]*`/g, ''))) bad.push(`line ${n} has an HTML <table>, which the kit doesn't read: write the findings as a markdown table`);
     if (!line.trim()) { at = null; return; }
     if (/^( {4}|[ ]{0,3}\t)/.test(line)) {
+      where.set(n, 'in indented code (a table indented in a list item, to GitHub)');
       if (at && pipe(line)) bad.push(`line ${n} is an indented table row, which the kit doesn't read: start it at the line's start`);
       at = null;
       return;
     }
     if (/^[ \t]*>/.test(line)) {
+      where.set(n, 'in a blockquote');
       at = null;
       if (pipe(line)) bad.push(`line ${n} is a table row in a blockquote, which the kit doesn't read`);
       return;
@@ -9058,6 +9066,7 @@ function capTable(text) {
     // a table in a list item (- | Id | Severity |…, 1. …): its marker is no cell, and the kit reads
     // no such table: a header there slips, and so does a finding id leading a row there
     const item = line.match(/^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+(.*)$/);
+    if (item) where.set(n, 'in a list item');
     if (item && pipe(item[1])) {
       at = null;
       const cells = tableCells(item[1]);
@@ -9068,6 +9077,7 @@ function capTable(text) {
     if (at && block(line)) at = null;
     if (!at && pipe(line) && (line.trim().startsWith('|') || delim(lines[i + 1]))) {
       // a table's first row is its header
+      where.set(n, 'in another table');
       const head = tableCells(line).map((c) => plain(c).toLowerCase());
       at = { sev: head.indexOf('severity'), disp: head.indexOf('disposition'), finding: head.indexOf('finding') };
       if (at.disp >= 0) tables++;
@@ -9086,6 +9096,7 @@ function capTable(text) {
     if (at && !pipe(line) && !FINDING_ID.test(plain(line))) return;
     const cells = pipe(line) ? tableCells(line) : [line.trim()];
     const id = plain(cells[0]);
+    if (at) where.set(n, at.disp < 0 ? 'in another table' : 'in a findings-table row the kit couldn\'t read');
     if (!at || at.disp < 0) {
       if (pipe(line) && FINDING_ID.test(id)) outside(n, id);
       return;
@@ -9101,33 +9112,52 @@ function capTable(text) {
     placed.add(n);
     const skip = new Set([0, at.sev, at.disp]);
     const finding = at.finding >= 0 ? cells[at.finding] ?? '' : cells.filter((c, k) => !skip.has(k)).join(' | ');
-    rows.push({ id, severity: word.toLowerCase(), line: n, text: finding, cites: [...line.matchAll(/\bq-\d{8}-\d{9}-[a-z0-9]+(?:-[a-z0-9]+)*/g)].map((m) => m[0]) });
+    // a row cites a question in its Finding alone: never in its Disposition, which its author fills
+    rows.push({ id, severity: word.toLowerCase(), line: n, text: finding, cites: [...String(finding).matchAll(/\bq-\d{8}-\d{9}-[a-z0-9]+(?:-[a-z0-9]+)*/g)].map((m) => m[0]) });
   });
   // every line the reader didn't place, fenced, commented, indented, quoted, listed or prose alike
   lines.forEach((line, i) => {
     if (placed.has(i + 1)) return;
     const word = capSeverityToken(line);
-    if (word) unread.push(`line ${i + 1} has ${JSON.stringify(word)} outside the findings table`);
+    if (word) unread.push(`line ${i + 1} has ${JSON.stringify(word)} outside the findings table (${where.get(i + 1) ?? 'on a line of its own'})`);
   });
   if (!tables && !heads) bad.unshift('has no findings table (a header row with Severity and Disposition columns)');
   return { rows, bad, unread };
 }
-// The severity a ruling turns on (Critical, Important, Owner) that a line holds as a cell or a
-// |-separated token, or null: HTML tags are cell edges, entities decoded, markdown (emphasis, code
-// marks, links, a heading's, quote's or list item's marker) and invisible characters stripped.
+// The severity a ruling turns on (Critical, Important, Owner) that a line outside the findings table
+// holds, or null. Folded first: entities decoded, NFKD, format and combining marks (zero-width
+// characters, joiners, variation selectors, U+034F) dropped, Cyrillic, Greek and other look-alike
+// letters mapped to Latin; HTML tags are cell edges, markdown stripped. A line with cells (a | or a
+// tag): any cell whose first word is one (Owner (one-way door), Critical - data loss), but a count
+// row (| Critical | 2 |). A line with none: only one that is the word alone, not a heading (## Critical).
 const CAP_RULING_WORDS = ['critical', 'important', 'owner'];
+const CAP_LOOKALIKE = Object.fromEntries([...'аaвbеeкkмmнhоoрpсcтtуyхxіiјjѕsԁdһhӏlԛqԝwгrАAВBЕEКKМMНHОOРPСCТTХXІIЈJЅSҮYԚQԜWΑAΒBΕEΖZΗHΙIΚKΜMΝNΟOΡPΤTΥYΧXαaεeιiκkνvοoρpτtυuϲcϹCɩiɑaıiᴏoᴄcʀrɪiⲞOⲟoꓳOꓚCօoոnᏟCᎡRᎥiᏔWᎷMᏚSᎬEᏃZᎪAᎢT'].reduce((pairs, c, i, all) => (i % 2 ? pairs : [...pairs, [c, all[i + 1]]]), []));
 function capSeverityToken(line) {
-  const t = String(line)
-    .replace(/[\u00ad\u200b-\u200f\u2060\ufeff]|&shy;/gi, '')
+  const raw = String(line);
+  const t = raw
+    .replace(/&shy;/gi, '')
     .replace(/&#x([0-9a-f]{1,6});?/gi, (_, h) => String.fromCodePoint(Math.min(parseInt(h, 16), 0x10ffff)))
     .replace(/&#(\d{1,7});?/g, (_, d) => String.fromCodePoint(Math.min(Number(d), 0x10ffff)))
     .replace(/&(nbsp|amp|lt|gt|quot|apos|vert|verbar);/gi, ' ')
+    .normalize('NFKD')
+    .replace(/[\p{Cf}\p{Mn}\u034f\ufe00-\ufe0f]/gu, '')
+    .replace(/./gu, (c) => CAP_LOOKALIKE[c] ?? c)
     .replace(/<[^>]*>/g, '|')
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/[*_`~\\]/g, '');
-  for (const cell of t.split('|')) {
-    const w = cell.replace(/^[\s>]*(?:(?:[-+]|\d{1,9}[.)])\s+)?#*/, '').replace(/^[\s:.,;!?()[\]"']+|[\s:.,;!?()[\]"']+$/g, '').toLowerCase();
-    if (CAP_RULING_WORDS.includes(w)) return w;
+  const cells = t.split('|');
+  if (cells.length === 1 && /^\s{0,3}#{1,6}\s/.test(t)) return null;
+  const first = (cell) => {
+    const w = cell.replace(/^[\s>]*(?:(?:[-+]|\d{1,9}[.)])\s+)?#*/, '').replace(/^[\s:.,;!?()[\]"'-]+/, '').toLowerCase();
+    return { all: w.replace(/[\s:.,;!?()[\]"']+$/g, ''), word: (w.match(/^[a-z0-9]+/)?.[0] ?? '').replace(/0/g, 'o').replace(/1/g, 'l') };
+  };
+  for (const [k, cell] of cells.entries()) {
+    const { all, word } = first(cell);
+    if (cells.length === 1) { if (CAP_RULING_WORDS.includes(all.replace(/0/g, 'o').replace(/1/g, 'l'))) return all; continue; }
+    if (!CAP_RULING_WORDS.includes(word)) continue;
+    // a count row: the severity, then numbers alone
+    if (cells.filter((c, j) => j !== k && c.trim()).every((c) => /^\s*\d+%?\s*$/.test(c)) && cells.some((c, j) => j !== k && c.trim())) continue;
+    return word;
   }
   return null;
 }
@@ -9162,7 +9192,8 @@ const SAFE = /^[A-Za-z0-9_-]+$/;
 // the row stores it (ask --owner-row), so one question is one row: an answer to it settles that row,
 // a row carried forward cites it, and another row's question is never refused as a near-copy of it.
 const KIT_Q_CITE = /\bq-\d{8}-\d{9}-[a-z0-9]+(?:-[a-z0-9]+)*/g;
-const ownerRowHash = (text) => crypto.createHash('sha256').update(String(text ?? '').replace(KIT_Q_CITE, ' ').replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim().toLowerCase()).digest('hex').slice(0, 8);
+// (a citation's brackets, left empty, and trailing punctuation aside: "x (q-…)" hashes as "x")
+const ownerRowHash = (text) => crypto.createHash('sha256').update(String(text ?? '').replace(KIT_Q_CITE, ' ').replace(/[*_`]/g, '').replace(/[([{]\s*[)\]}]/g, ' ').replace(/\s+/g, ' ').trim().replace(/[\s.,;:]+$/, '').toLowerCase()).digest('hex').slice(0, 8);
 const OWNER_ROW_KEY = /^plan-([A-Za-z0-9_-]+):(project\/reviews\/[A-Za-z0-9_-]+\/(design|graph)-\d+([a-z]?)\.md):([A-Z]{1,4}\d+(?:-\d+)?[a-z]?):([0-9a-f]{8})$/;
 const ownerRowKey = (fid, dir, r, row) => ({ plan: `plan-${fid}`, track: `${r.stage}${r.variant ? `-${r.variant}` : ''}`, path: `project/reviews/${dir}/${r.file}`, id: row.id, hash: ownerRowHash(row.text) });
 const ownerKeyText = (k) => `${k.plan}:${k.path}:${k.id}:${k.hash}`;
@@ -9170,10 +9201,16 @@ const sameOwnerRow = (a, b) => isObj(a) && isObj(b) && ownerKeyText(a) === owner
 // The owner's latest question keyed to a row, a withdrawn one aside, or null.
 const ownerRowQuestion = (key) => questions().filter((x) => x.status !== 'withdrawn' && sameOwnerRow(x.owner_row, key)).pop() ?? null;
 // Whether question q settles an Owner row with this key: the owner's own answer (never a default, a
-// withdrawal, or an answer to words rewritten since) to a question keyed to the same plan and track.
-const settlesOwnerRow = (q, key) => !!q && q.status === 'answered' && q.answered_by === 'owner' && isObj(q.owner_row) && q.owner_row.plan === key.plan && q.owner_row.track === key.track;
-// The question a row cites by its id (a q-… id in its line), read as written or, run on into the
-// next word, with its trailing -parts dropped.
+// withdrawal, or an answer to words rewritten since) to a question keyed to the same plan and track
+// and to the same finding text (its hash): a row renumbered or carried to a later pass keeps its
+// words, so its citation settles it; another matter citing the question settles nothing.
+const settlesOwnerRow = (q, key) => !!q && q.status === 'answered' && q.answered_by === 'owner' && isObj(q.owner_row) && q.owner_row.plan === key.plan && q.owner_row.track === key.track && q.owner_row.hash === key.hash;
+// Whether the owner's answer to q is No (its picked label, or its words, start with no): the owner
+// ruled, so the row is settled where a later pass of its track dropped it; while the track's latest
+// record still holds it, the plan still holds what they said No to, and it can't land.
+const ownerSaidNo = (q) => /^\s*no\b/i.test(String(q?.answer ?? '').split(' — ')[0]);
+// The question a row cites by its id (a q-… id in its Finding cell), read as written or, run on into
+// the next word, with its trailing -parts dropped.
 const citedQuestion = (cite) => { const parts = cite.split('-'); for (let n = parts.length; n >= 4; n--) { const q = questions().find((x) => x.id === parts.slice(0, n).join('-')); if (q) return q; } return null; };
 // The question that settles an Owner row, or null: one it cites, or the one keyed to it exactly.
 const ownerRowSettled = (row) => [...row.cites.map(citedQuestion), questions().filter((x) => x.status === 'answered' && sameOwnerRow(x.owner_row, row.key)).pop()].find((q) => settlesOwnerRow(q, row.key)) ?? null;
@@ -9205,11 +9242,14 @@ function rulingWayOn(fid, r, bar, feat = features().get(fid), planner = false) {
   const rows = (bar.rows ?? []).map((row) => ({ row, q: ownerRowQuestion(row.key) }));
   const open = rows.filter((x) => x.q?.status === 'open');
   const next = rows.filter((x) => !x.q || x.q.status === 'defaulted');
+  const no = rows.map(({ row }) => ({ row, q: ownerRowSettled(row) })).filter((x) => x.q && ownerSaidNo(x.q));
   const said = [];
+  if (no.length) said.push(`the owner said No (${no.map((x) => `${x.q.id} to ${x.row.id}`).join(', ')}): revise the plan to drop what they said No to, and run a further pass whose record has no such row`);
   if (open.length) said.push(`the owner's question${open.length > 1 ? 's' : ''} ${open.map((x) => `${x.q.id} (${x.row.id})`).join(', ')} ${open.length > 1 ? 'are' : 'is'} open: the way on is their answer`);
   const ask = next.length ? ownerAsk(fid, next[0].row, feat) : null;
   if (ask?.command) said.push(`ask the owner, one question per Owner row: devteam.mjs ${ask.command} (add --recommendation with what you would do, and --context with what they need beyond the row, which the kit quotes; never --default: only their answer settles it)${next.length > 1 ? `, then the same for ${next.slice(1).map((x) => x.row.id).join(', ')}` : ''}`);
   else if (ask) said.push(`ask the owner by hand: ${r.file}'s folder or the plan's name isn't a plain name, so the kit can't key the question to the row (rename it)`);
+  if (!open.length && !next.length) return `. The way on: ${said.join('; ')}`;
   return `. The way on: ${said.join('; ')}; once they answer, the planner's message waits on you: send it the answer, ${after}`;
 }
 // A plan's design and graph records with the folder each is in: the graph records of all (from
@@ -9233,13 +9273,33 @@ function planRecordSet(fid, all, feat = features().get(fid), src = WORKTREE) {
 // the unsettled rows, earliest pass first.
 function ownerRowsOf(fid, all, feat = features().get(fid), src = WORKTREE) {
   const floor = rulingFloor(fid, all) ?? 0;
-  return planRecordSet(fid, all, feat, src).filter(({ r }) => r.pass > floor).sort((a, b) => a.r.pass - b.r.pass)
-    .map(({ r, dir }) => ({ r, rows: capTable(r.text ?? '').rows.filter((x) => x.severity === 'owner').map((x) => ({ id: x.id, text: x.text, cites: x.cites, key: ownerRowKey(fid, dir, r, x) })).filter((row) => !ownerRowSettled(row)) }))
+  const set = planRecordSet(fid, all, feat, src);
+  // each track's latest record: a row the owner said No to bars it there (ownerSaidNo)
+  const trackOf = ({ r, dir }) => `${dir}:${r.stage}${r.variant ?? ''}`;
+  const top = new Map();
+  for (const x of set) if ((top.get(trackOf(x))?.r.pass ?? -1) < x.r.pass) top.set(trackOf(x), x);
+  const open = (row, x) => { const q = ownerRowSettled(row); return !q || (ownerSaidNo(q) && top.get(trackOf(x)) === x); };
+  return set.filter(({ r }) => r.pass > floor).sort((a, b) => a.r.pass - b.r.pass)
+    .map((x) => ({ r: x.r, rows: capTable(x.r.text ?? '').rows.filter((y) => y.severity === 'owner').map((y) => ({ id: y.id, text: y.text, cites: y.cites, key: ownerRowKey(fid, x.dir, x.r, y) })).filter((row) => open(row, x)) }))
     .filter((x) => x.rows.length).map((x) => ({ ...x, ids: x.rows.map((row) => row.id) }));
 }
+// Whether a record (at project/reviews/<dir>/<file>) is on main as it is at src: the same text at
+// the merge-base of main and src's head (this checkout's HEAD, or src.ref). Such a record is history:
+// a re-plan of a landed feature adds its own records and never rewrites past reviewers'.
+const mainBases = new Map();
+function recordOnMain(dir, r, src = WORKTREE) {
+  const main = mainRef();
+  if (!main || !projectInRepo) return false;
+  const head = src.ref ?? 'HEAD';
+  if (!mainBases.has(head)) mainBases.set(head, git(['merge-base', main, head]));
+  const base = mainBases.get(head);
+  const was = base ? git(['show', `${base}:${projectRel}/reviews/${dir}/${r.file}`]) : null;
+  return was !== null && was.trimEnd() === String(r.text ?? '').trimEnd();
+}
 // The plan's records the kit can't read (capRoute's unreadable), with their folders: a hard refusal
-// at any pass and verdict while the plan is open (validate, merge --plan, --rule).
-const unreadableOf = (fid, all, feat = features().get(fid), src = WORKTREE) => planRecordSet(fid, all, feat, src).map(({ r, dir }) => ({ r, dir, route: recordBar(r) })).filter((x) => x.route?.kind === 'unreadable').map((x) => ({ ...x, why: `project/reviews/${x.dir}/${x.route.why}` }));
+// at any pass and verdict while the plan is open (validate, merge --plan, --rule), for each record the
+// plan adds or changes: one on main as it is (recordOnMain, a landed feature's past) is history.
+const unreadableOf = (fid, all, feat = features().get(fid), src = WORKTREE) => planRecordSet(fid, all, feat, src).filter(({ r, dir }) => !recordOnMain(dir, r, src)).map(({ r, dir }) => ({ r, dir, route: recordBar(r) })).filter((x) => x.route?.kind === 'unreadable').map((x) => ({ ...x, why: `project/reviews/${x.dir}/${x.route.why}` }));
 // A track's latest record saying APPROVE over a Critical row, { r, ids }, or undefined.
 const approveOverCritical = (all, stages = ['design', 'graph']) => stages.flatMap((s) => latestPerTrack(all, s)).filter((r) => r.verdict === 'APPROVE').map((r) => ({ r, ids: capTable(r.text ?? '').rows.filter((x) => x.severity === 'critical').map((x) => x.id) })).find((x) => x.ids.length);
 // The refusal for an Owner row in record r (ownerRowsOf), with the way on (rulingWayOn).
@@ -15798,13 +15858,20 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause, by = 's
   const close = ix.docs.map((d) => ({ d, ...searchSimilar(ix, text, d) })).filter((c) => c.coverage >= 0.6 && c.ratio >= 0.3).sort((a, b) => b.ratio - a.ratio);
   const line = (s) => quoteData(capBytes300(s));
   const reaskable = (k, secrets) => !(k === 'owner-action' && !(secrets ?? []).length);
-  // an Owner row's question is its row (ask --owner-row): another row's, whatever its words, is
-  // another matter, and the same row's was refused before this (ownerRowAsked)
+  // an Owner row's question is its row (ask --owner-row): the same row's was refused before this
+  // (ownerRowAsked), and another row's, whose words the kit writes alike, is another matter. Another
+  // plan's or track's is never this one; one of this plan's track the owner answered, like this one
+  // in what it quotes, is warned of below: a row renumbered cites its question, never asks again.
   const otherRow = (v) => !!about.ownerRow && isObj(v.owner_row);
+  const sameTrack = (v) => otherRow(v) && v.owner_row.plan === about.ownerRow.plan && v.owner_row.track === about.ownerRow.track;
   const like = (c) => c.d.q && !otherRow(c.d.q) && c.d.q.answered_by === 'owner' && !REASK_EXEMPT(c.d.q.class, c.d.q.kind) && reaskable(c.d.q.kind, c.d.q.secrets) && settlesClass(c.d.q, cls, kind) && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q) && !clearsOther(c.d.q);
   const clearsOther = (v) => { const k = (c) => (isObj(c?.artifacts) ? Object.keys(c.artifacts).sort().join() : null), a = k(jsonFlag('change')), b = k(v.change); return !!a && !!b && a !== b; }; // two clearings of different artifacts are two questions
   const same = close.find(like);
   if (same && !REASK_EXEMPT(cls, kind) && !about.sensor && reaskable(kind, about.secrets) && !newBecause) die(reaskWords(same.d.q));
+  // the finding a row's question quoted (its context's first line, ask --owner-row)
+  const quoted = (v) => String(v.context ?? '').split('\n')[0].match(/^The review's Owner row \S+ \([^)]*\) says: (.*)$/)?.[1] ?? '';
+  const rowBefore = answered.find((v) => sameTrack(v) && v.answered_by === 'owner' && nearlySameQuestion(about.ownerFinding ?? '', quoted(v)));
+  if (rowBefore) { const v = rowBefore; warn(`the owner answered a like Owner row on this plan's ${v.owner_row.track} track: ${v.id} (${v.owner_row.id} in ${v.owner_row.path}, answered ${line(v.answer)}). If this row is that matter carried forward or renumbered, withdraw this and have the row cite ${v.id} in its Finding (its words unchanged): the owner settled it`); }
   // planner-asks-1: a planner's clarification the owner already answered (theirs or the supervisor's,
   // about the same work) is never asked again, though a clarification is otherwise exempt: the planner
   // reads that answer (questions --id), or says with --new-because what materially changed
@@ -16629,7 +16696,7 @@ function askLine({ thread, about, reask } = {}) {
   if (newBecause !== undefined && !newBecause.trim()) die('--new-because says what materially changed since the owner answered; it can\'t be blank');
   // a recurring-edit question is its exact change, not its words: one pending question per job
   // and "main already has exactly this" (above) say when it may be asked again
-  if (cls !== 'recurring-edit') try { newBecause = askLikeWarnings({ text: textOf(q, flagStr('context'), flagStr('recommendation'), [].concat(jsonFlag('choices') ?? []).map((c) => c?.label)), question: q, cls, kind, about: { goal: flagStr('goal'), ticket: flagStr('ticket'), blocks, secrets, links, sensor: flagStr('sensor'), ownerRow: ownerRow?.key }, newBecause: newBecause?.trim(), by }); } catch (e) { warn(`the check for earlier answers failed (${e.message}); the question is asked anyway`); }
+  if (cls !== 'recurring-edit') try { newBecause = askLikeWarnings({ text: textOf(q, flagStr('context'), flagStr('recommendation'), [].concat(jsonFlag('choices') ?? []).map((c) => c?.label)), question: q, cls, kind, about: { goal: flagStr('goal'), ticket: flagStr('ticket'), blocks, secrets, links, sensor: flagStr('sensor'), ownerRow: ownerRow?.key, ownerFinding: ownerRow?.finding }, newBecause: newBecause?.trim(), by }); } catch (e) { warn(`the check for earlier answers failed (${e.message}); the question is asked anyway`); }
   // rung (c), the decisions about objectives and strategy: these say where they came from (kit-1084)
   const rungC = ['strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) || !!orderAsked;
   // read before the no-from refusal, so a bad --change is refused for itself (kit-1088)

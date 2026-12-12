@@ -110,3 +110,65 @@ test('unreadable records are refused on every path; Owner rows anywhere and an A
     F.sup(['send', 'plan-cards', 'noted', '--kind', 'ruling', '--re', msg]);
   } finally { F.done(); }
 });
+
+// EZ1/EZ2: a landed plan's records are history. One whose history holds a record the kit can't read
+// (an older kit's Major) doesn't fail main's validate, another plan's check-pr, or a re-plan of the
+// feature that adds its own records; a re-plan that rewrites such a record is judged on it.
+test('a landed plan\'s unreadable history: main, another plan and a re-plan pass; a re-plan that changes it is refused', () => {
+  const { F, goal, PL, wt, commit, rec, gate, refused, FORGE, planned } = planCapFixture('caphist');
+  try {
+    const g = (n, verdict, rows, sha = planned) => write(path.join(wt, `docs/devteam/project/reviews/cards/graph-${n}.md`), rec(sha, verdict, rows));
+    const d = (n, verdict, rows, sha = planned) => write(path.join(wt, `docs/devteam/project/reviews/self-serve-billing/design-${n}.md`), rec(sha, verdict, rows));
+    g(1, 'APPROVE', [['GC1', 'Minor']]);
+    d(1, 'APPROVE', []);
+    commit('pass 1, approved');
+    gate(null);
+    F.sup(['merge', '--plan', 'cards', ...FORGE]);
+    F.g(['fetch', '-q', 'origin'], F.old);
+    F.g(['merge', '-q', '--ff-only', 'origin/main'], F.old);
+    // its history as an older kit landed it: a pass-1 record with a Major row, on main
+    const g1 = 'docs/devteam/project/reviews/cards/graph-1.md';
+    const major = rec(planned, 'APPROVE', [['GC1', 'Major'], ['GC2', 'Minor']]);
+    write(path.join(F.old, g1), major);
+    F.g(['add', '-A'], F.old); F.g(['commit', '-qm', 'an older kit\'s record'], F.old);
+    F.g(['push', '-q', 'origin', 'HEAD:main'], F.old);
+    const v = F.run(F.old, ['validate'], F.SUP);
+    assert.equal(v.status, 0, `main's validate: ${v.out}\n${v.err}`);
+    assert.doesNotMatch(v.out + v.err, /unreadable/, 'main');
+
+    // another plan's bare check-pr
+    const wb = path.join(F.base, 'plan-billing');
+    F.g(['worktree', 'add', '-q', '-b', 'plan/billing', wb, 'origin/main'], F.old);
+    const PB = { DEVTEAM_ROLE: 'planner', DEVTEAM_FEATURE: 'billing' };
+    write(path.join(wb, 'docs/devteam/project/designs/billing.md'), '# Design: billing\n\nBuilds on [the spine](self-serve-billing.md) (designs/self-serve-billing.md).\n\n## TL;DR\n\n- invoices\n\n## Goals\n\nadmins pay alone\n');
+    F.ok(wb, ['feature', 'add', 'billing', '--json', JSON.stringify({ title: 'Billing', goals: [goal], preconditions: [`${goal}#2`], design: 'project/designs/billing.md', stories: [{ id: 'BILL-S1', text: 'admin sees an invoice', release: 'v0.2.0' }] })], PB);
+    F.ok(wb, ['ticket', 'add', 'bill-01-invoice', '--json', JSON.stringify({ title: 'invoice', feature: 'billing', component: 'bill', kind: 'build', size: 'S', risk: 'normal', serves: ['BILL-S1'], depends_on: [], touches: ['bill/**'], done_when: ['invoice test passes in CI'] })], PB);
+    F.g(['add', '-A'], wb); F.g(['commit', '-qm', 'plan billing'], wb);
+    const bsha = F.g(['rev-parse', 'HEAD'], wb);
+    write(path.join(wb, 'docs/devteam/project/reviews/billing/graph-1.md'), rec(bsha, 'APPROVE', []));
+    write(path.join(wb, 'docs/devteam/project/reviews/billing/design-1.md'), rec(bsha, 'APPROVE', []));
+    F.g(['add', '-A'], wb); F.g(['commit', '-qm', 'billing reviews'], wb);
+    F.g(['push', '-q', '-f', 'origin', 'plan/billing'], wb);
+    const other = F.run(F.old, ['check-pr', '--head-ref', 'plan/billing', '--sha', F.g(['rev-parse', 'HEAD'], wb), '--title', 'plan-billing: billing'], F.SUP);
+    assert.equal(other.status, 0, `another plan's check-pr: ${other.out}\n${other.err}`);
+    assert.doesNotMatch(other.out + other.err, /unreadable/, 'another plan');
+
+    // a re-plan of cards: its own passes, the history as it is
+    F.g(['checkout', '-q', '-B', 'plan/cards', 'origin/main'], wt);
+    F.ok(wt, ['feature', 'set', 'cards', '--json', JSON.stringify({ title: 'Cards, again' })], PL);
+    const again = commit('re-plan cards');
+    g(2, 'APPROVE', [], again);
+    d(2, 'APPROVE', [], again);
+    const replanned = commit('pass 2, approved');
+    const ok = gate(null);
+    assert.equal(ok.status, 0, `a re-plan: ${ok.said}`);
+    assert.doesNotMatch(ok.said, /unreadable/, 'a re-plan');
+    const pv = F.run(wt, ['validate'], PL);
+    assert.equal(pv.status, 0, `the re-planner's validate: ${pv.out}\n${pv.err}`);
+    // one that rewrites the history record is judged on it
+    write(path.join(wt, g1), major.replace('defect: a gap', 'defect: a gap, reworded'));
+    commit('reword the old record');
+    refused(gate(null), /feature cards: review project\/reviews\/cards\/graph-1\.md is unreadable: line \d+'s GC1 has the severity "Major"/, 'a re-plan that changes the record');
+    F.g(['reset', '-q', '--hard', replanned], wt);
+  } finally { F.done(); }
+});

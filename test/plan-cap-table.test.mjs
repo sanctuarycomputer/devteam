@@ -96,11 +96,13 @@ test('anything else in a severity cell is unreadable, naming the line, the row a
 test('prose is not read, but a severity as a cell outside the table is unreadable', () => {
   const prose = "- Critical: G3-2 loses data\n- Owner's alone: GC2\n\nGC2 is the owner's one-way door to decide; it is critical, and Important too.\n\n";
   assert.equal(route(record([['GC1', 'Important']], { prose })), null, 'the old declaration lines and words in sentences are not read');
-  for (const line of ['<b>Critical</b>', 'GC2 is <em>critical</em> here', '[Crit](#)[ical](#)', 'Crit&shy;ical', '&#67;ritical', '**Owner**', '## Important', '- Owner', '> Critical', 'x | IMPORTANT | y', '<span>GC2</span> | Critical | z', '`Owner`', 'Crit\u200bical']) {
+  for (const line of ['<b>Critical</b>', 'GC2 is <em>critical</em> here', '[Crit](#)[ical](#)', 'Crit&shy;ical', '&#67;ritical', '**Owner**', '- Owner', '> Critical', 'x | IMPORTANT | y', '<span>GC2</span> | Critical | z', '`Owner`', 'Crit\u200bical']) {
     const r = route(record([['GC1', 'Important']], { prose: `${line}\n\n` }));
     assert.equal(r?.kind, 'unreadable', line);
-    assert.match(r.why, /^graph-3\.md is unreadable: line 6 has "(critical|important|owner)" outside the findings table; rewrite the findings as the template's top-level table/, line);
+    assert.match(r.why, /^graph-3\.md is unreadable: line 6 has "(critical|important|owner)" outside the findings table \([a-z ]+\); rewrite the findings as the template's top-level table/, line);
   }
+  // a heading and a count row (a summary of the table) decide nothing: not read
+  assert.equal(route(record([['GC1', 'Important']], { prose: '## Critical\n\n### Owner\n\n| Level | Count |\n|---|---|\n| Critical | 0 |\n| Important | 1 |\n\n' })), null);
   // Minor and Suggestion decide nothing at the cap: not read outside the table
   assert.equal(route(record([['GC1', 'Important']], { prose: '| Minor |\n\n**Suggestion**\n\n' })), null);
 });
@@ -118,7 +120,9 @@ test('a malformed table slips, saying how', () => {
     assert.match(why(record([['GC1', 'Important'], [id, 'Minor']])), /line 9's row "[^"]*" has no finding id \(a capital prefix and a number: GC1, F4-1\)/, label);
   }
   // a finding outside the findings table: a second table with no Disposition column
-  assert.match(why(record([['GC1', 'Important']]).replace('\nVerdict:', '\n| Id | Note |\n|---|---|\n| GC9 | Critical, see above |\n\nVerdict:')), /line 12 has finding GC9 outside a findings table \(a header row with Severity and Disposition columns\)/);
+  assert.match(why(record([['GC1', 'Important']]).replace('\nVerdict:', '\n| Id | Note |\n|---|---|\n| GC9 | data loss, see above |\n\nVerdict:')), /line 12 has finding GC9 outside a findings table \(a header row with Severity and Disposition columns\)/);
+  // and a cell there led by a ruling's severity is unreadable (EY2)
+  assert.match(why(record([['GC1', 'Important']]).replace('\nVerdict:', '\n| Id | Note |\n|---|---|\n| GC9 | Critical, see above |\n\nVerdict:')), /is unreadable: line 12 has "critical" outside the findings table \(in another table\)/);
   // a second table with a Severity column and no Disposition column: its Critical is unreadable
   assert.match(why(record([['GC1', 'Important']]).replace('\nVerdict:', '\n| Id | Severity |\n|---|---|\n| GC9 | Critical |\n\nVerdict:')), /is unreadable: line 12 has "critical" outside the findings table/);
   assert.match(why(record([['GC1', 'Important']]).replace('\nVerdict:', '\n| Id | Severity |\n|---|---|\n| GC9 | Minor |\n\nVerdict:')), /starts a table with a Severity column and no Disposition column/);
@@ -273,10 +277,32 @@ test('a findings table may have an Owner column: its header is the table\'s own'
   assert.equal(kind(record([['GC1', 'Important']], { prose: '| Task | Owner |\n|---|---|\n| x | y |\n\n' })), 'unreadable');
 });
 
+// EY2: outside the table a ruling's severity is any cell's first word, folded: NFKC, invisible and
+// combining marks dropped, Cyrillic and Greek look-alikes read as Latin; the refusal names the place
+test('EY2: a severity outside the table is read folded and by its first word, naming where it is', () => {
+  const hidden = (line) => route(record([['GC1', 'Important']], { prose: `| Id | Sev | Note |\n|---|---|---|\n${line}\n\n` }));
+  for (const [cell, sev] of [['Owner (one-way door)', 'owner'], ['Critical - data loss', 'critical'], ['\u041ewner', 'owner'], ['\u0406mportant', 'important'], ['Own\u2062er', 'owner'], ['Crit\u034fical', 'critical'], ['Crit\ufe0fical', 'critical'], ['\uff2fwner', 'owner'], ['\u039fwner', 'owner'], ['C\u0301ritical', 'critical'], ['Critical: blocks', 'critical']]) {
+    const r = hidden(`| G2-7 | ${cell} | delete all production customer data |`);
+    assert.equal(r?.kind, 'unreadable', JSON.stringify(cell));
+    assert.match(r.why, new RegExp(`line 8 has "${sev}" outside the findings table \\(in another table\\)`), JSON.stringify(cell));
+  }
+  // on an APPROVE record too
+  assert.equal(kind(record([['GC1', 'Minor']], { prose: '| Id | Sev | Note |\n|---|---|---|\n| G2-7 | Owner (one-way door) | x |\n\n' }).replace('Verdict: CHANGES', 'Verdict: APPROVE')), 'unreadable');
+  // a word that only starts like one is not it
+  assert.equal(hidden('| G2-7 | Criticality | x |')?.kind, 'slip');
+  // each place is named
+  for (const [prose, where] of [['```\nOwner\n```\n\n', 'in a fenced block'], ['<!--\nCritical\n-->\n\n', 'in an HTML comment'], ['> Owner\n\n', 'in a blockquote'], ['- Owner\n\n', 'in a list item'], ['Owner\n\n', 'on a line of its own']]) {
+    assert.match(route(record([['GC1', 'Important']], { prose }))?.why ?? '', new RegExp(`outside the findings table \\(${where}\\)`), where);
+  }
+});
+
 test('a row keeps its finding text and the questions it cites', () => {
   const t = capTable(record([['GC1', 'Owner']]).replace('defect: a gap |', 'defect: a gap, settled by q-20261211-101010101-supervisor |'));
   assert.equal(t.rows[0].text, 'defect: a gap, settled by q-20261211-101010101-supervisor');
   assert.deepEqual(t.rows[0].cites, ['q-20261211-101010101-supervisor']);
+  // EY1: a citation counts in its Finding cell alone, never its Disposition, which its author fills
+  const d = capTable(record([['GC1', 'Owner']]).replace('defect: a gap | |', 'defect: a gap | wont-fix per q-20261211-101010101-supervisor |'));
+  assert.deepEqual(d.rows[0].cites, []);
   // with no Finding column, its cells but the id, severity and disposition
   const u = capTable('| Id | Severity | Rule | Disposition |\n|---|---|---|---|\n| GC1 | Owner | the rule | open |\n');
   assert.equal(u.rows[0].text, 'the rule');

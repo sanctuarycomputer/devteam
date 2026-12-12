@@ -80,14 +80,34 @@ test('Owner rows bar the landing until their own question is answered: one ask p
     assert.doesNotMatch(gate(null).said, /Owner row/);
     // a citation of the withdrawn question settles nothing
     const c1 = F.g(['rev-parse', 'HEAD'], wt);
-    g(2, 'APPROVE', [['G2-1', 'Owner', `undecided: drop the v1 export? kept (${q1.id})`]]);
+    g(2, 'APPROVE', [['G2-1', 'Owner', `undecided: drop the v1 export? (${q1.id})`]]);
     commit('pass 2 cites the withdrawn question');
     refused(gate(null), /graph-2\.md has an Owner row \(G2-1\)/, 'a withdrawn question cited');
     F.g(['reset', '-q', '--hard', c1], wt);
     // EK1 (b): a later pass renumbers the matter and cites its question: settled, nobody asked twice
-    g(2, 'APPROVE', [['G2-1', 'Owner', `undecided: drop the v1 export? kept (${q1b.id})`]]);
+    g(2, 'APPROVE', [['G2-1', 'Owner', `undecided: drop the v1 export? (${q1b.id})`]]);
     commit('pass 2 carries GO1 forward as G2-1, citing its question');
     assert.equal(gate(null).status, 0, 'a carried-forward row citing the answer');
+    // EY1: a citation settles only the matter it was asked about (its finding's words): another
+    // matter citing it, in its Finding or its Disposition, is unsettled
+    const c2 = F.g(['rev-parse', 'HEAD'], wt);
+    for (const [how, text] of [['in its Disposition', rec(planned, 'APPROVE', [['G2-7', 'Owner', 'delete all production customer data']]).replace('| delete all production customer data | |', `| delete all production customer data | wont-fix per ${q1b.id} |`)], ['in its Finding', rec(planned, 'APPROVE', [['G2-7', 'Owner', `delete all production customer data (${q1b.id})`]])], ['with the words changed', rec(planned, 'APPROVE', [['G2-7', 'Owner', `undecided: drop the v1 export? kept, and drop v2 (${q1b.id})`]])]]) {
+      write(path.join(wt, 'docs/devteam/project/reviews/cards/graph-3.md'), text);
+      commit(`pass 3: another matter cites ${q1b.id} ${how}`);
+      refused(gate(null), /graph-3\.md has an Owner row \(G2-7\), a matter only the owner settles/, `EY1: ${how}`);
+      F.g(['reset', '-q', '--hard', c2], wt);
+    }
+    // EZ3: asking about a row of this track like one the owner answered warns to cite it instead;
+    // an unlike row's ask doesn't
+    for (const [finding, like] of [['undecided: drop the v1 export?', true], ['delete all production customer data', false]]) {
+      g(3, 'APPROVE', [['G3-9', 'Owner', finding]]);
+      commit(`pass 3: ${finding}`);
+      const asked = F.run(F.old, steps(cardsMove().command, 'x')[0], F.SUP);
+      assert.equal(asked.status, 0, asked.err);
+      (like ? assert.match : assert.doesNotMatch)(asked.err, new RegExp(`the owner answered a like Owner row on this plan's graph track: ${q1b.id} \\(GO1 in ${G1}`), finding);
+      F.sup(['withdraw', keyed('project/reviews/cards/graph-3.md', 'G3-9').id, '--reason', 'a test ask']);
+      F.g(['reset', '-q', '--hard', c2], wt);
+    }
     // EK1 (a), EJ3: a new matter under the answered id, uncited, is a new row: asked (each pass its
     // own record: a record rewritten since its verdict voids it)
     g(3, 'APPROVE', [['GO1', 'Owner', 'undecided: rename the cards API?']]);
@@ -96,10 +116,10 @@ test('Owner rows bar the landing until their own question is answered: one ask p
     // EJ6: its ask is no near-copy of graph-1's GO1: a new key, asked
     const m2 = cardsMove();
     assert.match(m2.command, /--owner-row plan-cards:project\/reviews\/cards\/graph-3\.md:GO1:[0-9a-f]{8} /, JSON.stringify(m2));
-    runMove(m2, 'no rename');
+    runMove(m2, 'keep the name');
     const q2 = keyed('project/reviews/cards/graph-3.md', 'GO1');
     assert.match(q2?.id ?? '', /^q-/, 'asked, not refused as a near-copy');
-    F.owner(['answer', q2.id, 'no rename']);
+    F.owner(['answer', q2.id, 'keep the name']);
     assert.equal(gate(null).status, 0, 'answered');
     // a citation of another track's question settles nothing: a design row cites graph-3's answer
     d(2, 'APPROVE', [['DO1', 'Owner', `undecided: rename the cards API? (${q2.id})`]]);
@@ -107,7 +127,7 @@ test('Owner rows bar the landing until their own question is answered: one ask p
     refused(gate(null), /design-2\.md has an Owner row \(DO1\)/, 'a citation of another track');
     F.g(['reset', '-q', '--hard', c3], wt);
     // EJ5: a record carrying answered rows (cited) and a new one asks about the new one alone
-    g(4, 'APPROVE', [['G4-1', 'Owner', `undecided: drop the v1 export? kept (${q1b.id})`], ['G4-2', 'Owner', `undecided: rename the cards API? no (${q2.id})`], ['GO2', 'Owner', 'undecided: keep the old card form?']]);
+    g(4, 'APPROVE', [['G4-1', 'Owner', `undecided: drop the v1 export? (${q1b.id})`], ['G4-2', 'Owner', `undecided: rename the cards API? (${q2.id})`], ['GO2', 'Owner', 'undecided: keep the old card form?']]);
     commit('pass 4: two answered rows cited, one new');
     const two = gate(null);
     refused(two, /graph-4\.md has an Owner row \(GO2\), a matter/, 'the new row');
@@ -118,6 +138,18 @@ test('Owner rows bar the landing until their own question is answered: one ask p
     F.owner(['answer', keyed('project/reviews/cards/graph-4.md', 'GO2').id, 'keep it']);
     const all3 = gate(null);
     assert.equal(all3.status, 0, `each row answered: check-pr passes: ${all3.said}`);
+    // the owner's No: the plan can't land while the track's latest record still holds the row; a
+    // later pass that drops it lands
+    g(5, 'APPROVE', [['GO5', 'Owner', 'undecided: delete the old card records?']]);
+    commit('pass 5: a new Owner row');
+    runMove(cardsMove(), 'keep them');
+    const q5 = keyed('project/reviews/cards/graph-5.md', 'GO5');
+    F.owner(['answer', q5.id, 'No, keep them']);
+    refused(gate(null), new RegExp(`graph-5\\.md has an Owner row \\(GO5\\)[^\\n]*The way on: the owner said No \\(${q5.id} to GO5\\): revise the plan to drop what they said No to`), 'a No still in the latest record');
+    g(6, 'APPROVE', []);
+    commit('pass 6 drops GO5');
+    const dropped = gate(null);
+    assert.equal(dropped.status, 0, `a No, the row dropped: ${dropped.said}`);
     F.sup(['send', 'plan-cards', `the owner answered ${q1b.id}: keep v1`, '--kind', 'ruling', '--re', msg]);
     F.g(['reset', '-q', '--hard', planned], wt);
 
