@@ -9525,6 +9525,62 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
   if (approvers.size < need) fails.push(`needs ${need} final APPROVE review(s) at this head from different named reviewers; found ${approvers.size}`);
   for (const r of reviews) for (const f of r.findings) if (blocking(f.severity) && !disposed(f.disposition)) fails.push(`${r.file} ${f.id} (${f.severity}) has no disposition${f.disposition ? ` ("${f.disposition.slice(0, 40)}" isn't one)` : ''}: the author starts its Disposition cell with fixed, wont-fix <reason> or wrong <reason>`);
   if (finals) return fails;
+  // kit-1606: every build task of the plan has an approving task review (worker.md §4), the latest
+  // pass of reviews/task-<n>.md (task-<n>-<pass>.md) saying APPROVE with a named reviewer. A build
+  // task is a "Task N" heading whose Files names a path that overlaps the ticket's touches (a name
+  // with no folder, by the touch's file name); a records-only or "none changed" task is not one.
+  // Files is a "- Files:" bullet with the lines nested under it, or a bare "**Files:**" line with the
+  // list right after it (writing-plans' "- Create:"/"- Modify:"); either may carry a parenthetical
+  // before its colon ("- Files (all in touches):"). A lighter ticket in a review-depth
+  // trial the owner said yes to skips task reviews (quality.md §3): the supervisor's mark, an
+  // improvement-trial act naming the ticket alone and that trial, neither corrected, as
+  // reviewDepthNeedsYes lets one be written. On a forge's check the mark may be in a log that hasn't
+  // landed: a warning there.
+  const planText = read('plan.md');
+  if (planText !== null) {
+    const pl = planText.split('\n');
+    const tasks = new Map();
+    pl.forEach((l, i) => {
+      const m = l.trim().match(/^(#{2,4})\s+Task\s+(\d+)\b/i);
+      if (!m || tasks.has(m[2])) return;
+      const body = [];
+      for (const x of pl.slice(i + 1)) { const h = x.trim().match(/^(#{1,6})\s/); if (h && h[1].length <= m[1].length) break; body.push(x); }
+      tasks.set(m[2], body);
+    });
+    const indent = (l) => l.match(/^\s*/)[0].replace(/\t/g, '    ').length;
+    const filesOf = (body) => {
+      const k = body.findIndex((l) => /^\s*(?:[-*+]\s+)?(?:\*\*|__)?Files\b(?:\s*\([^)\n]*\))?(?:\*\*|__)?\s*:/i.test(l));
+      if (k < 0) return [];
+      const item = (x) => /^\s*[-*+]\s/.test(x);
+      const bullet = item(body[k]);
+      const out = [body[k]];
+      // a bullet: the lines nested under it, blank lines included; a bare line: the list after it, to its first blank or other line
+      for (const x of body.slice(k + 1)) { if (bullet ? x.trim() && indent(x) <= indent(body[k]) : !item(x) && !(x.trim() && indent(x) > indent(body[k]))) break; out.push(x); }
+      const text = out.join('\n');
+      const spans = [...text.matchAll(/`([^`\n]+)`/g)].map((s) => s[1]);
+      const bare = text.replace(/`[^`\n]*`/g, ' ').split(/\s+/).filter((w) => w.includes('/'));
+      return [...spans, ...bare].map((w) => w.trim().replace(/^\.\//, '').replace(/[,.;:)]+$/, '').replace(/#.*$/, '')).filter((w) => w && !/\s/.test(w) && !/^[$~]/.test(w));
+    };
+    const base = (p) => p.slice(p.lastIndexOf('/') + 1);
+    // a name with no folder is held to the touch's file name, never to a bare * or ** (lib/** names no file)
+    const touched = (tok) => (t.touches ?? []).some((e) => { const p = trimSlash(touchPath(e)); const b = base(p); return tok.includes('/') ? globsOverlap(p, trimSlash(tok)) : /^\*+$/.test(b) ? false : hasWild(b) ? pathMatches(b, tok) : b === tok; });
+    const build = [...tasks].filter(([, body]) => filesOf(body).some(touched)).map(([n]) => n);
+    // by pass, and within a pass by its letter: task-2b.md comes after task-2.md
+    const latestTask = (n) => reviews.map((r) => ({ r, m: r.file.match(/^task-(\d+)(?:-(\d+))?([a-z]?)\.md$/) })).filter((x) => x.m && x.m[1] === n).sort((a, b) => (Number(b.m[2] ?? 1) - Number(a.m[2] ?? 1)) || b.m[3].localeCompare(a.m[3]))[0]?.r ?? null;
+    const gaps = build.map((n) => {
+      const r = latestTask(n);
+      const why = !r ? `reviews/task-${n}.md is missing` : r.verdict === 'CHANGES' ? `its latest, ${r.file}, says CHANGES` : r.verdict !== 'APPROVE' ? `its latest, ${r.file}, has no verdict line` : !r.reviewer ? `its latest, ${r.file}, has no "- Reviewer:" line` : null;
+      return why && `plan Task ${n} has no approving task review: ${why}; every build task (one whose Files name a path the ticket touches) gets one (worker.md §4), unless the supervisor marked this ticket a lighter one in a review-depth trial the owner said yes to (quality.md §3)`;
+    }).filter(Boolean);
+    if (gaps.length) {
+      const depthYes = (qid) => { const q = logGet(qid ?? ''); if (q?.type !== 'question' || !REVIEW_DEPTH.test(String(q.question ?? ''))) return false; const v = questionView(q); return v.status === 'answered' && !!v.matched; };
+      const trialOf = (o) => (o?.class !== 'improvement-trial' || correctionOf(o) ? null : o.type === 'decision' ? o : o.type === 'act' ? (o.decision ? trialOf(logGet(o.decision)) : o) : null);
+      const yesTrial = (o) => { const tr = trialOf(o); return !!tr && depthYes(tr.approved_by) && (REVIEW_DEPTH.test(String(tr.what ?? '')) || REVIEW_DEPTH.test(String(o.what ?? ''))); };
+      const widens = /\b(every|all|standing|keep|keeps|kept|extend|extends|widen|widens|permanent|for good)\b/i;
+      const lighter = logObjects('act').some((a) => a.class === 'improvement-trial' && !a.approved_by && (a.refs ?? []).includes(id) && (a.refs ?? []).filter((r) => tickets().has(r)).length === 1 && REVIEW_DEPTH.test(String(a.what ?? '')) && !widens.test(String(a.what ?? '')) && !correctionOf(a) && (a.refs ?? []).some((r) => r !== id && yesTrial(logGet(r))));
+      if (!lighter) for (const f of gaps) { if (forge) warn(`${f} (on a forge's CI the lighter ticket's mark may be in a log that hasn't landed yet: merge checks it)`); else fails.push(f); }
+    }
+  }
   // a row whose cell count differs from its header reads fine here, but not to a reviewer, and dispose
   // refuses it: say how to fix its shape, then fill it
   for (const r of reviews) for (const f of r.findings) if (f.cells) warn(`${r.file} ${f.id}: its row has ${f.cells} cells and the header ${f.width}, so dispose refuses it: ${f.cells > f.width ? 'a "|" inside a cell (a code span too) splits it; escape each as "\\|" (or remove a stray cell)' : 'a cell is missing (an empty Disposition is a cell too, "| |"); add it'}, then fill its Disposition with devteam.mjs dispose ${'<ticket>'} ${r.file} ${f.id} "fixed"`);
