@@ -1,0 +1,55 @@
+{
+ "about": "the supervisor's first turn is its pickup: with it, as with any session",
+ "thread": "t-20261211-100113000-owner",
+ "view": {
+  "waiting": "session",
+  "with": "supervisor",
+  "handed": {
+   "to": "supervisor",
+   "at": "2026-12-11T10:10:13.000Z"
+  },
+  "pickup": {
+   "by": "supervisor",
+   "at": "2026-12-11T10:11:13.000Z"
+  }
+ },
+ "pins": [
+  {
+   "n": 1,
+   "state": "with",
+   "handed": {
+    "to": "supervisor",
+    "at": "2026-12-11T10:10:13.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  },
+  {
+   "n": 2,
+   "state": "with",
+   "handed": {
+    "to": "supervisor",
+    "at": "2026-12-11T10:10:13.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  },
+  {
+   "n": 3,
+   "state": "with",
+   "handed": {
+    "to": "supervisor",
+    "at": "2026-12-11T10:10:13.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  }
+ ],
+ "legacy": [],
+ "counts": {
+  "you": 0,
+  "waiting": 0,
+  "ready": 0,
+  "with": 1
+ }
+}

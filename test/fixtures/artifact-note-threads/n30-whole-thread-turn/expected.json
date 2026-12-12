@@ -1,0 +1,57 @@
+{
+ "about": "an owner turn about the whole thread (no spot, no on) after pin 2's mark is no pin's last word: pin 2 stays to check, pins 1 and 3 with the responder",
+ "thread": "t-20261211-100130000-owner",
+ "view": {
+  "waiting": "owner",
+  "with": null,
+  "handed": {
+   "to": "responder",
+   "at": "2026-12-11T10:10:30.000Z"
+  },
+  "pickup": {
+   "by": "responder",
+   "at": "2026-12-11T10:11:30.000Z"
+  }
+ },
+ "pins": [
+  {
+   "n": 1,
+   "state": "with",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:30.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  },
+  {
+   "n": 2,
+   "state": "to check",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:30.000Z"
+   },
+   "addressed": {
+    "by": "responder",
+    "at": "2026-12-11T10:12:30.000Z"
+   },
+   "unready": null
+  },
+  {
+   "n": 3,
+   "state": "with",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:30.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  }
+ ],
+ "legacy": [],
+ "counts": {
+  "you": 0,
+  "waiting": 0,
+  "ready": 1
+ }
+}

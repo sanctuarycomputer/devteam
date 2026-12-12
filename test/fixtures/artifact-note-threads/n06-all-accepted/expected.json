@@ -1,0 +1,51 @@
+{
+ "about": "accepts on pin 2, then 1 and 3: every pin resolved, the thread still open (the owner's to resolve)",
+ "thread": "t-20261211-100106000-owner",
+ "view": {
+  "waiting": "owner",
+  "with": null,
+  "handed": null,
+  "pickup": {
+   "by": "responder",
+   "at": "2026-12-11T10:11:06.000Z"
+  }
+ },
+ "pins": [
+  {
+   "n": 1,
+   "state": "resolved",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:06.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  },
+  {
+   "n": 2,
+   "state": "resolved",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:06.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  },
+  {
+   "n": 3,
+   "state": "resolved",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:06.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  }
+ ],
+ "legacy": [],
+ "counts": {
+  "you": 1,
+  "waiting": 0,
+  "ready": 0
+ }
+}
