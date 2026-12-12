@@ -522,6 +522,48 @@ test('org-access A2: the gateway\'s and devteam.mjs\'s claim-link rules are one,
   assert.deepEqual(t.turns.map((x) => [x.text, x.signed]), [[body.text.trim(), true]], 'kept word for word, signed');
 });
 
+// kit-1532: the hand-written spellings a browser still routes to /auth/claim (a backslash for a slash,
+// a '.' or %2e segment between auth and claim, %5C) lose the token as the link handed out does; text
+// that only looks like one is kept. The rule is one line in both copies (the test above).
+test('org-access A2: a claim link spelled with backslashes or dot segments loses its token too', () => {
+  const tok = u(crypto.randomBytes(32));
+  const spellings = [
+    `https://box.example.com/auth/./claim#${tok}`, `https://box.example.com/auth/%2e/claim#${tok}`, `https://box.example.com/./auth/%2E/./claim?x=1#${tok}`,
+    `https://box.example.com\\auth\\claim#${tok}`, `https://box.example.com/auth\\claim#${tok}`, `https://box.example.com/auth\\.\\claim#${tok}`,
+    `https%3A%2F%2Fbox.example.com%2Fauth%5Cclaim%23${tok}`, `https%3A%2F%2Fbox.example.com%2Fauth%2F%2e%2Fclaim%23${tok}`,
+  ];
+  for (const s of spellings) {
+    const r = G.redactClaimLinks(`open ${s} to join`);
+    assert.ok(!r.includes(tok), `the token goes: ${s.replace(tok, '<token>')}`);
+    assert.equal(G.redactClaimLinks(r), r, `idempotent: ${s.replace(tok, '<token>')}`);
+  }
+  for (const s of ['/auth/claims#x1', '/auth/../claim#x1', '/auth/x/claim#x1', 'auth/claim#x1', '/auth/claim#…']) assert.equal(G.redactClaimLinks(s), s, `kept: ${s}`);
+});
+
+// kit-1532: the widened rule has no repeat before auth, so a long run of dot segments (or of
+// slashes) is read in one pass; a repeat before auth (\/(?:\.\/)*auth…) takes minutes on the first.
+test('org-access A2: the claim-link rule reads 200,000 characters of dot segments in under 2 s', () => {
+  for (const evil of ['/auth' + '/.'.repeat(100000), '/.'.repeat(100000) + 'x', '\\'.repeat(200000), '/auth/./././.' + '/%2e'.repeat(50000)]) {
+    const t0 = Date.now();
+    G.redactClaimLinks(evil);
+    assert.ok(Date.now() - t0 < 2000, `${evil.slice(0, 16)}…: ${Date.now() - t0} ms`);
+  }
+});
+
+// kit-1532 final-1 F1: each claim path starts a scan of its query, so the query is capped (2,048
+// characters); 200,000 characters of claim paths, each with a query and no fragment, take under a
+// second capped and about 20 s with the query uncapped.
+test('org-access A2: the claim-link rule reads 200,000 characters of claim paths with queries in under 5 s', () => {
+  for (const unit of ['/auth/claim?', '\\auth\\claim?', '/auth/./claim?']) {
+    const evil = unit.repeat(Math.ceil(200000 / unit.length)).slice(0, 200000);
+    const t0 = Date.now();
+    G.redactClaimLinks(evil);
+    assert.ok(Date.now() - t0 < 5000, `${unit} × ${Math.ceil(200000 / unit.length)}: ${Date.now() - t0} ms`);
+  }
+  const tok = u(crypto.randomBytes(32));
+  assert.ok(!G.redactClaimLinks(`/auth/claim?${'q'.repeat(2048)}#${tok}`).includes(tok), 'a 2,048-character query is covered');
+});
+
 test('org-access A2: an older gateway\'s raw press leaves no token in threads.jsonl, proof included', async () => {
   const tok = u(crypto.randomBytes(32));
   const M = machine({ box: true, starts: false });
