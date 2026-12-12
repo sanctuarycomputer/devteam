@@ -2835,7 +2835,7 @@ exit 0
       "key": "answer_carry_since",
       "group": "Questions and findings",
       "name": "Answers carried out from",
-      "description": "the day (YYYY-MM-DD) from which your answer that approves something stays the supervisor's move until it is carried out",
+      "description": "the day (YYYY-MM-DD, the kit's own or earlier) from which your answer that approves something stays the supervisor's move until carried out",
       "shown": "value",
       "value": "2026-12-09",
       "set": false,
