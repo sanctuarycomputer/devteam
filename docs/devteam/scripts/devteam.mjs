@@ -54369,6 +54369,38 @@ function sensorProblems(s) {
   }
   return errors;
 }
+// series@1 (kit-1332). A series ref names one series of numbers the loop can read: sensor:<sensor>/<metric>
+// (the metric samples a probe or stream wrote: <sensor> a sensor's name, which holds no '/', <metric> a
+// probe's metric name; the first '/' splits them), or record:<type>/<aggregate>, kept for typed records
+// and refused until they come. The pattern is the schema's (an observation's concerns items), so the
+// kit and log-check never read a ref differently. At most 7 + 64 + 1 + 100 characters.
+const SERIES_REF = new RegExp(SCHEMA.$defs.types.observation.properties.concerns.items.pattern);
+// watch-rule@1 (kit-1332): the rules a project declares on a probe or stream sensor's metrics
+// (settings.sensors.<name>.watch, { "<rule name>": { metric, rule, … } }), as data. common: the fields
+// every rule takes; rules: each rule's own, with its defaults (a field left out is its default; a
+// rule's defaults change a common one's: severity 3 for budget, clear_hours 6 for change). A field is
+// { type, required?, default?, min?, max?, gt? (above, not at), values? (an enum) }; one_of: fields of
+// which at least one is given; needs: a field required when another is given (or has a value). A
+// counting rule (stale, runway's rate, budget per sample) says how its samples count: delta (each the
+// count since the run before) or total (a running total that resets at each UTC day). The kit holds
+// only these shapes and the arithmetic (watchEval, kit-1333); names, bounds and caps are the project's.
+const WATCH_RULE_SHAPE = (function freeze(o) { for (const v of Object.values(o)) if (typeof v === 'object' && v) freeze(v); return Object.freeze(o); })({
+  max_rules: 50,
+  common: {
+    metric: { type: 'metric', required: true },
+    severity: { type: 'int', min: 0, max: 4, default: 2 },
+    title: { type: 'text', max: 80 },
+    clear_hours: { type: 'number', min: 0, max: 168, default: 1 },
+  },
+  rules: {
+    threshold: { fields: { above: { type: 'number' }, below: { type: 'number' }, for: { type: 'int', min: 1, max: 1000, default: 1 } }, one_of: ['above', 'below'] },
+    change: { fields: { direction: { type: 'enum', values: ['up', 'down', 'any'], default: 'any' }, to: { type: 'number' } }, defaults: { clear_hours: 6 } },
+    stale: { fields: { counting: { type: 'enum', values: ['delta', 'total'], required: true }, window_days: { type: 'int', min: 1, max: 366, default: 28 }, p: { type: 'number', gt: 0, max: 0.5, default: 0.01 }, min_events: { type: 'int', min: 1, max: 100000, default: 3 } } },
+    baseline: { fields: { direction: { type: 'enum', values: ['up', 'down', 'both'], default: 'both' }, k: { type: 'number', gt: 0, max: 20, default: 3 }, window_days: { type: 'int', min: 1, max: 366, default: 14 }, min_samples: { type: 'int', min: 1, max: 100000, default: 48 }, counting: { type: 'enum', values: ['delta', 'total'] } } },
+    runway: { fields: { below_days: { type: 'number', gt: 0, max: 366, required: true }, rate_metric: { type: 'metric' }, counting: { type: 'enum', values: ['delta', 'total'] }, window_days: { type: 'int', min: 1, max: 366, default: 14 } }, needs: [{ field: 'counting', when: 'rate_metric' }] },
+    budget: { fields: { cap: { type: 'number', gt: 0, required: true }, period: { type: 'enum', values: ['day', 'week', 'month'], default: 'month' }, warn_at: { type: 'number', gt: 0, max: 1, default: 0.8 }, cumulative: { type: 'bool', default: true }, counting: { type: 'enum', values: ['delta', 'total'] } }, needs: [{ field: 'counting', when: 'cumulative', is: false }], defaults: { severity: 3 } },
+  },
+});
 // A sensor URL, or text that may hold one (a fetch error), as it may be shown or logged: no
 // userinfo and no query or fragment, whose values may be secrets whatever they are named.
 const sensorShown = (text) => redactUrl(text).replace(/\b(https?:\/\/[^\s?#]*)[?#][^\s'"<>)]*/gi, '$1?…');
