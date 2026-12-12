@@ -892,6 +892,12 @@
             "type": "boolean",
             "x-tip": "Whether this kept test run passed (exit 0 and its TAP says so)."
           },
+          "graph": {
+            "description": "For a gate that runs devteam.mjs validate: a hash of the ticket graph it read (home's main and each readable repo link's main, the ticket its D4 check was scoped to, and the folded tickets, features, goals, questions and merge-word acts), the same before and after the run. A fail then pass counts as flaky only at the same commit and the same graph; absent on such a gate's line means unknown, never a flip. Whether a line is such a gate's is read from its own repo's settings.",
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$",
+            "x-tip": "Which state of the ticket graph this graph check read."
+          },
           "preexisting": {
             "type": "boolean",
             "description": "A ratchet gate that failed here and at the merge base too: pre-existing debt, allowed; not counted in the gate's fail rate.",

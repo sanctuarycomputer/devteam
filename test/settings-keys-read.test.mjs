@@ -14,10 +14,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'devteam', 'scripts');
-// declared ahead of the code that reads it, each with the work that will: none may be added without one
-const NOT_YET_READ = {
-  telemetry_kinds: 'kit-1307 reads it (observation kinds demoted to telemetry); declared ahead of that ticket',
-};
+// declared ahead of the code that reads it, each with the work that will: none may be added without
+// one, and each leaves the list once the code reads it (kit-1307 read telemetry_kinds; empty now)
+const NOT_YET_READ = {};
 
 // a const's object literal, from its opening line to the next `};` at the start of a line
 const block = (src, start) => { const i = src.indexOf(start); assert.ok(i >= 0, `${start} in the kit`); const rest = src.slice(i); return rest.slice(0, rest.search(/^}\)?;/m) + 2); };
