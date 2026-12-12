@@ -1,6 +1,7 @@
 // Sensors you can trust (kit-1305), part 2: confirmed. An error answer (5xx, refused, DNS, TLS) confirms
 // itself; a hang or a wrong page is confirmed only when a corroborator its mark names, itself marked and
-// not stale, agrees in the same window: down, a failed sample that wasn't degraded, or a down line.
+// not stale, agrees in the same window with a failure that confirms itself: a confirmed down, a failed
+// sample of such a kind, or a confirmed down line (ruling d-20261212-154925281).
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -76,7 +77,7 @@ describe('sensor-trust.confirm', { concurrency: 4 }, () => {
     s.production_sensors = { w1: mark('w1', ['api1']), w2: mark('w2', ['api2']), w3: mark('w3', ['api3']), w4: mark('w4', ['api1']), api1: mark('api1'), api2: mark('api2'), api3: mark('api3') };
     const F = fixture('corroborated', s);
     fs.mkdirSync(F.dir('api1'), { recursive: true });
-    fs.writeFileSync(path.join(F.dir('api1'), 'state.json'), JSON.stringify({ state: 'down', since: new Date().toISOString(), fails: 0 }));
+    fs.writeFileSync(path.join(F.dir('api1'), 'state.json'), JSON.stringify({ state: 'down', since: new Date().toISOString(), fails: 0, confirmed: true }));
     for (const n of ['api2', 'api3']) await F.poll(n);
     assert.equal(F.state('api1').state, 'down', 'api1 is down');
     assert.equal(F.kinds('api1', 'down').length, 0, 'and wrote no line');
@@ -94,13 +95,14 @@ describe('sensor-trust.confirm', { concurrency: 4 }, () => {
   });
   test('salience T2: a sensor judges after every check of its poll is done, so a corroborator failing in the same poll counts', async () => {
     const nf = await server('same-404');
-    const hang = await server('same-hang');
+    const late = await server('same-late502');
     nf.set('notfound');
-    hang.set('hang');
-    // one poll of both: a's wrong page comes back at once, b hangs for two tries of 2 s (and the pause)
+    late.set('late502');
+    // one poll of both: a's wrong page comes back at once, b's 502 (a failure that confirms itself) only
+    // after 1.5 s a try, so it is written after a's check has ended
     const sensors = {
       a: { kind: 'http', url: nf.url, timeout_s: 2, down_after: 1 },
-      b: { kind: 'http', url: hang.url, timeout_s: 2, down_after: 3 },
+      b: { kind: 'http', url: late.url, timeout_s: 5, down_after: 3 },
     };
     const s = { sensors, salience: SALIENCE };
     const mark = (n, confirm) => ({ check: checkOf(s, n), ...(confirm ? { confirm_with: confirm } : {}) });
@@ -108,7 +110,7 @@ describe('sensor-trust.confirm', { concurrency: 4 }, () => {
     const F = fixture('same-poll', s);
     await F.poll(null);
     const b = F.samples('b').at(-1);
-    assert.equal(b.fail_kind, 'timeout', `b hung on a punctual round (${JSON.stringify(b)})`);
+    assert.equal(b.fail_kind, 'http-5xx', `b's late 502 (${JSON.stringify(b)})`);
     assert.notEqual(F.state('b').state, 'down', 'b is not down: one failure of three');
     const [d] = F.kinds('a', 'down');
     assert.ok(d, 'a: down');
@@ -213,5 +215,64 @@ describe('sensor-trust.confirm', { concurrency: 4 }, () => {
     assert.equal(pnx.proxied, true, 'proxied');
     assert.equal(pnx.fail_kind, 'dns', 'still dns');
     assert.equal(F.kinds('pnx', 'down')[0]?.confirmed, false, `through a proxy a DNS failure needs a corroborator (${JSON.stringify(F.kinds('pnx', 'down')[0])})`);
+  });
+
+  test('salience T2: two sensors failing for the same box-side cause never confirm each other: EAI_AGAIN, a proxied refused, an unconfirmed down or its line', async () => {
+    const closed = await freePort();
+    const url = `http://127.0.0.1:${closed}/up`;
+    const pair = (name) => {
+      const s = { sensors: { a: { kind: 'http', url, timeout_s: 2, down_after: 1 }, b: { kind: 'http', url, timeout_s: 2, down_after: 1 } }, salience: SALIENCE };
+      s.production_sensors = { a: { check: checkOf(s, 'a'), confirm_with: ['b'] }, b: { check: checkOf(s, 'b'), confirm_with: ['a'] } };
+      return fixture(name, s);
+    };
+    const pollAll = async (F, env) => { const r = await F.dt(['sensor', 'poll', '--json'], env); assert.equal(r.status, 0, `sensor poll: ${r.stderr}`); };
+    // one poll, both failing by EAI_AGAIN (the resolver of this box didn't answer): neither confirms the other
+    const A = pair('box-eai');
+    await pollAll(A, { DEVTEAM_TEST_SENSOR_ERROR_CODE: 'EAI_AGAIN' });
+    // one poll, both through a proxy that is down (a refused connection to the proxy)
+    const P = pair('box-proxy');
+    await pollAll(P, { NODE_USE_ENV_PROXY: '1', HTTP_PROXY: `http://127.0.0.1:${closed}` });
+    for (const [F, why] of [[A, 'EAI_AGAIN on both'], [P, 'both refused through the same proxy']]) {
+      for (const n of ['a', 'b']) {
+        const [d] = F.kinds(n, 'down');
+        assert.ok(d, `${why}: ${n} is down`);
+        assert.equal(d.confirmed, false, `${why}: ${n}'s down stays unconfirmed (${JSON.stringify(d)}; ${JSON.stringify(F.samples(n).at(-1))})`);
+      }
+    }
+    assert.equal(P.samples('a').at(-1).proxied, true, 'a went through the proxy');
+    // a corroborator whose down is itself unconfirmed: (a) by its saved state, (c) by its line alone
+    const hang = await server('box-hang');
+    hang.set('hang');
+    const h = { kind: 'http', url: hang.url, timeout_s: 1, down_after: 1 };
+    const s = { sensors: { w1: { ...h }, w2: { ...h }, u1: { ...h }, u2: { ...h } }, salience: SALIENCE };
+    s.production_sensors = { w1: { check: checkOf(s, 'w1'), confirm_with: ['u1'] }, w2: { check: checkOf(s, 'w2'), confirm_with: ['u2'] }, u1: { check: checkOf(s, 'u1') }, u2: { check: checkOf(s, 'u2') } };
+    const U = fixture('box-unconfirmed', s);
+    fs.mkdirSync(U.dir('u1'), { recursive: true });
+    fs.writeFileSync(path.join(U.dir('u1'), 'state.json'), JSON.stringify({ state: 'down', since: new Date().toISOString(), fails: 1, confirmed: false }));
+    await U.poll('u2');
+    assert.equal(U.kinds('u2', 'down')[0]?.confirmed, false, 'u2 wrote an unconfirmed down');
+    fs.rmSync(U.dir('u2'), { recursive: true, force: true });
+    for (const n of ['w1', 'w2']) await U.poll(n);
+    for (const [n, why] of [['w1', 'its corroborator\'s saved down is unconfirmed'], ['w2', 'its corroborator\'s only line is an unconfirmed down']]) {
+      const [d] = U.kinds(n, 'down');
+      assert.ok(d, `${n}: down`);
+      assert.equal(d.confirmed, false, `${n}: unconfirmed: ${why} (${JSON.stringify(d)})`);
+    }
+  });
+  test('salience T2: through a proxy a TLS failure needs a corroborator; without one it confirms itself', async () => {
+    const closed = await freePort();
+    const url = `http://127.0.0.1:${closed}/up`;
+    const F = fixture('tls', { sensors: { tls: { kind: 'http', url, timeout_s: 2, down_after: 1 }, ptls: { kind: 'http', url, timeout_s: 2, down_after: 1 } }, salience: SALIENCE });
+    const poll = async (n, env) => { const r = await F.dt(['sensor', 'poll', '--name', n, '--json'], env); assert.equal(r.status, 0, `sensor poll ${n}: ${r.stderr}`); };
+    await poll('tls', { DEVTEAM_TEST_SENSOR_ERROR_CODE: 'CERT_HAS_EXPIRED' });
+    // through a proxy, the certificate may be the proxy's own (expired, or an intercepting proxy's)
+    await poll('ptls', { DEVTEAM_TEST_SENSOR_ERROR_CODE: 'CERT_HAS_EXPIRED', NODE_USE_ENV_PROXY: '1', HTTP_PROXY: `http://127.0.0.1:${closed}` });
+    const tls = F.samples('tls').at(-1);
+    assert.equal(tls.fail_kind, 'tls', `an expired certificate is tls (${JSON.stringify(tls)})`);
+    assert.equal(F.kinds('tls', 'down')[0]?.confirmed, true, 'without a proxy it confirms itself');
+    const ptls = F.samples('ptls').at(-1);
+    assert.equal(ptls.proxied, true, 'proxied');
+    assert.equal(ptls.fail_kind, 'tls', 'still tls');
+    assert.equal(F.kinds('ptls', 'down')[0]?.confirmed, false, `through a proxy a TLS failure needs a corroborator (${JSON.stringify(F.kinds('ptls', 'down')[0])})`);
   });
 });

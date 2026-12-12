@@ -47,6 +47,7 @@ const s = http.createServer((req, res) => {
   if (m === 'err504') { res.writeHead(504); return res.end('gateway timeout'); }
   if (m === 'hang') return;
   if (m === 'slow') { setTimeout(() => { res.writeHead(200); res.end('ok'); }, 300); return; }
+  if (m === 'late502') { setTimeout(() => { res.writeHead(502); res.end('bad gateway'); }, 1500); return; }
   if (m === 'hang-once' && !fs.existsSync(${JSON.stringify(hung)})) { fs.writeFileSync(${JSON.stringify(hung)}, ''); return; }
   res.writeHead(200); res.end('ok'); });
 s.listen(0, '127.0.0.1', () => { fs.writeFileSync(${JSON.stringify(`${up}.tmp`)}, String(s.address().port)); fs.renameSync(${JSON.stringify(`${up}.tmp`)}, ${JSON.stringify(up)}); });`);

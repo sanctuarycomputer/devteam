@@ -170,7 +170,7 @@ describe('sensor-trust', { concurrency: 4 }, () => {
     s.production_sensors = { web: { check: checkOf(s, 'web'), confirm_with: ['b'] }, b: { check: checkOf(s, 'b') }, w2: { check: checkOf(s, 'w2'), confirm_with: ['web'] } };
     const F = fixture('bound', s);
     fs.mkdirSync(F.dir('b'), { recursive: true });
-    fs.writeFileSync(path.join(F.dir('b'), 'state.json'), JSON.stringify({ state: 'down', since: new Date(Date.now() - 60000).toISOString(), fails: 1 }));
+    fs.writeFileSync(path.join(F.dir('b'), 'state.json'), JSON.stringify({ state: 'down', since: new Date(Date.now() - 60000).toISOString(), fails: 1, confirmed: true }));
     await F.poll('web', { stall: STALL });
     assert.equal(F.samples('web').at(-1).fail_kind, 'degraded', 'a starved timeout is degraded');
     assert.equal(F.kinds('web', 'down').length, 0, 'under 30 minutes of degraded rounds: neutral, no down');
@@ -178,7 +178,15 @@ describe('sensor-trust', { concurrency: 4 }, () => {
     assert.ok(since && !Number.isNaN(Date.parse(since)), `the state keeps when the degraded rounds began (${JSON.stringify(F.state('web'))})`);
     // the rounds began 31 minutes ago (the state's own clock, rewritten: no real wait)
     const file = path.join(F.dir('web'), 'state.json');
-    fs.writeFileSync(file, JSON.stringify({ ...F.state('web'), degraded_since: new Date(Date.now() - 31 * 60000).toISOString() }));
+    const rewritten = new Date(Date.now() - 31 * 60000).toISOString();
+    fs.writeFileSync(file, JSON.stringify({ ...F.state('web'), degraded_since: rewritten }));
+    // a degraded slow answer first: neutral, and it keeps the streak (final-2b F2)
+    S.set('slow');
+    await F.poll('web', { stall: STALL });
+    assert.equal(F.samples('web').at(-1).fail_kind, 'degraded', 'a starved slow answer is degraded');
+    assert.equal(F.state('web').degraded_since, rewritten, 'a degraded slow answer keeps degraded_since');
+    assert.equal(F.kinds('web', 'down').length, 0, 'and writes no down');
+    S.set('hang');
     await F.poll('web', { stall: STALL });
     const downs = F.kinds('web', 'down');
     assert.equal(downs.length, 1, `30 minutes of degraded rounds: the timeout counts, down_after 1 writes a down (${JSON.stringify(F.state('web'))})`);
@@ -198,6 +206,16 @@ describe('sensor-trust', { concurrency: 4 }, () => {
     S.set('ok');
     await F.poll('web');
     assert.equal(F.state('web').degraded_since ?? null, null, 'a punctual round clears degraded_since');
+    // a gap in polling over three intervals (wait stopped, the box asleep) restarts the streak (final-2 F2):
+    // a new streak, then its start and the last round both 31 minutes back, as if no round ran since
+    S.set('hang');
+    await F.poll('web', { stall: STALL });
+    assert.ok(F.state('web').degraded_since, 'a new degraded streak');
+    const back = new Date(Date.now() - 31 * 60000).toISOString();
+    fs.writeFileSync(file, JSON.stringify({ ...F.state('web'), degraded_since: back, last_at: back, last: { ...F.state('web').last, at: back } }));
+    await F.poll('web', { stall: STALL });
+    assert.equal(F.kinds('web', 'down').length, 1, `after a gap no down: the streak restarted (${JSON.stringify(F.state('web'))})`);
+    assert.ok(Date.parse(F.state('web').degraded_since) > Date.parse(back), 'degraded_since starts again at this round');
   });
   test('salience T1: 502, degraded, 502 with down_after 2 is a down, and a degraded round inside a down does not end it', async () => {
     const S = await server('seq');
