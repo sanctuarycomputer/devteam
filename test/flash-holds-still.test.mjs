@@ -54,7 +54,9 @@ const SAMPLE = (sels, shown = 'true', ms = 900) => `(() => {
     const shown = (${shown});
     if (shown && !window.__ref) { const e = document.querySelector(sels[0]); const r = e && e.getBoundingClientRect(); window.__ref = { t: Math.round(performance.now() - t0), x: r ? r.left + r.width / 2 : 0, y: r ? r.top + r.height / 2 : 0, at }; }
     if (window.__ref) window.__frames.push({ t: Math.round(performance.now() - t0), at });
-    if (performance.now() - t0 < ${ms} + (window.__ref ? window.__ref.t : 2000)) requestAnimationFrame(f);
+    // ms after the reference, and at least 6 frames after it however slow the frames come (a loaded box), within 15 s
+    const dt = performance.now() - t0;
+    if (dt < ${ms} + (window.__ref ? window.__ref.t : 2000) || (window.__ref && window.__frames.length < 6 && dt < 15000)) requestAnimationFrame(f);
     else window.__sampled = true;
   };
   window.__sampled = false;
