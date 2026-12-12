@@ -40063,8 +40063,7 @@ const HEALTH_REASON_WORD = healthWord('one lowercase word, a reason');
 const HEALTH_USE = { n: HEALTH_COUNT, cpu: HEALTH_AMOUNT, rss: HEALTH_COUNT };
 const HEALTH_ROOM_POINT = healthObject({ at: HEALTH_TIME, room: HEALTH_AMOUNT });
 const HEALTH_TOKENS = healthTokens(60, { may: { per_hour: HEALTH_AMOUNT } });
-// headroom.max_workers and the samples' worker fields (kit max-workers), apart from BOX_HEALTH_SHAPE: in the
-// split tree that one moves into init() (it reads box-memory's constants as it loads) and these need not
+// headroom.max_workers and the samples' worker fields (kit max-workers)
 const HEALTH_POOL_SAMPLE = { workers: HEALTH_COUNT, max: HEALTH_COUNT, next: HEALTH_COUNT };
 const HEALTH_MAX_WORKERS = healthObject({ now: HEALTH_COUNT }, {
   most: HEALTH_COUNT, most_at_least: HEALTH_TRUE, binds: healthOneOf('memory', 'cpu', 'claude', 'disk'), memory: HEALTH_COUNT, cpu: HEALTH_COUNT, claude: HEALTH_COUNT,
@@ -40087,7 +40086,8 @@ const BOX_HEALTH_SHAPE = healthObject({
     }),
     memory: healthObject({}, {
       used: HEALTH_COUNT, max: HEALTH_COUNT, available: HEALTH_COUNT,
-      ceiling: healthNumber(MEMORY_CEILING_MIN, MEMORY_CEILING_MAX, `a number from ${MEMORY_CEILING_MIN} to ${MEMORY_CEILING_MAX}`),
+      // read as it checks, not as it loads: so in the split tree this shape stays in its module, not init() (kit max-workers)
+      ceiling: (v, p) => healthNumber(MEMORY_CEILING_MIN, MEMORY_CEILING_MAX, `a number from ${MEMORY_CEILING_MIN} to ${MEMORY_CEILING_MAX}`)(v, p),
       swap_used: HEALTH_COUNT, swap_max: HEALTH_COUNT, some60: HEALTH_PERCENT,
     }),
     disks: healthList(healthObject({ free: HEALTH_COUNT, total: HEALTH_COUNT }, { inodes_free: HEALTH_COUNT, inodes: HEALTH_COUNT, bytes_per_hour: HEALTH_SIGNED })),
