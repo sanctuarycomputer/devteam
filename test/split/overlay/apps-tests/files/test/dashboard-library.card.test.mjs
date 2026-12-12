@@ -217,7 +217,7 @@ test('a refused Forget says why (box)', { ...CHROME, timeout: 300000 }, async (t
   await soon(`${FG}?.includes('no')`, 'the refusal, as the Not saved flash');
   assert.equal(await p.ev(FG), 'Not saved: no');
   // (kit-1483: the app has no kit-733 library:<slug> flash, so the refusal's bar is the page zone's own, not in a summary bar)
-  assert.equal(await p.ev(`document.querySelectorAll('#flashes [data-key="press:pub:${ids.notLive}"]').length`), 1, 'its bar on the page');
+  assert.equal(await p.ev(`document.querySelectorAll('#flashes .flash[data-key="press:pub:${ids.notLive}"]').length`), 1, 'its bar on the page');
   assert.deepEqual(await p.ev(ERRORS), []);
 });
 
