@@ -124,3 +124,15 @@ test('S10: an upstream_base that is no release adopts nothing: mixed classes are
   const ok = rc('--approved', answer(F, 'gate-change'));
   assert.equal(ok.status, 0, `a release with a suffix is an adoption: ${ok.text.slice(-600)}`);
 });
+
+test('S11: a governance/ or process/ folder named in another case is still classed: a case-folding checkout puts it in the real folder (final-1 F1)', () => {
+  const gov = choreOf(F, 'gov-case', ['docs/devteam/Governance/kit-1534-case.md']);
+  const r = gov('--approved', answer(F, 'gate-change'));
+  assert.notEqual(r.status, 0, 'a gate-change answer approves no Governance/ file');
+  assert.match(r.text, /docs\/devteam\/Governance\/kit-1534-case\.md \(governance-edit\).*needs the owner's answer in a governance-edit question, and q-\S+ is gate-change/s);
+  assert.equal(gov('--approved', answer(F, 'governance-edit')).status, 0, 'its own class lands it');
+  const proc = choreOf(F, 'proc-case', ['docs/devteam/PROCESS/kit-1534-case.md']);
+  const p = proc('--approved', answer(F, 'governance-edit'));
+  assert.notEqual(p.status, 0, 'a governance-edit answer approves no PROCESS/ file');
+  assert.match(p.text, /docs\/devteam\/PROCESS\/kit-1534-case\.md \(process-edit\)/);
+});

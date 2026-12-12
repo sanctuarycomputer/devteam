@@ -1980,9 +1980,10 @@ const isKitFile = (f) => { if (kitRel.startsWith('..')) return false; const rel 
 // A real kit file's own class (kit-1534), for a chore's --approved (KIT_CLASSES): governance/ is the
 // owner's governance-edit, process/ their process-edit (constitution.md); any other kit file has
 // none, and any kit-class answer approves it. f is a real kit file (isKitFile), so its in-kit path
-// is what follows kitRel.
+// is what follows kitRel. Case is folded first: on a case-folding checkout (macOS's default),
+// Governance/x.md lands in the real governance/ folder (final-1 F1).
 function kitFileClass(f) {
-  const rel = kitRel ? f.slice(kitRel.length + 1) : f;
+  const rel = (kitRel ? f.slice(kitRel.length + 1) : f).toLowerCase();
   return rel.startsWith('governance/') ? 'governance-edit' : rel.startsWith('process/') ? 'process-edit' : null;
 }
 
