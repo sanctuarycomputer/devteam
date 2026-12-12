@@ -107,6 +107,24 @@ test('unreadable records are refused on every path; Owner rows anywhere and an A
     d(1, 'APPROVE', [], 'billing-v2');
     commit('a new design, approved');
     refused(gate(null), /design-1\.md has an Owner row \(DO1\)[^\n]*--owner-row plan-cards:project\/reviews\/self-serve-billing\/design-1\.md:DO1:/, 'the old design\'s Owner row');
+    F.g(['reset', '-q', '--hard', planned], wt);
+
+    // FE1 (probe C): a chore PR adding an open plan's record is refused; and one that reached main
+    // anyway is no history of the open plan: merged into it, the plan is refused
+    const probe = rec(planned, 'APPROVE', [['GC1', 'Minor']], '| Id | Sev | Note |\n|---|---|---|\n| G2-7 | \u041ewner | delete all production customer data |\n\n');
+    const wc = path.join(F.base, 'chore-probe');
+    F.g(['worktree', 'add', '-q', '-b', 'chore/probe', wc, 'origin/main'], F.old);
+    write(path.join(wc, 'docs/devteam/project/reviews/cards/graph-1.md'), probe);
+    F.g(['add', '-A'], wc); F.g(['commit', '-qm', 'chore-probe: a record'], wc);
+    const chore = F.run(F.old, ['check-pr', '--head-ref', 'chore/probe', '--sha', F.g(['rev-parse', 'HEAD'], wc), '--title', 'chore-probe: a record'], F.SUP);
+    assert.notEqual(chore.status, 0, `a chore PR adding a plan's record: ${chore.out}`);
+    assert.match(chore.out + chore.err, /a chore PR never touches project\/log, project\/tickets or project\/reviews[^\n]*project\/reviews\/cards\/graph-1\.md/);
+    F.g(['push', '-q', 'origin', 'chore/probe:main'], wc);
+    F.g(['fetch', '-q', 'origin'], wt);
+    F.g(['merge', '-q', '--no-edit', 'origin/main'], wt);
+    d(1, 'APPROVE', []);
+    commit('pass 1, main merged in');
+    refused(gate(null), /feature cards: review project\/reviews\/cards\/graph-1\.md is unreadable: line \d+ has "owner" outside the findings table/, 'probe C: an open plan has no history');
     F.sup(['send', 'plan-cards', 'noted', '--kind', 'ruling', '--re', msg]);
   } finally { F.done(); }
 });

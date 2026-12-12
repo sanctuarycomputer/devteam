@@ -138,18 +138,20 @@ test('Owner rows bar the landing until their own question is answered: one ask p
     F.owner(['answer', keyed('project/reviews/cards/graph-4.md', 'GO2').id, 'keep it']);
     const all3 = gate(null);
     assert.equal(all3.status, 0, `each row answered: check-pr passes: ${all3.said}`);
-    // the owner's No: the plan can't land while the track's latest record still holds the row; a
+    // FE2: the row stands as written only on the owner's go-ahead; No, Never, Don't and No objection
+    // all mean revise: the plan can't land while the track's latest record still holds the row, and a
     // later pass that drops it lands
-    g(5, 'APPROVE', [['GO5', 'Owner', 'undecided: delete the old card records?']]);
-    commit('pass 5: a new Owner row');
-    runMove(cardsMove(), 'keep them');
-    const q5 = keyed('project/reviews/cards/graph-5.md', 'GO5');
-    F.owner(['answer', q5.id, 'No, keep them']);
-    refused(gate(null), new RegExp(`graph-5\\.md has an Owner row \\(GO5\\)[^\\n]*The way on: the owner said No \\(${q5.id} to GO5\\): revise the plan to drop what they said No to`), 'a No still in the latest record');
+    const nays = [['GO5', 'undecided: delete the old card records?', 'Never, keep them'], ['GO6', 'undecided: email every admin?', "Don't, it is noise"], ['GO7', 'undecided: move the card form?', 'No objection, go ahead']];
+    g(5, 'APPROVE', nays.map(([id, finding]) => [id, 'Owner', finding]));
+    commit('pass 5: three new Owner rows');
+    const nayQs = nays.map(([id, , said]) => { runMove(cardsMove(), 'ask me'); const q = keyed('project/reviews/cards/graph-5.md', id); F.owner(['answer', q.id, said]); return q; });
+    const held5 = gate(null);
+    refused(held5, /graph-5\.md has an Owner row \(GO5, GO6, GO7\)/, 'no go-ahead: each still in the latest record');
+    for (const [k, q] of nayQs.entries()) assert.match(held5.said, new RegExp(`the owner didn't go ahead with it \\([^\\n]*${q.id} to ${nays[k][0]}`), nays[k][2]);
     g(6, 'APPROVE', []);
-    commit('pass 6 drops GO5');
+    commit('pass 6 drops GO5, GO6 and GO7');
     const dropped = gate(null);
-    assert.equal(dropped.status, 0, `a No, the row dropped: ${dropped.said}`);
+    assert.equal(dropped.status, 0, `no go-ahead, the rows dropped: ${dropped.said}`);
     F.sup(['send', 'plan-cards', `the owner answered ${q1b.id}: keep v1`, '--kind', 'ruling', '--re', msg]);
     F.g(['reset', '-q', '--hard', planned], wt);
 
@@ -232,5 +234,63 @@ test('Owner rows bar the landing until their own question is answered: one ask p
     F.sup(['merge', '--plan', 'cards', '--rule', ...FORGE]);
     const act = JSON.parse(F.sup(['log', '--type', 'act', '--json'])).filter((x) => x.class === 'approve-feature-plan').pop();
     assert.match(act?.ruling ?? '', /^d-/, 'landed under the ruling --rule wrote');
+  } finally { F.done(); }
+});
+
+// FE3: features sharing a design share its records' Owner rows: a row the owner answered for one plan
+// is settled for the other, which is offered no second ask. FF2: a row the owner didn't go ahead with,
+// in a design the plan then stops naming, is dropped with that design.
+test('a shared design\'s Owner row is settled for every plan on it; a dropped design takes its rows with it', () => {
+  const { F, goal, wt, commit, rec, gate, refused, cardsMove, FORGE, runMove, planned } = planCapFixture('capshared');
+  try {
+    const qs = () => JSON.parse(F.sup(['log', '--type', 'question', '--json']));
+    const keyed = (p, id) => qs().filter((x) => x.owner_row?.path === p && x.owner_row?.id === id).pop();
+    const D1 = 'project/reviews/self-serve-billing/design-1.md';
+    write(path.join(wt, 'docs/devteam/project/reviews/cards/graph-1.md'), rec(planned, 'APPROVE', []));
+    write(path.join(wt, `docs/devteam/${D1}`), rec(planned, 'APPROVE', [['DO1', 'Owner', 'undecided: share the billing ledger?']]));
+    commit('pass 1, a design Owner row');
+    F.ok(wt, ['send', 'supervisor', 'cards: design-1 has an Owner row', '--kind', 'blocked'], { DEVTEAM_ROLE: 'planner', DEVTEAM_FEATURE: 'cards' });
+    runMove(cardsMove(), 'share it');
+    F.owner(['answer', keyed(D1, 'DO1').id, 'share it']);
+    const c = gate(null);
+    assert.equal(c.status, 0, `cards, answered: ${c.said}`);
+    F.sup(['merge', '--plan', 'cards', ...FORGE]);
+    F.g(['fetch', '-q', 'origin'], F.old);
+    F.g(['merge', '-q', '--ff-only', 'origin/main'], F.old);
+
+    // billing on the same design: cards' answer settles DO1 for it too
+    const wb = path.join(F.base, 'plan-billing');
+    F.g(['worktree', 'add', '-q', '-b', 'plan/billing', wb, 'origin/main'], F.old);
+    const PB = { DEVTEAM_ROLE: 'planner', DEVTEAM_FEATURE: 'billing' };
+    F.ok(wb, ['feature', 'add', 'billing', '--json', JSON.stringify({ title: 'Billing', goals: [goal], preconditions: [`${goal}#2`], design: 'project/designs/self-serve-billing.md', stories: [{ id: 'BILL-S1', text: 'admin sees an invoice', release: 'v0.2.0' }] })], PB);
+    F.ok(wb, ['ticket', 'add', 'bill-01-invoice', '--json', JSON.stringify({ title: 'invoice', feature: 'billing', component: 'bill', kind: 'build', size: 'S', risk: 'normal', serves: ['BILL-S1'], depends_on: [], touches: ['bill/**'], done_when: ['invoice test passes in CI'] })], PB);
+    F.g(['add', '-A'], wb); F.g(['commit', '-qm', 'plan billing'], wb);
+    const bsha = F.g(['rev-parse', 'HEAD'], wb);
+    const bcommit = (msg) => { F.g(['add', '-A'], wb); F.g(['commit', '-qm', msg], wb); return F.g(['rev-parse', 'HEAD'], wb); };
+    const bgate = () => { F.g(['push', '-q', '-f', 'origin', 'plan/billing'], wb); const r = F.run(F.old, ['check-pr', '--head-ref', 'plan/billing', '--sha', F.g(['rev-parse', 'HEAD'], wb), '--title', 'plan-billing: billing'], F.SUP); return { status: r.status, said: `${r.out}\n${r.err}` }; };
+    write(path.join(wb, 'docs/devteam/project/reviews/billing/graph-1.md'), rec(bsha, 'APPROVE', []));
+    write(path.join(wb, 'docs/devteam/project/reviews/self-serve-billing/design-2.md'), rec(bsha, 'APPROVE', []));
+    bcommit('billing reviews');
+    const shared = bgate();
+    assert.equal(shared.status, 0, `billing on the shared design: ${shared.said}`);
+    assert.doesNotMatch(shared.said, /Owner row|ask --question/, 'DO1 is settled: no second ask');
+
+    // FF2: a design row the owner didn't go ahead with bars billing while its design is billing's
+    write(path.join(wb, 'docs/devteam/project/reviews/self-serve-billing/design-3.md'), rec(bsha, 'APPROVE', [['DO2', 'Owner', 'undecided: drop the invoices?']]));
+    bcommit('design-3, an Owner row');
+    const asks = [...bgate().said.matchAll(/devteam\.mjs (ask --question "[^"]*" --owner-row \S+[^;\n]*?--stake 2 --urgency 2)/g)].map((m) => m[1]);
+    assert.ok(asks.length, 'the refusal gives the ask');
+    F.sup([...steps(asks[0], 'x')[0], '--recommendation', 'drop them']);
+    F.owner(['answer', keyed('project/reviews/self-serve-billing/design-3.md', 'DO2').id, 'No, keep invoices']);
+    refused(bgate(), /design-3\.md has an Owner row \(DO2\)[^\n]*the owner didn't go ahead with it/, 'no go-ahead, in the current design');
+    // the plan moves to another design: the old one is dropped whole, its rows with it
+    write(path.join(wb, 'docs/devteam/project/designs/billing-v2.md'), '# Design: billing v2\n\nBuilds on [the spine](self-serve-billing.md) (designs/self-serve-billing.md).\n\n## TL;DR\n\n- invoices kept\n\n## Goals\n\nadmins pay alone\n');
+    F.ok(wb, ['feature', 'set', 'billing', '--json', JSON.stringify({ design: 'project/designs/billing-v2.md' })], PB);
+    const v2 = bcommit('billing moves to billing-v2');
+    write(path.join(wb, 'docs/devteam/project/reviews/billing/graph-2.md'), rec(v2, 'APPROVE', []));
+    write(path.join(wb, 'docs/devteam/project/reviews/billing-v2/design-1.md'), rec(v2, 'APPROVE', []));
+    bcommit('billing-v2 reviews');
+    const moved = bgate();
+    assert.equal(moved.status, 0, `the design dropped: ${moved.said}`);
   } finally { F.done(); }
 });

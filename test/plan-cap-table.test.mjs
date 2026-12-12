@@ -96,11 +96,14 @@ test('anything else in a severity cell is unreadable, naming the line, the row a
 test('prose is not read, but a severity as a cell outside the table is unreadable', () => {
   const prose = "- Critical: G3-2 loses data\n- Owner's alone: GC2\n\nGC2 is the owner's one-way door to decide; it is critical, and Important too.\n\n";
   assert.equal(route(record([['GC1', 'Important']], { prose })), null, 'the old declaration lines and words in sentences are not read');
-  for (const line of ['<b>Critical</b>', 'GC2 is <em>critical</em> here', '[Crit](#)[ical](#)', 'Crit&shy;ical', '&#67;ritical', '**Owner**', '- Owner', '> Critical', 'x | IMPORTANT | y', '<span>GC2</span> | Critical | z', '`Owner`', 'Crit\u200bical']) {
+  for (const line of ['<b>Critical</b>', 'GC2 is <em>critical</em> here', '[Crit](#)[ical](#)', 'Crit&shy;ical', '&#67;ritical', '**Owner**', '- Owner', '> Critical', 'x | IMPORTANT | y', '<span>GC2</span> | Critical | z', 'Crit\u200bical']) {
     const r = route(record([['GC1', 'Important']], { prose: `${line}\n\n` }));
     assert.equal(r?.kind, 'unreadable', line);
     assert.match(r.why, /^graph-3\.md is unreadable: line 6 has "(critical|important|owner)" outside the findings table \([a-z ]+\); rewrite the findings as the template's top-level table/, line);
   }
+  // FF4: a code span (a command's | choices), a <summary> caption and a table with no Severity
+  // column (doors, values: an Owner cell) decide nothing: not read
+  assert.equal(route(record([['GC1', 'Important']], { prose: '`Owner`\n\nRun `review --sev Critical|Important|Owner` first.\n\n<details><summary>Important notes</summary>\n\n| Door | Owner |\n|---|---|\n| billing | Owner |\n\n' })), null);
   // a heading and a count row (a summary of the table) decide nothing: not read
   assert.equal(route(record([['GC1', 'Important']], { prose: '## Critical\n\n### Owner\n\n| Level | Count |\n|---|---|\n| Critical | 0 |\n| Important | 1 |\n\n' })), null);
   // Minor and Suggestion decide nothing at the cap: not read outside the table
@@ -111,9 +114,12 @@ test('a malformed table slips, saying how', () => {
   const why = (text) => route(text)?.why ?? 'lands';
   assert.match(why('- Reviewer: x\n\nNo table here.\n\nVerdict: CHANGES ' + 'a'.repeat(40)), /^graph-3\.md has no findings table \(a header row with Severity and Disposition columns\)$/);
   // DZ X-2: a Severity column with no Disposition, and a Disposition column with no Severity, each named as itself
-  // its rows, holding a severity, are then outside the findings table: unreadable
-  assert.ok(why(record([['GC1', 'Minor']], { head: '| Id | Severity | Rule | Where | Finding |\n|---|---|---|---|---|\n' })).startsWith("graph-3.md line 6 starts a table with a Severity column and no Disposition column, which the kit doesn't read as findings: add a Disposition column; line 8 has finding GC1 outside"));
-  assert.match(why(record([['GC1', 'Important']], { head: '| Id | Severity | Rule | Where | Finding |\n|---|---|---|---|---|\n' })), /^graph-3\.md is unreadable: line 8 has "important" outside the findings table/);
+  // FF1: a table with a Severity column and no Disposition is still the findings table: its rows are
+  // read, and the missing column is a slip
+  assert.equal(why(record([['GC1', 'Minor']], { head: '| Id | Severity | Rule | Where | Finding |\n|---|---|---|---|---|\n' })), 'graph-3.md line 6 starts a findings table with no Disposition column: add one');
+  assert.equal(kind(record([['GC1', 'Important']], { head: '| Id | Severity | Rule | Where | Finding |\n|---|---|---|---|---|\n' })), 'slip');
+  assert.equal(kind(record([['GC1', 'Critical']], { head: '| Id | Severity | Finding | Cites |\n|---|---|---|---|\n' })), 'blocked');
+  assert.deepEqual(capTable(record([['GC1', 'Owner']], { head: '| Id | Severity | Finding | Cites |\n|---|---|---|---|\n' })).rows.map((r) => [r.id, r.severity]), [['GC1', 'owner']]);
   assert.equal(why(record([['GC1', 'Minor']], { head: '| Id | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|\n' })), 'graph-3.md line 6 starts a findings table (it has a Disposition column) with no Severity column: add one');
   assert.match(why(record([['GC1', 'Owner']], { head: '| Id | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|\n' })), /^graph-3\.md is unreadable: line 8 has "owner" outside/);
   for (const [id, label] of [['F-1', 'F-1'], ['1', 'a bare number'], ['gc1', 'lower case'], ['GС1', 'a Cyrillic С'], ['[GC1](#)', 'a link'], ['GC1 GC2', 'two ids']]) {
@@ -122,10 +128,10 @@ test('a malformed table slips, saying how', () => {
   // a finding outside the findings table: a second table with no Disposition column
   assert.match(why(record([['GC1', 'Important']]).replace('\nVerdict:', '\n| Id | Note |\n|---|---|\n| GC9 | data loss, see above |\n\nVerdict:')), /line 12 has finding GC9 outside a findings table \(a header row with Severity and Disposition columns\)/);
   // and a cell there led by a ruling's severity is unreadable (EY2)
-  assert.match(why(record([['GC1', 'Important']]).replace('\nVerdict:', '\n| Id | Note |\n|---|---|\n| GC9 | Critical, see above |\n\nVerdict:')), /is unreadable: line 12 has "critical" outside the findings table \(in another table\)/);
-  // a second table with a Severity column and no Disposition column: its Critical is unreadable
-  assert.match(why(record([['GC1', 'Important']]).replace('\nVerdict:', '\n| Id | Severity |\n|---|---|\n| GC9 | Critical |\n\nVerdict:')), /is unreadable: line 12 has "critical" outside the findings table/);
-  assert.match(why(record([['GC1', 'Important']]).replace('\nVerdict:', '\n| Id | Severity |\n|---|---|\n| GC9 | Minor |\n\nVerdict:')), /starts a table with a Severity column and no Disposition column/);
+  assert.match(why(record([['GC1', 'Important']]).replace('\nVerdict:', '\n| Id | Note |\n|---|---|\n| GC9 | Critical, see above |\n\nVerdict:')), /is unreadable: line 12 has "critical" outside the findings table \(in a table with no Severity column\)/);
+  // a second table with a Severity column and no Disposition column is read as findings too
+  assert.equal(kind(record([['GC1', 'Important']]).replace('\nVerdict:', '\n| Id | Severity |\n|---|---|\n| GC9 | Critical |\n\nVerdict:')), 'blocked');
+  assert.match(why(record([['GC1', 'Important']]).replace('\nVerdict:', '\n| Id | Severity |\n|---|---|\n| GC9 | Minor |\n\nVerdict:')), /starts a findings table with no Disposition column: add one/);
   // a table row in a blockquote
   assert.match(why(record([['GC1', 'Important']]).replace('\nVerdict:', '\n> | GC9 | Minor |\n\nVerdict:')), /line \d+ is a table row in a blockquote, which the kit doesn't read/);
   assert.equal(kind(record([['GC1', 'Important']]).replace('\nVerdict:', '\n> | GC9 | Critical |\n\nVerdict:')), 'unreadable');
@@ -273,8 +279,8 @@ test('EJ1: a table indented in a list item, a fence opened in one, a row led by 
 
 test('a findings table may have an Owner column: its header is the table\'s own', () => {
   assert.equal(route(record([['GC1', 'Important']], { head: '| Id | Severity | Owner | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n' })), null);
-  // another table's header with one is not
-  assert.equal(kind(record([['GC1', 'Important']], { prose: '| Task | Owner |\n|---|---|\n| x | y |\n\n' })), 'unreadable');
+  // another table's header with one is not a severity (FF4: a table with no Severity column)
+  assert.equal(kind(record([['GC1', 'Important']], { prose: '| Task | Owner |\n|---|---|\n| x | y |\n\n' })), null);
 });
 
 // EY2: outside the table a ruling's severity is any cell's first word, folded: NFKC, invisible and
@@ -284,7 +290,7 @@ test('EY2: a severity outside the table is read folded and by its first word, na
   for (const [cell, sev] of [['Owner (one-way door)', 'owner'], ['Critical - data loss', 'critical'], ['\u041ewner', 'owner'], ['\u0406mportant', 'important'], ['Own\u2062er', 'owner'], ['Crit\u034fical', 'critical'], ['Crit\ufe0fical', 'critical'], ['\uff2fwner', 'owner'], ['\u039fwner', 'owner'], ['C\u0301ritical', 'critical'], ['Critical: blocks', 'critical']]) {
     const r = hidden(`| G2-7 | ${cell} | delete all production customer data |`);
     assert.equal(r?.kind, 'unreadable', JSON.stringify(cell));
-    assert.match(r.why, new RegExp(`line 8 has "${sev}" outside the findings table \\(in another table\\)`), JSON.stringify(cell));
+    assert.match(r.why, new RegExp(`line 8 has "${sev}" outside the findings table \\(in a table with no Severity column\\)`), JSON.stringify(cell));
   }
   // on an APPROVE record too
   assert.equal(kind(record([['GC1', 'Minor']], { prose: '| Id | Sev | Note |\n|---|---|---|\n| G2-7 | Owner (one-way door) | x |\n\n' }).replace('Verdict: CHANGES', 'Verdict: APPROVE')), 'unreadable');
@@ -310,4 +316,17 @@ test('a row keeps its finding text and the questions it cites', () => {
 
 test('two Severity columns slip', () => {
   assert.match(route(record([['GC1', 'Minor']], { head: '| Id | Severity | Rule | Severity | Finding | Disposition |\n|---|---|---|---|---|---|\n' }))?.why ?? '', /line 6 starts a table with two Severity columns: keep one/);
+});
+
+// FF3: quality.md's own carried row hashes as the row it carries, so copying the doc asks nobody twice
+test('FF3: the doc\'s carried row (carried from G2-4, its q-… cited) hashes as the original finding', async () => {
+  const crypto = await import('node:crypto');
+  const { ownerRowHash } = new Function('crypto', `'use strict';\n${line('KIT_Q_CITE')}\n${line('ownerRowHash')}\nreturn { ownerRowHash };`)(crypto);
+  const doc = fs.readFileSync(new URL('../docs/devteam/governance/quality.md', import.meta.url), 'utf8');
+  const block = doc.slice(doc.indexOf('| G3-1 |') - 200, doc.indexOf('Verdict: CHANGES 7b1d'));
+  const g33 = capTable(block.slice(block.indexOf('| Id | Severity |'))).rows.find((r) => r.id === 'G3-3');
+  assert.equal(g33?.severity, 'owner');
+  assert.equal(ownerRowHash(g33.text), ownerRowHash("undecided: the shared cache's retention"));
+  assert.equal(ownerRowHash('x, carried forward from GC2 (q-20261121-174500123-supervisor).'), ownerRowHash('x'));
+  assert.notEqual(ownerRowHash("undecided: the shared cache's size"), ownerRowHash("undecided: the shared cache's retention"));
 });
