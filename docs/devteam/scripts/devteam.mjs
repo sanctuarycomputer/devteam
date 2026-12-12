@@ -54186,20 +54186,56 @@ const httpTimedOut = (e) => e?.name === 'TimeoutError' || e?.cause?.code === 'UN
 const sensorPollWorstS = (m) => (m.kind === 'http' ? 2 * m.timeout_s + HTTP_RETRY_PAUSE_MS / 1000 : m.probe_timeout_s);
 // wait's limit on one poll, in whole ms (spawnSync throws on a fraction): a minute past the slowest sensor's worst case, as they run in parallel
 const sensorPollBudgetMs = (ms) => Math.ceil((Math.max(0, ...ms.filter((m) => m.kind === 'probe' || m.kind === 'http').map(sensorPollWorstS)) + 60) * 1000);
-async function httpCheck(m) {
-  const first = await httpCheckOnce(m);
-  if (!first.timedOut) { delete first.timedOut; return first; }
-  await new Promise((r) => setTimeout(r, HTTP_RETRY_PAUSE_MS));
-  const second = await httpCheckOnce(m);
-  delete second.timedOut;
-  return { ...second, retried: { error: first.error, ms: first.ms } };
+// How late this process's own timer runs: a timer of `every` ms, re-armed each time it fires, and the
+// worst lateness seen, the one still pending at stop() included. A starved prober (a loaded box) reads
+// late; that is what turns a slow answer into a timeout here and not at the site (salience, kit-1305).
+function timerLag(every = 200) {
+  let worst = 0, due = performance.now() + every, h = null;
+  const tick = () => { const now = performance.now(); worst = Math.max(worst, now - due); due = now + every; h = setTimeout(tick, every); h.unref?.(); };
+  h = setTimeout(tick, every);
+  h.unref?.();
+  return { stop: () => { clearTimeout(h); return Math.max(0, Math.round(Math.max(worst, performance.now() - due))); } };
 }
-async function httpCheckOnce(m) {
+// lag_ms covers the whole check, from the first try's start to the result: both tries and the pause.
+async function httpCheck(m) {
+  // the checks of this process still running: a poll judges only once none is, so its work (the log,
+  // git) never blocks a check another sensor is timing (httpCheck.waiting: the polls waiting for that)
+  httpCheck.running = (httpCheck.running ?? 0) + 1;
+  // through a proxy, counted on the safe side: Node's fetch may take one when proxy use is on
+  // (NODE_USE_ENV_PROXY, which wait sets, or --use-env-proxy in NODE_OPTIONS or on node's own command
+  // line) and any proxy variable is set. Which one it takes (an https URL falls back to HTTP_PROXY),
+  // NO_PROXY and a redirect's host differ between Node versions; a check counted proxied that went
+  // direct only needs a corroborator, the reverse would let a proxy's own failure confirm itself.
+  // Node 18 ignores the variables and counts as proxied too.
+  const env = process.env;
+  const proxyOn = !['', '0', undefined].includes(env.NODE_USE_ENV_PROXY) || /--use-env-proxy\b/.test(env.NODE_OPTIONS ?? '') || process.execArgv.includes('--use-env-proxy');
+  const proxied = proxyOn && ['http_proxy', 'HTTP_PROXY', 'https_proxy', 'HTTPS_PROXY'].some((k) => env[k]);
+  const via = proxied ? { proxied: true } : {};
+  try {
+    const lag = timerLag();
+    const first = await httpCheckOnce(m, 1);
+    if (!first.timedOut) { delete first.timedOut; return { ...first, ...via, lag_ms: lag.stop() }; }
+    await new Promise((r) => setTimeout(r, HTTP_RETRY_PAUSE_MS));
+    const second = await httpCheckOnce(m, 2);
+    delete second.timedOut;
+    return { ...second, ...via, retried: { error: first.error, ms: first.ms }, lag_ms: lag.stop() };
+  } finally {
+    // woken on the next turn, not now: the poll whose check this was appends its sample first
+    if (--httpCheck.running === 0) for (const go of (httpCheck.waiting ?? []).splice(0)) setImmediate(go);
+  }
+}
+// fail_kind on a failed try: an error answer (http-5xx, refused, dns, tls), a hang (timeout), or an
+// answer that isn't the expected page (mismatch); none for an error it can't place (EHOSTUNREACH).
+async function httpCheckOnce(m, attempt = 1) {
   const t0 = performance.now();
   try {
     // A redirect is an answer, not up: a health URL that 302s to a login or maintenance page fails
     // unless the sensor expects that status (or sets follow_redirects).
-    const r = await fetch(m.url, { signal: AbortSignal.timeout(m.timeout_s * 1000), redirect: m.follow_redirects ? 'follow' : 'manual', headers: { 'user-agent': 'devteam-sensor' } });
+    const pending = fetch(m.url, { signal: AbortSignal.timeout(m.timeout_s * 1000), redirect: m.follow_redirects ? 'follow' : 'manual', headers: { 'user-agent': 'devteam-sensor' } });
+    // tests only: a starved prober, its thread held without CPU while the request is out
+    const stall = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_SENSOR_STALL_MS) || 0 : 0;
+    if (stall > 0 && attempt === (Number(process.env.DEVTEAM_TEST_SENSOR_STALL_TRY) || 1)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, stall);
+    const r = await pending;
     let body = '';
     if (m.expect?.contains) {
       // read at most 1 MB of the body, enough for a health page
@@ -54213,13 +54249,18 @@ async function httpCheckOnce(m) {
     // up is a 2xx (a 3xx is a redirect, not up, unless expected or followed to a 2xx)
     const statusOk = want ? r.status === want : r.status >= 200 && r.status < 300;
     const bodyOk = !m.expect?.contains || body.includes(m.expect.contains);
-    return { ok: statusOk && bodyOk, status: r.status, ms, error: statusOk ? (bodyOk ? null : `the body has no "${m.expect.contains}"`) : `HTTP ${r.status}` };
+    const ok = statusOk && bodyOk;
+    return { ok, status: r.status, ms, error: statusOk ? (bodyOk ? null : `the body has no "${m.expect.contains}"`) : `HTTP ${r.status}`, ...(ok ? {} : { fail_kind: !statusOk && r.status >= 500 ? 'http-5xx' : 'mismatch' }) };
   } catch (e) {
     const code = e?.cause?.code;
     const words = { ECONNREFUSED: 'connection refused', ENOTFOUND: 'no such host', EAI_AGAIN: 'DNS lookup failed', ECONNRESET: 'connection reset', ETIMEDOUT: 'connection timed out', EHOSTUNREACH: 'host unreachable', CERT_HAS_EXPIRED: 'certificate expired', DEPTH_ZERO_SELF_SIGNED_CERT: 'self-signed certificate', ERR_TLS_CERT_ALTNAME_INVALID: 'certificate does not match the host' };
     // an error's text may quote the URL: never its userinfo or query
     const err = e?.name === 'TimeoutError' ? `no answer in ${m.timeout_s}s` : words[code] ?? sensorShown(String(code ?? e?.cause?.message ?? e?.message ?? e).split(m.url).join(sensorShown(m.url))).slice(0, 160);
-    return { ok: false, status: null, ms: Math.round(performance.now() - t0), error: err, timedOut: httpTimedOut(e) };
+    const c = String(code ?? '');
+    // a reset may come from the prober's own side (a proxy, a full socket table): no kind, so it needs a
+    // corroborator; a TLS handshake that ran out of time is a hang, not a certificate's answer
+    const kind = httpTimedOut(e) || ['ETIMEDOUT', 'ERR_TLS_HANDSHAKE_TIMEOUT'].includes(c) ? 'timeout' : c === 'ECONNREFUSED' ? 'refused' : ['ENOTFOUND', 'EAI_AGAIN'].includes(c) ? 'dns' : /CERT|TLS|SSL|SIGNATURE/.test(c) || c === 'EPROTO' ? 'tls' : null;
+    return { ok: false, status: null, ms: Math.round(performance.now() - t0), error: err, ...(kind ? { fail_kind: kind } : {}), timedOut: httpTimedOut(e) };
   }
 }
 // Days until the certificate of an https URL expires (null when it isn't https or can't be read).
