@@ -90,8 +90,8 @@ test('A7b: the lens tells ArrowLeft and ArrowRight with nothing of the page focu
 
 test('A7b: tLensMessage keeps the arrows and maps any other key as today', () => {
   const src = /\nexport function tLensMessage\(e, frameWin, minted\) \{[\s\S]*?\n\}\n/.exec(libSlice('function tLensMessage(', 'tLensMessage (threads-core, kit-1003)'))[0].replace('\nexport ', '\n');
-  ctx.threadsCoreState = { T_CAPS: ctx.T_CAPS };
   const ctx = { T_LENS_SAYS: ['ready', 'route', 'hit-reply', 'rects', 'key', 'errors', 'nav'], T_UNSAFE: /[\u0000-\u001f\u202a-\u202e]/g, tCut: (s) => s, tUncap: (s) => s, tLine: (s) => s, tBox: () => null, tAnchor: () => null, T_CAPS: { path: 300, route: 300 }, T_ERRORS: 5, T_ERROR_MAX: 300 };
+  ctx.threadsCoreState = { T_CAPS: ctx.T_CAPS };
   vm.runInNewContext(`${src}; this.f = tLensMessage;`, ctx);
   const w = {};
   const of = (key) => ctx.f({ source: w, data: { lens: 1, type: 'key', key, shift: false } }, w, new Set())?.key;
