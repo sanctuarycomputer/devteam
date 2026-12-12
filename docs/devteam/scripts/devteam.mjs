@@ -54451,10 +54451,10 @@ function timerLag(every = 200) {
 // and work that reaches here in a poll's first turn (a probe that failed before it ran) waits for the
 // checks that open in the next one instead of running inside them (task-8 F1). A poll writes only after
 // it: its log and git work then lands inside no open check, where a check's timer would read it as load
-// and its real timeout as degraded. A stream's drain passes turn: false: in the poll's first turn it
-// must run before any check opens.
-async function httpChecksDone({ turn = true } = {}) {
-  if (turn) await new Promise((go) => setImmediate(go));
+// and its real timeout as degraded. A stream's drain, reaching it in the first turn, so runs after the
+// checks have ended rather than inside them.
+async function httpChecksDone() {
+  await new Promise((go) => setImmediate(go));
   while (httpCheck.running) await new Promise((go) => (httpCheck.waiting ??= []).push(go));
 }
 // lag_ms covers the whole check, from the first try's start to the result: both tries and the pause.
@@ -54787,8 +54787,8 @@ async function pollProbe(m, st) {
   const day = dayStats(st, at.slice(0, 10));
   let res;
   if (m.kind === 'stream') {
-    // the drain reads its spool at once: never inside an open URL check (and in the first turn, before any opens)
-    await httpChecksDone({ turn: false });
+    // the drain reads its spool at once: never inside an open URL check
+    await httpChecksDone();
     res = drainStream(m);
     // listening time since the last poll (capped, so a long gap between polls isn't counted)
     if (res.listening && st.last_at) day.listen_ms += Math.min(Date.now() - Date.parse(st.last_at), 10 * 60000);
