@@ -54282,8 +54282,39 @@ async function tlsDaysLeft(url) {
   });
 }
 const sensorSubject = (name) => `sensor:${name}`;
+// Whether a sensor is trusted to watch production (salience-settings@1, observation-signal@1): its
+// production_sensors mark pins a hash of what it checks, its settings entry over sensor_defaults with
+// its kind and without every_minutes (a schedule is not a check), plus a probe's or stream's git blob on
+// main. production when the mark's check is that hash, stale when it isn't, unmarked with no mark. The
+// kit's own SENSOR_DEFAULTS stay out, so a kit release doesn't stale every mark. Per process, by name.
+function sensorTrust(m, s) {
+  const memo = s === undefined ? (sensorTrust.memo ??= new Map()) : null;
+  if (memo?.has(m.name)) return memo.get(m.name);
+  s ??= loadSettings();
+  const defs = isObj(s.sensor_defaults) ? s.sensor_defaults : {};
+  const { every_minutes: _, ...e } = { ...defs, ...(isObj(s.sensors?.[m.name]) ? s.sensors[m.name] : {}) };
+  e.kind = m.kind;
+  if (m.kind !== 'http') {
+    let blob = null;
+    try {
+      const rel = `${projectRel}/${probeRel(m)}`;
+      const main = projectInRepo ? mainRef() : null;
+      blob = (main && git(['rev-parse', `${main}:${rel}`], mainRoot)) || null;
+      if (!blob) { const b = fs.readFileSync(path.join(projectDir, probeRel(m))); blob = crypto.createHash('sha1').update(Buffer.concat([Buffer.from(`blob ${b.length}\0`), b])).digest('hex'); }
+    } catch {}
+    e.probe_blob = blob;
+  }
+  const sorted = (v) => (Array.isArray(v) ? v.map(sorted) : isObj(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
+  const check = `sha256:${crypto.createHash('sha256').update(JSON.stringify(sorted(e))).digest('hex')}`;
+  const mark = isObj(s.production_sensors) ? s.production_sensors[m.name] : undefined;
+  const r = { trust: mark === undefined ? 'unmarked' : isObj(mark) && mark.check === check ? 'production' : 'stale', check, mark: isObj(mark) ? mark : null };
+  memo?.set(m.name, r);
+  return r;
+}
+// trust goes on a sensor's own lines (m a polled entry, with its kind), never on a stand-in's ({ name }:
+// a remediation's or an incident's line), whose sensor may not be the one the line is about
 function sensorObserve(m, fields) {
-  const o = appendLog({ type: 'observation', source: m.name, subject: sensorSubject(m.name), detector: 'sensor', ...fields }, 'supervisor');
+  const o = appendLog({ type: 'observation', source: m.name, subject: sensorSubject(m.name), detector: 'sensor', ...(m.kind ? { trust: sensorTrust(m).trust } : {}), ...fields }, 'supervisor');
   if (fields.source_key) sensorKeys().add(fields.source_key);
   FP_OBS = null;
   return o;
@@ -54475,6 +54506,9 @@ function sensorStatus() {
   if (STATUS_MEMO) return STATUS_MEMO;
   return (STATUS_MEMO = sensorList().map((m) => {
     const st = sensorState(m.name);
+    // whether it is trusted (and the hash a mark pins), a down's confirmation, a starved last round
+    const { trust, check } = sensorTrust(m);
+    const signal = { trust, check, confirmed: st.state === 'down' && typeof st.confirmed === 'boolean' ? st.confirmed : null, degraded: !!st.degraded };
     if (m.kind !== 'http') {
       const today = st.days?.[dateOnly(nowIso())] ?? newDay();
       const metrics = {};
@@ -54486,7 +54520,7 @@ function sensorStatus() {
         listening: m.kind === 'stream' ? collectorAlive(m.name) : null,
         invalid: st.invalid ?? null, costly: st.costly ?? null, clean_at: st.clean_at ?? null,
         today: { events: today.events, qualified: today.qualified, runs: today.runs, fails: today.fails, invalid: today.invalid, mean_ms: today.runs ? Math.round(today.ms_sum / today.runs) : null, by_level: today.by_level },
-        fingerprints: Object.keys(fps).length, metrics,
+        fingerprints: Object.keys(fps).length, metrics, ...signal,
       };
     }
     const week = sensorSamples(m.name, Date.now() - 7 * 86400000).filter((s) => s.metric == null);
@@ -54496,7 +54530,7 @@ function sensorStatus() {
     return {
       name: m.name, kind: m.kind, url: m.shown_url, every_minutes: m.every_minutes, slo: m.slo ?? null, expect: m.expect ?? null, down_after: m.down_after, component: m.component ?? null,
       state: st.state ?? 'unknown', since: st.since ?? null, last_at: st.last_at ?? null, last: st.last ?? null, fails: st.fails ?? 0, slow: !!st.slow, tls_days: st.tls_days ?? null, tls_warn_days: m.tls_warn_days,
-      uptime_24h: up(day), uptime_7d: up(week), p50_24h: lat(day, 0.5), p95_24h: lat(day, 0.95), p95_7d: lat(week, 0.95), checks_24h: day.length,
+      uptime_24h: up(day), uptime_7d: up(week), p50_24h: lat(day, 0.5), p95_24h: lat(day, 0.95), p95_7d: lat(week, 0.95), checks_24h: day.length, ...signal,
     };
   }));
 }
