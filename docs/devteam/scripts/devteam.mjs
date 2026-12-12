@@ -55171,6 +55171,9 @@ async function runSensorProbe(m, { since = null, working = false, credentials = 
     src = probeSource(m, { working });
     ({ env, redact } = probeEnv(m, since, { credentials }));
   } catch (e) { return fail(e.message); }
+  // tests only: a synchronous start that holds the thread (its source read and spawn run before any await)
+  const startStall = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_SENSOR_START_STALL_MS ?? 0) : 0;
+  if (startStall > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, startStall);
   const copy = probeCopy(src.text);
   let r;
   try { r = await spawnCapped(process.execPath, [copy.file], { cwd: mainRoot, env, timeoutMs: m.probe_timeout_s * 1000, maxBytes: PROBE_MAX_BYTES }); } finally { copy.done(); }

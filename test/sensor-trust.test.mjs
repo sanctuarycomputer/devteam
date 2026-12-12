@@ -138,6 +138,23 @@ describe('sensor-trust', { concurrency: 4 }, () => {
     assert.equal(s.fail_kind, 'timeout', 'a real hang, not degraded');
     assert.equal(F.kinds('hang', 'down').length, 1, 'down_after 1 writes its down');
   });
+  test('salience T1: a probe\'s synchronous start (its source read and spawn), listed after a hung check, runs before the check opens: still down', async () => {
+    const H = await server('probestart-hang');
+    H.set('hang');
+    // the probe's start runs in the poll's first turn, before any await; a URL check listed before it
+    // opens only a turn later, so the start (held here by a test-only stall) lands inside no check
+    const F = fixture('probestart', { sensors: {
+      hang: { kind: 'http', url: H.url, timeout_s: 4, down_after: 1 },
+      ps: { kind: 'probe', probe: 'sensors/ps.mjs' },
+    }, salience: SALIENCE }, { 'docs/devteam/project/sensors/ps.mjs': 'console.log("{}")\n' });
+    const r = await F.dt(['sensor', 'poll', '--json'], { DEVTEAM_TEST_SENSOR_START_STALL_MS: String(STALL) });
+    assert.equal(r.status, 0, `sensor poll: ${r.stderr}`);
+    assert.ok(F.state('ps').last, `the probe ran (${JSON.stringify(F.state('ps'))})`);
+    const s = F.samples('hang').at(-1);
+    assert.ok(s.lag_ms < BAR, `the probe's start stayed out of the open check (${JSON.stringify(s)})`);
+    assert.equal(s.fail_kind, 'timeout', 'a real hang, not degraded');
+    assert.equal(F.kinds('hang', 'down').length, 1, 'down_after 1 writes its down');
+  });
   test('salience T1: a stream listed before or after a hung check drains and ingests before the check opens: still down', async () => {
     const H = await server('stream-hang');
     H.set('hang');
