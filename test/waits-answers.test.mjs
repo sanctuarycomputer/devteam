@@ -220,6 +220,16 @@ test('waits A18: an owner\'s answer that approves an act is the supervisor\'s mo
     assert.equal(cmd(stale), null, 'a remediation decided on an answer older than valid_minutes can no longer run: no move');
     put({ type: 'act', class: 'production-remediation', decision: dr, refs: ['remediation:restart'] }, Date.now());
     assert.equal(answerMove(P, rem), null, 'remediate\'s act, carrying the decision, ends it');
+    // with parts, the decision read is one on the first part left: one on the second waits its turn
+    const two = hand(P, { class: 'release-production', question: 'Ship both release tickets?', approves: ['anc-08-one', 'anc-08-two'] }, 'Yes', now + 40);
+    const d2 = put({ type: 'decision', class: 'release-production', approved_by: two, authority: 'answer', refs: ['anc-08-two'] }, now + 2040);
+    const m2 = answerMove(P, two);
+    assert.equal(m2?.command, `decide --class release-production --approved ${two} --refs anc-08-one -- "<what you decided>", then merge anc-08-one --decision <d-id>`, 'a decision on the second part leaves the first part\'s own decide');
+    assert.match(m2.words, /^Carry out your answer: Ship both release tickets\? \(2 of 2 parts left\)$/, 'no decision on the first part: not "decided in"');
+    put({ type: 'act', class: 'release-production', approved_by: two, refs: ['anc-08-one'] }, Date.now() + 1);
+    const m3 = answerMove(P, two);
+    assert.equal(m3?.command, `merge anc-08-two --decision ${d2}`, 'the first part carried: the second part\'s decision\'s own command');
+    assert.match(m3.words, new RegExp(` \\(decided in ${d2}\\) \\(1 of 2 parts left\\)$`));
   });
 });
 

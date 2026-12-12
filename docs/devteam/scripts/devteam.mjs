@@ -32231,7 +32231,9 @@ function threadMoves() {
 //      left)"), the supervisor's, since the answer, ref the question. Owed and stalled by age, as any
 //      supervisor move. Its command is what carries an answer of its class (the first part left
 //      named): a decided class by a decision citing it with the refs decide requires, then that
-//      decision's own command; a job change by recurring apply and its chore's merge; a world or kit
+//      decision's own command (while such a decision, on the first part left if it has parts, is not
+//      yet carried out, the words gain " (decided in <d-id>)" before any parts and the command is
+//      that decision's own, with its id); a job change by recurring apply and its chore's merge; a world or kit
 //      file, a setting or the strategy (the classes merge --approved takes for them) by the merge
 //      that lands it, a part's own merge when the part is a chore or a ticket; any other by an act in
 //      its class (with the part left in --refs).
