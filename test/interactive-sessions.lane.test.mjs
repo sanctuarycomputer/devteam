@@ -241,7 +241,8 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
   const u2 = await until(() => turnLines().find((l) => l.text === 'and this one bigger'), 'the second turn written');
   assert.equal(u2.thread, T, 'into the same thread');
   assert.equal(u2.spot?.slug, 'viewer-b', `the turn's spot: ${J(u2.spot)}`);
-  assert.ok(u2.proof && Buffer.from(u2.proof.body, 'base64').toString().includes('"spot"'), 'the gateway signed the turn with its spot');
+  // kit-1611: the press kept with its words cut out (proof.press), or whole in base64 where it can't be rebuilt
+  assert.ok(u2.proof && (u2.proof.press ? 'spot' in u2.proof.press : Buffer.from(u2.proof.body, 'base64').toString().includes('"spot"')), 'the gateway signed the turn with its spot');
   await within(SESSION_TYPED_MS, () => /and this one bigger/.test(typed()), 'the second turn typed into the session');
   assert.match(typed(), new RegExp(`\\[devteam thread ${T} turn ${u2.id} from owner on artifact viewer-b, pointing at spot 2 \\(new\\)\\] and this one bigger \\(whole\\)`));
   assert.equal(await p.ev("document.querySelector('#tl-c-spot [data-tl-spot]')"), null, 'the chip spent with the send');
