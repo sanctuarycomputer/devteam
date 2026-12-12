@@ -118,7 +118,9 @@ test('the note-review reply box takes a pasted image as a pill, uploads it and s
     await V.p.ev(`__put(${J(key(N.plans))})`);
     assert.ok(await V.settle(uploaded(N.plans), 10000), 'setup: the file uploaded');
     await V.p.ev(`(document.querySelector(${J(box(N.plans))}).value = 'Still wrong', true)`);
-    await V.p.click(`#nr-card [data-nr-send="${N.plans}"]`);
+    // a resolved note's Send is a decision kit-145's press guard holds for a pointer that pressed too soon, which a loaded
+    // box can make a real click (the proof run at 8c07d0ad); this check is the refusal, so it presses as a key does
+    await V.p.ev(`(document.querySelector('#nr-card [data-nr-send="${N.plans}"]').click(), true)`);
     assert.ok(await V.settle(`${err} === 'Files go on an open note: send your words first to reopen it, then the files.'`, 4000), `the card says why: ${J(await V.p.ev(err))}`);
     assert.deepEqual(await V.p.ev(`window.__posts.filter((x) => x.action.startsWith('thread-')).map((x) => x.action)`), [], 'nothing is sent');
     assert.deepEqual([await V.p.ev(`ATTACH.get(${J(key(N.plans))})?.length ?? 0`), await V.p.ev(`document.querySelector(${J(box(N.plans))}).value`)], [1, 'Still wrong'], 'the file and the words stay');
