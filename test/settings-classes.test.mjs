@@ -103,3 +103,14 @@ test('S8: a chore named devteam-sync- that keeps the upstream_base main already 
   assert.match(r.text, /docs\/devteam\/governance\/quality\.md \(governance-edit\).*needs the owner's answer in a governance-edit question, and q-\S+ is gate-change/s);
   assert.equal(kept('--approved', answer(F, 'governance-edit')).status, 0, 'its own class lands it');
 });
+
+test('S9: a kit adoption is judged by what it does, whatever its slug: a chore that moves upstream_base lands every class under one kit-class answer (ruling m-20261212-044354870)', () => {
+  // after S8, main names v9.2.0; this chore, named as no sync (a revert or a swap of the kit), adopts v9.3.0
+  const adopt = choreOf(F, 'revert-the-kit', [GOV, PROC, CODE], { upstreamBase: 'v9.3.0' });
+  for (const cls of ['gate-change', 'governance-edit']) { const r = adopt('--approved', answer(F, cls)); assert.equal(r.status, 0, `a ${cls} answer lands a kit adoption under any slug: ${r.text.slice(-600)}`); }
+  // and the same files in a chore that leaves upstream_base alone are held to their classes (as S3)
+  const mixed = choreOf(F, 'not-an-adoption', [GOV, PROC]);
+  const r = mixed('--approved', answer(F, 'gate-change'));
+  assert.notEqual(r.status, 0, 'a chore that moves no upstream_base is not an adoption');
+  assert.match(r.text, /changes kit files of two or more classes: .*one answer covers one class, so split this into one PR per class \(governance-edit, process-edit\)/s);
+});

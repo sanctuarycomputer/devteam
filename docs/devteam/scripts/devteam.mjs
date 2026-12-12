@@ -14134,10 +14134,11 @@ function cmdMerge() {
     const secretChore = kitAnswer?.secrets.length && kitAnswer.secrets_posted?.length && chore.startsWith('secret-') && kitAnswer.answer?.startsWith('Posted');
     const kit = secretChore ? kitFiles.filter((f) => !secretStores(kitAnswer).includes(f)) : kitFiles;
     // each governance/ or process/ file only under an answer of its own class (kitFileClass); an
-    // upstream sync adopts a release whole, so its one answer of any kit class covers every file: a
-    // devteam-sync- chore that sets upstream_base to a release other than its base's, as the pin
-    // check reads a sync's tag (a chore named so that adopts nothing is held to the files' classes)
-    const syncing = chore.startsWith('devteam-sync-') && !!base && typeof settingsAt(sha)?.upstream_base === 'string' && settingsAt(sha).upstream_base !== settingsAt(base)?.upstream_base;
+    // kit adoption (a sync, its revert, a swap of the whole kit) is one decision, so its one answer
+    // of any kit class covers every file: a chore, whatever its slug, whose head sets upstream_base
+    // to a release other than its base's (ruling m-20261212-044354870); one that leaves it alone
+    // adopts nothing, and is held to the files' classes, its name aside
+    const syncing = !!base && typeof settingsAt(sha)?.upstream_base === 'string' && settingsAt(sha).upstream_base !== settingsAt(base)?.upstream_base;
     const classedKit = syncing ? [] : kit.map((f) => [f, kitFileClass(f)]).filter(([, c]) => c);
     const kitClasses = [...new Set(classedKit.map(([, c]) => c))];
     const kitApproved = !kit.length || (KIT_CLASSES.includes(kitAnswer?.class) && kitClasses.every((c) => c === kitAnswer.class));
