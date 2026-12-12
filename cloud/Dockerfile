@@ -132,7 +132,7 @@ RUN case "$(uname -m)" in \
  && echo "$sum  /tmp/uv.tgz" | sha256sum -c - && tar -xzf /tmp/uv.tgz -C /usr/local/bin --strip-components=1 && rm /tmp/uv.tgz
 
 # claude-swap: with it devteam rotates this box's Claude accounts on its own; its logins land in $HOME, on the volume
-ARG CLAUDE_SWAP_VERSION=1.5.0
+ARG CLAUDE_SWAP_VERSION=1.6.0
 RUN UV_PYTHON_INSTALL_DIR=/opt/uv/python UV_TOOL_DIR=/opt/uv/tools UV_TOOL_BIN_DIR=/usr/local/bin uv tool install --python 3.12 "claude-swap==$CLAUDE_SWAP_VERSION" \
  && chmod -R a+rX /opt/uv
 
@@ -580,6 +580,40 @@ if [ ! -e .box/context7-mcp ]; then
   unset c7key
 fi
 # context7-mcp end
+# account-dialog start
+# Claude Code (2.1.337 on) stops every open session begun under one account at "This session belongs
+# to another account" once cswap switches the active one, and ends that session's background subagents
+# mid-work ("so nothing was sent"). Here a switch is routine (cswap rotates the box's accounts), so the
+# check is off: the image's ENV sets CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 for everything the boot
+# starts, and here it goes into Claude Code's user settings too (env), which every session on the box
+# reads, whatever its shell kept (claude-swap's `cswap config set claude.disableAccountDialog true`
+# writes the same). Every boot, before any session starts: merged into what is there (every other key
+# and env entry kept, the file's mode too), and written only when it isn't "1" yet. A file that isn't
+# a JSON object, or whose env isn't one, is noted and left alone. Nothing here may stop the boot. The
+# kit still restarts, fresh, a session that meets the dialog anyway (one started before this; kit-1486).
+if ! ad_out=$(/usr/local/bin/node -e '
+const fs = require("fs"), path = require("path");
+let f = process.argv[1];
+try { f = fs.realpathSync(f); } catch {}
+let text = "";
+try { text = fs.readFileSync(f, "utf8"); } catch (e) { if (e.code !== "ENOENT") throw e; }
+const s = text.trim() ? JSON.parse(text) : {};
+if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error("it is not a JSON object");
+if (s.env !== undefined && (!s.env || typeof s.env !== "object" || Array.isArray(s.env))) throw new Error("its env is not an object");
+if (s.env && s.env.CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG === "1") process.exit(0);
+s.env = { ...(s.env || {}), CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1" };
+let mode = 0o600;
+try { mode = fs.statSync(f).mode & 0o777; } catch {}
+fs.mkdirSync(path.dirname(f), { recursive: true });
+const tmp = f + ".devteam-" + process.pid;
+fs.writeFileSync(tmp, JSON.stringify(s, null, 2) + "\n", { mode });
+fs.chmodSync(tmp, mode);
+fs.renameSync(tmp, f);
+' "$HOME/.claude/settings.json" 2>&1); then
+  note "could not turn off Claude Code's account dialog in ~/.claude/settings.json (left as it was): $(printf '%s' "$ad_out" | grep -m1 -E 'Error|error' || printf '%s' "$ad_out" | tail -n 1)"
+fi
+unset ad_out
+# account-dialog end
 # Window 0 is the operator (operator.md): the first thing the Terminal shows, and what checks the restore.
 # A window named operator in home is how the box knows it is up: one closed, even on purpose, is back
 # within a minute (the minute loop), and one renamed is no longer seen, so a second starts.
@@ -848,6 +882,11 @@ ENV DEVTEAM_IMAGE_HUB=4320
 # the inactive cache the kernel drops first (the working set; devteam.mjs machineMemory). ENV, like
 # the hub's port: the boot, dev's sessions and every dashboard get it (as_dev keeps the environment).
 ENV DEVTEAM_MEMORY_COUNTS_CACHE=1
+# Claude Code's "This session belongs to another account" check, off: cswap switches this box's
+# active account whenever one runs low, and with the check on, every session begun under the old one
+# stops at that dialog and its background subagents end mid-work. The boot also writes it into
+# ~/.claude/settings.json (devteam-dev, account-dialog), and the kit passes it to every agent it starts.
+ENV CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1
 
 # What this image is, for the gateway's /box.json and box-status: the kit release it was cut at (the
 # release-prep PR sets it, and box-pins verify checks it) and the tools' pins above. Late, so a new

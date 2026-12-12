@@ -3725,12 +3725,16 @@ function wordsWhole(l, parts) {
 // A box's claim and invite links carry their token after the fragment (/auth/claim#<token>): one
 // pasted into a turn, an answer or a pane answer would sit in the log, in threads.jsonl and in a
 // pane for anyone on the box to reuse. The token goes, the link's shape stays (/auth/claim#…). The
-// rule covers every form the gateway would still route with the token intact: a query before the
-// fragment, %23 for #, and the whole link percent-encoded. It is cloud/gateway.mjs's CLAIM_LINK
-// byte for byte (test/org-access.invites.test.mjs compares them). A redacted link doesn't match, so
-// it is idempotent. Strings anywhere in an object or array, keys kept.
+// rule covers these forms the gateway would still route with the token intact: a query before the
+// fragment, %23 for #, the whole link percent-encoded, a backslash or %5C for a slash, and up to
+// four '.' or %2e segments between auth and claim (kit-1532). The query is capped at 2,048
+// characters and the dot segments at four, so a long run of claim paths is read in near-linear
+// time (test/org-access.invites.test.mjs times it). An x/.. pair, a fifth dot segment or a longer
+// query is not covered: only the token's holder writes one. It is cloud/gateway.mjs's CLAIM_LINK byte for
+// byte (test/org-access.invites.test.mjs compares them). A redacted link doesn't match, so it is
+// idempotent. Strings anywhere in an object or array, keys kept.
 function redactClaimLinks(v, depth = 0) {
-  const CLAIM_LINK = /((?:\/|%2F)auth(?:\/|%2F)claim(?:\?[^\s#"'<>`]*)?(?:#|%23))(?!…)[^\s"'<>`)\]}…]+/gi;
+  const CLAIM_LINK = /((?:[\\/]|%2F|%5C)auth(?:[\\/]|%2F|%5C)(?:(?:\.|%2E)(?:[\\/]|%2F|%5C)){0,4}claim(?:\?[^\s#"'<>`]{0,2048})?(?:#|%23))(?!…)[^\s"'<>`)\]}…]+/gi;
   if (typeof v === 'string') return v.replace(CLAIM_LINK, '$1…');
   if (!v || typeof v !== 'object' || depth >= 8) return v;
   if (Array.isArray(v)) return v.map((x) => redactClaimLinks(x, depth + 1));
@@ -20769,15 +20773,25 @@ const blobOid = (buf) => crypto.createHash('sha1').update(`blob ${buf.length}\0`
 let oidCache = null;
 const OID_CACHE = () => path.join(runDir, 'cache', 'artifact-oids.json');
 function diskOid(e) {
+  // the cache (in the file and in this process) keeps at most 10,000 entries, the oldest written
+  // dropped first (kit-1532): a hit changes nothing, so a refresh of unchanged drafts writes nothing
+  const OID_CACHE_MAX = 10000;
   if (e.size > ARTIFACT_FILE_MAX) return `big:${e.size}:${e.mtime}`;
-  if (!oidCache) { oidCache = { data: {}, dirty: false }; try { oidCache.data = JSON.parse(fs.readFileSync(OID_CACHE(), 'utf8')); } catch {} process.on('exit', () => { if (oidCache.dirty) try { fs.mkdirSync(path.dirname(OID_CACHE()), { recursive: true }); fs.writeFileSync(OID_CACHE(), JSON.stringify(oidCache.data)); } catch {} }); }
+  if (!oidCache) {
+    oidCache = { data: new Map(), dirty: false };
+    try { const was = JSON.parse(fs.readFileSync(OID_CACHE(), 'utf8')); if (was && typeof was === 'object' && !Array.isArray(was)) oidCache.data = new Map(Object.entries(was).filter(([, v]) => typeof v === 'string').slice(-OID_CACHE_MAX)); } catch {}
+    process.on('exit', () => { if (oidCache.dirty) try { fs.mkdirSync(path.dirname(OID_CACHE()), { recursive: true }); fs.writeFileSync(OID_CACHE(), JSON.stringify(Object.fromEntries(oidCache.data))); } catch {} });
+  }
   const key = `${e.abs}\0${e.size}\0${e.mtime}`;
-  if (oidCache.data[key]) return oidCache.data[key];
+  const had = oidCache.data.get(key);
+  if (had) return had;
   const buf = e.read();
   if (!buf) return `unreadable:${e.size}:${e.mtime}`;
-  oidCache.data[key] = blobOid(buf);
+  const oid = blobOid(buf);
+  oidCache.data.set(key, oid);
+  for (const k of oidCache.data.keys()) { if (oidCache.data.size <= OID_CACHE_MAX) break; oidCache.data.delete(k); }
   oidCache.dirty = true;
-  return oidCache.data[key];
+  return oid;
 }
 const fingerprint = (entries) => sha256([...entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)).map((e) => `${e.path}\0${e.oid ?? (e.abs ? diskOid(e) : blobOid(e.read() ?? Buffer.alloc(0)))}\n`).join(''));
 // A folder's entries as { path, mode, size, read }, by lstat: a symlink is listed (mode 120000),
@@ -20870,11 +20884,14 @@ const WT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 // reviewer's (review-*), a scratch one (tmp-*), or the responder's (a copy of main that ages
 // between its starts, kit-103). Its real path, or null.
 function draftWorktree(name) {
-  if (!WT_NAME.test(name ?? '') || /^(review|tmp)-/.test(name) || name === 'responder') return null;
+  // judged on the folder the name resolves to, which must carry the name itself (kit-1532): a link in
+  // .worktrees never reaches an excluded folder, and the names are matched in any case, as a
+  // case-blind disk opens them
+  if (!WT_NAME.test(name ?? '') || /^(review|tmp)-/i.test(name) || name.toLowerCase() === 'responder') return null;
   try {
     const root = fs.realpathSync(path.join(mainRoot, '.worktrees'));
     const real = fs.realpathSync(path.join(root, name));
-    return path.dirname(real) === root && fs.statSync(real).isDirectory() ? real : null;
+    return path.dirname(real) === root && path.basename(real) === name && fs.statSync(real).isDirectory() ? real : null;
   } catch { return null; }
 }
 // A draft's folder is where it says it is: no symlink on the way to it (the slug folder, artifacts/,
@@ -31041,7 +31058,7 @@ function collectMetrics(since, reviewsSince = 0) {
     const w = workerState(id);
     const wait = paneWaiting(id);
     // another account's dialog (kit-1486): its own finding, nothing answers it
-    if (wait?.kind === 'account') add('high', 'other-account', id, `stopped at Claude Code's "This session belongs to another account" dialog: "${wait.line}"`, `nothing answers it (an account choice no agent makes): accounts-tick starts it fresh on its worktree once cswap's active account has settled and has room, within the restart caps (restart-gave-up says when they are spent); otherwise, by hand: worker ${id} --end --reason "<why>", then worker ${id}`);
+    if (wait?.kind === 'account') add('high', 'other-account', id, `stopped at Claude Code's "This session belongs to another account" dialog: "${wait.line}"`, `nothing answers it (an account choice no agent makes): accounts-tick starts it fresh on its worktree once cswap's active account has settled and has room, within the restart caps (restart-gave-up says when they are spent); otherwise, by hand: worker ${id} --end --reason "<why>", then worker ${id}. A box sets CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1, which turns the dialog off, so there it meets only a session started before that`);
     else if (wait) add('high', 'blocked-prompt', id, wait.kind === 'limit' ? `a usage-limit banner in its pane: "${wait.line}"` : `waiting on a prompt in its pane: "${wait.line}"`, `look (tmux select-window -t '${tmuxTarget(id)}') and clear it (supervisor.md §11); a permission prompt a worker should never see means agent_command or its deny rules need a fix, and a folder-trust dialog that agent_trust_command could pre-trust the worktree`);
     // held on purpose, or a launch stopped before it ran (stoppedLaunch), is not stale either.
     // waiting is not stale: an open owner question that blocks the ticket, or the worker's own
@@ -31056,7 +31073,7 @@ function collectMetrics(since, reviewsSince = 0) {
     const who = `plan-${p.feature}`;
     // a planner parked by a drain stopped on purpose: not gone, exited or stale
     if (p.parked) continue;
-    if (p.waiting?.kind === 'account') add('high', 'other-account', who, `stopped at Claude Code's "This session belongs to another account" dialog: "${p.waiting.line}"`, `nothing answers it (an account choice no agent makes): accounts-tick starts it fresh on its worktree once cswap's active account has settled and has room, within the restart caps (restart-gave-up says when they are spent); otherwise, by hand: planner ${p.feature} --end --reason "<why>", then planner ${p.feature}`);
+    if (p.waiting?.kind === 'account') add('high', 'other-account', who, `stopped at Claude Code's "This session belongs to another account" dialog: "${p.waiting.line}"`, `nothing answers it (an account choice no agent makes): accounts-tick starts it fresh on its worktree once cswap's active account has settled and has room, within the restart caps (restart-gave-up says when they are spent); otherwise, by hand: planner ${p.feature} --end --reason "<why>", then planner ${p.feature}. A box sets CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1, which turns the dialog off, so there it meets only a session started before that`);
     else if (p.waiting) add('high', 'blocked-prompt', who, p.waiting.kind === 'limit' ? `a usage-limit banner in its pane: "${p.waiting.line}"` : `waiting on a prompt in its pane: "${p.waiting.line}"`, `look (tmux select-window -t '${tmuxTarget(who)}') and clear it (supervisor.md §11); a folder-trust dialog means agent_trust_command could pre-trust the worktree`);
     const down = plannerDown(p)?.kind;
     if (down === 'agent-exited') add('high', 'agent-exited', who, p.problem.replace(/; resume it first$/, ''), `resume it: planner ${p.feature} --resume (supervisor.md §11)`);
@@ -47323,7 +47340,9 @@ function tmuxWindowList(session, format = '#W') {
   return r.ok ? r.out.split('\n').filter(Boolean) : r.none ? [] : null;
 }
 // Environment variables that mark a process as inside one running agent session (Claude Code's).
-const SESSION_MARKERS = /^(CLAUDECODE|CLAUDE_CODE_[A-Z0-9_]+|CLAUDE_PID)$/;
+// CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG is no marker but a setting every session should keep: the box
+// sets it so an account switch (cswap) stops no session at "This session belongs to another account".
+const SESSION_MARKERS = /^(CLAUDECODE|CLAUDE_CODE_(?!DISABLE_ACCOUNT_DIALOG$)[A-Z0-9_]+|CLAUDE_PID)$/;
 // `env -u` for the session markers this process or the tmux server carries; empty when there are none.
 function sessionMarkerPrefix(session = tmuxSession()) {
   const markers = [...new Set([...Object.keys(process.env), ...(sh('tmux', ['show-environment', '-g']) ?? '').split('\n'), ...(sh('tmux', ['show-environment', '-t', `=${session}`]) ?? '').split('\n')].map((l) => l.replace(/^-/, '').split('=')[0]).filter((k) => SESSION_MARKERS.test(k)))].sort();
@@ -58654,15 +58673,19 @@ function guardTunnel(client, head, sock) {
   for (const [a, b] of [[client, sock], [sock, client]]) { a.on('error', () => b.destroy()); a.on('close', () => b.destroy()); a.pipe(b); }
 }
 // { refuse: { rule, address?, range? } }, { fail: why } (a 502) or { address } to dial. lookup is
-// dns.lookup, called once for a name.
+// dns.lookup, called once for a name. A lookup that hasn't answered in 10 s is a failure of its own
+// (kit-1532): the request gets its 502 then, though the lookup itself can't be stopped and holds its
+// libuv thread until getaddrinfo returns.
 async function guardDecide(t, lookup) {
+  const LOOKUP_MS = 10000;
   const named = guardNameRule(t.name);
   if (named) return { refuse: { rule: named } };
   const literal = guardAddr(t.name);
   let addrs = literal ? [literal] : null;
   if (!addrs) {
-    let list;
-    try { list = await new Promise((resolve, reject) => lookup(t.name, { all: true, verbatim: true }, (e, l) => (e ? reject(e) : resolve(l)))); } catch (e) { return { fail: `no address for it (${e?.code ?? 'lookup failed'})` }; }
+    let list, timer;
+    const late = new Promise((resolve, reject) => { timer = setTimeout(() => reject({ code: 'timeout' }), LOOKUP_MS); timer.unref?.(); });
+    try { list = await Promise.race([new Promise((resolve, reject) => lookup(t.name, { all: true, verbatim: true }, (e, l) => (e ? reject(e) : resolve(l)))), late]); } catch (e) { return { fail: e?.code === 'timeout' ? 'no address for it (the lookup took over 10 s)' : `no address for it (${e?.code ?? 'lookup failed'})` }; } finally { clearTimeout(timer); }
     // before any rule or the test exception: none, or one it can't read, never reaches a dial
     if (!Array.isArray(list) || !list.length) return { fail: 'no address for it' };
     addrs = [];
@@ -61121,7 +61144,7 @@ async function browserStatus() {
 // for a \r\n) and in time, decoded once at the end so a character split across reads stays whole,
 // with one trailing \n or \r\n dropped and then held to max. A refusal never echoes the text.
 function browserReadStdin({ max, ms }) {
-  if (process.stdin.isTTY || browserTestEnv('DEVTEAM_TEST_BROWSER_STDIN_TTY') === '1') die('browser type --stdin reads the text from a pipe: printf %s "$SECRET" | devteam.mjs browser type <ref> --stdin');
+  if (process.stdin.isTTY || browserTestEnv('DEVTEAM_TEST_BROWSER_STDIN_TTY') === '1') die('browser type --stdin reads the text from a pipe or a file (devteam.mjs browser type <ref> --stdin < note.txt), for long text or text with quotes; never a password or one-time code: the owner types those in a handover (browser handover)');
   const over = `browser type --stdin: the text is over ${max} bytes`;
   return new Promise((resolve) => {
     const chunks = [];
@@ -61886,23 +61909,43 @@ function responderDraft() {
   try { there = fs.lstatSync(wt); } catch {}
   if (there) {
     // a link planted at the draft's path (to a ticket's worktree, say) is never taken as the draft,
-    // and no git runs there: only the folder itself, at .worktrees/<name> (final-1 F1)
+    // and no git runs there: only the folder itself, at .worktrees/<name> (final-1 F1). Its .git file
+    // names git's own admin dir for a worktree, which names this folder back, read from the files
+    // before any git runs in it; checked again after the fetch, since the path can change meanwhile
+    // (kit-1532, kit-105 final-2 F1)
     const notHere = () => die(`.worktrees/${name} is not a git worktree: move it aside, then responder draft ${slug} again`);
-    if (there.isSymbolicLink() || realPath(wt) !== path.join(realPath(path.join(mainRoot, '.worktrees')), name)) notHere();
-    const top = responderGit(['rev-parse', '--show-toplevel'], wt);
-    if (top.status !== 0 || realPath(top.stdout.trim()) !== realPath(wt)) notHere();
+    const ownDraft = () => {
+      try {
+        const st = fs.lstatSync(wt);
+        if (st.isSymbolicLink() || !st.isDirectory() || realPath(wt) !== path.join(realPath(path.join(mainRoot, '.worktrees')), name)) return false;
+        if (!fs.lstatSync(path.join(wt, '.git')).isFile()) return false;
+        const to = /^gitdir: (.+?)\r?\n?$/.exec(fs.readFileSync(path.join(wt, '.git'), 'utf8'))?.[1];
+        const common = responderGit(['rev-parse', '--absolute-git-dir']).stdout.trim();
+        if (!to || !common) return false;
+        const admin = realPath(path.resolve(wt, to));
+        if (path.dirname(admin) !== realPath(path.join(common, 'worktrees'))) return false;
+        if (realPath(path.dirname(fs.readFileSync(path.join(admin, 'gitdir'), 'utf8').trim())) !== realPath(wt)) return false;
+        const top = responderGit(['rev-parse', '--show-toplevel'], wt);
+        return top.status === 0 && realPath(top.stdout.trim()) === realPath(wt);
+      } catch { return false; }
+    };
+    if (!ownDraft()) notHere();
     if (flags.new) die(`.worktrees/${name} is already there: responder draft ${slug} edits it`);
     const st = responderGit(['status', '--porcelain'], wt);
     if (st.status !== 0) die(`.worktrees/${name}: git status failed: ${(st.stderr || '').trim()}`);
     if (st.stdout.trim()) { touch(); return out(realPath(wt)); }
     const fetched = responderOrigin(['fetch', '--quiet', 'origin', main]);
     if (fetched.status !== 0) die(`responder draft: fetching origin's ${main} failed: ${(fetched.stderr || '').trim() || `exit ${fetched.status}`}`);
+    if (!ownDraft()) notHere();
     const head = responderGit(['rev-parse', 'HEAD'], wt).stdout?.trim();
     const onMain = responderGit(['merge-base', '--is-ancestor', 'HEAD', `origin/${main}`], wt).status === 0;
     // landed (merged, squashed, or never committed to): start again from main as it is now; a
-    // pushed chore commit not yet merged is kept
-    if (onMain || (head && mergedAtSha(name, head))) choreWorktree(`artifact-${slug}`, { responder: true, reset: true });
-    else touch();
+    // pushed chore commit not yet merged is kept. The reset is the one choreWorktree's would run,
+    // without its fetch: this run's own fetch just ran, and none follows the check above (kit-1532)
+    if (onMain || (head && mergedAtSha(name, head))) {
+      const r = responderGit(['-c', 'core.useReplaceRefs=false', 'checkout', '--quiet', '-B', name, `origin/${main}`], wt);
+      if (r.status !== 0) die(`responder draft: resetting .worktrees/${name} failed: ${(r.stderr || '').trim() || `exit ${r.status}`}`);
+    } else touch();
     return out(realPath(wt));
   }
   // a session drawing the slug: refused, naming each one
@@ -62725,7 +62768,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   preview url [<name>]            the link, as the owner will open it
   preview stop <name> | --all     unregister (--all: your own; a name is any session's, there is no ownership check); stops the server if the kit started it; on the supervisor's browser's record, stops the browser too (browser stop)
   browser-guard [--port n]        the browser's egress guard on its own (browser serve starts it; for tests): a loopback forward proxy that refuses this machine's network; prints {"browser":1,"port":n}
-  ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); a password or one-time code goes in on stdin, never as an argument (other local users can read a command line): browser type <ref> --stdin
+  ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); type --stdin takes long text, or text with quotes, from a pipe or a file; never type a password or one-time code: hand a login to the owner with browser handover
   preview start <name>            run a kit-started preview again, on its name and port; on the supervisor's browser's record, starts the browser (browser start: the supervisor's only)
   ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r (an owner-decision in strategy-change, self-change, exterior-change, governance-edit, process-edit, gate-change, goal-change or merge-chore needs one)] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' (a one-way door with --ticket or --goal: "approves":true|false on each choice but the recommendation and a plain no) | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question; goal-change: with --change '{"<field>":…}', every field that changes, each in full)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids | --detail] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]   |   ask --question q --owner-row <key> …: the owner's question for one Owner row of a plan's design or graph review (quality.md §3), as a refusal or the planner's move gives it; the row's finding is quoted; never --default, one per row
   ask --kind clarification --goal <g-id>|--ticket <id> --question q --context c --recommendation r --default d [--choices …] [--stake 1-3 --urgency 1-3]   planner: a clarification about its own feature or its goal's design (planning.md §2); anything decision-shaped is the supervisor's
