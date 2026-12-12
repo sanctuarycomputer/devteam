@@ -32,7 +32,7 @@ const CODE = 'docs/devteam/governance/code-style.md';
 // each patched doc: its patch, the line its paragraph starts with, and the SHA-256 of the patch's
 // pre-image (that line with one line each side, as the doc had them when the patch was written)
 const PRE = {
-  [SUP]: { patch: 'supervisor-sync.patch', para: '- **Find.** ', sha256: 'a1df4176e19aa1b18a4c97c78b8d61616342a37b4487e0015eb295ab60ea5a2a' },
+  [SUP]: { patch: 'supervisor-sync.patch', para: '- **Find.** ', sha256: '4e1d08b2f6b6d03ebff421bc847e685415f00f9a7db9abd7fd2109225dfb7bf4' },
   [CODE]: { patch: 'code-style-l-sec-6.patch', para: '- **Supply chain:** ', sha256: 'f96f72362469133f3ff76e50f3ce5395a271c35dbee1e72c1ad3a14f08e2d4d2' },
 };
 // the SHA-256 of each insertion as the tree has it (the run of text the doc's line gains): the approved

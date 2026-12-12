@@ -10293,7 +10293,7 @@ window.addEventListener('keydown', (e) => {
 // only groups by them: one row, one card and one count per round, and its pins numbered within it. Each note keeps its
 // own thread: a reply, a Resolve or Show acts on that note alone.
 // NR: the round whose card is up (open; shown once the viewer has shown it), the round last in focus, the card's HTML.
-// retry: the last Send refused, { id, text, client }, whose id the same words on the same note carry again (tlSend's TL.retry);
+// retry: the last Send refused, { id, text, files, client }, whose id the same words and files on the same note carry again (tlSend's TL.retry);
 // err: the card's refusal line, drawn with it so a redraw keeps it
 const NR = { open: null, shown: false, focus: null, html: '', pressed: null, retry: null, err: '' };
 const NR_ORDER = { ready: 0, you: 1, wait: 2, with: 3 };
@@ -10425,7 +10425,9 @@ function nrClose() {
 }
 // One item: its number, page and title, the owner's words, its state, its open asks; to check, the mark and its picture
 // (kit-145, kit-147), Show me and Resolve; else Show (Answer when it asks); a reply box on every note (on a resolved one,
-// its Send reopens it, under the press guard).
+// its Send reopens it, under the press guard). The box is the one compound box (kit-711) keyed nr:<the note's id>, so a
+// pasted or dropped file is kit-171's pill (kit-1538); its pills are drawn empty here and filled by drawPills, so the
+// card's HTML never changes with a pill (nrDraw keeps the box itself across a redraw).
 function nrItem(r, t) {
   const n = r.pin.get(t.id), ns = tNoteState(t);
   const said = t.turns.filter((u) => u.by === 'owner').map((u) => `<div class="nr-tx">${esc(u.text)}</div>`).join('');
@@ -10437,7 +10439,12 @@ function nrItem(r, t) {
   const resolve = check ? `<button type="button" data-nr-accept="${esc(t.id)}" data-nr-at="${esc(check.at ?? '')}">Resolve</button>` : '';
   // resolved: its outcome, and a box whose Send reopens it (the one-thread card's resolved Send, under the press guard)
   const done = ns === 'resolved' ? `<div class="small muted">${esc(t.outcome ? `Resolved: ${t.outcome}` : 'Resolved')}</div>` : '';
-  const reply = `${done}<textarea data-nr-text="${esc(t.id)}" rows="2" aria-label="Reply to note ${n}" placeholder="${ns === 'check' ? 'Not yet? Say what is still wrong' : ns === 'resolved' ? 'Reopen it: say what is still wrong' : 'Reply'}"></textarea><div class="nr-acts">${show}<span class="grow"></span><button type="button" class="ghost" data-nr-send="${esc(t.id)}">Send</button>${resolve}</div>`;
+  const field = `<textarea data-nr-text="${esc(t.id)}" rows="1" aria-label="Reply to note ${n}" placeholder="${ns === 'check' ? 'Not yet? Say what is still wrong' : ns === 'resolved' ? 'Reopen it: say what is still wrong' : 'Reply'}"></textarea>`;
+  // a pill's markup holds no </div>, so this empties only the pills
+  // Send is the box's main button: to its right, bottom-aligned (kit-711's row); Show and Resolve stay on the row under it
+  const send = `<button type="button" class="ghost" data-nr-send="${esc(t.id)}">Send</button>`;
+  const cbox = compoundBox({ key: `nr:${t.id}`, field, button: send }).replace(/<div class="pills">[\s\S]*?<\/div><div class="cbar">/, '<div class="pills"></div><div class="cbar">');
+  const reply = `${done}${cbox}${show || resolve ? `<div class="nr-acts">${show}<span class="grow"></span>${resolve}</div>` : ''}`;
   return `<li class="nr-item" data-nr-item="${esc(t.id)}"><span class="pinchip">${n}</span><div class="nr-body"><div class="small muted">${esc(nrFile(t))} · ${esc(t.title)}</div>${said}<div class="nr-st small">${esc(st)}</div>${asks}${mark}${reply}</div></li>`;
 }
 // A hand-over's time, short
@@ -10448,7 +10455,8 @@ function nrCardHtml(r) {
 }
 // The card drawn on every draw of the layer (avNotes.draw): shown while its round is on the stage, gone once the viewer
 // closes under it or a one-thread card opens; redrawn only when it changed and never under a press in it (NR.pressed), the words typed in
-// its boxes, the focus and the caret kept.
+// its boxes, the focus and the caret kept. Each reply box is kept whole across the redraw (kit-1538): its file chooser
+// (open or not), its paste note and its pills are the same nodes, its field taking the new one's placeholder and label.
 function nrDraw() {
   let c = document.getElementById('nr-card');
   const r = NR.open ? nrRounds().get(NR.open) ?? null : null;
@@ -10464,8 +10472,16 @@ function nrDraw() {
     const kept = new Map([...c.querySelectorAll('textarea[data-nr-text]')].map((x) => [x.dataset.nrText, x.value]));
     const on = document.activeElement?.closest?.('#nr-card') ? document.activeElement : null;
     const focus = on?.dataset?.nrText ? { id: on.dataset.nrText, a: on.selectionStart, b: on.selectionEnd } : null;
+    const boxes = new Map([...c.querySelectorAll('.cbox[data-drop]')].map((b) => [b.dataset.drop, b]));
     NR.html = html;
     c.innerHTML = html;
+    for (const b of c.querySelectorAll('.cbox[data-drop]')) {
+      const old = boxes.get(b.dataset.drop);
+      if (!old) { drawPills(b.dataset.drop); continue; }
+      const nf = b.querySelector('textarea'), of = old.querySelector('textarea');
+      if (nf && of) for (const a of ['placeholder', 'aria-label']) of.setAttribute(a, nf.getAttribute(a) ?? '');
+      b.replaceWith(old);
+    }
     for (const x of c.querySelectorAll('textarea[data-nr-text]')) if (kept.has(x.dataset.nrText)) x.value = kept.get(x.dataset.nrText);
     const back = focus && c.querySelector(`textarea[data-nr-text="${CSS.escape(focus.id)}"]`);
     if (back) { back.focus(); back.setSelectionRange(focus.a, focus.b); }
@@ -10482,16 +10498,21 @@ function nrAct(action, body) {
   const t = TL.threads.find((x) => x.id === body.id);
   if (!t || String(t.id).startsWith('pending-')) return;
   const status = { 'thread-accept': 'resolved', 'thread-accept-addressed': 'resolved' }[action] ?? null;
-  const p = status ? { thread: body.id, real: body.id, status, confirmed: false } : { thread: body.id, real: body.id, turn: tPendingTurn(body.text, new Date().toISOString()), had: tHad(t, body.text), confirmed: false, act: true };
-  if (TL.pend.some((x) => !x.confirmed && x.thread === body.id && (status ? x.status === status : x.act && x.turn.text === body.text))) return;
+  // the box's files (kit-1538): the pending turn's words are what the server records (files alone: "1 file dropped", as
+  // tlSend's), so it lands on the server's turn once; the pills go with the press and come back if it is refused
+  const files = body.files || [], words = body.text || (files.length ? filesWords(files.length) : '');
+  const fk = JSON.stringify(files.map((f) => [f?.name ?? '', f?.path ?? '', f?.bytes ?? null]));
+  const p = status ? { thread: body.id, real: body.id, status, confirmed: false } : { thread: body.id, real: body.id, turn: tPendingTurn(words, new Date().toISOString(), files), had: tHad(t, words), confirmed: false, act: true };
+  if (TL.pend.some((x) => !x.confirmed && x.thread === body.id && (status ? x.status === status : x.act && x.turn.text === words))) return;
+  let taken = null;
   press(`tl:${body.id}`, {
     build: () => ({ action, body }),
     // a kept Send id is spent once its Send is on its way
-    apply: () => { if (body.client) NR.retry = null; NR.err = ''; const b = body.text ? box() : null; if (b && b.value.trim() === body.text) b.value = ''; TL.pend.push(p); tlRelay(); tlDraw(); },
-    undo: () => { TL.pend = TL.pend.filter((x) => x !== p); const b = body.text ? box() : null; if (b && !b.value.trim()) b.value = body.text; if (body.client) NR.retry = { id: body.id, text: body.text, client: body.client }; tlRelay(); tlDraw(); },
+    apply: () => { if (body.client) NR.retry = null; NR.err = ''; if (files.length) taken = takeAttach(`nr:${body.id}`); const b = body.text ? box() : null; if (b && b.value.trim() === body.text) b.value = ''; TL.pend.push(p); tlRelay(); tlDraw(); },
+    undo: () => { TL.pend = TL.pend.filter((x) => x !== p); putAttach(`nr:${body.id}`, taken); taken = null; const b = body.text ? box() : null; if (b && !b.value.trim()) b.value = body.text; if (body.client) NR.retry = { id: body.id, text: body.text, files: fk, client: body.client }; tlRelay(); tlDraw(); },
     // a Send the server had already taken (its id's turn, written by the Send whose answer was lost) is that turn: one
     // fewer of the words before it, so it lands with that turn and is never shown twice
-    onOk: (out) => { p.confirmed = true; if (p.turn && /(^|\n)already taken: /.test(String(out?.out ?? ''))) p.had = Math.max(0, p.had - 1); tlRefresh(); },
+    onOk: (out) => { p.confirmed = true; taken = null; if (p.turn && /(^|\n)already taken: /.test(String(out?.out ?? ''))) p.had = Math.max(0, p.had - 1); tlRefresh(); },
     // the server refused the Send id as used for other words: the next Send makes a new one (tlSend's onError); the
     // refusal itself is press's error flash, as tlSend's is (NR.err is only the card's own too-long line)
     onError: (error) => { if (/this Send id was already used/.test(String(error))) NR.retry = null; },
@@ -10523,7 +10544,13 @@ document.addEventListener('click', (e) => {
   if (!t) return;
   if (acc) return void nrAct(t.check === 'addressed' ? 'thread-accept-addressed' : 'thread-accept', { id, at: acc.dataset.nrAt });
   const box = c.querySelector(`textarea[data-nr-text="${CSS.escape(id)}"]`), text = box?.value.trim() ?? '';
-  if (!text) return void box?.focus();
+  // the box's files go with the words, or alone (tlSend's rules, kit-1538): none while one is uploading or refused,
+  // and none onto a resolved note, whose reopen takes words only
+  const s = sendable(`nr:${id}`);
+  if (s.why) { NR.err = s.why; nrDraw(); return; }
+  const files = s.files;
+  if (t.status === 'resolved' && files.length) { NR.err = 'Files go on an open note: send your words first to reopen it, then the files.'; nrDraw(); return; }
+  if (!text && !files.length) return void box?.focus();
   // the one-thread card's bounds (tlSend): the words, and the words as sent
   if (tBytes(text) > T_TURN_MAX || tBytes(JSON.stringify(text)) - 2 > T_ENCODED_MAX) { NR.err = tTooLong(text); nrDraw(); return; }
   // on a resolved note, its reopening with the words, as the one-thread card's resolved Send (tlSend; the server takes no
@@ -10531,8 +10558,18 @@ document.addEventListener('click', (e) => {
   // the page's id for this Send, as tlSend's: the same words sent again on this note after a failure carry the same one,
   // so a Send the server took before the network failed gives back its turn instead of a second (and a reopen taken
   // so, sent again as a say once the note reads open)
-  const client = NR.retry && NR.retry.id === id && NR.retry.text === text ? NR.retry.client : tClientId();
-  nrAct(t.status === 'resolved' ? 'thread-reopen' : 'thread-say', { id, text, ...tShown(t), client });
+  // (and the same files: the server binds the id to them too)
+  const fk = JSON.stringify(files.map((f) => [f?.name ?? '', f?.path ?? '', f?.bytes ?? null]));
+  const client = NR.retry && NR.retry.id === id && NR.retry.text === text && NR.retry.files === fk ? NR.retry.client : tClientId();
+  nrAct(t.status === 'resolved' ? 'thread-reopen' : 'thread-say', { id, text, ...(files.length ? { files } : {}), ...tShown(t), client });
+});
+// Ctrl+Enter (Cmd+Enter on a Mac) in a note's reply box presses that note's Send, as th-keys does for every other box;
+// not through th-keys' submitOf, which is the threads layer's, and the layer holds none of the card's controls
+document.addEventListener('keydown', (e) => {
+  const box = e.target.closest?.('#nr-card textarea[data-nr-text]');
+  if (!box || !sendKey(e)) return;
+  e.preventDefault();
+  if (!e.repeat) document.querySelector(`#nr-card [data-nr-send="${CSS.escape(box.dataset.nrText)}"]`)?.click();
 });
 /* note-rounds end */
 // The note Show me is opening ({ id, gone }), for the one open that follows: no head carries it, so a reload or
@@ -17886,7 +17923,57 @@ function inboxTitle(d) {
 }
 
 /* reload-wiring start */
-// Reload is the page-updated flash's action (loadNow)
+// Reload is the page-updated flash's action (loadNow). An updated page also reloads a tab with nothing
+// unsent by itself (kit-1537), keeping its address and hash. Something is unsent while a box holds words
+// (a textarea, or drafts and SECRET_DRAFTS for one not drawn) or a file (ATTACH, a secret's chosen file,
+// drawn or kept); while a typed field has focus in a tab the owner is looking at; while a save or a send
+// is on its way (SAVING, SENDING, ASK.busy for a terminal question's answer); while a toast shows (its
+// Undo would go with the page; one waiting means one shows); while a flash says work wasn't kept
+// (RELOAD_HOLD: a refusal's "Not saved", a terminal answer's refusal, the review page's progress not on
+// disk, the data not loading); and while the Library's viewer frames a page, since what is typed there
+// can't be seen from here. A tab with any of them keeps the flash and reloads once they are gone. It
+// checks on every flash and toast change and every RELOAD_CHECK_MS, and reloads only once the server
+// answers for the page and the flash is still up. A viewer tab never reloads by itself, and a tab
+// reloads by itself at most RELOAD_MAX times in RELOAD_SPAN_MS, so a server whose page keeps changing
+// can't keep reloading it.
+(() => {
+  if (VIEWER) return;
+  const RELOAD_CHECK_MS = 1000, RELOAD_MAX = 3, RELOAD_SPAN_MS = 600000, KEY = 'devteam-auto-reloads';
+  const RELOAD_HOLD = [/^press:/, /^review-disk$/, /^ask$/, /^data-load$/];
+  const held = (v) => (typeof v === 'string' ? v.trim() !== '' : v != null);
+  const looked = () => document.visibilityState === 'visible' && document.hasFocus();
+  const updated = () => flashState().list().some((x) => x.key === 'page-updated');
+  const unsent = () => SAVING > 0 || SENDING > 0 || ASK.busy
+    || Object.values(drafts).some(held) || [...SECRET_DRAFTS.values()].some(held)
+    || [...ATTACH.values()].some((l) => l?.length > 0)
+    || [...document.querySelectorAll('input[type=file][data-secret]')].some((i) => i.files?.length > 0)
+    || [...document.querySelectorAll('textarea')].some((t) => held(t.value))
+    || (typingIn(document.activeElement) && looked())
+    || !!toastState().current()
+    || flashState().list().some((x) => RELOAD_HOLD.some((r) => r.test(x.key)))
+    || (!!AV && !AV.upload);
+  // this tab's own reloads in the last RELOAD_SPAN_MS (sessionStorage is per tab)
+  const recent = () => { try { const n = Date.now(), l = JSON.parse(sessionStorage.getItem(KEY) || '[]'); return Array.isArray(l) ? l.filter((x) => typeof x === 'number' && n - x < RELOAD_SPAN_MS) : []; } catch { return []; } };
+  let asking = false, stopped = false;
+  const check = async () => {
+    if (stopped || asking || !updated() || unsent() || recent().length >= RELOAD_MAX) return;
+    // the server answers for the page first: one restarting would leave the tab on the browser's error page
+    asking = true;
+    let up = false;
+    // only its status: the body is let go, so the page isn't downloaded twice
+    try { const r = await fetch(location.pathname, { cache: 'no-store' }); up = r.ok; r.body?.cancel().catch(() => {}); } catch {} finally { asking = false; }
+    // and nothing changed while it answered: the flash dismissed, words typed
+    if (!up || !updated() || unsent()) return;
+    const r = recent();
+    if (r.length >= RELOAD_MAX) return;
+    // a tab that can't keep its count doesn't reload by itself (it couldn't stop), and checks no more
+    try { sessionStorage.setItem(KEY, JSON.stringify([...r, Date.now()])); } catch { stopped = true; return; }
+    location.reload();
+  };
+  flashState().on(check);
+  toastState().on(check);
+  setInterval(check, RELOAD_CHECK_MS);
+})();
 /* reload-wiring end */
 // the header filters (kit-91): a select's pick, or the Needs attention toggle, through setFilters
 document.querySelector('.pagebar .extra').addEventListener('change', (e) => {

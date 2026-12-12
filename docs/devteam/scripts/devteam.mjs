@@ -1034,7 +1034,7 @@ const SETTINGS_WORDS = Object.freeze({
   chore_max_lines: ['Questions and findings', 'A chore outgrown past', 'changed lines under the project folder (mocks and the log left out) a chore may carry before it should be a ticket', 'value'],
   chore_idle_days: ['Questions and findings', 'Ask about an idle chore after', 'days with no progress before you are asked to land, keep or drop a chore (1 to 30); doubled after each Keep it', 'value'],
   chore_idle_open: ['Questions and findings', 'Idle chore questions at once', 'the most questions about idle chores open in your Inbox at one time; 0 asks none', 'value'],
-  answer_carry_since: ['Questions and findings', 'Answers carried out from', "the day (YYYY-MM-DD) from which your answer that approves something stays the supervisor's move until it is carried out", 'value'],
+  answer_carry_since: ['Questions and findings', 'Answers carried out from', "the day (YYYY-MM-DD, the kit's own or earlier) from which your answer that approves something stays the supervisor's move until carried out", 'value'],
   untracked_after_hours: ['Questions and findings', 'Work no record covers after', 'hours anything in the repo (a branch, worktree, PR, thread or question) may go without a record before it is a finding', 'value'],
   reply_slow_seconds: ['Questions and findings', 'A reply slow after', "seconds to the responder's (or a session's) first reply to your turn before it counts as slow", 'value'],
   supervisor_reply_slow_seconds: ['Questions and findings', "The supervisor's reply slow after", 'seconds to the supervisor\'s first reply to your turn (every turn, with the responder off) before it counts as slow', 'value'],
@@ -1168,7 +1168,7 @@ function settingsAt(ref, { orNull = false } = {}) {
 // The classed settings a commit changes against a base: [{ key, cls }], or null if unreadable.
 // Whole keys as before, then the links registry entry by entry: an owner's class needs an
 // owner answer, a registry-edit the supervisor's act (merge checks both).
-function ownerSettingsChanged(base, head) {
+function ownerSettingsChanged(base, head, { sync = null } = {}) {
   let a = settingsAt(base), b = settingsAt(head);
   if (!a || !b) return null;
   // Each side is what that side's kit runs (kit-978): settings.md over the defaults of the kit's
@@ -1181,6 +1181,8 @@ function ownerSettingsChanged(base, head) {
   // does one where either side has no kit scripts at all.
   let owner = OWNER_SETTINGS;
   let drifted = () => null;
+  let added = () => false;
+  let dropped = [], gone = [];
   const unread = [];
   const scripts = kitRel.startsWith('..') ? null : `${kitRel ? `${kitRel}/` : ''}scripts`;
   // every path here is from the repo's top, wherever merge runs from (:(top), --full-tree, --full-name)
@@ -1200,12 +1202,74 @@ function ownerSettingsChanged(base, head) {
       b = { ...db, ...rb };
       const shown = (v) => { if (v === undefined) return 'none'; const s = canonical(v); return s.length > 120 ? `${s.slice(0, 119)}…` : s; };
       drifted = (k) => (!Object.hasOwn(ra, k) && !Object.hasOwn(rb, k) && canonical(da[k]) !== canonical(db[k]) ? `${k}'s default changes from ${shown(da[k])} to ${shown(db[k])}, and settings.md leaves it unset` : null);
+      // An owner key the base's kit had (its OWNER_SETTINGS) that settings.md sets and the head's
+      // OWNER_SETTINGS no longer has, or has in another class, whatever its default: a rename (a new
+      // name, another case, `_` for `-`), a drop or a de-owning, so the owner's value can stop being
+      // read or stop being the owner's. Each one settings.md still sets in what lands is the owner's,
+      // in the class the base gave it; one it set only on main shows as that key's own change. A base
+      // whose OWNER_SETTINGS doesn't read as data can't tell, and below lets nothing pass as new.
+      const oa = read(base, 'OWNER_SETTINGS')?.v;
+      const baseOwner = oa && typeof oa === 'object' && !Array.isArray(oa) ? oa : null;
+      const setOwner = baseOwner ? Object.keys(baseOwner).filter((k) => Object.hasOwn(ra, k) || Object.hasOwn(rb, k)) : [];
+      dropped = setOwner.filter((k) => ob[k] !== baseOwner[k]);
+      gone = dropped.filter((k) => Object.hasOwn(rb, k)).map((k) => ({ k, key: Object.hasOwn(ob, k) ? `settings.md sets ${k}, whose owner class this kit changes from ${baseOwner[k]} to ${ob[k]}` : `settings.md sets ${k}, which this kit no longer has as an owner setting`, cls: baseOwner[k] }));
+      // A key new with the head's kit, in a verified kit sync only: sync is a function the caller
+      // passes for a chore-devteam-sync-<tag> whose kit files it checks are the release's, byte for
+      // byte (upstreamSyncApproval: under "adopt" or the owner's sync rule, never an --approved
+      // answer alone, which a supervisor-written script edit can carry); it runs only when a key
+      // would pass. Any other PR compares as before. The base's kit never names the key in its
+      // scripts (no default, no owner class, no read), so there was nothing of the owner's to change;
+      // the head's kit gives it a null default (unset: off, none), and settings.md leaves it unset or
+      // writes in that null. A non-null default, any other value written in, a key settings.md had
+      // or the base's kit already named (a moved default stays drifted, above) are the owner's, and
+      // nothing passes as new in a landing that drops or re-classes an owner key settings.md sets
+      // (above): the new key may be its new name. "Never names it": git grep finds no word k in any
+      // base script, comments included (exit 1; any other exit, an unreadable ref or a failed git,
+      // names it).
+      const fresh = (k) => gitRun(['grep', '-q', '-w', '-F', '-e', k, base, '--', mjs]).status === 1;
+      const cheap = (k) => !Object.hasOwn(ra, k) && canonical(db[k]) === 'null' && (!Object.hasOwn(rb, k) || rb[k] === null);
+      // The reads of the owner keys settings.md sets, kept (a heuristic, the last test before the
+      // release check): a release that keeps such a key declared but reads it in fewer places, or
+      // turns a read of it into a read of a new key (the same line with the name swapped), may have
+      // moved the owner's value onto the new key, so nothing passes as new. A read is a property
+      // (.k, ['k']) or a quoted 'k' in a script line under <kit>/scripts/, outside the three settings
+      // declarations and outside comments. It can't see a read reached another way (a computed
+      // name), or one rewritten beyond the name swap with another mention added: the release's own
+      // review is the wall for those, as for any kit code.
+      const esc = (k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const readOf = (k) => new RegExp(`\\.${esc(k)}(?![\\w$])|\\[\\s*['"\`]${esc(k)}['"\`]\\s*\\]|['"\`]${esc(k)}['"\`]`);
+      const codeLines = (ref) => (git(['ls-tree', '-r', '--name-only', '--full-tree', ref, '--', `${scripts}/`]) ?? '').split('\n').filter((f) => f.endsWith('.mjs')).flatMap((f) => {
+        let src = git(['show', `${ref}:${f}`]) ?? '';
+        for (const name of ['SETTINGS_DEFAULTS', 'OWNER_SETTINGS', 'SETTINGS_WORDS']) {
+          const m = new RegExp(`^(export )?const ${name} = `, 'm').exec(src);
+          const e = m ? src.slice(m.index).search(/^}\)?;/m) : -1;
+          if (e >= 0) src = src.slice(0, m.index) + src.slice(m.index + e);
+        }
+        return src.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).map((l) => l.replace(/\s\/\/ .*$/, '').trim());
+      });
+      let kept;
+      const readsKept = () => (kept ??= (() => {
+        if (!setOwner.length) return true;
+        const cands = Object.keys(ob).filter((n) => cheap(n) && fresh(n));
+        const A = codeLines(base), B = codeLines(head), all = new Set(B);
+        return setOwner.every((k) => {
+          const re = readOf(k), la = A.filter((l) => re.test(l)), lb = new Set(B.filter((l) => re.test(l)));
+          if (B.filter((l) => re.test(l)).length < la.length) return false;
+          const name = new RegExp(`(?<![\\w$-])${esc(k)}(?![\\w$-])`, 'g');
+          return la.filter((l) => !lb.has(l)).every((l) => cands.every((n) => { const swapped = l.replace(name, n); return swapped === l || !all.has(swapped); }));
+        });
+      })());
+      let verified;
+      const syncOk = () => (verified ??= typeof sync === 'function' && sync() === true);
+      // the cheap comparisons first, git grep after, the reads next, the release check last
+      if (sync && baseOwner && !dropped.length) added = (k) => cheap(k) && fresh(k) && readsKept() && syncOk();
     }
   }
   // gates run in their order, one after another in one checkout, so their order is the owner's too:
   // compared as written (key order included), not canonically
-  const differs = (k) => (k === 'gates' ? JSON.stringify(a[k]) !== JSON.stringify(b[k]) : canonical(a[k]) !== canonical(b[k]));
-  return [...unread, ...Object.entries(owner).filter(([k]) => differs(k)).map(([key, cls]) => ({ key: drifted(key) ?? key, cls })), ...linkOwnerChanges(a.links, b.links)];
+  const differs = (k) => (k === 'gates' ? JSON.stringify(a[k]) !== JSON.stringify(b[k]) : canonical(a[k]) !== canonical(b[k])) && !added(k);
+  const named = new Set(gone.map((c) => c.k));
+  return [...unread, ...gone.map(({ key, cls }) => ({ key, cls })), ...Object.entries(owner).filter(([k]) => !named.has(k) && differs(k)).map(([key, cls]) => ({ key: drifted(key) ?? key, cls })), ...linkOwnerChanges(a.links, b.links)];
   // `const <name> = <value>` (or `export const`) at the start of a line, in exactly one .mjs
   // under <kit>/scripts/ at ref, once, read as data: strings ('…' or "…", simple escapes), numbers,
   // true, false, null, arrays and objects (comments and trailing commas allowed), and a bare name of
@@ -1977,6 +2041,15 @@ const isGitleaksStub = (text) => typeof text === 'string' && text.split('\n').ma
 // A real kit file: under the kit's own path, other than project/ and run/ (a project's own files, and
 // its machine state). Everything else a chore changes is the project's.
 const isKitFile = (f) => { if (kitRel.startsWith('..')) return false; const rel = kitRel ? (f.startsWith(`${kitRel}/`) ? f.slice(kitRel.length + 1) : null) : f; return rel !== null && !/^(project|run)\//.test(rel); };
+// A real kit file's own class (kit-1534), for a chore's --approved (KIT_CLASSES): governance/ is the
+// owner's governance-edit, process/ their process-edit (constitution.md); any other kit file has
+// none, and any kit-class answer approves it. f is a real kit file (isKitFile), so its in-kit path
+// is what follows kitRel. Case is folded first: on a case-folding checkout (macOS's default),
+// Governance/x.md lands in the real governance/ folder (final-1 F1).
+function kitFileClass(f) {
+  const rel = (kitRel ? f.slice(kitRel.length + 1) : f).toLowerCase();
+  return rel.startsWith('governance/') ? 'governance-edit' : rel.startsWith('process/') ? 'process-edit' : null;
+}
 
 // One scope grammar for knowledge scopes and link `for` scopes: <kind> or <kind>:<id>.
 // all and project mean the whole project, and both stay accepted. A later scope kind is one entry.
@@ -10981,7 +11054,7 @@ function cmdCheckPr() {
     const main = mainSha();
     const OL = ownerSettingsLanding(main, sha, R.settings.merge_method);
     // main's own settings landing are no change, as merge reads them
-    const all = OL.problem || OL.ref === main ? [] : ownerSettingsChanged(main, OL.ref)?.filter((c) => !SUPERVISOR_LINK_CLASSES.includes(c.cls)) ?? null;
+    const all = OL.problem || OL.ref === main ? [] : ownerSettingsChanged(main, OL.ref, { sync: syncCheck(headRef, main, sha) })?.filter((c) => !SUPERVISOR_LINK_CLASSES.includes(c.cls)) ?? null;
     // a chore's gate additions alone are the supervisor's own, as merge takes them out (gateAdditions)
     const gatesAdded = /^(?:refs\/heads\/)?chore-/.test(headRef) && all?.some((c) => c.key === 'gates') && gateAdditions(main, OL.ref).added?.length > 0;
     const changed = gatesAdded ? all.filter((c) => c.key !== 'gates') : all;
@@ -11018,6 +11091,13 @@ function cmdCheckPr() {
 // it. Nobody chose the release it adopts, so it also needs adoptProblem to find nothing.
 // What the check fetched from upstream goes when it's done: a ref left here is foreign history
 // in the host repo, for anything that walks every ref (a secrets scan with --all).
+// For check-pr: a chore-devteam-sync-<tag> head's release check, as merge runs it (sync relief in
+// ownerSettingsChanged), or null for any other head; run only when asked.
+function syncCheck(headRef, main, sha) {
+  const slug = /^(?:refs\/heads\/)?chore-(devteam-sync-.+)$/.exec(headRef ?? '')?.[1];
+  if (!slug) return null;
+  return () => { const base = git(['merge-base', main, sha]); if (!base) return false; const r = upstreamSyncApproval(slug, sha, outsideProject(base, sha)); return !!(r.rule || r.policy); };
+}
 function upstreamSyncApproval(chore, sha, changed) {
   try { return upstreamSyncCheck(chore, sha, changed); } finally {
     for (const r of (git(['for-each-ref', '--format=%(refname)', 'refs/devteam-upstream', 'refs/devteam-upstream-default'], mainRoot) ?? '').split('\n').filter(Boolean)) git(['update-ref', '-d', r], mainRoot);
@@ -13995,6 +14075,9 @@ function cmdMerge() {
   // what the checks said lands at the jobs file (recurringRegistry.landing, home only): the landing
   // merge is held to it before its push (final-10 F1)
   let landsJobs = null;
+  // a devteam-sync chore's release check (upstreamSyncApproval), run at most once: for the new-key
+  // relief in the owner's settings and for the kit files' approval
+  let syncApproval = null;
   { const aq = approved ? logGet(approved) : null; jobAnswer = aq?.type === 'question' && aq.class === 'recurring-edit'; }
   // a linked repo's ticket never changes home's jobs file, so it never lands a job change (task-2 F3)
   if (R.name !== 'home' && jobAnswer) fails.push(`${approved} approves job changes in this repo's recurring.json: land it in a chore PR here`);
@@ -14015,7 +14098,7 @@ function cmdMerge() {
     if (OL?.problem) fails.push(OL.problem);
     const landed = OL?.ref ?? null;
     // main's own settings landing are no change, whatever main's block holds (spec-2 F2)
-    const classed0 = landed && landed !== checkedMain ? ownerSettingsChanged(checkedMain, landed) : [];
+    const classed0 = landed && landed !== checkedMain ? ownerSettingsChanged(checkedMain, landed, { sync: chore?.startsWith('devteam-sync-') && base ? () => !!((syncApproval ??= upstreamSyncApproval(chore, sha, outsideProject(base, sha))).rule || syncApproval.policy) : null }) : [];
     // clearing an artifact's private flag is the owner's, as an owner setting is (privateCleared)
     const cleared = base && projectInRepo ? privateCleared(base, sha).map((s) => ({ key: `artifacts.${s}.private`, cls: 'governance-edit' })) : [];
     const classed = classed0 && [...classed0, ...cleared, ...(jobsChanged ? [{ key: 'recurring', cls: 'recurring-edit' }] : [])];
@@ -14125,13 +14208,23 @@ function cmdMerge() {
     // sit under the kit) need only that answer, held to its own chore below.
     const secretChore = kitAnswer?.secrets.length && kitAnswer.secrets_posted?.length && chore.startsWith('secret-') && kitAnswer.answer?.startsWith('Posted');
     const kit = secretChore ? kitFiles.filter((f) => !secretStores(kitAnswer).includes(f)) : kitFiles;
-    const kitApproved = !kit.length || KIT_CLASSES.includes(kitAnswer?.class);
+    // each governance/ or process/ file only under an answer of its own class (kitFileClass); a
+    // kit adoption (a sync, its revert, a swap of the whole kit) is one decision, so its one answer
+    // of any kit class covers every file: a chore, whatever its slug, whose head sets upstream_base
+    // to a release (vX.Y.Z, an optional -suffix) other than its base's (rulings m-20261212-044354870,
+    // m-20261212-060444467); one that leaves it alone, or sets something else, adopts nothing, and is
+    // held to the files' classes, its name aside
+    const adopts = settingsAt(sha)?.upstream_base;
+    const syncing = !!base && typeof adopts === 'string' && /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(adopts) && adopts !== settingsAt(base)?.upstream_base;
+    const classedKit = syncing ? [] : kit.map((f) => [f, kitFileClass(f)]).filter(([, c]) => c);
+    const kitClasses = [...new Set(classedKit.map(([, c]) => c))];
+    const kitApproved = !kit.length || (KIT_CLASSES.includes(kitAnswer?.class) && kitClasses.every((c) => c === kitAnswer.class));
     // Only these two standing rules approve kit files: an owner's rule that settles owner settings
     // (a gate-change rule, owner_rules) says nothing about the kit's files. Files verbatim from
     // upstream need no question, so an --approved answer outside the kit classes doesn't stop this.
     let kitRule = null;
     if (outside.length && (!approved || !kitApproved) && chore.startsWith('devteam-sync-')) {
-      const r = upstreamSyncApproval(chore, sha, outside);
+      const r = syncApproval ?? upstreamSyncApproval(chore, sha, outside);
       if (r.rule || r.policy) { kitRule = standing = r; out(`kit files match upstream ${r.tag} exactly${r.stub ? `, and ${GITLEAKS_FILE} only extends the kit's gitleaks.toml` : ''}; approved by ${r.rule ? `the owner's standing rule ${r.rule.id}` : 'settings.upstream_sync "adopt"'}; ${r.tag} is ${r.tagSha}`); } else if (r.problem && !approved) fails.push(r.problem);
     }
     if (outside.length && !approved && !kitRule && base) {
@@ -14143,7 +14236,12 @@ function cmdMerge() {
       if (r.rule) { kitRule = standing = r; out(`only adds secret-scan exceptions; approved by the owner's standing rule ${r.rule.id} ("${r.rule.statement}")`); } else if (r.problem) fails.push(r.problem);
     }
     if (outside.length && !approved && !kitRule) fails.push(`touches files outside project/ (${outside.slice(0, 6).join(', ')}${outside.length > 6 ? ', …' : ''}); the owner's answer is needed: merge --chore ${chore} --approved <qid>`);
-    else if (approved && !kitRule && !kitApproved) fails.push(`changes kit files (${kit.slice(0, 6).join(', ')}${kit.length > 6 ? ', …' : ''}); that needs the owner's answer in a ${KIT_CLASSES.join(', ')} question, and ${approved} is ${kitAnswer.class ?? 'classless'}`);
+    else if (approved && !kitRule && !kitApproved) {
+      const listed = `${classedKit.slice(0, 6).map(([f, c]) => `${f} (${c})`).join(', ')}${classedKit.length > 6 ? ', …' : ''}`;
+      if (!KIT_CLASSES.includes(kitAnswer.class)) fails.push(`changes kit files (${kit.slice(0, 6).join(', ')}${kit.length > 6 ? ', …' : ''}); that needs the owner's answer in a ${KIT_CLASSES.join(', ')} question, and ${approved} is ${kitAnswer.class ?? 'classless'}`);
+      else if (kitClasses.length > 1) fails.push(`changes kit files of two or more classes: ${listed}; one answer covers one class, so split this into one PR per class (${kitClasses.join(', ')}), each with the owner's answer of its class`);
+      else fails.push(`changes kit files ${listed}; that needs the owner's answer in a ${kitClasses[0]} question, and ${approved} is ${kitAnswer.class}`);
+    }
   }
   if (approved) {
     const av = ownerAnswer(approved, 'merge --approved');
@@ -25322,6 +25420,74 @@ function provenanceOf(o) {
 }
 // A record as the views show it: its stage, and an observation's provenance.
 const withOoda = (o) => (o?.type === 'observation' ? { ...o, stage: stageOf(o), provenance: provenanceOf(o) } : { ...o, stage: stageOf(o) });
+// What area an observation is about (observation-signal@1, kit-1307), for a line written without one:
+// a row for each kind the kit itself writes, so no writer changes and history is classed when read.
+// A detector's row (sensor:reading) wins over the kind's own, and detector:* is the default for the
+// detectors only the kit writes (observe refuses them by hand), so a metrics finding added later is
+// process with no row of its own; the metrics rows name today's findings so that telemetry_kinds can
+// refuse each one. null is a kind the kit gives a meaning to whose area is its writer's to say.
+// telemetry is housekeeping, kept out of what steers attention (isTelemetry). Every kind named here
+// is the kit's: telemetry_kinds may not name one (salienceSettingsProblems) and never demotes one.
+const DOMAIN_OF_KIND = {
+  // the pane check's reflexes
+  'pane:*': 'telemetry', 'resent-enter': 'telemetry', 'held-dropped': 'telemetry', 'login-continued': 'telemetry', 'other-account-restarted': 'telemetry',
+  'limit-restarted': 'telemetry', 'idle-restarted': 'telemetry', 'session-relaunched': 'telemetry',
+  // set-asides, resolutions, a check's routine runs and the sensors' daily readings
+  'finding-ack': 'telemetry', 'thread-resolved': 'telemetry', 'sensor-ignored': 'telemetry', 'sensor-unignored': 'telemetry', 'recurring-run': 'telemetry',
+  'sensor:reading': 'telemetry', 'sensor:discovery': 'telemetry',
+  // what the sensors saw, and an incident's course
+  'sensor:*': 'production', down: 'production', up: 'production', slow: 'production', exception: 'production', 'log-error': 'production', 'platform-error': 'production',
+  spike: 'production', deploy: 'production', remediation: 'production', 'remediation-failed': 'production', 'verify-paused': 'production', recurred: 'production',
+  'fix-deployed': 'production', 'fix-regressed': 'production', 'sensor:outcome': 'production', 'suspected-escaped-defect': 'production',
+  // the loop's own working: metrics findings, the week's learning, goals, retros, recurring checks, the fleet
+  'metrics:*': 'process', learning: 'process', reading: 'process', 'hand-check': 'process', 'hand-check-dropped': 'process', 'owner-action-failed': 'process',
+  retro: 'process', 'recurring-failed': 'process', 'recurring-recovered': 'process', 'recurring-reopen': 'process', 'sensor-reconsidered': 'process',
+  'setup-slot-taken-over': 'process', 'host-claimed': 'process', 'footprint-refusal': 'process', link: 'process',
+  // the metrics findings the kit names today (collectMetrics and its helpers, SPEND_FINDINGS, EVERY_REPORT_FINDINGS)
+  ...Object.fromEntries([
+    'account-needs-login accounts-capacity-gap accounts-exhausted agent-exited approval-unchecked blocked blocked-by-goal-hold blocked-on-owner',
+    'blocked-prompt blocked-without-question cert-expiring chat-quote-not-found chore-outgrown cost-hotspot cost-per-point-rising costly-ticket',
+    'dashboard-down detail-follow-up done-elsewhere-gone escaped-defects exterior-drift exterior-stale fast-tasks-unrouted fix-unverified',
+    'flaky-gate flaky-test fleet-idle goal-at-target goal-drained goal-unjudged held-done-elsewhere held-long idle-capacity idle-planning',
+    'inbox-stalled incident-unowned kit-memory lesson-unkept line-empty line-pressure link-behind-auth link-prs-unread link-unreachable',
+    'load-failures log-unsynced long-chain low-cache-hit memory-full merged-out-of-order merged-without-merge mis-rated observe-metrics-overdue',
+    'other-account owner-question-waiting owner-setting-unlanded owner-unread package-pin-skipped package-source-differs package-source-npm-ready',
+    'parallelism-low park-unsent park-unsettled parked-under-run phase-hotspot planner-answer-unrecorded planner-gone planner-rebind',
+    'planner-rebind-corrected pr-changes-unanswered pr-unreviewed priority-inversion probe-costly probe-drift probe-merged probe-missed',
+    'probe-noisy probe-split production-key-in-worktrees question-link-changed question-unrated rating-inflated records-without-code',
+    'recurring-failing recurring-invalid recurring-landing-stalled recurring-stale recurring-stuck release-due reply-slow repo-unreachable',
+    'responder-down responder-overdue responder-stuck restart-gave-up review-churn review-file-missing review-unlanded self-drift self-unlinked',
+    'sensor-credential-ready sensor-discovery-due sensor-down sensor-failing sensor-stale sensor-untriaged session-overdue settled-not-withdrawn',
+    'setup-slot-wait slo-breach-week slow-gate slow-test stale-planner stale-worker strategy-unwritten supervisor-at-limit supervisor-quiet',
+    'suspended-not-woken thread-answer-unbound thread-turn-unbound thread-undelivered thread-waiting tracked-runtime-file unanswered-message',
+    'unowned-files unpriced-model upkeep-move-future upkeep-move-stale upkeep-moves-cycled waiting-heavy waiting-on-supervisor worktree-orphaned',
+  ].join(' ').split(' ').map((k) => [`metrics:${k}`, 'process'])),
+  // the code and the kit's package
+  'package-pinned': 'engineering', 'package-pin-skipped': 'engineering', 'package-source-differs': 'engineering', 'package-source-npm-ready': 'engineering',
+  // kinds the kit reads a meaning in, whose area is the writer's
+  ask: null, 'relayed-ask': null, 'follow-up': null, idea: null, outcome: null, 'escaped-defect': null,
+};
+// An observation's domain: the one written, when the kit knows it; else the table's (the detector's
+// row, the kind's, the detector's default); else telemetry when the kind is one the supervisor demotes
+// (telemetry_kinds, or the list given) and no kind of the kit's; else null. Pure over the record.
+// o is a folded record (created_by, as logObjects gives it and provenanceOf takes), not a raw log
+// line (by): on a raw line the detector is never seen. A detector counts only from the kit's own writer, as provenanceOf reads it: the supervisor's process
+// (a sensor's also the owner's, fromSensor); a hand line that names one is read by its kind alone.
+function domainOf(o, demoted = loadSettings().telemetry_kinds) {
+  const domains = SCHEMA.$defs.types.observation.properties.domain.enum;
+  if (domains.includes(o?.domain)) return o.domain;
+  const kind = typeof o?.kind === 'string' ? o.kind : null;
+  if (kind === null) return null;
+  const det = ['sensor', 'metrics', 'pane'].includes(o.detector) && (o.created_by === 'supervisor' || (o.detector === 'sensor' && o.created_by === 'owner')) ? o.detector : null;
+  const row = (k) => (Object.hasOwn(DOMAIN_OF_KIND, k) ? { d: DOMAIN_OF_KIND[k] } : null);
+  const hit = (det && row(`${det}:${kind}`)) ?? row(kind) ?? (det && row(`${det}:*`));
+  if (hit) return hit.d;
+  // a kind any row names, under any detector, is the kit's: never demoted, whoever wrote the line
+  const kitKind = ['sensor', 'metrics', 'pane'].some((d) => Object.hasOwn(DOMAIN_OF_KIND, `${d}:${kind}`));
+  return !kitKind && Array.isArray(demoted) && demoted.includes(kind) ? 'telemetry' : null;
+}
+// Housekeeping: still logged and counted, left out of orient, the Awareness score, the feed and salience.
+const isTelemetry = (o, demoted) => domainOf(o, demoted) === 'telemetry';
 function cmdObserve() {
   const by = flags.owner ? ownerWriter().by : logWriter();
   // --from (kit-1084): the one log record this observation came from, checked before anything is written
@@ -25370,11 +25536,24 @@ function cmdObserve() {
     if (!found) die(`observe --kind follow-up --subject ${s}: no ticket, chore, goal, thread, feature or component ${s} (a follow-up names where it was found)`);
   }
   if (kind === 'idea' && !from && writerClass(by) !== 'owner') die("no --from: where this idea came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
+  // observation-signal@1 (kit-1307): the writer's own judgment of the line, each checked before anything is written
+  const domains = SCHEMA.$defs.types.observation.properties.domain.enum;
+  const domain = flags.domain === undefined ? undefined : flagStr('domain') ?? '';
+  const echo = (v) => (v.length > 60 ? `${v.slice(0, 60)}…` : v);
+  if (domain !== undefined && !domains.includes(domain)) die(`observe --domain ${echo(domain)}: one of ${domains.join(', ')}`);
+  const judged = (k, lo, hi, whole) => {
+    if (flags[k] === undefined) return undefined;
+    const v = (flagStr(k) ?? '').trim(), n = /^-?(\d+\.?\d*|\.\d+)$/.test(v) ? Number(v) : NaN;
+    if (!(n >= lo && n <= hi) || (whole && !Number.isInteger(n))) die(`observe --${k} ${echo(v)}: ${whole ? 'a whole number' : 'a number'} from ${lo} to ${hi}`);
+    return n;
+  };
+  const clarity = judged('clarity', 0, 1, false), stake = judged('stake', 1, 3, true), urgency = judged('urgency', 1, 3, true);
   const line = appendLog({
     type: 'observation', source: flagStr('source') ?? writerClass(by), subject, kind, from,
     detail, detector: flagStr('detector'), severity: flagNum('severity'), valence: flagNum('valence'),
     source_key: flagStr('key'), source_ref: flagStr('ref'), refs: asList(flags.refs), fix_hint: flagStr('fix'),
     measure: flagStr('value') !== undefined ? { value: Number(flagStr('value')), unit: flagStr('unit') } : undefined,
+    domain, clarity, stake, urgency,
   }, by);
   out(line.id);
 }
@@ -32130,19 +32309,29 @@ function threadMoves() {
 //   ownerAnswer() makes), or a default that is the recommendation stands where authorise takes
 //   one (a ladder class at rung 2 or more, no defaultGap); and the recommendation is no decline
 //   (DECLINE_LABELS);
-//   it was given at or after answer_carry_since (UTC midnight).
+//   it was given at or after answer_carry_since (UTC midnight), a day no later than
+//   ANSWER_CARRY_SINCE: a project may read older answers, never fewer (kit-1535).
 // A job change (recurring-edit) is read by the registry's own rule instead (recurringRegistry.live:
 // the owner's own pick of Yes, not landed, not superseded by a later question naming its job), so
 // R1 shows exactly the answers recurring apply would take.
 // It is carried out when lines cite it: with no approves, any decision or act with approved_by, or a
 // goal update with approved; with approves parts, a call citing it for each part (authorise spends
-// approval part by part). A later answered question of the same class on the same subject (the same
-// goal, ticket and set of approves parts, one of them at least named) replaces it.
+// approval part by part). A decision in a decided class (production-remediation, incident-fix,
+// release-production) is not yet its carrying out: it counts once an act carries that decision
+// (act.decision), once decisionFor would refuse it (corrected, its class dropped to rung 1 after
+// it, authority it doesn't have), or, for a remediation, once its answer is older than the
+// remediation's valid_minutes (60 by default): then nothing can carry it out (kit-1535).
+// A later answer replaces it only when it approves too (one R1 reads) and its question is of the
+// same class, goal and ticket with the same approves parts, one at least: with no parts nothing
+// says two questions are about the same thing, and an answer that approves nothing withdraws none
+// (kit-1535).
 //   R1 not carried out: "Carry out your answer: <the question>" (with parts: "… (<n> of <m> parts
 //      left)"), the supervisor's, since the answer, ref the question. Owed and stalled by age, as any
 //      supervisor move. Its command is what carries an answer of its class (the first part left
 //      named): a decided class by a decision citing it with the refs decide requires, then that
-//      decision's own command; a job change by recurring apply and its chore's merge; a world or kit
+//      decision's own command (while such a decision, on the first part left if it has parts, is not
+//      yet carried out, the words gain " (decided in <d-id>)" before any parts and the command is
+//      that decision's own, with its id); a job change by recurring apply and its chore's merge; a world or kit
 //      file, a setting or the strategy (the classes merge --approved takes for them) by the merge
 //      that lands it, a part's own merge when the part is a chore or a ticket; any other by an act in
 //      its class (with the part left in --refs).
@@ -32163,15 +32352,15 @@ const ANSWER_CARRY_LEFT_OUT = Object.freeze({
 // A recommendation with one of these labels declines: answering it approves nothing to carry out.
 const DECLINE_LABELS = Object.freeze(['No', 'Not now', 'Not yet', 'Let go', 'Decline', 'Leave it']);
 // The default cut-off: the day this kit was built. SETTINGS_DEFAULTS.answer_carry_since says the
-// same (it is literal data there); a project may set its own, earlier or later.
+// same (it is literal data there); a project may set its own, earlier only.
 const ANSWER_CARRY_SINCE = '2026-12-09';
 function answerMoves() {
   return memo('answer-moves', () => {
     // as main has it (mainSettings), never the working tree's: a change lands in the settings chore,
-    // where the owner sees it. Off its shape, or a day after today, the default.
+    // where the owner sees it. Off its shape, or a day after ANSWER_CARRY_SINCE (which would hide
+    // answers not carried out), the default.
     const set = mainSettings().answer_carry_since;
-    const today = new Date(Date.now()).toISOString().slice(0, 10);
-    const day = SETTING_SHAPES.answer_carry_since(set) && set <= today ? set : ANSWER_CARRY_SINCE;
+    const day = SETTING_SHAPES.answer_carry_since(set) && set < ANSWER_CARRY_SINCE ? set : ANSWER_CARRY_SINCE;
     const from = `${day}T00:00:00.000Z`;
     const L = ladder();
     const read = new Set([...Object.keys(L.classes ?? {}), ...(L.owner_only ?? [])].filter((c) => !ANSWER_CARRY_LEFT_OUT.classes.includes(c)));
@@ -32189,12 +32378,26 @@ function answerMoves() {
     for (const c of calls()) if (typeof c.approved_by === 'string') (byQ.get(c.approved_by) ?? byQ.set(c.approved_by, []).get(c.approved_by)).push(c);
     const onGoal = new Set(logObjects('goal').flatMap((g) => (g.updates ?? []).map((u) => u.approved)).filter((x) => typeof x === 'string'));
     const partsKey = (v) => [...(v.approves ?? [])].sort().join(',');
-    const named = (v) => !!(v.goal || v.ticket || (v.approves ?? []).length);
-    // the latest answer of each class, goal, ticket and parts set: one later than v's replaces it
+    const hasParts = (v) => (v.approves ?? []).length > 0;
+    // the latest answer R1 reads (it approves) of each class, goal, ticket and parts set, one part at
+    // least: one later than v's replaces it
     const keyOf = (v) => JSON.stringify([v.class ?? null, v.goal ?? null, v.ticket ?? null, partsKey(v)]);
     const latest = new Map();
-    for (const p of qs) if (['answered', 'defaulted'].includes(p.status) && typeof p.answered_at === 'string' && !(latest.get(keyOf(p)) >= p.answered_at)) latest.set(keyOf(p), p.answered_at);
-    const replaced = (v) => named(v) && latest.get(keyOf(v)) > v.answered_at;
+    for (const p of taken) if (p.class !== 'recurring-edit' && hasParts(p) && !(latest.get(keyOf(p)) >= p.answered_at)) latest.set(keyOf(p), p.answered_at);
+    const replaced = (v) => hasParts(v) && latest.get(keyOf(v)) > v.answered_at;
+    // a decided class's decision counts once an act carries it out, or a remediation's answer has
+    // lapsed (remediate's own rule: older than valid_minutes, 60 by default)
+    const carried = new Set(logObjects('act').map((a) => a.decision).filter((x) => typeof x === 'string'));
+    const lapsed = (v, d) => {
+      const action = (d.refs ?? []).find((x) => String(x).startsWith('remediation:'))?.slice('remediation:'.length);
+      const valid = Number(loadSettings().remediations?.[action]?.valid_minutes ?? 60);
+      return Date.now() - Date.parse(v.answered_at ?? v.deadline ?? d.created_at) > (Number.isFinite(valid) && valid > 0 ? valid : 60) * 60000;
+    };
+    // a decision decisionFor refuses (corrected, its class dropped to rung 1 after it, authority it
+    // doesn't have) can't be carried out, and authorise spends no answer twice: it ends the move too
+    const dead = (d) => !!correctionOf(d) || (['rung', 'default'].includes(d.authority) && rungHistory(d.class, d.scope ?? null).some((e) => e.by === 'correction' && e.at > d.created_at)) || !!decisionAuthorityGap(d);
+    const decisions = new Set(logObjects('decision').map((d) => d.id));
+    const counts = (v, c) => !decisions.has(c.id) || !decidedClass(c.class) || carried.has(c.id) || dead(c) || (c.class === 'production-remediation' && lapsed(v, c));
     // what carries an answer: a decided class's own command after its decision; the classes whose
     // answer merge --approved takes for a file or a setting (mergeOwnerFiles, the settings' classes)
     // A decided class's decision names what decide requires in --refs, from the part left, what the
@@ -32223,6 +32426,20 @@ function answerMoves() {
         return { r: [t], then: `merge ${how ? `${how[1]} ${t.slice(how[0].length)}` : t} --decision <d-id>` };
       },
     };
+    const decidedClass = (c) => Object.hasOwn(decided, c);
+    // a decision made and not yet carried out: its own command, from what the decision names
+    const carryOut = (d, part) => {
+      const refs = (d.refs ?? []).map(String);
+      if (d.class === 'incident-fix') return `act --decision ${d.id}`;
+      if (d.class === 'production-remediation') {
+        const action = refs.find((x) => x.startsWith('remediation:'))?.slice('remediation:'.length) ?? '<action>';
+        const rel = refs.find((x) => x.startsWith('release:'))?.slice('release:'.length) ?? '<release>';
+        return `remediate ${action}${action === 'rollback' ? ` --to ${rel}` : ''} --decision ${d.id}`;
+      }
+      const t = part && refs.includes(part) ? part : refs[0] ?? '<ticket-id>';
+      const how = [['chore-', '--chore'], ['session-', '--session'], ['plan-', '--plan']].find(([p]) => t.startsWith(p));
+      return `merge ${how ? `${how[1]} ${t.slice(how[0].length)}` : t} --decision ${d.id}`;
+    };
     const merged = ['strategy-change', 'self-change', 'exterior-change', 'governance-edit', 'process-edit', 'gate-change'];
     const ts = tickets();
     const command = (v, part) => {
@@ -32246,7 +32463,8 @@ function answerMoves() {
     for (const v of taken) {
       const job = v.class === 'recurring-edit';
       if (!job && replaced(v)) continue;
-      const used = byQ.get(v.id) ?? [];
+      const cites = byQ.get(v.id) ?? [];
+      const used = cites.filter((c) => counts(v, c));
       const parts = v.approves ?? [];
       let left = [];
       if (parts.length) {
@@ -32254,9 +32472,12 @@ function answerMoves() {
         left = parts.filter((p) => !done.has(p));
         if (!left.length) continue;
       } else if (!job && (used.length || onGoal.has(v.id))) continue;
+      const part = left[0] ?? null;
+      // a decided class's decision not yet carried out (on the first part left, if it has parts)
+      const open = cites.find((c) => !counts(v, c) && (!part || (c.refs ?? []).flatMap((x) => String(x).split(',')).includes(part)));
       const question = String(v.question ?? '').trim() || v.id;
-      const words = `Carry out your answer: ${question}${parts.length ? ` (${left.length} of ${parts.length} parts left)` : ''}`;
-      res.push(newMove(`answer:${v.id}`, question, { move: 'carry-out-answer', words, holder: 'supervisor', ref: qRef(v), since: v.answered_at, command: command(v, left[0] ?? null) }));
+      const words = `Carry out your answer: ${question}${open ? ` (decided in ${open.id})` : ''}${parts.length ? ` (${left.length} of ${parts.length} parts left)` : ''}`;
+      res.push(newMove(`answer:${v.id}`, question, { move: 'carry-out-answer', words, holder: 'supervisor', ref: qRef(v), since: v.answered_at, command: open ? carryOut(open, part) : command(v, part) }));
     }
     return res;
   });
@@ -54095,6 +54316,22 @@ function salienceSettingsProblems(s, { ranges = true } = {}) {
       }
     }
   }
+  // telemetry_kinds (kit-1307): the supervisor's demotions, hand-written kinds only. A kind the kit
+  // writes is in DOMAIN_OF_KIND, or on a line of the kit's own detectors (sensor, metrics, pane) in the
+  // log, from the kit's own writer (domainOf's rule): a finding added after the table is refused once seen
+  const tk = s.telemetry_kinds;
+  if (tk !== undefined && !Array.isArray(tk)) errors.push(`settings telemetry_kinds is ${shown(tk)}: a list of observation kinds, each written by hand`);
+  else if (tk !== undefined) {
+    const bad = tk.filter((k) => typeof k !== 'string' || !k.trim() || k.length > 100);
+    for (const k of bad) errors.push(`settings telemetry_kinds: ${shown(k)} is not a kind (a kind is a word of at most 100 characters)`);
+    const asked = tk.filter((k) => !bad.includes(k));
+    if (ranges && asked.length) {
+      const kit = new Set(Object.keys(DOMAIN_OF_KIND).map((k) => k.replace(/^(sensor|metrics|pane):/, '')).filter((k) => k !== '*'));
+      const kitWrote = (o) => ['sensor', 'metrics', 'pane'].includes(o.detector) && (o.created_by === 'supervisor' || (o.detector === 'sensor' && o.created_by === 'owner'));
+      for (const o of logObjects('observation')) if (kitWrote(o)) kit.add(o.kind);
+      for (const k of asked) if (kit.has(k)) errors.push(`settings telemetry_kinds: ${shown(k)} is a kind the kit writes; only a hand-written kind can be demoted to telemetry`);
+    }
+  }
   return errors;
 }
 function sensorProblems(s) {
@@ -62303,7 +62540,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   correct <goal-impact d-id> --reason r --impact 1-4   (owner) give the goal's impact yourself; it stands until you give another
   trust [--json]                  the ladder: rung, ceiling, agreement, corrections per class`;
 const HELP_OBSERVE = `Observe and orient
-  observe --subject s --kind k --detail d [--source owner-chat|owner-answer|owner-thread|retro|…] [--severity 0-4] [--valence -2..2] [--key k] [--refs ids] [--fix f] [--value n --unit u]
+  observe --subject s --kind k --detail d [--source owner-chat|owner-answer|owner-thread|retro|…] [--severity 0-4] [--valence -2..2] [--key k] [--refs ids] [--fix f] [--value n --unit u] [--domain production|business|users|security|engineering|process|telemetry] [--clarity 0-1] [--stake 1-3] [--urgency 1-3]   the last four: what area it is about (else the kit's table says, when read) and how clear, how much rides on it and how soon, as you judge them
   observe-link --url u | --path p --title t [--for scope…] [--notes n] [--owner]   a resource the work uses; orient proposes it for the registry
   wait [--minutes n]   supervisor, between ticks: blocks until a new message to you, a new owner line, a new high finding, or the tick is due (tick_minutes, default 15); an open high finding returns at once until acted on or acked; every report ends with log-unsynced and observe-metrics-overdue while open and not acked
   observe-metrics | observe-spend | orient [--json] | metrics [--since date] [--json]   (observe-metrics records spend lines too, and each ended week's learning record)
