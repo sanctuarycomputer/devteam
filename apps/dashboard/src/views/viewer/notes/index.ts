@@ -1023,8 +1023,11 @@ if (typeof window !== 'undefined') Object.defineProperty(window, 'NR', { get: ()
 // artifact-note-rounds-viewer test reads them in the page (V11's too-long Send). Each is a page global there; here
 // T_TURN_MAX is threadsCoreState's and tTooLong the private copy above, so these go when threads-core's port of the
 // composer's bounds exposes its own.
-expose('tTooLong', tTooLong);
-if (typeof window !== 'undefined') Object.defineProperty(window, 'T_TURN_MAX', { get: () => threadsCoreState.T_TURN_MAX, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+if (typeof window !== 'undefined') {
+  Object.defineProperty(window, 'T_TURN_MAX', { get: () => threadsCoreState.T_TURN_MAX, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+  // a getter, not expose(), which leaves the name writable
+  Object.defineProperty(window, 'tTooLong', { get: () => tTooLong, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+}
 if (typeof window !== 'undefined') {
   Object.defineProperty(window, 'SHOW_NOTE', { get: () => viewerNotesState.SHOW_NOTE, set: (v: Loose) => { viewerNotesState.SHOW_NOTE = v; }, configurable: false });
 }
