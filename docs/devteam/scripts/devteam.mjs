@@ -54487,6 +54487,56 @@ function watchRuleProblems(sensor, name, rule, { sample_days = SENSOR_DEFAULTS.s
   for (const n of shape.needs ?? []) if (rule[n.field] === undefined && rule[n.when] !== undefined && (n.is === undefined || rule[n.when] === n.is)) errors.push(`${at}: ${n.field} is required on a ${rule.rule} rule with ${n.when}${n.is === undefined ? '' : ` ${JSON.stringify(n.is)}`} (how its samples count: delta or total)`);
   return errors;
 }
+// The Revenue gate (series@1, kit-1332): may anything the kit computes from sensor m's series (an
+// episode, a reading, a series' figures, a scenario or its score) reach the log? Yes when m says
+// revenue: false (its metrics are no sales, payments or income); otherwise (no revenue field, true, or
+// anything else: the mark fails closed) only when its revenue_door names a one-way-door question the
+// owner answered Yes themselves (ownerSaysYes: their own pick, never an answer recorded from chat or a
+// thread, nor one rewritten since), or when origin is one GitHub repo (one fetch url, every push url
+// the same repo) that gh repo view says is exactly PRIVATE. That read is gh's own (never
+// repoVisibility's, which counts INTERNAL as private), host-qualified and without GH_HOST or GH_REPO,
+// within 5 s (DEVTEAM_GH_TIMEOUT_MS, a positive whole number, for tests), and made at most once per
+// process (the first call that gets that far), its answer kept for the process's life: a poll or a
+// command is a short process. INTERNAL, PUBLIC, any other answer, a failed read and a timeout all hold.
+// Returns { ok: true, via: 'not-revenue' | 'door' | 'private', question? } or { ok: false, reason, why }:
+// reason bad-sensor, repo-unknown, repo-timeout, repo-unread, repo-public or repo-internal; why one plain
+// sentence, which names no figure.
+const seriesAllowed = (() => {
+  let read = null;
+  const visibility = () => (read ??= (() => {
+    const urls = (push) => String(git(['remote', 'get-url', ...(push ? ['--push'] : []), '--all', 'origin']) ?? '').split('\n').map((x) => x.trim()).filter(Boolean);
+    const fetches = urls(false);
+    if (fetches.length !== 1) return { reason: 'repo-unknown', why: `origin has ${fetches.length} fetch urls, not one, so no one repo can be read as private` };
+    const spec = ghSpec(fetches[0]);
+    if (!spec) return { reason: 'repo-unknown', why: "origin names no GitHub owner/repo, so GitHub can't say this repo is private" };
+    if (urls(true).some((u) => ghSpec(u) !== spec)) return { reason: 'repo-unknown', why: `origin pushes somewhere other than ${spec}, the repo whose visibility would be read` };
+    const ghRepo = spec.split('/').length === 2 ? `github.com/${spec}` : spec;
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'GH_HOST' && k !== 'GH_REPO'));
+    const t = Number(process.env.DEVTEAM_GH_TIMEOUT_MS);
+    const ms = Number.isInteger(t) && t > 0 ? t : 5000;
+    const r = spawnSync('gh', ['repo', 'view', ghRepo, '--json', 'visibility', '--jq', '.visibility'], { cwd: mainRoot, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: ms, killSignal: 'SIGKILL' });
+    if (r.error?.code === 'ETIMEDOUT') return { reason: 'repo-timeout', why: `gh repo view ${spec} didn't answer within ${ms / 1000} s, so ${spec} isn't known to be private` };
+    if (r.error || r.status !== 0) return { reason: 'repo-unread', why: `gh repo view ${spec} failed (${r.error?.code === 'ENOENT' ? 'gh is not on the path' : r.error?.code ?? (r.signal ? `killed by ${r.signal}` : `exit ${r.status}`)}), so ${spec} isn't known to be private` };
+    const said = String(r.stdout ?? '').trim();
+    if (said === 'PRIVATE') return { said };
+    if (said === 'PUBLIC') return { reason: 'repo-public', why: `${spec} is public` };
+    if (said === 'INTERNAL') return { reason: 'repo-internal', why: `${spec} is internal (every member of its enterprise can read it)` };
+    return { reason: 'repo-unread', why: `gh says ${spec}'s visibility is ${JSON.stringify(said.slice(0, 40))}, not PRIVATE` };
+  })());
+  return function seriesAllowed(m) {
+    if (!isObj(m) || typeof m.name !== 'string') return { ok: false, reason: 'bad-sensor', why: 'the Revenue gate reads a sensor entry from settings' };
+    if (m.revenue === false) return { ok: true, via: 'not-revenue' };
+    let door = '';
+    if (m.revenue_door !== undefined) {
+      const v = typeof m.revenue_door === 'string' ? questions().find((q) => q.id === m.revenue_door) : null;
+      if (v && isDoorQuestion(v) && ownerSaysYes(v)) return { ok: true, via: 'door', question: v.id };
+      door = `, and its revenue_door ${JSON.stringify(String(m.revenue_door).slice(0, 60))} ${!v ? 'names no question' : !isDoorQuestion(v) ? 'is not a one-way-door question' : 'has no Yes of the owner\'s own'}`;
+    }
+    const vis = visibility();
+    if (vis.said === 'PRIVATE') return { ok: true, via: 'private' };
+    return { ok: false, reason: vis.reason, why: `sensor ${m.name} counts as revenue (no revenue: false), ${vis.why}${door}: its figures reach the log only on a private repo, or with the owner's Yes to its revenue door` };
+  };
+})();
 // A sensor URL, or text that may hold one (a fetch error), as it may be shown or logged: no
 // userinfo and no query or fragment, whose values may be secrets whatever they are named.
 const sensorShown = (text) => redactUrl(text).replace(/\b(https?:\/\/[^\s?#]*)[?#][^\s'"<>)]*/gi, '$1?…');
