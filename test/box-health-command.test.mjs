@@ -52,6 +52,8 @@ function controlled() {
 const MIN_ANSWER = { v: 1, at: '2026-11-24T18:40:00Z', window_s: 3600, now: {}, samples: [] };
 const hub = http.createServer((req, res) => {
   const send = (status, body, type = 'application/json') => { res.writeHead(status, { 'content-type': type }); res.end(body); };
+  // a hub older than box.reclaim: after is all it takes
+  if (mode === 'older') return /reclaim/.test(req.url) ? send(400, JSON.stringify({ error: '/box-health.json takes only after' })) : send(200, JSON.stringify(answer('normal')));
   if (mode === 'no-route') return send(404, 'not found', 'text/plain; charset=utf-8');
   if (mode === 'broken') return send(500, JSON.stringify({ error: 'box health unavailable' }));
   if (mode === 'not-the-contract') return send(200, JSON.stringify({ v: 2 }));
@@ -113,6 +115,10 @@ test('H1: every fixture state prints one line a section it has, in order, and no
 test('H1b: box says what the machine\'s last prune could free', async () => {
   const box = (await health('top-step-lasts')).find((l) => l.startsWith('box: '));
   assert.match(box, /; reclaimable: 41 GB, 3 processes \(machine prune\)$/);
+});
+
+test('H1c: an older hub, which refuses reclaim=1, is asked without it', async () => {
+  assert.deepEqual(await health('older'), await health('normal'));
 });
 
 test('H2: normal, laptop and just-restarted print these lines exactly', async () => {

@@ -3136,13 +3136,15 @@ export function createGateway(opts = {}) {
     return hubPass(res, r);
   };
   // The machine's live health (box-health@1, the hub's /box-health.json; kit-845), as /memory.json is:
-  // after the session check, View people too; only after, once, checked here; a body past 1 MB refused
+  // after the session check, View people too; only after and reclaim=1 (box.reclaim too), each once, checked here; a body past 1 MB refused
   // whole; the hub's 404 (box health off, or an older kit) is 404, not "the hub isn't answering".
   const boxHealth = async (req, res, search) => {
     const keys = [...search.keys()], after = search.get('after');
-    if (keys.some((k) => k !== 'after') || keys.length > 1) return json(res, 400, { error: 'after, given once, is the one parameter of /box-health.json' });
+    const reclaim = search.get('reclaim');
+    if (keys.some((k) => k !== 'after' && k !== 'reclaim') || new Set(keys).size !== keys.length || (reclaim !== null && reclaim !== '1')) return json(res, 400, { error: 'after and reclaim=1, each given once, are the parameters of /box-health.json' });
     if (after !== null && !hubAtOk(after)) return json(res, 400, { error: 'after should be a sample\'s at, YYYY-MM-DDTHH:MM:SSZ in UTC (milliseconds may follow the seconds)' });
-    const q = `/box-health.json${after === null ? '' : `?after=${encodeURIComponent(after)}`}`;
+    const asked = [reclaim && 'reclaim=1', after !== null && `after=${encodeURIComponent(after)}`].filter(Boolean).join('&');
+    const q = `/box-health.json${asked && `?${asked}`}`;
     const r = await hubRead(q, 1024 * 1024);
     if (r?.over) { log(`/box-health.json: the hub's answer to ${q} was over 1 MB; refused`); return json(res, 502, { error: 'the hub\'s box health was over 1 MB, so none was given' }); }
     if (r?.status === 404) return json(res, 404, { error: 'this box\'s hub gives no box health: it is turned off, or its kit is older' });

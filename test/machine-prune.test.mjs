@@ -1,6 +1,6 @@
 // machine prune (the owner's ask of 2026-12-12): every resource a machine holds that nothing needs any
 // more, one line a finding, SAFE or REPORT. The report reads and writes nothing; --apply acts on the
-// SAFE classes only (a finished worktree through its kit's worker --remove, a process left by an ended
+// SAFE classes only (a process left by an ended
 // session by SIGTERM then SIGKILL, stale scratch and temp files, rotated logs) and logs each act; it
 // never stops an agent whose parent is alive. Upkeep's prune duty is a built-in duty, and each
 // project's tick prints the findings that need its supervisor. Linux only for the process classes
@@ -8,85 +8,10 @@
 // only by its exact pid: the kit signals only pids named in DEVTEAM_PRUNE_SIGNAL_PIDS under DEVTEAM_TEST.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fleetFixture, json, write } from './lib/kit.mjs';
-import { runNode } from './lib/cli.mjs';
-
-const SUP = { DEVTEAM_ROLE: 'supervisor' };
-const linux = process.platform === 'linux' && fs.existsSync('/proc/self/stat') && typeof process.getuid === 'function';
-const key = (dir) => dir.replace(/[^a-zA-Z0-9]/g, '-');
-const DAY = 86400000;
-const age = (p, days) => { const t = new Date(Date.now() - days * DAY); fs.utimesSync(p, t, t); };
-const alive = (pid) => { try { process.kill(pid, 0); } catch { return false; } return !/^Z/.test((/^State:\s+(\S)/m.exec(fs.readFileSync(`/proc/${pid}/status`, 'utf8')) ?? [])[1] ?? ''); };
-const waitGone = (pid) => { for (let i = 0; i < 100 && alive(pid); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50); return !alive(pid); };
-const childOf = (ppid) => fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)).map(Number).find((p) => { try { const t = fs.readFileSync(`/proc/${p}/stat`, 'utf8'); return Number(t.slice(t.lastIndexOf(')') + 2).split(' ')[1]) === ppid; } catch { return false; } });
-
-function setup(name) {
-  const F = fleetFixture(`prune-${name}`, { home: true });
-  const { old, g, base, home } = F;
-  const port = String(47200 + Math.floor(Math.random() * 600));
-  const tmp = path.join(base, 'tmp');
-  fs.mkdirSync(tmp, { recursive: true });
-  const spawned = [];
-  const env = (extra = {}) => ({ ...F.env({}), HOME: home, TMPDIR: tmp, DEVTEAM_HUB_PORT: port, DEVTEAM_TEST: '1', DEVTEAM_PRUNE_MIN_AGE_S: '0', DEVTEAM_PRUNE_GRACE_MS: '400', DEVTEAM_PRUNE_SAMPLE_MS: '0', DEVTEAM_PRUNE_SIGNAL_PIDS: spawned.join(','), DEVTEAM_PRUNE_SCAN_PIDS: spawned.join(','), DEVTEAM_BOX: 'off', DEVTEAM_PUBLIC_URL: undefined, DEVTEAM_PREVIEWS: undefined, ...extra });
-  const DT = path.join(old, 'docs/devteam/scripts/devteam.mjs');
-  const run = (args, extra = {}, cwd = old) => { const e = env(extra); for (const k of Object.keys(e)) if (e[k] === undefined) delete e[k]; const r = runNode(DT, args, { cwd, env: e }); return { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() }; };
-  const prune = (args = [], extra = {}) => { const r = run(['machine', 'prune', '--json', ...args], extra, base); assert.equal(r.status, 0, `machine prune ${args.join(' ')}: ${r.err || r.out}`); return json(r.out); };
-  const ok = (cwd, args, role = {}) => { const r = run(args, role, cwd); assert.equal(r.status, 0, `${args.join(' ')}: ${r.err || r.out}`); return r.out; };
-  // the project is recorded on this machine, as its dashboard records it
-  write(path.join(home, '.devteam', `repos-${port}`, 'a.json'), JSON.stringify({ root: fs.realpathSync(old), at: new Date().toISOString() }));
-  const commit = (wt, file, msg) => { write(path.join(wt, file), `${msg}\n`); g(['add', '-A'], wt); g(['commit', '-qm', msg], wt); };
-  const ticket = (n, { merge = true, done = true } = {}) => {
-    const id = `ch-${n}-t`;
-    ok(old, ['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['ch/**'], done_when: ['the prune check passes in CI'] })], SUP);
-    const wt = path.join(old, '.worktrees', id);
-    g(['worktree', 'add', '-q', '-b', `ticket/${id}`, wt, 'origin/main'], old);
-    const W = { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: id };
-    ok(wt, ['phase', 'build'], W);
-    commit(wt, `ch/${id}.txt`, `${id}: work`);
-    g(['push', '-q', 'origin', `ticket/${id}`], wt);
-    if (merge) { g(['merge', '-q', '--no-ff', '-m', `Merge ticket/${id}`, `ticket/${id}`], old); g(['push', '-q', 'origin', 'main'], old); }
-    if (done) ok(wt, ['phase', 'done'], W);
-    return { id, wt };
-  };
-  const scratch = (dir) => path.join(tmp, `claude-${process.getuid()}`, key(dir));
-  // a process of ours, re-parented to pid 1 (its shell exits at once), working in cwd: its pid
-  const orphan = (cwd, bin = 'sleep') => {
-    fs.mkdirSync(cwd, { recursive: true });
-    const pid = Number(execFileSync('sh', ['-c', `cd "$1" && "$2" 300 >/dev/null 2>&1 </dev/null & echo $!`, 'sh', cwd, bin], { encoding: 'utf8' }).trim());
-    spawned.push(pid);
-    return pid;
-  };
-  // a process of ours whose parent (a shell, itself detached) stays alive: [shell pid, its child's pid]
-  const parented = (cwd, bin) => {
-    fs.mkdirSync(cwd, { recursive: true });
-    const sh = Number(execFileSync('sh', ['-c', `cd "$1" && sh -c '"$0" 300; true' "$2" >/dev/null 2>&1 </dev/null & echo $!`, 'sh', cwd, bin], { encoding: 'utf8' }).trim());
-    spawned.push(sh);
-    let kid;
-    for (let i = 0; i < 100 && !kid; i++) { kid = childOf(sh); if (!kid) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); }
-    assert.ok(kid, 'the shell started its child');
-    spawned.push(kid);
-    return [sh, kid];
-  };
-  // a fake claude: sleep under the name claude (its comm and argv0 say claude)
-  const bin = path.join(base, 'bin');
-  fs.mkdirSync(bin, { recursive: true });
-  const claude = path.join(bin, 'claude');
-  fs.symlinkSync(execFileSync('sh', ['-c', 'command -v sleep'], { encoding: 'utf8' }).trim(), claude);
-  const done = () => { for (const p of spawned) { try { process.kill(p, 'SIGKILL'); } catch {} } F.done(); };
-  return { ...F, port, tmp, env, run, prune, ok, ticket, scratch, orphan, parented, claude, spawned, commit, done };
-}
-// a transcript as Claude Code writes one: [{ user: words } | { usage, id }] lines
-function transcript(file, lines) {
-  write(file, lines.map((l) => JSON.stringify(l.user !== undefined
-    ? { type: 'user', timestamp: l.at ?? new Date().toISOString(), message: { role: 'user', content: l.user } }
-    : l.tool ? { type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: [{ type: 'tool_result', content: 'ok' }] } }
-      : { type: 'assistant', timestamp: new Date().toISOString(), message: { id: l.id, usage: l.usage } })).join('\n') + '\n');
-}
-const of = (r, cls) => r.findings.filter((f) => f.class === cls);
+import { json, write } from './lib/kit.mjs';
+import { pruneFixture as setup, transcript, SUP, linux, key, age, alive, waitGone, pause, of } from './lib/prune-fixture.mjs';
 
 test('each class is found by its rule, the report changes nothing, and --apply acts only on the SAFE ones', { skip: !linux && 'the process classes read /proc' }, () => {
   const F = setup('classes');
@@ -117,19 +42,20 @@ test('each class is found by its rule, the report changes nothing, and --apply a
     // untouched for 8 days and fresh; a rotated log two days old
     const goneScratch = F.scratch(path.join(old, '.worktrees', 'ch-99-t'));
     write(path.join(goneScratch, 's', 'scratchpad', 'clone', 'big.bin'), 'x'.repeat(4096));
+    age(goneScratch, 2);
     const oldScratch = F.scratch('/somewhere/else/old');
     write(path.join(oldScratch, 's', 'x.txt'), 'x');
-    for (const p of [path.join(oldScratch, 's', 'x.txt'), path.join(oldScratch, 's'), oldScratch]) age(p, 4);
+    age(oldScratch, 4);
     const freshScratch = F.scratch('/somewhere/else/fresh');
     write(path.join(freshScratch, 's', 'x.txt'), 'x');
     const oldTemp = path.join(tmp, 'dt-old-fixture');
     write(path.join(oldTemp, 'f.txt'), 'x'.repeat(2048));
-    for (const p of [path.join(oldTemp, 'f.txt'), oldTemp]) age(p, 8);
+    age(oldTemp, 8);
     const freshTemp = path.join(tmp, 'dt-fresh');
     write(path.join(freshTemp, 'f.txt'), 'x');
     const checkoutTemp = path.join(tmp, 'a-checkout');
     write(path.join(checkoutTemp, '.git', 'HEAD'), 'ref: refs/heads/main\n');
-    for (const p of [path.join(checkoutTemp, '.git', 'HEAD'), path.join(checkoutTemp, '.git'), checkoutTemp]) age(p, 30);
+    age(checkoutTemp, 30);
     const rotated = path.join(old, 'docs/devteam/run/dashboard.log.1');
     write(rotated, 'old log\n');
     age(rotated, 2);
@@ -153,7 +79,7 @@ test('each class is found by its rule, the report changes nothing, and --apply a
     const pids = (cls) => of(r, cls).map((f) => f.pid);
     // a, b
     assert.deepEqual(where('worktree-finished'), [clean.wt]);
-    assert.equal(of(r, 'worktree-finished')[0].safe, true);
+    assert.equal(of(r, 'worktree-finished')[0].safe, false, 'its own supervisor\'s to remove: reported');
     assert.deepEqual(where('worktree-held'), [held.wt]);
     assert.match(of(r, 'worktree-held')[0].why, /1 commit\(s\) not on origin/);
     assert.equal(of(r, 'worktree-held')[0].supervisor, `${path.basename(old)}'s supervisor`);
@@ -183,7 +109,10 @@ test('each class is found by its rule, the report changes nothing, and --apply a
     // the text report: one line a finding, then the totals
     const text = F.run(['machine', 'prune'], {}, base);
     assert.equal(text.status, 0, text.err);
-    assert.match(text.out, /^SAFE   worktree-finished +worktree ch-10-t at .* -> would remove it with its kit/m);
+    assert.match(text.out, /^REPORT worktree-finished +worktree ch-10-t at .* -> report to old's supervisor$/m);
+    assert.match(text.out, /^SAFE   process-orphan .* -> would stop/m);
+    const order = text.out.split('\n').map((l) => l.slice(0, 6)).filter((w) => w === 'SAFE  ' || w === 'REPORT');
+    assert.deepEqual(order, [...order].sort().reverse(), 'the SAFE ones first');
     assert.match(text.out, /^REPORT agent-unattended .* -> report to the operator$/m);
     assert.match(text.out.split('\n').pop(), /^prune: \d+ findings; reclaimable .* and 2 processes \(SAFE\); \d+ to report; nothing was changed/);
     // --only
@@ -196,10 +125,8 @@ test('each class is found by its rule, the report changes nothing, and --apply a
     const a = F.prune(['--apply']);
     assert.equal(a.apply, true);
     for (const f of a.findings) assert.equal(f.done === undefined, !f.safe, `${f.class}: ${f.done}`);
-    assert.ok(!fs.existsSync(clean.wt), 'the finished worktree is removed');
-    assert.ok(!g(['worktree', 'list', '--porcelain'], old).includes(`/.worktrees/${clean.id}\n`), 'git forgets it');
-    assert.equal(g(['rev-parse', '--verify', '-q', `refs/heads/ticket/${clean.id}`], old).length, 40, 'its branch stays');
-    for (const p of [held.wt, live.wt, freshScratch, freshTemp, checkoutTemp, liveLog, old, path.join(old, 'docs/devteam/scripts/devteam.mjs')]) assert.ok(fs.existsSync(p), `${p} kept`);
+    assert.ok(g(['worktree', 'list', '--porcelain'], old).includes(`/.worktrees/${clean.id}\n`), 'a finished worktree is never removed here');
+    for (const p of [clean.wt, held.wt, live.wt, freshScratch, freshTemp, checkoutTemp, liveLog, old, path.join(old, 'docs/devteam/scripts/devteam.mjs')]) assert.ok(fs.existsSync(p), `${p} kept`);
     for (const p of [goneScratch, oldScratch, oldTemp, rotated]) assert.ok(!fs.existsSync(p), `${p} removed`);
     assert.ok(waitGone(leftover), 'the leftover server is stopped');
     assert.ok(waitGone(orphanAgent), 'the orphaned agent is stopped');
@@ -208,15 +135,19 @@ test('each class is found by its rule, the report changes nothing, and --apply a
     assert.ok(fs.existsSync(path.join(home, '.claude', 'projects', key(busyDir), 'a1b2c3d4-live.jsonl')), 'transcripts are never touched');
     const log = fs.readFileSync(path.join(home, '.devteam', `prune-${F.port}.log`), 'utf8').trim().split('\n');
     assert.equal(log.length, a.totals.safe, 'one line an act');
-    assert.ok(log.some((l) => /removed \(worker ch-10-t --remove\) worktree-finished worktree ch-10-t at .*: ticket ch-10-t is merged/.test(l)), log.join('\n'));
     assert.ok(log.some((l) => new RegExp(`stopped \\(SIGTERM\\) agent-orphan claude \\(pid ${orphanAgent}\\)`).test(l)), log.join('\n'));
     const st = json(fs.readFileSync(path.join(home, '.devteam', `prune-${F.port}.json`), 'utf8'));
-    assert.equal(st.reclaimable_processes, 2);
+    assert.equal(st.reclaimable_processes, 0, 'what --apply stopped is no longer reclaimable');
+    assert.equal(st.reclaimable_bytes, 0, 'nor what it removed');
+    assert.ok(a.totals.freed_bytes > 4096);
     assert.ok(st.needs.some((n) => n.root === fs.realpathSync(old) && /worktree-held/.test(n.line)), 'the held worktree waits for its supervisor');
 
     // a second --apply: the gone worktree's scratch, free now its server is stopped, and nothing else
     const again = F.prune(['--apply']);
-    assert.deepEqual(again.findings.filter((f) => f.safe).map((f) => [f.class, f.where, f.done]), [['scratch-stale', F.scratch(gone.wt), 'removed']]);
+    assert.deepEqual(again.findings.filter((f) => f.safe), [], 'its scratch was written today');
+    age(F.scratch(gone.wt), 2);
+    const third = F.prune(['--apply']);
+    assert.deepEqual(third.findings.filter((f) => f.safe).map((f) => [f.class, f.where, f.done]), [['scratch-stale', F.scratch(gone.wt), 'removed']]);
     assert.ok(alive(liveAgent) && alive(liveServer));
   } finally { F.done(); }
 });
@@ -252,7 +183,7 @@ test('roles: the operator reads the report; --apply never from a worker or plann
       assert.notEqual(r.status, 0);
       assert.match(r.err, new RegExp(`not from a ${role} session`));
     }
-    assert.match(F.run(['help'], {}, F.old).out, /machine prune \[--apply\] \[--json\] \[--only <class>\]/);
+    assert.match(F.run(['help'], {}, F.old).out, /machine prune \[--quick\] \[--apply\] \[--json\] \[--only <class>/);
   } finally { F.done(); }
 });
 
@@ -270,15 +201,25 @@ test("Upkeep's prune duty: a built-in duty, daily per machine, and each project'
     const tick = (extra) => F.ok(old, ['observe-metrics'], { ...SUP, ...extra });
     const quiet = tick({});
     assert.ok(!/^prune/m.test(quiet), `no duty off the machine's hub port unless asked: ${quiet}`);
+    const stateAt = () => { try { return json(fs.readFileSync(F.stateFile, 'utf8')); } catch { return null; } };
+    // due: the tick starts it in the background and goes on; a second tick starts no other
     const first = tick({ DEVTEAM_PRUNE_DUTY: 'on' });
-    assert.match(first, /^prune \(daily, report only\): removed 0, stopped 0;/m, 'off a box it only reports');
-    assert.match(first, /^prune: 1 thing on this machine needs you/m);
-    assert.match(first, /worktree-held +worktree ch-30-t/);
-    const st = json(fs.readFileSync(path.join(home, '.devteam', `prune-${F.port}.json`), 'utf8'));
+    const pid = Number(/^prune \(daily\): running in the background \(pid (\d+), nice, idle IO\)/m.exec(first)?.[1]);
+    assert.ok(pid > 1, first);
+    const lockOf = () => { try { return json(fs.readFileSync(path.join(home, '.devteam', `prune-run-${F.port}.json`), 'utf8')); } catch { return null; } };
+    const during = tick({ DEVTEAM_PRUNE_DUTY: 'on' });
+    assert.ok(!/running in the background/.test(during), `one at a time: ${during}`);
+    for (let i = 0; i < 1200 && (!stateAt() || lockOf()); i++) pause(50);
+    const st = stateAt();
+    assert.ok(st, `the run wrote its state at its end: ${fs.readFileSync(F.logFile, 'utf8').slice(-800)}`);
+    assert.match(fs.readFileSync(F.logFile, 'utf8'), /^prune \(daily, report only\): removed 0, stopped 0;/m, 'off a box it only reports');
     assert.ok(fs.existsSync(held.wt), 'report only: nothing removed');
+    const told = /^prune: 1 thing on this machine needs you/m.test(during) ? during : tick({ DEVTEAM_PRUNE_DUTY: 'on' });
+    assert.match(told, /^prune: 1 thing on this machine needs you/m);
+    assert.match(told, /worktree-held +worktree ch-30-t/);
     const second = tick({ DEVTEAM_PRUNE_DUTY: 'on' });
     assert.ok(!/^prune/m.test(second), `once a day, and its lines once: ${second}`);
-    assert.equal(json(fs.readFileSync(path.join(home, '.devteam', `prune-${F.port}.json`), 'utf8')).at, st.at);
+    assert.equal(stateAt().at, st.at);
     const ran = row();
     assert.equal(Math.floor(Date.parse(ran.last_at) / 1000), Math.floor(Date.parse(st.at) / 1000));
     assert.equal(ran.state, 'ok');
@@ -287,21 +228,22 @@ test("Upkeep's prune duty: a built-in duty, daily per machine, and each project'
     assert.ok(json(F.ok(old, ['duties', '--json'], { DEVTEAM_ROLE: 'operator' })).duties.some((d) => d.name === 'prune'));
     // between the daily runs, the tick checks the process classes alone, at most every 10 minutes
     if (linux) {
+      F.setting(old, 'prune_off_box', true);
       const gone = F.ticket(31);
       F.g(['worktree', 'remove', gone.wt], old);
       const leftover = F.orphan(path.join(F.scratch(gone.wt), 's', 'scratchpad'));
       // the ticks above already ran the process check (with nothing to find); a 0 s spacing lets this one run now
-      const t1 = tick({ DEVTEAM_PRUNE_DUTY: 'on', DEVTEAM_PRUNE_TICK_APPLY: '1', DEVTEAM_PRUNE_TICK_S: '0' });
-      assert.match(t1, new RegExp(`^prune \\(tick\\): stopped \\(SIGTERM\\) process-orphan sleep \\(pid ${leftover}\\)`, 'm'), t1);
+      const t1 = tick({ DEVTEAM_PRUNE_DUTY: 'on', DEVTEAM_PRUNE_TICK_S: '0' });
+      assert.match(t1, new RegExp(`^prune \\(tick\\): stopped \\(SIGTERM\\) process-orphan \\S+ \\(pid ${leftover}\\)`, 'm'), t1);
       assert.ok(waitGone(leftover), 'the tick stopped the orphan');
       assert.ok(fs.existsSync(path.join(home, '.devteam', `prune-tick-${F.port}.json`)));
-      assert.match(fs.readFileSync(path.join(home, '.devteam', `prune-${F.port}.log`), 'utf8'), /tick: stopped \(SIGTERM\) process-orphan/);
+      assert.match(fs.readFileSync(path.join(home, '.devteam', `prune-${F.port}.log`), 'utf8'), /stopped \(SIGTERM\) process-orphan/);
       const again = F.orphan(path.join(F.scratch(gone.wt), 's', 'scratchpad'));
-      const t2 = tick({ DEVTEAM_PRUNE_DUTY: 'on', DEVTEAM_PRUNE_TICK_APPLY: '1' });
+      const t2 = tick({ DEVTEAM_PRUNE_DUTY: 'on' });
       assert.ok(!/^prune/m.test(t2), `not again within 10 minutes: ${t2}`);
       assert.ok(alive(again));
-      const t3 = tick({ DEVTEAM_PRUNE_DUTY: 'on', DEVTEAM_PRUNE_TICK_APPLY: '1', DEVTEAM_PRUNE_TICK_S: '0' });
-      assert.match(t3, new RegExp(`^prune \\(tick\\): stopped \\(SIGTERM\\) process-orphan sleep \\(pid ${again}\\)`, 'm'), t3);
+      const t3 = tick({ DEVTEAM_PRUNE_DUTY: 'on', DEVTEAM_PRUNE_TICK_S: '0' });
+      assert.match(t3, new RegExp(`^prune \\(tick\\): stopped \\(SIGTERM\\) process-orphan \\S+ \\(pid ${again}\\)`, 'm'), t3);
       assert.ok(waitGone(again));
     }
   } finally { F.done(); }

@@ -224,7 +224,7 @@ export function answer(state, { after = null } = {}) {
 export function respond(state, url) {
   const u = new URL(url, 'http://127.0.0.1');
   if (u.pathname !== '/box-health.json') return { status: 404, body: '' };
-  const given = [...u.searchParams];
-  if (given.some(([k]) => k !== 'after') || given.length > 1) return { status: 400, body: JSON.stringify({ error: 'only after is a parameter of /box-health.json' }) };
-  try { return { status: 200, body: JSON.stringify(answer(state, { after: given.length ? given[0][1] : null })) }; } catch (e) { return { status: 400, body: JSON.stringify({ error: e.message }) }; }
+  const asked = [...u.searchParams], given = asked.filter(([k, v]) => k !== 'reclaim' || v !== '1');
+  if (given.some(([k]) => k !== 'after') || given.length > 1) return { status: 400, body: JSON.stringify({ error: 'only after and reclaim=1 are parameters of /box-health.json' }) };
+  try { const a = answer(state, { after: given.length ? given[0][1] : null }); if (given.length === asked.length && a.box) delete a.box.reclaim; return { status: 200, body: JSON.stringify(a) }; } catch (e) { return { status: 400, body: JSON.stringify({ error: e.message }) }; }
 }

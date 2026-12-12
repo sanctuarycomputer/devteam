@@ -12,51 +12,12 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fleetFixture, json, write } from './lib/kit.mjs';
-import { runNode } from './lib/cli.mjs';
+import { write } from './lib/kit.mjs';
+import { pruneFixture, linux, key, age, pause, alive, waitGone, waitChild, of, where } from './lib/prune-fixture.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
-const linux = process.platform === 'linux' && fs.existsSync('/proc/self/stat') && typeof process.getuid === 'function';
 const hasTmux = spawnSync('tmux', ['-V'], { encoding: 'utf8' }).status === 0;
-const key = (dir) => dir.replace(/[^a-zA-Z0-9]/g, '-');
-const DAY = 86400000;
-// p and everything under it, last touched days ago
-const age = (p, days) => { const t = new Date(Date.now() - days * DAY); const walk = (q) => { const st = fs.lstatSync(q); if (st.isDirectory()) for (const n of fs.readdirSync(q)) walk(path.join(q, n)); fs.utimesSync(q, t, t); }; walk(p); };
-const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-const alive = (pid) => { try { process.kill(pid, 0); } catch { return false; } try { return !/^Z/.test((/^State:\s+(\S)/m.exec(fs.readFileSync(`/proc/${pid}/status`, 'utf8')) ?? [])[1] ?? ''); } catch { return false; } };
-const waitGone = (pid) => { for (let i = 0; i < 100 && alive(pid); i++) pause(50); return !alive(pid); };
-const childOf = (ppid) => fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)).map(Number).find((p) => { try { const t = fs.readFileSync(`/proc/${p}/stat`, 'utf8'); return Number(t.slice(t.lastIndexOf(')') + 2).split(' ')[1]) === ppid; } catch { return false; } });
-const of = (r, cls) => r.findings.filter((f) => f.class === cls);
-const where = (r, cls) => of(r, cls).map((f) => f.where).sort();
-
-function setup(name) {
-  const F = fleetFixture(`prune-survey-${name}`, { home: true });
-  const { old, base, home } = F;
-  const port = String(47200 + Math.floor(Math.random() * 600));
-  const tmp = path.join(base, 'tmp');
-  const bin = path.join(base, 'bin');
-  fs.mkdirSync(tmp, { recursive: true });
-  fs.mkdirSync(bin, { recursive: true });
-  // a tmux folder of its own that no server listens in: tmux answers "no server", never the box's
-  fs.mkdirSync(path.join(base, 'dt-tmux-none'), { recursive: true, mode: 0o700 });
-  const spawned = [];
-  const env = (extra = {}) => ({ ...F.env({}), HOME: home, TMPDIR: tmp, TMUX_TMPDIR: path.join(base, 'dt-tmux-none'), PATH: `${bin}:${process.env.PATH}`, DEVTEAM_HUB_PORT: port, DEVTEAM_TEST: '1', DEVTEAM_PRUNE_MIN_AGE_S: '0', DEVTEAM_PRUNE_GRACE_MS: '400', DEVTEAM_PRUNE_SAMPLE_MS: '0', DEVTEAM_PRUNE_SIGNAL_PIDS: spawned.join(','), DEVTEAM_PRUNE_SCAN_PIDS: spawned.join(','), DEVTEAM_BOX: 'off', DEVTEAM_PUBLIC_URL: undefined, DEVTEAM_PREVIEWS: undefined, ...extra });
-  const DT = path.join(old, 'docs/devteam/scripts/devteam.mjs');
-  const run = (args, extra = {}, cwd = base) => { const e = env(extra); for (const k of Object.keys(e)) if (e[k] === undefined) delete e[k]; const r = runNode(DT, args, { cwd, env: e }); return { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() || (r.status !== 0 ? `(no output; ${JSON.stringify(fs.readdirSync(path.join(home, '.devteam')).filter((n) => n.startsWith('prune')).map((n) => [n, n.endsWith('.log') ? fs.readFileSync(path.join(home, '.devteam', n), 'utf8').slice(-1500) : '']))})` : '') }; };
-  const prune = (args = [], extra = {}) => { const r = run(['machine', 'prune', '--json', ...args], extra); assert.equal(r.status, 0, `machine prune ${args.join(' ')}: ${r.err || r.out}`); return json(r.out); };
-  const ok = (cwd, args, role = {}) => { const r = run(args, role, cwd); assert.equal(r.status, 0, `${args.join(' ')}: ${r.err || r.out}`); return r.out; };
-  write(path.join(home, '.devteam', `repos-${port}`, 'a.json'), JSON.stringify({ root: fs.realpathSync(old), at: new Date().toISOString() }));
-  // a process of ours, its shell gone at once (re-parented), working in cwd: its pid
-  const detached = (cwd, cmd, ...args) => {
-    fs.mkdirSync(cwd, { recursive: true });
-    const pid = Number(execFileSync('sh', ['-c', 'cd "$1" && shift && "$@" >/dev/null 2>&1 </dev/null & echo $!', 'sh', cwd, cmd, ...args], { encoding: 'utf8' }).trim());
-    spawned.push(pid);
-    return pid;
-  };
-  const script = (file, body) => { write(file, `#!/bin/sh\n${body}\n`); fs.chmodSync(file, 0o755); return file; };
-  const done = () => { for (const p of spawned) { try { process.kill(p, 'SIGKILL'); } catch {} } F.done(); };
-  return { ...F, port, tmp, bin, env, run, prune, ok, detached, script, spawned, done };
-}
+const setup = (name) => { const F = pruneFixture(`survey-${name}`); return { ...F, detached: (cwd, cmd, ...args) => F.start(cwd, cmd, args) }; };
 
 test('the survey\'s files: scratch, temp, caches, toolchains, transcripts, logs, run/ copies, git and worktrees, each by its rule; --apply removes only the SAFE ones', () => {
   const F = setup('files');
@@ -213,33 +174,34 @@ test('the survey\'s processes: spring, tail -f, zombies, long tests, listeners, 
   const F = setup('procs');
   const { old, base, tmp, bin } = F;
   try {
-    const sleep = execFileSync('sh', ['-c', 'command -v sleep'], { encoding: 'utf8' }).trim();
+    // a process with any words as its argv0: node idling (test/lib/prune-fixture.mjs says why not sleep)
+    const idle = `${process.execPath} -e 'setInterval(() => {}, 1000)'`;
     // spring in a checkout that is gone, and one idle in one that is not
     const goneDir = path.join(base, 'gone-checkout', 'server');
-    const springGone = F.detached(goneDir, 'bash', '-c', `exec -a "spring server | cocoon | started 14 hours ago" ${sleep} 300`);
-    const springIdle = F.detached(path.join(base, 'kept-checkout'), 'bash', '-c', `exec -a "spring app    | cocoon | started 23 hours ago | test mode" ${sleep} 300`);
+    const springGone = F.detached(goneDir, 'bash', '-c', `exec -a "spring server | cocoon | started 14 hours ago" ${idle}`);
+    const springIdle = F.detached(path.join(base, 'kept-checkout'), 'bash', '-c', `exec -a "spring app    | cocoon | started 23 hours ago | test mode" ${idle}`);
     // tail -f with its output to /dev/null, and one writing a file someone may read
     const followed = path.join(base, 'mut-out.txt');
     fs.writeFileSync(followed, 'x\n');
     const tailOrphan = F.detached(base, 'tail', '-n', '+3', '-f', followed);
-    const tailFile = Number(execFileSync('sh', ['-c', 'tail -f "$1" > "$2" 2>/dev/null </dev/null & echo $!', 'sh', followed, path.join(base, 'copy.txt')], { encoding: 'utf8' }).trim());
-    F.spawned.push(tailFile);
+    const tailFile = F.start(base, 'tail', ['-f', followed], { out: path.join(base, 'copy.txt') });
     // a zombie: its parent exec'd into sleep and never waits
-    const zParent = F.detached(base, 'sh', '-c', `(true) & exec ${sleep} 300`);
-    let zombie;
-    for (let i = 0; i < 100 && !zombie; i++) { zombie = childOf(zParent); if (!zombie) pause(20); }
+    const zParent = F.detached(base, 'sh', '-c', `(true) & exec ${idle}`);
+    const zombie = waitChild(zParent);
     assert.ok(zombie, 'the zombie is there');
     F.spawned.push(zombie);
     // a long test run
-    const testRun = F.detached(path.join(base, 'tests'), 'bash', '-c', `exec -a "node --test test/slow.test.mjs" ${sleep} 300`);
+    const testRun = F.detached(path.join(base, 'tests'), 'bash', '-c', `exec -a "node --test test/slow.test.mjs" ${idle}`);
     // a listener whose folder is gone, one on localhost re-parented
     const listen = (host) => `require('net').createServer().listen(0, '${host}'); setInterval(() => {}, 1000)`;
     const portDir = path.join(base, 'nf6-repro', 'serve1');
     const portGone = F.detached(portDir, process.execPath, '-e', listen('127.0.0.1'));
+    // one like it that someone is connected to (here, itself)
+    const portUsed = F.detached(portDir, process.execPath, '-e', `const n = require('net'); const s = n.createServer(() => {}).listen(0, '127.0.0.1', () => n.connect(s.address().port, '127.0.0.1')); setInterval(() => {}, 1000)`);
     const portLocal = F.detached(path.join(base, 'serve2'), process.execPath, '-e', listen('0.0.0.0'));
     // a postgres whose data folder is in temp (a script named postgres), and psql answering for it
     const pgBin = path.join(base, 'pgbin');
-    F.script(path.join(pgBin, 'postgres'), `${sleep} 300`);
+    F.script(path.join(pgBin, 'postgres'), 'sleep 300');
     const pg = F.detached(base, path.join(pgBin, 'postgres'), '-D', path.join(tmp, 'assets-373-pg.x', 'data'), '-p', '5999');
     F.script(path.join(bin, 'psql'), `case "$*" in
   *"idle in transaction"*) printf '4242\\tstacks_test_stacks_419_chat\\t1200\\trails\\n' ;;
@@ -249,7 +211,7 @@ esac`);
     // watchman: two daemons (scripts named watchman), its state file naming its roots, and a client on
     // PATH that logs every call (only watch-del --no-spawn may come: the command would start a daemon)
     const wmd = path.join(base, 'wmd');
-    F.script(path.join(wmd, 'watchman'), `${sleep} 300`);
+    F.script(path.join(wmd, 'watchman'), 'sleep 300');
     const wm1 = F.detached(base, path.join(wmd, 'watchman'));
     const wm2 = F.detached(base, path.join(wmd, 'watchman'));
     const wmLog = path.join(base, 'watchman.log');
@@ -282,7 +244,7 @@ esac`);
     assert.match(of(r, 'zombie-old')[0].why, new RegExp(`pid ${zParent}`));
     assert.deepEqual(pids('test-long'), [testRun]);
     assert.deepEqual(pids('port-orphan'), [portGone]);
-    assert.deepEqual(pids('port-stray'), [portLocal]);
+    assert.deepEqual(pids('port-stray'), [portUsed, portLocal].sort(), 'a listener someone is connected to is only reported');
     assert.deepEqual(pids('db-cluster-stray'), [pg]);
     const dbs = of(r, 'db-test-orphan');
     assert.deepEqual(dbs.map((f) => f.where).sort(), ['localhost:5999/stacks_test_stacks_418_x', 'localhost:5999/stacks_test_stacks_419_chat'], 'not a live ticket\'s, not a shared one, not a connected one, not a young one, not a non-test one');
@@ -302,7 +264,7 @@ esac`);
     const a = F.prune(['--apply'], knobs);
     for (const f of a.findings) assert.equal(f.done === undefined, !f.safe, `${f.class}: ${f.done}`);
     for (const p of [springGone, tailOrphan, portGone]) assert.ok(waitGone(p), `pid ${p} stopped: ${JSON.stringify(a.findings.filter((f) => f.pid === p).map((f) => [f.class, f.done, f.why]))}`);
-    for (const p of [springIdle, tailFile, zParent, testRun, portLocal, pg, wm1, wm2, watcher, sensor, ...waits]) assert.ok(alive(p), `pid ${p} still running`);
+    for (const p of [springIdle, tailFile, zParent, testRun, portUsed, portLocal, pg, wm1, wm2, watcher, sensor, ...waits]) assert.ok(alive(p), `pid ${p} still running`);
     assert.deepEqual(fs.readFileSync(wmLog, 'utf8').trim().split('\n').sort(), [goneRoot, tmpRoot].map((p) => `--no-spawn --no-pretty watch-del ${p}`).sort());
   } finally { F.done(); }
 });
@@ -321,6 +283,14 @@ test('a test\'s leaked tmux server is killed; panes: an agent in an unknown wind
     const leak = Number(tm(dtr, ['display-message', '-p', '#{pid}']));
     const leakPane = Number(tm(dtr, ['display-message', '-p', '#{pane_pid}']));
     F.spawned.push(leak, leakPane);
+    // one like it whose test still runs: a process works in its run folder
+    const dtrLive = path.join(tmp, 'dtr-LiVe01', 'dt-tmux-LiVe01');
+    fs.mkdirSync(dtrLive, { recursive: true });
+    tm(dtrLive, ['new-session', '-d', '-s', 'running', 'sleep 300']);
+    servers.push(dtrLive);
+    const running = Number(tm(dtrLive, ['display-message', '-p', '#{pid}']));
+    F.spawned.push(running);
+    F.detached(path.join(tmp, 'dtr-LiVe01', 'fixture'), process.execPath, '-e', 'setInterval(() => {}, 1000)');
     // the panes' own server (the fixture's default), with a claude in a window no launcher names
     const panesDir = path.join(base, 'dt-tmux-panes');
     fs.mkdirSync(panesDir, { recursive: true });
@@ -351,6 +321,7 @@ test('a test\'s leaked tmux server is killed; panes: an agent in an unknown wind
     assert.equal(a.findings.find((f) => f.class === 'tmux-leak').done, 'stopped (tmux kill-server)');
     assert.ok(waitGone(leak), 'the leaked server is gone');
     assert.ok(alive(agent), 'the panes server\'s agent still runs');
+    assert.ok(alive(running), 'a running test\'s server is left');
   } finally {
     for (const dir of servers) spawnSync('tmux', ['-L', 'prune', 'kill-server'], { env: { ...process.env, TMUX_TMPDIR: dir, TMUX: '' } });
     F.done();

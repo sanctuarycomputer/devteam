@@ -3364,8 +3364,8 @@ function boxHealthPlan(state, now) {
   const gap = state.route === false ? BH_GONE_MS : BH_ASK_MS;
   if (state.askedAt && now - state.askedAt < gap - 1000) return null;
   const held = state.answer?.samples;
-  if (state.whole || !Array.isArray(held) || !held.length) return 'box-health.json';
-  return `box-health.json?after=${encodeURIComponent(held[held.length - 1].at)}`;
+  if (state.whole || !Array.isArray(held) || !held.length) return `box-health.json${state.plain ? '' : '?reclaim=1'}`;
+  return `box-health.json?${state.plain ? '' : 'reclaim=1&'}after=${encodeURIComponent(held[held.length - 1].at)}`;
 }
 // the state after an answer: a whole answer replaces what is held; an after= one replaces all but its
 // samples and claude.points, which join the held ones (samples kept to the answer's window, points to six
@@ -3386,6 +3386,8 @@ function boxHealthAnswer(state, url, status, body, now) {
   }
   if (status === 404) return { ...next, answer: null, failed: false, whole: false, route: false };
   if (status === 400 && after) return { ...next, whole: true, askedAt: 0 };
+  // a gateway older than reclaim=1 (box.reclaim) refuses it: asked without it from here on
+  if (status === 400 && !next.plain) return { ...next, plain: true, whole: true, askedAt: 0 };
   return { ...next, failed: true };
 }
 // a tile's line: each sample's share of its limit across the hour before the answer's at
