@@ -21298,6 +21298,19 @@ function draftArtifacts(landed = landedArtifacts()) {
     const { head: _h, ...row } = d;
     return { ...row, canvas_open: !fs.existsSync(path.join(runDir, 'canvas', `${s}.landed`)) };
   };
+  // A page main deleted (kit-949): a copy of one of its versions is a draft that would restore it when
+  // the worktree's HEAD holds main's deletion (the commit on main's first-parent line that last touched
+  // the folder), so the copy was put back after it; a branch behind the deletion, merged or not, holds a
+  // stale copy. Anything git can't show that for (a plain folder, another repo, git failing) is listed.
+  const restores = (w, s) => {
+    const root = draftWorktree(w);
+    const top = git(['rev-parse', '--show-toplevel'], root);
+    try { if (!top || fs.realpathSync(top) !== root) return true; } catch { return true; }
+    const del = git(['log', '-1', '--first-parent', '--format=%H', msha, '--', `${ARTIFACTS_REL}/${s}`], mainRoot);
+    if (!del) return true;
+    const behind = git(['rev-list', '-1', del, '--not', 'HEAD'], root);
+    return behind === null || behind === '';
+  };
   const res = [];
   let names = [];
   // no .worktrees/ is no worktree drafts; drafts from other machines are still listed below
@@ -21312,7 +21325,7 @@ function draftArtifacts(landed = landedArtifacts()) {
       const src = artifactSource(w, s);
       if (!src) continue;
       const d = describeArtifact(s, w, src);
-      if (fpOf.get(s) !== d.fp && !mainFps(s).has(d.fp)) res.push(d);
+      if (fpOf.get(s) !== d.fp && (!mainFps(s).has(d.fp) || (!fpOf.has(s) && restores(w, s)))) res.push(d);
     }
   }
   if (canvasCache && canonical(canvasNext) !== canonical(canvasCache)) try { fs.mkdirSync(path.dirname(canvasFile), { recursive: true }); fs.writeFileSync(canvasFile, JSON.stringify(canvasNext)); } catch {}
@@ -21833,7 +21846,7 @@ function cmdArtifact() {
     if (flags.json) return json(r);
     return out(`${slugName} at ${at}: ${r.error ? `broken (${r.error})` : quoteData(r.title)}, fingerprint ${r.fp.slice(0, 12)}${r.main_fp && r.main_fp !== r.fp ? `; main has another (${r.main_fp.slice(0, 12)})` : ''}`);
   }
-  // artifact versions <slug>: its drafts, main's version, then earlier ones by date; the dashboard's
+  // artifact versions <slug>: one list, newest first (its drafts, main's landed and earlier versions, each dated by its change); the dashboard's
   // /api/artifact-versions runs it. Exit 3: nothing there, which the route tells apart from a failure
   if (sub === 'versions') {
     const slugName = args[0];
@@ -62656,7 +62669,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   artifact check [<slug>…]        the checks merge runs, on this checkout's artifacts. "private": true in artifact.json: never published (its title contains PRIVATE, and none is refused while the log records it published); only the owner clears it (merge --approved: the owner's yes to ask --class governance-edit --change '{"artifacts":{"<slug>":{"private":false}}}' --recommendation Yes, used once); a copy of its files in an artifact that isn't private is refused (remove or change it, or clear the flag first)
   artifact manifest <slug> [--json]   what publishing a landed artifact would put up: main's tree, each file's sha256 (the cloud gateway's confirm page reads it)
   artifact describe <slug> [--at main|<worktree>|tree:<id>] [--json]   what a viewer shows of an artifact there (title, fingerprint) and main's fingerprint (the dashboard's /api/view reads it)
-  artifact versions <slug> [--json]   an artifact's versions: its drafts, main's, then earlier ones by date (the dashboard's /api/artifact-versions reads it)
+  artifact versions <slug> [--json]   an artifact's versions in one list, newest first: its drafts, main's landed and earlier ones, each dated by its change (the dashboard's /api/artifact-versions reads it)
   artifact handoff <slug> [--at main|<worktree>|tree:<id>] [--json]   (owner) hand the open notes on that copy to the session drawing it (the dashboard's Hand over)
   artifact notes <slug> [--at main|<worktree>|tree:<id>] [--json]   the notes on that copy not yet resolved: each one's state, the spot as data, the owner's words
   artifact addressed <t-id> --note "<what changed>" [--sha <commit>] [--draft <worktree>]   (the session a note was handed to, or the supervisor) mark it, with the kit's picture of the spot: look at it
