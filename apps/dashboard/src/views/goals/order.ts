@@ -1,13 +1,13 @@
 // kit-992: the Goals page (index.html's goals lines): renderGoals with its tab bar, and the goal order (kit-234):
-// Move up / Move down, the arrow keys on a card's handle, and dragging it. The order's page memory (GOAL_ORDER_ERR,
-// GOAL_FOCUS, GOAL_DRAG, GOAL_SWALLOW_UP) and GOALS_HTML are this module's own lets, which only goals reads; the
+// Move up / Move down, the arrow keys on a card's handle, and dragging it. The order's page memory (GOAL_FOCUS,
+// GOAL_DRAG, GOAL_SWALLOW_UP) and GOALS_HTML are this module's own lets, which only goals reads; the
 // tab is goalsState.GOALS_TAB. bootGoals() runs, once, what index.html runs of goals's lines at load, in its order:
 // the fleet box's listeners, the goal order's, and the tab bar's binding. It lives here because those listeners
 // assign this module's lets (an import can't be assigned).
 import { SHELL_ROUTES } from '../../lib/shell-routes';
 import { emptyHtml } from '../../shared/ui/empty';
 import { press, redrawNow } from '../data';
-import { bindTabBar, empty, esc, headFor, parseHead, tabBar } from '../shell';
+import { bindTabBar, empty, headFor, parseHead, tabBar } from '../shell';
 import { $ } from '../shell/page';
 import { shell } from '../shell/state';
 import { closedGoalCardHtml, goalCardHtml, upkeepCardHtml } from './cards';
@@ -42,8 +42,7 @@ export function renderGoals() {
     const list = goalsState.GOALS_TAB === 'met' ? met : gone;
     body = list.length ? grid(list.map((g: Loose) => closedGoalCardHtml(g, R, openQs))) : emptyHtml({ html: 'None' });
   }
-  // the Active tab's reorder error (GOAL_ORDER_ERR, kept in page memory so every redraw keeps it), right under the tab bar
-  const html = tabs + (goalsState.GOALS_TAB === 'active' ? `<span class="err" id="e-goal-order">${esc(GOAL_ORDER_ERR)}</span>` : '') + body;
+  const html = tabs + body;
   const list = $('goals-list')!;
   const ae = document.activeElement;
   const inList = !!ae && ae !== document.body && list.contains(ae);
@@ -58,8 +57,6 @@ export function renderGoals() {
   if (el && el !== now) el.focus(to === had ? { preventScroll: true } : undefined);
 }
 // ---- the goal order (kit-234): Move up / Move down in a goal's ⋯, ArrowUp / ArrowDown on its handle ----
-// A refused order's reason, drawn under the Active tab's bar on every redraw until the next move.
-let GOAL_ORDER_ERR = '';
 // Where focus belongs after a move ({ id, what: 'grip' | 'menu' }): the moved goal's handle or ⋯ summary.
 // Cleared once the owner moves on: focus anywhere else (not the page, which is a redraw dropping it), or a
 // press off it.
@@ -94,7 +91,7 @@ export function activeGoalOrder() {
 }
 // Save ids (every active goal, first to last) as the goal order: one POST /api/goal-order through press (all
 // keyed goal-order, so moves post in turn, each with the order it was made with). The overlay draws the
-// order at once (each goal's priority its new place); a refusal drops it and keeps the reason. focus: where
+// order at once (each goal's priority its new place); a refusal drops it and is the "Not saved" flash. focus: where
 // focus goes after (the moved goal id's 'grip' or 'menu'), null for none.
 export function saveGoalOrder(ids: Loose, { id = null as Loose, focus = null as Loose } = {}) {
   ids = [...ids];
@@ -105,8 +102,9 @@ export function saveGoalOrder(ids: Loose, { id = null as Loose, focus = null as 
       data: (d: Loose) => ({ ...d, ooda: { ...d.ooda, goals: d.ooda.goals.map((g: Loose) => (ids.includes(g.id) ? { ...g, priority: ids.indexOf(g.id) + 1 } : g)) } }),
       agrees: (raw: Loose) => ids.every((g: Loose, i: Loose) => raw.ooda.goals.find((x: Loose) => x.id === g)?.priority === i + 1),
     },
-    apply: () => { GOAL_ORDER_ERR = ''; redrawNow(); },
-    onError: (e: Loose) => { GOAL_ORDER_ERR = `Not saved: ${e}`; },
+    apply: () => { redrawNow(); },
+    errId: 'goal-order',
+    open: () => { const to = GOAL_FOCUS && goalControlEl(GOAL_FOCUS); const el: Loose = to || document.querySelector('#goals-list .goal-grip'); if (el) { el.scrollIntoView({ block: 'center' }); el.focus({ preventScroll: true }); } },
   } as Loose);
 }
 // Move goal id to index to among the active goals and save; null (nothing done) when to is out of range or
