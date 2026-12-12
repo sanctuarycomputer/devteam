@@ -1,0 +1,51 @@
+{
+ "about": "handed to a planner whose worktree is gone, never picked up: its pins stay with it, and the thread waits on the supervisor, as a note does",
+ "thread": "t-20261211-100119000-owner",
+ "view": {
+  "waiting": "supervisor",
+  "with": "supervisor",
+  "handed": {
+   "to": "plan-gone",
+   "at": "2026-12-11T10:10:19.000Z"
+  },
+  "pickup": null
+ },
+ "pins": [
+  {
+   "n": 1,
+   "state": "with",
+   "handed": {
+    "to": "plan-gone",
+    "at": "2026-12-11T10:10:19.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  },
+  {
+   "n": 2,
+   "state": "with",
+   "handed": {
+    "to": "plan-gone",
+    "at": "2026-12-11T10:10:19.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  },
+  {
+   "n": 3,
+   "state": "with",
+   "handed": {
+    "to": "plan-gone",
+    "at": "2026-12-11T10:10:19.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  }
+ ],
+ "legacy": [],
+ "counts": {
+  "you": 0,
+  "waiting": 1,
+  "ready": 0
+ }
+}
