@@ -1,11 +1,6 @@
 {
   "about": "Known flaky test files: test/run.mjs retries each once when it fails, prints FLAKY when the retry passes; an unlisted file that fails is retried too, but fails the run either way and prints the entry it would need (NOT LISTED FLAKY). At most 20. Each entry: reason (the evidence it is a flake: the same commit went green on a rerun, by run id), cause (what is known, what is not, and the ticket or PR that owns the fix), until (the last day it counts, at most 31 days ahead; past it the file is not retried, so fix it or renew it with fresh evidence), and optionally tests (the tests known to flake, each by its path: its parents' names and its own joined by ' > '; only a failure of those is retried). A reason or cause starting with TODO is refused. Counts are flaky CI jobs: 'fresh' is 77 jobs that failed and went green on a rerun of the same commit in 200 test.yml runs, 2026-12-01 to 12-03; 'older' is 800 runs before that (research/devteam-speed-ideation raw/ci/all.tsv).",
   "files": {
-    "test/dashboard-inbox-panel.controls.test.mjs": {
-      "reason": "kit-1214's two waits in 'every control from the panel': 3 failures in 5 bounded loops of this file on one loaded machine (kit-1130), each started under load 20 with the load rising to 31-61 mid-run: test:1255 'closed: the page, the panel on Inbox' twice, test:1249 'the review's close' once; CI shows this file's older shapes as 25 of 77 fresh flaky jobs, 23 older failures",
-      "cause": "fixed by kit-1130: 'a thread on a question' (L1's draft card placed 2 px off after a data redraw replaced its Inbox card: tlPlaceCard now finds the card again among #questions' and #answered's own), the 900px peek (it failed only after that one, its Escape taken by the draft left open) and the focus waits of 'every control from the panel' (kit-1125). Left: after the review opens and closes, the panel's state isn't reached within 30 s under load (test:1249, test:1255); no draft is open there, and the cause is not found. kit-1214 removes this entry",
-      "until": "2027-01-03"
-    },
     "test/artifact-notes-viewer.test.mjs": {
       "reason": "6 of 77 fresh flaky jobs, 6 older",
       "cause": "A7 every time: 'setup: the page's #field has the focus' times out (Chrome under load; focus in a headless tab with others running). Not found",

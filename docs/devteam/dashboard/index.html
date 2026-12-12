@@ -6116,7 +6116,8 @@ async function openReview(raw) {
   $('scrim').hidden = false;
   document.body.classList.add('overlay-open');
   document.body.style.overflow = 'hidden';
-  $('rv-head').innerHTML = '<p class="loading">Loading the review…</p>';
+  // its Close from the start: the owner never waits on /api/review to leave (kit-1214)
+  $('rv-head').innerHTML = `<div class="rv-top"><h4>${esc(preview ? params.get('path') || 'Preview' : qid)}</h4>${RV_CLOSE}</div><p class="loading">Loading the review…</p>`;
   $('rv-frame-wrap').innerHTML = '';
   $('rv-panel').hidden = true;
   if (preview) {
