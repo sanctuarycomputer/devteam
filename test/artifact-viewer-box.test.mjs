@@ -21,11 +21,11 @@ const near = (a, b, d) => Math.hypot(a.x - b.x, a.y - b.y) <= d;
 test("the viewer's box, its narrowing for the panel, and the frames that fill a stage", { skip: SKIP, timeout: 900000 }, async (t) => {
   const { TA, TR, AV_A, PV, visit, sub } = await harness(t, 'artifact-viewer-box');
 
-  await sub('DW5: the modal sits under the page bar and the flash strip (flash@2), 16px from the sides and bottom; 8px under 600px', async () => {
+  await sub('DW5: the modal sits under the page bar and the flash strip (flash@2), 16px from the sides and bottom; 8px under 600px, still under the strip', async () => {
     const V = await visit('#library');
     await V.open(AV_A);
     assert.equal(await V.p.ev(BAR_H), '49px', '--bar-h on :root');
-    for (const [w, h, box] of [[1280, 800, '98px/16px/16px/16px'], [700, 800, '98px/16px/16px/16px'], [500, 800, '8px/8px/8px/8px']]) {
+    for (const [w, h, box] of [[1280, 800, '98px/16px/16px/16px'], [700, 800, '98px/16px/16px/16px'], [500, 800, '98px/8px/8px/8px']]) {
       await V.size(w, h);
       await V.soon(`${BOX} === ${J(box)}`, `the box at ${w}x${h} is ${box}`).catch(async (e) => { assert.equal(await V.p.ev(BOX), box, `the box at ${w}x${h} (top/right/bottom/left): ${e.message}`); });
     }
