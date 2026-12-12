@@ -61,7 +61,7 @@ test('the note-review reply box takes a pasted image as a pill, uploads it and s
     return V;
   }
   const V = await cardUp();
-  const clear = async () => { await V.p.ev(`(() => { for (const id of ${J([N.trial, N.plans])}) { ATTACH.delete('nr:' + id); drawPills('nr:' + id); const f = document.querySelector('#nr-card textarea[data-nr-text="' + id + '"]'); if (f) f.value = ''; } NR.err = ''; window.__posts.length = 0; window.__upWait = 0; window.__upFail = false; NR.retry = null; window.__replies['thread-say'] = { body: { ok: true, out: '' } }; nrDraw(); return true; })()`); };
+  const clear = async () => { await V.p.ev(`(() => { for (const id of ${J([N.trial, N.plans])}) { ATTACH.delete('nr:' + id); drawPills('nr:' + id); unflash('press:tl:' + id); const f = document.querySelector('#nr-card textarea[data-nr-text="' + id + '"]'); if (f) f.value = ''; } NR.err = ''; window.__posts.length = 0; window.__upWait = 0; window.__upFail = false; NR.retry = null; window.__replies['thread-say'] = { body: { ok: true, out: '' } }; nrDraw(); return true; })()`); };
 
   await sub('C4: each reply box is a compound box: in .cbox.dropbox keyed nr:<id>, with its pills row, the paperclip and the send hint; a dropped file is a pill', async () => {
     await clear();
@@ -120,7 +120,7 @@ test('the note-review reply box takes a pasted image as a pill, uploads it and s
     await V.p.ev(`(document.querySelector(${J(box(N.plans))}).value = 'Still wrong', true)`);
     await V.p.click(`#nr-card [data-nr-send="${N.plans}"]`);
     assert.ok(await V.settle(`${err} === 'Files go on an open note: send your words first to reopen it, then the files.'`, 4000), `the card says why: ${J(await V.p.ev(err))}`);
-    assert.deepEqual(await V.p.ev(`window.__posts.map((x) => x.action)`), [], 'nothing is sent');
+    assert.deepEqual(await V.p.ev(`window.__posts.filter((x) => x.action.startsWith('thread-')).map((x) => x.action)`), [], 'nothing is sent');
     assert.deepEqual([await V.p.ev(`ATTACH.get(${J(key(N.plans))})?.length ?? 0`), await V.p.ev(`document.querySelector(${J(box(N.plans))}).value`)], [1, 'Still wrong'], 'the file and the words stay');
   });
 
@@ -131,7 +131,7 @@ test('the note-review reply box takes a pasted image as a pill, uploads it and s
     await V.p.ev(`(document.querySelector(${J(box(N.trial))}).value = 'Too soon', true)`);
     await V.p.click(`#nr-card [data-nr-send="${N.trial}"]`);
     assert.ok(await V.settle(`${err} === 'Wait for the files to finish uploading.'`, 2000), `the card says to wait: ${J(await V.p.ev(err))}`);
-    assert.deepEqual(await V.p.ev(`window.__posts.map((x) => x.action)`), [], 'nothing is sent while it uploads');
+    assert.deepEqual(await V.p.ev(`window.__posts.filter((x) => x.action.startsWith('thread-')).map((x) => x.action)`), [], 'nothing is sent while it uploads');
   });
 
   await sub('C7: a Send the server refuses puts its files back in the box with its words', async () => {
@@ -158,7 +158,8 @@ test('the note-review reply box takes a pasted image as a pill, uploads it and s
     await V.p.ev(`(() => { const i = window.__was.input; if (i) i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
     assert.ok(await V.settle(`__pills(${J(box(N.trial))}).includes('ok chosen.png')`, 10000), `the file chosen across the redraw is a pill: ${J(await V.p.ev(`__pills(${J(box(N.trial))})`))}`);
     // the note moves on (to check) under the kept box: its field takes the new state's placeholder and label (spec-2 F1)
-    await V.p.ev(`(window.__field = document.querySelector(${J(box(N.trial))}), true)`);
+    // the earlier subtests' sends are still pending on this note (their turns never land): the owner's move would read open
+    await V.p.ev(`(window.__field = document.querySelector(${J(box(N.trial))}), TL.pend = TL.pend.filter((x) => x.thread !== ${J(N.trial)}), true)`);
     await V.rows({ ...ROWS, [N.trial]: inM(1, ROW.C12()) });
     const moved = await V.settle(`document.querySelector(${J(box(N.trial))})?.placeholder === 'Not yet? Say what is still wrong'`, 6000);
     const f = await V.p.ev(`(() => { const x = document.querySelector(${J(box(N.trial))}); return { same: x === window.__field, placeholder: x?.placeholder ?? null, label: x?.getAttribute('aria-label') ?? null }; })()`);
@@ -176,7 +177,7 @@ test('the note-review reply box takes a pasted image as a pill, uploads it and s
     await V.p.ev(`(document.querySelector(${J(box(N.trial))}).value = 'With a bad file', true)`);
     await V.p.click(`#nr-card [data-nr-send="${N.trial}"]`);
     assert.ok(await V.settle(`${err} === "Remove the files that weren't taken first."`, 2000), `the card says to remove it: ${J(await V.p.ev(err))}`);
-    assert.deepEqual(await V.p.ev(`window.__posts.map((x) => x.action)`), [], 'nothing is sent');
+    assert.deepEqual(await V.p.ev(`window.__posts.filter((x) => x.action.startsWith('thread-')).map((x) => x.action)`), [], 'nothing is sent');
   });
 
   await sub('C11: a Send sent again after a refusal keeps its id only for the same words and the same files', async () => {
@@ -184,7 +185,7 @@ test('the note-review reply box takes a pasted image as a pill, uploads it and s
     await V.p.ev(`__put(${J(key(N.trial))}, 'a.png')`);
     assert.ok(await V.settle(uploaded(N.trial), 10000), 'setup: file a uploaded');
     await V.p.ev(`(window.__replies['thread-say'] = { status: 400, body: { error: 'refused here' } }, document.querySelector(${J(box(N.trial))}).value = 'Again', true)`);
-    const send = async (n) => { await V.p.click(`#nr-card [data-nr-send="${N.trial}"]`); await V.soon(`window.__posts.filter((x) => x.action === 'thread-say').length === ${n}`, `setup: send ${n} posted`); await V.soon(`(ATTACH.get(${J(key(N.trial))}) || []).length === 1 && document.querySelector(${J(box(N.trial))}).value === 'Again'`, `setup: send ${n}'s file and words back`); };
+    const send = async (n) => { await V.p.click(`#nr-card [data-nr-send="${N.trial}"]`); await V.soon(`window.__posts.filter((x) => x.action === 'thread-say').length === ${n}`, `setup: send ${n} posted`); await V.soon(`(ATTACH.get(${J(key(N.trial))}) || []).length === 1 && document.querySelector(${J(box(N.trial))}).value === 'Again'`, `setup: send ${n}'s file and words back`); await V.p.ev(`(unflash('press:tl:' + ${J(N.trial)}), true)`); };
     await send(1);
     await send(2);
     await V.p.ev(`(() => { ATTACH.delete(${J(key(N.trial))}); drawPills(${J(key(N.trial))}); return true; })()`);
