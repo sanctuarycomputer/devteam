@@ -19,7 +19,9 @@ scratch('dt-sensor-trust-');
 describe('sensor-trust', { concurrency: 4 }, () => {
   test('salience T1: lag_ms is the worst lateness of a re-armed timer across both tries, on the sample', async () => {
     const S = await server('lag');
-    const F = fixture('lag', { sensors: { web: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 } }, salience: SALIENCE });
+    // timeout_s over the stall: the second try's own abort timer can't run out while the thread is held,
+    // which would race the held answer (both wait for the thread; a loaded box ran the abort first)
+    const F = fixture('lag', { sensors: { web: { kind: 'http', url: S.url, timeout_s: 5, down_after: 1 } }, salience: SALIENCE });
     await F.poll('web');
     const plain = F.samples('web').at(-1);
     assert.ok(Number.isInteger(plain.lag_ms) && plain.lag_ms >= 0, `a punctual check records lag_ms, whole ms (${JSON.stringify(plain)})`);
@@ -62,10 +64,11 @@ describe('sensor-trust', { concurrency: 4 }, () => {
     const closed = await freePort();
     S.set('fail');
     const F = fixture('errs', { sensors: {
-      five: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 },
-      gone: { kind: 'http', url: `http://127.0.0.1:${closed}/up`, timeout_s: 1, down_after: 1 },
-      nx: { kind: 'http', url: `http://dt-nohost-${crypto.randomBytes(4).toString('hex')}.invalid/up`, timeout_s: 1, down_after: 1 },
-      tls: { kind: 'http', url: `https://127.0.0.1:${O.port}/up`, timeout_s: 1, down_after: 1 },
+      // timeout_s over the stall, as in C1a: each answers at once, so a held answer never races its abort
+      five: { kind: 'http', url: S.url, timeout_s: 5, down_after: 1 },
+      gone: { kind: 'http', url: `http://127.0.0.1:${closed}/up`, timeout_s: 5, down_after: 1 },
+      nx: { kind: 'http', url: `http://dt-nohost-${crypto.randomBytes(4).toString('hex')}.invalid/up`, timeout_s: 5, down_after: 1 },
+      tls: { kind: 'http', url: `https://127.0.0.1:${O.port}/up`, timeout_s: 5, down_after: 1 },
     }, salience: SALIENCE });
     await F.poll(null, { stall: STALL });
     for (const [n, kind] of [['five', 'http-5xx'], ['gone', 'refused'], ['nx', 'dns'], ['tls', 'tls']]) {
@@ -80,8 +83,9 @@ describe('sensor-trust', { concurrency: 4 }, () => {
     const O = await server('mm-ok');
     N.set('notfound');
     const F = fixture('mismatch', { sensors: {
-      nf: { kind: 'http', url: N.url, timeout_s: 1, down_after: 1 },
-      text: { kind: 'http', url: O.url, timeout_s: 1, down_after: 1, expect: { contains: 'not on the page' } },
+      // timeout_s over the stall, as in C1a
+      nf: { kind: 'http', url: N.url, timeout_s: 5, down_after: 1 },
+      text: { kind: 'http', url: O.url, timeout_s: 5, down_after: 1, expect: { contains: 'not on the page' } },
     }, salience: SALIENCE });
     await F.poll(null, { stall: STALL });
     for (const n of ['nf', 'text']) {
