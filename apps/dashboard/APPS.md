@@ -517,6 +517,8 @@ The review view (index.html at 8ea96ace). Its 13 functions other views call:
 - `reviewDecline`: line 4165; called by data
 - `sitesKey`: line 4079; called by data
 
+kit-1539: review's lib (`lib/review-page.ts`) gains three seams, flash@1's `flash`, `unflash` and `toast` (kit-735's review messages), wired by `views/review/wire.ts`; `toast` is looked up on `window` at each call, so a test's wrap of it sees the call (kit-1103's rule). Review's client registers the carry-overs test/flash-review-threads.test.mjs reads in the page: `onBridge`, `pushDraft`, `setProposal` and `renderReviewHead`, the lib's own functions, and `RV`, review's state value, a getter and setter over `reviewState.RV`. Data no longer calls `lsGet`, `lsSet` or `sitesKey` (kit-735 dropped `#rv-link`'s click handlers); review still exports them.
+
 ### `apps/dashboard/src/views/settings/index.tsx`
 
 The settings view (index.html at 8ea96ace). Its 3 functions other views call:
