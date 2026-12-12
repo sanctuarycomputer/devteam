@@ -138,3 +138,18 @@ test('N9: a release that renames an owner key settings.md sets (alpha_v2, Alpha,
     } finally { F.done(); }
   }
 });
+
+test('N9b: a rename to a null-default name is still the owner\'s: the dropped key holds the new one back', () => {
+  // without the dropped-key gate the new name (null, never named) would pass as new
+  const F = fleetFixture('newkey-rename-null');
+  try {
+    const sync = release(F, null, renameAlpha('alpha_v2', null));
+    onMain(F, (j) => { j.alpha = false; });
+    sync();
+    const r = merge(F, 'devteam-sync-v0.3.0');
+    assert.notEqual(r.status, 0, `refused: ${r.text}`);
+    assert.match(r.text, /settings\.md sets alpha, which this kit no longer has as an owner setting \(governance-edit\)/);
+    assert.match(r.text, /alpha_v2's default changes from none to null, and settings\.md leaves it unset \(governance-edit\)/);
+  } finally { F.done(); }
+});
+

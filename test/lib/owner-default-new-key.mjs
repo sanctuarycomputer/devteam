@@ -8,8 +8,10 @@ export const CONSTITUTION = 'docs/devteam/governance/constitution.md';
 
 // the release's script edit: add fresh_knob, the owner's, with default value
 export const addKnob = (value) => (s) => swap(swap(s, '\n  alpha: true,\n', `\n  alpha: true,\n  fresh_knob: ${JSON.stringify(value)},\n`), '\nconst OWNER_SETTINGS = {\n', '\nconst OWNER_SETTINGS = {\n  fresh_knob: \'governance-edit\',\n');
-// the release's script edit: rename the owner's alpha to name (default true, the same class)
-export const renameAlpha = (name) => (s) => swap(swap(s, '\n  alpha: true,\n', `\n  ${JSON.stringify(name)}: true,\n`), " alpha: 'governance-edit',", ` ${JSON.stringify(name)}: 'governance-edit',`);
+// the release's script edit: rename the owner's alpha to name (default def, true as alpha's, the same class)
+export const renameAlpha = (name, def = true) => (s) => swap(swap(s, '\n  alpha: true,\n', `\n  ${JSON.stringify(name)}: ${JSON.stringify(def)},\n`), " alpha: 'governance-edit',", ` ${JSON.stringify(name)}: 'governance-edit',`);
+// the release's script edit: add a new owner key name, null by default (a second key, beside fresh_knob)
+export const addOwnerKey = (name) => (s) => swap(swap(s, '\n  alpha: true,\n', `\n  alpha: true,\n  ${name}: null,\n`), '\nconst OWNER_SETTINGS = {\n', `\nconst OWNER_SETTINGS = {\n  ${name}: 'governance-edit',\n`);
 
 // An upstream whose v0.2.0 is this instance's kit and whose v0.3.0 is the script edit (by default
 // adding fresh_knob with default `value`); main on v0.2.0 under "adopt". Returns sync(edit, slug): a

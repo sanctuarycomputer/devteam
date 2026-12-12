@@ -1202,16 +1202,17 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
       b = { ...db, ...rb };
       const shown = (v) => { if (v === undefined) return 'none'; const s = canonical(v); return s.length > 120 ? `${s.slice(0, 119)}…` : s; };
       drifted = (k) => (!Object.hasOwn(ra, k) && !Object.hasOwn(rb, k) && canonical(da[k]) !== canonical(db[k]) ? `${k}'s default changes from ${shown(da[k])} to ${shown(db[k])}, and settings.md leaves it unset` : null);
-      // An owner key the base's kit had (its OWNER_SETTINGS) that settings.md sets and the head's kit
-      // no longer has (neither a default nor an owner class there): a rename (a new name, another
-      // case, `_` for `-`) or a drop, so the owner's value silently stops being read. Each one
-      // settings.md still sets in what lands is the owner's, in the class the base gave it; one it
-      // set only on main shows as that key's own change. A base whose OWNER_SETTINGS doesn't read
-      // as data can't tell, and below lets nothing pass as new.
+      // An owner key the base's kit had (its OWNER_SETTINGS) that settings.md sets and the head's
+      // OWNER_SETTINGS no longer has, or has in another class, whatever its default: a rename (a new
+      // name, another case, `_` for `-`), a drop or a de-owning, so the owner's value can stop being
+      // read or stop being the owner's. Each one settings.md still sets in what lands is the owner's,
+      // in the class the base gave it; one it set only on main shows as that key's own change. A base
+      // whose OWNER_SETTINGS doesn't read as data can't tell, and below lets nothing pass as new.
       const oa = read(base, 'OWNER_SETTINGS')?.v;
       const baseOwner = oa && typeof oa === 'object' && !Array.isArray(oa) ? oa : null;
-      dropped = baseOwner ? Object.keys(baseOwner).filter((k) => (Object.hasOwn(ra, k) || Object.hasOwn(rb, k)) && !Object.hasOwn(ob, k) && !Object.hasOwn(db, k)) : [];
-      gone = dropped.filter((k) => Object.hasOwn(rb, k)).map((k) => ({ k, key: `settings.md sets ${k}, which this kit no longer has as an owner setting`, cls: baseOwner[k] }));
+      const setOwner = baseOwner ? Object.keys(baseOwner).filter((k) => Object.hasOwn(ra, k) || Object.hasOwn(rb, k)) : [];
+      dropped = setOwner.filter((k) => ob[k] !== baseOwner[k]);
+      gone = dropped.filter((k) => Object.hasOwn(rb, k)).map((k) => ({ k, key: Object.hasOwn(ob, k) ? `settings.md sets ${k}, whose owner class this kit changes from ${baseOwner[k]} to ${ob[k]}` : `settings.md sets ${k}, which this kit no longer has as an owner setting`, cls: baseOwner[k] }));
       // A key new with the head's kit, in a verified kit sync only: sync is a function the caller
       // passes for a chore-devteam-sync-<tag> whose kit files it checks are the release's, byte for
       // byte (upstreamSyncApproval: under "adopt" or the owner's sync rule, never an --approved
@@ -1221,16 +1222,47 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
       // the head's kit gives it a null default (unset: off, none), and settings.md leaves it unset or
       // writes in that null. A non-null default, any other value written in, a key settings.md had
       // or the base's kit already named (a moved default stays drifted, above) are the owner's, and
-      // nothing passes as new in a landing that drops an owner key settings.md sets (above): the new
-      // key may be its new name. A release that keeps an old key declared but no longer read can't
-      // ship: test/settings-keys-read.test.mjs has every declared key read. "Never names it": git
-      // grep finds no word k in any base script, comments included (exit 1; any other exit, an
-      // unreadable ref or a failed git, names it). The cheap comparisons run first, git grep after,
-      // the release check last.
+      // nothing passes as new in a landing that drops or re-classes an owner key settings.md sets
+      // (above): the new key may be its new name. "Never names it": git grep finds no word k in any
+      // base script, comments included (exit 1; any other exit, an unreadable ref or a failed git,
+      // names it).
       const fresh = (k) => gitRun(['grep', '-q', '-w', '-F', '-e', k, base, '--', mjs]).status === 1;
+      const cheap = (k) => !Object.hasOwn(ra, k) && canonical(db[k]) === 'null' && (!Object.hasOwn(rb, k) || rb[k] === null);
+      // The reads of the owner keys settings.md sets, kept (a heuristic, the last test before the
+      // release check): a release that keeps such a key declared but reads it in fewer places, or
+      // turns a read of it into a read of a new key (the same line with the name swapped), may have
+      // moved the owner's value onto the new key, so nothing passes as new. A read is a property
+      // (.k, ['k']) or a quoted 'k' in a script line under <kit>/scripts/, outside the three settings
+      // declarations and outside comments. It can't see a read reached another way (a computed
+      // name), or one rewritten beyond the name swap with another mention added: the release's own
+      // review is the wall for those, as for any kit code.
+      const esc = (k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const readOf = (k) => new RegExp(`\\.${esc(k)}(?![\\w$])|\\[\\s*['"\`]${esc(k)}['"\`]\\s*\\]|['"\`]${esc(k)}['"\`]`);
+      const codeLines = (ref) => (git(['ls-tree', '-r', '--name-only', '--full-tree', ref, '--', `${scripts}/`]) ?? '').split('\n').filter((f) => f.endsWith('.mjs')).flatMap((f) => {
+        let src = git(['show', `${ref}:${f}`]) ?? '';
+        for (const name of ['SETTINGS_DEFAULTS', 'OWNER_SETTINGS', 'SETTINGS_WORDS']) {
+          const m = new RegExp(`^(export )?const ${name} = `, 'm').exec(src);
+          const e = m ? src.slice(m.index).search(/^}\)?;/m) : -1;
+          if (e >= 0) src = src.slice(0, m.index) + src.slice(m.index + e);
+        }
+        return src.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).map((l) => l.replace(/\s\/\/ .*$/, '').trim());
+      });
+      let kept;
+      const readsKept = () => (kept ??= (() => {
+        if (!setOwner.length) return true;
+        const cands = Object.keys(ob).filter((n) => cheap(n) && fresh(n));
+        const A = codeLines(base), B = codeLines(head), all = new Set(B);
+        return setOwner.every((k) => {
+          const re = readOf(k), la = A.filter((l) => re.test(l)), lb = new Set(B.filter((l) => re.test(l)));
+          if (B.filter((l) => re.test(l)).length < la.length) return false;
+          const name = new RegExp(`(?<![\\w$-])${esc(k)}(?![\\w$-])`, 'g');
+          return la.filter((l) => !lb.has(l)).every((l) => cands.every((n) => { const swapped = l.replace(name, n); return swapped === l || !all.has(swapped); }));
+        });
+      })());
       let verified;
       const syncOk = () => (verified ??= typeof sync === 'function' && sync() === true);
-      if (sync && baseOwner && !dropped.length) added = (k) => !Object.hasOwn(ra, k) && canonical(db[k]) === 'null' && (!Object.hasOwn(rb, k) || rb[k] === null) && fresh(k) && syncOk();
+      // the cheap comparisons first, git grep after, the reads next, the release check last
+      if (sync && baseOwner && !dropped.length) added = (k) => cheap(k) && fresh(k) && readsKept() && syncOk();
     }
   }
   // gates run in their order, one after another in one checkout, so their order is the owner's too:
