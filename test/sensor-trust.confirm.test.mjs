@@ -181,9 +181,9 @@ describe('sensor-trust.confirm', { concurrency: 4 }, () => {
     await F.poll('x2');
     assert.equal(F.state('x1').state, 'down', 'x1 is down, but unmarked');
     assert.equal(F.state('x2').state, 'down', 'x2 is down, but its mark is stale');
-    // x3 failed two hours ago only; x4 failed in the window, but degraded
+    // x3 failed two hours ago only (a 502, which would confirm itself in the window); x4 failed in the window, but degraded
     const line = (min, extra) => `${JSON.stringify({ at: new Date(Date.now() - min * 60000).toISOString(), ok: false, status: null, ms: 1000, error: 'no answer in 1s', ...extra })}\n`;
-    for (const [n, txt] of [['x3', line(120, { fail_kind: 'timeout' })], ['x4', line(0.5, { fail_kind: 'degraded', degraded: true })]]) { fs.mkdirSync(F.dir(n), { recursive: true }); fs.writeFileSync(path.join(F.dir(n), 'samples.jsonl'), txt); }
+    for (const [n, txt] of [['x3', line(120, { status: 502, error: 'HTTP 502', fail_kind: 'http-5xx' })], ['x4', line(0.5, { fail_kind: 'degraded', degraded: true })]]) { fs.mkdirSync(F.dir(n), { recursive: true }); fs.writeFileSync(path.join(F.dir(n), 'samples.jsonl'), txt); }
     for (const n of ['w1', 'w2', 'w3', 'w4']) await F.poll(n);
     for (const [n, why] of [['w1', 'its corroborator is not marked'], ['w2', 'its corroborator\'s mark is stale'], ['w3', 'its corroborator\'s failure is out of the window'], ['w4', 'its corroborator\'s only failure was degraded']]) {
       const [d] = F.kinds(n, 'down');
