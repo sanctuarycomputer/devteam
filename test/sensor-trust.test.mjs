@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { scratch, STALL, BAR, SALIENCE, freePort, server, checkOf, fixture } from './lib/sensor-trust-fixture.mjs';
 
 scratch('dt-sensor-trust-');
@@ -171,14 +172,32 @@ describe('sensor-trust', { concurrency: 4 }, () => {
       fs.mkdirSync(F.dir(n), { recursive: true });
       fs.writeFileSync(path.join(F.dir(n), 'stream.jsonl'), Array.from({ length: 8 }, (_, i) => `${JSON.stringify({ event: { kind: 'log', fingerprint: `${n}-${i}`, level: 'error', template: `${n} ${i}`, count: 1 } })}\n`).join(''));
     }
-    // each ingest blocks the thread 3 s (a test-only stall), past the 2.5 s bar
-    const r = await F.dt(['sensor', 'poll', '--json'], { DEVTEAM_TEST_SENSOR_INGEST_STALL_MS: String(STALL) });
-    assert.equal(r.status, 0, `sensor poll: ${r.stderr}`);
-    for (const n of ['st1', 'st2']) assert.ok(F.state(n).last?.events > 0, `${n} drained its spool (${JSON.stringify(F.state(n).last)})`);
-    const s = F.samples('hang').at(-1);
-    assert.ok(s.lag_ms < BAR, `the streams' work ran before the check opened: the hang's lag stays low (${JSON.stringify(s)})`);
-    assert.equal(s.fail_kind, 'timeout', 'a real hang, not degraded');
-    assert.equal(F.kinds('hang', 'down').length, 1, 'it counts: down_after 1 writes a down');
+    // a live collector for each (a sleeping child stands in for it), so each drain counts listening time
+    const sleeper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    try {
+      for (const n of ['st1', 'st2']) for (const f of ['stream.pid', 'stream.alive']) fs.writeFileSync(path.join(F.dir(n), f), f === 'stream.pid' ? String(sleeper.pid) : '');
+      // each ingest blocks the thread 3 s (a test-only stall), past the 2.5 s bar
+      const r = await F.dt(['sensor', 'poll', '--json'], { DEVTEAM_TEST_SENSOR_INGEST_STALL_MS: String(STALL) });
+      assert.equal(r.status, 0, `sensor poll: ${r.stderr}`);
+      for (const n of ['st1', 'st2']) assert.ok(F.state(n).last?.events > 0, `${n} drained its spool (${JSON.stringify(F.state(n).last)})`);
+      const s = F.samples('hang').at(-1);
+      assert.ok(s.lag_ms < BAR, `the streams' work ran before the check opened: the hang's lag stays low (${JSON.stringify(s)})`);
+      assert.equal(s.fail_kind, 'timeout', 'a real hang, not degraded');
+      assert.equal(F.kinds('hang', 'down').length, 1, 'it counts: down_after 1 writes a down');
+      // a second poll credits each stream the time from its last poll's start to this one's, and no more:
+      // the wait for the checks is not listening counted twice (task-8-2 F2)
+      const before = Object.fromEntries(['st1', 'st2'].map((n) => [n, F.state(n).last_at]));
+      for (const n of ['st1', 'st2']) fs.writeFileSync(path.join(F.dir(n), 'stream.alive'), '');
+      const r2 = await F.dt(['sensor', 'poll', '--json']);
+      assert.equal(r2.status, 0, `sensor poll: ${r2.stderr}`);
+      for (const n of ['st1', 'st2']) {
+        const st = F.state(n);
+        const got = st.days?.[st.last_at.slice(0, 10)]?.listen_ms;
+        assert.equal(got, Date.parse(st.last_at) - Date.parse(before[n]), `${n}: listening from one poll's start to the next (${JSON.stringify({ before: before[n], last_at: st.last_at, days: st.days })})`);
+      }
+    } finally {
+      sleeper.kill();
+    }
   });
   test('salience T1: a probe printing about 2 MB beside a hung check is parsed after the check ends: still down', async () => {
     const H = await server('parse-hang');
