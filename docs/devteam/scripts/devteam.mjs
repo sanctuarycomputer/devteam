@@ -37955,15 +37955,17 @@ async function machineHealth() {
   // headroom.max_workers: the most workers in all, the limit that binds, the others, and words to raise it
   const most = (x) => {
     const NAMES = { memory: 'memory', cpu: 'CPU', claude: 'Claude capacity', disk: 'disk' };
-    const fig = (k) => (k === 'disk' ? `disk ~${x.disk}${x.disk_estimate ? ' by estimate' : ''}` : k === 'claude' ? `Claude ${x.claude}` : `${NAMES[k]} ${x[k]}`);
+    const fig = (k) => (k === 'disk' ? `disk ~${x.disk}${x.disk_estimate ? ' by estimate' : ''}` : k === 'claude' ? `Claude ${x.claude}${x.claude_now ? ' until a reset' : ''}` : `${NAMES[k]} ${x[k]}`);
     const others = join([...['cpu', 'memory', 'claude', 'disk'].filter((k) => k !== x.binds && has(x[k])).map(fig),
-      !has(x.claude) && has(x.claude_at_least) && `Claude over ${x.claude_at_least}`], ', ');
+      !has(x.claude) && has(x.claude_at_least) && !x.most_at_least && `Claude over ${x.claude_at_least}`], ', ');
     const unknown = ['cpu', 'memory', 'claude', 'disk'].filter((k) => !has(x[k]) && !(k === 'claude' && has(x.claude_at_least))).map((k) => NAMES[k]);
-    const first = has(x.most)
-      ? `about ${plural(x.most, 'worker')}, held by ${x.binds === 'claude' ? 'sustained ' : ''}${Object.hasOwn(NAMES, x.binds) ? NAMES[x.binds] : clean(x.binds)}${others ? ` (${others})` : ''}`
-      : `not measured yet${others ? ` (${others})` : ''}`;
+    const held = x.binds === 'claude' ? (x.claude_now ? 'Claude capacity until a reset' : 'sustained Claude capacity') : Object.hasOwn(NAMES, x.binds) ? NAMES[x.binds] : clean(x.binds);
+    const first = !has(x.most) ? `not measured yet${others ? ` (${others})` : ''}`
+      : x.most_at_least ? `at least ${plural(x.most, 'worker')}: Claude capacity lasts past the forecast's ${x.most} and is unknown beyond${others ? ` (${others})` : ''}`
+        : `about ${plural(x.most, 'worker')}, held by ${held}${others ? ` (${others})` : ''}`;
+    const partial = !has(x.cpu) || !has(x.memory);
     const tips = (x.suggest ?? []).map((t) => clean(t));
-    return join([first, `${plural(x.now, 'worker holds a slot', 'workers hold a slot')} now`, unknown.length && `not measured: ${unknown.join(', ')}`, tips.length && `to raise it: ${tips.join(' ')}`], '; ');
+    return join([first, `${plural(x.now, 'worker holds a slot', 'workers hold a slot')} now`, unknown.length && `not measured${partial ? ' yet' : ''}: ${unknown.join(', ')}${partial && has(x.most) ? ' (partial)' : ''}`, tips.length && `to raise it: ${tips.join(' ')}`], '; ');
   };
   const cpu = (c) => {
     const use = has(c.used) && has(c.limit) ? `${num(c.used)} of ${num(c.limit)} cores in use` : has(c.used) ? `${num(c.used)} cores in use` : has(c.limit) ? `the box may use ${num(c.limit)} cores` : null;
@@ -40061,6 +40063,17 @@ const HEALTH_REASON_WORD = healthWord('one lowercase word, a reason');
 const HEALTH_USE = { n: HEALTH_COUNT, cpu: HEALTH_AMOUNT, rss: HEALTH_COUNT };
 const HEALTH_ROOM_POINT = healthObject({ at: HEALTH_TIME, room: HEALTH_AMOUNT });
 const HEALTH_TOKENS = healthTokens(60, { may: { per_hour: HEALTH_AMOUNT } });
+// headroom.max_workers and the samples' worker fields (kit max-workers), apart from BOX_HEALTH_SHAPE: in the
+// split tree that one moves into init() (it reads box-memory's constants as it loads) and these need not
+const HEALTH_POOL_SAMPLE = { workers: HEALTH_COUNT, max: HEALTH_COUNT, next: HEALTH_COUNT };
+const HEALTH_MAX_WORKERS = healthObject({ now: HEALTH_COUNT }, {
+  most: HEALTH_COUNT, most_at_least: HEALTH_TRUE, binds: healthOneOf('memory', 'cpu', 'claude', 'disk'), memory: HEALTH_COUNT, cpu: HEALTH_COUNT, claude: HEALTH_COUNT,
+  claude_now: HEALTH_TRUE, claude_at_least: HEALTH_COUNT, disk: HEALTH_COUNT, disk_per_worker: healthWhole(1, Infinity, 'a whole number of bytes, 1 or more'), disk_estimate: HEALTH_TRUE,
+  worker_rate: HEALTH_AMOUNT, suggest: healthList(healthText(240), 8),
+}, (v, p) => (v.claude === undefined ? healthOnly(v, p, ['claude_now'], 'a claude') : healthOnly(v, p, ['claude_at_least'], 'an absent claude'))
+  ?? (v.disk === undefined ? healthOnly(v, p, ['disk_per_worker', 'disk_estimate'], 'a disk') : healthNeeds(v, p, ['disk_per_worker'], 'a disk'))
+  ?? (v.most === undefined ? healthOnly(v, p, ['binds', 'suggest', 'most_at_least'], 'a most') : healthNeeds(v, p, ['binds'], 'a most'))
+  ?? (v.most_at_least ? healthNeeds(v, p, ['claude_at_least'], 'most_at_least') : null));
 const BOX_HEALTH_SHAPE = healthObject({
   v: healthLeaf((v) => v === 1, "1, this contract's version"),
   at: HEALTH_TIME,
@@ -40082,20 +40095,12 @@ const BOX_HEALTH_SHAPE = healthObject({
   }),
   samples: healthList(healthObject({ at: HEALTH_TIME }, {
     cpu: HEALTH_AMOUNT, cpu_some: HEALTH_PERCENT, throttled: HEALTH_SHARE, load: HEALTH_AMOUNT, mem: HEALTH_COUNT, mem_some: HEALTH_PERCENT,
-    swap: HEALTH_COUNT, disk: HEALTH_COUNT, inodes: HEALTH_COUNT, io: HEALTH_PERCENT, room: HEALTH_COUNT,
-    workers: HEALTH_COUNT, max: HEALTH_COUNT, next: HEALTH_COUNT,
+    swap: HEALTH_COUNT, disk: HEALTH_COUNT, inodes: HEALTH_COUNT, io: HEALTH_PERCENT, room: HEALTH_COUNT, ...HEALTH_POOL_SAMPLE,
   }), 720),
 }, {
   headroom: healthObject({}, {
     room: HEALTH_COUNT, starts: HEALTH_COUNT, binds: healthOneOf('memory', 'cpu', 'claude', 'ready'),
-    memory: HEALTH_COUNT, cpu: HEALTH_COUNT, claude: HEALTH_COUNT, ready: HEALTH_COUNT, ready_unknown: healthList(healthText()), claude_why: HEALTH_REASON_WORD,
-    max_workers: healthObject({ now: HEALTH_COUNT }, {
-      most: HEALTH_COUNT, binds: healthOneOf('memory', 'cpu', 'claude', 'disk'), memory: HEALTH_COUNT, cpu: HEALTH_COUNT, claude: HEALTH_COUNT,
-      claude_at_least: HEALTH_COUNT, disk: HEALTH_COUNT, disk_per_worker: healthWhole(1, Infinity, 'a whole number of bytes, 1 or more'), disk_estimate: HEALTH_TRUE,
-      worker_rate: HEALTH_AMOUNT, suggest: healthList(healthText(240), 8),
-    }, (v, p) => (v.claude === undefined ? null : healthOnly(v, p, ['claude_at_least'], 'an absent claude'))
-      ?? (v.disk === undefined ? healthOnly(v, p, ['disk_per_worker', 'disk_estimate'], 'a disk') : healthNeeds(v, p, ['disk_per_worker'], 'a disk'))
-      ?? (v.most === undefined ? healthOnly(v, p, ['binds', 'suggest'], 'a most') : healthNeeds(v, p, ['binds'], 'a most'))),
+    memory: HEALTH_COUNT, cpu: HEALTH_COUNT, claude: HEALTH_COUNT, ready: HEALTH_COUNT, ready_unknown: healthList(healthText()), claude_why: HEALTH_REASON_WORD, max_workers: HEALTH_MAX_WORKERS,
   }, (v, p) => (v.ready_unknown?.length ? healthOnly(v, p, ['starts'], 'every fleet known') : null) ?? (v.claude === undefined ? null : healthOnly(v, p, ['claude_why'], 'an absent claude'))),
   pool: healthObject({
     projects: healthList(healthObject({ name: healthText() }, {
@@ -40220,11 +40225,13 @@ function healthBytes(s) {
 //               `max_workers` (added within box-health@1, kit max-workers: the most workers in all,
 //               each limit as a total of workers): `now`* (workers holding a slot, as what_if's), `memory`,
 //               `cpu` (now + that room), `claude` (the most whose token burn lasts past every reset;
-//               absent with `claude_at_least`, the forecast's top step, when even that lasts), `disk`
+//               with `claude_now` true, a bound until a reset instead: no account has room now, or with
+//               no forecast the burn runs out; absent with `claude_at_least`, the forecast's top step,
+//               when even that lasts), `disk`
 //               (now + free on the first of `disks` ÷ `disk_per_worker`, the measured mean worktree in
 //               bytes, or with `disk_estimate` true a fixed estimate), `worker_rate` (one worker's burn,
 //               in claude.rate's unit), `most` (the least of memory, cpu, claude and disk; absent with
-//               none), `binds` ("memory", "cpu", "claude" or "disk", with most), `suggest` (with most:
+//               none; claude_at_least when that is less, with `most_at_least` true: at least so many), `binds` ("memory", "cpu", "claude" or "disk", with most), `suggest` (with most:
 //               at most 8 sentences, each at most 240 characters, to raise it; words only). A limit
 //               not measured is absent, never 0
 //   `pool`      the workers holding a slot, in every project:
@@ -40298,7 +40305,8 @@ function healthBytes(s) {
 // compares no times and can't see the machine. A new field is box-health@2 (headroom.max_workers
 // is the one exception, added within @1 since the hub, its page and machine health ship together); a new
 // word for `why` or `claude_why` is not, and a page shows its fallback sentence for one.
-// What goes with what in max_workers: no `claude_at_least` beside `claude`; `disk_per_worker` and
+// What goes with what in max_workers: no `claude_at_least` beside `claude`, `claude_now` only with
+// `claude`, `most_at_least` only with `most` and `claude_at_least`; `disk_per_worker` and
 // `disk_estimate` only with `disk`, which needs `disk_per_worker`; `binds` and `suggest` only with
 // `most`, which needs `binds`.
 function boxHealthProblem(input) {
@@ -42107,15 +42115,18 @@ const boxHealthPark = (() => {
 // headroom.max_workers, whenever parts.pool is there: the most workers in all, each limit a total of
 // workers (holding a slot now plus room), now the what-if's now:
 //   memory, cpu   now + memory, now + cpu (absent with them)
-//   claude        with a forecast: most_that_lasts (0 when no step lasts), or, when the top step lasts,
+//   claude        with no account with room now, or with no forecast and a headroom.claude (the burn runs
+//                 out): now + headroom.claude, and claude_now (a bound until a reset, not sustained). Else
+//                 with a forecast: most_that_lasts (0 when no step lasts), or, when the top step lasts,
 //                 no claude and claude_at_least its workers (the limit is past the forecast's reach);
-//                 with none: now + headroom.claude when that is there, else absent
+//                 else absent (not measured)
 //   disk          now + (the first disk's free ÷ disk_per_worker), whole. disk_per_worker is the mean
 //                 disk of the worktrees the disk part measured (every .worktrees/ folder of a known root
 //                 a du gave a number for), or ROOM_WORKTREE_GUESS with disk_estimate when none is
 //   worker_rate   with a forecast: one measured worker's share of the burn, R × m ÷ (o + m·now)
 //   most, binds   the least of memory, cpu, claude and disk, and its name (ties in that order); absent
-//                 with none of them. A limit not measured is left out, never 0
+//                 with none of them. A limit not measured is left out, never 0. claude_at_least under all
+//                 of them: most is it, binds claude, most_at_least (at least that many; unknown beyond)
 //   suggest       words to raise it, chosen by binds, then by the next limit up; at most 8, never an act
 // sample.room is room; sample.workers, max and next are max_workers' now, most and the next limit up
 // (each absent without it). pool.what_if, once the first walk kept is five minutes old and
@@ -42240,13 +42251,13 @@ const boxHealthRoom = (() => {
       const tests = allocated.reduce((s, r) => s + (num(r.tests?.n) ? r.tests.n : 0), 0);
       return [
         `Run fewer test and build runs at once${tests ? `: ${tests} running inside workers now` : ''}.`,
-        `Move to a bigger machine with more cores${num(n.cpu?.limit) ? `: this box may use ${one(n.cpu.limit)}` : ''}.`,
+        `If your host offers a bigger machine, move to one with more cores${num(n.cpu?.limit) ? `: this box may use ${one(n.cpu.limit)}` : ''}.`,
       ];
     }
     if (k === 'memory') {
       const idle = allocated.filter((r) => r.agent === false).length;
       return [
-        `Move to a bigger machine with more memory${num(n.memory?.max) ? `: this box has ${gb(n.memory.max)} GB` : ''}.`,
+        `If your host offers a bigger machine, move to one with more memory${num(n.memory?.max) ? `: this box has ${gb(n.memory.max)} GB` : ''}.`,
         `End idle sessions that hold memory${idle ? `: ${idle} ${idle === 1 ? 'worker holds' : 'workers hold'} a slot with no agent running` : ''}.`,
       ];
     }
@@ -42255,13 +42266,14 @@ const boxHealthRoom = (() => {
       `Grow the disk${memoryIsMap(d) && num(d.free) && num(d.total) ? `: ${gb(d.free)} GB free of ${gb(d.total)} GB` : ''}.`,
     ];
   };
-  const maxWorkers = (parts, f, memory, cpu, lim) => {
+  const maxWorkers = (parts, f, memory, cpu, lim, claude) => {
     const now = f.now, mx = { now };
     if (memory !== undefined) mx.memory = now + memory;
     if (cpu !== undefined) mx.cpu = now + cpu;
-    if (f.steps) {
+    // no account with room now, or no forecast by worker count and the burn runs out: a bound until a reset, not sustained
+    if (claude?.has_room === false || (!f.steps && lim.n !== undefined)) { mx.claude = now + (lim.n ?? 0); mx.claude_now = true; } else if (f.steps) {
       if (f.steps.at(-1).lasts) mx.claude_at_least = f.steps.at(-1).workers; else mx.claude = f.most ?? 0;
-    } else if (lim.n !== undefined) mx.claude = now + lim.n;
+    }
     const d = Array.isArray(parts.now?.disks) ? parts.now.disks[0] : undefined;
     if (memoryIsMap(d) && num(d.free)) {
       const sizes = (Array.isArray(parts.disk?.worktrees) ? parts.disk.worktrees : []).map((w) => w?.disk).filter((v) => num(v) && v > 0);
@@ -42271,9 +42283,11 @@ const boxHealthRoom = (() => {
       if (!sizes.length) mx.disk_estimate = true;
     }
     if (f.steps && num(f.perWorker) && f.perWorker > 0) mx.worker_rate = Number(f.perWorker.toFixed(4));
-    const limits = ['memory', 'cpu', 'claude', 'disk'].filter((k) => mx[k] !== undefined).sort((a, b) => mx[a] - mx[b]);
+    let limits = ['memory', 'cpu', 'claude', 'disk'].filter((k) => mx[k] !== undefined).sort((a, b) => mx[a] - mx[b]);
+    // Claude lasting past the forecast's top step below every other limit: the max is at least that, unknown beyond
+    if (mx.claude_at_least !== undefined && (!limits.length || mx.claude_at_least < mx[limits[0]])) { mx.most_at_least = true; limits = ['claude', ...limits]; }
     if (limits.length) {
-      mx.most = mx[limits[0]];
+      mx.most = mx.most_at_least ? mx.claude_at_least : mx[limits[0]];
       mx.binds = limits[0];
       mx.suggest = [...suggest(limits[0], parts, mx), ...(limits[1] ? suggest(limits[1], parts, mx) : [])].slice(0, 8);
     }
@@ -42312,7 +42326,7 @@ const boxHealthRoom = (() => {
       if (memory !== undefined) headroom.memory = memory;
       if (cpu !== undefined) headroom.cpu = cpu;
       if (lim.n !== undefined) headroom.claude = lim.n; else headroom.claude_why = lim.why;
-      if (pool) headroom.max_workers = maxWorkers(parts, f, memory, cpu, lim);
+      if (pool) headroom.max_workers = maxWorkers(parts, f, memory, cpu, lim, claude);
       const answer = { headroom };
       if (ready && pool) {
         const w = { now: f.now, measured: f.measured };
@@ -42326,7 +42340,7 @@ const boxHealthRoom = (() => {
         answer.pool = { what_if: w };
       }
       const mxs = headroom.max_workers, lims = mxs ? ['memory', 'cpu', 'claude', 'disk'].map((k) => mxs[k]).filter(num).sort((a, b) => a - b) : [];
-      const sample = boxHealthPresent({ room: headroom.room, workers: mxs?.now, max: lims[0], next: lims[1] });
+      const sample = boxHealthPresent({ room: headroom.room, workers: mxs?.now, max: mxs?.most, next: lims[mxs?.most_at_least ? 0 : 1] });
       const given = { answer, ...(Object.keys(sample).length ? { sample } : {}) };
       const key = JSON.stringify(given);
       if (key === r.key) return r.given;

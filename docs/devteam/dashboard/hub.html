@@ -491,7 +491,7 @@
   .bh-words { margin: 0; max-width: var(--measure); min-width: 0; }
   .bh-big { font-size: 16px; font-weight: 600; }
   .bh-asof { color: var(--muted); }
-  .bh-max { max-width: var(--measure); min-width: 0; }
+  .bh-max { max-width: var(--measure); min-width: 0; overflow-wrap: anywhere; }
   .bh-wk { margin: 8px 0 0; }
   .bh-wk svg { display: block; width: 100%; height: 60px; overflow: visible; border-bottom: 1px solid var(--grid); }
   .bh-wk path { fill: none; stroke-width: 2; }
@@ -503,7 +503,7 @@
   .bh-wk figcaption .wk-act::before { border-color: var(--series-1); }
   .bh-wk figcaption .wk-max::before { border-top-style: dashed; border-color: var(--amber-fg); }
   .bh-wk figcaption .wk-next::before { border-top-width: 1px; border-color: var(--muted); }
-  .bh-tips { margin: 6px 0 0; padding-left: 18px; color: var(--fg-2); font-size: 12.5px; }
+  .bh-tips { overflow-wrap: anywhere; margin: 6px 0 0; padding-left: 18px; color: var(--fg-2); font-size: 12.5px; }
   .bh-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line); }
   .bh-tile { all: unset; box-sizing: border-box; display: flex; flex-direction: column; padding: 10px 14px; border-right: 1px solid var(--line); cursor: pointer; min-width: 0; }
   .bh-tile:last-child { border-right: 0; }
@@ -3466,19 +3466,24 @@ const BH_LIMITS = { cpu: 'CPU', memory: 'Memory', claude: 'Claude capacity', dis
 function bhMax(a) {
   const x = memoryMap(a.headroom) && memoryMap(a.headroom.max_workers) ? a.headroom.max_workers : null;
   if (!x || !bhFin(x.now)) return null;
-  const fig = (k) => (k === 'disk' ? `${BH_LIMITS.disk} about ${x.disk}${x.disk_estimate === true ? ' (estimate)' : ''}` : k === 'claude' ? `${BH_LIMITS.claude} ${x.claude} sustained` : `${BH_LIMITS[k]} ${x[k]}`);
+  const fig = (k) => (k === 'disk' ? `${BH_LIMITS.disk} about ${x.disk}${x.disk_estimate === true ? ' (estimate)' : ''}` : k === 'claude' ? `${BH_LIMITS.claude} ${x.claude}${x.claude_now === true ? ' until a reset' : ' sustained'}` : `${BH_LIMITS[k]} ${x[k]}`);
   const keys = Object.keys(BH_LIMITS);
+  const atLeast = x.most_at_least === true && bhFin(x.claude_at_least);
   const others = keys.filter((k) => k !== x.binds && bhFin(x[k])).map(fig);
-  if (!bhFin(x.claude) && bhFin(x.claude_at_least)) others.push(`${BH_LIMITS.claude} lasts past ${x.claude_at_least}`);
+  if (!atLeast && !bhFin(x.claude) && bhFin(x.claude_at_least)) others.push(`${BH_LIMITS.claude} lasts past ${x.claude_at_least}`);
   const unknown = keys.filter((k) => !bhFin(x[k]) && !(k === 'claude' && bhFin(x.claude_at_least))).map((k) => BH_LIMITS[k]);
+  // in the first minutes after a restart CPU and memory aren't measured yet: the figure is partial and can drop
+  const partial = !bhFin(x.cpu) || !bhFin(x.memory);
   const words = [];
   const known = bhFin(x.most) && Object.hasOwn(BH_LIMITS, x.binds);
-  if (known) words.push(`Bottleneck: ${BH_LIMITS[x.binds]} — about ${bhPlural(x.most, 'worker')}${x.binds === 'claude' ? ' sustained' : ''}.`);
+  if (known && atLeast) words.push(`Bottleneck unknown past ${bhPlural(x.most, 'worker')}: ${BH_LIMITS.claude} lasts past the forecast's reach there.`);
+  else if (known) words.push(`Bottleneck: ${BH_LIMITS[x.binds]} — about ${bhPlural(x.most, 'worker')}${x.binds === 'claude' ? (x.claude_now === true ? ' until an account resets' : ' sustained') : ''}.`);
   if (others.length) words.push(`${known ? 'Others' : 'Limits'}: ${others.join(', ')}.`);
-  if (unknown.length) words.push(`Not measured: ${unknown.join(', ')}.`);
+  if (unknown.length) words.push(`${partial && known ? 'Partial: ' : ''}${unknown.join(', ')} ${unknown.length === 1 ? "isn't" : "aren't"} measured${partial ? ' yet' : ''}.`);
   words.push(`${bhPlural(x.now, 'worker holds', 'workers hold')} a slot now.`);
   const suggest = known && Array.isArray(x.suggest) ? x.suggest.filter((t) => typeof t === 'string' && t) : [];
-  return { big: known ? `Maximum workers: about ${x.most}` : "Maximum workers isn't measured yet", words: words.join(' '), suggest };
+  const big = !known ? "Maximum workers isn't measured yet" : `Maximum workers: ${atLeast ? 'at least' : 'about'} ${x.most}${partial ? ' so far' : ''}`;
+  return { big, words: words.join(' '), suggest };
 }
 // the worker pool over the answer's hour (samples' workers, max and next): three lines on one scale, a
 // sample with no value or a missing stretch of samples breaking its line (a gap, never a 0); null when

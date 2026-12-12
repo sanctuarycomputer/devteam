@@ -41,24 +41,24 @@ function file(workers, other) {
 const allocated = [
   { project: 'p0', name: 'kit-1', tokens: { state: 'measured', new: 1, cached: 0, points: [] }, agent: false, tests: { n: 2 } },
 ];
-const pool = () => ({ answer: { pool: { projects: [], allocated, recent: [] } }, projects: [{ root: '/r/p0', name: 'p0', port: 4321, dashboard: 'up', mode: 'run', fresh: true, ready: 5, pool: file([{ name: 'kit-1', phase: 'build', since: iso(T0), tokens: tok(1000) }], 1000) }], ready: 5, ready_unknown: [] });
-const walk = (at) => ({
+const pool = (tokens = tok(1000)) => ({ answer: { pool: { projects: [], allocated, recent: [] } }, projects: [{ root: '/r/p0', name: 'p0', port: 4321, dashboard: 'up', mode: 'run', fresh: true, ready: 5, pool: file([{ name: 'kit-1', phase: 'build', since: iso(T0), tokens }], 1000) }], ready: 5, ready_unknown: [] });
+const walk = (at, cpu = 1) => ({
   at, over_s: 15,
-  places: [{ root: '/r/p0', project: 'p0', worktree: 'kit-1', n: 3, agents: 1, cpu: 1, rss: GB, tests: { n: 0, cpu: 0, rss: 0 }, own: { n: 0, cpu: 0, rss: 0 } }],
+  places: [{ root: '/r/p0', project: 'p0', worktree: 'kit-1', n: 3, agents: 1, cpu, rss: GB, tests: { n: 0, cpu: 0, rss: 0 }, own: { n: 0, cpu: 0, rss: 0 } }],
   outside: { n: 1, agents: 0, cpu: 0, rss: 0 }, strays: [],
 });
 // memory: (0.8 × 64 − used) ÷ 1 GB; CPU: (10.8 − 2) ÷ 1 = 8 more
 const reading = (used = 20) => ({ cpu: { limit: 12, used: 2, some60: 1 }, memory: { used: used * GB, max: 64 * GB, available: 10 * GB, ceiling: 0.8 }, disks: [{ free: 100e9, total: 200e9 }] });
 const disk = (sizes) => ({ worktrees: sizes.map((d, i) => ({ root: '/r/p0', worktree: `w${i}`, ...(d === null ? {} : { disk: d }), disk_at: iso(T0) })) });
 // the part after five minutes of walks (walks = false: none, so memory and CPU aren't measured), then one tick
-function tick(parts, { walks = true } = {}) {
+function tick(parts, { walks = true, cpu = 1, tokens } = {}) {
   const { boxHealthRoom } = load();
   const clock = { t: T0 };
   const ctx = { now: () => clock.t, real: () => { throw new Error('not the clock'); } };
   boxHealthRoom.start(ctx);
-  if (walks) for (let t = T0 - 5 * MIN; t <= T0; t += 15000) { clock.t = t; boxHealthRoom.part(ctx, { processes: walk(t), now: reading(), samples: [] }); }
+  if (walks) for (let t = T0 - 5 * MIN; t <= T0; t += 15000) { clock.t = t; boxHealthRoom.part(ctx, { processes: walk(t, cpu), now: reading(), samples: [] }); }
   clock.t = T0;
-  const got = boxHealthRoom.part(ctx, { ...(walks ? { processes: walk(T0) } : {}), now: reading(), samples: [{ at: iso(T0), cpu: 2 }], pool: pool(), ...parts });
+  const got = boxHealthRoom.part(ctx, { ...(walks ? { processes: walk(T0, cpu) } : {}), now: reading(), samples: [{ at: iso(T0), cpu: 2 }], pool: pool(tokens), ...parts });
   const whole = { v: 1, at: iso(T0), window_s: 3600, now: {}, samples: [], headroom: got.answer.headroom };
   if (got.answer.pool) whole.pool = { projects: [], allocated: [], recent: [], ...got.answer.pool };
   if (got.sample) whole.samples = [{ at: iso(T0), ...got.sample }];
@@ -106,11 +106,11 @@ test('M3 suggestions follow the limit that binds, then the next one, and are wor
     "Park the costliest fleet's running goals: shop, 60% of the hour's Claude use.",
     'Cut cache rebuilds: a fresh or compacted session writes its whole prompt cache again.',
     'Run fewer test and build runs at once: 2 running inside workers now.',
-    'Move to a bigger machine with more cores: this box may use 12.',
+    'If your host offers a bigger machine, move to one with more cores: this box may use 12.',
   ]);
   const m = tick({ claude: claude(0.5), disk: disk([40e9]), now: reading(50) });
   assert.deepEqual(m.suggest, [
-    'Move to a bigger machine with more memory: this box has 68.7 GB.',
+    'If your host offers a bigger machine, move to one with more memory: this box has 68.7 GB.',
     'End idle sessions that hold memory: 1 worker holds a slot with no agent running.',
     "Remove merged worktrees (the supervisor's job): a worktree here holds about 40 GB.",
     'Grow the disk: 100 GB free of 200 GB.',
@@ -163,7 +163,7 @@ test('M5 machine health prints a max: line after room:, and none without max_wor
   assert.equal(lines[1], 'max: about 11 workers, held by sustained Claude capacity (CPU 28, memory 139, disk ~40 by estimate); 27 workers hold a slot now; to raise it: Add Claude accounts. Cut cache rebuilds.');
   assert.ok(lines[0].startsWith('room: '));
   const unknown = await health(withMax({ now: 2, disk: 5, disk_per_worker: 1e9, most: 5, binds: 'disk' }));
-  assert.equal(unknown[1], 'max: about 5 workers, held by disk; 2 workers hold a slot now; not measured: CPU, memory, Claude capacity', 'an unknown limit is named as not measured, never 0');
+  assert.equal(unknown[1], 'max: about 5 workers, held by disk; 2 workers hold a slot now; not measured yet: CPU, memory, Claude capacity (partial)', 'an unknown limit is named as not measured, never 0, and the figure as partial');
   const old = await health(answer('normal'));
   assert.equal(old.some((l) => l.startsWith('max: ')), false);
 });
@@ -191,8 +191,8 @@ test('M6 the Overview names the bottleneck, the others with their numbers, today
     suggest: ['Add Claude accounts.', 'Cut cache rebuilds.'],
   });
   assert.deepEqual(bhMax(withMax({ now: 1, cpu: 9, claude_at_least: 21, most: 9, binds: 'cpu' })), {
-    big: 'Maximum workers: about 9',
-    words: 'Bottleneck: CPU — about 9 workers. Others: Claude capacity lasts past 21. Not measured: Memory, Disk. 1 worker holds a slot now.',
+    big: 'Maximum workers: about 9 so far',
+    words: "Bottleneck: CPU — about 9 workers. Others: Claude capacity lasts past 21. Partial: Memory, Disk aren't measured yet. 1 worker holds a slot now.",
     suggest: [],
   });
   assert.deepEqual(bhMax(withMax({ now: 4 })).big, "Maximum workers isn't measured yet");
@@ -228,4 +228,42 @@ test('M8 the Overview charts the workers and the max over the hour, gaps where a
   assert.deepEqual(got.answer.samples.at(-1), next.samples[0], 'the newer sample is added');
   assert.equal(got.answer.samples.at(-2).workers, last.workers, 'the held ones stay');
   assert.match(page.view(got.answer).legend[0][1], /13$/);
+});
+
+test('M9 Claude with no forecast by worker count, or no account with room: a bound until a reset, never sustained', () => {
+  // none-measured: the worker isn't measured, so no forecast; the projection runs out at rate 6
+  const none = tick({ claude: claude(6), disk: disk([1e9]) }, { tokens: { state: 'not-measured', reason: 'no-reader' } });
+  assert.deepEqual([none.claude, none.claude_now, none.most, none.binds], [1, true, 1, 'claude'], "no more than today's workers until a reset");
+  // no account with room, with a forecast: the same as headroom.claude 0
+  const full = tick({ claude: { ...claude(2), has_room: false }, disk: disk([1e9]) });
+  assert.deepEqual([full.claude, full.claude_now, full.binds], [1, true, 'claude']);
+  // a forecast with room: sustained, no claude_now
+  assert.equal(tick({ claude: claude(2), disk: disk([1e9]) }).claude_now, undefined);
+  // measuring: not measured at all
+  const measuring = tick({ claude: { ...claude(2), measuring: true }, disk: disk([1e9]) });
+  assert.deepEqual([measuring.claude, measuring.claude_now, measuring.binds], [undefined, undefined, 'cpu']);
+});
+
+test('M10 Claude lasting past the forecast below every other limit: at least that many, the bottleneck unknown beyond', async () => {
+  // now 1, Claude lasts past 21 (rate 0.1), memory 32, CPU 1 + 8.8 ÷ 0.1 = 89, disk 1 + 100 ÷ 1 = 101
+  const x = tick({ claude: claude(0.1), disk: disk([1e9]) }, { cpu: 0.1 });
+  assert.deepEqual([x.claude_at_least, x.memory, x.cpu, x.most, x.binds, x.most_at_least], [21, 32, 89, 21, 'claude', true]);
+  assert.equal(lastSample.max, 21, 'the chart plots the bound');
+  assert.equal(lastSample.next, 32, 'and memory as the next limit');
+  const a = withMax(x);
+  assert.equal(bhMax(a).big, 'Maximum workers: at least 21');
+  assert.match(bhMax(a).words, /^Bottleneck unknown past 21 workers: Claude capacity lasts past the forecast's reach there\. Others: CPU 89, Memory 32, Disk about 101\./);
+  const lines = await health(a);
+  assert.match(lines[1], /^max: at least 21 workers: Claude capacity lasts past the forecast's 21 and is unknown beyond \(CPU 89, memory 32, disk ~101\); 1 worker holds a slot now; to raise it: /);
+  const bound = withMax({ now: 3, claude: 3, claude_now: true, cpu: 9, memory: 20, most: 3, binds: 'claude' });
+  assert.equal(bhMax(bound).words.split('. ')[0], "Bottleneck: Claude capacity — about 3 workers until an account resets");
+  assert.match((await health(bound))[1], /^max: about 3 workers, held by Claude capacity until a reset \(CPU 9, memory 20\);/);
+});
+
+test('M11 ties bind in the order memory, CPU, Claude, disk', () => {
+  // memory: 51.2 − 43.2 = 8 more, CPU 8 more: memory
+  assert.equal(tick({ claude: claude(0.5), disk: disk([10e9]), now: reading(43.2) }).binds, 'memory');
+  // CPU 9, disk 1 + 100 ÷ 12.5 = 9: CPU
+  const t = tick({ claude: claude(0.5), disk: disk([12.5e9]) });
+  assert.deepEqual([t.cpu, t.disk, t.binds], [9, 9, 'cpu']);
 });
