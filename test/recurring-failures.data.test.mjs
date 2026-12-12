@@ -88,9 +88,9 @@ test("A7n: each entry's next_at is recurring due's next", () => {
   assert.deepEqual(got, due.map((c) => [c.name, sec(c.next)]).sort());
 });
 
-test('A7i: builtin rows for retro, research, kit-sync and sensors, each with its note and setting, in the fixture\'s shape', () => {
+test('A7i: builtin rows for retro, research, kit-sync, sensors and prune, each with its note and setting, in the fixture\'s shape', () => {
   const r = A7().rec;
-  assert.deepEqual(r?.builtin?.map((b) => [b.name, b.setting, b.every]), [['retro', 'retro_every_days', '7d'], ['research', 'research_every_days', '7d'], ['kit-sync', 'upstream_check_hours', '24h'], ['sensors', null, 'each cycle']]);
+  assert.deepEqual(r?.builtin?.map((b) => [b.name, b.setting, b.every]), [['retro', 'retro_every_days', '7d'], ['research', 'research_every_days', '7d'], ['kit-sync', 'upstream_check_hours', '24h'], ['sensors', null, 'each cycle'], ['prune', null, '1d']]);
   for (const b of r.builtin) { sameShape(DASH.builtin[0], b, `builtin ${b.name}`); assert.ok(typeof b.note === 'string' && b.note.length > 10, `${b.name} has a note`); }
   const retro = r.builtin[0];
   assert.equal(Date.parse(retro.next_at) - Date.parse(retro.last_at), 7 * DAY, J(retro));

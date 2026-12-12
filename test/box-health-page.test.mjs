@@ -263,10 +263,10 @@ test('A6: when to ask, and what an answer does', () => {
   assert.ok(refused.answer);
   assert.equal(plan(refused, t0 + 1), 'box-health.json?reclaim=1');
   // an older gateway refuses reclaim=1 itself: asked without it from then on, at once; refused again, it failed
-  const plain = take({ ...refused, askedAt: t0 }, 'box-health.json?reclaim=1', 400, {}, t0);
-  assert.equal(plan(plain, t0 + 1), 'box-health.json');
-  assert.equal(plan({ ...take({ ...plain, askedAt: t0 }, 'box-health.json', 200, whole, t0), askedAt: t0 }, t0 + 4500), `box-health.json?after=${encodeURIComponent(NOW)}`);
-  assert.equal(take({ ...plain, askedAt: t0 }, 'box-health.json', 400, {}, t0).failed, true);
+  const older = take({ ...refused, askedAt: t0 }, 'box-health.json?reclaim=1', 400, {}, t0);
+  assert.equal(plan(older, t0 + 1), 'box-health.json');
+  assert.equal(plan({ ...take({ ...older, askedAt: t0 }, 'box-health.json', 200, whole, t0), askedAt: t0 }, t0 + 4500), `box-health.json?after=${encodeURIComponent(NOW)}`);
+  assert.equal(take({ ...older, askedAt: t0 }, 'box-health.json', 400, {}, t0).failed, true);
   // whole again: replaces what was held
   const again = take({ ...refused, askedAt: t0 }, 'box-health.json?reclaim=1', 200, answer('just-restarted'), t0);
   assert.equal(again.answer.samples.length, 144);

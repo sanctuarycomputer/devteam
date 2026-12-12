@@ -926,7 +926,8 @@ const SETTINGS_DEFAULTS = {
   alpha: true,
   retro_every_days: 7,
   research_every_days: 7,
-  agent_unattended_minutes: null, prune_off_box: null, // machine prune: an agent's budget (null: 120), act off a box
+  agent_unattended_minutes: null, // machine prune: how long an agent in no pane may run (null: 120)
+  prune_off_box: null, // machine prune: act on a laptop too, once every project there says so
   slow_gate_minutes: 10,
   // Every gate the kit runs goes at low priority and starts fewer processes (gentlePlan): niceness
   // added (0 to 19; 0 is normal priority), the IO class ("low", "idle" or "off"), and how many
@@ -1062,7 +1063,8 @@ const SETTINGS_WORDS = Object.freeze({
   telemetry_kinds: ['Attention', 'Kinds kept out of attention', 'observation kinds the supervisor counts as housekeeping rather than signals', 'count'],
   retro_every_days: ['Rhythm', 'Retro every', 'days between retrospectives', 'value'],
   research_every_days: ['Rhythm', 'Research every', 'days between research spikes on new tools and practice', 'value'],
-  agent_unattended_minutes: ['Rhythm', 'An unattended agent is reported after', 'minutes a claude agent in no pane may run before the daily prune reports it to you (unset: 120)', 'value'], prune_off_box: ['Rhythm', 'Prune off a box', 'whether the daily prune acts on a laptop too, once every project on it says so (unset: it only reports there)', 'value'],
+  agent_unattended_minutes: ['Rhythm', 'An unattended agent is reported after', 'minutes a claude agent in no pane may run before the daily prune reports it to you (unset: 120)', 'value'],
+  prune_off_box: ['Rhythm', 'Prune off a box', 'whether the daily prune acts on a laptop too, once every project on it says so (unset: it only reports there)', 'value'],
   project: ['Project and links', 'Project name', "this project's name on the hub and in its public links", 'value'],
   components: ['Project and links', 'Components', 'the parts of the work, each with its own lines of files', 'names'],
   links: ['Project and links', 'Linked repos and resources', 'the repos and resources this project works in or reads', 'names'],
@@ -1072,7 +1074,8 @@ const settingNum = (v) => v === null || Number.isFinite(v);
 const settingName = (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(v));
 const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.length <= 100 && !UNSAFE_TEXT.test(s));
 const SETTING_SHAPES = Object.freeze({
-  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'auto_start_max_load', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'chore_max_lines', 'chore_idle_days', 'chore_idle_open', 'untracked_after_hours', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days', 'agent_unattended_minutes'].map((k) => [k, settingNum])),
+  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'auto_start_max_load', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'chore_max_lines', 'chore_idle_days', 'chore_idle_open', 'untracked_after_hours', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
+  agent_unattended_minutes: (v) => v === null || (Number.isInteger(v) && v >= 1 && v <= 10080),
   prune_off_box: (v) => v === null || typeof v === 'boolean',
   background_work_max_hours: (v) => Number.isFinite(v) && v >= 0,
   answer_carry_since: (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().startsWith(v),
@@ -38232,13 +38235,15 @@ function pruneProcs(sampleMs = pruneKnob('DEVTEAM_PRUNE_SAMPLE_MS', 1000)) {
     const own = args.some((x) => /(^|\/)(devteam|gateway)\.mjs$/.test(x));
     // the claude binary also runs its bundled tools under their own argv0 (ugrep, rg): those are tools, not agents
     const a0 = base(args[0]);
-    const agent = !own && (/^claude(\.exe)?$/.test(a0) || (b.comm === 'claude' && !a0) || (/^node(js)?$/.test(a0) && /\/@anthropic-ai\/claude-(code|agent-sdk)\/cli\.m?js$/.test(args[1] ?? '')));
-    const bundled = !own && !agent && (/^claude(\.exe)?$/.test(base(e.p)) || /\/claude\/versions\//.test(e.p ?? '') || /^claude/.test(b.comm));
+    // Node 24 names its main thread MainThread, which hides the program: its own name then
+    const comm = b.comm === 'MainThread' ? a0 || base(e.p) : b.comm;
+    const agent = !own && (/^claude(\.exe)?$/.test(a0) || (comm === 'claude' && !a0) || (/^node(js)?$/.test(a0) && /\/@anthropic-ai\/claude-(code|agent-sdk)\/cli\.m?js$/.test(args[1] ?? '')));
+    const bundled = !own && !agent && (/^claude(\.exe)?$/.test(base(e.p)) || /\/claude\/versions\//.test(e.p ?? '') || /^claude/.test(comm));
     const tool = bundled && /^(ugrep|rg|bfs)$/.test(a0);
-    const kind = own ? 'own' : /^tmux/.test(b.comm) ? 'tmux' : agent ? 'agent' : tool ? 'claude-tool' : bundled ? 'claude-other' : null;
+    const kind = own ? 'own' : /^tmux/.test(comm) ? 'tmux' : agent ? 'agent' : tool ? 'claude-tool' : bundled ? 'claude-other' : null;
     const startedMs = Number.isFinite(btime) ? btime * 1000 + (a.start * 1000) / PROC_HZ : null;
     procs.set(pid, {
-      pid, ppid: b.ppid, comm: b.comm, start: a.start, started_ms: startedMs, age_s: Number.isFinite(uptime) ? Math.max(0, Math.round(uptime - a.start / PROC_HZ)) : null,
+      pid, ppid: b.ppid, comm, start: a.start, started_ms: startedMs, age_s: Number.isFinite(uptime) ? Math.max(0, Math.round(uptime - a.start / PROC_HZ)) : null,
       rss: b.pages * pageSize, cores: sampleMs > 0 ? Math.max(0, (b.cpu - a.cpu) / PROC_HZ / (sampleMs / 1000)) : 0,
       cwd: c.p, cwd_gone: c.gone, exe: e.p, exe_gone: e.gone, args, kind, state: b.state, cpu_s: b.cpu / PROC_HZ,
     });

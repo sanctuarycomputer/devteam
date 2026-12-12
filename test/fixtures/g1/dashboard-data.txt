@@ -3286,7 +3286,7 @@ exit 0
           "next_due": null,
           "state": null,
           "overdue_days": null,
-          "note": "Prunes what the machine holds that nothing needs: finished worktrees, processes and agents left by ended sessions, stale scratch and temp files (machine prune).",
+          "note": "Prunes what the machine holds that nothing needs: processes and agents left by ended sessions, stale scratch and temp files (machine prune).",
           "setting": null
         }
       ],
