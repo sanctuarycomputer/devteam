@@ -240,7 +240,7 @@ export async function storyWorld(t) {
 }
 
 // kit-1209: replays (new code)
-import { spawn } from 'node:child_process';
+import { cliLater, okLater } from './kit-1209-cli-later.mjs';
 // Each is (ctx, w) => Promise<object>, run in a file's world build after storyWorld, and leaves what the base's
 // earlier subtests left for the parts that file holds (probes/state-annotations.md §5). The same CLI commands as the
 // base's subtests or what the page's controls run (devteam.mjs's 'artifact-handoff' action is `artifact handoff`),
@@ -249,28 +249,6 @@ import { spawn } from 'node:child_process';
 // step 2's four notes, by the owner's CLI with the subjects step 2 placed in the base's CI run (its "# N1 ... subject"
 // lines) and the frame each was placed over (w: #av-frame's clientWidth at 1100x800, as step 6b's notes give it).
 // C2a reads the real placement's width, so a file with these notes holds no C2a.
-// d-20261212-220026044: the notes and the marks are built in parallel. cliLater is stack.mjs's cli() (the same roles,
-// cwd and environment, DEVTEAM_CHROME_NO_SANDBOX=1) as a child that runs beside the others: the four notes at once
-// (the owner's, each log line written under the log's lock), then the hand-over, then the planner's two marks in
-// turn (one worktree) beside the supervisor's (the main checkout). Each child is killed after 120 s.
-const NO_MACHINE = (F) => path.join(F.base, 'dt-no-such-machine');
-function cliLater(F, who, args, extra = {}) {
-  const at = { owner: [F.old, {}], supervisor: [F.old, { DEVTEAM_ROLE: 'supervisor' }], planner: [path.join(F.old, '.worktrees', PLAN), { DEVTEAM_ROLE: 'planner', DEVTEAM_FEATURE: 'pricing' }] }[who];
-  assert.ok(at, `cliLater: no such role ${who}`);
-  const [cwd, role] = at;
-  const env = { DEVTEAM_CGROUP: NO_MACHINE(F), DEVTEAM_MEMINFO: NO_MACHINE(F), ...F.env({ ...role, DEVTEAM_CHROME_NO_SANDBOX: '1', ...extra }) };
-  return new Promise((resolve) => {
-    const c = spawn(process.execPath, [path.join(cwd, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
-    let out = '', err = '';
-    const kill = setTimeout(() => c.kill('SIGKILL'), 120000);
-    c.stdout.on('data', (d) => { out += d; });
-    c.stderr.on('data', (d) => { err += d; });
-    c.on('error', (e) => { clearTimeout(kill); resolve({ status: null, out: '', err: String(e) }); });
-    c.on('close', (status) => { clearTimeout(kill); resolve({ status, out: out.trim(), err: err.trim() }); });
-  });
-}
-const okLater = async (F, who, args, extra) => { const r = await cliLater(F, who, args, extra); assert.equal(r.status, 0, `${who}: ${args.join(' ')}: ${r.err || r.out}`); return r.out; };
-
 const NOTES = {
   N1: ['Make the monthly plan stand out', {"kind":"artifact","slug":"pricing","at":"plan-pricing","fp":"726fa737d71fc8abd4efa001da4f0b70bfdf9c8bad62ec81ee8f4e9e384ce062","path":"a.html","anchor":{"selector":"#plan-monthly","tag":"div","role":"","text":"Monthly plan","name":"Monthly plan","html":"<div id=\"plan-monthly\">Monthly plan</div>","rect":{"x":80,"y":200,"w":200,"h":80},"point":{"x":100,"y":40}},"point":{"x":180,"y":240}}, ''],
   N2: ['Show the saving on the annual price', {"kind":"artifact","slug":"pricing","at":"plan-pricing","fp":"726fa737d71fc8abd4efa001da4f0b70bfdf9c8bad62ec81ee8f4e9e384ce062","path":"a.html","anchor":{"selector":"#annual-price","tag":"div","role":"","text":"Annual price","name":"Annual price","html":"<div id=\"annual-price\">Annual price</div>","rect":{"x":80,"y":200,"w":200,"h":80},"point":{"x":100,"y":40}},"point":{"x":180,"y":240}}, '#tab2'],
