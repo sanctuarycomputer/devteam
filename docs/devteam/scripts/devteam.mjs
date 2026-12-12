@@ -20335,7 +20335,8 @@ function diskOid(e) {
   if (!oidCache) {
     oidCache = { data: new Map(), dirty: false };
     try { const was = JSON.parse(fs.readFileSync(OID_CACHE(), 'utf8')); if (was && typeof was === 'object' && !Array.isArray(was)) oidCache.data = new Map(Object.entries(was).filter(([, v]) => typeof v === 'string').slice(-OID_CACHE_MAX)); } catch {}
-    process.on('exit', () => { if (oidCache.dirty) try { fs.mkdirSync(path.dirname(OID_CACHE()), { recursive: true }); fs.writeFileSync(OID_CACHE(), JSON.stringify(Object.fromEntries(oidCache.data))); } catch {} });
+    // the box's operator only reads (thread show of a draft's note among them): it hashes again next time
+    process.on('exit', () => { if (oidCache.dirty && process.env.DEVTEAM_ROLE !== 'operator') try { fs.mkdirSync(path.dirname(OID_CACHE()), { recursive: true }); fs.writeFileSync(OID_CACHE(), JSON.stringify(Object.fromEntries(oidCache.data))); } catch {} });
   }
   const key = `${e.abs}\0${e.size}\0${e.mtime}`;
   const had = oidCache.data.get(key);
@@ -21066,7 +21067,7 @@ function treeFingerprint(tree) {
     const k = { data: {}, dirty: false };
     try { const d = JSON.parse(fs.readFileSync(file, 'utf8')); if (isObj(d)) k.data = d; } catch {}
     process.on('exit', () => {
-      if (!k.dirty) return;
+      if (!k.dirty || process.env.DEVTEAM_ROLE === 'operator') return;
       const ids = Object.keys(k.data);
       for (const id of ids.slice(0, Math.max(0, ids.length - 20000))) delete k.data[id];
       try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(k.data)); } catch {}
@@ -21093,7 +21094,7 @@ function draftChangedAt(row) {
     const k = { data: {}, dirty: false };
     try { const d = JSON.parse(fs.readFileSync(file, 'utf8')); if (isObj(d)) k.data = d; } catch {}
     process.on('exit', () => {
-      if (!k.dirty) return;
+      if (!k.dirty || process.env.DEVTEAM_ROLE === 'operator') return;
       const keys = Object.keys(k.data);
       for (const key of keys.slice(0, Math.max(0, keys.length - 2000))) delete k.data[key];
       try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(k.data)); } catch {}
@@ -21238,7 +21239,7 @@ function landedArtifacts() {
     next[tree] = d;
     return { ...d, tree };
   }).filter(Boolean);
-  if (canonical(next) !== canonical(cache)) try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(next)); } catch {}
+  if (canonical(next) !== canonical(cache) && process.env.DEVTEAM_ROLE !== 'operator') try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(next)); } catch {}
   return res;
 }
 // A worktree's copy identical to the landed one is not a draft: a merged branch's worktree not yet
@@ -21254,7 +21255,7 @@ function draftArtifacts(landed = landedArtifacts()) {
     const file = path.join(runDir, 'cache', 'artifacts-main-fps.json');
     const k = { data: { sha: null, slugs: {} }, dirty: false };
     try { const d = JSON.parse(fs.readFileSync(file, 'utf8')); if (isObj(d) && typeof d.sha === 'string' && isObj(d.slugs)) k.data = d; } catch {}
-    process.on('exit', () => { if (k.dirty) try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(k.data)); } catch {} });
+    process.on('exit', () => { if (k.dirty && process.env.DEVTEAM_ROLE !== 'operator') try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(k.data)); } catch {} });
     return k;
   })();
   if (msha && mf.data.sha !== msha) { mf.data = { sha: msha, slugs: {} }; mf.dirty = true; }

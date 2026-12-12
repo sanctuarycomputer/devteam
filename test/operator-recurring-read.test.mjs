@@ -91,8 +91,26 @@ test('the operator reads thread show and thread list, and they write nothing', (
   assert.equal(replied.status, 0, replied.stderr);
   const said = dt(['thread', 'say', tid, 'Thanks, one more question then.'], null);
   assert.equal(said.status, 0, said.stderr);
+  // an artifact note on a draft (a worktree's copy): thread show fingerprints the draft's files, whose
+  // blob ids the kit keeps in run/cache (artifact-oids.json) for every role but the operator
+  git(['worktree', 'add', '-q', '-b', 'draft1', path.join(r, '.worktrees', 'draft1'), 'main']);
+  fs.mkdirSync(path.join(r, '.worktrees/draft1/docs/devteam/project/artifacts/demo'), { recursive: true });
+  fs.writeFileSync(path.join(r, '.worktrees/draft1/docs/devteam/project/artifacts/demo/index.html'), '<!doctype html><title>demo</title><h1>Demo</h1>\n');
+  // and a planner's plan thread with a turn of the planner's: its show stamps the supervisor's first sight
+  // (planner-questions-seen.json) for the supervisor alone (trustedReader)
+  const logDir = path.join(r, 'docs/devteam/run/log');
+  const month = new Date().toISOString().slice(0, 7);
+  const idAt = (pre, by, ago) => { const d = new Date(Date.now() - ago); return [`${pre}-${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}-${by}`, d.toISOString()]; };
+  const hand = (by, o, ago) => { const [id, at] = idAt({ thread: 't', turn: 'u' }[o.type], by, ago); fs.appendFileSync(path.join(logDir, `${by}-${month}.jsonl`), `${JSON.stringify({ v: 1, op: 'new', ...(by === 'owner' ? { channel: 'cli' } : {}), ...o, id, at, by })}\n`); return id; };
+  const art = hand('owner', { type: 'thread', title: 'The heading', subject: { kind: 'artifact', slug: 'demo', at: 'draft1', path: 'index.html', point: { x: 10, y: 10 }, fp: 'f'.repeat(16) } }, 5000);
+  hand('owner', { type: 'turn', thread: art, text: 'Make the heading smaller' }, 4900);
+  const plan = hand('owner', { type: 'thread', title: 'the plan', subject: { kind: 'item', ref: 'planner:pricing' } }, 4000);
+  hand('owner', { type: 'turn', thread: plan, text: 'Keep it to two tiers' }, 3900);
+  hand('plan-pricing', { type: 'turn', thread: plan, text: 'Two tiers it is' }, 3000);
+  const listed = dt(['thread', 'list'], 'operator').stdout;
+  for (const id of [art, plan]) assert.ok(listed.includes(id), `thread list names ${id}: ${listed}`);
   const before = snapshot(tmp);
-  const reads = [['thread', 'show', tid], ['thread', 'show', tid, '--json'], ['thread', 'list'], ['thread', 'list', '--json'], ['thread', 'list', '--waiting'], ['thread', 'list', '--waiting', '--json'], ['thread', 'list', '--open'], ['thread', 'list', '--all', '--json'], ['thread', 'list', '--with', 'supervisor'], ['thread', 'list', '--waiting', '--responder']];
+  const reads = [['thread', 'show', tid], ['thread', 'show', tid, '--json'], ['thread', 'show', art], ['thread', 'show', art, '--json'], ['thread', 'show', plan], ['thread', 'show', plan, '--json'], ['thread', 'list'], ['thread', 'list', '--json'], ['thread', 'list', '--waiting'], ['thread', 'list', '--waiting', '--json'], ['thread', 'list', '--open'], ['thread', 'list', '--all', '--json'], ['thread', 'list', '--with', 'supervisor'], ['thread', 'list', '--waiting', '--responder']];
   for (const args of reads) {
     const x = dt(args, 'operator');
     assert.equal(x.status, 0, `${args.join(' ')}: ${x.stderr}`);
@@ -101,6 +119,8 @@ test('the operator reads thread show and thread list, and they write nothing', (
   assert.match(dt(['thread', 'show', tid], 'operator').stdout, /guards main/);
   assert.match(dt(['thread', 'list', '--waiting'], 'operator').stdout, new RegExp(tid));
   assert.equal(JSON.parse(dt(['thread', 'show', tid, '--json'], 'operator').stdout).id, tid);
+  assert.match(dt(['thread', 'show', art], 'operator').stdout, /Make the heading smaller/);
+  assert.match(dt(['thread', 'show', plan], 'operator').stdout, /Two tiers it is/);
   // nothing written anywhere: no seen or picked-up mark, no log line, no cache, no undelivered entry
   assert.deepEqual(changed(before, snapshot(tmp)), []);
   // --shot keeps a picture under run/spots, so the operator is refused it
