@@ -1,5 +1,6 @@
 // What approves what: a chat answer is an Inbox answer, and a chore that changes real kit files
-// needs a governance-edit, process-edit or gate-change answer (the owner's rulings, 2026-11-09).
+// needs a governance-edit, process-edit or gate-change answer (the owner's rulings, 2026-11-09),
+// and a governance/ or process/ file one of its own class (kit-1534).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -34,10 +35,13 @@ test('a chore that changes a real kit file needs a kit-class answer; outside the
     assert.match(r.text, /changes kit files \(docs\/devteam\/governance\/quality\.md\); that needs the owner's answer in a governance-edit, process-edit, gate-change question, and q-\S+ is release-scope/);
     const classless = answered(F, asked('Change quality.md?'), 'yes');
     assert.match(merge('--approved', classless).text, /is classless/, 'nor a classless one');
-    const fromChat = answered(F, asked('Change quality.md?', 'process-edit'), 'yes', ['--from-chat', '--said', 'yes, change it']);
-    assert.equal(merge('--approved', fromChat).status, 0, 'a kit-class answer approves it, and chat counts');
-    const gov = answered(F, asked('Change quality.md?', 'governance-edit'), 'yes');
-    assert.equal(merge('--approved', gov).status, 0, 'so does a governance-edit answer');
+    // a governance/ file is the owner's governance-edit (kit-1534): another kit class doesn't approve it
+    const proc = answered(F, asked('Change quality.md?', 'process-edit'), 'yes');
+    const p = merge('--approved', proc);
+    assert.notEqual(p.status, 0, 'a process-edit answer does not approve a governance/ file');
+    assert.match(p.text, /changes kit files docs\/devteam\/governance\/quality\.md \(governance-edit\); that needs the owner's answer in a governance-edit question, and q-\S+ is process-edit/);
+    const fromChat = answered(F, asked('Change quality.md?', 'governance-edit'), 'yes', ['--from-chat', '--said', 'yes, change it']);
+    assert.equal(merge('--approved', fromChat).status, 0, 'a governance-edit answer approves it, and chat counts');
 
     // outside the kit and project/: any answered question, as before
     const ops = choreOf(F, 'ops', { 'scripts/ops.sh': 'x\n', '.github/CODEOWNERS': 'x\n' });

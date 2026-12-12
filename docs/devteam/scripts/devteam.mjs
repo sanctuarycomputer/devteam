@@ -2041,6 +2041,15 @@ const isGitleaksStub = (text) => typeof text === 'string' && text.split('\n').ma
 // A real kit file: under the kit's own path, other than project/ and run/ (a project's own files, and
 // its machine state). Everything else a chore changes is the project's.
 const isKitFile = (f) => { if (kitRel.startsWith('..')) return false; const rel = kitRel ? (f.startsWith(`${kitRel}/`) ? f.slice(kitRel.length + 1) : null) : f; return rel !== null && !/^(project|run)\//.test(rel); };
+// A real kit file's own class (kit-1534), for a chore's --approved (KIT_CLASSES): governance/ is the
+// owner's governance-edit, process/ their process-edit (constitution.md); any other kit file has
+// none, and any kit-class answer approves it. f is a real kit file (isKitFile), so its in-kit path
+// is what follows kitRel. Case is folded first: on a case-folding checkout (macOS's default),
+// Governance/x.md lands in the real governance/ folder (final-1 F1).
+function kitFileClass(f) {
+  const rel = (kitRel ? f.slice(kitRel.length + 1) : f).toLowerCase();
+  return rel.startsWith('governance/') ? 'governance-edit' : rel.startsWith('process/') ? 'process-edit' : null;
+}
 
 // One scope grammar for knowledge scopes and link `for` scopes: <kind> or <kind>:<id>.
 // all and project mean the whole project, and both stay accepted. A later scope kind is one entry.
@@ -14199,7 +14208,17 @@ function cmdMerge() {
     // sit under the kit) need only that answer, held to its own chore below.
     const secretChore = kitAnswer?.secrets.length && kitAnswer.secrets_posted?.length && chore.startsWith('secret-') && kitAnswer.answer?.startsWith('Posted');
     const kit = secretChore ? kitFiles.filter((f) => !secretStores(kitAnswer).includes(f)) : kitFiles;
-    const kitApproved = !kit.length || KIT_CLASSES.includes(kitAnswer?.class);
+    // each governance/ or process/ file only under an answer of its own class (kitFileClass); a
+    // kit adoption (a sync, its revert, a swap of the whole kit) is one decision, so its one answer
+    // of any kit class covers every file: a chore, whatever its slug, whose head sets upstream_base
+    // to a release (vX.Y.Z, an optional -suffix) other than its base's (rulings m-20261212-044354870,
+    // m-20261212-060444467); one that leaves it alone, or sets something else, adopts nothing, and is
+    // held to the files' classes, its name aside
+    const adopts = settingsAt(sha)?.upstream_base;
+    const syncing = !!base && typeof adopts === 'string' && /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(adopts) && adopts !== settingsAt(base)?.upstream_base;
+    const classedKit = syncing ? [] : kit.map((f) => [f, kitFileClass(f)]).filter(([, c]) => c);
+    const kitClasses = [...new Set(classedKit.map(([, c]) => c))];
+    const kitApproved = !kit.length || (KIT_CLASSES.includes(kitAnswer?.class) && kitClasses.every((c) => c === kitAnswer.class));
     // Only these two standing rules approve kit files: an owner's rule that settles owner settings
     // (a gate-change rule, owner_rules) says nothing about the kit's files. Files verbatim from
     // upstream need no question, so an --approved answer outside the kit classes doesn't stop this.
@@ -14217,7 +14236,12 @@ function cmdMerge() {
       if (r.rule) { kitRule = standing = r; out(`only adds secret-scan exceptions; approved by the owner's standing rule ${r.rule.id} ("${r.rule.statement}")`); } else if (r.problem) fails.push(r.problem);
     }
     if (outside.length && !approved && !kitRule) fails.push(`touches files outside project/ (${outside.slice(0, 6).join(', ')}${outside.length > 6 ? ', …' : ''}); the owner's answer is needed: merge --chore ${chore} --approved <qid>`);
-    else if (approved && !kitRule && !kitApproved) fails.push(`changes kit files (${kit.slice(0, 6).join(', ')}${kit.length > 6 ? ', …' : ''}); that needs the owner's answer in a ${KIT_CLASSES.join(', ')} question, and ${approved} is ${kitAnswer.class ?? 'classless'}`);
+    else if (approved && !kitRule && !kitApproved) {
+      const listed = `${classedKit.slice(0, 6).map(([f, c]) => `${f} (${c})`).join(', ')}${classedKit.length > 6 ? ', …' : ''}`;
+      if (!KIT_CLASSES.includes(kitAnswer.class)) fails.push(`changes kit files (${kit.slice(0, 6).join(', ')}${kit.length > 6 ? ', …' : ''}); that needs the owner's answer in a ${KIT_CLASSES.join(', ')} question, and ${approved} is ${kitAnswer.class ?? 'classless'}`);
+      else if (kitClasses.length > 1) fails.push(`changes kit files of two or more classes: ${listed}; one answer covers one class, so split this into one PR per class (${kitClasses.join(', ')}), each with the owner's answer of its class`);
+      else fails.push(`changes kit files ${listed}; that needs the owner's answer in a ${kitClasses[0]} question, and ${approved} is ${kitAnswer.class}`);
+    }
   }
   if (approved) {
     const av = ownerAnswer(approved, 'merge --approved');
