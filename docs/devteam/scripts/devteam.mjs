@@ -1168,7 +1168,7 @@ function settingsAt(ref, { orNull = false } = {}) {
 // The classed settings a commit changes against a base: [{ key, cls }], or null if unreadable.
 // Whole keys as before, then the links registry entry by entry: an owner's class needs an
 // owner answer, a registry-edit the supervisor's act (merge checks both).
-function ownerSettingsChanged(base, head) {
+function ownerSettingsChanged(base, head, { sync = null } = {}) {
   let a = settingsAt(base), b = settingsAt(head);
   if (!a || !b) return null;
   // Each side is what that side's kit runs (kit-978): settings.md over the defaults of the kit's
@@ -1181,6 +1181,8 @@ function ownerSettingsChanged(base, head) {
   // does one where either side has no kit scripts at all.
   let owner = OWNER_SETTINGS;
   let drifted = () => null;
+  let added = () => false;
+  let dropped = [], gone = [];
   const unread = [];
   const scripts = kitRel.startsWith('..') ? null : `${kitRel ? `${kitRel}/` : ''}scripts`;
   // every path here is from the repo's top, wherever merge runs from (:(top), --full-tree, --full-name)
@@ -1200,12 +1202,74 @@ function ownerSettingsChanged(base, head) {
       b = { ...db, ...rb };
       const shown = (v) => { if (v === undefined) return 'none'; const s = canonical(v); return s.length > 120 ? `${s.slice(0, 119)}…` : s; };
       drifted = (k) => (!Object.hasOwn(ra, k) && !Object.hasOwn(rb, k) && canonical(da[k]) !== canonical(db[k]) ? `${k}'s default changes from ${shown(da[k])} to ${shown(db[k])}, and settings.md leaves it unset` : null);
+      // An owner key the base's kit had (its OWNER_SETTINGS) that settings.md sets and the head's
+      // OWNER_SETTINGS no longer has, or has in another class, whatever its default: a rename (a new
+      // name, another case, `_` for `-`), a drop or a de-owning, so the owner's value can stop being
+      // read or stop being the owner's. Each one settings.md still sets in what lands is the owner's,
+      // in the class the base gave it; one it set only on main shows as that key's own change. A base
+      // whose OWNER_SETTINGS doesn't read as data can't tell, and below lets nothing pass as new.
+      const oa = read(base, 'OWNER_SETTINGS')?.v;
+      const baseOwner = oa && typeof oa === 'object' && !Array.isArray(oa) ? oa : null;
+      const setOwner = baseOwner ? Object.keys(baseOwner).filter((k) => Object.hasOwn(ra, k) || Object.hasOwn(rb, k)) : [];
+      dropped = setOwner.filter((k) => ob[k] !== baseOwner[k]);
+      gone = dropped.filter((k) => Object.hasOwn(rb, k)).map((k) => ({ k, key: Object.hasOwn(ob, k) ? `settings.md sets ${k}, whose owner class this kit changes from ${baseOwner[k]} to ${ob[k]}` : `settings.md sets ${k}, which this kit no longer has as an owner setting`, cls: baseOwner[k] }));
+      // A key new with the head's kit, in a verified kit sync only: sync is a function the caller
+      // passes for a chore-devteam-sync-<tag> whose kit files it checks are the release's, byte for
+      // byte (upstreamSyncApproval: under "adopt" or the owner's sync rule, never an --approved
+      // answer alone, which a supervisor-written script edit can carry); it runs only when a key
+      // would pass. Any other PR compares as before. The base's kit never names the key in its
+      // scripts (no default, no owner class, no read), so there was nothing of the owner's to change;
+      // the head's kit gives it a null default (unset: off, none), and settings.md leaves it unset or
+      // writes in that null. A non-null default, any other value written in, a key settings.md had
+      // or the base's kit already named (a moved default stays drifted, above) are the owner's, and
+      // nothing passes as new in a landing that drops or re-classes an owner key settings.md sets
+      // (above): the new key may be its new name. "Never names it": git grep finds no word k in any
+      // base script, comments included (exit 1; any other exit, an unreadable ref or a failed git,
+      // names it).
+      const fresh = (k) => gitRun(['grep', '-q', '-w', '-F', '-e', k, base, '--', mjs]).status === 1;
+      const cheap = (k) => !Object.hasOwn(ra, k) && canonical(db[k]) === 'null' && (!Object.hasOwn(rb, k) || rb[k] === null);
+      // The reads of the owner keys settings.md sets, kept (a heuristic, the last test before the
+      // release check): a release that keeps such a key declared but reads it in fewer places, or
+      // turns a read of it into a read of a new key (the same line with the name swapped), may have
+      // moved the owner's value onto the new key, so nothing passes as new. A read is a property
+      // (.k, ['k']) or a quoted 'k' in a script line under <kit>/scripts/, outside the three settings
+      // declarations and outside comments. It can't see a read reached another way (a computed
+      // name), or one rewritten beyond the name swap with another mention added: the release's own
+      // review is the wall for those, as for any kit code.
+      const esc = (k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const readOf = (k) => new RegExp(`\\.${esc(k)}(?![\\w$])|\\[\\s*['"\`]${esc(k)}['"\`]\\s*\\]|['"\`]${esc(k)}['"\`]`);
+      const codeLines = (ref) => (git(['ls-tree', '-r', '--name-only', '--full-tree', ref, '--', `${scripts}/`]) ?? '').split('\n').filter((f) => f.endsWith('.mjs')).flatMap((f) => {
+        let src = git(['show', `${ref}:${f}`]) ?? '';
+        for (const name of ['SETTINGS_DEFAULTS', 'OWNER_SETTINGS', 'SETTINGS_WORDS']) {
+          const m = new RegExp(`^(export )?const ${name} = `, 'm').exec(src);
+          const e = m ? src.slice(m.index).search(/^}\)?;/m) : -1;
+          if (e >= 0) src = src.slice(0, m.index) + src.slice(m.index + e);
+        }
+        return src.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).map((l) => l.replace(/\s\/\/ .*$/, '').trim());
+      });
+      let kept;
+      const readsKept = () => (kept ??= (() => {
+        if (!setOwner.length) return true;
+        const cands = Object.keys(ob).filter((n) => cheap(n) && fresh(n));
+        const A = codeLines(base), B = codeLines(head), all = new Set(B);
+        return setOwner.every((k) => {
+          const re = readOf(k), la = A.filter((l) => re.test(l)), lb = new Set(B.filter((l) => re.test(l)));
+          if (B.filter((l) => re.test(l)).length < la.length) return false;
+          const name = new RegExp(`(?<![\\w$-])${esc(k)}(?![\\w$-])`, 'g');
+          return la.filter((l) => !lb.has(l)).every((l) => cands.every((n) => { const swapped = l.replace(name, n); return swapped === l || !all.has(swapped); }));
+        });
+      })());
+      let verified;
+      const syncOk = () => (verified ??= typeof sync === 'function' && sync() === true);
+      // the cheap comparisons first, git grep after, the reads next, the release check last
+      if (sync && baseOwner && !dropped.length) added = (k) => cheap(k) && fresh(k) && readsKept() && syncOk();
     }
   }
   // gates run in their order, one after another in one checkout, so their order is the owner's too:
   // compared as written (key order included), not canonically
-  const differs = (k) => (k === 'gates' ? JSON.stringify(a[k]) !== JSON.stringify(b[k]) : canonical(a[k]) !== canonical(b[k]));
-  return [...unread, ...Object.entries(owner).filter(([k]) => differs(k)).map(([key, cls]) => ({ key: drifted(key) ?? key, cls })), ...linkOwnerChanges(a.links, b.links)];
+  const differs = (k) => (k === 'gates' ? JSON.stringify(a[k]) !== JSON.stringify(b[k]) : canonical(a[k]) !== canonical(b[k])) && !added(k);
+  const named = new Set(gone.map((c) => c.k));
+  return [...unread, ...gone.map(({ key, cls }) => ({ key, cls })), ...Object.entries(owner).filter(([k]) => !named.has(k) && differs(k)).map(([key, cls]) => ({ key: drifted(key) ?? key, cls })), ...linkOwnerChanges(a.links, b.links)];
   // `const <name> = <value>` (or `export const`) at the start of a line, in exactly one .mjs
   // under <kit>/scripts/ at ref, once, read as data: strings ('…' or "…", simple escapes), numbers,
   // true, false, null, arrays and objects (comments and trailing commas allowed), and a bare name of
@@ -10981,7 +11045,7 @@ function cmdCheckPr() {
     const main = mainSha();
     const OL = ownerSettingsLanding(main, sha, R.settings.merge_method);
     // main's own settings landing are no change, as merge reads them
-    const all = OL.problem || OL.ref === main ? [] : ownerSettingsChanged(main, OL.ref)?.filter((c) => !SUPERVISOR_LINK_CLASSES.includes(c.cls)) ?? null;
+    const all = OL.problem || OL.ref === main ? [] : ownerSettingsChanged(main, OL.ref, { sync: syncCheck(headRef, main, sha) })?.filter((c) => !SUPERVISOR_LINK_CLASSES.includes(c.cls)) ?? null;
     // a chore's gate additions alone are the supervisor's own, as merge takes them out (gateAdditions)
     const gatesAdded = /^(?:refs\/heads\/)?chore-/.test(headRef) && all?.some((c) => c.key === 'gates') && gateAdditions(main, OL.ref).added?.length > 0;
     const changed = gatesAdded ? all.filter((c) => c.key !== 'gates') : all;
@@ -11018,6 +11082,13 @@ function cmdCheckPr() {
 // it. Nobody chose the release it adopts, so it also needs adoptProblem to find nothing.
 // What the check fetched from upstream goes when it's done: a ref left here is foreign history
 // in the host repo, for anything that walks every ref (a secrets scan with --all).
+// For check-pr: a chore-devteam-sync-<tag> head's release check, as merge runs it (sync relief in
+// ownerSettingsChanged), or null for any other head; run only when asked.
+function syncCheck(headRef, main, sha) {
+  const slug = /^(?:refs\/heads\/)?chore-(devteam-sync-.+)$/.exec(headRef ?? '')?.[1];
+  if (!slug) return null;
+  return () => { const base = git(['merge-base', main, sha]); if (!base) return false; const r = upstreamSyncApproval(slug, sha, outsideProject(base, sha)); return !!(r.rule || r.policy); };
+}
 function upstreamSyncApproval(chore, sha, changed) {
   try { return upstreamSyncCheck(chore, sha, changed); } finally {
     for (const r of (git(['for-each-ref', '--format=%(refname)', 'refs/devteam-upstream', 'refs/devteam-upstream-default'], mainRoot) ?? '').split('\n').filter(Boolean)) git(['update-ref', '-d', r], mainRoot);
@@ -13995,6 +14066,9 @@ function cmdMerge() {
   // what the checks said lands at the jobs file (recurringRegistry.landing, home only): the landing
   // merge is held to it before its push (final-10 F1)
   let landsJobs = null;
+  // a devteam-sync chore's release check (upstreamSyncApproval), run at most once: for the new-key
+  // relief in the owner's settings and for the kit files' approval
+  let syncApproval = null;
   { const aq = approved ? logGet(approved) : null; jobAnswer = aq?.type === 'question' && aq.class === 'recurring-edit'; }
   // a linked repo's ticket never changes home's jobs file, so it never lands a job change (task-2 F3)
   if (R.name !== 'home' && jobAnswer) fails.push(`${approved} approves job changes in this repo's recurring.json: land it in a chore PR here`);
@@ -14015,7 +14089,7 @@ function cmdMerge() {
     if (OL?.problem) fails.push(OL.problem);
     const landed = OL?.ref ?? null;
     // main's own settings landing are no change, whatever main's block holds (spec-2 F2)
-    const classed0 = landed && landed !== checkedMain ? ownerSettingsChanged(checkedMain, landed) : [];
+    const classed0 = landed && landed !== checkedMain ? ownerSettingsChanged(checkedMain, landed, { sync: chore?.startsWith('devteam-sync-') && base ? () => !!((syncApproval ??= upstreamSyncApproval(chore, sha, outsideProject(base, sha))).rule || syncApproval.policy) : null }) : [];
     // clearing an artifact's private flag is the owner's, as an owner setting is (privateCleared)
     const cleared = base && projectInRepo ? privateCleared(base, sha).map((s) => ({ key: `artifacts.${s}.private`, cls: 'governance-edit' })) : [];
     const classed = classed0 && [...classed0, ...cleared, ...(jobsChanged ? [{ key: 'recurring', cls: 'recurring-edit' }] : [])];
@@ -14131,7 +14205,7 @@ function cmdMerge() {
     // upstream need no question, so an --approved answer outside the kit classes doesn't stop this.
     let kitRule = null;
     if (outside.length && (!approved || !kitApproved) && chore.startsWith('devteam-sync-')) {
-      const r = upstreamSyncApproval(chore, sha, outside);
+      const r = syncApproval ?? upstreamSyncApproval(chore, sha, outside);
       if (r.rule || r.policy) { kitRule = standing = r; out(`kit files match upstream ${r.tag} exactly${r.stub ? `, and ${GITLEAKS_FILE} only extends the kit's gitleaks.toml` : ''}; approved by ${r.rule ? `the owner's standing rule ${r.rule.id}` : 'settings.upstream_sync "adopt"'}; ${r.tag} is ${r.tagSha}`); } else if (r.problem && !approved) fails.push(r.problem);
     }
     if (outside.length && !approved && !kitRule && base) {
