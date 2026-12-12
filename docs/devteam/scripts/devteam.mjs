@@ -54801,6 +54801,10 @@ async function pollHttp(m, st) {
   st.last = sample;
   st.last_at = sample.at;
   st.degraded = degraded;
+  // judged once every check of this poll is done: the work below (the streak's gap reads the sensor list,
+  // which may parse the whole log) never stalls another sensor's check, and a corroborator's failure in
+  // this same poll is on disk by then
+  await httpChecksDone();
   // a stopgap bound (ruling d-20261212-131755195): degraded rounds that have gone on 30 minutes, with
   // no round between them that wasn't degraded, stop swallowing a hang. A timeout counts again, and its down is unconfirmed,
   // since a prober whose own timer runs late can't confirm its own timeout
@@ -54819,9 +54823,6 @@ async function pollHttp(m, st) {
   if (degraded) st.degraded_since = gap || !st.degraded_since ? sample.at : st.degraded_since;
   else st.degraded_since = null;
   const starved = degraded && timedOut && Date.parse(sample.at) - Date.parse(st.degraded_since) >= 30 * 60000;
-  // judged once every check of this poll is done: the work below never stalls another sensor's check, and
-  // a corroborator's failure in this same poll is on disk by then
-  await httpChecksDone();
   const trust = sensorTrust(m);
   // a failure confirms itself when it is an error answer (5xx, refused, DNS, TLS) the target gave: through
   // a proxy a 502, 503 or 504, a refused connection, a DNS or a TLS failure may be the proxy's own
