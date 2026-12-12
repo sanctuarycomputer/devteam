@@ -6116,7 +6116,8 @@ async function openReview(raw) {
   $('scrim').hidden = false;
   document.body.classList.add('overlay-open');
   document.body.style.overflow = 'hidden';
-  $('rv-head').innerHTML = '<p class="loading">Loading the review…</p>';
+  // its Close from the start: the owner never waits on /api/review to leave (kit-1214)
+  $('rv-head').innerHTML = `<div class="rv-top"><h4>${esc(preview ? params.get('path') || 'Preview' : qid)}</h4>${RV_CLOSE}</div><p class="loading">Loading the review…</p>`;
   $('rv-frame-wrap').innerHTML = '';
   $('rv-panel').hidden = true;
   if (preview) {
@@ -12727,7 +12728,7 @@ function avPop(el, open) {
   $({ 'av-vers': 'av-ver', 'av-pub-menu': 'av-pub', 'av-more-menu': 'av-more' }[el.id])?.setAttribute('aria-expanded', String(open));
 }
 function avPopsClose() { for (const id of ['av-vers', 'av-pub-menu', 'av-more-menu']) { const el = $(id); if (el && !el.hidden) avPop(el, false); } }
-// the list: loading, then the versions in kit-172's order (drafts, landed, earlier), the shown one selected
+// the list: loading, then the versions in one list, newest first, the shown one selected
 async function avVersOpen() {
   const list = $('av-vers'), slug = AV?.slug;
   if (!slug) return;

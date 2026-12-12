@@ -9525,6 +9525,62 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
   if (approvers.size < need) fails.push(`needs ${need} final APPROVE review(s) at this head from different named reviewers; found ${approvers.size}`);
   for (const r of reviews) for (const f of r.findings) if (blocking(f.severity) && !disposed(f.disposition)) fails.push(`${r.file} ${f.id} (${f.severity}) has no disposition${f.disposition ? ` ("${f.disposition.slice(0, 40)}" isn't one)` : ''}: the author starts its Disposition cell with fixed, wont-fix <reason> or wrong <reason>`);
   if (finals) return fails;
+  // kit-1606: every build task of the plan has an approving task review (worker.md §4), the latest
+  // pass of reviews/task-<n>.md (task-<n>-<pass>.md) saying APPROVE with a named reviewer. A build
+  // task is a "Task N" heading whose Files names a path that overlaps the ticket's touches (a name
+  // with no folder, by the touch's file name); a records-only or "none changed" task is not one.
+  // Files is a "- Files:" bullet with the lines nested under it, or a bare "**Files:**" line with the
+  // list right after it (writing-plans' "- Create:"/"- Modify:"); either may carry a parenthetical
+  // before its colon ("- Files (all in touches):"). A lighter ticket in a review-depth
+  // trial the owner said yes to skips task reviews (quality.md §3): the supervisor's mark, an
+  // improvement-trial act naming the ticket alone and that trial, neither corrected, as
+  // reviewDepthNeedsYes lets one be written. On a forge's check the mark may be in a log that hasn't
+  // landed: a warning there.
+  const planText = read('plan.md');
+  if (planText !== null) {
+    const pl = planText.split('\n');
+    const tasks = new Map();
+    pl.forEach((l, i) => {
+      const m = l.trim().match(/^(#{2,4})\s+Task\s+(\d+)\b/i);
+      if (!m || tasks.has(m[2])) return;
+      const body = [];
+      for (const x of pl.slice(i + 1)) { const h = x.trim().match(/^(#{1,6})\s/); if (h && h[1].length <= m[1].length) break; body.push(x); }
+      tasks.set(m[2], body);
+    });
+    const indent = (l) => l.match(/^\s*/)[0].replace(/\t/g, '    ').length;
+    const filesOf = (body) => {
+      const k = body.findIndex((l) => /^\s*(?:[-*+]\s+)?(?:\*\*|__)?Files\b(?:\s*\([^)\n]*\))?(?:\*\*|__)?\s*:/i.test(l));
+      if (k < 0) return [];
+      const item = (x) => /^\s*[-*+]\s/.test(x);
+      const bullet = item(body[k]);
+      const out = [body[k]];
+      // a bullet: the lines nested under it, blank lines included; a bare line: the list after it, to its first blank or other line
+      for (const x of body.slice(k + 1)) { if (bullet ? x.trim() && indent(x) <= indent(body[k]) : !item(x) && !(x.trim() && indent(x) > indent(body[k]))) break; out.push(x); }
+      const text = out.join('\n');
+      const spans = [...text.matchAll(/`([^`\n]+)`/g)].map((s) => s[1]);
+      const bare = text.replace(/`[^`\n]*`/g, ' ').split(/\s+/).filter((w) => w.includes('/'));
+      return [...spans, ...bare].map((w) => w.trim().replace(/^\.\//, '').replace(/[,.;:)]+$/, '').replace(/#.*$/, '')).filter((w) => w && !/\s/.test(w) && !/^[$~]/.test(w));
+    };
+    const base = (p) => p.slice(p.lastIndexOf('/') + 1);
+    // a name with no folder is held to the touch's file name, never to a bare * or ** (lib/** names no file)
+    const touched = (tok) => (t.touches ?? []).some((e) => { const p = trimSlash(touchPath(e)); const b = base(p); return tok.includes('/') ? globsOverlap(p, trimSlash(tok)) : /^\*+$/.test(b) ? false : hasWild(b) ? pathMatches(b, tok) : b === tok; });
+    const build = [...tasks].filter(([, body]) => filesOf(body).some(touched)).map(([n]) => n);
+    // by pass, and within a pass by its letter: task-2b.md comes after task-2.md
+    const latestTask = (n) => reviews.map((r) => ({ r, m: r.file.match(/^task-(\d+)(?:-(\d+))?([a-z]?)\.md$/) })).filter((x) => x.m && x.m[1] === n).sort((a, b) => (Number(b.m[2] ?? 1) - Number(a.m[2] ?? 1)) || b.m[3].localeCompare(a.m[3]))[0]?.r ?? null;
+    const gaps = build.map((n) => {
+      const r = latestTask(n);
+      const why = !r ? `reviews/task-${n}.md is missing` : r.verdict === 'CHANGES' ? `its latest, ${r.file}, says CHANGES` : r.verdict !== 'APPROVE' ? `its latest, ${r.file}, has no verdict line` : !r.reviewer ? `its latest, ${r.file}, has no "- Reviewer:" line` : null;
+      return why && `plan Task ${n} has no approving task review: ${why}; every build task (one whose Files name a path the ticket touches) gets one (worker.md §4), unless the supervisor marked this ticket a lighter one in a review-depth trial the owner said yes to (quality.md §3)`;
+    }).filter(Boolean);
+    if (gaps.length) {
+      const depthYes = (qid) => { const q = logGet(qid ?? ''); if (q?.type !== 'question' || !REVIEW_DEPTH.test(String(q.question ?? ''))) return false; const v = questionView(q); return v.status === 'answered' && !!v.matched; };
+      const trialOf = (o) => (o?.class !== 'improvement-trial' || correctionOf(o) ? null : o.type === 'decision' ? o : o.type === 'act' ? (o.decision ? trialOf(logGet(o.decision)) : o) : null);
+      const yesTrial = (o) => { const tr = trialOf(o); return !!tr && depthYes(tr.approved_by) && (REVIEW_DEPTH.test(String(tr.what ?? '')) || REVIEW_DEPTH.test(String(o.what ?? ''))); };
+      const widens = /\b(every|all|standing|keep|keeps|kept|extend|extends|widen|widens|permanent|for good)\b/i;
+      const lighter = logObjects('act').some((a) => a.class === 'improvement-trial' && !a.approved_by && (a.refs ?? []).includes(id) && (a.refs ?? []).filter((r) => tickets().has(r)).length === 1 && REVIEW_DEPTH.test(String(a.what ?? '')) && !widens.test(String(a.what ?? '')) && !correctionOf(a) && (a.refs ?? []).some((r) => r !== id && yesTrial(logGet(r))));
+      if (!lighter) for (const f of gaps) { if (forge) warn(`${f} (on a forge's CI the lighter ticket's mark may be in a log that hasn't landed yet: merge checks it)`); else fails.push(f); }
+    }
+  }
   // a row whose cell count differs from its header reads fine here, but not to a reviewer, and dispose
   // refuses it: say how to fix its shape, then fill it
   for (const r of reviews) for (const f of r.findings) if (f.cells) warn(`${r.file} ${f.id}: its row has ${f.cells} cells and the header ${f.width}, so dispose refuses it: ${f.cells > f.width ? 'a "|" inside a cell (a code span too) splits it; escape each as "\\|" (or remove a stray cell)' : 'a cell is missing (an empty Disposition is a cell too, "| |"); add it'}, then fill its Disposition with devteam.mjs dispose ${'<ticket>'} ${r.file} ${f.id} "fixed"`);
@@ -21298,6 +21354,19 @@ function draftArtifacts(landed = landedArtifacts()) {
     const { head: _h, ...row } = d;
     return { ...row, canvas_open: !fs.existsSync(path.join(runDir, 'canvas', `${s}.landed`)) };
   };
+  // A page main deleted (kit-949): a copy of one of its versions is a draft that would restore it when
+  // the worktree's HEAD holds main's deletion (the commit on main's first-parent line that last touched
+  // the folder), so the copy was put back after it; a branch behind the deletion, merged or not, holds a
+  // stale copy. Anything git can't show that for (a plain folder, another repo, git failing) is listed.
+  const restores = (w, s) => {
+    const root = draftWorktree(w);
+    const top = git(['rev-parse', '--show-toplevel'], root);
+    try { if (!top || fs.realpathSync(top) !== root) return true; } catch { return true; }
+    const del = git(['log', '-1', '--first-parent', '--format=%H', msha, '--', `${ARTIFACTS_REL}/${s}`], mainRoot);
+    if (!del) return true;
+    const behind = git(['rev-list', '-1', del, '--not', 'HEAD'], root);
+    return behind === null || behind === '';
+  };
   const res = [];
   let names = [];
   // no .worktrees/ is no worktree drafts; drafts from other machines are still listed below
@@ -21312,7 +21381,7 @@ function draftArtifacts(landed = landedArtifacts()) {
       const src = artifactSource(w, s);
       if (!src) continue;
       const d = describeArtifact(s, w, src);
-      if (fpOf.get(s) !== d.fp && !mainFps(s).has(d.fp)) res.push(d);
+      if (fpOf.get(s) !== d.fp && (!mainFps(s).has(d.fp) || (!fpOf.has(s) && restores(w, s)))) res.push(d);
     }
   }
   if (canvasCache && canonical(canvasNext) !== canonical(canvasCache)) try { fs.mkdirSync(path.dirname(canvasFile), { recursive: true }); fs.writeFileSync(canvasFile, JSON.stringify(canvasNext)); } catch {}
@@ -21833,7 +21902,7 @@ function cmdArtifact() {
     if (flags.json) return json(r);
     return out(`${slugName} at ${at}: ${r.error ? `broken (${r.error})` : quoteData(r.title)}, fingerprint ${r.fp.slice(0, 12)}${r.main_fp && r.main_fp !== r.fp ? `; main has another (${r.main_fp.slice(0, 12)})` : ''}`);
   }
-  // artifact versions <slug>: its drafts, main's version, then earlier ones by date; the dashboard's
+  // artifact versions <slug>: one list, newest first (its drafts, main's landed and earlier versions, each dated by its change); the dashboard's
   // /api/artifact-versions runs it. Exit 3: nothing there, which the route tells apart from a failure
   if (sub === 'versions') {
     const slugName = args[0];
@@ -61610,11 +61679,12 @@ function pendingOpen(ts, thread, objects = null) {
   }
   return mine;
 }
-// The responder's guard: since its own last turn in the thread (or ever, with none) the supervisor
-// has written, and the owner has said nothing after that. A reply then would answer what the
-// supervisor already answered (both backstop cases of the spine's Failure modes). Never while its
-// own promise there is open (pendingOpen): the follow-up it owes is its to write. After the
-// supervisor's own question (thread ask) only owner words routed to the responder lift it: the
+// The responder's guard: since its own last turn in the thread (or ever, with none) the supervisor has
+// written, and the owner has said nothing it answers after that (kit-1527: once the supervisor answered
+// a turn routed to it, words routed elsewhere don't count; with none routed to it, any do). A reply then
+// would answer what the supervisor already answered (both backstop cases of the spine's Failure modes).
+// Never while its own promise there is open (pendingOpen): the follow-up it owes is its to write. After
+// the supervisor's own question (thread ask) only owner words routed to the responder lift it: the
 // owner's answer to that question is the supervisor's (final-3b F2).
 function supervisorAnswered(threadId, objects = readLog().objects, writer = 'responder') {
   const ts = logTurns(threadId, objects);
@@ -61623,7 +61693,12 @@ function supervisorAnswered(threadId, objects = readLog().objects, writer = 'res
   const sup = ts.filter((u) => u.created_by === 'supervisor' && !isSessionNotice(u)).pop();
   // an owner turn since, routed to this writer (kit-109: a session's by routed_session)
   const toMe = (u) => (writer === 'responder' ? u.routed_to === 'responder' : u.routed_to === 'session' && u.routed_session === writer);
-  return !!sup && sup.created_at > mine && !ts.some((u) => u.created_by === 'owner' && u.created_at > sup.created_at && (!sup.question || toMe(u)));
+  if (!sup || sup.created_at <= mine) return false;
+  // kit-1527: when the supervisor answered an owner turn routed to this writer, only owner words this
+  // writer answers (answersTurn) lift it, so its late reply to that turn needs --anyway; with none
+  // routed to it before the supervisor's answer, any owner words since do (kit-103 R6c)
+  const hadMine = ts.some((u) => u.created_by === 'owner' && u.created_at > mine && u.created_at <= sup.created_at && toMe(u));
+  return !ts.some((u) => u.created_by === 'owner' && u.created_at > sup.created_at && (sup.question ? toMe(u) : !hadMine || answersTurn(u, writer)));
 }
 // A turn's first n characters on one line, for a terminal: control characters and runs of
 // whitespace as one space, … when cut.
@@ -61655,8 +61730,8 @@ function turnsByThread(objects) {
 }
 // Whether the responder can take a turn now, from tmux alone: { problem } (the fleet's session or
 // its window missing, its pane exited or at a shell; session says whether the fleet's session is
-// up), { stuck: line } (a blocked-prompt pattern, or a menu or dialog the kit reads, which would
-// hold a typed line), or { target } (an agent, asking nothing).
+// up), { stuck: line } (a blocked-prompt pattern with no input box under it, or a menu or dialog the
+// kit reads, which would hold a typed line), or { target } (an agent, asking nothing).
 function responderHealth() {
   const w = responderWindow();
   // a lookup that failed is unknown: no problem, so no responder-down and no relaunch
@@ -61666,8 +61741,13 @@ function responderHealth() {
   const { target, problem, unknown } = resolvePane(w.target);
   if (unknown) return { unknown: problem, session: true };
   if (problem) return { problem, session: true };
+  // a prompt line with the agent's input box under it is the pane's content (an owner's typed turn,
+  // the agent's own words), never a dialog: a dialog stands in place of the input box (kit-1527)
   const waits = paneWaitingIn(RESPONDER_NAME);
-  if (waits) return { stuck: waits.line, target, session: true };
+  const tail = paneTails.get(RESPONDER_NAME) ?? [];
+  const hit = waits?.kind === 'prompt' ? tail.findLastIndex((l) => l.slice(0, 200) === waits.line) : -1;
+  const boxUnder = hit >= 0 && tail.some((l, i) => i > hit && PANE_INPUT.test(l) && inputBoxAt(tail, i) !== null);
+  if (waits && !boxUnder) return { stuck: waits.line, target, session: true };
   const asking = paneAsking(target);
   if (asking) {
     const lines = String(asking.kind === 'menu' ? asking.question ?? '' : asking.text ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
@@ -61676,11 +61756,14 @@ function responderHealth() {
   return { target, session: true };
 }
 // Idle: no owner turn routed to it and typed is still owed, and its own newest turn (any thread)
-// is not a pending one under RESPONDER_PENDING_MS old. Turns queued for it never make it busy.
+// is not a pending one under RESPONDER_PENDING_MS old whose promise is still open (pendingOpen).
+// Turns queued for it never make it busy.
 function responderIdle(objects, now = Date.now(), byThread = turnsByThread(objects)) {
   for (const [id, ts] of byThread) if (owedIn(ts, objects.get(id)).some((u) => u.routed_to === 'responder' && u.delivered === 'typed')) return false;
   const mine = [...byThread.values()].flat().filter((u) => u.created_by === 'responder').sort(byTime).pop();
-  return !(mine?.pending === true && now - Date.parse(mine.created_at) < RESPONDER_PENDING_MS);
+  if (mine?.pending !== true || now - Date.parse(mine.created_at) >= RESPONDER_PENDING_MS) return true;
+  // a promise its thread's resolve or a supervisor turn settled since keeps it busy no longer (kit-1527)
+  return pendingOpen(byThread.get(mine.thread) ?? [], objects.get(mine.thread), objects)?.id !== mine.id;
 }
 // The responder's overdue turns, per open thread: an owner turn routed to it, still owed, older
 // than RESPONDER_OVERDUE_MS; or its open promise (pendingOpen) older than RESPONDER_PENDING_MS.
@@ -62698,7 +62781,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   artifact check [<slug>…]        the checks merge runs, on this checkout's artifacts. "private": true in artifact.json: never published (its title contains PRIVATE, and none is refused while the log records it published); only the owner clears it (merge --approved: the owner's yes to ask --class governance-edit --change '{"artifacts":{"<slug>":{"private":false}}}' --recommendation Yes, used once); a copy of its files in an artifact that isn't private is refused (remove or change it, or clear the flag first)
   artifact manifest <slug> [--json]   what publishing a landed artifact would put up: main's tree, each file's sha256 (the cloud gateway's confirm page reads it)
   artifact describe <slug> [--at main|<worktree>|tree:<id>] [--json]   what a viewer shows of an artifact there (title, fingerprint) and main's fingerprint (the dashboard's /api/view reads it)
-  artifact versions <slug> [--json]   an artifact's versions: its drafts, main's, then earlier ones by date (the dashboard's /api/artifact-versions reads it)
+  artifact versions <slug> [--json]   an artifact's versions in one list, newest first: its drafts, main's landed and earlier ones, each dated by its change (the dashboard's /api/artifact-versions reads it)
   artifact handoff <slug> [--at main|<worktree>|tree:<id>] [--json]   (owner) hand the open notes on that copy to the session drawing it (the dashboard's Hand over)
   artifact notes <slug> [--at main|<worktree>|tree:<id>] [--json]   the notes on that copy not yet resolved: each one's state, the spot as data, the owner's words
   artifact addressed <t-id> --note "<what changed>" [--sha <commit>] [--draft <worktree>]   (the session a note was handed to, or the supervisor) mark it, with the kit's picture of the spot: look at it
