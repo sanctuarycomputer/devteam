@@ -1,0 +1,35 @@
+{
+  "next_move": 1,
+  "moves": [
+    {
+      "subject": "record:a-20261210-030000000-supervisor",
+      "move": "re-review-plan",
+      "words": "Re-review plan-cards: the owner corrected the ruling it landed under (d-20261210-020000000-supervisor)",
+      "holder": "supervisor",
+      "ref": { "kind": "a", "id": "a-20261210-030000000-supervisor" },
+      "title": "cards",
+      "since": "2026-12-10T04:00:00.000Z",
+      "command": "planner cards, then send plan-cards \"the owner corrected ruling d-20261210-020000000-supervisor, which plan-cards landed under: re-review the plan (quality.md §3)\" --kind ruling --re m-20261210-010000000-plan-cards",
+      "covered_by": [{ "kind": "plan-ruling-corrected", "subject": "plan-cards" }],
+      "quiet": null,
+      "via": null,
+      "flag": null,
+      "rung": 0
+    },
+    {
+      "subject": "record:a-20261210-030000000-supervisor",
+      "move": "re-review-plan",
+      "words": "Re-review plan-cards: the owner corrected the ruling it landed under (d-20261210-020000000-supervisor); told (m-20261210-050000000-supervisor), the planner re-reviews it",
+      "holder": "planner",
+      "ref": { "kind": "a", "id": "a-20261210-030000000-supervisor" },
+      "title": "cards",
+      "since": "2026-12-10T05:00:00.000Z",
+      "command": null,
+      "covered_by": [{ "kind": "plan-ruling-corrected", "subject": "plan-cards" }],
+      "quiet": null,
+      "via": null,
+      "flag": null,
+      "rung": 0
+    }
+  ]
+}

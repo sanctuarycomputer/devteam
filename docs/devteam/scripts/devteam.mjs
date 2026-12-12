@@ -4247,7 +4247,7 @@ function questionView(q) {
     default: q.default ?? null, deadline: q.deadline ? (writerClass(q.created_by) === 'planner' && (status === 'open' || plannerSeen().q[q.id]) ? plannerDeadline(q.id) : q.deadline) : null, blocks: q.blocks ?? [], stake: ratingOf(q.stake), urgency: ratingOf(q.urgency), settles: Array.isArray(q.settles) ? q.settles.filter((x) => typeof x === 'string') : [], settles_if: typeof q.settles_if === 'string' ? q.settles_if : null, settles_label: [...(q.choices ?? []).map((c) => c?.label), ...(q.options ?? [])].find((l) => sameAnswer(l, q.settles_if)) ?? null, rating_history: ratingHistory(q), approves: q.approves ?? [], evidence: q.evidence ?? [], note: q.note ?? null, new_because: q.new_because ?? null, no_default: q.no_default ?? null, why_asked: q.why_asked ?? null,
     secrets: (q.secrets ?? []).map((x) => ({ ...x, to: sinkWords(x.sink), sink_type: SINK_RE.exec(x.sink ?? '')?.[1] ?? null, warning: sinkWarning(x.sink), ...(x.from !== undefined ? { from_words: sourceWords(x), from_repo: SOURCE_RE.exec(x.from)?.[1] ?? null } : {}) })), secrets_posted: q.updates.filter((u) => u.secrets_posted !== undefined && writerClass(u.by) === 'owner').pop()?.secrets_posted ?? [],
     ...((q.secrets ?? []).some((x) => x.from !== undefined) ? { from_grant: (() => { const done = q.updates.filter((u) => u.secrets_posted !== undefined && writerClass(u.by) === 'owner').pop()?.secrets_posted ?? []; const open = (q.secrets ?? []).filter((x) => !done.some((p) => p.name === x.name)); return open.some((x) => x.from !== undefined) ? copyGrant(q.id, open) : undefined; })() } : {}),
-    status, answer, answered_by: answeredBy, answered_at: answeredAt, matched, hash, rewritten,
+    status, answer, answered_by: answeredBy, answered_at: answeredAt, matched, hash, rewritten, ...(isObj(q.owner_row) ? { owner_row: q.owner_row } : {}),
     // which of the box's people answered (kit-252): only a well-formed one (personOk), else nobody named
     answered_person: ans && personOk(ans.person) ? { id: ans.person.id, name: ans.person.name } : null,
     labels, choice, words, in_words: keyed ? choice === null : null, label, reading, read_by: reading ? 'supervisor' : null, agreed_by_owner: agreedByOwner,
@@ -7169,12 +7169,13 @@ function plannersNow() {
     const feature = b.slice('plan/'.length);
     const by = `plan-${feature}`;
     // landed once its plan file is on main (a fresh planner's branch sits at main's tip, uncommitted)
-    if (main && hasPathAt(main, `${projectRel}/log/${by}.jsonl`)) return null;
+    // (a corrected plan's re-review under way stays: its planner's moves carry it)
+    if (main && hasPathAt(main, `${projectRel}/log/${by}.jsonl`) && !reReviewing(feature)) return null;
     // or once its branch came into main by a merge (its tip in main, off main's own first-parent
     // line): a design-change planner that wrote into another plan's file and merged through it.
     // A fresh planner's branch sits on a first-parent commit of main, so it still shows.
     const tip = git(['rev-parse', b]);
-    if (main && tip && git(['merge-base', '--is-ancestor', tip, main]) !== null && !mainLog().some((c) => c.sha === tip)) return null;
+    if (main && tip && git(['merge-base', '--is-ancestor', tip, main]) !== null && !mainLog().some((c) => c.sha === tip) && !reReviewing(feature)) return null;
     const wt = path.join(mainRoot, '.worktrees', by);
     const planFile = path.join(wt, projectRel, 'log', `${by}.jsonl`);
     const graph = readText(planFile) ?? git(['show', `${b}:${projectRel}/log/${by}.jsonl`]) ?? '';
@@ -7435,10 +7436,10 @@ function cmdValidate() {
     const own = [...ts.values()].filter((t) => t.feature === fid);
     if (!own.length || own.some(isActive)) {
       const sink = onPlanBranch() && !flags.strict ? warnings : errors;
-      const reviews = featureReviews(fid);
-      const designSlug = f.design ? path.basename(f.design, '.md') : null;
-      const designReviews = designSlug ? reviewRecordsIn(WORKTREE, `reviews/${designSlug}`) : [];
-      for (const r of [...reviews, ...designReviews]) {
+      // each stage from its own folder (planRecords): a feature named as its design shares one
+      const { graph: reviews, design: designReviews, slug: designSlug } = planRecords(fid, f.design);
+      // every record in either folder, whatever its stage, has its reviewer and a full SHA
+      for (const r of [...new Set([`reviews/${fid}`, ...(designSlug ? [`reviews/${designSlug}`] : [])])].flatMap((d) => reviewRecordsIn(WORKTREE, d))) {
         if (r.verdict && !r.reviewer) errors.push(`feature ${fid}: review ${r.file} has no "- Reviewer:" line`);
         if (r.verdict && !r.shaValid) errors.push(`feature ${fid}: review ${r.file} needs the full 40-character SHA`);
       }
@@ -7448,10 +7449,47 @@ function cmdValidate() {
       const landed = mainRef() && git(['rev-parse', '--verify', '--quiet', `${mainRef()}:${projectRel}/log/plan-${fid}.jsonl`]) !== null;
       const head = flags.strict && commonDir && (!landed || fid === planFeature) ? resolveCommit('HEAD') : null;
       const holds = (r) => !head || verdictHolds(r.sha, head, `${projectRel}/reviews/`);
+      // A ruling at the pass cap (capRulingGap): the plan being checked names it (merge --plan
+      // --ruling), a landed one by the latest act that merged it (an older plan's ruling never
+      // carries over a re-plan). A landed ruling the owner corrected is the high
+      // plan-ruling-corrected finding and the supervisor's re-review move, so main's validate only
+      // warns: an error would refuse every later plan merge in the fleet.
+      const ruling = fid === planFeature && flags.strict ? (flagStr('ruling') ?? null) : landed ? (latestPlanAct(fid)?.ruling ?? null) : null;
+      const rulingSink = !(fid === planFeature && flags.strict) && ruling && correctionOf(logGet(ruling) ?? { updates: [] }) ? warnings : sink;
+      const gapOf = (all, stage, dir) => (latestPerTrack(all, stage).some((r) => r.verdict !== 'APPROVE') ? capRulingGap(ruling, fid, all, stage, dir, head, sink === warnings) : COVERS);
+      // check-pr --cap-warn (a forge's bare check): where only a ruling is wanting, a warning, and a
+      // plan this PR changes no file of (its plan log, its graph or design records) is not judged at
+      // the cap (one landed under a ruling the log doesn't hold yet); merge --plan never passes it,
+      // so merge stays the wall
+      const bareOther = flags['cap-warn'] === true && fid !== planFeature && !planChanged(fid, designSlug);
+      // merge --plan --rule before it writes the ruling (validate --rule-draft): the plan it rules on
+      // passes where only that ruling is wanting, every other check as it is; merge then writes the
+      // ruling and runs validate again with it
+      const drafted = (gap) => flags['rule-draft'] === true && fid === planFeature && gap.hint;
+      const gapSink = (gap) => ((flags['cap-warn'] === true && (gap.hint || bareOther)) || drafted(gap) ? warnings : rulingSink);
+      // an Owner row in any record of its tracks bars the landing, any verdict at any pass, until the
+      // owner answers it (ownerRowsOf, quality.md §3); on the plan branch the words are the planner's
+      const owners = !landed || fid === planFeature ? ownerRowsOf(fid, [...reviews, ...designReviews]) : [];
+      // a record of the open plan the kit can't read (capRoute's unreadable: a severity outside its
+      // findings table, a Severity cell it can't read) is refused outright, any pass, any verdict,
+      // the planner's validate too: what it decides can't be known (quality.md §3). Judged for each
+      // record the plan adds or changes: one on main as it is is history (unreadableOf,
+      // recordOnMain), a landed plan's past passes among them; a landed plan another PR doesn't
+      // re-plan isn't read at all (the guard spares main's validate a read of every record).
+      if (!landed || fid === planFeature) for (const u of unreadableOf(fid, [...reviews, ...designReviews])) errors.push(`feature ${fid}: review ${u.why}`);
+      const ownerOf = (stage) => owners.find((x) => x.r.stage === stage);
+      const forPlanner = sink === warnings;
+      // a Critical row in a track's latest record bars it too, whatever its Verdict line says
+      const critOf = (stage) => (!landed || fid === planFeature ? approveOverCritical([...reviews, ...designReviews], [stage]) : null);
+      const critWhy = ({ r, ids }) => `${r.file} says APPROVE over a Critical row (${ids.join(', ')}): a Critical means CHANGES, whatever the Verdict line says (quality.md §3); the way on: have it fixed, then another pass`;
+      const ownerAdd = (stage, gap) => (ownerOf(stage) && !gap.why.includes(' has an Owner row ') ? `; ${ownerBarWhy(fid, ownerOf(stage), f, forPlanner)}` : '');
       const lg = latestPerTrack(reviews, 'graph');
+      const lgGap = gapOf([...reviews, ...designReviews], 'graph', `reviews/${fid}`);
       if (!lg.length) sink.push(`feature ${fid}: no graph review in project/reviews/${fid}/graph-<n>.md`);
-      else if (lg.some((r) => r.verdict !== 'APPROVE')) sink.push(`feature ${fid}: the latest graph review is not APPROVE`);
-      else for (const r of lg.filter((x) => !holds(x))) errors.push(`feature ${fid}: graph review ${r.file} is at ${(r.sha ?? '').slice(0, 12)}, which does not hold at HEAD (something other than review records changed since); review again`);
+      else if (!lgGap.ok) gapSink(lgGap).push(`feature ${fid}: the latest graph review is not APPROVE${lgGap.why}${ownerAdd('graph', lgGap)}`);
+      else if (ownerOf('graph')) gapSink({ hint: false }).push(`feature ${fid}: the graph review ${ownerBarWhy(fid, ownerOf('graph'), f, forPlanner)}`);
+      else if (critOf('graph')) sink.push(`feature ${fid}: the graph review ${critWhy(critOf('graph'))}`);
+      else for (const r of lg.filter((x) => x.verdict === 'APPROVE' && !holds(x))) errors.push(`feature ${fid}: graph review ${r.file} is at ${(r.sha ?? '').slice(0, 12)}, which does not hold at HEAD (something other than review records changed since); review again`);
       if (!f.design) errors.push(`feature ${fid} names no design (project/designs/<slug>.md)`);
       else if (!projectFileText(f.design.replace(/^project\//, ''))) errors.push(`feature ${fid}: design ${f.design} does not exist`);
       else {
@@ -7459,9 +7497,12 @@ function cmdValidate() {
         const dt = landed ? null : tldrGap(projectFileText(f.design.replace(/^project\//, '')));
         if (dt) sink.push(`feature ${fid}: design ${f.design} ${dt} (quality.md §6)`);
         const ld = latestPerTrack(designReviews, 'design');
+        const ldGap = gapOf([...reviews, ...designReviews], 'design', `reviews/${designSlug}`);
         if (!ld.length) sink.push(`feature ${fid}: design ${f.design} has no review in project/reviews/${designSlug}/design-<n>.md`);
-        else if (ld.some((r) => r.verdict !== 'APPROVE')) sink.push(`feature ${fid}: the latest design review is not APPROVE`);
-        else for (const r of ld.filter((x) => !holds(x))) errors.push(`feature ${fid}: design review ${r.file} is at ${(r.sha ?? '').slice(0, 12)}, which does not hold at HEAD; review again`);
+        else if (!ldGap.ok) gapSink(ldGap).push(`feature ${fid}: the latest design review is not APPROVE${ldGap.why}${ownerAdd('design', ldGap)}`);
+        else if (ownerOf('design')) gapSink({ hint: false }).push(`feature ${fid}: the design review ${ownerBarWhy(fid, ownerOf('design'), f, forPlanner)}`);
+        else if (critOf('design')) sink.push(`feature ${fid}: the design review ${critWhy(critOf('design'))}`);
+        else for (const r of ld.filter((x) => x.verdict === 'APPROVE' && !holds(x))) errors.push(`feature ${fid}: design review ${r.file} is at ${(r.sha ?? '').slice(0, 12)}, which does not hold at HEAD; review again`);
       }
       if (!(f.goals ?? []).length) errors.push(`feature ${fid} names no goal`);
       for (const g of f.goals ?? []) {
@@ -8469,6 +8510,8 @@ function cmdStatus() {
     out(`${'chore'.padEnd(18)} ${m.subject.slice('chore:'.length)}  ${m.title}  goal ${m.chore?.goal ?? 'upkeep'}`);
     out(`${''.padEnd(18)}   next: ${moveLine(m)}`);
   }
+  // a landed plan whose ruling the owner corrected, and its re-review move (quality.md §3)
+  for (const x of correctedRulings()) { const m = nextMoves().find((y) => y.subject === `record:${x.act}`); out(`${'plan'.padEnd(18)} plan-${x.feature}  landed under ruling ${x.ruling}, which the owner corrected${m ? `; next: ${moveLine(m)}` : ''}`); }
   // the owner's floor (kit-618): status only looks, so it releases no floor, though ownerLineOpen
   // still clears both marks from a pane whose agent exited to a shell (spec, Readers that only look)
   const pane = markedPane(runDir);
@@ -8872,8 +8915,13 @@ const tableCells = (row) => row.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, 
 // "Verdict: APPROVE|CHANGES <full sha>"; findings are table rows whose id is a capital prefix and a
 // number (F1, R2, CR3) under a header with a Disposition column.
 function parseReview(file, text) {
+  // a line ends at LF, CR or CRLF, as markdown reads it: a record saved with CRLF reads alike
+  text = String(text).replace(/\r\n?/g, '\n');
   const m = file.match(/^([a-z]+)-(\d+)([a-z]?)\.md$/);
   const verdict = [...text.matchAll(/^Verdict:[ \t]*(APPROVE|CHANGES)[ \t]+(\S+)[ \t]*$/gm)].pop();
+  // the verdict word and sha at a Verdict line's start, whatever follows them: an earlier pass's
+  // review is read by them alone (rulingBar), though the line isn't one the kit reads as a verdict
+  const said = [...text.matchAll(/^Verdict:[ \t]*(APPROVE|CHANGES)[ \t]+([0-9a-f]{7,40})\b/gm)].pop();
   const reviewerRaw = text.match(/^-[ \t]*Reviewer:[ \t]*(.*)$/m)?.[1]?.trim() ?? '';
   // A records-in-home ticket's final review names the home commit of the records it reviewed too.
   // the last such line counts, as the last verdict line does
@@ -8909,10 +8957,11 @@ function parseReview(file, text) {
     const disposition = dispIdx < 0 ? '' : cells.length > width ? (cells.slice(dispIdx).find((c) => c) ?? '') : (cells[dispIdx] ?? '');
     if (FINDING_ID.test(cells[0] ?? '')) findings.push({ id: cells[0], severity: cells[sevIdx] ?? '', disposition, category: findIdx < 0 ? 'none' : category(cells[findIdx]), ...(ruleIdx > 0 && cells[ruleIdx] ? { rule: cells[ruleIdx] } : {}), ...(width && cells.length !== width ? { cells: cells.length, width } : {}) });
   }
-  return {
+  const rec = {
     file, stage: m ? m[1] : file.replace(/\.md$/, ''), pass: m ? Number(m[2]) : 0, variant: m ? m[3] : '',
     verdict: verdict ? verdict[1] : null, sha: verdict ? verdict[2] : null, shaValid: verdict ? /^[0-9a-f]{40}$/.test(verdict[2]) : false,
     reviewer: reviewerRaw && !reviewerRaw.startsWith('<') ? reviewerRaw : null, findings, doors, doorPicks,
+    said: said ? { verdict: said[1], sha: said[2] } : null,
     records: recordsRaw && /^[0-9a-f]{40}$/.test(recordsRaw) ? recordsRaw : null,
     proofCites, proofCitesBad: citeLines.length - proofCites.length,
     // a date after now is author-asserted and would sit in last_7d forever: undated
@@ -8920,6 +8969,10 @@ function parseReview(file, text) {
     // a fast task that had to be redone on strong (worker.md §3): "- Model miss: fast"
     model_miss: /^-[ \t]*Model miss:[ \t]*fast\b/im.test(text),
   };
+  // its text, for the findings table of a pass-3+ design or graph review under a ruling, read only
+  // there (recordBar, capTable): not enumerable, so no copy or JSON of a record carries it
+  Object.defineProperty(rec, 'text', { value: text });
+  return rec;
 }
 const reviewRecordsIn = (src, relDir) => srcList(src, relDir).filter((f) => f.endsWith('.md')).map((f) => parseReview(f, srcRead(src, `${relDir}/${f}`) ?? ''));
 // A ticket's review records, from its own repo: a sibling's WORKTREE reads that repo's main.
@@ -8949,6 +9002,586 @@ function latestPerTrack(records, stage) {
   const latest = new Map();
   for (const r of records.filter((x) => x.stage === stage)) { const p = latest.get(r.variant); if (!p || r.pass > p.pass) latest.set(r.variant, r); }
   return [...latest.values()];
+}
+// The supervisor's ruling at the pass cap (quality.md §3, Passes): a design or graph review still
+// at CHANGES after pass 3 goes to the supervisor, and an approve-feature-plan decision on exactly one
+// plan stands in for its APPROVE only when rulingBar finds nothing in that record (a real pass 3 or
+// later, above the floor of any correction, its findings table read whole with no Critical or Owner
+// row), the decision names the record's file and each of its Important findings (DC1-DC8 names a
+// run), and a commit it names holds at the head and has that record (so a pass written after that
+// commit, which may reuse its ids, is never ruled on unseen; a rewrite since already voids the
+// commit). Of the record the kit reads only its findings table (capTable), never its prose: the
+// supervisor reads the record before it rules. The commit is the supervisor's claim that the fixes
+// are there; nothing here reads the fixes, and nothing here reads a git date. all: the plan's graph
+// records (from its feature's folder) and design records (from its design's), each stage from its
+// own folder alone; dir: this stage's, under project/. A landed plan (head null) is history: its
+// records may have been squashed, rebased or filled in on main since, so the merge act's ruling is
+// trusted then and only its correction read.
+// the plans an approve-feature-plan decision names (plan-<fid>), its scope and refs; [] for anything else
+const rulingPlans = (d) => (d?.type === 'decision' && d.class === 'approve-feature-plan' ? [...new Set([d.scope, ...(d.refs ?? [])].filter((r) => /^plan-./.test(String(r))))] : []);
+// why a decision is not a ruling on plan-<fid> alone, or null
+const rulingPlanGap = (d, id, fid) => (d?.type !== 'decision' || d.class !== 'approve-feature-plan' ? `${id} is not the supervisor's approve-feature-plan decision` : rulingPlans(d).join() !== `plan-${fid}` ? `${id} is not a ruling on plan-${fid} alone (its scope or refs name exactly that plan)` : null);
+// A plan's review records at src: its graph records from reviews/<fid> and its design records from
+// its design's folder, each stage from its own folder alone (a feature named as its design, or a
+// design several features share, never mixes them). design: the feature's design path.
+function planRecords(fid, design, src = WORKTREE) {
+  const slug = design ? path.basename(design, '.md') : null;
+  return { slug, graph: reviewRecordsIn(src, `reviews/${fid}`).filter((r) => r.stage === 'graph'), design: slug ? reviewRecordsIn(src, `reviews/${slug}`).filter((r) => r.stage === 'design') : [] };
+}
+// Whether this checkout's branch changes plan-<fid>'s files since main: its plan log, its graph
+// records, or its design's records (slug); true with no main to diff against.
+let planChangedFiles;
+function planChanged(fid, slug) {
+  if (planChangedFiles === undefined) {
+    const base = mainRef() ? git(['merge-base', mainRef(), 'HEAD']) : null;
+    planChangedFiles = base ? changedFiles(base, 'HEAD') : null;
+  }
+  if (!planChangedFiles) return true;
+  const dirs = [`reviews/${fid}/`, ...(slug ? [`reviews/${slug}/`] : [])].map((d) => `${projectRel}/${d}`);
+  return planChangedFiles.some((f) => f === `${projectRel}/log/plan-${fid}.jsonl` || dirs.some((d) => f.startsWith(d)));
+}
+// The highest pass number of plan-<fid>'s graph records and its design's design records anywhere
+// now: this checkout, main, and the plan branch's tip (local and origin). The owner's correction of
+// a ruling on that plan records it (corrected.floor, cmdCorrect), so a later ruling counts passes
+// by number alone.
+function planPassFloor(fid) {
+  const passes = (names, stage) => names.map((n) => String(n).match(new RegExp(`^${stage}-(\\d+)[a-z]?\\.md$`))).filter(Boolean).map((m) => Number(m[1]));
+  const here = features().get(fid)?.design;
+  const own = here ? [path.basename(here, '.md')] : [];
+  let top = 0;
+  const take = (list, slugs) => { top = Math.max(top, ...passes(list(fid), 'graph'), ...slugs.flatMap((s) => passes(list(s), 'design'))); };
+  take((d) => srcList(WORKTREE, `reviews/${d}`), own);
+  for (const ref of [mainRef(), `refs/heads/plan/${fid}`, `refs/remotes/origin/plan/${fid}`]) {
+    if (!ref || git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]) === null) continue;
+    const named = planFeatureAt(fid, ref).designs.map((d) => path.basename(d, '.md'));
+    take((d) => (git(['ls-tree', '--name-only', `${ref}:${projectRel}/reviews/${d}`]) ?? '').split('\n'), [...new Set([...own, ...named])]);
+  }
+  return top;
+}
+// The pass a new ruling's three passes must all be above once the owner corrected a ruling on
+// plan-<fid>, or null with no correction: per correction, the floor it recorded (or, logged without
+// one, the highest pass present now, which no later pass gets above: that plan lands on APPROVE),
+// and never below the passes the corrected ruling named.
+function rulingFloor(fid, all) {
+  const corrected = logObjects('decision').filter((x) => rulingPlans(x).includes(`plan-${fid}`) && correctionOf(x));
+  if (!corrected.length) return null;
+  const ruled = (x) => Math.max(0, ...[...String(x.what ?? '').matchAll(/\b(?:design|graph)-(\d+)[a-z]?\.md\b/g)].map((m) => Number(m[1])));
+  return Math.max(...corrected.map((x) => { const f = correctionOf(x).floor; return Math.max(ruled(x), ...(Number.isInteger(f) ? [f] : all.map((r) => r.pass))); }));
+}
+/* plan-cap-table start */
+// The findings table of a design or graph review (quality.md §3, Ruling at the cap): the one part of
+// the record the kit reads for a ruling, as an allowlist over its cells, fail-closed. A table starts
+// at a line led by | or at any line with an unescaped | over a delimiter row (--- | ---); its first
+// row is its header, and a header with a Disposition column starts a findings table. Every line under
+// it with an unescaped | is a row, as GitHub renders it (with or without a leading |), up to a blank
+// line or a line that starts another block (a heading, a list, a quote, a fence, a rule); a line with
+// no | there (the Verdict line under the table, a note) is a one-cell row with no severity, read only
+// when it is a lone id. A
+// row's first cell is a finding id (FINDING_ID), its Severity cell, with only *, _ and backticks
+// stripped, exactly one of CAP_SEVERITIES in ASCII letters, any case. Anything else is malformed and
+// named by its line: no findings table, a findings table with no Severity column or two, a Severity
+// table with no Disposition column, a row with no id, a severity outside the five (a look-alike
+// letter, a link, a tag, an entity, a second word), a finding id outside a findings table (another
+// table, a quote, a list item, a line of prose with a |), a table in a list item, an indented row
+// under a table, an HTML <table> outside a code span. What GitHub hides or shows as code (a fenced
+// block, an HTML comment block, indented code) is no table, and ends one.
+// Fail-closed past all that (unread): the kit never chases how GitHub might render a line. A line it
+// didn't place in the findings table (its header or a row it read) that still holds a
+// severity a ruling turns on (Critical, Important or Owner) as a cell or a |-separated token, HTML
+// tags and markdown stripped, and a Severity cell in the table it can't read exactly, make the record
+// unreadable: whatever GitHub shows there, the kit can't say what it decides.
+// { rows: [{ id, severity, line, text, cites }], bad: [what…], unread: [what…] }, severity lower
+// case; text: the row's finding (its Finding cell, else its cells but the id, severity and
+// disposition), cites: the q-… ids its line names.
+const CAP_SEVERITIES = ['critical', 'important', 'minor', 'suggestion', 'owner'];
+// the allowed word for another scale's severity, named in its slip
+const CAP_INSTEAD = { major: 'Critical or Important', high: 'Critical or Important', blocker: 'Critical', medium: 'Minor or Suggestion', low: 'Minor or Suggestion', nit: 'Minor or Suggestion', nitpick: 'Minor or Suggestion' };
+function capTable(text) {
+  const rows = [];
+  const bad = [];
+  const unread = [];
+  // the lines the reader placed in a findings table: its header and the rows it read; and where each
+  // other line is, to name it when it holds a severity (EY3)
+  const placed = new Set();
+  const where = new Map();
+  // the lines of a table with no Severity column (a doors or values table: its Owner cell is no
+  // severity), never scanned, but a row led by a finding id (scanned with its code spans: keep)
+  const quiet = new Set();
+  const keep = new Set();
+  const lines = String(text).split(/\r\n?|\n/);
+  const pipe = (l) => /(?<!\\)\|/.test(l);
+  const delim = (l) => pipe(l ?? '') && /^[ \t]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/.test(l);
+  // a line that starts another block, which ends a table (GitHub's tables, GFM 0.29 §4.10)
+  const block = (l) => /^ {0,3}(#{1,6}([ \t]|$)|>|[-*+][ \t]|\d{1,9}[.)][ \t]|```|~~~|<|(-[ \t]*){3,}$|(\*[ \t]*){3,}$|(_[ \t]*){3,}$)/.test(l);
+  const plain = (c) => String(c ?? '').replace(/[*_`]/g, '').trim();
+  let tables = 0;
+  let heads = 0;
+  const outside = (n, id) => bad.push(`line ${n} has finding ${id} outside a findings table (a header row with Severity and Disposition columns)`);
+  // the table the line is in: null outside one, else { sev, disp } (column indexes, -1: none)
+  let at = null;
+  // hidden from GitHub's reader: a fenced block ({ ch, len } of its fence) and an HTML comment
+  let fence = null;
+  let comment = false;
+  lines.forEach((line, i) => {
+    const n = i + 1;
+    // what GitHub shows as code or hides is no table, and ends one: a fenced block, an HTML comment
+    // block, indented code (where a table is open, an indented line with a | might still be its
+    // row to GitHub: a slip)
+    if (fence) { where.set(n, 'in a fenced block'); if (new RegExp(`^ {0,3}${fence.ch === '`' ? '`' : '~'}{${fence.len},}[ \\t]*$`).test(line)) fence = null; return; }
+    if (comment) { where.set(n, 'in an HTML comment'); if (line.includes('-->')) comment = false; return; }
+    const f = line.match(/^ {0,3}(`{3,}(?!.*`)|~{3,})/);
+    if (f) { where.set(n, 'in a fenced block'); at = null; fence = { ch: f[1][0], len: f[1].length }; return; }
+    if (/^ {0,3}<!--/.test(line)) { where.set(n, 'in an HTML comment'); at = null; comment = !line.slice(line.indexOf('<!--') + 4).includes('-->'); return; }
+    if (/<table\b/i.test(line.replace(/`[^`]*`/g, ''))) bad.push(`line ${n} has an HTML <table>, which the kit doesn't read: write the findings as a markdown table`);
+    if (!line.trim()) { at = null; return; }
+    if (/^( {4}|[ ]{0,3}\t)/.test(line)) {
+      where.set(n, 'in indented code (a table indented in a list item, to GitHub)');
+      if (at && pipe(line)) bad.push(`line ${n} is an indented table row, which the kit doesn't read: start it at the line's start`);
+      at = null;
+      return;
+    }
+    if (/^[ \t]*>/.test(line)) {
+      where.set(n, 'in a blockquote');
+      at = null;
+      if (pipe(line)) bad.push(`line ${n} is a table row in a blockquote, which the kit doesn't read`);
+      return;
+    }
+    // a table in a list item (- | Id | Severity |…, 1. …): its marker is no cell, and the kit reads
+    // no such table: a header there slips, and so does a finding id leading a row there
+    const item = line.match(/^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+(.*)$/);
+    if (item) where.set(n, 'in a list item');
+    if (item && pipe(item[1])) {
+      at = null;
+      const cells = tableCells(item[1]);
+      if (cells.some((c) => ['severity', 'disposition'].includes(plain(c).toLowerCase()))) bad.push(`line ${n} starts a table in a list item, which the kit doesn't read: write the findings table at a line's start`);
+      else if (FINDING_ID.test(plain(cells[0]))) outside(n, plain(cells[0]));
+      return;
+    }
+    if (at && block(line)) at = null;
+    if (!at && pipe(line) && (line.trim().startsWith('|') || delim(lines[i + 1]))) {
+      // a table's first row is its header
+      where.set(n, 'in another table');
+      const head = tableCells(line).map((c) => plain(c).toLowerCase());
+      at = { sev: head.indexOf('severity'), disp: head.indexOf('disposition'), finding: head.indexOf('finding') };
+      // a findings table: a Severity column (a Disposition column missing is a slip, below)
+      if (at.disp >= 0 || at.sev >= 0) tables++;
+      if (at.sev >= 0 && head.filter((c) => c === 'severity').length === 1) placed.add(n);
+      if (at.sev < 0 && at.disp < 0) quiet.add(n);
+      if (head.filter((c) => c === 'severity').length > 1) { heads++; bad.push(`line ${n} starts a table with two Severity columns: keep one`); }
+      if (at.disp >= 0 && at.sev < 0) { heads++; bad.push(`line ${n} starts a findings table (it has a Disposition column) with no Severity column: add one`); }
+      if (at.disp < 0 && at.sev >= 0) { heads++; bad.push(`line ${n} starts a findings table with no Disposition column: add one`); }
+      // a lone row, read as a header (| GC9 | Owner |): its finding id is outside a findings table
+      const first = plain(tableCells(line)[0]);
+      if (at.sev < 0 && FINDING_ID.test(first)) { outside(n, first); quiet.delete(n); keep.add(n); }
+      return;
+    }
+    if (at && delim(line)) return;
+    // a line with no unescaped | in a table is a row of one cell to GitHub: it has no Severity cell,
+    // so it can say no severity, and only a lone finding id there is a row the kit reads (and slips)
+    if (at && !pipe(line) && !FINDING_ID.test(plain(line))) return;
+    const cells = pipe(line) ? tableCells(line) : [line.trim()];
+    const id = plain(cells[0]);
+    if (at) where.set(n, at.sev < 0 ? 'in a table with no Severity column' : 'in a findings-table row the kit couldn\'t read');
+    // a findings table with no Severity column (its header slipped): its rows are scanned whole
+    if (at && at.sev < 0 && at.disp >= 0) { keep.add(n); return; }
+    if (!at || at.sev < 0) {
+      if (pipe(line) && FINDING_ID.test(id)) { outside(n, id); keep.add(n); } else if (at) quiet.add(n);
+      return;
+    }
+    if (!FINDING_ID.test(id)) { bad.push(`line ${n}'s row ${JSON.stringify(cells[0])} has no finding id (a capital prefix and a number: GC1, F4-1)`); return; }
+    const word = plain(cells[at.sev]);
+    if (!/^[A-Za-z]+$/.test(word) || !CAP_SEVERITIES.includes(word.toLowerCase())) {
+      const instead = /^[A-Za-z]+$/.test(word) ? CAP_INSTEAD[word.toLowerCase()] : null;
+      // named once: its row is read, as unreadable
+      placed.add(n);
+      unread.push(`line ${n}'s ${id} has the severity ${JSON.stringify(cells[at.sev] ?? '')}, which is none of Critical, Important, Minor, Suggestion or Owner${instead ? `: write ${instead}` : ''}`);
+      return;
+    }
+    placed.add(n);
+    const skip = new Set([0, at.sev, at.disp].filter((k) => k >= 0));
+    const finding = at.finding >= 0 ? cells[at.finding] ?? '' : cells.filter((c, k) => !skip.has(k)).join(' | ');
+    // a row cites a question in its Finding alone: never in its Disposition, which its author fills
+    rows.push({ id, severity: word.toLowerCase(), line: n, text: finding, cites: [...String(finding).matchAll(/\bq-\d{8}-\d{9}-[a-z0-9]+(?:-[a-z0-9]+)*/g)].map((m) => m[0]) });
+  });
+  // every line the reader didn't place, fenced, commented, indented, quoted, listed or prose alike
+  lines.forEach((line, i) => {
+    if (placed.has(i + 1) || quiet.has(i + 1)) return;
+    const word = capSeverityToken(line, keep.has(i + 1));
+    if (word) unread.push(`line ${i + 1} has ${JSON.stringify(word)} outside the findings table (${where.get(i + 1) ?? 'on a line of its own'})`);
+  });
+  if (!tables && !heads) bad.unshift('has no findings table (a header row with Severity and Disposition columns)');
+  return { rows, bad, unread };
+}
+// The severity a ruling turns on (Critical, Important, Owner) that a line outside the findings table
+// holds, or null. Folded first: entities decoded, NFKD, format and combining marks (zero-width
+// characters, joiners, variation selectors, U+034F) dropped, Cyrillic, Greek and other look-alike
+// letters mapped to Latin; HTML tags are cell edges, markdown stripped. A line with cells (a | or a
+// tag): any cell whose first word is one (Owner (one-way door), Critical - data loss), but a count
+// row (| Critical | 2 |). A line with none: only one that is the word alone, not a heading (## Critical).
+const CAP_RULING_WORDS = ['critical', 'important', 'owner'];
+const CAP_LOOKALIKE = Object.fromEntries([...'аaвbеeкkмmнhоoрpсcтtуyхxіiјjѕsԁdһhӏlԛqԝwгrАAВBЕEКKМMНHОOРPСCТTХXІIЈJЅSҮYԚQԜWΑAΒBΕEΖZΗHΙIΚKΜMΝNΟOΡPΤTΥYΧXαaεeιiκkνvοoρpτtυuϲcϹCɩiɑaıiᴏoᴄcʀrɪiⲞOⲟoꓳOꓚCօoոnᏟCᎡRᎥiᏔWᎷMᏚSᎬEᏃZᎪAᎢT'].reduce((pairs, c, i, all) => (i % 2 ? pairs : [...pairs, [c, all[i + 1]]]), []));
+function capSeverityToken(line, code = false) {
+  const raw = String(line);
+  // a <summary> line is a disclosure's caption, never a cell
+  if (/<summary\b/i.test(raw)) return null;
+  const t = (code ? raw : raw.replace(/(`+)(?!`)[^]*?\1(?!`)/g, ' '))
+    .replace(/&shy;/gi, '')
+    .replace(/&#x([0-9a-f]{1,6});?/gi, (_, h) => String.fromCodePoint(Math.min(parseInt(h, 16), 0x10ffff)))
+    .replace(/&#(\d{1,7});?/g, (_, d) => String.fromCodePoint(Math.min(Number(d), 0x10ffff)))
+    .replace(/&(nbsp|amp|lt|gt|quot|apos|vert|verbar);/gi, ' ')
+    .normalize('NFKD')
+    .replace(/[\p{Cf}\p{Mn}\u034f\ufe00-\ufe0f]/gu, '')
+    .replace(/./gu, (c) => CAP_LOOKALIKE[c] ?? c)
+    .replace(/<[^>]*>/g, '|')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/[*_`~\\]/g, '');
+  const cells = t.split('|');
+  if (cells.length === 1 && /^\s{0,3}#{1,6}\s/.test(t)) return null;
+  const first = (cell) => {
+    const w = cell.replace(/^[\s>]*(?:(?:[-+]|\d{1,9}[.)])\s+)?#*/, '').replace(/^[\s:.,;!?()[\]"'-]+/, '').toLowerCase();
+    return { all: w.replace(/[\s:.,;!?()[\]"']+$/g, ''), word: (w.match(/^[a-z0-9]+/)?.[0] ?? '').replace(/0/g, 'o').replace(/1/g, 'l') };
+  };
+  for (const [k, cell] of cells.entries()) {
+    const { all, word } = first(cell);
+    if (cells.length === 1) { if (CAP_RULING_WORDS.includes(all.replace(/0/g, 'o').replace(/1/g, 'l'))) return all; continue; }
+    if (!CAP_RULING_WORDS.includes(word)) continue;
+    // a count row: the severity, then numbers alone
+    if (cells.filter((c, j) => j !== k && c.trim()).every((c) => /^\s*\d+%?\s*$/.test(c)) && cells.some((c, j) => j !== k && c.trim())) continue;
+    return word;
+  }
+  return null;
+}
+// A record's route at the cap, from its findings table alone (quality.md §3): 'unreadable' on any
+// line or cell the reader couldn't place (capTable's unread: no ruling, no landing, at any pass);
+// Critical row (the supervisor's, never the owner's); 'slip' on a malformed table (another pass in
+// the format: a cell the kit can't read might be a Critical); 'owner' on any Owner row, the matters
+// only the owner settles (ids: their finding ids); null when a ruling may stand.
+const CAP_REWRITE = "rewrite the findings as the template's top-level table (quality.md §3): one markdown table at a line's start, its header Id | Severity | … | Disposition, a row per finding, each severity Critical, Important, Minor, Suggestion or Owner, and no severity anywhere else";
+function capRoute(file, text) {
+  const t = capTable(text);
+  if (t.unread.length) return { kind: 'unreadable', why: `${file} is unreadable: ${t.unread.slice(0, 3).join('; ')}${t.unread.length > 3 ? `; and ${t.unread.length - 3} more` : ''}; ${CAP_REWRITE}` };
+  const of = (sev) => t.rows.filter((r) => r.severity === sev).map((r) => r.id);
+  if (of('critical').length) return { kind: 'blocked', ids: of('critical'), why: `${file} has a Critical row (${of('critical').join(', ')})` };
+  if (t.bad.length) return { kind: 'slip', why: `${file} ${t.bad.slice(0, 3).join('; ')}${t.bad.length > 3 ? `; and ${t.bad.length - 3} more` : ''}` };
+  if (of('owner').length) return { kind: 'owner', ids: of('owner'), why: `${file} has an Owner row (${of('owner').join(', ')}), a matter only the owner settles` };
+  return null;
+}
+/* plan-cap-table end */
+// A record's own refusal of a ruling, or null: capRoute on its text.
+const recordBar = (r) => capRoute(r.file, r.text ?? '');
+// The way on past a record's refusal, as the engine takes it. A slip of format: another pass whose
+// record follows quality.md §3, on which a ruling can land. A Critical: the supervisor's, as
+// blocked (§3, Passes): fixed, then another pass. The owner's matter: an owner-decision
+// question, classless (approve-feature-plan is the supervisor's own class, so ask refuses it there,
+// and its answer approves nothing at merge: it is what the plan is revised to), on the feature's goal,
+// then the plan revised to the answer and a further pass. The command carries nothing the record
+// wrote but its path and its Owner rows' finding ids, each a strict name.
+const SAFE = /^[A-Za-z0-9_-]+$/;
+// One Owner row's key (quality.md §3, The owner): its plan, its record's track and path, its finding
+// id and a short hash of its finding text (q-… citations and markup aside). The owner's question for
+// the row stores it (ask --owner-row), so one question is one row: an answer to it settles that row,
+// a row carried forward cites it, and another row's question is never refused as a near-copy of it.
+const KIT_Q_CITE = /\bq-\d{8}-\d{9}-[a-z0-9]+(?:-[a-z0-9]+)*/g;
+// (a citation's brackets, left empty, a "carried from <id>" note and trailing punctuation aside:
+// "x, carried from G2-4 (q-…)" hashes as "x")
+const ownerRowHash = (text) => crypto.createHash('sha256').update(String(text ?? '').replace(KIT_Q_CITE, ' ').replace(/[,;]?\s*\(?carried (?:forward )?from [A-Z]{1,4}\d+(?:-\d+)?[a-z]?\)?/g, ' ').replace(/[*_`]/g, '').replace(/[([{]\s*[)\]}]/g, ' ').replace(/\s+/g, ' ').trim().replace(/[\s.,;:]+$/, '').toLowerCase()).digest('hex').slice(0, 8);
+const OWNER_ROW_KEY = /^plan-([A-Za-z0-9_-]+):(project\/reviews\/[A-Za-z0-9_-]+\/(design|graph)-\d+([a-z]?)\.md):([A-Z]{1,4}\d+(?:-\d+)?[a-z]?):([0-9a-f]{8})$/;
+const ownerRowKey = (fid, dir, r, row) => ({ plan: `plan-${fid}`, track: `${r.stage}${r.variant ? `-${r.variant}` : ''}`, path: `project/reviews/${dir}/${r.file}`, id: row.id, hash: ownerRowHash(row.text) });
+const ownerKeyText = (k) => `${k.plan}:${k.path}:${k.id}:${k.hash}`;
+// A design record is its design's, which features may share: its row is the same row whichever
+// plan asked about it (its path, id and hash); a graph row is its plan's.
+const designRow = (k) => String(k?.track ?? '').startsWith('design');
+const sameOwnerRow = (a, b) => isObj(a) && isObj(b) && (designRow(a) && designRow(b) ? `${a.path}:${a.id}:${a.hash}` === `${b.path}:${b.id}:${b.hash}` : ownerKeyText(a) === ownerKeyText(b));
+// Whether two keys are on the same track: a graph row's plan and track, a design row's design folder
+const sameRowTrack = (a, b) => a.track === b.track && (designRow(a) ? path.dirname(a.path) === path.dirname(b.path) : a.plan === b.plan);
+// The owner's latest question keyed to a row, a withdrawn one aside, or null.
+const ownerRowQuestion = (key) => questions().filter((x) => x.status !== 'withdrawn' && sameOwnerRow(x.owner_row, key)).pop() ?? null;
+// Whether question q settles an Owner row with this key: the owner's own answer (never a default, a
+// withdrawal, or an answer to words rewritten since) to a question keyed to the same plan and track
+// and to the same finding text (its hash): a row renumbered or carried to a later pass keeps its
+// words, so its citation settles it; another matter citing the question settles nothing.
+const settlesOwnerRow = (q, key) => !!q && q.status === 'answered' && q.answered_by === 'owner' && isObj(q.owner_row) && sameRowTrack(q.owner_row, key) && q.owner_row.hash === key.hash;
+// Whether the owner's answer to q goes ahead with the row as written: the label they picked of the
+// labels the question offered (none that declines, DECLINING_LABEL), their agreement with its
+// recommendation, or words that start with Yes. Anything else (No, Never, Don't, No objection, words
+// the kit can't read as a go-ahead) means revise: the row is settled once a later pass of its track
+// drops it, and while the track's latest record still holds it the plan can't land.
+const ownerGoAhead = (q) => {
+  const label = typeof q?.choice === 'string' ? q.choice : String(q?.answer ?? '').split(' — ')[0];
+  if (DECLINING_LABEL.test(label) || DECLINING_LABEL.test(String(q?.answer ?? ''))) return false;
+  if (q?.matched === true) return true;
+  const offered = [...(q?.choices ?? []).map((c) => c?.label), ...(q?.options ?? [])].filter((l) => typeof l === 'string');
+  if (offered.length) return offered.some((l) => l.trim().toLowerCase() === label.trim().toLowerCase());
+  return /^\s*yes\b/i.test(String(q?.answer ?? ''));
+};
+// The question a row cites by its id (a q-… id in its Finding cell), read as written or, run on into
+// the next word, with its trailing -parts dropped.
+const citedQuestion = (cite) => { const parts = cite.split('-'); for (let n = parts.length; n >= 4; n--) { const q = questions().find((x) => x.id === parts.slice(0, n).join('-')); if (q) return q; } return null; };
+// The question that settles an Owner row, or null: one it cites, or the one keyed to it exactly.
+const ownerRowSettled = (row) => [...row.cites.map(citedQuestion), questions().filter((x) => x.status === 'answered' && sameOwnerRow(x.owner_row, row.key)).pop()].find((q) => settlesOwnerRow(q, row.key)) ?? null;
+// The owner's question for one Owner row (row: its id, text and key, ownerRowsOf), as the supervisor
+// runs it: rulingWayOn gives it in a refusal and the planner's P2 move offers it, the same words. The
+// command carries nothing the record wrote but its path and the row's id, each a strict name, and its
+// key; ask --owner-row reads the row's finding from the record and quotes it to the owner. command is
+// null where a name isn't plain (no key can carry it).
+function ownerAsk(fid, row, feat = features().get(fid)) {
+  const key = ownerKeyText(row.key);
+  if (!OWNER_ROW_KEY.test(key)) return { question: null, command: null, key: row.key };
+  const goal = (feat?.goals ?? []).find((g) => SAFE.test(g));
+  const file = path.basename(row.key.path);
+  // the record linked on the plan branch, by its path there
+  const link = projectRel.split('/').every((p) => SAFE.test(p)) ? ` --links '[{"title":"${file}","ref":"plan/${fid}","path":"${projectRel}/${row.key.path.slice('project/'.length)}"}]'` : '';
+  const question = `plan-${fid}: the Owner row ${row.id} in ${row.key.path} is yours to settle: which way?`;
+  return { question, key: row.key, command: `ask --question "${question}" --owner-row ${key}${goal ? ` --goal ${goal}` : ''}${link} --stake 2 --urgency 2` };
+}
+// feat: the feature as the plan reads it (planFeatureAt); planner: the words are the planner's (its
+// own validate on the plan branch), who hands an owner's matter to the supervisor
+function rulingWayOn(fid, r, bar, feat = features().get(fid), planner = false) {
+  if (bar.kind === 'unreadable') return '';
+  if (bar.kind === 'slip') return '; the way on: another pass whose record follows quality.md §3 (its findings table, each severity Critical, Important, Minor, Suggestion or Owner); a ruling can then land';
+  if (bar.kind === 'blocked') return '; a Critical goes to the supervisor as blocked (quality.md §3), never to a ruling: the way on is to have it fixed, then another pass, on which a ruling can land once nothing in it is Critical';
+  if (planner) return `. The way on: hand it to the supervisor, devteam.mjs send supervisor "…" --kind blocked (naming ${r.file} and ${bar.ids.join(', ')}); it asks the owner, one question per Owner row, and you revise the plan to the answer`;
+  const after = `have the plan revised to it, run a further review pass (a row it carries forward cites the question, q-… in the row), and land the plan on its APPROVE (merge --plan ${fid}), or on a ruling once no Owner row is unsettled`;
+  // each row's own question, once asked: its answer is the way on, not another ask (an answered one
+  // settles the row, ownerRowsOf, so no refusal names it); a defaulted one never settles: ask again
+  const rows = (bar.rows ?? []).map((row) => ({ row, q: ownerRowQuestion(row.key) }));
+  const open = rows.filter((x) => x.q?.status === 'open');
+  const next = rows.filter((x) => !x.q || x.q.status === 'defaulted');
+  const no = rows.map(({ row }) => ({ row, q: ownerRowSettled(row) })).filter((x) => x.q && !ownerGoAhead(x.q));
+  const said = [];
+  if (no.length) said.push(`the owner didn't go ahead with it (${no.map((x) => `${x.q.id} to ${x.row.id}: ${quoteData(capBytes300(x.q.answer ?? ''))}`).join(', ')}): revise the plan to their answer, and run a further pass whose record has no such row`);
+  if (open.length) said.push(`the owner's question${open.length > 1 ? 's' : ''} ${open.map((x) => `${x.q.id} (${x.row.id})`).join(', ')} ${open.length > 1 ? 'are' : 'is'} open: the way on is their answer`);
+  const ask = next.length ? ownerAsk(fid, next[0].row, feat) : null;
+  if (ask?.command) said.push(`ask the owner, one question per Owner row: devteam.mjs ${ask.command} (add --recommendation with what you would do, and --context with what they need beyond the row, which the kit quotes; never --default: only their answer settles it)${next.length > 1 ? `, then the same for ${next.slice(1).map((x) => x.row.id).join(', ')}` : ''}`);
+  else if (ask) said.push(`ask the owner by hand: ${r.file}'s folder or the plan's name isn't a plain name, so the kit can't key the question to the row (rename it)`);
+  if (!open.length && !next.length) return `. The way on: ${said.join('; ')}`;
+  return `. The way on: ${said.join('; ')}; once they answer, the planner's message waits on you: send it the answer, ${after}`;
+}
+// A plan's design and graph records with the folder each is in: the graph records of all (from
+// reviews/<fid>), its design records (from its design's folder), and the design records of every
+// other design its plan log named (a plan that switched design keeps the old one's rows), at src.
+function planRecordSet(fid, all, feat = features().get(fid), src = WORKTREE) {
+  const slugOf = (d) => path.basename(d, '.md');
+  const here = feat?.design ? slugOf(feat.design) : null;
+  const past = [...new Set((feat?.designs ?? planFeatureAt(fid, null).designs).map(slugOf))].filter((s) => s !== here && SAFE.test(s));
+  return [
+    ...all.filter((r) => r.stage === 'graph').map((r) => ({ r, dir: fid })),
+    ...(here ? all.filter((r) => r.stage === 'design').map((r) => ({ r, dir: here })) : []),
+    ...past.flatMap((s) => reviewRecordsIn(src, `reviews/${s}`).filter((r) => r.stage === 'design').map((r) => ({ r, dir: s, past: true }))),
+  ];
+}
+// The Owner rows that bar plan-<fid>'s landing (quality.md §3: an Owner row means CHANGES): each in
+// any design or graph record of the plan (planRecordSet), any verdict at any pass above a
+// correction's floor, until the owner answers its question: one the row cites, or the one keyed to
+// the row (ownerRowSettled). A new row under an answered row's id is a new matter, and a row a later
+// pass renumbers is settled by citing the question. [{ r, ids, rows: [{ id, text, cites, key }] }],
+// the unsettled rows, earliest pass first.
+function ownerRowsOf(fid, all, feat = features().get(fid), src = WORKTREE) {
+  const floor = rulingFloor(fid, all) ?? 0;
+  const set = planRecordSet(fid, all, feat, src);
+  // each track's latest record: a row the owner didn't go ahead with bars it there (ownerGoAhead)
+  const trackOf = ({ r, dir }) => `${dir}:${r.stage}${r.variant ?? ''}`;
+  const top = new Map();
+  for (const x of set) if ((top.get(trackOf(x))?.r.pass ?? -1) < x.r.pass) top.set(trackOf(x), x);
+  // a row the owner didn't go ahead with bars its track's latest record, in the graph and the
+  // current design; a design the plan no longer names is dropped whole
+  const open = (row, x) => { const q = ownerRowSettled(row); return !q || (!ownerGoAhead(q) && !x.past && top.get(trackOf(x)) === x); };
+  return set.filter(({ r }) => r.pass > floor).sort((a, b) => a.r.pass - b.r.pass)
+    .map((x) => ({ r: x.r, past: !!x.past, rows: capTable(x.r.text ?? '').rows.filter((y) => y.severity === 'owner').map((y) => ({ id: y.id, text: y.text, cites: y.cites, key: ownerRowKey(fid, x.dir, x.r, y) })).filter((row) => open(row, x)) }))
+    .filter((x) => x.rows.length).map((x) => ({ ...x, ids: x.rows.map((row) => row.id) }));
+}
+// Whether a record of plan-<fid> (at project/reviews/<dir>/<file>) is that plan's history: the plan
+// had landed at the merge-base of main and src's head (this checkout's HEAD, or src.ref; its plan log
+// there), and the record is there as it is at src. A re-plan of a landed feature adds its own records
+// and never rewrites past reviewers'; an open plan has no history, whatever reached main (a chore or
+// another plan's PR changes no plan's records: checkPr).
+const mainBases = new Map();
+function recordOnMain(fid, dir, r, src = WORKTREE) {
+  const main = mainRef();
+  if (!main || !projectInRepo) return false;
+  const head = src.ref ?? 'HEAD';
+  if (!mainBases.has(head)) mainBases.set(head, git(['merge-base', main, head]));
+  const base = mainBases.get(head);
+  if (!base || !hasPathAt(base, `${projectRel}/log/plan-${fid}.jsonl`)) return false;
+  const was = git(['show', `${base}:${projectRel}/reviews/${dir}/${r.file}`]);
+  return was !== null && was.trimEnd() === String(r.text ?? '').trimEnd();
+}
+// The plan's records the kit can't read (capRoute's unreadable), with their folders: a hard refusal
+// at any pass and verdict while the plan is open (validate, merge --plan, --rule), for each record the
+// plan adds or changes: one on main as it is (recordOnMain, a landed feature's past) is history.
+const unreadableOf = (fid, all, feat = features().get(fid), src = WORKTREE) => planRecordSet(fid, all, feat, src).filter(({ r, dir }) => !recordOnMain(fid, dir, r, src)).map(({ r, dir }) => ({ r, dir, route: recordBar(r) })).filter((x) => x.route?.kind === 'unreadable').map((x) => ({ ...x, why: `project/reviews/${x.dir}/${x.route.why}` }));
+// A track's latest record saying APPROVE over a Critical row, { r, ids }, or undefined.
+const approveOverCritical = (all, stages = ['design', 'graph']) => stages.flatMap((s) => latestPerTrack(all, s)).filter((r) => r.verdict === 'APPROVE').map((r) => ({ r, ids: capTable(r.text ?? '').rows.filter((x) => x.severity === 'critical').map((x) => x.id) })).find((x) => x.ids.length);
+// The refusal for an Owner row in record r (ownerRowsOf), with the way on (rulingWayOn).
+const ownerBarWhy = (fid, { r, ids, rows }, feat = features().get(fid), planner = false) => `${r.file} has an Owner row (${ids.join(', ')}), a matter only the owner settles: an Owner row means CHANGES, whatever its Verdict line says, until the owner answers its question (quality.md §3)${rulingWayOn(fid, r, { kind: 'owner', ids, rows }, feat, planner)}`;
+// Why a ruling can't stand in for a latest record r, whatever the decision says, or null: one
+// predicate for the refusal, the hint and the planner's P2, so none offers a ruling that would be
+// refused. { why, kind, ids }: kind 'record' (no real pass past the cap, or below a correction's
+// floor), else the record's route (capRoute).
+function rulingBarOf(r, fid, all, feat = features().get(fid), planner = false) {
+  const of = (why) => ({ why, kind: 'record' });
+  if (!r.verdict && r.said) return of(`${r.file}'s Verdict line has more on it than "Verdict: ${r.said.verdict} <sha>", so the kit doesn't read it as a verdict; the way on: write that line as quality.md §3 has it, then name a commit after that in the ruling`);
+  if (!r.verdict) return of(`${r.file} has no verdict: an empty or unfinished record is no review, so no ruling stands in for it`);
+  if (r.verdict !== 'CHANGES' || r.pass < 3) return of(`can't stand in for ${r.file}: a ruling counts only on a CHANGES at pass 3 or later`);
+  const mine = all.filter((x) => x.stage === r.stage && x.variant === r.variant);
+  // an earlier pass is a review: its verdict word and sha (text after them aside) and its reviewer
+  const earlier = Array.from({ length: r.pass - 1 }, (_, i) => i + 1);
+  const gaps = earlier.filter((n) => !mine.some((x) => x.pass === n));
+  if (gaps.length) return of(`${r.file} is no pass ${r.pass}: ${r.stage} pass${gaps.length > 1 ? 'es' : ''} ${gaps.join(', ')} of its track ${gaps.length > 1 ? 'have' : 'has'} no record`);
+  for (const n of earlier) {
+    const recs = mine.filter((x) => x.pass === n);
+    if (recs.some((x) => (x.verdict || x.said) && x.reviewer)) continue;
+    const x = recs[0];
+    if (!(x.verdict || x.said)) return of(`${r.file} is no pass ${r.pass}: ${x.file} has no Verdict line the kit reads ("Verdict: APPROVE|CHANGES <sha>" at a line's start); the way on: write that line as quality.md §3 has it (it is a rewrite: the ruling then names a commit after it)`);
+    return of(`${r.file} is no pass ${r.pass}: ${x.file} has no "- Reviewer:" line; the way on: fill it in (a fill-in, so the commit a ruling names keeps holding)`);
+  }
+  // one record per pass of a track: two files for one pass (graph-3.md, graph-03.md) is a slip
+  const twins = mine.filter((x) => x.pass === r.pass);
+  if (twins.length > 1) return { why: `${r.file} is one of ${twins.length} records for ${r.stage} pass ${r.pass} of its track (${twins.map((x) => x.file).join(', ')}): a pass has one record${rulingWayOn(fid, r, { kind: 'slip' })}`, kind: 'slip' };
+  const floor = rulingFloor(fid, all);
+  if (floor !== null && r.pass - 2 <= floor) return of(`the owner corrected a ruling on plan-${fid} when its passes went up to ${floor}: a new ruling needs three passes numbered above that (pass ${floor + 3} or later), and ${r.file} is pass ${r.pass}`);
+  let own = recordBar(r);
+  // an Owner row the owner has answered (ownerRowsOf) bars no more
+  if (own?.kind === 'owner') {
+    const left = ownerRowsOf(fid, all, feat).find((x) => x.r === r);
+    own = left ? { ...own, ids: left.ids, rows: left.rows, why: `${r.file} has an Owner row (${left.ids.join(', ')}), a matter only the owner settles` } : null;
+  }
+  return own ? { ...own, why: `${own.why}${rulingWayOn(fid, r, own, feat, planner)}` } : null;
+}
+const rulingBar = (r, fid, all, feat, planner) => rulingBarOf(r, fid, all, feat, planner)?.why ?? null;
+const openRecords = (all, stages) => stages.flatMap((s) => latestPerTrack(all, s)).filter((x) => x.verdict !== 'APPROVE');
+// What capRulingGap finds, one shape: ok when the ruling covers the stage (or it is history),
+// else why not (appended to validate's line) and whether that is the hint case, where only a ruling
+// is wanting (check-pr --cap-warn warns on it, merge still refuses).
+const COVERS = Object.freeze({ ok: true, hint: false, why: '' });
+function capRulingGap(id, fid, all, stage, dir, head, planner = false) {
+  const no = (why) => ({ ok: false, hint: false, why });
+  // the hint: once per plan, on every open track of both stages, only where a ruling could stand
+  if (!id) {
+    const open = openRecords(all, ['design', 'graph']);
+    // and nothing else in the plan bars one: an unsettled Owner row in any record, an unreadable
+    // record, an APPROVE over a Critical
+    const owners = head ? ownerRowsOf(fid, all) : [];
+    const unread = head ? unreadableOf(fid, all) : [];
+    const hint = !!head && open.length > 0 && open.every((r) => !rulingBar(r, fid, all)) && !owners.length && !unread.length && !approveOverCritical(all);
+    if (hint) return { ok: false, hint, why: ` (after pass 3 the supervisor may rule: merge --plan ${fid} --rule, quality.md §3)` };
+    // past pass 3, what bars a ruling on this stage and the way on (the owner's ask, another pass)
+    const bar = head ? openRecords(all, [stage]).filter((r) => r.pass >= 3).map((r) => rulingBar(r, fid, all, undefined, planner)).find(Boolean) : null;
+    if (bar) return no(`; no ruling can stand in: ${bar}`);
+    // this stage's records would take one, but the other stage's bar it: say so, and where to look
+    const other = stage === 'graph' ? 'design' : 'graph';
+    const capped = head && openRecords(all, [stage]).some((r) => r.pass >= 3);
+    if (capped && openRecords(all, [other]).some((r) => rulingBar(r, fid, all))) return no(`; no ruling can stand in until the ${other} review can take one (its line says why and the way on)`);
+    // elsewhere in the plan: an Owner row in an earlier or other record, an unreadable record
+    if (capped && owners.length) return no(`; no ruling can stand in while an Owner row is unsettled: ${ownerBarWhy(fid, owners[0], undefined, planner)}`);
+    if (capped && unread.length) return no(`; no ruling can stand in while a record of the plan is unreadable: ${unread[0].why}`);
+    return no('');
+  }
+  const d = logGet(id);
+  const plan = rulingPlanGap(d, id, fid);
+  if (plan) return no(`; ${plan}`);
+  if (correctionOf(d)) return no(`; ${id} was corrected`);
+  if (!head) return COVERS;
+  const what = String(d.what ?? '');
+  const named = new Set(what.match(/\b[A-Z]{1,4}\d+(?:-\d+)?[a-z]?\b/g) ?? []);
+  for (const [, p, a, b] of what.matchAll(/\b([A-Z]{1,4})(\d+)-\1(\d+)\b/g)) for (let n = Number(a); n <= Number(b) && n - Number(a) < 200; n++) named.add(`${p}${n}`);
+  const files = new Set(what.match(/\b[a-z]+-\d+[a-z]?\.md\b/g) ?? []);
+  const open = openRecords(all, [stage]);
+  for (const r of open) {
+    const bar = rulingBar(r, fid, all);
+    if (bar) return no(`; ${bar.startsWith("can't") ? `${id} ` : ''}${bar}`);
+    if (!files.has(r.file)) return no(`; ${id} doesn't name ${r.file}, the record it would rule on`);
+    const missing = capTable(r.text ?? '').rows.filter((f) => f.severity === 'important' && !named.has(f.id)).map((f) => f.id);
+    if (missing.length) return no(`; ${id} doesn't name ${r.file}'s ${missing.join(', ')}`);
+  }
+  const held = [...new Set(what.match(/\b[0-9a-f]{7,40}\b/g) ?? [])].map((c) => resolveCommit(c)).filter((c) => verdictHolds(c, head, `${projectRel}/reviews/`));
+  if (!held.length) return no(`; ${id} names no commit that holds at the head (nothing but review records changed since)`);
+  // the record is in the commit it names: one written after that commit is unseen (a rewrite since
+  // voids the commit, and only mechanical fill-ins keep it holding)
+  for (const r of open) if (!held.some((c) => cwdGit(['cat-file', '-e', `${c}:${projectRel}/${dir}/${r.file}`]) !== null)) return no(`; ${r.file} is not in the commit ${id} names: a ruling covers only the records it saw`);
+  return COVERS;
+}
+// plan-<fid>'s feature as the plan log at ref (a commit or a ref) has it, over this checkout's (where
+// an unlanded plan's feature isn't): each feature line for fid in that log, in order, sets its design
+// and goals. designs: every design that log names for it, for planPassFloor. One reader for the
+// refusals, the moves, the floor and the merge's checks, so all build the same feature.
+function planFeatureAt(fid, ref) {
+  const feat = { ...(features().get(fid) ?? {}) };
+  const designs = feat.design ? [feat.design] : [];
+  // ref null: this checkout's plan log
+  for (const l of String((ref ? git(['show', `${ref}:${projectRel}/log/plan-${fid}.jsonl`]) : projectFileText(`log/plan-${fid}.jsonl`)) ?? '').split('\n')) {
+    let o = null;
+    try { o = JSON.parse(l); } catch { continue; }
+    if (o?.type !== 'feature' || o.id !== fid) continue;
+    if (typeof o.design === 'string' && /^project\/designs\/[^/]+\.md$/.test(o.design)) { feat.design = o.design; designs.push(o.design); }
+    if (Array.isArray(o.goals)) feat.goals = o.goals;
+  }
+  return { ...feat, designs: [...new Set(designs)] };
+}
+// plan/<fid>'s open design and graph records, as committed on that branch, at the cap: rule, when
+// each would take a ruling now (validate --strict's hint case: the planner's question is then the
+// supervisor's ruling); ask, the owner's question (ownerAsk) for the first whose route is the owner.
+function planCap(fid) {
+  const none = { rule: false, ask: null };
+  const ref = `refs/heads/plan/${fid}`;
+  if (git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]) === null) return none;
+  const feat = planFeatureAt(fid, ref);
+  const recs = planRecords(fid, feat.design ?? null, { ref });
+  const all = [...recs.graph, ...recs.design];
+  const open = openRecords(all, ['design', 'graph']);
+  const bars = open.map((r) => [r, rulingBarOf(r, fid, all, feat)]);
+  const owners = ownerRowsOf(fid, all, feat, { ref });
+  // the first unsettled row whose own question isn't asked yet (open or answered): a withdrawn or
+  // defaulted one is asked again
+  const next = owners.flatMap((o) => o.rows).find((row) => !['open', 'answered'].includes(ownerRowQuestion(row.key)?.status));
+  const ask = next ? ownerAsk(fid, next, feat) : null;
+  return { rule: open.length > 0 && bars.every(([, b]) => !b) && !owners.length && !unreadableOf(fid, all, feat, { ref }).length && !approveOverCritical(all), ask: ask?.command ? ask : null };
+}
+// merge --plan <fid> --rule (quality.md §3, Ruling at the cap): the supervisor's ruling, drafted at
+// the PR's head sha once every open design and graph record there would take one (rulingBar, the
+// same predicate validate reads) and no latest record has an Owner row: an approve-feature-plan
+// decision on plan-<fid> naming each open record's file, its Important findings' ids and the head,
+// under the class's rung as decide would be. Drafted, not written: { what, id, write }. id: the same
+// ruling written before and never corrected (a merge retried), which the merge reuses; write()
+// appends it and returns its id, which merge calls only once every other check has passed. The
+// feature is the plan's at sha (planFeatureAt), so its refusal gives the ask validate and the
+// planner's move give.
+function planRuling(fid, sha) {
+  const feat = planFeatureAt(fid, sha);
+  const at = planRecords(fid, feat.design ?? null, { ref: sha });
+  const all = [...at.graph, ...at.design];
+  const open = openRecords(all, ['design', 'graph']);
+  const unread = unreadableOf(fid, all, feat, { ref: sha });
+  if (unread.length) die(`merge --plan ${fid} --rule: no ruling can stand in at ${sha.slice(0, 12)}: ${unread.map((x) => x.why).join(' | ')}`);
+  const owners = ownerRowsOf(fid, all, feat, { ref: sha });
+  if (owners.length) die(`merge --plan ${fid} --rule: no ruling can stand in at ${sha.slice(0, 12)}: ${owners.map((o) => ownerBarWhy(fid, o, feat)).join(' | ')}`);
+  const crit = approveOverCritical(all);
+  if (crit) die(`merge --plan ${fid} --rule: no ruling can stand in at ${sha.slice(0, 12)}: ${crit.r.file} says APPROVE over a Critical row (${crit.ids.join(', ')}): a Critical means CHANGES, whatever the Verdict line says (quality.md §3); the way on: have it fixed, then another pass`);
+  if (!open.length) die(`merge --plan ${fid} --rule: every latest design and graph review at ${sha.slice(0, 12)} says APPROVE, so there is nothing to rule on: merge --plan ${fid}`);
+  const bars = open.map((r) => rulingBar(r, fid, all, feat)).filter(Boolean);
+  if (bars.length) die(`merge --plan ${fid} --rule: no ruling can stand in at ${sha.slice(0, 12)}: ${bars.join(' | ')}`);
+  const named = open.map((r) => { const ids = capTable(r.text ?? '').rows.filter((f) => f.severity === 'important').map((f) => f.id); return `${r.file} ${ids.length ? ids.join(', ') : '(no Important finding)'}`; });
+  const what = `plan-${fid} at the pass-3 cap: ${named.join('; ')} fixed at ${sha}; no further pass (merge --plan --rule)`;
+  const same = logObjects('decision').find((d) => d.class === 'approve-feature-plan' && d.what === what && rulingPlans(d).join() === `plan-${fid}` && !correctionOf(d));
+  // whether the supervisor may rule, before any check runs (authorise writes nothing)
+  const a = same ? null : authorise('approve-feature-plan', `plan-${fid}`, null, [], 'merge --rule');
+  const write = () => {
+    const line = appendLog({ type: 'decision', class: 'approve-feature-plan', scope: `plan-${fid}`, what, rationale: 'the supervisor read the open records and the diff at the head before merging (quality.md §3, Ruling at the cap)', refs: [], reversible: true, rung: a.rung, ceiling: a.ceiling, authority: a.authority }, 'supervisor');
+    out(`ruling ${line.id}: ${what}`);
+    return line.id;
+  };
+  if (same) out(`ruling ${same.id}, written before: ${what}`);
+  return { what, id: same?.id ?? null, write };
+}
+// The latest act that merged a feature's plan (merge --plan), or undefined.
+const latestPlanAct = (fid) => logObjects('act').filter((a) => a.class === 'approve-feature-plan' && (a.refs ?? [])[0] === fid).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))).pop();
+// Landed plans whose ruling at the pass cap the owner corrected (quality.md §3): the latest act that
+// merged each feature's plan names a ruling now corrected. Each is the high plan-ruling-corrected
+// finding and the supervisor's re-review-plan move, until a later merge of that plan.
+function correctedRulings() { return memo('corrected-rulings', correctedRulingsNow); }
+function correctedRulingsNow() {
+  const fids = new Set(logObjects('act').filter((a) => a.class === 'approve-feature-plan' && typeof (a.refs ?? [])[0] === 'string').map((a) => a.refs[0]));
+  return [...fids].map((fid) => ({ fid, act: latestPlanAct(fid) })).filter((x) => x.act?.ruling).map((x) => ({ ...x, c: correctionOf(logGet(x.act.ruling) ?? { updates: [] }) })).filter((x) => x.c).map(({ fid, act, c }) => ({ feature: fid, ruling: act.ruling, act: act.id, at: c.at ?? act.created_at }));
 }
 // A finding's id: a short capital prefix and a number (F1, R2, CR3, S1b): reviewers prefix by kind.
 const FINDING_ID = /^[A-Z]{1,4}\d+(?:-\d+)?[a-z]?$/;
@@ -9514,6 +10147,18 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
   const approvers = new Set(latest.filter((r) => r.verdict === 'APPROVE' && holdsAt(r) && r.reviewer).map((r) => r.reviewer));
   const need = t.risk === 'high' ? 2 : 1;
   if (approvers.size < need) fails.push(`needs ${need} final APPROVE review(s) at this head from different named reviewers; found ${approvers.size}`);
+  // Owner is a design or graph review's severity (quality.md §3): in a ticket's review (spec, plan,
+  // contract, task, final) it would block nothing, so it is refused, read as the plan cap reads a
+  // table (capTable: a row with no leading | too); and a finding row only that reader finds, which
+  // the disposition check below can't see, is refused for its form
+  for (const r of reviews) {
+    const known = new Set(r.findings.map((f) => f.id));
+    const lines = String(r.text ?? '').split(/\r\n?|\n/);
+    for (const x of capTable(r.text ?? '').rows) {
+      if (x.severity === 'owner') fails.push(`${r.file} ${x.id} has the severity Owner, which only a design or graph review uses (quality.md §3): in a ${r.stage} review write Critical or Important, and hand the owner's matter to the supervisor (send supervisor "…" --kind blocked)`);
+      else if (!known.has(x.id) && !lines[x.line - 1].trim().startsWith('|')) fails.push(`${r.file} line ${x.line}: finding ${x.id}'s row doesn't start with "|", so the kit can't read its disposition: write it as | ${x.id} | … |`);
+    }
+  }
   for (const r of reviews) for (const f of r.findings) if (blocking(f.severity) && !disposed(f.disposition)) fails.push(`${r.file} ${f.id} (${f.severity}) has no disposition${f.disposition ? ` ("${f.disposition.slice(0, 40)}" isn't one)` : ''}: the author starts its Disposition cell with fixed, wont-fix <reason> or wrong <reason>`);
   if (finals) return fails;
   // a row whose cell count differs from its header reads fine here, but not to a reviewer, and dispose
@@ -10198,7 +10843,35 @@ function artifactChangeFlag(cls, recommendation) {
   if (!/^yes$/i.test(String(recommendation ?? '').trim())) die('--change clearing private artifacts asks yes or no: --recommendation Yes (only the owner\'s yes clears)');
   return c;
 }
-function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('home'), records, inHome }) {
+// validate --strict on plan/<feature> at the exact head, in a detached worktree of that head: its
+// fail lines. It only reads the plan and the log, so the checkout is not seeded: no worktree_files,
+// no worktree_setup (a CI runner has neither the project's untracked files nor its toolchain).
+// ruling: the supervisor's ruling at the pass cap, where there is one (capRulingGap); capWarn: a
+// forge's bare check (no ruling), where only a ruling is wanting it warns, as the owner's files do
+// bare (merge is the wall: merge --plan checks with forge false, so it refuses); ruleDraft: merge
+// --plan --rule before it writes the ruling, where only that ruling is wanting it passes (validate
+// --rule-draft), so the ruling is written only once every check passes, then checked here again.
+// ruled.used: whether the ruling stood in for a CHANGES, so merge records it.
+function planValidate(feature, sha, { ruling = null, ruled = {}, capWarn = false, ruleDraft = false } = {}) {
+  const fails = [];
+  const wt = detachedWorktree(sha, `check-${feature}`, repo('home'), { seed: false });
+  try {
+    const said = execFileSync(process.execPath, [path.join(wt, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'validate', '--strict', '--plan', feature, ...(ruling ? ['--ruling', ruling] : []), ...(capWarn ? ['--cap-warn'] : []), ...(ruleDraft && !ruling ? ['--rule-draft'] : [])], { cwd: wt, stdio: ['ignore', 'pipe', 'pipe'] });
+    if (capWarn) for (const l of String(said ?? '').split('\n')) if (/^warning: feature \S+: the latest (?:graph|design) review is not APPROVE/.test(l)) out(`warn: ${l.slice('warning: '.length)}${/\(after pass 3/.test(l) ? "; merge --plan needs the supervisor's ruling (--rule)" : ''}`);
+    // whether the ruling stood in for a CHANGES: validate passed with it, and a latest design or
+    // graph record at the head is not APPROVE
+    if (ruling) {
+      const at = planRecords(feature, planFeatureAt(feature, sha).design ?? null, { ref: sha });
+      ruled.used = openRecords([...at.graph, ...at.design], ['design', 'graph']).length > 0;
+    }
+  } catch (e) {
+    fails.push(`validate --strict fails at ${sha.slice(0, 12)}:\n${(e.stdout ?? '').toString().trim()}`);
+  } finally {
+    git(['worktree', 'remove', '--force', wt], mainRoot);
+  }
+  return fails;
+}
+function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('home'), records, inHome, ruling, ruled = {}, ruleDraft = false }) {
   const branch = headRef.replace(/^refs\/heads\//, '');
   // A ticket's PR is in its own repo; plan and chore PRs are always home's.
   if (R.name !== 'home' && !branch.startsWith('ticket/')) return ["plan and chore PRs are always home's; a chore in another repo is a ticket of kind chore in its component"];
@@ -10262,17 +10935,15 @@ function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('hom
   if (branch.startsWith('plan/')) {
     const feature = branch.slice('plan/'.length);
     if (title !== undefined && !title.startsWith(`plan-${feature}: `)) fails.push(`PR title must start with "plan-${feature}: "`);
-    // validate --strict at the exact head, in a detached worktree of that head. It only reads the
-    // plan and the log, so the checkout is not seeded: no worktree_files, no worktree_setup (a CI
-    // runner has neither the project's untracked files nor its toolchain).
-    const wt = detachedWorktree(sha, `check-${feature}`, repo('home'), { seed: false });
-    try {
-      execFileSync(process.execPath, [path.join(wt, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'validate', '--strict', '--plan', feature], { cwd: wt, stdio: ['ignore', 'pipe', 'pipe'] });
-    } catch (e) {
-      fails.push(`validate --strict fails at ${sha.slice(0, 12)}:\n${(e.stdout ?? '').toString().trim()}`);
-    } finally {
-      git(['worktree', 'remove', '--force', wt], mainRoot);
+    // a plan's PR changes only its own review records: reviews/<feature>/ and its designs' folders
+    const base = mainRef() ? git(['merge-base', mainRef(), sha]) : null;
+    if (base) {
+      const own = new Set([feature, ...planFeatureAt(feature, sha).designs.map((d) => path.basename(d, '.md'))]);
+      const pre = `${projectRel}/reviews/`;
+      const others = changedFiles(base, sha).filter((f) => f.startsWith(pre) && !own.has(f.slice(pre.length).split('/')[0]));
+      if (others.length) fails.push(`plan/${feature} changes review records of another plan or design: ${others.slice(0, 6).join(', ')}${others.length > 6 ? ` (+${others.length - 6})` : ''}; a plan's PR changes only reviews/${feature}/ and its design's folder`);
     }
+    fails.push(...planValidate(feature, sha, { ruling, ruled, capWarn: forge && !ruling, ruleDraft }));
   } else if (branch.startsWith('session/')) {
     // IT-1: a thread's session's PR has no records and no title rule; merge --session holds it to the wall
   } else {
@@ -10280,8 +10951,8 @@ function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('hom
     const base = mainRef() ? git(['merge-base', mainRef(), sha]) : null;
     const changed = base ? changedFiles(base, sha) : [];
     const logDir = `${projectRel}/log/`;
-    const stray = branch === LOG_BRANCH ? changed.filter((f) => !f.startsWith(logDir)) : changed.filter((f) => f.startsWith(logDir) || f.startsWith(`${projectRel}/tickets/`));
-    if (stray.length) fails.push(`${branch === LOG_BRANCH ? 'chore-log changes only project/log' : 'a chore PR never touches project/log or project/tickets'}: ${stray.slice(0, 8).join(', ')}${stray.length > 8 ? ` (+${stray.length - 8})` : ''}`);
+    const stray = branch === LOG_BRANCH ? changed.filter((f) => !f.startsWith(logDir)) : changed.filter((f) => f.startsWith(logDir) || f.startsWith(`${projectRel}/tickets/`) || f.startsWith(`${projectRel}/reviews/`));
+    if (stray.length) fails.push(`${branch === LOG_BRANCH ? 'chore-log changes only project/log' : 'a chore PR never touches project/log, project/tickets or project/reviews (a plan\'s review records are its own PR\'s)'}: ${stray.slice(0, 8).join(', ')}${stray.length > 8 ? ` (+${stray.length - 8})` : ''}`);
   }
   if (body !== undefined && !branch.startsWith('ticket/') && !branch.startsWith('session/')) {
     const owd = oneWayDoorsSection(body);
@@ -11024,7 +11695,7 @@ function cmdCheckPr() {
   const fetched = homeSet && gitRun(['fetch', '--quiet', 'origin', `+refs/heads/ticket/${tid}:refs/remotes/origin/ticket/${tid}`]).status === 0;
   const inHome = homeSet ? recordsInHomeId(tid, { at: sha }) : undefined;
   const records = inHome ? (fetched ? `refs/remotes/origin/ticket/${tid}` : null) : undefined;
-  const fails = checkPr({ headRef, sha, title: flagStr('title'), body, forge: true, repo: R, inHome, ...(records !== undefined ? { records } : {}) });
+  const fails = checkPr({ headRef, sha, title: flagStr('title'), body, forge: true, repo: R, inHome, ruling: flagStr('ruling'), ...(records !== undefined ? { records } : {}) });
   // none on origin: say so (checkTicket leaves the why to its caller when told none is pinned)
   if (records === null) fails.push(`no records for ${tid} in home: home's ticket/${tid} is not on origin; push it`);
   // The owner's files (worldFileFails): handed the owner's answer, check-pr refuses what merge
@@ -13908,6 +14579,21 @@ function cmdMerge() {
     if (flags.approved !== undefined) die(`merge --session takes no --approved: a session's PR never lands a protected path, whatever the answer; that change takes a ticket, or a chore with the owner's answer (merge --chore <slug> --approved <qid>)`);
     if (flags['no-gates']) die('merge --session takes no --no-gates: with no review, the gates (and CI, where the repo has it) are the whole check');
   }
+  // --ruling: the supervisor's approve-feature-plan decision at the pass cap, which validate --strict
+  // takes in place of an APPROVE that pass 3 didn't reach (capRulingGap), and the act records.
+  // --rule: the kit writes that decision itself at the head (planRuling), then the same checks.
+  const rule = flags.rule !== undefined;
+  if (rule && !(plan && flags.rule === true)) die('--rule goes with merge --plan <feature> and takes no value: the kit writes the ruling at the head (merge --plan <feature> --rule)');
+  if (rule && (flags.ruling !== undefined || flags.decision !== undefined)) die('--rule writes the ruling this merge carries out: give it without --ruling or --decision');
+  let ruling = flags.ruling !== undefined ? (plan && /^d-/.test(flagStr('ruling') ?? '') ? flagStr('ruling') : die('--ruling <d-…> goes with merge --plan <feature>: the approve-feature-plan decision that rules on its reviews after pass 3')) : null;
+  if (ruling) {
+    const d = logGet(ruling);
+    const gap = rulingPlanGap(d, ruling, plan);
+    if (gap) die(`--ruling ${gap}: decide --class approve-feature-plan --scope plan-${plan} -- "…"`);
+    if (flags.decision !== undefined) die('--ruling is the decision this merge carries out: give it alone, without --decision');
+  }
+  // set by checkPr: whether validate took the ruling in place of a CHANGES (else nothing records it)
+  const ruled = {};
   const dry = !!flags['dry-run'];
   const branch = plan ? `plan/${plan}` : chore ? `chore-${chore}` : sessionT ? `session/${sessionT}` : id ? `ticket/${id}` : die('usage: merge <ticket-id> | merge --plan <feature> | merge --chore <slug> | merge --session <t-id>   [--approved <qid>] [--no-gates] [--dry-run [--title t] [--body-file f]]');
   // A ticket merges in its own repo: its PR, gates, forge and merge method; plans and
@@ -13998,7 +14684,11 @@ function cmdMerge() {
     if (own) { recOwn = { tip, onto: own.onto }; out(`the records of ${id} at ${rec.sha.slice(0, 12)} are on home's ${repo('home').settings.main_branch} in the kit's own records merge ${tip.slice(0, 12)}, with no act logged (a push that timed out, which origin took): checking them onto ${own.onto.slice(0, 12)}, the main they landed on, to log their landing`); }
   }
   const unpinRecords = recOwn ? recurringRegistry.pinMain(repo('home'), recOwn.onto) : null;
-  const fails = checkPr({ headRef: branch, sha, title: pr.title, body: pr.body, repo: R, ...(id && tickets().has(id) ? { inHome } : {}), ...(inHome ? { records: rec.sha ?? null } : {}) });
+  // --rule: the ruling drafted at the head (planRuling refuses here what would bar it), written only
+  // once every check below has passed; one written before and unused is reused
+  const draft = rule ? planRuling(plan, sha) : null;
+  if (draft?.id) ruling = draft.id;
+  const fails = checkPr({ headRef: branch, sha, title: pr.title, body: pr.body, repo: R, ruling, ruled, ruleDraft: !!draft && !ruling, ...(id && tickets().has(id) ? { inHome } : {}), ...(inHome ? { records: rec.sha ?? null } : {}) });
   // IT-1: the head is the branch as its owner's worktree pushed it (or the forge brought it up to date)
   if (!relanded) fails.push(...pushedFromOwnerFails(R, branch, sha, inR));
   if (unpinRecords) unpinRecords();
@@ -14374,6 +15064,16 @@ function cmdMerge() {
     }
   }
   if (fails.length) report(fails, '');
+  // --rule: every check passed with only the ruling wanting; it is written now and validate run
+  // again with it, so the act records the ruling it landed under
+  if (draft && !ruling) {
+    if (dry) out(`dry run: --rule would write decide --class approve-feature-plan --scope plan-${plan} -- "${draft.what}" now that every check passes`);
+    else {
+      ruling = draft.write();
+      const again = planValidate(plan, sha, { ruling, ruled });
+      if (again.length) report(again, '');
+    }
+  }
   if (unpinCode) unpinCode();
   const recWords = rec ? `, records at ${rec.sha.slice(0, 12)} in home${rec.landed ? ' (landed already: only the code lands)' : ''}` : '';
   if (dry) return out(`ok: ${branch} at ${sha.slice(0, 12)} would merge${inR}${recWords}`);
@@ -14503,7 +15203,7 @@ function cmdMerge() {
   if (R.name === 'home') { mainLogCache = undefined; mergeShaCache.clear(); } else R.resetCaches();
   const cls = id ? 'merge-word' : plan ? 'approve-feature-plan' : sessionT ? 'merge-session' : 'merge-chore';
   // A release-production decision is carried out by the release act, never by the merge act.
-  const act = appendLog({ type: 'act', decision: releaseDecision ? undefined : citing(), class: cls, what: `merged ${branch} at ${sha}${rec ? `; records at ${rec.sha} in home` : ''}${['park', 'let-go'].includes(heldBy) ? ` while its goal is ${holdWords(heldBy)}, with --force` : jobsForced ? ` while its goal is ${jobsForced}, with --force` : ''}${standing?.tag ? ` (upstream ${standing.tag} at ${standing.tagSha}, verbatim${standing.policy ? ', under settings.upstream_sync "adopt"' : ''})` : standing ? ` (${standing.what}, under the owner's standing rule)` : ''}${coveredNotes.map((n) => `; ${n}`).join('')}${pinned?.pin ? `; pin ${pinned.pin.name}@${pinned.pin.version} ${pinned.pin.integrity}` : ''}`, refs: id ? [id] : plan ? [plan] : sessionT ? [`session-${sessionT}`] : [`chore-${chore}`], reversible: false, approved_by: approved ?? standing?.rule?.id ?? undefined, ...onR }, 'supervisor');
+  const act = appendLog({ type: 'act', decision: releaseDecision ? undefined : (citing() ?? (ruled.used ? ruling : undefined)), class: cls, what: `merged ${branch} at ${sha}${ruled.used ? `; under ruling ${ruling}` : ''}${rec ? `; records at ${rec.sha} in home` : ''}${['park', 'let-go'].includes(heldBy) ? ` while its goal is ${holdWords(heldBy)}, with --force` : jobsForced ? ` while its goal is ${jobsForced}, with --force` : ''}${standing?.tag ? ` (upstream ${standing.tag} at ${standing.tagSha}, verbatim${standing.policy ? ', under settings.upstream_sync "adopt"' : ''})` : standing ? ` (${standing.what}, under the owner's standing rule)` : ''}${coveredNotes.map((n) => `; ${n}`).join('')}${pinned?.pin ? `; pin ${pinned.pin.name}@${pinned.pin.version} ${pinned.pin.integrity}` : ''}`, refs: id ? [id] : plan ? [plan] : sessionT ? [`session-${sessionT}`] : [`chore-${chore}`], reversible: false, approved_by: approved ?? standing?.rule?.id ?? undefined, ruling: ruled.used ? ruling : undefined, ...onR }, 'supervisor');
   // Adding a gate is the supervisor's own act (constitutional gate-add), recorded apart from the merge
   // so the owner sees each new check in the act feed and can correct it.
   if (gateAdds?.length) {
@@ -15291,14 +15991,24 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause, by = 's
   const close = ix.docs.map((d) => ({ d, ...searchSimilar(ix, text, d) })).filter((c) => c.coverage >= 0.6 && c.ratio >= 0.3).sort((a, b) => b.ratio - a.ratio);
   const line = (s) => quoteData(capBytes300(s));
   const reaskable = (k, secrets) => !(k === 'owner-action' && !(secrets ?? []).length);
-  const like = (c) => c.d.q && c.d.q.answered_by === 'owner' && !REASK_EXEMPT(c.d.q.class, c.d.q.kind) && reaskable(c.d.q.kind, c.d.q.secrets) && settlesClass(c.d.q, cls, kind) && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q) && !clearsOther(c.d.q);
+  // an Owner row's question is its row (ask --owner-row): the same row's was refused before this
+  // (ownerRowAsked), and another row's, whose words the kit writes alike, is another matter. Another
+  // plan's or track's is never this one; one of this plan's track the owner answered, like this one
+  // in what it quotes, is warned of below: a row renumbered cites its question, never asks again.
+  const otherRow = (v) => !!about.ownerRow && isObj(v.owner_row);
+  const sameTrack = (v) => otherRow(v) && sameRowTrack(v.owner_row, about.ownerRow);
+  const like = (c) => c.d.q && !otherRow(c.d.q) && c.d.q.answered_by === 'owner' && !REASK_EXEMPT(c.d.q.class, c.d.q.kind) && reaskable(c.d.q.kind, c.d.q.secrets) && settlesClass(c.d.q, cls, kind) && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q) && !clearsOther(c.d.q);
   const clearsOther = (v) => { const k = (c) => (isObj(c?.artifacts) ? Object.keys(c.artifacts).sort().join() : null), a = k(jsonFlag('change')), b = k(v.change); return !!a && !!b && a !== b; }; // two clearings of different artifacts are two questions
   const same = close.find(like);
   if (same && !REASK_EXEMPT(cls, kind) && !about.sensor && reaskable(kind, about.secrets) && !newBecause) die(reaskWords(same.d.q));
+  // the finding a row's question quoted (its context's first line, ask --owner-row)
+  const quoted = (v) => String(v.context ?? '').split('\n')[0].match(/^The review's Owner row \S+ \([^)]*\) says: (.*)$/)?.[1] ?? '';
+  const rowBefore = answered.find((v) => sameTrack(v) && v.answered_by === 'owner' && nearlySameQuestion(about.ownerFinding ?? '', quoted(v)));
+  if (rowBefore) { const v = rowBefore; warn(`the owner answered a like Owner row on ${designRow(v.owner_row) ? `the design ${path.basename(path.dirname(v.owner_row.path))}'s` : "this plan's"} ${v.owner_row.track} track: ${v.id} (${v.owner_row.id} in ${v.owner_row.path}, answered ${line(v.answer)}). If this row is that matter carried forward or renumbered, withdraw this and have the row cite ${v.id} in its Finding (its words unchanged): the owner settled it`); }
   // planner-asks-1: a planner's clarification the owner already answered (theirs or the supervisor's,
   // about the same work) is never asked again, though a clarification is otherwise exempt: the planner
   // reads that answer (questions --id), or says with --new-because what materially changed
-  const answeredBefore = writerClass(by) === 'planner' ? close.find((c) => c.d.q && c.d.q.answered_by === 'owner' && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q)) : null;
+  const answeredBefore = writerClass(by) === 'planner' ? close.find((c) => c.d.q && !otherRow(c.d.q) && c.d.q.answered_by === 'owner' && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q)) : null;
   if (answeredBefore && !newBecause) { const v = answeredBefore.d.q; die(`the owner already answered this: ${v.id} ${quoteData(capBytes300(v.question))} (answered ${quoteData(capBytes300(v.answer))} on ${String(v.answered_at).slice(0, 10)}). Plan with their answer (questions --id ${v.id}); never ask it again. If something material changed since, ask again with --new-because "<what changed>", which the owner reads first`); }
   // asked again: the owner reads why only on a question that asks again what they decided
   if (newBecause && !same && !answeredBefore) { warn('--new-because is for asking again a decision the owner made; nothing they answered is that decision, so it is left off'); newBecause = null; }
@@ -15452,6 +16162,26 @@ function askClassCheck(cls) {
 }
 // about (thread ask --turn): the owner's turn it asks about, the newest owner turn read, and a hold's
 // lift from a clause of that turn (owner_said as the raw slice), all checked by cmdThread first.
+// ask --owner-row <key> (ownerAsk gives it): the Owner row it asks about, as a plan's review has it
+// (the plan branch, local or origin, else this checkout): { key, finding }. Refused with --default
+// (one-way doors and the owner's matters are never defaulted: only their answer settles the row), in
+// a thread, for a key no record's Owner row has, and where a question keyed to the row is open or
+// answered (one question per row).
+function ownerRowAsked(text, def, thread) {
+  const m = String(text ?? '').trim().match(OWNER_ROW_KEY);
+  if (!m) die("--owner-row is plan-<feature>:project/reviews/<folder>/<design|graph>-<n>[track].md:<finding id>:<hash>, as a refusal or the planner's move gives it");
+  if (def !== null) die("an Owner row's question has no --default: the owner's matters are never defaulted, and only their answer settles the row (quality.md §3)");
+  if (thread) die('--owner-row is for ask on the log, not a thread ask');
+  const [, fid, p, stage, variant, id, hash] = m;
+  const key = { plan: `plan-${fid}`, track: `${stage}${variant ? `-${variant}` : ''}`, path: p, id, hash };
+  const rel = p.slice('project/'.length);
+  const texts = [`refs/heads/plan/${fid}`, `refs/remotes/origin/plan/${fid}`].map((ref) => (git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]) === null ? null : git(['show', `${ref}:${projectRel}/${rel}`]))).concat([projectFileText(rel)]);
+  const row = texts.filter(Boolean).flatMap((t) => capTable(t).rows).find((x) => x.severity === 'owner' && x.id === id && ownerRowHash(x.text) === hash);
+  if (!row) die(`--owner-row ${m[0]}: ${p} has no Owner row ${id} with that finding on plan/${fid} or here (changed since? the refusal or the planner's move gives the key as it is now)`);
+  const same = questions().find((x) => sameOwnerRow(x.owner_row, key) && ['open', 'answered'].includes(x.status));
+  if (same) die(`the owner's question ${same.id} already asks about the Owner row ${id} in ${p} (${same.status}): one question per row; ${same.status === 'answered' ? `their answer settles it, and a row carrying it forward cites ${same.id}` : 'their answer is the way on'}`);
+  return { key, finding: row.text };
+}
 function askLine({ thread, about, reask } = {}) {
   const by = askWriter(thread);
   // --from (kit-1084): the one log record this question came from, checked before anything is written
@@ -15693,6 +16423,8 @@ function askLine({ thread, about, reask } = {}) {
   const onLadder = cls && L.classes[cls];
   if (kind === 'trust' && !onLadder) die(`a trust question needs --class, one of: ${Object.keys(L.classes).join(', ')}`);
   const def = flagStr('default') ?? null;
+  // the owner's question for one Owner row of a plan's review (quality.md §3, The owner): keyed to it
+  const ownerRow = flags['owner-row'] === undefined ? null : ownerRowAsked(flagStr('owner-row'), def, thread);
   const reasons = asList(flags.reasons);
   const known = L.reasons.map((r) => r.id);
   for (const r of reasons) if (known.length && !known.includes(r)) warn(`reason "${r}" is not in constitution.md's table`);
@@ -15802,6 +16534,8 @@ function askLine({ thread, about, reask } = {}) {
   if (remediationPin) context = [context, `This runs ${remediationPin.name} at script blob ${remediationPin.sha}.`].filter(Boolean).join('\n\n');
   if (ownerSaid) context = [context, `The owner said: ${ownerSaid}`].filter(Boolean).join('\n\n');
   if (goalMet) context = [context, goalMet.words, goalMet.left, goalMet.listing].filter(Boolean).join('\n\n');
+  // what the owner decides, in the review's own words: the row's finding, quoted
+  if (ownerRow) context = [`The review's Owner row ${ownerRow.key.id} (${ownerRow.key.path} on plan/${ownerRow.key.plan.slice('plan-'.length)}) says: ${quoteData(capBytes300(ownerRow.finding))}`, context].filter(Boolean).join('\n\n');
   if (goalMet) recommendation = GOAL_MET_CHOICES[0].label;
   if (recurringText) [context, recommendation] = [[context, recurringText].filter(Boolean).join('\n\n'), 'Yes'];
   if (cls === 'incident-fix' && !['trust', 'proposal'].includes(kind)) {
@@ -16095,7 +16829,7 @@ function askLine({ thread, about, reask } = {}) {
   if (newBecause !== undefined && !newBecause.trim()) die('--new-because says what materially changed since the owner answered; it can\'t be blank');
   // a recurring-edit question is its exact change, not its words: one pending question per job
   // and "main already has exactly this" (above) say when it may be asked again
-  if (cls !== 'recurring-edit') try { newBecause = askLikeWarnings({ text: textOf(q, flagStr('context'), flagStr('recommendation'), [].concat(jsonFlag('choices') ?? []).map((c) => c?.label)), question: q, cls, kind, about: { goal: flagStr('goal'), ticket: flagStr('ticket'), blocks, secrets, links, sensor: flagStr('sensor') }, newBecause: newBecause?.trim(), by }); } catch (e) { warn(`the check for earlier answers failed (${e.message}); the question is asked anyway`); }
+  if (cls !== 'recurring-edit') try { newBecause = askLikeWarnings({ text: textOf(q, flagStr('context'), flagStr('recommendation'), [].concat(jsonFlag('choices') ?? []).map((c) => c?.label)), question: q, cls, kind, about: { goal: flagStr('goal'), ticket: flagStr('ticket'), blocks, secrets, links, sensor: flagStr('sensor'), ownerRow: ownerRow?.key, ownerFinding: ownerRow?.finding }, newBecause: newBecause?.trim(), by }); } catch (e) { warn(`the check for earlier answers failed (${e.message}); the question is asked anyway`); }
   // rung (c), the decisions about objectives and strategy: these say where they came from (kit-1084)
   const rungC = ['strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) || !!orderAsked;
   // read before the no-from refusal, so a bad --change is refused for itself (kit-1088)
@@ -16112,7 +16846,7 @@ function askLine({ thread, about, reask } = {}) {
     return { dry: true };
   }
   const asked = {
-    type: 'question', kind, class: cls ?? undefined, scope: scope ?? undefined, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
+    type: 'question', kind, class: cls ?? undefined, scope: scope ?? undefined, owner_row: ownerRow?.key, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
     rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? goalMet.choices ?? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : acksAsked ? (acksAsked.length === 1 ? [{ label: 'Yes', detail: `Set the reminder aside for ${ackDays}, or until what it says changes.` }, { label: 'No', detail: 'Keep it up: the fleet acts on it.' }] : [{ label: 'Yes', detail: `Set all ${acksAsked.length} reminders aside for ${ackDays} (${acksAsked.map((a) => `${a.kind}: ${a.subject}`).join('; ')}), each until what it says changes.` }, { label: 'No', detail: 'Keep them all up: the fleet acts on each.' }]) : jsonFlag('choices')?.map((c) => (isObj(c) && c.approves === false ? (({ approves: _, ...x }) => x)(c) : c)), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
     // a planner's default waits at least the 15 minutes integrity holds its line to, however short the
     // setting, counted from the line's own time (appendLog, after any wait for the file's lock: review
@@ -25311,6 +26045,10 @@ function cmdCorrect() {
   } else if (heard) corrected = { reason: flagStr('said').trim(), said: flagStr('said').trim() };
   // the reason one line, as a lesson's note is (kit-722)
   else corrected = { reason: (flagStr('reason') ?? die('correct needs --reason')).replace(/\s+/g, ' ').trim() || die('correct needs --reason'), severity: flagNum('severity'), impact };
+  // a ruling at the pass cap (quality.md §3): the highest pass of its plan's records now, so a new
+  // ruling counts only passes numbered above it
+  const plans = rulingPlans(act);
+  if (plans.length) corrected.floor = Math.max(...plans.map((p) => planPassFloor(p.slice('plan-'.length))));
   const files = filesFlag();
   const line = { type: act.type, op: 'set', id: actId, ...(heard ? { channel: flags['from-turn'] !== undefined ? 'thread' : 'chat' } : {}), corrected, files };
   if (files && !lineFits(line, by)) die(FILES_TOO_LONG);
@@ -31254,6 +31992,8 @@ function collectMetrics(since, reviewsSince = 0) {
   }
   // a worker's spec or plan approved with --no-selfcheck: the flag is for a draft no worker wrote (worker.md §4)
   // one per ticket and stage, so an ack of one stage's never sets the other's aside
+  // a landed plan's ruling at the pass cap that the owner corrected: its plan stands on nothing (quality.md §3)
+  for (const x of correctedRulings()) add('high', 'plan-ruling-corrected', `plan-${x.feature}`, `plan-${x.feature} landed under ruling ${x.ruling} (${x.act}), which the owner corrected`, `re-review the plan: have the design and graph reviewed again at main (planner ${x.feature}), and land what they approve; quality.md §3`);
   for (const x of m.approvals.unchecked_worker_drafts) add('medium', 'approval-unchecked', `${x.ticket} ${x.stage}`, x.changed ? `its ${x.stage} changed after its approval${x.why ? ` (with --no-selfcheck, "${String(x.why).slice(0, 80)}")` : ''}, and no passing self-check read the draft committed now` : `its ${x.stage} approved with --no-selfcheck ("${String(x.why ?? '').slice(0, 80)}"), though its worker logged work on it first`, `if the worker wrote the draft, have it run selfcheck ${x.stage} and approve the checked draft again; if no worker did (the owner wrote it), ack it with that reason`);
   const mt = m.model_tiers;
   if (mt && mt.unrouted.length >= TIER_MIN_TICKETS()) add('medium', 'fast-tasks-unrouted', 'build', `${mt.unrouted.length} of ${mt.tickets} recent tickets planned fast tasks (${mt.unrouted.reduce((a, x) => a + x.fast_tasks, 0)} of ${mt.unrouted.reduce((a, x) => a + x.tasks, 0)}) but spent under 5% of their build on a cheaper model (a floor: a worker's own cheap subagents count toward it too): ${mt.unrouted.slice(0, 4).map((x) => x.id).join(', ')}${mt.unrouted.length > 4 ? ', …' : ''}`, `have workers hand each \`Model: fast\` task to a subagent on settings.model_tiers.fast (worker.md §3); building it in the worker's own session is the exception, with its reason in the plan. Model misses so far: ${mt.misses} of ${mt.fast_tasks} fast tasks`);
@@ -32148,7 +32888,58 @@ function holdCauseWords(ref) {
 // values wait.state: open | resolved | failed
 function nextMoves() {
   movesReadAt();
-  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves(), ...followUpMoves(), ...threadMoves(), ...answerMoves()]);
+  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves(), ...followUpMoves(), ...threadMoves(), ...answerMoves(), ...correctedRulings().filter((x) => !replanning(x.feature, x.at)).map(rulingMove), ...landedPlanMessages()]);
+}
+// A plan the latest merge landed under a ruling (merge --plan --rule or --ruling) whose planner's
+// message to the supervisor is still open: its planner left planners() when the plan landed, and
+// its P2 with it, but the reply is still owed (quality.md §3): tell it the ruling, closing that
+// message. A corrected ruling's re-review (rulingMove) carries its own --re instead.
+function landedPlanMessages() {
+  const live = new Set(planners().map((p) => p.feature));
+  const corrected = new Set(correctedRulings().map((x) => x.feature));
+  const handled = handledMessages();
+  const fids = [...new Set(logObjects('act').filter((a) => a.class === 'approve-feature-plan' && a.ruling).map((a) => (a.refs ?? [])[0]))].filter((f) => typeof f === 'string' && !live.has(f) && !corrected.has(f));
+  return fids.flatMap((fid) => {
+    const act = latestPlanAct(fid);
+    const by = `plan-${fid}`;
+    const msg = act?.ruling ? logObjects('message').find((m) => m.created_by === by && m.to === 'supervisor' && !['info', 'ruling', 'answer', 'addressed'].includes(m.kind) && !handled.has(m.id)) : null;
+    return msg ? [newMove(`planner:${fid}`, features().get(fid)?.title ?? fid, { move: 'answer-planner', words: `Answer the planner: ${msg.kind} (plan-${fid} landed under ruling ${act.ruling})`, holder: 'supervisor', ref: { kind: 'm', id: msg.id }, since: msg.created_at, command: `send ${by} "…" --kind ruling --re ${msg.id}`, covered_by: [{ kind: 'unanswered-message', subject: msg.id }] })] : [];
+  });
+}
+// A landed plan whose ruling the owner corrected (correctedRulings): the supervisor's to re-review.
+// next-move@1's record:<id>: the act that landed the plan, under a ruling now corrected
+// at or after a correction's time, which a commit or a log line may hold in whole seconds
+const atOrAfter = (at, since) => Date.parse(at) >= Math.floor(Date.parse(since) / 1000) * 1000;
+// a corrected plan's re-review is under way only while its planner runs and plan/<f> has a commit
+// main doesn't, made after the correction (a squash landing leaves the old ones off main): then it
+// is the planner's own, kept in planners() whose P1-P4 moves carry it. A commit with the planner
+// down, or a running planner with none yet, is the supervisor's re-review-plan. The finding stays
+// until the plan lands again.
+function replanning(fid, since) {
+  if (!resolvePane(tmuxTarget(`plan-${fid}`)).target) return false;
+  const main = mainRef();
+  if (!main || git(['rev-parse', '--verify', '--quiet', `refs/heads/plan/${fid}^{commit}`]) === null) return false;
+  const newest = git(['log', '-1', '--format=%cI', `${main}..refs/heads/plan/${fid}`]);
+  return !!newest && atOrAfter(newest, since);
+}
+// a landed plan whose ruling the owner corrected, its re-review under way (replanning)
+const reReviewing = (fid) => { const c = correctedRulings().find((x) => x.feature === fid); return !!c && replanning(fid, c.at); };
+// The move's command reaches the planner where it is and tells it why: no window, a planner started
+// (it continues the branch) and then told; its window there with its agent exited, resumed and then
+// told; one running, told (--re its own open message to the supervisor, if any). Once told since the
+// correction while it runs, the move is the planner's: it waits on the planner, offering nothing.
+function rulingMove(x) {
+  const by = `plan-${x.feature}`;
+  const pane = resolvePane(tmuxTarget(by));
+  const base = { move: 're-review-plan', words: `Re-review plan-${x.feature}: the owner corrected the ruling it landed under (${x.ruling})`, holder: 'supervisor', ref: { kind: 'a', id: x.act }, since: x.at, covered_by: [{ kind: 'plan-ruling-corrected', subject: by }] };
+  const told = pane.target ? logObjects('message').filter((m) => m.to === by && m.kind === 'ruling' && m.created_by === 'supervisor' && atOrAfter(m.created_at, x.at)).pop() : null;
+  if (told) return newMove(`record:${x.act}`, x.feature, { ...base, words: `${base.words}; told (${told.id}), the planner re-reviews it`, holder: 'planner', since: told.created_at });
+  const exited = /no agent is running|has exited/.test(pane.problem ?? '');
+  const handled = handledMessages();
+  const open = logObjects('message').filter((m) => m.created_by === by && m.to === 'supervisor' && !['info', 'ruling', 'answer', 'addressed'].includes(m.kind) && !handled.has(m.id)).pop();
+  const tell = `send ${by} "the owner corrected ruling ${x.ruling}, which plan-${x.feature} landed under: re-review the plan (quality.md §3)" --kind ruling${open ? ` --re ${open.id}` : ''}`;
+  const command = pane.target ? tell : `planner ${x.feature}${exited ? ' --resume' : ''}, then ${tell}`;
+  return newMove(`record:${x.act}`, x.feature, { ...base, command });
 }
 // A follow-up (kit-574): an observation of kind follow-up in this log. A ticket's from and a chore's
 // --for cite one by its o- id.
@@ -32596,9 +33387,13 @@ function dutyMoves() {
   //    retro_every_days; since the trial plus retro_every_days; gone once an outcome observation names it.
   // One move per record: a corrected trial with no repair is L1 until repaired.
   const seen = new Set();
+  // a ruling a plan landed under has one move once corrected, the plan's re-review (rulingMove), and a
+  // later merge of that plan is its repair (the act implies it, nothing more is stored): no repair
+  // move beside either
+  const landedRulings = new Set(logObjects('act').filter((x) => x.class === 'approve-feature-plan' && x.ruling).map((x) => x.ruling));
   for (const a of calls()) {
     const c = correctionOf(a);
-    if (!c || c.repaired || writerClass(c.by) !== 'owner') continue;
+    if (!c || c.repaired || writerClass(c.by) !== 'owner' || landedRulings.has(a.id)) continue;
     seen.add(a.id);
     res.push(newMove(`record:${a.id}`, a.what, { move: 'repair-correction', words: `Repair what was corrected: ${a.what}`, holder: 'supervisor', ref: a.type === 'act' ? { kind: 'a', id: a.id } : null, since: c.at, command: `repair ${a.id} --how undo|fix-ticket|none`, quiet }));
   }
@@ -33404,7 +34199,13 @@ function plannerMove(p) {
   const q = p.waiting_on_owner.map((id) => questions().find((x) => x.id === id)).filter(Boolean).sort((a, b) => a.asked_at.localeCompare(b.asked_at))[0];
   if (q) return at(askedMove(q)); // P1
   const msg = p.waiting_on_supervisor[0];
-  if (msg) return at({ move: 'answer-planner', words: `Answer the planner: ${msg.kind}`, holder: 'supervisor', ref: { kind: 'm', id: msg.id }, since: logGet(msg.id)?.created_at ?? p.last_seen ?? nowIso(), command: `send ${by} "…" --kind ruling`, covered_by: [{ kind: 'unanswered-message', subject: msg.id }, { kind: 'blocked-without-question', subject: by }] }); // P2
+  // at the pass-3 cap (quality.md §3): where a ruling could stand (the hint case), the answer is the
+  // ruling, which merge --plan --rule writes; where a record's Owner row is what bars one, the
+  // owner's question first, the ask the refusal gives, until it is asked (then P1, then this send)
+  const cap = msg ? planCap(p.feature) : null;
+  const ask = cap?.ask ?? null;
+  if (msg && ask) return at({ move: 'answer-planner', words: `Answer the planner: ${msg.kind} (its review has an Owner row: ask the owner first)`, holder: 'supervisor', ref: { kind: 'm', id: msg.id }, since: logGet(msg.id)?.created_at ?? p.last_seen ?? nowIso(), command: `${ask.command} --recommendation "…"`, covered_by: [{ kind: 'unanswered-message', subject: msg.id }, { kind: 'blocked-without-question', subject: by }] }); // P2, the owner's matter
+  if (msg) return at({ move: 'answer-planner', words: `Answer the planner: ${msg.kind}${cap?.rule ? ' (past pass 3, a ruling can land the plan)' : ''}`, holder: 'supervisor', ref: { kind: 'm', id: msg.id }, since: logGet(msg.id)?.created_at ?? p.last_seen ?? nowIso(), command: `${cap?.rule ? `merge --plan ${p.feature} --rule, then ` : ''}send ${by} "…" --kind ruling --re ${msg.id}`, covered_by: [{ kind: 'unanswered-message', subject: msg.id }, { kind: 'blocked-without-question', subject: by }] }); // P2
   const seen = p.last_seen ?? nowIso();
   const held = p.goals.length && p.goals.every((id) => ['park', 'let-go'].includes(goalMode(logGet(id))));
   if (p.parked || held) return at({ move: 'parked', words: 'Parked', holder: 'planner', quiet: 'hold', since: lastPhaseOf(by)?.created_at ?? seen }); // P3
@@ -62389,7 +63190,7 @@ const HELP_GRAPH = `The graph (planning.md)
   ticket hold <id> --reason r --for <cause>… [--until <date>] [--whole "<why>"]   supervisor or planner: hold a ticket, naming what it waits on (q-…, a ticket, chore:<slug>, goal:<g-id>, pr:<link>#<n>, run:<link>:<id>, external:<words>; the last three need --until, at most 30 days ahead)
   ticket release <id> [--reason r]       supervisor or planner: lift a ticket's hold
   ticket done-elsewhere <id> --commit <sha> | --pr <n> --reason r   supervisor: close a ticket whose work landed another way, with the commit on its repo's main (or the merged PR) that did it: one another ticket's or a chore's merge in the log brought there, or on GitHub a PR merged into main from another branch (a direct push, even one that made GitHub mark a PR merged, a cherry-pick and the ticket's own PR are refused: merge <id> lands its own work); it prints the landing and the evidence's subject and files beside its touches; its dependents count it landed; ticket set <id> --json '{"done_elsewhere": null}' reopens it, its hold put back
-  validate [--strict] [--plan <feature>]  graph rules D1-D11, reviews, goals, log health (--plan: the feature a detached plan head plans)
+  validate [--strict] [--plan <feature>] [--cap-warn] [--rule-draft]  graph rules D1-D11, reviews, goals, log health (--plan: the feature a detached plan head plans; --cap-warn: a review past pass 3 that only a ruling could land warns, and so does another plan this branch changes no file of, as check-pr runs it bare; --rule-draft: the --plan feature's review that only a ruling could land warns, as merge --plan --rule checks before it writes that ruling)
   waves [--feature f] | ready [--plan-ahead] | status [--json] | roadmap [--json]   status also prints each running goal with its next move under it
   graph --shape [--json]   the open graph's shape: critical path, width, its edges by why they exist, the best cuts, collision files
   moves [--json] [--holder owner|supervisor|planner|worker|nobody]   every running goal's, active ticket's, planner's and open chore's next move: what, who holds it, since when, owed or stalled marked (next-move@1)
@@ -62401,8 +63202,8 @@ const HELP_GRAPH = `The graph (planning.md)
   canvas check [<slug>…]          the document against canvas-doc@1 and its page within 8 MB (artifact check runs it on each canvas)`;
 const HELP_CHECKS = `Checks and merging (quality.md)
   check-ticket <id> [--sha s] [--title t] [--body-file f] [--pr n]   definition of done at an exact head
-  check-pr --head-ref r --sha s [--title t] [--body-file f] [--approved <qid>] [--repo <link> [--path <checkout>]]   what the forge's required check runs (optional; no gates, no approval acts; --approved holds a change to strategy.md, self.md or exterior.md to that owner answer, and without it such a change only warns); --repo checks a PR in another repo, in its checkout (--path names another one, such as a CI run's)
-  merge <ticket-id> | merge --plan <feature> | merge --chore <slug> [--approved qid [qid …]] [--decision d-id] [--no-gates] [--dry-run]   supervisor: verify, run gates at the head, merge, log the act
+  check-pr --head-ref r --sha s [--title t] [--body-file f] [--approved <qid>] [--ruling <d-id>] [--repo <link> [--path <checkout>]]   what the forge's required check runs (optional; no gates, no approval acts; --ruling, a plan PR's ruling after pass 3, as merge --plan takes it, and without it a plan whose only bar is a review a ruling could stand in for warns; --approved holds a change to strategy.md, self.md or exterior.md to that owner answer, and without it such a change only warns); --repo checks a PR in another repo, in its checkout (--path names another one, such as a CI run's)
+  merge <ticket-id> | merge --plan <feature> [--rule | --ruling d-id] | merge --chore <slug> [--approved qid [qid …]] [--decision d-id] [--no-gates] [--dry-run]   supervisor: verify, run gates at the head, merge, log the act
   review-worktree <ticket-id> <sha> [--name suffix] | review-worktree --remove <path>   a final reviewer's detached worktree at exactly that sha, seeded like a worker's
   package pin <tag> | install [--version v] [--into dir] | status [--json]   the kit as an npm package, pinned on main
                                   pin <tag>: write the pin pair for that release (docs/devteam/package.json and package-lock.json) into this checkout, one of home's; it is main's pin once it lands
@@ -62441,7 +63242,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   browser-guard [--port n]        the browser's egress guard on its own (browser serve starts it; for tests): a loopback forward proxy that refuses this machine's network; prints {"browser":1,"port":n}
   ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); type --stdin takes long text, or text with quotes, from a pipe or a file; never type a password or one-time code: hand a login to the owner with browser handover
   preview start <name>            run a kit-started preview again, on its name and port; on the supervisor's browser's record, starts the browser (browser start: the supervisor's only)
-  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r (an owner-decision in strategy-change, self-change, exterior-change, governance-edit, process-edit, gate-change, goal-change or merge-chore needs one)] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' (a one-way door with --ticket or --goal: "approves":true|false on each choice but the recommendation and a plain no) | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question; goal-change: with --change '{"<field>":…}', every field that changes, each in full)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids | --detail] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
+  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r (an owner-decision in strategy-change, self-change, exterior-change, governance-edit, process-edit, gate-change, goal-change or merge-chore needs one)] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' (a one-way door with --ticket or --goal: "approves":true|false on each choice but the recommendation and a plain no) | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question; goal-change: with --change '{"<field>":…}', every field that changes, each in full)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids | --detail] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]   |   ask --question q --owner-row <key> …: the owner's question for one Owner row of a plan's design or graph review (quality.md §3), as a refusal or the planner's move gives it; the row's finding is quoted; never --default, one per row
   ask --kind clarification --goal <g-id>|--ticket <id> --question q --context c --recommendation r --default d [--choices …] [--stake 1-3 --urgency 1-3]   planner: a clarification about its own feature or its goal's design (planning.md §2); anything decision-shaped is the supervisor's
   secret post <qid> [--file NAME=path] [--json] [--from-sources [--grant <digest>]]   owner: post a question's secrets straight to their sinks; never logged (secret sinks lists them; --from-sources copies those named from another repo's store, after a typed yes or with the dashboard's --grant)
   ask --kind review --page <repo path> --ref <branch|sha> [--data <repo path>] [--result-schema <repo path>] [--allow-partial] --question q [--context c] [--class c] [--reasons r…] [--ticket id] [--blocks ids] [--re m-…]
