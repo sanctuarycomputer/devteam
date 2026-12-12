@@ -23,12 +23,14 @@ test('status says at a glance what a check-in needs, and reads no pane it needn\
     assert.doesNotMatch(done.stdout, /^machine: hub \d+ failed-sends=/m, 'no hub failures: no hub line for them');
     // failed owner actions (action-failures.jsonl): the last 24 hours counted on the repo's line, the hub's on a line of its own
     const failLine = (agoMs, extra = {}) => `${JSON.stringify({ at: new Date(Date.now() - agoMs).toISOString(), source: 'server', action: 'thread-new', status: 400, error: 'missing or invalid fields', ...extra })}\n`;
-    fs.writeFileSync(path.join(r, 'docs/devteam/run/action-failures.jsonl'), failLine(25 * 3600000) + failLine(3600000) + failLine(60000, { source: 'page' }));
+    // each failure once: a page's report of a refusal the server answered (a status), or of a Send id a server line has, is that line again
+    const cid = `c-${'a'.repeat(32)}`;
+    fs.writeFileSync(path.join(r, 'docs/devteam/run/action-failures.jsonl'), failLine(25 * 3600000) + failLine(3600000) + failLine(60000, { source: 'page', status: null }) + failLine(50000, { source: 'page' }) + failLine(40000, { client: cid }) + failLine(30000, { source: 'page', status: null, client: cid }));
     const hubFile = path.join(home, '.devteam', `hub-${process.env.DEVTEAM_HUB_PORT}-action-failures.jsonl`);
     fs.mkdirSync(path.dirname(hubFile), { recursive: true });
     fs.writeFileSync(hubFile, failLine(1000, { action: 'thread-say' }));
     const failedSt = status();
-    assert.match(failedSt.stdout, /^statused .* duties=- failed-sends=2$/m, 'two in the last 24 hours; the day-old one is not counted');
+    assert.match(failedSt.stdout, /^statused .* duties=- failed-sends=3$/m, 'three in the last 24 hours, each once; the day-old one is not counted');
     assert.match(failedSt.stdout, new RegExp(`^machine: hub ${process.env.DEVTEAM_HUB_PORT} failed-sends=1 in the last 24h \\(devteam\\.mjs failures --hub\\)$`, 'm'));
     fs.rmSync(path.join(r, 'docs/devteam/run/action-failures.jsonl'));
     fs.rmSync(hubFile);

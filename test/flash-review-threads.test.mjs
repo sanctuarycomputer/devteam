@@ -30,13 +30,15 @@ const RF = `(() => {
   const si = window.setInterval;
   window.setInterval = function (f, ms, ...a) { return f && f.name === 'load' && ms === 10000 ? 0 : si.call(this, f, ms, ...a); };
   const f0 = window.fetch;
-  const S = window.__rf = { refuse: {}, ok: {}, hold: null, reviewFail: null, changed: [], posts: [], opened: [] };
+  const S = window.__rf = { refuse: {}, ok: {}, hold: null, reviewFail: null, changed: [], posts: [], opened: [], reports: [] };
   window.open = (u) => { S.opened.push(String(u)); return null; };
   const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
   window.fetch = async (u, o) => {
     const url = String(u && u.url ? u.url : u);
     const method = String(o?.method || 'GET').toUpperCase();
     const m = /^\\/api\\/([a-z-]+)/.exec(url);
+    // the page's failure reports (for the box's operator) are kept apart from the owner's posts, and reach the server
+    if (method === 'POST' && m && m[1] === 'action-failure') { S.reports.push(JSON.parse(o.body)); return f0(u, o); }
     if (method === 'POST' && m) {
       S.posts.push(m[1]);
       if (S.hold) await S.hold;
@@ -400,5 +402,22 @@ test('flash review: the review pane and threads on a scratch dashboard', { skip:
     const box = await p.ev("document.getElementById('tl-c-text')?.value ?? ''");
     assert.match(box, /First words/, 'the first words put back');
     assert.match(box, /Second words/, 'the second words put back');
+    // each failure is reported for the box's operator: the refused thread-new with the server's reason and status,
+    // and the second Send, refused before it went, with the first one's reason as its cause (the root cause kept)
+    await soon('window.__rf.reports.length >= 2', 'two failure reports');
+    const reports = await p.ev('window.__rf.reports');
+    const first = reports.find((x) => x.action === 'thread-new');
+    assert.deepEqual(first && { message: first.message, status: first.status }, { message: 'the log is busy', status: 400 }, JSON.stringify(reports));
+    const follow = reports.find((x) => x.action === 'thread-say');
+    assert.ok(follow && /wasn't started/.test(follow.message) && follow.status === undefined, JSON.stringify(reports));
+    assert.equal(follow.cause, 'the log is busy', "the follow-on carries the first refusal's reason");
+    assert.ok(!JSON.stringify(reports).includes('First words') && !JSON.stringify(reports).includes('Second words'), 'never the words');
+    // and the server kept them, the follow-on read as after the first
+    const kept = path.join(root, 'docs/devteam/run/action-failures.jsonl');
+    for (let i = 0; i < 100 && !(fs.existsSync(kept) && /after|cause/.test(fs.readFileSync(kept, 'utf8'))); i++) await new Promise((r) => setTimeout(r, 100));
+    const said = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), 'failures'], { cwd: root, env: { ...env, DEVTEAM_ROLE: 'operator' }, encoding: 'utf8' });
+    assert.equal(said.status, 0, said.stderr);
+    assert.match(said.stdout, /page thread-say - .*wasn't started.* \(after: the log is busy\)$/m, said.stdout);
+    assert.ok(fs.existsSync(kept));
   });
 });

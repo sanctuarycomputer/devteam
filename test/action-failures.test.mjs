@@ -11,8 +11,11 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import net from 'node:net';
+import vm from 'node:vm';
 import { hubSignature } from '../cloud/gateway.mjs';
 import { PORTS, freePort, startDashboard, threadsFixture, until } from './lib/kit.mjs';
+import { items } from './split/lib/js.mjs';
 import { cleanup } from './lib/dashboard-page.mjs';
 
 // words no log may hold, in any form
@@ -22,7 +25,22 @@ const noWords = (f) => {
   const text = fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
   assert.ok(!text.includes(WORDS) && !text.includes(WORDS.trim()) && !text.includes('Zebra marmalade'), `the owner's words are never in ${path.basename(f)}`);
 };
-const wordsPrint = (w) => ({ words_bytes: Buffer.byteLength(w), words_sha256: crypto.createHash('sha256').update(w).digest('hex').slice(0, 12) });
+// the words' size, as a bucket only (no hash, no exact length)
+const bucket = (w) => { const n = Buffer.byteLength(w); return n < 100 ? '<100B' : n < 500 ? '100-499B' : n < 2000 ? '500-1999B' : n < 10000 ? '2-10KB' : '10KB+'; };
+
+// The scrub, run as devteam.mjs declares it: its declarations read out of the script (test/split's item
+// reader) and run in a context of their own, so taking out a cut or SCRUB_RULES turns these red.
+const SCRIPT = path.join(process.cwd(), 'docs/devteam/scripts/devteam.mjs');
+const declared = (names) => {
+  const src = fs.readFileSync(SCRIPT, 'utf8');
+  const all = items(src).items;
+  const lines = src.split('\n');
+  return names.map((n) => { const it = all.find((x) => x.kind === 'decl' && x.names.includes(n)); assert.ok(it, `${n} in devteam.mjs`); return lines.slice(it.line - 1, it.to).join('\n'); }).join('\n');
+};
+const scrubKit = () => {
+  const code = `${declared(['UNSAFE_TEXT', 'UNSAFE_TEXT_ALL', 'isObj', 'nowIso', 'sha256', 'SCRUB_KEY', 'luhn', 'inFullSha', 'entropy', 'SCRUB_RULES', 'FAILURE_WORDS', 'failureId', 'failureClean', 'failureIds', 'failureStrings', 'wordsSize', 'fileExt', 'failureScrub', 'actionFailureLine', 'pageFailure', 'PAGE_FAILURE_KEYS'])}\n({ actionFailureLine, pageFailure });`;
+  return vm.runInNewContext(code, { crypto, net, path, Buffer, URL });
+};
 
 test("a dashboard keeps each refused or failed owner action, and each failure its page reports, in run/action-failures.jsonl; failures reads them for the operator", { timeout: 300000 }, async (t) => {
   const F = threadsFixture('action-failures');
@@ -43,7 +61,9 @@ test("a dashboard keeps each refused or failed owner action, and each failure it
   let L = lines(file);
   assert.equal(L.length, 1, 'one line for the refusal');
   assert.deepEqual({ source: L[0].source, port: L[0].port, repo: L[0].repo, action: L[0].action, status: L[0].status, error: L[0].error, client: L[0].client, files: L[0].files }, { source: 'server', port, repo: path.basename(F.old), action: 'thread-new', status: 400, error: (await r.json()).error, client, files: 0 });
-  assert.deepEqual({ words_bytes: L[0].words_bytes, words_sha256: L[0].words_sha256 }, wordsPrint(WORDS));
+  assert.equal(L[0].words_size, bucket(WORDS));
+  assert.equal(L[0].words_sha256, undefined, 'no hash of the words');
+  assert.equal(L[0].by, 'local', 'no person and no box: local');
   assert.ok(Number.isFinite(Date.parse(L[0].at)));
 
   // (2) a command that fails: a say into a thread there is none of; its stderr is kept, scrubbed, and the error the page got
@@ -66,6 +86,18 @@ test("a dashboard keeps each refused or failed owner action, and each failure it
   r = await fetch(`${B}/api/thread-new`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 't', text: WORDS }) });
   assert.equal(r.status, 403);
   assert.deepEqual([lines(file).at(-1).action, lines(file).at(-1).status], ['thread-new', 403]);
+  // an upload refused (here: from no page of its own) is kept with its reason, size and type, never its name
+  r = await fetch(`${B}/upload?name=${encodeURIComponent('Secret plan for Zebra.pdf')}`, { method: 'POST', body: 'x'.repeat(10) });
+  assert.equal(r.status, 403);
+  const up = lines(file).at(-1);
+  assert.deepEqual([up.action, up.status, up.file_type, up.body_bytes], ['upload', 403, '.pdf', 10]);
+  assert.ok(!fs.readFileSync(file, 'utf8').includes('Secret plan'), "never the file's name");
+  // a member's request (a person header): by member, with a hashed id, never the name
+  r = await post('thread-new', { title: 't\u0000', text: WORDS }, { 'x-devteam-person': 'alice@example.com;name=Alice' });
+  assert.equal(r.status, 400);
+  const mem = lines(file).at(-1);
+  assert.deepEqual([mem.by, /^[0-9a-f]{12}$/.test(mem.by_id)], ['member', true]);
+  assert.ok(!fs.readFileSync(file, 'utf8').includes('alice') && !fs.readFileSync(file, 'utf8').includes('Alice'), 'no email or name');
   noWords(file);
 
   // the page's own report: exactly its keys, within bounds; refused bodies are kept nowhere
@@ -79,6 +111,10 @@ test("a dashboard keeps each refused or failed owner action, and each failure it
     [{ action: 'thread-say', message: 'x', id: 'two words' }, 'an id that is no id'],
     [{ action: 'thread-say', message: 'x', status: 1000 }, 'a status that is none'],
     [{ action: 'thread-say', message: 'x', text: WORDS }, 'a key it does not take (the words)'],
+    [{ action: 'thread-say', message: 'ok\u001b[2Jcleared' }, 'an escape in the message'],
+    [{ action: 'thread-say', message: 'x', cause: 'a\u202eb' }, 'a bidi override in the cause'],
+    [{ action: 'thread-say', message: 'x\u0085y' }, 'a C1 character'],
+    [{ action: 'thread-say', message: 'x', at: 'yesterday' }, 'an at that is no time'],
   ]) assert.equal((await post('action-failure', body)).status, 400, why);
   assert.equal((await fetch(`${B}/api/action-failure`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'thread-say', message: 'x' }) })).status, 403, "only from the dashboard's own page");
   assert.equal(lines(file).length, before, 'no line for a refused report');
@@ -124,6 +160,13 @@ test("a dashboard keeps each refused or failed owner action, and each failure it
   assert.equal(lines(file).length, 1, 'and a new one began');
   x = spawnSync(process.execPath, [DT, 'failures', '--json'], { cwd: F.old, env: opEnv, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   assert.ok(JSON.parse(x.stdout).some((o) => o.action === 'pad'), 'the read reads .1 too');
+
+  // server lines with a 400 are at most 30 a minute from one sender: a flood of bad bodies is not all kept
+  const n400 = lines(file).length;
+  for (let i = 0; i < 40; i++) await post('thread-new', { title: 't\u0000', text: 'x' });
+  const kept400 = lines(file).length - n400;
+  assert.ok(kept400 < 40 && kept400 <= 30, `at most 30 a minute from one sender: ${kept400}`);
+
 });
 
 // The hub alone, as on a box: each press must carry the gateway's signature, and a page's report too
@@ -151,7 +194,7 @@ test("the hub keeps each refused owner action (a gateway proof refused included)
   const other = crypto.generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' });
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(DEVTEAM_|TMUX)/.test(k)));
   Object.assign(env, { HOME: home, DEVTEAM_BOX: 'off', DEVTEAM_HUB_PORT: String(HUB), DEVTEAM_PUBLIC_URL: 'https://box.example.com', DEVTEAM_GATEWAY_THREAD_KEY: pub });
-  const p = spawn(process.execPath, [path.join(process.cwd(), 'docs/devteam/scripts/devteam.mjs'), 'hub'], { cwd: base, env, stdio: 'ignore', detached: true });
+  const p = spawn(process.execPath, [path.join(process.cwd(), 'docs/devteam/scripts/devteam.mjs'), 'hub'], { cwd: base, env: { ...env, DEVTEAM_MEMORY_RECORD: 'off' }, stdio: 'ignore', detached: true });
   t.after(() => { try { process.kill(-p.pid, 'SIGKILL'); } catch {} });
   await until(async () => { try { return (await fetch(`http://127.0.0.1:${HUB}/instances.json`)).ok; } catch { return false; } }, 'the hub alone');
   const file = path.join(home, '.devteam', `hub-${HUB}-action-failures.jsonl`);
@@ -170,7 +213,8 @@ test("the hub keeps each refused owner action (a gateway proof refused included)
   assert.equal(L.length, 1);
   assert.deepEqual({ source: L[0].source, port: L[0].port, action: L[0].action, status: L[0].status, error: L[0].error }, { source: 'server', port: HUB, action: 'thread-new', status: 403, error: r.json.error });
   assert.match(L[0].error, /signature is not the gateway's/);
-  assert.deepEqual({ words_bytes: L[0].words_bytes, words_sha256: L[0].words_sha256 }, wordsPrint(WORDS));
+  assert.equal(L[0].words_size, bucket(WORDS));
+  assert.equal(L[0].by, 'owner', 'on a box, a press with no person is the owner\'s');
   // no signature at all
   r = await ask(HUB, '/operator/thread-say', { headers: own, body: { id: 'ot-20261110-101500123-abcdef', text: WORDS } });
   assert.equal(r.status, 403);
@@ -201,3 +245,45 @@ test("the hub keeps each refused owner action (a gateway proof refused included)
   assert.equal(x.status, 0, x.stderr);
   assert.equal(JSON.parse(x.stdout).length, lines(file).length);
 });
+
+test('the scrub: the words, a dropped file\'s name and path, and a secret are cut from the error and the stderr; stderr is cut to 2000 bytes before', () => {
+  const K = scrubKit();
+  const key = `ghp_${'a1B2'.repeat(9)}`;
+  const body = JSON.stringify({ id: 't-20261110-101500123-owner', text: WORDS, title: 'Zebra launch title', subject: { kind: 'item', quote: 'quoted Zebra bits here' }, files: [{ name: 'Board minutes.docx', path: '/home/x/uploads/2026-12-12-ab/Board minutes.docx' }], client: `c-${'1'.repeat(32)}` });
+  const line = JSON.parse(K.actionFailureLine({ source: 'server', action: 'thread-say', status: 400, error: `refused: "${WORDS}" in Zebra launch title, see /home/x/uploads/2026-12-12-ab/Board minutes.docx`, stderr: `devteam: ${WORDS}\ntoken=${key}\nwhile reading /srv/data/private-report.csv\nquoted Zebra bits here` }, body));
+  for (const f of ['error', 'stderr']) {
+    assert.ok(!line[f].includes('Zebra'), `${f}: the words, the title and the subject are cut: ${line[f]}`);
+    assert.ok(!line[f].includes('Board minutes') && !line[f].includes('private-report'), `${f}: no file name: ${line[f]}`);
+  }
+  assert.match(line.error, /\[words\]/);
+  assert.match(line.error, /\[file \.docx\]/, 'a path keeps only its extension');
+  assert.ok(!line.stderr.includes(key), 'the secret is scrubbed');
+  assert.match(line.stderr, /\[file \.csv\]/);
+  assert.equal(line.files, 1);
+  assert.equal(line.words_size, bucket([WORDS, 'Zebra launch title', 'quoted Zebra bits here'].join('\n')));
+  // stderr past 2000 bytes: its last 2000 bytes, then scrubbed (a secret at the end still goes)
+  const long = JSON.parse(K.actionFailureLine({ action: 'x', status: 400, error: 'e', stderr: `${'p'.repeat(5000)} ${WORDS} token=${key}` }, JSON.stringify({ text: WORDS })));
+  assert.ok(Buffer.byteLength(long.stderr) <= 2004, `cut: ${Buffer.byteLength(long.stderr)}`);
+  assert.ok(!long.stderr.includes(key) && !long.stderr.includes('Zebra'));
+  // control, C1 and bidi characters never reach a line
+  const esc = JSON.parse(K.actionFailureLine({ action: 'x', status: 400, error: 'a\u001b[2Jb\u202ec\u0085d' }));
+  assert.equal(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e]/.test(esc.error), false, JSON.stringify(esc.error));
+  assert.equal(K.pageFailure({ action: 'x', message: 'a\u001bb' }), null, 'a page report with an escape is refused');
+});
+
+test('failures shows no control or bidi character a line in the file holds', () => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-failures-read-')));
+  try {
+    const home = path.join(base, 'home');
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(DEVTEAM_|TMUX)/.test(k)));
+    Object.assign(env, { HOME: home, DEVTEAM_BOX: 'off', DEVTEAM_HUB_PORT: String(PORTS + 61), DEVTEAM_ROLE: 'operator' });
+    const f = path.join(home, '.devteam', `hub-${PORTS + 61}-action-failures.jsonl`);
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, `${JSON.stringify({ at: new Date().toISOString(), source: 'page', action: 'thread-say', status: null, error: 'one\u001b[2Jtwo\u202ethree', cause: 'x\u0007y', stderr: 'z\u009bw' })}\n`);
+    const x = spawnSync(process.execPath, [SCRIPT, 'failures', '--hub'], { cwd: base, env, encoding: 'utf8' });
+    assert.equal(x.status, 0, x.stderr);
+    assert.match(x.stdout, /one \[2Jtwo three/);
+    assert.equal(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(x.stdout), false, JSON.stringify(x.stdout));
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+

@@ -59,7 +59,8 @@ const INIT = `(() => {
   window.fetch = (u, o) => {
     const s = String(u);
     const action = o?.method === 'POST' && /(^|\\/)operator\\//.test(s) ? s.split('operator/').pop() : o?.method === 'POST' && /(^|\\/)upload\\?/.test(s) ? 'upload' : null;
-    if (action && action !== 'upload') window.__posts.push({ action, body: JSON.parse(o.body) });
+    // the page's failure reports (operator/action-failure, for the box's operator) are no send of the owner's: not counted
+    if (action && action !== 'upload' && action !== 'action-failure') window.__posts.push({ action, body: JSON.parse(o.body) });
     if (action === 'upload') window.__ups.push(s);
     if (action && window.__fail === action) { window.__fail = ''; return Promise.resolve(refused()); }
     if (action && window.__hold === action) { window.__hold = ''; return new Promise((r) => { window.__release = (refuse) => r(refuse ? refused() : f0(u, o)); }); }

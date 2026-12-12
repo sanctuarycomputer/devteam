@@ -11293,20 +11293,42 @@ const PLAIN_REFUSAL = 'the server didn\'t take what this page sent, and nothing 
 const GOAL_REFUSAL = 'the server didn\'t take this approval as sent, and nothing was recorded. Reload the page and press Approve, Refine or Let go again.';
 // A failure this page saw, kept on the server for the box's operator (POST /api/action-failure, the
 // server's run/action-failures.jsonl; devteam.mjs failures reads it): one report per failure,
-// fire-and-forget, never the owner's words. cause: an earlier failure this one follows from (a second
-// Send after the first one's thread-new was refused), so the root cause is kept with it.
-const FAILED_PRESS = new Map(); // press key -> the last refusal's reason, while the page has it
-function reportFailure({ action, message, cause, status, id, client, files } = {}) {
+// fire-and-forget, never the owner's words (words: what they typed, cut out of message and cause here,
+// as are control and bidi characters, which the server refuses). cause: an earlier failure this one
+// follows from (a second Send after the first one's thread-new was refused), so the root cause is
+// kept with it. The composer's own checks (too long, files still uploading) are the owner's to fix,
+// and report nothing.
+const FAILED_PRESS = new Map(); // press key -> the server's own reason for the last refusal, while the page has it
+const PRESS_WORDS = ['text', 'answer', 'notes', 'note', 'reason', 'rule', 'outcome', 'title'];
+function reportFailure({ action, message, cause, status, id, client, files, words = [] } = {}) {
   try {
     const safe = (v) => typeof v === 'string' && /^[A-Za-z0-9][\w.:-]{0,119}$/.test(v);
-    const b = { action: /^[a-z][a-z0-9-]{0,59}$/.test(action || '') ? action : 'unknown', message: String(message || 'failed').slice(0, 2000) };
-    if (cause) b.cause = String(cause).slice(0, 2000);
+    const cut = (x) => { let t = String(x || ''); for (const w of [...words].filter((w) => typeof w === 'string' && w.trim().length >= 3).sort((p, q) => q.length - p.length)) t = t.split(w).join('[words]').split(w.trim()).join('[words]'); return t.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 2000); };
+    const b = { action: /^[a-z][a-z0-9-]{0,59}$/.test(action || '') ? action : 'unknown', message: cut(message) || 'failed' };
+    if (cause) b.cause = cut(cause);
     if (Number.isInteger(status) && status >= 0 && status <= 599) b.status = status;
     if (safe(id)) { b.id = id; if (/^o?t-/.test(id)) b.thread = id; else if (id.startsWith('q-')) b.question = id; else if (id.startsWith('g-')) b.goal = id; }
     if (safe(client)) b.client = client;
     if (Number.isInteger(files) && files >= 0 && files <= 100) b.files = files;
-    fetch('/api/action-failure', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b), keepalive: true }).catch(() => {});
+    b.at = new Date().toISOString();
+    postFailure(b);
   } catch {}
+}
+// A report the server couldn't take (down, or a network failure) waits in this tab's sessionStorage, the
+// newest 20, and goes with the next request that works (a press, or another report): failures while the
+// dashboard was down still reach the operator. A refused one (400, 429) is not kept.
+const FAIL_Q = 'devteam:action-failures';
+function failQueue(b) { try { const q = JSON.parse(sessionStorage.getItem(FAIL_Q) || '[]'); if (b) q.push(b); sessionStorage.setItem(FAIL_Q, JSON.stringify(q.slice(-20))); } catch {} }
+function postFailure(b) {
+  try {
+    fetch('/api/action-failure', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b), keepalive: true })
+      .then((r) => { if (r.ok) flushFailures(); else if (r.status >= 500) failQueue(b); }, () => failQueue(b));
+  } catch { failQueue(b); }
+}
+function flushFailures() {
+  let q = [];
+  try { q = JSON.parse(sessionStorage.getItem(FAIL_Q) || '[]'); if (q.length) sessionStorage.removeItem(FAIL_Q); } catch { return; }
+  for (const b of Array.isArray(q) ? q : []) postFailure(b);
 }
 // A refusal with an errId is one error flash (flash@1), "Not saved: <reason>", keyed by what was pressed
 // (press:<key>, shared by every copy of a card), at the surface its control is on (its e-<errId> anchor in
@@ -11337,10 +11359,11 @@ function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError
       try {
         const rp = (() => { try { return report?.() ?? {}; } catch { return {}; } })();
         const b = sent?.body ?? {};
-        const what = out?.error && out.error !== error ? `${error} (the server said: ${out.error})` : error;
-        reportFailure({ action: sent?.action ?? rp.action ?? String(key).split(':')[0], message: what, cause: rp.cause, status, id: typeof b.id === 'string' ? b.id : rp.id, client: typeof b.client === 'string' ? b.client : rp.client, files: Array.isArray(b.files) ? b.files.length : undefined });
+        // the server's own words when it answered (never what the command printed), else what the page said
+        const what = out?.error || (status ? `the server answered ${status}` : error);
+        reportFailure({ action: sent?.action ?? rp.action ?? String(key).split(':')[0], message: what, cause: rp.cause, status: status ?? undefined, id: typeof b.id === 'string' ? b.id : rp.id, client: typeof b.client === 'string' ? b.client : rp.client, files: Array.isArray(b.files) ? b.files.length : undefined, words: [...PRESS_WORDS.map((k) => b[k]), ...(rp.words ?? [])] });
       } catch {}
-      FAILED_PRESS.set(key, error);
+      FAILED_PRESS.set(key, out?.error || error);
       // what the server did before it refused (a partly posted set of secrets) shows on the next read
       load({ force: true });
       if (ov && OVERLAYS.get(key) === ov) OVERLAYS.delete(key);
@@ -11372,6 +11395,7 @@ function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError
     }
     if (ov) ov.confirmedAt = Date.now();
     FAILED_PRESS.delete(key);
+    flushFailures();
     try { onOk?.(out); } catch (e) { console.error(e); }
     unflash(`press:${key}`);
     if (saved !== false) toast(saved || 'Saved');
@@ -11544,8 +11568,13 @@ async function upload(p, file) {
       try { j = await res.json(); } catch {}
       if (j && typeof j.path === 'string') set({ state: 'ok', path: j.path, bytes: typeof j.size === 'number' ? j.size : file.size });
       else set({ state: 'refused', why: `HTTP ${res.status}` });
-    } else set({ state: 'refused', why: await reasonOf(res) });
-  } catch { set({ state: 'refused', why: ATT_CUT }); }
+    } else {
+      const why = await reasonOf(res);
+      set({ state: 'refused', why });
+      // the server's refusal, for the operator (the server keeps its own line too); never the file's name
+      reportFailure({ action: 'upload', message: why, status: res.status, files: 1, words: [file.name] });
+    }
+  } catch { set({ state: 'refused', why: ATT_CUT }); reportFailure({ action: 'upload', message: ATT_CUT, files: 1, words: [file.name] }); }
 }
 function addFiles(key, files) {
   if (!ATTACH.has(key)) ATTACH.set(key, []);
@@ -14991,14 +15020,12 @@ function tlSend() {
   // the files dropped into the composer go with the words, or alone; none while one is uploading or refused,
   // and none onto a resolved thread (thread reopen takes words only)
   const s = sendable(`tl:${key}`);
-  // a Send refused here, before anything is sent, is said under the box and reported for the operator
-  const refused = (why) => { err.textContent = why; reportFailure({ action: !t ? 'thread-new' : resolved ? 'thread-reopen' : 'thread-say', message: why, id: t?.id }); };
-  if (s.why) return void refused(s.why);
+  if (s.why) { err.textContent = s.why; return; }
   const files = s.files;
-  if (resolved && files.length) return void refused('Files go on an open thread: press Reopen, then send them.');
+  if (resolved && files.length) { err.textContent = 'Files go on an open thread: press Reopen, then send them.'; return; }
   if (!text && !files.length) return;
-  if (tBytes(text) > T_TURN_MAX) return void refused(tTooLong(text));
-  if (tBytes(JSON.stringify(text)) - 2 > T_ENCODED_MAX) return void refused(tTooLong(text));
+  if (tBytes(text) > T_TURN_MAX) { err.textContent = tTooLong(text); return; }
+  if (tBytes(JSON.stringify(text)) - 2 > T_ENCODED_MAX) { err.textContent = tTooLong(text); return; }
   const draft = TL.draft;
   // the turn is in the card at once; a new thread opens with it, under an id of the page's own until
   // the server names it. A second Send waits for the first, and by then knows that name.
@@ -15040,7 +15067,7 @@ function tlSend() {
       return { action: 'thread-new', body: { title: p.fresh.title, subject: p.fresh.subject || undefined, text, ...frame, ...sent } };
     },
     // a Send refused before it went: the first Send's refusal is its root cause, kept with it
-    report: () => ({ action: resolved ? 'thread-reopen' : 'thread-say', id: p.thread, client, cause: p.firstOf ? FAILED_PRESS.get(`tl:${p.firstOf.thread}`) : null }),
+    report: () => ({ action: resolved ? 'thread-reopen' : 'thread-say', id: p.thread, client, cause: p.firstOf ? FAILED_PRESS.get(`tl:${p.firstOf.thread}`) : null, words: [text, p.firstOf?.turn?.text] }),
     apply: () => {
       TL.pend.push(p);
       if (files.length) taken = takeAttach(`tl:${key}`);

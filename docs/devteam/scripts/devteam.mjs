@@ -673,8 +673,7 @@ const homeAt = (() => {
     const proj = root && path.join(root, 'docs', 'devteam', 'project');
     // the machine's commands look after every project from anywhere, a folder that is no project included
     const machineWide = ['machine', 'operator-thread', 'hub'].includes(command) || (command === 'recover' && flags.machine) || (command === 'box-pins' && positional[0] === 'installed');
-    // a person's sign-in verbs run from any folder too: they are not the box image's, so not in IMAGE_RUNS
-    // and the hub's failed owner actions (failures --hub), the machine's, not a project's
+    // a person's sign-in verbs, and the hub's failed owner actions (failures --hub), run from any folder too: not IMAGE_RUNS
     const anywhere = ['login', 'logout'].includes(command) || (command === 'whoami' && flags.hub !== undefined) || (command === 'failures' && flags.hub !== undefined);
     if (proj && command && !machineWide && !anywhere && !['help', '--help', 'init'].includes(command) && !process.env.DEVTEAM_PROJECT && !flagStr('project') && !fs.existsSync(path.join(proj, 'settings.md')) && !(KIT_VIEWS.includes(command) && kitsOwnRepoAt(root))) die(`no ${path.relative(root, proj).split(path.sep).join('/')}/settings.md here (${root}): run init to adopt devteam in this repo, or run home's kit with DEVTEAM_HOME=<home>`);
     return { common, proj: null };
@@ -722,7 +721,7 @@ if (process.env.DEVTEAM_RUN && command && !['help', '--help', 'machine', 'operat
 // What run/ holds that the kit made and rebuilds (or that is this machine's alone by nature);
 // anything else in it was put there by hand and doesn't move. A writer names its file through
 // runPath where it defines the path, so the list can't fall behind the files.
-const RUN_KNOWN = new Set(['session-account', 'log', 'prompts', 'questions', 'sent', 'cache', 'agent', 'pr', 'supervisor-pane', 'supervisor-pane-role', 'wait-since', 'owner-cursor.json', 'tmux-session', 'dashboard-port', 'dashboard.log', 'supervisor-prompt.txt', 'previews', 'held', 'held-locks', 'browser', 'canvas', 'canvas-token', '.DS_Store']);
+const RUN_KNOWN = new Set(['session-account', 'log', 'prompts', 'questions', 'sent', 'cache', 'agent', 'pr', 'supervisor-pane', 'supervisor-pane-role', 'wait-since', 'owner-cursor.json', 'tmux-session', 'dashboard-port', 'dashboard.log', 'supervisor-prompt.txt', 'previews', 'held', 'held-locks', 'browser', 'canvas', 'canvas-token', 'action-failures.jsonl', 'action-failures.jsonl.1', '.DS_Store']);
 const runPath = (name) => { RUN_KNOWN.add(name); return path.join(runDir, name); };
 // Where this machine's checkouts of repo links are, when not where settings say.
 const LINKS_LOCAL = runPath('links.local.json');
@@ -34400,134 +34399,6 @@ const grantWordsWhy = (flag, said) => { const u = grantWordsTurn(said); return u
 // names it (thread show, the responder's queue, a reply's answering lines).
 const viaWords = (u) => { const g = turnGrant(u); return g ? ` via ${flatLabel(g.label) || 'a computer'}${g.owner_act ? '' : ', not a ruling'}` : ''; };
 /* personHeader end */
-// Failed owner actions (owner, 2026-12-12: "ensure the necessary error logging and tracing is in
-// place"): an owner action a dashboard or the hub refused or failed, and a failure the page saw before
-// or around a send (POST /api/action-failure, /operator/action-failure), as one JSON line each, so the
-// operator sees what the owner only saw flash by. A dashboard's file is its run/action-failures.jsonl;
-// the hub's ~/.devteam/hub-<port>-action-failures.jsonl. Each line: { at, source: 'server' | 'page',
-// port, repo, action, id?, thread?, question?, goal?, client?, status, error, cause?, stderr?,
-// words_bytes?, words_sha256?, files?, body_bytes? }. The owner's words are never written: only their
-// byte length and the first 12 hex of their sha256, and any copy of them in an error or stderr is cut
-// to [words]. stderr is its last 2000 bytes, scrubbed by SCRUB_RULES. The file moves to .1 past 5 MB.
-// Writing it never fails or holds up the action: every error of its own is swallowed.
-// Read with `devteam.mjs failures`; machine status counts the last 24 hours (failed-sends=).
-const ACTION_FAILURES_MAX = 5 * 1024 * 1024;
-const ACTION_FAILURES_FILE = runPath('action-failures.jsonl');
-RUN_KNOWN.add('action-failures.jsonl.1');
-const hubFailuresFile = () => path.join(os.homedir(), '.devteam', `hub-${HUB_PORT}-action-failures.jsonl`);
-// the owner's words in a body, in the order an action keeps them (a thread's turn, an answer, a goal's notes, a reason)
-const FAILURE_WORDS = ['text', 'answer', 'notes', 'note', 'reason', 'rule', 'outcome'];
-const failureId = (v) => (typeof v === 'string' && /^[A-Za-z0-9][\w.:-]{0,119}$/.test(v) ? v : undefined);
-function failureIds(action, b) {
-  if (!isObj(b)) return {};
-  const o = {};
-  const id = failureId(b.id);
-  if (id) o.id = id;
-  if (id && /^o?t-/.test(id)) o.thread = id;
-  if (id && id.startsWith('g-')) o.goal = id;
-  const q = id && id.startsWith('q-') ? id : typeof b.answering === 'string' ? failureId(b.answering.split(':')[0]) : undefined;
-  if (q) o.question = q;
-  for (const k of ['thread', 'question', 'goal']) if (!o[k] && failureId(b[k])) o[k] = b[k];
-  if (failureId(b.client)) o.client = b.client;
-  return o;
-}
-function failureScrub(s, words, max = 2000) {
-  let t = String(s ?? '');
-  for (const w of words) if (w.length >= 3) t = t.split(w).join('[words]');
-  try { for (const [re, to] of SCRUB_RULES) t = t.replace(re, to); } catch {}
-  const b = Buffer.from(t, 'utf8');
-  return b.length > max ? `…${b.subarray(b.length - max).toString('utf8').replace(/^�+/, '')}` : t;
-}
-function actionFailureLine(o, raw = null) {
-  let b = null;
-  if (typeof raw === 'string' && raw) { try { b = JSON.parse(raw); } catch {} }
-  const words = isObj(b) ? FAILURE_WORDS.map((k) => b[k]).filter((v) => typeof v === 'string' && v.trim()) : [];
-  const all = [...new Set(words.flatMap((w) => [w, w.trim(), JSON.stringify(w).slice(1, -1)]))].sort((x, y) => y.length - x.length);
-  const said = words.join('\n');
-  const rec = {
-    at: nowIso(), source: o.source ?? 'server', port: o.port ?? null, repo: o.repo ?? null, action: String(o.action ?? '?').slice(0, 60),
-    ...failureIds(o.action, b), ...(o.ids ?? {}),
-    status: Number.isInteger(o.status) ? o.status : null,
-    error: failureScrub(o.error, all, 2000),
-    ...(o.cause ? { cause: failureScrub(o.cause, all, 2000) } : {}),
-    ...(o.stderr ? { stderr: failureScrub(o.stderr, all, 2000) } : {}),
-    ...(said ? { words_bytes: Buffer.byteLength(said), words_sha256: sha256(said).slice(0, 12) } : {}),
-    ...(isObj(b) && Array.isArray(b.files) ? { files: b.files.length } : Number.isInteger(o.files) ? { files: o.files } : {}),
-    ...(Number.isInteger(o.bodyBytes) ? { body_bytes: o.bodyBytes } : {}),
-  };
-  return `${JSON.stringify(rec)}\n`;
-}
-function appendActionFailure(file, o, raw = null) {
-  try {
-    const line = actionFailureLine(o, raw);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    try { if (fs.statSync(file).size > ACTION_FAILURES_MAX) fs.renameSync(file, `${file}.1`); } catch {}
-    fs.appendFileSync(file, line);
-  } catch {}
-}
-// The error a server sent the page, from the JSON (or text) it sent
-const sentError = (payload) => { try { const j = JSON.parse(String(payload)); if (isObj(j) && typeof j.error === 'string') return j.error; } catch {} return String(payload ?? '').slice(0, 2000); };
-// A page's report of a failure it saw: exactly these keys, each within its bounds, or null
-const PAGE_FAILURE_KEYS = new Set(['action', 'message', 'cause', 'status', 'id', 'thread', 'question', 'goal', 'client', 'files']);
-function pageFailure(b) {
-  if (!isObj(b) || Object.keys(b).some((k) => !PAGE_FAILURE_KEYS.has(k))) return null;
-  if (typeof b.action !== 'string' || !/^[a-z][a-z0-9-]{0,59}$/.test(b.action)) return null;
-  if (typeof b.message !== 'string' || !b.message.trim() || b.message.length > 2000) return null;
-  if (b.cause !== undefined && b.cause !== null && (typeof b.cause !== 'string' || b.cause.length > 2000)) return null;
-  if (b.status !== undefined && b.status !== null && !(Number.isInteger(b.status) && b.status >= 0 && b.status <= 599)) return null;
-  if (b.files !== undefined && !(Number.isInteger(b.files) && b.files >= 0 && b.files <= 100)) return null;
-  const ids = {};
-  for (const k of ['id', 'thread', 'question', 'goal', 'client']) {
-    if (b[k] === undefined || b[k] === null) continue;
-    if (!failureId(b[k])) return null;
-    ids[k] = b[k];
-  }
-  return { action: b.action, error: b.message, cause: b.cause || null, status: b.status ?? null, ids, files: b.files };
-}
-// at most 30 page reports a minute per file (so per server): the rest are refused (429), never kept
-const PAGE_FAILURE_RATE = 30;
-const pageFailureTimes = new Map();
-function pageFailureRateOk(file, now = Date.now()) {
-  const t = (pageFailureTimes.get(file) ?? []).filter((x) => now - x < 60000);
-  if (t.length >= PAGE_FAILURE_RATE) { pageFailureTimes.set(file, t); return false; }
-  t.push(now);
-  pageFailureTimes.set(file, t);
-  return true;
-}
-// The lines of a failures file (and its .1), oldest first, those at or after since (ms)
-function readActionFailures(file, since = -Infinity) {
-  const rows = [];
-  for (const f of [`${file}.1`, file]) {
-    let text = '';
-    try { text = fs.readFileSync(f, 'utf8'); } catch { continue; }
-    for (const l of text.split('\n')) {
-      if (!l.trim()) continue;
-      let o = null;
-      try { o = JSON.parse(l); } catch {}
-      if (isObj(o) && Date.parse(o.at) >= since) rows.push(o);
-    }
-  }
-  return rows.sort((a, b) => String(a.at).localeCompare(String(b.at)));
-}
-// failures [--since <iso>] [--json] [--hub]: this repo's failed owner actions (or, with --hub, the
-// machine's hub's), newest last; a read, the operator's included. Writes nothing.
-function cmdFailures() {
-  const sinceText = flagStr('since');
-  const since = sinceText === undefined ? -Infinity : Date.parse(sinceText);
-  if (Number.isNaN(since)) die(`failures: --since ${sinceText} is no time (an ISO time, such as 2026-12-12T09:00:00Z)`);
-  const rows = readActionFailures(flags.hub ? hubFailuresFile() : ACTION_FAILURES_FILE, since);
-  if (flags.json) return out(JSON.stringify(rows, null, 2));
-  if (!rows.length) return out(`no failed owner actions${sinceText ? ` since ${sinceText}` : ''}`);
-  const one = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
-  for (const r of rows) {
-    const ids = ['thread', 'question', 'goal', 'id', 'client'].filter((k) => r[k] && !(k === 'id' && [r.thread, r.question, r.goal].includes(r.id))).map((k) => `${k}=${one(r[k])}`).join(' ');
-    out(`${one(r.at)} ${one(r.source)} ${one(r.action)} ${r.status ?? '-'}${ids ? ` ${ids}` : ''}: ${one(r.error)}${r.cause ? ` (after: ${one(r.cause)})` : ''}${r.stderr && one(r.stderr) !== one(r.error) ? ` | stderr: ${one(r.stderr).slice(-300)}` : ''}`);
-  }
-}
-// How many failed owner actions a failures file holds from the last 24 hours, or null when it can't be read
-function failedSendsCount(file, now = Date.now()) {
-  try { return readActionFailures(file, now - 24 * 3600000).length; } catch { return null; }
-}
 // An owner action a server runs (a dashboard's, or the hub's for the operator's threads): replied to
 // as soon as the child says it is done (its reply pipe, fd 3), before it types into a pane; what it
 // says on stderr after that goes to the log. A child that exits without replying (refused, or an
@@ -34628,6 +34499,213 @@ const HUB_ACTIONS = {
   'thread-reopen': (b) => ((b.files === undefined || JSON.stringify(b.files) === '[]') && OPERATOR_THREAD_ID.test(b.id ?? '') && (b.text === undefined || b.text === '' || hubTurnOk(b.text)) ? ['operator-thread', 'reopen', b.id, ...(b.text?.trim() ? ['--', b.text.trim()] : [])] : null),
   start: (b) => (b.files === undefined || JSON.stringify(b.files) === '[]' ? ['operator-thread', 'start'] : null),
 };
+// ===== failed owner actions: kept for the machine's operator =====
+// Owner, 2026-12-12: "ensure the necessary error logging and tracing is in place". An owner action a
+// dashboard or the hub refused or failed, an upload either refused, and a failure the page saw before
+// or around a send (POST /api/action-failure, /operator/action-failure) are one JSON line each, so the
+// operator sees what the owner only saw flash by. A dashboard's file is its run/action-failures.jsonl
+// (listed in RUN_KNOWN); the hub's ~/.devteam/hub-<port>-action-failures.jsonl. Each line:
+// { at, source: 'server' | 'page', by: 'owner' | 'member' | 'local', by_id?, port, repo, action, id?,
+// thread?, question?, goal?, client?, status, error, cause?, stderr?, words_size?, files?, file_type?,
+// body_bytes? }. by: a request with a person (x-devteam-person) is a member's, with by_id a hash of
+// their id (never a name or an email); with none it is the owner's on a box (the gateway sends the
+// owner's turns with no person) and local elsewhere. The owner's words are never written: only a
+// length bucket (words_size), and any copy of them, or of a dropped file's name or path, in an error
+// or stderr is cut out ([words], [file .ext]); a path keeps only its file's extension. stderr is cut
+// to its last 2000 bytes, then scrubbed by SCRUB_RULES. Control, C1 and bidi characters are dropped.
+// The file moves to .1 past 5 MB. Server lines with a 400 or 403 are at most 30 a minute per sender
+// and 120 a minute in all; a page's reports at most 30 a minute. Writing never fails or holds up the
+// action: every error of its own is swallowed. Read with `devteam.mjs failures`; machine status counts
+// the last 24 hours (failed-sends=).
+const ACTION_FAILURES_MAX = 5 * 1024 * 1024;
+const actionFailuresFile = () => path.join(runDir, 'action-failures.jsonl');
+const hubFailuresFile = () => path.join(os.homedir(), '.devteam', `hub-${HUB_PORT}-action-failures.jsonl`);
+// the owner's words in a body: a turn, an answer, a goal's notes, a reason, a title, what it points at,
+// a review's result, a setting's value
+const FAILURE_WORDS = ['text', 'answer', 'notes', 'note', 'reason', 'rule', 'outcome', 'title', 'subject', 'result', 'value'];
+const failureId = (v) => (typeof v === 'string' && /^[A-Za-z0-9][\w.:-]{0,119}$/.test(v) ? v : undefined);
+const failureClean = (s) => String(s ?? '').replace(UNSAFE_TEXT_ALL, ' ');
+function failureIds(b) {
+  if (!isObj(b)) return {};
+  const o = {};
+  const id = failureId(b.id);
+  if (id) o.id = id;
+  if (id && /^o?t-/.test(id)) o.thread = id;
+  if (id && id.startsWith('g-')) o.goal = id;
+  const q = id && id.startsWith('q-') ? id : typeof b.answering === 'string' ? failureId(b.answering.split(':')[0]) : undefined;
+  if (q) o.question = q;
+  for (const k of ['thread', 'question', 'goal']) if (!o[k] && failureId(b[k])) o[k] = b[k];
+  if (failureId(b.client)) o.client = b.client;
+  return o;
+}
+// every string in a value, at most 200 of them, nesting bounded
+function failureStrings(v, acc = [], depth = 0) {
+  if (acc.length >= 200 || depth > 8) return acc;
+  if (typeof v === 'string') { if (v.trim()) acc.push(v); return acc; }
+  if (Array.isArray(v)) { for (const x of v) failureStrings(x, acc, depth + 1); return acc; }
+  if (isObj(v)) for (const x of Object.values(v)) failureStrings(x, acc, depth + 1);
+  return acc;
+}
+const wordsSize = (n) => (n < 100 ? '<100B' : n < 500 ? '100-499B' : n < 2000 ? '500-1999B' : n < 10000 ? '2-10KB' : '10KB+');
+const fileExt = (name) => { const e = path.extname(String(name ?? '')).toLowerCase(); return /^\.[a-z0-9]{1,10}$/.test(e) ? e : ''; };
+// cut to max bytes first (its tail), then the words and file names out, then SCRUB_RULES, then any path's file name
+function failureScrub(s, cut = [], max = 2000) {
+  let t = failureClean(s);
+  const b = Buffer.from(t, 'utf8');
+  // a cut start may hold part of a word: up to the first space goes too
+  if (b.length > max) t = `…${b.subarray(b.length - max).toString('utf8').replace(/^�+/, '').replace(/^\S*\s?/, '')}`;
+  for (const [w, as] of cut) if (w.length >= 3) t = t.split(w).join(as);
+  try { for (const [re, to] of SCRUB_RULES) t = t.replace(re, to); } catch {}
+  return t.replace(/(?<![\w.:-])(?:~|\.{1,2})?(?:\/[^\s/'"`<>()[\]{}]+)+\/([^\s/'"`<>()[\]{}]+)/g, (_, base) => `[file${fileExt(base) ? ` ${fileExt(base)}` : ''}]`);
+}
+function actionFailureLine(o, raw = null) {
+  let b = null;
+  if (typeof raw === 'string' && raw) { try { b = JSON.parse(raw); } catch {} }
+  const words = isObj(b) ? FAILURE_WORDS.flatMap((k) => failureStrings(b[k])) : [];
+  const files = isObj(b) && Array.isArray(b.files) ? b.files : [];
+  const names = files.flatMap((f) => (isObj(f) ? [f.name, f.path].filter((x) => typeof x === 'string' && x) : typeof f === 'string' ? [f] : []));
+  const cut = [
+    ...[...new Set(words.flatMap((w) => [w, w.trim(), JSON.stringify(w).slice(1, -1)]))].map((w) => [w, '[words]']),
+    ...[...new Set([...names, ...(o.scrub ?? [])])].map((n) => [String(n), `[file${fileExt(n) ? ` ${fileExt(n)}` : ''}]`]),
+  ].sort((x, y) => y[0].length - x[0].length);
+  const said = words.join('\n');
+  const rec = {
+    at: nowIso(), source: o.source ?? 'server', by: o.by ?? 'local', ...(o.byId ? { by_id: o.byId } : {}), port: o.port ?? null, repo: o.repo ?? null,
+    action: failureClean(o.action ?? '?').slice(0, 60),
+    ...failureIds(b), ...(o.ids ?? {}),
+    status: Number.isInteger(o.status) ? o.status : null,
+    error: failureScrub(o.error, cut, 2000),
+    ...(o.cause ? { cause: failureScrub(o.cause, cut, 2000) } : {}),
+    ...(o.stderr ? { stderr: failureScrub(o.stderr, cut, 2000) } : {}),
+    ...(said ? { words_size: wordsSize(Buffer.byteLength(said)) } : {}),
+    ...(isObj(b) && Array.isArray(b.files) ? { files: files.length } : Number.isInteger(o.files) ? { files: o.files } : {}),
+    ...(o.fileType ? { file_type: o.fileType } : {}),
+    ...(o.pageAt ? { page_at: o.pageAt } : {}),
+    ...(Number.isInteger(o.bodyBytes) ? { body_bytes: o.bodyBytes } : {}),
+  };
+  return `${JSON.stringify(rec)}\n`;
+}
+// Who sent a request, for a line: a member by a hash of their id, else the owner on a box, local elsewhere
+function failureBy(req) {
+  let p = null;
+  try { p = requestPerson(req); } catch {}
+  if (p && !p.bad) return { by: 'member', byId: sha256(String(p.id)).slice(0, 12) };
+  if (p?.bad) return { by: 'member', byId: 'unreadable' };
+  return { by: threadsNeedGateway() ? 'owner' : 'local' };
+}
+// the limits on server lines with a 400 or 403 (per sender, and in all) and on a page's reports, a minute each, by file
+const FAILURE_SENDER_RATE = 30;
+const FAILURE_ALL_RATE = 120;
+const PAGE_FAILURE_RATE = 30;
+const failureTimes = new Map();
+function failureRateOk(key, max, now = Date.now()) {
+  const t = (failureTimes.get(key) ?? []).filter((x) => now - x < 60000);
+  const ok = t.length < max;
+  if (ok) t.push(now);
+  failureTimes.set(key, t);
+  if (failureTimes.size > 2000) for (const [k, v] of failureTimes) if (!v.some((x) => now - x < 60000)) failureTimes.delete(k);
+  return ok;
+}
+// o.req: the request, for by and the per-sender limit (a person's hashed id, else its address)
+function appendActionFailure(file, o, raw = null) {
+  try {
+    const by = o.req ? failureBy(o.req) : {};
+    if (o.source !== 'page' && [400, 403].includes(o.status)) {
+      const sender = by.byId ?? o.req?.socket?.remoteAddress ?? '?';
+      if (!failureRateOk(`${file}|all`, FAILURE_ALL_RATE) || !failureRateOk(`${file}|${sender}`, FAILURE_SENDER_RATE)) return;
+    }
+    const line = actionFailureLine({ ...by, ...o }, raw);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    try { if (fs.statSync(file).size > ACTION_FAILURES_MAX) fs.renameSync(file, `${file}.1`); } catch {}
+    fs.appendFileSync(file, line);
+  } catch {}
+}
+// The error a server sent the page, from the JSON (or text) it sent
+const sentError = (payload) => { try { const j = JSON.parse(String(payload)); if (isObj(j) && typeof j.error === 'string') return j.error; } catch {} return String(payload ?? '').slice(0, 2000); };
+// A page's report of a failure it saw: exactly these keys, each within its bounds and with no control,
+// C1 or bidi character, or null
+// at: when the page saw it, for a report it kept while the server was down and sends later (page_at)
+const PAGE_FAILURE_KEYS = new Set(['action', 'message', 'cause', 'status', 'id', 'thread', 'question', 'goal', 'client', 'files', 'at']);
+function pageFailure(b) {
+  if (!isObj(b) || Object.keys(b).some((k) => !PAGE_FAILURE_KEYS.has(k))) return null;
+  if (typeof b.action !== 'string' || !/^[a-z][a-z0-9-]{0,59}$/.test(b.action)) return null;
+  if (typeof b.message !== 'string' || !b.message.trim() || b.message.length > 2000 || UNSAFE_TEXT.test(b.message)) return null;
+  if (b.cause !== undefined && b.cause !== null && (typeof b.cause !== 'string' || b.cause.length > 2000 || UNSAFE_TEXT.test(b.cause))) return null;
+  if (b.status !== undefined && b.status !== null && !(Number.isInteger(b.status) && b.status >= 0 && b.status <= 599)) return null;
+  if (b.files !== undefined && !(Number.isInteger(b.files) && b.files >= 0 && b.files <= 100)) return null;
+  if (b.at !== undefined && !(typeof b.at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,3})?Z$/.test(b.at) && Math.abs(Date.now() - Date.parse(b.at)) < 7 * 86400000)) return null;
+  const ids = {};
+  for (const k of ['id', 'thread', 'question', 'goal', 'client']) {
+    if (b[k] === undefined || b[k] === null) continue;
+    if (!failureId(b[k])) return null;
+    ids[k] = b[k];
+  }
+  return { action: b.action, error: b.message, cause: b.cause || null, status: b.status ?? null, ids, files: b.files, pageAt: b.at };
+}
+const pageFailureRateOk = (file) => failureRateOk(`${file}|page`, PAGE_FAILURE_RATE);
+// The lines of a failures file (and its .1), oldest first, those at or after since (ms). Read from the
+// end, 64 KB at a time, stopping at the first line older than since: a day's count reads only the day.
+function readActionFailures(file, since = -Infinity) {
+  const rows = [];
+  for (const f of [file, `${file}.1`]) {
+    let fd;
+    try { fd = fs.openSync(f, 'r'); } catch { continue; }
+    let older = false;
+    try {
+      let pos = fs.fstatSync(fd).size;
+      let rest = Buffer.alloc(0);
+      while (pos > 0 && !older) {
+        const n = Math.min(65536, pos);
+        pos -= n;
+        const buf = Buffer.alloc(n);
+        fs.readSync(fd, buf, 0, n, pos);
+        let chunk = Buffer.concat([buf, rest]);
+        // the first line may be cut: keep it for the next read, unless this read reached the start
+        const nl = pos > 0 ? chunk.indexOf(10) : -1;
+        rest = nl >= 0 ? chunk.subarray(0, nl) : Buffer.alloc(0);
+        if (nl >= 0) chunk = chunk.subarray(nl + 1);
+        else if (pos > 0) { rest = chunk; continue; }
+        const lines = chunk.toString('utf8').split('\n').filter((l) => l.trim()).reverse();
+        for (const l of lines) {
+          let o = null;
+          try { o = JSON.parse(l); } catch {}
+          if (!isObj(o)) continue;
+          if (Date.parse(o.at) >= since) rows.push(o);
+          else { older = true; break; }
+        }
+      }
+    } finally { try { fs.closeSync(fd); } catch {} }
+    if (older) break;
+  }
+  return rows.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+}
+// failures [--since <iso>] [--json] [--hub]: this repo's failed owner actions (or, with --hub, the
+// machine's hub's), newest last; a read, the operator's included. Writes nothing. Every field shown
+// is one line, with no control, C1 or bidi character: a page's message can't move the terminal.
+function cmdFailures() {
+  const sinceText = flagStr('since');
+  const since = sinceText === undefined ? -Infinity : Date.parse(sinceText);
+  if (Number.isNaN(since)) die(`failures: --since ${failureClean(sinceText)} is no time (an ISO time, such as 2026-12-12T09:00:00Z)`);
+  const rows = readActionFailures(flags.hub ? hubFailuresFile() : actionFailuresFile(), since);
+  if (flags.json) return out(JSON.stringify(rows, null, 2));
+  if (!rows.length) return out(`no failed owner actions${sinceText ? ` since ${failureClean(sinceText)}` : ''}`);
+  const one = (v) => failureClean(v).replace(/\s+/g, ' ').trim();
+  for (const r of rows) {
+    const ids = ['thread', 'question', 'goal', 'id', 'client'].filter((k) => r[k] && !(k === 'id' && [r.thread, r.question, r.goal].includes(r.id))).map((k) => `${k}=${one(r[k])}`).join(' ');
+    out(`${one(r.at)} ${one(r.source)} ${one(r.action)} ${Number.isInteger(r.status) ? r.status : '-'}${ids ? ` ${ids}` : ''}: ${one(r.error)}${r.cause ? ` (after: ${one(r.cause)})` : ''}${r.stderr && one(r.stderr) !== one(r.error) ? ` | stderr: ${one(r.stderr).slice(-300)}` : ''}`);
+  }
+}
+// How many failed owner actions a failures file holds from the last 24 hours, each once: a page's
+// report of a refusal the server answered (it has a status) is the server's line again, and so is one
+// whose Send id a server line of the same minutes has; null when it can't be read
+function failedSendsCount(file, now = Date.now()) {
+  try {
+    const rows = readActionFailures(file, now - 24 * 3600000);
+    const served = rows.filter((r) => r.source !== 'page');
+    const echo = (r) => Number.isInteger(r.status) || (r.client && served.some((s) => s.client === r.client && Math.abs(Date.parse(s.at) - Date.parse(r.at)) < 5 * 60000));
+    return served.length + rows.filter((r) => r.source === 'page' && !echo(r)).length;
+  } catch { return null; }
+}
 // ===== live presence: the relay (presence@1, test/contracts/presence.md) =====
 // A /presence WebSocket on a dashboard's server and on the hub's: RFC 6455's server side by hand (Node
 // built-ins only). Each page says where it is (here) and where its pointer is (move); the relay tells
@@ -35776,7 +35854,7 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
     const failed = { raw: null, stderr: null, size: 0 };
     const action = String(req.url).split('?')[0].slice(10);
     const send = (status, type, payload) => {
-      if (status >= 400 && !report) appendActionFailure(hubFailuresFile(), { port: HUB_PORT, repo: null, action, status, error: sentError(payload), stderr: failed.stderr, bodyBytes: failed.size || undefined }, failed.raw);
+      if (status >= 400 && !report) appendActionFailure(hubFailuresFile(), { req, port: HUB_PORT, repo: null, action, status, error: sentError(payload), stderr: failed.stderr, bodyBytes: failed.size || undefined }, failed.raw);
       return send0(status, type, payload);
     };
     const refuse = (error) => send(403, 'application/json', JSON.stringify({ error }));
@@ -35791,7 +35869,7 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
       size += c.length;
       if (size <= HUB_BODY_MAX) return void chunks.push(c);
       // cut off, so the page sees a network failure: the reason is kept here
-      if (size - c.length <= HUB_BODY_MAX && !report) appendActionFailure(hubFailuresFile(), { port: HUB_PORT, repo: null, action, status: 413, error: `the body is over ${HUB_BODY_MAX} bytes; cut off, nothing was saved`, bodyBytes: size });
+      if (size - c.length <= HUB_BODY_MAX && !report) appendActionFailure(hubFailuresFile(), { req, port: HUB_PORT, repo: null, action, status: 413, error: `the body is over ${HUB_BODY_MAX} bytes; cut off, nothing was saved`, bodyBytes: size });
       chunks.length = 0;
       req.destroy();
     });
@@ -35819,7 +35897,7 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
         const rec = pageFailure(parsed);
         if (!rec) return send(400, 'application/json', JSON.stringify({ error: 'missing or invalid fields: { action, message, cause?, status?, id?, thread?, question?, goal?, client?, files? }' }));
         if (!pageFailureRateOk(hubFailuresFile())) return send(429, 'application/json', JSON.stringify({ error: 'too many failure reports this minute; this one was not kept' }));
-        appendActionFailure(hubFailuresFile(), { ...rec, source: 'page', port: HUB_PORT, repo: null });
+        appendActionFailure(hubFailuresFile(), { ...rec, req, source: 'page', port: HUB_PORT, repo: null });
         return send(200, 'application/json', JSON.stringify({ ok: true }));
       }
       try { parsed = JSON.parse(raw.toString('utf8') || '{}'); args = isObj(parsed) ? act(parsed) : null; } catch { args = null; }
@@ -35876,9 +35954,15 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
       const sendRes = (_, ...a) => send(...a);
       if (req.method === 'POST' && (req.url === '/upload' || req.url.startsWith('/upload?'))) {
         clearTimeout(bodyTimer);
-        try { return await receiveLaptopUpload(req, res, new URL(req.url, 'http://x').searchParams.get('name'), sendRes, { dir: hubDir, hub: true }); } catch (e) {
+        const name = new URL(req.url, 'http://x').searchParams.get('name');
+        // a refused upload is a failed owner action too (appendActionFailure): its reason, size and type, never its name
+        const upSend = (_, status, type, payload, ...rest) => {
+          if (status >= 400) appendActionFailure(hubFailuresFile(), { req, port: HUB_PORT, repo: null, action: 'upload', status, error: sentError(payload), bodyBytes: Number(req.headers['content-length']) || undefined, fileType: fileExt(name) || undefined, scrub: name ? [name] : [] });
+          return send(status, type, payload, ...rest);
+        };
+        try { return await receiveLaptopUpload(req, res, name, upSend, { dir: hubDir, hub: true }); } catch (e) {
           log(`hub: a dropped file could not be stored: ${e.message}`);
-          if (!res.headersSent && !res.destroyed) return send(500, 'application/json', JSON.stringify({ error: 'this machine could not store this file' }), { connection: 'close' });
+          if (!res.headersSent && !res.destroyed) return upSend(res, 500, 'application/json', JSON.stringify({ error: 'this machine could not store this file' }), { connection: 'close' });
           return void req.destroy();
         }
       }
@@ -43395,7 +43479,7 @@ const IMAGE_RUNS = {
     // machine status, tell, alert, pane-state, health
     'PANE_DIALOG', 'PANE_LIMIT_LINE', 'plainText', 'paneState', 'machineUsage', 'machineHealth', 'machineSpeaker', 'machineAlert', 'TELL_ENTER_TRIES', 'enterLanded', 'TELL_PREFIX', 'machineTell',
     // the failed owner actions the hub keeps and machine status counts (failed-sends=)
-    'ACTION_FAILURES_MAX', 'hubFailuresFile', 'FAILURE_WORDS', 'failureId', 'failureIds', 'failureScrub', 'actionFailureLine', 'appendActionFailure', 'sentError', 'PAGE_FAILURE_KEYS', 'pageFailure', 'PAGE_FAILURE_RATE', 'pageFailureTimes', 'pageFailureRateOk', 'readActionFailures', 'failedSendsCount',
+    'ACTION_FAILURES_MAX', 'hubFailuresFile', 'FAILURE_WORDS', 'failureId', 'failureClean', 'failureIds', 'failureStrings', 'wordsSize', 'fileExt', 'failureScrub', 'actionFailureLine', 'failureBy', 'FAILURE_SENDER_RATE', 'FAILURE_ALL_RATE', 'PAGE_FAILURE_RATE', 'failureTimes', 'failureRateOk', 'appendActionFailure', 'sentError', 'PAGE_FAILURE_KEYS', 'pageFailure', 'pageFailureRateOk', 'readActionFailures', 'failedSendsCount',
     'notedIn', 'openQuestionsOf', 'machineQuestions', 'utcDay', 'lastReview', 'harvestOf', 'machineKnowledge', 'vParts', 'versionBefore', 'portAnswers', 'hubLine', 'boxStatusLine',
     'box-memory', 'box-health-contract', 'box-health-sampler', 'box-health-processes', 'box-health-disk', 'box-health-state', 'box-health-pool', 'box-health-claude', 'box-health-park', 'box-health-room', 'machineLine', 'statusLastFile', 'partlyHeld', 'SUPERVISOR_IDLE_MS', 'supervisorIdleMinutes', 'OPERATOR_PR_MARK', 'OPERATOR_PR_WAIT_MS', 'operatorPrsLine', 'machineStatus',
     // operator threads
@@ -45335,9 +45419,15 @@ async function dashRoutesUpload(D, req, res, q) {
   // a file dropped on the page: before every other route, and before a byte of its body is read
   if (req.method === 'POST' && (req.url === '/upload' || req.url.startsWith('/upload?'))) {
     clearTimeout(q.bodyTimer);
-    try { return await receiveLaptopUpload(req, res, new URL(req.url, 'http://x').searchParams.get('name'), send); } catch (e) {
+    const name = new URL(req.url, 'http://x').searchParams.get('name');
+    // a refused upload is a failed owner action too (appendActionFailure): its reason, size and type, never its name
+    const upSend = (r, status, type, payload, ...rest) => {
+      if (status >= 400) appendActionFailure(actionFailuresFile(), { req, port: D.port, repo: path.basename(mainRoot), action: 'upload', status, error: sentError(payload), bodyBytes: Number(req.headers['content-length']) || undefined, fileType: fileExt(name) || undefined, scrub: name ? [name] : [] });
+      return send(r, status, type, payload, ...rest);
+    };
+    try { return await receiveLaptopUpload(req, res, name, upSend); } catch (e) {
       process.stderr.write(`a dropped file could not be stored: ${e.message}\n`);
-      if (!res.headersSent && !res.destroyed) return send(res, 500, 'application/json', JSON.stringify({ error: 'this machine could not store this file' }), { connection: 'close' });
+      if (!res.headersSent && !res.destroyed) return upSend(res, 500, 'application/json', JSON.stringify({ error: 'this machine could not store this file' }), { connection: 'close' });
       return void req.destroy();
     }
   }
@@ -45897,13 +45987,14 @@ async function dashRoutesOwner(D, req, res, q) {
   // secret's body is never read for it, and the page's own reports are not reported again.
   const failed = { raw: null, stderr: null, size: 0 };
   const send = (r, status, type, payload) => {
-    if (status >= 400 && !isReport) appendActionFailure(ACTION_FAILURES_FILE, { port: D.port, repo: path.basename(mainRoot), action: name, status, error: sentError(payload), stderr: failed.stderr, bodyBytes: failed.size || undefined }, isSecret ? null : failed.raw);
+    if (status >= 400 && !isReport) appendActionFailure(actionFailuresFile(), { req, port: D.port, repo: path.basename(mainRoot), action: name, status, error: sentError(payload), stderr: failed.stderr, bodyBytes: failed.size || undefined }, isSecret ? null : failed.raw);
     return D.send(r, status, type, payload);
   };
   // an owner action, answered however it ends: the kept /api/data build is stale from its answer's
   // head on, before a byte of it reaches the page, so the page's next read waits for a new build
+  // (a page's failure report changes nothing the data shows: no new build for it)
   const head = res.writeHead;
-  res.writeHead = function (...a) { D.dataEpoch += 1; D.actedEpoch = D.dataEpoch; return head.apply(this, a); };
+  if (!isReport) res.writeHead = function (...a) { D.dataEpoch += 1; D.actedEpoch = D.dataEpoch; return head.apply(this, a); };
   // A browser sends Origin on every fetch POST, and Sec-Fetch-Site to a loopback or https origin
   // (not to a --host LAN address over http); a secret or a review is accepted only with both
   // present. Every other owner action needs at least one of them saying this page, and neither
@@ -45917,7 +46008,8 @@ async function dashRoutesOwner(D, req, res, q) {
   // there it is kept in grant, for that child alone (grantEnv).
   const grant = requestGrant(req);
   if (grant?.bad) return send(res, 400, 'application/json', JSON.stringify({ error: GRANT_MALFORMED }));
-  if (grant && !(action && (name === 'thread-new' || name === 'thread-say'))) return send(res, 403, 'application/json', JSON.stringify({ error: GRANT_THREADS_ONLY }));
+  // (and its page's report of a failure, which acts on nothing: appendActionFailure)
+  if (grant && !(action && (name === 'thread-new' || name === 'thread-say')) && !isReport) return send(res, 403, 'application/json', JSON.stringify({ error: GRANT_THREADS_ONLY }));
   // A review's result or draft is up to 4 MB, plus its envelope.
   // An answer or a goal's notes hold the owner's words whole, up to OWNER_WORDS_CHARS characters: room
   // for them JSON-escaped (a line break is two bytes, a character outside plain English up to three).
@@ -45937,7 +46029,7 @@ async function dashRoutesOwner(D, req, res, q) {
     // below); a secret's, or one far over it, is cut off
     if (isSecret || size > 4 * cap) {
       // cut off, so the page sees a network failure: the reason is kept (once) in the failures file
-      if (!req.destroyed && !isReport) appendActionFailure(ACTION_FAILURES_FILE, { port: D.port, repo: path.basename(mainRoot), action: name, status: 413, error: `the body is over ${cap} bytes; cut off, nothing was saved`, bodyBytes: size });
+      if (!req.destroyed && !isReport) appendActionFailure(actionFailuresFile(), { req, port: D.port, repo: path.basename(mainRoot), action: name, status: 413, error: `the body is over ${cap} bytes; cut off, nothing was saved`, bodyBytes: size });
       req.destroy();
     }
   });
@@ -45966,8 +46058,8 @@ async function dashRoutesOwner(D, req, res, q) {
     try { parsed = JSON.parse(body || '{}'); } catch { return send(res, 400, 'application/json', JSON.stringify({ error: 'bad json' })); }
     const rec = pageFailure(parsed);
     if (!rec) return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields: { action, message, cause?, status?, id?, thread?, question?, goal?, client?, files? }' }));
-    if (!pageFailureRateOk(ACTION_FAILURES_FILE)) return send(res, 429, 'application/json', JSON.stringify({ error: 'too many failure reports this minute; this one was not kept' }));
-    appendActionFailure(ACTION_FAILURES_FILE, { ...rec, source: 'page', port: D.port, repo: path.basename(mainRoot) });
+    if (!pageFailureRateOk(actionFailuresFile())) return send(res, 429, 'application/json', JSON.stringify({ error: 'too many failure reports this minute; this one was not kept' }));
+    appendActionFailure(actionFailuresFile(), { ...rec, req, source: 'page', port: D.port, repo: path.basename(mainRoot) });
     send(res, 200, 'application/json', JSON.stringify({ ok: true }));
   }));
   if (isCheck) return req.on('end', async () => {
