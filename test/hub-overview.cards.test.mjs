@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { kit, line, until } from './lib/kit.mjs';
 import { canDrive } from './lib/chrome.mjs';
-import { hello } from './lib/hub-overview-fixture.mjs';
+import { defer, hello, hubHtml } from './lib/hub-overview-fixture.mjs';
+import { openPresence, startPresenceFake } from './lib/presence-fake.mjs';
 import { fixtureHub, freePorts, hubPage, cardOf, tabOf } from './lib/hub-overview-chrome-fixture.mjs';
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 };
 const selectedTab = `(document.querySelector('#tabs [role=tab][aria-selected=true]')?.textContent ?? null)`;
@@ -36,17 +37,7 @@ test('the Overview: a header, then two cards a row with the standard head', CHRO
   await p.key('Escape');
   await p.until('the menu closed', `!document.querySelector('.menu-pop')`);
   assert.equal(await p.ev(`document.activeElement?.dataset.k ?? null`), '/srv/beta:menu', 'Escape gives the keyboard back to ⋯');
-  // a redraw closes it (the spec); the keyboard, inside it, goes back to its ⋯
-  await p.ev(`${cardOf('beta')}.querySelector('.menu-btn').click()`);
-  await p.until('the menu again', `document.querySelector('.menu-pop')?.contains(document.activeElement) ?? false`);
-  await p.ev('paintOverview()');
-  assert.deepEqual(await p.ev(`[!!document.querySelector('.menu-pop'), document.activeElement?.dataset.k ?? null]`), [false, '/srv/beta:menu'], 'closed by the redraw, focus on its ⋯');
-  // the keyboard elsewhere stays where it is
-  await p.ev(`${cardOf('beta')}.querySelector('.menu-btn').click()`);
-  await p.until('the menu once more', `!!document.querySelector('.menu-pop')`);
-  await p.ev(`${cardOf('gamma')}.querySelector('.ov-name').focus()`);
-  await p.ev('paintOverview()');
-  assert.deepEqual(await p.ev(`[!!document.querySelector('.menu-pop'), document.activeElement?.dataset.k ?? null]`), [false, '/srv/gamma:name']);
+  // a redraw keeps it open: the next tests (kit-1584)
   // another view closes it
   await p.ev(`${cardOf('beta')}.querySelector('.menu-btn').click()`);
   await p.until('the menu, last time', `!!document.querySelector('.menu-pop')`);
@@ -61,6 +52,112 @@ test('the Overview: a header, then two cards a row with the standard head', CHRO
   // a click on a card, off its controls, opens that project's dashboard as its tab does
   await p.ev(`${cardOf('alpha')}.querySelector('.ov-mosaic').dispatchEvent(new MouseEvent('click', { bubbles: true }))`);
   await p.until("alpha's dashboard", `${selectedTab}?.startsWith('alpha') && document.querySelectorAll('iframe:not([hidden])').length === 1 && document.getElementById('overview').hidden`);
+});
+
+// kit-1584: the page's 10 s repaint (setInterval(draw, 10000), which ends in paintOverview) keeps a card's open ⋯ menu
+// open, under its ⋯, with the keyboard where it was; the cards under it still change; Escape, a click outside it and
+// its project leaving the list still close it. Three pages, so each check fails on its own.
+async function menuPage(t, beta = {}, gamma = {}) {
+  const [A, B, C] = await freePorts(3);
+  const F = await fixtureHub(t, { ports: [A, B, C] });
+  F.three = (b = {}, g = {}) => [hello('alpha', A, { pulse: { state: 'building' } }), hello('beta', B, { inbox: 1, pulse: { state: 'waiting' }, ...b }), hello('gamma', C, { pulse: { state: 'building' }, ...g })];
+  F.setList(F.three(beta, gamma));
+  const p = await hubPage(t, F.url('/'));
+  await p.until('three cards', `document.querySelectorAll('.ov-card').length === 3`);
+  // the page's reads of its list, counted: only draw() reads instances.json, so a repaint after a new read is draw's
+  await p.ev("(() => { const f = window.fetch; window.__reads = 0; window.fetch = function (u, ...a) { if (String(u).includes('instances.json')) window.__reads++; return f.call(this, u, ...a); }; return true; })()");
+  // beta's ⋯ pressed: its menu open, the keyboard on its first item
+  p.openBeta = async (what = 'the menu') => { await p.ev(`${cardOf('beta')}.querySelector('.menu-btn').click()`); await p.until(what, `${MENU}?.contains(document.activeElement) ?? false`); };
+  return { F, p };
+}
+const MENU = `document.querySelector('.menu-pop')`;
+// the open menu's project, and the keyboard: the menu item's words when it is in the menu, else the control's data-k
+const WHERE = `[${MENU}?.dataset.root ?? null, ${MENU}?.contains(document.activeElement) ? document.activeElement.textContent : (document.activeElement?.dataset.k ?? null)]`;
+const ITEM = (words) => `[...${MENU}.querySelectorAll('[role=menuitem]')].find((b) => b.textContent === ${JSON.stringify(words)})`;
+
+test('a card\'s ⋯ menu stays open through the 10 s repaint, the same item focused; the keyboard elsewhere stays where it is', CHROME, async (t) => {
+  const { p } = await menuPage(t);
+  await p.openBeta();
+  await p.ev(`${ITEM('Open in a new tab')}.focus()`);
+  // the page's own 10 s draw, no call from here: it reads the list, then repaints, and every card is a new node, so
+  // the marked one leaves the page
+  await p.ev(`(window.__card = ${cardOf('beta')}, window.__read0 = window.__reads, true)`);
+  await p.until('the 10 s draw and its repaint', 'window.__reads > window.__read0 && !window.__card.isConnected');
+  assert.deepEqual(await p.ev(WHERE), ['/srv/beta', 'Open in a new tab'], 'K1 the menu stays open through the 10 s repaint, the same item focused');
+  // the keyboard on another card: a repaint leaves it there, and the menu open
+  await p.ev(`${cardOf('gamma')}.querySelector('.ov-name').focus()`);
+  await p.ev('paintOverview()');
+  assert.deepEqual(await p.ev(WHERE), ['/srv/beta', '/srv/gamma:name'], 'K3 the keyboard on a card stays there, the menu open');
+  // the keyboard nowhere (the page's body): a repaint leaves it there, and the menu open
+  await p.ev('(document.activeElement.blur(), true)');
+  await p.ev('paintOverview()');
+  assert.deepEqual(await p.ev(`[${MENU}?.dataset.root ?? null, document.activeElement === document.body]`), ['/srv/beta', true], 'K3 the keyboard on the body stays there, the menu open');
+});
+
+test('a repaint under an open ⋯ menu leaves the presence popover open, the keyboard in it', CHROME, async (t) => {
+  // the hub on the presence fake's relay (test/lib/presence-fake.mjs), which serves the page and its list too
+  const [A, B, C] = await freePorts(3);
+  const list = [hello('alpha', A, { pulse: { state: 'building' } }), hello('beta', B, { inbox: 1, pulse: { state: 'waiting' } }), hello('gamma', C, { pulse: { state: 'building' } })];
+  const relay = await startPresenceFake({ hub: true, serve: (q, s) => {
+    const u = new URL(q.url, 'http://x');
+    if (u.pathname === '/') { s.writeHead(200, { 'content-type': 'text/html' }); return s.end(hubHtml()); }
+    if (u.pathname === '/instances.json') { s.writeHead(200, { 'content-type': 'application/json' }); return s.end(JSON.stringify({ hub: 1, kit: 'v0.57.0', instances: list })); }
+    s.writeHead(404, { 'content-type': 'application/json' });
+    s.end('{}');
+  } });
+  defer(t, () => relay.close());
+  const p = await hubPage(t, `${relay.url}/`);
+  // focus events fire as in a focused browser (a headless page sends none otherwise); the popover closes on its focusout
+  await p.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await p.until('three cards', `document.querySelectorAll('.ov-card').length === 3`);
+  await p.until('the hub live on its relay', `presence.live() && presence.you()?.id === 'owner'`);
+  const sam = await openPresence(relay.url, { headers: { 'x-devteam-person': 'sam;name=Sam%20Rivera', 'x-devteam-level': 'full' } });
+  defer(t, () => sam.destroy());
+  assert.equal(sam.status, 101, 'sam connects');
+  sam.send({ t: 'here', at: { page: 'hub', tab: null, peek: null, art: null, thread: null }, visible: true });
+  const face = `document.querySelector('header.pagebar [data-presence-faces] .pres-face[data-face="sam"]')`;
+  await p.until("sam's face in the top bar", `!!${face}`);
+  await p.ev(`${cardOf('beta')}.querySelector('.menu-btn').click()`);
+  await p.until('the menu', `${MENU}?.contains(document.activeElement) ?? false`);
+  // sam's popover from the keyboard: Enter on the face, the keyboard into the popover; the menu stays open
+  await p.ev(`${face}.focus()`);
+  await p.key('Enter');
+  await p.until("sam's popover, the keyboard in it", `document.querySelector('.pres-pop')?.contains(document.activeElement) ?? false`);
+  await p.ev('paintOverview()');
+  assert.deepEqual(await p.ev(`[${MENU}?.dataset.root ?? null, !!document.querySelector('.pres-pop'), document.querySelector('.pres-pop')?.contains(document.activeElement) ?? false]`), ['/srv/beta', true, true], 'K8 the menu drawn again, the presence popover still open and the keyboard in it');
+});
+
+test('under an open ⋯ menu the repaint still shows the cards\' new counts and states, and the menu follows its ⋯', CHROME, async (t) => {
+  const { F, p } = await menuPage(t);
+  await p.openBeta();
+  // beta's Inbox 1 to 4 and Waiting to Building, gamma to Fully blocked: gamma first, then alpha, then beta, so beta's card moves
+  F.setList(F.three({ inbox: 4, pulse: { state: 'building' } }, { pulse: { state: 'blocked', blocking: 'full', attention: ['Fully blocked: all 2 open tickets wait on your answer to 1 question'] } }));
+  await p.ev('draw()');
+  const shown = await p.ev(`[${cardOf('beta')}.querySelector('[data-pin=inbox] .v').textContent, ${cardOf('beta')}.querySelector('.card-head .pill:not(.shrink)').textContent, ${cardOf('gamma')}.querySelector('.card-head .pill:not(.shrink)').textContent, [...document.querySelectorAll('.ov-card .ov-name')].map((n) => n.textContent).join(' ')]`);
+  assert.deepEqual(shown, ['4', 'Building', 'Fully blocked', 'gamma alpha beta'], 'K2 the repaint shows the new Inbox, states and order with the menu open');
+  assert.deepEqual(await p.ev(WHERE), ['/srv/beta', 'Open its dashboard'], 'K2 the menu still open, the same item focused');
+  const at = await p.ev(`(() => { const m = ${MENU}.getBoundingClientRect(), b = ${cardOf('beta')}.querySelector('.menu-btn').getBoundingClientRect(); return [Math.round(m.top - b.bottom), Math.round(m.right - b.right)]; })()`);
+  assert.deepEqual(at, [4, 0], 'K2 the menu sits under its ⋯ where the card is now');
+});
+
+test('after a repaint an open ⋯ menu still closes on Escape, on a click outside it, and when its project leaves the list', CHROME, async (t) => {
+  const { F, p } = await menuPage(t);
+  await p.openBeta();
+  await p.ev('paintOverview()');
+  await p.key('Escape');
+  assert.deepEqual(await p.ev(`[!!${MENU}, document.activeElement?.dataset.k ?? null]`), [false, '/srv/beta:menu'], 'K4 Escape closes it, the keyboard on its ⋯');
+  await p.openBeta('the menu again');
+  await p.ev('paintOverview()');
+  await p.click('#ov-body > .ov-head h2');
+  assert.equal(await p.ev(`!!${MENU}`), false, 'K5 a click outside it closes it');
+  // beta leaves the list: while its card shows (Not answering) the menu stays; once the card goes (30 s on), so does the menu
+  await p.openBeta('the menu once more');
+  F.setList(F.three().filter((x) => x.name !== 'beta'));
+  await p.ev('draw()');
+  assert.deepEqual(await p.ev(`[${cardOf('beta')}?.querySelector('.card-head .pill:not(.shrink)')?.textContent ?? null, ${MENU}?.dataset.root ?? null]`), ['Not answering', '/srv/beta'], 'K6 the menu stays while its card shows');
+  await p.ev('(() => { const was = Date.now; Date.now = () => was() + 31000; return true; })()');
+  await p.ev('draw()');
+  assert.deepEqual(await p.ev(`[!!${cardOf('beta')}, !!${MENU}]`), [false, false], 'K6 its card gone, the menu closes');
 });
 
 test('the summary counts stalled and gone as blocked; a starting project shows no Inbox count', CHROME, async (t) => {
