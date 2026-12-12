@@ -1034,7 +1034,7 @@ const SETTINGS_WORDS = Object.freeze({
   chore_max_lines: ['Questions and findings', 'A chore outgrown past', 'changed lines under the project folder (mocks and the log left out) a chore may carry before it should be a ticket', 'value'],
   chore_idle_days: ['Questions and findings', 'Ask about an idle chore after', 'days with no progress before you are asked to land, keep or drop a chore (1 to 30); doubled after each Keep it', 'value'],
   chore_idle_open: ['Questions and findings', 'Idle chore questions at once', 'the most questions about idle chores open in your Inbox at one time; 0 asks none', 'value'],
-  answer_carry_since: ['Questions and findings', 'Answers carried out from', "the day (YYYY-MM-DD) from which your answer that approves something stays the supervisor's move until it is carried out", 'value'],
+  answer_carry_since: ['Questions and findings', 'Answers carried out from', "the day (YYYY-MM-DD, the kit's own or earlier) from which your answer that approves something stays the supervisor's move until carried out", 'value'],
   untracked_after_hours: ['Questions and findings', 'Work no record covers after', 'hours anything in the repo (a branch, worktree, PR, thread or question) may go without a record before it is a finding', 'value'],
   reply_slow_seconds: ['Questions and findings', 'A reply slow after', "seconds to the responder's (or a session's) first reply to your turn before it counts as slow", 'value'],
   supervisor_reply_slow_seconds: ['Questions and findings', "The supervisor's reply slow after", 'seconds to the supervisor\'s first reply to your turn (every turn, with the responder off) before it counts as slow', 'value'],
@@ -32130,14 +32130,22 @@ function threadMoves() {
 //   ownerAnswer() makes), or a default that is the recommendation stands where authorise takes
 //   one (a ladder class at rung 2 or more, no defaultGap); and the recommendation is no decline
 //   (DECLINE_LABELS);
-//   it was given at or after answer_carry_since (UTC midnight).
+//   it was given at or after answer_carry_since (UTC midnight), a day no later than
+//   ANSWER_CARRY_SINCE: a project may read older answers, never fewer (kit-1535).
 // A job change (recurring-edit) is read by the registry's own rule instead (recurringRegistry.live:
 // the owner's own pick of Yes, not landed, not superseded by a later question naming its job), so
 // R1 shows exactly the answers recurring apply would take.
 // It is carried out when lines cite it: with no approves, any decision or act with approved_by, or a
 // goal update with approved; with approves parts, a call citing it for each part (authorise spends
-// approval part by part). A later answered question of the same class on the same subject (the same
-// goal, ticket and set of approves parts, one of them at least named) replaces it.
+// approval part by part). A decision in a decided class (production-remediation, incident-fix,
+// release-production) is not yet its carrying out: it counts once an act carries that decision
+// (act.decision), once decisionFor would refuse it (corrected, its class dropped to rung 1 after
+// it, authority it doesn't have), or, for a remediation, once its answer is older than the
+// remediation's valid_minutes (60 by default): then nothing can carry it out (kit-1535).
+// A later answer replaces it only when it approves too (one R1 reads) and its question is of the
+// same class, goal and ticket with the same approves parts, one at least: with no parts nothing
+// says two questions are about the same thing, and an answer that approves nothing withdraws none
+// (kit-1535).
 //   R1 not carried out: "Carry out your answer: <the question>" (with parts: "… (<n> of <m> parts
 //      left)"), the supervisor's, since the answer, ref the question. Owed and stalled by age, as any
 //      supervisor move. Its command is what carries an answer of its class (the first part left
@@ -32163,15 +32171,15 @@ const ANSWER_CARRY_LEFT_OUT = Object.freeze({
 // A recommendation with one of these labels declines: answering it approves nothing to carry out.
 const DECLINE_LABELS = Object.freeze(['No', 'Not now', 'Not yet', 'Let go', 'Decline', 'Leave it']);
 // The default cut-off: the day this kit was built. SETTINGS_DEFAULTS.answer_carry_since says the
-// same (it is literal data there); a project may set its own, earlier or later.
+// same (it is literal data there); a project may set its own, earlier only.
 const ANSWER_CARRY_SINCE = '2026-12-09';
 function answerMoves() {
   return memo('answer-moves', () => {
     // as main has it (mainSettings), never the working tree's: a change lands in the settings chore,
-    // where the owner sees it. Off its shape, or a day after today, the default.
+    // where the owner sees it. Off its shape, or a day after ANSWER_CARRY_SINCE (which would hide
+    // answers not carried out), the default.
     const set = mainSettings().answer_carry_since;
-    const today = new Date(Date.now()).toISOString().slice(0, 10);
-    const day = SETTING_SHAPES.answer_carry_since(set) && set <= today ? set : ANSWER_CARRY_SINCE;
+    const day = SETTING_SHAPES.answer_carry_since(set) && set < ANSWER_CARRY_SINCE ? set : ANSWER_CARRY_SINCE;
     const from = `${day}T00:00:00.000Z`;
     const L = ladder();
     const read = new Set([...Object.keys(L.classes ?? {}), ...(L.owner_only ?? [])].filter((c) => !ANSWER_CARRY_LEFT_OUT.classes.includes(c)));
@@ -32189,12 +32197,26 @@ function answerMoves() {
     for (const c of calls()) if (typeof c.approved_by === 'string') (byQ.get(c.approved_by) ?? byQ.set(c.approved_by, []).get(c.approved_by)).push(c);
     const onGoal = new Set(logObjects('goal').flatMap((g) => (g.updates ?? []).map((u) => u.approved)).filter((x) => typeof x === 'string'));
     const partsKey = (v) => [...(v.approves ?? [])].sort().join(',');
-    const named = (v) => !!(v.goal || v.ticket || (v.approves ?? []).length);
-    // the latest answer of each class, goal, ticket and parts set: one later than v's replaces it
+    const hasParts = (v) => (v.approves ?? []).length > 0;
+    // the latest answer R1 reads (it approves) of each class, goal, ticket and parts set, one part at
+    // least: one later than v's replaces it
     const keyOf = (v) => JSON.stringify([v.class ?? null, v.goal ?? null, v.ticket ?? null, partsKey(v)]);
     const latest = new Map();
-    for (const p of qs) if (['answered', 'defaulted'].includes(p.status) && typeof p.answered_at === 'string' && !(latest.get(keyOf(p)) >= p.answered_at)) latest.set(keyOf(p), p.answered_at);
-    const replaced = (v) => named(v) && latest.get(keyOf(v)) > v.answered_at;
+    for (const p of taken) if (p.class !== 'recurring-edit' && hasParts(p) && !(latest.get(keyOf(p)) >= p.answered_at)) latest.set(keyOf(p), p.answered_at);
+    const replaced = (v) => hasParts(v) && latest.get(keyOf(v)) > v.answered_at;
+    // a decided class's decision counts once an act carries it out, or a remediation's answer has
+    // lapsed (remediate's own rule: older than valid_minutes, 60 by default)
+    const carried = new Set(logObjects('act').map((a) => a.decision).filter((x) => typeof x === 'string'));
+    const lapsed = (v, d) => {
+      const action = (d.refs ?? []).find((x) => String(x).startsWith('remediation:'))?.slice('remediation:'.length);
+      const valid = Number(loadSettings().remediations?.[action]?.valid_minutes ?? 60);
+      return Date.now() - Date.parse(v.answered_at ?? v.deadline ?? d.created_at) > (Number.isFinite(valid) && valid > 0 ? valid : 60) * 60000;
+    };
+    // a decision decisionFor refuses (corrected, its class dropped to rung 1 after it, authority it
+    // doesn't have) can't be carried out, and authorise spends no answer twice: it ends the move too
+    const dead = (d) => !!correctionOf(d) || (['rung', 'default'].includes(d.authority) && rungHistory(d.class, d.scope ?? null).some((e) => e.by === 'correction' && e.at > d.created_at)) || !!decisionAuthorityGap(d);
+    const decisions = new Set(logObjects('decision').map((d) => d.id));
+    const counts = (v, c) => !decisions.has(c.id) || !decidedClass(c.class) || carried.has(c.id) || dead(c) || (c.class === 'production-remediation' && lapsed(v, c));
     // what carries an answer: a decided class's own command after its decision; the classes whose
     // answer merge --approved takes for a file or a setting (mergeOwnerFiles, the settings' classes)
     // A decided class's decision names what decide requires in --refs, from the part left, what the
@@ -32223,6 +32245,20 @@ function answerMoves() {
         return { r: [t], then: `merge ${how ? `${how[1]} ${t.slice(how[0].length)}` : t} --decision <d-id>` };
       },
     };
+    const decidedClass = (c) => Object.hasOwn(decided, c);
+    // a decision made and not yet carried out: its own command, from what the decision names
+    const carryOut = (d, part) => {
+      const refs = (d.refs ?? []).map(String);
+      if (d.class === 'incident-fix') return `act --decision ${d.id}`;
+      if (d.class === 'production-remediation') {
+        const action = refs.find((x) => x.startsWith('remediation:'))?.slice('remediation:'.length) ?? '<action>';
+        const rel = refs.find((x) => x.startsWith('release:'))?.slice('release:'.length) ?? '<release>';
+        return `remediate ${action}${action === 'rollback' ? ` --to ${rel}` : ''} --decision ${d.id}`;
+      }
+      const t = part && refs.includes(part) ? part : refs[0] ?? '<ticket-id>';
+      const how = [['chore-', '--chore'], ['session-', '--session'], ['plan-', '--plan']].find(([p]) => t.startsWith(p));
+      return `merge ${how ? `${how[1]} ${t.slice(how[0].length)}` : t} --decision ${d.id}`;
+    };
     const merged = ['strategy-change', 'self-change', 'exterior-change', 'governance-edit', 'process-edit', 'gate-change'];
     const ts = tickets();
     const command = (v, part) => {
@@ -32246,7 +32282,8 @@ function answerMoves() {
     for (const v of taken) {
       const job = v.class === 'recurring-edit';
       if (!job && replaced(v)) continue;
-      const used = byQ.get(v.id) ?? [];
+      const cites = byQ.get(v.id) ?? [];
+      const used = cites.filter((c) => counts(v, c));
       const parts = v.approves ?? [];
       let left = [];
       if (parts.length) {
@@ -32254,9 +32291,12 @@ function answerMoves() {
         left = parts.filter((p) => !done.has(p));
         if (!left.length) continue;
       } else if (!job && (used.length || onGoal.has(v.id))) continue;
+      const part = left[0] ?? null;
+      // a decided class's decision not yet carried out (on the first part left, if it has parts)
+      const open = cites.find((c) => !counts(v, c) && (!part || (c.refs ?? []).flatMap((x) => String(x).split(',')).includes(part)));
       const question = String(v.question ?? '').trim() || v.id;
-      const words = `Carry out your answer: ${question}${parts.length ? ` (${left.length} of ${parts.length} parts left)` : ''}`;
-      res.push(newMove(`answer:${v.id}`, question, { move: 'carry-out-answer', words, holder: 'supervisor', ref: qRef(v), since: v.answered_at, command: command(v, left[0] ?? null) }));
+      const words = `Carry out your answer: ${question}${open ? ` (decided in ${open.id})` : ''}${parts.length ? ` (${left.length} of ${parts.length} parts left)` : ''}`;
+      res.push(newMove(`answer:${v.id}`, question, { move: 'carry-out-answer', words, holder: 'supervisor', ref: qRef(v), since: v.answered_at, command: open ? carryOut(open, part) : command(v, part) }));
     }
     return res;
   });
