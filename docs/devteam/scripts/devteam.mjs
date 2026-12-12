@@ -46098,15 +46098,19 @@ async function cmdDashboard() {
   let startKit = null;
   let kitAt = { main: null, at: 0 };
   let helloRunning = false;
-  // When the last good hello was taken (hello_at in /api/hello), and the current failure streak's first
-  // reason, logged once a streak (a child that errs or times out keeps the last hello, so a big repo
-  // under load could serve an hours-old one without a word).
+  // When the last good hello was taken (hello_at in /api/hello), and the current failure streak (a child
+  // that errs or times out keeps the last hello, so a big repo under load could serve an hours-old one
+  // without a word). The log names a streak once it is 2 refreshes long, at most once in 10 minutes, and
+  // its end only when it named it: a hello that flaps between a timeout and a good run writes nothing.
   let helloAt = null;
-  let helloFailing = null;
+  const failing = { n: 0, why: null, logged: false, loggedAt: 0 };
   const helloFailed = (why) => {
-    if (helloFailing) return;
-    helloFailing = why;
-    log(`hello refresh failed (${why}); serving the hello from ${helloAt ?? 'never (none yet)'}`);
+    failing.n += 1;
+    failing.why ??= why;
+    if (failing.n < 2 || failing.logged || Date.now() - failing.loggedAt < 600000) return;
+    failing.logged = true;
+    failing.loggedAt = Date.now();
+    log(`hello refresh failed (${failing.why}); serving the hello from ${helloAt ?? 'never (none yet)'}`);
   };
   const refreshHello = () => {
     if (helloRunning) return;
@@ -46124,7 +46128,8 @@ async function cmdDashboard() {
         }
         try { hello = JSON.parse(stdout); } catch { return helloFailed('its output was not JSON'); }
         helloAt = nowIso();
-        if (helloFailing) { log(`hello refresh works again (it failed from ${helloFailing})`); helloFailing = null; }
+        if (failing.logged) log(`hello refresh works again after ${failing.n} failed (it failed from ${failing.why})`);
+        Object.assign(failing, { n: 0, why: null, logged: false });
         if (fresh && hello.kit) { kit = hello.kit; kitAt = { main, at: Date.now() }; startKit ??= hello.kit; }
       });
     });
@@ -56623,7 +56628,8 @@ function boxAlert() {
 // stays: the change is additive); a reader on this kit takes it off again (alertLessBox).
 // The box's alert stays the LAST part of alert: alertLessBox, the hub's ownAlert and the gateway's
 // alertNews all take it off as a suffix.
-// Worked out once a process: cmdHello reads it twice.
+// Worked out once a process: cmdHello reads it twice. box is the box's alert as cmdHello read it, once,
+// so alert's end and box_alert always agree.
 const helloAlert = (() => {
   let memo;
   const undelivered = () => {
@@ -56643,7 +56649,7 @@ const helloAlert = (() => {
     if (!(q?.looks >= SUPERVISOR_QUIET_LOOKS)) return null;
     return quietWords(q).alert;
   };
-  return () => (memo !== undefined ? memo : (memo = [accountsState()?.supervisor_limit ? 'The supervisor stopped at a usage limit: type "continue" in its terminal' : null, quiet(), undelivered(), ownerAbsent(), stuck(), boxAlert()].filter(Boolean).join(' · ') || null));
+  return (box) => (memo !== undefined ? memo : (memo = [accountsState()?.supervisor_limit ? 'The supervisor stopped at a usage limit: type "continue" in its terminal' : null, quiet(), undelivered(), ownerAbsent(), stuck(), box].filter(Boolean).join(' · ') || null));
 })();
 // A question with no default stops the work behind it until the owner answers; the supervisor can
 // only remind (owner-question-waiting), and the hub's pulse says "blocked" to someone already
@@ -56878,9 +56884,11 @@ function cmdHello() {
   // the Inbox as the dashboard counts it: open questions and the lessons sent to the owner to keep
   const inbox = questions().filter(inInbox).length + logObjects('knowledge').filter(forOwner).length;
   const workers = ourWindows(tmuxSession()).length;
+  // the box's alert, read once a run: alert's end and box_alert are the same text
+  const box = boxAlert();
   // --pane: whether the supervisor has a pane the kit can type into, for the dashboard's 10 s run of
   // this (its threads' "hasn't replied yet"), so the dashboard's own process never asks tmux itself
-  const r = { devteam: 1, root: fs.realpathSync(mainRoot), name: s.project ?? path.basename(mainRoot), kit: flags['no-kit'] ? null : kitVersion(), inbox, threads: threadCounts(), fleet: { mode: fleetMode() ?? 'run', workers, goals: goalModeCounts(), moving: movingFleet() }, ...(helloAlert() ? { alert: helloAlert() } : {}), ...(boxAlert() ? { box_alert: boxAlert() } : {}), pulse: helloPulse(), unattended: readUnattended(), duties: overdueDuties(), ...(flags.pane ? { supervisor_pane: !resolvePane(supervisorTarget()).problem } : {}) };
+  const r = { devteam: 1, root: fs.realpathSync(mainRoot), name: s.project ?? path.basename(mainRoot), kit: flags['no-kit'] ? null : kitVersion(), inbox, threads: threadCounts(), fleet: { mode: fleetMode() ?? 'run', workers, goals: goalModeCounts(), moving: movingFleet() }, ...(helloAlert(box) ? { alert: helloAlert(box) } : {}), ...(box ? { box_alert: box } : {}), pulse: helloPulse(), unattended: readUnattended(), duties: overdueDuties(), ...(flags.pane ? { supervisor_pane: !resolvePane(supervisorTarget()).problem } : {}) };
   // and what its terminal is asking, if anything: the dashboard's card, and the hub's Overview
   if (flags.pane) {
     const a = supervisorAsk();

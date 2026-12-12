@@ -1,6 +1,7 @@
 // A dashboard's /api/hello when its hello child keeps failing: the box's alert is read live from
 // ~/.box/alert as it is served (a cleared one goes, a new one shows, with no good refresh), hello_at
-// stays at the last good hello, and the dashboard's log names the failure once a streak.
+// stays at the last good hello, and the dashboard's log names a streak once (2 failed refreshes long,
+// at most once in 10 minutes).
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -16,6 +17,9 @@ test('hello: a cleared box alert goes and a new one shows while the hello child 
   const preload = path.join(F.base, 'hello-fail.mjs');
   write(preload, "import fs from 'node:fs';\nif (process.argv[2] === 'hello' && process.env.HELLO_FAIL_FLAG && fs.existsSync(process.env.HELLO_FAIL_FLAG)) { process.stderr.write('stand-in: hello fails\\n'); process.exit(3); }\n");
   write(alertFile, 'disk nearly full\n');
+  // the project's own alert: its supervisor stopped at a usage limit (accounts-tick's state, fresh for 10 min)
+  const OWN = 'The supervisor stopped at a usage limit: type "continue" in its terminal';
+  write(path.join(F.old, 'docs/devteam/run/accounts.json'), `${JSON.stringify({ at: new Date().toISOString(), supervisor_limit: true })}\n`);
   const { dash, port } = await dashboardOnFreePort(F.old, F.env({ DEVTEAM_HELLO_MS: '1000', HELLO_FAIL_FLAG: failFlag, NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import ${pathToFileURL(preload).href}`].filter(Boolean).join(' ') }));
   after(async () => { await dash.stop(); F.done(); });
   const hello = async () => (await fetch(`http://127.0.0.1:${port}/api/hello`)).json();
@@ -25,7 +29,7 @@ test('hello: a cleared box alert goes and a new one shows while the hello child 
   const first = await until(async () => { const h = await hello(); return h.hello_at ? h : null; }, 'a good hello');
   assert.match(first.hello_at, /^\d{4}-\d{2}-\d{2}T/);
   assert.equal(first.box_alert, 'disk nearly full');
-  assert.match(first.alert, /(^| · )disk nearly full$/, 'folded at the end of alert, for older readers');
+  assert.equal(first.alert, `${OWN} · disk nearly full`, 'the project\'s own, the box\'s folded at its end for older readers');
 
   // from now on every refresh fails: the hello kept is the last good one
   write(failFlag, '');
@@ -38,15 +42,14 @@ test('hello: a cleared box alert goes and a new one shows while the hello child 
   fs.rmSync(alertFile);
   const cleared = await hello();
   assert.equal(cleared.box_alert, undefined, 'a cleared box alert is never served from the kept hello');
-  assert.doesNotMatch(cleared.alert ?? '', /disk nearly full/, 'nor folded into alert');
+  assert.equal(cleared.alert, OWN, 'nor folded into alert: the project\'s own part stays');
   assert.equal(cleared.hello_at, at, 'hello_at stays at the last good hello');
 
   // a new alert shows without waiting for a refresh that works
   write(alertFile, 'memory high\n');
   const raised = await hello();
   assert.equal(raised.box_alert, 'memory high');
-  assert.match(raised.alert, /(^| · )memory high$/);
-  assert.doesNotMatch(raised.alert, /disk nearly full/);
+  assert.equal(raised.alert, `${OWN} · memory high`);
   assert.equal(raised.hello_at, at);
 
   // a few more failed refreshes: still one line for the streak
@@ -58,5 +61,17 @@ test('hello: a cleared box alert goes and a new one shows while the hello child 
   fs.rmSync(failFlag);
   const back = await until(async () => { const h = await hello(); return h.hello_at > at ? h : null; }, 'a good hello again');
   assert.equal(back.box_alert, 'memory high');
-  assert.match(logged(), /hello refresh works again \(it failed from exit 3: stand-in: hello fails\)/);
+  assert.equal(back.alert, `${OWN} · memory high`);
+  assert.match(logged(), /hello refresh works again after \d+ failed \(it failed from exit 3: stand-in: hello fails\)/);
+
+  // a second streak inside 10 minutes of the first line: kept, but not logged again (a flapping hello writes little)
+  write(failFlag, '');
+  const again = (await hello()).hello_at;
+  await new Promise((r) => setTimeout(r, 4000));
+  const still = (await hello()).hello_at;
+  await new Promise((r) => setTimeout(r, 2500));
+  assert.equal((await hello()).hello_at, still, 'the second streak is on: hello_at stays');
+  assert.ok(still >= again);
+  assert.equal(logged().match(/hello refresh failed/g)?.length, 1, 'at most one failure line in 10 minutes');
+  assert.equal(logged().match(/hello refresh works again/g)?.length, 1);
 });
