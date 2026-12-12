@@ -366,3 +366,11 @@ test('the viewer\'s version list: newest at the top, a draft older than main\'s 
   assert.deepEqual((await p.ev(OPTS)).map((o) => o.at), ['main', mid.at, oldest.at, VERS_WT], 'O14: by time, the hour-old draft last');
   assert.equal(landed.kind, 'landed');
 });
+
+test('help says the order the list has: one list, newest first', (t) => {
+  const F = threadsFixture('order-help');
+  cleanup(t)(() => F.done());
+  const line = F.owner(['help']).split('\n').find((l) => /^\s*artifact versions <slug>/.test(l));
+  assert.match(line ?? '', /one list, newest first/, 'H1: artifact versions in help says one list, newest first');
+  assert.doesNotMatch(line ?? '', /drafts, main's, then earlier/, 'H1: not the drafts-first order');
+});
