@@ -54394,8 +54394,12 @@ function sensorProblems(s) {
 // (the metric samples a probe or stream wrote: <sensor> a sensor's name, which holds no '/', <metric> a
 // probe's metric name; the first '/' splits them), or record:<type>/<aggregate>, kept for typed records
 // and refused until they come. The pattern is the schema's (an observation's concerns items), so the
-// kit and log-check never read a ref differently. At most 7 + 64 + 1 + 100 characters.
-const SERIES_REF = new RegExp(SCHEMA.$defs.types.observation.properties.concerns.items.pattern);
+// kit and log-check never read a ref differently. At most 7 + 64 + 1 + 100 characters. It is compiled on
+// first use: an initializer reading SCHEMA as the kit loads would move into the split tree's init
+// (cli-modules@1), so SERIES_REF is { test, source } over the one RegExp made when first asked.
+let seriesRefRx = null;
+const seriesRefRe = () => (seriesRefRx ??= new RegExp(SCHEMA.$defs.types.observation.properties.concerns.items.pattern));
+const SERIES_REF = Object.freeze({ test: (s) => seriesRefRe().test(s), get source() { return seriesRefRe().source; } });
 // A series ref read: { kind: 'sensor', sensor, metric }, or { error } (one plain sentence) for anything
 // else, a record: ref included. Pure: it reads no settings, so a sensor it names need not exist.
 function parseSeriesRef(ref) {
