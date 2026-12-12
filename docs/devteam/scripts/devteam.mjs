@@ -54343,6 +54343,8 @@ function sensorProblems(s) {
   else {
     if (Object.hasOwn(defs, 'name')) errors.push('settings sensor_defaults: no "name" field (a sensor\'s name is its key)');
     if (Object.hasOwn(defs, 'url')) errors.push('settings sensor_defaults: no "url" field (each sensor names its own)');
+    // watch-rule@1 (kit-1332): the revenue mark, its door and the rules are each sensor's own, never a default
+    for (const k of ['revenue', 'revenue_door', 'watch']) if (Object.hasOwn(defs, k)) errors.push(`settings sensor_defaults: no "${k}" field (each sensor says its own${k === 'revenue' ? '; one without it counts as revenue' : ''})`);
   }
   const declined = declinedSensors();
   for (const [name, m] of Object.entries(ms)) {
@@ -54366,6 +54368,25 @@ function sensorProblems(s) {
       if (m.uses !== undefined && (!Array.isArray(m.uses) || m.uses.some((c) => !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(String(c))))) errors.push(`${at}: uses is a list of command names`);
     }
     if (m.params !== undefined && (!isObj(m.params) || Object.entries(m.params).some(([k, v]) => CREDENTIAL_PARAM.test(k) || (typeof v === 'string' && hasCredentials(v))))) errors.push(`${at}: params is an object of plain values, with no credentials (a probe reads those from credentials)`);
+    // watch-rule@1 (kit-1332): the revenue mark, its door, the watch rules and a fingerprint's quiet spell
+    if (kind === 'http') {
+      for (const k of ['revenue', 'revenue_door', 'watch']) if (m[k] !== undefined) errors.push(`${at}: no ${k} on a URL check (kind http): ${k === 'watch' ? 'watch rules go on a probe or stream sensor\'s metrics; a URL check\'s samples are its own checks' : 'the revenue mark is for a probe or stream sensor\'s metrics'}`);
+    } else {
+      if (m.revenue !== undefined && typeof m.revenue !== 'boolean') errors.push(`${at}: revenue is true or false (false: its metrics are no sales, payments or income; left out, they count as revenue)`);
+      if (m.revenue_door !== undefined && !(typeof m.revenue_door === 'string' && /^q-\d{8}-\d{9}-[a-z0-9]+(-[a-z0-9]+)*$/.test(m.revenue_door))) errors.push(`${at}: revenue_door is the id of the owner's revenue one-way-door question (q-…)`);
+      if (m.watch !== undefined && !isObj(m.watch)) errors.push(`${at}: watch is an object of named rules, { "<rule>": { "metric": "…", "rule": "${Object.keys(WATCH_RULE_SHAPE.rules).join('|')}", … } }`);
+      else if (m.watch !== undefined) {
+        const names = Object.keys(m.watch);
+        if (names.length > WATCH_RULE_SHAPE.max_rules) errors.push(`${at}: watch has ${names.length} rules, at most ${WATCH_RULE_SHAPE.max_rules}`);
+        const sampleDays = m.sample_days ?? (isObj(defs) ? defs.sample_days : undefined) ?? SENSOR_DEFAULTS.sample_days;
+        for (const rn of names.slice(0, WATCH_RULE_SHAPE.max_rules)) errors.push(...watchRuleProblems(name, rn, m.watch[rn], { sample_days: sampleDays }));
+      }
+    }
+    const tri = m.triage ?? (isObj(defs) ? defs.triage : undefined);
+    if (isObj(tri) && tri.quiet_days !== undefined) {
+      const cache = m.cache_days ?? (isObj(defs) ? defs.cache_days : undefined) ?? SENSOR_DEFAULTS.cache_days;
+      if (!(Number.isInteger(tri.quiet_days) && tri.quiet_days >= 1 && tri.quiet_days < cache)) errors.push(`${at}: triage.quiet_days is a whole number of days from 1 to below its cache_days (${JSON.stringify(cache)}): how long a fingerprint is quiet before its return is reported again`);
+    }
   }
   return errors;
 }
@@ -54434,15 +54455,70 @@ const WATCH_RULE_SHAPE = (function freeze(o) { for (const v of Object.values(o))
     budget: { fields: { cap: { type: 'number', gt: 0, required: true }, period: { type: 'enum', values: ['day', 'week', 'month'], default: 'month' }, warn_at: { type: 'number', gt: 0, max: 1, default: 0.8 }, cumulative: { type: 'bool', default: true }, counting: { type: 'enum', values: ['delta', 'total'] } }, needs: [{ field: 'counting', when: 'cumulative', is: false }], defaults: { severity: 3 } },
   },
 });
+// What is wrong with one watch rule (watch-rule@1), as validate words it: each line names the rule
+// (settings sensors.<sensor>.watch.<rule>). Guards in order, the first three stopping the rest: the
+// name (SENSOR_NAME, as it keys a state and an episode); an object; a known rule; then each field it
+// doesn't know; metric; each field's type and range (a window_days at most the sensor's sample_days,
+// as the samples go no further back); one_of; needs. [] when it is good.
+function watchRuleProblems(sensor, name, rule, { sample_days = SENSOR_DEFAULTS.sample_days } = {}) {
+  const shown = (x) => (JSON.stringify(x) ?? String(x)).slice(0, 60);
+  if (!SENSOR_NAME.test(name)) return [`settings sensors.${sensor}.watch.${shown(name)}: a rule's name is letters, digits, dot, dash or underscore (at most 64)`];
+  const at = `settings sensors.${sensor}.watch.${name}`;
+  if (!isObj(rule)) return [`${at}: an object { "metric": "…", "rule": "${Object.keys(WATCH_RULE_SHAPE.rules).join('|')}", … }`];
+  const shape = Object.hasOwn(WATCH_RULE_SHAPE.rules, rule.rule) ? WATCH_RULE_SHAPE.rules[rule.rule] : null;
+  if (!shape) return [`${at}: rule is ${shown(rule.rule)}, not one of ${Object.keys(WATCH_RULE_SHAPE.rules).join(', ')}`];
+  const fields = { ...WATCH_RULE_SHAPE.common, ...shape.fields };
+  const errors = [];
+  for (const k of Object.keys(rule)) if (k !== 'rule' && !Object.hasOwn(fields, k)) errors.push(`${at}: no ${shown(k)} field on a ${rule.rule} rule (it takes ${Object.keys(fields).join(', ')})`);
+  for (const [k, f] of Object.entries(fields)) {
+    const v = rule[k];
+    if (v === undefined) { if (f.required) errors.push(`${at}: ${k} is required on a ${rule.rule} rule`); continue; }
+    const max = k === 'window_days' ? Math.min(f.max, sample_days) : f.max;
+    const range = f.gt !== undefined ? ` above ${f.gt}${max !== undefined ? ` and at most ${max}` : ''}` : f.min !== undefined ? ` from ${f.min} to ${max}` : '';
+    const bad = f.type === 'metric' ? !(typeof v === 'string' && /^[\w.:/-]{1,100}$/.test(v)) && 'a probe\'s metric name (letters, digits and _ . : / -, at most 100)'
+      : f.type === 'text' ? !(typeof v === 'string' && v.trim() && v.length <= f.max && !CONTROL_CHARS.test(v)) && `plain text of at most ${f.max} characters`
+      : f.type === 'enum' ? !f.values.includes(v) && `one of ${f.values.join(', ')}`
+      : f.type === 'bool' ? typeof v !== 'boolean' && 'true or false'
+      : f.type === 'int' ? !(Number.isInteger(v) && v >= f.min && v <= max) && `a whole number${range}`
+      : !(typeof v === 'number' && Number.isFinite(v) && (f.gt !== undefined ? v > f.gt : f.min === undefined || v >= f.min) && (max === undefined || v <= max)) && `a number${range}`;
+    if (bad) errors.push(`${at}: ${k} is ${shown(v)}: ${bad}${k === 'window_days' && Number.isInteger(v) && v > max && v <= f.max ? ` (the sensor keeps ${sample_days} days of samples)` : ''}`);
+  }
+  if (shape.one_of && !shape.one_of.some((k) => rule[k] !== undefined)) errors.push(`${at}: a ${rule.rule} rule needs ${shape.one_of.join(' or ')}`);
+  for (const n of shape.needs ?? []) if (rule[n.field] === undefined && rule[n.when] !== undefined && (n.is === undefined || rule[n.when] === n.is)) errors.push(`${at}: ${n.field} is required on a ${rule.rule} rule with ${n.when}${n.is === undefined ? '' : ` ${JSON.stringify(n.is)}`} (how its samples count: delta or total)`);
+  return errors;
+}
 // A sensor URL, or text that may hold one (a fetch error), as it may be shown or logged: no
 // userinfo and no query or fragment, whose values may be secrets whatever they are named.
 const sensorShown = (text) => redactUrl(text).replace(/\b(https?:\/\/[^\s?#]*)[?#][^\s'"<>)]*/gi, '$1?…');
 // Defaults, then sensor_defaults, then the kind's own (a probe every 5 minutes even where URL
 // checks run every minute), then the entry, then its name from its key, last, so neither the entry
-// nor the defaults can rename its folder. An entry validate refuses is never polled.
+// nor the defaults can rename its folder. An entry validate refuses is never polled, but for its
+// watch rules (watch-rule@1, kit-1332): a rule validate refuses drops only itself, warned, and the
+// sensor polls with the rest (all of them, when watch is no object or the sensor a URL check). No
+// sensor takes revenue, revenue_door or watch from sensor_defaults: they are left out of the defaults,
+// warned, so a default can't mark every sensor not revenue (validate refuses them there).
 const sensorEntries = (sensors, defaults) => {
-  const defs = isObj(defaults) ? defaults : {};
-  return Object.entries(isObj(sensors) ? sensors : {}).filter(([name, m]) => {
+  const OWN = ['revenue', 'revenue_door', 'watch'];
+  const defs = isObj(defaults) ? Object.fromEntries(Object.entries(defaults).filter(([k]) => !OWN.includes(k))) : {};
+  if (isObj(defaults) && OWN.some((k) => Object.hasOwn(defaults, k))) warn(`sensor_defaults: ${OWN.filter((k) => Object.hasOwn(defaults, k)).join(', ')} ignored: each sensor says its own`);
+  return Object.entries(isObj(sensors) ? sensors : {}).map(([name, m]) => {
+    if (!SENSOR_NAME.test(name) || !isObj(m) || m.watch === undefined) return [name, m];
+    const kind = m.kind ?? defs.kind ?? 'http';
+    const drop = (rule, why) => warn(`sensor "${sensorShown(name)}" watch rule ${rule} ignored: ${why}`);
+    if (kind === 'http' || !isObj(m.watch)) {
+      drop('(all)', kind === 'http' ? 'no watch on a URL check (kind http): watch rules go on a probe or stream sensor\'s metrics' : 'watch is an object of named rules');
+      const { watch, ...rest } = m;
+      return [name, rest];
+    }
+    const sampleDays = m.sample_days ?? defs.sample_days ?? SENSOR_DEFAULTS.sample_days;
+    const kept = {};
+    for (const [rn, r] of Object.entries(m.watch)) {
+      const why = Object.keys(kept).length >= WATCH_RULE_SHAPE.max_rules ? `past the ${WATCH_RULE_SHAPE.max_rules} rules a sensor takes` : watchRuleProblems(name, rn, r, { sample_days: sampleDays })[0];
+      if (why) drop(JSON.stringify(rn).slice(0, 66), why);
+      else kept[rn] = r;
+    }
+    return [name, { ...m, watch: kept }];
+  }).filter(([name, m]) => {
     const why = sensorProblems({ sensors: { [name]: m }, sensor_defaults: defs })[0];
     return !why || (warn(`sensor "${sensorShown(name)}" ignored: ${why}`), false);
   }).map(([name, m]) => {
