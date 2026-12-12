@@ -6,6 +6,7 @@
 // would: chore start, the draft, self check or exterior check, chore pr, ask, the owner's answer,
 // merge --chore. Each step is a subtest of the one walk, named for its check (E1…) in the spec's
 // acceptance table, so one red step leaves the next to run.
+// kit-1209: split from test/outside-senses-e2e.test.mjs (E1-E5, E6-E11)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -98,7 +99,8 @@ const checked = (r, m) => { assert.equal(r.status, 0, `${m}: exits 0\n${r.text}`
 const refused = (r, pattern, m) => { assert.notEqual(r.status, 0, `${m}: exits non-zero\n${r.text}`); assert.match(r.text, pattern, m); };
 const landed = (r, m) => assert.equal(r.status, 0, `${m}\n${r.text}`);
 
-test('Tillstack draws self.md, then exterior.md, each landed only with the owner\'s answer; both go stale; its senses change nothing', async (t) => {
+
+test('Tillstack draws self.md, then exterior.md, each landed only with the owner\'s answer; both go stale; its senses change nothing: E1-E5', async (t) => {
   const W = project();
   const check = (title, fn) => t.test(title, fn);
   try {
@@ -193,6 +195,23 @@ test('Tillstack draws self.md, then exterior.md, each landed only with the owner
       assert.ok(!Object.hasOwn(d, 'self'), 'E5 dashboard-data carries no self key: the page reads the document (kit-868)');
       assert.ok(!Object.hasOwn(d, 'exterior'), 'E5 dashboard-data carries no exterior key: the page reads the document (kit-868)');
     });
+  } finally { W.done(); }
+});
+
+test('Tillstack draws self.md, then exterior.md, each landed only with the owner\'s answer; both go stale; its senses change nothing: E6-E11', async (t) => {
+  const W = project();
+  const check = (title, fn) => t.test(title, fn);
+  try {
+    let selfQ = null;
+      const back = W.chore('self', (w) => write(path.join(w, SELF), SELF_MD));
+      selfQ = W.answered('self-change', SELF, 'The Self', 'self');
+      landed(W.merge('self', selfQ, false), 'E2 merge --chore lands it under the answer');
+      W.g(['pull', '-q', '--ff-only', 'origin', 'main'], W.old);
+    let extQ = null;
+      const sha = W.chore('exterior', (w) => { write(path.join(w, EXT), EXTERIOR_MD); checked(W.runIn(w, ['exterior', 'check']), 'E3 the draft passes exterior check'); });
+      extQ = W.answered('exterior-change', EXT, 'The exterior', 'exterior');
+      landed(W.merge('exterior', extQ, false), 'E3 merge --chore lands it under the answer');
+      W.g(['pull', '-q', '--ff-only', 'origin', 'main'], W.old);
 
     await check('E6 a strategy.md change raises exterior-stale; put back, it clears', () => {
       const drewFrom = W.blob(STRAT);
