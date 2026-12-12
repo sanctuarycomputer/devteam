@@ -6261,8 +6261,8 @@ const partsWaitLine = (id) => (workerState(id)?.phase === 'blocked' ? lastPhaseO
 // worker --end frees them once its window is closed, a held or parked ticket with no window holds
 // nothing, and a superseded ticket's go with its window. The one test start, phase, resume,
 // auto-start, ready, the moves, status and metrics all read (workersActive's holders).
-const inCodeNow = (t) => { if (!t || landedSha(t.id)) return false; const p = workerState(t.id)?.phase; return !!p && p !== 'done' && codePhase(t.id); };
-const holdsParts = (t) => (inCodeNow(t) && (workerLive(t.id) === 'live' || partsCandidate(t))) || (!!t && !landedSha(t.id) && !!goOnSent(t.id) && workerLive(t.id) === 'live');
+const inCodeNow = (t) => { if (!t) return false; const p = workerState(t.id)?.phase; return !!p && p !== 'done' && codePhase(t.id) && !landedSha(t.id); }; // its merge (a git read) asked last (EW-2)
+const holdsParts = (t) => (inCodeNow(t) && (workerLive(t.id) === 'live' || partsCandidate(t))) || (!!t && workerLive(t.id) === 'live' && !!goOnSent(t.id) && !landedSha(t.id));
 // A gated waiter (partsWaitLine) told to go on since its refusal (the move's send --go-on, offered
 // once, recorded as the message's parts field): it holds its parts from then, so the go-on is never
 // offered to another, and its own move into code is accepted.
@@ -33544,7 +33544,8 @@ const moveAge = (since) => {
 function cmdMoves() {
   if (flags.holder !== undefined && !MOVE_HOLDERS.includes(flagStr('holder'))) die(`moves --holder takes one of: ${MOVE_HOLDERS.join(', ')}`);
   const holder = flagStr('holder');
-  const moves = nextMoves().filter((m) => !holder || m.holder === holder);
+  // read-only: its git reads asked once each, at one sha (readsAtOneSha), as the tick's own read of them (EW-2)
+  const moves = readsAtOneSha(() => nextMoves()).filter((m) => !holder || m.holder === holder);
   if (flags.json) return out(JSON.stringify({ next_move: 1, moves }));
   if (!moves.length) return out('No next moves.');
   const L = [];
@@ -48246,15 +48247,20 @@ function removeWorkerWorktree(id) {
 // A session is ended when this is at or after its last launch (lastLaunches): the one rule
 // endSession, makeSession's --if-gone and sessionsToRelaunch all use.
 function sessionEndedAt(name, wantAct = false) {
-  const re = new RegExp(`^ended (?:worker|planner) ${escapeRe(name)}(?:: |$)`);
-  let at = -Infinity;
-  let act = null;
-  for (const a of logObjects('act')) {
-    if (a.class !== 'worker-slots' || a.created_by !== 'supervisor' || !re.test(String(a.what ?? ''))) continue;
-    const t = Date.parse(a.created_at);
-    if (Number.isFinite(t) && t >= at) { at = t; act = a; }
-  }
-  return wantAct ? { at, act } : at;
+  // every session's latest end, read once per log read (the relaunch scan asks for each launch: EW-2)
+  const ends = memo('session-ended-at', () => {
+    const m = new Map();
+    for (const a of logObjects('act')) {
+      if (a.class !== 'worker-slots' || a.created_by !== 'supervisor') continue;
+      const w = /^ended (?:worker|planner) (.+?)(?:: |$)/.exec(String(a.what ?? ''));
+      const t = Date.parse(a.created_at);
+      if (!w || !Number.isFinite(t)) continue;
+      if (!m.has(w[1]) || t >= m.get(w[1]).at) m.set(w[1], { at: t, act: a });
+    }
+    return m;
+  });
+  const e = ends.get(name) ?? { at: -Infinity, act: null };
+  return wantAct ? e : e.at;
 }
 // worker <id> --end | planner <feature> --end [--reason r], and worker --remove through it: the one
 // way a session is ended. Under the session's launch lock (the launch's and the tidy's), it writes
