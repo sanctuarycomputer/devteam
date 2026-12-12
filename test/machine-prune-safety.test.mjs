@@ -40,10 +40,12 @@ test('a file class removes nothing that holds a git checkout, or anything writte
     const file = make('link', (d) => write(path.join(d, 'wt', '.git'), 'gitdir: /somewhere\n'));
     const bare = path.join(F.tmp, 'bare-left'); for (const n of ['HEAD', 'objects/x', 'refs/y']) write(path.join(bare, 'a', 'mirror', n), 'x'); age(bare, 8);
     const inModules = path.join(F.tmp, 'modules-left'); write(path.join(inModules, 'node_modules', 'x', '.git', 'HEAD'), 'x'); age(inModules, 8);
+    // a checkout someone also wrote beside today is still reported, not dropped in silence
+    const both = path.join(F.tmp, 'both-left'); write(path.join(both, DEEP, 'r', '.git', 'HEAD'), 'x'); write(path.join(both, DEEP, 'z.txt'), 'x'); age(both, 8); fs.utimesSync(path.join(both, DEEP, 'z.txt'), new Date(), new Date());
     // a group: one of its six holds a checkout, one was written to today
     const group = [1, 2, 3, 4, 5, 6, 7, 8].map((i) => { const p = path.join(F.tmp, `audit-run-${i}x${i}`); write(path.join(p, DEEP, 'f'), 'x'); if (i === 3) write(path.join(p, DEEP, 'r', '.git', 'HEAD'), 'x'); age(p, 8); return p; });
     fs.utimesSync(path.join(group[4], DEEP, 'f'), new Date(), new Date());
-    const held = [...git, ...file, ['temp-stale', bare], ['temp-stale', inModules], ['temp-stale', group[2]]];
+    const held = [...git, ...file, ['temp-stale', bare], ['temp-stale', inModules], ['temp-stale', both], ['temp-stale', group[2]]];
 
     for (const apply of [false, true]) {
       const r = F.prune(apply ? ['--apply'] : []);
