@@ -175,7 +175,7 @@ export function closeMenu(back = false): void {
   menuPop = null;
   if (back) [...hs.ovBody.querySelectorAll('.menu-btn')].find((b: Loose) => b.dataset.k === `${root}:menu`)?.focus({ preventScroll: true });
 }
-export function cardMenu(btn: Loose, it: Loose): void {
+export function cardMenu(btn: Loose, it: Loose, { focus = true }: { focus?: boolean } = {}): void {
   const again = menuPop?.dataset.root === it.x.root;
   closeMenu();
   if (again) return;
@@ -194,7 +194,7 @@ export function cardMenu(btn: Loose, it: Loose): void {
   const r = btn.getBoundingClientRect();
   m.style.top = `${Math.round(r.bottom + 4)}px`;
   m.style.left = `${Math.round(Math.max(8, Math.min(r.right - m.offsetWidth, innerWidth - m.offsetWidth - 8)))}px`;
-  open.focus({ preventScroll: true });
+  if (focus) open.focus({ preventScroll: true });
 }
 export function overviewCard(it: Loose, newest: number[] | null): Loose {
   const { x } = it;

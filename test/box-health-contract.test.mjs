@@ -370,7 +370,7 @@ test('C16 the comment above each check states every field, in its own object’s
   // each object's words: its path, and where in the comment they start and end
   const BOX = [
     ['', '// box-health@1,', '// box-health@1 ends'], ['now', '`now`*', '`samples`*  every'], ['now.cpu', '`cpu`: `limit`', '`memory`:'], ['now.memory', '`memory`:', '`disks`, one'], ['now.disks[]', '`disks`, one', '`io`:'], ['now.io', '`io`:', '`samples`*  every'],
-    ['samples[]', '`samples`*  every', '`headroom`  '], ['headroom', '`headroom`  ', '`pool`  '], ['pool', '`pool`  ', '`tokens`    `state`'], ['pool.projects[]', '`projects`*', '`allocated`*'],
+    ['samples[]', '`samples`*  every', '`headroom`  '], ['headroom', '`headroom`  ', '`pool`  '], ['headroom.max_workers', '`max_workers` (added', '`pool`  '], ['pool', '`pool`  ', '`tokens`    `state`'], ['pool.projects[]', '`projects`*', '`allocated`*'],
     ['pool.allocated[]', '`allocated`*', '`recent`*'], ['pool.allocated[].points[]', '`points` (one a minute', '`tests` ('], ['pool.allocated[].tests', '`tests` (', '`recent`*'], ['pool.recent[]', '`recent`*', '`others`'], ['pool.recent[].last', '`last` (', '`others`'],
     ['pool.others', '`others`', '`strays`'], ['pool.others.planners', '`others`', '`strays`'], ['pool.others.supervisors', '`others`', '`strays`'], ['pool.others.outside', '`others`', '`strays`'], ['pool.others.unattributed', '`unattributed`:', '`strays`'],
     ['pool.strays[]', '`strays`', '`what_if`'], ['pool.what_if', '`what_if`', '`tokens`    `state`'], ['pool.what_if.steps[]', '`steps` (', '`memory_full_at`'],
@@ -457,11 +457,13 @@ test('C20 every field refuses what is just outside its kind, and takes what is j
     text: [[''], ['x'.repeat(200)]], title: [['', 'x'.repeat(81)], ['x'.repeat(80), 'an @']], label: [['', 'a@b'], ['x']], word: [['', 'Two', 'a b', 'x'.repeat(41)], ['ok', 'a-b_c']], port: [[0, 65536, 1.5], [1, 65535]],
     price: [[-0.1, Infinity], [0, 0.5, null]], bool: [[0, 'true'], []], yes: [[false, 1], [true]], one: [[0, 2, '1'], [1]], goal: [[-1, 0.5, 20], [0]],
     reason: [['', 'zz'], []], state: [['', 'zz'], []], ended: [['', 'zz', 'lost'], ['merged', 'done', 'parked', 'held', 'stopped']], binds: [['', 'disk'], ['memory', 'cpu', 'claude', 'ready']], host: [['', 'box'], ['host']],
+    maxBinds: [['', 'ready'], ['memory', 'cpu', 'claude', 'disk']], tip: [['', 'x'.repeat(241)], ['x'.repeat(240)]],
     strayKind: [['', 'other'], ['agent', 'browser', 'node', 'test']], strayWhy: [['', 'old'], ['parent-gone', 'folder-gone', 'long-test']],
   };
   // a field's kind by its path first, then by its name
   const PATHS = [
-    [/^headroom\.(memory|cpu)$/, 'count'], [/^headroom\.ready_unknown\[\]$/, 'text'], [/^now\.cpu\.limit$/, 'more'], [/^now\.cpu\.used$/, 'amount'], [/^(claude|claude\.projection)\.points\[\]\.room$/, 'amount'], [/^(samples\[\]|now\.cpu\.load\[\]).*load|^now\.cpu\.load\[\]$/, 'amount'],
+    [/^headroom\.(memory|cpu)$/, 'count'], [/^headroom\.max_workers\.(now|memory|cpu|claude|claude_at_least|disk|most)$/, 'count'], [/^headroom\.max_workers\.binds$/, 'maxBinds'],
+    [/^samples\[\]\.(workers|max|next)$/, 'count'], [/^headroom\.max_workers\.disk_per_worker$/, 'least1'], [/^headroom\.max_workers\.(disk_estimate|most_at_least|claude_now)$/, 'yes'], [/^headroom\.max_workers\.worker_rate$/, 'amount'], [/^headroom\.max_workers\.suggest\[\]$/, 'tip'], [/^headroom\.ready_unknown\[\]$/, 'text'], [/^now\.cpu\.limit$/, 'more'], [/^now\.cpu\.used$/, 'amount'], [/^(claude|claude\.projection)\.points\[\]\.room$/, 'amount'], [/^(samples\[\]|now\.cpu\.load\[\]).*load|^now\.cpu\.load\[\]$/, 'amount'],
     [/^(claude\.accounts|pool\.strays)\[\]\.n$/, 'least1'], [/^pool\.strays\[\]\.why$/, 'strayWhy'], [/^pool\.what_if\.why$|^headroom\.claude_why$/, 'word'], [/^(samples\[\]|now\.memory|now\.io)\..*some|^samples\[\]\.io$/, 'percent'],
     [/^claude\.park\[\]\.goals\[\]\.title$/, 'title'], [/^box\.(kit|latest)$/, 'text'], [/^now\.cpu\.host_cores\[\]$/, 'share'], [/recent\[\]\.why$/, 'ended'], [/^now$|^pool$/, null],
   ];

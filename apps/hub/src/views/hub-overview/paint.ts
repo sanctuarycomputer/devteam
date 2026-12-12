@@ -3,7 +3,7 @@
 // hub-threads' tlDraw, imported from that view (kit-1012 removed kit-1008's guard).
 import { hubShellState as hs } from '../hub-shell/state';
 import { machineMode, plural, relCmp, relNums } from '../../lib/hub-overview-rules';
-import { STATES, closeMenu, el, menuPop, modeOf, overviewCard, pinOn, stateOf, steerable, switchEl } from './cards';
+import { STATES, cardMenu, closeMenu, el, menuPop, modeOf, overviewCard, pinOn, stateOf, steerable, switchEl } from './cards';
 import { memoryEl } from './memory';
 import { tlDraw } from '../hub-threads';
 
@@ -14,8 +14,9 @@ type Loose = any;
 
 export function paintOverview(): void {
   if (!hs.ovTab || hs.selected !== hs.OVERVIEW) return;
-  // the redraw closes an open ⋯ menu; the keyboard, if it was in the menu, goes back to its ⋯ below
-  const fromMenu = menuPop?.contains(document.activeElement) ? menuPop.dataset.root : null;
+  // an open ⋯ menu outlives the redraw (kit-1584): it is drawn again below, for its project as it is now and under
+  // its ⋯ where that is now; the keyboard, if it was in the menu, goes back to the same item, and is never moved if not
+  const was = menuPop ? { root: menuPop.dataset.root, item: menuPop.contains(document.activeElement) ? (document.activeElement as Loose).textContent : null } : null;
   closeMenu();
   const all = [...hs.items.values()];
   const newest = (all.map((it) => relNums(it.x.kit)).filter(Boolean) as number[][]).sort(relCmp).pop() ?? null;
@@ -47,7 +48,13 @@ export function paintOverview(): void {
   const mem = memoryEl();
   hs.ovBody.replaceChildren(head, ...(mem ? [mem] : []), ...(all.length ? [grid] : []));
   if (at) [...hs.ovEl.querySelectorAll('[data-k]')].find((e: Loose) => e.dataset.k === at && !e.disabled)?.focus({ preventScroll: true });
-  else if (fromMenu !== null) [...hs.ovBody.querySelectorAll('.menu-btn')].find((b: Loose) => b.dataset.k === `${fromMenu}:menu`)?.focus({ preventScroll: true });
+  // the menu again, only while its project has its card here: a project gone from the list takes its menu with it
+  const again = was && hs.items.has(was.root) ? [...hs.ovBody.querySelectorAll('.menu-btn')].find((b: Loose) => b.dataset.k === `${was.root}:menu`) : null;
+  if (was && again) {
+    cardMenu(again, hs.items.get(was.root), { focus: false });
+    const mis = [...menuPop.querySelectorAll('[role=menuitem]')] as Loose[];
+    if (was.item !== null) (mis.find((b) => b.textContent === was.item) ?? mis[0])?.focus({ preventScroll: true });
+  }
   // every card is new: the pins, the dock's "not on the Overview now" and an open card find their places again
   tlDraw();
 }
