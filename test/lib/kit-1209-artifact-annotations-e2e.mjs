@@ -287,7 +287,10 @@ export async function replayMarks(t, w) {
     assert.equal(r2.status, 0, `setup: the planner's mark on N2: ${r2.err || r2.out}`);
     return [r2.out, await okLater(F, 'planner', ['artifact', 'addressed', notes.N4.id, '--note', 'The cancel question is answered first now'])];
   })();
-  const [[o2, o4], o1] = await Promise.all([planner, okLater(F, 'supervisor', ['thread', 'ready', notes.N1.id, '--outcome', 'The monthly plan stands out in draft 2'])]);
+  // both chains end before a failure is thrown, so no child outlives the build into the world's cleanup
+  const ran = await Promise.allSettled([planner, okLater(F, 'supervisor', ['thread', 'ready', notes.N1.id, '--outcome', 'The monthly plan stands out in draft 2'])]);
+  for (const r of ran) if (r.status === 'rejected') throw r.reason;
+  const [[o2, o4], o1] = ran.map((r) => r.value);
   shots.N2 = marked('N2', o2);
   shots.N4 = marked('N4', o4);
   shots.N1 = marked('N1', o1);

@@ -24,6 +24,7 @@ test('artifact annotations, end to end: 7 (g): Resolve N4', { skip: canDrive ? f
     assert.ok(resolved, 'C6a: Resolve on N4 leaves thread show N4 resolved');
     assert.equal(resolved.status, 'resolved', 'C6a: N4 is resolved');
     assert.equal(resolved.outcome, NOTE_N4, "C6a: N4's outcome is its addressed note");
+    await stepBy(V, 'av-next', 'N1', 'C6b N1');
   }, { timeout: 240000 });
   await step('the design steps ran in order', async () => {
     const order = ran.map((name) => [name, stepAt(name)]).filter(([, at]) => at !== null);
