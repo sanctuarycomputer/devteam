@@ -6302,8 +6302,10 @@ const dependsOnT = (a, b) => depClosure().get(a)?.has(b) ?? false;
 // back by nobody's hand but the supervisor's, so it keeps nothing.
 const partsCandidate = (t) => inCodeNow(t) && workerState(t.id)?.phase !== 'parked' && workerLive(t.id) !== 'live' && (workerLive(t.id) === 'unknown' || (sessionSuspended(t.id) && !relaunchHeld(t.id) && !suspendedPastResume(t.id, ['worker', t.id])) || restartPending(t.id));
 // Down since a restart, and brought back by the tick: in sessionsToRelaunch's own list (relaunchGone's
-// candidates, with the tick's launchOf and held), read once per log read.
-const restartPending = (id) => memo('restart-pending', () => new Set(relaunchCandidates(kitLaunchOf, relaunchHeld).map((f) => f.name))).has(id);
+// candidates, with the tick's launchOf and held), read once per log read, and only for one whose window
+// tmux says is gone (a live or unread one never is: EW-2). Not one the tick has given up on (RESTART_MAX
+// restarts in the span, claimRestart's 'gave-up'): it comes back by the supervisor's hand only.
+const restartPending = (id) => workerLive(id) === 'down' && memo('restart-pending', () => { const times = restartTimes(Date.now()); return new Set(relaunchCandidates(kitLaunchOf, relaunchHeld).map((f) => f.name).filter((n) => (times[n]?.length ?? 0) < RESTART_MAX)); }).has(id);
 // Whether its own relaunch or wake (--if-gone, by the tick or by hand) skips the parts check, since it
 // kept them while down (partsCandidate): unless another on one of its parts is live, or is such a
 // one too and ahead of it in the start order. Of two that overlap only the first comes back; the
@@ -33322,14 +33324,23 @@ function ticketMoves() {
       // build behind such a holder, so no wait runs through one, DK-F1, EF-2), so this one yields: told
       // to park, then waits for it to. Only once that one can go now (buildGoesNow): one still behind
       // another holder, not ready, or with its code written isn't waited for by parking this one.
-      const needs = !down && holdsParts(t) && !buildStart(t) ? [...ts.values()].filter((d) => d.id !== id && isActive(d) && !landedSha(d.id) && buildStart(d) && overlapParts(t, d).length && buildGoesNow(d, holders)).sort((a, b) => dependsOnT(id, b.id) - dependsOnT(id, a.id)).map((d) => d.id) : [];
+      // and two live builds on one part (EV-2: a plan-ahead holder whose dependency merged before it
+      // yielded, now building beside the build that started then): the one behind in the start order
+      // (or that depends on the other) parks, so no two builds hold a part for good
+      const ahead = (d) => { const prio = memo('effective-priorities', () => effectivePriorities(ts)); return readyOrderBy(ts)(orderRow(d, prio), orderRow(t, prio)) < 0; };
+      const needs = down || !holdsParts(t) ? [] : !buildStart(t) ? [...ts.values()].filter((d) => d.id !== id && isActive(d) && !landedSha(d.id) && buildStart(d) && overlapParts(t, d).length && buildGoesNow(d, holders)).sort((a, b) => dependsOnT(id, b.id) - dependsOnT(id, a.id)).map((d) => d.id)
+        : [...ts.values()].filter((d) => d.id !== id && isActive(d) && !landedSha(d.id) && buildStart(d) && !dependsOnT(d.id, id) && overlapParts(t, d).length && workerLive(d.id) === 'live' && holdsParts(d) && !['final-review', 'merging', 'done'].includes(workPhase(d.id)) && (dependsOnT(id, d.id) || ahead(d))).sort((a, b) => dependsOnT(id, b.id) - dependsOnT(id, a.id)).map((d) => d.id);
       if (needs.length && phase !== 'parked') {
         const d = needs[0];
         const parts = overlapParts(t, ts.get(d));
-        const why = dependsOnT(id, d) ? 'which it depends on' : 'a build whose dependencies have merged while this one\'s are open';
+        const both = buildStart(t) && !dependsOnT(id, d);
+        const why = dependsOnT(id, d) ? 'which it depends on' : both ? 'a build ahead of it in the start order, both building on them' : 'a build whose dependencies have merged while this one\'s are open';
         const told = yieldSent(id, d);
+        // told and still running past next_move_stall_hours: no longer a wait, its session is ended for it
+        const late = told && Date.now() - Date.parse(told.created_at) > moveSetting('next_move_stall_hours') * 3600000;
+        if (late) return at({ move: 'yield-parts', words: `Told to park so ${d}, ${why}, goes first on ${parts.join(', ')}, and it still hasn't: end its session (its worktree is kept)`, holder: 'supervisor', since: told.created_at, command: `worker ${id} --end --reason "told to park so ${d} goes first on its parts; it did not"` });
         if (told) return at({ move: 'yield-parts', words: `Told to park so ${d}, ${why}, goes first on ${parts.join(', ')}: waits for it to park`, holder: 'worker', since: told.created_at, command: null, waiting: true });
-        return at({ move: 'yield-parts', words: `Park it: ${d}, ${why}, needs its parts (${parts.join(', ')}) and goes first`, holder: 'supervisor', since: run, command: `send ${id} "Park: ${d} (${dependsOnT(id, d) ? 'this ticket depends on it' : 'its dependencies have merged, yours are open'}) needs the parts you hold (${parts.join(', ')}) and goes first. Commit all work (WIP is fine), write your handoff, then devteam.mjs phase parked --note 'yields to ${d}', and stop. You resume once it merges." --kind ruling --yield ${d}` });
+        return at({ move: 'yield-parts', words: `Park it: ${d}, ${why}, needs its parts (${parts.join(', ')}) and goes first`, holder: 'supervisor', since: run, command: `send ${id} "Park: ${d} (${dependsOnT(id, d) ? 'this ticket depends on it' : both ? 'it is ahead of yours in the start order, and you both hold these parts' : 'its dependencies have merged, yours are open'}) needs the parts you hold (${parts.join(', ')}) and goes first. Commit all work (WIP is fine), write your handoff, then devteam.mjs phase parked --note 'yields to ${d}', and stop. You resume once it merges." --kind ruling --yield ${d}` });
       }
       const line = mergeLines().get(id);
       if (line) {
@@ -33362,6 +33373,9 @@ function ticketMoves() {
       const gated = !msg && !depOpen && phase === 'blocked' ? partsWaitLine(id) : null;
       // told to go on already (goOnSent): it holds its parts, and the move waits for it to log the phase
       const told = gated ? goOnSent(id) : null;
+      // told or not, a down waiter (not suspended: a line wakes that one) acts on nothing sent to it, so it
+      // holds nothing (holdsParts) and is owed a resume first, never a go-on that would reach no one (EV-1)
+      if (gated && down && !asleep) return partsWait(at, t, w.last_seen) ?? at({ move: 'resume-worker', words: `Resume the worker (${down}): ${told ? `it was told to go on to ${gated.to}` : 'the parts it waited for are free'}, and once it is back it ${told ? 'logs it' : `is told to go on to ${gated.to}`}`, holder: 'supervisor', since: w.last_seen, command: `worker ${id} --resume` });
       if (told) return at({ move: 'send-next-step', words: `Told to go on to ${gated.to}: it holds its parts, and logs ${gated.to} next${resumeFirst}`, holder: 'worker', since: told.created_at, command: null, waiting: true, covered_by: [{ kind: 'blocked', subject: id }, { kind: 'blocked-without-question', subject: id }] });
       if (gated) return partsWait(at, t, run, `it goes on to ${gated.to}`) ?? at({ move: 'send-next-step', words: `Tell it to go on to ${gated.to}: the parts it waited for are free${resumeFirst}`, holder: 'supervisor', since: freedSince(gated.behind, run), command: `send ${id} "The parts you waited for are free: log phase ${gated.to} and carry on" --kind ruling --go-on`, covered_by: [{ kind: 'blocked', subject: id }, { kind: 'blocked-without-question', subject: id }] });
       if (msg || (phase === 'blocked' && !depOpen)) return at({ move: 'answer-message', words: `Answer its message${resumeFirst}`, holder: 'supervisor', ref: msg ? { kind: 'm', id: msg.id } : null, since: msg ? msg.created_at : run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'blocked', subject: id }, { kind: 'blocked-without-question', subject: id }, ...(msg ? [{ kind: 'unanswered-message', subject: msg.id }] : [])] }); // T6
@@ -36341,10 +36355,12 @@ function relaunchCandidates(launchOf, held) {
   const windows = new Set(listed);
   const found = [];
   for (const [name, { role, at }] of lastLaunches()) {
+    // the cheap tests first (EW-2): its window there, or launched since the session began
+    if (windows.has(name) || !(age.missing || age.created > at)) continue;
     if (sessionEndedAt(name) >= at) continue; // ended since its last launch: it stays down until started again (kit-1081)
     if (sessionSuspended(name)) continue; // suspended: a line held for it brings it back (wakeSuspended), not a restart of the machine
     const launch = launchOf(name);
-    if (!launch || launch[0] !== role || windows.has(name) || !(age.missing || age.created > at)) continue;
+    if (!launch || launch[0] !== role) continue;
     if (!fs.existsSync(path.join(mainRoot, '.worktrees', name)) || !sessionOf(name).readable || held(name)) continue;
     if (role === 'worker' ? !lastPhaseOf(name) || tickets().get(name)?.superseded_by : !planners().some((p) => p.feature === launch[1])) continue;
     found.push({ name, launch });
@@ -47473,6 +47489,8 @@ function cmdSend() {
   if (flags['go-on'] !== undefined && flags.yield !== undefined) die('a ruling is a go-on (--go-on) or a park so another goes first (--yield <id>), not both');
   if (flags.yield !== undefined && !(yieldTo && tickets().has(yieldTo) && yieldTo !== to)) die('--yield <id>: the ticket that goes first on its parts');
   if (flags['go-on'] !== undefined && flags['go-on'] !== true) die('--go-on takes no value');
+  // a go-on to a down worker would reach no one, and read as told (goOnSent): resume it first (EV-1)
+  if (flags['go-on'] !== undefined && workerLive(to) === 'down' && !sessionSuspended(to)) die(`${to}'s worker is down (its window is gone), so a go-on would reach no one: resume it first (worker ${to} --resume), then tell it to go on`);
   const parts = flags['go-on'] !== undefined ? { act: 'go-on' } : yieldTo ? { act: 'yield', to: yieldTo } : null;
   out(sendLine({ to, kind, text, re, sha, from, ticket: flagStr('ticket') ?? (from === 'owner' ? null : currentTicketId()), thread, selfcheck, parts }).id);
 }
@@ -48563,14 +48581,14 @@ function makeSession(role) {
   // and while another is next in line on them (partsBlock: ready's queue in the shared start order, this
   // one in it). A parked, held or ended worker whose window is closed holds nothing, so when parts free
   // up exactly one goes, the first in that order. Not checked: --replace-agent on one whose window is
-  // open (it holds them), and an --if-gone relaunch or wake of one that kept them while down
+  // open (it holds them, or, in spec or plan, starts nothing new: a limit or account restart), and an --if-gone relaunch or wake of one that kept them while down
   // (relaunchKeepsParts: not parked, and down since a restart, suspended, or unseen by tmux), unless
   // another on its parts is live or comes back first. Any other --if-gone wake (a parked one's, a park
   // ruling's) is never forced past the parts: --force with it passes only the goal's hold. The check and this start's in-flight mark are made under the repo's parts lock
   // (partsLock), read fresh, so of two starts racing on one part exactly one goes; a refused one is
   // never marked. A plan-ahead start specs and plans, writes no code, holds nothing, and is not checked.
   const build = role === 'worker' && takesParts(tickets().get(id));
-  const relaunch = role === 'worker' && ((replaceAgent && holdsParts(tickets().get(id))) || ((ifGone || !!flags.resume) && relaunchKeepsParts(tickets().get(id))));
+  const relaunch = role === 'worker' && ((replaceAgent && (holdsParts(tickets().get(id)) || workerLive(id) === 'live')) || ((ifGone || !!flags.resume) && relaunchKeepsParts(tickets().get(id))));
   const mark = () => markStartInFlight(role, id, role === 'worker' ? id : `plan-${id}`, autoWhy ? AUTO_START_FOR : 'supervisor', build);
   let partsHeld = null;
   if (build && !relaunch) partsLock(repoOfTicketLink(tickets().get(id)), () => { partsHeld = partsBlock(tickets().get(id), { turns: readyData({ also: [id] }).turns }); if (!partsHeld || (flags.force && !ifGone)) mark(); });
