@@ -54805,8 +54805,9 @@ async function pollHttp(m, st) {
   // no round between them that wasn't degraded, stop swallowing a hang. A timeout counts again, and its down is unconfirmed,
   // since a prober whose own timer runs late can't confirm its own timeout
   // a gap in polling over three intervals (wait stopped, the box asleep) starts the streak again: it
-  // counts rounds that ran (final-2 F2, ruling d-20261212-154925281)
-  const gap = prevAt && Date.parse(sample.at) - Date.parse(prevAt) > 3 * m.every_minutes * 60000;
+  // counts rounds that ran (final-2 F2, ruling d-20261212-154925281). Rounds of a hung check come its
+  // worst-case poll apart on top of the interval, so that is allowed too (final-3 M1, ruling d-20261212-195144739)
+  const gap = prevAt && Date.parse(sample.at) - Date.parse(prevAt) > 3 * m.every_minutes * 60000 + sensorPollWorstS(m) * 1000;
   if (degraded) st.degraded_since = gap || !st.degraded_since ? sample.at : st.degraded_since;
   else st.degraded_since = null;
   const starved = degraded && timedOut && Date.parse(sample.at) - Date.parse(st.degraded_since) >= 30 * 60000;
