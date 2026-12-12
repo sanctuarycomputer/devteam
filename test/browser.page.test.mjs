@@ -69,7 +69,7 @@ test('S1 type --stdin refusals', opts, async () => {
     { name: 'text after -- with --stdin', args: ['type', 'e1', '--stdin', '--', 'zq-c'], secret: 'zq-c' },
     { name: '65537 bytes', args: ['type', 'e1', '--stdin'], input: 'x'.repeat(65537) },
     { name: '65536 bytes, a newline, more', args: ['type', 'e1', '--stdin'], input: `${'x'.repeat(65536)}\nmore` },
-    { name: 'a TTY', args: ['type', 'e1', '--stdin'], input: 'zq-e', env: { DEVTEAM_TEST_BROWSER_STDIN_TTY: '1' }, err: /reads the text from a pipe/ },
+    { name: 'a TTY', args: ['type', 'e1', '--stdin'], input: 'zq-e', env: { DEVTEAM_TEST_BROWSER_STDIN_TTY: '1' }, err: /browser type --stdin reads the text from a pipe or a file \(devteam\.mjs browser type <ref> --stdin < note\.txt\), for long text or text with quotes; never a password or one-time code: the owner types those in a handover \(browser handover\)/, noErr: /SECRET/ },
     // T4-1: more than 65538 bytes on a stdin still open is refused as they arrive, not at the timeout
     { name: '65539 bytes, stdin held open', args: ['type', 'e1', '--stdin'], input: 'x'.repeat(65539), keepOpen: true, env: { DEVTEAM_TEST_BROWSER_STDIN_MS: '20000' }, err: /over 65536 bytes/, within: 10000 },
     { name: 'stdin held open', args: ['type', 'e1', '--stdin'], input: 'zq-d', keepOpen: true, env: { DEVTEAM_TEST_BROWSER_STDIN_MS: '1000' }, err: /didn't close in/ },
@@ -81,6 +81,7 @@ test('S1 type --stdin refusals', opts, async () => {
     assert.equal(r.status, 1, `${c.name}: exited ${r.status}`);
     if (c.within) assert.ok(ms < c.within, `${c.name}: took ${ms} ms`);
     if (c.err) assert.match(r.err, c.err, c.name);
+    if (c.noErr) assert.doesNotMatch(r.err, c.noErr, c.name);
     const text = c.secret ?? c.input;
     if (text) assert.ok(!(r.out + r.err).includes(text), `${c.name}: the text is echoed`);
     assert.equal(fs.existsSync(e.state), false, `${c.name}: no daemon started`);
@@ -95,9 +96,15 @@ test('S1 help and prompt', opts, async () => {
   assert.match(h.stdout, /type <ref> --stdin/);
   const line = h.stdout.split('\n').find((l) => l.includes('browser start [--headed]'));
   assert.ok(line, 'help has a browser line');
-  assert.match(line, /password or one-time code goes in on stdin/);
+  // kit-1532: --stdin is for long text, never a secret (supervisor.md, The browser: outside websites)
+  assert.doesNotMatch(line, /goes in on stdin/);
+  assert.match(line, /type --stdin takes long text, or text with quotes, from a pipe or a file; never type a password or one-time code: hand a login to the owner with browser handover/);
   const p = run('prompt', 'supervisor');
   assert.equal(p.status, 0, p.stderr);
+  // kit-1532: supervisor.md's browser section says what --stdin is for
+  const doc = fs.readFileSync(path.join(e.old, 'docs/devteam/process/supervisor.md'), 'utf8');
+  const section = doc.slice(doc.indexOf('## The browser: outside websites'), doc.indexOf('\n## ', doc.indexOf('## The browser: outside websites') + 1) >>> 0);
+  assert.ok(section.includes('`type <ref> --stdin` takes long text, or text with quotes, from a pipe or a file, never a secret'), 'supervisor.md\'s browser section says what --stdin is for (kit-1532)');
   // kit-789: the prompt hands the browser over for a login instead of typing the owner's secret
   for (const gone of ['browser type <ref> --stdin', 'When you type a password or one-time code', 'pipe it in from a variable']) assert.ok(!p.stdout.includes(gone), `the supervisor prompt no longer says: ${gone}`);
   assert.ok(p.stdout.includes('For any login, 2FA or captcha in devteam.mjs browser, hand the browser to the owner with browser handover'), 'the supervisor prompt says to hand the browser over');

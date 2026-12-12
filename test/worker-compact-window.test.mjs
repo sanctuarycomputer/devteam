@@ -73,11 +73,11 @@ test('a worker\'s agent starts with the owner\'s window and nothing inherited; a
   fs.writeFileSync(path.join(fakeBin, 'claude'), `#!/bin/sh\necho '{"real_claude":true}' >> ${JSON.stringify(calls)}\n`, { mode: 0o755 });
   // the supervisor's own session: a window and its markers, in the commands' environment and tmux's
   const MARKERS = ['CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_PID'];
-  const LEAK = { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '777777', CLAUDECODE: '1', CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_PID: '4242', PATH: `${fakeBin}${path.delimiter}${process.env.PATH}` };
+  const LEAK = { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '777777', CLAUDECODE: '1', CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_PID: '4242', CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: '1', PATH: `${fakeBin}${path.delimiter}${process.env.PATH}` };
   try {
     const agent = path.join(F.base, 'agent.mjs');
     fs.writeFileSync(agent, `import fs from 'node:fs';
-fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ role: process.env.DEVTEAM_ROLE, id: process.env.DEVTEAM_TICKET ?? process.env.DEVTEAM_FEATURE, window: process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW ?? null, markers: ${JSON.stringify(MARKERS)}.filter((k) => k in process.env) }) + '\\n');
+fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ role: process.env.DEVTEAM_ROLE, id: process.env.DEVTEAM_TICKET ?? process.env.DEVTEAM_FEATURE, window: process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW ?? null, dialogOff: process.env.CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG ?? null, markers: ${JSON.stringify(MARKERS)}.filter((k) => k in process.env) }) + '\\n');
 setInterval(() => {}, 1e6);
 `);
     const sf = path.join(F.old, 'docs/devteam/project/settings.md');
@@ -118,6 +118,8 @@ setInterval(() => {}, 1e6);
       assert.ok(!lines().some((l) => l.real_claude), 'the real claude never runs');
       assert.equal(got.id, id.replace(/^plan-/, ''));
       assert.deepEqual(got.markers, [], `${id}: no session marker of the supervisor's reaches its agent, windowed or not`);
+      // a setting, not a marker: the box's account-dialog switch reaches every agent (cloud/Dockerfile)
+      assert.equal(got.dialogOff, '1', `${id}: CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG reaches its agent`);
       return got.window;
     };
     const actOf = (id) => JSON.parse(F.sup(['log', '--type', 'act', '--json'])).filter((a) => a.class === 'worker-slots' && (a.refs ?? []).includes(id)).at(-1) ?? {};
