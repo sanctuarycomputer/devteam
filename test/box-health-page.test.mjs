@@ -356,7 +356,7 @@ const tokenColor = (prop, token) => `(() => { const d = document.createElement('
 // ask is out (boxHealthPlan), so this waits for that one to land first: at most 8 s (the fixture answers at
 // once, or after its hold), so the wait and the ask stay inside Chrome's 30 s for one call (test/lib/chrome.mjs)
 const tick = (p, fresh = false) => p.ev(`(async () => { const end = Date.now() + 8000; while (BH.inFlight) { if (Date.now() > end) throw new Error('tick: the page ask is still out after 8 s'); await new Promise((r) => setTimeout(r, 20)); } ${fresh ? 'BH.answer = null; BH.whole = false;' : ''} BH.askedAt = 0; await boxHealthTick(); return true; })()`);
-// just after one of the page's 10 s repaints, which end in paintOverview and so close an open ⋯ menu: what
+// just after one of the page's 10 s repaints, which end in paintOverview (and closed an open ⋯ menu before kit-1584): what
 // follows has most of 10 s before the next one. The hub notes the repaint's instances.json ask, and the page
 // the time of each paint (paintOverview, wrapped once here)
 async function afterRepaint(F, p) {
@@ -475,7 +475,7 @@ test('A10: an open tile and the keyboard stay across the repaints, and so does a
   await p.key('Escape');
   await p.until('closed by Escape', `!document.getElementById('bh-open')`);
   assert.equal(await p.ev('document.activeElement?.dataset.k'), 'overview:bh:disk');
-  // a card's ⋯ menu open: two ticks leave it open (from just after a 10 s repaint, which closes it)
+  // a card's ⋯ menu open: two ticks leave it open (from just after a 10 s repaint, as before kit-1584)
   await afterRepaint(F, p);
   await p.click('.ov-card .menu-btn');
   await p.until('the menu', `!!document.querySelector('.menu-pop')`);
