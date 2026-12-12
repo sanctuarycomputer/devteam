@@ -165,6 +165,10 @@ test('the Inbox in the panel (part 7 of 9: every control: q1 to q3)', { skip: SK
 
 test('the Inbox in the panel (part 9 of 9: every control: the terminal\'s card, the sessions and the review)', { skip: SKIP, timeout: 600000 }, async (t) => {
   const { p, soon, again, size, reload, fx, chrome, later, port } = await open(t, '#overview');
+  // (kit-1214: the review's answer, read by Node now, long before the review step; the page's request for it is
+  // answered with this copy, so no wait in the page is on the server's review show)
+  const rvAnswer = fetch(`http://127.0.0.1:${port}/api/review?id=${encodeURIComponent(fx.r)}`)
+    .then(async (r) => ({ status: r.status, body: await r.text() }), (e) => ({ status: 0, body: String(e) }));
   const { Q } = fx;
   const len = () => p.ev('history.length');
   const back = () => p.ev('history.back(); void 0');
@@ -263,17 +267,50 @@ test('the Inbox in the panel (part 9 of 9: every control: the terminal\'s card, 
     await soon(`!document.querySelector('#ask-inbox [data-ask-sessions]') && inboxCount() === ${n0}`, "the sessions' card gone, the count back");
 
     // the review: opened full size over the panel; closed, back to the page with the panel on Inbox
+    // (kit-1214: its /api/review is held from before it opens, so it is closed while it loads, by the Close its loading
+    // head carries; the held request, answered after the close with Node's copy, opens nothing and throws nothing from
+    // openReview; opened again and answered at once, its loaded head carries the Close too)
+    await p.ev(`(() => { window.__rvHeld = new Promise((r) => { window.__rvGo = r; }); window.__rvLate = false; window.__rvErr = [];
+      addEventListener('unhandledrejection', (e) => { const x = e.reason; if (/openReview|renderReviewHead/.test(String(x && x.stack))) window.__rvErr.push(String(x && x.message || x)); });
+      const f = window.fetch; window.fetch = (u, o) => { const url = String(u && u.url ? u.url : u);
+      if (!url.startsWith('/api/review?')) return f(u, o);
+      return window.__rvHeld.then((a) => { setTimeout(() => { window.__rvLate = true; }, 0); return new Response(a.body, { status: a.status, headers: { 'content-type': 'application/json' } }); }); }; })()`);
+    // a wait on named parts, all at once as one condition; timed out, it names the parts still false
+    const soonAll = (parts, what) => soon(Object.values(parts).map((c) => `(${c})`).join(' && '), what).catch(async (e) => {
+      const off = [];
+      for (const [k, c] of Object.entries(parts)) if (!(await p.ev(`!!(${c})`).catch(() => false))) off.push(k);
+      assert.fail(`${e.message}; false at the timeout: ${off.join(', ') || 'none'}`);
+    });
+    const RV_X = '#review-view [data-rv-close]';
+    const LOADING = "/Loading the review/.test(document.getElementById('rv-head').textContent)";
     await show(`q:${fx.r}`, `q-${fx.r}`);
     await press(IN(`[data-open-review="${fx.r}"]`), 'Open the review');
     await soon(`location.hash === '#review/${fx.r}' && !document.getElementById('review-view').hidden && ${IS_OPEN} && ${ON_INBOX}`, 'the review open, the panel still open on Inbox under it');
     const w = await p.ev("[document.getElementById('review-view').getBoundingClientRect().width, document.getElementById('threads').getBoundingClientRect().width]");
     assert.ok(w[0] > w[1], `#review-view wider than the panel: ${JSON.stringify(w)}`);
-    await soon("!!document.querySelector('#review-view [data-rv-close]')", "the review's close");
+    await soonAll({ close: `!!document.querySelector('${RV_X}')`, loading: LOADING }, "the review's close, while it loads");
     await soon(STEADY('#review-view [data-rv-close]'), "the review's close at rest");
     assert.equal(await p.ev("(() => { const r = document.querySelector('#review-view [data-rv-close]').getBoundingClientRect(); return !!document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('#review-view'); })()"), true, 'the review is above the panel');
     await p.click('#review-view [data-rv-close]');
     // (kit-715: back to the review question's view, its i in the head)
     // (q6, answered last with its view open, its peek left)
-    await soon(`${VIEW_HEAD(fx.r, q6)} && ${ON_PAGE('overview')} && ${ON_INBOX} && document.getElementById('review-view').hidden`, 'closed: the page, the panel on Inbox');
+    // (kit-1214: kit-1130 met a timeout here twice, with q6's peek in the head; it was not reproduced, and the wait names
+    // the part that held it if it comes back)
+    const CLOSED = { head: VIEW_HEAD(fx.r, q6), page: ON_PAGE('overview'), rest: AT_REST, tab: `${TAB('inbox')}?.getAttribute('aria-selected') === 'true'`, seen: SEEN('#th-inbox'), review: "document.getElementById('review-view').hidden" };
+    await soonAll(CLOSED, 'closed: the page, the panel on Inbox');
+    // the held request answered now, the review closed: nothing opens, and openReview throws nothing
+    const answer = await rvAnswer;
+    assert.equal(answer.status, 200, `the review's answer, read by Node: ${answer.body.slice(0, 200)}`);
+    await p.ev(`window.__rvGo(${JSON.stringify(answer)}); void 0`);
+    await soon('window.__rvLate', "the held review's answer given");
+    await p.ev(FRAMES);
+    assert.deepEqual(await p.ev("[RV, document.getElementById('review-view').hidden, location.hash.startsWith('#overview?'), window.__rvErr]"), [null, true, true, []], 'the late answer opens nothing and throws nothing');
+    // opened again, answered at once: the loaded head carries the Close, and it closes the review
+    await press(IN(`[data-open-review="${fx.r}"]`), 'Open the review again');
+    await soonAll({ close: `!!document.querySelector('${RV_X}')`, loaded: `!${LOADING} && !!document.querySelector('#rv-head .rv-top .badge')`, open: "!document.getElementById('review-view').hidden" }, "the loaded review's close");
+    await p.ev('window.__steady = {}; void 0');
+    await soon(STEADY(RV_X), "the loaded review's close at rest");
+    await p.click(RV_X);
+    await soonAll(CLOSED, 'closed from the loaded review: the page, the panel on Inbox');
   });
 });

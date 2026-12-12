@@ -6116,7 +6116,8 @@ async function openReview(raw) {
   $('scrim').hidden = false;
   document.body.classList.add('overlay-open');
   document.body.style.overflow = 'hidden';
-  $('rv-head').innerHTML = '<p class="loading">Loading the review…</p>';
+  // its Close from the start: the owner never waits on /api/review to leave (kit-1214)
+  $('rv-head').innerHTML = `<div class="rv-top"><h4>${esc(preview ? params.get('path') || 'Preview' : qid)}</h4>${RV_CLOSE}</div><p class="loading">Loading the review…</p>`;
   $('rv-frame-wrap').innerHTML = '';
   $('rv-panel').hidden = true;
   if (preview) {
@@ -17922,7 +17923,57 @@ function inboxTitle(d) {
 }
 
 /* reload-wiring start */
-// Reload is the page-updated flash's action (loadNow)
+// Reload is the page-updated flash's action (loadNow). An updated page also reloads a tab with nothing
+// unsent by itself (kit-1537), keeping its address and hash. Something is unsent while a box holds words
+// (a textarea, or drafts and SECRET_DRAFTS for one not drawn) or a file (ATTACH, a secret's chosen file,
+// drawn or kept); while a typed field has focus in a tab the owner is looking at; while a save or a send
+// is on its way (SAVING, SENDING, ASK.busy for a terminal question's answer); while a toast shows (its
+// Undo would go with the page; one waiting means one shows); while a flash says work wasn't kept
+// (RELOAD_HOLD: a refusal's "Not saved", a terminal answer's refusal, the review page's progress not on
+// disk, the data not loading); and while the Library's viewer frames a page, since what is typed there
+// can't be seen from here. A tab with any of them keeps the flash and reloads once they are gone. It
+// checks on every flash and toast change and every RELOAD_CHECK_MS, and reloads only once the server
+// answers for the page and the flash is still up. A viewer tab never reloads by itself, and a tab
+// reloads by itself at most RELOAD_MAX times in RELOAD_SPAN_MS, so a server whose page keeps changing
+// can't keep reloading it.
+(() => {
+  if (VIEWER) return;
+  const RELOAD_CHECK_MS = 1000, RELOAD_MAX = 3, RELOAD_SPAN_MS = 600000, KEY = 'devteam-auto-reloads';
+  const RELOAD_HOLD = [/^press:/, /^review-disk$/, /^ask$/, /^data-load$/];
+  const held = (v) => (typeof v === 'string' ? v.trim() !== '' : v != null);
+  const looked = () => document.visibilityState === 'visible' && document.hasFocus();
+  const updated = () => flashState().list().some((x) => x.key === 'page-updated');
+  const unsent = () => SAVING > 0 || SENDING > 0 || ASK.busy
+    || Object.values(drafts).some(held) || [...SECRET_DRAFTS.values()].some(held)
+    || [...ATTACH.values()].some((l) => l?.length > 0)
+    || [...document.querySelectorAll('input[type=file][data-secret]')].some((i) => i.files?.length > 0)
+    || [...document.querySelectorAll('textarea')].some((t) => held(t.value))
+    || (typingIn(document.activeElement) && looked())
+    || !!toastState().current()
+    || flashState().list().some((x) => RELOAD_HOLD.some((r) => r.test(x.key)))
+    || (!!AV && !AV.upload);
+  // this tab's own reloads in the last RELOAD_SPAN_MS (sessionStorage is per tab)
+  const recent = () => { try { const n = Date.now(), l = JSON.parse(sessionStorage.getItem(KEY) || '[]'); return Array.isArray(l) ? l.filter((x) => typeof x === 'number' && n - x < RELOAD_SPAN_MS) : []; } catch { return []; } };
+  let asking = false, stopped = false;
+  const check = async () => {
+    if (stopped || asking || !updated() || unsent() || recent().length >= RELOAD_MAX) return;
+    // the server answers for the page first: one restarting would leave the tab on the browser's error page
+    asking = true;
+    let up = false;
+    // only its status: the body is let go, so the page isn't downloaded twice
+    try { const r = await fetch(location.pathname, { cache: 'no-store' }); up = r.ok; r.body?.cancel().catch(() => {}); } catch {} finally { asking = false; }
+    // and nothing changed while it answered: the flash dismissed, words typed
+    if (!up || !updated() || unsent()) return;
+    const r = recent();
+    if (r.length >= RELOAD_MAX) return;
+    // a tab that can't keep its count doesn't reload by itself (it couldn't stop), and checks no more
+    try { sessionStorage.setItem(KEY, JSON.stringify([...r, Date.now()])); } catch { stopped = true; return; }
+    location.reload();
+  };
+  flashState().on(check);
+  toastState().on(check);
+  setInterval(check, RELOAD_CHECK_MS);
+})();
 /* reload-wiring end */
 // the header filters (kit-91): a select's pick, or the Needs attention toggle, through setFilters
 document.querySelector('.pagebar .extra').addEventListener('change', (e) => {
