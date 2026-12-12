@@ -1370,7 +1370,7 @@ test('S36: a pid a run/ file records stays known while the budget is held, and i
   assert.ok(s.files.filter((f) => f === up).length > opened, 'supervisor-up.json is read again once the budget is free');
 });
 
-test('S37: the workers holding a slot, the max and the next limit are kept in the hour\'s samples, a tick without one leaving a gap (max-workers)', async () => {
+test('S38: the workers holding a slot, the max and the next limit are kept in the hour\'s samples, a tick without one leaving a gap (max-workers)', async () => {
   // the room part's sample over four ticks: the third has no max or next (not measured), never a 0
   const given = [{ workers: 4, max: 9, next: 20 }, { workers: 5, max: 9, next: 20 }, { workers: 5 }, { workers: 6, max: 11, next: 20 }];
   let i = 0;
