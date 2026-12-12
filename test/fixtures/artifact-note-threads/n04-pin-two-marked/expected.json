@@ -1,0 +1,57 @@
+{
+ "about": "a mark on pin 2 only: pin 2 to check, pins 1 and 3 with the session; picked up with a pin to check, the owner's move",
+ "thread": "t-20261211-100104000-owner",
+ "view": {
+  "waiting": "owner",
+  "with": null,
+  "handed": {
+   "to": "responder",
+   "at": "2026-12-11T10:10:04.000Z"
+  },
+  "pickup": {
+   "by": "responder",
+   "at": "2026-12-11T10:11:04.000Z"
+  }
+ },
+ "pins": [
+  {
+   "n": 1,
+   "state": "with",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:04.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  },
+  {
+   "n": 2,
+   "state": "to check",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:04.000Z"
+   },
+   "addressed": {
+    "by": "responder",
+    "at": "2026-12-11T10:12:04.000Z"
+   },
+   "unready": null
+  },
+  {
+   "n": 3,
+   "state": "with",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:04.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  }
+ ],
+ "legacy": [],
+ "counts": {
+  "you": 0,
+  "waiting": 0,
+  "ready": 1
+ }
+}

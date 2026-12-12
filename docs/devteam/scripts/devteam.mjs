@@ -2370,6 +2370,12 @@ function integrity(o, file) {
     if (o.type === 'message' && o.selfcheck !== undefined && (o.kind !== 'review-request' || cls !== 'ticket')) return "selfcheck is on a worker's review-request";
     if (o.type === 'message' && isObj(o.selfcheck) && ((o.selfcheck.skipped === undefined) !== (o.selfcheck.unchecked === undefined) || (o.selfcheck.unchecked ?? []).some((s) => !(o.selfcheck.stages ?? []).includes(s)))) return "a review-request's selfcheck has skipped and unchecked together, and unchecked names stages it covered";
     if (o.type === 'thread' && o.frame !== undefined && !(isObj(o.subject) && o.subject.kind === 'artifact')) return "frame is on an artifact note's first line";
+    // artifact-notes-3 (kit-1507): a notes thread, the pin a turn answers and the frame a turn's spot was
+    // placed in are the owner's; a pin on a message is a session's mark on it
+    if (o.type === 'thread' && 'notes' in o && cls !== 'owner') return "notes is on the owner's own thread only: their annotation session";
+    if (o.type === 'turn' && 'on' in o && cls !== 'owner') return "on is on the owner's own turn only: the pin they answer";
+    if (o.type === 'turn' && 'frame' in o && cls !== 'owner') return "frame on a turn is on the owner's own turn only, beside the spot it brings";
+    if (o.type === 'message' && 'pin' in o && o.kind !== 'addressed') return 'pin is on an addressed message: the pin it marks';
     if (o.type === 'turn' && o.routed_session !== undefined && cls !== 'owner') return "routed_session is on the owner's turns, with routed_to session";
     if (o.type === 'turn' && (o.routed_to !== undefined || o.delivered !== undefined) && cls !== 'owner') return "routed_to and delivered are on the owner's turns";
     if (o.type === 'turn' && o.delivered !== undefined && o.routed_to !== 'responder') return 'delivered goes with routed_to responder';
@@ -2434,7 +2440,10 @@ function envelopeErrors(o, file) {
   if (file && writerOfFile(file) !== o.by) errs.push(`by "${o.by}" does not match the file's writer "${writerOfFile(file) ?? '(not a log file)'}"`);
   return errs;
 }
-function checkLine(o, file) {
+// numbers: false leaves out the spot and pin numbers' check against the thread (threadLineProblems):
+// check-pr checks a log PR's added lines against the landed log alone, which may lack the line's
+// thread's other files (log-sync holds a file with an invalid line back and lands the rest)
+function checkLine(o, file, { numbers = true } = {}) {
   if (!o || typeof o !== 'object' || Array.isArray(o)) return ['not a JSON object'];
   const envelope = Object.fromEntries(ENVELOPE.filter((k) => k in o).map((k) => [k, o[k]]));
   const errs = schemaErrors({ ...SCHEMA, $defs: undefined }, envelope, 'line').map((e) => e.replace(/^line\./, ''));
@@ -2479,7 +2488,7 @@ function checkLine(o, file) {
   const t = SCHEMA.$defs.types[o.type];
   const body = Object.fromEntries(Object.entries(o).filter(([k]) => !ENVELOPE.includes(k)));
   errs.push(...schemaErrors(t, body, o.type));
-  if (o.type === 'thread' || o.type === 'turn' || o.type === 'message') errs.push(...threadLineProblems(o));
+  if (o.type === 'thread' || o.type === 'turn' || o.type === 'message') errs.push(...threadLineProblems(o, { numbers }));
   if (o.op === 'new') {
     for (const k of t['x-required-new'] ?? []) if (!(k in body)) errs.push(`${o.type}.${k} is required`);
     for (const k of t['x-set-only'] ?? []) if (k in body) errs.push(`${o.type}.${k} is set later, not at creation`);
@@ -2498,7 +2507,7 @@ function checkLine(o, file) {
 // unknown instead (log-check says upgrade), never to errors: it grants nothing, since nothing here
 // reads it. Writers stay strict: appendLog runs checkLine on the line as given.
 // skip: a line it says to leave out is never parsed (threadLog's), and the rest keep their numbers.
-function parseLines(text, file, { firstLine = 1, validate = true, skip = null } = {}) {
+function parseLines(text, file, { firstLine = 1, validate = true, skip = null, numbers = true } = {}) {
   const lines = [];
   const errors = [];
   const unknown = [];
@@ -2525,7 +2534,7 @@ function parseLines(text, file, { firstLine = 1, validate = true, skip = null } 
       if (o.op === 'set' && !Object.keys(o).some((k) => !ENVELOPE.includes(k))) return void aside(`${o.type}.${extra.join(', ')}`);
       unknown.push(`${file}:${n}: ${o.type}.${extra.join(', ')}`);
     }
-    const errs = validate ? checkLine(o, file) : [integrity(o, file)].filter(Boolean);
+    const errs = validate ? checkLine(o, file, { numbers }) : [integrity(o, file)].filter(Boolean);
     if (errs.length) errors.push(`${file}:${n}: ${errs.join('; ')}`);
     else lines.push({ ...o, __file: file, __line: n });
   });
@@ -4792,7 +4801,7 @@ function logRule(headRef, sha, R = repo('home')) {
     const prev = before === null ? '' : `${before}\n`;
     const next = `${after}\n`;
     if (!next.startsWith(prev)) { fails.push(`project/log/${name}: existing lines were changed or removed`); continue; }
-    const added = parseLines(next.slice(prev.length), name, { firstLine: prev.split('\n').filter(Boolean).length + 1 });
+    const added = parseLines(next.slice(prev.length), name, { firstLine: prev.split('\n').filter(Boolean).length + 1, numbers: false });
     fails.push(...added.errors.map((e) => `added ${e}`));
     const lastAt = (t) => t.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l).at ?? ''; } catch { return ''; } }).pop() ?? '';
     let prevAt = lastAt(prev);
@@ -17029,7 +17038,17 @@ const subjectKey = (s) => { const spot = () => (s.anchor?.node !== undefined ? `
 // What a thread, turn or message line holds beyond what the schema's walk can say: sizes in bytes, a
 // title of one line, a subject with only its kind's keys, the supervisor's fields on its own turns,
 // and (artifact-notes-1) the hand-over's, withdrawal's, frame's, picture's and mark's text and times.
-function threadLineProblems(o) {
+// each thread's spot times (its owner turns' own spots), indexed once per fold
+const threadSpotIndex = new WeakMap();
+function threadSpotTimes(objects) {
+  let m = threadSpotIndex.get(objects);
+  if (m) return m;
+  m = new Map();
+  for (const u of objects.values()) if (u.type === 'turn' && u.created_by === 'owner' && isSpot(u.spot) && !spotProblem(u.spot)) { const a = m.get(u.thread); if (a) a.push(u.created_at); else m.set(u.thread, [u.created_at]); }
+  threadSpotIndex.set(objects, m);
+  return m;
+}
+function threadLineProblems(o, { numbers = true } = {}) {
   const errs = [];
   const over = (k, v, max) => { if (typeof v === 'string' && Buffer.byteLength(v) > max) errs.push(`${o.type}.${k} is ${Buffer.byteLength(v)} bytes; at most ${max}`); };
   // artifact-notes-1: one line of text within its bytes; a time as the log stamps it; a picture
@@ -17037,8 +17056,27 @@ function threadLineProblems(o) {
   const oneLine = (v, min, max) => typeof v !== 'string' || (!UNSAFE_TEXT.test(v) && Buffer.byteLength(v) >= min && Buffer.byteLength(v) <= max);
   const iso = (k, v) => { if (typeof v === 'string' && !READY_AT.test(v)) errs.push(`${o.type}.${k} is an ISO timestamp (2026-11-10T10:30:00.000Z)`); };
   if (isObj(o.shot) && (o.shot.dark === true) !== (isObj(o.shot.sum) && o.shot.sum.dark !== undefined)) errs.push(`${o.type}.shot.dark goes with sum.dark`);
+  // artifact-notes-3 (kit-1507): a spot or pin number names one its thread has when the line is written:
+  // its spots before the line (the subject's, then each owner turn's own), a notes thread's being its pins.
+  // Only when the log holds the thread: a line about one it lacks is left to the views, which ignore it.
+  // Not in check-pr (numbers false): the landed log it reads may lack another file's lines of the thread.
+  const spotsBefore = (id, pins) => {
+    const { objects } = threadLog();
+    const th = typeof id === 'string' ? objects.get(id) : null;
+    if (th?.type !== 'thread') return null;
+    if (pins && th.notes !== true) return 0;
+    let n = isSpot(th.subject) ? 1 : 0;
+    for (const at of threadSpotTimes(objects).get(id) ?? []) if (at < o.at) n++;
+    return n;
+  };
+  const named = (what, id, ns, pins = true) => {
+    const k = numbers && ns.some(Number.isInteger) ? spotsBefore(id, pins) : null;
+    const over = k === null ? undefined : ns.find((x) => Number.isInteger(x) && x > k);
+    if (over !== undefined) errs.push(`${what} names ${pins ? 'pin' : 'spot'} ${over}, and thread ${id} has ${k} ${pins ? 'pin' : 'spot'}${k === 1 ? '' : 's'}`);
+  };
   if (o.type === 'message') {
     if (o.kind === 'addressed' && !oneLine(o.text, 0, 300)) errs.push("an addressed message's text is one line of at most 300 bytes");
+    if (o.pin !== undefined) named('message.pin', o.thread, [o.pin]);
     return errs;
   }
   if (o.type === 'thread') {
@@ -17051,6 +17089,11 @@ function threadLineProblems(o) {
       if (!oneLine(o.unready.reason, 12, 300)) errs.push('thread.unready.reason is one line of 12 to 300 bytes');
     }
     if (isObj(o.frame) && !oneLine(o.frame.hash, 0, 200)) errs.push('thread.frame.hash is one line of at most 200 bytes');
+    // artifact-notes-3: a notes thread is about an artifact page's element; its pins are its spots
+    if (o.notes !== undefined && !(isObj(o.subject) && o.subject.kind === 'artifact' && o.subject.anchor?.node === undefined)) errs.push("thread.notes is on a thread about an artifact page's element (subject kind artifact, never a canvas node)");
+    if (isObj(o.handed) && Array.isArray(o.handed.pins)) named('thread.handed.pins', o.id, o.handed.pins);
+    if (isObj(o.unready) && o.unready.pin !== undefined) named('thread.unready.pin', o.id, [o.unready.pin]);
+    if (isObj(o.accepted)) { iso('accepted.at', o.accepted.at); named('thread.accepted.pin', o.id, [o.accepted.pin]); }
     if (typeof o.title === 'string' && UNSAFE_TEXT.test(o.title)) errs.push('thread.title is one line of plain text');
     if (o.subject !== undefined) { const p = subjectProblem(o.subject); if (p) errs.push(`thread.subject: ${p}`); }
     // kit-761: the subject moves on a set line only with the reply that made it and the subject it replaces (the fold checks they hold)
@@ -17071,6 +17114,11 @@ function threadLineProblems(o) {
     if (o.by !== 'owner' && o.files !== undefined) errs.push("files are on the owner's own turns");
     if (o.by === 'owner' && (o.re !== undefined || o.off_subject !== undefined)) errs.push("re and off_subject are on a reply, never the owner's turn");
     if (o.spot !== undefined) { const p = spotProblem(o.spot); if (p) errs.push(`turn.spot: ${p}`); }
+    // artifact-notes-3: a turn brings a spot or answers one (on), never both; a frame comes with the spot it brings
+    if (o.spot !== undefined && o.on !== undefined) errs.push('a turn carries spot or on, never both');
+    if (o.frame !== undefined && o.spot === undefined) errs.push('turn.frame goes with turn.spot: the frame the owner saw when placing it');
+    if (isObj(o.frame) && !oneLine(o.frame.hash, 0, 200)) errs.push('turn.frame.hash is one line of at most 200 bytes');
+    if (o.on !== undefined && o.spot === undefined) named('turn.on', o.thread, [o.on], false);
     if (typeof o.off_subject === 'string' && UNSAFE_TEXT.test(o.off_subject)) errs.push('turn.off_subject is one line of plain text');
     over('off_subject', o.off_subject, OUTCOME_MAX);
     if (o.by === 'owner' && o.no_ask !== undefined) errs.push("no_ask is on a reply, never the owner's turn");
@@ -17128,10 +17176,19 @@ function threadViews(objects) {
     const chip = answeringChip(t, ts, objects);
     if (chip) v = { ...v, answering: chip };
     // the responder draws in no worktree of its name (its draft is chore-artifact-<slug>): never gone here
-    if (v.status === 'open' && v.subject?.kind === 'artifact' && v.handed && !v.check && v.handed.to !== 'supervisor' && v.handed.to !== 'responder' && gone(v.handed.to)) {
+    if (v.status === 'open' && v.subject?.kind === 'artifact' && !v.notes && v.handed && !v.check && v.handed.to !== 'supervisor' && v.handed.to !== 'responder' && gone(v.handed.to)) {
       // waiting as for a note handed to the supervisor: its reply or the responder's, not the gone session's own words
       v = { ...v, with: 'supervisor', waiting: v.turns.some((u) => u.by !== 'owner' && u.writer !== v.handed.to && u.at > v.handed.at) ? 'session' : 'supervisor' };
     }
+    // artifact-notes-3: a notes thread waiting on a session whose worktree is gone waits on the supervisor,
+    // as a note does (above): its pins stay with that session, the thread's move is the supervisor's
+    if (v.notes && v.status === 'open' && v.with && v.with !== 'supervisor' && v.with !== 'responder' && gone(v.with)) {
+      const was = v.with;
+      const since = v.pins.filter((p) => p.state === 'with' && p.handed?.to === was).map((p) => p.handed.at).sort().pop() ?? '';
+      v = { ...v, with: 'supervisor', waiting: v.turns.some((u) => u.by !== 'owner' && u.writer !== was && u.at > since) ? 'session' : 'supervisor' };
+    }
+    // artifact-notes-3: a notes thread's pins to check, each where its mark shows now
+    if (v.notes && v.pins.some((p) => p.check)) v = { ...v, pins: v.pins.map((p) => (p.check ? { ...p, source: noteSource({ subject: { slug: v.subject.slug, at: typeof p.spot?.at === 'string' ? p.spot.at : v.subject.at }, check: 'addressed', shot: null, addressed: p.addressed }, (holds ??= shotHoldsOnce())) } : p)) };
     return noteToCheck(v) ? { ...v, source: noteSource(v, (holds ??= shotHoldsOnce())) } : v;
   });
   // artifact-notes-2 (kit-938): each artifact note's pin, its place by creation among every note of its
@@ -17141,6 +17198,22 @@ function threadViews(objects) {
   const pins = new Map();
   for (const vs of rounds.values()) vs.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)).forEach((v, i) => pins.set(v.id, i + 1));
   return pins.size ? views.map((v) => (pins.has(v.id) ? { ...v, pin: pins.get(v.id) } : v)) : views;
+}
+// artifact-notes-3 (kit-1507): the gathering thread of an artifact version, the notes thread a new note on
+// it joins: the newest open notes thread on that slug whose version (noteVersion) is that version and
+// none of whose pins was ever handed over; null when there is none. Its view, from views (every
+// thread's, as threadViews gives them).
+function gatheringThread(slug, version, views = threadViews(threadLog().objects), live = noteDraftsLive()) {
+  const here = views.filter((v) => v.notes === true && v.status === 'open' && v.subject?.slug === slug && noteVersion(v.subject.at, live) === version && !v.pins.some((p) => p.handed));
+  return here.sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id))[0] ?? null;
+}
+// artifact-notes-3 (kit-1507): whether a notes thread's hand-over is late to be picked up, by the
+// reader's own clock (now, in ms): handed, no pickup, and 2 minutes or more since the hand-over. A
+// view is a fold of the log and says nothing late itself; any other thread is never late here.
+function pickupLate(view, now) {
+  if (view?.notes !== true || !view.handed || typeof view.handed.at !== 'string' || view.pickup) return false;
+  const at = Date.parse(view.handed.at);
+  return Number.isFinite(at) && Number(now) - at >= 2 * 60000;
 }
 // What the kit saw when the owner wrote in a thread about a planner's work (its plan, or one of its
 // questions): the planner's open questions, and the newest turn there naming one of them. Written
@@ -17385,7 +17458,7 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = 
   // threadViews numbers it (pin) among its round's notes.
   const firstRound = art ? t.updates.find((u) => u.by === 'owner' && noteRoundId(u.round)) : null;
   const round = art ? (firstRound ? firstRound.round : t.updates.some(handOk) ? 'before' : 'open') : null;
-  return {
+  const view = {
     // started_by: who started it, from the thread line's writer (kit-108): the owner, or the supervisor
     id: t.id, title: String(t.title ?? ''), subject: isObj(t.subject) ? t.subject : null, started_by: t.created_by === 'supervisor' ? 'supervisor' : 'owner', status, outcome: status === 'resolved' ? t.outcome ?? null : null, ready, first_subject: moves.length && isObj(moves[0].subject_was) ? moves[0].subject_was : null, made,
     turns, questions: qs.map(threadQuestion), waiting, ...(withSession ? { with: withSession } : {}),
@@ -17394,6 +17467,77 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = 
     activity_at: [t.created_at, ...turns.map((u) => u.at), ...t.updates.filter((u) => !Object.keys(u).every((k) => ['at', 'by', 'channel', 'person', 'round'].includes(k))).map((u) => u.at)].sort().pop(),
     first_reply_ms: firstReply ? Date.parse(firstReply.at) - Date.parse(firstOwner.at) : null,
   };
+  if (!(art && t.notes === true)) return view;
+  // artifact-notes-3 (kit-1507; supervisor.md, Artifact notes, Notes threads): a notes thread, the owner's
+  // annotation session on a page. Its spots are its pins, and each pin has the per-note state of
+  // artifact-notes-1 from its own lines: its hand-over (the newest owner handed line listing it), its
+  // marks (addressed messages naming it), the supervisor's withdrawals naming it, the owner's accepts
+  // naming it, and its last word (the turn that brought it, its on turns, the thread's reopens).
+  // Each from its line's own at; a field of the wrong shape is no field. Nothing here reads a clock.
+  const posInt = (x) => Number.isInteger(x) && x >= 1;
+  // an owner turn's on, when it names a spot the thread had by then and brings none itself
+  let had = isSpot(t.subject) ? 1 : 0;
+  ts.forEach((u, i) => { if (turns[i].spot) had++; else if (turns[i].by === 'owner' && posInt(u.on) && u.on <= had) turns[i].on = u.on; });
+  const spots = viewSpots({ subject: t.subject, turns });
+  const pinHands = t.updates.filter((u) => handOk(u) && Array.isArray(u.handed.pins)).map((u) => ({ to: u.handed.to, at: u.at, pins: u.handed.pins.filter(posInt) })).filter((h) => h.pins.length);
+  const pinUnready = t.updates.filter((u) => u.by === 'supervisor' && isObj(u.unready) && typeof u.unready.reason === 'string' && posInt(u.unready.pin));
+  const pinAccepts = t.updates.filter((u) => u.by === 'owner' && isObj(u.accepted) && posInt(u.accepted.pin) && typeof u.accepted.at === 'string');
+  const reopens = t.updates.filter((u) => u.by === 'owner' && u.status === 'open').map((u) => u.at);
+  const pinMarks = ms.filter((m) => typeof m.text === 'string' && posInt(m.pin));
+  const okFrame = (f) => (isObj(f) && Number.isInteger(f.w) && Number.isInteger(f.h) && typeof f.hash === 'string' ? { w: f.w, h: f.h, hash: f.hash } : null);
+  // asOf: the pin as it stood just before that time (an accept is judged by the mark live then); none: now
+  const before = (a, asOf) => asOf === undefined || a < asOf;
+  const pins = spots.map((s) => {
+    const n = s.n;
+    const brought = turns.find((u) => u.id === s.turn) ?? null;
+    const words = [brought?.at ?? t.created_at, ...turns.filter((u) => u.on === n).map((u) => u.at), ...reopens];
+    const hand = (asOf) => pinHands.filter((h) => h.pins.includes(n) && before(h.at, asOf)).pop() ?? null;
+    const lastWord = (asOf) => words.filter((a) => before(a, asOf)).sort().pop() ?? '';
+    const withdrawn = (asOf) => pinUnready.filter((u) => u.unready.pin === n && before(u.at, asOf)).pop() ?? null;
+    // the live mark: the newest addressed message for this pin, by its hand-over's session or the
+    // supervisor, newer than that hand-over, the pin's last word and its newest withdrawal
+    const liveMark = (asOf) => {
+      const h = hand(asOf);
+      if (!h) return null;
+      const floor = [h.at, lastWord(asOf), withdrawn(asOf)?.at ?? ''].sort().pop();
+      return pinMarks.filter((m) => m.pin === n && (m.created_by === h.to || m.created_by === 'supervisor') && m.created_at > floor && before(m.created_at, asOf)).pop() ?? null;
+    };
+    const accepted = pinAccepts.some((a) => a.accepted.pin === n && liveMark(a.at)?.created_at === a.accepted.at);
+    const h = hand();
+    const mark = liveMark();
+    const state = status === 'resolved' || accepted ? 'resolved' : mark ? 'to check' : h && h.at > lastWord() ? 'with' : 'open';
+    const w = withdrawn();
+    const raw = s.turn ? ts.find((u) => u.id === s.turn) : null;
+    return {
+      n, turn: s.turn, spot: s.spot, frame: n === 1 ? frame : okFrame(raw?.frame), said: brought?.text ?? '', state,
+      handed: h ? { to: h.to, at: h.at } : null,
+      addressed: state === 'to check' ? { by: mark.created_by, at: mark.created_at, note: mark.text, sha: typeof mark.sha === 'string' ? mark.sha : null, draft: typeof mark.draft === 'string' ? mark.draft : null } : null,
+      check: state === 'to check' ? 'addressed' : null,
+      shot: state === 'to check' && isObj(mark.shot) ? mark.shot : null,
+      unready: (state === 'with' || state === 'open') && w && w.at > lastWord() ? { at: w.at, reason: w.unready.reason } : null,
+      source: null,
+    };
+  });
+  // the newest hand-over, the thread's handed while a pin it listed is still with that session, and its pickup
+  const last = pinHands.at(-1) ?? null;
+  const withPins = pins.filter((p) => p.state === 'with');
+  const handedNow = status === 'open' && last && withPins.some((p) => last.pins.includes(p.n)) ? { to: last.to, at: last.at } : null;
+  const first = last ? turns.find((u) => u.writer === last.to && u.at > last.at) : null;
+  const pickup = first ? { by: first.writer, at: first.at } : null;
+  // whose move, the first that applies: handed and not picked up; a pin to check or open; a pin with a
+  // session (the supervisor's until its first turn after that hand-over); every pin resolved, the owner's
+  let wait = view.waiting;
+  let withWho = null;
+  if (status === 'open') {
+    if (handedNow && !pickup) { wait = handedNow.to === 'supervisor' ? 'supervisor' : 'session'; withWho = handedNow.to; } else if (pins.some((p) => p.state === 'to check' || p.state === 'open') || !withPins.length) wait = 'owner';
+    else {
+      const p = withPins.reduce((a, b) => (b.handed.at > a.handed.at ? b : a));
+      wait = p.handed.to === 'supervisor' && !turns.some((u) => u.writer === 'supervisor' && u.at > p.handed.at) ? 'supervisor' : 'session';
+      withWho = p.handed.to;
+    }
+  }
+  const { with: _legacyWith, ...rest } = view;
+  return { ...rest, waiting: wait, ...(withWho ? { with: withWho } : {}), ready: null, handed: handedNow, addressed: null, check: null, shot: null, noshot: null, unready: null, source: null, round: null, notes: true, pins, pickup };
 }
 const threadViewOf = (id, objects = readLog().objects) => threadViews(objects).find((x) => x.id === id) ?? null;
 // How a pane line names a subject: its kind and stable id, never its title or capture, which may be
@@ -17640,7 +17784,10 @@ function cmdNews() {
 // has, artifact-notes-1; the key only when one does), else waiting (on the supervisor).
 function threadCounts() {
   const r = { you: 0, waiting: 0, ready: 0, with: 0 };
-  const kind = (v) => (v.ready || v.check ? 'ready' : v.waiting === 'owner' ? 'you' : v.waiting === 'session' ? 'with' : 'waiting');
+  // artifact-notes-3 (kit-1507): a notes thread counts once, as its most pressing pin: ready if any is to
+  // check, else you if any is open (or every pin is resolved, the owner's to resolve), else waiting, else with
+  const notesKind = (v) => (v.pins.some((p) => p.state === 'to check') ? 'ready' : v.pins.some((p) => p.state === 'open') || v.waiting === 'owner' ? 'you' : v.waiting === 'supervisor' ? 'waiting' : 'with');
+  const kind = (v) => (v.notes ? notesKind(v) : v.ready || v.check ? 'ready' : v.waiting === 'owner' ? 'you' : v.waiting === 'session' ? 'with' : 'waiting');
   // artifact-notes-2 (kit-938): an artifact round counts once, as its most pressing open note:
   // ready, else you, else waiting, else with; a round with none open counts nothing
   const ORDER = ['ready', 'you', 'waiting', 'with'];
