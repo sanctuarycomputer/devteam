@@ -104,6 +104,7 @@ export async function avHandOver(opts: Loose) {
   if (opts) {
     const { slug, at, done } = opts;
     return press('avn', {
+      saved: false,
       build: () => ({ action: 'artifact-handoff', body: { slug, at } }),
       onOk: (out: Loose) => { viewerNotesState.AV_REMIND.held.delete(slug); done(out, typedLine(out)); tlRefresh(); },
       onError: (error: Loose) => done({ error }),
@@ -117,6 +118,7 @@ export async function avHandOver(opts: Loose) {
   const say = (words: Loose, gone: Loose) => { if (viewerState.AV === av) { av.handed = { words, ids: gone, until: Date.now() + 10000 }; avNotes.draw(); setTimeout(avNotes.draw, 10050); } };
   try {
     await press('avn', {
+      saved: false,
       build: () => ({ action: 'artifact-handoff', body: { slug: av.slug, at: av.at } }),
       apply: () => { (avNotes as Loose).say(''); av.handed = null; },
       onOk: (out: Loose) => {
