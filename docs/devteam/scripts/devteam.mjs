@@ -25371,8 +25371,9 @@ const DOMAIN_OF_KIND = {
 };
 // An observation's domain: the one written, when the kit knows it; else the table's (the detector's
 // row, the kind's, the detector's default); else telemetry when the kind is one the supervisor demotes
-// (telemetry_kinds, or the list given) and no kind of the kit's; else null. Pure over the line. A
-// detector counts only from the kit's own writer, as provenanceOf reads it: the supervisor's process
+// (telemetry_kinds, or the list given) and no kind of the kit's; else null. Pure over the record.
+// o is a folded record (created_by, as logObjects gives it and provenanceOf takes), not a raw log
+// line (by): on a raw line the detector is never seen. A detector counts only from the kit's own writer, as provenanceOf reads it: the supervisor's process
 // (a sensor's also the owner's, fromSensor); a hand line that names one is read by its kind alone.
 function domainOf(o, demoted = loadSettings().telemetry_kinds) {
   const domains = SCHEMA.$defs.types.observation.properties.domain.enum;
