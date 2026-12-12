@@ -164,9 +164,10 @@ describe('sensor-trust', { concurrency: 4 }, () => {
   test('salience T1: degraded rounds that have gone on 30 minutes count a timeout again, as an unconfirmed down', async () => {
     const S = await server('bound');
     S.set('hang');
-    // web is marked with a marked corroborator, b, that is down: even so the bound's down is unconfirmed
-    const s = { sensors: { web: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 }, b: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 } }, salience: SALIENCE };
-    s.production_sensors = { web: { check: checkOf(s, 'web'), confirm_with: ['b'] }, b: { check: checkOf(s, 'b') } };
+    // web is marked with a marked corroborator, b, that is down: even so the bound's down is unconfirmed;
+    // w2, marked with web as its corroborator, shows that the bound's down confirms nothing either
+    const s = { sensors: { web: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1, slo: { p95_ms: 100 } }, b: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 }, w2: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 } }, salience: SALIENCE };
+    s.production_sensors = { web: { check: checkOf(s, 'web'), confirm_with: ['b'] }, b: { check: checkOf(s, 'b') }, w2: { check: checkOf(s, 'w2'), confirm_with: ['web'] } };
     const F = fixture('bound', s);
     fs.mkdirSync(F.dir('b'), { recursive: true });
     fs.writeFileSync(path.join(F.dir('b'), 'state.json'), JSON.stringify({ state: 'down', since: new Date(Date.now() - 60000).toISOString(), fails: 1 }));
@@ -182,6 +183,17 @@ describe('sensor-trust', { concurrency: 4 }, () => {
     const downs = F.kinds('web', 'down');
     assert.equal(downs.length, 1, `30 minutes of degraded rounds: the timeout counts, down_after 1 writes a down (${JSON.stringify(F.state('web'))})`);
     assert.equal(downs[0].confirmed, false, `an unconfirmed down, though its marked corroborator is down: a starved prober can't confirm its own timeout (${JSON.stringify(downs[0])})`);
+    // its only failures are degraded: a punctual hang on w2 that names web as corroborator stays unconfirmed
+    await F.poll('w2');
+    const w2 = F.kinds('w2', 'down');
+    assert.equal(w2.length, 1, 'w2\'s punctual timeout writes a down');
+    assert.equal(w2[0].confirmed, false, `the bound's down corroborates nothing: web's failures are all degraded (${JSON.stringify(w2[0])})`);
+    // past the bound, a degraded slow answer stays neutral: it ends no down
+    S.set('slow');
+    await F.poll('web', { stall: STALL });
+    assert.equal(F.samples('web').at(-1).fail_kind, 'degraded', 'a starved slow answer is degraded');
+    assert.equal(F.state('web').state, 'down', `a degraded slow answer past the bound keeps the down (${JSON.stringify(F.state('web'))})`);
+    assert.equal(F.kinds('web', 'up').length, 0, 'it writes no up');
     // a punctual round ends the degraded streak
     S.set('ok');
     await F.poll('web');
