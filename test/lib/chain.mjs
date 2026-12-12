@@ -3320,17 +3320,17 @@ http.createServer((req, res) => {
     assert.match(dt(['ask', '--class', 'one-way-door', '--goal', G, '--question', 'Rename the shared package?'], sup).err, /a one-way door needs --recommendation/, 'its answer approves only as recommended');
   });
 
-  step('a ticket\'s merge gate fails validate only for overlaps that are its own (D4)', async () => {
+  step('a ticket\'s merge gate notes only its own shared footprints, and validate never fails on one (D4)', async () => {
     const sup = { role: 'sup' };
     const tk = (title) => JSON.stringify({ title, feature: 'billing', component: 'bill', kind: 'build', size: 'S', risk: 'normal', serves: ['BILL-S1'], depends_on: [], touches: ['billing/shared/**'], done_when: ['tests pass in CI'] });
     must(['ticket', 'add', 'bill-03-a', '--json', tk('a')], sup);
     must(['ticket', 'add', 'bill-04-b', '--json', tk('b')], sup);
     const v = (ticket) => { if (ticket) process.env.DEVTEAM_GATE_TICKET = ticket; try { const r = dt(['validate'], sup); return r.out + r.err; } finally { delete process.env.DEVTEAM_GATE_TICKET; } };
     const D4 = /bill-03-a and bill-04-b can run concurrently/;
-    assert.match(v(), D4);
-    assert.doesNotMatch(v().split('\n').filter((l) => D4.test(l)).join(), /not .*'s to fix/, 'unscoped, the supervisor sees an error');
-    assert.match(v('bill-02-vault'), /warning: bill-03-a and bill-04-b .* not bill-02-vault's to fix/, "another ticket's gate only warns");
-    assert.doesNotMatch(v('bill-03-a'), /not bill-03-a's to fix/, 'a ticket in the overlap still fails');
+    assert.match(v(), /^note: bill-03-a and bill-04-b can run concurrently .*they take turns/m);
+    assert.doesNotMatch(v(), /^(error|warning): bill-03-a and bill-04-b/m, 'a note, never an error: the kit keeps them apart when it starts a worker');
+    assert.doesNotMatch(v('bill-02-vault'), D4, "another ticket's gate notes only its own pairs");
+    assert.match(v('bill-03-a'), /^note: bill-03-a and bill-04-b/m, "a ticket's own pair is noted");
     must(['ticket', 'set', 'bill-04-b', '--json', JSON.stringify({ depends_on: ['bill-03-a'] })], sup);
     assert.doesNotMatch(v(), D4);
     // another ticket's own error (D3: a dependency the branch can't see) only warns under a gate

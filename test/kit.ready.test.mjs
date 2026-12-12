@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { threadsFixture, hasTmux } from './lib/kit.mjs';
+import { threadsFixture, hasTmux, liveWindow } from './lib/kit.mjs';
 
 // No caps by default: what keeps parallel workers apart is touches. ready marks a ready ticket whose
 // touches overlap a running one's (build rows only), idle capacity leaves it out, and caps the owner
@@ -20,10 +20,11 @@ test('ready marks a touches overlap with a running ticket, idle capacity skips i
     add('o-02-overlaps', ['src/a/x.js']);
     add('o-03-apart', ['lib/**']);
     add('o-04-after', ['src/a/y.js'], ['o-01-running']);
-    // o-01 is a running worker: a phase line and its worktree here
+    // o-01 is a running worker: a phase line, its worktree and its window here
     phaseLine('o-01-running', null, 'starting', 60000);
     phaseLine('o-01-running', 'starting', 'build', 30000);
     F.g(['worktree', 'add', '-q', '-b', 'ticket/o-01-running', path.join(F.old, '.worktrees', 'o-01-running'), 'origin/main'], F.old);
+    liveWindow(F.old, F.env(F.SUP), 'o-01-running');
     const r = JSON.parse(F.sup(['ready', '--json']));
     assert.ok(r.active.includes('o-01-running'));
     const row = (id) => r.ready.find((x) => x.id === id);
@@ -31,7 +32,7 @@ test('ready marks a touches overlap with a running ticket, idle capacity skips i
     assert.equal(row('o-03-apart').overlaps_active, undefined, 'a disjoint one is not');
     assert.ok(!row('o-04-after'), 'a ticket behind an unmerged dependency is not ready');
     const text = F.sup(['ready']);
-    assert.match(text, /o-02-overlaps .*touches overlap o-01-running: start it once that merges/);
+    assert.match(text, /o-02-overlaps .*waits behind o-01-running for src\/a\/x\.js: their touches overlap and its worker is live; start it once that window closes or that ticket merges/);
     assert.doesNotMatch(text.split('\n').find((l) => / o-03-apart /.test(l)) ?? '', /overlap/);
     assert.match(text, /^active workers: 1\/no cap$/m);
     // plan-ahead: o-04 specs and plans beside its running dependency, and is told nothing about overlap
@@ -45,7 +46,7 @@ test('ready marks a touches overlap with a running ticket, idle capacity skips i
       assert.ok(idle, 'idle capacity');
       assert.match(idle.suggestion, /o-03-apart/);
       assert.doesNotMatch(idle.suggestion, /o-02-overlaps/, 'never suggests a ticket ready says must wait');
-      assert.match(idle.detail, /1 more wait on a running ticket/);
+      assert.match(idle.detail, /1 more wait: for a running ticket's parts, their turn behind a better one on a part, or their component's cap/);
     }
     // caps the owner sets still hold: N/M, the component at cap, and idle capacity stops at the cap
     const sf = path.join(F.old, 'docs/devteam/project/settings.md');

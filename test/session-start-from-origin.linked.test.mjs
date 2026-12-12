@@ -120,7 +120,7 @@ test('a linked repo: the worker\'s base is its origin\'s main whatever the check
     const real = markReal(F.console, 'trunk');
     const moved = planted(F.console, real, 'moved');
     await t.test('L1: a blanked remote.origin.fetch and a moved origin/trunk', tmux, () => {
-      ticket('console-01-a');
+      ticket('console-01-a', { touches: ['src/console-01-a/**'] });
       git(['config', '--unset-all', 'remote.origin.fetch'], F.console);
       git(['update-ref', 'refs/remotes/origin/trunk', moved], F.console);
       const r = runIn(old, ['worker', 'console-01-a'], SUP);
@@ -134,7 +134,7 @@ test('a linked repo: the worker\'s base is its origin\'s main whatever the check
       assert.match(okIn(old, ['goal', 'reading', G, '--run'], SUP), /^recorded 1 for /, 'L3: read on origin\'s trunk');
     });
     await t.test('S2: a symbolic origin/trunk is not written through', tmux, () => {
-      ticket('console-03-c');
+      ticket('console-03-c', { touches: ['src/console-03-c/**'] });
       git(['branch', 'bystander', moved], F.console);
       git(['symbolic-ref', 'refs/remotes/origin/trunk', 'refs/heads/bystander'], F.console);
       const r = runIn(old, ['worker', 'console-03-c'], SUP);
@@ -143,7 +143,7 @@ test('a linked repo: the worker\'s base is its origin\'s main whatever the check
       assert.equal(git(['rev-parse', 'HEAD'], wt('console-03-c')), real, 'S2: origin\'s trunk');
     });
     await t.test('L5: a stale tracking ref\'s commits are kept in the link, and the upstream is its main', tmux, () => {
-      ticket('console-05-e');
+      ticket('console-05-e', { touches: ['src/console-05-e/**'] });
       const ref = 'refs/remotes/origin/ticket/console-05-e';
       const lost = planted(F.console, real, 'lost');
       git(['update-ref', ref, lost], F.console);
@@ -154,7 +154,7 @@ test('a linked repo: the worker\'s base is its origin\'s main whatever the check
       assert.equal(git(['config', '--get', 'branch.ticket/console-05-e.merge'], F.console), 'refs/heads/trunk', 'L5: the upstream');
     });
     await t.test('L4: two urls, the first another repo\'s', tmux, () => {
-      ticket('console-04-d');
+      ticket('console-04-d', { touches: ['src/console-04-d/**'] });
       const url = git(['config', '--get', 'remote.origin.url'], F.console);
       const other = path.join(F.base, 'other.git');
       git(['clone', '-q', '--bare', F.console, other], F.console);
@@ -169,7 +169,7 @@ test('a linked repo: the worker\'s base is its origin\'s main whatever the check
       } finally { git(['config', '--replace-all', 'remote.origin.url', url], F.console); }
     });
     await t.test('L2: an unset remote.origin.url and a moved origin/trunk', tmux, () => {
-      ticket('console-02-b');
+      ticket('console-02-b', { touches: ['src/console-02-b/**'] });
       const url = git(['config', '--get', 'remote.origin.url'], F.console);
       git(['config', '--unset', 'remote.origin.url'], F.console);
       git(['update-ref', 'refs/remotes/origin/trunk', moved], F.console);

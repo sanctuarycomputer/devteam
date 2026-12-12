@@ -19,7 +19,7 @@ test('several repos: both review checkouts, a worker\'s and each form of the rec
   try {
     const home = race(F, old), link = race(F, F.console);
     const rec = (id) => path.join(old, '.worktrees', `records-${id}`);
-    for (let n = 1; n <= 5; n++) ticket(`console-2${n}-a`);
+    for (let n = 1; n <= 5; n++) ticket(`console-2${n}-a`, { touches: [`src/console-2${n}-a/**`] });
     const worker = (R, id) => F.run(old, ['worker', `console-2${id}-a`], R.env);
     const main = g(['rev-parse', 'origin/main'], old);
     await addCase(t, link, { name: 'a worker in a link', match: [' worktree add ', '.worktrees/console-25'], go: () => worker(link, 5), made: () => assert.equal(g(['symbolic-ref', '--short', 'HEAD'], path.join(old, '.worktrees', 'console-25-a')), 'ticket/console-25-a'), says: / /, only: true });

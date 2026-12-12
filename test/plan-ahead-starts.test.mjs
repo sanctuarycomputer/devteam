@@ -6,7 +6,7 @@
 // so fleet-idle (fleet-idle.test.mjs) would never name them.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { threadsFixture } from './lib/kit.mjs';
+import { threadsFixture, liveWindow } from './lib/kit.mjs';
 
 test('idle-capacity names the plan-ahead tickets worth a worker, begun lines first', () => {
   const F = threadsFixture('plan-ahead-starts');
@@ -22,10 +22,12 @@ test('idle-capacity names the plan-ahead tickets worth a worker, begun lines fir
 
     ticket('pa-01-base');
     ticket('pa-02-next', ['pa-01-base']);
-    // a worker began pa-04-running's spec two hours ago (no window since): pa-03-begun waits on a begun line
+    // a worker on pa-04-running's build since two hours ago, its window open and silent since:
+    // pa-03-begun waits on a begun line, and the worker holds its parts
     ticket('pa-04-running');
     ticket('pa-03-begun', ['pa-04-running']);
-    phase('pa-04-running', 'spec', 2 * 3600000);
+    phase('pa-04-running', 'build', 2 * 3600000);
+    liveWindow(F.old, F.env(F.SUP), 'pa-04-running');
     // a launch on pa-13-stopped stopped before its agent ran (no worktree, no window): not begun.
     // Held, so it isn't ready to build either.
     ticket('pa-13-stopped');
@@ -57,16 +59,16 @@ test('idle-capacity names the plan-ahead tickets worth a worker, begun lines fir
     assert.equal(idle(), 'make workers for: pa-01-base; then for plan-ahead tickets, whose spec and plan can start now: pa-03-begun, pa-02-next, pa-14-behind-stopped');
 
     // pa-01-base held: nothing can start (pa-12-overlap waits on pa-04-running's touches), and
-    // pa-04-running's worker is silent with no window, so fleet-idle speaks. The ready chore it
-    // names stays first, then the same plan-ahead tickets, before a chore made up.
+    // pa-04-running's worker is silent past stale_after_minutes, so fleet-idle speaks. It names no start the
+    // kit would refuse (DC-F1: pa-12-overlap overlaps a holder), so the same plan-ahead tickets come first.
     F.sup(['ticket', 'hold', 'pa-01-base', '--for', 'external:copy', '--until', new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10), '--reason', 'waits on the copy answer']);
     const fs1 = JSON.parse(F.sup(['metrics', '--json'])).findings;
     assert.ok(!fs1.some((x) => x.kind === 'idle-capacity'), JSON.stringify(fs1.map((x) => x.kind)));
     const fi = fs1.find((x) => x.kind === 'fleet-idle');
     assert.ok(fi, JSON.stringify(fs1.map((x) => x.kind)));
     assert.match(fi.detail, /\(3 can plan ahead\)$/);
-    assert.match(fi.suggestion, /^in order: 1\. start a ready chore \(worker pa-12-overlap\); 2\. start a plan-ahead ticket, so its spec and plan are done when its dependencies merge \(pa-03-begun, pa-02-next, pa-14-behind-stopped\); 3\. split /);
-    assert.doesNotMatch(fi.suggestion, /add a chore/);
+    assert.match(fi.suggestion, /^in order: 1\. start a plan-ahead ticket, so its spec and plan are done when its dependencies merge \(pa-03-begun, pa-02-next, pa-14-behind-stopped\); 2\. add a chore /);
+    assert.doesNotMatch(fi.suggestion, /pa-12-overlap/);
     F.sup(['ticket', 'release', 'pa-01-base']);
 
     // nothing to plan ahead: the suggestion is the workers alone

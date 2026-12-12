@@ -87,6 +87,16 @@ test('a ticket whose touches overlap a running one waits for it to merge', () =>
   assert.equal(decide(base({ mode: 'off', ready, state: { at: T0 - MIN, blocked: true, tickets: {} } })).wake.ready, 1);
 });
 
+test('a ticket that waits its turn behind a better one on the same part is never auto-started (planning.md D4)', () => {
+  const ready = [row('a-01', { waits_turn: { behind: 'a-00', parts: ['src/a.js'] } }), row('a-02')];
+  assert.equal(started(base({ ready })), 'a-02');
+  assert.match(refusal('a-01', base({ ready })), /a-01 waits its turn behind a-00/);
+  assert.equal(started(base({ ready: [ready[0]] })), null);
+  // nor is it tracked as ready, nor counted among the ready a wake names
+  assert.equal(decide(base({ ready })).state.tickets['a-01'], undefined);
+  assert.equal(decide(base({ mode: 'off', ready, state: { at: T0 - MIN, blocked: true, tickets: {} } })).wake.ready, 1);
+});
+
 test('a ticket that ran before (ended, parked by hand, a stopped launch) is the supervisor\'s to start again', () => {
   assert.equal(started(base({ launched: ['x-09', 'a-01'] })), null);
   assert.match(refusal('a-01', base({ launched: ['a-01'] })), /started before/);

@@ -26,7 +26,8 @@ test('the tick removes finished ticket, chore, plan and review worktrees, and ke
   const tick = (extra = QUIET) => { fs.rmSync(stateFile, { force: true }); return ok(old, ['observe-metrics'], { ...SUP, ...extra }); };
   const commit = (wt, file, msg) => { write(path.join(wt, file), `${msg}\n`); g(['add', '-A'], wt); g(['commit', '-qm', msg], wt); };
   const mergeIntoMain = (branch) => { g(['merge', '-q', '--no-ff', '-m', `Merge ${branch}`, branch], old); g(['push', '-q', 'origin', 'main'], old); };
-  const ticket = (id) => ok(old, ['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['ch/**'], done_when: ['the tidy check passes in CI'] })], SUP);
+  // each ticket touches its own part, so one's worker never waits behind another's for parts (planning.md D4)
+  const ticket = (id) => ok(old, ['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: [`ch/${id}/**`], done_when: ['the tidy check passes in CI'] })], SUP);
   // each kind, finished: a merged ticket whose worker logged phase done; a merged chore; a merged
   // plan branch; a final review's checkout over an hour old
   const make = {
@@ -176,7 +177,7 @@ test('worktree-orphaned: a merged ticket\'s worktree with no window, no pane or 
   const tmux = (args) => spawnSync('tmux', args, { env: F.env({}), encoding: 'utf8' });
   try {
     const id = 'ch-20-t';
-    ok(old, ['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['ch/**'], done_when: ['the tidy check passes in CI'] })], SUP);
+    ok(old, ['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: [`ch/${id}/**`], done_when: ['the tidy check passes in CI'] })], SUP);
     const wt = path.join(old, '.worktrees', id);
     g(['worktree', 'add', '-q', '-b', `ticket/${id}`, wt, 'origin/main'], old);
     g(['commit', '-qm', `${id}: done`, '--allow-empty'], old);

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
-import { kit, fleetFixture, json } from './lib/kit.mjs';
+import { kit, fleetFixture, json, liveWindow } from './lib/kit.mjs';
 import { DT, SUP, partsProject } from './lib/kit-1205-validate-parts.mjs';
 
 const DTREL = 'docs/devteam/scripts/devteam.mjs';
@@ -373,6 +373,7 @@ test('D4 and ready: different parts of one split file run together; the same par
     F.ticket('app-03-same', [`${DT}#cmdReady`], { depends_on: [] });
     F.ticket('app-04-whole', [DT]);
     F.ok(F.old, ['phase', 'build'], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'app-01-ready' });
+    liveWindow(F.old, F.env({}), 'app-01-ready');
     const rows = Object.fromEntries(json(F.ok(F.old, ['ready', '--json'], SUP)).ready.map((r) => [r.id, r]));
     assert.ok(rows['app-02-other'], 'app-02-other is ready');
     assert.equal(rows['app-02-other'].overlaps_active, undefined, 'a different part: ready to start');

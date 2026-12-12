@@ -64,7 +64,7 @@ export const peeksState = {
   // index.html:5414
   AFTER: [] as Loose[],
   // index.html:5537
-  STAGE_WORDS: { planned: 'waiting on other tickets', ready: 'ready to start', "spec'd": 'spec approved', 'planned-in-detail': 'plan approved', building: 'being built', 'in-review': 'in review', merged: 'merged', released: 'released', superseded: 'replaced by another ticket' },
+  STAGE_WORDS: { planned: 'waiting on other tickets', ready: 'ready to start', waiting: 'ready, waiting for a part another ticket holds or is first in line for', "spec'd": 'spec approved', 'planned-in-detail': 'plan approved', building: 'being built', 'in-review': 'in review', merged: 'merged', released: 'released', superseded: 'replaced by another ticket' },
   // index.html:5538
   MSG_WORDS: { 'review-request': 'asked for a review or a go-ahead', 'merge-request': 'asked to merge', blocked: 'is blocked', 'design-change': 'proposed a design change', ruling: 'ruled', answer: 'relayed your answer', info: 'said' },
   // index.html:5605

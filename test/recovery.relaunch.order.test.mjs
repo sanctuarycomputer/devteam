@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hasTmux, json, until, write } from './lib/kit.mjs';
 import { fixture, OFF, UNDER } from './lib/recovery-fixture.mjs';
+import { BUSY, IDLE, WAKE, heldFor, idleOut, setting, suspended, tick as idleTick } from './lib/kit-1205-suspend-idle-sessions.mjs';
 
 // What a worker, the supervisor and the owner say, through the kit itself (lines the log accepts).
 const dtRun = (F, args, env) => { const r = spawnSync(process.execPath, [path.join(F.root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: F.root, encoding: 'utf8', env }); assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
@@ -115,5 +116,51 @@ test('a box that counts the page cache: the cache counts toward the ceiling, rea
     assert.deepEqual(back, ['demo-96-b', 'demo-97-c']);
     assert.equal(F.state().memory_held, 0);
     await until(() => F.relaunched().length === 3, 'all three resumed');
+  } finally { F.done(); }
+});
+
+test('two builders on one part after a restart: the first in the start order comes back, the other waits for its parts without spending a try (DK-F2, DK-F4)', { skip: !hasTmux }, async () => {
+  const F = fixture('parts');
+  try {
+    // both mid-build when the machine stopped, on one part; demo-90-a is older, so first in the order
+    F.worker('demo-90-a', { extra: { touches: ['src/a.js'] } }); phase(F, 'demo-90-a', 'build');
+    F.worker('demo-91-b', { extra: { touches: ['src/a.js', 'src/b.js'] } }); phase(F, 'demo-91-b', 'build');
+    F.tick(UNDER(F));
+    assert.deepEqual(F.state().relaunched, ['demo-90-a']);
+    assert.equal(F.state().parts_waiting, 1);
+    const tries = () => json(fs.existsSync(F.restartsFile) ? fs.readFileSync(F.restartsFile, 'utf8') : '{}');
+    assert.equal(tries()['demo-91-b'], undefined, 'no try spent on it');
+    await until(() => F.relaunched().length === 1, 'demo-90-a resumed');
+    // the next tick: demo-90-a is back, and demo-91-b still waits for it
+    F.tick(UNDER(F));
+    assert.deepEqual(F.state().relaunched, []);
+    assert.equal(F.state().parts_waiting, 1);
+    assert.equal(tries()['demo-91-b'], undefined);
+    assert.deepEqual(F.relaunched(), ['demo-90-a']);
+  } finally { F.done(); }
+});
+
+test('EF-T1: a suspended builder whose part a live builder holds: the tick leaves its wake, spending no try, and wakes it once the part is free', { skip: !hasTmux }, async () => {
+  const F = fixture('wake-parts', { resume: `${process.execPath} ${WAKE}` });
+  try {
+    setting(F, 60);
+    F.worker('demo-92-a', { extra: { touches: ['src/a.js'] } }); phase(F, 'demo-92-a', 'build'); F.agent('demo-92-a', BUSY);
+    // demo-93-b built on the part too (touches widened), and now waits for the word, idle at its prompt
+    F.worker('demo-93-b', { extra: { touches: ['src/a.js'] } }); phase(F, 'demo-93-b', 'build'); F.logLine('demo-93-b', { type: 'phase', from: 'build', to: 'awaiting-word' }); F.agent('demo-93-b', IDLE);
+    idleOut();
+    idleTick(F);
+    assert.deepEqual(suspended(F).map((a) => /^suspended \S+ (\S+?):/.exec(a.what)[1]), ['demo-93-b'], 'the idle one suspended, the busy one not');
+    assert.equal(F.run(['send', 'demo-93-b', 'carry on', '--kind', 'info']).status, 0);
+    assert.equal(heldFor(F, 'demo-93-b').length, 1, 'its line is held');
+    const tries = () => json(fs.existsSync(F.restartsFile) ? fs.readFileSync(F.restartsFile, 'utf8') : '{}');
+    for (let i = 0; i < 3; i++) {
+      assert.doesNotMatch(idleTick(F), /resumed demo-93-b/, `tick ${i + 1}: not woken while demo-92-a holds src/a.js`);
+      assert.equal(F.state().wake_waiting, 1, `tick ${i + 1}: it waits`);
+      assert.deepEqual(F.state().wake_refused, {}, `tick ${i + 1}: no wake tried and refused`);
+      assert.equal(tries()['demo-93-b'], undefined, `tick ${i + 1}: no try spent on it`);
+    }
+    // demo-92-a done: the part is free, and the next tick wakes it
+    F.logLine('demo-92-a', { type: 'phase', from: 'build', to: 'done' });
+    assert.match(idleTick(F), /resumed demo-93-b: it was suspended and a line is held for it/);
   } finally { F.done(); }
 });

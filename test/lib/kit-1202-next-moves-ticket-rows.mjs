@@ -6,14 +6,14 @@ import path from 'node:path';
 import { fleetFixture, json, write } from './kit.mjs';
 
 /* the next-move@1 checker, as test/next-moves.test.mjs has it */
-const FIELDS = ['subject', 'move', 'words', 'holder', 'ref', 'title', 'since', 'command', 'covered_by', 'quiet', 'via', 'flag', 'rung', 'chore', 'wait', 'chain'];
+const FIELDS = ['subject', 'move', 'words', 'holder', 'ref', 'title', 'since', 'command', 'covered_by', 'quiet', 'via', 'flag', 'rung', 'chore', 'wait', 'chain', 'parts'];
 const HOLDERS = ['owner', 'supervisor', 'planner', 'worker', 'nobody'];
 const REF_KINDS = ['q', 'm', 'ticket', 'goal', 'chore', 'pr', 'o', 't', 'a'];
 const QUIET = [null, 'hold', 'drain', 'queue'];
 const VIA_KINDS = [null, 'ticket:', 'planner:', 'goal:', 'chore:'];
 const FLAGS = [null, 'owed', 'stalled', 'none', 'waiting'];
 const RUNGS = [0, 1, 2];
-const ALWAYS = FIELDS.filter((f) => f !== 'chore' && f !== 'wait' && f !== 'chain');
+const ALWAYS = FIELDS.filter((f) => f !== 'chore' && f !== 'wait' && f !== 'chain' && f !== 'parts');
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const isIso = (s) => typeof s === 'string' && ISO.test(s) && !Number.isNaN(Date.parse(s));
 const KEBAB = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -56,6 +56,18 @@ function moveErrors(m) {
   if ('via' in m && m.via !== null && !VIA_KINDS.includes(`${kindOf(m.via)}:`)) no('via', String(m.via));
   if ('flag' in m && !FLAGS.includes(m.flag)) no('flag', String(m.flag));
   if ('rung' in m && !RUNGS.includes(m.rung)) no('rung', JSON.stringify(m.rung));
+  // parts: on a wait for parts only (waits-for-slot): { behind: [ids], by: holder | turn, parts: [entries], stuck }
+  if ('parts' in m) {
+    const p = m.parts;
+    if (m.move !== 'waits-for-slot') no('parts-extra', `a ${m.move} move carries no parts`);
+    if (!isObj(p) || Object.keys(p).sort().join() !== 'behind,by,parts,stuck') no('parts', JSON.stringify(p));
+    else {
+      if (!Array.isArray(p.behind) || !p.behind.length || !p.behind.every(nonEmpty)) no('parts-behind', JSON.stringify(p.behind));
+      if (!['holder', 'turn'].includes(p.by)) no('parts-by', String(p.by));
+      if (!Array.isArray(p.parts) || !p.parts.length || !p.parts.every(nonEmpty)) no('parts-parts', JSON.stringify(p.parts));
+      if (typeof p.stuck !== 'boolean') no('parts-stuck', JSON.stringify(p.stuck));
+    }
+  }
   if (m.quiet && m.flag !== null) no('quiet-flag', `a quiet move is never flagged (${m.flag})`);
   if (m.quiet && m.rung !== 0) no('quiet-rung', `a quiet move stays at rung 0 (${m.rung})`);
   if (m.flag === 'owed' && m.holder !== 'supervisor') no('owed-holder', `owed is the supervisor's (${m.holder})`);

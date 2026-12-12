@@ -76,6 +76,17 @@ process.on('exit', () => {
 process.env.DEVTEAM_HUB_PORT = String(PORTS);
 process.env.DEVTEAM_PORT_BASE = String(PORTS + 1);
 export const hasTmux = spawnSync('tmux', ['-V']).status === 0;
+// A worker's window for the kit to read as live (holdsParts: a ticket holds its parts only while its
+// window is open): in the fleet's session on the fixture's own tmux server (env's TMUX_TMPDIR), whose
+// name is saved in run/tmux-session first if none is; an agent stand-in, never a shell.
+export function liveWindow(root, env, name) {
+  const file = path.join(root, 'docs/devteam/run/tmux-session');
+  if (!fs.existsSync(file)) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, `dt-live-${crypto.createHash('sha1').update(fs.realpathSync(root)).digest('hex').slice(0, 6)}\n`); }
+  const s = fs.readFileSync(file, 'utf8').trim();
+  const tmux = (args) => spawnSync('tmux', args, { env, encoding: 'utf8' });
+  const r = tmux(['has-session', '-t', `=${s}`]).status === 0 ? tmux(['new-window', '-d', '-t', `=${s}:`, '-n', name, 'sleep 3600']) : tmux(['new-session', '-d', '-s', s, '-n', name, 'sleep 3600']);
+  if (r.status !== 0) throw new Error(`liveWindow ${name}: ${r.stderr}`);
+}
 // A port the OS says is free: a random one in a range can land on a machine's own listener (macOS's
 // AirPlay receiver holds 5000 and answers 403), which then passes the test's startup probe.
 export const freePort = () => new Promise((resolve, reject) => { const v = net.createServer(); v.on('error', reject); v.listen(0, '127.0.0.1', () => { const { port } = v.address(); v.close(() => resolve(port)); }); });
@@ -221,7 +232,9 @@ export function threadsFixture(name = 'threads', { home = false } = {}) {
 // (DEVTEAM_G1_RECORD=1) and re-recorded twice, each time for one line: check-ticket and merge
 // --dry-run print a non-ASCII path raw rather than as git's quoted octal (a fix in this change), and
 // fleet-status's last checklist line names the hub (upstream); dashboard-data, for an owner question's
-// move, now flag waiting (a valid wait, not unflagged), and the graph_shape the overview's Queue row reads.
+// move, now flag waiting (a valid wait, not unflagged), and the graph_shape the overview's Queue row reads;
+// prompt-worker gained one sentence: a refused phase contract or build means stay idle (parts gate), worded
+// since for the one next in line.
 // Never re-record them to make this pass.
 export const G1_DIR = path.join(testDir, 'fixtures', 'g1');
 // The tmux session is named after a hash of the fixture's path and the hub port follows the

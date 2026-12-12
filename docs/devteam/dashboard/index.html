@@ -4595,7 +4595,7 @@ function widgets(p, now, show, { nameGoals = false, all = p } = {}) {
 }
 
 // ---- kanban board ----
-const COLUMNS = [['Backlog', ['planned']], ['Ready', ['ready']], ['Planning', ["spec'd", 'planned-in-detail']], ['Building', ['building']], ['Review', ['in-review']], ['Merged', ['merged']], ['Released', ['released']]];
+const COLUMNS = [['Backlog', ['planned']], ['Ready', ['ready', 'waiting']], ['Planning', ["spec'd", 'planned-in-detail']], ['Building', ['building']], ['Review', ['in-review']], ['Merged', ['merged']], ['Released', ['released']]];
 // The stage moves on approvals and reviews; a worker already writing the spec or the code belongs
 // in that column, not in Ready, or "workers active" and the board disagree.
 // Waiting for a word or blocked says nothing about how far along it is: at least Planning, and the
@@ -8026,7 +8026,7 @@ const drawerFor = (kind, id, arg) => {
 };
 
 // ---- history: every line about the object, oldest first, always last in the drawer ----
-const STAGE_WORDS = { planned: 'waiting on other tickets', ready: 'ready to start', "spec'd": 'spec approved', 'planned-in-detail': 'plan approved', building: 'being built', 'in-review': 'in review', merged: 'merged', released: 'released', superseded: 'replaced by another ticket' };
+const STAGE_WORDS = { planned: 'waiting on other tickets', ready: 'ready to start', waiting: 'ready, waiting for a part another ticket holds or is first in line for', "spec'd": 'spec approved', 'planned-in-detail': 'plan approved', building: 'being built', 'in-review': 'in review', merged: 'merged', released: 'released', superseded: 'replaced by another ticket' };
 const MSG_WORDS = { 'review-request': 'asked for a review or a go-ahead', 'merge-request': 'asked to merge', blocked: 'is blocked', 'design-change': 'proposed a design change', ruling: 'ruled', answer: 'relayed your answer', info: 'said' };
 const NEW_WORDS = { goal: 'Proposed', feature: 'Planned', problem: 'Opened', knowledge: 'Proposed', ticket: 'Added to the plan', observation: 'Noticed', question: 'Asked', decision: 'Decided', act: 'Did' };
 // A set line on the object itself carries what it replaced: each field from what to what.
@@ -8389,6 +8389,9 @@ function openSensor(name) {
 }
 
 // ---- the openers ----
+// what a ticket waits behind, from status's row (/api/data tickets' waits): a ready one's turn or the
+// live worker on its parts, a gated or parked worker's holder or the one next in line on them
+const waitsOf = (id) => (DATA.tickets || []).find((x) => x.id === id)?.waits || '';
 async function openTicket(id) {
   drawerFor('ticket', id);
   const p = peekOf('ticket', id);
@@ -8399,7 +8402,7 @@ async function openTicket(id) {
   const near = [t, ...all.filter((x) => (p.deps.waits_on || []).includes(x.id) || (p.deps.blocks || []).includes(x.id))];
   showDrawer(`<h2 id="drawer-title">${esc(t.title)}</h2>
     ${attrs({ id, peek: p, type: 'ticket', computed: [
-      ['Status', `${pt?.done_elsewhere ? '<span class="badge medium">done elsewhere</span> closed by the supervisor: it merged nothing, so its close skipped merge\'s gates and reviews' : esc(cap(STAGE_WORDS[t.stage] || t.stage))}${t.phase && !DONE_STAGES.includes(t.stage) ? ` · agent ${esc(PHASE_WORDS[t.phase] || t.phase)}` : ''}${t.waiting ? ` · <span class="badge high">${t.waiting.kind === 'limit' ? 'usage limit' : 'waiting on a prompt'}</span> ${esc(t.waiting.line)}` : ''}`, 'Where it is now, from its approvals, its agent\'s last phase and its merge.'],
+      ['Status', `${pt?.done_elsewhere ? '<span class="badge medium">done elsewhere</span> closed by the supervisor: it merged nothing, so its close skipped merge\'s gates and reviews' : esc(cap(STAGE_WORDS[t.stage] || t.stage))}${t.phase && !DONE_STAGES.includes(t.stage) ? ` · agent ${esc(PHASE_WORDS[t.phase] || t.phase)}` : ''}${t.waiting ? ` · <span class="badge high">${t.waiting.kind === 'limit' ? 'usage limit' : 'waiting on a prompt'}</span> ${esc(t.waiting.line)}` : ''}${waitsOf(id) ? ` · <span class="parts-wait">${esc(waitsOf(id))}</span>` : ''}`, 'Where it is now, from its approvals, its agent\'s last phase and its merge.'],
       ['Documents', p.files.length ? `<div class="links">${p.files.map(linkOf).join('')}</div>` : '', 'Its spec, plan and verification, from its branch until it merges, then from main.'],
       ['Reviews', reviewList(p.reviews), 'Each review of its spec, plan and code, and its verdict.'],
       ['Blocks', list(p.deps.blocks, tlink), 'Tickets that wait on this one.'],

@@ -164,18 +164,18 @@ test('records in home: the records checkouts of a planted commit hold the real t
     const rw = (id) => path.join(old, '.worktrees', `records-${id}`);
 
     await t.test('R1: a new records branch from home\'s origin/main (ensureRecordsWorktree)', tmux, () => {
-      ticket('console-11-a');
+      ticket('console-11-a', { touches: ['src/console-11-a/**'] });
       okIn(old, ['worker', 'console-11-a'], SUP);
       assert.equal(marker(rw('console-11-a')), 'real\n', 'R1');
     });
     await t.test('R2: a records branch that exists locally (ensureRecordsWorktree)', tmux, () => {
-      ticket('console-12-b');
+      ticket('console-12-b', { touches: ['src/console-12-b/**'] });
       git(['branch', 'ticket/console-12-b', real], old);
       okIn(old, ['worker', 'console-12-b'], SUP);
       assert.equal(marker(rw('console-12-b')), 'real\n', 'R2');
     });
     await t.test('R3: a records branch only on home\'s origin (ensureRecordsWorktree)', tmux, () => {
-      ticket('console-13-c');
+      ticket('console-13-c', { touches: ['src/console-13-c/**'] });
       git(['push', '-q', 'origin', `${real}:refs/heads/ticket/console-13-c`], old);
       assert.ok(!hasRef(old, 'refs/heads/ticket/console-13-c'));
       okIn(old, ['worker', 'console-13-c'], SUP);

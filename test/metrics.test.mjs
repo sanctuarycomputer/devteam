@@ -145,7 +145,7 @@ test('priority-inversion: a goal waiting on unstarted work well below it, until 
     assert.equal(f[0].severity, 'medium');
     // only what could start: pi-02-link waits on pi-01-low, so it is not named
     assert.equal(f[0].detail, 'p2 "High": 2 tickets wait on lower-priority work nobody has started: pi-01-low (p9), pi-04-fifth (p5)');
-    assert.match(f[0].suggestion, /^start them now .*reverse it so the lower-priority ticket waits/);
+    assert.match(f[0].suggestion, /^start them now .*read its evidence \(graph --order\) and remove it by hand with ticket set: the kit keeps footprints apart itself/);
     assert.match(F.sup(['metrics']), /\[medium\] priority-inversion: /);
 
     // a held blocker is named as held, with what to do about it
