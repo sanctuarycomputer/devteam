@@ -256,9 +256,9 @@ const NOTES = {
   N4: ['Answer the cancel question first', {"kind":"artifact","slug":"pricing","at":"plan-pricing","fp":"726fa737d71fc8abd4efa001da4f0b70bfdf9c8bad62ec81ee8f4e9e384ce062","path":"b.html","anchor":{"selector":"#faq-cancel","tag":"div","role":"","text":"Can I cancel?","name":"Can I cancel?","html":"<div id=\"faq-cancel\">Can I cancel?</div>","rect":{"x":80,"y":60,"w":240,"h":60},"point":{"x":120,"y":30}},"point":{"x":200,"y":90}}, '#section-2'],
 };
 export async function replayNotes(t, w) {
-  const made = await Promise.all(Object.entries(NOTES).map(([, [text, subject, hash]]) => okLater(w.F, 'owner', ['thread', 'new', text, '--subject', J(subject), '--frame', J({ w: 1068, h: 690, hash })])));
-  for (const [i, [key]] of Object.entries(NOTES).entries()) {
-    const out = made[i];
+  // in turn: the notes have no pin, so the stepper's order is the order they were made in (index.html's nrRounds)
+  for (const [key, [text, subject, hash]] of Object.entries(NOTES)) {
+    const out = ok(w.F, 'owner', ['thread', 'new', text, '--subject', J(subject), '--frame', J({ w: 1068, h: 690, hash })]);
     const id = out.split('\n')[0].trim();
     assert.match(id, /^t-/, `setup: the owner's note ${key} was made: ${out}`);
     const th = w.threads().find((x) => x.id === id);

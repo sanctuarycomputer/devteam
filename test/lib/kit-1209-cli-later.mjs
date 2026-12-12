@@ -1,6 +1,5 @@
 // kit-1209 (d-20261212-220026044): stack.mjs's cli() as a child that runs beside others, so the annotations world
-// builds its four notes at once, and the planner's two marks (one worktree, in turn) beside the supervisor's (the main
-// checkout). The same roles, working directories and environment, DEVTEAM_CHROME_NO_SANDBOX=1 included, and cli.mjs's
+// makes the planner's two marks (one worktree, in turn) beside the supervisor's (the main checkout). The same roles, working directories and environment, DEVTEAM_CHROME_NO_SANDBOX=1 included, and cli.mjs's
 // machineless reading of the box. Log writes stay ordered by the kit's own log lock. A child is killed after 120 s.
 import assert from 'node:assert/strict';
 import path from 'node:path';
