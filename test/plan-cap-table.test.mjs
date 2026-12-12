@@ -294,6 +294,8 @@ test('EY2: a severity outside the table is read folded and by its first word, na
   }
   // on an APPROVE record too
   assert.equal(kind(record([['GC1', 'Minor']], { prose: '| Id | Sev | Note |\n|---|---|---|\n| G2-7 | Owner (one-way door) | x |\n\n' }).replace('Verdict: CHANGES', 'Verdict: APPROVE')), 'unreadable');
+  // a stray finding row keeps its code spans: one there is read
+  assert.equal(hidden('| G2-7 | `Owner` | x |')?.kind, 'unreadable');
   // a word that only starts like one is not it
   assert.equal(hidden('| G2-7 | Criticality | x |')?.kind, 'slip');
   // each place is named

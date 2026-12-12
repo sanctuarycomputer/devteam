@@ -170,6 +170,14 @@ test('a landed plan\'s unreadable history: main, another plan and a re-plan pass
     const other = F.run(F.old, ['check-pr', '--head-ref', 'plan/billing', '--sha', F.g(['rev-parse', 'HEAD'], wb), '--title', 'plan-billing: billing'], F.SUP);
     assert.equal(other.status, 0, `another plan's check-pr: ${other.out}\n${other.err}`);
     assert.doesNotMatch(other.out + other.err, /unreadable/, 'another plan');
+    // FE1: a plan's PR changes no other plan's records
+    const b0 = F.g(['rev-parse', 'HEAD'], wb);
+    write(path.join(wb, 'docs/devteam/project/reviews/cards/graph-9.md'), rec(bsha, 'APPROVE', []));
+    F.g(['add', '-A'], wb); F.g(['commit', '-qm', 'a record of cards'], wb);
+    const into = F.run(F.old, ['check-pr', '--head-ref', 'plan/billing', '--sha', F.g(['rev-parse', 'HEAD'], wb), '--title', 'plan-billing: billing'], F.SUP);
+    assert.notEqual(into.status, 0, into.out);
+    assert.match(into.out + into.err, /plan\/billing changes review records of another plan or design: docs\/devteam\/project\/reviews\/cards\/graph-9\.md/);
+    F.g(['reset', '-q', '--hard', b0], wb);
 
     // a re-plan of cards: its own passes, the history as it is
     F.g(['checkout', '-q', '-B', 'plan/cards', 'origin/main'], wt);
