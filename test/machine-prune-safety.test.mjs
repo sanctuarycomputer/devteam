@@ -74,6 +74,15 @@ test('a file class removes nothing that holds a git checkout, or anything writte
     const b = F.prune(['--apply', '--only', 'temp-stale'], { DEVTEAM_PRUNE_BIRTH: '1' });
     assert.deepEqual(doneOf(b, big), []);
     assert.ok(fs.existsSync(big));
+    if (process.getuid?.() !== 0) {
+      const shut = path.join(F.tmp, 'shut-left'); write(path.join(shut, 'd', 'in', 'f'), 'x'); age(shut, 8);
+      fs.chmodSync(path.join(shut, 'd', 'in'), 0);
+      try {
+        const c = F.prune(['--apply', '--only', 'temp-stale']);
+        assert.deepEqual(doneOf(c, shut), [['temp-stale', false, undefined]]);
+        assert.match(c.findings.find((f) => f.where === shut).why, /not judged: .*in can't be read/);
+      } finally { fs.chmodSync(path.join(shut, 'd', 'in'), 0o755); }
+    }
   } finally { F.done(); }
 });
 
