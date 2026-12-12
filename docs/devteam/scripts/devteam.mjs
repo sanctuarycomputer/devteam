@@ -21298,6 +21298,19 @@ function draftArtifacts(landed = landedArtifacts()) {
     const { head: _h, ...row } = d;
     return { ...row, canvas_open: !fs.existsSync(path.join(runDir, 'canvas', `${s}.landed`)) };
   };
+  // A page main deleted (kit-949): a copy of one of its versions is a draft that would restore it when
+  // the worktree's HEAD holds main's deletion (the commit on main's first-parent line that last touched
+  // the folder), so the copy was put back after it; a branch behind the deletion, merged or not, holds a
+  // stale copy. Anything git can't show that for (a plain folder, another repo, git failing) is listed.
+  const restores = (w, s) => {
+    const root = draftWorktree(w);
+    const top = git(['rev-parse', '--show-toplevel'], root);
+    try { if (!top || fs.realpathSync(top) !== root) return true; } catch { return true; }
+    const del = git(['log', '-1', '--first-parent', '--format=%H', msha, '--', `${ARTIFACTS_REL}/${s}`], mainRoot);
+    if (!del) return true;
+    const behind = git(['rev-list', '-1', del, '--not', 'HEAD'], root);
+    return behind === null || behind === '';
+  };
   const res = [];
   let names = [];
   // no .worktrees/ is no worktree drafts; drafts from other machines are still listed below
@@ -21312,7 +21325,7 @@ function draftArtifacts(landed = landedArtifacts()) {
       const src = artifactSource(w, s);
       if (!src) continue;
       const d = describeArtifact(s, w, src);
-      if (fpOf.get(s) !== d.fp && !mainFps(s).has(d.fp)) res.push(d);
+      if (fpOf.get(s) !== d.fp && (!mainFps(s).has(d.fp) || (!fpOf.has(s) && restores(w, s)))) res.push(d);
     }
   }
   if (canvasCache && canonical(canvasNext) !== canonical(canvasCache)) try { fs.mkdirSync(path.dirname(canvasFile), { recursive: true }); fs.writeFileSync(canvasFile, JSON.stringify(canvasNext)); } catch {}
