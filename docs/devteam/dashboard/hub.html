@@ -226,11 +226,20 @@
   :where(.shell) .pres-layer:not(:where(.no-shell, .no-shell *)) { position: fixed; inset: 0; z-index: 29; overflow: hidden; pointer-events: none; }
   /* devteam-layout end */
   /* devteam-flash-css start */
-  /* The flash bar and the toast (flash@1, test/contracts/flash.md), byte-identical in index.html and hub.html.
-     A zone (.flashes) is in the page's flow under its header, so a bar pushes the page down; bindFlash gives it
-     the header's side padding (--fl-pad-l, --fl-pad-r) and height (--flash-bar-h). Its buttons are the
-     header's 28 px bordered ones, styled here at a specificity no page rule for a bare button reaches. */
+  /* The flash bar and the toast (flash@2, test/contracts/flash.md), byte-identical in index.html and hub.html.
+     A zone (.flashes) is in the page's flow under its header; while it is live (.fl-live) it is one bar tall,
+     a message or none, so a bar coming or going moves nothing below it. Empty, it is a strip in its header's
+     background and blur (--fl-bg, --fl-blur). The summary's list and a bar's Details drop down over the page
+     under it. bindFlash gives it the header's side padding (--fl-pad-l, --fl-pad-r), height (--flash-bar-h),
+     background and blur. Its buttons are the header's 28 px bordered ones, styled here at a specificity no
+     page rule for a bare button reaches. */
   .flashes { flex: none; min-width: 0; }
+  .flashes.fl-live { box-sizing: border-box; height: var(--flash-bar-h, var(--bar-h)); background: var(--fl-bg, var(--bg)); backdrop-filter: var(--fl-blur, none); -webkit-backdrop-filter: var(--fl-blur, none); }
+  :where(.flashes.fl-live) { position: relative; }
+  .flashes.fl-live:empty { border-bottom: 1px solid var(--line); }
+  .flashes.fl-live > :not(:first-child) { position: absolute; left: 0; right: 0; top: 100%; z-index: 1; box-shadow: 0 10px 24px rgba(0, 0, 0, .18); }
+  /* the list or Details open: the zone rises over what sits under it (a page raises it further over its own layers) */
+  .flashes.fl-live.fl-drop { z-index: 6; }
   .flash { --c: var(--blue); --cf: var(--blue-fg); position: relative; box-sizing: border-box; height: var(--flash-bar-h, var(--bar-h)); display: flex; align-items: center; gap: 10px; padding: 0 var(--fl-pad-r, var(--header-pad)) 0 var(--fl-pad-l, var(--header-pad)); background: color-mix(in srgb, var(--c) 7%, var(--bg)); border-bottom: 1px solid color-mix(in srgb, var(--c) 28%, var(--line)); overflow: hidden; color: var(--fg); font: 13px/18px var(--sans); text-align: left; }
   .flash.error { --c: var(--red); --cf: var(--red-fg); }
   .flash.warning { --c: var(--amber); --cf: var(--amber-fg); }
@@ -255,7 +264,7 @@
   .flashes .fl-list { max-height: min(calc(var(--flash-bar-h, var(--bar-h)) * 4), 30vh); overflow-y: auto; }
   .flashes .fl-more { margin: 0; padding: 8px var(--fl-pad-r, var(--header-pad)) 8px var(--fl-pad-l, var(--header-pad)); max-height: calc(9 * 18px + 16px); overflow: auto; font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); background: var(--well); border-bottom: 1px solid var(--line); }
   @media (max-width: 560px) { .flash { gap: 8px; } .flash .fl-tx { font-size: 12.5px; } }
-  @keyframes fl-in { from { height: 0; opacity: 0; } to { height: var(--flash-bar-h, var(--bar-h)); opacity: 1; } }
+  @keyframes fl-in { from { opacity: 0; } to { opacity: 1; } }
   @keyframes fl-shrink { from { transform: scaleX(1); } to { transform: scaleX(0); } }
   /* the toast: one chip at the bottom centre, --fg on --bg (near-black on the light theme, white on the dark) */
   .toasts { position: fixed; left: 0; right: 0; bottom: calc(24px + env(safe-area-inset-bottom)); z-index: 90; display: flex; justify-content: center; padding: 0 16px; pointer-events: none; }
@@ -2020,7 +2029,8 @@ function flash(o) { try { return flashState().flash(o); } catch (e) { flashLog(e
 function unflash(k) { try { flashState().unflash(k); } catch (e) { flashLog(e); } }
 function toast(text, o) { try { return toastState().show(text, o); } catch (e) { flashLog(e); return false; } }
 // A zone: the messages raised with its at (and, for 'page', those whose zone isn't bound or isn't live),
-// drawn under align, the header it lines up with: its side padding and its height are the bar's. live,
+// drawn under align, the header it lines up with: its side padding, its height, its background and its blur
+// are the zone's (flash@2: a live zone is one bar tall, empty or not, so a bar never moves the page). live,
 // when given, says whether the zone's surface is the one the owner is looking at: while it is false the
 // zone draws nothing and its messages show in the page zone. It is read on every draw, and every zone
 // draws again when it changes: on a resize, and when the class of the page's root or body changes.
@@ -2045,6 +2055,8 @@ function bindFlash(el, { align = null, at = 'page', live = null } = {}) {
     el.style.setProperty('--fl-pad-l', cs.paddingLeft);
     el.style.setProperty('--fl-pad-r', cs.paddingRight);
     el.style.setProperty('--flash-bar-h', `${z.align.getBoundingClientRect().height}px`);
+    el.style.setProperty('--fl-bg', cs.backgroundColor);
+    el.style.setProperty('--fl-blur', cs.backdropFilter || cs.webkitBackdropFilter || 'none');
   };
   const publish = () => {
     const h = el.getBoundingClientRect().height;
@@ -2064,6 +2076,8 @@ function bindFlash(el, { align = null, at = 'page', live = null } = {}) {
     z.seen = new Set(l.map((e) => e.key));
     for (const k of [...z.more]) if (!z.seen.has(k)) z.more.delete(k);
     el.innerHTML = flashHtml(l, { open: z.open, more: [...z.more], fresh });
+    el.classList.toggle('fl-live', flashLive(z));
+    el.classList.toggle('fl-drop', el.childElementCount > 1);
     if (focus) { const b = [...el.querySelectorAll('[data-fl]')].find((x) => x.dataset.fl === focus.fl && (x.dataset.key || null) === (focus.key || null)); if (b) b.focus(); }
     publish();
     if (below) {
@@ -2090,13 +2104,19 @@ function bindFlash(el, { align = null, at = 'page', live = null } = {}) {
   el.addEventListener('mouseout', (ev) => { const b = ev.target.closest('.flash[data-key]'); if (b && !b.contains(ev.relatedTarget)) st.hover(b.dataset.key, false); });
   z.draw = draw;
   win.addEventListener('resize', () => { fit(); draw(); flashRelive(); });
+  // a system theme flip recolours the strip: the header's colours are read again
+  const dark = typeof win.matchMedia === 'function' ? win.matchMedia('(prefers-color-scheme: dark)') : null;
+  if (dark && typeof dark.addEventListener === 'function') dark.addEventListener('change', fit);
   if (z.live && typeof win.MutationObserver === 'function') {
     const mo = new win.MutationObserver(flashRelive);
     for (const n of [el.ownerDocument.documentElement, el.ownerDocument.body]) if (n) mo.observe(n, { attributes: true, attributeFilter: ['class'] });
   }
   if (typeof win.ResizeObserver === 'function') {
-    new win.ResizeObserver(publish).observe(el);
-    if (z.align) new win.ResizeObserver(fit).observe(z.align);
+    // each a frame later: fit sets the zone's height (a live zone is one bar), and publish the surfaces' tops,
+    // so a change made inside an observer's callback would resize what an observer watches in the same frame
+    const later = (f) => { let q = 0; return () => { if (!q) q = win.requestAnimationFrame(() => { q = 0; f(); }); }; };
+    new win.ResizeObserver(later(publish)).observe(el);
+    if (z.align) new win.ResizeObserver(later(fit)).observe(z.align);
   } else el.addEventListener('animationend', publish);
   fit();
   st.on(draw);
