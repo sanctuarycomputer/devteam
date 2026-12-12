@@ -1,0 +1,55 @@
+{
+ "about": "a reply on pin 1 after the owner accepted it changes nothing: an accepted pin stays resolved (a new note is a new pin)",
+ "thread": "t-20261211-100120000-owner",
+ "view": {
+  "waiting": "session",
+  "with": "responder",
+  "handed": {
+   "to": "responder",
+   "at": "2026-12-11T10:10:20.000Z"
+  },
+  "pickup": {
+   "by": "responder",
+   "at": "2026-12-11T10:11:20.000Z"
+  }
+ },
+ "pins": [
+  {
+   "n": 1,
+   "state": "resolved",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:20.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  },
+  {
+   "n": 2,
+   "state": "with",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:20.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  },
+  {
+   "n": 3,
+   "state": "with",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:20.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  }
+ ],
+ "legacy": [],
+ "counts": {
+  "you": 0,
+  "waiting": 0,
+  "ready": 0,
+  "with": 1
+ }
+}
