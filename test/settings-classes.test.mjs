@@ -114,3 +114,13 @@ test('S9: a kit adoption is judged by what it does, whatever its slug: a chore t
   assert.notEqual(r.status, 0, 'a chore that moves no upstream_base is not an adoption');
   assert.match(r.text, /changes kit files of two or more classes: .*one answer covers one class, so split this into one PR per class \(governance-edit, process-edit\)/s);
 });
+
+test('S10: an upstream_base that is no release adopts nothing: mixed classes are refused under one answer; a release with a suffix adopts (ruling m-20261212-060444467)', () => {
+  const odd = choreOf(F, 'odd-base', [GOV, PROC], { upstreamBase: 'latest' });
+  const r = odd('--approved', answer(F, 'gate-change'));
+  assert.notEqual(r.status, 0, 'upstream_base "latest" is no release: the chore is held to its files\' classes');
+  assert.match(r.text, /changes kit files of two or more classes: .*one answer covers one class, so split this into one PR per class \(governance-edit, process-edit\)/s);
+  const rc = choreOf(F, 'rc-base', [GOV, PROC], { upstreamBase: 'v9.4.0-rc.1' });
+  const ok = rc('--approved', answer(F, 'gate-change'));
+  assert.equal(ok.status, 0, `a release with a suffix is an adoption: ${ok.text.slice(-600)}`);
+});
