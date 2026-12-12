@@ -491,6 +491,8 @@
   .bh-words { margin: 0; max-width: var(--measure); min-width: 0; }
   .bh-big { font-size: 16px; font-weight: 600; }
   .bh-asof { color: var(--muted); }
+  .bh-max { max-width: var(--measure); min-width: 0; }
+  .bh-tips { margin: 6px 0 0; padding-left: 18px; color: var(--fg-2); font-size: 12.5px; }
   .bh-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line); }
   .bh-tile { all: unset; box-sizing: border-box; display: flex; flex-direction: column; padding: 10px 14px; border-right: 1px solid var(--line); cursor: pointer; min-width: 0; }
   .bh-tile:last-child { border-right: 0; }
@@ -3446,6 +3448,27 @@ function bhLead(a) {
   if (typeof h.claude_why === 'string' && h.claude_why !== 'no-cswap') words.push(Object.hasOwn(BH_CLAUDE_WHY, h.claude_why) ? BH_CLAUDE_WHY[h.claude_why] : BH_CLAUDE_WHY_OTHER);
   return { big: h.room === 0 ? 'Full: no room for more workers' : `Room for ${bhPlural(h.room, 'more worker', 'more workers')}`, amber: h.room === 0, words: words.join(' ') };
 }
+// the most workers in all (headroom.max_workers), or null without it: the figure, the limit that binds
+// with the others beside it, and the answer's own words to raise it (words only: nothing here acts).
+// A limit not measured is named as such, never shown as 0.
+const BH_LIMITS = { cpu: 'CPU', memory: 'Memory', claude: 'Claude capacity', disk: 'Disk' };
+function bhMax(a) {
+  const x = memoryMap(a.headroom) && memoryMap(a.headroom.max_workers) ? a.headroom.max_workers : null;
+  if (!x || !bhFin(x.now)) return null;
+  const fig = (k) => (k === 'disk' ? `${BH_LIMITS.disk} about ${x.disk}${x.disk_estimate === true ? ' (estimate)' : ''}` : k === 'claude' ? `${BH_LIMITS.claude} ${x.claude} sustained` : `${BH_LIMITS[k]} ${x[k]}`);
+  const keys = Object.keys(BH_LIMITS);
+  const others = keys.filter((k) => k !== x.binds && bhFin(x[k])).map(fig);
+  if (!bhFin(x.claude) && bhFin(x.claude_at_least)) others.push(`${BH_LIMITS.claude} lasts past ${x.claude_at_least}`);
+  const unknown = keys.filter((k) => !bhFin(x[k]) && !(k === 'claude' && bhFin(x.claude_at_least))).map((k) => BH_LIMITS[k]);
+  const words = [];
+  const known = bhFin(x.most) && Object.hasOwn(BH_LIMITS, x.binds);
+  if (known) words.push(`Bottleneck: ${BH_LIMITS[x.binds]} — about ${bhPlural(x.most, 'worker')}${x.binds === 'claude' ? ' sustained' : ''}.`);
+  if (others.length) words.push(`${known ? 'Others' : 'Limits'}: ${others.join(', ')}.`);
+  if (unknown.length) words.push(`Not measured: ${unknown.join(', ')}.`);
+  words.push(`${bhPlural(x.now, 'worker holds', 'workers hold')} a slot now.`);
+  const suggest = known && Array.isArray(x.suggest) ? x.suggest.filter((t) => typeof t === 'string' && t) : [];
+  return { big: known ? `Maximum workers: about ${x.most}` : "Maximum workers isn't measured yet", words: words.join(' '), suggest };
+}
 // what the strip says, or null with no answer: the lead, the four tiles, their panels and the foot
 function boxHealthView(a, failed) {
   if (!memoryMap(a) || !memoryMap(a.now)) return null;
@@ -3679,6 +3702,18 @@ function boxHealthEl() {
   words.append(el('span', 'dim', v.lead.words));
   if (v.lead.asOf) words.append(' ', el('span', 'bh-asof', v.lead.asOf));
   lead.append(words);
+  const mx = bhMax(BH.answer);
+  if (mx) {
+    const box = el('div', 'bh-max');
+    box.append(el('b', 'bh-big', mx.big), el('br'), el('span', 'dim', mx.words));
+    if (mx.suggest.length) {
+      const ul = el('ul', 'bh-tips');
+      ul.setAttribute('aria-label', 'To run more workers');
+      for (const t of mx.suggest) ul.append(el('li', '', t));
+      box.append(ul);
+    }
+    lead.append(box);
+  }
   const whatIf = boxHealthWhatIfEl(BH.answer);
   if (whatIf) lead.append(whatIf);
   const tiles = el('div', 'bh-tiles');
