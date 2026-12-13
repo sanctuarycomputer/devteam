@@ -8,6 +8,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { scratch, STALL, SALIENCE, server, checkOf, fixture } from './lib/sensor-trust-fixture.mjs';
 
 scratch('dt-sensor-trust-wake-');
@@ -23,23 +24,27 @@ const waitWhile = async (F, minutes, then, more = {}) => {
   const trace = path.join(F.root, '..', `${path.basename(F.root)}-trace-${Date.now()}.jsonl`);
   const w = wait(F, minutes, { DEVTEAM_TEST_WAIT_TRACE: trace, ...more });
   const lines = () => { try { return fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
-  // acted on as soon as a snapshot's line is new (looked for every 50 ms): the change lands right after a
-  // snapshot, so the next poll, about a cycle (1 s) later, comes before the next snapshot's metrics child,
-  // which reads settings.md too (spec-3 F2)
-  let seen = 0, fresh = false;
-  for (let i = 0; i < 1200 && !fresh; i++) {
-    const ls = lines();
-    fresh = ls.length > seen && ls.at(-1).cycle >= 1;
-    seen = ls.length;
-    if (!fresh) await new Promise((r) => setTimeout(r, 50));
-  }
-  assert.ok(fresh, 'the wait reached its second snapshot');
-  then();
+  for (let i = 0; i < 1200 && !lines().some((l) => l.cycle >= 1); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(lines().some((l) => l.cycle >= 1), 'the wait reached its second snapshot');
+  await then();
   return w;
 };
 // the forged alerts a wait's next poll takes (DEVTEAM_TEST_WAIT_ALERTS), written aside and renamed into
 // place, so a poll never reads half a file
 const putAlerts = (file, alerts) => { fs.writeFileSync(`${file}.tmp`, JSON.stringify(alerts)); fs.renameSync(`${file}.tmp`, file); };
+// the same from inside a poll: the file is a pipe, so wait's next poll stops at it until `change()` has run
+// and the alerts are written. What `change` breaks is then read first by the label, never by a snapshot's
+// metrics child, which would end wait for its own reason (a pipe opened for writing without waiting fails
+// until wait has it open)
+const alertsDuringPoll = async (file, alerts, change) => {
+  assert.equal(spawnSync('mkfifo', [file]).status, 0, 'mkfifo');
+  let fd = null;
+  for (let i = 0; i < 1200 && fd === null; i++) {
+    try { fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK); } catch (e) { if (e.code !== 'ENXIO') throw e; await new Promise((r) => setTimeout(r, 50)); }
+  }
+  assert.ok(fd !== null, 'a poll opened the alerts pipe');
+  try { change(); fs.writeSync(fd, JSON.stringify(alerts)); } finally { fs.closeSync(fd); }
+};
 const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
 // an observation written by hand into `by`'s own log file (the supervisor's month file, a ticket's own),
 // shaped as the kit writes a sensor's down, with `more` over it
@@ -141,10 +146,9 @@ describe('sensor-trust-wake', { concurrency: 4 }, () => {
     const id = handDown(F, 'supervisor', 'web', 2000);
     const alerts = path.join(F.root, '..', 'w1-throws-alerts.json');
     const two = [`web is down: forged (x; ${id})`, 'web: a fatal OutOfMemory (o-20261213-000000006-supervisor; sensor show F)'];
-    const { out, said } = await waitWhile(F, 1, () => {
+    const { out, said } = await waitWhile(F, 1, () => alertsDuringPoll(alerts, two, () => {
       fs.writeFileSync(path.join(F.root, 'docs/devteam/run/log/kit-7.jsonl'), '', { mode: 0 });
-      putAlerts(alerts, two);
-    }, { DEVTEAM_TEST_WAIT_ALERTS: alerts });
+    }), { DEVTEAM_TEST_WAIT_ALERTS: alerts });
     assert.match(out, /^production needs you/m, `the wake still comes: ${out}`);
     for (const a of two) assert.ok(said.includes(a), `kept, unlabelled: ${a}: ${out}`);
   });
@@ -192,10 +196,9 @@ describe('sensor-trust-wake', { concurrency: 4 }, () => {
     const alerts = path.join(F.root, '..', 'w2-broken-alerts.json');
     const ev = 'pr: a fatal OutOfMemory (o-20261213-000000003-supervisor; sensor show F)';
     const sf = path.join(F.root, 'docs/devteam/project/settings.md');
-    const { out, said } = await waitWhile(F, 1, () => {
+    const { out, said } = await waitWhile(F, 1, () => alertsDuringPoll(alerts, [ev], () => {
       fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('```json devteam\n', '```json devteam\n{ not json\n'));
-      putAlerts(alerts, [ev]);
-    }, { DEVTEAM_TEST_WAIT_ALERTS: alerts });
+    }), { DEVTEAM_TEST_WAIT_ALERTS: alerts });
     assert.match(out, /^production needs you/m, `the wake still comes: ${out}`);
     assert.ok(said.includes(`${ev} [production]`), `labelled from the last good settings: ${out}`);
   });

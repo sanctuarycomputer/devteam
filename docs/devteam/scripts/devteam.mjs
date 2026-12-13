@@ -60530,12 +60530,13 @@ function cmdWait() {
     });
   };
   // Tests only: alerts read from a JSON file and said with a poll's, on the first poll that finds the
-  // file, which is then removed (a line no real poll can be made to name, or an event mid-wait)
+  // file, which is then removed (a line no real poll can be made to name, or an event mid-wait). The
+  // file may be a pipe: the poll then waits for its writer, so a test can change things during a poll
   const forged = process.env.DEVTEAM_TEST && process.env.DEVTEAM_TEST_WAIT_ALERTS ? process.env.DEVTEAM_TEST_WAIT_ALERTS : null;
   const poll = () => {
     const got = [...polled()];
     if (forged && fs.existsSync(forged)) {
-      try { const j = JSON.parse(readText(forged) ?? '[]'); if (Array.isArray(j)) got.push(...j.filter((x) => typeof x === 'string')); } catch {}
+      try { const j = JSON.parse(fs.readFileSync(forged, 'utf8')); if (Array.isArray(j)) got.push(...j.filter((x) => typeof x === 'string')); } catch {}
       fs.rmSync(forged, { force: true });
     }
     return labelled(got);
