@@ -157,7 +157,8 @@ test('recent list A2: its place, each kind\'s words and dot, what a row opens, t
     await go('#overview', { mode: 'fake', body: body(first) });
     await shown(10);
     await p.ev(`document.querySelector('#ov-recent [data-ev="${e}"]').click()`);
-    await soon(`location.hash === ${JSON.stringify(h)} && !document.getElementById('drawer').hidden`, `${e}'s peek open at ${h}`);
+    // the router keeps the page and puts the peek in the head's p (#overview?p=ticket%2F…)
+    await soon(`location.hash.endsWith(${JSON.stringify(`?p=${encodeURIComponent(h.slice(1))}`)}) && !document.getElementById('drawer').hidden`, `${e}'s peek open for ${h}`);
   }
 });
 
