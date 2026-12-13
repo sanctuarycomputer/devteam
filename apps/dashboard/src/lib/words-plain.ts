@@ -543,7 +543,7 @@ export function qAnswer(q: Loose, heading: Loose, { pre = '', ask = false, o = n
   const approves = (q.approves || []).length ? `<div class="meta qv-approves">Your answer approves each of these, once: ${q.approves.map((a?: Loose) => !/^(chore|plan)-/.test(a) ? tlink(a) : `<code>${esc(a)}</code>`).join(', ')}</div>` : '';
   // (round 22: the countdown stays while the owner's words sent with its chip are pending; the default waits for them to be read)
   const def = qDefaultHtml(q);
-  const tail = `${door}${approves}${def}${nextTime(q, cls, 'data-auto', pre)}${attachmentsState.REFUSED.has(q.id) ? `<p class="err refused" data-refused="${id}"><span>Not saved: ${esc(attachmentsState.REFUSED.get(q.id).reason)}</span><button class="ghost" data-dismiss-refused="${id}">Dismiss</button></p>` : ''}${isOa(q) ? oaAnyway(q) : ''}`;
+  const tail = `${door}${approves}${def}${nextTime(q, cls, 'data-auto', pre)}${isOa(q) ? oaAnyway(q) : ''}`;
   // a secrets card: its fields, then its note and Post, Reply and Can't right now (or Don't use this sensor)
   if ((q.secrets || []).length) {
     const post = (q.secrets || []).some((x?: Loose) => !x.from && !(q.secrets_posted || []).some((p?: Loose) => p.name === x.name)) || !copyFrom(q) ? `<button data-post-secrets="${id}">Post</button>` : '';

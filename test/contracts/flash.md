@@ -41,9 +41,10 @@ Each page binds its own mounts once, in its own code after the block: the dashbo
 
 - `mono` is a monospace tail (an id: "Copied kit-352").
 - `undo` is `{ label = 'Undo', run }`: a link after a "·", underlined, in the chip's own colour. Pressing it calls `run` and the toast leaves at once.
-- A toast stays 4 s; the pointer on it pauses the clock (it goes on with at least 0.8 s left). The same `text` and `mono` as the toast showing restarts its 4 s clock. Otherwise it waits in a queue of at most 3; a further one is dropped (the newest, so the order holds).
+- A toast stays 4 s. A pointer moved onto it pauses the clock for as long as it stays on it (the clock goes on with at least 0.8 s left). A toast drawn under a pointer that isn't moving is not paused: it goes after its 4 s, unless the pointer then moves on it. The same toast raised again restarts its 4 s unpaused, and again only a move on it pauses it. The same `text` and `mono` as the toast showing restarts its 4 s clock. Otherwise it waits in a queue of at most 3; a further one is dropped (the newest, so the order holds).
 - A toast never carries an error and has no ×.
-- The chip is 30 px tall, `padding: 0 14px`, fully round, 12.5 px text, at most `min(440px, 100%)` wide with an ellipsis, `--fg` on `--bg` (near-black with white text on the light theme, white with near-black on the dark), fixed at the window's bottom centre `calc(24px + env(safe-area-inset-bottom))` up and above the peek, the Threads sidebar and the viewer. It slides up 56 px over 320 ms and leaves down over 220 ms.
+- The chip is 30 px tall, `padding: 0 14px`, fully round, 12.5 px text, at most `min(440px, 100%)` wide with an ellipsis, `--fg` on `--bg` (near-black with white text on the light theme, white with near-black on the dark), fixed at the window's bottom centre `calc(24px + env(safe-area-inset-bottom))` up and above the peek, the Threads sidebar and the viewer. It slides up 56 px over 320 ms and leaves down over 220 ms, taking no press while it leaves.
+- A toast never sits over a thread card's controls (`.tl-card`: its buttons, links and fields). Only what shows counts: a control hidden, or scrolled out of its card's view, is cut away. Where one is under its place, it sits at the lowest place above that is 8 px clear of them all (from its own place again when none is clear above where it is), and fades in and out there, with no slide. It looks on every frame while it is up, so a card that opens or grows under it lifts it; it moves only then, and doesn't come down again. Where no place below the window's top is clear, it keeps its own.
 
 ## 4. Binders and helpers
 
@@ -52,6 +53,7 @@ Each page binds its own mounts once, in its own code after the block: the dashbo
 - `flashOrder(list)`: the list, errors first, then warnings, info and success, newest (highest `seq`) first within a tone.
 - `flashSummary(list)`: `{ tone, lead, parts, text }`, the summary bar's words in the worst tone.
 - `flashStore(clock)`: the messages with no DOM (`flash`, `unflash`, `dismiss`, `dismissAll`, `run`, `hover`, `list`, `on`). `clock` is `{ now, later, cancel }`; the vm tests pass a fake one.
+- `toastBottom(at, box, rects, vh, foot)`: how far up from the window's foot a toast sits, clear of `rects`, with no DOM.
 - `toastQueue(clock)`: the toast queue as a plain state machine (`show`, `leave`, `undo`, `hover`, `current`, `waiting`, `on`).
 - `flashHtml(list, { open, more, fresh })` and `toastHtml(toast)`: the markup a zone and the mount get. Every string in them is escaped.
 
@@ -77,3 +79,4 @@ A bar's horizontal padding is its header's: `var(--header-pad)` on the dashboard
 - `flash@1` (kit-730): the two blocks, the mounts on both pages, and this contract.
 - within `flash@1` (kit-739): `at: 'viewer'` and the viewer tab's zone `#av-flashes` (§2 `at`, §4), additive: a caller that names no `viewer` is unchanged. No bump, by ruling d-20261211-152651601: `test/flash-blocks.test.mjs` asserts the header `flash@1`.
 - `flash@2` (kit-1479): a live zone is one bar, empty or not; a bar fades in; the list and Details drop down over the page; the hub with a frame open shows both strips.
+- within `flash@2` (kit-1589): what a caller can now see differently (§3): a toast drawn under a resting pointer ends after its 4 s, where it used to wait for the pointer to leave; and beside a thread card a toast sits above the card's controls, not always at the window's foot. One helper added (`toastBottom`, §4); no existing call, field or binder changes, so no bump, by ruling m-20261213-011146142.

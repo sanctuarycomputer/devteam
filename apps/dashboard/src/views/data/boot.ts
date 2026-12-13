@@ -423,16 +423,6 @@ export function bootData() {
       answerPress(id, card, errId, answer, () => ({ action: 'answer', body: { id, answer, seen } }));
       return;
     }
-    // a refused answer's line, dismissed: from every copy of the card at once (a focused button in a
-    // thread's turns would hold that copy's redraw)
-    const dis = ev.target.closest('[data-dismiss-refused]');
-    if (dis) {
-      const id = dis.dataset.dismissRefused;
-      attachmentsState.REFUSED.delete(id);
-      for (const el of document.querySelectorAll(`[data-refused="${CSS.escape(id)}"]`)) el.remove();
-      redrawNow();
-      return;
-    }
     // A named record's own control on an owner-action card: what the Knowledge page and the goal's hold
     // bar post. The row shows the press at once on every copy (oaPaint), and comes back if refused.
     const oak = ev.target.closest('[data-oa-know]');
