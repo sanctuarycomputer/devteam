@@ -1,0 +1,7 @@
+{
+  "file": "test/artifact-notes-viewer.filter.test.mjs",
+  "ticket": "kit-1209-held-files-split",
+  "sha256": "fa0b9c5891108b367596dba0d3db2ed89a5a28da86fd71de9ef97bea2ddc91f5",
+  "source_sha256": "f084450a4bda28e603d0a43fc9979bd2ae0e43a962e6d7f2ee8140afa6a6af4a",
+  "note": "kit-1209-held-files-split: the file split into top-level parts; the copy is the split source with the apps edits re-applied."
+}
