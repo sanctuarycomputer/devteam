@@ -388,3 +388,33 @@ test('salience B3: an owner turn older than the tweak behind a held value is ref
     refused(dry(F), new RegExp(`salience\\.act was set by the owner's newer turn ${esc(U2)} \\(${D2}\\): ${D3}'s from_turn ${esc(U1)} is older`));
   } finally { F.done(); }
 });
+
+test("salience B2: a real settings-chore merge of the owner's tweak holds the value (final-3 P0)", () => {
+  const F = start('sbx-real', { salience: { act: 0.45 } });
+  try {
+    const T = settingsThread(F, 'salience', 3 * DAY);
+    const U = turn(F, 'owner', T, 2 * DAY);
+    const D = decide(F, 'salience', { act: 0.45 }, { act: 0.36 }, { from_turn: U });
+    pr(F, 'settings', (j) => { j.salience = { act: 0.36 }; });
+    const r = merge(F, ['--chore', 'settings']);
+    assert.equal(r.status, 0, `the owner's tweak lands: ${r.text}`);
+    decide(F, 'salience', { act: 0.36 }, { act: 0.38 });
+    pr(F, 'settings', (j) => { j.salience = { act: 0.38 }; });
+    refused(dry(F), new RegExp(`salience\\.act was set by the owner's turn ${esc(U)} \\(${D}`));
+  } finally { F.done(); }
+});
+
+test('salience B2: a merge act with "; pin" right after its sha still counts as the landing (final-3 P3)', () => {
+  const F = start('sbx-pin', { salience: { act: 0.40 } });
+  try {
+    const T = settingsThread(F, 'salience', 6 * DAY);
+    const U = turn(F, 'owner', T, 5 * DAY);
+    const sha = 'b'.repeat(40);
+    const d = decide(F, 'salience', { act: 0.45 }, { act: 0.40 }, { from_turn: U }, 4 * DAY + HOUR);
+    const m = hand(F, 'supervisor', { type: 'act', class: 'merge-chore', what: `merged chore-settings at ${sha}; pin devteam@1.2.3 sha512-abc`, refs: ['chore-settings'], reversible: false }, 4 * DAY + 1);
+    hand(F, 'supervisor', { type: 'act', class: 'signal-tuning', decision: d, what: `changed salience as ${d} decided, by merging chore-settings at ${sha}`, refs: ['chore-settings', m], reversible: true }, 4 * DAY);
+    decide(F, 'salience', { act: 0.40 }, { act: 0.42 });
+    pr(F, 'settings', (j) => { j.salience = { act: 0.42 }; });
+    refused(dry(F), new RegExp(`salience\\.act was set by the owner's turn ${esc(U)} \\(${d}`));
+  } finally { F.done(); }
+});

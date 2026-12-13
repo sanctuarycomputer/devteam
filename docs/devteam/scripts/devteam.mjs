@@ -10123,10 +10123,11 @@ function tuningBindingFails(main, landed, { chore = null, now = Date.now() } = {
   return { fails, carry };
 }
 tuningBindingFails.KEYS = ['production_sensors', 'salience'];
-// the act merge logs for a landing: its last ref is the settings chore's merge-chore act, and it names the sha that act merged
+// the act merge logs for a landing: its last ref is the settings chore's merge-chore act, and it names the sha that act
+// merged (40 hex: merge may write '; pin …' right after it, final-3 F1). A hand copy of both is not told apart (final-3b F1).
 tuningBindingFails.mergeAct = (x) => {
   const m = logGet(Array.isArray(x.refs) ? x.refs.at(-1) ?? '' : '');
-  const sha = m?.type === 'act' && m.class === 'merge-chore' && m.created_by === 'supervisor' ? /^merged chore-settings at (\S+)/.exec(m.what ?? '')?.[1] : null;
+  const sha = m?.type === 'act' && m.class === 'merge-chore' && m.created_by === 'supervisor' ? /^merged chore-settings at ([0-9a-f]{40})(?![0-9a-f])/.exec(m.what ?? '')?.[1] : null;
   return !!sha && typeof x.what === 'string' && x.what.endsWith(`, by merging chore-settings at ${sha}`);
 };
 tuningBindingFails.shown = (v) => { const s = canonical(v ?? null); return s.length > 120 ? `${s.slice(0, 119)}…` : s; };
