@@ -8589,7 +8589,26 @@ function holdCause({ kind, id, causes, until, whole, ticket }) {
 // a hold that names what it waits on (holdCause), and its release, each one ticket line.
 function cmdTicket() {
   const [sub, id] = positional;
+  // depends_why (wait-class@1): dependency id to why. The schema walker checks only that it is an
+  // object or null, so its keys and values are checked here, before graphEdit: every key in the
+  // ticket's depends_on after this change, every why text of 1 to 300 characters. null clears it.
+  // A body graphEdit can't read is left to graphEdit's own refusal.
+  const dependsWhyGuard = (tid) => {
+    let body;
+    try {
+      body = JSON.parse(flagStr('json') ?? (flagStr('file') ? fs.readFileSync(flagStr('file'), 'utf8') : 'null'));
+    } catch {
+      return;
+    }
+    if (!body || typeof body !== 'object' || body.depends_why === undefined || body.depends_why === null) return;
+    const dw = body.depends_why;
+    if (typeof dw !== 'object' || Array.isArray(dw)) die('depends_why is an object of dependency id to why');
+    const deps = Array.isArray(body.depends_on) ? body.depends_on : (logGet(tid)?.depends_on ?? []);
+    for (const dep of Object.keys(dw)) if (!deps.includes(dep)) die(`depends_why names ${dep}, which is not in ${tid}'s depends_on`);
+    for (const [dep, w] of Object.entries(dw)) if (typeof w !== 'string' || !w.trim() || w.trim().length > 300) die(`depends_why.${dep} is a why of 1 to 300 characters`);
+  };
   if (sub === 'done-elsewhere') return ticketDoneElsewhere(id);
+  if (sub === 'add' || sub === 'set') dependsWhyGuard(id);
   if (sub !== 'hold' && sub !== 'release') return graphEdit('ticket', SCHEMA['x-id'].keyed.ticket);
   if (!id) die(sub === 'hold' ? 'usage: ticket hold <id> --reason "<why>" --for <cause>… [--until <YYYY-MM-DD>] [--whole "<why>"]' : 'usage: ticket release <id> [--reason "<why>"]');
   const by = logWriter();

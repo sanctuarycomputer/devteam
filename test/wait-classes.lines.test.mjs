@@ -1,0 +1,80 @@
+// kit-1684: the log lines graph-overhaul builds on (claims@1, stack@1, depends_why), what an older kit
+// makes of them, the contract documents, and that no reader changes (wait-class@1's lines file; the
+// classifier's own checks are in wait-classes.test.mjs).
+import { test, before } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { orderProject } from './lib/graph-order.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const kitSchema = () => JSON.parse(fs.readFileSync(path.join(root, 'docs/devteam/schema/log.schema.json'), 'utf8'));
+const stamp = (n) => `20261213-1200000${String(n).padStart(2, '0')}`;
+const SHA = 'a'.repeat(40);
+
+let P, F;
+before(() => {
+  P = orderProject('wl', { hi: 1 });
+  F = P.F;
+  const add = (id, depends_on = []) => P.ticket(id, 'hi', [`src/${id}.js`], { serves: ['HI-S1'], depends_on });
+  add('web-01-dep');
+  add('web-02-me', ['web-01-dep']);
+  add('web-03-other');
+  add('web-04-ready', ['web-01-dep']);
+});
+
+// lines as the kit's writers would write them: a claim by the supervisor and one by a ticket's worker, a stack
+const claimNew = (n = 1) => ['supervisor', { type: 'claim', id: `c-${stamp(n)}-supervisor`, event: 'new', ticket: 'web-01-dep', parts: ['src/web-01-dep.js'], marker: 'run/starting/web-01-dep.123' }];
+const claimEnd = (n = 2) => ['web-01-dep', { type: 'claim', id: `c-${stamp(n)}-web-01-dep`, event: 'end', ticket: 'web-01-dep', of: `c-${stamp(1)}-supervisor`, cause: 'merged' }, 'web-01-dep.jsonl'];
+const stackNew = (n = 3) => ['supervisor', { type: 'stack', id: `b-${stamp(n)}-supervisor`, event: 'new', ticket: 'web-04-ready', base: 'web-01-dep', sha: SHA }];
+
+test('C10: log-check takes claim lines (new and end, by the supervisor and by a ticket) and a stack line, and refuses a bad cause, a bad event and a ticket\'s stack line', () => {
+  const ok = F.checkWith(claimNew(), claimEnd(), stackNew());
+  assert.equal(ok.status, 0, ok.said);
+  assert.doesNotMatch(ok.said, /newer kit/, 'the kit knows the types');
+  const badCause = F.checkWith(['supervisor', { ...claimEnd()[1], id: `c-${stamp(4)}-supervisor`, cause: 'eaten' }]);
+  assert.equal(badCause.status, 1, `an unknown cause is refused: ${badCause.said}`);
+  const badEvent = F.checkWith(['supervisor', { ...claimNew()[1], id: `c-${stamp(5)}-supervisor`, event: 'drop' }]);
+  assert.equal(badEvent.status, 1, `an unknown event is refused: ${badEvent.said}`);
+  const ticketStack = F.checkWith(['web-01-dep', { ...stackNew()[1], id: `b-${stamp(6)}-web-01-dep` }, 'web-01-dep.jsonl']);
+  assert.equal(ticketStack.status, 1, `a ticket may not write a stack line: ${ticketStack.said}`);
+});
+
+test('C11: ticket set folds depends_why and refuses one naming a ticket not in depends_on, or a why that is empty, too long or not text', () => {
+  F.sup(['ticket', 'set', 'web-02-me', '--json', JSON.stringify({ depends_why: { 'web-01-dep': 'uses its parser' } })]);
+  assert.deepEqual(JSON.parse(F.sup(['ticket', 'show', 'web-02-me'])).depends_why, { 'web-01-dep': 'uses its parser' });
+  const refused = (body) => F.fails(['ticket', 'set', 'web-02-me', '--json', JSON.stringify({ depends_why: body })], { DEVTEAM_ROLE: 'supervisor' });
+  assert.match(refused({ 'web-03-other': 'x' }), /depends_why names web-03-other, which is not in web-02-me's depends_on/);
+  assert.match(refused({ 'web-01-dep': '' }), /depends_why\.web-01-dep is a why of 1 to 300 characters/);
+  assert.match(refused({ 'web-01-dep': 'x'.repeat(301) }), /depends_why\.web-01-dep is a why of 1 to 300 characters/);
+  assert.match(refused({ 'web-01-dep': 7 }), /depends_why\.web-01-dep is a why of 1 to 300 characters/);
+  assert.match(refused(['web-01-dep']), /depends_why is an object of dependency id to why/);
+  assert.deepEqual(JSON.parse(F.sup(['ticket', 'show', 'web-02-me'])).depends_why, { 'web-01-dep': 'uses its parser' }, 'no refused set landed');
+});
+
+test('C12: an older kit (its schema without claim, stack and depends_why) sets the lines aside as a newer kit\'s, and an op "end" line would fail it', () => {
+  const file = path.join(F.old, 'docs/devteam/schema/log.schema.json');
+  const was = fs.readFileSync(file);
+  try {
+    const s = JSON.parse(was.toString());
+    s.properties.type.enum = s.properties.type.enum.filter((t) => !['claim', 'stack'].includes(t));
+    delete s.$defs.types.claim;
+    delete s.$defs.types.stack;
+    delete s.$defs.types.ticket.properties.depends_why;
+    delete s['x-id'].prefix.claim;
+    delete s['x-id'].prefix.stack;
+    for (const k of Object.keys(s['x-authority'].new)) s['x-authority'].new[k] = s['x-authority'].new[k].filter((t) => !['claim', 'stack'].includes(t));
+    for (const k of Object.keys(s['x-authority'].set.ticket)) s['x-authority'].set.ticket[k] = s['x-authority'].set.ticket[k].filter((f) => f !== 'depends_why');
+    fs.writeFileSync(file, JSON.stringify(s, null, 2));
+    const old = F.checkWith(claimNew(), claimEnd(), stackNew());
+    assert.equal(old.status, 0, old.said);
+    assert.match(old.said, /a newer kit's line[^\n]*type "claim"/);
+    assert.match(old.said, /a newer kit's line[^\n]*type "stack"/);
+    const opEnd = F.checkWith(claimNew(), ['supervisor', { ...claimEnd()[1], id: `c-${stamp(7)}-supervisor`, op: 'end' }]);
+    assert.equal(opEnd.status, 1, opEnd.said);
+    assert.match(opEnd.said, /not a log line/);
+  } finally {
+    fs.writeFileSync(file, was);
+  }
+});
