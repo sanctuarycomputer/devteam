@@ -318,7 +318,7 @@ test('clones that are clean and pushed, in scratch and run/scratchkit-*, are onl
   try {
     const at = (r, p) => r.findings.filter((f) => f.where === p || f.items?.some((i) => i.where === p)).map((f) => [f.class, f.safe]);
     const scratch = (n) => path.join(tmp, `claude-${process.getuid()}`, key(`/somewhere/c${n}`), sid(n), 'scratchpad', 'repo');
-    const clone = (dir, change) => { fs.mkdirSync(path.dirname(dir), { recursive: true }); g(['clone', '-q', org, dir], base); for (const [k, v] of [['user.email', 't@t'], ['user.name', 't']]) g(['config', k, v], dir); change?.(dir); age(path.dirname(dir), 4); return dir; };
+    const clone = (dir, change) => { fs.mkdirSync(path.dirname(dir), { recursive: true }); g(['clone', '-q', org, dir], base); for (const [k, v] of [['user.email', 't@t'], ['user.name', 't'], ['maintenance.auto', 'false'], ['gc.auto', '0']]) g(['config', k, v], dir); change?.(dir); age(path.dirname(dir), 4); return dir; };
     // what git calls clean can still hold the only copy of something: an ignored .env
     const pushed = clone(scratch(1), (d) => { fs.appendFileSync(path.join(d, '.git', 'info', 'exclude'), '.env\n'); write(path.join(d, '.env'), 'SECRET=1'); });
     const run = clone(path.join(old, 'docs/devteam/run', 'scratchkit-5', 'clone'));
