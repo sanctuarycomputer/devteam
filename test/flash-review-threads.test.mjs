@@ -456,6 +456,14 @@ test('flash review: the review pane and threads on a scratch dashboard', { skip:
     // before the page knows who it is, the queue is left as it is
     await p.ev(`(() => { ${up} window.__you = presence.you; presence.you = () => null; flushFailures(); presence.you = window.__you; return true; })()`);
     assert.deepEqual([await p.ev('window.__sent'), (await queued()).items], [[], [{ action: 'mine' }]]);
+    // and a report made then waits in memory, not dropped, and goes once the page knows
+    await p.ev(`(async () => { ${down} window.__you = presence.you; presence.you = () => null; reportFailure({ action: 'held' }); await new Promise((r) => setTimeout(r, 300)); return true; })()`);
+    assert.deepEqual((await queued()).items, [{ action: 'mine' }], 'not in the tab\'s queue: no one to key it to yet');
+    await p.ev(`(async () => { presence.you = window.__you; ${up} await flushFailures(); return true; })()`);
+    assert.deepEqual([(await p.ev('window.__sent.map((x) => x.action)')).sort(), await queued()], [['held', 'mine'], null]);
+    // a 403 that never goes away: tried three times, then dropped
+    await p.ev(`(async () => { window.fetch = (u, o) => /action-failure/.test(String(u)) ? (window.__barred = (window.__barred || 0) + 1, Promise.resolve(new Response('{}', { status: 403 }))) : window.__f1(u, o); failQueue({ action: 'barred' }); for (let i = 0; i < 5; i++) await flushFailures(); return true; })()`);
+    assert.deepEqual([await p.ev('window.__barred'), await queued()], [3, null]);
     await p.ev(`sessionStorage.removeItem(${J(Q)}); window.fetch = window.__f1; true`);
   });
 

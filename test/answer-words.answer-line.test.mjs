@@ -188,6 +188,8 @@ test('the answer line records the pick beside the words, and words alone wait fo
     // 11. the flags: each refusal names what it refuses
     const Qf = plain('--no-default', 'the test waits for the owner');
     refused(['answer', Qf, '--choice', 'Maybe'], /--choice "Maybe" is not one of .*choices \(Yes, No\)/);
+    // the value quoted as JSON quotes it, so a quote inside it can't end the quote early (a log's scrub cuts it whole)
+    refused(['answer', Qf, '--choice', 'Ma"y be'], /--choice "Ma\\"y be" is not one of/);
     refused(['answer', Qf, 'x', '--choice', 'Yes', '--in-words'], /--choice or --in-words, not both/);
     refused(['answer', Qf, '--in-words'], /--in-words: .*words/);
     refused(['answer', Qf, '--choice'], /--choice "<label>"/);

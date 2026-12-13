@@ -5195,27 +5195,32 @@ function tlReport({ action, said = 'net', cause, id, client, files, status } = {
 // never sent as theirs; while the page doesn't know yet who it is (before presence's welcome), it is left alone.
 const FAIL_Q = 'devteam:hub-action-failures';
 const tlFailWho = () => { let person = ''; try { person = String(presence.you()?.id ?? ''); } catch {} return { key: JSON.stringify([location.host, 'hub', person]), known: !!person }; };
+// Reports made before the page knows who it is wait here, in memory, until it does (the newest 20)
+const FAIL_HELD = [];
 function tlFailTake() {
   try {
-    const q = JSON.parse(sessionStorage.getItem(FAIL_Q) || 'null');
-    if (!q) return [];
     const w = tlFailWho();
-    if (q.who !== w.key && !w.known) return null;
+    if (!w.known) return null;
+    const q = JSON.parse(sessionStorage.getItem(FAIL_Q) || 'null');
     sessionStorage.removeItem(FAIL_Q);
-    return q.who === w.key && Array.isArray(q.items) ? q.items : [];
+    return [...(q && q.who === w.key && Array.isArray(q.items) ? q.items : []), ...FAIL_HELD.splice(0)];
   } catch { return []; }
 }
 function tlFailQueue(...more) {
   const had = tlFailTake();
-  if (!had) return;
+  if (!had) return void FAIL_HELD.splice(0, Infinity, ...[...FAIL_HELD, ...more].slice(-20));
   try { sessionStorage.setItem(FAIL_Q, JSON.stringify({ who: tlFailWho().key, items: [...had, ...more].sort((x, y) => String(x.at).localeCompare(String(y.at))).slice(-20) })); } catch {}
 }
 // true once the hub has it, or will never take it (400, 413, 429); false while it can't: down (a network failure or a
-// 5xx), or refused for now (401 and 403: signed out, or the box not letting this page in)
+// 5xx), or refused for now (401: signed out; 403: the box not letting this page in, three times at most)
 async function tlPostFailureOnce(b) {
+  // tries: how often a 403 refused it; the third time it is dropped, since a box that won't let this page in
+  // now may never (sent without it)
+  const { tries = 0, ...body } = b;
   try {
-    const r = await fetch('operator/action-failure', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b), keepalive: true });
-    return r.ok || !(r.status >= 500 || r.status === 401 || r.status === 403);
+    const r = await fetch('operator/action-failure', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), keepalive: true });
+    if (r.status === 403) { b.tries = tries + 1; return b.tries >= 3; }
+    return r.ok || !(r.status >= 500 || r.status === 401);
   } catch { return false; }
 }
 async function tlPostFailure(b) {
@@ -5291,8 +5296,8 @@ function tlSend() {
       if (id) p.real = id;
       const with_ = files.length ? { files } : {};
       // a reopen keeps no files: the thread is reopened, then the words and files are said into it
-      if (id && closed && files.length) { r = await tlPost('thread-reopen', { id }); if (!r.error) { r = await tlPost('thread-say', { id, text, files }); r.said = true; } }
-      else r = await tlPost(id ? (closed ? 'thread-reopen' : 'thread-say') : 'thread-new', id ? { id, text, ...with_ } : { title: p.fresh.title, subject: tWire(p.fresh.subject), text, ...with_ });
+      if (id && closed && files.length) { r = await tlPost('thread-reopen', { id }); if (!r.error) { r = await tlPost('thread-say', { id, text, files, client: p.client }); r.said = true; } }
+      else r = await tlPost(id ? (closed ? 'thread-reopen' : 'thread-say') : 'thread-new', id ? { id, text, ...with_, client: p.client } : { title: p.fresh.title, subject: tWire(p.fresh.subject), text, ...with_, client: p.client });
     }
     if (r.error) {
       // reported for the operator; a follow-on refusal with the id of the first Send, its root cause

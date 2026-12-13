@@ -20,8 +20,12 @@ import { cleanup } from './lib/dashboard-page.mjs';
 
 // words no log may hold, in any form
 const WORDS = 'Zebra marmalade owner words 7781, please';
-const lines = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+// a line is written just after the answer goes (setImmediate): the file is read once it stops growing
+const size = (f) => { try { return fs.statSync(f).size; } catch { return -1; } };
+const settle = (f) => { for (let i = 0, was = size(f), same = 0; i < 80 && same < 8; i++) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25); const now = size(f); same = now === was ? same + 1 : 0; was = now; } };
+const lines = (f) => (settle(f), fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 const noWords = (f) => {
+  settle(f);
   const text = fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
   assert.ok(!text.includes(WORDS) && !text.includes(WORDS.trim()) && !text.includes('Zebra marmalade'), `the owner's words are never in ${path.basename(f)}`);
 };
@@ -37,8 +41,8 @@ const declared = (names) => {
   const lines = src.split('\n');
   return names.map((n) => { const it = all.find((x) => x.kind === 'decl' && x.names.includes(n)); assert.ok(it, `${n} in devteam.mjs`); return lines.slice(it.line - 1, it.to).join('\n'); }).join('\n');
 };
-const scrubKit = () => {
-  const code = `${declared(['UNSAFE_TEXT', 'UNSAFE_TEXT_ALL', 'isObj', 'nowIso', 'sha256', 'SCRUB_KEY', 'luhn', 'inFullSha', 'entropy', 'SCRUB_RULES', 'FAILURE_WORDS', 'failureId', 'failureClean', 'failureIds', 'failureStrings', 'wordsSize', 'fileExt', 'FAILURE_RUN', 'failureFold', 'failureLower', 'failureUnquote', 'UPLOAD_NAME', 'safeUploadName', 'failureScrub', 'actionFailureLine', 'failurePairs', 'pageFailure', 'PAGE_FAILURE_KEYS', 'FAILURE_PAGE_SAID', 'FAILURE_PAGE_OTHER'])}\n({ actionFailureLine, pageFailure, failurePairs });`;
+const scrubKit = (mutate = (c) => c) => {
+  const code = mutate(`${declared(['UNSAFE_TEXT', 'UNSAFE_TEXT_ALL', 'isObj', 'nowIso', 'sha256', 'SCRUB_KEY', 'luhn', 'inFullSha', 'entropy', 'SCRUB_RULES', 'FAILURE_WORDS', 'FAILURE_ROLES', 'failureWhen', 'failureWriter', 'failureId', 'failureClean', 'failureIds', 'failureStrings', 'wordsSize', 'fileExt', 'FAILURE_RUN', 'failureFold', 'failureLower', 'failureUnquote', 'UPLOAD_NAME', 'safeUploadName', 'FAILURE_ID_TOKENS', 'failureScrub', 'FAILURE_CHECK', 'FAILURE_WITHHELD', 'failureVocab', 'failureVocabLoading', 'failureVocabLoad', 'failureKitWord', 'failureLeaks', 'FAILURE_STRING_MAX', 'FAILURE_WORDS_MAX', 'FAILURE_KEYS', 'failureShape', 'FAILURE_ROUTES', 'failureAction', 'actionFailureLine', 'failurePairs', 'pageFailure', 'PAGE_FAILURE_KEYS', 'FAILURE_PAGE_SAID', 'FAILURE_PAGE_OTHER'])}\n({ actionFailureLine, pageFailure, failurePairs });`);
   return vm.runInNewContext(code, { crypto, net, path, Buffer, URL });
 };
 
@@ -65,6 +69,9 @@ test("a dashboard keeps each refused or failed owner action, and each failure it
   assert.equal(L[0].words_size, bucket(WORDS));
   assert.equal(L[0].words_sha256, undefined, 'no hash of the words');
   assert.equal(L[0].by, 'local', 'no person and no box: local');
+  // which field the check refused, and the body's shape: its known keys, each one's type and size, never a value
+  assert.equal(L[0].error, 'missing or invalid fields: title');
+  assert.deepEqual([L[0].field, L[0].shape], ['title', { title: 'string <100B', text: 'string <100B', client: 'string <100B', files: 'array of 0 <100B' }]);
   assert.ok(Number.isFinite(Date.parse(L[0].at)));
 
   // (2) a command that fails: a say into a thread there is none of; its stderr is kept, scrubbed, and the error the page got
@@ -76,7 +83,7 @@ test("a dashboard keeps each refused or failed owner action, and each failure it
   assert.equal(L.length, 2);
   assert.deepEqual([L[1].action, L[1].status, L[1].thread, L[1].id, L[1].client, L[1].error], ['thread-say', 400, ghost, ghost, client, said]);
   assert.ok(L[1].stderr && L[1].stderr.length <= 2001, `its stderr, at most 2000 bytes: ${L[1].stderr}`);
-  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /ghp_/, 'nothing that looks like a key');
+  assert.doesNotMatch((settle(file), fs.readFileSync(file, 'utf8')), /ghp_/, 'nothing that looks like a key');
 
   // too long for a turn: refused in the owner's terms, and kept with what it said
   r = await post('thread-new', { title: 't', text: `${WORDS} ${'é'.repeat(1001)}` });
@@ -92,13 +99,19 @@ test("a dashboard keeps each refused or failed owner action, and each failure it
   assert.equal(r.status, 403);
   const up = lines(file).at(-1);
   assert.deepEqual([up.action, up.status, up.file_type, up.body_bytes], ['upload', 403, '.pdf', 10]);
-  assert.ok(!fs.readFileSync(file, 'utf8').includes('Secret plan'), "never the file's name");
+  assert.ok(!(settle(file), fs.readFileSync(file, 'utf8')).includes('Secret plan'), "never the file's name");
   // a member's request (a person header): by member, with a hashed id, never the name
   r = await post('thread-new', { title: 't\u0000', text: WORDS }, { 'x-devteam-person': 'alice@example.com;name=Alice' });
   assert.equal(r.status, 400);
   const mem = lines(file).at(-1);
   assert.deepEqual([mem.by, /^[0-9a-f]{12}$/.test(mem.by_id)], ['member', true]);
-  assert.ok(!fs.readFileSync(file, 'utf8').includes('alice') && !fs.readFileSync(file, 'utf8').includes('Alice'), 'no email or name');
+  assert.ok(!(settle(file), fs.readFileSync(file, 'utf8')).includes('alice') && !(settle(file), fs.readFileSync(file, 'utf8')).includes('Alice'), 'no email or name');
+  // the first message of a thread with no title, and with its words a number: each line names the field
+  for (const [body, field] of [[{ text: WORDS }, 'title'], [{ title: 'A plan', text: 42 }, 'text']]) {
+    const x = await post('thread-new', body);
+    assert.deepEqual([x.status, (await x.json()).error, lines(file).at(-1).field], [400, `missing or invalid fields: ${field}`, field], JSON.stringify(body));
+  }
+  noWords(file);
   noWords(file);
 
   // the page's own report: exactly its keys, within bounds; refused bodies are kept nowhere
@@ -131,6 +144,12 @@ test("a dashboard keeps each refused or failed owner action, and each failure it
     assert.equal((await post('action-failure', body)).status, 200);
     assert.deepEqual(of(lines(file).at(-1)), want);
   }
+  // an action is one the kit has, else 'other'; an id is kept only in the kit's exact shape (a real day and time,
+  // a role or a ticket of this project as its writer)
+  r = await post('action-failure', { action: 'my-pin-is-4471-and-pw-hunter-two', status: 400, id: 'secretword-123456', question: 'q-20261212-123456789-ivanovowes', goal: 'g-20261340-123456789', thread: 't-20261212-123456789-owner' });
+  assert.equal(r.status, 200);
+  assert.deepEqual([lines(file).at(-1).action, lines(file).at(-1).id, lines(file).at(-1).question, lines(file).at(-1).goal, lines(file).at(-1).thread], ['other', undefined, undefined, undefined, 't-20261212-123456789-owner']);
+  assert.doesNotMatch((settle(file), fs.readFileSync(file, 'utf8')), /hunter|4471|secretword|ivanovowes/);
   noWords(file);
   // at most 30 a minute: the rest are refused (429) and not kept
   const codes = [];
@@ -151,7 +170,7 @@ test("a dashboard keeps each refused or failed owner action, and each failure it
   assert.match(shown[0], /^\S+Z server local thread-new 400 client=c-7+: /, 'who sent it is shown');
   assert.match(shown[1], new RegExp(`^\\S+Z server local thread-say 400 thread=${ghost} client=${client}: `));
   assert.ok(shown.some((l) => /Z server member:[0-9a-f]{12} thread-new 400/.test(l)), 'a member by the hash of their id');
-  assert.ok(shown.some((l) => /page local thread-say - id=pending-1 client=c-8+: not sent: .* \(after c-7+: missing or invalid fields\)$/.test(l)), `the cause's own reason is read from its line: ${shown.join('\n')}`);
+  assert.ok(shown.some((l) => /page local thread-say - id=pending-1 client=c-8+: not sent: .* \(after c-7+: missing or invalid fields: title\)$/.test(l)), `the cause's own reason is read from its line: ${shown.join('\n')}`);
   assert.ok(shown.some((l) => l.endsWith(`page local thread-say 400: the page saw a 400; the server's own line (${lines(file)[1].at}) has the reason`)), shown.join('\n'));
   assert.ok(!x.stdout.includes('Zebra marmalade'));
   x = spawnSync(process.execPath, [DT, 'failures', '--json', '--since', '2000-01-01T00:00:00Z'], { cwd: F.old, env: opEnv, encoding: 'utf8' });
@@ -167,6 +186,7 @@ test("a dashboard keeps each refused or failed owner action, and each failure it
   // past 5 MB the file moves to .1, and the read still sees both
   fs.appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), source: 'server', action: 'pad', status: 400, error: 'p'.repeat(5 * 1024 * 1024) })}\n`);
   await post('thread-new', { title: 't\u0000', text: WORDS });
+  settle(file);
   assert.ok(fs.existsSync(`${file}.1`), 'the full file moved to .1');
   assert.equal(lines(file).length, 1, 'and a new one began');
   x = spawnSync(process.execPath, [DT, 'failures', '--json'], { cwd: F.old, env: opEnv, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
@@ -233,7 +253,17 @@ test("the hub keeps each refused owner action (a gateway proof refused included)
   // signed, but a body it can't take
   r = await press('thread-new', { text: `${WORDS}\u0000` });
   assert.equal(r.status, 400);
-  assert.deepEqual([lines(file).at(-1).status, lines(file).at(-1).error], [400, 'missing or invalid fields']);
+  assert.deepEqual([lines(file).at(-1).status, lines(file).at(-1).error, lines(file).at(-1).field], [400, 'missing or invalid fields: text', 'text']);
+  // the first message of a thread with a subject that is none, and with its words a number: each line names the field
+  // and the body's shape, never a value
+  r = await press('thread-new', { text: WORDS, subject: 5 });
+  assert.deepEqual([r.status, r.json.error, lines(file).at(-1).field, lines(file).at(-1).shape], [400, 'missing or invalid fields: subject', 'subject', { text: 'string <100B', subject: 'number <100B' }]);
+  r = await press('thread-new', { text: 42, [WORDS]: 1 });
+  assert.deepEqual([r.status, r.json.error, lines(file).at(-1).field, lines(file).at(-1).shape], [400, 'missing or invalid fields: text', 'text', { text: 'number <100B', other: '1 key' }]);
+  // a local caller with no browser's headers is no owner, even here
+  r = await ask(HUB, '/operator/thread-say', { headers: { 'content-type': 'application/json' }, body: { id: 'ot-20261110-101500123-abcdef', text: WORDS } });
+  assert.equal(r.status, 403);
+  assert.equal(lines(file).at(-1).by, 'local');
   noWords(file);
 
   // the page's report, signed by the gateway as a press is
@@ -321,7 +351,40 @@ test('the scrub: what a message quotes, every run of the body\'s strings, a drop
   const t0 = process.cpuUsage();
   noRun(of({ error: `took ${long.slice(3, 30)}` }, { result: { pad: 'lorem ipsum '.repeat(340000), note: long } }).error, [long], '4 MB');
   const ms = process.cpuUsage(t0).user / 1000;
-  assert.ok(ms < 8000, `4 MB in ${ms} ms`);
+  assert.ok(ms < 100, `4 MB in ${ms} ms of processor time`);
+  // a 1 MB one, under the 64 KB a string the scan takes: too big to check, as cheap
+  const t1 = process.cpuUsage();
+  of({ error: `took ${long.slice(3, 30)}` }, { result: { pad: '\u0130lorem ipsum '.repeat(80000), note: long } });
+  assert.ok(process.cpuUsage(t1).user / 1000 < 100);
+
+  // (5) an owner's word in the shape of an id is still their words: cut
+  assert.equal(of({ error: 'saw password-123456 here' }, { text: 'password-123456' }).error, 'saw [cut] here');
+
+  // (6) the promise checked on the line itself: a run of 6 of the body's characters anywhere it says, after
+  // every cut, and the line keeps only where it was and the rule; here a quote inside the value, raw, which
+  // closes the quoted span early and leaves a short word outside it
+  for (const note of ['ab"hunter2x"cd', 'ab"Zephyr"cd']) {
+    const l = of({ error: `result.note "${note}" does not match ^ok$`, stderr: `x - result.note "${note}" does not match ^ok$` }, { result: { note } });
+    assert.deepEqual([l.error, l.stderr, l.withheld, l.where, l.rule], ["[withheld: matched the owner's words]", undefined, 'matched', 'result.note', 'does not match ^ok$']);
+  }
+  // as the kit says it now (the value in JSON's quotes), the scrub cuts it whole and nothing is withheld
+  const fixed = of({ error: `result.note ${JSON.stringify('ab"hunter2x"cd')} does not match ^ok$` }, { result: { note: 'ab"hunter2x"cd' } });
+  assert.deepEqual([fixed.error, fixed.withheld], ['result.note "[cut]" does not match ^ok$', undefined]);
+  // and with the scrub's run cut taken out, the check on the line still keeps every word out
+  const RUN_CUT = 'if (at) { for (const j of at) hit.fill(1, j, j + FAILURE_RUN); runs.delete(k); }';
+  const noCut = scrubKit((c) => { assert.ok(c.includes(RUN_CUT), 'the run cut, as the scrub has it'); return c.replace(RUN_CUT, 'if (at) runs.delete(k);'); });
+  for (const [error, body] of [[`took ${WORDS} and more`, { text: WORDS }], ['it said: my landlord Abernathy, again', { title: 'my landlord Abernathy wants rent' }], ['no thread q-x secretword-123456 here', { id: 'secretword-123456' }]]) {
+    const l = JSON.parse(noCut.actionFailureLine({ action: 'x', status: 400, error, stderr: error }, JSON.stringify(body)));
+    assert.equal(l.error, "[withheld: matched the owner's words]", error);
+    assert.equal(l.stderr, undefined);
+    assert.doesNotMatch(JSON.stringify(l), /marmalade|7781|Abernathy|landlord|secretword|123456/i);
+  }
+  // a body too big to check (over 64 KB a string, 256 KB in all) keeps nothing of what was said
+  for (const big of [{ text: 'z'.repeat(70 * 1024) }, { a: 'z'.repeat(60 * 1024), b: 'y'.repeat(60 * 1024), c: 'x'.repeat(60 * 1024), d: 'w'.repeat(60 * 1024), e: 'v'.repeat(60 * 1024) }, { id: 'q-20261110-101500123-supervisor', text: 'u'.repeat(300 * 1024) }]) {
+    const l = of({ error: 'refused: zzzzzz', stderr: 'it said yyyyyy' }, big);
+    assert.deepEqual([l.error, l.stderr, l.withheld], ["[withheld: matched the owner's words]", undefined, 'too-big']);
+  }
+  assert.equal(of({ error: 'e' }, { id: 'q-20261110-101500123-supervisor', text: 'u'.repeat(300 * 1024) }).question, 'q-20261110-101500123-supervisor', 'its id still, from its start');
 
   // control, C1 and bidi characters never reach a line
   const esc = of({ error: 'a\u001b[2Jb\u202ec\u0085d' });
@@ -342,6 +405,11 @@ test('a page\'s report is a server line\'s copy only where one really matches, e
   assert.equal(left(P(0, { status: 502, client: c }), S(5, { client: c }), P(6, { client: c })), 2, 'a 502, then the same Send refused by the dashboard');
   assert.equal(left(S(0, { client: c }), P(1, { client: d })), 2, 'another Send');
   assert.equal(left(S(0, { status: 403 }), P(1, {})), 2, 'another status');
+  assert.equal(left(S(0, { client: c }), P(1, { client: c, status: 502 })), 2, 'one Send, another status: the gateway\'s, not this line');
+  assert.equal(left(S(0, { client: c }), P(3600, { client: c, page_at: at(3600) })), 1, 'one Send and status: whenever the clocks say');
+  assert.equal(left(S(0, { question: 'q-20261212-000000000-supervisor' }), P(1, { question: 'q-20261212-000000001-supervisor' })), 2, 'another question');
+  assert.equal(left(S(0, { question: 'q-20261212-000000000-supervisor' }), P(1, { question: 'q-20261212-000000000-supervisor' })), 1, 'the same question');
+  assert.equal(left(S(0, {}), P(1, { id: 'pending-3' })), 1, 'a pending id is the page\'s own');
   assert.equal(left(S(0, { action: 'answer' }), P(1, {})), 2, 'another action');
   assert.equal(left(S(0, {}), P(1, {}), P(2, {})), 2, 'one line is one report\'s');
   assert.equal(left(S(0, {}), P(10, { page_at: at(-3600) })), 2, 'a late report is of when the page saw it, not of when it came');
@@ -393,6 +461,10 @@ test("over HTTP: no 12 characters of the owner's words reach the file, whatever 
   assert.match(a.line.error, /result\.note "\[cut\]" does not match \^/, 'the reason is still there');
   assert.match(a.line.stderr, /result\.note "\[cut\]" does not match \^/);
   assert.equal(a.line.question, Q);
+  // a quote inside the value: the kit quotes it as JSON does, so the scrub cuts it whole
+  a = await answer({ note: 'ab"hunter2x"cd' });
+  assert.match(a.line.error, /result\.note "\[cut\]" does not match \^/);
+  assert.doesNotMatch(JSON.stringify(a.line), /hunter2x/);
   // over several lines, with quotes of its own
   a = await answer({ note: multi });
   assert.match(a.line.error, /result\.note "\[cut\]/);
@@ -405,10 +477,33 @@ test("over HTTP: no 12 characters of the owner's words reach the file, whatever 
   a = await answer({ review_sha256: long });
   assert.ok(a.said.includes(`names page ${long.slice(0, 12)}, not`), a.said);
   assert.match(a.line.error, /names page \[cut\],? not the page asked/);
-  const text = fs.readFileSync(file, 'utf8');
+  const text = (settle(file), fs.readFileSync(file, 'utf8'));
   noRun(text, [long, multi, ...many], 'the file');
   assert.doesNotMatch(text, /landlord|Abernathy|private line|sheep/);
-  assert.equal(lines(file).length, 4);
+  assert.equal(lines(file).length, 5);
+});
+
+test('a refused 4 MB answer holds up no other request: its line is written after the answer, and too big to check, says nothing of it', { timeout: 300000 }, async (t) => {
+  const { start, file } = await dash(t, 'failure-big');
+  const post = await start();
+  const quick = async () => { const t0 = performance.now(); await (await fetch(`${post.B}/api/none`)).arrayBuffer(); return performance.now() - t0; };
+  const base = [];
+  for (let i = 0; i < 15; i++) base.push(await quick());
+  base.sort((x, y) => x - y);
+  const big = JSON.stringify({ id: 'q-20261110-101500123-supervisor', result: { note: 'a private word '.repeat(260000) }, sha256: '0'.repeat(64) });
+  let done = false;
+  const sent = post('review-answer', big).then(async (r) => { await r.arrayBuffer(); return r.status; }).finally(() => { setTimeout(() => { done = true; }, 300); });
+  const during = [];
+  while (!done) during.push(await quick());
+  assert.equal(await sent, 400);
+  const worst = Math.max(...during);
+  // (the request's own reading, parsing and hashing of 4 MB is in this, and a loaded machine stretches it, so the
+  // bound is wide; the line itself is held to under 100 ms of processor time in the scrub's test, and before, the
+  // line alone held the dashboard for about 7 s)
+  assert.ok(worst - base[7] < 1000, `the worst wait beside it, ${Math.round(worst)} ms, against ${Math.round(base[7])} ms alone`);
+  const l = lines(file).at(-1);
+  assert.deepEqual([l.action, l.status, l.error, l.withheld, l.question], ['review-answer', 400, "[withheld: matched the owner's words]", 'too-big', 'q-20261110-101500123-supervisor']);
+  assert.doesNotMatch((settle(file), fs.readFileSync(file, 'utf8')), /private word/);
 });
 
 test('the limits, the computer\'s mark, a secret\'s body, and a log that can\'t be written', { timeout: 300000 }, async (t) => {
@@ -430,7 +525,7 @@ test('the limits, the computer\'s mark, a secret\'s body, and a log that can\'t 
   assert.deepEqual([lines(file).at(-1).source, lines(file).at(-1).by, lines(file).at(-1).action], ['server', 'computer', 'answer'], 'a computer with no person is never the owner');
   await post('answer', { id: Qs, answer: 'yes' }, { ...MARK, ...as('p-alex') });
   assert.equal(lines(file).at(-1).by, 'member', 'with a person it is the person\'s');
-  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /abc123|Laptop|p-alex/);
+  assert.doesNotMatch((settle(file), fs.readFileSync(file, 'utf8')), /abc123|Laptop|p-alex/);
 
   // a secret's body is never read for the log: refused, not JSON, failed by its sink (whose own output may
   // hold the value, changed past what the kit redacts), and cut off
@@ -451,7 +546,7 @@ test('the limits, the computer\'s mark, a secret\'s body, and a log that can\'t 
   await post('secret', JSON.stringify({ id: Qs, values: { KEY: VALUE.repeat(200000) } })).catch(() => null);
   await until(() => last().status === 413, 'the cut-off body\'s line');
   assert.equal(last().action, 'secret');
-  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /hunter2|battery/i, 'no value in the file');
+  assert.doesNotMatch((settle(file), fs.readFileSync(file, 'utf8')), /hunter2|battery/i, 'no value in the file');
 
   // a fresh dashboard's limits: one sender's flood is its own 30, and spends nothing of the 120 in all
   post = await start();
@@ -477,7 +572,7 @@ test('the limits, the computer\'s mark, a secret\'s body, and a log that can\'t 
   fs.mkdirSync(file);
   r = await post('thread-new', bad);
   assert.equal(r.status, 400);
-  assert.equal((await r.json()).error, 'missing or invalid fields');
+  assert.equal((await r.json()).error, 'missing or invalid fields: title');
   assert.equal((await post('action-failure', report)).status, 200);
   r = await post('thread-new', { title: 'Pricing', text: 'Look at the pricing page' });
   assert.equal(r.status, 200, await r.clone().text());
@@ -523,6 +618,11 @@ test('a report that came late is paired with a server line from before --since',
     assert.equal(said.length, 2, said.join('\n'));
     assert.match(said[0], /the page saw a 400; the server's own line \(\S+\) has the reason$/);
     assert.match(said[1], / page owner thread-say 502: 502 from the gateway, no server line$/);
+    // a line that withheld its message says where and what rule, and failures counts them
+    fs.appendFileSync(f, `${JSON.stringify({ ...base, at: at(0.2), source: 'server', status: 400, error: "[withheld: matched the owner's words]", withheld: 'matched', where: 'result.note', rule: 'does not match ^ok$' })}\n`);
+    const more = run('failures', '--since', at(2)).split('\n');
+    assert.match(more.at(-2), /: \[withheld: matched the owner's words\] \(at result\.note, does not match \^ok\$\)$/);
+    assert.match(more.at(-1), /^1 of these withheld their message/);
   } finally { F.done(); }
 });
 

@@ -2269,7 +2269,7 @@ function schemaErrors(schema, value, where) {
     if (!want.includes(got) && !(got === 'integer' && want.includes('number'))) errs.push(`${where} must be ${want.join(' or ')}`);
   }
   if (typeof value === 'string') {
-    if (schema.pattern && !new RegExp(schema.pattern).test(value)) errs.push(`${where} "${value.slice(0, 40)}" does not match ${schema.pattern}`);
+    if (schema.pattern && !new RegExp(schema.pattern).test(value)) errs.push(`${where} ${JSON.stringify(value.slice(0, 40))} does not match ${schema.pattern}`);
     if (schema.minLength !== undefined && value.length < schema.minLength) errs.push(`${where} must be at least ${schema.minLength} characters`);
     if (schema.maxLength !== undefined && value.length > schema.maxLength) errs.push(`${where} must be at most ${schema.maxLength} characters`);
   }
@@ -14947,8 +14947,8 @@ function pickedLabel(v, choice, flag = 'answer --choice') {
   const exact = v.labels.find((l) => l === choice) ?? v.labels.find((l) => l.trim() === c);
   if (exact !== undefined) return exact;
   const near = v.labels.filter((l) => l.trim().toLowerCase() === c.toLowerCase());
-  if (near.length > 1) die(`${flag} "${choice}" could be any of ${near.map((l) => `"${l}"`).join(', ')}, ${v.id}'s choices that differ only by case: spell it exactly`);
-  if (!near.length) die(`${flag} "${choice}" is not one of ${v.id}'s choices (${v.labels.join(', ') || 'it has none'})`);
+  if (near.length > 1) die(`${flag} ${JSON.stringify(String(choice))} could be any of ${near.map((l) => `"${l}"`).join(', ')}, ${v.id}'s choices that differ only by case: spell it exactly`);
+  if (!near.length) die(`${flag} ${JSON.stringify(String(choice))} is not one of ${v.id}'s choices (${v.labels.join(', ') || 'it has none'})`);
   return near[0];
 }
 // The options other than the recommendation (case per detailCase)
@@ -15198,7 +15198,7 @@ function cmdDetail() {
   if (fu && fu === o.ticket) die(`${flag} is the ticket ${id} is about: that is --applied-in ${fu}`);
   { const why = recordWhy(name, flag); if (why) die(why); }
   const pick = flags.pick !== undefined ? detailTyped(v, flagStr('pick')) : pickNow;
-  if (!pick) die(`--pick "${flagStr('pick') ?? ''}" is not one of ${id}'s options (${[o.recommendation, ...o.labels].filter(Boolean).join(', ')})`);
+  if (!pick) die(`--pick ${JSON.stringify(flagStr('pick') ?? '')} is not one of ${id}'s options (${[o.recommendation, ...o.labels].filter(Boolean).join(', ')})`);
   // a ticket begun before the answer builds what it was told: its worker hears the answer first, from the
   // supervisor's own send after the answer (a message the kit wrote by itself, a park ruling, or one from any
   // other session tells nothing)
@@ -23528,8 +23528,8 @@ function acceptReviewResult(v, src, channel) {
     const notPartial = `asked without --allow-partial, so every row is decided`;
     stored.rows = result.rows.map((r, i) => {
       if (!isObj(r)) die(`result.rows[${i}] is not an object`);
-      if (!byId.has(r.id)) die(`result.rows[${i}]: "${r.id}" is not a row of ${rv.data.path}`);
-      if (seen.has(r.id)) die(`result.rows[${i}]: "${r.id}" is answered twice`);
+      if (!byId.has(r.id)) die(`result.rows[${i}]: ${JSON.stringify(String(r.id))} is not a row of ${rv.data.path}`);
+      if (seen.has(r.id)) die(`result.rows[${i}]: ${JSON.stringify(String(r.id))} is answered twice`);
       seen.add(r.id);
       if (typeof r.decided !== 'boolean') die(`result.rows[${i}] (${r.id}): decided is true or false`);
       const { kept: _claimed, ...row } = r;
@@ -34615,8 +34615,26 @@ const hubFailuresFile = () => path.join(os.homedir(), '.devteam', `hub-${HUB_POR
 // the owner's words in a body, by key: for the size bucket, and for the short ones cut out whole
 const FAILURE_WORDS = ['text', 'answer', 'choice', 'notes', 'note', 'reason', 'rule', 'outcome', 'title', 'subject', 'result', 'value'];
 const FAILURE_RUN = 12;
-// an id the kit or the page makes (t-20261110-101500123-owner, c-<hex>, kit-12, pending-1): anything else is not kept
-const failureId = (v) => (typeof v === 'string' && /^(?:[a-z]{1,3}-\d{8}-\d{4,9}(?:-[a-z0-9]{1,12}){0,3}|c-[0-9a-f]{16,32}|pending-\d{1,6}|[a-z][a-z0-9]{0,9}-\d{1,6})$/.test(v) ? v : undefined);
+// an id the kit or the page makes, in its exact shape: q-, t-, u-, d-, a-, o- or m- with a real day and time and
+// its writer (a role, or a ticket this project has), g- (a goal), ot- (a thread with the operator), c-<hex> (a
+// Send), pending-1. Anything else is not kept.
+const FAILURE_ROLES = ['owner', 'supervisor', 'responder', 'operator'];
+const failureWhen = (d, t) => {
+  const at = Date.parse(`${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}T${t.slice(0, 2)}:${t.slice(2, 4)}:${t.slice(4, 6)}.${t.slice(6)}Z`);
+  return Number.isFinite(at) && new Date(at).toISOString().replace(/[-:.TZ]/g, '') === `${d}${t}` && d >= '20200101' && d <= '20991231';
+};
+function failureWriter(w) {
+  if (FAILURE_ROLES.includes(w)) return true;
+  try { return logGet(w)?.type === 'ticket'; } catch { return false; }
+}
+function failureId(v) {
+  if (typeof v !== 'string' || v.length > 120) return undefined;
+  if (/^c-[0-9a-f]{16,32}$/.test(v) || /^pending-\d{1,6}$/.test(v)) return v;
+  let m = /^[qtudaom]-(\d{8})-(\d{9})-([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(v);
+  if (m) return failureWhen(m[1], m[2]) && failureWriter(m[3]) ? v : undefined;
+  m = /^(?:g-(\d{8})-(\d{9})|ot-(\d{8})-(\d{9})-[0-9a-f]{6})$/.exec(v);
+  return m && failureWhen(m[1] ?? m[3], m[2] ?? m[4]) ? v : undefined;
+}
 const failureClean = (s) => String(s ?? '').replace(UNSAFE_TEXT_ALL, ' ');
 function failureIds(b) {
   if (!isObj(b)) return {};
@@ -34632,13 +34650,13 @@ function failureIds(b) {
   return o;
 }
 // every string in a value, however deep (no recursion: a body can nest thousands deep), and every key of its
-// objects that is no plain field name; but no id of the kit's, which a message may name
+// objects that is no plain field name; whatever its shape
 function failureStrings(v) {
   const acc = [];
   const todo = [v];
   while (todo.length) {
     const x = todo.pop();
-    if (typeof x === 'string') { if (x.trim() && !failureId(x)) acc.push(x); } else if (Array.isArray(x)) { for (const y of x) todo.push(y); } else if (isObj(x)) for (const [k, y] of Object.entries(x)) { if (!/^[A-Za-z_][\w-]{0,39}$/.test(k)) acc.push(k); todo.push(y); }
+    if (typeof x === 'string') { if (x.trim()) acc.push(x); } else if (Array.isArray(x)) { for (const y of x) todo.push(y); } else if (isObj(x)) for (const [k, y] of Object.entries(x)) { if (!/^[A-Za-z_][\w-]{0,39}$/.test(k)) acc.push(k); todo.push(y); }
   }
   return acc;
 }
@@ -34652,7 +34670,7 @@ const failureFold = (s) => failureClean(String(s ?? '')
   .replace(/\\+[nrtbfv]/g, ' ').replace(/\\+(["'`/\\])/g, '$1'))
   .normalize('NFC').replace(/\s+/g, ' ');
 // upper and lower case alike, one unit for one unit, so positions hold
-const failureLower = (s) => { const l = s.toLowerCase(); return l.length === s.length ? l : [...Array(s.length).keys()].map((i) => { const c = s[i].toLowerCase(); return c.length === 1 ? c : s[i]; }).join(''); };
+const failureLower = (s) => { const l = s.toLowerCase(); return l.length === s.length ? l : s.replace(/[A-Z]+/g, (x) => x.toLowerCase()).replace(/[^\x00-\x7f]/g, (c) => { const x = c.toLowerCase(); return x.length === 1 ? x : c; }); };
 // Whatever s quotes, cut: "…", '…', `…`, “…”, „…“, ‘…’, «…», ‹…›. An apostrophe inside a word (wasn't, the
 // box's) opens nothing. A quote that never closes is cut to the end, where the value was cut off.
 function failureUnquote(s) {
@@ -34672,6 +34690,7 @@ function failureUnquote(s) {
 }
 // The kit's own words in s, and none of the input's: words (every string of the body), short (the owner's
 // own, cut whole when under FAILURE_RUN), names (file names). Then its last max bytes, SCRUB_RULES, and paths.
+const FAILURE_ID_TOKENS = /(?<![\w-])(?:[a-z]{1,2}-\d{8}-\d{9}(?:-[a-z0-9]+)*|c-[0-9a-f]{16,32}|pending-\d{1,6})(?![\w-])/g;
 function failureScrub(s, { words = [], short = [], names = [] } = {}, max = 2000) {
   let t = failureFold(failureUnquote(String(s ?? '').slice(-65536)));
   const ext = (n) => `[file${fileExt(n) ? ` ${fileExt(n)}` : ''}]`;
@@ -34701,6 +34720,8 @@ function failureScrub(s, { words = [], short = [], names = [] } = {}, max = 2000
     if (wordAt(i - 1) && wordAt(i)) continue;
     for (let n = FAILURE_RUN - 1; n >= 3; n--) if (i + n <= low.length && !(wordAt(i + n - 1) && wordAt(i + n)) && shorts.has(low.slice(i, i + n))) { hit.fill(1, i, i + n); break; }
   }
+  // the kit's own ids stay (failureId: exact shapes only), whatever the body holds
+  for (const m of t.matchAll(FAILURE_ID_TOKENS)) if (failureId(m[0])) hit.fill(0, m.index, m.index + m[0].length);
   // a run that stops inside a word takes the rest of it
   for (let i = 1; i < hit.length; i++) if (!hit[i] && hit[i - 1] && wordAt(i - 1) && wordAt(i)) hit[i] = 1;
   for (let i = hit.length - 2; i >= 0; i--) if (!hit[i] && hit[i + 1] && wordAt(i + 1) && wordAt(i)) hit[i] = 1;
@@ -34713,29 +34734,110 @@ function failureScrub(s, { words = [], short = [], names = [] } = {}, max = 2000
   for (const [re, to] of SCRUB_RULES) t = t.replace(re, to);
   return t.replace(/(?<![\w.:-])(?:~|\.{1,2})?(?:\/[^\s/'"`<>()[\]{}]+)+\/([^\s/'"`<>()[\]{}]+)/g, (_, base) => ext(base));
 }
+// The promise checked on the line itself, after every cut: no run of FAILURE_CHECK characters of any string the
+// request held (folded as the scrub folds them) is anywhere in what the line says. The kit's own ids are no
+// owner's words, nor are the kit's own (failureKitWord), and a run with no letter or digit says nothing.
+const FAILURE_CHECK = 6;
+const FAILURE_WITHHELD = "[withheld: matched the owner's words]";
+// A word the kit's own scripts use is no sign of a leak: a shared run made only of such whole words ("owner",
+// "thread") says nothing, while one with a digit, or a part of any word the kit never uses (a name, "hunter2x"),
+// is a run. The scripts beside this one are read once, without holding anything up (failureVocabLoad, before
+// the first line is written), and each word looked up once; until they are read, no word is the kit's.
+let failureVocab = null;
+let failureVocabLoading = null;
+const failureVocabLoad = () => (failureVocabLoading ??= (async () => {
+  let text = '';
+  try { text = (await Promise.all((await fs.promises.readdir(here)).filter((f) => /\.m?js$/.test(f)).map((f) => fs.promises.readFile(path.join(here, f), 'utf8')))).join('\n').toLowerCase(); } catch {}
+  failureVocab = { text, seen: new Map() };
+})());
+const failureKitWord = (w) => {
+  if (!failureVocab?.text) return false;
+  if (!failureVocab.seen.has(w)) {
+    const T = failureVocab.text;
+    const letter = (c) => c !== undefined && /\p{L}/u.test(c);
+    let found = false;
+    for (let at = T.indexOf(w); at >= 0 && !found; at = T.indexOf(w, at + 1)) found = !letter(T[at - 1]) && !letter(T[at + w.length]);
+    failureVocab.seen.set(w, found);
+  }
+  return failureVocab.seen.get(w);
+};
+function failureLeaks(texts, words) {
+  // each run of the line, with where it is
+  const seen = new Map();
+  for (const x of texts) {
+    if (typeof x !== 'string') continue;
+    const f = failureLower(failureFold(x)).replace(FAILURE_ID_TOKENS, (m) => (failureId(m) ? ' '.repeat(m.length) : m));
+    for (let i = 0; i + FAILURE_CHECK <= f.length; i++) { const k = f.slice(i, i + FAILURE_CHECK); if (!seen.has(k)) seen.set(k, []); seen.get(k).push([f, i]); }
+  }
+  if (!seen.size) return false;
+  const letter = (c) => c !== undefined && /\p{L}/u.test(c);
+  // the whole words a run touches where the line says it, each one the kit's own: no sign
+  const kitOnly = ([f, i]) => {
+    let a = i;
+    while (letter(f[a - 1]) && letter(f[a])) a--;
+    let b = i + FAILURE_CHECK;
+    while (letter(f[b - 1]) && letter(f[b])) b++;
+    return (f.slice(a, b).match(/\p{L}+/gu) ?? []).every((t) => t.length > 1 && failureKitWord(t));
+  };
+  for (const w of words) {
+    if (failureId(w)) continue;
+    const f = failureLower(failureFold(w));
+    for (let i = 0; i + FAILURE_CHECK <= f.length; i++) {
+      const k = f.slice(i, i + FAILURE_CHECK);
+      const at = seen.get(k);
+      if (!at || !/[\p{L}\p{N}]/u.test(k)) continue;
+      if (/\p{N}/u.test(k) || !at.every(kitOnly)) return true;
+    }
+  }
+  return false;
+}
+// the words looked for: at most 64 KB a string and 256 KB in all; past that the line says nothing of what was
+// said (FAILURE_WITHHELD), since it can't be checked
+const FAILURE_STRING_MAX = 64 * 1024;
+const FAILURE_WORDS_MAX = 256 * 1024;
 function actionFailureLine(o, raw = null) {
   let b = null;
-  if (typeof raw === 'string' && raw) { try { b = JSON.parse(raw); } catch {} }
-  const words = b !== null ? failureStrings(b) : typeof raw === 'string' ? [raw] : [];
+  let over = typeof raw === 'string' && raw.length > FAILURE_WORDS_MAX;
+  if (typeof raw === 'string' && raw && !over) { try { b = JSON.parse(raw); } catch {} }
+  const words = over ? [] : b !== null ? failureStrings(b) : typeof raw === 'string' && raw ? [raw] : [];
   const own = isObj(b) ? FAILURE_WORDS.flatMap((k) => failureStrings(b[k])) : [];
   const files = isObj(b) && Array.isArray(b.files) ? b.files : [];
   const names = [...files.flatMap((f) => (isObj(f) ? [f.name, f.path] : [f])), ...(o.scrub ?? [])].filter((x) => typeof x === 'string' && x).flatMap((n) => [n, safeUploadName(n)]);
+  let total = 0;
+  for (const w of [...words, ...names]) { total += w.length; if (w.length > FAILURE_STRING_MAX) over = true; }
+  if (total > FAILURE_WORDS_MAX) over = true;
   const cut = { words, short: own, names };
   const said = own.join('\n');
+  // a body too big to read for its words still gives its id, from its first 4 KB
+  const head = over && typeof raw === 'string' ? /"id"\s*:\s*"([^"\\]{1,120})"/.exec(raw.slice(0, 4096))?.[1] : undefined;
   const rec = {
     at: nowIso(), source: o.source ?? 'server', by: o.by ?? 'local', ...(o.byId ? { by_id: o.byId } : {}), port: o.port ?? null, repo: o.repo ?? null,
     action: failureClean(o.action ?? '?').slice(0, 60),
-    ...failureIds(b), ...(o.ids ?? {}),
+    ...failureIds(over ? { id: head } : b), ...(o.ids ?? {}),
     status: Number.isInteger(o.status) ? o.status : null,
-    error: o.error === null ? null : failureScrub(o.error, cut),
+    error: o.error === null || o.error === undefined ? null : over ? FAILURE_WITHHELD : failureScrub(o.error, cut),
     ...(failureId(o.cause) ? { cause: o.cause } : {}),
-    ...(o.stderr ? { stderr: failureScrub(o.stderr, cut) } : {}),
-    ...(said ? { words_size: wordsSize(Buffer.byteLength(said)) } : {}),
+    ...(o.stderr && !over ? { stderr: failureScrub(o.stderr, cut) } : {}),
+    ...(said ? { words_size: wordsSize(Buffer.byteLength(said)) } : over ? { words_size: wordsSize(Buffer.byteLength(raw ?? '')) } : {}),
     ...(isObj(b) && Array.isArray(b.files) ? { files: files.length } : Number.isInteger(o.files) ? { files: o.files } : {}),
     ...(o.fileType ? { file_type: o.fileType } : {}),
     ...(o.pageAt ? { page_at: o.pageAt } : {}),
     ...(Number.isInteger(o.bodyBytes) ? { body_bytes: o.bodyBytes } : {}),
   };
+  if (typeof o.field === 'string' && (FAILURE_KEYS.has(o.field) || o.field === 'other')) rec.field = o.field;
+  if (/^missing or invalid fields\b/.test(String(o.error ?? '')) && b !== null && !over) rec.shape = failureShape(b);
+  if (over && rec.error !== null) rec.withheld = 'too-big';
+  else if (failureLeaks([rec.error, rec.stderr], [...words, ...names])) {
+    // what is kept: where it was (a leading field path) and the rule it broke, each only if it too is clean
+    const e = String(rec.error ?? '');
+    const where = /^([A-Za-z_][\w.[\]-]{0,80})\s/.exec(e)?.[1];
+    const rule = / ((?:does not match|must be|is not one of|is none of|must match) [^"'`]{0,120})$/.exec(e)?.[1];
+    rec.error = FAILURE_WITHHELD;
+    delete rec.stderr;
+    rec.withheld = 'matched';
+    if (where && !failureLeaks([where], [...words, ...names])) rec.where = where;
+    if (rule && !failureLeaks([rule], [...words, ...names])) rec.rule = rule;
+  }
   return `${JSON.stringify(rec)}\n`;
 }
 // Who sent a request, for a line: a member by a hash of their id, else a computer by a hash of its
@@ -34748,7 +34850,8 @@ function failureBy(req) {
   if (p && !p.bad) return { by: 'member', byId: sha256(String(p.id)).slice(0, 12) };
   if (p?.bad) return { by: 'member', byId: 'unreadable' };
   if (g) return { by: 'computer', byId: g.bad ? 'unreadable' : sha256(String(g.id)).slice(0, 12) };
-  return { by: threadsNeedGateway() ? 'owner' : 'local' };
+  const browser = !!(req?.headers?.origin || req?.headers?.['sec-fetch-site']);
+  return { by: threadsNeedGateway() && browser ? 'owner' : 'local', ...(browser ? {} : { bare: true }) };
 }
 // the limits a minute, per sender and in all, by file: server lines with a 400 or 403, and a page's reports
 const FAILURE_SENDER_RATE = 30;
@@ -34763,12 +34866,15 @@ function failureRateOk(key, max, now = Date.now()) {
   return ok;
 }
 // the sender's own limit first, so one past it spends nothing of everyone's
-const failureSender = (req) => failureBy(req).byId ?? req?.socket?.remoteAddress ?? '?';
+const failureSender = (req) => { const b = failureBy(req); return b.byId ?? `${b.bare ? 'bare:' : ''}${req?.socket?.remoteAddress ?? '?'}`; };
 const failureAllowed = (key, req) => failureRateOk(`${key}|from|${failureSender(req)}`, FAILURE_SENDER_RATE) && failureRateOk(`${key}|all`, FAILURE_ALL_RATE);
 // o.req: the request, for by and the limits
 function appendActionFailure(file, o, raw = null) {
+  setImmediate(() => { failureVocabLoad().then(() => appendActionFailureNow(file, o, raw), () => appendActionFailureNow(file, o, raw)); });
+}
+function appendActionFailureNow(file, o, raw = null) {
   try {
-    const by = o.req ? failureBy(o.req) : {};
+    const { bare, ...by } = o.req ? failureBy(o.req) : {};
     if (o.source !== 'page' && [400, 403].includes(o.status) && !failureAllowed(file, o.req)) return;
     const line = actionFailureLine({ ...by, ...o }, raw);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -34787,6 +34893,40 @@ const sentError = (payload) => { try { const j = JSON.parse(String(payload)); if
 const PAGE_FAILURE_KEYS = new Set(['action', 'message', 'cause', 'status', 'id', 'thread', 'question', 'goal', 'client', 'files', 'at']);
 const FAILURE_PAGE_SAID = ['no answer from the server', 'not sent: the thread it was for was never started', 'the upload was cut off', 'the page failed before sending'];
 const FAILURE_PAGE_OTHER = 'a failure the page gave no known reason for';
+// A body a check refused, described without a value: each top-level key the kit knows (any other is "other"),
+// its JSON type and size; and the field the check refused, found by trying the action again with that field
+// left out or set to a plain value of the kit's own (FAILURE_SAMPLES): the first that makes it pass
+const FAILURE_KEYS = new Set(['id', 'ids', 'text', 'title', 'subject', 'frame', 'files', 'client', 'shown', 'answering', 'spot', 'outcome', 'at', 'answer', 'choice', 'decline', 'notes', 'reason', 'note', 'kind', 'mode', 'op', 'autonomy', 'scope', 'slug', 'name', 'value', 'key', 'result', 'sha256', 'state', 'saved_at', 'grant', 'from_sources', 'values', 'digest', 'option', 'escape', 'link', 'message', 'status', 'cause', 'question', 'goal', 'thread']);
+const FAILURE_SAMPLES = { id: ['t-20260101-000000000-owner', 'q-20260101-000000000-supervisor', 'g-20260101-000000000', 'ot-20260101-000000000-abcdef'], text: ['x'], title: ['x'], answer: ['x'], notes: ['x'], reason: ['x'], note: ['x'], outcome: ['x'], files: [[]], client: [`c-${'0'.repeat(32)}`], choice: [null] };
+function failureShape(b) {
+  if (!isObj(b)) return { body: Array.isArray(b) ? 'array' : b === null ? 'null' : typeof b };
+  const o = {};
+  let other = 0;
+  for (const [k, v] of Object.entries(b)) {
+    if (!FAILURE_KEYS.has(k)) { other++; continue; }
+    const type = Array.isArray(v) ? `array of ${v.length}` : v === null ? 'null' : typeof v;
+    let n = 0;
+    try { n = Buffer.byteLength(JSON.stringify(v) ?? ''); } catch {}
+    o[k] = `${type} ${wordsSize(n)}`;
+  }
+  if (other) o.other = `${other} key${other === 1 ? '' : 's'}`;
+  return o;
+}
+function failureField(act, b) {
+  if (!isObj(b) || typeof act !== 'function') return null;
+  const ok = (x) => { try { const a = act(x); return Array.isArray(a) && a.every((y) => typeof y === 'string' && !y.includes('\0')); } catch { return false; } };
+  for (const k of Object.keys(b)) { const c = { ...b }; delete c[k]; if (ok(c)) return FAILURE_KEYS.has(k) ? k : 'other'; }
+  for (const [k, vs] of Object.entries(FAILURE_SAMPLES)) for (const v of vs) if (ok({ ...b, [k]: v })) return k;
+  return null;
+}
+const refusedFields = (field) => (field ? `missing or invalid fields: ${field}` : 'missing or invalid fields');
+// the actions a page may report: the dashboard's and the hub's, by name; any other is kept as 'other'
+const FAILURE_ROUTES = ['secret', 'review-draft', 'review-answer', 'pane-answer', 'owner-setting', 'fleet-check', 'upload'];
+function failureAction(a) {
+  if (FAILURE_ROUTES.includes(a)) return true;
+  try { if (Object.hasOwn(HUB_ACTIONS, a)) return true; } catch {}
+  try { return Object.hasOwn(dashboardActions().ACTIONS, a); } catch { return false; }
+}
 function pageFailure(b) {
   if (!isObj(b) || Object.keys(b).some((k) => !PAGE_FAILURE_KEYS.has(k))) return null;
   if (typeof b.action !== 'string' || !/^[a-z][a-z0-9-]{0,39}$/.test(b.action)) return null;
@@ -34798,7 +34938,7 @@ function pageFailure(b) {
   const ids = {};
   for (const k of ['id', 'thread', 'question', 'goal', 'client']) if (failureId(b[k])) ids[k] = b[k];
   const error = given(b.status) ? null : FAILURE_PAGE_SAID.includes(b.message) ? b.message : FAILURE_PAGE_OTHER;
-  return { action: b.action, error, cause: failureId(b.cause) ?? null, status: b.status ?? null, ids, files: b.files ?? undefined, pageAt: b.at ?? undefined };
+  return { action: failureAction(b.action) ? b.action : 'other', error, cause: failureId(b.cause) ?? null, status: b.status ?? null, ids, files: b.files ?? undefined, pageAt: b.at ?? undefined };
 }
 const pageFailureRateOk = (file, req) => failureAllowed(`${file}|page`, req);
 // The lines of a failures file (and its .1), oldest first, those at or after since (ms). Read from the
@@ -34857,13 +34997,17 @@ function cmdFailures() {
   for (const r of rows) {
     const ids = ['thread', 'question', 'goal', 'id', 'client'].filter((k) => r[k] && !(k === 'id' && [r.thread, r.question, r.goal].includes(r.id))).map((k) => `${k}=${one(r[k])}`).join(' ');
     const said = r.error ? one(r.error) : pairs.has(r) ? `the page saw a ${r.status}; the server's own line (${one(pairs.get(r).at)}) has the reason` : `${r.status}${r.by === 'local' ? '' : ' from the gateway'}, no server line`;
-    out(`${one(r.at)} ${one(r.source)} ${one(r.by ?? '?')}${r.by_id ? `:${one(r.by_id)}` : ''} ${one(r.action)} ${Number.isInteger(r.status) ? r.status : '-'}${ids ? ` ${ids}` : ''}: ${said}${r.cause ? ` (after ${one(r.cause)}${reasonOf(r.cause)})` : ''}${r.stderr && one(r.stderr) !== one(r.error) ? ` | stderr: ${one(r.stderr).slice(-300)}` : ''}`);
+    out(`${one(r.at)} ${one(r.source)} ${one(r.by ?? '?')}${r.by_id ? `:${one(r.by_id)}` : ''} ${one(r.action)} ${Number.isInteger(r.status) ? r.status : '-'}${ids ? ` ${ids}` : ''}: ${said}${r.where || r.rule ? ` (${[r.where && `at ${one(r.where)}`, r.rule && one(r.rule)].filter(Boolean).join(', ')})` : ''}${r.cause ? ` (after ${one(r.cause)}${reasonOf(r.cause)})` : ''}${r.stderr && one(r.stderr) !== one(r.error) ? ` | stderr: ${one(r.stderr).slice(-300)}` : ''}`);
   }
+  // a line whose message matched the owner's words keeps none of it: say how many, so a run of them is seen
+  const held = rows.filter((r) => r.withheld).length;
+  if (held) out(`${held} of these withheld their message (it matched the owner's words, or the request was too big to check): the action, status, ids and any field and rule above are what is known`);
 }
 // Which server line each page report is a copy of (page line → server line), each server line at most once:
 // the same Send id and status; a Send id whose answer the page never got; else, where either has no Send id, the
-// same action and status, or a body cut off (413), which a page sees as no answer. All within five minutes of when
-// the page saw it (page_at: a report can come late). A report left over is a failure no server has: a 502 or a
+// same action and status, and the same question, goal and id where the report has one, or a body cut off (413),
+// which a page sees as no answer. All but the first within five minutes of when the page saw it (page_at: a report
+// can come late; one Send's id and status match whenever the clocks say). A report left over is a failure no server has: a 502 or a
 // 401 the gateway answered, an upload it refused, a request that never arrived.
 function failurePairs(rows) {
   const pairs = new Map();
@@ -34871,13 +35015,16 @@ function failurePairs(rows) {
   const served = rows.filter((r) => r.source !== 'page');
   const near = (s, p) => Math.abs(Date.parse(s.at) - Date.parse(p.page_at ?? p.at)) < 5 * 60000;
   const none = (p) => !Number.isInteger(p.status);
-  for (const same of [
-    (s, p) => p.client && s.client === p.client && s.status === p.status,
-    (s, p) => p.client && s.client === p.client && none(p),
-    (s, p) => !(p.client && s.client) && s.action === p.action && (none(p) ? s.status === 413 : s.status === p.status),
+  // the same thing asked about: each of question, goal and id the report has (a pending- id is the page's own)
+  const about = (s, p) => ['question', 'goal', 'id'].every((k) => !p[k] || /^pending-/.test(p[k]) || s[k] === p[k]);
+  for (const [same, anyTime] of [
+    // one Send, by its id: whenever the clocks say
+    [(s, p) => p.client && s.client === p.client && s.status === p.status, true],
+    [(s, p) => p.client && s.client === p.client && none(p), false],
+    [(s, p) => !(p.client && s.client) && s.action === p.action && about(s, p) && (none(p) ? s.status === 413 : s.status === p.status), false],
   ]) for (const p of rows) {
     if (p.source !== 'page' || pairs.has(p)) continue;
-    const s = served.find((x) => !taken.has(x) && same(x, p) && near(x, p));
+    const s = served.find((x) => !taken.has(x) && same(x, p) && (anyTime || near(x, p)));
     if (s) { pairs.set(p, s); taken.add(s); }
   }
   return pairs;
@@ -36040,7 +36187,7 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
     const failed = { raw: null, stderr: null, size: 0, ran: false };
     const action = String(req.url).split('?')[0].slice(10);
     const send = (status, type, payload) => {
-      if (status >= 400 && !report) appendActionFailure(hubFailuresFile(), { req, port: HUB_PORT, repo: null, action, status, error: sentError(payload), stderr: failed.stderr, bodyBytes: failed.size || undefined }, failed.raw);
+      if (status >= 400 && !report) appendActionFailure(hubFailuresFile(), { req, port: HUB_PORT, repo: null, action, status, error: sentError(payload), field: failed.field, stderr: failed.stderr, bodyBytes: failed.size || undefined }, failed.raw);
       return send0(status, type, payload);
     };
     const refuse = (error) => send(403, 'application/json', JSON.stringify({ error }));
@@ -36091,7 +36238,7 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
       // the owner's message too long for a turn: what to cut, in their terms (the dashboard's ACTION_LONG)
       const long = !args && isObj(parsed) && typeof parsed.text === 'string' ? hubTurnTooLong(parsed.text) : null;
       if (long) return send(400, 'application/json', JSON.stringify({ error: long }));
-      if (!args) return send(400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
+      if (!args) { failed.field = failureField(act, parsed); return send(400, 'application/json', JSON.stringify({ error: refusedFields(failed.field) })); }
       // Start writes no line, and the operator's tmux session it opens must carry no person
       const env = personEnv(ownerEnv, args[1] === 'start' ? null : person);
       failed.ran = true;
@@ -36125,6 +36272,7 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
   const handle = { close() { stopped = true; clearTimeout(again); clearInterval(threadsTick); threadsWatch.close(); recorder.stop(); health.stop(); presence.closeAll(1001); current?.close(); current?.closeIdleConnections?.(); current = null; } };
   const tryListen = () => {
     if (stopped) return;
+    failureVocabLoad(); // the kit's words, for a refused action's line, read now and off the request path
     const hub = trackRequests(http.createServer(async (req, res) => {
       // as a dashboard's: five minutes for a body, for all but an upload (UPLOAD_REQUEST_MS, and its stall timer)
       const bodyTimer = setTimeout(() => { if (!req.complete) req.destroy(); }, bodyMs);
@@ -43799,7 +43947,7 @@ const IMAGE_RUNS = {
     // machine status, tell, alert, pane-state, health
     'PANE_DIALOG', 'PANE_LIMIT_LINE', 'plainText', 'paneState', 'machineUsage', 'machineHealth', 'machineSpeaker', 'machineAlert', 'TELL_ENTER_TRIES', 'enterLanded', 'TELL_PREFIX', 'machineTell',
     // the failed owner actions the hub keeps and machine status counts (failed-sends=)
-    'ACTION_FAILURES_MAX', 'hubFailuresFile', 'FAILURE_WORDS', 'FAILURE_RUN', 'failureId', 'failureClean', 'failureIds', 'failureStrings', 'wordsSize', 'fileExt', 'failureFold', 'failureLower', 'failureUnquote', 'failureScrub', 'actionFailureLine', 'failureBy', 'FAILURE_SENDER_RATE', 'FAILURE_ALL_RATE', 'failureTimes', 'failureRateOk', 'failureSender', 'failureAllowed', 'appendActionFailure', 'ACTION_UNSURE', 'sentError', 'PAGE_FAILURE_KEYS', 'FAILURE_PAGE_SAID', 'FAILURE_PAGE_OTHER', 'pageFailure', 'pageFailureRateOk', 'readActionFailures', 'failurePairs', 'failedSendsCount',
+    'ACTION_FAILURES_MAX', 'hubFailuresFile', 'FAILURE_WORDS', 'FAILURE_RUN', 'FAILURE_ROLES', 'failureWhen', 'failureWriter', 'failureId', 'failureClean', 'failureIds', 'failureStrings', 'wordsSize', 'fileExt', 'failureFold', 'failureLower', 'failureUnquote', 'FAILURE_ID_TOKENS', 'failureScrub', 'FAILURE_CHECK', 'FAILURE_WITHHELD', 'failureVocab', 'failureVocabLoading', 'failureVocabLoad', 'failureKitWord', 'failureLeaks', 'FAILURE_STRING_MAX', 'FAILURE_WORDS_MAX', 'actionFailureLine', 'failureBy', 'FAILURE_SENDER_RATE', 'FAILURE_ALL_RATE', 'failureTimes', 'failureRateOk', 'failureSender', 'failureAllowed', 'appendActionFailure', 'appendActionFailureNow', 'ACTION_UNSURE', 'sentError', 'PAGE_FAILURE_KEYS', 'FAILURE_PAGE_SAID', 'FAILURE_PAGE_OTHER', 'FAILURE_KEYS', 'FAILURE_SAMPLES', 'failureShape', 'failureField', 'refusedFields', 'FAILURE_ROUTES', 'failureAction', 'pageFailure', 'pageFailureRateOk', 'readActionFailures', 'failurePairs', 'failedSendsCount',
     'notedIn', 'openQuestionsOf', 'machineQuestions', 'utcDay', 'lastReview', 'harvestOf', 'machineKnowledge', 'vParts', 'versionBefore', 'portAnswers', 'hubLine', 'boxStatusLine',
     'box-memory', 'box-health-contract', 'box-health-sampler', 'box-health-processes', 'box-health-disk', 'box-health-state', 'box-health-pool', 'box-health-claude', 'box-health-park', 'box-health-room', 'machineLine', 'statusLastFile', 'partlyHeld', 'SUPERVISOR_IDLE_MS', 'supervisorIdleMinutes', 'OPERATOR_PR_MARK', 'OPERATOR_PR_WAIT_MS', 'operatorPrsLine', 'machineStatus',
     // operator threads
@@ -46308,7 +46456,7 @@ async function dashRoutesOwner(D, req, res, q) {
   // Once a secret's command has run, not even what it said is kept: a sink's output may hold the value.
   const failed = { raw: null, stderr: null, size: 0, ran: false };
   const send = (r, status, type, payload) => {
-    if (status >= 400 && !isReport) appendActionFailure(actionFailuresFile(), { req, port: D.port, repo: path.basename(mainRoot), action: name, status, error: isSecret && failed.ran ? 'the secret was not posted, or only in part (what the command said is not kept)' : sentError(payload), stderr: failed.stderr, bodyBytes: failed.size || undefined }, isSecret ? null : failed.raw);
+    if (status >= 400 && !isReport) appendActionFailure(actionFailuresFile(), { req, port: D.port, repo: path.basename(mainRoot), action: name, status, error: isSecret && failed.ran ? 'the secret was not posted, or only in part (what the command said is not kept)' : sentError(payload), field: failed.field, stderr: failed.stderr, bodyBytes: failed.size || undefined }, isSecret ? null : failed.raw);
     return D.send(r, status, type, payload);
   };
   // an owner action, answered however it ends: the kept /api/data build is stale from its answer's
@@ -46512,7 +46660,7 @@ async function dashRoutesOwner(D, req, res, q) {
     let args;
     try { args = action(parsed); } catch { return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' })); }
     if (args && args.some((a) => typeof a !== 'string' || a.includes('\0'))) args = null;
-    if (!args) return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
+    if (!args) { failed.field = failureField(action, parsed); return send(res, 400, 'application/json', JSON.stringify({ error: refusedFields(failed.field) })); }
     const person = personOr400();
     if (person === false) return;
     // the owner's words on the child's stdin (--words-stdin), whatever their length
@@ -47279,6 +47427,7 @@ async function cmdDashboard() {
   const workingWatch = presenceChanged(path.dirname(THREAD_WORKING_FILE), () => presence.changed(), { file: path.basename(THREAD_WORKING_FILE) });
   every(workingWatch.tick, 1000);
   const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, publishRead, supervisorPane, supervisorAsks, sessionPrompts, threadSessions, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, canvas, canvasPost, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
+  failureVocabLoad(); // the kit's words, for a failed action's line, read now and off the request path
   // A throw out of any route is that request's failure (dashRequestFailed), never the dashboard's
   // stop: a rejection out of this async handler would reach processLog, which exits.
   const server = http.createServer(async (req, res) => {

@@ -339,6 +339,8 @@ test('hub box files: the paperclip, a drop and a pasted image become pills, uplo
     const rep = await P.p.ev(`window.__reports.filter((x) => x.action === 'thread-new').at(-1)`);
     assert.deepEqual({ ...rep, at: 0, client: 0, id: 0 }, { action: 'thread-new', status: 400, files: 1, at: 0, client: 0, id: 0 });
     assert.match(`${rep.client} ${rep.id}`, /^c-[0-9a-f]{32} pending-\d+$/);
+    // the send carried that id to the hub too, so the hub's own line and the report pair on it
+    assert.equal((await P.posts()).filter((x) => x.action === 'thread-new').at(-1).body.client, rep.client);
     assert.doesNotMatch(JSON.stringify(await P.p.ev('window.__reports')), /try this|kept\.txt|refused for the test/);
     assert.deepEqual((await pills()).map(([n]) => n), ['kept.txt'], 'the pill back');
     await clearPills();
