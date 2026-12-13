@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PORTS, bareProject, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
-import { soonIn } from './lib/dashboard-page.mjs';
+import { FRAMES, soonIn } from './lib/dashboard-page.mjs';
 
 const INDEX = fileURLToPath(new URL('../docs/devteam/dashboard/index.html', import.meta.url));
 const src = () => fs.readFileSync(INDEX, 'utf8');
@@ -26,7 +26,9 @@ const RF = `(() => {
   const si = window.setInterval;
   window.setInterval = function (f, ms, ...a) { return f && f.name === 'load' && ms === 10000 ? 0 : si.call(this, f, ms, ...a); };
   const f0 = window.fetch;
-  const S = window.__rf = { refuse: {}, ok: {}, check: null, hold: null, noSettings: false, posts: [] };
+  const S = window.__rf = { refuse: {}, ok: {}, check: null, hold: null, noSettings: false, posts: [], land: {} };
+  // an answer whose path starts with a key of S.land waits there until LAND lets it go
+  const landing = async (url, r) => { const k = Object.keys(S.land).find((x) => url.startsWith(x)); if (k) await new Promise((go) => S.land[k].push(go)); return r; };
   const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
   window.fetch = async (u, o) => {
     const url = String(u && u.url ? u.url : u);
@@ -37,7 +39,7 @@ const RF = `(() => {
       if (S.hold) await S.hold;
       if (Object.hasOwn(S.refuse, m[1])) return json(400, { error: S.refuse[m[1]] });
       if (Object.hasOwn(S.ok, m[1])) return json(200, S.ok[m[1]]);
-      if (m[1] === 'fleet-check' && S.check) return json(S.check.status, S.check.body);
+      if (m[1] === 'fleet-check' && S.check) { const c = S.check; return landing(url, json(c.status, c.body)); }
     }
     const r = await f0(u, o);
     if (method === 'GET' && url.startsWith('/api/data') && S.noSettings && r.ok) {
@@ -46,7 +48,7 @@ const RF = `(() => {
       const h = new Headers(r.headers);
       return new Response(JSON.stringify(j), { status: r.status, headers: h });
     }
-    return r;
+    return landing(url, r);
   };
 })();`;
 const SHOWN = "flashState().list().map((e) => ({ key: e.key, tone: e.tone, text: e.text, detail: e.detail, at: e.at, action: e.action?.label ?? null }))";
@@ -143,12 +145,13 @@ test('flash saved: refusals, saves and checks on a scratch dashboard', { skip: c
 
   // every toast, in order, from here on
   await p.ev('window.__toasts = []; window.__toast0 = toast; toast = (text, o) => { window.__toasts.push(text); return window.__toast0(text, o); }; true');
-  // a control pressed once it is what a click at its centre hits and has held still over two polls (a bar
+  // a control pressed once it is what a click at its centre hits, has held still over two polls, and no data,
+  // peek or fleet read is out to redraw it before the press (kit-1650: a peek's answer did, between the two) (a bar
   // shown or gone pushes the page at once, and a press and release on two places is no click; this narrows
   // that race, it can't close it)
   const press = async (sel) => {
     await p.ev('window.__at = null; true');
-    await soon(`(() => { const b = document.querySelector(${J(sel)}); if (!b || b.disabled) return false; b.scrollIntoView({ block: 'center' }); const r = b.getBoundingClientRect(); const e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); const at = [r.left, r.top].join(); const still = window.__at === at; window.__at = at; return still && !!e && b.contains(e); })()`, `${sel} ready to press`);
+    await soon(`(() => { const b = document.querySelector(${J(sel)}); if (!b || b.disabled) return false; b.scrollIntoView({ block: 'center' }); const r = b.getBoundingClientRect(); const e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); const at = [r.left, r.top].join(); const still = window.__at === at; window.__at = at; return still && !!e && b.contains(e) && !loading && PEEK_FLIGHT.size === 0 && !FLEET.busy; })()`, `${sel} ready to press`);
     await p.click(sel);
   };
   // Check now pressed until a check is posted: a press that lands as a read starts (the button disabled
@@ -387,6 +390,195 @@ test('flash saved: refusals, saves and checks on a scratch dashboard', { skip: c
     await p.ev(`window.__rf.noSettings = false; true`);
     await p.ev(READ);
     await soon(gone('settings-unread'), 'cleared once the list reads');
+  });
+
+  // kit-1650: an answer that lands between a press and its release must not replace the button pressed, or the
+  // browser makes no click. Each step lands one there: the button is still the one pressed, the release clicks
+  // it, and only then is the answer drawn.
+  // fresh: the press stays newly made until its release, however long the steps under it take on a loaded box
+  // (PRESS_HOLD would end it at 3 s, and the answer be drawn, rightly); false where that end is the check
+  const downOn = async (sel, { fresh = true } = {}) => {
+    await p.ev('window.__at = null; true');
+    await soon(`(() => { const b = document.querySelector(${J(sel)}); if (!b || b.disabled) return false; b.scrollIntoView({ block: 'center' }); const r = b.getBoundingClientRect(); const e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); const at = [r.left, r.top].join(); const still = window.__at === at; window.__at = at; return still && !!e && b.contains(e); })()`, `${sel} ready to press`);
+    const at = await p.at(sel);
+    await p.ev(`(() => { const b = window.__b = document.querySelector(${J(sel)}); window.__clicked = false; b.addEventListener('click', () => { window.__clicked = true; }); return true; })()`);
+    if (fresh) await p.ev("(() => { let n = 0; addEventListener('pointerdown', () => { n = setInterval(() => { PRESSED = Date.now(); }, 100); }, { capture: true, once: true }); addEventListener('pointerup', () => clearInterval(n), { capture: true, once: true }); return true; })()");
+    await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
+    await p.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', clickCount: 1 });
+    let down = true;
+    const up = async () => { if (!down) return; down = false; await p.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', clickCount: 1 }); };
+    return up;
+  };
+  const holdAnswers = (k) => p.ev(`window.__rf.land[${J(k)}] = []; true`);
+  const letLand = (k) => p.ev(`(() => { const g = window.__rf.land[${J(k)}] ?? []; delete window.__rf.land[${J(k)}]; for (const go of g) go(); return true; })()`);
+  const letAll = () => p.ev('(() => { for (const k of Object.keys(window.__rf.land)) { for (const go of window.__rf.land[k]) go(); delete window.__rf.land[k]; } return true; })()');
+  // a press-held subtest lets every answer it held land, pass or fail, so the subtests after it aren't held up
+  const held = (name, f) => t.test(name, async () => { try { await f(); } finally { await letAll(); } });
+  const waiting = (k) => soon(`(window.__rf.land[${J(k)}] ?? []).length > 0`, `an answer to ${k} held`);
+  const checked = (hash) => ({ status: 200, body: { ready: true, blockers: [], parity: { hash } } });
+  const cardSays = (hash) => `document.querySelector('#settings .ready-card')?.textContent.includes(${J(hash)})`;
+  const more = '[data-limit-step="1"][data-k="max_active_tickets"]';
+  const kept = async (what) => { await p.ev(FRAMES); assert.equal(await p.ev('window.__b.isConnected'), true, `${what} replaced the button under the press`); };
+  const onSettings = async () => {
+    await p.ev('for (const k of Object.keys(window.__rf.land)) { for (const go of window.__rf.land[k]) go(); delete window.__rf.land[k]; } true');
+    await reset();
+    await p.ev("window.__rf.check = " + J(checked('aaaa0001')) + "; location.hash = '#settings'; true");
+    await soon(`!!document.querySelector('${more}') && !FLEET.busy`, 'Settings at rest');
+  };
+
+  await held("press held: a fleet check's answer lands mid-press; the click still lands, and the answer is drawn after it", async () => {
+    await onSettings();
+    await holdAnswers('/api/fleet-check');
+    await p.ev("window.__rf.check = " + J(checked('aaaa0002')) + "; void loadFleet(true); true");
+    await waiting('/api/fleet-check');
+    const up = await downOn(more);
+    try {
+      await letLand('/api/fleet-check');
+      await soon("FLEET.data?.parity?.hash === 'aaaa0002'", 'the answer in');
+      await kept("the fleet check's answer");
+    } finally { await up(); }
+    await soon('window.__clicked', 'the click of the press');
+    await soon(cardSays('aaaa0002'), 'the answer drawn after the release');
+  });
+
+  await held('press held: a fleet read that starts mid-press draws Check now disabled only after the click', async () => {
+    await onSettings();
+    await holdAnswers('/api/fleet');
+    const up = await downOn(more);
+    try {
+      await p.ev('void loadFleet(); true');
+      assert.equal(await p.ev('FLEET.busy'), true, 'setup: the read is out');
+      await kept('the start of a fleet read');
+    } finally { await up(); }
+    await soon('window.__clicked', 'the click of the press');
+    await soon("document.querySelector('#settings [data-checknow]')?.disabled === true", 'Check now disabled while the read is out');
+    await letLand('/api/fleet');
+    await soon('!FLEET.busy', 'the read ended');
+  });
+
+  await held("press held: a peek's answer lands mid-press; the click still lands, and the answer is drawn after it", async () => {
+    await reset();
+    await p.ev("location.hash = '#goals'; true");
+    await soon("!document.body.classList.contains('peek-open')", 'no peek');
+    await p.ev(`PEEKS.clear(); window.__rf.refuse['goal-hold'] = 'nope, held'; true`);
+    await holdAnswers('/api/peek');
+    await goalPeek(B);
+    await waiting('/api/peek');
+    const up = await downOn(drain(B));
+    try {
+      await letLand('/api/peek');
+      await soon(`PEEKS.has(peekKey('goal', ${J(B)}))`, 'the answer in');
+      await kept("the peek's answer");
+    } finally { await up(); }
+    await soon('window.__clicked', 'the click of the press');
+    await soon(one(`press:g:${B}`), 'the press posted, and its refusal flashed');
+    await settled();
+  });
+
+  await held("press held: a record's answer redraws an owner-action card's rows only after the press", async () => {
+    await onSettings();
+    await p.ev("window.__oa = 0; window.__oaPaint = oaPaint; oaPaint = () => { window.__oa++; }; OA_PEEKS.add('k-none'); OA_PEEKS.clear = () => {}; true");
+    await holdAnswers('/api/peek');
+    await p.ev("void fetchPeek('lesson', 'k-none'); true");
+    await waiting('/api/peek');
+    const up = await downOn(more);
+    try {
+      await letLand('/api/peek');
+      await soon("PEEKS.has(peekKey('lesson', 'k-none')) || PEEK_FAIL.has(peekKey('lesson', 'k-none'))", 'the answer in');
+      await p.ev(FRAMES);
+      assert.equal(await p.ev('window.__oa'), 0, 'the rows were redrawn under the press');
+    } finally { await up(); }
+    await soon('window.__oa === 1', 'the rows redrawn after the release');
+    await p.ev("oaPaint = window.__oaPaint; delete OA_PEEKS.clear; OA_PEEKS.clear(); true");
+  });
+
+  await held('press held: a press never released holds a draw for PRESS_HOLD and no longer', async () => {
+    await onSettings();
+    await holdAnswers('/api/fleet-check');
+    await p.ev("window.__rf.check = " + J(checked('aaaa0003')) + "; void loadFleet(true); true");
+    await waiting('/api/fleet-check');
+    const up = await downOn(more, { fresh: false });
+    try {
+      // how long the press had been down when the button went, read in the page as it goes
+      await p.ev("window.__went = null; new MutationObserver((l, o) => { if (window.__b.isConnected) return; o.disconnect(); window.__went = { ms: Date.now() - PRESSED, down: PRESSED > 0 }; }).observe(document.getElementById('settings'), { childList: true }); true");
+      await letLand('/api/fleet-check');
+      await soon(cardSays('aaaa0003'), 'the answer drawn with the press still down');
+      const went = await p.ev('window.__went');
+      assert.equal(went.down, true, 'setup: the press is still down');
+      assert.ok(went.ms >= await p.ev('PRESS_HOLD'), `drawn ${went.ms} ms into the press, before PRESS_HOLD`);
+      assert.ok(went.ms <= 2 * await p.ev('PRESS_HOLD'), `drawn ${went.ms} ms into the press, past twice PRESS_HOLD`);
+    } finally { await up(); }
+  });
+
+  await held('press held: draws waiting on one press run after its click, each once, in order, and a throw stops none', async () => {
+    await onSettings();
+    const up = await downOn(more);
+    try {
+      await p.ev(`(() => { const L = window.__ran = []; window.__b.addEventListener('click', () => L.push('click')); afterPress(() => L.push('a')); afterPress(() => { L.push('b'); throw new Error('a draw that throws (the test)'); }); afterPress(() => L.push('c')); return true; })()`);
+      await p.ev(FRAMES);
+      assert.deepEqual(await p.ev('window.__ran'), [], 'nothing drawn while the press is down');
+    } finally { await up(); }
+    await soon("window.__ran.includes('c')", 'the last draw');
+    await p.ev(FRAMES);
+    assert.deepEqual(await p.ev('window.__ran'), ['click', 'a', 'b', 'c']);
+  });
+
+  await held("press held: a touch's click comes after its pointerup; the draw waits for the click", async () => {
+    await onSettings();
+    await p.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+    try {
+      // five taps: without the wait for the click, a timer beats it in most taps, not all
+      for (let n = 0; n < 5; n++) {
+        await soon(`(() => { const b = document.querySelector('${more}'); b?.scrollIntoView({ block: 'center' }); return !!b; })()`, 'the control');
+        const at = await p.at(more);
+        await p.ev(`(() => { const L = window.__ran = []; document.querySelector('${more}').addEventListener('click', () => L.push('click')); addEventListener('pointerdown', (e) => { L.push(e.pointerType); afterPress(() => L.push('draw')); }, { once: true }); return true; })()`);
+        await p.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] });
+        await p.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await soon("window.__ran.includes('draw')", 'the draw');
+        assert.deepEqual(await p.ev('window.__ran'), ['touch', 'click', 'draw']);
+      }
+    } finally { await p.send('Emulation.setTouchEmulationEnabled', { enabled: false }); }
+  });
+
+  await held('press held: Check now pressed and let go is drawn disabled once its click is done, not when the hold would end', async () => {
+    await onSettings();
+    await holdAnswers('/api/fleet-check');
+    // two turns after the click, by the page's own timers (no clock): the page's release timer, then afterPress's
+    await p.ev("(() => { window.__seen = null; addEventListener('click', (e) => { if (!e.target.closest?.('[data-checknow]')) return; setTimeout(() => setTimeout(() => { window.__seen = { busy: FLEET.busy, disabled: document.querySelector('#settings [data-checknow]')?.disabled === true }; }, 0), 0); }, { once: true }); return true; })()");
+    await press('#settings [data-checknow]');
+    const seen = await soon('window.__seen', 'two turns after the click');
+    assert.deepEqual(seen, { busy: true, disabled: true }, 'Check now drawn disabled once its click is done');
+  });
+
+  await held('press held: what is drawn after the press is the state by then, not as the answer came', async () => {
+    await onSettings();
+    await holdAnswers('/api/fleet-check');
+    await p.ev("window.__rf.check = " + J(checked('aaaa0004')) + "; void loadFleet(true); true");
+    await waiting('/api/fleet-check');
+    let up = await downOn(more);
+    try {
+      await letLand('/api/fleet-check');
+      await soon("FLEET.data?.parity?.hash === 'aaaa0004'", 'the answer in');
+      await p.ev(FRAMES);
+      await p.ev("FLEET = { ...FLEET, data: { ...FLEET.data, parity: { hash: 'aaaa0005' } } }; true");
+    } finally { await up(); }
+    await soon('!FLEET.busy', 'the check ended');
+    assert.equal(await p.ev(cardSays('aaaa0005')), true, 'the card shows the fleet as it is now');
+    // and the drawer: the object open by then, not the one the answer was for
+    await p.ev("PEEKS.clear(); true");
+    await holdAnswers('/api/peek');
+    await goalPeek(A);
+    await waiting('/api/peek');
+    up = await downOn(drain(A));
+    try {
+      await letLand('/api/peek');
+      await soon(`PEEKS.has(peekKey('goal', ${J(A)}))`, 'the answer in');
+      await p.ev(`openGoal(${J(B)}); true`);
+    } finally { await up(); }
+    await soon('PRESSED === 0', 'the release handled');
+    await p.ev(FRAMES);
+    assert.equal(await p.ev(`DRAWER.id === ${J(B)} && !!document.querySelector(${J(drain(B))})`), true, "the drawer still shows the goal opened since");
+    await p.ev("location.hash = '#settings'; true");
   });
 
   await t.test('flash saved A5: every press that succeeds toasts its saved words, "Saved" by default, and none with saved: false', async () => {
