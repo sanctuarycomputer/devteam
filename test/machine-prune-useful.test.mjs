@@ -190,7 +190,9 @@ test('processes of one parent are one line; a long test is named by its file; th
     const zombies = fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)).map(Number).filter((p) => { try { return new RegExp(`\\) Z ${reaper} `).test(fs.readFileSync(`/proc/${p}/stat`, 'utf8')); } catch { return false; } });
     F.spawned.push(...zombies);
     const testRun = F.start(path.join(base, 'tests'), 'bash', ['-c', `exec -a "node test/run.mjs" ${idle} -- --file-timeout 1200 test/slow.test.mjs`]);
-    pause(400);
+    // prune rounds a process's age to whole seconds and wants it over TEST_S (0): under 0.5 s it rounds
+    // to 0 and isn't flagged, which a fast runner can reach. 1.2 s leaves it at least 1.
+    pause(1200);
     const r = F.prune(['--only', 'zombie-old,test-long'], { DEVTEAM_PRUNE_TEST_S: '0' });
     assert.equal(zombies.length, 3);
     const z = of(r, 'zombie-old');
