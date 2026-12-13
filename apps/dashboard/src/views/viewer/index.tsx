@@ -18,6 +18,7 @@ type Loose = any;
 export default function View() {
   return (
     <>
+      <div id="av-flashes" className="flashes"></div>
       <NoShell as="div" id="artifact-view" role="dialog" modal labelledBy="av-title" hidden>
         {/* --head-h tall: the kind, the title, the version pill (its list under it) and what the page says at the left; one group of
             20px pills at the right (kit-92): Reload, the Public tile, a preview's Start and Stop with its error beside them, ↗, ⋯ (its menu:

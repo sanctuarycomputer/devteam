@@ -24,6 +24,8 @@ export default function View() {
       <div className="scrim" id="scrim" hidden></div>
       <aside className="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-bar-title" hidden>
         <DrawerHead titleId="drawer-bar-title" end={<Button kind="ghost" icon id="drawer-close" label="Close"><i className="icon-x" aria-hidden="true"></i></Button>} />
+        {/* the peek's flash zone (flash@1, kit-738): under its head, and held there as the drawer scrolls */}
+        <div id="peek-flashes" className="flashes" style={{ position: 'sticky', top: 'var(--bar-h)', zIndex: 2 }}></div>
         <div className="drawer-body" id="drawer-body"></div>
       </aside>
       {/* the page bar's top-right button, mirrored above the scrim beside an open peek (kit-88 spec §2.1) */}

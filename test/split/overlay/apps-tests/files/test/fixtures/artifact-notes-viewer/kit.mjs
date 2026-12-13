@@ -116,6 +116,16 @@ const STUB = `(() => {
   addEventListener('DOMContentLoaded', wrap); wrap();
 })()`;
 
+// kit-1609: this Chrome draws without a GPU (test/lib/chrome.mjs), and with the viewer up the scrim blurs the whole
+// window behind it again on each frame the press sampler asks for. On a busy runner that spaces frames more than 250 ms
+// apart, which starts every held control's second again, so none settles. Here the scrim draws no blur: its look is
+// no test's business, and its place, its hiding and its clicks are unchanged. The top page only, as STUB.
+const NOBLUR = `(() => {
+  if (window !== top) return;
+  const put = () => { if (document.getElementById('kit-1609-noblur')) return; const s = document.createElement('style'); s.id = 'kit-1609-noblur'; s.textContent = '#scrim { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }'; (document.head || document.documentElement).append(s); };
+  if (document.documentElement) put(); else addEventListener('DOMContentLoaded', put);
+})()`;
+
 export { SAY, STYLE, PRICING, WTS, writePricing, landPricing, V_C1, HERE, AT, SHOT, ADDR, ROW, READY_AT, withFrame, STUB, V_C11, V_C12, V_C13, V_C17, V_C20, V_C9, MAIN, NEWER };
 
 // The whole setup of one parent test t: the harness on a fixture of its own name, the notes N, and the helpers.
@@ -147,7 +157,7 @@ export async function notes(t, name) {
 
   // every tab gets V.rows
   // a tab with the stubs in (for this page and every reload), these rows laid over the threads, read once
-  const tabOf = async (rows, hash = '#library', size = {}) => { const V = await visit(hash, size); V.rows = (r) => rowsIn(V, r); await V.p.send('Page.addScriptToEvaluateOnNewDocument', { source: STUB }); await V.p.ev(STUB); await V.rows(rows); V.p.click = pressAt(V); return V; };
+  const tabOf = async (rows, hash = '#library', size = {}) => { const V = await visit(hash, size); V.rows = (r) => rowsIn(V, r); await V.p.send('Page.addScriptToEvaluateOnNewDocument', { source: STUB }); await V.p.ev(STUB); await V.p.send('Page.addScriptToEvaluateOnNewDocument', { source: NOBLUR }); await V.p.ev(NOBLUR); await V.rows(rows); V.p.click = pressAt(V); return V; };
   // a real press once the element is shown and at rest: a fixed card moves after a scroll or its picture's answer,
   // and p.click's own scrollIntoView would move the card itself
   // the control has settled, by the page's own frames: avStep.ready would take the sample itself, and hide a page that takes none
