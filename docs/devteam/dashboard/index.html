@@ -2924,11 +2924,13 @@ const presence = (() => {
   const bytes = (v) => { let n = 0; for (const c of v) { const u = c.codePointAt(0); n += u < 0x80 ? 1 : u < 0x800 ? 2 : u < 0x10000 ? 3 : 4; } return n; };
   const spotKey = (at) => JSON.stringify(['page', 'tab', 'peek', 'art'].map((k) => at[k] ?? null));
   const noCursors = () => !!(C.off && C.off.matches);
+  // the page's part the cursors are read and placed in: main.page, else the page's main (the hub's own pages)
+  const pageRoot = () => document.querySelector('main.page') || document.querySelector('main');
   // where this spot's anchors are: the open peek's body, else the page; none under the viewer, whose anchors are the
   // artifact's own selectors and are never looked up here
   const anchors = () => {
     const at = spot();
-    return at.art ? null : at.peek ? document.getElementById('drawer-body') : document.querySelector('main.page');
+    return at.art ? null : at.peek ? document.getElementById('drawer-body') : pageRoot();
   };
   const good = (a) => a && typeof a === 'object' && typeof a.k === 'string' && a.k !== '' && bytes(a.k) <= 200
     && [a.x, a.y].every((n) => typeof n === 'number' && n >= 0 && n <= 1);
@@ -3153,7 +3155,7 @@ const presence = (() => {
       C.still = matchMedia('(prefers-reduced-motion: reduce)');
       if (C.off && C.off.addEventListener) C.off.addEventListener('change', () => { redraw(); sample(); });
     }
-    const main = document.querySelector('main.page'), peek = document.getElementById('drawer-body');
+    const main = pageRoot(), peek = document.getElementById('drawer-body');
     if (!main || typeof MutationObserver !== 'function') return;
     const at = (e) => { C.pt = { x: e.clientX, y: e.clientY, gone: e.target && e.target.localName === 'iframe' ? 'frame' : null }; sample(); };
     document.addEventListener('mousemove', at, { capture: true, passive: true });
