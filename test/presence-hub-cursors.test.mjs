@@ -179,6 +179,8 @@ test("presence H1: two people on the hub's Overview, or both on its Settings, se
     for (const p of [a, b]) await go(p, '#overview');
     await point(a, CARD('alpha'), 0.25, 0.5);
     await onAnchor(b, CARD('alpha'), 'Ann', 0.25, 0.5, "Bo, at 900 px, sees Ann a quarter across alpha's card");
+    // the hub's main holds the project frames: it is never itself an anchor, so a mouse on it is never drawn over a frame
+    for (const [p, who] of [[a, 'Ann'], [b, 'Bo']]) assert.equal(await p.ev("document.querySelector('main#frames').getAttribute('data-presence')"), null, `${who}'s hub: main#frames carries no name`);
     await point(b, CARD('beta'), 0.7, 0.3);
     await onAnchor(a, CARD('beta'), 'Bo', 0.7, 0.3, "Ann, at 1440 px, sees Bo on beta's card");
     // every card replaced, as the 10 s poll does
