@@ -2213,6 +2213,7 @@ const CLASS_WORDS = Object.freeze({
   'goal-impact': 'Judging how much a goal matters',
   'orient-noise': 'Ruling some signals to be noise',
   'gate-add': 'Adding a check',
+  'signal-tuning': 'Tuning signal weights and production sensors',
   'one-way-door': "A change that can't be undone",
   'check-override': 'Overriding a failing check',
   'governance-edit': 'Changing the rules',
