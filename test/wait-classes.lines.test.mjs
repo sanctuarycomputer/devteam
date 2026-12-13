@@ -86,6 +86,20 @@ test('C12: an older kit (its schema without claim, stack and depends_why) sets t
   }
 });
 
+test('C14: the contract documents name every kind, event and cause the schema and the classifier use', () => {
+  const wc = fs.readFileSync(path.join(root, 'test/contracts/wait-class.md'), 'utf8');
+  assert.match(wc, /wait-class@1/);
+  const rows = wc.split('\n').filter((l) => l.startsWith('|'));
+  for (const kind of ['dependency', 'claim', 'owner', 'hold', 'stack-base', 'order-edge', 'superseded-edge', 'missing-edge', 'footprint-guess', 'resolved-hold']) {
+    assert.ok(rows.some((r) => r.includes(`| \`${kind}\` |`)), `wait-class.md has a row for ${kind}`);
+  }
+  const cl = fs.readFileSync(path.join(root, 'test/contracts/claims.md'), 'utf8');
+  for (const w of ['claims@1', 'stack@1', '`event`']) assert.ok(cl.includes(w), `claims.md names ${w}`);
+  const s = kitSchema();
+  for (const c of s.$defs.types.claim.properties.cause.enum) assert.ok(cl.includes(`| \`${c}\` |`), `claims.md lists the claim cause ${c}`);
+  for (const c of s.$defs.types.stack.properties.cause.enum) assert.ok(cl.includes(`| \`${c}\` |`), `claims.md lists the stack cause ${c}`);
+});
+
 test('C15: ready --json, status --json and validate read the same before and after claim lines, a stack line and a depends_why', () => {
   P.land('web-01-dep');
   const strip = (v) => (Array.isArray(v) ? v.map(strip) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k]) => !['generated_at', 'minutes_silent', 'last_seen'].includes(k) && !k.endsWith('_at')).map(([k, x]) => [k, strip(x)])) : v);
