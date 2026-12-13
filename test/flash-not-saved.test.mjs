@@ -145,13 +145,14 @@ test('flash saved: refusals, saves and checks on a scratch dashboard', { skip: c
 
   // every toast, in order, from here on
   await p.ev('window.__toasts = []; window.__toast0 = toast; toast = (text, o) => { window.__toasts.push(text); return window.__toast0(text, o); }; true');
-  // a control pressed once it is what a click at its centre hits, has held still over two polls, and no data,
-  // peek or fleet read is out to redraw it before the press (kit-1650: a peek's answer did, between the two) (a bar
-  // shown or gone pushes the page at once, and a press and release on two places is no click; this narrows
-  // that race, it can't close it)
+  // a control pressed once it is what a click at its centre hits and has held still over two polls (a bar shown or
+  // gone pushes the page at once, and a press and release on two places is no click; this narrows that race, it
+  // can't close it). The poll that sees it ready starts the press as the page counts one (PRESSED), so a read's
+  // answer between that poll and the pointerdown waits for the click as it would under the press (kit-1650: a
+  // peek's did, between the two). Waiting for no read to be out instead never ends while a drawer's peek refetches.
   const press = async (sel) => {
     await p.ev('window.__at = null; true');
-    await soon(`(() => { const b = document.querySelector(${J(sel)}); if (!b || b.disabled) return false; b.scrollIntoView({ block: 'center' }); const r = b.getBoundingClientRect(); const e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); const at = [r.left, r.top].join(); const still = window.__at === at; window.__at = at; return still && !!e && b.contains(e) && !loading && PEEK_FLIGHT.size === 0 && !FLEET.busy; })()`, `${sel} ready to press`);
+    await soon(`(() => { const b = document.querySelector(${J(sel)}); if (!b || b.disabled) return false; b.scrollIntoView({ block: 'center' }); const r = b.getBoundingClientRect(); const e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); const at = [r.left, r.top].join(); const still = window.__at === at; window.__at = at; const ok = still && !!e && b.contains(e); if (ok) PRESSED = Date.now(); return ok; })()`, `${sel} ready to press`);
     await p.click(sel);
   };
   // Check now pressed until a check is posted: a press that lands as a read starts (the button disabled
