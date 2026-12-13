@@ -8418,8 +8418,9 @@ function waitsOf(t, ctx) {
     const since = !g ? null : mode === 'let-go' ? (g.updates ?? []).filter((u) => u.status === 'abandoned').at(-1)?.at : (g.updates ?? []).filter((u) => u.hold !== undefined).at(-1)?.at;
     add('real', 'hold', g ? `goal:${g.id}` : 'fleet', null, iso(since), g ? `its goal is ${mode === 'let-go' ? 'let go' : `on ${mode}`}: it starts when the goal runs again` : `the fleet is on ${mode}`);
   }
-  // 2. its own hold
-  if (isHeld(t)) {
+  // 2. its own hold (a name of its own: unattended-high.test reads the first `if (isHeld(t)) {` as T2b's)
+  const ownHold = isHeld(t);
+  if (ownHold) {
     const u = (t.updates ?? []).filter((x) => typeof x.held === 'string' && x.held.trim()).at(-1);
     // the line that set it: the last update setting it, else the ticket's first line (made held)
     const line = u ? { by: u.by, at: u.at } : (t.updates ?? []).some((x) => 'held' in x) ? null : { by: t.created_by, at: t.created_at };
