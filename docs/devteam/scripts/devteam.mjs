@@ -59419,10 +59419,38 @@ function ingestEvents(m, events, st, at = nowIso()) {
   const fps = jsonOr(path.join(dir, 'fingerprints.json'), {});
   const counts = jsonOr(path.join(dir, 'counts.json'), {});
   const hour = at.slice(0, 13);
+  const atMs = Date.parse(at);
   // events arrived: it heard this hour
   const listened = markListened(m.name, hour);
   const day = dayStats(st, at.slice(0, 10));
-  const tri = { min_level: 'error', min_count: 1, min_users: 0, ...(m.triage ?? {}) };
+  const tri = { min_level: 'error', min_count: 1, min_users: 0, quiet_days: 7, ...(m.triage ?? {}) };
+  // A reported fingerprint back after quiet_days with no event is a new episode under its key. An
+  // event's time is the provider's last_seen, else its at (never past the ingest), else the ingest.
+  const quiet = tri.quiet_days * 86400000;
+  const timeOf = (e) => { const own = [e.last_seen, e.at].find((x) => isStr(x) && Number.isFinite(Date.parse(x))); return own ? { t: Math.min(Date.parse(own), atMs), own } : { t: atMs, own: null }; };
+  const fpOf = (e) => (e.kind === 'platform' ? `platform:${e.code}` : `${e.kind}:${e.fingerprint}`);
+  // a fingerprint's first event in this batch at or after `from` (a batch printed newest first is
+  // one run; a late event before its last one is passed over)
+  let times = null;
+  const judged = new Set();
+  const firstFrom = (fp, from) => {
+    if (!times) { times = new Map(); for (const x of events) if (x.kind !== 'metric' && x.kind !== 'deploy') { const k = fpOf(x); (times.get(k) ?? times.set(k, []).get(k)).push(timeOf(x).t); } for (const v of times.values()) v.sort((a, b) => a - b); }
+    const v = times.get(fp) ?? [];
+    let lo = 0, hi = v.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (v[mid] < from) lo = mid + 1; else hi = mid; }
+    return v[lo];
+  };
+  // quiet only if heard: at least half the hours of the quiet_days before t that the sensor's record
+  // keeps (listened.json, 14 days; a lost run folder keeps none), scaled for a sensor polled less
+  // than hourly, were hours it heard
+  const heardThrough = (t) => {
+    let n = 0, h = 0;
+    for (let x = Math.floor(Math.max(t - quiet, atMs - 14 * 86400000) / 3600000) * 3600000; x < t; x += 3600000) { n++; if (listened[new Date(x).toISOString().slice(0, 13)]) h++; }
+    return n > 0 && h >= 0.5 * n * Math.min(1, 60 / (m.every_minutes ?? 5));
+  };
+  // a standing ignore keeps it quiet (read once, at the first return)
+  let ignores = null;
+  const ignored = (fp) => (ignores ??= sensorIgnores()).has(fpIdOf(m.name, fp));
   const spike = { factor: 5, min: 20, ...(m.spike ?? {}) };
   const alerts = [], touched = new Set(), metrics = [];
   for (const e of events) {
@@ -59432,7 +59460,7 @@ function ingestEvents(m, events, st, at = nowIso()) {
       sensorObserveOnce(m, { kind: 'deploy', detail: `${m.name}: release ${e.release}${e.commit ? ` (commit ${String(e.commit).toLowerCase()})` : ''}${e.at ? ` at ${e.at}` : ''}`, severity: 0, valence: 0, source_key: `sensor:${m.name}:deploy:${e.release}`, ...(isStr(e.url) ? { source_ref: e.url } : {}) });
       continue;
     }
-    const fp = e.kind === 'platform' ? `platform:${e.code}` : `${e.kind}:${e.fingerprint}`;
+    const fp = fpOf(e);
     const level = e.kind === 'platform' ? (/^(H10|H14|H20|R10|R15)$/.test(e.code) ? 'fatal' : 'error') : normLevel(e.level);
     const n = isNum(e.count) ? Math.round(e.count) : 1;
     day.by_level[level] = (day.by_level[level] ?? 0) + n;
@@ -59440,14 +59468,38 @@ function ingestEvents(m, events, st, at = nowIso()) {
       const t = String(e.template ?? e.title ?? e.class ?? fp).slice(0, 200);
       if (t !== '__proto__' && (Object.hasOwn(day.warnings, t) || Object.keys(day.warnings).length < 50)) day.warnings[t] = (Object.hasOwn(day.warnings, t) ? day.warnings[t] : 0) + n;
     }
-    if (!Object.hasOwn(fps, fp)) fps[fp] = { kind: e.kind, first_seen: e.first_seen ?? at, total: 0, users: 0 };
+    const { t, own } = timeOf(e);
+    const key = `sensor:${m.name}:${fp}`;
+    // back, read before this event moves the entry, for a fingerprint reported before: quiet_days
+    // from its previous event to its first in this batch since; or no entry (the prune drops one
+    // after cache_days) and its first event since the log's last line on it that much later; heard
+    // through the quiet either way. Triage then counts from the return (`since`).
+    let back = null;
+    if (!Object.hasOwn(fps, fp)) {
+      if (sensorKeys().has(key)) { const last = fpObservations(fpIdOf(m.name, fp)).reduce((a, o) => (String(o.created_at) > a ? String(o.created_at) : a), ''); const lastMs = Date.parse(last); const t0 = firstFrom(fp, lastMs); if (t0 - lastMs >= quiet && heardThrough(t0)) back = t0; }
+      fps[fp] = { kind: e.kind, first_seen: e.first_seen ?? at, total: 0, users: 0 };
+    }
     const f = fps[fp];
+    const prev = Date.parse(f.last_seen ?? '');
+    // judged once per batch, at the fingerprint's first event in it (in the batch's order), against
+    // last_seen as the batch found it, so its other events (late ones, or a batch newest first) don't
+    if (!judged.has(fp)) {
+      judged.add(fp);
+      const t1 = Number.isFinite(prev) && sensorKeys().has(key) ? firstFrom(fp, prev) : undefined;
+      if (t1 - prev >= quiet && heardThrough(t1)) back = t1;
+    }
+    if (back != null) { f.returned = new Date(back).toISOString(); f.since = { total: f.total, users: 0 }; }
+    if (f.returned && ignored(fp)) { delete f.returned; delete f.since; }
     f.seen_at ??= at;
     f.ingested_at = at;
     f.level = level;
-    f.last_seen = e.last_seen ?? at;
+    // an event older than the last one, fetched late, leaves it
+    if (!(t < prev)) f.last_seen = own && Date.parse(own) <= atMs ? own : new Date(t).toISOString();
     f.total += n;
     f.users = Math.max(f.users ?? 0, isNum(e.users) ? e.users : 0);
+    // a return's triage counts its own events: a late one, from before the return, is not one
+    if (f.since && t < Date.parse(f.returned)) f.since.total += n;
+    else if (f.since) f.since.users = Math.max(f.since.users, isNum(e.users) ? e.users : 0);
     for (const k of ['class', 'release', 'url', 'code', 'template']) if (isStr(e[k])) f[k] = e[k].slice(0, 300);
     const title = e.title ?? e.message ?? e.sample;
     if (isStr(title)) f.title = title.slice(0, 300);
@@ -59459,16 +59511,21 @@ function ingestEvents(m, events, st, at = nowIso()) {
     counts[fp][hour] = (counts[fp][hour] ?? 0) + n;
     touched.add(fp);
     writeJsonAtomic(path.join(dir, 'events', fpFile(fp)), { sensor: m.name, key: fp, at, event: e });
-    // first time it qualifies for triage
-    if (!f.observed && levelRank(level) >= levelRank(tri.min_level) && f.total >= tri.min_count && f.users >= tri.min_users) {
+    // the first time it qualifies for triage, or the first time it qualifies after a return
+    if ((!f.observed || f.returned) && levelRank(level) >= levelRank(tri.min_level) && f.total - (f.since?.total ?? 0) >= tri.min_count && (f.since ? f.since.users : f.users) >= tri.min_users) {
       const sev = LEVEL_SEV[level] ?? 1;
       const where = f.frames?.length ? ` at ${f.frames.map(frameWords).join(', ')}` : '';
       // the class and code are checked identifiers; the rest is production text, framed in the log
       const what = e.kind === 'exception' ? f.class : e.kind === 'platform' ? `${e.code} ${PLATFORM_WORDS[e.code] ?? 'platform error'}` : `a ${level} log line`;
       const free = e.kind === 'exception' ? `${f.title ?? ''}${where}` : e.kind === 'log' ? `${f.template}${isStr(e.sample) ? ` (e.g. "${e.sample.slice(0, 200)}")` : ''}` : '';
       const framed = free.trim() ? `\n${untrusted('the message', free.slice(0, 500))}` : '';
-      const o = sensorObserveOnce(m, { kind: e.kind === 'exception' ? 'exception' : e.kind === 'platform' ? 'platform-error' : 'log-error', detail: `${m.name}: ${what}${f.release ? ` (release ${f.release})` : ''}; ${f.total} event(s)${f.users ? `, ${f.users} user(s)` : ''}${framed}`.slice(0, 1200), severity: sev, valence: -1, measure: { value: f.total, unit: 'events' }, source_key: `sensor:${m.name}:${fp}`, ...(isStr(f.release) ? { release: f.release } : {}), ...(isStr(f.url) ? { source_ref: sensorShown(f.url) } : {}) });
+      const fields = { kind: e.kind === 'exception' ? 'exception' : e.kind === 'platform' ? 'platform-error' : 'log-error', detail: `${m.name}: ${what}${f.release ? ` (release ${f.release})` : ''}; ${f.total} event(s)${f.users ? `, ${f.users} user(s)` : ''}${framed}`.slice(0, 1200), severity: sev, valence: -1, measure: { value: f.total, unit: 'events' }, source_key: key, ...(isStr(f.release) ? { release: f.release } : {}), ...(isStr(f.url) ? { source_ref: sensorShown(f.url) } : {}) };
+      // a return: a new episode under the same key, citing the last one's report
+      const last = f.returned ? fpObservations(fpIdOf(m.name, fp)).filter((x) => x.kind !== 'spike').sort(byTime).at(-1) : null;
+      const o = f.returned ? sensorObserve(m, { ...fields, episode: { rule: `${m.name}/fingerprint`, state: 'open', count: 1, opened_at: f.returned }, ...(last ? { refs: [last.id] } : {}) }) : sensorObserveOnce(m, fields);
       f.observed = o?.id ?? true;
+      delete f.returned;
+      delete f.since;
       day.qualified++;
       // the wake-up line names the class or code and the observation; the text is for sensor show
       if (o && sev >= 4) alerts.push(`${m.name}: a fatal ${e.kind === 'exception' ? f.class : e.kind === 'platform' ? e.code : 'log error'} (${o.id}; sensor show ${e.kind === 'platform' ? e.code : e.fingerprint})`.slice(0, 300));
