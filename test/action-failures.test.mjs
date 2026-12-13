@@ -87,7 +87,7 @@ test("a dashboard keeps each refused or failed owner action, and each failure it
   L = lines(file);
   assert.equal(L.length, 2);
   assert.deepEqual([L[1].action, L[1].status, L[1].thread, L[1].id, L[1].client, L[1].error], ['thread-say', 400, ghost, ghost, client, said]);
-  assert.ok(L[1].stderr && L[1].stderr.length <= 2001, `its stderr, at most 2000 bytes: ${L[1].stderr}`);
+  assert.equal(L[1].stderr, undefined, 'its stderr says no more than the error: not kept twice');
   assert.doesNotMatch((settle(file), fs.readFileSync(file, 'utf8')), /ghp_/, 'nothing that looks like a key');
 
   // too long for a turn: refused in the owner's terms, and kept with what it said
@@ -537,7 +537,7 @@ test("over HTTP: no 12 characters of the owner's words reach the file, whatever 
   let a = await answer({ note: long });
   assert.ok(a.said.includes(long.slice(0, 40)), 'the page is told the words, as before');
   assert.match(a.line.error, /result\.note "\[cut\]" does not match \^/, 'the reason is still there');
-  assert.match(a.line.stderr, /result\.note "\[cut\]" does not match \^/);
+  assert.ok(a.line.stderr === undefined || /result\.note "\[cut\]" does not match \^/.test(a.line.stderr), a.line.stderr);
   assert.equal(a.line.question, Q);
   // a quote inside the value: the kit quotes it as JSON does, so the scrub cuts it whole
   a = await answer({ note: 'ab"hunter2x"cd' });
@@ -559,6 +559,31 @@ test("over HTTP: no 12 characters of the owner's words reach the file, whatever 
   noRun(text, [long, multi, ...many], 'the file');
   assert.doesNotMatch(text, /landlord|Abernathy|private line|sheep/);
   assert.equal(lines(file).length, 5);
+});
+
+test('past a sender\'s limit a refusal is dropped, and a 5xx or a failed command kept: one line a minute, counting the rest', () => {
+  let now = Date.parse('2026-12-12T12:00:00Z');
+  let allowed = true;
+  const wrote = [];
+  const K = vm.runInNewContext(`${declared(['failureHeldBack', 'appendActionFailureNow'])}\n({ appendActionFailureNow });`, {
+    Date: { now: () => now }, failureBy: () => ({ by: 'member', byId: 'abc' }), failureAllowed: () => allowed,
+    actionFailureLine: (o) => `${JSON.stringify({ action: o.action, status: o.status, limited: o.limited, held_back: o.heldBack })}\n`,
+    fs: { mkdirSync: () => {}, statSync: () => ({ size: 0 }), renameSync: () => {}, appendFileSync: (f, l) => wrote.push(JSON.parse(l)) }, path, ACTION_FAILURES_MAX: 1e9,
+  });
+  const send = (o) => K.appendActionFailureNow('f', { req: {}, action: 'thread-say', ...o });
+  send({ status: 400 });
+  assert.equal(wrote.length, 1, 'within the limit, kept');
+  allowed = false;
+  send({ status: 400 });
+  send({ status: 403 });
+  send({ status: 413 });
+  assert.equal(wrote.length, 1, 'past it, a refusal is not kept');
+  for (let i = 0; i < 5; i++) send({ status: 400, stderr: 'devteam: no such thread' });
+  for (let i = 0; i < 3; i++) send({ status: 500 });
+  assert.deepEqual(wrote.slice(1), [{ action: 'thread-say', status: 400, limited: true }, { action: 'thread-say', status: 500, limited: true }], 'a failed command and a 5xx: the first kept, marked');
+  now += 61000;
+  send({ status: 400, stderr: 'devteam: no such thread' });
+  assert.deepEqual(wrote.at(-1), { action: 'thread-say', status: 400, limited: true, held_back: 4 }, 'a minute on: one more, and the four it stands for');
 });
 
 test('a line waits until the answer has gone: nothing of it is made in the request', async () => {
@@ -658,16 +683,6 @@ test('the limits, the computer\'s mark, a secret\'s body, and a log that can\'t 
   assert.deepEqual([codes.filter((c) => c === 200).length, codes.filter((c) => c === 429).length], [30, 5]);
   for (const id of ['p-two', 'p-three', 'p-four']) assert.ok((await flood('action-failure', report, id, 30)).every((c) => c === 200), `${id} isn't held by another's flood`);
   assert.deepEqual(await flood('action-failure', report, 'p-five', 2), [429, 429], '120 in all');
-
-  // past a sender's limit a refusal is dropped, but a command that failed is still kept: collapsed, one line a minute
-  post = await start();
-  fs.rmSync(file);
-  const ghost = 't-20261110-101500123-owner';
-  const failedCmd = await flood('thread-say', { id: ghost, text: 'hello there' }, 'p-six', 34);
-  assert.ok(failedCmd.every((c) => c === 400), failedCmd.join());
-  const kept = lines(file);
-  assert.equal(kept.length, 31, kept.map((l) => l.error).join('\n'));
-  assert.deepEqual([kept[29].limited, kept[30].limited, kept[30].action, kept[30].status, !!kept[30].stderr], [undefined, true, 'thread-say', 400, true]);
 
   // a log that can't be written (a folder where its file goes) holds up nothing: a send still goes, a refusal is still said
   post = await start();
