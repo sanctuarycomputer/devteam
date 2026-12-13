@@ -102,7 +102,7 @@ test('the version pill: the versions, an earlier one read-only, Escape closes on
   await p.click(cardTitle(VERS));
   await soon(frameIs(`/artifact/wt/${VERS_WT}/${VERS}/`), 'the draft again');
   await p.click('#av-ver');
-  await soon(`${LIST_OPEN} && document.getElementById('av-vers').textContent.includes('Versions could not be read')`, 'the failure said');
+  await soon(`!${LIST_OPEN} && flashState().list().some((e) => e.key === ${JSON.stringify(`versions:${VERS}`)} && e.text === 'Versions could not be read')`, 'the failure said, in a flash, the list closed');
   assert.equal(await p.ev('window.__versReads'), 2, 'a new open reads them again');
   assert.deepEqual(await p.ev('window.__errors'), []);
 });
@@ -306,6 +306,9 @@ test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) =>
   const start = `#av-run [data-preview-start="${name}"]`;
   await go(`#library?p=${encodeURIComponent(`preview/${name}`)}`);
   await soon(`document.querySelectorAll('#av-run button').length === 2`, 'Start and Stop');
+  // a preview not offered here says so in a flash above the viewer (kit-739); let go, so the press's flash is the page zone's only one
+  await soon(`flashState().list().find((x) => x.key === 'viewer:${name}')?.text === 'This preview is not offered here now'`, 'the preview\'s flash');
+  await p.ev("(unflash('viewer:*'), true)");
   // refused: the error beside the buttons, the page's only element with that id, kept through polls
   // a press within a second of its coming up is refused with its words (kit-145); once it has settled, the same press goes
   const live = `(() => { const b = document.querySelector('${start}'); return !!b && performance.now() - avStep.press.last <= 250 && [...avStep.press.seen.values()].some((r) => r.el === b && avStep.settled(r)); })()`;

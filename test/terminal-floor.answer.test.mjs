@@ -45,11 +45,13 @@ test('terminal A7b and A7d: paneAnswer holds the lock from its look to its Enter
   const q3 = await question(q2.digest);
   const h = send(T, 'held while it asked');
   assert.equal(h.status, 0, h.err);
-  const t0 = Date.now();
   const a3 = await answer(q3, 2);
   assert.equal(a3.status, 200, a3.text);
+  // timed from the answer's reply: pane answered replies before its flush starts (kit-618), and a lock
+  // still held makes the flush wait up to typeLock's 10 s (kit-1529)
+  const t0 = Date.now();
   await until(() => m.typed().includes('held while it asked'), 'the held line');
-  assert.ok(Date.now() - t0 < 8000, `pane answered's flush took no wait on a held lock (${Date.now() - t0} ms)`);
+  assert.ok(Date.now() - t0 < 8000, `pane answered's flush took no wait on a held lock (${Date.now() - t0} ms after the answer's reply)`);
 });
 
 test('terminal A7d: a done floor is released by dialog or limit after the 3 s settle; an open one is not; Escape keeps it', async () => {

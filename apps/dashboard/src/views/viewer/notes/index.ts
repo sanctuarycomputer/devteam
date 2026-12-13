@@ -104,6 +104,7 @@ export async function avHandOver(opts: Loose) {
   if (opts) {
     const { slug, at, done } = opts;
     return press('avn', {
+      saved: false,
       build: () => ({ action: 'artifact-handoff', body: { slug, at } }),
       onOk: (out: Loose) => { viewerNotesState.AV_REMIND.held.delete(slug); done(out, typedLine(out)); tlRefresh(); },
       onError: (error: Loose) => done({ error }),
@@ -117,6 +118,7 @@ export async function avHandOver(opts: Loose) {
   const say = (words: Loose, gone: Loose) => { if (viewerState.AV === av) { av.handed = { words, ids: gone, until: Date.now() + 10000 }; avNotes.draw(); setTimeout(avNotes.draw, 10050); } };
   try {
     await press('avn', {
+      saved: false,
       build: () => ({ action: 'artifact-handoff', body: { slug: av.slug, at: av.at } }),
       apply: () => { (avNotes as Loose).say(''); av.handed = null; },
       onOk: (out: Loose) => {
@@ -373,7 +375,9 @@ avStep.looks = () => document.body.classList.contains('view-only');
 // only groups by them: one row, one card and one count per round, and its pins numbered within it. Each note keeps its
 // own thread: a reply, a Resolve or Show acts on that note alone.
 // NR: the round whose card is up (open; shown once the viewer has shown it), the round last in focus, the card's HTML.
-export const NR = { open: null, shown: false, focus: null, html: '', pressed: null } as Loose;
+// retry: the last Send refused, { id, text, client }, whose id the same words on the same note carry again (tlSend's TL.retry);
+// err: the card's refusal line, drawn with it so a redraw keeps it
+export const NR = { open: null, shown: false, focus: null, html: '', pressed: null, retry: null, err: '' } as Loose;
 export const NR_ORDER = { ready: 0, you: 1, wait: 2, with: 3 } as Loose;
 export const NR_ID = /^m-\d{8}-\d{9}-[a-z0-9]+(-[a-z0-9]+)*$/;
 // A note's version, kit-938's rule as far as the page can see it: main and a published tree are main's; any other place
@@ -491,7 +495,7 @@ export function nrOpen(key: Loose) {
   const r = nrRounds().get(key);
   if (!r) return;
   if (threadsPanelState.TL.open || threadsPanelState.TL.draft) tlClose();
-  Object.assign(NR, { open: key, focus: key, shown: false, html: '' });
+  Object.assign(NR, { open: key, focus: key, shown: false, html: '', err: '' });
   const up = !!viewerState.AV && !viewerState.AV.preview && viewerState.AV.slug === r.slug && nrVersion({ slug: r.slug, at: viewerState.AV.at }) === r.version && !$('artifact-view')!.hidden;
   if (!up) tlGoTo({ kind: 'artifact', slug: r.slug, at: r.version });
   tlDraw();
@@ -522,7 +526,7 @@ export function nrItem(r: Loose, t: Loose) {
 export const nrWhen = (r: Loose) => new Date(r.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 export function nrCardHtml(r: Loose) {
   const when = r.id ? `Handed over ${nrWhen(r)}` : r.kind === 'before' ? 'Handed over earlier' : 'Open · not handed over yet';
-  return `<div class="nr-head"><div class="nr-h"><b class="nr-title">Notes on ${esc(nrTitle(r))}</b><div class="small muted nr-sub">${esc(`${when} · ${nrCount(r.notes.length)} · ${nrWords(r)}`)}</div></div><button type="button" class="ghost" data-nr-close aria-label="Close">×</button></div><ol class="nr-list">${r.notes.map((t: Loose) => nrItem(r, t)).join('')}</ol><div class="err" id="e-nr"></div>`;
+  return `<div class="nr-head"><div class="nr-h"><b class="nr-title">Notes on ${esc(nrTitle(r))}</b><div class="small muted nr-sub">${esc(`${when} · ${nrCount(r.notes.length)} · ${nrWords(r)}`)}</div></div><button type="button" class="ghost" data-nr-close aria-label="Close">×</button></div><ol class="nr-list">${r.notes.map((t: Loose) => nrItem(r, t)).join('')}</ol><div class="err" id="e-nr">${esc(NR.err)}</div>`;
 }
 // The card drawn on every draw of the layer (avNotes.draw): shown while its round is on the stage, gone once the viewer
 // closes under it or a one-thread card opens; redrawn only when it changed and never under a press in it (NR.pressed), the words typed in
@@ -557,6 +561,10 @@ export function nrDraw() {
 // review 15: the newest turn a thread's view shows (the server's, never a pending one), sent with the
 // owner's words as shown: what they bind to is judged against what they saw
 const tShown = (t: Loose) => { const id = (t?.turns || []).filter((u: Loose) => typeof u.id === 'string' && /^u-/.test(u.id)).pop()?.id; return id ? { shown: id } : {}; };
+// kit-1483: index.html's tClientId (:7766, fix 19), which the app has not ported (tlSend's round-20 Send id is out of
+// kit-1483's scope); copied here for the card's Send (kit-1468, 633e4c1c) until its own port replaces it
+// fix 19: the page's id for one Send (c- and 32 hex digits), which the server keeps on the turn
+const tClientId = () => { const a = new Uint8Array(16); if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(a); else for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256); return `c-${[...a].map((x) => x.toString(16).padStart(2, '0')).join('')}`; };
 // A message past what one turn holds, in the owner's terms: how much to cut (a plain letter is one byte; an accented
 // letter or emoji two to four; a quotation mark, line break or backslash takes two places in the record), and that
 // the words are still in the box.
@@ -566,7 +574,7 @@ function tTooLong(text: Loose) {
   return `That message is too long to send: shorten it by about ${cut.toLocaleString('en-US')} characters (fewer if it has accented letters, emoji, quotation marks or line breaks, which take more room). Your text is still in the box; nothing was sent.`;
 }
 // A reply, Resolve or the like on one item's thread, as the one card's tlAct does it (the owner's press laid over the
-// threads until a read shows it), its refusal said in the card
+// threads until a read shows it), its refusal press's one error flash and its success said by the card (no Saved toast)
 export function nrAct(action: Loose, body: Loose) {
   // a reply's box: emptied once the reply is taken (its turn shows), its words back if the server refuses it
   const box = (): Loose => document.querySelector(`#nr-card textarea[data-nr-text="${CSS.escape(body.id)}"]`);
@@ -577,11 +585,18 @@ export function nrAct(action: Loose, body: Loose) {
   if (threadsPanelState.TL.pend.some((x: Loose) => !x.confirmed && x.thread === body.id && (status ? x.status === status : x.act && x.turn.text === body.text))) return;
   press(`tl:${body.id}`, {
     build: () => ({ action, body }),
-    apply: () => { const e = $('e-nr'); if (e) e.textContent = ''; const b = body.text ? box() : null; if (b && b.value.trim() === body.text) b.value = ''; threadsPanelState.TL.pend.push(p); tlRelay(); tlDraw(); },
-    undo: () => { threadsPanelState.TL.pend = threadsPanelState.TL.pend.filter((x: Loose) => x !== p); const b = body.text ? box() : null; if (b && !b.value.trim()) b.value = body.text; tlRelay(); tlDraw(); },
-    onOk: () => { p.confirmed = true; tlRefresh(); },
+    // a kept Send id is spent once its Send is on its way
+    apply: () => { if (body.client) NR.retry = null; NR.err = ''; const b = body.text ? box() : null; if (b && b.value.trim() === body.text) b.value = ''; threadsPanelState.TL.pend.push(p); tlRelay(); tlDraw(); },
+    undo: () => { threadsPanelState.TL.pend = threadsPanelState.TL.pend.filter((x: Loose) => x !== p); const b = body.text ? box() : null; if (b && !b.value.trim()) b.value = body.text; if (body.client) NR.retry = { id: body.id, text: body.text, client: body.client }; tlRelay(); tlDraw(); },
+    // a Send the server had already taken (its id's turn, written by the Send whose answer was lost) is that turn: one
+    // fewer of the words before it, so it lands with that turn and is never shown twice
+    onOk: (out: Loose) => { p.confirmed = true; if ((p as Loose).turn && /(^|\n)already taken: /.test(String(out?.out ?? ''))) (p as Loose).had = Math.max(0, (p as Loose).had - 1); tlRefresh(); },
+    // the server refused the Send id as used for other words: the next Send makes a new one (tlSend's onError); the
+    // refusal itself is press's error flash, as tlSend's is (NR.err is only the card's own too-long line)
+    onError: (error: Loose) => { if (/this Send id was already used/.test(String(error))) NR.retry = null; },
     restore: () => { if (action.startsWith('thread-accept')) tlRefresh(); },
     errId: 'nr',
+    saved: false,
   });
 }
 // kit-1469: the region's two window statements, run once by bootViewerNotes() (after avStep's listeners, as the page)
@@ -611,10 +626,14 @@ export function bootNoteRounds() {
     const box = c.querySelector(`textarea[data-nr-text="${CSS.escape(id)}"]`), text = box?.value.trim() ?? '';
     if (!text) return void box?.focus();
     // the one-thread card's bounds (tlSend): the words, and the words as sent
-    if (tBytes(text) > threadsCoreState.T_TURN_MAX || tBytes(JSON.stringify(text)) - 2 > threadsCoreState.T_ENCODED_MAX) { $('e-nr')!.textContent = tTooLong(text); return; }
+    if (tBytes(text) > threadsCoreState.T_TURN_MAX || tBytes(JSON.stringify(text)) - 2 > threadsCoreState.T_ENCODED_MAX) { NR.err = tTooLong(text); nrDraw(); return; }
     // on a resolved note, its reopening with the words, as the one-thread card's resolved Send (tlSend; the server takes no
     // thread-say on a resolved thread)
-    nrAct(t.status === 'resolved' ? 'thread-reopen' : 'thread-say', { id, text, ...tShown(t) });
+    // the page's id for this Send, as tlSend's: the same words sent again on this note after a failure carry the same one,
+    // so a Send the server took before the network failed gives back its turn instead of a second (and a reopen taken
+    // so, sent again as a say once the note reads open)
+    const client = NR.retry && NR.retry.id === id && NR.retry.text === text ? NR.retry.client : tClientId();
+    nrAct(t.status === 'resolved' ? 'thread-reopen' : 'thread-say', { id, text, ...tShown(t), client });
   });
 }
 /* note-rounds end */
@@ -1000,6 +1019,15 @@ expose('nrRounds', nrRounds);
 expose('nrWhen', nrWhen);
 expose('nrKey', nrKey);
 if (typeof window !== 'undefined') Object.defineProperty(window, 'NR', { get: () => NR, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+// kit-1483 (ruling d-20261212-222133616): index.html's T_TURN_MAX and tTooLong, read-only, because the tree's
+// artifact-note-rounds-viewer test reads them in the page (V11's too-long Send). Each is a page global there; here
+// T_TURN_MAX is threadsCoreState's and tTooLong the private copy above, so these go when threads-core's port of the
+// composer's bounds exposes its own.
+if (typeof window !== 'undefined') {
+  Object.defineProperty(window, 'T_TURN_MAX', { get: () => threadsCoreState.T_TURN_MAX, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+  // a getter, not expose(), which leaves the name writable
+  Object.defineProperty(window, 'tTooLong', { get: () => tTooLong, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+}
 if (typeof window !== 'undefined') {
   Object.defineProperty(window, 'SHOW_NOTE', { get: () => viewerNotesState.SHOW_NOTE, set: (v: Loose) => { viewerNotesState.SHOW_NOTE = v; }, configurable: false });
 }

@@ -6,6 +6,7 @@
 // exit mark and the other callers are in interactive-sessions.sleep-subagents.test.mjs. Each file's
 // tmux is its own server; every record is planted.
 import { test } from 'node:test';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -16,6 +17,29 @@ test('kit-1273: a thread session\'s sleep reads everything again under the lock,
   const { F, cfg, ctl, fifo, sup, run, ok, slept, launches, notices, windowOf, screenOf, quietMs, current, state, keys, live, show, heldFor, up, withGap, tmux, waitingOn, setSettings, lines } = sessionHarness(t, 'sleep-races');
   show(IDLE_SCREEN);
   let T;
+  // C1b, C1c: a turn said while the pane is at work by the silence rule (output in the last 10 s), so it
+  // is held, not typed. show() only asks for the redraw: it reaches the pane when the stand-in's 300 ms
+  // poll and tmux get to it, seconds late on a loaded runner, and a say that reads the pane before then
+  // finds it quiet and types the turn (kit-1595). So the say waits for the redraw to reach the pane (its
+  // activity past the second read before it), and the pane is redrawn each second while the say runs,
+  // however long the say takes on a slow runner.
+  const activity = () => Number(tmux(['display-message', '-p', '-t', windowOf(T), '#{window_activity}']).stdout.trim());
+  const dt = path.join(F.old, 'docs/devteam/scripts/devteam.mjs');
+  const NOWHERE = path.join(path.sep, 'nonexistent-devteam-test-path');
+  const sayAsync = (words) => new Promise((resolve) => execFile(process.execPath, [dt, 'thread', 'say', T, words], { cwd: F.old, env: { DEVTEAM_CGROUP: NOWHERE, DEVTEAM_MEMINFO: NOWHERE, ...F.env({}) }, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL' }, (err, out, e) => resolve({ status: err?.code ?? 0, out: String(out).trim(), err: String(e).trim() })));
+  const sayAtWork = async (words) => {
+    const from = activity();
+    assert.ok(until(() => Date.now() >= (from + 1) * 1000, 3000), 'a second past its last activity');
+    show(IDLE_SCREEN);
+    assert.ok(until(() => activity() > from, 30000), 'the redraw reached its pane');
+    const p = sayAsync(words);
+    let done = false;
+    p.then(() => { done = true; });
+    while (!done) { await new Promise((res) => setTimeout(res, 1000)); if (!done) show(IDLE_SCREEN); }
+    const r = await p;
+    assert.equal(r.status, 0, `thread say: ${r.err || r.out}`);
+    return r.out;
+  };
   await t.test('C5: the first start posts one start notice', () => {
     T = ok(['thread', 'new', '--title', 'Sleep races', '--', 'make the buy button purple']).split('\n')[0];
     up(T);
@@ -59,8 +83,7 @@ test('kit-1273: a thread session\'s sleep reads everything again under the lock,
     const before = slept(T);
     const r = await withGap(['session', 'stop', '--thread', T], async () => {
       // output now: the pane at work by the silence rule, so the turn is held, not typed
-      show(IDLE_SCREEN);
-      assert.match(ok(['thread', 'say', T, 'held in the gap']), /held for this thread's agent/);
+      assert.match(await sayAtWork('held in the gap'), /held for this thread's agent/);
       assert.ok(heldFor(T).length > 0, 'a line is held for it');
     });
     assert.equal(slept(T), before, `no slept act: ${r.out}`);
@@ -121,8 +144,7 @@ test('kit-1273: a thread session\'s sleep reads everything again under the lock,
     assert.ok(until(() => quietMs(T) > 62000 && sentAge() > 62000, 120000), 'a minute quiet, nothing typed for a minute');
     const before = slept(T);
     const r = await withGap(['accounts-tick'], async () => {
-      show(IDLE_SCREEN);
-      assert.match(ok(['thread', 'say', T, 'held for the tick']), /held for this thread's agent/);
+      assert.match(await sayAtWork('held for the tick'), /held for this thread's agent/);
       assert.ok(heldFor(T).length > 0, 'a line is held for it');
     });
     assert.equal(slept(T), before, `no slept act: ${r.out}`);

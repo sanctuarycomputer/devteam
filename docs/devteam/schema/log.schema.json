@@ -40,7 +40,8 @@
         "spend",
         "thread",
         "turn",
-        "artifact"
+        "artifact",
+        "scenario"
       ]
     },
     "op": {
@@ -892,6 +893,12 @@
             "type": "boolean",
             "x-tip": "Whether this kept test run passed (exit 0 and its TAP says so)."
           },
+          "graph": {
+            "description": "For a gate that runs devteam.mjs validate: a hash of the ticket graph it read (home's main and each readable repo link's main, the ticket its D4 check was scoped to, and the folded tickets, features, goals, questions and merge-word acts), the same before and after the run. A fail then pass counts as flaky only at the same commit and the same graph; absent on such a gate's line means unknown, never a flip. Whether a line is such a gate's is read from its own repo's settings.",
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$",
+            "x-tip": "Which state of the ticket graph this graph check read."
+          },
           "preexisting": {
             "type": "boolean",
             "description": "A ratchet gate that failed here and at the merge base too: pre-existing debt, allowed; not counted in the gate's fail rate.",
@@ -1019,6 +1026,13 @@
             "pattern": "^(?!main$)[A-Za-z0-9][A-Za-z0-9._-]{0,99}$",
             "x-tip": "Where the change can be seen."
           },
+          "pin": {
+            "description": "artifact-notes-3. On an addressed message only, on a notes thread: the pin it marks, a spot number of the thread. Written by the session that marks it (the supervisor, a planner, a ticket, or the responder), never the owner.",
+            "type": "integer",
+            "minimum": 1,
+            "x-authority": ["supervisor", "planner", "ticket", "responder"],
+            "x-tip": "Which of your notes it marks."
+          },
           "shot": {
             "description": "artifact-notes-1. The kit's picture of the marked spot (on the supervisor's ready, or on the marking session's addressed message), as the kit took it: stamp (the time form of a log id, and the file name's <stamp> in /api/shot/<t-id>/<stamp>-<light|dark>.png), its size in pixels (w, h), what it was taken from (src: main, a tree:<id> or a worktree name) at which commit (sha) and whether that tree had changes not committed (dirty), how the mark's element was found (anchor), whether a dark picture was taken too (dark, exactly when sum.dark is given), and each picture's sha256 (sum.light, sum.dark).",
             "type": "object",
@@ -1055,7 +1069,7 @@
         ]
       },
       "observation": {
-        "description": "Something noticed: a metrics finding, a slow test, a goal reading (kind reading), a trial's outcome (kind outcome), an escaped defect, a retro (kind retro, source_ref = its file), a week's learning record (kind learning: its week and figures). Deduped on source_key. observation-signal@1 (kit-1302) adds what salience reads, every field optional so an older line stays valid: domain, the kit's sensor fields (trust, confirmed, fail_kind, lag_ms) and the judged inputs (clarity, stake, urgency). trust is written only by the kit's sensor writers, and readers believe it only on a line from a sensor (fromSensor): on any other line it counts for nothing.",
+        "description": "Something noticed: a metrics finding, a slow test, a goal reading (kind reading), a trial's outcome (kind outcome), an escaped defect, a retro (kind retro, source_ref = its file), a week's learning record (kind learning: its week and figures). Deduped on source_key. observation-signal@1 (kit-1302) adds what salience reads, every field optional so an older line stays valid: domain, the kit's sensor fields (trust, confirmed, fail_kind, lag_ms) and the judged inputs (clarity, stake, urgency). trust is written only by the kit's sensor writers, and readers believe it only on a line from a sensor (fromSensor): on any other line it counts for nothing. episode@1 and series@1 (kit-1332) add, every field optional too: a detector's episode (episode, expected, window, projection) and the series it is about (concerns).",
         "type": "object",
         "properties": {
           "domain": {
@@ -1326,6 +1340,65 @@
             },
             "required": ["status", "slot"],
             "additionalProperties": false
+          },
+          "episode": {
+            "description": "episode@1 (kit-1332). On a line of a detector's episode (kind metric-anomaly, from a sensor's watch rule; or a log fingerprint back after a quiet spell): which episode it is and where it stands. Every line of one episode (open, then updates, then close) carries the same source_key, its episode key, and an update or close refs the open line. rule is <sensor>/<rule> (<sensor>/fingerprint for a fingerprint); state open, update or close; count the firings so far; opened_at when it opened, which separates a fingerprint's episodes under one key; reason why it closed, when it closed for no recovery (rule removed, no data). A hand line can write one; it grants nothing.",
+            "x-tip": "Which run of a detector's alarm this line is part of.",
+            "type": "object",
+            "properties": {
+              "rule": { "description": "<sensor>/<rule>: the sensor and the watch rule (or fingerprint) that fired.", "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$" },
+              "state": { "description": "open (the first line), update (still firing), close (recovered, or ended for reason).", "enum": ["open", "update", "close"] },
+              "count": { "description": "Firings counted so far, 1 on the open line.", "type": "integer", "minimum": 1 },
+              "opened_at": { "description": "When the episode opened (ISO, UTC).", "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$" },
+              "reason": { "description": "Why an episode closed without recovering, in a few words (rule removed, no data).", "type": "string", "minLength": 1, "maxLength": 200 }
+            },
+            "required": ["rule", "state", "count", "opened_at"],
+            "additionalProperties": false
+          },
+          "expected": {
+            "description": "episode@1 (kit-1332). What the rule expected when it judged: the normal value, and its usual range when it has one.",
+            "x-tip": "What was expected instead.",
+            "type": "object",
+            "properties": {
+              "value": { "type": "number" },
+              "low": { "type": "number" },
+              "high": { "type": "number" }
+            },
+            "required": ["value"],
+            "additionalProperties": false
+          },
+          "window": {
+            "description": "episode@1 (kit-1332). The span of samples the rule judged (ISO, UTC), and the share of it the sensor heard (covered, 0 to 1).",
+            "x-tip": "The span of time the rule looked at.",
+            "type": "object",
+            "properties": {
+              "from": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$" },
+              "to": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$" },
+              "covered": { "type": "number", "minimum": 0, "maximum": 1 }
+            },
+            "required": ["from", "to"],
+            "additionalProperties": false
+          },
+          "projection": {
+            "description": "episode@1 (kit-1332). Where the series is heading, as a plain sentence (runs out in about 9 days), with the date and value it projects when it has them.",
+            "x-tip": "Where it is heading.",
+            "type": "object",
+            "properties": {
+              "text": { "type": "string", "minLength": 1, "maxLength": 200 },
+              "at": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$" },
+              "value": { "type": "number" }
+            },
+            "required": ["text"],
+            "additionalProperties": false
+          },
+          "concerns": {
+            "description": "series@1 (kit-1332). The series this observation is about, 1 to 10 refs, none twice: sensor:<sensor>/<metric> (a metric a probe or stream recorded), or record:<type>/<aggregate>, which the pattern accepts from version 1 so typed records' refs never fail an older kit's log-check, though the kit writes none until typed records come. refs stay log ids. The pattern is devteam.mjs's SERIES_REF.",
+            "x-tip": "The series of numbers it is about.",
+            "type": "array",
+            "items": { "type": "string", "pattern": "^(?:sensor:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[\\w.:/-]{1,100}|record:[a-z][a-z0-9_-]{0,63}/[\\w.:/-]{1,100})$" },
+            "minItems": 1,
+            "maxItems": 10,
+            "uniqueItems": true
           }
         },
         "additionalProperties": false,
@@ -2083,8 +2156,8 @@
             "x-tip": "The kit's record of which stuck work this covers."
           },
           "acks": {
-            "type": "object",
-            "description": "On a question asked with ask --acks (ask writes it): the metrics finding the owner's own Yes sets aside, as it was when asked: its kind, subject, detail and severity (and sev, where it has one), and the days the set-aside lasts (1 to 90). The answer writes the owner's finding-ack (source question, citing this question); it counts while the owner's own answer stands (their Yes pick, or a leading Yes typed in their own terminal; never chat, a thread, a default, words alone or an answer the question was rewritten after), for those days, while the finding's detail reads as it did (its clock aside), its severity has not risen, and no later --acks question on the same finding is open or answered.",
+            "type": ["object", "array"],
+            "description": "On a question asked with ask --acks (ask writes it): the metrics finding the owner's own Yes sets aside, as it was when asked (an object; where the question names several findings, ask --acks given once per finding, a list of two or more of them, each set aside by its own finding-ack and each ruled on alone): its kind, subject, detail and severity (and sev, where it has one), and the days the set-aside lasts (1 to 90). The answer writes the owner's finding-ack (source question, citing this question); it counts while the owner's own answer stands (their Yes pick, or a leading Yes typed in their own terminal; never chat, a thread, a default, words alone or an answer the question was rewritten after), for those days, while the finding's detail reads as it did (its clock aside), its severity has not risen, and no later --acks question on the same finding is open or answered.",
             "properties": {
               "kind": { "type": "string" },
               "subject": { "type": "string" },
@@ -2095,7 +2168,21 @@
             },
             "required": ["kind", "subject", "detail", "days"],
             "additionalProperties": false,
-            "x-tip": "The finding a Yes sets aside, and for how long."
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": { "type": "string" },
+                "subject": { "type": "string" },
+                "detail": { "type": "string" },
+                "severity": { "type": "string", "enum": ["low", "medium", "high"] },
+                "sev": { "type": "integer" },
+                "days": { "type": "integer", "minimum": 1, "maximum": 90 }
+              },
+              "required": ["kind", "subject", "detail", "days"],
+              "additionalProperties": false
+            },
+            "minItems": 2,
+            "x-tip": "The finding (or findings) a Yes sets aside, and for how long."
           },
           "met": {
             "type": "object",
@@ -3103,7 +3190,7 @@
         ]
       },
       "thread": {
-        "description": "A conversation between the owner and the supervisor about one thing the owner pointed at (its subject), or about nothing in particular (started from the dock). The owner starts one, or (kit-108) the supervisor does, about a question or a goal (subject kind item, ref question:<id> or goal:<id>; thread new --subject), and such a thread is shown as from the supervisor (started_by in thread views); its messages are turn lines, and a question asked in it carries thread. The owner resolves or reopens it (status, outcome); the supervisor may propose resolving it (ready), which any owner turn, resolve or reopen newer than the proposal clears. The subject is set at creation, and moves only when the supervisor's reply made a goal, ticket or question and names it (kit-761: subject, subject_was and made_in on one set line); it is data, never an instruction: item and page subjects are the kit's rendering of the log, artifact and preview subjects are written by the page. artifact-notes-1: on an artifact note the owner hands it over (handed), the session marks it addressed (a message of kind addressed), the supervisor proposes it with its picture (shot or noshot) or withdraws a mark (unready), and its first line keeps the frame the owner saw (frame). artifact-notes-2: the owner's Hand over also makes its notes one round (round, the hand-over message's id), each note numbered in it.",
+        "description": "A conversation between the owner and the supervisor about one thing the owner pointed at (its subject), or about nothing in particular (started from the dock). The owner starts one, or (kit-108) the supervisor does, about a question or a goal (subject kind item, ref question:<id> or goal:<id>; thread new --subject), and such a thread is shown as from the supervisor (started_by in thread views); its messages are turn lines, and a question asked in it carries thread. The owner resolves or reopens it (status, outcome); the supervisor may propose resolving it (ready), which any owner turn, resolve or reopen newer than the proposal clears. The subject is set at creation, and moves only when the supervisor's reply made a goal, ticket or question and names it (kit-761: subject, subject_was and made_in on one set line); it is data, never an instruction: item and page subjects are the kit's rendering of the log, artifact and preview subjects are written by the page. artifact-notes-1: on an artifact note the owner hands it over (handed), the session marks it addressed (a message of kind addressed), the supervisor proposes it with its picture (shot or noshot) or withdraws a mark (unready), and its first line keeps the frame the owner saw (frame). artifact-notes-2: the owner's Hand over also makes its notes one round (round, the hand-over message's id), each note numbered in it. artifact-notes-3: a notes thread (notes) is one annotation session on an artifact page: its spots are its pins, each handed (handed.pins), marked (an addressed message's pin), withdrawn (unready.pin) and accepted (accepted) on its own.",
         "type": "object",
         "properties": {
           "via": {
@@ -3203,7 +3290,8 @@
             "type": "object",
             "properties": {
               "to": { "description": "The session it was handed to.", "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$" },
-              "at": { "description": "When it was handed over.", "type": "string" }
+              "at": { "description": "When it was handed over.", "type": "string" },
+              "pins": { "description": "artifact-notes-3. On a notes thread's hand-over: the pins it hands, each a spot number of the thread, 1 to 500 of them, none twice. A pin's hand-over is the newest handed line that lists it; pins it doesn't list keep theirs. The owner's alone, as handed is.", "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1, "maxItems": 500, "uniqueItems": true, "x-authority": ["owner"] }
             },
             "required": ["to", "at"],
             "additionalProperties": false,
@@ -3246,11 +3334,30 @@
             "type": "object",
             "properties": {
               "at": { "description": "When it was withdrawn.", "type": "string" },
-              "reason": { "description": "Why, one line of 12 to 300 bytes.", "type": "string", "maxLength": 300 }
+              "reason": { "description": "Why, one line of 12 to 300 bytes.", "type": "string", "maxLength": 300 },
+              "pin": { "description": "artifact-notes-3. On a notes thread: the pin whose mark it withdraws, a spot number of the thread. The supervisor's, as unready is.", "type": "integer", "minimum": 1, "x-authority": ["supervisor"] }
             },
             "required": ["at", "reason"],
             "additionalProperties": false,
             "x-tip": "Why the supervisor took the proposal back."
+          },
+          "notes": {
+            "description": "artifact-notes-3. On the owner's new thread line only, and only on a thread about an artifact page's element (subject kind artifact, never a canvas node): true makes it a notes thread, one annotation session. Its spots are its pins (spot 1 its subject, spot n the owner turn that brought it), each with its own state; the thread's own addressed, check, shot, ready and round stay null.",
+            "const": true,
+            "x-authority": ["owner"],
+            "x-tip": "Your notes on this page, one thread."
+          },
+          "accepted": {
+            "description": "artifact-notes-3. The owner's accept of one pin's mark on a notes thread, on a set line: the pin (a spot number of the thread) and the at of the addressed mark they saw. It resolves the pin when that at is the pin's live mark's at the time of the line; otherwise it changes nothing. Readers read every such line, not only the newest.",
+            "type": "object",
+            "properties": {
+              "pin": { "description": "The pin accepted.", "type": "integer", "minimum": 1 },
+              "at": { "description": "The at of the mark accepted.", "type": "string" }
+            },
+            "required": ["pin", "at"],
+            "additionalProperties": false,
+            "x-authority": ["owner"],
+            "x-tip": "The note you checked and accepted."
           },
           "round": {
             "description": "artifact-notes-2. The round an artifact note belongs to: the id of the owner's hand-over message (m-…) that first handed it, or that made it part of its round without handing it (a note resolved, or to check, that was never handed). Only the owner writes it, on a set line (artifact handoff); readers keep the first round a thread got and ignore any later one. A round's time is its id's, which is its message's at.",
@@ -3272,14 +3379,14 @@
             "x-tip": "The size of the frame you saw."
           },
           "proof": {
-            "description": "IT-1. On the owner's new thread line only, on a cloud box only: the same gateway signature its first turn carries (ownerTurnSignature), for the post that started it, whose body names its title and subject.",
+            "description": "IT-1. On the owner's new thread line only, on a cloud box only: the same gateway signature its first turn carries (ownerTurnSignature), for the post that started it, whose body names its title and subject. kit-1611: kept as its first turn's is, the press with the words cut out (rebuilt from that turn's words) or whole in base64.",
             "type": "object",
             "x-tip": "The gateway's signature for your new thread."
           }
         },
         "additionalProperties": false,
         "x-required-new": ["title"],
-        "x-set-only": ["status", "outcome", "ready", "handed", "shot", "noshot", "unready", "subject_was", "made_in", "round"]
+        "x-set-only": ["status", "outcome", "ready", "handed", "shot", "noshot", "unready", "subject_was", "made_in", "round", "accepted"]
       },
       "turn": {
         "description": "One message in a thread: the owner's words to the supervisor, which carry the weight of the owner's words in its session and are already verbatim here, or a reply by the supervisor or (responder-1) the responder, which answers the owner's turns quickly and hands the rest to the supervisor; a responder turn never asks a question and is never the owner's words; or (responder-2) a reply by the worker or planner a thread is bound to (its ticket, its plan, a preview it offered, an artifact drawn in its worktree), which never asks a question, is never the owner's words, and answers only the owner's turns routed to it. Never changed, but for the kit's typed_at stamp on the owner's turn. A turn on a thread that doesn't exist or is resolved is refused by thread say (the owner's) and thread reply (the supervisor's).",
@@ -3413,7 +3520,7 @@
             "x-tip": "It asks you something to go on."
           },
           "proof": {
-            "description": "IT-1. On the owner's turn only, on a cloud box only: the gateway's signature for the dashboard post that wrote it (gateway.mjs ownerTurnSignature, devteam-owner-turn-v1, signed only when the signed-in person is the owner): the dashboard's port, when, a nonce taken once, the signature, and the signed body (base64), which names the thread, the words and files, and on a thread's first turn its title and subject. thread say and thread new check it as they write the turn; answer --from-turn on an owner's-word question (thread ask --turn --paths) checks it again at the turn's own time. A turn with none is unsigned: it goes the Inbox route on that path.",
+            "description": "IT-1. On the owner's turn only, on a cloud box only: the gateway's signature for the dashboard post that wrote it (gateway.mjs ownerTurnSignature, devteam-owner-turn-v1, signed only when the signed-in person is the owner): the dashboard's port, when, a nonce taken once, the signature, and the signed body, which names the thread, the words and files, and on a thread's first turn its title and subject. kit-1611: the body is kept as press, the signed JSON with its words cut out (text: { lead, trail }, the whitespace the turn's words were trimmed of), and rebuilt byte for byte from the turn's own text (keptProofBody), so the words are on the line once; a body that can't be rebuilt so is kept whole as body (base64), as every proof before. thread say and thread new check it as they write the turn; answer --from-turn on an owner's-word question (thread ask --turn --paths) checks it again at the turn's own time. A turn with none is unsigned: it goes the Inbox route on that path.",
             "type": "object",
             "x-tip": "The gateway's signature for your message."
           },
@@ -3470,6 +3577,26 @@
             "required": ["kind"],
             "x-tip": "What you pointed at with this message."
           },
+          "on": {
+            "description": "artifact-notes-3. On the owner's turn only, never beside spot: the spot of its thread it answers (a spot number the thread has when the turn is written). On a notes thread it is the reply to that pin, its not yet: the pin turns open. A turn with neither spot nor on is about the whole thread.",
+            "type": "integer",
+            "minimum": 1,
+            "x-authority": ["owner"],
+            "x-tip": "The note this message answers."
+          },
+          "frame": {
+            "description": "artifact-notes-3. On the owner's turn that brings a spot only: the frame they saw when they placed it, as a thread's first line keeps it (w from 320 to 3840, h from 240 to 2160, the page's hash), so each pin is pictured at the width it was placed.",
+            "type": "object",
+            "properties": {
+              "w": { "description": "The frame's width in pixels.", "type": "integer", "minimum": 320, "maximum": 3840 },
+              "h": { "description": "The frame's height in pixels.", "type": "integer", "minimum": 240, "maximum": 2160 },
+              "hash": { "description": "The page's hash (#annual), or empty.", "type": "string", "pattern": "^(#.*)?$", "maxLength": 200 }
+            },
+            "required": ["w", "h", "hash"],
+            "additionalProperties": false,
+            "x-authority": ["owner"],
+            "x-tip": "The size of the frame you saw."
+          },
           "typed_at": {
             "description": "On the owner's turn only, set by the kit (never at creation): when the turn was typed into the pane it was routed to, so metrics can tell the kit's share of a slow reply (the turn's at to typed_at) from the agent's (typed_at to the reply). None on a turn held, queued, kept with a note or not delivered.",
             "type": "string",
@@ -3503,6 +3630,39 @@
         },
         "additionalProperties": false,
         "x-required-new": ["archived"]
+      },
+      "scenario": {
+        "description": "A scenario (kit-1332; kit-1339 writes them): a dated forecast over one series, id f-<stamp>-<writer>. Its new line says what is expected of the series' one reduction (reduce over window_days, as series value takes it) at its horizon, and how likely (p); expect holds exactly one of above, below or between (scenario add checks that; this schema can't). Its fields never change after new: one set line, the supervisor's alone (observe-metrics writes it at the horizon), records outcome (hit, miss, or unscored when there is no data or the series is held), value, brier ((p - o)^2, o 1 for a hit and 0 for a miss; none when unscored) and scored_at. A score grants nothing.",
+        "x-tip": "A dated forecast over a series, scored when its day comes.",
+        "type": "object",
+        "properties": {
+          "title": { "description": "What it forecasts, in a line.", "type": "string", "minLength": 1, "maxLength": 120 },
+          "because": { "description": "Why it is expected.", "type": "string", "minLength": 1, "maxLength": 1200 },
+          "series": { "description": "The series it is about (series@1).", "type": "string", "pattern": "^(?:sensor:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[\\w.:/-]{1,100}|record:[a-z][a-z0-9_-]{0,63}/[\\w.:/-]{1,100})$" },
+          "reduce": { "description": "How the window's samples become one number, as series value --reduce.", "enum": ["last", "sum", "mean", "max", "min"] },
+          "window_days": { "description": "The window, in days, ending at the horizon.", "type": "integer", "minimum": 1, "maximum": 366 },
+          "expect": {
+            "description": "What the reduction is expected to be: exactly one of above, below or between [low, high].",
+            "type": "object",
+            "properties": {
+              "above": { "type": "number" },
+              "below": { "type": "number" },
+              "between": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
+            },
+            "additionalProperties": false
+          },
+          "horizon": { "description": "When it is judged (ISO, UTC), 1 to 366 days after it was made.", "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$" },
+          "p": { "description": "How likely the expectation is, 0.01 to 0.99.", "type": "number", "minimum": 0.01, "maximum": 0.99 },
+          "goal": { "description": "The goal it bears on, if any.", "type": "string", "pattern": "^g-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$" },
+          "refs": { "description": "Records it relates to (log ids).", "type": "array", "items": { "type": "string", "maxLength": 200 }, "maxItems": 20 },
+          "outcome": { "description": "Set at the horizon: hit, miss, or unscored (no data, or the series held).", "enum": ["hit", "miss", "unscored"] },
+          "value": { "description": "Set at the horizon: the reduction it was judged on.", "type": "number" },
+          "brier": { "description": "Set at the horizon: (p - o)^2, o 1 for a hit and 0 for a miss.", "type": "number", "minimum": 0, "maximum": 1 },
+          "scored_at": { "description": "Set at the horizon: when it was scored (ISO, UTC).", "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$" }
+        },
+        "additionalProperties": false,
+        "x-required-new": ["title", "because", "series", "reduce", "window_days", "expect", "horizon", "p"],
+        "x-set-only": ["outcome", "value", "brier", "scored_at"]
       }
     },
     "person": {
@@ -3933,7 +4093,8 @@
       "act": "a",
       "spend": "s",
       "thread": "t",
-      "turn": "u"
+      "turn": "u",
+      "scenario": "f"
     },
     "pattern": "^[a-z]-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$",
     "keyed": {
@@ -3979,7 +4140,8 @@
         "spend",
         "turn",
         "thread",
-        "artifact"
+        "artifact",
+        "scenario"
       ],
       "planner": [
         "feature",
@@ -4012,6 +4174,9 @@
       "artifact": {
         "supervisor": ["archived", "goal", "reason"],
         "owner": ["archived", "goal", "reason"]
+      },
+      "scenario": {
+        "supervisor": ["outcome", "value", "brier", "scored_at"]
       },
       "goal": {
         "supervisor": [
@@ -4190,7 +4355,8 @@
           "outcome",
           "handed",
           "person",
-          "round"
+          "round",
+          "accepted"
         ],
         "supervisor": [
           "subject",

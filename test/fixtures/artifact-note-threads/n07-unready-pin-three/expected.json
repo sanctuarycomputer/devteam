@@ -1,0 +1,55 @@
+{
+ "about": "the supervisor withdraws pin 3's mark: pin 3 is with the session again, its withdrawal shown",
+ "thread": "t-20261211-100107000-owner",
+ "view": {
+  "waiting": "session",
+  "with": "responder",
+  "handed": {
+   "to": "responder",
+   "at": "2026-12-11T10:10:07.000Z"
+  },
+  "pickup": {
+   "by": "responder",
+   "at": "2026-12-11T10:11:07.000Z"
+  }
+ },
+ "pins": [
+  {
+   "n": 1,
+   "state": "with",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:07.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  },
+  {
+   "n": 2,
+   "state": "with",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:07.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  },
+  {
+   "n": 3,
+   "state": "with",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:07.000Z"
+   },
+   "addressed": null,
+   "unready": "2026-12-11T10:13:07.000Z"
+  }
+ ],
+ "legacy": [],
+ "counts": {
+  "you": 0,
+  "waiting": 0,
+  "ready": 0,
+  "with": 1
+ }
+}

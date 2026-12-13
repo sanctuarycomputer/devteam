@@ -241,7 +241,8 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
   const u2 = await until(() => turnLines().find((l) => l.text === 'and this one bigger'), 'the second turn written');
   assert.equal(u2.thread, T, 'into the same thread');
   assert.equal(u2.spot?.slug, 'viewer-b', `the turn's spot: ${J(u2.spot)}`);
-  assert.ok(u2.proof && Buffer.from(u2.proof.body, 'base64').toString().includes('"spot"'), 'the gateway signed the turn with its spot');
+  // kit-1611: the press kept with its words cut out (proof.press), or whole in base64 where it can't be rebuilt
+  assert.ok(u2.proof && (u2.proof.press ? 'spot' in u2.proof.press : Buffer.from(u2.proof.body, 'base64').toString().includes('"spot"')), 'the gateway signed the turn with its spot');
   await within(SESSION_TYPED_MS, () => /and this one bigger/.test(typed()), 'the second turn typed into the session');
   assert.match(typed(), new RegExp(`\\[devteam thread ${T} turn ${u2.id} from owner on artifact viewer-b, pointing at spot 2 \\(new\\)\\] and this one bigger \\(whole\\)`));
   assert.equal(await p.ev("document.querySelector('#tl-c-spot [data-tl-spot]')"), null, 'the chip spent with the send');
@@ -276,18 +277,16 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
     return u;
   };
   // A Shift+click on sel that drafts a thread on want, pressed again when the page changes under the press (kit-1471,
-  // the ticket card's flake in CI): the third press that misses on its own fails (the fifth with jolt). A flash bar entering or leaving (flash@1: in the page's
-  // flow, 0 to its height over --dur) moves the card from under the still pointer, and the press's own move finds what
-  // slid there (the Board's section): that draft is let go. A data redraw between the press and its release replaces
-  // the pressed card, so no click comes and nothing is drafted: the layer's press doesn't hold a redraw (kit-1484).
-  // jolt: a flash before the first press, and the card's node swapped for a copy inside the second (as a redraw swaps
-  // it), so both misses are pressed past every time, whether or not a redraw is held by then.
+  // the ticket card's flake in CI): the third press that misses on its own fails (the fifth with jolt). Something
+  // entering above the card moves it from under the still pointer, and the press's own move finds what slid there (the
+  // Board's section): that draft is let go. (Under flash@1 a flash bar did it; under flash@2 a bar moves nothing, kit-1479.)
+  // A data redraw between the press and its release replaces the pressed card, so no click comes and nothing is
+  // drafted: the layer's press doesn't hold a redraw (kit-1484).
+  // jolt: a spacer put in above the card before the first press, and the card's node swapped for a copy inside the
+  // second (as a redraw swaps it), so both misses are pressed past every time, whether or not a redraw is held by then.
   const shiftOn = async (sel, want, { jolt = false } = {}) => {
     const drew = [];
     for (let i = 0; ; i++) {
-      // the jolt's bar alone, before the card is aimed at: with another bar up (data-stale, on a slow box) the zone draws
-      // one summary bar, which the jolt's joins without moving the page, and a bar leaving after the aim moves the card
-      if (jolt && i === 0) await soon("!document.querySelector('#flashes .flash')", 'no flash bar up before the jolt');
       await soon(`!!document.querySelector(${J(sel)})?.getClientRects().length`, `${sel} drawn`);
       await p.ev(`document.querySelector(${J(sel)}).scrollIntoView({ block: 'center' }); void 0`);
       const at = await p.at(sel);
@@ -296,7 +295,8 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
         await p.move(at.x, at.y, 8);
         await soon("!document.getElementById('tl-cursor').hidden", `the pin over ${sel}`);
         if (jolt && i === 0) {
-          await p.ev("flash({ key: 'lane-jolt', tone: 'warning', clears: 'sticky', text: 'A bar entering under the press.' }); void 0");
+          // the spacer is the card's height and 8 px more, so the card moves down past the pointer whatever the page's height
+          await p.ev(`(() => { const c = document.querySelector(${J(sel)}); const h = Math.round(c.getBoundingClientRect().height) + 8; c.before(Object.assign(document.createElement('div'), { id: 'lane-jolt', style: \`height:\${h}px\` })); })(); void 0`);
           await soon(`document.querySelector(${J(sel)}).getBoundingClientRect().top > ${at.y} - 1`, `${sel} pushed down past the pointer`);
         }
         if (jolt && i === 1) {
@@ -307,8 +307,8 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
         } else await p.clickAt(at.x, at.y, 8);
       } finally { await p.hold('Shift', false); }
       if (jolt && i === 0) {
-        await p.ev("unflash('lane-jolt'); void 0");
-        await soon("!document.querySelector('.flash[data-key=\"lane-jolt\"]')", 'the bar gone');
+        await p.ev("document.getElementById('lane-jolt')?.remove(); void 0");
+        await soon("!document.getElementById('lane-jolt')", 'the spacer gone');
       }
       // the press drafts a thread (TL.draft) within 5 s: on want, done; on anything else, let go; none, pressed again
       const end = Date.now() + 5000;

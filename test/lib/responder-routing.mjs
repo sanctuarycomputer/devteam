@@ -14,7 +14,8 @@ export const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4
 export const NUDGE = /\[devteam responder\] a turn is waiting — devteam\.mjs thread list --waiting --responder/;
 
 export function fixture(name) {
-  const F = threadsFixture(name);
+  // a HOME of its own (kit-1529): the responder window's shell starts with none of the caller's profile
+  const F = threadsFixture(name, { home: true });
   const DT = path.join(F.old, 'docs/devteam/scripts/devteam.mjs');
   const session = F.sup(['settings', '--get', 'tmux_session']);
   const tmux = (args) => spawnSync('tmux', args, { env: F.env(), encoding: 'utf8' });

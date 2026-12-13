@@ -226,11 +226,20 @@
   :where(.shell) .pres-layer:not(:where(.no-shell, .no-shell *)) { position: fixed; inset: 0; z-index: 29; overflow: hidden; pointer-events: none; }
   /* devteam-layout end */
   /* devteam-flash-css start */
-  /* The flash bar and the toast (flash@1, test/contracts/flash.md), byte-identical in index.html and hub.html.
-     A zone (.flashes) is in the page's flow under its header, so a bar pushes the page down; bindFlash gives it
-     the header's side padding (--fl-pad-l, --fl-pad-r) and height (--flash-bar-h). Its buttons are the
-     header's 28 px bordered ones, styled here at a specificity no page rule for a bare button reaches. */
+  /* The flash bar and the toast (flash@2, test/contracts/flash.md), byte-identical in index.html and hub.html.
+     A zone (.flashes) is in the page's flow under its header; while it is live (.fl-live) it is one bar tall,
+     a message or none, so a bar coming or going moves nothing below it. Empty, it is a strip in its header's
+     background and blur (--fl-bg, --fl-blur). The summary's list and a bar's Details drop down over the page
+     under it. bindFlash gives it the header's side padding (--fl-pad-l, --fl-pad-r), height (--flash-bar-h),
+     background and blur. Its buttons are the header's 28 px bordered ones, styled here at a specificity no
+     page rule for a bare button reaches. */
   .flashes { flex: none; min-width: 0; }
+  .flashes.fl-live { box-sizing: border-box; height: var(--flash-bar-h, var(--bar-h)); background: var(--fl-bg, var(--bg)); backdrop-filter: var(--fl-blur, none); -webkit-backdrop-filter: var(--fl-blur, none); }
+  :where(.flashes.fl-live) { position: relative; }
+  .flashes.fl-live:empty { border-bottom: 1px solid var(--line); }
+  .flashes.fl-live > :not(:first-child) { position: absolute; left: 0; right: 0; top: 100%; z-index: 1; box-shadow: 0 10px 24px rgba(0, 0, 0, .18); }
+  /* the list or Details open: the zone rises over what sits under it (a page raises it further over its own layers) */
+  .flashes.fl-live.fl-drop { z-index: 6; }
   .flash { --c: var(--blue); --cf: var(--blue-fg); position: relative; box-sizing: border-box; height: var(--flash-bar-h, var(--bar-h)); display: flex; align-items: center; gap: 10px; padding: 0 var(--fl-pad-r, var(--header-pad)) 0 var(--fl-pad-l, var(--header-pad)); background: color-mix(in srgb, var(--c) 7%, var(--bg)); border-bottom: 1px solid color-mix(in srgb, var(--c) 28%, var(--line)); overflow: hidden; color: var(--fg); font: 13px/18px var(--sans); text-align: left; }
   .flash.error { --c: var(--red); --cf: var(--red-fg); }
   .flash.warning { --c: var(--amber); --cf: var(--amber-fg); }
@@ -255,12 +264,15 @@
   .flashes .fl-list { max-height: min(calc(var(--flash-bar-h, var(--bar-h)) * 4), 30vh); overflow-y: auto; }
   .flashes .fl-more { margin: 0; padding: 8px var(--fl-pad-r, var(--header-pad)) 8px var(--fl-pad-l, var(--header-pad)); max-height: calc(9 * 18px + 16px); overflow: auto; font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); background: var(--well); border-bottom: 1px solid var(--line); }
   @media (max-width: 560px) { .flash { gap: 8px; } .flash .fl-tx { font-size: 12.5px; } }
-  @keyframes fl-in { from { height: 0; opacity: 0; } to { height: var(--flash-bar-h, var(--bar-h)); opacity: 1; } }
+  @keyframes fl-in { from { opacity: 0; } to { opacity: 1; } }
   @keyframes fl-shrink { from { transform: scaleX(1); } to { transform: scaleX(0); } }
   /* the toast: one chip at the bottom centre, --fg on --bg (near-black on the light theme, white on the dark) */
   .toasts { position: fixed; left: 0; right: 0; bottom: calc(24px + env(safe-area-inset-bottom)); z-index: 90; display: flex; justify-content: center; padding: 0 16px; pointer-events: none; }
   .toast { pointer-events: auto; box-sizing: border-box; height: 30px; max-width: min(440px, 100%); display: flex; align-items: center; padding: 0 14px; border-radius: 999px; border: 1px solid var(--fg); background: var(--fg); color: var(--bg); box-shadow: 0 8px 28px rgba(0, 0, 0, .24); font: 12.5px/1 var(--sans); animation: fl-t-up 320ms var(--ease); }
-  .toast.out { animation: fl-t-down 220ms ease-in forwards; }
+  .toast.out { animation: fl-t-down 220ms ease-in forwards; pointer-events: none; }
+  /* lifted over a thread card's controls: it fades in place, since a slide would cross what it was lifted clear of */
+  .toasts.tt-lift .toast { animation-name: fl-in; }
+  .toasts.tt-lift .toast.out { animation-name: fl-t-fade; }
   .toast .tt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .toast .tt-mono { font: 12px var(--mono); }
   .toast .tt-dot { color: color-mix(in srgb, var(--bg) 55%, var(--fg)); }
@@ -269,6 +281,7 @@
   .toasts .toast .tt-undo:focus-visible { outline: 2px solid var(--blue-fg); outline-offset: 2px; border-radius: 3px; }
   @keyframes fl-t-up { from { opacity: 0; transform: translateY(56px); } to { opacity: 1; transform: none; } }
   @keyframes fl-t-down { to { opacity: 0; transform: translateY(56px); } }
+  @keyframes fl-t-fade { to { opacity: 0; } }
   @media (prefers-reduced-motion: reduce) { .flash.new, .flash.sum .fl-chev, .toast, .toast.out { animation-duration: 1ms; transition: none; } }
   /* devteam-flash-css end */
   :root { --sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif; --mono: ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -482,6 +495,19 @@
   .bh-words { margin: 0; max-width: var(--measure); min-width: 0; }
   .bh-big { font-size: 16px; font-weight: 600; }
   .bh-asof { color: var(--muted); }
+  .bh-max { max-width: var(--measure); min-width: 0; overflow-wrap: anywhere; }
+  .bh-wk { margin: 8px 0 0; }
+  .bh-wk svg { display: block; width: 100%; height: 60px; overflow: visible; border-bottom: 1px solid var(--grid); }
+  .bh-wk path { fill: none; stroke-width: 2; }
+  .bh-wk path.wk-act { stroke: var(--series-1); }
+  .bh-wk path.wk-max { stroke: var(--amber-fg); stroke-dasharray: 4 3; }
+  .bh-wk path.wk-next { stroke: var(--muted); stroke-width: 1; opacity: .6; }
+  .bh-wk figcaption { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 12px; color: var(--fg-2); }
+  .bh-wk figcaption span::before { content: ''; display: inline-block; width: 12px; height: 0; margin-right: 5px; vertical-align: middle; border-top: 2px solid; }
+  .bh-wk figcaption .wk-act::before { border-color: var(--series-1); }
+  .bh-wk figcaption .wk-max::before { border-top-style: dashed; border-color: var(--amber-fg); }
+  .bh-wk figcaption .wk-next::before { border-top-width: 1px; border-color: var(--muted); }
+  .bh-tips { overflow-wrap: anywhere; margin: 6px 0 0; padding-left: 18px; color: var(--fg-2); font-size: 12.5px; }
   .bh-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line); }
   .bh-tile { all: unset; box-sizing: border-box; display: flex; flex-direction: column; padding: 10px 14px; border-right: 1px solid var(--line); cursor: pointer; min-width: 0; }
   .bh-tile:last-child { border-right: 0; }
@@ -885,11 +911,16 @@ const threadsTabs = (() => {
     list() {
       return tabs.map((t) => { let n = null; try { n = t.count ? t.count() : null; } catch { n = null; } return { id: t.id, label: t.label, count: n, disabled: !!t.disabled }; });
     },
-    // one tab's pane: a tab whose render throws shows its error, and the panel keeps working
-    render(id, el) {
+    // one tab's pane: a tab whose render throws shows its error, and the panel keeps working. With onError the
+    // page shows it (kit-739: a flash) and the shell writes nothing; without, the pane gets the red line
+    render(id, el, { onError } = {}) {
       const t = tabs.find((x) => x.id === id);
       if (!t || t.disabled || !t.render) { el.innerHTML = ''; return false; }
-      try { t.render(el); return true; } catch (e) { el.innerHTML = `<p class="err">${escHtml(`${t.label} could not draw: ${e && e.message ? e.message : e}`)}</p>`; return false; }
+      try { t.render(el); return true; } catch (e) {
+        const m = `${t.label} could not draw: ${e && e.message ? e.message : e}`;
+        if (typeof onError === 'function') onError(m); else el.innerHTML = `<p class="err">${escHtml(m)}</p>`;
+        return false;
+      }
     },
   };
 })();
@@ -1844,6 +1875,9 @@ const FLASH_AUTO_MS = 8000;
 const FLASH_RESUME_MS = 800;
 const TOAST_MS = 4000;
 const TOAST_WAIT = 3;
+// what a toast is never drawn over (toastBottom), and the room left between them
+const TOAST_CLEAR = ['button', 'a[href]', 'input', 'textarea', 'select', 'summary'].map((s) => `.tl-card:not([hidden]) ${s}`).join(', ');
+const TOAST_GAP = 8;
 const flashEsc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const flashLog = (e) => { try { console.error('flash:', e); } catch {} };
 const flashClock = () => ({ now: () => Date.now(), later: (f, ms) => setTimeout(f, ms), cancel: (id) => clearTimeout(id) });
@@ -2006,6 +2040,20 @@ function toastHtml(t) {
   if (!t) return '';
   return `<div class="toast" role="status"><span class="tt">${flashEsc(t.text)}${t.mono ? ` <span class="tt-mono">${flashEsc(t.mono)}</span>` : ''}${t.undo ? ` <span class="tt-dot">·</span> <button type="button" class="tt-undo" data-toast="undo">${flashEsc(t.undo.label)}</button>` : ''}</span></div>`;
 }
+// How far up from the window's foot (vh tall) a toast sits: at, or the lowest place above it where its box (left, right,
+// height) is TOAST_GAP clear of every rect; else the lowest such place above foot (its own place); else at.
+function toastBottom(at, box, rects, vh, foot = at) {
+  const up = (b) => {
+    for (;;) {
+      const low = vh - b + TOAST_GAP, top = vh - b - box.height - TOAST_GAP;
+      if (top < 0) return null;
+      const hit = rects.filter((r) => r.left < box.right && r.right > box.left && r.top < low && r.bottom > top);
+      if (!hit.length) return b;
+      b = vh - Math.min(...hit.map((r) => r.top)) + TOAST_GAP;
+    }
+  };
+  return up(at) ?? (foot !== at ? up(foot) : null) ?? at;
+}
 let FLASH_STORE = null;
 let TOAST_QUEUE = null;
 const flashState = () => (FLASH_STORE ??= flashStore());
@@ -2015,7 +2063,8 @@ function flash(o) { try { return flashState().flash(o); } catch (e) { flashLog(e
 function unflash(k) { try { flashState().unflash(k); } catch (e) { flashLog(e); } }
 function toast(text, o) { try { return toastState().show(text, o); } catch (e) { flashLog(e); return false; } }
 // A zone: the messages raised with its at (and, for 'page', those whose zone isn't bound or isn't live),
-// drawn under align, the header it lines up with: its side padding and its height are the bar's. live,
+// drawn under align, the header it lines up with: its side padding, its height, its background and its blur
+// are the zone's (flash@2: a live zone is one bar tall, empty or not, so a bar never moves the page). live,
 // when given, says whether the zone's surface is the one the owner is looking at: while it is false the
 // zone draws nothing and its messages show in the page zone. It is read on every draw, and every zone
 // draws again when it changes: on a resize, and when the class of the page's root or body changes.
@@ -2040,6 +2089,8 @@ function bindFlash(el, { align = null, at = 'page', live = null } = {}) {
     el.style.setProperty('--fl-pad-l', cs.paddingLeft);
     el.style.setProperty('--fl-pad-r', cs.paddingRight);
     el.style.setProperty('--flash-bar-h', `${z.align.getBoundingClientRect().height}px`);
+    el.style.setProperty('--fl-bg', cs.backgroundColor);
+    el.style.setProperty('--fl-blur', cs.backdropFilter || cs.webkitBackdropFilter || 'none');
   };
   const publish = () => {
     const h = el.getBoundingClientRect().height;
@@ -2059,6 +2110,8 @@ function bindFlash(el, { align = null, at = 'page', live = null } = {}) {
     z.seen = new Set(l.map((e) => e.key));
     for (const k of [...z.more]) if (!z.seen.has(k)) z.more.delete(k);
     el.innerHTML = flashHtml(l, { open: z.open, more: [...z.more], fresh });
+    el.classList.toggle('fl-live', flashLive(z));
+    el.classList.toggle('fl-drop', el.childElementCount > 1);
     if (focus) { const b = [...el.querySelectorAll('[data-fl]')].find((x) => x.dataset.fl === focus.fl && (x.dataset.key || null) === (focus.key || null)); if (b) b.focus(); }
     publish();
     if (below) {
@@ -2085,13 +2138,19 @@ function bindFlash(el, { align = null, at = 'page', live = null } = {}) {
   el.addEventListener('mouseout', (ev) => { const b = ev.target.closest('.flash[data-key]'); if (b && !b.contains(ev.relatedTarget)) st.hover(b.dataset.key, false); });
   z.draw = draw;
   win.addEventListener('resize', () => { fit(); draw(); flashRelive(); });
+  // a system theme flip recolours the strip: the header's colours are read again
+  const dark = typeof win.matchMedia === 'function' ? win.matchMedia('(prefers-color-scheme: dark)') : null;
+  if (dark && typeof dark.addEventListener === 'function') dark.addEventListener('change', fit);
   if (z.live && typeof win.MutationObserver === 'function') {
     const mo = new win.MutationObserver(flashRelive);
     for (const n of [el.ownerDocument.documentElement, el.ownerDocument.body]) if (n) mo.observe(n, { attributes: true, attributeFilter: ['class'] });
   }
   if (typeof win.ResizeObserver === 'function') {
-    new win.ResizeObserver(publish).observe(el);
-    if (z.align) new win.ResizeObserver(fit).observe(z.align);
+    // each a frame later: fit sets the zone's height (a live zone is one bar), and publish the surfaces' tops,
+    // so a change made inside an observer's callback would resize what an observer watches in the same frame
+    const later = (f) => { let q = 0; return () => { if (!q) q = win.requestAnimationFrame(() => { q = 0; f(); }); }; };
+    new win.ResizeObserver(later(publish)).observe(el);
+    if (z.align) new win.ResizeObserver(later(fit)).observe(z.align);
   } else el.addEventListener('animationend', publish);
   fit();
   st.on(draw);
@@ -2102,20 +2161,63 @@ function bindToasts(el) {
   if (!el) return null;
   const q = toastState();
   const win = el.ownerDocument.defaultView;
-  let showing = null, out = 0;
+  const doc = el.ownerDocument;
+  let showing = null, out = 0, frame = 0, ptr = null, foot = null;
+  // clear of a thread card's controls, looked at on every frame while a toast is up (the card opens, grows and moves
+  // under it); it moves only when one comes under it, so Undo holds still under a press. A chip on its way out stays put.
+  // what of a control shows: its box cut to each box it scrolls in, up to its card; none when hidden or scrolled away
+  const seen = (e) => {
+    if (typeof e.checkVisibility === 'function' && !e.checkVisibility({ visibilityProperty: true })) return null;
+    let { left, right, top, bottom } = e.getBoundingClientRect();
+    for (let a = e.parentElement; a; a = a.parentElement) {
+      const s = win.getComputedStyle(a);
+      if (s.overflowX !== 'visible' || s.overflowY !== 'visible') {
+        const c = a.getBoundingClientRect();
+        left = Math.max(left, c.left); right = Math.min(right, c.right); top = Math.max(top, c.top); bottom = Math.min(bottom, c.bottom);
+      }
+      if (a.classList.contains('tl-card')) break;
+    }
+    return left < right && top < bottom ? { left, right, top, bottom } : null;
+  };
+  const place = () => {
+    win.cancelAnimationFrame(frame);
+    const chip = el.firstElementChild;
+    if (!chip) return;
+    frame = win.requestAnimationFrame(place);
+    if (chip.classList.contains('out')) return;
+    const rects = [...doc.querySelectorAll(TOAST_CLEAR)].map(seen).filter(Boolean);
+    if (!rects.length) return;
+    const now = parseFloat(win.getComputedStyle(el).bottom) || 0;
+    const to = toastBottom(now, { left: chip.offsetLeft, right: chip.offsetLeft + chip.offsetWidth, height: chip.offsetHeight }, rects, win.innerHeight, foot ?? now);
+    if (to === now) return;
+    el.style.bottom = `${Math.round(to)}px`;
+    el.classList.add('tt-lift');
+  };
   const draw = () => {
     const t = q.current();
     if (t === showing) return;
     const old = el.firstElementChild;
     win.clearTimeout(out);
-    const put = () => { showing = t; el.innerHTML = toastHtml(t); };
+    const same = !!(old && showing && t && t.text === showing.text && t.mono === showing.mono);
+    const put = () => {
+      showing = t;
+      el.innerHTML = toastHtml(t);
+      // another starts from the foot again
+      if (!same) { el.style.bottom = ''; el.classList.remove('tt-lift'); foot = t ? parseFloat(win.getComputedStyle(el).bottom) || 0 : null; }
+      place();
+    };
     // the same toast again is drawn in place; another waits for the last one to slide down
-    if (old && showing && t && t.text === showing.text && t.mono === showing.mono) put();
+    if (same) put();
     else if (old) { old.classList.add('out'); out = win.setTimeout(put, 220); }
     else put();
   };
   el.addEventListener('click', (ev) => { if (ev.target.closest('[data-toast="undo"]')) q.undo(); });
-  el.addEventListener('mouseover', () => q.hover(true));
+  // only a pointer moved onto the toast holds it: one drawn under a pointer at rest gets a mouseover, and no new place
+  doc.addEventListener('mousemove', (ev) => {
+    const moved = !ptr || ptr.x !== ev.clientX || ptr.y !== ev.clientY;
+    ptr = { x: ev.clientX, y: ev.clientY };
+    if (moved && el.contains(ev.target)) q.hover(true);
+  }, true);
   el.addEventListener('mouseleave', () => q.hover(false));
   q.on(draw);
   draw();
@@ -2817,7 +2919,7 @@ function closeMenu(back = false) {
   menuPop = null;
   if (back) [...ovBody.querySelectorAll('.menu-btn')].find((b) => b.dataset.k === `${root}:menu`)?.focus({ preventScroll: true });
 }
-function cardMenu(btn, it) {
+function cardMenu(btn, it, { focus = true } = {}) {
   const again = menuPop?.dataset.root === it.x.root;
   closeMenu();
   if (again) return;
@@ -2839,7 +2941,7 @@ function cardMenu(btn, it) {
   const r = btn.getBoundingClientRect();
   m.style.top = `${Math.round(r.bottom + 4)}px`;
   m.style.left = `${Math.round(Math.max(8, Math.min(r.right - m.offsetWidth, innerWidth - m.offsetWidth - 8)))}px`;
-  open.focus({ preventScroll: true });
+  if (focus) open.focus({ preventScroll: true });
 }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && menuPop) closeMenu(true); });
 window.addEventListener('pointerdown', (e) => { if (menuPop && !menuPop.contains(e.target) && !e.target.closest?.('.menu-btn')) closeMenu(); }, true);
@@ -3421,6 +3523,64 @@ function bhLead(a) {
   if (typeof h.claude_why === 'string' && h.claude_why !== 'no-cswap') words.push(Object.hasOwn(BH_CLAUDE_WHY, h.claude_why) ? BH_CLAUDE_WHY[h.claude_why] : BH_CLAUDE_WHY_OTHER);
   return { big: h.room === 0 ? 'Full: no room for more workers' : `Room for ${bhPlural(h.room, 'more worker', 'more workers')}`, amber: h.room === 0, words: words.join(' ') };
 }
+// the most workers in all (headroom.max_workers), or null without it: the figure, the limit that binds
+// with the others beside it, and the answer's own words to raise it (words only: nothing here acts).
+// A limit not measured is named as such, never shown as 0.
+const BH_LIMITS = { cpu: 'CPU', memory: 'Memory', claude: 'Claude capacity', disk: 'Disk' };
+function bhMax(a) {
+  const x = memoryMap(a.headroom) && memoryMap(a.headroom.max_workers) ? a.headroom.max_workers : null;
+  if (!x || !bhFin(x.now)) return null;
+  const fig = (k) => (k === 'disk' ? `${BH_LIMITS.disk} about ${x.disk}${x.disk_estimate === true ? ' (estimate)' : ''}` : k === 'claude' ? `${BH_LIMITS.claude} ${x.claude}${x.claude_now === true ? ' until a reset' : ' sustained'}` : `${BH_LIMITS[k]} ${x[k]}`);
+  const keys = Object.keys(BH_LIMITS);
+  const atLeast = x.most_at_least === true && bhFin(x.claude_at_least);
+  const others = keys.filter((k) => k !== x.binds && bhFin(x[k])).map(fig);
+  if (!atLeast && !bhFin(x.claude) && bhFin(x.claude_at_least)) others.push(`${BH_LIMITS.claude} lasts past ${x.claude_at_least}`);
+  const unknown = keys.filter((k) => !bhFin(x[k]) && !(k === 'claude' && bhFin(x.claude_at_least))).map((k) => BH_LIMITS[k]);
+  // in the first minutes after a restart CPU and memory aren't measured yet: the figure is partial and can drop
+  const partial = !bhFin(x.cpu) || !bhFin(x.memory);
+  const words = [];
+  const known = bhFin(x.most) && Object.hasOwn(BH_LIMITS, x.binds);
+  if (known && atLeast) words.push(`Bottleneck unknown past ${bhPlural(x.most, 'worker')}: ${BH_LIMITS.claude} lasts past the forecast's reach there.`);
+  else if (known) words.push(`Bottleneck: ${BH_LIMITS[x.binds]} — about ${bhPlural(x.most, 'worker')}${x.binds === 'claude' ? (x.claude_now === true ? ' until an account resets' : ' sustained') : ''}.`);
+  if (others.length) words.push(`${known ? 'Others' : 'Limits'}: ${others.join(', ')}.`);
+  if (unknown.length) words.push(`${partial && known ? 'Partial: ' : ''}${unknown.join(', ')} ${unknown.length === 1 ? "isn't" : "aren't"} measured${partial ? ' yet' : ''}.`);
+  words.push(`${bhPlural(x.now, 'worker holds', 'workers hold')} a slot now.`);
+  const suggest = known && Array.isArray(x.suggest) ? x.suggest.filter((t) => typeof t === 'string' && t) : [];
+  const big = !known ? "Maximum workers isn't measured yet" : `Maximum workers: ${atLeast ? 'at least' : 'about'} ${x.most}${partial ? ' so far' : ''}`;
+  return { big, words: words.join(' '), suggest };
+}
+// the worker pool over the answer's hour (samples' workers, max and next): three lines on one scale, a
+// sample with no value or a missing stretch of samples breaking its line (a gap, never a 0); null when
+// no sample has workers or max. binds is the max's limit now, from headroom.max_workers.
+const BH_WK_H = 60, BH_WK_GAP_MS = 15000;
+function bhWorkersView(a) {
+  const end = Date.parse(a.at), win = bhFin(a.window_s) && a.window_s > 0 ? a.window_s * 1000 : 3600e3;
+  if (!Number.isFinite(end) || !Array.isArray(a.samples)) return null;
+  const pts = a.samples.map((s) => (memoryMap(s) ? { t: Date.parse(s.at), s } : null)).filter((p) => p && Number.isFinite(p.t) && p.t >= end - win && p.t <= end);
+  const vals = (k) => pts.map((p) => p.s[k]).filter(bhFin);
+  if (!vals('workers').length && !vals('max').length) return null;
+  const top = Math.max(1, ...vals('workers'), ...vals('max')) * 1.15;
+  const line = (k) => {
+    let d = '', prev = null;
+    for (const p of pts) {
+      const v = p.s[k];
+      if (!bhFin(v)) { prev = null; continue; }
+      const x = ((p.t - (end - win)) / win) * BH_W, y = BH_WK_H - (Math.min(v, top) / top) * (BH_WK_H - 2);
+      d += `${prev === null || p.t - prev > BH_WK_GAP_MS ? 'M' : 'L'}${Number(x.toFixed(1))},${Number(y.toFixed(1))} `;
+      prev = p.t;
+    }
+    return d.trim();
+  };
+  const x = memoryMap(a.headroom) && memoryMap(a.headroom.max_workers) ? a.headroom.max_workers : {};
+  const binds = Object.hasOwn(BH_LIMITS, x.binds) ? BH_LIMITS[x.binds] : null;
+  const last = (k) => { const v = vals(k); return v.length ? v[v.length - 1] : null; };
+  const w = last('workers'), m = last('max'), n = last('next');
+  return {
+    actual: line('workers'), max: line('max'), next: line('next'), top: Math.round(top), binds,
+    legend: [w !== null && ['wk-act', `Holding a slot ${w}`], m !== null && ['wk-max', `Maximum ${m}${binds ? `, held by ${binds}` : ''}`], n !== null && ['wk-next', `Next limit ${n}`]].filter(Boolean),
+    label: `Workers over the last hour: ${[w !== null ? `${w} holding a slot now` : 'workers not read', m !== null ? `a maximum of ${m}${binds ? ` held by ${binds}` : ''}` : 'the maximum not measured'].join(', ')}.`,
+  };
+}
 // what the strip says, or null with no answer: the lead, the four tiles, their panels and the foot
 function boxHealthView(a, failed) {
   if (!memoryMap(a) || !memoryMap(a.now)) return null;
@@ -3654,6 +3814,28 @@ function boxHealthEl() {
   words.append(el('span', 'dim', v.lead.words));
   if (v.lead.asOf) words.append(' ', el('span', 'bh-asof', v.lead.asOf));
   lead.append(words);
+  const mx = bhMax(BH.answer);
+  if (mx) {
+    const box = el('div', 'bh-max');
+    box.append(el('b', 'bh-big', mx.big), el('br'), el('span', 'dim', mx.words));
+    if (mx.suggest.length) {
+      const ul = el('ul', 'bh-tips');
+      ul.setAttribute('aria-label', 'To run more workers');
+      for (const t of mx.suggest) ul.append(el('li', '', t));
+      box.append(ul);
+    }
+    const wk = bhWorkersView(BH.answer);
+    if (wk) {
+      const fig = el('figure', 'bh-wk');
+      const svg = memorySvg('svg', { viewBox: `0 0 ${BH_W} ${BH_WK_H}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': wk.label });
+      for (const [k, cls] of [['next', 'wk-next'], ['max', 'wk-max'], ['actual', 'wk-act']]) if (wk[k]) svg.append(memorySvg('path', { d: wk[k], class: cls, 'vector-effect': 'non-scaling-stroke' }));
+      const cap = el('figcaption');
+      for (const [cls, t] of wk.legend) cap.append(el('span', cls, t));
+      fig.append(svg, cap);
+      box.append(fig);
+    }
+    lead.append(box);
+  }
   const whatIf = boxHealthWhatIfEl(BH.answer);
   if (whatIf) lead.append(whatIf);
   const tiles = el('div', 'bh-tiles');
@@ -3679,8 +3861,9 @@ function boxHealthPoolEl(answer) { return null; }
 /* box-memory end */
 function paintOverview() {
   if (!ovTab || selected !== OVERVIEW) return;
-  // the redraw closes an open ⋯ menu; the keyboard, if it was in the menu, goes back to its ⋯ below
-  const fromMenu = menuPop?.contains(document.activeElement) ? menuPop.dataset.root : null;
+  // an open ⋯ menu outlives the redraw (kit-1584): it is drawn again below, for its project as it is now and under
+  // its ⋯ where that is now; the keyboard, if it was in the menu, goes back to the same item, and is never moved if not
+  const was = menuPop ? { root: menuPop.dataset.root, item: menuPop.contains(document.activeElement) ? document.activeElement.textContent : null } : null;
   closeMenu();
   const all = [...items.values()];
   const newest = all.map((it) => relNums(it.x.kit)).filter(Boolean).sort(relCmp).pop() ?? null;
@@ -3712,7 +3895,13 @@ function paintOverview() {
   const mem = memoryEl();
   ovBody.replaceChildren(head, ...(mem ? [mem] : []), ...(all.length ? [grid] : []));
   if (at) [...ovEl.querySelectorAll('[data-k]')].find((e) => e.dataset.k === at && !e.disabled)?.focus({ preventScroll: true });
-  else if (fromMenu !== null) [...ovBody.querySelectorAll('.menu-btn')].find((b) => b.dataset.k === `${fromMenu}:menu`)?.focus({ preventScroll: true });
+  // the menu again, only while its project has its card here: a project gone from the list takes its menu with it
+  const again = was && items.has(was.root) ? [...ovBody.querySelectorAll('.menu-btn')].find((b) => b.dataset.k === `${was.root}:menu`) : null;
+  if (again) {
+    cardMenu(again, items.get(was.root), { focus: false });
+    const mis = [...menuPop.querySelectorAll('[role=menuitem]')];
+    if (was.item !== null) (mis.find((b) => b.textContent === was.item) ?? mis[0])?.focus({ preventScroll: true });
+  }
   // every card is new: the pins, the dock's "not on the Overview now" and an open card find their places again
   tlDraw();
 }

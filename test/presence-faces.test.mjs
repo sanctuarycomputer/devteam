@@ -453,6 +453,12 @@ test('presence A20a: after a drop while refused, the faces grey out with Reconne
   assert.ok(await p.ev("document.querySelector('[data-presence-faces]').textContent.includes('Reconnecting')"), 'Reconnecting shows');
   const filter = await p.ev("getComputedStyle(document.querySelector('[data-presence-faces] .pres-face[data-face]')).filter");
   assert.match(filter, /grayscale/, `a stale face is greyed (filter ${filter})`);
+  // the page reads /api/data one at a time (index.html's load): a read in flight at the drop, with its draw, holds
+  // the next poll back until it lands, seconds on a loaded runner when it is the page's first. So the 3 s are counted
+  // from when no read is in flight (kit-1587)
+  // the name is load()'s read in flight, never the #loading element a renamed let would leave it reading (never null)
+  assert.equal(await p.ev('loading === null || loading instanceof Promise'), true, "loading is index.html's read in flight, not the #loading element");
+  await until(async () => fr.dataReads > reads || await p.ev('loading === null'), 'the read in flight at the drop landed', 30000);
   await until(() => fr.dataReads > reads, '/api/data asked again after the drop', 3000);
 });
 

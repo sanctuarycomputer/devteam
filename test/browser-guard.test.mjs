@@ -153,13 +153,13 @@ function parse(buf, tunnelled) {
 }
 // One raw request to the guard, read until the socket ends (5 s at most). then: a request head
 // written into the tunnel once a CONNECT's 200 arrives.
-function ask(port, raw, { then } = {}) {
+function ask(port, raw, { then, wait = 5000 } = {}) {
   return new Promise((resolve, reject) => {
     const s = net.connect(port, '127.0.0.1');
     let buf = Buffer.alloc(0);
     let sent = false;
     const done = () => { clearTimeout(t); resolve(parse(buf, !!then)); };
-    const t = setTimeout(() => { s.destroy(); reject(new Error(`no answer in 5 s to ${raw.split('\r\n')[0]}: ${buf.toString('latin1').slice(0, 200)}`)); }, 5000);
+    const t = setTimeout(() => { s.destroy(); reject(new Error(`no answer in ${wait / 1000} s to ${raw.split('\r\n')[0]}: ${buf.toString('latin1').slice(0, 200)}`)); }, wait);
     s.on('data', (d) => {
       buf = Buffer.concat([buf, d]);
       if (then && !sent && buf.indexOf('\r\n\r\n') >= 0 && /^HTTP\/1\.1 200 /.test(buf.toString('latin1', 0, 13))) { sent = true; s.write(then); }
@@ -420,6 +420,25 @@ test('A4: a name is resolved once and the checked address is dialled', async () 
       } finally { await g.stop(); }
     }
   } finally { await site.close(); }
+});
+
+// kit-1532: a lookup that never answers is the guard's own 502 once its timer runs out (10 s), by GET
+// and by CONNECT, and nothing is dialled; the stub's lookup answers a public address only after 60 s.
+test('A7: a lookup that hangs is a 502 at the guard\'s own timeout, and nothing is dialled', async () => {
+  const g = await startGuard({ stub: true, env: { ...stubEnv({ dns: { 'slow.test': [one(PUBLIC)] } }), GUARD_STUB_DNS_DELAY: JSON.stringify({ 'slow.test': 60000 }) } });
+  try {
+    const t0 = Date.now();
+    const [r, c] = await Promise.all([
+      ask(g.port, `GET http://slow.test/ HTTP/1.1\r\nHost: slow.test\r\nConnection: close\r\n\r\n`, { wait: 30000 }),
+      ask(g.port, 'CONNECT slow.test:443 HTTP/1.1\r\nHost: slow.test:443\r\nConnection: close\r\n\r\n', { wait: 30000 }),
+    ]);
+    for (const [x, how] of [[r, 'GET'], [c, 'CONNECT']]) {
+      assert.equal(x.status, 502, `${how}: ${x.head}`);
+      assert.match(x.body, /couldn't reach slow\.test(:443)?: no address for it \(the lookup took over 10 s\)/, how);
+    }
+    assert.ok(Date.now() - t0 >= 9500, `answered at the guard's 10 s timer, not before (${Date.now() - t0} ms)`);
+    assert.deepEqual(dials(g), [], 'nothing dialled');
+  } finally { await g.stop(); }
 });
 
 test('A6: the test exception: loopback ports the test lists, never an owner control', async () => {

@@ -1,0 +1,7 @@
+{
+  "file": "test/flash-review-threads.test.mjs",
+  "ticket": "kit-1614-thread-send-error-kept",
+  "sha256": "fe219d120b3f04e288816834199e22611cc30c7da9eedab934d65ae85b505d37",
+  "source_sha256": "a0557fdbb35022ed6712d9858d4cff10f8135ff6f03422d53882aaa7e394a08f",
+  "note": "kit-1539: kit-735's test with its index.html reads reading the app's sources (views but canvas and design-system, shared/ui included; className= read as class=; their CSS), fnText taking the lib's export, and the poll hook keyed on f === window.load (the built app minifies the name). The Answered and Sent back toasts are dropped from A1 (the subtests wait for the record instead), and the #e-rv copy-back check, the Thread resolved toast and the refused first words' press flash are skipped, each naming kit-1601 (kit-732's and kit-734's press, unported); every other assert as kit-735's. kit-1614: A3 now expects the first words' refusal and the queued Send's message, two flashes in raised order under one bar (still skipped for kit-1601)."
+}

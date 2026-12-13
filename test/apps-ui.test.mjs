@@ -46,7 +46,7 @@ const INDEX = path.join(ROOT, 'docs', 'devteam', 'dashboard', 'index.html');
 const HUB = path.join(ROOT, 'docs', 'devteam', 'dashboard', 'hub.html');
 const read = (f) => fs.readFileSync(f, 'utf8');
 
-export const NAMES = ['badge', 'banner', 'button', 'card', 'card-head', 'card-menu', 'context', 'dot', 'empty', 'fleet-switch', 'gate-dot', 'heartbeat', 'hold-bar', 'loading', 'peek-section', 'pill', 'props-table', 'row-inline', 'row-line', 'rows', 'section', 'segmented', 'select', 'stat', 'table', 'tab-bar', 'text-area', 'timeline', 'title-link', 'attachment-pill', 'compound-box', 'down-banner', 'drawer-head', 'drop-box', 'file-chip', 'legend', 'meter', 'no-shell', 'phase-strip', 'stepper', 'menu-pop'].sort();
+export const NAMES = ['badge', 'button', 'card', 'card-head', 'card-menu', 'context', 'dot', 'empty', 'fleet-switch', 'gate-dot', 'heartbeat', 'hold-bar', 'loading', 'peek-section', 'pill', 'props-table', 'row-inline', 'row-line', 'rows', 'section', 'segmented', 'select', 'stat', 'table', 'tab-bar', 'text-area', 'timeline', 'title-link', 'attachment-pill', 'compound-box', 'down-banner', 'drawer-head', 'drop-box', 'file-chip', 'legend', 'meter', 'no-shell', 'phase-strip', 'stepper', 'menu-pop'].sort();
 
 // [component, specimen title, { html, helper?, args?, from?, prefix?, show?, fill? }]
 // A template entry: `from` is the template, a substring of index.html. The html must match it whole, with each
@@ -61,10 +61,6 @@ const ROWS = [
   ['badge', 'Medium', { html: '<span class="badge medium">often fails</span>', from: '<span class="badge medium">often fails</span>' }],
   ['badge', 'Critical', { html: '<span class="badge critical">critical</span>', from: '<span class="badge ${esc(f.severity)}">${esc(f.severity)}</span>' }],
   ['badge', 'Hidden, with its own class', { html: '<span class="badge kit" id="kit" hidden></span>', from: '<span class="badge kit" id="kit" hidden></span>' }],
-  ['banner', 'Default', { html: '<div class="banner"><b>The page or data changed since the supervisor asked.</b> Nothing can be answered here. Tell the supervisor to ask again.</div>', from: '<div class="banner"><b>The page or data changed since the supervisor asked.</b> Nothing can be answered here. Tell the supervisor to ask again.</div>' }],
-  ['banner', 'Alert', { html: '<div class="banner" id="banner" role="alert">The kit refused the last change: this machine is not the host.</div>', from: '<div class="banner" id="banner" role="alert" hidden></div>', show: true, fill: true }],
-  ['banner', 'Updated', { html: '<div class="banner updated" id="updated" role="status">The dashboard was updated since this tab opened, so some of what you see may be out of date. <button id="reload-page">Reload</button></div>', from: '<div class="banner updated" id="updated" role="status" hidden>The dashboard was updated since this tab opened, so some of what you see may be out of date. <button id="reload-page">Reload</button></div>', show: true }],
-  ['banner', 'Stale, with its own class', { html: '<div id="rv-link" class="banner stale rv-link" role="alert">The review page moved on since this question was asked.</div>', from: '<div id="rv-link" class="banner stale rv-link" role="alert" hidden></div>', show: true, fill: true }],
   ['button', 'Solid', { html: '<button data-post-secrets="q-1">Post</button>', from: '<button data-post-secrets="${esc(q.id)}">Post</button>' }],
   ['button', 'Ghost', { html: '<button class="ghost" data-dismiss-refused="q-1">Dismiss</button>', from: '<button class="ghost" data-dismiss-refused="${esc(q.id)}">Dismiss</button>' }],
   ['button', 'Icon', { html: '<button class="ghost icon-btn" id="drawer-close" aria-label="Close"><i class="icon-x" aria-hidden="true"></i></button>', from: '<button class="ghost icon-btn" id="drawer-close" aria-label="Close"><i class="icon-x" aria-hidden="true"></i></button>' }],

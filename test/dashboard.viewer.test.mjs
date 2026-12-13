@@ -128,7 +128,7 @@ test('the viewer: one artifact on a stage the size of the tab, the threads and h
     assert.equal(await p.ev(`document.getElementById('av-frame').getAttribute('src')`), '/artifact/main/viewer-mock/');
     assert.equal(await p.ev(`document.documentElement.classList.contains('viewer') && getComputedStyle(document.querySelector('.app')).display`), 'none');
     // the whole tab below a --bar-h band, where the Inbox button floats at the top right (kit-89 spec §2.8)
-    assert.equal(await p.ev(`(() => { const r = document.getElementById('artifact-view').getBoundingClientRect(); return r.left === 0 && r.top === 49 && r.width === innerWidth && r.height === innerHeight - 49; })()`), true, 'the whole tab below the band');
+    assert.equal(await p.ev(`(() => { const r = document.getElementById('artifact-view').getBoundingClientRect(); return r.left === 0 && r.top === 98 && r.width === innerWidth && r.height === innerHeight - 98; })()`), true, 'the whole tab below the band and the flash strip (flash@2)');
     await soon(`(() => { const m = document.getElementById('tt-peek'), c = getComputedStyle(m), r = m.getBoundingClientRect(); return c.display !== 'none' && c.visibility === 'visible' && c.opacity === '1' && r.bottom <= 49 && Math.abs(innerWidth - r.right - 16) <= 1; })()`, '#tt-peek shown at the top right');
     assert.equal(await p.ev(`[TS.kind, TS.slug, TS.at, TS.fp === TS.mainFp, /^[0-9a-f]{64}$/.test(TS.fp)].join()`), 'artifact,viewer-mock,main,true,true');
     assert.equal(await p.ev(`!document.getElementById('tl-pill') && !!document.getElementById('threads')`), true, 'no dock; the Threads panel');
@@ -254,13 +254,13 @@ test('the viewer: one artifact on a stage the size of the tab, the threads and h
     for (const [fault, what] of [['new Response(\'{}\', { status: 500 })', 'a 500'], ['Promise.reject(new TypeError(\'Failed to fetch\'))', 'a network error']]) {
       const { identifier } = await p.send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const f = window.fetch; window.fetch = (u, o) => (String(u).startsWith('/api/view') ? ${fault} : f(u, o)); })();` });
       await go(`${B}/view/artifact/viewer-mock?at=tree:${T}`);
-      await soon(`document.getElementById('av-note').textContent === 'This artifact could not be read'`, `the note, for ${what}`);
-      assert.deepEqual(await p.ev(`[document.getElementById('av-note').hidden, document.getElementById('av-frame').getAttribute('src'), TS.at]`), [false, `/artifact/tree/${T}/viewer-mock/`, `tree:${T}`], `${what}: the version asked for, not main`);
+      await soon(`flashState().list().some((e) => e.at === 'viewer' && e.text === 'This artifact could not be read')`, `the flash, for ${what}`);
+      assert.deepEqual(await p.ev(`[document.getElementById('av-note').hidden, document.getElementById('av-frame').getAttribute('src'), TS.at]`), [true, `/artifact/tree/${T}/viewer-mock/`, `tree:${T}`], `${what}: the version asked for, not main`);
       await p.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
     }
     // an artifact not there at all, even on main
     await go(`${B}/view/artifact/no-such-mock`);
-    await soon(`document.getElementById('av-note').textContent === 'This artifact is not here'`, 'the note, for nothing there');
+    await soon(`flashState().list().some((e) => e.at === 'viewer' && e.text === 'This artifact is not here') && document.getElementById('av-note').hidden`, 'the flash, for nothing there');
   });
 
   await t.test('Escape leaves it where it is: a viewer has nothing to go back to', async () => {
