@@ -3068,10 +3068,16 @@
             "x-tip": "The self-checked draft it approved, or why none was checked."
           },
           "carries": {
-            "description": "On an approve-plan act citing the owner's answer to a one-way door that took another branch than the recommendation (act --carries): the owner's own words, quoted verbatim from that answer, which the plan carries out. Only the owner's own answer, their latest on that door, for the ticket or its goal: their own words, verbatim (never a label), the same quote the plan and its main-track approving review of the plan as committed now name (constitution.md §4). log-check fails one not on an approve-plan act citing a door, or not in that door's answer.",
+            "description": "On an approve-plan act citing the owner's answer to a one-way door that took another branch than the recommendation (act --carries): the owner's own words, quoted verbatim (spacing aside) from that answer, which the plan carries out. Only the owner's own answer, their latest on that door, for the ticket or its goal (a goal's for a ticket that lists it): their own words, verbatim, spacing aside (all of them or whole sentences; never a label, never words that say no way to build), the same quote the plan and its main-track approving review of the plan as committed now name (constitution.md §4). log-check fails one not on an approve-plan act citing a door, or not in that door's answer.",
             "type": "string",
             "minLength": 1,
             "x-tip": "The owner's own words this plan carries out."
+          },
+          "also_carries": {
+            "description": "On an approve-plan act: the other one-way doors of the ticket (or of its goals) the owner answered another way that this plan carries out too, each with the owner's words its main-track approving review and the plan quote on '- One-way door <qid>: carries \"<quote>\"' (constitution.md §4). log-check checks each quote against the answer that stood when the act was made.",
+            "type": "array",
+            "items": { "type": "object", "properties": { "id": { "type": "string", "minLength": 1 }, "quote": { "type": "string", "minLength": 1 } }, "required": ["id", "quote"], "additionalProperties": false },
+            "x-tip": "Other doors' answers this plan carries out too."
           },
           "not_in_plan": {
             "description": "On an approve-plan act for a ticket that no longer lists a one-way door the owner answered other than as recommended: each such door's question, and the one-line why its main-track approving review of the plan as committed now gives on the line \"- One-way door <qid>: not in this plan — <why>\" (constitution.md §4). log-check fails one naming a question that is not such a door of the act's ticket.",

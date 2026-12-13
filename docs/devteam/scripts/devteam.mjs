@@ -2571,6 +2571,7 @@ function checkLine(o, file, { numbers = true } = {}) {
     if (o.type === 'act' && o.detail !== undefined && o.class !== 'carry-answer') errs.push('detail is on a carry-answer act only (detail <qid> writes it)');
     // and carries on an approve-plan act only (act --carries); log-check reads the door it cites (doorCarryProblem)
     if (o.type === 'act' && o.carries !== undefined && o.class !== 'approve-plan') errs.push('carries is on an approve-plan act only (act --carries writes it)');
+    if (o.type === 'act' && o.also_carries !== undefined && o.class !== 'approve-plan') errs.push('also_carries is on an approve-plan act only (act writes it)');
     if (o.type === 'act' && o.not_in_plan !== undefined && o.class !== 'approve-plan') errs.push('not_in_plan is on an approve-plan act only (act writes it)');
   }
   const i = integrity(o, file);
@@ -4172,6 +4173,9 @@ const doorPick = (v) => {
 // (the same ticket and goal, nearly the same question, as ask's re-ask check reads it), while that
 // re-ask is open, and once it is answered, whatever the answer; the re-ask is then the one to cite.
 const doorPickUndone = (v, all) => all.some((q) => q.id !== v.id && isDoorQuestion(q) && (q.ticket ?? null) === (v.ticket ?? null) && (q.goal ?? null) === (v.goal ?? null) && nearlySameQuestion(q.question, v.question) && String(q.asked_at ?? '') > String(v.asked_at ?? '') && (q.status === 'open' || q.status === 'answered'));
+// The same door asked again after v and answered since: the re-ask is the owner's latest word on it, so
+// v no longer stands. While a re-ask is open, v's answer still stands (doorStandingOtherWay).
+const doorReaskAnswered = (v, all) => all.some((q) => q.id !== v.id && isDoorQuestion(q) && (q.ticket ?? null) === (v.ticket ?? null) && (q.goal ?? null) === (v.goal ?? null) && nearlySameQuestion(q.question, v.question) && String(q.asked_at ?? '') > String(v.asked_at ?? '') && q.status === 'answered');
 const doorFlat = (x) => String(x ?? '').replace(/\s+/g, ' ').trim();
 // What an owner's answer line to a door says, as written: the answer, the label they picked (a keyed
 // pick, or on an older line with no choice key the label it is or opens with, "<label> — <words>"),
@@ -4189,7 +4193,30 @@ function doorAnswerParts(q, u) {
     const cut = answer.indexOf(' — ');
     if (cut >= 0 && find(answer.slice(0, cut))) { label = find(answer.slice(0, cut)); words = answer.slice(cut + 3); }
   }
+  // words that are a label (case and spacing aside: a bare "No" typed in their own words) are that label
+  if (find(words)) { label = find(words); words = ''; }
   return { answer, label, words: doorFlat(words) };
+}
+// Does the owner say how to go ahead, by the shape of their words alone (devteam-dev review 1, F1):
+// a clause of three words or more that does not open with one of the kit's fixed decline words
+// (DECLINING_LABEL, the list ask applies to choice labels). It only ever withholds a carry ((a)): it
+// never reads a yes into words, so a misread sends the ticket to a re-plan or a --new-because ask.
+// "Not yet", "Nope.", "No thanks" and "Don't do this" say no way to build; "Use SQLite instead" does.
+const doorClauses = (text) => doorFlat(text).split(/[,;:.!?]+|\s[—–-]\s/).map((c) => c.trim()).filter(Boolean);
+const doorSaysHow = (text) => doorClauses(text).some((c) => c.split(/\s+/).length >= 3 && !DECLINING_LABEL.test(c));
+// Is a quote the owner's whole words, or whole sentences of them (ending at . ! ? ; or a line): never a
+// cut that drops part of a sentence ("mark the sensors yourself without asking me" out of "I don't want
+// you to mark the sensors yourself without asking me"). Spacing aside, never case.
+function doorWholeSentences(quote, words) {
+  const Q = doorFlat(quote).replace(/[.!?;]+$/, '');
+  const W = doorFlat(words);
+  if (!Q) return false;
+  for (let i = W.indexOf(Q); i >= 0; i = W.indexOf(Q, i + 1)) {
+    const before = W.slice(0, i);
+    const rest = W.slice(i + Q.length);
+    if ((before === '' || /[.!?;]\s$/.test(before)) && (rest === '' || /^[.!?;]+(\s|$)/.test(rest))) return true;
+  }
+  return false;
 }
 // The answer a door question's owner line holds now (q a question object), with its parts.
 const doorStanding = (q) => { const u = q ? ownerAnswerOf(q) : null; return u ? { u, ...doorAnswerParts(q, u) } : null; };
@@ -4201,31 +4228,33 @@ const doorStanding = (q) => { const u = q ? ownerAnswerOf(q) : null; return u ? 
 function doorExitWords(q, tid) {
   const p = doorStanding(q);
   const T = tid ?? '<ticket>';
-  // a door asked for the goal covers each ticket of that goal by the same words, once its own review says so
-  const goalLine = !q.ticket && q.goal ? `, and the review says "- Goal-level door: ${q.id} covers this plan" too (so for each ticket of ${q.goal}: never ask again for the next one)` : '';
+  // a door asked for the goal covers each ticket of that goal whose door is this question, by the same words
+  const goalLine = !q.ticket && q.goal ? `, and the review says "- Goal-level door: ${q.id} covers this plan" too (a ticket of ${q.goal} whose door is this question, listing ${q.id} in its one_way_doors, needs no new question: it carries out the same words on its own plan and review; asking again needs --new-because)` : '';
   const others = (logGet(tid ?? '')?.one_way_doors ?? []);
   const left = others.some((d) => namesDoor(d, q.id)) && others.some((d) => !namesDoor(d, q.id)) ? '<its other doors, as they are>' : '';
   const out = [];
-  if (p?.words && !['chat', 'thread'].includes(p.u.channel)) out.push(`(a) carry out their words: act --class approve-plan --refs ${T} --approved ${q.id} --carries "<their own words, quoted from the answer: all of them, or 20 characters or more>", once the plan is built on them and the plan and its approving review each say "- One-way door ${q.id}: carries "<the same quote>""${goalLine}`);
+  if (p?.words && doorSaysHow(p.words) && !['chat', 'thread'].includes(p.u.channel)) out.push(`(a) carry out their words: act --class approve-plan --refs ${T} --approved ${q.id} --carries "<their own words, quoted from the answer: all of them, or whole sentences of them>", once the plan is built on them and the plan and its approving review each say "- One-way door ${q.id}: carries "<the same quote>""${goalLine}`);
   out.push(`(b) re-plan ${T} without the door (ticket set ${T} --json '{"one_way_doors": [${left}]}', then a new plan whose approving review on its main track says "- One-way door ${q.id}: not in this plan — <one line why>"), or drop it`);
+  // a label they picked that the question didn't mark "approves" (a false mark isn't kept) and that isn't a no: asking once, with
+  // their pick as the recommendation, marked approves, lets their own pick approve (doorPick)
+  const lab = p?.label && !p.words && !['chat', 'thread'].includes(p.u.channel) && String(p.label).trim().toLowerCase() !== String(q.recommendation ?? '').trim().toLowerCase() && !DECLINING_LABEL.test(String(p.label)) ? p.label : null;
+  if (lab) out.push(`(c) ask once more, saying why: ask --kind one-way-door ${q.ticket ? `--ticket ${q.ticket}` : `--goal ${q.goal}`} --new-because "<why: their pick was not marked approves>" --recommendation ${JSON.stringify(lab)} --choices '[{"label": ${JSON.stringify(lab)}, "approves": true}, …]', so their pick approves the plan built on it`);
   return out.join('; ');
 }
 // Does a ticket's one_way_doors entry name a question: its id as a whole token, with or without the writer.
 const namesDoor = (entry, qid) => { const id = /^q-\d{8}-\d{9}/.exec(qid)?.[0] ?? qid; return new RegExp(`(^|[^\\w-])${escapeRe(id)}(?!\\d)`).test(String(entry)); };
-// The doors of ticket t the owner answered other than as recommended or by a marked pick (their latest
-// word on each) that its plan can leave out, each { q, must }: must when its approving review has to say
-// why, once the ticket lists no door at all (while it lists one, that door's own answer is the gate).
-// The ticket's own doors, then; and a door of a goal its feature serves that it doesn't list, must only
-// when the ticket's record named that question in its doors before. Never the door the act cites: that
-// one is in the plan.
-function doorsLeftOut(t, cited) {
-  const doors = t.one_way_doors ?? [];
+// The doors the owner answered another way (not as recommended, not by a marked pick) whose answer still
+// stands (their latest word: a re-ask stands over it only once answered, doorReaskAnswered) and that a
+// plan for ticket t must account for, in its main-track approving review, each on its own line: carried
+// out ("carries") or left out ("not in this plan"). Its own doors, and once t is a door ticket (it lists
+// a door, or its record ever did) every such door of a goal its feature serves, named by id or not
+// (authority final R1, R4). Never the door the act cites: that one is checked on its own.
+function doorsToAccount(t, cited) {
   const goals = features().get(t.feature)?.goals ?? [];
   const qs = questions();
-  const before = readLog().lines.filter((l) => l.id === t.id && l.type === 'ticket' && Array.isArray(l.one_way_doors)).flatMap((l) => l.one_way_doors);
-  return qs.filter((q) => q.id !== cited && isDoorQuestion(q) && q.status === 'answered' && !doorAgreed(q) && !doorPick(q) && !doorPickUndone(q, qs))
-    .filter((q) => (q.ticket ? q.ticket === t.id && !doors.length : goals.includes(q.goal) && !doors.some((d) => namesDoor(d, q.id))))
-    .map((q) => ({ q, must: !doors.length && (!!q.ticket || before.some((d) => namesDoor(d, q.id))) }));
+  const doorTicket = (t.one_way_doors ?? []).length > 0 || readLog().lines.some((l) => l.id === t.id && l.type === 'ticket' && Array.isArray(l.one_way_doors) && l.one_way_doors.length);
+  return qs.filter((q) => q.id !== cited && isDoorQuestion(q) && q.status === 'answered' && !doorAgreed(q) && !doorPick(q) && !doorReaskAnswered(q, qs))
+    .filter((q) => (q.ticket ? q.ticket === t.id : doorTicket && goals.includes(q.goal)));
 }
 // Why --carries can't carry out a door answer, or null: only the owner's own answer (not a default,
 // not rewritten, not recorded from chat or a turn), their latest word on that door, quoting their own
@@ -4239,52 +4268,63 @@ function doorCarryGap(v, q, u, quote, all) {
   if (v.rewritten) return `${v.id} changed after the owner answered it, so that answer no longer counts`;
   if (['chat', 'thread'].includes(u.channel)) return `${v.id} is not the owner's own answer on the card or the terminal; only that is carried out`;
   if (doorPickUndone(v, all)) return `the same door was asked again after ${v.id}; carry out the owner's latest answer`;
-  return quote === undefined ? null : doorQuoteGap(doorAnswerParts(q, u), quote);
+  const p = doorAnswerParts(q, u);
+  if (quote !== undefined) return doorQuoteGap(p, quote);
+  return p.words && doorSaysHow(p.words) ? null : `${v.id}'s answer says no way to build (${p.words ? `"${p.words.slice(0, 600)}"` : p.label ? `the label "${p.label}" alone` : 'no words'}): nothing in it can be carried out`;
 }
-// Does a quote stand on an answer line's parts (doorAnswerParts): the owner's own words, all of them
-// or 20 characters or more of them, verbatim. A label they picked is never carried.
+// Does a quote stand on an answer line's parts (doorAnswerParts): the owner's own words, all of them or
+// whole sentences of them, verbatim (spacing aside, never case), saying how to build (doorSaysHow).
+// A label they picked is never carried.
 function doorQuoteGap(p, quote) {
   const Q = doorFlat(quote);
   if (!p) return 'the owner gave no answer it could quote';
   if (!Q) return '--carries quotes the owner\'s own words';
-  if (p.words && wholeWords(Q, p.words) && (Q.length >= 20 || Q === p.words)) return null;
-  if (p.label && doorFlat(p.label).toLowerCase() === Q.toLowerCase()) return `--carries "${Q}" is the label they picked; only the owner's own words are carried (${p.words ? `"${p.words.slice(0, 120)}"` : 'they typed none'})`;
-  if (p.words && p.words.includes(Q)) return `--carries "${Q}" is part of the owner's words: quote all of them ("${p.words.slice(0, 120)}"), or 20 characters or more of whole words`;
-  return `--carries "${Q.slice(0, 80)}" is not the owner's own words (${p.words ? `"${p.words.slice(0, 120)}"` : 'they typed none'}); quote what they wrote, verbatim`;
+  const all = p.words ? `"${p.words.slice(0, 600)}"` : 'they typed none';
+  if (p.words && doorWholeSentences(Q, p.words)) return doorSaysHow(Q) ? null : `--carries "${Q}" says no way to build; quote the sentences that say how (${all})`;
+  if (p.label && doorFlat(p.label).toLowerCase() === Q.toLowerCase()) return `--carries "${Q}" is the label they picked; only the owner's own words are carried (${all})`;
+  if (p.words && p.words.includes(Q)) return `--carries "${Q}" is part of a sentence of the owner's words: quote all of them, or whole sentences of them (${all})`;
+  return `--carries "${Q.slice(0, 80)}" is not the owner's own words (${all}); quote what they wrote, verbatim`;
+}
+// A question as it stood at a time: its own log lines up to then, folded (so a later rewrite, answer or
+// re-rating doesn't change what an act made before it rested on). null when it wasn't asked by then.
+function questionAt(id, at) {
+  const ls = readLog().lines.filter((l) => l.id === id && String(l.at ?? '') <= String(at ?? ''));
+  return ls.some((l) => l.op === 'new') ? fold(ls).objects.get(id) ?? null : null;
 }
 // The door an act's carries cites, and the owner's answer line that stood when the act was made
 // (an answer update is the owner's, as questionView reads it: the fold drops one written by anyone else).
-function actDoor(a) {
-  const qid = a.approved_by ?? logGet(a.decision ?? '')?.approved_by;
-  const q = typeof qid === 'string' ? logGet(qid) : null;
-  if (q?.type !== 'question') return { qid: qid ?? null, q: null, u: null };
-  const u = (q.updates ?? []).filter((x) => typeof x.answer === 'string' && String(x.at ?? '') <= String(a.created_at ?? '')).pop() ?? null;
-  return { qid, q, u };
+function actDoor(a, id) {
+  const qid = id ?? a.approved_by ?? logGet(a.decision ?? '')?.approved_by;
+  const q = typeof qid === 'string' && logGet(qid)?.type === 'question' ? questionAt(qid, a.created_at) : null;
+  if (!q) return { qid: qid ?? null, q: null, u: null };
+  return { qid, q, u: ownerAnswerOf(q) ?? null };
 }
 // Why an act's carries (act --carries) doesn't stand, or null: it is on an approve-plan act citing a
 // one-way door, and quotes the owner's own words in the answer that stood when it was made
 // (doorQuoteGap). Old acts carry none.
 function doorCarryProblem(a) {
-  if (a.carries === undefined) return null;
-  // (one on another class fails as its line is read: checkLine)
-  const { qid, q, u } = actDoor(a);
-  const v = q ? questionView(q) : null;
-  if (!q || !isDoorQuestion(v)) return `carries goes with an approve-plan act citing a one-way door's answer; ${qid ?? 'none'} is not one`;
-  const gap = doorCarryGap(v, q, u, a.carries, questions().filter((x) => String(x.asked_at ?? '') <= String(a.created_at ?? '')));
-  return gap ? `carries "${doorFlat(a.carries).slice(0, 80)}" on ${q.id}: ${gap}` : null;
+  const carried = [...(a.carries === undefined ? [] : [{ id: undefined, quote: a.carries }]), ...(Array.isArray(a.also_carries) ? a.also_carries : [])];
+  return carried.map((c) => {
+    // (one on another class fails as its line is read: checkLine)
+    const { qid, q, u } = actDoor(a, isObj(c) ? c.id : undefined);
+    const v = q ? questionView(q) : null;
+    if (!q || !isDoorQuestion(v)) return `carries goes with an approve-plan act citing a one-way door's answer; ${qid ?? 'none'} is not one`;
+    const gap = doorCarryGap(v, q, u, isObj(c) ? c.quote : c, questions().filter((x) => String(x.asked_at ?? '') <= String(a.created_at ?? '')));
+    return gap ? `carries "${doorFlat(isObj(c) ? c.quote : '').slice(0, 80)}" on ${q.id}: ${gap}` : null;
+  }).filter(Boolean);
 }
 // Why an act's not_in_plan doesn't stand: each names a one-way door of the act's ticket the owner had
 // answered, by the act's time, other than as recommended, with the review's one-line why. Old acts have none.
 function doorNotInPlanProblems(a) {
   if (!Array.isArray(a.not_in_plan)) return [];
   return a.not_in_plan.map((x) => {
-    const q = isObj(x) && typeof x.id === 'string' ? logGet(x.id) : null;
     // as it stood when the act was made: an answer the owner gave later doesn't undo it
-    const v = q?.type === 'question' ? questionView({ ...q, updates: (q.updates ?? []).filter((y) => String(y.at ?? '') <= String(a.created_at ?? '')) }) : null;
+    const q = isObj(x) && typeof x.id === 'string' && logGet(x.id)?.type === 'question' ? questionAt(x.id, a.created_at) : null;
+    const v = q ? questionView(q) : null;
     // (a goal's door: act checked that the ticket's feature serves that goal)
     if (!v || !isDoorQuestion(v) || (v.ticket ? v.ticket !== (a.refs ?? [])[0] : !v.goal)) return `not_in_plan names ${isObj(x) ? x.id : x}, which is not a one-way door of ${(a.refs ?? [])[0]}`;
     if (!(typeof x.why === 'string' && x.why.trim())) return `not_in_plan on ${v.id} gives no why`;
-    const u = actDoor({ approved_by: v.id, created_at: a.created_at }).u;
+    const u = ownerAnswerOf(q);
     if (!u || v.status !== 'answered' || doorAgreed(v)) return `not_in_plan names ${v.id}, which the owner had not answered other than as recommended by ${a.created_at}`;
     return null;
   }).filter(Boolean);
@@ -5296,7 +5336,7 @@ function cmdLogCheck() {
   for (const w of rw.warnings) out(`warn: ${w}`);
   fails.push(...rw.errors);
   // an act's carries quotes the answer of the one-way door it cites (act --carries): an act without one is unchanged
-  for (const a of logObjects('act')) { for (const p of [doorCarryProblem(a), ...doorNotInPlanProblems(a)]) if (p) fails.push(`${a.id}: ${p}`); }
+  for (const a of logObjects('act')) { for (const p of [...doorCarryProblem(a), ...doorNotInPlanProblems(a)]) if (p) fails.push(`${a.id}: ${p}`); }
   // An applied default that approves nothing (defaultGap): applied before its deadline, or asked on
   // rung 1, however its lines were written. A call that stands on one fails; the default alone warns.
   const voidDefaults = new Map();
@@ -15507,6 +15547,16 @@ function reaskWords(v) {
 }
 // Returns the --new-because to record: left off when nothing the owner answered is like this.
 function askLikeWarnings({ text, question, cls, kind, about, newBecause, by = 'supervisor' }) {
+  // a one-way door that names, by id, a door the owner answered another way, on the same ticket or goal
+  // (or a ticket of it): asking it in other words is asking again (works final F1); its ways on are the
+  // carry, the re-plan or a --new-because ask. A door that names no such answer is a new door.
+  if (isDoorQuestion({ kind, class: cls }) && !newBecause) {
+    const goalsOf = (x) => (x.goal ? [x.goal] : x.ticket ? features().get(tickets().get(x.ticket)?.feature)?.goals ?? [] : []);
+    const mine = goalsOf(about);
+    const qs = questions();
+    const hit = qs.find((q) => isDoorQuestion(q) && q.status === 'answered' && !doorAgreed(q) && !doorPick(q) && !doorReaskAnswered(q, qs) && namesDoor(text, q.id) && ((!!about.ticket && q.ticket === about.ticket) || goalsOf(q).some((g) => mine.includes(g))));
+    if (hit) die(`this one-way door names ${hit.id}, which ${reaskWords(hit).replace(/^the owner already decided this: \S+ /, 'the owner already decided: ')}`);
+  }
   if (!text.trim() || KIT_WORDED(cls, kind)) return newBecause;
   const rules = logObjects('knowledge').filter((k) => k.status === 'accepted' && k.kind === 'preference');
   const answered = questions().filter((x) => x.status === 'answered' && x.answer && !KIT_WORDED(x.class, x.kind));
@@ -15534,7 +15584,8 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause, by = 's
   }
   // An answered one-way door covers each plan inside it, whatever kind it was asked as: cited, never asked again.
   for (const c of close.filter((x) => x.d.q).slice(0, 3)) {
-    if (isDoorQuestion(c.d.q)) warn(`the owner answered a similar one-way door before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). If it covers this decision, withdraw this and cite it, never ask it again (supervisor.md §6): act --class approve-plan --approved ${c.d.q.id}, with "- Goal-level door: ${c.d.q.id} covers this plan" in the plan review when it was asked for the goal`);
+    if (isDoorQuestion(c.d.q) && !doorAgreed(c.d.q) && !doorPick(c.d.q)) warn(`the owner answered a similar one-way door before, another way than recommended: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). If it covers this decision, withdraw this, never ask it again (supervisor.md §6): its ways on: ${doorExitWords(logGet(c.d.q.id), about.ticket ?? null)}`);
+    else if (isDoorQuestion(c.d.q)) warn(`the owner answered a similar one-way door before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). If it covers this decision, withdraw this and cite it, never ask it again (supervisor.md §6): act --class approve-plan --approved ${c.d.q.id}, with "- Goal-level door: ${c.d.q.id} covers this plan" in the plan review when it was asked for the goal`);
     // one asked with no recommendation approves nothing at merge: never pointed at as one to cite
     else if (approvesNothing(c.d.q)) warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). It was asked with no recommendation, so it approves nothing at merge (a ${c.d.q.class} answer approves only as recommended); use it in your recommendation`);
     else warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). If it was this very call and that answer is unused, withdraw this and cite it (--approved ${c.d.q.id}); otherwise it approves nothing here, so use it in your recommendation`);
@@ -25101,6 +25152,8 @@ function cmdAct() {
   let carries;
   // the doors this plan leaves out after the owner's answer, and the review's why (act writes not_in_plan)
   let notInPlan = [];
+  // the other doors this plan carries out, each on its own line in the plan and its review (also_carries)
+  let alsoCarries = [];
   if (carried !== undefined && !(cls === 'approve-plan' && doorCited)) die('--carries goes with an approve-plan act citing the owner\'s answer to a one-way door (--approved <qid>, or its decision)');
   if (cls === 'approve-plan') {
     const t = tickets().get(refs[0]);
@@ -25111,7 +25164,7 @@ function cmdAct() {
     // the door answer this plan carries out (--carries), whose quote the plan and its review name
     let carryId = null;
     // how an answer that took another branch reads, and its honest ways on (doorExitWords)
-    const otherWay = (v) => `${v.id} was answered "${String(v.answer ?? '').slice(0, 80)}", not its recommendation ("${v.recommendation}") nor a choice it marked "approves" that the owner picked themselves: a plan built on the recommendation isn't what the owner said yes to`;
+    const otherWay = (v) => `${v.id} was answered "${String(v.answer ?? '').slice(0, 600)}" (whole: questions --id ${v.id} --json), not its recommendation ("${v.recommendation}") nor a choice it marked "approves" that the owner picked themselves: a plan built on the recommendation isn't what the owner said yes to`;
     if (doorCited) {
       if (!doors.length) die(`${t.id} lists no one-way doors; ${approved} has nothing to cover`);
       if (approval.status !== 'answered') die(`${approved} was not answered by the owner; a one-way door needs the owner's answer, never a default`);
@@ -25149,6 +25202,13 @@ function cmdAct() {
         if (!doorCovers(approval)) die(`${approved} is a one-way-door question for neither ${t.id} nor a goal`);
         if (!goals.includes(approval.goal)) die(`${approved} answered a one-way door for goal ${approval.goal}, but ${t.id}'s feature ${t.feature} serves ${goals.join(', ') || 'no goal'}; an answer for another goal never covers this plan`);
         goalDoor = approved;
+        // a goal's answer carried out covers a ticket whose door is that question: the ticket lists it by
+        // id, and has no door question of its own still open (devteam-dev review 1, F2)
+        if (carryId) {
+          if (!doors.some((d) => namesDoor(d, approved))) die(`${t.id}'s one-way doors (${doors.map((d) => `"${String(d).slice(0, 80)}"`).join(', ')}) don't name ${approved}: a goal's answer is carried out only for a ticket whose door is that question (ticket set ${t.id} with ${approved} in one_way_doors, if it is), never for another door`);
+          const own = questions().find((q) => isDoorQuestion(q) && q.ticket === t.id && q.status === 'open');
+          if (own) die(`${t.id}'s own one-way door ${own.id} is still open: the owner answers it before the plan is approved, whatever the goal's answer says`);
+        }
       }
     } else if (doors.length && !questions().some((q) => isDoorQuestion(q) && q.ticket === t.id && q.status === 'answered' && doorAgreed(q))) {
       // the owner picked a marked alternative: that answer approves the plan built on it, once the
@@ -25162,10 +25222,9 @@ function cmdAct() {
       if (other) die(`${t.id} lists one-way doors, and ${otherWay(other)}. Its ways on: ${doorExitWords(logGet(other.id), t.id)}`);
       if (!picks.length) die(`${t.id} lists one-way doors; the owner answers a one-way-door question (--ticket ${t.id}) before its plan is approved, or you cite the owner's answer to the goal's one-way-door question (--approved <qid>) and the plan review says it covers the plan (constitution.md §4)`);
     }
-    // a door the owner answered another way that the ticket no longer lists: re-planning without it is
-    // checked like carrying it out, by the line its approving review gives (constitution.md §4), never a
-    // free way around the owner's answer
-    const droppedDoors = doorsLeftOut(t, doorCited ? approved : null);
+    // every other door the owner answered another way whose answer stands: the plan accounts for each in
+    // its main-track approving review, carried out or left out, never passed over (authority final R1)
+    const toAccount = doorsToAccount(t, doorCited ? approved : null);
     // The plan opens with its TL;DR, so a low-risk plan can be approved from it (quality.md §6).
     // where the records are: home's ticket/<id> for records in home, else the ticket's repo (an act:
     // fails fast on a missing or wrong checkout)
@@ -25191,12 +25250,10 @@ function cmdAct() {
     const ofThisPlan = (r) => { if (r.verdict !== 'APPROVE') return false; const then = planThen(r); return then !== null && (then === plan || rulingsInsertedOnly(then, plan)); };
     const changedSince = (r) => `the plan changed since ${r.file} reviewed it (at ${String(r.sha).slice(0, 12)}); rulings added under its ## Rulings count as the same plan, anything else is reviewed again: have the plan as it is now reviewed`;
     // a plan on the owner's pick of a marked alternative says so, and the latest approving plan review
-    // says the same, so the approval is of the plan built on that pick (quality.md §3)
+    // says the same, so the approval is of the plan built on that pick (quality.md §3); read as main does
     if (picks.length) {
-      const names = (r, p) => (r.doorPicks ?? []).some((d) => d.id === p.id && d.pick.toLowerCase() === p.pick.trim().toLowerCase());
-      const named = picks.find((p) => doorPickNamed(plan, p.id, p.pick) && planReviews.some((r) => ofThisPlan(r) && names(r, p)));
-      const stale = named ? null : picks.map((p) => planReviews.find((r) => r.verdict === 'APPROVE' && names(r, p) && doorPickNamed(plan, p.id, p.pick) && !ofThisPlan(r))).find(Boolean);
-      if (stale) die(`${picks[0].id}'s pick is named in ${stale.file}, but ${changedSince(stale)}`);
+      const reviewsOk = latestPerTrack(ticketReviews(t.id, R.name === 'home' ? { ref } : { ref, repo: R }), 'plan').filter((r) => r.verdict === 'APPROVE');
+      const named = picks.find((p) => doorPickNamed(plan, p.id, p.pick) && reviewsOk.some((r) => (r.doorPicks ?? []).some((d) => d.id === p.id && d.pick.toLowerCase() === p.pick.trim().toLowerCase())));
       if (!named) die(`${picks.map((p) => `${p.id} was answered "${p.pick}", a choice it marked "approves" but not its recommendation`).join('; ')}: the plan approves only when it is built on that pick and both the plan and its latest approving plan review say so, each on the line "- One-way door ${picks[0].id}: ${picks[0].pick}"; replan to it and have the plan reviewed`);
     }
     // a plan carrying out the owner's answer says so, and the latest approving plan review says the
@@ -25215,27 +25272,36 @@ function cmdAct() {
       const inReview = (main.doorPicks ?? []).filter((d) => d.id === carryId).map((d) => doorCarryQuote(d.pick)).filter((x) => x !== null);
       if (!inReview.length) die(`the latest approving plan review (${main.file} on ticket/${t.id}) does not say the plan carries out ${carryId}: it says ${want} once the reviewer checked the plan is built on what the owner asked for, read in context, not on the recommendation they turned down (quality.md §3)`);
       if (!inReview.some((x) => doorFlat(x) === doorFlat(carries))) die(`the latest approving plan review carries out ${carryId} quoting "${doorFlat(inReview[0]).slice(0, 80)}", not the --carries words "${doorFlat(carries).slice(0, 80)}": the plan, its review and the act quote the same words (${want})`);
+      if (goalDoor === carryId && !main.doors.includes(goalDoor)) die(`${goalDoor} is a goal-level answer: ${main.file}, the review that says the plan carries it out, also says "- Goal-level door: ${goalDoor} covers this plan" (quality.md §3)`);
     }
-    // a door dropped after the owner's answer: the latest review on the main plan track, of the plan as
-    // committed now, says why it is not in this plan; and it says so only of such a door
+    // each other door answered another way: the latest review on the main plan track, of the plan as
+    // committed now, carries it out (the same quote in the plan) or says why it is not in this plan;
+    // and says "not in this plan" only of such a door
     {
       const main = planReviews.find((r) => r.variant === '');
       const said = (main?.doorPicks ?? []).map((d) => ({ id: d.id, why: doorNotInPlan(d.pick) })).filter((x) => x.why !== null);
-      const stray = said.find((x) => !droppedDoors.some((d) => d.q.id === x.id));
-      if (stray) die(`${main.file} says ${stray.id} is not in this plan, but ${stray.id} is not a one-way door ${t.id} dropped after the owner answered it other than as recommended: that line is only for such a door`);
-      for (const { q } of droppedDoors.filter((d) => d.must)) {
-        const want = `- One-way door ${q.id}: not in this plan — <one line why>`;
-        if (!main || main.verdict !== 'APPROVE') die(`${t.id} no longer lists ${q.id}'s one-way door, which the owner answered "${String(q.answer ?? '').slice(0, 80)}": the latest plan review on its main track (reviews/plan-<n>.md on ticket/${t.id}) ${main ? `is ${main.file}, ${main.verdict ?? 'with no verdict'}` : 'is missing'}; the plan without the door is approved only by an APPROVE there saying ${want}`);
+      const stray = said.find((x) => !toAccount.some((q) => q.id === x.id));
+      if (stray) die(`${main.file} says ${stray.id} is not in this plan, but ${stray.id} is not a one-way door of ${t.id} (or of its goals) the owner answered another way, besides the one this act cites: that line is only for such a door`);
+      for (const q of toAccount) {
+        const how = `"- One-way door ${q.id}: carries "<their own words>"" (the same line in the plan) or "- One-way door ${q.id}: not in this plan — <one line why>"`;
+        const answered = `${q.id}, which the owner answered "${String(q.answer ?? '').slice(0, 600)}" (whole: questions --id ${q.id} --json)`;
+        if (!main || main.verdict !== 'APPROVE') die(`${t.id} must account for ${answered}: the latest plan review on its main track (reviews/plan-<n>.md on ticket/${t.id}) ${main ? `is ${main.file}, ${main.verdict ?? 'with no verdict'}` : 'is missing'}; the plan is approved only by an APPROVE there saying ${how}`);
         if (!ofThisPlan(main)) die(`${t.id}: ${changedSince(main)}`);
-        if (!said.some((x) => x.id === q.id)) die(`${t.id} no longer lists ${q.id}'s one-way door, which the owner answered "${String(q.answer ?? '').slice(0, 80)}": ${main.file} approves the plan without it only by saying why, on the line ${want}`);
+        const why = said.find((x) => x.id === q.id)?.why;
+        if (why) { notInPlan.push({ id: q.id, why }); continue; }
+        const quotes = (main.doorPicks ?? []).filter((d) => d.id === q.id).map((d) => doorCarryQuote(d.pick)).filter((x) => x !== null);
+        if (!quotes.length) die(`${t.id} must account for ${answered}: ${main.file} approves the plan only by saying ${how}`);
+        if (!doorCarryLines(plan, q.id).some((x) => doorFlat(x) === doorFlat(quotes[0]))) die(`${main.file} says the plan carries out ${q.id} quoting "${doorFlat(quotes[0]).slice(0, 80)}", but the plan does not say so with the same words: "- One-way door ${q.id}: carries "${doorFlat(quotes[0])}""`);
+        const o = logGet(q.id);
+        const gap = doorCarryGap(q, o, ownerAnswerOf(o), quotes[0], questions());
+        if (gap) die(`${main.file} carries out ${q.id}: ${gap}. Its ways on: ${doorExitWords(o, t.id)}`);
+        alsoCarries.push({ id: q.id, quote: doorFlat(quotes[0]) });
       }
-      notInPlan = droppedDoors.flatMap(({ q }) => said.find((x) => x.id === q.id) ?? []);
     }
-    // A goal-level answer covers the plan only when its reviewer says the plan stays inside it.
+    // A goal-level answer covers the plan only when its reviewer says the plan stays inside it (as main reads it).
     if (goalDoor) {
-      const covering = planReviews.filter((r) => r.verdict === 'APPROVE' && r.doors.includes(goalDoor));
-      if (!covering.length) die(`${goalDoor} is a goal-level answer; the latest approving plan review (reviews/plan-<n>.md on ticket/${t.id}) must say "- Goal-level door: ${goalDoor} covers this plan" (quality.md §3)`);
-      if (!covering.some(ofThisPlan)) die(`${goalDoor} is a goal-level answer, and ${covering[0].file} says it covers the plan, but ${changedSince(covering[0])}`);
+      const latest = latestPerTrack(ticketReviews(t.id, R.name === 'home' ? { ref } : { ref, repo: R }), 'plan').filter((r) => r.verdict === 'APPROVE');
+      if (!latest.some((r) => r.doors.includes(goalDoor))) die(`${goalDoor} is a goal-level answer; the latest approving plan review (reviews/plan-<n>.md on ticket/${t.id}) must say "- Goal-level door: ${goalDoor} covers this plan" (quality.md §3)`);
     }
   }
   // A spec or plan is approved as the draft a passing self-check read (worker.md §4); --no-selfcheck
@@ -25263,7 +25329,7 @@ function cmdAct() {
     const why = g.registry_precondition ? registryAttestGap(g.id) : null;
     if (why) die(`${g.id} has precondition ${g.registry_precondition} marked "the registry is complete", and has no owner's yes to a registry-attest question (${why}): ask --class registry-attest --goal ${g.id} --question "Does the registry list every repo, design file and doc this project depends on?" --recommendation yes, and log goal-readiness once the owner answers yes (planning.md §7)`);
   }
-  const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined, selfcheck, carries, not_in_plan: notInPlan.length ? notInPlan : undefined, signals }, 'supervisor');
+  const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined, selfcheck, carries, also_carries: alsoCarries.length ? alsoCarries : undefined, not_in_plan: notInPlan.length ? notInPlan : undefined, signals }, 'supervisor');
   out(line.id);
 }
 // A plan or design opens with '## TL;DR' and a few bullets: the approach, skimmable (quality.md §6).

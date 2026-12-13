@@ -9,9 +9,10 @@ import { line, monoFixture, write } from './kit.mjs';
 
 export const YN = JSON.stringify([{ label: 'Yes: only my marked sensors count' }, { label: 'No' }]);
 export const WORDS = "Don't make it so only my marked sensors count. You should aim to detect this, and I'll tweak if necessary via a shift click; be as intelligent and autonomous as possible";
-export const QUOTE = 'You should aim to detect this';
+// a whole sentence of WORDS (a quote is all of them, or whole sentences)
+export const QUOTE = "You should aim to detect this, and I'll tweak if necessary via a shift click";
 // distinct words for each door, so ask's re-ask check never takes one for another
-export const ASKS = ['Should only you decide which sensors watch production, marking each one?', 'Do checkout alerts page the owner before the on-call engineer?', 'Is the billing database moved to the new region in one cutover?', 'Must exported invoices drop the legacy tax column for good?', 'Will archived workspaces be deleted after the retention window?', 'Can the mobile client stop reading the old session cookie?', 'Does the public API remove the deprecated v1 search endpoint?', 'Should customer uploads move to the cold storage bucket permanently?', 'Is the shared login domain retired once the new one is live?', 'Are nightly report emails stopped for accounts with no logins this year?', 'Does the webhook signer switch to the new key with no overlap?', 'Will guest checkout be removed from the storefront for good?'];
+export const ASKS = ['Should only you decide which sensors watch production, marking each one?', 'Do checkout alerts page the owner before the on-call engineer?', 'Is the billing database moved to the new region in one cutover?', 'Must exported invoices drop the legacy tax column for good?', 'Will archived workspaces be deleted after the retention window?', 'Can the mobile client stop reading the old session cookie?', 'Does the public API remove the deprecated v1 search endpoint?', 'Should customer uploads move to the cold storage bucket permanently?', 'Is the shared login domain retired once the new one is live?', 'Are nightly report emails stopped for accounts with no logins this year?', 'Does the webhook signer switch to the new key with no overlap?', 'Will guest checkout be removed from the storefront for good?', "Does the weekly report email go out on Mondays instead of Fridays?", "Are guest accounts removed after ninety days without a login?", "Does the search index drop results older than five years?", "Is the old webhook format turned off for every partner at once?", "Do refunds above the limit need a second approver from finance?", "Is the staging database wiped and rebuilt from production each night?", "Do shared links expire after thirty days by default?", "Is the legacy admin panel taken offline once the new one ships?"];
 
 // a fixture project, with the hands each test below works with
 export function doorFixture(name) {
@@ -34,16 +35,16 @@ export function doorFixture(name) {
   const ask = (id) => firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', id, '--question', ASKS[n++], '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP));
   const no = (q) => F.ok(old, ['answer', q, WORDS, '--choice', 'No']);
   // the plan (and its approving plan review) as committed on the ticket branch: a carries line each, or none
-  const bind = (id, { tldr = 'detect the production sensors and let the owner tweak them', plan: pq, review: rq, goal, pick, notIn, file = 'plan-1.md', verdict = 'APPROVE' } = {}) => {
+  const bind = (id, { tldr = 'detect the production sensors and let the owner tweak them', plan: pq, review: rq, goal, pick, notIn, planLines = [], reviewLines = [], file = 'plan-1.md', verdict = 'APPROVE' } = {}) => {
     const w = path.join(old, '.worktrees', id);
     const tdir = path.join(w, 'docs/devteam/project/tickets', id);
     const carry = (qq) => (qq ? `- One-way door ${qq[0]}: carries "${qq[1]}"\n` : '');
     const picked = pick ? `- One-way door ${pick[0]}: ${pick[1]}\n` : '';
-    write(path.join(tdir, 'plan.md'), `# plan\n\n## TL;DR\n\n- ${tldr}\n\n## Doors\n\n${carry(pq)}${picked}\n## T1\n\n- a step\n`);
+    write(path.join(tdir, 'plan.md'), `# plan\n\n## TL;DR\n\n- ${tldr}\n\n## Doors\n\n${carry(pq)}${picked}${planLines.map((l) => `${l}\n`).join('')}\n## T1\n\n- a step\n`);
     g(['add', '-A'], w);
     g(['commit', '-q', '--allow-empty', '-m', `${id}: plan`], w);
     const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: w, encoding: 'utf8' }).trim();
-    write(path.join(tdir, 'reviews', file), `# plan review\n\n- Reviewer: reviewer-a\n${carry(rq)}${picked}${notIn ? `- One-way door ${notIn[0]}: not in this plan — ${notIn[1]}\n` : ''}${goal ? `- Goal-level door: ${goal} covers this plan\n` : ''}\nVerdict: ${verdict} ${sha}\n`);
+    write(path.join(tdir, 'reviews', file), `# plan review\n\n- Reviewer: reviewer-a\n${carry(rq)}${picked}${reviewLines.map((l) => `${l}\n`).join('')}${notIn ? `- One-way door ${notIn[0]}: not in this plan — ${notIn[1]}\n` : ''}${goal ? `- Goal-level door: ${goal} covers this plan\n` : ''}\nVerdict: ${verdict} ${sha}\n`);
     g(['add', '-A'], w);
     g(['commit', '-q', '--allow-empty', '-m', `${id}: plan review`], w);
   };
