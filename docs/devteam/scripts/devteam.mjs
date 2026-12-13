@@ -10065,8 +10065,8 @@ function remediationBindingFails(base, sha, approved) {
 // production_sensors entry): a step of at most 0.05 for a bar (orient, act) or a weight (authority.*),
 // and a fifth of its kit range for any other number, unless the decision carries the owner's tweak
 // (from_turn); at most one change in 7 days, except a stale entry's re-mark, an unmark and the owner's
-// tweak (a first mark has no landed change to pace from; a mark after an unmark is paced); and nothing
-// but another tweak of the owner's within 30 days of a landed one of that value. The owner's correction
+// tweak (a first mark has no landed change to pace from; a mark after an unmark is paced); and a value
+// whose latest landed change was the owner's tweak is held until another tweak of theirs. The owner's correction
 // of a tuning is carried out like any tweak of theirs: a decision citing their turn (from_turn). from_turn must be the owner's own turn, in
 // the thread about that Settings row (a page subject on #settings?key=<key>), at most 7 days old, and
 // cited by no other signal-tuning decision. SALIENCE_BOUNDS holds for every change. { fails, carry }:
@@ -10108,8 +10108,9 @@ function tuningBindingFails(main, landed, { chore = null, now = Date.now() } = {
       if (step) mine.push(`${p} ${step} (${d.id})`);
       const last = history.filter((h) => h.path === p).at(-1);
       if (last && now - Date.parse(last.at) < 7 * DAY && !turn && !T.paceExempt(key, p, a, b)) mine.push(`${p} changed ${ago(last.at)} days ago (${last.decision}, landed by ${last.act}): a value changes at most once in 7 days, unless the change re-marks a stale entry, unmarks one or carries the owner's tweak`);
-      const held = turn ? null : history.filter((h) => h.path === p && h.turn && now - Date.parse(h.at) < 30 * DAY).at(-1);
-      if (held) mine.push(`${p} was set by the owner's turn ${held.turn} (${held.decision}, ${ago(held.at)} days ago): the supervisor leaves it as the owner set it for 30 days, until ${new Date(Date.parse(held.at) + 30 * DAY).toISOString().slice(0, 10)}`);
+      // the owner's tweak holds until they change it again (d-20261213-194003532): no expiry
+      const held = turn ? null : last?.turn ? last : null;
+      if (held) mine.push(`${p} was set by the owner's turn ${held.turn} (${held.decision}, ${ago(held.at)} days ago): the supervisor leaves it as the owner set it until the owner changes it`);
     }
     if (mine.length) fails.push(...mine);
     else carry.push(d);

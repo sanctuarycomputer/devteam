@@ -1,7 +1,7 @@
 // salience-settings@1's binding (kit-1304): production_sensors and salience, the supervisor's own
 // settings, land only from its settings chore (merge --chore settings) with the signal-tuning decision
 // that names the change exactly (key, from main's value, to what lands), stepped and paced per value,
-// and never over the owner's tweak (from_turn) within 30 days. Decisions, the acts that carried them
+// and never over the owner's tweak (from_turn) until they change it. Decisions, the acts that carried them
 // out, turns and threads are written into the live log by hand, dated days back (the command that
 // writes signal-tuning decisions is kit-1318); merge runs for real on a fleet fixture.
 // Run: env -u TMUX node --test --test-concurrency=2 test/salience-binding.test.mjs
@@ -171,7 +171,7 @@ test('salience B2: a salience leaf moving more than 0.05 (a bar or a weight) or 
   } finally { F.done(); }
 });
 
-test('salience B2: a salience leaf changed within 7 days of its last landed change is refused, per leaf; within 30 days of a landed from_turn change, refused naming the owner\'s turn', () => {
+test('salience B2: a salience leaf changed within 7 days of its last landed change is refused, per leaf; after a landed from_turn change, refused naming the owner\'s turn until they change it', () => {
   const F = start('sb-pace', { salience: { act: 0.45 } });
   try {
     const from = { act: 0.45 };
@@ -189,8 +189,9 @@ test('salience B2: a salience leaf changed within 7 days of its last landed chan
     tune({ act: 0.45, throttle: { acts_per_window: 4 } }, new RegExp(`salience\\.throttle\\.acts_per_window changed 6 days ago \\(${H2}, landed by a-[^)]+\\)`));
     tune({ act: 0.45, orient: 0.28 }, null);
     tune({ act: 0.45, half_life_days: 9 }, null);
-    tune({ act: 0.45, authority: { agent: 0.47 } }, new RegExp(`salience\\.authority\\.agent was set by the owner's turn ${U} \\(${H3}, 29 days ago\\): the supervisor leaves it as the owner set it for 30 days`));
-    tune({ act: 0.45, authority: { teammate: 0.72 } }, null);
+    tune({ act: 0.45, authority: { agent: 0.47 } }, new RegExp(`salience\\.authority\\.agent was set by the owner's turn ${U} \\(${H3}, 29 days ago\\): the supervisor leaves it as the owner set it until the owner changes it`));
+    // the owner's tweak 31 days ago still holds: no expiry (d-20261213-194003532)
+    tune({ act: 0.45, authority: { teammate: 0.72 } }, /salience\.authority\.teammate was set by the owner's turn [^ ]+ \([^,]+, 31 days ago\): the supervisor leaves it as the owner set it until the owner changes it/);
   } finally { F.done(); }
 });
 
@@ -222,7 +223,7 @@ test('salience B2: a production_sensors entry changed within 7 days is refused, 
   } finally { F.done(); }
 });
 
-test("salience B2: a production_sensors entry the owner's tweak set within 30 days is held: a new check or an unmark is refused naming the turn", () => {
+test("salience B2: a production_sensors entry the owner's tweak set is held: a new check or an unmark is refused naming the turn", () => {
   const F = start('sb-held');
   try {
     const C = checkOf(F, 'site'), CA = checkOf(F, 'api');
@@ -308,5 +309,34 @@ test('salience B3: a decision carried out by one merge cannot carry another, nor
     hand(F, 'owner', { type: 'decision', class: 'signal-tuning', what: 'tune salience', authority: 'constitution', tuning: { key: 'salience', from: { act: 0.45 }, to: { act: 0.41 } } }, HOUR);
     pr(F, 'settings', (j) => { j.salience = { act: 0.41 }; });
     refused(dry(F), /changes salience\.act, and no signal-tuning decision not yet carried out names that change/);
+  } finally { F.done(); }
+});
+
+test('salience B1: a settings chore changing both keys, only one decided, is refused naming the other (final-1b X1)', () => {
+  const F = start('sbx-two', { salience: { act: 0.45 } });
+  try {
+    const mark = { site: { check: checkOf(F, 'site') } };
+    decide(F, 'production_sensors', {}, mark);
+    pr(F, 'settings', (j) => { j.production_sensors = mark; j.salience = { act: 0.42 }; });
+    refused(dry(F), /changes salience\.act, and no signal-tuning decision not yet carried out names that change/);
+  } finally { F.done(); }
+});
+
+test('salience B3: a from_turn naming no turn is refused (final-1b X2)', () => {
+  const F = start('sbx-noturn', { salience: { act: 0.45 } });
+  try {
+    decide(F, 'salience', { act: 0.45 }, { act: 0.42 }, { from_turn: 'u-20261201-000000001-owner' });
+    pr(F, 'settings', (j) => { j.salience = { act: 0.42 }; });
+    refused(dry(F), /from_turn u-20261201-000000001-owner is no turn in the log/);
+  } finally { F.done(); }
+});
+
+test('salience B1: main moving the tuned key after the PR branched is judged on the landed tree (final-1b X3)', () => {
+  const F = start('sbx-moved', { salience: { act: 0.45 } });
+  try {
+    pr(F, 'settings', (j) => { j.sensors.site.url = 'https://site2.example.test/'; });
+    onMain(F, (j) => { j.salience = { act: 0.42 }; });
+    const r = dry(F);
+    lands(r);
   } finally { F.done(); }
 });
