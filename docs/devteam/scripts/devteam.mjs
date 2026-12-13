@@ -39945,13 +39945,7 @@ function pruneFactFindings(x, id) {
 // that moves meanwhile is no hole: pruneContain asks again whether an item's folder is where it says.
 const pruneReal = {};
 const pruneHome = () => (pruneReal.home ??= realPath(os.homedir()));
-// the temp folders, and TMPDIR also when it is inside home (a box's /data/home/tmp), which the kit's own
-// tempDirs leaves out: never home itself, nor a folder holding it
-const pruneTemps = () => (pruneReal.temps ??= (() => {
-  const home = pruneHome(), all = [...tempDirs()];
-  for (const d of [os.tmpdir(), process.env.TMPDIR].filter(Boolean).map((t) => realPath(path.resolve(t)))) if (!all.includes(d) && within(home, d) && d !== home) all.push(d);
-  return all;
-})());
+const pruneTemps = () => (pruneReal.temps ??= tempDirs());
 const pruneOperatorDirs = () => (pruneReal.operator ??= (() => { const d = path.join(os.homedir(), 'operator'), dirs = [...new Set([d, realPath(d)])]; return [...new Set([...dirs, ...dirs.map(claudeScratchKey)].filter(Boolean))]; })());
 function pruneProtected(p) {
   if (typeof p !== 'string') return false;
