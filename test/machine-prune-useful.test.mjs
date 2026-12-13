@@ -70,8 +70,10 @@ test('a tool cache goes as one batch: one id, one manifest line and log line, it
     const mf = path.join(F.quarantine, 'manifest.jsonl'), old = (h) => write(mf, `${F.manifest().map((l) => JSON.stringify({ ...l, at: hours(h) })).join('\n')}\n`);
     old(31 * 24); for (const d of ids()) age(path.join(F.quarantine, d), 1);
     F.prune(['--apply'], KEPT);
-    assert.deepEqual(there(), names);
     assert.ok(F.manifest().length > 3);
+    assert.ok(ids().every((d) => fs.existsSync(path.join(F.quarantine, d, 'list.jsonl'))), 'each batch\'s list stays');
+    F.prune(['--apply'], KEPT);
+    assert.deepEqual(there(), names);
     for (const n of names) fs.rmSync(at(n), { recursive: true });
     F.prune(['--apply'], KEPT);
     assert.deepEqual([F.manifest(), ids()], [[], []], 'gone from where they were: forgotten');
