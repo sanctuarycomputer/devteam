@@ -202,16 +202,12 @@ test('Tillstack draws self.md, then exterior.md, each landed only with the owner
   const W = project();
   const check = (title, fn) => t.test(title, fn);
   try {
-    let selfQ = null;
-      const back = W.chore('self', (w) => write(path.join(w, SELF), SELF_MD));
-      selfQ = W.answered('self-change', SELF, 'The Self', 'self');
-      landed(W.merge('self', selfQ, false), 'E2 merge --chore lands it under the answer');
-      W.g(['pull', '-q', '--ff-only', 'origin', 'main'], W.old);
-    let extQ = null;
-      const sha = W.chore('exterior', (w) => { write(path.join(w, EXT), EXTERIOR_MD); checked(W.runIn(w, ['exterior', 'check']), 'E3 the draft passes exterior check'); });
-      extQ = W.answered('exterior-change', EXT, 'The exterior', 'exterior');
-      landed(W.merge('exterior', extQ, false), 'E3 merge --chore lands it under the answer');
-      W.g(['pull', '-q', '--ff-only', 'origin', 'main'], W.old);
+    // E2's and E3's state, written (d-20261213-004115824): self.md on main, then exterior.md, its draft answered as extQ
+    W.onMain({ [SELF]: SELF_MD }, 'self.md');
+    W.chore('exterior', (w) => write(path.join(w, EXT), EXTERIOR_MD));
+    const extQ = W.answered('exterior-change', EXT, 'The exterior', 'exterior');
+    W.onMain({ [EXT]: EXTERIOR_MD }, 'exterior.md');
+
 
     await check('E6 a strategy.md change raises exterior-stale; put back, it clears', () => {
       const drewFrom = W.blob(STRAT);

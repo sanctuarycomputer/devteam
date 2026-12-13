@@ -74,7 +74,7 @@ test("terminal A11: in the hub's frame, hub-visible false stops the poll and tru
   await post(false);
   await sleep(500);
   const b0 = reads();
-  await sleep(1200);
+  for (const end = Date.now() + 1200; reads() - b0 < 3 && Date.now() < end; ) await sleep(50);
   assert.ok(reads() - b0 >= 3, `hub-visible before a hub-base is ignored (${reads() - b0} reads)`);
   // a hub-base whose base isn't an http(s) address without credentials, of at most 2048 characters (@3): no origin kept
   for (const [what, base] of [['javascript:', 'javascript:alert(1)'], ['credentials', `http://u:p@localhost:${port}/#proj/`], ['2049 characters', `http://localhost:${port}/#${'a'.repeat(2049 - `http://localhost:${port}/#`.length)}`]]) {
@@ -83,7 +83,7 @@ test("terminal A11: in the hub's frame, hub-visible false stops the poll and tru
     await post(false);
     await sleep(500);
     const b = reads();
-    await sleep(1200);
+    for (const end = Date.now() + 1200; reads() - b < 3 && Date.now() < end; ) await sleep(50);
     assert.ok(reads() - b >= 3, `a hub-base with a bad base (${what}) keeps no origin: hub-visible still ignored (${reads() - b} reads)`);
   }
   // the hub's base, as the hub sends it on the frame's load (laptop form)

@@ -324,3 +324,11 @@ export async function replayResolve(t, w) {
   assert.equal(JSON.parse(ok(F, 'owner', ['thread', 'show', notes.N4.id, '--json'])).status, 'resolved', 'setup: N4 is resolved');
   return {};
 }
+
+// step 7 (g)'s second piece, for step 8 after .resolve's Resolve: the owner's replies on N1 and N3 (the page posts
+// thread-say: thread say), N1 first
+export async function replayReplies(t, { F, notes, noteStates }) {
+  ok(F, 'owner', ['thread', 'say', notes.N1.id, 'not yet']);
+  ok(F, 'owner', ['thread', 'say', notes.N3.id, 'Still the empty half; look again']);
+  for (const key of ['N1', 'N3']) assert.equal(noteStates()[notes[key].id], 'open', `setup: ${key} is open after its reply`);
+}

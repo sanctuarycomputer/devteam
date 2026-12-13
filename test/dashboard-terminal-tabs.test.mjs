@@ -75,7 +75,9 @@ test('terminal A11: at most one key post is in flight; queued keys merge up to 4
   const R = await open(t, { hash: '#overview?th=supervisor', fake: { sendMs: 400 } });
   await focusScreen(R);
   await R.p.type('abcd');
-  await sleep(2000);
+  // until n bytes are typed and every key post is answered (d-20261213-004115824: was a fixed 2 s, then 3 s)
+  const typedAll = async (n) => { for (const end = Date.now() + 20000; R.fake.typed('supervisor').join('').length < n || R.term(/\/keys$/).some((e) => !e.end); await sleep(50)) if (Date.now() > end) assert.fail(`timed out: ${n} bytes typed`); };
+  await typedAll(4);
   const ks = R.term(/\/keys$/);
   // never two at once: each post starts after the one before has been answered
   for (let i = 1; i < ks.length; i++) assert.ok(ks[i].start >= ks[i - 1].end, `post ${i + 1} started before post ${i} was answered`);
@@ -84,7 +86,7 @@ test('terminal A11: at most one key post is in flight; queued keys merge up to 4
   // 5000 bytes typed at once while a post is in flight: merged into posts of at most 4096 bytes
   await R.p.type('x');
   await R.p.send('Input.insertText', { text: 'y'.repeat(5000) });
-  await sleep(3000);
+  await typedAll(5005);
   const sizes = R.posts().map((b) => (b.data ? b.data.length / 2 : 0));
   assert.ok(sizes.every((n) => n <= 4096), `no post over 4096 bytes: ${sizes}`);
   assert.equal(R.fake.typed('supervisor').join(''), `abcdx${'y'.repeat(5000)}`, 'every byte once, in order');
