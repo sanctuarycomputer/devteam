@@ -48,6 +48,8 @@
     { "name": "presence", "from": { "banner": "live presence: the relay" } },
     { "name": "accounts", "from": { "banner": "account rotation" } },
     { "name": "recover", "from": { "banner": "recover:" } },
+    { "name": "machine-prune", "from": { "region": "machine-prune" } },
+    { "name": "machine-prune-run", "from": { "region": "machine-prune-run" } },
     { "name": "hub/operator", "from": { "banner": "operator threads" } },
     { "name": "hub/memory", "from": { "region": "box-memory" } },
     { "name": "hub/health", "from": { "region": "box-health-contract" } },

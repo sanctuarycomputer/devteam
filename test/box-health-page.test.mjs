@@ -138,6 +138,11 @@ test('A4: the extra answers: a past run-out, an unknown reason, and the contract
   const ends = (state, s) => { const w = view(answer(state)).lead.words; assert.ok(w.endsWith(` ${s}`), `${state}: ${w}`); };
   ends('why-unknown', CLAUDE_WHY_OTHER);
   ends('top-step-lasts', "Claude capacity doesn't limit it.");
+  // the machine's last prune, beside the disk figure and in its panel
+  const rc = view(answer('top-step-lasts'));
+  assert.match(rc.tiles[2].sub, / · reclaimable: 41 GB, 3 processes$/);
+  assert.ok(rc.panels.disk.tables[0].rows.some((r) => r[0] === 'Reclaimable (machine prune)' && r[1] === '41 GB, 3 processes'), JSON.stringify(rc.panels.disk.tables[0].rows));
+  assert.ok(!JSON.stringify(view(answer('normal')).tiles).includes('reclaimable'), 'no prune: no words');
   ends('no-claude-use', CLAUDE_WHY['no-claude-use']);
   ends('none-by-workers', CLAUDE_WHY['none-by-workers']);
   ends('no-projection', CLAUDE_WHY['no-projection']);
@@ -207,21 +212,21 @@ test('A6: when to ask, and what an answer does', () => {
   const { boxHealthPlan: plan, boxHealthAnswer: take } = strip();
   const t0 = Date.parse(NOW);
   const fresh = { answer: null, failed: false, route: null, whole: false, askedAt: 0, inFlight: false };
-  assert.equal(plan(fresh, t0), 'box-health.json', 'the whole answer first');
+  assert.equal(plan(fresh, t0), 'box-health.json?reclaim=1', 'the whole answer first');
   assert.equal(plan({ ...fresh, inFlight: true }, t0), null, 'never while a request is out');
   const whole = answer('normal');
-  let s = take({ ...fresh, askedAt: t0 }, 'box-health.json', 200, whole, t0);
+  let s = take({ ...fresh, askedAt: t0 }, 'box-health.json?reclaim=1', 200, whole, t0);
   assert.equal(s.route, true);
   assert.equal(s.answer.samples.length, 720);
   assert.equal(plan(s, t0 + 3000), null, 'not before 5 s');
-  assert.equal(plan(s, t0 + 4500), `box-health.json?after=${encodeURIComponent(NOW)}`, 'then only what is newer');
+  assert.equal(plan(s, t0 + 4500), `box-health.json?reclaim=1&after=${encodeURIComponent(NOW)}`, 'then only what is newer');
   // three new samples, one of them at a held instant: the union, one per instant, the new one kept, cut to the hour
   const at = (ms) => new Date(t0 + ms).toISOString().replace('.000Z', 'Z');
   const next = answer('cpu-full', { after: NOW });
   next.at = at(10000);
   next.samples = [{ ...whole.samples.at(-1), cpu: 9.9 }, { ...whole.samples.at(-1), at: at(5000), cpu: 1 }, { ...whole.samples.at(-1), at: at(10000), cpu: 2 }];
   next.claude.points = [{ at: at(5000), room: 1.5 }];
-  const url = `box-health.json?after=${encodeURIComponent(NOW)}`;
+  const url = `box-health.json?reclaim=1&after=${encodeURIComponent(NOW)}`;
   s = take({ ...s, askedAt: t0 + 5000 }, url, 200, next, t0 + 5000);
   assert.equal(s.answer.samples.length, 720 - 1 + 2, 'the oldest sample left the hour, two came');
   assert.equal(s.answer.samples.filter((x) => x.at === NOW).length, 1);
@@ -252,13 +257,18 @@ test('A6: when to ask, and what an answer does', () => {
   assert.equal(gone.route, false);
   assert.equal(gone.answer, null);
   assert.equal(plan(gone, t0 + 30000), null);
-  assert.equal(plan(gone, t0 + 59500), 'box-health.json');
+  assert.equal(plan(gone, t0 + 59500), 'box-health.json?reclaim=1');
   // a 400 to an after=: the strip stays, and the next ask is whole, at once
   const refused = take({ ...s, askedAt: t0 }, url, 400, { error: 'after' }, t0);
   assert.ok(refused.answer);
-  assert.equal(plan(refused, t0 + 1), 'box-health.json');
+  assert.equal(plan(refused, t0 + 1), 'box-health.json?reclaim=1');
+  // an older gateway refuses reclaim=1 itself: asked without it from then on, at once; refused again, it failed
+  const older = take({ ...refused, askedAt: t0 }, 'box-health.json?reclaim=1', 400, {}, t0);
+  assert.equal(plan(older, t0 + 1), 'box-health.json');
+  assert.equal(plan({ ...take({ ...older, askedAt: t0 }, 'box-health.json', 200, whole, t0), askedAt: t0 }, t0 + 4500), `box-health.json?after=${encodeURIComponent(NOW)}`);
+  assert.equal(take({ ...older, askedAt: t0 }, 'box-health.json', 400, {}, t0).failed, true);
   // whole again: replaces what was held
-  const again = take({ ...refused, askedAt: t0 }, 'box-health.json', 200, answer('just-restarted'), t0);
+  const again = take({ ...refused, askedAt: t0 }, 'box-health.json?reclaim=1', 200, answer('just-restarted'), t0);
   assert.equal(again.answer.samples.length, 144);
   assert.equal(again.whole, false);
 });
@@ -438,8 +448,8 @@ test('A9: it asks every 5 s while the Overview is shown, then only with after=',
   await new Promise((r) => setTimeout(r, 12000));
   const asked = F.asks.slice(from);
   assert.ok(asked.length >= 2 && asked.length <= 4, `2 to 4 asks in 12 s: ${asked.length}`);
-  assert.equal(F.asks[0], '', 'the first ask is whole');
-  assert.ok(F.asks.slice(1).every((q) => /^after=/.test(q)), `then after=: ${F.asks.join(' | ')}`);
+  assert.equal(F.asks[0], 'reclaim=1', 'the first ask is whole');
+  assert.ok(F.asks.slice(1).every((q) => /^reclaim=1&after=/.test(q)), `then after=: ${F.asks.join(' | ')}`);
   // hidden: nothing
   let n = F.asks.length;
   await p.ev(`(async () => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); BH.askedAt = 0; await boxHealthTick(); delete document.hidden; })()`);

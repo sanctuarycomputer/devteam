@@ -230,7 +230,7 @@ test('four section cards in order, each the shell\'s sortable record table whose
   // Built in and Proposed jobs, as kit-166's sections
   const BI = PAGE.card('builtin');
   assert.deepEqual(await p.ev(heads(BI)), ['Job', 'Every', 'Last', 'Next']);
-  assert.deepEqual((await p.ev(rows(BI))).map((r) => r[0]), ['Retro', 'Research', 'Kit sync', 'Sensors']);
+  assert.deepEqual((await p.ev(rows(BI))).map((r) => r[0]), ['Retro', 'Research', 'Kit sync', 'Sensors', 'Prune']);
   const PJ = PAGE.card('proposals');
   assert.deepEqual(await p.ev(heads(PJ)), ['Proposed job', 'Status', 'Asked']);
   assert.deepEqual((await p.ev(rows(PJ))).map((r) => r.slice(0, 2)), [['The bundle stays under 300 kB', 'waiting on you'], ['Stale issues are closed', 'you said Yes · being registered'], ['The weekly report is sent', 'you said Yes · being stopped']]);
@@ -314,7 +314,7 @@ test('with no jobs the page shows Built in, its Jobs table says None, and What t
   assert.equal(await p.ev(NONE_ROW('jobs')), 'None', 'the Jobs table says no jobs are registered: its None row');
   assert.equal(await p.ev(`${PAGE.card('jobs')}.querySelectorAll('tr[data-row]').length`), 0, 'no job rows');
   assert.deepEqual(await p.ev(rows(PAGE.card('noticed'))), [], 'no What the loop noticed rows');
-  assert.deepEqual((await p.ev(rows(PAGE.card('builtin')))).map((r) => r[0]), ['Retro', 'Research', 'Kit sync', 'Sensors'], 'Built in shows');
+  assert.deepEqual((await p.ev(rows(PAGE.card('builtin')))).map((r) => r[0]), ['Retro', 'Research', 'Kit sync', 'Sensors', 'Prune'], 'Built in shows');
   assert.deepEqual(await p.ev(rows(PAGE.card('proposals'))), []);
   // and with no upkeep.recurring at all (a server before kit-168): the same cards, Built in empty, nothing breaks
   await p.ev('window.__rec = undefined; void 0');
