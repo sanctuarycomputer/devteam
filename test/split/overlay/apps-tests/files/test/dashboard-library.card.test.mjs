@@ -213,9 +213,11 @@ test('a refused Forget says why (box)', { ...CHROME, timeout: 300000 }, async (t
   await p.click(`${c} [data-forget]`);
   await soon(`document.querySelector('${c} [data-forget]').textContent === 'Confirm forget'`, 'the confirm step');
   await p.click(`${c} [data-forget]`);
-  await soon(`document.getElementById('e-pub-${ids.notLive}').textContent.includes('no')`, 'the refusal in e-pub');
-  assert.equal(await p.ev(`document.getElementById('e-pub-${ids.notLive}').textContent`), 'Not saved: no');
-  assert.equal(await p.ev(`document.querySelector('${c}').contains(document.getElementById('e-pub-${ids.notLive}'))`), true, 'on the card');
+  const FG = `flashState().list().find((x) => x.key === 'press:pub:${ids.notLive}')?.text`;
+  await soon(`${FG}?.includes('no')`, 'the refusal, as the Not saved flash');
+  assert.equal(await p.ev(FG), 'Not saved: no');
+  // (kit-1483: the app has no kit-733 library:<slug> flash, so the refusal's bar is the page zone's own, not in a summary bar)
+  assert.equal(await p.ev(`document.querySelectorAll('#flashes .flash[data-key="press:pub:${ids.notLive}"]').length`), 1, 'its bar on the page');
   assert.deepEqual(await p.ev(ERRORS), []);
 });
 
