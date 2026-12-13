@@ -5,7 +5,14 @@
   /* the artifact viewer: a page the fleet drew, a modal over the scrim from under the page bar (--bar-h, so the Inbox button above it stays
      clear) to 16px from the window's sides and bottom; its right edge is --av-right, which the open Inbox panel moves left of itself (8px all
      round under 600px, below) */
-  #artifact-view:not([hidden]) { container: av / inline-size; position: fixed; inset: var(--bar-h, 49px) var(--av-right, 16px) 16px 16px; z-index: 22; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: 0 20px 60px rgba(0,0,0,.35); overflow: hidden; }
+  #artifact-view:not([hidden]) { container: av / inline-size; position: fixed; inset: calc(var(--bar-h, 49px) + var(--flash-h, 0px)) var(--av-right, 16px) 16px 16px; z-index: 22; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: 0 20px 60px rgba(0,0,0,.35); overflow: hidden; }
+  /* while the viewer is open the page's flash zone, between the page bar and the viewer's top, is above the scrim (20) and
+     under a peek (21, later in the page) and the viewer (22), so a page flash over the viewer can be read and pressed (kit-738) */
+  .shell.av-open .main > .flashes { z-index: 21; }
+  /* the page zone's list or Details open (flash@2: they drop down over the page): over the viewer (22), which is over
+     a peek it was opened from, and under Threads (23, later in the page); in a review, over the viewer there (26) */
+  .shell.av-open .main > .flashes.fl-drop { z-index: 23; }
+  .shell .main:has(> main.reviewing) > .flashes.fl-live.fl-drop { z-index: 27; }
   /* a viewer opened over a review stays above it: the review sits above the panel (z 25, kit-100) */
   .app:has(main.reviewing) ~ #artifact-view:not([hidden]) { z-index: 26; }
 /* css-viewer-bar start */
@@ -83,6 +90,9 @@
   #av-frame, #pv-frame { flex: 1 1 auto; min-height: 0; width: 100%; border: 0; background: #fff; display: block; }
   #av-frame[hidden], #pv-frame[hidden] { display: none; }
   @media (max-width: 600px) { #artifact-view:not([hidden]) { inset: 8px; } }
+  /* there the viewer starts under the page zone, so a message about the viewer is never under it (kit-739); the zone is a
+     strip whether it holds a message or not (flash@2), so a bar coming or going never moves the viewer (kit-1479) */
+  @media (max-width: 600px) { html:not(.viewer) .app ~ #artifact-view:not([hidden]) { top: calc(var(--bar-h, 49px) + var(--flash-h, 0px)); } }
   #av-stage { position: relative; flex: 1 1 auto; min-height: 0; display: flex; }
   /* a note's picture, full size over the stage (kit-145) */
   #av-shot { position: absolute; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center; padding: 16px; background: color-mix(in srgb, var(--bg) 70%, transparent); }
@@ -100,7 +110,11 @@
   /* the viewer: the stage is the whole tab below a --bar-h band for the Inbox button (kit-89 spec §2.8), and nothing
      else of the dashboard shows */
   .viewer .app, .viewer .scrim, .viewer #av-close, .viewer #av-tab { display: none !important; }
-  .viewer #artifact-view:not([hidden]) { inset: var(--bar-h) 0 0; border: 0; border-radius: 0; box-shadow: none; }
+  .viewer #artifact-view:not([hidden]) { inset: calc(var(--bar-h) + var(--flash-h-viewer, 0px)) 0 0; border: 0; border-radius: 0; box-shadow: none; }
+  /* the viewer tab's flash zone (kit-739): under the --bar-h band, over the stage's top, which moves down by its height;
+     on the dashboard it is never shown, and the viewer's messages show in the page zone above the viewer */
+  #av-flashes { display: none; }
+  .viewer #av-flashes { display: block; position: fixed; top: var(--bar-h); left: 0; right: 0; z-index: 23; }
   /* the reminder on close (kit-148): a card at the bottom centre over the page, under the scrim (20), a peek (21) and
      the Threads panel (22); beside the open panel above 900px, under it at 900px and below, where it is the whole window */
   #av-remind:not([hidden]) { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 19; width: min(440px, calc(100vw - 32px)); box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,.18); font-size: 13px; }

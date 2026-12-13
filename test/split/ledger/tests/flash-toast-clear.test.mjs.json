@@ -1,0 +1,7 @@
+{
+  "file": "test/flash-toast-clear.test.mjs",
+  "ticket": "kit-1651-apps-port-flash-2",
+  "sha256": "a86fbeea2f5001be754ee73482d0703e75e3cc2655e9fb1848e293e6e1f7b577",
+  "source_sha256": "2ec7507001e1ea47aae58e7d621d771542c02100edf44681d66ad6e1a94df61b",
+  "note": "kit-1651-apps-port-flash-2: T5 reads toastBottom from the compiled block, apps/dashboard/lib-dist/shared/flash/flash.js with each top-level `export ` off, in place of index.html's devteam-flash-js, which the tree has no copy of; nothing else changes (d-20261213-065934756). T3, and T4 and T6 after it, wait on the Thread resolved toast, kit-1671's port."
+}
