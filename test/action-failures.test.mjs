@@ -181,7 +181,8 @@ test("a dashboard keeps each refused or failed owner action, and each failure it
   assert.equal(x.status, 0, x.stderr);
   assert.doesNotMatch(x.stderr, /only reads/);
   const shown = x.stdout.trim().split('\n');
-  assert.equal(shown.length, lines(file).length);
+  // one line each, but the same failure again and again (the page's flood of reports above) is one, ×n
+  assert.ok(shown.length < lines(file).length && shown.some((l) => / page local thread-new - ×\d+ /.test(l)), shown.join('\n'));
   assert.match(shown[0], /^\S+Z server local thread-new 400 client=c-7+: /, 'who sent it is shown');
   assert.match(shown[1], new RegExp(`^\\S+Z server local thread-say 400 thread=${ghost} client=${client}: `));
   assert.ok(shown.some((l) => /Z server member:[0-9a-f]{12} thread-new 400/.test(l)), 'a member by the hash of their id');
@@ -551,7 +552,7 @@ test("over HTTP: no 12 characters of the owner's words reach the file, whatever 
   const many = Array.from({ length: 20 }, (_, i) => `${i} sheep said ${long.slice(i)}`);
   a = await answer({ notes: many });
   assert.ok(a.said.length > 2000, `more than the cut: ${a.said.length}`);
-  assert.ok(Buffer.byteLength(a.line.stderr) <= 2004);
+  assert.ok(Buffer.byteLength(a.line.error) <= 2004 && (a.line.stderr === undefined || Buffer.byteLength(a.line.stderr) <= 2004));
   // an unquoted fragment
   a = await answer({ review_sha256: long });
   assert.ok(a.said.includes(`names page ${long.slice(0, 12)}, not`), a.said);

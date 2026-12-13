@@ -35150,7 +35150,7 @@ function failurePairs(rows) {
   }
   return pairs;
 }
-// Lines that say the same (source, action, status, error, what it was about, paired or not) less than
+// Lines that say the same (source, action, status, error, what it was about, Send id, paired or not) less than
 // FAILURE_SAME_MS after the last of them are one, counted ×n (a refused autosave every 2 s is one failure, not
 // hundreds); held_back adds the lines a limit collapsed. In order: [{ r: the first, last, n }]
 const FAILURE_SAME_MS = 10 * 60000;
@@ -35158,7 +35158,7 @@ function failureGroups(rows, pairs = new Map()) {
   const out = [];
   const open = new Map();
   for (const r of rows) {
-    const k = `${r.source}\0${r.action}\0${r.status}\0${r.error ?? ''}\0${r.id ?? r.thread ?? r.question ?? r.goal ?? ''}\0${pairs.has(r)}`;
+    const k = `${r.source}\0${r.action}\0${r.status}\0${r.error ?? ''}\0${r.id ?? r.thread ?? r.question ?? r.goal ?? ''}\0${r.client ?? ''}\0${pairs.has(r)}`;
     const t = Date.parse(r.at);
     const n = 1 + (Number.isInteger(r.held_back) && r.held_back > 0 ? r.held_back : 0);
     const g = open.get(k);

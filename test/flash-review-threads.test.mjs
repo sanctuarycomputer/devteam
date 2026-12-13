@@ -427,7 +427,7 @@ test('flash review: the review pane and threads on a scratch dashboard', { skip:
     for (let i = 0; i < 100 && !(fs.existsSync(kept) && /cause/.test(fs.readFileSync(kept, 'utf8'))); i++) await new Promise((r) => setTimeout(r, 100));
     const said = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), 'failures'], { cwd: root, env: { ...env, DEVTEAM_ROLE: 'operator' }, encoding: 'utf8' });
     assert.equal(said.status, 0, said.stderr);
-    assert.match(said.stdout, /page \S+ thread-say - .*: not sent: the thread it was for was never started \(after c-[0-9a-f]{32}: the server answered 400\)$/m, said.stdout);
+    assert.match(said.stdout, /page \S+ thread-say - .*: not sent: the thread it was for was never started \(after c-[0-9a-f]{32}: the page saw a 400\)$/m, said.stdout);
     assert.ok(fs.existsSync(kept));
   });
 
