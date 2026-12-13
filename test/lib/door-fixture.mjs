@@ -8,12 +8,12 @@ import { firstId, RATE, SUP } from './answer-words-fixture.mjs';
 import { line, monoFixture, write } from './kit.mjs';
 
 export const YN = JSON.stringify([{ label: 'Yes: only my marked sensors count' }, { label: 'No' }]);
-export const WORDS = "Don't make it so only my marked sensors count. You should aim to detect this, and I'll tweak if necessary via a shift click; be as intelligent and autonomous as possible";
-// what the supervisor quotes: all of WORDS (a part may leave out no sentence that declines or limits the
-// rest, and WORDS opens with "Don't make it so…")
+// the owner's real answer to q-20261206-205506955 (devteam-dev), beside their pick of "No"
+export const WORDS = "You should aim to detect this, and I'll tweak if necessary via a shift click of thread. Your goal is to be as intelligence and magically autonomous as possible from the jump";
+// what the supervisor quotes: all of WORDS (never a part)
 export const QUOTE = WORDS;
-// a whole sentence of WORDS, which leaves out its "Don't…" sentence: never carried alone
-export const PART = "You should aim to detect this, and I'll tweak if necessary via a shift click";
+// a whole sentence of WORDS: a part, never carried
+export const PART = "You should aim to detect this, and I'll tweak if necessary via a shift click of thread";
 // distinct words for each door, so ask's re-ask check never takes one for another
 export const ASKS = ['Should only you decide which sensors watch production, marking each one?', 'Do checkout alerts page the owner before the on-call engineer?', 'Is the billing database moved to the new region in one cutover?', 'Must exported invoices drop the legacy tax column for good?', 'Will archived workspaces be deleted after the retention window?', 'Can the mobile client stop reading the old session cookie?', 'Does the public API remove the deprecated v1 search endpoint?', 'Should customer uploads move to the cold storage bucket permanently?', 'Is the shared login domain retired once the new one is live?', 'Are nightly report emails stopped for accounts with no logins this year?', 'Does the webhook signer switch to the new key with no overlap?', 'Will guest checkout be removed from the storefront for good?', "Does the weekly report email go out on Mondays instead of Fridays?", "Are guest accounts removed after ninety days without a login?", "Does the search index drop results older than five years?", "Is the old webhook format turned off for every partner at once?", "Do refunds above the limit need a second approver from finance?", "Is the staging database wiped and rebuilt from production each night?", "Do shared links expire after thirty days by default?", "Is the legacy admin panel taken offline once the new one ships?"];
 
@@ -66,8 +66,17 @@ export function doorFixture(name) {
     fs.appendFileSync(path.join(logDir, `${by}-${d.toISOString().slice(0, 7)}.jsonl`), line({ op: 'new', ...(by === 'owner' ? { channel: 'cli' } : {}), ...o, id, at: d.toISOString(), by }));
     return id;
   };
+  // the ready-to-paste way (d) a refusal prints, read by bash as pasted, then asked
+  const pasteD = (r, why) => {
+    const cmd = /\n {2}(ask --kind one-way-door [^\n]*)(?:\n|$)/.exec(r.err)?.[1];
+    assert.ok(cmd, `${why}: no (d) printed\n${r.err}`);
+    const argv = execFileSync('bash', ['-c', `printf '%s\\0' ${cmd}`], { encoding: 'utf8' }).split('\0').slice(0, -1);
+    const asked = F.run(old, argv, SUP);
+    assert.equal(asked.status, 0, `${why}: the pasted (d) asks\n${cmd}\n${asked.err}`);
+    return { argv, id: firstId(asked.out) };
+  };
   const refused = (r, re, why) => { assert.notEqual(r.status, 0, `${why}: ${r.out}`); assert.match(r.err, re, why); };
   // the question ask() asked last
   const lastAsk = () => ASKS[n - 1];
-  return { F, old, g, ticket, ask, lastAsk, no, bind, touch, plan, logDir, hand, refused };
+  return { F, old, g, ticket, ask, lastAsk, no, bind, touch, plan, logDir, hand, refused, pasteD };
 }

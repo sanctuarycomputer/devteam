@@ -30,7 +30,7 @@ test('a goal\'s door answer carries out every ticket of that goal that lists it,
     const GOALWAY = new RegExp(`--refs ${N} --approved ${GQ} --carries .* and the review says "- Goal-level door: ${GQ} covers this plan" too \\(a ticket of ${GOAL} whose door is this question, listing ${GQ} in its one_way_doors, needs no new question`);
     refused(plan(N, GQ), GOALWAY, 'the next ticket, without --carries');
     refused(bare(N), GOALWAY, 'nor without --approved, when its record names the goal\'s door');
-    assert.match(plan(N, GQ).err, /as intelligent and autonomous as possible" \(whole: questions --id \S+ --json\)/, 'the refusal gives the owner\'s whole words, and where to read them');
+    assert.match(plan(N, GQ).err, /as possible from the jump" \(whole: questions --id \S+ --json\)/, 'the refusal gives the owner\'s whole words, and where to read them');
     refused(next(), new RegExp(`plan does not say it carries out ${GQ}`), 'the plan before it lends it nothing');
     bind(N, { plan: [GQ, QUOTE], goal: GQ });
     refused(next(), /does not say the plan carries out/, 'nor the review before it');
@@ -121,8 +121,25 @@ test('a goal\'s door answer carries out every ticket of that goal that lists it,
     const t5 = plan(T5, NB);
     assert.equal(t5.status, 0, `R1: the newest answer, followed as main does, accounts for no older one: ${t5.err}`);
     // the goal's answer still stands for the goal's other tickets
+    // round 4, 1: a carry accounts for every door of the ticket's goals answered after the cited one, agreed too
+    refused(plan('gdoor-02-b', GQ, '--carries', QUOTE), new RegExp(`accounts for ${GQ2}, which the owner answered after it .*"- One-way door ${GQ2}: agreed"`), 'a later agreed goal door, passed over');
+    bind('gdoor-02-b', { plan: [GQ, QUOTE], review: [GQ, QUOTE], goal: GQ, reviewLines: [`- One-way door ${GQ2}: agreed`] });
     const nAgain = plan('gdoor-02-b', GQ, '--carries', QUOTE);
     assert.equal(nAgain.status, 0, `another ticket of the goal still carries the goal's answer: ${nAgain.err}`);
+    // R1-G: a goal's door that names a ticket's door by id is that door asked again, for that ticket (T6),
+    // holding its carry while open, and once answered the one that counts there (T6b)
+    const T6 = ticket('gdoor-14-n', 'gdoor', ['the sensor marks for this page']);
+    const Q6 = firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', T6, '--question', 'Does this page show only the sensors you marked by hand?', '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP));
+    F.ok(old, ['answer', Q6, WORDS, '--choice', 'No']);
+    const G6 = firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--goal', GOAL, '--question', 'May every page of the goal show detected sensors, with your shift-click to correct them?', '--context', `This widens ${Q6} to the goal.`, '--new-because', 'the other pages need the same answer', '--choices', JSON.stringify([{ label: 'Yes' }, { label: 'No' }]), '--recommendation', 'Yes', ...RATE], SUP));
+    bind(T6, { plan: [Q6, QUOTE], review: [Q6, QUOTE] });
+    refused(plan(T6, Q6, '--carries', QUOTE), new RegExp(`the same door was asked again after ${Q6}: ${G6} is still open`), 'T6: the goal\'s re-ask, open');
+    F.ok(old, ['answer', G6, '--choice', 'Yes']);
+    refused(plan(T6, Q6, '--carries', QUOTE), new RegExp(`the same door was asked again after ${Q6}: ${G6}, which the owner answered "Yes".*cite ${G6}, never ${Q6}`), 'T6b: the goal\'s re-ask answered');
+    assert.doesNotMatch(plan(T6, Q6, '--carries', QUOTE).err, /\(a\) carry/, 'works M1: no carry of the older answer offered');
+    bind(T6, { goal: G6, notIn: [GQ, 'the page marks no sensor'] });
+    const t6 = plan(T6, G6);
+    assert.equal(t6.status, 0, `T6b: the goal's newer answer cited: ${t6.err}`);
     const fresh = askDoor(T5, 'Does the invoice archive keep scans for ten years?', '--context', `Unlike ${GQ2}, this one keeps them.`);
     assert.equal(fresh.status, 0, `F1: another door, naming an agreed answer, is a new door: ${fresh.err}`);
     const lc = F.run(old, ['log-check']);

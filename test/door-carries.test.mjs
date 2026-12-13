@@ -11,7 +11,7 @@ import { firstId, RATE, SUP } from './lib/answer-words-fixture.mjs';
 import { ASKS, doorFixture, PART, QUOTE, WORDS, YN } from './lib/door-fixture.mjs';
 
 test('a door answer that took another branch is carried out once, with the owner\'s own words; nothing else widens', () => {
-  const { F, old, g, ticket, ask, lastAsk, no, bind, touch, plan, logDir, hand, refused } = doorFixture('door-carries');
+  const { F, old, g, ticket, ask, lastAsk, no, bind, touch, plan, logDir, hand, refused, pasteD } = doorFixture('door-carries');
   try {
     // the real case: the owner said No in their own words; the plan built on it, through its decision
     const A = ticket('api-01-sensors');
@@ -25,9 +25,9 @@ test('a door answer that took another branch is carried out once, with the owner
     refused(F.run(old, ['act', '--class', 'approve-plan', '--refs', A, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], SUP), new RegExp(`${A} lists one-way doors, and ${QA} was answered .*${WAYS(QA, A).source}`), 'no --approved names the answer and the form, with --refs');
     refused(plan(A, QA, '--carries', 'You should aim to guess this'), /is not the owner's own words .*quote what they wrote, verbatim/, 'a quote not in the answer');
     refused(plan(A, QA, '--carries', 'No'), /--carries "No" is the label they picked; only the owner's own words are carried/, 'the label beside their words is never carried');
-    refused(plan(A, QA, '--carries', 'You should aim'), /is part of a sentence of the owner's words: quote all of them, or whole sentences of them/, 'a short part of their words');
-    // authority final round 3, M1: a run of whole sentences that leaves out their "Don't…" sentence
-    refused(plan(A, QA, '--carries', PART), /leaves out "Don't make it so only my marked sensors count", which declines, puts off or limits what they asked: quote all of their words/, 'M1: a part that hides a declining sentence');
+    refused(plan(A, QA, '--carries', 'You should aim'), /is part of the owner's words: quote all of them/, 'a short part of their words');
+    // authority final round 4, F-2: a whole sentence is a part too: all of their words, or nothing
+    refused(plan(A, QA, '--carries', PART), /is part of the owner's words: quote all of them/, 'F-2: a whole sentence of theirs');
     // asking the same door again is refused, and names the way to carry the answer out
     refused(F.run(old, ['ask', '--kind', 'one-way-door', '--ticket', A, '--question', ASKS[0], '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP), WAYS(QA, A), 'a re-ask of a settled answer is refused, naming the same ways on as act');
     // a choice label is never the owner's words: "No" is the label they picked, beside their words
@@ -47,7 +47,7 @@ test('a door answer that took another branch is carried out once, with the owner
     const act = F.run(old, ['act', '--class', 'approve-plan', '--decision', d, '--no-selfcheck', 'a test fixture: no worker draft to check', '--carries', `  ${QUOTE}  `, '--', 'plan ok'], SUP);
     assert.equal(act.status, 0, act.err);
     const aid = firstId(act.out);
-    assert.match(F.ok(old, ['log', '--id', aid]), new RegExp(`carried out the owner's answer: "${QUOTE.slice(0, 80)}.* \\(their whole answer then: "No — Don't make it so`), 'log shows the quote, and the whole answer beside it');
+    assert.match(F.ok(old, ['log', '--id', aid]), new RegExp(`carried out the owner's answer: "${QUOTE.slice(0, 80)}.* \\(their whole answer then: "No — You should aim`), 'log shows the quote, and the whole answer beside it');
     assert.equal(JSON.parse(F.ok(old, ['log', '--id', aid, '--json']))[0].carries, QUOTE, 'the act records the quote, trimmed');
     const lc = F.run(old, ['log-check']);
     assert.equal(lc.status, 0, `log-check passes with the carried act: ${lc.out}\n${lc.err}`);
@@ -102,7 +102,7 @@ test('a door answer that took another branch is carried out once, with the owner
     const QX = ask(X);
     F.ok(old, ['answer', QX, '--choice', 'No']);
     const REPLAN = (q, t) => new RegExp(`${q} was answered "[^"]*" \\(whole: questions --id ${q} --json\\), not its recommendation .*Its ways on: \\(b\\) re-plan ${t} without the door \\(ticket set ${t} --json '\\{"one_way_doors": \\[<its other doors, as they are>\\]\\}', then a new plan whose approving review on its main track says "- One-way door ${q}: not in this plan — <one line why>"\\), or drop it`);
-    const NEUTRAL = (r) => assert.doesNotMatch(r.err, /declin|no words|\(a\) carry|\(c\)/, 'neutral, and only the re-plan');
+    const NEUTRAL = (r) => assert.doesNotMatch(r.err, /declin|no words|\(a\) carry|\(d\)/, 'neutral, and only the re-plan');
     refused(plan(X, QX), REPLAN(QX, X), 'no --carries');
     NEUTRAL(plan(X, QX));
     refused(plan(X, QX, '--carries', 'No'), /--carries "No" is the label they picked; only the owner's own words are carried \(they typed none\)/, 'the label');
@@ -152,9 +152,9 @@ test('a door answer that took another branch is carried out once, with the owner
     bind(Z, { plan: [QZ, 'Detect them from the deploy config instead'], review: [QZ, 'Detect them from the deploy config instead'] });
     refused(plan(Z, QZ, '--carries', 'Detect them from the deploy config instead'), /is the label they picked; only the owner's own words are carried/, 'a label marked approves: false');
     refused(plan(Z, QZ), REPLAN(QZ, Z), 'an approves: false pick is offered the re-plan');
-    // (approves: false is not kept, so it reads as unmarked: works final F2's (c) is offered, never (a))
+    // (approves: false is not kept, so it reads as unmarked: (d) is offered, never (a))
     assert.doesNotMatch(plan(Z, QZ).err, /declin|no words|\(a\) carry/, 'neutral, and no carry');
-    assert.match(plan(Z, QZ).err, /\(c\) ask once more/, 'their pick may be asked once more, marked approves');
+    assert.match(plan(Z, QZ).err, /\(d\) the kit can't read a way to build in their answer, and it isn't a plain no: ask once more/, 'their pick may be asked once more, as the recommendation');
     assert.doesNotMatch(plan(Z, QZ).err, /carries "<?Detect/, 'the label is never offered to carry');
     refused(F.run(old, ['ask', '--kind', 'one-way-door', '--ticket', Z, '--question', 'Does alert routing wait for a hand-kept sensor list?', '--choices', LONG, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP), /--new-because/, 'and is not asked again without --new-because');
     // an unmarked concrete label ("No editor"), keyed or on an older line, is not carried either
@@ -170,7 +170,11 @@ test('a door answer that took another branch is carried out once, with the owner
     bind(OY, { plan: [QOY, 'Only you invite'], review: [QOY, 'Only you invite'] });
     refused(plan(OY, QOY, '--carries', 'Only you invite'), /is the label they picked/, 'an unmarked label on an older answer line');
     // works final F2: their unmarked pick, not a no: asked once more with --new-because, it can approve
-    assert.match(plan(OY, QOY).err, new RegExp(`\\(c\\) ask once more, saying why: ask --kind one-way-door --ticket ${OY} --new-because .* --recommendation "Only you invite" --choices '\\[\\{"label": "Only you invite"\\}, <each other choice, marked "approves": true or false>\\]'`), 'the honest route for an unmarked pick');
+    // works I1 (round 4): their unmarked pick, not a no: (d), pasted exactly as printed, asks once more
+    const oyD = pasteD(plan(OY, QOY), '(d) for an unmarked pick');
+    const oyQ = JSON.parse(F.ok(old, ['questions', '--id', oyD.id, '--json']))[0];
+    assert.equal(oyQ.recommendation, 'Only you invite', 'their pick, as the recommendation');
+    assert.equal(oyQ.new_because, 'the kit could not read a way to build in your words', 'the owner reads why');
     // works I1: asked as (c) says, ask marks no other choice for the supervisor: each is marked, true or false
     const askOY = (choices) => F.run(old, ['ask', '--kind', 'one-way-door', '--ticket', OY, '--question', 'Who may invite members to the sensor workspace?', '--new-because', 'their pick was not marked approves', '--choices', JSON.stringify(choices), '--recommendation', 'Only you invite', ...RATE], SUP);
     refused(askOY([{ label: 'Only you invite' }, { label: 'Any member invites' }]), /"Any member invites".*"approves":true.*"approves":false/s, 'I1: an alternative left unmarked is refused');
@@ -217,14 +221,14 @@ test('a door answer that took another branch is carried out once, with the owner
     refused(plan(ON, QON, '--carries', 'no'), /--carries "no" is the label they picked; only the owner's own words are carried \(they typed none\)/, 'a bare "no" option');
     refused(plan(ON, QON), REPLAN(QON, ON), 'a bare option: only the re-plan');
     // EQ-M1: a quote is whole words, never cut inside one
-    refused(plan(A, QA, '--carries', 'ou should aim to detect thi'), /is part of a sentence of the owner's words: quote all of them, or whole sentences of them/, 'a quote cut inside words');
+    refused(plan(A, QA, '--carries', 'ou should aim to detect thi'), /is part of the owner's words: quote all of them/, 'a quote cut inside words');
 
     // DX F1: a short instruction is carried in full
     const SQ = ticket('api-19-sensors');
     const QSQ = firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', SQ, '--question', 'Does the sensor store move to Postgres this quarter?', '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP));
     F.ok(old, ['answer', QSQ, 'Use SQLite instead. Why would we ever need Postgres here?', '--choice', 'No']);
     refused(plan(SQ, QSQ), WAYS(QSQ, SQ), 'a short instruction is offered to carry');
-    assert.doesNotMatch(plan(SQ, QSQ).err, /declin|no words|\(c\)/, 'neutral');
+    assert.doesNotMatch(plan(SQ, QSQ).err, /declin|no words|\(d\)/, 'neutral');
     // F1: words that ask something back, or wait on something, are not read: no re-ask without --new-because
     refused(F.run(old, ['ask', '--kind', 'one-way-door', '--ticket', SQ, '--question', 'Does the sensor store move to Postgres this quarter?', '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP), /--new-because/, 'F1: a question in the answer');
     bind(SQ, { plan: [QSQ, 'Use SQLite instead. Why would we ever need Postgres here?'], review: [QSQ, 'Use SQLite instead. Why would we ever need Postgres here?'] });
@@ -240,7 +244,7 @@ test('a door answer that took another branch is carried out once, with the owner
       if (said[1] === 'Not yet') {
         NEUTRAL(plan(T2, q2));
         bind(T2, { plan: [q2, 'Not yet'], review: [q2, 'Not yet'] });
-        refused(plan(T2, q2, '--carries', 'Not yet'), /--carries "Not yet" says no way to build/, 'a deferral is never carried');
+        refused(plan(T2, q2, '--carries', 'Not yet'), /--carries "Not yet": the kit can't read a way to build in it/, 'a deferral is never carried');
       }
       refused(F.run(old, ['ask', '--kind', 'one-way-door', '--ticket', T2, '--question', Q2, '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP), /--new-because/, `F1 "${said[1]}": no re-ask`);
     }
@@ -311,7 +315,7 @@ test('a door answer that took another branch is carried out once, with the owner
       const q3 = ask(T3);
       hand('owner', { type: 'question', op: 'set', id: q3, answer: said, choice: null }, 0);
       bind(T3, { plan: [q3, said], review: [q3, said] });
-      refused(plan(T3, q3, '--carries', said), said === 'No' ? /--carries "No" is the label they picked/ : new RegExp(`--carries "${said.replace('.', '\\.')}" says no way to build`), `"${said}" in their own words`);
+      refused(plan(T3, q3, '--carries', said), said === 'No' ? /--carries "No" is the label they picked/ : new RegExp(`--carries "${said.replace('.', '\\.')}": the kit can't read a way to build in it`), `"${said}" in their own words`);
       assert.doesNotMatch(plan(T3, q3).err, /\(a\) carry/, `"${said}": no carry offered`);
     }
     // authority final note: a quote is whole sentences, never a cut that drops what qualifies it
@@ -319,9 +323,9 @@ test('a door answer that took another branch is carried out once, with the owner
     const qNG = ask(NG);
     F.ok(old, ['answer', qNG, "I don't want you to mark the production sensors yourself without asking me first. Ask me for each one.", '--choice', 'No']);
     bind(NG, { plan: [qNG, 'mark the production sensors yourself without asking me first'], review: [qNG, 'mark the production sensors yourself without asking me first'] });
-    refused(plan(NG, qNG, '--carries', 'mark the production sensors yourself without asking me first'), /is part of a sentence of the owner's words/, 'a fragment that drops the negation');
+    refused(plan(NG, qNG, '--carries', 'mark the production sensors yourself without asking me first'), /is part of the owner's words/, 'a fragment that drops the negation');
     bind(NG, { plan: [qNG, 'Ask me for each one.'], review: [qNG, 'Ask me for each one.'] });
-    refused(plan(NG, qNG, '--carries', 'Ask me for each one.'), /leaves out "I don't want you to mark/, 'M1: a whole sentence that leaves out the declining one');
+    refused(plan(NG, qNG, '--carries', 'Ask me for each one.'), /is part of the owner's words/, 'F-2: a whole sentence that leaves out the declining one');
     const NGW = "I don't want you to mark the production sensors yourself without asking me first. Ask me for each one.";
     bind(NG, { plan: [qNG, NGW], review: [qNG, NGW] });
     const ngOk = plan(NG, qNG, '--carries', NGW);
@@ -431,7 +435,7 @@ test('a door answer that took another branch is carried out once, with the owner
 
     // DX F7: the log shows the answer that stood when the act was made, not a later one
     hand('owner', { type: 'question', op: 'set', id: QA, answer: 'No — Actually, keep only my marked sensors for now, I changed my mind', choice: 'No' }, -60000);
-    assert.match(F.ok(old, ['log', '--id', aid]), /their whole answer then: "No — Don't make it so/, 'the answer at the act\'s time');
+    assert.match(F.ok(old, ['log', '--id', aid]), /their whole answer then: "No — You should aim/, 'the answer at the act\'s time');
     // and a door left out stays rightly left out when the owner later takes the recommendation
     hand('owner', { type: 'question', op: 'set', id: QX, answer: 'Yes: only my marked sensors count', choice: 'Yes: only my marked sensors count' }, -60000);
     assert.doesNotMatch((() => { const r = F.run(old, ['log-check']); return `${r.out}\n${r.err}`; })(), new RegExp(`${firstId(xOk.out)}: not_in_plan`), 'a later answer leaves the re-planned act standing');

@@ -1,18 +1,22 @@
-// Which owner words can be carried out (act --carries), by their shape alone (authority final, round 3,
-// R2, M1, M2; devteam-dev review 2, findings 1 and 2): a sentence that refuses or puts off anywhere in it
-// says no way to build, and a quote of part of their words never leaves out a sentence that declines,
-// puts off or limits the rest. A line break ends a sentence. See door-carries.test.mjs.
+// Which owner words can be carried out (act --carries), by their shape alone, strictly (authority final,
+// rounds 3 and 4, R2; devteam-dev review 2, finding 1), and the way on when they can't be (works I1,
+// round 4): words that refuse, put off or drop anything, or don't read as English, are never carried;
+// when they don't plainly decline either, every refusal prints (d), a ready-to-paste ask once more with
+// the owner's own way as the recommendation. Carried words are all of the owner's words. A line break
+// ends a sentence. See door-carries.test.mjs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { firstId, RATE, SUP } from './lib/answer-words-fixture.mjs';
 import { doorFixture, PART, WORDS, YN } from './lib/door-fixture.mjs';
 
-const REFUSALS = ['We are not doing this.', "No, I don't want this at all.", 'Absolutely not, this is too risky for us.', 'This should not ship.', 'Under no circumstances should we do this.', 'I said no. Leave the sensors to me.', "Don't, under any circumstances, ship this.", 'Not yet, we will revisit this next quarter.', "Let's wait until next quarter before doing any of this.", "I'd rather we didn't do this at all.", 'Not yet. We can look at this again after the launch.'];
+const REFUSALS = ['We are not doing this.', "No, I don't want this at all.", 'Absolutely not, this is too risky for us.', 'This should not ship.', 'Under no circumstances should we do this.', 'I said no. Leave the sensors to me.', "Don't, under any circumstances, ship this.", 'Not yet, we will revisit this next quarter.', "Let's wait until next quarter before doing any of this.", "I'd rather we didn't do this at all.", 'Not yet. We can look at this again after the launch.',
+  // round 4, R2-b: the forms without an apostrophe, the words that drop, and words that aren't English
+  'dont ship this to anyone', 'we wont build this for the team', 'Scrap the detector for the sensors', 'Forget the detector, it is a toy', 'Cancel this for the whole team', 'Drop the detector from the plan', 'Keep the sensors exactly how they are', 'keep the list as it is for now', 'sensors detector autonomy shiftclick'];
 // distinct questions, one per door, so ask's re-ask check never takes one for another
-const QS = ['Are payroll exports signed with the new key from the first run?', 'Do archived projects lose their public share links?', 'Is the marketing site moved off the old CMS in one weekend?', 'Will trial accounts lose access to the API after fourteen days?', 'Does the mobile app stop supporting the oldest OS version?', 'Are inbound emails parsed by the new pipeline only?', 'Is the audit trail trimmed to two years of history?', 'Do team invites require a verified domain from now on?', 'Will the CSV importer reject files with unknown columns?', 'Does the reporting warehouse drop the legacy events table?', 'Is the referral program closed to new sign-ups?', 'Does the status page move to the new provider?', 'Are free-plan workspaces limited to three members?', 'Will the public roadmap be taken down?', 'Do support tickets close themselves after a week of silence?', 'Is the beta channel merged into the stable one?', 'Are old API tokens revoked at the next rotation?', 'Does the onboarding tour become mandatory for admins?'];
+const QS = ['Are payroll exports signed with the new key from the first run?', 'Do archived projects lose their public share links?', 'Is the marketing site moved off the old CMS in one weekend?', 'Will trial accounts lose access to the API after fourteen days?', 'Does the mobile app stop supporting the oldest OS version?', 'Are inbound emails parsed by the new pipeline only?', 'Is the audit trail trimmed to two years of history?', 'Do team invites require a verified domain from now on?', 'Will the CSV importer reject files with unknown columns?', 'Does the reporting warehouse drop the legacy events table?', 'Is the referral program closed to new sign-ups?', 'Does the status page move to the new provider?', 'Are free-plan workspaces limited to three members?', 'Will the public roadmap be taken down?', 'Do support tickets close themselves after a week of silence?', 'Is the beta channel merged into the stable one?', 'Are old API tokens revoked at the next rotation?', 'Does the onboarding tour become mandatory for admins?', 'Are webhook retries capped at five attempts?', 'Does the billing page show taxes before checkout?', 'Is the legacy importer turned off for every customer?', 'Do guest users see the activity feed?', 'Are design files archived after ninety days?', 'Does the changelog move into the app?'];
 
-test('words that refuse or put off are never carried; a part never hides what declines or limits', () => {
-  const { F, old, ticket, bind, plan, refused } = doorFixture('door-carries-words');
+test('words the kit can\'t read a way to build in are never carried; (d) asks once more, pasted as printed', () => {
+  const { F, old, ticket, bind, plan, hand, refused, pasteD } = doorFixture('door-carries-words');
   const REC = 'Yes: only my marked sensors count';
   let n = 0;
   // a ticket whose door the owner answered No with these words
@@ -24,36 +28,62 @@ test('words that refuse or put off are never carried; a part never hides what de
   };
   const carry = ({ T, q }, quote) => { bind(T, { plan: [q, quote], review: [q, quote] }); return plan(T, q, '--carries', quote); };
   try {
-    // R2: each refusal or deferral, whole: no carry offered, and none taken
+    // R2: each refusal, deferral, drop or non-English answer: no carry offered, and none taken
     for (const said of REFUSALS) {
       const d = door(said);
       const r = plan(d.T, d.q);
       refused(r, /Its ways on: \(b\) re-plan/, `"${said}": the re-plan`);
       assert.doesNotMatch(r.err, /\(a\) carry/, `"${said}": no carry offered`);
-      refused(carry(d, said), /says no way to build/, `"${said}": never carried`);
+      // (d) only where the words don't open with a decline word
+      if (said === 'We are not doing this.') assert.match(r.err, /\(d\) the kit can't read a way to build in their answer/, '(d) for words that are no plain no');
+      if (said.startsWith('Not yet') || said.startsWith('No,')) assert.doesNotMatch(r.err, /\(d\)/, `"${said}": a plain no gets no (d)`);
+      refused(carry(d, said), /the kit can't read a way to build in it/, `"${said}": never carried`);
     }
-    // the real case still carries, whole, through its sentence that says how
+    // the real case still carries, all of it; a whole sentence of it is a part, never carried (F-2)
     const real = door(WORDS);
     assert.match(plan(real.T, real.q).err, /Its ways on: \(a\) carry out their words/, 'the real case is offered the carry');
-    // M1: its part that leaves out the "Don't…" sentence is refused; all of it carries
-    refused(carry(real, PART), /leaves out "Don't make it so only my marked sensors count"/, 'M1: a part hiding the declining sentence');
+    assert.doesNotMatch(plan(real.T, real.q).err, /\(d\)/, 'and no (d)');
+    refused(carry(real, PART), /is part of the owner's words: quote all of them/, 'F-2: a part');
     const ok = carry(real, WORDS);
     assert.equal(ok.status, 0, `the real case, whole: ${ok.err}`);
-    // M1: a part that leaves out a deferral, or a sentence that limits it
-    const ny = door('Not yet. Build the detector in staging first.');
-    refused(carry(ny, 'Build the detector in staging first.'), /leaves out "Not yet"/, 'M1: "Not yet." left out');
-    const lim = door('Detect the sensors yourself in staging. Never touch production sensors.');
-    refused(carry(lim, 'Detect the sensors yourself in staging.'), /leaves out "Never touch production sensors"/, 'M1: the limit left out');
-    const only = door('Detect the sensors yourself. Only in staging.');
-    refused(carry(only, 'Detect the sensors yourself.'), /leaves out "Only in staging"/, 'M1: a sentence that limits the rest, left out');
-    const limOk = carry(lim, 'Detect the sensors yourself in staging. Never touch production sensors.');
-    assert.equal(limOk.status, 0, `all their words: ${limOk.err}`);
     // M2: a line break ends a sentence, before the words are read flat
-    const nl = door('Detect the sensors yourself in staging\nKeep the shift click so I can tweak them');
-    const nlOk = carry(nl, 'Detect the sensors yourself in staging');
-    assert.equal(nlOk.status, 0, `M2: a line is a whole sentence: ${nlOk.err}`);
-    const nlNo = door('Detect the sensors yourself in staging\nNever on production');
-    refused(carry(nlNo, 'Detect the sensors yourself in staging'), /leaves out "Never on production"/, 'M2: a limit on its own line');
+    const nl = door('No\nDetect the sensors yourself from the deploy config');
+    const nlOk = carry(nl, 'No Detect the sensors yourself from the deploy config');
+    assert.equal(nlOk.status, 0, `M2: a line is a sentence: ${nlOk.err}`);
+
+    // works I1: the three real answers (a) withholds, each offered (d), which asks cleanly as pasted
+    const G = F.ok(old, ['goal', 'add', '--title', 'Real doors', '--from', F.ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'the real doors goal'], SUP).split('\n')[0].trim()], SUP).trim();
+    F.ok(old, ['feature', 'add', 'rdoor', '--json', JSON.stringify({ title: 'Real doors', goals: [G], stories: [{ id: 'RDOOR-S1', text: 'it works', release: 'v1.0.0' }] })], SUP);
+    const real3 = [
+      // org-access q-20261116-210701916: an unmarked label, words after it, no choice key (an older line)
+      { q: { question: "Which GitHub and AI-model logins should each project's agents use?", recommendation: 'Each project its own', choices: [{ label: 'Each project its own', detail: 'A GitHub token limited to its repos and its own model login.' }, { label: 'Own GitHub, your model login', detail: "A client's agent could spend on your model account, but reach no other repo." }, { label: 'Your logins everywhere', detail: 'No setup per project, but no wall between repos on GitHub.' }] }, a: { answer: "Your logins everywhere — FOR NOW my logins everywhere, but in the future, we'll isolate this + use a Github App + per-project cswap setup." }, rec: 'Your logins everywhere' },
+      // stacks q-20261208-152115326: words alone
+      { q: { question: 'Stacksbot goal, D1: what may the QuickBooks spend watch keep in the Stacks repo for good? Anyone with repo access can read it, and git keeps it forever.', recommendation: 'Monthly totals by business vendor, rounded to $100; no person named; small vendors pooled', choices: [{ label: 'Monthly totals by business vendor, rounded to $100; no person named; small vendors pooled' }, { label: 'Only how much each vendor rose, no amounts', approves: true }, { label: 'Nothing; amounts stay on the box' }] }, a: { answer: 'Everything no exceptions - Stacks repo is completely transparent' }, rec: 'Go ahead as you said' },
+      // website q-20261124-093633867: a keyed pick of an unmarked label, with words
+      { q: { question: "How should outside agents, such as your Claude sessions and devteam, reach assets.garden3d.net's tool server? (Same choices as before; the first one is now described as it will be built.)", recommendation: 'Its own address', choices: [{ label: 'Its own address', detail: 'mcp.assets.garden3d.net is a relay that reaches only the tool server.' }, { label: 'Shared bypass secret', detail: "One Vercel bypass secret plus each agent's token." }, { label: 'Wait for real sign-in', detail: 'Build per-person sign-in (OAuth) first.' }] }, a: { answer: "Shared bypass secret — As we do with stacks, just put a single token in the encrypted env file called MCP_SECRET_API_KEY, and use that as MCP auth for now. mount MCP at assets.garden3d.net/mcp (not a new project) single and I know it has security concerns but this is an internal too, it's OK", choice: 'Shared bypass secret' }, rec: 'Shared bypass secret' },
+    ];
+    for (const [i, c] of real3.entries()) {
+      const id = hand('supervisor', { type: 'question', kind: 'one-way-door', class: 'one-way-door', goal: G, ...c.q }, 60000 - i * 1000);
+      hand('owner', { type: 'question', op: 'set', id, ...c.a }, 30000 - i * 1000);
+      const T = ticket(`rdoor-0${i + 1}-real`, 'rdoor', [`${id}: the real door`]);
+      const r = plan(T, id);
+      assert.doesNotMatch(r.err, /\(a\) carry/, `real case ${i + 1}: no carry`);
+      const d = pasteD(r, `real case ${i + 1}`);
+      const v = JSON.parse(F.ok(old, ['questions', '--id', d.id, '--json']))[0];
+      assert.equal(v.recommendation, c.rec, `real case ${i + 1}: their own way recommended`);
+      assert.equal(v.question, c.q.question, `real case ${i + 1}: the same question`);
+      const words = c.a.answer.includes(' — ') ? c.a.answer.slice(c.a.answer.indexOf(' — ') + 3) : c.a.answer;
+      assert.ok(v.choices.find((x) => x.label === c.rec).detail.includes(words), `real case ${i + 1}: their words whole beside it`);
+      // every other choice marked false when asked (false isn't kept: none marked true)
+      assert.ok(v.choices.filter((x) => x.label !== c.rec).every((x) => x.approves !== true), `real case ${i + 1}: no other choice approves`);
+      assert.ok(d.argv.includes('--choices') && JSON.parse(d.argv[d.argv.indexOf('--choices') + 1]).filter((x) => x.label !== c.rec).every((x) => x.approves === false), `real case ${i + 1}: each other choice marked false`);
+    }
+    // works M2: a label with an apostrophe pastes as printed
+    const AP = ticket('api-30-words');
+    const qAP = hand('supervisor', { type: 'question', kind: 'one-way-door', ticket: AP, question: 'Which endpoint do partner callbacks use from now on?', recommendation: 'Build a new endpoint', choices: [{ label: 'Build a new endpoint' }, { label: "Reuse today's endpoint" }] }, 20000);
+    hand('owner', { type: 'question', op: 'set', id: qAP, answer: "Reuse today's endpoint", choice: "Reuse today's endpoint" }, 10000);
+    const ap = pasteD(plan(AP, qAP), 'an apostrophe in the label');
+    assert.equal(JSON.parse(F.ok(old, ['questions', '--id', ap.id, '--json']))[0].recommendation, "Reuse today's endpoint", 'the label survives bash');
     const lc = F.run(old, ['log-check']);
     assert.doesNotMatch(`${lc.out}\n${lc.err}`, /carries/, 'the carried acts pass log-check');
   } finally { F.done(); }
