@@ -51,6 +51,13 @@ test('C11: ticket set folds depends_why and refuses one naming a ticket not in d
   assert.match(refused({ 'web-01-dep': 7 }), /depends_why\.web-01-dep is a why of 1 to 300 characters/);
   assert.match(refused(['web-01-dep']), /depends_why is an object of dependency id to why/);
   assert.deepEqual(JSON.parse(F.sup(['ticket', 'show', 'web-02-me'])).depends_why, { 'web-01-dep': 'uses its parser' }, 'no refused set landed');
+  // the edges: 300 characters once trimmed is a why; the body's own depends_on is the one checked
+  const w300 = `  ${'y'.repeat(300)}  `;
+  F.sup(['ticket', 'set', 'web-02-me', '--json', JSON.stringify({ depends_why: { 'web-01-dep': w300 } })]);
+  assert.equal(JSON.parse(F.sup(['ticket', 'show', 'web-02-me'])).depends_why['web-01-dep'], w300);
+  F.sup(['ticket', 'set', 'web-02-me', '--json', JSON.stringify({ depends_on: ['web-01-dep', 'web-03-other'], depends_why: { 'web-03-other': 'shares its table' } })]);
+  assert.deepEqual(JSON.parse(F.sup(['ticket', 'show', 'web-02-me'])).depends_why, { 'web-03-other': 'shares its table' });
+  assert.match(F.fails(['ticket', 'set', 'web-02-me', '--json', JSON.stringify({ depends_on: ['web-01-dep'], depends_why: { 'web-03-other': 'x' } })], { DEVTEAM_ROLE: 'supervisor' }), /depends_why names web-03-other, which is not in web-02-me's depends_on/);
 });
 
 test('C12: an older kit (its schema without claim, stack and depends_why) sets the lines aside as a newer kit\'s, and an op "end" line would fail it', () => {
