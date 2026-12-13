@@ -12,7 +12,8 @@ import { fleetFixture, line, write } from './lib/kit.mjs';
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const MAX = 20;
 
-// one fleet for the file
+// one fleet for the file; every line the kit writes in it is at T0 or later
+const T0 = Date.now();
 const F = fleetFixture('signal-links');
 after(() => F.done());
 const { old, run, ok, g } = F;
@@ -102,15 +103,19 @@ ok(old, ['sensor', 'poll', '--name', 'errs'], SUP);
 const E1 = 'errs:exception:E1';
 const F1 = 'errs:exception:F1';
 const raised = (fp) => lines().filter((l) => l.type === 'observation' && l.source_key === `sensor:${fp}`).map((l) => l.id);
-// n more lines the sensor raised on E1, written as the kit's poll writes them, oldest first
-let at = Date.now();
+// n more lines the sensor raised on E1, written as the kit's poll writes them, oldest first. They are
+// dated before the fleet's first line, so none shares an id with a line the kit writes (kit-1665: dated
+// from the file's load, one took the id of an L1 note a fast runner wrote 90 ms later)
+let at = T0 - 1000;
 const raise = (n) => {
   const like = lineOf(raised(E1)[0]);
   const ids = [];
+  const taken = new Set(lines().map((l) => l.id));
   for (let i = 0; i < n; i++) {
     at += 1;
     const iso = new Date(at).toISOString();
     const id = `o-${iso.slice(0, 10).replace(/-/g, '')}-${iso.slice(11, 23).replace(/[:.]/g, '')}-supervisor`;
+    assert.ok(at < T0 && !taken.has(id), `raise: ${id} is not before the fleet's first line, or is in the log already`);
     fs.appendFileSync(path.join(logDir, `supervisor-${iso.slice(0, 7)}.jsonl`), line({ ...like, id, at: iso }));
     ids.push(id);
   }
