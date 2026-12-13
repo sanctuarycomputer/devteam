@@ -1545,11 +1545,13 @@ const presence = (() => {
   const bytes = (v) => { let n = 0; for (const c of v) { const u = c.codePointAt(0); n += u < 0x80 ? 1 : u < 0x800 ? 2 : u < 0x10000 ? 3 : 4; } return n; };
   const spotKey = (at) => JSON.stringify(['page', 'tab', 'peek', 'art'].map((k) => at[k] ?? null));
   const noCursors = () => !!(C.off && C.off.matches);
+  // the page's part the cursors are read and placed in: main.page, else the page's main (the hub's own pages)
+  const pageRoot = () => document.querySelector('main.page') || document.querySelector('main');
   // where this spot's anchors are: the open peek's body, else the page; none under the viewer, whose anchors are the
   // artifact's own selectors and are never looked up here
   const anchors = () => {
     const at = spot();
-    return at.art ? null : at.peek ? document.getElementById('drawer-body') : document.querySelector('main.page');
+    return at.art ? null : at.peek ? document.getElementById('drawer-body') : pageRoot();
   };
   const good = (a) => a && typeof a === 'object' && typeof a.k === 'string' && a.k !== '' && bytes(a.k) <= 200
     && [a.x, a.y].every((n) => typeof n === 'number' && n >= 0 && n <= 1);
@@ -1774,7 +1776,7 @@ const presence = (() => {
       C.still = matchMedia('(prefers-reduced-motion: reduce)');
       if (C.off && C.off.addEventListener) C.off.addEventListener('change', () => { redraw(); sample(); });
     }
-    const main = document.querySelector('main.page'), peek = document.getElementById('drawer-body');
+    const main = pageRoot(), peek = document.getElementById('drawer-body');
     if (!main || typeof MutationObserver !== 'function') return;
     const at = (e) => { C.pt = { x: e.clientX, y: e.clientY, gone: e.target && e.target.localName === 'iframe' ? 'frame' : null }; sample(); };
     document.addEventListener('mousemove', at, { capture: true, passive: true });
@@ -5201,6 +5203,27 @@ const hubPresence = (() => {
   new MutationObserver(() => { if (head.firstElementChild !== bar) head.prepend(bar); }).observe(head, { childList: true });
   // each welcome repaints the Overview, whose cards draw faces only once the hub knows which face is its own (paintOverview returns unless the Overview shows)
   presence.onLive(() => paintOverview());
+  // (kit-1405) the cursors' anchors on the hub's own pages, set here before presConnect() starts the client: each view a
+  // section[data-page] the block marks and watches (overview, settings); each project's Overview card
+  // project:<root> and each Settings row with a key setting:<its key> (~2, ~3 for a repeat), a value over 200 bytes its
+  // presenceHash, marked again on every repaint, before the block's own observer redraws. A row with no key (a sign-in
+  // method: each person's own) is never named, so a mouse there is on the Settings view, never on another's method
+  for (const [id, name] of [['overview', 'overview'], ['settings-view', 'settings']]) $(id)?.setAttribute('data-page', name);
+  const key = (v) => (new TextEncoder().encode(v).length > 200 ? presenceHash(v) : v);
+  const set = (e, v) => { if (e.getAttribute('data-presence') !== v) e.setAttribute('data-presence', v); };
+  const marks = () => {
+    for (const c of ovBody.querySelectorAll('.ov-card[data-root]')) set(c, key(`project:${c.dataset.root}`));
+    const count = new Map();
+    for (const r of $('hub-settings').querySelectorAll('.set-row')) {
+      const k = r.querySelector('.set-key')?.textContent.trim();
+      if (!k) continue;
+      const v = `setting:${k}`, n = (count.get(v) || 0) + 1;
+      count.set(v, n);
+      set(r, key(n > 1 ? `${v}~${n}` : v));
+    }
+  };
+  const seen = new MutationObserver(marks);
+  for (const box of [ovBody, $('hub-settings')]) seen.observe(box, { childList: true, subtree: true });
   return { bar };
 })();
 function presVisibility() {
