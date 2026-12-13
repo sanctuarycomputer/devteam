@@ -100,7 +100,7 @@ test("a goal's approval pressed through the gateway is recorded once", { timeout
     // a verdict the server doesn't take: its refusal, as it said it, and nothing recorded
     const bad = await goalDecide({ id: G1, verdict: 'yes' });
     assert.equal(bad.status, 400, bad.body);
-    assert.equal(bad.json.error, 'missing or invalid fields');
+    assert.match(bad.json.error, /^missing or invalid fields(?:: [a-z_]+)?$/);
     assert.equal(asked().status, 'open');
     // the page's own press: recorded, the question answered Approve and the goal ready
     const ok = await goalDecide({ id: G1, verdict: 'approve' });

@@ -58,7 +58,7 @@ test('link text is data: one short line, refused otherwise everywhere it enters,
     fs.appendFileSync(file, `${JSON.stringify({ ...base, id: base.id.replace(/supervisor$/, 'supervisor').replace(/-(\d{9})-/, (m, d) => `-${String((Number(d) + 1) % 1e9).padStart(9, '0')}-`), link: { ...base.link, title: 'a\nb', notes: 'x'.repeat(501) } })}\n`);
     const v2 = run(old, ['log-check']);
     assert.notEqual(v2.status, 0);
-    assert.match(v2.out + v2.err, /title "a\nb" does not match/);
+    assert.match(v2.out + v2.err, /title "a\\nb" does not match/);
     assert.match(v2.out + v2.err, /notes must be at most 500 characters/);
     fs.writeFileSync(file, `${fs.readFileSync(file, 'utf8').trimEnd().split('\n').slice(0, -1).join('\n')}\n`);
     // a worker's single-line observation for all: orient marks it and narrows it to the ticket's component

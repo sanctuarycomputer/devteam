@@ -498,9 +498,9 @@ test('operator thread files: the hub\'s thread-new and thread-say pass them on, 
   const out = await H.act('thread-say', { id, text: 'x', files: [{ ...f, path: '/etc/hosts' }] });
   assert.equal(out.status, 400);
   assert.match(out.json.error, /is not a dropped file/);
-  for (const files of [[f], null, 'x', {}]) for (const [a, b] of [['thread-close', { id }], ['thread-reopen', { id, text: 'x' }], ['start', {}]]) assert.deepEqual((await H.act(a, { ...b, files })).json, { error: 'missing or invalid fields' }, `${a} keeps none, so it is refused: ${JSON.stringify(files)}`);
+  for (const files of [[f], null, 'x', {}]) for (const [a, b] of [['thread-close', { id }], ['thread-reopen', { id, text: 'x' }], ['start', {}]]) assert.deepEqual((await H.act(a, { ...b, files })).json, { error: 'missing or invalid fields: files' }, `${a} keeps none, so it is refused: ${JSON.stringify(files)}`);
   assert.equal((await H.act('thread-close', { id })).status, 200);
-  assert.deepEqual((await H.act('thread-reopen', { id, text: 'x', files: [f] })).json, { error: 'missing or invalid fields' }, 'reopen keeps none, so it is refused');
+  assert.deepEqual((await H.act('thread-reopen', { id, text: 'x', files: [f] })).json, { error: 'missing or invalid fields: files' }, 'reopen keeps none, so it is refused');
   assert.equal((await read())[0].turns.length, 3);
 });
 
