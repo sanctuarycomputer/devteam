@@ -16,6 +16,10 @@ export const age = (p, days) => { const t = new Date(Date.now() - days * 8640000
 export const of = (r, cls) => r.findings.filter((f) => f.class === cls);
 export const where = (r, cls) => of(r, cls).map((f) => f.where).sort();
 
+// a session's folder name; a yarn one-run folder's, by n
+export const sid = (n) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
+export const yarn = (n) => `yarn--${1765000000000 + n}-0.${n}`;
+
 export const IDLE = ['-e', 'setInterval(() => {}, 1000)'];
 // an idle node under any argv0, for a shell's exec -a
 export const IDLE_SH = `-e 'setInterval(() => {}, 1000)'`;
@@ -105,10 +109,14 @@ export function pruneFixture(name) {
     assert.notEqual(now, was, 'the settings have a gates key');
     fs.writeFileSync(f, now); g(['commit', '-qam', `set ${k}`], root); g(['push', '-q', 'origin', 'HEAD:main'], root);
   };
+  // a process the kit's test run `run` (a dtr-XXXXXX folder in temp) started and left: in its folder, or in cwd
+  const leak = (run, { cwd = path.join(run, 'work'), args = IDLE, prog = process.execPath, gone = true, ...opts } = {}) => { const pid = start(cwd, prog, args, { env: { ...process.env, TMPDIR: run, DEVTEAM_TEST_SHARED_TMP: tmp }, ...opts }); if (gone) fs.rmSync(run, { recursive: true, force: true }); return pid; };
+  const quarantine = path.join(fs.realpathSync(home), '.devteam', 'prune-quarantine');
+  const manifest = () => { try { return fs.readFileSync(path.join(quarantine, 'manifest.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)); } catch { return []; } };
   const script = (file, body) => { write(file, `#!/bin/sh\n${body}\n`); fs.chmodSync(file, 0o755); return file; };
   const done = () => { endAll(base, spawned); F.done(); };
   const stateFile = path.join(home, '.devteam', `prune-${port}.json`), logFile = path.join(home, '.devteam', `prune-${port}.log`);
-  return { ...F, port, tmp, bin, env, run, prune, ok, ticket, scratch, start, orphan, parented: withParent, claude, setting, script, spawned, commit, done, stateFile, logFile };
+  return { ...F, port, tmp, bin, env, run, prune, ok, ticket, scratch, start, orphan, parented: withParent, claude, setting, script, leak, quarantine, manifest, spawned, commit, done, stateFile, logFile };
 }
 // a transcript as Claude Code writes one: [{ user: words } | { usage, id }] lines
 export function transcript(file, lines) {
