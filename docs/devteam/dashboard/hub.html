@@ -269,7 +269,10 @@
   /* the toast: one chip at the bottom centre, --fg on --bg (near-black on the light theme, white on the dark) */
   .toasts { position: fixed; left: 0; right: 0; bottom: calc(24px + env(safe-area-inset-bottom)); z-index: 90; display: flex; justify-content: center; padding: 0 16px; pointer-events: none; }
   .toast { pointer-events: auto; box-sizing: border-box; height: 30px; max-width: min(440px, 100%); display: flex; align-items: center; padding: 0 14px; border-radius: 999px; border: 1px solid var(--fg); background: var(--fg); color: var(--bg); box-shadow: 0 8px 28px rgba(0, 0, 0, .24); font: 12.5px/1 var(--sans); animation: fl-t-up 320ms var(--ease); }
-  .toast.out { animation: fl-t-down 220ms ease-in forwards; }
+  .toast.out { animation: fl-t-down 220ms ease-in forwards; pointer-events: none; }
+  /* lifted over a thread card's controls: it fades in place, since a slide would cross what it was lifted clear of */
+  .toasts.up .toast { animation-name: fl-in; }
+  .toasts.up .toast.out { animation-name: fl-t-fade; }
   .toast .tt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .toast .tt-mono { font: 12px var(--mono); }
   .toast .tt-dot { color: color-mix(in srgb, var(--bg) 55%, var(--fg)); }
@@ -278,6 +281,7 @@
   .toasts .toast .tt-undo:focus-visible { outline: 2px solid var(--blue-fg); outline-offset: 2px; border-radius: 3px; }
   @keyframes fl-t-up { from { opacity: 0; transform: translateY(56px); } to { opacity: 1; transform: none; } }
   @keyframes fl-t-down { to { opacity: 0; transform: translateY(56px); } }
+  @keyframes fl-t-fade { to { opacity: 0; } }
   @media (prefers-reduced-motion: reduce) { .flash.new, .flash.sum .fl-chev, .toast, .toast.out { animation-duration: 1ms; transition: none; } }
   /* devteam-flash-css end */
   :root { --sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif; --mono: ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -1871,6 +1875,9 @@ const FLASH_AUTO_MS = 8000;
 const FLASH_RESUME_MS = 800;
 const TOAST_MS = 4000;
 const TOAST_WAIT = 3;
+// what a toast is never drawn over (toastBottom), and the room left between them
+const TOAST_CLEAR = ['button', 'a[href]', 'input', 'textarea', 'select', 'summary'].map((s) => `.tl-card:not([hidden]) ${s}`).join(', ');
+const TOAST_GAP = 8;
 const flashEsc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const flashLog = (e) => { try { console.error('flash:', e); } catch {} };
 const flashClock = () => ({ now: () => Date.now(), later: (f, ms) => setTimeout(f, ms), cancel: (id) => clearTimeout(id) });
@@ -2033,6 +2040,20 @@ function toastHtml(t) {
   if (!t) return '';
   return `<div class="toast" role="status"><span class="tt">${flashEsc(t.text)}${t.mono ? ` <span class="tt-mono">${flashEsc(t.mono)}</span>` : ''}${t.undo ? ` <span class="tt-dot">·</span> <button type="button" class="tt-undo" data-toast="undo">${flashEsc(t.undo.label)}</button>` : ''}</span></div>`;
 }
+// How far up from the window's foot (vh tall) a toast sits: at, or the lowest place above it where its box (left, right,
+// height) is TOAST_GAP clear of every rect; else the lowest such place above foot (its own place); else at.
+function toastBottom(at, box, rects, vh, foot = at) {
+  const up = (b) => {
+    for (;;) {
+      const low = vh - b + TOAST_GAP, top = vh - b - box.height - TOAST_GAP;
+      if (top < 0) return null;
+      const hit = rects.filter((r) => r.left < box.right && r.right > box.left && r.top < low && r.bottom > top);
+      if (!hit.length) return b;
+      b = vh - Math.min(...hit.map((r) => r.top)) + TOAST_GAP;
+    }
+  };
+  return up(at) ?? (foot !== at ? up(foot) : null) ?? at;
+}
 let FLASH_STORE = null;
 let TOAST_QUEUE = null;
 const flashState = () => (FLASH_STORE ??= flashStore());
@@ -2140,20 +2161,63 @@ function bindToasts(el) {
   if (!el) return null;
   const q = toastState();
   const win = el.ownerDocument.defaultView;
-  let showing = null, out = 0;
+  const doc = el.ownerDocument;
+  let showing = null, out = 0, frame = 0, ptr = null, foot = null;
+  // clear of a thread card's controls, looked at on every frame while a toast is up (the card opens, grows and moves
+  // under it); it moves only when one comes under it, so Undo holds still under a press. A chip on its way out stays put.
+  // what of a control shows: its box cut to each box it scrolls in, up to its card; none when hidden or scrolled away
+  const seen = (e) => {
+    if (typeof e.checkVisibility === 'function' && !e.checkVisibility({ visibilityProperty: true })) return null;
+    let { left, right, top, bottom } = e.getBoundingClientRect();
+    for (let a = e.parentElement; a; a = a.parentElement) {
+      const s = win.getComputedStyle(a);
+      if (s.overflowX !== 'visible' || s.overflowY !== 'visible') {
+        const c = a.getBoundingClientRect();
+        left = Math.max(left, c.left); right = Math.min(right, c.right); top = Math.max(top, c.top); bottom = Math.min(bottom, c.bottom);
+      }
+      if (a.classList.contains('tl-card')) break;
+    }
+    return left < right && top < bottom ? { left, right, top, bottom } : null;
+  };
+  const place = () => {
+    win.cancelAnimationFrame(frame);
+    const chip = el.firstElementChild;
+    if (!chip) return;
+    frame = win.requestAnimationFrame(place);
+    if (chip.classList.contains('out')) return;
+    const rects = [...doc.querySelectorAll(TOAST_CLEAR)].map(seen).filter(Boolean);
+    if (!rects.length) return;
+    const now = parseFloat(win.getComputedStyle(el).bottom) || 0;
+    const to = toastBottom(now, { left: chip.offsetLeft, right: chip.offsetLeft + chip.offsetWidth, height: chip.offsetHeight }, rects, win.innerHeight, foot ?? now);
+    if (to === now) return;
+    el.style.bottom = `${Math.round(to)}px`;
+    el.classList.add('up');
+  };
   const draw = () => {
     const t = q.current();
     if (t === showing) return;
     const old = el.firstElementChild;
     win.clearTimeout(out);
-    const put = () => { showing = t; el.innerHTML = toastHtml(t); };
+    const same = !!(old && showing && t && t.text === showing.text && t.mono === showing.mono);
+    const put = () => {
+      showing = t;
+      el.innerHTML = toastHtml(t);
+      // another starts from the foot again
+      if (!same) { el.style.bottom = ''; el.classList.remove('up'); foot = t ? parseFloat(win.getComputedStyle(el).bottom) || 0 : null; }
+      place();
+    };
     // the same toast again is drawn in place; another waits for the last one to slide down
-    if (old && showing && t && t.text === showing.text && t.mono === showing.mono) put();
+    if (same) put();
     else if (old) { old.classList.add('out'); out = win.setTimeout(put, 220); }
     else put();
   };
   el.addEventListener('click', (ev) => { if (ev.target.closest('[data-toast="undo"]')) q.undo(); });
-  el.addEventListener('mouseover', () => q.hover(true));
+  // only a pointer moved onto the toast holds it: one drawn under a pointer at rest gets a mouseover, and no new place
+  doc.addEventListener('mousemove', (ev) => {
+    const moved = !ptr || ptr.x !== ev.clientX || ptr.y !== ev.clientY;
+    ptr = { x: ev.clientX, y: ev.clientY };
+    if (moved && el.contains(ev.target)) q.hover(true);
+  }, true);
   el.addEventListener('mouseleave', () => q.hover(false));
   q.on(draw);
   draw();
