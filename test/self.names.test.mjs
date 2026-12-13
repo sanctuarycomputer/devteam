@@ -198,13 +198,22 @@ test('the names hold: chore pr refuses a self.md draft on a public or unknown re
   await check('C14 a gh that hangs past DEVTEAM_GH_TIMEOUT_MS reads as unknown, and chore pr refuses within 10 s', () => {
     W.setSlow(true);
     const at = Date.now();
-    const p = W.chorePr('g', draft, [], { ...W.ENV, DEVTEAM_GH_TIMEOUT_MS: '500' });
+    const p = W.chorePr('g', draft, [], { ...W.ENV, DEVTEAM_TEST: '1', DEVTEAM_GH_TIMEOUT_MS: '500' });
     const took = Date.now() - at;
     W.setSlow(false);
     assert.notEqual(p.status, 0, `C14 chore pr refuses when gh hangs\n${p.text}`);
     assert.match(p.text, /visibility is unknown/, 'C14 a hung gh reads as unknown');
     assert.ok(took < 10000, `C14 chore pr refused within 10 s (took ${took} ms)`);
     assert.equal(p.pushed(), false, 'C14 nothing pushed');
+  });
+  // kit-1591: the variable is for tests only. This gh says private after 3 s; killed at 500 ms it would read as unknown
+  await check('C14b without DEVTEAM_TEST, DEVTEAM_GH_TIMEOUT_MS is ignored: chore pr waits for a gh slower than it, and pushes', () => {
+    const bin = path.join(W.base, 'bin-late');
+    write(path.join(bin, 'gh'), '#!/bin/sh\nsleep 3\necho PRIVATE\n');
+    fs.chmodSync(path.join(bin, 'gh'), 0o755);
+    const p = W.chorePr('h', draft, [], { ...W.ENV, PATH: `${bin}${path.delimiter}${process.env.PATH}`, DEVTEAM_TEST: '', DEVTEAM_GH_TIMEOUT_MS: '500' });
+    assert.equal(p.status, 0, `C14b chore pr reads the repo as private\n${p.text}`);
+    assert.equal(p.pushed(), true, 'C14b pushed');
   });
 }));
 
