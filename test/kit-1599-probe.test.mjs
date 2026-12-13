@@ -10,6 +10,8 @@ import * as stack from './fixtures/artifact-annotations-e2e/stack.mjs';
 
 const N = Number(process.env.PROBE_N) || 8;
 const row = (key) => `#tl-list [data-nr-row="${key}"]`;
+// the row whole on screen, its box the same two frames running
+const AT_REST = (sel) => `new Promise((done) => { const box = () => { const r = document.querySelector(${J(sel)})?.getBoundingClientRect(); return r && r.width > 0 && r.left >= 0 && r.right <= innerWidth ? [r.left, r.top].join() : null; }; const was = box(); requestAnimationFrame(() => requestAnimationFrame(() => done(was !== null && was === box()))); })`;
 const recorder = (sel, instant) => `(() => {
   if (window !== top) return; const rec = window.__rec = []; const at = () => Math.round(performance.now());
   const name = (e) => e && e.nodeType === 1 ? e.tagName + (e.id ? '#' + e.id : '') + '.' + String(e.className).slice(0, 40) + (e.closest('[data-nr-row]') ? ' IN ' + e.closest('[data-nr-row]').dataset.nrRow : '') : String(e);
@@ -35,17 +37,18 @@ test('probe', { skip: canDrive ? false : 'no chrome', timeout: 280000 }, async (
   let m = []; for (let i = 0; i < 200 && !m.length; i++) { m = handovers(); if (!m.length) await new Promise((r) => setTimeout(r, 100)); }
   noteOn('R4', { point: { x: 300, y: 260 } }); noteOn('R5', { point: { x: 300, y: 320 } });
   const ROW = row(`m:${m[0].id}`);
-  for (const MODE of ['as9d', 'real', 'instant']) {
+  for (const MODE of ['rest', 'restrec', 'as9d']) {
   let lost = 0;
   for (let i = 0; i < N; i++) {
     // the blank page first, so the recorder is in place before the dashboard's scripts run
     const V = await visit('#library?th=threads', { width: 1100, height: 800 });
-    if (MODE !== 'as9d') {
+    if (MODE === 'restrec') {
       await V.p.send('Page.addScriptToEvaluateOnNewDocument', { source: recorder(ROW, MODE === 'instant') });
       await V.p.send('Page.reload');
     }
-    await V.soon(`${MODE === 'as9d' ? 'true' : 'Array.isArray(window.__rec)'} && !!document.querySelector(${J(ROW)})`, 'row');
-    if (MODE !== 'instant') await V.p.click(ROW);
+    await V.soon(`${MODE === 'restrec' ? 'Array.isArray(window.__rec)' : 'true'} && !!document.querySelector(${J(ROW)})`, 'row');
+    if (MODE !== 'as9d') await V.soon(AT_REST(ROW), 'the row on screen and at rest');
+    await V.p.click(ROW);
     const up = await V.settle(`${VIEWER_UP} && !document.getElementById('nr-card')?.hidden && !!document.querySelector('#nr-card textarea[data-nr-text="${W.R.R2}"]')`, 6000);
     if (!up) lost++;
     console.log(`visit ${i}: ${up ? 'opened' : 'LOST'} ${J(await V.p.ev('[location.hash, NR.open, NR.shown, window.__clicks, Math.round(performance.now()), window.__rec ?? null]'))}`);
