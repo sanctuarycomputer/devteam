@@ -43,7 +43,7 @@ test('what --apply takes is set aside, its lines written first; --restore puts i
     assert.match(F.run(['machine', 'prune', '--only', 'temp-ephemeral'], {}, base).out, /^set aside, not yet freed: [\d.]+ GB in 1 item/m);
     // the list, and back where it was; never over something there now
     const restore = (...a) => F.run(['machine', 'prune', '--restore', ...a], {}, base);
-    assert.match(restore().out, new RegExp(`^${id} temp-ephemeral`, 'm'));
+    assert.match(restore().out, new RegExp(`^ {2}${id} temp-ephemeral`, 'm'));
     assert.match(restore('20260101000000-00000000').err, /nothing set aside has the id/);
     write(path.join(p, 'new.txt'), 'made since');
     assert.match(restore(id).err, /not put back: something is at/);
@@ -90,6 +90,7 @@ test('what --apply takes is set aside, its lines written first; --restore puts i
     assert.deepEqual(run(KEPT), [0, 1]);
     assert.deepEqual(fs.readFileSync(mf, 'utf8').trim().split('\n').map((l) => /"id":"([^"]+)/.exec(l)[1]), [gone29, gone29, last.id, 'torn']);
     assert.deepEqual([crash, crashed, making].map((id) => fs.existsSync(path.join(F.quarantine, id))), [false, false, true]);
+    write(mf, fs.readFileSync(mf, 'utf8').trimEnd());
     const again = one(2); take(KEPT);
     assert.equal(fs.readFileSync(mf, 'utf8').trim().split('\n').filter((l) => l === '{"id":"torn').length, 1, 'the next line does not join a torn one');
     write(mf, fs.readFileSync(mf, 'utf8').replace('{"id":"torn\n', '')); held(49);

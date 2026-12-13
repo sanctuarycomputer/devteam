@@ -197,7 +197,7 @@ test('roles: the operator reads the report; --apply never from a worker or plann
     const slow = F.prune(['--only', 'worktree-unread,worktree-unrecorded'], { DEVTEAM_PRUNE_STATUS_MS: '1' });
     assert.deepEqual(slow.findings.map((f) => [f.class, f.what]), [['worktree-unread', '1 worktrees']]);
     assert.match(slow.findings[0].why, /^not read: /);
-    assert.match(F.run(['help'], {}, F.old).out, /machine prune \[--quick\] \[--apply\] \[--json\] \[--only <class>.*machine prune --restore \[<id>\]/);
+    assert.match(F.run(['help'], {}, F.old).out, /machine prune \[--quick\] \[--apply\] \[--json\] \[--only <class>.*machine prune --restore \[<id>\|<path>\|<run>\]/);
   } finally { F.done(); }
 });
 

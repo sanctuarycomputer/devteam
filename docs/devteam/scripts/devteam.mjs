@@ -37698,10 +37698,10 @@ function machineProjects(extra = []) {
 // Another project's kit, for what it says about itself: never this kit folding its files by this
 // kit's rules, since it can be older. As the operator, so a kit that has the role only reads; with
 // nothing of this session's own home, ticket or pane, so nothing it runs is taken for ours.
-function projectKit(root, args, { timeout = 60000 } = {}) {
+function projectKit(root, args, { timeout = 60000, maxBuffer } = {}) {
   const env = { ...process.env, DEVTEAM_ROLE: 'operator' };
   for (const k of ['DEVTEAM_HOME', 'DEVTEAM_RUN', 'DEVTEAM_PROJECT', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'TMUX_PANE']) delete env[k];
-  const r = spawnSync(process.execPath, [kitAt(root), ...args], { cwd: root, env, encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] });
+  const r = spawnSync(process.execPath, [kitAt(root), ...args], { cwd: root, env, encoding: 'utf8', timeout, ...(maxBuffer ? { maxBuffer } : {}), stdio: ['ignore', 'pipe', 'pipe'] });
   return r.status === 0 ? r.stdout : null;
 }
 const projectJson = (root, args) => { try { return JSON.parse(projectKit(root, args) ?? 'null'); } catch { return null; } };
@@ -37927,7 +37927,7 @@ function promptReadable(pane, s, mark = sh('tmux', ['display', '-p', '-t', pane,
   sh('tmux', ['set-option', '-p', '-t', pane, '@devteam-prompt-readable', String(Date.now())]);
   return true;
 }
-const machineUsage = 'usage: machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text> | machine alert --clear | machine limit-state <pane> | machine pane-state <pane> | machine memory [--since 24h] [--per-ticket] [--json] | machine health [--json] | machine prune [--quick] [--apply] [--json] [--only <class>[,<class>…]] | machine prune --restore [<id>]';
+const machineUsage = 'usage: machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text> | machine alert --clear | machine limit-state <pane> | machine pane-state <pane> | machine memory [--since 24h] [--per-ticket] [--json] | machine health [--json] | machine prune [--quick] [--apply] [--json] [--only <class>[,<class>…]] | machine prune --restore [<id>|<path>|<run>]';
 // tell and alert speak on the machine: the operator's, or the owner's at a terminal; never a session
 // in a fleet, which would be speaking as someone else.
 function machineSpeaker(what) {
@@ -38197,7 +38197,7 @@ const pruneProcRead = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch 
 // memory, its age, why, and what --apply would do (or did). The report reads and writes nothing; with
 // --apply only the SAFE ones are acted on, each re-checked right before and logged first, path by path, in
 // the machine's own log, ~/.devteam/prune-<hub port>.log (no log, no act). No file is deleted: it is set
-// aside for 48 hours (pruneSetAside), and --restore <id> puts it back. REPORT findings that belong to a
+// aside for 48 hours (pruneSetAside), and --restore puts it back. REPORT findings that belong to a
 // project name its supervisor, and the next tick of that project prints them (pruneNeedsHere).
 //
 // SAFE is an allowlist: whole scratch folders of dead sessions, leftovers a known tool names its own way
@@ -38232,7 +38232,9 @@ const pruneStateFile = () => path.join(os.homedir(), '.devteam', `prune-${HUB_PO
 const pruneLogFile = () => path.join(os.homedir(), '.devteam', `prune-${HUB_PORT}.log`);
 const pruneUnattendedMinutes = (s) => (Number.isFinite(s?.agent_unattended_minutes) && s.agent_unattended_minutes > 0 ? s.agent_unattended_minutes : 120);
 const pruneGb = (b) => `${(b / 1e9).toFixed(b >= 1e10 ? 0 : 1)} GB`;
-const pruneSize = (f) => (f.bytes !== undefined && f.bytes !== null ? (f.bytes >= 1e8 ? pruneGb(f.bytes) : `${Math.max(1, Math.round(f.bytes / 1e6))} MB`) : f.rss !== undefined ? `${pruneGb(f.rss)} RSS${f.cores ? `, ${f.cores.toFixed(1)} cores` : ''}` : '-');
+const pruneSize = (f) => (f.bytes !== undefined && f.bytes !== null ? `${f.unsized ? 'at least ' : ''}${f.bytes >= 1e8 ? pruneGb(f.bytes) : `${Math.max(1, Math.round(f.bytes / 1e6))} MB`}` : f.rss !== undefined ? `${pruneGb(f.rss)} RSS${f.cores ? `, ${f.cores.toFixed(1)} cores` : ''}` : '-');
+// how many of paths du gave no size for, when it gave some: that line's size is a lower bound ("at least")
+const pruneUnsized = (paths, sizes) => { const n = paths.filter((p) => !Number.isFinite(sizes.get(p))).length; return n && n < paths.length ? { unsized: n } : {}; };
 const pruneAge = (s) => (s === null || s === undefined ? '-' : s >= 172800 ? `${Math.floor(s / 86400)}d` : s >= 7200 ? `${Math.floor(s / 3600)}h` : `${Math.max(0, Math.floor(s / 60))}m`);
 const pruneProcesses = (n) => `${n} ${n === 1 ? 'process' : 'processes'}`;
 const pruneShort = (s) => String(s).replace(/[\u0000-\u001f\u007f-\u009f]/g, '?').slice(0, 300);
@@ -38318,7 +38320,8 @@ function pruneProcs(sampleMs = pruneKnob('DEVTEAM_PRUNE_SAMPLE_MS', 1000)) {
   return procs;
 }
 // The survey's context: what every rule reads, read once.
-function pruneContext({ fresh = false, quick = false } = {}) {
+// asked: the classes this run wants (null: all), so a rule reads nothing the run has no use for
+function pruneContext({ fresh = false, quick = false, deep = false, asked = null } = {}) {
   const s = commonDir ? loadSettings() : {};
   const roots = machineProjects().filter(isAdopted);
   const scratchRoot = claudeScratchRoot();
@@ -38386,12 +38389,23 @@ function pruneContext({ fresh = false, quick = false } = {}) {
   }
   let prev = null;
   try { prev = readJson(pruneStateFile()); } catch {}
-  return { du, sizes: cache, s, roots, scratchRoot, procs, all, panes, paneRows, tmuxServer, mine, inPane, reparented, liveKeys, busy, knob, placeOf, scratchKeyOf, supervisorOf, ancestors, live, sessions, prev: isObj(prev) ? prev : {}, track: { logs: {}, transcripts: {} }, scoped: !!scope, budgetMin: pruneUnattendedMinutes(s), now: Date.now() };
+  return { deep, asked: asked && new Set(asked), du, sizes: cache, s, roots, scratchRoot, procs, all, panes, paneRows, tmuxServer, mine, inPane, reparented, liveKeys, busy, knob, placeOf, scratchKeyOf, supervisorOf, ancestors, live, sessions, prev: isObj(prev) ? prev : {}, track: { logs: {}, transcripts: {} }, scoped: !!scope, budgetMin: pruneUnattendedMinutes(s), now: Date.now() };
+}
+// Is this transcript line a parent's word to the agent? A prompt; or a message sent while it worked, which
+// Claude Code writes as a meta user line or a queued command from the coordinator. Not a tool result, a
+// task's notification, another meta line or a compaction's summary.
+function pruneContact(o) {
+  const q = o.type === 'attachment' && o.attachment?.type === 'queued_command' ? o.attachment : null;
+  if (!q && o.type !== 'user') return false;
+  const c = q ? q.prompt : o.message?.content;
+  const words = (typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b) => b?.type === 'text').map((b) => b.text ?? '').join('\n') : '').trim();
+  if (!words || o.isCompactSummary || /^(<task-notification>|\[SYSTEM NOTIFICATION|This session is being continued from a previous conversation)/.test(words)) return false;
+  if (q) return q.commandMode !== 'task-notification' && (o.origin ?? q.origin)?.kind !== 'task-notification';
+  return !o.isMeta || o.origin?.kind === 'coordinator' || /^.{1,60} sent a message while you were working/.test(words);
 }
 // What a transcript says about spend: { tokens, new, since_contact, new_since_contact, last_contact_at,
 // last_at, partial }, from its usage fields (each assistant message once, by its id), reading at most
-// its last 16 MB (partial: true then). A parent's contact is a user line with words in it (a prompt,
-// not a tool result). null when it can't be read.
+// its last 16 MB (partial: true then). null when it can't be read.
 function pruneTokens(file) {
   let fd;
   try {
@@ -38411,10 +38425,7 @@ function pruneTokens(file) {
       try { o = JSON.parse(l); } catch { continue; }
       if (!isObj(o)) continue;
       if (typeof o.timestamp === 'string') r.last_at = o.timestamp;
-      const c = o.message?.content;
-      // a parent's words: not a tool result, a task's notification or a compaction's summary
-      const words = typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b) => b?.type === 'text').map((b) => b.text ?? '').join('\n') : '';
-      if (o.type === 'user' && words.trim() && !o.isCompactSummary && !o.isMeta && !/^\s*<task-notification>/.test(words) && !/^This session is being continued from a previous conversation/.test(words)) { r.last_contact_at = typeof o.timestamp === 'string' ? o.timestamp : r.last_contact_at; r.since_contact = 0; r.new_since_contact = 0; continue; }
+      if (pruneContact(o)) { r.last_contact_at = typeof o.timestamp === 'string' ? o.timestamp : r.last_contact_at; r.since_contact = 0; r.new_since_contact = 0; continue; }
       const u = o.type === 'assistant' ? o.message?.usage : null;
       if (!isObj(u)) continue;
       // the context its last turn carried: what each next turn reads again
@@ -38456,11 +38467,14 @@ function pruneWorktreesRead(x, root) {
   const dir = path.join(root, '.worktrees');
   let names = [];
   try { names = fs.readdirSync(dir).sort(); } catch { return []; }
-  // its kit's status, given five minutes (a busy box's status can take more than one)
+  // its kit's status, given five minutes (a busy box's status can take more than one), and in the daily
+  // run, which is nice and at idle IO, forty; its answer can be many megabytes
+  const limit = pruneK('STATUS_MS', x.deep ? 2400000 : 300000), t0 = Date.now();
   let status = null;
-  try { status = JSON.parse(projectKit(root, ['status', '--json'], { timeout: pruneK('STATUS_MS', 300000) }) ?? 'null'); } catch {}
+  try { status = JSON.parse(projectKit(root, ['status', '--json'], { timeout: limit, maxBuffer: 1024 ** 3 }) ?? 'null'); } catch {}
+  const late = !status && Date.now() - t0 >= limit;
   const tickets = new Map((Array.isArray(status?.tickets) ? status.tickets : []).filter((t) => isObj(t) && typeof t.id === 'string').map((t) => [t.id, t]));
-  ((x.memo ??= {}).tk ??= new Map()).set(root, { tickets, names, read: !!status });
+  ((x.memo ??= {}).tk ??= new Map()).set(root, { tickets, names, read: !!status, why: late ? `didn't answer in ${pruneAge(Math.round(limit / 1000))}` : 'failed' });
   // no status: nothing here can be judged finished, so one finding for the root says so (worktree-unread)
   if (!status) return [];
   const out = [];
@@ -38505,8 +38519,8 @@ const PRUNE_RULES = [
     match: (x) => x.roots.flatMap((root) => pruneWorktrees(x, root).filter((w) => w.isWorktree && pruneFinished(w.ticket) && w.dirty === '' && w.unpushed === 0 && !w.locked && busyIn(x.busy, [w.wt, realPath(w.wt)]))
       .map((w) => pruneFinding(pruneRule('worktree-busy'), { what: `worktree ${w.name}`, where: w.wt, project: path.basename(root), root, age_s: w.age_s, why: `${pruneFinishedWords(w.ticket)} and clean, but a pane or process is still in it: end its session (worker ${w.name} --end), then worker ${w.name} --remove`, supervisor: `${path.basename(root)}'s supervisor` }))) },
   { id: 'worktree-unread', group: 'b', safe: false,
-    rule: 'a project\'s .worktrees/ entries, when its kit\'s status --json didn\'t answer in time: not read, so none of them judged',
-    match: (x) => x.roots.flatMap((root) => { pruneWorktrees(x, root); const t = x.memo.tk?.get(root); return t?.read === false && t.names.length ? [pruneFinding(pruneRule('worktree-unread'), { what: `${t.names.length} worktrees`, where: path.join(root, '.worktrees'), project: path.basename(root), root, age_s: null, why: "not read: its kit's status --json didn't answer in 5 minutes, so none of them could be judged; run machine prune again, or its status by hand", supervisor: `${path.basename(root)}'s supervisor` })] : []; }) },
+    rule: 'a project\'s .worktrees/ entries, when its kit\'s status --json failed or didn\'t answer in time (5 minutes; 40 in the daily run): not read, so none of them judged',
+    match: (x) => x.roots.flatMap((root) => { pruneWorktrees(x, root); const t = x.memo.tk?.get(root); return t?.read === false && t.names.length ? [pruneFinding(pruneRule('worktree-unread'), { what: `${t.names.length} worktrees`, where: path.join(root, '.worktrees'), project: path.basename(root), root, age_s: null, why: `not read: its kit's status --json ${t.why}, so none of them could be judged: ${x.deep ? 'run its status by hand to see why' : 'the daily run gives it longer'}`, supervisor: `${path.basename(root)}'s supervisor` })] : []; }) },
   { id: 'worktree-unrecorded', group: 'b', safe: false,
     rule: 'a .worktrees/<name> entry whose name is no ticket in its kit\'s log, or that git does not list as a worktree',
     match: (x) => x.roots.flatMap((root) => [...pruneWorktrees(x, root).filter((w) => !w.isWorktree || !w.ticket)
@@ -38540,7 +38554,7 @@ const PRUNE_RULES = [
   { id: 'transcript-unowned', group: 'd', safe: false,
     rule: 'a transcript under ~/.claude/projects written within the last 10 minutes whose folder no live claude process works in, and that no root or worktree on the machine owns: something is spending with no supervisor, worker or planner record',
     match: (x) => pruneTranscriptFindings(x) },
-  { id: 'scratch-stale', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore <id> puts it back), then remove it',
+  { id: 'scratch-stale', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore puts it back), then remove it',
     rule: 'a whole session folder, <tmp>/claude-<uid>/<folder key>/<session id>, of a folder no live agent or process works in, whose session no live agent runs and whose transcript and files are all untouched for 3 days (1 day for a .worktrees/ entry that is gone); nothing inside a live session\'s folder, ever',
     match: (x) => pruneGrouped(pruneRule('scratch-stale'), pruneScratchFindings(x), (f) => (f.why.startsWith('a session of a worktree') ? 'gone' : 'stale'), (f) => f,
       (k, es) => ({ what: `${es.length} session scratch folders ${k === 'gone' ? 'of worktrees that are gone' : `untouched ${PRUNE_SCRATCH_DAYS} days or more`}`, where: x.scratchRoot, quiet_s: es[0].quiet_s, why: k === 'gone' ? 'sessions of worktrees that are gone; no agent or process is in them' : 'no live agent works in them and no process is in them' })),
@@ -38548,14 +38562,14 @@ const PRUNE_RULES = [
   { id: 'checkout-pushed', group: 'e', safe: false,
     rule: 'a git clone in Claude Code\'s scratch (not a live session\'s) or in a repo\'s run/scratchkit-* folder, untouched for 3 days, nobody in it, that git calls clean, with no stash and every commit on a remote-tracking branch. Report only: git\'s answer leaves out ignored files (.env), edits hidden by assume-unchanged, a deinited submodule\'s commits, a stale tracking branch and a repository that borrows this one\'s objects',
     match: (x) => pruneCheckoutFindings(x) },
-  { id: 'cache-tool-old', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore <id> puts it back), then remove it',
+  { id: 'cache-tool-old', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore puts it back), then remove it',
     rule: 'an entry of a cache a tool rebuilds on its own (jest\'s <tmp>/jest_rs, tsx\'s <tmp>/tsx-<uid>) untouched for 7 days, nothing using it: entry by entry, never the cache itself',
     match: (x) => pruneToolCacheFindings(x),
     recheck: (f, x) => pruneRecheckPaths(pruneToolCacheFindings(x)) },
   { id: 'temp-stale', group: 'e', safe: false,
     rule: 'an entry directly in the temp folder (not claude-<uid>, not a cache the box keeps, not yarn\'s or a browser\'s by its exact name), owned by this user, untouched for 7 days, with nothing in use in it: nobody can say from its name whose it was',
     match: (x) => pruneTempGroupFindings(x, 'temp-stale') },
-  { id: 'log-rotated', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore <id> puts it back), then remove it',
+  { id: 'log-rotated', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore puts it back), then remove it',
     rule: 'a log of devteam\'s own turned over (~/.devteam/<name>.log.<n>), a day old or more; one in a repo\'s docs/devteam/run/ is only reported',
     match: (x) => pruneLogFindings(x),
     recheck: (f, x) => pruneLogFindings(x).some((g) => g.safe && g.where === f.where) },
@@ -38643,11 +38657,11 @@ const PRUNE_RULES = [
   { id: 'scratch-session', group: 'e', safe: false,
     rule: 'in <tmp>/claude-<uid>/, untouched for 3 days with nothing in use in it, but no whole dead session: an s/<n> folder, a loose entry, an old session of a folder a live agent works in, or something inside a live session\'s own scratch',
     match: (x) => pruneScratchDeepFindings(x).filter((f) => f.class === 'scratch-session') },
-  { id: 'temp-ephemeral', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore <id> puts it back), then remove it',
+  { id: 'temp-ephemeral', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore puts it back), then remove it',
     rule: 'a folder yarn made for one run in the temp folder (yarn--<time>-<random>), untouched for a day, nothing in use in it',
     match: (x) => pruneTempGroupFindings(x, 'temp-ephemeral'),
     recheck: (f, x) => pruneRecheckPaths(pruneTempGroupFindings(x, 'temp-ephemeral')) },
-  { id: 'browser-profile-stale', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore <id> puts it back), then remove it',
+  { id: 'browser-profile-stale', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore puts it back), then remove it',
     rule: 'a browser profile a test left, by the exact name its tool gives it (org.chromium.Chromium.*, com.google.Chrome.*, puppeteer_dev_chrome_profile-*, playwright-artifacts-*, playwright_chromiumdev_profile-*, each with 6 random characters, in temp; scoped_dir* in ~/.cache/chromium-headless), untouched for a day, no browser running from it',
     match: (x) => pruneTempGroupFindings(x, 'browser-profile-stale'),
     recheck: (f, x) => pruneRecheckPaths(pruneTempGroupFindings(x, 'browser-profile-stale')) },
@@ -38660,11 +38674,11 @@ const PRUNE_RULES = [
   { id: 'temp-dupe', group: 'e', safe: false,
     rule: 'the same file of 100 MB or more (its name and size) in two temp entries or more: a download repeated each run',
     match: (x) => pruneTempMoreFindings(x, 'temp-dupe') },
-  { id: 'cache-gh-logs', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore <id> puts it back), then remove it',
+  { id: 'cache-gh-logs', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore puts it back), then remove it',
     rule: 'gh\'s run log zips (~/.cache/gh/run-log-*.zip) untouched for 3 days: gh never evicts them, and gh run view --log fetches one again',
     match: (x) => pruneHomeCacheFindings(x, 'cache-gh-logs'),
     recheck: (f, x) => pruneRecheckPaths(pruneHomeCacheFindings(x, 'cache-gh-logs')) },
-  { id: 'cache-npx', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore <id> puts it back), then remove it',
+  { id: 'cache-npx', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore puts it back), then remove it',
     rule: 'an npx install (~/.npm/_npx/<16 hex digits>) untouched for 14 days that nothing runs from: npx installs it again',
     match: (x) => pruneHomeCacheFindings(x, 'cache-npx'),
     recheck: (f, x) => pruneRecheckPaths(pruneHomeCacheFindings(x, 'cache-npx')) },
@@ -38674,7 +38688,7 @@ const PRUNE_RULES = [
   { id: 'toolchain-unused', group: 'e', safe: false,
     rule: 'a mise install no .tool-versions, mise.toml, .nvmrc, .node-version, .ruby-version or global config here pins and nothing runs from; a playwright browser revision no playwright-core here asks for',
     match: (x) => pruneToolchainFindings(x) },
-  { id: 'devteam-litter', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore <id> puts it back), then remove it',
+  { id: 'devteam-litter', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore puts it back), then remove it',
     rule: 'a test hub\'s ~/.devteam/repos-<port> or status-last-<port> (port 20000 or more, not this hub\'s) that nothing listens on, untouched for a day',
     match: (x) => pruneDevteamLitterFindings(x),
     recheck: (f, x) => pruneRecheckPaths(pruneDevteamLitterFindings(x)) },
@@ -38737,6 +38751,12 @@ const PRUNE_RULES = [
     match: (x) => pruneFactFindings(x, 'disk-pressure') },
 ];
 // Every process finding, read once a context: c, d and the heavy processes.
+// a test run's words: the runner and the test files it names, wherever in the command they are
+function pruneTestName(args) {
+  const words = args.join(' ').split(/\s+/), runner = /[^\s/]*(?:rails test|rake test|rspec|jest|vitest|mocha|playwright test|node --test|test\/run\.mjs)/.exec(args.join(' '))?.[0] ?? words[0];
+  const tests = words.filter((w) => !w.startsWith('-') && /(^|[/._-])(test|tests|spec|specs)([/._-]|$)/i.test(w) && /[/.]/.test(w) && !/node_modules|\.bin\/|(^|\/)test\/run\.mjs$/.test(w));
+  return pruneShort(tests.length ? `${runner} of ${tests.slice(0, 3).join(', ')}${tests.length > 3 ? ` and ${tests.length - 3} more` : ''}` : `${words.slice(0, 6).join(' ')} (no test file named: the whole suite?)`).slice(0, 180);
+}
 function pruneProcFindings(x) {
   if (x.memo?.procs) return x.memo.procs;
   x.memo ??= {};
@@ -38750,7 +38770,7 @@ function pruneProcFindings(x) {
     const re = x.reparented(p), pane = x.inPane(p.pid);
     const paths = [p.cwd, p.exe, ...p.args.filter((a) => a.startsWith('/'))].filter(Boolean);
     const place = x.placeOf(p.cwd);
-    const base = { what: `${p.comm} (pid ${p.pid})`, where: p.cwd ?? '?', pid: p.pid, start: p.start, rss: p.rss, cores: p.cores, age_s: p.age_s, project: place?.project, root: place?.root };
+    const base = { what: `${p.comm} (pid ${p.pid})`, where: p.cwd ?? '?', pid: p.pid, ...(re ? {} : { ppid: p.ppid }), start: p.start, rss: p.rss, cores: p.cores, age_s: p.age_s, project: place?.project, root: place?.root };
     if (p.state === 'Z') {
       const par = x.all.get(p.ppid);
       found.push(pruneFinding(rule('zombie-old'), { ...base, why: `a zombie for ${pruneAge(p.age_s)}: its parent ${par?.comm ?? '?'} (pid ${p.ppid}${par?.args?.length ? `: ${pruneShort(par.args.slice(0, 3).join(' '))}` : ''}) never reaped it; the fix is the parent`, supervisor: x.supervisorOf(x.placeOf(par?.cwd) ?? place) }));
@@ -38779,6 +38799,8 @@ function pruneProcFindings(x) {
       continue;
     }
     if (p.kind === 'agent') {
+      // its transcript is read only for a run that asks about agents (never for the 10-minute pass)
+      if (x.asked && ![...x.asked].some((c) => c.startsWith('agent-'))) continue;
       const tf = pruneTranscriptOf(p, taken);
       if (tf) taken.add(tf);
       const t = tf ? (tokensMemo.has(tf) ? tokensMemo.get(tf) : tokensMemo.set(tf, pruneTokens(tf)).get(tf)) : null;
@@ -38814,7 +38836,7 @@ function pruneProcFindings(x) {
     if (re && !pane && owned && !keyLive) { found.push(pruneFinding(rule('process-orphan'), { ...base, why: `its parent ended and it runs under the session scratch ${path.join(x.scratchRoot, key)}, whose agent is gone`, supervisor: x.supervisorOf(place) })); continue; }
     if (p.comm === 'tail' && p.args.some((a) => /^(-[a-zA-Z]*[fF]|--follow)/.test(a)) && re && !pane && p.age_s > pruneK('FOLLOW_S', 3600) && pruneNoReader(x, p)) { found.push(pruneFinding(rule('follower-orphan'), { ...base, why: `${pruneShort(p.args.join(' '))}: following for ${pruneAge(p.age_s)} after its parent ended, its output read by nobody`, supervisor: x.supervisorOf(place) })); continue; }
     // the test itself, not a shell that wraps it (whose words name it too)
-    if (PRUNE_TEST_RE.test(p.args.join(' ')) && ![...(x.all?.values() ?? [])].some((q) => q.ppid === p.pid && PRUNE_TEST_RE.test(q.args.join(' '))) && (p.age_s > pruneK('TEST_S', 3600) || p.cpu_s > pruneK('TEST_CPU_S', 1800))) { found.push(pruneFinding(rule('test-long'), { ...base, why: `${pruneShort(p.args.slice(0, 4).join(' '))}: running ${pruneAge(p.age_s)}, ${Math.round(p.cpu_s / 60)} CPU minutes, ${pruneGb(p.rss)} resident${pane ? '' : ', in no pane'}: ask its worker whether it is stuck`, supervisor: x.supervisorOf(place) })); continue; }
+    if (PRUNE_TEST_RE.test(p.args.join(' ')) && ![...(x.all?.values() ?? [])].some((q) => q.ppid === p.pid && PRUNE_TEST_RE.test(q.args.join(' '))) && (p.age_s > pruneK('TEST_S', 3600) || p.cpu_s > pruneK('TEST_CPU_S', 1800))) { found.push(pruneFinding(rule('test-long'), { ...base, why: `${pruneTestName(p.args)}: running ${pruneAge(p.age_s)}, ${Math.round(p.cpu_s / 60)} CPU minutes, ${pruneGb(p.rss)} resident${pane ? '' : ', in no pane'}: ask its worker whether it is stuck`, supervisor: x.supervisorOf(place) })); continue; }
     if (re && !pane && key && keyLive) { found.push(pruneFinding(rule('process-scratch-live'), { ...base, why: `its parent ended; it runs under ${path.join(x.scratchRoot, key)}, ${!owned ? 'scratch no session can be matched to (s/<n> or a loose entry), so it may be a live session\'s' : x.liveKeys.has(key) ? `the scratch of a live agent (${x.liveKeys.get(key).map((a) => `pid ${a.pid}`).join(', ')})` : `the scratch of session ${sess}, still running`}, for ${pruneAge(p.age_s)}: stop it if that session no longer needs it`, supervisor: x.supervisorOf(place) })); continue; }
     if (pane && (p.cwd_gone || goneWt) && p.age_s > pruneK('GONE_PANE_S', 3600)) { found.push(pruneFinding(rule('pane-gone-folder'), { ...base, why: `in a pane's tree, working in ${goneWt ?? p.cwd}, which is gone, for ${pruneAge(p.age_s)}: a loop left from a removed worktree?`, supervisor: x.supervisorOf(x.placeOf(goneWt ?? p.cwd)) })); continue; }
     if (goneWt && !re && !pane) { found.push(pruneFinding(rule('process-gone-folder'), { ...base, why: `it works in ${goneWt}, a worktree that is gone; its parent ${x.all.get(p.ppid)?.comm ?? '?'} (pid ${p.ppid}) is alive`, supervisor: x.supervisorOf(x.placeOf(goneWt)) })); continue; }
@@ -38987,17 +39009,23 @@ function pruneUnixListen() {
 // Every file this user's processes hold open: an index (pruneIndex), read once a context.
 function pruneOpen(x) {
   if (x.memo?.open) return x.memo.open;
-  const held = [];
+  // a file opened by a name it has no more, but that still has another (one put back, prunePutBack): by its inode
+  const held = [], other = new Set();
   for (const p of x.all?.values() ?? []) {
     let fds = [];
     try { fds = fs.readdirSync(`/proc/${p.pid}/fd`); } catch { continue; }
-    for (const fd of fds) { try { const to = fs.readlinkSync(`/proc/${p.pid}/fd/${fd}`); if (to.startsWith('/')) held.push(to.replace(/ \(deleted\)$/, '')); } catch {} }
+    for (const fd of fds) { try { const to = fs.readlinkSync(`/proc/${p.pid}/fd/${fd}`); if (!to.startsWith('/')) continue; held.push(to.replace(/ \(deleted\)$/, '')); if (!to.endsWith(' (deleted)')) continue; const st = fs.statSync(`/proc/${p.pid}/fd/${fd}`); if (st.nlink) other.add(`${st.dev}:${st.ino}`); } catch {} }
   }
-  (x.memo ??= {}).open = pruneIndex(held);
+  (x.memo ??= {}).openElsewhere = other;
+  x.memo.open = pruneIndex(held);
   return x.memo.open;
 }
 // Is anything using this path: a pane or process in it, a command naming it, an executable or socket in it, a file open in it?
-const pruneLive = (x, p) => [p, realPath(p)].some((q) => pruneHasUnder(x.live, q) || pruneHasUnder(pruneOpen(x), q));
+const pruneLive = (x, p) => [p, realPath(p)].some((q) => pruneHasUnder(x.live, q) || pruneHasUnder(pruneOpen(x), q)) || pruneOpenElsewhere(x, p);
+function pruneOpenElsewhere(x, p) {
+  if (!x.memo?.openElsewhere?.size) return false;
+  try { const st = fs.lstatSync(p); return x.memo.openElsewhere.has(`${st.dev}:${st.ino}`); } catch { return false; }
+}
 // Is there a git checkout (a .git) in this folder, depth levels down? Unknown (too big to look) is yes.
 function pruneHasGit(p, depth = 4) {
   let seen = 0;
@@ -39029,15 +39057,19 @@ function pruneWalk(p, quietMs, now = Date.now()) {
   const born = !process.env.DEVTEAM_TEST || process.env.DEVTEAM_PRUNE_BIRTH === '1';
   const stack = [p], h = crypto.createHash('sha1');
   let n = 0, young = null, bytes = 0, dev = null;
+  const linked = new Map();
   while (stack.length) {
     const q = stack.pop();
-    if (++n > pruneK('WALK_MAX', PRUNE_WALK_MAX) || (n % 1000 === 0 && Date.now() > pruneWalkBudget.until)) return { unread: 'too big to read whole' };
+    if (++n > pruneK('WALK_MAX', PRUNE_WALK_MAX)) return { unread: `too big to read whole (over ${pruneK('WALK_MAX', PRUNE_WALK_MAX)} entries): look at it by hand` };
+    if (n % 1000 === 0 && Date.now() > pruneWalkBudget.until) return { unread: 'too big to read whole in a run by hand: the daily run reads it' };
     let st;
     try { st = fs.lstatSync(q); } catch { return { unread: `${q} went or can't be read` }; }
     dev ??= st.dev;
     if (pruneDev(q, st) !== dev) return { mount: q };
     if (q !== p && pruneProtected(path.basename(q))) return { kept: q };
-    bytes += (st.blocks ?? 0) * 512;
+    // a file with more links frees its space only when all of them are in here, and then once
+    if (st.isDirectory() || st.nlink < 2) bytes += (st.blocks ?? 0) * 512;
+    else { const l = linked.get(st.ino) ?? { left: st.nlink }; if (--l.left === 0) bytes += (st.blocks ?? 0) * 512; linked.set(st.ino, l); }
     h.update(`${path.relative(p, q)}\0${st.ino}\0${st.size}\0${st.mtimeMs}\0${st.mode}\n`);
     // a checkout outranks a fresh file: the walk goes on for one
     if (!young && now - Math.max(st.mtimeMs, born ? st.birthtimeMs || 0 : 0) < quietMs) young = q;
@@ -39118,7 +39150,7 @@ function pruneToolCacheFindings(x) {
   }
   (x.memo ??= {}).toolCache = pruneGrouped(pruneRule('cache-tool-old'), es, (e) => e.parent,
     (e) => ({ what: `cache entry ${path.basename(e.parent)}/${path.basename(e.where)}`, where: e.where, parent: e.parent, bytes: e.bytes, age_s: e.age_s, why: `untouched ${pruneAge(e.age_s)}; ${path.basename(e.parent).startsWith('jest') ? 'jest' : 'tsx'} makes it again when it needs it` }),
-    (k, g) => ({ what: `${g.length} entries of ${path.basename(k)}`, where: k, parent: k, why: `${g.length} entries untouched 7 days or more; the tool makes each again when it needs it, and the cache itself stays` }));
+    (k, g) => ({ what: `${g.length} entries of ${path.basename(k)}`, where: k, parent: k, why: `each untouched 7 days or more; the tool makes each again when it needs it, and the cache itself stays` }));
   return x.memo.toolCache;
 }
 // a temp entry's pattern: its name up to its first part with a digit, its last part always dropped
@@ -39130,16 +39162,16 @@ function pruneTempPattern(name) {
 }
 // entries [{ where, parent, bytes, age_s }] as findings: one each, or one a group when a group has PRUNE_GROUP_MIN or more
 function pruneGrouped(rule, entries, keyOf, each, group) {
-  const by = new Map();
-  for (const e of entries) { const k = keyOf(e); by.set(k, [...(by.get(k) ?? []), e]); }
   const found = [];
-  for (const [k, es] of by) {
+  for (const [k, es] of pruneBy(entries, keyOf)) {
     if (es.length < PRUNE_GROUP_MIN) { for (const e of es) found.push(pruneFinding(rule, each(e))); continue; }
     const sized = es.filter((e) => Number.isFinite(e.bytes));
-    found.push(pruneFinding(rule, { ...group(k, es), items: es.map((e) => ({ where: e.where, parent: e.parent })), bytes: sized.length ? sized.reduce((n, e) => n + e.bytes, 0) : null, age_s: Math.min(...es.map((e) => e.age_s ?? Infinity)) === Infinity ? null : Math.min(...es.map((e) => e.age_s ?? Infinity)) }));
+    found.push(pruneFinding(rule, { ...group(k, es), items: es.map((e) => ({ where: e.where, parent: e.parent })), bytes: sized.length ? sized.reduce((n, e) => n + e.bytes, 0) : null, ...(sized.length && sized.length < es.length ? { unsized: es.length - sized.length } : {}), age_s: es.reduce((n, e) => (Number.isFinite(e.age_s) && (n === null || e.age_s < n) ? e.age_s : n), null) }));
   }
   return found;
 }
+// a group's biggest three by name, for its line (--json lists every one)
+const pruneBiggest = (es, from) => `the biggest: ${[...es].sort((a, b) => (b.bytes ?? 0) - (a.bytes ?? 0)).slice(0, 3).map((e) => path.relative(from, e.where)).join(', ')} (all in --json)`;
 const pruneAgeOf = (x, p, depth = 2) => Math.round((x.now - pruneNewest(p, depth)) / 1000);
 const pruneDirs = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.isSymbolicLink()).map((e) => path.join(d, e.name)); } catch { return []; } };
 const pruneLs = (d) => { try { return fs.readdirSync(d); } catch { return []; } };
@@ -39370,6 +39402,15 @@ function pruneTranscriptBigFindings(x) {
   }
   return found;
 }
+// whose sessions a transcript folder's key is: a project (its checkout or one of its worktrees), the
+// operator's, or else the key itself
+function pruneKeyPlace(x, k) {
+  for (const root of x.roots) for (const rk of new Set([root, realPath(root)].map(claudeScratchKey))) {
+    const project = path.basename(root);
+    if (k === rk || k.startsWith(`${rk}--worktrees-`)) return { root, project, name: k === rk ? project : `${project}'s worktree ${k.slice(rk.length + 12)}`, supervisor: `${project}'s supervisor` };
+  }
+  return { name: pruneOperatorDirs().some((d) => k === d || k.startsWith(`${d}-`)) ? 'the operator\'s session' : `sessions of ${k}`, supervisor: 'the operator' };
+}
 // in-process subagents (Task calls) write <key>/<session>/subagents/<agent>.jsonl beside the session's own
 // transcript: one still growing while its parent is gone or silent past the budget spends with nobody
 // reading. Their tokens are those since the parent's last words to it (pruneTokens).
@@ -39391,7 +39432,11 @@ function pruneSubagentFindings(x) {
         const t = pruneTokens(f);
         const spent = t && t.new_since_contact > PRUNE_TOKEN_BUDGET;
         if (pm && silent < x.budgetMin * 60 && !spent) continue;
-        found.push(pruneFinding(pruneRule('subagent-unattended'), { what: `subagent ${n.slice(0, -6)} of session ${path.basename(sess)}`, where: f, bytes: st.size, age_s: Math.round((x.now - st.mtimeMs) / 1000), transcript: f, tokens: t, why: `${spent && pm && silent < x.budgetMin * 60 ? `over the token budget (${PRUNE_TOKEN_BUDGET / 1e6}M new tokens since its parent last wrote to it) while its parent works` : pm ? `its parent session's transcript silent for ${pruneAge(silent)} (budget ${x.budgetMin}m)` : "its parent session's transcript is gone"}, yet it wrote ${pruneAge(Math.round((x.now - st.mtimeMs) / 1000))} ago; ${pruneTokenWords(t)}: stop the session it runs in if nobody waits on it` }));
+        const place = pruneKeyPlace(x, k), id = n.slice(0, -6);
+        let said = null;
+        try { said = JSON.parse(fs.readFileSync(path.join(subs, `${id}.meta.json`), 'utf8')).description; } catch {}
+        const why = spent && pm && silent < x.budgetMin * 60 ? `over the token budget (${PRUNE_TOKEN_BUDGET / 1e6}M new tokens since its parent last wrote to it) while its parent works` : pm ? `its parent session's transcript silent for ${pruneAge(silent)} (budget ${x.budgetMin}m)` : "its parent session's transcript is gone";
+        found.push(pruneFinding(pruneRule('subagent-unattended'), { what: `subagent ${typeof said === 'string' && said.trim() ? `"${pruneShort(said.trim()).slice(0, 80)}" ` : ''}(${id}) in ${place.name}`, where: f, bytes: st.size, age_s: Math.round((x.now - st.mtimeMs) / 1000), project: place.project, root: place.root, session: path.basename(sess), transcript: f, tokens: t, why: `${why}; ${pruneTokenWords(t)}: check that subagent, and stop it alone if its work is no longer wanted`, supervisor: place.supervisor }));
       }
     }
   }
@@ -39467,7 +39512,9 @@ function pruneScratchDeepFindings(x) {
     ...pruneGrouped(pruneRule('scratch-session'), safe, (c) => `${c.parent}\t${c.kind}`,
       (c) => ({ what: `scratch ${path.relative(root, c.where)}`, where: c.where, parent: c.parent, bytes: c.bytes, age_s: c.age_s, why: `${c.kind === 's/' ? 'subagent or test scratch' : c.kind === 'loose' ? 'left directly in the scratch folder, outside any session' : c.kind === 'stale' ? 'a stale subfolder of scratch still in use' : 'a session no live agent runs'}; untouched ${pruneAge(c.age_s)}, nothing in use in it, no checkout inside` }),
       (k, es) => ({ what: `${es.length} ${words(es[0].kind)}`, where: es[0].parent, parent: es[0].parent, why: `${es.length} ${words(es[0].kind)} untouched ${PRUNE_SCRATCH_DAYS} days or more, nothing in use in them, no checkout inside` })),
-    ...checkouts.map((c) => pruneFinding(pruneRule('scratch-checkout'), { what: `scratch ${path.relative(root, c.where)}`, where: c.where, bytes: c.bytes, age_s: c.age_s, why: `untouched ${pruneAge(c.age_s)}, but a git checkout or worktree is inside: git worktree remove it from its repo once its work is pushed` })),
+    ...pruneGrouped(pruneRule('scratch-checkout'), checkouts, () => root,
+      (c) => ({ what: `scratch ${path.relative(root, c.where)}`, where: c.where, bytes: c.bytes, age_s: c.age_s, why: `untouched ${pruneAge(c.age_s)}, but a git checkout or worktree is inside: git worktree remove it from its repo once its work is pushed` }),
+      (k, es) => ({ what: `${es.length} scratch folders`, where: root, why: `each untouched ${PRUNE_SCRATCH_DAYS} days or more with a git checkout or worktree inside: git worktree remove each once its work is pushed; ${pruneBiggest(es, root)}` })),
   ];
   return x.memo.deep;
 }
@@ -39699,7 +39746,7 @@ function pruneGitFindings(x, id) {
       const other = musl ? 'gnu' : 'musl';
       const hits = [];
       for (const w of [root, ...pruneDirs(path.join(root, '.worktrees'))]) for (const d of [w, ...pruneDirs(w)]) for (const sc of pruneLs(path.join(d, 'node_modules')).filter((n) => n.startsWith('@'))) for (const n of pruneLs(path.join(d, 'node_modules', sc))) if (new RegExp(`-linux-(x64|arm64)-${other}$`).test(n)) hits.push(path.join(d, 'node_modules', sc, n));
-      if (hits.length) { const sizes = x.du(hits); found.push(pruneFinding(pruneRule('binary-foreign'), { what: `${hits.length} ${other} native packages`, where: path.join(root, '.worktrees'), bytes: hits.reduce((n, h) => n + (sizes.get(h) ?? 0), 0) || null, age_s: null, project, root, files: hits.slice(0, 50), why: `native binaries for ${other} libc on a ${musl ? 'musl' : 'glibc'} machine, one copy a worktree: never loaded (a kit fix: install with --omit=optional or share one store)`, supervisor })); }
+      if (hits.length) { const sizes = x.du(hits); found.push(pruneFinding(pruneRule('binary-foreign'), { what: `${hits.length} ${other} native packages`, where: path.join(root, '.worktrees'), bytes: hits.reduce((n, h) => n + (sizes.get(h) ?? 0), 0) || null, ...pruneUnsized(hits, sizes), age_s: null, project, root, files: hits.slice(0, 50), why: `native binaries for ${other} libc on a ${musl ? 'musl' : 'glibc'} machine, one copy a worktree: never loaded (a kit fix: install with --omit=optional or share one store)`, supervisor })); }
     }
   }
   return found;
@@ -39737,7 +39784,7 @@ function pruneBuildIdleFindings(x) {
     if (!builds.length) continue;
     const sizes = x.du(builds);
     const bytes = builds.reduce((n, b) => n + (sizes.get(b) ?? 0), 0);
-    found.push(pruneFinding(pruneRule('build-idle'), { what: `${builds.length} build folder(s) in ${path.basename(w.where)}`, where: w.where, bytes: bytes || null, age_s: w.age_s ?? null, project: path.basename(w.root), root: w.root, files: builds.map((b) => path.relative(w.where, b)), why: `an idle worktree that must stay (its work is unfinished or unpushed) still holds ${builds.map((b) => path.relative(w.where, b)).join(', ')}: they rebuild from the lockfile, so they can go while it waits`, supervisor: `${path.basename(w.root)}'s supervisor` }));
+    found.push(pruneFinding(pruneRule('build-idle'), { what: `${builds.length} build folder(s) in ${path.basename(w.where)}`, where: w.where, bytes: bytes || null, ...pruneUnsized(builds, sizes), age_s: w.age_s ?? null, project: path.basename(w.root), root: w.root, files: builds.map((b) => path.relative(w.where, b)), why: `an idle worktree that must stay (its work is unfinished or unpushed) still holds ${builds.map((b) => path.relative(w.where, b)).join(', ')}: they rebuild from the lockfile, so they can go while it waits`, supervisor: `${path.basename(w.root)}'s supervisor` }));
   }
   return found;
 }
@@ -39759,9 +39806,9 @@ function pruneRunScratchFindings(x) {
     });
     const sizes = x.du(es.map((e) => e.where));
     for (const e of es) e.bytes = sizes.get(e.where) ?? null;
-    found.push(...pruneGrouped(pruneRule('run-scratch'), es, (e) => `${e.parent}\t${pruneTempPattern(path.basename(e.where))}`,
+    found.push(...pruneGrouped(pruneRule('run-scratch'), es, () => run,
       (e) => ({ what: `run/${e.name}`, where: e.where, bytes: e.bytes, age_s: e.age_s, project: path.basename(root), root, why: `a review or scratch copy untouched ${pruneAge(e.age_s)}, nothing in use in it, no live ticket in its name, no worktree inside`, supervisor: `${path.basename(root)}'s supervisor` }),
-      (k, g) => ({ what: `${g.length} run/ folders ${k.split('\t')[1]}`, where: path.join(...k.split('\t')), project: path.basename(root), root, why: `${g.length} review or scratch copies, each untouched 3 days or more, nothing in use in them, no live ticket in their names: remove them (rm -rf) when no review needs them`, supervisor: `${path.basename(root)}'s supervisor` })));
+      (k, g) => ({ what: `${g.length} run/ folders`, where: run, project: path.basename(root), root, why: `review or scratch copies, each untouched 3 days or more, nothing in use in them, no live ticket in their names: remove them when no review needs them; ${pruneBiggest(g, run)}`, supervisor: `${path.basename(root)}'s supervisor` })));
   }
   return found;
 }
@@ -39830,12 +39877,17 @@ function pruneFactFindings(x, id) {
 // every session run from it or a folder in it), and anything named for stacksbot, in any case and with
 // anything before or after it, or a repository of theirs under any name (pruneRepoKept). For a process: its folder, its program and every word of its command (a
 // server started from ~/operator on a file elsewhere, or the reverse).
-const pruneOperatorDirs = () => { const d = path.join(os.homedir(), 'operator'); return [...new Set([d, realPath(d)])]; };
+// Where home, the temp folders and ~/operator are really, read once a process: asked for every file. One
+// that moves meanwhile is no hole: pruneContain asks again whether an item's folder is where it says.
+const pruneReal = {};
+const pruneHome = () => (pruneReal.home ??= realPath(os.homedir()));
+const pruneTemps = () => (pruneReal.temps ??= tempDirs());
+const pruneOperatorDirs = () => (pruneReal.operator ??= (() => { const d = path.join(os.homedir(), 'operator'), dirs = [...new Set([d, realPath(d)])]; return [...new Set([...dirs, ...dirs.map(claudeScratchKey)].filter(Boolean))]; })());
 function pruneProtected(p) {
   if (typeof p !== 'string') return false;
   if (/stacksbot/i.test(p)) return true;
-  return pruneOperatorDirs().some((d) => {
-    for (const w of [d, claudeScratchKey(d)]) for (let i = w ? p.indexOf(w) : -1; i >= 0; i = p.indexOf(w, i + 1)) if (!/[A-Za-z0-9_.]/.test(p[i + w.length] ?? '')) return true;
+  return pruneOperatorDirs().some((w) => {
+    for (let i = p.indexOf(w); i >= 0; i = p.indexOf(w, i + 1)) if (!/[A-Za-z0-9_.]/.test(p[i + w.length] ?? '')) return true;
     return false;
   });
 }
@@ -39889,11 +39941,11 @@ const PRUNE_PLACES = {
 // kept | git: why }.
 function pruneContain(where, cls) {
   const uid = typeof process.getuid === 'function' ? process.getuid() : -1;
-  const bases = [['home', os.homedir()], ...tempDirs().map((t) => ['temp', t])];
-  for (const [kind, raw] of bases) for (const b of new Set([raw, realPath(raw)])) {
+  const bases = [['home', os.homedir(), pruneHome()], ...pruneTemps().map((t) => ['temp', t, t])];
+  for (const [kind, raw, root] of bases) for (const b of new Set([raw, root])) {
     const rel = path.relative(b, where);
     if (!within(b, where) || path.normalize(where) !== where || !(PRUNE_PLACES[cls] ?? []).some(([k, re]) => k === kind && re.test(rel))) continue;
-    const root = realPath(raw), at = path.join(root, rel);
+    const at = path.join(root, rel);
     if (pruneProtected(where) || pruneProtected(at)) return { kept: at };
     try {
       const dev = fs.statSync(root).dev;
@@ -39925,16 +39977,20 @@ function pruneSessionLive(x, where, cls) {
 }
 // May this be set aside? Its place (pruneContain), that nothing uses it, and all that is in it
 // (pruneWalk): { ok, at, dev, stamp, bytes }, or the one thing against it, { path | kept | git | mount |
-// unread | live | fresh }. Asked by the survey and again by the act, right before the move.
+// unread | live | fresh | restored }. Asked by the survey and again by the act, right before the move.
 function pruneJudge(where, cls, quietMs, x, now = Date.now()) {
   const c = pruneContain(where, cls);
   if (!c.at) return c;
   if (!x.all || !x.busy) return { unread: 'this machine\'s processes can\'t be read, so what is in use isn\'t known' };
-  if (busyIn(x.busy, [where, c.at]) || pruneLive(x, where) || pruneSessionLive(x, where, cls)) return { live: true };
+  // (x.live holds every pane's and process's folder, x.busy, too)
+  if (pruneLive(x, where) || pruneSessionLive(x, where, cls)) return { live: true };
   const w = pruneWalk(c.at, quietMs, now);
-  return w.stamp && !w.fresh ? { ok: true, ...c, stamp: w.stamp, bytes: w.bytes } : w;
+  if (!w.stamp || w.fresh) return w;
+  // put back with --restore and not written to since: whoever did wants it there
+  if (pruneRestored(c.at, w.stamp)) return { restored: true };
+  return { ok: true, ...c, stamp: w.stamp, bytes: w.bytes };
 }
-const pruneAgainst = (j) => (j.git ? 'a git checkout is in it or around it' : j.kept ? 'it or something in it is the operator\'s or stacksbot\'s' : j.mount ? 'another device is mounted in it' : j.live ? 'in use' : j.fresh ? 'written to lately' : `not judged: ${j.path ?? j.unread}`);
+const pruneAgainst = (j) => (j.git ? 'a git checkout is in it or around it' : j.kept ? 'it or something in it is the operator\'s or stacksbot\'s' : j.mount ? 'another device is mounted in it' : j.live ? 'in use' : j.fresh ? 'written to lately' : j.restored ? 'put back by hand, and not written to since' : `not judged: ${j.path ?? j.unread}`);
 // how long everything inside must have been quiet, by class (a finding's own quiet_s first)
 const PRUNE_QUIET_DAYS = { 'scratch-stale': PRUNE_SCRATCH_DAYS, 'temp-ephemeral': 1, 'browser-profile-stale': 1, 'cache-gh-logs': 3, 'cache-npx': 14, 'devteam-litter': 1, 'log-rotated': 1, 'cache-tool-old': 7 };
 const pruneQuietMs = (f) => (f.quiet_s ?? (PRUNE_QUIET_DAYS[f.class] ?? 7) * 86400) * 1000;
@@ -39950,19 +40006,21 @@ function pruneGuard(findings, x) {
       continue;
     }
     const was = f.items ?? [{ where: f.where, parent: f.parent }];
-    const keep = [], off = new Map(), unread = new Set();
+    const keep = [], off = new Map(), unread = new Set(), gits = [];
     let bytes = 0;
     for (const i of was) {
       const j = pruneJudge(i.where, f.class, pruneQuietMs(f), x, x.now);
-      if (j.ok) { keep.push(i); bytes += j.bytes; } else if (j.git) extra.push(pruneFinding(pruneRule('scratch-checkout'), { what: f.items ? `folder ${path.basename(i.where)}` : f.what, where: i.where, age_s: f.age_s, why: `otherwise ${f.class}, but it holds or is in a git checkout (${j.git}), whose commits or changes may be nowhere else: push or drop them, then remove it` }));
-      else if (!j.live && !j.fresh) { const w = j.kept ? PRUNE_KEPT : `; ${pruneAgainst(j)}`; off.set(w, [...(off.get(w) ?? []), i]); if (j.unread) unread.add(w); }
+      if (j.ok) { keep.push(i); bytes += j.bytes; } else if (j.git) gits.push({ where: i.where, age_s: f.age_s, git: j.git });
+      else if (!j.live && !j.fresh && !j.restored) { const w = j.kept ? PRUNE_KEPT : `; ${pruneAgainst(j)}`; if (off.has(w)) off.get(w).push(i); else off.set(w, [i]); if (j.unread) unread.add(w); }
     }
     const count = (k) => f.what.replace(/^\d+/, String(k));
+    const held = 'whose commits or changes may be nowhere else: push or drop them, then remove';
+    extra.push(...pruneGrouped(pruneRule('scratch-checkout'), gits, () => '', (e) => ({ what: f.items ? `folder ${path.basename(e.where)}` : f.what, where: e.where, age_s: e.age_s, why: `otherwise ${f.class}, but it holds or is in a git checkout (${e.git}), ${held} it` }), (k, es) => ({ what: `${es.length} folders`, where: f.where, why: `otherwise ${f.class}, but each holds or is in a git checkout, ${held} them; ${pruneBiggest(es, f.where)}` })));
     for (const [w, is] of off) extra.push({ ...pruneOnly(f.items ? { ...f, what: count(is.length), items: is, bytes: null } : f, w), ...(unread.has(w) ? { unmeasured: is.length } : {}) });
     if (!keep.length) { dropped.add(f); continue; }
-    f.bytes = bytes;
+    f.bytes = bytes; delete f.unsized;
     if (keep.length === was.length) continue;
-    f.why += `; ${was.length - keep.length} more left out (reported, in use, or written to lately)`;
+    f.why += `; ${was.length - keep.length} more left out (reported, in use, written to lately, or put back by hand)`;
     f.what = count(keep.length); f.items = keep;
   }
   return [...findings.filter((f) => !dropped.has(f)), ...extra];
@@ -40072,19 +40130,32 @@ function pruneAct(f, look) {
   if (f.pid !== undefined) return pruneStop(f);
   // files and folders: never deleted here, only set aside (pruneSetAside), each on its own
   const items = (f.items ?? [{ where: f.where, parent: f.parent }]).filter((i) => !(still instanceof Set) || still.has(i.where));
-  return pruneSetAside(f, items, x, look);
+  return f.items && PRUNE_BATCHED.has(f.class) ? pruneSetAsideBatch(f, items, x, look) : pruneSetAside(f, items, x, look);
 }
+const pruneEntries = (n) => `${n} ${n === 1 ? 'entry' : 'entries'}`;
+const pruneBy = (list, of) => { const m = new Map(); for (const e of list) { const k = of(e); if (m.has(k)) m.get(k).push(e); else m.set(k, [e]); } return m; };
+// is anything at p? What can't be looked at counts as there
+const pruneThere = (p) => { try { return !!fs.lstatSync(p, { throwIfNoEntry: false }); } catch (e) { return e.code !== 'ENOTDIR'; } };
 // ----- set aside: what --apply takes goes to a private folder first, and only leaves the disk 48 hours later -----
 // Each item is renamed (so nothing is copied, and nothing is lost if a check was wrong) into <folder>/<id>/item,
 // in ~/.devteam/prune-quarantine or, for what is on another filesystem, <tmp>/.devteam-prune-quarantine-<uid>,
 // both 0700 and this user's. Its line in <folder>/manifest.jsonl is on disk before the move:
-//   { id, op: 'take', from, class, bytes, reason, at, stamp }, then { id, op: 'back' | 'restored' | 'gone', at }
-// so what is there is always known: an item with its folder there and no later line is held.
+//   { id, run, op: 'take', from, class, bytes, reason, at, stamp }, then { id, op: 'back' | 'restored' | 'gone', at }
+// so what is there is always known: an item with its folder there and no later line is held. A tool cache's
+// entries (PRUNE_BATCHED: there can be 100,000) go as one batch a folder: one id, one manifest line
+// ({ …, from: the folder, count }) and one log line, the entries in <id>/item/<name> and each with its
+// stamp in <id>/list.jsonl, on disk before the first move; { id, op: 'part', count, bytes } is what is left
+// of one after a part of it went back.
 const PRUNE_HOLD_S = 48 * 3600, PRUNE_HOLD_LOW_S = 3600;
 // the caches a tool makes again by itself: the only ones a low disk lets go sooner
 const PRUNE_REBUILT = new Set(['cache-npx', 'cache-gh-logs', 'cache-tool-old']);
-const PRUNE_ID = /^\d{14}-[0-9a-f]{8}$/;
-const pruneQuarantines = () => [path.join(realPath(os.homedir()), '.devteam', 'prune-quarantine'), ...tempDirs().map((t) => path.join(t, `.devteam-prune-quarantine-${typeof process.getuid === 'function' ? process.getuid() : 0}`))];
+const PRUNE_BATCHED = new Set([...PRUNE_REBUILT, 'browser-profile-stale']);
+const PRUNE_ID = /^\d{14}-[0-9a-f]{8}$/, PRUNE_RUN_ID = /^run-\d{14}-[0-9a-f]{4}$/;
+const pruneNewId = (n) => `${nowIso().replace(/\D/g, '').slice(0, 14)}-${crypto.randomBytes(n).toString('hex')}`;
+// the run this is, in each line it writes, so --restore can put back all a run took
+let pruneRunNow = null;
+const pruneRunId = () => (pruneRunNow ??= `run-${pruneNewId(2)}`);
+const pruneQuarantines = () => [path.join(pruneHome(), '.devteam', 'prune-quarantine'), ...pruneTemps().map((t) => path.join(t, `.devteam-prune-quarantine-${typeof process.getuid === 'function' ? process.getuid() : 0}`))];
 // the folder, made if asked, when it is safe to use: a real folder at its own path, this user's, 0700
 function pruneQuarantine(dir, make = false) {
   try {
@@ -40093,35 +40164,81 @@ function pruneQuarantine(dir, make = false) {
     return st.isDirectory() && !st.isSymbolicLink() && st.uid === process.getuid() && (st.mode & 0o077) === 0 && fs.realpathSync(dir) === dir ? st : null;
   } catch { return null; }
 }
-// one manifest line, on disk when this returns; it throws when it can't be
-function pruneNote(q, line) {
-  const file = path.join(q, 'manifest.jsonl');
-  withLock(file, () => {
-    const fd = fs.openSync(file, 'a+', 0o600);
-    try {
-      // a line a crash cut short must not take this one with it
-      const size = fs.fstatSync(fd).size, last = Buffer.alloc(1);
-      if (size) fs.readSync(fd, last, 0, 1, size - 1);
-      fs.writeSync(fd, `${size && last[0] !== 10 ? '\n' : ''}${JSON.stringify(line)}\n`); fs.fsyncSync(fd);
-    } finally { fs.closeSync(fd); }
-  });
+// the manifest's lines that can be read
+const pruneManifest = (q) => (readText(path.join(q, 'manifest.jsonl')) ?? '').split('\n').flatMap((l) => { try { const o = JSON.parse(l); return isObj(o) && PRUNE_ID.test(o.id ?? '') ? [o] : []; } catch { return []; } });
+// a batch's entries by name, { bytes, stamp }, and the names put back by hand (restored)
+function pruneBatchList(q, id) {
+  const by = new Map(), restored = new Set();
+  for (const l of (readText(path.join(q, id, 'list.jsonl')) ?? '').split('\n')) {
+    let o;
+    try { o = JSON.parse(l); } catch { continue; }
+    if (typeof o?.name === 'string' && o.name && !/[/\0]/.test(o.name) && !['.', '..'].includes(o.name)) by.set(o.name, o);
+    else if (Array.isArray(o?.restored)) for (const n of o.restored) restored.add(n);
+  }
+  return { by, restored };
 }
+// What --restore put back, path by path, with the stamp it had: while it still has it, nobody wrote to it
+// since, and no run takes it again (pruneJudge). Read once, and again when a manifest changes.
+const pruneRestoredMemo = { key: null, by: new Map() };
+function pruneRestored(at, stamp) {
+  const qs = pruneQuarantines().filter((q) => pruneQuarantine(q));
+  const key = qs.map((q) => { const st = fs.statSync(path.join(q, 'manifest.jsonl'), { throwIfNoEntry: false }); return `${q} ${st?.ino} ${st?.size} ${st?.mtimeMs}`; }).join('\n');
+  if (key !== pruneRestoredMemo.key) {
+    // put back more than once, as it was each time: every stamp counts
+    const by = new Map(), put = (p, stamp) => { if (by.has(p)) by.get(p).add(stamp); else by.set(p, new Set([stamp])); };
+    for (const q of qs) {
+      const takes = new Map();
+      for (const o of pruneManifest(q)) {
+        if (o.op === 'take') takes.set(o.id, o);
+        const h = o.op === 'restored' || (o.op === 'part' && o.restored) ? takes.get(o.id) : null;
+        if (!h) continue;
+        if (!h.count) { put(h.from, h.stamp); continue; }
+        const l = pruneBatchList(q, h.id);
+        for (const n of l.restored) if (l.by.has(n)) put(path.join(h.from, n), l.by.get(n).stamp);
+      }
+    }
+    Object.assign(pruneRestoredMemo, { key, by });
+  }
+  return !!pruneRestoredMemo.by.get(at)?.has(stamp);
+}
+// one line at a file's end, on disk when this returns; it throws when it can't be
+function pruneAppend(file, line) {
+  const fd = fs.openSync(file, 'a+', 0o600);
+  try {
+    // a line a crash cut short must not take this one with it
+    const size = fs.fstatSync(fd).size, last = Buffer.alloc(1);
+    if (size) fs.readSync(fd, last, 0, 1, size - 1);
+    fs.writeSync(fd, `${size && last[0] !== 10 ? '\n' : ''}${JSON.stringify(line)}\n`); fs.fsyncSync(fd);
+  } finally { fs.closeSync(fd); }
+}
+const pruneNote = (q, line) => { const file = path.join(q, 'manifest.jsonl'); withLock(file, () => pruneAppend(file, line)); };
 // Keeps the manifest short, after a full --apply: drops the lines of items no longer held whose last line
-// is 30 days old, and the empty id folders a crash left (an hour old, so never one a run is filling now).
-// Every line of an item still there stays, and so does a line that can't be read.
+// is 30 days old, and what a crash left of an id folder (an hour old, so never one a run is filling now).
+// Every line of an item still there stays, so does a line that can't be read, and so do the lines (and a
+// batch's list) of what --restore put back while it is still where it was put, as it is left alone.
 function pruneTrim() {
   for (const q of pruneQuarantines()) {
     if (!pruneQuarantine(q)) continue;
     const file = path.join(q, 'manifest.jsonl');
-    for (const id of pruneLs(q).filter((n) => PRUNE_ID.test(n))) { const d = path.join(q, id); try { if (Date.now() - fs.lstatSync(d).mtimeMs > 3600000) fs.rmdirSync(d); } catch {} }
     try {
       withLock(file, () => {
-        const was = readText(file);
-        if (!was) return;
-        const rows = was.split('\n').filter(Boolean).map((l) => { try { const o = JSON.parse(l); return { l, id: PRUNE_ID.test(o?.id ?? '') ? o.id : null, at: Date.parse(o?.at) }; } catch { return { l, id: null }; } });
-        const last = new Map();
-        for (const r of rows) if (r.id) last.set(r.id, Math.max(last.get(r.id) ?? 0, Number.isFinite(r.at) ? r.at : Infinity));
-        const keep = rows.filter((r) => !r.id || Date.now() - last.get(r.id) < 30 * PRUNE_DAY_MS || fs.lstatSync(path.join(q, r.id), { throwIfNoEntry: false }));
+        const was = readText(file) ?? '';
+        const rows = was.split('\n').filter(Boolean).map((l) => { try { const o = JSON.parse(l); return { l, o, id: PRUNE_ID.test(o?.id ?? '') ? o.id : null, at: Date.parse(o?.at) }; } catch { return { l, id: null }; } });
+        const last = new Map(), takes = new Map(), back = new Set();
+        for (const r of rows) if (r.id) { last.set(r.id, Math.max(last.get(r.id) ?? 0, Number.isFinite(r.at) ? r.at : Infinity)); if (r.o.op === 'take') takes.set(r.id, r.o); if (r.o.op === 'restored' || r.o.restored) back.add(r.id); }
+        const old = (id) => !(Date.now() - (last.get(id) ?? 0) < 30 * PRUNE_DAY_MS);
+        const there = (id) => { const t = takes.get(id); return !t ? false : !t.count ? pruneThere(t.from) : [...pruneBatchList(q, id).restored].some((n) => pruneThere(path.join(t.from, n))); };
+        const wanted = new Map([...back].map((id) => [id, !old(id) || there(id)]));
+        for (const id of pruneLs(q).filter((n) => PRUNE_ID.test(n))) {
+          const d = path.join(q, id);
+          try {
+            if (wanted.get(id) || Date.now() - fs.lstatSync(d).mtimeMs <= 3600000) continue;
+            // an item folder with anything in it stays, and the rest with it
+            if (pruneThere(path.join(d, 'list.jsonl'))) { if (pruneThere(path.join(d, 'item'))) fs.rmdirSync(path.join(d, 'item')); fs.unlinkSync(path.join(d, 'list.jsonl')); }
+            fs.rmdirSync(d);
+          } catch {}
+        }
+        const keep = rows.filter((r) => !r.id || !old(r.id) || wanted.get(r.id) || pruneThere(path.join(q, r.id)));
         if (keep.length === rows.length) return;
         const tmp = `${file}.tmp`, fd = fs.openSync(tmp, 'w', 0o600);
         try { fs.writeSync(fd, keep.map((r) => `${r.l}\n`).join('')); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
@@ -40137,11 +40254,8 @@ function pruneHeld() {
   for (const q of pruneQuarantines()) {
     if (!pruneQuarantine(q)) continue;
     const by = new Map();
-    for (const l of (readText(path.join(q, 'manifest.jsonl')) ?? '').split('\n')) {
-      let o;
-      try { o = JSON.parse(l); } catch { continue; }
-      if (!isObj(o) || !PRUNE_ID.test(o.id ?? '')) continue;
-      if (o.op === 'take') by.set(o.id, o); else by.delete(o.id);
+    for (const o of pruneManifest(q)) {
+      if (o.op === 'take') by.set(o.id, o); else if (o.op !== 'part') by.delete(o.id); else if (by.has(o.id)) by.set(o.id, { ...by.get(o.id), count: o.count, bytes: o.bytes });
     }
     for (const o of by.values()) {
       const at = path.join(q, o.id, 'item');
@@ -40152,19 +40266,43 @@ function pruneHeld() {
   }
   return held.sort((a, b) => a.at.localeCompare(b.at));
 }
-// Puts a held item back where it was: null, or why not. Never over anything that is there now.
-function prunePutBack(h, op) {
+// Moves at back to from: null, or why not. Never over anything that is there now.
+function pruneMoveBack(at, from) {
   try {
-    if (fs.lstatSync(h.from, { throwIfNoEntry: false })) return `something is at ${h.from} now`;
-    const dir = path.dirname(h.from);
+    if (pruneThere(from)) return `something is at ${from} now`;
+    const dir = path.dirname(from);
     if (realPathMade(dir) !== dir) return `${dir} is reached through a link now`;
     fs.mkdirSync(dir, { recursive: true });
     // a file by a link, which fails where a rename would replace one made this instant
-    if (fs.lstatSync(h.path).isFile()) { fs.linkSync(h.path, h.from); fs.unlinkSync(h.path); } else fs.renameSync(h.path, h.from);
-    pruneNote(h.q, { id: h.id, op, at: nowIso() });
-    try { fs.rmdirSync(path.dirname(h.path)); } catch {}
+    if (fs.lstatSync(at).isFile()) { fs.linkSync(at, from); fs.unlinkSync(at); } else fs.renameSync(at, from);
     return null;
   } catch (e) { return e.code ?? e.message; }
+}
+// Puts a held item back where it was, or of a batch those named (all): null, or why not (a batch: why not all).
+function prunePutBack(h, op, names = null) {
+  if (h.count === undefined) {
+    const not = pruneMoveBack(h.path, h.from);
+    if (not) return not;
+    try { pruneNote(h.q, { id: h.id, op, at: nowIso() }); } catch (e) { return `it is back, but the manifest can't say so (${e.code ?? e.message})`; }
+    try { fs.rmdirSync(path.dirname(h.path)); } catch {}
+    return null;
+  }
+  const { by } = pruneBatchList(h.q, h.id), back = [], not = [];
+  for (const n of names ?? pruneLs(h.path)) { const why = by.has(n) ? pruneMoveBack(path.join(h.path, n), path.join(h.from, n)) : `${n} is not in its list`; if (why) not.push(why); else back.push(n); }
+  try {
+    if (back.length) { if (op === 'restored') pruneAppend(path.join(h.q, h.id, 'list.jsonl'), { restored: back, at: nowIso() }); pruneBatchLeft(h, by, op); }
+  } catch (e) { not.push(`the manifest can't say what is back (${e.code ?? e.message})`); }
+  return not.length ? `${not.length} of ${not.length + back.length}: ${not[0]}` : null;
+}
+// what is left of a batch after some of it went, in the manifest: the rest (part), or nothing (op)
+function pruneBatchLeft(h, by, op) {
+  const left = pruneLs(h.path);
+  pruneNote(h.q, left.length ? { id: h.id, op: 'part', ...(op === 'restored' ? { restored: true } : {}), count: left.length, bytes: left.reduce((n, m) => n + (by.get(m)?.bytes ?? 0), 0), at: nowIso() } : { id: h.id, op, at: nowIso() });
+  if (left.length) return;
+  fs.rmdirSync(h.path);
+  // its list stays while it says what was put back by hand (pruneTrim)
+  const list = path.join(h.q, h.id, 'list.jsonl');
+  if (!pruneBatchList(h.q, h.id).restored.size) { fs.unlinkSync(list); fs.rmdirSync(path.dirname(list)); }
 }
 const PRUNE_BATCH = 25;
 // Sets a finding's items aside; the words for its line, with f.aside and f.aside_bytes. Right before its
@@ -40184,7 +40322,7 @@ function pruneSetAside(f, items, x, look) {
       if (!j.ok) { left.push(pruneAgainst(j)); continue; }
       const q = pruneQuarantines().find((d) => pruneQuarantine(d, true)?.dev === j.dev);
       if (!q) { failed.push('no private folder to set it aside in on its filesystem'); continue; }
-      const h = { id: `${nowIso().replace(/\D/g, '').slice(0, 14)}-${crypto.randomBytes(4).toString('hex')}`, op: 'take', from: j.at, class: f.class, bytes: j.bytes, reason: f.why, at: nowIso(), stamp: j.stamp };
+      const h = { id: pruneNewId(4), run: pruneRunId(), op: 'take', from: j.at, class: f.class, bytes: j.bytes, reason: f.why, at: nowIso(), stamp: j.stamp };
       if (!pruneLogAct(`about to set aside ${f.class} ${j.at} (${h.id}): ${f.why}`)) { noLog = true; break; }
       try { fs.mkdirSync(path.join(q, h.id), { mode: 0o700 }); pruneNote(q, h); } catch (e) { failed.push(`the manifest can't be written (${e.code ?? e.message})`); continue; }
       pruneTestHook('BEFORE_MOVE', i.where);
@@ -40206,6 +40344,74 @@ function pruneSetAside(f, items, x, look) {
   const of = f.items ? ` ${f.aside} of ${f.items.length}` : ` (${ids[0]})`;
   return f.aside ? `set aside${of}${failed.length ? `; ${failed.length} failed: ${failed[0]}` : ''}` : failed.length ? `failed: ${failed[0]}` : `skipped: ${left[0] ?? 'not where it was'}`;
 }
+// Sets a group of a tool cache's entries aside, one batch for each folder they are in: each entry judged
+// (pruneJudge, on the look this act began with), their list with each one's stamp and the batch's manifest
+// and log line on disk, then the moves, then one look at the machine after them all: an entry that isn't
+// what was judged, or that a process is in, names or holds open, goes back. A change between the judging
+// and that look is always seen: the stamp, or the open file, says so.
+function pruneSetAsideBatch(f, items, x, look) {
+  const left = [], failed = [], ids = [];
+  f.aside = 0; f.aside_bytes = 0;
+  let now = x;
+  for (const [dir, es] of pruneBy(items, (i) => path.dirname(i.where))) {
+    const take = [];
+    let from = null, dev = null;
+    for (const i of es) {
+      pruneTestHook('BEFORE_ITEM', i.where);
+      const j = pruneJudge(i.where, f.class, pruneQuietMs(f), now);
+      if (!j.ok) { left.push(pruneAgainst(j)); continue; }
+      from ??= path.dirname(j.at); dev ??= j.dev;
+      if (path.dirname(j.at) !== from || j.dev !== dev) { left.push('its folder moved'); continue; }
+      take.push({ name: path.basename(j.at), bytes: j.bytes, stamp: j.stamp });
+    }
+    if (!take.length) continue;
+    const q = pruneQuarantines().find((d) => pruneQuarantine(d, true)?.dev === dev);
+    if (!q) { failed.push('no private folder to set it aside in on its filesystem'); continue; }
+    const id = pruneNewId(4), home = path.join(q, id), item = path.join(home, 'item'), list = path.join(home, 'list.jsonl');
+    const h = { id, run: pruneRunId(), op: 'take', from, class: f.class, count: take.length, bytes: take.reduce((n, e) => n + e.bytes, 0), reason: f.why, at: nowIso() };
+    try {
+      fs.mkdirSync(home, { mode: 0o700 }); fs.mkdirSync(item, { mode: 0o700 });
+      const fd = fs.openSync(list, 'wx', 0o600);
+      try { fs.writeSync(fd, take.map((e) => `${JSON.stringify(e)}\n`).join('')); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    } catch (e) { failed.push(`its list can't be written (${e.code ?? e.message})`); continue; }
+    if (!pruneLogAct(`about to set aside ${f.class} ${h.count} entries of ${from} (${id}), each named in ${list}: ${f.why}`)) return PRUNE_NO_LOG;
+    try { pruneNote(q, h); } catch (e) { failed.push(`the manifest can't be written (${e.code ?? e.message})`); continue; }
+    const moved = [];
+    for (const e of take) {
+      const src = path.join(from, e.name), to = path.join(item, e.name);
+      pruneTestHook('BEFORE_MOVE', src);
+      try { fs.renameSync(src, to); moved.push(e); } catch (er) { failed.push(er.code ?? er.message); continue; }
+      pruneTestHook('AFTER_MOVE', to);
+    }
+    now = look();
+    const back = [];
+    for (const e of moved) {
+      const p = path.join(item, e.name);
+      const why = !now.all || pruneLive(now, p) || pruneHasUnder(now.live, path.join(from, e.name)) ? 'in use as it moved' : pruneWalk(p, 0).stamp !== e.stamp ? 'it changed as it moved' : null;
+      if (why) { back.push(e.name); left.push(`${why}, so it was put back`); continue; }
+      f.aside++; f.aside_bytes += e.bytes;
+    }
+    const held = { ...h, q, path: item };
+    if (back.length) { const not = prunePutBack(held, 'back', back); pruneLogAct(`${not ? `kept some set aside (${not})` : 'put back'} ${back.slice(0, 20).map((n) => path.join(from, n)).join(', ')}${back.length > 20 ? ` and ${back.length - 20} more` : ''} (${id}): in use, or changed as it moved`); }
+    else if (moved.length < take.length) { try { pruneBatchLeft(held, new Map(take.map((e) => [e.name, e])), 'back'); } catch (e) { failed.push(e.code ?? e.message); } }
+    if (moved.length > back.length) ids.push(id);
+  }
+  return f.aside ? `set aside ${f.aside} of ${f.items.length} (${ids.join(', ')})${failed.length ? `; ${failed.length} failed: ${failed[0]}` : ''}` : failed.length ? `failed: ${failed[0]}` : `skipped: ${left[0] ?? 'not where it was'}`;
+}
+// A batch held its 48 hours: { removed, bytes, kept }, its entries one by one as pruneSweep's items
+function pruneSweepBatch(h, x) {
+  const r = { removed: 0, bytes: 0, kept: 0 }, { by } = pruneBatchList(h.q, h.id);
+  const used = !x.all || pruneLive(x, h.path);
+  if (!pruneLogAct(`about to remove ${h.class} ${pruneEntries(pruneLs(h.path).length)} of ${h.from} (${h.id}), set aside ${h.at}`)) return { ...r, kept: 1 };
+  for (const n of pruneLs(h.path)) {
+    const p = path.join(h.path, n), e = by.get(n);
+    if (!e || (used && (!x.all || pruneLive(x, p))) || pruneWalk(p, 0).stamp !== e.stamp) { r.kept++; continue; }
+    try { if (fs.lstatSync(p).isDirectory()) fs.rmSync(p, { recursive: true, force: true }); else fs.unlinkSync(p); r.removed++; r.bytes += e.bytes; } catch { r.kept++; }
+  }
+  try { pruneBatchLeft(h, by, 'gone'); } catch (e) { pruneLogAct(`the manifest can't say what is left of ${h.id} (${e.code ?? e.message})`); }
+  if (r.kept) pruneLogAct(`kept ${r.kept} of ${h.from} set aside (${h.id}): in use, or changed since`);
+  return r;
+}
 // Removes what has been held its 48 hours: { removed, bytes, kept }. Each as it was when it was set aside
 // (the same stamp, so no checkout and nothing written since), in use by nobody, logged before it goes;
 // none while a project is moving.
@@ -40217,6 +40423,7 @@ function pruneSweep(look) {
   if (pruneMoving(x.roots)) return { ...r, kept: due.length };
   for (const h of due) {
     if (Date.now() - at >= 2000) { x = look(); at = Date.now(); }
+    if (h.count !== undefined) { const b = pruneSweepBatch(h, x); for (const k of Object.keys(b)) r[k] += b[k]; continue; }
     const why = !x.all || pruneLive(x, h.path) ? 'in use' : pruneWalk(h.path, 0).stamp !== h.stamp ? 'it changed since it was set aside' : null;
     if (why) { r.kept++; pruneLogAct(`kept set aside ${h.from} (${h.id}): ${why}`); continue; }
     if (!pruneLogAct(`about to remove ${h.class} ${h.from} (${h.id}), set aside ${h.at}`)) return r;
@@ -40224,45 +40431,78 @@ function pruneSweep(look) {
   }
   return r;
 }
-// machine prune --restore <id>: puts one back; with no id, lists what is held.
-function pruneRestore(id) {
+// machine prune --restore: with nothing more, lists what is held, run by run; with an id, the path it had,
+// or a run, puts back that one, what came from there (or one entry of a batch), or all the run took.
+// What is put back is left alone from then on, until it is written to (pruneRestored).
+const PRUNE_LIST_MAX = 10;
+function pruneRestore(what) {
   const held = pruneHeld();
-  if (id === null) {
+  if (what === null) {
     if (flags.json) return json(held.map(({ q, path: p, stamp, op, ...h }) => h));
-    for (const h of held) out(`${h.id} ${h.class.padEnd(22)} ${pruneSize(h).padStart(8)}  ${pruneShort(h.from)}  (set aside ${h.at.slice(0, 16)}Z, goes after ${h.due.slice(0, 16)}Z)`);
-    return out(held.length ? `${plural(held.length, 'item')} set aside: machine prune --restore <id> puts one back` : 'nothing is set aside');
+    for (const [run, hs] of pruneBy(held, (h) => h.run ?? '?')) {
+      out(`${run}  ${plural(hs.length, 'item')}, ${pruneSize({ bytes: hs.reduce((n, h) => n + h.bytes, 0) })}, set aside ${hs[0].at.slice(0, 16)}Z`);
+      for (const [k, es] of pruneBy(hs, (h) => `${h.class} in ${path.dirname(h.from)}`)) {
+        for (const h of es.slice(0, PRUNE_LIST_MAX)) out(`  ${h.id} ${h.class.padEnd(22)} ${pruneSize(h).padStart(8)}  ${h.count === undefined ? '' : `${pruneEntries(h.count)} of `}${pruneShort(h.from)}  (goes after ${h.due.slice(0, 16)}Z)`);
+        if (es.length > PRUNE_LIST_MAX) out(`  … and ${es.length - PRUNE_LIST_MAX} more ${pruneShort(k)} (--json lists every one)`);
+      }
+    }
+    return out(held.length ? `${plural(held.length, 'item')} set aside: machine prune --restore <id | the path it had | run> puts it back` : 'nothing is set aside');
   }
-  const h = held.find((y) => y.id === id);
-  if (!h) die(`machine prune --restore: nothing set aside has the id ${pruneShort(id)} (machine prune --restore lists them)`);
-  if (!pruneLogAct(`about to restore ${h.from} (${h.id})`)) die('machine prune --restore: the log can\'t be written');
-  const not = prunePutBack(h, 'restored');
-  if (not) die(`machine prune --restore: ${h.id} not put back: ${not}; it is still at ${h.path}`);
-  out(`put back ${h.from}`);
+  let picks;
+  if (PRUNE_ID.test(what)) picks = held.filter((h) => h.id === what).map((h) => [h]);
+  else if (PRUNE_RUN_ID.test(what)) picks = held.filter((h) => h.run === what).map((h) => [h]);
+  else {
+    const p = path.resolve(what), at = path.join(realPathMade(path.dirname(p)), path.basename(p));
+    // a cache's folder: all of it that is held; else the newest with that path, alone or in a batch
+    const all = held.filter((h) => (h.count === undefined ? PRUNE_REBUILT.has(h.class) && path.dirname(h.from) === at : h.from === at)), one = held.filter((h) => (h.count === undefined ? h.from === at : h.from === path.dirname(at) && pruneThere(path.join(h.path, path.basename(at))))).at(-1);
+    picks = all.length ? all.reverse().map((h) => [h]) : one ? [one.count === undefined ? [one] : [one, [path.basename(at)]]] : [];
+  }
+  if (!picks.length) die(`machine prune --restore: nothing set aside has the id, path or run ${pruneShort(what)} (machine prune --restore lists them)`);
+  const not = [];
+  for (const [h, names] of picks) {
+    const from = names ? path.join(h.from, names[0]) : h.from, n = names || h.count === undefined ? '' : `${pruneEntries(h.count)} of `;
+    if (!pruneLogAct(`about to restore ${n}${from} (${h.id})`)) die('machine prune --restore: the log can\'t be written');
+    const why = prunePutBack(h, 'restored', names ?? null);
+    if (why) { not.push(`${h.id} not put back: ${why}; it is still at ${h.path}`); pruneLogAct(`not restored ${from} (${h.id}): ${why}`); } else if (picks.length <= 20) out(`put back ${n}${from}`);
+  }
+  if (picks.length > 20) out(`put back ${picks.length - not.length} of ${picks.length}`);
+  if (not.length) die(`machine prune --restore: ${not.slice(0, 5).join('; ')}${not.length > 5 ? `; and ${not.length - 5} more` : ''}`);
+}
+// REPORT findings of one class whose processes share a living parent, as one line: the parent is what to look at
+function pruneByParent(findings, x) {
+  const by = pruneBy(findings, (f) => (f.safe || f.pid === undefined || !f.ppid ? f : `${f.class} ${f.ppid}`));
+  return [...by.values()].map((fs2) => {
+    if (fs2.length === 1) return fs2[0];
+    const [f] = fs2, par = x.all?.get(f.ppid), names = [...new Set(fs2.map((g) => g.what.replace(/ \(pid \d+\).*$/, '')))];
+    return { ...f, what: `${fs2.length} ${names.slice(0, 3).join(', ')} under ${par?.comm ?? '?'} (pid ${f.ppid})`, pids: fs2.map((g) => g.pid), rss: fs2.reduce((n, g) => n + (g.rss ?? 0), 0), cores: fs2.reduce((n, g) => n + (g.cores ?? 0), 0), age_s: Math.max(...fs2.map((g) => g.age_s ?? 0)), why: `pids ${fs2.slice(0, 10).map((g) => g.pid).join(', ')}${fs2.length > 10 ? ' …' : ''}, all started by it; the first: ${f.why}` };
+  });
 }
 // The survey, and with apply the acts: { v, at, apply, box, quick, findings, totals }.
 //   quick   the process classes and the agents alone: no CPU sample, no git, and no du (sizes from the cache)
 //   deep    the daily run, detached: du has no time budget, so every SAFE finding has its size
+// the groups whose lines are of files, so one with no size (or a lower bound) is counted for the total's note
+const PRUNE_DISK_GROUPS = new Set(['a', 'b', 'e']);
 const PRUNE_QUICK_CLASSES = ['kit-test-leak', 'process-orphan', 'tool-orphan', 'process-scratch-live', 'process-gone-folder', 'agent-orphan', 'agent-unattended', 'agent-long', 'agent-idle', 'subagent-unattended', 'transcript-unowned', 'pane-unknown', 'spring-orphan', 'spring-idle', 'follower-orphan', 'tmux-leak', 'port-orphan', 'port-stray', 'zombie-old', 'test-long', 'pane-gone-folder', 'sensor-stale', 'watchman-root', 'watchman-repo', 'kit-poll', 'daemon-duplicate'];
 function pruneRun({ apply = false, only = null, quick = false, deep = false } = {}) {
   if (deep) pruneDuBudget.left = Infinity;
   // reading folders whole (pruneWalk) has the same budget of time as du; what it doesn't reach is reported
   pruneWalkBudget.until = deep ? Infinity : Date.now() + pruneK('WALK_MS', PRUNE_DU_BUDGET_MS);
-  const x = pruneContext({ quick });
   const ids = only ?? (quick ? PRUNE_QUICK_CLASSES : null);
+  const x = pruneContext({ quick, deep, asked: ids });
   const rules = PRUNE_RULES.filter((r) => !ids || ids.includes(r.id));
-  const findings = pruneGuard(rules.flatMap((r) => { try { return r.match(x); } catch (e) { return [pruneFinding({ id: 'unknown', group: 'f' }, { what: `rule ${r.id}`, where: '-', age_s: null, why: `the rule failed: ${pruneShort(firstLine(e.message))}` })]; } }), x);
+  const findings = pruneByParent(pruneGuard(rules.flatMap((r) => { try { return r.match(x); } catch (e) { return [pruneFinding({ id: 'unknown', group: 'f' }, { what: `rule ${r.id}`, where: '-', age_s: null, why: `the rule failed: ${pruneShort(firstLine(e.message))}` })]; } }), x), x);
   // every SAFE file finding and every worktree gets its size (du, or the cache), before anything is removed
   const unsized = findings.filter((f) => (f.safe || f.class.startsWith('worktree-')) && f.pid === undefined && !Number.isFinite(f.bytes));
   const of = (f) => (f.items ? f.items.map((i) => i.where) : [f.where]);
   const sizes = x.du(unsized.flatMap(of));
-  for (const f of unsized) { const got = of(f).map((q) => sizes.get(q)).filter(Number.isFinite); f.bytes = got.length ? got.reduce((n, b) => n + b, 0) : null; }
+  for (const f of unsized) { const got = of(f).map((q) => sizes.get(q)).filter(Number.isFinite); f.bytes = got.length ? got.reduce((n, b) => n + b, 0) : null; Object.assign(f, pruneUnsized(of(f), sizes)); }
   // a report writes nothing, not even its sizes
   if (!quick && (apply || deep)) pruneSizesSave(x.sizes);
   let swept = { removed: 0, bytes: 0, kept: 0 };
   if (apply) {
     pruneWalkBudget.until = Infinity;
     for (const f of findings.filter((y) => y.safe)) {
-      f.done = pruneAct(f, () => pruneContext({ fresh: true }));
+      f.done = pruneAct(f, () => pruneContext({ fresh: true, asked: [f.class] }));
       pruneLogAct(`${f.done} ${f.class} ${f.what} at ${f.where}: ${f.why}`);
     }
     // what has been set aside long enough goes now (a full run only)
@@ -40282,7 +40522,7 @@ function pruneRun({ apply = false, only = null, quick = false, deep = false } = 
     findings: findings.length, safe: safe.length, report: findings.length - safe.length,
     reclaimable_bytes: Math.max(0, held - aside), reclaimable_processes: safe.filter((f) => f.pid !== undefined && !gone(f)).length,
     set_aside: safe.reduce((n, f) => n + (f.aside ?? 0), 0), set_aside_bytes: aside, quarantined: inHold?.length ?? null, quarantined_bytes: inHold?.reduce((n, h) => n + (Number.isFinite(h.bytes) ? h.bytes : 0), 0) ?? null,
-    freed_bytes: swept.bytes, removed: swept.removed, unmeasured: findings.reduce((n, f) => n + (f.unmeasured ?? 0), 0), stopped: findings.filter((f) => /^stopped/.test(f.done ?? '')).length, failed: findings.filter((f) => /^(failed|not stopped)/.test(f.done ?? '')).length,
+    freed_bytes: swept.bytes, removed: swept.removed, unmeasured: findings.reduce((n, f) => n + (f.unmeasured ?? 0), 0), unsized_lines: findings.filter((f) => f.pid === undefined && PRUNE_DISK_GROUPS.has(f.group) && f.class !== 'worktree-unread' && (!Number.isFinite(f.bytes) || f.unsized)).length, stopped: findings.filter((f) => /^stopped/.test(f.done ?? '')).length, failed: findings.filter((f) => /^(failed|not stopped)/.test(f.done ?? '')).length,
   };
   return { v: 1, at: nowIso(), apply, box: onBox(), quick, unattended_minutes: x.budgetMin, findings, totals, quarantine: (inHold ?? []).map(({ id, class: c, from, bytes, at, due }) => ({ id, class: c, from, bytes, at, due })), track: x.track };
 }
@@ -40340,8 +40580,8 @@ function machinePrune() {
   if (flags.json) return json({ ...r, ...(quick ? { last_full: deep } : {}), classes: PRUNE_RULES.map(({ id, group, safe, rule, does }) => ({ id, group, safe, rule, does: does ?? null })) });
   for (const f of r.findings) out(pruneLine(f));
   const t = r.totals;
-  out(`prune${quick ? ' (quick: processes and agents)' : ''}: ${plural(t.findings, 'finding')}; reclaimable ${pruneGb(t.reclaimable_bytes)}${t.unmeasured ? ` (sizes not measured for ${t.unmeasured} more, not read whole in time: the daily run reads them all)` : ''} and ${pruneProcesses(t.reclaimable_processes)} (SAFE); ${t.report} to report${apply ? `; set aside ${t.set_aside} (${pruneGb(t.set_aside_bytes)}), stopped ${t.stopped}, failed ${t.failed}; freed ${pruneGb(t.freed_bytes)} (${t.removed} set aside earlier) (logged in ${pruneLogFile()})` : '; nothing was changed (--apply acts on the SAFE ones)'}`);
-  if (t.quarantined) out(`set aside, not yet freed: ${pruneGb(t.quarantined_bytes)} in ${plural(t.quarantined, 'item')}, each removed 48 hours after it went (machine prune --restore lists them, --restore <id> puts one back)`);
+  out(`prune${quick ? ' (quick: processes and agents)' : ''}: ${plural(t.findings, 'finding')}; reclaimable ${pruneGb(t.reclaimable_bytes)}${t.unmeasured ? ` (${t.unmeasured} more that may go weren't read whole in time: the daily run reads them)` : ''} and ${pruneProcesses(t.reclaimable_processes)} (SAFE); ${t.report} to report${t.unsized_lines ? ` (${plural(t.unsized_lines, 'line')} of files with no size yet, or only a part of it, "at least")` : ''}${apply ? `; set aside ${t.set_aside} (${pruneGb(t.set_aside_bytes)}), stopped ${t.stopped}, failed ${t.failed}; freed ${pruneGb(t.freed_bytes)} (${t.removed} set aside earlier) (logged in ${pruneLogFile()})` : '; nothing was changed (--apply acts on the SAFE ones)'}`);
+  if (t.quarantined) out(`set aside, not yet freed: ${pruneGb(t.quarantined_bytes)} in ${plural(t.quarantined, 'item')}, each removed 48 hours after it went (machine prune --restore lists them, --restore <id | path | run> puts them back)`);
   if (quick) out(deep ? `the last full run (${deep.at.slice(0, 16)}Z): ${pruneGb(deep.reclaimable_bytes ?? 0)} and ${pruneProcesses(deep.reclaimable_processes ?? 0)} reclaimable` : 'no full run yet on this machine: the daily one sizes the disk (machine prune runs it now)');
 }
 // Upkeep's prune duty: once a day per machine, from whichever project's tick comes first, never
@@ -65504,7 +65744,7 @@ const HELP_SETUP = `Setup and roles
   supervisor-session                 the id of the supervisor's Claude Code conversation (claude --resume <id>); nothing if there's none, or another harness
   recover --nudge [--restart]   the operator, for a supervisor running but quiet (supervisor-quiet): types the watchdog's line into its idle pane once, whatever its looks; --restart relaunches it on its own conversation instead, as accounts-tick does after a usage limit
   recover [--dry-run] [--force] [--here] | recover --machine [--dry-run] [--force] [--in <dir>…] [--was-up <list>] [--session s] [--only <repo>]   after a restart (a dead laptop, a redeploy): bring back this repo's supervisor, or every repo's on this machine, if it was up and its fleet isn't held, on its exact conversation where the harness can (Claude Code); --force also starts one the owner stopped or whose fleet is held; --here runs it in this terminal; safe to run twice. --in adds every adopted repo in a folder; --was-up names a list of roots that were up (a box's), used up as they come back; --session puts each in that tmux session as sup-<repo>
-  machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane> | machine memory [--since 24h] [--per-ticket] [--json] | machine health [--json] | machine prune [--quick] [--apply] [--json] [--only <class>[,<class>…]] | machine prune --restore [<id>]   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone); the machine's memory by process from the hub's readings: in use now, the window's peak and what held it, and with --per-ticket the GB per active session at the day's load as the last line; the machine's live health from the hub, one line a section (room, cpu, memory, disk, io, claude, forecast, pool, box), or the hub's answer with --json; what the machine holds that nothing needs (finished worktrees, processes and claude agents left by ended sessions, agents nobody is waiting on with their tokens since a parent last spoke, stale scratch and temp files, rotated logs, big caches, deleted files still held open), one line a finding, SAFE or REPORT, read-only: --quick the processes and agents alone, in seconds; --apply acts on the SAFE ones only (processes by SIGTERM then SIGKILL, files nothing uses and nobody wrote to lately, set aside for 48 hours before they go, so --restore <id> puts one back; never one holding a git checkout, never a worktree), each looked at again right before, none while a project moves machines, and logs each act in ~/.devteam/prune-<port>.log, never from a worker, planner, responder or thread session; stacksbot's and ~/operator's are only reported; watchman is read from its state file, never started; Upkeep runs it daily and its SAFE process classes every 10 minutes. tell and alert are the operator's or the owner's
+  machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane> | machine memory [--since 24h] [--per-ticket] [--json] | machine health [--json] | machine prune [--quick] [--apply] [--json] [--only <class>[,<class>…]] | machine prune --restore [<id>|<path>|<run>]   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone); the machine's memory by process from the hub's readings: in use now, the window's peak and what held it, and with --per-ticket the GB per active session at the day's load as the last line; the machine's live health from the hub, one line a section (room, cpu, memory, disk, io, claude, forecast, pool, box), or the hub's answer with --json; what the machine holds that nothing needs (finished worktrees, processes and claude agents left by ended sessions, agents nobody is waiting on with their tokens since a parent last spoke, stale scratch and temp files, rotated logs, big caches, deleted files still held open), one line a finding, SAFE or REPORT, read-only: --quick the processes and agents alone, in seconds; --apply acts on the SAFE ones only (processes by SIGTERM then SIGKILL, files nothing uses and nobody wrote to lately, set aside for 48 hours before they go, so --restore <id> puts one back; never one holding a git checkout, never a worktree), each looked at again right before, none while a project moves machines, and logs each act in ~/.devteam/prune-<port>.log, never from a worker, planner, responder or thread session; stacksbot's and ~/operator's are only reported; watchman is read from its state file, never started; Upkeep runs it daily and its SAFE process classes every 10 minutes. tell and alert are the operator's or the owner's
   operator-thread new "<words>" [--title t] [--subject json] | say <ot-id> "<words>" | close <ot-id> | reopen <ot-id> ["<words>"] | start | reply <ot-id> "<words>" | list [--open | --waiting] [--json] | show <ot-id> | status   the owner's threads with the machine's operator, as the hub's Overview keeps them (beside the operator, in no repo): new, say, close, reopen and start are the owner's (start brings up a laptop's operator, once, in tmux session devteam-home); reply is the operator's; each owner turn is typed into the operator's pane as one line
   worker <ticket-id> [--resume [--if-gone]] [--force] | worker <ticket-id> --for auto-start --why w | worker <ticket-id> --remove [--force] | worker <ticket-id> --end [--reason r] | planner <feature> --end [--reason r] | planner <feature> [--goal <g-id>] [--resume] [--force] [--id-block <n>]   supervisor: a worktree, a tmux window and an agent for a ticket or a feature plan (a new planner names its goal and reserves n ticket numbers, default 20); refused while its goal is parked or let go, or draining for a session that hasn't run, or (a resume of one that ran aside) while the machine's memory is at its machine_memory_ceiling, unless --force (logged); --resume where no session exists starts fresh with the handoff note; worker --remove, once the ticket is merged and its worker logged phase done (--force before that), removes its worktree through the repo it belongs to and prunes that repo's worktree list (the branch stays), and ends the session as --end does; --end ends a session and keeps its worktree: it writes one worker-slots act "ended worker <id>[: r]" (refs the ticket; a planner's "ended planner plan-<feature>[: r]", refs plan/<feature>), then closes that session's window; refused for a session never launched, or with commits not on origin unless --reason says why; nothing for one already ended; accounts-tick won't relaunch an ended session until it is started again; --for auto-start is the kit's own start of a ready ticket (auto-start-tick, under auto_start_ready): refused unless every auto-start rule holds as read then, and its act carries for auto-start and --why
 ${RESPONDER_HELP}

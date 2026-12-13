@@ -59,7 +59,7 @@ test('a file class takes nothing that holds a git checkout, or anything written 
       const g = r.findings.find((f) => f.items);
       assert.deepEqual(g.items.map((i) => i.where), group.filter((_, i) => i !== 2 && i !== 4));
       assert.match(g.what, /^6 temp entries/);
-      if (apply) assert.equal(g.done, 'set aside 6 of 6');
+      if (apply) assert.match(g.done, /^set aside 6 of 6( \(\d{14}-[0-9a-f]{8}\))?$/);
     }
     for (const [, p] of plain) assert.ok(!fs.existsSync(p), `${p} set aside`);
     for (const [, p] of [...fresh, ...held]) assert.ok(fs.existsSync(path.join(p)), `${p} kept`);
@@ -185,7 +185,7 @@ test("the operator's and stacksbot's are reported, never acted on: their files, 
     const other2 = path.join(base, 'plain-name'); write(path.join(other2, '.git', 'HEAD'), 'x'); write(path.join(other2, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/acme/stacksbot\n');
     kept.push(left(path.join(other2, 'src'), [...IDLE, gone]), left(el, [...IDLE, gone, `--db=${path.join(other2, 'data.db')}`]));
     // and one whose own words say nothing, but whose child works in that clone
-    kept.push(F.leak(run, { cwd: el, prog: 'sh', args: ['-c', `cd "${other2}" && ${process.execPath} ${IDLE_SH}; true`, gone] }));
+    kept.push(F.leak(run, { cwd: el, prog: 'sh', args: ['-c', `(cd "${other2}" && ${process.execPath} ${IDLE_SH}; true); true`, gone] }));
     const plain = left(el, [...IDLE, gone]);
     pause(500);
     const r = F.prune(['--apply', '--quick']);
