@@ -673,8 +673,8 @@ const homeAt = (() => {
     const proj = root && path.join(root, 'docs', 'devteam', 'project');
     // the machine's commands look after every project from anywhere, a folder that is no project included
     const machineWide = ['machine', 'operator-thread', 'hub'].includes(command) || (command === 'recover' && flags.machine) || (command === 'box-pins' && positional[0] === 'installed');
-    // a person's sign-in verbs run from any folder too: they are not the box image's, so not in IMAGE_RUNS
-    const anywhere = ['login', 'logout'].includes(command) || (command === 'whoami' && flags.hub !== undefined);
+    // a person's sign-in verbs, and the hub's failed owner actions (failures --hub), run from any folder too: not IMAGE_RUNS
+    const anywhere = ['login', 'logout'].includes(command) || (command === 'whoami' && flags.hub !== undefined) || (command === 'failures' && flags.hub !== undefined);
     if (proj && command && !machineWide && !anywhere && !['help', '--help', 'init'].includes(command) && !process.env.DEVTEAM_PROJECT && !flagStr('project') && !fs.existsSync(path.join(proj, 'settings.md')) && !(KIT_VIEWS.includes(command) && kitsOwnRepoAt(root))) die(`no ${path.relative(root, proj).split(path.sep).join('/')}/settings.md here (${root}): run init to adopt devteam in this repo, or run home's kit with DEVTEAM_HOME=<home>`);
     return { common, proj: null };
   }
@@ -721,7 +721,7 @@ if (process.env.DEVTEAM_RUN && command && !['help', '--help', 'machine', 'operat
 // What run/ holds that the kit made and rebuilds (or that is this machine's alone by nature);
 // anything else in it was put there by hand and doesn't move. A writer names its file through
 // runPath where it defines the path, so the list can't fall behind the files.
-const RUN_KNOWN = new Set(['session-account', 'log', 'prompts', 'questions', 'sent', 'cache', 'agent', 'pr', 'supervisor-pane', 'supervisor-pane-role', 'wait-since', 'owner-cursor.json', 'tmux-session', 'dashboard-port', 'dashboard.log', 'supervisor-prompt.txt', 'previews', 'held', 'held-locks', 'browser', 'canvas', 'canvas-token', '.DS_Store']);
+const RUN_KNOWN = new Set(['session-account', 'log', 'prompts', 'questions', 'sent', 'cache', 'agent', 'pr', 'supervisor-pane', 'supervisor-pane-role', 'wait-since', 'owner-cursor.json', 'tmux-session', 'dashboard-port', 'dashboard.log', 'supervisor-prompt.txt', 'previews', 'held', 'held-locks', 'browser', 'canvas', 'canvas-token', 'action-failures.jsonl', 'action-failures.jsonl.1', '.DS_Store']);
 const runPath = (name) => { RUN_KNOWN.add(name); return path.join(runDir, name); };
 // Where this machine's checkouts of repo links are, when not where settings say.
 const LINKS_LOCAL = runPath('links.local.json');
@@ -926,6 +926,8 @@ const SETTINGS_DEFAULTS = {
   alpha: true,
   retro_every_days: 7,
   research_every_days: 7,
+  agent_unattended_minutes: null, // machine prune: how long an agent in no pane may run (null: 120)
+  prune_off_box: null, // machine prune: act on a laptop too, once every project there says so
   slow_gate_minutes: 10,
   // Every gate the kit runs goes at low priority and starts fewer processes (gentlePlan): niceness
   // added (0 to 19; 0 is normal priority), the IO class ("low", "idle" or "off"), and how many
@@ -1061,6 +1063,8 @@ const SETTINGS_WORDS = Object.freeze({
   telemetry_kinds: ['Attention', 'Kinds kept out of attention', 'observation kinds the supervisor counts as housekeeping rather than signals', 'count'],
   retro_every_days: ['Rhythm', 'Retro every', 'days between retrospectives', 'value'],
   research_every_days: ['Rhythm', 'Research every', 'days between research spikes on new tools and practice', 'value'],
+  agent_unattended_minutes: ['Rhythm', 'An unattended agent is reported after', 'minutes a claude agent in no pane may run before the daily prune reports it to you (unset: 120)', 'value'],
+  prune_off_box: ['Rhythm', 'Prune off a box', 'whether the daily prune acts on a laptop too, once every project on it says so (unset: it only reports there)', 'value'],
   project: ['Project and links', 'Project name', "this project's name on the hub and in its public links", 'value'],
   components: ['Project and links', 'Components', 'the parts of the work, each with its own lines of files', 'names'],
   links: ['Project and links', 'Linked repos and resources', 'the repos and resources this project works in or reads', 'names'],
@@ -1071,6 +1075,8 @@ const settingName = (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9.
 const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.length <= 100 && !UNSAFE_TEXT.test(s));
 const SETTING_SHAPES = Object.freeze({
   ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'auto_start_max_load', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'chore_max_lines', 'chore_idle_days', 'chore_idle_open', 'untracked_after_hours', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
+  agent_unattended_minutes: (v) => v === null || (Number.isInteger(v) && v >= 1 && v <= 10080),
+  prune_off_box: (v) => v === null || typeof v === 'boolean',
   background_work_max_hours: (v) => Number.isFinite(v) && v >= 0,
   answer_carry_since: (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().startsWith(v),
   review_build_ionice: (v) => ['low', 'idle', 'off'].includes(v),
@@ -2269,7 +2275,7 @@ function schemaErrors(schema, value, where) {
     if (!want.includes(got) && !(got === 'integer' && want.includes('number'))) errs.push(`${where} must be ${want.join(' or ')}`);
   }
   if (typeof value === 'string') {
-    if (schema.pattern && !new RegExp(schema.pattern).test(value)) errs.push(`${where} "${value.slice(0, 40)}" does not match ${schema.pattern}`);
+    if (schema.pattern && !new RegExp(schema.pattern).test(value)) errs.push(`${where} ${JSON.stringify(value.slice(0, 40))} does not match ${schema.pattern}`);
     if (schema.minLength !== undefined && value.length < schema.minLength) errs.push(`${where} must be at least ${schema.minLength} characters`);
     if (schema.maxLength !== undefined && value.length > schema.maxLength) errs.push(`${where} must be at most ${schema.maxLength} characters`);
   }
@@ -12780,13 +12786,13 @@ function draftWords(base, head, rel, wordsOf) {
 }
 // The repo's visibility as GitHub says, for the names hold: origin's repo by name (never gh's own
 // default), PUBLIC public, PRIVATE or INTERNAL private, anything else (no owner/repo for origin, gh
-// missing, logged out, offline, or past its timeout: 15 s, DEVTEAM_GH_TIMEOUT_MS for tests) unknown,
+// missing, logged out, offline, or past its 15 s, DEVTEAM_GH_TIMEOUT_MS under DEVTEAM_TEST) unknown,
 // which holds like public. Each answer is recorded, whole, in run/repo-visibility.json for metrics
 // (lastRepoVisibility), which makes no network call.
 const REPO_VISIBILITY = runPath('repo-visibility.json');
 function repoVisibility() {
   const spec = ghSpec(git(['config', '--get', 'remote.origin.url']));
-  const said = spec ? repo('home').gh(['repo', 'view', spec, '--json', 'visibility', '--jq', '.visibility'], { cwd: mainRoot, timeout: Number(process.env.DEVTEAM_GH_TIMEOUT_MS) || 15000, killSignal: 'SIGKILL' }) : null;
+  const said = spec ? repo('home').gh(['repo', 'view', spec, '--json', 'visibility', '--jq', '.visibility'], { cwd: mainRoot, timeout: (process.env.DEVTEAM_TEST && Number(process.env.DEVTEAM_GH_TIMEOUT_MS)) || 15000, killSignal: 'SIGKILL' }) : null;
   const visibility = said === 'PUBLIC' ? 'public' : said === 'PRIVATE' || said === 'INTERNAL' ? 'private' : 'unknown';
   try { writeJson(REPO_VISIBILITY, { visibility, at: new Date().toISOString() }); } catch {}
   return visibility;
@@ -14947,8 +14953,8 @@ function pickedLabel(v, choice, flag = 'answer --choice') {
   const exact = v.labels.find((l) => l === choice) ?? v.labels.find((l) => l.trim() === c);
   if (exact !== undefined) return exact;
   const near = v.labels.filter((l) => l.trim().toLowerCase() === c.toLowerCase());
-  if (near.length > 1) die(`${flag} "${choice}" could be any of ${near.map((l) => `"${l}"`).join(', ')}, ${v.id}'s choices that differ only by case: spell it exactly`);
-  if (!near.length) die(`${flag} "${choice}" is not one of ${v.id}'s choices (${v.labels.join(', ') || 'it has none'})`);
+  if (near.length > 1) die(`${flag} ${JSON.stringify(String(choice))} could be any of ${near.map((l) => `"${l}"`).join(', ')}, ${v.id}'s choices that differ only by case: spell it exactly`);
+  if (!near.length) die(`${flag} ${JSON.stringify(String(choice))} is not one of ${v.id}'s choices (${v.labels.join(', ') || 'it has none'})`);
   return near[0];
 }
 // The options other than the recommendation (case per detailCase)
@@ -15198,7 +15204,7 @@ function cmdDetail() {
   if (fu && fu === o.ticket) die(`${flag} is the ticket ${id} is about: that is --applied-in ${fu}`);
   { const why = recordWhy(name, flag); if (why) die(why); }
   const pick = flags.pick !== undefined ? detailTyped(v, flagStr('pick')) : pickNow;
-  if (!pick) die(`--pick "${flagStr('pick') ?? ''}" is not one of ${id}'s options (${[o.recommendation, ...o.labels].filter(Boolean).join(', ')})`);
+  if (!pick) die(`--pick ${JSON.stringify(flagStr('pick') ?? '')} is not one of ${id}'s options (${[o.recommendation, ...o.labels].filter(Boolean).join(', ')})`);
   // a ticket begun before the answer builds what it was told: its worker hears the answer first, from the
   // supervisor's own send after the answer (a message the kit wrote by itself, a park ruling, or one from any
   // other session tells nothing)
@@ -15543,6 +15549,7 @@ function askLine({ thread, about, reask } = {}) {
     if (!logGet(v)) die(`--from ${v}: no record ${v} in the log`);
     return v;
   })() ?? about?.about_turn;
+  const signals = signalsFlag();
   if (flags.paths !== undefined && !about?.paths) die("ask --paths: the paths the owner asked for in a thread are bound in its thread: thread ask <t-id> --turn <u-id> --paths <p,…>");
   // a recurring-edit question asked again in the owner's thread cites their turn as reask (kit-165), never about
   if (!about) for (const k of ['turn', 'seen-turn', 'at']) if (flags[k] !== undefined && !(k === 'turn' && reask && flagStr('class') === 'recurring-edit')) die(`ask --${k}: a question about the owner's turn is asked in its thread: thread ask <t-id> --turn <u-id>`);
@@ -16200,7 +16207,7 @@ function askLine({ thread, about, reask } = {}) {
     deadline: def ? deadlineAt ?? (writerClass(by) === 'planner' ? ((at) => new Date(Date.parse(at) + plannerDefaultWait()).toISOString()) : new Date(Date.now() + Math.max(loadSettings().question_default_after_hours * 3600000, by === 'supervisor' ? 0 : 15 * 60000)).toISOString()) : undefined,
     blocks, ...rating, settles: settles.length ? settles : undefined, settles_if: settles.length ? flagStr('settles-if') : undefined,
     approves: approves.length ? approves : undefined, evidence, note: flagStr('note'), secrets, review, thread, acks: acksAsked && (acksAsked.length === 1 ? (({ spent, ...a }) => a)(acksAsked[0]) : acksAsked.map(({ spent, ...a }) => a)), detail: detail || undefined,
-    about_turn: about?.about_turn, paths: about?.paths, seen: about?.seen, owner_said_turn: about?.owner_said_turn, owner_said_at: about?.owner_said_at, from,
+    about_turn: about?.about_turn, paths: about?.paths, seen: about?.seen, owner_said_turn: about?.owner_said_turn, owner_said_at: about?.owner_said_at, from, signals,
     why_asked: { rung: onLadder ? rungFor(cls, scope) : undefined, ceiling: onLadder ? L.classes[cls].ceiling : undefined, reasons },
   };
   // the owed hand checks are listed whole, so a goal-met question too long for the log is refused here, naming what to cut
@@ -23528,8 +23535,8 @@ function acceptReviewResult(v, src, channel) {
     const notPartial = `asked without --allow-partial, so every row is decided`;
     stored.rows = result.rows.map((r, i) => {
       if (!isObj(r)) die(`result.rows[${i}] is not an object`);
-      if (!byId.has(r.id)) die(`result.rows[${i}]: "${r.id}" is not a row of ${rv.data.path}`);
-      if (seen.has(r.id)) die(`result.rows[${i}]: "${r.id}" is answered twice`);
+      if (!byId.has(r.id)) die(`result.rows[${i}]: ${JSON.stringify(String(r.id))} is not a row of ${rv.data.path}`);
+      if (seen.has(r.id)) die(`result.rows[${i}]: ${JSON.stringify(String(r.id))} is answered twice`);
       seen.add(r.id);
       if (typeof r.decided !== 'boolean') die(`result.rows[${i}] (${r.id}): decided is true or false`);
       const { kept: _claimed, ...row } = r;
@@ -24789,10 +24796,39 @@ function citeTargets() {
 // --decision on a command that logs its own act: checked before the command runs (see dispatch).
 const citing = () => flagStr('decision') ?? undefined;
 
+// --signal on act, decide, ask and problem add: the signals the record answers (observation-signal@1),
+// each a signal key (signalKeyOf) or an observation's id, kept as given. parseArgs keeps a repeated
+// flag's last use only, so every use is read from the words here. Each is checked against the log: an
+// o- word is an observation's id, and a key is one a signal there goes by (an observation's, a
+// correction's, or thread:<t-id>), so a mistyped one is refused before anything is written.
+function signalsFlag() {
+  if (flags.signal === undefined) return undefined;
+  const own = argv.includes('--') ? argv.slice(0, argv.indexOf('--')) : argv;
+  const given = [];
+  own.forEach((a, i) => {
+    if (a !== '--signal' && !a.startsWith('--signal=')) return;
+    const end = own.findIndex((w, j) => j > i && w.startsWith('--'));
+    const words = [...(a === '--signal' ? [] : [a.slice('--signal='.length)]), ...own.slice(i + 1, end === -1 ? own.length : end)];
+    if (!words.length || words.some((w) => !w.trim())) die("--signal names the signals this answers: --signal <signal key|o-id>… (a signal's key, or an observation's id)");
+    given.push(...words);
+  });
+  const signals = [...new Set(given)];
+  const max = SCHEMA.$defs.types.act.properties.signals.maxItems;
+  if (signals.length > max) die(`--signal takes at most ${max} signals, not ${signals.length}: name the ones this answers`);
+  const keys = new Set([...logObjects('observation').map(signalKeyOf), ...calls().filter(correctionOf).map((a) => `correction:${a.class}:${a.scope ?? 'any'}`), ...logObjects('thread').map((t) => `thread:${t.id}`)]);
+  for (const v of signals) {
+    const o = logGet(v);
+    if (v.startsWith('o-') && o?.type !== 'observation') die(`--signal ${v}: no observation ${v} in the log`);
+    if (o && o.type !== 'observation') die(`--signal ${v}: that is ${/^[aeiou]/.test(o.type) ? 'an' : 'a'} ${o.type}; a signal is a signal's key or an observation's id (what it is about goes in --refs)`);
+    if (!o && !keys.has(v)) die(`--signal ${v.length > 100 ? `${v.slice(0, 100)}…` : v}: no signal in the log goes by that key (a key is an observation's --key, or <kind>:<subject>); name an observation's id instead, or copy the key from orient`);
+  }
+  return signals;
+}
+
 function cmdDecide() {
   const what = rest ? rest.join(' ') : flagStr('what');
   const cls = flagStr('class');
-  if (!cls || !what) die('usage: decide --class c [--scope s] [--approved qid|kid] [--options "a" "b"] [--rationale "…"] [--confidence 0-1] [--refs ids] [--on k-…|p-…] [--irreversible] -- "<what you decided>"');
+  if (!cls || !what) die('usage: decide --class c [--scope s] [--approved qid|kid] [--options "a" "b"] [--rationale "…"] [--confidence 0-1] [--refs ids] [--on k-…|p-…] [--signal <key|o-id>…] [--irreversible] -- "<what you decided>"');
   supervisorOnly('decide');
   if (cls === 'drain') die(`decide --class drain: ${DRAIN_RETIRED}`);
   if (cls === 'improvement-trial') upkeepAllows('a new trial');
@@ -24812,6 +24848,7 @@ function cmdDecide() {
     if (o.type === 'knowledge' && o.status !== 'accepted') die(`${k} is ${o.status}: a decision rests only on accepted knowledge`);
     if (refs.includes(k)) die(`${k} is in both --refs and --on: --refs is what the decision is about, --on what it rests on`);
   }
+  const signals = signalsFlag();
   // a remediation decision names the remediation it runs
   if (cls === 'production-remediation') {
     upkeepAllows('a remediation', { noForce: true });
@@ -24869,7 +24906,7 @@ function cmdDecide() {
   if (a.doorCited && a.approval.ticket !== refs[0] && !(features().get(tickets().get(refs[0])?.feature)?.goals ?? []).includes(a.approval.goal)) die(`${approved} answered a one-way door for ${a.approval.ticket ?? a.approval.goal ?? 'something else'}, not for ${refs[0]} or a goal its feature serves`);
   const line = appendLog({
     type: 'decision', class: cls, scope: scope ?? undefined, what, rationale: flagStr('rationale'), options: flags.options !== undefined ? listFlag('options') : undefined,
-    confidence, refs, reversible: !flags.irreversible, rung: a.rung, ceiling: a.ceiling, authority: a.authority, approved_by: approved ?? undefined, knowledge: on.length ? [...new Set(on)] : undefined,
+    confidence, refs, reversible: !flags.irreversible, rung: a.rung, ceiling: a.ceiling, authority: a.authority, approved_by: approved ?? undefined, knowledge: on.length ? [...new Set(on)] : undefined, signals,
   }, 'supervisor');
   out(line.id);
 }
@@ -24880,8 +24917,9 @@ function cmdAct() {
   if (decision && flagStr('class') && flagStr('class') !== decision.class) die(`${decision.id} is in class ${decision.class}; an act carrying it out takes its class`);
   if (decision && (flagStr('approved') || flagStr('scope'))) die(`an act carrying out ${decision.id} takes its scope and approval from it; pass no --scope or --approved`);
   const cls = decision?.class ?? flagStr('class');
-  if (!cls || !what) die('usage: act --decision d-… -- "<what you did>"   |   act --class c [--scope s] [--approved qid|kid] [--refs ids] [--irreversible] [--no-selfcheck "<why>" (approve-spec|plan)] -- "<what you did>"   (without --decision the act is its own decision)');
+  if (!cls || !what) die('usage: act --decision d-… [--signal <key|o-id>…] -- "<what you did>"   |   act --class c [--scope s] [--approved qid|kid] [--refs ids] [--signal <key|o-id>…] [--irreversible] [--no-selfcheck "<why>" (approve-spec|plan)] -- "<what you did>"   (without --decision the act is its own decision)');
   supervisorOnly('act');
+  const signals = signalsFlag();
   if (flags['no-selfcheck'] !== undefined && !['approve-spec', 'approve-plan'].includes(cls)) die('--no-selfcheck goes with approve-spec and approve-plan only');
   // --repo: the repo link the act was about (a release, staging, production), when not home
   const rid = flagStr('repo');
@@ -24995,7 +25033,7 @@ function cmdAct() {
     const why = g.registry_precondition ? registryAttestGap(g.id) : null;
     if (why) die(`${g.id} has precondition ${g.registry_precondition} marked "the registry is complete", and has no owner's yes to a registry-attest question (${why}): ask --class registry-attest --goal ${g.id} --question "Does the registry list every repo, design file and doc this project depends on?" --recommendation yes, and log goal-readiness once the owner answers yes (planning.md §7)`);
   }
-  const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined, selfcheck }, 'supervisor');
+  const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined, selfcheck, signals }, 'supervisor');
   out(line.id);
 }
 // A plan or design opens with '## TL;DR' and a few bullets: the approach, skimmable (quality.md §6).
@@ -25750,6 +25788,9 @@ async function cmdObserveMetrics() {
   out(`recorded ${s} spend line(s) and ${found} new observation(s)${learned ? `; ${learned} weekly learning record(s)` : ''}${unfetched.length ? `; ${unfetched.length} repo link(s) not fetched this tick (time budget): ${unfetched.join(', ')}` : ''}${unlisted.length ? `; ${unlisted.length} repo link(s) whose open PRs weren't read this tick (time budget): ${unlisted.join(', ')}` : ''}${skipped.length ? `; ${skipped.length} link(s) not probed this tick (time budget): ${skipped.join(', ')}` : ''}`);
   // after the tick's line: the digest never costs it (writeStuckDigest); its moves read at one sha too
   writeStuckDigest(readsAtOneSha(() => nextMoves()));
+  // Upkeep's prune duty: the machine's daily prune, from the first project's tick of the day, and
+  // this project's lines from the last one (never held: Upkeep's duties run through a pause)
+  try { pruneDuty(); } catch (e) { warn(`prune: ${firstLine(e.message)}`); }
   // finished worktrees go, at most every 30 minutes (one line when any did)
   tidyFinishedWorktrees();
   // the hub's cache, again after everything the tick wrote, from the log read afresh, so nothing
@@ -26324,7 +26365,7 @@ function cmdProblem() {
   const [sub, id] = positional;
   const by = () => (flags.owner ? ownerWriter().by : (supervisorOnly('problem'), 'supervisor'));
   if (sub === 'add') {
-    const line = appendLog({ type: 'problem', title: flagStr('title') ?? die('problem add needs --title'), severity: flagNum('severity') ?? die('problem add needs --severity 0-4'), realized: !flags.risk, status: 'open', detail: flagStr('detail'), threatens: asList(flags.threatens), assigned_to: flagStr('assign'), refs: asList(flags.refs) }, by());
+    const line = appendLog({ type: 'problem', title: flagStr('title') ?? die('problem add needs --title'), severity: flagNum('severity') ?? die('problem add needs --severity 0-4'), realized: !flags.risk, status: 'open', detail: flagStr('detail'), threatens: asList(flags.threatens), assigned_to: flagStr('assign'), refs: asList(flags.refs), signals: signalsFlag() }, by());
     return out(line.id);
   }
   if (sub === 'set') {
@@ -34588,6 +34629,576 @@ const HUB_ACTIONS = {
   'thread-reopen': (b) => ((b.files === undefined || JSON.stringify(b.files) === '[]') && OPERATOR_THREAD_ID.test(b.id ?? '') && (b.text === undefined || b.text === '' || hubTurnOk(b.text)) ? ['operator-thread', 'reopen', b.id, ...(b.text?.trim() ? ['--', b.text.trim()] : [])] : null),
   start: (b) => (b.files === undefined || JSON.stringify(b.files) === '[]' ? ['operator-thread', 'start'] : null),
 };
+// ===== failed owner actions: kept for the machine's operator =====
+// Owner, 2026-12-12: "ensure the necessary error logging and tracing is in place". An owner action a
+// dashboard or the hub refused or failed, an upload either refused, and a failure the page saw before
+// or around a send (POST /api/action-failure, /operator/action-failure) are one JSON line each, so the
+// operator sees what the owner only saw flash by. A dashboard's file is its run/action-failures.jsonl
+// (listed in RUN_KNOWN); the hub's ~/.devteam/hub-<port>-action-failures.jsonl. Each line:
+// { at, source: 'server' | 'page', by: 'owner' | 'member' | 'computer' | 'local', by_id?, port, repo,
+// action, id?, thread?, question?, goal?, client?, status, error, cause?, stderr?, words_size?, files?,
+// file_type?, page_at?, body_bytes? }. by: a request with a person (x-devteam-person) is a member's, with
+// by_id a hash of their id (never a name or an email); one with only a computer's mark (x-devteam-grant)
+// is the computer's; with neither it is the owner's on a box and local elsewhere.
+// No text that came from the input is kept (failureScrub): whatever an error or stderr quotes is cut,
+// in any quotes, since the kit quotes the values it refuses; then every run of FAILURE_RUN characters it
+// shares with the body's strings, every short word of the owner's standing whole, and every file name
+// and path. What is left is the kit's own words about it: result.note "[cut]" does not match ….
+// A page's report carries no text of its own: a status, whose reason is the server's own line, or one of
+// FAILURE_PAGE_SAID, and as its cause the id of the send it follows from.
+// The file moves to .1 past 5 MB. Server lines with a 400 or 403, and a page's reports, are at most 30 a
+// minute per sender and 120 a minute in all. Writing never fails or holds up the action: every error of
+// its own is swallowed. Read with `devteam.mjs failures`; machine status counts the last 24 hours
+// (failed-sends=).
+const ACTION_FAILURES_MAX = 5 * 1024 * 1024;
+const actionFailuresFile = () => path.join(runDir, 'action-failures.jsonl');
+const hubFailuresFile = () => path.join(os.homedir(), '.devteam', `hub-${HUB_PORT}-action-failures.jsonl`);
+// the owner's words in a body, by key: for the size bucket, and for the short ones cut out whole
+const FAILURE_WORDS = ['text', 'answer', 'choice', 'notes', 'note', 'reason', 'rule', 'outcome', 'title', 'subject', 'result', 'value'];
+const FAILURE_RUN = 12;
+// an id the kit or the page makes, in its exact shape: q-, t-, u-, d-, a-, o- or m- with a real day and time and
+// its writer (a role, or a ticket this project has), g- (a goal), ot- (a thread with the operator), c-<hex> (a
+// Send), pending-1. Anything else is not kept.
+const FAILURE_ROLES = ['owner', 'supervisor', 'responder', 'operator'];
+const failureWhen = (d, t) => {
+  const at = Date.parse(`${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}T${t.slice(0, 2)}:${t.slice(2, 4)}:${t.slice(4, 6)}.${t.slice(6)}Z`);
+  return Number.isFinite(at) && new Date(at).toISOString().replace(/[-:.TZ]/g, '') === `${d}${t}` && d >= '20200101' && d <= '20991231';
+};
+function failureWriter(w) {
+  if (FAILURE_ROLES.includes(w)) return true;
+  try { return logGet(w)?.type === 'ticket'; } catch { return false; }
+}
+function failureId(v) {
+  if (typeof v !== 'string' || v.length > 120) return undefined;
+  if (/^c-[0-9a-f]{16,32}$/.test(v) || /^pending-\d{1,6}$/.test(v)) return v;
+  let m = /^[qtudaom]-(\d{8})-(\d{9})-([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(v);
+  if (m) return failureWhen(m[1], m[2]) && failureWriter(m[3]) ? v : undefined;
+  m = /^(?:g-(\d{8})-(\d{9})|ot-(\d{8})-(\d{9})-[0-9a-f]{6})$/.exec(v);
+  return m && failureWhen(m[1] ?? m[3], m[2] ?? m[4]) ? v : undefined;
+}
+const failureClean = (s) => String(s ?? '').replace(UNSAFE_TEXT_ALL, ' ');
+function failureIds(b) {
+  if (!isObj(b)) return {};
+  const o = {};
+  const id = failureId(b.id);
+  if (id) o.id = id;
+  if (id && /^o?t-/.test(id)) o.thread = id;
+  if (id && id.startsWith('g-')) o.goal = id;
+  const q = id && id.startsWith('q-') ? id : typeof b.answering === 'string' ? failureId(b.answering.split(':')[0]) : undefined;
+  if (q) o.question = q;
+  for (const k of ['thread', 'question', 'goal']) if (!o[k] && failureId(b[k])) o[k] = b[k];
+  if (failureId(b.client)) o.client = b.client;
+  return o;
+}
+// every string in a value, however deep (no recursion: a body can nest thousands deep), and every key of its
+// objects that is no plain field name; whatever its shape
+function failureStrings(v) {
+  const acc = [];
+  const todo = [v];
+  while (todo.length) {
+    const x = todo.pop();
+    if (typeof x === 'string') { if (x.trim()) acc.push(x); } else if (Array.isArray(x)) { for (const y of x) todo.push(y); } else if (isObj(x)) for (const [k, y] of Object.entries(x)) { if (!/^[A-Za-z_][\w-]{0,39}$/.test(k)) acc.push(k); todo.push(y); }
+  }
+  return acc;
+}
+const wordsSize = (n) => (n < 100 ? '<100B' : n < 500 ? '100-499B' : n < 2000 ? '500-1999B' : n < 10000 ? '2-10KB' : '10KB+');
+// A file's type, only from this list of common ones; any other ending is "other" (an ending can be a word of the
+// owner's: "John.Divorce"), and none is ''
+const FAILURE_FILE_TYPES = new Set(['pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif', 'svg', 'bmp', 'tif', 'tiff', 'ico', 'avif', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'rtf', 'pages', 'numbers', 'key', 'csv', 'tsv', 'txt', 'md', 'json', 'yaml', 'yml', 'xml', 'html', 'htm', 'css', 'js', 'mjs', 'ts', 'tsx', 'jsx', 'py', 'rb', 'go', 'rs', 'java', 'c', 'h', 'cpp', 'sh', 'sql', 'log', 'zip', 'gz', 'tgz', 'tar', 'rar', '7z', 'mp4', 'mov', 'webm', 'avi', 'mkv', 'm4v', 'mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac', 'eml', 'ics', 'vcf', 'epub', 'psd', 'ai', 'sketch', 'fig', 'ttf', 'otf', 'woff', 'woff2']);
+const fileExt = (name) => { const e = path.extname(String(name ?? '')).toLowerCase(); return !e || e === '.' ? '' : FAILURE_FILE_TYPES.has(e.slice(1)) ? e : 'other'; };
+// One form for a message and for the words looked for in it, so neither an escape (\n, \u00e9, \"), a line
+// break, a run of spaces nor a decomposed accent hides a match
+const failureFold = (s) => failureClean(String(s ?? '')
+  .replace(/\\+u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+  .replace(/\\+x([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+  .replace(/\\+[nrtbfv]/g, ' ').replace(/\\+(["'`/\\])/g, '$1'))
+  .normalize('NFKC').replace(/\s+/g, ' ');
+// upper and lower case alike, one unit for one unit, so positions hold
+const failureLower = (s) => { const l = s.toLowerCase(); return l.length === s.length ? l : s.replace(/[A-Z]+/g, (x) => x.toLowerCase()).replace(/[^\x00-\x7f]/g, (c) => { const x = c.toLowerCase(); return x.length === 1 ? x : c; }); };
+// what is compared: lower case, and a hyphen or underscore as a space (my_plan, my-plan and my plan alike)
+const failureKey = (s) => failureLower(s).replace(/[-_]/g, ' ');
+// Whatever s quotes, cut: "…", '…', `…`, “…”, „…“, ‘…’, «…», ‹…›. An apostrophe inside a word (wasn't, the
+// box's) opens nothing. A quote that never closes is cut to the end, where the value was cut off.
+function failureUnquote(s) {
+  const close = { '"': '"', "'": "'", '`': '`', '“': '”', '„': '“”', '‘': '’', '«': '»', '‹': '›' };
+  const word = (c) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
+  let o = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    const ends = close[c];
+    if (!ends || (c === "'" && (word(s[i - 1]) || (s[i + 1] === 's' && !word(s[i + 2]))))) { o += c; continue; }
+    let j = i + 1;
+    while (j < s.length && !(ends.includes(s[j]) && !((s[j] === "'" || s[j] === '’') && word(s[j + 1])))) j += s[j] === '\\' ? 2 : 1;
+    o += j === i + 1 ? `${c}${s[j]}` : `${c}[cut]${s[j] ?? ''}`;
+    i = j;
+  }
+  return o;
+}
+// The kit's own words in s, and none of the input's: words (every string of the body), short (strings cut whole
+// wherever they stand as words, when under FAILURE_RUN: every string of the body), names (file names). Then its last max bytes, SCRUB_RULES, and paths.
+const FAILURE_ID_TOKENS = /(?<![\w-])(?:[a-z]{1,2}-\d{8}-\d{9}(?:-[a-z0-9]+)*|c-[0-9a-f]{16,32}|pending-\d{1,6})(?![\w-])/g;
+function failureScrub(s, { words = [], short = [], names = [] } = {}, max = 2000) {
+  let t = failureFold(failureUnquote(String(s ?? '').slice(-65536)));
+  const ext = (n) => `[file${fileExt(n) ? ` ${fileExt(n)}` : ''}]`;
+  for (const n of [...new Set(names.map(failureFold))].sort((x, y) => y.length - x.length)) if (n.trim().length >= 3) t = t.split(n.trim()).join(ext(n));
+  const low = failureKey(t);
+  const hit = new Uint8Array(t.length);
+  const runs = new Map();
+  for (let i = 0; i + FAILURE_RUN <= low.length; i++) { const k = low.slice(i, i + FAILURE_RUN); const at = runs.get(k); if (at) at.push(i); else runs.set(k, [i]); }
+  if (runs.size) {
+    // the runs' first two characters, so a 4 MB body is mostly stepped over
+    const starts = new Uint8Array(65536);
+    const two = (x, i) => ((x.charCodeAt(i) * 31 + x.charCodeAt(i + 1)) & 65535);
+    for (const k of runs.keys()) starts[two(k, 0)] = 1;
+    for (const w of [...words, ...names]) {
+      const f = failureKey(failureFold(w));
+      for (let i = 0; i + FAILURE_RUN <= f.length; i++) {
+        if (!starts[two(f, i)]) continue;
+        const k = f.slice(i, i + FAILURE_RUN);
+        const at = runs.get(k);
+        if (at) { for (const j of at) hit.fill(1, j, j + FAILURE_RUN); runs.delete(k); }
+      }
+    }
+  }
+  const wordAt = (i) => i >= 0 && i < t.length && /[\p{L}\p{N}]/u.test(t[i]);
+  const shorts = new Set(short.map((w) => failureKey(failureFold(w).trim())).filter((w) => w.length >= 2 && w.length < FAILURE_RUN));
+  if (shorts.size) for (let i = 0; i < low.length; i++) {
+    if (wordAt(i - 1) && wordAt(i)) continue;
+    for (let n = FAILURE_RUN - 1; n >= 2; n--) if (i + n <= low.length && !(wordAt(i + n - 1) && wordAt(i + n)) && shorts.has(low.slice(i, i + n))) { hit.fill(1, i, i + n); break; }
+  }
+  // the kit's own ids stay (failureId: exact shapes only), whatever the body holds
+  for (const m of t.matchAll(FAILURE_ID_TOKENS)) if (failureId(m[0])) hit.fill(0, m.index, m.index + m[0].length);
+  // a run that stops inside a word takes the rest of it
+  for (let i = 1; i < hit.length; i++) if (!hit[i] && hit[i - 1] && wordAt(i - 1) && wordAt(i)) hit[i] = 1;
+  for (let i = hit.length - 2; i >= 0; i--) if (!hit[i] && hit[i + 1] && wordAt(i + 1) && wordAt(i)) hit[i] = 1;
+  let o = '';
+  for (let i = 0; i < t.length; i++) if (!hit[i]) o += t[i]; else if (!hit[i - 1]) o += '[cut]';
+  t = o.trim();
+  const b = Buffer.from(t, 'utf8');
+  // a cut start may hold part of a token: up to the first space goes too
+  if (b.length > max) t = `…${b.subarray(b.length - max).toString('utf8').replace(/^�+/, '').replace(/^\S*\s?/, '')}`;
+  for (const [re, to] of SCRUB_RULES) t = t.replace(re, to);
+  return t.replace(/(?<![\w.:-])(?:~|\.{1,2})?(?:\/[^\s/'"`<>()[\]{}]+)+\/([^\s/'"`<>()[\]{}]+)/g, (_, base) => ext(base));
+}
+// The promise checked on the line itself, after every cut: no run of FAILURE_CHECK characters of any string the
+// request held (folded as the scrub folds them) is anywhere in what the line says. The kit's own ids are no
+// owner's words, nor are the kit's own (failureKitWord), and a run with no letter or digit says nothing.
+const FAILURE_CHECK = 6;
+const FAILURE_WITHHELD = "[withheld: matched the owner's words]";
+// A word the kit's own scripts use is no sign of a leak: a short shared run made only of such whole words ("the
+// owner", "thread") says nothing (FAILURE_KIT_WORDS), while one with a digit, a longer one, or a part of any word
+// the kit never uses (a name, "hunter2x"), is a run. The scripts beside this one are read once, without holding anything up (failureVocabLoad, before
+// the first line is written), and each word looked up once; until they are read, no word is the kit's.
+let failureVocab = null;
+let failureVocabLoading = null;
+const failureVocabLoad = () => (failureVocabLoading ??= (async () => {
+  let text = '';
+  try { text = (await Promise.all((await fs.promises.readdir(here)).filter((f) => /\.m?js$/.test(f)).map((f) => fs.promises.readFile(path.join(here, f), 'utf8')))).join('\n').toLowerCase(); } catch {}
+  failureVocab = { text, seen: new Map() };
+})());
+const failureKitWord = (w) => {
+  if (!failureVocab?.text) return false;
+  if (!failureVocab.seen.has(w)) {
+    const T = failureVocab.text;
+    const letter = (c) => c !== undefined && /\p{L}/u.test(c);
+    let found = false;
+    for (let at = T.indexOf(w); at >= 0 && !found; at = T.indexOf(w, at + 1)) found = !letter(T[at - 1]) && !letter(T[at + w.length]);
+    failureVocab.seen.set(w, found);
+  }
+  return failureVocab.seen.get(w);
+};
+// A run the line shares with a word, made only of the kit's own words, is no sign only while it is short: at most
+// FAILURE_KIT_WORDS whole words, measured as far as the two go on agreeing (FAILURE_KIT_REACH characters each way
+// at most; past that it is a leak). So "the owner" is the kit's, and "the owner asked for this thread" is a quote.
+const FAILURE_KIT_WORDS = 3;
+const FAILURE_KIT_REACH = 64;
+function failureLeaks(texts, words) {
+  // each run of the line, with where it is
+  const seen = new Map();
+  for (const x of texts) {
+    if (typeof x !== 'string') continue;
+    const f = failureLower(failureFold(x)).replace(FAILURE_ID_TOKENS, (m) => (failureId(m) ? ' '.repeat(m.length) : m)).replace(/[-_]/g, ' ');
+    for (let i = 0; i + FAILURE_CHECK <= f.length; i++) { const k = f.slice(i, i + FAILURE_CHECK); if (!seen.has(k)) seen.set(k, []); seen.get(k).push([f, i]); }
+  }
+  if (!seen.size) return false;
+  const letter = (c) => c !== undefined && /\p{L}/u.test(c);
+  // the run around a shared window (line f at i, word w at k), widened to whole words on the line's side
+  const kitOnly = (f, i, w, k) => {
+    let a = 0;
+    while (a < FAILURE_KIT_REACH && i - a > 0 && k - a > 0 && f[i - a - 1] === w[k - a - 1]) a++;
+    let b = FAILURE_CHECK;
+    while (b < FAILURE_CHECK + FAILURE_KIT_REACH && i + b < f.length && k + b < w.length && f[i + b] === w[k + b]) b++;
+    if (a === FAILURE_KIT_REACH || b === FAILURE_CHECK + FAILURE_KIT_REACH) return false;
+    let from = i - a;
+    while (letter(f[from - 1]) && letter(f[from])) from--;
+    let to = i + b;
+    while (letter(f[to - 1]) && letter(f[to])) to++;
+    const ws = f.slice(from, to).match(/\p{L}+/gu) ?? [];
+    return ws.length <= FAILURE_KIT_WORDS && ws.every((t) => t.length > 1 && failureKitWord(t));
+  };
+  for (const w of words) {
+    if (failureId(w)) continue;
+    const f = failureKey(failureFold(w));
+    for (let k = 0; k + FAILURE_CHECK <= f.length; k++) {
+      const key = f.slice(k, k + FAILURE_CHECK);
+      const at = seen.get(key);
+      if (!at || !/[\p{L}\p{N}]/u.test(key)) continue;
+      if (/\p{N}/u.test(key) || !at.every(([line, i]) => kitOnly(line, i, f, k))) return true;
+    }
+  }
+  return false;
+}
+// the words looked for: at most 64 KB a string and 256 KB in all; past that the line says nothing of what was
+// said (FAILURE_WITHHELD), since it can't be checked
+const FAILURE_STRING_MAX = 64 * 1024;
+const FAILURE_WORDS_MAX = 256 * 1024;
+// A message as the page is shown it: no warning line, no "devteam: " before each line, one line. A command's
+// stderr that says no more than its error is not kept twice.
+const failurePlain = (s) => String(s ?? '').split('\n').filter((l) => l.trim() && !/^devteam: warning:/.test(l)).map((l) => l.replace(/^devteam: /, '')).join(' ').replace(/\s+/g, ' ').trim();
+// Where a message too big to check was refused, kept only in this strict shape: field names the kit's own
+// (FAILURE_KEYS and a review's rows), dotted, or a row's index; at least two parts, so a lone word is never one
+const FAILURE_PATH = /(?:^|\s)([a-z_]+(?:\.[a-z_]+|\[\d{1,6}\])+)(?=[\s:])/;
+const failurePath = (e) => {
+  const m = FAILURE_PATH.exec(String(e ?? ''));
+  return m && m[1].split(/[.[\]]/).filter((x) => x && !/^\d+$/.test(x)).every((x) => FAILURE_KEYS.has(x) || ['rows', 'row', 'v', 'question'].includes(x)) ? m[1] : undefined;
+};
+function actionFailureLine(o, raw = null) {
+  let b = null;
+  let over = typeof raw === 'string' && raw.length > FAILURE_WORDS_MAX;
+  if (typeof raw === 'string' && raw && !over) { try { b = JSON.parse(raw); } catch {} }
+  const words = over ? [] : b !== null ? failureStrings(b) : typeof raw === 'string' && raw ? [raw] : [];
+  const own = isObj(b) ? FAILURE_WORDS.flatMap((k) => failureStrings(b[k])) : [];
+  const files = isObj(b) && Array.isArray(b.files) ? b.files : [];
+  const names = [...files.flatMap((f) => (isObj(f) ? [f.name, f.path] : [f])), ...(o.scrub ?? [])].filter((x) => typeof x === 'string' && x).flatMap((n) => [n, safeUploadName(n)]);
+  let total = 0;
+  for (const w of [...words, ...names]) { total += w.length; if (w.length > FAILURE_STRING_MAX) over = true; }
+  if (total > FAILURE_WORDS_MAX) over = true;
+  const cut = { words, short: words, names };
+  const said = own.join('\n');
+  // a body too big to read for its words still gives its id, from its first 4 KB
+  const head = over && typeof raw === 'string' ? /"id"\s*:\s*"([^"\\]{1,120})"/.exec(raw.slice(0, 4096))?.[1] : undefined;
+  const rec = {
+    at: nowIso(), source: o.source ?? 'server', by: o.by ?? 'local', ...(o.byId ? { by_id: o.byId } : {}), port: o.port ?? null, repo: o.repo ?? null,
+    action: failureClean(o.action ?? '?').slice(0, 60),
+    ...failureIds(over ? { id: head } : b), ...(o.ids ?? {}),
+    status: Number.isInteger(o.status) ? o.status : null,
+    // a message the kit made with none of the owner's words in it (kitSaid: a length, a field's name) is kept as it is
+    error: o.error === null || o.error === undefined ? null : o.kitSaid ? failureClean(o.error).slice(0, 2000) : over ? FAILURE_WITHHELD : failureScrub(o.error, cut),
+    ...(failureId(o.cause) ? { cause: o.cause } : {}),
+    ...(o.stderr && !over && failurePlain(o.stderr) !== failurePlain(o.error) ? { stderr: failureScrub(o.stderr, cut) } : {}),
+    ...(said ? { words_size: wordsSize(Buffer.byteLength(said)) } : over ? { words_size: wordsSize(Buffer.byteLength(raw ?? '')) } : {}),
+    ...(isObj(b) && Array.isArray(b.files) ? { files: files.length } : Number.isInteger(o.files) ? { files: o.files } : {}),
+    ...(o.fileType ? { file_type: o.fileType } : {}),
+    ...(o.pageAt ? { page_at: o.pageAt } : {}),
+    ...(Number.isInteger(o.bodyBytes) ? { body_bytes: o.bodyBytes } : {}),
+    ...(o.limited ? { limited: true } : {}),
+    ...(Number.isInteger(o.heldBack) && o.heldBack > 0 ? { held_back: o.heldBack } : {}),
+  };
+  if (typeof o.field === 'string' && (FAILURE_KEYS.has(o.field) || o.field === 'other')) rec.field = o.field;
+  if (/^missing or invalid fields\b/.test(String(o.error ?? '')) && b !== null && !over) rec.shape = failureShape(b);
+  if (o.kitSaid && !rec.stderr) { /* the kit's own words alone */ } else if (over && rec.error !== null) {
+    rec.withheld = 'too-big';
+    const where = failurePath(o.error);
+    if (where) rec.where = where;
+  } else if (failureLeaks([rec.error, rec.stderr], [...words, ...names])) {
+    // what is kept: where it was (a leading field path) and the rule it broke, each only if it too is clean
+    const e = String(rec.error ?? '');
+    const where = /^([A-Za-z_][\w.[\]-]{0,80})\s/.exec(e)?.[1];
+    const rule = / ((?:does not match|must be|is not one of|is none of|must match) [^"'`]{0,120})$/.exec(e)?.[1];
+    rec.error = FAILURE_WITHHELD;
+    delete rec.stderr;
+    rec.withheld = 'matched';
+    if (where && !failureLeaks([where], [...words, ...names])) rec.where = where;
+    if (rule && !failureLeaks([rule], [...words, ...names])) rec.rule = rule;
+  }
+  return `${JSON.stringify(rec)}\n`;
+}
+// Who sent a request, for a line: a member by a hash of their id, else a computer by a hash of its
+// grant's, else the owner on a box, local elsewhere
+function failureBy(req) {
+  let p = null;
+  let g = null;
+  try { p = requestPerson(req); } catch {}
+  try { g = requestGrant(req); } catch {}
+  if (p && !p.bad) return { by: 'member', byId: sha256(String(p.id)).slice(0, 12) };
+  if (p?.bad) return { by: 'member', byId: 'unreadable' };
+  if (g) return { by: 'computer', byId: g.bad ? 'unreadable' : sha256(String(g.id)).slice(0, 12) };
+  const browser = !!(req?.headers?.origin || req?.headers?.['sec-fetch-site']);
+  return { by: threadsNeedGateway() && browser ? 'owner' : 'local', ...(browser ? {} : { bare: true }) };
+}
+// the limits a minute, per sender and in all, by file: server lines with a 400 or 403, and a page's reports
+const FAILURE_SENDER_RATE = 30;
+const FAILURE_ALL_RATE = 120;
+const failureTimes = new Map();
+function failureRateOk(key, max, now = Date.now()) {
+  const t = (failureTimes.get(key) ?? []).filter((x) => now - x < 60000);
+  const ok = t.length < max;
+  if (ok) t.push(now);
+  failureTimes.set(key, t);
+  if (failureTimes.size > 2000) for (const [k, v] of failureTimes) if (!v.some((x) => now - x < 60000)) failureTimes.delete(k);
+  return ok;
+}
+// the sender's own limit first, so one past it spends nothing of everyone's
+const failureSender = (req) => { const b = failureBy(req); return b.byId ?? `${b.bare ? 'bare:' : ''}${req?.socket?.remoteAddress ?? '?'}`; };
+const failureAllowed = (key, req) => failureRateOk(`${key}|from|${failureSender(req)}`, FAILURE_SENDER_RATE) && failureRateOk(`${key}|all`, FAILURE_ALL_RATE);
+const failureHeldBack = new Map();
+// o.req: the request, for by and the limits
+function appendActionFailure(file, o, raw = null) {
+  setImmediate(() => { failureVocabLoad().then(() => appendActionFailureNow(file, o, raw), () => appendActionFailureNow(file, o, raw)); });
+}
+// Past a sender's limit (failureAllowed), a refusal is not kept; a failure of the kit's own (a 5xx, or a command
+// that failed: it has stderr) still is, collapsed: one line a minute for each action and status, the first
+// marked limited, each later one saying how many it stands for (held_back); failures and the count fold them
+function appendActionFailureNow(file, o, raw = null) {
+  try {
+    const { bare, ...by } = o.req ? failureBy(o.req) : {};
+    const extra = {};
+    if (o.source !== 'page' && !failureAllowed(file, o.req)) {
+      if (!(o.status >= 500 || o.stderr)) return;
+      const k = `${file}|${o.action}|${o.status}`;
+      const now = Date.now();
+      const h = failureHeldBack.get(k);
+      if (h && now - h.at < 60000) { h.n += 1; return; }
+      failureHeldBack.set(k, { at: now, n: 0 });
+      if (failureHeldBack.size > 500) for (const [x, v] of failureHeldBack) if (now - v.at >= 60000) failureHeldBack.delete(x);
+      Object.assign(extra, { limited: true }, h?.n ? { heldBack: h.n } : {});
+    }
+    const line = actionFailureLine({ ...by, ...o, ...extra }, raw);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    try { if (fs.statSync(file).size > ACTION_FAILURES_MAX) fs.renameSync(file, `${file}.1`); } catch {}
+    fs.appendFileSync(file, line);
+  } catch {}
+}
+// what a throw after the command began says: it may have done its work already
+const ACTION_UNSURE = 'something failed after this was started, so it may or may not have been saved: reload the page and look before you send it again';
+// The error a server sent the page, from the JSON (or text) it sent
+const sentError = (payload) => { try { const j = JSON.parse(String(payload)); if (isObj(j) && typeof j.error === 'string') return j.error; } catch {} return String(payload ?? '').slice(0, 2000); };
+// A page's report of a failure it saw: exactly these keys, each within its bounds, or null. Nothing the
+// page says in words is kept but one of FAILURE_PAGE_SAID, and that only with no status: where a server
+// answered, its own line has the reason. An id, or a cause (the earlier send's id), of no known shape is dropped.
+// at: when the page saw it, for a report it kept while the server was down and sends later (page_at)
+const PAGE_FAILURE_KEYS = new Set(['action', 'message', 'cause', 'status', 'id', 'thread', 'question', 'goal', 'client', 'files', 'at']);
+const FAILURE_PAGE_SAID = ['no answer from the server', 'not sent: the thread it was for was never started', 'the upload was cut off', 'the page failed before sending'];
+const FAILURE_PAGE_OTHER = 'a failure the page gave no known reason for';
+// A body a check refused, described without a value: each top-level key the kit knows (any other is "other"),
+// its JSON type and size; and the field the check refused, found by trying the action again with that field
+// left out or set to a plain value of the kit's own (FAILURE_SAMPLES): the first that makes it pass
+const FAILURE_KEYS = new Set(['id', 'ids', 'text', 'title', 'subject', 'frame', 'files', 'client', 'shown', 'answering', 'spot', 'outcome', 'at', 'answer', 'choice', 'decline', 'notes', 'reason', 'note', 'kind', 'mode', 'op', 'autonomy', 'scope', 'slug', 'name', 'value', 'key', 'result', 'sha256', 'state', 'saved_at', 'grant', 'from_sources', 'values', 'digest', 'option', 'escape', 'link', 'message', 'status', 'cause', 'question', 'goal', 'thread']);
+const FAILURE_SAMPLES = { id: ['t-20260101-000000000-owner', 'q-20260101-000000000-supervisor', 'g-20260101-000000000', 'ot-20260101-000000000-abcdef'], text: ['x'], title: ['x'], answer: ['x'], notes: ['x'], reason: ['x'], note: ['x'], outcome: ['x'], files: [[]], client: [`c-${'0'.repeat(32)}`], choice: ['x', null] };
+function failureShape(b) {
+  if (!isObj(b)) return { body: Array.isArray(b) ? 'array' : b === null ? 'null' : typeof b };
+  const o = {};
+  let other = 0;
+  for (const [k, v] of Object.entries(b)) {
+    if (!FAILURE_KEYS.has(k)) { other++; continue; }
+    const type = Array.isArray(v) ? `array of ${v.length}` : v === null ? 'null' : typeof v;
+    let n = 0;
+    try { n = Buffer.byteLength(JSON.stringify(v) ?? ''); } catch {}
+    o[k] = `${type} ${wordsSize(n)}`;
+  }
+  if (other) o.other = `${other} key${other === 1 ? '' : 's'}`;
+  return o;
+}
+function failureField(act, b) {
+  if (!isObj(b) || typeof act !== 'function') return null;
+  const ok = (x) => { try { const a = act(x); return Array.isArray(a) && a.every((y) => typeof y === 'string' && !y.includes('\0')); } catch { return false; } };
+  for (const k of Object.keys(b)) { const c = { ...b }; delete c[k]; if (ok(c)) return FAILURE_KEYS.has(k) ? k : 'other'; }
+  for (const [k, vs] of Object.entries(FAILURE_SAMPLES)) for (const v of vs) if (ok({ ...b, [k]: v })) return k;
+  return null;
+}
+const refusedFields = (field) => (field ? `missing or invalid fields: ${field}` : 'missing or invalid fields');
+// the actions a page may report: the dashboard's and the hub's, by name; any other is kept as 'other'
+const FAILURE_ROUTES = ['secret', 'review-draft', 'review-answer', 'pane-answer', 'owner-setting', 'fleet-check', 'upload'];
+function failureAction(a) {
+  if (FAILURE_ROUTES.includes(a)) return true;
+  try { if (Object.hasOwn(HUB_ACTIONS, a)) return true; } catch {}
+  try { return Object.hasOwn(dashboardActions().ACTIONS, a); } catch { return false; }
+}
+function pageFailure(b) {
+  if (!isObj(b) || Object.keys(b).some((k) => !PAGE_FAILURE_KEYS.has(k))) return null;
+  if (typeof b.action !== 'string' || !/^[a-z][a-z0-9-]{0,39}$/.test(b.action)) return null;
+  const given = (v) => v !== undefined && v !== null;
+  if (given(b.status) && !(Number.isInteger(b.status) && b.status >= 100 && b.status <= 599)) return null;
+  if (!given(b.status) && !(typeof b.message === 'string' && b.message)) return null;
+  if (given(b.files) && !(Number.isInteger(b.files) && b.files >= 0 && b.files <= 100)) return null;
+  if (given(b.at) && !(typeof b.at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,3})?Z$/.test(b.at) && Math.abs(Date.now() - Date.parse(b.at)) < 7 * 86400000)) return null;
+  const ids = {};
+  for (const k of ['id', 'thread', 'question', 'goal', 'client']) if (failureId(b[k])) ids[k] = b[k];
+  const error = given(b.status) ? null : FAILURE_PAGE_SAID.includes(b.message) ? b.message : FAILURE_PAGE_OTHER;
+  return { action: failureAction(b.action) ? b.action : 'other', error, cause: failureId(b.cause) ?? null, status: b.status ?? null, ids, files: b.files ?? undefined, pageAt: b.at ?? undefined };
+}
+const pageFailureRateOk = (file, req) => failureAllowed(`${file}|page`, req);
+// The lines of a failures file (and its .1), oldest first, those at or after since (ms). Read from the
+// end, 64 KB at a time, stopping at the first line older than since: a day's count reads only the day.
+function readActionFailures(file, since = -Infinity) {
+  const rows = [];
+  for (const f of [file, `${file}.1`]) {
+    let fd;
+    try { fd = fs.openSync(f, 'r'); } catch { continue; }
+    let older = false;
+    try {
+      let pos = fs.fstatSync(fd).size;
+      let rest = Buffer.alloc(0);
+      while (pos > 0 && !older) {
+        const n = Math.min(65536, pos);
+        pos -= n;
+        const buf = Buffer.alloc(n);
+        fs.readSync(fd, buf, 0, n, pos);
+        let chunk = Buffer.concat([buf, rest]);
+        // the first line may be cut: keep it for the next read, unless this read reached the start
+        const nl = pos > 0 ? chunk.indexOf(10) : -1;
+        rest = nl >= 0 ? chunk.subarray(0, nl) : Buffer.alloc(0);
+        if (nl >= 0) chunk = chunk.subarray(nl + 1);
+        else if (pos > 0) { rest = chunk; continue; }
+        const lines = chunk.toString('utf8').split('\n').filter((l) => l.trim()).reverse();
+        for (const l of lines) {
+          let o = null;
+          try { o = JSON.parse(l); } catch {}
+          if (!isObj(o)) continue;
+          if (Date.parse(o.at) >= since) rows.push(o);
+          else { older = true; break; }
+        }
+      }
+    } finally { try { fs.closeSync(fd); } catch {} }
+    if (older) break;
+  }
+  // (ISO times sort as strings; compared plainly, not by locale, for speed)
+  return rows.sort((a, b) => { const x = String(a.at); const y = String(b.at); return x < y ? -1 : x > y ? 1 : 0; });
+}
+// failures [--since <iso>] [--json] [--hub]: this repo's failed owner actions (or, with --hub, the
+// machine's hub's), newest last; a read, the operator's included. Writes nothing. Every field shown
+// is one line, with no control, C1 or bidi character: a page's message can't move the terminal.
+const FAILURES_SHOWN = 200;
+function cmdFailures() {
+  const sinceText = flagStr('since');
+  const since = sinceText === undefined ? -Infinity : Date.parse(sinceText);
+  if (Number.isNaN(since)) die(`failures: --since ${failureClean(sinceText)} is no time (an ISO time, such as 2026-12-12T09:00:00Z)`);
+  // all are read: a late report's server line, or its cause, can be from before since
+  const all = readActionFailures(flags.hub ? hubFailuresFile() : actionFailuresFile());
+  const rows = all.filter((r) => !(Date.parse(r.at) < since));
+  const clean = (v) => (typeof v === 'string' ? failureClean(v) : Array.isArray(v) ? v.map(clean) : isObj(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [failureClean(k), clean(x)])) : v);
+  if (flags.json) return out(JSON.stringify(rows.map(clean), null, 2));
+  if (!rows.length) return out(`no failed owner actions${sinceText ? ` since ${failureClean(sinceText)}` : ''}`);
+  const one = (v) => failureClean(v).replace(/\s+/g, ' ').trim();
+  // a cause is the id of an earlier send: its own line's reason is shown with it, the server's before the page's
+  // (the lines by Send id and id, read once)
+  const byRef = new Map();
+  for (const r of all) for (const k of new Set([r.client, r.id])) if (typeof k === 'string' && k) { const l = byRef.get(k); if (l) l.push(r); else byRef.set(k, [r]); }
+  const reasonOf = (id) => { const l = byRef.get(id) ?? []; const r = l.find((x) => x.source === 'server') ?? l.find((x) => x.error || x.status); return r ? `: ${r.error ? one(r.error) : r.source === 'page' ? `the page saw a ${r.status}` : `the server answered ${r.status}`}` : ''; };
+  const pairs = failurePairs(all);
+  // the newest FAILURES_SHOWN of them, and how many came before
+  const groups = failureGroups(rows, pairs);
+  if (groups.length > FAILURES_SHOWN) out(`… and ${groups.length - FAILURES_SHOWN} more before these (--since or --json for them)`);
+  for (const { r, last, n } of groups.slice(-FAILURES_SHOWN)) {
+    const ids = ['thread', 'question', 'goal', 'id', 'client'].filter((k) => r[k] && !(k === 'id' && [r.thread, r.question, r.goal].includes(r.id))).map((k) => `${k}=${one(r[k])}`).join(' ');
+    const said = r.error ? one(r.error) : pairs.has(r) ? `the page saw a ${r.status}; the server's own line (${one(pairs.get(r).at)}) has the reason` : `${r.status}${r.by === 'local' ? '' : ' from the gateway'}, no server line`;
+    out(`${one(r.at)} ${one(r.source)} ${one(r.by ?? '?')}${r.by_id ? `:${one(r.by_id)}` : ''} ${one(r.action)} ${Number.isInteger(r.status) ? r.status : '-'}${n > 1 ? ` ×${n}${last !== r ? ` (the last at ${one(last.at)})` : ''}` : ''}${ids ? ` ${ids}` : ''}: ${said}${r.where || r.rule ? ` (${[r.where && `at ${one(r.where)}`, r.rule && one(r.rule)].filter(Boolean).join(', ')})` : ''}${r.cause ? ` (after ${one(r.cause)}${reasonOf(r.cause)})` : ''}${r.stderr && one(r.stderr) !== one(r.error) ? ` | stderr: ${one(r.stderr).slice(-300)}` : ''}`);
+  }
+  // a line whose message matched the owner's words keeps none of it: say how many, so a run of them is seen
+  const held = rows.filter((r) => r.withheld).length;
+  if (held) out(`${held} of these withheld their message (it matched the owner's words, or the request was too big to check): the action, status, ids and any field and rule above are what is known`);
+}
+// Which server line each page report is a copy of (page line → server line), each server line at most once:
+// the same Send id and status; a Send id whose answer the page never got; else, where either has no Send id, the
+// same action and status, and the same question, goal and id where the report has one, or a body cut off (413),
+// which a page sees as no answer. All but the first within five minutes of when the page saw it (page_at: a report
+// can come late; one Send's id and status match whenever the clocks say). A report left over is a failure no server has: a 502 or a
+// 401 the gateway answered, an upload it refused, a request that never arrived.
+function failurePairs(rows) {
+  const pairs = new Map();
+  const taken = new Set();
+  const WINDOW = 5 * 60000;
+  // the server's lines, each time read once: by Send id, and by action and status, oldest first
+  const byClient = new Map();
+  const byAct = new Map();
+  const add = (m, k, e) => { const l = m.get(k); if (l) l.push(e); else m.set(k, [e]); };
+  // (and by action, status and each of question, goal and id it has, so a report about one looks only at its own)
+  for (const s of rows) {
+    if (s.source === 'page') continue;
+    const t = Date.parse(s.at);
+    const e = { s, t: Number.isFinite(t) ? t : Infinity };
+    if (s.client) add(byClient, s.client, e);
+    add(byAct, `${s.action}|${s.status}`, e);
+    for (const k of ['question', 'goal', 'id']) if (s[k]) add(byAct, `${s.action}|${s.status}|${k}|${s[k]}`, e);
+  }
+  for (const l of [...byClient.values(), ...byAct.values()]) l.sort((x, y) => x.t - y.t);
+  // a report is of when the page saw it, or of when it came (the page's clock may be off)
+  const when = (p) => [...new Set([p.page_at, p.at].map((x) => Date.parse(x)).filter(Number.isFinite))];
+  const near = (e, p) => when(p).some((w) => Math.abs(e.t - w) < WINDOW);
+  const none = (p) => !Number.isInteger(p.status);
+  // the same thing asked about: each of question, goal and id the report has (a pending- id is the page's own)
+  const about = (s, p) => ['question', 'goal', 'id'].every((k) => !p[k] || /^pending-/.test(p[k]) || s[k] === p[k]);
+  const take = (p, e) => { pairs.set(p, e.s); taken.add(e.s); };
+  const pages = rows.filter((p) => p.source === 'page');
+  // one Send, by its id and status: whenever the clocks say
+  for (const p of pages) {
+    if (!p.client) continue;
+    const e = (byClient.get(p.client) ?? []).find((x) => !taken.has(x.s) && x.s.status === p.status);
+    if (e) take(p, e);
+  }
+  // one Send whose answer the page never got
+  for (const p of pages) {
+    if (pairs.has(p) || !p.client || !none(p)) continue;
+    const e = (byClient.get(p.client) ?? []).find((x) => !taken.has(x.s) && near(x, p));
+    if (e) take(p, e);
+  }
+  // no Send id on one side: the same action and status (a body cut off, 413, for no answer), the same thing
+  // asked about, and near in time: only the lines in the window are looked at. A server line that names nothing
+  // (no question, goal, id, thread or Send id: a refusal before the body was read, such as a secret's, an Origin or
+  // grant 403, a body cut off, bad JSON) is that report's whatever the report names; one that names another
+  // question stays apart
+  const bare = (s) => !['question', 'goal', 'id', 'thread', 'client'].some((k) => s[k]);
+  const first = (l, p, ok, best) => {
+    for (const w of when(p)) {
+      let lo = 0;
+      let hi = l.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (l[mid].t <= w - WINDOW) lo = mid + 1; else hi = mid; }
+      for (let i = lo; i < l.length && l[i].t < w + WINDOW && (!best || l[i].t < best.t); i++) {
+        const e = l[i];
+        if (!taken.has(e.s) && !(p.client && e.s.client) && ok(e.s)) { best = e; break; }
+      }
+    }
+    return best;
+  };
+  for (const p of pages) {
+    if (pairs.has(p)) continue;
+    const ask = ['question', 'goal', 'id'].find((k) => p[k] && !/^pending-/.test(p[k]));
+    const key = `${p.action}|${none(p) ? 413 : p.status}`;
+    let best = first(byAct.get(`${key}${ask ? `|${ask}|${p[ask]}` : ''}`) ?? [], p, (s) => about(s, p), null);
+    if (!best && ask) best = first(byAct.get(key) ?? [], p, bare, null);
+    if (best) take(p, best);
+  }
+  return pairs;
+}
+// Lines that say the same (source, action, status, error, what it was about, Send id, paired or not) less than
+// FAILURE_SAME_MS after the last of them are one, counted ×n (a refused autosave every 2 s is one failure, not
+// hundreds); held_back adds the lines a limit collapsed. In order: [{ r: the first, last, n }]
+const FAILURE_SAME_MS = 10 * 60000;
+function failureGroups(rows, pairs = new Map()) {
+  const out = [];
+  const open = new Map();
+  for (const r of rows) {
+    const k = `${r.source}\0${r.action}\0${r.status}\0${r.error ?? ''}\0${r.id ?? r.thread ?? r.question ?? r.goal ?? ''}\0${r.client ?? ''}\0${pairs.has(r)}`;
+    const t = Date.parse(r.at);
+    const n = 1 + (Number.isInteger(r.held_back) && r.held_back > 0 ? r.held_back : 0);
+    const g = open.get(k);
+    if (g && t - g.t < FAILURE_SAME_MS) { g.n += n; g.t = t; g.last = r; continue; }
+    const ng = { r, last: r, n, t };
+    open.set(k, ng);
+    out.push(ng);
+  }
+  return out;
+}
+// How many failed owner actions a failures file holds from the last 24 hours, each once (failurePairs); null
+// when it can't be read
+function failedSendsCount(file, now = Date.now()) {
+  try {
+    // a day more is read, for the server lines of reports that came late
+    const all = readActionFailures(file, now - 48 * 3600000);
+    const pairs = failurePairs(all);
+    return failureGroups(all.filter((r) => Date.parse(r.at) >= now - 24 * 3600000 && !pairs.has(r))).length;
+  } catch { return null; }
+}
 // ===== live presence: the relay (presence@1, test/contracts/presence.md) =====
 // A /presence WebSocket on a dashboard's server and on the hub's: RFC 6455's server side by hand (Node
 // built-ins only). Each page says where it is (here) and where its pointer is (move); the relay tells
@@ -35730,7 +36341,15 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
   // box the owner is never local, so a press must also carry the gateway's signature (threadsNeedGateway),
   // each nonce taken once; the owner's command is handed it and checks it again.
   const seenNonces = new Map();
-  const ownerPost = (req, send, act) => {
+  // Every refusal or failure is a line in the hub's failures file (appendActionFailure); a page's own
+  // report of one (report: true, /operator/action-failure) takes the same checks, then is kept there.
+  const ownerPost = (req, send0, act, { report = false } = {}) => {
+    const failed = { raw: null, stderr: null, size: 0, ran: false };
+    const action = String(req.url).split('?')[0].slice(10);
+    const send = (status, type, payload) => {
+      if (status >= 400 && !report) appendActionFailure(hubFailuresFile(), { req, port: HUB_PORT, repo: null, action, status, error: sentError(payload), kitSaid: failed.kitSaid, field: failed.field, stderr: failed.stderr, bodyBytes: failed.size || undefined }, failed.raw);
+      return send0(status, type, payload);
+    };
     const refuse = (error) => send(403, 'application/json', JSON.stringify({ error }));
     if (req.headers['sec-fetch-site'] !== 'same-origin' || req.headers.origin !== `http://127.0.0.1:${HUB_PORT}` || !(req.headers['content-type'] ?? '').startsWith('application/json')) return refuse('owner actions only from the hub\'s own page');
     const boxed = threadsNeedGateway();
@@ -35739,9 +36358,18 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
     if (boxed && !(header('ts') && header('nonce') && header('sig'))) return refuse(boxOnly);
     const chunks = [];
     let size = 0;
-    req.on('data', (c) => { size += c.length; if (size <= HUB_BODY_MAX) chunks.push(c); else { chunks.length = 0; req.destroy(); } });
-    req.on('end', async () => {
+    req.on('data', (c) => {
+      size += c.length;
+      if (size <= HUB_BODY_MAX) return void chunks.push(c);
+      // cut off, so the page sees a network failure: the reason is kept here
+      if (size - c.length <= HUB_BODY_MAX && !report) appendActionFailure(hubFailuresFile(), { req, port: HUB_PORT, repo: null, action, status: 413, error: `the body is over ${HUB_BODY_MAX} bytes; cut off, nothing was saved`, bodyBytes: size });
+      chunks.length = 0;
+      req.destroy();
+    });
+    req.on('end', async () => { try {
       const raw = Buffer.concat(chunks);
+      failed.size = size;
+      failed.raw = raw.toString('utf8');
       let proof = null;
       if (boxed) {
         proof = { path: req.url, ts: header('ts'), nonce: header('nonce'), sig: header('sig'), body: raw.toString('base64') };
@@ -35757,20 +36385,36 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
       let args = null;
       // a body no check foresaw is a bad request, never a crash: a throw here would end the dashboard
       let parsed = null;
+      if (report) {
+        try { parsed = JSON.parse(raw.toString('utf8') || '{}'); } catch {}
+        const rec = pageFailure(parsed);
+        if (!rec) return send(400, 'application/json', JSON.stringify({ error: 'missing or invalid fields: { action, message or status, cause?, id?, thread?, question?, goal?, client?, files? }' }));
+        if (!pageFailureRateOk(hubFailuresFile(), req)) return send(429, 'application/json', JSON.stringify({ error: 'too many failure reports this minute; this one was not kept' }));
+        appendActionFailure(hubFailuresFile(), { ...rec, req, source: 'page', port: HUB_PORT, repo: null });
+        return send(200, 'application/json', JSON.stringify({ ok: true }));
+      }
       try { parsed = JSON.parse(raw.toString('utf8') || '{}'); args = isObj(parsed) ? act(parsed) : null; } catch { args = null; }
       if (args && args.some((a) => typeof a !== 'string' || a.includes('\0'))) args = null;
       // the owner's message too long for a turn: what to cut, in their terms (the dashboard's ACTION_LONG)
       const long = !args && isObj(parsed) && typeof parsed.text === 'string' ? hubTurnTooLong(parsed.text) : null;
-      if (long) return send(400, 'application/json', JSON.stringify({ error: long }));
-      if (!args) return send(400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
+      // (each of these two the kit's own words: a length, a field's name)
+      if (long) { failed.kitSaid = true; return send(400, 'application/json', JSON.stringify({ error: long })); }
+      if (!args) { failed.kitSaid = true; failed.field = failureField(act, parsed); return send(400, 'application/json', JSON.stringify({ error: refusedFields(failed.field) })); }
       // Start writes no line, and the operator's tmux session it opens must carry no person
       const env = personEnv(ownerEnv, args[1] === 'start' ? null : person);
+      failed.ran = true;
       const r = await runOwnerAction(args, { env: proof ? { ...env, DEVTEAM_THREAD_PROOF: 'stdin' } : env, timeout: 120000, log, input: proof ? JSON.stringify(proof) : null, cwd: actionCwd });
+      if (!r.ok) failed.stderr = r.stderr;
       // what the operator is at is asked afresh before the next read answers: a press may have
       // started it, and a read served from before the press would offer Start again
       op.at = 0;
       send(r.ok ? 200 : 400, 'application/json', JSON.stringify(r.ok ? { ok: true, out: r.stdout.trim() } : { error: r.stderr.split('\n').filter((l) => l && !l.startsWith('devteam: warning:')).join(' ').replace(/^devteam: /, '') || r.stdout.trim() || 'failed' }));
-    });
+    } catch (e) {
+      // a throw no check foresaw: a 500, and its class and message in the failures file, never an unhandled rejection
+      failed.stderr = `${e?.name ?? typeof e}: ${e?.message ?? String(e)}`;
+      log(`hub: ${req.url} failed: ${e?.name ?? typeof e}`);
+      try { send(500, 'application/json', JSON.stringify({ error: failed.ran ? ACTION_UNSURE : 'the hub failed before it did this; nothing was saved' })); } catch {}
+    } });
   };
   let held = null;
   // what a dashboard handing over to a new kit closes (kit-288): the hub it serves, or its next try
@@ -35789,6 +36433,7 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
   const handle = { close() { stopped = true; clearTimeout(again); clearInterval(threadsTick); threadsWatch.close(); recorder.stop(); health.stop(); presence.closeAll(1001); current?.close(); current?.closeIdleConnections?.(); current = null; } };
   const tryListen = () => {
     if (stopped) return;
+    failureVocabLoad(); // the kit's words, for a refused action's line, read now and off the request path
     const hub = trackRequests(http.createServer(async (req, res) => {
       // as a dashboard's: five minutes for a body, for all but an upload (UPLOAD_REQUEST_MS, and its stall timer)
       const bodyTimer = setTimeout(() => { if (!req.complete) req.destroy(); }, bodyMs);
@@ -35805,15 +36450,22 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
       const sendRes = (_, ...a) => send(...a);
       if (req.method === 'POST' && (req.url === '/upload' || req.url.startsWith('/upload?'))) {
         clearTimeout(bodyTimer);
-        try { return await receiveLaptopUpload(req, res, new URL(req.url, 'http://x').searchParams.get('name'), sendRes, { dir: hubDir, hub: true }); } catch (e) {
+        let name = null; // read in the try below (a bad URL is its 500)
+        // a refused upload is a failed owner action too (appendActionFailure): its reason, size and type, never its name
+        const upSend = (_, status, type, payload, ...rest) => {
+          if (status >= 400) appendActionFailure(hubFailuresFile(), { req, port: HUB_PORT, repo: null, action: 'upload', status, error: sentError(payload), bodyBytes: Number(req.headers['content-length']) || undefined, fileType: fileExt(name) || undefined, scrub: name ? [name] : [] });
+          return send(status, type, payload, ...rest);
+        };
+        try { name = new URL(req.url, 'http://x').searchParams.get('name'); return await receiveLaptopUpload(req, res, name, upSend, { dir: hubDir, hub: true }); } catch (e) {
           log(`hub: a dropped file could not be stored: ${e.message}`);
-          if (!res.headersSent && !res.destroyed) return send(500, 'application/json', JSON.stringify({ error: 'this machine could not store this file' }), { connection: 'close' });
+          if (!res.headersSent && !res.destroyed) return upSend(res, 500, 'application/json', JSON.stringify({ error: 'this machine could not store this file' }), { connection: 'close' });
           return void req.destroy();
         }
       }
       if (req.method === 'GET' && req.url.startsWith('/upload/')) return await serveLaptopUpload(req, res, req.url.split('?')[0], sendRes, { dir: hubDir, hub: true });
       const act = req.method === 'POST' && req.url.startsWith('/operator/') && Object.hasOwn(HUB_ACTIONS, req.url.slice(10)) ? HUB_ACTIONS[req.url.slice(10)] : null;
       if (act) return ownerPost(req, send, act);
+      if (req.method === 'POST' && req.url === '/operator/action-failure') return ownerPost(req, send, null, { report: true });
       if (req.method !== 'GET') return send(405, 'text/plain; charset=utf-8', 'the hub only lists, and takes the owner\'s threads with the operator', { allow: 'GET' });
       if (req.url === '/') return servePage(null, req, res, 'hub', hubPolicy, { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
       // the live alpha (alpha@1, kit-961): the hub app of the project whose dashboard started this hub,
@@ -37657,10 +38309,10 @@ function machineProjects(extra = []) {
 // Another project's kit, for what it says about itself: never this kit folding its files by this
 // kit's rules, since it can be older. As the operator, so a kit that has the role only reads; with
 // nothing of this session's own home, ticket or pane, so nothing it runs is taken for ours.
-function projectKit(root, args, { timeout = 60000 } = {}) {
+function projectKit(root, args, { timeout = 60000, maxBuffer } = {}) {
   const env = { ...process.env, DEVTEAM_ROLE: 'operator' };
   for (const k of ['DEVTEAM_HOME', 'DEVTEAM_RUN', 'DEVTEAM_PROJECT', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'TMUX_PANE']) delete env[k];
-  const r = spawnSync(process.execPath, [kitAt(root), ...args], { cwd: root, env, encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] });
+  const r = spawnSync(process.execPath, [kitAt(root), ...args], { cwd: root, env, encoding: 'utf8', timeout, ...(maxBuffer ? { maxBuffer } : {}), stdio: ['ignore', 'pipe', 'pipe'] });
   return r.status === 0 ? r.stdout : null;
 }
 const projectJson = (root, args) => { try { return JSON.parse(projectKit(root, args) ?? 'null'); } catch { return null; } };
@@ -37886,7 +38538,7 @@ function promptReadable(pane, s, mark = sh('tmux', ['display', '-p', '-t', pane,
   sh('tmux', ['set-option', '-p', '-t', pane, '@devteam-prompt-readable', String(Date.now())]);
   return true;
 }
-const machineUsage = 'usage: machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text> | machine alert --clear | machine limit-state <pane> | machine pane-state <pane> | machine memory [--since 24h] [--per-ticket] [--json] | machine health [--json]';
+const machineUsage = 'usage: machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text> | machine alert --clear | machine limit-state <pane> | machine pane-state <pane> | machine memory [--since 24h] [--per-ticket] [--json] | machine health [--json] | machine prune [--quick] [--apply] [--json] [--only <class>[,<class>…]] | machine prune --restore [<id>|<path>|<run>]';
 // tell and alert speak on the machine: the operator's, or the owner's at a terminal; never a session
 // in a fleet, which would be speaking as someone else.
 function machineSpeaker(what) {
@@ -37908,6 +38560,7 @@ function cmdMachine() {
   if (sub === 'tell') return machineTell(words);
   if (sub === 'memory') return cmdMachineMemory();
   if (sub === 'health') return machineHealth();
+  if (sub === 'prune') return machinePrune();
   if (sub === 'status') return flags.questions ? machineQuestions() : flags.knowledge ? machineKnowledge() : machineStatus();
   die(machineUsage, 2);
 }
@@ -37919,10 +38572,10 @@ function cmdMachine() {
 async function machineHealth() {
   if (positional[1] !== undefined) die(machineUsage, 2);
   const where = `127.0.0.1:${HUB_PORT}`;
-  const got = await new Promise((resolve) => {
+  const ask = (q) => new Promise((resolve) => {
     let done = false;
     const end = (v) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } };
-    const req = http.get({ host: '127.0.0.1', port: HUB_PORT, path: '/box-health.json', headers: { host: where } }, (res) => {
+    const req = http.get({ host: '127.0.0.1', port: HUB_PORT, path: q, headers: { host: where } }, (res) => {
       if (res.statusCode !== 200) { res.resume(); return end({ status: res.statusCode }); }
       const parts = [];
       let size = 0;
@@ -37937,6 +38590,9 @@ async function machineHealth() {
     req.on('error', () => end(null));
     const timer = setTimeout(() => { req.destroy(); end(null); }, 10000);
   });
+  // an older hub knows no reclaim=1 and refuses it: it is asked as it always was
+  let got = await ask('/box-health.json?reclaim=1');
+  if (got?.status === 400) got = await ask('/box-health.json');
   if (!got) die(`machine health: no hub answers on ${where}`);
   if (got.status === 404) die(`machine health: the hub on ${where} has no box health (an older kit's hub, or its sampling is off)`);
   if (got.status !== 200) die(`machine health: the hub on ${where} answered ${got.status}`);
@@ -38069,7 +38725,8 @@ async function machineHealth() {
   const box = (b) => {
     const up = join([has(b.started_at) && `up since ${when(b.started_at)}`, has(b.oom_kills) && `${plural(b.oom_kills, 'out-of-memory kill')} since`], ', ');
     const kit = has(b.kit) ? `kit ${clean(b.kit)}${has(b.latest) ? (b.latest === b.kit ? ', the latest' : `, ${clean(b.latest)} is out`) : ''}` : null;
-    return join([up, b.github && `GitHub calls ${b.github.left} of ${b.github.limit} left`, kit], '; ');
+    const reclaim = b.reclaim ? `reclaimable: ${gb(b.reclaim.bytes)}, ${plural(b.reclaim.processes, 'process', 'processes')} (machine prune)` : null;
+    return join([up, b.github && `GitHub calls ${b.github.left} of ${b.github.limit} left`, kit, reclaim], '; ');
   };
   const lines = [
     ['room', a.headroom && room(a.headroom)], ['max', a.headroom?.max_workers && most(a.headroom.max_workers)], ['cpu', a.now.cpu && cpu(a.now.cpu)], ['memory', a.now.memory && memory(a.now.memory)],
@@ -38140,6 +38797,2613 @@ function machineTell(words) {
   }, { run: path.join(root, 'docs', 'devteam', 'run') });
   if (held.busy) say('not told: its terminal is busy; try again', 3);
 }
+// ===== machine prune: what a machine holds that nothing needs any more =====
+/* machine-prune start */
+// /proc's files go away with their process between any check and the read: read, never check first
+const pruneProcRead = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return null; } };
+// machine prune [--quick] [--apply] [--json] [--only <class>[,<class>…]]: every project recorded on the machine
+// (machineProjects) and the machine itself, surveyed for what nothing needs any more: finished
+// worktrees, processes left behind by sessions that ended, agents nobody is waiting on, scratch, temp
+// files and rotated logs. One line a finding: its class, SAFE or REPORT, what and where, its size or
+// memory, its age, why, and what --apply would do (or did). The report reads and writes nothing; with
+// --apply only the SAFE ones are acted on, each re-checked right before and logged first, path by path, in
+// the machine's own log, ~/.devteam/prune-<hub port>.log (no log, no act). No file is deleted: it is set
+// aside for 48 hours (pruneSetAside), and --restore puts it back. REPORT findings that belong to a
+// project name its supervisor, and the next tick of that project prints them (pruneNeedsHere).
+//
+// SAFE is an allowlist: whole scratch folders of dead sessions, leftovers a known tool names its own way
+// (PRUNE_PLACES, checked by pruneContain), and processes that prove they are the kit's own leaked tests.
+// All else is a report, however dead it looks.
+//
+// PRUNE_RULES is the table: one rule a class, each with the group of the owner's ask it answers (a
+// worktrees, b worktrees with work, c processes, d agents, e caches and temp, f the rest), whether
+// it is SAFE, its precise condition (match, over the survey's context) and, for a SAFE class, its
+// safety condition again at the moment of acting (recheck) and the act. A class added is a row added.
+// What is never touched, whatever a rule says: a repo's main checkout, anything under a root that is
+// not a .worktrees/ entry, ~/.claude, credentials, databases, tmux panes and their processes, another
+// user's process, this command's own process and its ancestors, and devteam's own commands.
+const PRUNE_DAY_MS = 86400000;
+const PRUNE_TOKEN_BUDGET = 2000000; // new tokens (input, output, cache writes) since the last word from a parent
+const PRUNE_SCRATCH_DAYS = 3, PRUNE_TEMP_DAYS = 7, PRUNE_LOG_DAYS = 1;
+const PRUNE_HEAVY_RSS = 2 * 1024 ** 3, PRUNE_HEAVY_CORES = 1, PRUNE_TREE_RSS = 8 * 1024 ** 3, PRUNE_TREE_CORES = 3;
+const PRUNE_CACHE_MIN = 1024 ** 3, PRUNE_DELETED_MIN = 100 * 1024 ** 2;
+const PRUNE_TAIL_BYTES = 16 * 1024 * 1024, PRUNE_CMDLINE_MAX = 65536, PRUNE_TEMP_MAX = 20000;
+// daemons that start again on demand, and how each is asked to stop
+const PRUNE_DAEMON_STOP = { watchman: 'watchman shutdown-server', 'valkey-server': 'valkey-cli shutdown nosave', 'redis-server': 'redis-cli shutdown nosave', gradle: 'gradle --stop', 'kotlin-daemon': 'its build tool stops it', esbuild: 'it ends with its parent build' };
+// the package and build caches the box's disk fills with, each regenerable, and how each is cleared
+const PRUNE_CACHES = [['.npm/_cacache', 'npm cache clean --force'], ['.cache/yarn', 'yarn cache clean'], ['.local/share/pnpm/store', 'pnpm store prune'], ['.cache/pip', 'pip cache purge'],
+  ['.bun/install/cache', 'bun pm cache rm'], ['.cache/go-build', 'go clean -cache'], ['go/pkg/mod', 'go clean -modcache'], ['.cargo/registry', 'cargo cache --autoclean'], ['.gradle/caches', 'rm it with no gradle running'],
+  ['.cache/ms-playwright', 'npx playwright uninstall --all (each worktree installs its own again)'], ['.cache/puppeteer', 'rm it with no browser test running'], ['.cache/node-gyp', 'rm it with no install running'], ['.cache/turbo', 'rm it with no build running']];
+// test knobs, read only under DEVTEAM_TEST: how old a process must be, the grace before SIGKILL, how
+// recent a write counts as growing, how long CPU is sampled, and which pids a test lets be signalled
+const pruneKnob = (name, dflt) => { if (!process.env.DEVTEAM_TEST) return dflt; const v = Number(process.env[name]); return process.env[name] !== undefined && Number.isFinite(v) && v >= 0 ? v : dflt; };
+// tmux for the survey; a test names its own server (DEVTEAM_PRUNE_TMUX_L), as tmux -L <name>
+const pruneTmux = (args) => spawnSync('tmux', [...(process.env.DEVTEAM_TEST && process.env.DEVTEAM_PRUNE_TMUX_L ? ['-L', process.env.DEVTEAM_PRUNE_TMUX_L] : []), ...args], { encoding: 'utf8', timeout: TMUX_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
+const pruneStateFile = () => path.join(os.homedir(), '.devteam', `prune-${HUB_PORT}.json`);
+const pruneLogFile = () => path.join(os.homedir(), '.devteam', `prune-${HUB_PORT}.log`);
+const pruneUnattendedMinutes = (s) => (Number.isFinite(s?.agent_unattended_minutes) && s.agent_unattended_minutes > 0 ? s.agent_unattended_minutes : 120);
+const pruneGb = (b) => `${(b / 1e9).toFixed(b >= 1e10 ? 0 : 1)} GB`;
+const pruneSize = (f) => (f.bytes !== undefined && f.bytes !== null ? `${f.unsized ? 'at least ' : ''}${f.bytes >= 1e8 ? pruneGb(f.bytes) : `${Math.max(1, Math.round(f.bytes / 1e6))} MB`}` : f.rss !== undefined ? `${pruneGb(f.rss)} RSS${f.cores ? `, ${f.cores.toFixed(1)} cores` : ''}` : '-');
+// how many of paths du gave no size for, when it gave some: that line's size is a lower bound ("at least")
+const pruneUnsized = (paths, sizes) => { const n = paths.filter((p) => !Number.isFinite(sizes.get(p))).length; return n && n < paths.length ? { unsized: n } : {}; };
+const pruneAge = (s) => (s === null || s === undefined ? '-' : s >= 172800 ? `${Math.floor(s / 86400)}d` : s >= 7200 ? `${Math.floor(s / 3600)}h` : `${Math.max(0, Math.floor(s / 60))}m`);
+const pruneProcesses = (n) => `${n} ${n === 1 ? 'process' : 'processes'}`;
+const pruneShort = (s) => String(s).replace(/[\u0000-\u001f\u007f-\u009f]/g, '?').slice(0, 300);
+// du -sk of paths, in batches, in bytes by path; a path du couldn't read, or left when the run's
+// budget for du (PRUNE_DU_BUDGET_MS, shared by every call in one process) ran out, is left out: its size reads '-'
+const PRUNE_DU_BUDGET_MS = 240000;
+const pruneDuBudget = { left: PRUNE_DU_BUDGET_MS };
+function pruneDu(paths) {
+  const sizes = new Map();
+  for (let i = 0; i < paths.length && pruneDuBudget.left > 1000; i += 50) {
+    const t0 = Date.now();
+    const r = spawnSync('du', ['-sk', '--', ...paths.slice(i, i + 50)], { encoding: 'utf8', timeout: pruneDuBudget.left === Infinity ? 1800000 : Math.min(120000, pruneDuBudget.left), killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+    pruneDuBudget.left -= Date.now() - t0;
+    for (const l of (r.stdout ?? '').split('\n')) { const m = /^(\d+)\t(.+)$/.exec(l); if (m) sizes.set(m[2], Number(m[1]) * 1024); }
+  }
+  return sizes;
+}
+// the newest mtime in a folder down to depth levels (a folder's own mtime moves only with its entries)
+function pruneNewest(p, depth = 2) {
+  let newest = 0;
+  const walk = (q, d) => {
+    const st = fs.lstatSync(q, { throwIfNoEntry: false });
+    if (!st) return;
+    newest = Math.max(newest, st.mtimeMs);
+    if (!st.isDirectory() || st.isSymbolicLink() || d <= 0) return;
+    let names = [];
+    try { names = fs.readdirSync(q); } catch { return; }
+    for (const n of names.slice(0, 500)) walk(path.join(q, n), d - 1);
+  };
+  walk(p, depth);
+  return newest;
+}
+// This user's processes, each { pid, ppid, comm, start (ticks), started_ms, age_s, rss, cores (over the
+// sample), cwd, cwd_gone, exe, args, kind ('agent' | 'own' | 'tmux' | null) }, in a Map by pid; null
+// where /proc can't be read. CPU is two readings DEVTEAM_PRUNE_SAMPLE_MS apart (1 s).
+function pruneProcs(sampleMs = pruneKnob('DEVTEAM_PRUNE_SAMPLE_MS', 1000)) {
+  if (process.platform !== 'linux' || !fs.existsSync('/proc/self/stat') || typeof process.getuid !== 'function') return null;
+  const uid = process.getuid();
+  const pageSize = 4096;
+  const btime = Number(/^btime (\d+)$/m.exec(readText('/proc/stat') ?? '')?.[1]);
+  const uptime = Number((readText('/proc/uptime') ?? '').split(' ')[0]);
+  const stats = () => {
+    const m = new Map();
+    let pids = [];
+    try { pids = fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)); } catch { return m; }
+    for (const p of pids) { const t = pruneProcRead(`/proc/${p}/stat`) ?? ''; const st = procStat(t); if (st) m.set(Number(p), { ...st, state: t.charAt(t.lastIndexOf(')') + 2) }); }
+    return m;
+  };
+  const first = stats();
+  if (sampleMs > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, sampleMs);
+  const second = stats();
+  const procs = new Map();
+  for (const [pid, a] of first) {
+    const b = second.get(pid);
+    if (!b || b.start !== a.start) continue;
+    let owner;
+    try { owner = fs.statSync(`/proc/${pid}`).uid; } catch { continue; }
+    if (owner !== uid) continue;
+    let args = [];
+    try { const buf = fs.readFileSync(`/proc/${pid}/cmdline`); args = buf.subarray(0, PRUNE_CMDLINE_MAX).toString('utf8').split('\0').filter(Boolean); } catch {}
+    let cwd = null, exe = null;
+    try { cwd = fs.readlinkSync(`/proc/${pid}/cwd`); } catch {}
+    try { exe = fs.readlinkSync(`/proc/${pid}/exe`); } catch {}
+    const gone = (p) => (p && p.endsWith(' (deleted)') ? { p: p.slice(0, -10), gone: true } : { p, gone: false });
+    const c = gone(cwd), e = gone(exe);
+    const base = (s) => path.basename(String(s ?? ''));
+    const own = args.some((x) => /(^|\/)(devteam|gateway)\.mjs$/.test(x));
+    // the claude binary also runs its bundled tools under their own argv0 (ugrep, rg): those are tools, not agents
+    const a0 = base(args[0]);
+    // Node 24 names its main thread MainThread, which hides the program: its own name then
+    const comm = b.comm === 'MainThread' ? a0 || base(e.p) : b.comm;
+    const agent = !own && (/^claude(\.exe)?$/.test(a0) || (comm === 'claude' && !a0) || (/^node(js)?$/.test(a0) && /\/@anthropic-ai\/claude-(code|agent-sdk)\/cli\.m?js$/.test(args[1] ?? '')));
+    const bundled = !own && !agent && (/^claude(\.exe)?$/.test(base(e.p)) || /\/claude\/versions\//.test(e.p ?? '') || /^claude/.test(comm));
+    const tool = bundled && /^(ugrep|rg|bfs)$/.test(a0);
+    const kind = own ? 'own' : /^tmux/.test(comm) ? 'tmux' : agent ? 'agent' : tool ? 'claude-tool' : bundled ? 'claude-other' : null;
+    const startedMs = Number.isFinite(btime) ? btime * 1000 + (a.start * 1000) / PROC_HZ : null;
+    procs.set(pid, {
+      pid, ppid: b.ppid, comm, start: a.start, started_ms: startedMs, age_s: Number.isFinite(uptime) ? Math.max(0, Math.round(uptime - a.start / PROC_HZ)) : null,
+      rss: b.pages * pageSize, cores: sampleMs > 0 ? Math.max(0, (b.cpu - a.cpu) / PROC_HZ / (sampleMs / 1000)) : 0,
+      cwd: c.p, cwd_gone: c.gone, exe: e.p, exe_gone: e.gone, args, kind, state: b.state, cpu_s: b.cpu / PROC_HZ,
+    });
+  }
+  return procs;
+}
+// The survey's context: what every rule reads, read once.
+// asked: the classes this run wants (null: all), so a rule reads nothing the run has no use for
+// The projects: this hub port's record, else (a port named by hand that records nothing, as a probe's)
+// the machine's own hub's, 4320, said in the output as roots_from
+function pruneRoots() {
+  const roots = machineProjects().filter(isAdopted);
+  if (roots.length || HUB_PORT === 4320) return { roots, from: null };
+  const dir = path.join(os.homedir(), '.devteam', 'repos-4320');
+  const more = pruneLs(dir).filter((n) => n.endsWith('.json')).sort().flatMap((n) => { try { const r = readJson(path.join(dir, n)).root; return typeof r === 'string' && path.isAbsolute(r) ? [realPath(r)] : []; } catch { return []; } });
+  const got = [...new Set(more)].filter(isAdopted).sort();
+  return { roots: got, from: got.length ? `no project is recorded for hub port ${HUB_PORT}: read the machine hub's record (port 4320), ${plural(got.length, 'project')}` : null };
+}
+function pruneContext({ fresh = false, quick = false, deep = false, asked = null } = {}) {
+  const s = commonDir ? loadSettings() : {};
+  const { roots, from: rootsFrom } = pruneRoots();
+  const scratchRoot = claudeScratchRoot();
+  // a fresh look before an act samples no CPU and sizes nothing: it only asks again whether the act is safe
+  const all = pruneProcs(fresh || quick ? 0 : undefined);
+  // a test run surveys only the processes it names (DEVTEAM_PRUNE_SCAN_PIDS): the machine it runs on is not its fixture
+  const scope = process.env.DEVTEAM_TEST && process.env.DEVTEAM_PRUNE_SCAN_PIDS !== undefined ? new Set(process.env.DEVTEAM_PRUNE_SCAN_PIDS.split(',').filter(Boolean).map(Number)) : null;
+  const procs = all && scope ? new Map([...all].filter(([pid]) => scope.has(pid))) : all;
+  // the pane processes of every tmux pane this user's tmux answers for; null when tmux didn't answer
+  const t = pruneTmux(['list-panes', '-a', '-F', '#{pane_pid}\t#{session_name}\t#{window_name}\t#{history_size}']);
+  const panes = t.error?.code === 'ENOENT' || /no server running|no sessions|error connecting|no such file/i.test(t.stderr ?? '') ? new Set() : t.status === 0 ? new Set(t.stdout.split('\n').map((l) => Number(l.split('\t')[0])).filter((n) => n > 0)) : null;
+  const paneRows = t.status === 0 ? t.stdout.split('\n').filter(Boolean).map((l) => { const [pid, session, win, hist] = l.split('\t'); return { pid: Number(pid), session, window: win, history: Number(hist) || 0 }; }) : [];
+  const ts = t.status === 0 ? pruneTmux(['display-message', '-p', '#{pid}']) : null;
+  const tmuxServer = ts?.status === 0 ? Number(ts.stdout.trim()) || null : null;
+  // this command and every process above it: never a finding
+  const mine = new Set();
+  for (let p = process.pid, i = 0; p > 1 && i < 64; i++) { mine.add(p); p = all?.get(p)?.ppid ?? Number(procStat(pruneProcRead(`/proc/${p}/stat`) ?? '')?.ppid ?? 0); }
+  const ancestors = (pid) => { const up = []; for (let p = all?.get(pid)?.ppid, i = 0; p && p > 1 && i < 64; i++, p = all?.get(p)?.ppid) up.push(p); return up; };
+  // under a pane: the process or an ancestor is a pane's process (null panes: every process is, so nothing is stopped)
+  // (or under any tmux server at all: a pane of another server is still someone's pane)
+  const inPane = (pid) => !panes || panes.has(pid) || ancestors(pid).some((p) => panes.has(p) || /^tmux/.test(all?.get(p)?.comm ?? ''));
+  // its parent ended: re-parented to pid 1 or to a reaper (tini, init, systemd)
+  const reparented = (p) => p.ppid === 1 || (PROC_REAPERS.includes(all?.get(p.ppid)?.comm) && p.ppid !== process.pid);
+  // the folders live agents work in, by Claude Code's key (claudeScratchKey): their scratch and transcripts are live
+  const liveKeys = new Map();
+  for (const p of procs?.values() ?? []) if (p.kind === 'agent' && p.cwd) { const k = claudeScratchKey(p.cwd); if (k) liveKeys.set(k, [...(liveKeys.get(k) ?? []), p]); }
+  const busy = busyDirs();
+  const knob = { minAge: pruneKnob('DEVTEAM_PRUNE_MIN_AGE_S', 600), growing: pruneKnob('DEVTEAM_PRUNE_GROWING_S', 600) };
+  // the root, and the worktree under it, holding a path; null for none
+  const placeOf = (p) => {
+    if (!p) return null;
+    const root = roots.filter((r) => within(r, p) || within(realPath(r), p)).sort((a, b) => b.length - a.length)[0];
+    if (!root) return null;
+    const rel = path.relative(within(root, p) ? root : realPath(root), p).split(path.sep);
+    return rel[0] === '.worktrees' && rel[1] ? { root, project: path.basename(root), worktree: rel[1], dir: path.join(root, '.worktrees', rel[1]) } : { root, project: path.basename(root) };
+  };
+  // a path inside Claude Code's scratch: the folder key it is under, else null
+  const scratchKeyOf = (p) => { if (!scratchRoot || !p || !within(scratchRoot, p)) return null; const k = path.relative(scratchRoot, p).split(path.sep)[0]; return k && k !== '..' ? k : null; };
+  const supervisorOf = (place) => (place?.project ? `${place.project}'s supervisor` : 'the operator');
+  // sizes: du (within its budget) for what the cache doesn't know from the last day, the cache alone
+  // in a quick run or a fresh look; every size read is cached for the next run (pruneSizesSave)
+  const cache = pruneSizesLoad();
+  const du = (paths) => {
+    const got = new Map(), ask = [];
+    for (const q of paths) { const c = cache.get(q); if (c && (fresh || quick || Date.now() - c[1] < PRUNE_DAY_MS)) got.set(q, c[0]); else ask.push(q); }
+    if (!fresh && !quick && ask.length) for (const [q, b] of pruneDu(ask)) { got.set(q, b); cache.set(q, [b, Date.now()]); }
+    for (const q of ask) if (!got.has(q) && cache.has(q)) got.set(q, cache.get(q)[0]);
+    return got;
+  };
+  // what is in use, as one sorted index of paths: every pane's and process's folder, every absolute path
+  // a command names (a --require of another worktree's node_modules), every executable, every listening
+  // unix socket; open files join it when a rule first asks (pruneLive)
+  const used = [...(busy ?? [])];
+  for (const p of all?.values() ?? []) { if (p.exe) used.push(p.exe); for (const a of p.args) { const m = /^(?:--?[\w-]+=)?(\/[^\s:]+)/.exec(a); if (m) used.push(m[1].replace(/\/+$/, '') || '/'); } }
+  for (const v of pruneUnixListen().values()) used.push(v);
+  const live = pruneIndex(used);
+  // the session ids live agents write: a --resume or --session-id, and Claude Code's own pid files
+  const sessions = new Set();
+  for (const p of procs?.values() ?? []) if (p.kind === 'agent') {
+    const i = p.args.findIndex((a) => a === '--resume' || a === '-r' || a === '--session-id');
+    if (i >= 0 && p.args[i + 1]) sessions.add(p.args[i + 1]);
+    try { const j = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude', 'sessions', `${p.pid}.json`), 'utf8')); if (typeof j?.sessionId === 'string') sessions.add(j.sessionId); } catch {}
+    const tf = pruneTranscriptOf(p, new Set());
+    if (tf) sessions.add(path.basename(tf, '.jsonl'));
+  }
+  let prev = null;
+  try { prev = readJson(pruneStateFile()); } catch {}
+  return { deep, asked: asked && new Set(asked), rootsFrom, du, sizes: cache, s, roots, scratchRoot, procs, all, panes, paneRows, tmuxServer, mine, inPane, reparented, liveKeys, busy, knob, placeOf, scratchKeyOf, supervisorOf, ancestors, live, sessions, prev: isObj(prev) ? prev : {}, track: { logs: {}, transcripts: {} }, scoped: !!scope, budgetMin: pruneUnattendedMinutes(s), now: Date.now() };
+}
+// Is this transcript line a parent's word to the agent? A prompt; or a message sent while it worked, which
+// Claude Code writes as a meta user line or a queued command from the coordinator. Not a tool result, a
+// task's notification, another meta line or a compaction's summary.
+function pruneContact(o) {
+  const q = o.type === 'attachment' && o.attachment?.type === 'queued_command' ? o.attachment : null;
+  if (!q && o.type !== 'user') return false;
+  const c = q ? q.prompt : o.message?.content;
+  const words = (typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b) => b?.type === 'text').map((b) => b.text ?? '').join('\n') : '').trim();
+  if (!words || o.isCompactSummary || /^(<task-notification>|\[SYSTEM NOTIFICATION|This session is being continued from a previous conversation)/.test(words)) return false;
+  if (q) return q.commandMode !== 'task-notification' && (o.origin ?? q.origin)?.kind !== 'task-notification';
+  return !o.isMeta || o.origin?.kind === 'coordinator' || /^.{1,60} sent a message while you were working/.test(words);
+}
+// What a transcript says about spend: { tokens, new, since_contact, new_since_contact, last_contact_at,
+// last_at, partial }, from its usage fields (each assistant message once, by its id), reading at most
+// its last 16 MB (partial: true then) up to its last whole line. null when it can't be read.
+// Kept by file (~/.devteam/prune-tokens-<port>.json, PRUNE_TOKEN_KEEP of them) with its size, time and how far
+// it was read: one unchanged is not read again, one grown is read from there (a run reads only what is new).
+const PRUNE_TOKEN_KEEP = 5000;
+const pruneTokenFile = () => path.join(os.homedir(), '.devteam', `prune-tokens-${HUB_PORT}.json`);
+const pruneTokenCache = { map: null, dirs: null, dirty: false };
+function pruneTokenMap() {
+  if (pruneTokenCache.map) return pruneTokenCache.map;
+  pruneTokenCache.map = new Map();
+  pruneTokenCache.dirs = new Map();
+  try {
+    const j = readJson(pruneTokenFile());
+    for (const [k, v] of Object.entries(j.files ?? {})) if (isObj(v?.r) && Number.isFinite(v.size) && Number.isFinite(v.end)) pruneTokenCache.map.set(k, v);
+    for (const [k, v] of Object.entries(j.dirs ?? {})) if (Number.isFinite(v?.mtime) && Number.isFinite(v?.newest)) pruneTokenCache.dirs.set(k, v);
+  } catch {}
+  return pruneTokenCache.map;
+}
+const pruneSubDirs = () => { pruneTokenMap(); return pruneTokenCache.dirs; };
+function pruneTokenSave() {
+  for (const k of pruneSubDirs().keys()) if (!fs.existsSync(k)) { pruneTokenCache.dirs.delete(k); pruneTokenCache.dirty = true; }
+  if (!pruneTokenCache.dirty) return;
+  const keep = [...pruneTokenMap()].sort((a, b) => (b[1].used ?? 0) - (a[1].used ?? 0)).slice(0, PRUNE_TOKEN_KEEP);
+  try { writeJson(pruneTokenFile(), { v: 1, files: Object.fromEntries(keep), dirs: Object.fromEntries(pruneSubDirs()) }); pruneTokenCache.dirty = false; } catch {}
+}
+function pruneTokens(file) {
+  let st;
+  try { st = fs.statSync(file); } catch { return null; }
+  if (!st.isFile()) return null;
+  const m = pruneTokenMap(), c = m.get(file);
+  if (c && c.size === st.size && c.mtime === st.mtimeMs && c.ino === st.ino) { c.used = Date.now(); return c.r; }
+  // grown since by no more than one read, its last-read bytes unchanged: on from there (one cut short and rewritten: fresh)
+  const on = c && c.ino === st.ino && st.size > c.size && st.size - c.end <= PRUNE_TAIL_BYTES && c.mark === pruneTokenMark(file, c.end);
+  const got = pruneTokensRead(file, st.size, on ? { r: { ...c.r }, ids: c.ids ?? [], end: c.end } : null);
+  if (!got) return null;
+  m.set(file, { size: st.size, mtime: st.mtimeMs, ino: st.ino, end: got.end, mark: pruneTokenMark(file, got.end), r: got.r, ids: got.ids, used: Date.now() });
+  pruneTokenCache.dirty = true;
+  return got.r;
+}
+// The hash of the 256 bytes before end (where a read stopped): null when they can't be read
+function pruneTokenMark(file, end) {
+  let fd;
+  try { fd = fs.openSync(file, 'r'); const len = Math.min(256, end), buf = Buffer.alloc(len); return fs.readSync(fd, buf, 0, len, end - len) === len ? crypto.createHash('sha1').update(buf).digest('hex') : null; }
+  catch { return null; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
+}
+// From byte from (a whole read's state, or none: the last 16 MB), up to the last whole line: { r, ids, end }
+function pruneTokensRead(file, size, was) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const start = was ? was.end : Math.max(0, size - PRUNE_TAIL_BYTES);
+    const len = size - start;
+    const buf = Buffer.alloc(len);
+    const got = len ? fs.readSync(fd, buf, 0, len, start) : 0;
+    const nl = buf.subarray(0, got).lastIndexOf(10);
+    let lines = buf.subarray(0, nl + 1).toString('utf8').split('\n');
+    if (!was && start > 0) lines = lines.slice(1);
+    const r = was?.r ?? { tokens: 0, new: 0, since_contact: 0, new_since_contact: 0, last_contact_at: null, last_at: null, last_context: 0, partial: start > 0 };
+    const seen = new Set(was?.ids ?? []);
+    const n = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
+    for (const l of lines) {
+      if (!l.trim()) continue;
+      let o;
+      try { o = JSON.parse(l); } catch { continue; }
+      if (!isObj(o)) continue;
+      if (typeof o.timestamp === 'string') r.last_at = o.timestamp;
+      if (pruneContact(o)) { r.last_contact_at = typeof o.timestamp === 'string' ? o.timestamp : r.last_contact_at; r.since_contact = 0; r.new_since_contact = 0; continue; }
+      const u = o.type === 'assistant' ? o.message?.usage : null;
+      if (!isObj(u)) continue;
+      // the context its last turn carried: what each next turn reads again
+      r.last_context = n(u.input_tokens) + n(u.cache_read_input_tokens) + n(u.cache_creation_input_tokens);
+      const id = o.message?.id;
+      if (id) { if (seen.has(id)) continue; seen.add(id); }
+      const fresh = n(u.input_tokens) + n(u.output_tokens) + n(u.cache_creation_input_tokens);
+      const all = fresh + n(u.cache_read_input_tokens);
+      r.tokens += all; r.new += fresh; r.since_contact += all; r.new_since_contact += fresh;
+    }
+    // a message's repeated lines come together: the last ids are enough to go on from
+    return { r, ids: [...seen].slice(-200), end: start + nl + 1 };
+  } catch { return null; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
+}
+const pruneProjectsDir = () => path.join(os.homedir(), '.claude', 'projects');
+// The transcript an agent process writes: by the session id its command names, else the newest one
+// in its folder's key begun after it started; null for none.
+function pruneTranscriptOf(p, taken) {
+  const k = p.cwd ? claudeScratchKey(p.cwd) : null;
+  if (!k) return null;
+  const dir = path.join(pruneProjectsDir(), k);
+  const i = p.args.findIndex((a) => a === '--resume' || a === '-r' || a === '--session-id');
+  const id = i >= 0 && /^[\w-]{8,80}$/.test(p.args[i + 1] ?? '') ? p.args[i + 1] : null;
+  if (id && fs.existsSync(path.join(dir, `${id}.jsonl`))) return path.join(dir, `${id}.jsonl`);
+  let names = [];
+  try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.jsonl')); } catch { return null; }
+  const files = names.map((n) => ({ f: path.join(dir, n), m: fs.statSync(path.join(dir, n), { throwIfNoEntry: false })?.mtimeMs ?? 0 }))
+    .filter((x) => !taken.has(x.f) && (p.started_ms === null || x.m >= p.started_ms - 60000)).sort((a, b) => b.m - a.m);
+  return files[0]?.f ?? null;
+}
+const pruneTokenWords = (t) => (t ? `${(t.new_since_contact / 1e6).toFixed(2)}M new tokens (${(t.since_contact / 1e6).toFixed(2)}M with cache reads) since its last word from a parent${t.last_contact_at ? ` at ${t.last_contact_at.slice(0, 16)}Z` : ' (none in its transcript)'}${t.partial ? ', from its last 16 MB' : ''}` : 'its transcript unread');
+// worktree facts for one root: its kit's tickets (status --json, its own rules), and git's own answers
+function pruneWorktrees(x, root) {
+  x.memo ??= {};
+  x.memo.wt ??= new Map();
+  if (!x.memo.wt.has(root)) x.memo.wt.set(root, pruneWorktreesRead(x, root));
+  return x.memo.wt.get(root);
+}
+function pruneWorktreesRead(x, root) {
+  const dir = path.join(root, '.worktrees');
+  let names = [];
+  try { names = fs.readdirSync(dir).sort(); } catch { return []; }
+  // its kit's status, given five minutes (a busy box's status can take more than one), and in the daily
+  // run, which is nice and at idle IO, forty; its answer can be many megabytes
+  const limit = pruneK('STATUS_MS', x.deep ? 2400000 : 300000), t0 = Date.now();
+  let status = null;
+  try { status = JSON.parse(projectKit(root, ['status', '--json'], { timeout: limit, maxBuffer: 1024 ** 3 }) ?? 'null'); } catch {}
+  const late = !status && Date.now() - t0 >= limit;
+  const tickets = new Map((Array.isArray(status?.tickets) ? status.tickets : []).filter((t) => isObj(t) && typeof t.id === 'string').map((t) => [t.id, t]));
+  ((x.memo ??= {}).tk ??= new Map()).set(root, { tickets, names, read: !!status, late, why: late ? `didn't answer in ${pruneAge(Math.round(limit / 1000))}` : 'failed' });
+  // no status: nothing here can be judged finished, so one finding for the root says so (worktree-unread)
+  if (!status) return [];
+  const out = [];
+  // a live ticket's worktree is no finding: git is asked only about the rest (it is the slow part)
+  for (const name of names.filter((n) => !(tickets.has(n) && !pruneFinished(tickets.get(n))))) {
+    // the tick's temp sweep and tidy keep their own (tmp-…, chores, plans, reviews, records), and the
+    // responder's and thread sessions' are theirs
+    if (/^(tmp-|chore-|plan-|review-|records-|session-)/.test(name) || name === RESPONDER_NAME) continue;
+    const wt = path.join(dir, name);
+    const st = fs.lstatSync(wt, { throwIfNoEntry: false });
+    if (!st?.isDirectory() || st.isSymbolicLink()) continue;
+    const g = (args) => { const r = spawnSync('git', ['-C', wt, ...args], { encoding: 'utf8', timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'] }); return r.status === 0 ? r.stdout.trim() : null; };
+    const top = g(['rev-parse', '--show-toplevel']);
+    const isWorktree = top !== null && realPath(top) === realPath(wt) && fs.statSync(path.join(wt, '.git'), { throwIfNoEntry: false })?.isFile();
+    const common = isWorktree ? g(['rev-parse', '--path-format=absolute', '--git-common-dir']) : null;
+    const locked = common ? fs.existsSync(path.join(g(['rev-parse', '--path-format=absolute', '--git-dir']) ?? '/nonexistent', 'locked')) : false;
+    const dirty = isWorktree ? g(['--no-optional-locks', 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none']) : null;
+    const unpushedN = isWorktree ? g(['rev-list', '--count', 'HEAD', '--not', '--remotes=origin']) : null;
+    out.push({ name, wt, status: status ? 'read' : 'unread', ticket: tickets.get(name) ?? null, isWorktree, locked, dirty, unpushed: unpushedN === null ? null : Number(unpushedN) || 0, age_s: Math.round((x.now - pruneNewest(wt, 1)) / 1000) });
+  }
+  return out;
+}
+const pruneFinished = (t) => !!t && (!!t.merge_sha || ['merged', 'released', 'superseded'].includes(t.stage) || !!t.done_elsewhere);
+const pruneFinishedWords = (t) => (t.done_elsewhere ? `ticket ${t.id} is done elsewhere` : t.stage === 'superseded' ? `ticket ${t.id} is superseded` : `ticket ${t.id} is merged`);
+// a finding: one shape for every class
+const pruneRule = (id) => PRUNE_RULES.find((r) => r.id === id);
+const pruneFinding = (rule, o) => ({ class: rule.id, group: rule.group, safe: !!rule.safe, action: rule.safe ? rule.does : `report to ${o.supervisor ?? 'the operator'}`, ...o });
+// the same finding, only reported, and why
+const pruneOnly = (f, why) => ({ ...f, safe: false, action: `report to ${f.supervisor ?? 'the operator'}`, why: `${f.why}${why}` });
+// The rules. match(x) gives findings; recheck(f, x) is asked again right before acting (x read anew).
+const PRUNE_RULES = [
+  { id: 'worktree-finished', group: 'a', safe: false,
+    rule: 'a .worktrees/<id> entry that git lists as a worktree, whose ticket its kit says is merged, superseded or done elsewhere, with nothing uncommitted or untracked, no commit missing from origin, not locked, and no pane or process in it: never removed here, its own supervisor\'s tick tidies it (worker <id> --remove by hand)',
+    match: (x) => x.roots.flatMap((root) => pruneWorktrees(x, root).filter((w) => w.isWorktree && pruneFinished(w.ticket) && w.dirty === '' && w.unpushed === 0 && !w.locked && !busyIn(x.busy, [w.wt, realPath(w.wt)]))
+      .map((w) => pruneFinding(pruneRule('worktree-finished'), { what: `worktree ${w.name}`, where: w.wt, project: path.basename(root), root, ticket: w.name, age_s: w.age_s, why: `${pruneFinishedWords(w.ticket)}; clean, nothing unpushed, nobody in it: its supervisor's tick tidies it, or worker ${w.name} --remove there`, supervisor: `${path.basename(root)}'s supervisor` }))) },
+  { id: 'worktree-held', group: 'b', safe: false,
+    rule: 'a finished ticket\'s worktree with uncommitted or untracked files, commits missing from origin, or a lock: its work may be the only copy',
+    match: (x) => x.roots.flatMap((root) => pruneWorktrees(x, root).filter((w) => w.isWorktree && pruneFinished(w.ticket) && (w.dirty !== '' || w.unpushed !== 0 || w.locked))
+      .map((w) => pruneFinding(pruneRule('worktree-held'), { what: `worktree ${w.name}`, where: w.wt, project: path.basename(root), root, age_s: w.age_s, why: `${pruneFinishedWords(w.ticket)}, but ${[w.dirty === null ? "git can't say what is uncommitted" : w.dirty !== '' && `${w.dirty.split('\n').length} uncommitted or untracked path(s)`, w.unpushed === null ? "git can't say what is unpushed" : w.unpushed && `${w.unpushed} commit(s) not on origin`, w.locked && 'it is locked'].filter(Boolean).join(', ')}: push or land it, then worker ${w.name} --remove`, supervisor: `${path.basename(root)}'s supervisor` }))) },
+  { id: 'worktree-busy', group: 'b', safe: false,
+    rule: 'a finished, clean, pushed ticket worktree that a pane or a process is still in',
+    match: (x) => x.roots.flatMap((root) => pruneWorktrees(x, root).filter((w) => w.isWorktree && pruneFinished(w.ticket) && w.dirty === '' && w.unpushed === 0 && !w.locked && busyIn(x.busy, [w.wt, realPath(w.wt)]))
+      .map((w) => pruneFinding(pruneRule('worktree-busy'), { what: `worktree ${w.name}`, where: w.wt, project: path.basename(root), root, age_s: w.age_s, why: `${pruneFinishedWords(w.ticket)} and clean, but a pane or process is still in it: end its session (worker ${w.name} --end), then worker ${w.name} --remove`, supervisor: `${path.basename(root)}'s supervisor` }))) },
+  { id: 'worktree-unread', group: 'b', safe: false,
+    rule: 'a project\'s .worktrees/ entries, when its kit\'s status --json failed or didn\'t answer in time (5 minutes; 40 in the daily run): not read, so none of them judged',
+    match: (x) => x.roots.flatMap((root) => { pruneWorktrees(x, root); const t = x.memo.tk?.get(root); return t?.read === false && t.names.length ? [pruneFinding(pruneRule('worktree-unread'), { what: `${t.names.length} worktrees`, where: path.join(root, '.worktrees'), project: path.basename(root), root, age_s: null, why: `not read: its kit's status --json ${t.why}, so none of them could be judged: ${x.deep ? 'run its status by hand to see why' : t.late ? 'a run by hand gives it 5 minutes and won\'t judge them; the daily run gives it 40' : 'run its status by hand to see why'}`, supervisor: `${path.basename(root)}'s supervisor` })] : []; }) },
+  { id: 'worktree-unrecorded', group: 'b', safe: false,
+    rule: 'a .worktrees/<name> entry whose name is no ticket in its kit\'s log, or that git does not list as a worktree',
+    match: (x) => x.roots.flatMap((root) => [...pruneWorktrees(x, root).filter((w) => !w.isWorktree || !w.ticket)
+      .map((w) => pruneFinding(pruneRule('worktree-unrecorded'), { what: `worktree ${w.name}`, where: w.wt, project: path.basename(root), root, age_s: w.age_s, why: !w.isWorktree ? 'not a git worktree: a folder left in .worktrees/' : `no ticket ${w.name} in the log`, supervisor: `${path.basename(root)}'s supervisor` })),
+    ]) },
+  { id: 'process-orphan', group: 'c', safe: false,
+    rule: 'a process of this user, not an agent, tmux or devteam\'s own, in no pane\'s tree, re-parented to pid 1 or a reaper, at least 10 minutes old, whose working folder, executable or a path in its command is under a .worktrees/ entry that is gone, or under a Claude Code session\'s scratch (<tmp>/claude-<uid>/<folder key>/<session>/…) whose folder no live agent works in and whose session no live agent runs; never s/<n> or a loose entry, which name no session',
+    match: (x) => pruneProcFindings(x).filter((f) => f.class === 'process-orphan') },
+  { id: 'kit-test-leak', group: 'c', safe: true, does: 'stop it: SIGTERM, then SIGKILL after the grace',
+    rule: 'a process the kit\'s own test run started and left: its environment names that run (DEVTEAM_TEST_SHARED_TMP, and TMPDIR=<tmp>/dtr-XXXXXX), the run\'s folder is gone, it works in it or its command names it, it is re-parented to pid 1 or a reaper, in no pane, at least 10 minutes old; a hub, dashboard or other devteam.mjs that test started is one too, as the run it served is over; never an agent, a tmux server, one with an agent under it, or a daemon others share (watchman)',
+    match: (x) => pruneProcFindings(x).filter((f) => f.class === 'kit-test-leak'),
+    recheck: (f, x) => pruneProcFindings(x).some((g) => g.class === f.class && g.pid === f.pid && g.start === f.start) },
+  { id: 'tool-orphan', group: 'c', safe: false,
+    rule: 'the claude binary run as one of its bundled tools (argv0 ugrep, rg: a Grep or Glob call), in no pane\'s tree, re-parented to pid 1 or a reaper, at least 10 minutes old: a search whose session ended, holding nothing anyone reads',
+    match: (x) => pruneProcFindings(x).filter((f) => f.class === 'tool-orphan') },
+  { id: 'process-scratch-live', group: 'c', safe: false,
+    rule: 'a re-parented process, in no pane, under the scratch folder of an agent or session that is still live (its Bash ended, the server it started did not), or under scratch no session can be matched to (s/<n>, a loose entry): its session may still want it',
+    match: (x) => pruneProcFindings(x).filter((f) => f.class === 'process-scratch-live') },
+  { id: 'process-gone-folder', group: 'c', safe: false,
+    rule: 'a process whose working folder is a removed .worktrees/ entry and whose parent is still alive',
+    match: (x) => pruneProcFindings(x).filter((f) => f.class === 'process-gone-folder') },
+  { id: 'agent-orphan', group: 'd', safe: false,
+    rule: 'a claude process (claude, claude -p, an Agent SDK child) in no pane\'s tree, re-parented to pid 1 or a reaper (the session that started it is gone), at least 10 minutes old, whose output goes nowhere anyone reads (/dev/null, a deleted file, or a pipe no other process holds; a socket always counts as read)',
+    match: (x) => pruneProcFindings(x).filter((f) => f.class === 'agent-orphan') },
+  { id: 'agent-unattended', group: 'd', safe: false,
+    rule: 'a claude process in no pane\'s tree whose parent is alive, running past agent_unattended_minutes or past 2M new tokens since its last word from a parent, or one whose session is gone but whose output goes to a file or a held pipe: never stopped here, someone may still read it',
+    match: (x) => pruneProcFindings(x).filter((f) => f.class === 'agent-unattended') },
+  { id: 'agent-long', group: 'd', safe: false,
+    rule: 'a claude process started under another agent in a pane (a session\'s claude -p), running past agent_unattended_minutes or past 2M new tokens since its last word from a parent',
+    match: (x) => pruneProcFindings(x).filter((f) => f.class === 'agent-long') },
+  { id: 'transcript-unowned', group: 'd', safe: false,
+    rule: 'a transcript under ~/.claude/projects written within the last 10 minutes whose folder no live claude process works in, and that no root or worktree on the machine owns: something is spending with no supervisor, worker or planner record',
+    match: (x) => pruneTranscriptFindings(x) },
+  { id: 'scratch-stale', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore puts it back), then remove it',
+    rule: 'a whole session folder, <tmp>/claude-<uid>/<folder key>/<session id>, of a folder no live agent or process works in, whose session no live agent runs and whose transcript and files are all untouched for 3 days (1 day for a .worktrees/ entry that is gone); nothing inside a live session\'s folder, ever',
+    match: (x) => pruneGrouped(pruneRule('scratch-stale'), pruneScratchFindings(x), (f) => (f.why.startsWith('a session of a worktree') ? 'gone' : 'stale'), (f) => f,
+      (k, es) => ({ what: `${es.length} session scratch folders ${k === 'gone' ? 'of worktrees that are gone' : `untouched ${PRUNE_SCRATCH_DAYS} days or more`}`, where: x.scratchRoot, quiet_s: es[0].quiet_s, why: k === 'gone' ? 'sessions of worktrees that are gone; no agent or process is in them' : 'no live agent works in them and no process is in them' })),
+    recheck: (f, x) => pruneRecheckPaths(pruneScratchFindings(x)) },
+  { id: 'checkout-pushed', group: 'e', safe: false,
+    rule: 'a git clone in Claude Code\'s scratch (not a live session\'s) or in a repo\'s run/scratchkit-* folder, untouched for 3 days, nobody in it, that git calls clean, with no stash and every commit on a remote-tracking branch. Report only: git\'s answer leaves out ignored files (.env), edits hidden by assume-unchanged, a deinited submodule\'s commits, a stale tracking branch and a repository that borrows this one\'s objects',
+    match: (x) => pruneCheckoutFindings(x) },
+  { id: 'cache-tool-old', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore puts it back), then remove it',
+    rule: 'an entry of a cache a tool rebuilds on its own (jest\'s <tmp>/jest_rs, tsx\'s <tmp>/tsx-<uid>) untouched for 7 days, nothing using it: entry by entry, never the cache itself',
+    match: (x) => pruneToolCacheFindings(x),
+    recheck: (f, x) => pruneRecheckPaths(pruneToolCacheFindings(x)) },
+  { id: 'temp-stale', group: 'e', safe: false,
+    rule: 'an entry directly in the temp folder (not claude-<uid>, not a cache the box keeps, not yarn\'s or a browser\'s by its exact name), owned by this user, untouched for 7 days, with nothing in use in it: nobody can say from its name whose it was',
+    match: (x) => pruneTempGroupFindings(x, 'temp-stale') },
+  { id: 'log-rotated', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore puts it back), then remove it',
+    rule: 'a log of devteam\'s own turned over (~/.devteam/<name>.log.<n>), a day old or more; one in a repo\'s docs/devteam/run/ is only reported',
+    match: (x) => pruneLogFindings(x),
+    recheck: (f, x) => pruneLogFindings(x).some((g) => g.safe && g.where === f.where) },
+  { id: 'cache', group: 'e', safe: false,
+    rule: 'a package or build cache of 1 GB or more in the home folder (npm, yarn, pnpm, pip, bun, go, cargo, gradle, playwright, puppeteer, node-gyp, turbo): regenerable, but an install running now may read it',
+    match: (x) => pruneCacheFindings(x) },
+  { id: 'process-heavy', group: 'f', safe: false,
+    rule: 'a process of this user using 2 GB or more, or a core or more over the sample, that no rule above claims (a daemon that grew, a build that spins)',
+    match: (x) => pruneProcFindings(x).filter((f) => f.class === 'process-heavy') },
+  { id: 'tree-heavy', group: 'f', safe: false,
+    rule: 'the processes working in one root or worktree together using 8 GB or more, or 3 cores or more over the sample',
+    match: (x) => pruneTreeFindings(x) },
+  { id: 'deleted-open', group: 'f', safe: false,
+    rule: 'a process holding 100 MB or more of files that were deleted: the disk comes back only when it closes them or ends',
+    match: (x) => pruneDeletedFindings(x) },
+  // the classes below come from the box survey of 2026-12-12: each names the aberration it was written for
+  { id: 'worktree-idle', group: 'b', safe: false,
+    rule: 'a .worktrees/ entry whose ticket is not finished (or that no ticket names), with no pane, process, command, socket or open file in it and nothing in it touched for 3 days',
+    match: (x) => pruneWorktreeIdleFindings(x) },
+  { id: 'worktree-elsewhere', group: 'b', safe: false,
+    rule: 'a git worktree of a root that is not a .worktrees/ entry (a review copy in run/, a scratchpad, one nested in another), or one git lists whose folder is gone',
+    match: (x) => pruneGitFindings(x, 'worktree-elsewhere') },
+  { id: 'scratch-checkout', group: 'b', safe: false,
+    rule: 'session scratch untouched for 3 days with a git checkout or worktree inside: its work may be the only copy',
+    match: (x) => pruneScratchDeepFindings(x).filter((f) => f.class === 'scratch-checkout') },
+  { id: 'spring-orphan', group: 'c', safe: false,
+    rule: 'a Rails spring server or app (its title spring server or spring app) in no pane\'s tree whose working folder or worktree is gone',
+    match: (x) => pruneProcFindings(x).filter((f) => f.class === 'spring-orphan') },
+  { id: 'spring-idle', group: 'c', safe: false,
+    rule: 'a spring server re-parented to pid 1, in no pane\'s tree, older than 6 hours: its checkout may still want it',
+    match: (x) => pruneProcFindings(x).filter((f) => f.class === 'spring-idle') },
+  { id: 'follower-orphan', group: 'c', safe: false,
+    rule: 'a tail -f (or -F, --follow) re-parented to pid 1, in no pane\'s tree, older than an hour, whose output goes nowhere anyone reads (/dev/null, a deleted file, or a pipe no other process holds)',
+    match: (x) => pruneProcFindings(x).filter((f) => f.class === 'follower-orphan') },
+  { id: 'tmux-leak', group: 'c', safe: true, does: 'kill that tmux server (tmux -S <socket> kill-server), then SIGTERM if it stays',
+    rule: 'a tmux server of the kit\'s own tests: its socket is where only they make one (<tmp>/dtr-XXXXXX/dt-tmux-*/tmux-<uid>/, or <tmp>/dt-tmux-*/…), re-parented to pid 1, older than 2 hours, with no client attached, no agent under it, every process under it working in that run\'s folder, and no other process naming it, working there or started by that run; any other server like it is only reported',
+    match: (x) => pruneTmuxFindings(x),
+    recheck: (f, x) => pruneTmuxFindings(x).some((g) => g.safe && g.pid === f.pid && g.start === f.start) },
+  { id: 'port-orphan', group: 'c', safe: false,
+    rule: 'a process listening on a TCP port (not the hub, a dashboard, postgres, ttyd, an agent or devteam\'s own) in no pane\'s tree, its parent gone (re-parented to pid 1 or a reaper), whose working folder is gone, with no connection open to it, read twice',
+    match: (x) => prunePortFindings(x).filter((f) => f.class === 'port-orphan') },
+  { id: 'port-stray', group: 'c', safe: false,
+    rule: 'a listener in no pane\'s tree bound to every interface, or re-parented and older than an hour',
+    match: (x) => prunePortFindings(x).filter((f) => f.class === 'port-stray') },
+  { id: 'zombie-old', group: 'c', safe: false,
+    rule: 'a zombie process older than 10 minutes: its parent never reaped it, and the fix is the parent',
+    match: (x) => pruneProcFindings(x).filter((f) => f.class === 'zombie-old') },
+  { id: 'test-long', group: 'c', safe: false,
+    rule: 'a test run (rails test, rspec, jest, vitest, mocha, playwright test, node --test) running over an hour or past 30 CPU minutes: never stopped here, it may be a slow full suite',
+    match: (x) => pruneProcFindings(x).filter((f) => f.class === 'test-long') },
+  { id: 'pane-gone-folder', group: 'c', safe: false,
+    rule: 'a process in a pane\'s tree, over an hour old, whose working folder or worktree is gone (a loop left running from a removed worktree)',
+    match: (x) => pruneProcFindings(x).filter((f) => f.class === 'pane-gone-folder') },
+  { id: 'sensor-stale', group: 'c', safe: false,
+    rule: 'a devteam.mjs sensor stream re-parented to pid 1 whose run/sensors/<name>/stream.alive has not been touched in 5 minutes',
+    match: (x) => pruneProcFindings(x).filter((f) => f.class === 'sensor-stale') },
+  { id: 'db-cluster-stray', group: 'c', safe: false,
+    rule: 'a postgres server whose data folder (-D) is under the temp folder, in no pane\'s tree: a test\'s throwaway cluster left running',
+    match: (x) => pruneProcFindings(x).filter((f) => f.class === 'db-cluster-stray') },
+  { id: 'watchman-root', group: 'c', safe: true, does: 'drop that watch (watchman --no-spawn watch-del <root>)',
+    rule: 'a root a running watchman watches (read from its state file: the watchman command would start a daemon) whose folder is gone; one still there under the temp folder is only reported',
+    match: (x) => pruneWatchmanFindings(x),
+    recheck: (f, x) => pruneWatchmanFindings(x).some((g) => g.safe && g.where === f.where) },
+  { id: 'watchman-repo', group: 'c', safe: false,
+    rule: 'a whole repo (a .git, or .worktrees/) that a running watchman watches, read from its state file',
+    match: (x) => pruneWatchmanFindings(x, 'watchman-repo') },
+  { id: 'subagent-unattended', group: 'd', safe: false,
+    rule: 'an in-process subagent\'s transcript (<session>/subagents/*.jsonl) written in the last 10 minutes while its parent session\'s transcript is gone or silent past agent_unattended_minutes, or with 2M new tokens since its parent last wrote to it, whatever the parent is doing: report only, never stopped',
+    match: (x) => pruneSubagentFindings(x) },
+  { id: 'agent-idle', group: 'd', safe: false,
+    rule: 'a claude agent in a pane whose transcript has not been written for 6 hours: input to the stall logic, never stopped here',
+    match: (x) => pruneProcFindings(x).filter((f) => f.class === 'agent-idle') },
+  { id: 'pane-unknown', group: 'd', safe: false,
+    rule: 'a claude agent in a pane whose window name no kit launcher gives (operator, sup-*, responder, session-t-*, <lane>-<n>-*, chore-*, …)',
+    match: (x) => prunePaneFindings(x, 'pane-unknown') },
+  { id: 'transcript-big', group: 'd', safe: false,
+    rule: 'a transcript of 500 MB or more, or one growing 30 MB an hour or more since the last prune, or a live agent whose last turn carried 250k tokens or more of context',
+    match: (x) => pruneTranscriptBigFindings(x) },
+  { id: 'transcript-orphan', group: 'e', safe: false,
+    rule: 'a ~/.claude/projects folder whose working folder no longer exists (matched forward, from the folders that do), untouched for 7 days',
+    match: (x) => pruneTranscriptOrphanFindings(x) },
+  { id: 'claude-litter', group: 'e', safe: false,
+    rule: '~/.claude/sessions/<pid>.json whose process is gone, and ~/.claude.json.tmp.* over an hour old: ~/.claude is never touched here',
+    match: (x) => pruneClaudeLitterFindings(x) },
+  { id: 'scratch-session', group: 'e', safe: false,
+    rule: 'in <tmp>/claude-<uid>/, untouched for 3 days with nothing in use in it, but no whole dead session: an s/<n> folder, a loose entry, an old session of a folder a live agent works in, or something inside a live session\'s own scratch',
+    match: (x) => pruneScratchDeepFindings(x).filter((f) => f.class === 'scratch-session') },
+  { id: 'temp-ephemeral', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore puts it back), then remove it',
+    rule: 'a folder yarn made for one run in the temp folder (yarn--<time>-<random>), untouched for a day, nothing in use in it',
+    match: (x) => pruneTempGroupFindings(x, 'temp-ephemeral'),
+    recheck: (f, x) => pruneRecheckPaths(pruneTempGroupFindings(x, 'temp-ephemeral')) },
+  { id: 'browser-profile-stale', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore puts it back), then remove it',
+    rule: 'a browser profile a test left, by the exact name its tool gives it (org.chromium.Chromium.*, com.google.Chrome.*, puppeteer_dev_chrome_profile-*, playwright-artifacts-*, playwright_chromiumdev_profile-*, each with 6 random characters, in temp; scoped_dir* in ~/.cache/chromium-headless), untouched for a day, no browser running from it',
+    match: (x) => pruneTempGroupFindings(x, 'browser-profile-stale'),
+    recheck: (f, x) => pruneRecheckPaths(pruneTempGroupFindings(x, 'browser-profile-stale')) },
+  { id: 'temp-cache', group: 'e', safe: false,
+    rule: 'a cache the box keeps in temp (node-compile-cache, jest_rs, devteam-kit-compile-cache) grown to 1 GB or more: nothing caps it',
+    match: (x) => pruneTempMoreFindings(x, 'temp-cache') },
+  { id: 'temp-inodes', group: 'e', safe: false,
+    rule: 'a temp entry, or a folder directly in one, holding 100k entries or more (tsx\'s cache, a leaking test): an inode and walking problem more than a bytes one',
+    match: (x) => pruneTempMoreFindings(x, 'temp-inodes') },
+  { id: 'temp-dupe', group: 'e', safe: false,
+    rule: 'the same file of 100 MB or more (its name and size) in two temp entries or more: a download repeated each run',
+    match: (x) => pruneTempMoreFindings(x, 'temp-dupe') },
+  { id: 'cache-gh-logs', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore puts it back), then remove it',
+    rule: 'gh\'s run log zips (~/.cache/gh/run-log-*.zip) untouched for 3 days: gh never evicts them, and gh run view --log fetches one again',
+    match: (x) => pruneHomeCacheFindings(x, 'cache-gh-logs'),
+    recheck: (f, x) => pruneRecheckPaths(pruneHomeCacheFindings(x, 'cache-gh-logs')) },
+  { id: 'cache-npx', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore puts it back), then remove it',
+    rule: 'an npx install (~/.npm/_npx/<16 hex digits>) untouched for 14 days that nothing runs from: npx installs it again',
+    match: (x) => pruneHomeCacheFindings(x, 'cache-npx'),
+    recheck: (f, x) => pruneRecheckPaths(pruneHomeCacheFindings(x, 'cache-npx')) },
+  { id: 'cache-agent-tools', group: 'e', safe: false,
+    rule: 'a folder in ~/.cache named like a ticket (<word>-<n>…) or *-tools, untouched for 7 days: an agent\'s one-off tools, not a tool\'s cache',
+    match: (x) => pruneHomeLeftFindings(x, 'cache-agent-tools') },
+  { id: 'toolchain-unused', group: 'e', safe: false,
+    rule: 'a mise install no .tool-versions, mise.toml, .nvmrc, .node-version, .ruby-version or global config here pins and nothing runs from; a playwright browser revision no playwright-core here asks for',
+    match: (x) => pruneToolchainFindings(x) },
+  { id: 'devteam-litter', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore puts it back), then remove it',
+    rule: 'a test hub\'s ~/.devteam/repos-<port> or status-last-<port> (port 20000 or more, not this hub\'s) that nothing listens on, untouched for a day',
+    match: (x) => pruneDevteamLitterFindings(x),
+    recheck: (f, x) => pruneRecheckPaths(pruneDevteamLitterFindings(x)) },
+  { id: 'backup-old', group: 'e', safe: false,
+    rule: 'a backup of 100 MB or more in ~/backups untouched for 7 days: the owner\'s to keep or drop',
+    match: (x) => pruneHomeLeftFindings(x, 'backup-old') },
+  { id: 'build-idle', group: 'e', safe: false,
+    rule: 'node_modules, .next, dist, build, coverage, tmp, .turbo, storybook-static, playwright-report or test-results in an idle or held worktree (one that must stay)',
+    match: (x) => pruneBuildIdleFindings(x) },
+  { id: 'run-scratch', group: 'e', safe: false,
+    rule: 'a review or scratch copy in a root\'s docs/devteam/run/ (scratch*, rv*, rp-*, fr-*, release-prep-*, art<n>, review*, reviews/*) untouched for 3 days, nothing in use in it, no live ticket\'s number in its name, no .keep, no worktree inside: under a root, so only reported',
+    match: (x) => pruneRunScratchFindings(x) },
+  { id: 'db-test-orphan', group: 'e', safe: false,
+    rule: 'a postgres database named *_test_* with a ticket number in it, nothing connected, 2 days old (when postgres says), whose ticket has no worktree here: databases are never touched here',
+    match: (x) => prunePgFindings(x, 'db-test-orphan') },
+  { id: 'log-runaway', group: 'f', safe: false,
+    rule: 'a log of 100 MB or more, or one growing 10 MB an hour or more since the last prune (~/.box, ~/.pg, ~/.devteam, a root\'s run/ and log/, each worktree\'s log/)',
+    match: (x) => pruneLogBigFindings(x) },
+  { id: 'db-idle-transaction', group: 'f', safe: false,
+    rule: 'a postgres session idle inside a transaction for 10 minutes or more',
+    match: (x) => prunePgFindings(x, 'db-idle-transaction') },
+  { id: 'pidfile-stale', group: 'f', safe: false,
+    rule: 'a *.pid file in a root\'s docs/devteam/run/ (3 levels down) whose process is gone',
+    match: (x) => pruneGitFindings(x, 'pidfile-stale') },
+  { id: 'git-lock-stale', group: 'f', safe: false,
+    rule: 'a git lock (index.lock, HEAD.lock, shallow.lock, packed-refs.lock, config.lock, gc.pid) over an hour old with no git running in that root',
+    match: (x) => pruneGitFindings(x, 'git-lock-stale') },
+  { id: 'git-bloat', group: 'f', safe: false,
+    rule: 'a root with 200 MB or more of loose objects, or more than 30 packs',
+    match: (x) => pruneGitFindings(x, 'git-bloat') },
+  { id: 'core-dump', group: 'f', safe: false,
+    rule: 'a core or core.<n> file in a root or a worktree',
+    match: (x) => pruneGitFindings(x, 'core-dump') },
+  { id: 'binary-foreign', group: 'f', safe: false,
+    rule: 'native packages in node_modules built for the other libc (musl on a glibc machine): never loaded, one copy a worktree',
+    match: (x) => pruneGitFindings(x, 'binary-foreign') },
+  { id: 'temp-leak', group: 'f', safe: false,
+    rule: '50 or more temp entries of one name pattern made in the last hour: a test or tool leaking one a run',
+    match: (x) => pruneTempMoreFindings(x, 'temp-leak') },
+  { id: 'kit-poll', group: 'f', safe: false,
+    rule: 'more devteam.mjs processes of one subcommand in one project at once than it needs (wait over 3, dashboard-data over 1, any other over 6)',
+    match: (x) => pruneKitPollFindings(x) },
+  { id: 'daemon-duplicate', group: 'f', safe: false,
+    rule: 'more than one watchman daemon',
+    match: (x) => { const wm = [...(x.procs?.values() ?? [])].filter((p) => p.comm === 'watchman' && !x.mine.has(p.pid)); return wm.length > 1 ? [pruneFinding(pruneRule('daemon-duplicate'), { what: `${wm.length} watchman daemons`, where: wm.map((p) => p.pid).join(', '), rss: wm.reduce((n, p) => n + p.rss, 0), age_s: null, why: 'each crawls and watches on its own' })] : []; } },
+  { id: 'inotify-pressure', group: 'f', safe: false,
+    rule: 'a process holding 100k inotify watches or more, or this user\'s watches over 70% of max_user_watches',
+    match: (x) => pruneInotifyFindings(x) },
+  { id: 'pane-history', group: 'f', safe: false,
+    rule: 'a pane with 40k lines of scrollback or more, or the tmux server over 500 MB resident',
+    match: (x) => prunePaneFindings(x, 'pane-history') },
+  { id: 'box-pressure', group: 'f', safe: false,
+    rule: 'tasks waiting for CPU half of the last minute or more, the box\'s CPU limit throttling half its periods or more, or tasks waiting for memory 10% or more: names the trees using the most CPU',
+    match: (x) => pruneFactFindings(x, 'box-pressure') },
+  { id: 'operator-scratch', group: 'e', safe: false,
+    rule: 'a *-tmp worktree or a .scratch folder in ~/operator/wt untouched for 7 days: the operator\'s own, reported only',
+    match: (x) => pruneOperatorScratchFindings(x) },
+  { id: 'disk-pressure', group: 'f', safe: false,
+    rule: 'the home folder\'s disk under 25 GB or 10% free, its inodes 80% used or more, or its free space 10 GB lower than at the last prune',
+    match: (x) => pruneFactFindings(x, 'disk-pressure') },
+];
+// Every process finding, read once a context: c, d and the heavy processes.
+// a test run's words: the runner and the test files it names, wherever in the command they are
+function pruneTestName(args) {
+  const words = args.join(' ').split(/\s+/), runner = /[^\s/]*(?:rails test|rake test|rspec|jest|vitest|mocha|playwright test|node --test|test\/run\.mjs)/.exec(args.join(' '))?.[0] ?? words[0];
+  const tests = words.filter((w) => !w.startsWith('-') && /(^|[/._-])(test|tests|spec|specs)([/._-]|$)/i.test(w) && /[/.]/.test(w) && !/node_modules|\.bin\/|(^|\/)test\/run\.mjs$/.test(w));
+  return pruneShort(tests.length ? `${runner} of ${tests.slice(0, 3).join(', ')}${tests.length > 3 ? ` and ${tests.length - 3} more` : ''}` : `${words.slice(0, 6).join(' ')} (no test file named: the whole suite?)`).slice(0, 180);
+}
+function pruneProcFindings(x) {
+  if (x.memo?.procs) return x.memo.procs;
+  x.memo ??= {};
+  const found = [];
+  const taken = new Set();
+  const tokensMemo = new Map();
+  const rule = (id) => PRUNE_RULES.find((r) => r.id === id);
+  for (const p of x.procs?.values() ?? []) {
+    if (x.mine.has(p.pid) || p.pid === 1) continue;
+    if (p.age_s === null || p.age_s < x.knob.minAge) continue;
+    const re = x.reparented(p), pane = x.inPane(p.pid);
+    const paths = [p.cwd, p.exe, ...p.args.filter((a) => a.startsWith('/'))].filter(Boolean);
+    const place = x.placeOf(p.cwd);
+    const base = { what: `${p.comm} (pid ${p.pid})`, where: p.cwd ?? '?', pid: p.pid, ...(re ? {} : { ppid: p.ppid }), start: p.start, rss: p.rss, cores: p.cores, age_s: p.age_s, project: place?.project, root: place?.root };
+    if (p.state === 'Z') {
+      const par = x.all.get(p.ppid);
+      found.push(pruneFinding(rule('zombie-old'), { ...base, why: `a zombie for ${pruneAge(p.age_s)}: its parent ${par?.comm ?? '?'} (pid ${p.ppid}${par?.args?.length ? `: ${pruneShort(par.args.slice(0, 3).join(' '))}` : ''}) never reaped it; the fix is the parent`, supervisor: x.supervisorOf(x.placeOf(par?.cwd) ?? place) }));
+      continue;
+    }
+    const run = re && !pane ? pruneTestRun(p) : null;
+    if (run && !fs.existsSync(run) && !['agent', 'tmux', 'claude-tool', 'claude-other'].includes(p.kind) && !PRUNE_DAEMON_STOP[p.comm] && !PRUNE_KEEP_COMMS.has(p.comm) && [p.cwd, ...p.args].some((a) => a && (within(run, a) || a.includes(`${run}/`))) && ![p, ...pruneTree(x, p.pid)].some(pruneIsAgent)) {
+      found.push(pruneFinding(rule('kit-test-leak'), { ...base, why: `the kit's test run ${run} started it (its environment says so), that run's folder is gone, its parent ended and it is in no pane` }));
+      continue;
+    }
+    if (p.kind === 'own') {
+      // a sensor stream is a detached kit daemon: healthy while its heartbeat file is fresh
+      const i = p.args.indexOf('stream');
+      if (i > 0 && p.args[i - 1] === 'sensor' && re && /^[\w.-]+$/.test(p.args[i + 1] ?? '')) {
+        const beat = place?.root ? path.join(place.root, 'docs', 'devteam', 'run', 'sensors', p.args[i + 1], 'stream.alive') : null;
+        const m = beat ? fs.statSync(beat, { throwIfNoEntry: false })?.mtimeMs : undefined;
+        if (!m || x.now - m > 300000) found.push(pruneFinding(rule('sensor-stale'), { ...base, why: `sensor stream ${p.args[i + 1]} runs with no fresh heartbeat (${beat ? (m ? `${pruneAge(Math.round((x.now - m) / 1000))} old` : 'none') : 'no root'}): it streams to nobody`, supervisor: x.supervisorOf(place) }));
+      }
+      continue;
+    }
+    if (p.kind === 'tmux' || p.kind === 'claude-other') continue;
+    if (PRUNE_KEEP_COMMS.has(p.comm)) {
+      const di = p.args.indexOf('-D');
+      const data = di >= 0 ? p.args[di + 1] : null;
+      if (p.comm === 'postgres' && x.all.get(p.ppid)?.comm !== 'postgres' && !pane && data && pruneTemps().some((t) => within(t, path.resolve(p.cwd ?? '/', data)))) found.push(pruneFinding(rule('db-cluster-stray'), { ...base, why: `a postgres cluster in ${data}, under the temp folder, in no pane: a test's throwaway server left running`, supervisor: x.supervisorOf(place) }));
+      continue;
+    }
+    if (p.kind === 'agent') {
+      // its transcript is read only for a run that asks about agents (never for the 10-minute pass)
+      if (x.asked && ![...x.asked].some((c) => c.startsWith('agent-'))) continue;
+      const tf = pruneTranscriptOf(p, taken);
+      if (tf) taken.add(tf);
+      const t = tf ? (tokensMemo.has(tf) ? tokensMemo.get(tf) : tokensMemo.set(tf, pruneTokens(tf)).get(tf)) : null;
+      const over = p.age_s > x.budgetMin * 60 || (t && t.new_since_contact > PRUNE_TOKEN_BUDGET);
+      const extra = { transcript: tf, tokens: t, command: pruneShort(p.args.slice(0, 3).join(' ')) };
+      const parent = x.all.get(p.ppid);
+      if (!pane && re && !pruneNoReader(x, p, false)) found.push(pruneFinding(rule('agent-unattended'), { ...base, ...extra, why: `its session is gone and it is in no pane, but its output goes to ${pruneOut(p)}, which someone may read (nohup claude -p > file); ${pruneTokenWords(t)}: ask whoever started it`, supervisor: x.supervisorOf(place) }));
+      else if (!pane && re) found.push(pruneFinding(rule('agent-orphan'), { ...base, ...extra, why: `its session is gone (parent pid ${p.ppid}, ${parent?.comm ?? '?'}) and it is in no pane, so nothing reads what it returns; ${pruneTokenWords(t)}`, supervisor: x.supervisorOf(place) }));
+      else if (!pane && over) found.push(pruneFinding(rule('agent-unattended'), { ...base, ...extra, why: `in no pane, its parent ${parent?.comm ?? '?'} (pid ${p.ppid}) alive; running ${pruneAge(p.age_s)} (budget ${x.budgetMin}m); ${pruneTokenWords(t)}: ask whoever started it whether it is still wanted`, supervisor: x.supervisorOf(place) }));
+      else if (pane && over && x.ancestors(p.pid).some((a) => x.all.get(a)?.kind === 'agent')) found.push(pruneFinding(rule('agent-long'), { ...base, ...extra, why: `started under another agent's session, running ${pruneAge(p.age_s)} (budget ${x.budgetMin}m); ${pruneTokenWords(t)}`, supervisor: x.supervisorOf(place) }));
+      else if (pane && tf) {
+        const m = fs.statSync(tf, { throwIfNoEntry: false })?.mtimeMs;
+        if (m && x.now - m > pruneK('IDLE_S', 21600) * 1000) found.push(pruneFinding(rule('agent-idle'), { ...base, ...extra, why: `in a pane, its transcript untouched for ${pruneAge(Math.round((x.now - m) / 1000))}: waiting on nobody, or stuck; the supervisor's stall check decides`, supervisor: x.supervisorOf(place) }));
+      }
+      continue;
+    }
+    const goneWt = paths.find((q) => { const pl = x.placeOf(q); return pl?.worktree && !fs.existsSync(pl.dir); }) ?? (p.cwd_gone && x.placeOf(p.cwd)?.worktree ? p.cwd : null);
+    // a session's scratch is <root>/<folder key>/<session id>/…: owned, and live while an agent works
+    // in that folder or runs that session. s/<n> and loose entries name no session: never owned, so
+    // never an orphan (only reported)
+    const sp = paths.find((q) => x.scratchKeyOf(q));
+    const key = sp ? x.scratchKeyOf(sp) : null;
+    const owned = !!key && key.startsWith('-');
+    const sess = owned ? path.relative(path.join(x.scratchRoot, key), sp).split(path.sep)[0] : null;
+    const keyLive = !!key && (!owned || x.liveKeys.has(key) || (!!sess && x.sessions.has(sess)));
+    // spring daemonizes per checkout and outlives the worktree
+    if (/^spring (server|app)\b/.test(p.args[0] ?? '')) {
+      if (!pane && (p.cwd_gone || goneWt)) { found.push(pruneFinding(rule('spring-orphan'), { ...base, why: `${pruneShort(p.args[0])}: its checkout ${goneWt ?? p.cwd} is gone`, supervisor: x.supervisorOf(x.placeOf(goneWt ?? p.cwd)) })); continue; }
+      if (re && !pane && p.age_s > pruneK('SPRING_S', 21600)) { found.push(pruneFinding(rule('spring-idle'), { ...base, why: `${pruneShort(p.args[0])}, ${pruneGb(p.rss)} resident, re-parented for ${pruneAge(p.age_s)}: bin/spring stop in its checkout if no rails runs there (DISABLE_SPRING=1 in workers' env stops this)`, supervisor: x.supervisorOf(place) })); continue; }
+    }
+    if (p.kind === 'claude-tool' && re && !pane) { found.push(pruneFinding(rule('tool-orphan'), { ...base, why: `Claude Code's bundled ${base.what.split(' ')[0]} run as ${pruneShort(path.basename(p.args[0] ?? '?'))}, left running ${pruneAge(p.age_s)} after the session that started it ended`, supervisor: x.supervisorOf(place) })); continue; }
+    if (re && !pane && goneWt) { found.push(pruneFinding(rule('process-orphan'), { ...base, why: `its parent ended and it runs from ${goneWt}, a worktree that is gone`, supervisor: x.supervisorOf(x.placeOf(goneWt)) })); continue; }
+    if (re && !pane && owned && !keyLive) { found.push(pruneFinding(rule('process-orphan'), { ...base, why: `its parent ended and it runs under the session scratch ${path.join(x.scratchRoot, key)}, whose agent is gone`, supervisor: x.supervisorOf(place) })); continue; }
+    if (p.comm === 'tail' && p.args.some((a) => /^(-[a-zA-Z]*[fF]|--follow)/.test(a)) && re && !pane && p.age_s > pruneK('FOLLOW_S', 3600) && pruneNoReader(x, p)) { found.push(pruneFinding(rule('follower-orphan'), { ...base, why: `${pruneShort(p.args.join(' '))}: following for ${pruneAge(p.age_s)} after its parent ended, its output read by nobody`, supervisor: x.supervisorOf(place) })); continue; }
+    // the test itself, not a shell that wraps it (whose words name it too)
+    if (PRUNE_TEST_RE.test(p.args.join(' ')) && ![...(x.all?.values() ?? [])].some((q) => q.ppid === p.pid && PRUNE_TEST_RE.test(q.args.join(' '))) && (p.age_s > pruneK('TEST_S', 3600) || p.cpu_s > pruneK('TEST_CPU_S', 1800))) { found.push(pruneFinding(rule('test-long'), { ...base, why: `${pruneTestName(p.args)}: running ${pruneAge(p.age_s)}, ${Math.round(p.cpu_s / 60)} CPU minutes, ${pruneGb(p.rss)} resident${pane ? '' : ', in no pane'}: ask its worker whether it is stuck`, supervisor: x.supervisorOf(place) })); continue; }
+    if (re && !pane && key && keyLive) { const kp = pruneKeyPlace(x, key); found.push(pruneFinding(rule('process-scratch-live'), { ...base, project: kp.project ?? base.project, root: kp.root ?? base.root, scratch_key: key, why: `its parent ended; it runs under ${path.join(x.scratchRoot, key)}, ${!owned ? 'scratch no session can be matched to (s/<n> or a loose entry), so it may be a live session\'s' : x.liveKeys.has(key) ? `the scratch of a live agent (${x.liveKeys.get(key).map((a) => `pid ${a.pid}`).join(', ')})` : `the scratch of session ${sess}, still running`}, for ${pruneAge(p.age_s)}: stop it if that session no longer needs it`, supervisor: kp.supervisor })); continue; }
+    if (pane && (p.cwd_gone || goneWt) && p.age_s > pruneK('GONE_PANE_S', 3600)) { found.push(pruneFinding(rule('pane-gone-folder'), { ...base, why: `in a pane's tree, working in ${goneWt ?? p.cwd}, which is gone, for ${pruneAge(p.age_s)}: a loop left from a removed worktree?`, supervisor: x.supervisorOf(x.placeOf(goneWt ?? p.cwd)) })); continue; }
+    if (goneWt && !re && !pane) { found.push(pruneFinding(rule('process-gone-folder'), { ...base, why: `it works in ${goneWt}, a worktree that is gone; its parent ${x.all.get(p.ppid)?.comm ?? '?'} (pid ${p.ppid}) is alive`, supervisor: x.supervisorOf(x.placeOf(goneWt)) })); continue; }
+    if (p.rss >= PRUNE_HEAVY_RSS || p.cores >= PRUNE_HEAVY_CORES) {
+      const stop = PRUNE_DAEMON_STOP[p.comm];
+      found.push(pruneFinding(rule('process-heavy'), { ...base, why: `${pane ? "in a pane's tree; " : re ? 're-parented (a daemon, or its parent ended); ' : ''}${pruneGb(p.rss)} resident, ${p.cores.toFixed(1)} cores now${stop ? `; it starts again on demand: ${stop}` : ''}`, supervisor: x.supervisorOf(place) }));
+    }
+  }
+  x.memo.procs = found;
+  return found;
+}
+// growing transcripts no live agent writes, and no root or worktree here owns
+function pruneTranscriptFindings(x) {
+  const dir = pruneProjectsDir();
+  let keys = [];
+  try { keys = fs.readdirSync(dir); } catch { return []; }
+  const owned = new Set(x.roots.flatMap((r) => [r, realPath(r)]).flatMap((r) => { let ws = []; try { ws = fs.readdirSync(path.join(r, '.worktrees')); } catch {} return [r, ...ws.map((w) => path.join(r, '.worktrees', w))]; }).map(claudeScratchKey).filter(Boolean));
+  const rule = PRUNE_RULES.find((r) => r.id === 'transcript-unowned');
+  const found = [];
+  for (const k of keys) {
+    if (x.liveKeys.has(k) || owned.has(k)) continue;
+    const files = [];
+    const kdir = path.join(dir, k);
+    let names = [];
+    try { names = fs.readdirSync(kdir); } catch { continue; }
+    for (const n of names) {
+      const f = path.join(kdir, n);
+      if (n.endsWith('.jsonl')) files.push(f);
+      else { try { for (const m of fs.readdirSync(path.join(f, 'subagents'))) if (m.endsWith('.jsonl')) files.push(path.join(f, 'subagents', m)); } catch {} }
+    }
+    for (const f of files) {
+      const st = fs.statSync(f, { throwIfNoEntry: false });
+      if (!st || x.now - st.mtimeMs > x.knob.growing * 1000) continue;
+      const t = pruneTokens(f);
+      found.push(pruneFinding(rule, { what: `transcript ${path.basename(f)}`, where: f, bytes: st.size, age_s: Math.round((x.now - (st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs)) / 1000), transcript: f, tokens: t, why: `written ${Math.round((x.now - st.mtimeMs) / 1000)}s ago; no live claude works in its folder and no root here owns it; ${pruneTokenWords(t)}` }));
+    }
+  }
+  return found;
+}
+// a session's folder name in Claude Code's scratch
+const PRUNE_SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+function pruneScratchFindings(x) {
+  if (x.memo?.scratch) return x.memo.scratch;
+  (x.memo ??= {}).scratch = [];
+  const root = x.scratchRoot;
+  const rs = root && fs.lstatSync(root, { throwIfNoEntry: false });
+  if (!rs?.isDirectory() || rs.isSymbolicLink() || !x.busy) return x.memo.scratch;
+  // the keys of .worktrees/ entries here now, and the prefix of each root's .worktrees/
+  const prefixes = x.roots.flatMap((r) => [r, realPath(r)]).map((r) => claudeScratchKey(path.join(r, '.worktrees'))).filter(Boolean).map((k) => `${k}-`);
+  const liveWt = x.roots.flatMap((r) => { let ws = []; try { ws = fs.readdirSync(path.join(r, '.worktrees')); } catch {} return ws.flatMap((w) => [path.join(r, '.worktrees', w), path.join(realPath(r), '.worktrees', w)]); }).map(claudeScratchKey).filter(Boolean);
+  const busyKeys = [...x.busy].map(claudeScratchKey).filter(Boolean);
+  const cands = [];
+  for (const k of fs.readdirSync(root).sort()) {
+    const d = claudeScratchDir(k);
+    if (!d || x.liveKeys.has(k) || [...x.liveKeys.keys()].some((l) => l.startsWith(`${k}-`))) continue;
+    if (busyIn(x.busy, [d]) || busyKeys.some((b) => b === k || b.startsWith(`${k}-`))) continue;
+    const goneWt = prefixes.some((p) => k.startsWith(p) && k.length > p.length) && !liveWt.some((l) => k === l || k.startsWith(`${l}-`));
+    const quiet = goneWt ? 86400 : PRUNE_SCRATCH_DAYS * 86400;
+    for (const c of pruneLs(d).sort()) {
+      const w = path.join(d, c);
+      if (!PRUNE_SESSION.test(c) || x.sessions.has(c) || !fs.lstatSync(w, { throwIfNoEntry: false })?.isDirectory()) continue;
+      // a session is dead when its transcript is quiet too: one parked or between turns may still come back to its scratch
+      const said = fs.statSync(path.join(pruneProjectsDir(), k, `${c}.jsonl`), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+      const age = Math.round((x.now - Math.max(said, pruneNewest(w, 3))) / 1000);
+      if (age >= quiet) cands.push({ d: w, k, c, parent: d, age, goneWt, quiet });
+    }
+  }
+  const sizes = x.du(cands.map((c) => c.d));
+  x.memo.scratch = cands.map((c) => pruneFinding(pruneRule('scratch-stale'), { what: `session scratch ${c.k}/${c.c}`, where: c.d, bytes: sizes.get(c.d) ?? null, age_s: c.age, parent: c.parent, quiet_s: c.quiet, why: c.goneWt ? 'a session of a worktree that is gone; no agent or process is in it' : `no live agent works in its folder, no process is in it, untouched ${pruneAge(c.age)}` }));
+  return x.memo.scratch;
+}
+// what a log writer names a turned-over log: <name>.log.<n>, .log.<n>.gz, .log.old; never any file ending in digits
+const PRUNE_ROTATED = /\.log\.(\d{1,3}(\.gz)?|old)$/;
+function pruneLogFindings(x) {
+  const dirs = [...x.roots.map((r) => path.join(r, 'docs', 'devteam', 'run')), path.join(os.homedir(), '.devteam')];
+  const rule = PRUNE_RULES.find((r) => r.id === 'log-rotated');
+  const found = [];
+  for (const d of dirs) {
+    let names = [];
+    try { names = fs.readdirSync(d); } catch { continue; }
+    for (const n of names.filter((m) => PRUNE_ROTATED.test(m) && !m.endsWith('.jsonl'))) {
+      const p = path.join(d, n);
+      const st = fs.lstatSync(p, { throwIfNoEntry: false });
+      if (!st?.isFile() || x.now - st.mtimeMs < PRUNE_LOG_DAYS * PRUNE_DAY_MS) continue;
+      const f = pruneFinding(rule, { what: `rotated log ${n}`, where: p, bytes: st.size, age_s: Math.round((x.now - st.mtimeMs) / 1000), parent: d, project: x.placeOf(p)?.project, why: 'a rotated log, kept by nothing' });
+      found.push(PRUNE_PLACES['log-rotated'].some(([, re]) => re.test(`.devteam/${n}`)) && d === path.join(os.homedir(), '.devteam') ? f : pruneOnly(f, '; only reported: not one of devteam\'s own in ~/.devteam'));
+    }
+  }
+  return found;
+}
+function pruneCacheFindings(x) {
+  const home = os.homedir();
+  const have = PRUNE_CACHES.map(([rel, how]) => ({ p: path.join(home, rel), how })).filter((c) => fs.lstatSync(c.p, { throwIfNoEntry: false })?.isDirectory());
+  const sizes = x.du(have.map((c) => c.p));
+  const rule = PRUNE_RULES.find((r) => r.id === 'cache');
+  return have.filter((c) => (sizes.get(c.p) ?? 0) >= PRUNE_CACHE_MIN).map((c) => pruneFinding(rule, { what: `cache ${path.relative(home, c.p)}`, where: c.p, bytes: sizes.get(c.p), age_s: null, why: `regenerable; clear it when nothing is installing: ${c.how}` }));
+}
+function pruneTreeFindings(x) {
+  const by = new Map();
+  for (const p of x.procs?.values() ?? []) {
+    if (x.mine.has(p.pid) || p.kind === 'tmux') continue;
+    const pl = x.placeOf(p.cwd);
+    if (!pl) continue;
+    const k = pl.dir ?? pl.root;
+    const g = by.get(k) ?? { pl, n: 0, rss: 0, cores: 0, comms: new Map() };
+    g.n++; g.rss += p.rss; g.cores += p.cores; g.comms.set(p.comm, (g.comms.get(p.comm) ?? 0) + 1);
+    by.set(k, g);
+  }
+  const rule = PRUNE_RULES.find((r) => r.id === 'tree-heavy');
+  return [...by].filter(([, g]) => g.rss >= PRUNE_TREE_RSS || g.cores >= PRUNE_TREE_CORES).map(([k, g]) => pruneFinding(rule, { what: `${g.n} processes`, where: k, rss: g.rss, cores: g.cores, age_s: null, project: g.pl.project, root: g.pl.root, why: `together ${pruneGb(g.rss)} resident and ${g.cores.toFixed(1)} cores now; most: ${[...g.comms].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([c, n]) => `${c}×${n}`).join(', ')}`, supervisor: x.supervisorOf(g.pl) }));
+}
+function pruneDeletedFindings(x) {
+  const rule = PRUNE_RULES.find((r) => r.id === 'deleted-open');
+  const found = [];
+  for (const p of x.procs?.values() ?? []) {
+    let fds = [];
+    try { fds = fs.readdirSync(`/proc/${p.pid}/fd`); } catch { continue; }
+    let bytes = 0, n = 0;
+    const seen = new Set();
+    for (const fd of fds) {
+      let to;
+      try { to = fs.readlinkSync(`/proc/${p.pid}/fd/${fd}`); } catch { continue; }
+      if (!to.startsWith('/') || !to.endsWith(' (deleted)') || to.startsWith('/memfd:') || to.startsWith('/dev/')) continue;
+      let st;
+      try { st = fs.statSync(`/proc/${p.pid}/fd/${fd}`); } catch { continue; }
+      if (!st.isFile() || seen.has(st.ino)) continue;
+      seen.add(st.ino); bytes += st.size; n++;
+    }
+    if (bytes < PRUNE_DELETED_MIN) continue;
+    const pl = x.placeOf(p.cwd);
+    found.push(pruneFinding(rule, { what: `${p.comm} (pid ${p.pid})`, where: p.cwd ?? '?', pid: p.pid, bytes, age_s: p.age_s, project: pl?.project, root: pl?.root, why: `holds ${n} deleted file(s), ${pruneGb(bytes)} the disk gets back when it ends or closes them`, supervisor: x.supervisorOf(pl) }));
+  }
+  return found;
+}
+// ---- the classes from the box survey (2026-12-12): what the live box showed running away ----
+// A knob for a threshold, by name (DEVTEAM_PRUNE_<name>), read only under DEVTEAM_TEST.
+const pruneK = (name, dflt) => pruneKnob(`DEVTEAM_PRUNE_${name}`, dflt);
+// many findings of one kind in one folder are one line, its items each acted on alone
+const PRUNE_GROUP_MIN = 5;
+// processes that are the machine's own, whatever they look like: never a finding of the process classes
+const PRUNE_KEEP_COMMS = new Set(['tini', 'init', 'systemd', 'postgres', 'ttyd', 'sshd', 'dockerd', 'containerd']);
+// a test run, by its command
+const PRUNE_TEST_RE = /(^|[\s/])(rails test|rake test|rspec|jest|vitest|mocha|playwright test)\b|\bnode (--test\b|[^\s]*test\/run\.mjs)/;
+// the window names the kit and the box give their panes; an agent in any other is one nobody launched by the book
+const PRUNE_WINDOWS = /^(operator|hub|shell|supervisor|sup-.+|supervisor-shell|dashboard|responder|planner|session-t-\d{8}-\d{9}-[a-z0-9]+(-[a-z0-9]+)*|[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*-\d+(-[a-z0-9-]+)?|(chore|plan|review|records|tmp)-[\w-]+)$/;
+// temp entries the box keeps (caches it reads, watchman's state, the operator's files)
+const PRUNE_TEMP_KEEP = /^(\.devteam-prune-quarantine-\d+|claude-\d+|tmux-\d+|tsx-\d+|node-compile-cache|devteam-kit-compile-cache|jest_rs|metro-cache|playwright-transform-cache-.*|v\d[\w.]*-compile-cache.*|[\w.-]+-state|devteam-kit-ports|checkin-.*\.txt|event-log-.*)$/;
+const PRUNE_TEMP_CACHES = /^(node-compile-cache|devteam-kit-compile-cache|jest_rs|tsx-\d+|metro-cache|playwright-transform-cache-.*|v\d[\w.]*-compile-cache.*)$/;
+const PRUNE_TEMP_EPHEMERAL = /^yarn--\d{13}-0\.\d+$/;
+const PRUNE_BROWSER_PROFILE = /^(\.?org\.chromium\.Chromium\.|\.?com\.google\.Chrome\.|puppeteer_dev_chrome_profile-|playwright-artifacts-|playwright_chromiumdev_profile-)[A-Za-z0-9]{6}$/;
+const PRUNE_BUILD_DIRS = new Set(['node_modules', '.next', 'dist', 'build', 'coverage', 'tmp', '.turbo', 'storybook-static', 'playwright-report', 'test-results']);
+// A sorted index of paths, and whether one of them is p or under it.
+const pruneIndex = (paths) => [...new Set(paths.filter((p) => typeof p === 'string' && p.startsWith('/')))].sort();
+function pruneHasUnder(idx, p) {
+  const lower = (k) => { let lo = 0, hi = idx.length; while (lo < hi) { const m = (lo + hi) >> 1; if (idx[m] < k) lo = m + 1; else hi = m; } return lo; };
+  const dir = p.replace(/\/+$/, '') || '/';
+  if (idx[lower(dir)] === dir) return true;
+  const i = lower(`${dir}/`);
+  return i < idx.length && idx[i].startsWith(`${dir}/`);
+}
+// The listening unix sockets: Map inode -> path.
+function pruneUnixListen() {
+  const m = new Map();
+  for (const l of (readText('/proc/net/unix') ?? '').split('\n').slice(1)) {
+    const c = l.trim().split(/\s+/);
+    if (c.length >= 8 && c[3] === '00010000' && c[7].startsWith('/')) m.set(c[6], c[7]);
+  }
+  return m;
+}
+// Every file this user's processes hold open: an index (pruneIndex), read once a context.
+function pruneOpen(x) {
+  if (x.memo?.open) return x.memo.open;
+  // a file opened by a name it has no more, but that still has another (one put back, prunePutBack): by its inode
+  const held = [], other = new Set();
+  for (const p of x.all?.values() ?? []) {
+    let fds = [];
+    try { fds = fs.readdirSync(`/proc/${p.pid}/fd`); } catch { continue; }
+    for (const fd of fds) { try { const to = fs.readlinkSync(`/proc/${p.pid}/fd/${fd}`); if (!to.startsWith('/')) continue; held.push(to.replace(/ \(deleted\)$/, '')); if (!to.endsWith(' (deleted)')) continue; const st = fs.statSync(`/proc/${p.pid}/fd/${fd}`); if (st.nlink) other.add(`${st.dev}:${st.ino}`); } catch {} }
+  }
+  (x.memo ??= {}).openElsewhere = other;
+  x.memo.open = pruneIndex(held);
+  return x.memo.open;
+}
+// Is anything using this path: a pane or process in it, a command naming it, an executable or socket in it, a file open in it?
+const pruneLive = (x, p) => [p, realPath(p)].some((q) => pruneHasUnder(x.live, q) || pruneHasUnder(pruneOpen(x), q)) || pruneOpenElsewhere(x, p);
+function pruneOpenElsewhere(x, p) {
+  if (!x.memo?.openElsewhere?.size) return false;
+  try { const st = fs.lstatSync(p); return x.memo.openElsewhere.has(`${st.dev}:${st.ino}`); } catch { return false; }
+}
+// Is there a git checkout (a .git) in this folder, depth levels down? Unknown (too big to look) is yes.
+function pruneHasGit(p, depth = 4) {
+  let seen = 0;
+  const walk = (q, d) => {
+    let names = [];
+    try { names = fs.readdirSync(q, { withFileTypes: true }); } catch { return false; }
+    if ((seen += names.length) > 50000) return true;
+    for (const e of names) {
+      if (e.name === '.git') return true;
+      if (d > 0 && e.isDirectory() && e.name !== 'node_modules' && walk(path.join(q, e.name), d - 1)) return true;
+    }
+    return false;
+  };
+  return walk(p, depth);
+}
+// Every entry under p, read whole, never following a link: { git } a git checkout or bare repository at
+// any depth, { kept } a name that is the operator's or stacksbot's, { mount } something on another
+// device, { fresh } a file or folder written or created within quietMs, { unread } what can't be read or
+// is too big to finish (never taken for clean); with stamp, one value for everything read (names, sizes,
+// times), so a second read says whether anything changed, and bytes.
+// (created: a copy that kept its old times is new all the same; a test can't set that, so it opts in)
+const PRUNE_WALK_MAX = 3000000;
+const pruneWalkBudget = { until: 0 };
+// the device a path is on (a test names a path that counts as another one's mount)
+const pruneDev = (p, st) => (process.env.DEVTEAM_TEST && process.env.DEVTEAM_PRUNE_OTHER_DEV === p ? -1 : st.dev);
+// .git (a folder, or a linked worktree's file), or a bare repository
+const pruneGitIn = (names) => (names.includes('.git') ? '.git' : names.includes('HEAD') && names.includes('objects') && names.includes('refs') ? 'HEAD' : null);
+function pruneWalk(p, quietMs, now = Date.now()) {
+  const born = !process.env.DEVTEAM_TEST || process.env.DEVTEAM_PRUNE_BIRTH === '1';
+  const stack = [p], h = crypto.createHash('sha1');
+  let n = 0, young = null, bytes = 0, dev = null;
+  const linked = new Map();
+  while (stack.length) {
+    const q = stack.pop();
+    if (++n > pruneK('WALK_MAX', PRUNE_WALK_MAX)) return { unread: `too big to read whole (over ${pruneK('WALK_MAX', PRUNE_WALK_MAX)} entries): look at it by hand` };
+    if (n % 1000 === 0 && Date.now() > pruneWalkBudget.until) return { unread: 'too big to read whole in a run by hand: the daily run reads it' };
+    let st;
+    try { st = fs.lstatSync(q); } catch { return { unread: `${q} went or can't be read` }; }
+    dev ??= st.dev;
+    if (pruneDev(q, st) !== dev) return { mount: q };
+    if (q !== p && pruneProtected(path.basename(q))) return { kept: q };
+    // a file with more links frees its space only when all of them are in here, and then once
+    if (st.isDirectory() || st.nlink < 2) bytes += (st.blocks ?? 0) * 512;
+    else { const l = linked.get(st.ino) ?? { left: st.nlink }; if (--l.left === 0) bytes += (st.blocks ?? 0) * 512; linked.set(st.ino, l); }
+    h.update(`${path.relative(p, q)}\0${st.ino}\0${st.size}\0${st.mtimeMs}\0${st.mode}\n`);
+    // a checkout outranks a fresh file: the walk goes on for one
+    if (!young && now - Math.max(st.mtimeMs, born ? st.birthtimeMs || 0 : 0) < quietMs) young = q;
+    if (!st.isDirectory()) continue;
+    let names;
+    try { names = fs.readdirSync(q).sort(); } catch { return { unread: `${q} can't be read` }; }
+    const git = pruneGitIn(names);
+    if (git && pruneRepoKept(q)) return { kept: q };
+    if (git) return { git: path.join(q, git) };
+    for (const m of names) stack.push(path.join(q, m));
+  }
+  return { ...(young ? { fresh: young } : {}), stamp: h.digest('hex'), bytes };
+}
+// git's own answer for a clone: null when it is clean (nothing uncommitted or untracked), has
+// no stash, is its repository's only worktree, and every commit is on a remote branch; else why not
+function pruneGitPushed(dir) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/.test(k)));
+  const git = (...a) => { const r = spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8', timeout: 60000, env: { ...env, GIT_OPTIONAL_LOCKS: '0' }, stdio: ['ignore', 'pipe', 'pipe'] }); if (r.status !== 0) throw new Error(`git ${a[0]} failed`); return r.stdout.trim(); };
+  try {
+    const st = fs.lstatSync(path.join(dir, '.git'), { throwIfNoEntry: false });
+    if (!st?.isDirectory() || st.isSymbolicLink()) return 'its .git is no folder of its own';
+    if (git('rev-parse', '--is-bare-repository') !== 'false' || git('rev-parse', '--absolute-git-dir') !== fs.realpathSync(path.join(dir, '.git'))) return 'not a plain clone';
+    if (git('worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).length !== 1) return 'its repository has other worktrees';
+    if (git('status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none')) return 'uncommitted or untracked files';
+    if (git('stash', 'list')) return 'a stash';
+    if (!git('for-each-ref', '--count=1', 'refs/remotes')) return 'no remote branch';
+    if (git('rev-list', '--max-count=1', '--all', '--not', '--remotes')) return 'commits on no remote branch';
+    return null;
+  } catch (e) { return `git can't say (${e.message})`; }
+}
+// Clones that look done with (reported, never acted on): in Claude Code's scratch (not a live session's) and in each repo's run/scratchkit-*,
+// looked for a few levels down, never below a clone; each asked of git
+function pruneCheckoutFindings(x) {
+  if (x.memo?.clones) return x.memo.clones;
+  const found = [];
+  let budget = pruneK('CLONE_SCAN_MAX', 200000);
+  const look = (start, depth, out) => {
+    const st = fs.lstatSync(start, { throwIfNoEntry: false });
+    if (!st?.isDirectory() || st.isSymbolicLink() || --budget < 0) return;
+    const names = pruneLs(start);
+    if (names.includes('.git')) { if (fs.lstatSync(path.join(start, '.git'), { throwIfNoEntry: false })?.isDirectory()) out.push(start); return; }
+    if (depth > 0) for (const n of names) if (n !== 'node_modules') look(path.join(start, n), depth - 1, out);
+  };
+  const cands = [];
+  const root = x.scratchRoot;
+  if (root && fs.lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) for (const n of pruneLs(root)) { const o = []; look(path.join(root, n), 6, o); cands.push(...o.map((d) => ({ where: d, parent: path.join(root, n), kind: 'scratch' }))); }
+  for (const r of x.roots) {
+    const run = path.join(r, 'docs', 'devteam', 'run');
+    for (const n of pruneLs(run).filter((m) => /^scratchkit-[\w.-]+$/.test(m))) { const o = []; look(path.join(run, n), 3, o); cands.push(...o.map((d) => ({ where: d, parent: run, kind: path.basename(r) }))); }
+  }
+  for (const c of cands) {
+    if (pruneProtected(c.where) || pruneRepoKept(c.where) || pruneSessionLive(x, c.where, 'checkout-pushed') || pruneLive(x, c.where)) continue;
+    c.age_s = pruneAgeOf(x, c.where, 2);
+    if (c.age_s < PRUNE_SCRATCH_DAYS * 86400 || pruneGitPushed(c.where)) continue;
+    found.push(c);
+  }
+  const sizes = x.du(found.map((c) => c.where));
+  for (const c of found) c.bytes = sizes.get(c.where) ?? null;
+  (x.memo ??= {}).clones = pruneGrouped(pruneRule('checkout-pushed'), found, (c) => c.kind,
+    (c) => ({ what: `clone ${path.basename(c.where)}`, where: c.where, parent: c.parent, age_s: c.age_s, bytes: c.bytes, why: `a git clone, clean, no stash, every commit on a remote branch; untouched ${pruneAge(c.age_s)}, nobody in it: look for ignored files (.env) and fetch first, then remove it by hand` }),
+    (k, es) => ({ what: `${es.length} clones`, where: es[0].parent, parent: es[0].parent, why: `${es.length} git clones ${k === 'scratch' ? 'in Claude Code\'s scratch' : `in ${k}'s run/scratchkit-*`}, each clean, no stash, every commit on a remote branch, untouched ${PRUNE_SCRATCH_DAYS} days or more, nobody in them: look for ignored files (.env) and fetch first, then remove them by hand` }));
+  return x.memo.clones;
+}
+// a tool's cache entries untouched for a week: jest's (jest_rs) and tsx's (tsx-<uid>) in temp, entry by entry
+function pruneToolCacheFindings(x) {
+  if (x.memo?.toolCache) return x.memo.toolCache;
+  const uid = typeof process.getuid === 'function' ? process.getuid() : -1;
+  const es = [];
+  for (const t of pruneTemps()) for (const n of ['jest_rs', `tsx-${uid}`]) {
+    const d = path.join(t, n), ds = fs.lstatSync(d, { throwIfNoEntry: false });
+    if (!ds?.isDirectory() || ds.isSymbolicLink() || ds.uid !== uid) continue;
+    for (const m of pruneLs(d)) {
+      const p = path.join(d, m), st = fs.lstatSync(p, { throwIfNoEntry: false });
+      if (!st || st.uid !== uid || !(st.isFile() || st.isDirectory()) || x.now - st.mtimeMs < 7 * 86400000) continue;
+      const age = st.isFile() ? Math.round((x.now - st.mtimeMs) / 1000) : pruneAgeOf(x, p, 2);
+      if (age >= 7 * 86400) es.push({ where: p, parent: d, age_s: age, bytes: st.isFile() ? st.blocks * 512 : null });
+    }
+  }
+  (x.memo ??= {}).toolCache = pruneGrouped(pruneRule('cache-tool-old'), es, (e) => e.parent,
+    (e) => ({ what: `cache entry ${path.basename(e.parent)}/${path.basename(e.where)}`, where: e.where, parent: e.parent, bytes: e.bytes, age_s: e.age_s, why: `untouched ${pruneAge(e.age_s)}; ${path.basename(e.parent).startsWith('jest') ? 'jest' : 'tsx'} makes it again when it needs it` }),
+    (k, g) => ({ what: `${g.length} entries of ${path.basename(k)}`, where: k, parent: k, why: `each untouched 7 days or more; the tool makes each again when it needs it, and the cache itself stays` }));
+  return x.memo.toolCache;
+}
+// a temp entry's pattern: its name up to its first part with a digit, its last part always dropped
+function pruneTempPattern(name) {
+  const parts = name.split(/([-_.]+)/);
+  let outp = '';
+  for (let i = 0; i < parts.length - 1; i += 2) { if (/\d/.test(parts[i]) || parts[i].length > 24) break; outp += parts[i] + parts[i + 1]; }
+  return `${outp || name.slice(0, 1)}*`;
+}
+// entries [{ where, parent, bytes, age_s }] as findings: one each, or one a group when a group has PRUNE_GROUP_MIN or more
+function pruneGrouped(rule, entries, keyOf, each, group) {
+  const found = [];
+  for (const [k, es] of pruneBy(entries, keyOf)) {
+    if (es.length < PRUNE_GROUP_MIN) { for (const e of es) found.push(pruneFinding(rule, each(e))); continue; }
+    const sized = es.filter((e) => Number.isFinite(e.bytes));
+    found.push(pruneFinding(rule, { ...group(k, es), items: es.map((e) => ({ where: e.where, parent: e.parent })), bytes: sized.length ? sized.reduce((n, e) => n + e.bytes, 0) : null, ...(sized.length && sized.length < es.length ? { unsized: es.length - sized.length } : {}), age_s: es.reduce((n, e) => (Number.isFinite(e.age_s) && (n === null || e.age_s < n) ? e.age_s : n), null) }));
+  }
+  return found;
+}
+// a group's biggest three by name, for its line (--json lists every one)
+const pruneBiggest = (es, from) => `the biggest: ${[...es].sort((a, b) => (b.bytes ?? 0) - (a.bytes ?? 0)).slice(0, 3).map((e) => path.relative(from, e.where)).join(', ')} (all in --json)`;
+const pruneAgeOf = (x, p, depth = 2) => Math.round((x.now - pruneNewest(p, depth)) / 1000);
+const pruneDirs = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.isSymbolicLink()).map((e) => path.join(d, e.name)); } catch { return []; } };
+const pruneLs = (d) => { try { return fs.readdirSync(d); } catch { return []; } };
+// the numbers in the names of every .worktrees/ entry here: a live ticket's id names its databases and review folders
+const pruneLiveNumbers = (x) => ((x.memo ??= {}).nums ??= new Set(x.roots.flatMap((r) => pruneLs(path.join(r, '.worktrees'))).flatMap((n) => n.match(/\d+/g) ?? [])));
+// the folder's processes and their resident memory: [{ pid, comm, rss }]
+const pruneTree = (x, pid) => { const kids = []; for (const p of x.all?.values() ?? []) if (x.ancestors(p.pid).includes(pid)) kids.push(p); return kids; };
+
+// c: the processes the survey found: spring servers, tail -f, test runs, zombies, kit daemons,
+// a stray postgres cluster, all claimed in pruneProcFindings; the rest each read their own facts.
+// an agent of any harness, by its command: never stopped, nor anything with one under it
+const pruneIsAgent = (p) => ['agent', 'claude-other', 'claude-tool'].includes(p.kind) || [p.comm, p.args[0] ?? '', path.basename(p.exe ?? '')].some((w) => /^(claude|codex)(\.exe)?$/.test(path.basename(w)));
+// what a process was started with: a name in its environment (only this user's can be read), else null
+const pruneEnv = (p, name) => { const e = (pruneProcRead(`/proc/${p.pid}/environ`) ?? '').split('\0').find((l) => l.startsWith(`${name}=`)); return e ? e.slice(name.length + 1) : null; };
+// the kit's test run a process belongs to, by its environment as test/run.mjs and lib/private-tmp.mjs
+// set it: that run's folder, else null
+const PRUNE_RUN = /^dtr-[A-Za-z0-9]{6}$/;
+function pruneTestRun(p) {
+  const t = pruneEnv(p, 'TMPDIR');
+  return t && path.isAbsolute(t) && PRUNE_RUN.test(path.basename(t)) && pruneEnv(p, 'DEVTEAM_TEST_SHARED_TMP') ? path.resolve(t) : null;
+}
+// does anything else read what this process writes to its stdout? (a pipe nobody else holds, /dev/null, a
+// deleted file: no; a socket: always yes, as the other end of a pair can't be found from /proc)
+const pruneOut = (p) => { try { return fs.readlinkSync(`/proc/${p.pid}/fd/1`); } catch { return 'an output that can\'t be read'; } };
+function pruneNoReader(x, p, unread = true) {
+  let to = null;
+  try { to = fs.readlinkSync(`/proc/${p.pid}/fd/1`); } catch { return unread; }
+  if (to === '/dev/null' || to.endsWith(' (deleted)')) return true;
+  if (!/^pipe:\[\d+\]$/.test(to)) return false;
+  for (const q of x.all?.values() ?? []) {
+    if (q.pid === p.pid) continue;
+    let fds = [];
+    try { fds = fs.readdirSync(`/proc/${q.pid}/fd`); } catch { continue; }
+    for (const fd of fds) { try { if (fs.readlinkSync(`/proc/${q.pid}/fd/${fd}`) === to) return false; } catch {} }
+  }
+  return true;
+}
+// listening TCP sockets by inode: { port, all (bound to every interface) }, and established connections by local port
+function pruneTcp() {
+  const listen = new Map(), est = new Map();
+  for (const f of ['/proc/net/tcp', '/proc/net/tcp6']) for (const l of (readText(f) ?? '').split('\n').slice(1)) {
+    const c = l.trim().split(/\s+/);
+    if (c.length < 10) continue;
+    const [addr, ph] = c[1].split(':');
+    const port = parseInt(ph, 16);
+    // an accepted connection's row has the listener's own port and family as its local end
+    const fam = f.endsWith('6') ? 6 : 4;
+    if (c[3] === '0A') listen.set(c[9], { port, all: /^0+$/.test(addr), fam });
+    else if (c[3] === '01') est.set(`${fam}:${port}`, (est.get(`${fam}:${port}`) ?? 0) + 1);
+  }
+  return { listen, est };
+}
+const PRUNE_PORTS_KEPT = (port) => (port >= 4320 && port <= 4340) || [5432, 5433, 7681].includes(port);
+function prunePortFindings(x) {
+  if (x.memo?.ports) return x.memo.ports;
+  const { listen, est } = pruneTcp();
+  const claimed = new Set(pruneProcFindings(x).filter((f) => f.safe).map((f) => f.pid));
+  const found = [];
+  for (const p of x.procs?.values() ?? []) {
+    if (x.mine.has(p.pid) || p.pid === 1 || ['own', 'agent', 'tmux'].includes(p.kind) || PRUNE_KEEP_COMMS.has(p.comm) || claimed.has(p.pid)) continue;
+    if (p.age_s === null || p.age_s < x.knob.minAge) continue;
+    let fds = [];
+    try { fds = fs.readdirSync(`/proc/${p.pid}/fd`); } catch { continue; }
+    const ports = [];
+    for (const fd of fds) { try { const m = /^socket:\[(\d+)\]$/.exec(fs.readlinkSync(`/proc/${p.pid}/fd/${fd}`)); const l = m && listen.get(m[1]); if (l && !PRUNE_PORTS_KEPT(l.port) && !ports.some((q) => q.port === l.port)) ports.push(l); } catch {} }
+    if (!ports.length) continue;
+    const pane = x.inPane(p.pid), re = x.reparented(p);
+    let conns = ports.reduce((n, l) => n + (est.get(`${l.fam}:${l.port}`) ?? 0), 0);
+    // a probe (a port scanner, a preview gateway) holds a connection for a moment: read again before calling it in use
+    if (conns && p.cwd_gone && !pane) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 700); const again = pruneTcp().est; conns = Math.min(conns, ports.reduce((n, l) => n + (again.get(`${l.fam}:${l.port}`) ?? 0), 0)); }
+    const place = x.placeOf(p.cwd);
+    const words = ports.map((l) => `${l.all ? '0.0.0.0' : 'localhost'}:${l.port}`).join(', ');
+    const base = { what: `${p.comm} (pid ${p.pid}) on ${words}`, where: p.cwd ?? '?', pid: p.pid, start: p.start, rss: p.rss, age_s: p.age_s, ports: ports.map((l) => l.port), project: place?.project, root: place?.root, supervisor: x.supervisorOf(place) };
+    if (p.cwd_gone && !pane && re && conns === 0) found.push(pruneFinding(pruneRule('port-orphan'), { ...base, why: `listens on ${words} from a folder that is gone, in no pane, nobody connected` }));
+    else if (!pane && ((re && p.age_s > pruneK('PORT_S', 3600)) || p.cwd_gone || ports.some((l) => l.all))) found.push(pruneFinding(pruneRule('port-stray'), { ...base, why: `listens on ${words}${ports.some((l) => l.all) ? ' (every interface)' : ''}, in no pane${re ? `, its parent ended ${pruneAge(p.age_s)} ago` : ''}; ${conns} connection(s) now` }));
+  }
+  (x.memo ??= {}).ports = found;
+  return found;
+}
+// tmux servers a test run started and never killed: a socket of their own under a dtr-* run folder in temp, or a folder that is gone
+function pruneTmuxFindings(x) {
+  if (x.memo?.tmux) return x.memo.tmux;
+  const socks = pruneUnixListen();
+  const temps = pruneTemps();
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
+  const deflt = path.join(process.env.TMUX_TMPDIR || '/tmp', `tmux-${uid}`, 'default');
+  const found = [];
+  for (const p of x.procs?.values() ?? []) {
+    if (p.kind !== 'tmux' || x.mine.has(p.pid) || !x.reparented(p) || p.pid === x.tmuxServer) continue;
+    if (p.age_s === null || p.age_s < pruneK('TMUX_S', 7200)) continue;
+    let sock = null;
+    try { for (const fd of fs.readdirSync(`/proc/${p.pid}/fd`)) { const m = /^socket:\[(\d+)\]$/.exec(fs.readlinkSync(`/proc/${p.pid}/fd/${fd}`)); if (m && socks.has(m[1])) { sock = socks.get(m[1]); break; } } } catch {}
+    if (!sock || sock === deflt || sock === path.join('/tmp', `tmux-${uid}`, 'default')) continue;
+    const temp = temps.find((t) => within(t, sock));
+    const rel = temp ? path.relative(temp, sock).split(path.sep) : [];
+    const run = temp ? path.join(temp, rel[0]) : null;
+    const dtr = PRUNE_RUN.test(rel[0] ?? '');
+    if (!dtr && !/^dt-tmux-/.test(rel[0] ?? '') && !p.cwd_gone) continue;
+    // the socket the kit's tests make, and only they: [dtr-XXXXXX/]dt-tmux-<words>-XXXXXX/tmux-<uid>/<name>
+    const kits = (dtr ? rel.slice(1) : rel);
+    const own = kits.length === 3 && /^dt-tmux-([\w]+-)*[A-Za-z0-9]{6}$/.test(kits[0]) && kits[1] === `tmux-${uid}`;
+    // a test still running names its socket, works in its run folder, or was started by that run: then it is that test's
+    const tree = pruneTree(x, p.pid);
+    const ours = new Set([p.pid, ...tree.map((q) => q.pid)]);
+    const user = [...(x.all?.values() ?? [])].find((q) => !ours.has(q.pid) && !x.mine.has(q.pid) && (q.args.some((a) => a === sock || (run && within(run, a))) || (run && q.cwd && within(run, q.cwd)) || (dtr && pruneEnv(q, 'TMPDIR') === run)));
+    if (user) continue;
+    const f = pruneFinding(pruneRule('tmux-leak'), { what: `tmux server (pid ${p.pid})`, where: sock, pid: p.pid, start: p.start, rss: [p, ...tree].reduce((n, q) => n + q.rss, 0), age_s: p.age_s, why: `a tmux server of its own (${own ? 'the kit\'s tests\' socket' : p.cwd_gone ? 'its folder is gone' : 'under a test run\'s folder'}) that no process names or works beside, running ${pruneAge(p.age_s)} with ${tree.length} process(es) under it${tree.length ? ` (${[...new Set(tree.map((q) => q.comm))].slice(0, 4).join(', ')})` : ''}` });
+    const agents = tree.filter(pruneIsAgent), away = tree.filter((q) => !q.cwd || !within(run ?? '/nonexistent', q.cwd));
+    const clients = !own || agents.length ? null : spawnSync('tmux', ['-S', sock, 'list-clients', '-F', '#{client_pid}'], { encoding: 'utf8', timeout: TMUX_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] });
+    const not = !own ? 'its socket isn\'t where the kit\'s tests make one' : agents.length ? `an agent runs under it (pid ${agents[0].pid})` : away.length ? `a process under it works outside that run's folder (pid ${away[0].pid})` : clients.status !== 0 || clients.stdout.trim() ? 'a client is attached to it, or it didn\'t say' : null;
+    found.push(not ? pruneOnly(f, `; only reported: ${not}`) : f);
+  }
+  (x.memo ??= {}).tmux = found;
+  return found;
+}
+// watchman's roots, read from its own state file (the watchman command starts a daemon when none
+// runs, and a started daemon re-adds every root its state file names): only while a daemon runs
+function pruneWatchmanState(x) {
+  if (x.memo?.wm) return x.memo.wm;
+  const daemons = [...(x.procs?.values() ?? [])].filter((p) => p.comm === 'watchman' && !x.mine.has(p.pid));
+  const files = new Set();
+  for (const p of daemons) {
+    const i = p.args.findIndex((a) => a === '--statefile' || a.startsWith('--statefile='));
+    if (i >= 0) files.add(path.resolve(p.cwd ?? '/', p.args[i].includes('=') ? p.args[i].split('=').slice(1).join('=') : p.args[i + 1] ?? ''));
+  }
+  let user = 'user';
+  try { user = os.userInfo().username; } catch {}
+  if (!files.size) files.add(path.join(os.tmpdir(), `${user}-state`, 'state'));
+  const roots = new Set();
+  for (const f of files) { try { for (const w of JSON.parse(fs.readFileSync(f, 'utf8')).watched ?? []) if (typeof w?.path === 'string' && w.path.startsWith('/')) roots.add(path.resolve(w.path)); } catch {} }
+  // one root once, however many daemons or spellings name it (a link and its target)
+  const one = new Map();
+  for (const r of roots) { const k = fs.existsSync(r) ? realPath(r) : r; if (!one.has(k)) one.set(k, r); }
+  roots.clear();
+  for (const r of one.values()) roots.add(r);
+  (x.memo ??= {}).wm = { daemons, files: [...files], roots: daemons.length ? [...roots] : [] };
+  return x.memo.wm;
+}
+// a scratch root (gone, or under the temp folder) is SAFE to drop; a whole repo is reported
+function pruneWatchmanFindings(x, id = 'watchman-root') {
+  const { daemons, roots, files } = pruneWatchmanState(x);
+  const temps = pruneTemps();
+  const rss = daemons.reduce((n, p) => n + p.rss, 0);
+  const found = [];
+  // the daemons' memory is said once, on the first root's line: it is theirs, not each root's
+  let first = true;
+  const daemonWords = () => { const w = first ? `watchman (pid ${daemons.map((p) => p.pid).join(', ')}, ${pruneGb(rss)} resident)` : `the same watchman (pid ${daemons.map((p) => p.pid).join(', ')})`; return w; };
+  const once = () => { const v = first ? rss : undefined; first = false; return v; };
+  for (const root of roots) {
+    const scratch = !fs.existsSync(root) ? 'its folder is gone' : temps.some((t) => within(t, root)) ? 'it is under the temp folder (a test\'s scratch)' : null;
+    const repo = !scratch && (fs.existsSync(path.join(root, '.worktrees')) ? 'a whole repo holding .worktrees/, so every worktree\'s node_modules is watched' : fs.existsSync(path.join(root, '.git')) ? 'a whole repo' : null);
+    if (id === 'watchman-root' && scratch) found.push((fs.existsSync(root) ? (f) => pruneOnly(f, '; only reported: the folder is still there') : (f) => f)(pruneFinding(pruneRule('watchman-root'), { what: 'watchman root', where: root, age_s: null, why: `${scratch}; ${daemonWords()} watches it, from ${files.join(', ')}`, ...((v) => (v === undefined ? {} : { rss: v }))(once()) })));
+    if (id === 'watchman-repo' && repo) found.push(pruneFinding(pruneRule('watchman-repo'), { what: 'watchman root', where: root, age_s: null, project: x.placeOf(root)?.project, root: x.placeOf(root)?.root, why: `${repo}, watched by ${daemonWords()}: watchman --no-spawn watch-del ${root} once no jest or metro run needs it, and give jest --no-watchman (a restart doesn't help: the state file re-adds it)`, supervisor: x.supervisorOf(x.placeOf(root)), ...((v) => (v === undefined ? {} : { rss: v }))(once()) }));
+  }
+  return found;
+}
+// inotify watches by process (their limit is shared by every process of the user)
+function pruneInotifyFindings(x) {
+  const max = Number(readText('/proc/sys/fs/inotify/max_user_watches')) || null;
+  const found = [];
+  let total = 0;
+  for (const p of x.procs?.values() ?? []) {
+    let fds = [];
+    try { fds = fs.readdirSync(`/proc/${p.pid}/fd`); } catch { continue; }
+    let n = 0;
+    for (const fd of fds) { try { if (fs.readlinkSync(`/proc/${p.pid}/fd/${fd}`) === 'anon_inode:inotify') n += ((pruneProcRead(`/proc/${p.pid}/fdinfo/${fd}`) ?? '').match(/^inotify wd:/gm) ?? []).length; } catch {} }
+    total += n;
+    if (n >= pruneK('INOTIFY_MIN', 100000)) { const pl = x.placeOf(p.cwd); found.push(pruneFinding(pruneRule('inotify-pressure'), { what: `${p.comm} (pid ${p.pid})`, where: p.cwd ?? '?', pid: p.pid, rss: p.rss, age_s: p.age_s, watches: n, project: pl?.project, root: pl?.root, why: `holds ${n} inotify watches${max ? ` of the user's ${max}` : ''}: every other watcher (vite, next dev, tsc -w) shares what is left`, supervisor: x.supervisorOf(pl) })); }
+  }
+  if (max && !x.scoped && total >= 0.7 * max) found.push(pruneFinding(pruneRule('inotify-pressure'), { what: 'inotify watches', where: '/proc/sys/fs/inotify/max_user_watches', age_s: null, watches: total, why: `${total} of ${max} watches in use (${Math.round((100 * total) / max)}%)` }));
+  return found;
+}
+// the kit's own polling: devteam.mjs commands by worktree (or project) and subcommand, more at once than one project needs
+function pruneKitPollFindings(x) {
+  const by = new Map();
+  for (const p of x.procs?.values() ?? []) {
+    if (p.kind !== 'own' || x.mine.has(p.pid)) continue;
+    const i = p.args.findIndex((a) => /(^|\/)devteam\.mjs$/.test(a));
+    const sub = i >= 0 ? p.args[i + 1] : null;
+    if (!sub || sub.startsWith('-')) continue;
+    const pl = x.placeOf(p.cwd);
+    // by worktree: seven workers each running their own gate is work, not polling
+    const at = pl?.dir ?? pl?.root ?? p.cwd;
+    const k = `${at}\t${sub}`;
+    const g = by.get(k) ?? { pl, at, sub, n: 0, rss: 0, pids: [] };
+    g.n++; g.rss += p.rss; g.pids.push(p.pid);
+    by.set(k, g);
+  }
+  const most = (sub) => (sub === 'wait' ? 3 : sub === 'dashboard-data' ? 1 : 6);
+  return [...by.values()].filter((g) => g.n > most(g.sub)).map((g) => pruneFinding(pruneRule('kit-poll'), { what: `${g.n} devteam.mjs ${g.sub}`, where: g.at ?? '?', rss: g.rss, age_s: null, project: g.pl?.project, root: g.pl?.root, why: `${g.n} at once (pids ${g.pids.slice(0, 8).join(', ')}), ${pruneGb(g.rss)} resident together; more than ${most(g.sub)} is the kit polling, not work: a kit fix, not a prune`, supervisor: x.supervisorOf(g.pl) }));
+}
+// panes: an agent in a window no launcher names, and scrollback grown past its use
+function prunePaneFindings(x, id) {
+  const found = [];
+  for (const pane of x.paneRows) {
+    if (x.scoped && !x.procs?.has(pane.pid)) continue;
+    if (id === 'pane-unknown') {
+      const agent = [...(x.procs?.values() ?? [])].find((p) => p.kind === 'agent' && (p.pid === pane.pid || x.ancestors(p.pid).includes(pane.pid)));
+      if (agent && !PRUNE_WINDOWS.test(pane.window)) found.push(pruneFinding(pruneRule('pane-unknown'), { what: `pane ${pane.session}:${pane.window}`, where: agent.cwd ?? '?', pid: agent.pid, rss: agent.rss, age_s: agent.age_s, why: `a claude agent (pid ${agent.pid}) in a window no kit launcher names: who started it, and who reads it?` }));
+    } else if (pane.history >= pruneK('HISTORY_MIN', 40000)) found.push(pruneFinding(pruneRule('pane-history'), { what: `pane ${pane.session}:${pane.window}`, where: `pane pid ${pane.pid}`, age_s: null, why: `${pane.history} lines of scrollback held in the tmux server's memory: clear-history once nobody reads back` }));
+  }
+  if (id === 'pane-history' && x.tmuxServer && !x.scoped) { const t = x.all?.get(x.tmuxServer); if (t && t.rss >= 500 * 1024 ** 2) found.push(pruneFinding(pruneRule('pane-history'), { what: `tmux server (pid ${t.pid})`, where: 'the default tmux server', rss: t.rss, age_s: t.age_s, why: `${pruneGb(t.rss)} resident: scrollback of every pane` })); }
+  return found;
+}
+
+// d: transcripts
+// a transcript too big to resume cheaply, growing fast, or a live agent whose every turn re-reads a huge context
+function pruneTranscriptBigFindings(x) {
+  const found = [];
+  const seen = new Set();
+  const owner = new Map();
+  for (const p of x.procs?.values() ?? []) if (p.kind === 'agent') { const tf = pruneTranscriptOf(p, new Set()); if (tf) owner.set(tf, p); }
+  const files = [...owner.keys()];
+  for (const k of pruneLs(pruneProjectsDir())) for (const n of pruneLs(path.join(pruneProjectsDir(), k))) if (n.endsWith('.jsonl')) files.push(path.join(pruneProjectsDir(), k, n));
+  for (const f of files) {
+    if (seen.has(f)) continue;
+    seen.add(f);
+    const st = fs.statSync(f, { throwIfNoEntry: false });
+    if (!st?.isFile()) continue;
+    if (st.size >= 50 * 1024 ** 2) x.track.transcripts[f] = { size: st.size, at: nowIso() };
+    const was = x.prev.transcripts?.[f];
+    const hours = was && Number.isFinite(Date.parse(was.at)) ? (x.now - Date.parse(was.at)) / 3600000 : 0;
+    const rate = hours >= 1 ? (st.size - was.size) / hours : null;
+    const p = owner.get(f);
+    // a worker's own transcript is its supervisor's to watch (it compacts and ends with its ticket): quiet here
+    if (/--worktrees-/.test(path.basename(path.dirname(f))) || (p && /(^|\0)DEVTEAM_ROLE=worker(\0|$)/.test(pruneProcRead(`/proc/${p.pid}/environ`) ?? ''))) continue;
+    const t = p ? pruneTokens(f) : null;
+    const why = [st.size >= pruneK('TRANSCRIPT_MIN', 500 * 1024 ** 2) && `${pruneGb(st.size)} on disk, read again whole on every --resume`,
+      rate !== null && rate >= pruneK('GROW_MIN', 30 * 1024 ** 2) && `growing ${(rate / 1024 ** 2).toFixed(rate < 1024 ** 2 ? 3 : 0)} MB an hour`,
+      t && t.last_context >= pruneK('CONTEXT_MIN', 250000) && `its last turn carried ${Math.round(t.last_context / 1000)}k tokens of context, read again each turn`].filter(Boolean);
+    if (!why.length) continue;
+    const pl = p ? x.placeOf(p.cwd) : null;
+    found.push(pruneFinding(pruneRule('transcript-big'), { what: `transcript ${path.basename(f)}${p ? ` of pid ${p.pid}` : ''}`, where: f, bytes: st.size, age_s: Math.round((x.now - st.mtimeMs) / 1000), project: pl?.project, root: pl?.root, why: `${why.join('; ')}: /compact it or hand the session over`, supervisor: x.supervisorOf(pl) }));
+  }
+  return found;
+}
+// whose sessions a transcript folder's key is: a project (its checkout or one of its worktrees), the
+// operator's, or else the key itself
+function pruneKeyPlace(x, k) {
+  for (const root of x.roots) for (const rk of new Set([root, realPath(root)].map(claudeScratchKey))) {
+    const project = path.basename(root);
+    if (k === rk || k.startsWith(`${rk}--worktrees-`)) return { root, project, name: k === rk ? project : `${project}'s worktree ${k.slice(rk.length + 12)}`, supervisor: `${project}'s supervisor` };
+  }
+  return { name: pruneOperatorDirs().some((d) => k === d || k.startsWith(`${d}-`)) ? 'the operator\'s session' : `sessions of ${k}`, supervisor: 'the operator' };
+}
+// in-process subagents (Task calls) write <key>/<session>/subagents/<agent>.jsonl beside the session's own
+// transcript: one still growing while its parent is gone or silent past the budget spends with nobody
+// reading. Their tokens are those since the parent's last words to it (pruneTokens).
+function pruneSubagentFindings(x) {
+  const found = [];
+  const grow = pruneK('SUBAGENT_GROW_S', 600) * 1000, dirs = pruneSubDirs();
+  for (const k of pruneLs(pruneProjectsDir())) {
+    const kd = path.join(pruneProjectsDir(), k);
+    for (const sess of pruneDirs(kd)) {
+      const subs = path.join(sess, 'subagents');
+      // a folder that gained no file since a run found all of it a day quiet is not read again, but by the daily run
+      const dst = fs.statSync(subs, { throwIfNoEntry: false });
+      if (!dst?.isDirectory()) continue;
+      const known = dirs.get(subs);
+      if (!x.deep && known && known.mtime === dst.mtimeMs && x.now - known.newest > PRUNE_DAY_MS) continue;
+      let newest = 0;
+      for (const n of pruneLs(subs).filter((y) => y.endsWith('.jsonl'))) {
+        const f = path.join(subs, n);
+        const st = fs.statSync(f, { throwIfNoEntry: false });
+        if (st?.isFile()) newest = Math.max(newest, st.mtimeMs);
+        if (!st?.isFile() || x.now - st.mtimeMs > grow) continue;
+        const parent = `${sess}.jsonl`;
+        const pm = fs.statSync(parent, { throwIfNoEntry: false })?.mtimeMs;
+        const silent = pm ? Math.round((x.now - pm) / 1000) : null;
+        // over budget: its parent silent too long, or 2M new tokens since the parent last wrote to it, whatever the parent does
+        const t = pruneTokens(f);
+        const spent = t && t.new_since_contact > PRUNE_TOKEN_BUDGET;
+        if (pm && silent < x.budgetMin * 60 && !spent) continue;
+        const place = pruneKeyPlace(x, k), id = n.slice(0, -6);
+        let said = null;
+        try { said = JSON.parse(fs.readFileSync(path.join(subs, `${id}.meta.json`), 'utf8')).description; } catch {}
+        const why = spent && pm && silent < x.budgetMin * 60 ? `over the token budget (${PRUNE_TOKEN_BUDGET / 1e6}M new tokens since its parent last wrote to it) while its parent works` : pm ? `its parent session's transcript silent for ${pruneAge(silent)} (budget ${x.budgetMin}m)` : "its parent session's transcript is gone";
+        found.push(pruneFinding(pruneRule('subagent-unattended'), { what: `subagent ${typeof said === 'string' && said.trim() ? `"${pruneShort(said.trim()).slice(0, 80)}" ` : ''}(${id}) in ${place.name}`, where: f, bytes: st.size, age_s: Math.round((x.now - st.mtimeMs) / 1000), project: place.project, root: place.root, session: path.basename(sess), transcript: f, tokens: t, why: `${why}; ${pruneTokenWords(t)}: check that subagent, and stop it alone if its work is no longer wanted`, supervisor: place.supervisor }));
+      }
+      if (known?.mtime !== dst.mtimeMs || known?.newest !== newest) { dirs.set(subs, { mtime: dst.mtimeMs, newest }); pruneTokenCache.dirty = true; }
+    }
+  }
+  return found;
+}
+// transcript folders whose working folder is gone, untouched for 7 days
+function pruneTranscriptOrphanFindings(x) {
+  const dir = pruneProjectsDir();
+  const known = new Set(x.liveKeys.keys());
+  const add = (p) => { const k = claudeScratchKey(p); if (k) known.add(k); };
+  for (const r of x.roots) for (const q of [r, realPath(r)]) { add(q); for (const w of pruneLs(path.join(q, '.worktrees'))) add(path.join(q, '.worktrees', w)); }
+  const walk = (q, d) => { add(q); if (d <= 0) return; for (const e of pruneDirs(q)) if (!path.basename(e).startsWith('.') && path.basename(e) !== 'node_modules') walk(e, d - 1); };
+  walk(os.homedir(), 3);
+  for (const t of pruneTemps()) walk(t, 1);
+  const cands = [];
+  for (const k of pruneLs(dir)) {
+    if (known.has(k)) continue;
+    const p = path.join(dir, k);
+    const age = pruneAgeOf(x, p, 1);
+    if (age < 7 * 86400) continue;
+    cands.push({ where: p, parent: dir, age_s: age });
+  }
+  const sizes = x.du(cands.map((c) => c.where));
+  for (const c of cands) c.bytes = sizes.get(c.where) ?? null;
+  return pruneGrouped(pruneRule('transcript-orphan'), cands, () => dir,
+    (c) => ({ what: `transcripts ${path.basename(c.where)}`, where: c.where, bytes: c.bytes, age_s: c.age_s, why: `its working folder is gone and nothing wrote here for ${pruneAge(c.age_s)}: history only, nothing can resume it there` }),
+    (k, es) => ({ what: `${es.length} transcript folders`, where: k, why: `${es.length} folders of transcripts whose working folder is gone, untouched 7 days or more: archive them (tar --zstd) or let Claude Code's cleanupPeriodDays drop them; the spend study reads them` }));
+}
+// Claude Code's own leftovers in ~/.claude and ~/.claude.json.tmp.*: reported, never touched here
+function pruneClaudeLitterFindings(x) {
+  const found = [];
+  const sess = path.join(os.homedir(), '.claude', 'sessions');
+  const dead = pruneLs(sess).filter((n) => /^\d+\.json$/.test(n) && !fs.existsSync(`/proc/${n.slice(0, -5)}`));
+  if (dead.length) found.push(pruneFinding(pruneRule('claude-litter'), { what: `${dead.length} session pid files`, where: sess, age_s: null, why: `${dead.length} ~/.claude/sessions/<pid>.json whose process is gone` }));
+  const tmps = pruneLs(os.homedir()).filter((n) => /^\.claude\.json\.tmp\./.test(n)).map((n) => path.join(os.homedir(), n)).filter((p) => { const st = fs.lstatSync(p, { throwIfNoEntry: false }); return st?.isFile() && x.now - st.mtimeMs > 3600000; });
+  if (tmps.length) found.push(pruneFinding(pruneRule('claude-litter'), { what: `${tmps.length} ~/.claude.json.tmp.* files`, where: os.homedir(), bytes: tmps.reduce((n, p) => n + (fs.statSync(p).size ?? 0), 0), age_s: null, why: 'what atomic writes of ~/.claude.json left behind, over an hour old' }));
+  return found;
+}
+
+// e: session scratch below the folder level (s/<n>, loose entries, a live folder's old sessions)
+function pruneScratchDeepFindings(x) {
+  if (x.memo?.deep) return x.memo.deep;
+  (x.memo ??= {}).deep = [];
+  const root = x.scratchRoot;
+  const rs = root && fs.lstatSync(root, { throwIfNoEntry: false });
+  if (!rs?.isDirectory() || rs.isSymbolicLink() || !x.busy) return x.memo.deep;
+  const whole = new Set(pruneScratchFindings(x).map((f) => f.where));
+  const cands = [];
+  for (const n of pruneLs(root).sort()) {
+    const p = path.join(root, n);
+    if (n === 's') for (const c of pruneLs(p)) cands.push({ where: path.join(p, c), parent: p, kind: 's/' });
+    else if (n.startsWith('-')) { for (const c of pruneLs(p)) if (!whole.has(path.join(p, c))) cands.push({ where: path.join(p, c), parent: p, kind: n, session: x.sessions.has(c) }); } else cands.push({ where: p, parent: root, kind: 'loose' });
+  }
+  const safe = [], checkouts = [];
+  // a folder in use or touched lately is looked into once more, to report what is stale in it (a mutation
+  // run's copies in a live s/<n>, an old clone in a live session's scratchpad): only its session may remove it
+  const consider = (c, deeper) => {
+    const st = fs.lstatSync(c.where, { throwIfNoEntry: false });
+    if (!st || st.isSymbolicLink() || (!st.isDirectory() && !st.isFile())) return;
+    c.age_s = pruneAgeOf(x, c.where, 3);
+    const live = c.session || pruneLive(x, c.where);
+    if (!live && c.age_s >= PRUNE_SCRATCH_DAYS * 86400) { (st.isDirectory() && pruneHasGit(c.where) ? checkouts : safe).push(c); return; }
+    if (!deeper || !st.isDirectory() || c.kind === 'loose') return;
+    const inner = c.kind === 's/' ? c.where : path.join(c.where, 'scratchpad');
+    if (!fs.lstatSync(inner, { throwIfNoEntry: false })?.isDirectory()) return;
+    for (const n of pruneLs(inner)) consider({ where: path.join(inner, n), parent: inner, kind: 'stale' }, false);
+  };
+  for (const c of cands) consider(c, true);
+  const sizes = x.du([...safe, ...checkouts].map((c) => c.where));
+  for (const c of [...safe, ...checkouts]) c.bytes = sizes.get(c.where) ?? null;
+  const words = (k) => (k === 's/' ? 's/ folders' : k === 'loose' ? 'loose entries' : k === 'stale' ? 'stale subfolders of a folder in use' : `old sessions of ${k}`);
+  x.memo.deep = [
+    ...pruneGrouped(pruneRule('scratch-session'), safe, (c) => `${c.parent}\t${c.kind}`,
+      (c) => ({ what: `scratch ${path.relative(root, c.where)}`, where: c.where, parent: c.parent, bytes: c.bytes, age_s: c.age_s, why: `${c.kind === 's/' ? 'subagent or test scratch' : c.kind === 'loose' ? 'left directly in the scratch folder, outside any session' : c.kind === 'stale' ? 'a stale subfolder of scratch still in use' : 'a session no live agent runs'}; untouched ${pruneAge(c.age_s)}, nothing in use in it, no checkout inside` }),
+      (k, es) => ({ what: `${es.length} ${words(es[0].kind)}`, where: es[0].parent, parent: es[0].parent, why: `${es.length} ${words(es[0].kind)} untouched ${PRUNE_SCRATCH_DAYS} days or more, nothing in use in them, no checkout inside` })),
+    ...pruneGrouped(pruneRule('scratch-checkout'), checkouts, () => root,
+      (c) => ({ what: `scratch ${path.relative(root, c.where)}`, where: c.where, bytes: c.bytes, age_s: c.age_s, why: `untouched ${pruneAge(c.age_s)}, but a git checkout or worktree is inside: git worktree remove it from its repo once its work is pushed` }),
+      (k, es) => ({ what: `${es.length} scratch folders`, where: root, why: `each untouched ${PRUNE_SCRATCH_DAYS} days or more with a git checkout or worktree inside: git worktree remove each once its work is pushed; ${pruneBiggest(es, root)}` })),
+  ];
+  return x.memo.deep;
+}
+// the temp folder's entries, read once: [{ where, parent, name, st, age_s }]
+function pruneTempScan(x) {
+  if (x.memo?.tempScan) return x.memo.tempScan;
+  const uid = typeof process.getuid === 'function' ? process.getuid() : -1;
+  const home = realPath(os.homedir());
+  const out = [];
+  for (const t of pruneTemps()) for (const name of pruneLs(t).sort().slice(0, PRUNE_TEMP_MAX)) {
+    const p = path.join(t, name);
+    const st = fs.lstatSync(p, { throwIfNoEntry: false });
+    if (!st || st.uid !== uid || st.isSocket() || st.isFIFO() || st.isSymbolicLink() || (!st.isDirectory() && !st.isFile())) continue;
+    const rp = realPath(p);
+    if (within(rp, home) || x.roots.some((r) => within(rp, realPath(r)) || within(realPath(r), rp))) continue;
+    out.push({ where: p, parent: t, name, st, made_s: Math.round((x.now - st.mtimeMs) / 1000) });
+  }
+  (x.memo ??= {}).tempScan = out;
+  return out;
+}
+// a temp entry that may go: untouched long enough, nothing in use in it, no checkout or socket inside
+function pruneTempMay(x, e, days) {
+  if (e.made_s < days * 86400) return false;
+  e.age_s ??= pruneAgeOf(x, e.where, 2);
+  if (e.age_s < days * 86400 || busyIn(x.busy, [e.where, realPath(e.where)]) || pruneLive(x, e.where)) return false;
+  if (!e.st.isDirectory()) return true;
+  try { return !fs.readdirSync(e.where).some((m) => { if (m === '.git') return true; const s = fs.lstatSync(path.join(e.where, m)); return s.isSocket() || s.isFIFO(); }); } catch { return false; }
+}
+function pruneTempGroupFindings(x, id) {
+  const pick = id === 'temp-ephemeral' ? (e) => PRUNE_TEMP_EPHEMERAL.test(e.name) && pruneTempMay(x, e, 1)
+    : id === 'browser-profile-stale' ? (e) => PRUNE_BROWSER_PROFILE.test(e.name) && pruneTempMay(x, e, 1)
+      : (e) => !PRUNE_TEMP_KEEP.test(e.name) && !PRUNE_TEMP_EPHEMERAL.test(e.name) && !PRUNE_BROWSER_PROFILE.test(e.name) && pruneTempMay(x, e, PRUNE_TEMP_DAYS);
+  const es = pruneTempScan(x).filter(pick);
+  if (id === 'browser-profile-stale') {
+    const ch = path.join(os.homedir(), '.cache', 'chromium-headless');
+    for (const n of pruneLs(ch).filter((m) => /^scoped_dir\w{1,20}$/.test(m))) {
+      const p = path.join(ch, n);
+      const st = fs.lstatSync(p, { throwIfNoEntry: false });
+      if (st?.isDirectory() && !st.isSymbolicLink()) { const e = { where: p, parent: ch, name: n, st, made_s: Math.round((x.now - st.mtimeMs) / 1000) }; if (pruneTempMay(x, e, 1)) es.push(e); }
+    }
+  }
+  const sizes = x.du(es.map((e) => e.where));
+  for (const e of es) e.bytes = sizes.get(e.where) ?? (e.st.isFile() ? e.st.size : null);
+  const rule = pruneRule(id);
+  const kind = id === 'temp-ephemeral' ? 'a folder yarn made for one run' : id === 'browser-profile-stale' ? 'a browser profile no browser runs from' : 'no process in it, no checkout inside';
+  return pruneGrouped(rule, es, (e) => `${e.parent}\t${pruneTempPattern(e.name)}`,
+    (e) => ({ what: `temp ${e.name}`, where: e.where, parent: e.parent, bytes: e.bytes, age_s: e.age_s, why: `untouched ${pruneAge(e.age_s)}, ${kind}` }),
+    (k, g) => ({ what: `${g.length} temp entries ${k.split('\t')[1]}`, where: path.join(...k.split('\t')), parent: g[0].parent, why: `${g.length} entries named ${k.split('\t')[1]}, each untouched ${id === 'temp-stale' ? PRUNE_TEMP_DAYS : 1} day(s) or more, ${kind}` }));
+}
+// temp caches the box keeps, grown past 1 GB; byte-identical big files copied across temp entries; a pattern made fast
+function pruneTempMoreFindings(x, id) {
+  const found = [];
+  if (id === 'temp-cache') {
+    const es = pruneTempScan(x).filter((e) => PRUNE_TEMP_CACHES.test(e.name));
+    const sizes = x.du(es.map((e) => e.where));
+    for (const e of es) if ((sizes.get(e.where) ?? 0) >= pruneK('CACHE_MIN', PRUNE_CACHE_MIN)) found.push(pruneFinding(pruneRule('temp-cache'), { what: `cache ${e.name}`, where: e.where, bytes: sizes.get(e.where), age_s: null, why: 'a cache nothing caps: its entries older than 7 days can go when no test runs (or cap it at 1 GB, oldest first); jest_rs by whole haste-map-*/jest-transform-cache-* folders, tsx-<uid> by file' }));
+  } else if (id === 'temp-inodes') {
+    for (const e of pruneTempScan(x)) {
+      if (!e.st.isDirectory()) continue;
+      for (const d of [e.where, ...pruneDirs(e.where)]) {
+        let n = 0;
+        try { const h = fs.opendirSync(d); while (h.readSync()) n++; h.closeSync(); } catch { continue; }
+        if (n >= pruneK('INODES_MIN', 100000)) { found.push(pruneFinding(pruneRule('temp-inodes'), { what: `${n} entries in one folder`, where: d, age_s: null, entries: n, why: `${n} files in one flat folder: every walk of temp (du, a sweep, a watcher) pays for them; evict the ones untouched for 3 days` })); break; }
+      }
+    }
+  } else if (id === 'temp-dupe') {
+    const by = new Map();
+    for (const e of pruneTempScan(x)) {
+      const look = (q, d) => { for (const n of pruneLs(q)) { const p = path.join(q, n); const st = fs.lstatSync(p, { throwIfNoEntry: false }); if (!st) continue; if (st.isFile() && st.size >= pruneK('DUPE_MIN', 100 * 1024 ** 2)) { const k = `${n}\t${st.size}`; by.set(k, [...(by.get(k) ?? []), p]); } else if (st.isDirectory() && !st.isSymbolicLink() && d > 0) look(p, d - 1); } };
+      if (e.st.isDirectory()) look(e.where, 2);
+    }
+    for (const [k, ps] of by) if (ps.length >= 2) { const [n, size] = k.split('\t'); found.push(pruneFinding(pruneRule('temp-dupe'), { what: `${ps.length} copies of ${n}`, where: ps[0], bytes: Number(size) * (ps.length - 1), age_s: null, copies: ps, why: `the same ${pruneGb(Number(size))} file in ${ps.length} temp entries (${ps.slice(0, 3).map((p) => path.relative(pruneTemps().find((t) => within(t, p)) ?? '/', p).split(path.sep)[0]).join(', ')}…): whatever downloads it, again each run` })); }
+  } else {
+    const by = new Map();
+    for (const e of pruneTempScan(x)) if (e.made_s < 3600) { const k = `${e.parent}\t${pruneTempPattern(e.name)}`; by.set(k, (by.get(k) ?? 0) + 1); }
+    for (const [k, n] of by) if (n >= pruneK('LEAK_MIN', 50) && !PRUNE_TEMP_KEEP.test(k.split('\t')[1])) found.push(pruneFinding(pruneRule('temp-leak'), { what: `${n} temp entries ${k.split('\t')[1]}`, where: path.join(...k.split('\t')), age_s: null, why: `${n} made in the last hour and left: a test or tool that leaks one a run (fix it to clean up on success)` }));
+  }
+  return found;
+}
+// caches in the home folder whose entries are regenerable and old: gh's run logs, npx installs
+function pruneHomeCacheFindings(x, id) {
+  const [dir, re, days, depth, why] = id === 'cache-gh-logs' ? [path.join(os.homedir(), '.cache', 'gh'), /^run-log-.*\.zip$/, 3, 0, 'a gh run log zip gh never evicts']
+    : [path.join(os.homedir(), '.npm', '_npx'), /^[0-9a-f]{16}$/, 14, 2, 'an npx install nothing runs from'];
+  const es = [];
+  for (const n of pruneLs(dir).filter((m) => re.test(m))) {
+    const p = path.join(dir, n);
+    const st = fs.lstatSync(p, { throwIfNoEntry: false });
+    if (!st || st.isSymbolicLink() || (!st.isFile() && !st.isDirectory())) continue;
+    const age = pruneAgeOf(x, p, depth);
+    if (age < days * 86400 || pruneLive(x, p)) continue;
+    es.push({ where: p, parent: dir, age_s: age, bytes: st.isFile() ? st.size : null });
+  }
+  const sizes = x.du(es.filter((e) => e.bytes === null).map((e) => e.where));
+  for (const e of es) if (e.bytes === null) e.bytes = sizes.get(e.where) ?? null;
+  return pruneGrouped(pruneRule(id), es, () => dir,
+    (e) => ({ what: `${id === 'cache-gh-logs' ? 'gh log' : 'npx'} ${path.basename(e.where)}`, where: e.where, parent: dir, bytes: e.bytes, age_s: e.age_s, why: `${why}, untouched ${pruneAge(e.age_s)}` }),
+    (k, g) => ({ what: `${g.length} ${id === 'cache-gh-logs' ? 'gh run log zips' : 'npx installs'}`, where: dir, parent: dir, why: `${g.length} of them, each ${why}, untouched ${days} days or more` }));
+}
+// tool folders agents made in ~/.cache (not a tool's own cache), and backups, a week old: the owner's to judge
+function pruneHomeLeftFindings(x, id) {
+  const [dir, re, words] = id === 'cache-agent-tools' ? [path.join(os.homedir(), '.cache'), /^([a-z]+-\d+([-\w]*)?|[\w-]+-tools)$/, 'a tool folder an agent made for one ticket'] : [path.join(os.homedir(), 'backups'), /./, 'a backup'];
+  const es = pruneLs(dir).filter((n) => re.test(n)).map((n) => ({ where: path.join(dir, n), parent: dir })).filter((e) => { const st = fs.lstatSync(e.where, { throwIfNoEntry: false }); if (!st || st.isSymbolicLink()) return false; e.age_s = pruneAgeOf(x, e.where, 1); return e.age_s >= 7 * 86400 && !pruneLive(x, e.where); });
+  const sizes = x.du(es.map((e) => e.where));
+  for (const e of es) e.bytes = sizes.get(e.where) ?? null;
+  return es.filter((e) => id === 'cache-agent-tools' || (e.bytes ?? 0) >= pruneK('BACKUP_MIN', 100 * 1024 ** 2)).map((e) => pruneFinding(pruneRule(id), { what: `${id === 'backup-old' ? 'backup' : 'tool folder'} ${path.basename(e.where)}`, where: e.where, bytes: e.bytes, age_s: e.age_s, why: `${words}, untouched ${pruneAge(e.age_s)}: the owner's call` }));
+}
+// installed toolchains nothing pins or runs (mise's installs, playwright's browser revisions)
+function pruneToolchainFindings(x) {
+  const found = [];
+  const dirs = x.roots.flatMap((r) => [r, ...pruneDirs(path.join(r, '.worktrees'))]);
+  const pins = new Set();
+  const pinFiles = ['.tool-versions', 'mise.toml', '.mise.toml', '.nvmrc', '.node-version', '.ruby-version', '.python-version'];
+  for (const d of [...dirs, os.homedir()]) for (const f of pinFiles) for (const v of (readText(path.join(d, f)) ?? '').match(/\d+(\.\d+)*/g) ?? []) pins.add(v);
+  for (const v of (readText(path.join(os.homedir(), '.config', 'mise', 'config.toml')) ?? '').match(/\d+(\.\d+)*/g) ?? []) pins.add(v);
+  const installs = path.join(os.homedir(), '.local', 'share', 'mise', 'installs');
+  for (const tool of pruneDirs(installs)) {
+    const vs = pruneDirs(tool).filter((v) => /^\d/.test(path.basename(v)));
+    const unused = vs.filter((v) => { const n = path.basename(v); return ![...pins].some((p) => n === p || n.startsWith(`${p}.`)) && !pruneLive(x, v); });
+    const sizes = x.du(unused);
+    for (const v of unused) found.push(pruneFinding(pruneRule('toolchain-unused'), { what: `${path.basename(tool)} ${path.basename(v)}`, where: v, bytes: sizes.get(v) ?? null, age_s: null, why: `no repo or worktree here pins it (${pinFiles.join(', ')}), no global config names it and nothing runs from it: mise uninstall ${path.basename(tool)}@${path.basename(v)}` }));
+  }
+  const pw = path.join(os.homedir(), '.cache', 'ms-playwright');
+  const revs = new Set();
+  const readBrowsers = (d) => { try { for (const b of JSON.parse(fs.readFileSync(path.join(d, 'node_modules', 'playwright-core', 'browsers.json'), 'utf8')).browsers ?? []) if (b?.revision) revs.add(String(b.revision)); } catch {} };
+  for (const d of dirs) { readBrowsers(d); for (const e of pruneDirs(d)) readBrowsers(e); }
+  for (const l of pruneLs(path.join(pw, '.links'))) { const to = (readText(path.join(pw, '.links', l)) ?? '').trim(); if (to && fs.existsSync(to)) readBrowsers(path.dirname(path.dirname(to))); }
+  const browsers = pruneDirs(pw).filter((d) => /-\d+$/.test(path.basename(d)));
+  const unused = browsers.filter((d) => !revs.has(path.basename(d).replace(/^.*-/, '')) && !pruneLive(x, d));
+  if (browsers.length) {
+    const sizes = x.du(unused);
+    for (const d of unused) found.push(pruneFinding(pruneRule('toolchain-unused'), { what: `playwright ${path.basename(d)}`, where: d, bytes: sizes.get(d) ?? null, age_s: null, why: 'no playwright-core in a repo or worktree here asks for this revision, and no browser runs from it' }));
+  }
+  return found;
+}
+// ~/.devteam leftovers of test hubs: a registry or status file of a test port nothing listens on, a day old
+function pruneDevteamLitterFindings(x) {
+  const dir = path.join(os.homedir(), '.devteam');
+  const { listen } = pruneTcp();
+  const ports = new Set([...listen.values()].map((l) => l.port));
+  const es = [];
+  for (const n of pruneLs(dir)) {
+    const m = /^(repos|status-last)-(\d+)$/.exec(n);
+    if (!m || Number(m[2]) < 20000 || Number(m[2]) === HUB_PORT || ports.has(Number(m[2]))) continue;
+    const p = path.join(dir, n);
+    const st = fs.lstatSync(p, { throwIfNoEntry: false });
+    if (!st || st.isSymbolicLink()) continue;
+    const age = pruneAgeOf(x, p, 1);
+    if (age < 86400) continue;
+    es.push({ where: p, parent: dir, age_s: age, bytes: null });
+  }
+  return pruneGrouped(pruneRule('devteam-litter'), es, () => dir,
+    (e) => ({ what: path.basename(e.where), where: e.where, parent: dir, age_s: e.age_s, why: `a test hub's ${path.basename(e.where).split('-')[0]} for port ${path.basename(e.where).replace(/^\D+/, '')}, which nothing listens on, untouched ${pruneAge(e.age_s)}` }),
+    (k, g) => ({ what: `${g.length} test-port leftovers`, where: dir, parent: dir, why: `${g.length} registries or status files of test hub ports nothing listens on, each a day old or more: a test that wrote to the real ~/.devteam` }));
+}
+// f: logs, git, worktrees beyond the ticket classes
+// big or fast-growing logs: the box's, postgres's, the kit's, Rails' in each worktree
+function pruneLogBigFindings(x) {
+  const home = os.homedir();
+  const files = [];
+  const logsIn = (d, re = /\.log$/) => { for (const n of pruneLs(d)) if (re.test(n)) files.push(path.join(d, n)); };
+  logsIn(path.join(home, '.box'));
+  logsIn(path.join(home, '.devteam'));
+  for (const d of pruneDirs(path.join(home, '.pg'))) { logsIn(d); logsIn(path.join(d, 'log')); }
+  for (const r of x.roots) {
+    const run = path.join(r, 'docs', 'devteam', 'run');
+    logsIn(run); for (const d of pruneDirs(run)) logsIn(d);
+    logsIn(path.join(r, 'log'));
+    for (const w of pruneDirs(path.join(r, '.worktrees'))) { logsIn(path.join(w, 'log')); for (const d of pruneDirs(w)) logsIn(path.join(d, 'log')); }
+  }
+  const found = [];
+  for (const f of [...new Set(files)]) {
+    const st = fs.lstatSync(f, { throwIfNoEntry: false });
+    if (!st?.isFile()) continue;
+    if (st.size >= 10 * 1024 ** 2) x.track.logs[f] = { size: st.size, at: nowIso() };
+    const was = x.prev.logs?.[f];
+    const hours = was && Number.isFinite(Date.parse(was.at)) ? (x.now - Date.parse(was.at)) / 3600000 : 0;
+    const rate = hours >= 1 ? (st.size - was.size) / hours : null;
+    const big = st.size >= pruneK('LOG_MIN', 100 * 1024 ** 2), fast = rate !== null && rate >= pruneK('LOG_GROW_MIN', 10 * 1024 ** 2);
+    if (!big && !fast) continue;
+    const pl = x.placeOf(f);
+    found.push(pruneFinding(pruneRule('log-runaway'), { what: `log ${path.basename(f)}`, where: f, bytes: st.size, age_s: Math.round((x.now - st.mtimeMs) / 1000), project: pl?.project, root: pl?.root, why: `${pruneGb(st.size)}${fast ? `, growing ${(rate / 1024 ** 2).toFixed(rate < 1024 ** 2 ? 3 : 0)} MB an hour` : ''}: truncate it (: > file) or rotate it once nothing writes it; never rm a log a process holds (the space stays held)`, supervisor: x.supervisorOf(pl) }));
+  }
+  return found;
+}
+// git's own answers for each root, read once: its worktrees, its common folder, its object counts
+function pruneGit(x, root) {
+  ((x.memo ??= {}).git ??= new Map());
+  if (!x.memo.git.has(root)) {
+    const g = (args) => { const r = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'] }); return r.status === 0 ? r.stdout : null; };
+    const list = [];
+    let cur = null;
+    for (const l of (g(['worktree', 'list', '--porcelain']) ?? '').split('\n')) {
+      if (l.startsWith('worktree ')) { cur = { path: l.slice(9) }; list.push(cur); } else if (cur && l.startsWith('branch ')) cur.branch = l.slice(7).replace(/^refs\/heads\//, ''); else if (cur && l === 'detached') cur.detached = true; else if (cur && l.startsWith('prunable')) cur.prunable = true; else if (cur && l.startsWith('locked')) cur.locked = true;
+    }
+    const common = (g(['rev-parse', '--path-format=absolute', '--git-common-dir']) ?? '').trim() || null;
+    const counts = Object.fromEntries((g(['count-objects', '-v']) ?? '').split('\n').map((l) => l.split(': ')).filter((p) => p.length === 2).map(([k, v]) => [k, Number(v)]));
+    x.memo.git.set(root, { list, common, counts });
+  }
+  return x.memo.git.get(root);
+}
+function pruneGitFindings(x, id) {
+  const found = [];
+  for (const root of x.roots) {
+    const G = pruneGit(x, root);
+    const project = path.basename(root), supervisor = `${project}'s supervisor`;
+    if (id === 'worktree-elsewhere') {
+      for (const w of G.list.slice(1)) {
+        if (path.dirname(w.path) === path.join(root, '.worktrees') || path.dirname(w.path) === path.join(realPath(root), '.worktrees')) continue;
+        const there = fs.existsSync(w.path);
+        found.push(pruneFinding(pruneRule('worktree-elsewhere'), { what: `worktree ${path.basename(w.path)} (${w.branch ?? 'detached'})`, where: w.path, project, root, age_s: there ? pruneAgeOf(x, w.path, 1) : null, why: there ? `a worktree of ${project} outside .worktrees/ (a review, a run/ copy or a scratchpad), so no kit path removes it: git worktree remove it once its work is pushed` : 'git still lists it but its folder is gone: git worktree prune', supervisor }));
+      }
+    } else if (id === 'git-bloat') {
+      const loose = (G.counts.size ?? 0) * 1024, packs = G.counts.packs ?? 0;
+      if (loose >= pruneK('GIT_LOOSE_MIN', 200 * 1024 ** 2) || packs > 30) found.push(pruneFinding(pruneRule('git-bloat'), { what: `${project}'s objects`, where: G.common ?? root, bytes: loose + (G.counts['size-pack'] ?? 0) * 1024, age_s: null, project, root, why: `${pruneGb(loose)} of loose objects and ${packs} packs: git gc --auto when no git runs here`, supervisor }));
+    } else if (id === 'git-lock-stale' && G.common) {
+      const locks = ['index.lock', 'HEAD.lock', 'shallow.lock', 'packed-refs.lock', 'config.lock', 'gc.pid'].map((n) => path.join(G.common, n));
+      for (const w of pruneDirs(path.join(G.common, 'worktrees'))) for (const n of ['index.lock', 'HEAD.lock']) locks.push(path.join(w, n));
+      const gitRuns = [...(x.all?.values() ?? [])].some((p) => p.comm === 'git' && p.cwd && (within(root, p.cwd) || within(realPath(root), p.cwd)));
+      for (const l of locks) { const st = fs.lstatSync(l, { throwIfNoEntry: false }); if (st?.isFile() && x.now - st.mtimeMs > 3600000 && !gitRuns) found.push(pruneFinding(pruneRule('git-lock-stale'), { what: `git lock ${path.basename(l)}`, where: l, age_s: Math.round((x.now - st.mtimeMs) / 1000), project, root, why: 'over an hour old with no git running here: every git command in it fails until it goes', supervisor })); }
+    } else if (id === 'core-dump') {
+      for (const d of [root, ...pruneDirs(path.join(root, '.worktrees'))]) for (const n of pruneLs(d).filter((m) => /^core(\.\d+)?$/.test(m))) { const st = fs.lstatSync(path.join(d, n), { throwIfNoEntry: false }); if (st?.isFile()) found.push(pruneFinding(pruneRule('core-dump'), { what: `core dump ${n}`, where: path.join(d, n), bytes: st.size, age_s: Math.round((x.now - st.mtimeMs) / 1000), project, root, why: 'a crashed process\'s memory, written to disk', supervisor })); }
+    } else if (id === 'pidfile-stale') {
+      const stale = [];
+      const walk = (d, depth) => { for (const n of pruneLs(d)) { const p = path.join(d, n); const st = fs.lstatSync(p, { throwIfNoEntry: false }); if (!st) continue; if (st.isFile() && n.endsWith('.pid')) { const pid = Number((readText(p) ?? '').trim()); if (Number.isSafeInteger(pid) && pid > 0 && !fs.existsSync(`/proc/${pid}`)) stale.push(p); } else if (st.isDirectory() && !st.isSymbolicLink() && depth > 0 && n !== 'node_modules' && n !== '.git') walk(p, depth - 1); } };
+      walk(path.join(root, 'docs', 'devteam', 'run'), 3);
+      if (stale.length) found.push(pruneFinding(pruneRule('pidfile-stale'), { what: `${stale.length} pid file(s)`, where: path.join(root, 'docs', 'devteam', 'run'), age_s: null, project, root, files: stale.slice(0, 50), why: `pid files whose process is gone (${stale.slice(0, 3).map((p) => path.relative(root, p)).join(', ')}${stale.length > 3 ? ', …' : ''}): whatever reads them thinks it still runs`, supervisor }));
+    } else if (id === 'binary-foreign') {
+      const musl = pruneLs('/lib').some((n) => n.startsWith('ld-musl'));
+      const other = musl ? 'gnu' : 'musl';
+      const hits = [];
+      for (const w of [root, ...pruneDirs(path.join(root, '.worktrees'))]) for (const d of [w, ...pruneDirs(w)]) for (const sc of pruneLs(path.join(d, 'node_modules')).filter((n) => n.startsWith('@'))) for (const n of pruneLs(path.join(d, 'node_modules', sc))) if (new RegExp(`-linux-(x64|arm64)-${other}$`).test(n)) hits.push(path.join(d, 'node_modules', sc, n));
+      if (hits.length) { const sizes = x.du(hits); found.push(pruneFinding(pruneRule('binary-foreign'), { what: `${hits.length} ${other} native packages`, where: path.join(root, '.worktrees'), bytes: hits.reduce((n, h) => n + (sizes.get(h) ?? 0), 0) || null, ...pruneUnsized(hits, sizes), age_s: null, project, root, files: hits.slice(0, 50), why: `native binaries for ${other} libc on a ${musl ? 'musl' : 'glibc'} machine, one copy a worktree: never loaded (a kit fix: install with --omit=optional or share one store)`, supervisor })); }
+    }
+  }
+  return found;
+}
+// worktrees nobody has touched in 3 days whose ticket is not finished (or that no ticket names), and the build output idle worktrees hold
+function pruneWorktreeIdleFindings(x) {
+  if (x.memo?.idle) return x.memo.idle;
+  const found = [];
+  for (const root of x.roots) {
+    pruneWorktrees(x, root);
+    const tk = x.memo.tk?.get(root);
+    if (!tk?.read) continue;
+    for (const name of tk.names) {
+      const t = tk.tickets.get(name);
+      if (pruneFinished(t) || name === RESPONDER_NAME) continue;
+      const wt = path.join(root, '.worktrees', name);
+      const st = fs.lstatSync(wt, { throwIfNoEntry: false });
+      if (!st?.isDirectory() || st.isSymbolicLink() || pruneLive(x, wt)) continue;
+      const age = pruneAgeOf(x, wt, 2);
+      if (age < pruneK('WT_IDLE_S', 3 * 86400)) continue;
+      found.push(pruneFinding(pruneRule('worktree-idle'), { what: `worktree ${name}`, where: wt, project: path.basename(root), root, age_s: age, why: `nobody in it and nothing touched for ${pruneAge(age)}; ${t ? `ticket ${name} is ${t.stage ?? t.phase ?? 'open'}` : 'no ticket of that name'}: resume, park or remove it`, supervisor: `${path.basename(root)}'s supervisor` }));
+    }
+  }
+  const sizes = x.du(found.map((f) => f.where));
+  for (const f of found) f.bytes = sizes.get(f.where) ?? null;
+  (x.memo ??= {}).idle = found;
+  return found;
+}
+function pruneBuildIdleFindings(x) {
+  const idle = [...pruneWorktreeIdleFindings(x), ...x.roots.flatMap((r) => pruneWorktrees(x, r).filter((w) => w.isWorktree && pruneFinished(w.ticket) && (w.dirty !== '' || w.unpushed !== 0 || w.locked)).map((w) => ({ where: w.wt, root: r })))];
+  const found = [];
+  for (const w of idle) {
+    if (pruneLive(x, w.where)) continue;
+    const builds = [w.where, ...pruneDirs(w.where).filter((d) => !PRUNE_BUILD_DIRS.has(path.basename(d)) && !path.basename(d).startsWith('.'))].flatMap((d) => pruneDirs(d).filter((b) => PRUNE_BUILD_DIRS.has(path.basename(b))));
+    if (!builds.length) continue;
+    const sizes = x.du(builds);
+    const bytes = builds.reduce((n, b) => n + (sizes.get(b) ?? 0), 0);
+    found.push(pruneFinding(pruneRule('build-idle'), { what: `${builds.length} build folder(s) in ${path.basename(w.where)}`, where: w.where, bytes: bytes || null, ...pruneUnsized(builds, sizes), age_s: w.age_s ?? null, project: path.basename(w.root), root: w.root, files: builds.map((b) => path.relative(w.where, b)), why: `an idle worktree that must stay (its work is unfinished or unpushed) still holds ${builds.map((b) => path.relative(w.where, b)).join(', ')}: they rebuild from the lockfile, so they can go while it waits`, supervisor: `${path.basename(w.root)}'s supervisor` }));
+  }
+  return found;
+}
+// review and scratch clones in a root's run/ folder (git-ignored, never removed when the review ends)
+function pruneRunScratchFindings(x) {
+  const found = [];
+  for (const root of x.roots) {
+    const run = path.join(root, 'docs', 'devteam', 'run');
+    const G = pruneGit(x, root);
+    const nums = pruneLiveNumbers(x);
+    const kids = [...pruneLs(run).filter((n) => /^(scratch|rv|rp-|fr-|release-prep-|art\d|review)/i.test(n)).map((n) => ({ where: path.join(run, n), parent: run, name: n })), ...pruneLs(path.join(run, 'reviews')).map((n) => ({ where: path.join(run, 'reviews', n), parent: path.join(run, 'reviews'), name: `reviews/${n}` }))];
+    const es = kids.filter((e) => {
+      const st = fs.lstatSync(e.where, { throwIfNoEntry: false });
+      if (!st?.isDirectory() || st.isSymbolicLink()) return false;
+      if ((e.name.match(/\d+/g) ?? []).some((n) => nums.has(n) && n.length >= 2)) return false;
+      if (pruneLs(e.where).some((n) => /^(\.keep|KEEP)$/.test(n)) || G.list.some((w) => within(e.where, w.path))) return false;
+      e.age_s = pruneAgeOf(x, e.where, 3);
+      return e.age_s >= 3 * 86400 && !pruneLive(x, e.where);
+    });
+    const sizes = x.du(es.map((e) => e.where));
+    for (const e of es) e.bytes = sizes.get(e.where) ?? null;
+    found.push(...pruneGrouped(pruneRule('run-scratch'), es, () => run,
+      (e) => ({ what: `run/${e.name}`, where: e.where, bytes: e.bytes, age_s: e.age_s, project: path.basename(root), root, why: `a review or scratch copy untouched ${pruneAge(e.age_s)}, nothing in use in it, no live ticket in its name, no worktree inside`, supervisor: `${path.basename(root)}'s supervisor` }),
+      (k, g) => ({ what: `${g.length} run/ folders`, where: run, project: path.basename(root), root, why: `review or scratch copies, each untouched 3 days or more, nothing in use in them, no live ticket in their names: remove them when no review needs them; ${pruneBiggest(g, run)}`, supervisor: `${path.basename(root)}'s supervisor` })));
+  }
+  return found;
+}
+// postgres: per-ticket test databases nothing connects to, and sessions idle inside a transaction
+function prunePg(x) {
+  if (x.memo?.pg) return x.memo.pg;
+  const out = [];
+  const masters = [...(x.procs?.values() ?? [])].filter((p) => p.comm === 'postgres' && x.all.get(p.ppid)?.comm !== 'postgres');
+  for (const m of masters) {
+    const i = m.args.indexOf('-p');
+    const port = i >= 0 && /^\d+$/.test(m.args[i + 1] ?? '') ? m.args[i + 1] : '5432';
+    const q = (sql) => { const r = spawnSync('psql', ['-X', '-A', '-t', '-F', '\t', '-h', 'localhost', '-p', port, '-d', 'postgres', '-c', sql], { encoding: 'utf8', timeout: 60000, env: { ...process.env, PGCONNECT_TIMEOUT: '5' }, stdio: ['ignore', 'pipe', 'pipe'] }); return r.status === 0 ? r.stdout.split('\n').filter(Boolean).map((l) => l.split('\t')) : null; };
+    const dbs = q("select d.datname, pg_database_size(d.datname), (select count(*) from pg_stat_activity a where a.datname = d.datname), coalesce(extract(epoch from now() - (pg_stat_file('base/' || d.oid || '/PG_VERSION')).modification)::bigint, -1) from pg_database d where not d.datistemplate")
+      ?? q('select d.datname, pg_database_size(d.datname), (select count(*) from pg_stat_activity a where a.datname = d.datname), -1 from pg_database d where not d.datistemplate');
+    const idle = q("select pid, datname, extract(epoch from now() - state_change)::bigint, coalesce(application_name, '') from pg_stat_activity where state = 'idle in transaction' and now() - state_change > interval '10 minutes'");
+    out.push({ port, pid: m.pid, dbs: dbs ?? [], idle: idle ?? [] });
+  }
+  (x.memo ??= {}).pg = out;
+  return out;
+}
+function prunePgFindings(x, id) {
+  const found = [];
+  const nums = pruneLiveNumbers(x);
+  for (const c of prunePg(x)) {
+    if (id === 'db-idle-transaction') {
+      for (const [pid, db, idle, app] of c.idle) found.push(pruneFinding(pruneRule('db-idle-transaction'), { what: `postgres backend ${pid} on ${db}`, where: `localhost:${c.port}/${db}`, age_s: Number(idle) || null, why: `idle inside a transaction for ${pruneAge(Number(idle))}${app ? ` (${pruneShort(app)})` : ''}: a test or console holding locks and bloating the database; find its client` }));
+      continue;
+    }
+    const es = c.dbs.filter(([name, , conns, age]) => /_test(_|$)/.test(name) && Number(conns) === 0 && (Number(age) < 0 || Number(age) >= 48 * 3600)
+      && (name.match(/(?:^|_)(\d+)(?=_|$)/g) ?? []).length && !(name.match(/(?:^|_)(\d+)(?=_|$)/g) ?? []).some((n) => nums.has(n.replace(/^_/, ''))))
+      .map(([name, size, , age]) => ({ where: `localhost:${c.port}/${name}`, name, bytes: Number(size) || 0, age_s: Number(age) >= 0 ? Number(age) : null }));
+    found.push(...pruneGrouped(pruneRule('db-test-orphan'), es, (e) => `${c.port}\t${e.name.replace(/_\d.*$/, '_*')}`,
+      (e) => ({ what: `test database ${e.name}`, where: e.where, bytes: e.bytes, age_s: e.age_s, why: 'a per-ticket test database nothing connects to, whose ticket has no worktree here: DROP DATABASE (plain, never WITH (FORCE))' }),
+      (k, g) => ({ what: `${g.length} test databases ${k.split('\t')[1]}`, where: `localhost:${c.port}/${k.split('\t')[1]}`, why: `${g.length} per-ticket test databases nothing connects to, none of whose tickets has a worktree here: DROP DATABASE each (plain, never WITH (FORCE)); bin/rails db:test:prepare makes them again` })));
+  }
+  return found;
+}
+// the machine's own pressure: CPU and memory stalls, the box's CPU limit, disk space and inodes
+function pruneFacts(x) {
+  if (process.env.DEVTEAM_TEST) { try { return JSON.parse(process.env.DEVTEAM_PRUNE_FACTS ?? 'null'); } catch { return null; } }
+  const psi = (f) => Number(/some avg10=[\d.]+ avg60=([\d.]+)/.exec(readText(f) ?? '')?.[1] ?? NaN);
+  const cs = Object.fromEntries((readText('/sys/fs/cgroup/cpu.stat') ?? '').split('\n').map((l) => l.split(' ')).filter((p) => p.length === 2).map(([k, v]) => [k, Number(v)]));
+  let fsx = null;
+  try { const s = fs.statfsSync(os.homedir()); fsx = { free_bytes: s.bavail * s.bsize, total_bytes: s.blocks * s.bsize, inodes_used_share: s.files ? 1 - s.ffree / s.files : null }; } catch {}
+  return { cpu_some60: psi('/proc/pressure/cpu'), mem_some60: psi('/proc/pressure/memory'), throttled_share: cs.nr_periods ? cs.nr_throttled / cs.nr_periods : null, ...(fsx ?? {}) };
+}
+// under 25 GB or a tenth free: the low-disk line
+const pruneLowDisk = (f) => Number.isFinite(f?.free_bytes) && (f.free_bytes < 25e9 || (!!f.total_bytes && f.free_bytes < 0.1 * f.total_bytes));
+function pruneFactFindings(x, id) {
+  const f = ((x.memo ??= {}).facts ??= pruneFacts(x));
+  if (!f) return [];
+  if (id === 'box-pressure') {
+    const why = [Number.isFinite(f.cpu_some60) && f.cpu_some60 >= 50 && `tasks waited for CPU ${Math.round(f.cpu_some60)}% of the last minute`, Number.isFinite(f.throttled_share) && f.throttled_share >= 0.5 && `the box's CPU limit held it back in ${Math.round(100 * f.throttled_share)}% of periods`, Number.isFinite(f.mem_some60) && f.mem_some60 >= 10 && `tasks waited for memory ${Math.round(f.mem_some60)}% of the last minute`].filter(Boolean);
+    if (!why.length) return [];
+    const by = new Map();
+    for (const p of x.procs?.values() ?? []) { const pl = x.placeOf(p.cwd); const k = pl?.dir ?? pl?.root ?? p.comm; const g = by.get(k) ?? { cores: 0, n: 0 }; g.cores += p.cores; g.n++; by.set(k, g); }
+    const top = [...by].sort((a, b) => b[1].cores - a[1].cores).slice(0, 5).filter(([, g]) => g.cores > 0.05);
+    return [pruneFinding(pruneRule('box-pressure'), { what: 'the machine', where: '/proc/pressure', age_s: null, why: `${why.join('; ')}${top.length ? `; the most CPU now: ${top.map(([k, g]) => `${path.basename(k)} ${g.cores.toFixed(1)} cores (${g.n})`).join(', ')}` : ''}` })];
+  }
+  const why = [Number.isFinite(f.free_bytes) && pruneLowDisk(f) && `${pruneGb(f.free_bytes)} free`, Number.isFinite(f.inodes_used_share) && f.inodes_used_share >= 0.8 && `${Math.round(100 * f.inodes_used_share)}% of inodes used`,
+    Number.isFinite(f.free_bytes) && Number.isFinite(x.prev.disk_free) && x.prev.disk_free - f.free_bytes >= 10e9 && `free space fell ${pruneGb(x.prev.disk_free - f.free_bytes)} since the last prune (${x.prev.at?.slice(0, 16) ?? '?'}Z)`].filter(Boolean);
+  if (Number.isFinite(f.free_bytes)) x.track.disk_free = f.free_bytes;
+  return why.length ? [pruneFinding(pruneRule('disk-pressure'), { what: 'the home folder\'s disk', where: os.homedir(), age_s: null, why: `${why.join('; ')}: the SAFE lines above are what --apply sets aside, freed 48 hours later (a cache after an hour while the disk is low)` })] : [];
+}
+// Never acted on, whatever a rule says: anything under ~/operator (its worktrees, and the scratch of
+// every session run from it or a folder in it), and anything named for stacksbot, in any case and with
+// anything before or after it, or a repository of theirs under any name (pruneRepoKept). For a process: its folder, its program and every word of its command (a
+// server started from ~/operator on a file elsewhere, or the reverse).
+// Where home, the temp folders and ~/operator are really, read once a process: asked for every file. One
+// that moves meanwhile is no hole: pruneContain asks again whether an item's folder is where it says.
+const pruneReal = {};
+const pruneHome = () => (pruneReal.home ??= realPath(os.homedir()));
+const pruneTemps = () => (pruneReal.temps ??= tempDirs());
+const pruneOperatorDirs = () => (pruneReal.operator ??= (() => { const d = path.join(os.homedir(), 'operator'), dirs = [...new Set([d, realPath(d)])]; return [...new Set([...dirs, ...dirs.map(claudeScratchKey)].filter(Boolean))]; })());
+function pruneProtected(p) {
+  if (typeof p !== 'string') return false;
+  if (/stacksbot/i.test(p)) return true;
+  return pruneOperatorDirs().some((w) => {
+    for (let i = p.indexOf(w); i >= 0; i = p.indexOf(w, i + 1)) if (!/[A-Za-z0-9_.]/.test(p[i + w.length] ?? '')) return true;
+    return false;
+  });
+}
+// The repository whose top folder is dir (a clone, a linked worktree, a bare one) is the operator's or
+// stacksbot's whatever its folder is called: by where its git folder is, and by every url in its config.
+// One that can't be read counts as theirs.
+function pruneRepoKept(dir) {
+  try {
+    let g = path.join(dir, '.git');
+    const st = fs.lstatSync(g, { throwIfNoEntry: false });
+    if (!st) { if (!pruneGitIn(pruneLs(dir))) return false; g = dir; } else if (fs.statSync(g).isFile()) { const to = /^gitdir: (.+)$/m.exec(fs.readFileSync(g, 'utf8'))?.[1]; if (!to) return false; g = path.resolve(dir, to.trim()); }
+    if (pruneProtected(g) || pruneProtected(realPath(g))) return true;
+    const common = pruneProcRead(path.join(g, 'commondir'));
+    const c = common ? path.resolve(g, common.trim()) : g;
+    if (!fs.existsSync(path.join(c, 'config'))) return false;
+    return pruneProtected(c) || fs.readFileSync(path.join(c, 'config'), 'utf8').split('\n').some((l) => /^\s*(push)?url\s*=/i.test(l) && pruneProtected(l));
+  } catch { return true; }
+}
+// the same for anything inside one: the nearest repository at or above p (a file, or a path that isn't
+// there, has none of its own; a folder that can't be looked into counts as theirs)
+function pruneInKept(p) {
+  if (typeof p !== 'string' || !path.isAbsolute(p)) return false;
+  for (let d = p; ; d = path.dirname(d)) {
+    const has = ['.git', 'HEAD', 'objects', 'refs'].filter((n) => { try { fs.lstatSync(path.join(d, n)); return true; } catch (e) { if (['ENOENT', 'ENOTDIR', 'ENAMETOOLONG'].includes(e.code)) return false; return n === '.git'; } });
+    if (pruneGitIn(has)) return pruneRepoKept(d);
+    if (path.dirname(d) === d) return false;
+  }
+}
+function pruneProcProtected(x, pid) {
+  const p = x.all?.get(pid);
+  if (!p) return false;
+  return [p.cwd, p.exe, ...p.args].some((w) => pruneProtected(w) || pruneInKept(/^(?:--?[\w-]+=)?(\/[^\0]*)$/.exec(w ?? '')?.[1]));
+}
+// The only places a file act may touch, by class: the folder it is under and its whole path from there,
+// as the tool that made it names it. A path that is none of these is never SAFE, whatever a rule found.
+const PRUNE_UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const PRUNE_PLACES = {
+  'scratch-stale': [['temp', new RegExp(`^claude-\\d+/-[A-Za-z0-9-]+/${PRUNE_UUID}$`)]],
+  'temp-ephemeral': [['temp', PRUNE_TEMP_EPHEMERAL]],
+  'browser-profile-stale': [['temp', PRUNE_BROWSER_PROFILE], ['home', /^\.cache\/chromium-headless\/scoped_dir\w{1,20}$/]],
+  'cache-gh-logs': [['home', /^\.cache\/gh\/run-log-[\w.-]+\.zip$/]],
+  'cache-npx': [['home', /^\.npm\/_npx\/[0-9a-f]{16}$/]],
+  'devteam-litter': [['home', /^\.devteam\/(repos|status-last)-\d{5}$/]],
+  'log-rotated': [['home', /^\.devteam\/[\w-]+\.log\.\d{1,3}(\.gz)?$/]],
+  'cache-tool-old': [['temp', /^jest_rs\/[\w.-]+$/], ['temp', /^tsx-\d+\/[\w.-]+$/]],
+};
+// The containment check, the one the survey and the act both ask: where, taken from the real temp or home
+// folder down, is in its class's place (PRUNE_PLACES); every folder above it is a real folder of this
+// user's (no link anywhere) on the same device as that root (so never in a mount), and none is a checkout;
+// nothing in the path is the operator's or stacksbot's. { at, dev } its real path and device, or { path |
+// kept | git: why }.
+function pruneContain(where, cls) {
+  const uid = typeof process.getuid === 'function' ? process.getuid() : -1;
+  const bases = [['home', os.homedir(), pruneHome()], ...pruneTemps().map((t) => ['temp', t, t])];
+  for (const [kind, raw, root] of bases) for (const b of new Set([raw, root])) {
+    const rel = path.relative(b, where);
+    if (!within(b, where) || path.normalize(where) !== where || !(PRUNE_PLACES[cls] ?? []).some(([k, re]) => k === kind && re.test(rel))) continue;
+    const at = path.join(root, rel);
+    if (pruneProtected(where) || pruneProtected(at)) return { kept: at };
+    try {
+      const dev = fs.statSync(root).dev;
+      const parts = rel.split(path.sep);
+      for (let i = 0; i <= parts.length; i++) {
+        const q = path.join(root, ...parts.slice(0, i)), st = fs.lstatSync(q), last = i === parts.length;
+        if (i && (st.isSymbolicLink() || st.uid !== uid || !(st.isDirectory() || (last && st.isFile())))) return { path: `${q} is a link, another user's, or no plain folder` };
+        if (pruneDev(q, st) !== dev) return { path: `${q} is on another device` };
+        if (!last && pruneGitIn(['.git', 'HEAD', 'objects', 'refs'].filter((n) => fs.lstatSync(path.join(q, n), { throwIfNoEntry: false })))) return pruneRepoKept(q) ? { kept: q } : { git: q };
+      }
+      if (fs.realpathSync(path.dirname(at)) !== path.dirname(at)) return { path: `${path.dirname(at)} isn't where it says` };
+      return { at, dev };
+    } catch (e) { return { path: `its path can't be read (${e.code ?? e.message})` }; }
+  }
+  return { path: 'it is in no place this class may touch' };
+}
+// a session's scratch while an agent runs that session, or works in its folder (nothing else says so: an
+// agent's own folder is its project's, not its scratch)
+function pruneSessionLive(x, where, cls) {
+  if (!['scratch-stale', 'checkout-pushed'].includes(cls) || !x.scratchRoot) return false;
+  const rel = [x.scratchRoot, realPath(x.scratchRoot)].map((r) => (within(r, where) ? path.relative(r, where) : null)).find((q) => q !== null);
+  if (rel === undefined || rel === null) return false;
+  const [k, sess] = rel.split(path.sep);
+  if (!k?.startsWith('-')) return false;
+  if (x.liveKeys.has(k) || [...x.liveKeys.keys()].some((l) => l.startsWith(`${k}-`)) || (sess && x.sessions.has(sess))) return true;
+  // a session whose transcript was written in the last 3 days may still come back to it
+  const said = sess && fs.statSync(path.join(pruneProjectsDir(), k, `${sess}.jsonl`), { throwIfNoEntry: false })?.mtimeMs;
+  return cls === 'checkout-pushed' && !!said && Date.now() - said < PRUNE_SCRATCH_DAYS * 86400000;
+}
+// May this be set aside? Its place (pruneContain), that nothing uses it, and all that is in it
+// (pruneWalk): { ok, at, dev, stamp, bytes }, or the one thing against it, { path | kept | git | mount |
+// unread | live | fresh | restored }. Asked by the survey and again by the act, right before the move.
+function pruneJudge(where, cls, quietMs, x, now = Date.now()) {
+  const c = pruneContain(where, cls);
+  if (!c.at) return c;
+  if (!x.all || !x.busy) return { unread: 'this machine\'s processes can\'t be read, so what is in use isn\'t known' };
+  // (x.live holds every pane's and process's folder, x.busy, too)
+  if (pruneLive(x, where) || pruneSessionLive(x, where, cls)) return { live: true };
+  const w = pruneWalk(c.at, quietMs, now);
+  if (!w.stamp || w.fresh) return w;
+  // put back with --restore and not written to since: whoever did wants it there
+  if (pruneRestored(c.at, w.stamp)) return { restored: true };
+  return { ok: true, ...c, stamp: w.stamp, bytes: w.bytes };
+}
+const pruneAgainst = (j) => (j.git ? 'a git checkout is in it or around it' : j.kept ? 'it or something in it is the operator\'s or stacksbot\'s' : j.mount ? 'another device is mounted in it' : j.live ? 'in use' : j.fresh ? 'written to lately' : j.restored ? 'put back by hand, and not written to since' : `not judged: ${j.path ?? j.unread}`);
+// how long everything inside must have been quiet, by class (a finding's own quiet_s first)
+const PRUNE_QUIET_DAYS = { 'scratch-stale': PRUNE_SCRATCH_DAYS, 'temp-ephemeral': 1, 'browser-profile-stale': 1, 'cache-gh-logs': 3, 'cache-npx': 14, 'devteam-litter': 1, 'log-rotated': 1, 'cache-tool-old': 7 };
+const pruneQuietMs = (f) => (f.quiet_s ?? (PRUNE_QUIET_DAYS[f.class] ?? 7) * 86400) * 1000;
+const PRUNE_KEPT = ' (stacksbot and ~/operator are reported, never acted on)';
+// Every SAFE finding, vetted: a protected process is reported; each file or folder is judged
+// (pruneJudge), and one that may not go is reported, or dropped when it is only in use or written to lately.
+function pruneGuard(findings, x) {
+  const extra = [], dropped = new Set();
+  for (const [n, f] of findings.entries()) {
+    if (!f.safe) continue;
+    if (f.pid !== undefined || f.class === 'watchman-root') {
+      if (pruneProtected(f.where) || pruneProtected(f.root) || (f.pid !== undefined && [f.pid, ...pruneTree(x, f.pid).map((q) => q.pid)].some((q) => pruneProcProtected(x, q)))) findings[n] = pruneOnly(f, PRUNE_KEPT);
+      continue;
+    }
+    const was = f.items ?? [{ where: f.where, parent: f.parent }];
+    const keep = [], off = new Map(), unread = new Set(), gits = [];
+    let bytes = 0;
+    for (const i of was) {
+      const j = pruneJudge(i.where, f.class, pruneQuietMs(f), x, x.now);
+      if (j.ok) { keep.push(i); bytes += j.bytes; } else if (j.git) gits.push({ where: i.where, age_s: f.age_s, git: j.git });
+      else if (!j.live && !j.fresh && !j.restored) { const w = j.kept ? PRUNE_KEPT : `; ${pruneAgainst(j)}`; if (off.has(w)) off.get(w).push(i); else off.set(w, [i]); if (j.unread) unread.add(w); }
+    }
+    const count = (k) => f.what.replace(/^\d+/, String(k));
+    const held = 'whose commits or changes may be nowhere else: push or drop them, then remove';
+    extra.push(...pruneGrouped(pruneRule('scratch-checkout'), gits, () => '', (e) => ({ what: f.items ? `folder ${path.basename(e.where)}` : f.what, where: e.where, age_s: e.age_s, why: `otherwise ${f.class}, but it holds or is in a git checkout (${e.git}), ${held} it` }), (k, es) => ({ what: `${es.length} folders`, where: f.where, why: `otherwise ${f.class}, but each holds or is in a git checkout, ${held} them; ${pruneBiggest(es, f.where)}` })));
+    for (const [w, is] of off) extra.push({ ...pruneOnly(f.items ? { ...f, what: count(is.length), items: is, bytes: null } : f, w), ...(unread.has(w) ? { unmeasured: is.length } : {}) });
+    if (!keep.length) { dropped.add(f); continue; }
+    f.bytes = bytes; delete f.unsized;
+    if (keep.length === was.length) continue;
+    f.why += `; ${was.length - keep.length} more left out (reported, in use, written to lately, or put back by hand)`;
+    f.what = count(keep.length); f.items = keep;
+  }
+  return [...findings.filter((f) => !dropped.has(f)), ...extra];
+}
+// Is a project moving to another machine (fleet drain|park --move)? Read from its log's goal lines (the
+// live log this machine writes, and the one on main), not through its kit, which takes minutes on a big
+// project: a move holds for 6 hours at most (the kit's own bound), so only lines of the last 6 hours
+// count, each goal by its newest. An unreadable log reads as a move.
+function pruneMoving(roots, now = Date.now()) {
+  const since = now - UPKEEP_MOVE_STALE_HOURS * 3600000;
+  for (const root of roots) {
+    const last = new Map();
+    try {
+      for (const dir of [path.join(root, 'docs', 'devteam', 'run', 'log'), path.join(root, 'docs', 'devteam', 'project', 'log')]) {
+        if (!fs.existsSync(dir)) continue;
+        for (const n of fs.readdirSync(dir).filter((m) => m.endsWith('.jsonl'))) {
+          if (fs.statSync(path.join(dir, n)).mtimeMs < since) continue;
+          for (const l of fs.readFileSync(path.join(dir, n), 'utf8').split('\n')) {
+            if (!l.includes('"hold"')) continue;
+            let o;
+            try { o = JSON.parse(l); } catch { continue; }
+            if (o?.type !== 'goal' || !isObj(o.hold) || !(Date.parse(o.at) >= since)) continue;
+            if (!last.has(o.id) || last.get(o.id).at <= o.at) last.set(o.id, o);
+          }
+        }
+      }
+    } catch (e) { return `${path.basename(root)}'s log can't be read (${e.code ?? firstLine(e.message)})`; }
+    if ([...last.values()].some((o) => o.hold.move === true && !o.hold.undoes && o.hold.mode !== 'run')) return `${path.basename(root)} is being moved to another machine`;
+  }
+  return null;
+}
+// the operator's own scratch: *-tmp worktrees and .scratch folders in ~/operator/wt, a week untouched (reported only)
+function pruneOperatorScratchFindings(x) {
+  const wt = path.join(os.homedir(), 'operator', 'wt');
+  const es = [];
+  for (const d of pruneDirs(wt)) {
+    for (const c of [d, ...pruneDirs(d).filter((e) => path.basename(e) === '.scratch')]) {
+      if (c === d && !/-tmp$|^\.scratch$/.test(path.basename(d))) continue;
+      const age = pruneAgeOf(x, c, 2);
+      if (age >= 7 * 86400 && !pruneLive(x, c)) es.push({ where: c, age_s: age });
+    }
+  }
+  const sizes = x.du(es.map((e) => e.where));
+  return es.map((e) => pruneFinding(pruneRule('operator-scratch'), { what: `operator scratch ${path.relative(wt, e.where)}`, where: e.where, bytes: sizes.get(e.where) ?? null, age_s: e.age_s, why: `the operator's own scratch, untouched ${pruneAge(e.age_s)}: the operator's to remove` }));
+}
+// the paths a fresh look still finds (each item of a grouped finding is acted on only if it is among them)
+const pruneRecheckPaths = (fs2) => new Set(fs2.flatMap((g) => (g.items ? g.items.map((i) => i.where) : [g.where])));
+/* machine-prune end */
+/* machine-prune-run start */
+// ----- machine prune: the acts, the runs and Upkeep's duty -----
+// One line for a finding, as the report and the duty print it.
+const pruneLine = (f) => `${f.safe ? 'SAFE  ' : 'REPORT'} ${f.class.padEnd(20)} ${pruneShort(f.what)} at ${pruneShort(f.where)} (${pruneSize(f)}, ${pruneAge(f.age_s)}): ${pruneShort(f.why)} -> ${f.done ?? (f.safe ? `would ${f.action}` : f.action)}`;
+// the log of every act, turned over at 5 MB (one old one kept, prune-<port>.log.1, until log-rotated takes
+// it): false when it couldn't be written, and then nothing is done
+function pruneLogAct(line) {
+  try {
+    const f = pruneLogFile();
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    if ((fs.statSync(f, { throwIfNoEntry: false })?.size ?? 0) > pruneK('LOG_MAX', 5 * 1024 ** 2)) fs.renameSync(f, `${f}.1`);
+    fs.appendFileSync(f, `${nowIso()} ${line.replace(/[\r\n]/g, ' ')}\n`);
+    return true;
+  } catch { return false; }
+}
+const PRUNE_NO_LOG = 'skipped: the log can\'t be written, so nothing is done';
+// may this run signal pid? Under DEVTEAM_TEST only a pid the test named (DEVTEAM_PRUNE_SIGNAL_PIDS).
+const pruneMaySignal = (pid) => !process.env.DEVTEAM_TEST || String(process.env.DEVTEAM_PRUNE_SIGNAL_PIDS ?? '').split(',').map(Number).includes(pid);
+function pruneStop(f) {
+  if (!pruneMaySignal(f.pid)) return 'not stopped: a test run signals only the pids it names';
+  const same = () => procStat(pruneProcRead(`/proc/${f.pid}/stat`) ?? '')?.start === f.start;
+  if (!same()) return 'already gone';
+  try { process.kill(f.pid, 'SIGTERM'); } catch (e) { return e.code === 'ESRCH' ? 'already gone' : `not stopped: ${e.code}`; }
+  const end = Date.now() + pruneKnob('DEVTEAM_PRUNE_GRACE_MS', 10000);
+  while (Date.now() < end && same()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  if (!same()) return 'stopped (SIGTERM)';
+  try { process.kill(f.pid, 'SIGKILL'); } catch (e) { if (e.code !== 'ESRCH') return `not stopped: ${e.code}`; }
+  return 'stopped (SIGKILL after the grace)';
+}
+// a test may change the machine right before an act (DEVTEAM_PRUNE_BEFORE_ACT, a shell command given the
+// finding's place) or one item's removal (_BEFORE_ITEM): the look that follows must see it
+const pruneTestHook = (name, where) => { const c = process.env.DEVTEAM_TEST && process.env[`DEVTEAM_PRUNE_${name}`]; if (c) spawnSync('sh', ['-c', c, 'sh', where], { stdio: 'ignore' }); };
+// A SAFE finding acted on: whether a project is moving and its rule still holds are asked again on a
+// context read for it alone, right before the act; the words for its line. (What is protected never gets
+// here: pruneGuard reports it.)
+function pruneAct(f, look) {
+  const rule = PRUNE_RULES.find((r) => r.id === f.class);
+  if (!rule?.safe || !f.safe) return null;
+  pruneTestHook('BEFORE_ACT', f.where);
+  const x = look();
+  const moving = pruneMoving(x.roots);
+  if (moving) return `skipped: ${moving}`;
+  const still = rule.recheck(f, x);
+  if (!still) return 'skipped: no longer safe when looked at again';
+  if ((f.pid !== undefined || f.class === 'watchman-root') && !pruneLogAct(`about to act on ${f.class} ${f.what} at ${f.where}: ${f.why}`)) return PRUNE_NO_LOG;
+  if (f.class === 'watchman-root') {
+    if (!pruneWatchmanState(x).daemons.length) return 'skipped: no watchman runs (the command would start one)';
+    const r = spawnSync('watchman', ['--no-spawn', '--no-pretty', 'watch-del', f.where], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] });
+    return r.status === 0 ? 'removed the watch (watchman watch-del)' : `failed: ${pruneShort((r.stderr || r.stdout || `exit ${r.status}`).trim().split('\n').pop())}`;
+  }
+  if (f.class === 'tmux-leak') {
+    if (!pruneMaySignal(f.pid)) return 'not stopped: a test run signals only the pids it names';
+    spawnSync('tmux', ['-S', f.where, 'kill-server'], { encoding: 'utf8', timeout: TMUX_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
+    const end = Date.now() + pruneKnob('DEVTEAM_PRUNE_GRACE_MS', 10000);
+    const same = () => procStat(pruneProcRead(`/proc/${f.pid}/stat`) ?? '')?.start === f.start;
+    while (Date.now() < end && same()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    return same() ? pruneStop(f) : 'stopped (tmux kill-server)';
+  }
+  if (f.pid !== undefined) return pruneStop(f);
+  // files and folders: never deleted here, only set aside (pruneSetAside), each on its own
+  const items = (f.items ?? [{ where: f.where, parent: f.parent }]).filter((i) => !(still instanceof Set) || still.has(i.where));
+  return f.items && PRUNE_BATCHED.has(f.class) ? pruneSetAsideBatch(f, items, x, look) : pruneSetAside(f, items, x, look);
+}
+const pruneEntries = (n) => `${n} ${n === 1 ? 'entry' : 'entries'}`;
+const pruneBy = (list, of) => { const m = new Map(); for (const e of list) { const k = of(e); if (m.has(k)) m.get(k).push(e); else m.set(k, [e]); } return m; };
+// is anything at p? What can't be looked at counts as there
+const pruneThere = (p) => { try { return !!fs.lstatSync(p, { throwIfNoEntry: false }); } catch (e) { return e.code !== 'ENOTDIR'; } };
+// ----- set aside: what --apply takes goes to a private folder first, and only leaves the disk 48 hours later -----
+// Each item is renamed (so nothing is copied, and nothing is lost if a check was wrong) into <folder>/<id>/item,
+// in ~/.devteam/prune-quarantine or, for what is on another filesystem, <tmp>/.devteam-prune-quarantine-<uid>,
+// both 0700 and this user's. Its line in <folder>/manifest.jsonl is on disk before the move:
+//   { id, run, op: 'take', from, class, bytes, reason, at, stamp }, then { id, op: 'back' | 'restored' | 'gone', at }
+// so what is there is always known: an item with its folder there and no later line is held. A tool cache's
+// entries (PRUNE_BATCHED: there can be 100,000) go as one batch a folder: one id, one manifest line
+// ({ …, from: the folder, count }) and one log line, the entries in <id>/item/<name> and each with its
+// stamp in <id>/list.jsonl, on disk before the first move; { id, op: 'part', count, bytes } is what is left
+// of one after a part of it went back.
+const PRUNE_HOLD_S = 48 * 3600, PRUNE_HOLD_LOW_S = 3600;
+// the caches a tool makes again by itself: the only ones a low disk lets go sooner
+const PRUNE_REBUILT = new Set(['cache-npx', 'cache-gh-logs', 'cache-tool-old']);
+const PRUNE_BATCHED = new Set([...PRUNE_REBUILT, 'browser-profile-stale']);
+const PRUNE_ID = /^\d{14}-[0-9a-f]{8}$/, PRUNE_RUN_ID = /^run-\d{14}-[0-9a-f]{4}$/;
+const pruneNewId = (n) => `${nowIso().replace(/\D/g, '').slice(0, 14)}-${crypto.randomBytes(n).toString('hex')}`;
+// the run this is, in each line it writes, so --restore can put back all a run took
+let pruneRunNow = null;
+const pruneRunId = () => (pruneRunNow ??= `run-${pruneNewId(2)}`);
+const pruneQuarantines = () => [path.join(pruneHome(), '.devteam', 'prune-quarantine'), ...pruneTemps().map((t) => path.join(t, `.devteam-prune-quarantine-${typeof process.getuid === 'function' ? process.getuid() : 0}`))];
+// the folder, made if asked, when it is safe to use: a real folder at its own path, this user's, 0700
+function pruneQuarantine(dir, make = false) {
+  try {
+    if (make) { fs.mkdirSync(path.dirname(dir), { recursive: true }); try { fs.mkdirSync(dir, { mode: 0o700 }); } catch (e) { if (e.code !== 'EEXIST') throw e; } }
+    const st = fs.lstatSync(dir);
+    return st.isDirectory() && !st.isSymbolicLink() && st.uid === process.getuid() && (st.mode & 0o077) === 0 && fs.realpathSync(dir) === dir ? st : null;
+  } catch { return null; }
+}
+// the manifest's lines that can be read
+const pruneManifest = (q) => (readText(path.join(q, 'manifest.jsonl')) ?? '').split('\n').flatMap((l) => { try { const o = JSON.parse(l); return isObj(o) && PRUNE_ID.test(o.id ?? '') ? [o] : []; } catch { return []; } });
+// a batch's entries by name, { bytes, stamp }, and the names put back by hand (restored)
+function pruneBatchList(q, id) {
+  const by = new Map(), restored = new Set();
+  for (const l of (readText(path.join(q, id, 'list.jsonl')) ?? '').split('\n')) {
+    let o;
+    try { o = JSON.parse(l); } catch { continue; }
+    if (typeof o?.name === 'string' && o.name && !/[/\0]/.test(o.name) && !['.', '..'].includes(o.name)) by.set(o.name, o);
+    else if (Array.isArray(o?.restored)) for (const n of o.restored) restored.add(n);
+  }
+  return { by, restored };
+}
+// What --restore put back, path by path, with the stamp it had: while it still has it, nobody wrote to it
+// since, and no run takes it again (pruneJudge). Read once, and again when a manifest changes.
+const pruneRestoredMemo = { key: null, by: new Map() };
+function pruneRestored(at, stamp) {
+  const qs = pruneQuarantines().filter((q) => pruneQuarantine(q));
+  const key = qs.map((q) => { const st = fs.statSync(path.join(q, 'manifest.jsonl'), { throwIfNoEntry: false }); return `${q} ${st?.ino} ${st?.size} ${st?.mtimeMs}`; }).join('\n');
+  if (key !== pruneRestoredMemo.key) {
+    // put back more than once, as it was each time: every stamp counts
+    const by = new Map(), put = (p, stamp) => { if (by.has(p)) by.get(p).add(stamp); else by.set(p, new Set([stamp])); };
+    for (const q of qs) {
+      const takes = new Map();
+      for (const o of pruneManifest(q)) {
+        if (o.op === 'take') takes.set(o.id, o);
+        const h = o.op === 'restored' || (o.op === 'part' && o.restored) ? takes.get(o.id) : null;
+        if (!h) continue;
+        if (!h.count) { put(h.from, h.stamp); continue; }
+        const l = pruneBatchList(q, h.id);
+        for (const n of l.restored) if (l.by.has(n)) put(path.join(h.from, n), l.by.get(n).stamp);
+      }
+    }
+    Object.assign(pruneRestoredMemo, { key, by });
+  }
+  return !!pruneRestoredMemo.by.get(at)?.has(stamp);
+}
+// one line at a file's end, on disk when this returns; it throws when it can't be
+function pruneAppend(file, line) {
+  const fd = fs.openSync(file, 'a+', 0o600);
+  try {
+    // a line a crash cut short must not take this one with it
+    const size = fs.fstatSync(fd).size, last = Buffer.alloc(1);
+    if (size) fs.readSync(fd, last, 0, 1, size - 1);
+    fs.writeSync(fd, `${size && last[0] !== 10 ? '\n' : ''}${JSON.stringify(line)}\n`); fs.fsyncSync(fd);
+  } finally { fs.closeSync(fd); }
+}
+const pruneNote = (q, line) => { const file = path.join(q, 'manifest.jsonl'); withLock(file, () => { const made = !pruneThere(file); pruneAppend(file, line); if (made) pruneSyncDir(q); }); };
+// a folder's entries on disk: a file made in it survives a crash only once its folder is synced
+const pruneSyncDir = (d) => { const fd = fs.openSync(d, 'r'); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); } };
+// Keeps the manifest short, after a full --apply: drops the lines of items no longer held whose last line
+// is 30 days old, and what a crash left of an id folder (an hour old, so never one a run is filling now).
+// Every line of an item still there stays, so does a line that can't be read, and so do the lines (and a
+// batch's list) of what --restore put back while it is still where it was put, as it is left alone.
+function pruneTrim() {
+  for (const q of pruneQuarantines()) {
+    if (!pruneQuarantine(q)) continue;
+    const file = path.join(q, 'manifest.jsonl');
+    try {
+      withLock(file, () => {
+        const was = readText(file) ?? '';
+        const rows = was.split('\n').filter(Boolean).map((l) => { try { const o = JSON.parse(l); return { l, o, id: PRUNE_ID.test(o?.id ?? '') ? o.id : null, at: Date.parse(o?.at) }; } catch { return { l, id: null }; } });
+        const last = new Map(), takes = new Map(), back = new Set();
+        for (const r of rows) if (r.id) { last.set(r.id, Math.max(last.get(r.id) ?? 0, Number.isFinite(r.at) ? r.at : Infinity)); if (r.o.op === 'take') takes.set(r.id, r.o); if (r.o.op === 'restored' || r.o.restored) back.add(r.id); }
+        const old = (id) => !(Date.now() - (last.get(id) ?? 0) < 30 * PRUNE_DAY_MS);
+        const there = (id) => { const t = takes.get(id); return !t ? false : !t.count ? pruneThere(t.from) : [...pruneBatchList(q, id).restored].some((n) => pruneThere(path.join(t.from, n))); };
+        const wanted = new Map([...back].map((id) => [id, !old(id) || there(id)]));
+        for (const id of pruneLs(q).filter((n) => PRUNE_ID.test(n))) {
+          const d = path.join(q, id);
+          try {
+            if (wanted.get(id) || Date.now() - fs.lstatSync(d).mtimeMs <= 3600000) continue;
+            // an item folder with anything in it stays, and the rest with it
+            if (pruneThere(path.join(d, 'list.jsonl'))) { if (pruneThere(path.join(d, 'item'))) fs.rmdirSync(path.join(d, 'item')); fs.unlinkSync(path.join(d, 'list.jsonl')); }
+            fs.rmdirSync(d);
+          } catch {}
+        }
+        const keep = rows.filter((r) => !r.id || !old(r.id) || wanted.get(r.id) || pruneThere(path.join(q, r.id)));
+        if (keep.length === rows.length) return;
+        const tmp = `${file}.tmp`, fd = fs.openSync(tmp, 'w', 0o600);
+        try { fs.writeSync(fd, keep.map((r) => `${r.l}\n`).join('')); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+        fs.renameSync(tmp, file);
+        pruneSyncDir(q);
+      });
+    } catch (e) { pruneLogAct(`the manifest in ${q} wasn't trimmed (${e.code ?? e.message})`); }
+  }
+}
+// what is held now, oldest first: its manifest line, with q its folder, path where it is, due when it may go
+function pruneHeld() {
+  const low = pruneLowDisk(pruneFacts({}));
+  const held = [];
+  for (const q of pruneQuarantines()) {
+    if (!pruneQuarantine(q)) continue;
+    const by = new Map();
+    for (const o of pruneManifest(q)) {
+      if (o.op === 'take') by.set(o.id, o); else if (o.op !== 'part') by.delete(o.id); else if (by.has(o.id)) by.set(o.id, { ...by.get(o.id), count: o.count, bytes: o.bytes });
+    }
+    for (const o of by.values()) {
+      const at = path.join(q, o.id, 'item');
+      if (typeof o.from !== 'string' || !Number.isFinite(Date.parse(o.at)) || !fs.lstatSync(at, { throwIfNoEntry: false })) continue;
+      const hold = low && PRUNE_REBUILT.has(o.class) ? Math.min(PRUNE_HOLD_LOW_S, pruneK('HOLD_S', PRUNE_HOLD_S)) : pruneK('HOLD_S', PRUNE_HOLD_S);
+      held.push({ ...o, q, path: at, due: new Date(Date.parse(o.at) + hold * 1000).toISOString() });
+    }
+  }
+  return held.sort((a, b) => a.at.localeCompare(b.at));
+}
+// Moves at back to from: null, or why not. Never over anything that is there now.
+function pruneMoveBack(at, from) {
+  try {
+    if (pruneThere(from)) return `something is at ${from} now`;
+    const dir = path.dirname(from);
+    if (realPathMade(dir) !== dir) return `${dir} is reached through a link now`;
+    fs.mkdirSync(dir, { recursive: true });
+    // a file by a link, which fails where a rename would replace one made this instant
+    if (fs.lstatSync(at).isFile()) { fs.linkSync(at, from); fs.unlinkSync(at); } else fs.renameSync(at, from);
+    return null;
+  } catch (e) { return e.code ?? e.message; }
+}
+// Puts a held item back where it was, or of a batch those named (all): null, or why not (a batch: why not all).
+function prunePutBack(h, op, names = null) {
+  if (h.count === undefined) {
+    const not = pruneMoveBack(h.path, h.from);
+    if (not) return not;
+    try { pruneNote(h.q, { id: h.id, op, at: nowIso() }); } catch (e) { return `it is back, but the manifest can't say so (${e.code ?? e.message})`; }
+    try { fs.rmdirSync(path.dirname(h.path)); } catch {}
+    return null;
+  }
+  const { by } = pruneBatchList(h.q, h.id), back = [], not = [];
+  for (const n of names ?? pruneLs(h.path)) { const why = by.has(n) ? pruneMoveBack(path.join(h.path, n), path.join(h.from, n)) : `${n} is not in its list`; if (why) not.push(why); else back.push(n); }
+  try {
+    if (back.length) { if (op === 'restored') pruneAppend(path.join(h.q, h.id, 'list.jsonl'), { restored: back, at: nowIso() }); pruneBatchLeft(h, by, op); }
+  } catch (e) { not.push(`the manifest can't say what is back (${e.code ?? e.message})`); }
+  return not.length ? `${not.length} of ${not.length + back.length}: ${not[0]}` : null;
+}
+// what is left of a batch after some of it went, in the manifest: the rest (part), or nothing (op)
+function pruneBatchLeft(h, by, op) {
+  const left = pruneLs(h.path);
+  pruneNote(h.q, left.length ? { id: h.id, op: 'part', ...(op === 'restored' ? { restored: true } : {}), count: left.length, bytes: left.reduce((n, m) => n + (by.get(m)?.bytes ?? 0), 0), at: nowIso() } : { id: h.id, op, at: nowIso() });
+  if (left.length) return;
+  fs.rmdirSync(h.path);
+  // its list stays while it says what was put back by hand (pruneTrim)
+  const list = path.join(h.q, h.id, 'list.jsonl');
+  if (!pruneBatchList(h.q, h.id).restored.size) { fs.unlinkSync(list); fs.rmdirSync(path.dirname(list)); }
+}
+const PRUNE_BATCH = 25;
+// Sets a finding's items aside; the words for its line, with f.aside and f.aside_bytes. Right before its
+// move each is judged again (pruneJudge, on a look at most 2 seconds old), logged and put in the manifest.
+// After each 25 moves the machine is looked at anew: one that isn't what was judged (written to, or
+// anything in it changed, between the judging and the move), or that a process is in, names or holds open, goes back.
+function pruneSetAside(f, items, x, look) {
+  const left = [], failed = [], ids = [];
+  let now = x, at = Date.now(), noLog = false;
+  f.aside = 0; f.aside_bytes = 0;
+  for (let k = 0; k < items.length && !noLog; k += PRUNE_BATCH) {
+    const moved = [];
+    for (const i of items.slice(k, k + PRUNE_BATCH)) {
+      pruneTestHook('BEFORE_ITEM', i.where);
+      if (Date.now() - at >= pruneK('LOOK_MS', 2000)) { now = look(); at = Date.now(); }
+      const j = pruneJudge(i.where, f.class, pruneQuietMs(f), now);
+      if (!j.ok) { left.push(pruneAgainst(j)); continue; }
+      const q = pruneQuarantines().find((d) => pruneQuarantine(d, true)?.dev === j.dev);
+      if (!q) { failed.push('no private folder to set it aside in on its filesystem'); continue; }
+      const h = { id: pruneNewId(4), run: pruneRunId(), op: 'take', from: j.at, class: f.class, bytes: j.bytes, reason: f.why, at: nowIso(), stamp: j.stamp };
+      if (!pruneLogAct(`about to set aside ${f.class} ${j.at} (${h.id}): ${f.why}`)) { noLog = true; break; }
+      try { fs.mkdirSync(path.join(q, h.id), { mode: 0o700 }); pruneSyncDir(q); pruneNote(q, h); } catch (e) { failed.push(`the manifest can't be written (${e.code ?? e.message})`); continue; }
+      pruneTestHook('BEFORE_MOVE', i.where);
+      try { fs.renameSync(j.at, path.join(q, h.id, 'item')); } catch (e) { failed.push(e.code ?? e.message); try { pruneNote(q, { id: h.id, op: 'back', at: nowIso() }); fs.rmdirSync(path.join(q, h.id)); } catch {} continue; }
+      moved.push({ ...h, q, path: path.join(q, h.id, 'item') });
+      pruneTestHook('AFTER_MOVE', path.join(q, h.id, 'item'));
+    }
+    if (!moved.length) continue;
+    now = look(); at = Date.now();
+    for (const h of moved) {
+      const why = !now.all || pruneLive(now, h.path) || pruneHasUnder(now.live, h.from) || pruneSessionLive(now, h.from, h.class) ? 'in use as it moved' : pruneWalk(h.path, 0).stamp !== h.stamp ? 'it changed as it moved' : null;
+      if (!why) { f.aside++; f.aside_bytes += h.bytes; ids.push(h.id); continue; }
+      const not = prunePutBack(h, 'back');
+      pruneLogAct(`${not ? `kept set aside (${not})` : 'put back'} ${h.from} (${h.id}): ${why}`);
+      left.push(`${why}, ${not ? `and still set aside as ${h.id} (${not})` : 'so it was put back'}`);
+    }
+  }
+  if (noLog && !f.aside) return PRUNE_NO_LOG;
+  f.aside_items = ids.length;
+  const of = f.items ? ` ${f.aside} of ${f.items.length}` : ` (${ids[0]})`;
+  return f.aside ? `set aside${of}${failed.length ? `; ${failed.length} failed: ${failed[0]}` : ''}` : failed.length ? `failed: ${failed[0]}` : `skipped: ${left[0] ?? 'not where it was'}`;
+}
+// Sets a group of a tool cache's entries aside, one batch for each folder they are in: each entry judged
+// (pruneJudge, on the look this act began with), their list with each one's stamp and the batch's manifest
+// and log line on disk, then the moves, then one look at the machine after them all: an entry that isn't
+// what was judged, or that a process is in, names or holds open, goes back. A change between the judging
+// and that look is always seen: the stamp, or the open file, says so.
+function pruneSetAsideBatch(f, items, x, look) {
+  const left = [], failed = [], ids = [];
+  f.aside = 0; f.aside_bytes = 0;
+  let now = x;
+  for (const [dir, es] of pruneBy(items, (i) => path.dirname(i.where))) {
+    const take = [];
+    let from = null, dev = null, fromId = null;
+    for (const i of es) {
+      pruneTestHook('BEFORE_ITEM', i.where);
+      const j = pruneJudge(i.where, f.class, pruneQuietMs(f), now);
+      if (!j.ok) { left.push(pruneAgainst(j)); continue; }
+      if (!from) { from = path.dirname(j.at); dev = j.dev; try { const fst = fs.lstatSync(from); fromId = `${fst.dev}:${fst.ino}`; } catch { left.push('its folder can\'t be read'); from = null; continue; } }
+      if (path.dirname(j.at) !== from || j.dev !== dev) { left.push('its folder moved'); continue; }
+      take.push({ name: path.basename(j.at), bytes: j.bytes, stamp: j.stamp });
+    }
+    if (!take.length) continue;
+    const q = pruneQuarantines().find((d) => pruneQuarantine(d, true)?.dev === dev);
+    if (!q) { failed.push('no private folder to set it aside in on its filesystem'); continue; }
+    const id = pruneNewId(4), home = path.join(q, id), item = path.join(home, 'item'), list = path.join(home, 'list.jsonl');
+    const h = { id, run: pruneRunId(), op: 'take', from, class: f.class, count: take.length, bytes: take.reduce((n, e) => n + e.bytes, 0), reason: f.why, at: nowIso() };
+    try {
+      fs.mkdirSync(home, { mode: 0o700 }); fs.mkdirSync(item, { mode: 0o700 });
+      const fd = fs.openSync(list, 'wx', 0o600);
+      try { fs.writeSync(fd, take.map((e) => `${JSON.stringify(e)}\n`).join('')); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+      pruneSyncDir(home); pruneSyncDir(q);
+    } catch (e) { failed.push(`its list can't be written (${e.code ?? e.message})`); continue; }
+    if (!pruneLogAct(`about to set aside ${f.class} ${h.count} entries of ${from} (${id}), each named in ${list}: ${f.why}`)) return PRUNE_NO_LOG;
+    try { pruneNote(q, h); } catch (e) { failed.push(`the manifest can't be written (${e.code ?? e.message})`); continue; }
+    const moved = [];
+    // the folder, right before each move, is the one judged: not swapped for a link or another folder
+    const same = () => { try { const fst = fs.lstatSync(from); return !fst.isSymbolicLink() && `${fst.dev}:${fst.ino}` === fromId && fs.realpathSync(from) === from; } catch { return false; } };
+    for (const e of take) {
+      const src = path.join(from, e.name), to = path.join(item, e.name);
+      pruneTestHook('BEFORE_MOVE', src);
+      if (!same()) { failed.push(`${from} is not the folder that was judged: the batch stopped`); pruneLogAct(`stopped the batch ${id}: ${from} changed before its moves`); break; }
+      try { fs.renameSync(src, to); moved.push(e); } catch (er) { failed.push(er.code ?? er.message); continue; }
+      pruneTestHook('AFTER_MOVE', to);
+    }
+    now = look();
+    const back = new Map();
+    for (const e of moved) {
+      const p = path.join(item, e.name);
+      const why = !now.all || pruneLive(now, p) || pruneHasUnder(now.live, path.join(from, e.name)) ? 'in use as it moved' : pruneWalk(p, 0).stamp !== e.stamp ? 'it changed as it moved' : null;
+      if (why) { back.set(e.name, why); continue; }
+      f.aside++; f.aside_bytes += e.bytes;
+    }
+    const held = { ...h, q, path: item };
+    if (back.size) {
+      const not = prunePutBack(held, 'back', [...back.keys()]);
+      // what the put back did, entry by entry: back where it was, or still held
+      const kept = [...back.keys()].filter((n) => pruneThere(path.join(item, n)));
+      for (const [n, why] of back) left.push(kept.includes(n) ? `${why}, and still set aside as ${id} (${not})` : `${why}, so it was put back`);
+      f.kept_aside = (f.kept_aside ?? 0) + kept.length;
+      pruneLogAct(`${kept.length ? `kept ${kept.length} set aside (${not}), ` : ''}put back ${back.size - kept.length}: ${[...back.keys()].slice(0, 20).map((n) => path.join(from, n)).join(', ')}${back.size > 20 ? ` and ${back.size - 20} more` : ''} (${id}): in use, or changed as it moved`);
+    } else if (moved.length < take.length) { try { pruneBatchLeft(held, new Map(take.map((e) => [e.name, e])), 'back'); } catch (e) { failed.push(e.code ?? e.message); } }
+    if (moved.length > back.size) ids.push(id);
+  }
+  f.aside_items = ids.length;
+  const more = [f.kept_aside && `${f.kept_aside} changed and still set aside`, failed.length && `${failed.length} failed: ${failed[0]}`].filter(Boolean).join('; ');
+  return f.aside ? `set aside ${f.aside} of ${f.items.length} (${ids.join(', ')})${more ? `; ${more}` : ''}` : failed.length ? `failed: ${failed[0]}` : `skipped: ${left[0] ?? 'not where it was'}`;
+}
+// A batch held its 48 hours: { removed, bytes, kept }, its entries one by one as pruneSweep's items
+function pruneSweepBatch(h, x) {
+  const r = { removed: 0, bytes: 0, kept: 0 }, { by } = pruneBatchList(h.q, h.id);
+  const used = !x.all || pruneLive(x, h.path);
+  if (!pruneLogAct(`about to remove ${h.class} ${pruneEntries(pruneLs(h.path).length)} of ${h.from} (${h.id}), set aside ${h.at}`)) return { ...r, kept: 1 };
+  for (const n of pruneLs(h.path)) {
+    const p = path.join(h.path, n), e = by.get(n);
+    if (!e || (used && (!x.all || pruneLive(x, p))) || pruneWalk(p, 0).stamp !== e.stamp) { r.kept++; continue; }
+    try { if (fs.lstatSync(p).isDirectory()) fs.rmSync(p, { recursive: true, force: true }); else fs.unlinkSync(p); r.removed++; r.bytes += e.bytes; } catch { r.kept++; }
+  }
+  try { pruneBatchLeft(h, by, 'gone'); } catch (e) { pruneLogAct(`the manifest can't say what is left of ${h.id} (${e.code ?? e.message})`); }
+  if (r.kept) pruneLogAct(`kept ${r.kept} of ${h.from} set aside (${h.id}): in use, or changed since`);
+  return r;
+}
+// Removes what has been held its 48 hours: { removed, bytes, kept }. Each as it was when it was set aside
+// (the same stamp, so no checkout and nothing written since), in use by nobody, logged before it goes;
+// none while a project is moving.
+function pruneSweep(look) {
+  const due = pruneHeld().filter((h) => Date.parse(h.due) <= Date.now());
+  const r = { removed: 0, bytes: 0, kept: 0 };
+  if (!due.length) return r;
+  let x = look(), at = Date.now();
+  if (pruneMoving(x.roots)) return { ...r, kept: due.length };
+  for (const h of due) {
+    if (Date.now() - at >= 2000) { x = look(); at = Date.now(); }
+    if (h.count !== undefined) { const b = pruneSweepBatch(h, x); for (const k of Object.keys(b)) r[k] += b[k]; continue; }
+    const why = !x.all || pruneLive(x, h.path) ? 'in use' : pruneWalk(h.path, 0).stamp !== h.stamp ? 'it changed since it was set aside' : null;
+    if (why) { r.kept++; pruneLogAct(`kept set aside ${h.from} (${h.id}): ${why}`); continue; }
+    if (!pruneLogAct(`about to remove ${h.class} ${h.from} (${h.id}), set aside ${h.at}`)) return r;
+    try { fs.rmSync(path.join(h.q, h.id), { recursive: true, force: true }); pruneNote(h.q, { id: h.id, op: 'gone', at: nowIso() }); r.removed++; r.bytes += h.bytes; } catch (e) { r.kept++; pruneLogAct(`not removed ${h.from} (${h.id}): ${e.code ?? e.message}`); }
+  }
+  return r;
+}
+// machine prune --restore: with nothing more, lists what is held, run by run; with an id, the path it had,
+// or a run, puts back that one, what came from there (or one entry of a batch), or all the run took.
+// What is put back is left alone from then on, until it is written to (pruneRestored).
+const PRUNE_LIST_MAX = 10;
+function pruneRestore(what) {
+  const held = pruneHeld();
+  if (what === null) {
+    if (flags.json) return json(held.map(({ q, path: p, stamp, op, ...h }) => h));
+    for (const [run, hs] of pruneBy(held, (h) => h.run ?? '?')) {
+      out(`${run}  ${plural(hs.length, 'item')}, ${pruneSize({ bytes: hs.reduce((n, h) => n + h.bytes, 0) })}, set aside ${hs[0].at.slice(0, 16)}Z`);
+      for (const [k, es] of pruneBy(hs, (h) => `${h.class} in ${path.dirname(h.from)}`)) {
+        for (const h of es.slice(0, PRUNE_LIST_MAX)) out(`  ${h.id} ${h.class.padEnd(22)} ${pruneSize(h).padStart(8)}  ${h.count === undefined ? '' : `${pruneEntries(h.count)} of `}${pruneShort(h.from)}  (goes after ${h.due.slice(0, 16)}Z)`);
+        if (es.length > PRUNE_LIST_MAX) out(`  … and ${es.length - PRUNE_LIST_MAX} more ${pruneShort(k)} (--json lists every one)`);
+      }
+    }
+    return out(held.length ? `${plural(held.length, 'item')} set aside: machine prune --restore <id | the path it had | run> puts it back` : 'nothing is set aside');
+  }
+  let picks;
+  if (PRUNE_ID.test(what)) picks = held.filter((h) => h.id === what).map((h) => [h]);
+  else if (PRUNE_RUN_ID.test(what)) picks = held.filter((h) => h.run === what).map((h) => [h]);
+  else {
+    const p = path.resolve(what), at = path.join(realPathMade(path.dirname(p)), path.basename(p));
+    // a cache's folder: all of it that is held; else the newest with that path, alone or in a batch
+    const all = held.filter((h) => (h.count === undefined ? PRUNE_REBUILT.has(h.class) && path.dirname(h.from) === at : h.from === at)), one = held.filter((h) => (h.count === undefined ? h.from === at : h.from === path.dirname(at) && pruneThere(path.join(h.path, path.basename(at))))).at(-1);
+    picks = all.length ? all.reverse().map((h) => [h]) : one ? [one.count === undefined ? [one] : [one, [path.basename(at)]]] : [];
+  }
+  if (!picks.length) die(`machine prune --restore: nothing set aside has the id, path or run ${pruneShort(what)} (machine prune --restore lists them)`);
+  const not = [];
+  for (const [h, names] of picks) {
+    const from = names ? path.join(h.from, names[0]) : h.from, n = names || h.count === undefined ? '' : `${pruneEntries(h.count)} of `;
+    if (!pruneLogAct(`about to restore ${n}${from} (${h.id})`)) die('machine prune --restore: the log can\'t be written');
+    const why = prunePutBack(h, 'restored', names ?? null);
+    if (why) { not.push(`${h.id} not put back: ${why}; it is still at ${h.path}`); pruneLogAct(`not restored ${from} (${h.id}): ${why}`); } else if (picks.length <= 20) out(`put back ${n}${from}`);
+  }
+  if (picks.length > 20) out(`put back ${picks.length - not.length} of ${picks.length}`);
+  if (not.length) die(`machine prune --restore: ${not.slice(0, 5).join('; ')}${not.length > 5 ? `; and ${not.length - 5} more` : ''}`);
+}
+// REPORT findings of one class whose processes share a living parent, or (re-parented) one session scratch, as one line
+function pruneByParent(findings, x) {
+  // a living parent's, or (re-parented) a session scratch's: what started them, or where they run
+  const by = pruneBy(findings, (f) => (f.safe || f.pid === undefined ? f : f.ppid ? `${f.class} ${f.ppid}` : f.scratch_key ? `${f.class} key ${f.scratch_key}` : f));
+  return [...by.values()].map((fs2) => {
+    if (fs2.length === 1) return fs2[0];
+    const [f] = fs2, par = f.ppid ? x.all?.get(f.ppid) : null, names = [...new Set(fs2.map((g) => g.what.replace(/ \(pid \d+\).*$/, '')))];
+    const pids = `pids ${fs2.slice(0, 10).map((g) => g.pid).join(', ')}${fs2.length > 10 ? ' …' : ''}`;
+    return { ...f, what: `${fs2.length} ${names.slice(0, 3).join(', ')} ${f.ppid ? `under ${par?.comm ?? '?'} (pid ${f.ppid})` : `in ${pruneKeyPlace(x, f.scratch_key).name}'s scratch`}`, where: f.ppid ? f.where : path.join(x.scratchRoot ?? '', f.scratch_key), pids: fs2.map((g) => g.pid), rss: fs2.reduce((n, g) => n + (g.rss ?? 0), 0), cores: fs2.reduce((n, g) => n + (g.cores ?? 0), 0), age_s: Math.max(...fs2.map((g) => g.age_s ?? 0)), why: f.ppid ? `${pids}, all started by it; the first: ${f.why}` : `${pids}, their parents gone, all under ${f.scratch_key}; the first: ${f.why}` };
+  });
+}
+// The survey, and with apply the acts: { v, at, apply, box, quick, findings, totals }.
+//   quick   the process classes and the agents alone: no CPU sample, no git, and no du (sizes from the cache)
+//   deep    the daily run, detached: du has no time budget, so every SAFE finding has its size
+// the groups whose lines are of files, so one with no size (or a lower bound) is counted for the total's note
+const PRUNE_DISK_GROUPS = new Set(['a', 'b', 'e']);
+const PRUNE_QUICK_CLASSES = ['kit-test-leak', 'process-orphan', 'tool-orphan', 'process-scratch-live', 'process-gone-folder', 'agent-orphan', 'agent-unattended', 'agent-long', 'agent-idle', 'subagent-unattended', 'transcript-unowned', 'pane-unknown', 'spring-orphan', 'spring-idle', 'follower-orphan', 'tmux-leak', 'port-orphan', 'port-stray', 'zombie-old', 'test-long', 'pane-gone-folder', 'sensor-stale', 'watchman-root', 'watchman-repo', 'kit-poll', 'daemon-duplicate'];
+function pruneRun({ apply = false, only = null, quick = false, deep = false } = {}) {
+  if (deep) pruneDuBudget.left = Infinity;
+  // reading folders whole (pruneWalk) has the same budget of time as du; what it doesn't reach is reported
+  pruneWalkBudget.until = deep ? Infinity : Date.now() + pruneK('WALK_MS', PRUNE_DU_BUDGET_MS);
+  const ids = only ?? (quick ? PRUNE_QUICK_CLASSES : null);
+  const x = pruneContext({ quick, deep, asked: ids });
+  const rules = PRUNE_RULES.filter((r) => !ids || ids.includes(r.id));
+  const findings = pruneByParent(pruneGuard(rules.flatMap((r) => { try { return r.match(x); } catch (e) { return [pruneFinding({ id: 'unknown', group: 'f' }, { what: `rule ${r.id}`, where: '-', age_s: null, why: `the rule failed: ${pruneShort(firstLine(e.message))}` })]; } }), x), x);
+  // every SAFE file finding and every worktree gets its size (du, or the cache), before anything is removed
+  const unsized = findings.filter((f) => (f.safe || f.class.startsWith('worktree-')) && f.pid === undefined && !Number.isFinite(f.bytes));
+  const of = (f) => (f.items ? f.items.map((i) => i.where) : [f.where]);
+  const sizes = x.du(unsized.flatMap(of));
+  for (const f of unsized) { const got = of(f).map((q) => sizes.get(q)).filter(Number.isFinite); f.bytes = got.length ? got.reduce((n, b) => n + b, 0) : null; Object.assign(f, pruneUnsized(of(f), sizes)); }
+  // a report writes nothing on the machine, not even its sizes: only its own token counts (pruneTokens)
+  pruneTokenSave();
+  if (!quick && (apply || deep)) pruneSizesSave(x.sizes);
+  let swept = { removed: 0, bytes: 0, kept: 0 };
+  if (apply) {
+    pruneWalkBudget.until = Infinity;
+    for (const f of findings.filter((y) => y.safe)) {
+      f.done = pruneAct(f, () => pruneContext({ fresh: true, asked: [f.class] }));
+      pruneLogAct(`${f.done} ${f.class} ${f.what} at ${f.where}: ${f.why}`);
+    }
+    // what has been set aside long enough goes now (a full run only)
+    if (!only && !quick) { swept = pruneSweep(() => pruneContext({ fresh: true })); pruneTrim(); }
+  }
+  // the biggest first, SAFE before REPORT
+  const weight = (f) => (Number.isFinite(f.bytes) ? f.bytes : 0) + (Number.isFinite(f.rss) ? f.rss : 0);
+  findings.sort((a, b) => Number(b.safe) - Number(a.safe) || weight(b) - weight(a));
+  const safe = findings.filter((f) => f.safe);
+  const gone = (f) => /^(set aside|removed|stopped)/.test(f.done ?? '');
+  // what an act set aside is the sizes of the items it moved: a group acted on in part stays reclaimable for the rest
+  const aside = safe.reduce((n, f) => n + (f.aside_bytes ?? 0), 0);
+  // the manifest can be long: a quick run (the tick's, every 10 minutes) moves no file and doesn't read it
+  const inHold = quick && !aside ? null : pruneHeld();
+  const held = safe.reduce((n, f) => n + (f.pid === undefined && Number.isFinite(f.bytes) ? f.bytes : 0), 0);
+  const totals = {
+    findings: findings.length, safe: safe.length, report: findings.length - safe.length,
+    reclaimable_bytes: Math.max(0, held - aside), reclaimable_processes: safe.filter((f) => f.pid !== undefined && !gone(f)).length,
+    set_aside: safe.reduce((n, f) => n + (f.aside ?? 0), 0), set_aside_items: safe.reduce((n, f) => n + (f.aside_items ?? 0), 0), kept_aside: safe.reduce((n, f) => n + (f.kept_aside ?? 0), 0), set_aside_bytes: aside, quarantined: inHold?.length ?? null, quarantined_bytes: inHold?.reduce((n, h) => n + (Number.isFinite(h.bytes) ? h.bytes : 0), 0) ?? null,
+    freed_bytes: swept.bytes, removed: swept.removed, unmeasured: findings.reduce((n, f) => n + (f.unmeasured ?? 0), 0), unsized_lines: findings.filter((f) => f.pid === undefined && PRUNE_DISK_GROUPS.has(f.group) && f.class !== 'worktree-unread' && (!Number.isFinite(f.bytes) || f.unsized)).length, stopped: findings.filter((f) => /^stopped/.test(f.done ?? '')).length, failed: findings.filter((f) => /^(failed|not stopped)/.test(f.done ?? '')).length,
+  };
+  return { v: 1, at: nowIso(), apply, box: onBox(), quick, ...(x.rootsFrom ? { roots_from: x.rootsFrom } : {}), unattended_minutes: x.budgetMin, findings, totals, quarantine: (inHold ?? []).map(({ id, class: c, from, bytes, at, due }) => ({ id, class: c, from, bytes, at, due })), track: x.track };
+}
+// The sizes du read, kept between runs so the next one needn't ask again: ~/.devteam/prune-sizes-<port>.json
+const pruneSizesFile = () => path.join(os.homedir(), '.devteam', `prune-sizes-${HUB_PORT}.json`);
+function pruneSizesLoad() {
+  const m = new Map();
+  try { for (const [q, v] of Object.entries(readJson(pruneSizesFile()).sizes ?? {})) if (Array.isArray(v) && Number.isFinite(v[0]) && Number.isFinite(v[1]) && Date.now() - v[1] < 7 * PRUNE_DAY_MS) m.set(q, v); } catch {}
+  return m;
+}
+function pruneSizesSave(m) {
+  const keep = [...m].sort((a, b) => b[1][1] - a[1][1]).slice(0, 20000);
+  try { writeJson(pruneSizesFile(), { v: 1, sizes: Object.fromEntries(keep) }); } catch {}
+}
+// What a full run leaves for the hub, the Built in table and each project's tick: the totals, when it
+// ended, and each finding that needs a project (its REPORT lines), by its key
+// (class, place, pid), so a tick prints each once.
+function pruneWriteState(r) {
+  const needs = r.findings.filter((f) => f.root && !f.safe).slice(0, 500).map((f) => ({ root: realPath(f.root), key: [f.class, f.where, f.pid ?? ''].join('|'), line: pruneLine(f) }));
+  let was = {};
+  try { was = readJson(pruneStateFile()); } catch {}
+  const keep = (k) => (r.track && Object.keys(r.track[k] ?? {}).length ? r.track[k] : isObj(was?.[k]) ? was[k] : {});
+  writeJson(pruneStateFile(), { v: 1, at: r.at, apply: r.apply, reclaimable_bytes: r.totals.reclaimable_bytes, reclaimable_processes: r.totals.reclaimable_processes, removed: r.totals.removed, set_aside: r.totals.set_aside, quarantined_bytes: r.totals.quarantined_bytes, stopped: r.totals.stopped, report: r.totals.report, needs, logs: keep('logs'), transcripts: keep('transcripts'), disk_free: r.track?.disk_free ?? was?.disk_free ?? null });
+}
+// After a partial --apply (--only, --quick, the tick's): the last full run's totals less
+// what this one set aside and stopped; its time, its needs and the duty's clock stay as they were.
+function pruneStateLess(r) {
+  const file = pruneStateFile();
+  withLock(file, () => {
+    let st;
+    try { st = readJson(file); } catch { return; }
+    if (!isObj(st) || typeof st.at !== 'string') return;
+    const less = (a, b) => (Number.isSafeInteger(a) ? Math.max(0, a - b) : a);
+    const stopped = r.findings.filter((f) => f.pid !== undefined && /^stopped/.test(f.done ?? '')).length;
+    writeJson(file, { ...st, reclaimable_bytes: less(st.reclaimable_bytes, r.totals.set_aside_bytes), quarantined_bytes: r.totals.quarantined_bytes ?? st.quarantined_bytes, reclaimable_processes: less(st.reclaimable_processes, stopped) });
+  });
+}
+function machinePrune() {
+  if (positional[1] !== undefined) die(machineUsage, 2);
+  const apply = !!flags.apply, quick = !!flags.quick;
+  if (apply || flags.duty || flags.restore) {
+    const role = process.env.DEVTEAM_ROLE;
+    if (['worker', 'planner', 'responder', 'session'].includes(role)) die(`machine prune --apply or --restore: the operator's, Upkeep's or the owner's, not from a ${role} session`);
+  }
+  if (flags.duty) return pruneDutyRun();
+  if (flags.restore) return pruneRestore(flags.restore === true ? null : String(flags.restore));
+  const only = flagStr('only') ? flagStr('only').split(',').map((c) => c.trim()).filter(Boolean) : null;
+  const bad = (only ?? []).filter((c) => !PRUNE_RULES.some((r) => r.id === c));
+  if (bad.length) die(`machine prune --only: no class ${bad.join(', ')}; the classes: ${PRUNE_RULES.map((r) => r.id).join(', ')}`, 2);
+  const r = pruneRun({ apply, only, quick });
+  if (apply) { if (only || quick) pruneStateLess(r); else pruneWriteState(r); }
+  delete r.track;
+  let deep = null;
+  if (quick) { try { const st = readJson(pruneStateFile()); if (typeof st.at === 'string') deep = { at: st.at, reclaimable_bytes: st.reclaimable_bytes, reclaimable_processes: st.reclaimable_processes }; } catch {} }
+  if (flags.json) return json({ ...r, ...(quick ? { last_full: deep } : {}), classes: PRUNE_RULES.map(({ id, group, safe, rule, does }) => ({ id, group, safe, rule, does: does ?? null })) });
+  if (r.roots_from) out(`prune: ${r.roots_from}`);
+  for (const f of r.findings) out(pruneLine(f));
+  const t = r.totals;
+  out(`prune${quick ? ' (quick: processes and agents)' : ''}: ${plural(t.findings, 'finding')}; reclaimable ${pruneGb(t.reclaimable_bytes)}${t.unmeasured ? ` (and ${t.unmeasured} more that may go, not read whole: each line says why)` : ''} and ${pruneProcesses(t.reclaimable_processes)} (SAFE); ${t.report} to report${t.unsized_lines ? ` (${plural(t.unsized_lines, 'line')} of files with no size yet, or only a part of it, "at least")` : ''}${apply ? `; set aside ${t.set_aside} ${t.set_aside === 1 ? 'file or folder' : 'files or folders'} (${pruneGb(t.set_aside_bytes)}) as ${plural(t.set_aside_items, 'item')}${t.kept_aside ? `, and kept ${t.kept_aside} set aside that couldn't be put back` : ''}, stopped ${t.stopped}, failed ${t.failed}; freed ${pruneGb(t.freed_bytes)} (${t.removed} set aside earlier) (logged in ${pruneLogFile()})` : '; nothing was changed (--apply acts on the SAFE ones)'}`);
+  if (t.quarantined) out(`set aside, not yet freed: ${pruneGb(t.quarantined_bytes)} in ${plural(t.quarantined, 'item')}, each removed 48 hours after it went (machine prune --restore lists them, --restore <id | path | run> puts them back)`);
+  if (quick) out(deep ? `the last full run (${deep.at.slice(0, 16)}Z): ${pruneGb(deep.reclaimable_bytes ?? 0)} and ${pruneProcesses(deep.reclaimable_processes ?? 0)} reclaimable` : 'no full run yet on this machine: the daily one sizes the disk; machine prune without --quick sizes it by hand');
+}
+// Upkeep's prune duty: once a day per machine, from whichever project's tick comes first, never
+// paused with Upkeep. The run itself goes in the background (pruneDutyStart), nice and at idle IO, one
+// a machine at a time (a lock naming its pid), and stamps the state only when it ends, so one that was
+// killed runs again. On a box it acts (machine prune --apply); elsewhere it reports, unless every
+// project on the machine sets prune_off_box true: one project's setting never decides for another's. It runs where the machine's real hub port is (4320) or with
+// DEVTEAM_PRUNE_DUTY=on, as box health samples, so no test fixture's tick runs it unasked.
+function pruneApplies() {
+  if (onBox()) return true;
+  if (!commonDir || loadSettings().prune_off_box !== true) return false;
+  const here = realPath(mainRoot);
+  return machineProjects().filter(isAdopted).every((r) => realPath(r) === here || (projectKit(r, ['settings', '--get', 'prune_off_box']) ?? '').trim() === 'true');
+}
+const pruneDutyLockFile = () => path.join(os.homedir(), '.devteam', `prune-run-${HUB_PORT}.json`);
+// the run going now: { pid, at } while its process lives, else null
+function pruneDutyGoing() {
+  let l;
+  try { l = readJson(pruneDutyLockFile()); } catch { return null; }
+  if (!isObj(l) || !Number.isInteger(l.pid)) return null;
+  const st = procStat(pruneProcRead(`/proc/${l.pid}/stat`) ?? '');
+  return (st && st.start === l.start) || (!st && l.start === null && pidAlive(l.pid)) ? l : null;
+}
+function pruneDuty() {
+  if (!(HUB_PORT === 4320 || process.env.DEVTEAM_PRUNE_DUTY === 'on')) return;
+  let last = NaN;
+  try { last = Date.parse(readJson(pruneStateFile()).at); } catch {}
+  const due = !(Number.isFinite(last) && last <= Date.now() && Date.now() - last < PRUNE_DAY_MS);
+  if (due) pruneDutyStart(); else pruneTick();
+  pruneNeedsHere();
+}
+// Starts the daily run in the background unless one goes or started in the last 30 minutes (a killed
+// one runs again after that).
+function pruneDutyStart() {
+  const file = pruneDutyLockFile();
+  const started = withLock(file, () => {
+    if (pruneDutyGoing()) return null;
+    let l = null;
+    try { l = readJson(file); } catch {}
+    const tried = Date.parse(l?.at ?? '');
+    if (Number.isFinite(tried) && tried <= Date.now() && Date.now() - tried < pruneK('RETRY_S', 1800) * 1000) return null;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const log = fs.openSync(pruneLogFile(), 'a');
+    const ionice = ['/usr/bin/ionice', '/bin/ionice'].find((q) => fs.existsSync(q));
+    const argv = ['-n', '19', ...(ionice ? [ionice, '-c', '3'] : []), process.execPath, process.argv[1], 'machine', 'prune', '--duty'];
+    const child = spawn('nice', argv, { cwd: mainRoot, env: process.env, detached: true, stdio: ['ignore', log, log] });
+    child.on('error', () => {});
+    child.unref();
+    fs.closeSync(log);
+    const start = procStat(pruneProcRead(`/proc/${child.pid}/stat`) ?? '')?.start ?? null;
+    writeJson(file, { v: 1, pid: child.pid ?? null, start, at: nowIso() });
+    return child.pid;
+  });
+  if (started) out(`prune (daily): running in the background (pid ${started}, nice, idle IO); its report and what needs you come at a later tick`);
+}
+// The background run (machine prune --duty): one at a time on the machine, its state written at the end.
+function pruneDutyRun() {
+  const file = pruneDutyLockFile();
+  const mine = withLock(file, () => {
+    const going = pruneDutyGoing();
+    if (going && going.pid !== process.pid) return false;
+    writeJson(file, { v: 1, pid: process.pid, start: procStat(pruneProcRead(`/proc/${process.pid}/stat`) ?? '')?.start ?? null, at: nowIso() });
+    return true;
+  });
+  if (!mine) { out('prune (daily): another run is going on this machine; left to it'); return; }
+  const apply = pruneApplies();
+  const r = pruneRun({ apply, deep: true });
+  pruneWriteState(r);
+  pruneLogAct(`duty ran (${apply ? 'apply' : 'report only'}): ${r.totals.findings} finding(s), ${r.totals.set_aside} set aside, ${r.totals.removed} removed, ${r.totals.stopped} stopped, ${r.totals.report} to report`);
+  out(`prune (daily, ${apply ? 'acted' : 'report only'}): set aside ${r.totals.set_aside}, removed ${r.totals.removed}, stopped ${r.totals.stopped}; freed ${pruneGb(r.totals.freed_bytes)}, ${pruneGb(r.totals.quarantined_bytes)} set aside; reclaimable ${pruneGb(r.totals.reclaimable_bytes)} and ${pruneProcesses(r.totals.reclaimable_processes)}; ${r.totals.report} to report (machine prune lists them)`);
+  // left behind by a run that died: its time keeps the next one half an hour off, not every tick
+  try { if (readJson(file).pid === process.pid) fs.rmSync(file, { force: true }); } catch {}
+}
+// Between the daily runs, every 10 minutes from whichever tick comes first: the SAFE process classes
+// alone (a restart clears them and tests leak them again within hours), no CPU sample, no du, no git.
+const PRUNE_TICK_CLASSES = ['kit-test-leak', 'tmux-leak', 'watchman-root'];
+function pruneTick() {
+  const file = path.join(os.homedir(), '.devteam', `prune-tick-${HUB_PORT}.json`);
+  const due = withLock(file, () => {
+    let last = NaN;
+    try { last = Date.parse(readJson(file).at); } catch {}
+    if (Number.isFinite(last) && last <= Date.now() && Date.now() - last < pruneK('TICK_S', 600) * 1000) return false;
+    writeJson(file, { v: 1, at: nowIso() });
+    return true;
+  });
+  if (!due) return;
+  try {
+    const r = pruneRun({ apply: pruneApplies(), only: PRUNE_TICK_CLASSES, quick: true });
+    const acted = r.findings.filter((f) => f.done && !/^skipped/.test(f.done));
+    if (acted.length) { pruneStateLess(r); out(`prune (tick): ${acted.map((f) => `${f.done} ${f.class} ${pruneShort(f.what)}`).join('; ')}`); }
+  } catch (e) { warn(`prune: the tick's process check failed: ${firstLine(e.message)}`); }
+}
+// What the machine's last full run found for this project, each finding once (by its key, so the same
+// ask isn't printed after every daily run). Its finished worktrees are its own tick's to tidy.
+function pruneNeedsHere() {
+  let st;
+  try { st = readJson(pruneStateFile()); } catch { return; }
+  if (!isObj(st) || !Array.isArray(st.needs)) return;
+  const here = realPath(mainRoot);
+  const mine = st.needs.filter((n) => isObj(n) && n.root === here && typeof n.line === 'string' && typeof n.key === 'string');
+  const seenFile = runPath('prune-seen.json');
+  let seen = [];
+  try { const j = readJson(seenFile); if (Array.isArray(j.keys)) seen = j.keys; } catch {}
+  const fresh = mine.filter((n) => !seen.includes(n.key));
+  try { writeJson(seenFile, { v: 1, keys: mine.map((n) => n.key) }); } catch {}
+  if (!fresh.length) return;
+  out(`prune: ${plural(fresh.length, 'thing')} on this machine need${fresh.length === 1 ? 's' : ''} you (machine prune, ${String(st.at).slice(0, 16)}Z):`);
+  for (const n of fresh.slice(0, 10)) out(`  ${pruneShort(n.line)}`);
+  if (fresh.length > 10) out(`  … and ${fresh.length - 10} more: node docs/devteam/scripts/devteam.mjs machine prune`);
+}
+// The duty's row in the Built in table: the machine's last run, due a day after.
+function pruneDutyRow(sec, plus) {
+  let st = null;
+  try { st = readJson(pruneStateFile()); } catch {}
+  const last = isObj(st) && typeof st.at === 'string' && Number.isFinite(Date.parse(st.at)) ? sec(st.at) : null;
+  // never run here: nothing is due yet (the first tick on a hub machine runs it)
+  const next = last ? plus(last, PRUNE_DAY_MS) : null;
+  const did = isObj(st) && Number.isFinite(st.removed) ? ` Last run: ${Number.isFinite(st.set_aside) ? `set aside ${st.set_aside}, ` : ''}removed ${st.removed}, stopped ${st.stopped ?? 0}, ${st.report ?? 0} to report${st.apply ? '' : ' (report only)'}.` : '';
+  return { name: 'prune', every: '1d', last_at: last, next_at: last ? plus(last, PRUNE_DAY_MS) : null, next_due: next, ...dutyState(next), note: `Prunes what the machine holds that nothing needs: leaked test processes, dead sessions' scratch, tools' leftovers; files are set aside for 48 hours first (machine prune).${did}`, setting: null };
+}
+/* machine-prune-run end */
 // ===== operator threads: the owner and the machine's operator, from the hub's Overview =====
 //
 // The hub's Overview has the dashboard's Threads dock, and its threads are with the operator: the
@@ -40177,6 +43441,7 @@ const BOX_HEALTH_SHAPE = healthObject({
   box: healthObject({}, {
     started_at: HEALTH_TIME, oom_kills: HEALTH_COUNT, kit: healthText(), latest: healthText(),
     github: healthObject({ left: HEALTH_COUNT, limit: HEALTH_COUNT }, { resets_at: HEALTH_TIME }),
+    reclaim: healthObject({ bytes: HEALTH_COUNT, processes: HEALTH_COUNT }, { at: HEALTH_TIME }),
   }),
 });
 const POOL_HOURS = { usd_hour: HEALTH_PRICE, new_hour: HEALTH_COUNT };
@@ -40319,10 +43584,12 @@ function healthBytes(s) {
 //               `next_reset_at`, `safe_rate` (absent when no rate lasts), `points` (at most 400).
 //               `park`: `fleet`*, `port`, `goals`* (`id`*, `title`*), `share`* (0 to 1), `enough`*
 //   `box`       `started_at`, `oom_kills` since then, `github` (`left`*, `limit`*, `resets_at`), `kit`,
-//               `latest`
+//               `latest`, `reclaim` (what the machine's last prune found it could free: `bytes`* and
+//               `processes`* of its SAFE findings, `at` when it ran; absent with no prune in 48 hours)
 // `port`, on projects, allocated, recent and park rows, is the project's dashboard port from the
 // hub's scan, 1 to 65535, absent with no dashboard: it keeps two projects of one name apart and
 // opens a goal's page. It was added at graph review G1-11.
+// GET /box-health.json?reclaim=1     with `box.reclaim`, which is left out of every other answer
 // GET /box-health.json?after=<time>  only newer `samples` and `claude.points`; the pool's points and
 // the projection's are always whole. Any other parameter, or a bad time, is a 400. Same-origin, as
 // /memory.json. Every answer is at most 1 MB (1048576 bytes of UTF-8).
@@ -40335,9 +43602,12 @@ function healthBytes(s) {
 // `paused_until` by `lasts`; a tokens row's fields by its `state`. Limits on a number, a text or a
 // list are checked too. What a field means (an order, a least, how many steps,
 // when a reading is absent) is the producer's to keep: the check is of shape only, adds nothing up,
-// compares no times and can't see the machine. A new field is box-health@2 (headroom.max_workers
-// is the one exception, added within @1 since the hub, its page and machine health ship together); a new
-// word for `why` or `claude_why` is not, and a page shows its fallback sentence for one.
+// compares no times and can't see the machine. A new field is box-health@2; a new
+// word for `why` or `claude_why` is not, and a page shows its fallback sentence for one. Two optional
+// fields were added within @1: headroom.max_workers, since the hub, its page and machine health ship
+// together, and box.reclaim (machine prune), which the hub gives only to a request that asks
+// (?reclaim=1), as this kit's page and `machine health` do, so an older kit's `machine health`, which
+// refuses an unknown key, never meets it.
 // What goes with what in max_workers: no `claude_at_least` beside `claude`, `claude_now` only with
 // `claude`, `most_at_least` only with `most` and `claude_at_least`; `disk_per_worker` and
 // `disk_estimate` only with `disk`, which needs `disk_per_worker`; `binds` and `suggest` only with
@@ -40823,8 +44093,11 @@ function boxHealth(log, scan, { kit = null, parts = boxHealthParts(), real = () 
     // after. No part runs here.
     serve(req, send) {
       const wrong = (error) => send(400, 'application/json', JSON.stringify({ error }));
-      const given = [...new URL(req.url, 'http://127.0.0.1').searchParams];
-      if (given.some(([k]) => k !== 'after')) return wrong('/box-health.json takes only after');
+      let given = [...new URL(req.url, 'http://127.0.0.1').searchParams];
+      // reclaim=1 asks for box.reclaim: without it the answer is what an older kit's machine health checks
+      const reclaim = given.some(([k, v]) => k === 'reclaim' && v === '1');
+      given = given.filter(([k, v]) => k !== 'reclaim' || v !== '1');
+      if (given.some(([k]) => k !== 'after')) return wrong('/box-health.json takes only after and reclaim=1');
       if (given.length > 1) return wrong('after is given more than once: give it once');
       if (given.length && !memoryAtOk(given[0][1])) return wrong("after should be a sample's at, YYYY-MM-DDTHH:MM:SSZ in UTC");
       const from = given.length ? Date.parse(given[0][1]) : -Infinity;
@@ -40834,7 +44107,9 @@ function boxHealth(log, scan, { kit = null, parts = boxHealthParts(), real = () 
       const t = now();
       const kept = ring.filter((r) => r.t > t - BOX_HEALTH_WINDOW_MS).map((r) => r.sample);
       const claude = sections.claude?.points ? { claude: { ...sections.claude, points: newer(sections.claude.points) } } : {};
-      const body = JSON.stringify({ v: 1, at: boxHealthIso(t), window_s: BOX_HEALTH_WINDOW_MS / 1000, now: reading, samples: newer(kept), ...sections, ...claude });
+      const box = {};
+      if (!reclaim && sections.box?.reclaim) { box.box = { ...sections.box }; delete box.box.reclaim; }
+      const body = JSON.stringify({ v: 1, at: boxHealthIso(t), window_s: BOX_HEALTH_WINDOW_MS / 1000, now: reading, samples: newer(kept), ...sections, ...claude, ...box });
       if (Buffer.byteLength(body) > BOX_HEALTH_MAX_BYTES) { say('size', 'the answer is over 1 MB, so none was given'); return send(500, 'application/json', JSON.stringify({ error: 'box health unavailable' })); }
       return send(200, 'application/json', body);
     },
@@ -41329,6 +44604,8 @@ const boxHealthDisk = (() => {
 //   latest      `gh api repos/<KIT_UPSTREAM>/releases/latest --jq .tag_name` every hour of now(), the
 //               first at start, when it is vX.Y.Z
 //   kit         ctx.kit, the release serving the hub (startHub's kit), when there is one
+//   reclaim     each tick, the machine's last prune (~/.devteam/prune-<hub port>.json, machine prune):
+//               the bytes and processes its SAFE findings free, and when, while under 48 hours old
 // Each gh is one async child, never two of a kind alive at once (a killed one that hasn't closed
 // keeps the next of its kind from starting, and its field as it is), killed at 30 s of real(). Its stderr is
 // never read, its stdout only parsed, and nothing of either is said or kept: a missing or failing
@@ -41380,6 +44657,15 @@ const boxHealthState = (() => {
     const boxed = read(ctx.cgroup, 'cpu.max') !== null || read(ctx.cgroup, 'memory.current') !== null;
     return boxed ? undefined : boxHealthField(read(ctx.proc, 'vmstat'), 'oom_kill');
   };
+  // the machine's last prune (machine prune, ~/.devteam/prune-<port>.json), when it is under 48 hours old
+  const reclaim = (ctx) => {
+    let st = null;
+    try { st = JSON.parse(read(os.homedir(), '.devteam', `prune-${HUB_PORT}.json`) ?? 'null'); } catch { st = null; }
+    const whole = (n) => Number.isSafeInteger(n) && n >= 0;
+    const t = Date.parse(st?.at ?? '');
+    if (!st || !whole(st.reclaimable_bytes) || !whole(st.reclaimable_processes) || !Number.isFinite(t) || ctx.now() - t > 48 * 3600000 || t - ctx.now() > 60000) return undefined;
+    return { bytes: st.reclaimable_bytes, processes: st.reclaimable_processes, at: time(t) };
+  };
   // every ms of now(), the first now; one of a kind alive at a time
   const each = (ctx, r, ms, args, take, field) => {
     const ask = async () => {
@@ -41404,7 +44690,7 @@ const boxHealthState = (() => {
       if (!r) return undefined;
       r.started ??= startedAt(ctx);
       const kit = typeof ctx.kit === 'string' && ctx.kit ? ctx.kit : undefined;
-      const box = boxHealthPresent({ started_at: r.started, oom_kills: ooms(ctx), github: r.github, kit, latest: r.latest });
+      const box = boxHealthPresent({ started_at: r.started, oom_kills: ooms(ctx), github: r.github, kit, latest: r.latest, reclaim: reclaim(ctx) });
       const key = JSON.stringify(box);
       // the same object while nothing changed, so the sampler checks it once
       if (key !== r.key) { r.key = key; r.last = { answer: { box } }; }
@@ -42464,6 +45750,9 @@ async function machineStatus() {
   // a hub that doesn't answer and each project's dashboard: nothing else says they went down
   const alert = readText(path.join(os.homedir(), '.box', 'alert'))?.trim();
   out(`machine: hub ${HUB_PORT} ${await hubLine(HUB_PORT)}${alert ? `; alert: ${alert}` : ''}`);
+  // the hub's own failed owner actions (the threads with the operator), only when there are some
+  const hubFailed = failedSendsCount(hubFailuresFile());
+  if (hubFailed) out(`machine: hub ${HUB_PORT} failed-sends=${hubFailed} in the last 24h (devteam.mjs failures --hub)`);
   const boxed = boxStatusLine();
   if (boxed) out(boxed);
   // after the box line, which stays right after the hub's; the file name only, never the root it holds
@@ -42522,8 +45811,10 @@ async function machineStatus() {
     if (idle !== null) flagged.push(`attention: ${n} supervisor idle, not ticking for ${idle}m`);
     const sib = siblingOf(root, roots);
     // its overdue built-in duties (hello's duties): retro:7d,research:12d, - for none, ? from a kit too old to say
+    // its failed owner actions in the last 24 hours (run/action-failures.jsonl; devteam.mjs failures reads them), - for none
+    const failedSends = failedSendsCount(runAt('action-failures.jsonl')) || '-';
     const duties = Array.isArray(hello.duties) ? hello.duties.map((d) => `${/^[\w.-]{1,32}$/.test(String(d?.name)) ? d.name : '?'}:${Number.isSafeInteger(d?.overdue_days) ? d.overdue_days : '?'}d`).join(',') || '-' : '?';
-    out(`${n} sup=${sup} fleet=${hello.fleet?.mode ?? '?'}${partlyHeld(hello.fleet)} kit=${kit} inbox=${hello.inbox ?? '?'} missing=${missing.join(',') || '-'} tools=${tools}${behind}${p ? ` pane=${p} state=${state}` : ''} goals=${Number.isSafeInteger(hello.pulse?.goal_moves?.stalled) ? `${hello.pulse.goal_moves.stalled}stalled/${Number(hello.pulse.goal_moves.waiting) || 0}waiting` : '?'} dash=${dash} wt=${wt} new-questions=${q} new-knowledge=${ks ? ks.length : '?'} duties=${duties}${sib ? ` sibling-of=${path.basename(sib)}` : ''}`);
+    out(`${n} sup=${sup} fleet=${hello.fleet?.mode ?? '?'}${partlyHeld(hello.fleet)} kit=${kit} inbox=${hello.inbox ?? '?'} missing=${missing.join(',') || '-'} tools=${tools}${behind}${p ? ` pane=${p} state=${state}` : ''} goals=${Number.isSafeInteger(hello.pulse?.goal_moves?.stalled) ? `${hello.pulse.goal_moves.stalled}stalled/${Number(hello.pulse.goal_moves.waiting) || 0}waiting` : '?'} dash=${dash} wt=${wt} new-questions=${q} new-knowledge=${ks ? ks.length : '?'} duties=${duties} failed-sends=${failedSends}${sib ? ` sibling-of=${path.basename(sib)}` : ''}`);
   }
   // every agent's pane (never the owner's shell, never read): those stuck, and those that moved since the last reading
   const panes = (sh('tmux', ['list-panes', '-a', '-F', '#{pane_id}\t#{window_name}\t#{pane_current_command}\t#{session_name}']) ?? '').split('\n').filter(Boolean).map((l) => l.split('\t'));
@@ -43450,6 +46741,8 @@ const IMAGE_RUNS = {
     'siblingOf', 'isAdopted', 'machineProjects', 'projectKit', 'projectJson', 'kitHasRecover', 'notedPaneOf', 'tmuxName', 'readUpList', 'recoverMachine', 'LEGACY_RECOVER_MESSAGE', 'legacyRecover',
     // machine status, tell, alert, pane-state, health
     'PANE_DIALOG', 'PANE_LIMIT_LINE', 'plainText', 'paneState', 'machineUsage', 'machineHealth', 'machineSpeaker', 'machineAlert', 'TELL_ENTER_TRIES', 'enterLanded', 'TELL_PREFIX', 'machineTell',
+    // the failed owner actions the hub keeps and machine status counts (failed-sends=)
+    'ACTION_FAILURES_MAX', 'hubFailuresFile', 'FAILURE_WORDS', 'FAILURE_RUN', 'FAILURE_ROLES', 'failureWhen', 'failureWriter', 'failureId', 'failureClean', 'failureIds', 'failureStrings', 'wordsSize', 'FAILURE_FILE_TYPES', 'fileExt', 'failureFold', 'failureLower', 'failureKey', 'failureUnquote', 'FAILURE_ID_TOKENS', 'failureScrub', 'FAILURE_CHECK', 'FAILURE_WITHHELD', 'failureVocab', 'failureVocabLoading', 'failureVocabLoad', 'failureKitWord', 'FAILURE_KIT_WORDS', 'FAILURE_KIT_REACH', 'failureLeaks', 'FAILURE_STRING_MAX', 'FAILURE_WORDS_MAX', 'failurePlain', 'FAILURE_PATH', 'failurePath', 'actionFailureLine', 'failureBy', 'FAILURE_SENDER_RATE', 'FAILURE_ALL_RATE', 'failureTimes', 'failureRateOk', 'failureSender', 'failureAllowed', 'failureHeldBack', 'appendActionFailure', 'appendActionFailureNow', 'ACTION_UNSURE', 'sentError', 'PAGE_FAILURE_KEYS', 'FAILURE_PAGE_SAID', 'FAILURE_PAGE_OTHER', 'FAILURE_KEYS', 'FAILURE_SAMPLES', 'failureShape', 'failureField', 'refusedFields', 'FAILURE_ROUTES', 'failureAction', 'pageFailure', 'pageFailureRateOk', 'readActionFailures', 'FAILURES_SHOWN', 'failurePairs', 'FAILURE_SAME_MS', 'failureGroups', 'failedSendsCount',
     'notedIn', 'openQuestionsOf', 'machineQuestions', 'utcDay', 'lastReview', 'harvestOf', 'machineKnowledge', 'vParts', 'versionBefore', 'portAnswers', 'hubLine', 'boxStatusLine',
     'box-memory', 'box-health-contract', 'box-health-sampler', 'box-health-processes', 'box-health-disk', 'box-health-state', 'box-health-pool', 'box-health-claude', 'box-health-park', 'box-health-room', 'machineLine', 'statusLastFile', 'partlyHeld', 'SUPERVISOR_IDLE_MS', 'supervisorIdleMinutes', 'OPERATOR_PR_MARK', 'OPERATOR_PR_WAIT_MS', 'operatorPrsLine', 'machineStatus',
     // operator threads
@@ -45389,9 +48682,15 @@ async function dashRoutesUpload(D, req, res, q) {
   // a file dropped on the page: before every other route, and before a byte of its body is read
   if (req.method === 'POST' && (req.url === '/upload' || req.url.startsWith('/upload?'))) {
     clearTimeout(q.bodyTimer);
-    try { return await receiveLaptopUpload(req, res, new URL(req.url, 'http://x').searchParams.get('name'), send); } catch (e) {
+    let name = null; // read in the try below (a bad URL is its 500)
+    // a refused upload is a failed owner action too (appendActionFailure): its reason, size and type, never its name
+    const upSend = (r, status, type, payload, ...rest) => {
+      if (status >= 400) appendActionFailure(actionFailuresFile(), { req, port: D.port, repo: path.basename(mainRoot), action: 'upload', status, error: sentError(payload), bodyBytes: Number(req.headers['content-length']) || undefined, fileType: fileExt(name) || undefined, scrub: name ? [name] : [] });
+      return send(r, status, type, payload, ...rest);
+    };
+    try { name = new URL(req.url, 'http://x').searchParams.get('name'); return await receiveLaptopUpload(req, res, name, upSend); } catch (e) {
       process.stderr.write(`a dropped file could not be stored: ${e.message}\n`);
-      if (!res.headersSent && !res.destroyed) return send(res, 500, 'application/json', JSON.stringify({ error: 'this machine could not store this file' }), { connection: 'close' });
+      if (!res.headersSent && !res.destroyed) return upSend(res, 500, 'application/json', JSON.stringify({ error: 'this machine could not store this file' }), { connection: 'close' });
       return void req.destroy();
     }
   }
@@ -45936,19 +49235,30 @@ async function dashRoutesReviewPage(D, req, res, q) {
 // every POST /api/<name> (pane-answer, owner-setting, secret, review-draft and review-answer, fleet-check, the ACTIONS), and the 404 for everything else
 async function dashRoutesOwner(D, req, res, q) {
   const { u } = q;
-  const { log, run, runAction, ID, autonomyArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer } = D;
+  const { log, run, runAction, ID, autonomyArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON, refreshHello, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer } = D;
   const name = req.method === 'POST' && u.pathname.startsWith('/api/') ? u.pathname.slice(5) : null;
+  const isReport = name === 'action-failure';
   const isSecret = name === 'secret';
   const isReview = name === 'review-draft' || name === 'review-answer';
   const isPane = name === 'pane-answer';
   const isOwnerSetting = name === 'owner-setting';
   const isCheck = name === 'fleet-check';
   const action = name && Object.hasOwn(ACTIONS, name) ? ACTIONS[name] : null;
-  if (!action && !isSecret && !isReview && !isPane && !isOwnerSetting && !isCheck) return send(res, 404, 'text/plain', 'not found');
+  if (!action && !isSecret && !isReview && !isPane && !isOwnerSetting && !isCheck && !isReport) return D.send(res, 404, 'text/plain', 'not found');
+  // every refusal or failure of an owner action from here on is one line in run/action-failures.jsonl
+  // (appendActionFailure): what the page was told, the child's stderr, never the owner's words. A
+  // secret's body is never read for it, and the page's own reports are not reported again.
+  // Once a secret's command has run, not even what it said is kept: a sink's output may hold the value.
+  const failed = { raw: null, stderr: null, size: 0, ran: false };
+  const send = (r, status, type, payload) => {
+    if (status >= 400 && !isReport) appendActionFailure(actionFailuresFile(), { req, port: D.port, repo: path.basename(mainRoot), action: name, status, error: isSecret && failed.ran ? 'the secret was not posted, or only in part (what the command said is not kept)' : sentError(payload), kitSaid: failed.kitSaid, field: failed.field, stderr: failed.stderr, bodyBytes: failed.size || undefined }, isSecret ? null : failed.raw);
+    return D.send(r, status, type, payload);
+  };
   // an owner action, answered however it ends: the kept /api/data build is stale from its answer's
   // head on, before a byte of it reaches the page, so the page's next read waits for a new build
+  // (a page's failure report changes nothing the data shows: no new build for it)
   const head = res.writeHead;
-  res.writeHead = function (...a) { D.dataEpoch += 1; D.actedEpoch = D.dataEpoch; return head.apply(this, a); };
+  if (!isReport) res.writeHead = function (...a) { D.dataEpoch += 1; D.actedEpoch = D.dataEpoch; return head.apply(this, a); };
   // A browser sends Origin on every fetch POST, and Sec-Fetch-Site to a loopback or https origin
   // (not to a --host LAN address over http); a secret or a review is accepted only with both
   // present. Every other owner action needs at least one of them saying this page, and neither
@@ -45962,7 +49272,8 @@ async function dashRoutesOwner(D, req, res, q) {
   // there it is kept in grant, for that child alone (grantEnv).
   const grant = requestGrant(req);
   if (grant?.bad) return send(res, 400, 'application/json', JSON.stringify({ error: GRANT_MALFORMED }));
-  if (grant && !(action && (name === 'thread-new' || name === 'thread-say'))) return send(res, 403, 'application/json', JSON.stringify({ error: GRANT_THREADS_ONLY }));
+  // (and its page's report of a failure, which acts on nothing: appendActionFailure)
+  if (grant && !(action && (name === 'thread-new' || name === 'thread-say')) && !isReport) return send(res, 403, 'application/json', JSON.stringify({ error: GRANT_THREADS_ONLY }));
   // A review's result or draft is up to 4 MB, plus its envelope.
   // An answer or a goal's notes hold the owner's words whole, up to OWNER_WORDS_CHARS characters: room
   // for them JSON-escaped (a line break is two bytes, a character outside plain English up to three).
@@ -45980,9 +49291,13 @@ async function dashRoutesOwner(D, req, res, q) {
     chunks.length = 0;
     // a body over the cap is drained and refused with a reason (an owner action's in the owner's terms,
     // below); a secret's, or one far over it, is cut off
-    if (isSecret || size > 4 * cap) req.destroy();
+    if (isSecret || size > 4 * cap) {
+      // cut off, so the page sees a network failure: the reason is kept (once) in the failures file
+      if (!req.destroyed && !isReport) appendActionFailure(actionFailuresFile(), { req, port: D.port, repo: path.basename(mainRoot), action: name, status: 413, error: `the body is over ${cap} bytes; cut off, nothing was saved`, bodyBytes: size });
+      req.destroy();
+    }
   });
-  req.on('end', () => { const buf = Buffer.concat(chunks); body = buf.toString('utf8'); buf.fill(0); chunks.length = 0; });
+  req.on('end', () => { const buf = Buffer.concat(chunks); body = buf.toString('utf8'); buf.fill(0); chunks.length = 0; failed.size = size; if (!isSecret) failed.raw = body; });
   // A body no check foresaw (a result nested thousands deep, which JSON.stringify can't walk) is
   // a bad request, never a crash: a throw from an end handler is an uncaught exception, and that
   // ends the dashboard.
@@ -45997,9 +49312,20 @@ async function dashRoutesOwner(D, req, res, q) {
     return false;
   };
   // The owner's own process, with the body on its stdin (never in argv or the server's output).
-  const ownerChild = (args, input, person) => runAction(args, { input, person }).then((r) => send(res, r.ok ? 200 : 400, 'application/json', JSON.stringify(r.ok ? { ok: true, out: r.stdout.trim() } : { error: r.stderr.split('\n').filter((l) => l && !l.startsWith('devteam: warning:')).join(' ').replace(/^devteam: /, '') || 'failed', out: r.stdout.trim() })));
+  const ownerChild = (args, input, person) => runAction(args, { input, person }).then((r) => { failed.ran = true; if (!r.ok && !isSecret) failed.stderr = r.stderr; return r; }).then((r) => send(res, r.ok ? 200 : 400, 'application/json', JSON.stringify(r.ok ? { ok: true, out: r.stdout.trim() } : { error: r.stderr.split('\n').filter((l) => l && !l.startsWith('devteam: warning:')).join(' ').replace(/^devteam: /, '') || 'failed', out: r.stdout.trim() })));
   // Check now (kit-251): fleet status after a fetch from origin. A POST, as every other request that
   // changes refs is: the body is read to its end (the cap above holds) and nothing in it is used.
+  // A failure the page saw (pageFailure): kept beside the server's own, at most 30 a minute
+  if (isReport) return req.on('end', () => guarded(() => {
+    if (over) return send(res, 413, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
+    let parsed;
+    try { parsed = JSON.parse(body || '{}'); } catch { return send(res, 400, 'application/json', JSON.stringify({ error: 'bad json' })); }
+    const rec = pageFailure(parsed);
+    if (!rec) return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields: { action, message or status, cause?, id?, thread?, question?, goal?, client?, files? }' }));
+    if (!pageFailureRateOk(actionFailuresFile(), req)) return send(res, 429, 'application/json', JSON.stringify({ error: 'too many failure reports this minute; this one was not kept' }));
+    appendActionFailure(actionFailuresFile(), { ...rec, req, source: 'page', port: D.port, repo: path.basename(mainRoot) });
+    send(res, 200, 'application/json', JSON.stringify({ ok: true }));
+  }));
   if (isCheck) return req.on('end', async () => {
     if (over) return send(res, 413, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
     // a deadline, as an action under the gateway's 15 s has (kit-339); home's origin unreachable is a
@@ -46116,20 +49442,21 @@ async function dashRoutesOwner(D, req, res, q) {
       ownerChild(['answer', parsed.id, '--review-result', '-', ...autonomyArgs(parsed), ...files], textOut, person);
     }));
   }
-  req.on('end', async () => {
+  req.on('end', async () => { try {
     if (over) return send(res, 413, 'application/json', JSON.stringify({ error: longWords ? `That is too long to send: the most one answer or note holds is ${OWNER_WORDS_CHARS.toLocaleString('en-US')} characters. Shorten it; your text is still in the box, and nothing was saved.` : 'That is too long to send. Shorten it; your text is still in the box, and nothing was saved.' }));
     let parsed;
     try { parsed = JSON.parse(body || '{}'); } catch { return send(res, 400, 'application/json', JSON.stringify({ error: 'bad json' })); }
     // the owner's words too long for the action: said so, never "missing or invalid fields"
     let long = null;
     try { long = isObj(parsed) && Object.hasOwn(ACTION_LONG, name) ? ACTION_LONG[name](parsed) : null; } catch {}
-    if (long) return send(res, 400, 'application/json', JSON.stringify({ error: long }));
+    // (the kit's own words: a length, in the owner's terms, with none of theirs)
+    if (long) { failed.kitSaid = true; return send(res, 400, 'application/json', JSON.stringify({ error: long })); }
     // a body no check foresaw (one nested thousands deep) is a bad request, never a crash: a throw
     // here is an unhandled rejection, and that ends the dashboard
     let args;
     try { args = action(parsed); } catch { return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' })); }
     if (args && args.some((a) => typeof a !== 'string' || a.includes('\0'))) args = null;
-    if (!args) return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
+    if (!args) { failed.kitSaid = true; failed.field = failureField(action, parsed); return send(res, 400, 'application/json', JSON.stringify({ error: refusedFields(failed.field) })); }
     const person = personOr400();
     if (person === false) return;
     // the owner's words on the child's stdin (--words-stdin), whatever their length
@@ -46144,7 +49471,9 @@ async function dashRoutesOwner(D, req, res, q) {
     // the two never meet: words on stdin are answer and goal-decide's, a turn's proof thread say and new's
     // and the computer's mark (kit-74), on that child's env alone, as the person is
     const env = grantEnv(turnProof ? { DEVTEAM_TURN_PROOF: 'stdin' } : {}, grant);
+    failed.ran = true;
     const r = await runAction(args, { timeout: ACTION_MS[name] ?? 0, person, env, ...(turnProof ? { input: JSON.stringify({ proof: turnProof }) } : { input }) });
+    if (!r.ok) failed.stderr = r.stderr;
     // what the hub lists (the Inbox count, the fleet's mode) follows an owner action at once
     if (r.ok) refreshHello();
     if (r.ok && ACTION_JSON.has(name)) {
@@ -46153,7 +49482,12 @@ async function dashRoutesOwner(D, req, res, q) {
       return send(res, isObj(said) ? 200 : 500, 'application/json', JSON.stringify(isObj(said) ? said : { error: 'the action printed no JSON' }));
     }
     send(res, r.ok ? 200 : 400, 'application/json', JSON.stringify(r.ok ? { ok: true, out: r.stdout.trim() } : { error: r.stderr.split('\n').filter((l) => l && !l.startsWith('devteam: warning:')).join(' ').replace(/^devteam: /, '') }));
-  });
+  } catch (e) {
+    // a throw no check foresaw: a 500 the page can show, and its class and message in the failures
+    // file (scrubbed there), never an unhandled rejection
+    failed.stderr = `${e?.name ?? typeof e}: ${e?.message ?? String(e)}`;
+    if (!res.headersSent) send(res, 500, 'application/json', JSON.stringify({ error: failed.ran ? ACTION_UNSURE : 'the dashboard failed before it did this; nothing was saved' }));
+  } });
   return;
 }
 const DASHBOARD_ROUTES = [dashRoutesUpload, dashRoutesPage, dashRoutesViewer, dashRoutesThreads, dashRoutesReads, dashRoutesFiles, dashRoutesArtifacts, dashRoutesReviewPage, canvasRoutes, canvasPageRoutes, canvasLibraryRoutes, dashRoutesAlpha, dashRoutesApp, dashRoutesOwner];
@@ -46889,6 +50223,7 @@ async function cmdDashboard() {
   const workingWatch = presenceChanged(path.dirname(THREAD_WORKING_FILE), () => presence.changed(), { file: path.basename(THREAD_WORKING_FILE) });
   every(workingWatch.tick, 1000);
   const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, publishRead, supervisorPane, supervisorAsks, sessionPrompts, threadSessions, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, canvas, canvasPost, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
+  failureVocabLoad(); // the kit's words, for a failed action's line, read now and off the request path
   // A throw out of any route is that request's failure (dashRequestFailed), never the dashboard's
   // stop: a rejection out of this async handler would reach processLog, which exits.
   const server = http.createServer(async (req, res) => {
@@ -54149,6 +57484,7 @@ function builtinDuties({ timed = false } = {}) {
   return [
     ...rows,
     { name: 'sensors', every: 'each cycle', last_at: sec(sensorsAt), next_at: null, next_due: null, ...dutyState(null), note: 'Production signals, read on every wait cycle.', setting: null },
+    pruneDutyRow(sec, plus),
   ];
 }
 // The overdue duties, [{ name, overdue_days }], for hello (its duties, which box-status shows, and a
@@ -54893,6 +58229,233 @@ function sensorSamples(name, sinceMs = 0) {
   }
   return SAMPLES.get(name).filter((s) => s.t >= sinceMs);
 }
+// series@1's reader (kit-1333): the samples of one sensor series, [{ t, value, unit }] (t in ms, unit a
+// string or null), oldest first, only t >= since. They are the rows of the sensor's samples file
+// (run/sensors/<sensor>/samples.jsonl, read once per process through sensorSamples) whose metric is the
+// ref's and whose value is a finite number. A metric never written, or a sensor with no samples file,
+// gives []. A ref parseSeriesRef refuses (a record: ref among them) throws: a caller reads a ref it
+// parsed. A rule, a reading or a scenario sees only this, so a record: reader added later changes none.
+function seriesSamples(ref, { since = 0 } = {}) {
+  const p = parseSeriesRef(ref);
+  if (p.error) throw new Error(`seriesSamples: ${p.error}`);
+  return sensorSamples(p.sensor, since)
+    .filter((s) => s.metric === p.metric && typeof s.value === 'number' && Number.isFinite(s.value) && Number.isFinite(s.t))
+    .map((s) => ({ t: s.t, value: s.value, unit: typeof s.unit === 'string' ? s.unit : null }))
+    .sort((a, b) => a.t - b.t);
+}
+// watch-rule@1's coverage (kit-1333): when the sensor was heard, from its samples' times (any metric's:
+// a poll writes its metrics at one time), up to now. Two samples at most 2 x every_minutes apart cover
+// the time between them. A longer gap is not covered, nor the time before the first sample, nor the time
+// since the last one once now is more than 2 x every_minutes past it: time the sensor didn't hear is not
+// "nothing happened". Samples after now are left out. Pure. → { every_ms, now, last (the newest sample's
+// time, or null), spans: [[from, to], …] } in ms, oldest first, each from < to, none touching.
+function seriesCoverage(samples, { every_minutes, now }) {
+  if (!(every_minutes > 0) || !Number.isFinite(now)) throw new TypeError('seriesCoverage: every_minutes above 0 and a finite now (ms)');
+  const every = every_minutes * 60000;
+  const ts = samples.map((s) => s?.t).filter((t) => Number.isFinite(t) && t <= now).sort((a, b) => a - b);
+  const spans = [];
+  const add = (a, b) => { const last = spans[spans.length - 1]; if (last && last[1] === a) last[1] = b; else spans.push([a, b]); };
+  for (let i = 1; i < ts.length; i++) if (ts[i] > ts[i - 1] && ts[i] - ts[i - 1] <= 2 * every) add(ts[i - 1], ts[i]);
+  const last = ts.length ? ts[ts.length - 1] : null;
+  if (last !== null && now > last && now - last <= 2 * every) add(last, now);
+  return { every_ms: every, now, last, spans };
+}
+// watch-rule@1's arithmetic (kit-1333): one rule judged at now over its samples. Pure: it reads no file
+// and no clock, and changes none of its inputs. rule is one watchRuleProblems accepts (its defaults from
+// WATCH_RULE_SHAPE); samples are the rule metric's [{ t, value }], oldest first (seriesSamples), or
+// { <metric>: [...] } holding the rule's metric and a runway's rate_metric; coverage is seriesCoverage's
+// over the sensor's samples at the same now. → { state: 'fire'|'clear'|'insufficient', value (what it
+// judged), expected ({ value, low?, high? }: the normal, its range), window ({ from, to, covered }: the
+// span it read, ISO, and the share heard, 0-1), projection ({ text, at?, value? }), reason (one plain
+// sentence) }, each but state and reason null when it has none. insufficient is "waiting for history":
+// too little heard to judge, and never fires. An unknown rule, or a now that is no finite number, throws.
+const watchEval = (() => {
+  const H = 3600000, D = 86400000;
+  const iso = (ms) => new Date(ms).toISOString();
+  const day = (ms) => iso(ms).slice(0, 10);
+  // a time in words: the hour and the day, UTC
+  const when = (ms) => `${iso(ms).slice(11, 16)} UTC on ${day(ms)}`;
+  const num = (x) => String(Math.abs(x) >= 100 ? Math.round(x) : Math.round(x * 10) / 10);
+  const sum = (xs) => xs.reduce((a, b) => a + b, 0);
+  const median = (xs) => { const s = [...xs].sort((a, b) => a - b), n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };
+  // a quantile of sorted values, interpolated between ranks (q 0.25 of 1,2,3,4 is 1.75)
+  const quantile7 = (s, q) => { const h = (s.length - 1) * q, lo = Math.floor(h); return s[lo] + (h - lo) * (s[Math.min(lo + 1, s.length - 1)] - s[lo]); };
+  // the time in [a, b) the spans cover
+  const covered = (spans, a, b) => { let c = 0; for (const [x, y] of spans) { if (x >= b) break; if (y > a) c += Math.min(b, y) - Math.max(a, x); } return c; };
+  // whether the time from a to b (a < b) lies wholly inside one span; asked with b never falling, as it
+  // walks the spans once
+  const wholly = (spans) => { let k = 0; return (a, b) => { while (k < spans.length && spans[k][1] < b) k++; return a < b && k < spans.length && spans[k][0] <= a; }; };
+  // a span of no length (one sample) has no share heard, so it carries none
+  const windowOf = (cov, from, to) => (to > from ? { from: iso(from), to: iso(to), covered: Math.round((covered(cov.spans, from, to) / (to - from)) * 1000) / 1000 } : { from: iso(from), to: iso(to) });
+  const result = (state, reason, more = {}) => ({ state, value: null, expected: null, window: null, projection: null, ...more, reason });
+  const waiting = (reason, more) => result('insufficient', `waiting for history: ${reason}`, more);
+  const heardNow = (cov, now) => cov.last !== null && now - cov.last <= 2 * cov.every_ms;
+  const silence = (cov, now) => (cov.last === null ? 'nothing heard yet' : `not heard for ${num((now - cov.last) / H)} h`);
+  // a counting series as what each sample adds: delta, its value; total (a running total that resets at
+  // each UTC day), its rise since the sample before on the same UTC day, or its value after a new day or a
+  // fall. counted: the time since the sample before is wholly covered, so the count belongs to heard time.
+  const countsOf = (xs, counting, spans) => {
+    const heard = wholly(spans);
+    return xs.map((s, i) => {
+      const p = xs[i - 1];
+      const n = counting === 'total' && p && Math.floor(p.t / D) === Math.floor(s.t / D) && s.value >= p.value ? s.value - p.value : s.value;
+      return { t: s.t, n, counted: !!p && heard(p.t, s.t) };
+    });
+  };
+  const rules = {
+    threshold(r, xs, cov) {
+      if (!xs.length) return waiting('no samples yet');
+      const last = xs[xs.length - 1];
+      const past = (v) => (r.above !== undefined && v > r.above) || (r.below !== undefined && v < r.below);
+      const run = xs.slice(-r.for);
+      const bound = r.above !== undefined && (r.below === undefined || last.value > r.above) ? r.above : r.below;
+      const expected = r.above !== undefined && r.below !== undefined ? { value: bound, low: r.below, high: r.above } : { value: bound };
+      const more = { value: last.value, expected, window: windowOf(cov, run[0].t, last.t) };
+      const side = r.above !== undefined && last.value > r.above ? `above ${num(r.above)}` : `below ${num(r.below)}`;
+      if (run.length === r.for && run.every((s) => past(s.value))) return result('fire', `${num(last.value)} is ${side}${r.for > 1 ? ` for ${r.for} samples in a row` : ''}`, more);
+      const n = [...xs].reverse().findIndex((s) => !past(s.value));
+      return result('clear', past(last.value) ? `${num(last.value)} is ${side}, ${n === -1 ? xs.length : n} of the ${r.for} samples in a row it takes` : `${num(last.value)} is within its bound`, more);
+    },
+    change(r, xs, cov) {
+      if (!xs.length) return waiting('no samples yet');
+      const last = xs[xs.length - 1];
+      if (r.to !== undefined) {
+        const was = [...xs].reverse().find((s) => s.value !== r.to);
+        const more = { value: last.value, expected: was ? { value: was.value } : null, window: windowOf(cov, xs[0].t, last.t) };
+        return last.value === r.to ? result('fire', `${num(last.value)} has reached ${num(r.to)}`, more) : result('clear', `${num(last.value)} is not ${num(r.to)}`, more);
+      }
+      // an episode opens on a move in direction from the value before (any: either way), and holds while the
+      // value stays at or past the level it moved to; a move back closes it (and opens none)
+      let open = null;
+      for (let i = 1; i < xs.length; i++) {
+        const [a, b] = [xs[i - 1].value, xs[i].value];
+        if (a === b) continue;
+        if (open) { if (open.dir > 0 ? b < open.level : b > open.level) open = null; continue; }
+        const dir = Math.sign(b - a);
+        if (r.direction === 'any' || (r.direction === 'up' ? dir > 0 : dir < 0)) open = { dir, from: a, level: b, at: xs[i].t };
+      }
+      if (!open) return result('clear', `${num(last.value)}: no move ${r.direction === 'any' ? '' : `${r.direction} `}that still holds`, { value: last.value, window: windowOf(cov, xs[0].t, last.t) });
+      return result('fire', `${num(last.value)}, ${open.dir > 0 ? 'up' : 'down'} from ${num(open.from)} since ${when(open.at)}`, { value: last.value, expected: { value: open.from }, window: windowOf(cov, open.at, last.t) });
+    },
+    stale(r, xs, cov, now) {
+      const from = now - r.window_days * D;
+      const window = windowOf(cov, from, now);
+      if (!heardNow(cov, now)) return waiting(silence(cov, now), { window });
+      const heard = covered(cov.spans, from, now);
+      if (heard < 0.5 * (now - from)) return waiting(`${Math.round(window.covered * 100)}% of the ${r.window_days}-day window heard, 50% needed`, { window });
+      const counts = countsOf(xs, r.counting, cov.spans);
+      const events = sum(counts.filter((c) => c.counted && c.t > from).map((c) => Math.max(0, c.n)));
+      if (events < r.min_events) return waiting(`${num(events)} event(s) in the window, ${r.min_events} needed`, { window });
+      const lastAt = counts.findLast((c) => c.n > 0).t;
+      const quiet = covered(cov.spans, lastAt, now);
+      const rate = events / heard;
+      const projection = { text: `usually about 1 every ${num(1 / rate / H)} h; none for ${num(quiet / H)} h` };
+      const more = { value: quiet / H, expected: { value: 1 / rate / H }, window, projection };
+      const p = Math.exp(-rate * quiet);
+      return p < r.p ? result('fire', `none for ${num(quiet / H)} h heard, against about 1 every ${num(1 / rate / H)} h: that long a silence has a chance of ${p.toPrecision(2)}, under ${r.p}`, more)
+        : result('clear', `none for ${num(quiet / H)} h heard: that long a silence has a chance of ${p.toPrecision(2)}, not under ${r.p}`, more);
+    },
+    baseline(r, xs, cov, now) {
+      const top = Math.floor(now / H) * H - H;
+      const buckets = new Map();
+      const counts = r.counting ? countsOf(xs, r.counting, cov.spans) : xs.map((s) => ({ t: s.t, n: s.value, counted: true }));
+      for (const c of counts) { const h = Math.floor(c.t / H) * H; if (h <= top) { if (!buckets.has(h)) buckets.set(h, []); buckets.get(h).push(c); } }
+      // an hour's value: the sum of its counted deltas (a count), or the median of its samples (a level);
+      // none for an hour under half heard
+      const hourly = (h) => {
+        if (covered(cov.spans, h, h + H) < H / 2) return undefined;
+        const cs = buckets.get(h) ?? [];
+        if (r.counting) return sum(cs.filter((c) => c.counted).map((c) => c.n));
+        return cs.length ? median(cs.map((c) => c.n)) : undefined;
+      };
+      const v = hourly(top);
+      if (v === undefined) return waiting(`the hour from ${when(top)} was under half heard`, { window: windowOf(cov, top, top + H) });
+      let normal = null, why = '';
+      if (covered(cov.spans, now - 28 * D, now) >= 21 * D) {
+        const pts = [];
+        for (let w = 1; w <= 4; w++) for (const d of [-1, 0, 1]) { const x = hourly(top - w * 168 * H + d * H); if (x !== undefined) pts.push(x); }
+        const m = pts.length ? median(pts) : 0;
+        const mad = pts.length ? median(pts.map((x) => Math.abs(x - m))) : 0;
+        if (pts.length >= 9 && mad > 0) normal = { m, sigma: 1.4826 * mad, how: `this hour of the week over ${pts.length} past hours`, from: now - 28 * D };
+        else why = pts.length < 9 ? `${pts.length} past hours of this hour of the week, 9 needed` : 'this hour of the week never varies';
+      } else why = 'under 3 weeks heard for an hour-of-week normal';
+      if (!normal) {
+        const from = top - r.window_days * D;
+        const vals = [];
+        for (let h = from; h < top; h += H) { const x = hourly(h); if (x !== undefined) vals.push(x); }
+        const s = [...vals].sort((a, b) => a - b);
+        const iqr = s.length ? quantile7(s, 0.75) - quantile7(s, 0.25) : 0;
+        if (covered(cov.spans, from, top) < 0.5 * (top - from)) why += `; under half of the last ${r.window_days} days heard`;
+        else if (vals.length < r.min_samples) why += `; ${vals.length} hourly values in the last ${r.window_days} days, ${r.min_samples} needed`;
+        else if (!(iqr > 0)) why += `; the last ${r.window_days} days never vary`;
+        else normal = { m: median(vals), sigma: iqr / 1.349, how: `the last ${r.window_days} days' ${vals.length} hourly values`, from };
+      }
+      if (!normal) return waiting(why, { value: v, window: windowOf(cov, top, top + H) });
+      const { m, sigma } = normal;
+      const z = (v - m) / sigma;
+      const [low, high] = [m - r.k * sigma, m + r.k * sigma];
+      const more = { value: v, expected: { value: m, low, high }, window: windowOf(cov, normal.from, top + H), projection: { text: `expected about ${num(m)} (usual range ${num(low)}-${num(high)})`, value: m } };
+      const fires = r.direction === 'up' ? z > r.k : r.direction === 'down' ? z < -r.k : Math.abs(z) > r.k;
+      return result(fires ? 'fire' : 'clear', `${num(v)} in the hour from ${when(top)}, ${num(Math.abs(z))} times the usual spread ${z < 0 ? 'below' : 'above'} ${num(m)}, the normal of ${normal.how}`, more);
+    },
+    runway(r, xs, cov, now, rateXs) {
+      const from = now - r.window_days * D;
+      const window = windowOf(cov, from, now);
+      if (!xs.length) return waiting('no samples yet', { window });
+      if (!heardNow(cov, now)) return waiting(silence(cov, now), { window });
+      const heard = covered(cov.spans, from, now);
+      if (heard < 3 * D) return waiting(`${num(heard / D)} covered day(s), 3 needed`, { window });
+      if (heard < 0.5 * (now - from)) return waiting(`${Math.round(window.covered * 100)}% of the ${r.window_days}-day window heard, 50% needed`, { window });
+      const onHand = xs[xs.length - 1].value;
+      const used = r.rate_metric
+        ? sum(countsOf(rateXs, r.counting, cov.spans).filter((c) => c.counted && c.t > from).map((c) => Math.max(0, c.n)))
+        : ((heardBetween) => sum(xs.map((s, i) => (i && heardBetween(xs[i - 1].t, s.t) && s.t > from ? Math.max(0, xs[i - 1].value - s.value) : 0))))(wholly(cov.spans));
+      const rate = used / (heard / D);
+      if (!(rate > 0)) return waiting(`no ${r.rate_metric ? r.rate_metric : 'fall'} in the ${num(heard / D)} days heard, so no rate to project`, { value: onHand, window });
+      const left = Math.max(0, onHand) / rate;
+      // past 10 years no date is named: a far one isn't news, and past year 9999 none can be written
+      const at = left <= 3653 ? now + left * D : null;
+      const text = onHand <= 0 ? `has run out (${num(onHand)} on hand)` : at === null ? 'lasts over 10 years at this rate' : left < 0.5 ? `runs out within a day (around ${day(at)})` : `runs out in about ${Math.round(left)} day${Math.round(left) === 1 ? '' : 's'} (around ${day(at)})`;
+      const more = { value: onHand, window, projection: at === null ? { text } : { text, at: iso(at) } };
+      return result(left < r.below_days ? 'fire' : 'clear', `${num(onHand)} on hand at about ${num(rate)} a day over ${num(heard / D)} days heard: ${num(left)} days left, ${left < r.below_days ? 'under' : 'not under'} ${num(r.below_days)}`, more);
+    },
+    budget(r, xs, cov, now) {
+      const d = new Date(now);
+      const today = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+      const start = r.period === 'day' ? today : r.period === 'week' ? today - ((d.getUTCDay() + 6) % 7) * D : Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+      const end = r.period === 'day' ? start + D : r.period === 'week' ? start + 7 * D : Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+      const window = windowOf(cov, start, now);
+      const inPeriod = xs.filter((s) => s.t >= start);
+      if (!inPeriod.length) return waiting(`nothing recorded this ${r.period} yet`, { window });
+      const spend = r.cumulative ? inPeriod[inPeriod.length - 1].value : sum(countsOf(xs, r.counting, cov.spans).filter((c) => c.t >= start).map((c) => c.n));
+      const elapsed = (now - start) / (end - start);
+      const projected = inPeriod.length >= 3 && elapsed >= 0.2 ? spend / elapsed : null;
+      const more = { value: spend, expected: { value: r.cap }, window, projection: projected === null ? null : { text: `on course for ${num(projected)} by ${day(end)} against a cap of ${num(r.cap)}`, at: iso(end), value: projected } };
+      if (spend >= r.warn_at * r.cap) return result('fire', `${num(spend)} spent this ${r.period}, at or past ${Math.round(r.warn_at * 100)}% of the cap of ${num(r.cap)}`, more);
+      if (projected !== null && projected > r.cap) return result('fire', `${num(spend)} spent with ${Math.round(elapsed * 100)}% of the ${r.period} gone: on course for ${num(projected)}, past the cap of ${num(r.cap)}`, more);
+      return result('clear', projected === null ? `${num(spend)} spent this ${r.period}, under ${Math.round(r.warn_at * 100)}% of the cap of ${num(r.cap)}, and too early to project (${Math.round(elapsed * 100)}% gone, ${inPeriod.length} sample(s))` : `${num(spend)} spent: on course for ${num(projected)}, within the cap of ${num(r.cap)}`, more);
+    },
+  };
+  return function watchEval(rule, samples, now, coverage) {
+    const shape = isObj(rule) && typeof rule.rule === 'string' && Object.hasOwn(rules, rule.rule) ? WATCH_RULE_SHAPE.rules[rule.rule] : null;
+    if (!shape) throw new TypeError(`watchEval: no rule ${JSON.stringify(rule?.rule)}`);
+    if (!Number.isFinite(now)) throw new TypeError('watchEval: now is a time in ms');
+    const defaults = {};
+    for (const [k, f] of Object.entries({ ...WATCH_RULE_SHAPE.common, ...shape.fields })) if (f.default !== undefined) defaults[k] = f.default;
+    const r = { ...defaults, ...shape.defaults, ...rule };
+    // a metric's samples as judged: a finite time up to now and a finite value, oldest first (copied only
+    // when they are not so already, as seriesSamples gives them)
+    const of = (metric) => {
+      const xs = Array.isArray(samples) ? (metric === r.metric ? samples : []) : isObj(samples) && Array.isArray(samples[metric]) ? samples[metric] : [];
+      const good = (s) => isObj(s) && Number.isFinite(s.t) && typeof s.value === 'number' && Number.isFinite(s.value) && s.t <= now;
+      let ready = true;
+      for (let i = 0; i < xs.length && ready; i++) ready = good(xs[i]) && (i === 0 || xs[i - 1].t <= xs[i].t);
+      return ready ? xs : xs.filter(good).sort((a, b) => a.t - b.t);
+    };
+    const cov = isObj(coverage) && Array.isArray(coverage.spans) ? coverage : { every_ms: 0, now, last: null, spans: [] };
+    return rules[r.rule](r, of(r.metric), cov, now, r.rate_metric ? of(r.rate_metric) : []);
+  };
+})();
 // Nearest-rank quantile: the value at rank ceil(q n).
 const quantile = (xs, q) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return s[Math.max(0, Math.ceil(q * s.length) - 1)]; };
 const fmtMs = (ms) => (ms == null ? '-' : ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`);
@@ -55317,6 +58880,33 @@ async function pollProbe(m, st) {
   return { sample: { ok: true, ms: res.ms, events: res.events.length, invalid: res.invalid.length }, alerts, done: res.done };
 }
 const sensorDue = (m, st) => !st.last_at || Date.now() >= (st.next_at ? Date.parse(st.next_at) : Date.parse(st.last_at) + m.every_minutes * 60000 - 5000);
+// Evidence that a sensor watches production (salience-settings@1), for the supervisor to mark it from
+// (production_sensors): deterministic, read-only, and never trust by itself. 'public link <id>' when an
+// http sensor's url host is a url link's host, or this project's own name on the box's gateway
+// (<project>.<box>, id gateway:<project>, only a name the gateway binds: one host label, not reserved);
+// 'saw release <act id>' for each release act of the last 30 days (release-production; only the supervisor
+// and the owner write acts), oldest first, that this sensor wrote a deploy line within 2 hours after (the
+// line's own time, never the time the probe's output gives). [] when none.
+function productionEvidence(m, s = loadSettings()) {
+  const ev = [];
+  const hostOf = (u) => { try { return new URL(u).host.toLowerCase(); } catch { return null; } };
+  const host = m.kind === 'http' && typeof m.url === 'string' ? hostOf(m.url) : null;
+  if (host) {
+    for (const [id, l] of Object.entries(isObj(s.links) ? s.links : {})) if (isObj(l) && l.kind === 'url' && typeof l.url === 'string' && hostOf(l.url) === host) ev.push(`public link ${id}`);
+    const box = previewBox();
+    // the gateway binds a project's name only as one host label, not reserved (cloud/gateway.mjs HOST_LABEL, RESERVED_LABELS)
+    const bound = typeof s.project === 'string' && /^(?!\d+$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s.project) && !['term', 'public', 'www'].includes(s.project);
+    if (box && bound && `${s.project}.${box.host}`.toLowerCase() === host) ev.push(`public link gateway:${s.project}`);
+  }
+  const since = Date.now() - 30 * 86400000;
+  const releases = logObjects('act').filter((a) => a.class === 'release-production').sort(byTime);
+  const deploys = logObjects('observation').filter((o) => fromSensor(o) && o.kind === 'deploy' && o.source === m.name && o.subject === sensorSubject(m.name)).map((o) => Date.parse(o.created_at));
+  for (const a of releases) {
+    const at = Date.parse(a.created_at);
+    if (at >= since && deploys.some((t) => t >= at && t <= at + 2 * 3600000)) ev.push(`saw release ${a.id}`);
+  }
+  return ev;
+}
 // What the dashboard and `sensor status` show: state, last check, uptime and latency over 24h and 7d.
 let STATUS_MEMO = null;
 function sensorStatus() {
@@ -55325,7 +58915,7 @@ function sensorStatus() {
     const st = sensorState(m.name);
     // whether it is trusted (and the hash a mark pins), a down's confirmation, a starved last round
     const { trust, check } = sensorTrust(m);
-    const signal = { trust, check, confirmed: st.state === 'down' && typeof st.confirmed === 'boolean' ? st.confirmed : null, degraded: !!st.degraded };
+    const signal = { trust, check, evidence: productionEvidence(m), confirmed: st.state === 'down' && typeof st.confirmed === 'boolean' ? st.confirmed : null, degraded: !!st.degraded };
     if (m.kind !== 'http') {
       const today = st.days?.[dateOnly(nowIso())] ?? newDay();
       const metrics = {};
@@ -56259,6 +59849,28 @@ function cmdSensorIgnore(sub) {
   const o = appendLog({ type: 'observation', source: fp.sensor, subject: sensorSubject(fp.sensor), detector: 'sensor', kind: 'sensor-unignored', detail: `unignored ${fp.id}${flagStr('reason') ? `: ${flagStr('reason')}` : ''}`, severity: 0, valence: 0, source_ref: fp.id, source_key: `sensor:${fp.sensor}:unignore:${fp.key}:${nowIso()}` }, by);
   out(`${o.id}: triage lists ${fp.id} again`);
 }
+// The signals a line the kit writes by itself answers (sensor incident, remediate), from what it acts
+// on: named holds signal keys and observation ids. The keys come first, each observation's own among
+// them, since a key is what a signal is read by; then the observations, newest first. At most the
+// contract's 20, and each only if the log line still holds it, so a line never fails for them. What is
+// left out is counted on the line, at the end of its field say ("signals left out: 3 of 23"), and
+// returned as left for the command to print.
+function fitSignals(fields, named, say) {
+  const obs = [...new Set(named)].map((v) => logGet(v)).filter((o) => o?.type === 'observation').sort(byTime).reverse();
+  const all = [...new Set([...named.filter((v) => !logGet(v)), ...obs.map(signalKeyOf), ...obs.map((o) => o.id)])];
+  const max = SCHEMA.$defs.types.act.properties.signals.maxItems;
+  const text = fields[say];
+  const told = (n) => ({ ...fields, [say]: `${text ? `${text}; ` : ''}signals left out: ${n} of ${all.length}` });
+  const pick = (base) => all.reduce((got, v) => (got.length < max && lineFits({ ...base, signals: [...got, v] }, 'supervisor') ? [...got, v] : got), []);
+  const whole = pick(fields);
+  if (whole.length === all.length) return { line: all.length ? { ...fields, signals: all } : fields, left: null };
+  // room for the count is kept before any signal is taken
+  const signals = pick(told(all.length));
+  const n = all.length - signals.length;
+  // a line with no room even for the count goes as it would have without signals; the command still says it
+  const line = lineFits(told(n), 'supervisor') ? told(n) : fields;
+  return { line: signals.length ? { ...line, signals } : line, left: `signals left out: ${n} of ${all.length} (the log line holds at most ${max}, in ${LINE_MAX} bytes)` };
+}
 // sensor incident <fingerprint…> --title t [--detail d]: a new incident. sensor incident <p-id>
 // --add <fingerprint…>: fold more into one. A fingerprint is in one open incident at a time.
 function cmdSensorIncident() {
@@ -56278,8 +59890,10 @@ function cmdSensorIncident() {
   const ids = fps.map((f) => f.id);
   const sev = incidentSeverity({ fingerprints: ids });
   const up = upkeepGoal();
-  const line = appendLog({ type: 'problem', title: flagStr('title') ?? die('sensor incident needs --title "…"'), severity: sev, realized: true, status: 'open', detail: flagStr('detail'), threatens: up ? [up.id] : [], refs, fingerprints: ids, sensor: fps[0].sensor }, 'supervisor');
+  const fit = fitSignals({ type: 'problem', title: flagStr('title') ?? die('sensor incident needs --title "…"'), severity: sev, realized: true, status: 'open', detail: flagStr('detail'), threatens: up ? [up.id] : [], refs, fingerprints: ids, sensor: fps[0].sensor }, [...ids, ...refs], 'detail');
+  const line = appendLog(fit.line, 'supervisor');
   out(`${line.id}: severity ${sev} (${sevScope(sev)}), ${ids.length} fingerprint(s)`);
+  if (fit.left) out(fit.left);
 }
 
 // ---- verify: an incident's fix in production ----
@@ -56590,6 +60204,9 @@ async function cmdRemediate() {
     src = { text };
     ({ env, redact } = probeEnv(m, null));
   } catch (e) { die(`${action}: ${e.message}`); }
+  // the signals it answers: the decision's own, the observations it names, and what its problems hold
+  const about = (d.refs ?? []).map((x) => logGet(x)).filter(Boolean);
+  const named = [...(d.signals ?? []), ...about.flatMap((o) => (o.type === 'observation' ? [o.id] : o.type === 'problem' ? [...(o.fingerprints ?? []), ...(o.signals ?? []), ...(o.fingerprints ?? []).flatMap((f) => fpObservations(f).map((x) => x.id))] : []))];
   const copy = probeCopy(src.text);
   fs.mkdirSync(lockDir, { recursive: true });
   try { fs.writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' }); } catch { copy.done(); die(`${d.id} is being carried out now (or a run died after it started: check production, then remove ${lock})`); }
@@ -56604,10 +60221,26 @@ async function cmdRemediate() {
   const ok = res.status === 0 && !res.timedOut;
   const why = res.timedOut ? `stopped after ${r.timeout_s}s: its effect is unknown, check production${r.undo ? ` (undo: ${r.undo})` : ''}` : res.status !== 0 ? `exited ${res.status ?? 'abnormally'}` : null;
   const output = `${scrubText(redact(`${res.out}${res.err ? `\n${res.err}` : ''}`)).trim()}${res.over ? '\n(output over 1 MB: the rest was dropped)' : ''}`.trim();
-  const act = appendLog({ type: 'act', decision: d.id, class: 'production-remediation', what: `ran ${action}${to ? ` to ${to}` : ''} (${r.kind}): ${ok ? 'ok' : `failed, ${why}`}${r.undo ? `; undo is ${r.undo}` : ''}`, refs: d.refs, reversible: !!r.undo && d.reversible !== false }, 'supervisor');
+  const did = { type: 'act', decision: d.id, class: 'production-remediation', what: `ran ${action}${to ? ` to ${to}` : ''} (${r.kind}): ${ok ? 'ok' : `failed, ${why}`}${r.undo ? `; undo is ${r.undo}` : ''}`, refs: [...(d.refs ?? [])], reversible: !!r.undo && d.reversible !== false };
+  // it ran, so its act is always logged: refs that leave no room are dropped from the end (the decision
+  // holds them all), never the remediation or its release, with room kept for both counts
+  const room = named.length ? '; signals left out: 9999 of 9999' : '';
+  const told = (n) => (n ? `${did.what}; refs left out: ${n} (${d.id} has them)` : did.what);
+  let cutRefs = 0;
+  while (!lineFits({ ...did, what: `${told(cutRefs)}${room}` }, 'supervisor')) {
+    const i = did.refs.findLastIndex((x) => !/^(remediation|release):/.test(x));
+    if (i === -1) break;
+    did.refs.splice(i, 1);
+    cutRefs += 1;
+  }
+  did.what = told(cutRefs);
+  const fit = fitSignals(did, named, 'what');
+  const act = appendLog(fit.line, 'supervisor');
   sensorObserve({ name: 'remediations' }, { subject: remediationRef(action), kind: ok ? 'remediation' : 'remediation-failed', detail: `${action}${to ? ` to ${to}` : ''}: ${ok ? 'ok' : why} in ${fmtMs(performance.now() - t0)}${output ? `\n${untrusted('what it printed', output.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').slice(-600))}` : ''}`.slice(0, 1200), severity: ok ? 0 : 3, valence: ok ? 1 : -1, refs: [act.id, d.id], source_key: `remediation:${action}:${act.id}` });
   fs.rmSync(lock, { force: true });
   out(`${act.id}: ${action} ${ok ? 'ok' : `failed (${why})`}`);
+  if (cutRefs) out(`refs left out of the act: ${cutRefs} (${d.id} has them)`);
+  if (fit.left) out(fit.left);
   if (output) out(untrusted(`what ${action} printed, redacted and scrubbed`, output.slice(-2000)));
   if (!ok) process.exitCode = 1;
 }
@@ -63115,7 +66748,7 @@ const HELP_SETUP = `Setup and roles
   supervisor-session                 the id of the supervisor's Claude Code conversation (claude --resume <id>); nothing if there's none, or another harness
   recover --nudge [--restart]   the operator, for a supervisor running but quiet (supervisor-quiet): types the watchdog's line into its idle pane once, whatever its looks; --restart relaunches it on its own conversation instead, as accounts-tick does after a usage limit
   recover [--dry-run] [--force] [--here] | recover --machine [--dry-run] [--force] [--in <dir>…] [--was-up <list>] [--session s] [--only <repo>]   after a restart (a dead laptop, a redeploy): bring back this repo's supervisor, or every repo's on this machine, if it was up and its fleet isn't held, on its exact conversation where the harness can (Claude Code); --force also starts one the owner stopped or whose fleet is held; --here runs it in this terminal; safe to run twice. --in adds every adopted repo in a folder; --was-up names a list of roots that were up (a box's), used up as they come back; --session puts each in that tmux session as sup-<repo>
-  machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane> | machine memory [--since 24h] [--per-ticket] [--json] | machine health [--json]   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone); the machine's memory by process from the hub's readings: in use now, the window's peak and what held it, and with --per-ticket the GB per active session at the day's load as the last line; the machine's live health from the hub, one line a section (room, cpu, memory, disk, io, claude, forecast, pool, box), or the hub's answer with --json. tell and alert are the operator's or the owner's
+  machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane> | machine memory [--since 24h] [--per-ticket] [--json] | machine health [--json] | machine prune [--quick] [--apply] [--json] [--only <class>[,<class>…]] | machine prune --restore [<id>|<path>|<run>]   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone); the machine's memory by process from the hub's readings: in use now, the window's peak and what held it, and with --per-ticket the GB per active session at the day's load as the last line; the machine's live health from the hub, one line a section (room, cpu, memory, disk, io, claude, forecast, pool, box), or the hub's answer with --json; what the machine holds that nothing needs (finished worktrees, processes and claude agents left by ended sessions, agents nobody is waiting on with their tokens since a parent last spoke, stale scratch and temp files, rotated logs, big caches, deleted files still held open), one line a finding, SAFE or REPORT, read-only: --quick the processes and agents alone, in seconds; --apply acts on the SAFE ones only (processes by SIGTERM then SIGKILL, files nothing uses and nobody wrote to lately, set aside for 48 hours before they go, so --restore <id> puts one back; never one holding a git checkout, never a worktree), each looked at again right before, none while a project moves machines, and logs each act in ~/.devteam/prune-<port>.log, never from a worker, planner, responder or thread session; stacksbot's and ~/operator's are only reported; watchman is read from its state file, never started; Upkeep runs it daily and its SAFE process classes every 10 minutes. tell and alert are the operator's or the owner's
   operator-thread new "<words>" [--title t] [--subject json] | say <ot-id> "<words>" | close <ot-id> | reopen <ot-id> ["<words>"] | start | reply <ot-id> "<words>" | list [--open | --waiting] [--json] | show <ot-id> | status   the owner's threads with the machine's operator, as the hub's Overview keeps them (beside the operator, in no repo): new, say, close, reopen and start are the owner's (start brings up a laptop's operator, once, in tmux session devteam-home); reply is the operator's; each owner turn is typed into the operator's pane as one line
   worker <ticket-id> [--resume [--if-gone]] [--force] | worker <ticket-id> --for auto-start --why w | worker <ticket-id> --remove [--force] | worker <ticket-id> --end [--reason r] | planner <feature> --end [--reason r] | planner <feature> [--goal <g-id>] [--resume] [--force] [--id-block <n>]   supervisor: a worktree, a tmux window and an agent for a ticket or a feature plan (a new planner names its goal and reserves n ticket numbers, default 20); refused while its goal is parked or let go, or draining for a session that hasn't run, or (a resume of one that ran aside) while the machine's memory is at its machine_memory_ceiling, unless --force (logged); --resume where no session exists starts fresh with the handoff note; worker --remove, once the ticket is merged and its worker logged phase done (--force before that), removes its worktree through the repo it belongs to and prunes that repo's worktree list (the branch stays), and ends the session as --end does; --end ends a session and keeps its worktree: it writes one worker-slots act "ended worker <id>[: r]" (refs the ticket; a planner's "ended planner plan-<feature>[: r]", refs plan/<feature>), then closes that session's window; refused for a session never launched, or with commits not on origin unless --reason says why; nothing for one already ended; accounts-tick won't relaunch an ended session until it is started again; --for auto-start is the kit's own start of a ready ticket (auto-start-tick, under auto_start_ready): refused unless every auto-start rule holds as read then, and its act carries for auto-start and --why
 ${RESPONDER_HELP}
@@ -63214,12 +66847,12 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   thread working <t-id> [--done]   (the session holding the owner's turn: the card shows it is responding until you reply)
   thread show <t-id> [--json | --shot <n>] | thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   the thread, its subject framed as data; --waiting: open threads where the supervisor owes a reply; --waiting --responder: the owner's turns owed and routed to the responder, oldest first; --with: the artifact notes handed to that session, not yet marked; any role, the operator's included (it writes nothing; --shot is refused it)
   withdraw <qid> [--reason r] | questions [--all] [--id q] [--json]   questions print in Inbox order: the most valuable first. detail <qid> [--applied-in <ticket-id> | --follow-up <ticket-id> [--pick "<option>"] | --no-change --reason "<plain words>" [--evidence <ticket-id>]]: without a flag, what the owner answered on a detail question (ask --detail), what shipped and what is owed; with one, record the work that carries their latest answer (and the option it carries: their latest pick unless --pick), its worker told first, or that nothing needs to change
-  ask … --stake 1-3 --urgency 1-3 [--settles <qid>… --settles-if "<answer>"]   rate every question: how much of what the fleet does next rides on the answer, how soon waiting costs, and the open questions one answer would settle (stake 3, same goal or feature)
+  ask … --stake 1-3 --urgency 1-3 [--signal <key|o-id>…] [--settles <qid>… --settles-if "<answer>"]   rate every question: how much of what the fleet does next rides on the answer, how soon waiting costs, and the open questions one answer would settle (stake 3, same goal or feature)
   rate <qid> [--stake 1-3] [--urgency 1-3] [--settles <qid>… | --settles none] [--unsettles <qid>…] [--settles-if "<answer>"]   supervisor: rate an open question again; --settles adds to what it settles
   next [--json]   the owner's next best step: the top of the Inbox, and why it is there
-  decide --class c [--scope s] [--approved qid|kid] [--options a b] [--rationale r] [--confidence 0-1] [--refs ids] [--irreversible] -- "<what>"   a judgment call and the trust it rests on; prints d-…
-  act --decision d-… -- "<what>"   carry out a decision (merge, ticket, withdraw, goal hold, worker, planner, fleet and link take --decision too)
-  act --class c [--scope s] [--approved qid|kid] [--refs ids] [--irreversible] [--repo <link>] -- "<what>"   an act that is its own decision; --repo names the repo a release, staging or production act was in
+  decide --class c [--scope s] [--approved qid|kid] [--options a b] [--rationale r] [--confidence 0-1] [--refs ids] [--signal <key|o-id>…] [--irreversible] -- "<what>"   a judgment call and the trust it rests on; prints d-…
+  act --decision d-… [--signal <key|o-id>…] -- "<what>"   carry out a decision (merge, ticket, withdraw, goal hold, worker, planner, fleet and link take --decision too)
+  act --class c [--scope s] [--approved qid|kid] [--refs ids] [--signal <key|o-id>…] [--irreversible] [--repo <link>] -- "<what>"   an act that is its own decision; --repo names the repo a release, staging or production act was in; --signal (repeatable, at most 20; on act, decide and ask) names the signals it answers, each by its key or an observation's id, apart from --refs
   decisions [--who owner|supervisor] [--class c] [--corrected] [--tail n] [--json]   every call, who made it and under what
   correct <decision-or-act-id> --reason r [--severity n]   (owner; --retro for the supervisor) | correct <id> --from-turn <u-id> --said "<whole clauses>" [--at <n>] | correct <id> --from-chat --said "<owner's words>"   (supervisor, the owner's correction) | repair <id> --how undo|fix-ticket|none
   correct <goal-impact d-id> --reason r --impact 1-4   (owner) give the goal's impact yourself; it stands until you give another
@@ -63238,7 +66871,7 @@ const HELP_OBSERVE = `Observe and orient
   exterior show | exterior check   show: main's project/exterior.md, what the project relates to, printed as it is; check: the working tree's draft against exterior@2 (a version 1 block refused), its dated sources, and on a repo not known to be private the names rule (a heading of any form refused: one of level 3 to 6 not named whole, or a # or ## one holding a capitalised word but Exterior, or a link host, not named whole, in origin main's strategy or dependency names, or a # or ## or HTML one holding raw HTML, a character reference, an invisible or control character, a lone mark, ~~, [ or ], since a top-level heading must be plain text; each other capitalised word and link host held until named on the chore); errors exit 1
   knowledge [--status s] [--kind k] [--kit] | knowledge --for <ticket|feature|class> | knowledge add|set … [--kit [on|off]] (--kit: the supervisor's tag on its own entry, "this would hold for any project", for the box's operator; it grants nothing) [--for-owner --plain "<words>"] (a lesson that would change something the owner set waits for them, its plain line first; any other the supervisor keeps itself)
   search "<words>" [--type <log type>|doc]… [--since <date>] [--limit n] [--json]   what the project already wrote about it, best first, quoted as data (supervisor.md §6)
-  problem [--all] | problem add --title t --severity n [--risk] [--threatens g…] | problem set <id> …`;
+  problem [--all] | problem add --title t --severity n [--risk] [--threatens g…] [--signal <key|o-id>…] (the signals it answers: each a signal's key or an observation's id) | problem set <id> …`;
 const HELP_GOALS = `Goals and retros
   goal [list|check|show|forecast|add|set|order|decide|approve|status|reading|hand-check|hold|park-sessions|impact] …
   goal impact <g-id> <1-4> --rationale "…" [--confidence 0-1]   supervisor: how much the goal matters to the project, judged against project/strategy.md (4 the project depends on it, 3 moves a number the project watches, 2 worth having, 1 housekeeping); orders the Inbox, never the work
@@ -63248,7 +66881,7 @@ const HELP_GOALS = `Goals and retros
   goal hand-check <g-id> --what "…" --steps "…" | --drop <o-id> --reason r   supervisor: a hand check owed to the goal-met question, never asked mid-goal; alone, lists the owed checks (supervisor.md §6)
   goal reading <g-id> --run | --approved <qid> | --value n   a reading by the measure's source: --run runs a repo check on main or a prod check; --approved records an owner goal's yes from its answered goal-met question; --value only for a goal with no source, or the owner's own (--owner)
   retro [--due | --print | --auto | close <date> --summary s --refs ids]
-  duties [--json]   Upkeep's built-in duties (retro, research, kit-sync, sensors): every, last run, next due, and state ok | due | overdue (by overdue_days); a research run is a merged spike whose slug starts research-; any role, the operator's included
+  duties [--json]   Upkeep's built-in duties (retro, research, kit-sync, sensors, prune): every, last run, next due, and state ok | due | overdue (by overdue_days); a research run is a merged spike whose slug starts research-; any role, the operator's included
   chore start <slug> [--what "…"] [--for <refs>] [--fresh] | chore adopt <slug> [--what "…"] [--for <refs>] | chore ask <slug> | chore drop <slug> --reason "…" [--approved <qid>] | chore pr <slug> --title t [--names-checked <word,…>]    a supervisor-written file (design, retro, architecture) and its PR; on a public or unknown repo it holds a self.md or exterior.md draft's unchecked names (capitalised words main's strategy.md and dependency files don't contain) until --names-checked names each, and an exterior.md naming an organisation or work main's strategy.md doesn't, which --names-checked never clears; chore start keeps an open branch's commits, refuses a dropped one unless --fresh, and records --what (the chore's title for the owner) and --for (the refs it serves: goal:<id>, or a thread's t-<id>, which must be in the log; a chore's goal is the first goal named, else upkeep); chore adopt records an existing branch; chore drop ends a chore and keeps its branch, and with --approved carries out a "Drop it" (close its PR first); chore ask puts a chore with no progress for chore_idle_days to the owner (land, keep or drop; default drop), only when its next move says so; a chore is bookkeeping (the log, a kit sync, an approved setting, a sensor, a mock revision for a thread), while code, design or content, work over an hour or two, or what a goal depends on is a ticket, and a chore that grows past that line becomes a ticket (metrics: chore-outgrown, chore_max_lines)`;
 const HELP_RECURRING = `Jobs under Upkeep (supervisor.md, Recurring jobs)
   recurring list [--json]   main's jobs (project/recurring.json at main) in name order: kind, every, title, who registered each through an answered recurring-edit question (or not), the runs a day against the cap of 100, and the pending questions; a file on main that doesn't read prints its problem and exits 1. --json: { entries: [{ name, entry, runs_a_day, registered: { qid, at, by, act } | null, problems?: ["…"] }], runs_a_day, cap, pending: [{ qid, name, change, status }] }; problems is there only when an entry breaks the shape (validate says the same)
@@ -63266,6 +66899,7 @@ const HELP_RECURRING = `Jobs under Upkeep (supervisor.md, Recurring jobs)
   metrics raises recurring-failing (a check failing fail_after runs in a row, no fix ticket), recurring-stale (not run in 3 intervals while wait runs), recurring-invalid (main's recurring.json doesn't read, breaks the shape, or is over the 100-runs-a-day cap), recurring-due and recurring-overdue (a chore due and not started, past its grace_days, high past twice them; neither raised while a fleet move holds Upkeep (drained or parked)) and recurring-stuck (a chore started grace_days ago and not finished); recurring run --due logs recurring-failed and recurring-recovered after each pass`;
 const HELP_LOG = `The log
   log [--type t] [--by w] [--id x] [--tail n] [--json] | log-check | log-sync [--dry-run] | history [<ticket-id>]
+  failures [--since <iso>] [--json] [--hub]   owner actions the dashboard (--hub: the machine's hub) refused or failed, and failures its page reported (run/action-failures.jsonl), newest last: time, source, action, status, ids, error; never the owner's words; any role, the operator's included
   record <id> [--json]   one record's stored fields, who created it and who set each field | peek <kind> <id> --json | --mermaid   what a dashboard sidepeek shows beyond the data: history, its kind's details and, for a record in the loop (observation, signal, lesson, problem, decision, act, learning), its lineage; --mermaid prints the lineage as Mermaid text
   sensor status [--json] | sensor test <name> [--since t] | sensor poll [--due] [--name n] [--rollup-day d] [--json] (supervisor; wait runs it) | sensor series <name> [--range 24h|7d]   production sensors from settings
   sensor show <fingerprint> | sensor discover [--record] [--json] | sensor stream <name> (wait runs it) | sensor scrub < text   a cached event (untrusted), what production is and can be seen, a stream's collector, the scrubber
@@ -63290,7 +66924,7 @@ ${[HELP_SETUP, HELP_HOLDS, HELP_GRAPH, HELP_CHECKS, HELP_SESSIONS, HELP_DECIDE, 
 // what the operator's for (operator-thread holds each of its verbs to the owner or the operator).
 // thread show and thread list let the operator debug a repo's owner and supervisor threads: neither
 // stamps, picks up or caches anything for it (thread show --shot, which keeps a picture, is refused).
-const OPERATOR_READS = new Set(['search', 'status', 'moves', 'graph', 'ready', 'metrics', 'hello', 'settings', 'supervisor-session', 'prompt', 'validate', 'questions', 'next', 'unread', 'log', 'messages', 'knowledge', 'goal', 'goal list', 'goal show', 'fleet status', 'fleet host', 'trust', 'problem', 'sensor status', 'sensor series', 'peek', 'recurring list', 'recurring show', 'duties', 'thread show', 'thread list']);
+const OPERATOR_READS = new Set(['search', 'status', 'moves', 'graph', 'ready', 'metrics', 'hello', 'settings', 'supervisor-session', 'prompt', 'validate', 'questions', 'next', 'unread', 'log', 'messages', 'knowledge', 'goal', 'goal list', 'goal show', 'fleet status', 'fleet host', 'trust', 'problem', 'sensor status', 'sensor series', 'peek', 'recurring list', 'recurring show', 'duties', 'failures', 'thread show', 'thread list']);
 const OPERATOR_SUBCOMMANDED = new Set(['fleet', 'goal', 'knowledge', 'problem', 'sensor', 'settings', 'unread', 'recurring', 'thread']);
 /* commandGroups start */
 // The commands that read the whole project and change nothing: one answer per git question, and each
@@ -63319,7 +66953,7 @@ const COMMANDS_GOALS = {
   goal: cmdGoal, retro: cmdRetro, chore: cmdChore, duties: cmdDuties,
 };
 const COMMANDS_LOG = {
-  log: cmdLog, record: cmdRecord, peek: cmdPeek, sensor: cmdSensor, 'log-check': cmdLogCheck, remediate: cmdRemediate, 'accounts-tick': cmdAccountsTick, 'auto-start-tick': cmdAutoStartTick, 'supervisor-session': cmdSupervisorSession, recover: cmdRecover, machine: cmdMachine, 'operator-thread': cmdOperatorThread, dispose: cmdDispose, 'log-sync': cmdLogSync, history: cmdHistory,
+  log: cmdLog, record: cmdRecord, failures: cmdFailures, peek: cmdPeek, sensor: cmdSensor, 'log-check': cmdLogCheck, remediate: cmdRemediate, 'accounts-tick': cmdAccountsTick, 'auto-start-tick': cmdAutoStartTick, 'supervisor-session': cmdSupervisorSession, recover: cmdRecover, machine: cmdMachine, 'operator-thread': cmdOperatorThread, dispose: cmdDispose, 'log-sync': cmdLogSync, history: cmdHistory,
 };
 const COMMANDS_HOLDS = {
   drain: cmdDrain, undrain: cmdUndrain, fleet: cmdFleet, handoff: cmdHandoff, wait: cmdWait,
