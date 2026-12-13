@@ -89,7 +89,7 @@ test('the hub takes the owner\'s turns only from its own page, within its caps, 
   assert.equal((await ask(HUB, 'POST', '/operator/constructor', { headers: own, body: {} })).status, 405, 'only the actions it has');
   assert.equal((await ask(HUB, 'PUT', '/operator/thread-new', { headers: own, body })).status, 405);
   // what a body may hold
-  const bad = async (route, b, why) => { const x = await post(route, b); assert.equal(x.status, 400, why); assert.equal(x.json.error, 'missing or invalid fields'); };
+  const bad = async (route, b, why) => { const x = await post(route, b); assert.equal(x.status, 400, why); assert.match(x.json.error, /^missing or invalid fields(?:: [a-z_]+)?$/); };
   await bad('thread-new', '{not json', 'bad JSON');
   await bad('thread-new', '[]', 'not an object');
   await bad('thread-new', { text: '' }, 'no words');

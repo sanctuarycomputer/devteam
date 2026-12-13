@@ -673,8 +673,8 @@ const homeAt = (() => {
     const proj = root && path.join(root, 'docs', 'devteam', 'project');
     // the machine's commands look after every project from anywhere, a folder that is no project included
     const machineWide = ['machine', 'operator-thread', 'hub'].includes(command) || (command === 'recover' && flags.machine) || (command === 'box-pins' && positional[0] === 'installed');
-    // a person's sign-in verbs run from any folder too: they are not the box image's, so not in IMAGE_RUNS
-    const anywhere = ['login', 'logout'].includes(command) || (command === 'whoami' && flags.hub !== undefined);
+    // a person's sign-in verbs, and the hub's failed owner actions (failures --hub), run from any folder too: not IMAGE_RUNS
+    const anywhere = ['login', 'logout'].includes(command) || (command === 'whoami' && flags.hub !== undefined) || (command === 'failures' && flags.hub !== undefined);
     if (proj && command && !machineWide && !anywhere && !['help', '--help', 'init'].includes(command) && !process.env.DEVTEAM_PROJECT && !flagStr('project') && !fs.existsSync(path.join(proj, 'settings.md')) && !(KIT_VIEWS.includes(command) && kitsOwnRepoAt(root))) die(`no ${path.relative(root, proj).split(path.sep).join('/')}/settings.md here (${root}): run init to adopt devteam in this repo, or run home's kit with DEVTEAM_HOME=<home>`);
     return { common, proj: null };
   }
@@ -721,7 +721,7 @@ if (process.env.DEVTEAM_RUN && command && !['help', '--help', 'machine', 'operat
 // What run/ holds that the kit made and rebuilds (or that is this machine's alone by nature);
 // anything else in it was put there by hand and doesn't move. A writer names its file through
 // runPath where it defines the path, so the list can't fall behind the files.
-const RUN_KNOWN = new Set(['session-account', 'log', 'prompts', 'questions', 'sent', 'cache', 'agent', 'pr', 'supervisor-pane', 'supervisor-pane-role', 'wait-since', 'owner-cursor.json', 'tmux-session', 'dashboard-port', 'dashboard.log', 'supervisor-prompt.txt', 'previews', 'held', 'held-locks', 'browser', 'canvas', 'canvas-token', '.DS_Store']);
+const RUN_KNOWN = new Set(['session-account', 'log', 'prompts', 'questions', 'sent', 'cache', 'agent', 'pr', 'supervisor-pane', 'supervisor-pane-role', 'wait-since', 'owner-cursor.json', 'tmux-session', 'dashboard-port', 'dashboard.log', 'supervisor-prompt.txt', 'previews', 'held', 'held-locks', 'browser', 'canvas', 'canvas-token', 'action-failures.jsonl', 'action-failures.jsonl.1', '.DS_Store']);
 const runPath = (name) => { RUN_KNOWN.add(name); return path.join(runDir, name); };
 // Where this machine's checkouts of repo links are, when not where settings say.
 const LINKS_LOCAL = runPath('links.local.json');
@@ -2275,7 +2275,7 @@ function schemaErrors(schema, value, where) {
     if (!want.includes(got) && !(got === 'integer' && want.includes('number'))) errs.push(`${where} must be ${want.join(' or ')}`);
   }
   if (typeof value === 'string') {
-    if (schema.pattern && !new RegExp(schema.pattern).test(value)) errs.push(`${where} "${value.slice(0, 40)}" does not match ${schema.pattern}`);
+    if (schema.pattern && !new RegExp(schema.pattern).test(value)) errs.push(`${where} ${JSON.stringify(value.slice(0, 40))} does not match ${schema.pattern}`);
     if (schema.minLength !== undefined && value.length < schema.minLength) errs.push(`${where} must be at least ${schema.minLength} characters`);
     if (schema.maxLength !== undefined && value.length > schema.maxLength) errs.push(`${where} must be at most ${schema.maxLength} characters`);
   }
@@ -14953,8 +14953,8 @@ function pickedLabel(v, choice, flag = 'answer --choice') {
   const exact = v.labels.find((l) => l === choice) ?? v.labels.find((l) => l.trim() === c);
   if (exact !== undefined) return exact;
   const near = v.labels.filter((l) => l.trim().toLowerCase() === c.toLowerCase());
-  if (near.length > 1) die(`${flag} "${choice}" could be any of ${near.map((l) => `"${l}"`).join(', ')}, ${v.id}'s choices that differ only by case: spell it exactly`);
-  if (!near.length) die(`${flag} "${choice}" is not one of ${v.id}'s choices (${v.labels.join(', ') || 'it has none'})`);
+  if (near.length > 1) die(`${flag} ${JSON.stringify(String(choice))} could be any of ${near.map((l) => `"${l}"`).join(', ')}, ${v.id}'s choices that differ only by case: spell it exactly`);
+  if (!near.length) die(`${flag} ${JSON.stringify(String(choice))} is not one of ${v.id}'s choices (${v.labels.join(', ') || 'it has none'})`);
   return near[0];
 }
 // The options other than the recommendation (case per detailCase)
@@ -15204,7 +15204,7 @@ function cmdDetail() {
   if (fu && fu === o.ticket) die(`${flag} is the ticket ${id} is about: that is --applied-in ${fu}`);
   { const why = recordWhy(name, flag); if (why) die(why); }
   const pick = flags.pick !== undefined ? detailTyped(v, flagStr('pick')) : pickNow;
-  if (!pick) die(`--pick "${flagStr('pick') ?? ''}" is not one of ${id}'s options (${[o.recommendation, ...o.labels].filter(Boolean).join(', ')})`);
+  if (!pick) die(`--pick ${JSON.stringify(flagStr('pick') ?? '')} is not one of ${id}'s options (${[o.recommendation, ...o.labels].filter(Boolean).join(', ')})`);
   // a ticket begun before the answer builds what it was told: its worker hears the answer first, from the
   // supervisor's own send after the answer (a message the kit wrote by itself, a park ruling, or one from any
   // other session tells nothing)
@@ -23535,8 +23535,8 @@ function acceptReviewResult(v, src, channel) {
     const notPartial = `asked without --allow-partial, so every row is decided`;
     stored.rows = result.rows.map((r, i) => {
       if (!isObj(r)) die(`result.rows[${i}] is not an object`);
-      if (!byId.has(r.id)) die(`result.rows[${i}]: "${r.id}" is not a row of ${rv.data.path}`);
-      if (seen.has(r.id)) die(`result.rows[${i}]: "${r.id}" is answered twice`);
+      if (!byId.has(r.id)) die(`result.rows[${i}]: ${JSON.stringify(String(r.id))} is not a row of ${rv.data.path}`);
+      if (seen.has(r.id)) die(`result.rows[${i}]: ${JSON.stringify(String(r.id))} is answered twice`);
       seen.add(r.id);
       if (typeof r.decided !== 'boolean') die(`result.rows[${i}] (${r.id}): decided is true or false`);
       const { kept: _claimed, ...row } = r;
@@ -34629,6 +34629,576 @@ const HUB_ACTIONS = {
   'thread-reopen': (b) => ((b.files === undefined || JSON.stringify(b.files) === '[]') && OPERATOR_THREAD_ID.test(b.id ?? '') && (b.text === undefined || b.text === '' || hubTurnOk(b.text)) ? ['operator-thread', 'reopen', b.id, ...(b.text?.trim() ? ['--', b.text.trim()] : [])] : null),
   start: (b) => (b.files === undefined || JSON.stringify(b.files) === '[]' ? ['operator-thread', 'start'] : null),
 };
+// ===== failed owner actions: kept for the machine's operator =====
+// Owner, 2026-12-12: "ensure the necessary error logging and tracing is in place". An owner action a
+// dashboard or the hub refused or failed, an upload either refused, and a failure the page saw before
+// or around a send (POST /api/action-failure, /operator/action-failure) are one JSON line each, so the
+// operator sees what the owner only saw flash by. A dashboard's file is its run/action-failures.jsonl
+// (listed in RUN_KNOWN); the hub's ~/.devteam/hub-<port>-action-failures.jsonl. Each line:
+// { at, source: 'server' | 'page', by: 'owner' | 'member' | 'computer' | 'local', by_id?, port, repo,
+// action, id?, thread?, question?, goal?, client?, status, error, cause?, stderr?, words_size?, files?,
+// file_type?, page_at?, body_bytes? }. by: a request with a person (x-devteam-person) is a member's, with
+// by_id a hash of their id (never a name or an email); one with only a computer's mark (x-devteam-grant)
+// is the computer's; with neither it is the owner's on a box and local elsewhere.
+// No text that came from the input is kept (failureScrub): whatever an error or stderr quotes is cut,
+// in any quotes, since the kit quotes the values it refuses; then every run of FAILURE_RUN characters it
+// shares with the body's strings, every short word of the owner's standing whole, and every file name
+// and path. What is left is the kit's own words about it: result.note "[cut]" does not match ….
+// A page's report carries no text of its own: a status, whose reason is the server's own line, or one of
+// FAILURE_PAGE_SAID, and as its cause the id of the send it follows from.
+// The file moves to .1 past 5 MB. Server lines with a 400 or 403, and a page's reports, are at most 30 a
+// minute per sender and 120 a minute in all. Writing never fails or holds up the action: every error of
+// its own is swallowed. Read with `devteam.mjs failures`; machine status counts the last 24 hours
+// (failed-sends=).
+const ACTION_FAILURES_MAX = 5 * 1024 * 1024;
+const actionFailuresFile = () => path.join(runDir, 'action-failures.jsonl');
+const hubFailuresFile = () => path.join(os.homedir(), '.devteam', `hub-${HUB_PORT}-action-failures.jsonl`);
+// the owner's words in a body, by key: for the size bucket, and for the short ones cut out whole
+const FAILURE_WORDS = ['text', 'answer', 'choice', 'notes', 'note', 'reason', 'rule', 'outcome', 'title', 'subject', 'result', 'value'];
+const FAILURE_RUN = 12;
+// an id the kit or the page makes, in its exact shape: q-, t-, u-, d-, a-, o- or m- with a real day and time and
+// its writer (a role, or a ticket this project has), g- (a goal), ot- (a thread with the operator), c-<hex> (a
+// Send), pending-1. Anything else is not kept.
+const FAILURE_ROLES = ['owner', 'supervisor', 'responder', 'operator'];
+const failureWhen = (d, t) => {
+  const at = Date.parse(`${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}T${t.slice(0, 2)}:${t.slice(2, 4)}:${t.slice(4, 6)}.${t.slice(6)}Z`);
+  return Number.isFinite(at) && new Date(at).toISOString().replace(/[-:.TZ]/g, '') === `${d}${t}` && d >= '20200101' && d <= '20991231';
+};
+function failureWriter(w) {
+  if (FAILURE_ROLES.includes(w)) return true;
+  try { return logGet(w)?.type === 'ticket'; } catch { return false; }
+}
+function failureId(v) {
+  if (typeof v !== 'string' || v.length > 120) return undefined;
+  if (/^c-[0-9a-f]{16,32}$/.test(v) || /^pending-\d{1,6}$/.test(v)) return v;
+  let m = /^[qtudaom]-(\d{8})-(\d{9})-([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(v);
+  if (m) return failureWhen(m[1], m[2]) && failureWriter(m[3]) ? v : undefined;
+  m = /^(?:g-(\d{8})-(\d{9})|ot-(\d{8})-(\d{9})-[0-9a-f]{6})$/.exec(v);
+  return m && failureWhen(m[1] ?? m[3], m[2] ?? m[4]) ? v : undefined;
+}
+const failureClean = (s) => String(s ?? '').replace(UNSAFE_TEXT_ALL, ' ');
+function failureIds(b) {
+  if (!isObj(b)) return {};
+  const o = {};
+  const id = failureId(b.id);
+  if (id) o.id = id;
+  if (id && /^o?t-/.test(id)) o.thread = id;
+  if (id && id.startsWith('g-')) o.goal = id;
+  const q = id && id.startsWith('q-') ? id : typeof b.answering === 'string' ? failureId(b.answering.split(':')[0]) : undefined;
+  if (q) o.question = q;
+  for (const k of ['thread', 'question', 'goal']) if (!o[k] && failureId(b[k])) o[k] = b[k];
+  if (failureId(b.client)) o.client = b.client;
+  return o;
+}
+// every string in a value, however deep (no recursion: a body can nest thousands deep), and every key of its
+// objects that is no plain field name; whatever its shape
+function failureStrings(v) {
+  const acc = [];
+  const todo = [v];
+  while (todo.length) {
+    const x = todo.pop();
+    if (typeof x === 'string') { if (x.trim()) acc.push(x); } else if (Array.isArray(x)) { for (const y of x) todo.push(y); } else if (isObj(x)) for (const [k, y] of Object.entries(x)) { if (!/^[A-Za-z_][\w-]{0,39}$/.test(k)) acc.push(k); todo.push(y); }
+  }
+  return acc;
+}
+const wordsSize = (n) => (n < 100 ? '<100B' : n < 500 ? '100-499B' : n < 2000 ? '500-1999B' : n < 10000 ? '2-10KB' : '10KB+');
+// A file's type, only from this list of common ones; any other ending is "other" (an ending can be a word of the
+// owner's: "John.Divorce"), and none is ''
+const FAILURE_FILE_TYPES = new Set(['pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif', 'svg', 'bmp', 'tif', 'tiff', 'ico', 'avif', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'rtf', 'pages', 'numbers', 'key', 'csv', 'tsv', 'txt', 'md', 'json', 'yaml', 'yml', 'xml', 'html', 'htm', 'css', 'js', 'mjs', 'ts', 'tsx', 'jsx', 'py', 'rb', 'go', 'rs', 'java', 'c', 'h', 'cpp', 'sh', 'sql', 'log', 'zip', 'gz', 'tgz', 'tar', 'rar', '7z', 'mp4', 'mov', 'webm', 'avi', 'mkv', 'm4v', 'mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac', 'eml', 'ics', 'vcf', 'epub', 'psd', 'ai', 'sketch', 'fig', 'ttf', 'otf', 'woff', 'woff2']);
+const fileExt = (name) => { const e = path.extname(String(name ?? '')).toLowerCase(); return !e || e === '.' ? '' : FAILURE_FILE_TYPES.has(e.slice(1)) ? e : 'other'; };
+// One form for a message and for the words looked for in it, so neither an escape (\n, \u00e9, \"), a line
+// break, a run of spaces nor a decomposed accent hides a match
+const failureFold = (s) => failureClean(String(s ?? '')
+  .replace(/\\+u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+  .replace(/\\+x([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+  .replace(/\\+[nrtbfv]/g, ' ').replace(/\\+(["'`/\\])/g, '$1'))
+  .normalize('NFKC').replace(/\s+/g, ' ');
+// upper and lower case alike, one unit for one unit, so positions hold
+const failureLower = (s) => { const l = s.toLowerCase(); return l.length === s.length ? l : s.replace(/[A-Z]+/g, (x) => x.toLowerCase()).replace(/[^\x00-\x7f]/g, (c) => { const x = c.toLowerCase(); return x.length === 1 ? x : c; }); };
+// what is compared: lower case, and a hyphen or underscore as a space (my_plan, my-plan and my plan alike)
+const failureKey = (s) => failureLower(s).replace(/[-_]/g, ' ');
+// Whatever s quotes, cut: "…", '…', `…`, “…”, „…“, ‘…’, «…», ‹…›. An apostrophe inside a word (wasn't, the
+// box's) opens nothing. A quote that never closes is cut to the end, where the value was cut off.
+function failureUnquote(s) {
+  const close = { '"': '"', "'": "'", '`': '`', '“': '”', '„': '“”', '‘': '’', '«': '»', '‹': '›' };
+  const word = (c) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
+  let o = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    const ends = close[c];
+    if (!ends || (c === "'" && (word(s[i - 1]) || (s[i + 1] === 's' && !word(s[i + 2]))))) { o += c; continue; }
+    let j = i + 1;
+    while (j < s.length && !(ends.includes(s[j]) && !((s[j] === "'" || s[j] === '’') && word(s[j + 1])))) j += s[j] === '\\' ? 2 : 1;
+    o += j === i + 1 ? `${c}${s[j]}` : `${c}[cut]${s[j] ?? ''}`;
+    i = j;
+  }
+  return o;
+}
+// The kit's own words in s, and none of the input's: words (every string of the body), short (strings cut whole
+// wherever they stand as words, when under FAILURE_RUN: every string of the body), names (file names). Then its last max bytes, SCRUB_RULES, and paths.
+const FAILURE_ID_TOKENS = /(?<![\w-])(?:[a-z]{1,2}-\d{8}-\d{9}(?:-[a-z0-9]+)*|c-[0-9a-f]{16,32}|pending-\d{1,6})(?![\w-])/g;
+function failureScrub(s, { words = [], short = [], names = [] } = {}, max = 2000) {
+  let t = failureFold(failureUnquote(String(s ?? '').slice(-65536)));
+  const ext = (n) => `[file${fileExt(n) ? ` ${fileExt(n)}` : ''}]`;
+  for (const n of [...new Set(names.map(failureFold))].sort((x, y) => y.length - x.length)) if (n.trim().length >= 3) t = t.split(n.trim()).join(ext(n));
+  const low = failureKey(t);
+  const hit = new Uint8Array(t.length);
+  const runs = new Map();
+  for (let i = 0; i + FAILURE_RUN <= low.length; i++) { const k = low.slice(i, i + FAILURE_RUN); const at = runs.get(k); if (at) at.push(i); else runs.set(k, [i]); }
+  if (runs.size) {
+    // the runs' first two characters, so a 4 MB body is mostly stepped over
+    const starts = new Uint8Array(65536);
+    const two = (x, i) => ((x.charCodeAt(i) * 31 + x.charCodeAt(i + 1)) & 65535);
+    for (const k of runs.keys()) starts[two(k, 0)] = 1;
+    for (const w of [...words, ...names]) {
+      const f = failureKey(failureFold(w));
+      for (let i = 0; i + FAILURE_RUN <= f.length; i++) {
+        if (!starts[two(f, i)]) continue;
+        const k = f.slice(i, i + FAILURE_RUN);
+        const at = runs.get(k);
+        if (at) { for (const j of at) hit.fill(1, j, j + FAILURE_RUN); runs.delete(k); }
+      }
+    }
+  }
+  const wordAt = (i) => i >= 0 && i < t.length && /[\p{L}\p{N}]/u.test(t[i]);
+  const shorts = new Set(short.map((w) => failureKey(failureFold(w).trim())).filter((w) => w.length >= 2 && w.length < FAILURE_RUN));
+  if (shorts.size) for (let i = 0; i < low.length; i++) {
+    if (wordAt(i - 1) && wordAt(i)) continue;
+    for (let n = FAILURE_RUN - 1; n >= 2; n--) if (i + n <= low.length && !(wordAt(i + n - 1) && wordAt(i + n)) && shorts.has(low.slice(i, i + n))) { hit.fill(1, i, i + n); break; }
+  }
+  // the kit's own ids stay (failureId: exact shapes only), whatever the body holds
+  for (const m of t.matchAll(FAILURE_ID_TOKENS)) if (failureId(m[0])) hit.fill(0, m.index, m.index + m[0].length);
+  // a run that stops inside a word takes the rest of it
+  for (let i = 1; i < hit.length; i++) if (!hit[i] && hit[i - 1] && wordAt(i - 1) && wordAt(i)) hit[i] = 1;
+  for (let i = hit.length - 2; i >= 0; i--) if (!hit[i] && hit[i + 1] && wordAt(i + 1) && wordAt(i)) hit[i] = 1;
+  let o = '';
+  for (let i = 0; i < t.length; i++) if (!hit[i]) o += t[i]; else if (!hit[i - 1]) o += '[cut]';
+  t = o.trim();
+  const b = Buffer.from(t, 'utf8');
+  // a cut start may hold part of a token: up to the first space goes too
+  if (b.length > max) t = `…${b.subarray(b.length - max).toString('utf8').replace(/^�+/, '').replace(/^\S*\s?/, '')}`;
+  for (const [re, to] of SCRUB_RULES) t = t.replace(re, to);
+  return t.replace(/(?<![\w.:-])(?:~|\.{1,2})?(?:\/[^\s/'"`<>()[\]{}]+)+\/([^\s/'"`<>()[\]{}]+)/g, (_, base) => ext(base));
+}
+// The promise checked on the line itself, after every cut: no run of FAILURE_CHECK characters of any string the
+// request held (folded as the scrub folds them) is anywhere in what the line says. The kit's own ids are no
+// owner's words, nor are the kit's own (failureKitWord), and a run with no letter or digit says nothing.
+const FAILURE_CHECK = 6;
+const FAILURE_WITHHELD = "[withheld: matched the owner's words]";
+// A word the kit's own scripts use is no sign of a leak: a short shared run made only of such whole words ("the
+// owner", "thread") says nothing (FAILURE_KIT_WORDS), while one with a digit, a longer one, or a part of any word
+// the kit never uses (a name, "hunter2x"), is a run. The scripts beside this one are read once, without holding anything up (failureVocabLoad, before
+// the first line is written), and each word looked up once; until they are read, no word is the kit's.
+let failureVocab = null;
+let failureVocabLoading = null;
+const failureVocabLoad = () => (failureVocabLoading ??= (async () => {
+  let text = '';
+  try { text = (await Promise.all((await fs.promises.readdir(here)).filter((f) => /\.m?js$/.test(f)).map((f) => fs.promises.readFile(path.join(here, f), 'utf8')))).join('\n').toLowerCase(); } catch {}
+  failureVocab = { text, seen: new Map() };
+})());
+const failureKitWord = (w) => {
+  if (!failureVocab?.text) return false;
+  if (!failureVocab.seen.has(w)) {
+    const T = failureVocab.text;
+    const letter = (c) => c !== undefined && /\p{L}/u.test(c);
+    let found = false;
+    for (let at = T.indexOf(w); at >= 0 && !found; at = T.indexOf(w, at + 1)) found = !letter(T[at - 1]) && !letter(T[at + w.length]);
+    failureVocab.seen.set(w, found);
+  }
+  return failureVocab.seen.get(w);
+};
+// A run the line shares with a word, made only of the kit's own words, is no sign only while it is short: at most
+// FAILURE_KIT_WORDS whole words, measured as far as the two go on agreeing (FAILURE_KIT_REACH characters each way
+// at most; past that it is a leak). So "the owner" is the kit's, and "the owner asked for this thread" is a quote.
+const FAILURE_KIT_WORDS = 3;
+const FAILURE_KIT_REACH = 64;
+function failureLeaks(texts, words) {
+  // each run of the line, with where it is
+  const seen = new Map();
+  for (const x of texts) {
+    if (typeof x !== 'string') continue;
+    const f = failureLower(failureFold(x)).replace(FAILURE_ID_TOKENS, (m) => (failureId(m) ? ' '.repeat(m.length) : m)).replace(/[-_]/g, ' ');
+    for (let i = 0; i + FAILURE_CHECK <= f.length; i++) { const k = f.slice(i, i + FAILURE_CHECK); if (!seen.has(k)) seen.set(k, []); seen.get(k).push([f, i]); }
+  }
+  if (!seen.size) return false;
+  const letter = (c) => c !== undefined && /\p{L}/u.test(c);
+  // the run around a shared window (line f at i, word w at k), widened to whole words on the line's side
+  const kitOnly = (f, i, w, k) => {
+    let a = 0;
+    while (a < FAILURE_KIT_REACH && i - a > 0 && k - a > 0 && f[i - a - 1] === w[k - a - 1]) a++;
+    let b = FAILURE_CHECK;
+    while (b < FAILURE_CHECK + FAILURE_KIT_REACH && i + b < f.length && k + b < w.length && f[i + b] === w[k + b]) b++;
+    if (a === FAILURE_KIT_REACH || b === FAILURE_CHECK + FAILURE_KIT_REACH) return false;
+    let from = i - a;
+    while (letter(f[from - 1]) && letter(f[from])) from--;
+    let to = i + b;
+    while (letter(f[to - 1]) && letter(f[to])) to++;
+    const ws = f.slice(from, to).match(/\p{L}+/gu) ?? [];
+    return ws.length <= FAILURE_KIT_WORDS && ws.every((t) => t.length > 1 && failureKitWord(t));
+  };
+  for (const w of words) {
+    if (failureId(w)) continue;
+    const f = failureKey(failureFold(w));
+    for (let k = 0; k + FAILURE_CHECK <= f.length; k++) {
+      const key = f.slice(k, k + FAILURE_CHECK);
+      const at = seen.get(key);
+      if (!at || !/[\p{L}\p{N}]/u.test(key)) continue;
+      if (/\p{N}/u.test(key) || !at.every(([line, i]) => kitOnly(line, i, f, k))) return true;
+    }
+  }
+  return false;
+}
+// the words looked for: at most 64 KB a string and 256 KB in all; past that the line says nothing of what was
+// said (FAILURE_WITHHELD), since it can't be checked
+const FAILURE_STRING_MAX = 64 * 1024;
+const FAILURE_WORDS_MAX = 256 * 1024;
+// A message as the page is shown it: no warning line, no "devteam: " before each line, one line. A command's
+// stderr that says no more than its error is not kept twice.
+const failurePlain = (s) => String(s ?? '').split('\n').filter((l) => l.trim() && !/^devteam: warning:/.test(l)).map((l) => l.replace(/^devteam: /, '')).join(' ').replace(/\s+/g, ' ').trim();
+// Where a message too big to check was refused, kept only in this strict shape: field names the kit's own
+// (FAILURE_KEYS and a review's rows), dotted, or a row's index; at least two parts, so a lone word is never one
+const FAILURE_PATH = /(?:^|\s)([a-z_]+(?:\.[a-z_]+|\[\d{1,6}\])+)(?=[\s:])/;
+const failurePath = (e) => {
+  const m = FAILURE_PATH.exec(String(e ?? ''));
+  return m && m[1].split(/[.[\]]/).filter((x) => x && !/^\d+$/.test(x)).every((x) => FAILURE_KEYS.has(x) || ['rows', 'row', 'v', 'question'].includes(x)) ? m[1] : undefined;
+};
+function actionFailureLine(o, raw = null) {
+  let b = null;
+  let over = typeof raw === 'string' && raw.length > FAILURE_WORDS_MAX;
+  if (typeof raw === 'string' && raw && !over) { try { b = JSON.parse(raw); } catch {} }
+  const words = over ? [] : b !== null ? failureStrings(b) : typeof raw === 'string' && raw ? [raw] : [];
+  const own = isObj(b) ? FAILURE_WORDS.flatMap((k) => failureStrings(b[k])) : [];
+  const files = isObj(b) && Array.isArray(b.files) ? b.files : [];
+  const names = [...files.flatMap((f) => (isObj(f) ? [f.name, f.path] : [f])), ...(o.scrub ?? [])].filter((x) => typeof x === 'string' && x).flatMap((n) => [n, safeUploadName(n)]);
+  let total = 0;
+  for (const w of [...words, ...names]) { total += w.length; if (w.length > FAILURE_STRING_MAX) over = true; }
+  if (total > FAILURE_WORDS_MAX) over = true;
+  const cut = { words, short: words, names };
+  const said = own.join('\n');
+  // a body too big to read for its words still gives its id, from its first 4 KB
+  const head = over && typeof raw === 'string' ? /"id"\s*:\s*"([^"\\]{1,120})"/.exec(raw.slice(0, 4096))?.[1] : undefined;
+  const rec = {
+    at: nowIso(), source: o.source ?? 'server', by: o.by ?? 'local', ...(o.byId ? { by_id: o.byId } : {}), port: o.port ?? null, repo: o.repo ?? null,
+    action: failureClean(o.action ?? '?').slice(0, 60),
+    ...failureIds(over ? { id: head } : b), ...(o.ids ?? {}),
+    status: Number.isInteger(o.status) ? o.status : null,
+    // a message the kit made with none of the owner's words in it (kitSaid: a length, a field's name) is kept as it is
+    error: o.error === null || o.error === undefined ? null : o.kitSaid ? failureClean(o.error).slice(0, 2000) : over ? FAILURE_WITHHELD : failureScrub(o.error, cut),
+    ...(failureId(o.cause) ? { cause: o.cause } : {}),
+    ...(o.stderr && !over && failurePlain(o.stderr) !== failurePlain(o.error) ? { stderr: failureScrub(o.stderr, cut) } : {}),
+    ...(said ? { words_size: wordsSize(Buffer.byteLength(said)) } : over ? { words_size: wordsSize(Buffer.byteLength(raw ?? '')) } : {}),
+    ...(isObj(b) && Array.isArray(b.files) ? { files: files.length } : Number.isInteger(o.files) ? { files: o.files } : {}),
+    ...(o.fileType ? { file_type: o.fileType } : {}),
+    ...(o.pageAt ? { page_at: o.pageAt } : {}),
+    ...(Number.isInteger(o.bodyBytes) ? { body_bytes: o.bodyBytes } : {}),
+    ...(o.limited ? { limited: true } : {}),
+    ...(Number.isInteger(o.heldBack) && o.heldBack > 0 ? { held_back: o.heldBack } : {}),
+  };
+  if (typeof o.field === 'string' && (FAILURE_KEYS.has(o.field) || o.field === 'other')) rec.field = o.field;
+  if (/^missing or invalid fields\b/.test(String(o.error ?? '')) && b !== null && !over) rec.shape = failureShape(b);
+  if (o.kitSaid && !rec.stderr) { /* the kit's own words alone */ } else if (over && rec.error !== null) {
+    rec.withheld = 'too-big';
+    const where = failurePath(o.error);
+    if (where) rec.where = where;
+  } else if (failureLeaks([rec.error, rec.stderr], [...words, ...names])) {
+    // what is kept: where it was (a leading field path) and the rule it broke, each only if it too is clean
+    const e = String(rec.error ?? '');
+    const where = /^([A-Za-z_][\w.[\]-]{0,80})\s/.exec(e)?.[1];
+    const rule = / ((?:does not match|must be|is not one of|is none of|must match) [^"'`]{0,120})$/.exec(e)?.[1];
+    rec.error = FAILURE_WITHHELD;
+    delete rec.stderr;
+    rec.withheld = 'matched';
+    if (where && !failureLeaks([where], [...words, ...names])) rec.where = where;
+    if (rule && !failureLeaks([rule], [...words, ...names])) rec.rule = rule;
+  }
+  return `${JSON.stringify(rec)}\n`;
+}
+// Who sent a request, for a line: a member by a hash of their id, else a computer by a hash of its
+// grant's, else the owner on a box, local elsewhere
+function failureBy(req) {
+  let p = null;
+  let g = null;
+  try { p = requestPerson(req); } catch {}
+  try { g = requestGrant(req); } catch {}
+  if (p && !p.bad) return { by: 'member', byId: sha256(String(p.id)).slice(0, 12) };
+  if (p?.bad) return { by: 'member', byId: 'unreadable' };
+  if (g) return { by: 'computer', byId: g.bad ? 'unreadable' : sha256(String(g.id)).slice(0, 12) };
+  const browser = !!(req?.headers?.origin || req?.headers?.['sec-fetch-site']);
+  return { by: threadsNeedGateway() && browser ? 'owner' : 'local', ...(browser ? {} : { bare: true }) };
+}
+// the limits a minute, per sender and in all, by file: server lines with a 400 or 403, and a page's reports
+const FAILURE_SENDER_RATE = 30;
+const FAILURE_ALL_RATE = 120;
+const failureTimes = new Map();
+function failureRateOk(key, max, now = Date.now()) {
+  const t = (failureTimes.get(key) ?? []).filter((x) => now - x < 60000);
+  const ok = t.length < max;
+  if (ok) t.push(now);
+  failureTimes.set(key, t);
+  if (failureTimes.size > 2000) for (const [k, v] of failureTimes) if (!v.some((x) => now - x < 60000)) failureTimes.delete(k);
+  return ok;
+}
+// the sender's own limit first, so one past it spends nothing of everyone's
+const failureSender = (req) => { const b = failureBy(req); return b.byId ?? `${b.bare ? 'bare:' : ''}${req?.socket?.remoteAddress ?? '?'}`; };
+const failureAllowed = (key, req) => failureRateOk(`${key}|from|${failureSender(req)}`, FAILURE_SENDER_RATE) && failureRateOk(`${key}|all`, FAILURE_ALL_RATE);
+const failureHeldBack = new Map();
+// o.req: the request, for by and the limits
+function appendActionFailure(file, o, raw = null) {
+  setImmediate(() => { failureVocabLoad().then(() => appendActionFailureNow(file, o, raw), () => appendActionFailureNow(file, o, raw)); });
+}
+// Past a sender's limit (failureAllowed), a refusal is not kept; a failure of the kit's own (a 5xx, or a command
+// that failed: it has stderr) still is, collapsed: one line a minute for each action and status, the first
+// marked limited, each later one saying how many it stands for (held_back); failures and the count fold them
+function appendActionFailureNow(file, o, raw = null) {
+  try {
+    const { bare, ...by } = o.req ? failureBy(o.req) : {};
+    const extra = {};
+    if (o.source !== 'page' && !failureAllowed(file, o.req)) {
+      if (!(o.status >= 500 || o.stderr)) return;
+      const k = `${file}|${o.action}|${o.status}`;
+      const now = Date.now();
+      const h = failureHeldBack.get(k);
+      if (h && now - h.at < 60000) { h.n += 1; return; }
+      failureHeldBack.set(k, { at: now, n: 0 });
+      if (failureHeldBack.size > 500) for (const [x, v] of failureHeldBack) if (now - v.at >= 60000) failureHeldBack.delete(x);
+      Object.assign(extra, { limited: true }, h?.n ? { heldBack: h.n } : {});
+    }
+    const line = actionFailureLine({ ...by, ...o, ...extra }, raw);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    try { if (fs.statSync(file).size > ACTION_FAILURES_MAX) fs.renameSync(file, `${file}.1`); } catch {}
+    fs.appendFileSync(file, line);
+  } catch {}
+}
+// what a throw after the command began says: it may have done its work already
+const ACTION_UNSURE = 'something failed after this was started, so it may or may not have been saved: reload the page and look before you send it again';
+// The error a server sent the page, from the JSON (or text) it sent
+const sentError = (payload) => { try { const j = JSON.parse(String(payload)); if (isObj(j) && typeof j.error === 'string') return j.error; } catch {} return String(payload ?? '').slice(0, 2000); };
+// A page's report of a failure it saw: exactly these keys, each within its bounds, or null. Nothing the
+// page says in words is kept but one of FAILURE_PAGE_SAID, and that only with no status: where a server
+// answered, its own line has the reason. An id, or a cause (the earlier send's id), of no known shape is dropped.
+// at: when the page saw it, for a report it kept while the server was down and sends later (page_at)
+const PAGE_FAILURE_KEYS = new Set(['action', 'message', 'cause', 'status', 'id', 'thread', 'question', 'goal', 'client', 'files', 'at']);
+const FAILURE_PAGE_SAID = ['no answer from the server', 'not sent: the thread it was for was never started', 'the upload was cut off', 'the page failed before sending'];
+const FAILURE_PAGE_OTHER = 'a failure the page gave no known reason for';
+// A body a check refused, described without a value: each top-level key the kit knows (any other is "other"),
+// its JSON type and size; and the field the check refused, found by trying the action again with that field
+// left out or set to a plain value of the kit's own (FAILURE_SAMPLES): the first that makes it pass
+const FAILURE_KEYS = new Set(['id', 'ids', 'text', 'title', 'subject', 'frame', 'files', 'client', 'shown', 'answering', 'spot', 'outcome', 'at', 'answer', 'choice', 'decline', 'notes', 'reason', 'note', 'kind', 'mode', 'op', 'autonomy', 'scope', 'slug', 'name', 'value', 'key', 'result', 'sha256', 'state', 'saved_at', 'grant', 'from_sources', 'values', 'digest', 'option', 'escape', 'link', 'message', 'status', 'cause', 'question', 'goal', 'thread']);
+const FAILURE_SAMPLES = { id: ['t-20260101-000000000-owner', 'q-20260101-000000000-supervisor', 'g-20260101-000000000', 'ot-20260101-000000000-abcdef'], text: ['x'], title: ['x'], answer: ['x'], notes: ['x'], reason: ['x'], note: ['x'], outcome: ['x'], files: [[]], client: [`c-${'0'.repeat(32)}`], choice: ['x', null] };
+function failureShape(b) {
+  if (!isObj(b)) return { body: Array.isArray(b) ? 'array' : b === null ? 'null' : typeof b };
+  const o = {};
+  let other = 0;
+  for (const [k, v] of Object.entries(b)) {
+    if (!FAILURE_KEYS.has(k)) { other++; continue; }
+    const type = Array.isArray(v) ? `array of ${v.length}` : v === null ? 'null' : typeof v;
+    let n = 0;
+    try { n = Buffer.byteLength(JSON.stringify(v) ?? ''); } catch {}
+    o[k] = `${type} ${wordsSize(n)}`;
+  }
+  if (other) o.other = `${other} key${other === 1 ? '' : 's'}`;
+  return o;
+}
+function failureField(act, b) {
+  if (!isObj(b) || typeof act !== 'function') return null;
+  const ok = (x) => { try { const a = act(x); return Array.isArray(a) && a.every((y) => typeof y === 'string' && !y.includes('\0')); } catch { return false; } };
+  for (const k of Object.keys(b)) { const c = { ...b }; delete c[k]; if (ok(c)) return FAILURE_KEYS.has(k) ? k : 'other'; }
+  for (const [k, vs] of Object.entries(FAILURE_SAMPLES)) for (const v of vs) if (ok({ ...b, [k]: v })) return k;
+  return null;
+}
+const refusedFields = (field) => (field ? `missing or invalid fields: ${field}` : 'missing or invalid fields');
+// the actions a page may report: the dashboard's and the hub's, by name; any other is kept as 'other'
+const FAILURE_ROUTES = ['secret', 'review-draft', 'review-answer', 'pane-answer', 'owner-setting', 'fleet-check', 'upload'];
+function failureAction(a) {
+  if (FAILURE_ROUTES.includes(a)) return true;
+  try { if (Object.hasOwn(HUB_ACTIONS, a)) return true; } catch {}
+  try { return Object.hasOwn(dashboardActions().ACTIONS, a); } catch { return false; }
+}
+function pageFailure(b) {
+  if (!isObj(b) || Object.keys(b).some((k) => !PAGE_FAILURE_KEYS.has(k))) return null;
+  if (typeof b.action !== 'string' || !/^[a-z][a-z0-9-]{0,39}$/.test(b.action)) return null;
+  const given = (v) => v !== undefined && v !== null;
+  if (given(b.status) && !(Number.isInteger(b.status) && b.status >= 100 && b.status <= 599)) return null;
+  if (!given(b.status) && !(typeof b.message === 'string' && b.message)) return null;
+  if (given(b.files) && !(Number.isInteger(b.files) && b.files >= 0 && b.files <= 100)) return null;
+  if (given(b.at) && !(typeof b.at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,3})?Z$/.test(b.at) && Math.abs(Date.now() - Date.parse(b.at)) < 7 * 86400000)) return null;
+  const ids = {};
+  for (const k of ['id', 'thread', 'question', 'goal', 'client']) if (failureId(b[k])) ids[k] = b[k];
+  const error = given(b.status) ? null : FAILURE_PAGE_SAID.includes(b.message) ? b.message : FAILURE_PAGE_OTHER;
+  return { action: failureAction(b.action) ? b.action : 'other', error, cause: failureId(b.cause) ?? null, status: b.status ?? null, ids, files: b.files ?? undefined, pageAt: b.at ?? undefined };
+}
+const pageFailureRateOk = (file, req) => failureAllowed(`${file}|page`, req);
+// The lines of a failures file (and its .1), oldest first, those at or after since (ms). Read from the
+// end, 64 KB at a time, stopping at the first line older than since: a day's count reads only the day.
+function readActionFailures(file, since = -Infinity) {
+  const rows = [];
+  for (const f of [file, `${file}.1`]) {
+    let fd;
+    try { fd = fs.openSync(f, 'r'); } catch { continue; }
+    let older = false;
+    try {
+      let pos = fs.fstatSync(fd).size;
+      let rest = Buffer.alloc(0);
+      while (pos > 0 && !older) {
+        const n = Math.min(65536, pos);
+        pos -= n;
+        const buf = Buffer.alloc(n);
+        fs.readSync(fd, buf, 0, n, pos);
+        let chunk = Buffer.concat([buf, rest]);
+        // the first line may be cut: keep it for the next read, unless this read reached the start
+        const nl = pos > 0 ? chunk.indexOf(10) : -1;
+        rest = nl >= 0 ? chunk.subarray(0, nl) : Buffer.alloc(0);
+        if (nl >= 0) chunk = chunk.subarray(nl + 1);
+        else if (pos > 0) { rest = chunk; continue; }
+        const lines = chunk.toString('utf8').split('\n').filter((l) => l.trim()).reverse();
+        for (const l of lines) {
+          let o = null;
+          try { o = JSON.parse(l); } catch {}
+          if (!isObj(o)) continue;
+          if (Date.parse(o.at) >= since) rows.push(o);
+          else { older = true; break; }
+        }
+      }
+    } finally { try { fs.closeSync(fd); } catch {} }
+    if (older) break;
+  }
+  // (ISO times sort as strings; compared plainly, not by locale, for speed)
+  return rows.sort((a, b) => { const x = String(a.at); const y = String(b.at); return x < y ? -1 : x > y ? 1 : 0; });
+}
+// failures [--since <iso>] [--json] [--hub]: this repo's failed owner actions (or, with --hub, the
+// machine's hub's), newest last; a read, the operator's included. Writes nothing. Every field shown
+// is one line, with no control, C1 or bidi character: a page's message can't move the terminal.
+const FAILURES_SHOWN = 200;
+function cmdFailures() {
+  const sinceText = flagStr('since');
+  const since = sinceText === undefined ? -Infinity : Date.parse(sinceText);
+  if (Number.isNaN(since)) die(`failures: --since ${failureClean(sinceText)} is no time (an ISO time, such as 2026-12-12T09:00:00Z)`);
+  // all are read: a late report's server line, or its cause, can be from before since
+  const all = readActionFailures(flags.hub ? hubFailuresFile() : actionFailuresFile());
+  const rows = all.filter((r) => !(Date.parse(r.at) < since));
+  const clean = (v) => (typeof v === 'string' ? failureClean(v) : Array.isArray(v) ? v.map(clean) : isObj(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [failureClean(k), clean(x)])) : v);
+  if (flags.json) return out(JSON.stringify(rows.map(clean), null, 2));
+  if (!rows.length) return out(`no failed owner actions${sinceText ? ` since ${failureClean(sinceText)}` : ''}`);
+  const one = (v) => failureClean(v).replace(/\s+/g, ' ').trim();
+  // a cause is the id of an earlier send: its own line's reason is shown with it, the server's before the page's
+  // (the lines by Send id and id, read once)
+  const byRef = new Map();
+  for (const r of all) for (const k of new Set([r.client, r.id])) if (typeof k === 'string' && k) { const l = byRef.get(k); if (l) l.push(r); else byRef.set(k, [r]); }
+  const reasonOf = (id) => { const l = byRef.get(id) ?? []; const r = l.find((x) => x.source === 'server') ?? l.find((x) => x.error || x.status); return r ? `: ${r.error ? one(r.error) : r.source === 'page' ? `the page saw a ${r.status}` : `the server answered ${r.status}`}` : ''; };
+  const pairs = failurePairs(all);
+  // the newest FAILURES_SHOWN of them, and how many came before
+  const groups = failureGroups(rows, pairs);
+  if (groups.length > FAILURES_SHOWN) out(`… and ${groups.length - FAILURES_SHOWN} more before these (--since or --json for them)`);
+  for (const { r, last, n } of groups.slice(-FAILURES_SHOWN)) {
+    const ids = ['thread', 'question', 'goal', 'id', 'client'].filter((k) => r[k] && !(k === 'id' && [r.thread, r.question, r.goal].includes(r.id))).map((k) => `${k}=${one(r[k])}`).join(' ');
+    const said = r.error ? one(r.error) : pairs.has(r) ? `the page saw a ${r.status}; the server's own line (${one(pairs.get(r).at)}) has the reason` : `${r.status}${r.by === 'local' ? '' : ' from the gateway'}, no server line`;
+    out(`${one(r.at)} ${one(r.source)} ${one(r.by ?? '?')}${r.by_id ? `:${one(r.by_id)}` : ''} ${one(r.action)} ${Number.isInteger(r.status) ? r.status : '-'}${n > 1 ? ` ×${n}${last !== r ? ` (the last at ${one(last.at)})` : ''}` : ''}${ids ? ` ${ids}` : ''}: ${said}${r.where || r.rule ? ` (${[r.where && `at ${one(r.where)}`, r.rule && one(r.rule)].filter(Boolean).join(', ')})` : ''}${r.cause ? ` (after ${one(r.cause)}${reasonOf(r.cause)})` : ''}${r.stderr && one(r.stderr) !== one(r.error) ? ` | stderr: ${one(r.stderr).slice(-300)}` : ''}`);
+  }
+  // a line whose message matched the owner's words keeps none of it: say how many, so a run of them is seen
+  const held = rows.filter((r) => r.withheld).length;
+  if (held) out(`${held} of these withheld their message (it matched the owner's words, or the request was too big to check): the action, status, ids and any field and rule above are what is known`);
+}
+// Which server line each page report is a copy of (page line → server line), each server line at most once:
+// the same Send id and status; a Send id whose answer the page never got; else, where either has no Send id, the
+// same action and status, and the same question, goal and id where the report has one, or a body cut off (413),
+// which a page sees as no answer. All but the first within five minutes of when the page saw it (page_at: a report
+// can come late; one Send's id and status match whenever the clocks say). A report left over is a failure no server has: a 502 or a
+// 401 the gateway answered, an upload it refused, a request that never arrived.
+function failurePairs(rows) {
+  const pairs = new Map();
+  const taken = new Set();
+  const WINDOW = 5 * 60000;
+  // the server's lines, each time read once: by Send id, and by action and status, oldest first
+  const byClient = new Map();
+  const byAct = new Map();
+  const add = (m, k, e) => { const l = m.get(k); if (l) l.push(e); else m.set(k, [e]); };
+  // (and by action, status and each of question, goal and id it has, so a report about one looks only at its own)
+  for (const s of rows) {
+    if (s.source === 'page') continue;
+    const t = Date.parse(s.at);
+    const e = { s, t: Number.isFinite(t) ? t : Infinity };
+    if (s.client) add(byClient, s.client, e);
+    add(byAct, `${s.action}|${s.status}`, e);
+    for (const k of ['question', 'goal', 'id']) if (s[k]) add(byAct, `${s.action}|${s.status}|${k}|${s[k]}`, e);
+  }
+  for (const l of [...byClient.values(), ...byAct.values()]) l.sort((x, y) => x.t - y.t);
+  // a report is of when the page saw it, or of when it came (the page's clock may be off)
+  const when = (p) => [...new Set([p.page_at, p.at].map((x) => Date.parse(x)).filter(Number.isFinite))];
+  const near = (e, p) => when(p).some((w) => Math.abs(e.t - w) < WINDOW);
+  const none = (p) => !Number.isInteger(p.status);
+  // the same thing asked about: each of question, goal and id the report has (a pending- id is the page's own)
+  const about = (s, p) => ['question', 'goal', 'id'].every((k) => !p[k] || /^pending-/.test(p[k]) || s[k] === p[k]);
+  const take = (p, e) => { pairs.set(p, e.s); taken.add(e.s); };
+  const pages = rows.filter((p) => p.source === 'page');
+  // one Send, by its id and status: whenever the clocks say
+  for (const p of pages) {
+    if (!p.client) continue;
+    const e = (byClient.get(p.client) ?? []).find((x) => !taken.has(x.s) && x.s.status === p.status);
+    if (e) take(p, e);
+  }
+  // one Send whose answer the page never got
+  for (const p of pages) {
+    if (pairs.has(p) || !p.client || !none(p)) continue;
+    const e = (byClient.get(p.client) ?? []).find((x) => !taken.has(x.s) && near(x, p));
+    if (e) take(p, e);
+  }
+  // no Send id on one side: the same action and status (a body cut off, 413, for no answer), the same thing
+  // asked about, and near in time: only the lines in the window are looked at. A server line that names nothing
+  // (no question, goal, id, thread or Send id: a refusal before the body was read, such as a secret's, an Origin or
+  // grant 403, a body cut off, bad JSON) is that report's whatever the report names; one that names another
+  // question stays apart
+  const bare = (s) => !['question', 'goal', 'id', 'thread', 'client'].some((k) => s[k]);
+  const first = (l, p, ok, best) => {
+    for (const w of when(p)) {
+      let lo = 0;
+      let hi = l.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (l[mid].t <= w - WINDOW) lo = mid + 1; else hi = mid; }
+      for (let i = lo; i < l.length && l[i].t < w + WINDOW && (!best || l[i].t < best.t); i++) {
+        const e = l[i];
+        if (!taken.has(e.s) && !(p.client && e.s.client) && ok(e.s)) { best = e; break; }
+      }
+    }
+    return best;
+  };
+  for (const p of pages) {
+    if (pairs.has(p)) continue;
+    const ask = ['question', 'goal', 'id'].find((k) => p[k] && !/^pending-/.test(p[k]));
+    const key = `${p.action}|${none(p) ? 413 : p.status}`;
+    let best = first(byAct.get(`${key}${ask ? `|${ask}|${p[ask]}` : ''}`) ?? [], p, (s) => about(s, p), null);
+    if (!best && ask) best = first(byAct.get(key) ?? [], p, bare, null);
+    if (best) take(p, best);
+  }
+  return pairs;
+}
+// Lines that say the same (source, action, status, error, what it was about, Send id, paired or not) less than
+// FAILURE_SAME_MS after the last of them are one, counted ×n (a refused autosave every 2 s is one failure, not
+// hundreds); held_back adds the lines a limit collapsed. In order: [{ r: the first, last, n }]
+const FAILURE_SAME_MS = 10 * 60000;
+function failureGroups(rows, pairs = new Map()) {
+  const out = [];
+  const open = new Map();
+  for (const r of rows) {
+    const k = `${r.source}\0${r.action}\0${r.status}\0${r.error ?? ''}\0${r.id ?? r.thread ?? r.question ?? r.goal ?? ''}\0${r.client ?? ''}\0${pairs.has(r)}`;
+    const t = Date.parse(r.at);
+    const n = 1 + (Number.isInteger(r.held_back) && r.held_back > 0 ? r.held_back : 0);
+    const g = open.get(k);
+    if (g && t - g.t < FAILURE_SAME_MS) { g.n += n; g.t = t; g.last = r; continue; }
+    const ng = { r, last: r, n, t };
+    open.set(k, ng);
+    out.push(ng);
+  }
+  return out;
+}
+// How many failed owner actions a failures file holds from the last 24 hours, each once (failurePairs); null
+// when it can't be read
+function failedSendsCount(file, now = Date.now()) {
+  try {
+    // a day more is read, for the server lines of reports that came late
+    const all = readActionFailures(file, now - 48 * 3600000);
+    const pairs = failurePairs(all);
+    return failureGroups(all.filter((r) => Date.parse(r.at) >= now - 24 * 3600000 && !pairs.has(r))).length;
+  } catch { return null; }
+}
 // ===== live presence: the relay (presence@1, test/contracts/presence.md) =====
 // A /presence WebSocket on a dashboard's server and on the hub's: RFC 6455's server side by hand (Node
 // built-ins only). Each page says where it is (here) and where its pointer is (move); the relay tells
@@ -35771,7 +36341,15 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
   // box the owner is never local, so a press must also carry the gateway's signature (threadsNeedGateway),
   // each nonce taken once; the owner's command is handed it and checks it again.
   const seenNonces = new Map();
-  const ownerPost = (req, send, act) => {
+  // Every refusal or failure is a line in the hub's failures file (appendActionFailure); a page's own
+  // report of one (report: true, /operator/action-failure) takes the same checks, then is kept there.
+  const ownerPost = (req, send0, act, { report = false } = {}) => {
+    const failed = { raw: null, stderr: null, size: 0, ran: false };
+    const action = String(req.url).split('?')[0].slice(10);
+    const send = (status, type, payload) => {
+      if (status >= 400 && !report) appendActionFailure(hubFailuresFile(), { req, port: HUB_PORT, repo: null, action, status, error: sentError(payload), kitSaid: failed.kitSaid, field: failed.field, stderr: failed.stderr, bodyBytes: failed.size || undefined }, failed.raw);
+      return send0(status, type, payload);
+    };
     const refuse = (error) => send(403, 'application/json', JSON.stringify({ error }));
     if (req.headers['sec-fetch-site'] !== 'same-origin' || req.headers.origin !== `http://127.0.0.1:${HUB_PORT}` || !(req.headers['content-type'] ?? '').startsWith('application/json')) return refuse('owner actions only from the hub\'s own page');
     const boxed = threadsNeedGateway();
@@ -35780,9 +36358,18 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
     if (boxed && !(header('ts') && header('nonce') && header('sig'))) return refuse(boxOnly);
     const chunks = [];
     let size = 0;
-    req.on('data', (c) => { size += c.length; if (size <= HUB_BODY_MAX) chunks.push(c); else { chunks.length = 0; req.destroy(); } });
-    req.on('end', async () => {
+    req.on('data', (c) => {
+      size += c.length;
+      if (size <= HUB_BODY_MAX) return void chunks.push(c);
+      // cut off, so the page sees a network failure: the reason is kept here
+      if (size - c.length <= HUB_BODY_MAX && !report) appendActionFailure(hubFailuresFile(), { req, port: HUB_PORT, repo: null, action, status: 413, error: `the body is over ${HUB_BODY_MAX} bytes; cut off, nothing was saved`, bodyBytes: size });
+      chunks.length = 0;
+      req.destroy();
+    });
+    req.on('end', async () => { try {
       const raw = Buffer.concat(chunks);
+      failed.size = size;
+      failed.raw = raw.toString('utf8');
       let proof = null;
       if (boxed) {
         proof = { path: req.url, ts: header('ts'), nonce: header('nonce'), sig: header('sig'), body: raw.toString('base64') };
@@ -35798,20 +36385,36 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
       let args = null;
       // a body no check foresaw is a bad request, never a crash: a throw here would end the dashboard
       let parsed = null;
+      if (report) {
+        try { parsed = JSON.parse(raw.toString('utf8') || '{}'); } catch {}
+        const rec = pageFailure(parsed);
+        if (!rec) return send(400, 'application/json', JSON.stringify({ error: 'missing or invalid fields: { action, message or status, cause?, id?, thread?, question?, goal?, client?, files? }' }));
+        if (!pageFailureRateOk(hubFailuresFile(), req)) return send(429, 'application/json', JSON.stringify({ error: 'too many failure reports this minute; this one was not kept' }));
+        appendActionFailure(hubFailuresFile(), { ...rec, req, source: 'page', port: HUB_PORT, repo: null });
+        return send(200, 'application/json', JSON.stringify({ ok: true }));
+      }
       try { parsed = JSON.parse(raw.toString('utf8') || '{}'); args = isObj(parsed) ? act(parsed) : null; } catch { args = null; }
       if (args && args.some((a) => typeof a !== 'string' || a.includes('\0'))) args = null;
       // the owner's message too long for a turn: what to cut, in their terms (the dashboard's ACTION_LONG)
       const long = !args && isObj(parsed) && typeof parsed.text === 'string' ? hubTurnTooLong(parsed.text) : null;
-      if (long) return send(400, 'application/json', JSON.stringify({ error: long }));
-      if (!args) return send(400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
+      // (each of these two the kit's own words: a length, a field's name)
+      if (long) { failed.kitSaid = true; return send(400, 'application/json', JSON.stringify({ error: long })); }
+      if (!args) { failed.kitSaid = true; failed.field = failureField(act, parsed); return send(400, 'application/json', JSON.stringify({ error: refusedFields(failed.field) })); }
       // Start writes no line, and the operator's tmux session it opens must carry no person
       const env = personEnv(ownerEnv, args[1] === 'start' ? null : person);
+      failed.ran = true;
       const r = await runOwnerAction(args, { env: proof ? { ...env, DEVTEAM_THREAD_PROOF: 'stdin' } : env, timeout: 120000, log, input: proof ? JSON.stringify(proof) : null, cwd: actionCwd });
+      if (!r.ok) failed.stderr = r.stderr;
       // what the operator is at is asked afresh before the next read answers: a press may have
       // started it, and a read served from before the press would offer Start again
       op.at = 0;
       send(r.ok ? 200 : 400, 'application/json', JSON.stringify(r.ok ? { ok: true, out: r.stdout.trim() } : { error: r.stderr.split('\n').filter((l) => l && !l.startsWith('devteam: warning:')).join(' ').replace(/^devteam: /, '') || r.stdout.trim() || 'failed' }));
-    });
+    } catch (e) {
+      // a throw no check foresaw: a 500, and its class and message in the failures file, never an unhandled rejection
+      failed.stderr = `${e?.name ?? typeof e}: ${e?.message ?? String(e)}`;
+      log(`hub: ${req.url} failed: ${e?.name ?? typeof e}`);
+      try { send(500, 'application/json', JSON.stringify({ error: failed.ran ? ACTION_UNSURE : 'the hub failed before it did this; nothing was saved' })); } catch {}
+    } });
   };
   let held = null;
   // what a dashboard handing over to a new kit closes (kit-288): the hub it serves, or its next try
@@ -35830,6 +36433,7 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
   const handle = { close() { stopped = true; clearTimeout(again); clearInterval(threadsTick); threadsWatch.close(); recorder.stop(); health.stop(); presence.closeAll(1001); current?.close(); current?.closeIdleConnections?.(); current = null; } };
   const tryListen = () => {
     if (stopped) return;
+    failureVocabLoad(); // the kit's words, for a refused action's line, read now and off the request path
     const hub = trackRequests(http.createServer(async (req, res) => {
       // as a dashboard's: five minutes for a body, for all but an upload (UPLOAD_REQUEST_MS, and its stall timer)
       const bodyTimer = setTimeout(() => { if (!req.complete) req.destroy(); }, bodyMs);
@@ -35846,15 +36450,22 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
       const sendRes = (_, ...a) => send(...a);
       if (req.method === 'POST' && (req.url === '/upload' || req.url.startsWith('/upload?'))) {
         clearTimeout(bodyTimer);
-        try { return await receiveLaptopUpload(req, res, new URL(req.url, 'http://x').searchParams.get('name'), sendRes, { dir: hubDir, hub: true }); } catch (e) {
+        let name = null; // read in the try below (a bad URL is its 500)
+        // a refused upload is a failed owner action too (appendActionFailure): its reason, size and type, never its name
+        const upSend = (_, status, type, payload, ...rest) => {
+          if (status >= 400) appendActionFailure(hubFailuresFile(), { req, port: HUB_PORT, repo: null, action: 'upload', status, error: sentError(payload), bodyBytes: Number(req.headers['content-length']) || undefined, fileType: fileExt(name) || undefined, scrub: name ? [name] : [] });
+          return send(status, type, payload, ...rest);
+        };
+        try { name = new URL(req.url, 'http://x').searchParams.get('name'); return await receiveLaptopUpload(req, res, name, upSend, { dir: hubDir, hub: true }); } catch (e) {
           log(`hub: a dropped file could not be stored: ${e.message}`);
-          if (!res.headersSent && !res.destroyed) return send(500, 'application/json', JSON.stringify({ error: 'this machine could not store this file' }), { connection: 'close' });
+          if (!res.headersSent && !res.destroyed) return upSend(res, 500, 'application/json', JSON.stringify({ error: 'this machine could not store this file' }), { connection: 'close' });
           return void req.destroy();
         }
       }
       if (req.method === 'GET' && req.url.startsWith('/upload/')) return await serveLaptopUpload(req, res, req.url.split('?')[0], sendRes, { dir: hubDir, hub: true });
       const act = req.method === 'POST' && req.url.startsWith('/operator/') && Object.hasOwn(HUB_ACTIONS, req.url.slice(10)) ? HUB_ACTIONS[req.url.slice(10)] : null;
       if (act) return ownerPost(req, send, act);
+      if (req.method === 'POST' && req.url === '/operator/action-failure') return ownerPost(req, send, null, { report: true });
       if (req.method !== 'GET') return send(405, 'text/plain; charset=utf-8', 'the hub only lists, and takes the owner\'s threads with the operator', { allow: 'GET' });
       if (req.url === '/') return servePage(null, req, res, 'hub', hubPolicy, { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
       // the live alpha (alpha@1, kit-961): the hub app of the project whose dashboard started this hub,
@@ -45133,6 +45744,9 @@ async function machineStatus() {
   // a hub that doesn't answer and each project's dashboard: nothing else says they went down
   const alert = readText(path.join(os.homedir(), '.box', 'alert'))?.trim();
   out(`machine: hub ${HUB_PORT} ${await hubLine(HUB_PORT)}${alert ? `; alert: ${alert}` : ''}`);
+  // the hub's own failed owner actions (the threads with the operator), only when there are some
+  const hubFailed = failedSendsCount(hubFailuresFile());
+  if (hubFailed) out(`machine: hub ${HUB_PORT} failed-sends=${hubFailed} in the last 24h (devteam.mjs failures --hub)`);
   const boxed = boxStatusLine();
   if (boxed) out(boxed);
   // after the box line, which stays right after the hub's; the file name only, never the root it holds
@@ -45191,8 +45805,10 @@ async function machineStatus() {
     if (idle !== null) flagged.push(`attention: ${n} supervisor idle, not ticking for ${idle}m`);
     const sib = siblingOf(root, roots);
     // its overdue built-in duties (hello's duties): retro:7d,research:12d, - for none, ? from a kit too old to say
+    // its failed owner actions in the last 24 hours (run/action-failures.jsonl; devteam.mjs failures reads them), - for none
+    const failedSends = failedSendsCount(runAt('action-failures.jsonl')) || '-';
     const duties = Array.isArray(hello.duties) ? hello.duties.map((d) => `${/^[\w.-]{1,32}$/.test(String(d?.name)) ? d.name : '?'}:${Number.isSafeInteger(d?.overdue_days) ? d.overdue_days : '?'}d`).join(',') || '-' : '?';
-    out(`${n} sup=${sup} fleet=${hello.fleet?.mode ?? '?'}${partlyHeld(hello.fleet)} kit=${kit} inbox=${hello.inbox ?? '?'} missing=${missing.join(',') || '-'} tools=${tools}${behind}${p ? ` pane=${p} state=${state}` : ''} goals=${Number.isSafeInteger(hello.pulse?.goal_moves?.stalled) ? `${hello.pulse.goal_moves.stalled}stalled/${Number(hello.pulse.goal_moves.waiting) || 0}waiting` : '?'} dash=${dash} wt=${wt} new-questions=${q} new-knowledge=${ks ? ks.length : '?'} duties=${duties}${sib ? ` sibling-of=${path.basename(sib)}` : ''}`);
+    out(`${n} sup=${sup} fleet=${hello.fleet?.mode ?? '?'}${partlyHeld(hello.fleet)} kit=${kit} inbox=${hello.inbox ?? '?'} missing=${missing.join(',') || '-'} tools=${tools}${behind}${p ? ` pane=${p} state=${state}` : ''} goals=${Number.isSafeInteger(hello.pulse?.goal_moves?.stalled) ? `${hello.pulse.goal_moves.stalled}stalled/${Number(hello.pulse.goal_moves.waiting) || 0}waiting` : '?'} dash=${dash} wt=${wt} new-questions=${q} new-knowledge=${ks ? ks.length : '?'} duties=${duties} failed-sends=${failedSends}${sib ? ` sibling-of=${path.basename(sib)}` : ''}`);
   }
   // every agent's pane (never the owner's shell, never read): those stuck, and those that moved since the last reading
   const panes = (sh('tmux', ['list-panes', '-a', '-F', '#{pane_id}\t#{window_name}\t#{pane_current_command}\t#{session_name}']) ?? '').split('\n').filter(Boolean).map((l) => l.split('\t'));
@@ -46119,6 +46735,8 @@ const IMAGE_RUNS = {
     'siblingOf', 'isAdopted', 'machineProjects', 'projectKit', 'projectJson', 'kitHasRecover', 'notedPaneOf', 'tmuxName', 'readUpList', 'recoverMachine', 'LEGACY_RECOVER_MESSAGE', 'legacyRecover',
     // machine status, tell, alert, pane-state, health
     'PANE_DIALOG', 'PANE_LIMIT_LINE', 'plainText', 'paneState', 'machineUsage', 'machineHealth', 'machineSpeaker', 'machineAlert', 'TELL_ENTER_TRIES', 'enterLanded', 'TELL_PREFIX', 'machineTell',
+    // the failed owner actions the hub keeps and machine status counts (failed-sends=)
+    'ACTION_FAILURES_MAX', 'hubFailuresFile', 'FAILURE_WORDS', 'FAILURE_RUN', 'FAILURE_ROLES', 'failureWhen', 'failureWriter', 'failureId', 'failureClean', 'failureIds', 'failureStrings', 'wordsSize', 'FAILURE_FILE_TYPES', 'fileExt', 'failureFold', 'failureLower', 'failureKey', 'failureUnquote', 'FAILURE_ID_TOKENS', 'failureScrub', 'FAILURE_CHECK', 'FAILURE_WITHHELD', 'failureVocab', 'failureVocabLoading', 'failureVocabLoad', 'failureKitWord', 'FAILURE_KIT_WORDS', 'FAILURE_KIT_REACH', 'failureLeaks', 'FAILURE_STRING_MAX', 'FAILURE_WORDS_MAX', 'failurePlain', 'FAILURE_PATH', 'failurePath', 'actionFailureLine', 'failureBy', 'FAILURE_SENDER_RATE', 'FAILURE_ALL_RATE', 'failureTimes', 'failureRateOk', 'failureSender', 'failureAllowed', 'failureHeldBack', 'appendActionFailure', 'appendActionFailureNow', 'ACTION_UNSURE', 'sentError', 'PAGE_FAILURE_KEYS', 'FAILURE_PAGE_SAID', 'FAILURE_PAGE_OTHER', 'FAILURE_KEYS', 'FAILURE_SAMPLES', 'failureShape', 'failureField', 'refusedFields', 'FAILURE_ROUTES', 'failureAction', 'pageFailure', 'pageFailureRateOk', 'readActionFailures', 'FAILURES_SHOWN', 'failurePairs', 'FAILURE_SAME_MS', 'failureGroups', 'failedSendsCount',
     'notedIn', 'openQuestionsOf', 'machineQuestions', 'utcDay', 'lastReview', 'harvestOf', 'machineKnowledge', 'vParts', 'versionBefore', 'portAnswers', 'hubLine', 'boxStatusLine',
     'box-memory', 'box-health-contract', 'box-health-sampler', 'box-health-processes', 'box-health-disk', 'box-health-state', 'box-health-pool', 'box-health-claude', 'box-health-park', 'box-health-room', 'machineLine', 'statusLastFile', 'partlyHeld', 'SUPERVISOR_IDLE_MS', 'supervisorIdleMinutes', 'OPERATOR_PR_MARK', 'OPERATOR_PR_WAIT_MS', 'operatorPrsLine', 'machineStatus',
     // operator threads
@@ -48058,9 +48676,15 @@ async function dashRoutesUpload(D, req, res, q) {
   // a file dropped on the page: before every other route, and before a byte of its body is read
   if (req.method === 'POST' && (req.url === '/upload' || req.url.startsWith('/upload?'))) {
     clearTimeout(q.bodyTimer);
-    try { return await receiveLaptopUpload(req, res, new URL(req.url, 'http://x').searchParams.get('name'), send); } catch (e) {
+    let name = null; // read in the try below (a bad URL is its 500)
+    // a refused upload is a failed owner action too (appendActionFailure): its reason, size and type, never its name
+    const upSend = (r, status, type, payload, ...rest) => {
+      if (status >= 400) appendActionFailure(actionFailuresFile(), { req, port: D.port, repo: path.basename(mainRoot), action: 'upload', status, error: sentError(payload), bodyBytes: Number(req.headers['content-length']) || undefined, fileType: fileExt(name) || undefined, scrub: name ? [name] : [] });
+      return send(r, status, type, payload, ...rest);
+    };
+    try { name = new URL(req.url, 'http://x').searchParams.get('name'); return await receiveLaptopUpload(req, res, name, upSend); } catch (e) {
       process.stderr.write(`a dropped file could not be stored: ${e.message}\n`);
-      if (!res.headersSent && !res.destroyed) return send(res, 500, 'application/json', JSON.stringify({ error: 'this machine could not store this file' }), { connection: 'close' });
+      if (!res.headersSent && !res.destroyed) return upSend(res, 500, 'application/json', JSON.stringify({ error: 'this machine could not store this file' }), { connection: 'close' });
       return void req.destroy();
     }
   }
@@ -48605,19 +49229,30 @@ async function dashRoutesReviewPage(D, req, res, q) {
 // every POST /api/<name> (pane-answer, owner-setting, secret, review-draft and review-answer, fleet-check, the ACTIONS), and the 404 for everything else
 async function dashRoutesOwner(D, req, res, q) {
   const { u } = q;
-  const { log, run, runAction, ID, autonomyArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer } = D;
+  const { log, run, runAction, ID, autonomyArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON, refreshHello, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer } = D;
   const name = req.method === 'POST' && u.pathname.startsWith('/api/') ? u.pathname.slice(5) : null;
+  const isReport = name === 'action-failure';
   const isSecret = name === 'secret';
   const isReview = name === 'review-draft' || name === 'review-answer';
   const isPane = name === 'pane-answer';
   const isOwnerSetting = name === 'owner-setting';
   const isCheck = name === 'fleet-check';
   const action = name && Object.hasOwn(ACTIONS, name) ? ACTIONS[name] : null;
-  if (!action && !isSecret && !isReview && !isPane && !isOwnerSetting && !isCheck) return send(res, 404, 'text/plain', 'not found');
+  if (!action && !isSecret && !isReview && !isPane && !isOwnerSetting && !isCheck && !isReport) return D.send(res, 404, 'text/plain', 'not found');
+  // every refusal or failure of an owner action from here on is one line in run/action-failures.jsonl
+  // (appendActionFailure): what the page was told, the child's stderr, never the owner's words. A
+  // secret's body is never read for it, and the page's own reports are not reported again.
+  // Once a secret's command has run, not even what it said is kept: a sink's output may hold the value.
+  const failed = { raw: null, stderr: null, size: 0, ran: false };
+  const send = (r, status, type, payload) => {
+    if (status >= 400 && !isReport) appendActionFailure(actionFailuresFile(), { req, port: D.port, repo: path.basename(mainRoot), action: name, status, error: isSecret && failed.ran ? 'the secret was not posted, or only in part (what the command said is not kept)' : sentError(payload), kitSaid: failed.kitSaid, field: failed.field, stderr: failed.stderr, bodyBytes: failed.size || undefined }, isSecret ? null : failed.raw);
+    return D.send(r, status, type, payload);
+  };
   // an owner action, answered however it ends: the kept /api/data build is stale from its answer's
   // head on, before a byte of it reaches the page, so the page's next read waits for a new build
+  // (a page's failure report changes nothing the data shows: no new build for it)
   const head = res.writeHead;
-  res.writeHead = function (...a) { D.dataEpoch += 1; D.actedEpoch = D.dataEpoch; return head.apply(this, a); };
+  if (!isReport) res.writeHead = function (...a) { D.dataEpoch += 1; D.actedEpoch = D.dataEpoch; return head.apply(this, a); };
   // A browser sends Origin on every fetch POST, and Sec-Fetch-Site to a loopback or https origin
   // (not to a --host LAN address over http); a secret or a review is accepted only with both
   // present. Every other owner action needs at least one of them saying this page, and neither
@@ -48631,7 +49266,8 @@ async function dashRoutesOwner(D, req, res, q) {
   // there it is kept in grant, for that child alone (grantEnv).
   const grant = requestGrant(req);
   if (grant?.bad) return send(res, 400, 'application/json', JSON.stringify({ error: GRANT_MALFORMED }));
-  if (grant && !(action && (name === 'thread-new' || name === 'thread-say'))) return send(res, 403, 'application/json', JSON.stringify({ error: GRANT_THREADS_ONLY }));
+  // (and its page's report of a failure, which acts on nothing: appendActionFailure)
+  if (grant && !(action && (name === 'thread-new' || name === 'thread-say')) && !isReport) return send(res, 403, 'application/json', JSON.stringify({ error: GRANT_THREADS_ONLY }));
   // A review's result or draft is up to 4 MB, plus its envelope.
   // An answer or a goal's notes hold the owner's words whole, up to OWNER_WORDS_CHARS characters: room
   // for them JSON-escaped (a line break is two bytes, a character outside plain English up to three).
@@ -48649,9 +49285,13 @@ async function dashRoutesOwner(D, req, res, q) {
     chunks.length = 0;
     // a body over the cap is drained and refused with a reason (an owner action's in the owner's terms,
     // below); a secret's, or one far over it, is cut off
-    if (isSecret || size > 4 * cap) req.destroy();
+    if (isSecret || size > 4 * cap) {
+      // cut off, so the page sees a network failure: the reason is kept (once) in the failures file
+      if (!req.destroyed && !isReport) appendActionFailure(actionFailuresFile(), { req, port: D.port, repo: path.basename(mainRoot), action: name, status: 413, error: `the body is over ${cap} bytes; cut off, nothing was saved`, bodyBytes: size });
+      req.destroy();
+    }
   });
-  req.on('end', () => { const buf = Buffer.concat(chunks); body = buf.toString('utf8'); buf.fill(0); chunks.length = 0; });
+  req.on('end', () => { const buf = Buffer.concat(chunks); body = buf.toString('utf8'); buf.fill(0); chunks.length = 0; failed.size = size; if (!isSecret) failed.raw = body; });
   // A body no check foresaw (a result nested thousands deep, which JSON.stringify can't walk) is
   // a bad request, never a crash: a throw from an end handler is an uncaught exception, and that
   // ends the dashboard.
@@ -48666,9 +49306,20 @@ async function dashRoutesOwner(D, req, res, q) {
     return false;
   };
   // The owner's own process, with the body on its stdin (never in argv or the server's output).
-  const ownerChild = (args, input, person) => runAction(args, { input, person }).then((r) => send(res, r.ok ? 200 : 400, 'application/json', JSON.stringify(r.ok ? { ok: true, out: r.stdout.trim() } : { error: r.stderr.split('\n').filter((l) => l && !l.startsWith('devteam: warning:')).join(' ').replace(/^devteam: /, '') || 'failed', out: r.stdout.trim() })));
+  const ownerChild = (args, input, person) => runAction(args, { input, person }).then((r) => { failed.ran = true; if (!r.ok && !isSecret) failed.stderr = r.stderr; return r; }).then((r) => send(res, r.ok ? 200 : 400, 'application/json', JSON.stringify(r.ok ? { ok: true, out: r.stdout.trim() } : { error: r.stderr.split('\n').filter((l) => l && !l.startsWith('devteam: warning:')).join(' ').replace(/^devteam: /, '') || 'failed', out: r.stdout.trim() })));
   // Check now (kit-251): fleet status after a fetch from origin. A POST, as every other request that
   // changes refs is: the body is read to its end (the cap above holds) and nothing in it is used.
+  // A failure the page saw (pageFailure): kept beside the server's own, at most 30 a minute
+  if (isReport) return req.on('end', () => guarded(() => {
+    if (over) return send(res, 413, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
+    let parsed;
+    try { parsed = JSON.parse(body || '{}'); } catch { return send(res, 400, 'application/json', JSON.stringify({ error: 'bad json' })); }
+    const rec = pageFailure(parsed);
+    if (!rec) return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields: { action, message or status, cause?, id?, thread?, question?, goal?, client?, files? }' }));
+    if (!pageFailureRateOk(actionFailuresFile(), req)) return send(res, 429, 'application/json', JSON.stringify({ error: 'too many failure reports this minute; this one was not kept' }));
+    appendActionFailure(actionFailuresFile(), { ...rec, req, source: 'page', port: D.port, repo: path.basename(mainRoot) });
+    send(res, 200, 'application/json', JSON.stringify({ ok: true }));
+  }));
   if (isCheck) return req.on('end', async () => {
     if (over) return send(res, 413, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
     // a deadline, as an action under the gateway's 15 s has (kit-339); home's origin unreachable is a
@@ -48785,20 +49436,21 @@ async function dashRoutesOwner(D, req, res, q) {
       ownerChild(['answer', parsed.id, '--review-result', '-', ...autonomyArgs(parsed), ...files], textOut, person);
     }));
   }
-  req.on('end', async () => {
+  req.on('end', async () => { try {
     if (over) return send(res, 413, 'application/json', JSON.stringify({ error: longWords ? `That is too long to send: the most one answer or note holds is ${OWNER_WORDS_CHARS.toLocaleString('en-US')} characters. Shorten it; your text is still in the box, and nothing was saved.` : 'That is too long to send. Shorten it; your text is still in the box, and nothing was saved.' }));
     let parsed;
     try { parsed = JSON.parse(body || '{}'); } catch { return send(res, 400, 'application/json', JSON.stringify({ error: 'bad json' })); }
     // the owner's words too long for the action: said so, never "missing or invalid fields"
     let long = null;
     try { long = isObj(parsed) && Object.hasOwn(ACTION_LONG, name) ? ACTION_LONG[name](parsed) : null; } catch {}
-    if (long) return send(res, 400, 'application/json', JSON.stringify({ error: long }));
+    // (the kit's own words: a length, in the owner's terms, with none of theirs)
+    if (long) { failed.kitSaid = true; return send(res, 400, 'application/json', JSON.stringify({ error: long })); }
     // a body no check foresaw (one nested thousands deep) is a bad request, never a crash: a throw
     // here is an unhandled rejection, and that ends the dashboard
     let args;
     try { args = action(parsed); } catch { return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' })); }
     if (args && args.some((a) => typeof a !== 'string' || a.includes('\0'))) args = null;
-    if (!args) return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
+    if (!args) { failed.kitSaid = true; failed.field = failureField(action, parsed); return send(res, 400, 'application/json', JSON.stringify({ error: refusedFields(failed.field) })); }
     const person = personOr400();
     if (person === false) return;
     // the owner's words on the child's stdin (--words-stdin), whatever their length
@@ -48813,7 +49465,9 @@ async function dashRoutesOwner(D, req, res, q) {
     // the two never meet: words on stdin are answer and goal-decide's, a turn's proof thread say and new's
     // and the computer's mark (kit-74), on that child's env alone, as the person is
     const env = grantEnv(turnProof ? { DEVTEAM_TURN_PROOF: 'stdin' } : {}, grant);
+    failed.ran = true;
     const r = await runAction(args, { timeout: ACTION_MS[name] ?? 0, person, env, ...(turnProof ? { input: JSON.stringify({ proof: turnProof }) } : { input }) });
+    if (!r.ok) failed.stderr = r.stderr;
     // what the hub lists (the Inbox count, the fleet's mode) follows an owner action at once
     if (r.ok) refreshHello();
     if (r.ok && ACTION_JSON.has(name)) {
@@ -48822,7 +49476,12 @@ async function dashRoutesOwner(D, req, res, q) {
       return send(res, isObj(said) ? 200 : 500, 'application/json', JSON.stringify(isObj(said) ? said : { error: 'the action printed no JSON' }));
     }
     send(res, r.ok ? 200 : 400, 'application/json', JSON.stringify(r.ok ? { ok: true, out: r.stdout.trim() } : { error: r.stderr.split('\n').filter((l) => l && !l.startsWith('devteam: warning:')).join(' ').replace(/^devteam: /, '') }));
-  });
+  } catch (e) {
+    // a throw no check foresaw: a 500 the page can show, and its class and message in the failures
+    // file (scrubbed there), never an unhandled rejection
+    failed.stderr = `${e?.name ?? typeof e}: ${e?.message ?? String(e)}`;
+    if (!res.headersSent) send(res, 500, 'application/json', JSON.stringify({ error: failed.ran ? ACTION_UNSURE : 'the dashboard failed before it did this; nothing was saved' }));
+  } });
   return;
 }
 const DASHBOARD_ROUTES = [dashRoutesUpload, dashRoutesPage, dashRoutesViewer, dashRoutesThreads, dashRoutesReads, dashRoutesFiles, dashRoutesArtifacts, dashRoutesReviewPage, canvasRoutes, canvasPageRoutes, canvasLibraryRoutes, dashRoutesAlpha, dashRoutesApp, dashRoutesOwner];
@@ -49558,6 +50217,7 @@ async function cmdDashboard() {
   const workingWatch = presenceChanged(path.dirname(THREAD_WORKING_FILE), () => presence.changed(), { file: path.basename(THREAD_WORKING_FILE) });
   every(workingWatch.tick, 1000);
   const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, publishRead, supervisorPane, supervisorAsks, sessionPrompts, threadSessions, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, canvas, canvasPost, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
+  failureVocabLoad(); // the kit's words, for a failed action's line, read now and off the request path
   // A throw out of any route is that request's failure (dashRequestFailed), never the dashboard's
   // stop: a rejection out of this async handler would reach processLog, which exits.
   const server = http.createServer(async (req, res) => {
@@ -66006,6 +66666,7 @@ const HELP_RECURRING = `Jobs under Upkeep (supervisor.md, Recurring jobs)
   metrics raises recurring-failing (a check failing fail_after runs in a row, no fix ticket), recurring-stale (not run in 3 intervals while wait runs), recurring-invalid (main's recurring.json doesn't read, breaks the shape, or is over the 100-runs-a-day cap), recurring-due and recurring-overdue (a chore due and not started, past its grace_days, high past twice them; neither raised while a fleet move holds Upkeep (drained or parked)) and recurring-stuck (a chore started grace_days ago and not finished); recurring run --due logs recurring-failed and recurring-recovered after each pass`;
 const HELP_LOG = `The log
   log [--type t] [--by w] [--id x] [--tail n] [--json] | log-check | log-sync [--dry-run] | history [<ticket-id>]
+  failures [--since <iso>] [--json] [--hub]   owner actions the dashboard (--hub: the machine's hub) refused or failed, and failures its page reported (run/action-failures.jsonl), newest last: time, source, action, status, ids, error; never the owner's words; any role, the operator's included
   record <id> [--json]   one record's stored fields, who created it and who set each field | peek <kind> <id> --json | --mermaid   what a dashboard sidepeek shows beyond the data: history, its kind's details and, for a record in the loop (observation, signal, lesson, problem, decision, act, learning), its lineage; --mermaid prints the lineage as Mermaid text
   sensor status [--json] | sensor test <name> [--since t] | sensor poll [--due] [--name n] [--rollup-day d] [--json] (supervisor; wait runs it) | sensor series <name> [--range 24h|7d]   production sensors from settings
   sensor show <fingerprint> | sensor discover [--record] [--json] | sensor stream <name> (wait runs it) | sensor scrub < text   a cached event (untrusted), what production is and can be seen, a stream's collector, the scrubber
@@ -66030,7 +66691,7 @@ ${[HELP_SETUP, HELP_HOLDS, HELP_GRAPH, HELP_CHECKS, HELP_SESSIONS, HELP_DECIDE, 
 // what the operator's for (operator-thread holds each of its verbs to the owner or the operator).
 // thread show and thread list let the operator debug a repo's owner and supervisor threads: neither
 // stamps, picks up or caches anything for it (thread show --shot, which keeps a picture, is refused).
-const OPERATOR_READS = new Set(['search', 'status', 'moves', 'graph', 'ready', 'metrics', 'hello', 'settings', 'supervisor-session', 'prompt', 'validate', 'questions', 'next', 'unread', 'log', 'messages', 'knowledge', 'goal', 'goal list', 'goal show', 'fleet status', 'fleet host', 'trust', 'problem', 'sensor status', 'sensor series', 'peek', 'recurring list', 'recurring show', 'duties', 'thread show', 'thread list']);
+const OPERATOR_READS = new Set(['search', 'status', 'moves', 'graph', 'ready', 'metrics', 'hello', 'settings', 'supervisor-session', 'prompt', 'validate', 'questions', 'next', 'unread', 'log', 'messages', 'knowledge', 'goal', 'goal list', 'goal show', 'fleet status', 'fleet host', 'trust', 'problem', 'sensor status', 'sensor series', 'peek', 'recurring list', 'recurring show', 'duties', 'failures', 'thread show', 'thread list']);
 const OPERATOR_SUBCOMMANDED = new Set(['fleet', 'goal', 'knowledge', 'problem', 'sensor', 'settings', 'unread', 'recurring', 'thread']);
 /* commandGroups start */
 // The commands that read the whole project and change nothing: one answer per git question, and each
@@ -66059,7 +66720,7 @@ const COMMANDS_GOALS = {
   goal: cmdGoal, retro: cmdRetro, chore: cmdChore, duties: cmdDuties,
 };
 const COMMANDS_LOG = {
-  log: cmdLog, record: cmdRecord, peek: cmdPeek, sensor: cmdSensor, 'log-check': cmdLogCheck, remediate: cmdRemediate, 'accounts-tick': cmdAccountsTick, 'auto-start-tick': cmdAutoStartTick, 'supervisor-session': cmdSupervisorSession, recover: cmdRecover, machine: cmdMachine, 'operator-thread': cmdOperatorThread, dispose: cmdDispose, 'log-sync': cmdLogSync, history: cmdHistory,
+  log: cmdLog, record: cmdRecord, failures: cmdFailures, peek: cmdPeek, sensor: cmdSensor, 'log-check': cmdLogCheck, remediate: cmdRemediate, 'accounts-tick': cmdAccountsTick, 'auto-start-tick': cmdAutoStartTick, 'supervisor-session': cmdSupervisorSession, recover: cmdRecover, machine: cmdMachine, 'operator-thread': cmdOperatorThread, dispose: cmdDispose, 'log-sync': cmdLogSync, history: cmdHistory,
 };
 const COMMANDS_HOLDS = {
   drain: cmdDrain, undrain: cmdUndrain, fleet: cmdFleet, handoff: cmdHandoff, wait: cmdWait,

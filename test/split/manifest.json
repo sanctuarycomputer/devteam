@@ -44,6 +44,7 @@
     { "name": "orient", "from": { "decl": "cmdAck" } },
     { "name": "next-moves", "from": { "region": "next-moves" } },
     { "name": "dashboard/data", "from": { "decl": "collectProgress" } },
+    { "name": "failures", "from": { "banner": "failed owner actions" } },
     { "name": "presence", "from": { "banner": "live presence: the relay" } },
     { "name": "accounts", "from": { "banner": "account rotation" } },
     { "name": "recover", "from": { "banner": "recover:" } },
