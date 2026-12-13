@@ -73,6 +73,7 @@ test('a door asked again in other words is its re-ask; a door that follows an an
     const qFE = firstId(fe.out);
     assert.equal(view(qFE).follows, QE, 'recorded');
     assert.equal(view(qFE).new_because, null, 'not counted as asked again');
+    assert.equal(view(QE).follows, undefined, 'a question asked without --follows shows none');
     // R1: carrying out waits on every door of the ticket asked after the cited one that is still open
     bind(E, { plan: [QE, QUOTE], review: [QE, QUOTE] });
     refused(plan(E, QE, '--carries', QUOTE), new RegExp(`${qFE}, a one-way door of ${E} asked after ${QE}, is still open`), 'R1: a later door of the ticket open');
