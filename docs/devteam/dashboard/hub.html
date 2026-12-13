@@ -4849,14 +4849,14 @@ async function attUpload(p, file) {
   };
   try {
     const res = await fetch(`upload?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file });
-    if (res.status === 401) return void location.reload();
+    if (res.status === 401) { tlReport({ action: 'upload', status: 401, files: 1 }); return void location.reload(); }
     // a refusal is the hub's (it keeps its own line too), reported for the operator; never the file's name
-    if (!res.ok) { const why = await attReason(res); tlReport({ action: 'upload', message: why, status: res.status, files: 1, words: [file.name] }); return void done(why); }
+    if (!res.ok) { const why = await attReason(res); tlReport({ action: 'upload', status: res.status, files: 1 }); return void done(why); }
     let j = null;
     try { j = await res.json(); } catch {}
     if (j && typeof j.path === 'string') done(null, { state: 'ok', path: j.path, bytes: typeof j.size === 'number' ? j.size : file.size });
     else done(`the hub answered ${res.status}`);
-  } catch { tlReport({ action: 'upload', message: 'the upload was cut off', files: 1 }); done("the upload was cut off: the file may be over this machine's limit, or the hub stopped"); }
+  } catch { tlReport({ action: 'upload', said: 'upload', files: 1 }); done("the upload was cut off: the file may be over this machine's limit, or the hub stopped"); }
 }
 function addFiles(key, files) {
   if (!files.length) return;
@@ -5159,7 +5159,7 @@ async function tlOpen(id, go = true) {
 async function tlPost(action, body) {
   try {
     const r = await fetch(`operator/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-    if (r.status === 401) { location.reload(); return { error: 'signed out' }; }
+    if (r.status === 401) { location.reload(); return { error: 'signed out', status: 401 }; }
     let j = null;
     try { j = await r.json(); } catch {}
     if (!r.ok || !j) return { error: typeof j?.error === 'string' && j.error ? j.error : `the hub answered ${r.status}`, status: r.status };
@@ -5169,37 +5169,73 @@ async function tlPost(action, body) {
 }
 // A failure this page saw, kept by the hub for the box's operator (POST operator/action-failure, the
 // hub's ~/.devteam/hub-<port>-action-failures.jsonl; devteam.mjs failures --hub reads it): one report
-// per failure, fire-and-forget, never the owner's words (words: what they typed, cut out here, as are
-// control and bidi characters, which the hub refuses). cause: the earlier failure this one follows
-// from (a second Send after the first one's thread-new was refused). The composer's own checks (too
-// long, files still uploading) are the owner's to fix, and report nothing.
-function tlReport({ action, message, cause, id, files, status, words = [] } = {}) {
+// per failure, fire-and-forget. It never says anything in words that came from a server or from what was
+// typed: where the hub answered, its status alone (the hub's own line has the reason), else one of the
+// hub's own short list (FAILURE_PAGE_SAID there). client: the page's id for this Send; cause: that of the
+// earlier failure this one follows from (a second Send after the first one's thread-new was refused).
+// The composer's own checks (too long, files still uploading) are the owner's to fix, and report nothing.
+const FAIL_SAID = { net: 'no answer from the server', start: 'not sent: the thread it was for was never started', upload: 'the upload was cut off' };
+const tlClientId = () => `c-${[...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, '0')).join('')}`;
+function tlReport({ action, said = 'net', cause, id, client, files, status } = {}) {
   try {
-    const cut = (x) => { let t = String(x || ''); for (const w of [...words].filter((w) => typeof w === 'string' && w.trim().length >= 3).sort((p, q) => q.length - p.length)) t = t.split(w).join('[words]').split(w.trim()).join('[words]'); return t.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 2000); };
-    const b = { action: /^[a-z][a-z0-9-]{0,59}$/.test(action || '') ? action : 'unknown', message: cut(message) || 'failed' };
-    if (cause) b.cause = cut(cause);
-    if (typeof id === 'string' && /^[A-Za-z0-9][\w.:-]{0,119}$/.test(id)) { b.id = id; if (/^o?t-/.test(id)) b.thread = id; }
+    const safe = (v) => typeof v === 'string' && /^[A-Za-z0-9][\w.:-]{0,119}$/.test(v);
+    const b = { action: /^[a-z][a-z0-9-]{0,39}$/.test(action || '') ? action : 'unknown' };
+    if (Number.isInteger(status) && status >= 100 && status <= 599) b.status = status; else b.message = FAIL_SAID[said] || FAIL_SAID.net;
+    if (safe(cause)) b.cause = cause;
+    if (safe(client)) b.client = client;
+    if (safe(id)) { b.id = id; if (/^o?t-/.test(id)) b.thread = id; }
     if (Number.isInteger(files) && files >= 0 && files <= 100) b.files = files;
-    if (Number.isInteger(status) && status >= 0 && status <= 599) b.status = status;
     b.at = new Date().toISOString();
     tlPostFailure(b);
   } catch {}
 }
-// A report the hub couldn't take (down, or a network failure) waits in this tab's sessionStorage, the
-// newest 20, and goes with the next request that works (a press, or another report). A refused one
-// (400, 429) is not kept.
+// A report the hub couldn't take (down, or signed out) waits in this tab's sessionStorage, the newest 20,
+// and goes once a request works again (a press, another report, or the page's regular read). A bad one
+// (400, 429) is not kept. The queue is this person's (tlFailWho): found under another, it is dropped,
+// never sent as theirs; while the page doesn't know yet who it is (before presence's welcome), it is left alone.
 const FAIL_Q = 'devteam:hub-action-failures';
-function tlFailQueue(b) { try { const q = JSON.parse(sessionStorage.getItem(FAIL_Q) || '[]'); if (b) q.push(b); sessionStorage.setItem(FAIL_Q, JSON.stringify(q.slice(-20))); } catch {} }
-function tlPostFailure(b) {
+const tlFailWho = () => { let person = ''; try { person = String(presence.you()?.id ?? ''); } catch {} return { key: JSON.stringify([location.host, 'hub', person]), known: !!person }; };
+function tlFailTake() {
   try {
-    fetch('operator/action-failure', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b), keepalive: true })
-      .then((r) => { if (r.ok) tlFlushFailures(); else if (r.status >= 500) tlFailQueue(b); }, () => tlFailQueue(b));
-  } catch { tlFailQueue(b); }
+    const q = JSON.parse(sessionStorage.getItem(FAIL_Q) || 'null');
+    if (!q) return [];
+    const w = tlFailWho();
+    if (q.who !== w.key && !w.known) return null;
+    sessionStorage.removeItem(FAIL_Q);
+    return q.who === w.key && Array.isArray(q.items) ? q.items : [];
+  } catch { return []; }
 }
-function tlFlushFailures() {
-  let q = [];
-  try { q = JSON.parse(sessionStorage.getItem(FAIL_Q) || '[]'); if (q.length) sessionStorage.removeItem(FAIL_Q); } catch { return; }
-  for (const b of Array.isArray(q) ? q : []) tlPostFailure(b);
+function tlFailQueue(...more) {
+  const had = tlFailTake();
+  if (!had) return;
+  try { sessionStorage.setItem(FAIL_Q, JSON.stringify({ who: tlFailWho().key, items: [...had, ...more].sort((x, y) => String(x.at).localeCompare(String(y.at))).slice(-20) })); } catch {}
+}
+// true once the hub has it, or will never take it (400, 413, 429); false while it can't: down (a network failure or a
+// 5xx), or refused for now (401 and 403: signed out, or the box not letting this page in)
+async function tlPostFailureOnce(b) {
+  try {
+    const r = await fetch('operator/action-failure', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b), keepalive: true });
+    return r.ok || !(r.status >= 500 || r.status === 401 || r.status === 403);
+  } catch { return false; }
+}
+async function tlPostFailure(b) {
+  // signed out: this page is about to load again, so the report waits for the sign-in
+  if (b.status === 401) return void tlFailQueue(b);
+  if (await tlPostFailureOnce(b)) tlFlushFailures(); else tlFailQueue(b);
+}
+// One at a time, so a server that still refuses them is asked once, and the rest wait as they are.
+let tlFlushing = false;
+async function tlFlushFailures() {
+  if (tlFlushing) return;
+  tlFlushing = true;
+  try {
+    for (;;) {
+      const [b, ...rest] = tlFailTake() ?? [];
+      if (!b) return;
+      if (rest.length) tlFailQueue(...rest);
+      if (!await tlPostFailureOnce(b)) return void tlFailQueue(b);
+    }
+  } finally { tlFlushing = false; }
 }
 // One request at a time per thread, in the order pressed: a second Send on a thread still being
 // started waits for the first, and by then knows the thread's name.
@@ -5228,7 +5264,7 @@ function tlSend() {
   // a draft a refusal put back carries that refusal's key: its own send took a pending id this one doesn't share
   const was = t ? null : draft?.refused ?? null;
   const named = t && !String(t.id).startsWith('pending-');
-  const p = { thread: t ? t.id : `pending-${++tlFresh}`, real: named ? t.id : null, turn: tPendingTurn(text, new Date().toISOString()), had: t ? tHad(t, text) : 0, fresh: t ? null : { title: draft?.title || tLine(text, T_TITLE_MAX), subject: draft?.subject || null }, confirmed: false };
+  const p = { thread: t ? t.id : `pending-${++tlFresh}`, real: named ? t.id : null, turn: tPendingTurn(text, new Date().toISOString()), had: t ? tHad(t, text) : 0, fresh: t ? null : { title: draft?.title || tLine(text, T_TITLE_MAX), subject: draft?.subject || null }, confirmed: false, client: tlClientId() };
   if (t && !named) p.firstOf = TL.pend.find((x) => x.fresh && tPendId(x) === t.id);
   const closed = t?.status === 'closed';
   // the turn is in the card at once; a new thread opens with it, under an id of the page's own
@@ -5259,9 +5295,9 @@ function tlSend() {
       else r = await tlPost(id ? (closed ? 'thread-reopen' : 'thread-say') : 'thread-new', id ? { id, text, ...with_ } : { title: p.fresh.title, subject: tWire(p.fresh.subject), text, ...with_ });
     }
     if (r.error) {
-      // the root cause, kept with a follow-on refusal (the first Send's), and reported for the operator
-      p.failed = r.error;
-      tlReport({ action: id ? (closed && !r.said ? 'thread-reopen' : 'thread-say') : p.firstOf ? 'thread-say' : 'thread-new', message: r.error, status: r.status, cause: !id && p.firstOf ? p.firstOf.failed : null, id: id ?? p.thread, files: files.length, words: [typed, text, p.firstOf?.turn?.text] });
+      // reported for the operator; a follow-on refusal with the id of the first Send, its root cause
+      const follows = !id && !!p.firstOf;
+      tlReport({ action: id ? (closed && !r.said ? 'thread-reopen' : 'thread-say') : p.firstOf ? 'thread-say' : 'thread-new', said: follows ? 'start' : 'net', status: r.status, client: p.client, cause: follows ? p.firstOf.client : undefined, id: id ?? p.thread, files: files.length });
       TL.pend = TL.pend.filter((x) => x !== p);
       // a first send's card was its own: what was added there goes back to the draft it came from
       if (!t) resolveAttach(p.thread, key);
@@ -5320,7 +5356,7 @@ function tlAct(action, id) {
   tlQueue(id, async () => {
     const r = await tlPost(action, { id });
     if (r.error) {
-      tlReport({ action, message: r.error, status: r.status, id });
+      tlReport({ action, status: r.status, id });
       TL.pend = TL.pend.filter((x) => x !== p); if (status === 'closed') TL.open = wasOpen; tlRelay(); tlDraw();
       flash({ key: `op-thread:${id}`, tone: 'error', text: `Not saved: ${r.error}`, action: { label: 'Open', run: () => { if (selected !== OVERVIEW) selectOverview(); return tlOpen(id); } } });
       return;
@@ -5337,7 +5373,7 @@ async function tlStartOperator(b) {
   const r = await tlPost('start', {});
   TL.opNote = '';
   if (r.error) {
-    tlReport({ action: 'start', message: r.error, status: r.status });
+    tlReport({ action: 'start', status: r.status });
     b.disabled = false;
     flash({ key: 'op-thread:start', tone: 'error', text: `Not started: ${r.error}`, action: { label: 'Open', run: () => {
       if (selected !== OVERVIEW) selectOverview();
@@ -5632,6 +5668,7 @@ async function draw() {
     data = await r.json();
     if (!data || typeof data !== 'object') throw new Error('not a list');
     hubSeen = data;
+    tlFlushFailures();
   } catch {
     hubSeen = null;
     flash({ key: 'hub-list', tone: 'error', text: "Could not reach this machine's dashboards.", action: { label: 'Retry', run: () => draw() }, clears: 'fix' });

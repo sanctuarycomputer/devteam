@@ -38,12 +38,13 @@ const declared = (names) => {
   return names.map((n) => { const it = all.find((x) => x.kind === 'decl' && x.names.includes(n)); assert.ok(it, `${n} in devteam.mjs`); return lines.slice(it.line - 1, it.to).join('\n'); }).join('\n');
 };
 const scrubKit = () => {
-  const code = `${declared(['UNSAFE_TEXT', 'UNSAFE_TEXT_ALL', 'isObj', 'nowIso', 'sha256', 'SCRUB_KEY', 'luhn', 'inFullSha', 'entropy', 'SCRUB_RULES', 'FAILURE_WORDS', 'failureId', 'failureClean', 'failureIds', 'failureStrings', 'wordsSize', 'fileExt', 'failureScrub', 'actionFailureLine', 'pageFailure', 'PAGE_FAILURE_KEYS'])}\n({ actionFailureLine, pageFailure });`;
+  const code = `${declared(['UNSAFE_TEXT', 'UNSAFE_TEXT_ALL', 'isObj', 'nowIso', 'sha256', 'SCRUB_KEY', 'luhn', 'inFullSha', 'entropy', 'SCRUB_RULES', 'FAILURE_WORDS', 'failureId', 'failureClean', 'failureIds', 'failureStrings', 'wordsSize', 'fileExt', 'FAILURE_RUN', 'failureFold', 'failureLower', 'failureUnquote', 'UPLOAD_NAME', 'safeUploadName', 'failureScrub', 'actionFailureLine', 'failurePairs', 'pageFailure', 'PAGE_FAILURE_KEYS', 'FAILURE_PAGE_SAID', 'FAILURE_PAGE_OTHER'])}\n({ actionFailureLine, pageFailure, failurePairs });`;
   return vm.runInNewContext(code, { crypto, net, path, Buffer, URL });
 };
 
 test("a dashboard keeps each refused or failed owner action, and each failure its page reports, in run/action-failures.jsonl; failures reads them for the operator", { timeout: 300000 }, async (t) => {
-  const F = threadsFixture('action-failures');
+  // a HOME of its own: at the account's real one, a box's files make every dashboard a box (boxFilesOff)
+  const F = threadsFixture('action-failures', { home: true });
   const later = cleanup(t);
   later(() => F.done());
   const port = await freePort();
@@ -105,24 +106,32 @@ test("a dashboard keeps each refused or failed owner action, and each failure it
   for (const [body, why] of [
     ['{not json', 'bad JSON'],
     [{ message: 'x' }, 'no action'],
-    [{ action: 'thread-say' }, 'no message'],
+    [{ action: 'thread-say' }, 'neither a status nor a message'],
     [{ action: 'Thread Say', message: 'x' }, 'an action that is no name'],
-    [{ action: 'thread-say', message: 'x'.repeat(2001) }, 'a message over 2000 characters'],
-    [{ action: 'thread-say', message: 'x', id: 'two words' }, 'an id that is no id'],
-    [{ action: 'thread-say', message: 'x', status: 1000 }, 'a status that is none'],
+    [{ action: 'thread-say', status: 1000 }, 'a status that is none'],
     [{ action: 'thread-say', message: 'x', text: WORDS }, 'a key it does not take (the words)'],
-    [{ action: 'thread-say', message: 'ok\u001b[2Jcleared' }, 'an escape in the message'],
-    [{ action: 'thread-say', message: 'x', cause: 'a\u202eb' }, 'a bidi override in the cause'],
-    [{ action: 'thread-say', message: 'x\u0085y' }, 'a C1 character'],
     [{ action: 'thread-say', message: 'x', at: 'yesterday' }, 'an at that is no time'],
   ]) assert.equal((await post('action-failure', body)).status, 400, why);
   assert.equal((await fetch(`${B}/api/action-failure`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'thread-say', message: 'x' }) })).status, 403, "only from the dashboard's own page");
   assert.equal(lines(file).length, before, 'no line for a refused report');
-  const first = "missing or invalid fields";
-  r = await post('action-failure', { action: 'thread-say', message: "could not send: the thread wasn't started (its first words weren't saved), so this wasn't sent either", cause: first, id: 'pending-1', client, files: 2 });
+  // a message on the server's short list is kept, with the id of the send it follows from
+  const START = 'not sent: the thread it was for was never started';
+  const second = `c-${'8'.repeat(32)}`;
+  r = await post('action-failure', { action: 'thread-say', message: START, cause: client, id: 'pending-1', client: second, files: 2 });
   assert.equal(r.status, 200, await r.clone().text());
-  L = lines(file);
-  assert.deepEqual({ source: L.at(-1).source, action: L.at(-1).action, error: L.at(-1).error, cause: L.at(-1).cause, id: L.at(-1).id, client: L.at(-1).client, files: L.at(-1).files }, { source: 'page', action: 'thread-say', error: "could not send: the thread wasn't started (its first words weren't saved), so this wasn't sent either", cause: first, id: 'pending-1', client, files: 2 });
+  const of = (l) => ({ source: l.source, action: l.action, status: l.status, error: l.error, cause: l.cause, id: l.id, client: l.client, files: l.files });
+  assert.deepEqual(of(lines(file).at(-1)), { source: 'page', action: 'thread-say', status: null, error: START, cause: client, id: 'pending-1', client: second, files: 2 });
+  // nothing else the page says in words is kept, whatever the page does: not a message beside a status, not
+  // one off the list, not a cause or an id in words
+  const none = { source: 'page', action: 'thread-say', cause: undefined, id: undefined, client: undefined, files: undefined };
+  for (const [body, want] of [
+    [{ action: 'thread-say', status: 400, message: WORDS, cause: WORDS }, { ...none, status: 400, error: null }],
+    [{ action: 'thread-say', message: `could not send: ${WORDS}`, cause: WORDS, id: WORDS, client: 'Zebra-marmalade-owner' }, { ...none, status: null, error: 'a failure the page gave no known reason for' }],
+  ]) {
+    assert.equal((await post('action-failure', body)).status, 200);
+    assert.deepEqual(of(lines(file).at(-1)), want);
+  }
+  noWords(file);
   // at most 30 a minute: the rest are refused (429) and not kept
   const codes = [];
   for (let i = 0; i < 31; i++) codes.push((await post('action-failure', { action: 'thread-new', message: `flood ${i}` })).status);
@@ -139,9 +148,11 @@ test("a dashboard keeps each refused or failed owner action, and each failure it
   assert.doesNotMatch(x.stderr, /only reads/);
   const shown = x.stdout.trim().split('\n');
   assert.equal(shown.length, lines(file).length);
-  assert.match(shown[0], /^\S+Z server thread-new 400 client=c-7+: /);
-  assert.match(shown[1], new RegExp(`^\\S+Z server thread-say 400 thread=${ghost} client=${client}: `));
-  assert.ok(shown.some((l) => /page thread-say - id=pending-1 client=\S+: could not send: .* \(after: missing or invalid fields\)$/.test(l)), shown.join('\n'));
+  assert.match(shown[0], /^\S+Z server local thread-new 400 client=c-7+: /, 'who sent it is shown');
+  assert.match(shown[1], new RegExp(`^\\S+Z server local thread-say 400 thread=${ghost} client=${client}: `));
+  assert.ok(shown.some((l) => /Z server member:[0-9a-f]{12} thread-new 400/.test(l)), 'a member by the hash of their id');
+  assert.ok(shown.some((l) => /page local thread-say - id=pending-1 client=c-8+: not sent: .* \(after c-7+: missing or invalid fields\)$/.test(l)), `the cause's own reason is read from its line: ${shown.join('\n')}`);
+  assert.ok(shown.some((l) => l.endsWith(`page local thread-say 400: the page saw a 400; the server's own line (${lines(file)[1].at}) has the reason`)), shown.join('\n'));
   assert.ok(!x.stdout.includes('Zebra marmalade'));
   x = spawnSync(process.execPath, [DT, 'failures', '--json', '--since', '2000-01-01T00:00:00Z'], { cwd: F.old, env: opEnv, encoding: 'utf8' });
   assert.equal(x.status, 0, x.stderr);
@@ -229,12 +240,14 @@ test("the hub keeps each refused owner action (a gateway proof refused included)
   const n = lines(file).length;
   assert.equal((await ask(HUB, '/operator/action-failure', { headers: own, body: { action: 'thread-new', message: 'x' } })).status, 403, 'unsigned, on a box: refused');
   assert.equal((await press('action-failure', { action: 'thread-new', message: 'x', words: WORDS })).status, 400, 'a key it does not take');
-  assert.equal((await press('action-failure', { action: 'thread-new' })).status, 400, 'no message');
+  assert.equal((await press('action-failure', { action: 'thread-new' })).status, 400, 'neither a status nor a message');
   assert.equal(lines(file).length, n, 'refused reports are kept nowhere');
-  r = await press('action-failure', { action: 'thread-say', message: "the thread wasn't started (its first words weren't saved), so this wasn't sent either", cause: 'the hub on this box is not answering', id: 'pending-2', files: 1 });
+  r = await press('action-failure', { action: 'thread-say', message: 'not sent: the thread it was for was never started', cause: `c-${'9'.repeat(32)}`, id: 'pending-2', files: 1 });
   assert.equal(r.status, 200);
   L = lines(file);
-  assert.deepEqual({ source: L.at(-1).source, action: L.at(-1).action, cause: L.at(-1).cause, id: L.at(-1).id, files: L.at(-1).files }, { source: 'page', action: 'thread-say', cause: 'the hub on this box is not answering', id: 'pending-2', files: 1 });
+  assert.deepEqual({ source: L.at(-1).source, action: L.at(-1).action, cause: L.at(-1).cause, id: L.at(-1).id, files: L.at(-1).files }, { source: 'page', action: 'thread-say', cause: `c-${'9'.repeat(32)}`, id: 'pending-2', files: 1 });
+  assert.equal((await press('action-failure', { action: 'thread-say', status: 400, message: WORDS, cause: WORDS })).status, 200);
+  assert.deepEqual([lines(file).at(-1).status, lines(file).at(-1).error, lines(file).at(-1).cause], [400, null, undefined], 'a message or a cause in words is dropped by the hub, whatever the page sends');
   const codes = [];
   for (let i = 0; i < 31; i++) codes.push((await press('action-failure', { action: 'thread-new', message: `flood ${i}` })).status);
   assert.ok(codes.includes(429), `refused past 30 a minute: ${codes.join(',')}`);
@@ -246,29 +259,270 @@ test("the hub keeps each refused owner action (a gateway proof refused included)
   assert.equal(JSON.parse(x.stdout).length, lines(file).length);
 });
 
-test('the scrub: the words, a dropped file\'s name and path, and a secret are cut from the error and the stderr; stderr is cut to 2000 bytes before', () => {
+// No run of 12 characters of any of the words is in the text, as written or as JSON holds it
+const noRun = (text, words, why) => {
+  const flat = text.toLowerCase();
+  for (const w of words) for (const f of [w.toLowerCase(), JSON.stringify(w).slice(1, -1).toLowerCase(), w.replace(/\s+/g, ' ').toLowerCase()]) for (let i = 0; i + 12 <= f.length; i++) assert.ok(!flat.includes(f.slice(i, i + 12)), `${why}: "${f.slice(i, i + 12)}" of the owner's words is in ${text.slice(0, 600)}`);
+};
+
+test('the scrub: what a message quotes, every run of the body\'s strings, a dropped file\'s name and path, and a secret are cut; the kit\'s own words stay', () => {
   const K = scrubKit();
+  const of = (o, body) => JSON.parse(K.actionFailureLine({ action: 'x', status: 400, error: 'e', ...o }, body === undefined ? null : typeof body === 'string' ? body : JSON.stringify(body)));
   const key = `ghp_${'a1B2'.repeat(9)}`;
-  const body = JSON.stringify({ id: 't-20261110-101500123-owner', text: WORDS, title: 'Zebra launch title', subject: { kind: 'item', quote: 'quoted Zebra bits here' }, files: [{ name: 'Board minutes.docx', path: '/home/x/uploads/2026-12-12-ab/Board minutes.docx' }], client: `c-${'1'.repeat(32)}` });
-  const line = JSON.parse(K.actionFailureLine({ source: 'server', action: 'thread-say', status: 400, error: `refused: "${WORDS}" in Zebra launch title, see /home/x/uploads/2026-12-12-ab/Board minutes.docx`, stderr: `devteam: ${WORDS}\ntoken=${key}\nwhile reading /srv/data/private-report.csv\nquoted Zebra bits here` }, body));
-  for (const f of ['error', 'stderr']) {
-    assert.ok(!line[f].includes('Zebra'), `${f}: the words, the title and the subject are cut: ${line[f]}`);
-    assert.ok(!line[f].includes('Board minutes') && !line[f].includes('private-report'), `${f}: no file name: ${line[f]}`);
-  }
-  assert.match(line.error, /\[words\]/);
-  assert.match(line.error, /\[file \.docx\]/, 'a path keeps only its extension');
+  const body = { id: 't-20261110-101500123-owner', text: WORDS, title: 'Zebra launch title', choice: 'Gold tier', subject: { kind: 'item', quote: 'quoted Zebra bits here' }, files: [{ name: 'Board minutes.docx', path: '/home/x/uploads/2026-12-12-ab/Board minutes.docx' }], client: `c-${'1'.repeat(32)}` };
+  const line = of({ error: `thread t-20261110-101500123-owner took ${WORDS} in Zebra launch title, pick Gold tier, see /home/x/uploads/2026-12-12-ab/Board minutes.docx`, stderr: `devteam: ${WORDS}\ntoken=${key}\nwhile reading /srv/data/private-report.csv\nquoted Zebra bits here` }, body);
+  for (const f of ['error', 'stderr']) for (const w of ['Zebra', 'Gold', 'Board', 'minutes', 'private-report']) assert.ok(!line[f].includes(w), `${f} holds no ${w}: ${line[f]}`);
+  assert.match(line.error, /^thread t-20261110-101500123-owner took \[cut\] in \[cut\], pick \[cut\], see .*\[file \.docx\]$/, 'the kit\'s words, and the id, stay');
   assert.ok(!line.stderr.includes(key), 'the secret is scrubbed');
   assert.match(line.stderr, /\[file \.csv\]/);
   assert.equal(line.files, 1);
-  assert.equal(line.words_size, bucket([WORDS, 'Zebra launch title', 'quoted Zebra bits here'].join('\n')));
-  // stderr past 2000 bytes: its last 2000 bytes, then scrubbed (a secret at the end still goes)
-  const long = JSON.parse(K.actionFailureLine({ action: 'x', status: 400, error: 'e', stderr: `${'p'.repeat(5000)} ${WORDS} token=${key}` }, JSON.stringify({ text: WORDS })));
-  assert.ok(Buffer.byteLength(long.stderr) <= 2004, `cut: ${Buffer.byteLength(long.stderr)}`);
-  assert.ok(!long.stderr.includes(key) && !long.stderr.includes('Zebra'));
+
+  // (1) a value the kit cut short before quoting it, in any quotes, the words given or not
+  const long = 'My landlord Mr. Abernathy wants 4,200 a month and I refuse to pay that';
+  for (const [q, p] of [['"', '"'], ["'", "'"], ['`', '`'], ['“', '”'], ['„', '“'], ['‘', '’'], ['«', '»']]) for (const given of [{ result: { note: long } }, undefined]) {
+    const l = of({ error: `result.note ${q}${long.slice(0, 40)}${p} does not match ^ok$`, stderr: `x\n  - result.note ${q}${long.slice(0, 7)}${p} does not match ^ok$` }, given);
+    assert.equal(l.error, `result.note ${q}[cut]${p} does not match ^ok$`);
+    assert.equal(l.stderr, `x - result.note ${q}[cut]${p} does not match ^ok$`);
+  }
+  assert.equal(of({ error: "that isn't the box's own; the owner's thread wasn't started" }).error, "that isn't the box's own; the owner's thread wasn't started", 'an apostrophe quotes nothing');
+  assert.equal(of({ error: `note "${long.slice(0, 9)}` }).error, 'note "[cut]', 'a quote cut off before it closed');
+  assert.equal(of({ stderr: `SyntaxError: Unexpected token 'M', "${long.slice(0, 10)}"... is not valid JSON` }).stderr, `SyntaxError: Unexpected token '[cut]', "[cut]"... is not valid JSON`);
+
+  // (2) words over several lines, as written, as JSON escapes them (once, twice), and wrapped otherwise; another case
+  const multi = 'First the zebra goes\nthen\tthe “marmalade”\n\n  and the caf\u00e9 bill';
+  const twice = JSON.stringify(JSON.stringify(multi));
+  for (const said of [multi, JSON.stringify(multi).slice(1, -1), twice.slice(3, -3), multi.replace(/\s+/g, ' '), multi.toUpperCase(), multi.normalize('NFD'), multi.replace('\u00e9', '\\u00e9')]) {
+    const l = of({ error: `refused ${said} for now`, stderr: `at ${said}` }, { text: multi });
+    for (const f of ['error', 'stderr']) { noRun(l[f], [multi], f); assert.doesNotMatch(l[f], /zebra|marmalade|bill/i); }
+    assert.match(l.error, /^refused .*for now$/);
+  }
+
+  // (3) words across the 2000-byte cut: gone before the cut, at every offset
+  const w3 = Array.from({ length: 12 }, (_, i) => `private${i} sentence${i} about${i}`).join(' ');
+  for (let pad = 1900 - w3.length; pad < 2010; pad += 7) {
+    const l = of({ stderr: `start ${w3} ${'k '.repeat(Math.ceil(pad / 2))}end` }, { notes: w3 });
+    noRun(l.stderr, [w3], `pad ${pad}`);
+    assert.doesNotMatch(l.stderr, /private|sentence\d|about\d/);
+    assert.ok(Buffer.byteLength(l.stderr) <= 2004);
+  }
+  const tail = of({ stderr: `${'p'.repeat(5000)} ${WORDS} token=${key}` }, { text: WORDS });
+  assert.ok(Buffer.byteLength(tail.stderr) <= 2004 && !tail.stderr.includes(key) && !tail.stderr.includes('Zebra'));
+
+  // (4) a fragment of 12 characters or more, unquoted, from any key of the body, however deep, and from a body that is no JSON
+  for (const b of [{ text: long }, { other: long }, { result: { rows: [[{ deep: [long] }]] } }, { [long]: 1 }, `{"text":"${long}`]) for (const at of [0, 5, 23]) {
+    const l = of({ error: `names page ${long.slice(at, at + 12)}, not the page asked` }, b);
+    noRun(l.error, [long], JSON.stringify(b));
+    assert.match(l.error, /^names page \[cut\].* page asked$/);
+  }
+  // a body nested thousands deep, and one of 4 MB, are checked whole
+  const deep = `${'['.repeat(5000)}${JSON.stringify(long)}${']'.repeat(5000)}`;
+  noRun(of({ error: `took ${long.slice(3, 30)}` }, `{"result":${deep}}`).error, [long], 'deep');
+  // its processor time, which other work on the machine doesn't stretch
+  const t0 = process.cpuUsage();
+  noRun(of({ error: `took ${long.slice(3, 30)}` }, { result: { pad: 'lorem ipsum '.repeat(340000), note: long } }).error, [long], '4 MB');
+  const ms = process.cpuUsage(t0).user / 1000;
+  assert.ok(ms < 8000, `4 MB in ${ms} ms`);
+
   // control, C1 and bidi characters never reach a line
-  const esc = JSON.parse(K.actionFailureLine({ action: 'x', status: 400, error: 'a\u001b[2Jb\u202ec\u0085d' }));
+  const esc = of({ error: 'a\u001b[2Jb\u202ec\u0085d' });
   assert.equal(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e]/.test(esc.error), false, JSON.stringify(esc.error));
-  assert.equal(K.pageFailure({ action: 'x', message: 'a\u001bb' }), null, 'a page report with an escape is refused');
+});
+
+test('a page\'s report is a server line\'s copy only where one really matches, each line once', () => {
+  const K = scrubKit();
+  const T = Date.parse('2026-12-12T12:00:00Z');
+  const at = (s) => new Date(T + s * 1000).toISOString();
+  const [c, d] = [`c-${'1'.repeat(32)}`, `c-${'2'.repeat(32)}`];
+  const S = (s, o) => ({ source: 'server', at: at(s), action: 'thread-say', status: 400, ...o });
+  const P = (s, o) => ({ source: 'page', at: at(s), page_at: at(s), action: 'thread-say', status: 400, ...o });
+  const left = (...rows) => rows.length - K.failurePairs(rows).size;
+  assert.equal(left(S(0, { client: c }), P(1, { client: c })), 1, 'the same Send');
+  assert.equal(left(S(0, {}), P(1, {})), 1, 'no Send id: the same action and status');
+  assert.equal(left(P(0, { status: 502, client: c })), 1, 'a 502 with no server line');
+  assert.equal(left(P(0, { status: 502, client: c }), S(5, { client: c }), P(6, { client: c })), 2, 'a 502, then the same Send refused by the dashboard');
+  assert.equal(left(S(0, { client: c }), P(1, { client: d })), 2, 'another Send');
+  assert.equal(left(S(0, { status: 403 }), P(1, {})), 2, 'another status');
+  assert.equal(left(S(0, { action: 'answer' }), P(1, {})), 2, 'another action');
+  assert.equal(left(S(0, {}), P(1, {}), P(2, {})), 2, 'one line is one report\'s');
+  assert.equal(left(S(0, {}), P(10, { page_at: at(-3600) })), 2, 'a late report is of when the page saw it, not of when it came');
+  assert.equal(left(S(-3600, {}), P(10, { page_at: at(-3600) })), 1);
+  assert.equal(left(S(0, { status: 413, action: 'secret' }), P(1, { status: null, action: 'secret' })), 1, 'a body cut off is no answer to the page');
+  assert.equal(left(S(0, {}), P(1, { status: null })), 2, 'no answer, with no Send id to match');
+});
+
+// A dashboard of its own (its limits start empty), its file, and a post to it
+const dash = async (t, name, extra = {}) => {
+  const F = threadsFixture(name, { home: true });
+  const later = cleanup(t);
+  later(() => F.done());
+  const start = async () => {
+    const port = await freePort();
+    const B = `http://127.0.0.1:${port}`;
+    const d = startDashboard(F.old, F.env(extra), ['--port', String(port)]);
+    later(() => d.stop());
+    await until(() => new RegExp(`dashboard on http://127\\.0\\.0\\.1:${port}\\b`).test(d.out()), 'the dashboard');
+    const post = (action, body, headers = {}) => fetch(`${B}/api/${action}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: B, 'sec-fetch-site': 'same-origin', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) });
+    return Object.assign(post, { B });
+  };
+  return { F, start, file: path.join(F.old, 'docs/devteam/run/action-failures.jsonl') };
+};
+const commit = (F, files) => { for (const [f, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(F.old, f)), { recursive: true }); fs.writeFileSync(path.join(F.old, f), text); } F.g(['add', '-A'], F.old); F.g(['commit', '-qm', 'files'], F.old); F.g(['push', '-q', 'origin', 'main'], F.old); };
+const firstId = (x) => x.split('\n')[0].trim();
+
+test("over HTTP: no 12 characters of the owner's words reach the file, whatever a refused review's message quotes", { timeout: 300000 }, async (t) => {
+  const { F, start, file } = await dash(t, 'failure-words');
+  const strict = `^(?:ok|${'never-'.repeat(12)})$`;
+  commit(F, {
+    'review/page.html': '<!doctype html><html><head><meta charset="utf-8"><title>Check it</title></head><body><p>Look.</p></body></html>\n',
+    'review/schema.json': JSON.stringify({ type: 'object', properties: { note: { type: 'string', pattern: strict }, notes: { type: 'array', items: { type: 'string', pattern: strict } } } }),
+  });
+  const Q = firstId(F.sup(['ask', '--kind', 'review', '--question', 'Does the page look right?', '--ref', 'main', '--page', 'review/page.html', '--result-schema', 'review/schema.json', '--stake', '1', '--urgency', '1']));
+  const page = JSON.parse(F.owner(['questions', '--id', Q, '--json']))[0].review.page.sha256;
+  const post = await start();
+  const answer = async (extra) => {
+    const result = { v: 1, question: Q, review_sha256: page, ...extra };
+    const r = await post('review-answer', { id: Q, result, sha256: crypto.createHash('sha256').update(JSON.stringify(result)).digest('hex') });
+    assert.equal(r.status, 400);
+    return { said: (await r.json()).error, line: lines(file).at(-1) };
+  };
+  const long = 'My landlord Mr. Abernathy wants 4,200 a month and I refuse to pay that';
+  const multi = 'The first private line\nthen a second "quoted" line\nand a third one after it';
+  // a note over 40 characters, quoted cut short
+  let a = await answer({ note: long });
+  assert.ok(a.said.includes(long.slice(0, 40)), 'the page is told the words, as before');
+  assert.match(a.line.error, /result\.note "\[cut\]" does not match \^/, 'the reason is still there');
+  assert.match(a.line.stderr, /result\.note "\[cut\]" does not match \^/);
+  assert.equal(a.line.question, Q);
+  // over several lines, with quotes of its own
+  a = await answer({ note: multi });
+  assert.match(a.line.error, /result\.note "\[cut\]/);
+  // twenty of them: more than 2000 bytes, so the cut falls inside
+  const many = Array.from({ length: 20 }, (_, i) => `${i} sheep said ${long.slice(i)}`);
+  a = await answer({ notes: many });
+  assert.ok(a.said.length > 2000, `more than the cut: ${a.said.length}`);
+  assert.ok(Buffer.byteLength(a.line.stderr) <= 2004);
+  // an unquoted fragment
+  a = await answer({ review_sha256: long });
+  assert.ok(a.said.includes(`names page ${long.slice(0, 12)}, not`), a.said);
+  assert.match(a.line.error, /names page \[cut\],? not the page asked/);
+  const text = fs.readFileSync(file, 'utf8');
+  noRun(text, [long, multi, ...many], 'the file');
+  assert.doesNotMatch(text, /landlord|Abernathy|private line|sheep/);
+  assert.equal(lines(file).length, 4);
+});
+
+test('the limits, the computer\'s mark, a secret\'s body, and a log that can\'t be written', { timeout: 300000 }, async (t) => {
+  const { F, start, file } = await dash(t, 'failure-limits');
+  const as = (id) => ({ 'x-devteam-person': `${id};name=Someone` });
+  const MARK = { 'x-devteam-grant': 'g-abc123;owner-act=0;label=Laptop' };
+  const sf = 'docs/devteam/project/settings.md';
+  const sink = `${process.execPath} sink.mjs`;
+  commit(F, { [sf]: fs.readFileSync(path.join(F.old, sf), 'utf8').replace('"gates": {}', `"gates": {}, "secret_commands": [${JSON.stringify(sink)}]`), 'sink.mjs': "let v = ''; process.stdin.on('data', (d) => { v += d; }).on('end', () => { process.stderr.write(`sink said ${v.toUpperCase()}`); process.exit(3); });\n" });
+  const Qs = firstId(F.sup(['ask', '--kind', 'owner-action', '--question', 'Post the key', '--secrets', JSON.stringify([{ name: 'KEY', sink: `stdin:${sink}` }]), '--stake', '1', '--urgency', '1']));
+  let post = await start();
+
+  // the computer's mark: its page's report is taken (it acts on nothing), any other action but a thread's isn't
+  let r = await post('action-failure', { action: 'answer', status: 403 }, MARK);
+  assert.equal(r.status, 200, await r.clone().text());
+  assert.deepEqual([lines(file).at(-1).source, lines(file).at(-1).by, /^[0-9a-f]{12}$/.test(lines(file).at(-1).by_id)], ['page', 'computer', true]);
+  r = await post('answer', { id: Qs, answer: 'yes' }, MARK);
+  assert.equal(r.status, 403);
+  assert.deepEqual([lines(file).at(-1).source, lines(file).at(-1).by, lines(file).at(-1).action], ['server', 'computer', 'answer'], 'a computer with no person is never the owner');
+  await post('answer', { id: Qs, answer: 'yes' }, { ...MARK, ...as('p-alex') });
+  assert.equal(lines(file).at(-1).by, 'member', 'with a person it is the person\'s');
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /abc123|Laptop|p-alex/);
+
+  // a secret's body is never read for the log: refused, not JSON, failed by its sink (whose own output may
+  // hold the value, changed past what the kit redacts), and cut off
+  const VALUE = 'hunter2-Correct-Horse-battery';
+  const last = () => lines(file).at(-1);
+  r = await post('secret', { id: 'no-id', values: { KEY: VALUE } });
+  assert.equal(r.status, 400);
+  assert.deepEqual([last().action, last().status, last().error, last().words_size, last().id], ['secret', 400, 'missing or invalid fields', undefined, undefined]);
+  r = await post('secret', `{"id":"${Qs}","values":{"KEY":"${VALUE}"`);
+  assert.equal(r.status, 400);
+  assert.equal(last().error, 'bad json');
+  r = await post('secret', { id: Qs, values: { KEY: VALUE } });
+  assert.equal(r.status, 400);
+  assert.match((await r.json()).error, /HUNTER2/, 'the sink\'s output did hold it');
+  assert.equal(last().error, 'the secret was not posted, or only in part (what the command said is not kept)');
+  assert.equal(last().stderr, undefined);
+  await post('secret', JSON.stringify({ id: Qs, values: { KEY: VALUE.repeat(200000) } })).catch(() => null);
+  await until(() => last().status === 413, 'the cut-off body\'s line');
+  assert.equal(last().action, 'secret');
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /hunter2|battery/i, 'no value in the file');
+
+  // a fresh dashboard's limits: one sender's flood is its own 30, and spends nothing of the 120 in all
+  post = await start();
+  fs.rmSync(file);
+  const flood = async (action, body, id, n) => { const out = []; for (let i = 0; i < n; i++) out.push((await post(action, body, as(id))).status); return out; };
+  const bad = { title: 't\u0000', text: 'x' };
+  await flood('thread-new', bad, 'p-one', 130);
+  assert.equal(lines(file).length, 30, 'one sender: 30');
+  for (const id of ['p-two', 'p-three', 'p-four']) await flood('thread-new', bad, id, 31);
+  assert.equal(lines(file).length, 120, 'three more: 30 each, none lost to the first one\'s flood');
+  await flood('thread-new', bad, 'p-five', 5);
+  assert.equal(lines(file).length, 120, '120 in all');
+  // a page's reports: the same two limits, counted apart from the server's own lines
+  const report = { action: 'thread-say', message: 'no answer from the server' };
+  const codes = await flood('action-failure', report, 'p-one', 35);
+  assert.deepEqual([codes.filter((c) => c === 200).length, codes.filter((c) => c === 429).length], [30, 5]);
+  for (const id of ['p-two', 'p-three', 'p-four']) assert.ok((await flood('action-failure', report, id, 30)).every((c) => c === 200), `${id} isn't held by another's flood`);
+  assert.deepEqual(await flood('action-failure', report, 'p-five', 2), [429, 429], '120 in all');
+
+  // a log that can't be written (a folder where its file goes) holds up nothing: a send still goes, a refusal is still said
+  post = await start();
+  fs.rmSync(file);
+  fs.mkdirSync(file);
+  r = await post('thread-new', bad);
+  assert.equal(r.status, 400);
+  assert.equal((await r.json()).error, 'missing or invalid fields');
+  assert.equal((await post('action-failure', report)).status, 200);
+  r = await post('thread-new', { title: 'Pricing', text: 'Look at the pricing page' });
+  assert.equal(r.status, 200, await r.clone().text());
+  assert.ok(fs.statSync(file).isDirectory() && !fs.readdirSync(file).length, 'and nothing was written');
+});
+
+test('a failure report makes no build of the page\'s data stale, as any owner action does; a throw after the command began claims nothing was saved or not', { timeout: 300000 }, async (t) => {
+  // the dashboard throws, as nothing foresaw, after a thread was started and before it says so
+  const boom = 'const j = JSON.stringify; JSON.stringify = (v, ...r) => { if (v?.ok === true && /^t-\\d{8}-/.test(v.out)) throw new Error("could not say \\"Zebra marmalade owner words 7781, please\\" here"); return j(v, ...r); };';
+  const { F, start, file } = await dash(t, 'failure-epoch', { DEVTEAM_DATA_REUSE_MS: '120000', NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(boom)}` });
+  const post = await start();
+  const built = async () => (await (await fetch(`${post.B}/api/data`)).json()).generated_at;
+  const first = await built();
+  assert.equal(await built(), first, 'a kept build answers the next read');
+  assert.equal((await post('action-failure', { action: 'thread-say', status: 502 })).status, 200);
+  assert.equal(await built(), first, 'a report changes nothing the data shows: the same build');
+  await post('thread-new', { title: 't\u0000', text: 'x' });
+  assert.notEqual(await built(), first, 'an owner action does');
+
+  const r = await post('thread-new', { title: 'A thread', text: WORDS });
+  assert.equal(r.status, 500);
+  const { error } = await r.json();
+  assert.match(error, /may or may not have been saved/);
+  assert.doesNotMatch(error, /nothing was saved/);
+  const l = lines(file).at(-1);
+  assert.deepEqual([l.action, l.status, l.error, l.stderr], ['thread-new', 500, error, 'Error: could not say "[cut]" here']);
+  assert.ok(F.owner(['thread', 'list']).includes('A thread'), 'and here it was: the thread is there');
+  noWords(file);
+});
+
+test('a report that came late is paired with a server line from before --since', () => {
+  const F = threadsFixture('failure-late', { home: true });
+  const DT = path.join(F.old, 'docs/devteam/scripts/devteam.mjs');
+  try {
+    const now = Date.now();
+    const at = (h) => new Date(now - h * 3600000).toISOString();
+    const base = { port: 1, repo: 'r', action: 'thread-say', by: 'local', status: 400 };
+    const f = path.join(F.old, 'docs/devteam/run/action-failures.jsonl');
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, [{ ...base, at: at(30), source: 'server', error: 'a reason' }, { ...base, at: at(1), page_at: at(30), source: 'page', error: null }, { ...base, at: at(0.5), page_at: at(0.5), status: 502, by: 'owner', source: 'page', error: null }].map((l) => `${JSON.stringify(l)}\n`).join(''));
+    const run = (...a) => spawnSync(process.execPath, [DT, ...a], { cwd: F.old, env: F.env({ DEVTEAM_ROLE: 'operator' }), encoding: 'utf8' }).stdout.trim();
+    const said = run('failures', '--since', at(2)).split('\n');
+    assert.equal(said.length, 2, said.join('\n'));
+    assert.match(said[0], /the page saw a 400; the server's own line \(\S+\) has the reason$/);
+    assert.match(said[1], / page owner thread-say 502: 502 from the gateway, no server line$/);
+  } finally { F.done(); }
 });
 
 test('failures shows no control or bidi character a line in the file holds', () => {
@@ -283,6 +537,9 @@ test('failures shows no control or bidi character a line in the file holds', () 
     const x = spawnSync(process.execPath, [SCRIPT, 'failures', '--hub'], { cwd: base, env, encoding: 'utf8' });
     assert.equal(x.status, 0, x.stderr);
     assert.match(x.stdout, /one \[2Jtwo three/);
+    const j = spawnSync(process.execPath, [SCRIPT, 'failures', '--hub', '--json'], { cwd: base, env, encoding: 'utf8' });
+    assert.equal(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(j.stdout), false, `--json too: ${JSON.stringify(j.stdout)}`);
+    assert.equal(JSON.parse(j.stdout)[0].error, 'one [2Jtwo three');
     assert.equal(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(x.stdout), false, JSON.stringify(x.stdout));
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });

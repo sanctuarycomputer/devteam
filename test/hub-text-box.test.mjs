@@ -46,6 +46,7 @@ const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwA
 // opened (recorded only when its own click, dispatched first, was not stopped). Drop and paste helpers.
 const INIT = `(() => {
   window.__posts = [];
+  window.__reports = [];
   window.__ups = [];
   window.__choosers = 0;
   window.__thrown = [];
@@ -61,7 +62,10 @@ const INIT = `(() => {
     const action = o?.method === 'POST' && /(^|\\/)operator\\//.test(s) ? s.split('operator/').pop() : o?.method === 'POST' && /(^|\\/)upload\\?/.test(s) ? 'upload' : null;
     // the page's failure reports (operator/action-failure, for the box's operator) are no send of the owner's: not counted
     if (action && action !== 'upload' && action !== 'action-failure') window.__posts.push({ action, body: JSON.parse(o.body) });
+    if (action === 'action-failure') window.__reports.push(JSON.parse(o.body));
     if (action === 'upload') window.__ups.push(s);
+    // window.__gate: every request answered as a box's gateway does with no hub behind it, or no sign-in
+    if (action && window.__gate) return Promise.resolve(new Response('Nothing answers here.', { status: window.__gate }));
     if (action && window.__fail === action) { window.__fail = ''; return Promise.resolve(refused()); }
     if (action && window.__hold === action) { window.__hold = ''; return new Promise((r) => { window.__release = (refuse) => r(refuse ? refused() : f0(u, o)); }); }
     return f0(u, o);
@@ -96,8 +100,9 @@ async function laptopHub(t, later) {
   const file = (name, body) => { const f = path.join(files, name); fs.writeFileSync(f, body); return f; };
   const storeFile = path.join(home, '.devteam', `operator-${port}`, 'threads.jsonl');
   const store = () => (fs.existsSync(storeFile) ? fs.readFileSync(storeFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const failures = () => { const f = path.join(home, '.devteam', `hub-${port}-action-failures.jsonl`); return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []; };
   const turns = () => store().flatMap((l) => (l.type === 'thread' ? (l.turns ?? []) : l.type === 'turn' ? [l] : []));
-  return { port, url: `http://127.0.0.1:${port}/`, file, store, turns, root: path.join(home, '.devteam', 'uploads', `hub-${port}`) };
+  return { port, url: `http://127.0.0.1:${port}/`, file, store, failures, turns, root: path.join(home, '.devteam', 'uploads', `hub-${port}`) };
 }
 
 async function page(chrome, later, url, ua, { cookie = null } = {}) {
@@ -329,9 +334,42 @@ test('hub box files: the paperclip, a drop and a pasted image become pills, uplo
     await P.enter(CTRL);
     await P.soon(`${opMsg('refused for the test')}`, 'the refusal');
     assert.equal(await P.value(), 'try this', 'the words back');
+    // reported for the box's operator by its status alone: nothing the hub or the owner said
+    await P.soon(`window.__reports.some((x) => x.action === 'thread-new')`, 'its report');
+    const rep = await P.p.ev(`window.__reports.filter((x) => x.action === 'thread-new').at(-1)`);
+    assert.deepEqual({ ...rep, at: 0, client: 0, id: 0 }, { action: 'thread-new', status: 400, files: 1, at: 0, client: 0, id: 0 });
+    assert.match(`${rep.client} ${rep.id}`, /^c-[0-9a-f]{32} pending-\d+$/);
+    assert.doesNotMatch(JSON.stringify(await P.p.ev('window.__reports')), /try this|kept\.txt|refused for the test/);
     assert.deepEqual((await pills()).map(([n]) => n), ['kept.txt'], 'the pill back');
     await clearPills();
     await P.setValue('');
+  });
+  await t.test('hub box files: a send and its report the gateway both refuses wait in the tab and go with the next good read', async () => {
+    const waits = `(JSON.parse(sessionStorage.getItem('devteam:hub-action-failures') || '{}').items ?? []).length`;
+    const came = (status, action) => H.failures().filter((l) => l.source === 'page' && l.status === status && l.action === action);
+    for (const status of [502, 403]) {
+      await P.fresh();
+      await P.setValue(`private words ${status}`);
+      await P.p.ev(`window.__gate = ${status}; true`);
+      await P.enter(CTRL);
+      await P.soon(`${waits} === 1`, 'its report waiting');
+      assert.deepEqual(came(status, 'thread-new'), [], 'the hub heard of nothing');
+      // no press: the page's regular read brings it
+      await P.p.ev('window.__gate = 0; true');
+      await until(() => came(status, 'thread-new').length === 1, 'the report', 30000);
+      await P.soon(`${waits} === 0`, 'and none waiting');
+      await P.setValue('');
+    }
+    // signed out: the hub loads again at once, and the report goes after it
+    for (const [action, go] of [['thread-new', () => P.enter(CTRL)], ['upload', () => P.setFiles(`${BOXSEL} input[data-cb-file]`, [H.file('Secret name.txt', 'x')])]]) {
+      await P.fresh();
+      await P.setValue('private words signed out');
+      await P.p.ev('window.__stays = true; window.__gate = 401; true');
+      await go();
+      await P.soon(`window.__stays === undefined && document.readyState === 'complete' && typeof TL === 'object' && TL.avail === true`, 'the page loaded again');
+      await until(() => came(401, action).length === 1, `the ${action} report`, 30000);
+    }
+    assert.doesNotMatch(JSON.stringify(H.failures()), /private words|Nothing answers|Secret name/);
   });
   await t.test('hub box files: nothing is sent while a file is uploading', async () => {
     await P.fresh();
@@ -536,6 +574,10 @@ test('hub box pills: a pill stays with the card it was added to while a first se
     await open(other);
     await P.p.ev('window.__release(true)');
     await P.soon(`TL.pend.length === 0 && ${opMsg("wasn't started")}`, 'both refused');
+    // the second's report names the first Send as its cause, by id
+    const [one, two] = await P.p.ev('window.__reports.slice(-2)');
+    assert.deepEqual([one.action, one.status, one.message], ['thread-new', 400, undefined]);
+    assert.deepEqual([two.action, two.status, two.message, two.cause], ['thread-say', undefined, 'not sent: the thread it was for was never started', one.client]);
     await P.fresh();
     assert.deepEqual(await pills(), ['queued.txt'], 'the queued file back on the draft');
   });

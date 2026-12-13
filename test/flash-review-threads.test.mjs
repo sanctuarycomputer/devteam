@@ -402,22 +402,116 @@ test('flash review: the review pane and threads on a scratch dashboard', { skip:
     const box = await p.ev("document.getElementById('tl-c-text')?.value ?? ''");
     assert.match(box, /First words/, 'the first words put back');
     assert.match(box, /Second words/, 'the second words put back');
-    // each failure is reported for the box's operator: the refused thread-new with the server's reason and status,
-    // and the second Send, refused before it went, with the first one's reason as its cause (the root cause kept)
+    // each failure is reported for the box's operator, with nothing the server or the owner said: the refused
+    // thread-new by its status alone, and the second Send, refused before it went, with the first one's id as its cause
     await soon('window.__rf.reports.length >= 2', 'two failure reports');
     const reports = await p.ev('window.__rf.reports');
-    const first = reports.find((x) => x.action === 'thread-new');
-    assert.deepEqual(first && { message: first.message, status: first.status }, { message: 'the log is busy', status: 400 }, JSON.stringify(reports));
-    const follow = reports.find((x) => x.action === 'thread-say');
-    assert.ok(follow && /wasn't started/.test(follow.message) && follow.status === undefined, JSON.stringify(reports));
-    assert.equal(follow.cause, 'the log is busy', "the follow-on carries the first refusal's reason");
-    assert.ok(!JSON.stringify(reports).includes('First words') && !JSON.stringify(reports).includes('Second words'), 'never the words');
+    const { at: at1, client: sent1, ...first } = reports.find((x) => x.action === 'thread-new') ?? {};
+    const { at: at2, client: sent2, ...follow } = reports.find((x) => x.action === 'thread-say') ?? {};
+    assert.match(`${sent1} ${sent2}`, /^c-[0-9a-f]{32} c-[0-9a-f]{32}$/, JSON.stringify(reports));
+    assert.match(first.id, /^pending-\d+$/);
+    assert.deepEqual({ ...first, id: null }, { action: 'thread-new', status: 400, id: null }, 'its status, and no message');
+    assert.deepEqual({ ...follow, id: null }, { action: 'thread-say', message: 'not sent: the thread it was for was never started', cause: sent1, id: null }, "the follow-on carries the first Send's id");
+    assert.ok(at1 && at2);
+    assert.doesNotMatch(JSON.stringify(reports), /First words|Second words|log is busy/);
     // and the server kept them, the follow-on read as after the first
     const kept = path.join(root, 'docs/devteam/run/action-failures.jsonl');
-    for (let i = 0; i < 100 && !(fs.existsSync(kept) && /after|cause/.test(fs.readFileSync(kept, 'utf8'))); i++) await new Promise((r) => setTimeout(r, 100));
+    for (let i = 0; i < 100 && !(fs.existsSync(kept) && /cause/.test(fs.readFileSync(kept, 'utf8'))); i++) await new Promise((r) => setTimeout(r, 100));
     const said = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), 'failures'], { cwd: root, env: { ...env, DEVTEAM_ROLE: 'operator' }, encoding: 'utf8' });
     assert.equal(said.status, 0, said.stderr);
-    assert.match(said.stdout, /page thread-say - .*wasn't started.* \(after: the log is busy\)$/m, said.stdout);
+    assert.match(said.stdout, /page \S+ thread-say - .*: not sent: the thread it was for was never started \(after c-[0-9a-f]{32}: the server answered 400\)$/m, said.stdout);
     assert.ok(fs.existsSync(kept));
+  });
+
+  await t.test("failure reports: a report the server can't take waits for this project and person, and is dropped when either changes", async () => {
+    await reset();
+    const Q = 'devteam:action-failures';
+    const queued = () => p.ev(`JSON.parse(sessionStorage.getItem(${J(Q)}) || 'null')`);
+    await soon('!!presence.you()?.id && !!DATA?.project', 'the page knows its project and person');
+    // the server out of reach: the report waits in the tab, the newest 20 of them
+    const down = `window.__f1 ??= window.fetch; window.fetch = (u, o) => /action-failure/.test(String(u)) ? (window.__tries = (window.__tries || 0) + 1, Promise.reject(new TypeError('Failed to fetch'))) : window.__f1(u, o); window.__tries = 0;`;
+    const up = `window.__f1 ??= window.fetch; window.fetch = (u, o) => { if (/action-failure/.test(String(u))) { (window.__sent ??= []).push(JSON.parse(o.body)); return Promise.resolve(new Response('{"ok":true}', { status: 200 })); } return window.__f1(u, o); }; window.__sent = [];`;
+    await p.ev(`(() => { ${down} for (let i = 0; i < 23; i++) reportFailure({ action: 'a-' + i }); return true; })()`);
+    await soon(`window.__tries >= 23 && JSON.parse(sessionStorage.getItem(${J(Q)}) || '{}').items?.length === 20`, 'twenty waiting');
+    // (all of one moment, so in no order)
+    assert.deepEqual((await queued()).items.map((x) => x.action).sort((x, y) => x.slice(2) - y.slice(2)), Array.from({ length: 20 }, (_, i) => `a-${i + 3}`), 'the newest twenty');
+    // the next request that works takes them all, once
+    await p.ev(`(() => { ${up} flushFailures(); flushFailures(); return true; })()`);
+    assert.deepEqual([(await p.ev('window.__sent.map((x) => x.action)')).length, await queued()], [20, null]);
+    // another person's, or another project's, is dropped, never sent as this one's; nor added to
+    for (const at of [1, 2]) {
+      await p.ev(`(() => { ${up} const w = JSON.parse(failWho().key); w[${at}] = 'someone-else'; sessionStorage.setItem(${J(Q)}, JSON.stringify({ who: JSON.stringify(w), items: [{ action: 'theirs' }] })); flushFailures(); return true; })()`);
+      assert.deepEqual([await p.ev('window.__sent'), await queued()], [[], null], 'dropped');
+      await p.ev(`(() => { const w = JSON.parse(failWho().key); w[${at}] = 'someone-else'; sessionStorage.setItem(${J(Q)}, JSON.stringify({ who: JSON.stringify(w), items: [{ action: 'theirs' }] })); failQueue({ action: 'mine' }); return true; })()`);
+      assert.deepEqual((await queued()).items, [{ action: 'mine' }]);
+    }
+    // before the page knows who it is, the queue is left as it is
+    await p.ev(`(() => { ${up} window.__you = presence.you; presence.you = () => null; flushFailures(); presence.you = window.__you; return true; })()`);
+    assert.deepEqual([await p.ev('window.__sent'), (await queued()).items], [[], [{ action: 'mine' }]]);
+    await p.ev(`sessionStorage.removeItem(${J(Q)}); window.fetch = window.__f1; true`);
+  });
+
+  // what the box's gateway answers itself (a dashboard restarting, a sign-in that ended, an upload it refuses)
+  // reaches no dashboard: only the page's report says it happened
+  const file = path.join(root, 'docs/devteam/run/action-failures.jsonl');
+  const failures = (...a) => { const r = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), 'failures', ...a], { cwd: root, env: { ...env, DEVTEAM_ROLE: 'operator' }, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim().split('\n'); };
+  const failedSends = () => { const r = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), 'machine', 'status', '--in', path.dirname(root)], { cwd: root, env: { ...env, DEVTEAM_ROLE: 'operator' }, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return /failed-sends=(\S+)/.exec(r.stdout)?.[1] ?? r.stdout; };
+  const gateway = (status, all) => `(() => { window.__f1 = window.__f1 || window.fetch; window.fetch = (u, o) => { const s = String(u); if (o?.method === 'POST' && ${all ? "/^\\/(api|upload)/.test(s)" : "s.startsWith('/upload')"}) { return Promise.resolve(new Response('Nothing answers on instance 4321.', { status: ${status} })); } return window.__f1(u, o); }; return true; })()`;
+  const back = 'window.fetch = window.__f1; true';
+  const waiting = "JSON.parse(sessionStorage.getItem('devteam:action-failures') || '{}').items?.length ?? 0";
+  for (const status of [502, 401, 403]) await t.test(`failure reports: a send and its report both answered ${status} by the gateway wait, go with the next good read, and count once`, async () => {
+    await reset();
+    await openT();
+    await p.ev("sessionStorage.removeItem('devteam:action-failures'); true");
+    fs.rmSync(file, { force: true });
+    await p.ev(gateway(status, true));
+    await type(`Private words for ${status}`);
+    await press('#tl-card [data-tl-send]');
+    await settled();
+    await soon(`${waiting} === 1`, 'the report waiting');
+    assert.equal(fs.existsSync(file), false, 'the dashboard heard of nothing');
+    // the dashboard is back: no press, the page's regular read alone
+    await p.ev(`${back.slice(0, -6)}; load({ force: true }).then(() => true)`);
+    await soon(`${waiting} === 0`, 'the report gone');
+    for (let i = 0; i < 100 && !fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 100));
+    const said = failures();
+    assert.equal(said.length, 1, said.join('\n'));
+    assert.match(said[0], new RegExp(` page \\S+ thread-say ${status} .*: ${status}(?: from the gateway)?, no server line$`));
+    const kept = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.ok(Date.parse(kept.page_at) <= Date.parse(kept.at), "with the page's own time");
+    assert.doesNotMatch(JSON.stringify(kept), /Private words|Nothing answers/);
+    assert.equal(failedSends(), '1');
+    await type('');
+  });
+  await t.test('failure reports: an upload the gateway refuses, with no server line, is reported and counts once', async () => {
+    await reset();
+    await openT();
+    fs.rmSync(file, { force: true });
+    await p.ev(gateway(413, false));
+    await p.ev("upload({ id: 'none' }, new File(['x'], 'Private plan.pdf')).then(() => true)");
+    for (let i = 0; i < 100 && !fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 100));
+    await p.ev(back);
+    const said = failures();
+    assert.equal(said.length, 1, said.join('\n'));
+    assert.match(said[0], / page \S+ upload 413: 413(?: from the gateway)?, no server line$/);
+    assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /Private plan/);
+    assert.equal(failedSends(), '1');
+  });
+  await t.test('failure reports: review drafts that stop saving are reported once, until one saves again', async () => {
+    await reset();
+    const me = "(window.__me ??= { qid: 'q-20261110-101500123-supervisor' })";
+    const n = await p.ev('window.__rf.reports.length');
+    const push = () => p.ev(`${me}.pending = { state: { a: 'Private draft' }, saved_at: new Date().toISOString() }; pushDraft(window.__me).then(() => true)`);
+    const drafts = () => p.ev(`window.__rf.reports.slice(${n}).filter((x) => x.action === 'review-draft').map(({ at, ...r }) => r)`);
+    await p.ev(gateway(502, true).replace('/^\\/(api|upload)/', '/review-draft/'));
+    await push();
+    await push();
+    const id = 'q-20261110-101500123-supervisor';
+    assert.deepEqual(await drafts(), [{ action: 'review-draft', status: 502, id, question: id }], 'one for the outage');
+    await p.ev(`${back.slice(0, -6)}; window.__rf.ok['review-draft'] = { ok: true }; true`);
+    await push();
+    await p.ev(`window.__rf.ok = {}; window.__rf.refuse['review-draft'] = 'no'; true`);
+    await push();
+    assert.deepEqual((await drafts()).map((x) => x.status), [502, 400], 'and one for the next');
   });
 });
