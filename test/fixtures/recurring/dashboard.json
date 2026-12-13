@@ -712,6 +712,17 @@
       "overdue_days": null,
       "note": "Production signals, read while Upkeep runs.",
       "setting": null
+    },
+    {
+      "name": "prune",
+      "every": "1d",
+      "last_at": "2026-11-19T06:12:00Z",
+      "next_at": "2026-11-20T06:12:00Z",
+      "next_due": null,
+      "state": null,
+      "overdue_days": null,
+      "note": "Prunes what the machine holds that nothing needs (machine prune). Last run: removed 3, stopped 1, 2 to report.",
+      "setting": null
     }
   ],
   "proposals": [

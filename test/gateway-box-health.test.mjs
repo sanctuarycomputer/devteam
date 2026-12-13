@@ -300,11 +300,11 @@ test('B2: without a session, or from another site\'s page, /box-health.json is r
   assert.deepEqual(s.seen, [], 'none reached the hub');
 });
 
-test('B3: any parameter but after, or an after that isn\'t an ISO time, is 400 before the hub is asked; a good after passes as given', async (t) => {
+test('B3: any parameter but after and reclaim=1, or an after that isn\'t an ISO time, is 400 before the hub is asked; a good one passes as given', async (t) => {
   const s = await standIn(t, (req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"v":1,"samples":[]}'); });
   const gw = await signedIn(t, 'guards');
   const recent = new Date(Date.now() - 30 * 60000).toISOString().replace(/\.\d{3}Z$/, 'Z');
-  const bad = ['since=1h', 'since=24h', 'thin=0', 'foo=1', '__proto__=1', 'AFTER=x', 'After=x', 'a%66ter=x',
+  const bad = ['since=1h', 'reclaim', 'reclaim=0', 'reclaim=1&reclaim=1', 'reclaim=1&after=x', 'reclaim=1&x=1', 'since=24h', 'thin=0', 'foo=1', '__proto__=1', 'AFTER=x', 'After=x', 'a%66ter=x',
     'after=yesterday', 'after=', 'after', 'after=2026-02-30T00:00:00Z', 'after=2026-11-20T25:00:00Z', 'after=2026-11-20T23:59:60Z', `after=${Date.now()}`,
     `after=${encodeURIComponent(recent.replace('Z', '.5Z'))}`, `after=${encodeURIComponent(recent.replace('Z', '.0000Z'))}`, `after=${encodeURIComponent(recent.replace('Z', ''))}`, `after=${encodeURIComponent(recent.replace('Z', '+00:00'))}`, `after=${encodeURIComponent(` ${recent}`)}`,
     `after=${encodeURIComponent(recent)}&after=${encodeURIComponent(recent)}`, `after=${encodeURIComponent(recent)}&since=6h`, `after=${encodeURIComponent(recent)}&thin=0`, `after=${encodeURIComponent(recent)}&x=`];
@@ -316,7 +316,7 @@ test('B3: any parameter but after, or an after that isn\'t an ISO time, is 400 b
   }
   assert.deepEqual(s.seen, [], 'none of them reached the hub');
   const ms = recent.replace('Z', '.250Z');
-  const good = [['', '/box-health.json'], ['?', '/box-health.json'], [`?after=${encodeURIComponent(recent)}`, `/box-health.json?after=${encodeURIComponent(recent)}`], [`?after=${recent}`, `/box-health.json?after=${encodeURIComponent(recent)}`], [`?after=${encodeURIComponent(ms)}`, `/box-health.json?after=${encodeURIComponent(ms)}`]];
+  const good = [['', '/box-health.json'], ['?reclaim=1', '/box-health.json?reclaim=1'], [`?after=${recent}&reclaim=1`, `/box-health.json?reclaim=1&after=${encodeURIComponent(recent)}`], ['?', '/box-health.json'], [`?after=${encodeURIComponent(recent)}`, `/box-health.json?after=${encodeURIComponent(recent)}`], [`?after=${recent}`, `/box-health.json?after=${encodeURIComponent(recent)}`], [`?after=${encodeURIComponent(ms)}`, `/box-health.json?after=${encodeURIComponent(ms)}`]];
   for (const [q, want] of good) {
     const was = s.seen.length;
     const r = await gw.req('GET', `/box-health.json${q}`);

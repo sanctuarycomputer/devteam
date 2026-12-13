@@ -34,6 +34,14 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
   const refused = (q, U, words = 'Yes') => { const r = F.run(F.old, ['answer', q, words, '--from-turn', U], F.SUP); assert.notEqual(r.status, 0, `${q} from ${U}`); return r.err; };
   const unbound = () => JSON.parse(F.owner(['metrics', '--json'])).findings.filter((f) => f.kind === 'thread-answer-unbound');
   const withdrawAll = () => { for (const q of JSON.parse(F.sup(['questions', '--json'])).filter((x) => x.status === 'open')) F.sup(['withdraw', q.id, '--reason', 'test']); };
+  // kit-1596: a planner's line written by hand is dated no earlier than 1 ms after the newest line of its file. ask writes
+  // the planner's own turn naming its question (plannerNamesAsked), and on a fast runner the next line here runs in that
+  // same millisecond: a turn stamped then has that turn's id (u-<ms>-<writer>), and the fold keeps the first of an id
+  const afterNewest = (by) => {
+    const p = path.join(F.logDir, `${by}-${new Date().toISOString().slice(0, 7)}.jsonl`);
+    const last = fs.existsSync(p) ? Math.max(0, ...fs.readFileSync(p, 'utf8').split('\n').filter(Boolean).map((l) => Date.parse(JSON.parse(l).at))) : 0;
+    return Math.min(0, Date.now() - (last + 1));
+  };
   const r15 = async (name, fn) => t.test(name, () => { const snap = F.snapLog(); try { fn(); } finally { F.restoreLog(snap); withdrawAll(); } });
 
   await r15("E R1: a planner's naming the owner's view never showed doesn't take their words, chip or not", () => {
@@ -204,7 +212,7 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
   });
 
   await r15('E minor: thread ask stamps the planner turns it sits below', () => {
-    const pt = F.hand(P, { type: 'turn', thread: planT, text: 'A note before the ask' }, 0);
+    const pt = F.hand(P, { type: 'turn', thread: planT, text: 'A note before the ask' }, afterNewest(P));
     const r = F.run(F.old, ['thread', 'ask', planT, ...CLARIFY('Switch to Stripe?', ['--goal', F.goal]).slice(1)], F.SUP);
     assert.equal(r.status, 0, r.err);
     assert.equal(typeof F.seen().t?.[pt], 'string');
@@ -239,7 +247,7 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
 
   await r15("E minor: a planner's turn with a question field is refused: log-check fails it and no reader counts it", () => {
     const q1 = ask('Keep the legacy price table?');
-    const pt = F.hand(P, { type: 'turn', thread: planT, text: 'Keep it?', question: q1 }, 0);
+    const pt = F.hand(P, { type: 'turn', thread: planT, text: 'Keep it?', question: q1 }, afterNewest(P));
     const lc = F.run(F.old, ['log-check'], F.SUP);
     assert.notEqual(lc.status, 0);
     assert.match(`${lc.out}\n${lc.err}`, new RegExp(`${P}-\\d{4}-\\d{2}\\.jsonl:\\d+: a session's turns ask nothing`));
@@ -258,7 +266,7 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
   await r15('F minor: a thread closed 30 days gives up its turn stamps; its planner turns keep their place and bind nothing', () => {
     const q = ask('Show a yearly toggle?');
     const T = F.owner(['thread', 'new', '--title', 'toggle', '--subject', item(`question:${q}`), '--', 'Hmm']).split('\n')[0];
-    const pt = F.hand(P, { type: 'turn', thread: T, text: 'An old note' }, 0);
+    const pt = F.hand(P, { type: 'turn', thread: T, text: 'An old note' }, afterNewest(P));
     sleep(20);
     F.sup(['thread', 'reply', T, 'A note from the supervisor']);
     assert.equal(typeof F.seen().t?.[pt], 'string');

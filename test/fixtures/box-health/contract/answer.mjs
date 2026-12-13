@@ -202,6 +202,8 @@ function more(name) {
     w.most_that_lasts = w.steps.at(-1).workers;
     delete a.headroom.claude;
     a.headroom.claude_why = 'lasts';
+    // and the machine's last prune (machine prune): what it could free
+    a.box.reclaim = { bytes: 41 * GB, processes: 3, at: at(-5 * HOUR) };
   } else if (name === 'max-workers') {
     a.headroom.max_workers = { now: 12, memory: 19, cpu: 21, claude: 24, disk: 41, disk_per_worker: 1500000000, worker_rate: 0.18, most: 19, binds: 'memory',
       suggest: ['If your host offers a bigger machine, move to one with more memory: this box has 48 GB.', 'End idle sessions that hold memory: 1 worker holds a slot with no agent running.', 'Run fewer test and build runs at once: 1 running inside workers now.', 'If your host offers a bigger machine, move to one with more cores: this box may use 12.'] };
@@ -235,7 +237,7 @@ export function answer(state, { after = null } = {}) {
 export function respond(state, url) {
   const u = new URL(url, 'http://127.0.0.1');
   if (u.pathname !== '/box-health.json') return { status: 404, body: '' };
-  const given = [...u.searchParams];
-  if (given.some(([k]) => k !== 'after') || given.length > 1) return { status: 400, body: JSON.stringify({ error: 'only after is a parameter of /box-health.json' }) };
-  try { return { status: 200, body: JSON.stringify(answer(state, { after: given.length ? given[0][1] : null })) }; } catch (e) { return { status: 400, body: JSON.stringify({ error: e.message }) }; }
+  const asked = [...u.searchParams], given = asked.filter(([k, v]) => k !== 'reclaim' || v !== '1');
+  if (given.some(([k]) => k !== 'after') || given.length > 1) return { status: 400, body: JSON.stringify({ error: 'only after and reclaim=1 are parameters of /box-health.json' }) };
+  try { const a = answer(state, { after: given.length ? given[0][1] : null }); if (given.length === asked.length && a.box) delete a.box.reclaim; return { status: 200, body: JSON.stringify(a) }; } catch (e) { return { status: 400, body: JSON.stringify({ error: e.message }) }; }
 }

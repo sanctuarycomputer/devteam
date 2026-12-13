@@ -324,8 +324,21 @@ test('O3 such a socket can\'t answer a held dialog; the owner\'s page, connectin
   } finally { await release(qid); }
 });
 
+// O4's daemon in the middle of the preview range (kit-1613). Other test files' browsers and previews
+// start on the lowest free port of 4400-4499, each file with a hub of its own that lists none of
+// this one's, so one starting while O4's daemon was down took its port when that was the low one the
+// daemon came up on, and the restart came back elsewhere ('the same port' failed in CI). A first bind
+// failed on purpose (a test hook) sends the daemon to a random port of 4430-4449: a lowest-free pick
+// reaches it only past 30 held ports, and the tests that pick from 4499 down only past 50.
+const MID = Array.from({ length: 20 }, (_, i) => 4430 + i);
+async function dialogsUpMid() {
+  await ok(a, ['stop']);
+  const s = await running({ DEVTEAM_TEST_BROWSER_ALLOW: `${site.port},${dsite.address().port},${other.address().port}`, DEVTEAM_TEST_BROWSER_BIND_FAIL: path.join(fs.mkdtempSync(path.join(tmp, 'o4-')), 'bind-failed'), DEVTEAM_TEST_BROWSER_RETRY_POOL: MID.join(',') });
+  assert.ok(MID.includes(s.view_port), `the daemon on a port of ${MID[0]}-${MID.at(-1)}: ${s.view_port}`);
+}
+
 test('O4 the owner\'s page, reloaded, reopened, and kept open while the daemon restarts, connects again and answers a held dialog', opts, async () => {
-  await dialogsUp();
+  await dialogsUpMid();
   s1Close();
   await sleep(300);
   const chrome = await openChrome();
