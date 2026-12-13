@@ -35059,6 +35059,7 @@ function readActionFailures(file, since = -Infinity) {
 // failures [--since <iso>] [--json] [--hub]: this repo's failed owner actions (or, with --hub, the
 // machine's hub's), newest last; a read, the operator's included. Writes nothing. Every field shown
 // is one line, with no control, C1 or bidi character: a page's message can't move the terminal.
+const FAILURES_SHOWN = 200;
 function cmdFailures() {
   const sinceText = flagStr('since');
   const since = sinceText === undefined ? -Infinity : Date.parse(sinceText);
@@ -35076,7 +35077,10 @@ function cmdFailures() {
   for (const r of all) for (const k of new Set([r.client, r.id])) if (typeof k === 'string' && k) { const l = byRef.get(k); if (l) l.push(r); else byRef.set(k, [r]); }
   const reasonOf = (id) => { const l = byRef.get(id) ?? []; const r = l.find((x) => x.source === 'server') ?? l.find((x) => x.error || x.status); return r ? `: ${r.error ? one(r.error) : r.source === 'page' ? `the page saw a ${r.status}` : `the server answered ${r.status}`}` : ''; };
   const pairs = failurePairs(all);
-  for (const { r, last, n } of failureGroups(rows, pairs)) {
+  // the newest FAILURES_SHOWN of them, and how many came before
+  const groups = failureGroups(rows, pairs);
+  if (groups.length > FAILURES_SHOWN) out(`… and ${groups.length - FAILURES_SHOWN} more before these (--since or --json for them)`);
+  for (const { r, last, n } of groups.slice(-FAILURES_SHOWN)) {
     const ids = ['thread', 'question', 'goal', 'id', 'client'].filter((k) => r[k] && !(k === 'id' && [r.thread, r.question, r.goal].includes(r.id))).map((k) => `${k}=${one(r[k])}`).join(' ');
     const said = r.error ? one(r.error) : pairs.has(r) ? `the page saw a ${r.status}; the server's own line (${one(pairs.get(r).at)}) has the reason` : `${r.status}${r.by === 'local' ? '' : ' from the gateway'}, no server line`;
     out(`${one(r.at)} ${one(r.source)} ${one(r.by ?? '?')}${r.by_id ? `:${one(r.by_id)}` : ''} ${one(r.action)} ${Number.isInteger(r.status) ? r.status : '-'}${n > 1 ? ` ×${n}${last !== r ? ` (the last at ${one(last.at)})` : ''}` : ''}${ids ? ` ${ids}` : ''}: ${said}${r.where || r.rule ? ` (${[r.where && `at ${one(r.where)}`, r.rule && one(r.rule)].filter(Boolean).join(', ')})` : ''}${r.cause ? ` (after ${one(r.cause)}${reasonOf(r.cause)})` : ''}${r.stderr && one(r.stderr) !== one(r.error) ? ` | stderr: ${one(r.stderr).slice(-300)}` : ''}`);
@@ -35130,22 +35134,29 @@ function failurePairs(rows) {
     if (e) take(p, e);
   }
   // no Send id on one side: the same action and status (a body cut off, 413, for no answer), the same thing
-  // asked about, and near in time: only the lines in the window are looked at
-  for (const p of pages) {
-    if (pairs.has(p)) continue;
-    const ask = ['question', 'goal', 'id'].find((k) => p[k] && !/^pending-/.test(p[k]));
-    const l = byAct.get(`${p.action}|${none(p) ? 413 : p.status}${ask ? `|${ask}|${p[ask]}` : ''}`);
-    if (!l) continue;
-    let best = null;
+  // asked about, and near in time: only the lines in the window are looked at. A server line that names nothing
+  // (no question, goal, id, thread or Send id: a refusal before the body was read, such as a secret's, an Origin or
+  // grant 403, a body cut off, bad JSON) is that report's whatever the report names; one that names another
+  // question stays apart
+  const bare = (s) => !['question', 'goal', 'id', 'thread', 'client'].some((k) => s[k]);
+  const first = (l, p, ok, best) => {
     for (const w of when(p)) {
       let lo = 0;
       let hi = l.length;
       while (lo < hi) { const mid = (lo + hi) >> 1; if (l[mid].t <= w - WINDOW) lo = mid + 1; else hi = mid; }
       for (let i = lo; i < l.length && l[i].t < w + WINDOW && (!best || l[i].t < best.t); i++) {
         const e = l[i];
-        if (!taken.has(e.s) && !(p.client && e.s.client) && about(e.s, p)) { best = e; break; }
+        if (!taken.has(e.s) && !(p.client && e.s.client) && ok(e.s)) { best = e; break; }
       }
     }
+    return best;
+  };
+  for (const p of pages) {
+    if (pairs.has(p)) continue;
+    const ask = ['question', 'goal', 'id'].find((k) => p[k] && !/^pending-/.test(p[k]));
+    const key = `${p.action}|${none(p) ? 413 : p.status}`;
+    let best = first(byAct.get(`${key}${ask ? `|${ask}|${p[ask]}` : ''}`) ?? [], p, (s) => about(s, p), null);
+    if (!best && ask) best = first(byAct.get(key) ?? [], p, bare, null);
     if (best) take(p, best);
   }
   return pairs;
@@ -44088,7 +44099,7 @@ const IMAGE_RUNS = {
     // machine status, tell, alert, pane-state, health
     'PANE_DIALOG', 'PANE_LIMIT_LINE', 'plainText', 'paneState', 'machineUsage', 'machineHealth', 'machineSpeaker', 'machineAlert', 'TELL_ENTER_TRIES', 'enterLanded', 'TELL_PREFIX', 'machineTell',
     // the failed owner actions the hub keeps and machine status counts (failed-sends=)
-    'ACTION_FAILURES_MAX', 'hubFailuresFile', 'FAILURE_WORDS', 'FAILURE_RUN', 'FAILURE_ROLES', 'failureWhen', 'failureWriter', 'failureId', 'failureClean', 'failureIds', 'failureStrings', 'wordsSize', 'FAILURE_FILE_TYPES', 'fileExt', 'failureFold', 'failureLower', 'failureKey', 'failureUnquote', 'FAILURE_ID_TOKENS', 'failureScrub', 'FAILURE_CHECK', 'FAILURE_WITHHELD', 'failureVocab', 'failureVocabLoading', 'failureVocabLoad', 'failureKitWord', 'FAILURE_KIT_WORDS', 'FAILURE_KIT_REACH', 'failureLeaks', 'FAILURE_STRING_MAX', 'FAILURE_WORDS_MAX', 'failurePlain', 'FAILURE_PATH', 'failurePath', 'actionFailureLine', 'failureBy', 'FAILURE_SENDER_RATE', 'FAILURE_ALL_RATE', 'failureTimes', 'failureRateOk', 'failureSender', 'failureAllowed', 'failureHeldBack', 'appendActionFailure', 'appendActionFailureNow', 'ACTION_UNSURE', 'sentError', 'PAGE_FAILURE_KEYS', 'FAILURE_PAGE_SAID', 'FAILURE_PAGE_OTHER', 'FAILURE_KEYS', 'FAILURE_SAMPLES', 'failureShape', 'failureField', 'refusedFields', 'FAILURE_ROUTES', 'failureAction', 'pageFailure', 'pageFailureRateOk', 'readActionFailures', 'failurePairs', 'FAILURE_SAME_MS', 'failureGroups', 'failedSendsCount',
+    'ACTION_FAILURES_MAX', 'hubFailuresFile', 'FAILURE_WORDS', 'FAILURE_RUN', 'FAILURE_ROLES', 'failureWhen', 'failureWriter', 'failureId', 'failureClean', 'failureIds', 'failureStrings', 'wordsSize', 'FAILURE_FILE_TYPES', 'fileExt', 'failureFold', 'failureLower', 'failureKey', 'failureUnquote', 'FAILURE_ID_TOKENS', 'failureScrub', 'FAILURE_CHECK', 'FAILURE_WITHHELD', 'failureVocab', 'failureVocabLoading', 'failureVocabLoad', 'failureKitWord', 'FAILURE_KIT_WORDS', 'FAILURE_KIT_REACH', 'failureLeaks', 'FAILURE_STRING_MAX', 'FAILURE_WORDS_MAX', 'failurePlain', 'FAILURE_PATH', 'failurePath', 'actionFailureLine', 'failureBy', 'FAILURE_SENDER_RATE', 'FAILURE_ALL_RATE', 'failureTimes', 'failureRateOk', 'failureSender', 'failureAllowed', 'failureHeldBack', 'appendActionFailure', 'appendActionFailureNow', 'ACTION_UNSURE', 'sentError', 'PAGE_FAILURE_KEYS', 'FAILURE_PAGE_SAID', 'FAILURE_PAGE_OTHER', 'FAILURE_KEYS', 'FAILURE_SAMPLES', 'failureShape', 'failureField', 'refusedFields', 'FAILURE_ROUTES', 'failureAction', 'pageFailure', 'pageFailureRateOk', 'readActionFailures', 'FAILURES_SHOWN', 'failurePairs', 'FAILURE_SAME_MS', 'failureGroups', 'failedSendsCount',
     'notedIn', 'openQuestionsOf', 'machineQuestions', 'utcDay', 'lastReview', 'harvestOf', 'machineKnowledge', 'vParts', 'versionBefore', 'portAnswers', 'hubLine', 'boxStatusLine',
     'box-memory', 'box-health-contract', 'box-health-sampler', 'box-health-processes', 'box-health-disk', 'box-health-state', 'box-health-pool', 'box-health-claude', 'box-health-park', 'box-health-room', 'machineLine', 'statusLastFile', 'partlyHeld', 'SUPERVISOR_IDLE_MS', 'supervisorIdleMinutes', 'OPERATOR_PR_MARK', 'OPERATOR_PR_WAIT_MS', 'operatorPrsLine', 'machineStatus',
     // operator threads

@@ -489,6 +489,13 @@ test('a page\'s report is a server line\'s copy only where one really matches, e
   assert.equal(left(S(0, { question: 'q-20261212-000000000-supervisor' }), P(1, { question: 'q-20261212-000000001-supervisor' })), 2, 'another question');
   assert.equal(left(S(0, { question: 'q-20261212-000000000-supervisor' }), P(1, { question: 'q-20261212-000000000-supervisor' })), 1, 'the same question');
   assert.equal(left(S(0, {}), P(1, { id: 'pending-3' })), 1, 'a pending id is the page\'s own');
+  // a server line that names nothing (its body never read: a secret, an Origin or grant 403, a body cut off) is the
+  // report's, whatever the report names; one that names another question is not
+  const Q1 = 'q-20261212-000000001-supervisor';
+  assert.equal(left(S(0, { action: 'secret' }), P(1, { action: 'secret', question: Q1, id: Q1 })), 1, 'a secret refused: once');
+  assert.equal(left(S(0, { action: 'answer', status: 403 }), P(1, { action: 'answer', status: 403, id: Q1 })), 1, 'a grant\'s 403 on an answer: once');
+  assert.equal(left(S(0, { action: 'answer', status: 403, question: 'q-20261212-000000000-supervisor' }), P(1, { action: 'answer', status: 403, question: Q1 })), 2, 'a 403 about another question: two');
+  assert.equal(left(S(0, { action: 'answer', status: 403, thread: 't-20261212-000000000-owner' }), P(1, { action: 'answer', status: 403, question: Q1 })), 2, 'a line that names a thread names something');
   assert.equal(left(S(0, { action: 'answer' }), P(1, {})), 2, 'another action');
   assert.equal(left(S(0, {}), P(1, {}), P(2, {})), 2, 'one line is one report\'s');
   assert.equal(left(S(-7200, {}), P(10, { page_at: at(-3600) })), 2, 'a late report is of when the page saw it, or of when it came');
@@ -772,6 +779,10 @@ test('failures shows no control or bidi character a line in the file holds', () 
     const j = spawnSync(process.execPath, [SCRIPT, 'failures', '--hub', '--json'], { cwd: base, env, encoding: 'utf8' });
     assert.equal(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(j.stdout), false, `--json too: ${JSON.stringify(j.stdout)}`);
     assert.equal(JSON.parse(j.stdout)[0].error, 'one [2Jtwo three');
+    // the newest 200 failures are shown, and how many came before them
+    fs.writeFileSync(f, Array.from({ length: 205 }, (_, i) => `${JSON.stringify({ at: new Date(Date.now() - (205 - i) * 1000).toISOString(), source: 'server', action: 'thread-say', status: 400, error: `refused ${i}` })}\n`).join(''));
+    const many = spawnSync(process.execPath, [SCRIPT, 'failures', '--hub'], { cwd: base, env, encoding: 'utf8' }).stdout.trim().split('\n');
+    assert.deepEqual([many.length, many[0], /refused 5$/.test(many[1]), /refused 204$/.test(many.at(-1))], [201, '… and 5 more before these (--since or --json for them)', true, true]);
     assert.equal(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(x.stdout), false, JSON.stringify(x.stdout));
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
