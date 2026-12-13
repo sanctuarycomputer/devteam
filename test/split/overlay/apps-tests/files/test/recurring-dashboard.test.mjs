@@ -201,7 +201,7 @@ test('Upkeep\'s peek: Jobs and Proposed jobs computed rows, then Jobs, Built in 
   // Built in, the kit's four
   const BI = PEEK.sect('Built in');
   assert.deepEqual(await p.ev(heads(BI)), ['Job', 'Every', 'Last', 'Next']);
-  assert.deepEqual((await p.ev(rows(BI))).map((r) => r[0]), ['Retro', 'Research', 'Kit sync', 'Sensors']);
+  assert.deepEqual((await p.ev(rows(BI))).map((r) => r[0]), ['Retro', 'Research', 'Kit sync', 'Sensors', 'Prune']);
   // Proposed jobs
   const PJ = PEEK.sect('Proposed jobs');
   assert.deepEqual(await p.ev(heads(PJ)), ['Proposed job', 'Status', 'Asked']);

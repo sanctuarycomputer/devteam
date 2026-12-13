@@ -3136,13 +3136,15 @@ export function createGateway(opts = {}) {
     return hubPass(res, r);
   };
   // The machine's live health (box-health@1, the hub's /box-health.json; kit-845), as /memory.json is:
-  // after the session check, View people too; only after, once, checked here; a body past 1 MB refused
+  // after the session check, View people too; only after and reclaim=1 (box.reclaim too), each once, checked here; a body past 1 MB refused
   // whole; the hub's 404 (box health off, or an older kit) is 404, not "the hub isn't answering".
   const boxHealth = async (req, res, search) => {
     const keys = [...search.keys()], after = search.get('after');
-    if (keys.some((k) => k !== 'after') || keys.length > 1) return json(res, 400, { error: 'after, given once, is the one parameter of /box-health.json' });
+    const reclaim = search.get('reclaim');
+    if (keys.some((k) => k !== 'after' && k !== 'reclaim') || new Set(keys).size !== keys.length || (reclaim !== null && reclaim !== '1')) return json(res, 400, { error: 'after and reclaim=1, each given once, are the parameters of /box-health.json' });
     if (after !== null && !hubAtOk(after)) return json(res, 400, { error: 'after should be a sample\'s at, YYYY-MM-DDTHH:MM:SSZ in UTC (milliseconds may follow the seconds)' });
-    const q = `/box-health.json${after === null ? '' : `?after=${encodeURIComponent(after)}`}`;
+    const asked = [reclaim && 'reclaim=1', after !== null && `after=${encodeURIComponent(after)}`].filter(Boolean).join('&');
+    const q = `/box-health.json${asked && `?${asked}`}`;
     const r = await hubRead(q, 1024 * 1024);
     if (r?.over) { log(`/box-health.json: the hub's answer to ${q} was over 1 MB; refused`); return json(res, 502, { error: 'the hub\'s box health was over 1 MB, so none was given' }); }
     if (r?.status === 404) return json(res, 404, { error: 'this box\'s hub gives no box health: it is turned off, or its kit is older' });
@@ -3164,7 +3166,8 @@ export function createGateway(opts = {}) {
   // Each press is signed (hubSignature), with a key kept with the passkeys: every agent runs as the
   // hub's own Unix user and can send the hub any header, so on a box the hub takes a press only
   // with this signature, checked against the public half the boot gave root (gateway.mjs thread-key).
-  const HUB_POSTS = ['thread-new', 'thread-say', 'thread-close', 'thread-reopen', 'start'];
+  // action-failure: the hub page's report of a failure it saw (devteam.mjs appendActionFailure), signed and passed on as a press is
+  const HUB_POSTS = ['thread-new', 'thread-say', 'thread-close', 'thread-reopen', 'start', 'action-failure'];
   const hubAsk = (method, p, body = null, person = null) => new Promise((settle) => {
     let deadline = null;
     const resolve = (v) => { clearTimeout(deadline); settle(v); };
@@ -3186,15 +3189,18 @@ export function createGateway(opts = {}) {
   });
   // An answer the hub gave as JSON goes back as it is: 200, or a refusal with its reason (400 for
   // what the press asked, 403 for a press the hub wouldn't take: its signature, its key, a
-  // replay). Only the status and the one line of error go back from a refusal. Anything else (no
-  // hub, a hub on a kit from before these threads, something else on the port) is a 502.
+  // replay), 413 for a body over its limit, 429, or a 5xx the hub itself answered. Only the status and the one
+  // line of error go back from a refusal, so the page reports the hub's own status, which the hub's failures
+  // file has too. Anything else (no hub, a hub on a kit from before these threads, something else on the port)
+  // is a 502.
   const operatorThreads = async (req, res, action, person = null) => {
     let body = null;
     if (action) { body = await readJson(req, 20000); if (!body || typeof body !== 'object' || Array.isArray(body)) return json(res, 400, { error: 'missing or invalid fields' }); body = redactClaimLinks(body); }
     const r = await hubAsk(action ? 'POST' : 'GET', action ? `/operator/${action}` : '/operator/threads', body, person);
     const answered = r && r.json && typeof r.json === 'object' && !Array.isArray(r.json);
     if (answered && r.status === 200) return json(res, 200, r.json);
-    if (answered && [400, 403].includes(r.status) && typeof r.json.error === 'string') return json(res, r.status, { error: r.json.error.slice(0, 600) });
+    // 429: the hub took no more of a page's failure reports this minute (action-failure)
+    if (answered && ([400, 403, 413, 429].includes(r.status) || (r.status >= 500 && r.status <= 599 && r.status !== 502)) && typeof r.json.error === 'string') return json(res, r.status, { error: r.json.error.slice(0, 600) });
     return json(res, 502, { error: r ? 'the hub on this box is served by a kit from before threads with the operator' : 'the hub on this box is not answering' });
   };
 

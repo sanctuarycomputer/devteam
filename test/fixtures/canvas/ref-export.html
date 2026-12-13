@@ -1,0 +1,101 @@
+<!doctype html>
+<!-- The reference render of doc-export.json, written by hand from that document and canvas.md section 2:
+     no exporter or staticPage made it, and none may. Its class names and layout are its own; only the
+     data-node and data-in marks are the export's (canvas.md section 11). Every length, colour and font
+     here is a token or a property of the document worked out by hand. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Checkout, by hand</title>
+<style>
+  /* a size in the document is the outer size: border and padding are inside it */
+  html, body { margin: 0; padding: 0; }
+  main, main * { box-sizing: border-box; margin: 0; }
+  main img, main svg { display: block; }
+
+  /* the order card: 360 wide, as tall as what it holds */
+  .order { position: absolute; top: 40px; left: 40px; width: 360px; overflow: hidden;
+    display: flex; flex-direction: column; row-gap: 16px; padding: 24px 16px;
+    background: white; border: 1px solid #d0d4dc; border-radius: 8px; }
+  .order h1 { font: bold 24px/1.25 serif; letter-spacing: .5px; color: #111133; }
+  .hairline { height: 2px; background: rgba(0, 0, 0, .2); }
+  .order img { width: 100%; height: 96px; object-fit: cover; border-radius: 8px; }
+  .delivery { display: flex; justify-content: space-between; align-items: center; column-gap: 8px; }
+  .bullet { width: 12px; height: 12px; border: 1px solid white; border-radius: 50%; background: #3366cc; }
+  .leaf { width: 16px; height: 16px; overflow: visible; }
+  .leaf path { fill: #fde68a; stroke: #3366cc; stroke-width: 2px; }
+  .delivery p { flex-grow: 1; flex-basis: 0; font: bold 16px/1.25 serif; color: #555; text-align: right; opacity: .8; }
+  .choices { display: flex; justify-content: flex-end; align-items: flex-start; column-gap: 8px; }
+
+  /* the plans: three columns, 120 then one part and two parts of what is left; a 48 row and a free one */
+  .tiers { position: absolute; top: 40px; left: 440px; width: 400px; padding: 8px; background: #f3f4f6;
+    display: grid; grid-template: 48px auto / 120px 1fr 2fr; grid-gap: 8px; }
+  .sky { background: #bfdbfe; }
+  .mint { background: #bbf7d0; border-radius: 8px; }
+  .yearly { font: 14px/1.5 monospace; color: #111133; text-align: center; }
+  .blush { width: 32px; height: 32px; background: #fecaca; border-radius: 50%; }
+  .outline { border: 3px solid #111133; }
+
+  /* the board places its badge by hand, 12 above its own top edge */
+  .pinboard { position: absolute; top: 200px; left: 440px; width: 240px; height: 140px; background: #fff7ed; }
+  .ribbon { position: absolute; top: -12px; left: 180px; width: 72px; height: 24px; border-radius: 12px; background: #3366cc; }
+
+  /* the button: plain, then what the primary one and the pay button change */
+  .btn { display: flex; overflow: hidden; border: 1px solid #111133; border-radius: 6px; }
+  .btn.master { position: absolute; top: 380px; left: 440px; }
+  .btn .inner { display: flex; align-items: center; column-gap: 8px; padding: 8px 16px; background: white; }
+  .btn .spot { width: 10px; height: 10px; border-radius: 50%; background: #f59e0b; }
+  .btn .words { font: bold 14px/1.5 sans-serif; color: #111133; }
+  .btn.plain .spot { display: none; }
+  .btn.strong .inner { background: #3366cc; column-gap: 12px; }
+  .btn.strong .words { color: #fef3c7; }
+</style>
+</head>
+<body>
+<main data-page="checkout">
+  <section class="order" data-node="summary">
+    <h1 data-node="heading">Order summary</h1>
+    <div class="hairline" data-node="rule"></div>
+    <img src="images/429be16d0a91e377.png" alt="Photo" data-node="photo">
+    <div class="delivery" data-node="line">
+      <div class="bullet" data-node="dot"></div>
+      <svg class="leaf" data-node="leaf"><path d="M2 14 L2 8 L8 2 L14 2 L14 8 L8 14 Z"></path></svg>
+      <p data-node="note">Two items, sent tomorrow</p>
+    </div>
+    <div class="choices" data-node="actions">
+      <div class="btn plain" data-node="later">
+        <div class="inner" data-in="later" data-node="button-face">
+          <div class="spot" data-in="later" data-node="button-mark"></div>
+          <div class="words" data-in="later" data-node="button-label">Later</div>
+        </div>
+      </div>
+      <div class="btn strong" data-node="pay">
+        <div class="inner" data-in="pay" data-node="button-face">
+          <div class="spot" data-in="pay" data-node="button-mark"></div>
+          <div class="words" data-in="pay" data-node="button-label">Pay now</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="tiers" data-node="plans">
+    <div class="sky" data-node="plan-a"></div>
+    <div class="mint" data-node="plan-b"></div>
+    <div class="yearly" data-node="plan-c">Yearly</div>
+    <div class="blush" data-node="plan-d"></div>
+    <div class="outline" data-node="plan-e"></div>
+  </section>
+
+  <section class="pinboard" data-node="board">
+    <div class="ribbon" data-node="badge"></div>
+  </section>
+
+  <div class="btn master" data-node="button">
+    <div class="inner" data-node="button-face">
+      <div class="spot" data-node="button-mark"></div>
+      <div class="words" data-node="button-label">Button</div>
+    </div>
+  </div>
+</main>
+</body>
+</html>
