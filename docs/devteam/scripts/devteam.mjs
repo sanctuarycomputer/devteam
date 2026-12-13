@@ -16467,9 +16467,12 @@ function signedTurnProblem(u, objects = readLog().objects) {
   if (!threadsNeedGateway()) return 'this instance runs off the box, with no gateway, so no turn here is signed';
   const pr = u.proof;
   if (!isObj(pr)) return 'it carries no signature from the gateway (a turn from a terminal, the hub, MCP, someone not the owner, or one too long to keep it)';
-  const w = ownerTurnProofProblem(pr, Date.parse(u.created_at));
+  // kit-1611: a proof kept with the words cut out is checked on the bytes rebuilt from this turn's own words
+  const body = keptProofBody(pr, u.text);
+  if (body === null) return "its signed body can't be read";
+  const w = ownerTurnProofProblem({ ...pr, body }, Date.parse(u.created_at));
   if (w) return w;
-  const b = proofBody(pr);
+  const b = proofBody({ body });
   if (!b) return "its signed body can't be read";
   const files = Array.isArray(b.files) ? b.files : [];
   const words = typeof b.text === 'string' && b.text.trim() ? b.text.trim() : `${plural(files.length, 'file')} dropped`;
@@ -16492,6 +16495,17 @@ function signedTurnProblem(u, objects = readLog().objects) {
   const twin = [...objects.values()].find((o) => ['turn', 'thread'].includes(o.type) && o.proof?.nonce === pr.nonce && o.id !== u.id && !(o.type === 'thread' && o.id === u.thread));
   if (twin) return `its signature is ${twin.id}'s too`;
   return null;
+}
+// kit-1611: the signed body (base64) of an owner's kept thread proof: as kept (body), or rebuilt from a press kept
+// with its words cut out (press, its text { lead, trail }: the whitespace the line's words were trimmed of) and
+// the line's own words, which the turn line holds once. null when the press can't be read.
+function keptProofBody(pr, words) {
+  if (typeof pr?.body === 'string') return pr.body;
+  const p = pr?.press;
+  if (!isObj(p) || !isObj(p.text) || typeof words !== 'string' || Object.keys(p.text).some((k) => !['lead', 'trail'].includes(k))) return null;
+  const { lead = '', trail = '' } = p.text;
+  if (typeof lead !== 'string' || typeof trail !== 'string' || /\S/.test(lead + trail)) return null;
+  return Buffer.from(JSON.stringify({ ...p, text: lead + words + trail })).toString('base64');
 }
 // --from-turn: the owner said it in a thread, in a turn already verbatim in the log, and the supervisor
 // records the decision it settles, as from chat but with the turn in place of a quote, so no
@@ -18199,16 +18213,32 @@ function cmdThread() {
     }
     return null;
   };
-  const withProof = (line, proof, by) => {
+  // kit-1611: the proof as kept: the signed press with the words this line holds cut out (keptProofBody rebuilds
+  // it), never a second copy of them; a press that can't be rebuilt byte for byte (words that aren't the line's,
+  // a body JSON.stringify wouldn't write) keeps its body whole, as before. A thread's line takes its first turn's words.
+  const keptProof = (proof, words) => {
+    if (!proof || typeof proof.body !== 'string' || typeof words !== 'string' || !words) return proof;
+    let b = null;
+    try { b = JSON.parse(Buffer.from(proof.body, 'base64').toString('utf8')); } catch {}
+    if (!isObj(b) || typeof b.text !== 'string' || b.text.trim() !== words) return proof;
+    // a box capability (a live token) the page didn't cut from the title, subject or spot stays in base64, never in plain text
+    const fields = { ...b, text: '' };
+    if (JSON.stringify(uncapped(fields)) !== JSON.stringify(fields)) return proof;
+    const lead = b.text.slice(0, b.text.length - b.text.trimStart().length), trail = b.text.slice(lead.length + words.length);
+    const { body, ...rest } = proof;
+    const kept = { ...rest, press: { ...b, text: { ...(lead ? { lead } : {}), ...(trail ? { trail } : {}) } } };
+    return keptProofBody(kept, words) === body ? kept : proof;
+  };
+  const withProof = (line, proof, by, words = line.text) => {
     if (!proof) return line;
-    const signed = { ...line, proof };
+    const signed = { ...line, proof: keptProof(proof, words) };
     if (lineFits(signed, by)) return signed;
     warn(`the gateway's signature on this ${line.type} doesn't fit in one log line beside its words, so it is kept unsigned: it won't settle an owner's-word question (say it in fewer words to bind it)`);
     return line;
   };
   // IT-2: an owner's turn for a thread's session (only signed ones are typed there) or with a spot fits with its proof, or is refused
   const keptSigned = (by, proof, route, spot) => by === 'owner' && (!!spot || (!!proof && route?.to === 'session'));
-  const fitsSigned = (lines, proof, spot, by) => lines.map((l) => (proof ? { ...l, proof } : l)).filter((full) => !lineFits(full, by)).slice(0, 1).forEach((full) => {
+  const fitsSigned = (lines, proof, spot, by, words) => lines.map((l) => (proof ? { ...l, proof: keptProof(proof, l.text ?? words) } : l)).filter((full) => !lineFits(full, by)).slice(0, 1).forEach((full) => {
     const over = (Buffer.byteLength(`${JSON.stringify(logLineFor(full, by, `${SCHEMA['x-id'].prefix[full.type]}-00000000-000000000-${by}`))}\n`) - LINE_MAX).toLocaleString('en-US');
     die(spot ? `That message is too long to keep with the spot you pointed at and the gateway's signature: the spot's own parts (what the page said of the element) take ${Buffer.byteLength(JSON.stringify(spot)).toLocaleString('en-US')} bytes, kept twice. Shorten your words by about ${over} characters, or point at a smaller element. Nothing was saved.` : `That message is too long to keep with the gateway's signature, which a turn to this thread's agent always carries: shorten it by about ${over} characters. Nothing was saved.`);
   });
@@ -18529,10 +18559,10 @@ function cmdThread() {
     if (client && !lineFits(turn0, by)) die(ownerTooLong(Buffer.byteLength(`${JSON.stringify(logLineFor(turn0, by, `u-00000000-000000000-${by}`))}\n`) - LINE_MAX));
     // what the kit saw, taken before the thread line, and left off if the turn won't hold it beside the
     // gateway's signature (plannerSaw), which keeps the signature
-    const saw = by === 'owner' ? plannerSaw({ id: null, subject }, turn0, proof, null, answering) : {};
+    const saw = by === 'owner' ? plannerSaw({ id: null, subject }, turn0, keptProof(proof, words), null, answering) : {};
     // IT-2: both lines keep the signature whole (keptSigned), the turn's session named as it will be
-    if (keptSigned(by, proof, route, isSpot(subject) ? subject : null)) fitsSigned([{ type: 'thread', title, subject, frame }, { ...turn0, ...routedFields(route.to === 'session' && route.own && !route.session ? { ...route, session: threadSessionName(`t-00000000-000000000-${by}`) } : route), ...saw }], proof, isSpot(subject) ? subject : null, by);
-    const t = openWith(subject, sayThere, () => appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by), by, { unless: sentUnder(client) }), () => sentBefore(client, sent.client_hash));
+    if (keptSigned(by, proof, route, isSpot(subject) ? subject : null)) fitsSigned([{ type: 'thread', title, subject, frame }, { ...turn0, ...routedFields(route.to === 'session' && route.own && !route.session ? { ...route, session: threadSessionName(`t-00000000-000000000-${by}`) } : route), ...saw }], proof, isSpot(subject) ? subject : null, by, words);
+    const t = openWith(subject, sayThere, () => appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by, words), by, { unless: sentUnder(client) }), () => sentBefore(client, sent.client_hash));
     if (t.held) { sentAs(t.held, client, sent.client_hash); out(t.held.thread); return out(`already taken: this Send (${client}) started ${t.held.thread} with ${t.held.id}; nothing new was written`); }
     // IT-1: rule 3's session is named for the thread just written
     if (route.to === 'session' && route.own && !route.session) route.session = threadSessionName(t.id);
@@ -18684,7 +18714,7 @@ function cmdThread() {
     const route = by === 'owner' ? responderRoute(t, routeObjects(t.subject)) : null;
     const line0 = { type: 'turn', thread: t.id, text: words, refs: refs.length ? refs : undefined, files, pending: by !== 'owner' && flags.pending ? true : undefined, ...(route ? routedFields(route) : {}), re, off_subject: off, no_ask: noAsk, asks: threadSession && flags.asks ? true : undefined, client: client ?? undefined, client_hash: clientHash, spot: spot ?? undefined };
     // what the kit saw (plannerSaw), left off a turn it won't fit beside the gateway's signature
-    const line = { ...line0, ...(by === 'owner' ? plannerSaw(t, line0, proof, shown, answering) : {}) };
+    const line = { ...line0, ...(by === 'owner' ? plannerSaw(t, line0, keptProof(proof, line0.text), shown, answering) : {}) };
     if ((refs.length || line.pending || re || off || noAsk) && !lineFits(line, by)) die('That reply is too long with its links; shorten it.');
     if (files && !lineFits(line, by)) die(FILES_TOO_LONG);
     // the owner's turn carries their name from a server (kit-252): a turn at the page's cap with a
@@ -18982,7 +19012,7 @@ function cmdThread() {
     // kit-336: not while another is open on its subject; the page shows the owner these words, so they name it by its title
     const openNow = (had) => (had.id === t.id ? `${t.id} is open` : `"${had.title}" is already open on this subject: reply there, or resolve it first (${had.id})`);
     const line = words ? { type: 'turn', thread: t.id, text: words, ...routedFields(route), ...(client ? { client, client_hash: hash0 } : {}) } : null;
-    const saw = words && by === 'owner' ? plannerSaw(t, line, proof, shown, answering) : {};
+    const saw = words && by === 'owner' ? plannerSaw(t, line, keptProof(proof, line.text), shown, answering) : {};
     if (words && keptSigned(by, proof, route, null)) fitsSigned([{ ...line, ...saw }], proof, null, by);
     const st = openWith(t.subject, openNow, () => appendLog({ type: 'thread', op: 'set', id: t.id, status: 'open' }, by, { unless: sentUnder(client, t.id) }), () => sentBefore(client, hash0, t.id));
     if (st.held) { sentAs(st.held, client, hash0); return taken(st.held); }
