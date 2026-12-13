@@ -55332,8 +55332,8 @@ function productionEvidence(m, s = loadSettings()) {
     for (const [id, l] of Object.entries(isObj(s.links) ? s.links : {})) if (isObj(l) && l.kind === 'url' && typeof l.url === 'string' && hostOf(l.url) === host) ev.push(`public link ${id}`);
     const box = previewBox();
     // the gateway binds a project's name only as one host label, not reserved (cloud/gateway.mjs HOST_LABEL, RESERVED_LABELS)
-    const label = typeof s.project === 'string' && /^(?!\d+$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s.project) && !['term', 'public', 'www'].includes(s.project);
-    if (box && label && `${s.project}.${box.host}`.toLowerCase() === host) ev.push(`public link gateway:${s.project}`);
+    const bound = typeof s.project === 'string' && /^(?!\d+$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s.project) && !['term', 'public', 'www'].includes(s.project);
+    if (box && bound && `${s.project}.${box.host}`.toLowerCase() === host) ev.push(`public link gateway:${s.project}`);
   }
   const since = Date.now() - 30 * 86400000;
   const releases = logObjects('act').filter((a) => a.class === 'release-production').sort(byTime);

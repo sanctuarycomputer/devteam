@@ -61,22 +61,26 @@ describe('production-evidence', { concurrency: 4 }, () => {
   test('salience V1: an http sensor on this project\'s host on the box\'s gateway names it; off a box, none', async () => {
     const F = fixture('gateway', {
       project: 'acme',
-      sensors: { web: { kind: 'http', url: 'https://acme.box.example.test/health' }, box: { kind: 'http', url: 'https://box.example.test/' }, other: { kind: 'http', url: 'https://other.box.example.test/' } },
+      sensors: { web: { kind: 'http', url: 'https://acme.box.example.test/health' }, box: { kind: 'http', url: 'https://box.example.test/' }, other: { kind: 'http', url: 'https://other.box.example.test/' }, port: { kind: 'http', url: 'https://acme.box.example.test:8443/' } },
     });
     const on = await status(F, { DEVTEAM_PUBLIC_URL: 'https://box.example.test' });
     assert.deepEqual(on.web?.evidence, ['public link gateway:acme'], 'web checks acme.<box>: the gateway\'s binding of this project');
     assert.deepEqual([on.box?.evidence, on.other?.evidence], [[], []], 'the box itself and another project\'s name: none');
+    assert.deepEqual(on.port?.evidence, [], 'another port on the project\'s name: none');
+    const ported = await status(F, { DEVTEAM_PUBLIC_URL: 'https://box.example.test:8443' });
+    assert.deepEqual([ported.port?.evidence, ported.web?.evidence], [['public link gateway:acme'], []], 'a box address with a port: the port is part of the host');
     const off = await status(F);
     assert.deepEqual(off.web?.evidence, [], 'with no box address, no gateway binding: none');
   });
   test('salience V1: a sensor that wrote a deploy within 2 hours after a release act in the last 30 days names the act', async () => {
-    const F = fixture('release', { sensors: Object.fromEntries(['saw', 'late', 'over', 'before', 'quiet', 'dated', 'seen', 'twice'].map((n) => [n, { kind: 'probe', probe: `sensors/${n}.mjs` }])) }, probes('saw', 'late', 'over', 'before', 'quiet', 'dated', 'seen', 'twice'));
+    const F = fixture('release', { sensors: Object.fromEntries(['saw', 'late', 'over', 'edge', 'before', 'quiet', 'dated', 'seen', 'twice'].map((n) => [n, { kind: 'probe', probe: `sensors/${n}.mjs` }])) }, probes('saw', 'late', 'over', 'edge', 'before', 'quiet', 'dated', 'seen', 'twice'));
     const now = Date.now();
     const rel = release(F, now - 3 * D);
     const rel2 = release(F, now - 29 * D);
     deploy(F, 'saw', now - 3 * D + 1 * H, 'v1');
     deploy(F, 'late', now - 3 * D + 3 * H, 'v1');
     deploy(F, 'over', now - 3 * D + 2 * H + 60000, 'v1');
+    deploy(F, 'edge', now - 3 * D + 2 * H, 'v1');
     deploy(F, 'before', now - 3 * D - 1 * H, 'v1');
     deploy(F, 'dated', now - 3 * D + 5 * H, 'v1', 'supervisor', now - 3 * D + 1 * H);
     deploy(F, 'seen', now - 3 * D + H / 2, 'v1', 'supervisor', now - 3 * D - 1 * H);
@@ -88,6 +92,7 @@ describe('production-evidence', { concurrency: 4 }, () => {
     assert.deepEqual(st.saw?.evidence, [`saw release ${rel}`], 'a deploy 1 h after the release: it saw it');
     assert.deepEqual([st.late?.evidence, st.before?.evidence, st.quiet?.evidence], [[], [], []], 'a deploy 3 h after, one before the release, and no deploy: none');
     assert.deepEqual(st.over?.evidence, [], 'a deploy 2 h and a minute after: none');
+    assert.deepEqual(st.edge?.evidence, [`saw release ${rel}`], 'a deploy 2 h after, to the millisecond: it saw it');
     assert.deepEqual([st.dated?.evidence, st.seen?.evidence], [[], [`saw release ${rel}`]], 'the line\'s own time counts, not the time its detail gives');
     assert.deepEqual(st.twice?.evidence, [`saw release ${rel2}`, `saw release ${rel}`], 'two releases seen: each named once, oldest first');
   });
