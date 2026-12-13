@@ -511,6 +511,14 @@ export function tlAct(action: Loose, body: Loose) {
     // (tlRefresh, the page's global, as index.html calls it: expose() registers it and A12 wraps it to count this read; kit-1103)
     restore: () => { if (action.startsWith('thread-accept')) (window as Loose).tlRefresh(); },
     errId: 'tl',
+    // Open: the card's button for this act again, else its composer
+    open: () => {
+      const sel = ({ 'thread-resolve': '[data-tl-resolve-go]', 'thread-accept': '[data-tl-accept]', 'thread-accept-addressed': '[data-tl-accept]', 'thread-reopen': '[data-tl-reopen]', 'thread-say': '[data-tl-notyet]' } as Loose)[action];
+      const c: Loose = (sel && [...document.querySelectorAll(`#tl-card ${sel}`)].find((x: Loose) => !x.disabled && x.getClientRects().length)) || tlEl('tl-c-text');
+      if (c) { c.scrollIntoView({ block: 'center' }); c.focus({ preventScroll: true }); }
+    },
+    // the card shows what happened (resolved, reopened, the turn), and a toast at the foot would lie over its Send
+    saved: false,
   });
 }
 // ---- the stage's lens (spec §4, §6): what is where in the framed page ----
