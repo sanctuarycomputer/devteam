@@ -16467,9 +16467,12 @@ function signedTurnProblem(u, objects = readLog().objects) {
   if (!threadsNeedGateway()) return 'this instance runs off the box, with no gateway, so no turn here is signed';
   const pr = u.proof;
   if (!isObj(pr)) return 'it carries no signature from the gateway (a turn from a terminal, the hub, MCP, someone not the owner, or one too long to keep it)';
-  const w = ownerTurnProofProblem(pr, Date.parse(u.created_at));
+  // kit-1611: a proof kept with the words cut out is checked on the bytes rebuilt from this turn's own words
+  const body = keptProofBody(pr, u.text);
+  if (body === null) return "its signed body can't be read";
+  const w = ownerTurnProofProblem({ ...pr, body }, Date.parse(u.created_at));
   if (w) return w;
-  const b = proofBody(pr);
+  const b = proofBody({ body });
   if (!b) return "its signed body can't be read";
   const files = Array.isArray(b.files) ? b.files : [];
   const words = typeof b.text === 'string' && b.text.trim() ? b.text.trim() : `${plural(files.length, 'file')} dropped`;
@@ -16492,6 +16495,17 @@ function signedTurnProblem(u, objects = readLog().objects) {
   const twin = [...objects.values()].find((o) => ['turn', 'thread'].includes(o.type) && o.proof?.nonce === pr.nonce && o.id !== u.id && !(o.type === 'thread' && o.id === u.thread));
   if (twin) return `its signature is ${twin.id}'s too`;
   return null;
+}
+// kit-1611: the signed body (base64) of an owner's kept thread proof: as kept (body), or rebuilt from a press kept
+// with its words cut out (press, its text { lead, trail }: the whitespace the line's words were trimmed of) and
+// the line's own words, which the turn line holds once. null when the press can't be read.
+function keptProofBody(pr, words) {
+  if (typeof pr?.body === 'string') return pr.body;
+  const p = pr?.press;
+  if (!isObj(p) || !isObj(p.text) || typeof words !== 'string' || Object.keys(p.text).some((k) => !['lead', 'trail'].includes(k))) return null;
+  const { lead = '', trail = '' } = p.text;
+  if (typeof lead !== 'string' || typeof trail !== 'string' || /\S/.test(lead + trail)) return null;
+  return Buffer.from(JSON.stringify({ ...p, text: lead + words + trail })).toString('base64');
 }
 // --from-turn: the owner said it in a thread, in a turn already verbatim in the log, and the supervisor
 // records the decision it settles, as from chat but with the turn in place of a quote, so no
@@ -18199,16 +18213,32 @@ function cmdThread() {
     }
     return null;
   };
-  const withProof = (line, proof, by) => {
+  // kit-1611: the proof as kept: the signed press with the words this line holds cut out (keptProofBody rebuilds
+  // it), never a second copy of them; a press that can't be rebuilt byte for byte (words that aren't the line's,
+  // a body JSON.stringify wouldn't write) keeps its body whole, as before. A thread's line takes its first turn's words.
+  const keptProof = (proof, words) => {
+    if (!proof || typeof proof.body !== 'string' || typeof words !== 'string' || !words) return proof;
+    let b = null;
+    try { b = JSON.parse(Buffer.from(proof.body, 'base64').toString('utf8')); } catch {}
+    if (!isObj(b) || typeof b.text !== 'string' || b.text.trim() !== words) return proof;
+    // a box capability (a live token) the page didn't cut from the title, subject or spot stays in base64, never in plain text
+    const fields = { ...b, text: '' };
+    if (JSON.stringify(uncapped(fields)) !== JSON.stringify(fields)) return proof;
+    const lead = b.text.slice(0, b.text.length - b.text.trimStart().length), trail = b.text.slice(lead.length + words.length);
+    const { body, ...rest } = proof;
+    const kept = { ...rest, press: { ...b, text: { ...(lead ? { lead } : {}), ...(trail ? { trail } : {}) } } };
+    return keptProofBody(kept, words) === body ? kept : proof;
+  };
+  const withProof = (line, proof, by, words = line.text) => {
     if (!proof) return line;
-    const signed = { ...line, proof };
+    const signed = { ...line, proof: keptProof(proof, words) };
     if (lineFits(signed, by)) return signed;
     warn(`the gateway's signature on this ${line.type} doesn't fit in one log line beside its words, so it is kept unsigned: it won't settle an owner's-word question (say it in fewer words to bind it)`);
     return line;
   };
   // IT-2: an owner's turn for a thread's session (only signed ones are typed there) or with a spot fits with its proof, or is refused
   const keptSigned = (by, proof, route, spot) => by === 'owner' && (!!spot || (!!proof && route?.to === 'session'));
-  const fitsSigned = (lines, proof, spot, by) => lines.map((l) => (proof ? { ...l, proof } : l)).filter((full) => !lineFits(full, by)).slice(0, 1).forEach((full) => {
+  const fitsSigned = (lines, proof, spot, by, words) => lines.map((l) => (proof ? { ...l, proof: keptProof(proof, l.text ?? words) } : l)).filter((full) => !lineFits(full, by)).slice(0, 1).forEach((full) => {
     const over = (Buffer.byteLength(`${JSON.stringify(logLineFor(full, by, `${SCHEMA['x-id'].prefix[full.type]}-00000000-000000000-${by}`))}\n`) - LINE_MAX).toLocaleString('en-US');
     die(spot ? `That message is too long to keep with the spot you pointed at and the gateway's signature: the spot's own parts (what the page said of the element) take ${Buffer.byteLength(JSON.stringify(spot)).toLocaleString('en-US')} bytes, kept twice. Shorten your words by about ${over} characters, or point at a smaller element. Nothing was saved.` : `That message is too long to keep with the gateway's signature, which a turn to this thread's agent always carries: shorten it by about ${over} characters. Nothing was saved.`);
   });
@@ -18529,10 +18559,10 @@ function cmdThread() {
     if (client && !lineFits(turn0, by)) die(ownerTooLong(Buffer.byteLength(`${JSON.stringify(logLineFor(turn0, by, `u-00000000-000000000-${by}`))}\n`) - LINE_MAX));
     // what the kit saw, taken before the thread line, and left off if the turn won't hold it beside the
     // gateway's signature (plannerSaw), which keeps the signature
-    const saw = by === 'owner' ? plannerSaw({ id: null, subject }, turn0, proof, null, answering) : {};
+    const saw = by === 'owner' ? plannerSaw({ id: null, subject }, turn0, keptProof(proof, words), null, answering) : {};
     // IT-2: both lines keep the signature whole (keptSigned), the turn's session named as it will be
-    if (keptSigned(by, proof, route, isSpot(subject) ? subject : null)) fitsSigned([{ type: 'thread', title, subject, frame }, { ...turn0, ...routedFields(route.to === 'session' && route.own && !route.session ? { ...route, session: threadSessionName(`t-00000000-000000000-${by}`) } : route), ...saw }], proof, isSpot(subject) ? subject : null, by);
-    const t = openWith(subject, sayThere, () => appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by), by, { unless: sentUnder(client) }), () => sentBefore(client, sent.client_hash));
+    if (keptSigned(by, proof, route, isSpot(subject) ? subject : null)) fitsSigned([{ type: 'thread', title, subject, frame }, { ...turn0, ...routedFields(route.to === 'session' && route.own && !route.session ? { ...route, session: threadSessionName(`t-00000000-000000000-${by}`) } : route), ...saw }], proof, isSpot(subject) ? subject : null, by, words);
+    const t = openWith(subject, sayThere, () => appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by, words), by, { unless: sentUnder(client) }), () => sentBefore(client, sent.client_hash));
     if (t.held) { sentAs(t.held, client, sent.client_hash); out(t.held.thread); return out(`already taken: this Send (${client}) started ${t.held.thread} with ${t.held.id}; nothing new was written`); }
     // IT-1: rule 3's session is named for the thread just written
     if (route.to === 'session' && route.own && !route.session) route.session = threadSessionName(t.id);
@@ -18684,7 +18714,7 @@ function cmdThread() {
     const route = by === 'owner' ? responderRoute(t, routeObjects(t.subject)) : null;
     const line0 = { type: 'turn', thread: t.id, text: words, refs: refs.length ? refs : undefined, files, pending: by !== 'owner' && flags.pending ? true : undefined, ...(route ? routedFields(route) : {}), re, off_subject: off, no_ask: noAsk, asks: threadSession && flags.asks ? true : undefined, client: client ?? undefined, client_hash: clientHash, spot: spot ?? undefined };
     // what the kit saw (plannerSaw), left off a turn it won't fit beside the gateway's signature
-    const line = { ...line0, ...(by === 'owner' ? plannerSaw(t, line0, proof, shown, answering) : {}) };
+    const line = { ...line0, ...(by === 'owner' ? plannerSaw(t, line0, keptProof(proof, line0.text), shown, answering) : {}) };
     if ((refs.length || line.pending || re || off || noAsk) && !lineFits(line, by)) die('That reply is too long with its links; shorten it.');
     if (files && !lineFits(line, by)) die(FILES_TOO_LONG);
     // the owner's turn carries their name from a server (kit-252): a turn at the page's cap with a
@@ -18982,7 +19012,7 @@ function cmdThread() {
     // kit-336: not while another is open on its subject; the page shows the owner these words, so they name it by its title
     const openNow = (had) => (had.id === t.id ? `${t.id} is open` : `"${had.title}" is already open on this subject: reply there, or resolve it first (${had.id})`);
     const line = words ? { type: 'turn', thread: t.id, text: words, ...routedFields(route), ...(client ? { client, client_hash: hash0 } : {}) } : null;
-    const saw = words && by === 'owner' ? plannerSaw(t, line, proof, shown, answering) : {};
+    const saw = words && by === 'owner' ? plannerSaw(t, line, keptProof(proof, line.text), shown, answering) : {};
     if (words && keptSigned(by, proof, route, null)) fitsSigned([{ ...line, ...saw }], proof, null, by);
     const st = openWith(t.subject, openNow, () => appendLog({ type: 'thread', op: 'set', id: t.id, status: 'open' }, by, { unless: sentUnder(client, t.id) }), () => sentBefore(client, hash0, t.id));
     if (st.held) { sentAs(st.held, client, hash0); return taken(st.held); }
@@ -55272,20 +55302,69 @@ const httpTimedOut = (e) => e?.name === 'TimeoutError' || e?.cause?.code === 'UN
 const sensorPollWorstS = (m) => (m.kind === 'http' ? 2 * m.timeout_s + HTTP_RETRY_PAUSE_MS / 1000 : m.probe_timeout_s);
 // wait's limit on one poll, in whole ms (spawnSync throws on a fraction): a minute past the slowest sensor's worst case, as they run in parallel
 const sensorPollBudgetMs = (ms) => Math.ceil((Math.max(0, ...ms.filter((m) => m.kind === 'probe' || m.kind === 'http').map(sensorPollWorstS)) + 60) * 1000);
-async function httpCheck(m) {
-  const first = await httpCheckOnce(m);
-  if (!first.timedOut) { delete first.timedOut; return first; }
-  await new Promise((r) => setTimeout(r, HTTP_RETRY_PAUSE_MS));
-  const second = await httpCheckOnce(m);
-  delete second.timedOut;
-  return { ...second, retried: { error: first.error, ms: first.ms } };
+// How late this process's own timer runs: a timer of `every` ms, re-armed each time it fires, and the
+// worst lateness seen, the one still pending at stop() included. A starved prober (a loaded box) reads
+// late; that is what turns a slow answer into a timeout here and not at the site (salience, kit-1305).
+function timerLag(every = 200) {
+  let worst = 0, due = performance.now() + every, h = null;
+  const tick = () => { const now = performance.now(); worst = Math.max(worst, now - due); due = now + every; h = setTimeout(tick, every); h.unref?.(); };
+  h = setTimeout(tick, every);
+  h.unref?.();
+  return { stop: () => { clearTimeout(h); return Math.max(0, Math.round(Math.max(worst, performance.now() - due))); } };
 }
-async function httpCheckOnce(m) {
+// Waits a turn (setImmediate), then until no URL check of this process is running. The turn comes first:
+// every poll whose check ended in the same turn has written its sample before any judges (final-2b F3),
+// and work that reaches here in a poll's first turn (a probe that failed before it ran) waits for the
+// checks that open in the next one instead of running inside them (task-8 F1). A poll writes only after
+// it: its log and git work then lands inside no open check, where a check's timer would read it as load
+// and its real timeout as degraded. A stream's drain reaches it in the first turn: listed before every
+// URL sensor it runs before any check opens, listed after one it runs once the checks have ended.
+async function httpChecksDone() {
+  await new Promise((go) => setImmediate(go));
+  while (httpCheck.running) await new Promise((go) => (httpCheck.waiting ??= []).push(go));
+}
+// lag_ms covers the whole check, from the first try's start to the result: both tries and the pause.
+async function httpCheck(m) {
+  // the checks of this process still running: a poll judges only once none is, so its work (the log,
+  // git) never blocks a check another sensor is timing (httpCheck.waiting: the polls waiting for that)
+  httpCheck.running = (httpCheck.running ?? 0) + 1;
+  // through a proxy, counted on the safe side: Node's fetch may take one when proxy use is on
+  // (NODE_USE_ENV_PROXY, which wait sets, or --use-env-proxy in NODE_OPTIONS or on node's own command
+  // line) and any proxy variable is set. Which one it takes (an https URL falls back to HTTP_PROXY),
+  // NO_PROXY and a redirect's host differ between Node versions; a check counted proxied that went
+  // direct only needs a corroborator, the reverse would let a proxy's own failure confirm itself.
+  // Node 18 ignores the variables and counts as proxied too.
+  const env = process.env;
+  const proxyOn = !['', '0', undefined].includes(env.NODE_USE_ENV_PROXY) || /--use-env-proxy\b/.test(env.NODE_OPTIONS ?? '') || process.execArgv.includes('--use-env-proxy');
+  const proxied = proxyOn && ['http_proxy', 'HTTP_PROXY', 'https_proxy', 'HTTPS_PROXY'].some((k) => env[k]);
+  const via = proxied ? { proxied: true } : {};
+  try {
+    const lag = timerLag();
+    const first = await httpCheckOnce(m, 1);
+    if (!first.timedOut) { delete first.timedOut; return { ...first, ...via, lag_ms: lag.stop() }; }
+    await new Promise((r) => setTimeout(r, HTTP_RETRY_PAUSE_MS));
+    const second = await httpCheckOnce(m, 2);
+    delete second.timedOut;
+    return { ...second, ...via, retried: { error: first.error, ms: first.ms }, lag_ms: lag.stop() };
+  } finally {
+    // woken on the next turn, not now: the poll whose check this was appends its sample first
+    if (--httpCheck.running === 0) for (const go of (httpCheck.waiting ?? []).splice(0)) setImmediate(go);
+  }
+}
+// fail_kind on a failed try: an error answer (http-5xx, refused, dns, tls), a hang (timeout), or an
+// answer that isn't the expected page (mismatch); none for an error it can't place (EHOSTUNREACH).
+async function httpCheckOnce(m, attempt = 1) {
   const t0 = performance.now();
   try {
     // A redirect is an answer, not up: a health URL that 302s to a login or maintenance page fails
     // unless the sensor expects that status (or sets follow_redirects).
-    const r = await fetch(m.url, { signal: AbortSignal.timeout(m.timeout_s * 1000), redirect: m.follow_redirects ? 'follow' : 'manual', headers: { 'user-agent': 'devteam-sensor' } });
+    // tests only: the fetch fails with this error code, as getaddrinfo or a socket would (no resolver asked)
+    const fake = process.env.DEVTEAM_TEST ? process.env.DEVTEAM_TEST_SENSOR_ERROR_CODE : '';
+    const pending = fake ? Promise.reject(Object.assign(new Error(`fetch failed: ${fake}`), { cause: { code: fake } })) : fetch(m.url, { signal: AbortSignal.timeout(m.timeout_s * 1000), redirect: m.follow_redirects ? 'follow' : 'manual', headers: { 'user-agent': 'devteam-sensor' } });
+    // tests only: a starved prober, its thread held without CPU while the request is out
+    const stall = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_SENSOR_STALL_MS) || 0 : 0;
+    if (stall > 0 && attempt === (Number(process.env.DEVTEAM_TEST_SENSOR_STALL_TRY) || 1)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, stall);
+    const r = await pending;
     let body = '';
     if (m.expect?.contains) {
       // read at most 1 MB of the body, enough for a health page
@@ -55299,13 +55378,20 @@ async function httpCheckOnce(m) {
     // up is a 2xx (a 3xx is a redirect, not up, unless expected or followed to a 2xx)
     const statusOk = want ? r.status === want : r.status >= 200 && r.status < 300;
     const bodyOk = !m.expect?.contains || body.includes(m.expect.contains);
-    return { ok: statusOk && bodyOk, status: r.status, ms, error: statusOk ? (bodyOk ? null : `the body has no "${m.expect.contains}"`) : `HTTP ${r.status}` };
+    const ok = statusOk && bodyOk;
+    return { ok, status: r.status, ms, error: statusOk ? (bodyOk ? null : `the body has no "${m.expect.contains}"`) : `HTTP ${r.status}`, ...(ok ? {} : { fail_kind: !statusOk && r.status >= 500 ? 'http-5xx' : 'mismatch' }) };
   } catch (e) {
     const code = e?.cause?.code;
     const words = { ECONNREFUSED: 'connection refused', ENOTFOUND: 'no such host', EAI_AGAIN: 'DNS lookup failed', ECONNRESET: 'connection reset', ETIMEDOUT: 'connection timed out', EHOSTUNREACH: 'host unreachable', CERT_HAS_EXPIRED: 'certificate expired', DEPTH_ZERO_SELF_SIGNED_CERT: 'self-signed certificate', ERR_TLS_CERT_ALTNAME_INVALID: 'certificate does not match the host' };
     // an error's text may quote the URL: never its userinfo or query
     const err = e?.name === 'TimeoutError' ? `no answer in ${m.timeout_s}s` : words[code] ?? sensorShown(String(code ?? e?.cause?.message ?? e?.message ?? e).split(m.url).join(sensorShown(m.url))).slice(0, 160);
-    return { ok: false, status: null, ms: Math.round(performance.now() - t0), error: err, timedOut: httpTimedOut(e) };
+    const c = String(code ?? '');
+    // a reset may come from the prober's own side (a proxy, a full socket table): no kind, so it needs a
+    // corroborator; so does EAI_AGAIN, a resolver that didn't answer, which a starved or offline box
+    // causes (ENOTFOUND, a name that doesn't exist, is the target's own: dns); a TLS handshake that ran
+    // out of time is a hang, not a certificate's answer (ruling d-20261212-131755195)
+    const kind = httpTimedOut(e) || ['ETIMEDOUT', 'ERR_TLS_HANDSHAKE_TIMEOUT'].includes(c) ? 'timeout' : c === 'ECONNREFUSED' ? 'refused' : c === 'ENOTFOUND' ? 'dns' : /CERT|TLS|SSL|SIGNATURE/.test(c) || c === 'EPROTO' ? 'tls' : null;
+    return { ok: false, status: null, ms: Math.round(performance.now() - t0), error: err, ...(kind ? { fail_kind: kind } : {}), timedOut: httpTimedOut(e) };
   }
 }
 // Days until the certificate of an https URL expires (null when it isn't https or can't be read).
@@ -55327,8 +55413,39 @@ async function tlsDaysLeft(url) {
   });
 }
 const sensorSubject = (name) => `sensor:${name}`;
+// Whether a sensor is trusted to watch production (salience-settings@1, observation-signal@1): its
+// production_sensors mark pins a hash of what it checks, its settings entry over sensor_defaults with
+// its kind and without every_minutes (a schedule is not a check), plus a probe's or stream's git blob on
+// main. production when the mark's check is that hash, stale when it isn't, unmarked with no mark. The
+// kit's own SENSOR_DEFAULTS stay out, so a kit release doesn't stale every mark. Per process, by name.
+function sensorTrust(m, s) {
+  const memo = s === undefined ? (sensorTrust.memo ??= new Map()) : null;
+  if (memo?.has(m.name)) return memo.get(m.name);
+  s ??= loadSettings();
+  const defs = isObj(s.sensor_defaults) ? s.sensor_defaults : {};
+  const { every_minutes: _, ...e } = { ...defs, ...(isObj(s.sensors?.[m.name]) ? s.sensors[m.name] : {}) };
+  e.kind = m.kind;
+  if (m.kind !== 'http') {
+    let blob = null;
+    try {
+      const rel = `${projectRel}/${probeRel(m)}`;
+      const main = projectInRepo ? mainRef() : null;
+      blob = (main && git(['rev-parse', `${main}:${rel}`], mainRoot)) || null;
+      if (!blob) { const b = fs.readFileSync(path.join(projectDir, probeRel(m))); blob = crypto.createHash('sha1').update(Buffer.concat([Buffer.from(`blob ${b.length}\0`), b])).digest('hex'); }
+    } catch {}
+    e.probe_blob = blob;
+  }
+  const sorted = (v) => (Array.isArray(v) ? v.map(sorted) : isObj(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
+  const check = `sha256:${crypto.createHash('sha256').update(JSON.stringify(sorted(e))).digest('hex')}`;
+  const mark = isObj(s.production_sensors) ? s.production_sensors[m.name] : undefined;
+  const r = { trust: mark === undefined ? 'unmarked' : isObj(mark) && mark.check === check ? 'production' : 'stale', check, mark: isObj(mark) ? mark : null };
+  memo?.set(m.name, r);
+  return r;
+}
+// trust goes on a sensor's own lines (m a polled entry, with its kind), never on a stand-in's ({ name }:
+// a remediation's or an incident's line), whose sensor may not be the one the line is about
 function sensorObserve(m, fields) {
-  const o = appendLog({ type: 'observation', source: m.name, subject: sensorSubject(m.name), detector: 'sensor', ...fields }, 'supervisor');
+  const o = appendLog({ type: 'observation', source: m.name, subject: sensorSubject(m.name), detector: 'sensor', ...(m.kind ? { trust: sensorTrust(m).trust } : {}), ...fields }, 'supervisor');
   if (fields.source_key) sensorKeys().add(fields.source_key);
   FP_OBS = null;
   return o;
@@ -55432,19 +55549,86 @@ async function pollSensorLocked(m, { rollupDay = null } = {}) {
   delete r.done;
   return r;
 }
+// A round is degraded when the prober's own timer ran later than salience.degraded_lag_ms and the check
+// timed out, or answered slower than the sensor's p95 target: a starved prober, not a slow site. It is
+// neutral: it neither counts toward down_after nor resets the count, writes no line, and leaves the slow
+// streak be. An error answer (5xx, refused, DNS, TLS) counts on every round and confirms itself, but
+// through a proxy a 502, 503, 504, refused, DNS or TLS failure doesn't; a hang or a wrong page is
+// confirmed only when a marked corroborator (the mark's confirm_with, each itself marked and not stale)
+// has a failure that confirms itself in the same window: a confirmed down, such a failed sample, a
+// confirmed down line or a probe's severity-3 line (ruling d-20261212-154925281).
 async function pollHttp(m, st) {
+  // the check starts a turn later: every sensor of the poll has run its synchronous start by then (a
+  // stream's drain and ingest, a probe's spawn), so none of it lands inside an open check
+  await new Promise((go) => setImmediate(go));
   const sample = { at: nowIso(), ...(await httpCheck(m)) };
+  const bar = salienceSettings().degraded_lag_ms;
+  const timedOut = sample.fail_kind === 'timeout';
+  const degraded = sample.lag_ms > bar && (timedOut || (sample.ok && m.slo?.p95_ms > 0 && sample.ms > m.slo.p95_ms));
+  if (degraded) Object.assign(sample, { degraded: true, fail_kind: 'degraded' });
   fs.appendFileSync(path.join(sensorDir(m.name), 'samples.jsonl'), `${JSON.stringify(sample)}\n`);
   SAMPLES.delete(m.name);
   const alerts = [];
+  const prevAt = st.last_at;
   st.last = sample;
   st.last_at = sample.at;
-  if (!sample.ok) {
+  st.degraded = degraded;
+  // judged once every check of this poll is done: the work below (the streak's gap reads the sensor list,
+  // which may parse the whole log) never stalls another sensor's check, and a corroborator's failure in
+  // this same poll is on disk by then
+  await httpChecksDone();
+  // a stopgap bound (ruling d-20261212-131755195): degraded rounds that have gone on 30 minutes, with
+  // no round between them that wasn't degraded, stop swallowing a hang. A timeout counts again, and its down is unconfirmed,
+  // since a prober whose own timer runs late can't confirm its own timeout
+  // a gap in polling over three intervals (wait stopped, the box asleep) starts the streak again: it
+  // counts rounds that ran (final-2 F2, ruling d-20261212-154925281). A poll waits for every check in it,
+  // so on a starved box rounds come the slowest sensor's worst case apart on top of the interval: a poll's
+  // budget (sensorPollBudgetMs, over every sensor, as wait gives it) is allowed too (final-3 M1, ruling
+  // d-20261212-195144739; task-9 F1). Once that reaches 30 minutes, no shorter stop restarts the streak.
+  const gapMs = () => {
+    // tests only: the sensor list read slowly (it may parse the whole log again), its thread held
+    const stall = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_SENSOR_LIST_STALL_MS) || 0 : 0;
+    if (stall > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, stall);
+    return 3 * m.every_minutes * 60000 + sensorPollBudgetMs([m, ...sensorList()]);
+  };
+  const gap = prevAt && Date.parse(sample.at) - Date.parse(prevAt) > gapMs();
+  if (degraded) st.degraded_since = gap || !st.degraded_since ? sample.at : st.degraded_since;
+  else st.degraded_since = null;
+  const starved = degraded && timedOut && Date.parse(sample.at) - Date.parse(st.degraded_since) >= 30 * 60000;
+  const trust = sensorTrust(m);
+  // a failure confirms itself when it is an error answer (5xx, refused, DNS, TLS) the target gave: through
+  // a proxy a 502, 503 or 504, a refused connection, a DNS or a TLS failure may be the proxy's own
+  // (rulings d-20261212-094505376, d-20261212-131755195, d-20261212-154925281)
+  const proxyOwn = (x) => x.proxied && (['refused', 'dns', 'tls'].includes(x.fail_kind) || [502, 503, 504].includes(x.status));
+  const selfConfirms = (x) => ['http-5xx', 'refused', 'dns', 'tls'].includes(x.fail_kind) && !proxyOwn(x);
+  // a corroborator agrees from `fromMs` on only through a failure that confirms itself: a confirmed down,
+  // a failed sample of such a kind, or a confirmed down line. An unconfirmed down, a timeout, a mismatch,
+  // a failure with no kind or a proxied one never agrees, so two sensors failing for one box-side cause
+  // (a resolver, a proxy, a starved timer) never confirm each other (final-2b F1, ruling d-20261212-154925281)
+  const corroborated = (fromMs) => {
+    const s = loadSettings();
+    const names = Array.isArray(trust.mark?.confirm_with) ? trust.mark.confirm_with : [];
+    return names.some((c) => {
+      const cm = sensorList().find((x) => x.name === c);
+      if (!cm || c === m.name || sensorTrust(cm, s).trust !== 'production') return false;
+      const from = fromMs - cm.every_minutes * 60000 - 60000;
+      const cs = sensorState(c);
+      if (cs.state === 'down' && cs.confirmed === true) return true;
+      SAMPLES.delete(c);
+      if (sensorSamples(c, from).some((x) => x.ok === false && !x.degraded && selfConfirms(x))) return true;
+      return logObjects('observation').some((o) => fromSensor(o) && o.subject === sensorSubject(c) && (o.kind === 'down' ? o.confirmed === true : o.severity >= 3) && Date.parse(o.created_at) >= from);
+    });
+  };
+  if (degraded && !starved) {
+    // neutral: nothing counted, nothing reset, nothing written
+  } else if (!sample.ok) {
     st.fails = (st.fails ?? 0) + 1;
     st.failing_since ??= sample.at;
     if (st.fails >= m.down_after && st.state !== 'down') {
-      const o = sensorObserve(m, { kind: 'down', detail: `${m.name} is down: ${sample.error} (${st.fails} failed check${st.fails === 1 ? '' : 's'} in a row)`, severity: 4, valence: -2, measure: { value: st.fails, unit: 'checks' }, source_key: `sensor:${m.name}:down:${st.failing_since}` });
-      Object.assign(st, { state: 'down', since: st.failing_since, down_id: o.id });
+      // a down the degraded-streak bound wrote is unconfirmed: a prober whose timer runs late can't confirm its own timeout
+      const confirmed = !starved && (selfConfirms(sample) || corroborated(Date.parse(st.failing_since)));
+      const o = sensorObserve(m, { kind: 'down', detail: `${m.name} is down: ${sample.error} (${st.fails} failed check${st.fails === 1 ? '' : 's'} in a row)`, severity: 4, valence: -2, measure: { value: st.fails, unit: 'checks' }, source_key: `sensor:${m.name}:down:${st.failing_since}`, confirmed, ...(sample.fail_kind ? { fail_kind: sample.fail_kind } : {}), lag_ms: sample.lag_ms });
+      Object.assign(st, { state: 'down', since: st.failing_since, down_id: o.id, confirmed });
       alerts.push(`${m.name} is down: ${sample.error} (${sensorShown(m.url)}; ${o.id})`);
     }
   } else {
@@ -55453,15 +55637,16 @@ async function pollHttp(m, st) {
       sensorObserve(m, { kind: 'up', detail: `${m.name} is up again after ${mins} min down`, severity: 0, valence: 1, measure: { value: mins, unit: 'min' }, refs: st.down_id ? [st.down_id] : [], source_key: `sensor:${m.name}:up:${st.since}` });
     }
     if (st.state !== 'up') st.since = sample.at;
-    Object.assign(st, { state: 'up', fails: 0, failing_since: null, down_id: null });
-    // slow: the p95 of the last hour's good checks (at least 20 of them) over the target for
-    // slow_after checks in a row, once per breach; one slow answer among fast ones is not slow
+    Object.assign(st, { state: 'up', fails: 0, failing_since: null, down_id: null, confirmed: null });
+    // slow: the p95 of the last hour's good checks (at least 20 of them, degraded ones left out) over
+    // the target for slow_after checks in a row, once per breach; one slow answer among fast ones is not slow
     if (m.slo?.p95_ms) {
-      const recent = sensorSamples(m.name, Date.now() - 3600000).filter((s) => s.ok).map((s) => s.ms);
+      const recent = sensorSamples(m.name, Date.now() - 3600000).filter((s) => s.ok && !s.degraded).map((s) => s.ms);
       const p95 = recent.length >= 20 ? quantile(recent, 0.95) : null;
       st.slow_streak = p95 != null && p95 > m.slo.p95_ms ? (st.slow_streak ?? 0) + 1 : 0;
       if (st.slow_streak >= m.slow_after && !st.slow) {
-        sensorObserve(m, { kind: 'slow', detail: `${m.name} is slow: p95 ${fmtMs(p95)} over the ${fmtMs(m.slo.p95_ms)} target for ${st.slow_streak} checks`, severity: 2, valence: -1, measure: { value: p95, unit: 'ms' }, source_key: `sensor:${m.name}:slow:${sample.at}` });
+        const confirmed = corroborated(Date.now() - st.slow_streak * m.every_minutes * 60000);
+        sensorObserve(m, { kind: 'slow', detail: `${m.name} is slow: p95 ${fmtMs(p95)} over the ${fmtMs(m.slo.p95_ms)} target for ${st.slow_streak} checks`, severity: 2, valence: -1, measure: { value: p95, unit: 'ms' }, source_key: `sensor:${m.name}:slow:${sample.at}`, confirmed, lag_ms: sample.lag_ms });
         st.slow = true;
       } else if (!st.slow_streak) st.slow = false;
     }
@@ -55478,13 +55663,21 @@ async function pollProbe(m, st) {
   const day = dayStats(st, at.slice(0, 10));
   let res;
   if (m.kind === 'stream') {
+    // the drain reads its spool at once: never inside an open URL check
+    await httpChecksDone();
     res = drainStream(m);
-    // listening time since the last poll (capped, so a long gap between polls isn't counted)
-    if (res.listening && st.last_at) day.listen_ms += Math.min(Date.now() - Date.parse(st.last_at), 10 * 60000);
+    // listening time since the last poll, from its start to this one's (capped, so a long gap between
+    // polls isn't counted): the wait for the checks above is in the next interval, not counted twice
+    if (res.listening && st.last_at) day.listen_ms += Math.min(Date.parse(at) - Date.parse(st.last_at), 10 * 60000);
   } else {
     const since = st.cursor ?? new Date(Date.now() - m.every_minutes * 60000).toISOString();
     res = await runSensorProbe(m, { since });
+    // the run itself goes on beside the URL checks; its ingest (log writes) waits for them
+    await httpChecksDone();
   }
+  // tests only: an ingest that holds the thread, as a large one does
+  const stall = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_SENSOR_INGEST_STALL_MS ?? 0) : 0;
+  if (stall > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, stall);
   day.runs++;
   day.ms_sum += res.ms ?? 0;
   st.last_at = at;
@@ -55520,6 +55713,9 @@ function sensorStatus() {
   if (STATUS_MEMO) return STATUS_MEMO;
   return (STATUS_MEMO = sensorList().map((m) => {
     const st = sensorState(m.name);
+    // whether it is trusted (and the hash a mark pins), a down's confirmation, a starved last round
+    const { trust, check } = sensorTrust(m);
+    const signal = { trust, check, confirmed: st.state === 'down' && typeof st.confirmed === 'boolean' ? st.confirmed : null, degraded: !!st.degraded };
     if (m.kind !== 'http') {
       const today = st.days?.[dateOnly(nowIso())] ?? newDay();
       const metrics = {};
@@ -55531,7 +55727,7 @@ function sensorStatus() {
         listening: m.kind === 'stream' ? collectorAlive(m.name) : null,
         invalid: st.invalid ?? null, costly: st.costly ?? null, clean_at: st.clean_at ?? null,
         today: { events: today.events, qualified: today.qualified, runs: today.runs, fails: today.fails, invalid: today.invalid, mean_ms: today.runs ? Math.round(today.ms_sum / today.runs) : null, by_level: today.by_level },
-        fingerprints: Object.keys(fps).length, metrics,
+        fingerprints: Object.keys(fps).length, metrics, ...signal,
       };
     }
     const week = sensorSamples(m.name, Date.now() - 7 * 86400000).filter((s) => s.metric == null);
@@ -55541,7 +55737,7 @@ function sensorStatus() {
     return {
       name: m.name, kind: m.kind, url: m.shown_url, every_minutes: m.every_minutes, slo: m.slo ?? null, expect: m.expect ?? null, down_after: m.down_after, component: m.component ?? null,
       state: st.state ?? 'unknown', since: st.since ?? null, last_at: st.last_at ?? null, last: st.last ?? null, fails: st.fails ?? 0, slow: !!st.slow, tls_days: st.tls_days ?? null, tls_warn_days: m.tls_warn_days,
-      uptime_24h: up(day), uptime_7d: up(week), p50_24h: lat(day, 0.5), p95_24h: lat(day, 0.95), p95_7d: lat(week, 0.95), checks_24h: day.length,
+      uptime_24h: up(day), uptime_7d: up(week), p50_24h: lat(day, 0.5), p95_24h: lat(day, 0.95), p95_7d: lat(week, 0.95), checks_24h: day.length, ...signal,
     };
   }));
 }
@@ -55841,7 +56037,9 @@ function probeOutput(text, redact) {
 // Run a probe once. Resolves { ok, error, events, invalid, cursor, ms, costly, from }.
 async function runSensorProbe(m, { since = null, working = false, credentials = true } = {}) {
   const t0 = performance.now();
-  const ms = () => Math.round(performance.now() - t0);
+  // the run's own time: the wait for the URL checks below is left out (task-7 F3)
+  let waited = 0;
+  const ms = () => Math.round(performance.now() - t0 - waited);
   const fail = (error, extra = {}) => ({ ok: false, error, events: [], invalid: [], ms: ms(), ...extra });
   let src, env, redact;
   try {
@@ -55850,9 +56048,20 @@ async function runSensorProbe(m, { since = null, working = false, credentials = 
     src = probeSource(m, { working });
     ({ env, redact } = probeEnv(m, since, { credentials }));
   } catch (e) { return fail(e.message); }
+  // tests only: a synchronous start that holds the thread (its source read and spawn run before any await)
+  const startStall = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_SENSOR_START_STALL_MS ?? 0) : 0;
+  if (startStall > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, startStall);
   const copy = probeCopy(src.text);
   let r;
   try { r = await spawnCapped(process.execPath, [copy.file], { cwd: mainRoot, env, timeoutMs: m.probe_timeout_s * 1000, maxBytes: PROBE_MAX_BYTES }); } finally { copy.done(); }
+  // its output (up to 2 MB, split, redacted and scrubbed) is parsed only once no URL check of this
+  // process is open: inside one, the parse would read as the prober's own lag (ruling d-20261212-131755195)
+  const w0 = performance.now();
+  await httpChecksDone();
+  waited = performance.now() - w0;
+  // tests only: a parse that holds the thread, as a large output's does
+  const parseStall = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_SENSOR_PARSE_STALL_MS ?? 0) : 0;
+  if (parseStall > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, parseStall);
   const tail = probeTail(r.err, redact);
   if (r.timedOut) return fail(`no answer in ${m.probe_timeout_s}s (probe_timeout_s)`, { costly: 'timed out', from: src.from });
   if (r.over) return fail('printed over 2 MB in one run: it reads too much at once (a narrower window, or a page at a time)', { costly: 'over 2 MB', from: src.from });

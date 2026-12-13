@@ -3367,7 +3367,7 @@
             "x-tip": "The size of the frame you saw."
           },
           "proof": {
-            "description": "IT-1. On the owner's new thread line only, on a cloud box only: the same gateway signature its first turn carries (ownerTurnSignature), for the post that started it, whose body names its title and subject.",
+            "description": "IT-1. On the owner's new thread line only, on a cloud box only: the same gateway signature its first turn carries (ownerTurnSignature), for the post that started it, whose body names its title and subject. kit-1611: kept as its first turn's is, the press with the words cut out (rebuilt from that turn's words) or whole in base64.",
             "type": "object",
             "x-tip": "The gateway's signature for your new thread."
           }
@@ -3508,7 +3508,7 @@
             "x-tip": "It asks you something to go on."
           },
           "proof": {
-            "description": "IT-1. On the owner's turn only, on a cloud box only: the gateway's signature for the dashboard post that wrote it (gateway.mjs ownerTurnSignature, devteam-owner-turn-v1, signed only when the signed-in person is the owner): the dashboard's port, when, a nonce taken once, the signature, and the signed body (base64), which names the thread, the words and files, and on a thread's first turn its title and subject. thread say and thread new check it as they write the turn; answer --from-turn on an owner's-word question (thread ask --turn --paths) checks it again at the turn's own time. A turn with none is unsigned: it goes the Inbox route on that path.",
+            "description": "IT-1. On the owner's turn only, on a cloud box only: the gateway's signature for the dashboard post that wrote it (gateway.mjs ownerTurnSignature, devteam-owner-turn-v1, signed only when the signed-in person is the owner): the dashboard's port, when, a nonce taken once, the signature, and the signed body, which names the thread, the words and files, and on a thread's first turn its title and subject. kit-1611: the body is kept as press, the signed JSON with its words cut out (text: { lead, trail }, the whitespace the turn's words were trimmed of), and rebuilt byte for byte from the turn's own text (keptProofBody), so the words are on the line once; a body that can't be rebuilt so is kept whole as body (base64), as every proof before. thread say and thread new check it as they write the turn; answer --from-turn on an owner's-word question (thread ask --turn --paths) checks it again at the turn's own time. A turn with none is unsigned: it goes the Inbox route on that path.",
             "type": "object",
             "x-tip": "The gateway's signature for your message."
           },
