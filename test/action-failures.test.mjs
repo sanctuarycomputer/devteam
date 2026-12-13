@@ -436,9 +436,10 @@ test('the limits, the computer\'s mark, a secret\'s body, and a log that can\'t 
   // hold the value, changed past what the kit redacts), and cut off
   const VALUE = 'hunter2-Correct-Horse-battery';
   const last = () => lines(file).at(-1);
-  r = await post('secret', { id: 'no-id', values: { KEY: VALUE } });
+  // not even a size, a count or an id taken from that body
+  r = await post('secret', { id: 'no-id', values: { KEY: VALUE }, text: VALUE, question: Qs, files: [] });
   assert.equal(r.status, 400);
-  assert.deepEqual([last().action, last().status, last().error, last().words_size, last().id], ['secret', 400, 'missing or invalid fields', undefined, undefined]);
+  assert.deepEqual([last().action, last().status, last().error, last().words_size, last().id, last().question, last().files], ['secret', 400, 'missing or invalid fields', undefined, undefined, undefined, undefined]);
   r = await post('secret', `{"id":"${Qs}","values":{"KEY":"${VALUE}"`);
   assert.equal(r.status, 400);
   assert.equal(last().error, 'bad json');
