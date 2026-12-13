@@ -190,6 +190,8 @@ test('roles: the operator reads the report; --apply never from a worker or plann
       assert.notEqual(r.status, 0);
       assert.match(r.err, new RegExp(`not from a ${role} session`));
     }
+    // each class alone, before any project has a worktree: no rule needs another to have run first
+    for (const c of F.prune(['--only', 'log-rotated']).classes) assert.deepEqual(F.prune(['--only', c.id]).findings.filter((f) => f.class === 'unknown'), [], c.id);
     // a kit whose status doesn't answer in time: its worktrees are not read, not unrecorded
     fs.mkdirSync(path.join(F.old, '.worktrees', 'ch-5-t'), { recursive: true });
     const slow = F.prune(['--only', 'worktree-unread,worktree-unrecorded'], { DEVTEAM_PRUNE_STATUS_MS: '1' });

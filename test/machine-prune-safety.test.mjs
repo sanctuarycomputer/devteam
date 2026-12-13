@@ -155,6 +155,10 @@ test("the operator's and stacksbot's are reported, never acted on: their files, 
     for (const d of ['MyStacksBot-data', 'work/old_STACKSBOT.bak']) { const p = path.join(tmp, yarn(files.length)); write(path.join(p, 'x', d, 'rows.csv'), 'x'); age(p, 8); files.push(p); }
     files.push(entry(path.join(scratchRoot, '-data-evalstacksbot2', sid(1))));
     const inside = path.join(tmp, yarn(90)); write(path.join(inside, 'x', key(path.join(home, 'operator')), 'f'), 'x'); age(inside, 8); files.push(inside);
+    // a clone of it under another name: by its remote, and by where a linked worktree's git folder is
+    const repo = (n, git) => { const p = path.join(tmp, yarn(n)); git(path.join(p, 'x', 'work')); age(p, 8); files.push(p); };
+    repo(91, (d) => { write(path.join(d, '.git', 'HEAD'), 'x'); write(path.join(d, '.git', 'config'), '[remote "origin"]\n\turl = git@github.com:acme/StacksBot.git\n'); });
+    repo(92, (d) => write(path.join(d, '.git'), 'gitdir: /data/code/stacksbot/.git/worktrees/y\n'));
     // a name that only starts like it is nobody's
     const other = entry(path.join(scratchRoot, key(path.join(home, 'operators-guide')), sid(1)));
     for (const apply of [false, true]) {
@@ -178,6 +182,10 @@ test("the operator's and stacksbot's are reported, never acted on: their files, 
       left(path.join(base, 'stacksbot', 'rev'), [...IDLE, gone]),
       left(el, [...IDLE, '--', gone, '--db=my_StacksBot_test']),
     ];
+    const other2 = path.join(base, 'plain-name'); write(path.join(other2, '.git', 'HEAD'), 'x'); write(path.join(other2, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/acme/stacksbot\n');
+    kept.push(left(path.join(other2, 'src'), [...IDLE, gone]), left(el, [...IDLE, gone, `--db=${path.join(other2, 'data.db')}`]));
+    // and one whose own words say nothing, but whose child works in that clone
+    kept.push(F.leak(run, { cwd: el, prog: 'sh', args: ['-c', `cd "${other2}" && ${process.execPath} ${IDLE_SH}; true`, gone] }));
     const plain = left(el, [...IDLE, gone]);
     pause(500);
     const r = F.prune(['--apply', '--quick']);
@@ -219,6 +227,9 @@ test('agents, their tools and what their sessions left are only reported, each b
     // the kit's own leaked test process beside a live one's, one in a live agent's hands, and an agent a test left
     const leaked = F.leak(path.join(tmp, 'dtr-Gone01')), running = F.leak(path.join(tmp, 'dtr-Live01'), { gone: false }), agentLeft = F.leak(path.join(tmp, 'dtr-Gone02'), { prog: claude });
     const holds = F.leak(path.join(tmp, 'dtr-Gone03'), { prog: 'sh', args: ['-c', `${claude} ${IDLE_SH}; true`] });
+    // the kit's own command a test started is that test's too (its hub, for one); the same one started by no test isn't
+    const kitFile = path.join(base, 'fake-kit', 'devteam.mjs'); write(kitFile, 'setInterval(() => {}, 1000);\n');
+    const testHub = F.leak(path.join(tmp, 'dtr-Gone05'), { args: [kitFile, 'dashboard'] }), realHub = F.start(path.join(base, 'w8'), process.execPath, [kitFile, 'dashboard']);
     const [heldSh, held] = F.parented(path.join(tmp, 'dtr-Gone04', 'w'), process.execPath, { env: { ...process.env, TMPDIR: path.join(tmp, 'dtr-Gone04'), DEVTEAM_TEST_SHARED_TMP: tmp } });
     F.leak(path.join(tmp, 'dtr-Gone04'), { cwd: base }); const elsewhere = F.spawned.at(-1);
     pause(300);
@@ -227,11 +238,11 @@ test('agents, their tools and what their sessions left are only reported, each b
     assert.deepEqual(young.findings.filter((f) => f.safe), [], 'nothing started in the last 10 minutes');
     const r = F.prune(['--apply', '--quick']);
     const cls = (pid) => r.findings.filter((f) => f.pid === pid).map((f) => f.class).join();
-    const want = { search: 'tool-orphan', other: '', unread: 'agent-orphan', toFile: 'agent-unattended', child: '', live: '', ofLive: 'process-scratch-live', ofDead: 'process-orphan', inS: 'process-scratch-live', loose: 'process-scratch-live', sdkRun: 'agent-orphan', notSdk: '', reader: '', read: 'agent-unattended', leaked: 'kit-test-leak', running: '', agentLeft: 'agent-orphan', holds: '', held: '', elsewhere: '' };
-    const pids = { search, other, unread, toFile, child, live, ofLive, ofDead, inS, loose, sdkRun, notSdk, reader, read, leaked, running, agentLeft, holds, held, elsewhere };
+    const want = { search: 'tool-orphan', other: '', unread: 'agent-orphan', toFile: 'agent-unattended', child: '', live: '', ofLive: 'process-scratch-live', ofDead: 'process-orphan', inS: 'process-scratch-live', loose: 'process-scratch-live', sdkRun: 'agent-orphan', notSdk: '', reader: '', read: 'agent-unattended', leaked: 'kit-test-leak', running: '', agentLeft: 'agent-orphan', holds: '', held: '', elsewhere: '', testHub: 'kit-test-leak', realHub: '' };
+    const pids = { search, other, unread, toFile, child, live, ofLive, ofDead, inS, loose, sdkRun, notSdk, reader, read, leaked, running, agentLeft, holds, held, elsewhere, testHub, realHub };
     assert.deepEqual(Object.fromEntries(Object.entries(pids).map(([k, p]) => [k, cls(p)])), want);
     assert.match(r.findings.find((f) => f.pid === toFile).why, /its output goes to .*review\.txt/);
-    const stop = [leaked, heldSh];
+    const stop = [leaked, heldSh, testHub];
     assert.deepEqual(r.findings.filter((f) => f.safe).map((f) => f.pid).sort(), [...stop].sort());
     for (const p of stop) assert.ok(waitGone(p));
     for (const [k, p] of Object.entries({ ...pids, sh })) if (!stop.includes(p)) assert.ok(alive(p), `${k} still runs`);

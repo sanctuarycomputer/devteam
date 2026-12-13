@@ -152,7 +152,7 @@ test('the survey\'s files: scratch, temp, caches, toolchains, transcripts, logs,
     assert.match(of(r, 'box-pressure')[0].why, /waited for CPU 87%.*99% of periods/);
     assert.match(of(r, 'disk-pressure')[0].why, /20 GB free; 85% of inodes used; free space fell 20 GB/);
     // every REPORT class here is report only, every SAFE one says what it would do
-    for (const f of r.findings) assert.equal(f.safe, ['checkout-pushed', 'cache-tool-old', 'temp-ephemeral', 'browser-profile-stale', 'cache-gh-logs', 'cache-npx', 'devteam-litter', 'scratch-stale', 'log-rotated'].includes(f.class), `${f.class}: SAFE or REPORT`);
+    for (const f of r.findings) assert.equal(f.safe, ['cache-tool-old', 'temp-ephemeral', 'browser-profile-stale', 'cache-gh-logs', 'cache-npx', 'devteam-litter', 'scratch-stale', 'log-rotated'].includes(f.class), `${f.class}: SAFE or REPORT`);
 
     // --apply: the SAFE ones go (a group's items each), nothing a REPORT names
     const a = F.prune(['--apply'], knobs);

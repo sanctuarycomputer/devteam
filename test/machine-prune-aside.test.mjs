@@ -76,7 +76,23 @@ test('what --apply takes is set aside, its lines written first; --restore puts i
     age(path.join(F.quarantine, last.id, 'item'), 3);
     write(path.join(F.quarantine, 'manifest.jsonl'), `${JSON.stringify({ ...last, at: new Date(Date.now() - 49 * 3600000).toISOString() })}\n`);
     assert.deepEqual(run(KEPT), [0, 1], 'times put back differ from the ones it came with: still not the same');
-    const again = one(2); take(KEPT); held(49);
+    // the manifest stays short: finished items go from it after 30 days, a held one and a torn line never; an
+    // empty id folder a crash left goes, one made just now stays
+    const mf = path.join(F.quarantine, 'manifest.jsonl'), ago = (d) => new Date(Date.now() - d * 86400000).toISOString();
+    const pair = (id, d) => [{ ...last, id, at: ago(d) }, { id, op: 'gone', at: ago(d) }];
+    const [gone31, gone29, crash, crashed, making] = ['1', '2', '3', '4', '5'].map((c) => `20260101000000-0000000${c}`);
+    write(mf, `${[...pair(gone31, 31), ...pair(gone29, 29), { ...last, id: crash, at: ago(31) }, { ...last, at: ago(40) }].map((l) => JSON.stringify(l)).join('\n')}\n{"id":"torn`);
+    for (const id of [crash, crashed, making]) fs.mkdirSync(path.join(F.quarantine, id));
+    for (const id of [crash, crashed]) age(path.join(F.quarantine, id), 1);
+    const q = F.prune(['--apply', '--quick'], KEPT).totals;
+    assert.deepEqual([q.quarantined, q.quarantined_bytes], [null, null], 'a quick run does not read it');
+    assert.equal(fs.readFileSync(mf, 'utf8').split('\n').length, 7);
+    assert.deepEqual(run(KEPT), [0, 1]);
+    assert.deepEqual(fs.readFileSync(mf, 'utf8').trim().split('\n').map((l) => /"id":"([^"]+)/.exec(l)[1]), [gone29, gone29, last.id, 'torn']);
+    assert.deepEqual([crash, crashed, making].map((id) => fs.existsSync(path.join(F.quarantine, id))), [false, false, true]);
+    const again = one(2); take(KEPT);
+    assert.equal(fs.readFileSync(mf, 'utf8').trim().split('\n').filter((l) => l === '{"id":"torn').length, 1, 'the next line does not join a torn one');
+    write(mf, fs.readFileSync(mf, 'utf8').replace('{"id":"torn\n', '')); held(49);
     const t = F.prune(['--apply'], KEPT).totals;
     assert.deepEqual([t.removed, t.quarantined], [1, 1]);
     assert.ok(t.freed_bytes > 4000 && !fs.existsSync(again));
@@ -237,12 +253,20 @@ test('a tmux server is stopped only on the kit\'s own test socket, with no agent
       odd: [server(path.join(tmp, 'dtr-OddOne', 'sub', 'dt-tmux-OddOne'), 'sleep 300'), false, /isn't where the kit's tests make one/],
     };
     fs.rmSync(path.join(base, 'launch'), { recursive: true });
+    // one a gone test run started (its environment says so) on a socket elsewhere: no leaked process of the kit's
+    const heldRun = path.join(tmp, 'dtr-Held01'), heldDir = path.join(base, 'dt-tmux-held');
+    fs.mkdirSync(heldRun, { recursive: true }); fs.mkdirSync(heldDir);
+    execFileSync('tmux', ['-L', 'prune', '-f', '/dev/null', 'new-session', '-d', '-c', heldRun, '-s', 's', 'sleep 300'], { env: { ...env(heldDir), TMPDIR: heldRun, DEVTEAM_TEST_SHARED_TMP: tmp }, cwd: heldRun });
+    servers.push(heldDir);
+    const heldServer = Number(tm(heldDir, ['display-message', '-p', '#{pid}'])); F.spawned.push(heldServer);
+    fs.rmSync(heldRun, { recursive: true });
     // a run still going, known only by what it started: its environment, working elsewhere
     const going = server(kits('Going1'), 'sleep 300');
     F.leak(path.join(tmp, 'dtr-Going1'), { cwd: path.join(base, 'cwd'), gone: false });
     F.start(base, 'sh', ['-c', 'tail -f /dev/null | tmux -L prune -C attach'], { env: env(kits('Client')) });
     for (let i = 0; i < 100 && !tm(kits('Client'), ['list-clients']); i++) pause(50);
-    const r = F.prune(['--apply', '--only', 'tmux-leak'], { DEVTEAM_PRUNE_TMUX_S: '0' });
+    const r = F.prune(['--apply', '--only', 'tmux-leak,kit-test-leak'], { DEVTEAM_PRUNE_TMUX_S: '0' });
+    assert.ok(alive(heldServer) && !r.findings.some((f) => f.pid === heldServer && f.safe), 'a tmux server is never a leaked test process');
     for (const [n, [pid, safe, why]] of Object.entries(want)) {
       const f = r.findings.find((y) => y.pid === pid);
       assert.deepEqual([n, f?.safe], [n, safe], JSON.stringify(f ?? r.findings));
@@ -287,14 +311,15 @@ test('a listener in a gone folder is an orphan only once its parent is gone; a s
   } finally { F.done(); }
 });
 
-test('set aside makes these SAFE too: clones that are clean and pushed, in scratch and run/scratchkit-*, and week-old entries of jest\'s and tsx\'s caches', procs, () => {
+test('clones that are clean and pushed, in scratch and run/scratchkit-*, are only reported; week-old entries of jest\'s and tsx\'s caches are SAFE', procs, () => {
   const F = pruneFixture('aside-clones');
   const { old, tmp, g, org, claude, base } = F;
   try {
     const at = (r, p) => r.findings.filter((f) => f.where === p || f.items?.some((i) => i.where === p)).map((f) => [f.class, f.safe]);
     const scratch = (n) => path.join(tmp, `claude-${process.getuid()}`, key(`/somewhere/c${n}`), sid(n), 'scratchpad', 'repo');
     const clone = (dir, change) => { fs.mkdirSync(path.dirname(dir), { recursive: true }); g(['clone', '-q', org, dir], base); for (const [k, v] of [['user.email', 't@t'], ['user.name', 't']]) g(['config', k, v], dir); change?.(dir); age(path.dirname(dir), 4); return dir; };
-    const pushed = clone(scratch(1));
+    // what git calls clean can still hold the only copy of something: an ignored .env
+    const pushed = clone(scratch(1), (d) => { fs.appendFileSync(path.join(d, '.git', 'info', 'exclude'), '.env\n'); write(path.join(d, '.env'), 'SECRET=1'); });
     const run = clone(path.join(old, 'docs/devteam/run', 'scratchkit-5', 'clone'));
     const not = {
       untracked: clone(scratch(2), (d) => write(path.join(d, 'new.txt'), 'x')),
@@ -315,16 +340,13 @@ test('set aside makes these SAFE too: clones that are clean and pushed, in scrat
     pause(300);
 
     const r = F.prune([]);
-    assert.deepEqual([at(r, pushed), at(r, run)].map((l) => l.filter(([c]) => c === 'checkout-pushed')), [[['checkout-pushed', true]], [['checkout-pushed', true]]], JSON.stringify(of(r, 'checkout-pushed')));
-    for (const [k, p] of Object.entries(not)) assert.ok(!at(r, p).some(([c, safe]) => c === 'checkout-pushed' && safe), `${k}: not SAFE`);
+    assert.deepEqual([at(r, pushed), at(r, run)].map((l) => l.filter(([c]) => c === 'checkout-pushed')), [[['checkout-pushed', false]], [['checkout-pushed', false]]], JSON.stringify(of(r, 'checkout-pushed')));
+    for (const [k, p] of Object.entries(not)) assert.ok(!at(r, p).some(([c]) => c === 'checkout-pushed'), `${k}: not clean and pushed`);
     assert.deepEqual([at(r, oldJ), at(r, oldT), at(r, newJ)], [[['cache-tool-old', true]], [['cache-tool-old', true]], []]);
 
-    // git is asked again at the act: a commit made after the survey keeps it
-    const a = F.prune(['--apply', '--only', 'checkout-pushed,cache-tool-old'], { DEVTEAM_PRUNE_BEFORE_ACT: `case "$1" in *scratchkit*) cd "${run}" && echo y > late.txt && git add -A && git -c user.email=t@t -c user.name=t commit -qm late && find "$1" -exec touch -h -d '8 days ago' {} + ;; esac` });
-    assert.ok(!fs.existsSync(pushed) && !fs.existsSync(oldJ) && !fs.existsSync(oldT), 'set aside');
-    assert.ok(fs.existsSync(path.join(run, 'late.txt')), 'committed since: kept');
-    assert.match(a.findings.find((f) => f.where === run || f.items?.some((i) => i.where === run)).done, /^skipped: its checkout isn't clean and pushed: commits on no remote branch/);
-    for (const p of [...Object.values(not), newJ, jest, tsx]) assert.ok(fs.existsSync(p), `${p} kept`);
-    assert.ok(F.manifest().some((l) => l.op === 'take' && l.from === fs.realpathSync(path.dirname(pushed)) + '/repo'));
+    const a = F.prune(['--apply']);
+    assert.ok(!fs.existsSync(oldJ) && !fs.existsSync(oldT), 'set aside');
+    for (const p of [path.join(pushed, '.env'), run, ...Object.values(not), newJ, jest, tsx]) assert.ok(fs.existsSync(p), `${p} kept`);
+    assert.ok(!a.findings.some((f) => f.safe && /checkout/.test(f.class)));
   } finally { F.done(); }
 });
