@@ -55317,6 +55317,33 @@ async function pollProbe(m, st) {
   return { sample: { ok: true, ms: res.ms, events: res.events.length, invalid: res.invalid.length }, alerts, done: res.done };
 }
 const sensorDue = (m, st) => !st.last_at || Date.now() >= (st.next_at ? Date.parse(st.next_at) : Date.parse(st.last_at) + m.every_minutes * 60000 - 5000);
+// Evidence that a sensor watches production (salience-settings@1), for the supervisor to mark it from
+// (production_sensors): deterministic, read-only, and never trust by itself. 'public link <id>' when an
+// http sensor's url host is a url link's host, or this project's own name on the box's gateway
+// (<project>.<box>, id gateway:<project>, only a name the gateway binds: one host label, not reserved);
+// 'saw release <act id>' for each release act of the last 30 days (release-production; only the supervisor
+// and the owner write acts), oldest first, that this sensor wrote a deploy line within 2 hours after (the
+// line's own time, never the time the probe's output gives). [] when none.
+function productionEvidence(m, s = loadSettings()) {
+  const ev = [];
+  const hostOf = (u) => { try { return new URL(u).host.toLowerCase(); } catch { return null; } };
+  const host = m.kind === 'http' && typeof m.url === 'string' ? hostOf(m.url) : null;
+  if (host) {
+    for (const [id, l] of Object.entries(isObj(s.links) ? s.links : {})) if (isObj(l) && l.kind === 'url' && typeof l.url === 'string' && hostOf(l.url) === host) ev.push(`public link ${id}`);
+    const box = previewBox();
+    // the gateway binds a project's name only as one host label, not reserved (cloud/gateway.mjs HOST_LABEL, RESERVED_LABELS)
+    const label = typeof s.project === 'string' && /^(?!\d+$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s.project) && !['term', 'public', 'www'].includes(s.project);
+    if (box && label && `${s.project}.${box.host}`.toLowerCase() === host) ev.push(`public link gateway:${s.project}`);
+  }
+  const since = Date.now() - 30 * 86400000;
+  const releases = logObjects('act').filter((a) => a.class === 'release-production').sort(byTime);
+  const deploys = logObjects('observation').filter((o) => fromSensor(o) && o.kind === 'deploy' && o.source === m.name && o.subject === sensorSubject(m.name)).map((o) => Date.parse(o.created_at));
+  for (const a of releases) {
+    const at = Date.parse(a.created_at);
+    if (at >= since && deploys.some((t) => t >= at && t <= at + 2 * 3600000)) ev.push(`saw release ${a.id}`);
+  }
+  return ev;
+}
 // What the dashboard and `sensor status` show: state, last check, uptime and latency over 24h and 7d.
 let STATUS_MEMO = null;
 function sensorStatus() {
@@ -55325,7 +55352,7 @@ function sensorStatus() {
     const st = sensorState(m.name);
     // whether it is trusted (and the hash a mark pins), a down's confirmation, a starved last round
     const { trust, check } = sensorTrust(m);
-    const signal = { trust, check, confirmed: st.state === 'down' && typeof st.confirmed === 'boolean' ? st.confirmed : null, degraded: !!st.degraded };
+    const signal = { trust, check, evidence: productionEvidence(m), confirmed: st.state === 'down' && typeof st.confirmed === 'boolean' ? st.confirmed : null, degraded: !!st.degraded };
     if (m.kind !== 'http') {
       const today = st.days?.[dateOnly(nowIso())] ?? newDay();
       const metrics = {};
