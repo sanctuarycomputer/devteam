@@ -1,4 +1,4 @@
-// override IMAGE_RUNS sha256:12b6f1b34812257a286b2d560057e63a1be34c318c8eee926baab844b7497fbc
+// override IMAGE_RUNS sha256:8335f8a8a8e25714fe9a116ed14b8ff52f7da46bb85b02133d8649ffdd5fab7d
 // apps@1 Serving (kit-984): main's IMAGE_RUNS with the hub app and its shared code as files, in place
 // of hub.html, and serveAppFiles beside the seam's two.
 // What the box image runs from its own copy of the kit, or relies on in a project's kit: a change to
