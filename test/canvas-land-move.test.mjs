@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fleetFixture, write } from './lib/kit.mjs';
@@ -19,18 +20,20 @@ const BR = 'chore-canvas-demo';
 
 // a project, the supervisor's commands from its main checkout, and gh stubbed: it logs each call,
 // answers pr list from a file (empty: no open PR) and pr create with a URL
-function project(name, { forge = 'github' } = {}) {
-  const F = fleetFixture(name);
+function project(name, { forge = 'github', from = null } = {}) {
+  const F = from ? copyOf(from, name) : fleetFixture(name);
   const { old, g } = F;
-  const sf = path.join(old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', `"forge": "${forge}"`));
-  g(['add', '-A'], old);
-  g(['commit', '-qm', `forge ${forge}`], old);
-  g(['push', '-q', 'origin', 'main'], old);
+  if (!from) {
+    const sf = path.join(old, 'docs/devteam/project/settings.md');
+    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', `"forge": "${forge}"`));
+    g(['add', '-A'], old);
+    g(['commit', '-qm', `forge ${forge}`], old);
+    g(['push', '-q', 'origin', 'main'], old);
+  }
   const bin = path.join(F.base, 'bin');
   const ghLog = path.join(F.base, 'gh.log');
   const openPr = path.join(F.base, 'open-pr');
-  write(openPr, '');
+  if (!from) write(openPr, '');
   // pr create, as real gh, finds the repository in origin's url as git reads it here (kit-1240 spec-2 F3)
   const originUrl = g(['config', '--get', 'remote.origin.url'], old);
   write(path.join(bin, 'gh'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${ghLog}'\nif [ "$1 $2" = "pr list" ]; then cat '${openPr}'; exit 0; fi\nif [ "$1 $2" = "pr create" ]; then if [ "$(git remote get-url origin)" != '${originUrl}' ]; then echo 'none of the git remotes configured for this repository point to a known GitHub host' >&2; exit 1; fi; echo https://github.com/acme/demo/pull/7; exit 0; fi\nexit 1\n`);
@@ -56,9 +59,39 @@ function project(name, { forge = 'github' } = {}) {
     g(['push', '-q', 'origin', 'main'], old);
   };
   const tidy = () => g(['worktree', 'remove', '--force', wt], old);
-  return { ...F, ENV, run, wt, dir, doc, remoteTip, mainTip, head, ghCalls, openPr, landedMark, make, sessionEdit, mergeIn, tidy };
+  return { ...F, ENV, run, wt, dir, doc, remoteTip, mainTip, head, ghCalls, openPr, landedMark, make, sessionEdit, mergeIn, tidy, fleet: F };
 }
 
+// a copy of project T's folder (kit-1615): the same commits, refs, worktree, run files and gh log, under a folder
+// of its own, by its real path (git names a worktree's folders so). Origin's url and the worktree's two links are
+// pointed at the copy, written as git writes them (git worktree repair, run from a copy, rewrites the original's
+// links instead), and its indexes refreshed; each is asserted, so a copy that isn't a project of its own fails
+// before its case runs, and is removed. T's commands run it, with T's env: its Claude and Codex folders and its tmux
+// folder (CLAUDE_CONFIG_DIR, CODEX_HOME, TMUX_TMPDIR); done removes it
+function copyOf(T, name) {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-' + name + '-')));
+  const drop = () => { if (!process.env.DEVTEAM_TEST_KEEP) fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); };
+  const { home, env, run, ok, g } = T.fleet;
+  const F = { base, org: path.join(base, 'origin.git'), old: path.join(base, 'old'), neu: path.join(base, 'new'), home, env, run, ok, g, done: drop };
+  try {
+    fs.cpSync(T.base, base, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+    F.g(['remote', 'set-url', 'origin', F.org], F.old);
+    assert.equal(F.g(['config', '--get', 'remote.origin.url'], F.old), F.org, "the copy's origin is its own");
+    // the worktree's .git names its admin folder, whose gitdir names it back
+    const wtDir = path.join(F.old, '.worktrees', BR);
+    const adm = path.join(F.old, '.git', 'worktrees', BR);
+    fs.writeFileSync(path.join(wtDir, '.git'), 'gitdir: ' + adm + '\n');
+    fs.writeFileSync(path.join(adm, 'gitdir'), path.join(wtDir, '.git') + '\n');
+    assert.equal(F.g(['rev-parse', '--absolute-git-dir'], wtDir), adm, "the copy's worktree is its own");
+    // the copied files are new inodes: each index is refreshed, as a checkout leaves it, so git's plumbing (land's
+    // diff-index) reads no file as changed that isn't
+    for (const d of [F.old, wtDir]) {
+      spawnSync('git', ['update-index', '-q', '--refresh'], { cwd: d });
+      assert.equal(spawnSync('git', ['diff-files', '--quiet'], { cwd: d }).status, 0, 'copy of ' + T.base + ': ' + d + ' clean once refreshed');
+    }
+  } catch (e) { drop(); throw e; }
+  return F;
+}
 
 // kit-1240: canvas land. The commit it pushes is built in canvas's scratch repository from the canvas
 // folder as it is on disk, on origin's main read by sha, with that main as its one parent: nothing of the
@@ -98,16 +131,20 @@ const reEsc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const plantMidway = (adm, f, dir, sha) => { if (dir) fs.mkdirSync(path.join(adm, f)); else fs.writeFileSync(path.join(adm, f), `${sha}\n`); };
 const reopen = (P) => { fs.writeFileSync(P.openPr, ''); const r = P.run(['canvas', 'edit', 'demo', '--reopen']); assert.equal(r.status, 0, `reopen\n${r.text}`); };
 
-test('C13: after the push, the worktree is read again right before the move, which is a compare-and-swap of the branch; any change since land read it is left, landed (C10f-C10w)', () => {
+test('C13: after the push, the worktree is read again right before the move, which is a compare-and-swap of the branch; any change since land read it is left, landed (C10f-C10w)', (t) => {
   // C10f, C10g: the two checks after the push, reached by a git on PATH that acts once the push is made (final-4 F2):
   // C10f fills a path origin's main has added with an ignored file; C10g edits a tracked file outside the folder and
   // marks it assume-unchanged. Each: landed, the worktree left where it was, the file or the edit kept
   const realGit = process.env.PATH.split(path.delimiter).map((x) => path.join(x, 'git')).find((f) => fs.existsSync(f));
+  // the project each case starts from, made once (kit-1615): the canvas, and a session's edit pushed; each case
+  // runs on a copy of it
+  const T = project('canvas-land-move');
+  t.after(() => T.done());
+  T.make();
+  T.sessionEdit(1);
   const afterPush = (label, setup, act, re, kept, headStays = true, on = 'push', landed = false) => {
-    const Q = project(`canvas-land-${label}`);
+    const Q = project(`canvas-land-${label}`, { from: T });
     try {
-      Q.make();
-      Q.sessionEdit(1);
       setup(Q);
       renamePage(Q, `After the push ${label}`);
       const bin = path.join(Q.base, 'pbin');
