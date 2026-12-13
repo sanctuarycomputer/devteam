@@ -54948,7 +54948,7 @@ function seriesSamples(ref, { since = 0 } = {}) {
 function seriesCoverage(samples, { every_minutes, now }) {
   if (!(every_minutes > 0) || !Number.isFinite(now)) throw new TypeError('seriesCoverage: every_minutes above 0 and a finite now (ms)');
   const every = every_minutes * 60000;
-  const ts = samples.map((s) => s.t).filter((t) => Number.isFinite(t) && t <= now).sort((a, b) => a - b);
+  const ts = samples.map((s) => s?.t).filter((t) => Number.isFinite(t) && t <= now).sort((a, b) => a - b);
   const spans = [];
   const add = (a, b) => { const last = spans[spans.length - 1]; if (last && last[1] === a) last[1] = b; else spans.push([a, b]); };
   for (let i = 1; i < ts.length; i++) if (ts[i] > ts[i - 1] && ts[i] - ts[i - 1] <= 2 * every) add(ts[i - 1], ts[i]);
@@ -55030,7 +55030,7 @@ const watchEval = (() => {
         const dir = Math.sign(b - a);
         if (r.direction === 'any' || (r.direction === 'up' ? dir > 0 : dir < 0)) open = { dir, from: a, level: b, at: xs[i].t };
       }
-      if (!open) return result('clear', `${num(last.value)}: no move ${r.direction === 'any' ? '' : `${r.direction} `}it still holds`, { value: last.value, window: windowOf(cov, xs[0].t, last.t) });
+      if (!open) return result('clear', `${num(last.value)}: no move ${r.direction === 'any' ? '' : `${r.direction} `}that still holds`, { value: last.value, window: windowOf(cov, xs[0].t, last.t) });
       return result('fire', `${num(last.value)}, ${open.dir > 0 ? 'up' : 'down'} from ${num(open.from)} since ${when(open.at)}`, { value: last.value, expected: { value: open.from }, window: windowOf(cov, open.at, last.t) });
     },
     stale(r, xs, cov, now) {

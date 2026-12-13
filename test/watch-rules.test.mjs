@@ -103,6 +103,9 @@ test('W2 seriesCoverage: a gap longer than 2 x every_minutes, and the time since
   assert.deepEqual(near.spans, [[t0, t0 + 40 * M], [t0 + 51 * M, t0 + 70 * M]], 'W2: the 11-minute gap is not covered; 10 minutes since the last sample is');
   assert.deepEqual(far.spans, [[t0, t0 + 40 * M], [t0 + 51 * M, t0 + 60 * M]], 'W2: 11 minutes since the last sample is not covered');
   assert.equal(near.last, t0 + 60 * M);
+  // an element that isn't a sample (null) is left out, as one with no finite t is
+  const [holed] = probe([['tried', 'seriesCoverage', [null, ...s], { every_minutes: 5, now: t0 + 70 * M }]]);
+  assert.deepEqual(holed.ok?.spans, near.spans, `W2: a null element is left out: ${holed.threw}`);
 });
 
 // stale: one order about every 9.2 h (2.6 a day) on a 5-minute grid for 30 days up to 48 h before NOW,
@@ -278,6 +281,7 @@ test('W9 threshold for 3 fires on the third sample past the bound; change up fir
   assert.equal(held.state, 'fire', 'W9: and stays fire on 4 then 4');
   assert.equal(back.state, 'clear', 'W9: and clears on 4 then 3');
   assert.equal(still.state, 'clear', 'W9: no move clears');
+  assert.equal(back.reason, '3: no move up that still holds', 'W9: the clear reason');
   const TO = { metric: 'q', rule: 'change', to: 5 };
   const [reached, left] = evals([TO, seq(3, 5), now, null], [TO, seq(3, 5, 4), now, null]);
   assert.equal(reached.state, 'fire', 'W9: change to 5 fires on reaching 5');
@@ -342,6 +346,12 @@ test('W11 the gates on heard time and thin data: no rule fires on time not heard
   assert.match(rollingThin.reason, /under half of the last 14 days heard/);
   assert.equal(fewHours.state, 'insufficient', `W11: a baseline under min_samples waits: ${fewHours.reason}`);
   assert.match(fewHours.reason, /hourly values in the last 14 days, 300 needed/);
+  // heard now is the last sample within 2 x every_minutes of now: stale 48 h quiet, the last sample 10 min
+  // before now is heard (it fires), 15 min before is not (it waits)
+  const [tenAgo, fifteenAgo] = judge([STALE, ordersDelta(NOW).filter((s) => s.t <= NOW - 10 * M), NOW], [STALE, ordersDelta(NOW).filter((s) => s.t <= NOW - 15 * M), NOW]);
+  assert.equal(tenAgo.state, 'fire', `W11: the last sample 10 minutes ago (every 5) is heard now: ${tenAgo.reason}`);
+  assert.equal(fifteenAgo.state, 'insufficient', `W11: the last sample 15 minutes ago (every 5) is not heard now: ${fifteenAgo.reason}`);
+  assert.match(fifteenAgo.reason, /not heard for 0\.\d h/);
   // g) a budget with 2 samples in the period projects nothing, though 250 by mid-month would project 500
   const MID = Date.parse('2026-11-16T00:00:00Z');
   const [two] = evals([{ metric: 'spend_usd', rule: 'budget', cap: 400 }, [{ t: Date.parse('2026-11-01T00:05:00Z'), value: 0 }, { t: MID, value: 250 }], MID, null]);
