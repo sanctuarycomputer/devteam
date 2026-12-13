@@ -109,6 +109,10 @@ test('a fingerprint back after a quiet week is observed again, under the same ke
     const r1 = Date.now() - 3600000;
     s.poll(ev('E6', Date.now() - 60000), ev('E6', r1));
     assert.equal(s.obs('E6').at(-1)?.episode?.opened_at, iso(r1), 'a return printed newest first: back, opened at its earliest');
+    // the provider's last_seen before the event's at (ruling 3): last_seen day 11, at day 1
+    s.poll(ev('E7', day(0)));
+    s.poll(ev('E7', day(1), { last_seen: iso(day(11)) }));
+    assert.equal(s.obs('E7').length, 2, "last_seen before at: back by the provider's last_seen");
     // heard half the hours of the quiet: enough
     s.poll(ev('E3', day(0)));
     s.heard(2);
@@ -263,6 +267,20 @@ test('with triage min_count 5 and min_users 2, a return is observed once, at the
     assert.equal(s.obs('K2').length, 1, 'a kept entry back with one user: not yet');
     s.poll(q('K2', Date.now() - 1800000));
     assert.equal(s.obs('K2').length, 2, 'a kept entry back: the second user clears triage');
+    // late events, from before last_seen, in the return's batch are not the return's own events
+    s.poll(q('K3', Date.now() - 10 * DAY, 5));
+    s.poll(...[...Array(4)].map((_, i) => q('K3', Date.now() - 10 * DAY - (i + 1) * 3600000)), q('K3', Date.now() - 3600000));
+    assert.equal(s.obs('K3').length, 1, 'late events beside a return: not its own count');
+    // nor its own users
+    s.poll(q('K4', Date.now() - 10 * DAY, 5));
+    s.poll(q('K4', Date.now() - 10 * DAY - 3600000, 5), ev('K4', Date.now() - 3600000, { count: 5, users: 1 }));
+    assert.equal(s.obs('K4').length, 1, 'a late event beside a return: not its own users');
+    // and for a pruned entry, late events from before its report
+    s.poll(q('T4', Date.now() - 40 * DAY, 5));
+    s.backdate(s.obs('T4')[0].id, 40 * DAY);
+    s.prune('T4', 40 * DAY);
+    s.poll(...[...Array(4)].map((_, i) => q('T4', Date.now() - 41 * DAY - i * 3600000)), q('T4', Date.now() - 3600000));
+    assert.equal(s.obs('T4').length, 1, 'pruned, late events beside a return: not its own count');
     // a return batch of several qualifying events: one observation
     s.poll(q('T2', Date.now() - 10 * DAY, 5));
     s.poll(...[...Array(4)].map((_, i) => q('T2', Date.now() - 3600000 + i * 60000, 5)));

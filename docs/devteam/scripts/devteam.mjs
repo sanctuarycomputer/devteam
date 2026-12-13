@@ -59497,7 +59497,9 @@ function ingestEvents(m, events, st, at = nowIso()) {
     if (!(t < prev)) f.last_seen = own && Date.parse(own) <= atMs ? own : new Date(t).toISOString();
     f.total += n;
     f.users = Math.max(f.users ?? 0, isNum(e.users) ? e.users : 0);
-    if (f.since) f.since.users = Math.max(f.since.users, isNum(e.users) ? e.users : 0);
+    // a return's triage counts its own events: a late one, from before the return, is not one
+    if (f.since && t < Date.parse(f.returned)) f.since.total += n;
+    else if (f.since) f.since.users = Math.max(f.since.users, isNum(e.users) ? e.users : 0);
     for (const k of ['class', 'release', 'url', 'code', 'template']) if (isStr(e[k])) f[k] = e[k].slice(0, 300);
     const title = e.title ?? e.message ?? e.sample;
     if (isStr(title)) f.title = title.slice(0, 300);
