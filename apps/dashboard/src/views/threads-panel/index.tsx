@@ -35,6 +35,8 @@ export default function View() {
            (kit-713), and the question, lesson and answered cards, each shown only once opened from its row */}
       <aside className="threads" id="threads" aria-label="Threads">
         <div className="threads-head"><div id="th-tabs"></div><span className="end"><Button type="button" kind="ghost" icon id="tl-pinbtn" pressed={false} label="Pin" title="Point at something to start a thread: for a phone, or for a long look around"><i className="icon-map-pin" aria-hidden="true"></i></Button><Button type="button" kind="ghost" icon data={{ 'tl-new': '' }} label="New thread" title="New thread"><i className="icon-plus" aria-hidden="true"></i></Button><Button type="button" kind="ghost" icon id="th-close" label="Close Threads"><i className="icon-x" aria-hidden="true"></i></Button></span></div>
+        {/* the panel's flash zone (flash@1, kit-738): live while the panel is the whole window (900px and below) */}
+        <div id="th-flashes" className="flashes"></div>
         <div className="threads-body" id="th-body" role="tabpanel"><div id="th-pane"></div><NoShell id="th-card-slot"></NoShell><div id="th-inbox" className="th-inbox" hidden>
           <div id="ask-inbox"></div>
           <ul id="tl-list" className="thread-list qt-feed" aria-label="The Inbox"></ul><p className="empty" id="qt-none" hidden>None</p>
