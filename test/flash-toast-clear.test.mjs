@@ -28,7 +28,8 @@ const AT = `(() => {
   // a control as the owner sees it: shown, and cut to the card and its scrolling turns
   const cut = (e) => { if (!e.checkVisibility({ visibilityProperty: true })) return null; const r = box(e); let [l, rt, tp, bt] = [r.left, r.right, r.top, r.bottom]; for (const a of [e.closest('.tl-turns'), card].filter(Boolean)) { const k = box(a); l = Math.max(l, k.left); rt = Math.min(rt, k.right); tp = Math.max(tp, k.top); bt = Math.min(bt, k.bottom); } return l < rt && tp < bt ? { left: l, right: rt, top: tp, bottom: bt } : null; };
   const over = !c ? [] : [...card.querySelectorAll('button, a[href], input, textarea, select, summary')].filter((e) => { const r = cut(e); return r && r.left < c.right && r.right > c.left && r.top < c.bottom && r.bottom > c.top; }).map((e) => e.id || Object.keys(e.dataset)[0] || e.className);
-  return { toast: !!chip, send: !!hit && send.contains(hit), hit: hit ? hit.id || hit.className || hit.tagName : null, over, bottom: c ? Math.round(innerHeight - c.bottom) : null };
+  // foot: Send lies across the toast's own band (24 to 54 px up), so a toast left there would cover it
+  return { foot: s.bottom > innerHeight - 54 && s.top < innerHeight - 24, toast: !!chip, send: !!hit && send.contains(hit), hit: hit ? hit.id || hit.className || hit.tagName : null, over, bottom: c ? Math.round(innerHeight - c.bottom) : null };
 })()`;
 
 test('T5: where a toast sits among controls: its own place, the lowest free place above, or its own place when none is free', () => {
@@ -143,6 +144,7 @@ test('a toast never covers a control (kit-1589)', { skip: canDrive ? false : 'ne
       await ${FRAMES};
       return ${AT};
     })()`);
+    assert.equal(at.foot, true, `setup: Send lies where the toast would sit: ${J(at)}`);
     assert.equal(at.toast, true, `the toast is up: ${J(at)}`);
     assert.equal(at.send, true, `a press at Send meets Send: ${J(at)}`);
     assert.deepEqual(at.over, [], `it is over none of the card's controls: ${J(at)}`);
@@ -204,6 +206,7 @@ test('a toast never covers a control (kit-1589)', { skip: canDrive ? false : 'ne
     await card();
     const at = await p.ev(settled);
     await p.ev('toastState().hover(false); true');
+    assert.equal(at.foot, true, `setup: Send lies where the toast would sit: ${J(at)}`);
     assert.equal(at.toast, true, `the toast is up: ${J(at)}`);
     assert.equal(at.send, true, `a press at Send meets Send: ${J(at)}`);
     assert.deepEqual(at.over, [], `it is over none of the card's controls: ${J(at)}`);
@@ -232,7 +235,8 @@ test('a toast never covers a control (kit-1589)', { skip: canDrive ? false : 'ne
     await closeCard();
     await card();
     await p.ev(`(() => { const f = document.getElementById('tl-c-text'); f.value = 'What is open?'; f.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
-    await press(SEND);
+    // sent with no scroll: the card hangs from the page, and a scroll would move Send from over the toast's own place
+    await p.ev(`(document.querySelector(${J(SEND)}).click(), true)`);
     await soon('TL.open && /^t-/.test(TL.open)', 'the thread started');
     const id = await p.ev('TL.open');
     dt(['thread', 'reply', id, 'Open now:\n' + Array.from({ length: 32 }, (_, i) => `- Merged into the main: sanctuarycomputer/devteam#${1000 + i}`).join('\n')]);
@@ -249,6 +253,7 @@ test('a toast never covers a control (kit-1589)', { skip: canDrive ? false : 'ne
     await p.ev("(toast('Thread resolved', { undo: { run: () => {} } }), toastState().hover(true), true)");
     const at = await p.ev(settled);
     await p.ev('toastState().hover(false); true');
+    assert.equal(at.foot, true, `setup: Send lies where the toast would sit: ${J(at)}`);
     assert.equal(at.toast, true, `the toast is up: ${J(at)}`);
     assert.equal(at.send, true, `a press at Send meets Send: ${J(at)}`);
     assert.deepEqual(at.over, [], `it is over none of the card's shown controls: ${J(at)}`);
