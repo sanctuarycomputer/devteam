@@ -118,7 +118,7 @@ test('each class is found by its rule, the report changes nothing, and --apply a
     // the report wrote nothing and touched nothing
     for (const [p, was] of before) assert.equal(fs.existsSync(p), was, `${p} as it was`);
     for (const p of F.spawned) assert.ok(alive(p), `pid ${p} still running`);
-    assert.ok(!fs.existsSync(path.join(home, '.devteam', `prune-${F.port}.json`)) && !fs.existsSync(path.join(home, '.devteam', `prune-${F.port}.log`)), 'no state, no log');
+    assert.ok(!fs.existsSync(path.join(home, '.devteam', `prune-${F.port}.json`)) && !fs.existsSync(path.join(home, '.devteam', `prune-${F.port}.log`)) && !fs.existsSync(path.join(home, '.devteam', `prune-sizes-${F.port}.json`)), 'no state, no log, no sizes');
     // the text report: one line a finding, then the totals
     const text = F.run(['machine', 'prune'], {}, base);
     assert.equal(text.status, 0, text.err);
