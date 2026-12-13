@@ -5,7 +5,6 @@
 // processes alone reads no transcript.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { write } from './lib/kit.mjs';
@@ -198,14 +197,15 @@ test('processes of one parent are one line; a long test is named by its file; th
     assert.deepEqual([z.length, z[0].pids.sort(), z[0].what.startsWith('3 ') && z[0].what.endsWith(`(pid ${reaper})`)], [1, zombies.sort(), true], JSON.stringify(z));
     assert.deepEqual(of(r, 'test-long').map((f) => [f.pid, /^test\/run\.mjs of test\/slow\.test\.mjs: running/.test(f.why)]), [[testRun, true]], JSON.stringify(of(r, 'test-long')));
 
-    // an agent whose transcript can't be read without waiting for ever (a pipe with no writer)
+    // an agent with a transcript: what a run read is in its token counts (pruneTokens)
     const work = path.join(base, 'work'); F.parented(work, claude);
-    const dir = path.join(home, '.claude', 'projects', key(fs.realpathSync(work))); fs.mkdirSync(dir, { recursive: true });
-    execFileSync('mkfifo', [path.join(dir, `${sid(1)}.jsonl`)]);
-    const env = Object.fromEntries(Object.entries(F.env({ DEVTEAM_PRUNE_SAMPLE_MS: '0' })).filter(([, v]) => v !== undefined));
-    const run = (cls, ms) => spawnSync(process.execPath, [path.join(old, 'docs/devteam/scripts/devteam.mjs'), 'machine', 'prune', '--quick', '--json', '--only', cls], { cwd: base, env, encoding: 'utf8', timeout: ms, killSignal: 'SIGKILL' });
-    assert.equal(run('kit-test-leak,tmux-leak,watchman-root', 120000).status, 0, 'no transcript read');
-    assert.notEqual(run('agent-unattended', 8000).status, 0, 'the pipe does stop a run that reads it');
+    const tf = path.join(home, '.claude', 'projects', key(fs.realpathSync(work)), `${sid(1)}.jsonl`);
+    transcript(tf, [{ user: 'go' }, { id: 'a', usage: { input_tokens: 5, output_tokens: 5 } }]);
+    const counted = () => { try { return Object.keys(JSON.parse(fs.readFileSync(path.join(home, '.devteam', `prune-tokens-${F.port}.json`), 'utf8')).files); } catch { return []; } };
+    F.prune(['--quick', '--only', 'kit-test-leak,tmux-leak,watchman-root'], { DEVTEAM_PRUNE_SAMPLE_MS: '0' });
+    assert.deepEqual(counted(), [], 'no transcript read');
+    F.prune(['--quick', '--only', 'agent-unattended'], { DEVTEAM_PRUNE_SAMPLE_MS: '0' });
+    assert.deepEqual(counted(), [tf], 'one that asks about agents reads it');
 
     // two more projects, one whose kit's status fails, one whose status is 3 MB
     const other = (n, body) => { const d = path.join(base, n); write(path.join(d, 'docs/devteam/scripts/devteam.mjs'), body); write(path.join(d, 'docs/devteam/project/settings.md'), 'x'); fs.mkdirSync(path.join(d, '.worktrees', 'x-1-t'), { recursive: true }); write(path.join(home, '.devteam', `repos-${F.port}`, `${n}.json`), JSON.stringify({ root: fs.realpathSync(d), at: new Date().toISOString() })); return fs.realpathSync(d); };
