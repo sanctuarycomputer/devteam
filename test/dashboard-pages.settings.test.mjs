@@ -89,7 +89,7 @@ test('settings page (part 1 of 3: Ready to move on a running fleet, Check now he
   await p.ev(`document.querySelector('${elsewhere}').focus()`);
   const ready = { ready: true, blockers: [], parity: { hash: 'beefcafe' } };
   await p.ev(`window.__holdCheck = false; window.__releaseCheck(${JSON.stringify(ready)}); true`);
-  await until(() => p.ev(`document.querySelector('${checkBtn}')?.disabled === false`), 'the second check done');
+  await until(() => p.ev(`!FLEET.busy && document.querySelector('${checkBtn}')?.disabled === false`), 'the second check done');
   assert.ok(await p.ev(`document.activeElement === document.querySelector('${elsewhere}')`), 'focus stays where the owner moved it');
   assert.equal(await badge(), 'ready to move', 'a good check: ready');
   assert.ok(await p.ev(`!!document.querySelector('${S} .ready-card .badge.good')`));

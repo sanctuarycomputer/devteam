@@ -325,7 +325,7 @@ test('the runs: --quick and --only keep the daily totals and clock; a laptop act
     // a second project on this machine: one's prune_off_box doesn't decide for the other
     const other = path.join(base, 'other');
     g(['clone', '-q', F.org, other], base);
-    for (const [k, v] of [['user.email', 't@t'], ['user.name', 't']]) g(['config', k, v], other);
+    for (const [k, v] of [['user.email', 't@t'], ['user.name', 't'], ['maintenance.auto', 'false'], ['gc.auto', '0']]) g(['config', k, v], other);
     write(path.join(home, '.devteam', `repos-${F.port}`, 'b.json'), JSON.stringify({ root: fs.realpathSync(other), at: new Date().toISOString() }));
     F.setting(old, 'prune_off_box', true);
     assert.match(duty(), /report only/);
