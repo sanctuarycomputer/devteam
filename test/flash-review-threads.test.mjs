@@ -382,7 +382,7 @@ test('flash review: the review pane and threads on a scratch dashboard', { skip:
     assert.ok(mine.some((l) => l.type === 'thread' && l.op === 'set' && l.by === 'owner' && l.status === 'open' && l.at > resolvedAt), `the log has the owner's reopen after it: ${J(mine.slice(-3))}`);
   });
 
-  await t.test("flash review A3: a thread whose first words weren't saved shows its refusal once (the press flash) with Open, the draft put back", async () => {
+  await t.test("flash review A3: a thread whose first words weren't saved shows its refusal (the press flash) with Open, the Send queued behind them beside it (kit-1614), the draft put back", async () => {
     await reset();
     await p.ev("thGo({ th: null, t: null }); true");
     await p.ev("document.querySelector('[data-tl-new]').click(); true");
@@ -396,8 +396,16 @@ test('flash review: the review pane and threads on a scratch dashboard', { skip:
     await p.ev('window.__let(); window.__rf.hold = null; true');
     await settled();
     const shown = await p.ev(`(${SHOWN}).filter((e) => e.key.startsWith('press:tl:'))`);
-    assert.equal(shown.length, 1, 'one flash');
-    assert.deepEqual({ tone: shown[0].tone, action: shown[0].action }, { tone: 'error', action: 'Open' });
+    // kit-1614: the first words' refusal keeps its own reason, and the Send queued behind them says why it wasn't sent, beside it
+    assert.equal(shown.length, 2, `two flashes: ${J(shown)}`);
+    assert.ok(shown.some((e) => e.text === 'Not saved: the log is busy'), `the first words' own reason: ${J(shown)}`);
+    assert.ok(shown.some((e) => /the thread wasn't started/.test(e.text)), `the queued Send's own message: ${J(shown)}`);
+    for (const e of shown) assert.deepEqual({ tone: e.tone, action: e.action }, { tone: 'error', action: 'Open' });
+    // raised in that order (the first Send's reason, then the queued Send's), and the reason never replaced: it keeps the first Send's key
+    const raised = await p.ev("flashState().list().filter((e) => e.key.startsWith('press:tl:')).sort((a, b) => a.seq - b.seq).map((e) => ({ key: e.key, text: e.text }))");
+    assert.equal(raised[0].text, 'Not saved: the log is busy', `the reason first: ${J(raised)}`);
+    assert.match(raised[1].text, /the thread wasn't started/, `then the queued Send's: ${J(raised)}`);
+    assert.match(raised[0].key, /^press:tl:pending-\d+$/, `the reason under the first Send's own key: ${J(raised)}`);
     assert.equal(await p.ev(`document.querySelectorAll('#flashes .flash, #th-flashes .flash').length`), 1, 'one bar');
     const box = await p.ev("document.getElementById('tl-c-text')?.value ?? ''");
     assert.match(box, /First words/, 'the first words put back');
