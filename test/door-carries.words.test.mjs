@@ -7,23 +7,25 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { firstId, RATE, SUP } from './lib/answer-words-fixture.mjs';
-import { doorFixture, PART, WORDS, YN } from './lib/door-fixture.mjs';
+import { doorFixture, OWN, PART, WORDS, YN } from './lib/door-fixture.mjs';
 
 const REFUSALS = ['We are not doing this.', "No, I don't want this at all.", 'Absolutely not, this is too risky for us.', 'This should not ship.', 'Under no circumstances should we do this.', 'I said no. Leave the sensors to me.', "Don't, under any circumstances, ship this.", 'Not yet, we will revisit this next quarter.', "Let's wait until next quarter before doing any of this.", "I'd rather we didn't do this at all.", 'Not yet. We can look at this again after the launch.',
   // round 4, R2-b: the forms without an apostrophe, the words that drop, and words that aren't English
-  'dont ship this to anyone', 'we wont build this for the team', 'Scrap the detector for the sensors', 'Forget the detector, it is a toy', 'Cancel this for the whole team', 'Drop the detector from the plan', 'Keep the sensors exactly how they are', 'keep the list as it is for now', 'sensors detector autonomy shiftclick'];
+  'dont ship this to anyone', 'we wont build this for the team', 'Scrap the detector for the sensors', 'Forget the detector, it is a toy', 'Cancel this for the whole team', 'Drop the detector from the plan', 'Keep the sensors exactly how they are', 'keep the list as it is for now', 'sensors detector autonomy shiftclick',
+  // round 5, A3: the markers that reject, veto, kill, shelve, abandon, pass or ice
+  'We reject this plan for the sensors', 'I veto this for the team', 'Kill the detector project entirely', 'Shelve the detector until spring', 'Abandon the detector and its plan', 'We pass on this for the sensors', 'Ice the detector for the team'];
 // distinct questions, one per door, so ask's re-ask check never takes one for another
-const QS = ['Are payroll exports signed with the new key from the first run?', 'Do archived projects lose their public share links?', 'Is the marketing site moved off the old CMS in one weekend?', 'Will trial accounts lose access to the API after fourteen days?', 'Does the mobile app stop supporting the oldest OS version?', 'Are inbound emails parsed by the new pipeline only?', 'Is the audit trail trimmed to two years of history?', 'Do team invites require a verified domain from now on?', 'Will the CSV importer reject files with unknown columns?', 'Does the reporting warehouse drop the legacy events table?', 'Is the referral program closed to new sign-ups?', 'Does the status page move to the new provider?', 'Are free-plan workspaces limited to three members?', 'Will the public roadmap be taken down?', 'Do support tickets close themselves after a week of silence?', 'Is the beta channel merged into the stable one?', 'Are old API tokens revoked at the next rotation?', 'Does the onboarding tour become mandatory for admins?', 'Are webhook retries capped at five attempts?', 'Does the billing page show taxes before checkout?', 'Is the legacy importer turned off for every customer?', 'Do guest users see the activity feed?', 'Are design files archived after ninety days?', 'Does the changelog move into the app?'];
+const QS = ['Are payroll exports signed with the new key from the first run?', 'Do archived projects lose their public share links?', 'Is the marketing site moved off the old CMS in one weekend?', 'Will trial accounts lose access to the API after fourteen days?', 'Does the mobile app stop supporting the oldest OS version?', 'Are inbound emails parsed by the new pipeline only?', 'Is the audit trail trimmed to two years of history?', 'Do team invites require a verified domain from now on?', 'Will the CSV importer reject files with unknown columns?', 'Does the reporting warehouse drop the legacy events table?', 'Is the referral program closed to new sign-ups?', 'Does the status page move to the new provider?', 'Are free-plan workspaces limited to three members?', 'Will the public roadmap be taken down?', 'Do support tickets close themselves after a week of silence?', 'Is the beta channel merged into the stable one?', 'Are old API tokens revoked at the next rotation?', 'Does the onboarding tour become mandatory for admins?', 'Are webhook retries capped at five attempts?', 'Does the billing page show taxes before checkout?', 'Is the legacy importer turned off for every customer?', 'Do guest users see the activity feed?', 'Are design files archived after ninety days?', 'Does the changelog move into the app?', 'Are printed invoices replaced by emailed ones?', 'Does the help center move to the new domain?', 'Are dormant projects archived after a year?', 'Is two-factor sign-in required for every member?', 'Does the forum close to anonymous posts?', 'Are trial extensions granted only by sales?', 'Does the export job run hourly instead of daily?', 'Is the dark theme made the default?', 'Are legacy dashboards removed next release?', 'Does the uploader reject files over one gigabyte?', 'Is the team plan priced per seat?', 'Are old invoices purged after seven years?'];
 
 test('words the kit can\'t read a way to build in are never carried; (d) asks once more, pasted as printed', () => {
   const { F, old, ticket, bind, plan, hand, refused, pasteD } = doorFixture('door-carries-words');
   const REC = 'Yes: only my marked sensors count';
   let n = 0;
-  // a ticket whose door the owner answered No with these words
-  const door = (said) => {
+  // a ticket whose door the owner answered with these words, beside their own way (or the pick given)
+  const door = (said, pick = OWN) => {
     const T = ticket(`api-${String(n + 1).padStart(2, '0')}-words`);
     const q = firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', T, '--question', QS[n++], '--choices', YN, '--recommendation', REC, ...RATE], SUP));
-    F.ok(old, ['answer', q, said, '--choice', 'No']);
+    F.ok(old, ['answer', q, said, '--choice', pick]);
     return { T, q };
   };
   const carry = ({ T, q }, quote) => { bind(T, { plan: [q, quote], review: [q, quote] }); return plan(T, q, '--carries', quote); };
@@ -46,6 +48,23 @@ test('words the kit can\'t read a way to build in are never carried; (d) asks on
     refused(carry(real, PART), /is part of the owner's words: quote all of them/, 'F-2: a part');
     const ok = carry(real, WORDS);
     assert.equal(ok.status, 0, `the real case, whole: ${ok.err}`);
+    // authority A3 (round 5): the real answer as given, beside "No": never carried; (d) asks once more,
+    // their words shown and their way recommended
+    const realNo = door(WORDS, 'No');
+    assert.doesNotMatch(plan(realNo.T, realNo.q).err, /\(a\) carry/, 'A3: no carry beside a No');
+    refused(carry(realNo, WORDS), /a choice that declines: a declining pick is never carried/, 'A3: the No pick is never carried');
+    const rnD = pasteD(plan(realNo.T, realNo.q), 'A3: (d) for No with words');
+    const rnQ = JSON.parse(F.ok(old, ['questions', '--id', rnD.id, '--json']))[0];
+    assert.equal(rnQ.recommendation, 'Go ahead as you said', 'A3: their way recommended');
+    assert.ok(rnQ.choices.find((c) => c.label === 'Go ahead as you said').detail.includes(WORDS), 'A3: their words whole');
+    // works M1: words that only ask something back: neither (a) nor (d); answered in the thread first
+    for (const said of ['Have we released the detector to staging yet?', 'We talked about this last week, why are you asking?']) {
+      const d = door(said);
+      const r = plan(d.T, d.q);
+      refused(r, /the owner asked you something \(".*"\): answer them in the thread, then ask with --new-because/, `M1: "${said}"`);
+      assert.doesNotMatch(r.err, /\(a\) carry|\(d\)/, `M1: "${said}": neither (a) nor (d)`);
+      refused(carry(d, said), /the kit can't read a way to build in it/, `M1: "${said}": never carried`);
+    }
     // M2: a line break ends a sentence, before the words are read flat
     const nl = door('No\nDetect the sensors yourself from the deploy config');
     const nlOk = carry(nl, 'No Detect the sensors yourself from the deploy config');
@@ -79,7 +98,7 @@ test('words the kit can\'t read a way to build in are never carried; (d) asks on
       assert.ok(d.argv.includes('--choices') && JSON.parse(d.argv[d.argv.indexOf('--choices') + 1]).filter((x) => x.label !== c.rec).every((x) => x.approves === false), `real case ${i + 1}: each other choice marked false`);
     }
     // works M2: a label with an apostrophe pastes as printed
-    const AP = ticket('api-30-words');
+    const AP = ticket('api-90-words');
     const qAP = hand('supervisor', { type: 'question', kind: 'one-way-door', ticket: AP, question: 'Which endpoint do partner callbacks use from now on?', recommendation: 'Build a new endpoint', choices: [{ label: 'Build a new endpoint' }, { label: "Reuse today's endpoint" }] }, 20000);
     hand('owner', { type: 'question', op: 'set', id: qAP, answer: "Reuse today's endpoint", choice: "Reuse today's endpoint" }, 10000);
     const ap = pasteD(plan(AP, qAP), 'an apostrophe in the label');

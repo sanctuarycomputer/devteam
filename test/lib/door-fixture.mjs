@@ -7,8 +7,12 @@ import path from 'node:path';
 import { firstId, RATE, SUP } from './answer-words-fixture.mjs';
 import { line, monoFixture, write } from './kit.mjs';
 
-export const YN = JSON.stringify([{ label: 'Yes: only my marked sensors count' }, { label: 'No' }]);
-// the owner's real answer to q-20261206-205506955 (devteam-dev), beside their pick of "No"
+// the door's choices: the recommendation, a way of the owner's own that the question doesn't mark
+// "approves" (OWN), and a plain No
+export const OWN = 'Detect them yourself';
+export const YN = JSON.stringify([{ label: 'Yes: only my marked sensors count' }, { label: OWN, approves: false }, { label: 'No' }]);
+// the owner's real answer to q-20261206-205506955 (devteam-dev). They picked "No" beside it, which is
+// never carried (authority A3, round 5): the fixture's owner picks OWN beside the same words
 export const WORDS = "You should aim to detect this, and I'll tweak if necessary via a shift click of thread. Your goal is to be as intelligence and magically autonomous as possible from the jump";
 // what the supervisor quotes: all of WORDS (never a part)
 export const QUOTE = WORDS;
@@ -36,7 +40,8 @@ export function doorFixture(name) {
     return id;
   };
   const ask = (id) => firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', id, '--question', ASKS[n++], '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP));
-  const no = (q) => F.ok(old, ['answer', q, WORDS, '--choice', 'No']);
+  // the owner answers another way: their own way, with their words beside it
+  const no = (q) => F.ok(old, ['answer', q, WORDS, '--choice', OWN]);
   // the plan (and its approving plan review) as committed on the ticket branch: a carries line each, or none
   const bind = (id, { tldr = 'detect the production sensors and let the owner tweak them', plan: pq, review: rq, goal, pick, notIn, planLines = [], reviewLines = [], file = 'plan-1.md', verdict = 'APPROVE' } = {}) => {
     const w = path.join(old, '.worktrees', id);

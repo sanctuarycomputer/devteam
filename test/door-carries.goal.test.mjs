@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { firstId, RATE, SUP } from './lib/answer-words-fixture.mjs';
-import { doorFixture, QUOTE, WORDS, YN } from './lib/door-fixture.mjs';
+import { doorFixture, OWN, QUOTE, WORDS, YN } from './lib/door-fixture.mjs';
 
 test('a goal\'s door answer carries out every ticket of that goal that lists it, each on its own plan and review, and no other door or goal', () => {
   const { F, old, ticket, bind, touch, plan, hand, refused } = doorFixture('door-carries-goal');
@@ -11,7 +11,7 @@ test('a goal\'s door answer carries out every ticket of that goal that lists it,
     const GOAL = 'g-20261201-120000000-owner';
     F.ok(old, ['feature', 'add', 'gdoor', '--json', JSON.stringify({ title: 'Doors', goals: [GOAL], stories: [{ id: 'GDOOR-S1', text: 'it works', release: 'v1.0.0' }] })], SUP);
     const GQ = hand('supervisor', { type: 'question', kind: 'one-way-door', goal: GOAL, question: 'Must every production sensor be hand-marked by the owner before it pages?', recommendation: 'Yes: only my marked sensors count', choices: JSON.parse(YN) }, 60000);
-    hand('owner', { type: 'question', op: 'set', id: GQ, answer: `No — ${WORDS}`, choice: 'No' }, 30000);
+    hand('owner', { type: 'question', op: 'set', id: GQ, answer: `${OWN} — ${WORDS}`, choice: OWN }, 30000);
     const ND = `${GQ} (the goal's door): the supervisor marks the sensors`;
     const bare = (id) => F.run(old, ['act', '--class', 'approve-plan', '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], SUP);
     // each ticket that lists the goal's door carries out the same answer, on its own plan and review
@@ -53,7 +53,7 @@ test('a goal\'s door answer carries out every ticket of that goal that lists it,
     bind(O, { plan: [GQ, QUOTE], review: [GQ, QUOTE], goal: GQ });
     refused(plan(O, GQ, '--carries', QUOTE), /an answer for another goal never covers this plan/, 'a ticket of another goal');
     const TQ = hand('supervisor', { type: 'question', kind: 'one-way-door', ticket: N, question: 'Does the pager rota move into the sensor settings file?', recommendation: 'Yes: only my marked sensors count', choices: JSON.parse(YN) }, 45000);
-    hand('owner', { type: 'question', op: 'set', id: TQ, answer: `No — ${WORDS}`, choice: 'No' }, 15000);
+    hand('owner', { type: 'question', op: 'set', id: TQ, answer: `${OWN} — ${WORDS}`, choice: OWN }, 15000);
     const N2 = ticket('gdoor-05-e', 'gdoor', [`${TQ}: the pager rota`]);
     bind(N2, { plan: [TQ, QUOTE], review: [TQ, QUOTE], goal: TQ });
     refused(plan(N2, TQ, '--carries', QUOTE), new RegExp(`${TQ} was asked for ${N}, not ${N2}`), 'one ticket\'s answer, for another of the same goal');
@@ -130,7 +130,7 @@ test('a goal\'s door answer carries out every ticket of that goal that lists it,
     // holding its carry while open, and once answered the one that counts there (T6b)
     const T6 = ticket('gdoor-14-n', 'gdoor', ['the sensor marks for this page']);
     const Q6 = firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', T6, '--question', 'Does this page show only the sensors you marked by hand?', '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP));
-    F.ok(old, ['answer', Q6, WORDS, '--choice', 'No']);
+    F.ok(old, ['answer', Q6, WORDS, '--choice', OWN]);
     const G6 = firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--goal', GOAL, '--question', 'May every page of the goal show detected sensors, with your shift-click to correct them?', '--context', `This widens ${Q6} to the goal.`, '--new-because', 'the other pages need the same answer', '--choices', JSON.stringify([{ label: 'Yes' }, { label: 'No' }]), '--recommendation', 'Yes', ...RATE], SUP));
     bind(T6, { plan: [Q6, QUOTE], review: [Q6, QUOTE] });
     refused(plan(T6, Q6, '--carries', QUOTE), new RegExp(`the same door was asked again after ${Q6}: ${G6} is still open`), 'T6: the goal\'s re-ask, open');
@@ -140,8 +140,11 @@ test('a goal\'s door answer carries out every ticket of that goal that lists it,
     bind(T6, { goal: G6, notIn: [GQ, 'the page marks no sensor'] });
     const t6 = plan(T6, G6);
     assert.equal(t6.status, 0, `T6b: the goal's newer answer cited: ${t6.err}`);
-    const fresh = askDoor(T5, 'Does the invoice archive keep scans for ten years?', '--context', `Unlike ${GQ2}, this one keeps them.`);
-    assert.equal(fresh.status, 0, `F1: another door, naming an agreed answer, is a new door: ${fresh.err}`);
+    // works I1 (round 5): a door naming one whose newest answer agreed is refused, pointing at that answer;
+    // another door it led to says so with --follows
+    refused(askDoor(T5, 'Does the invoice archive keep scans for ten years?', '--context', `Unlike ${GQ2}, this one keeps them.`), new RegExp(`names a door the owner already decided: ${GQ2} .*The owner already decided this: act --class approve-plan --refs ${T5} --approved ${GQ2}, with "- Goal-level door: ${GQ2} covers this plan" in the plan review`), 'I1: an agreed door is cited, never pointed at');
+    const fresh = askDoor(T5, 'Does the invoice archive keep scans for ten years?', '--context', `Unlike ${GQ2}, this one keeps them.`, '--follows', GQ2);
+    assert.equal(fresh.status, 0, `F1: another door it led to, with --follows: ${fresh.err}`);
     const lc = F.run(old, ['log-check']);
     assert.doesNotMatch(`${lc.out}\n${lc.err}`, /carries|not_in_plan/, 'every act here passes log-check');
   } finally { F.done(); }
