@@ -138,8 +138,14 @@ export function viewOnly(level?: string | null): void {
 export function bootShell(): void {
   if (booted) return;
   booted = true;
-  // the page's flash zone under its page bar, and its toasts (flash@1, test/contracts/flash.md)
+  // the page's flash zone under its page bar, and its toasts (flash@2, test/contracts/flash.md; kit-1651)
   bindFlash(document.getElementById('flashes'), { align: document.querySelector('.pagebar') });
+  // the zones under an open peek's head, and under the Threads head while the panel is the whole window (900px and
+  // below; above it the panel is beside the page and its messages show in the page zone): flash@1, kit-738
+  bindFlash($('peek-flashes'), { align: document.querySelector('#drawer .drawer-head'), at: 'peek', live: () => document.body.classList.contains('peek-open') });
+  // the viewer tab's zone (at: 'viewer', kit-739): live there only; on the dashboard the viewer's messages show in the page zone
+  bindFlash($('av-flashes'), { at: 'viewer', live: () => document.documentElement.classList.contains('viewer') });
+  bindFlash($('th-flashes'), { align: document.querySelector('#threads .threads-head'), at: 'threads', live: () => document.body.classList.contains('threads-open') && window.matchMedia('(max-width: 900px)').matches });
   bindToasts(document.getElementById('toasts'));
   // kit-1450 (final-1 F1): flash@1's five names on window only now, once the zone is bound, as index.html's one script
   // has them: never a flash() a test can call before a zone draws it. The tests call them in the page (APPS.md, the
