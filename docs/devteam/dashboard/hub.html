@@ -3443,8 +3443,8 @@ function boxHealthPlan(state, now) {
   const gap = state.route === false ? BH_GONE_MS : BH_ASK_MS;
   if (state.askedAt && now - state.askedAt < gap - 1000) return null;
   const held = state.answer?.samples;
-  if (state.whole || !Array.isArray(held) || !held.length) return 'box-health.json';
-  return `box-health.json?after=${encodeURIComponent(held[held.length - 1].at)}`;
+  if (state.whole || !Array.isArray(held) || !held.length) return `box-health.json${state.plain ? '' : '?reclaim=1'}`;
+  return `box-health.json?${state.plain ? '' : 'reclaim=1&'}after=${encodeURIComponent(held[held.length - 1].at)}`;
 }
 // the state after an answer: a whole answer replaces what is held; an after= one replaces all but its
 // samples and claude.points, which join the held ones (samples kept to the answer's window, points to six
@@ -3465,6 +3465,8 @@ function boxHealthAnswer(state, url, status, body, now) {
   }
   if (status === 404) return { ...next, answer: null, failed: false, whole: false, route: false };
   if (status === 400 && after) return { ...next, whole: true, askedAt: 0 };
+  // a gateway older than reclaim=1 (box.reclaim) refuses it: asked without it from here on
+  if (status === 400 && !next.plain) return { ...next, plain: true, whole: true, askedAt: 0 };
   return { ...next, failed: true };
 }
 // a tile's line: each sample's share of its limit across the hour before the answer's at
@@ -3639,6 +3641,10 @@ function boxHealthView(a, failed) {
     k: 'disk', name: 'Disk', value: d0 && bhFin(d0.free) ? bhGb(d0.free) : '—', unit: d0 && bhFin(d0.total) ? `GB free of ${bhGb(d0.total)}` : 'GB free',
     sub: d0 ? bhTrend(d0) : '', amber: '',
   };
+  // what the machine's last prune could free (box.reclaim, machine prune), beside the disk figure
+  const rc = memoryMap(a.box) && memoryMap(a.box.reclaim) && bhFin(a.box.reclaim.bytes) && bhFin(a.box.reclaim.processes) ? a.box.reclaim : null;
+  const reclaimWords = rc ? `reclaimable: ${bhGb(rc.bytes)} GB, ${rc.processes} ${rc.processes === 1 ? 'process' : 'processes'}` : '';
+  if (reclaimWords) diskTile.sub = [diskTile.sub, reclaimWords].filter(Boolean).join(' · ');
   diskTile.spark = d0 && bhFin(d0.total) && d0.total > 0 ? bhSpark(a, (s) => (bhFin(s.disk) ? (d0.total - s.disk) / d0.total : null)) : '';
   const diskPanel = {
     tables: disks.map((d, i) => ({
@@ -3647,6 +3653,7 @@ function boxHealthView(a, failed) {
         row('Free', bhFin(d.free) ? (bhFin(d.total) ? `${bhGb(d.free)} of ${bhGb(d.total)} GB` : `${bhGb(d.free)} GB`) : null),
         row('Inodes free', bhFin(d.inodes_free) && bhFin(d.inodes) ? `${bhOne(d.inodes_free / 1e6)} of ${bhOne(d.inodes / 1e6)} million` : null),
         row('Over the last hour', bhTrend(d)),
+        ...(i === 0 && reclaimWords ? [row('Reclaimable (machine prune)', `${bhGb(rc.bytes)} GB, ${rc.processes} ${rc.processes === 1 ? 'process' : 'processes'}`)] : []),
       ),
     })),
   };
