@@ -3131,6 +3131,9 @@ http.createServer((req, res) => {
     commit('no reviews');
     assert.match(ap().err, /lists one-way doors/, 'an open ticket-level door is not an answer');
     must(['answer', Dt, 'no']);
+    // the goal's own door on fingerprints (Dopen) is the same door, still open: it holds the ticket's answer too
+    assert.match(ap().err, /lists one-way doors/, 'an open door of the same family holds the agreed path');
+    must(['withdraw', Dopen, '--reason', 'the test withdraws it: the ticket asked it for itself'], sup);
     must(['act', '--class', 'approve-plan', '--refs', 'bill-02-vault', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], sup);
     // a defaulted answer never counts: a one-way door never has a default, so it can't be defaulted
     assert.match(dt(['ask', '--kind', 'one-way-door', '--goal', G, '--question', 'x?', '--default', 'yes'], sup).err, /a one-way door has no --default/);
@@ -3270,9 +3273,9 @@ http.createServer((req, res) => {
     // the owner's latest word on a door counts: asked again, the old pick approves nothing while the
     // re-ask is open, and nothing once it is answered, even with the recommendation (cite that instead)
     const Dr = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, question: 'Retire the old gate now?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Keep it 30 days', approves: true }, { label: 'no' }] });
-    assert.match(ap('--approved', Dx).err, new RegExp(`${Dx} was answered "Keep it 30 days" \\(whole: questions --id ${Dx} --json\\), not its recommendation`), 'an open re-ask suspends the pick');
+    assert.match(ap('--approved', Dx).err, new RegExp(`the same door was asked again after ${Dx}: ${Dr} is still open`), 'an open re-ask suspends the pick');
     must(['answer', Dr, '--choice', 'yes']);
-    assert.match(ap('--approved', Dx).err, new RegExp(`${Dx} was answered "Keep it 30 days" \\(whole: questions --id ${Dx} --json\\), not its recommendation`), 'a later answer, even yes, replaces the pick');
+    assert.match(ap('--approved', Dx).err, new RegExp(`the same door was asked again after ${Dx}: ${Dr}, which the owner answered "yes" .*cite ${Dr}, never ${Dx}`), 'a later answer, even yes, replaces the pick');
     // a pick with a note beside it is the owner's words, not a pick
     const Dn2 = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, question: 'Retire the gate audit export?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Keep it 30 days', approves: true }, { label: 'no' }] });
     must(['answer', Dn2, 'but only if finance agrees', '--choice', 'Keep it 30 days']);
