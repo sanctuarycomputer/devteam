@@ -11295,7 +11295,8 @@ const GOAL_REFUSAL = 'the server didn\'t take this approval as sent, and nothing
 // (press:<key>, shared by every copy of a card), at the surface its control is on (its e-<errId> anchor in
 // a peek, in Threads, or on the page), with Open: the caller's open, else the anchor's control scrolled to
 // and focused. That control's next success clears it, and every success toasts saved ("Saved"; false: none).
-function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError, plain, saved = 'Saved', open }) {
+// flashKey: the flash's own key, when one press key covers presses whose refusals must each stay shown (kit-1614).
+function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError, plain, saved = 'Saved', open, flashKey = `press:${key}` }) {
   SAVING++;
   const ov = overlay ? { ...overlay, confirmedAt: 0 } : null;
   if (ov) OVERLAYS.set(key, ov);
@@ -11335,14 +11336,14 @@ function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError
           c.scrollIntoView({ block: 'center' });
           c.focus({ preventScroll: true });
         };
-        unflash(`press:${key}`);
-        flash({ key: `press:${key}`, tone: 'error', clears: 'sticky', text: `Not saved: ${error}`, at, action: { label: 'Open', run: open || goTo } });
+        unflash(flashKey);
+        flash({ key: flashKey, tone: 'error', clears: 'sticky', text: `Not saved: ${error}`, at, action: { label: 'Open', run: open || goTo } });
       }
       return false;
     }
     if (ov) ov.confirmedAt = Date.now();
     try { onOk?.(out); } catch (e) { console.error(e); }
-    unflash(`press:${key}`);
+    unflash(flashKey);
     if (saved !== false) toast(saved || 'Saved');
     load({ force: true });
     return true;
@@ -14998,6 +14999,18 @@ function tlSend() {
   const within = (n, lo, hi) => Math.min(hi, Math.max(lo, Math.round(n)));
   const frame = f ? { frame: { w: within(f.clientWidth, 320, 3840), h: within(f.clientHeight, 240, 2160), hash: TS.hash ?? '' } } : {};
   let taken = null;
+  // kit-1614 E2: a Send on its way past 5 s says how long, in the note under the composer, while the card is its
+  // thread's and it is the oldest of that thread's Sends still on their way; gone once the server answers
+  const SLOW = 'Still sending: ';
+  const tick = () => {
+    const el = tlEl('e-tl'), card = tlEl('tl-card');
+    if (!el || !card || card.hidden || (card.dataset.key !== p.thread && card.dataset.key !== p.real)) return;
+    if (TL.pend.find((x) => !x.confirmed && x.turn && tPendId(x) === tPendId(p)) !== p) return;
+    const s = Math.floor((Date.now() - p.since) / 1000);
+    if (s < 5 || (el.textContent && !el.textContent.startsWith(SLOW))) return;
+    el.textContent = `${SLOW}${s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`} so far. The server hasn't answered yet.`;
+  };
+  const untick = () => { if (!p.tick) return; clearInterval(p.tick); p.tick = 0; const el = tlEl('e-tl'); if (el?.textContent.startsWith(SLOW)) el.textContent = ''; };
   press(`tl:${p.thread}`, {
     build: () => {
       const id = p.real ?? p.firstOf?.real ?? null;
@@ -15010,6 +15023,8 @@ function tlSend() {
       TL.pend.push(p);
       if (files.length) taken = takeAttach(`tl:${key}`);
       err.textContent = '';
+      p.since = Date.now();
+      if (typeof setInterval === 'function') p.tick = setInterval(tick, 1000);
       lsDel(tlDraftKey(key));
       ta.value = '';
       tlBytes();
@@ -15029,6 +15044,7 @@ function tlSend() {
       tlDraw();
     },
     undo: () => {
+      untick();
       // a refused send gives the chip back with the words (final K F3): a new thread's state back under new
       if (!t) tlChipMove(p.thread, 'new');
       tlChipBack(t ? t.id : 'new');
@@ -15053,6 +15069,7 @@ function tlSend() {
     },
     // the first line of a thread command's output is the id; the second says whether a pane took it
     onOk: (out) => {
+      untick();
       p.confirmed = true;
       taken = null;
       // a new thread's earlier refused try was keyed by its own pending id: its words went through now
@@ -15083,6 +15100,9 @@ function tlSend() {
       if (/this Send id was already used/.test(String(error))) TL.retry = null;
     },
     errId: 'tl',
+    // kit-1614 E1: a Send queued behind a new thread's first Send flashes under a key of its own, so its refusal never
+    // replaces the first's reason (press:tl:pending-* still clears both once the thread starts)
+    ...(p.firstOf ? { flashKey: `press:tl:${p.thread}:then` } : {}),
     // Open: the words, put back in the composer
     open: () => { const c = tlEl('tl-c-text'); if (c) { c.scrollIntoView({ block: 'center' }); c.focus({ preventScroll: true }); } },
     // its card says "Sent." itself
