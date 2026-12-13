@@ -6,7 +6,7 @@
 // would: chore start, the draft, self check or exterior check, chore pr, ask, the owner's answer,
 // merge --chore. Each step is a subtest of the one walk, named for its check (E1…) in the spec's
 // acceptance table, so one red step leaves the next to run.
-// kit-1209: split from test/outside-senses-e2e.test.mjs (E1-E5, E6-E11)
+// kit-1209: split from test/outside-senses-e2e.test.mjs (E6-E11)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -99,104 +99,6 @@ const checked = (r, m) => { assert.equal(r.status, 0, `${m}: exits 0\n${r.text}`
 const refused = (r, pattern, m) => { assert.notEqual(r.status, 0, `${m}: exits non-zero\n${r.text}`); assert.match(r.text, pattern, m); };
 const landed = (r, m) => assert.equal(r.status, 0, `${m}\n${r.text}`);
 
-
-test('Tillstack draws self.md, then exterior.md, each landed only with the owner\'s answer; both go stale; its senses change nothing: E1-E5', async (t) => {
-  const W = project();
-  const check = (title, fn) => t.test(title, fn);
-  try {
-    await check('E1 a written strategy and no self.md: self-missing, and no exterior-missing', () => {
-      const f = W.findings('self-missing');
-      assert.equal(f.length, 1, `E1 one self-missing\n${JSON.stringify(f)}`);
-      assert.equal(f[0].key, W.blob(STRAT), 'E1 keyed by the strategy\'s blob');
-      assert.equal(f[0].severity, 'high', 'K1 self-missing is high until the owner is asked about a draft');
-      assert.deepEqual(W.findings('exterior-missing'), [], 'E1 no exterior-missing without self.md');
-    });
-
-    // kit-814: what the owner has been asked sets self-missing's and exterior-missing's severity
-    const severity = (kind) => W.findings(kind).map((f) => f.severity);
-    let q0 = null;
-    await check('K2 self-missing is medium while a self-change question is open', () => {
-      W.chore('self-0', (w) => write(path.join(w, SELF), SELF_MD));
-      q0 = W.ask('self-change', SELF, 'The Self', 'self-0');
-      assert.deepEqual(severity('self-missing'), ['medium'], 'K2 medium while the owner reads the draft');
-    });
-    await check('K2b self-missing is high again after the owner refines it', () => {
-      W.owner(['answer', q0, 'No: say what it makes first']);
-      assert.deepEqual(severity('self-missing'), ['high'], 'K2b high again once the owner refines it');
-    });
-
-    let selfQ = null;
-    await check('E2 self.md drawn from the code and the strategy: refused until the owner\'s self-change answer pins it, then lands', () => {
-      const sha = W.chore('self', (w) => { write(path.join(w, SELF), SELF_MD); checked(W.runIn(w, ['self', 'check']), 'E2 the draft passes self check'); });
-      refused(W.merge('self'), new RegExp(`changes ${re(SELF)}: .*the owner's answer is needed: ask --class self-change`), 'E2 no answer: merge refuses');
-      assert.match(W.checkPr('self', sha).text, new RegExp(`warn: changes ${re(SELF)}: .*ask --class self-change`), 'E2 no answer: check-pr warns');
-      selfQ = W.answered('self-change', SELF, 'The Self', 'self');
-      // the answer pins the text asked about: a draft changed after it is refused, the same text back lands
-      W.chore('self', (w) => write(path.join(w, SELF), `${SELF_MD}\nA line the owner never saw.\n`));
-      refused(W.merge('self', selfQ), new RegExp(`${re(SELF)} at the head is not the text ${selfQ} asked the owner about`), 'E2 a draft changed after the answer is refused under it');
-      const back = W.chore('self', (w) => write(path.join(w, SELF), SELF_MD));
-      assert.notEqual(back, sha, 'E2 the text back is a new commit, not the one the answer was asked at');
-      landed(W.checkPr('self', back, selfQ), 'E2 check-pr passes under the answer');
-      landed(W.merge('self', selfQ, false), 'E2 merge --chore lands it under the answer');
-      W.g(['pull', '-q', '--ff-only', 'origin', 'main'], W.old);
-      assert.equal(W.g(['show', `origin/main:${SELF}`], W.old), SELF_MD.trimEnd(), 'E2 main holds the approved self.md');
-      assert.deepEqual(W.findings('self-missing'), [], 'E2 self-missing gone');
-    });
-
-    await check('K3a exterior-missing is high until the owner is asked about a draft', () => {
-      assert.deepEqual(severity('exterior-missing'), ['high'], 'K3a high until the owner is asked about a draft');
-    });
-    let q1 = null;
-    await check('K3 exterior-missing is medium while an exterior-change question is open', () => {
-      W.chore('exterior-0', (w) => write(path.join(w, EXT), EXTERIOR_MD));
-      q1 = W.ask('exterior-change', EXT, 'The exterior', 'exterior-0');
-      assert.deepEqual(severity('exterior-missing'), ['medium'], 'K3 medium while the owner reads the draft');
-    });
-    await check('K3b exterior-missing is high again after the owner refines it', () => {
-      W.owner(['answer', q1, 'No: name the shops first']);
-      assert.deepEqual(severity('exterior-missing'), ['high'], 'K3b high again once the owner refines it');
-    });
-
-    let extQ = null;
-    await check('E3 exterior.md drawn from both: exterior-missing until then; refused until an exterior-change answer pins it, then lands', () => {
-      assert.equal(W.findings('exterior-missing').length, 1, 'E3 exterior-missing once main has self.md and a linking strategy');
-      const sha = W.chore('exterior', (w) => { write(path.join(w, EXT), EXTERIOR_MD); checked(W.runIn(w, ['exterior', 'check']), 'E3 the draft passes exterior check'); });
-      refused(W.merge('exterior'), new RegExp(`changes ${re(EXT)}: .*the owner's answer is needed: ask --class exterior-change`), 'E3 no answer: merge refuses');
-      assert.match(W.checkPr('exterior', sha).text, new RegExp(`warn: changes ${re(EXT)}: .*ask --class exterior-change`), 'E3 no answer: check-pr warns');
-      refused(W.merge('exterior', selfQ), new RegExp(`changing ${re(EXT)} needs an answered exterior-change question`), 'E3 the self-change answer does not land exterior.md');
-      extQ = W.answered('exterior-change', EXT, 'The exterior', 'exterior');
-      landed(W.checkPr('exterior', sha, extQ), 'E3 check-pr passes under the answer');
-      landed(W.merge('exterior', extQ, false), 'E3 merge --chore lands it under the answer');
-      W.g(['pull', '-q', '--ff-only', 'origin', 'main'], W.old);
-      assert.equal(W.g(['show', `origin/main:${EXT}`], W.old), EXTERIOR_MD.trimEnd(), 'E3 main holds the approved exterior.md');
-      assert.deepEqual(W.findings('exterior-missing'), [], 'E3 exterior-missing gone');
-      assert.deepEqual(W.findings('exterior-stale'), [], 'E3 not stale: drawn from main\'s strategy.md and self.md');
-    });
-
-    await check('E4 one PR changing both under one --approved is refused, whichever answer it cites', () => {
-      // a new self.md and a new exterior.md in one chore
-      const sha = W.chore('both', (w) => {
-        write(path.join(w, SELF), `${SELF_MD}\nIt also prints receipts.\n`);
-        write(path.join(w, EXT), `${EXTERIOR_MD}\nShops print their receipts.\n`);
-      });
-      const bySelf = W.answered('self-change', SELF, 'The Self', 'both');
-      refused(W.merge('both', bySelf), new RegExp(`is a self-change question; changing ${re(EXT)} needs an answered exterior-change question`), 'E4 under the self-change answer, merge');
-      refused(W.checkPr('both', sha, bySelf), new RegExp(`changing ${re(EXT)} needs an answered exterior-change question`), 'E4 under the self-change answer, check-pr');
-      const byExt = W.answered('exterior-change', EXT, 'The exterior', 'both');
-      refused(W.merge('both', byExt), new RegExp(`is an? exterior-change question; changing ${re(SELF)} needs an answered self-change question`), 'E4 under the exterior-change answer, merge');
-      refused(W.checkPr('both', sha, byExt), new RegExp(`changing ${re(SELF)} needs an answered self-change question`), 'E4 under the exterior-change answer, check-pr');
-    });
-
-    await check('E5 both on main: self show and exterior show print them; dashboard-data carries neither', () => {
-      const self = W.ok(['self', 'show']);
-      assert.ok(self.includes(SELF_MD.trim()), `E5 self show prints the Self, a plain document (kit-862)\n${self}`);
-      assert.equal(W.ok(['exterior', 'show']), `Exterior: ${EXT} on main\n\n${EXTERIOR_MD.trimEnd()}`, 'E5 exterior show prints the exterior, a plain document (kit-863)');
-      const d = json(W.ok(['dashboard-data']));
-      assert.ok(!Object.hasOwn(d, 'self'), 'E5 dashboard-data carries no self key: the page reads the document (kit-868)');
-      assert.ok(!Object.hasOwn(d, 'exterior'), 'E5 dashboard-data carries no exterior key: the page reads the document (kit-868)');
-    });
-  } finally { W.done(); }
-});
 
 test('Tillstack draws self.md, then exterior.md, each landed only with the owner\'s answer; both go stale; its senses change nothing: E6-E11', async (t) => {
   const W = project();

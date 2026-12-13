@@ -1,4 +1,4 @@
-// kit-1209: test/thread-bar.test.mjs's world and shared code, for its files (test/thread-bar.test.mjs, test/thread-bar.edges.test.mjs, test/thread-bar.measure.test.mjs).
+// kit-1209: test/thread-bar.test.mjs's world and shared code, for its files (test/thread-bar.test.mjs, test/thread-bar.edges.test.mjs, test/thread-bar.measure.test.mjs, test/thread-bar.meta.test.mjs).
 // Moved from that file byte for byte but for the edits tools/build-layout.json lists: the module code a block or two files name (exported), the setup its parts share (one function per block), and each setup let a block assigns and a part reads, hoisted.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
