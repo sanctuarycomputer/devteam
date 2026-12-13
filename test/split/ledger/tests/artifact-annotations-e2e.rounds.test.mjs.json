@@ -1,7 +1,7 @@
 {
   "file": "test/artifact-annotations-e2e.rounds.test.mjs",
-  "ticket": "kit-1469-apps-port-note-rounds",
-  "sha256": "e81ecb19bbf2900282204b7700ae0a6758aadf778c56e2fa2f133331de7c19b4",
-  "source_sha256": "359291eb6a4d5d5730e0241709223b30ba8839ce7137cb195cbf001480065e30",
-  "note": "kit-1469-apps-port-note-rounds: before step 9 (a)'s and 9 (c)'s Library title reads, a wait for the app's Library to list the draft (probe-9a: the app reads the drafts after its first draw)."
+  "ticket": "kit-1209-held-files-split",
+  "sha256": "14dd3c7a83ebb78fe2c8d7f69264819095c6a7313b87621b74f1c3fc329cb43d",
+  "source_sha256": "13539de66c9ad6e703b9190c5c20d282bc7b8f90bdbcb7342b3879c15cdffc89",
+  "note": "kit-1209-held-files-split: the file split into top-level parts; the copy is the split source with the apps edits re-applied. It carries kit-1469-apps-port-note-rounds's edits: kit-1469-apps-port-note-rounds: before step 9 (a)'s and 9 (c)'s Library title reads, a wait for the app's Library to list the draft (probe-9a: the app reads the drafts after its first draw)."
 }
