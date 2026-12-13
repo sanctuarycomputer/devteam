@@ -9,8 +9,11 @@ import { line, monoFixture, write } from './kit.mjs';
 
 export const YN = JSON.stringify([{ label: 'Yes: only my marked sensors count' }, { label: 'No' }]);
 export const WORDS = "Don't make it so only my marked sensors count. You should aim to detect this, and I'll tweak if necessary via a shift click; be as intelligent and autonomous as possible";
-// a whole sentence of WORDS (a quote is all of them, or whole sentences)
-export const QUOTE = "You should aim to detect this, and I'll tweak if necessary via a shift click";
+// what the supervisor quotes: all of WORDS (a part may leave out no sentence that declines or limits the
+// rest, and WORDS opens with "Don't make it so…")
+export const QUOTE = WORDS;
+// a whole sentence of WORDS, which leaves out its "Don't…" sentence: never carried alone
+export const PART = "You should aim to detect this, and I'll tweak if necessary via a shift click";
 // distinct words for each door, so ask's re-ask check never takes one for another
 export const ASKS = ['Should only you decide which sensors watch production, marking each one?', 'Do checkout alerts page the owner before the on-call engineer?', 'Is the billing database moved to the new region in one cutover?', 'Must exported invoices drop the legacy tax column for good?', 'Will archived workspaces be deleted after the retention window?', 'Can the mobile client stop reading the old session cookie?', 'Does the public API remove the deprecated v1 search endpoint?', 'Should customer uploads move to the cold storage bucket permanently?', 'Is the shared login domain retired once the new one is live?', 'Are nightly report emails stopped for accounts with no logins this year?', 'Does the webhook signer switch to the new key with no overlap?', 'Will guest checkout be removed from the storefront for good?', "Does the weekly report email go out on Mondays instead of Fridays?", "Are guest accounts removed after ninety days without a login?", "Does the search index drop results older than five years?", "Is the old webhook format turned off for every partner at once?", "Do refunds above the limit need a second approver from finance?", "Is the staging database wiped and rebuilt from production each night?", "Do shared links expire after thirty days by default?", "Is the legacy admin panel taken offline once the new one ships?"];
 

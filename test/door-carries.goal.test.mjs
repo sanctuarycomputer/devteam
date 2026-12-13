@@ -99,13 +99,30 @@ test('a goal\'s door answer carries out every ticket of that goal that lists it,
     // works final F1: a door that names the answered one by id, in other words, is asking again
     const askDoor = (t, q, ...more) => F.run(old, ['ask', '--kind', 'one-way-door', '--ticket', t, '--question', q, '--choices', JSON.stringify([{ label: 'Yes' }, { label: 'No' }]), '--recommendation', 'Yes', ...RATE, ...more], SUP);
     const T5 = ticket('gdoor-13-m', 'gdoor', [ND]);
-    refused(askDoor(T5, 'May the whole plan be built on your earlier answer, I mark them and you change any mark?', '--context', `You already said this (${GQ}).`), new RegExp(`this one-way door names ${GQ}, which the owner already decided: .*Its ways on: \\(a\\) carry out their words`), 'F1: a re-ask that names the answered door');
+    const reworded = askDoor(T5, 'May the whole plan be built on your earlier answer, I mark them and you change any mark?', '--context', `You already said this (${GQ}).`);
+    refused(reworded, new RegExp(`this one-way door names ${GQ} .*--new-because .*ask it with --follows ${GQ} and say in --context what it decides that ${GQ} didn't`), 'F1: a re-ask that names the answered door; M3: both ways explained');
+    // works M1: the ways on name the real ticket, and keep its other doors as they are
+    assert.match(reworded.err, new RegExp(`Its ways on: \\(a\\) carry out their words: act --class approve-plan --refs ${T5} .*\\(b\\) re-plan ${T5} without the door \\(ticket set ${T5} --json '\\{"one_way_doors": \\[<its other doors, as they are>\\]\\}'`), 'M1: the real --ticket');
     // (ask refuses a kit id in the question itself; the context is where one is named)
     const OT = ticket('odoor-02-b', 'odoor', ['the export']);
     const other = askDoor(OT, 'May the export carry the sensor marks too, each changeable by a click?', '--context', `As for the sensors (${GQ}).`);
     assert.equal(other.status, 0, `F1: a door of another goal naming it is not a re-ask of it: ${other.err}`);
     const nb = askDoor(T5, 'May the whole plan be built on your earlier answer, I mark them and you change any mark?', '--context', `You already said this (${GQ}).`, '--new-because', 'the kit could not carry the answer for this ticket');
     assert.equal(nb.status, 0, `F1: asking again with --new-because: ${nb.err}`);
+    const NB = firstId(nb.out);
+    assert.equal(JSON.parse(F.ok(old, ['questions', '--id', NB, '--json']))[0].new_because, 'the kit could not carry the answer for this ticket', 'the owner reads why it is asked again');
+    // authority final round 3, R1: that ticket's own door, naming the goal's, is the goal door asked again
+    // for this ticket: while open the goal's answer is not carried out here, and once answered it counts
+    bind(T5, { plan: [GQ, QUOTE], review: [GQ, QUOTE], goal: GQ });
+    refused(plan(T5, GQ, '--carries', QUOTE), new RegExp(`the same door was asked again after ${GQ}`), 'R1: an open re-ask for this ticket');
+    F.ok(old, ['answer', NB, '--choice', 'Yes']);
+    refused(plan(T5, GQ, '--carries', QUOTE), new RegExp(`the same door was asked again after ${GQ}`), 'R1: answered yes, the older answer is not carried');
+    bind(T5, {});
+    const t5 = plan(T5, NB);
+    assert.equal(t5.status, 0, `R1: the newest answer, followed as main does, accounts for no older one: ${t5.err}`);
+    // the goal's answer still stands for the goal's other tickets
+    const nAgain = plan('gdoor-02-b', GQ, '--carries', QUOTE);
+    assert.equal(nAgain.status, 0, `another ticket of the goal still carries the goal's answer: ${nAgain.err}`);
     const fresh = askDoor(T5, 'Does the invoice archive keep scans for ten years?', '--context', `Unlike ${GQ2}, this one keeps them.`);
     assert.equal(fresh.status, 0, `F1: another door, naming an agreed answer, is a new door: ${fresh.err}`);
     const lc = F.run(old, ['log-check']);

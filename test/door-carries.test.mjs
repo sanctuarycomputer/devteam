@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { firstId, RATE, SUP } from './lib/answer-words-fixture.mjs';
-import { ASKS, doorFixture, QUOTE, WORDS, YN } from './lib/door-fixture.mjs';
+import { ASKS, doorFixture, PART, QUOTE, WORDS, YN } from './lib/door-fixture.mjs';
 
 test('a door answer that took another branch is carried out once, with the owner\'s own words; nothing else widens', () => {
   const { F, old, g, ticket, ask, lastAsk, no, bind, touch, plan, logDir, hand, refused } = doorFixture('door-carries');
@@ -26,6 +26,8 @@ test('a door answer that took another branch is carried out once, with the owner
     refused(plan(A, QA, '--carries', 'You should aim to guess this'), /is not the owner's own words .*quote what they wrote, verbatim/, 'a quote not in the answer');
     refused(plan(A, QA, '--carries', 'No'), /--carries "No" is the label they picked; only the owner's own words are carried/, 'the label beside their words is never carried');
     refused(plan(A, QA, '--carries', 'You should aim'), /is part of a sentence of the owner's words: quote all of them, or whole sentences of them/, 'a short part of their words');
+    // authority final round 3, M1: a run of whole sentences that leaves out their "Don't…" sentence
+    refused(plan(A, QA, '--carries', PART), /leaves out "Don't make it so only my marked sensors count", which declines, puts off or limits what they asked: quote all of their words/, 'M1: a part that hides a declining sentence');
     // asking the same door again is refused, and names the way to carry the answer out
     refused(F.run(old, ['ask', '--kind', 'one-way-door', '--ticket', A, '--question', ASKS[0], '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP), WAYS(QA, A), 'a re-ask of a settled answer is refused, naming the same ways on as act');
     // a choice label is never the owner's words: "No" is the label they picked, beside their words
@@ -45,7 +47,7 @@ test('a door answer that took another branch is carried out once, with the owner
     const act = F.run(old, ['act', '--class', 'approve-plan', '--decision', d, '--no-selfcheck', 'a test fixture: no worker draft to check', '--carries', `  ${QUOTE}  `, '--', 'plan ok'], SUP);
     assert.equal(act.status, 0, act.err);
     const aid = firstId(act.out);
-    assert.match(F.ok(old, ['log', '--id', aid]), new RegExp(`carried out the owner's answer: "${QUOTE}" \\(their whole answer then: "No — Don't make it so`), 'log shows the quote, and the whole answer beside it');
+    assert.match(F.ok(old, ['log', '--id', aid]), new RegExp(`carried out the owner's answer: "${QUOTE.slice(0, 80)}.* \\(their whole answer then: "No — Don't make it so`), 'log shows the quote, and the whole answer beside it');
     assert.equal(JSON.parse(F.ok(old, ['log', '--id', aid, '--json']))[0].carries, QUOTE, 'the act records the quote, trimmed');
     const lc = F.run(old, ['log-check']);
     assert.equal(lc.status, 0, `log-check passes with the carried act: ${lc.out}\n${lc.err}`);
@@ -99,7 +101,7 @@ test('a door answer that took another branch is carried out once, with the owner
     const X = ticket('api-12-sensors');
     const QX = ask(X);
     F.ok(old, ['answer', QX, '--choice', 'No']);
-    const REPLAN = (q, t) => new RegExp(`${q} was answered "[^"]*" \\(whole: questions --id ${q} --json\\), not its recommendation .*Its ways on: \\(b\\) re-plan ${t} without the door \\(ticket set ${t} --json '\\{"one_way_doors": \\[\\]\\}', then a new plan whose approving review on its main track says "- One-way door ${q}: not in this plan — <one line why>"\\), or drop it`);
+    const REPLAN = (q, t) => new RegExp(`${q} was answered "[^"]*" \\(whole: questions --id ${q} --json\\), not its recommendation .*Its ways on: \\(b\\) re-plan ${t} without the door \\(ticket set ${t} --json '\\{"one_way_doors": \\[<its other doors, as they are>\\]\\}', then a new plan whose approving review on its main track says "- One-way door ${q}: not in this plan — <one line why>"\\), or drop it`);
     const NEUTRAL = (r) => assert.doesNotMatch(r.err, /declin|no words|\(a\) carry|\(c\)/, 'neutral, and only the re-plan');
     refused(plan(X, QX), REPLAN(QX, X), 'no --carries');
     NEUTRAL(plan(X, QX));
@@ -168,22 +170,27 @@ test('a door answer that took another branch is carried out once, with the owner
     bind(OY, { plan: [QOY, 'Only you invite'], review: [QOY, 'Only you invite'] });
     refused(plan(OY, QOY, '--carries', 'Only you invite'), /is the label they picked/, 'an unmarked label on an older answer line');
     // works final F2: their unmarked pick, not a no: asked once more with --new-because, it can approve
-    assert.match(plan(OY, QOY).err, new RegExp(`\\(c\\) ask once more, saying why: ask --kind one-way-door --ticket ${OY} --new-because .* --recommendation "Only you invite" --choices '\\[\\{"label": "Only you invite", "approves": true\\}`), 'the honest route for an unmarked pick');
+    assert.match(plan(OY, QOY).err, new RegExp(`\\(c\\) ask once more, saying why: ask --kind one-way-door --ticket ${OY} --new-because .* --recommendation "Only you invite" --choices '\\[\\{"label": "Only you invite"\\}, <each other choice, marked "approves": true or false>\\]'`), 'the honest route for an unmarked pick');
+    // works I1: asked as (c) says, ask marks no other choice for the supervisor: each is marked, true or false
+    const askOY = (choices) => F.run(old, ['ask', '--kind', 'one-way-door', '--ticket', OY, '--question', 'Who may invite members to the sensor workspace?', '--new-because', 'their pick was not marked approves', '--choices', JSON.stringify(choices), '--recommendation', 'Only you invite', ...RATE], SUP);
+    refused(askOY([{ label: 'Only you invite' }, { label: 'Any member invites' }]), /"Any member invites".*"approves":true.*"approves":false/s, 'I1: an alternative left unmarked is refused');
+    const oyOk = askOY([{ label: 'Only you invite' }, { label: 'Any member invites', approves: false }]);
+    assert.equal(oyOk.status, 0, `I1: (c) as printed, each other choice marked: ${oyOk.err}`);
     // F2: a label with words beside it is never carried as a label; the words are what is carried
     const KD = ticket('api-15-sensors');
     const KDQ = 'How long are raw sensor readings kept?';
     const QKD = firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', KD, '--question', KDQ, '--choices', JSON.stringify([{ label: 'Keep it 7 days' }, { label: 'Keep it 30 days', approves: true }]), '--recommendation', 'Keep it 7 days', ...RATE], SUP));
-    F.ok(old, ['answer', QKD, 'actually no, keep raw readings for 3 days only', '--choice', 'Keep it 30 days']);
+    F.ok(old, ['answer', QKD, 'actually, keep raw readings for 3 days only', '--choice', 'Keep it 30 days']);
     bind(KD, { plan: [QKD, 'Keep it 30 days'], review: [QKD, 'Keep it 30 days'], pick: [QKD, 'Keep it 30 days'] });
-    refused(plan(KD, QKD, '--carries', 'Keep it 30 days'), /is the label they picked; only the owner's own words are carried \("actually no, keep raw readings for 3 days only"\)/, 'F2 keyed: the label beside words that take it back');
+    refused(plan(KD, QKD, '--carries', 'Keep it 30 days'), /is the label they picked; only the owner's own words are carried \("actually, keep raw readings for 3 days only"\)/, 'F2 keyed: the label beside words that take it back');
     refused(plan(KD, QKD), WAYS(QKD, KD), 'F2: a marked pick with words beside it is read as words');
     const KF = ticket('api-16-sensors');
     const QKF = hand('supervisor', { type: 'question', kind: 'one-way-door', ticket: KF, question: KDQ, recommendation: 'Keep it 7 days', choices: [{ label: 'Keep it 7 days' }, { label: 'Keep it 30 days', approves: true }] }, 40000);
-    hand('owner', { type: 'question', op: 'set', id: QKF, answer: 'Keep it 30 days — actually no, keep raw readings for 3 days only' }, 30000);
+    hand('owner', { type: 'question', op: 'set', id: QKF, answer: 'Keep it 30 days — actually, keep raw readings for 3 days only' }, 30000);
     bind(KF, { plan: [QKF, 'Keep it 30 days'], review: [QKF, 'Keep it 30 days'] });
     refused(plan(KF, QKF, '--carries', 'Keep it 30 days'), /is the label they picked/, 'F2 as free text');
-    bind(KF, { plan: [QKF, 'actually no, keep raw readings for 3 days only'], review: [QKF, 'actually no, keep raw readings for 3 days only'] });
-    const kf = plan(KF, QKF, '--carries', 'actually no, keep raw readings for 3 days only');
+    bind(KF, { plan: [QKF, 'actually, keep raw readings for 3 days only'], review: [QKF, 'actually, keep raw readings for 3 days only'] });
+    const kf = plan(KF, QKF, '--carries', 'actually, keep raw readings for 3 days only');
     assert.equal(kf.status, 0, `their words, verbatim, carry: ${kf.err}`);
     // a declining pick with words of their own: the words carry
     const V = ticket('api-13-sensors');
@@ -197,11 +204,11 @@ test('a door answer that took another branch is carried out once, with the owner
     const OP = ticket('api-26-sensors');
     const OPQ = 'Which linters does CI run on every pull request?';
     const QOP = hand('supervisor', { type: 'question', kind: 'one-way-door', ticket: OP, question: OPQ, recommendation: 'add all eight', options: ['add all eight', 'add only rubocop and brakeman for now', 'no'] }, 40000);
-    hand('owner', { type: 'question', op: 'set', id: QOP, answer: 'add only rubocop and brakeman for now — actually no, run none of them until January' }, 30000);
+    hand('owner', { type: 'question', op: 'set', id: QOP, answer: 'add only rubocop and brakeman for now — actually, run all eight from January onwards' }, 30000);
     bind(OP, { plan: [QOP, 'add only rubocop and brakeman for now'], review: [QOP, 'add only rubocop and brakeman for now'] });
-    refused(plan(OP, QOP, '--carries', 'add only rubocop and brakeman for now'), /is the label they picked; only the owner's own words are carried \("actually no, run none of them until January"\)/, 'an option label beside words');
-    bind(OP, { plan: [QOP, 'actually no, run none of them until January'], review: [QOP, 'actually no, run none of them until January'] });
-    const op = plan(OP, QOP, '--carries', 'actually no, run none of them until January');
+    refused(plan(OP, QOP, '--carries', 'add only rubocop and brakeman for now'), /is the label they picked; only the owner's own words are carried \("actually, run all eight from January onwards"\)/, 'an option label beside words');
+    bind(OP, { plan: [QOP, 'actually, run all eight from January onwards'], review: [QOP, 'actually, run all eight from January onwards'] });
+    const op = plan(OP, QOP, '--carries', 'actually, run all eight from January onwards');
     assert.equal(op.status, 0, `the words beside an option carry: ${op.err}`);
     const ON = ticket('api-27-sensors');
     const QON = hand('supervisor', { type: 'question', kind: 'one-way-door', ticket: ON, question: OPQ, recommendation: 'add all eight', options: ['add all eight', 'add only rubocop and brakeman for now', 'no'] }, 40000);
@@ -314,8 +321,11 @@ test('a door answer that took another branch is carried out once, with the owner
     bind(NG, { plan: [qNG, 'mark the production sensors yourself without asking me first'], review: [qNG, 'mark the production sensors yourself without asking me first'] });
     refused(plan(NG, qNG, '--carries', 'mark the production sensors yourself without asking me first'), /is part of a sentence of the owner's words/, 'a fragment that drops the negation');
     bind(NG, { plan: [qNG, 'Ask me for each one.'], review: [qNG, 'Ask me for each one.'] });
-    const ngOk = plan(NG, qNG, '--carries', 'Ask me for each one.');
-    assert.equal(ngOk.status, 0, `a whole sentence carries: ${ngOk.err}`);
+    refused(plan(NG, qNG, '--carries', 'Ask me for each one.'), /leaves out "I don't want you to mark/, 'M1: a whole sentence that leaves out the declining one');
+    const NGW = "I don't want you to mark the production sensors yourself without asking me first. Ask me for each one.";
+    bind(NG, { plan: [qNG, NGW], review: [qNG, NGW] });
+    const ngOk = plan(NG, qNG, '--carries', NGW);
+    assert.equal(ngOk.status, 0, `all their words carry: ${ngOk.err}`);
 
     // authority final R1: a ticket with two doors, one carried out: the other, answered a bare No, is
     // accounted for in the same review, never passed over
