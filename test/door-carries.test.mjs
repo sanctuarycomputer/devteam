@@ -17,57 +17,64 @@ const QUOTE = 'You should aim to detect this';
 // distinct words for each door, so ask's re-ask check never takes one for another
 const ASKS = ['Should only you decide which sensors watch production, marking each one?', 'Do checkout alerts page the owner before the on-call engineer?', 'Is the billing database moved to the new region in one cutover?', 'Must exported invoices drop the legacy tax column for good?', 'Will archived workspaces be deleted after the retention window?', 'Can the mobile client stop reading the old session cookie?', 'Does the public API remove the deprecated v1 search endpoint?', 'Should customer uploads move to the cold storage bucket permanently?', 'Is the shared login domain retired once the new one is live?', 'Are nightly report emails stopped for accounts with no logins this year?', 'Does the webhook signer switch to the new key with no overlap?', 'Will guest checkout be removed from the storefront for good?'];
 
-test('a door answer that took another branch is carried out once, with the owner\'s own words; nothing else widens', () => {
-  const F = monoFixture('door-carries');
+// a fixture project, with the hands each test below works with
+function doorFixture(name) {
+  const F = monoFixture(name);
   const { old, g } = F;
   let n = 0;
-  try {
-    const ticket = (id, feature = 'chores') => {
-      F.ok(old, ['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature, component: 'api', kind: feature === 'chores' ? 'chore' : 'build', size: 'S', risk: 'high', serves: feature === 'chores' ? [] : [`${feature.toUpperCase()}-S1`], depends_on: [], touches: [`api/${id}/**`], done_when: ['its suite passes in CI'], notes: 'n', one_way_doors: ['which sensors watch production'] })], SUP);
-      const w = path.join(old, '.worktrees', id);
-      g(['worktree', 'add', '-q', '-b', `ticket/${id}`, w, 'origin/main'], old);
-      const tdir = path.join(w, 'docs/devteam/project/tickets', id);
-      write(path.join(tdir, 'spec.md'), '# spec\n');
-      write(path.join(tdir, 'plan.md'), '# plan\n\n## TL;DR\n\n- detect the production sensors and let the owner tweak them\n\n## T1\n\n- a step\n');
-      g(['add', '-A'], w);
-      g(['commit', '-qm', `${id}: plan`], w);
-      g(['push', '-q', 'origin', `ticket/${id}`], w);
-      F.ok(old, ['act', '--class', 'approve-spec', '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'spec ok'], SUP);
-      return id;
-    };
-    const ask = (id) => firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', id, '--question', ASKS[n++], '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP));
-    const no = (q) => F.ok(old, ['answer', q, WORDS, '--choice', 'No']);
-    // the plan (and its approving plan review) as committed on the ticket branch: a carries line each, or none
-    const bind = (id, { tldr = 'detect the production sensors and let the owner tweak them', plan: pq, review: rq, goal, pick, notIn, file = 'plan-1.md', verdict = 'APPROVE' } = {}) => {
-      const w = path.join(old, '.worktrees', id);
-      const tdir = path.join(w, 'docs/devteam/project/tickets', id);
-      const carry = (qq) => (qq ? `- One-way door ${qq[0]}: carries "${qq[1]}"\n` : '');
-      const picked = pick ? `- One-way door ${pick[0]}: ${pick[1]}\n` : '';
-      write(path.join(tdir, 'plan.md'), `# plan\n\n## TL;DR\n\n- ${tldr}\n\n## Doors\n\n${carry(pq)}${picked}\n## T1\n\n- a step\n`);
-      g(['add', '-A'], w);
-      g(['commit', '-q', '--allow-empty', '-m', `${id}: plan`], w);
-      const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: w, encoding: 'utf8' }).trim();
-      write(path.join(tdir, 'reviews', file), `# plan review\n\n- Reviewer: reviewer-a\n${carry(rq)}${picked}${notIn ? `- One-way door ${notIn[0]}: not in this plan — ${notIn[1]}\n` : ''}${goal ? `- Goal-level door: ${goal} covers this plan\n` : ''}\nVerdict: ${verdict} ${sha}\n`);
-      g(['add', '-A'], w);
-      g(['commit', '-q', '--allow-empty', '-m', `${id}: plan review`], w);
-    };
-    // the plan changed after its review: the review approves an earlier plan
-    const touch = (id) => {
-      const w = path.join(old, '.worktrees', id);
-      fs.appendFileSync(path.join(w, 'docs/devteam/project/tickets', id, 'plan.md'), '\n- one more step, added after the review\n');
-      g(['commit', '-qam', `${id}: plan changed`], w);
-    };
-    const plan = (id, q, ...more) => F.run(old, ['act', '--class', 'approve-plan', '--approved', q, '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', ...more, '--', 'plan ok'], SUP);
-    // a line as the kit would have written it agoMs ago (as threadsFixture's hand)
-    const logDir = path.join(old, 'docs/devteam/run/log');
-    const hand = (by, o, agoMs) => {
-      const d = new Date(Date.now() - agoMs);
-      const id = o.id ?? `q-${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}-${by}`;
-      fs.appendFileSync(path.join(logDir, `${by}-${d.toISOString().slice(0, 7)}.jsonl`), line({ op: 'new', ...(by === 'owner' ? { channel: 'cli' } : {}), ...o, id, at: d.toISOString(), by }));
-      return id;
-    };
-    const refused = (r, re, why) => { assert.notEqual(r.status, 0, `${why}: ${r.out}`); assert.match(r.err, re, why); };
+  const ticket = (id, feature = 'chores', doors = ['which sensors watch production']) => {
+    F.ok(old, ['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature, component: 'api', kind: feature === 'chores' ? 'chore' : 'build', size: 'S', risk: 'high', serves: feature === 'chores' ? [] : [`${feature.toUpperCase()}-S1`], depends_on: [], touches: [`api/${id}/**`], done_when: ['its suite passes in CI'], notes: 'n', one_way_doors: doors })], SUP);
+    const w = path.join(old, '.worktrees', id);
+    g(['worktree', 'add', '-q', '-b', `ticket/${id}`, w, 'origin/main'], old);
+    const tdir = path.join(w, 'docs/devteam/project/tickets', id);
+    write(path.join(tdir, 'spec.md'), '# spec\n');
+    write(path.join(tdir, 'plan.md'), '# plan\n\n## TL;DR\n\n- detect the production sensors and let the owner tweak them\n\n## T1\n\n- a step\n');
+    g(['add', '-A'], w);
+    g(['commit', '-qm', `${id}: plan`], w);
+    g(['push', '-q', 'origin', `ticket/${id}`], w);
+    F.ok(old, ['act', '--class', 'approve-spec', '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'spec ok'], SUP);
+    return id;
+  };
+  const ask = (id) => firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', id, '--question', ASKS[n++], '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP));
+  const no = (q) => F.ok(old, ['answer', q, WORDS, '--choice', 'No']);
+  // the plan (and its approving plan review) as committed on the ticket branch: a carries line each, or none
+  const bind = (id, { tldr = 'detect the production sensors and let the owner tweak them', plan: pq, review: rq, goal, pick, notIn, file = 'plan-1.md', verdict = 'APPROVE' } = {}) => {
+    const w = path.join(old, '.worktrees', id);
+    const tdir = path.join(w, 'docs/devteam/project/tickets', id);
+    const carry = (qq) => (qq ? `- One-way door ${qq[0]}: carries "${qq[1]}"\n` : '');
+    const picked = pick ? `- One-way door ${pick[0]}: ${pick[1]}\n` : '';
+    write(path.join(tdir, 'plan.md'), `# plan\n\n## TL;DR\n\n- ${tldr}\n\n## Doors\n\n${carry(pq)}${picked}\n## T1\n\n- a step\n`);
+    g(['add', '-A'], w);
+    g(['commit', '-q', '--allow-empty', '-m', `${id}: plan`], w);
+    const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: w, encoding: 'utf8' }).trim();
+    write(path.join(tdir, 'reviews', file), `# plan review\n\n- Reviewer: reviewer-a\n${carry(rq)}${picked}${notIn ? `- One-way door ${notIn[0]}: not in this plan — ${notIn[1]}\n` : ''}${goal ? `- Goal-level door: ${goal} covers this plan\n` : ''}\nVerdict: ${verdict} ${sha}\n`);
+    g(['add', '-A'], w);
+    g(['commit', '-q', '--allow-empty', '-m', `${id}: plan review`], w);
+  };
+  // the plan changed after its review: the review approves an earlier plan
+  const touch = (id) => {
+    const w = path.join(old, '.worktrees', id);
+    fs.appendFileSync(path.join(w, 'docs/devteam/project/tickets', id, 'plan.md'), '\n- one more step, added after the review\n');
+    g(['commit', '-qam', `${id}: plan changed`], w);
+  };
+  const plan = (id, q, ...more) => F.run(old, ['act', '--class', 'approve-plan', '--approved', q, '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', ...more, '--', 'plan ok'], SUP);
+  // a line as the kit would have written it agoMs ago (as threadsFixture's hand)
+  const logDir = path.join(old, 'docs/devteam/run/log');
+  const hand = (by, o, agoMs) => {
+    const d = new Date(Date.now() - agoMs);
+    const id = o.id ?? `q-${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}-${by}`;
+    fs.appendFileSync(path.join(logDir, `${by}-${d.toISOString().slice(0, 7)}.jsonl`), line({ op: 'new', ...(by === 'owner' ? { channel: 'cli' } : {}), ...o, id, at: d.toISOString(), by }));
+    return id;
+  };
+  const refused = (r, re, why) => { assert.notEqual(r.status, 0, `${why}: ${r.out}`); assert.match(r.err, re, why); };
+  // the question ask() asked last
+  const lastAsk = () => ASKS[n - 1];
+  return { F, old, g, ticket, ask, lastAsk, no, bind, touch, plan, logDir, hand, refused };
+}
 
+test('a door answer that took another branch is carried out once, with the owner\'s own words; nothing else widens', () => {
+  const { F, old, g, ticket, ask, lastAsk, no, bind, touch, plan, logDir, hand, refused } = doorFixture('door-carries');
+  try {
     // the real case: the owner said No in their own words; the plan built on it, through its decision
     const A = ticket('api-01-sensors');
     const QA = ask(A);
@@ -161,7 +168,7 @@ test('a door answer that took another branch is carried out once, with the owner
     refused(plan(X, QX, '--carries', 'No'), /--carries "No" is the label they picked; only the owner's own words are carried \(they typed none\)/, 'the label');
     refused(F.run(old, ['act', '--class', 'approve-plan', '--refs', X, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], SUP), new RegExp(`${X} lists one-way doors, and ${REPLAN(QX, X).source}`), 'without --approved');
     // F1: asking an answered door again always needs --new-because
-    refused(F.run(old, ['ask', '--kind', 'one-way-door', '--ticket', X, '--question', ASKS[n - 1], '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP), /--new-because/, 'a re-ask');
+    refused(F.run(old, ['ask', '--kind', 'one-way-door', '--ticket', X, '--question', lastAsk(), '--choices', YN, '--recommendation', 'Yes: only my marked sensors count', ...RATE], SUP), /--new-because/, 'a re-ask');
     // EQ-F2: (b) is checked: the door dropped, the plan's approving review says why it is not in this plan
     F.ok(old, ['ticket', 'set', X, '--json', JSON.stringify({ one_way_doors: [] })], SUP);
     const planX = () => F.run(old, ['act', '--class', 'approve-plan', '--refs', X, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], SUP);
@@ -343,27 +350,6 @@ test('a door answer that took another branch is carried out once, with the owner
     const kOk = plan(K, QK);
     assert.equal(kOk.status, 0, `the pick, reviewed as it is now: ${kOk.err}`);
 
-    // a goal-level door's answer carries out for every ticket whose plan review covers it
-    const GOAL = 'g-20261201-120000000-owner';
-    F.ok(old, ['feature', 'add', 'gdoor', '--json', JSON.stringify({ title: 'Doors', goals: [GOAL], stories: [{ id: 'GDOOR-S1', text: 'it works', release: 'v1.0.0' }] })], SUP);
-    const GQ = hand('supervisor', { type: 'question', kind: 'one-way-door', goal: GOAL, question: 'Must every production sensor be hand-marked by the owner before it pages?', recommendation: 'Yes: only my marked sensors count', choices: JSON.parse(YN) }, 60000);
-    hand('owner', { type: 'question', op: 'set', id: GQ, answer: `No — ${WORDS}`, choice: 'No' }, 30000);
-    for (const id of ['gdoor-01-a', 'gdoor-02-b']) {
-      ticket(id, 'gdoor');
-      bind(id, { plan: [GQ, QUOTE], review: [GQ, QUOTE], goal: GQ });
-      const ok = plan(id, GQ, '--carries', QUOTE);
-      assert.equal(ok.status, 0, `${id} carries out the goal-level answer: ${ok.err}`);
-    }
-    // the goal-level line, too, is in a review of the plan committed now (a door answered as recommended)
-    const GQ2 = hand('supervisor', { type: 'question', kind: 'one-way-door', goal: GOAL, question: 'Do paging rules move from the old alert router to the new one in one go?', recommendation: 'Yes: move them in one go', choices: [{ label: 'Yes: move them in one go' }, { label: 'No' }] }, 50000);
-    hand('owner', { type: 'question', op: 'set', id: GQ2, answer: 'Yes: move them in one go', choice: 'Yes: move them in one go' }, 20000);
-    ticket('gdoor-03-c', 'gdoor');
-    bind('gdoor-03-c', { goal: GQ2 });
-    touch('gdoor-03-c');
-    refused(plan('gdoor-03-c', GQ2), new RegExp(`${GQ2} is a goal-level answer, and plan-1\\.md says it covers the plan, but the plan changed since plan-1\\.md reviewed it`), 'a goal-level line on an earlier plan');
-    bind('gdoor-03-c', { goal: GQ2 });
-    const gOk = plan('gdoor-03-c', GQ2);
-    assert.equal(gOk.status, 0, `the goal-level line, reviewed as the plan is now: ${gOk.err}`);
     // (the hand-written lines above fail log-check on their own; none of the carried acts does)
     const lc2 = F.run(old, ['log-check']);
     assert.doesNotMatch(`${lc2.out}\n${lc2.err}`, /carries/, 'every carried act passes log-check');
@@ -419,6 +405,9 @@ test('a door answer that took another branch is carried out once, with the owner
     // DX F7: the log shows the answer that stood when the act was made, not a later one
     hand('owner', { type: 'question', op: 'set', id: QA, answer: 'No — Actually, keep only my marked sensors for now, I changed my mind', choice: 'No' }, -60000);
     assert.match(F.ok(old, ['log', '--id', aid]), /their whole answer then: "No — Don't make it so/, 'the answer at the act\'s time');
+    // and a door left out stays rightly left out when the owner later takes the recommendation
+    hand('owner', { type: 'question', op: 'set', id: QX, answer: 'Yes: only my marked sensors count', choice: 'Yes: only my marked sensors count' }, -60000);
+    assert.doesNotMatch((() => { const r = F.run(old, ['log-check']); return `${r.out}\n${r.err}`; })(), new RegExp(`${firstId(xOk.out)}: not_in_plan`), 'a later answer leaves the re-planned act standing');
     // EQ-M3: a door asked again after the act leaves the act standing; a question rewritten after the answer fails it
     const qaText = JSON.parse(F.ok(old, ['questions', '--id', QA, '--json']))[0].question;
     hand('supervisor', { type: 'question', kind: 'one-way-door', ticket: A, question: `${qaText} `, recommendation: 'Yes: only my marked sensors count', choices: JSON.parse(YN) }, -120000);
@@ -430,5 +419,89 @@ test('a door answer that took another branch is carried out once, with the owner
     }
     const lc6 = F.run(old, ['log-check']);
     assert.match(`${lc6.out}\n${lc6.err}`, new RegExp(`${firstId(sq.out)}: carries .*${QSQ} changed after the owner answered it`), 'a question rewritten after the answer');
+  } finally { F.done(); }
+});
+
+test('a goal\'s door answer carries out every ticket of that goal, each on its own plan and review, and no other goal\'s', () => {
+  const { F, old, ticket, bind, touch, plan, hand, refused } = doorFixture('door-carries-goal');
+  try {
+    // a goal-level door's answer carries out for every ticket whose plan review covers it
+    const GOAL = 'g-20261201-120000000-owner';
+    F.ok(old, ['feature', 'add', 'gdoor', '--json', JSON.stringify({ title: 'Doors', goals: [GOAL], stories: [{ id: 'GDOOR-S1', text: 'it works', release: 'v1.0.0' }] })], SUP);
+    const GQ = hand('supervisor', { type: 'question', kind: 'one-way-door', goal: GOAL, question: 'Must every production sensor be hand-marked by the owner before it pages?', recommendation: 'Yes: only my marked sensors count', choices: JSON.parse(YN) }, 60000);
+    hand('owner', { type: 'question', op: 'set', id: GQ, answer: `No — ${WORDS}`, choice: 'No' }, 30000);
+    for (const id of ['gdoor-01-a', 'gdoor-02-b']) {
+      ticket(id, 'gdoor');
+      bind(id, { plan: [GQ, QUOTE], review: [GQ, QUOTE], goal: GQ });
+      const ok = plan(id, GQ, '--carries', QUOTE);
+      assert.equal(ok.status, 0, `${id} carries out the goal-level answer: ${ok.err}`);
+    }
+    // a review that says the plan carries the answer out, and that the door is not in it, says neither
+    bind('gdoor-01-a', { plan: [GQ, QUOTE], review: [GQ, QUOTE], goal: GQ, notIn: [GQ, 'the plan marks no sensor'] });
+    refused(plan('gdoor-01-a', GQ, '--carries', QUOTE), /plan-1\.md says \S+ is not in this plan, but/, 'the cited door is in the plan');
+    // the next ticket of the goal rests on its own plan and review, never on the one before it
+    const ND = `${GQ} (the goal's door): the supervisor marks the sensors`;
+    const N = ticket('gdoor-04-d', 'gdoor', [ND]);
+    const next = () => plan(N, GQ, '--carries', QUOTE);
+    const bare = () => F.run(old, ['act', '--class', 'approve-plan', '--refs', N, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], SUP);
+    const GOALWAY = new RegExp(`--refs ${N} --approved ${GQ} --carries .* and the review says "- Goal-level door: ${GQ} covers this plan" too \\(so for each ticket of ${GOAL}: never ask again for the next one\\)`);
+    refused(plan(N, GQ), GOALWAY, 'the next ticket, without --carries, is shown the way, not a new question');
+    refused(bare(), GOALWAY, 'nor without --approved, when its record names the goal\'s door');
+    refused(next(), new RegExp(`plan does not say it carries out ${GQ}`), 'the plan before it lends it nothing');
+    bind(N, { plan: [GQ, QUOTE], goal: GQ });
+    refused(next(), /does not say the plan carries out/, 'nor the review before it');
+    bind(N, { plan: [GQ, QUOTE], review: [GQ, QUOTE] });
+    refused(next(), new RegExp(`must say "- Goal-level door: ${GQ} covers this plan"`), 'its review says the goal\'s answer covers it');
+    bind(N, { plan: [GQ, QUOTE], review: [GQ, QUOTE], goal: GQ });
+    const nOk = next();
+    assert.equal(nOk.status, 0, `the next ticket carries out the same answer: ${nOk.err}`);
+    // another goal's ticket, and an answer given for one ticket of the same goal, are never widened to
+    F.ok(old, ['feature', 'add', 'odoor', '--json', JSON.stringify({ title: 'Other doors', goals: ['g-20261201-130000000-owner'], stories: [{ id: 'ODOOR-S1', text: 'it works', release: 'v1.0.0' }] })], SUP);
+    const O = ticket('odoor-01-a', 'odoor');
+    bind(O, { plan: [GQ, QUOTE], review: [GQ, QUOTE], goal: GQ });
+    refused(plan(O, GQ, '--carries', QUOTE), /an answer for another goal never covers this plan/, 'a ticket of another goal');
+    const TQ = hand('supervisor', { type: 'question', kind: 'one-way-door', ticket: N, question: 'Does the pager rota move into the sensor settings file?', recommendation: 'Yes: only my marked sensors count', choices: JSON.parse(YN) }, 45000);
+    hand('owner', { type: 'question', op: 'set', id: TQ, answer: `No — ${WORDS}`, choice: 'No' }, 15000);
+    const N2 = ticket('gdoor-05-e', 'gdoor');
+    bind(N2, { plan: [TQ, QUOTE], review: [TQ, QUOTE], goal: TQ });
+    refused(plan(N2, TQ, '--carries', QUOTE), new RegExp(`${TQ} was asked for ${N}, not ${N2}`), 'one ticket\'s answer, for another of the same goal');
+    // a goal's door the ticket's record named, then dropped: the same checked line as its own door's
+    const DG = ticket('gdoor-06-f', 'gdoor', [ND]);
+    const planDG = () => F.run(old, ['act', '--class', 'approve-plan', '--refs', DG, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], SUP);
+    F.ok(old, ['ticket', 'set', DG, '--json', JSON.stringify({ one_way_doors: [] })], SUP);
+    bind(DG, { tldr: 'only the owner-marked sensors count, as recommended' });
+    refused(planDG(), new RegExp(`${DG} no longer lists ${GQ}'s one-way door`), 'the goal\'s door dropped without a word');
+    bind(DG, { tldr: 'sensor names only', notIn: [GQ, 'the plan marks no sensor'] });
+    const dgOk = planDG();
+    assert.equal(dgOk.status, 0, `the line the refusal asks for is taken: ${dgOk.err}`);
+    assert.deepEqual(JSON.parse(F.ok(old, ['log', '--id', firstId(dgOk.out), '--json']))[0].not_in_plan, [{ id: GQ, why: 'the plan marks no sensor' }], 'and recorded');
+    // a ticket whose record never named it needs no line
+    const NV = ticket('gdoor-07-g', 'gdoor', []);
+    bind(NV, { tldr: 'rename a page' });
+    const nvOk = F.run(old, ['act', '--class', 'approve-plan', '--refs', NV, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], SUP);
+    assert.equal(nvOk.status, 0, `the goal's other tickets are left alone: ${nvOk.err}`);
+    // the goal-level line, too, is in a review of the plan committed now (a door answered as recommended)
+    const GQ2 = hand('supervisor', { type: 'question', kind: 'one-way-door', goal: GOAL, question: 'Do paging rules move from the old alert router to the new one in one go?', recommendation: 'Yes: move them in one go', choices: [{ label: 'Yes: move them in one go' }, { label: 'No' }] }, 50000);
+    hand('owner', { type: 'question', op: 'set', id: GQ2, answer: 'Yes: move them in one go', choice: 'Yes: move them in one go' }, 20000);
+    ticket('gdoor-03-c', 'gdoor');
+    bind('gdoor-03-c', { goal: GQ2 });
+    touch('gdoor-03-c');
+    refused(plan('gdoor-03-c', GQ2), new RegExp(`${GQ2} is a goal-level answer, and plan-1\\.md says it covers the plan, but the plan changed since plan-1\\.md reviewed it`), 'a goal-level line on an earlier plan');
+    bind('gdoor-03-c', { goal: GQ2 });
+    const gOk = plan('gdoor-03-c', GQ2);
+    assert.equal(gOk.status, 0, `the goal-level line, reviewed as the plan is now: ${gOk.err}`);
+    // a ticket that still lists another door: that door's answer is the gate, the line for the dropped one is taken, not owed
+    for (const [id, notIn] of [['gdoor-08-h', undefined], ['gdoor-09-i', [GQ, 'the plan marks no sensor']]]) {
+      ticket(id, 'gdoor', [ND, `${GQ2}: the paging rules move`]);
+      F.ok(old, ['ticket', 'set', id, '--json', JSON.stringify({ one_way_doors: [`${GQ2}: the paging rules move`] })], SUP);
+      bind(id, { goal: GQ2, notIn });
+      const r = plan(id, GQ2);
+      assert.equal(r.status, 0, `${id}, ${notIn ? 'with' : 'without'} the line: ${r.err}`);
+    }
+    // the way shown keeps a ticket's other doors
+    ticket('gdoor-10-j', 'gdoor', [ND, `${GQ2}: the paging rules move`]);
+    refused(plan('gdoor-10-j', GQ), /"one_way_doors": \[<its other doors, as they are>\]/, 'its other doors are kept');
+    const lc = F.run(old, ['log-check']);
+    assert.doesNotMatch(`${lc.out}\n${lc.err}`, /carries|not_in_plan/, 'every act here passes log-check');
   } finally { F.done(); }
 });

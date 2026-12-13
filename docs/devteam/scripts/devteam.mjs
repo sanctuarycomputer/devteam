@@ -4201,10 +4201,31 @@ const doorStanding = (q) => { const u = q ? ownerAnswerOf(q) : null; return u ? 
 function doorExitWords(q, tid) {
   const p = doorStanding(q);
   const T = tid ?? '<ticket>';
+  // a door asked for the goal covers each ticket of that goal by the same words, once its own review says so
+  const goalLine = !q.ticket && q.goal ? `, and the review says "- Goal-level door: ${q.id} covers this plan" too (so for each ticket of ${q.goal}: never ask again for the next one)` : '';
+  const others = (logGet(tid ?? '')?.one_way_doors ?? []);
+  const left = others.some((d) => namesDoor(d, q.id)) && others.some((d) => !namesDoor(d, q.id)) ? '<its other doors, as they are>' : '';
   const out = [];
-  if (p?.words && !['chat', 'thread'].includes(p.u.channel)) out.push(`(a) carry out their words: act --class approve-plan --refs ${T} --approved ${q.id} --carries "<their own words, quoted from the answer: all of them, or 20 characters or more>", once the plan is built on them and the plan and its approving review each say "- One-way door ${q.id}: carries "<the same quote>""`);
-  out.push(`(b) re-plan ${T} without the door (ticket set ${T} --json '{"one_way_doors": []}', then a new plan whose approving review on its main track says "- One-way door ${q.id}: not in this plan — <one line why>"), or drop it`);
+  if (p?.words && !['chat', 'thread'].includes(p.u.channel)) out.push(`(a) carry out their words: act --class approve-plan --refs ${T} --approved ${q.id} --carries "<their own words, quoted from the answer: all of them, or 20 characters or more>", once the plan is built on them and the plan and its approving review each say "- One-way door ${q.id}: carries "<the same quote>""${goalLine}`);
+  out.push(`(b) re-plan ${T} without the door (ticket set ${T} --json '{"one_way_doors": [${left}]}', then a new plan whose approving review on its main track says "- One-way door ${q.id}: not in this plan — <one line why>"), or drop it`);
   return out.join('; ');
+}
+// Does a ticket's one_way_doors entry name a question: its id as a whole token, with or without the writer.
+const namesDoor = (entry, qid) => { const id = /^q-\d{8}-\d{9}/.exec(qid)?.[0] ?? qid; return new RegExp(`(^|[^\\w-])${escapeRe(id)}(?!\\d)`).test(String(entry)); };
+// The doors of ticket t the owner answered other than as recommended or by a marked pick (their latest
+// word on each) that its plan can leave out, each { q, must }: must when its approving review has to say
+// why, once the ticket lists no door at all (while it lists one, that door's own answer is the gate).
+// The ticket's own doors, then; and a door of a goal its feature serves that it doesn't list, must only
+// when the ticket's record named that question in its doors before. Never the door the act cites: that
+// one is in the plan.
+function doorsLeftOut(t, cited) {
+  const doors = t.one_way_doors ?? [];
+  const goals = features().get(t.feature)?.goals ?? [];
+  const qs = questions();
+  const before = readLog().lines.filter((l) => l.id === t.id && l.type === 'ticket' && Array.isArray(l.one_way_doors)).flatMap((l) => l.one_way_doors);
+  return qs.filter((q) => q.id !== cited && isDoorQuestion(q) && q.status === 'answered' && !doorAgreed(q) && !doorPick(q) && !doorPickUndone(q, qs))
+    .filter((q) => (q.ticket ? q.ticket === t.id && !doors.length : goals.includes(q.goal) && !doors.some((d) => namesDoor(d, q.id))))
+    .map((q) => ({ q, must: !doors.length && (!!q.ticket || before.some((d) => namesDoor(d, q.id))) }));
 }
 // Why --carries can't carry out a door answer, or null: only the owner's own answer (not a default,
 // not rewritten, not recorded from chat or a turn), their latest word on that door, quoting their own
@@ -4258,8 +4279,10 @@ function doorNotInPlanProblems(a) {
   if (!Array.isArray(a.not_in_plan)) return [];
   return a.not_in_plan.map((x) => {
     const q = isObj(x) && typeof x.id === 'string' ? logGet(x.id) : null;
-    const v = q?.type === 'question' ? questionView(q) : null;
-    if (!v || !isDoorQuestion(v) || v.ticket !== (a.refs ?? [])[0]) return `not_in_plan names ${isObj(x) ? x.id : x}, which is not a one-way door of ${(a.refs ?? [])[0]}`;
+    // as it stood when the act was made: an answer the owner gave later doesn't undo it
+    const v = q?.type === 'question' ? questionView({ ...q, updates: (q.updates ?? []).filter((y) => String(y.at ?? '') <= String(a.created_at ?? '')) }) : null;
+    // (a goal's door: act checked that the ticket's feature serves that goal)
+    if (!v || !isDoorQuestion(v) || (v.ticket ? v.ticket !== (a.refs ?? [])[0] : !v.goal)) return `not_in_plan names ${isObj(x) ? x.id : x}, which is not a one-way door of ${(a.refs ?? [])[0]}`;
     if (!(typeof x.why === 'string' && x.why.trim())) return `not_in_plan on ${v.id} gives no why`;
     const u = actDoor({ approved_by: v.id, created_at: a.created_at }).u;
     if (!u || v.status !== 'answered' || doorAgreed(v)) return `not_in_plan names ${v.id}, which the owner had not answered other than as recommended by ${a.created_at}`;
@@ -25132,15 +25155,17 @@ function cmdAct() {
       // plan and its approving review name it (below); any one named pick approves, as any one agreed door does
       const qs = questions();
       picks = qs.filter((q) => isDoorQuestion(q) && q.ticket === t.id && doorPick(q) && !doorPickUndone(q, qs)).map((q) => ({ id: q.id, pick: doorPick(q) }));
-      // the owner answered the ticket's door another way: name it, and its ways on
-      const other = picks.length ? null : qs.filter((q) => isDoorQuestion(q) && q.ticket === t.id && q.status === 'answered' && !doorPickUndone(q, qs)).pop();
+      // the owner answered the ticket's door another way (or the goal's door its record names): name it, and its ways on
+      const serves = features().get(t.feature)?.goals ?? [];
+      const mine = (q) => (q.ticket ? q.ticket === t.id : serves.includes(q.goal) && !doorAgreed(q) && !doorPick(q) && doors.some((d) => namesDoor(d, q.id)));
+      const other = picks.length ? null : qs.filter((q) => isDoorQuestion(q) && mine(q) && q.status === 'answered' && !doorPickUndone(q, qs)).pop();
       if (other) die(`${t.id} lists one-way doors, and ${otherWay(other)}. Its ways on: ${doorExitWords(logGet(other.id), t.id)}`);
       if (!picks.length) die(`${t.id} lists one-way doors; the owner answers a one-way-door question (--ticket ${t.id}) before its plan is approved, or you cite the owner's answer to the goal's one-way-door question (--approved <qid>) and the plan review says it covers the plan (constitution.md §4)`);
     }
-    // a door of this ticket the owner answered other than as recommended or a marked pick (their latest word on it), which
-    // the ticket no longer lists: re-planning without it is checked like carrying it out, by the line
-    // its approving review gives (constitution.md §4), never a free way around the owner's answer
-    const droppedDoors = doors.length ? [] : (() => { const qs = questions(); return qs.filter((q) => isDoorQuestion(q) && q.ticket === t.id && q.status === 'answered' && !doorAgreed(q) && !doorPick(q) && !doorPickUndone(q, qs)); })();
+    // a door the owner answered another way that the ticket no longer lists: re-planning without it is
+    // checked like carrying it out, by the line its approving review gives (constitution.md §4), never a
+    // free way around the owner's answer
+    const droppedDoors = doorsLeftOut(t, doorCited ? approved : null);
     // The plan opens with its TL;DR, so a low-risk plan can be approved from it (quality.md §6).
     // where the records are: home's ticket/<id> for records in home, else the ticket's repo (an act:
     // fails fast on a missing or wrong checkout)
@@ -25196,15 +25221,15 @@ function cmdAct() {
     {
       const main = planReviews.find((r) => r.variant === '');
       const said = (main?.doorPicks ?? []).map((d) => ({ id: d.id, why: doorNotInPlan(d.pick) })).filter((x) => x.why !== null);
-      const stray = said.find((x) => !droppedDoors.some((q) => q.id === x.id));
+      const stray = said.find((x) => !droppedDoors.some((d) => d.q.id === x.id));
       if (stray) die(`${main.file} says ${stray.id} is not in this plan, but ${stray.id} is not a one-way door ${t.id} dropped after the owner answered it other than as recommended: that line is only for such a door`);
-      for (const q of droppedDoors) {
+      for (const { q } of droppedDoors.filter((d) => d.must)) {
         const want = `- One-way door ${q.id}: not in this plan — <one line why>`;
         if (!main || main.verdict !== 'APPROVE') die(`${t.id} no longer lists ${q.id}'s one-way door, which the owner answered "${String(q.answer ?? '').slice(0, 80)}": the latest plan review on its main track (reviews/plan-<n>.md on ticket/${t.id}) ${main ? `is ${main.file}, ${main.verdict ?? 'with no verdict'}` : 'is missing'}; the plan without the door is approved only by an APPROVE there saying ${want}`);
         if (!ofThisPlan(main)) die(`${t.id}: ${changedSince(main)}`);
         if (!said.some((x) => x.id === q.id)) die(`${t.id} no longer lists ${q.id}'s one-way door, which the owner answered "${String(q.answer ?? '').slice(0, 80)}": ${main.file} approves the plan without it only by saying why, on the line ${want}`);
       }
-      notInPlan = droppedDoors.map((q) => ({ id: q.id, why: said.find((x) => x.id === q.id).why }));
+      notInPlan = droppedDoors.flatMap(({ q }) => said.find((x) => x.id === q.id) ?? []);
     }
     // A goal-level answer covers the plan only when its reviewer says the plan stays inside it.
     if (goalDoor) {
