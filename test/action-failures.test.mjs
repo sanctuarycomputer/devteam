@@ -47,8 +47,8 @@ const declared = (names) => {
   return names.map((n) => { const it = all.find((x) => x.kind === 'decl' && x.names.includes(n)); assert.ok(it, `${n} in devteam.mjs`); return lines.slice(it.line - 1, it.to).join('\n'); }).join('\n');
 };
 const scrubKit = (mutate = (c) => c) => {
-  const code = mutate(`${declared(['UNSAFE_TEXT', 'UNSAFE_TEXT_ALL', 'isObj', 'nowIso', 'sha256', 'SCRUB_KEY', 'luhn', 'inFullSha', 'entropy', 'SCRUB_RULES', 'FAILURE_WORDS', 'FAILURE_ROLES', 'failureWhen', 'failureWriter', 'failureId', 'failureClean', 'failureIds', 'failureStrings', 'wordsSize', 'fileExt', 'FAILURE_RUN', 'failureFold', 'failureLower', 'failureUnquote', 'UPLOAD_NAME', 'safeUploadName', 'FAILURE_ID_TOKENS', 'failureScrub', 'FAILURE_CHECK', 'FAILURE_WITHHELD', 'failureVocab', 'failureVocabLoading', 'failureVocabLoad', 'failureKitWord', 'failureLeaks', 'FAILURE_STRING_MAX', 'FAILURE_WORDS_MAX', 'FAILURE_KEYS', 'failureShape', 'FAILURE_ROUTES', 'failureAction', 'actionFailureLine', 'failurePairs', 'pageFailure', 'PAGE_FAILURE_KEYS', 'FAILURE_PAGE_SAID', 'FAILURE_PAGE_OTHER'])}\n({ actionFailureLine, pageFailure, failurePairs });`);
-  return vm.runInNewContext(code, { crypto, net, path, Buffer, URL });
+  const code = mutate(`${declared(['UNSAFE_TEXT', 'UNSAFE_TEXT_ALL', 'isObj', 'nowIso', 'sha256', 'SCRUB_KEY', 'luhn', 'inFullSha', 'entropy', 'SCRUB_RULES', 'FAILURE_WORDS', 'FAILURE_ROLES', 'failureWhen', 'failureWriter', 'failureId', 'failureClean', 'failureIds', 'failureStrings', 'wordsSize', 'FAILURE_FILE_TYPES', 'fileExt', 'FAILURE_RUN', 'failureFold', 'failureLower', 'failureKey', 'failureUnquote', 'UPLOAD_NAME', 'safeUploadName', 'FAILURE_ID_TOKENS', 'failureScrub', 'FAILURE_CHECK', 'FAILURE_WITHHELD', 'failureVocab', 'failureVocabLoading', 'failureVocabLoad', 'failureKitWord', 'FAILURE_KIT_WORDS', 'FAILURE_KIT_REACH', 'failureLeaks', 'FAILURE_STRING_MAX', 'FAILURE_WORDS_MAX', 'failurePlain', 'FAILURE_PATH', 'failurePath', 'FAILURE_KEYS', 'failureShape', 'FAILURE_ROUTES', 'failureAction', 'actionFailureLine', 'failurePairs', 'FAILURE_SAME_MS', 'failureGroups', 'readActionFailures', 'failedSendsCount', 'pageFailure', 'PAGE_FAILURE_KEYS', 'FAILURE_PAGE_SAID', 'FAILURE_PAGE_OTHER'])}\n({ actionFailureLine, pageFailure, failurePairs, failureLeaks, failedSendsCount, fileExt, setVocab: (t) => { failureVocab = { text: t, seen: new Map() }; } });`);
+  return vm.runInNewContext(code, { crypto, net, path, fs, Buffer, URL });
 };
 
 test("a dashboard keeps each refused or failed owner action, and each failure its page reports, in run/action-failures.jsonl; failures reads them for the operator", { timeout: 300000 }, async (t) => {
@@ -95,6 +95,11 @@ test("a dashboard keeps each refused or failed owner action, and each failure it
   assert.equal(r.status, 400);
   L = lines(file);
   assert.match(L.at(-1).error, /^That message is [\d,]+ bytes/);
+  // an answer too long to check for the owner's words still keeps the kit's own reason: it holds only lengths
+  r = await post('answer', { id: 'q-20261110-101500123-supervisor', answer: `${WORDS} ${'z'.repeat(200000)}` });
+  assert.equal(r.status, 400);
+  assert.match(lines(file).at(-1).error, /^That answer is 200,0\d\d characters, and the most it holds is 50,000/);
+  assert.equal(lines(file).at(-1).withheld, undefined);
   // an action from no page of its own (no Origin, no Sec-Fetch-Site): the 403 is kept too
   r = await fetch(`${B}/api/thread-new`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 't', text: WORDS }) });
   assert.equal(r.status, 403);
@@ -105,6 +110,11 @@ test("a dashboard keeps each refused or failed owner action, and each failure it
   const up = lines(file).at(-1);
   assert.deepEqual([up.action, up.status, up.file_type, up.body_bytes], ['upload', 403, '.pdf', 10]);
   assert.ok(!(settle(file), fs.readFileSync(file, 'utf8')).includes('Secret plan'), "never the file's name");
+  // nor an ending that is a word of the owner's: only a real type, else "other"
+  r = await fetch(`${B}/upload?name=${encodeURIComponent('John.Divorce')}`, { method: 'POST', body: 'x'.repeat(10) });
+  assert.equal(r.status, 403);
+  assert.equal(lines(file).at(-1).file_type, 'other');
+  assert.doesNotMatch((settle(file), fs.readFileSync(file, 'utf8')), /divorce/i);
   // a member's request (a person header): by member, with a hashed id, never the name
   r = await post('thread-new', { title: 't\u0000', text: WORDS }, { 'x-devteam-person': 'alice@example.com;name=Alice' });
   assert.equal(r.status, 400);
@@ -396,6 +406,68 @@ test('the scrub: what a message quotes, every run of the body\'s strings, a drop
   assert.equal(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e]/.test(esc.error), false, JSON.stringify(esc.error));
 });
 
+test('the line\'s file type, folding, short values, the kit\'s words and the 6-character check', () => {
+  const K = scrubKit();
+  const of = (o, body) => JSON.parse(K.actionFailureLine({ action: 'x', status: 400, error: 'e', ...o }, body === undefined ? null : JSON.stringify(body)));
+  // a file's type only from a list of real ones: an ending that is a word of the owner's is "other"
+  assert.deepEqual(['a.PDF', 'John.Divorce', 'notes', 'x.tar.gz', 'a.'].map((n) => K.fileExt(n)), ['.pdf', 'other', '', '.gz', '']);
+  assert.equal(of({ error: 'cannot read /home/x/uploads/2026-12-12-ab/John.Divorce' }).error, 'cannot read [file other]');
+  // a hyphen and an underscore fold to a space, and NFKC folds the rest (full width, ligatures), on both sides
+  assert.equal(of({ error: 'saw my secret valuables here' }, { text: 'my_secret-valuables' }).error, 'saw [cut] here');
+  assert.equal(of({ error: 'saw zebra marmalade here' }, { text: 'ｚｅｂｒａ ｍａｒｍａｌａｄｅ' }).error, 'saw [cut] here');
+  // every short string of the body is cut whole, whichever field it came in
+  assert.equal(of({ error: "ack: --by 2h isn't a time" }, { id: 'q-20261110-101500123-supervisor', by: '2h' }).error, "ack: --by [cut] isn't a time");
+  assert.equal(of({ error: 'no scope acme here' }, { scope: 'acme' }).error, 'no scope [cut] here');
+  // the check on the line: a run of 6 of the body's characters is a match, 5 is not
+  assert.equal(K.failureLeaks(['ab zqxjkw cd'], ['zqxjkw']), true, 'six');
+  assert.equal(K.failureLeaks(['ab zqxjk cd'], ['zqxjkw']), false, 'five');
+  // a run of the kit's own words is no sign only while it is three words at most
+  K.setVocab('the owner asked for this thread to stop');
+  assert.equal(K.failureLeaks(['refused: the owner, then'], ['said the owner was']), false, 'two of the kit\'s words');
+  assert.equal(K.failureLeaks(['refused: the owner asked for this thread'], ['the owner asked for this thread']), true, 'six of them: a quote');
+  K.setVocab('');
+  // stderr that says no more than the error (warnings and "devteam: " aside) is not kept twice
+  assert.equal(of({ error: 'no such thread here', stderr: 'devteam: warning: slow disk\ndevteam: no such thread here\n' }).stderr, undefined);
+  assert.equal(of({ error: 'no such thread here', stderr: 'devteam: no such thread here\nat line 3' }).stderr, 'devteam: no such thread here at line 3');
+  // too big to check: the kit's own message (a length, kitSaid) is kept, and a strict field path is
+  const huge = { id: 'q-20261110-101500123-supervisor', answer: 'z'.repeat(200000) };
+  const said = 'That answer is 200,000 characters, and the most it holds is 20,000: shorten it by 180,000 characters. Your text is still in the box';
+  assert.deepEqual([of({ error: said, kitSaid: true }, huge).error, of({ error: said, kitSaid: true }, huge).withheld], [said, undefined]);
+  assert.deepEqual([of({ error: said }, huge).error, of({ error: said }, huge).withheld], ["[withheld: matched the owner's words]", 'too-big'], 'not marked the kit\'s: withheld');
+  const big = { result: { note: 'z'.repeat(70 * 1024) } };
+  assert.deepEqual([of({ error: 'the review result does not satisfy review/schema.json: - result.note "zz" does not match ^ok$' }, big).where, of({ error: 'refused: result.johnsdivorce is not allowed' }, big).where, of({ error: 'zebra.marmalade is bad' }, big).where], ['result.note', undefined, undefined]);
+});
+
+test('a day of 12,000 failures counts in under half a second, and the same failure again and again counts once', () => {
+  // the count's declarations, run as the kit runs them (a vm context's globals are slow to reach: not for a timing)
+  const K = new Function('fs', 'path', `${declared(['isObj', 'FAILURE_ROLES', 'failureWhen', 'failureWriter', 'failureId', 'failurePairs', 'FAILURE_SAME_MS', 'failureGroups', 'readActionFailures', 'failedSendsCount'])}\nreturn { failedSendsCount };`)(fs, path);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-failures-count-'));
+  try {
+    const f = path.join(dir, 'action-failures.jsonl');
+    const now = Date.now();
+    const at = (ms) => new Date(now - ms).toISOString();
+    // 12,000 lines over 23 hours, none paired: a server line and a page report about another question, in turn
+    const rows = Array.from({ length: 12000 }, (_, i) => ({ at: at(23 * 3600000 - i * 6900), source: i % 2 ? 'page' : 'server', action: 'thread-say', status: 400, question: `q-20261212-${String(100000000 + i).padStart(9, '0')}-supervisor`, error: i % 2 ? null : `refused ${i}` }));
+    fs.writeFileSync(f, rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+    // the quickest of three, so a busy machine's pause is not the count's
+    let ms = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const t0 = performance.now();
+      assert.equal(K.failedSendsCount(f, now), 12000);
+      ms = Math.min(ms, performance.now() - t0);
+    }
+    assert.ok(ms < 500, `counted in ${Math.round(ms)} ms`);
+    // a refused autosave every 2 s for ten minutes, and a limit that held back 7 more: one failure
+    const draft = (ms, o = {}) => `${JSON.stringify({ at: at(ms), source: 'server', action: 'review-draft', id: 'q-20261212-000000000-supervisor', status: 400, error: 'refused', ...o })}\n`;
+    fs.writeFileSync(f, Array.from({ length: 300 }, (_, i) => draft(700000 - i * 2000)).join(''));
+    fs.appendFileSync(f, draft(1000, { limited: true, held_back: 7 }));
+    assert.equal(K.failedSendsCount(f, now), 1);
+    // the same an hour later is another
+    fs.appendFileSync(f, draft(-3600000));
+    assert.equal(K.failedSendsCount(f, now + 3600001), 2);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a page\'s report is a server line\'s copy only where one really matches, each line once', () => {
   const K = scrubKit();
   const T = Date.parse('2026-12-12T12:00:00Z');
@@ -417,7 +489,8 @@ test('a page\'s report is a server line\'s copy only where one really matches, e
   assert.equal(left(S(0, {}), P(1, { id: 'pending-3' })), 1, 'a pending id is the page\'s own');
   assert.equal(left(S(0, { action: 'answer' }), P(1, {})), 2, 'another action');
   assert.equal(left(S(0, {}), P(1, {}), P(2, {})), 2, 'one line is one report\'s');
-  assert.equal(left(S(0, {}), P(10, { page_at: at(-3600) })), 2, 'a late report is of when the page saw it, not of when it came');
+  assert.equal(left(S(-7200, {}), P(10, { page_at: at(-3600) })), 2, 'a late report is of when the page saw it, or of when it came');
+  assert.equal(left(S(0, {}), P(10, { page_at: at(-3600) })), 1, 'a page whose clock is an hour off: when it came is near');
   assert.equal(left(S(-3600, {}), P(10, { page_at: at(-3600) })), 1);
   assert.equal(left(S(0, { status: 413, action: 'secret' }), P(1, { status: null, action: 'secret' })), 1, 'a body cut off is no answer to the page');
   assert.equal(left(S(0, {}), P(1, { status: null })), 2, 'no answer, with no Send id to match');
@@ -586,6 +659,16 @@ test('the limits, the computer\'s mark, a secret\'s body, and a log that can\'t 
   for (const id of ['p-two', 'p-three', 'p-four']) assert.ok((await flood('action-failure', report, id, 30)).every((c) => c === 200), `${id} isn't held by another's flood`);
   assert.deepEqual(await flood('action-failure', report, 'p-five', 2), [429, 429], '120 in all');
 
+  // past a sender's limit a refusal is dropped, but a command that failed is still kept: collapsed, one line a minute
+  post = await start();
+  fs.rmSync(file);
+  const ghost = 't-20261110-101500123-owner';
+  const failedCmd = await flood('thread-say', { id: ghost, text: 'hello there' }, 'p-six', 34);
+  assert.ok(failedCmd.every((c) => c === 400), failedCmd.join());
+  const kept = lines(file);
+  assert.equal(kept.length, 31, kept.map((l) => l.error).join('\n'));
+  assert.deepEqual([kept[29].limited, kept[30].limited, kept[30].action, kept[30].status, !!kept[30].stderr], [undefined, true, 'thread-say', 400, true]);
+
   // a log that can't be written (a folder where its file goes) holds up nothing: a send still goes, a refusal is still said
   post = await start();
   fs.rmSync(file);
@@ -643,6 +726,17 @@ test('a report that came late is paired with a server line from before --since',
     const more = run('failures', '--since', at(2)).split('\n');
     assert.match(more.at(-2), /: \[withheld: matched the owner's words\] \(at result\.note, does not match \^ok\$\)$/);
     assert.match(more.at(-1), /^1 of these withheld their message/);
+    // the same failure again and again is one line, ×n (a limit's held_back counted in); a cause whose own line
+    // is a page's says what the page saw
+    const ref = now - 0.1 * 3600000;
+    const c = `c-${'7'.repeat(32)}`;
+    for (let i = 0; i < 5; i++) fs.appendFileSync(f, `${JSON.stringify({ ...base, at: new Date(ref + i * 2000).toISOString(), source: 'server', action: 'review-draft', id: 'q-20261212-000000000-supervisor', error: 'refused draft', ...(i === 4 ? { limited: true, held_back: 3 } : {}) })}\n`);
+    fs.appendFileSync(f, `${JSON.stringify({ ...base, at: new Date(ref + 20000).toISOString(), page_at: new Date(ref + 20000).toISOString(), source: 'page', by: 'owner', action: 'thread-new', status: 502, client: c, error: null })}\n`);
+    fs.appendFileSync(f, `${JSON.stringify({ ...base, at: new Date(ref + 21000).toISOString(), page_at: new Date(ref + 21000).toISOString(), source: 'page', by: 'owner', action: 'thread-say', status: null, cause: c, error: 'not sent: the thread it was for was never started' })}\n`);
+    const last = run('failures', '--since', at(2)).split('\n');
+    assert.equal(last.filter((l) => / review-draft /.test(l)).length, 1, last.join('\n'));
+    assert.match(last.find((l) => / review-draft /.test(l)), / review-draft 400 ×8 \(the last at \S+\) id=q-20261212-000000000-supervisor: refused draft$/);
+    assert.match(last.find((l) => / thread-say -/.test(l)) ?? '', /\(after c-7{32}: the page saw a 502\)$/);
   } finally { F.done(); }
 });
 
