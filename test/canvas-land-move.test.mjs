@@ -66,7 +66,8 @@ function project(name, { forge = 'github', from = null } = {}) {
 // of its own, by its real path (git names a worktree's folders so). Origin's url and the worktree's two links are
 // pointed at the copy, written as git writes them (git worktree repair, run from a copy, rewrites the original's
 // links instead), and its indexes refreshed; each is asserted, so a copy that isn't a project of its own fails
-// before its case runs, and is removed. T's commands (its env, its HOME and tmux folder) run it; done removes it
+// before its case runs, and is removed. T's commands run it, with T's env: its Claude and Codex folders and its tmux
+// folder (CLAUDE_CONFIG_DIR, CODEX_HOME, TMUX_TMPDIR); done removes it
 function copyOf(T, name) {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-' + name + '-')));
   const drop = () => { if (!process.env.DEVTEAM_TEST_KEEP) fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); };
