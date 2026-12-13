@@ -39046,6 +39046,8 @@ function pruneTokenMap() {
 }
 const pruneSubDirs = () => { pruneTokenMap(); return pruneTokenCache.dirs; };
 function pruneTokenSave() {
+  // a folder that is gone keeps no entry
+  for (const k of pruneSubDirs().keys()) if (!fs.existsSync(k)) { pruneTokenCache.dirs.delete(k); pruneTokenCache.dirty = true; }
   if (!pruneTokenCache.dirty) return;
   const keep = [...pruneTokenMap()].sort((a, b) => (b[1].used ?? 0) - (a[1].used ?? 0)).slice(0, PRUNE_TOKEN_KEEP);
   try { writeJson(pruneTokenFile(), { v: 1, files: Object.fromEntries(keep), dirs: Object.fromEntries(pruneSubDirs()) }); pruneTokenCache.dirty = false; } catch {}
@@ -39057,12 +39059,23 @@ function pruneTokens(file) {
   const m = pruneTokenMap(), c = m.get(file);
   if (c && c.size === st.size && c.mtime === st.mtimeMs && c.ino === st.ino) { c.used = Date.now(); return c.r; }
   // grown since, by no more than one read's worth: on from where the last read stopped
-  const on = c && c.ino === st.ino && st.size > c.size && st.size - c.end <= PRUNE_TAIL_BYTES;
+  // and only while the bytes it last read up to are still there: one cut short and written again is read fresh
+  const on = c && c.ino === st.ino && st.size > c.size && st.size - c.end <= PRUNE_TAIL_BYTES && c.mark === pruneTokenMark(file, c.end);
   const got = pruneTokensRead(file, st.size, on ? { r: { ...c.r }, ids: c.ids ?? [], end: c.end } : null);
   if (!got) return null;
-  m.set(file, { size: st.size, mtime: st.mtimeMs, ino: st.ino, end: got.end, r: got.r, ids: got.ids, used: Date.now() });
+  m.set(file, { size: st.size, mtime: st.mtimeMs, ino: st.ino, end: got.end, mark: pruneTokenMark(file, got.end), r: got.r, ids: got.ids, used: Date.now() });
   pruneTokenCache.dirty = true;
   return got.r;
+}
+// The hash of the 256 bytes before end (where a read stopped): null when they can't be read
+function pruneTokenMark(file, end) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const len = Math.min(256, end), buf = Buffer.alloc(len);
+    if (fs.readSync(fd, buf, 0, len, end - len) !== len) return null;
+    return crypto.createHash('sha1').update(buf).digest('hex');
+  } catch { return null; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
 }
 // From byte from (a whole read's state, or none: the last 16 MB), up to the last whole line: { r, ids, end }
 function pruneTokensRead(file, size, was) {

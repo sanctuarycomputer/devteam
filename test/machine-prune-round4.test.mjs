@@ -107,6 +107,17 @@ test('token counts are kept between runs: an unchanged transcript is not read ag
     assert.deepEqual(found(), ['sess'], 'not read: its folder is as it was');
     write(path.join(quiet, 'subagents', 'agent-2.jsonl'), spend('s', 3e6));
     assert.deepEqual(found(), ['old', 'old', 'sess']);
+    // one cut short in place and written again past its old size is read fresh, not on from the old place
+    const was = fs.statSync(f).size;
+    fs.truncateSync(f, 0);
+    fs.appendFileSync(f, spend('z', 5e6) + line({ type: 'x', pad: 'p'.repeat(was + 100) }));
+    assert.equal(tokens(), 5e6, 'read fresh');
+    // a subagents folder that is gone leaves the cache
+    const dirsOf = () => Object.keys(JSON.parse(fs.readFileSync(cache, 'utf8')).dirs);
+    assert.ok(dirsOf().includes(path.join(quiet, 'subagents')));
+    fs.rmSync(path.join(quiet, 'subagents'), { recursive: true });
+    found();
+    assert.ok(!dirsOf().includes(path.join(quiet, 'subagents')), 'gone from the cache');
   } finally { F.done(); }
 });
 
