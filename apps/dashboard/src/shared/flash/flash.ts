@@ -1,7 +1,7 @@
 // @ts-nocheck: the block is index.html's JS moved byte for byte, and strict TypeScript can't check its body without
 // changing it (a caught value, the stores' loose records, Object.hasOwn under ES2020's lib). Its types below are
 // checked wherever they are used: every exported function has typed parameters and returns.
-// kit-1450: the flash bar and the toast (flash@1, test/contracts/flash.md, kit-730 31bca721), which the dashboard and
+// kit-1450, kit-1651: the flash bar and the toast (flash@2, test/contracts/flash.md), which the dashboard and
 // the hub share. The block below is index.html's devteam-flash-js, moved with its markers: its only changes are
 // `export ` before each top-level declaration and the types. No imports and no DOM at import: compiled to
 // lib-dist/shared/flash/flash.js, which the tree's test/flash-blocks.test.mjs runs in node:vm.
@@ -36,8 +36,13 @@ export type ToastStateApi = {
   show(text: string, o?: ToastOptions): boolean; leave(): void; undo(): void; hover(on: boolean): void;
   on(f: () => void): () => boolean; current(): ToastItem | null; waiting(): ToastItem[];
 };
-/** bindFlash's options: the header the zone lines up with (its side padding and height are the bar's), and the zone's at. */
-export type BindFlashOptions = { align?: Element | null; at?: string };
+/** bindFlash's options: the header the zone lines up with (its side padding, height, background and blur are the zone's),
+    the zone's at, and whether its surface is the one the owner is looking at (none: always). */
+export type BindFlashOptions = { align?: Element | null; at?: string; live?: (() => boolean) | null };
+/** What flashLive reads of a bound zone. */
+export type FlashZone = { live: (() => boolean) | null; was: boolean; draw(): void };
+/** A control's box as it shows in the window: what toastBottom keeps a toast clear of. */
+export type FlashRect = { left: number; right: number; top: number; bottom: number };
 
 /* devteam-flash-js start */
 // The flash bar and the toast (flash@1, test/contracts/flash.md), byte-identical in index.html and
@@ -51,6 +56,9 @@ export const FLASH_AUTO_MS = 8000;
 export const FLASH_RESUME_MS = 800;
 export const TOAST_MS = 4000;
 export const TOAST_WAIT = 3;
+// what a toast is never drawn over (toastBottom), and the room left between them
+export const TOAST_CLEAR = ['button', 'a[href]', 'input', 'textarea', 'select', 'summary'].map((s) => `.tl-card:not([hidden]) ${s}`).join(', ');
+export const TOAST_GAP = 8;
 export const flashEsc = (s: unknown): string => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const flashLog = (e: unknown): void => { try { console.error('flash:', e); } catch {} };
 export const flashClock = (): FlashClock => ({ now: () => Date.now(), later: (f, ms) => setTimeout(f, ms), cancel: (id) => clearTimeout(id) });
@@ -213,6 +221,20 @@ export function toastHtml(t: ToastItem | null): string {
   if (!t) return '';
   return `<div class="toast" role="status"><span class="tt">${flashEsc(t.text)}${t.mono ? ` <span class="tt-mono">${flashEsc(t.mono)}</span>` : ''}${t.undo ? ` <span class="tt-dot">·</span> <button type="button" class="tt-undo" data-toast="undo">${flashEsc(t.undo.label)}</button>` : ''}</span></div>`;
 }
+// How far up from the window's foot (vh tall) a toast sits: at, or the lowest place above it where its box (left, right,
+// height) is TOAST_GAP clear of every rect; else the lowest such place above foot (its own place); else at.
+export function toastBottom(at: number, box: { left: number; right: number; height: number }, rects: readonly FlashRect[], vh: number, foot: number = at): number {
+  const up = (b) => {
+    for (;;) {
+      const low = vh - b + TOAST_GAP, top = vh - b - box.height - TOAST_GAP;
+      if (top < 0) return null;
+      const hit = rects.filter((r) => r.left < box.right && r.right > box.left && r.top < low && r.bottom > top);
+      if (!hit.length) return b;
+      b = vh - Math.min(...hit.map((r) => r.top)) + TOAST_GAP;
+    }
+  };
+  return up(at) ?? (foot !== at ? up(foot) : null) ?? at;
+}
 export let FLASH_STORE: FlashStateApi | null = null;
 export let TOAST_QUEUE: ToastStateApi | null = null;
 export const flashState = (): FlashStateApi => (FLASH_STORE ??= flashStore());
@@ -221,26 +243,40 @@ export const toastState = (): ToastStateApi => (TOAST_QUEUE ??= toastQueue());
 export function flash(o: FlashOptions): string | null { try { return flashState().flash(o); } catch (e) { flashLog(e); return null; } }
 export function unflash(k: string | null | undefined): void { try { flashState().unflash(k); } catch (e) { flashLog(e); } }
 export function toast(text: string, o?: ToastOptions): boolean { try { return toastState().show(text, o); } catch (e) { flashLog(e); return false; } }
-// A zone: the messages raised with its at (and, for 'page', those whose zone isn't bound), drawn under
-// align, the header it lines up with: its side padding and its height are the bar's.
+// A zone: the messages raised with its at (and, for 'page', those whose zone isn't bound or isn't live),
+// drawn under align, the header it lines up with: its side padding, its height, its background and its blur
+// are the zone's (flash@2: a live zone is one bar tall, empty or not, so a bar never moves the page). live,
+// when given, says whether the zone's surface is the one the owner is looking at: while it is false the
+// zone draws nothing and its messages show in the page zone. It is read on every draw, and every zone
+// draws again when it changes: on a resize, and when the class of the page's root or body changes.
 export const FLASH_ZONES = new Map();
-export function bindFlash(el: HTMLElement | null, { align = null, at = 'page' }: BindFlashOptions = {}): { draw(): void; fit(): void } | null {
+export const flashLive = (z: FlashZone | null | undefined): boolean => { if (!z) return false; if (!z.live) return true; try { return !!z.live(); } catch (e) { flashLog(e); return false; } };
+export function flashRelive(): void {
+  let changed = false;
+  for (const z of FLASH_ZONES.values()) { const v = flashLive(z); if (v !== z.was) { z.was = v; changed = true; } }
+  if (changed) for (const z of FLASH_ZONES.values()) z.draw();
+}
+export function bindFlash(el: HTMLElement | null, { align = null, at = 'page', live = null }: BindFlashOptions = {}): { draw(): void; fit(): void } | null {
   if (!el) return null;
   const st = flashState();
-  const z = { el, align, at, open: false, more: new Set(), seen: new Set(), h: 0 };
+  const z = { el, align, at, live: typeof live === 'function' ? live : null, was: true, draw: () => {}, open: false, more: new Set(), seen: new Set(), h: 0 };
+  z.was = flashLive(z);
   FLASH_ZONES.set(at, z);
   const win = el.ownerDocument.defaultView;
-  const mine = () => st.list().filter((e) => e.at === z.at || (z.at === 'page' && !FLASH_ZONES.has(e.at)));
+  const mine = () => (z.at !== 'page' && !flashLive(z) ? [] : st.list().filter((e) => e.at === z.at || (z.at === 'page' && !flashLive(FLASH_ZONES.get(e.at)))));
   const fit = () => {
     if (!z.align) return;
     const cs = win.getComputedStyle(z.align);
     el.style.setProperty('--fl-pad-l', cs.paddingLeft);
     el.style.setProperty('--fl-pad-r', cs.paddingRight);
     el.style.setProperty('--flash-bar-h', `${z.align.getBoundingClientRect().height}px`);
+    el.style.setProperty('--fl-bg', cs.backgroundColor);
+    el.style.setProperty('--fl-blur', cs.backdropFilter || cs.webkitBackdropFilter || 'none');
   };
   const publish = () => {
     const h = el.getBoundingClientRect().height;
-    if (h !== z.h) { z.h = h; (el.closest('.shell') || el.ownerDocument.documentElement).style.setProperty('--flash-h', `${h}px`); }
+    // the page zone's height is --flash-h; another zone's is --flash-h-<at>, so a peek's never moves the page
+    if (h !== z.h) { z.h = h; (el.closest('.shell') || el.ownerDocument.documentElement).style.setProperty(z.at === 'page' ? '--flash-h' : `--flash-h-${String(z.at).replace(/[^\w-]/g, '')}`, `${h}px`); }
   };
   const draw = () => {
     const l = mine();
@@ -255,6 +291,8 @@ export function bindFlash(el: HTMLElement | null, { align = null, at = 'page' }:
     z.seen = new Set(l.map((e) => e.key));
     for (const k of [...z.more]) if (!z.seen.has(k)) z.more.delete(k);
     el.innerHTML = flashHtml(l, { open: z.open, more: [...z.more], fresh });
+    el.classList.toggle('fl-live', flashLive(z));
+    el.classList.toggle('fl-drop', el.childElementCount > 1);
     if (focus) { const b = [...el.querySelectorAll('[data-fl]')].find((x) => x.dataset.fl === focus.fl && (x.dataset.key || null) === (focus.key || null)); if (b) b.focus(); }
     publish();
     if (below) {
@@ -279,10 +317,21 @@ export function bindFlash(el: HTMLElement | null, { align = null, at = 'page' }:
   });
   el.addEventListener('mouseover', (ev) => { const b = ev.target.closest('.flash[data-key]'); if (b) st.hover(b.dataset.key, true); });
   el.addEventListener('mouseout', (ev) => { const b = ev.target.closest('.flash[data-key]'); if (b && !b.contains(ev.relatedTarget)) st.hover(b.dataset.key, false); });
-  win.addEventListener('resize', () => { fit(); draw(); });
+  z.draw = draw;
+  win.addEventListener('resize', () => { fit(); draw(); flashRelive(); });
+  // a system theme flip recolours the strip: the header's colours are read again
+  const dark = typeof win.matchMedia === 'function' ? win.matchMedia('(prefers-color-scheme: dark)') : null;
+  if (dark && typeof dark.addEventListener === 'function') dark.addEventListener('change', fit);
+  if (z.live && typeof win.MutationObserver === 'function') {
+    const mo = new win.MutationObserver(flashRelive);
+    for (const n of [el.ownerDocument.documentElement, el.ownerDocument.body]) if (n) mo.observe(n, { attributes: true, attributeFilter: ['class'] });
+  }
   if (typeof win.ResizeObserver === 'function') {
-    new win.ResizeObserver(publish).observe(el);
-    if (z.align) new win.ResizeObserver(fit).observe(z.align);
+    // each a frame later: fit sets the zone's height (a live zone is one bar), and publish the surfaces' tops,
+    // so a change made inside an observer's callback would resize what an observer watches in the same frame
+    const later = (f) => { let q = 0; return () => { if (!q) q = win.requestAnimationFrame(() => { q = 0; f(); }); }; };
+    new win.ResizeObserver(later(publish)).observe(el);
+    if (z.align) new win.ResizeObserver(later(fit)).observe(z.align);
   } else el.addEventListener('animationend', publish);
   fit();
   st.on(draw);
@@ -293,20 +342,63 @@ export function bindToasts(el: HTMLElement | null): { draw(): void } | null {
   if (!el) return null;
   const q = toastState();
   const win = el.ownerDocument.defaultView;
-  let showing = null, out = 0;
+  const doc = el.ownerDocument;
+  let showing = null, out = 0, frame = 0, ptr = null, foot = null;
+  // clear of a thread card's controls, looked at on every frame while a toast is up (the card opens, grows and moves
+  // under it); it moves only when one comes under it, so Undo holds still under a press. A chip on its way out stays put.
+  // what of a control shows: its box cut to each box it scrolls in, up to its card; none when hidden or scrolled away
+  const seen = (e) => {
+    if (typeof e.checkVisibility === 'function' && !e.checkVisibility({ visibilityProperty: true })) return null;
+    let { left, right, top, bottom } = e.getBoundingClientRect();
+    for (let a = e.parentElement; a; a = a.parentElement) {
+      const s = win.getComputedStyle(a);
+      if (s.overflowX !== 'visible' || s.overflowY !== 'visible') {
+        const c = a.getBoundingClientRect();
+        left = Math.max(left, c.left); right = Math.min(right, c.right); top = Math.max(top, c.top); bottom = Math.min(bottom, c.bottom);
+      }
+      if (a.classList.contains('tl-card')) break;
+    }
+    return left < right && top < bottom ? { left, right, top, bottom } : null;
+  };
+  const place = () => {
+    win.cancelAnimationFrame(frame);
+    const chip = el.firstElementChild;
+    if (!chip) return;
+    frame = win.requestAnimationFrame(place);
+    if (chip.classList.contains('out')) return;
+    const rects = [...doc.querySelectorAll(TOAST_CLEAR)].map(seen).filter(Boolean);
+    if (!rects.length) return;
+    const now = parseFloat(win.getComputedStyle(el).bottom) || 0;
+    const to = toastBottom(now, { left: chip.offsetLeft, right: chip.offsetLeft + chip.offsetWidth, height: chip.offsetHeight }, rects, win.innerHeight, foot ?? now);
+    if (to === now) return;
+    el.style.bottom = `${Math.round(to)}px`;
+    el.classList.add('tt-lift');
+  };
   const draw = () => {
     const t = q.current();
     if (t === showing) return;
     const old = el.firstElementChild;
     win.clearTimeout(out);
-    const put = () => { showing = t; el.innerHTML = toastHtml(t); };
+    const same = !!(old && showing && t && t.text === showing.text && t.mono === showing.mono);
+    const put = () => {
+      showing = t;
+      el.innerHTML = toastHtml(t);
+      // another starts from the foot again
+      if (!same) { el.style.bottom = ''; el.classList.remove('tt-lift'); foot = t ? parseFloat(win.getComputedStyle(el).bottom) || 0 : null; }
+      place();
+    };
     // the same toast again is drawn in place; another waits for the last one to slide down
-    if (old && showing && t && t.text === showing.text && t.mono === showing.mono) put();
+    if (same) put();
     else if (old) { old.classList.add('out'); out = win.setTimeout(put, 220); }
     else put();
   };
   el.addEventListener('click', (ev) => { if (ev.target.closest('[data-toast="undo"]')) q.undo(); });
-  el.addEventListener('mouseover', () => q.hover(true));
+  // only a pointer moved onto the toast holds it: one drawn under a pointer at rest gets a mouseover, and no new place
+  doc.addEventListener('mousemove', (ev) => {
+    const moved = !ptr || ptr.x !== ev.clientX || ptr.y !== ev.clientY;
+    ptr = { x: ev.clientX, y: ev.clientY };
+    if (moved && el.contains(ev.target)) q.hover(true);
+  }, true);
   el.addEventListener('mouseleave', () => q.hover(false));
   q.on(draw);
   draw();

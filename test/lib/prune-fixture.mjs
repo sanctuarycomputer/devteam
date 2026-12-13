@@ -11,8 +11,9 @@ import { runNode } from './cli.mjs';
 export const SUP = { DEVTEAM_ROLE: 'supervisor' };
 export const linux = process.platform === 'linux' && fs.existsSync('/proc/self/stat') && typeof process.getuid === 'function';
 export const key = (dir) => dir.replace(/[^a-zA-Z0-9]/g, '-');
-// p and everything under it, last touched days ago
-export const age = (p, days) => { const t = new Date(Date.now() - days * 86400000); const walk = (q) => { const st = fs.lstatSync(q); if (st.isDirectory()) for (const n of fs.readdirSync(q)) walk(path.join(q, n)); fs.lutimesSync(q, t, t); }; walk(p); };
+// p and everything under it, last touched days ago (an entry that vanishes meanwhile, like a lock git
+// drops, is skipped)
+export const age = (p, days) => { const t = new Date(Date.now() - days * 86400000); const walk = (q) => { let st; try { st = fs.lstatSync(q); } catch (e) { if (e.code === 'ENOENT') return; throw e; } if (st.isDirectory()) for (const n of fs.readdirSync(q)) walk(path.join(q, n)); try { fs.lutimesSync(q, t, t); } catch (e) { if (e.code !== 'ENOENT') throw e; } }; walk(p); };
 export const of = (r, cls) => r.findings.filter((f) => f.class === cls);
 export const where = (r, cls) => of(r, cls).map((f) => f.where).sort();
 
