@@ -1564,6 +1564,12 @@ try {
   #overview .rowline .r { margin-left: auto; flex: none; color: var(--fg-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
   #overview .rows > .rowline { padding: 2px 6px; border-radius: 6px; }
   #overview a.rowline { color: inherit; text-decoration: none; }
+  /* Recent activity (kit-816): the words in a fixed column, a new row tinted for 2 s */
+  #overview .rowline .what { flex: none; width: 156px; white-space: nowrap; color: var(--fg-2); }
+  #overview .rowline.fresh { animation: ov-fresh 2s; }
+  @keyframes ov-fresh { from { background: color-mix(in srgb, var(--blue) 16%, transparent); } to { background: transparent; } }
+  @media (prefers-reduced-motion: reduce) { #overview .rowline.fresh { animation: none; } }
+  @media (max-width: 560px) { #overview .rowline .what { width: 92px; overflow: hidden; text-overflow: ellipsis; } }
   #overview a.rowline:hover { background: var(--hover); }
   #overview a.rowline:focus-visible, #overview a.ov-goal:focus-visible { outline: 2px solid var(--blue-fg); outline-offset: 1px; }
   #overview .stats { row-gap: 14px; }
@@ -13158,8 +13164,83 @@ function renderOverview() {
   const next = NEXT_ID();
   const needs = qs.length ? `<div class="rows">${qs.map((q) => `<a class="rowline" href="#q/${esc(encodeURIComponent(q.id))}"><span class="dot ${q.kind === 'one-way-door' ? 'red' : 'amber'}"></span>${q.id === next ? '<span class="chip-next">Next</span>' : ''}<span class="t">${esc(q.question)}</span><span class="r">${esc(q.kind ? KIND_WORDS[q.kind] || words(q.kind) : 'Question')}</span></a>`).join('')}</div>` : '<p class="empty">None</p>';
 
-  ovSet($('ov-secs'), ovSec('Status', status) + ovSec('Numbers', numbers) + ovSec('Autonomy', autonomy) + ovSec('Goals', goals) + ovSec('Needs you', needs) + ovSec('Commit history', ovMosaic(HELLO?.pulse?.activity)));
+  // the focused Recent activity row, noted before a rewrite of the sections and given back after
+  const focusEv = document.activeElement?.closest?.('#ov-recent [data-ev]')?.dataset.ev;
+  ovSet($('ov-secs'), ovSec('Status', status) + ovSec('Numbers', numbers) + ovSec('Autonomy', autonomy) + ovSec('Goals', goals) + ovSec('Needs you', needs) + ovSec('Recent activity', '<div id="ov-recent"></div>') + ovSec('Commit history', ovMosaic(HELLO?.pulse?.activity)));
+  drawRecent(focusEv);
 }
+/* recent-activity start */
+// Recent activity (kit-816): /api/recent's events, asked every 3 s while the Overview is shown and visible.
+const RECENT_KINDS = {
+  merged: ['green', 'Merged'], pr: ['green', 'Merged'], release: ['green', 'Released'], met: ['green', 'Goal met'],
+  approved: ['blue', 'Goal approved'], goal: ['blue', 'Goal added'], letgo: ['', 'Goal let go'], planning: ['blue', 'Planning'],
+  planned: ['blue', 'Planned'], started: ['blue', 'Started'], blocked: ['red', 'Blocked'], unblocked: ['green', 'Unblocked'],
+};
+// events: the last good answer's (null before one); failed: an ask failed before any answer; seen: ids of the
+// last good answer (null before one); born: when each new id arrived, for the 2 s tint; owed: a draw the
+// page's hold put off
+// a link out opens in a new tab with no opener (one quoted piece, as dashboard.artifacts' check reads it)
+const RECENT_NEW_TAB = ' target="_blank" rel="noopener noreferrer"';
+const RECENT = { events: null, failed: false, asking: false, seen: null, born: new Map(), owed: false };
+async function recentLoad() {
+  if (RECENT.asking) return;
+  RECENT.asking = true;
+  try {
+    const r = await fetch('/api/recent', { signal: AbortSignal.timeout(10000) });
+    const j = r.ok ? await r.json() : null;
+    if (j?.recent !== 1 || !Array.isArray(j.events)) throw new Error('bad answer');
+    const ids = new Set(j.events.map((e) => e?.id));
+    if (RECENT.seen) for (const id of ids) if (!RECENT.seen.has(id)) RECENT.born.set(id, Date.now());
+    for (const id of RECENT.born.keys()) if (!ids.has(id)) RECENT.born.delete(id);
+    RECENT.seen = ids;
+    RECENT.events = j.events;
+  } catch { if (!RECENT.events) RECENT.failed = true; }
+  RECENT.asking = false;
+  drawRecent(); // good or not, so the times move
+}
+function drawRecent(focusId) {
+  const el = $('ov-recent');
+  if (!el) return;
+  // not under a press or typing (holding): a row swapped out mid-press would lose its click. Drawn once the hold
+  // ends (below), or by the next ask. A list just emptied by a rewrite of the sections has no row to keep.
+  RECENT.owed = holding() && !!el.querySelector('[data-ev]');
+  if (RECENT.owed) return;
+  focusId ??= document.activeElement?.closest?.('#ov-recent [data-ev]')?.dataset.ev;
+  const T = (type, id) => (type === 'ticket' ? DATA?.tickets?.find((t) => t.id === id)?.title : DATA?.ooda?.goals?.find((g) => g.id === id)?.title) || id;
+  const rows = (RECENT.events || []).filter((e) => RECENT_KINDS[e?.kind]).slice(0, 10).map((e) => {
+    const [dot, words] = RECENT_KINDS[e.kind], ref = e.ref || {};
+    let title = '', href = '', blank = false;
+    if (ref.type === 'ticket' || ref.type === 'goal' || ref.type === 'feature') {
+      if (typeof ref.id === 'string' && ref.id) {
+        title = ref.type === 'ticket' ? T('ticket', ref.id) : ref.type === 'feature' ? featureTitle(ref.id) : T('goal', ref.id);
+        href = `#${ref.type}/${encodeURIComponent(ref.id)}`;
+      }
+    } else if (ref.type === 'url' && typeof ref.url === 'string') {
+      title = (typeof e.text === 'string' && e.text) || ref.url;
+      try { if (new URL(ref.url).protocol === 'https:') { href = ref.url; blank = true; } } catch {}
+    } else title = (typeof ref.id === 'string' && ref.id) || (typeof e.text === 'string' && e.text) || ''; // an unknown ref: what it has, opening nothing
+    if (!title) return '';
+    const fresh = e.id != null && Date.now() - (RECENT.born.get(e.id) ?? 0) < 2000;
+    const inner = `<span class="dot${dot ? ` ${dot}` : ''}"></span><span class="what">${esc(words)}</span><span class="t" title="${esc(title)}">${esc(title)}</span><span class="r" title="${esc(new Date(e.at).toLocaleString())}">${esc(ovAgo(e.at))}</span>`;
+    const attrs = `class="rowline${fresh ? ' fresh' : ''}" data-ev="${esc(e.id)}"`;
+    return href ? `<a ${attrs} href="${esc(href)}"${blank ? RECENT_NEW_TAB : ''}>${inner}</a>` : `<div ${attrs}>${inner}</div>`;
+  }).filter(Boolean);
+  ovSet(el, !RECENT.events ? (RECENT.failed ? '<p class="muted">Couldn\'t load</p>' : '<p class="loading">Loading…</p>') : rows.length ? `<div class="rows">${rows.join('')}</div>` : '<p class="empty">None</p>');
+  if (focusId != null) [...el.querySelectorAll('[data-ev]')].find((r) => r.dataset.ev === focusId)?.focus();
+}
+if (!VIEWER) {
+  const askNow = () => { recentLoad(); clearInterval(RECENT.timer); RECENT.timer = setInterval(tick, 3000); };
+  const tick = () => { if (PAGE_NOW === 'overview' && document.visibilityState === 'visible') recentLoad(); };
+  RECENT.timer = setInterval(tick, 3000);
+  const ovEl = document.getElementById('overview');
+  let wasOn = ovEl.classList.contains('on');
+  new MutationObserver(() => { const on = ovEl.classList.contains('on'); if (on && !wasOn) askNow(); wasOn = on; }).observe(ovEl, { attributes: true, attributeFilter: ['class'] });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && PAGE_NOW === 'overview') askNow(); });
+  // what ends a hold draws a list it put off: two turns on, after the page's own handler has let the press go
+  const released = () => { if (RECENT.owed) setTimeout(() => setTimeout(() => { if (RECENT.owed) drawRecent(); }, 0), 0); };
+  for (const t of ['pointerup', 'pointercancel', 'focusout', 'change', 'compositionend']) window.addEventListener(t, released, true);
+}
+/* recent-activity end */
 
 /* viewOnly start */
 // View only (kit-250): served to a view-only person (the box's gateway says so in /api/data's viewer, or
