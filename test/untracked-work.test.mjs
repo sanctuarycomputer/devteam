@@ -100,6 +100,22 @@ before(() => {
   // a reply owed (the owner wrote after the supervisor): thread-waiting's, not an item
   ids.owed = thread('Owed note');
   T.hand('owner', { type: 'turn', thread: ids.owed, text: 'any news?' }, 2 * DAY - 1000 + 3);
+  // decisions, the supervisor's record of what answers a thread: one naming it (in its refs, or as a word
+  // in its what) after the owner's last turn tracks it; one the owner wrote after, or one naming another
+  // thread, does not
+  // (hand stamps ids for threads, turns, questions and observations only: a decision's is given, as the kit
+  // stamps it, from its time; so each is hours from the others, as ms apart could stamp two alike)
+  const decision = (what, refs, ago) => { const d = new Date(Date.now() - ago).toISOString(); return T.hand('supervisor', { type: 'decision', id: `d-${d.slice(0, 10).replace(/-/g, '')}-${d.slice(11, 23).replace(/[:.]/g, '')}-supervisor`, class: 'scope', what, refs, reversible: true }, ago); };
+  ids.decided = thread('Decided note');
+  decision('the merged ch-01-live fixes it', [ids.decided, 'ch-01-live'], 1.5 * DAY);
+  ids.decidedWords = thread('Decided in words');
+  decision(`${ids.decidedWords} is answered by ch-01-live, already merged`, ['ch-01-live'], 1.4 * DAY);
+  ids.decidedBefore = thread('Decided, then the owner wrote');
+  decision('the merged ch-01-live fixes it', [ids.decidedBefore], 2.9 * DAY);
+  T.hand('owner', { type: 'turn', thread: ids.decidedBefore, text: 'it is still broken' }, 2.5 * DAY);
+  T.hand('supervisor', { type: 'turn', thread: ids.decidedBefore, text: 'Looking again.' }, 2 * DAY + 5);
+  ids.decidedOther = thread('Another thread decided');
+  decision(`${ids.decidedOther}-old was the twin of this one`, [ids.decided], 1.3 * DAY);
   // an artifact note: its own lifecycle (hand-over, mark, check), never an item
   ids.note = T.hand('owner', { type: 'thread', title: 'Mock note', subject: { kind: 'artifact', slug: 'mock-x', at: 'v1' } }, 3 * DAY + 7);
   T.hand('supervisor', { type: 'turn', thread: ids.note, text: 'On it.' }, 2 * DAY + 7);
@@ -190,6 +206,22 @@ test('one fixture per kind is an item; its accounted-for twin is not', () => {
   for (const s of ['branch:chore-devteam-sync-v1.2.0', 'worktree:chore-devteam-sync-v1.2.0', 'worktree:plan-uw-plan', 'branch:chore-recurring-deps-20261201', 'branch:chore-artifact-mock-y']) assert.ok(!subjects.includes(s), `${s} is accounted for`);
   for (const s of ['worktree:plan-nothing', 'branch:chore-recurring-lint-20261201', 'branch:chore-recurring-forged-20261201']) assert.ok(subjects.includes(s), `${s} is an item: ${JSON.stringify(subjects)}`);
   assert.ok(subjects.includes('branch:chore-tool-v2.0') && item('branch:chore-tool-v2.0').chore === true, 'a dotted chore not merged, with no record, is an open chore item');
+});
+
+test('a decision naming a thread after the owner\'s last word in it tracks the thread: by its refs, or by the id as a word in its what', () => {
+  const subjects = items().map((x) => x.subject);
+  for (const s of [`thread:${ids.decided}`, `thread:${ids.decidedWords}`]) assert.ok(!subjects.includes(s), `${s} is tracked by its decision: ${JSON.stringify(subjects)}`);
+});
+
+test('a decision older than the owner\'s last turn tracks nothing: the thread is an item, and its command names the decision', () => {
+  const x = item(`thread:${ids.decidedBefore}`);
+  assert.ok(x, `thread:${ids.decidedBefore} is an item: ${JSON.stringify(items().map((y) => y.subject))}`);
+  assert.match(x.why, /no chore, question, ticket, feature or decision since the owner's last word names it/);
+  assert.match(x.command, new RegExp(`decide --class <c> --refs ${ids.decidedBefore}`));
+});
+
+test('a decision that names another thread (another id, or this id with more after it) tracks nothing', () => {
+  assert.ok(item(`thread:${ids.decidedOther}`), `thread:${ids.decidedOther} is an item: ${JSON.stringify(items().map((y) => y.subject))}`);
 });
 
 test('nothing is deleted, closed or removed by the tick', () => {

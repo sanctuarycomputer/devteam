@@ -28339,7 +28339,7 @@ function untrackedItems(facts, prev, now) {
   if (facts.prs === null) for (const x of Array.isArray(prev?.items) ? prev.items : []) if (isObj(x) && x.kind === 'pr' && typeof x.subject === 'string') items.push(untrackedItem('pr', x.name, x.why, x.command));
   for (const t of facts.threads ?? []) {
     if (t.named) continue;
-    items.push(untrackedItem('thread', t.id, `thread ${t.id} ("${t.title}") is open with nothing owed since ${t.activity_at}, and no chore, question, ticket or feature names it`, `start its work (chore start <slug> --for ${t.id}, or a ticket), ask in it (thread ask ${t.id} …), or propose it ready (thread ready ${t.id} --outcome "…")`));
+    items.push(untrackedItem('thread', t.id, `thread ${t.id} ("${t.title}") is open with nothing owed since ${t.activity_at}, and no chore, question, ticket, feature or decision since the owner's last word names it`, `start its work (chore start <slug> --for ${t.id}, or a ticket), ask in it (thread ask ${t.id} …), record the decision that answers it (decide --class <c> --refs ${t.id} -- "…"), or propose it ready (thread ready ${t.id} --outcome "…")`));
   }
   for (const q of facts.questions ?? []) {
     if (!q.ended) continue;
@@ -28472,7 +28472,20 @@ function untrackedThreadFacts(cf, prs, now) {
   const src = threadNamerSources();
   const ctx = threadNamerContext(cf ?? {}, prs ?? [], src);
   const cut = Date.parse(now) - untrackedHours() * 3600000;
-  return threadViews(readLog().objects).filter((v) => v.status === 'open' && !v.ready && v.waiting === 'owner' && v.subject?.kind !== 'artifact' && Date.parse(v.activity_at) < cut).map((v) => ({ id: v.id, title: v.title, activity_at: v.activity_at, named: threadNamers(v, src).some((x) => threadNamerLive(x, ctx)) }));
+  const objects = readLog().objects;
+  const decisions = logObjects('decision').filter((d) => !correctionOf(d));
+  return threadViews(objects).filter((v) => v.status === 'open' && !v.ready && v.waiting === 'owner' && v.subject?.kind !== 'artifact' && Date.parse(v.activity_at) < cut).map((v) => ({ id: v.id, title: v.title, activity_at: v.activity_at, named: threadNamers(v, src).some((x) => threadNamerLive(x, ctx)) || untrackedDecided(v, objects.get(v.id), decisions) }));
+}
+// Whether a decision tracks a thread (the thread row): one not corrected that names it (its refs hold
+// the id or thread:<id>, or its what or rationale carry the id as a word) and was logged after the
+// owner's last word in it (the thread's start, an owner turn, a resolve or reopen). It is the
+// supervisor's record of what answers the thread (a fix already merged, say); an owner turn after it
+// makes the thread untracked again. raw: the thread's log object, for its resolve and reopen lines.
+function untrackedDecided(v, raw, decisions) {
+  const owner = [v.created_at, ...v.turns.filter((u) => u.by === 'owner').map((u) => u.at), ...(Array.isArray(raw?.updates) ? raw.updates : []).filter((u) => isObj(u) && u.status !== undefined).map((u) => u.at)].map((x) => Date.parse(x)).filter((n) => !Number.isNaN(n));
+  const since = owner.length ? Math.max(...owner) : -Infinity;
+  const word = new RegExp(`(?<![A-Za-z0-9-])${escapeRe(v.id)}(?![A-Za-z0-9-])`);
+  return decisions.some((d) => Date.parse(d.created_at) > since && ((Array.isArray(d.refs) && d.refs.some((r) => r === v.id || r === `thread:${v.id}`)) || word.test(`${d.what ?? ''}\n${d.rationale ?? ''}`)));
 }
 // The open questions, each with whether every name it waits on has ended (the question row). Not a detail
 // question: it waits on nothing, and once its ticket ends it leaves the Inbox on its own (detailClosed), so
