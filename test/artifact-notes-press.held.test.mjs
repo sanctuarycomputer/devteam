@@ -16,6 +16,8 @@ test('the viewer: what a framed page cannot do to a press, the bar, the card (pa
   const { sub, ARMED, enter, byArrow, counts, DRAWN, BAR, NOT_DRAWN, FREE } = await WORLD(t);
   await sub('A24b: every decision press in the card and the bar is held until it has settled', async () => {
     const V = await byArrow();
+    // kit-1609: the fixture draws the viewer's scrim with no blur (see NOBLUR there); without that, a busy runner spaces frames past the sampler's 250 ms
+    assert.equal(await V.p.ev(`getComputedStyle(document.getElementById('scrim')).backdropFilter`), 'none', 'setup: the scrim draws no blur (kit-1609)');
     const all = (await V.p.ev('VIEW_WRITES')).split(', ');
     assert.deepEqual([...all].sort(), [...DRAWN, ...BAR, ...NOT_DRAWN, ...FREE].sort(), 'every entry of VIEW_WRITES is in one list here');
     // one of each, in the card and the bar, with the owner's handlers seen and not run
