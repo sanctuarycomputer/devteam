@@ -55585,6 +55585,233 @@ function sensorSamples(name, sinceMs = 0) {
   }
   return SAMPLES.get(name).filter((s) => s.t >= sinceMs);
 }
+// series@1's reader (kit-1333): the samples of one sensor series, [{ t, value, unit }] (t in ms, unit a
+// string or null), oldest first, only t >= since. They are the rows of the sensor's samples file
+// (run/sensors/<sensor>/samples.jsonl, read once per process through sensorSamples) whose metric is the
+// ref's and whose value is a finite number. A metric never written, or a sensor with no samples file,
+// gives []. A ref parseSeriesRef refuses (a record: ref among them) throws: a caller reads a ref it
+// parsed. A rule, a reading or a scenario sees only this, so a record: reader added later changes none.
+function seriesSamples(ref, { since = 0 } = {}) {
+  const p = parseSeriesRef(ref);
+  if (p.error) throw new Error(`seriesSamples: ${p.error}`);
+  return sensorSamples(p.sensor, since)
+    .filter((s) => s.metric === p.metric && typeof s.value === 'number' && Number.isFinite(s.value) && Number.isFinite(s.t))
+    .map((s) => ({ t: s.t, value: s.value, unit: typeof s.unit === 'string' ? s.unit : null }))
+    .sort((a, b) => a.t - b.t);
+}
+// watch-rule@1's coverage (kit-1333): when the sensor was heard, from its samples' times (any metric's:
+// a poll writes its metrics at one time), up to now. Two samples at most 2 x every_minutes apart cover
+// the time between them. A longer gap is not covered, nor the time before the first sample, nor the time
+// since the last one once now is more than 2 x every_minutes past it: time the sensor didn't hear is not
+// "nothing happened". Samples after now are left out. Pure. → { every_ms, now, last (the newest sample's
+// time, or null), spans: [[from, to], …] } in ms, oldest first, each from < to, none touching.
+function seriesCoverage(samples, { every_minutes, now }) {
+  if (!(every_minutes > 0) || !Number.isFinite(now)) throw new TypeError('seriesCoverage: every_minutes above 0 and a finite now (ms)');
+  const every = every_minutes * 60000;
+  const ts = samples.map((s) => s?.t).filter((t) => Number.isFinite(t) && t <= now).sort((a, b) => a - b);
+  const spans = [];
+  const add = (a, b) => { const last = spans[spans.length - 1]; if (last && last[1] === a) last[1] = b; else spans.push([a, b]); };
+  for (let i = 1; i < ts.length; i++) if (ts[i] > ts[i - 1] && ts[i] - ts[i - 1] <= 2 * every) add(ts[i - 1], ts[i]);
+  const last = ts.length ? ts[ts.length - 1] : null;
+  if (last !== null && now > last && now - last <= 2 * every) add(last, now);
+  return { every_ms: every, now, last, spans };
+}
+// watch-rule@1's arithmetic (kit-1333): one rule judged at now over its samples. Pure: it reads no file
+// and no clock, and changes none of its inputs. rule is one watchRuleProblems accepts (its defaults from
+// WATCH_RULE_SHAPE); samples are the rule metric's [{ t, value }], oldest first (seriesSamples), or
+// { <metric>: [...] } holding the rule's metric and a runway's rate_metric; coverage is seriesCoverage's
+// over the sensor's samples at the same now. → { state: 'fire'|'clear'|'insufficient', value (what it
+// judged), expected ({ value, low?, high? }: the normal, its range), window ({ from, to, covered }: the
+// span it read, ISO, and the share heard, 0-1), projection ({ text, at?, value? }), reason (one plain
+// sentence) }, each but state and reason null when it has none. insufficient is "waiting for history":
+// too little heard to judge, and never fires. An unknown rule, or a now that is no finite number, throws.
+const watchEval = (() => {
+  const H = 3600000, D = 86400000;
+  const iso = (ms) => new Date(ms).toISOString();
+  const day = (ms) => iso(ms).slice(0, 10);
+  // a time in words: the hour and the day, UTC
+  const when = (ms) => `${iso(ms).slice(11, 16)} UTC on ${day(ms)}`;
+  const num = (x) => String(Math.abs(x) >= 100 ? Math.round(x) : Math.round(x * 10) / 10);
+  const sum = (xs) => xs.reduce((a, b) => a + b, 0);
+  const median = (xs) => { const s = [...xs].sort((a, b) => a - b), n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };
+  // a quantile of sorted values, interpolated between ranks (q 0.25 of 1,2,3,4 is 1.75)
+  const quantile7 = (s, q) => { const h = (s.length - 1) * q, lo = Math.floor(h); return s[lo] + (h - lo) * (s[Math.min(lo + 1, s.length - 1)] - s[lo]); };
+  // the time in [a, b) the spans cover
+  const covered = (spans, a, b) => { let c = 0; for (const [x, y] of spans) { if (x >= b) break; if (y > a) c += Math.min(b, y) - Math.max(a, x); } return c; };
+  // whether the time from a to b (a < b) lies wholly inside one span; asked with b never falling, as it
+  // walks the spans once
+  const wholly = (spans) => { let k = 0; return (a, b) => { while (k < spans.length && spans[k][1] < b) k++; return a < b && k < spans.length && spans[k][0] <= a; }; };
+  // a span of no length (one sample) has no share heard, so it carries none
+  const windowOf = (cov, from, to) => (to > from ? { from: iso(from), to: iso(to), covered: Math.round((covered(cov.spans, from, to) / (to - from)) * 1000) / 1000 } : { from: iso(from), to: iso(to) });
+  const result = (state, reason, more = {}) => ({ state, value: null, expected: null, window: null, projection: null, ...more, reason });
+  const waiting = (reason, more) => result('insufficient', `waiting for history: ${reason}`, more);
+  const heardNow = (cov, now) => cov.last !== null && now - cov.last <= 2 * cov.every_ms;
+  const silence = (cov, now) => (cov.last === null ? 'nothing heard yet' : `not heard for ${num((now - cov.last) / H)} h`);
+  // a counting series as what each sample adds: delta, its value; total (a running total that resets at
+  // each UTC day), its rise since the sample before on the same UTC day, or its value after a new day or a
+  // fall. counted: the time since the sample before is wholly covered, so the count belongs to heard time.
+  const countsOf = (xs, counting, spans) => {
+    const heard = wholly(spans);
+    return xs.map((s, i) => {
+      const p = xs[i - 1];
+      const n = counting === 'total' && p && Math.floor(p.t / D) === Math.floor(s.t / D) && s.value >= p.value ? s.value - p.value : s.value;
+      return { t: s.t, n, counted: !!p && heard(p.t, s.t) };
+    });
+  };
+  const rules = {
+    threshold(r, xs, cov) {
+      if (!xs.length) return waiting('no samples yet');
+      const last = xs[xs.length - 1];
+      const past = (v) => (r.above !== undefined && v > r.above) || (r.below !== undefined && v < r.below);
+      const run = xs.slice(-r.for);
+      const bound = r.above !== undefined && (r.below === undefined || last.value > r.above) ? r.above : r.below;
+      const expected = r.above !== undefined && r.below !== undefined ? { value: bound, low: r.below, high: r.above } : { value: bound };
+      const more = { value: last.value, expected, window: windowOf(cov, run[0].t, last.t) };
+      const side = r.above !== undefined && last.value > r.above ? `above ${num(r.above)}` : `below ${num(r.below)}`;
+      if (run.length === r.for && run.every((s) => past(s.value))) return result('fire', `${num(last.value)} is ${side}${r.for > 1 ? ` for ${r.for} samples in a row` : ''}`, more);
+      const n = [...xs].reverse().findIndex((s) => !past(s.value));
+      return result('clear', past(last.value) ? `${num(last.value)} is ${side}, ${n === -1 ? xs.length : n} of the ${r.for} samples in a row it takes` : `${num(last.value)} is within its bound`, more);
+    },
+    change(r, xs, cov) {
+      if (!xs.length) return waiting('no samples yet');
+      const last = xs[xs.length - 1];
+      if (r.to !== undefined) {
+        const was = [...xs].reverse().find((s) => s.value !== r.to);
+        const more = { value: last.value, expected: was ? { value: was.value } : null, window: windowOf(cov, xs[0].t, last.t) };
+        return last.value === r.to ? result('fire', `${num(last.value)} has reached ${num(r.to)}`, more) : result('clear', `${num(last.value)} is not ${num(r.to)}`, more);
+      }
+      // an episode opens on a move in direction from the value before (any: either way), and holds while the
+      // value stays at or past the level it moved to; a move back closes it (and opens none)
+      let open = null;
+      for (let i = 1; i < xs.length; i++) {
+        const [a, b] = [xs[i - 1].value, xs[i].value];
+        if (a === b) continue;
+        if (open) { if (open.dir > 0 ? b < open.level : b > open.level) open = null; continue; }
+        const dir = Math.sign(b - a);
+        if (r.direction === 'any' || (r.direction === 'up' ? dir > 0 : dir < 0)) open = { dir, from: a, level: b, at: xs[i].t };
+      }
+      if (!open) return result('clear', `${num(last.value)}: no move ${r.direction === 'any' ? '' : `${r.direction} `}that still holds`, { value: last.value, window: windowOf(cov, xs[0].t, last.t) });
+      return result('fire', `${num(last.value)}, ${open.dir > 0 ? 'up' : 'down'} from ${num(open.from)} since ${when(open.at)}`, { value: last.value, expected: { value: open.from }, window: windowOf(cov, open.at, last.t) });
+    },
+    stale(r, xs, cov, now) {
+      const from = now - r.window_days * D;
+      const window = windowOf(cov, from, now);
+      if (!heardNow(cov, now)) return waiting(silence(cov, now), { window });
+      const heard = covered(cov.spans, from, now);
+      if (heard < 0.5 * (now - from)) return waiting(`${Math.round(window.covered * 100)}% of the ${r.window_days}-day window heard, 50% needed`, { window });
+      const counts = countsOf(xs, r.counting, cov.spans);
+      const events = sum(counts.filter((c) => c.counted && c.t > from).map((c) => Math.max(0, c.n)));
+      if (events < r.min_events) return waiting(`${num(events)} event(s) in the window, ${r.min_events} needed`, { window });
+      const lastAt = counts.findLast((c) => c.n > 0).t;
+      const quiet = covered(cov.spans, lastAt, now);
+      const rate = events / heard;
+      const projection = { text: `usually about 1 every ${num(1 / rate / H)} h; none for ${num(quiet / H)} h` };
+      const more = { value: quiet / H, expected: { value: 1 / rate / H }, window, projection };
+      const p = Math.exp(-rate * quiet);
+      return p < r.p ? result('fire', `none for ${num(quiet / H)} h heard, against about 1 every ${num(1 / rate / H)} h: that long a silence has a chance of ${p.toPrecision(2)}, under ${r.p}`, more)
+        : result('clear', `none for ${num(quiet / H)} h heard: that long a silence has a chance of ${p.toPrecision(2)}, not under ${r.p}`, more);
+    },
+    baseline(r, xs, cov, now) {
+      const top = Math.floor(now / H) * H - H;
+      const buckets = new Map();
+      const counts = r.counting ? countsOf(xs, r.counting, cov.spans) : xs.map((s) => ({ t: s.t, n: s.value, counted: true }));
+      for (const c of counts) { const h = Math.floor(c.t / H) * H; if (h <= top) { if (!buckets.has(h)) buckets.set(h, []); buckets.get(h).push(c); } }
+      // an hour's value: the sum of its counted deltas (a count), or the median of its samples (a level);
+      // none for an hour under half heard
+      const hourly = (h) => {
+        if (covered(cov.spans, h, h + H) < H / 2) return undefined;
+        const cs = buckets.get(h) ?? [];
+        if (r.counting) return sum(cs.filter((c) => c.counted).map((c) => c.n));
+        return cs.length ? median(cs.map((c) => c.n)) : undefined;
+      };
+      const v = hourly(top);
+      if (v === undefined) return waiting(`the hour from ${when(top)} was under half heard`, { window: windowOf(cov, top, top + H) });
+      let normal = null, why = '';
+      if (covered(cov.spans, now - 28 * D, now) >= 21 * D) {
+        const pts = [];
+        for (let w = 1; w <= 4; w++) for (const d of [-1, 0, 1]) { const x = hourly(top - w * 168 * H + d * H); if (x !== undefined) pts.push(x); }
+        const m = pts.length ? median(pts) : 0;
+        const mad = pts.length ? median(pts.map((x) => Math.abs(x - m))) : 0;
+        if (pts.length >= 9 && mad > 0) normal = { m, sigma: 1.4826 * mad, how: `this hour of the week over ${pts.length} past hours`, from: now - 28 * D };
+        else why = pts.length < 9 ? `${pts.length} past hours of this hour of the week, 9 needed` : 'this hour of the week never varies';
+      } else why = 'under 3 weeks heard for an hour-of-week normal';
+      if (!normal) {
+        const from = top - r.window_days * D;
+        const vals = [];
+        for (let h = from; h < top; h += H) { const x = hourly(h); if (x !== undefined) vals.push(x); }
+        const s = [...vals].sort((a, b) => a - b);
+        const iqr = s.length ? quantile7(s, 0.75) - quantile7(s, 0.25) : 0;
+        if (covered(cov.spans, from, top) < 0.5 * (top - from)) why += `; under half of the last ${r.window_days} days heard`;
+        else if (vals.length < r.min_samples) why += `; ${vals.length} hourly values in the last ${r.window_days} days, ${r.min_samples} needed`;
+        else if (!(iqr > 0)) why += `; the last ${r.window_days} days never vary`;
+        else normal = { m: median(vals), sigma: iqr / 1.349, how: `the last ${r.window_days} days' ${vals.length} hourly values`, from };
+      }
+      if (!normal) return waiting(why, { value: v, window: windowOf(cov, top, top + H) });
+      const { m, sigma } = normal;
+      const z = (v - m) / sigma;
+      const [low, high] = [m - r.k * sigma, m + r.k * sigma];
+      const more = { value: v, expected: { value: m, low, high }, window: windowOf(cov, normal.from, top + H), projection: { text: `expected about ${num(m)} (usual range ${num(low)}-${num(high)})`, value: m } };
+      const fires = r.direction === 'up' ? z > r.k : r.direction === 'down' ? z < -r.k : Math.abs(z) > r.k;
+      return result(fires ? 'fire' : 'clear', `${num(v)} in the hour from ${when(top)}, ${num(Math.abs(z))} times the usual spread ${z < 0 ? 'below' : 'above'} ${num(m)}, the normal of ${normal.how}`, more);
+    },
+    runway(r, xs, cov, now, rateXs) {
+      const from = now - r.window_days * D;
+      const window = windowOf(cov, from, now);
+      if (!xs.length) return waiting('no samples yet', { window });
+      if (!heardNow(cov, now)) return waiting(silence(cov, now), { window });
+      const heard = covered(cov.spans, from, now);
+      if (heard < 3 * D) return waiting(`${num(heard / D)} covered day(s), 3 needed`, { window });
+      if (heard < 0.5 * (now - from)) return waiting(`${Math.round(window.covered * 100)}% of the ${r.window_days}-day window heard, 50% needed`, { window });
+      const onHand = xs[xs.length - 1].value;
+      const used = r.rate_metric
+        ? sum(countsOf(rateXs, r.counting, cov.spans).filter((c) => c.counted && c.t > from).map((c) => Math.max(0, c.n)))
+        : ((heardBetween) => sum(xs.map((s, i) => (i && heardBetween(xs[i - 1].t, s.t) && s.t > from ? Math.max(0, xs[i - 1].value - s.value) : 0))))(wholly(cov.spans));
+      const rate = used / (heard / D);
+      if (!(rate > 0)) return waiting(`no ${r.rate_metric ? r.rate_metric : 'fall'} in the ${num(heard / D)} days heard, so no rate to project`, { value: onHand, window });
+      const left = Math.max(0, onHand) / rate;
+      // past 10 years no date is named: a far one isn't news, and past year 9999 none can be written
+      const at = left <= 3653 ? now + left * D : null;
+      const text = onHand <= 0 ? `has run out (${num(onHand)} on hand)` : at === null ? 'lasts over 10 years at this rate' : left < 0.5 ? `runs out within a day (around ${day(at)})` : `runs out in about ${Math.round(left)} day${Math.round(left) === 1 ? '' : 's'} (around ${day(at)})`;
+      const more = { value: onHand, window, projection: at === null ? { text } : { text, at: iso(at) } };
+      return result(left < r.below_days ? 'fire' : 'clear', `${num(onHand)} on hand at about ${num(rate)} a day over ${num(heard / D)} days heard: ${num(left)} days left, ${left < r.below_days ? 'under' : 'not under'} ${num(r.below_days)}`, more);
+    },
+    budget(r, xs, cov, now) {
+      const d = new Date(now);
+      const today = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+      const start = r.period === 'day' ? today : r.period === 'week' ? today - ((d.getUTCDay() + 6) % 7) * D : Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+      const end = r.period === 'day' ? start + D : r.period === 'week' ? start + 7 * D : Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+      const window = windowOf(cov, start, now);
+      const inPeriod = xs.filter((s) => s.t >= start);
+      if (!inPeriod.length) return waiting(`nothing recorded this ${r.period} yet`, { window });
+      const spend = r.cumulative ? inPeriod[inPeriod.length - 1].value : sum(countsOf(xs, r.counting, cov.spans).filter((c) => c.t >= start).map((c) => c.n));
+      const elapsed = (now - start) / (end - start);
+      const projected = inPeriod.length >= 3 && elapsed >= 0.2 ? spend / elapsed : null;
+      const more = { value: spend, expected: { value: r.cap }, window, projection: projected === null ? null : { text: `on course for ${num(projected)} by ${day(end)} against a cap of ${num(r.cap)}`, at: iso(end), value: projected } };
+      if (spend >= r.warn_at * r.cap) return result('fire', `${num(spend)} spent this ${r.period}, at or past ${Math.round(r.warn_at * 100)}% of the cap of ${num(r.cap)}`, more);
+      if (projected !== null && projected > r.cap) return result('fire', `${num(spend)} spent with ${Math.round(elapsed * 100)}% of the ${r.period} gone: on course for ${num(projected)}, past the cap of ${num(r.cap)}`, more);
+      return result('clear', projected === null ? `${num(spend)} spent this ${r.period}, under ${Math.round(r.warn_at * 100)}% of the cap of ${num(r.cap)}, and too early to project (${Math.round(elapsed * 100)}% gone, ${inPeriod.length} sample(s))` : `${num(spend)} spent: on course for ${num(projected)}, within the cap of ${num(r.cap)}`, more);
+    },
+  };
+  return function watchEval(rule, samples, now, coverage) {
+    const shape = isObj(rule) && typeof rule.rule === 'string' && Object.hasOwn(rules, rule.rule) ? WATCH_RULE_SHAPE.rules[rule.rule] : null;
+    if (!shape) throw new TypeError(`watchEval: no rule ${JSON.stringify(rule?.rule)}`);
+    if (!Number.isFinite(now)) throw new TypeError('watchEval: now is a time in ms');
+    const defaults = {};
+    for (const [k, f] of Object.entries({ ...WATCH_RULE_SHAPE.common, ...shape.fields })) if (f.default !== undefined) defaults[k] = f.default;
+    const r = { ...defaults, ...shape.defaults, ...rule };
+    // a metric's samples as judged: a finite time up to now and a finite value, oldest first (copied only
+    // when they are not so already, as seriesSamples gives them)
+    const of = (metric) => {
+      const xs = Array.isArray(samples) ? (metric === r.metric ? samples : []) : isObj(samples) && Array.isArray(samples[metric]) ? samples[metric] : [];
+      const good = (s) => isObj(s) && Number.isFinite(s.t) && typeof s.value === 'number' && Number.isFinite(s.value) && s.t <= now;
+      let ready = true;
+      for (let i = 0; i < xs.length && ready; i++) ready = good(xs[i]) && (i === 0 || xs[i - 1].t <= xs[i].t);
+      return ready ? xs : xs.filter(good).sort((a, b) => a.t - b.t);
+    };
+    const cov = isObj(coverage) && Array.isArray(coverage.spans) ? coverage : { every_ms: 0, now, last: null, spans: [] };
+    return rules[r.rule](r, of(r.metric), cov, now, r.rate_metric ? of(r.rate_metric) : []);
+  };
+})();
 // Nearest-rank quantile: the value at rank ceil(q n).
 const quantile = (xs, q) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return s[Math.max(0, Math.ceil(q * s.length) - 1)]; };
 const fmtMs = (ms) => (ms == null ? '-' : ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`);
