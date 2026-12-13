@@ -119,12 +119,13 @@ export function putBackBoxes(id: Loose, f: Loose) {
   }
 }
 
-// An answer, at once: the card says so, and the server is told. The answer names the question as
+// An answer, at once: the card says so, the server is told, and its yes is the toast (saved: "Answered: <text>" unless
+// the caller gives its words; index.html's since kit-734). The answer names the question as
 // this page showed it; one changed since is refused, and the card comes back (REFUSED keeps it), the
 // refusal being press's flash. stays: false (a review's) doesn't keep the card: its refusal is the flash too.
 // files: the box's files that go with it (kit-171), out of the box while it is on its way, back with the words
 // if it is refused.
-export function answerPress(id: Loose, card: Loose, errId: Loose, text: Loose, build: Loose, { stays = true, plain, files }: Loose = {}) {
+export function answerPress(id: Loose, card: Loose, errId: Loose, text: Loose, build: Loose, { stays = true, plain, files, saved = `Answered: ${text}` }: Loose = {}) {
   const f = cardFields(id, card);
   let taken: Loose = null;
   return press(`q:${id}`, {
@@ -138,6 +139,7 @@ export function answerPress(id: Loose, card: Loose, errId: Loose, text: Loose, b
     ...(stays ? { onError: (e: Loose) => attachmentsState.REFUSED.set(id, { reason: e, n: ++attachmentsState.REFUSALS }) } : {}),
     errId,
     plain,
+    saved,
   });
 }
 // index.html's top-level `let SAVING` (index.html:8235), read by test/dashboard-pages.test.mjs
