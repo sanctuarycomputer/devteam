@@ -1,6 +1,6 @@
-# flash@1: the flash bar and the toast
+# flash@2: the flash bar and the toast
 
-Contract `flash@1`. Provided by the kit's dashboard (`index.html`) and machine hub (`hub.html`) to their own code; used by every ticket that moves a message into a flash or a toast. The blocks are the definition: a page's code calls them at run time, and there is no fake.
+Contract `flash@2`. Provided by the kit's dashboard (`index.html`) and machine hub (`hub.html`) to their own code; used by every ticket that moves a message into a flash or a toast. The blocks are the definition: a page's code calls them at run time, and there is no fake.
 
 ## 1. The two blocks
 
@@ -11,7 +11,7 @@ Contract `flash@1`. Provided by the kit's dashboard (`index.html`) and machine h
 
 `test/flash-blocks.test.mjs` holds both to that. The JS block touches no DOM until `bindFlash` or `bindToasts` is called and reads no page global: a store or queue made without a clock reads `Date.now` and `setTimeout` when it is made. Its names are global in both pages, and neither page declares any of them outside the block (the test checks every top-level name the block declares). A change to a block is made in both pages in the same commit, and a change to what this file states bumps the version.
 
-Each page binds its own mounts once, in its own code after the block: the dashboard `bindFlash(#flashes, { align: .pagebar })` and `bindToasts(#toasts)`; the hub `bindFlash(#flashes, { align: body > header })` and `bindToasts(#toasts)`. A dashboard framed in the hub shows its own flashes under its own page bar and its own toasts at the frame's bottom centre; neither page forwards a message to the other.
+Each page binds its own mounts once, in its own code after the block: the dashboard `bindFlash(#flashes, { align: .pagebar })` and `bindToasts(#toasts)`; the hub `bindFlash(#flashes, { align: body > header })` and `bindToasts(#toasts)`. A dashboard framed in the hub shows its own flashes under its own page bar and its own toasts at the frame's bottom centre; neither page forwards a message to the other. So the hub with a frame open shows two strips (below): its own under its header, and the frame's under the frame's page bar.
 
 ## 2. Flashes
 
@@ -29,11 +29,11 @@ Each page binds its own mounts once, in its own code after the block: the dashbo
 
 `unflash(key)` clears one message and its dismissal; `unflash(prefix + '*')` clears every key that starts with `prefix`, and their dismissals.
 
-**One bar or the summary.** One message shows as its bar: the tone's icon, the text, Details, the action, then ×. Errors take `role="alert"`, the rest `role="status"`. Two or more fold into one summary bar in the worst tone, with that tone's icon: "**3 messages** · 2 errors, 1 warning", a chevron, then Dismiss all. Info is named as notes ("1 note", "2 notes"); success counts toward the number and is not named, so 2 errors, 1 info and 1 success read "4 messages · 2 errors, 1 note" in the error tone. Pressing the summary bar (or Enter or Space on it; it carries `aria-expanded`) opens the list under it, each message as its own bar, errors first, then warnings, info and success, newest first within a tone. The list is at most four bars or 30vh tall, whichever is less, and scrolls past that. When one message is left, the summary turns back into it.
+**One bar or the summary.** One message shows as its bar: the tone's icon, the text, Details, the action, then ×. Errors take `role="alert"`, the rest `role="status"`. Two or more fold into one summary bar in the worst tone, with that tone's icon: "**3 messages** · 2 errors, 1 warning", a chevron, then Dismiss all. Info is named as notes ("1 note", "2 notes"); success counts toward the number and is not named, so 2 errors, 1 info and 1 success read "4 messages · 2 errors, 1 note" in the error tone. Pressing the summary bar (or Enter or Space on it; it carries `aria-expanded`) opens the list under it, dropped over the page (below), each message as its own bar, errors first, then warnings, info and success, newest first within a tone. The list is at most four bars or 30vh tall, whichever is less, and scrolls past that. When one message is left, the summary turns back into it.
 
-**The zone pushes the page down.** A zone is in the page's flow under its header, so a bar never covers what it is about. Its height is published as `--flash-h` on the `.shell` element (the root element where there is none). When the owner is in a field below the zone, the zone's change of height is made up with `scrollBy`, so the field keeps its place on the screen, and the new bar comes in without its slide. Only the page zone publishes `--flash-h`; a zone bound with another `at` publishes `--flash-h-<at>`, so a peek's zone never moves the page or the viewer.
+**The zone keeps its place.** A zone is in the page's flow under its header, and while it is live it is always one bar tall (`--flash-bar-h`), with a message or without: a bar coming or going changes no height, so nothing below it moves under the owner's pointer, and a bar never covers what it is about. Empty, it is a strip in its header's background and backdrop blur (read from the header when bound, on a resize and when the system theme changes), with a line under it. A zone that isn't live (its surface closed) holds no height. The summary's open list and a bar's Details drop down over the page under the strip, as a menu does, and a bar arriving or leaving while either is open changes what they show, never the zone's height. Its height is published as `--flash-h` on the `.shell` element (the root element where there is none), the strip included, so the surfaces placed under it (the viewer, the review pane, the nav strip at 900 px and below) sit under the strip and stay there. When the owner is in a field below the zone and its height does change (the zone turning live or dead), the change is made up with `scrollBy`, so the field keeps its place on the screen. Only the page zone publishes `--flash-h`; a zone bound with another `at` publishes `--flash-h-<at>`, so a peek's zone never moves the page or the viewer.
 
-**Motion.** A new bar opens from height 0 over `--dur` with `--ease`; under reduced motion nothing slides.
+**Motion.** A new bar fades in over `--dur` with `--ease`; it never grows. Under reduced motion it shows at once.
 
 ## 3. Toasts
 
@@ -41,9 +41,10 @@ Each page binds its own mounts once, in its own code after the block: the dashbo
 
 - `mono` is a monospace tail (an id: "Copied kit-352").
 - `undo` is `{ label = 'Undo', run }`: a link after a "·", underlined, in the chip's own colour. Pressing it calls `run` and the toast leaves at once.
-- A toast stays 4 s; the pointer on it pauses the clock (it goes on with at least 0.8 s left). The same `text` and `mono` as the toast showing restarts its 4 s clock. Otherwise it waits in a queue of at most 3; a further one is dropped (the newest, so the order holds).
+- A toast stays 4 s. A pointer moved onto it pauses the clock for as long as it stays on it (the clock goes on with at least 0.8 s left). A toast drawn under a pointer that isn't moving is not paused: it goes after its 4 s, unless the pointer then moves on it. The same toast raised again restarts its 4 s unpaused, and again only a move on it pauses it. The same `text` and `mono` as the toast showing restarts its 4 s clock. Otherwise it waits in a queue of at most 3; a further one is dropped (the newest, so the order holds).
 - A toast never carries an error and has no ×.
-- The chip is 30 px tall, `padding: 0 14px`, fully round, 12.5 px text, at most `min(440px, 100%)` wide with an ellipsis, `--fg` on `--bg` (near-black with white text on the light theme, white with near-black on the dark), fixed at the window's bottom centre `calc(24px + env(safe-area-inset-bottom))` up and above the peek, the Threads sidebar and the viewer. It slides up 56 px over 320 ms and leaves down over 220 ms.
+- The chip is 30 px tall, `padding: 0 14px`, fully round, 12.5 px text, at most `min(440px, 100%)` wide with an ellipsis, `--fg` on `--bg` (near-black with white text on the light theme, white with near-black on the dark), fixed at the window's bottom centre `calc(24px + env(safe-area-inset-bottom))` up and above the peek, the Threads sidebar and the viewer. It slides up 56 px over 320 ms and leaves down over 220 ms, taking no press while it leaves.
+- A toast never sits over a thread card's controls (`.tl-card`: its buttons, links and fields). Only what shows counts: a control hidden, or scrolled out of its card's view, is cut away. Where one is under its place, it sits at the lowest place above that is 8 px clear of them all (from its own place again when none is clear above where it is), and fades in and out there, with no slide. It looks on every frame while it is up, so a card that opens or grows under it lifts it; it moves only then, and doesn't come down again. Where no place below the window's top is clear, it keeps its own.
 
 ## 4. Binders and helpers
 
@@ -52,6 +53,7 @@ Each page binds its own mounts once, in its own code after the block: the dashbo
 - `flashOrder(list)`: the list, errors first, then warnings, info and success, newest (highest `seq`) first within a tone.
 - `flashSummary(list)`: `{ tone, lead, parts, text }`, the summary bar's words in the worst tone.
 - `flashStore(clock)`: the messages with no DOM (`flash`, `unflash`, `dismiss`, `dismissAll`, `run`, `hover`, `list`, `on`). `clock` is `{ now, later, cancel }`; the vm tests pass a fake one.
+- `toastBottom(at, box, rects, vh, foot)`: how far up from the window's foot a toast sits, clear of `rects`, with no DOM.
 - `toastQueue(clock)`: the toast queue as a plain state machine (`show`, `leave`, `undo`, `hover`, `current`, `waiting`, `on`).
 - `flashHtml(list, { open, more, fresh })` and `toastHtml(toast)`: the markup a zone and the mount get. Every string in them is escaped.
 
@@ -70,9 +72,11 @@ A failure inside an overlay is a flash too, in the zone of the surface it is abo
 
 ## Lined up with the header
 
-A bar's horizontal padding is its header's: `var(--header-pad)` on the dashboard, the header's own side padding on the hub. Its icon's left edge is the header title's left edge (on the hub, its first tab's), and the right edge of its last control (× or Dismiss all) is the right edge of the header's rightmost button (`#inbox-btn`; while Threads is open and on the hub, the header's right padding edge, where that button would be). Its buttons are the header's 28 px bordered ones, and × is the square one. On the dashboard the bar is `--bar-h` (49 px) tall; on the hub it is the header row's height. At 900 px and below the dashboard's zone takes its own grid row right under the page bar, and the nav strip under it moves down by `--flash-h`. This holds at 1440×900, 720×800 and 390×844, with Threads open and closed, in both themes; `test/flash-measure.test.mjs` measures it to the pixel.
+A bar's horizontal padding is its header's: `var(--header-pad)` on the dashboard, the header's own side padding on the hub. Its icon's left edge is the header title's left edge (on the hub, its first tab's), and the right edge of its last control (× or Dismiss all) is the right edge of the header's rightmost button (`#inbox-btn`; while Threads is open and on the hub, the header's right padding edge, where that button would be). Its buttons are the header's 28 px bordered ones, and × is the square one. On the dashboard the bar is `--bar-h` (49 px) tall; on the hub it is the header row's height. At 900 px and below the dashboard's zone takes its own grid row right under the page bar, and the nav strip sits under it, `--flash-h` down. The Library's viewer and the review pane start at the zone's bottom, under the strip. In a viewer tab (`/view/…`) its zone `#av-flashes` is a strip too, under the `--bar-h` band, and the stage starts under it (98 px). This holds at 1440×900, 720×800 and 390×844, with Threads open and closed, in both themes; `test/flash-measure.test.mjs` measures it to the pixel.
 
 ## History
 
 - `flash@1` (kit-730): the two blocks, the mounts on both pages, and this contract.
 - within `flash@1` (kit-739): `at: 'viewer'` and the viewer tab's zone `#av-flashes` (§2 `at`, §4), additive: a caller that names no `viewer` is unchanged. No bump, by ruling d-20261211-152651601: `test/flash-blocks.test.mjs` asserts the header `flash@1`.
+- `flash@2` (kit-1479): a live zone is one bar, empty or not; a bar fades in; the list and Details drop down over the page; the hub with a frame open shows both strips.
+- within `flash@2` (kit-1589): what a caller can now see differently (§3): a toast drawn under a resting pointer ends after its 4 s, where it used to wait for the pointer to leave; and beside a thread card a toast sits above the card's controls, not always at the window's foot. One helper added (`toastBottom`, §4); no existing call, field or binder changes, so no bump, by ruling m-20261213-011146142.

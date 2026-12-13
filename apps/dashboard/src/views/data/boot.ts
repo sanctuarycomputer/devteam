@@ -14,7 +14,7 @@ import { goalsState } from '../goals/state';
 import { helloLoad } from '../overview';
 import { closeDrawer, loadSchemaDocs, peekIsOpen, peekKey, redraw } from '../peeks';
 import { peeksState } from '../peeks/state';
-import { lsGet, lsSet, renderReviewPreview, reviewAnswer, reviewDecline, sitesKey } from '../review';
+import { renderReviewPreview, reviewAnswer, reviewDecline } from '../review';
 import { reviewState } from '../review/state';
 import { loadFleet } from '../settings';
 import { esc } from '../shell';
@@ -400,9 +400,6 @@ export function bootData() {
       if (pre?.classList.contains('rv-raw')) { pre.hidden = !pre.hidden; ev.target.textContent = pre.hidden ? 'Show raw JSON' : 'Hide raw JSON'; if (reviewState.RV) reviewState.RV.rawOpen = !pre.hidden; }
       return;
     }
-    const lok = ev.target.closest('[data-rv-link-ok]');
-    if (lok) { lsSet(sitesKey(), [...new Set([...(lsGet(sitesKey()) || []), lok.dataset.rvLinkOk])]); $('rv-link')!.hidden = true; return; }
-    if (ev.target.closest('[data-rv-link-close]')) { $('rv-link')!.hidden = true; return; }
     const rva = ev.target.closest('[data-rv-answer]');
     if (rva) return void later(reviewAnswer, rva);
     if (ev.target.closest('[data-rv-decline-open]')) {
@@ -424,16 +421,6 @@ export function bootData() {
       const answer = cant.dataset.dontuse !== undefined ? "Don't use this sensor" : cant.dataset.reply !== undefined ? note : note ? `Can’t right now: ${note}` : 'Can’t right now';
       const seen = seenHash(id);
       answerPress(id, card, errId, answer, () => ({ action: 'answer', body: { id, answer, seen } }));
-      return;
-    }
-    // a refused answer's line, dismissed: from every copy of the card at once (a focused button in a
-    // thread's turns would hold that copy's redraw)
-    const dis = ev.target.closest('[data-dismiss-refused]');
-    if (dis) {
-      const id = dis.dataset.dismissRefused;
-      attachmentsState.REFUSED.delete(id);
-      for (const el of document.querySelectorAll(`[data-refused="${CSS.escape(id)}"]`)) el.remove();
-      redrawNow();
       return;
     }
     // A named record's own control on an owner-action card: what the Knowledge page and the goal's hold

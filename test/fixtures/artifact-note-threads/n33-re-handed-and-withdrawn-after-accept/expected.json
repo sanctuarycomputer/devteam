@@ -1,0 +1,49 @@
+{
+ "about": "pin 1 accepted, then handed over again and its mark withdrawn: the accept named the live mark at its time, so pin 1 stays resolved",
+ "thread": "t-20261211-100133000-owner",
+ "view": {
+  "waiting": "session",
+  "with": "responder",
+  "handed": null,
+  "pickup": null
+ },
+ "pins": [
+  {
+   "n": 1,
+   "state": "resolved",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:14:33.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  },
+  {
+   "n": 2,
+   "state": "with",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:33.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  },
+  {
+   "n": 3,
+   "state": "with",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:33.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  }
+ ],
+ "legacy": [],
+ "counts": {
+  "you": 0,
+  "waiting": 0,
+  "ready": 0,
+  "with": 1
+ }
+}

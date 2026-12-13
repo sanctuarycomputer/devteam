@@ -500,7 +500,7 @@ Every session runs as one user, so this is visibility, not a wall: owner lines r
 Measure, find, propose, trial, keep or revert, share. Within the time and spend the owner allows; never at quality's expense.
 
 - **Measure.** `devteam.mjs metrics`: cycle time; time and cost per phase (from phase lines); gate durations, fail rates, flaky gates and tests, slowest tests (from gate lines); first-pass rejection and false positives per review stage; message and answer waits; the owner's answer rate; cost per merged ticket; escaped defects (the metric counts all time; the `escaped-defects` finding only those since the last retro, or the last 14 days if that is shorter or there is none). Each finding carries a next step.
-- **Find.** Retros (§10). Every `research_every_days`: a spike ticket on what changed in code-generation practice (models, agent features, review techniques, cost levers), with sources, to `project/designs/<date>-<topic>.md`; name it `<component>-<NN>-research-<topic>`, since only a merged spike whose slug starts `research-` counts as research (`duties` shows each built-in duty's last run, next due and how overdue it is). At the end of each feature: re-read `architecture.md` against the goals and the roadmap for hotspots that serialize work, contracts that churn, dependencies newer options beat. Every `upstream_check_hours`: releases of `upstream_repo` newer than `settings.upstream_base` (the release this project materialized from; `gh release list`, `gh release view <tag>`); read each release's What, Why and Migration. With `settings.upstream_sync` `"adopt"` (the default), adopt each release without asking: land it as a `chore-devteam-sync-<tag>` PR that copies the kit verbatim from the tag, never touches `project/` or `run/` and bumps `upstream_base` (`merge --chore devteam-sync-<tag>`, no `--approved`), carry out its Migration steps, and tell the owner what changed. `merge` allows this only for a whole release strictly newer than main's `upstream_base`, with main merged into the PR, whose tag is on upstream's default branch and whose kit files are exactly those upstream changed since `upstream_base`, each byte-identical to the tag. The one file outside the kit it may carry is the project's `.gitleaks.toml`, where main has none and the kit has `gitleaks.toml`: exactly the two lines that extend it (`[extend]`, then `path = "docs/devteam/gitleaks.toml"`; comments aside), what `init` writes (`governance/quality.md`, Secrets); add it to the sync PR then, and if `merge` finds it outside every component line, land it in its own chore with the `owns` change instead. A release it refuses, a change you would adapt or skip, or a Migration step that needs an owner's setting or decision, is still one `owner-decision` question (`--class governance-edit`). With `"ask"` (the default for a project adopted before the setting), one `owner-decision` question per release, `--class governance-edit` (a sync's kit files need an owner answer in a kit class: Chore PRs, above), recommending adopt, adapt or skip per change, then `merge --chore devteam-sync-<tag> --approved <qid>`. If an owner on `"ask"` wants every release adopted, ask once for a standing rule: ask the sync question with `--rule-scope chore:devteam-sync`, so a rule the owner gives with the answer (on the dashboard or with `--rule`) applies to syncs, not the whole project. With it, `merge --chore devteam-sync-<tag>` needs no `--approved` as long as every kit file the PR changes is byte-identical upstream to the release the PR sets as `upstream_base` (else the tag in its slug), and that tag is on upstream's default branch, so folding a later release into an open sync PR is fine once `upstream_base` says so; adapting a change, or any file you wrote, still needs the owner's answer. The owner retires the rule to go back to asking.
+- **Find.** Retros (§10). Every `research_every_days`: a spike ticket on what changed in code-generation practice (models, agent features, review techniques, cost levers), with sources, to `project/designs/<date>-<topic>.md`; name it `<component>-<NN>-research-<topic>`, since only a merged spike whose slug starts `research-` counts as research (`duties` shows each built-in duty's last run, next due and how overdue it is). At the end of each feature: re-read `architecture.md` against the goals and the roadmap for hotspots that serialize work, contracts that churn, dependencies newer options beat. Every `upstream_check_hours`: releases of `upstream_repo` newer than `settings.upstream_base` (the release this project materialized from; `gh release list`, `gh release view <tag>`); read each release's What, Why and Migration. With `settings.upstream_sync` `"adopt"` (the default), adopt each release without asking: land it as a `chore-devteam-sync-<tag>` PR that copies the kit verbatim from the tag, never touches `project/` or `run/` and bumps `upstream_base` (`merge --chore devteam-sync-<tag>`, no `--approved`), carry out its Migration steps, and tell the owner what changed. A release that only adds a setting with a null default (unset: off, none) needs no owner answer for it: in a sync whose kit files `merge` finds are the release's, byte for byte (under `"adopt"` or the owner's sync rule), it reads a key the old kit never named, left unset in `settings.md` or written in as null, as no change, so leave it unset and don't ask the owner whether to adopt it. A new key with any other default, a value written in, a moved default of a key the old kit had, or a release that drops a key `settings.md` sets from the kit's owner settings, changes its owner class, reads it in fewer places or turns a read of it into the new key's (the same line with the name swapped) still needs the owner's answer, in the owner's class for that key. That reads check is a heuristic, which a read through a computed name or one rewritten past the name escapes: the release's own review is the wall for its code. `merge` adopts a release without an answer only for a whole release strictly newer than main's `upstream_base`, with main merged into the PR, whose tag is on upstream's default branch and whose kit files are exactly those upstream changed since `upstream_base`, each byte-identical to the tag. The one file outside the kit it may carry is the project's `.gitleaks.toml`, where main has none and the kit has `gitleaks.toml`: exactly the two lines that extend it (`[extend]`, then `path = "docs/devteam/gitleaks.toml"`; comments aside), what `init` writes (`governance/quality.md`, Secrets); add it to the sync PR then, and if `merge` finds it outside every component line, land it in its own chore with the `owns` change instead. A release it refuses, a change you would adapt or skip, or a Migration step that needs an owner's setting or decision, is still one `owner-decision` question (`--class governance-edit`). With `"ask"` (the default for a project adopted before the setting), one `owner-decision` question per release, `--class governance-edit` (a sync's kit files need an owner answer in a kit class: Chore PRs, above), recommending adopt, adapt or skip per change, then `merge --chore devteam-sync-<tag> --approved <qid>`. If an owner on `"ask"` wants every release adopted, ask once for a standing rule: ask the sync question with `--rule-scope chore:devteam-sync`, so a rule the owner gives with the answer (on the dashboard or with `--rule`) applies to syncs, not the whole project. With it, `merge --chore devteam-sync-<tag>` needs no `--approved` as long as every kit file the PR changes is byte-identical upstream to the release the PR sets as `upstream_base` (else the tag in its slug), and that tag is on upstream's default branch, so folding a later release into an open sync PR is fine once `upstream_base` says so; adapting a change, or any file you wrote, still needs the owner's answer. The owner retires the rule to go back to asking.
 - **Spend is an improvement target like any other.** Watch cost per merged point (`metrics`: `cost.per_point`, this week against last) and the spend findings: `costly-ticket` (over 2× the median per point), `low-cache-hit`, `cost-per-point-rising`, `cost-hotspot`. Find where it went (`phase_usd`, `cost.by_model`, the ticket's spend in its timeline), then trial a lever on a slice and keep it only if cost per point falls with quality held (first-pass rejection, escaped defects and review churn no worse). Levers within your authority:
   - **Review depth that fits the ticket, as a trial** (`quality.md` §3, Review depth): ask the owner for each trial first (its slice, measures, length and end condition, as that section says), ask it as `ask --class improvement-trial --reasons owner-only` with no default and record the trial as `act --class improvement-trial --approved <that question>` (the kit refuses an answer from another class, and a second use of one answer), and read the lighter tickets' specs and plans in full before approving them, writing the value and refusal checks in the approval act. At the trial's end, report the numbers; keeping it is a new question. Plan tickets small and normal-risk where the work allows it.
   - **The right model for each subagent.** Plans name a tier (`Model: fast | strong`, worker.md §3) and `settings.model_tiers` names the model for each, so switching provider or version is that one setting. Watch `metrics` `model_tiers` (fast and strong tasks, misses, the cheaper share of build spend) and `fast-tasks-unrouted`, which means plans chose fast and builds didn't. Put it in your worker and planner prompts: searching, reading, summarising, running tests and gates, and a cold-confirm pass 2 go to `model_tiers.fast` (your agent's per-subagent model option); design, plan and final reviews, debugging, and every review of a `risk: high` ticket stay on `model_tiers.strong`. Your own reading-heavy subagents follow the same rule.
@@ -541,7 +541,7 @@ An artifact is a page you or a session draws to show the owner something instead
 
 ### Artifact notes
 
-An artifact note is a thread whose subject is an artifact (`subject.kind` is `artifact`): the owner pinned a spot on a page in the Library and wrote about it. The contract `log.schema.json@artifact-notes-1` adds what lets the owner hand a note to the session that draws the page, lets that session mark it addressed, and lets the owner check the change; `log.schema.json@artifact-notes-2` adds the round, which makes the notes one Hand over sends one thread (Rounds, below). This kit reads and checks every field below, and writes `frame`, `shot`, `unready` and `source` (the pictures, below). It writes the hand-over and the marks too (`artifact handoff`, `artifact addressed`), and the viewer's Hand over and Check are kit-145's.
+An artifact note is a thread whose subject is an artifact (`subject.kind` is `artifact`): the owner pinned a spot on a page in the Library and wrote about it. The contract `log.schema.json@artifact-notes-1` adds what lets the owner hand a note to the session that draws the page, lets that session mark it addressed, and lets the owner check the change; `log.schema.json@artifact-notes-2` adds the round, which makes the notes one Hand over sends one thread (Rounds, below); `log.schema.json@artifact-notes-3` makes the owner's notes on a page one thread from the first note, its pins numbered within it (Notes threads, below). This kit reads and checks every field below, and writes `frame`, `shot`, `unready` and `source` (the pictures, below). It writes the hand-over and the marks too (`artifact handoff`, `artifact addressed`), and the viewer's Hand over and Check are kit-145's.
 
 **The fields.** `thread show --json`, `thread list --json` and `/api/threads` give each thread these, null when unset (the first block below):
 
@@ -609,6 +609,193 @@ The first block gives one example value of each field's type; no one note has th
 [
   { "id": "t-20261120-100000000-owner", "path": "index.html", "state": "with plan-pricing", "title": "Start trial", "subject": { "kind": "artifact", "slug": "pricing-mock", "at": "plan-pricing", "path": "index.html" }, "turns": [{ "id": "u-20261120-100000000-owner", "by": "owner", "at": "2026-11-20T10:00:00.000Z", "text": "Make the trial button the primary one." }], "handed": { "to": "plan-pricing", "at": "2026-11-20T10:01:00.000Z" }, "addressed": null, "check": null, "shot": null, "noshot": null, "unready": null, "frame": null, "source": null, "round": "m-20261120-100100000-owner", "pin": 1 }
 ]
+```
+
+**Notes threads.** From `log.schema.json@artifact-notes-3`, the owner's notes on an artifact page are one thread from the first note: a notes thread. Everything above (the fields, Rounds, the state) is how a legacy note reads, one thread per note, and stays so for every note made before. A notes thread is a thread whose `new` line carries `notes: true` (the owner's alone, and only on a thread about an artifact page's element: a canvas note, one whose anchor is a `node` or on an artifact the Library marks canvas, stays a thread of its own). Its spots are its pins: spot 1 is its subject, and spot n is the owner turn that brought it, which carries that spot's `frame` too, the size the owner saw when placing it. The pin number is the spot number, and never changes.
+
+- **The gathering thread** of an artifact version is the newest open notes thread on that slug whose version (as for Rounds: a standing draft is itself, a tree and a gone draft are `main`) is that version and none of whose pins was ever handed over. A new note on that version joins it as its next pin; with none, it starts a notes thread. The kit computes it: `gatheringThread(slug, version)`.
+- **A turn about one pin.** An owner turn may carry `on: n`, naming a spot its thread has when the turn is written, never together with `spot`. That is the reply to pin n, its "not yet". A turn with neither is about the whole thread and changes no pin.
+- **The hand-over** is the owner's set line `handed: {to, at, pins}`, listing the pins it hands, and one message to the recipient naming the thread. A pin's hand-over is the newest `handed` line that lists it, so a later hand-over of other pins leaves it as it was. The thread's own `handed` is the newest hand-over's `{to, at}` while a pin it listed is still with that session, else null. A `handed` line without `pins` on a notes thread (an older kit's) hands no pin: it is no pin's hand-over, and no pickup follows it.
+- **A mark on a pin** is an `addressed` message with `pin: n`; your withdrawal of one is `unready` with `pin: n`. A pin's live mark is the newest `addressed` message naming it, by its hand-over's session or by you, newer than that hand-over, the pin's last word and its newest withdrawal. The owner's accept is a set line `accepted: {pin, at}`, the `at` of the mark they saw: it resolves the pin when that is the pin's live mark at the time of the line, and otherwise resolves nothing and changes nothing. An accepted pin stays resolved: a reply on it changes nothing, and what the owner wants next is a new note, a new pin. Every `handed`, `unready` and `accepted` line counts, not only the newest.
+- **A pin's last word** is the owner's turn that brought it, its `on` turns and the thread's reopens. A turn about the whole thread is none.
+- **Each pin's state** is the first of these that holds:
+
+  resolved; to check; with <session>; open
+
+  Resolved: the thread is resolved, or an `accepted` line resolved it (it stays resolved when the thread is reopened). To check: it has a live mark (`check` is `'addressed'`). With: its hand-over is newer than its last word. A reopen counts as a last word for the pins that aren't resolved, so they turn open.
+- **The view.** `thread show --json`, `thread list --json` and `/api/threads` give a notes thread `notes: true`, `pins` and `pickup`; its own `addressed`, `check`, `shot`, `noshot`, `unready`, `ready`, `source` and `round` are null, and it has no `pin`. Each pin is `{n, turn, spot, frame, said, state, handed, addressed, check, shot, unready, source}`: its number, the turn that brought it, its spot, its frame, the owner's words that brought it, its state (`'open'`, `'with'`, `'to check'` or `'resolved'`), its hand-over `{to, at}` (null when never handed, kept when it no longer stands: the state says), and while it is to check its mark, `'addressed'`, the mark's picture and where it shows now, as the fields above give them for a note; `unready` while it is with a session or open after your withdrawal. An owner turn's `on`, when it names a spot the thread had, shows on that turn.
+- **The pickup.** `pickup` is `{by, at}`, the first turn written by the newest hand-over's session after it, else null: the session's "On it". The view reads no clock. Whether a pickup is late is the reader's: `pickupLate(view, now)` is true on a notes thread whose `handed` is set and `pickup` null, 2 or more minutes after `handed.at`, by the clock of whoever asks.
+- **Whose move.** `waiting` of an open notes thread is the first that applies: handed and not picked up, `'supervisor'` when it was handed to you, else `'session'`, `with` naming the session, even while another pin is open; a pin to check or open, `'owner'`; a pin with a session, `'session'` with `with` naming it (the newest hand-over's among them), or `'supervisor'` for one handed to you until your first turn after that hand-over; every pin resolved, `'owner'` (theirs to resolve). As for a note, a thread that would wait on a session whose worktree is gone (never the responder) waits on you instead: `with` is `'supervisor'`, `waiting` `'supervisor'` until another session's turn after that hand-over, its pins still with the gone session.
+- **The counts.** `hello`'s thread counts (and `/api/data`'s) count a notes thread once: ready if any pin is to check, else the owner's (`you`) if any is open or every pin is resolved, else `waiting` if it waits on you, else `with`.
+- **The actions.** The dashboard's actions on notes threads answer as the block below gives (kit-1508 and kit-1509 build them): `thread-new` on an artifact page answers `{thread, pin}` (pin 1 for a new notes thread); `thread-say` takes `on: n`; `thread-accept-addressed` takes `pin: n`; `artifact-handoff` answers `{to, threads: [{id, pins}], typing: 'started'}`, with no `typed`: the typing runs after the answer.
+- **The release rule.** kit-1507 is in a kit release before kit-1508 or kit-1509 merges: an older kit refuses `notes`, `on`, `pins`, `pin` and `accepted`, or sets them aside, so a note written with them must not reach a kit without them.
+
+The block labelled `notes-view` gives a notes thread's view, shortened to the keys this section adds (its turns and other fields as for any thread); `notes-actions`, one example of each action's request and answer.
+
+```json notes-view
+{
+  "id": "t-20261211-100104000-owner",
+  "notes": true,
+  "waiting": "owner",
+  "with": null,
+  "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:04.000Z"
+  },
+  "pickup": {
+    "by": "responder",
+    "at": "2026-12-11T10:11:04.000Z"
+  },
+  "addressed": null,
+  "check": null,
+  "shot": null,
+  "noshot": null,
+  "unready": null,
+  "ready": null,
+  "source": null,
+  "round": null,
+  "pins": [
+    {
+      "n": 1,
+      "turn": "u-20261211-100104000-owner",
+      "spot": {
+        "kind": "artifact",
+        "slug": "pricing-mock",
+        "at": "main",
+        "path": "index.html",
+        "anchor": {
+          "selector": "#spot-1",
+          "text": "Spot 1"
+        }
+      },
+      "frame": {
+        "w": 1400,
+        "h": 860,
+        "hash": ""
+      },
+      "said": "Make the trial button primary.",
+      "state": "with",
+      "handed": {
+        "to": "responder",
+        "at": "2026-12-11T10:10:04.000Z"
+      },
+      "addressed": null,
+      "check": null,
+      "shot": null,
+      "unready": null,
+      "source": null
+    },
+    {
+      "n": 2,
+      "turn": "u-20261211-100204000-owner",
+      "spot": {
+        "kind": "artifact",
+        "slug": "pricing-mock",
+        "at": "main",
+        "path": "plans.html",
+        "anchor": {
+          "selector": "#spot-2",
+          "text": "Spot 2"
+        }
+      },
+      "frame": {
+        "w": 390,
+        "h": 844,
+        "hash": "#annual"
+      },
+      "said": "Fix spot 2.",
+      "state": "to check",
+      "handed": {
+        "to": "responder",
+        "at": "2026-12-11T10:10:04.000Z"
+      },
+      "addressed": {
+        "by": "responder",
+        "at": "2026-12-11T10:12:04.000Z",
+        "note": "Spot 2 fixed: the button is green now.",
+        "sha": "3f7c2a9e1b0d4c5f6a7b8c9d0e1f2a3b4c5d6e7f",
+        "draft": "chore-artifact-pricing-mock"
+      },
+      "check": "addressed",
+      "shot": null,
+      "unready": null,
+      "source": {
+        "at": "main",
+        "slug": "pricing-mock"
+      }
+    }
+  ]
+}
+```
+
+```json notes-actions
+{
+  "thread-new": {
+    "request": {
+      "title": "Notes on pricing-mock",
+      "subject": {
+        "kind": "artifact",
+        "slug": "pricing-mock",
+        "at": "plan-pricing",
+        "path": "index.html",
+        "anchor": {
+          "selector": "#spot-1",
+          "text": "Spot 1"
+        }
+      },
+      "frame": {
+        "w": 1400,
+        "h": 860,
+        "hash": ""
+      },
+      "text": "Make the trial button primary."
+    },
+    "answer": {
+      "thread": "t-20261211-100101000-owner",
+      "pin": 1
+    }
+  },
+  "thread-say": {
+    "request": {
+      "id": "t-20261211-100101000-owner",
+      "text": "Not yet: make it green too.",
+      "on": 2
+    },
+    "answer": {
+      "ok": true
+    }
+  },
+  "thread-accept-addressed": {
+    "request": {
+      "id": "t-20261211-100101000-owner",
+      "at": "2026-12-11T10:12:04.000Z",
+      "pin": 2
+    },
+    "answer": {
+      "ok": true
+    }
+  },
+  "artifact-handoff": {
+    "request": {
+      "slug": "pricing-mock",
+      "at": "plan-pricing"
+    },
+    "answer": {
+      "to": "plan-pricing",
+      "threads": [
+        {
+          "id": "t-20261211-100101000-owner",
+          "pins": [
+            1,
+            2,
+            3
+          ]
+        }
+      ],
+      "typing": "started"
+    }
+  }
+}
 ```
 
 ## 10. Retros
@@ -715,7 +902,7 @@ When a goal, a ticket or anything else needs several owner answers in a row, ask
 
 This section is the supervisor's: the responder's part (§13) ended at the heading above, and the browser refuses every role but yours.
 
-Use the browser for an outside task: a vendor's dashboard, an account's settings, an analytics page, a form on a site the project uses. It is your work, not an owner-action that hands the owner the whole task (Ask less, act more, §6): the owner is asked only for the login. `devteam.mjs browser` drives a real Chrome from your shell: `open <url>`, `snapshot` (the page as text, a ref on each element), `click <ref>`, `type <ref> --stdin`, `press <key>`, `scroll`, `back`, `tabs`, `screenshot`; `devteam.mjs help` lists every verb. It runs headless, in one private profile for this project that stays signed in across tasks and restarts, and it can't load anything on this machine or its network, so it never reaches a dashboard or an owner button. It needs Chrome and Node 22. A box has both, but a project that pins an older Node puts that Node first on the box's PATH, so there run it as `/usr/local/bin/node docs/devteam/scripts/devteam.mjs browser …`, the image's Node 22. A laptop needs Chrome (or Chromium, or `CHROME_PATH` naming another) and Node 22, and there `browser start --headed` shows its window for a site that refuses a headless one.
+Use the browser for an outside task: a vendor's dashboard, an account's settings, an analytics page, a form on a site the project uses. It is your work, not an owner-action that hands the owner the whole task (Ask less, act more, §6): the owner is asked only for the login. `devteam.mjs browser` drives a real Chrome from your shell: `open <url>`, `snapshot` (the page as text, a ref on each element), `click <ref>`, `type <ref> --stdin`, `press <key>`, `scroll`, `back`, `tabs`, `screenshot`; `devteam.mjs help` lists every verb. `type <ref> --stdin` takes long text, or text with quotes, from a pipe or a file, never a secret. It runs headless, in one private profile for this project that stays signed in across tasks and restarts, and it can't load anything on this machine or its network, so it never reaches a dashboard or an owner button. It needs Chrome and Node 22. A box has both, but a project that pins an older Node puts that Node first on the box's PATH, so there run it as `/usr/local/bin/node docs/devteam/scripts/devteam.mjs browser …`, the image's Node 22. A laptop needs Chrome (or Chromium, or `CHROME_PATH` naming another) and Node 22, and there `browser start --headed` shows its window for a site that refuses a headless one.
 
 - **Hand over for every login, 2FA or captcha.** `browser handover --reason "<what the owner does, on which site>"` asks one Inbox card that opens the live browser view; the owner finishes the step there and presses Done. `browser wait --timeout 10m` prints how it ended, or `timeout` while the owner still has it; work on meanwhile and run it again later. Until the handover closes, the page verbs (`open`, `snapshot`, `click`, `type`, `screenshot`, `forget` and the rest) exit 3 ("the owner has the browser"). Done gives the browser back signed in. Any other close (the owner's Can't right now, or your own `withdraw`) comes back reset on a blank tab, but cookies can outlive the reset: treat it as no login granted, use nothing that session may hold, and hand over again if you still need the login. A site that still refuses after a handover goes to the owner as an owner-action, never worked round.
 - **Never type the owner's passwords**, nor a 2FA code, a recovery code or any other secret, even one the owner offers in chat: the owner types it in the live view. Never ask for one either; a credential the work needs outside a login page is an owner-action with `--secrets` (§6).

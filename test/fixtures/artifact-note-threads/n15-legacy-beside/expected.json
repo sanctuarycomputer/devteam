@@ -1,0 +1,39 @@
+{
+ "about": "a legacy per-note thread in a round beside a notes thread on the same artifact: each read by its own rules, counted apart",
+ "thread": "t-20261211-100115000-owner",
+ "view": {
+  "waiting": "owner",
+  "with": null,
+  "handed": null,
+  "pickup": null
+ },
+ "pins": [
+  {
+   "n": 1,
+   "state": "open",
+   "handed": null,
+   "addressed": null,
+   "unready": null
+  },
+  {
+   "n": 2,
+   "state": "open",
+   "handed": null,
+   "addressed": null,
+   "unready": null
+  }
+ ],
+ "legacy": [
+  {
+   "thread": "t-20261211-100515000-owner",
+   "round": "m-20261211-100615000-owner",
+   "pin": 1
+  }
+ ],
+ "counts": {
+  "you": 1,
+  "waiting": 0,
+  "ready": 0,
+  "with": 1
+ }
+}

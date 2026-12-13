@@ -246,8 +246,8 @@ test('flash A4: text, detail, more, labels, keys and toast text holding markup r
   for (const [what, s] of [['text', `<span class="tt">${e}`], ['mono', `<span class="tt-mono">${e}</span>`], ['Undo label', `data-toast="undo">${e}</button>`]]) assert.ok(t.includes(s), `the toast's ${what} shows as text`);
 });
 
-test('flash contract: test/contracts/flash.md states flash@1, the Which goes where rule and the alignment rule', () => {
-  assert.match(CONTRACT, /^# flash@1\b/m);
+test('flash contract: test/contracts/flash.md states flash@2, the Which goes where rule and the alignment rule', () => {
+  assert.match(CONTRACT, /^# flash@2\b/m);
   for (const fn of EXPORTS.split(', ')) assert.match(CONTRACT, new RegExp(`\`${fn}\\(`), `names ${fn}()`);
   for (const field of ['key', 'tone', 'text', 'detail', 'more', 'action', 'clears', 'at', 'label', 'busy', 'run', 'mono', 'undo', 'align']) assert.match(CONTRACT, new RegExp(`\`${field}\``), `names the field ${field}`);
   assert.match(CONTRACT, /error `sticky`, warning `fix`, info `sticky` and success `auto`/, 'the tone defaults');
@@ -282,7 +282,10 @@ test('flash regions: index.html\'s banners, reload listener and click handler si
   assert.equal(L[R['html-flash'].from - 2], '<!-- html-pagebar end -->', 'the zone right after the page bar');
   // kit-731: the banners and the Reload listener are flashes now; the markers stay, so no other part moves
   assert.deepEqual(inside('html-banners'), ['  <!-- the page\'s load, draw, stale, updated and held messages are flashes in #flashes (kit-731) -->']);
-  assert.deepEqual(inside('reload-wiring'), ['// Reload is the page-updated flash\'s action (loadNow)']);
+  // kit-1537: after kit-731's line, the tab's own reload on an updated page, one block
+  const rw = inside('reload-wiring');
+  assert.equal(rw[0], '// Reload is the page-updated flash\'s action (loadNow). An updated page also reloads a tab with nothing');
+  assert.equal(rw[rw.length - 1], '})();');
   const c = inside('click-actions');
   assert.equal(c[0], "document.addEventListener('click', async (ev) => {");
   assert.match(c[1], /closest\('\[data-hold-id\]'\)/);

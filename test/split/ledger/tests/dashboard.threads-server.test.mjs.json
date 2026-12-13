@@ -1,6 +1,6 @@
 {
   "file": "test/dashboard.threads-server.test.mjs",
-  "ticket": "kit-1003-threads-core",
-  "sha256": "f4a6c54964b8cf758838e45707836831ad65c7e81587098974f2d9d9ece5717e",
-  "source_sha256": "c3d1c66e9913bb497d16d4d5696db0eb8ef3eece61894980f0cb6742749fc6c0"
+  "ticket": "kit-1532-hardening-leftovers",
+  "sha256": "1cf3ea9bf46f74a8b79d439e994cdeea7aefebb5859b8bef9d03295b032d8e5b",
+  "source_sha256": "13ec160c1e294d709b9f7fc0b75952ef792a6823dea2ba78b43f0a438968328f"
 }

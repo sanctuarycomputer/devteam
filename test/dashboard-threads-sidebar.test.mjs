@@ -241,13 +241,14 @@ test('the /view/ tab', { skip: SKIP, timeout: 300000 }, async (t) => {
   const soon = soonIn(p, 30000, () => dash.out());
   await soon("document.documentElement.classList.contains('viewer') && typeof TL === 'object' && TL.have > 0", 'the viewer and its threads read');
 
-  // #tt-peek at the window's top right with the thread count and the red count; the stage below a --bar-h band
+  // #tt-peek at the window's top right with the thread count and the red count; the stage below a --bar-h band and
+  // the viewer tab's flash strip, one bar (flash@2, kit-1479)
   for (const [w, h] of [[1440, 900], [720, 800]]) {
     await size(w, h);
     await soon(`innerWidth === ${w} && ${MIRROR_SHOWN} && document.querySelector('#tt-peek .n.th')?.textContent === '2' && document.querySelector('#tt-peek .n.q')?.textContent === '1'`, `#tt-peek with the counts at ${w}`);
     const m = await p.ev(MIRROR);
     assert.ok(m.hit && Math.abs(m.fromRight - m.pad) <= 1 && Math.abs(m.cy - m.bar / 2) <= 1.5, `${w}: at the top right, centred in the band: ${JSON.stringify(m)}`);
-    assert.equal(m.avTop, 49, `${w}: #artifact-view's top is --bar-h`);
+    assert.equal(m.avTop, 98, `${w}: #artifact-view's top is --bar-h and the strip`);
   }
   await size(1440, 900);
   await soon(`innerWidth === 1440 && ${MIRROR_SHOWN}`, 'back at 1440');

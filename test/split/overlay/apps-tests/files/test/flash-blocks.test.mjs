@@ -273,8 +273,8 @@ test('flash A4: text, detail, more, labels, keys and toast text holding markup r
   for (const [what, s] of [['text', `<span class="tt">${e}`], ['mono', `<span class="tt-mono">${e}</span>`], ['Undo label', `data-toast="undo">${e}</button>`]]) assert.ok(t.includes(s), `the toast's ${what} shows as text`);
 });
 
-test('flash contract: test/contracts/flash.md states flash@1, the Which goes where rule and the alignment rule', () => {
-  assert.match(CONTRACT, /^# flash@1\b/m);
+test('flash contract: test/contracts/flash.md states flash@2, the Which goes where rule and the alignment rule', () => {
+  assert.match(CONTRACT, /^# flash@2\b/m);
   for (const fn of EXPORTS.split(', ')) assert.match(CONTRACT, new RegExp(`\`${fn}\\(`), `names ${fn}()`);
   for (const field of ['key', 'tone', 'text', 'detail', 'more', 'action', 'clears', 'at', 'label', 'busy', 'run', 'mono', 'undo', 'align']) assert.match(CONTRACT, new RegExp(`\`${field}\``), `names the field ${field}`);
   assert.match(CONTRACT, /error `sticky`, warning `fix`, info `sticky` and success `auto`/, 'the tone defaults');

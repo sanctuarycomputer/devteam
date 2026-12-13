@@ -21,6 +21,7 @@ import { compoundBox, markAnswered, seenHash } from '../attachments';
 import { peekHide } from '../peeks';
 import { openFile } from '../peek-kinds';
 import { qAnswer, qRiskAge, qSubject } from '../words';
+import { flash, unflash } from '../../shared/flash/flash';
 
 // each other view's function goes as an arrow typed by that function's own parameters, which spreads its args whole
 
@@ -64,4 +65,9 @@ wireReview({
   qSubject: (...a: Parameters<typeof qSubject>) => qSubject(...a),
   qRiskAge: (...a: Parameters<typeof qRiskAge>) => qRiskAge(...a),
   qAnswer: (...a: Parameters<typeof qAnswer>) => qAnswer(...a),
+  // kit-1539: kit-735's review messages are flash@1's; toast is looked up on window at call time, as index.html's
+  // one script calls its global toast, so a test's wrap of window.toast sees the call (kit-1103's rule)
+  flash,
+  unflash,
+  toast: (...a: unknown[]) => (window as unknown as { toast: (...b: unknown[]) => unknown }).toast(...a),
 });

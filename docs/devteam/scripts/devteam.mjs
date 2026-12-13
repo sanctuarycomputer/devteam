@@ -1034,7 +1034,7 @@ const SETTINGS_WORDS = Object.freeze({
   chore_max_lines: ['Questions and findings', 'A chore outgrown past', 'changed lines under the project folder (mocks and the log left out) a chore may carry before it should be a ticket', 'value'],
   chore_idle_days: ['Questions and findings', 'Ask about an idle chore after', 'days with no progress before you are asked to land, keep or drop a chore (1 to 30); doubled after each Keep it', 'value'],
   chore_idle_open: ['Questions and findings', 'Idle chore questions at once', 'the most questions about idle chores open in your Inbox at one time; 0 asks none', 'value'],
-  answer_carry_since: ['Questions and findings', 'Answers carried out from', "the day (YYYY-MM-DD) from which your answer that approves something stays the supervisor's move until it is carried out", 'value'],
+  answer_carry_since: ['Questions and findings', 'Answers carried out from', "the day (YYYY-MM-DD, the kit's own or earlier) from which your answer that approves something stays the supervisor's move until carried out", 'value'],
   untracked_after_hours: ['Questions and findings', 'Work no record covers after', 'hours anything in the repo (a branch, worktree, PR, thread or question) may go without a record before it is a finding', 'value'],
   reply_slow_seconds: ['Questions and findings', 'A reply slow after', "seconds to the responder's (or a session's) first reply to your turn before it counts as slow", 'value'],
   supervisor_reply_slow_seconds: ['Questions and findings', "The supervisor's reply slow after", 'seconds to the supervisor\'s first reply to your turn (every turn, with the responder off) before it counts as slow', 'value'],
@@ -1168,7 +1168,7 @@ function settingsAt(ref, { orNull = false } = {}) {
 // The classed settings a commit changes against a base: [{ key, cls }], or null if unreadable.
 // Whole keys as before, then the links registry entry by entry: an owner's class needs an
 // owner answer, a registry-edit the supervisor's act (merge checks both).
-function ownerSettingsChanged(base, head) {
+function ownerSettingsChanged(base, head, { sync = null } = {}) {
   let a = settingsAt(base), b = settingsAt(head);
   if (!a || !b) return null;
   // Each side is what that side's kit runs (kit-978): settings.md over the defaults of the kit's
@@ -1181,6 +1181,8 @@ function ownerSettingsChanged(base, head) {
   // does one where either side has no kit scripts at all.
   let owner = OWNER_SETTINGS;
   let drifted = () => null;
+  let added = () => false;
+  let dropped = [], gone = [];
   const unread = [];
   const scripts = kitRel.startsWith('..') ? null : `${kitRel ? `${kitRel}/` : ''}scripts`;
   // every path here is from the repo's top, wherever merge runs from (:(top), --full-tree, --full-name)
@@ -1200,12 +1202,74 @@ function ownerSettingsChanged(base, head) {
       b = { ...db, ...rb };
       const shown = (v) => { if (v === undefined) return 'none'; const s = canonical(v); return s.length > 120 ? `${s.slice(0, 119)}…` : s; };
       drifted = (k) => (!Object.hasOwn(ra, k) && !Object.hasOwn(rb, k) && canonical(da[k]) !== canonical(db[k]) ? `${k}'s default changes from ${shown(da[k])} to ${shown(db[k])}, and settings.md leaves it unset` : null);
+      // An owner key the base's kit had (its OWNER_SETTINGS) that settings.md sets and the head's
+      // OWNER_SETTINGS no longer has, or has in another class, whatever its default: a rename (a new
+      // name, another case, `_` for `-`), a drop or a de-owning, so the owner's value can stop being
+      // read or stop being the owner's. Each one settings.md still sets in what lands is the owner's,
+      // in the class the base gave it; one it set only on main shows as that key's own change. A base
+      // whose OWNER_SETTINGS doesn't read as data can't tell, and below lets nothing pass as new.
+      const oa = read(base, 'OWNER_SETTINGS')?.v;
+      const baseOwner = oa && typeof oa === 'object' && !Array.isArray(oa) ? oa : null;
+      const setOwner = baseOwner ? Object.keys(baseOwner).filter((k) => Object.hasOwn(ra, k) || Object.hasOwn(rb, k)) : [];
+      dropped = setOwner.filter((k) => ob[k] !== baseOwner[k]);
+      gone = dropped.filter((k) => Object.hasOwn(rb, k)).map((k) => ({ k, key: Object.hasOwn(ob, k) ? `settings.md sets ${k}, whose owner class this kit changes from ${baseOwner[k]} to ${ob[k]}` : `settings.md sets ${k}, which this kit no longer has as an owner setting`, cls: baseOwner[k] }));
+      // A key new with the head's kit, in a verified kit sync only: sync is a function the caller
+      // passes for a chore-devteam-sync-<tag> whose kit files it checks are the release's, byte for
+      // byte (upstreamSyncApproval: under "adopt" or the owner's sync rule, never an --approved
+      // answer alone, which a supervisor-written script edit can carry); it runs only when a key
+      // would pass. Any other PR compares as before. The base's kit never names the key in its
+      // scripts (no default, no owner class, no read), so there was nothing of the owner's to change;
+      // the head's kit gives it a null default (unset: off, none), and settings.md leaves it unset or
+      // writes in that null. A non-null default, any other value written in, a key settings.md had
+      // or the base's kit already named (a moved default stays drifted, above) are the owner's, and
+      // nothing passes as new in a landing that drops or re-classes an owner key settings.md sets
+      // (above): the new key may be its new name. "Never names it": git grep finds no word k in any
+      // base script, comments included (exit 1; any other exit, an unreadable ref or a failed git,
+      // names it).
+      const fresh = (k) => gitRun(['grep', '-q', '-w', '-F', '-e', k, base, '--', mjs]).status === 1;
+      const cheap = (k) => !Object.hasOwn(ra, k) && canonical(db[k]) === 'null' && (!Object.hasOwn(rb, k) || rb[k] === null);
+      // The reads of the owner keys settings.md sets, kept (a heuristic, the last test before the
+      // release check): a release that keeps such a key declared but reads it in fewer places, or
+      // turns a read of it into a read of a new key (the same line with the name swapped), may have
+      // moved the owner's value onto the new key, so nothing passes as new. A read is a property
+      // (.k, ['k']) or a quoted 'k' in a script line under <kit>/scripts/, outside the three settings
+      // declarations and outside comments. It can't see a read reached another way (a computed
+      // name), or one rewritten beyond the name swap with another mention added: the release's own
+      // review is the wall for those, as for any kit code.
+      const esc = (k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const readOf = (k) => new RegExp(`\\.${esc(k)}(?![\\w$])|\\[\\s*['"\`]${esc(k)}['"\`]\\s*\\]|['"\`]${esc(k)}['"\`]`);
+      const codeLines = (ref) => (git(['ls-tree', '-r', '--name-only', '--full-tree', ref, '--', `${scripts}/`]) ?? '').split('\n').filter((f) => f.endsWith('.mjs')).flatMap((f) => {
+        let src = git(['show', `${ref}:${f}`]) ?? '';
+        for (const name of ['SETTINGS_DEFAULTS', 'OWNER_SETTINGS', 'SETTINGS_WORDS']) {
+          const m = new RegExp(`^(export )?const ${name} = `, 'm').exec(src);
+          const e = m ? src.slice(m.index).search(/^}\)?;/m) : -1;
+          if (e >= 0) src = src.slice(0, m.index) + src.slice(m.index + e);
+        }
+        return src.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).map((l) => l.replace(/\s\/\/ .*$/, '').trim());
+      });
+      let kept;
+      const readsKept = () => (kept ??= (() => {
+        if (!setOwner.length) return true;
+        const cands = Object.keys(ob).filter((n) => cheap(n) && fresh(n));
+        const A = codeLines(base), B = codeLines(head), all = new Set(B);
+        return setOwner.every((k) => {
+          const re = readOf(k), la = A.filter((l) => re.test(l)), lb = new Set(B.filter((l) => re.test(l)));
+          if (B.filter((l) => re.test(l)).length < la.length) return false;
+          const name = new RegExp(`(?<![\\w$-])${esc(k)}(?![\\w$-])`, 'g');
+          return la.filter((l) => !lb.has(l)).every((l) => cands.every((n) => { const swapped = l.replace(name, n); return swapped === l || !all.has(swapped); }));
+        });
+      })());
+      let verified;
+      const syncOk = () => (verified ??= typeof sync === 'function' && sync() === true);
+      // the cheap comparisons first, git grep after, the reads next, the release check last
+      if (sync && baseOwner && !dropped.length) added = (k) => cheap(k) && fresh(k) && readsKept() && syncOk();
     }
   }
   // gates run in their order, one after another in one checkout, so their order is the owner's too:
   // compared as written (key order included), not canonically
-  const differs = (k) => (k === 'gates' ? JSON.stringify(a[k]) !== JSON.stringify(b[k]) : canonical(a[k]) !== canonical(b[k]));
-  return [...unread, ...Object.entries(owner).filter(([k]) => differs(k)).map(([key, cls]) => ({ key: drifted(key) ?? key, cls })), ...linkOwnerChanges(a.links, b.links)];
+  const differs = (k) => (k === 'gates' ? JSON.stringify(a[k]) !== JSON.stringify(b[k]) : canonical(a[k]) !== canonical(b[k])) && !added(k);
+  const named = new Set(gone.map((c) => c.k));
+  return [...unread, ...gone.map(({ key, cls }) => ({ key, cls })), ...Object.entries(owner).filter(([k]) => !named.has(k) && differs(k)).map(([key, cls]) => ({ key: drifted(key) ?? key, cls })), ...linkOwnerChanges(a.links, b.links)];
   // `const <name> = <value>` (or `export const`) at the start of a line, in exactly one .mjs
   // under <kit>/scripts/ at ref, once, read as data: strings ('…' or "…", simple escapes), numbers,
   // true, false, null, arrays and objects (comments and trailing commas allowed), and a bare name of
@@ -1977,6 +2041,15 @@ const isGitleaksStub = (text) => typeof text === 'string' && text.split('\n').ma
 // A real kit file: under the kit's own path, other than project/ and run/ (a project's own files, and
 // its machine state). Everything else a chore changes is the project's.
 const isKitFile = (f) => { if (kitRel.startsWith('..')) return false; const rel = kitRel ? (f.startsWith(`${kitRel}/`) ? f.slice(kitRel.length + 1) : null) : f; return rel !== null && !/^(project|run)\//.test(rel); };
+// A real kit file's own class (kit-1534), for a chore's --approved (KIT_CLASSES): governance/ is the
+// owner's governance-edit, process/ their process-edit (constitution.md); any other kit file has
+// none, and any kit-class answer approves it. f is a real kit file (isKitFile), so its in-kit path
+// is what follows kitRel. Case is folded first: on a case-folding checkout (macOS's default),
+// Governance/x.md lands in the real governance/ folder (final-1 F1).
+function kitFileClass(f) {
+  const rel = (kitRel ? f.slice(kitRel.length + 1) : f).toLowerCase();
+  return rel.startsWith('governance/') ? 'governance-edit' : rel.startsWith('process/') ? 'process-edit' : null;
+}
 
 // One scope grammar for knowledge scopes and link `for` scopes: <kind> or <kind>:<id>.
 // all and project mean the whole project, and both stay accepted. A later scope kind is one entry.
@@ -2370,6 +2443,12 @@ function integrity(o, file) {
     if (o.type === 'message' && o.selfcheck !== undefined && (o.kind !== 'review-request' || cls !== 'ticket')) return "selfcheck is on a worker's review-request";
     if (o.type === 'message' && isObj(o.selfcheck) && ((o.selfcheck.skipped === undefined) !== (o.selfcheck.unchecked === undefined) || (o.selfcheck.unchecked ?? []).some((s) => !(o.selfcheck.stages ?? []).includes(s)))) return "a review-request's selfcheck has skipped and unchecked together, and unchecked names stages it covered";
     if (o.type === 'thread' && o.frame !== undefined && !(isObj(o.subject) && o.subject.kind === 'artifact')) return "frame is on an artifact note's first line";
+    // artifact-notes-3 (kit-1507): a notes thread, the pin a turn answers and the frame a turn's spot was
+    // placed in are the owner's; a pin on a message is a session's mark on it
+    if (o.type === 'thread' && 'notes' in o && cls !== 'owner') return "notes is on the owner's own thread only: their annotation session";
+    if (o.type === 'turn' && 'on' in o && cls !== 'owner') return "on is on the owner's own turn only: the pin they answer";
+    if (o.type === 'turn' && 'frame' in o && cls !== 'owner') return "frame on a turn is on the owner's own turn only, beside the spot it brings";
+    if (o.type === 'message' && 'pin' in o && o.kind !== 'addressed') return 'pin is on an addressed message: the pin it marks';
     if (o.type === 'turn' && o.routed_session !== undefined && cls !== 'owner') return "routed_session is on the owner's turns, with routed_to session";
     if (o.type === 'turn' && (o.routed_to !== undefined || o.delivered !== undefined) && cls !== 'owner') return "routed_to and delivered are on the owner's turns";
     if (o.type === 'turn' && o.delivered !== undefined && o.routed_to !== 'responder') return 'delivered goes with routed_to responder';
@@ -2434,7 +2513,10 @@ function envelopeErrors(o, file) {
   if (file && writerOfFile(file) !== o.by) errs.push(`by "${o.by}" does not match the file's writer "${writerOfFile(file) ?? '(not a log file)'}"`);
   return errs;
 }
-function checkLine(o, file) {
+// numbers: false leaves out the spot and pin numbers' check against the thread (threadLineProblems):
+// check-pr checks a log PR's added lines against the landed log alone, which may lack the line's
+// thread's other files (log-sync holds a file with an invalid line back and lands the rest)
+function checkLine(o, file, { numbers = true } = {}) {
   if (!o || typeof o !== 'object' || Array.isArray(o)) return ['not a JSON object'];
   const envelope = Object.fromEntries(ENVELOPE.filter((k) => k in o).map((k) => [k, o[k]]));
   const errs = schemaErrors({ ...SCHEMA, $defs: undefined }, envelope, 'line').map((e) => e.replace(/^line\./, ''));
@@ -2479,7 +2561,7 @@ function checkLine(o, file) {
   const t = SCHEMA.$defs.types[o.type];
   const body = Object.fromEntries(Object.entries(o).filter(([k]) => !ENVELOPE.includes(k)));
   errs.push(...schemaErrors(t, body, o.type));
-  if (o.type === 'thread' || o.type === 'turn' || o.type === 'message') errs.push(...threadLineProblems(o));
+  if (o.type === 'thread' || o.type === 'turn' || o.type === 'message') errs.push(...threadLineProblems(o, { numbers }));
   if (o.op === 'new') {
     for (const k of t['x-required-new'] ?? []) if (!(k in body)) errs.push(`${o.type}.${k} is required`);
     for (const k of t['x-set-only'] ?? []) if (k in body) errs.push(`${o.type}.${k} is set later, not at creation`);
@@ -2498,7 +2580,7 @@ function checkLine(o, file) {
 // unknown instead (log-check says upgrade), never to errors: it grants nothing, since nothing here
 // reads it. Writers stay strict: appendLog runs checkLine on the line as given.
 // skip: a line it says to leave out is never parsed (threadLog's), and the rest keep their numbers.
-function parseLines(text, file, { firstLine = 1, validate = true, skip = null } = {}) {
+function parseLines(text, file, { firstLine = 1, validate = true, skip = null, numbers = true } = {}) {
   const lines = [];
   const errors = [];
   const unknown = [];
@@ -2525,7 +2607,7 @@ function parseLines(text, file, { firstLine = 1, validate = true, skip = null } 
       if (o.op === 'set' && !Object.keys(o).some((k) => !ENVELOPE.includes(k))) return void aside(`${o.type}.${extra.join(', ')}`);
       unknown.push(`${file}:${n}: ${o.type}.${extra.join(', ')}`);
     }
-    const errs = validate ? checkLine(o, file) : [integrity(o, file)].filter(Boolean);
+    const errs = validate ? checkLine(o, file, { numbers }) : [integrity(o, file)].filter(Boolean);
     if (errs.length) errors.push(`${file}:${n}: ${errs.join('; ')}`);
     else lines.push({ ...o, __file: file, __line: n });
   });
@@ -3725,12 +3807,16 @@ function wordsWhole(l, parts) {
 // A box's claim and invite links carry their token after the fragment (/auth/claim#<token>): one
 // pasted into a turn, an answer or a pane answer would sit in the log, in threads.jsonl and in a
 // pane for anyone on the box to reuse. The token goes, the link's shape stays (/auth/claim#…). The
-// rule covers every form the gateway would still route with the token intact: a query before the
-// fragment, %23 for #, and the whole link percent-encoded. It is cloud/gateway.mjs's CLAIM_LINK
-// byte for byte (test/org-access.invites.test.mjs compares them). A redacted link doesn't match, so
-// it is idempotent. Strings anywhere in an object or array, keys kept.
+// rule covers these forms the gateway would still route with the token intact: a query before the
+// fragment, %23 for #, the whole link percent-encoded, a backslash or %5C for a slash, and up to
+// four '.' or %2e segments between auth and claim (kit-1532). The query is capped at 2,048
+// characters and the dot segments at four, so a long run of claim paths is read in near-linear
+// time (test/org-access.invites.test.mjs times it). An x/.. pair, a fifth dot segment or a longer
+// query is not covered: only the token's holder writes one. It is cloud/gateway.mjs's CLAIM_LINK byte for
+// byte (test/org-access.invites.test.mjs compares them). A redacted link doesn't match, so it is
+// idempotent. Strings anywhere in an object or array, keys kept.
 function redactClaimLinks(v, depth = 0) {
-  const CLAIM_LINK = /((?:\/|%2F)auth(?:\/|%2F)claim(?:\?[^\s#"'<>`]*)?(?:#|%23))(?!…)[^\s"'<>`)\]}…]+/gi;
+  const CLAIM_LINK = /((?:[\\/]|%2F|%5C)auth(?:[\\/]|%2F|%5C)(?:(?:\.|%2E)(?:[\\/]|%2F|%5C)){0,4}claim(?:\?[^\s#"'<>`]{0,2048})?(?:#|%23))(?!…)[^\s"'<>`)\]}…]+/gi;
   if (typeof v === 'string') return v.replace(CLAIM_LINK, '$1…');
   if (!v || typeof v !== 'object' || depth >= 8) return v;
   if (Array.isArray(v)) return v.map((x) => redactClaimLinks(x, depth + 1));
@@ -4788,7 +4874,7 @@ function logRule(headRef, sha, R = repo('home')) {
     const prev = before === null ? '' : `${before}\n`;
     const next = `${after}\n`;
     if (!next.startsWith(prev)) { fails.push(`project/log/${name}: existing lines were changed or removed`); continue; }
-    const added = parseLines(next.slice(prev.length), name, { firstLine: prev.split('\n').filter(Boolean).length + 1 });
+    const added = parseLines(next.slice(prev.length), name, { firstLine: prev.split('\n').filter(Boolean).length + 1, numbers: false });
     fails.push(...added.errors.map((e) => `added ${e}`));
     const lastAt = (t) => t.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l).at ?? ''; } catch { return ''; } }).pop() ?? '';
     let prevAt = lastAt(prev);
@@ -9888,6 +9974,62 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
   if (approvers.size < need) fails.push(`needs ${need} final APPROVE review(s) at this head from different named reviewers; found ${approvers.size}`);
   for (const r of reviews) for (const f of r.findings) if (blocking(f.severity) && !disposed(f.disposition)) fails.push(`${r.file} ${f.id} (${f.severity}) has no disposition${f.disposition ? ` ("${f.disposition.slice(0, 40)}" isn't one)` : ''}: the author starts its Disposition cell with fixed, wont-fix <reason> or wrong <reason>`);
   if (finals) return fails;
+  // kit-1606: every build task of the plan has an approving task review (worker.md §4), the latest
+  // pass of reviews/task-<n>.md (task-<n>-<pass>.md) saying APPROVE with a named reviewer. A build
+  // task is a "Task N" heading whose Files names a path that overlaps the ticket's touches (a name
+  // with no folder, by the touch's file name); a records-only or "none changed" task is not one.
+  // Files is a "- Files:" bullet with the lines nested under it, or a bare "**Files:**" line with the
+  // list right after it (writing-plans' "- Create:"/"- Modify:"); either may carry a parenthetical
+  // before its colon ("- Files (all in touches):"). A lighter ticket in a review-depth
+  // trial the owner said yes to skips task reviews (quality.md §3): the supervisor's mark, an
+  // improvement-trial act naming the ticket alone and that trial, neither corrected, as
+  // reviewDepthNeedsYes lets one be written. On a forge's check the mark may be in a log that hasn't
+  // landed: a warning there.
+  const planText = read('plan.md');
+  if (planText !== null) {
+    const pl = planText.split('\n');
+    const tasks = new Map();
+    pl.forEach((l, i) => {
+      const m = l.trim().match(/^(#{2,4})\s+Task\s+(\d+)\b/i);
+      if (!m || tasks.has(m[2])) return;
+      const body = [];
+      for (const x of pl.slice(i + 1)) { const h = x.trim().match(/^(#{1,6})\s/); if (h && h[1].length <= m[1].length) break; body.push(x); }
+      tasks.set(m[2], body);
+    });
+    const indent = (l) => l.match(/^\s*/)[0].replace(/\t/g, '    ').length;
+    const filesOf = (body) => {
+      const k = body.findIndex((l) => /^\s*(?:[-*+]\s+)?(?:\*\*|__)?Files\b(?:\s*\([^)\n]*\))?(?:\*\*|__)?\s*:/i.test(l));
+      if (k < 0) return [];
+      const item = (x) => /^\s*[-*+]\s/.test(x);
+      const bullet = item(body[k]);
+      const out = [body[k]];
+      // a bullet: the lines nested under it, blank lines included; a bare line: the list after it, to its first blank or other line
+      for (const x of body.slice(k + 1)) { if (bullet ? x.trim() && indent(x) <= indent(body[k]) : !item(x) && !(x.trim() && indent(x) > indent(body[k]))) break; out.push(x); }
+      const text = out.join('\n');
+      const spans = [...text.matchAll(/`([^`\n]+)`/g)].map((s) => s[1]);
+      const bare = text.replace(/`[^`\n]*`/g, ' ').split(/\s+/).filter((w) => w.includes('/'));
+      return [...spans, ...bare].map((w) => w.trim().replace(/^\.\//, '').replace(/[,.;:)]+$/, '').replace(/#.*$/, '')).filter((w) => w && !/\s/.test(w) && !/^[$~]/.test(w));
+    };
+    const base = (p) => p.slice(p.lastIndexOf('/') + 1);
+    // a name with no folder is held to the touch's file name, never to a bare * or ** (lib/** names no file)
+    const touched = (tok) => (t.touches ?? []).some((e) => { const p = trimSlash(touchPath(e)); const b = base(p); return tok.includes('/') ? globsOverlap(p, trimSlash(tok)) : /^\*+$/.test(b) ? false : hasWild(b) ? pathMatches(b, tok) : b === tok; });
+    const build = [...tasks].filter(([, body]) => filesOf(body).some(touched)).map(([n]) => n);
+    // by pass, and within a pass by its letter: task-2b.md comes after task-2.md
+    const latestTask = (n) => reviews.map((r) => ({ r, m: r.file.match(/^task-(\d+)(?:-(\d+))?([a-z]?)\.md$/) })).filter((x) => x.m && x.m[1] === n).sort((a, b) => (Number(b.m[2] ?? 1) - Number(a.m[2] ?? 1)) || b.m[3].localeCompare(a.m[3]))[0]?.r ?? null;
+    const gaps = build.map((n) => {
+      const r = latestTask(n);
+      const why = !r ? `reviews/task-${n}.md is missing` : r.verdict === 'CHANGES' ? `its latest, ${r.file}, says CHANGES` : r.verdict !== 'APPROVE' ? `its latest, ${r.file}, has no verdict line` : !r.reviewer ? `its latest, ${r.file}, has no "- Reviewer:" line` : null;
+      return why && `plan Task ${n} has no approving task review: ${why}; every build task (one whose Files name a path the ticket touches) gets one (worker.md §4), unless the supervisor marked this ticket a lighter one in a review-depth trial the owner said yes to (quality.md §3)`;
+    }).filter(Boolean);
+    if (gaps.length) {
+      const depthYes = (qid) => { const q = logGet(qid ?? ''); if (q?.type !== 'question' || !REVIEW_DEPTH.test(String(q.question ?? ''))) return false; const v = questionView(q); return v.status === 'answered' && !!v.matched; };
+      const trialOf = (o) => (o?.class !== 'improvement-trial' || correctionOf(o) ? null : o.type === 'decision' ? o : o.type === 'act' ? (o.decision ? trialOf(logGet(o.decision)) : o) : null);
+      const yesTrial = (o) => { const tr = trialOf(o); return !!tr && depthYes(tr.approved_by) && (REVIEW_DEPTH.test(String(tr.what ?? '')) || REVIEW_DEPTH.test(String(o.what ?? ''))); };
+      const widens = /\b(every|all|standing|keep|keeps|kept|extend|extends|widen|widens|permanent|for good)\b/i;
+      const lighter = logObjects('act').some((a) => a.class === 'improvement-trial' && !a.approved_by && (a.refs ?? []).includes(id) && (a.refs ?? []).filter((r) => tickets().has(r)).length === 1 && REVIEW_DEPTH.test(String(a.what ?? '')) && !widens.test(String(a.what ?? '')) && !correctionOf(a) && (a.refs ?? []).some((r) => r !== id && yesTrial(logGet(r))));
+      if (!lighter) for (const f of gaps) { if (forge) warn(`${f} (on a forge's CI the lighter ticket's mark may be in a log that hasn't landed yet: merge checks it)`); else fails.push(f); }
+    }
+  }
   // a row whose cell count differs from its header reads fine here, but not to a reviewer, and dispose
   // refuses it: say how to fix its shape, then fill it
   for (const r of reviews) for (const f of r.findings) if (f.cells) warn(`${r.file} ${f.id}: its row has ${f.cells} cells and the header ${f.width}, so dispose refuses it: ${f.cells > f.width ? 'a "|" inside a cell (a code span too) splits it; escape each as "\\|" (or remove a stray cell)' : 'a cell is missing (an empty Disposition is a cell too, "| |"); add it'}, then fill its Disposition with devteam.mjs dispose ${'<ticket>'} ${r.file} ${f.id} "fixed"`);
@@ -11417,7 +11559,7 @@ function cmdCheckPr() {
     const main = mainSha();
     const OL = ownerSettingsLanding(main, sha, R.settings.merge_method);
     // main's own settings landing are no change, as merge reads them
-    const all = OL.problem || OL.ref === main ? [] : ownerSettingsChanged(main, OL.ref)?.filter((c) => !SUPERVISOR_LINK_CLASSES.includes(c.cls)) ?? null;
+    const all = OL.problem || OL.ref === main ? [] : ownerSettingsChanged(main, OL.ref, { sync: syncCheck(headRef, main, sha) })?.filter((c) => !SUPERVISOR_LINK_CLASSES.includes(c.cls)) ?? null;
     // a chore's gate additions alone are the supervisor's own, as merge takes them out (gateAdditions)
     const gatesAdded = /^(?:refs\/heads\/)?chore-/.test(headRef) && all?.some((c) => c.key === 'gates') && gateAdditions(main, OL.ref).added?.length > 0;
     const changed = gatesAdded ? all.filter((c) => c.key !== 'gates') : all;
@@ -11454,6 +11596,13 @@ function cmdCheckPr() {
 // it. Nobody chose the release it adopts, so it also needs adoptProblem to find nothing.
 // What the check fetched from upstream goes when it's done: a ref left here is foreign history
 // in the host repo, for anything that walks every ref (a secrets scan with --all).
+// For check-pr: a chore-devteam-sync-<tag> head's release check, as merge runs it (sync relief in
+// ownerSettingsChanged), or null for any other head; run only when asked.
+function syncCheck(headRef, main, sha) {
+  const slug = /^(?:refs\/heads\/)?chore-(devteam-sync-.+)$/.exec(headRef ?? '')?.[1];
+  if (!slug) return null;
+  return () => { const base = git(['merge-base', main, sha]); if (!base) return false; const r = upstreamSyncApproval(slug, sha, outsideProject(base, sha)); return !!(r.rule || r.policy); };
+}
 function upstreamSyncApproval(chore, sha, changed) {
   try { return upstreamSyncCheck(chore, sha, changed); } finally {
     for (const r of (git(['for-each-ref', '--format=%(refname)', 'refs/devteam-upstream', 'refs/devteam-upstream-default'], mainRoot) ?? '').split('\n').filter(Boolean)) git(['update-ref', '-d', r], mainRoot);
@@ -14431,6 +14580,9 @@ function cmdMerge() {
   // what the checks said lands at the jobs file (recurringRegistry.landing, home only): the landing
   // merge is held to it before its push (final-10 F1)
   let landsJobs = null;
+  // a devteam-sync chore's release check (upstreamSyncApproval), run at most once: for the new-key
+  // relief in the owner's settings and for the kit files' approval
+  let syncApproval = null;
   { const aq = approved ? logGet(approved) : null; jobAnswer = aq?.type === 'question' && aq.class === 'recurring-edit'; }
   // a linked repo's ticket never changes home's jobs file, so it never lands a job change (task-2 F3)
   if (R.name !== 'home' && jobAnswer) fails.push(`${approved} approves job changes in this repo's recurring.json: land it in a chore PR here`);
@@ -14451,7 +14603,7 @@ function cmdMerge() {
     if (OL?.problem) fails.push(OL.problem);
     const landed = OL?.ref ?? null;
     // main's own settings landing are no change, whatever main's block holds (spec-2 F2)
-    const classed0 = landed && landed !== checkedMain ? ownerSettingsChanged(checkedMain, landed) : [];
+    const classed0 = landed && landed !== checkedMain ? ownerSettingsChanged(checkedMain, landed, { sync: chore?.startsWith('devteam-sync-') && base ? () => !!((syncApproval ??= upstreamSyncApproval(chore, sha, outsideProject(base, sha))).rule || syncApproval.policy) : null }) : [];
     // clearing an artifact's private flag is the owner's, as an owner setting is (privateCleared)
     const cleared = base && projectInRepo ? privateCleared(base, sha).map((s) => ({ key: `artifacts.${s}.private`, cls: 'governance-edit' })) : [];
     const classed = classed0 && [...classed0, ...cleared, ...(jobsChanged ? [{ key: 'recurring', cls: 'recurring-edit' }] : [])];
@@ -14561,13 +14713,23 @@ function cmdMerge() {
     // sit under the kit) need only that answer, held to its own chore below.
     const secretChore = kitAnswer?.secrets.length && kitAnswer.secrets_posted?.length && chore.startsWith('secret-') && kitAnswer.answer?.startsWith('Posted');
     const kit = secretChore ? kitFiles.filter((f) => !secretStores(kitAnswer).includes(f)) : kitFiles;
-    const kitApproved = !kit.length || KIT_CLASSES.includes(kitAnswer?.class);
+    // each governance/ or process/ file only under an answer of its own class (kitFileClass); a
+    // kit adoption (a sync, its revert, a swap of the whole kit) is one decision, so its one answer
+    // of any kit class covers every file: a chore, whatever its slug, whose head sets upstream_base
+    // to a release (vX.Y.Z, an optional -suffix) other than its base's (rulings m-20261212-044354870,
+    // m-20261212-060444467); one that leaves it alone, or sets something else, adopts nothing, and is
+    // held to the files' classes, its name aside
+    const adopts = settingsAt(sha)?.upstream_base;
+    const syncing = !!base && typeof adopts === 'string' && /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(adopts) && adopts !== settingsAt(base)?.upstream_base;
+    const classedKit = syncing ? [] : kit.map((f) => [f, kitFileClass(f)]).filter(([, c]) => c);
+    const kitClasses = [...new Set(classedKit.map(([, c]) => c))];
+    const kitApproved = !kit.length || (KIT_CLASSES.includes(kitAnswer?.class) && kitClasses.every((c) => c === kitAnswer.class));
     // Only these two standing rules approve kit files: an owner's rule that settles owner settings
     // (a gate-change rule, owner_rules) says nothing about the kit's files. Files verbatim from
     // upstream need no question, so an --approved answer outside the kit classes doesn't stop this.
     let kitRule = null;
     if (outside.length && (!approved || !kitApproved) && chore.startsWith('devteam-sync-')) {
-      const r = upstreamSyncApproval(chore, sha, outside);
+      const r = syncApproval ?? upstreamSyncApproval(chore, sha, outside);
       if (r.rule || r.policy) { kitRule = standing = r; out(`kit files match upstream ${r.tag} exactly${r.stub ? `, and ${GITLEAKS_FILE} only extends the kit's gitleaks.toml` : ''}; approved by ${r.rule ? `the owner's standing rule ${r.rule.id}` : 'settings.upstream_sync "adopt"'}; ${r.tag} is ${r.tagSha}`); } else if (r.problem && !approved) fails.push(r.problem);
     }
     if (outside.length && !approved && !kitRule && base) {
@@ -14579,7 +14741,12 @@ function cmdMerge() {
       if (r.rule) { kitRule = standing = r; out(`only adds secret-scan exceptions; approved by the owner's standing rule ${r.rule.id} ("${r.rule.statement}")`); } else if (r.problem) fails.push(r.problem);
     }
     if (outside.length && !approved && !kitRule) fails.push(`touches files outside project/ (${outside.slice(0, 6).join(', ')}${outside.length > 6 ? ', …' : ''}); the owner's answer is needed: merge --chore ${chore} --approved <qid>`);
-    else if (approved && !kitRule && !kitApproved) fails.push(`changes kit files (${kit.slice(0, 6).join(', ')}${kit.length > 6 ? ', …' : ''}); that needs the owner's answer in a ${KIT_CLASSES.join(', ')} question, and ${approved} is ${kitAnswer.class ?? 'classless'}`);
+    else if (approved && !kitRule && !kitApproved) {
+      const listed = `${classedKit.slice(0, 6).map(([f, c]) => `${f} (${c})`).join(', ')}${classedKit.length > 6 ? ', …' : ''}`;
+      if (!KIT_CLASSES.includes(kitAnswer.class)) fails.push(`changes kit files (${kit.slice(0, 6).join(', ')}${kit.length > 6 ? ', …' : ''}); that needs the owner's answer in a ${KIT_CLASSES.join(', ')} question, and ${approved} is ${kitAnswer.class ?? 'classless'}`);
+      else if (kitClasses.length > 1) fails.push(`changes kit files of two or more classes: ${listed}; one answer covers one class, so split this into one PR per class (${kitClasses.join(', ')}), each with the owner's answer of its class`);
+      else fails.push(`changes kit files ${listed}; that needs the owner's answer in a ${kitClasses[0]} question, and ${approved} is ${kitAnswer.class}`);
+    }
   }
   if (approved) {
     const av = ownerAnswer(approved, 'merge --approved');
@@ -14681,6 +14848,8 @@ function cmdMerge() {
     try {
       for (const [name, spec] of gates.filter(applies).filter(([n]) => !coveredNow.has(n))) {
         const cmd = typeof spec === 'string' ? spec : spec.cmd;
+        // the graph a validate gate reads, before and after it and outside its ms
+        const graph0 = graphGate(spec) ? graphState(graphScope(!plan && !chore ? id : null, false)) : undefined;
         const started = Date.now();
         const gp = gentlePlan();
         let ok = true;
@@ -14692,6 +14861,7 @@ function cmdMerge() {
         const ran = gentleFields(gp);
         const tests = typeof spec === 'object' && spec.junit ? readJunit(path.join(wt, spec.junit)) : [];
         const ms = Date.now() - started;
+        Object.assign(ran, graphField(graph0));
         // A ratchet gate that fails here and also fails at the merge base is pre-existing debt, not
         // this PR's: it passes with a warning (quality.md §2, modes), and its line says so, so the
         // gate's fail rate counts only failures that were the PR's.
@@ -14719,11 +14889,13 @@ function cmdMerge() {
     const wt = detachedWorktree(sha, `gate-add-${slug(branch)}`, R);
     try {
       for (const [name, spec] of gateAdds) {
+        const graph0 = graphGate(spec) ? graphState(graphScope(null, false)) : undefined;
         const started = Date.now();
         const gp = gentlePlan();
         let ok = true;
         try { execFileSync(...gentleArgv(gp, 'sh', ['-c', typeof spec === 'string' ? spec : spec.cmd]), { cwd: wt, stdio: 'inherit', env: gateEnv(null, R) }); } catch { ok = false; }
-        appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, sha, tests_total: 0, tests: [], preexisting: !ok && spec.mode === 'ratchet' ? true : undefined, ...gentleFields(gp) }, 'supervisor');
+        const ms = Date.now() - started;
+        appendLog({ type: 'gate', gate: name, ok, ms, sha, tests_total: 0, tests: [], preexisting: !ok && spec.mode === 'ratchet' ? true : undefined, ...gentleFields(gp), ...graphField(graph0) }, 'supervisor');
         if (!ok && spec.mode !== 'ratchet') fails.push(`the gate ${name} this PR adds fails at ${sha.slice(0, 12)}: fix it, or add it with "mode": "ratchet", since a failing gate would refuse every merge after it`);
       }
     } finally {
@@ -15820,6 +15992,7 @@ function askLine({ thread, about, reask } = {}) {
     if (!logGet(v)) die(`--from ${v}: no record ${v} in the log`);
     return v;
   })() ?? about?.about_turn;
+  const signals = signalsFlag();
   if (flags.paths !== undefined && !about?.paths) die("ask --paths: the paths the owner asked for in a thread are bound in its thread: thread ask <t-id> --turn <u-id> --paths <p,…>");
   // a recurring-edit question asked again in the owner's thread cites their turn as reask (kit-165), never about
   if (!about) for (const k of ['turn', 'seen-turn', 'at']) if (flags[k] !== undefined && !(k === 'turn' && reask && flagStr('class') === 'recurring-edit')) die(`ask --${k}: a question about the owner's turn is asked in its thread: thread ask <t-id> --turn <u-id>`);
@@ -16477,7 +16650,7 @@ function askLine({ thread, about, reask } = {}) {
     deadline: def ? deadlineAt ?? (writerClass(by) === 'planner' ? ((at) => new Date(Date.parse(at) + plannerDefaultWait()).toISOString()) : new Date(Date.now() + Math.max(loadSettings().question_default_after_hours * 3600000, by === 'supervisor' ? 0 : 15 * 60000)).toISOString()) : undefined,
     blocks, ...rating, settles: settles.length ? settles : undefined, settles_if: settles.length ? flagStr('settles-if') : undefined,
     approves: approves.length ? approves : undefined, evidence, note: flagStr('note'), secrets, review, thread, acks: acksAsked && (acksAsked.length === 1 ? (({ spent, ...a }) => a)(acksAsked[0]) : acksAsked.map(({ spent, ...a }) => a)), detail: detail || undefined,
-    about_turn: about?.about_turn, paths: about?.paths, seen: about?.seen, owner_said_turn: about?.owner_said_turn, owner_said_at: about?.owner_said_at, from,
+    about_turn: about?.about_turn, paths: about?.paths, seen: about?.seen, owner_said_turn: about?.owner_said_turn, owner_said_at: about?.owner_said_at, from, signals,
     why_asked: { rung: onLadder ? rungFor(cls, scope) : undefined, ceiling: onLadder ? L.classes[cls].ceiling : undefined, reasons },
   };
   // the owed hand checks are listed whole, so a goal-met question too long for the log is refused here, naming what to cut
@@ -16744,9 +16917,12 @@ function signedTurnProblem(u, objects = readLog().objects) {
   if (!threadsNeedGateway()) return 'this instance runs off the box, with no gateway, so no turn here is signed';
   const pr = u.proof;
   if (!isObj(pr)) return 'it carries no signature from the gateway (a turn from a terminal, the hub, MCP, someone not the owner, or one too long to keep it)';
-  const w = ownerTurnProofProblem(pr, Date.parse(u.created_at));
+  // kit-1611: a proof kept with the words cut out is checked on the bytes rebuilt from this turn's own words
+  const body = keptProofBody(pr, u.text);
+  if (body === null) return "its signed body can't be read";
+  const w = ownerTurnProofProblem({ ...pr, body }, Date.parse(u.created_at));
   if (w) return w;
-  const b = proofBody(pr);
+  const b = proofBody({ body });
   if (!b) return "its signed body can't be read";
   const files = Array.isArray(b.files) ? b.files : [];
   const words = typeof b.text === 'string' && b.text.trim() ? b.text.trim() : `${plural(files.length, 'file')} dropped`;
@@ -16769,6 +16945,17 @@ function signedTurnProblem(u, objects = readLog().objects) {
   const twin = [...objects.values()].find((o) => ['turn', 'thread'].includes(o.type) && o.proof?.nonce === pr.nonce && o.id !== u.id && !(o.type === 'thread' && o.id === u.thread));
   if (twin) return `its signature is ${twin.id}'s too`;
   return null;
+}
+// kit-1611: the signed body (base64) of an owner's kept thread proof: as kept (body), or rebuilt from a press kept
+// with its words cut out (press, its text { lead, trail }: the whitespace the line's words were trimmed of) and
+// the line's own words, which the turn line holds once. null when the press can't be read.
+function keptProofBody(pr, words) {
+  if (typeof pr?.body === 'string') return pr.body;
+  const p = pr?.press;
+  if (!isObj(p) || !isObj(p.text) || typeof words !== 'string' || Object.keys(p.text).some((k) => !['lead', 'trail'].includes(k))) return null;
+  const { lead = '', trail = '' } = p.text;
+  if (typeof lead !== 'string' || typeof trail !== 'string' || /\S/.test(lead + trail)) return null;
+  return Buffer.from(JSON.stringify({ ...p, text: lead + words + trail })).toString('base64');
 }
 // --from-turn: the owner said it in a thread, in a turn already verbatim in the log, and the supervisor
 // records the decision it settles, as from chat but with the turn in place of a quote, so no
@@ -17474,7 +17661,17 @@ const subjectKey = (s) => { const spot = () => (s.anchor?.node !== undefined ? `
 // What a thread, turn or message line holds beyond what the schema's walk can say: sizes in bytes, a
 // title of one line, a subject with only its kind's keys, the supervisor's fields on its own turns,
 // and (artifact-notes-1) the hand-over's, withdrawal's, frame's, picture's and mark's text and times.
-function threadLineProblems(o) {
+// each thread's spot times (its owner turns' own spots), indexed once per fold
+const threadSpotIndex = new WeakMap();
+function threadSpotTimes(objects) {
+  let m = threadSpotIndex.get(objects);
+  if (m) return m;
+  m = new Map();
+  for (const u of objects.values()) if (u.type === 'turn' && u.created_by === 'owner' && isSpot(u.spot) && !spotProblem(u.spot)) { const a = m.get(u.thread); if (a) a.push(u.created_at); else m.set(u.thread, [u.created_at]); }
+  threadSpotIndex.set(objects, m);
+  return m;
+}
+function threadLineProblems(o, { numbers = true } = {}) {
   const errs = [];
   const over = (k, v, max) => { if (typeof v === 'string' && Buffer.byteLength(v) > max) errs.push(`${o.type}.${k} is ${Buffer.byteLength(v)} bytes; at most ${max}`); };
   // artifact-notes-1: one line of text within its bytes; a time as the log stamps it; a picture
@@ -17482,8 +17679,27 @@ function threadLineProblems(o) {
   const oneLine = (v, min, max) => typeof v !== 'string' || (!UNSAFE_TEXT.test(v) && Buffer.byteLength(v) >= min && Buffer.byteLength(v) <= max);
   const iso = (k, v) => { if (typeof v === 'string' && !READY_AT.test(v)) errs.push(`${o.type}.${k} is an ISO timestamp (2026-11-10T10:30:00.000Z)`); };
   if (isObj(o.shot) && (o.shot.dark === true) !== (isObj(o.shot.sum) && o.shot.sum.dark !== undefined)) errs.push(`${o.type}.shot.dark goes with sum.dark`);
+  // artifact-notes-3 (kit-1507): a spot or pin number names one its thread has when the line is written:
+  // its spots before the line (the subject's, then each owner turn's own), a notes thread's being its pins.
+  // Only when the log holds the thread: a line about one it lacks is left to the views, which ignore it.
+  // Not in check-pr (numbers false): the landed log it reads may lack another file's lines of the thread.
+  const spotsBefore = (id, pins) => {
+    const { objects } = threadLog();
+    const th = typeof id === 'string' ? objects.get(id) : null;
+    if (th?.type !== 'thread') return null;
+    if (pins && th.notes !== true) return 0;
+    let n = isSpot(th.subject) ? 1 : 0;
+    for (const at of threadSpotTimes(objects).get(id) ?? []) if (at < o.at) n++;
+    return n;
+  };
+  const named = (what, id, ns, pins = true) => {
+    const k = numbers && ns.some(Number.isInteger) ? spotsBefore(id, pins) : null;
+    const over = k === null ? undefined : ns.find((x) => Number.isInteger(x) && x > k);
+    if (over !== undefined) errs.push(`${what} names ${pins ? 'pin' : 'spot'} ${over}, and thread ${id} has ${k} ${pins ? 'pin' : 'spot'}${k === 1 ? '' : 's'}`);
+  };
   if (o.type === 'message') {
     if (o.kind === 'addressed' && !oneLine(o.text, 0, 300)) errs.push("an addressed message's text is one line of at most 300 bytes");
+    if (o.pin !== undefined) named('message.pin', o.thread, [o.pin]);
     return errs;
   }
   if (o.type === 'thread') {
@@ -17496,6 +17712,11 @@ function threadLineProblems(o) {
       if (!oneLine(o.unready.reason, 12, 300)) errs.push('thread.unready.reason is one line of 12 to 300 bytes');
     }
     if (isObj(o.frame) && !oneLine(o.frame.hash, 0, 200)) errs.push('thread.frame.hash is one line of at most 200 bytes');
+    // artifact-notes-3: a notes thread is about an artifact page's element; its pins are its spots
+    if (o.notes !== undefined && !(isObj(o.subject) && o.subject.kind === 'artifact' && o.subject.anchor?.node === undefined)) errs.push("thread.notes is on a thread about an artifact page's element (subject kind artifact, never a canvas node)");
+    if (isObj(o.handed) && Array.isArray(o.handed.pins)) named('thread.handed.pins', o.id, o.handed.pins);
+    if (isObj(o.unready) && o.unready.pin !== undefined) named('thread.unready.pin', o.id, [o.unready.pin]);
+    if (isObj(o.accepted)) { iso('accepted.at', o.accepted.at); named('thread.accepted.pin', o.id, [o.accepted.pin]); }
     if (typeof o.title === 'string' && UNSAFE_TEXT.test(o.title)) errs.push('thread.title is one line of plain text');
     if (o.subject !== undefined) { const p = subjectProblem(o.subject); if (p) errs.push(`thread.subject: ${p}`); }
     // kit-761: the subject moves on a set line only with the reply that made it and the subject it replaces (the fold checks they hold)
@@ -17516,6 +17737,11 @@ function threadLineProblems(o) {
     if (o.by !== 'owner' && o.files !== undefined) errs.push("files are on the owner's own turns");
     if (o.by === 'owner' && (o.re !== undefined || o.off_subject !== undefined)) errs.push("re and off_subject are on a reply, never the owner's turn");
     if (o.spot !== undefined) { const p = spotProblem(o.spot); if (p) errs.push(`turn.spot: ${p}`); }
+    // artifact-notes-3: a turn brings a spot or answers one (on), never both; a frame comes with the spot it brings
+    if (o.spot !== undefined && o.on !== undefined) errs.push('a turn carries spot or on, never both');
+    if (o.frame !== undefined && o.spot === undefined) errs.push('turn.frame goes with turn.spot: the frame the owner saw when placing it');
+    if (isObj(o.frame) && !oneLine(o.frame.hash, 0, 200)) errs.push('turn.frame.hash is one line of at most 200 bytes');
+    if (o.on !== undefined && o.spot === undefined) named('turn.on', o.thread, [o.on], false);
     if (typeof o.off_subject === 'string' && UNSAFE_TEXT.test(o.off_subject)) errs.push('turn.off_subject is one line of plain text');
     over('off_subject', o.off_subject, OUTCOME_MAX);
     if (o.by === 'owner' && o.no_ask !== undefined) errs.push("no_ask is on a reply, never the owner's turn");
@@ -17573,10 +17799,19 @@ function threadViews(objects) {
     const chip = answeringChip(t, ts, objects);
     if (chip) v = { ...v, answering: chip };
     // the responder draws in no worktree of its name (its draft is chore-artifact-<slug>): never gone here
-    if (v.status === 'open' && v.subject?.kind === 'artifact' && v.handed && !v.check && v.handed.to !== 'supervisor' && v.handed.to !== 'responder' && gone(v.handed.to)) {
+    if (v.status === 'open' && v.subject?.kind === 'artifact' && !v.notes && v.handed && !v.check && v.handed.to !== 'supervisor' && v.handed.to !== 'responder' && gone(v.handed.to)) {
       // waiting as for a note handed to the supervisor: its reply or the responder's, not the gone session's own words
       v = { ...v, with: 'supervisor', waiting: v.turns.some((u) => u.by !== 'owner' && u.writer !== v.handed.to && u.at > v.handed.at) ? 'session' : 'supervisor' };
     }
+    // artifact-notes-3: a notes thread waiting on a session whose worktree is gone waits on the supervisor,
+    // as a note does (above): its pins stay with that session, the thread's move is the supervisor's
+    if (v.notes && v.status === 'open' && v.with && v.with !== 'supervisor' && v.with !== 'responder' && gone(v.with)) {
+      const was = v.with;
+      const since = v.pins.filter((p) => p.state === 'with' && p.handed?.to === was).map((p) => p.handed.at).sort().pop() ?? '';
+      v = { ...v, with: 'supervisor', waiting: v.turns.some((u) => u.by !== 'owner' && u.writer !== was && u.at > since) ? 'session' : 'supervisor' };
+    }
+    // artifact-notes-3: a notes thread's pins to check, each where its mark shows now
+    if (v.notes && v.pins.some((p) => p.check)) v = { ...v, pins: v.pins.map((p) => (p.check ? { ...p, source: noteSource({ subject: { slug: v.subject.slug, at: typeof p.spot?.at === 'string' ? p.spot.at : v.subject.at }, check: 'addressed', shot: null, addressed: p.addressed }, (holds ??= shotHoldsOnce())) } : p)) };
     return noteToCheck(v) ? { ...v, source: noteSource(v, (holds ??= shotHoldsOnce())) } : v;
   });
   // artifact-notes-2 (kit-938): each artifact note's pin, its place by creation among every note of its
@@ -17586,6 +17821,22 @@ function threadViews(objects) {
   const pins = new Map();
   for (const vs of rounds.values()) vs.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)).forEach((v, i) => pins.set(v.id, i + 1));
   return pins.size ? views.map((v) => (pins.has(v.id) ? { ...v, pin: pins.get(v.id) } : v)) : views;
+}
+// artifact-notes-3 (kit-1507): the gathering thread of an artifact version, the notes thread a new note on
+// it joins: the newest open notes thread on that slug whose version (noteVersion) is that version and
+// none of whose pins was ever handed over; null when there is none. Its view, from views (every
+// thread's, as threadViews gives them).
+function gatheringThread(slug, version, views = threadViews(threadLog().objects), live = noteDraftsLive()) {
+  const here = views.filter((v) => v.notes === true && v.status === 'open' && v.subject?.slug === slug && noteVersion(v.subject.at, live) === version && !v.pins.some((p) => p.handed));
+  return here.sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id))[0] ?? null;
+}
+// artifact-notes-3 (kit-1507): whether a notes thread's hand-over is late to be picked up, by the
+// reader's own clock (now, in ms): handed, no pickup, and 2 minutes or more since the hand-over. A
+// view is a fold of the log and says nothing late itself; any other thread is never late here.
+function pickupLate(view, now) {
+  if (view?.notes !== true || !view.handed || typeof view.handed.at !== 'string' || view.pickup) return false;
+  const at = Date.parse(view.handed.at);
+  return Number.isFinite(at) && Number(now) - at >= 2 * 60000;
 }
 // What the kit saw when the owner wrote in a thread about a planner's work (its plan, or one of its
 // questions): the planner's open questions, and the newest turn there naming one of them. Written
@@ -17830,7 +18081,7 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = 
   // threadViews numbers it (pin) among its round's notes.
   const firstRound = art ? t.updates.find((u) => u.by === 'owner' && noteRoundId(u.round)) : null;
   const round = art ? (firstRound ? firstRound.round : t.updates.some(handOk) ? 'before' : 'open') : null;
-  return {
+  const view = {
     // started_by: who started it, from the thread line's writer (kit-108): the owner, or the supervisor
     id: t.id, title: String(t.title ?? ''), subject: isObj(t.subject) ? t.subject : null, started_by: t.created_by === 'supervisor' ? 'supervisor' : 'owner', status, outcome: status === 'resolved' ? t.outcome ?? null : null, ready, first_subject: moves.length && isObj(moves[0].subject_was) ? moves[0].subject_was : null, made,
     turns, questions: qs.map(threadQuestion), waiting, ...(withSession ? { with: withSession } : {}),
@@ -17839,6 +18090,77 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = 
     activity_at: [t.created_at, ...turns.map((u) => u.at), ...t.updates.filter((u) => !Object.keys(u).every((k) => ['at', 'by', 'channel', 'person', 'round'].includes(k))).map((u) => u.at)].sort().pop(),
     first_reply_ms: firstReply ? Date.parse(firstReply.at) - Date.parse(firstOwner.at) : null,
   };
+  if (!(art && t.notes === true)) return view;
+  // artifact-notes-3 (kit-1507; supervisor.md, Artifact notes, Notes threads): a notes thread, the owner's
+  // annotation session on a page. Its spots are its pins, and each pin has the per-note state of
+  // artifact-notes-1 from its own lines: its hand-over (the newest owner handed line listing it), its
+  // marks (addressed messages naming it), the supervisor's withdrawals naming it, the owner's accepts
+  // naming it, and its last word (the turn that brought it, its on turns, the thread's reopens).
+  // Each from its line's own at; a field of the wrong shape is no field. Nothing here reads a clock.
+  const posInt = (x) => Number.isInteger(x) && x >= 1;
+  // an owner turn's on, when it names a spot the thread had by then and brings none itself
+  let had = isSpot(t.subject) ? 1 : 0;
+  ts.forEach((u, i) => { if (turns[i].spot) had++; else if (turns[i].by === 'owner' && posInt(u.on) && u.on <= had) turns[i].on = u.on; });
+  const spots = viewSpots({ subject: t.subject, turns });
+  const pinHands = t.updates.filter((u) => handOk(u) && Array.isArray(u.handed.pins)).map((u) => ({ to: u.handed.to, at: u.at, pins: u.handed.pins.filter(posInt) })).filter((h) => h.pins.length);
+  const pinUnready = t.updates.filter((u) => u.by === 'supervisor' && isObj(u.unready) && typeof u.unready.reason === 'string' && posInt(u.unready.pin));
+  const pinAccepts = t.updates.filter((u) => u.by === 'owner' && isObj(u.accepted) && posInt(u.accepted.pin) && typeof u.accepted.at === 'string');
+  const reopens = t.updates.filter((u) => u.by === 'owner' && u.status === 'open').map((u) => u.at);
+  const pinMarks = ms.filter((m) => typeof m.text === 'string' && posInt(m.pin));
+  const okFrame = (f) => (isObj(f) && Number.isInteger(f.w) && Number.isInteger(f.h) && typeof f.hash === 'string' ? { w: f.w, h: f.h, hash: f.hash } : null);
+  // asOf: the pin as it stood just before that time (an accept is judged by the mark live then); none: now
+  const before = (a, asOf) => asOf === undefined || a < asOf;
+  const pins = spots.map((s) => {
+    const n = s.n;
+    const brought = turns.find((u) => u.id === s.turn) ?? null;
+    const words = [brought?.at ?? t.created_at, ...turns.filter((u) => u.on === n).map((u) => u.at), ...reopens];
+    const hand = (asOf) => pinHands.filter((h) => h.pins.includes(n) && before(h.at, asOf)).pop() ?? null;
+    const lastWord = (asOf) => words.filter((a) => before(a, asOf)).sort().pop() ?? '';
+    const withdrawn = (asOf) => pinUnready.filter((u) => u.unready.pin === n && before(u.at, asOf)).pop() ?? null;
+    // the live mark: the newest addressed message for this pin, by its hand-over's session or the
+    // supervisor, newer than that hand-over, the pin's last word and its newest withdrawal
+    const liveMark = (asOf) => {
+      const h = hand(asOf);
+      if (!h) return null;
+      const floor = [h.at, lastWord(asOf), withdrawn(asOf)?.at ?? ''].sort().pop();
+      return pinMarks.filter((m) => m.pin === n && (m.created_by === h.to || m.created_by === 'supervisor') && m.created_at > floor && before(m.created_at, asOf)).pop() ?? null;
+    };
+    const accepted = pinAccepts.some((a) => a.accepted.pin === n && liveMark(a.at)?.created_at === a.accepted.at);
+    const h = hand();
+    const mark = liveMark();
+    const state = status === 'resolved' || accepted ? 'resolved' : mark ? 'to check' : h && h.at > lastWord() ? 'with' : 'open';
+    const w = withdrawn();
+    const raw = s.turn ? ts.find((u) => u.id === s.turn) : null;
+    return {
+      n, turn: s.turn, spot: s.spot, frame: n === 1 ? frame : okFrame(raw?.frame), said: brought?.text ?? '', state,
+      handed: h ? { to: h.to, at: h.at } : null,
+      addressed: state === 'to check' ? { by: mark.created_by, at: mark.created_at, note: mark.text, sha: typeof mark.sha === 'string' ? mark.sha : null, draft: typeof mark.draft === 'string' ? mark.draft : null } : null,
+      check: state === 'to check' ? 'addressed' : null,
+      shot: state === 'to check' && isObj(mark.shot) ? mark.shot : null,
+      unready: (state === 'with' || state === 'open') && w && w.at > lastWord() ? { at: w.at, reason: w.unready.reason } : null,
+      source: null,
+    };
+  });
+  // the newest hand-over, the thread's handed while a pin it listed is still with that session, and its pickup
+  const last = pinHands.at(-1) ?? null;
+  const withPins = pins.filter((p) => p.state === 'with');
+  const handedNow = status === 'open' && last && withPins.some((p) => last.pins.includes(p.n)) ? { to: last.to, at: last.at } : null;
+  const first = last ? turns.find((u) => u.writer === last.to && u.at > last.at) : null;
+  const pickup = first ? { by: first.writer, at: first.at } : null;
+  // whose move, the first that applies: handed and not picked up; a pin to check or open; a pin with a
+  // session (the supervisor's until its first turn after that hand-over); every pin resolved, the owner's
+  let wait = view.waiting;
+  let withWho = null;
+  if (status === 'open') {
+    if (handedNow && !pickup) { wait = handedNow.to === 'supervisor' ? 'supervisor' : 'session'; withWho = handedNow.to; } else if (pins.some((p) => p.state === 'to check' || p.state === 'open') || !withPins.length) wait = 'owner';
+    else {
+      const p = withPins.reduce((a, b) => (b.handed.at > a.handed.at ? b : a));
+      wait = p.handed.to === 'supervisor' && !turns.some((u) => u.writer === 'supervisor' && u.at > p.handed.at) ? 'supervisor' : 'session';
+      withWho = p.handed.to;
+    }
+  }
+  const { with: _legacyWith, ...rest } = view;
+  return { ...rest, waiting: wait, ...(withWho ? { with: withWho } : {}), ready: null, handed: handedNow, addressed: null, check: null, shot: null, noshot: null, unready: null, source: null, round: null, notes: true, pins, pickup };
 }
 const threadViewOf = (id, objects = readLog().objects) => threadViews(objects).find((x) => x.id === id) ?? null;
 // How a pane line names a subject: its kind and stable id, never its title or capture, which may be
@@ -18085,7 +18407,10 @@ function cmdNews() {
 // has, artifact-notes-1; the key only when one does), else waiting (on the supervisor).
 function threadCounts() {
   const r = { you: 0, waiting: 0, ready: 0, with: 0 };
-  const kind = (v) => (v.ready || v.check ? 'ready' : v.waiting === 'owner' ? 'you' : v.waiting === 'session' ? 'with' : 'waiting');
+  // artifact-notes-3 (kit-1507): a notes thread counts once, as its most pressing pin: ready if any is to
+  // check, else you if any is open (or every pin is resolved, the owner's to resolve), else waiting, else with
+  const notesKind = (v) => (v.pins.some((p) => p.state === 'to check') ? 'ready' : v.pins.some((p) => p.state === 'open') || v.waiting === 'owner' ? 'you' : v.waiting === 'supervisor' ? 'waiting' : 'with');
+  const kind = (v) => (v.notes ? notesKind(v) : v.ready || v.check ? 'ready' : v.waiting === 'owner' ? 'you' : v.waiting === 'session' ? 'with' : 'waiting');
   // artifact-notes-2 (kit-938): an artifact round counts once, as its most pressing open note:
   // ready, else you, else waiting, else with; a round with none open counts nothing
   const ORDER = ['ready', 'you', 'waiting', 'with'];
@@ -18338,16 +18663,32 @@ function cmdThread() {
     }
     return null;
   };
-  const withProof = (line, proof, by) => {
+  // kit-1611: the proof as kept: the signed press with the words this line holds cut out (keptProofBody rebuilds
+  // it), never a second copy of them; a press that can't be rebuilt byte for byte (words that aren't the line's,
+  // a body JSON.stringify wouldn't write) keeps its body whole, as before. A thread's line takes its first turn's words.
+  const keptProof = (proof, words) => {
+    if (!proof || typeof proof.body !== 'string' || typeof words !== 'string' || !words) return proof;
+    let b = null;
+    try { b = JSON.parse(Buffer.from(proof.body, 'base64').toString('utf8')); } catch {}
+    if (!isObj(b) || typeof b.text !== 'string' || b.text.trim() !== words) return proof;
+    // a box capability (a live token) the page didn't cut from the title, subject or spot stays in base64, never in plain text
+    const fields = { ...b, text: '' };
+    if (JSON.stringify(uncapped(fields)) !== JSON.stringify(fields)) return proof;
+    const lead = b.text.slice(0, b.text.length - b.text.trimStart().length), trail = b.text.slice(lead.length + words.length);
+    const { body, ...rest } = proof;
+    const kept = { ...rest, press: { ...b, text: { ...(lead ? { lead } : {}), ...(trail ? { trail } : {}) } } };
+    return keptProofBody(kept, words) === body ? kept : proof;
+  };
+  const withProof = (line, proof, by, words = line.text) => {
     if (!proof) return line;
-    const signed = { ...line, proof };
+    const signed = { ...line, proof: keptProof(proof, words) };
     if (lineFits(signed, by)) return signed;
     warn(`the gateway's signature on this ${line.type} doesn't fit in one log line beside its words, so it is kept unsigned: it won't settle an owner's-word question (say it in fewer words to bind it)`);
     return line;
   };
   // IT-2: an owner's turn for a thread's session (only signed ones are typed there) or with a spot fits with its proof, or is refused
   const keptSigned = (by, proof, route, spot) => by === 'owner' && (!!spot || (!!proof && route?.to === 'session'));
-  const fitsSigned = (lines, proof, spot, by) => lines.map((l) => (proof ? { ...l, proof } : l)).filter((full) => !lineFits(full, by)).slice(0, 1).forEach((full) => {
+  const fitsSigned = (lines, proof, spot, by, words) => lines.map((l) => (proof ? { ...l, proof: keptProof(proof, l.text ?? words) } : l)).filter((full) => !lineFits(full, by)).slice(0, 1).forEach((full) => {
     const over = (Buffer.byteLength(`${JSON.stringify(logLineFor(full, by, `${SCHEMA['x-id'].prefix[full.type]}-00000000-000000000-${by}`))}\n`) - LINE_MAX).toLocaleString('en-US');
     die(spot ? `That message is too long to keep with the spot you pointed at and the gateway's signature: the spot's own parts (what the page said of the element) take ${Buffer.byteLength(JSON.stringify(spot)).toLocaleString('en-US')} bytes, kept twice. Shorten your words by about ${over} characters, or point at a smaller element. Nothing was saved.` : `That message is too long to keep with the gateway's signature, which a turn to this thread's agent always carries: shorten it by about ${over} characters. Nothing was saved.`);
   });
@@ -18668,10 +19009,10 @@ function cmdThread() {
     if (client && !lineFits(turn0, by)) die(ownerTooLong(Buffer.byteLength(`${JSON.stringify(logLineFor(turn0, by, `u-00000000-000000000-${by}`))}\n`) - LINE_MAX));
     // what the kit saw, taken before the thread line, and left off if the turn won't hold it beside the
     // gateway's signature (plannerSaw), which keeps the signature
-    const saw = by === 'owner' ? plannerSaw({ id: null, subject }, turn0, proof, null, answering) : {};
+    const saw = by === 'owner' ? plannerSaw({ id: null, subject }, turn0, keptProof(proof, words), null, answering) : {};
     // IT-2: both lines keep the signature whole (keptSigned), the turn's session named as it will be
-    if (keptSigned(by, proof, route, isSpot(subject) ? subject : null)) fitsSigned([{ type: 'thread', title, subject, frame }, { ...turn0, ...routedFields(route.to === 'session' && route.own && !route.session ? { ...route, session: threadSessionName(`t-00000000-000000000-${by}`) } : route), ...saw }], proof, isSpot(subject) ? subject : null, by);
-    const t = openWith(subject, sayThere, () => appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by), by, { unless: sentUnder(client) }), () => sentBefore(client, sent.client_hash));
+    if (keptSigned(by, proof, route, isSpot(subject) ? subject : null)) fitsSigned([{ type: 'thread', title, subject, frame }, { ...turn0, ...routedFields(route.to === 'session' && route.own && !route.session ? { ...route, session: threadSessionName(`t-00000000-000000000-${by}`) } : route), ...saw }], proof, isSpot(subject) ? subject : null, by, words);
+    const t = openWith(subject, sayThere, () => appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by, words), by, { unless: sentUnder(client) }), () => sentBefore(client, sent.client_hash));
     if (t.held) { sentAs(t.held, client, sent.client_hash); out(t.held.thread); return out(`already taken: this Send (${client}) started ${t.held.thread} with ${t.held.id}; nothing new was written`); }
     // IT-1: rule 3's session is named for the thread just written
     if (route.to === 'session' && route.own && !route.session) route.session = threadSessionName(t.id);
@@ -18823,7 +19164,7 @@ function cmdThread() {
     const route = by === 'owner' ? responderRoute(t, routeObjects(t.subject)) : null;
     const line0 = { type: 'turn', thread: t.id, text: words, refs: refs.length ? refs : undefined, files, pending: by !== 'owner' && flags.pending ? true : undefined, ...(route ? routedFields(route) : {}), re, off_subject: off, no_ask: noAsk, asks: threadSession && flags.asks ? true : undefined, client: client ?? undefined, client_hash: clientHash, spot: spot ?? undefined };
     // what the kit saw (plannerSaw), left off a turn it won't fit beside the gateway's signature
-    const line = { ...line0, ...(by === 'owner' ? plannerSaw(t, line0, proof, shown, answering) : {}) };
+    const line = { ...line0, ...(by === 'owner' ? plannerSaw(t, line0, keptProof(proof, line0.text), shown, answering) : {}) };
     if ((refs.length || line.pending || re || off || noAsk) && !lineFits(line, by)) die('That reply is too long with its links; shorten it.');
     if (files && !lineFits(line, by)) die(FILES_TOO_LONG);
     // the owner's turn carries their name from a server (kit-252): a turn at the page's cap with a
@@ -19121,7 +19462,7 @@ function cmdThread() {
     // kit-336: not while another is open on its subject; the page shows the owner these words, so they name it by its title
     const openNow = (had) => (had.id === t.id ? `${t.id} is open` : `"${had.title}" is already open on this subject: reply there, or resolve it first (${had.id})`);
     const line = words ? { type: 'turn', thread: t.id, text: words, ...routedFields(route), ...(client ? { client, client_hash: hash0 } : {}) } : null;
-    const saw = words && by === 'owner' ? plannerSaw(t, line, proof, shown, answering) : {};
+    const saw = words && by === 'owner' ? plannerSaw(t, line, keptProof(proof, line.text), shown, answering) : {};
     if (words && keptSigned(by, proof, route, null)) fitsSigned([{ ...line, ...saw }], proof, null, by);
     const st = openWith(t.subject, openNow, () => appendLog({ type: 'thread', op: 'set', id: t.id, status: 'open' }, by, { unless: sentUnder(client, t.id) }), () => sentBefore(client, hash0, t.id));
     if (st.held) { sentAs(st.held, client, hash0); return taken(st.held); }
@@ -19154,6 +19495,8 @@ function cmdThread() {
     return out(`responding: ${t.id} (the owner's card says so until you reply; run this again every few minutes of longer work)`);
   }
   if (sub === 'show') {
+    // the box's operator reads a thread (OPERATOR_READS) and writes nothing: --shot draws and keeps a picture
+    if (flags.shot !== undefined && process.env.DEVTEAM_ROLE === 'operator') die('thread show --shot: the operator only reads, and --shot keeps a picture under run/spots; thread show <t-id> [--json] gives each spot\'s fields');
     const t = threadLog().objects.get(id ?? '');
     if (t?.type !== 'thread') die(`no thread ${id ?? '(none given)'}`);
     // the supervisor's kit stamps a planner's turns it reads here (review 14), as questions does, so
@@ -20521,15 +20864,26 @@ const blobOid = (buf) => crypto.createHash('sha1').update(`blob ${buf.length}\0`
 let oidCache = null;
 const OID_CACHE = () => path.join(runDir, 'cache', 'artifact-oids.json');
 function diskOid(e) {
+  // the cache (in the file and in this process) keeps at most 10,000 entries, the oldest written
+  // dropped first (kit-1532): a hit changes nothing, so a refresh of unchanged drafts writes nothing
+  const OID_CACHE_MAX = 10000;
   if (e.size > ARTIFACT_FILE_MAX) return `big:${e.size}:${e.mtime}`;
-  if (!oidCache) { oidCache = { data: {}, dirty: false }; try { oidCache.data = JSON.parse(fs.readFileSync(OID_CACHE(), 'utf8')); } catch {} process.on('exit', () => { if (oidCache.dirty) try { fs.mkdirSync(path.dirname(OID_CACHE()), { recursive: true }); fs.writeFileSync(OID_CACHE(), JSON.stringify(oidCache.data)); } catch {} }); }
+  if (!oidCache) {
+    oidCache = { data: new Map(), dirty: false };
+    try { const was = JSON.parse(fs.readFileSync(OID_CACHE(), 'utf8')); if (was && typeof was === 'object' && !Array.isArray(was)) oidCache.data = new Map(Object.entries(was).filter(([, v]) => typeof v === 'string').slice(-OID_CACHE_MAX)); } catch {}
+    // the box's operator only reads (thread show of a draft's note among them): it hashes again next time
+    process.on('exit', () => { if (oidCache.dirty && process.env.DEVTEAM_ROLE !== 'operator') try { fs.mkdirSync(path.dirname(OID_CACHE()), { recursive: true }); fs.writeFileSync(OID_CACHE(), JSON.stringify(Object.fromEntries(oidCache.data))); } catch {} });
+  }
   const key = `${e.abs}\0${e.size}\0${e.mtime}`;
-  if (oidCache.data[key]) return oidCache.data[key];
+  const had = oidCache.data.get(key);
+  if (had) return had;
   const buf = e.read();
   if (!buf) return `unreadable:${e.size}:${e.mtime}`;
-  oidCache.data[key] = blobOid(buf);
+  const oid = blobOid(buf);
+  oidCache.data.set(key, oid);
+  for (const k of oidCache.data.keys()) { if (oidCache.data.size <= OID_CACHE_MAX) break; oidCache.data.delete(k); }
   oidCache.dirty = true;
-  return oidCache.data[key];
+  return oid;
 }
 const fingerprint = (entries) => sha256([...entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)).map((e) => `${e.path}\0${e.oid ?? (e.abs ? diskOid(e) : blobOid(e.read() ?? Buffer.alloc(0)))}\n`).join(''));
 // A folder's entries as { path, mode, size, read }, by lstat: a symlink is listed (mode 120000),
@@ -20622,11 +20976,14 @@ const WT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 // reviewer's (review-*), a scratch one (tmp-*), or the responder's (a copy of main that ages
 // between its starts, kit-103). Its real path, or null.
 function draftWorktree(name) {
-  if (!WT_NAME.test(name ?? '') || /^(review|tmp)-/.test(name) || name === 'responder') return null;
+  // judged on the folder the name resolves to, which must carry the name itself (kit-1532): a link in
+  // .worktrees never reaches an excluded folder, and the names are matched in any case, as a
+  // case-blind disk opens them
+  if (!WT_NAME.test(name ?? '') || /^(review|tmp)-/i.test(name) || name.toLowerCase() === 'responder') return null;
   try {
     const root = fs.realpathSync(path.join(mainRoot, '.worktrees'));
     const real = fs.realpathSync(path.join(root, name));
-    return path.dirname(real) === root && fs.statSync(real).isDirectory() ? real : null;
+    return path.dirname(real) === root && path.basename(real) === name && fs.statSync(real).isDirectory() ? real : null;
   } catch { return null; }
 }
 // A draft's folder is where it says it is: no symlink on the way to it (the slug folder, artifacts/,
@@ -21246,7 +21603,7 @@ function treeFingerprint(tree) {
     const k = { data: {}, dirty: false };
     try { const d = JSON.parse(fs.readFileSync(file, 'utf8')); if (isObj(d)) k.data = d; } catch {}
     process.on('exit', () => {
-      if (!k.dirty) return;
+      if (!k.dirty || process.env.DEVTEAM_ROLE === 'operator') return;
       const ids = Object.keys(k.data);
       for (const id of ids.slice(0, Math.max(0, ids.length - 20000))) delete k.data[id];
       try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(k.data)); } catch {}
@@ -21273,7 +21630,7 @@ function draftChangedAt(row) {
     const k = { data: {}, dirty: false };
     try { const d = JSON.parse(fs.readFileSync(file, 'utf8')); if (isObj(d)) k.data = d; } catch {}
     process.on('exit', () => {
-      if (!k.dirty) return;
+      if (!k.dirty || process.env.DEVTEAM_ROLE === 'operator') return;
       const keys = Object.keys(k.data);
       for (const key of keys.slice(0, Math.max(0, keys.length - 2000))) delete k.data[key];
       try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(k.data)); } catch {}
@@ -21418,7 +21775,7 @@ function landedArtifacts() {
     next[tree] = d;
     return { ...d, tree };
   }).filter(Boolean);
-  if (canonical(next) !== canonical(cache)) try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(next)); } catch {}
+  if (canonical(next) !== canonical(cache) && process.env.DEVTEAM_ROLE !== 'operator') try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(next)); } catch {}
   return res;
 }
 // A worktree's copy identical to the landed one is not a draft: a merged branch's worktree not yet
@@ -21434,7 +21791,7 @@ function draftArtifacts(landed = landedArtifacts()) {
     const file = path.join(runDir, 'cache', 'artifacts-main-fps.json');
     const k = { data: { sha: null, slugs: {} }, dirty: false };
     try { const d = JSON.parse(fs.readFileSync(file, 'utf8')); if (isObj(d) && typeof d.sha === 'string' && isObj(d.slugs)) k.data = d; } catch {}
-    process.on('exit', () => { if (k.dirty) try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(k.data)); } catch {} });
+    process.on('exit', () => { if (k.dirty && process.env.DEVTEAM_ROLE !== 'operator') try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(k.data)); } catch {} });
     return k;
   })();
   if (msha && mf.data.sha !== msha) { mf.data = { sha: msha, slugs: {} }; mf.dirty = true; }
@@ -21480,6 +21837,19 @@ function draftArtifacts(landed = landedArtifacts()) {
     const { head: _h, ...row } = d;
     return { ...row, canvas_open: !fs.existsSync(path.join(runDir, 'canvas', `${s}.landed`)) };
   };
+  // A page main deleted (kit-949): a copy of one of its versions is a draft that would restore it when
+  // the worktree's HEAD holds main's deletion (the commit on main's first-parent line that last touched
+  // the folder), so the copy was put back after it; a branch behind the deletion, merged or not, holds a
+  // stale copy. Anything git can't show that for (a plain folder, another repo, git failing) is listed.
+  const restores = (w, s) => {
+    const root = draftWorktree(w);
+    const top = git(['rev-parse', '--show-toplevel'], root);
+    try { if (!top || fs.realpathSync(top) !== root) return true; } catch { return true; }
+    const del = git(['log', '-1', '--first-parent', '--format=%H', msha, '--', `${ARTIFACTS_REL}/${s}`], mainRoot);
+    if (!del) return true;
+    const behind = git(['rev-list', '-1', del, '--not', 'HEAD'], root);
+    return behind === null || behind === '';
+  };
   const res = [];
   let names = [];
   // no .worktrees/ is no worktree drafts; drafts from other machines are still listed below
@@ -21494,7 +21864,7 @@ function draftArtifacts(landed = landedArtifacts()) {
       const src = artifactSource(w, s);
       if (!src) continue;
       const d = describeArtifact(s, w, src);
-      if (fpOf.get(s) !== d.fp && !mainFps(s).has(d.fp)) res.push(d);
+      if (fpOf.get(s) !== d.fp && (!mainFps(s).has(d.fp) || (!fpOf.has(s) && restores(w, s)))) res.push(d);
     }
   }
   if (canvasCache && canonical(canvasNext) !== canonical(canvasCache)) try { fs.mkdirSync(path.dirname(canvasFile), { recursive: true }); fs.writeFileSync(canvasFile, JSON.stringify(canvasNext)); } catch {}
@@ -22015,7 +22385,7 @@ function cmdArtifact() {
     if (flags.json) return json(r);
     return out(`${slugName} at ${at}: ${r.error ? `broken (${r.error})` : quoteData(r.title)}, fingerprint ${r.fp.slice(0, 12)}${r.main_fp && r.main_fp !== r.fp ? `; main has another (${r.main_fp.slice(0, 12)})` : ''}`);
   }
-  // artifact versions <slug>: its drafts, main's version, then earlier ones by date; the dashboard's
+  // artifact versions <slug>: one list, newest first (its drafts, main's landed and earlier versions, each dated by its change); the dashboard's
   // /api/artifact-versions runs it. Exit 3: nothing there, which the route tells apart from a failure
   if (sub === 'versions') {
     const slugName = args[0];
@@ -24869,10 +25239,39 @@ function citeTargets() {
 // --decision on a command that logs its own act: checked before the command runs (see dispatch).
 const citing = () => flagStr('decision') ?? undefined;
 
+// --signal on act, decide, ask and problem add: the signals the record answers (observation-signal@1),
+// each a signal key (signalKeyOf) or an observation's id, kept as given. parseArgs keeps a repeated
+// flag's last use only, so every use is read from the words here. Each is checked against the log: an
+// o- word is an observation's id, and a key is one a signal there goes by (an observation's, a
+// correction's, or thread:<t-id>), so a mistyped one is refused before anything is written.
+function signalsFlag() {
+  if (flags.signal === undefined) return undefined;
+  const own = argv.includes('--') ? argv.slice(0, argv.indexOf('--')) : argv;
+  const given = [];
+  own.forEach((a, i) => {
+    if (a !== '--signal' && !a.startsWith('--signal=')) return;
+    const end = own.findIndex((w, j) => j > i && w.startsWith('--'));
+    const words = [...(a === '--signal' ? [] : [a.slice('--signal='.length)]), ...own.slice(i + 1, end === -1 ? own.length : end)];
+    if (!words.length || words.some((w) => !w.trim())) die("--signal names the signals this answers: --signal <signal key|o-id>… (a signal's key, or an observation's id)");
+    given.push(...words);
+  });
+  const signals = [...new Set(given)];
+  const max = SCHEMA.$defs.types.act.properties.signals.maxItems;
+  if (signals.length > max) die(`--signal takes at most ${max} signals, not ${signals.length}: name the ones this answers`);
+  const keys = new Set([...logObjects('observation').map(signalKeyOf), ...calls().filter(correctionOf).map((a) => `correction:${a.class}:${a.scope ?? 'any'}`), ...logObjects('thread').map((t) => `thread:${t.id}`)]);
+  for (const v of signals) {
+    const o = logGet(v);
+    if (v.startsWith('o-') && o?.type !== 'observation') die(`--signal ${v}: no observation ${v} in the log`);
+    if (o && o.type !== 'observation') die(`--signal ${v}: that is ${/^[aeiou]/.test(o.type) ? 'an' : 'a'} ${o.type}; a signal is a signal's key or an observation's id (what it is about goes in --refs)`);
+    if (!o && !keys.has(v)) die(`--signal ${v.length > 100 ? `${v.slice(0, 100)}…` : v}: no signal in the log goes by that key (a key is an observation's --key, or <kind>:<subject>); name an observation's id instead, or copy the key from orient`);
+  }
+  return signals;
+}
+
 function cmdDecide() {
   const what = rest ? rest.join(' ') : flagStr('what');
   const cls = flagStr('class');
-  if (!cls || !what) die('usage: decide --class c [--scope s] [--approved qid|kid] [--options "a" "b"] [--rationale "…"] [--confidence 0-1] [--refs ids] [--on k-…|p-…] [--irreversible] -- "<what you decided>"');
+  if (!cls || !what) die('usage: decide --class c [--scope s] [--approved qid|kid] [--options "a" "b"] [--rationale "…"] [--confidence 0-1] [--refs ids] [--on k-…|p-…] [--signal <key|o-id>…] [--irreversible] -- "<what you decided>"');
   supervisorOnly('decide');
   if (cls === 'drain') die(`decide --class drain: ${DRAIN_RETIRED}`);
   if (cls === 'improvement-trial') upkeepAllows('a new trial');
@@ -24892,6 +25291,7 @@ function cmdDecide() {
     if (o.type === 'knowledge' && o.status !== 'accepted') die(`${k} is ${o.status}: a decision rests only on accepted knowledge`);
     if (refs.includes(k)) die(`${k} is in both --refs and --on: --refs is what the decision is about, --on what it rests on`);
   }
+  const signals = signalsFlag();
   // a remediation decision names the remediation it runs
   if (cls === 'production-remediation') {
     upkeepAllows('a remediation', { noForce: true });
@@ -24949,7 +25349,7 @@ function cmdDecide() {
   if (a.doorCited && a.approval.ticket !== refs[0] && !(features().get(tickets().get(refs[0])?.feature)?.goals ?? []).includes(a.approval.goal)) die(`${approved} answered a one-way door for ${a.approval.ticket ?? a.approval.goal ?? 'something else'}, not for ${refs[0]} or a goal its feature serves`);
   const line = appendLog({
     type: 'decision', class: cls, scope: scope ?? undefined, what, rationale: flagStr('rationale'), options: flags.options !== undefined ? listFlag('options') : undefined,
-    confidence, refs, reversible: !flags.irreversible, rung: a.rung, ceiling: a.ceiling, authority: a.authority, approved_by: approved ?? undefined, knowledge: on.length ? [...new Set(on)] : undefined,
+    confidence, refs, reversible: !flags.irreversible, rung: a.rung, ceiling: a.ceiling, authority: a.authority, approved_by: approved ?? undefined, knowledge: on.length ? [...new Set(on)] : undefined, signals,
   }, 'supervisor');
   out(line.id);
 }
@@ -24960,11 +25360,12 @@ function cmdAct() {
   if (decision && flagStr('class') && flagStr('class') !== decision.class) die(`${decision.id} is in class ${decision.class}; an act carrying it out takes its class`);
   if (decision && (flagStr('approved') || flagStr('scope'))) die(`an act carrying out ${decision.id} takes its scope and approval from it; pass no --scope or --approved`);
   const cls = decision?.class ?? flagStr('class');
-  if (!cls || !what) die('usage: act --decision d-… -- "<what you did>"   |   act --class c [--scope s] [--approved qid|kid] [--refs ids] [--irreversible] [--no-selfcheck "<why>" (approve-spec|plan)] -- "<what you did>"   (without --decision the act is its own decision)');
+  if (!cls || !what) die('usage: act --decision d-… [--signal <key|o-id>…] -- "<what you did>"   |   act --class c [--scope s] [--approved qid|kid] [--refs ids] [--signal <key|o-id>…] [--irreversible] [--no-selfcheck "<why>" (approve-spec|plan)] -- "<what you did>"   (without --decision the act is its own decision)');
   supervisorOnly('act');
   // a session's end is worker|planner <name> --end's own line (endSession, read by sessionEndedAt): a
   // free-form act never stands in for one
   if (cls === 'worker-slots' && /^ended (worker|planner) /.test(what.trim())) die('a session is ended by worker <id> --end or planner <feature> --end, which writes its own line (and closes its window); a free-form act never ends one');
+  const signals = signalsFlag();
   if (flags['no-selfcheck'] !== undefined && !['approve-spec', 'approve-plan'].includes(cls)) die('--no-selfcheck goes with approve-spec and approve-plan only');
   // --repo: the repo link the act was about (a release, staging, production), when not home
   const rid = flagStr('repo');
@@ -25078,7 +25479,7 @@ function cmdAct() {
     const why = g.registry_precondition ? registryAttestGap(g.id) : null;
     if (why) die(`${g.id} has precondition ${g.registry_precondition} marked "the registry is complete", and has no owner's yes to a registry-attest question (${why}): ask --class registry-attest --goal ${g.id} --question "Does the registry list every repo, design file and doc this project depends on?" --recommendation yes, and log goal-readiness once the owner answers yes (planning.md §7)`);
   }
-  const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined, selfcheck }, 'supervisor');
+  const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined, selfcheck, signals }, 'supervisor');
   out(line.id);
 }
 // A plan or design opens with '## TL;DR' and a few bullets: the approach, skimmable (quality.md §6).
@@ -25605,6 +26006,74 @@ function provenanceOf(o) {
 }
 // A record as the views show it: its stage, and an observation's provenance.
 const withOoda = (o) => (o?.type === 'observation' ? { ...o, stage: stageOf(o), provenance: provenanceOf(o) } : { ...o, stage: stageOf(o) });
+// What area an observation is about (observation-signal@1, kit-1307), for a line written without one:
+// a row for each kind the kit itself writes, so no writer changes and history is classed when read.
+// A detector's row (sensor:reading) wins over the kind's own, and detector:* is the default for the
+// detectors only the kit writes (observe refuses them by hand), so a metrics finding added later is
+// process with no row of its own; the metrics rows name today's findings so that telemetry_kinds can
+// refuse each one. null is a kind the kit gives a meaning to whose area is its writer's to say.
+// telemetry is housekeeping, kept out of what steers attention (isTelemetry). Every kind named here
+// is the kit's: telemetry_kinds may not name one (salienceSettingsProblems) and never demotes one.
+const DOMAIN_OF_KIND = {
+  // the pane check's reflexes
+  'pane:*': 'telemetry', 'resent-enter': 'telemetry', 'held-dropped': 'telemetry', 'login-continued': 'telemetry', 'other-account-restarted': 'telemetry',
+  'limit-restarted': 'telemetry', 'idle-restarted': 'telemetry', 'session-relaunched': 'telemetry',
+  // set-asides, resolutions, a check's routine runs and the sensors' daily readings
+  'finding-ack': 'telemetry', 'thread-resolved': 'telemetry', 'sensor-ignored': 'telemetry', 'sensor-unignored': 'telemetry', 'recurring-run': 'telemetry',
+  'sensor:reading': 'telemetry', 'sensor:discovery': 'telemetry',
+  // what the sensors saw, and an incident's course
+  'sensor:*': 'production', down: 'production', up: 'production', slow: 'production', exception: 'production', 'log-error': 'production', 'platform-error': 'production',
+  spike: 'production', deploy: 'production', remediation: 'production', 'remediation-failed': 'production', 'verify-paused': 'production', recurred: 'production',
+  'fix-deployed': 'production', 'fix-regressed': 'production', 'sensor:outcome': 'production', 'suspected-escaped-defect': 'production',
+  // the loop's own working: metrics findings, the week's learning, goals, retros, recurring checks, the fleet
+  'metrics:*': 'process', learning: 'process', reading: 'process', 'hand-check': 'process', 'hand-check-dropped': 'process', 'owner-action-failed': 'process',
+  retro: 'process', 'recurring-failed': 'process', 'recurring-recovered': 'process', 'recurring-reopen': 'process', 'sensor-reconsidered': 'process',
+  'setup-slot-taken-over': 'process', 'host-claimed': 'process', 'footprint-refusal': 'process', link: 'process',
+  // the metrics findings the kit names today (collectMetrics and its helpers, SPEND_FINDINGS, EVERY_REPORT_FINDINGS)
+  ...Object.fromEntries([
+    'account-needs-login accounts-capacity-gap accounts-exhausted agent-exited approval-unchecked blocked blocked-by-goal-hold blocked-on-owner',
+    'blocked-prompt blocked-without-question cert-expiring chat-quote-not-found chore-outgrown cost-hotspot cost-per-point-rising costly-ticket',
+    'dashboard-down detail-follow-up done-elsewhere-gone escaped-defects exterior-drift exterior-stale fast-tasks-unrouted fix-unverified',
+    'flaky-gate flaky-test fleet-idle goal-at-target goal-drained goal-unjudged held-done-elsewhere held-long idle-capacity idle-planning',
+    'inbox-stalled incident-unowned kit-memory lesson-unkept line-empty line-pressure link-behind-auth link-prs-unread link-unreachable',
+    'load-failures log-unsynced long-chain low-cache-hit memory-full merged-out-of-order merged-without-merge mis-rated observe-metrics-overdue',
+    'other-account owner-question-waiting owner-setting-unlanded owner-unread package-pin-skipped package-source-differs package-source-npm-ready',
+    'parallelism-low park-unsent park-unsettled parked-under-run phase-hotspot planner-answer-unrecorded planner-gone planner-rebind',
+    'planner-rebind-corrected pr-changes-unanswered pr-unreviewed priority-inversion probe-costly probe-drift probe-merged probe-missed',
+    'probe-noisy probe-split production-key-in-worktrees question-link-changed question-unrated rating-inflated records-without-code',
+    'recurring-failing recurring-invalid recurring-landing-stalled recurring-stale recurring-stuck release-due reply-slow repo-unreachable',
+    'responder-down responder-overdue responder-stuck restart-gave-up review-churn review-file-missing review-unlanded self-drift self-unlinked',
+    'sensor-credential-ready sensor-discovery-due sensor-down sensor-failing sensor-stale sensor-untriaged session-overdue settled-not-withdrawn',
+    'setup-slot-wait slo-breach-week slow-gate slow-test stale-planner stale-worker strategy-unwritten supervisor-at-limit supervisor-quiet',
+    'suspended-not-woken thread-answer-unbound thread-turn-unbound thread-undelivered thread-waiting tracked-runtime-file unanswered-message',
+    'unowned-files unpriced-model upkeep-move-future upkeep-move-stale upkeep-moves-cycled waiting-heavy waiting-on-supervisor worktree-orphaned',
+  ].join(' ').split(' ').map((k) => [`metrics:${k}`, 'process'])),
+  // the code and the kit's package
+  'package-pinned': 'engineering', 'package-pin-skipped': 'engineering', 'package-source-differs': 'engineering', 'package-source-npm-ready': 'engineering',
+  // kinds the kit reads a meaning in, whose area is the writer's
+  ask: null, 'relayed-ask': null, 'follow-up': null, idea: null, outcome: null, 'escaped-defect': null,
+};
+// An observation's domain: the one written, when the kit knows it; else the table's (the detector's
+// row, the kind's, the detector's default); else telemetry when the kind is one the supervisor demotes
+// (telemetry_kinds, or the list given) and no kind of the kit's; else null. Pure over the record.
+// o is a folded record (created_by, as logObjects gives it and provenanceOf takes), not a raw log
+// line (by): on a raw line the detector is never seen. A detector counts only from the kit's own writer, as provenanceOf reads it: the supervisor's process
+// (a sensor's also the owner's, fromSensor); a hand line that names one is read by its kind alone.
+function domainOf(o, demoted = loadSettings().telemetry_kinds) {
+  const domains = SCHEMA.$defs.types.observation.properties.domain.enum;
+  if (domains.includes(o?.domain)) return o.domain;
+  const kind = typeof o?.kind === 'string' ? o.kind : null;
+  if (kind === null) return null;
+  const det = ['sensor', 'metrics', 'pane'].includes(o.detector) && (o.created_by === 'supervisor' || (o.detector === 'sensor' && o.created_by === 'owner')) ? o.detector : null;
+  const row = (k) => (Object.hasOwn(DOMAIN_OF_KIND, k) ? { d: DOMAIN_OF_KIND[k] } : null);
+  const hit = (det && row(`${det}:${kind}`)) ?? row(kind) ?? (det && row(`${det}:*`));
+  if (hit) return hit.d;
+  // a kind any row names, under any detector, is the kit's: never demoted, whoever wrote the line
+  const kitKind = ['sensor', 'metrics', 'pane'].some((d) => Object.hasOwn(DOMAIN_OF_KIND, `${d}:${kind}`));
+  return !kitKind && Array.isArray(demoted) && demoted.includes(kind) ? 'telemetry' : null;
+}
+// Housekeeping: still logged and counted, left out of orient, the Awareness score, the feed and salience.
+const isTelemetry = (o, demoted) => domainOf(o, demoted) === 'telemetry';
 function cmdObserve() {
   const by = flags.owner ? ownerWriter().by : logWriter();
   // --from (kit-1084): the one log record this observation came from, checked before anything is written
@@ -25653,11 +26122,24 @@ function cmdObserve() {
     if (!found) die(`observe --kind follow-up --subject ${s}: no ticket, chore, goal, thread, feature or component ${s} (a follow-up names where it was found)`);
   }
   if (kind === 'idea' && !from && writerClass(by) !== 'owner') die("no --from: where this idea came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
+  // observation-signal@1 (kit-1307): the writer's own judgment of the line, each checked before anything is written
+  const domains = SCHEMA.$defs.types.observation.properties.domain.enum;
+  const domain = flags.domain === undefined ? undefined : flagStr('domain') ?? '';
+  const echo = (v) => (v.length > 60 ? `${v.slice(0, 60)}…` : v);
+  if (domain !== undefined && !domains.includes(domain)) die(`observe --domain ${echo(domain)}: one of ${domains.join(', ')}`);
+  const judged = (k, lo, hi, whole) => {
+    if (flags[k] === undefined) return undefined;
+    const v = (flagStr(k) ?? '').trim(), n = /^-?(\d+\.?\d*|\.\d+)$/.test(v) ? Number(v) : NaN;
+    if (!(n >= lo && n <= hi) || (whole && !Number.isInteger(n))) die(`observe --${k} ${echo(v)}: ${whole ? 'a whole number' : 'a number'} from ${lo} to ${hi}`);
+    return n;
+  };
+  const clarity = judged('clarity', 0, 1, false), stake = judged('stake', 1, 3, true), urgency = judged('urgency', 1, 3, true);
   const line = appendLog({
     type: 'observation', source: flagStr('source') ?? writerClass(by), subject, kind, from,
     detail, detector: flagStr('detector'), severity: flagNum('severity'), valence: flagNum('valence'),
     source_key: flagStr('key'), source_ref: flagStr('ref'), refs: asList(flags.refs), fix_hint: flagStr('fix'),
     measure: flagStr('value') !== undefined ? { value: Number(flagStr('value')), unit: flagStr('unit') } : undefined,
+    domain, clarity, stake, urgency,
   }, by);
   out(line.id);
 }
@@ -26326,7 +26808,7 @@ function cmdProblem() {
   const [sub, id] = positional;
   const by = () => (flags.owner ? ownerWriter().by : (supervisorOnly('problem'), 'supervisor'));
   if (sub === 'add') {
-    const line = appendLog({ type: 'problem', title: flagStr('title') ?? die('problem add needs --title'), severity: flagNum('severity') ?? die('problem add needs --severity 0-4'), realized: !flags.risk, status: 'open', detail: flagStr('detail'), threatens: asList(flags.threatens), assigned_to: flagStr('assign'), refs: asList(flags.refs) }, by());
+    const line = appendLog({ type: 'problem', title: flagStr('title') ?? die('problem add needs --title'), severity: flagNum('severity') ?? die('problem add needs --severity 0-4'), realized: !flags.risk, status: 'open', detail: flagStr('detail'), threatens: asList(flags.threatens), assigned_to: flagStr('assign'), refs: asList(flags.refs), signals: signalsFlag() }, by());
     return out(line.id);
   }
   if (sub === 'set') {
@@ -29195,6 +29677,98 @@ function readJunit(file) {
 const keepTests = (tests) => [...tests.filter((t) => t.failed).slice(0, 30), ...tests.filter((t) => !t.failed).sort((a, b) => b.ms - a.ms).slice(0, 10)];
 
 const GATE_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+// The kit's own graph gate (a command that runs devteam.mjs validate) judges more than its commit: it
+// reads the shared ticket graph (tickets, their touches and D4 overlaps, features, goals, questions,
+// which are merged) from the log, home's main and the repo links' mains, and judges D4 for the ticket
+// it is scoped to. A supervisor adding a ticket with broad touches can fail it at one commit, and
+// narrowing them pass it again at the same one: a real change, not a flake. Such a gate's line
+// carries graph, a hash of that state, and a fail then pass counts as flaky only when both were the
+// same.
+const GRAPH_GATE = /(?:^|[\s/'"])devteam\.mjs['"]?\s+validate(?:[\s'";&|)]|$)/;
+// The shell text without its comments: a # that starts a word outside quotes, to the line's end,
+// runs nothing, so names no command; one inside quotes is text.
+function shellCode(s) {
+  let o = '', q = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) { o += c; if (c === '\\' && q === '"' && i + 1 < s.length) o += s[++i]; else if (c === q) q = null; continue; }
+    if (c === '\\' && i + 1 < s.length) { o += c + s[++i]; continue; }
+    if (c === "'" || c === '"') { q = c; o += c; continue; }
+    if (c === '#' && (i === 0 || /[\s;&|()]/.test(s[i - 1]))) { while (i + 1 < s.length && s[i + 1] !== '\n') i++; continue; }
+    o += c;
+  }
+  return o;
+}
+const graphGate = (cmd) => GRAPH_GATE.test(shellCode(Array.isArray(cmd) ? cmd.join(' ') : gateCmd(cmd) ?? ''));
+// A gate run by name (gate <name>, test-proof --gate): classed by its settings entry in the repo it
+// runs for when it has one (metrics classes its lines by that entry too), else by the command run.
+const graphGateRun = (name, cmd, R) => { const spec = isObj(R?.settings?.gates) ? ownEntry(R.settings.gates, name) : undefined; return spec !== undefined ? graphGate(spec) : graphGate(cmd); };
+// The ticket validate's D4 is scoped to in a gate (validate's own rule: DEVTEAM_GATE_TICKET, else the
+// session's ticket): ticket is the one the gate's env names; here, whether the gate runs in this
+// checkout (a detached worktree has no ticket branch, so only DEVTEAM_TICKET could name one there).
+function graphScope(ticket, here) {
+  if (ticket) return ticket;
+  if (process.env.DEVTEAM_GATE_TICKET) return process.env.DEVTEAM_GATE_TICKET;
+  try { return (here ? currentTicketId() : process.env.DEVTEAM_TICKET) || null; } catch { return null; }
+}
+// A repo's main commit read fresh from git (no cache: main may move while a gate runs), else null.
+const freshMain = (root, branch) => { for (const r of [`origin/${branch}`, branch]) { const x = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${r}^{commit}`], { cwd: root, encoding: 'utf8' }); if (x.status === 0 && x.stdout.trim()) return x.stdout.trim(); } return null; };
+// What a graph read rests on, cheap to read: home's main and each readable repo link's main, the scope,
+// and every log file's name, size and mtime (run/log and project/log). Equal means a fold would read
+// the same lines at the same mains (as logKey, with no cache of the process touched).
+function graphKey(scope) {
+  const S = loadSettings();
+  const mains = [['home', freshMain(mainRoot, S.main_branch)]];
+  for (const name of Object.keys(isObj(S.links) ? S.links : {}).sort()) {
+    let sha = null;
+    try { if (repoReadable(name)) { const R = repo(name); sha = freshMain(R.root, R.settings.main_branch); } } catch { sha = null; }
+    mains.push([name, sha]);
+  }
+  const files = [];
+  for (const [tag, d] of [['run', liveLogDir()], ['project', durableLogDir()]]) {
+    let names = [];
+    try { names = fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).sort(); } catch {}
+    for (const f of names) { try { const st = fs.statSync(path.join(d, f)); files.push(`${tag}/${f} ${st.size} ${st.mtimeMs}`); } catch {} }
+  }
+  return JSON.stringify([mains, scope ?? null, files]);
+}
+// The graph a validate run reads, as a hash: the mains and scope of graphKey, and the folded
+// tickets, features, goals, questions and merge-word acts. A fold of its own, so no cache this
+// process holds is touched. null when it can't be read.
+function graphState(scope) {
+  try {
+    const key = graphKey(scope);
+    const [mains] = JSON.parse(key);
+    const L = foldLog();
+    const of = (t) => L.byType.get(t) ?? [];
+    const hash = sha256(JSON.stringify([mains, scope ?? null, of('ticket'), of('feature'), of('goal'), of('question'), of('act').filter((a) => a.class === 'merge-word')])).slice(0, 16);
+    return { key, hash, scope };
+  } catch {
+    return null;
+  }
+}
+// A graph gate's line field, from the state read before it ran and again after: the same, that is
+// the graph it read; else (it changed while the gate ran, or couldn't be read) none, which metrics
+// reads as unknown, never a flip. Any other gate: nothing. The after read folds again only when the
+// key moved. Both reads stay outside the run's ms.
+const graphField = (before) => {
+  if (!before) return {};
+  let key = null;
+  try { key = graphKey(before.scope); } catch { key = null; }
+  if (key !== null && key === before.key) return { graph: before.hash };
+  return graphState(before.scope)?.hash === before.hash ? { graph: before.hash } : {};
+};
+// How the settings class each gate, by repo and name ("home\0devteam", "<link>\0test"): true when
+// that repo's entry runs validate. A line is a graph gate's by its own repo's entry; a name its repo's
+// settings don't hold, by whether that repo's lines of it carry graph.
+function graphGateNames() {
+  const S = loadSettings();
+  const names = new Map();
+  const add = (repoName, gates) => { for (const [n, spec] of Object.entries(isObj(gates) ? gates : {})) names.set(`${repoName}\0${n}`, graphGate(spec)); };
+  add('home', S.gates);
+  for (const [l, link] of Object.entries(isObj(S.links) ? S.links : {})) if (isObj(link)) add(l, link.gates);
+  return names;
+}
 const LOAD_FAIL_MIN_RUNS = 10;
 // and at least this many high-load failures (one red in ten against none is chance, not load)
 const LOAD_FAIL_MIN_FAILED = 3;
@@ -29223,17 +29797,30 @@ function loadVsFailure(runs) {
   if (o.high.runs && o.low.runs && o.low.failed) o.ratio = +((o.high.failed / o.high.runs) / (o.low.failed / o.low.runs)).toFixed(2);
   return o;
 }
-function gateStats(runs) {
+function gateStats(runs, graphNames = new Map()) {
   runs = runs.filter((r) => GATE_NAME.test(r.gate ?? ''));
   const byGate = new Map();
   for (const r of runs) (byGate.get(r.gate) ?? byGate.set(r.gate, []).get(r.gate)).push(r);
   const gates = [];
   const flakyGates = [];
   for (const [g, rs] of byGate) {
+    // a graph gate's runs flip only at the same commit and the same graph; one with no graph is unknown.
+    // Each line is classed by its own repo (absent: home): that repo's settings entry of the name
+    // first, else whether that repo's lines of it carry graph. A plain gate of the same name in
+    // another repo keeps its lines, grouped by commit alone.
+    const carries = new Set(rs.filter((r) => r.graph !== undefined).map((r) => r.repo ?? 'home'));
+    const graphLine = (r) => { const k = `${r.repo ?? 'home'}\0${g}`; return graphNames.has(k) ? graphNames.get(k) : carries.has(r.repo ?? 'home'); };
     const bySha = new Map();
-    for (const r of rs.filter((x) => !x.dirty)) (bySha.get(r.sha) ?? bySha.set(r.sha, []).get(r.sha)).push(r);
+    for (const r of rs.filter((x) => !x.dirty)) {
+      const gl = graphLine(r);
+      if (gl && typeof r.graph !== 'string') continue;
+      const k = gl ? `${r.sha}\0graph\0${r.graph}` : r.sha;
+      (bySha.get(k) ?? bySha.set(k, []).get(k)).push(r);
+    }
     const flips = [...bySha.values()].filter((x) => x.some((r) => r.ok) && x.some((r) => !r.ok));
-    if (flips.length) flakyGates.push({ gate: g, commits: flips.length, last_flip: flips.flat().map((r) => r.created_at).sort().pop() ?? null });
+    // graph: true when a flip is a graph gate's (at the same commit and the same graph)
+    const graphFlip = flips.some((x) => graphLine(x[0]));
+    if (flips.length) flakyGates.push({ gate: g, commits: flips.length, last_flip: flips.flat().map((r) => r.created_at).sort().pop() ?? null, ...(graphFlip ? { graph: true } : {}) });
     gates.push({ gate: g, runs: rs.length, fail_rate: +(rs.filter((r) => !r.ok && !r.preexisting).length / rs.length).toFixed(2), preexisting_fails: rs.filter((r) => r.preexisting).length, median_seconds: +(median(rs.map((r) => r.ms)) / 1000).toFixed(1), max_seconds: +(Math.max(...rs.map((r) => r.ms)) / 1000).toFixed(1) });
   }
   const flakyTests = new Map();
@@ -30518,7 +31105,7 @@ function collectMetrics(since, reviewsSince = 0) {
 
   const reviews = reviewStats(reviewsSince);
   const approvals = approvalStats(since, ts);
-  const gates = gateStats(logObjects('gate').filter((g) => Date.parse(g.created_at) >= since));
+  const gates = gateStats(logObjects('gate').filter((g) => Date.parse(g.created_at) >= since), graphGateNames());
   const round = (o) => Object.fromEntries(Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, +v.toFixed(2)]));
   const m = {
     since: since ? new Date(since).toISOString() : null,
@@ -30730,7 +31317,8 @@ function collectMetrics(since, reviewsSince = 0) {
   // A flake is a finding while it's recent: one that hasn't flipped for a week was fixed or
   // explained, and its history stays in gates.flaky_gates without raising it again every day.
   const flakyRecent = (at) => !!at && now - Date.parse(at) < 7 * 24 * 3600000;
-  for (const g of gates.flaky_gates.filter((x) => flakyRecent(x.last_flip))) add('high', 'flaky-gate', g.gate, `failed then passed at the same commit ${g.commits} time(s), last ${g.last_flip.slice(0, 10)}`, 'find the flaky tests (run with --junit) and fix or quarantine them');
+  // a graph gate's flip is at the same commit and the same graph: validate itself gave two answers
+  for (const g of gates.flaky_gates.filter((x) => flakyRecent(x.last_flip))) add('high', 'flaky-gate', g.gate, `failed then passed at the same commit${g.graph ? ' and graph' : ''} ${g.commits} time(s), last ${g.last_flip.slice(0, 10)}`, g.graph ? 'validate gave two answers for one commit and one graph: run it again there, and report what differs to the kit' : 'find the flaky tests (run with --junit) and fix or quarantine them');
   // Gates that fail more under load (owner, 2026-12-03): enough runs on both sides, and the high-load
   // rate at least twice the low one and ten points above it.
   // Compared in whole numbers from the counts (0.15 - 0.05 is under 0.1 in floating point).
@@ -30795,7 +31383,7 @@ function collectMetrics(since, reviewsSince = 0) {
     const w = workerState(id);
     const wait = paneWaiting(id);
     // another account's dialog (kit-1486): its own finding, nothing answers it
-    if (wait?.kind === 'account') add('high', 'other-account', id, `stopped at Claude Code's "This session belongs to another account" dialog: "${wait.line}"`, `nothing answers it (an account choice no agent makes): accounts-tick starts it fresh on its worktree once cswap's active account has settled and has room, within the restart caps (restart-gave-up says when they are spent); otherwise, by hand: worker ${id} --end --reason "<why>", then worker ${id}`);
+    if (wait?.kind === 'account') add('high', 'other-account', id, `stopped at Claude Code's "This session belongs to another account" dialog: "${wait.line}"`, `nothing answers it (an account choice no agent makes): accounts-tick starts it fresh on its worktree once cswap's active account has settled and has room, within the restart caps (restart-gave-up says when they are spent); otherwise, by hand: worker ${id} --end --reason "<why>", then worker ${id}. A box sets CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1, which turns the dialog off, so there it meets only a session started before that`);
     else if (wait) add('high', 'blocked-prompt', id, wait.kind === 'limit' ? `a usage-limit banner in its pane: "${wait.line}"` : `waiting on a prompt in its pane: "${wait.line}"`, `look (tmux select-window -t '${tmuxTarget(id)}') and clear it (supervisor.md §11); a permission prompt a worker should never see means agent_command or its deny rules need a fix, and a folder-trust dialog that agent_trust_command could pre-trust the worktree`);
     // held on purpose, or a launch stopped before it ran (stoppedLaunch), is not stale either.
     // waiting is not stale: an open owner question that blocks the ticket, or the worker's own
@@ -30810,7 +31398,7 @@ function collectMetrics(since, reviewsSince = 0) {
     const who = `plan-${p.feature}`;
     // a planner parked by a drain stopped on purpose: not gone, exited or stale
     if (p.parked) continue;
-    if (p.waiting?.kind === 'account') add('high', 'other-account', who, `stopped at Claude Code's "This session belongs to another account" dialog: "${p.waiting.line}"`, `nothing answers it (an account choice no agent makes): accounts-tick starts it fresh on its worktree once cswap's active account has settled and has room, within the restart caps (restart-gave-up says when they are spent); otherwise, by hand: planner ${p.feature} --end --reason "<why>", then planner ${p.feature}`);
+    if (p.waiting?.kind === 'account') add('high', 'other-account', who, `stopped at Claude Code's "This session belongs to another account" dialog: "${p.waiting.line}"`, `nothing answers it (an account choice no agent makes): accounts-tick starts it fresh on its worktree once cswap's active account has settled and has room, within the restart caps (restart-gave-up says when they are spent); otherwise, by hand: planner ${p.feature} --end --reason "<why>", then planner ${p.feature}. A box sets CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1, which turns the dialog off, so there it meets only a session started before that`);
     else if (p.waiting) add('high', 'blocked-prompt', who, p.waiting.kind === 'limit' ? `a usage-limit banner in its pane: "${p.waiting.line}"` : `waiting on a prompt in its pane: "${p.waiting.line}"`, `look (tmux select-window -t '${tmuxTarget(who)}') and clear it (supervisor.md §11); a folder-trust dialog means agent_trust_command could pre-trust the worktree`);
     const down = plannerDown(p)?.kind;
     if (down === 'agent-exited') add('high', 'agent-exited', who, p.problem.replace(/; resume it first$/, ''), `resume it: planner ${p.feature} --resume (supervisor.md §11)`);
@@ -32322,19 +32910,29 @@ function threadMoves() {
 //   ownerAnswer() makes), or a default that is the recommendation stands where authorise takes
 //   one (a ladder class at rung 2 or more, no defaultGap); and the recommendation is no decline
 //   (DECLINE_LABELS);
-//   it was given at or after answer_carry_since (UTC midnight).
+//   it was given at or after answer_carry_since (UTC midnight), a day no later than
+//   ANSWER_CARRY_SINCE: a project may read older answers, never fewer (kit-1535).
 // A job change (recurring-edit) is read by the registry's own rule instead (recurringRegistry.live:
 // the owner's own pick of Yes, not landed, not superseded by a later question naming its job), so
 // R1 shows exactly the answers recurring apply would take.
 // It is carried out when lines cite it: with no approves, any decision or act with approved_by, or a
 // goal update with approved; with approves parts, a call citing it for each part (authorise spends
-// approval part by part). A later answered question of the same class on the same subject (the same
-// goal, ticket and set of approves parts, one of them at least named) replaces it.
+// approval part by part). A decision in a decided class (production-remediation, incident-fix,
+// release-production) is not yet its carrying out: it counts once an act carries that decision
+// (act.decision), once decisionFor would refuse it (corrected, its class dropped to rung 1 after
+// it, authority it doesn't have), or, for a remediation, once its answer is older than the
+// remediation's valid_minutes (60 by default): then nothing can carry it out (kit-1535).
+// A later answer replaces it only when it approves too (one R1 reads) and its question is of the
+// same class, goal and ticket with the same approves parts, one at least: with no parts nothing
+// says two questions are about the same thing, and an answer that approves nothing withdraws none
+// (kit-1535).
 //   R1 not carried out: "Carry out your answer: <the question>" (with parts: "… (<n> of <m> parts
 //      left)"), the supervisor's, since the answer, ref the question. Owed and stalled by age, as any
 //      supervisor move. Its command is what carries an answer of its class (the first part left
 //      named): a decided class by a decision citing it with the refs decide requires, then that
-//      decision's own command; a job change by recurring apply and its chore's merge; a world or kit
+//      decision's own command (while such a decision, on the first part left if it has parts, is not
+//      yet carried out, the words gain " (decided in <d-id>)" before any parts and the command is
+//      that decision's own, with its id); a job change by recurring apply and its chore's merge; a world or kit
 //      file, a setting or the strategy (the classes merge --approved takes for them) by the merge
 //      that lands it, a part's own merge when the part is a chore or a ticket; any other by an act in
 //      its class (with the part left in --refs).
@@ -32355,15 +32953,15 @@ const ANSWER_CARRY_LEFT_OUT = Object.freeze({
 // A recommendation with one of these labels declines: answering it approves nothing to carry out.
 const DECLINE_LABELS = Object.freeze(['No', 'Not now', 'Not yet', 'Let go', 'Decline', 'Leave it']);
 // The default cut-off: the day this kit was built. SETTINGS_DEFAULTS.answer_carry_since says the
-// same (it is literal data there); a project may set its own, earlier or later.
+// same (it is literal data there); a project may set its own, earlier only.
 const ANSWER_CARRY_SINCE = '2026-12-09';
 function answerMoves() {
   return memo('answer-moves', () => {
     // as main has it (mainSettings), never the working tree's: a change lands in the settings chore,
-    // where the owner sees it. Off its shape, or a day after today, the default.
+    // where the owner sees it. Off its shape, or a day after ANSWER_CARRY_SINCE (which would hide
+    // answers not carried out), the default.
     const set = mainSettings().answer_carry_since;
-    const today = new Date(Date.now()).toISOString().slice(0, 10);
-    const day = SETTING_SHAPES.answer_carry_since(set) && set <= today ? set : ANSWER_CARRY_SINCE;
+    const day = SETTING_SHAPES.answer_carry_since(set) && set < ANSWER_CARRY_SINCE ? set : ANSWER_CARRY_SINCE;
     const from = `${day}T00:00:00.000Z`;
     const L = ladder();
     const read = new Set([...Object.keys(L.classes ?? {}), ...(L.owner_only ?? [])].filter((c) => !ANSWER_CARRY_LEFT_OUT.classes.includes(c)));
@@ -32381,12 +32979,26 @@ function answerMoves() {
     for (const c of calls()) if (typeof c.approved_by === 'string') (byQ.get(c.approved_by) ?? byQ.set(c.approved_by, []).get(c.approved_by)).push(c);
     const onGoal = new Set(logObjects('goal').flatMap((g) => (g.updates ?? []).map((u) => u.approved)).filter((x) => typeof x === 'string'));
     const partsKey = (v) => [...(v.approves ?? [])].sort().join(',');
-    const named = (v) => !!(v.goal || v.ticket || (v.approves ?? []).length);
-    // the latest answer of each class, goal, ticket and parts set: one later than v's replaces it
+    const hasParts = (v) => (v.approves ?? []).length > 0;
+    // the latest answer R1 reads (it approves) of each class, goal, ticket and parts set, one part at
+    // least: one later than v's replaces it
     const keyOf = (v) => JSON.stringify([v.class ?? null, v.goal ?? null, v.ticket ?? null, partsKey(v)]);
     const latest = new Map();
-    for (const p of qs) if (['answered', 'defaulted'].includes(p.status) && typeof p.answered_at === 'string' && !(latest.get(keyOf(p)) >= p.answered_at)) latest.set(keyOf(p), p.answered_at);
-    const replaced = (v) => named(v) && latest.get(keyOf(v)) > v.answered_at;
+    for (const p of taken) if (p.class !== 'recurring-edit' && hasParts(p) && !(latest.get(keyOf(p)) >= p.answered_at)) latest.set(keyOf(p), p.answered_at);
+    const replaced = (v) => hasParts(v) && latest.get(keyOf(v)) > v.answered_at;
+    // a decided class's decision counts once an act carries it out, or a remediation's answer has
+    // lapsed (remediate's own rule: older than valid_minutes, 60 by default)
+    const carried = new Set(logObjects('act').map((a) => a.decision).filter((x) => typeof x === 'string'));
+    const lapsed = (v, d) => {
+      const action = (d.refs ?? []).find((x) => String(x).startsWith('remediation:'))?.slice('remediation:'.length);
+      const valid = Number(loadSettings().remediations?.[action]?.valid_minutes ?? 60);
+      return Date.now() - Date.parse(v.answered_at ?? v.deadline ?? d.created_at) > (Number.isFinite(valid) && valid > 0 ? valid : 60) * 60000;
+    };
+    // a decision decisionFor refuses (corrected, its class dropped to rung 1 after it, authority it
+    // doesn't have) can't be carried out, and authorise spends no answer twice: it ends the move too
+    const dead = (d) => !!correctionOf(d) || (['rung', 'default'].includes(d.authority) && rungHistory(d.class, d.scope ?? null).some((e) => e.by === 'correction' && e.at > d.created_at)) || !!decisionAuthorityGap(d);
+    const decisions = new Set(logObjects('decision').map((d) => d.id));
+    const counts = (v, c) => !decisions.has(c.id) || !decidedClass(c.class) || carried.has(c.id) || dead(c) || (c.class === 'production-remediation' && lapsed(v, c));
     // what carries an answer: a decided class's own command after its decision; the classes whose
     // answer merge --approved takes for a file or a setting (mergeOwnerFiles, the settings' classes)
     // A decided class's decision names what decide requires in --refs, from the part left, what the
@@ -32415,6 +33027,20 @@ function answerMoves() {
         return { r: [t], then: `merge ${how ? `${how[1]} ${t.slice(how[0].length)}` : t} --decision <d-id>` };
       },
     };
+    const decidedClass = (c) => Object.hasOwn(decided, c);
+    // a decision made and not yet carried out: its own command, from what the decision names
+    const carryOut = (d, part) => {
+      const refs = (d.refs ?? []).map(String);
+      if (d.class === 'incident-fix') return `act --decision ${d.id}`;
+      if (d.class === 'production-remediation') {
+        const action = refs.find((x) => x.startsWith('remediation:'))?.slice('remediation:'.length) ?? '<action>';
+        const rel = refs.find((x) => x.startsWith('release:'))?.slice('release:'.length) ?? '<release>';
+        return `remediate ${action}${action === 'rollback' ? ` --to ${rel}` : ''} --decision ${d.id}`;
+      }
+      const t = part && refs.includes(part) ? part : refs[0] ?? '<ticket-id>';
+      const how = [['chore-', '--chore'], ['session-', '--session'], ['plan-', '--plan']].find(([p]) => t.startsWith(p));
+      return `merge ${how ? `${how[1]} ${t.slice(how[0].length)}` : t} --decision ${d.id}`;
+    };
     const merged = ['strategy-change', 'self-change', 'exterior-change', 'governance-edit', 'process-edit', 'gate-change'];
     const ts = tickets();
     const command = (v, part) => {
@@ -32438,7 +33064,8 @@ function answerMoves() {
     for (const v of taken) {
       const job = v.class === 'recurring-edit';
       if (!job && replaced(v)) continue;
-      const used = byQ.get(v.id) ?? [];
+      const cites = byQ.get(v.id) ?? [];
+      const used = cites.filter((c) => counts(v, c));
       const parts = v.approves ?? [];
       let left = [];
       if (parts.length) {
@@ -32446,9 +33073,12 @@ function answerMoves() {
         left = parts.filter((p) => !done.has(p));
         if (!left.length) continue;
       } else if (!job && (used.length || onGoal.has(v.id))) continue;
+      const part = left[0] ?? null;
+      // a decided class's decision not yet carried out (on the first part left, if it has parts)
+      const open = cites.find((c) => !counts(v, c) && (!part || (c.refs ?? []).flatMap((x) => String(x).split(',')).includes(part)));
       const question = String(v.question ?? '').trim() || v.id;
-      const words = `Carry out your answer: ${question}${parts.length ? ` (${left.length} of ${parts.length} parts left)` : ''}`;
-      res.push(newMove(`answer:${v.id}`, question, { move: 'carry-out-answer', words, holder: 'supervisor', ref: qRef(v), since: v.answered_at, command: command(v, left[0] ?? null) }));
+      const words = `Carry out your answer: ${question}${open ? ` (decided in ${open.id})` : ''}${parts.length ? ` (${left.length} of ${parts.length} parts left)` : ''}`;
+      res.push(newMove(`answer:${v.id}`, question, { move: 'carry-out-answer', words, holder: 'supervisor', ref: qRef(v), since: v.answered_at, command: open ? carryOut(open, part) : command(v, part) }));
     }
     return res;
   });
@@ -37932,7 +38562,7 @@ async function machineHealth() {
 
   const room = (h) => {
     // a headroom with nothing in it is a section with every clause missing: no line
-    if (!Object.keys(h).length) return null;
+    if (!Object.keys(h).some((k) => k !== 'max_workers')) return null;
     const BINDS = { memory: 'memory', cpu: 'CPU', claude: 'Claude capacity', ready: 'ready tickets' };
     const limits = join([has(h.memory) && `memory ${h.memory}`, has(h.cpu) && `CPU ${h.cpu}`, has(h.claude) && `Claude ${h.claude}`], ', ');
     const first = has(h.room)
@@ -37941,6 +38571,21 @@ async function machineHealth() {
     const unknown = h.ready_unknown?.length ? `not counting ${h.ready_unknown.map(clean).join(', ')}, whose ${h.ready_unknown.length === 1 ? "count isn't" : "counts aren't"} known` : null;
     const ready = has(h.ready) ? join([plural(h.ready, 'ticket ready', 'tickets ready'), has(h.starts) ? `${h.starts} can start now` : unknown], ', ') : unknown;
     return join([first, ready, has(h.claude_why) && `Claude: ${bare(claudeWhySay(h.claude_why))}`], '; ');
+  };
+  // headroom.max_workers: the most workers in all, the limit that binds, the others, and words to raise it
+  const most = (x) => {
+    const NAMES = { memory: 'memory', cpu: 'CPU', claude: 'Claude capacity', disk: 'disk' };
+    const fig = (k) => (k === 'disk' ? `disk ~${x.disk}${x.disk_estimate ? ' by estimate' : ''}` : k === 'claude' ? `Claude ${x.claude}${x.claude_now ? ' until a reset' : ''}` : `${NAMES[k]} ${x[k]}`);
+    const others = join([...['cpu', 'memory', 'claude', 'disk'].filter((k) => k !== x.binds && has(x[k])).map(fig),
+      !has(x.claude) && has(x.claude_at_least) && !x.most_at_least && `Claude over ${x.claude_at_least}`], ', ');
+    const unknown = ['cpu', 'memory', 'claude', 'disk'].filter((k) => !has(x[k]) && !(k === 'claude' && has(x.claude_at_least))).map((k) => NAMES[k]);
+    const held = x.binds === 'claude' ? (x.claude_now ? 'Claude capacity until a reset' : 'sustained Claude capacity') : Object.hasOwn(NAMES, x.binds) ? NAMES[x.binds] : clean(x.binds);
+    const first = !has(x.most) ? `not measured yet${others ? ` (${others})` : ''}`
+      : x.most_at_least ? `at least ${plural(x.most, 'worker')}: Claude capacity lasts past the forecast's ${x.most} and is unknown beyond${others ? ` (${others})` : ''}`
+        : `about ${plural(x.most, 'worker')}, held by ${held}${others ? ` (${others})` : ''}`;
+    const partial = !has(x.cpu) || !has(x.memory);
+    const tips = (x.suggest ?? []).map((t) => clean(t));
+    return join([first, `${plural(x.now, 'worker holds a slot', 'workers hold a slot')} now`, unknown.length && `not measured${partial ? ' yet' : ''}: ${unknown.join(', ')}${partial && has(x.most) ? ' (partial)' : ''}`, tips.length && `to raise it: ${tips.join(' ')}`], '; ');
   };
   const cpu = (c) => {
     const use = has(c.used) && has(c.limit) ? `${num(c.used)} of ${num(c.limit)} cores in use` : has(c.used) ? `${num(c.used)} cores in use` : has(c.limit) ? `the box may use ${num(c.limit)} cores` : null;
@@ -38014,7 +38659,7 @@ async function machineHealth() {
     return join([up, b.github && `GitHub calls ${b.github.left} of ${b.github.limit} left`, kit], '; ');
   };
   const lines = [
-    ['room', a.headroom && room(a.headroom)], ['cpu', a.now.cpu && cpu(a.now.cpu)], ['memory', a.now.memory && memory(a.now.memory)],
+    ['room', a.headroom && room(a.headroom)], ['max', a.headroom?.max_workers && most(a.headroom.max_workers)], ['cpu', a.now.cpu && cpu(a.now.cpu)], ['memory', a.now.memory && memory(a.now.memory)],
     ['disk', a.now.disks?.length && a.now.disks.map(disk).join('; ')], ['io', a.now.io && io(a.now.io)], ['claude', a.claude && claude(a.claude)],
     ['forecast', a.pool?.what_if && forecast(a.pool.what_if)], ['pool', a.pool && pool(a.pool)], ['box', a.box && box(a.box)],
   ].filter(([, words]) => words);
@@ -40040,6 +40685,16 @@ const HEALTH_REASON_WORD = healthWord('one lowercase word, a reason');
 const HEALTH_USE = { n: HEALTH_COUNT, cpu: HEALTH_AMOUNT, rss: HEALTH_COUNT };
 const HEALTH_ROOM_POINT = healthObject({ at: HEALTH_TIME, room: HEALTH_AMOUNT });
 const HEALTH_TOKENS = healthTokens(60, { may: { per_hour: HEALTH_AMOUNT } });
+// headroom.max_workers and the samples' worker fields (kit max-workers)
+const HEALTH_POOL_SAMPLE = { workers: HEALTH_COUNT, max: HEALTH_COUNT, next: HEALTH_COUNT };
+const HEALTH_MAX_WORKERS = healthObject({ now: HEALTH_COUNT }, {
+  most: HEALTH_COUNT, most_at_least: HEALTH_TRUE, binds: healthOneOf('memory', 'cpu', 'claude', 'disk'), memory: HEALTH_COUNT, cpu: HEALTH_COUNT, claude: HEALTH_COUNT,
+  claude_now: HEALTH_TRUE, claude_at_least: HEALTH_COUNT, disk: HEALTH_COUNT, disk_per_worker: healthWhole(1, Infinity, 'a whole number of bytes, 1 or more'), disk_estimate: HEALTH_TRUE,
+  worker_rate: HEALTH_AMOUNT, suggest: healthList(healthText(240), 8),
+}, (v, p) => (v.claude === undefined ? healthOnly(v, p, ['claude_now'], 'a claude') : healthOnly(v, p, ['claude_at_least'], 'an absent claude'))
+  ?? (v.disk === undefined ? healthOnly(v, p, ['disk_per_worker', 'disk_estimate'], 'a disk') : healthNeeds(v, p, ['disk_per_worker'], 'a disk'))
+  ?? (v.most === undefined ? healthOnly(v, p, ['binds', 'suggest', 'most_at_least'], 'a most') : healthNeeds(v, p, ['binds'], 'a most'))
+  ?? (v.most_at_least ? healthNeeds(v, p, ['claude_at_least'], 'most_at_least') : null));
 const BOX_HEALTH_SHAPE = healthObject({
   v: healthLeaf((v) => v === 1, "1, this contract's version"),
   at: HEALTH_TIME,
@@ -40053,7 +40708,8 @@ const BOX_HEALTH_SHAPE = healthObject({
     }),
     memory: healthObject({}, {
       used: HEALTH_COUNT, max: HEALTH_COUNT, available: HEALTH_COUNT,
-      ceiling: healthNumber(MEMORY_CEILING_MIN, MEMORY_CEILING_MAX, `a number from ${MEMORY_CEILING_MIN} to ${MEMORY_CEILING_MAX}`),
+      // read as it checks, not as it loads: so in the split tree this shape stays in its module, not init() (kit max-workers)
+      ceiling: (v, p) => healthNumber(MEMORY_CEILING_MIN, MEMORY_CEILING_MAX, `a number from ${MEMORY_CEILING_MIN} to ${MEMORY_CEILING_MAX}`)(v, p),
       swap_used: HEALTH_COUNT, swap_max: HEALTH_COUNT, some60: HEALTH_PERCENT,
     }),
     disks: healthList(healthObject({ free: HEALTH_COUNT, total: HEALTH_COUNT }, { inodes_free: HEALTH_COUNT, inodes: HEALTH_COUNT, bytes_per_hour: HEALTH_SIGNED })),
@@ -40061,12 +40717,12 @@ const BOX_HEALTH_SHAPE = healthObject({
   }),
   samples: healthList(healthObject({ at: HEALTH_TIME }, {
     cpu: HEALTH_AMOUNT, cpu_some: HEALTH_PERCENT, throttled: HEALTH_SHARE, load: HEALTH_AMOUNT, mem: HEALTH_COUNT, mem_some: HEALTH_PERCENT,
-    swap: HEALTH_COUNT, disk: HEALTH_COUNT, inodes: HEALTH_COUNT, io: HEALTH_PERCENT, room: HEALTH_COUNT,
+    swap: HEALTH_COUNT, disk: HEALTH_COUNT, inodes: HEALTH_COUNT, io: HEALTH_PERCENT, room: HEALTH_COUNT, ...HEALTH_POOL_SAMPLE,
   }), 720),
 }, {
   headroom: healthObject({}, {
     room: HEALTH_COUNT, starts: HEALTH_COUNT, binds: healthOneOf('memory', 'cpu', 'claude', 'ready'),
-    memory: HEALTH_COUNT, cpu: HEALTH_COUNT, claude: HEALTH_COUNT, ready: HEALTH_COUNT, ready_unknown: healthList(healthText()), claude_why: HEALTH_REASON_WORD,
+    memory: HEALTH_COUNT, cpu: HEALTH_COUNT, claude: HEALTH_COUNT, ready: HEALTH_COUNT, ready_unknown: healthList(healthText()), claude_why: HEALTH_REASON_WORD, max_workers: HEALTH_MAX_WORKERS,
   }, (v, p) => (v.ready_unknown?.length ? healthOnly(v, p, ['starts'], 'every fleet known') : null) ?? (v.claude === undefined ? null : healthOnly(v, p, ['claude_why'], 'an absent claude'))),
   pool: healthObject({
     projects: healthList(healthObject({ name: healthText() }, {
@@ -40176,7 +40832,9 @@ function healthBytes(s) {
 //               free; below zero is shrinking). `io`: `some10`, `some60`, `full60` percents.
 //   `samples`*  every 5 s for an hour, oldest first, at most 720: `at`*, `cpu` cores, `cpu_some`
 //               percent, `throttled`, `load` (1 minute), `mem` bytes, `mem_some` percent, `swap` bytes, `disk`
-//               and `inodes` free on the first of `disks`, `io` (some60), `room`
+//               and `inodes` free on the first of `disks`, `io` (some60), `room`, and, added within
+//               box-health@1 with max_workers, `workers` (holding a slot), `max` (max_workers' most) and
+//               `next` (the next limit up): each absent when not read, never 0 for unknown
 //   `headroom`  `room` (how many more workers the box could hold: the least of `memory`, `cpu` and
 //               `claude`), `starts` (the least of room and ready; absent with a name in ready_unknown),
 //               `binds` ("memory", "cpu", "claude" or "ready": what limits it), `memory`, `cpu`,
@@ -40186,6 +40844,18 @@ function healthBytes(s) {
 //               "no-claude-use" and "none-by-workers", each as in what_if's `why` and with its sentence,
 //               then "lasts" (the top step lasts, or with no forecast the projection does: Claude
 //               capacity doesn't limit it.); any other word: There is no Claude limit to state now.)
+//               `max_workers` (added within box-health@1, kit max-workers: the most workers in all,
+//               each limit as a total of workers): `now`* (workers holding a slot, as what_if's), `memory`,
+//               `cpu` (now + that room), `claude` (the most whose token burn lasts past every reset;
+//               with `claude_now` true, a bound until a reset instead: no account has room now, or with
+//               no forecast the burn runs out; absent with `claude_at_least`, the forecast's top step,
+//               when even that lasts), `disk`
+//               (now + free on the first of `disks` ÷ `disk_per_worker`, the measured mean worktree in
+//               bytes, or with `disk_estimate` true a fixed estimate), `worker_rate` (one worker's burn,
+//               in claude.rate's unit), `most` (the least of memory, cpu, claude and disk; absent with
+//               none; claude_at_least when that is less, with `most_at_least` true: at least so many), `binds` ("memory", "cpu", "claude" or "disk", with most), `suggest` (with most:
+//               at most 8 sentences, each at most 240 characters, to raise it; words only). A limit
+//               not measured is absent, never 0
 //   `pool`      the workers holding a slot, in every project:
 //     `projects`*   `name`*, `port`, `at` (its pool.json's), `workers`, `planners`, `cap` (its slots;
 //                   absent: no limit), `ready`, `cpu`, `rss` (all of the project's)
@@ -40254,8 +40924,13 @@ function healthBytes(s) {
 // `paused_until` by `lasts`; a tokens row's fields by its `state`. Limits on a number, a text or a
 // list are checked too. What a field means (an order, a least, how many steps,
 // when a reading is absent) is the producer's to keep: the check is of shape only, adds nothing up,
-// compares no times and can't see the machine. A new field is box-health@2; a new
+// compares no times and can't see the machine. A new field is box-health@2 (headroom.max_workers
+// is the one exception, added within @1 since the hub, its page and machine health ship together); a new
 // word for `why` or `claude_why` is not, and a page shows its fallback sentence for one.
+// What goes with what in max_workers: no `claude_at_least` beside `claude`, `claude_now` only with
+// `claude`, `most_at_least` only with `most` and `claude_at_least`; `disk_per_worker` and
+// `disk_estimate` only with `disk`, which needs `disk_per_worker`; `binds` and `suggest` only with
+// `most`, which needs `binds`.
 function boxHealthProblem(input) {
   return healthProblem(input, 'answer', BOX_HEALTH_SHAPE, BOX_HEALTH_MAX_BYTES);
 }
@@ -42058,11 +42733,32 @@ const boxHealthPark = (() => {
 // headroom.room is the least of memory, cpu and claude (absent when none is there); binds is ready when
 // every fleet is known (parts.pool gave ready and no ready_unknown) and ready is under room, else the
 // first of memory, cpu, claude that is the least; starts the least of room and ready, only when every
-// fleet is known. With no room figure, neither starts nor binds: there is nothing to compare ready to. sample.room is room. pool.what_if, once the first walk kept is five minutes old and
+// fleet is known. With no room figure, neither starts nor binds: there is nothing to compare ready to.
+// headroom.max_workers, whenever parts.pool is there: the most workers in all, each limit a total of
+// workers (holding a slot now plus room), now the what-if's now:
+//   memory, cpu   now + memory, now + cpu (absent with them)
+//   claude        with no account with room now, or with no forecast and a headroom.claude (the burn runs
+//                 out): now + headroom.claude, and claude_now (a bound until a reset, not sustained). Else
+//                 with a forecast: most_that_lasts (0 when no step lasts), or, when the top step lasts,
+//                 no claude and claude_at_least its workers (the limit is past the forecast's reach);
+//                 else absent (not measured)
+//   disk          now + (the first disk's free ÷ disk_per_worker), whole. disk_per_worker is the mean
+//                 disk of the worktrees the disk part measured (every .worktrees/ folder of a known root
+//                 a du gave a number for), or ROOM_WORKTREE_GUESS with disk_estimate when none is
+//   worker_rate   with a forecast: one measured worker's share of the burn, R × m ÷ (o + m·now)
+//   most, binds   the least of memory, cpu, claude and disk, and its name (ties in that order); absent
+//                 with none of them. A limit not measured is left out, never 0. claude_at_least under all
+//                 of them: most is it, binds claude, most_at_least (at least that many; unknown beyond)
+//   suggest       words to raise it, chosen by binds, then by the next limit up; at most 8, never an act
+// sample.room is room; sample.workers, max and next are max_workers' now, most and the next limit up
+// (each absent without it). pool.what_if, once the first walk kept is five minutes old and
 // parts.pool is there: now, measured, steps (each with the forecast's fields when there is one; none
 // over 60 workers), most_that_lasts, memory_full_at and cpu_full_at (now + that room + 1), why. It gives
 // the same object while nothing in it changed.
 const ROOM_WALKS_MS = 300000, ROOM_CPU_MS = 60000, ROOM_PRESSURE = 40, ROOM_CPU_SHARE = 0.9, ROOM_MORE = 20, ROOM_POOL_MAX = 60;
+// a worktree's disk when no du has measured one (an estimate, so marked), and one account's week spread
+// over its 168 hours, in points of an account-week an hour (claude.rate's unit)
+const ROOM_WORKTREE_GUESS = 2e9, ROOM_ACCOUNT_RATE = 100 / 168;
 const boxHealthRoom = (() => {
   let run = null;
   const num = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
@@ -42141,7 +42837,7 @@ const boxHealthRoom = (() => {
       steps.push(boxHealthPresent({ workers: W, lasts: p.lasts, runs_out_at: p.runs_out_at, paused_until: p.paused_until }));
     }
     const lasting = steps.filter((s) => s.lasts);
-    return { ...out, steps, ...(lasting.length ? { most: lasting.at(-1).workers } : {}) };
+    return { ...out, steps, perWorker: (R * m) / (o + m * now), ...(lasting.length ? { most: lasting.at(-1).workers } : {}) };
   };
   const claudeLimit = (claude, f) => {
     if (!memoryIsMap(claude)) return { why: 'no-cswap' };
@@ -42154,6 +42850,70 @@ const boxHealthRoom = (() => {
     if (f.noUse) return { why: 'no-claude-use' };
     if (f.noneByWorkers) return { why: 'none-by-workers' };
     return claude.projection.lasts === false ? { n: 0 } : { why: 'lasts' };
+  };
+  // headroom.max_workers (kit max-workers): the most workers in all, each limit as a total, and words to raise it
+  const gb = (b) => String(Number((b / 1e9).toFixed(1)));
+  const one = (n) => String(n < 1 ? Number(n.toPrecision(2)) : Number(n.toFixed(1)));
+  const suggest = (k, parts, mx) => {
+    const n = parts.now ?? {}, d = Array.isArray(n.disks) ? n.disks[0] : undefined;
+    const allocated = Array.isArray(parts.pool?.answer?.pool?.allocated) ? parts.pool.answer.pool.allocated.filter(memoryIsMap) : [];
+    if (k === 'claude') {
+      const park = Array.isArray(parts.park?.answer?.claude?.park) ? parts.park.answer.claude.park.filter((r) => memoryIsMap(r) && num(r.share) && typeof r.fleet === 'string') : [];
+      const top = park.reduce((a, r) => (!a || r.share > a.share ? r : a), null);
+      const each = mx.worker_rate > 0 ? ROOM_ACCOUNT_RATE / mx.worker_rate : undefined;
+      return [
+        each === undefined ? 'Add Claude accounts: each one raises how many workers last past every reset.'
+          : `Add Claude accounts: a worker burns ${one(mx.worker_rate)}% of an account's week an hour, so each account sustains about ${one(each)} more ${each === 1 ? 'worker' : 'workers'}.`,
+        'Move work to cheaper Claude tiers or lower effort: the Efficiency levers, such as a smaller model where it fits.',
+        ...(top ? [`Park the costliest fleet's running goals: ${top.fleet.slice(0, 60)}, ${Math.round(top.share * 100)}% of the hour's Claude use.`] : []),
+        'Cut cache rebuilds: a fresh or compacted session writes its whole prompt cache again.',
+      ];
+    }
+    if (k === 'cpu') {
+      const tests = allocated.reduce((s, r) => s + (num(r.tests?.n) ? r.tests.n : 0), 0);
+      return [
+        `Run fewer test and build runs at once${tests ? `: ${tests} running inside workers now` : ''}.`,
+        `If your host offers a bigger machine, move to one with more cores${num(n.cpu?.limit) ? `: this box may use ${one(n.cpu.limit)}` : ''}.`,
+      ];
+    }
+    if (k === 'memory') {
+      const idle = allocated.filter((r) => r.agent === false).length;
+      return [
+        `If your host offers a bigger machine, move to one with more memory${num(n.memory?.max) ? `: this box has ${gb(n.memory.max)} GB` : ''}.`,
+        `End idle sessions that hold memory${idle ? `: ${idle} ${idle === 1 ? 'worker holds' : 'workers hold'} a slot with no agent running` : ''}.`,
+      ];
+    }
+    return [
+      `Remove merged worktrees (the supervisor's job): a worktree here holds about ${gb(mx.disk_per_worker)} GB${mx.disk_estimate ? ', an estimate' : ''}.`,
+      `Grow the disk${memoryIsMap(d) && num(d.free) && num(d.total) ? `: ${gb(d.free)} GB free of ${gb(d.total)} GB` : ''}.`,
+    ];
+  };
+  const maxWorkers = (parts, f, memory, cpu, lim, claude) => {
+    const now = f.now, mx = { now };
+    if (memory !== undefined) mx.memory = now + memory;
+    if (cpu !== undefined) mx.cpu = now + cpu;
+    // no account with room now, or no forecast by worker count and the burn runs out: a bound until a reset, not sustained
+    if (claude?.has_room === false || (!f.steps && lim.n !== undefined)) { mx.claude = now + (lim.n ?? 0); mx.claude_now = true; } else if (f.steps) {
+      if (f.steps.at(-1).lasts) mx.claude_at_least = f.steps.at(-1).workers; else mx.claude = f.most ?? 0;
+    }
+    const d = Array.isArray(parts.now?.disks) ? parts.now.disks[0] : undefined;
+    if (memoryIsMap(d) && num(d.free)) {
+      const sizes = (Array.isArray(parts.disk?.worktrees) ? parts.disk.worktrees : []).map((w) => w?.disk).filter((v) => num(v) && v > 0);
+      const per = sizes.length ? Math.round(sizes.reduce((a, b) => a + b, 0) / sizes.length) : ROOM_WORKTREE_GUESS;
+      mx.disk = now + whole(d.free / per);
+      mx.disk_per_worker = per;
+      if (!sizes.length) mx.disk_estimate = true;
+    }
+    if (f.steps && num(f.perWorker) && f.perWorker > 0) mx.worker_rate = Number(f.perWorker.toFixed(4));
+    let limits = ['memory', 'cpu', 'claude', 'disk'].filter((k) => mx[k] !== undefined).sort((a, b) => mx[a] - mx[b]);
+    // Claude lasting past the forecast's top step below every other limit: the max is at least that, unknown beyond
+    if (mx.claude_at_least !== undefined && (!limits.length || mx.claude_at_least < mx[limits[0]])) { mx.most_at_least = true; limits = ['claude', ...limits]; }
+    if (limits.length) {
+      mx.most = mx.most_at_least ? mx.claude_at_least : mx[limits[0]];
+      mx.binds = limits[0];
+      mx.suggest = [...suggest(limits[0], parts, mx), ...(limits[1] ? suggest(limits[1], parts, mx) : [])].slice(0, 8);
+    }
+    return mx;
   };
   return {
     start() { run = { walks: [], first: undefined, procs: undefined, memo: null, given: undefined, key: undefined }; },
@@ -42188,6 +42948,7 @@ const boxHealthRoom = (() => {
       if (memory !== undefined) headroom.memory = memory;
       if (cpu !== undefined) headroom.cpu = cpu;
       if (lim.n !== undefined) headroom.claude = lim.n; else headroom.claude_why = lim.why;
+      if (pool) headroom.max_workers = maxWorkers(parts, f, memory, cpu, lim, claude);
       const answer = { headroom };
       if (ready && pool) {
         const w = { now: f.now, measured: f.measured };
@@ -42200,7 +42961,9 @@ const boxHealthRoom = (() => {
         if (!f.steps) w.why = f.why;
         answer.pool = { what_if: w };
       }
-      const given = { answer, ...(headroom.room !== undefined ? { sample: { room: headroom.room } } : {}) };
+      const mxs = headroom.max_workers, lims = mxs ? ['memory', 'cpu', 'claude', 'disk'].map((k) => mxs[k]).filter(num).sort((a, b) => a - b) : [];
+      const sample = boxHealthPresent({ room: headroom.room, workers: mxs?.now, max: mxs?.most, next: lims[mxs?.most_at_least ? 0 : 1] });
+      const given = { answer, ...(Object.keys(sample).length ? { sample } : {}) };
       const key = JSON.stringify(given);
       if (key === r.key) return r.given;
       r.key = key;
@@ -46084,7 +46847,7 @@ async function cmdDashboard() {
   // (kit-595; it was 10 s: each run is a child holding about 140 MB, so the hub's pulse is at most
   // about 40 s old, the beat plus a run) and after an owner action
   // in the background: the hub probes every port with a 300 ms budget, and /api/data takes far longer.
-  // One run at a time, each given 20 s; the kit's version is read once, on the first run.
+  // One run at a time, each given HELLO_TIMEOUT_MS (below); the kit's version is read once, on the first run.
   // viewer: 1 says this kit has /view/ and /artifact/tree/: the gateway's owner wrapper waits for it (spec §8).
   // grant_mark: 1 says it records a computer's mark on a thread post (kit-74): the gateway forwards a
   // grant's thread-new and thread-say only to a dashboard that says so (kit-1238).
@@ -46097,6 +46860,25 @@ async function cmdDashboard() {
   let startKit = null;
   let kitAt = { main: null, at: 0 };
   let helloRunning = false;
+  // How long one hello child may take (90 s; it was 20 s, and `hello --json --pane` on a big repo at a
+  // load of 28 takes about 19 s, so a dashboard restarted under load served no hello at all). HELLO_MS
+  // stays the cadence and helloRunning keeps runs from overlapping, so a slow run just finishes.
+  // DEVTEAM_HELLO_TIMEOUT_MS: a whole number of ms, at least 1000; anything else is the default.
+  const HELLO_TIMEOUT_MS = ((n) => (process.env.DEVTEAM_HELLO_TIMEOUT_MS?.trim() && Number.isInteger(n) && n >= 1000 ? n : 90000))(Number(process.env.DEVTEAM_HELLO_TIMEOUT_MS));
+  // When the last good hello was taken (hello_at in /api/hello), and the current failure streak (a child
+  // that errs or times out keeps the last hello, so a big repo under load could serve an hours-old one
+  // without a word). The log names a streak once it is 2 refreshes long, at most once in 10 minutes, and
+  // its end only when it named it: a hello that flaps between a timeout and a good run writes nothing.
+  let helloAt = null;
+  const failing = { n: 0, why: null, logged: false, loggedAt: 0 };
+  const helloFailed = (why) => {
+    failing.n += 1;
+    failing.why ??= why;
+    if (failing.n < 2 || failing.logged || Date.now() - failing.loggedAt < 600000) return;
+    failing.logged = true;
+    failing.loggedAt = Date.now();
+    log(`hello refresh failed (${failing.why}); serving the hello from ${helloAt ?? 'never (none yet)'}`);
+  };
   const refreshHello = () => {
     if (helloRunning) return;
     helloRunning = true;
@@ -46105,10 +46887,17 @@ async function cmdDashboard() {
     execFile('git', ['rev-parse', '--verify', '--quiet', mainRef() ?? 'HEAD'], { cwd: mainRoot, encoding: 'utf8', timeout: 10000 }, (gerr, gout) => {
       const main = mainRef() && !gerr ? gout.trim() || null : null;
       const fresh = !kit || main !== kitAt.main || Date.now() - kitAt.at > 600000;
-      execFile(...kitChild([self, 'hello', '--json', '--pane', ...(fresh ? [] : ['--no-kit'])]), { cwd: mainRoot, env: ownerEnv, timeout: 20000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+      execFile(...kitChild([self, 'hello', '--json', '--pane', ...(fresh ? [] : ['--no-kit'])]), { cwd: mainRoot, env: ownerEnv, timeout: HELLO_TIMEOUT_MS, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
         helloRunning = false;
-        if (err) return;
-        try { hello = JSON.parse(stdout); if (fresh && hello.kit) { kit = hello.kit; kitAt = { main, at: Date.now() }; startKit ??= hello.kit; } } catch {}
+        if (err) {
+          const said = String(stderr ?? '').trim().split('\n').pop()?.slice(0, 160);
+          return helloFailed(err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'its output passed 1 MB' : err.killed ? `timeout ${HELLO_TIMEOUT_MS / 1000}s` : `exit ${err.code ?? err.signal ?? '?'}${said ? `: ${said}` : ''}`);
+        }
+        try { hello = JSON.parse(stdout); } catch { return helloFailed('its output was not JSON'); }
+        helloAt = nowIso();
+        if (failing.logged) log(`hello refresh works again after ${failing.n} failed (it failed from ${failing.why})`);
+        Object.assign(failing, { n: 0, why: null, logged: false });
+        if (fresh && hello.kit) { kit = hello.kit; kitAt = { main, at: Date.now() }; startKit ??= hello.kit; }
       });
     });
   };
@@ -46118,7 +46907,16 @@ async function cmdDashboard() {
   // in a second (kit-223). Anything that isn't a number of at least 0 is the default.
   const HELLO_MS = ((n) => (process.env.DEVTEAM_HELLO_MS?.trim() && Number.isFinite(n) && n >= 0 ? n : 30000))(Number(process.env.DEVTEAM_HELLO_MS));
   every(refreshHello, HELLO_MS);
-  const helloBody = () => JSON.stringify({ devteam: 1, root: fs.realpathSync(mainRoot), name: loadSettings().project ?? path.basename(mainRoot), port, kit, viewer: 1, grant_mark: 1, turn_route: 1, inbox: hello?.inbox ?? null, prompts: hello?.prompts ?? null, threads: hello?.threads ?? null, fleet: hello?.fleet ?? null, ...(hello?.alert ? { alert: hello.alert } : {}), ...(hello?.box_alert ? { box_alert: hello.box_alert } : {}), pulse: hello?.pulse ?? null, previews: readPreviews().slice(0, PREVIEW_MAX).map((r) => previewHelloRow(r, previewUp.get(r.name) ?? null)), ...presence.present() });
+  // The box's alert is read here, as /api/hello is served, never kept from the hello child: an alert the
+  // operator cleared goes at once, and a new one shows, whether or not the last refresh worked. alert is
+  // the project's own part (the child's alert less the box text it folded at its end, alertLessBox) with
+  // the live box text folded back at its end, for older readers.
+  const helloAlerts = () => {
+    const box = boxAlert();
+    const alert = [alertLessBox(hello?.alert, hello?.box_alert), box].filter(Boolean).join(' · ') || null;
+    return { ...(alert ? { alert } : {}), ...(box ? { box_alert: box } : {}) };
+  };
+  const helloBody = () => JSON.stringify({ devteam: 1, root: fs.realpathSync(mainRoot), name: loadSettings().project ?? path.basename(mainRoot), port, kit, viewer: 1, grant_mark: 1, turn_route: 1, inbox: hello?.inbox ?? null, prompts: hello?.prompts ?? null, threads: hello?.threads ?? null, fleet: hello?.fleet ?? null, ...helloAlerts(), hello_at: helloAt, pulse: hello?.pulse ?? null, previews: readPreviews().slice(0, PREVIEW_MAX).map((r) => previewHelloRow(r, previewUp.get(r.name) ?? null)), ...presence.present() });
   // Previews: the tick's probes feed hello and the Library, one run at a time so a tmux that has
   // stalled never stacks them up. A file in run/previews that isn't a preview is named once.
   const previewsNamedBad = new Set();
@@ -47123,7 +47921,9 @@ function tmuxWindowList(session, format = '#W') {
   return r.ok ? r.out.split('\n').filter(Boolean) : r.none ? [] : null;
 }
 // Environment variables that mark a process as inside one running agent session (Claude Code's).
-const SESSION_MARKERS = /^(CLAUDECODE|CLAUDE_CODE_[A-Z0-9_]+|CLAUDE_PID)$/;
+// CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG is no marker but a setting every session should keep: the box
+// sets it so an account switch (cswap) stops no session at "This session belongs to another account".
+const SESSION_MARKERS = /^(CLAUDECODE|CLAUDE_CODE_(?!DISABLE_ACCOUNT_DIALOG$)[A-Z0-9_]+|CLAUDE_PID)$/;
 // `env -u` for the session markers this process or the tmux server carries; empty when there are none.
 function sessionMarkerPrefix(session = tmuxSession()) {
   const markers = [...new Set([...Object.keys(process.env), ...(sh('tmux', ['show-environment', '-g']) ?? '').split('\n'), ...(sh('tmux', ['show-environment', '-t', `=${session}`]) ?? '').split('\n')].map((l) => l.replace(/^-/, '').split('=')[0]).filter((k) => SESSION_MARKERS.test(k)))].sort();
@@ -47656,6 +48456,8 @@ function cmdGate() {
   // A gate's name is a short word (test, lint, model-size): a stray shell expansion once recorded
   // node's help text as hundreds of "gates".
   if (!GATE_NAME.test(name)) die(`gate name "${name.slice(0, 60)}" must be a short lowercase word or words joined by hyphens (test, lint, model-size)`);
+  // a command run through sh -c names validate inside its one string, which graphGate reads too
+  const graph0 = graphGateRun(name, rest, cwdRepo() ?? repo('home')) ? graphState(graphScope(null, true)) : undefined;
   const started = Date.now();
   const gp = gentlePlan();
   const argv = gentleFlags(gp, rest);
@@ -47667,8 +48469,10 @@ function cmdGate() {
   }
   const ran = gentleFields(gp, argv !== rest);
   const tests = readJunit(flagStr('junit'));
-  appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, ...repoField(cwdRepo()), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, dirty: cwdGit(['status', '--porcelain']) ? true : undefined, tests_total: tests.length, tests: keepTests(tests), ...ran });
-  process.stderr.write(`devteam: gate ${name} ${ok ? 'passed' : 'FAILED'} in ${((Date.now() - started) / 1000).toFixed(1)}s\n`);
+  const ms = Date.now() - started;
+  Object.assign(ran, graphField(graph0));
+  appendLog({ type: 'gate', gate: name, ok, ms, ...repoField(cwdRepo()), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, dirty: cwdGit(['status', '--porcelain']) ? true : undefined, tests_total: tests.length, tests: keepTests(tests), ...ran });
+  process.stderr.write(`devteam: gate ${name} ${ok ? 'passed' : 'FAILED'} in ${(ms / 1000).toFixed(1)}s\n`);
   process.exit(ok ? 0 : 1);
 }
 
@@ -47838,6 +48642,7 @@ function cmdTestProof() {
   const tree = cwdGit(['rev-parse', 'HEAD^{tree}']);
   const diff = dirtyHash(ctx.codeExclude);
   const by = logWriter();
+  const graph0 = graphGateRun(gateName, argv, ctx.codeR) ? graphState(graphScope(asGate ? id : null, true)) : undefined;
   const started = new Date();
   const chunks = [];
   return new Promise((resolve) => {
@@ -47859,7 +48664,7 @@ function cmdTestProof() {
         node: process.version, started: started.toISOString(), ended: ended.toISOString(), exit_code: exit, ...(signal ? { signal } : {}),
         counts, output: `${base}.tap`, output_sha256: sha256(output), output_bytes: output.length, by,
       };
-      const line = appendLog({ type: 'gate', gate: gateName, ok: exit === 0, ms: ended - started, ...repoField(ctx.codeR), sha, dirty: dirty || undefined, tests_total: counts.tests, tests: [], proof: proofHash(record), proof_cmd: proofRunKey(argv, cwd), proof_passed: proofResult(exit, counts) === 'passed', ...gentleFields(gp, !asGate && argv !== rest) }, by);
+      const line = appendLog({ type: 'gate', gate: gateName, ok: exit === 0, ms: ended - started, ...repoField(ctx.codeR), sha, dirty: dirty || undefined, tests_total: counts.tests, tests: [], proof: proofHash(record), proof_cmd: proofRunKey(argv, cwd), proof_passed: proofResult(exit, counts) === 'passed', ...gentleFields(gp, !asGate && argv !== rest), ...graphField(graph0) }, by);
       record.log = line.id;
       const abs = path.join(ctx.writeRoot, ctx.dir);
       fs.mkdirSync(abs, { recursive: true });
@@ -48048,12 +48853,13 @@ function gateAll() {
   const rows = [];
   for (const [name, spec] of gates) {
     const cmd = typeof spec === 'string' ? spec : spec.cmd;
+    const graph0 = graphGate(spec) ? graphState(graphScope(null, true)) : undefined;
     const started = Date.now();
     const gp = gentlePlan();
     let ok = true;
     try { execFileSync(...gentleArgv(gp, 'sh', ['-c', cmd]), { stdio: ['ignore', 'ignore', 'inherit'], env: gateEnv(null, R) }); } catch { ok = false; }
     const ms = Date.now() - started;
-    appendLog({ type: 'gate', gate: name, ok, ms, ...repoField(R), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, tests_total: 0, tests: [], ...gentleFields(gp) });
+    appendLog({ type: 'gate', gate: name, ok, ms, ...repoField(R), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, tests_total: 0, tests: [], ...gentleFields(gp), ...graphField(graph0) });
     rows.push({ name, ok, ms, mode: spec.mode ?? 'enforced' });
     out(`${ok ? 'pass' : 'FAIL'}  ${name.padEnd(20)} ${(ms / 1000).toFixed(1)}s  ${spec.mode ?? 'enforced'}`);
   }
@@ -54434,6 +55240,22 @@ function salienceSettingsProblems(s, { ranges = true } = {}) {
       }
     }
   }
+  // telemetry_kinds (kit-1307): the supervisor's demotions, hand-written kinds only. A kind the kit
+  // writes is in DOMAIN_OF_KIND, or on a line of the kit's own detectors (sensor, metrics, pane) in the
+  // log, from the kit's own writer (domainOf's rule): a finding added after the table is refused once seen
+  const tk = s.telemetry_kinds;
+  if (tk !== undefined && !Array.isArray(tk)) errors.push(`settings telemetry_kinds is ${shown(tk)}: a list of observation kinds, each written by hand`);
+  else if (tk !== undefined) {
+    const bad = tk.filter((k) => typeof k !== 'string' || !k.trim() || k.length > 100);
+    for (const k of bad) errors.push(`settings telemetry_kinds: ${shown(k)} is not a kind (a kind is a word of at most 100 characters)`);
+    const asked = tk.filter((k) => !bad.includes(k));
+    if (ranges && asked.length) {
+      const kit = new Set(Object.keys(DOMAIN_OF_KIND).map((k) => k.replace(/^(sensor|metrics|pane):/, '')).filter((k) => k !== '*'));
+      const kitWrote = (o) => ['sensor', 'metrics', 'pane'].includes(o.detector) && (o.created_by === 'supervisor' || (o.detector === 'sensor' && o.created_by === 'owner'));
+      for (const o of logObjects('observation')) if (kitWrote(o)) kit.add(o.kind);
+      for (const k of asked) if (kit.has(k)) errors.push(`settings telemetry_kinds: ${shown(k)} is a kind the kit writes; only a hand-written kind can be demoted to telemetry`);
+    }
+  }
   return errors;
 }
 function sensorProblems(s) {
@@ -54468,18 +55290,237 @@ function sensorProblems(s) {
       if (m.uses !== undefined && (!Array.isArray(m.uses) || m.uses.some((c) => !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(String(c))))) errors.push(`${at}: uses is a list of command names`);
     }
     if (m.params !== undefined && (!isObj(m.params) || Object.entries(m.params).some(([k, v]) => CREDENTIAL_PARAM.test(k) || (typeof v === 'string' && hasCredentials(v))))) errors.push(`${at}: params is an object of plain values, with no credentials (a probe reads those from credentials)`);
+    // watch-rule@1 (kit-1332): the revenue mark, its door, the watch rules and a fingerprint's quiet spell
+    if (kind === 'http') {
+      for (const k of ['revenue', 'revenue_door', 'watch']) if (m[k] !== undefined) errors.push(`${at}: no ${k} on a URL check (kind http): ${k === 'watch' ? 'watch rules go on a probe or stream sensor\'s metrics; a URL check\'s samples are its own checks' : 'the revenue mark is for a probe or stream sensor\'s metrics'}`);
+    } else {
+      if (m.revenue !== undefined && typeof m.revenue !== 'boolean') errors.push(`${at}: revenue is true or false (false: its metrics are no sales, payments or income; left out, they count as revenue)`);
+      if (m.revenue_door !== undefined && !(typeof m.revenue_door === 'string' && /^q-\d{8}-\d{9}-[a-z0-9]+(-[a-z0-9]+)*$/.test(m.revenue_door))) errors.push(`${at}: revenue_door is the id of the owner's revenue one-way-door question (q-…)`);
+      if (m.watch !== undefined && !isObj(m.watch)) errors.push(`${at}: watch is an object of named rules, { "<rule>": { "metric": "…", "rule": "${Object.keys(WATCH_RULE_SHAPE.rules).join('|')}", … } }`);
+      else if (m.watch !== undefined) {
+        const names = Object.keys(m.watch);
+        if (names.length > WATCH_RULE_SHAPE.max_rules) errors.push(`${at}: watch has ${names.length} rules, at most ${WATCH_RULE_SHAPE.max_rules}`);
+        const sampleDays = m.sample_days ?? (isObj(defs) ? defs.sample_days : undefined) ?? SENSOR_DEFAULTS.sample_days;
+        for (const rn of names.slice(0, WATCH_RULE_SHAPE.max_rules)) errors.push(...watchRuleProblems(name, rn, m.watch[rn], { sample_days: sampleDays }));
+      }
+    }
+    const tri = m.triage ?? (isObj(defs) ? defs.triage : undefined);
+    if (isObj(tri) && tri.quiet_days !== undefined) {
+      const cache = m.cache_days ?? (isObj(defs) ? defs.cache_days : undefined) ?? SENSOR_DEFAULTS.cache_days;
+      if (!(Number.isInteger(tri.quiet_days) && tri.quiet_days >= 1 && tri.quiet_days < cache)) errors.push(`${at}: triage.quiet_days is a whole number of days from 1 to below its cache_days (${JSON.stringify(cache)}): how long a fingerprint is quiet before its return is reported again`);
+    }
   }
+  // watch-rule@1 (kit-1332): the revenue mark, its door and the rules are each sensor's own, never a default
+  if (isObj(defs)) for (const k of ['revenue', 'revenue_door', 'watch']) if (Object.hasOwn(defs, k)) errors.push(`settings sensor_defaults: no "${k}" field (each sensor says its own${k === 'revenue' ? '; one without it counts as revenue' : ''})`);
   return errors;
 }
+// series@1 (kit-1332). A series ref names one series of numbers the loop can read: sensor:<sensor>/<metric>
+// (the metric samples a probe or stream wrote: <sensor> a sensor's name, which holds no '/', <metric> a
+// probe's metric name; the first '/' splits them), or record:<type>/<aggregate>, kept for typed records
+// and refused until they come. The pattern is the schema's (an observation's concerns items), so the
+// kit and log-check never read a ref differently. At most 7 + 64 + 1 + 100 characters. It is compiled on
+// first use: an initializer reading SCHEMA as the kit loads would move into the split tree's init
+// (cli-modules@1), so SERIES_REF is { test, source } over the one RegExp made when first asked.
+const SERIES_REF = (() => {
+  let rx = null;
+  const re = () => (rx ??= new RegExp(SCHEMA.$defs.types.observation.properties.concerns.items.pattern));
+  return Object.freeze({ test: (s) => re().test(s), get source() { return re().source; } });
+})();
+// A series ref read: { kind: 'sensor', sensor, metric }, or { error } (one plain sentence) for anything
+// else, a record: ref included. Pure: it reads no settings, so a sensor it names need not exist.
+function parseSeriesRef(ref) {
+  if (typeof ref !== 'string') return { error: 'a series ref is text: sensor:<sensor>/<metric>' };
+  const shown = JSON.stringify(ref.slice(0, 80));
+  if (ref.startsWith('record:')) return { error: SERIES_REF.test(ref) ? 'record series come with typed records (not yet)' : `${shown} is no series ref: record:<type>/<aggregate> is kept for typed records, which come later` };
+  if (!ref.startsWith('sensor:')) return { error: `${shown} is no series ref: sensor:<sensor>/<metric>` };
+  const cut = ref.indexOf('/');
+  if (cut < 0) return { error: `${shown} names no metric: sensor:<sensor>/<metric>` };
+  const sensor = ref.slice(7, cut), metric = ref.slice(cut + 1);
+  if (!SENSOR_NAME.test(sensor)) return { error: `${shown}: the sensor is a sensor's name, letters, digits, dot, dash or underscore (at most 64)` };
+  if (!SERIES_REF.test(ref)) return { error: `${shown}: the metric is a probe's metric name, letters, digits and _ . : / - (at most 100)` };
+  return { kind: 'sensor', sensor, metric };
+}
+// A goal's check that reads a series (series@1): exactly `node docs/devteam/scripts/devteam.mjs series
+// value <ref>` (or `devteam.mjs series value <ref>`, the kit on the PATH), then at most one --reduce
+// <last|sum|mean|max|min> and one --window-days <1-366>, in either order, single spaces, nothing else (no
+// pipe, no second command, no quotes): the ref, a sensor series parseSeriesRef reads, or null. With
+// { full: true }: { ref, reduce, window_days } (null for a flag left out, series value's default).
+function seriesCheckRef(check, { full = false } = {}) {
+  if (typeof check !== 'string') return null;
+  const m = /^(?:node docs\/devteam\/scripts\/devteam\.mjs|devteam\.mjs) series value (\S+)((?: --[a-z-]+ \S+)*)$/.exec(check);
+  if (!m || parseSeriesRef(m[1]).kind !== 'sensor') return null;
+  const got = { ref: m[1], reduce: null, window_days: null };
+  const words = m[2].split(' ').slice(1);
+  for (let i = 0; i < words.length; i += 2) {
+    const [k, v] = [words[i], words[i + 1]];
+    if (k === '--reduce' && got.reduce === null && ['last', 'sum', 'mean', 'max', 'min'].includes(v)) got.reduce = v;
+    else if (k === '--window-days' && got.window_days === null && /^[1-9]\d{0,2}$/.test(v) && Number(v) <= 366) got.window_days = Number(v);
+    else return null;
+  }
+  return full ? got : got.ref;
+}
+// watch-rule@1 (kit-1332): the rules a project declares on a probe or stream sensor's metrics
+// (settings.sensors.<name>.watch, { "<rule name>": { metric, rule, … } }), as data. common: the fields
+// every rule takes; rules: each rule's own, with its defaults (a field left out is its default; a
+// rule's defaults change a common one's: severity 3 for budget, clear_hours 6 for change). A field is
+// { type, required?, default?, min?, max?, gt? (above, not at), values? (an enum) }; one_of: fields of
+// which at least one is given; needs: a field required when another is given (or has a value). A
+// counting rule (stale, runway's rate, budget per sample) says how its samples count: delta (each the
+// count since the run before) or total (a running total that resets at each UTC day). The kit holds
+// only these shapes and the arithmetic (watchEval, kit-1333); names, bounds and caps are the project's.
+const WATCH_RULE_SHAPE = (function freeze(o) { for (const v of Object.values(o)) if (typeof v === 'object' && v) freeze(v); return Object.freeze(o); })({
+  max_rules: 50,
+  common: {
+    metric: { type: 'metric', required: true },
+    severity: { type: 'int', min: 0, max: 4, default: 2 },
+    title: { type: 'text', max: 80 },
+    clear_hours: { type: 'number', min: 0, max: 168, default: 1 },
+  },
+  rules: {
+    threshold: { fields: { above: { type: 'number' }, below: { type: 'number' }, for: { type: 'int', min: 1, max: 1000, default: 1 } }, one_of: ['above', 'below'] },
+    change: { fields: { direction: { type: 'enum', values: ['up', 'down', 'any'], default: 'any' }, to: { type: 'number' } }, defaults: { clear_hours: 6 } },
+    stale: { fields: { counting: { type: 'enum', values: ['delta', 'total'], required: true }, window_days: { type: 'int', min: 1, max: 366, default: 28 }, p: { type: 'number', gt: 0, max: 0.5, default: 0.01 }, min_events: { type: 'int', min: 1, max: 100000, default: 3 } } },
+    baseline: { fields: { direction: { type: 'enum', values: ['up', 'down', 'both'], default: 'both' }, k: { type: 'number', gt: 0, max: 20, default: 3 }, window_days: { type: 'int', min: 1, max: 366, default: 14 }, min_samples: { type: 'int', min: 1, max: 100000, default: 48 }, counting: { type: 'enum', values: ['delta', 'total'] } } },
+    runway: { fields: { below_days: { type: 'number', gt: 0, max: 366, required: true }, rate_metric: { type: 'metric' }, counting: { type: 'enum', values: ['delta', 'total'] }, window_days: { type: 'int', min: 1, max: 366, default: 14 } }, needs: [{ field: 'counting', when: 'rate_metric' }] },
+    budget: { fields: { cap: { type: 'number', gt: 0, required: true }, period: { type: 'enum', values: ['day', 'week', 'month'], default: 'month' }, warn_at: { type: 'number', gt: 0, max: 1, default: 0.8 }, cumulative: { type: 'bool', default: true }, counting: { type: 'enum', values: ['delta', 'total'] } }, needs: [{ field: 'counting', when: 'cumulative', is: false }], defaults: { severity: 3 } },
+  },
+});
+// What is wrong with one watch rule (watch-rule@1), as validate words it: each line names the rule
+// (settings sensors.<sensor>.watch.<rule>). Guards in order, the first three stopping the rest: the
+// name (SENSOR_NAME, as it keys a state and an episode); an object; a known rule; then each field it
+// doesn't know; metric; each field's type and range (a window_days at most the sensor's sample_days,
+// as the samples go no further back); one_of; needs. [] when it is good.
+function watchRuleProblems(sensor, name, rule, { sample_days = SENSOR_DEFAULTS.sample_days } = {}) {
+  const shown = (x) => (typeof x === 'number' ? String(x) : JSON.stringify(x) ?? String(x)).slice(0, 60);
+  if (!SENSOR_NAME.test(name)) return [`settings sensors.${sensor}.watch.${shown(name)}: a rule's name is letters, digits, dot, dash or underscore (at most 64)`];
+  const at = `settings sensors.${sensor}.watch.${name}`;
+  if (!isObj(rule)) return [`${at}: an object { "metric": "…", "rule": "${Object.keys(WATCH_RULE_SHAPE.rules).join('|')}", … }`];
+  const shape = typeof rule.rule === 'string' && Object.hasOwn(WATCH_RULE_SHAPE.rules, rule.rule) ? WATCH_RULE_SHAPE.rules[rule.rule] : null;
+  if (!shape) return [`${at}: rule is ${shown(rule.rule)}, not one of ${Object.keys(WATCH_RULE_SHAPE.rules).join(', ')}`];
+  const fields = { ...WATCH_RULE_SHAPE.common, ...shape.fields };
+  const errors = [];
+  for (const k of Object.keys(rule)) if (k !== 'rule' && !Object.hasOwn(fields, k)) errors.push(`${at}: no ${shown(k)} field on a ${rule.rule} rule (it takes ${Object.keys(fields).join(', ')})`);
+  for (const [k, f] of Object.entries(fields)) {
+    const v = rule[k];
+    if (v === undefined) { if (f.required) errors.push(`${at}: ${k} is required on a ${rule.rule} rule`); continue; }
+    const max = k === 'window_days' ? Math.min(f.max, sample_days) : f.max;
+    const range = f.gt !== undefined ? ` above ${f.gt}${max !== undefined ? ` and at most ${max}` : ''}` : f.min !== undefined ? ` from ${f.min} to ${max}` : '';
+    const bad = f.type === 'metric' ? !(typeof v === 'string' && /^[\w.:/-]{1,100}$/.test(v)) && 'a probe\'s metric name (letters, digits and _ . : / -, at most 100)'
+      : f.type === 'text' ? !(typeof v === 'string' && v.trim() && v.length <= f.max && !CONTROL_CHARS.test(v)) && `plain text of at most ${f.max} characters`
+      : f.type === 'enum' ? !f.values.includes(v) && `one of ${f.values.join(', ')}`
+      : f.type === 'bool' ? typeof v !== 'boolean' && 'true or false'
+      : f.type === 'int' ? !(Number.isInteger(v) && v >= f.min && v <= max) && `a whole number${range}`
+      : !(typeof v === 'number' && Number.isFinite(v) && (f.gt !== undefined ? v > f.gt : f.min === undefined || v >= f.min) && (max === undefined || v <= max)) && `a number${range}`;
+    if (bad) errors.push(`${at}: ${k} is ${shown(v)}: ${bad}${k === 'window_days' && Number.isInteger(v) && v > max && v <= f.max ? ` (the sensor keeps ${sample_days} days of samples)` : ''}`);
+  }
+  if (shape.one_of && !shape.one_of.some((k) => rule[k] !== undefined)) errors.push(`${at}: a ${rule.rule} rule needs ${shape.one_of.join(' or ')}`);
+  for (const n of shape.needs ?? []) if (rule[n.field] === undefined && rule[n.when] !== undefined && (n.is === undefined || rule[n.when] === n.is)) errors.push(`${at}: ${n.field} is required on a ${rule.rule} rule with ${n.when}${n.is === undefined ? '' : ` ${JSON.stringify(n.is)}`} (how its samples count: delta or total)`);
+  return errors;
+}
+// The Revenue gate (series@1, kit-1332): may anything the kit computes from sensor m's series (an
+// episode, a reading, a series' figures, a scenario or its score) reach the log? Yes when m says
+// revenue: false (its metrics are no sales, payments or income); otherwise (no revenue field, true, or
+// anything else: the mark fails closed) only when its revenue_door names a one-way-door question the
+// owner answered Yes themselves to this instance's revenue question (class one-way-door, scope revenue;
+// ruling d-20261212-153530300-supervisor) (ownerSaysYes: their own pick, never an answer recorded from chat or a
+// thread, nor one rewritten since), or when origin is one GitHub repo (one fetch url, every push url
+// the same repo) that gh repo view says is exactly PRIVATE. That read is gh's own (never
+// repoVisibility's, which counts INTERNAL as private), host-qualified and without GH_HOST or GH_REPO,
+// within 5 s (DEVTEAM_GH_TIMEOUT_MS, a positive whole number, for tests), and made at most once per
+// process (the first call that gets that far), its answer kept for the process's life: a poll or a
+// command is a short process. INTERNAL, PUBLIC, any other answer, a failed read and a timeout all hold.
+// Returns { ok: true, via: 'not-revenue' | 'door' | 'private', question? } or { ok: false, reason, why }:
+// reason bad-sensor, repo-unknown, repo-timeout, repo-unread, repo-public or repo-internal; why one plain
+// sentence, which names no figure.
+const seriesAllowed = (() => {
+  let read = null;
+  const visibility = () => (read ??= (() => {
+    const urls = (push) => String(git(['remote', 'get-url', ...(push ? ['--push'] : []), '--all', 'origin']) ?? '').split('\n').map((x) => x.trim()).filter(Boolean);
+    const fetches = urls(false);
+    if (fetches.length !== 1) return { reason: 'repo-unknown', why: `origin has ${fetches.length} fetch urls, not one, so no one repo can be read as private` };
+    // a repo is named only by a name of strict shape, [host[:port]/]owner/repo, as outsideAllowed names it:
+    // ghSpec's host is anything but '/' and '@', so a token in a query, fragment or port before the path
+    // would be named, in gh's arguments and in why
+    const repoOf = (u) => { const s = ghSpec(u); return s && /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::\d+)?\/)?(?!\.+\/)[\w.-]+\/(?!\.+$)[\w.-]+$/i.test(s) ? s : null; };
+    const spec = repoOf(fetches[0]);
+    if (!spec) return { reason: 'repo-unknown', why: "origin names no GitHub owner/repo, so GitHub can't say this repo is private" };
+    if (urls(true).some((u) => repoOf(u) !== spec)) return { reason: 'repo-unknown', why: `origin pushes somewhere other than ${spec}, the repo whose visibility would be read` };
+    const ghRepo = spec.split('/').length === 2 ? `github.com/${spec}` : spec;
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'GH_HOST' && k !== 'GH_REPO'));
+    const t = Number(process.env.DEVTEAM_GH_TIMEOUT_MS);
+    const ms = Number.isInteger(t) && t > 0 ? t : 5000;
+    const r = spawnSync('gh', ['repo', 'view', ghRepo, '--json', 'visibility', '--jq', '.visibility'], { cwd: mainRoot, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: ms, killSignal: 'SIGKILL' });
+    if (r.error?.code === 'ETIMEDOUT') return { reason: 'repo-timeout', why: `gh repo view ${spec} didn't answer within ${ms / 1000} s, so ${spec} isn't known to be private` };
+    if (r.error || r.status !== 0) return { reason: 'repo-unread', why: `gh repo view ${spec} failed (${r.error?.code === 'ENOENT' ? 'gh is not on the path' : r.error?.code ?? (r.signal ? `killed by ${r.signal}` : `exit ${r.status}`)}), so ${spec} isn't known to be private` };
+    const said = String(r.stdout ?? '').trim();
+    if (said === 'PRIVATE') return { said };
+    if (said === 'PUBLIC') return { reason: 'repo-public', why: `${spec} is public` };
+    if (said === 'INTERNAL') return { reason: 'repo-internal', why: `${spec} is internal (every member of its enterprise can read it)` };
+    return { reason: 'repo-unread', why: `gh says ${spec}'s visibility is ${JSON.stringify(said.slice(0, 40))}, not PRIVATE` };
+  })());
+  // A question's fields that bind it to nothing: who posted it, what it asks and how it is rated, and its
+  // answer. Every other field of the question type binds it to something else (approves, blocks, re, goal,
+  // ticket, sensor, thread, settles, …), so its Yes is also that thing's; a field the schema gains is a
+  // binding until it is named here, and the revenue door fails closed (ruling d-20261212-201258523-supervisor).
+  // The bindings are read from the schema on first use, so nothing reads it as the kit loads
+  const UNBOUND = new Set(['from', 'via', 'via_label', 'owner_act', 'person', 'kind', 'class', 'scope', 'question', 'context', 'options', 'choices', 'links', 'rule_scope', 'recommendation', 'confidence', 'default', 'deadline', 'stake', 'urgency', 'evidence', 'note', 'why_asked', 'new_because', 'no_default', 'owner_said', 'owner_said_turn', 'owner_said_at', 'status', 'reason', 'answer', 'said', 'turn', 'said_at', 'answer_seen', 'autonomy', 'standing_rule', 'secrets_posted', 'result', 'declined', 'question_hash', 'files', 'choice', 'reading', 'corrected', 'reading_void', 'reading_withdrawn', 'rebind', 'rebind_void', 'not_answer', 'words_part', 'words_whole']);
+  let bindings = null;
+  const empty = (x) => x === undefined || x === null || x === '' || x === false || (Array.isArray(x) && !x.length) || (isObj(x) && !Object.keys(x).length);
+  const boundBy = (q) => (bindings ??= Object.keys(SCHEMA.$defs.types.question.properties).filter((k) => !UNBOUND.has(k))).find((k) => !empty(q[k])) ?? null;
+  return function seriesAllowed(m) {
+    if (!isObj(m) || typeof m.name !== 'string') return { ok: false, reason: 'bad-sensor', why: 'the Revenue gate reads a sensor entry from settings' };
+    if (m.revenue === false) return { ok: true, via: 'not-revenue' };
+    let door = '';
+    if (m.revenue_door !== undefined) {
+      // the one question, read without questions()' side notes (the gate only reads)
+      const q = typeof m.revenue_door === 'string' ? logGet(m.revenue_door) : null;
+      const v = q?.type === 'question' ? questionView(q) : null;
+      // only this instance's revenue question (supervisor.md Revenue; ruling d-20261212-153530300-supervisor):
+      // a one-way door asked --class one-way-door --scope revenue and bound to nothing (a design's, a ticket's or
+      // other acts' door on money is not it; rulings d-20261212-181215579, d-20261212-192038603 and
+      // d-20261212-201258523, supervisor). Another door's Yes never opens it
+      const bound = v ? boundBy(q) : null;
+      const revenueDoor = v && isDoorQuestion(v) && v.class === 'one-way-door' && v.scope === 'revenue' && bound === null;
+      if (revenueDoor && ownerSaysYes(v)) return { ok: true, via: 'door', question: v.id };
+      door = typeof m.revenue_door !== 'string' ? `, and its revenue_door ${String(JSON.stringify(m.revenue_door)).slice(0, 60)} is not a q- id` : `, and its revenue_door ${JSON.stringify(m.revenue_door.slice(0, 60))} ${!v ? 'names no question' : !isDoorQuestion(v) ? 'is not a one-way-door question' : !revenueDoor ? `is not this instance's revenue question (a one-way door asked --class one-way-door --scope revenue and bound to nothing${bound ? `; its ${bound} binds it` : ''})` : 'has no Yes of the owner\'s own'}`;
+    }
+    const vis = visibility();
+    if (vis.said === 'PRIVATE') return { ok: true, via: 'private' };
+    return { ok: false, reason: vis.reason, why: `sensor ${m.name} counts as revenue (no revenue: false), ${vis.why}${door}: its figures reach the log only on a private repo, or with the owner's Yes to its revenue door` };
+  };
+})();
 // A sensor URL, or text that may hold one (a fetch error), as it may be shown or logged: no
 // userinfo and no query or fragment, whose values may be secrets whatever they are named.
 const sensorShown = (text) => redactUrl(text).replace(/\b(https?:\/\/[^\s?#]*)[?#][^\s'"<>)]*/gi, '$1?…');
 // Defaults, then sensor_defaults, then the kind's own (a probe every 5 minutes even where URL
 // checks run every minute), then the entry, then its name from its key, last, so neither the entry
-// nor the defaults can rename its folder. An entry validate refuses is never polled.
+// nor the defaults can rename its folder. An entry validate refuses is never polled, but for its
+// watch rules (watch-rule@1, kit-1332): a rule validate refuses drops only itself, warned, and the
+// sensor polls with the rest (all of them, when watch is no object or the sensor a URL check). No
+// sensor takes revenue, revenue_door or watch from sensor_defaults: they are left out of the defaults,
+// warned, so a default can't mark every sensor not revenue (validate refuses them there).
 const sensorEntries = (sensors, defaults) => {
-  const defs = isObj(defaults) ? defaults : {};
-  return Object.entries(isObj(sensors) ? sensors : {}).filter(([name, m]) => {
+  const OWN = ['revenue', 'revenue_door', 'watch'];
+  const defs = isObj(defaults) ? Object.fromEntries(Object.entries(defaults).filter(([k]) => !OWN.includes(k))) : {};
+  if (isObj(defaults) && OWN.some((k) => Object.hasOwn(defaults, k))) warn(`sensor_defaults: ${OWN.filter((k) => Object.hasOwn(defaults, k)).join(', ')} ignored: each sensor says its own`);
+  return Object.entries(isObj(sensors) ? sensors : {}).map(([name, m]) => {
+    if (!SENSOR_NAME.test(name) || !isObj(m) || m.watch === undefined) return [name, m];
+    const kind = m.kind ?? defs.kind ?? 'http';
+    const drop = (rule, why) => warn(`sensor "${sensorShown(name)}" watch rule ${rule} ignored: ${why}`);
+    if (kind === 'http' || !isObj(m.watch)) {
+      drop('(all)', kind === 'http' ? 'no watch on a URL check (kind http): watch rules go on a probe or stream sensor\'s metrics' : 'watch is an object of named rules');
+      const { watch, ...rest } = m;
+      return [name, rest];
+    }
+    const sampleDays = m.sample_days ?? defs.sample_days ?? SENSOR_DEFAULTS.sample_days;
+    const kept = {};
+    for (const [rn, r] of Object.entries(m.watch)) {
+      const why = Object.keys(kept).length >= WATCH_RULE_SHAPE.max_rules ? `past the ${WATCH_RULE_SHAPE.max_rules} rules a sensor takes` : watchRuleProblems(name, rn, r, { sample_days: sampleDays })[0];
+      if (why) drop(JSON.stringify(rn).slice(0, 66), why);
+      else kept[rn] = r;
+    }
+    return [name, { ...m, watch: kept }];
+  }).filter(([name, m]) => {
     const why = sensorProblems({ sensors: { [name]: m }, sensor_defaults: defs })[0];
     return !why || (warn(`sensor "${sensorShown(name)}" ignored: ${why}`), false);
   }).map(([name, m]) => {
@@ -54525,20 +55566,69 @@ const httpTimedOut = (e) => e?.name === 'TimeoutError' || e?.cause?.code === 'UN
 const sensorPollWorstS = (m) => (m.kind === 'http' ? 2 * m.timeout_s + HTTP_RETRY_PAUSE_MS / 1000 : m.probe_timeout_s);
 // wait's limit on one poll, in whole ms (spawnSync throws on a fraction): a minute past the slowest sensor's worst case, as they run in parallel
 const sensorPollBudgetMs = (ms) => Math.ceil((Math.max(0, ...ms.filter((m) => m.kind === 'probe' || m.kind === 'http').map(sensorPollWorstS)) + 60) * 1000);
-async function httpCheck(m) {
-  const first = await httpCheckOnce(m);
-  if (!first.timedOut) { delete first.timedOut; return first; }
-  await new Promise((r) => setTimeout(r, HTTP_RETRY_PAUSE_MS));
-  const second = await httpCheckOnce(m);
-  delete second.timedOut;
-  return { ...second, retried: { error: first.error, ms: first.ms } };
+// How late this process's own timer runs: a timer of `every` ms, re-armed each time it fires, and the
+// worst lateness seen, the one still pending at stop() included. A starved prober (a loaded box) reads
+// late; that is what turns a slow answer into a timeout here and not at the site (salience, kit-1305).
+function timerLag(every = 200) {
+  let worst = 0, due = performance.now() + every, h = null;
+  const tick = () => { const now = performance.now(); worst = Math.max(worst, now - due); due = now + every; h = setTimeout(tick, every); h.unref?.(); };
+  h = setTimeout(tick, every);
+  h.unref?.();
+  return { stop: () => { clearTimeout(h); return Math.max(0, Math.round(Math.max(worst, performance.now() - due))); } };
 }
-async function httpCheckOnce(m) {
+// Waits a turn (setImmediate), then until no URL check of this process is running. The turn comes first:
+// every poll whose check ended in the same turn has written its sample before any judges (final-2b F3),
+// and work that reaches here in a poll's first turn (a probe that failed before it ran) waits for the
+// checks that open in the next one instead of running inside them (task-8 F1). A poll writes only after
+// it: its log and git work then lands inside no open check, where a check's timer would read it as load
+// and its real timeout as degraded. A stream's drain reaches it in the first turn: listed before every
+// URL sensor it runs before any check opens, listed after one it runs once the checks have ended.
+async function httpChecksDone() {
+  await new Promise((go) => setImmediate(go));
+  while (httpCheck.running) await new Promise((go) => (httpCheck.waiting ??= []).push(go));
+}
+// lag_ms covers the whole check, from the first try's start to the result: both tries and the pause.
+async function httpCheck(m) {
+  // the checks of this process still running: a poll judges only once none is, so its work (the log,
+  // git) never blocks a check another sensor is timing (httpCheck.waiting: the polls waiting for that)
+  httpCheck.running = (httpCheck.running ?? 0) + 1;
+  // through a proxy, counted on the safe side: Node's fetch may take one when proxy use is on
+  // (NODE_USE_ENV_PROXY, which wait sets, or --use-env-proxy in NODE_OPTIONS or on node's own command
+  // line) and any proxy variable is set. Which one it takes (an https URL falls back to HTTP_PROXY),
+  // NO_PROXY and a redirect's host differ between Node versions; a check counted proxied that went
+  // direct only needs a corroborator, the reverse would let a proxy's own failure confirm itself.
+  // Node 18 ignores the variables and counts as proxied too.
+  const env = process.env;
+  const proxyOn = !['', '0', undefined].includes(env.NODE_USE_ENV_PROXY) || /--use-env-proxy\b/.test(env.NODE_OPTIONS ?? '') || process.execArgv.includes('--use-env-proxy');
+  const proxied = proxyOn && ['http_proxy', 'HTTP_PROXY', 'https_proxy', 'HTTPS_PROXY'].some((k) => env[k]);
+  const via = proxied ? { proxied: true } : {};
+  try {
+    const lag = timerLag();
+    const first = await httpCheckOnce(m, 1);
+    if (!first.timedOut) { delete first.timedOut; return { ...first, ...via, lag_ms: lag.stop() }; }
+    await new Promise((r) => setTimeout(r, HTTP_RETRY_PAUSE_MS));
+    const second = await httpCheckOnce(m, 2);
+    delete second.timedOut;
+    return { ...second, ...via, retried: { error: first.error, ms: first.ms }, lag_ms: lag.stop() };
+  } finally {
+    // woken on the next turn, not now: the poll whose check this was appends its sample first
+    if (--httpCheck.running === 0) for (const go of (httpCheck.waiting ?? []).splice(0)) setImmediate(go);
+  }
+}
+// fail_kind on a failed try: an error answer (http-5xx, refused, dns, tls), a hang (timeout), or an
+// answer that isn't the expected page (mismatch); none for an error it can't place (EHOSTUNREACH).
+async function httpCheckOnce(m, attempt = 1) {
   const t0 = performance.now();
   try {
     // A redirect is an answer, not up: a health URL that 302s to a login or maintenance page fails
     // unless the sensor expects that status (or sets follow_redirects).
-    const r = await fetch(m.url, { signal: AbortSignal.timeout(m.timeout_s * 1000), redirect: m.follow_redirects ? 'follow' : 'manual', headers: { 'user-agent': 'devteam-sensor' } });
+    // tests only: the fetch fails with this error code, as getaddrinfo or a socket would (no resolver asked)
+    const fake = process.env.DEVTEAM_TEST ? process.env.DEVTEAM_TEST_SENSOR_ERROR_CODE : '';
+    const pending = fake ? Promise.reject(Object.assign(new Error(`fetch failed: ${fake}`), { cause: { code: fake } })) : fetch(m.url, { signal: AbortSignal.timeout(m.timeout_s * 1000), redirect: m.follow_redirects ? 'follow' : 'manual', headers: { 'user-agent': 'devteam-sensor' } });
+    // tests only: a starved prober, its thread held without CPU while the request is out
+    const stall = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_SENSOR_STALL_MS) || 0 : 0;
+    if (stall > 0 && attempt === (Number(process.env.DEVTEAM_TEST_SENSOR_STALL_TRY) || 1)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, stall);
+    const r = await pending;
     let body = '';
     if (m.expect?.contains) {
       // read at most 1 MB of the body, enough for a health page
@@ -54552,13 +55642,20 @@ async function httpCheckOnce(m) {
     // up is a 2xx (a 3xx is a redirect, not up, unless expected or followed to a 2xx)
     const statusOk = want ? r.status === want : r.status >= 200 && r.status < 300;
     const bodyOk = !m.expect?.contains || body.includes(m.expect.contains);
-    return { ok: statusOk && bodyOk, status: r.status, ms, error: statusOk ? (bodyOk ? null : `the body has no "${m.expect.contains}"`) : `HTTP ${r.status}` };
+    const ok = statusOk && bodyOk;
+    return { ok, status: r.status, ms, error: statusOk ? (bodyOk ? null : `the body has no "${m.expect.contains}"`) : `HTTP ${r.status}`, ...(ok ? {} : { fail_kind: !statusOk && r.status >= 500 ? 'http-5xx' : 'mismatch' }) };
   } catch (e) {
     const code = e?.cause?.code;
     const words = { ECONNREFUSED: 'connection refused', ENOTFOUND: 'no such host', EAI_AGAIN: 'DNS lookup failed', ECONNRESET: 'connection reset', ETIMEDOUT: 'connection timed out', EHOSTUNREACH: 'host unreachable', CERT_HAS_EXPIRED: 'certificate expired', DEPTH_ZERO_SELF_SIGNED_CERT: 'self-signed certificate', ERR_TLS_CERT_ALTNAME_INVALID: 'certificate does not match the host' };
     // an error's text may quote the URL: never its userinfo or query
     const err = e?.name === 'TimeoutError' ? `no answer in ${m.timeout_s}s` : words[code] ?? sensorShown(String(code ?? e?.cause?.message ?? e?.message ?? e).split(m.url).join(sensorShown(m.url))).slice(0, 160);
-    return { ok: false, status: null, ms: Math.round(performance.now() - t0), error: err, timedOut: httpTimedOut(e) };
+    const c = String(code ?? '');
+    // a reset may come from the prober's own side (a proxy, a full socket table): no kind, so it needs a
+    // corroborator; so does EAI_AGAIN, a resolver that didn't answer, which a starved or offline box
+    // causes (ENOTFOUND, a name that doesn't exist, is the target's own: dns); a TLS handshake that ran
+    // out of time is a hang, not a certificate's answer (ruling d-20261212-131755195)
+    const kind = httpTimedOut(e) || ['ETIMEDOUT', 'ERR_TLS_HANDSHAKE_TIMEOUT'].includes(c) ? 'timeout' : c === 'ECONNREFUSED' ? 'refused' : c === 'ENOTFOUND' ? 'dns' : /CERT|TLS|SSL|SIGNATURE/.test(c) || c === 'EPROTO' ? 'tls' : null;
+    return { ok: false, status: null, ms: Math.round(performance.now() - t0), error: err, ...(kind ? { fail_kind: kind } : {}), timedOut: httpTimedOut(e) };
   }
 }
 // Days until the certificate of an https URL expires (null when it isn't https or can't be read).
@@ -54580,8 +55677,39 @@ async function tlsDaysLeft(url) {
   });
 }
 const sensorSubject = (name) => `sensor:${name}`;
+// Whether a sensor is trusted to watch production (salience-settings@1, observation-signal@1): its
+// production_sensors mark pins a hash of what it checks, its settings entry over sensor_defaults with
+// its kind and without every_minutes (a schedule is not a check), plus a probe's or stream's git blob on
+// main. production when the mark's check is that hash, stale when it isn't, unmarked with no mark. The
+// kit's own SENSOR_DEFAULTS stay out, so a kit release doesn't stale every mark. Per process, by name.
+function sensorTrust(m, s) {
+  const memo = s === undefined ? (sensorTrust.memo ??= new Map()) : null;
+  if (memo?.has(m.name)) return memo.get(m.name);
+  s ??= loadSettings();
+  const defs = isObj(s.sensor_defaults) ? s.sensor_defaults : {};
+  const { every_minutes: _, ...e } = { ...defs, ...(isObj(s.sensors?.[m.name]) ? s.sensors[m.name] : {}) };
+  e.kind = m.kind;
+  if (m.kind !== 'http') {
+    let blob = null;
+    try {
+      const rel = `${projectRel}/${probeRel(m)}`;
+      const main = projectInRepo ? mainRef() : null;
+      blob = (main && git(['rev-parse', `${main}:${rel}`], mainRoot)) || null;
+      if (!blob) { const b = fs.readFileSync(path.join(projectDir, probeRel(m))); blob = crypto.createHash('sha1').update(Buffer.concat([Buffer.from(`blob ${b.length}\0`), b])).digest('hex'); }
+    } catch {}
+    e.probe_blob = blob;
+  }
+  const sorted = (v) => (Array.isArray(v) ? v.map(sorted) : isObj(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
+  const check = `sha256:${crypto.createHash('sha256').update(JSON.stringify(sorted(e))).digest('hex')}`;
+  const mark = isObj(s.production_sensors) ? s.production_sensors[m.name] : undefined;
+  const r = { trust: mark === undefined ? 'unmarked' : isObj(mark) && mark.check === check ? 'production' : 'stale', check, mark: isObj(mark) ? mark : null };
+  memo?.set(m.name, r);
+  return r;
+}
+// trust goes on a sensor's own lines (m a polled entry, with its kind), never on a stand-in's ({ name }:
+// a remediation's or an incident's line), whose sensor may not be the one the line is about
 function sensorObserve(m, fields) {
-  const o = appendLog({ type: 'observation', source: m.name, subject: sensorSubject(m.name), detector: 'sensor', ...fields }, 'supervisor');
+  const o = appendLog({ type: 'observation', source: m.name, subject: sensorSubject(m.name), detector: 'sensor', ...(m.kind ? { trust: sensorTrust(m).trust } : {}), ...fields }, 'supervisor');
   if (fields.source_key) sensorKeys().add(fields.source_key);
   FP_OBS = null;
   return o;
@@ -54685,19 +55813,86 @@ async function pollSensorLocked(m, { rollupDay = null } = {}) {
   delete r.done;
   return r;
 }
+// A round is degraded when the prober's own timer ran later than salience.degraded_lag_ms and the check
+// timed out, or answered slower than the sensor's p95 target: a starved prober, not a slow site. It is
+// neutral: it neither counts toward down_after nor resets the count, writes no line, and leaves the slow
+// streak be. An error answer (5xx, refused, DNS, TLS) counts on every round and confirms itself, but
+// through a proxy a 502, 503, 504, refused, DNS or TLS failure doesn't; a hang or a wrong page is
+// confirmed only when a marked corroborator (the mark's confirm_with, each itself marked and not stale)
+// has a failure that confirms itself in the same window: a confirmed down, such a failed sample, a
+// confirmed down line or a probe's severity-3 line (ruling d-20261212-154925281).
 async function pollHttp(m, st) {
+  // the check starts a turn later: every sensor of the poll has run its synchronous start by then (a
+  // stream's drain and ingest, a probe's spawn), so none of it lands inside an open check
+  await new Promise((go) => setImmediate(go));
   const sample = { at: nowIso(), ...(await httpCheck(m)) };
+  const bar = salienceSettings().degraded_lag_ms;
+  const timedOut = sample.fail_kind === 'timeout';
+  const degraded = sample.lag_ms > bar && (timedOut || (sample.ok && m.slo?.p95_ms > 0 && sample.ms > m.slo.p95_ms));
+  if (degraded) Object.assign(sample, { degraded: true, fail_kind: 'degraded' });
   fs.appendFileSync(path.join(sensorDir(m.name), 'samples.jsonl'), `${JSON.stringify(sample)}\n`);
   SAMPLES.delete(m.name);
   const alerts = [];
+  const prevAt = st.last_at;
   st.last = sample;
   st.last_at = sample.at;
-  if (!sample.ok) {
+  st.degraded = degraded;
+  // judged once every check of this poll is done: the work below (the streak's gap reads the sensor list,
+  // which may parse the whole log) never stalls another sensor's check, and a corroborator's failure in
+  // this same poll is on disk by then
+  await httpChecksDone();
+  // a stopgap bound (ruling d-20261212-131755195): degraded rounds that have gone on 30 minutes, with
+  // no round between them that wasn't degraded, stop swallowing a hang. A timeout counts again, and its down is unconfirmed,
+  // since a prober whose own timer runs late can't confirm its own timeout
+  // a gap in polling over three intervals (wait stopped, the box asleep) starts the streak again: it
+  // counts rounds that ran (final-2 F2, ruling d-20261212-154925281). A poll waits for every check in it,
+  // so on a starved box rounds come the slowest sensor's worst case apart on top of the interval: a poll's
+  // budget (sensorPollBudgetMs, over every sensor, as wait gives it) is allowed too (final-3 M1, ruling
+  // d-20261212-195144739; task-9 F1). Once that reaches 30 minutes, no shorter stop restarts the streak.
+  const gapMs = () => {
+    // tests only: the sensor list read slowly (it may parse the whole log again), its thread held
+    const stall = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_SENSOR_LIST_STALL_MS) || 0 : 0;
+    if (stall > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, stall);
+    return 3 * m.every_minutes * 60000 + sensorPollBudgetMs([m, ...sensorList()]);
+  };
+  const gap = prevAt && Date.parse(sample.at) - Date.parse(prevAt) > gapMs();
+  if (degraded) st.degraded_since = gap || !st.degraded_since ? sample.at : st.degraded_since;
+  else st.degraded_since = null;
+  const starved = degraded && timedOut && Date.parse(sample.at) - Date.parse(st.degraded_since) >= 30 * 60000;
+  const trust = sensorTrust(m);
+  // a failure confirms itself when it is an error answer (5xx, refused, DNS, TLS) the target gave: through
+  // a proxy a 502, 503 or 504, a refused connection, a DNS or a TLS failure may be the proxy's own
+  // (rulings d-20261212-094505376, d-20261212-131755195, d-20261212-154925281)
+  const proxyOwn = (x) => x.proxied && (['refused', 'dns', 'tls'].includes(x.fail_kind) || [502, 503, 504].includes(x.status));
+  const selfConfirms = (x) => ['http-5xx', 'refused', 'dns', 'tls'].includes(x.fail_kind) && !proxyOwn(x);
+  // a corroborator agrees from `fromMs` on only through a failure that confirms itself: a confirmed down,
+  // a failed sample of such a kind, or a confirmed down line. An unconfirmed down, a timeout, a mismatch,
+  // a failure with no kind or a proxied one never agrees, so two sensors failing for one box-side cause
+  // (a resolver, a proxy, a starved timer) never confirm each other (final-2b F1, ruling d-20261212-154925281)
+  const corroborated = (fromMs) => {
+    const s = loadSettings();
+    const names = Array.isArray(trust.mark?.confirm_with) ? trust.mark.confirm_with : [];
+    return names.some((c) => {
+      const cm = sensorList().find((x) => x.name === c);
+      if (!cm || c === m.name || sensorTrust(cm, s).trust !== 'production') return false;
+      const from = fromMs - cm.every_minutes * 60000 - 60000;
+      const cs = sensorState(c);
+      if (cs.state === 'down' && cs.confirmed === true) return true;
+      SAMPLES.delete(c);
+      if (sensorSamples(c, from).some((x) => x.ok === false && !x.degraded && selfConfirms(x))) return true;
+      return logObjects('observation').some((o) => fromSensor(o) && o.subject === sensorSubject(c) && (o.kind === 'down' ? o.confirmed === true : o.severity >= 3) && Date.parse(o.created_at) >= from);
+    });
+  };
+  if (degraded && !starved) {
+    // neutral: nothing counted, nothing reset, nothing written
+  } else if (!sample.ok) {
     st.fails = (st.fails ?? 0) + 1;
     st.failing_since ??= sample.at;
     if (st.fails >= m.down_after && st.state !== 'down') {
-      const o = sensorObserve(m, { kind: 'down', detail: `${m.name} is down: ${sample.error} (${st.fails} failed check${st.fails === 1 ? '' : 's'} in a row)`, severity: 4, valence: -2, measure: { value: st.fails, unit: 'checks' }, source_key: `sensor:${m.name}:down:${st.failing_since}` });
-      Object.assign(st, { state: 'down', since: st.failing_since, down_id: o.id });
+      // a down the degraded-streak bound wrote is unconfirmed: a prober whose timer runs late can't confirm its own timeout
+      const confirmed = !starved && (selfConfirms(sample) || corroborated(Date.parse(st.failing_since)));
+      const o = sensorObserve(m, { kind: 'down', detail: `${m.name} is down: ${sample.error} (${st.fails} failed check${st.fails === 1 ? '' : 's'} in a row)`, severity: 4, valence: -2, measure: { value: st.fails, unit: 'checks' }, source_key: `sensor:${m.name}:down:${st.failing_since}`, confirmed, ...(sample.fail_kind ? { fail_kind: sample.fail_kind } : {}), lag_ms: sample.lag_ms });
+      Object.assign(st, { state: 'down', since: st.failing_since, down_id: o.id, confirmed });
       alerts.push(`${m.name} is down: ${sample.error} (${sensorShown(m.url)}; ${o.id})`);
     }
   } else {
@@ -54706,15 +55901,16 @@ async function pollHttp(m, st) {
       sensorObserve(m, { kind: 'up', detail: `${m.name} is up again after ${mins} min down`, severity: 0, valence: 1, measure: { value: mins, unit: 'min' }, refs: st.down_id ? [st.down_id] : [], source_key: `sensor:${m.name}:up:${st.since}` });
     }
     if (st.state !== 'up') st.since = sample.at;
-    Object.assign(st, { state: 'up', fails: 0, failing_since: null, down_id: null });
-    // slow: the p95 of the last hour's good checks (at least 20 of them) over the target for
-    // slow_after checks in a row, once per breach; one slow answer among fast ones is not slow
+    Object.assign(st, { state: 'up', fails: 0, failing_since: null, down_id: null, confirmed: null });
+    // slow: the p95 of the last hour's good checks (at least 20 of them, degraded ones left out) over
+    // the target for slow_after checks in a row, once per breach; one slow answer among fast ones is not slow
     if (m.slo?.p95_ms) {
-      const recent = sensorSamples(m.name, Date.now() - 3600000).filter((s) => s.ok).map((s) => s.ms);
+      const recent = sensorSamples(m.name, Date.now() - 3600000).filter((s) => s.ok && !s.degraded).map((s) => s.ms);
       const p95 = recent.length >= 20 ? quantile(recent, 0.95) : null;
       st.slow_streak = p95 != null && p95 > m.slo.p95_ms ? (st.slow_streak ?? 0) + 1 : 0;
       if (st.slow_streak >= m.slow_after && !st.slow) {
-        sensorObserve(m, { kind: 'slow', detail: `${m.name} is slow: p95 ${fmtMs(p95)} over the ${fmtMs(m.slo.p95_ms)} target for ${st.slow_streak} checks`, severity: 2, valence: -1, measure: { value: p95, unit: 'ms' }, source_key: `sensor:${m.name}:slow:${sample.at}` });
+        const confirmed = corroborated(Date.now() - st.slow_streak * m.every_minutes * 60000);
+        sensorObserve(m, { kind: 'slow', detail: `${m.name} is slow: p95 ${fmtMs(p95)} over the ${fmtMs(m.slo.p95_ms)} target for ${st.slow_streak} checks`, severity: 2, valence: -1, measure: { value: p95, unit: 'ms' }, source_key: `sensor:${m.name}:slow:${sample.at}`, confirmed, lag_ms: sample.lag_ms });
         st.slow = true;
       } else if (!st.slow_streak) st.slow = false;
     }
@@ -54731,13 +55927,21 @@ async function pollProbe(m, st) {
   const day = dayStats(st, at.slice(0, 10));
   let res;
   if (m.kind === 'stream') {
+    // the drain reads its spool at once: never inside an open URL check
+    await httpChecksDone();
     res = drainStream(m);
-    // listening time since the last poll (capped, so a long gap between polls isn't counted)
-    if (res.listening && st.last_at) day.listen_ms += Math.min(Date.now() - Date.parse(st.last_at), 10 * 60000);
+    // listening time since the last poll, from its start to this one's (capped, so a long gap between
+    // polls isn't counted): the wait for the checks above is in the next interval, not counted twice
+    if (res.listening && st.last_at) day.listen_ms += Math.min(Date.parse(at) - Date.parse(st.last_at), 10 * 60000);
   } else {
     const since = st.cursor ?? new Date(Date.now() - m.every_minutes * 60000).toISOString();
     res = await runSensorProbe(m, { since });
+    // the run itself goes on beside the URL checks; its ingest (log writes) waits for them
+    await httpChecksDone();
   }
+  // tests only: an ingest that holds the thread, as a large one does
+  const stall = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_SENSOR_INGEST_STALL_MS ?? 0) : 0;
+  if (stall > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, stall);
   day.runs++;
   day.ms_sum += res.ms ?? 0;
   st.last_at = at;
@@ -54773,6 +55977,9 @@ function sensorStatus() {
   if (STATUS_MEMO) return STATUS_MEMO;
   return (STATUS_MEMO = sensorList().map((m) => {
     const st = sensorState(m.name);
+    // whether it is trusted (and the hash a mark pins), a down's confirmation, a starved last round
+    const { trust, check } = sensorTrust(m);
+    const signal = { trust, check, confirmed: st.state === 'down' && typeof st.confirmed === 'boolean' ? st.confirmed : null, degraded: !!st.degraded };
     if (m.kind !== 'http') {
       const today = st.days?.[dateOnly(nowIso())] ?? newDay();
       const metrics = {};
@@ -54784,7 +55991,7 @@ function sensorStatus() {
         listening: m.kind === 'stream' ? collectorAlive(m.name) : null,
         invalid: st.invalid ?? null, costly: st.costly ?? null, clean_at: st.clean_at ?? null,
         today: { events: today.events, qualified: today.qualified, runs: today.runs, fails: today.fails, invalid: today.invalid, mean_ms: today.runs ? Math.round(today.ms_sum / today.runs) : null, by_level: today.by_level },
-        fingerprints: Object.keys(fps).length, metrics,
+        fingerprints: Object.keys(fps).length, metrics, ...signal,
       };
     }
     const week = sensorSamples(m.name, Date.now() - 7 * 86400000).filter((s) => s.metric == null);
@@ -54794,7 +56001,7 @@ function sensorStatus() {
     return {
       name: m.name, kind: m.kind, url: m.shown_url, every_minutes: m.every_minutes, slo: m.slo ?? null, expect: m.expect ?? null, down_after: m.down_after, component: m.component ?? null,
       state: st.state ?? 'unknown', since: st.since ?? null, last_at: st.last_at ?? null, last: st.last ?? null, fails: st.fails ?? 0, slow: !!st.slow, tls_days: st.tls_days ?? null, tls_warn_days: m.tls_warn_days,
-      uptime_24h: up(day), uptime_7d: up(week), p50_24h: lat(day, 0.5), p95_24h: lat(day, 0.95), p95_7d: lat(week, 0.95), checks_24h: day.length,
+      uptime_24h: up(day), uptime_7d: up(week), p50_24h: lat(day, 0.5), p95_24h: lat(day, 0.95), p95_7d: lat(week, 0.95), checks_24h: day.length, ...signal,
     };
   }));
 }
@@ -55094,7 +56301,9 @@ function probeOutput(text, redact) {
 // Run a probe once. Resolves { ok, error, events, invalid, cursor, ms, costly, from }.
 async function runSensorProbe(m, { since = null, working = false, credentials = true } = {}) {
   const t0 = performance.now();
-  const ms = () => Math.round(performance.now() - t0);
+  // the run's own time: the wait for the URL checks below is left out (task-7 F3)
+  let waited = 0;
+  const ms = () => Math.round(performance.now() - t0 - waited);
   const fail = (error, extra = {}) => ({ ok: false, error, events: [], invalid: [], ms: ms(), ...extra });
   let src, env, redact;
   try {
@@ -55103,9 +56312,20 @@ async function runSensorProbe(m, { since = null, working = false, credentials = 
     src = probeSource(m, { working });
     ({ env, redact } = probeEnv(m, since, { credentials }));
   } catch (e) { return fail(e.message); }
+  // tests only: a synchronous start that holds the thread (its source read and spawn run before any await)
+  const startStall = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_SENSOR_START_STALL_MS ?? 0) : 0;
+  if (startStall > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, startStall);
   const copy = probeCopy(src.text);
   let r;
   try { r = await spawnCapped(process.execPath, [copy.file], { cwd: mainRoot, env, timeoutMs: m.probe_timeout_s * 1000, maxBytes: PROBE_MAX_BYTES }); } finally { copy.done(); }
+  // its output (up to 2 MB, split, redacted and scrubbed) is parsed only once no URL check of this
+  // process is open: inside one, the parse would read as the prober's own lag (ruling d-20261212-131755195)
+  const w0 = performance.now();
+  await httpChecksDone();
+  waited = performance.now() - w0;
+  // tests only: a parse that holds the thread, as a large output's does
+  const parseStall = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_SENSOR_PARSE_STALL_MS ?? 0) : 0;
+  if (parseStall > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, parseStall);
   const tail = probeTail(r.err, redact);
   if (r.timedOut) return fail(`no answer in ${m.probe_timeout_s}s (probe_timeout_s)`, { costly: 'timed out', from: src.from });
   if (r.over) return fail('printed over 2 MB in one run: it reads too much at once (a narrower window, or a page at a time)', { costly: 'over 2 MB', from: src.from });
@@ -55693,6 +56913,28 @@ function cmdSensorIgnore(sub) {
   const o = appendLog({ type: 'observation', source: fp.sensor, subject: sensorSubject(fp.sensor), detector: 'sensor', kind: 'sensor-unignored', detail: `unignored ${fp.id}${flagStr('reason') ? `: ${flagStr('reason')}` : ''}`, severity: 0, valence: 0, source_ref: fp.id, source_key: `sensor:${fp.sensor}:unignore:${fp.key}:${nowIso()}` }, by);
   out(`${o.id}: triage lists ${fp.id} again`);
 }
+// The signals a line the kit writes by itself answers (sensor incident, remediate), from what it acts
+// on: named holds signal keys and observation ids. The keys come first, each observation's own among
+// them, since a key is what a signal is read by; then the observations, newest first. At most the
+// contract's 20, and each only if the log line still holds it, so a line never fails for them. What is
+// left out is counted on the line, at the end of its field say ("signals left out: 3 of 23"), and
+// returned as left for the command to print.
+function fitSignals(fields, named, say) {
+  const obs = [...new Set(named)].map((v) => logGet(v)).filter((o) => o?.type === 'observation').sort(byTime).reverse();
+  const all = [...new Set([...named.filter((v) => !logGet(v)), ...obs.map(signalKeyOf), ...obs.map((o) => o.id)])];
+  const max = SCHEMA.$defs.types.act.properties.signals.maxItems;
+  const text = fields[say];
+  const told = (n) => ({ ...fields, [say]: `${text ? `${text}; ` : ''}signals left out: ${n} of ${all.length}` });
+  const pick = (base) => all.reduce((got, v) => (got.length < max && lineFits({ ...base, signals: [...got, v] }, 'supervisor') ? [...got, v] : got), []);
+  const whole = pick(fields);
+  if (whole.length === all.length) return { line: all.length ? { ...fields, signals: all } : fields, left: null };
+  // room for the count is kept before any signal is taken
+  const signals = pick(told(all.length));
+  const n = all.length - signals.length;
+  // a line with no room even for the count goes as it would have without signals; the command still says it
+  const line = lineFits(told(n), 'supervisor') ? told(n) : fields;
+  return { line: signals.length ? { ...line, signals } : line, left: `signals left out: ${n} of ${all.length} (the log line holds at most ${max}, in ${LINE_MAX} bytes)` };
+}
 // sensor incident <fingerprint…> --title t [--detail d]: a new incident. sensor incident <p-id>
 // --add <fingerprint…>: fold more into one. A fingerprint is in one open incident at a time.
 function cmdSensorIncident() {
@@ -55712,8 +56954,10 @@ function cmdSensorIncident() {
   const ids = fps.map((f) => f.id);
   const sev = incidentSeverity({ fingerprints: ids });
   const up = upkeepGoal();
-  const line = appendLog({ type: 'problem', title: flagStr('title') ?? die('sensor incident needs --title "…"'), severity: sev, realized: true, status: 'open', detail: flagStr('detail'), threatens: up ? [up.id] : [], refs, fingerprints: ids, sensor: fps[0].sensor }, 'supervisor');
+  const fit = fitSignals({ type: 'problem', title: flagStr('title') ?? die('sensor incident needs --title "…"'), severity: sev, realized: true, status: 'open', detail: flagStr('detail'), threatens: up ? [up.id] : [], refs, fingerprints: ids, sensor: fps[0].sensor }, [...ids, ...refs], 'detail');
+  const line = appendLog(fit.line, 'supervisor');
   out(`${line.id}: severity ${sev} (${sevScope(sev)}), ${ids.length} fingerprint(s)`);
+  if (fit.left) out(fit.left);
 }
 
 // ---- verify: an incident's fix in production ----
@@ -56024,6 +57268,9 @@ async function cmdRemediate() {
     src = { text };
     ({ env, redact } = probeEnv(m, null));
   } catch (e) { die(`${action}: ${e.message}`); }
+  // the signals it answers: the decision's own, the observations it names, and what its problems hold
+  const about = (d.refs ?? []).map((x) => logGet(x)).filter(Boolean);
+  const named = [...(d.signals ?? []), ...about.flatMap((o) => (o.type === 'observation' ? [o.id] : o.type === 'problem' ? [...(o.fingerprints ?? []), ...(o.signals ?? []), ...(o.fingerprints ?? []).flatMap((f) => fpObservations(f).map((x) => x.id))] : []))];
   const copy = probeCopy(src.text);
   fs.mkdirSync(lockDir, { recursive: true });
   try { fs.writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' }); } catch { copy.done(); die(`${d.id} is being carried out now (or a run died after it started: check production, then remove ${lock})`); }
@@ -56038,10 +57285,26 @@ async function cmdRemediate() {
   const ok = res.status === 0 && !res.timedOut;
   const why = res.timedOut ? `stopped after ${r.timeout_s}s: its effect is unknown, check production${r.undo ? ` (undo: ${r.undo})` : ''}` : res.status !== 0 ? `exited ${res.status ?? 'abnormally'}` : null;
   const output = `${scrubText(redact(`${res.out}${res.err ? `\n${res.err}` : ''}`)).trim()}${res.over ? '\n(output over 1 MB: the rest was dropped)' : ''}`.trim();
-  const act = appendLog({ type: 'act', decision: d.id, class: 'production-remediation', what: `ran ${action}${to ? ` to ${to}` : ''} (${r.kind}): ${ok ? 'ok' : `failed, ${why}`}${r.undo ? `; undo is ${r.undo}` : ''}`, refs: d.refs, reversible: !!r.undo && d.reversible !== false }, 'supervisor');
+  const did = { type: 'act', decision: d.id, class: 'production-remediation', what: `ran ${action}${to ? ` to ${to}` : ''} (${r.kind}): ${ok ? 'ok' : `failed, ${why}`}${r.undo ? `; undo is ${r.undo}` : ''}`, refs: [...(d.refs ?? [])], reversible: !!r.undo && d.reversible !== false };
+  // it ran, so its act is always logged: refs that leave no room are dropped from the end (the decision
+  // holds them all), never the remediation or its release, with room kept for both counts
+  const room = named.length ? '; signals left out: 9999 of 9999' : '';
+  const told = (n) => (n ? `${did.what}; refs left out: ${n} (${d.id} has them)` : did.what);
+  let cutRefs = 0;
+  while (!lineFits({ ...did, what: `${told(cutRefs)}${room}` }, 'supervisor')) {
+    const i = did.refs.findLastIndex((x) => !/^(remediation|release):/.test(x));
+    if (i === -1) break;
+    did.refs.splice(i, 1);
+    cutRefs += 1;
+  }
+  did.what = told(cutRefs);
+  const fit = fitSignals(did, named, 'what');
+  const act = appendLog(fit.line, 'supervisor');
   sensorObserve({ name: 'remediations' }, { subject: remediationRef(action), kind: ok ? 'remediation' : 'remediation-failed', detail: `${action}${to ? ` to ${to}` : ''}: ${ok ? 'ok' : why} in ${fmtMs(performance.now() - t0)}${output ? `\n${untrusted('what it printed', output.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').slice(-600))}` : ''}`.slice(0, 1200), severity: ok ? 0 : 3, valence: ok ? 1 : -1, refs: [act.id, d.id], source_key: `remediation:${action}:${act.id}` });
   fs.rmSync(lock, { force: true });
   out(`${act.id}: ${action} ${ok ? 'ok' : `failed (${why})`}`);
+  if (cutRefs) out(`refs left out of the act: ${cutRefs} (${d.id} has them)`);
+  if (fit.left) out(fit.left);
   if (output) out(untrusted(`what ${action} printed, redacted and scrubbed`, output.slice(-2000)));
   if (!ok) process.exitCode = 1;
 }
@@ -56631,7 +57894,8 @@ function boxAlert() {
 // stays: the change is additive); a reader on this kit takes it off again (alertLessBox).
 // The box's alert stays the LAST part of alert: alertLessBox, the hub's ownAlert and the gateway's
 // alertNews all take it off as a suffix.
-// Worked out once a process: cmdHello reads it twice.
+// Worked out once a process: cmdHello reads it twice. box is the box's alert as cmdHello read it, once,
+// so alert's end and box_alert always agree.
 const helloAlert = (() => {
   let memo;
   const undelivered = () => {
@@ -56651,7 +57915,7 @@ const helloAlert = (() => {
     if (!(q?.looks >= SUPERVISOR_QUIET_LOOKS)) return null;
     return quietWords(q).alert;
   };
-  return () => (memo !== undefined ? memo : (memo = [accountsState()?.supervisor_limit ? 'The supervisor stopped at a usage limit: type "continue" in its terminal' : null, quiet(), undelivered(), ownerAbsent(), stuck(), boxAlert()].filter(Boolean).join(' · ') || null));
+  return (box) => (memo !== undefined ? memo : (memo = [accountsState()?.supervisor_limit ? 'The supervisor stopped at a usage limit: type "continue" in its terminal' : null, quiet(), undelivered(), ownerAbsent(), stuck(), box].filter(Boolean).join(' · ') || null));
 })();
 // A question with no default stops the work behind it until the owner answers; the supervisor can
 // only remind (owner-question-waiting), and the hub's pulse says "blocked" to someone already
@@ -56886,9 +58150,11 @@ function cmdHello() {
   // the Inbox as the dashboard counts it: open questions and the lessons sent to the owner to keep
   const inbox = questions().filter(inInbox).length + logObjects('knowledge').filter(forOwner).length;
   const workers = ourWindows(tmuxSession()).length;
+  // the box's alert, read once a run: alert's end and box_alert are the same text
+  const box = boxAlert();
   // --pane: whether the supervisor has a pane the kit can type into, for the dashboard's 10 s run of
   // this (its threads' "hasn't replied yet"), so the dashboard's own process never asks tmux itself
-  const r = { devteam: 1, root: fs.realpathSync(mainRoot), name: s.project ?? path.basename(mainRoot), kit: flags['no-kit'] ? null : kitVersion(), inbox, threads: threadCounts(), fleet: { mode: fleetMode() ?? 'run', workers, goals: goalModeCounts(), moving: movingFleet() }, ...(helloAlert() ? { alert: helloAlert() } : {}), ...(boxAlert() ? { box_alert: boxAlert() } : {}), pulse: helloPulse(), unattended: readUnattended(), duties: overdueDuties(), ...(flags.pane ? { supervisor_pane: !resolvePane(supervisorTarget()).problem } : {}) };
+  const r = { devteam: 1, root: fs.realpathSync(mainRoot), name: s.project ?? path.basename(mainRoot), kit: flags['no-kit'] ? null : kitVersion(), inbox, threads: threadCounts(), fleet: { mode: fleetMode() ?? 'run', workers, goals: goalModeCounts(), moving: movingFleet() }, ...(helloAlert(box) ? { alert: helloAlert(box) } : {}), ...(box ? { box_alert: box } : {}), pulse: helloPulse(), unattended: readUnattended(), duties: overdueDuties(), ...(flags.pane ? { supervisor_pane: !resolvePane(supervisorTarget()).problem } : {}) };
   // and what its terminal is asking, if anything: the dashboard's card, and the hub's Overview
   if (flags.pane) {
     const a = supervisorAsk();
@@ -58512,15 +59778,19 @@ function guardTunnel(client, head, sock) {
   for (const [a, b] of [[client, sock], [sock, client]]) { a.on('error', () => b.destroy()); a.on('close', () => b.destroy()); a.pipe(b); }
 }
 // { refuse: { rule, address?, range? } }, { fail: why } (a 502) or { address } to dial. lookup is
-// dns.lookup, called once for a name.
+// dns.lookup, called once for a name. A lookup that hasn't answered in 10 s is a failure of its own
+// (kit-1532): the request gets its 502 then, though the lookup itself can't be stopped and holds its
+// libuv thread until getaddrinfo returns.
 async function guardDecide(t, lookup) {
+  const LOOKUP_MS = 10000;
   const named = guardNameRule(t.name);
   if (named) return { refuse: { rule: named } };
   const literal = guardAddr(t.name);
   let addrs = literal ? [literal] : null;
   if (!addrs) {
-    let list;
-    try { list = await new Promise((resolve, reject) => lookup(t.name, { all: true, verbatim: true }, (e, l) => (e ? reject(e) : resolve(l)))); } catch (e) { return { fail: `no address for it (${e?.code ?? 'lookup failed'})` }; }
+    let list, timer;
+    const late = new Promise((resolve, reject) => { timer = setTimeout(() => reject({ code: 'timeout' }), LOOKUP_MS); timer.unref?.(); });
+    try { list = await Promise.race([new Promise((resolve, reject) => lookup(t.name, { all: true, verbatim: true }, (e, l) => (e ? reject(e) : resolve(l)))), late]); } catch (e) { return { fail: e?.code === 'timeout' ? 'no address for it (the lookup took over 10 s)' : `no address for it (${e?.code ?? 'lookup failed'})` }; } finally { clearTimeout(timer); }
     // before any rule or the test exception: none, or one it can't read, never reaches a dial
     if (!Array.isArray(list) || !list.length) return { fail: 'no address for it' };
     addrs = [];
@@ -60979,7 +62249,7 @@ async function browserStatus() {
 // for a \r\n) and in time, decoded once at the end so a character split across reads stays whole,
 // with one trailing \n or \r\n dropped and then held to max. A refusal never echoes the text.
 function browserReadStdin({ max, ms }) {
-  if (process.stdin.isTTY || browserTestEnv('DEVTEAM_TEST_BROWSER_STDIN_TTY') === '1') die('browser type --stdin reads the text from a pipe: printf %s "$SECRET" | devteam.mjs browser type <ref> --stdin');
+  if (process.stdin.isTTY || browserTestEnv('DEVTEAM_TEST_BROWSER_STDIN_TTY') === '1') die('browser type --stdin reads the text from a pipe or a file (devteam.mjs browser type <ref> --stdin < note.txt), for long text or text with quotes; never a password or one-time code: the owner types those in a handover (browser handover)');
   const over = `browser type --stdin: the text is over ${max} bytes`;
   return new Promise((resolve) => {
     const chunks = [];
@@ -61501,11 +62771,12 @@ function pendingOpen(ts, thread, objects = null) {
   }
   return mine;
 }
-// The responder's guard: since its own last turn in the thread (or ever, with none) the supervisor
-// has written, and the owner has said nothing after that. A reply then would answer what the
-// supervisor already answered (both backstop cases of the spine's Failure modes). Never while its
-// own promise there is open (pendingOpen): the follow-up it owes is its to write. After the
-// supervisor's own question (thread ask) only owner words routed to the responder lift it: the
+// The responder's guard: since its own last turn in the thread (or ever, with none) the supervisor has
+// written, and the owner has said nothing it answers after that (kit-1527: once the supervisor answered
+// a turn routed to it, words routed elsewhere don't count; with none routed to it, any do). A reply then
+// would answer what the supervisor already answered (both backstop cases of the spine's Failure modes).
+// Never while its own promise there is open (pendingOpen): the follow-up it owes is its to write. After
+// the supervisor's own question (thread ask) only owner words routed to the responder lift it: the
 // owner's answer to that question is the supervisor's (final-3b F2).
 function supervisorAnswered(threadId, objects = readLog().objects, writer = 'responder') {
   const ts = logTurns(threadId, objects);
@@ -61514,7 +62785,12 @@ function supervisorAnswered(threadId, objects = readLog().objects, writer = 'res
   const sup = ts.filter((u) => u.created_by === 'supervisor' && !isSessionNotice(u)).pop();
   // an owner turn since, routed to this writer (kit-109: a session's by routed_session)
   const toMe = (u) => (writer === 'responder' ? u.routed_to === 'responder' : u.routed_to === 'session' && u.routed_session === writer);
-  return !!sup && sup.created_at > mine && !ts.some((u) => u.created_by === 'owner' && u.created_at > sup.created_at && (!sup.question || toMe(u)));
+  if (!sup || sup.created_at <= mine) return false;
+  // kit-1527: when the supervisor answered an owner turn routed to this writer, only owner words this
+  // writer answers (answersTurn) lift it, so its late reply to that turn needs --anyway; with none
+  // routed to it before the supervisor's answer, any owner words since do (kit-103 R6c)
+  const hadMine = ts.some((u) => u.created_by === 'owner' && u.created_at > mine && u.created_at <= sup.created_at && toMe(u));
+  return !ts.some((u) => u.created_by === 'owner' && u.created_at > sup.created_at && (sup.question ? toMe(u) : !hadMine || answersTurn(u, writer)));
 }
 // A turn's first n characters on one line, for a terminal: control characters and runs of
 // whitespace as one space, … when cut.
@@ -61546,8 +62822,8 @@ function turnsByThread(objects) {
 }
 // Whether the responder can take a turn now, from tmux alone: { problem } (the fleet's session or
 // its window missing, its pane exited or at a shell; session says whether the fleet's session is
-// up), { stuck: line } (a blocked-prompt pattern, or a menu or dialog the kit reads, which would
-// hold a typed line), or { target } (an agent, asking nothing).
+// up), { stuck: line } (a blocked-prompt pattern with no input box under it, or a menu or dialog the
+// kit reads, which would hold a typed line), or { target } (an agent, asking nothing).
 function responderHealth() {
   const w = responderWindow();
   // a lookup that failed is unknown: no problem, so no responder-down and no relaunch
@@ -61557,8 +62833,13 @@ function responderHealth() {
   const { target, problem, unknown } = resolvePane(w.target);
   if (unknown) return { unknown: problem, session: true };
   if (problem) return { problem, session: true };
+  // a prompt line with the agent's input box under it is the pane's content (an owner's typed turn,
+  // the agent's own words), never a dialog: a dialog stands in place of the input box (kit-1527)
   const waits = paneWaitingIn(RESPONDER_NAME);
-  if (waits) return { stuck: waits.line, target, session: true };
+  const tail = paneTails.get(RESPONDER_NAME) ?? [];
+  const hit = waits?.kind === 'prompt' ? tail.findLastIndex((l) => l.slice(0, 200) === waits.line) : -1;
+  const boxUnder = hit >= 0 && tail.some((l, i) => i > hit && PANE_INPUT.test(l) && inputBoxAt(tail, i) !== null);
+  if (waits && !boxUnder) return { stuck: waits.line, target, session: true };
   const asking = paneAsking(target);
   if (asking) {
     const lines = String(asking.kind === 'menu' ? asking.question ?? '' : asking.text ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
@@ -61567,11 +62848,14 @@ function responderHealth() {
   return { target, session: true };
 }
 // Idle: no owner turn routed to it and typed is still owed, and its own newest turn (any thread)
-// is not a pending one under RESPONDER_PENDING_MS old. Turns queued for it never make it busy.
+// is not a pending one under RESPONDER_PENDING_MS old whose promise is still open (pendingOpen).
+// Turns queued for it never make it busy.
 function responderIdle(objects, now = Date.now(), byThread = turnsByThread(objects)) {
   for (const [id, ts] of byThread) if (owedIn(ts, objects.get(id)).some((u) => u.routed_to === 'responder' && u.delivered === 'typed')) return false;
   const mine = [...byThread.values()].flat().filter((u) => u.created_by === 'responder').sort(byTime).pop();
-  return !(mine?.pending === true && now - Date.parse(mine.created_at) < RESPONDER_PENDING_MS);
+  if (mine?.pending !== true || now - Date.parse(mine.created_at) >= RESPONDER_PENDING_MS) return true;
+  // a promise its thread's resolve or a supervisor turn settled since keeps it busy no longer (kit-1527)
+  return pendingOpen(byThread.get(mine.thread) ?? [], objects.get(mine.thread), objects)?.id !== mine.id;
 }
 // The responder's overdue turns, per open thread: an owner turn routed to it, still owed, older
 // than RESPONDER_OVERDUE_MS; or its open promise (pendingOpen) older than RESPONDER_PENDING_MS.
@@ -61744,23 +63028,43 @@ function responderDraft() {
   try { there = fs.lstatSync(wt); } catch {}
   if (there) {
     // a link planted at the draft's path (to a ticket's worktree, say) is never taken as the draft,
-    // and no git runs there: only the folder itself, at .worktrees/<name> (final-1 F1)
+    // and no git runs there: only the folder itself, at .worktrees/<name> (final-1 F1). Its .git file
+    // names git's own admin dir for a worktree, which names this folder back, read from the files
+    // before any git runs in it; checked again after the fetch, since the path can change meanwhile
+    // (kit-1532, kit-105 final-2 F1)
     const notHere = () => die(`.worktrees/${name} is not a git worktree: move it aside, then responder draft ${slug} again`);
-    if (there.isSymbolicLink() || realPath(wt) !== path.join(realPath(path.join(mainRoot, '.worktrees')), name)) notHere();
-    const top = responderGit(['rev-parse', '--show-toplevel'], wt);
-    if (top.status !== 0 || realPath(top.stdout.trim()) !== realPath(wt)) notHere();
+    const ownDraft = () => {
+      try {
+        const st = fs.lstatSync(wt);
+        if (st.isSymbolicLink() || !st.isDirectory() || realPath(wt) !== path.join(realPath(path.join(mainRoot, '.worktrees')), name)) return false;
+        if (!fs.lstatSync(path.join(wt, '.git')).isFile()) return false;
+        const to = /^gitdir: (.+?)\r?\n?$/.exec(fs.readFileSync(path.join(wt, '.git'), 'utf8'))?.[1];
+        const common = responderGit(['rev-parse', '--absolute-git-dir']).stdout.trim();
+        if (!to || !common) return false;
+        const admin = realPath(path.resolve(wt, to));
+        if (path.dirname(admin) !== realPath(path.join(common, 'worktrees'))) return false;
+        if (realPath(path.dirname(fs.readFileSync(path.join(admin, 'gitdir'), 'utf8').trim())) !== realPath(wt)) return false;
+        const top = responderGit(['rev-parse', '--show-toplevel'], wt);
+        return top.status === 0 && realPath(top.stdout.trim()) === realPath(wt);
+      } catch { return false; }
+    };
+    if (!ownDraft()) notHere();
     if (flags.new) die(`.worktrees/${name} is already there: responder draft ${slug} edits it`);
     const st = responderGit(['status', '--porcelain'], wt);
     if (st.status !== 0) die(`.worktrees/${name}: git status failed: ${(st.stderr || '').trim()}`);
     if (st.stdout.trim()) { touch(); return out(realPath(wt)); }
     const fetched = responderOrigin(['fetch', '--quiet', 'origin', main]);
     if (fetched.status !== 0) die(`responder draft: fetching origin's ${main} failed: ${(fetched.stderr || '').trim() || `exit ${fetched.status}`}`);
+    if (!ownDraft()) notHere();
     const head = responderGit(['rev-parse', 'HEAD'], wt).stdout?.trim();
     const onMain = responderGit(['merge-base', '--is-ancestor', 'HEAD', `origin/${main}`], wt).status === 0;
     // landed (merged, squashed, or never committed to): start again from main as it is now; a
-    // pushed chore commit not yet merged is kept
-    if (onMain || (head && mergedAtSha(name, head))) choreWorktree(`artifact-${slug}`, { responder: true, reset: true });
-    else touch();
+    // pushed chore commit not yet merged is kept. The reset is the one choreWorktree's would run,
+    // without its fetch: this run's own fetch just ran, and none follows the check above (kit-1532)
+    if (onMain || (head && mergedAtSha(name, head))) {
+      const r = responderGit(['-c', 'core.useReplaceRefs=false', 'checkout', '--quiet', '-B', name, `origin/${main}`], wt);
+      if (r.status !== 0) die(`responder draft: resetting .worktrees/${name} failed: ${(r.stderr || '').trim() || `exit ${r.status}`}`);
+    } else touch();
     return out(realPath(wt));
   }
   // a session drawing the slug: refused, naming each one
@@ -62570,7 +63874,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   artifact check [<slug>…]        the checks merge runs, on this checkout's artifacts. "private": true in artifact.json: never published (its title contains PRIVATE, and none is refused while the log records it published); only the owner clears it (merge --approved: the owner's yes to ask --class governance-edit --change '{"artifacts":{"<slug>":{"private":false}}}' --recommendation Yes, used once); a copy of its files in an artifact that isn't private is refused (remove or change it, or clear the flag first)
   artifact manifest <slug> [--json]   what publishing a landed artifact would put up: main's tree, each file's sha256 (the cloud gateway's confirm page reads it)
   artifact describe <slug> [--at main|<worktree>|tree:<id>] [--json]   what a viewer shows of an artifact there (title, fingerprint) and main's fingerprint (the dashboard's /api/view reads it)
-  artifact versions <slug> [--json]   an artifact's versions: its drafts, main's, then earlier ones by date (the dashboard's /api/artifact-versions reads it)
+  artifact versions <slug> [--json]   an artifact's versions in one list, newest first: its drafts, main's landed and earlier ones, each dated by its change (the dashboard's /api/artifact-versions reads it)
   artifact handoff <slug> [--at main|<worktree>|tree:<id>] [--json]   (owner) hand the open notes on that copy to the session drawing it (the dashboard's Hand over)
   artifact notes <slug> [--at main|<worktree>|tree:<id>] [--json]   the notes on that copy not yet resolved: each one's state, the spot as data, the owner's words
   artifact addressed <t-id> --note "<what changed>" [--sha <commit>] [--draft <worktree>]   (the session a note was handed to, or the supervisor) mark it, with the kit's picture of the spot: look at it
@@ -62584,7 +63888,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   preview url [<name>]            the link, as the owner will open it
   preview stop <name> | --all     unregister (--all: your own; a name is any session's, there is no ownership check); stops the server if the kit started it; on the supervisor's browser's record, stops the browser too (browser stop)
   browser-guard [--port n]        the browser's egress guard on its own (browser serve starts it; for tests): a loopback forward proxy that refuses this machine's network; prints {"browser":1,"port":n}
-  ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); a password or one-time code goes in on stdin, never as an argument (other local users can read a command line): browser type <ref> --stdin
+  ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); type --stdin takes long text, or text with quotes, from a pipe or a file; never type a password or one-time code: hand a login to the owner with browser handover
   preview start <name>            run a kit-started preview again, on its name and port; on the supervisor's browser's record, starts the browser (browser start: the supervisor's only)
   ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r (an owner-decision in strategy-change, self-change, exterior-change, governance-edit, process-edit, gate-change, goal-change or merge-chore needs one)] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' (a one-way door with --ticket or --goal: "approves":true|false on each choice but the recommendation and a plain no) | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question; goal-change: with --change '{"<field>":…}', every field that changes, each in full)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids | --detail] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
   ask --kind clarification --goal <g-id>|--ticket <id> --question q --context c --recommendation r --default d [--choices …] [--stake 1-3 --urgency 1-3]   planner: a clarification about its own feature or its goal's design (planning.md §2); anything decision-shaped is the supervisor's
@@ -62606,20 +63910,20 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   pane question [--json]   (what the supervisor's terminal is asking; the owner answers it on the dashboard's card, which sends that option's digit key and nothing else: no command answers it)
   thread reply <t-id> "<words>" [--refs <type>:<id>…] [--pending] [--re <u-id>] [--off-subject "<why>"] [--no-ask "<why>"] [--anyway] | thread reply <t-id> --part <n> "<words>", then thread reply <t-id> --after-parts ["<last words>"] [reply's flags] | thread ask <t-id> --question "…" [--off-subject "<why>"] <ask's flags> | thread ask <t-id> --turn <u-id> [--seen-turn <u-id>] [--owner-said "<whole clauses>" [--at <n>]] --question "…" <ask's flags> | thread ready <t-id> --outcome "<line>" [--no-change "<why>"] | thread unready <t-id> --reason "<line>"   (supervisor; the responder replies too)   reply, ask an Inbox question in it, propose resolving it (on an artifact note only once the change is on main, or with --no-change "<why>" when the page needed none; it takes a picture of the spot: look at it), withdraw a proposal or a session's mark; a turn nothing waits on (no owner turn owed, no open handoff) names its --refs on the thread's subject, or follows up your --pending turn with --re <that turn>, or says --off-subject "<why>"
   thread working <t-id> [--done]   (the session holding the owner's turn: the card shows it is responding until you reply)
-  thread show <t-id> [--json | --shot <n>] | thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   the thread, its subject framed as data; --waiting: open threads where the supervisor owes a reply; --waiting --responder: the owner's turns owed and routed to the responder, oldest first; --with: the artifact notes handed to that session, not yet marked
+  thread show <t-id> [--json | --shot <n>] | thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   the thread, its subject framed as data; --waiting: open threads where the supervisor owes a reply; --waiting --responder: the owner's turns owed and routed to the responder, oldest first; --with: the artifact notes handed to that session, not yet marked; any role, the operator's included (it writes nothing; --shot is refused it)
   withdraw <qid> [--reason r] | questions [--all] [--id q] [--json]   questions print in Inbox order: the most valuable first. detail <qid> [--applied-in <ticket-id> | --follow-up <ticket-id> [--pick "<option>"] | --no-change --reason "<plain words>" [--evidence <ticket-id>]]: without a flag, what the owner answered on a detail question (ask --detail), what shipped and what is owed; with one, record the work that carries their latest answer (and the option it carries: their latest pick unless --pick), its worker told first, or that nothing needs to change
-  ask … --stake 1-3 --urgency 1-3 [--settles <qid>… --settles-if "<answer>"]   rate every question: how much of what the fleet does next rides on the answer, how soon waiting costs, and the open questions one answer would settle (stake 3, same goal or feature)
+  ask … --stake 1-3 --urgency 1-3 [--signal <key|o-id>…] [--settles <qid>… --settles-if "<answer>"]   rate every question: how much of what the fleet does next rides on the answer, how soon waiting costs, and the open questions one answer would settle (stake 3, same goal or feature)
   rate <qid> [--stake 1-3] [--urgency 1-3] [--settles <qid>… | --settles none] [--unsettles <qid>…] [--settles-if "<answer>"]   supervisor: rate an open question again; --settles adds to what it settles
   next [--json]   the owner's next best step: the top of the Inbox, and why it is there
-  decide --class c [--scope s] [--approved qid|kid] [--options a b] [--rationale r] [--confidence 0-1] [--refs ids] [--irreversible] -- "<what>"   a judgment call and the trust it rests on; prints d-…
-  act --decision d-… -- "<what>"   carry out a decision (merge, ticket, withdraw, goal hold, worker, planner, fleet and link take --decision too)
-  act --class c [--scope s] [--approved qid|kid] [--refs ids] [--irreversible] [--repo <link>] -- "<what>"   an act that is its own decision; --repo names the repo a release, staging or production act was in
+  decide --class c [--scope s] [--approved qid|kid] [--options a b] [--rationale r] [--confidence 0-1] [--refs ids] [--signal <key|o-id>…] [--irreversible] -- "<what>"   a judgment call and the trust it rests on; prints d-…
+  act --decision d-… [--signal <key|o-id>…] -- "<what>"   carry out a decision (merge, ticket, withdraw, goal hold, worker, planner, fleet and link take --decision too)
+  act --class c [--scope s] [--approved qid|kid] [--refs ids] [--signal <key|o-id>…] [--irreversible] [--repo <link>] -- "<what>"   an act that is its own decision; --repo names the repo a release, staging or production act was in; --signal (repeatable, at most 20; on act, decide and ask) names the signals it answers, each by its key or an observation's id, apart from --refs
   decisions [--who owner|supervisor] [--class c] [--corrected] [--tail n] [--json]   every call, who made it and under what
   correct <decision-or-act-id> --reason r [--severity n]   (owner; --retro for the supervisor) | correct <id> --from-turn <u-id> --said "<whole clauses>" [--at <n>] | correct <id> --from-chat --said "<owner's words>"   (supervisor, the owner's correction) | repair <id> --how undo|fix-ticket|none
   correct <goal-impact d-id> --reason r --impact 1-4   (owner) give the goal's impact yourself; it stands until you give another
   trust [--json]                  the ladder: rung, ceiling, agreement, corrections per class`;
 const HELP_OBSERVE = `Observe and orient
-  observe --subject s --kind k --detail d [--source owner-chat|owner-answer|owner-thread|retro|…] [--severity 0-4] [--valence -2..2] [--key k] [--refs ids] [--fix f] [--value n --unit u]
+  observe --subject s --kind k --detail d [--source owner-chat|owner-answer|owner-thread|retro|…] [--severity 0-4] [--valence -2..2] [--key k] [--refs ids] [--fix f] [--value n --unit u] [--domain production|business|users|security|engineering|process|telemetry] [--clarity 0-1] [--stake 1-3] [--urgency 1-3]   the last four: what area it is about (else the kit's table says, when read) and how clear, how much rides on it and how soon, as you judge them
   observe-link --url u | --path p --title t [--for scope…] [--notes n] [--owner]   a resource the work uses; orient proposes it for the registry
   wait [--minutes n]   supervisor, between ticks: blocks until a new message to you, a new owner line, a new high finding, or the tick is due (tick_minutes, default 15); an open high finding returns at once until acted on or acked; every report ends with log-unsynced and observe-metrics-overdue while open and not acked
   observe-metrics | observe-spend | orient [--json] | metrics [--since date] [--json]   (observe-metrics records spend lines too, and each ended week's learning record)
@@ -62632,7 +63936,7 @@ const HELP_OBSERVE = `Observe and orient
   exterior show | exterior check   show: main's project/exterior.md, what the project relates to, printed as it is; check: the working tree's draft against exterior@2 (a version 1 block refused), its dated sources, and on a repo not known to be private the names rule (a heading of any form refused: one of level 3 to 6 not named whole, or a # or ## one holding a capitalised word but Exterior, or a link host, not named whole, in origin main's strategy or dependency names, or a # or ## or HTML one holding raw HTML, a character reference, an invisible or control character, a lone mark, ~~, [ or ], since a top-level heading must be plain text; each other capitalised word and link host held until named on the chore); errors exit 1
   knowledge [--status s] [--kind k] [--kit] | knowledge --for <ticket|feature|class> | knowledge add|set … [--kit [on|off]] (--kit: the supervisor's tag on its own entry, "this would hold for any project", for the box's operator; it grants nothing) [--for-owner --plain "<words>"] (a lesson that would change something the owner set waits for them, its plain line first; any other the supervisor keeps itself)
   search "<words>" [--type <log type>|doc]… [--since <date>] [--limit n] [--json]   what the project already wrote about it, best first, quoted as data (supervisor.md §6)
-  problem [--all] | problem add --title t --severity n [--risk] [--threatens g…] | problem set <id> …`;
+  problem [--all] | problem add --title t --severity n [--risk] [--threatens g…] [--signal <key|o-id>…] (the signals it answers: each a signal's key or an observation's id) | problem set <id> …`;
 const HELP_GOALS = `Goals and retros
   goal [list|check|show|forecast|add|set|order|decide|approve|status|reading|hand-check|hold|park-sessions|impact] …
   goal impact <g-id> <1-4> --rationale "…" [--confidence 0-1]   supervisor: how much the goal matters to the project, judged against project/strategy.md (4 the project depends on it, 3 moves a number the project watches, 2 worth having, 1 housekeeping); orders the Inbox, never the work
@@ -62682,8 +63986,10 @@ ${[HELP_SETUP, HELP_HOLDS, HELP_GRAPH, HELP_CHECKS, HELP_SESSIONS, HELP_DECIDE, 
 // recover, machine and operator-thread write, and are allowed by name below: bringing a supervisor
 // back, the machine's digest, word to a supervisor and alert, and its own replies to the owner are
 // what the operator's for (operator-thread holds each of its verbs to the owner or the operator).
-const OPERATOR_READS = new Set(['search', 'status', 'moves', 'graph', 'ready', 'metrics', 'hello', 'settings', 'supervisor-session', 'prompt', 'validate', 'questions', 'next', 'unread', 'log', 'messages', 'knowledge', 'goal', 'goal list', 'goal show', 'fleet status', 'fleet host', 'trust', 'problem', 'sensor status', 'sensor series', 'peek', 'recurring list', 'recurring show', 'duties']);
-const OPERATOR_SUBCOMMANDED = new Set(['fleet', 'goal', 'knowledge', 'problem', 'sensor', 'settings', 'unread', 'recurring']);
+// thread show and thread list let the operator debug a repo's owner and supervisor threads: neither
+// stamps, picks up or caches anything for it (thread show --shot, which keeps a picture, is refused).
+const OPERATOR_READS = new Set(['search', 'status', 'moves', 'graph', 'ready', 'metrics', 'hello', 'settings', 'supervisor-session', 'prompt', 'validate', 'questions', 'next', 'unread', 'log', 'messages', 'knowledge', 'goal', 'goal list', 'goal show', 'fleet status', 'fleet host', 'trust', 'problem', 'sensor status', 'sensor series', 'peek', 'recurring list', 'recurring show', 'duties', 'thread show', 'thread list']);
+const OPERATOR_SUBCOMMANDED = new Set(['fleet', 'goal', 'knowledge', 'problem', 'sensor', 'settings', 'unread', 'recurring', 'thread']);
 /* commandGroups start */
 // The commands that read the whole project and change nothing: one answer per git question, and each
 // ticket's reviews read once, as a dashboard refresh has it (a status on a big project was thousands

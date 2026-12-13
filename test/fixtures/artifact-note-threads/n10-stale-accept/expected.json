@@ -1,0 +1,57 @@
+{
+ "about": "an accept of pin 1's replaced mark resolves nothing (its newer mark stands); an accept of pin 2's live mark resolves it",
+ "thread": "t-20261211-100110000-owner",
+ "view": {
+  "waiting": "owner",
+  "with": null,
+  "handed": {
+   "to": "responder",
+   "at": "2026-12-11T10:10:10.000Z"
+  },
+  "pickup": {
+   "by": "responder",
+   "at": "2026-12-11T10:11:10.000Z"
+  }
+ },
+ "pins": [
+  {
+   "n": 1,
+   "state": "to check",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:10.000Z"
+   },
+   "addressed": {
+    "by": "responder",
+    "at": "2026-12-11T10:13:10.000Z"
+   },
+   "unready": null
+  },
+  {
+   "n": 2,
+   "state": "resolved",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:10.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  },
+  {
+   "n": 3,
+   "state": "with",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:10.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  }
+ ],
+ "legacy": [],
+ "counts": {
+  "you": 0,
+  "waiting": 0,
+  "ready": 1
+ }
+}

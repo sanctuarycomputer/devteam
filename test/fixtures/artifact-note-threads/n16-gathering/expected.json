@@ -1,0 +1,43 @@
+{
+ "about": "the gathering thread of each version: the newest open notes thread there never handed over",
+ "thread": "t-20261211-100516000-owner",
+ "view": {
+  "waiting": "owner",
+  "with": null,
+  "handed": null,
+  "pickup": null
+ },
+ "pins": [
+  {
+   "n": 1,
+   "state": "open",
+   "handed": null,
+   "addressed": null,
+   "unready": null
+  }
+ ],
+ "legacy": [],
+ "gathering": [
+  {
+   "slug": "pricing-mock",
+   "version": "plan-pricing",
+   "thread": "t-20261211-100516000-owner"
+  },
+  {
+   "slug": "pricing-mock",
+   "version": "main",
+   "thread": "t-20261211-101116000-owner"
+  },
+  {
+   "slug": "other-mock",
+   "version": "main",
+   "thread": null
+  }
+ ],
+ "counts": {
+  "you": 4,
+  "waiting": 0,
+  "ready": 0,
+  "with": 1
+ }
+}

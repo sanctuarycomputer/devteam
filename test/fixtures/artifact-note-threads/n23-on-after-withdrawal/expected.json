@@ -1,0 +1,54 @@
+{
+ "about": "the supervisor withdraws pin 3's mark, then the owner replies on pin 3: it is open, and the withdrawal, older than its last word, no longer shows",
+ "thread": "t-20261211-100123000-owner",
+ "view": {
+  "waiting": "owner",
+  "with": null,
+  "handed": {
+   "to": "responder",
+   "at": "2026-12-11T10:10:23.000Z"
+  },
+  "pickup": {
+   "by": "responder",
+   "at": "2026-12-11T10:11:23.000Z"
+  }
+ },
+ "pins": [
+  {
+   "n": 1,
+   "state": "with",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:23.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  },
+  {
+   "n": 2,
+   "state": "with",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:23.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  },
+  {
+   "n": 3,
+   "state": "open",
+   "handed": {
+    "to": "responder",
+    "at": "2026-12-11T10:10:23.000Z"
+   },
+   "addressed": null,
+   "unready": null
+  }
+ ],
+ "legacy": [],
+ "counts": {
+  "you": 1,
+  "waiting": 0,
+  "ready": 0
+ }
+}
