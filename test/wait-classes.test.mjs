@@ -244,7 +244,8 @@ test('C8: no words decide a class: every reason, question, act and message text 
     }
     assert.ok(n > 20, `texts rewritten: ${n}`);
     const R4 = read();
-    assert.deepEqual(R4.tickets.map((x) => [x.id, x.artificial, x.waits.map((w) => [w.class, w.kind, w.ref, w.clear, w.since, w.inverted, w.paused])]), R3.tickets.map((x) => [x.id, x.artificial, x.waits.map((w) => [w.class, w.kind, w.ref, w.clear, w.since, w.inverted, w.paused])]));
+    // the whole read, words included: they are made from ids and files, never from a line's text
+    assert.deepEqual(read(), R3);
   } finally {
     for (const [f, b] of was) fs.writeFileSync(path.join(dir, f), b);
   }
