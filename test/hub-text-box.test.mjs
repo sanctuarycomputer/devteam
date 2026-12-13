@@ -215,6 +215,7 @@ test('hub text box: the thread box, new and on an operator thread, is one box wi
     await P.soon(`window.__posts.length === 2`, 'the say');
     assert.deepEqual((await P.posts())[1].action, 'thread-say');
     assert.equal((await P.posts())[1].body.text, 'two');
+    assert.match((await P.posts())[1].body.client, /^c-[0-9a-f]{32}$/, 'its Send id reaches the hub');
   });
   const M = await page(chrome, later, H.url, MAC_UA);
   await t.test('hub text box: on macOS the hint is ⌘↵', async () => {
@@ -419,6 +420,7 @@ test('hub box files: the paperclip, a drop and a pasted image become pills, uplo
     const [re, say] = (await P.posts()).slice(n);
     assert.deepEqual([re.action, re.body], ['thread-reopen', { id }], 'the reopen carries no files');
     assert.deepEqual([say.action, say.body.text, say.body.files?.map((f) => f.name)], ['thread-say', 'back again', ['back.txt']]);
+    assert.match(say.body.client, /^c-[0-9a-f]{32}$/, 'its Send id, said after a reopen');
     await until(() => H.turns().some((u) => u.text === 'back again' && u.files?.length === 1), 'kept on the turn');
     await P.soon(`TL.pend.length === 0`, 'settled');
     await close();
