@@ -213,6 +213,6 @@ test('processes of one parent are one line; a long test is named by its file; th
     other('huge', 'process.stdout.write(JSON.stringify({ tickets: [{ id: "x-1-t", pad: "x".repeat(3e6) }] }));\n');
     const u = of(F.prune(['--only', 'worktree-unread']), 'worktree-unread');
     assert.deepEqual(u.map((f) => f.root), [fails]);
-    assert.match(u[0].why, /status --json failed, so none of them could be judged: the daily run gives it longer/);
+    assert.match(u[0].why, /status --json failed, so none of them could be judged: run its status by hand to see why/);
   } finally { F.done(); }
 });
