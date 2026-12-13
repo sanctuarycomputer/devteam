@@ -8409,14 +8409,14 @@ function waitsOf(t, ctx) {
   };
   if (!isActive(t) || landedSha(t.id) || building(t)) return null;
   const waits = [];
-  const add = (cls, kind, ref, clear, since, words, flags = {}) => waits.push({ class: cls, kind, ref, clear, since: since ?? null, words, ...flags });
+  const addWait = (cls, kind, ref, clear, since, words, flags = {}) => waits.push({ class: cls, kind, ref, clear, since: since ?? null, words, ...flags });
   const landedAt = (ids) => later(...ids.filter((d) => landedSha(d)).map((d) => freedAt(d)));
   // 1. the goal's hold
   const mode = ticketMode(t);
   if (mode !== 'run') {
     const g = ticketGoals(t).find((x) => goalMode(x) === mode);
     const since = !g ? null : mode === 'let-go' ? (g.updates ?? []).filter((u) => u.status === 'abandoned').at(-1)?.at : (g.updates ?? []).filter((u) => u.hold !== undefined).at(-1)?.at;
-    add('real', 'hold', g ? `goal:${g.id}` : 'fleet', null, iso(since), g ? `its goal is ${mode === 'let-go' ? 'let go' : `on ${mode}`}: it starts when the goal runs again` : `the fleet is on ${mode}`);
+    addWait('real', 'hold', g ? `goal:${g.id}` : 'fleet', null, iso(since), g ? `its goal is ${mode === 'let-go' ? 'let go' : `on ${mode}`}: it starts when the goal runs again` : `the fleet is on ${mode}`);
   }
   // 2. its own hold (a name of its own: unattended-high.test reads the first `if (isHeld(t)) {` as T2b's)
   const ownHold = isHeld(t);
@@ -8428,8 +8428,8 @@ function waitsOf(t, ctx) {
     // a question's or a chore's end is never read here: holdEnd would read questions() or act text
     const unread = causes.some((c) => /^q-/.test(String(c)) || /^chore:/.test(String(c)));
     const end = line && writerClass(line.by) === 'supervisor' && causes.length && !unread ? holdEnd(causes, t.held_until ?? null, line.at) : null;
-    if (end?.move === 'release' && end.done) add('artificial', 'resolved-hold', t.id, 'kit', iso(end.since), `its hold's causes are all done (${causes.join(', ')}): the kit releases it`);
-    else add('real', 'hold', t.id, null, iso(line?.at), `held by the ${line ? writerClass(line.by) : 'log'}${causes.length ? ` for ${causes.join(', ')}` : ''}`);
+    if (end?.move === 'release' && end.done) addWait('artificial', 'resolved-hold', t.id, 'kit', iso(end.since), `its hold's causes are all done (${causes.join(', ')}): the kit releases it`);
+    else addWait('real', 'hold', t.id, null, iso(line?.at), `held by the ${line ? writerClass(line.by) : 'log'}${causes.length ? ` for ${causes.join(', ')}` : ''}`);
   }
   // 3. its dependencies
   const deps = t.depends_on ?? [];
@@ -8440,10 +8440,10 @@ function waitsOf(t, ctx) {
     const dt = ts.get(d);
     const edge = edgeAt(t.id, d);
     const since = later(edge, landedAt(deps.filter((x) => x !== d)));
-    if (!dt) { add('artificial', 'missing-edge', d, 'supervisor', edge, `waits on ${d}, which is not in the log: the supervisor fixes the dependency`); continue; }
+    if (!dt) { addWait('artificial', 'missing-edge', d, 'supervisor', edge, `waits on ${d}, which is not in the log: the supervisor fixes the dependency`); continue; }
     if (!isActive(dt)) {
       const sup = (dt.updates ?? []).filter((u) => u.superseded_by).at(-1)?.at;
-      add('artificial', 'superseded-edge', d, 'supervisor', later(edge, sup), `waits on ${d}, superseded by ${dt.superseded_by}: the supervisor fixes the dependency`);
+      addWait('artificial', 'superseded-edge', d, 'supervisor', later(edge, sup), `waits on ${d}, superseded by ${dt.superseded_by}: the supervisor fixes the dependency`);
       continue;
     }
     const w = why(t.id, d);
@@ -8451,11 +8451,11 @@ function waitsOf(t, ctx) {
     if (w.class === 'collision' && dt.feature !== t.feature && !hasWhy) {
       const a = myPrio(t), b = myPrio(dt);
       const flags = { ...(a !== null && b !== null && b - a >= 3 ? { inverted: true } : {}), ...(ticketMode(dt) !== 'run' ? { paused: true } : {}) };
-      add('artificial', 'order-edge', d, 'supervisor', since, `waits on ${d} only to keep their files apart (${w.files.join(', ')}): the supervisor rules on it`, flags);
+      addWait('artificial', 'order-edge', d, 'supervisor', since, `waits on ${d} only to keep their files apart (${w.files.join(', ')}): the supervisor rules on it`, flags);
       continue;
     }
     realDeps.push(d);
-    add('real', 'dependency', d, null, since, `waits for ${d} to merge`);
+    addWait('real', 'dependency', d, null, since, `waits for ${d} to merge`);
   }
   // 4. the owner
   const seen = new Set();
@@ -8463,7 +8463,7 @@ function waitsOf(t, ctx) {
     for (const q of qs) {
       if (seen.has(q.id) || !(q.ticket === id || (Array.isArray(q.blocks) && q.blocks.includes(id)))) continue;
       seen.add(q.id);
-      add('real', 'owner', q.id, null, iso(q.created_at), id === t.id ? `waits on your answer to ${q.id}` : `${id}, which it waits on, waits on your answer to ${q.id}`);
+      addWait('real', 'owner', q.id, null, iso(q.created_at), id === t.id ? `waits on your answer to ${q.id}` : `${id}, which it waits on, waits on your answer to ${q.id}`);
     }
   }
   // 5. parts, before claims: only once every dependency has landed
@@ -8475,8 +8475,8 @@ function waitsOf(t, ctx) {
       if (a.id === t.id || !activeWorker(a.id) || landedSha(a.id) || repoOfTicketLink(a) !== repo) continue;
       if (!(a.touches ?? []).some((ga) => mine.some((gb) => touchesOverlap(ga, gb, repo)))) continue;
       const since = later(lastStart(a.id)?.at, ready);
-      if (building(a)) add('real', 'claim', a.id, null, since, `waits for ${a.id}, building on the same files, to merge`);
-      else add('artificial', 'footprint-guess', a.id, 'kit', since, `waits on ${a.id}, which only plans on the same files: claims (kit-1688) end this wait`);
+      if (building(a)) addWait('real', 'claim', a.id, null, since, `waits for ${a.id}, building on the same files, to merge`);
+      else addWait('artificial', 'footprint-guess', a.id, 'kit', since, `waits on ${a.id}, which only plans on the same files: claims (kit-1688) end this wait`);
     }
   }
   return waits;
