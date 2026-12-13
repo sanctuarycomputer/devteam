@@ -68,7 +68,15 @@ function hand(F, by, o, agoMs) {
 const setLine = (F, by, id, type, fields) => { const iso = new Date().toISOString(); fs.appendFileSync(path.join(F.old, 'docs/devteam/run/log', `${by}-${iso.slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, id, type, op: 'set', ...fields, at: iso, by })}\n`); };
 // a signal-tuning decision (an hour back unless said), and the act a merge logs when it carries one out
 const decide = (F, key, from, to, extra = {}, ago = HOUR) => hand(F, 'supervisor', { type: 'decision', class: 'signal-tuning', what: `tune ${key}`, authority: 'constitution', tuning: { key, from, to, ...extra } }, ago);
-const carried = (F, key, from, to, ago, extra = {}) => { const d = decide(F, key, from, to, extra, ago + HOUR); hand(F, 'supervisor', { type: 'act', class: 'signal-tuning', decision: d, what: `changed ${key}`, refs: ['chore-settings'], reversible: true }, ago); return d; };
+// (the merge-chore act first, then the signal-tuning act naming its sha, as merge writes them; final-2 F1)
+let landings = 0;
+const carried = (F, key, from, to, ago, extra = {}) => {
+  const d = decide(F, key, from, to, extra, ago + HOUR);
+  const sha = (++landings).toString(16).padStart(40, 'a');
+  const m = hand(F, 'supervisor', { type: 'act', class: 'merge-chore', what: `merged chore-settings at ${sha}`, refs: ['chore-settings'], reversible: false }, ago + 1);
+  hand(F, 'supervisor', { type: 'act', class: 'signal-tuning', decision: d, what: `changed ${key} as ${d} decided, by merging chore-settings at ${sha}`, refs: ['chore-settings', m], reversible: true }, ago);
+  return d;
+};
 // the owner's thread about a Settings row, and a turn in it
 const settingsThread = (F, key, ago) => hand(F, 'owner', { type: 'thread', title: `Setting · ${key}`, subject: { kind: 'page', view: `#settings?key=${key}`, quote: key } }, ago);
 const turn = (F, by, thread, ago) => hand(F, by, { type: 'turn', thread, text: 'Lower the act bar a little.' }, ago);
@@ -280,9 +288,10 @@ test('salience B3: from_turn must be the owner\'s turn, in that Settings row\'s 
     const U2 = turn(F, 'owner', T, 2 * DAY);
     const first = decide(F, 'salience', { act: 0.5 }, { act: 0.45 }, { from_turn: U2 });
     tune({ act: 0.44 }, U2, new RegExp(`is cited by ${esc(first)} too: one turn of the owner's carries one tuning`));
-    // a turn already carried out by a landed decision is used up too
+    // a turn already carried out by a landed decision is used up too (that decision set orient, so act's
+    // latest change stays the supervisor's and the valid tweaks below aren't older than an owner's tweak of it)
     const U3 = turn(F, 'owner', T, DAY);
-    const landed = carried(F, 'salience', { act: 0.5 }, { act: 0.45 }, HOUR, { from_turn: U3 });
+    const landed = carried(F, 'salience', { orient: 0.3 }, { orient: 0.28 }, HOUR, { from_turn: U3 });
     tune({ act: 0.46 }, U3, new RegExp(`is cited by ${esc(landed)} too: one turn of the owner's carries one tuning`));
     // the valid tweaks: a step of 0.1, 2 days after act last changed; and a turn 6 days old, just inside the 7 days
     tune({ act: 0.35 }, U, null);
@@ -338,5 +347,44 @@ test('salience B1: main moving the tuned key after the PR branched is judged on 
     onMain(F, (j) => { j.salience = { act: 0.42 }; });
     const r = dry(F);
     lands(r);
+  } finally { F.done(); }
+});
+
+test('salience B2: a signal-tuning act merge did not write frees no held value (final-2 X4)', () => {
+  const F = start('sbx-act');
+  try {
+    const C = checkOf(F, 'site'), CA = checkOf(F, 'api');
+    onMain(F, (j) => { j.production_sensors = { site: { check: C }, api: { check: CA } }; });
+    const main = { site: { check: C }, api: { check: CA } };
+    const T = settingsThread(F, 'production_sensors', 12 * DAY);
+    const U = turn(F, 'owner', T, 11 * DAY);
+    carried(F, 'production_sensors', { api: { check: CA } }, main, 10 * DAY, { from_turn: U });
+    const held = new RegExp(`production_sensors\\.site was set by the owner's turn ${esc(U)}`);
+    const D2 = decide(F, 'production_sensors', main, { api: { check: CA } });
+    pr(F, 'settings', (j) => { j.production_sensors = { api: { check: CA } }; });
+    refused(dry(F), held);
+    // the supervisor's own act for D2, whose change never landed: not the act merge writes
+    const a = F.run(F.old, ['act', '--decision', D2, '--', 'unmarked site'], SUP);
+    assert.equal(a.status, 0, `act --decision writes its act: ${a.err}`);
+    decide(F, 'production_sensors', main, { api: { check: CA } });
+    refused(dry(F), held);
+  } finally { F.done(); }
+});
+
+test('salience B3: an owner turn older than the tweak behind a held value is refused (final-2b X4)', () => {
+  const F = start('sbx-old', { salience: { act: 0.40 } });
+  try {
+    const T = settingsThread(F, 'salience', 6 * DAY);
+    const U1 = turn(F, 'owner', T, 5 * DAY);
+    const U2 = turn(F, 'owner', T, 3 * DAY);
+    const D2 = carried(F, 'salience', { act: 0.45 }, { act: 0.40 }, 2 * DAY, { from_turn: U2 });
+    // no turn: held
+    decide(F, 'salience', { act: 0.40 }, { act: 0.42 });
+    pr(F, 'settings', (j) => { j.salience = { act: 0.42 }; });
+    refused(dry(F), new RegExp(`salience\\.act was set by the owner's turn ${esc(U2)}`));
+    // the older turn U1, written before U2: it can't change what U2 set
+    const D3 = decide(F, 'salience', { act: 0.40 }, { act: 0.48 }, { from_turn: U1 });
+    pr(F, 'settings', (j) => { j.salience = { act: 0.48 }; });
+    refused(dry(F), new RegExp(`salience\\.act was set by the owner's newer turn ${esc(U2)} \\(${D2}\\): ${D3}'s from_turn ${esc(U1)} is older`));
   } finally { F.done(); }
 });

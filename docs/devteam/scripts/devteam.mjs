@@ -10066,7 +10066,8 @@ function remediationBindingFails(base, sha, approved) {
 // and a fifth of its kit range for any other number, unless the decision carries the owner's tweak
 // (from_turn); at most one change in 7 days, except a stale entry's re-mark, an unmark and the owner's
 // tweak (a first mark has no landed change to pace from; a mark after an unmark is paced); and a value
-// whose latest landed change was the owner's tweak is held until another tweak of theirs. The owner's correction
+// whose latest landed change was the owner's tweak is held until another, newer tweak of theirs. Only the
+// act merge logs for a landing counts as one (mergeAct). The owner's correction
 // of a tuning is carried out like any tweak of theirs: a decision citing their turn (from_turn). from_turn must be the owner's own turn, in
 // the thread about that Settings row (a page subject on #settings?key=<key>), at most 7 days old, and
 // cited by no other signal-tuning decision. SALIENCE_BOUNDS holds for every change. { fails, carry }:
@@ -10080,8 +10081,9 @@ function tuningBindingFails(main, landed, { chore = null, now = Date.now() } = {
   const ago = (at) => Math.floor((now - Date.parse(at)) / DAY);
   // decisions are the supervisor's alone: the log refuses anyone else's decision line on every read
   const tunings = logObjects('decision').filter((d) => d.class === 'signal-tuning' && isObj(d.tuning) && T.KEYS.includes(d.tuning.key));
-  // a decision is carried out once: by the signal-tuning act merge logs when its change lands
-  const carriedBy = new Map(logObjects('act').filter((x) => x.class === 'signal-tuning' && typeof x.decision === 'string').map((x) => [x.decision, x]));
+  // a decision is carried out once: by the signal-tuning act merge logs when its change lands (T.mergeAct);
+  // an act written by hand (act --decision) lands nothing, so it carries nothing and frees no hold (final-2 F1)
+  const carriedBy = new Map(logObjects('act').filter((x) => x.class === 'signal-tuning' && typeof x.decision === 'string' && T.mergeAct(x)).map((x) => [x.decision, x]));
   // every landed change, value by value, oldest first
   const history = tunings.filter((d) => carriedBy.has(d.id)).flatMap((d) => T.changed(d.tuning.key, d.tuning.from, d.tuning.to).map((p) => ({ path: p, at: carriedBy.get(d.id).created_at, turn: d.tuning.from_turn ?? null, decision: d.id, act: carriedBy.get(d.id).id }))).sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
   for (const key of T.KEYS) {
@@ -10110,6 +10112,9 @@ function tuningBindingFails(main, landed, { chore = null, now = Date.now() } = {
       if (last && now - Date.parse(last.at) < 7 * DAY && !turn && !T.paceExempt(key, p, a, b)) mine.push(`${p} changed ${ago(last.at)} days ago (${last.decision}, landed by ${last.act}): a value changes at most once in 7 days, unless the change re-marks a stale entry, unmarks one or carries the owner's tweak`);
       // the owner's tweak holds until they change it again (d-20261213-194003532): no expiry
       const held = turn ? null : last?.turn ? last : null;
+      // an owner turn older than the one behind the value can't carry a change over it (final-2b F1)
+      const newer = turn && last?.turn && last.turn !== turn && Date.parse(logGet(turn)?.created_at) < Date.parse(logGet(last.turn)?.created_at) ? last : null;
+      if (newer) mine.push(`${p} was set by the owner's newer turn ${newer.turn} (${newer.decision}): ${d.id}'s from_turn ${turn} is older, so it can't change what the owner set after it`);
       if (held) mine.push(`${p} was set by the owner's turn ${held.turn} (${held.decision}, ${ago(held.at)} days ago): the supervisor leaves it as the owner set it until the owner changes it`);
     }
     if (mine.length) fails.push(...mine);
@@ -10118,6 +10123,12 @@ function tuningBindingFails(main, landed, { chore = null, now = Date.now() } = {
   return { fails, carry };
 }
 tuningBindingFails.KEYS = ['production_sensors', 'salience'];
+// the act merge logs for a landing: its last ref is the settings chore's merge-chore act, and it names the sha that act merged
+tuningBindingFails.mergeAct = (x) => {
+  const m = logGet(Array.isArray(x.refs) ? x.refs.at(-1) ?? '' : '');
+  const sha = m?.type === 'act' && m.class === 'merge-chore' && m.created_by === 'supervisor' ? /^merged chore-settings at (\S+)/.exec(m.what ?? '')?.[1] : null;
+  return !!sha && typeof x.what === 'string' && x.what.endsWith(`, by merging chore-settings at ${sha}`);
+};
 tuningBindingFails.shown = (v) => { const s = canonical(v ?? null); return s.length > 120 ? `${s.slice(0, 119)}…` : s; };
 // salience over the kit's defaults, leaf by leaf (a key the kit doesn't know kept, for its path)
 tuningBindingFails.eff = (v, d = SETTINGS_DEFAULTS.salience) => { const out = { ...d }; if (isObj(v)) for (const [k, x] of Object.entries(v)) out[k] = isObj(x) && isObj(d?.[k]) ? tuningBindingFails.eff(x, d[k]) : x; return out; };
