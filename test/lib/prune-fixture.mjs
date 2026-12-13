@@ -36,7 +36,9 @@ export function detached(cwd, cmd, args = [], { out = '/dev/null', env } = {}) {
   fs.mkdirSync(cwd, { recursive: true });
   const pid = Number(execFileSync('sh', ['-c', 'o=$1; shift; "$@" >"$o" 2>/dev/null </dev/null & echo $!', 'sh', out, cmd, ...args], { cwd, encoding: 'utf8', ...(env ? { env } : {}) }).trim());
   // exec'd, not still the shell's copy of itself
-  for (let i = 0; i < 400; i++) { let a = ''; try { a = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8'); } catch { break; } if (!a.includes('shift; "$@"')) break; pause(10); }
+  // nor a `bash -c 'exec …'` it ran that has yet to exec (a loaded runner can take seconds)
+  const pending = (a) => a.includes('shift; "$@"') || /^(?:\/\S*\/)?(?:ba)?sh\0-c\0[^\0]*\bexec /.test(a);
+  for (let i = 0; i < 1000; i++) { let a = ''; try { a = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8'); } catch { break; } if (!pending(a)) break; pause(10); }
   return pid;
 }
 // cmd as the child of a shell that stays: [the shell's pid, cmd's]
