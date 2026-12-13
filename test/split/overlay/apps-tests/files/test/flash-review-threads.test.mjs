@@ -10,9 +10,9 @@
 // apps/dashboard/src/** but views/canvas/** and views/design-system/** (pages of their own), shared/ui/** included (the
 // design system's specimens drew the review pane's banner), joined, with JSX's className= read as class=; css() is the
 // .css of the same files; fnText() takes the lib's `export` before a function. The poll is stopped by its function
-// (f === window.load), since the build minifies its name. What the app doesn't have yet is kit-1601's (the toasts
-// Answered, Sent back and Thread resolved, which need kit-732's and kit-734's press; and the #e-rv copy-back, dead
-// only once press writes no e- span): those asserts are dropped or skipped, each saying so. Every other assert is main's.
+// (f === window.load), since the build minifies its name. Every assert is main's
+// (the toasts and the #e-rv copy-back check since kit-1601), but for the two kit-1539 adds; the refused first words'
+// subtest is skipped until the app has kit-1614's own message for a Send queued behind them.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -97,7 +97,7 @@ test("flash review A1: the review pane's Send back writes no 'saving…'", () =>
 });
 
 // kit-732 final-1 F5 (ruling m-20261211-051128320): press no longer writes e- spans, so the copy-back is dead
-test('flash review A1: Send back has no #e-rv copy-back', { skip: 'kit-1601: the app\'s press still writes #e-rv (kit-732 unported), so the copy-back is live' }, () => {
+test('flash review A1: Send back has no #e-rv copy-back', () => {
   assert.equal(/\$\('e-rv'\)\?\.textContent/.test(fnText('reviewDecline')), false, 'no copy-back from #e-rv');
 });
 
@@ -166,8 +166,7 @@ test('flash review: the review pane and threads on a scratch dashboard', { skip:
   const propose = (q) => p.ev(`setProposal({ v: 1, question: ${J(q)}, review_sha256: RV.info.review.page.sha256 }).then(() => true)`);
   const noSaving = "!/saving…/.test(document.getElementById('review-view').textContent)";
 
-  // the 'Answered' toast is kit-1601's: the app's press and answerPress take no saved yet (kit-732, kit-734 unported), so no toast
-  await t.test("flash review A1: Answer writes no 'saving…' in the review bar, and toasts nothing before the server says yes", async () => {
+  await t.test("flash review A1: Answer toasts 'Answered', never 'Saved' as well, with no 'saving…' in the review bar", async () => {
     await reset();
     await openRv(R1);
     await propose(R1);
@@ -179,13 +178,13 @@ test('flash review: the review pane and threads on a scratch dashboard', { skip:
     assert.deepEqual(await p.ev('window.__toasts'), [], 'no toast before the server says yes');
     await p.ev('window.__let(); window.__rf.hold = null; true');
     await settled();
-    await soon('RV?.readonly === true', 'answered, the record open');
+    await soon('window.__toasts.length > 0', 'a toast');
+    assert.deepEqual(await p.ev('window.__toasts'), ['Answered'], "exactly 'Answered'");
     assert.equal(await p.ev(noSaving), true, "no 'saving…' after");
     await closeRv();
   });
 
-  // the 'Sent back' toast is kit-1601's: the app's press and answerPress take no saved yet (kit-732, kit-734 unported), so no toast
-  await t.test("flash review A1: Send back writes no 'saving…' in the review bar", async () => {
+  await t.test("flash review A1: Send back toasts 'Sent back', never 'Saved' as well, with no 'saving…' in the review bar", async () => {
     await reset();
     await openRv(R2);
     await press('[data-rv-decline-open]');
@@ -196,8 +195,8 @@ test('flash review: the review pane and threads on a scratch dashboard', { skip:
     assert.equal(await p.ev(noSaving), true, "no 'saving…' in the review bar while it is on its way");
     await p.ev('window.__let(); window.__rf.hold = null; true');
     await settled();
-    await soon('RV?.readonly === true', 'sent back, the record open');
-    assert.equal(await p.ev(noSaving), true, "no 'saving…' after");
+    await soon('window.__toasts.length > 0', 'a toast');
+    assert.deepEqual(await p.ev('window.__toasts'), ['Sent back'], "exactly 'Sent back'");
     await closeRv();
   });
 
@@ -217,7 +216,7 @@ test('flash review: the review pane and threads on a scratch dashboard', { skip:
     await propose(R6);
     await press('[data-rv-answer]');
     await settled();
-    await soon('RV?.readonly === true', 'answered, the record open');
+    await soon(`window.__toasts.includes('Answered') && RV?.readonly === true`, 'answered, the record open');
     await soon(gone('review-disk'), 'the not-on-disk flash gone with the draft');
     await soon(gone('review-link'), 'the link request gone with the draft');
     await closeRv();
@@ -231,7 +230,7 @@ test('flash review: the review pane and threads on a scratch dashboard', { skip:
     await p.ev(`(() => { const f = document.getElementById('rv-decline-note'); f.value = 'Redraw it'; f.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
     await press('[data-rv-decline]');
     await settled();
-    await soon('RV?.readonly === true', 'sent back, the record open');
+    await soon(`window.__toasts.includes('Sent back') && RV?.readonly === true`, 'sent back, the record open');
     await soon(gone('review-disk'), 'the not-on-disk flash gone with the draft');
     await soon(gone('review-link'), 'the link request gone with the draft');
     await closeRv();
@@ -379,7 +378,7 @@ test('flash review: the review pane and threads on a scratch dashboard', { skip:
     assert.deepEqual(await p.ev('window.__toasts'), [], 'no toast');
   });
 
-  await t.test("flash review A3: resolving toasts 'Thread resolved · Undo', and Undo reopens it by the Reopen route", { skip: 'kit-1601: kit-735\'s tlAct toast is ported with the threads\' toasts' }, async () => {
+  await t.test("flash review A3: resolving toasts 'Thread resolved · Undo', and Undo reopens it by the Reopen route", async () => {
     await reset();
     await openT();
     await press('#tl-card [data-tl-resolve]');
@@ -401,7 +400,7 @@ test('flash review: the review pane and threads on a scratch dashboard', { skip:
     assert.ok(mine.some((l) => l.type === 'thread' && l.op === 'set' && l.by === 'owner' && l.status === 'open' && l.at > resolvedAt), `the log has the owner's reopen after it: ${J(mine.slice(-3))}`);
   });
 
-  await t.test("flash review A3: a thread whose first words weren't saved shows its refusal (the press flash) with Open, the Send queued behind them beside it (kit-1614), the draft put back", { skip: 'kit-1601: the app\'s press raises no Not saved flash yet (kit-732 unported)' }, async () => {
+  await t.test("flash review A3: a thread whose first words weren't saved shows its refusal (the press flash) with Open, the Send queued behind them beside it (kit-1614), the draft put back", { skip: 'the app\'s port of kit-1614 (79f5f39c2): its queued Send still takes the first refusal\'s flash' }, async () => {
     await reset();
     await p.ev("thGo({ th: null, t: null }); true");
     await p.ev("document.querySelector('[data-tl-new]').click(); true");

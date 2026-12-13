@@ -564,11 +564,9 @@ export async function reviewDecline(id?: Loose, note?: Loose, errId?: Loose, btn
   const ok = await answerPress(id, document.querySelector(`[data-qcard="${CSS.escape(id)}"]`), errId, `Sent back: ${note}`, () => ({ action: 'answer', body: { id, answer: note, decline: true, autonomy: auto ? Number(auto) : undefined, seen } }), { stays: false, saved: 'Sent back' });
   if (!me || reviewState.RV !== me) return;
   if (!ok) {
-    const e = $('e-rv')?.textContent;
     renderReviewActions();
     $('rv-decline-form').hidden = false;
     $('rv-decline-note').value = note;
-    if (e) $('e-rv').textContent = e;
     return;
   }
   clearTimeout(me.saveTimer); me.pending = null; unflash('review-disk'); unflash('review-link'); reviewState.RV = null; openReview(location.hash.slice(1));

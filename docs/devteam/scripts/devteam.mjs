@@ -12780,13 +12780,13 @@ function draftWords(base, head, rel, wordsOf) {
 }
 // The repo's visibility as GitHub says, for the names hold: origin's repo by name (never gh's own
 // default), PUBLIC public, PRIVATE or INTERNAL private, anything else (no owner/repo for origin, gh
-// missing, logged out, offline, or past its timeout: 15 s, DEVTEAM_GH_TIMEOUT_MS for tests) unknown,
+// missing, logged out, offline, or past its 15 s, DEVTEAM_GH_TIMEOUT_MS under DEVTEAM_TEST) unknown,
 // which holds like public. Each answer is recorded, whole, in run/repo-visibility.json for metrics
 // (lastRepoVisibility), which makes no network call.
 const REPO_VISIBILITY = runPath('repo-visibility.json');
 function repoVisibility() {
   const spec = ghSpec(git(['config', '--get', 'remote.origin.url']));
-  const said = spec ? repo('home').gh(['repo', 'view', spec, '--json', 'visibility', '--jq', '.visibility'], { cwd: mainRoot, timeout: Number(process.env.DEVTEAM_GH_TIMEOUT_MS) || 15000, killSignal: 'SIGKILL' }) : null;
+  const said = spec ? repo('home').gh(['repo', 'view', spec, '--json', 'visibility', '--jq', '.visibility'], { cwd: mainRoot, timeout: (process.env.DEVTEAM_TEST && Number(process.env.DEVTEAM_GH_TIMEOUT_MS)) || 15000, killSignal: 'SIGKILL' }) : null;
   const visibility = said === 'PUBLIC' ? 'public' : said === 'PRIVATE' || said === 'INTERNAL' ? 'private' : 'unknown';
   try { writeJson(REPO_VISIBILITY, { visibility, at: new Date().toISOString() }); } catch {}
   return visibility;
