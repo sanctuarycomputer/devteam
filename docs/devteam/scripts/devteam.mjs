@@ -60497,9 +60497,11 @@ function cmdWait() {
   // never production. Any other alert that starts with a sensor's name (a probe's or stream's event) is
   // labelled with that sensor's trust worked out now: sensorTrust over the settings read again here, as
   // this long-lived process keeps the ones it read at its start (loadSettings) and sensorTrust a memo; a
-  // settings.md that doesn't read keeps the last good ones (dieThrows), and this process's own stay as
-  // they were. A degraded timeout writes no down (pollHttp), so it wakes nothing. Read only when a poll
-  // reported something; a label that fails leaves its alert as it was, so no wake is lost to one.
+  // settings.md whose block isn't valid JSON keeps the last good ones (dieThrows), and this process's own
+  // stay as they were. A missing or empty settings.md doesn't throw: it reads as the defaults, with no
+  // sensors, so an event is said with no label. A degraded timeout writes no down (pollHttp), so it wakes
+  // nothing. Read only when a poll reported something; a label that fails (a log file that can't be read)
+  // leaves its alert as it was, so no wake is lost to one.
   const TRUST_WORDS = { production: 'production', unmarked: 'unmarked', stale: 'stale mark' };
   const settingsNow = () => {
     const was = settingsCache;

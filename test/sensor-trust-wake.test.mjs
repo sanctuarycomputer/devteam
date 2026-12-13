@@ -120,6 +120,35 @@ describe('sensor-trust-wake', { concurrency: 4 }, () => {
     assert.ok(said.includes(`web is down: forged (s; ${slow}) [unmarked, uncorroborated]`), `a slow line, not a down: ${out}`);
   });
 
+  test('salience W1: alerts that get no label still end wait, said as they came', async () => {
+    const S = await server('w1-plain');
+    S.set('ok');
+    const F = fixture('w1-plain', { sensors: { web: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 } }, salience: SALIENCE });
+    const alerts = path.join(F.root, '..', 'w1-plain-alerts.json');
+    // a fix that didn't hold (it names no sensor), and an event of a sensor the settings don't name
+    const plain = ['the fix for p-20261213-000000000-supervisor didn\'t hold (o-20261213-000000004-supervisor; question q-20261213-000000000-supervisor)', 'gone: a fatal OutOfMemory (o-20261213-000000005-supervisor; sensor show F)'];
+    putAlerts(alerts, plain);
+    const { out, said } = await wait(F, 1, { DEVTEAM_TEST_WAIT_ALERTS: alerts });
+    assert.match(out, /^production needs you/m, `alerts with no label alone end wait: ${out}`);
+    for (const a of plain) assert.ok(said.includes(a), `said unchanged, with no label: ${a}: ${out}`);
+  });
+
+  test('salience W1: a label that throws loses no wake: a log file unreadable mid-wait leaves the alerts unlabelled', { skip: process.getuid?.() === 0 && 'root reads everything' }, async () => {
+    const S = await server('w1-throws');
+    S.set('ok');
+    const F = fixture('w1-throws', { sensors: { web: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 } }, salience: SALIENCE });
+    // readable, both would be labelled: the down [production, confirmed], the event [unmarked]
+    const id = handDown(F, 'supervisor', 'web', 2000);
+    const alerts = path.join(F.root, '..', 'w1-throws-alerts.json');
+    const two = [`web is down: forged (x; ${id})`, 'web: a fatal OutOfMemory (o-20261213-000000006-supervisor; sensor show F)'];
+    const { out, said } = await waitWhile(F, 1, () => {
+      fs.writeFileSync(path.join(F.root, 'docs/devteam/run/log/kit-7.jsonl'), '', { mode: 0 });
+      putAlerts(alerts, two);
+    }, { DEVTEAM_TEST_WAIT_ALERTS: alerts });
+    assert.match(out, /^production needs you/m, `the wake still comes: ${out}`);
+    for (const a of two) assert.ok(said.includes(a), `kept, unlabelled: ${a}: ${out}`);
+  });
+
   test('salience W2: a probe\'s severity-4 event wakes as today, labelled with its sensor\'s trust worked out at wake time', async () => {
     const text = (fp) => `console.log(JSON.stringify({ kind: 'exception', fingerprint: '${fp}', class: 'OutOfMemory', level: 'fatal', count: 1 }));\nconsole.log(JSON.stringify({ cursor: 'c' }));\n`;
     const s = { sensors: { pa: { kind: 'probe', probe: 'sensors/pa.mjs' }, pb: { kind: 'probe', probe: 'sensors/pb.mjs' } }, salience: SALIENCE };
