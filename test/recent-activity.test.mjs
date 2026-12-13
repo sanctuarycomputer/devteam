@@ -32,7 +32,7 @@ const INIT = `(() => {
       return real(u, o);
     }
     if (url.startsWith('/api/data')) {
-      if (ra.holdData) return new Promise(() => {});
+      if (ra.holdData) { ra.held = true; return new Promise(() => {}); }
       const r = await real(u, o);
       if (!r.ok || !ra.data) return r;
       return json(r.status, ra.data(await r.json()));
@@ -264,8 +264,11 @@ test('recent list A6: a press on a row outlives an answer that comes while it is
   await shown(2);
   const at = await p.ev(`(() => { const r = document.querySelector('#ov-recent [data-ev="p2"]'); r.scrollIntoView({ block: 'center' }); const b = r.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()`);
   const mouse = (type) => p.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
-  // the page's clock stopped, so a slow machine can't outlast its hold on a press; no data load redraws the page
-  await p.ev('window.__ra.holdData = true; window.__now = Date.now; { const t = Date.now(); Date.now = () => t; } true');
+  // no data load redraws the page: one is left unanswered, and the page reads one at a time
+  await setRa({ holdData: true, held: false });
+  await soon('window.__ra.held', 'a data load left unanswered');
+  // the page's clock stopped, so a slow machine can't outlast its hold on a press
+  await p.ev('window.__now = Date.now; { const t = Date.now(); Date.now = () => t; } true');
   await mouse('mousePressed');
   await setRa({ body: body([ev('p0', 'unblocked', T(ids.t2a), 1), ...old]) });
   const asks = await p.ev('window.__ra.asks.length');
