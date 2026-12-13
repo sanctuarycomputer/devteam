@@ -449,14 +449,15 @@ test('a day of 12,000 failures counts in under half a second, and the same failu
     // 12,000 lines over 23 hours, none paired: a server line and a page report about another question, in turn
     const rows = Array.from({ length: 12000 }, (_, i) => ({ at: at(23 * 3600000 - i * 6900), source: i % 2 ? 'page' : 'server', action: 'thread-say', status: 400, question: `q-20261212-${String(100000000 + i).padStart(9, '0')}-supervisor`, error: i % 2 ? null : `refused ${i}` }));
     fs.writeFileSync(f, rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
-    // the quickest of three, so a busy machine's pause is not the count's
+    // processor time, the least of three: a busy machine's waits are not the count's (the count before took 7.5 s)
     let ms = Infinity;
     for (let i = 0; i < 3; i++) {
-      const t0 = performance.now();
+      const t0 = process.cpuUsage();
       assert.equal(K.failedSendsCount(f, now), 12000);
-      ms = Math.min(ms, performance.now() - t0);
+      const t = process.cpuUsage(t0);
+      ms = Math.min(ms, (t.user + t.system) / 1000);
     }
-    assert.ok(ms < 500, `counted in ${Math.round(ms)} ms`);
+    assert.ok(ms < 500, `counted in ${Math.round(ms)} ms of processor time`);
     // a refused autosave every 2 s for ten minutes, and a limit that held back 7 more: one failure
     const draft = (ms, o = {}) => `${JSON.stringify({ at: at(ms), source: 'server', action: 'review-draft', id: 'q-20261212-000000000-supervisor', status: 400, error: 'refused', ...o })}\n`;
     fs.writeFileSync(f, Array.from({ length: 300 }, (_, i) => draft(700000 - i * 2000)).join(''));
