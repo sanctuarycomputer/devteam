@@ -54925,6 +54925,37 @@ function sensorSamples(name, sinceMs = 0) {
   }
   return SAMPLES.get(name).filter((s) => s.t >= sinceMs);
 }
+// series@1's reader (kit-1333): the samples of one sensor series, [{ t, value, unit }] (t in ms, unit a
+// string or null), oldest first, only t >= since. They are the rows of the sensor's samples file
+// (run/sensors/<sensor>/samples.jsonl, read once per process through sensorSamples) whose metric is the
+// ref's and whose value is a finite number. A metric never written, or a sensor with no samples file,
+// gives []. A ref parseSeriesRef refuses (a record: ref among them) throws: a caller reads a ref it
+// parsed. A rule, a reading or a scenario sees only this, so a record: reader added later changes none.
+function seriesSamples(ref, { since = 0 } = {}) {
+  const p = parseSeriesRef(ref);
+  if (p.error) throw new Error(`seriesSamples: ${p.error}`);
+  return sensorSamples(p.sensor, since)
+    .filter((s) => s.metric === p.metric && typeof s.value === 'number' && Number.isFinite(s.value) && Number.isFinite(s.t))
+    .map((s) => ({ t: s.t, value: s.value, unit: typeof s.unit === 'string' ? s.unit : null }))
+    .sort((a, b) => a.t - b.t);
+}
+// watch-rule@1's coverage (kit-1333): when the sensor was heard, from its samples' times (any metric's:
+// a poll writes its metrics at one time), up to now. Two samples at most 2 x every_minutes apart cover
+// the time between them. A longer gap is not covered, nor the time before the first sample, nor the time
+// since the last one once now is more than 2 x every_minutes past it: time the sensor didn't hear is not
+// "nothing happened". Samples after now are left out. Pure. → { every_ms, now, last (the newest sample's
+// time, or null), spans: [[from, to], …] } in ms, oldest first, each from < to, none touching.
+function seriesCoverage(samples, { every_minutes, now }) {
+  if (!(every_minutes > 0) || !Number.isFinite(now)) throw new TypeError('seriesCoverage: every_minutes above 0 and a finite now (ms)');
+  const every = every_minutes * 60000;
+  const ts = samples.map((s) => s.t).filter((t) => Number.isFinite(t) && t <= now).sort((a, b) => a - b);
+  const spans = [];
+  const add = (a, b) => { const last = spans[spans.length - 1]; if (last && last[1] === a) last[1] = b; else spans.push([a, b]); };
+  for (let i = 1; i < ts.length; i++) if (ts[i] > ts[i - 1] && ts[i] - ts[i - 1] <= 2 * every) add(ts[i - 1], ts[i]);
+  const last = ts.length ? ts[ts.length - 1] : null;
+  if (last !== null && now > last && now - last <= 2 * every) add(last, now);
+  return { every_ms: every, now, last, spans };
+}
 // Nearest-rank quantile: the value at rank ceil(q n).
 const quantile = (xs, q) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return s[Math.max(0, Math.ceil(q * s.length) - 1)]; };
 const fmtMs = (ms) => (ms == null ? '-' : ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`);
