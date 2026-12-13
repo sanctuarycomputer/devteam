@@ -81,7 +81,7 @@ Designs come at two levels.
 - failure modes, security and PII;
 - values and refusals: for each value (`V<n>`) and refusal (`R<n>`) in `project/strategy.md` that this goal touches, how the design keeps it;
 - **Neighbouring goals**: what this goal shares with the project's other goals not yet met or let go (approved, ready or draft), by id; the components or contracts it builds once for them, or leaves room for; what it builds narrow now and leaves to a later goal; and any choice one of them would have to undo, with a one-line reason. "None: no other open goal touches these components" is a fine answer when it's true;
-- one-way doors, each an owner question before any plan is approved (one answered here, with `--goal`, can approve a ticket's plan when its plan review says the plan stays inside it; one the owner answered another way than recommended is carried out with `act --carries` by each ticket that lists the question by id in its `one_way_doors`: it needs no new question; asking again needs `--new-because`: constitution.md §4);
+- one-way doors, each an owner question before any plan is approved (one answered here, with `--goal`, can approve a ticket's plan when its plan review says the plan stays inside it; constitution.md §4);
 - **Owner decisions**: each decision the owner made for this design, with the question id that settled it (§1); none may be left open when approval is asked;
 - risks and unknowns that survive, each a spike ticket or a question;
 - the milestones, in order, each with its target, the preconditions it makes true, its date if any and a size in tickets (recorded on the goal, §1);
