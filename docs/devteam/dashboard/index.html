@@ -13177,10 +13177,11 @@ const RECENT_KINDS = {
   planned: ['blue', 'Planned'], started: ['blue', 'Started'], blocked: ['red', 'Blocked'], unblocked: ['green', 'Unblocked'],
 };
 // events: the last good answer's (null before one); failed: an ask failed before any answer; seen: ids of the
-// last good answer (null before one); born: when each new id arrived, for the 2 s tint
+// last good answer (null before one); born: when each new id arrived, for the 2 s tint; owed: a draw the
+// page's hold put off
 // a link out opens in a new tab with no opener (one quoted piece, as dashboard.artifacts' check reads it)
 const RECENT_NEW_TAB = ' target="_blank" rel="noopener noreferrer"';
-const RECENT = { events: null, failed: false, asking: false, seen: null, born: new Map() };
+const RECENT = { events: null, failed: false, asking: false, seen: null, born: new Map(), owed: false };
 async function recentLoad() {
   if (RECENT.asking) return;
   RECENT.asking = true;
@@ -13200,6 +13201,10 @@ async function recentLoad() {
 function drawRecent(focusId) {
   const el = $('ov-recent');
   if (!el) return;
+  // not under a press or typing (holding): a row swapped out mid-press would lose its click. Drawn once the hold
+  // ends (below), or by the next ask. A list just emptied by a rewrite of the sections has no row to keep.
+  RECENT.owed = holding() && !!el.querySelector('[data-ev]');
+  if (RECENT.owed) return;
   focusId ??= document.activeElement?.closest?.('#ov-recent [data-ev]')?.dataset.ev;
   const T = (type, id) => (type === 'ticket' ? DATA?.tickets?.find((t) => t.id === id)?.title : DATA?.ooda?.goals?.find((g) => g.id === id)?.title) || id;
   const rows = (RECENT.events || []).filter((e) => RECENT_KINDS[e?.kind]).slice(0, 10).map((e) => {
@@ -13231,6 +13236,9 @@ if (!VIEWER) {
   let wasOn = ovEl.classList.contains('on');
   new MutationObserver(() => { const on = ovEl.classList.contains('on'); if (on && !wasOn) askNow(); wasOn = on; }).observe(ovEl, { attributes: true, attributeFilter: ['class'] });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && PAGE_NOW === 'overview') askNow(); });
+  // what ends a hold draws a list it put off: two turns on, after the page's own handler has let the press go
+  const released = () => { if (RECENT.owed) setTimeout(() => setTimeout(() => { if (RECENT.owed) drawRecent(); }, 0), 0); };
+  for (const t of ['pointerup', 'pointercancel', 'focusout', 'change', 'compositionend']) window.addEventListener(t, released, true);
 }
 /* recent-activity end */
 

@@ -112,6 +112,7 @@ test('recent list A2: its place, each kind\'s words and dot, what a row opens, t
     ev('e3', 'release', U('https://github.com/acme/app/releases/tag/v1.2.0'), 3, 'v1.2.0'), ev('e4', 'release', T(ids.t2a), 4),
     ev('e5', 'met', G(goal('g4')), 5), ev('e6', 'approved', G(goal('g1')), 6), ev('e7', 'goal', G(goal('g0')), 7),
     ev('e8', 'letgo', G(goal('g5')), 8), ev('e9', 'planning', G(goal('g2')), 9), ev('e10', 'planned', F('pay'), 10),
+    ev('e11', 'started', T(ids.t3a), 11), // one over the ten the list shows
   ];
   await go('#overview', { mode: 'fake', body: body(first) });
   await shown(10);
@@ -254,4 +255,28 @@ test('recent list A5: an id until the data has its title, an unanswered ask give
   const gap = r.asks[1] - r.asks[0];
   assert.ok(r.aborts >= 1, 'the first ask was given up');
   assert.ok(gap >= 9500 && gap <= 14000, `asked again after giving up at 10 s: ${gap} ms`);
+});
+
+test('recent list A6: a press on a row outlives an answer that comes while it is held, and the answer is drawn on release', CHROME, async () => {
+  await size(1280);
+  const old = [ev('p1', 'merged', T(ids.t1a), 2), ev('p2', 'started', T(ids.t2b), 3)];
+  await go('#overview', { mode: 'fake', body: body(old) });
+  await shown(2);
+  const at = await p.ev(`(() => { const r = document.querySelector('#ov-recent [data-ev="p2"]'); r.scrollIntoView({ block: 'center' }); const b = r.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()`);
+  const mouse = (type) => p.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
+  // the page's clock stopped, so a slow machine can't outlast its hold on a press; no data load redraws the page
+  await p.ev('window.__ra.holdData = true; window.__now = Date.now; { const t = Date.now(); Date.now = () => t; } true');
+  await mouse('mousePressed');
+  await setRa({ body: body([ev('p0', 'unblocked', T(ids.t2a), 1), ...old]) });
+  const asks = await p.ev('window.__ra.asks.length');
+  // an ask at once (the tab shown again), answered while the press is held
+  await p.ev("document.dispatchEvent(new Event('visibilitychange')), true");
+  await soon(`window.__ra.asks.length > ${asks} && !RECENT.asking && RECENT.events.length === 3`, 'an answer while the press is held');
+  assert.deepEqual((await rows()).map((x) => x.ev), ['p1', 'p2'], 'the list is left as it is under the press');
+  // nothing answers from here, so only the release can draw the new row
+  await setRa({ mode: 'hang' });
+  await mouse('mouseReleased');
+  await soon(`location.hash.endsWith(${JSON.stringify(`?p=${encodeURIComponent(`ticket/${ids.t2b}`)}`)}) && !document.getElementById('drawer').hidden`, "the pressed row's peek open");
+  await soonIn(p, 5000)("document.querySelector('#ov-recent [data-ev]')?.dataset.ev === 'p0'", 'the held answer drawn on release');
+  await p.ev('Date.now = window.__now, true');
 });
