@@ -223,7 +223,7 @@ test('recurring jobs end to end in a throwaway project', { timeout: 280000 }, as
       const noticed = await p.ev(rows(PAGE.card('noticed')));
       assert.ok(noticed.some((r) => r[0] === 'CI on main' && r[1] === 'flapping'), J(noticed));
       const builtin = await p.ev(rows(PAGE.card('builtin')));
-      assert.equal(builtin.length, 4, J(builtin));
+      assert.equal(builtin.length, 5, J(builtin));
       const proposals = await p.ev(rows(PAGE.card('proposals')));
       assert.equal(proposals.length, 1, J(proposals));
       assert.match(proposals[0].join(' '), /waiting on you/, J(proposals));

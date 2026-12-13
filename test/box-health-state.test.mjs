@@ -508,3 +508,33 @@ test('B9: with gh stuck past its kill, no second of its kind starts while it is 
   assert.equal(s.spawned.length, 3, 'once it ends, the next of its kind starts');
   assert.equal(s.box().github.left, 3120);
 });
+
+test('B10: reclaim is the machine\'s last prune (machine prune), read each tick, only while under 48 hours old and whole', async () => {
+  const file = path.join(scratch, 'nowhere', '.devteam', 'prune-20002.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  try {
+    const s = stateStarted();
+    assert.equal(s.box().reclaim, undefined, 'no prune yet: left out');
+    fs.writeFileSync(file, JSON.stringify({ v: 1, at: iso(T0 - 5 * 3600000), reclaimable_bytes: 41e9, reclaimable_processes: 3, needs: [] }));
+    assert.deepEqual(s.box().reclaim, { bytes: 41e9, processes: 3, at: iso(T0 - 5 * 3600000) });
+    assert.equal(boxHealthProblem(whole(s.box())), null, 'box-health@1 takes it');
+    for (const bad of [{ at: iso(T0 - 49 * 3600000) }, { reclaimable_bytes: -1 }, { reclaimable_processes: 1.5 }, { at: 'soon' }]) {
+      fs.writeFileSync(file, JSON.stringify({ v: 1, at: iso(T0 - 3600000), reclaimable_bytes: 1e9, reclaimable_processes: 0, ...bad }));
+      assert.equal(s.box().reclaim, undefined, JSON.stringify(bad));
+    }
+    fs.writeFileSync(file, 'not json');
+    assert.equal(s.box().reclaim, undefined, 'a file that does not parse says nothing');
+    // the hub gives it only to a request that asks: an older kit's machine health refuses a key it doesn't know
+    const b = bin(), m = fakeMachine();
+    fs.writeFileSync(file, JSON.stringify({ v: 1, at: iso(T0 - 3600000), reclaimable_bytes: 41e9, reclaimable_processes: 3 }));
+    const on = load({ env: { ...b.env, DEVTEAM_BOX_HEALTH: 'on', DEVTEAM_PROC: m.proc, DEVTEAM_CGROUP: m.cgroup } });
+    const h = on.boxHealth(() => {}, async () => [], { kit: 'v0.92.0', real: () => T0 });
+    await h.start();
+    const asked = (q) => { let o; h.serve({ url: `/box-health.json${q}` }, (st, ty, body) => { o = { st, box: JSON.parse(body).box }; }); return o; };
+    await until(async () => { await h.tick(); return asked('?reclaim=1').box?.reclaim; }, 'the box answers');
+    assert.deepEqual(asked('?reclaim=1').box.reclaim, { bytes: 41e9, processes: 3, at: iso(T0 - 3600000) });
+    assert.deepEqual([asked('').st, asked('').box.kit, 'reclaim' in asked('').box], [200, 'v0.92.0', false]);
+    for (const q of ['?reclaim=0', '?reclaim', '?reclaim=1&x=1']) assert.equal(asked(q).st, 400, q);
+    h.stop();
+  } finally { fs.rmSync(path.dirname(file), { recursive: true, force: true }); }
+});

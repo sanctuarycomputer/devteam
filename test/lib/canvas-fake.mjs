@@ -214,13 +214,20 @@ export const DOC_RULES = deepFreeze([
 export const OPS = Object.freeze(['set', 'add', 'del', 'move', 'token']);
 export const PAGE_KINDS = Object.freeze(['edit', 'select', 'pong']);
 export const SERVER_KINDS = Object.freeze(['welcome', 'ops', 'saved', 'refused', 'selections', 'paused', 'resumed', 'reload', 'closed', 'ping']);
-export const HTTP_KINDS = Object.freeze(['doc-response', 'image-request', 'image-response', 'local-request', 'local-response', 'error-response']);
+export const HTTP_KINDS = Object.freeze(['doc-response', 'image-request', 'image-response', 'local-request', 'local-response', 'export-response', 'error-response']);
 export const REFUSALS = Object.freeze(['shape', 'prop', 'value', 'missing', 'parent', 'exists', 'cycle', 'ref', 'limit', 'view']);
 export const PAUSE_WHYS = Object.freeze(['branch-moved', 'worktree-gone', 'index-dirty']);
 export const CLOSE_WHYS = Object.freeze(['landed', 'removed']);
 const VIAS = ['page', 'apply', 'take'];
-// The local route's own whys, beside the refusal codes.
-const ROUTE_WHYS = ['no-session', 'closed', 'paused', 'commit']; // the last two, the local route's 409 to the CLI's own body (kit-657)
+// The routes' own whys, beside the refusal codes: the local route's (paused and commit its 409 to the
+// CLI's own body, kit-657), and target, the export route's 400; its 413's limit is a refusal code (kit-1487).
+export const ROUTE_WHYS = Object.freeze(['no-session', 'closed', 'paused', 'commit', 'target']);
+
+// §11's exports: the characters all of one export's files may hold together, each target's files in
+// order, and a ticket's citation of a node in one version of a canvas.
+export const EXPORT_MAX_CHARS = 16000000;
+export const EXPORT_TARGETS = deepFreeze({ web: ['<page name>.html', 'canvas.css'], tokens: ['tokens.json', 'tokens.css'], spec: ['spec.md'] });
+export const CITE_RE = /^canvas:[a-z][a-z0-9]*(-[a-z0-9]+)*@tree:[0-9a-f]{40}#[A-Za-z0-9_-]{1,40}$/;
 
 export const ROUTES = deepFreeze([
   { key: 'doc', method: 'GET', path: '/api/canvas/doc', fake: true },
@@ -1308,6 +1315,34 @@ const CHECK = {
     int(e, 'local-response.rev', m.rev, 0);
     int(e, 'local-response.edits', m.edits, 1);
     if (typeof m.saved !== 'boolean') e.push('local-response.saved: not a boolean');
+  }),
+  // §11: the target's files in their order, each ending with one line feed, and the report
+  'export-response': msg('export-response', ['target', 'rev', 'tree', 'files', 'report'], null, (e, m) => {
+    oneOf(e, 'export-response.target', m.target, Object.keys(EXPORT_TARGETS));
+    int(e, 'export-response.rev', m.rev, 0);
+    if (m.tree !== null) re(e, 'export-response.tree', m.tree, /^[0-9a-f]{40}$/, 'null or 40 of [0-9a-f]');
+    if (!Array.isArray(m.files)) e.push('export-response.files: not an array');
+    else {
+      m.files.forEach((f, i) => {
+        const w = `export-response.files[${i}]`;
+        if (!keys(e, w, f, ['name', 'text'])) return;
+        if (typeof f.text !== 'string' || !/[^\n]\n$/.test(f.text)) e.push(`${w}.text: not text ending with one line feed`);
+      });
+      const got = m.files.map((f) => (isObj(f) ? f.name : undefined));
+      if (m.target === 'web') {
+        const pages = got.slice(0, -1);
+        if (got.at(-1) !== 'canvas.css' || pages.length < 1 || !pages.every((n) => typeof n === 'string' && /^[a-z][a-z0-9]*(-[a-z0-9]+)*\.html$/.test(n)) || new Set(pages).size !== pages.length) e.push('export-response.files: not a page file per page, then canvas.css');
+      } else if (own(EXPORT_TARGETS, m.target) && JSON.stringify(got) !== JSON.stringify(EXPORT_TARGETS[m.target])) e.push(`export-response.files: not ${EXPORT_TARGETS[m.target].join(', ')}`);
+    }
+    if (!keys(e, 'export-response.report', m.report, ['loose', 'cut', 'images'])) return;
+    for (const [list, want] of [['loose', ['id', 'page', 'parent']], ['cut', ['id', 'page']]]) {
+      const w = `export-response.report.${list}`;
+      if (!Array.isArray(m.report[list])) { e.push(`${w}: not an array`); continue; }
+      m.report[list].forEach((x, i) => { if (keys(e, `${w}[${i}]`, x, want)) for (const k of want) re(e, `${w}[${i}].${k}`, x[k], NODE_ID_RE, 'an id'); });
+      if (new Set(m.report[list].map((x) => JSON.stringify(x))).size !== m.report[list].length) e.push(`${w}: one listed twice`);
+    }
+    const images = m.report.images;
+    if (!Array.isArray(images) || !images.every((f) => typeof f === 'string' && IMAGE_FILE_RE.test(f)) || new Set(images).size !== images.length) e.push('export-response.report.images: not image file names, each once');
   }),
   'error-response': msg('error-response', ['why'], null, (e, m) => oneOf(e, 'error-response.why', m.why, [...REFUSALS, ...ROUTE_WHYS])),
   'note-anchor': msg('note-anchor', ['node'], null, (e, m) => {

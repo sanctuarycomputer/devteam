@@ -3178,6 +3178,28 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "agent_unattended_minutes",
+      "group": "Rhythm",
+      "name": "An unattended agent is reported after",
+      "description": "minutes a claude agent in no pane may run before the daily prune reports it to you (unset: 120)",
+      "shown": "value",
+      "value": null,
+      "set": false,
+      "default": null,
+      "owner_only": null
+    },
+    {
+      "key": "prune_off_box",
+      "group": "Rhythm",
+      "name": "Prune off a box",
+      "description": "whether the daily prune acts on a laptop too, once every project on it says so (unset: it only reports there)",
+      "shown": "value",
+      "value": null,
+      "set": false,
+      "default": null,
+      "owner_only": null
+    },
+    {
       "key": "project",
       "group": "Project and links",
       "name": "Project name",
@@ -3257,6 +3279,15 @@ exit 0
           "state": null,
           "overdue_days": null,
           "note": "Production signals, read on every wait cycle.",
+          "setting": null
+        },
+        {
+          "name": "prune",
+          "every": "1d",
+          "next_due": null,
+          "state": null,
+          "overdue_days": null,
+          "note": "Prunes what the machine holds that nothing needs: leaked test processes, dead sessions' scratch, tools' leftovers; files are set aside for 48 hours first (machine prune).",
           "setting": null
         }
       ],
