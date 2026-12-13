@@ -83,7 +83,7 @@ export default function Shell() {
             <div id="side-fleet" data-fleet-slot="switch"></div>
             <div id="side-state" className="fleet-state" data-fleet-slot="state"></div>
             <a className="set" href="#settings"><i className="icon-settings" aria-hidden="true"></i>Settings</a>
-            <div className="foot"><span id="when"></span>{' '}<span id="saving" className="muted" role="status" hidden>· saving…</span><br /><span id="logline"></span></div>
+            <div className="foot"><span id="when"></span><br /><span id="logline"></span></div>
           </div>
         </aside>
         {/* html-side end */}

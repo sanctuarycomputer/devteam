@@ -6116,7 +6116,8 @@ async function openReview(raw) {
   $('scrim').hidden = false;
   document.body.classList.add('overlay-open');
   document.body.style.overflow = 'hidden';
-  $('rv-head').innerHTML = '<p class="loading">Loading the review…</p>';
+  // its Close from the start: the owner never waits on /api/review to leave (kit-1214)
+  $('rv-head').innerHTML = `<div class="rv-top"><h4>${esc(preview ? params.get('path') || 'Preview' : qid)}</h4>${RV_CLOSE}</div><p class="loading">Loading the review…</p>`;
   $('rv-frame-wrap').innerHTML = '';
   $('rv-panel').hidden = true;
   if (preview) {
@@ -11294,7 +11295,8 @@ const GOAL_REFUSAL = 'the server didn\'t take this approval as sent, and nothing
 // (press:<key>, shared by every copy of a card), at the surface its control is on (its e-<errId> anchor in
 // a peek, in Threads, or on the page), with Open: the caller's open, else the anchor's control scrolled to
 // and focused. That control's next success clears it, and every success toasts saved ("Saved"; false: none).
-function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError, plain, saved = 'Saved', open }) {
+// flashKey: the flash's own key, when one press key covers presses whose refusals must each stay shown (kit-1614).
+function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError, plain, saved = 'Saved', open, flashKey = `press:${key}` }) {
   SAVING++;
   const ov = overlay ? { ...overlay, confirmedAt: 0 } : null;
   if (ov) OVERLAYS.set(key, ov);
@@ -11334,14 +11336,14 @@ function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError
           c.scrollIntoView({ block: 'center' });
           c.focus({ preventScroll: true });
         };
-        unflash(`press:${key}`);
-        flash({ key: `press:${key}`, tone: 'error', clears: 'sticky', text: `Not saved: ${error}`, at, action: { label: 'Open', run: open || goTo } });
+        unflash(flashKey);
+        flash({ key: flashKey, tone: 'error', clears: 'sticky', text: `Not saved: ${error}`, at, action: { label: 'Open', run: open || goTo } });
       }
       return false;
     }
     if (ov) ov.confirmedAt = Date.now();
     try { onOk?.(out); } catch (e) { console.error(e); }
-    unflash(`press:${key}`);
+    unflash(flashKey);
     if (saved !== false) toast(saved || 'Saved');
     load({ force: true });
     return true;
@@ -12727,7 +12729,7 @@ function avPop(el, open) {
   $({ 'av-vers': 'av-ver', 'av-pub-menu': 'av-pub', 'av-more-menu': 'av-more' }[el.id])?.setAttribute('aria-expanded', String(open));
 }
 function avPopsClose() { for (const id of ['av-vers', 'av-pub-menu', 'av-more-menu']) { const el = $(id); if (el && !el.hidden) avPop(el, false); } }
-// the list: loading, then the versions in kit-172's order (drafts, landed, earlier), the shown one selected
+// the list: loading, then the versions in one list, newest first, the shown one selected
 async function avVersOpen() {
   const list = $('av-vers'), slug = AV?.slug;
   if (!slug) return;
@@ -14997,6 +14999,18 @@ function tlSend() {
   const within = (n, lo, hi) => Math.min(hi, Math.max(lo, Math.round(n)));
   const frame = f ? { frame: { w: within(f.clientWidth, 320, 3840), h: within(f.clientHeight, 240, 2160), hash: TS.hash ?? '' } } : {};
   let taken = null;
+  // kit-1614 E2: a Send on its way past 5 s says how long, in the note under the composer, while the card is its
+  // thread's and it is the oldest of that thread's Sends still on their way; gone once the server answers
+  const SLOW = 'Still sending: ';
+  const tick = () => {
+    const el = tlEl('e-tl'), card = tlEl('tl-card');
+    if (!el || !card || card.hidden || (card.dataset.key !== p.thread && card.dataset.key !== p.real)) return;
+    if (TL.pend.find((x) => !x.confirmed && x.turn && tPendId(x) === tPendId(p)) !== p) return;
+    const s = Math.floor((Date.now() - p.since) / 1000);
+    if (s < 5 || (el.textContent && !el.textContent.startsWith(SLOW))) return;
+    el.textContent = `${SLOW}${s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`} so far. The server hasn't answered yet.`;
+  };
+  const untick = () => { if (!p.tick) return; clearInterval(p.tick); p.tick = 0; const el = tlEl('e-tl'); if (el?.textContent.startsWith(SLOW)) el.textContent = ''; };
   press(`tl:${p.thread}`, {
     build: () => {
       const id = p.real ?? p.firstOf?.real ?? null;
@@ -15009,6 +15023,8 @@ function tlSend() {
       TL.pend.push(p);
       if (files.length) taken = takeAttach(`tl:${key}`);
       err.textContent = '';
+      p.since = Date.now();
+      if (typeof setInterval === 'function') p.tick = setInterval(tick, 1000);
       lsDel(tlDraftKey(key));
       ta.value = '';
       tlBytes();
@@ -15028,6 +15044,7 @@ function tlSend() {
       tlDraw();
     },
     undo: () => {
+      untick();
       // a refused send gives the chip back with the words (final K F3): a new thread's state back under new
       if (!t) tlChipMove(p.thread, 'new');
       tlChipBack(t ? t.id : 'new');
@@ -15052,6 +15069,7 @@ function tlSend() {
     },
     // the first line of a thread command's output is the id; the second says whether a pane took it
     onOk: (out) => {
+      untick();
       p.confirmed = true;
       taken = null;
       // a new thread's earlier refused try was keyed by its own pending id: its words went through now
@@ -15082,6 +15100,9 @@ function tlSend() {
       if (/this Send id was already used/.test(String(error))) TL.retry = null;
     },
     errId: 'tl',
+    // kit-1614 E1: a Send queued behind a new thread's first Send flashes under a key of its own, so its refusal never
+    // replaces the first's reason (press:tl:pending-* still clears both once the thread starts)
+    ...(p.firstOf ? { flashKey: `press:tl:${p.thread}:then` } : {}),
     // Open: the words, put back in the composer
     open: () => { const c = tlEl('tl-c-text'); if (c) { c.scrollIntoView({ block: 'center' }); c.focus({ preventScroll: true }); } },
     // its card says "Sent." itself
@@ -17922,7 +17943,57 @@ function inboxTitle(d) {
 }
 
 /* reload-wiring start */
-// Reload is the page-updated flash's action (loadNow)
+// Reload is the page-updated flash's action (loadNow). An updated page also reloads a tab with nothing
+// unsent by itself (kit-1537), keeping its address and hash. Something is unsent while a box holds words
+// (a textarea, or drafts and SECRET_DRAFTS for one not drawn) or a file (ATTACH, a secret's chosen file,
+// drawn or kept); while a typed field has focus in a tab the owner is looking at; while a save or a send
+// is on its way (SAVING, SENDING, ASK.busy for a terminal question's answer); while a toast shows (its
+// Undo would go with the page; one waiting means one shows); while a flash says work wasn't kept
+// (RELOAD_HOLD: a refusal's "Not saved", a terminal answer's refusal, the review page's progress not on
+// disk, the data not loading); and while the Library's viewer frames a page, since what is typed there
+// can't be seen from here. A tab with any of them keeps the flash and reloads once they are gone. It
+// checks on every flash and toast change and every RELOAD_CHECK_MS, and reloads only once the server
+// answers for the page and the flash is still up. A viewer tab never reloads by itself, and a tab
+// reloads by itself at most RELOAD_MAX times in RELOAD_SPAN_MS, so a server whose page keeps changing
+// can't keep reloading it.
+(() => {
+  if (VIEWER) return;
+  const RELOAD_CHECK_MS = 1000, RELOAD_MAX = 3, RELOAD_SPAN_MS = 600000, KEY = 'devteam-auto-reloads';
+  const RELOAD_HOLD = [/^press:/, /^review-disk$/, /^ask$/, /^data-load$/];
+  const held = (v) => (typeof v === 'string' ? v.trim() !== '' : v != null);
+  const looked = () => document.visibilityState === 'visible' && document.hasFocus();
+  const updated = () => flashState().list().some((x) => x.key === 'page-updated');
+  const unsent = () => SAVING > 0 || SENDING > 0 || ASK.busy
+    || Object.values(drafts).some(held) || [...SECRET_DRAFTS.values()].some(held)
+    || [...ATTACH.values()].some((l) => l?.length > 0)
+    || [...document.querySelectorAll('input[type=file][data-secret]')].some((i) => i.files?.length > 0)
+    || [...document.querySelectorAll('textarea')].some((t) => held(t.value))
+    || (typingIn(document.activeElement) && looked())
+    || !!toastState().current()
+    || flashState().list().some((x) => RELOAD_HOLD.some((r) => r.test(x.key)))
+    || (!!AV && !AV.upload);
+  // this tab's own reloads in the last RELOAD_SPAN_MS (sessionStorage is per tab)
+  const recent = () => { try { const n = Date.now(), l = JSON.parse(sessionStorage.getItem(KEY) || '[]'); return Array.isArray(l) ? l.filter((x) => typeof x === 'number' && n - x < RELOAD_SPAN_MS) : []; } catch { return []; } };
+  let asking = false, stopped = false;
+  const check = async () => {
+    if (stopped || asking || !updated() || unsent() || recent().length >= RELOAD_MAX) return;
+    // the server answers for the page first: one restarting would leave the tab on the browser's error page
+    asking = true;
+    let up = false;
+    // only its status: the body is let go, so the page isn't downloaded twice
+    try { const r = await fetch(location.pathname, { cache: 'no-store' }); up = r.ok; r.body?.cancel().catch(() => {}); } catch {} finally { asking = false; }
+    // and nothing changed while it answered: the flash dismissed, words typed
+    if (!up || !updated() || unsent()) return;
+    const r = recent();
+    if (r.length >= RELOAD_MAX) return;
+    // a tab that can't keep its count doesn't reload by itself (it couldn't stop), and checks no more
+    try { sessionStorage.setItem(KEY, JSON.stringify([...r, Date.now()])); } catch { stopped = true; return; }
+    location.reload();
+  };
+  flashState().on(check);
+  toastState().on(check);
+  setInterval(check, RELOAD_CHECK_MS);
+})();
 /* reload-wiring end */
 // the header filters (kit-91): a select's pick, or the Needs attention toggle, through setFilters
 document.querySelector('.pagebar .extra').addEventListener('change', (e) => {

@@ -1,5 +1,6 @@
 // kit-995: the Settings page (index.html's settings lines): the limits, the owner settings, the fleet's ready card, drawSettings, saveLimit, and bootSettings.
 import { LIMIT_NAMES, LIMITS, SET_SAVED_LABEL, settingText } from '../../lib/settings-text';
+import { flash, flashState, unflash } from '../../shared/flash/flash';
 import { cardHtml } from '../../shared/ui/card';
 import { stepperHtml } from '../../shared/ui/stepper';
 import { press, redrawNow } from '../data';
@@ -30,7 +31,7 @@ export const limitShown = (key: Loose) => (SET_UI[key].pending !== undefined ? S
 // the No limit / number control, then Save while the value differs from the one asked for (the mock's limitControl)
 export function limitControl(key: Loose) {
   const u = SET_UI[key], v = limitShown(key), dis = u.busy ? ' disabled' : '';
-  return `<span class="limit" data-limit="${key}"><span class="seg" role="group" aria-label="Limit"><button type="button" aria-pressed="${v === null}" data-limit-none="${key}"${dis}>No limit</button>${stepperHtml({ setting: key, html: `${v ?? '–'}`, disabled: u.busy })}</span><button type="button" class="mini" data-limit-save="${key}"${v === limitAsked(key) ? ' hidden' : ''}${dis}>Save</button>${u.busy ? '<span class="msg dim">saving…</span>' : ''}${u.error ? `<span class="err" role="alert">${esc(u.error)}</span>` : ''}</span>`;
+  return `<span class="limit" data-limit="${key}"><span class="seg" role="group" aria-label="Limit"><button type="button" aria-pressed="${v === null}" data-limit-none="${key}"${dis}>No limit</button>${stepperHtml({ setting: key, html: `${v ?? '–'}`, disabled: u.busy })}</span><button type="button" class="mini" data-limit-save="${key}"${v === limitAsked(key) ? ' hidden' : ''}${dis}>Save</button>${u.busy ? '<span class="msg dim">saving…</span>' : ''}</span>`;
 }
 // One setting's row (data-setting: a thread target, marked while its thread's card is open), and its
 // description under it. A limit's description adds the value in force and the server's label for it.
@@ -45,7 +46,7 @@ export function settingRowHtml(e: Loose) {
 // running fleet with nothing checked yet, the words are today's strip's. Until the first answer the
 // card holds a line for what is left and one for the parity, so the rows below don't jump when it comes
 // (the common answer: one blocker or none, and the parity). After a failed check the last good answer
-// stays, marked old: the badge goes neutral and says when that check was.
+// stays, marked old: the badge goes neutral and says when that check was (why is the fleet-check flash).
 export function readyCard(d: Loose) {
   const f = d.fleet || {};
   const held = !!(f.mode || f.op);
@@ -53,7 +54,6 @@ export function readyCard(d: Loose) {
   const old = !!(st && (goalsState.FLEET as Loose).error);
   const badge = old ? `<span class="badge">last check failed; this is from ${esc(when(goalsState.FLEET.at))}</span>` : st ? (st.ready ? '<span class="badge good">ready to move</span>' : `<span class="badge${held ? ' medium' : ''}">not ready to move</span>`) : held || goalsState.FLEET.busy ? '<span class="dim">checking…</span>' : '';
   const rows = [`<div class="rowline"><span class="t">${held ? 'Held' : 'Fleet'}</span><span class="r">${fleetStateLine(f, st)}</span></div>`];
-  if ((goalsState.FLEET as Loose).error) rows.push(`<div class="rowline"><span class="err" role="alert">Couldn't check: ${esc((goalsState.FLEET as Loose).error)}</span></div>`);
   if (!st) {
     rows.push(`<div class="rowline ready-pending"><span class="t dim">${held || goalsState.FLEET.busy ? 'checking what a move needs…' : 'A move is fleet park --move (or drain --move) from the supervisor; Park and Drain here pause the fleet on this machine. Check now says what a move needs'}</span></div>`);
     rows.push('<div class="rowline ready-pending"><span class="t">Parity</span><span class="r dim">–</span></div>');
@@ -76,13 +76,16 @@ export function drawSettings() {
   // a pending value back at the one asked for is no change
   for (const k of LIMITS) if (SET_UI[k].pending !== undefined && !SET_UI[k].busy && SET_UI[k].pending === limitAsked(k)) SET_UI[k].pending = undefined;
   const all = Array.isArray((shell.DATA as Loose).settings_all) ? (shell.DATA as Loose).settings_all : null;
+  // an older server without the list: a warning on any page while it lasts, shown once, cleared once it reads
+  const UNREAD = "The settings list can't be read from this dashboard's server; only the two worker limits show.";
+  if (all) unflash('settings-unread');
+  else if (!flashState().list().some((x) => x.key === 'settings-unread')) flash({ key: 'settings-unread', tone: 'warning', text: UNREAD });
   const groups = new Map();
   for (const e of all ?? LIMITS.map((key: Loose) => ({ key, group: 'Fleet and capacity', name: (LIMIT_NAMES as Loose)[key], description: '', owner_only: null }))) {
     if (!groups.has(e.group)) groups.set(e.group, []);
     groups.get(e.group).push(e);
   }
   const html = readyCard(shell.DATA)
-    + (all ? '' : `<p class="dim set-unread">The settings list can't be read from this dashboard's server; only the two worker limits show.</p>`)
     + [...groups].map(([g, rows]: Loose) => `<div class="sec"><div class="lbl">${esc(g)}</div><div class="rows">${rows.map(settingRowHtml).join('')}</div></div>`).join('');
   if (html === SET_DRAWN) return;
   const ae = document.activeElement;
@@ -99,7 +102,7 @@ export function drawSettings() {
   }
 }
 // Save: POST /api/owner-setting { key, value } through press(). The overlay shows the value asked for
-// until the server's data says so; a refusal keeps the owner's value and shows the reason by the control.
+// until the server's data says so; a refusal keeps the owner's value; it is told as the Not saved flash.
 export function saveLimit(key: Loose, value: Loose) {
   const u = SET_UI[key];
   const prevAct = (shell.DATA as Loose)?.asked_settings?.[key]?.act ?? null;
@@ -111,8 +114,9 @@ export function saveLimit(key: Loose, value: Loose) {
     },
     apply: () => { Object.assign(u, { busy: true, error: null, pending: undefined }); redrawNow(); drawSettings(); },
     onOk: () => { u.busy = false; drawSettings(); },
-    onError: (error: Loose) => { Object.assign(u, { busy: false, pending: value, error: `Not saved: ${error}` }); },
+    onError: (error: Loose) => { Object.assign(u, { busy: false, pending: value }); },
     errId: `set-${key}`,
+    open: () => { const el: Loose = document.querySelector(`[data-limit-save="${key}"]:not([hidden])`) || document.querySelector(`[data-limit-none="${key}"]`); if (el) { el.scrollIntoView({ block: 'center' }); el.focus({ preventScroll: true }); } },
   });
 }
 // the page's two load-time statements (index.html:4436-4452, 4608-4623), run once by client.tsx's effect

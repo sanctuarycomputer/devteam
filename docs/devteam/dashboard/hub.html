@@ -491,6 +491,19 @@
   .bh-words { margin: 0; max-width: var(--measure); min-width: 0; }
   .bh-big { font-size: 16px; font-weight: 600; }
   .bh-asof { color: var(--muted); }
+  .bh-max { max-width: var(--measure); min-width: 0; overflow-wrap: anywhere; }
+  .bh-wk { margin: 8px 0 0; }
+  .bh-wk svg { display: block; width: 100%; height: 60px; overflow: visible; border-bottom: 1px solid var(--grid); }
+  .bh-wk path { fill: none; stroke-width: 2; }
+  .bh-wk path.wk-act { stroke: var(--series-1); }
+  .bh-wk path.wk-max { stroke: var(--amber-fg); stroke-dasharray: 4 3; }
+  .bh-wk path.wk-next { stroke: var(--muted); stroke-width: 1; opacity: .6; }
+  .bh-wk figcaption { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 12px; color: var(--fg-2); }
+  .bh-wk figcaption span::before { content: ''; display: inline-block; width: 12px; height: 0; margin-right: 5px; vertical-align: middle; border-top: 2px solid; }
+  .bh-wk figcaption .wk-act::before { border-color: var(--series-1); }
+  .bh-wk figcaption .wk-max::before { border-top-style: dashed; border-color: var(--amber-fg); }
+  .bh-wk figcaption .wk-next::before { border-top-width: 1px; border-color: var(--muted); }
+  .bh-tips { overflow-wrap: anywhere; margin: 6px 0 0; padding-left: 18px; color: var(--fg-2); font-size: 12.5px; }
   .bh-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line); }
   .bh-tile { all: unset; box-sizing: border-box; display: flex; flex-direction: column; padding: 10px 14px; border-right: 1px solid var(--line); cursor: pointer; min-width: 0; }
   .bh-tile:last-child { border-right: 0; }
@@ -2842,7 +2855,7 @@ function closeMenu(back = false) {
   menuPop = null;
   if (back) [...ovBody.querySelectorAll('.menu-btn')].find((b) => b.dataset.k === `${root}:menu`)?.focus({ preventScroll: true });
 }
-function cardMenu(btn, it) {
+function cardMenu(btn, it, { focus = true } = {}) {
   const again = menuPop?.dataset.root === it.x.root;
   closeMenu();
   if (again) return;
@@ -2864,7 +2877,7 @@ function cardMenu(btn, it) {
   const r = btn.getBoundingClientRect();
   m.style.top = `${Math.round(r.bottom + 4)}px`;
   m.style.left = `${Math.round(Math.max(8, Math.min(r.right - m.offsetWidth, innerWidth - m.offsetWidth - 8)))}px`;
-  open.focus({ preventScroll: true });
+  if (focus) open.focus({ preventScroll: true });
 }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && menuPop) closeMenu(true); });
 window.addEventListener('pointerdown', (e) => { if (menuPop && !menuPop.contains(e.target) && !e.target.closest?.('.menu-btn')) closeMenu(); }, true);
@@ -3446,6 +3459,64 @@ function bhLead(a) {
   if (typeof h.claude_why === 'string' && h.claude_why !== 'no-cswap') words.push(Object.hasOwn(BH_CLAUDE_WHY, h.claude_why) ? BH_CLAUDE_WHY[h.claude_why] : BH_CLAUDE_WHY_OTHER);
   return { big: h.room === 0 ? 'Full: no room for more workers' : `Room for ${bhPlural(h.room, 'more worker', 'more workers')}`, amber: h.room === 0, words: words.join(' ') };
 }
+// the most workers in all (headroom.max_workers), or null without it: the figure, the limit that binds
+// with the others beside it, and the answer's own words to raise it (words only: nothing here acts).
+// A limit not measured is named as such, never shown as 0.
+const BH_LIMITS = { cpu: 'CPU', memory: 'Memory', claude: 'Claude capacity', disk: 'Disk' };
+function bhMax(a) {
+  const x = memoryMap(a.headroom) && memoryMap(a.headroom.max_workers) ? a.headroom.max_workers : null;
+  if (!x || !bhFin(x.now)) return null;
+  const fig = (k) => (k === 'disk' ? `${BH_LIMITS.disk} about ${x.disk}${x.disk_estimate === true ? ' (estimate)' : ''}` : k === 'claude' ? `${BH_LIMITS.claude} ${x.claude}${x.claude_now === true ? ' until a reset' : ' sustained'}` : `${BH_LIMITS[k]} ${x[k]}`);
+  const keys = Object.keys(BH_LIMITS);
+  const atLeast = x.most_at_least === true && bhFin(x.claude_at_least);
+  const others = keys.filter((k) => k !== x.binds && bhFin(x[k])).map(fig);
+  if (!atLeast && !bhFin(x.claude) && bhFin(x.claude_at_least)) others.push(`${BH_LIMITS.claude} lasts past ${x.claude_at_least}`);
+  const unknown = keys.filter((k) => !bhFin(x[k]) && !(k === 'claude' && bhFin(x.claude_at_least))).map((k) => BH_LIMITS[k]);
+  // in the first minutes after a restart CPU and memory aren't measured yet: the figure is partial and can drop
+  const partial = !bhFin(x.cpu) || !bhFin(x.memory);
+  const words = [];
+  const known = bhFin(x.most) && Object.hasOwn(BH_LIMITS, x.binds);
+  if (known && atLeast) words.push(`Bottleneck unknown past ${bhPlural(x.most, 'worker')}: ${BH_LIMITS.claude} lasts past the forecast's reach there.`);
+  else if (known) words.push(`Bottleneck: ${BH_LIMITS[x.binds]} — about ${bhPlural(x.most, 'worker')}${x.binds === 'claude' ? (x.claude_now === true ? ' until an account resets' : ' sustained') : ''}.`);
+  if (others.length) words.push(`${known ? 'Others' : 'Limits'}: ${others.join(', ')}.`);
+  if (unknown.length) words.push(`${partial && known ? 'Partial: ' : ''}${unknown.join(', ')} ${unknown.length === 1 ? "isn't" : "aren't"} measured${partial ? ' yet' : ''}.`);
+  words.push(`${bhPlural(x.now, 'worker holds', 'workers hold')} a slot now.`);
+  const suggest = known && Array.isArray(x.suggest) ? x.suggest.filter((t) => typeof t === 'string' && t) : [];
+  const big = !known ? "Maximum workers isn't measured yet" : `Maximum workers: ${atLeast ? 'at least' : 'about'} ${x.most}${partial ? ' so far' : ''}`;
+  return { big, words: words.join(' '), suggest };
+}
+// the worker pool over the answer's hour (samples' workers, max and next): three lines on one scale, a
+// sample with no value or a missing stretch of samples breaking its line (a gap, never a 0); null when
+// no sample has workers or max. binds is the max's limit now, from headroom.max_workers.
+const BH_WK_H = 60, BH_WK_GAP_MS = 15000;
+function bhWorkersView(a) {
+  const end = Date.parse(a.at), win = bhFin(a.window_s) && a.window_s > 0 ? a.window_s * 1000 : 3600e3;
+  if (!Number.isFinite(end) || !Array.isArray(a.samples)) return null;
+  const pts = a.samples.map((s) => (memoryMap(s) ? { t: Date.parse(s.at), s } : null)).filter((p) => p && Number.isFinite(p.t) && p.t >= end - win && p.t <= end);
+  const vals = (k) => pts.map((p) => p.s[k]).filter(bhFin);
+  if (!vals('workers').length && !vals('max').length) return null;
+  const top = Math.max(1, ...vals('workers'), ...vals('max')) * 1.15;
+  const line = (k) => {
+    let d = '', prev = null;
+    for (const p of pts) {
+      const v = p.s[k];
+      if (!bhFin(v)) { prev = null; continue; }
+      const x = ((p.t - (end - win)) / win) * BH_W, y = BH_WK_H - (Math.min(v, top) / top) * (BH_WK_H - 2);
+      d += `${prev === null || p.t - prev > BH_WK_GAP_MS ? 'M' : 'L'}${Number(x.toFixed(1))},${Number(y.toFixed(1))} `;
+      prev = p.t;
+    }
+    return d.trim();
+  };
+  const x = memoryMap(a.headroom) && memoryMap(a.headroom.max_workers) ? a.headroom.max_workers : {};
+  const binds = Object.hasOwn(BH_LIMITS, x.binds) ? BH_LIMITS[x.binds] : null;
+  const last = (k) => { const v = vals(k); return v.length ? v[v.length - 1] : null; };
+  const w = last('workers'), m = last('max'), n = last('next');
+  return {
+    actual: line('workers'), max: line('max'), next: line('next'), top: Math.round(top), binds,
+    legend: [w !== null && ['wk-act', `Holding a slot ${w}`], m !== null && ['wk-max', `Maximum ${m}${binds ? `, held by ${binds}` : ''}`], n !== null && ['wk-next', `Next limit ${n}`]].filter(Boolean),
+    label: `Workers over the last hour: ${[w !== null ? `${w} holding a slot now` : 'workers not read', m !== null ? `a maximum of ${m}${binds ? ` held by ${binds}` : ''}` : 'the maximum not measured'].join(', ')}.`,
+  };
+}
 // what the strip says, or null with no answer: the lead, the four tiles, their panels and the foot
 function boxHealthView(a, failed) {
   if (!memoryMap(a) || !memoryMap(a.now)) return null;
@@ -3679,6 +3750,28 @@ function boxHealthEl() {
   words.append(el('span', 'dim', v.lead.words));
   if (v.lead.asOf) words.append(' ', el('span', 'bh-asof', v.lead.asOf));
   lead.append(words);
+  const mx = bhMax(BH.answer);
+  if (mx) {
+    const box = el('div', 'bh-max');
+    box.append(el('b', 'bh-big', mx.big), el('br'), el('span', 'dim', mx.words));
+    if (mx.suggest.length) {
+      const ul = el('ul', 'bh-tips');
+      ul.setAttribute('aria-label', 'To run more workers');
+      for (const t of mx.suggest) ul.append(el('li', '', t));
+      box.append(ul);
+    }
+    const wk = bhWorkersView(BH.answer);
+    if (wk) {
+      const fig = el('figure', 'bh-wk');
+      const svg = memorySvg('svg', { viewBox: `0 0 ${BH_W} ${BH_WK_H}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': wk.label });
+      for (const [k, cls] of [['next', 'wk-next'], ['max', 'wk-max'], ['actual', 'wk-act']]) if (wk[k]) svg.append(memorySvg('path', { d: wk[k], class: cls, 'vector-effect': 'non-scaling-stroke' }));
+      const cap = el('figcaption');
+      for (const [cls, t] of wk.legend) cap.append(el('span', cls, t));
+      fig.append(svg, cap);
+      box.append(fig);
+    }
+    lead.append(box);
+  }
   const whatIf = boxHealthWhatIfEl(BH.answer);
   if (whatIf) lead.append(whatIf);
   const tiles = el('div', 'bh-tiles');
@@ -3704,8 +3797,9 @@ function boxHealthPoolEl(answer) { return null; }
 /* box-memory end */
 function paintOverview() {
   if (!ovTab || selected !== OVERVIEW) return;
-  // the redraw closes an open ⋯ menu; the keyboard, if it was in the menu, goes back to its ⋯ below
-  const fromMenu = menuPop?.contains(document.activeElement) ? menuPop.dataset.root : null;
+  // an open ⋯ menu outlives the redraw (kit-1584): it is drawn again below, for its project as it is now and under
+  // its ⋯ where that is now; the keyboard, if it was in the menu, goes back to the same item, and is never moved if not
+  const was = menuPop ? { root: menuPop.dataset.root, item: menuPop.contains(document.activeElement) ? document.activeElement.textContent : null } : null;
   closeMenu();
   const all = [...items.values()];
   const newest = all.map((it) => relNums(it.x.kit)).filter(Boolean).sort(relCmp).pop() ?? null;
@@ -3737,7 +3831,13 @@ function paintOverview() {
   const mem = memoryEl();
   ovBody.replaceChildren(head, ...(mem ? [mem] : []), ...(all.length ? [grid] : []));
   if (at) [...ovEl.querySelectorAll('[data-k]')].find((e) => e.dataset.k === at && !e.disabled)?.focus({ preventScroll: true });
-  else if (fromMenu !== null) [...ovBody.querySelectorAll('.menu-btn')].find((b) => b.dataset.k === `${fromMenu}:menu`)?.focus({ preventScroll: true });
+  // the menu again, only while its project has its card here: a project gone from the list takes its menu with it
+  const again = was && items.has(was.root) ? [...ovBody.querySelectorAll('.menu-btn')].find((b) => b.dataset.k === `${was.root}:menu`) : null;
+  if (again) {
+    cardMenu(again, items.get(was.root), { focus: false });
+    const mis = [...menuPop.querySelectorAll('[role=menuitem]')];
+    if (was.item !== null) (mis.find((b) => b.textContent === was.item) ?? mis[0])?.focus({ preventScroll: true });
+  }
   // every card is new: the pins, the dock's "not on the Overview now" and an open card find their places again
   tlDraw();
 }

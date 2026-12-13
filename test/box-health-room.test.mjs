@@ -171,7 +171,7 @@ test('R4 no session: memory and CPU are absent (nothing to measure from), and so
   assert.deepEqual([head(got).memory, head(got).cpu], [undefined, undefined], 'nothing to measure from');
   assert.deepEqual([whatIf(got).memory_full_at, whatIf(got).cpu_full_at], [undefined, undefined]);
   // Claude doesn't limit it either (it lasts): no room, so nothing to compare ready to (spec-1 F1-3)
-  assert.deepEqual([head(got).claude_why, 'room' in head(got), 'starts' in head(got), 'binds' in head(got), got.sample], ['lasts', false, false, false, undefined], 'no room: no starts, no binds, no sample room');
+  assert.deepEqual([head(got).claude_why, 'room' in head(got), 'starts' in head(got), 'binds' in head(got), got.sample], ['lasts', false, false, false, { workers: 0 }], 'no room: no starts, no binds, no sample room (only the workers holding a slot)');
   const p = started();
   let none;
   for (let t = T0 - 6 * MIN; t <= T0; t += 15000) { p.clock.t = t; none = p.tick({ now: reading(), samples: samples(t, [[0, 2]]), pool: P, claude: claude(4) }); }
@@ -183,7 +183,7 @@ test('R5 room is the least; binds names it, or ready when every fleet is known a
   const s = [{ rss: GB, cpu: 1 }];
   let got = measured(s, { pool: pool([file([], 0, { ready: 20 })]) }).got;
   accepted(got);
-  assert.deepEqual([head(got).room, head(got).binds, head(got).starts, got.sample], [8, 'cpu', 8, { room: 8 }], 'CPU sets room; ready 20 is not under it');
+  assert.deepEqual([head(got).room, head(got).binds, head(got).starts, got.sample], [8, 'cpu', 8, { room: 8, workers: 0, max: 8, next: 31 }], 'CPU sets room; ready 20 is not under it');
   got = measured(s, { pool: pool([file([], 0, { ready: 3 })]) }).got;
   assert.deepEqual([head(got).room, head(got).binds, head(got).starts], [8, 'ready', 3], 'ready under room binds');
   got = measured(s, { pool: pool([file([], 0, { ready: 8 })]) }).got;

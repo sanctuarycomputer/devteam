@@ -60,7 +60,12 @@ test('IT-1: signed owner turns, thread ask --turn --paths and answer --from-turn
     assert.equal(r.status, 0, r.err);
     signedU = r.out.split('\n')[0];
     const line = rawLine(signedU);
-    assert.deepEqual(line.proof, p, 'the proof as the gateway made it, on the turn line');
+    // kit-1611: the signature as the gateway made it, its press kept with the words cut out, which the line's own
+    // text rebuilds to the bytes it signed
+    const { body: signedBody, ...signedFields } = p;
+    const { press, ...keptFields } = line.proof;
+    assert.deepEqual(keptFields, signedFields, 'the signature as the gateway made it, on the turn line');
+    assert.equal(JSON.stringify({ ...press, text: WORDS }), Buffer.from(signedBody, 'base64').toString('utf8'), "its press rebuilds the signed bytes from the line's words");
     // and log-check (validate) takes it
     const v = F.run(F.old, ['log-check']);
     assert.equal(v.status, 0, `${v.out}\n${v.err}`);
@@ -201,13 +206,15 @@ test('IT-1: signed owner turns, thread ask --turn --paths and answer --from-turn
     const T3 = fit.out.split('\n')[0];
     const u3 = rawLines().find((l) => l.type === 'turn' && l.thread === T3);
     assert.deepEqual([u3.routed_to, typeof u3.proof?.sig, typeof rawLine(T3).proof?.sig], ['session', 'string', 'string'], 'both lines signed');
-    // with a spot (spot 1) at its caps and words the page takes: refused naming the spot, nothing written
-    const W9 = 'c'.repeat(900);
+    // with a spot (spot 1) at its caps and words the page takes: refused naming the spot, nothing written (kit-1611:
+    // the words are kept once, so it takes 2,000 bytes of them, 3,000 as the line escapes them, beside the spot)
+    const W9 = `${'"'.repeat(1000)}${'c'.repeat(1000)}`;
     const spotNo = unchanged(() => newAt('Too long', W9, big));
     assert.notEqual(spotNo.status, 0);
     assert.match(spotNo.err, /too long to keep with the spot you pointed at and the gateway's signature.*Nothing was saved\./);
-    // with no spot: words that fit one line unsigned but not with the signature, refused the same way
-    const W19 = 'd'.repeat(1900);
+    // with no spot: words the page takes that don't fit one line with the signature, refused the same way (kit-1611:
+    // the words kept once, it takes them escaped near TURN_ENCODED_MAX, 1,800 quotation marks)
+    const W19 = `${'"'.repeat(1800)}${'d'.repeat(200)}`;
     const plainNo = unchanged(() => newAt('Too long too', W19));
     assert.notEqual(plainNo.status, 0);
     assert.match(plainNo.err, /too long to keep with the gateway's signature, which a turn to this thread's agent always carries.*Nothing was saved\./);
