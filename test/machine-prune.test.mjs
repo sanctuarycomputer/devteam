@@ -65,6 +65,8 @@ test('each class is found by its rule, the report changes nothing, and --apply a
     const rotated = path.join(old, 'docs/devteam/run/dashboard.log.1');
     write(rotated, 'old log\n');
     age(rotated, 2);
+    // review evidence ending in digits is no log
+    const evidence = ['evidence-v0.110.0', 'verdict.2', 'triage-a.part.01'].map((n) => { const p = path.join(old, 'docs/devteam/run', n); write(p, 'x'); age(p, 2); return p; });
     const liveLog = path.join(old, 'docs/devteam/run/dashboard.log');
     write(liveLog, 'live log\n');
     age(liveLog, 2);
@@ -109,6 +111,8 @@ test('each class is found by its rule, the report changes nothing, and --apply a
     assert.deepEqual(where('temp-ephemeral'), [oneRun]);
     assert.deepEqual(where('temp-stale'), [oldTemp]);
     assert.deepEqual(of(r, 'log-rotated').map((f) => [f.where, f.safe]).sort(), [[rotated, false], [hubLog, true]].sort(), 'a repo\'s log is only reported');
+    assert.ok(!r.findings.some((f) => evidence.includes(f.where)), 'files ending in digits are no rotated logs');
+    assert.equal(of(F.prune(['--quick']), 'transcript-unowned').length, 1, '--quick reads transcripts too');
     assert.deepEqual([...new Set(r.findings.filter((f) => f.safe).map((f) => f.class))].sort(), ['kit-test-leak', 'log-rotated', 'scratch-stale', 'temp-ephemeral']);
     assert.ok(r.totals.reclaimable_bytes > 4096 && r.totals.reclaimable_processes === 1, JSON.stringify(r.totals));
     // the report wrote nothing and touched nothing
@@ -186,6 +190,11 @@ test('roles: the operator reads the report; --apply never from a worker or plann
       assert.notEqual(r.status, 0);
       assert.match(r.err, new RegExp(`not from a ${role} session`));
     }
+    // a kit whose status doesn't answer in time: its worktrees are not read, not unrecorded
+    fs.mkdirSync(path.join(F.old, '.worktrees', 'ch-5-t'), { recursive: true });
+    const slow = F.prune(['--only', 'worktree-unread,worktree-unrecorded'], { DEVTEAM_PRUNE_STATUS_MS: '1' });
+    assert.deepEqual(slow.findings.map((f) => [f.class, f.what]), [['worktree-unread', '1 worktrees']]);
+    assert.match(slow.findings[0].why, /^not read: /);
     assert.match(F.run(['help'], {}, F.old).out, /machine prune \[--quick\] \[--apply\] \[--json\] \[--only <class>.*machine prune --restore \[<id>\]/);
   } finally { F.done(); }
 });

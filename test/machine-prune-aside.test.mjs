@@ -198,6 +198,15 @@ test('containment: nothing through a link, from inside a checkout, across a moun
     const l = F.prune(['--apply'], { DEVTEAM_PRUNE_SCAN_PIDS: undefined, DEVTEAM_PRUNE_LOOK_MS: '0', DEVTEAM_PRUNE_BEFORE_ITEM: `case "$1" in *${ids[2]}) cd "${base}"; bash -c 'exec -a claude ${claude} ${IDLE_SH.replace(/'/g, '"')} -- --resume ${ids[2]}' >/dev/null 2>&1 </dev/null & echo $! > "${pidAt}"; sleep 0.5 ;; esac` });
     F.spawned.push(Number(fs.readFileSync(pidAt, 'utf8')));
     for (const p of [byId, byTalk, resumes]) kept(p, 'a session that lives');
+    // a live supervisor's own session folder: a script it last ran a day ago, untouched for days, is no finding
+    const supDir = path.join(base, 'sup');
+    F.parented(supDir, claude);
+    const supSession = entry(path.join(F.scratch(supDir), sid(9)), 3);
+    write(path.join(supSession, 'scratchpad', 'run.sh'), 'echo'); age(supSession, 3);
+    pause(300);
+    const sup = all();
+    assert.ok(!sup.findings.some((f) => f.safe && (f.where === supSession || f.items?.some((i) => i.where === supSession) || f.where.startsWith(`${supSession}/`))), 'nothing of a live session');
+    kept(supSession, 'a live supervisor\'s session');
     assert.ok(fs.existsSync(path.join(old, 'notes.md')) && fs.existsSync(path.join(byId, 'scratchpad', 'one.txt')));
     assert.equal(l.findings.some((f) => f.safe && [byId, byTalk].includes(f.where)), false);
     assert.equal(at(l, resumes)[0][2], 'skipped: in use');
@@ -258,6 +267,10 @@ test('a listener in a gone folder is an orphan only once its parent is gone; a s
     pause(600);
     fs.rmSync(dir, { recursive: true });
     const r = F.prune(['--apply', '--only', 'port-orphan,port-stray'], { DEVTEAM_PRUNE_PORT_S: '0' });
+    // a worker's window names its ticket, components with hyphens and all
+    const src0 = fs.readFileSync(path.join(F.old, 'docs/devteam/scripts/devteam.mjs'), 'utf8');
+    const windows = new Function(`${/\nconst PRUNE_WINDOWS = .*\n/.exec(src0)[0]}; return PRUNE_WINDOWS;`)();
+    assert.deepEqual(['quickbooks-mcp-442-sync-fix', 'kit-1297', 'my-experiment', 'stacks-77'].map((w) => windows.test(w)), [true, true, false, true]);
     assert.deepEqual(of(r, 'port-orphan').map((f) => [f.pid, f.safe]), [[orphan, false]]);
     assert.ok(alive(live) && alive(orphan));
 
@@ -271,5 +284,47 @@ test('a listener in a gone folder is an orphan only once its parent is gone; a s
     assert.ok(alive(orphan));
     assert.equal(stop.pruneStop({ pid: orphan, start }), 'stopped (SIGTERM)');
     assert.ok(waitGone(orphan));
+  } finally { F.done(); }
+});
+
+test('set aside makes these SAFE too: clones that are clean and pushed, in scratch and run/scratchkit-*, and week-old entries of jest\'s and tsx\'s caches', procs, () => {
+  const F = pruneFixture('aside-clones');
+  const { old, tmp, g, org, claude, base } = F;
+  try {
+    const at = (r, p) => r.findings.filter((f) => f.where === p || f.items?.some((i) => i.where === p)).map((f) => [f.class, f.safe]);
+    const scratch = (n) => path.join(tmp, `claude-${process.getuid()}`, key(`/somewhere/c${n}`), sid(n), 'scratchpad', 'repo');
+    const clone = (dir, change) => { fs.mkdirSync(path.dirname(dir), { recursive: true }); g(['clone', '-q', org, dir], base); for (const [k, v] of [['user.email', 't@t'], ['user.name', 't']]) g(['config', k, v], dir); change?.(dir); age(path.dirname(dir), 4); return dir; };
+    const pushed = clone(scratch(1));
+    const run = clone(path.join(old, 'docs/devteam/run', 'scratchkit-5', 'clone'));
+    const not = {
+      untracked: clone(scratch(2), (d) => write(path.join(d, 'new.txt'), 'x')),
+      changed: clone(scratch(3), (d) => fs.appendFileSync(path.join(d, 'docs/devteam/project/settings.md'), 'x')),
+      committed: clone(scratch(4), (d) => { write(path.join(d, 'c.txt'), 'x'); g(['add', '-A'], d); g(['commit', '-qm', 'local'], d); }),
+      stash: clone(scratch(5), (d) => { write(path.join(d, 's.txt'), 'x'); g(['add', '-A'], d); g(['stash', '-q'], d); }),
+      worktree: clone(scratch(6), (d) => g(['worktree', 'add', '-q', '--detach', path.join(path.dirname(d), 'wt2')], d)),
+      nested: clone(scratch(7), (d) => g(['clone', '-q', org, path.join(d, 'vendor', 'inner')], d)),
+      runCommitted: clone(path.join(old, 'docs/devteam/run', 'scratchkit-6', 'clone'), (d) => { write(path.join(d, 'c.txt'), 'x'); g(['add', '-A'], d); g(['commit', '-qm', 'local'], d); }),
+    };
+    // one under a live session's folder, clean and pushed all the same
+    const liveDir = path.join(base, 'live'); F.parented(liveDir, claude);
+    not.live = clone(path.join(F.scratch(liveDir), sid(8), 'scratchpad', 'repo'));
+    // the tool caches: old entries go one by one, new ones and the caches stay
+    const jest = path.join(tmp, 'jest_rs'), tsx = path.join(tmp, `tsx-${process.getuid()}`);
+    const oldJ = path.join(jest, 'jest-transform-cache-abc'), oldT = path.join(tsx, '1234-deadbeef'), newJ = path.join(jest, 'haste-map-new');
+    write(path.join(oldJ, '00', 'f'), 'x'.repeat(3000)); write(oldT, 'x'); write(newJ, 'x'); age(oldJ, 8); age(oldT, 8);
+    pause(300);
+
+    const r = F.prune([]);
+    assert.deepEqual([at(r, pushed), at(r, run)].map((l) => l.filter(([c]) => c === 'checkout-pushed')), [[['checkout-pushed', true]], [['checkout-pushed', true]]], JSON.stringify(of(r, 'checkout-pushed')));
+    for (const [k, p] of Object.entries(not)) assert.ok(!at(r, p).some(([c, safe]) => c === 'checkout-pushed' && safe), `${k}: not SAFE`);
+    assert.deepEqual([at(r, oldJ), at(r, oldT), at(r, newJ)], [[['cache-tool-old', true]], [['cache-tool-old', true]], []]);
+
+    // git is asked again at the act: a commit made after the survey keeps it
+    const a = F.prune(['--apply', '--only', 'checkout-pushed,cache-tool-old'], { DEVTEAM_PRUNE_BEFORE_ACT: `case "$1" in *scratchkit*) cd "${run}" && echo y > late.txt && git add -A && git -c user.email=t@t -c user.name=t commit -qm late && find "$1" -exec touch -h -d '8 days ago' {} + ;; esac` });
+    assert.ok(!fs.existsSync(pushed) && !fs.existsSync(oldJ) && !fs.existsSync(oldT), 'set aside');
+    assert.ok(fs.existsSync(path.join(run, 'late.txt')), 'committed since: kept');
+    assert.match(a.findings.find((f) => f.where === run || f.items?.some((i) => i.where === run)).done, /^skipped: its checkout isn't clean and pushed: commits on no remote branch/);
+    for (const p of [...Object.values(not), newJ, jest, tsx]) assert.ok(fs.existsSync(p), `${p} kept`);
+    assert.ok(F.manifest().some((l) => l.op === 'take' && l.from === fs.realpathSync(path.dirname(pushed)) + '/repo'));
   } finally { F.done(); }
 });

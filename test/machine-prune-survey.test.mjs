@@ -152,7 +152,7 @@ test('the survey\'s files: scratch, temp, caches, toolchains, transcripts, logs,
     assert.match(of(r, 'box-pressure')[0].why, /waited for CPU 87%.*99% of periods/);
     assert.match(of(r, 'disk-pressure')[0].why, /20 GB free; 85% of inodes used; free space fell 20 GB/);
     // every REPORT class here is report only, every SAFE one says what it would do
-    for (const f of r.findings) assert.equal(f.safe, ['temp-ephemeral', 'browser-profile-stale', 'cache-gh-logs', 'cache-npx', 'devteam-litter', 'scratch-stale', 'log-rotated'].includes(f.class), `${f.class}: SAFE or REPORT`);
+    for (const f of r.findings) assert.equal(f.safe, ['checkout-pushed', 'cache-tool-old', 'temp-ephemeral', 'browser-profile-stale', 'cache-gh-logs', 'cache-npx', 'devteam-litter', 'scratch-stale', 'log-rotated'].includes(f.class), `${f.class}: SAFE or REPORT`);
 
     // --apply: the SAFE ones go (a group's items each), nothing a REPORT names
     const a = F.prune(['--apply'], knobs);
@@ -190,6 +190,11 @@ test('the survey\'s processes: spring, tail -f, zombies, long tests, listeners, 
     F.spawned.push(zombie);
     // a long test run
     const testRun = F.detached(path.join(base, 'tests'), 'bash', '-c', `exec -a "node --test test/slow.test.mjs" ${idle}`);
+    // a test a shell wraps: the test is named, not the shell
+    const wrapped = path.join(base, 'wrapped.sh');
+    fs.writeFileSync(wrapped, `#!/bin/bash\nexec -a 'node --test test/wrapped.test.mjs' ${idle}\n`, { mode: 0o755 });
+    const shell = F.detached(path.join(base, 'tests'), 'sh', '-c', `${wrapped} node --test wrapped; true`);
+    const inner = waitChild(shell); F.spawned.push(inner);
     // a listener whose folder is gone, one on localhost re-parented
     const listen = (host) => `require('net').createServer().listen(0, '${host}'); setInterval(() => {}, 1000)`;
     const portDir = path.join(base, 'nf6-repro', 'serve1');
@@ -240,7 +245,7 @@ esac`);
     assert.ok(!r.findings.some((f) => f.pid === tailFile && f.safe), 'a tail -f writing a file is not stopped');
     assert.deepEqual(pids('zombie-old'), [zombie]);
     assert.match(of(r, 'zombie-old')[0].why, new RegExp(`pid ${zParent}`));
-    assert.deepEqual(pids('test-long'), [testRun]);
+    assert.deepEqual(pids('test-long'), [testRun, inner].sort());
     assert.deepEqual(pids('port-orphan'), [portGone]);
     assert.deepEqual(pids('port-stray'), [portUsed, portLocal].sort(), 'a listener someone is connected to is only reported');
     assert.deepEqual(pids('db-cluster-stray'), [pg]);

@@ -70,6 +70,8 @@ test('a file class takes nothing that holds a git checkout, or anything written 
     const u = F.prune(['--apply', '--only', 'browser-profile-stale'], { DEVTEAM_PRUNE_WALK_MAX: '50' });
     assert.deepEqual(doneOf(u, big), [['browser-profile-stale', false, undefined]]);
     assert.match(u.findings.find((f) => f.where === big).why, /not judged: too big to read whole/);
+    assert.equal(u.totals.unmeasured, 1);
+    assert.match(F.run(['machine', 'prune', '--only', 'browser-profile-stale'], { DEVTEAM_PRUNE_WALK_MAX: '50' }, F.base).out, /sizes not measured for 1 more/);
     // a copy that kept its files' old times was still made today
     const b = F.prune(['--apply', '--only', 'browser-profile-stale'], { DEVTEAM_PRUNE_BIRTH: '1' });
     assert.deepEqual(doneOf(b, big), []);
@@ -240,10 +242,16 @@ test('agents, their tools and what their sessions left are only reported, each b
     const sub = (sess, silent) => { const f = path.join(proj, sess, 'subagents', 'agent-1.jsonl'); transcript(f, [{ user: 'go', at: '2026-12-12T10:00:00.000Z' }, line('a'), { user: '<task-notification>done</task-notification>', at: '2026-12-12T11:00:00.000Z' }, { user: 'This session is being continued from a previous conversation that ran out of context.', at: '2026-12-12T12:00:00.000Z' }, line('b')]); if (silent !== null) { transcript(`${path.join(proj, sess)}.jsonl`, [{ user: 'go' }]); age(`${path.join(proj, sess)}.jsonl`, silent); } return f; };
     const silent = sub('sess-silent', 1), orphaned = sub('sess-gone', null);
     sub('sess-busy', 0);
+    // one spending past the budget while its parent works: reported all the same
+    const spender = path.join(proj, 'sess-spend', 'subagents', 'agent-2.jsonl');
+    transcript(spender, [{ user: 'go' }, line('x'), { tool: true }, { id: 'y', usage: { input_tokens: 1000000, output_tokens: 1500000 } }]);
+    transcript(`${path.join(proj, 'sess-spend')}.jsonl`, [{ user: 'go' }]);
     const s = of(F.prune(['--quick']), 'subagent-unattended');
-    assert.deepEqual(s.map((f) => [f.where, f.safe]).sort(), [[silent, false], [orphaned, false]].sort());
+    assert.deepEqual(s.map((f) => [f.where, f.safe]).sort(), [[silent, false], [orphaned, false], [spender, false]].sort());
+    assert.match(s.find((f) => f.where === spender).why, /over the token budget \(2M new tokens since its parent last wrote to it\) while its parent works/);
     // a task's notification and a compaction's summary are not a parent's words
-    assert.deepEqual([s[0].tokens.last_contact_at, s[0].tokens.new_since_contact], ['2026-12-12T10:00:00.000Z', 20]);
+    const quiet = s.find((f) => f.where === silent);
+    assert.deepEqual([quiet.tokens.last_contact_at, quiet.tokens.new_since_contact], ['2026-12-12T10:00:00.000Z', 20]);
   } finally { F.done(); }
 });
 
