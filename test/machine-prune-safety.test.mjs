@@ -71,7 +71,7 @@ test('a file class takes nothing that holds a git checkout, or anything written 
     assert.deepEqual(doneOf(u, big), [['browser-profile-stale', false, undefined]]);
     assert.match(u.findings.find((f) => f.where === big).why, /not judged: too big to read whole/);
     assert.equal(u.totals.unmeasured, 1);
-    assert.match(F.run(['machine', 'prune', '--only', 'browser-profile-stale'], { DEVTEAM_PRUNE_WALK_MAX: '50' }, F.base).out, /sizes not measured for 1 more/);
+    assert.match(F.run(['machine', 'prune', '--only', 'browser-profile-stale'], { DEVTEAM_PRUNE_WALK_MAX: '50' }, F.base).out, /and 1 more that may go, not read whole: each line says why/);
     // a copy that kept its files' old times was still made today
     const b = F.prune(['--apply', '--only', 'browser-profile-stale'], { DEVTEAM_PRUNE_BIRTH: '1' });
     assert.deepEqual(doneOf(b, big), []);
