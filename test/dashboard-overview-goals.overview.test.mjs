@@ -54,7 +54,7 @@ test('overview: header, sections, numbers, autonomy, goals, needs you, commit hi
 
   // the sections, in order, each label monospace
   const labels = await p.ev(`[...${OV}.querySelectorAll('.sec > .lbl')].map((l) => ({ t: l.textContent, f: getComputedStyle(l).fontFamily }))`);
-  assert.deepEqual(labels.map((l) => l.t), ['Status', 'Numbers', 'Autonomy', 'Goals', 'Needs you', 'Commit history']);
+  assert.deepEqual(labels.map((l) => l.t), ['Status', 'Numbers', 'Autonomy', 'Goals', 'Needs you', 'Recent activity', 'Commit history']);
   for (const l of labels) assert.match(l.f, /monospace/, `${l.t} is monospace`);
   // no down banner: a sensor down is a flash under the page bar (kit-733)
   assert.equal(await p.ev("document.getElementById('down-banner')"), null, 'no down banner on Overview');

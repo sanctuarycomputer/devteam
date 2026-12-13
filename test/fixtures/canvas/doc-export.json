@@ -1,0 +1,565 @@
+{
+  "canvas": 1,
+  "rev": 12,
+  "tokens": {
+    "color": {
+      "brand": {
+        "$type": "color",
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.2,
+            0.4,
+            0.8
+          ],
+          "hex": "#3366cc"
+        }
+      },
+      "ink": {
+        "$type": "color",
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.066666666667,
+            0.066666666667,
+            0.2
+          ],
+          "hex": "#111133"
+        }
+      },
+      "surface": {
+        "$type": "color",
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            1,
+            1,
+            1
+          ],
+          "hex": "#ffffff"
+        }
+      },
+      "line": {
+        "$type": "color",
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0,
+            0,
+            0
+          ],
+          "alpha": 0.2
+        }
+      }
+    },
+    "space": {
+      "s": {
+        "$type": "dimension",
+        "$value": {
+          "value": 8,
+          "unit": "px"
+        }
+      },
+      "m": {
+        "$type": "dimension",
+        "$value": {
+          "value": 16,
+          "unit": "px"
+        }
+      }
+    },
+    "family": {
+      "display": {
+        "$type": "fontFamily",
+        "$value": "serif"
+      }
+    },
+    "weight": {
+      "bold": {
+        "$type": "fontWeight",
+        "$value": 700
+      }
+    },
+    "ratio": {
+      "tight": {
+        "$type": "number",
+        "$value": 1.25
+      }
+    },
+    "type": {
+      "heading": {
+        "$type": "typography",
+        "$value": {
+          "fontFamily": "serif",
+          "fontSize": {
+            "value": 24,
+            "unit": "px"
+          },
+          "fontWeight": 700,
+          "letterSpacing": {
+            "value": 0.5,
+            "unit": "px"
+          },
+          "lineHeight": 1.25
+        }
+      }
+    }
+  },
+  "pages": [
+    {
+      "id": "checkout",
+      "name": "Checkout",
+      "children": [
+        "summary",
+        "plans",
+        "board",
+        "button"
+      ]
+    }
+  ],
+  "nodes": {
+    "summary": {
+      "type": "frame",
+      "parent": "checkout",
+      "name": "Summary",
+      "x": 40,
+      "y": 40,
+      "size": {
+        "w": 360,
+        "h": "hug"
+      },
+      "fill": {
+        "$ref": "color.surface"
+      },
+      "stroke": "#d0d4dc",
+      "strokeWidth": 1,
+      "radius": {
+        "$ref": "space.s"
+      },
+      "clip": true,
+      "layout": {
+        "mode": "column",
+        "gap": {
+          "$ref": "space.m"
+        },
+        "padding": [
+          24,
+          {
+            "$ref": "space.m"
+          },
+          24,
+          {
+            "$ref": "space.m"
+          }
+        ],
+        "align": "stretch",
+        "justify": "start"
+      },
+      "children": [
+        "heading",
+        "rule",
+        "photo",
+        "line",
+        "actions"
+      ]
+    },
+    "heading": {
+      "type": "text",
+      "parent": "summary",
+      "name": "Heading",
+      "size": {
+        "w": "fill",
+        "h": "hug"
+      },
+      "text": "Order summary",
+      "font": {
+        "$ref": "type.heading"
+      },
+      "color": {
+        "$ref": "color.ink"
+      }
+    },
+    "rule": {
+      "type": "rect",
+      "parent": "summary",
+      "name": "Rule",
+      "size": {
+        "w": "fill",
+        "h": 2
+      },
+      "fill": {
+        "$ref": "color.line"
+      }
+    },
+    "photo": {
+      "type": "image",
+      "parent": "summary",
+      "name": "Photo",
+      "size": {
+        "w": "fill",
+        "h": 96
+      },
+      "src": "images/429be16d0a91e377.png",
+      "fit": "cover",
+      "radius": 8
+    },
+    "line": {
+      "type": "frame",
+      "parent": "summary",
+      "name": "Line",
+      "size": {
+        "w": "fill",
+        "h": "hug"
+      },
+      "layout": {
+        "mode": "row",
+        "gap": 8,
+        "align": "center",
+        "justify": "between"
+      },
+      "children": [
+        "dot",
+        "leaf",
+        "note"
+      ]
+    },
+    "dot": {
+      "type": "ellipse",
+      "parent": "line",
+      "name": "Dot",
+      "size": {
+        "w": 12,
+        "h": 12
+      },
+      "fill": {
+        "$ref": "color.brand"
+      },
+      "stroke": "#fff",
+      "strokeWidth": 1
+    },
+    "leaf": {
+      "type": "vector",
+      "parent": "line",
+      "name": "Leaf",
+      "size": {
+        "w": 16,
+        "h": 16
+      },
+      "path": "M2 14 L2 8 L8 2 L14 2 L14 8 L8 14 Z",
+      "fill": "#fde68a",
+      "stroke": {
+        "$ref": "color.brand"
+      },
+      "strokeWidth": 2
+    },
+    "note": {
+      "type": "text",
+      "parent": "line",
+      "name": "Note",
+      "opacity": 0.8,
+      "size": {
+        "w": "fill",
+        "h": "hug"
+      },
+      "text": "Two items, sent tomorrow",
+      "font": {
+        "family": {
+          "$ref": "family.display"
+        },
+        "size": {
+          "$ref": "space.m"
+        },
+        "weight": {
+          "$ref": "weight.bold"
+        },
+        "lineHeight": {
+          "$ref": "ratio.tight"
+        }
+      },
+      "color": "#555555",
+      "align": "right"
+    },
+    "actions": {
+      "type": "frame",
+      "parent": "summary",
+      "name": "Actions",
+      "size": {
+        "w": "fill",
+        "h": "hug"
+      },
+      "layout": {
+        "mode": "row",
+        "gap": {
+          "$ref": "space.s"
+        },
+        "align": "start",
+        "justify": "end"
+      },
+      "children": [
+        "later",
+        "pay"
+      ]
+    },
+    "later": {
+      "type": "instance",
+      "parent": "actions",
+      "name": "Later",
+      "component": "button"
+    },
+    "pay": {
+      "type": "instance",
+      "parent": "actions",
+      "name": "Pay",
+      "component": "button",
+      "variant": "primary",
+      "props": {
+        "label": "Pay now",
+        "marked": true
+      },
+      "overrides": {
+        "button-face": {
+          "layout.gap": 12
+        },
+        "button-label": {
+          "color": "#fef3c7"
+        }
+      }
+    },
+    "plans": {
+      "type": "frame",
+      "parent": "checkout",
+      "name": "Plans",
+      "x": 440,
+      "y": 40,
+      "size": {
+        "w": 400,
+        "h": "hug"
+      },
+      "fill": "#f3f4f6",
+      "layout": {
+        "mode": "grid",
+        "gap": {
+          "$ref": "space.s"
+        },
+        "padding": [
+          8,
+          8,
+          8,
+          8
+        ],
+        "columns": [
+          120,
+          "1fr",
+          "2fr"
+        ],
+        "rows": [
+          48,
+          "auto"
+        ]
+      },
+      "children": [
+        "plan-a",
+        "plan-b",
+        "plan-c",
+        "plan-d",
+        "plan-e"
+      ]
+    },
+    "plan-a": {
+      "type": "rect",
+      "parent": "plans",
+      "name": "Plan A",
+      "size": {
+        "w": "fill",
+        "h": "fill"
+      },
+      "fill": "#bfdbfe"
+    },
+    "plan-b": {
+      "type": "rect",
+      "parent": "plans",
+      "name": "Plan B",
+      "size": {
+        "w": "fill",
+        "h": "fill"
+      },
+      "fill": "#bbf7d0",
+      "radius": {
+        "$ref": "space.s"
+      }
+    },
+    "plan-c": {
+      "type": "text",
+      "parent": "plans",
+      "name": "Plan C",
+      "size": {
+        "w": "fill",
+        "h": "fill"
+      },
+      "text": "Yearly",
+      "font": {
+        "family": "mono",
+        "size": 14,
+        "weight": 400,
+        "lineHeight": 1.5
+      },
+      "color": {
+        "$ref": "color.ink"
+      },
+      "align": "center"
+    },
+    "plan-d": {
+      "type": "ellipse",
+      "parent": "plans",
+      "name": "Plan D",
+      "size": {
+        "w": 32,
+        "h": 32
+      },
+      "fill": "#fecaca"
+    },
+    "plan-e": {
+      "type": "rect",
+      "parent": "plans",
+      "name": "Plan E",
+      "size": {
+        "w": "fill",
+        "h": "fill"
+      },
+      "stroke": {
+        "$ref": "color.ink"
+      },
+      "strokeWidth": 3
+    },
+    "board": {
+      "type": "frame",
+      "parent": "checkout",
+      "name": "Board",
+      "x": 440,
+      "y": 200,
+      "size": {
+        "w": 240,
+        "h": 140
+      },
+      "fill": "#fff7ed",
+      "layout": {
+        "mode": "none"
+      },
+      "children": [
+        "badge"
+      ]
+    },
+    "badge": {
+      "type": "rect",
+      "parent": "board",
+      "name": "Badge",
+      "x": 180,
+      "y": -12,
+      "size": {
+        "w": 72,
+        "h": 24
+      },
+      "radius": 12,
+      "fill": {
+        "$ref": "color.brand"
+      }
+    },
+    "button": {
+      "type": "component",
+      "parent": "checkout",
+      "name": "Button",
+      "x": 440,
+      "y": 380,
+      "stroke": {
+        "$ref": "color.ink"
+      },
+      "strokeWidth": 1,
+      "radius": 6,
+      "clip": true,
+      "layout": {
+        "mode": "row"
+      },
+      "children": [
+        "button-face"
+      ],
+      "props": {
+        "label": {
+          "type": "text",
+          "default": "Later",
+          "target": {
+            "id": "button-label",
+            "prop": "text"
+          }
+        },
+        "marked": {
+          "type": "bool",
+          "default": false,
+          "target": {
+            "id": "button-mark",
+            "prop": "visible"
+          }
+        }
+      },
+      "variants": {
+        "primary": {
+          "button-face": {
+            "fill": {
+              "$ref": "color.brand"
+            }
+          },
+          "button-label": {
+            "color": "#ffffff"
+          }
+        }
+      }
+    },
+    "button-face": {
+      "type": "frame",
+      "parent": "button",
+      "name": "Face",
+      "fill": {
+        "$ref": "color.surface"
+      },
+      "layout": {
+        "mode": "row",
+        "gap": 8,
+        "padding": [
+          8,
+          16,
+          8,
+          16
+        ],
+        "align": "center"
+      },
+      "children": [
+        "button-mark",
+        "button-label"
+      ]
+    },
+    "button-mark": {
+      "type": "ellipse",
+      "parent": "button-face",
+      "name": "Mark",
+      "size": {
+        "w": 10,
+        "h": 10
+      },
+      "fill": "#f59e0b"
+    },
+    "button-label": {
+      "type": "text",
+      "parent": "button-face",
+      "name": "Label",
+      "text": "Button",
+      "font": {
+        "family": "sans",
+        "size": 14,
+        "weight": 700,
+        "lineHeight": 1.5
+      },
+      "color": {
+        "$ref": "color.ink"
+      }
+    }
+  }
+}
