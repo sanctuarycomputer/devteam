@@ -6869,7 +6869,7 @@ bindFleetSwitch(document.querySelector('.app'), {
 async function loadFleet(fetchToo = false) {
   if (FLEET.busy) { if (fetchToo) FLEET.wantFetch = true; return; }
   FLEET.busy = true;
-  drawSettings(); // Check now disabled while the read is out
+  afterPress(drawSettings); // Check now disabled while the read is out
   FLEET.plain = false;
   try {
     let r = await (fetchToo ? fetch('/api/fleet-check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }) : fetch('/api/fleet'));
@@ -6886,23 +6886,27 @@ async function loadFleet(fetchToo = false) {
       else FLEET.error = error;
     }
   } catch (e) { FLEET.error = String(e?.message ?? e); }
-  const showing = (key, text) => flashState().list().some((x) => x.key === key && x.text === text);
-  if (FLEET.error) {
-    const text = `Couldn't check: ${FLEET.error}`;
-    if (fetchToo) unflash('fleet-check');
-    if (!showing('fleet-check', text)) flash({ key: 'fleet-check', tone: 'error', clears: 'fix', text, action: { label: 'Check now', run: () => loadFleet(true) } });
-  } else unflash('fleet-check');
-  const PLAIN = 'What shows is a plain read, not checked against origin.';
-  if (FLEET.plain) { if (!showing('fleet-plain', PLAIN)) flash({ key: 'fleet-plain', tone: 'warning', text: PLAIN }); }
-  else unflash('fleet-plain');
-  const wasReady = !!FLEET.prevReady;
-  FLEET.busy = false;
-  FLEET.prevReady = !!FLEET.data?.ready;
-  drawFleet();
-  drawSettings();
-  // the goal cards say parking or parked by the fleet's readiness: redraw them when it changes
-  if (DATA && wasReady !== FLEET.prevReady && typeof render === 'function') drawOrHold(HELD ?? RAW);
-  if (FLEET.wantFetch) { FLEET.wantFetch = false; loadFleet(true); }
+  // what the read says, and the draws, from FLEET as it is by then
+  const end = () => {
+    const showing = (key, text) => flashState().list().some((x) => x.key === key && x.text === text);
+    if (FLEET.error) {
+      const text = `Couldn't check: ${FLEET.error}`;
+      if (fetchToo) unflash('fleet-check');
+      if (!showing('fleet-check', text)) flash({ key: 'fleet-check', tone: 'error', clears: 'fix', text, action: { label: 'Check now', run: () => loadFleet(true) } });
+    } else unflash('fleet-check');
+    const PLAIN = 'What shows is a plain read, not checked against origin.';
+    if (FLEET.plain) { if (!showing('fleet-plain', PLAIN)) flash({ key: 'fleet-plain', tone: 'warning', text: PLAIN }); }
+    else unflash('fleet-plain');
+    const wasReady = !!FLEET.prevReady;
+    FLEET.busy = false;
+    FLEET.prevReady = !!FLEET.data?.ready;
+    drawFleet();
+    drawSettings();
+    // the goal cards say parking or parked by the fleet's readiness: redraw them when it changes
+    if (DATA && wasReady !== FLEET.prevReady && typeof render === 'function') drawOrHold(HELD ?? RAW);
+    if (FLEET.wantFetch) { FLEET.wantFetch = false; loadFleet(true); }
+  };
+  await new Promise((done, fail) => afterPress(() => { try { end(); done(); } catch (e) { fail(e); } }));
 }
 
 // ---- the Settings page (kit-87 spec §8): Ready to move? at all times, then every setting
@@ -7937,10 +7941,14 @@ async function fetchPeek(kind, id, q = {}) {
     else if (r.status === 404) { PEEKS.set(k, { error: j.error || 'not found', missing: true }); PEEK_FAIL.delete(k); }
     else if (!PEEKS.has(k)) PEEK_FAIL.set(k, { error: j.error || `HTTP ${r.status}`, at: Date.now() });
   } catch (e) { if (!PEEKS.has(k)) PEEK_FAIL.set(k, { error: String(e?.message ?? e), at: Date.now() }); } finally { PEEK_FLIGHT.delete(k); }
-  // a drawer may draw another object's peek too (a thread its ticket's): redraw whatever is open
-  redraw();
-  // a record an owner-action card names: its rows, in place (never the whole Inbox, so typing holds)
-  if (kind === 'lesson' && OA_PEEKS.has(id)) oaPaint();
+  const oa = () => kind === 'lesson' && OA_PEEKS.has(id);
+  if (!DRAWER.kind && !oa()) return; // nothing open that shows it
+  afterPress(() => {
+    // a drawer may draw another object's peek too (a thread its ticket's): redraw whatever is open
+    redraw();
+    // a record an owner-action card names: its rows, in place (never the whole Inbox, so typing holds)
+    if (oa()) oaPaint();
+  });
 }
 /* peeks end */
 // On each data refresh: the open object's peek again (not one that wasn't found), then a redraw.
@@ -17853,6 +17861,36 @@ function holding() {
   const ae = document.activeElement;
   return COMPOSING || SENDING > 0 || (typingIn(ae) && !layerField(ae)) || Date.now() - PRESSED < PRESS_HOLD
     || (!!ae?.matches?.('select, input[type=file]') && Date.now() - PICKING < PICK_HOLD);
+}
+// A draw that isn't a data read's (the fleet check's, a peek's): run now, or once the press that is down is over,
+// so its click lands on what was pressed. Over is after the click: a mouse's is made with its pointerup, a touch's
+// comes later, on its own; one asked for from a click handler is over once the page's release timer has run; a
+// release that never comes, or a touch that makes no click, is over at PRESS_HOLD.
+// The draws waiting run in the order they came, each once; each reads the state itself, as it is by then.
+function afterPress(draw) {
+  const waiting = (afterPress.waiting ??= []);
+  const left = () => PRESS_HOLD - (Date.now() - PRESSED);
+  if (!waiting.length && left() <= 0) return void draw();
+  if (waiting.push(draw) > 1) return;
+  const arm = () => {
+    const off = new AbortController();
+    const on = (type, f) => window.addEventListener(type, f, { capture: true, signal: off.signal });
+    const over = () => {
+      if (off.signal.aborted) return;
+      off.abort();
+      clearTimeout(timer);
+      if (left() > 0) return arm(); // the next press is down already
+      for (const f of waiting.splice(0)) try { f(); } catch (e) { console.error(e); }
+    };
+    const soon = () => setTimeout(over, 0); // after the click's own handlers, and the release timer below
+    const timer = setTimeout(over, left());
+    // a press let go whose click is under way (asked from its click handler): the page's release timer, set at its
+    // pointerup, runs before this one and ends it, so it draws now, not when PRESS_HOLD runs out
+    setTimeout(() => { if (!PRESSED) over(); }, 0);
+    on('pointerup', (e) => { if (e.pointerType === 'mouse') soon(); else on('click', soon); });
+    on('pointercancel', soon);
+  };
+  arm();
 }
 async function sending(f) { SENDING++; try { return await f(); } finally { SENDING--; } }
 const drawHeld = () => { if (HELD && !holding()) drawOrHold(HELD); };
