@@ -34897,7 +34897,7 @@ const FAILURE_PAGE_OTHER = 'a failure the page gave no known reason for';
 // its JSON type and size; and the field the check refused, found by trying the action again with that field
 // left out or set to a plain value of the kit's own (FAILURE_SAMPLES): the first that makes it pass
 const FAILURE_KEYS = new Set(['id', 'ids', 'text', 'title', 'subject', 'frame', 'files', 'client', 'shown', 'answering', 'spot', 'outcome', 'at', 'answer', 'choice', 'decline', 'notes', 'reason', 'note', 'kind', 'mode', 'op', 'autonomy', 'scope', 'slug', 'name', 'value', 'key', 'result', 'sha256', 'state', 'saved_at', 'grant', 'from_sources', 'values', 'digest', 'option', 'escape', 'link', 'message', 'status', 'cause', 'question', 'goal', 'thread']);
-const FAILURE_SAMPLES = { id: ['t-20260101-000000000-owner', 'q-20260101-000000000-supervisor', 'g-20260101-000000000', 'ot-20260101-000000000-abcdef'], text: ['x'], title: ['x'], answer: ['x'], notes: ['x'], reason: ['x'], note: ['x'], outcome: ['x'], files: [[]], client: [`c-${'0'.repeat(32)}`], choice: [null] };
+const FAILURE_SAMPLES = { id: ['t-20260101-000000000-owner', 'q-20260101-000000000-supervisor', 'g-20260101-000000000', 'ot-20260101-000000000-abcdef'], text: ['x'], title: ['x'], answer: ['x'], notes: ['x'], reason: ['x'], note: ['x'], outcome: ['x'], files: [[]], client: [`c-${'0'.repeat(32)}`], choice: ['x', null] };
 function failureShape(b) {
   if (!isObj(b)) return { body: Array.isArray(b) ? 'array' : b === null ? 'null' : typeof b };
   const o = {};

@@ -488,6 +488,18 @@ test("over HTTP: no 12 characters of the owner's words reach the file, whatever 
   assert.equal(lines(file).length, 5);
 });
 
+test('a line waits until the answer has gone: nothing of it is made in the request', async () => {
+  let later = null;
+  const made = [];
+  const K = vm.runInNewContext(`${declared(['appendActionFailure'])}\n({ appendActionFailure });`, { setImmediate: (f) => { later = f; }, failureVocabLoad: async () => {}, appendActionFailureNow: (...a) => made.push(a) });
+  K.appendActionFailure('f', { status: 400 }, 'raw');
+  await new Promise((r) => { setTimeout(r, 20); });
+  assert.deepEqual([made.length, typeof later], [0, 'function'], 'not before setImmediate runs it');
+  later();
+  await new Promise((r) => { setTimeout(r, 20); });
+  assert.deepEqual(made, [['f', { status: 400 }, 'raw']]);
+});
+
 test('a refused 4 MB answer holds up no other request: its line is written after the answer, and too big to check, says nothing of it', { timeout: 300000 }, async (t) => {
   const { start, file } = await dash(t, 'failure-big');
   const post = await start();
@@ -496,16 +508,19 @@ test('a refused 4 MB answer holds up no other request: its line is written after
   for (let i = 0; i < 15; i++) base.push(await quick());
   base.sort((x, y) => x - y);
   const big = JSON.stringify({ id: 'q-20261110-101500123-supervisor', result: { note: 'a private word '.repeat(260000) }, sha256: '0'.repeat(64) });
-  let done = false;
-  const sent = post('review-answer', big).then(async (r) => { await r.arrayBuffer(); return r.status; }).finally(() => { setTimeout(() => { done = true; }, 300); });
-  const during = [];
-  while (!done) during.push(await quick());
-  assert.equal(await sent, 400);
-  const worst = Math.max(...during);
-  // (the request's own reading, parsing and hashing of 4 MB is in this, and a loaded machine stretches it, so the
-  // bound is wide; the line itself is held to under 100 ms of processor time in the scrub's test, and before, the
-  // line alone held the dashboard for about 7 s)
-  assert.ok(worst - base[7] < 1000, `the worst wait beside it, ${Math.round(worst)} ms, against ${Math.round(base[7])} ms alone`);
+  // The request's own reading, parsing and hashing of 4 MB is in this wait, and so is whatever else the machine
+  // runs: the quietest of up to five tries says what the dashboard itself needs. The line alone once took 7 s,
+  // on every try; it is held to 100 ms of processor time in the scrub's test.
+  let least = Infinity;
+  for (let i = 0; i < 5 && least >= 500; i++) {
+    let done = false;
+    const sent = post('review-answer', big).then(async (r) => { await r.arrayBuffer(); return r.status; }).finally(() => { setTimeout(() => { done = true; }, 300); });
+    const during = [];
+    while (!done) during.push(await quick());
+    assert.equal(await sent, 400);
+    least = Math.min(least, Math.max(...during) - base[7]);
+  }
+  assert.ok(least < 500, `the longest wait beside it, ${Math.round(least)} ms over ${Math.round(base[7])} ms alone, at the quietest try`);
   const l = lines(file).at(-1);
   assert.deepEqual([l.action, l.status, l.error, l.withheld, l.question], ['review-answer', 400, "[withheld: matched the owner's words]", 'too-big', 'q-20261110-101500123-supervisor']);
   assert.doesNotMatch((settle(file), fs.readFileSync(file, 'utf8')), /private word/);
