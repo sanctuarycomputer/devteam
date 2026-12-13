@@ -8388,7 +8388,9 @@ function waitsOf(t, ctx) {
   const BUILT = ['contract', 'build', 'verify', 'final-review', 'merging'];
   const iso = (x) => (x == null || x === '' ? null : isoOf(typeof x === 'number' ? x : Date.parse(x)));
   const later = (...xs) => xs.filter(Boolean).map(iso).sort().at(-1) ?? null;
-  const ticketLines = (id) => readLog().lines.filter((l) => l.type === 'ticket' && l.id === id).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  // each ticket's lines in time order, indexed once per read (ctx), not filtered per edge
+  ctx.ticketLines ??= (() => { const m = new Map(); for (const l of readLog().lines) if (l.type === 'ticket') (m.get(l.id) ?? m.set(l.id, []).get(l.id)).push(l); for (const v of m.values()) v.sort((a, b) => String(a.at).localeCompare(String(b.at))); return m; })();
+  const ticketLines = (id) => ctx.ticketLines.get(id) ?? [];
   // the line that added the edge from -> to: the first naming it since the last that didn't
   const edgeAt = (from, to) => {
     let at = null;
