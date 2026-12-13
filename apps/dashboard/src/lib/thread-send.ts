@@ -1,7 +1,7 @@
 // kit-1005: tlSend, a thread's send (index.html's thread lines), alone in its lib module: kit-1003's ported cases
 // slice `function tlSend(` from the one lib-dist/lib/ module that holds it (ruling m-20261128-085239616-supervisor).
 // It imports nothing: each name it reads from another module is a binding views/thread/wire.ts sets once
-// (wireThreadSend).
+// (wireThreadSend), but flash@1's unflash, which it reaches through the window (kit-1483, below).
 // kit-1128: kit-715's adopt (36c3fc12, index.html:11658-11660): a draft in a question's view becomes its thread in the
 // URL beside the view's i; qvRef (threads-panel's views/threads-panel/question.ts) is a binding wireThreadSend sets.
 // planner-asks-1 (PR #830, round 21): this port predates the answering chip, the Send id (--client) and --shown, so an
@@ -13,6 +13,9 @@
 type Loose = any;
 
 // the bindings wireThreadSend sets: each starts as nothing, so a call before the wiring fails as a stub's does
+// flash@1's unflash, looked up on window at each call as index.html's one script calls its global (kit-1103's rule;
+// a lib module imports no view code, kit-1005): a refused new thread's flash goes once its words go through (kit-732)
+const unflash = (...a: Loose[]) => (window as Loose).unflash(...a);
 let filesWords: Loose = undefined, lsDel: Loose = undefined, moveAttach: Loose = undefined, press: Loose = undefined, putAttach: Loose = undefined, sendable: Loose = undefined, tBytes: Loose = undefined, tHad: Loose = undefined, tLine: Loose = undefined, tPendId: Loose = undefined, tPendingTurn: Loose = undefined, takeAttach: Loose = undefined, threadState: Loose = {}, threadsCoreState: Loose = {}, threadsPanelState: Loose = {}, tlBytes: Loose = undefined, tlDraftKey: Loose = undefined, tlDraftSet: Loose = undefined, tlDraw: Loose = undefined, tlEl: Loose = undefined, tlRefresh: Loose = undefined, tlRelay: Loose = undefined, tsFrame: Loose = undefined, viewerState: Loose = {}, qvRef: Loose = undefined;
 const WIRED = new Set(['filesWords', 'lsDel', 'moveAttach', 'press', 'putAttach', 'sendable', 'tBytes', 'tHad', 'tLine', 'tPendId', 'tPendingTurn', 'takeAttach', 'threadState', 'threadsCoreState', 'threadsPanelState', 'tlBytes', 'tlDraftKey', 'tlDraftSet', 'tlDraw', 'tlEl', 'tlRefresh', 'tlRelay', 'tsFrame', 'viewerState', 'qvRef']);
 // each own key of w that names a binding sets it (even to undefined); any other key throws
@@ -126,6 +129,8 @@ export function tlSend() {
     onOk: (out: Loose) => {
       p.confirmed = true;
       taken = null;
+      // a new thread's earlier refused try was keyed by its own pending id: its words went through now
+      if (!t) unflash('press:tl:pending-*');
       if (!p.real) p.real = String(out.out || '').split('\n')[0].trim();
       // files dropped while the thread was being started go on with it, under its id (the box's key too)
       if (p.real && p.real !== p.thread) moveAttach(`tl:${p.thread}`, `tl:${p.real}`);
@@ -143,5 +148,9 @@ export function tlSend() {
       tlRefresh();
     },
     errId: 'tl',
+    // Open: the words, put back in the composer
+    open: () => { const c = tlEl('tl-c-text'); if (c) { c.scrollIntoView({ block: 'center' }); c.focus({ preventScroll: true }); } },
+    // its card says "Sent." itself
+    saved: false,
   });
 }

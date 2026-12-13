@@ -4,9 +4,9 @@
 // stubbed in the page with each note's fields laid over it. The rounds are kit-938's fake's r01 (three notes handed in one
 // round, pins 1-3, then two new ones in the open round, pins 1-2), laid over pricing's notes; the published tree's
 // hand-over is the real server's. Skipped where Chrome can't be driven, as the kit's other Chrome tests are.
-import fs from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { canDrive } from './lib/chrome.mjs';
 import { J, VIEWER_UP } from './fixtures/artifact-viewer/harness.mjs';
 import { notes, HTML, AT, ROW, withFrame } from './fixtures/artifact-notes-viewer/kit.mjs';
@@ -18,6 +18,9 @@ const inOpen = (pin, row) => ({ ...row, round: 'open', pin });
 const KEY_M = `m:${M}`, KEY_OPEN = 'open:pricing:plan-pricing';
 
 // the page's source, by region: the round card's handler is note-rounds', the layer's shared listener has none of it
+// A box's words as typing puts them: the value, then the input event typing fires, so a compound box grows to its text
+// at once (cbGrow) and not on the frame after some later redraw, which can move its Send under a press (kit-1602)
+const fill = (sel, words) => `(() => { const b = document.querySelector(${J(sel)}); b.value = ${words}; b.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`;
 // (kit-1469, the apps tree: the app's sources. note-rounds is its region in viewer/notes/index.ts; the layer is every
 // file of the views that hold index.html's threads-layer functions, thread/ and threads-panel/)
 const VIEWS = new URL('../apps/dashboard/src/views/', import.meta.url);
@@ -117,7 +120,7 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     assert.deepEqual(await V.p.ev(`window.__posts.filter((x) => x.action.startsWith('thread-accept')).map((x) => x.body)`), [{ id: N.annual, at: AT }], "Resolve on item 3 accepts item 3's mark");
     // a reply on item 2 posts to item 2's thread
     await V.p.click(`${card} textarea[data-nr-text="${N.plans}"]`);
-    await V.p.ev(`(document.querySelector('${card} textarea[data-nr-text="${N.plans}"]').value = 'Not yet: the heading', true)`);
+    await V.p.ev(fill(`${card} textarea[data-nr-text="${N.plans}"]`, J('Not yet: the heading')));
     await V.p.click(`${card} [data-nr-send="${N.plans}"]`);
     await V.soon(`window.__posts.some((x) => x.action === 'thread-say')`, 'the reply posted');
     assert.deepEqual(await V.p.ev(`window.__posts.filter((x) => x.action === 'thread-say').map((x) => [x.body.id, x.body.text])`), [[N.plans, 'Not yet: the heading']], "a reply on item 2 posts to item 2's thread, once");
@@ -129,7 +132,7 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     await V.soon(`TL.open === ${J(N.trial)} && !document.getElementById('tl-card').hidden && document.getElementById('nr-card').hidden`, "Show opens item 1's own card in the round card's place");
     // the one-thread card: its Send still posts to its own thread
     await cardOf(V, N.monthly);
-    await V.p.ev(`(document.getElementById('tl-c-text').value = 'Bigger, please', true)`);
+    await V.p.ev(fill('#tl-c-text', J('Bigger, please')));
     await V.p.click('#tl-card [data-tl-send]');
     await V.soon(`window.__posts.filter((x) => x.action === 'thread-say').length === 2`, 'the one-thread card posted');
     assert.deepEqual(await V.p.ev(`window.__posts.filter((x) => x.action === 'thread-say').map((x) => x.body.id)`), [N.plans, N.monthly], "the one-thread card's Send posts to its own thread");
@@ -198,12 +201,12 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     // its round is open: no row under Resolved, and none counted (while plans is resolved, before its reopen below)
     assert.equal(await V.p.ev(`feedRows('resolved').filter((r) => r.key === 'thread:${N.plans}').length`), 0, 'a partly resolved round has no Resolved row, drawn or counted');
     assert.equal(await V.p.ev(`(() => { const b = document.querySelector('${item} [data-nr-send]'); return avStep.held(b) === b; })()`), true, "its Send is held by kit-145's press guard, as the one-thread card's resolved Send");
-    await V.p.ev(`(document.querySelector('${item} textarea').value = 'Still too small', true)`);
+    await V.p.ev(fill(`${item} textarea`, J('Still too small')));
     await V.p.ev(`(() => { const c = document.querySelector('${card}'), r = c.querySelector('${item} [data-nr-send]').getBoundingClientRect(), cr = c.getBoundingClientRect(); if (r.bottom > cr.bottom) c.scrollTop += r.bottom - cr.bottom + 8; return true; })()`);
     await V.p.click(`${item} [data-nr-send]`);
     await V.soon(`window.__posts.some((x) => x.action === 'thread-reopen' || x.action === 'thread-say')`, 'the reply posted');
     assert.deepEqual(await V.p.ev(`window.__posts.filter((x) => x.action === 'thread-reopen' || x.action === 'thread-say').map((x) => [x.action, x.body.id, x.body.text])`), [['thread-reopen', N.plans, 'Still too small']], 'Send on the resolved note reopens it with the words, as the one-thread card\'s (tlSend)');
-    // kit-1469: kit-1468's Send-id assert left out in the apps tree (d-20261211-103311062): the app has no tClientId; kit-1483 ports it
+    assert.match(String(await V.p.ev(`window.__posts.find((x) => x.action === 'thread-reopen').body.client`)), /^c-[0-9a-f]{32}$/, "the reopen carries the page's Send id, as tlSend's");
     // the server's next read has it open: the item reopens, its words on it
     await V.rows(R01());
     assert.ok(await V.settle(`(() => { const li = document.querySelector('${item}'); return !!li && li.querySelector('.nr-st').textContent !== 'Resolved' && li.textContent.includes('Still too small'); })()`, 4000), `the item reopens with the words: ${J(await V.p.ev(`document.querySelector('${item}')?.textContent ?? null`))}`);
@@ -263,8 +266,7 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     assert.ok(fit.left >= 0 && fit.right <= fit.w && fit.sw <= fit.cw && fit.page <= fit.w, `the card inside the window, nothing scrolls sideways: ${J(fit)}`);
   });
 
-  // kit-1469: skipped in the apps tree (d-20261211-103311062): kit-1468's Send id and press's refusal flash are unported; kit-1483 ports them
-  await t.test('V11: the card\'s Send carries the one-thread card\'s Send id: a reply the server took before the network failed, sent again, adds no second turn', { skip: 'the app has no Send id (tClientId) and its press has no refusal flash or saved option (kit-732, kit-1468, unported); kit-1483 ports them' }, async () => {
+  await sub('V11: the card\'s Send carries the one-thread card\'s Send id: a reply the server took before the network failed, sent again, adds no second turn', async () => {
     const V = await tabOf(R01(), '#library?th=threads');
     // every toast the page shows, in order
     await V.p.ev(`(window.__toasts = [], toastState().on(() => { const c = toastState().current(); if (c) window.__toasts.push(c.text); }), true)`);
@@ -279,7 +281,7 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     // a loaded machine can show its first frame after pressAt finds Send at rest, and the press lands above it
     // (d-20261211-084405254): each press after a refusal waits for the bar to finish (the shift itself: kit-1479)
     const barIn = () => V.soon(`!document.getAnimations().some((a) => a.animationName === 'fl-in')`, 'setup: the error bar in place');
-    await V.p.ev(`(document.querySelector('${box}').value = ${J(words)}, true)`);
+    await V.p.ev(fill(box, J(words)));
     await V.p.click(`${card} [data-nr-send="${N.plans}"]`);
     await V.soon(`${says}.length === 1 && SAVING === 0 && document.querySelector('${box}')?.value === ${J(words)}`, 'setup: the first Send failed, its words back in the box');
     const why = 'Not saved: could not send: Failed to fetch';
@@ -303,14 +305,14 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     assert.deepEqual(await V.p.ev(once), [1, 0], 'the card shows the words once, and nothing pending for the note');
     // the kept id is spent by the Send again: the same words sent once more are a Send of their own, a second turn
     await V.soon(`document.querySelector('${box}')?.value === ''`, 'setup: the box emptied');
-    await V.p.ev(`(document.querySelector('${box}').value = ${J(words)}, true)`);
+    await V.p.ev(fill(box, J(words)));
     await V.p.click(`${card} [data-nr-send="${N.plans}"]`);
     await V.soon(`${says}.length === 3 && SAVING === 0`, 'setup: the same words answered');
     const again = await V.p.ev(`${says}[2].body.client`);
     assert.deepEqual([mine(), /^c-[0-9a-f]{32}$/.test(again) && again !== ids[0]], [2, true], `the same words sent once more are a second turn, under a new id: ${J(again)}`);
     // other words on the same note are a Send of their own
     await V.soon(`document.querySelector('${box}')?.value === ''`, 'setup: the box emptied');
-    await V.p.ev(`(document.querySelector('${box}').value = 'And the price', true)`);
+    await V.p.ev(fill(box, J('And the price')));
     await V.p.click(`${card} [data-nr-send="${N.plans}"]`);
     await V.soon(`${says}.length === 4 && SAVING === 0`, 'setup: the other words answered');
     const third = await V.p.ev(`${says}[3].body.client`);
@@ -320,7 +322,7 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     // the server refuses an id as used for other words: the same words sent again carry a new one
     const used = '--client c-0: this Send id was already used for other words or another question picked (u-1 in t-1); nothing new was written';
     await V.soon(`document.querySelector('${box}')?.value === ''`, 'setup: the box emptied');
-    await V.p.ev(`(window.__replies['thread-say'] = { status: 400, body: { error: ${J(used)} } }, document.querySelector('${box}').value = 'Once more', true)`);
+    await V.p.ev(`(window.__replies['thread-say'] = { status: 400, body: { error: ${J(used)} } }, ${fill(box, J('Once more'))})`);
     await V.p.click(`${card} [data-nr-send="${N.plans}"]`);
     await V.soon(`${says}.length === 5 && SAVING === 0 && document.querySelector('${box}')?.value === 'Once more'`, 'setup: the id refused, the words back');
     await V.p.ev(`(delete window.__replies['thread-say'], true)`);
@@ -330,16 +332,23 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     const re = await V.p.ev(`${says}.slice(4).map((x) => x.body.client)`);
     assert.ok(/^c-[0-9a-f]{32}$/.test(re[1]) && re[1] !== re[0], `after the id is refused as used, the same words carry a new one: ${J(re)}`);
     // words over the turn's cap are refused in the card, nothing posted, and the card keeps saying why when it redraws
-    // (the forced redraws let go of the press guard's hold first: NR.pressed, the Send's press, would skip them)
+    // (the forced redraws let go of the press guard's hold first: NR.pressed, the Send's press, would skip them). The
+    // words grow the box to its 160 px cap, which takes Send, under it since kit-1538, past the card's visible bottom
+    // (the card scrolls): fill grows it at once, as typing does, and Send is scrolled into the card's view before the
+    // press, as the owner scrolls to it; set bare, the box grew on the frame after a later read's redraw, and the
+    // press landed outside the window whenever that came first (kit-1602)
     await V.soon(`document.querySelector('${box}')?.value === ''`, 'setup: the box emptied');
-    await V.p.ev(`(document.querySelector('${box}').value = 'x'.repeat(T_TURN_MAX + 1), true)`);
+    await V.p.ev(fill(box, `'x'.repeat(T_TURN_MAX + 1)`));
+    const sendAt = `document.querySelector('${card} [data-nr-send="${N.plans}"]')`;
+    await V.p.ev(`(${sendAt}.scrollIntoView({ block: 'nearest' }), true)`);
+    await V.soon(`(() => { const r = ${sendAt}.getBoundingClientRect(), c = document.getElementById('nr-card').getBoundingClientRect(); return r.top >= c.top && r.bottom <= c.bottom && r.bottom <= innerHeight; })()`, 'setup: Send in the card\'s view');
     await V.p.click(`${card} [data-nr-send="${N.plans}"]`);
     const long = await V.p.ev(`tTooLong('x'.repeat(T_TURN_MAX + 1)).replace(/\\s+/g, ' ').trim()`);
     await V.settle(`${text('#e-nr')} === ${J(long)}`, 4000);
     assert.deepEqual(await V.p.ev(`[(NR.pressed = null, NR.html = '', nrDraw(), ${text('#e-nr')}), ${says}.length]`), [long, 6], 'too many words: the card says so through its redraws, and nothing is posted');
   });
 
-  await t.test('V7: on a published tree, Hand over counts and names main\'s whole open set, and hands that many', async () => {
+  await sub('V7: on a published tree, Hand over counts and names main\'s whole open set, and hands that many', async () => {
     const tree = F.g(['rev-parse', 'HEAD:docs/devteam/project/artifacts/pricing'], F.old).trim();
     const onTree = F.owner(['thread', 'new', 'On the tree', '--subject', J({ kind: 'artifact', slug: 'pricing', at: `tree:${tree}`, path: 'index.html', point: { x: 600, y: 90 } })]).split('\n')[0].trim();
     const V = await tabOf({ [N.onMain]: {}, [onTree]: {} });
