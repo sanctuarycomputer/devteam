@@ -15543,6 +15543,7 @@ function askLine({ thread, about, reask } = {}) {
     if (!logGet(v)) die(`--from ${v}: no record ${v} in the log`);
     return v;
   })() ?? about?.about_turn;
+  const signals = signalsFlag();
   if (flags.paths !== undefined && !about?.paths) die("ask --paths: the paths the owner asked for in a thread are bound in its thread: thread ask <t-id> --turn <u-id> --paths <p,…>");
   // a recurring-edit question asked again in the owner's thread cites their turn as reask (kit-165), never about
   if (!about) for (const k of ['turn', 'seen-turn', 'at']) if (flags[k] !== undefined && !(k === 'turn' && reask && flagStr('class') === 'recurring-edit')) die(`ask --${k}: a question about the owner's turn is asked in its thread: thread ask <t-id> --turn <u-id>`);
@@ -16200,7 +16201,7 @@ function askLine({ thread, about, reask } = {}) {
     deadline: def ? deadlineAt ?? (writerClass(by) === 'planner' ? ((at) => new Date(Date.parse(at) + plannerDefaultWait()).toISOString()) : new Date(Date.now() + Math.max(loadSettings().question_default_after_hours * 3600000, by === 'supervisor' ? 0 : 15 * 60000)).toISOString()) : undefined,
     blocks, ...rating, settles: settles.length ? settles : undefined, settles_if: settles.length ? flagStr('settles-if') : undefined,
     approves: approves.length ? approves : undefined, evidence, note: flagStr('note'), secrets, review, thread, acks: acksAsked && (acksAsked.length === 1 ? (({ spent, ...a }) => a)(acksAsked[0]) : acksAsked.map(({ spent, ...a }) => a)), detail: detail || undefined,
-    about_turn: about?.about_turn, paths: about?.paths, seen: about?.seen, owner_said_turn: about?.owner_said_turn, owner_said_at: about?.owner_said_at, from,
+    about_turn: about?.about_turn, paths: about?.paths, seen: about?.seen, owner_said_turn: about?.owner_said_turn, owner_said_at: about?.owner_said_at, from, signals,
     why_asked: { rung: onLadder ? rungFor(cls, scope) : undefined, ceiling: onLadder ? L.classes[cls].ceiling : undefined, reasons },
   };
   // the owed hand checks are listed whole, so a goal-met question too long for the log is refused here, naming what to cut
@@ -24789,10 +24790,39 @@ function citeTargets() {
 // --decision on a command that logs its own act: checked before the command runs (see dispatch).
 const citing = () => flagStr('decision') ?? undefined;
 
+// --signal on act, decide, ask and problem add: the signals the record answers (observation-signal@1),
+// each a signal key (signalKeyOf) or an observation's id, kept as given. parseArgs keeps a repeated
+// flag's last use only, so every use is read from the words here. Each is checked against the log: an
+// o- word is an observation's id, and a key is one a signal there goes by (an observation's, a
+// correction's, or thread:<t-id>), so a mistyped one is refused before anything is written.
+function signalsFlag() {
+  if (flags.signal === undefined) return undefined;
+  const own = argv.includes('--') ? argv.slice(0, argv.indexOf('--')) : argv;
+  const given = [];
+  own.forEach((a, i) => {
+    if (a !== '--signal' && !a.startsWith('--signal=')) return;
+    const end = own.findIndex((w, j) => j > i && w.startsWith('--'));
+    const words = [...(a === '--signal' ? [] : [a.slice('--signal='.length)]), ...own.slice(i + 1, end === -1 ? own.length : end)];
+    if (!words.length || words.some((w) => !w.trim())) die("--signal names the signals this answers: --signal <signal key|o-id>… (a signal's key, or an observation's id)");
+    given.push(...words);
+  });
+  const signals = [...new Set(given)];
+  const max = SCHEMA.$defs.types.act.properties.signals.maxItems;
+  if (signals.length > max) die(`--signal takes at most ${max} signals, not ${signals.length}: name the ones this answers`);
+  const keys = new Set([...logObjects('observation').map(signalKeyOf), ...calls().filter(correctionOf).map((a) => `correction:${a.class}:${a.scope ?? 'any'}`), ...logObjects('thread').map((t) => `thread:${t.id}`)]);
+  for (const v of signals) {
+    const o = logGet(v);
+    if (v.startsWith('o-') && o?.type !== 'observation') die(`--signal ${v}: no observation ${v} in the log`);
+    if (o && o.type !== 'observation') die(`--signal ${v}: that is ${/^[aeiou]/.test(o.type) ? 'an' : 'a'} ${o.type}; a signal is a signal's key or an observation's id (what it is about goes in --refs)`);
+    if (!o && !keys.has(v)) die(`--signal ${v.length > 100 ? `${v.slice(0, 100)}…` : v}: no signal in the log goes by that key (a key is an observation's --key, or <kind>:<subject>); name an observation's id instead, or copy the key from orient`);
+  }
+  return signals;
+}
+
 function cmdDecide() {
   const what = rest ? rest.join(' ') : flagStr('what');
   const cls = flagStr('class');
-  if (!cls || !what) die('usage: decide --class c [--scope s] [--approved qid|kid] [--options "a" "b"] [--rationale "…"] [--confidence 0-1] [--refs ids] [--on k-…|p-…] [--irreversible] -- "<what you decided>"');
+  if (!cls || !what) die('usage: decide --class c [--scope s] [--approved qid|kid] [--options "a" "b"] [--rationale "…"] [--confidence 0-1] [--refs ids] [--on k-…|p-…] [--signal <key|o-id>…] [--irreversible] -- "<what you decided>"');
   supervisorOnly('decide');
   if (cls === 'drain') die(`decide --class drain: ${DRAIN_RETIRED}`);
   if (cls === 'improvement-trial') upkeepAllows('a new trial');
@@ -24812,6 +24842,7 @@ function cmdDecide() {
     if (o.type === 'knowledge' && o.status !== 'accepted') die(`${k} is ${o.status}: a decision rests only on accepted knowledge`);
     if (refs.includes(k)) die(`${k} is in both --refs and --on: --refs is what the decision is about, --on what it rests on`);
   }
+  const signals = signalsFlag();
   // a remediation decision names the remediation it runs
   if (cls === 'production-remediation') {
     upkeepAllows('a remediation', { noForce: true });
@@ -24869,7 +24900,7 @@ function cmdDecide() {
   if (a.doorCited && a.approval.ticket !== refs[0] && !(features().get(tickets().get(refs[0])?.feature)?.goals ?? []).includes(a.approval.goal)) die(`${approved} answered a one-way door for ${a.approval.ticket ?? a.approval.goal ?? 'something else'}, not for ${refs[0]} or a goal its feature serves`);
   const line = appendLog({
     type: 'decision', class: cls, scope: scope ?? undefined, what, rationale: flagStr('rationale'), options: flags.options !== undefined ? listFlag('options') : undefined,
-    confidence, refs, reversible: !flags.irreversible, rung: a.rung, ceiling: a.ceiling, authority: a.authority, approved_by: approved ?? undefined, knowledge: on.length ? [...new Set(on)] : undefined,
+    confidence, refs, reversible: !flags.irreversible, rung: a.rung, ceiling: a.ceiling, authority: a.authority, approved_by: approved ?? undefined, knowledge: on.length ? [...new Set(on)] : undefined, signals,
   }, 'supervisor');
   out(line.id);
 }
@@ -24880,8 +24911,9 @@ function cmdAct() {
   if (decision && flagStr('class') && flagStr('class') !== decision.class) die(`${decision.id} is in class ${decision.class}; an act carrying it out takes its class`);
   if (decision && (flagStr('approved') || flagStr('scope'))) die(`an act carrying out ${decision.id} takes its scope and approval from it; pass no --scope or --approved`);
   const cls = decision?.class ?? flagStr('class');
-  if (!cls || !what) die('usage: act --decision d-… -- "<what you did>"   |   act --class c [--scope s] [--approved qid|kid] [--refs ids] [--irreversible] [--no-selfcheck "<why>" (approve-spec|plan)] -- "<what you did>"   (without --decision the act is its own decision)');
+  if (!cls || !what) die('usage: act --decision d-… [--signal <key|o-id>…] -- "<what you did>"   |   act --class c [--scope s] [--approved qid|kid] [--refs ids] [--signal <key|o-id>…] [--irreversible] [--no-selfcheck "<why>" (approve-spec|plan)] -- "<what you did>"   (without --decision the act is its own decision)');
   supervisorOnly('act');
+  const signals = signalsFlag();
   if (flags['no-selfcheck'] !== undefined && !['approve-spec', 'approve-plan'].includes(cls)) die('--no-selfcheck goes with approve-spec and approve-plan only');
   // --repo: the repo link the act was about (a release, staging, production), when not home
   const rid = flagStr('repo');
@@ -24995,7 +25027,7 @@ function cmdAct() {
     const why = g.registry_precondition ? registryAttestGap(g.id) : null;
     if (why) die(`${g.id} has precondition ${g.registry_precondition} marked "the registry is complete", and has no owner's yes to a registry-attest question (${why}): ask --class registry-attest --goal ${g.id} --question "Does the registry list every repo, design file and doc this project depends on?" --recommendation yes, and log goal-readiness once the owner answers yes (planning.md §7)`);
   }
-  const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined, selfcheck }, 'supervisor');
+  const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined, selfcheck, signals }, 'supervisor');
   out(line.id);
 }
 // A plan or design opens with '## TL;DR' and a few bullets: the approach, skimmable (quality.md §6).
@@ -26324,7 +26356,7 @@ function cmdProblem() {
   const [sub, id] = positional;
   const by = () => (flags.owner ? ownerWriter().by : (supervisorOnly('problem'), 'supervisor'));
   if (sub === 'add') {
-    const line = appendLog({ type: 'problem', title: flagStr('title') ?? die('problem add needs --title'), severity: flagNum('severity') ?? die('problem add needs --severity 0-4'), realized: !flags.risk, status: 'open', detail: flagStr('detail'), threatens: asList(flags.threatens), assigned_to: flagStr('assign'), refs: asList(flags.refs) }, by());
+    const line = appendLog({ type: 'problem', title: flagStr('title') ?? die('problem add needs --title'), severity: flagNum('severity') ?? die('problem add needs --severity 0-4'), realized: !flags.risk, status: 'open', detail: flagStr('detail'), threatens: asList(flags.threatens), assigned_to: flagStr('assign'), refs: asList(flags.refs), signals: signalsFlag() }, by());
     return out(line.id);
   }
   if (sub === 'set') {
@@ -55317,6 +55349,33 @@ async function pollProbe(m, st) {
   return { sample: { ok: true, ms: res.ms, events: res.events.length, invalid: res.invalid.length }, alerts, done: res.done };
 }
 const sensorDue = (m, st) => !st.last_at || Date.now() >= (st.next_at ? Date.parse(st.next_at) : Date.parse(st.last_at) + m.every_minutes * 60000 - 5000);
+// Evidence that a sensor watches production (salience-settings@1), for the supervisor to mark it from
+// (production_sensors): deterministic, read-only, and never trust by itself. 'public link <id>' when an
+// http sensor's url host is a url link's host, or this project's own name on the box's gateway
+// (<project>.<box>, id gateway:<project>, only a name the gateway binds: one host label, not reserved);
+// 'saw release <act id>' for each release act of the last 30 days (release-production; only the supervisor
+// and the owner write acts), oldest first, that this sensor wrote a deploy line within 2 hours after (the
+// line's own time, never the time the probe's output gives). [] when none.
+function productionEvidence(m, s = loadSettings()) {
+  const ev = [];
+  const hostOf = (u) => { try { return new URL(u).host.toLowerCase(); } catch { return null; } };
+  const host = m.kind === 'http' && typeof m.url === 'string' ? hostOf(m.url) : null;
+  if (host) {
+    for (const [id, l] of Object.entries(isObj(s.links) ? s.links : {})) if (isObj(l) && l.kind === 'url' && typeof l.url === 'string' && hostOf(l.url) === host) ev.push(`public link ${id}`);
+    const box = previewBox();
+    // the gateway binds a project's name only as one host label, not reserved (cloud/gateway.mjs HOST_LABEL, RESERVED_LABELS)
+    const bound = typeof s.project === 'string' && /^(?!\d+$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s.project) && !['term', 'public', 'www'].includes(s.project);
+    if (box && bound && `${s.project}.${box.host}`.toLowerCase() === host) ev.push(`public link gateway:${s.project}`);
+  }
+  const since = Date.now() - 30 * 86400000;
+  const releases = logObjects('act').filter((a) => a.class === 'release-production').sort(byTime);
+  const deploys = logObjects('observation').filter((o) => fromSensor(o) && o.kind === 'deploy' && o.source === m.name && o.subject === sensorSubject(m.name)).map((o) => Date.parse(o.created_at));
+  for (const a of releases) {
+    const at = Date.parse(a.created_at);
+    if (at >= since && deploys.some((t) => t >= at && t <= at + 2 * 3600000)) ev.push(`saw release ${a.id}`);
+  }
+  return ev;
+}
 // What the dashboard and `sensor status` show: state, last check, uptime and latency over 24h and 7d.
 let STATUS_MEMO = null;
 function sensorStatus() {
@@ -55325,7 +55384,7 @@ function sensorStatus() {
     const st = sensorState(m.name);
     // whether it is trusted (and the hash a mark pins), a down's confirmation, a starved last round
     const { trust, check } = sensorTrust(m);
-    const signal = { trust, check, confirmed: st.state === 'down' && typeof st.confirmed === 'boolean' ? st.confirmed : null, degraded: !!st.degraded };
+    const signal = { trust, check, evidence: productionEvidence(m), confirmed: st.state === 'down' && typeof st.confirmed === 'boolean' ? st.confirmed : null, degraded: !!st.degraded };
     if (m.kind !== 'http') {
       const today = st.days?.[dateOnly(nowIso())] ?? newDay();
       const metrics = {};
@@ -56259,6 +56318,28 @@ function cmdSensorIgnore(sub) {
   const o = appendLog({ type: 'observation', source: fp.sensor, subject: sensorSubject(fp.sensor), detector: 'sensor', kind: 'sensor-unignored', detail: `unignored ${fp.id}${flagStr('reason') ? `: ${flagStr('reason')}` : ''}`, severity: 0, valence: 0, source_ref: fp.id, source_key: `sensor:${fp.sensor}:unignore:${fp.key}:${nowIso()}` }, by);
   out(`${o.id}: triage lists ${fp.id} again`);
 }
+// The signals a line the kit writes by itself answers (sensor incident, remediate), from what it acts
+// on: named holds signal keys and observation ids. The keys come first, each observation's own among
+// them, since a key is what a signal is read by; then the observations, newest first. At most the
+// contract's 20, and each only if the log line still holds it, so a line never fails for them. What is
+// left out is counted on the line, at the end of its field say ("signals left out: 3 of 23"), and
+// returned as left for the command to print.
+function fitSignals(fields, named, say) {
+  const obs = [...new Set(named)].map((v) => logGet(v)).filter((o) => o?.type === 'observation').sort(byTime).reverse();
+  const all = [...new Set([...named.filter((v) => !logGet(v)), ...obs.map(signalKeyOf), ...obs.map((o) => o.id)])];
+  const max = SCHEMA.$defs.types.act.properties.signals.maxItems;
+  const text = fields[say];
+  const told = (n) => ({ ...fields, [say]: `${text ? `${text}; ` : ''}signals left out: ${n} of ${all.length}` });
+  const pick = (base) => all.reduce((got, v) => (got.length < max && lineFits({ ...base, signals: [...got, v] }, 'supervisor') ? [...got, v] : got), []);
+  const whole = pick(fields);
+  if (whole.length === all.length) return { line: all.length ? { ...fields, signals: all } : fields, left: null };
+  // room for the count is kept before any signal is taken
+  const signals = pick(told(all.length));
+  const n = all.length - signals.length;
+  // a line with no room even for the count goes as it would have without signals; the command still says it
+  const line = lineFits(told(n), 'supervisor') ? told(n) : fields;
+  return { line: signals.length ? { ...line, signals } : line, left: `signals left out: ${n} of ${all.length} (the log line holds at most ${max}, in ${LINE_MAX} bytes)` };
+}
 // sensor incident <fingerprint…> --title t [--detail d]: a new incident. sensor incident <p-id>
 // --add <fingerprint…>: fold more into one. A fingerprint is in one open incident at a time.
 function cmdSensorIncident() {
@@ -56278,8 +56359,10 @@ function cmdSensorIncident() {
   const ids = fps.map((f) => f.id);
   const sev = incidentSeverity({ fingerprints: ids });
   const up = upkeepGoal();
-  const line = appendLog({ type: 'problem', title: flagStr('title') ?? die('sensor incident needs --title "…"'), severity: sev, realized: true, status: 'open', detail: flagStr('detail'), threatens: up ? [up.id] : [], refs, fingerprints: ids, sensor: fps[0].sensor }, 'supervisor');
+  const fit = fitSignals({ type: 'problem', title: flagStr('title') ?? die('sensor incident needs --title "…"'), severity: sev, realized: true, status: 'open', detail: flagStr('detail'), threatens: up ? [up.id] : [], refs, fingerprints: ids, sensor: fps[0].sensor }, [...ids, ...refs], 'detail');
+  const line = appendLog(fit.line, 'supervisor');
   out(`${line.id}: severity ${sev} (${sevScope(sev)}), ${ids.length} fingerprint(s)`);
+  if (fit.left) out(fit.left);
 }
 
 // ---- verify: an incident's fix in production ----
@@ -56590,6 +56673,9 @@ async function cmdRemediate() {
     src = { text };
     ({ env, redact } = probeEnv(m, null));
   } catch (e) { die(`${action}: ${e.message}`); }
+  // the signals it answers: the decision's own, the observations it names, and what its problems hold
+  const about = (d.refs ?? []).map((x) => logGet(x)).filter(Boolean);
+  const named = [...(d.signals ?? []), ...about.flatMap((o) => (o.type === 'observation' ? [o.id] : o.type === 'problem' ? [...(o.fingerprints ?? []), ...(o.signals ?? []), ...(o.fingerprints ?? []).flatMap((f) => fpObservations(f).map((x) => x.id))] : []))];
   const copy = probeCopy(src.text);
   fs.mkdirSync(lockDir, { recursive: true });
   try { fs.writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' }); } catch { copy.done(); die(`${d.id} is being carried out now (or a run died after it started: check production, then remove ${lock})`); }
@@ -56604,10 +56690,26 @@ async function cmdRemediate() {
   const ok = res.status === 0 && !res.timedOut;
   const why = res.timedOut ? `stopped after ${r.timeout_s}s: its effect is unknown, check production${r.undo ? ` (undo: ${r.undo})` : ''}` : res.status !== 0 ? `exited ${res.status ?? 'abnormally'}` : null;
   const output = `${scrubText(redact(`${res.out}${res.err ? `\n${res.err}` : ''}`)).trim()}${res.over ? '\n(output over 1 MB: the rest was dropped)' : ''}`.trim();
-  const act = appendLog({ type: 'act', decision: d.id, class: 'production-remediation', what: `ran ${action}${to ? ` to ${to}` : ''} (${r.kind}): ${ok ? 'ok' : `failed, ${why}`}${r.undo ? `; undo is ${r.undo}` : ''}`, refs: d.refs, reversible: !!r.undo && d.reversible !== false }, 'supervisor');
+  const did = { type: 'act', decision: d.id, class: 'production-remediation', what: `ran ${action}${to ? ` to ${to}` : ''} (${r.kind}): ${ok ? 'ok' : `failed, ${why}`}${r.undo ? `; undo is ${r.undo}` : ''}`, refs: [...(d.refs ?? [])], reversible: !!r.undo && d.reversible !== false };
+  // it ran, so its act is always logged: refs that leave no room are dropped from the end (the decision
+  // holds them all), never the remediation or its release, with room kept for both counts
+  const room = named.length ? '; signals left out: 9999 of 9999' : '';
+  const told = (n) => (n ? `${did.what}; refs left out: ${n} (${d.id} has them)` : did.what);
+  let cutRefs = 0;
+  while (!lineFits({ ...did, what: `${told(cutRefs)}${room}` }, 'supervisor')) {
+    const i = did.refs.findLastIndex((x) => !/^(remediation|release):/.test(x));
+    if (i === -1) break;
+    did.refs.splice(i, 1);
+    cutRefs += 1;
+  }
+  did.what = told(cutRefs);
+  const fit = fitSignals(did, named, 'what');
+  const act = appendLog(fit.line, 'supervisor');
   sensorObserve({ name: 'remediations' }, { subject: remediationRef(action), kind: ok ? 'remediation' : 'remediation-failed', detail: `${action}${to ? ` to ${to}` : ''}: ${ok ? 'ok' : why} in ${fmtMs(performance.now() - t0)}${output ? `\n${untrusted('what it printed', output.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').slice(-600))}` : ''}`.slice(0, 1200), severity: ok ? 0 : 3, valence: ok ? 1 : -1, refs: [act.id, d.id], source_key: `remediation:${action}:${act.id}` });
   fs.rmSync(lock, { force: true });
   out(`${act.id}: ${action} ${ok ? 'ok' : `failed (${why})`}`);
+  if (cutRefs) out(`refs left out of the act: ${cutRefs} (${d.id} has them)`);
+  if (fit.left) out(fit.left);
   if (output) out(untrusted(`what ${action} printed, redacted and scrubbed`, output.slice(-2000)));
   if (!ok) process.exitCode = 1;
 }
@@ -63214,12 +63316,12 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   thread working <t-id> [--done]   (the session holding the owner's turn: the card shows it is responding until you reply)
   thread show <t-id> [--json | --shot <n>] | thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   the thread, its subject framed as data; --waiting: open threads where the supervisor owes a reply; --waiting --responder: the owner's turns owed and routed to the responder, oldest first; --with: the artifact notes handed to that session, not yet marked; any role, the operator's included (it writes nothing; --shot is refused it)
   withdraw <qid> [--reason r] | questions [--all] [--id q] [--json]   questions print in Inbox order: the most valuable first. detail <qid> [--applied-in <ticket-id> | --follow-up <ticket-id> [--pick "<option>"] | --no-change --reason "<plain words>" [--evidence <ticket-id>]]: without a flag, what the owner answered on a detail question (ask --detail), what shipped and what is owed; with one, record the work that carries their latest answer (and the option it carries: their latest pick unless --pick), its worker told first, or that nothing needs to change
-  ask … --stake 1-3 --urgency 1-3 [--settles <qid>… --settles-if "<answer>"]   rate every question: how much of what the fleet does next rides on the answer, how soon waiting costs, and the open questions one answer would settle (stake 3, same goal or feature)
+  ask … --stake 1-3 --urgency 1-3 [--signal <key|o-id>…] [--settles <qid>… --settles-if "<answer>"]   rate every question: how much of what the fleet does next rides on the answer, how soon waiting costs, and the open questions one answer would settle (stake 3, same goal or feature)
   rate <qid> [--stake 1-3] [--urgency 1-3] [--settles <qid>… | --settles none] [--unsettles <qid>…] [--settles-if "<answer>"]   supervisor: rate an open question again; --settles adds to what it settles
   next [--json]   the owner's next best step: the top of the Inbox, and why it is there
-  decide --class c [--scope s] [--approved qid|kid] [--options a b] [--rationale r] [--confidence 0-1] [--refs ids] [--irreversible] -- "<what>"   a judgment call and the trust it rests on; prints d-…
-  act --decision d-… -- "<what>"   carry out a decision (merge, ticket, withdraw, goal hold, worker, planner, fleet and link take --decision too)
-  act --class c [--scope s] [--approved qid|kid] [--refs ids] [--irreversible] [--repo <link>] -- "<what>"   an act that is its own decision; --repo names the repo a release, staging or production act was in
+  decide --class c [--scope s] [--approved qid|kid] [--options a b] [--rationale r] [--confidence 0-1] [--refs ids] [--signal <key|o-id>…] [--irreversible] -- "<what>"   a judgment call and the trust it rests on; prints d-…
+  act --decision d-… [--signal <key|o-id>…] -- "<what>"   carry out a decision (merge, ticket, withdraw, goal hold, worker, planner, fleet and link take --decision too)
+  act --class c [--scope s] [--approved qid|kid] [--refs ids] [--signal <key|o-id>…] [--irreversible] [--repo <link>] -- "<what>"   an act that is its own decision; --repo names the repo a release, staging or production act was in; --signal (repeatable, at most 20; on act, decide and ask) names the signals it answers, each by its key or an observation's id, apart from --refs
   decisions [--who owner|supervisor] [--class c] [--corrected] [--tail n] [--json]   every call, who made it and under what
   correct <decision-or-act-id> --reason r [--severity n]   (owner; --retro for the supervisor) | correct <id> --from-turn <u-id> --said "<whole clauses>" [--at <n>] | correct <id> --from-chat --said "<owner's words>"   (supervisor, the owner's correction) | repair <id> --how undo|fix-ticket|none
   correct <goal-impact d-id> --reason r --impact 1-4   (owner) give the goal's impact yourself; it stands until you give another
@@ -63238,7 +63340,7 @@ const HELP_OBSERVE = `Observe and orient
   exterior show | exterior check   show: main's project/exterior.md, what the project relates to, printed as it is; check: the working tree's draft against exterior@2 (a version 1 block refused), its dated sources, and on a repo not known to be private the names rule (a heading of any form refused: one of level 3 to 6 not named whole, or a # or ## one holding a capitalised word but Exterior, or a link host, not named whole, in origin main's strategy or dependency names, or a # or ## or HTML one holding raw HTML, a character reference, an invisible or control character, a lone mark, ~~, [ or ], since a top-level heading must be plain text; each other capitalised word and link host held until named on the chore); errors exit 1
   knowledge [--status s] [--kind k] [--kit] | knowledge --for <ticket|feature|class> | knowledge add|set … [--kit [on|off]] (--kit: the supervisor's tag on its own entry, "this would hold for any project", for the box's operator; it grants nothing) [--for-owner --plain "<words>"] (a lesson that would change something the owner set waits for them, its plain line first; any other the supervisor keeps itself)
   search "<words>" [--type <log type>|doc]… [--since <date>] [--limit n] [--json]   what the project already wrote about it, best first, quoted as data (supervisor.md §6)
-  problem [--all] | problem add --title t --severity n [--risk] [--threatens g…] | problem set <id> …`;
+  problem [--all] | problem add --title t --severity n [--risk] [--threatens g…] [--signal <key|o-id>…] (the signals it answers: each a signal's key or an observation's id) | problem set <id> …`;
 const HELP_GOALS = `Goals and retros
   goal [list|check|show|forecast|add|set|order|decide|approve|status|reading|hand-check|hold|park-sessions|impact] …
   goal impact <g-id> <1-4> --rationale "…" [--confidence 0-1]   supervisor: how much the goal matters to the project, judged against project/strategy.md (4 the project depends on it, 3 moves a number the project watches, 2 worth having, 1 housekeeping); orders the Inbox, never the work
