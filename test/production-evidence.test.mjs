@@ -25,7 +25,7 @@ function append(F, by, type, prefix, ms, body) {
 }
 // a release act, as merge writes one when merging releases
 const release = (F, ms, by = 'supervisor') => append(F, by, 'act', 'a', ms, { class: 'release-production', what: 'released app-1 to production by merging ticket/app-1 at abc1234 (release: merge)', refs: ['app-1'], reversible: false });
-// a deploy a sensor reported, as sensorObserveOnce writes one: the line written at ms, its detail dated
+// a deploy a sensor reported, as sensorObserveOnce writes one (its trust left out, which evidence never reads): the line written at ms, its detail dated
 // at the time the probe gave (dated, else ms)
 const deploy = (F, name, ms, version, by = 'supervisor', dated = ms) => append(F, by, 'observation', 'o', ms, { source: name, subject: `sensor:${name}`, detector: 'sensor', kind: 'deploy', detail: `${name}: release ${version} at ${iso(dated)}`, severity: 0, valence: 0, source_key: `sensor:${name}:deploy:${version}` });
 const PROBE = 'console.log(JSON.stringify({ cursor: "c" }));\n';
@@ -40,12 +40,13 @@ describe('production-evidence', { concurrency: 4 }, () => {
   test('salience V1: an http sensor on a url link\'s host names that public link; any other host, none', async () => {
     const F = fixture('link', {
       links: { shop: { kind: 'url', title: 'The shop', url: 'https://shop.example.test/', check: false }, docs: { kind: 'url', title: 'Docs', url: 'https://docs.example.test/start', check: false } },
-      sensors: { web: { kind: 'http', url: 'https://SHOP.example.test/health' }, api: { kind: 'http', url: 'https://api.example.test/up' }, sub: { kind: 'http', url: 'https://www.shop.example.test/' } },
+      sensors: { web: { kind: 'http', url: 'https://SHOP.example.test/health' }, api: { kind: 'http', url: 'https://api.example.test/up' }, sub: { kind: 'http', url: 'https://www.shop.example.test/' }, port: { kind: 'http', url: 'https://shop.example.test:8443/' } },
     });
     const st = await status(F);
     assert.deepEqual(st.web?.evidence, ['public link shop'], 'web checks the shop link\'s host');
     assert.deepEqual(st.api?.evidence, [], 'api checks a host no link has: none');
     assert.deepEqual(st.sub?.evidence, [], 'a subdomain of a link\'s host is another host: none');
+    assert.deepEqual(st.port?.evidence, [], 'another port on a link\'s name is another host: none');
   });
   test('salience V1: a project name the gateway doesn\'t bind (reserved, all digits, or not one host label) is no gateway evidence', async () => {
     const F = fixture('label', {});
@@ -69,29 +70,34 @@ describe('production-evidence', { concurrency: 4 }, () => {
     assert.deepEqual(off.web?.evidence, [], 'with no box address, no gateway binding: none');
   });
   test('salience V1: a sensor that wrote a deploy within 2 hours after a release act in the last 30 days names the act', async () => {
-    const F = fixture('release', { sensors: Object.fromEntries(['saw', 'late', 'before', 'quiet', 'dated', 'seen', 'twice'].map((n) => [n, { kind: 'probe', probe: `sensors/${n}.mjs` }])) }, probes('saw', 'late', 'before', 'quiet', 'dated', 'seen', 'twice'));
+    const F = fixture('release', { sensors: Object.fromEntries(['saw', 'late', 'over', 'before', 'quiet', 'dated', 'seen', 'twice'].map((n) => [n, { kind: 'probe', probe: `sensors/${n}.mjs` }])) }, probes('saw', 'late', 'over', 'before', 'quiet', 'dated', 'seen', 'twice'));
     const now = Date.now();
     const rel = release(F, now - 3 * D);
-    const rel2 = release(F, now - 10 * D);
+    const rel2 = release(F, now - 29 * D);
     deploy(F, 'saw', now - 3 * D + 1 * H, 'v1');
     deploy(F, 'late', now - 3 * D + 3 * H, 'v1');
+    deploy(F, 'over', now - 3 * D + 2 * H + 60000, 'v1');
     deploy(F, 'before', now - 3 * D - 1 * H, 'v1');
     deploy(F, 'dated', now - 3 * D + 5 * H, 'v1', 'supervisor', now - 3 * D + 1 * H);
     deploy(F, 'seen', now - 3 * D + H / 2, 'v1', 'supervisor', now - 3 * D - 1 * H);
     // a minute off the others' times: a log id is its time and writer, so two lines at one time would be one
     deploy(F, 'twice', now - 3 * D + 1 * H + 60000, 'v1');
-    deploy(F, 'twice', now - 10 * D + 1 * H + 60000, 'v0');
+    deploy(F, 'twice', now - 3 * D + 1 * H + 120000, 'v1.1');
+    deploy(F, 'twice', now - 29 * D + 1 * H + 60000, 'v0');
     const st = await status(F);
     assert.deepEqual(st.saw?.evidence, [`saw release ${rel}`], 'a deploy 1 h after the release: it saw it');
     assert.deepEqual([st.late?.evidence, st.before?.evidence, st.quiet?.evidence], [[], [], []], 'a deploy 3 h after, one before the release, and no deploy: none');
+    assert.deepEqual(st.over?.evidence, [], 'a deploy 2 h and a minute after: none');
     assert.deepEqual([st.dated?.evidence, st.seen?.evidence], [[], [`saw release ${rel}`]], 'the line\'s own time counts, not the time its detail gives');
     assert.deepEqual(st.twice?.evidence, [`saw release ${rel2}`, `saw release ${rel}`], 'two releases seen: each named once, oldest first');
   });
   test('salience V1: a release act older than 30 days, an act that is no release, or a line that is no sensor\'s deploy, is no evidence', async () => {
-    const F = fixture('old', { sensors: { old: { kind: 'probe', probe: 'sensors/old.mjs' }, forged: { kind: 'probe', probe: 'sensors/forged.mjs' }, merged: { kind: 'probe', probe: 'sensors/merged.mjs' }, read: { kind: 'probe', probe: 'sensors/read.mjs' } } }, probes('old', 'forged', 'merged', 'read'));
+    const F = fixture('old', { sensors: { old: { kind: 'probe', probe: 'sensors/old.mjs' }, month: { kind: 'probe', probe: 'sensors/month.mjs' }, forged: { kind: 'probe', probe: 'sensors/forged.mjs' }, merged: { kind: 'probe', probe: 'sensors/merged.mjs' }, read: { kind: 'probe', probe: 'sensors/read.mjs' } } }, probes('old', 'month', 'forged', 'merged', 'read'));
     const now = Date.now();
     release(F, now - 40 * D);
     deploy(F, 'old', now - 40 * D + 1 * H, 'v0');
+    release(F, now - 30 * D - 1 * H);
+    deploy(F, 'month', now - 30 * D, 'v0.1');
     release(F, now - 2 * D);
     deploy(F, 'forged', now - 2 * D + 1 * H, 'v2', 'app-1-forge');
     append(F, 'supervisor', 'act', 'a', now - 6 * D, { class: 'merge-word', what: 'merged ticket/app-2 at abc1234', refs: ['app-2'], reversible: true });
@@ -99,6 +105,7 @@ describe('production-evidence', { concurrency: 4 }, () => {
     append(F, 'supervisor', 'observation', 'o', now - 2 * D + 1 * H, { source: 'read', subject: 'sensor:read', detector: 'sensor', kind: 'reading', detail: 'read: 3 events', severity: 0, valence: 0, source_key: 'sensor:read:rollup:x' });
     const st = await status(F);
     assert.deepEqual(st.old?.evidence, [], 'a release 40 days ago: none');
+    assert.deepEqual(st.month?.evidence, [], 'a release 30 days and an hour ago: none');
     assert.deepEqual(st.forged?.evidence, [], 'a worker\'s deploy line with detector sensor: none');
     assert.deepEqual(st.merged?.evidence, [], 'a deploy after an act that is no release: none');
     assert.deepEqual(st.read?.evidence, [], 'a sensor\'s line of another kind after a release: none');
