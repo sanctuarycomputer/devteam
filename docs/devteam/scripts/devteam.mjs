@@ -60476,7 +60476,7 @@ function cmdWait() {
   let pollWarned = false;
   // Streams' collectors are kept running alongside. A poll gets a minute past its slowest sensor's
   // worst case (sensorPollWorstS: a probe's timeout, a URL check's two tries; they run in parallel).
-  const poll = () => {
+  const polled = () => {
     const ms = sensorList();
     if (!ms.length) return [];
     try { ensureStreams(self); } catch (e) { if (!pollWarned) process.stderr.write(`devteam: a stream collector didn't start: ${e.message}\n`); }
@@ -60489,6 +60489,54 @@ function cmdWait() {
     if (!pollWarned) process.stderr.write(`devteam: sensor poll ${r.error?.code === 'ETIMEDOUT' ? `took over ${Math.round(budget / 1000)}s` : `failed: ${(r.stderr || '').trim().split('\n').pop()}`}; monitoring didn't run this cycle (sensor status)\n`);
     pollWarned = true;
     return [];
+  };
+  // The sensor floor (salience, wake tier b): every down and severity-4 event a poll reports wakes as
+  // before, labelled with its sensor's trust and, for a down, whether it was confirmed. A down's label
+  // comes from the line its alert names, and only when fromSensor accepts that line (the kit's own,
+  // never a hand-written one carrying trust): with no such line it reads unmarked and uncorroborated,
+  // never production. Any other alert that starts with a sensor's name (a probe's or stream's event) is
+  // labelled with that sensor's trust worked out now: sensorTrust over the settings read again here, as
+  // this long-lived process keeps the ones it read at its start (loadSettings) and sensorTrust a memo; a
+  // settings.md that doesn't read keeps the last good ones (dieThrows), and this process's own stay as
+  // they were. A degraded timeout writes no down (pollHttp), so it wakes nothing. Read only when a poll
+  // reported something; a label that fails leaves its alert as it was, so no wake is lost to one.
+  const TRUST_WORDS = { production: 'production', unmarked: 'unmarked', stale: 'stale mark' };
+  const settingsNow = () => {
+    const was = settingsCache;
+    settingsCache = undefined;
+    dieThrows = true;
+    try { return loadSettings(); } catch { return was ?? null; } finally { settingsCache = was; dieThrows = false; }
+  };
+  const labelled = (alerts) => {
+    if (!alerts.length) return alerts;
+    dropLogCache();
+    let s, ms;
+    return alerts.map((a) => {
+      try {
+        const down = /^([A-Za-z0-9][A-Za-z0-9_.-]*) is down: [\s\S]*; (o-[A-Za-z0-9-]+)\)$/.exec(a);
+        if (down) {
+          const o = logGet(down[2]);
+          const ok = !!o && fromSensor(o) && o.kind === 'down' && o.subject === sensorSubject(down[1]);
+          return `${a} [${(ok && TRUST_WORDS[o.trust]) || 'unmarked'}, ${ok && o.confirmed === true ? 'confirmed' : 'uncorroborated'}]`;
+        }
+        const ev = /^([A-Za-z0-9][A-Za-z0-9_.-]*): /.exec(a);
+        if (!ev) return a;
+        if (s === undefined) { s = settingsNow(); ms = s ? sensorEntries(s.sensors, s.sensor_defaults) : []; }
+        const m = ms.find((x) => x.name === ev[1]);
+        return m ? `${a} [${TRUST_WORDS[sensorTrust(m, s).trust] ?? 'unmarked'}]` : a;
+      } catch { return a; }
+    });
+  };
+  // Tests only: alerts read from a JSON file and said with a poll's, on the first poll that finds the
+  // file, which is then removed (a line no real poll can be made to name, or an event mid-wait)
+  const forged = process.env.DEVTEAM_TEST && process.env.DEVTEAM_TEST_WAIT_ALERTS ? process.env.DEVTEAM_TEST_WAIT_ALERTS : null;
+  const poll = () => {
+    const got = [...polled()];
+    if (forged && fs.existsSync(forged)) {
+      try { const j = JSON.parse(readText(forged) ?? '[]'); if (Array.isArray(j)) got.push(...j.filter((x) => typeof x === 'string')); } catch {}
+      fs.rmSync(forged, { force: true });
+    }
+    return labelled(got);
   };
   // The owner's lines and the open messages come only from the log: while its key holds (main's sha,
   // each log file's name, size and mtime), a cycle keeps the last ones and starts no messages child.
