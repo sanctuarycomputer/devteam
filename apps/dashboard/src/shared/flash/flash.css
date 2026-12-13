@@ -1,10 +1,22 @@
-/* kit-1450: index.html's devteam-flash-css (flash@1, kit-730, 31bca721), moved as is; both apps import this file. */
+/* kit-1450, kit-1651: index.html's devteam-flash-css (flash@2, kit-1479 and kit-1589), moved as is but for one rule:
+   .flashes.fl-live writes backdrop-filter unprefixed only. When a rule writes both, the build's CSS step keeps the -webkit-
+   one alone and Chrome computes backdrop-filter as none (layout.css says so for the scrim), so the strip would lose its
+   header's blur. Both apps import this file. */
   /* devteam-flash-css start */
-  /* The flash bar and the toast (flash@1, test/contracts/flash.md), byte-identical in index.html and hub.html.
-     A zone (.flashes) is in the page's flow under its header, so a bar pushes the page down; bindFlash gives it
-     the header's side padding (--fl-pad-l, --fl-pad-r) and height (--flash-bar-h). Its buttons are the
-     header's 28 px bordered ones, styled here at a specificity no page rule for a bare button reaches. */
+  /* The flash bar and the toast (flash@2, test/contracts/flash.md), byte-identical in index.html and hub.html.
+     A zone (.flashes) is in the page's flow under its header; while it is live (.fl-live) it is one bar tall,
+     a message or none, so a bar coming or going moves nothing below it. Empty, it is a strip in its header's
+     background and blur (--fl-bg, --fl-blur). The summary's list and a bar's Details drop down over the page
+     under it. bindFlash gives it the header's side padding (--fl-pad-l, --fl-pad-r), height (--flash-bar-h),
+     background and blur. Its buttons are the header's 28 px bordered ones, styled here at a specificity no
+     page rule for a bare button reaches. */
   .flashes { flex: none; min-width: 0; }
+  .flashes.fl-live { box-sizing: border-box; height: var(--flash-bar-h, var(--bar-h)); background: var(--fl-bg, var(--bg)); backdrop-filter: var(--fl-blur, none); }
+  :where(.flashes.fl-live) { position: relative; }
+  .flashes.fl-live:empty { border-bottom: 1px solid var(--line); }
+  .flashes.fl-live > :not(:first-child) { position: absolute; left: 0; right: 0; top: 100%; z-index: 1; box-shadow: 0 10px 24px rgba(0, 0, 0, .18); }
+  /* the list or Details open: the zone rises over what sits under it (a page raises it further over its own layers) */
+  .flashes.fl-live.fl-drop { z-index: 6; }
   .flash { --c: var(--blue); --cf: var(--blue-fg); position: relative; box-sizing: border-box; height: var(--flash-bar-h, var(--bar-h)); display: flex; align-items: center; gap: 10px; padding: 0 var(--fl-pad-r, var(--header-pad)) 0 var(--fl-pad-l, var(--header-pad)); background: color-mix(in srgb, var(--c) 7%, var(--bg)); border-bottom: 1px solid color-mix(in srgb, var(--c) 28%, var(--line)); overflow: hidden; color: var(--fg); font: 13px/18px var(--sans); text-align: left; }
   .flash.error { --c: var(--red); --cf: var(--red-fg); }
   .flash.warning { --c: var(--amber); --cf: var(--amber-fg); }
@@ -29,12 +41,15 @@
   .flashes .fl-list { max-height: min(calc(var(--flash-bar-h, var(--bar-h)) * 4), 30vh); overflow-y: auto; }
   .flashes .fl-more { margin: 0; padding: 8px var(--fl-pad-r, var(--header-pad)) 8px var(--fl-pad-l, var(--header-pad)); max-height: calc(9 * 18px + 16px); overflow: auto; font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); background: var(--well); border-bottom: 1px solid var(--line); }
   @media (max-width: 560px) { .flash { gap: 8px; } .flash .fl-tx { font-size: 12.5px; } }
-  @keyframes fl-in { from { height: 0; opacity: 0; } to { height: var(--flash-bar-h, var(--bar-h)); opacity: 1; } }
+  @keyframes fl-in { from { opacity: 0; } to { opacity: 1; } }
   @keyframes fl-shrink { from { transform: scaleX(1); } to { transform: scaleX(0); } }
   /* the toast: one chip at the bottom centre, --fg on --bg (near-black on the light theme, white on the dark) */
   .toasts { position: fixed; left: 0; right: 0; bottom: calc(24px + env(safe-area-inset-bottom)); z-index: 90; display: flex; justify-content: center; padding: 0 16px; pointer-events: none; }
   .toast { pointer-events: auto; box-sizing: border-box; height: 30px; max-width: min(440px, 100%); display: flex; align-items: center; padding: 0 14px; border-radius: 999px; border: 1px solid var(--fg); background: var(--fg); color: var(--bg); box-shadow: 0 8px 28px rgba(0, 0, 0, .24); font: 12.5px/1 var(--sans); animation: fl-t-up 320ms var(--ease); }
-  .toast.out { animation: fl-t-down 220ms ease-in forwards; }
+  .toast.out { animation: fl-t-down 220ms ease-in forwards; pointer-events: none; }
+  /* lifted over a thread card's controls: it fades in place, since a slide would cross what it was lifted clear of */
+  .toasts.tt-lift .toast { animation-name: fl-in; }
+  .toasts.tt-lift .toast.out { animation-name: fl-t-fade; }
   .toast .tt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .toast .tt-mono { font: 12px var(--mono); }
   .toast .tt-dot { color: color-mix(in srgb, var(--bg) 55%, var(--fg)); }
@@ -43,5 +58,6 @@
   .toasts .toast .tt-undo:focus-visible { outline: 2px solid var(--blue-fg); outline-offset: 2px; border-radius: 3px; }
   @keyframes fl-t-up { from { opacity: 0; transform: translateY(56px); } to { opacity: 1; transform: none; } }
   @keyframes fl-t-down { to { opacity: 0; transform: translateY(56px); } }
+  @keyframes fl-t-fade { to { opacity: 0; } }
   @media (prefers-reduced-motion: reduce) { .flash.new, .flash.sum .fl-chev, .toast, .toast.out { animation-duration: 1ms; transition: none; } }
   /* devteam-flash-css end */
