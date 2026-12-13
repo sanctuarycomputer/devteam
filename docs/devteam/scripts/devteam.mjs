@@ -39027,9 +39027,8 @@ function pruneContact(o) {
 // What a transcript says about spend: { tokens, new, since_contact, new_since_contact, last_contact_at,
 // last_at, partial }, from its usage fields (each assistant message once, by its id), reading at most
 // its last 16 MB (partial: true then) up to its last whole line. null when it can't be read.
-// The counts are kept by file (~/.devteam/prune-tokens-<port>.json, PRUNE_TOKEN_KEEP of them), with its
-// size, time and how far it was read: one unchanged is not read again, one that grew is read from where
-// the last read stopped (a run every check-in reads only what agents wrote since).
+// Kept by file (~/.devteam/prune-tokens-<port>.json, PRUNE_TOKEN_KEEP of them) with its size, time and how far
+// it was read: one unchanged is not read again, one grown is read from there (a run reads only what is new).
 const PRUNE_TOKEN_KEEP = 5000;
 const pruneTokenFile = () => path.join(os.homedir(), '.devteam', `prune-tokens-${HUB_PORT}.json`);
 const pruneTokenCache = { map: null, dirs: null, dirty: false };
@@ -39046,7 +39045,6 @@ function pruneTokenMap() {
 }
 const pruneSubDirs = () => { pruneTokenMap(); return pruneTokenCache.dirs; };
 function pruneTokenSave() {
-  // a folder that is gone keeps no entry
   for (const k of pruneSubDirs().keys()) if (!fs.existsSync(k)) { pruneTokenCache.dirs.delete(k); pruneTokenCache.dirty = true; }
   if (!pruneTokenCache.dirty) return;
   const keep = [...pruneTokenMap()].sort((a, b) => (b[1].used ?? 0) - (a[1].used ?? 0)).slice(0, PRUNE_TOKEN_KEEP);
@@ -39058,8 +39056,7 @@ function pruneTokens(file) {
   if (!st.isFile()) return null;
   const m = pruneTokenMap(), c = m.get(file);
   if (c && c.size === st.size && c.mtime === st.mtimeMs && c.ino === st.ino) { c.used = Date.now(); return c.r; }
-  // grown since, by no more than one read's worth: on from where the last read stopped
-  // and only while the bytes it last read up to are still there: one cut short and written again is read fresh
+  // grown since by no more than one read, its last-read bytes unchanged: on from there (one cut short and rewritten: fresh)
   const on = c && c.ino === st.ino && st.size > c.size && st.size - c.end <= PRUNE_TAIL_BYTES && c.mark === pruneTokenMark(file, c.end);
   const got = pruneTokensRead(file, st.size, on ? { r: { ...c.r }, ids: c.ids ?? [], end: c.end } : null);
   if (!got) return null;
@@ -39070,12 +39067,8 @@ function pruneTokens(file) {
 // The hash of the 256 bytes before end (where a read stopped): null when they can't be read
 function pruneTokenMark(file, end) {
   let fd;
-  try {
-    fd = fs.openSync(file, 'r');
-    const len = Math.min(256, end), buf = Buffer.alloc(len);
-    if (fs.readSync(fd, buf, 0, len, end - len) !== len) return null;
-    return crypto.createHash('sha1').update(buf).digest('hex');
-  } catch { return null; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
+  try { fd = fs.openSync(file, 'r'); const len = Math.min(256, end), buf = Buffer.alloc(len); return fs.readSync(fd, buf, 0, len, end - len) === len ? crypto.createHash('sha1').update(buf).digest('hex') : null; }
+  catch { return null; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
 }
 // From byte from (a whole read's state, or none: the last 16 MB), up to the last whole line: { r, ids, end }
 function pruneTokensRead(file, size, was) {
