@@ -1,7 +1,9 @@
 // kit-989: data's presses (index.html:8159-8286): an action shown at once, sent, and undone if the server refuses it.
 import { PLAIN_REFUSAL, TERSE_REFUSAL } from '../../lib/data-press';
 import { markAnswered, putAttach, takeAttach } from '../attachments';
+import { flash, unflash } from '../../shared/flash/flash';
 import { attachmentsState } from '../attachments/state';
+import { peeksState } from '../peeks/state';
 import { $ } from '../shell/page';
 import { shell } from '../shell/state';
 import { wordsState } from '../words/state';
@@ -29,11 +31,17 @@ export function overlaid(raw: Loose) {
 
 export const redrawNow = () => { if (dataState.RAW) drawOrHold(dataState.HELD ?? dataState.RAW, true); };
 
-export const savingNote = () => { const el = $('saving'); if (el) el.hidden = SAVING === 0; };
+// press's toast is window.toast, looked up at each call as index.html's one script calls its global toast, so a
+// test's wrap of window.toast sees the call (kit-1103's rule; test/flash-not-saved.test.mjs replaces toast)
+const toast = (...a: Loose[]) => (window as Loose).toast(...a);
 
-export function press(key: Loose, { build, apply, overlay, undo, restore, errId, onOk, onError, plain }: Loose) {
+// A refusal with an errId is one error flash (flash@1), "Not saved: <reason>", keyed by what was pressed
+// (press:<key>, shared by every copy of a card), at the surface its control is on (its e-<errId> anchor in
+// a peek, in Threads, or on the page), with Open: the caller's open, else the anchor's control scrolled to
+// and focused. That control's next success clears it, and every success toasts saved ("Saved"; false: none).
+// (index.html:11298, kit-732)
+export function press(key: Loose, { build, apply, overlay, undo, restore, errId, onOk, onError, plain, saved = 'Saved', open }: Loose) {
   SAVING++;
-  savingNote();
   const ov = overlay ? { ...overlay, confirmedAt: 0 } : null;
   if (ov) OVERLAYS.set(key, ov);
   try { apply?.(); } catch (e) { console.error(e); }
@@ -56,15 +64,34 @@ export function press(key: Loose, { build, apply, overlay, undo, restore, errId,
       try { onError?.(error); } catch (e) { console.error(e); }
       redrawNow();
       try { restore?.(); } catch (e) { console.error(e); }
-      const el = !onError && errId && $(`e-${errId}`);
-      if (el) el.textContent = `Not saved: ${error}`;
+      if (errId) {
+        // the anchor as drawn now (looked up again when Open is pressed: a redraw replaces it)
+        const anchor = () => document.getElementById(`e-${errId}`);
+        const a = anchor();
+        const at = a?.closest('#drawer') ? 'peek' : a?.closest('#threads') ? 'threads' : 'page';
+        const goTo = () => {
+          const el = anchor();
+          if (!el) return;
+          const box = el.closest('.oa-rec, [data-qcard], .holdbar, .row-inline, .rowline, .lib-card, .card') || el.parentElement;
+          const ok = (c: Loose) => !c.disabled && !c.hidden && c.getClientRects().length > 0;
+          const pick = (sel: Loose): Loose => [...(box?.querySelectorAll(sel) ?? [])].find(ok);
+          const c = pick('textarea') || pick('input:not([type=hidden]), select') || pick('button');
+          if (!c) return;
+          c.scrollIntoView({ block: 'center' });
+          c.focus({ preventScroll: true });
+        };
+        unflash(`press:${key}`);
+        flash({ key: `press:${key}`, tone: 'error', clears: 'sticky', text: `Not saved: ${error}`, at, action: { label: 'Open', run: open || goTo } });
+      }
       return false;
     }
     if (ov) ov.confirmedAt = Date.now();
     try { onOk?.(out); } catch (e) { console.error(e); }
+    unflash(`press:${key}`);
+    if (saved !== false) toast(saved || 'Saved');
     load({ force: true });
     return true;
-  }).finally(() => { SAVING--; savingNote(); if (dataState.PRESSES.get(key) === run) dataState.PRESSES.delete(key); });
+  }).finally(() => { SAVING--; if (dataState.PRESSES.get(key) === run) dataState.PRESSES.delete(key); });
   dataState.PRESSES.set(key, run);
   return run;
 }
@@ -93,8 +120,8 @@ export function putBackBoxes(id: Loose, f: Loose) {
 }
 
 // An answer, at once: the card says so, and the server is told. The answer names the question as
-// this page showed it; one changed since is refused, and the card comes back, saying why until the
-// owner dismisses it (REFUSED). stays: false keeps the caller's own one-off error line (a review's).
+// this page showed it; one changed since is refused, and the card comes back (REFUSED keeps it), the
+// refusal being press's flash. stays: false (a review's) doesn't keep the card: its refusal is the flash too.
 // files: the box's files that go with it (kit-171), out of the box while it is on its way, back with the words
 // if it is refused.
 export function answerPress(id: Loose, card: Loose, errId: Loose, text: Loose, build: Loose, { stays = true, plain, files }: Loose = {}) {
@@ -102,7 +129,9 @@ export function answerPress(id: Loose, card: Loose, errId: Loose, text: Loose, b
   let taken: Loose = null;
   return press(`q:${id}`, {
     build,
-    apply: () => { attachmentsState.REFUSED.delete(id); if (files?.length) taken = takeAttach(`q:${id}`); markAnswered(id, text); },
+    // a peek's copy changed here is no longer what the drawer last drew: its next draw writes it whole, so a
+    // refusal puts the card back even when the card's HTML is the same as before the press
+    apply: () => { attachmentsState.REFUSED.delete(id); if (files?.length) taken = takeAttach(`q:${id}`); if ($('drawer-body')?.querySelector(`[data-qcard="${CSS.escape(id)}"]`)) (peeksState as Loose).LAST_HTML = null; markAnswered(id, text); },
     undo: () => { putBackCard(id, f); putAttach(`q:${id}`, taken); taken = null; },
     restore: () => putBackBoxes(id, f),
     onOk: () => { taken = null; attachmentsState.REFUSED.delete(id); delete shell.drafts[id]; delete wordsState.picks[id]; [...wordsState.SECRET_DRAFTS.keys()].filter((k: Loose) => k.startsWith(`${id}:`)).forEach((k: Loose) => wordsState.SECRET_DRAFTS.delete(k)); },
