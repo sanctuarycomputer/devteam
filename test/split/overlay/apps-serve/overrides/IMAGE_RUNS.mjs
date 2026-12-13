@@ -1,4 +1,4 @@
-// override IMAGE_RUNS sha256:d46aa291b97b0566a1dd767f2c2ccfb79ed9af816b3f89d033ede8c410bf578c
+// override IMAGE_RUNS sha256:36347387c1a44c145c67a2b3c1b16e07f36110bb43e4a96e8164c23ba7c9144d
 // apps@1 Serving (kit-984): main's IMAGE_RUNS with the hub app and its shared code as files, in place
 // of hub.html, and serveAppFiles beside the seam's two.
 // What the box image runs from its own copy of the kit, or relies on in a project's kit: a change to
@@ -27,6 +27,8 @@ const IMAGE_RUNS = {
     'siblingOf', 'isAdopted', 'machineProjects', 'projectKit', 'projectJson', 'kitHasRecover', 'notedPaneOf', 'tmuxName', 'readUpList', 'recoverMachine', 'LEGACY_RECOVER_MESSAGE', 'legacyRecover',
     // machine status, tell, alert, pane-state, health
     'PANE_DIALOG', 'PANE_LIMIT_LINE', 'plainText', 'paneState', 'machineUsage', 'machineHealth', 'machineSpeaker', 'machineAlert', 'TELL_ENTER_TRIES', 'enterLanded', 'TELL_PREFIX', 'machineTell',
+    // the failed owner actions the hub keeps and machine status counts (failed-sends=)
+    'ACTION_FAILURES_MAX', 'hubFailuresFile', 'FAILURE_WORDS', 'FAILURE_RUN', 'FAILURE_ROLES', 'failureWhen', 'failureWriter', 'failureId', 'failureClean', 'failureIds', 'failureStrings', 'wordsSize', 'FAILURE_FILE_TYPES', 'fileExt', 'failureFold', 'failureLower', 'failureKey', 'failureUnquote', 'FAILURE_ID_TOKENS', 'failureScrub', 'FAILURE_CHECK', 'FAILURE_WITHHELD', 'failureVocab', 'failureVocabLoading', 'failureVocabLoad', 'failureKitWord', 'FAILURE_KIT_WORDS', 'FAILURE_KIT_REACH', 'failureLeaks', 'FAILURE_STRING_MAX', 'FAILURE_WORDS_MAX', 'failurePlain', 'FAILURE_PATH', 'failurePath', 'actionFailureLine', 'failureBy', 'FAILURE_SENDER_RATE', 'FAILURE_ALL_RATE', 'failureTimes', 'failureRateOk', 'failureSender', 'failureAllowed', 'failureHeldBack', 'appendActionFailure', 'appendActionFailureNow', 'ACTION_UNSURE', 'sentError', 'PAGE_FAILURE_KEYS', 'FAILURE_PAGE_SAID', 'FAILURE_PAGE_OTHER', 'FAILURE_KEYS', 'FAILURE_SAMPLES', 'failureShape', 'failureField', 'refusedFields', 'FAILURE_ROUTES', 'failureAction', 'pageFailure', 'pageFailureRateOk', 'readActionFailures', 'FAILURES_SHOWN', 'failurePairs', 'FAILURE_SAME_MS', 'failureGroups', 'failedSendsCount',
     'notedIn', 'openQuestionsOf', 'machineQuestions', 'utcDay', 'lastReview', 'harvestOf', 'machineKnowledge', 'vParts', 'versionBefore', 'portAnswers', 'hubLine', 'boxStatusLine',
     'box-memory', 'box-health-contract', 'box-health-sampler', 'box-health-processes', 'box-health-disk', 'box-health-state', 'box-health-pool', 'box-health-claude', 'box-health-park', 'box-health-room', 'machineLine', 'statusLastFile', 'partlyHeld', 'SUPERVISOR_IDLE_MS', 'supervisorIdleMinutes', 'OPERATOR_PR_MARK', 'OPERATOR_PR_WAIT_MS', 'operatorPrsLine', 'machineStatus',
     // operator threads

@@ -2924,11 +2924,13 @@ const presence = (() => {
   const bytes = (v) => { let n = 0; for (const c of v) { const u = c.codePointAt(0); n += u < 0x80 ? 1 : u < 0x800 ? 2 : u < 0x10000 ? 3 : 4; } return n; };
   const spotKey = (at) => JSON.stringify(['page', 'tab', 'peek', 'art'].map((k) => at[k] ?? null));
   const noCursors = () => !!(C.off && C.off.matches);
+  // the page's part the cursors are read and placed in: main.page, else the page's main (the hub's own pages)
+  const pageRoot = () => document.querySelector('main.page') || document.querySelector('main');
   // where this spot's anchors are: the open peek's body, else the page; none under the viewer, whose anchors are the
   // artifact's own selectors and are never looked up here
   const anchors = () => {
     const at = spot();
-    return at.art ? null : at.peek ? document.getElementById('drawer-body') : document.querySelector('main.page');
+    return at.art ? null : at.peek ? document.getElementById('drawer-body') : pageRoot();
   };
   const good = (a) => a && typeof a === 'object' && typeof a.k === 'string' && a.k !== '' && bytes(a.k) <= 200
     && [a.x, a.y].every((n) => typeof n === 'number' && n >= 0 && n <= 1);
@@ -3153,7 +3155,7 @@ const presence = (() => {
       C.still = matchMedia('(prefers-reduced-motion: reduce)');
       if (C.off && C.off.addEventListener) C.off.addEventListener('change', () => { redraw(); sample(); });
     }
-    const main = document.querySelector('main.page'), peek = document.getElementById('drawer-body');
+    const main = pageRoot(), peek = document.getElementById('drawer-body');
     if (!main || typeof MutationObserver !== 'function') return;
     const at = (e) => { C.pt = { x: e.clientX, y: e.clientY, gone: e.target && e.target.localName === 'iframe' ? 'frame' : null }; sample(); };
     document.addEventListener('mousemove', at, { capture: true, passive: true });
@@ -6384,11 +6386,17 @@ async function pushDraft(me) {
   me.saveTimer = null;
   me.pending = null;
   if (!d) return;
+  let status = null;
   try {
     const r = await fetch('/api/review-draft', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: me.qid, ...d }), keepalive: JSON.stringify(d).length < 60000 });
+    status = r.status;
     const out = await r.json();
     if (me.saved) me.saved.server = r.ok ? 'ok' : out.error || 'failed';
   } catch (e) { if (me.saved) me.saved.server = e.message; }
+  // for the operator, once until a draft saves again: an outage's every keystroke is one failure
+  const failed = !(status >= 200 && status < 300);
+  if (failed && !me.draftFailed) reportFailure({ action: 'review-draft', status: status ?? undefined, id: me.qid });
+  me.draftFailed = failed;
   if (RV === me) showSaved();
 }
 // A web link from the page opens only from the owner's own click on the dashboard's bar, the first
@@ -11361,12 +11369,88 @@ const redrawNow = () => { if (RAW) drawOrHold(HELD ?? RAW, true); };
 const TERSE_REFUSAL = /^(missing or invalid fields\b|bad json$)/;
 const PLAIN_REFUSAL = 'the server didn\'t take what this page sent, and nothing was recorded. Reload the page and try again.';
 const GOAL_REFUSAL = 'the server didn\'t take this approval as sent, and nothing was recorded. Reload the page and press Approve, Refine or Let go again.';
+// A failure this page saw, kept on the server for the box's operator (POST /api/action-failure, the
+// server's run/action-failures.jsonl; devteam.mjs failures reads it): one report per failure,
+// fire-and-forget. It never says anything in words that came from a server or from what was typed: where
+// a server answered, its status alone (the server's own line has the reason), else one of the server's
+// own short list (FAILURE_PAGE_SAID there). cause: the Send id of the earlier failure this one follows
+// from (a second Send after the first one's thread-new was refused). The composer's own checks (too
+// long, files still uploading) are the owner's to fix, and report nothing.
+const FAIL_SAID = { net: 'no answer from the server', start: 'not sent: the thread it was for was never started', upload: 'the upload was cut off', page: 'the page failed before sending' };
+function reportFailure({ action, said = 'net', cause, status, id, client, files } = {}) {
+  try {
+    const safe = (v) => typeof v === 'string' && /^[A-Za-z0-9][\w.:-]{0,119}$/.test(v);
+    const b = { action: /^[a-z][a-z0-9-]{0,39}$/.test(action || '') ? action : 'unknown' };
+    if (Number.isInteger(status) && status >= 100 && status <= 599) b.status = status; else b.message = FAIL_SAID[said] || FAIL_SAID.net;
+    if (safe(cause)) b.cause = cause;
+    if (safe(id)) { b.id = id; if (/^o?t-/.test(id)) b.thread = id; else if (id.startsWith('q-')) b.question = id; else if (id.startsWith('g-')) b.goal = id; }
+    if (safe(client)) b.client = client;
+    if (Number.isInteger(files) && files >= 0 && files <= 100) b.files = files;
+    b.at = new Date().toISOString();
+    postFailure(b);
+  } catch {}
+}
+// A report the server couldn't take (down, or signed out) waits in this tab's sessionStorage, the newest
+// 20, and goes once a request works again (a press, another report, or the page's regular read): failures
+// while the dashboard was down still reach the operator. A bad one (400, 429) is not kept. The queue is this
+// project's and this person's (failWho): found under any other, it is dropped, never sent as theirs. While
+// the page doesn't know yet who it is (before its first read, or presence's welcome), it is left alone.
+const FAIL_Q = 'devteam:action-failures';
+const failWho = () => { let project = '', person = ''; try { project = String(DATA?.project ?? ''); } catch {} try { person = String(presence.you()?.id ?? ''); } catch {} return { key: JSON.stringify([location.host, project, person]), known: !!(project && person) }; };
+// Reports made before the page knows who it is wait here, in memory, until it does (the newest 20)
+const FAIL_HELD = [];
+function failTake() {
+  try {
+    const w = failWho();
+    if (!w.known) return null;
+    const q = JSON.parse(sessionStorage.getItem(FAIL_Q) || 'null');
+    sessionStorage.removeItem(FAIL_Q);
+    return [...(q && q.who === w.key && Array.isArray(q.items) ? q.items : []), ...FAIL_HELD.splice(0)];
+  } catch { return []; }
+}
+function failQueue(...more) {
+  const had = failTake();
+  if (!had) return void FAIL_HELD.splice(0, Infinity, ...[...FAIL_HELD, ...more].slice(-20));
+  try { sessionStorage.setItem(FAIL_Q, JSON.stringify({ who: failWho().key, items: [...had, ...more].sort((x, y) => String(x.at).localeCompare(String(y.at))).slice(-20) })); } catch {}
+}
+// true once the server has it, or will never take it (400, 413, 429); false while it can't: down (a network failure or
+// a 5xx), or refused for now (401: signed out; 403: the box not letting this page in, three times at most)
+async function postFailureOnce(b) {
+  // tries: how often a 403 refused it; the third time it is dropped, since a box that won't let this page in
+  // now may never (sent without it)
+  const { tries = 0, ...body } = b;
+  try {
+    const r = await fetch('/api/action-failure', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), keepalive: true });
+    if (r.status === 403) { b.tries = tries + 1; return b.tries >= 3; }
+    return r.ok || !(r.status >= 500 || r.status === 401);
+  } catch { return false; }
+}
+async function postFailure(b) {
+  // signed out: this page is about to load again, so the report waits for the sign-in
+  if (b.status === 401) return void failQueue(b);
+  if (await postFailureOnce(b)) flushFailures(); else failQueue(b);
+}
+// One at a time, so a server that still refuses them is asked once, and the rest wait as they are.
+let flushingFailures = false;
+async function flushFailures() {
+  if (flushingFailures) return;
+  flushingFailures = true;
+  try {
+    for (;;) {
+      const [b, ...rest] = failTake() ?? [];
+      if (!b) return;
+      if (rest.length) failQueue(...rest);
+      if (!await postFailureOnce(b)) return void failQueue(b);
+    }
+  } finally { flushingFailures = false; }
+}
 // A refusal with an errId is one error flash (flash@1), "Not saved: <reason>", keyed by what was pressed
 // (press:<key>, shared by every copy of a card), at the surface its control is on (its e-<errId> anchor in
 // a peek, in Threads, or on the page), with Open: the caller's open, else the anchor's control scrolled to
 // and focused. That control's next success clears it, and every success toasts saved ("Saved"; false: none).
+// report: what a failure report says when build() threw before anything was sent ({ action, id, client, cause, said }).
 // flashKey: the flash's own key, when one press key covers presses whose refusals must each stay shown (kit-1614).
-function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError, plain, saved = 'Saved', open, flashKey = `press:${key}` }) {
+function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError, plain, saved = 'Saved', open, report, flashKey = `press:${key}` }) {
   SAVING++;
   const ov = overlay ? { ...overlay, confirmedAt: 0 } : null;
   if (ov) OVERLAYS.set(key, ov);
@@ -11375,13 +11459,23 @@ function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError
   const run = prev.then(async () => {
     let out = null;
     let error = null;
+    let sent = null;
+    let status = null;
     try {
       const { action, body } = build();
+      sent = { action, body };
       const r = await sending(() => fetch(`/api/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+      status = r.status;
       try { out = await r.json(); } catch { out = null; }
       if (!r.ok || !out) error = TERSE_REFUSAL.test(out?.error ?? '') ? plain || PLAIN_REFUSAL : [out?.error || `the server answered ${r.status}`, out?.out].filter(Boolean).join(' · ');
     } catch (e) { error = `could not send: ${e.message || e}`; }
     if (error) {
+      // the operator sees it too (reportFailure): a server's refusal by its status, anything else from the page's short list
+      try {
+        const rp = (() => { try { return report?.() ?? {}; } catch { return {}; } })();
+        const b = sent?.body ?? {};
+        reportFailure({ action: sent?.action ?? rp.action ?? String(key).split(':')[0], said: sent ? 'net' : rp.said ?? 'page', cause: sent ? undefined : rp.cause, status: status ?? undefined, id: typeof b.id === 'string' ? b.id : rp.id, client: typeof b.client === 'string' ? b.client : rp.client, files: Array.isArray(b.files) ? b.files.length : undefined });
+      } catch {}
       // what the server did before it refused (a partly posted set of secrets) shows on the next read
       load({ force: true });
       if (ov && OVERLAYS.get(key) === ov) OVERLAYS.delete(key);
@@ -11412,6 +11506,7 @@ function press(key, { build, apply, overlay, undo, restore, errId, onOk, onError
       return false;
     }
     if (ov) ov.confirmedAt = Date.now();
+    flushFailures();
     try { onOk?.(out); } catch (e) { console.error(e); }
     unflash(flashKey);
     if (saved !== false) toast(saved || 'Saved');
@@ -11584,8 +11679,13 @@ async function upload(p, file) {
       try { j = await res.json(); } catch {}
       if (j && typeof j.path === 'string') set({ state: 'ok', path: j.path, bytes: typeof j.size === 'number' ? j.size : file.size });
       else set({ state: 'refused', why: `HTTP ${res.status}` });
-    } else set({ state: 'refused', why: await reasonOf(res) });
-  } catch { set({ state: 'refused', why: ATT_CUT }); }
+    } else {
+      const why = await reasonOf(res);
+      set({ state: 'refused', why });
+      // the server's refusal, for the operator (the server keeps its own line too); never the file's name
+      reportFailure({ action: 'upload', status: res.status, files: 1 });
+    }
+  } catch { set({ state: 'refused', why: ATT_CUT }); reportFailure({ action: 'upload', said: 'upload', files: 1 }); }
 }
 function addFiles(key, files) {
   if (!ATTACH.has(key)) ATTACH.set(key, []);
@@ -14966,8 +15066,10 @@ document.addEventListener('click', async (e) => {
     const r = await fetch('/api/pane-answer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(isEsc ? { digest, escape: true, token: q.token } : { digest, option: Number(b.dataset.askOption), token: q.token }) });
     const j = await r.json().catch(() => ({}));
     if (r.ok) { ASK.sent = digest; ASK.sentAt = Date.now(); toast("Sent to the supervisor's terminal", { mono: isEsc ? 'Esc' : String(j.out || '').replace(/^answered: /, '') }); }
-    else flash({ key: 'ask', tone: 'error', clears: 'sticky', text: String(j.error || `the dashboard answered ${r.status}`), at });
-  } catch { flash({ key: 'ask', tone: 'error', clears: 'sticky', text: 'The dashboard did not answer; look at the terminal before trying again.', at }); }
+    else { flash({ key: 'ask', tone: 'error', clears: 'sticky', text: String(j.error || `the dashboard answered ${r.status}`), at }); reportFailure({ action: 'pane-answer', status: r.status }); }
+  } catch {
+    reportFailure({ action: 'pane-answer' });
+    flash({ key: 'ask', tone: 'error', clears: 'sticky', text: 'The dashboard did not answer; look at the terminal before trying again.', at }); }
   ASK.busy = false;
   askDraw();
   // the server reads the terminal again after an answer, taken or refused: its next word is the state
@@ -15137,7 +15239,7 @@ function tlSend() {
   // IT-2: the spot chip's, on a say into this thread: the turn's spot, taken off the chip once sent
   const spot = named && !resolved && TL.spot?.thread === t.id ? TL.spot.subject : null;
   const sent = { ...(files.length ? { files } : {}), ...(named ? tShown(t) : {}), ...tAnswering(chip), ...(spot ? { spot } : {}), client };
-  const p = { thread: t ? t.id : `pending-${++tlFresh}`, real: named ? t.id : null, turn: tPendingTurn(words, new Date().toISOString(), files), had: t ? tHad(t, words) : 0, fresh: t ? null : { title: draft?.title || tLine(text || files[0].name, T_TITLE_MAX), subject: draft?.subject || null }, confirmed: false };
+  const p = { thread: t ? t.id : `pending-${++tlFresh}`, real: named ? t.id : null, turn: tPendingTurn(words, new Date().toISOString(), files), had: t ? tHad(t, words) : 0, fresh: t ? null : { title: draft?.title || tLine(text || files[0].name, T_TITLE_MAX), subject: draft?.subject || null }, confirmed: false, client };
   if (t && !named) p.firstOf = TL.pend.find((x) => x.fresh && tPendId(x) === t.id);
   // a new note on the artifact shown goes with the frame it was made in (kit-145), within the server's bounds (kit-147)
   const on = p.fresh?.subject, f = on?.kind === 'artifact' && TS.kind === 'artifact' && TS.slug === on.slug && TS.at === on.at && TS.path === (on.path || 'index.html').split('#')[0] ? tsFrame() : null;
@@ -15164,6 +15266,8 @@ function tlSend() {
       if (id) { p.real = id; return { action: resolved ? 'thread-reopen' : 'thread-say', body: { id, text, ...sent } }; }
       return { action: 'thread-new', body: { title: p.fresh.title, subject: p.fresh.subject || undefined, text, ...frame, ...sent } };
     },
+    // a Send refused before it went: the first Send, by its id, is its root cause, kept with it
+    report: () => ({ action: resolved ? 'thread-reopen' : 'thread-say', id: p.thread, client, cause: p.firstOf?.client, said: p.firstOf ? 'start' : 'page' }),
     apply: () => {
       TL.pend.push(p);
       if (files.length) taken = takeAttach(`tl:${key}`);
@@ -18035,6 +18139,7 @@ async function loadNow() {
     return showFailure(stop.signal.aborted ? `the server did not answer in ${READ_GIVE_UP_MS / 1000} s; trying again` : e.message || String(e));
   } finally { clearTimeout(late); }
   READ_OK = true;
+  flushFailures();
   unflash('data-load');
   $('loading').hidden = true;
   document.querySelector('main').classList.remove('waiting');
@@ -18785,8 +18890,8 @@ if (!VIEWER && window.parent === window.top) {
       const j = await r.json().catch(() => ({}));
       // "nothing to resume" is the fleet already running: what was asked for holds
       if (r.ok || (m.mode === 'run' && /nothing to resume/.test(String(j.error ?? '')))) { reply({ ok: true }); if (typeof loadFleet === 'function') loadFleet(); }
-      else reply({ ok: false, error: String(j.error ?? `the dashboard answered ${r.status}`).slice(0, 300) });
-    } catch (e) { reply({ ok: false, error: String(e?.message ?? e).slice(0, 300) }); }
+      else { reply({ ok: false, error: String(j.error ?? `the dashboard answered ${r.status}`).slice(0, 300) }); reportFailure({ action: 'fleet', status: r.status }); }
+    } catch (e) { reportFailure({ action: 'fleet' }); reply({ ok: false, error: String(e?.message ?? e).slice(0, 300) }); }
   });
 }
 /* hubRoutePost start */

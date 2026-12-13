@@ -38,6 +38,7 @@ const wrap = (at) => `(() => {
   const w = ${at};
   if (!w.__fleetPosts) {
     w.__fleetPosts = [];
+    w.__reports = [];
     w.__fleetAnswer = { status: 200, body: {} };
     const real = w.fetch;
     w.fetch = function (input, init) {
@@ -50,6 +51,7 @@ const wrap = (at) => `(() => {
         const a = w.__fleetAnswer;
         return w.Promise.resolve(new w.Response(JSON.stringify(a.body), { status: a.status, headers: { 'content-type': 'application/json' } }));
       }
+      if (method === 'POST' && new w.URL(url, w.location.href).pathname === '/api/action-failure') w.__reports.push(JSON.parse(init.body));
       return real.apply(this, arguments);
     };
   }
@@ -272,6 +274,8 @@ describe('the hub-fleet ask in Chrome: who is heard, what is posted, what is ans
     await inD(`(${DASH}).__fleetAnswer = { status: 200, body: {} }`);
     assert.deepEqual((await posts(DASH)).slice(was), [{ op: 'resume' }], 'case 9: the second run posts resume');
     assert.deepEqual((await replies()).slice(r0), [{ devteam: 'hub-fleet-done', nonce: n2, ok: false, error: 'x'.repeat(300), origin: D }], 'case 9: another refusal answers not ok, its error cut to 300');
+    // that one is reported for the box's operator, by its status alone; "nothing to resume" is no failure
+    assert.deepEqual((await inD(`(${DASH}).__reports`)).map(({ at, ...r }) => r), [{ action: 'fleet', status: 500 }], 'case 9: the refused run is reported, once');
   });
 
   test('10: the dashboard opened in a tab of its own, posting to itself, is not heard', async () => {

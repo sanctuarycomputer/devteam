@@ -747,6 +747,15 @@ test('the owner\'s threads with the operator reach the hub through the box\'s na
     const old = await gw.req('GET', '/operator/threads');
     assert.equal(old.status, 502);
     assert.match(old.json.error, /a kit from before threads with the operator/);
+    // the hub's own 413 and 5xx come back as they are (the page reports that status, which the hub's failures file
+    // has too); only a 502 is the gateway's own
+    for (const code of [413, 500, 503]) {
+      answer = () => [code, { error: `the hub said ${code}` }];
+      const r = await gw.req('POST', '/operator/thread-say', say);
+      assert.deepEqual([r.status, r.json.error], [code, `the hub said ${code}`]);
+    }
+    answer = () => [502, { error: 'a 502 from the hub' }];
+    assert.equal((await gw.req('POST', '/operator/thread-say', say)).status, 502);
     answer = () => [200, '<script>alert(1)</script>'];
     assert.equal((await gw.req('GET', '/operator/threads')).status, 502);
     await new Promise((r) => hub.close(r));

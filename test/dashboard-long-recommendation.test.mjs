@@ -53,7 +53,7 @@ test('the owner presses a recommendation of 400+ characters on the dashboard, an
   // and the action refuses a label past 4000 characters itself, before the command reads the question
   const huge = await post({ id: Qx, answer: '', choice: 'x'.repeat(4001) });
   assert.equal(huge.status, 400);
-  assert.deepEqual(await huge.json(), { error: 'missing or invalid fields' }, 'refused by the action, not the command');
+  assert.deepEqual(await huge.json(), { error: 'missing or invalid fields: choice' }, 'refused by the action, not the command, naming the field');
   assert.equal(answerLine(Qx), undefined, `${Qx} stays unanswered`);
   // a rule the action can't take refuses the answer: never the answer saved without the rule the owner ticked
   const longRule = await post({ id: Qx, answer: '', choice: rec, rule: 'r'.repeat(601) });
