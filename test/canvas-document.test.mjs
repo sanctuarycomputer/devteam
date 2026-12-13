@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as fake from './lib/canvas-fake.mjs';
@@ -200,6 +201,8 @@ const FIXTURE_IMAGES = new Set(imageNames());
 // Every file under the fixtures folder in a named category: checked by the tests below, or holding no
 // document or edit (asserted so by `fixtureAccountProblems`). The first category whose pattern
 // matches a file's name is its category; the checked ones' patterns are the ones the tests list by.
+// The `text` ones are renders and exports of a document (contract §14: ref-, static-, golden-), read
+// as text: no JSON, so no document or edit to look for in them.
 export const FIXTURE_CATEGORIES = Object.freeze([
   { name: 'document', re: /^(?:doc-[^/]*|hostile)\.json$/, checked: true },
   { name: 'message edit', re: /^msg-edit[^/]*\.json$/, checked: true },
@@ -213,6 +216,9 @@ export const FIXTURE_CATEGORIES = Object.freeze([
   { name: 'other route', re: /^http-[^/]*\.json$/, checked: false },
   { name: 'presence', re: /^presence-[^/]*\.json$/, checked: false },
   { name: 'note anchor', re: /^note-anchor[^/]*\.json$/, checked: false },
+  { name: 'reference render', re: /^ref-[a-z0-9]+(?:-[a-z0-9]+)*\.html$/, checked: false, text: true },
+  { name: 'static page', re: /^static-[a-z0-9]+(?:-[a-z0-9]+)*\.html$/, checked: false, text: true },
+  { name: 'golden export', re: /^golden-(?:web|tokens|spec)-[a-z0-9]+(?:-[a-z0-9]+)*\.(?:html|css|json|md)$/, checked: false, text: true },
 ]);
 const categoryOf = (name) => FIXTURE_CATEGORIES.find((c) => c.re.test(name)) || null;
 const fixturesIn = (dir, catName) => fs.readdirSync(dir).filter((f) => {
@@ -235,6 +241,7 @@ export function fixtureAccountProblems(dir) {
     const cat = categoryOf(name);
     if (!cat) { out.push(`${name}: in no named category`); continue; }
     if (cat.checked) continue;
+    if (cat.text) { if (!fs.readFileSync(path.join(dir, name), 'utf8').endsWith('\n')) out.push(`${name}: not text ending with a line feed`); continue; }
     let v;
     try { v = readJson(path.join(dir, name)); } catch { out.push(`${name}: not JSON`); continue; }
     const stack = [[v, '']];
@@ -1056,6 +1063,24 @@ test("canvas module: fixtures: every exchange's edits", async (t) => {
 test('canvas module: fixtures: every file accounted for', () => {
   assert.deepEqual(fixtureAccountProblems(FIXTURES), [], 'every fixture in a named category, no document or edit in the others');
   for (const c of FIXTURE_CATEGORIES.filter((x) => x.checked)) assert.ok(fixturesIn(FIXTURES, c.name).length >= 1, `a ${c.name} fixture found`);
+});
+
+test('canvas module: fixtures: renders and exports are accounted for as text, and nothing else is', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'canvas-account-'));
+  try {
+    const files = {
+      'ref-export.html': '<main></main>\n', 'static-every-type.html': '<p>\n', 'golden-web-export-checkout.html': '<p>\n', 'golden-web-export.css': ':root{}\n',
+      'golden-tokens-export.json': '{ "nodes": { "pages": 1 } }\n', 'golden-spec-hostile.md': '# a\n', 'golden-spec-hostile-cut.md': '# a',
+      'ref-export.json': '{}\n', 'static-export.css': 'a{}\n', 'golden-swiftui-export.swift': 'x\n', 'export.html': '<p>\n', 'golden-web.html': '<p>\n',
+    };
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
+    assert.deepEqual(['ref-export.html', 'static-every-type.html', 'golden-web-export-checkout.html', 'golden-web-export.css', 'golden-tokens-export.json', 'golden-spec-hostile.md'].map(categoryOf).map((c) => c?.name),
+      ['reference render', 'static page', 'golden export', 'golden export', 'golden export', 'golden export'], 'each kind its category');
+    assert.deepEqual(fixtureAccountProblems(dir), [
+      'export.html: in no named category', 'golden-spec-hostile-cut.md: not text ending with a line feed', 'golden-swiftui-export.swift: in no named category',
+      'golden-web.html: in no named category', 'ref-export.json: in no named category', 'static-export.css: in no named category',
+    ], 'the text kinds pass as text, read as no JSON; a file of no category still fails');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('canvas module: corpus: apply and validate agree with the fake', async (t) => {

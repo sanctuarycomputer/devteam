@@ -8,15 +8,18 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import net from 'node:net';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  TYPES, PROPS, CLASSES, TOKEN_TYPES, DOC_RULES, OPS, PAGE_KINDS, SERVER_KINDS, HTTP_KINDS, REFUSALS, ROUTES, LIMITS, LIMIT_ANSWERS, RANGES,
+  TYPES, PROPS, CLASSES, TOKEN_TYPES, DOC_RULES, OPS, PAGE_KINDS, SERVER_KINDS, HTTP_KINDS, REFUSALS, ROUTES, ROUTE_WHYS, LIMITS, LIMIT_ANSWERS, RANGES,
+  EXPORT_MAX_CHARS, EXPORT_TARGETS, CITE_RE,
   NODE_ID_RE, SLUG_RE, CLIENT_RE, SESSION_RE, BY_RE, IMAGE_FILE_RE, HOSTILE_MARKERS, PAUSE_WHYS, CLOSE_WHYS,
   docErrors, opErrors, applyEdit, resolve, makeSeqBook, shapeErrors, freeTexts, skipProblems, measureProblems, SKIP_CASES, MEASURE_CASES,
   startCanvasFake, openCanvas, request, playHttp, playExchange, exchangeOptions, exchangeProblems,
 } from './lib/canvas-fake.mjs';
+import { openChrome, canDrive } from './lib/chrome.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -173,6 +176,16 @@ const MESSAGES = {
   'image-response': [{ src: `images/${IMG}` }, [(m) => { m.src = 'images/0123456789abcdef.svg'; }, (m) => { m.src = IMG; }]],
   'local-request': [{ by: 'supervisor', via: 'apply', ops: [SET_OP] }, [(m) => { m.via = 'page'; }, (m) => { m.by = 'a b'; }, (m) => { m.ops = null; }]],
   'local-response': [{ rev: 5, edits: 1, saved: true }, [(m) => { m.saved = 'yes'; }, (m) => { m.edits = 0; }, (m) => { m.rev = -1; }]],
+  'export-response': [{
+    target: 'web', rev: 3, tree: 'a'.repeat(40), files: [{ name: 'cart.html', text: '<p>\n' }, { name: 'canvas.css', text: ':root{}\n' }],
+    report: { loose: [{ id: 'r1', page: 'p1', parent: 'f1' }], cut: [{ id: 'i1', page: 'p1' }], images: [IMG] },
+  }, [
+    (m) => { m.target = 'swiftui'; }, (m) => { m.target = 'spec'; }, (m) => { m.rev = -1; }, (m) => { m.tree = 'a'.repeat(39); }, (m) => { m.tree = 'A'.repeat(40); }, (m) => { delete m.tree; },
+    (m) => { m.files.reverse(); }, (m) => { m.files.shift(); }, (m) => { m.files[1].name = 'cart-2.html'; }, (m) => { m.files[0].name = '../cart.html'; }, (m) => { m.files.unshift({ ...m.files[0] }); },
+    (m) => { m.files[0].text = '<p>'; }, (m) => { m.files[0].text = '<p>\n\n'; }, (m) => { m.files[0].type = 'text/html'; }, (m) => { m.files = {}; },
+    (m) => { delete m.report.images; }, (m) => { m.report.loose[0].parent = 'a.b'; }, (m) => { delete m.report.loose[0].parent; }, (m) => { m.report.cut.push({ ...m.report.cut[0] }); },
+    (m) => { m.report.cut = null; }, (m) => { m.report.images = [`images/${IMG}`]; }, (m) => { m.report.images = [IMG, IMG]; },
+  ]],
   'error-response': [{ why: 'no-session' }, [(m) => { m.why = 'nah'; }]],
   'note-anchor': [{ node: 'r1' }, [(m) => { m.node = long(65); }, (m) => { m.node = 'a\nb'; }, (m) => { m.node = ''; }, (m) => { m.node = '\ud800'; }]],
   'presence-here': [{ t: 'here', at: AT, visible: true }, [
@@ -290,9 +303,13 @@ const MAGIC = {
   gif: (b) => b.subarray(0, 4).toString('latin1') === 'GIF8',
   webp: (b) => b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP',
 };
-// { kind: 'doc' | 'refused' | 'http' | 'exchange' | 'image' | 'message', shape? } or null for an unknown file.
+// { kind: 'doc' | 'refused' | 'http' | 'exchange' | 'image' | 'message' | 'reference' | 'static' | 'golden', shape? } or null for an unknown file;
+// the last three, what is rendered or exported from a document, with the names its document may have (a golden's part is cut from the end).
 function fixtureKind(rel) {
   if (rel.startsWith('images/')) return IMAGE_FILE_RE.test(rel.slice('images/'.length)) ? { kind: 'image' } : null;
+  const from = /^(?:(ref|static)-([a-z0-9]+(?:-[a-z0-9]+)*)\.html|golden-(?:web|tokens|spec)-([a-z0-9]+(?:-[a-z0-9]+)*)\.(?:html|css|json|md))$/.exec(rel);
+  if (from && from[1]) return { kind: from[1] === 'ref' ? 'reference' : 'static', docs: [from[2]] };
+  if (from) return { kind: 'golden', docs: from[3].split('-').map((_, i, w) => w.slice(0, i + 1).join('-')) };
   if (rel.includes('/') || !rel.endsWith('.json')) return null;
   const base = rel.slice(0, -'.json'.length);
   if (base === 'hostile' || /^doc-[a-z0-9-]+$/.test(base)) return { kind: 'doc' };
@@ -316,6 +333,7 @@ const imagesOf = () => {
   const bytes = names.reduce((s, f) => s + fs.statSync(path.join(FIX, 'images', f)).size, 0);
   return { images: new Set(names), folderBytes: bytes };
 };
+const docFileOf = (name) => (name === 'hostile' ? 'hostile.json' : `doc-${name}.json`);
 const docFixtures = () => fixtureFiles().filter((f) => (fixtureKind(f) || {}).kind === 'doc');
 // A value at a stored property path (groups nested by their dots), or undefined.
 function valueAt(n, p) {
@@ -346,6 +364,28 @@ function tokenTypesOf(tokens) {
       else if (v && typeof v === 'object') stack.push(v);
     }
   }
+  return out;
+}
+// Every element of a hand-written render inside its <main>, read from its source: its tag, its pair
+// (data-in, data-node) as "<in> <node>", and whether it is a vector's <path>, which carries none.
+function renderedElements(html) {
+  const main = /<main[^>]*>([\s\S]*)<\/main>/.exec(html.replace(/<!--[\s\S]*?-->/g, ''));
+  assert.ok(main, 'a <main>');
+  const of = (tag, name) => new RegExp(`\\s${name}="([^"]*)"`).exec(tag)?.[1];
+  return [...main[1].matchAll(/<([a-z][a-z0-9]*)\b[^>]*>/gi)].map(([tag, name]) => ({ tag: name.toLowerCase(), node: of(tag, 'data-node'), pair: `${of(tag, 'data-in') ?? ''} ${of(tag, 'data-node')}` }));
+}
+// §11's pairs of a page, in document order: every node, and inside each instance its component's descendants.
+function pairsOf(doc, pageId) {
+  const out = [];
+  const walk = (ids, inside) => {
+    for (const id of ids) {
+      const n = doc.nodes[id];
+      out.push(`${inside.join('/')} ${id}`);
+      if (n.type === 'instance') walk(doc.nodes[n.component].children, [...inside, id]);
+      else walk(n.children ?? [], inside);
+    }
+  };
+  walk(doc.pages.find((p) => p.id === pageId).children, []);
   return out;
 }
 const FREE_KINDS = ['page-name', 'node-name', 'text', 'prop-default', 'prop-value', 'variant-text', 'override-text'];
@@ -983,7 +1023,7 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
     assert.deepEqual([...OPS], ['set', 'add', 'del', 'move', 'token']);
     assert.deepEqual([...PAGE_KINDS], ['edit', 'select', 'pong']);
     assert.deepEqual([...SERVER_KINDS], ['welcome', 'ops', 'saved', 'refused', 'selections', 'paused', 'resumed', 'reload', 'closed', 'ping']);
-    assert.deepEqual([...HTTP_KINDS], ['doc-response', 'image-request', 'image-response', 'local-request', 'local-response', 'error-response']);
+    assert.deepEqual([...HTTP_KINDS], ['doc-response', 'image-request', 'image-response', 'local-request', 'local-response', 'export-response', 'error-response']);
     assert.deepEqual([...REFUSALS], ['shape', 'prop', 'value', 'missing', 'parent', 'exists', 'cycle', 'ref', 'limit', 'view']);
     assert.deepEqual([...PAUSE_WHYS], ['branch-moved', 'worktree-gone', 'index-dirty']);
     assert.deepEqual([...CLOSE_WHYS], ['landed', 'removed']);
@@ -1630,6 +1670,11 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
     sameSet(names('Page messages', ['t', 'Shape']), PAGE_KINDS, 'Page messages');
     sameSet(names('Server messages', ['t', 'Shape']), SERVER_KINDS, 'Server messages');
     sameSet(names('HTTP bodies', ['Kind', 'Shape']), HTTP_KINDS, 'HTTP bodies');
+    const whys = table(md, 'HTTP bodies', ['Kind', 'Shape']).find((r) => first(r[0], 'HTTP bodies') === 'error-response')[1];
+    sameSet(spans(whys).slice(1), [...ROUTE_WHYS, 'limit'], "error-response's whys beside the refusal codes, with the export route's limit named");
+    for (const why of [...ROUTE_WHYS, ...REFUSALS]) assert.deepEqual(shapeErrors('error-response', { why }), [], `${why} is an error-response`);
+    assert.deepEqual(table(md, 'The exporters', ['Exporter', 'Files, in order']).map((r) => [first(r[0], 'The exporters'), spans(r[1])]),
+      Object.entries(EXPORT_TARGETS).map(([k, files]) => [`export${k[0].toUpperCase()}${k.slice(1)}`, [...files]]), "each exporter's files, in order");
     assert.deepEqual(names('Refusals', ['why', 'When']), [...REFUSALS], 'Refusals, in order');
     // document rules: names and codes, in judgement order
     const rules = table(md, 'Document rules', ['Rule', 'Code', 'What']).map(([r, c, w]) => { assert.ok(w.length > 0); return [first(r, 'rule'), first(c, 'code')]; });
@@ -1800,6 +1845,12 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
       '**Statuses in order**: the guards (the host, the forbidden headers, the token: 403; the body: 413), then a slug `land` closed 423 `{ "why": "closed" }`, then any other slug not open for editing 404, then no session 503, then the body (400 for bad JSON or keys), then 409 or 200.',
       'the owner-action guards and a 50 MB body limit (413 from `Content-Length`)',
       'The fake answers 501 within the limit.',
+      "The document is the one the doc route answers with: the open canvas's, or main's with `at=main`.",
+      'The exporter runs in a child process with a 30 s limit',
+      "200 is an `export-response`: `tree` is the git tree id of the canvas's folder on main when the document is main's, else null.",
+      '**Export statuses in order**: the data GET guards (the host check, the relay mark: 403); a `target` missing or any other word, `swiftui` among them until it has an exporter, 400 `{ "why": "target" }`, judged before the canvas is looked for;',
+      'a slug neither open nor on main, a slug only on main asked without `at`, or an `at` other than `main` 404, a canvas whose worktree is off its own branch and that no session holds 503, a document that can\'t be read or isn\'t valid 500; an export over `EXPORT_MAX_CHARS` (§11) 413 `{ "why": "limit" }`; the child past its 30 s 503; then 200.',
+      'Only the 400 and the 413 carry a body. Any method but GET is 404, after the owner-action guards every POST under `/api/canvas/` passes first (403, 415).',
       "the fake doesn't serve them (404)",
     ]);
     all(md, 'Presence on a canvas', [
@@ -1820,6 +1871,58 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
       'and `\\(` written as `\\\\(` so nothing interpolates',
       'Markdown: names and text inside code spans whose fence is longer than any run of backticks they hold',
       'goldens',
+      '`exportWeb(doc)`, `exportTokens(doc)` and `exportSpec(doc, { slug, tree })`',
+      'Each returns `{ ok: true, files: [{ name, text }], report }`, or `{ ok: false, errors }`',
+      'Every `text` ends with exactly one line feed.',
+      // names
+      "every run of characters outside `[a-z0-9]` made one `-`, a `-` at either end dropped; if nothing is left, the node's type, or `page` for a page; and an `n` put before a leading digit",
+      'a name already taken gets the first of `-2`, `-3`, … that is free',
+      "for each page in order, the page's own name, then its tree depth first, children in order; then the tokens, depth first in key order",
+      'a component claims `<name>` and `<name>-at` at its place, and a typography token its five variable names (Tokens, below) at its own',
+      "**A variant's name** is sanitised and numbered among its component's variants, in key order.",
+      // the report and the cap
+      '`{ "loose": [{ "id", "page", "parent" }], "cut": [{ "id", "page" }], "images": ["<file>"] }`',
+      'each node whose parent is a frame or component with `layout.mode` `none`, once, where the document holds it',
+      'each instance the web export writes as its cut box, with the page it was cut on',
+      'the files the web export refers to, as `<16 hex>.<ext>` without `images/`',
+      `\`EXPORT_MAX_CHARS\` is \`${EXPORT_MAX_CHARS}\``,
+      'Once what is written so far reaches it, every later instance is its cut box',
+      "An export whose text outside instances passes it alone is `{ ok: false, errors: [{ rule: 'limits', code: 'limit', where, message }] }`.",
+      // the web export
+      'There is no script and no `style` attribute.',
+      'one written inside an instance\'s copy also carries `data-in`, the ids of the instances it is inside, outermost first, joined by `/`',
+      'No pair appears twice in a page\'s document',
+      "the `:root` block of the tokens (`tokens.css`, byte for byte); the reset `*{box-sizing:border-box;margin:0;padding:0}img,svg{display:block}`, so a fixed size includes border and padding; every node's base rule in document order, components' own trees among them, instances aside; every component's variant rules; every instance's rules, its own class first",
+      '**A `$ref` is always `var(--<token name>)`**, never its value.',
+      "sets `font-family`, `font-size`, `font-weight`, `line-height` and `letter-spacing`, each by that token's own variable",
+      '**Components are classes.**',
+      'and `.<component>-at`, after it, where the definition itself sits',
+      'A variant is a modifier: `.<component>--<variant> .<descendant>{…}`',
+      'as `<template data-component="<component id>">` at the end of `<main>`',
+      'An instance is a copy of the markup.',
+      "**A descendant's rule is whole, never a diff**",
+      "**A descendant's rule goes by its declarations**: the ones `staticPage` writes for it in that place, from its resolved values and its parent's resolved `layout.mode`",
+      "A nested instance's are only where it sits, as in its own class: its box is its component's class, and no such rule repeats it.",
+      "A property that an earlier rule of that descendant's own sets (its base rule, a nested instance's own class, and for an instance's rule its variant's) and they don't is set back",
+      "on a nested instance to what its component's `.<component>` gives for it, where that gives one; else `display` to `block`, any other to `revert`.",
+      'Nothing else is set back, neither the reset nor `.<component>`.',
+      'Each page\'s file is `<!doctype html>`, a generated-by comment, `staticPage`\'s `<meta charset="utf-8">` and viewport line,',
+      'one rule per descendant whose declarations the variant changes',
+      'What sits in the markup is the resolved value too: a text, an image\'s `src`, a vector\'s `d`.',
+      'each once, in the order its pages first write them, an instance\'s resolved `src` among them.',
+      "§2 lets no variant or override name a component's root (`ref`)",
+      // tokens, spec, citation
+      "`tokens.json` is the document's `tokens` as stored, `JSON.stringify(tokens, null, 2)`",
+      'A typography token is five variables, in this order: `--<name>-font-family`, `--<name>-font-size`, `--<name>-font-weight`, `--<name>-line-height`, `--<name>-letter-spacing`.',
+      'one line of at most 200 characters goes in a code span',
+      'Any other, one holding a line feed or carriage return or longer than that, goes in a fenced block under its list item',
+      'nothing from the document starts a line of `spec.md` outside a fenced block the exporter opened',
+      'A ticket cites a node of one version of a canvas as `canvas:<slug>@tree:<40 hex>#<node id>`',
+      `\`${CITE_RE.source}\``,
+      "1. Main's history can't be read (no main ref, or a shallow clone): a warning that the citation is not checked, never an error.",
+      '2. `<slug>` is not a canvas on main: an error',
+      "3. `<tree>` is not the folder's tree at any of the commits that changed it, newest first along main's first parents, at most 500 of them: an error",
+      "4. That version's `canvas.json` is not a valid document, or `<node id>` is not one of its nodes (a page id is not a node): an error",
     ]);
     all(md, 'Not defended', [
       'A process that can read `run/canvas-token` edits as any session name it claims.',
@@ -1868,6 +1971,8 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
       'An expected list may end with `{ "$close": <code> }`',
       'In expected messages `"$session"` matches the canvas\'s current session id and `"$conn:<name>"` that connection\'s conn; nothing else is a placeholder.',
       '**An HTTP fixture** (`http-<route key>-<case>.json`)',
+      '`ref-<doc>.html`, `static-<doc>.html` and `golden-<target>-<doc>[-<part>].<html|css|json|md>`',
+      'written by hand from the document and this contract alone, in its own style, never made by `staticPage` or an exporter',
       "An `open`'s `person` and `level` are the `x-devteam-person` and `x-devteam-level` headers, null for none (both null is the owner).",
       'A `local` step posts its body with the fake\'s token and `Content-Type: application/json`; a step with no `body` checks the status alone, saying nothing of the answer\'s body.',
       "A `do`'s `arg` is the `why` for `pause` (`branch-moved` when absent) and a document fixture's name for `replace`; the other controls take none.",
@@ -1900,6 +2005,15 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
     has(section(md, 'The fake'), '`refused-*.json`', '§14 the fixtures');
   });
 
+  await t.test('contract: the citation', () => {
+    const tree = 'a1'.repeat(20);
+    for (const ok of [`canvas:checkout@tree:${tree}#pay`, `canvas:a-2@tree:${tree}#k1_x-2`, `canvas:a@tree:${tree}#${long(40)}`]) assert.ok(CITE_RE.test(ok), `${ok} is a citation`);
+    for (const bad of [
+      `checkout@tree:${tree}#pay`, `canvas:Checkout@tree:${tree}#pay`, `canvas:check--out@tree:${tree}#pay`, `canvas:checkout@${tree}#pay`, `canvas:checkout@tree:${tree.slice(1)}#pay`,
+      `canvas:checkout@tree:${tree.toUpperCase()}#pay`, `canvas:checkout@tree:${tree}`, `canvas:checkout@tree:${tree}#`, `canvas:checkout@tree:${tree}#a.b`, `canvas:checkout@tree:${tree}#${long(41)}`, `canvas:checkout@tree:${tree}#pay\n`,
+    ]) assert.ok(!CITE_RE.test(bad), `${JSON.stringify(bad)} is no citation`);
+  });
+
   await t.test('fixtures: every file is known', () => {
     const files = fixtureFiles();
     assert.ok(files.length > 0);
@@ -1922,16 +2036,26 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
         assert.deepEqual(docErrors(fx.doc, { images, folderBytes }), fx.errors, `${rel}: docErrors gives exactly its errors`);
       } else if (k.kind === 'message') {
         assert.deepEqual(shapeErrors(k.shape, readFix(rel)), [], `${rel} holds to ${k.shape}`);
+      } else if (['reference', 'static', 'golden'].includes(k.kind)) {
+        assert.ok(k.docs.some((name) => files.includes(docFileOf(name))), `${rel} names a document fixture`);
+        const text = fs.readFileSync(path.join(FIX, rel), 'utf8');
+        assert.match(text, /\S[\s\S]*\n$/, `${rel} is text ending with a line feed`);
+        if (rel.endsWith('.json')) readFix(rel);
       } else {
         // http-* (T3) and exchange-* (T4) are checked by their own runners; here they need only parse
         readFix(rel);
       }
     }
     // the rule itself: unknown names are unknown
-    for (const bad of ['notes.json', 'msg-nope.json', 'doc.json', 'images/0123456789ABCDEF.png', 'images/x.png', 'golden/a.html', 'doc-a.txt', 'msg-ops_x.json', 'refused.json', 'refused-A.json']) {
+    for (const bad of ['notes.json', 'msg-nope.json', 'doc.json', 'images/0123456789ABCDEF.png', 'images/x.png', 'golden/a.html', 'golden/ref-export.html', 'golden-web.html', 'golden-swiftui-export.css', 'golden-web-export.svg', 'golden-web-export', 'golden-web--export.css', 'golden-web-Export.css',
+      'ref-.html', 'ref.html', 'ref-Export.html', 'static-Every-type.html', 'static-a--b.html', 'ref-export-.html', 'golden-spec-Hostile.md', 'ref-export.json', 'ref-export.css', 'ref-a/b.html', 'static-export.css', 'static.html', 'page.html', 'doc-export.html', 'doc-a.txt', 'msg-ops_x.json', 'refused.json', 'refused-A.json']) {
       assert.equal(fixtureKind(bad), null, `${bad} is unknown`);
     }
     assert.deepEqual(fixtureKind('refused-dotted-key.json'), { kind: 'refused' });
+    assert.deepEqual(fixtureKind('ref-export.html'), { kind: 'reference', docs: ['export'] });
+    assert.deepEqual(fixtureKind('static-every-type.html'), { kind: 'static', docs: ['every-type'] });
+    for (const name of ['golden-web-export-checkout.html', 'golden-web-export.css', 'golden-tokens-export.json', 'golden-tokens-export.css', 'golden-spec-hostile.md']) assert.equal(fixtureKind(name)?.kind, 'golden', `${name} is a golden`);
+    assert.deepEqual(fixtureKind('golden-web-every-type-parts.html').docs, ['every', 'every-type', 'every-type-parts'], "a golden's document, its part cut from the end");
     assert.deepEqual(fixtureKind('msg-ops-local.json'), { kind: 'message', shape: 'ops' });
     assert.deepEqual(fixtureKind('presence-move-empty.json'), { kind: 'message', shape: 'presence-move' });
   });
@@ -1966,6 +2090,48 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
     const flat = readFix('refused-dotted-key.json').doc.nodes.card['layout.mode'];
     assert.equal(typeof flat, 'string', "refused-dotted-key.json's card holds a flat layout.mode string");
     for (const m of HOSTILE_MARKERS) assert.ok(flat.includes(m), `refused-dotted-key.json's flat value holds ${JSON.stringify(m)}`);
+  });
+
+  await t.test('fixtures: doc-export uses what the exporters write', () => {
+    const d = readFix('doc-export.json');
+    const nodes = Object.entries(d.nodes);
+    const list = nodes.map(([, n]) => n);
+    const typeAt = (ref) => valueAt(d.tokens, ref).$type;
+    assert.equal(d.pages.length, 1, 'one page, so one reference render');
+    sameSet([...new Set(list.map((n) => n.type))], TYPES, 'doc-export: every node type');
+    sameSet([...new Set(list.filter((n) => n.layout).map((n) => n.layout.mode))], PROPS.frame['layout.mode'].words, 'doc-export: every layout mode');
+    sameSet([...tokenTypesOf(d.tokens)], TOKEN_TYPES, 'doc-export: a token of each type');
+    const used = new Set([...JSON.stringify(d.nodes).matchAll(/"\$ref":"([^"]+)"/g)].map((m) => typeAt(m[1])));
+    sameSet([...used], TOKEN_TYPES, 'doc-export: a $ref to a token of each type');
+    assert.ok(list.some((n) => n.type === 'text' && n.font?.$ref && typeAt(n.font.$ref) === 'typography'), 'doc-export: a text whose font is a typography token');
+    const grid = list.find((n) => n.layout?.mode === 'grid');
+    assert.ok(grid.layout.columns.length > 1 && grid.layout.rows.length > 1 && grid.children.length > grid.layout.columns.length, 'doc-export: a grid with tracks, its children past one row');
+    assert.ok(list.some((n) => n.type === 'frame' && n.layout.mode === 'none' && n.children.some((id) => d.nodes[id].x && d.nodes[id].y)), 'doc-export: a loose child, placed by hand');
+    const [compId, comp] = nodes.find(([, n]) => n.type === 'component');
+    const instances = list.filter((n) => n.type === 'instance' && n.component === compId);
+    assert.equal(instances.length, 2, 'doc-export: two instances of the component');
+    assert.ok(Object.keys(comp.variants).length >= 1 && instances.some((n) => n.variant), 'doc-export: a variant, used');
+    assert.ok(instances.some((n) => uses(n, 'overrides.<id>.<prop>') && uses(n, 'props.<name>')), 'doc-export: an instance with overrides and a prop value');
+    assert.ok(instances.some((n) => !n.variant && !uses(n, 'overrides.<id>.<prop>') && !uses(n, 'props.<name>')), 'doc-export: and one plain, so the prop defaults show');
+  });
+
+  await t.test('fixtures: the reference renders, as written', () => {
+    const refs = fixtureFiles().filter((f) => fixtureKind(f)?.kind === 'reference');
+    assert.ok(refs.includes('ref-export.html'), 'ref-export.html is there');
+    for (const rel of refs) {
+      const html = fs.readFileSync(path.join(FIX, rel), 'utf8');
+      const doc = readFix(docFileOf(fixtureKind(rel).docs[0]));
+      const bare = html.replace(/<!--[\s\S]*?-->/g, '');
+      assert.doesNotMatch(bare, /<script|<iframe|<object|<embed|<link|<base|<meta[^>]*http-equiv|\son[a-z]+\s*=|javascript:|@import|url\(/i, `${rel}: no script, and nothing that loads`);
+      const images = new Set(Object.values(doc.nodes).filter((n) => n.type === 'image').map((n) => n.src));
+      sameSet([...new Set([...bare.matchAll(/\s(?:src|href|srcset|poster|data)\s*=\s*"([^"]*)"/gi)].map((m) => m[1]))], [...images], `${rel}: it names the document's images alone`);
+      const els = renderedElements(html);
+      assert.deepEqual(els.filter((e) => e.node === undefined).map((e) => e.tag).filter((tag) => tag !== 'path'), [], `${rel}: every element carries its data-node`);
+      const page = /<main data-page="([^"]+)">/.exec(bare)?.[1];
+      assert.deepEqual(els.filter((e) => e.tag !== 'path').map((e) => e.pair), pairsOf(doc, page), `${rel}: the document's pairs, each once, in its order`);
+      // not staticPage's page, nor an exporter's: none of the marks either writes
+      assert.doesNotMatch(bare, /data-type=|data-name=|<template|\sstyle=|canvas\.css|Generated by/, `${rel}: none of a generated page's marks`);
+    }
   });
 
   await t.test('fixtures: resolve on doc-every-type', () => {
@@ -2577,4 +2743,154 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
     assert.equal(({}).text, undefined);
     assert.equal(({}).x, undefined);
   });
+});
+
+// The fixtures folder on a port the system chose, every request logged; `extra` adds markup to the page.
+async function serveFixtures(extra = '') {
+  const asked = [];
+  const server = http.createServer((req, res) => {
+    asked.push(req.url);
+    const file = path.join(FIX, req.url);
+    if (!/^\/(?:ref-[a-z0-9-]+\.html|images\/[0-9a-f]{16}\.png)$/.test(req.url) || !fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
+    const html = req.url.endsWith('.html');
+    res.writeHead(200, { 'content-type': html ? 'text/html; charset=utf-8' : 'image/png' });
+    res.end(html ? fs.readFileSync(file, 'utf8').replace('</main>', () => `${extra}</main>`) : fs.readFileSync(file));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return { origin: `http://127.0.0.1:${server.address().port}`, asked, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) };
+}
+
+test('canvas contract: ref-export.html opens in Chrome, asks for nothing but its image, and draws the document', { skip: canDrive ? false : 'no Chrome to drive here' }, async () => {
+  const doc = readFix('doc-export.json');
+  const chrome = await openChrome();
+  const servers = [];
+  try {
+    const page = await chrome.newPage();
+    await page.send('Page.enable');
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 700, deviceScaleFactor: 1, mobile: false });
+    // loaded, with everything the page asked for, whoever it asked (the browser's own list, failures included),
+    // but the /favicon.ico the browser asks its origin for by itself, some loads and not others (the page
+    // names no icon: the source check refuses a <link>)
+    const open = async (url) => {
+      await page.send('Page.navigate', { url });
+      await until(() => page.ev(`location.href === ${JSON.stringify(url)} && document.readyState === 'complete'`), `${url} loads`, 20000);
+      // Chrome lists a resource a moment after it loads, not by the time the page is complete: a served
+      // page is read once each of its images is listed (a file opened from disk lists none)
+      if (url.startsWith('http')) await until(() => page.ev("[...document.images].every((i) => performance.getEntriesByName(i.src).length > 0)"), `${url}'s images are listed`, 20000);
+      const own = `${new URL(url).origin}/favicon.ico`;
+      return (await page.ev("performance.getEntriesByType('resource').map((e) => e.name)")).filter((u) => u !== own);
+    };
+    const other = await serveFixtures();
+    servers.push(other);
+    const leaky = await serveFixtures(`<img src="${other.origin}/leak.png">`);
+    servers.push(leaky);
+    assert.ok((await open(`${leaky.origin}/ref-export.html`)).includes(`${other.origin}/leak.png`), 'a request to another origin would be seen');
+
+    const s = await serveFixtures();
+    servers.push(s);
+    const image = doc.nodes.photo.src;
+    assert.deepEqual(await open(`${s.origin}/ref-export.html`), [`${s.origin}/${image}`], 'its one request is the document\'s image');
+    assert.deepEqual(s.asked.filter((u) => u !== '/favicon.ico').sort(), [`/${image}`, '/ref-export.html'], 'the server saw the page and the image');
+    assert.ok(await page.ev("document.querySelector('[data-node=photo]').naturalWidth > 0"), 'the image loads');
+
+    // the same file opened from disk draws the same, and what the document fixes by number is drawn so
+    const boxes = () => page.ev("[...document.querySelectorAll('[data-node]')].map((e) => { const r = e.getBoundingClientRect(); return { pair: (e.dataset.in ?? '') + ' ' + e.dataset.node, left: r.left, top: r.top, width: r.width, height: r.height }; })");
+    const served = await boxes();
+    await open(pathToFileURL(path.join(FIX, 'ref-export.html')).href);
+    const drawn = await boxes();
+    assert.deepEqual(drawn, served, 'the file drawn from disk is the one drawn from a server');
+    const by = new Map(drawn.map((b) => [b.pair, b]));
+    const near = (got, want, what) => assert.ok(Math.abs(got - want) <= 2, `${what}: ${got}, the document says ${want}`);
+    for (const [id, n] of Object.entries(doc.nodes)) {
+      const b = by.get(` ${id}`);
+      for (const [axis, side] of [['w', 'width'], ['h', 'height']]) if (typeof n.size?.[axis] === 'number') near(b[side], n.size[axis], `${id}'s ${side}`);
+      const at = doc.nodes[n.parent];
+      if (at && at.layout.mode !== 'none') continue;
+      const from = at ? by.get(` ${n.parent}`) : { left: 0, top: 0 };
+      near(b.left - from.left, n.x ?? 0, `${id}'s x`);
+      near(b.top - from.top, n.y ?? 0, `${id}'s y`);
+    }
+    assert.equal(by.get('later button-mark').width, 0, "the plain instance hides the mark, by the prop's default");
+    // each element's fill, text colour and gap as the document gives them (an instance's root shows its
+    // component's box, a descendant inside one its resolved values); a vector's paint is on its path
+    const token = (ref) => valueAt(doc.tokens, ref).$value;
+    const rgb = (c) => {
+      if (c === null) return 'rgba(0, 0, 0, 0)';
+      let r, g, b, a = 1;
+      if (typeof c === 'object') { const t = token(c.$ref); [r, g, b] = t.components.map((x) => Math.round(x * 255)); a = t.alpha ?? 1; } else {
+        const h = c.slice(1);
+        const p = h.length <= 4 ? [...h].map((x) => parseInt(x + x, 16)) : h.match(/../g).map((x) => parseInt(x, 16));
+        [r, g, b] = p;
+        if (p.length === 4) a = Math.round((p[3] / 255) * 1000) / 1000;
+      }
+      return a === 1 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${a})`;
+    };
+    const px = (v) => `${typeof v === 'object' ? token(v.$ref).value : v}px`;
+    // a gap of 0 may be drawn as no gap at all, which Chrome reports as normal
+    const gap = (got, v, what) => assert.ok(got === px(v) || (px(v) === '0px' && got === 'normal'), `${what}: ${got}, the document says ${px(v)}`);
+    const valuesOf = (inside, id) => {
+      if (inside) return resolve(doc, inside.split('/').at(-1))[id];
+      const n = doc.nodes[id].type === 'instance' ? doc.nodes[doc.nodes[id].component] : doc.nodes[id];
+      return Object.fromEntries(Object.keys(PROPS[n.type]).map((p) => [p, valueAt(n, p) ?? PROPS[n.type][p].default]));
+    };
+    const drawn2 = await page.ev("[...document.querySelectorAll('[data-node]')].map((e) => { const s = getComputedStyle(e); return { inside: e.dataset.in ?? '', id: e.dataset.node, bg: s.backgroundColor, color: s.color, rowGap: s.rowGap, columnGap: s.columnGap, padding: [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft], columns: s.gridTemplateColumns, rows: s.gridTemplateRows, borderWidth: s.borderTopWidth, borderColor: s.borderTopColor, radius: s.borderTopLeftRadius, opacity: s.opacity, fontFamily: s.fontFamily, fontSize: s.fontSize, fontWeight: s.fontWeight, lineHeight: s.lineHeight, path: ((p) => p && (({ fill, stroke, strokeWidth }) => [fill, stroke, strokeWidth])(getComputedStyle(p)))(e.querySelector(':scope > path')) }; })");
+    // a font is a typography token or fields, each maybe a $ref
+    const STACK = { sans: 'sans-serif', serif: 'serif', mono: 'monospace' };
+    const fontOf = (f) => {
+      const ref = (x) => (x && typeof x === 'object' && x.$ref ? token(x.$ref) : x);
+      if (f.$ref) { const t = token(f.$ref); return { family: STACK[t.fontFamily], size: t.fontSize.value, weight: t.fontWeight, lineHeight: t.lineHeight }; }
+      const size = ref(f.size);
+      return { family: STACK[ref(f.family)], size: typeof size === 'object' ? size.value : size, weight: ref(f.weight), lineHeight: ref(f.lineHeight) };
+    };
+    let compared = 0;
+    for (const e of drawn2) {
+      const type = doc.nodes[e.id].type;
+      const v = valuesOf(e.inside, e.id);
+      const at = `${e.inside} ${e.id}`;
+      assert.equal(Number(e.opacity), v.opacity, `${at}'s opacity`);
+      if (type === 'text') {
+        assert.equal(e.color, rgb(v.color), `${at}'s colour`);
+        const f = fontOf(v.font);
+        assert.deepEqual([e.fontFamily, e.fontSize, e.fontWeight, e.lineHeight], [f.family, `${f.size}px`, String(f.weight), `${f.size * f.lineHeight}px`], `${at}'s font family, size, weight and line height`);
+        compared++;
+        continue;
+      }
+      if (type === 'vector') {
+        const none = (c) => (c === null ? 'none' : rgb(c));
+        assert.deepEqual(e.path, [none(v.fill), none(v.stroke), v.stroke === null ? '1px' : px(v.strokeWidth)], `${at}'s path's fill, stroke and stroke width`);
+        compared++;
+        continue;
+      }
+      if ('radius' in v) assert.equal(e.radius, px(v.radius), `${at}'s radius`);
+      if (type === 'image') continue;
+      assert.equal(e.bg, rgb(v.fill), `${at}'s fill`);
+      if (v.stroke === null) assert.equal(e.borderWidth, '0px', `${at} has no border`);
+      else assert.deepEqual([e.borderWidth, e.borderColor], [px(v.strokeWidth), rgb(v.stroke)], `${at}'s border`);
+      compared++;
+      const mode = v['layout.mode'];
+      if (mode === 'row' || mode === 'grid') gap(e.columnGap, v['layout.gap'], `${at}'s gap across`);
+      if (mode === 'column' || mode === 'grid') gap(e.rowGap, v['layout.gap'], `${at}'s gap down`);
+      // a layout's padding; a grid's tracks, drawn in px: a number as it is, the fr ones in their proportion
+      if (mode && mode !== 'none') assert.deepEqual(e.padding, v['layout.padding'].map(px), `${at}'s padding`);
+      if (mode === 'grid') for (const [axis, got] of [['columns', e.columns], ['rows', e.rows]]) {
+        const tracks = v[`layout.${axis}`];
+        const drawnAt = got.split(' ').map(parseFloat);
+        const perFr = tracks.flatMap((t, i) => (/fr$/.test(t) ? [drawnAt[i] / parseFloat(t)] : []));
+        tracks.forEach((t, i) => { if (typeof t === 'number') near(drawnAt[i], t, `${at}'s ${axis}, track ${i + 1}`); });
+        for (const f of perFr) near(f, perFr[0], `${at}'s ${axis}, one fr`);
+      }
+    }
+    assert.equal(compared, drawn2.filter((e) => doc.nodes[e.id].type !== 'image').length, 'every element but the image compared');
+    assert.ok(by.get('pay button-mark').width > 0, 'the other shows it, by its prop value');
+    const texts = await page.ev("Object.fromEntries([...document.querySelectorAll('[data-node]')].filter((e) => !e.children.length && e.textContent).map((e) => [(e.dataset.in ?? '') + ' ' + e.dataset.node, e.textContent]))");
+    const want = {};
+    for (const [id, n] of Object.entries(doc.nodes)) {
+      if (n.type === 'text') want[` ${id}`] = n.text;
+      if (n.type === 'instance') for (const [d, v] of Object.entries(resolve(doc, id))) if (doc.nodes[d].type === 'text') want[`${id} ${d}`] = v.text;
+    }
+    assert.deepEqual(texts, want, 'every text, the instances\' resolved');
+  } finally {
+    await chrome.close();
+    for (const s of servers) await s.close();
+  }
 });
