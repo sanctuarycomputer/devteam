@@ -22,13 +22,15 @@ const RF = `(() => {
   const si = window.setInterval;
   window.setInterval = function (f, ms, ...a) { return f && f.name === 'load' && ms === 10000 ? 0 : si.call(this, f, ms, ...a); };
   const f0 = window.fetch;
-  const S = window.__rf = { refuse: {}, ok: {}, down: {}, hold: null, ask: null, posts: [] };
+  const S = window.__rf = { refuse: {}, ok: {}, down: {}, hold: null, ask: null, posts: [], reports: [] };
   const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
   window.fetch = async (u, o) => {
     const url = String(u && u.url ? u.url : u);
     const method = String(o?.method || 'GET').toUpperCase();
     const m = /^\\/api\\/([a-z-]+)/.exec(url);
     if (method === 'POST' && m) {
+      // the page's failure reports, for the box's operator: kept apart from the owner's posts
+      if (m[1] === 'action-failure') { S.reports.push(JSON.parse(o.body)); return f0(u, o); }
       S.posts.push(m[1]);
       if (S.hold) await S.hold;
       if (Object.hasOwn(S.down, m[1])) throw new TypeError('Failed to fetch');
@@ -339,6 +341,7 @@ test('flash toast: confirmations on a scratch dashboard', { skip: canDrive ? fal
     assert.deepEqual(await toasts(), ["Sent to the supervisor's terminal | 1. Yes"]);
   });
 
+  const reported = async () => { const { at, ...r } = (await p.ev('window.__rf.reports.at(-1)')) ?? {}; return r; };
   await t.test("flash toast A3: the terminal not answering is the error flash 'The dashboard did not answer; look at the terminal before trying again.'", async () => {
     await reset();
     const d = 'b2'.repeat(20);
@@ -348,6 +351,7 @@ test('flash toast: confirmations on a scratch dashboard', { skip: canDrive ? fal
     const e = await p.ev(one('ask'));
     // the Inbox is in the Threads panel: the flash is raised at the surface the card is on
     assert.deepEqual(e && { tone: e.tone, text: e.text, at: e.at }, { tone: 'error', text: 'The dashboard did not answer; look at the terminal before trying again.', at: 'threads' });
+    assert.deepEqual(await reported(), { action: 'pane-answer', message: 'no answer from the server' }, 'and reported for the operator');
     assert.equal(await p.ev(NO_RED), false, 'no red line on the card');
     assert.deepEqual(await toasts(), [], 'no toast');
   });
@@ -372,6 +376,7 @@ test('flash toast: confirmations on a scratch dashboard', { skip: canDrive ? fal
     await askOne(d);
     const e = await p.ev(one('ask'));
     assert.deepEqual(e && { tone: e.tone, text: e.text }, { tone: 'error', text: 'the dashboard answered 502' });
+    assert.deepEqual(await reported(), { action: 'pane-answer', status: 502 }, 'and reported for the operator');
     assert.equal(await p.ev(NO_RED), false, 'no red line on the card');
     assert.deepEqual(await toasts(), [], 'no toast');
   });
