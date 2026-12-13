@@ -13,7 +13,7 @@ const firstId = (s) => s.split('\n')[0].trim();
 const iso = (x) => new Date(x).toISOString();
 const DONE = 'its work is done';
 
-let P, F, R1, R2, R3, text, q0, q1, q2;
+let P, F, R1, R2, R3, text, q0, q1, q2, q3, qd;
 const at = {};
 const read = () => { const r = P.raw(['waits', '--json']); assert.equal(r.status, 0, r.err); return JSON.parse(r.out); };
 const row = (R, id) => R.tickets.find((x) => x.id === id);
@@ -42,6 +42,7 @@ before(() => {
   add('web-02-dep', 'hi', 'd');
   P.sup(['ticket', 'set', 'web-02-dep', '--json', JSON.stringify({ depends_on: ['web-03-open'] })]);
   add('web-38-twodeps', 'hi', 't', ['web-01-base', 'web-03-open']);
+  add('web-47-landedlast', 'hi', 'c', ['web-01-base']); // overlaps web-04-holder; its dependency lands last
   P.land('web-01-base', 0.01);
   // 4. claims: each claimed ticket made two hours ago, before its holder started
   old('web-05-claimed', 'hi', 'c');
@@ -111,6 +112,21 @@ before(() => {
   P.phase('web-29-starting', null, 'starting', 30000);
   old('web-30-afterstart', 'hi', 's');
 
+  // 11. parts are read only once every dependency has landed: these overlap a builder and a planner
+  add('web-39-behinddep', 'hi', 'c', ['web-03-open']);
+  add('web-40-behindguess', 'hi', 'g', ['web-03-open']);
+  // 12. a question on a real dependency shows on the ticket behind it too; a detail question on nobody
+  add('web-41-askeddep', 'hi', 'askeddep');
+  add('web-42-onasked', 'hi', 'onasked', ['web-41-askeddep']);
+  q3 = firstId(P.sup(['ask', '--question', 'Ship the asked dependency?', '--ticket', 'web-41-askeddep', '--choices', YN, '--recommendation', 'Yes', ...RATE]));
+  add('web-43-detail', 'hi', 'detail');
+  qd = firstId(P.sup(['ask', '--detail', '--ticket', 'web-43-detail', '--question', 'Should the button read Save?', '--recommendation', 'Save']));
+  // 13. made after its dependency landed and its holder started
+  add('web-44-olddep', 'hi', 'olddep');
+  P.land('web-44-olddep', -3);
+  add('web-45-lateclaim', 'hi', 'c', ['web-44-olddep']);
+  add('web-46-lateguess', 'hi', 'g', ['web-44-olddep']);
+
   R1 = read();
   const t = P.raw(['waits']);
   text = { status: t.status, out: t.out, one: P.raw(['waits', 'web-04-holder']) };
@@ -126,6 +142,7 @@ before(() => {
   at.edge19 = lineAt((l) => l.type === 'ticket' && l.op === 'set' && l.id === 'web-19-missing' && Array.isArray(l.depends_on));
   at.q0 = lineAt((l) => l.type === 'question' && l.op === 'new' && l.id === q0);
   at.start04 = lineAt((l) => l.type === 'phase' && l.by === 'web-04-holder' && l.to === 'starting');
+  for (const id of ['web-45-lateclaim', 'web-46-lateguess']) at[id] = lineAt((l) => l.type === 'ticket' && l.op === 'new' && l.id === id);
   at.park = lineAt((l) => l.type === 'goal' && l.id === P.G.lo && l.hold);
   for (const id of ['web-21-howner', 'web-22-hq', 'web-23-hqd', 'web-24-hfail', 'web-25-hext', 'web-26-hnone', 'web-37-hchore']) at[id] = lineAt((l) => l.type === 'ticket' && l.id === id && typeof l.held === 'string');
 });
@@ -161,6 +178,15 @@ test('C2: each kind with its class and who clears it', () => {
   is(only(R1, 'web-18-onsuper'), 'artificial', 'superseded-edge', 'web-16-super', 'supervisor');
   is(only(R1, 'web-19-missing'), 'artificial', 'missing-edge', 'zz-99-gone', 'supervisor');
   is(only(R1, 'web-20-hres'), 'artificial', 'resolved-hold', 'web-20-hres', 'kit');
+  // behind a dependency, an overlap with a builder or a planner is no wait yet
+  is(only(R1, 'web-39-behinddep'), 'real', 'dependency', 'web-03-open', null);
+  is(only(R1, 'web-40-behindguess'), 'real', 'dependency', 'web-03-open', null);
+  // the dependency's open question is the dependent's wait too
+  is(only(R1, 'web-41-askeddep'), 'real', 'owner', q3, null);
+  assert.deepEqual(row(R1, 'web-42-onasked').waits.map((w) => [w.class, w.kind, w.ref]), [['real', 'dependency', 'web-41-askeddep'], ['real', 'owner', q3]]);
+  // a detail question, open on its ticket, is no wait
+  assert.ok(P.lines().some((l) => l.type === 'question' && l.id === qd && l.detail === true && l.ticket === 'web-43-detail'), 'the detail question is in the log');
+  assert.deepEqual(row(R1, 'web-43-detail').waits, []);
 });
 
 test('C3: a cross-feature collision edge with no why is an order-edge; with a depends_why, or within a feature, a real dependency', () => {
@@ -194,7 +220,11 @@ test('C6: since is the time of the structured line or landing that began the wai
   assert.equal(only(R1, 'web-18-onsuper').since, at.super);
   assert.equal(only(R1, 'web-19-missing').since, at.edge19);
   assert.equal(only(R1, 'web-08-asked').since, at.q0);
-  assert.equal(only(R1, 'web-05-claimed').since, at.start04, 'the holder started after it was made');
+  // claim and footprint-guess: the latest of the holder's start, the ticket's creation and the landings
+  assert.equal(only(R1, 'web-05-claimed').since, at.start04, 'the holder started last');
+  assert.equal(only(R1, 'web-45-lateclaim').since, at['web-45-lateclaim'], 'the ticket was made last (claim)');
+  assert.equal(only(R1, 'web-46-lateguess').since, at['web-46-lateguess'], 'the ticket was made last (footprint-guess)');
+  assert.equal(only(R1, 'web-47-landedlast').since, at.base, 'its dependency landed last');
   for (const id of ['web-21-howner', 'web-22-hq', 'web-23-hqd', 'web-24-hfail', 'web-25-hext', 'web-26-hnone', 'web-37-hchore']) assert.equal(only(R1, id).since, at[id], id);
   const g = only(R3, 'web-10-lodep');
   assert.deepEqual([g.class, g.kind, g.ref, g.since], ['real', 'hold', `goal:${P.G.lo}`, at.park]);

@@ -66,6 +66,17 @@ Which fields go with which `event` (a new claim: `parts`, `marker`; an end: `of`
 
 **The Stack check.** A stack that ends without `base`'s merge (by `unstack`, or a hand `ticket set` that dropped `base`: an open stack whose base left `depends_on` reads as ended without merge) owes a fresh approving final review at the head carrying `- Stack check: <base>` before `merge` (quality.md, kit-1697).
 
+## A fake for consumers
+
+A claim taken by `worker <id>`, ended by its ticket's merge, and a stack begun and ended, as the log holds them (the kit adds `v`, `at` and `by`):
+
+```jsonl
+{"type":"claim","op":"new","id":"c-20261213-120000001-supervisor","event":"new","ticket":"web-01-dep","parts":["src/web-01-dep.js"],"marker":"run/starting/web-01-dep.123"}
+{"type":"claim","op":"new","id":"c-20261213-120000002-supervisor","event":"end","ticket":"web-01-dep","of":"c-20261213-120000001-supervisor","cause":"merged"}
+{"type":"stack","op":"new","id":"b-20261213-120000003-supervisor","event":"new","ticket":"web-04-ready","base":"web-01-dep","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+{"type":"stack","op":"new","id":"b-20261213-120000004-supervisor","event":"end","ticket":"web-04-ready","base":"web-01-dep","cause":"declined"}
+```
+
 ## Older kits
 
 A kit without these types sets each line aside as a newer kit's (log-check names it and exits 0), and its readers fall back to stored edges and `overlapsActive`. `depends_why` (ticket field, dependency id to text, 1 to 300 characters) is refused by an older kit's `ticket set`, and a line already holding it folds with the field set aside.

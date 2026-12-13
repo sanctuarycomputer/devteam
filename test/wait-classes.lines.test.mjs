@@ -33,6 +33,12 @@ test('C10: log-check takes claim lines (new and end, by the supervisor and by a 
   const ok = F.checkWith(claimNew(), claimEnd(), stackNew());
   assert.equal(ok.status, 0, ok.said);
   assert.doesNotMatch(ok.said, /newer kit/, 'the kit knows the types');
+  // claims.md's fake is lines log-check takes
+  const fake = /```jsonl\n([\s\S]*?)\n```/.exec(fs.readFileSync(path.join(root, 'test/contracts/claims.md'), 'utf8'))[1].split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(fake.map((l) => `${l.type} ${l.event}`), ['claim new', 'claim end', 'stack new', 'stack end']);
+  const faked = F.checkWith(...fake.map((l) => ['supervisor', l]));
+  assert.equal(faked.status, 0, faked.said);
+  assert.doesNotMatch(faked.said, /newer kit/);
   const badCause = F.checkWith(['supervisor', { ...claimEnd()[1], id: `c-${stamp(4)}-supervisor`, cause: 'eaten' }]);
   assert.equal(badCause.status, 1, `an unknown cause is refused: ${badCause.said}`);
   const badEvent = F.checkWith(['supervisor', { ...claimNew()[1], id: `c-${stamp(5)}-supervisor`, event: 'drop' }]);
