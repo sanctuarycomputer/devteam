@@ -14,6 +14,11 @@ import { oneWorld } from './lib/kit-1206-world.mjs';
 
 const WIN = { width: 1100, height: 800 };
 
+// kit-1599: the Threads panel slides in with its rows, so a press aimed mid-slide lands beside its target: each press that
+// follows the panel opening waits for the target whole across the screen, its place the same over two frames
+const atRest = (sel) => `new Promise((done) => { const at = () => { const r = document.querySelector(${J(sel)})?.getBoundingClientRect(); return r && r.width > 0 && r.left >= 0 && r.right <= innerWidth ? [r.left, r.top].join() : null; }; const was = at(); requestAnimationFrame(() => requestAnimationFrame(() => done(was !== null && was === at()))); })`;
+const pressAtRest = async (V, sel, what) => { await V.soon(atRest(sel), `setup: ${what} on screen and at rest`); await V.p.click(sel); };
+
 const WORLD = oneWorld(async (t) => { const w1 = await roundsWorld(t); return { ...w1 }; }, canDrive ? false : 'needs Chrome and a Node with WebSocket');
 
 test('artifact annotations, end to end: one thread per hand-over (kit-939): 9a', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 280000 }, async (t) => {
@@ -72,12 +77,11 @@ test('artifact annotations, end to end: one thread per hand-over (kit-939): 9b-9
 
   await step("step 9 (d): a reply on round 1's pin 2 sends it back, still in round 1", async () => {
     const V = await visit('#library?th=threads', WIN);
-    await V.soon(`!!document.querySelector('#tl-list [data-nr-row="m:${round1}"]')`, 'setup: round 1\'s row');
-    await V.p.click(`#tl-list [data-nr-row="m:${round1}"]`);
+    await pressAtRest(V, `#tl-list [data-nr-row="m:${round1}"]`, "round 1's row");
     await V.soon(`${VIEWER_UP} && !document.getElementById('nr-card')?.hidden && !!document.querySelector('#nr-card textarea[data-nr-text="${R.R2}"]')`, "R9d: round 1's card, its item 2's reply box");
-    await V.p.click(`#nr-card textarea[data-nr-text="${R.R2}"]`);
+    await pressAtRest(V, `#nr-card textarea[data-nr-text="${R.R2}"]`, "item 2's reply box");
     await V.p.type('Not yet: the cancel answer');
-    await V.p.click(`#nr-card [data-nr-send="${R.R2}"]`);
+    await pressAtRest(V, `#nr-card [data-nr-send="${R.R2}"]`, "item 2's Send");
     let v = null;
     for (let i = 0; i < 100; i++) { v = viewOf('R2'); if (v.turns.some((u) => u.text === 'Not yet: the cancel answer')) break; await new Promise((r) => setTimeout(r, 100)); }
     assert.deepEqual([v.status, v.waiting, v.round, v.pin], ['open', 'owner', round1, 2], 'R9d: R2 is open again, the owner\'s move, in round 1 as pin 2');

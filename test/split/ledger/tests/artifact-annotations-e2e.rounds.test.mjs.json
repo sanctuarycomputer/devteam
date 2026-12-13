@@ -1,7 +1,7 @@
 {
   "file": "test/artifact-annotations-e2e.rounds.test.mjs",
-  "ticket": "kit-1209-held-files-split",
-  "sha256": "14dd3c7a83ebb78fe2c8d7f69264819095c6a7313b87621b74f1c3fc329cb43d",
-  "source_sha256": "13539de66c9ad6e703b9190c5c20d282bc7b8f90bdbcb7342b3879c15cdffc89",
-  "note": "kit-1209-held-files-split: the file split into top-level parts; the copy is the split source with the apps edits re-applied. It carries kit-1469-apps-port-note-rounds's edits: kit-1469-apps-port-note-rounds: before step 9 (a)'s and 9 (c)'s Library title reads, a wait for the app's Library to list the draft (probe-9a: the app reads the drafts after its first draw)."
+  "ticket": "kit-1599-annotations-rounds-step9-flake",
+  "sha256": "61514f38826126952e0f52b7fc701112fc99916938e14395dffb969fcb81b631",
+  "source_sha256": "4b6b02d87b57f89e85ea30497990ca27f3a0e6c12d4b7ea7bbe42b10fdc9caed",
+  "note": "kit-1599-annotations-rounds-step9-flake: 9d's presses wait for their target on screen and at rest (atRest, pressAtRest), the same edit in the test and the copy. kit-1209-held-files-split: the file split into top-level parts; the copy is the split source with the apps edits re-applied. It carries kit-1469-apps-port-note-rounds's edits: kit-1469-apps-port-note-rounds: before step 9 (a)'s and 9 (c)'s Library title reads, a wait for the app's Library to list the draft (probe-9a: the app reads the drafts after its first draw)."
 }
