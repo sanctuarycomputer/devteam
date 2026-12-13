@@ -3,6 +3,8 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import { orderProject } from './lib/graph-order.mjs';
 
 const YN = JSON.stringify([{ label: 'Yes' }, { label: 'No' }]);
@@ -202,4 +204,48 @@ test('C7: a ticket is artificial only when every wait is', () => {
   for (const id of ['web-11-order', 'web-07-guess', 'web-20-hres', 'web-19-missing']) assert.equal(row(R1, id).artificial, true, id);
   for (const id of ['web-27-mixed', 'web-05-claimed', 'web-21-howner']) assert.equal(row(R1, id).artificial, false, id);
   assert.deepEqual(row(R1, 'web-27-mixed').waits.map((w) => w.class).sort(), ['artificial', 'real']);
+});
+
+test('C9: no tmux is asked: a stand-in tmux that logs each call and fails sees none, and the read is the same', () => {
+  const dir = fs.mkdtempSync(path.join(F.base, 'tmux-'));
+  const calls = path.join(dir, 'calls');
+  fs.writeFileSync(path.join(dir, 'tmux'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${calls}"\nexit 1\n`, { mode: 0o755 });
+  const was = process.env.PATH;
+  process.env.PATH = `${dir}${path.delimiter}${was}`;
+  try {
+    // the stand-in is reached: a command that asks tmux (a planner's pane) logs a call
+    P.raw(['moves', '--json']);
+    assert.ok(fs.existsSync(calls), 'moves asks the stand-in, so the stand-in is on PATH');
+    fs.rmSync(calls);
+    const R = read();
+    assert.equal(fs.existsSync(calls), false, `waits asked tmux: ${fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : ''}`);
+    assert.deepEqual(R, R3);
+  } finally {
+    process.env.PATH = was;
+  }
+  const w = only(R3, 'web-30-afterstart');
+  assert.deepEqual([w.class, w.kind, w.ref], ['real', 'claim', 'web-29-starting'], 'a worker only starting holds its parts');
+});
+
+test('C8: no words decide a class: every reason, question, act and message text rewritten, the read is the same', () => {
+  const dir = path.join(F.old, 'docs/devteam/run/log');
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl'));
+  const was = new Map(files.map((f) => [f, fs.readFileSync(path.join(dir, f))]));
+  let n = 0;
+  try {
+    for (const f of files) {
+      const out = String(was.get(f)).split('\n').map((l) => {
+        if (!l.trim()) return l;
+        const o = JSON.parse(l);
+        for (const k of ['held', 'reason', 'question', 'what', 'text', 'detail', 'title']) if (typeof o[k] === 'string' && o[k].trim()) o[k] = `rewritten ${++n}`;
+        return JSON.stringify(o);
+      });
+      fs.writeFileSync(path.join(dir, f), out.join('\n'));
+    }
+    assert.ok(n > 20, `texts rewritten: ${n}`);
+    const R4 = read();
+    assert.deepEqual(R4.tickets.map((x) => [x.id, x.artificial, x.waits.map((w) => [w.class, w.kind, w.ref, w.clear, w.since, w.inverted, w.paused])]), R3.tickets.map((x) => [x.id, x.artificial, x.waits.map((w) => [w.class, w.kind, w.ref, w.clear, w.since, w.inverted, w.paused])]));
+  } finally {
+    for (const [f, b] of was) fs.writeFileSync(path.join(dir, f), b);
+  }
 });

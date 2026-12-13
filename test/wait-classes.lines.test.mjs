@@ -85,3 +85,24 @@ test('C12: an older kit (its schema without claim, stack and depends_why) sets t
     fs.writeFileSync(file, was);
   }
 });
+
+test('C15: ready --json, status --json and validate read the same before and after claim lines, a stack line and a depends_why', () => {
+  P.land('web-01-dep');
+  const strip = (v) => (Array.isArray(v) ? v.map(strip) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k]) => !['generated_at', 'minutes_silent', 'last_seen'].includes(k) && !k.endsWith('_at')).map(([k, x]) => [k, strip(x)])) : v);
+  const read = () => {
+    const r = P.raw(['ready', '--json']);
+    const s = P.raw(['status', '--json']);
+    const v = P.raw(['validate']);
+    assert.equal(r.status, 0, r.err);
+    assert.equal(s.status, 0, s.err);
+    return { ready: strip(JSON.parse(r.out)), status: strip(JSON.parse(s.out)), validate: { status: v.status, out: v.out, err: v.err } };
+  };
+  const was = read();
+  assert.ok(was.ready.ready.some((x) => x.id === 'web-04-ready'), 'web-04-ready is a ready row');
+  for (const [by, o] of [claimNew(11), ['supervisor', { ...claimEnd(12)[1], id: `c-${stamp(12)}-supervisor` }], stackNew(13)]) F.hand(by, o, 1000);
+  F.sup(['ticket', 'set', 'web-04-ready', '--json', JSON.stringify({ depends_why: { 'web-01-dep': 'its parser' } })]);
+  const now = read();
+  assert.deepEqual(now.ready, was.ready, 'ready --json');
+  assert.deepEqual(now.status, was.status, 'status --json');
+  assert.deepEqual(now.validate, was.validate, 'validate');
+});
