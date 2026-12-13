@@ -20,9 +20,14 @@ import { cleanup } from './lib/dashboard-page.mjs';
 
 // words no log may hold, in any form
 const WORDS = 'Zebra marmalade owner words 7781, please';
-// a line is written just after the answer goes (setImmediate): the file is read once it stops growing
+// a line is written just after the answer goes (setImmediate), the first once the kit's own words are read
+// (failureVocabLoad): the file is read once it stops growing, and given 5 s to begin
 const size = (f) => { try { return fs.statSync(f).size; } catch { return -1; } };
-const settle = (f) => { for (let i = 0, was = size(f), same = 0; i < 80 && same < 8; i++) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25); const now = size(f); same = now === was ? same + 1 : 0; was = now; } };
+const settle = (f) => {
+  const nap = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+  for (let i = 0; i < 200 && size(f) <= 0; i++) nap();
+  for (let i = 0, was = size(f), same = 0; i < 120 && same < 8; i++) { nap(); const now = size(f); same = now === was ? same + 1 : 0; was = now; }
+};
 const lines = (f) => (settle(f), fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 const noWords = (f) => {
   settle(f);
