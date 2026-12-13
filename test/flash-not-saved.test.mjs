@@ -510,6 +510,24 @@ test('flash saved: refusals, saves and checks on a scratch dashboard', { skip: c
     } finally { await up(); }
   });
 
+  await held('press held: a hold that ends while a newer press is down waits for that one too', async () => {
+    await onSettings();
+    await holdAnswers('/api/fleet-check');
+    await p.ev("window.__rf.check = " + J(checked('aaaa0004')) + "; void loadFleet(true); true");
+    await waiting('/api/fleet-check');
+    // fresh: PRESSED is renewed every 100 ms, as each new press makes it, so the first hold's timer ends with a
+    // press still down and afterPress waits again
+    const up = await downOn(more);
+    try {
+      await letLand('/api/fleet-check');
+      await soon("FLEET.data?.parity?.hash === 'aaaa0004'", 'the answer in');
+      await p.ev('new Promise((r) => setTimeout(r, PRESS_HOLD + 1000))');
+      await kept('a hold that ended under a newer press');
+    } finally { await up(); }
+    await soon('window.__clicked', 'the click of the press');
+    await soon(cardSays('aaaa0004'), 'the answer drawn after the release');
+  });
+
   await held('press held: draws waiting on one press run after its click, each once, in order, and a throw stops none', async () => {
     await onSettings();
     const up = await downOn(more);
