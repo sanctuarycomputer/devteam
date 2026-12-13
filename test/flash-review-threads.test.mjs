@@ -436,35 +436,45 @@ test('flash review: the review pane and threads on a scratch dashboard', { skip:
     const Q = 'devteam:action-failures';
     const queued = () => p.ev(`JSON.parse(sessionStorage.getItem(${J(Q)}) || 'null')`);
     await soon('!!presence.you()?.id && !!DATA?.project', 'the page knows its project and person');
-    // the server out of reach: the report waits in the tab, the newest 20 of them
-    const down = `window.__f1 ??= window.fetch; window.fetch = (u, o) => /action-failure/.test(String(u)) ? (window.__tries = (window.__tries || 0) + 1, Promise.reject(new TypeError('Failed to fetch'))) : window.__f1(u, o); window.__tries = 0;`;
-    const up = `window.__f1 ??= window.fetch; window.fetch = (u, o) => { if (/action-failure/.test(String(u))) { (window.__sent ??= []).push(JSON.parse(o.body)); return Promise.resolve(new Response('{"ok":true}', { status: 200 })); } return window.__f1(u, o); }; window.__sent = [];`;
-    await p.ev(`(() => { ${down} for (let i = 0; i < 23; i++) reportFailure({ action: 'a-' + i }); return true; })()`);
-    await soon(`window.__tries >= 23 && JSON.parse(sessionStorage.getItem(${J(Q)}) || '{}').items?.length === 20`, 'twenty waiting');
-    // (all of one moment, so in no order)
-    assert.deepEqual((await queued()).items.map((x) => x.action).sort((x, y) => x.slice(2) - y.slice(2)), Array.from({ length: 20 }, (_, i) => `a-${i + 3}`), 'the newest twenty');
-    // the next request that works takes them all, once
-    await p.ev(`(() => { ${up} flushFailures(); flushFailures(); return true; })()`);
-    assert.deepEqual([(await p.ev('window.__sent.map((x) => x.action)')).length, await queued()], [20, null]);
-    // another person's, or another project's, is dropped, never sent as this one's; nor added to
-    for (const at of [1, 2]) {
-      await p.ev(`(() => { ${up} const w = JSON.parse(failWho().key); w[${at}] = 'someone-else'; sessionStorage.setItem(${J(Q)}, JSON.stringify({ who: JSON.stringify(w), items: [{ action: 'theirs' }] })); flushFailures(); return true; })()`);
-      assert.deepEqual([await p.ev('window.__sent'), await queued()], [[], null], 'dropped');
-      await p.ev(`(() => { const w = JSON.parse(failWho().key); w[${at}] = 'someone-else'; sessionStorage.setItem(${J(Q)}, JSON.stringify({ who: JSON.stringify(w), items: [{ action: 'theirs' }] })); failQueue({ action: 'mine' }); return true; })()`);
-      assert.deepEqual((await queued()).items, [{ action: 'mine' }]);
-    }
-    // before the page knows who it is, the queue is left as it is
-    await p.ev(`(() => { ${up} window.__you = presence.you; presence.you = () => null; flushFailures(); presence.you = window.__you; return true; })()`);
-    assert.deepEqual([await p.ev('window.__sent'), (await queued()).items], [[], [{ action: 'mine' }]]);
-    // and a report made then waits in memory, not dropped, and goes once the page knows
-    await p.ev(`(async () => { ${down} window.__you = presence.you; presence.you = () => null; reportFailure({ action: 'held' }); await new Promise((r) => setTimeout(r, 300)); return true; })()`);
-    assert.deepEqual((await queued()).items, [{ action: 'mine' }], 'not in the tab\'s queue: no one to key it to yet');
-    await p.ev(`(async () => { presence.you = window.__you; ${up} await flushFailures(); return true; })()`);
-    assert.deepEqual([(await p.ev('window.__sent.map((x) => x.action)')).sort(), await queued()], [['held', 'mine'], null]);
-    // a 403 that never goes away: tried three times, then dropped
-    await p.ev(`(async () => { window.fetch = (u, o) => /action-failure/.test(String(u)) ? (window.__barred = (window.__barred || 0) + 1, Promise.resolve(new Response('{}', { status: 403 }))) : window.__f1(u, o); failQueue({ action: 'barred' }); for (let i = 0; i < 5; i++) await flushFailures(); return true; })()`);
-    assert.deepEqual([await p.ev('window.__barred'), await queued()], [3, null]);
-    await p.ev(`sessionStorage.removeItem(${J(Q)}); window.fetch = window.__f1; true`);
+    // A read of the page's data that works sends what waits, as it should. One still under way, or one presence
+    // asks for, could do that between two steps here: those reads are held until the end (and then go on).
+    await p.ev(`(async () => {
+      while (loading) await loading.catch(() => {});
+      const f = window.fetch;
+      const held = new Promise((r) => { window.__readsGo = () => { window.fetch = window.__f1 = f; r(); }; });
+      window.fetch = window.__f1 = (u, o) => (String(u).startsWith('/api/data') ? held.then(() => f(u, o)) : f(u, o));
+      return true;
+    })()`);
+    try {
+      // the server out of reach: the report waits in the tab, the newest 20 of them
+      const down = `window.__f1 ??= window.fetch; window.fetch = (u, o) => /action-failure/.test(String(u)) ? (window.__tries = (window.__tries || 0) + 1, Promise.reject(new TypeError('Failed to fetch'))) : window.__f1(u, o); window.__tries = 0;`;
+      const up = `window.__f1 ??= window.fetch; window.fetch = (u, o) => { if (/action-failure/.test(String(u))) { (window.__sent ??= []).push(JSON.parse(o.body)); return Promise.resolve(new Response('{"ok":true}', { status: 200 })); } return window.__f1(u, o); }; window.__sent = [];`;
+      await p.ev(`(() => { ${down} for (let i = 0; i < 23; i++) reportFailure({ action: 'a-' + i }); return true; })()`);
+      await soon(`window.__tries >= 23 && JSON.parse(sessionStorage.getItem(${J(Q)}) || '{}').items?.length === 20`, 'twenty waiting');
+      // (all of one moment, so in no order)
+      assert.deepEqual((await queued()).items.map((x) => x.action).sort((x, y) => x.slice(2) - y.slice(2)), Array.from({ length: 20 }, (_, i) => `a-${i + 3}`), 'the newest twenty');
+      // the next request that works takes them all, once
+      await p.ev(`(() => { ${up} flushFailures(); flushFailures(); return true; })()`);
+      assert.deepEqual([(await p.ev('window.__sent.map((x) => x.action)')).length, await queued()], [20, null]);
+      // another person's, or another project's, is dropped, never sent as this one's; nor added to
+      for (const at of [1, 2]) {
+        await p.ev(`(() => { ${up} const w = JSON.parse(failWho().key); w[${at}] = 'someone-else'; sessionStorage.setItem(${J(Q)}, JSON.stringify({ who: JSON.stringify(w), items: [{ action: 'theirs' }] })); flushFailures(); return true; })()`);
+        assert.deepEqual([await p.ev('window.__sent'), await queued()], [[], null], 'dropped');
+        await p.ev(`(() => { const w = JSON.parse(failWho().key); w[${at}] = 'someone-else'; sessionStorage.setItem(${J(Q)}, JSON.stringify({ who: JSON.stringify(w), items: [{ action: 'theirs' }] })); failQueue({ action: 'mine' }); return true; })()`);
+        assert.deepEqual((await queued()).items, [{ action: 'mine' }]);
+      }
+      // before the page knows who it is, the queue is left as it is
+      await p.ev(`(() => { ${up} window.__you = presence.you; presence.you = () => null; flushFailures(); presence.you = window.__you; return true; })()`);
+      assert.deepEqual([await p.ev('window.__sent'), (await queued()).items], [[], [{ action: 'mine' }]]);
+      // and a report made then waits in memory, not dropped, and goes once the page knows
+      await p.ev(`(async () => { ${down} window.__you = presence.you; presence.you = () => null; reportFailure({ action: 'held' }); await new Promise((r) => setTimeout(r, 300)); return true; })()`);
+      assert.deepEqual((await queued()).items, [{ action: 'mine' }], 'not in the tab\'s queue: no one to key it to yet');
+      await p.ev(`(async () => { presence.you = window.__you; ${up} await flushFailures(); return true; })()`);
+      assert.deepEqual([(await p.ev('window.__sent.map((x) => x.action)')).sort(), await queued()], [['held', 'mine'], null]);
+      // a 403 that never goes away: tried three times, then dropped
+      await p.ev(`(async () => { window.fetch = (u, o) => /action-failure/.test(String(u)) ? (window.__barred = (window.__barred || 0) + 1, Promise.resolve(new Response('{}', { status: 403 }))) : window.__f1(u, o); failQueue({ action: 'barred' }); for (let i = 0; i < 5; i++) await flushFailures(); return true; })()`);
+      assert.deepEqual([await p.ev('window.__barred'), await queued()], [3, null]);
+    } finally { await p.ev(`sessionStorage.removeItem(${J(Q)}); window.__readsGo(); true`); }
   });
 
   // what the box's gateway answers itself (a dashboard restarting, a sign-in that ended, an upload it refuses)
