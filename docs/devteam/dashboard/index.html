@@ -13178,6 +13178,8 @@ const RECENT_KINDS = {
 };
 // events: the last good answer's (null before one); failed: an ask failed before any answer; seen: ids of the
 // last good answer (null before one); born: when each new id arrived, for the 2 s tint
+// a link out opens in a new tab with no opener (one quoted piece, as dashboard.artifacts' check reads it)
+const RECENT_NEW_TAB = ' target="_blank" rel="noopener noreferrer"';
 const RECENT = { events: null, failed: false, asking: false, seen: null, born: new Map() };
 async function recentLoad() {
   if (RECENT.asking) return;
@@ -13216,7 +13218,7 @@ function drawRecent(focusId) {
     const fresh = e.id != null && Date.now() - (RECENT.born.get(e.id) ?? 0) < 2000;
     const inner = `<span class="dot${dot ? ` ${dot}` : ''}"></span><span class="what">${esc(words)}</span><span class="t" title="${esc(title)}">${esc(title)}</span><span class="r" title="${esc(new Date(e.at).toLocaleString())}">${esc(ovAgo(e.at))}</span>`;
     const attrs = `class="rowline${fresh ? ' fresh' : ''}" data-ev="${esc(e.id)}"`;
-    return href ? `<a ${attrs} href="${esc(href)}"${blank ? ' target="_blank" rel="noopener noreferrer"' : ''}>${inner}</a>` : `<div ${attrs}>${inner}</div>`;
+    return href ? `<a ${attrs} href="${esc(href)}"${blank ? RECENT_NEW_TAB : ''}>${inner}</a>` : `<div ${attrs}>${inner}</div>`;
   }).filter(Boolean);
   ovSet(el, !RECENT.events ? (RECENT.failed ? '<p class="muted">Couldn\'t load</p>' : '<p class="loading">Loading…</p>') : rows.length ? `<div class="rows">${rows.join('')}</div>` : '<p class="empty">None</p>');
   if (focusId != null) [...el.querySelectorAll('[data-ev]')].find((r) => r.dataset.ev === focusId)?.focus();
