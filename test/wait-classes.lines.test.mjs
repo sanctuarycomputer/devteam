@@ -96,8 +96,11 @@ test('C14: the contract documents name every kind, event and cause the schema an
   const cl = fs.readFileSync(path.join(root, 'test/contracts/claims.md'), 'utf8');
   for (const w of ['claims@1', 'stack@1', '`event`']) assert.ok(cl.includes(w), `claims.md names ${w}`);
   const s = kitSchema();
-  for (const c of s.$defs.types.claim.properties.cause.enum) assert.ok(cl.includes(`| \`${c}\` |`), `claims.md lists the claim cause ${c}`);
-  for (const c of s.$defs.types.stack.properties.cause.enum) assert.ok(cl.includes(`| \`${c}\` |`), `claims.md lists the stack cause ${c}`);
+  // each cause in its own section's table: merged and superseded end both a claim and a stack
+  const section = (h) => { const i = cl.indexOf(h); assert.ok(i >= 0, `claims.md has ${h}`); const j = cl.indexOf('\n## ', i + h.length); return cl.slice(i, j < 0 ? undefined : j); };
+  const claimPart = section('\n## claims@1'), stackPart = section('\n## stack@1');
+  for (const c of s.$defs.types.claim.properties.cause.enum) assert.ok(claimPart.includes(`\n| \`${c}\` |`), `claims.md's claims@1 table lists the cause ${c}`);
+  for (const c of s.$defs.types.stack.properties.cause.enum) assert.ok(stackPart.includes(`\n| \`${c}\` |`), `claims.md's stack@1 table lists the cause ${c}`);
 });
 
 test('C15: ready --json, status --json and validate read the same before and after claim lines, a stack line and a depends_why', () => {
