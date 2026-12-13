@@ -1850,7 +1850,7 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
       "200 is an `export-response`: `tree` is the git tree id of the canvas's folder on main when the document is main's, else null.",
       '**Export statuses in order**: the data GET guards (the host check, the relay mark: 403); a `target` missing or any other word, `swiftui` among them until it has an exporter, 400 `{ "why": "target" }`, judged before the canvas is looked for;',
       'a slug neither open nor on main, a slug only on main asked without `at`, or an `at` other than `main` 404, a canvas whose worktree is off its own branch and that no session holds 503, a document that can\'t be read or isn\'t valid 500; an export over `EXPORT_MAX_CHARS` (§11) 413 `{ "why": "limit" }`; the child past its 30 s 503; then 200.',
-      'Only the 400 and the 413 carry a body. Any method but GET is 404, after the owner-action guards every POST under `/api/canvas/` passes first (403, 415).',
+      'Of the refusals, only the 400 and the 413 carry a body. Any method but GET is 404, after the owner-action guards every POST under `/api/canvas/` passes first (403, 415).',
       "the fake doesn't serve them (404)",
     ]);
     all(md, 'Presence on a canvas', [
@@ -2833,14 +2833,14 @@ test('canvas contract: ref-export.html opens in Chrome, asks for nothing but its
       const n = doc.nodes[id].type === 'instance' ? doc.nodes[doc.nodes[id].component] : doc.nodes[id];
       return Object.fromEntries(Object.keys(PROPS[n.type]).map((p) => [p, valueAt(n, p) ?? PROPS[n.type][p].default]));
     };
-    const drawn2 = await page.ev("[...document.querySelectorAll('[data-node]')].map((e) => { const s = getComputedStyle(e); return { inside: e.dataset.in ?? '', id: e.dataset.node, bg: s.backgroundColor, color: s.color, rowGap: s.rowGap, columnGap: s.columnGap, padding: [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft], columns: s.gridTemplateColumns, rows: s.gridTemplateRows, borderWidth: s.borderTopWidth, borderColor: s.borderTopColor, radius: s.borderTopLeftRadius, opacity: s.opacity, fontFamily: s.fontFamily, fontSize: s.fontSize, fontWeight: s.fontWeight, lineHeight: s.lineHeight, path: ((p) => p && (({ fill, stroke, strokeWidth }) => [fill, stroke, strokeWidth])(getComputedStyle(p)))(e.querySelector(':scope > path')) }; })");
+    const drawn2 = await page.ev("[...document.querySelectorAll('[data-node]')].map((e) => { const s = getComputedStyle(e); return { inside: e.dataset.in ?? '', id: e.dataset.node, bg: s.backgroundColor, color: s.color, rowGap: s.rowGap, columnGap: s.columnGap, padding: [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft], columns: s.gridTemplateColumns, rows: s.gridTemplateRows, borderWidth: s.borderTopWidth, borderColor: s.borderTopColor, radius: s.borderTopLeftRadius, opacity: s.opacity, fontFamily: s.fontFamily, fontSize: s.fontSize, fontWeight: s.fontWeight, lineHeight: s.lineHeight, letterSpacing: s.letterSpacing, path: ((p) => p && (({ fill, stroke, strokeWidth }) => [fill, stroke, strokeWidth])(getComputedStyle(p)))(e.querySelector(':scope > path')) }; })");
     // a font is a typography token or fields, each maybe a $ref
     const STACK = { sans: 'sans-serif', serif: 'serif', mono: 'monospace' };
     const fontOf = (f) => {
       const ref = (x) => (x && typeof x === 'object' && x.$ref ? token(x.$ref) : x);
-      if (f.$ref) { const t = token(f.$ref); return { family: STACK[t.fontFamily], size: t.fontSize.value, weight: t.fontWeight, lineHeight: t.lineHeight }; }
+      if (f.$ref) { const t = token(f.$ref); return { family: STACK[t.fontFamily], size: t.fontSize.value, weight: t.fontWeight, lineHeight: t.lineHeight, letterSpacing: `${t.letterSpacing.value}px` }; }
       const size = ref(f.size);
-      return { family: STACK[ref(f.family)], size: typeof size === 'object' ? size.value : size, weight: ref(f.weight), lineHeight: ref(f.lineHeight) };
+      return { family: STACK[ref(f.family)], size: typeof size === 'object' ? size.value : size, weight: ref(f.weight), lineHeight: ref(f.lineHeight), letterSpacing: 'normal' };
     };
     let compared = 0;
     for (const e of drawn2) {
@@ -2851,7 +2851,7 @@ test('canvas contract: ref-export.html opens in Chrome, asks for nothing but its
       if (type === 'text') {
         assert.equal(e.color, rgb(v.color), `${at}'s colour`);
         const f = fontOf(v.font);
-        assert.deepEqual([e.fontFamily, e.fontSize, e.fontWeight, e.lineHeight], [f.family, `${f.size}px`, String(f.weight), `${f.size * f.lineHeight}px`], `${at}'s font family, size, weight and line height`);
+        assert.deepEqual([e.fontFamily, e.fontSize, e.fontWeight, e.lineHeight, e.letterSpacing], [f.family, `${f.size}px`, String(f.weight), `${f.size * f.lineHeight}px`, f.letterSpacing], `${at}'s font family, size, weight, line height and letter-spacing`);
         compared++;
         continue;
       }
@@ -2882,6 +2882,43 @@ test('canvas contract: ref-export.html opens in Chrome, asks for nothing but its
     }
     assert.equal(compared, drawn2.filter((e) => doc.nodes[e.id].type !== 'image').length, 'every element but the image compared');
     assert.ok(by.get('pay button-mark').width > 0, 'the other shows it, by its prop value');
+    // each child's place in a row, column or grid, from its parent's content box (inside border and
+    // padding, which are checked above), the document's justify, align and gap, and a grid's tracks
+    // as drawn (checked above); children of a page or a none frame are placed by x, y above
+    const laid = await page.ev("[...document.querySelectorAll('[data-node]')].map((e) => { const s = getComputedStyle(e); const r = e.getBoundingClientRect(); const n = (p) => parseFloat(s[p]); const box = { left: r.left + n('borderLeftWidth') + n('paddingLeft'), top: r.top + n('borderTopWidth') + n('paddingTop') }; box.width = r.right - n('borderRightWidth') - n('paddingRight') - box.left; box.height = r.bottom - n('borderBottomWidth') - n('paddingBottom') - box.top; return { inside: e.dataset.in ?? '', id: e.dataset.node, box, columns: s.gridTemplateColumns, rows: s.gridTemplateRows, kids: [...e.children].filter((c) => c.dataset.node && getComputedStyle(c).display !== 'none').map((c) => { const q = c.getBoundingClientRect(); return { id: c.dataset.node, x: q.left, y: q.top, w: q.width, h: q.height }; }) }; })");
+    let placed = 0;
+    for (const p of laid) {
+      const v = valuesOf(p.inside, p.id);
+      const mode = v?.['layout.mode'];
+      if (!['row', 'column', 'grid'].includes(mode) || !p.kids.length) continue;
+      const g = parseFloat(px(v['layout.gap']));
+      const at = `${p.inside} ${p.id}`;
+      if (mode === 'grid') {
+        const cols = p.columns.split(' ').map(parseFloat), rows = p.rows.split(' ').map(parseFloat);
+        const start = (tracks, i) => tracks.slice(0, i).reduce((s, t) => s + t + g, 0);
+        p.kids.forEach((k, i) => {
+          near(k.x - p.box.left, start(cols, i % cols.length), `${at}'s child ${k.id} across, in the grid`);
+          near(k.y - p.box.top, start(rows, Math.floor(i / cols.length)), `${at}'s child ${k.id} down, in the grid`);
+          placed++;
+        });
+        continue;
+      }
+      if (v['layout.wrap']) continue;
+      const [main, cross, pos, cpos] = mode === 'row' ? ['w', 'h', 'x', 'y'] : ['h', 'w', 'y', 'x'];
+      const room = mode === 'row' ? [p.box.width, p.box.height] : [p.box.height, p.box.width];
+      const origin = mode === 'row' ? [p.box.left, p.box.top] : [p.box.top, p.box.left];
+      const free = room[0] - p.kids.reduce((s, k) => s + k[main], 0) - g * (p.kids.length - 1);
+      const between = v['layout.justify'] === 'between' && p.kids.length > 1 ? free / (p.kids.length - 1) : 0;
+      let at0 = { start: 0, center: free / 2, end: free, between: 0 }[v['layout.justify']];
+      for (const k of p.kids) {
+        near(k[pos] - origin[0], at0, `${at}'s child ${k.id} along the ${mode}, by justify ${v['layout.justify']}`);
+        const c = { start: 0, stretch: 0, center: (room[1] - k[cross]) / 2, end: room[1] - k[cross] }[v['layout.align']];
+        near(k[cpos] - origin[1], c, `${at}'s child ${k.id} across the ${mode}, by align ${v['layout.align']}`);
+        at0 += k[main] + g + between;
+        placed++;
+      }
+    }
+    assert.ok(placed >= 15, `children placed by their parent's layout (${placed})`);
     const texts = await page.ev("Object.fromEntries([...document.querySelectorAll('[data-node]')].filter((e) => !e.children.length && e.textContent).map((e) => [(e.dataset.in ?? '') + ' ' + e.dataset.node, e.textContent]))");
     const want = {};
     for (const [id, n] of Object.entries(doc.nodes)) {

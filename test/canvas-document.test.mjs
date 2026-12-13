@@ -1071,13 +1071,14 @@ test('canvas module: fixtures: renders and exports are accounted for as text, an
     const files = {
       'ref-export.html': '<main></main>\n', 'static-every-type.html': '<p>\n', 'golden-web-export-checkout.html': '<p>\n', 'golden-web-export.css': ':root{}\n',
       'golden-tokens-export.json': '{ "nodes": { "pages": 1 } }\n', 'golden-spec-hostile.md': '# a\n', 'golden-spec-hostile-cut.md': '# a',
-      'ref-export.json': '{}\n', 'static-export.css': 'a{}\n', 'golden-swiftui-export.swift': 'x\n', 'export.html': '<p>\n', 'golden-web.html': '<p>\n',
+      'ref-export.json': '{}\n', 'static-export.css': 'a{}\n', 'golden-swiftui-export.swift': 'x\n', 'golden-swiftui-export.css': 'a{}\n', 'golden-web-Export.css': 'a{}\n', 'export.html': '<p>\n', 'golden-web.html': '<p>\n',
     };
     for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
     assert.deepEqual(['ref-export.html', 'static-every-type.html', 'golden-web-export-checkout.html', 'golden-web-export.css', 'golden-tokens-export.json', 'golden-spec-hostile.md'].map(categoryOf).map((c) => c?.name),
       ['reference render', 'static page', 'golden export', 'golden export', 'golden export', 'golden export'], 'each kind its category');
     assert.deepEqual(fixtureAccountProblems(dir), [
-      'export.html: in no named category', 'golden-spec-hostile-cut.md: not text ending with a line feed', 'golden-swiftui-export.swift: in no named category',
+      'export.html: in no named category', 'golden-spec-hostile-cut.md: not text ending with a line feed', 'golden-swiftui-export.css: in no named category', 'golden-swiftui-export.swift: in no named category',
+      'golden-web-Export.css: in no named category',
       'golden-web.html: in no named category', 'ref-export.json: in no named category', 'static-export.css: in no named category',
     ], 'the text kinds pass as text, read as no JSON; a file of no category still fails');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
