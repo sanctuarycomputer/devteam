@@ -173,6 +173,18 @@ test('ask refuses nearly the same door, stops neutrally on a named one, lists th
     assert.doesNotMatch(refund.err, new RegExp(`--approved ${led}`), 'a door that follows it is not its answer');
     assert.match(refund.err, new RegExp(`The owner answered ${other} .*another way`));
 
+    // F5: with a door named that the owner said Yes to, never one tied to another door beside it
+    door({ goal: G2, question: 'May refunds under fifty go out without you?', context: `You said so (${other}).` }, -4, 'Yes');
+    const both = ask(['--ticket', T3], 'May this ticket run at night?', '--context', `See ${other} and ${Q2}.`);
+    refused(both, NEUTRAL(Q2), 'F5: the one named');
+    assert.equal(pointsAt(both), Q2, `F5: the one named\n${both.err}`);
+    // F5: nor an answer older than the named door's own
+    const older = door({ goal: G2, question: 'Are the paper copies of receipts shredded after a year?' }, 38, 'Yes');
+    const sib = door({ ticket: T2, question: 'Are the paper copies of receipts shredded after one year?' }, 37, 'No');
+    const shred = ask(['--ticket', T3], 'Does this ticket book the shredding van?', '--context', `See ${sib}.`, '--dry-run');
+    assert.equal(shred.status, 0, `F5: an answer older than the named one stops nothing\n${shred.err}`);
+    assert.doesNotMatch(shred.err, new RegExp(`If that covers this, cite it: .*${older}`));
+
     // asked again and answered No: the older Yes is never named; what the owner said since is
     const named = (...more) => ask(['--ticket', T3], 'Can this ticket remove that column?', '--context', `See ${Q2}.`, ...more);
     const R = ok(ask(['--ticket', T3], 'May this ticket drop the column as you said?', '--context', `You said Yes (${Q2}).`, '--new-because', 'the importer still reads it'), 'asked again with a reason');
