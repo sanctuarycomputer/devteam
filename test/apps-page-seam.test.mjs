@@ -561,12 +561,16 @@ test("limits: the answer's and the rule's, and what a 601-character rule is told
   const D = await load(`${DASH}lib/question-detail.ts`);
   assert.equal(D.Q_WORDS_MAX, 50000);
   assert.equal(D.Q_RULE_MAX, 600);
-  // the page's own qNum and qTooLong, taken from index.html by name
+  const said = `${D.qTooLong('A standing rule', 601, D.Q_RULE_MAX)} Or untick the rule: the answer itself holds up to ${D.qNum(D.Q_WORDS_MAX)}.`;
+  assert.equal(said, 'A standing rule is 601 characters, and the most it holds is 600: shorten it by 1 character. Your text is still in the box; nothing was sent. Or untick the rule: the answer itself holds up to 50,000.');
+});
+// the same words as the page's own qNum and qTooLong, taken from index.html by name (the cutover tree has no page)
+nodeTest("limits: the page's qNum and qTooLong say the same", { skip: NO_TYPES || (fs.existsSync(path.join(ROOT, 'docs/devteam/dashboard/index.html')) ? false : 'no index.html here (the cutover tree deletes the old pages): checked in the checkout') }, async () => {
+  const D = await load(`${DASH}lib/question-detail.ts`);
   const page = read('docs/devteam/dashboard/index.html');
   const line = (name) => { const m = new RegExp(`^const ${name} = .*$`, 'm').exec(page); assert.ok(m, `index.html's ${name}`); return m[0]; };
   const P = vm.runInNewContext(`${line('Q_WORDS_MAX')}\n${line('qNum')}\n${line('qTooLong')}\n({ Q_WORDS_MAX, Q_RULE_MAX, qNum, qTooLong })`);
   const said = (X) => `${X.qTooLong('A standing rule', 601, X.Q_RULE_MAX)} Or untick the rule: the answer itself holds up to ${X.qNum(X.Q_WORDS_MAX)}.`;
   assert.equal(said(D), said(P));
-  assert.match(said(D), /shorten it by 1 character\b/);
   for (const n of [601, 50001, 123456]) assert.equal(D.qTooLong('That answer', n, 600), P.qTooLong('That answer', n, 600), String(n));
 });
