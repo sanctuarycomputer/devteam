@@ -264,9 +264,18 @@ test('D3 a lost state or a killed poll never opens an episode twice: the log is 
     assert.deepEqual([s.states('old', 'hot').slice(4), s.lines('old', 'hot').at(-1).source_key === second], [['close'], true], 'D3g: clear again closes the episode the log holds open, and only that one');
     // the state lost and the rule gone from settings: nothing but the log knows the episode
     fs.rmSync(s.statePath('b'));
-    s.settings({ b: { revenue: false } });
+    s.settings({ b: { revenue: false }, skew: { revenue: false, watch: { hot: HIGH } } });
     s.poll('b', t0 + 9 * H, { queue: 20 });
     assert.deepEqual(s.lines('b', 'hot').map((o) => o.episode.reason ?? o.episode.state), ['open', 'rule removed'], 'D3e: state.json deleted and the rule removed: the log\'s episode closes');
+    // the state ahead of the log (a day counted, its update lost), and a clock moved back across midnight
+    const n0 = midnight(6);
+    s.poll('skew', n0 + 23 * H, { queue: 20 });
+    const ahead = s.state('skew');
+    Object.assign(ahead.episodes.hot, { count: 2, day: iso(n0 + DAY).slice(0, 10), last_id: 'o-none' });
+    fs.writeFileSync(s.statePath('skew'), JSON.stringify(ahead));
+    s.poll('skew', n0 + 23.8 * H, { queue: 20 });
+    s.poll('skew', n0 + 25 * H, { queue: 20 });
+    assert.deepEqual(s.lines('skew', 'hot').map((o) => o.episode.count), [1, 2], 'D3m: a day the state counted is not counted again when the log is taken');
   } finally { F.done(); }
 });
 
@@ -518,6 +527,11 @@ test('D9 a gate that refuses for a while loses no line: the update and the close
     s.poll('oops', o0, { queue: 5 }, { env: { ...refused.env, DEVTEAM_TEST_WATCH_THROW: 'hot' } });
     const errorsOf = () => s.observations().filter((o) => o.kind === 'watch-error' && o.source === 'oops');
     assert.deepEqual([errorsOf(), !!s.state('oops').held_errors?.hot], [[], true], 'D9m: a watch-error the gate refuses is held, not written');
+    const asked = gh.asked();
+    s.poll('oops', o0 + 0.5 * H, { queue: 5 }, gh('PRIVATE'));
+    assert.deepEqual([errorsOf(), !!s.state('oops').held_errors?.hot, gh.asked()], [[], true, asked], 'D9p: within the hour the gate is not asked again for a held watch-error');
+    s.poll('oops', o0 + 1 * H, { queue: 5 }, gh(null));
+    assert.deepEqual([errorsOf(), !!s.state('oops').held_errors?.hot], [[], true], 'D9o: an hour on, the gate still refusing: held, not written');
     s.poll('oops', o0 + 2 * H, { queue: 5 }, gh('PRIVATE'));
     assert.deepEqual([errorsOf().length, s.state('oops').held_errors?.hot], [1, undefined], 'D9m: written once the gate allows it');
     assert.deepEqual([errorsOf()[0].domain, /\(Error\)/.test(errorsOf()[0].detail)], ['business', true], 'D9n: a revenue sensor\'s watch-error says business and names the error\'s type only');

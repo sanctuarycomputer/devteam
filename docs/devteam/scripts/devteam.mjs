@@ -59499,7 +59499,7 @@ function detectorPass(m, st) {
     } else if (ep?.open_id && !open) drop(rn);
     else if (ep?.open_id && last.id !== ep.last_id) {
       delete st.held[rn];
-      Object.assign(ep, { count: Math.max(ep.count, last.episode.count), day: ep.day === today ? today : dayOf(last), line_day: dayOf(last), last_id: last.id, clear_since: null, clear_evals: 0, insufficient_since: null, closing: null });
+      Object.assign(ep, { count: Math.max(ep.count, last.episode.count), day: ep.day > dayOf(last) ? ep.day : dayOf(last), line_day: dayOf(last), last_id: last.id, clear_since: null, clear_evals: 0, insufficient_since: null, closing: null });
     }
   }
   // the close an episode is due (ep.closing), written if it may be → whether it was
