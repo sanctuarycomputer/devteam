@@ -401,15 +401,16 @@ test('salience A5: signals lists the keys over the bar with what they owe, signa
   assert.deepEqual(B2.all(t5).signals.map((k) => [k.owes, k.deadline]), [['answer', iso(T + DAY)]], 'the earlier of the two');
   assert.ok(F.ok(F.old, ['signals', '--at', iso(t5)], B2.env).includes(`owed an answer by ${iso(T + 5 * DAY + HOUR)}, an explanation by ${iso(T + DAY)}`), 'each time is its own');
 
-  // a hand-written line whose fields aren't the kit's shapes hides no other key: a key that is a number,
+  // a hand-written line whose fields aren't the kit's shapes hides no other key: a key that is no string,
   // tied at S 0 with a key long faded, and an incident's refs that are no list
   const H = world('a5-odd');
   H.note('owner', 'a live ask', { kind: 'ask', source: 'owner' });
   H.note(KIT1, 'faded', {}, T - 200 * DAY);
   H.note(KIT1, 7, { clarity: 0 });
+  H.note(KIT2, { toString: 1 }, { clarity: 0 }); // String() throws on this one
   const listed = F.run(F.old, ['signals', '--json', '--all', '--at', iso(T)], H.env);
-  assert.equal(listed.status, 0, `a key that is a number stops nothing: ${listed.err}`);
-  assert.deepEqual(JSON.parse(listed.out).signals.map((k) => k.key), ['a live ask', '7', 'faded']);
+  assert.equal(listed.status, 0, `a key that is no string stops nothing: ${listed.err}`);
+  assert.deepEqual(JSON.parse(listed.out).signals.map((k) => k.key), ['a live ask', '{"toString":1}', '7', 'faded']);
   H.put('supervisor', 'problem', { title: 'x', severity: 4, realized: true, status: 'open', fingerprints: ['web:exception:E1'], refs: 5 });
   const odd = F.run(F.old, ['signals', '--at', iso(T)], H.env);
   assert.equal(odd.status, 0, `refs that are no list stop nothing: ${odd.err}`);

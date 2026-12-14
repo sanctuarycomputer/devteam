@@ -26741,8 +26741,10 @@ function salienceOf(o, w = salienceSettings(), demoted = loadSettings().telemetr
   // a hand-written line may hold anything: a value off its range reads as the table's
   const own = (v, lo, hi, d) => (Number.isFinite(v) && v >= lo && v <= hi ? v : d);
   const s = a * own(o.clarity, 0, 1, c) * ((own(o.stake, 1, 3, stake) + own(o.urgency, 1, 3, urgency)) / 6);
+  // a key is a string, whatever a hand-written line put there
+  const key = turn ? `thread:${o.thread}` : signalKeyOf(o);
   // one source: the class, its writer, and the sensor or detector behind the line
-  return { key: turn ? `thread:${o.thread}` : String(signalKeyOf(o)), cls, source: `${cls}|${o.created_by}|${cls === 'sensor' ? o.source ?? '' : cls === 'check' ? o.detector ?? '' : ''}`, s };
+  return { key: typeof key === 'string' ? key : JSON.stringify(key), cls, source: `${cls}|${o.created_by}|${cls === 'sensor' ? o.source ?? '' : cls === 'check' ? o.detector ?? '' : ''}`, s };
 }
 // Every signal key's salience at a time, and what it is owed (the design's Accumulation and Latches).
 // S = 1 − Π(1 − s × 2^(−age / half-life)) over the key's items, one per source per UTC day (its
