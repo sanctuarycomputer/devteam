@@ -56,23 +56,24 @@ export function writeJson(file, value) {
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
 // ---- TAP, as run.mjs prints it ----
-// Each file's TAP under a `# <file>` header, then `summary: …` and one row per file. A test's name
+// Each file's TAP under a `# <file>` header, then `summary: …` and one row per file. A file run
+// again has a second header, ending "(retry: …)": its tests are read from that run alone. A test's name
 // joins its parents' (from `# Subtest:` lines) with ' > '. A file whose row isn't ok and that has no
 // failing test gives one { name: null } failure with the row's result.
-const FILE_HEAD = /^# (test\/\S+\.test\.mjs)$/;
+const FILE_HEAD = /^# (test\/\S+\.test\.mjs)( \(retry: .*\))?$/;
 const SUBTEST = /^( *)# Subtest: (.*)$/;
 const RESULT = /^( *)(not )?ok \d+(?: - (.*?))?(?:\s+# (SKIP|TODO)\b.*)?$/i;
 const ROW = /^(\S+\.test\.mjs)  (\d+(?:\.\d+)?)  (.*?)(?: \(run \d+\))?$/;
 const unescape = (s) => s.replace(/\\([\\#])/g, '$1');
 export function parseTap(text) {
-  const tests = [];
+  let tests = [];
   const files = new Set();
   const rows = new Map();
   let file = null, stack = [], inSummary = false;
   for (const line of text.split('\n')) {
     // runPart joins run.mjs outputs (rest 1/5: alone, then the shard): a file header ends a summary
     const h = FILE_HEAD.exec(line);
-    if (h) { inSummary = false; file = h[1]; files.add(file); stack = []; continue; }
+    if (h) { inSummary = false; file = h[1]; files.add(file); stack = []; if (h[2]) tests = tests.filter((t) => t.file !== file); continue; }
     if (/^summary: \d+ files?, concurrency \d+$/.test(line)) { inSummary = true; file = null; continue; }
     if (inSummary) { const m = ROW.exec(line); if (m) { rows.set(m[1], m[3]); files.add(m[1]); } continue; }
     if (!file) continue;
@@ -87,7 +88,7 @@ export function parseTap(text) {
     tests.push({ file, name, status });
   }
   for (const [f, result] of rows) {
-    if (result.replace(/, near timeout$/, '') === 'ok') continue;
+    if (/^ok(, FLAKY \(first run .*\))?(, near timeout)?$/.test(result)) continue;
     if (!tests.some((t) => t.file === f && t.status === 'fail')) tests.push({ file: f, name: null, status: 'fail', why: result });
   }
   return { files: [...files].sort(), tests };
