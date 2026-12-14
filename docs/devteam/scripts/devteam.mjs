@@ -8376,6 +8376,133 @@ function edgeWhy(ts) {
     return { class: 'unknown', files: [] };
   };
 }
+// What each open ticket that isn't building waits on (wait-class@1, test/contracts/wait-class.md): a
+// list of { class, kind, ref, clear, since, words } plus inverted and paused on an order-edge. From
+// structured fields only: depends_on, depends_why, superseded_by, touches and feature; landings; goal
+// priority, mode and hold updates; the hold, its causes (holdEnd) and its line's writer; the open
+// questions' ticket and blocks; phase lines (activeWorker). Never a reason, a question's words, an
+// act's text or tmux: it calls none of heldByMap, planners, questions, holdView, countsAsWorker,
+// stoppedLaunch or readyData. ctx is made once per read: { ts, why: edgeWhy(ts), qs: open questions }.
+// Returns null for a ticket it doesn't list (superseded, landed, building).
+function waitsOf(t, ctx) {
+  const { ts, why, qs } = ctx;
+  const BUILT = ['contract', 'build', 'verify', 'final-review', 'merging'];
+  const iso = (x) => (x == null || x === '' ? null : isoOf(typeof x === 'number' ? x : Date.parse(x)));
+  const later = (...xs) => xs.filter(Boolean).map(iso).sort().at(-1) ?? null;
+  // each ticket's lines in time order, indexed once per read (ctx), not filtered per edge
+  ctx.ticketLines ??= (() => { const m = new Map(); for (const l of readLog().lines) if (l.type === 'ticket') (m.get(l.id) ?? m.set(l.id, []).get(l.id)).push(l); for (const v of m.values()) v.sort((a, b) => String(a.at).localeCompare(String(b.at))); return m; })();
+  const ticketLines = (id) => ctx.ticketLines.get(id) ?? [];
+  // the line that added the edge from -> to: the first naming it since the last that didn't
+  const edgeAt = (from, to) => {
+    let at = null;
+    for (const l of ticketLines(from)) if (Array.isArray(l.depends_on)) at = l.depends_on.includes(to) ? (at ?? l.at) : null;
+    return iso(at ?? ts.get(from)?.created_at);
+  };
+  const phasesOf = (id) => linesOfWriter(id).filter((l) => l.type === 'phase').sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  const lastStart = (id) => phasesOf(id).filter((p) => p.to === 'starting').at(-1) ?? null;
+  const depsLanded = (x) => (x.depends_on ?? []).every((d) => landedSha(d));
+  // building: a live worker (by phase lines) whose dependencies have landed, or that is past plan
+  const building = (x) => {
+    if (!activeWorker(x.id)) return false;
+    if (depsLanded(x)) return true;
+    const s = lastStart(x.id);
+    return phasesOf(x.id).some((p) => (!s || p.at >= s.at) && BUILT.includes(p.to));
+  };
+  if (!isActive(t) || landedSha(t.id) || building(t)) return null;
+  const waits = [];
+  const addWait = (cls, kind, ref, clear, since, words, flags = {}) => waits.push({ class: cls, kind, ref, clear, since: since ?? null, words, ...flags });
+  const landedAt = (ids) => later(...ids.filter((d) => landedSha(d)).map((d) => freedAt(d)));
+  // 1. the goal's hold
+  const mode = ticketMode(t);
+  if (mode !== 'run') {
+    const g = ticketGoals(t).find((x) => goalMode(x) === mode);
+    const since = !g ? null : mode === 'let-go' ? (g.updates ?? []).filter((u) => u.status === 'abandoned').at(-1)?.at : (g.updates ?? []).filter((u) => u.hold !== undefined).at(-1)?.at;
+    addWait('real', 'hold', g ? `goal:${g.id}` : 'fleet', null, iso(since), g ? `its goal is ${mode === 'let-go' ? 'let go' : `on ${mode}`}: it starts when the goal runs again` : `the fleet is on ${mode}`);
+  }
+  // 2. its own hold (a name of its own: unattended-high.test reads the first `if (isHeld(t)) {` as T2b's)
+  const ownHold = isHeld(t);
+  if (ownHold) {
+    const u = (t.updates ?? []).filter((x) => typeof x.held === 'string' && x.held.trim()).at(-1);
+    // the line that set it: the last update setting it, else the ticket's first line (made held)
+    const line = u ? { by: u.by, at: u.at } : (t.updates ?? []).some((x) => 'held' in x) ? null : { by: t.created_by, at: t.created_at };
+    const causes = Array.isArray(t.held_for) ? t.held_for : [];
+    // a question's or a chore's end is never read here: holdEnd would read questions() or act text
+    const unread = causes.some((c) => /^q-/.test(String(c)) || /^chore:/.test(String(c)));
+    const end = line && writerClass(line.by) === 'supervisor' && causes.length && !unread ? holdEnd(causes, t.held_until ?? null, line.at) : null;
+    if (end?.move === 'release' && end.done) addWait('artificial', 'resolved-hold', t.id, 'kit', iso(end.since), `its hold's causes are all done (${causes.join(', ')}): the kit releases it`);
+    else addWait('real', 'hold', t.id, null, iso(line?.at), `held by the ${line ? writerClass(line.by) : 'log'}${causes.length ? ` for ${causes.join(', ')}` : ''}`);
+  }
+  // 3. its dependencies
+  const deps = t.depends_on ?? [];
+  const realDeps = [];
+  const myPrio = (x) => { const own = ownPriority(x); if (own) return own.priority; const ps = ticketGoals(x).map((g) => g.priority).filter((p) => typeof p === 'number'); return ps.length ? Math.min(...ps) : null; };
+  for (const d of deps) {
+    if (landedSha(d)) continue;
+    const dt = ts.get(d);
+    const edge = edgeAt(t.id, d);
+    const since = later(edge, landedAt(deps.filter((x) => x !== d)));
+    if (!dt) { addWait('artificial', 'missing-edge', d, 'supervisor', edge, `waits on ${d}, which is not in the log: the supervisor fixes the dependency`); continue; }
+    if (!isActive(dt)) {
+      const sup = (dt.updates ?? []).filter((u) => u.superseded_by).at(-1)?.at;
+      addWait('artificial', 'superseded-edge', d, 'supervisor', later(edge, sup), `waits on ${d}, superseded by ${dt.superseded_by}: the supervisor fixes the dependency`);
+      continue;
+    }
+    const w = why(t.id, d);
+    const hasWhy = typeof t.depends_why?.[d] === 'string' && t.depends_why[d].trim() !== '';
+    if (w.class === 'collision' && dt.feature !== t.feature && !hasWhy) {
+      const a = myPrio(t), b = myPrio(dt);
+      const flags = { ...(a !== null && b !== null && b - a >= 3 ? { inverted: true } : {}), ...(ticketMode(dt) !== 'run' ? { paused: true } : {}) };
+      addWait('artificial', 'order-edge', d, 'supervisor', since, `waits on ${d} only to keep their files apart (${w.files.join(', ')}): the supervisor rules on it`, flags);
+      continue;
+    }
+    realDeps.push(d);
+    addWait('real', 'dependency', d, null, since, `waits for ${d} to merge`);
+  }
+  // 4. the owner
+  const seen = new Set();
+  for (const id of [t.id, ...realDeps]) {
+    for (const q of qs) {
+      if (seen.has(q.id) || !(q.ticket === id || (Array.isArray(q.blocks) && q.blocks.includes(id)))) continue;
+      seen.add(q.id);
+      addWait('real', 'owner', q.id, null, iso(q.created_at), id === t.id ? `waits on your answer to ${q.id}` : `${id}, which it waits on, waits on your answer to ${q.id}`);
+    }
+  }
+  // 5. parts, before claims: only once every dependency has landed
+  if (depsLanded(t)) {
+    const repo = repoOfTicketLink(t);
+    const mine = t.touches ?? [];
+    const ready = later(t.created_at, landedAt(deps));
+    for (const a of ts.values()) {
+      if (a.id === t.id || !activeWorker(a.id) || landedSha(a.id) || repoOfTicketLink(a) !== repo) continue;
+      if (!(a.touches ?? []).some((ga) => mine.some((gb) => touchesOverlap(ga, gb, repo)))) continue;
+      const since = later(lastStart(a.id)?.at, ready);
+      if (building(a)) addWait('real', 'claim', a.id, null, since, `waits for ${a.id}, building on the same files, to merge`);
+      else addWait('artificial', 'footprint-guess', a.id, 'kit', since, `waits on ${a.id}, which only plans on the same files: claims (kit-1688) end this wait`);
+    }
+  }
+  return waits;
+}
+// waits [<id>] [--json]: every open ticket's waits (waitsOf, wait-class@1). Read-only.
+function cmdWaits() {
+  const ts = tickets();
+  const qs = logObjects('question').filter((q) => (q.status ?? 'open') === 'open' && !q.detail);
+  const ctx = { ts, why: edgeWhy(ts), qs };
+  const id = positional[0];
+  let list = [...ts.values()];
+  if (id) {
+    const t = ts.get(id);
+    if (!t) die(`no ticket ${id}`);
+    list = [t];
+  }
+  const rows = list.map((t) => ({ t, w: waitsOf(t, ctx) })).filter((r) => r.w).sort((a, b) => a.t.id.localeCompare(b.t.id)).map(({ t, w }) => ({ id: t.id, artificial: w.length > 0 && w.every((x) => x.class === 'artificial'), waits: w }));
+  if (flags.json) return json({ tickets: rows });
+  if (id && !rows.length) { const t = ts.get(id); return out(`${id} is ${!isActive(t) ? 'superseded' : landedSha(id) ? 'merged' : 'building'}: it has no waits`); }
+  if (!rows.length) return out('no open ticket waits');
+  for (const r of rows) {
+    out(`${r.id}  ${!r.waits.length ? 'none' : r.artificial ? 'artificial' : 'real'}`);
+    for (const w of r.waits) out(`  ${w.class} ${w.kind} ${w.ref} since ${w.since ?? '-'}${w.clear ? ` (clears: ${w.clear})` : ''}${w.inverted ? ' (inverted)' : ''}${w.paused ? ' (paused)' : ''}: ${w.words}`);
+  }
+}
 // The open graph's shape now, for graph --shape, metrics and the dashboard.
 function graphShapeNow() {
   return memo('graph-shape', () => {
@@ -8590,7 +8717,26 @@ function holdCause({ kind, id, causes, until, whole, ticket }) {
 // a hold that names what it waits on (holdCause), and its release, each one ticket line.
 function cmdTicket() {
   const [sub, id] = positional;
+  // depends_why (wait-class@1): dependency id to why. The schema walker checks only that it is an
+  // object or null, so its keys and values are checked here, before graphEdit: every key in the
+  // ticket's depends_on after this change, every why text of 1 to 300 characters. null clears it.
+  // A body graphEdit can't read is left to graphEdit's own refusal.
+  const dependsWhyGuard = (tid) => {
+    let body;
+    try {
+      body = JSON.parse(flagStr('json') ?? (flagStr('file') ? fs.readFileSync(flagStr('file'), 'utf8') : 'null'));
+    } catch {
+      return;
+    }
+    if (!body || typeof body !== 'object' || body.depends_why === undefined || body.depends_why === null) return;
+    const dw = body.depends_why;
+    if (typeof dw !== 'object' || Array.isArray(dw)) die('depends_why is an object of dependency id to why');
+    const deps = Array.isArray(body.depends_on) ? body.depends_on : (logGet(tid)?.depends_on ?? []);
+    for (const dep of Object.keys(dw)) if (!deps.includes(dep)) die(`depends_why names ${dep}, which is not in ${tid}'s depends_on`);
+    for (const [dep, w] of Object.entries(dw)) if (typeof w !== 'string' || !w.trim() || w.trim().length > 300) die(`depends_why.${dep} is a why of 1 to 300 characters`);
+  };
   if (sub === 'done-elsewhere') return ticketDoneElsewhere(id);
+  if (sub === 'add' || sub === 'set') dependsWhyGuard(id);
   if (sub !== 'hold' && sub !== 'release') return graphEdit('ticket', SCHEMA['x-id'].keyed.ticket);
   if (!id) die(sub === 'hold' ? 'usage: ticket hold <id> --reason "<why>" --for <cause>… [--until <YYYY-MM-DD>] [--whole "<why>"]' : 'usage: ticket release <id> [--reason "<why>"]');
   const by = logWriter();
@@ -67021,6 +67167,7 @@ const HELP_GRAPH = `The graph (planning.md)
   validate [--strict] [--plan <feature>]  graph rules D1-D11, reviews, goals, log health (--plan: the feature a detached plan head plans)
   waves [--feature f] | ready [--plan-ahead] | status [--json] | roadmap [--json]   status also prints each running goal with its next move under it
   graph --shape [--json]   the open graph's shape: critical path, width, its edges by why they exist, the best cuts, collision files
+  waits [<id>] [--json]   every open ticket's waits, each real or artificial (wait-class@1), who clears it and since when; not the supervisor's wait, which blocks between ticks
   moves [--json] [--holder owner|supervisor|planner|worker|nobody]   every running goal's, active ticket's, planner's and open chore's next move: what, who holds it, since when, owed or stalled marked (next-move@1)
   components check [--ref r] [--repo <link> [--path <checkout>]] [--count] [--json]   coverage: every tracked path at r (default main) owned by exactly one component line; exit 1 on any gap (--count: the Baseline's number); --repo checks another repo's tree under home's lines
   canvas new <slug> --title t --summary s [--for json]   supervisor: a canvas (canvas-doc@1) on its own branch chore-canvas-<slug>, in .worktrees/chore-canvas-<slug>: canvas.json, artifact.json, index.html, committed and pushed
@@ -67180,7 +67327,7 @@ const COMMANDS_SETUP = {
   init: cmdInit, prompt: cmdPrompt, worker: () => makeSession('worker'), planner: () => makeSession('planner'), responder: cmdResponder, whoami: cmdWhoami, login: cmdLogin, logout: cmdLogout, hello: cmdHello, settings: cmdSettings,
 };
 const COMMANDS_GRAPH = {
-  feature: cmdFeature, ticket: cmdTicket, components: cmdComponents, link: cmdLink, links: cmdLinks, artifact: cmdArtifact, artifacts: cmdArtifacts, canvas: cmdCanvas, preview: cmdPreview, validate: cmdValidate, waves: cmdWaves, graph: cmdGraph, ready: cmdReady, status: cmdStatus, moves: cmdMoves, roadmap: cmdRoadmap,
+  feature: cmdFeature, ticket: cmdTicket, components: cmdComponents, link: cmdLink, links: cmdLinks, artifact: cmdArtifact, artifacts: cmdArtifacts, canvas: cmdCanvas, preview: cmdPreview, validate: cmdValidate, waves: cmdWaves, graph: cmdGraph, waits: cmdWaits, ready: cmdReady, status: cmdStatus, moves: cmdMoves, roadmap: cmdRoadmap,
 };
 const COMMANDS_CHECKS = {
   'check-ticket': cmdCheckTicket, 'check-pr': cmdCheckPr, merge: cmdMerge, 'review-worktree': cmdReviewWorktree, package: cmdPackage,
