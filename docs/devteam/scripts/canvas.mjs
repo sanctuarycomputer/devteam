@@ -2286,3 +2286,203 @@ export function exportWeb(doc) {
   files.push({ name: 'canvas.css', text: `${root}${RESET}${baseRules.join('')}${instRules.join('')}` });
   return { ok: true, files, report: { loose: looseNodes(doc), cut, images } };
 }
+
+// A free text (§2) in the spec's Markdown (§11 Free text in the spec): "empty"; or, one line of at most
+// 200 characters, a code span; or a fenced block, every line of it on a line of its own after `pad`, the
+// indent of the list item it goes under. Either fence is longer than any run of backticks in the text.
+// A block starts with a line feed, so it ends what its item says.
+export function mdCode(text, pad = '') {
+  if (text === '') return 'empty';
+  const run = (text.match(/`+/g) || []).reduce((m, r) => Math.max(m, r.length), 0);
+  if (!/[\n\r]/.test(text) && codePoints(text) <= 200) {
+    const fence = '`'.repeat(run + 1);
+    return `${fence} ${text} ${fence}`;
+  }
+  const fence = '`'.repeat(Math.max(3, run + 1));
+  return ['', fence, ...text.split(/\r\n|\r|\n/), fence].join(`\n${pad}`);
+}
+
+// The spec export (§11 The spec): `spec.md`, Markdown a planner reads, and the report. `slug` is the
+// canvas's; `tree` the git tree id of its folder on main, or null when it isn't there yet: either in
+// another form throws, since both are the caller's, never the document's. Every line is a heading, the
+// citation line, a list item, a blank or a line of a fenced block mdCode opened; what an item says is
+// the exporter's words, checked values and mdCode's. When the web export is refused (its pages alone
+// pass the cap) the spec still goes out, with the loose nodes and nothing cut.
+export function exportSpec(doc, { slug, tree = null } = {}) {
+  if (typeof slug !== 'string' || !/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(slug)) throw new TypeError('exportSpec: slug is not a canvas slug');
+  if (tree !== null && (typeof tree !== 'string' || !/^[0-9a-f]{40}$/.test(tree))) throw new TypeError('exportSpec: tree is not a git tree id');
+  const errors = validate(doc, { images: null });
+  if (errors.length) return { ok: false, errors };
+  const web = exportWeb(doc);
+  const report = web.ok ? web.report : { loose: looseNodes(doc), cut: [], images: [] };
+  const nodes = doc.nodes;
+  const css = cssOf(doc.tokens);
+
+  // Checked values in words; a `$ref` is its token's path.
+  const code = (s) => `\`${s}\``;
+  const plain = (v) => (isRef(v) ? code(v.$ref) : String(v));
+  const px = (v) => (isRef(v) ? code(v.$ref) : `${String(v)} px`);
+  const color = (v) => (v === null ? 'none' : code(isRef(v) ? v.$ref : v));
+  const yes = (v) => (v ? 'yes' : 'no');
+  const tracks = (v) => v.map((t) => (typeof t === 'number' ? px(t) : t)).join(', ') || 'none';
+  const font = (f) => (isRef(f) ? code(f.$ref) : `${plain(f.family)} ${px(f.size)}, weight ${plain(f.weight)}, line height ${plain(f.lineHeight)}`);
+  const padding = (v) => {
+    const [t, r, b, l] = v.map(px);
+    if (t === r && r === b && b === l) return `${t} in`;
+    return t === b && r === l ? `${t} in above and below, ${r} in at the sides` : `${t} in above, ${r} right, ${b} below, ${l} left`;
+  };
+  const size = (v) => [['w', 'the width', 'wide'], ['h', 'the height', 'high']].map(([axis, whole, across]) => {
+    const s = v[`size.${axis}`];
+    return s === 'hug' || s === 'fill' ? `${s}s ${whole}` : `${px(s)} ${across}`;
+  }).join(', ');
+  const ALIGN = { start: 'at the start', center: 'centered', end: 'at the end', stretch: 'stretched' };
+  const JUSTIFY = { start: 'packed at the start', center: 'packed at the center', end: 'packed at the end', between: 'spread out' };
+  const layout = (v) => {
+    const mode = v['layout.mode'];
+    if (mode === 'none') return 'no layout, its layers placed by hand';
+    const out = [];
+    if (mode === 'grid') {
+      const [cols, rows] = [v['layout.columns'], v['layout.rows']];
+      out.push(`a grid${cols.length ? `, columns ${tracks(cols)}` : ''}${rows.length ? `, rows ${tracks(rows)}` : ''}`);
+    } else out.push(`a ${v['layout.wrap'] ? 'wrapping ' : ''}${mode}`);
+    if (v['layout.gap'] !== 0) out.push(`${px(v['layout.gap'])} apart`);
+    if (v['layout.padding'].some((x) => x !== 0)) out.push(padding(v['layout.padding']));
+    if (mode !== 'grid') out.push(`children ${ALIGN[v['layout.align']]}`, JUSTIFY[v['layout.justify']]);
+    return out.join(', ');
+  };
+  // What one property of a layer is set to, by its class (a text goes through `free`, below).
+  const value = (cls, v) => {
+    switch (cls) {
+      case 'color': case 'paint': return color(v);
+      case 'dim': case 'len': return px(v);
+      case 'padding': return v.map(px).join(', ');
+      case 'sizing': return v === 'hug' || v === 'fill' ? v : px(v);
+      case 'tracks': return tracks(v);
+      case 'font': return font(v);
+      case 'bool': return yes(v);
+      case 'imageSrc': return code(v);
+      case 'pathData': return 'another path, in the web export';
+      default: return String(v); // enum, opacity
+    }
+  };
+
+  const parts = [];
+  let chars = 0; // past the cap nothing more is written, so a refused spec never grows far past it
+  const write = (s) => { if (chars <= EXPORT_MAX_CHARS) { parts.push(s); chars += s.length; } };
+  const item = (depth, s) => write(`${'  '.repeat(depth)}- ${s}\n`);
+  // An item that ends in a free text: "<words> <span>", or "<words>:" and the block under it.
+  const free = (depth, words, text) => {
+    const s = mdCode(text, '  '.repeat(depth + 1));
+    item(depth, s.startsWith('\n') ? `${words}:${s}` : `${words} ${s}`);
+  };
+  const fits = (text) => !mdCode(text).startsWith('\n');
+  // A layer named where it isn't the subject: its id, and its name when that is one short line.
+  const who = (id) => {
+    const name = nodes[id].name ?? '';
+    return name !== '' && fits(name) ? `${code(id)} ${mdCode(name)}` : code(id);
+  };
+  // The head of a page's, node's or component's own item, then its name's block if it needs one.
+  const head = (depth, id, name, type, words) => {
+    const named = name === '' ? ', name empty' : fits(name) ? '' : ', name below';
+    item(depth, `${code(id)}${name !== '' && fits(name) ? ` ${mdCode(name)}` : ''}${type ? `, ${type}` : ''}${named}${words ? `: ${words}` : ''}`);
+    if (named === ', name below') free(depth + 1, 'name', name);
+  };
+  // A variant's or an instance's changes, one item a property: { id: { prop: value } }.
+  const changes = (depth, map) => {
+    for (const [id, o] of Object.entries(map)) {
+      for (const [prop, v] of Object.entries(o)) {
+        const cls = PROPS[nodes[id].type][prop].class;
+        const words = `${who(id)}: ${code(prop)}`;
+        if (cls === 'text') free(depth, words, v);
+        else item(depth, `${words} ${value(cls, v)}`);
+      }
+    }
+  };
+
+  const wordsOf = (n, v) => {
+    const out = [];
+    if (CONTAINERS.has(n.type)) out.push(layout(v));
+    if (n.type === 'instance') out.push(`of ${who(n.component)}${v.variant === null ? '' : `, variant ${code(v.variant)}`}`);
+    if (n.type === 'image') out.push(`${code(v.src)}, ${v.fit}`);
+    out.push(size(v));
+    if (!own(nodes, n.parent) || ownValues(nodes[n.parent])['layout.mode'] === 'none') out.push(`at ${px(v.x)}, ${px(v.y)}`);
+    if (v.fill !== undefined && v.fill !== null) out.push(`fill ${color(v.fill)}`);
+    if (v.stroke !== undefined && v.stroke !== null && css.len(v.strokeWidth) > 0) out.push(`stroke ${color(v.stroke)}, ${px(v.strokeWidth)}`);
+    if (v.radius !== undefined && css.len(v.radius) !== 0) out.push(`corners ${px(v.radius)}`);
+    if (v.clip) out.push('clips its layers');
+    if (n.type === 'text') out.push(`font ${font(v.font)}`, `color ${color(v.color)}`, `aligned ${v.align}`);
+    if (v.opacity !== 1) out.push(`opacity ${String(v.opacity)}`);
+    if (v.visible === false) out.push('hidden');
+    return out.join('; ');
+  };
+
+  write(`# ${slug}\n\n${tree === null ? 'Not on main yet: cite it once it lands' : `Cite a node as \`canvas:${slug}@tree:${tree}#<node id>\``}\n\n## Pages\n\n`);
+  const components = [];
+  for (const pg of doc.pages) {
+    head(0, pg.id, pg.name, 'page', '');
+    const stack = [...pg.children].reverse().map((id) => ({ id, depth: 1 }));
+    while (stack.length) {
+      const { id, depth } = stack.pop();
+      const n = nodes[id];
+      const v = ownValues(n);
+      head(depth, id, v.name, n.type, wordsOf(n, v));
+      if (n.type === 'text') free(depth + 1, 'text', v.text);
+      if (n.type === 'component') components.push(id);
+      if (n.type === 'instance') {
+        for (const [name, x] of Object.entries(n.props ?? {})) {
+          if (typeof x === 'string') free(depth + 1, `prop ${code(name)}`, x);
+          else item(depth + 1, `prop ${code(name)} ${yes(x)}`);
+        }
+        changes(depth + 1, n.overrides ?? {});
+      }
+      if (Array.isArray(n.children)) for (let i = n.children.length - 1; i >= 0; i--) stack.push({ id: n.children[i], depth: depth + 1 });
+    }
+  }
+
+  write('\n## Components\n\n');
+  if (!components.length) item(0, 'None');
+  for (const id of components) {
+    const n = nodes[id];
+    head(0, id, n.name ?? '', '', '');
+    for (const [name, d] of Object.entries(n.props ?? {})) {
+      const words = `prop ${code(name)}, ${d.type === 'text' ? 'a text' : 'yes or no'}, sets ${who(d.target.id)} ${code(d.target.prop)}, default`;
+      if (d.type === 'text') free(1, words, d.default);
+      else item(1, `${words} ${yes(d.default)}`);
+    }
+    for (const [name, map] of Object.entries(n.variants ?? {})) {
+      item(1, `variant ${code(name)}`);
+      changes(2, map);
+    }
+  }
+
+  write('\n## Tokens\n\n');
+  let tokens = 0;
+  const walk = (group, path) => {
+    for (const [k, t] of Object.entries(group)) {
+      const p = path ? `${path}.${k}` : k;
+      if (!isTokenNode(t)) { walk(t, p); continue; }
+      const x = t.$value;
+      const words = t.$type === 'color' ? code(tokenRgb(x))
+        : t.$type === 'dimension' ? px(x.value)
+          : t.$type === 'typography' ? `${font({ family: x.fontFamily, size: x.fontSize.value, weight: x.fontWeight, lineHeight: x.lineHeight })}, letter spacing ${px(x.letterSpacing.value)}`
+            : String(x);
+      item(0, `${code(p)}, ${t.$type}: ${words}`);
+      tokens += 1;
+    }
+  };
+  walk(doc.tokens, '');
+  if (!tokens) item(0, 'None');
+
+  write('\n## Loose layers\n\n');
+  if (!report.loose.length) item(0, 'None: no layer in a frame or component is placed by hand');
+  for (const l of report.loose) item(0, `${who(l.id)} in ${who(l.parent)}, page ${code(l.page)}: placed by hand, so the code places it absolutely`);
+  write('\n## Cut layers\n\n');
+  if (!web.ok) item(0, 'None: the canvas is too long for the web export');
+  else if (!report.cut.length) item(0, 'None: the web export writes every layer whole');
+  for (const c of report.cut) item(0, `${who(c.id)}, page ${code(c.page)}: not written whole in the web export, which had reached its length limit`);
+
+  if (chars > EXPORT_MAX_CHARS) {
+    return { ok: false, errors: [{ rule: 'limits', code: 'limit', where: 'export', message: `the spec is ${chars} characters or more, past ${EXPORT_MAX_CHARS}` }] };
+  }
+  return { ok: true, files: [{ name: 'spec.md', text: parts.join('') }], report };
+}
