@@ -299,6 +299,13 @@ test('salience J2: one case per row of the routing table', () => {
   W.ask('cov-reacted', {}, NOW - 2 * MIN);
   const since = W.act({ signals: ['cov-reacted'] }, NOW - MIN);
   assert.equal(throttle({ react_hours: 48 }, () => W.judge('cov-reacted').route), `covered by ${since}`, 'an act after it was owed again');
+  // owed nothing now, an explanation having answered it since, the row stands as designed: an act in react_hours covers
+  W.ask('cov-explained', {}, NOW - 30 * HOUR);
+  const before = W.act({ signals: ['cov-explained'] }, NOW - 29 * HOUR);
+  W.ask('cov-explained', {}, NOW - 2 * MIN);
+  W.ok(['signal', 'explain', 'cov-explained', '--no-action', 'nothing to do yet']);
+  assert.equal(owed('cov-explained').owed, false, 'answered by the explanation');
+  assert.equal(throttle({ react_hours: 48 }, () => W.judge('cov-explained').route), `covered by ${before}`, 'owed nothing now');
 });
 
 test('salience J3: act and ask naming a signal are refused past each limit, naming it; an act on a judged target names its signal', () => {
