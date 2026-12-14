@@ -50866,6 +50866,12 @@ async function cmdDashboard() {
       else if (l.type === 'turn') { for (const id of namedQuestions(l)) asked.add(id); for (const k of ['planner_named', 'planner_unlinked']) if (typeof l[k] === 'string' && l[k]) asked.add(l[k]); }
     }
     const views = threadViews(fold(all.filter((l) => l.type !== 'question' || asked.has(l.id))).objects);
+    // the page's own Send id on the owner's turns (client, never client_hash): a page whose new thread's command hasn't
+    // answered yet (its session starting) knows the thread by it once a read shows it (index.html's tlAdoptStarted).
+    // The owner's only, as the log's reader keeps it (integrity: a turn of anyone else's with a client is dropped)
+    const sent = new Map();
+    for (const l of all) if (l.type === 'turn' && l.by === 'owner' && typeof l.client === 'string') sent.set(l.id, l.client);
+    for (const v of views) for (const u of v.turns) if (sent.has(u.id)) u.client = sent.get(u.id);
     const body = JSON.stringify(views);
     threadsMemo = { key, body, views };
     return { body, cached: false, key, views };

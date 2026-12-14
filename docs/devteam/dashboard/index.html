@@ -15146,9 +15146,21 @@ async function tlRefresh() {
   tlDraw();
   thAdopt();
 }
+// A new thread's first Send still on its way (its command not answered: the thread's session starting, its setup
+// running) while the server's threads already show the thread, its owner's turn naming this Send's id: the page takes
+// the server's id now, as the answer would (p.adopt), so it is one row, never a pending one beside it.
+function tlAdoptStarted() {
+  for (const p of TL.pend) {
+    // a new thread's Send (p.adopt), not yet named
+    if (!p.adopt || p.real) continue;
+    const t = TL.raw.find((x) => x.turns.some((u) => u.by === 'owner' && u.client === p.client));
+    if (t) p.adopt(t.id);
+  }
+}
 // The threads drawn: the server's, with the owner's pending presses laid over them; a press the
 // server's threads show is dropped.
 function tlRelay() {
+  tlAdoptStarted();
   TL.pend = TL.pend.filter((p) => !(p.confirmed && tLanded(TL.raw, p)));
   TL.threads = tOverlay(TL.raw, TL.pend);
 }
@@ -15294,6 +15306,24 @@ function tlSend() {
     el.textContent = `${SLOW}${s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`} so far. The server hasn't answered yet.`;
   };
   const untick = () => { if (!p.tick) return; clearInterval(p.tick); p.tick = 0; const el = tlEl('e-tl'); if (el?.textContent.startsWith(SLOW)) el.textContent = ''; };
+  // the server named the thread (p.real): what was kept under the page's own id goes to it, once; by the command's
+  // answer (onOk), or for a new thread by a threads read that shows it first (tlAdoptStarted, p.adopt)
+  const toReal = () => {
+    // files dropped while the thread was being started go on with it, under its id (the box's key too)
+    if (p.real && p.real !== p.thread) moveAttach(`tl:${p.thread}`, `tl:${p.real}`);
+    // and its chip state (a dismissal, final J J5) to its id
+    if (p.real && p.real !== p.thread) tlChipMove(p.thread, p.real);
+    if (TL.open === p.thread && p.real !== p.thread) {
+      TL.open = p.real;
+      // the card is this thread's under its id now, as it is: words typed since Send (kept under the pending
+      // key) carry over, and the composer keeps them, its caret and the focus (kit-89 spec §4)
+      const card = tlEl('tl-card');
+      if (card.dataset.key === p.thread) { const words = tlEl('tl-c-text')?.value ?? ''; card.dataset.key = p.real; lsDel(tlDraftKey(p.thread)); if (words) tlDraftSet(p.real, words); }
+    }
+    if (TH.adopt === p.thread) TH.adopt = p.real;
+  };
+  // the server's threads show the new thread, its first turn with this Send's id: its words are saved, so the note goes
+  if (!t) p.adopt = (id) => { untick(); p.real = id; toReal(); };
   press(`tl:${p.thread}`, {
     build: () => {
       const id = p.real ?? p.firstOf?.real ?? null;
@@ -15360,22 +15390,11 @@ function tlSend() {
       // a new thread's earlier refused try was keyed by its own pending id: its words went through now
       if (!t) unflash('press:tl:pending-*');
       if (!p.real) p.real = String(out.out || '').split('\n')[0].trim();
-      // files dropped while the thread was being started go on with it, under its id (the box's key too)
-      if (p.real && p.real !== p.thread) moveAttach(`tl:${p.thread}`, `tl:${p.real}`);
-      // and its chip state (a dismissal, final J J5) to its id
-      if (p.real && p.real !== p.thread) tlChipMove(p.thread, p.real);
+      toReal();
       // the server took the words: the chip they carried is spent (the button's), held until its read shows them
       tlChipSent(t ? t.id : p.real, chip);
       // a session's (kit-109) first: sent to, held, or not typed, naming it; one expression, as kit-104's reads it
       TL.typed[p.real] = ((said, m) => ((m = /(^|\n)sent to ((?:the agent on|the planner for) [^\n]+|this thread's agent)/.exec(said)) ? { session: 'typed', who: m[2] } : (m = /(^|\n)held for (this thread's agent): it is (starting|at work)/.exec(said)) ? { session: m[3] === 'starting' ? 'starting' : 'busy', who: m[2] } : (m = /(^|\n)waits for (this thread's agent): /.exec(said)) ? { session: 'waits', who: m[2] } : (m = /(^|\n)not delivered: (this thread's agent) couldn't start/.exec(said)) ? { session: 'failed', who: m[2] } : (m = /(^|\n)recorded and held: [^\n]*?((?:the agent on|the planner for) [^\n]*?|this thread's agent)'s terminal/.exec(said)) ? { session: 'held', who: m[2] } : (m = /(^|\n)not delivered: ((?:the agent on|the planner for) [^\n]*?|this thread's agent)'s terminal didn't take it/.exec(said)) ? { session: 'missed', who: m[2] } : null))(String(out.out || '')) ?? (/(^|\n)(recorded and held: the responder's|not delivered to the responder)/.test(out.out || '') ? 'responder-late' : /(^|\n)sent to the responder/.test(out.out || '') ? 'responder' : /(^|\n)the responder is busy/.test(out.out || '') ? 'queued' : /(^|\n)recorded and held/.test(out.out || '') ? 'held' : /supervisor's pane/.test(out.out || ''));
-      if (TL.open === p.thread && p.real !== p.thread) {
-        TL.open = p.real;
-        // the card is this thread's under its id now, as it is: words typed since Send (kept under the pending
-        // key) carry over, and the composer keeps them, its caret and the focus (kit-89 spec §4)
-        const card = tlEl('tl-card');
-        if (card.dataset.key === p.thread) { const words = tlEl('tl-c-text')?.value ?? ''; card.dataset.key = p.real; lsDel(tlDraftKey(p.thread)); if (words) tlDraftSet(p.real, words); }
-      }
-      if (TH.adopt === p.thread) TH.adopt = p.real;
       tlRelay();
       tlRefresh();
     },
