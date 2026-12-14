@@ -386,3 +386,133 @@ tabCase("over a p head on another page, the p is put back on the new page's head
   assert.deepEqual([first[0], first[2]], ['replace', '#loop?lt=act&p=act%2Fa-1']);
   assert.equal(first[1].page, '#loop?lt=act', "the stamp's page has no p");
 });
+
+// ---- the hub route: framed by the hub, the page says where it is, to the hub's origin alone ----
+// A window of its own each time: its parent records what is posted, and its History is its own class, whose
+// prototype's replaceState is the one replaceEntry (lib/shell-pop.ts) writes through.
+const PAGE = 'http://page.test:4400', HUB_AT = 'http://hub.test:4401';
+function hubWin({ framed = true, underTop = true, hash = '#overview' } = {}) {
+  const posts = [], listeners = {};
+  const parent = { postMessage: (m, origin) => posts.push([m.head, origin, m.devteam]) };
+  class History { replaceState(s, _u, url) { this.state = s; if (url !== undefined && url !== null) win.location.hash = new URL(String(url), `${PAGE}/`).hash; return 'original'; } }
+  const win = {
+    location: { origin: PAGE, hash }, History, history: new History(),
+    addEventListener: (type, fn) => (listeners[type] ??= []).push(fn),
+  };
+  win.parent = framed ? parent : win;
+  win.top = underTop ? win.parent : {};
+  win.self = win;
+  const fire = (type, ev = {}) => { for (const fn of listeners[type] ?? []) fn(ev); };
+  return {
+    win, posts, listeners,
+    base: (base, { origin = HUB_AT, source = win.parent, data } = {}) => fire('message', { source, origin, data: data ?? { devteam: 'hub-base', base } }),
+    go: (hash) => { win.location.hash = hash; fire('hashchange'); },
+    write: (...a) => win.History.prototype.replaceState.call(win.history, ...a),
+  };
+}
+async function hubRoute(opts, start = {}) {
+  const file = `${DASH}lib/hub-route.ts`;
+  assert.ok(fs.existsSync(path.join(ROOT, file)), 'lib/hub-route.ts is in the tree');
+  // a fresh module each time: its state is the page's, one per page
+  const m = await import(`${pathToFileURL(path.join(ROOT, file)).href}?${Math.random()}`);
+  const h = hubWin(opts);
+  m.hubRouteStart(h.win, { viewer: false, ...start });
+  return { ...h, m };
+}
+const hubCase = (name, fn) => test(`hub route: ${name}`, fn);
+hubCase('the first base posts the head at once, to its origin alone; a later base posts nothing more', async () => {
+  const h = await hubRoute();
+  assert.deepEqual(h.posts, [], 'nothing before a base');
+  h.base(`${HUB_AT}/p/one`);
+  assert.deepEqual(h.posts, [['#overview', HUB_AT, 'hub-route']]);
+  assert.equal(h.m.hubRoute.HUB_BASE, `${HUB_AT}/p/one`);
+  h.base(`${HUB_AT}/p/two`);
+  assert.equal(h.posts.length, 1);
+  assert.equal(h.m.hubRoute.HUB_BASE, `${HUB_AT}/p/two`, 'the last good base is kept');
+});
+hubCase('each guard, in the page\'s order, refuses and leaves the last base', async () => {
+  const h = await hubRoute();
+  h.base(`${HUB_AT}/good`);
+  const refused = [
+    ['not from the parent', { source: {} }],
+    ["from the page's own origin", { origin: PAGE }],
+    ["from origin 'null'", { origin: 'null' }],
+    ['not an object', { data: 'hub-base' }],
+    ['null', { data: null }],
+    ['another message', { data: { devteam: 'hub-route', base: `${HUB_AT}/x` } }],
+    ['a base that is not a string', { data: { devteam: 'hub-base', base: 7 } }],
+    ['a base over 2,048', { data: { devteam: 'hub-base', base: `${HUB_AT}/${'x'.repeat(2048)}` } }],
+    ['not a URL', { data: { devteam: 'hub-base', base: 'not a url' } }],
+    ['not http(s)', { data: { devteam: 'hub-base', base: 'javascript:alert(1)' } }],
+    ['a user name', { data: { devteam: 'hub-base', base: 'http://me@hub.test:4401/' } }],
+    ['a password', { data: { devteam: 'hub-base', base: 'http://:pw@hub.test:4401/' } }],
+  ];
+  for (const [why, o] of refused) {
+    h.base(undefined, { origin: 'http://elsewhere:1', ...o });
+    assert.equal(h.m.hubRoute.HUB_BASE, `${HUB_AT}/good`, why);
+    assert.equal(h.m.hubRoute.HUB_ORIGIN, HUB_AT, why);
+  }
+  h.base(`https://hub.example/${'x'.repeat(2048 - 'https://hub.example/'.length)}`, { origin: 'https://hub.example' });
+  assert.equal(h.m.hubRoute.HUB_ORIGIN, 'https://hub.example', 'a base of 2,048 exactly, https, is taken');
+});
+hubCase('a refused first base posts nothing and sets nothing', async () => {
+  const h = await hubRoute();
+  h.base('ftp://hub.test/');
+  assert.deepEqual([h.posts, h.m.hubRoute.HUB_BASE, h.m.hubRoute.HUB_ORIGIN], [[], null, null]);
+});
+hubCase('a hash change posts; the same head is sent once; an empty hash posts nothing', async () => {
+  const h = await hubRoute();
+  h.base(`${HUB_AT}/`);
+  h.go('#board');
+  h.go('#board');
+  h.go('');
+  h.go('#goals');
+  assert.deepEqual(h.posts.map((p) => p[0]), ['#overview', '#board', '#goals']);
+  assert.ok(h.posts.every((p) => p[1] === HUB_AT), "every post to the hub's origin");
+});
+hubCase('a head over 2,048 posts null', async () => {
+  const h = await hubRoute();
+  h.base(`${HUB_AT}/`);
+  h.go(`#file?path=${'a'.repeat(2048)}`);
+  assert.deepEqual(h.posts.at(-1), [null, HUB_AT, 'hub-route']);
+  h.go(`#${'b'.repeat(2047)}`);
+  assert.equal(h.posts.at(-1)[0], `#${'b'.repeat(2047)}`, '2,048 exactly is sent');
+});
+hubCase("a history write through History.prototype posts when it passes a URL, and returns the original's value", async () => {
+  const h = await hubRoute();
+  h.base(`${HUB_AT}/`);
+  assert.equal(h.write({ page: '#loop' }, '', '#loop?lt=act'), 'original');
+  assert.equal(h.posts.at(-1)[0], '#loop?lt=act', 'three arguments, as replaceEntry writes: posted');
+  h.win.location.hash = '#progress';
+  assert.equal(h.write({ page: '#progress' }, ''), 'original');
+  assert.equal(h.posts.at(-1)[0], '#loop?lt=act', 'two arguments: nothing posted, though the head is new');
+  assert.equal(h.write({}, '', undefined), 'original');
+  assert.equal(h.posts.at(-1)[0], '#progress', "three, the URL undefined: posted, as the page's args.length > 2");
+});
+hubCase('a base that first comes after the start is taken and posts', async () => {
+  const h = await hubRoute({ hash: '#board?goal=g-1' });
+  h.go('#board?goal=g-2');
+  assert.deepEqual(h.posts, [], 'no base yet: nothing');
+  h.base(`${HUB_AT}/`);
+  assert.deepEqual(h.posts, [['#board?goal=g-2', HUB_AT, 'hub-route']]);
+});
+hubCase('in the viewer, unframed, or not straight under the top window: nothing is installed or posted', async () => {
+  for (const [why, opts, start] of [['the viewer', {}, { viewer: true }], ['unframed', { framed: false }, {}], ['not under the top window', { underTop: false }, {}]]) {
+    const h = await hubRoute(opts, start);
+    assert.deepEqual(Object.keys(h.listeners), [], why);
+    const before = h.win.History.prototype.replaceState;
+    h.base(`${HUB_AT}/`);
+    h.write({}, '', '#x');
+    assert.deepEqual(h.posts, [], why);
+    assert.equal(h.win.History.prototype.replaceState, before, `${why}: no wrapper`);
+  }
+});
+hubCase("boot starts it once, after the router's hashchange listener", () => {
+  const src = read(`${DASH}views/data/boot.ts`);
+  const body = src.slice(src.indexOf('export function bootData('));
+  const router = body.indexOf("window.addEventListener('hashchange'"), start = body.indexOf('hubRouteStart(');
+  assert.ok(router >= 0, "bootData adds the router's hashchange listener");
+  assert.ok(start > router, "hubRouteStart( comes after it");
+  assert.equal(body.split('hubRouteStart(').length, 2, 'once');
+  assert.match(body.slice(start), /^hubRouteStart\(window, \{ viewer: !!viewer\(\) \}\)/);
+});

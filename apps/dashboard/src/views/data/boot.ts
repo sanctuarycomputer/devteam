@@ -20,6 +20,7 @@ import { loadFleet } from '../settings';
 import { esc } from '../shell';
 import { $ } from '../shell/page';
 import { shell, viewer } from '../shell/state';
+import { hubRouteStart } from '../../lib/hub-route';
 import { askShown, tlCard, tlPins } from '../thread';
 import { threadState } from '../thread/state';
 import { inboxAt, inboxGo, inboxTyping, presStart, thDraw, thEscapePage, thFreshness, tlClose, tlFloating, tlOwn as layerField, tlRefresh } from '../threads-panel';
@@ -186,6 +187,9 @@ export function inboxTitle(d: Loose) {
 
 export function bootData() {
   window.addEventListener('hashchange', () => { if (shell.DATA) route(); else dataState.TH_CARRY = null; });
+  // the hub route (lib/hub-route.ts), its hashchange listener after the router's, as the page's comment asks. A
+  // hub-base the hub sends before this runs is missed; the next one, on a select or a route, is taken (kit-1806).
+  hubRouteStart(window, { viewer: !!viewer() });
   onPop(() => { thFreshness(); if (dataState.TH_CARRY && location.hash === dataState.TH_CARRY_FROM) dataState.TH_CARRY = null; });
   onPop(() => { if (!ROUTE_COLD) stampEntry(); });
   $('drawer-close')?.addEventListener('click', closeDrawer);
