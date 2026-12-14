@@ -26910,7 +26910,9 @@ function salienceOf(o, w = salienceSettings(), demoted = loadSettings().telemetr
 // Two latches. A key that reached orient is owed an explanation, one that reached act an answer, and
 // each stays owed, S falling or not, until a record answers it; then it opens again only once S is
 // 0.2 over what the items that answer covered give by then (its level at the answer, fading as they
-// do, so a key answered at a high S is never silenced for good). What answers:
+// do, so a key answered at a high S is never silenced for good). An owner's line also opens it when
+// the owner's items alone rose by that much: what lower writers wrote never keeps an owner's line
+// from being owed. What answers:
 //   both      an act, question or problem whose signals name the key or one of its items; an incident's
 //             fingerprints and refs, from the line that wrote them; a signal-judgment routed covered or
 //             wait; signal explain --no-action; on a thread's key, a reply there that leaves none of
@@ -26922,9 +26924,12 @@ function salienceOf(o, w = salienceSettings(), demoted = loadSettings().telemetr
 // A corrected act or decision, and a decision whose authority doesn't hold, answers nothing. A record
 // answers only what was owed by then. An item worth under a millionth by a time (20 half-lives on, at
 // most) is dropped from then on, so the walk meets only the items still alive and stays linear in the
-// log: S is low by less than that per dropped item, and a dropped item no longer lifts the cap. ops
-// counts the steps taken, for the test that bounds them.
-// { keys: [{ key, s, capped, items, explain, answer }], ops }, highest S first; items the ones behind S.
+// log: S is low by less than that per dropped item, and a dropped item no longer lifts the cap. A key
+// many writers share holds thousands at once, so its S is worked out at an item only when a latch could
+// open there: never while both are owed, nor while the most S can be is under what opening takes. ops
+// counts the steps taken, for the tests that bound them.
+// { keys: [{ key, s, capped, lasting, items, explain, answer }], ops }, highest S first; items the ones
+// behind S, lasting whether the owner's line or the production floor's came since its last answer.
 function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
   const demoted = loadSettings().telemetry_kinds;
   const keys = new Map(), keyOf = new Map();
@@ -26940,7 +26945,7 @@ function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
     if (!x) continue;
     keyOf.set(o.id, x.key);
     const k = keys.get(x.key) ?? keys.set(x.key, { items: [], answers: [] }).get(x.key);
-    k.items.push({ id: o.id, at: o.created_at, ...x });
+    k.items.push({ id: o.id, at: o.created_at, lasting: x.cls === 'owner' || (x.cls === 'sensor' && o.trust === 'production' && (o.kind === 'down' || o.severity === 4)), ...x });
   }
   // a record at `at` names keys and item ids: whole, it answers both latches, else the explanation's
   const names = (id, at, vs, whole) => {
@@ -26991,8 +26996,26 @@ function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
         miss *= 1 - x; alone &&= ['agent', 'relayed'].includes(i.cls);
       }
       const s = 1 - miss, cap = w.act - 0.01;
-      return { s: alone ? Math.min(s, cap) : s, capped: alone && s > cap };
+      return { s: alone ? Math.min(s, cap) : s, capped: alone && s > cap, raw: s, alone };
     };
+    const owners = (items) => new Map([...items].filter(([, i]) => i.cls === 'owner'));
+    // the most S can be now: what it was when last worked out, with every item since added whole
+    let most = { raw: 0, alone: true };
+    const weigh = (t) => { const x = sAt(slots, t); most = { raw: x.raw, alone: x.alone }; return x.s; };
+    // the least a latch's covered items can give at t: S falls no faster than its items do (S of items
+    // scaled by x is at least x times S). Counted whole only with an item of another class well alive
+    // behind it, since one about to be dropped takes it back under the cap
+    const floorOf = (l, t) => l.low.s * 2 ** (-(t - l.low.t) / (w.half_life_days * DAY));
+    const keepFloor = (l, t) => {
+      const { s, alone } = sAt(l.covered, t);
+      const held = !alone && [...l.covered.values()].some((i) => (ops++, !['agent', 'relayed'].includes(i.cls) && i.s * 2 ** (-(t - i.t) / (w.half_life_days * DAY)) > 1e-3));
+      l.low = { s: held ? s : Math.min(s, w.act - 0.01), t };
+      return s;
+    };
+    // dropped items only lower S, so most holds as it is; a floor is taken lower by SLACK, more than they can
+    // come to, so a skip never hides a latch that would open
+    const SLACK = 0.01;
+    const mayOpen = (l, t) => { const top = most.alone ? Math.min(most.raw, w.act - 0.01) : most.raw; return top >= l.bar - EPS && (!l.by || top >= floorOf(l, t) + RISE - SLACK); };
     const latch = { explain: { bar: w.orient, owed: false }, answer: { bar: w.act, owed: false } };
     for (const e of events) {
       ops++;
@@ -27000,14 +27023,25 @@ function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
         const slot = `${e.source}|${e.at.slice(0, 10)}`;
         if (e.s <= (slots.get(slot)?.s ?? 0)) continue; // a repeat that day adds nothing
         slots.set(slot, e);
-        const { s } = sAt(slots, e.t);
-        for (const l of Object.values(latch)) if (!l.owed && s >= l.bar - EPS && (!l.by || s >= sAt(l.covered, e.t).s + RISE - EPS)) Object.assign(l, { owed: true, since: e.at });
-      } else for (const [n, l] of Object.entries(latch)) if (l.owed && (n === 'explain' || e.whole)) Object.assign(l, { owed: false, by: e.id, at: e.at, level: sAt(slots, e.t).s, covered: new Map(slots) });
+        const owner = e.cls === 'owner';
+        most = { raw: 1 - (1 - most.raw) * (1 - e.s), alone: most.alone && ['agent', 'relayed'].includes(e.cls) };
+        const open = Object.values(latch).filter((l) => !l.owed && (owner || mayOpen(l, e.t)));
+        if (!open.length) continue;
+        const s = weigh(e.t);
+        const rose = (l) => !l.by || s >= keepFloor(l, e.t) + RISE - EPS || (owner && sAt(owners(slots), e.t).s >= sAt(owners(l.covered), e.t).s + RISE - EPS);
+        for (const l of open) if (s >= l.bar - EPS && rose(l)) Object.assign(l, { owed: true, since: e.at });
+      } else for (const [n, l] of Object.entries(latch)) if (l.owed && (n === 'explain' || e.whole)) {
+        Object.assign(l, { owed: false, by: e.id, at: e.at, level: weigh(e.t), covered: new Map(slots) });
+        keepFloor(l, e.t);
+      }
     }
     const { s, capped } = sAt(slots, now);
-    for (const l of Object.values(latch)) delete l.covered;
+    for (const l of Object.values(latch)) { delete l.covered; delete l.low; }
     const worth = (i) => i.s * 2 ** (-(now - i.t) / (w.half_life_days * DAY));
-    res.push({ key, s, capped, items: [...slots.values()].sort((a, b) => worth(b) - worth(a)).map((i) => ({ id: i.id, at: i.at, cls: i.cls, s: worth(i) })), ...latch });
+    // the owner's line, or the production floor's (a production sensor's down or severity-4 event), came
+    // since the last answer
+    const lasting = k.items.some((i) => i.lasting && !(latch.answer.at && ms(i.at) <= ms(latch.answer.at)));
+    res.push({ key, s, capped, lasting, items: [...slots.values()].sort((a, b) => worth(b) - worth(a)).map((i) => ({ id: i.id, at: i.at, cls: i.cls, s: worth(i) })), ...latch });
   }
   return { keys: res.sort((a, b) => b.s - a.s || a.key.localeCompare(b.key)), ops };
 }
