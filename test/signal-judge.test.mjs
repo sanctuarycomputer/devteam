@@ -434,6 +434,8 @@ test('salience J3: act and ask naming a signal are refused past each limit, nami
   withConstitution(all, () => throttle({ acts_per_window: 10 }, () => assert.deepEqual(Object.fromEntries(every.map((c) => [c, said(c)])), Object.fromEntries(every.map((c) => [c, GATED.includes(c) ? 'done' : c === 'production-remediation' ? 'a remediation is run by rem' : 'judged and react_hours'])), 'class by class')));
   // the window still counts and holds them
   throttle({ acts_per_window: 1 }, () => assert.match(said('recovery'), /^acts_per_window$/, 'the window holds recovery'));
+  // and so does the class's day, each of the six having its one act from the walk above
+  throttle({ acts_per_window: 10, acts_per_class_day: 1 }, () => assert.deepEqual(GATED.map(said), GATED.map(() => 'acts_per_class_day'), 'the day holds each of the six'));
   // the supervisor's own retro correction of the judgment lifts nothing; the owner's does
   const held = W.judge('other', { target: 'kit-3' }).id;
   W.ok(['correct', held, '--retro', '--reason', 'judged in haste']);
