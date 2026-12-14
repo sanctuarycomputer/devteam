@@ -71,3 +71,6 @@ export function project(name, settings = null) {
 // hours from now to its hold date's end (the day after today, UTC), and more past it
 export const pastToday = (more) => Math.ceil((Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`) + 24 * H - Date.now()) / H) + more;
 
+
+// devteam.mjs, read once, for the tests that run its functions alone
+export const SRC = fs.readFileSync(new URL('../../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');

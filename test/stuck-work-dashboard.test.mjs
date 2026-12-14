@@ -55,6 +55,9 @@ test('stuck work: listed on the dashboard, never asked about; an older kit\'s qu
   // the default 24 h stall: stuck work past 48 h
   P.builtAgo('ch-21-build', 50);
   P.builtAgo('ch-22-build', 47);
+  // a worker silent 30 h: its move stalled, but not on the list (under 48 h)
+  P.ticket('ch-24-build', 'building', 'Label printer');
+  P.builtAgo('ch-24-build', 30);
   // a hold with a review date five days off: a known wait, however long it stays the same
   P.ticket('ch-23-build', 'building', 'Refund flow');
   P.sup(['ticket', 'hold', 'ch-23-build', '--reason', 'waits for the checkout to land', '--for', 'ch-21-build', '--until', new Date(Date.now() + 5 * 24 * H).toISOString().slice(0, 10)]);
@@ -64,6 +67,10 @@ test('stuck work: listed on the dashboard, never asked about; an older kit\'s qu
   const qd = json(P.F.ok(P.F.old, ['questions', '--json'])).find((x) => x.question === 'What does done look like?');
   assert.ok(qd, 'the definition question is asked');
   const q0 = P.oldQuestion(0);
+  // one the owner answered: it stays answered
+  const qa = P.oldQuestion(-5000);
+  P.F.ok(P.F.old, ['answer', qa, 'Seen']);
+  assert.equal(P.q(qa).status, 'answered');
   await t.test("an older kit's open question: the operator's run leaves it, and the hub's alert never carries it", () => {
     const r = P.raw(['metrics', '--json'], { role: OP });
     assert.equal(r.status, 0, r.err);
@@ -80,10 +87,13 @@ test('stuck work: listed on the dashboard, never asked about; an older kit\'s qu
     assert.deepEqual([sets[0].by, sets[0].status, sets[0].answer], ['supervisor', 'withdrawn', undefined]);
     assert.match(sets[0].reason, /no longer asks the owner about stuck work: the project's dashboard lists it/);
     assert.ok(!m.findings.some((f) => f.subject === q0), 'raises nothing about it');
+    const a = P.q(qa);
+    assert.deepEqual([a.status, a.answer], ['answered', 'Seen'], 'an answered one stays answered, with its answer');
+    assert.ok(!P.sets(qa).some((l) => l.by === 'supervisor'), 'and is not touched');
   });
   await t.test('past 48 h: no stuck-work question; the dashboard lists the item, its wait and whose move it is', () => {
     P.metrics();
-    assert.deepEqual(P.asked().map((q) => [q.id, q.status]), [[q0, 'withdrawn']]);
+    assert.deepEqual(P.asked().map((q) => [q.id, q.status]).sort(), [[q0, 'withdrawn'], [qa, 'answered']].sort());
     const xs = P.stuck();
     assert.equal(xs.length, 1, JSON.stringify(xs));
     const [x] = xs;
@@ -107,11 +117,11 @@ test('stuck work: listed on the dashboard, never asked about; an older kit\'s qu
   });
   await t.test('the list changes (a second item past 48 h): still nothing asked, and the dashboard lists both', () => {
     P.metrics(5);
-    assert.deepEqual(P.asked().map((q) => q.id), [q0]);
+    assert.deepEqual(P.asked().map((q) => q.id).sort(), [q0, qa].sort());
     assert.deepEqual(P.stuck(5).map((x) => x.title), ['Checkout page', 'Receipt email']);
     P.phase('ch-21-build', 'verify');
     P.metrics(5);
-    assert.deepEqual(P.asked().map((q) => q.id), [q0], 'nor when it shrinks');
+    assert.deepEqual(P.asked().map((q) => q.id).sort(), [q0, qa].sort(), 'nor when it shrinks');
     assert.deepEqual(P.stuck(5).map((x) => x.title), ['Receipt email']);
   });
   await t.test('no owner notice: left alone past two ticks, the stuck move\'s finding is the operator\'s (hello\'s unattended) and never on the owner\'s line', () => {
@@ -123,9 +133,16 @@ test('stuck work: listed on the dashboard, never asked about; an older kit\'s qu
     const h = P.hello(6);
     assert.ok(h.unattended.some((x) => x.subject === f.subject), "on hello's unattended, which box-status reads");
     assert.ok(!(h.pulse?.attention ?? []).some((l) => l.includes('Receipt email')), JSON.stringify(h.pulse?.attention));
+    // the 30 h silent worker: its move is stalled but not listed, so its warning stays the owner's
+    const g = ownFinding(m, 'ch-24-build');
+    assert.ok(g, 'a high finding on the label printer');
+    const gu = h.unattended.find((x) => x.subject === g.subject);
+    assert.ok(gu, 'unattended');
+    assert.equal(gu.stuck, undefined, 'not hidden: the dashboard lists nothing in its place');
+    assert.ok(!P.stuck(6).some((x) => x.title === 'Label printer'), 'and it is not on the list');
     // the owner's line counts only what isn't a stuck move's move-stalled (none: no line)
     const told = h.unattended.filter((x) => !x.stuck);
-    assert.ok(told.length, 'other unattended findings (the fixture\'s strategy) are still told');
+    assert.ok(told.some((x) => x.subject === g.subject), 'the 30 h one is told');
     const said = (h.pulse?.attention ?? []).find((l) => /the supervisor hasn't acted on or set aside/.test(l));
     if (!told.length) assert.equal(said, undefined, said);
     else assert.match(said ?? '', new RegExp(`^${told.length === 1 ? 'A warning' : `${told.length} warnings`} the supervisor`), said);

@@ -34534,16 +34534,27 @@ function goalMoveCounts(c = readMovesCache()) {
 // and so does a windowed run (record false), whose findings are only the window's.
 const HIGH_SEEN = () => path.join(runPath('cache'), 'high-seen.json');
 const UNATTENDED = () => path.join(runPath('cache'), 'unattended.json');
-// An item that belongs to a stuck move (stuckMoveOf: its move-stalled, or a cover on its own subject,
-// such as a silent worker's stale-worker) carries stuck: true, so the owner's line leaves it out
-// (unattendedLine); metrics, hello's unattended and box-status keep it.
+// A finding the owner's line leaves out (stuck: true, unattendedLine): one that belongs to a move the
+// dashboard's Stuck work list shows (stuckItems: past twice next_move_stall_hours, not the owner's),
+// its move-stalled or a cover on its own subject (stuckMoveOf, such as a silent worker's stale-worker),
+// since the list shows the work in its place. Never a broken session's (OWNER_ALWAYS_TOLD), and never a
+// stalled move the list doesn't show (under the 48 h, or the owner's own): those stay on the line.
+// listed: the moves the list shows, by moveKeyOf.
+const OWNER_ALWAYS_TOLD = new Set(['agent-exited', 'blocked-prompt', 'other-account']);
+function hiddenFromOwner(x, moves, listed) {
+  if (OWNER_ALWAYS_TOLD.has(x.kind)) return false;
+  const m = stuckMoveOf(x.kind, String(x.subject), moves);
+  return !!m && listed.has(moveKeyOf(m));
+}
+// An item hiddenFromOwner carries stuck: true; metrics, hello's unattended and box-status keep it.
 function unattendedHigh(findings, now = Date.now(), { record = true, moves = [] } = {}) {
   let seen = {};
   try { const j = readJson(HIGH_SEEN()); if (isObj(j)) seen = j; } catch {}
   const next = {};
   for (const x of findings) if (x.severity === 'high') { const k = `${x.kind} ${x.subject}`; next[k] = Number.isFinite(seen[k]) ? seen[k] : now; }
   const after = 2 * (Number(loadSettings().tick_minutes) > 0 ? Number(loadSettings().tick_minutes) : 15) * 60000;
-  const items = findings.filter((x) => x.severity === 'high' && now - next[`${x.kind} ${x.subject}`] > after).map((x) => ({ kind: x.kind, subject: x.subject, detail: x.detail, since: new Date(next[`${x.kind} ${x.subject}`]).toISOString(), ...(moves.length && stuckMoveOf(x.kind, String(x.subject), moves) ? { stuck: true } : {}) }));
+  const listed = moves.length ? new Set(stuckItems(moves, now).map(moveKeyOf)) : new Set();
+  const items = findings.filter((x) => x.severity === 'high' && now - next[`${x.kind} ${x.subject}`] > after).map((x) => ({ kind: x.kind, subject: x.subject, detail: x.detail, since: new Date(next[`${x.kind} ${x.subject}`]).toISOString(), ...(listed.size && hiddenFromOwner(x, moves, listed) ? { stuck: true } : {}) }));
   if (record && process.env.DEVTEAM_ROLE !== 'operator') {
     // and reply-slow, the one medium finding the Overview names (its detail), so hello reads it without a metrics run
     const slow = findings.find((x) => x.kind === 'reply-slow');
@@ -61592,10 +61603,9 @@ function commitActivity(day0) {
 }
 // The pulse's line for the high findings the supervisor has left alone past two ticks: the oldest
 // in its plain words (its detail; kind and subject are box-status's, for the operator), so the
-// Overview says what is stuck and for how long without opening the project. Never one that belongs to
-// a stuck move (stuck, unattendedHigh): the owner isn't told the supervisor left stuck work alone (the
-// project's dashboard lists the work itself, stuckWorkView); hello's unattended, metrics' and
-// box-status still carry it.
+// Overview says what is stuck and for how long without opening the project. Never one the dashboard's
+// Stuck work list shows the work for in its place (stuck, hiddenFromOwner): the owner isn't told the
+// supervisor left that work alone; hello's unattended, metrics' and box-status still carry it.
 function unattendedLine(all) {
   const items = all.filter((x) => x.stuck !== true);
   if (!items.length) return null;
