@@ -28779,7 +28779,7 @@ function untrackedItems(facts, prev, now) {
   if (facts.prs === null) for (const x of Array.isArray(prev?.items) ? prev.items : []) if (isObj(x) && x.kind === 'pr' && typeof x.subject === 'string') items.push(untrackedItem('pr', x.name, x.why, x.command));
   for (const t of facts.threads ?? []) {
     if (t.named) continue;
-    items.push(untrackedItem('thread', t.id, `thread ${t.id} ("${t.title}") is open with nothing owed since ${t.activity_at}, and no chore, question, ticket or feature names it`, `start its work (chore start <slug> --for ${t.id}, or a ticket), ask in it (thread ask ${t.id} …), or propose it ready (thread ready ${t.id} --outcome "…")`));
+    items.push(untrackedItem('thread', t.id, `thread ${t.id} ("${t.title}") is open with nothing owed since ${t.activity_at}, and no chore, question, ticket or feature names it, nor the refs of a decision since the owner's last word`, `start its work (chore start <slug> --for ${t.id}, or a ticket), ask in it (thread ask ${t.id} …), record the decision that answers it (decide --class <c> --refs ${t.id} -- "…"), or propose it ready (thread ready ${t.id} --outcome "…")`));
   }
   for (const q of facts.questions ?? []) {
     if (!q.ended) continue;
@@ -28912,7 +28912,25 @@ function untrackedThreadFacts(cf, prs, now) {
   const src = threadNamerSources();
   const ctx = threadNamerContext(cf ?? {}, prs ?? [], src);
   const cut = Date.parse(now) - untrackedHours() * 3600000;
-  return threadViews(readLog().objects).filter((v) => v.status === 'open' && !v.ready && v.waiting === 'owner' && v.subject?.kind !== 'artifact' && Date.parse(v.activity_at) < cut).map((v) => ({ id: v.id, title: v.title, activity_at: v.activity_at, named: threadNamers(v, src).some((x) => threadNamerLive(x, ctx)) }));
+  const objects = readLog().objects;
+  const decisions = logObjects('decision').filter((d) => !correctionOf(d));
+  return threadViews(objects).filter((v) => v.status === 'open' && !v.ready && v.waiting === 'owner' && v.subject?.kind !== 'artifact' && Date.parse(v.activity_at) < cut).map((v) => ({ id: v.id, title: v.title, activity_at: v.activity_at, named: threadNamers(v, src).some((x) => threadNamerLive(x, ctx)) || untrackedDecided(v, objects.get(v.id), decisions) }));
+}
+// Whether a decision tracks a thread (the thread row): one not corrected whose refs name it (the id, or
+// thread:<id>) and that was logged after the owner's last word in it: the thread's start, an owner turn,
+// the owner's answer to a question asked in it, a resolve or reopen. It is the supervisor's record of what
+// answers the thread (a fix already merged, say); a word of the owner's after it makes the thread
+// untracked again, and a supervisor's turn doesn't. Its words alone never count: one that only mentions
+// the thread ("<t-id> can wait") tracks nothing. raw: the thread's log object, for its resolve and reopen lines.
+function untrackedDecided(v, raw, decisions) {
+  const words = [
+    v.created_at,
+    ...v.turns.filter((u) => u.by === 'owner').map((u) => u.at),
+    ...v.questions.filter((q) => q.status === 'answered').map((q) => q.answered_at),
+    ...(raw?.updates ?? []).filter((u) => u.status !== undefined).map((u) => u.at),
+  ].map((x) => Date.parse(x)).filter((n) => !Number.isNaN(n));
+  const since = Math.max(...words);
+  return decisions.some((d) => Date.parse(d.created_at) > since && (d.refs ?? []).some((r) => r === v.id || r === `thread:${v.id}`));
 }
 // The open questions, each with whether every name it waits on has ended (the question row). Not a detail
 // question: it waits on nothing, and once its ticket ends it leaves the Inbox on its own (detailClosed), so
@@ -32828,9 +32846,10 @@ function followUpMoves() {
 //      PR not from a chore branch): no move; kit-178 counts the thread as accounted for.
 //   H3 something names it and nothing live does: "Propose it ready: <namers> landed", the
 //      supervisor's, since the last namer's end (causeNow), else the thread's last activity; covered
-//      by kit-178's untracked-work on thread:<t-id>, which takes the thread once it is idle.
+//      by kit-178's untracked-work on thread:<t-id>, which takes the thread once it is idle, unless a
+//      decision since the owner's last word names it (untrackedDecided): then this move stands alone.
 // A thread named by nothing (a goal ref names nothing) and owed nothing has no move: kit-178's
-// untracked-work is its finding. A page read has no fresh chore or PR list (only the tick does): a
+// untracked-work is its finding, or none while such a decision tracks it. A page read has no fresh chore or PR list (only the tick does): a
 // chore reads live until the log ends it, a PR always (threadNamerContext), so H3 never comes from a guess.
 function threadMoves() {
   return memo('thread-moves', () => {

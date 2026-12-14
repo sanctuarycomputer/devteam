@@ -295,8 +295,10 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
         await p.move(at.x, at.y, 8);
         await soon("!document.getElementById('tl-cursor').hidden", `the pin over ${sel}`);
         if (jolt && i === 0) {
-          // the spacer is the card's height and 8 px more, so the card moves down past the pointer whatever the page's height
-          await p.ev(`(() => { const c = document.querySelector(${J(sel)}); const h = Math.round(c.getBoundingClientRect().height) + 8; c.before(Object.assign(document.createElement('div'), { id: 'lane-jolt', style: \`height:\${h}px\` })); })(); void 0`);
+          // the spacer is the card's height and 8 px more, so the card moves down past the pointer whatever the page's height.
+          // It goes above the Board's columns, outside what a redraw rewrites: the page's polls (every 300 ms here) redraw
+          // #planners and #board-cols, and a spacer inside them was gone by the check or the press under load (kit-1592)
+          await p.ev(`(() => { const c = document.querySelector(${J(sel)}); const h = Math.round(c.getBoundingClientRect().height) + 8; document.getElementById('board-cols').before(Object.assign(document.createElement('div'), { id: 'lane-jolt', style: \`height:\${h}px\` })); })(); void 0`);
           await soon(`document.querySelector(${J(sel)}).getBoundingClientRect().top > ${at.y} - 1`, `${sel} pushed down past the pointer`);
         }
         if (jolt && i === 1) {
