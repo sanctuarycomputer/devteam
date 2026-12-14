@@ -856,18 +856,24 @@ test("L9e: a takeover knows a stuck scheduled-checks run by either script name, 
       [false, `another project's ${s}`, O, [at(O, s), ...RUN]],
       [false, `another project's ${s} by a relative path`, O, [`${SCRIPTS}/${s}`, ...RUN]],
       [false, `main's ${s} running a draft`, M, [at(M, s), 'recurring', 'run', '--draft', 'x']],
+      [false, `main's ${s} running a draft after --due`, M, [at(M, s), ...RUN, '--draft', 'x']],
       [false, `main's ${s} running another command`, M, [at(M, s), 'dashboard']],
       [false, `another script handed main's ${s} as an argument`, M, [at(M, 'x.mjs'), 'say', at(M, s), 'recurring', 'due']],
     ]),
     [true, "main's install of another version", M, [k1, ...RUN]],
     [false, 'another script of main\'s', M, [at(M, 'x.mjs'), ...RUN]],
     [false, 'a devteam.mjs in no checkout', M, [loose, ...RUN]],
+    [false, "a cli.mjs in a folder beside main's .kit", M, [put(path.join(M, 'docs/devteam/.kit-old', SCRIPTS, 'cli.mjs')), ...RUN]],
   ];
+  // an install outside the repo (the hub's, an image's) knows its own runner by itself alone, and no other version
+  const hubAt = (v) => put(path.join(base, 'hub', v, 'node_modules', ...NAME.split('/'), SCRIPTS, 'cli.mjs'));
+  const [h1, h2] = [hubAt('1.0.0'), hubAt('1.0.1')];
+  const selves = [[true, "the asking install itself, outside the repo", M, [h1, ...RUN]], [false, "another version of that install", M, [h2, ...RUN]]];
   const kids = [];
   try {
-    for (const entry of [at(M, 'cli.mjs'), k2]) {
+    for (const [entry, list] of [[at(M, 'cli.mjs'), cases], [k2, cases], [h1, selves]]) {
       const lock = new Function('processInfo', 'realPath', 'mainRoot', 'ENTRY', 'recurringRegistry', 'fs', 'path', `${d.text.replace(/^export /, '')}\nreturn recurringLock;`)(processInfo, real, M, entry, recurringRegistry, fs, path);
-      for (const [want, what, cwd, args] of cases) {
+      for (const [want, what, cwd, args] of list) {
         const p = spawn(process.execPath, args, { cwd, stdio: 'ignore', env: { PATH: process.env.PATH, HOME } });
         kids.push(p);
         await until(() => (processInfo(p.pid)?.args ?? []).length === args.length + 1, `${what} up`, 20000);
