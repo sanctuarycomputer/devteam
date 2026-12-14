@@ -36,8 +36,8 @@ test('K2 the one script that holds the text is edited, at the source (devteam.mj
       assert.equal(read(d, at), before[at].replace('function cmdPackage() {\n', 'function cmdPackage() {\n  probe();\n'), `K2 ${name}: only that text changed`);
       for (const f of Object.keys(files).filter((f) => f !== at)) assert.equal(read(d, f), before[f], `K2 ${name}: ${f} untouched`);
       // a replacement is taken as written: no $& or $1 patterns
-      editKit(d, '  go();\n', '  go("$&$1");\n');
-      assert.match(read(d, at), /go\("\$&\$1"\);/, `K2 ${name}: the new text as written`);
+      editKit(d, '  go();\n', '  go("$&$1$$");\n');
+      assert.match(read(d, at), /go\("\$&\$1\$\$"\);/, `K2 ${name}: the new text as written`);
     } finally { gone(d); }
   }
 });
@@ -57,6 +57,8 @@ test('K4 two scripts hold the text, or one holds it twice: it fails naming each,
     assert.throws(() => editKit(d, 'beta: 1,', 'beta: 2,'), (e) => e instanceof assert.AssertionError && /once, not in scripts\/lib\/twice\.mjs \(2\)/.test(e.message), 'K4 one file, twice: named with its count');
     assert.deepEqual([read(d, 'devteam.mjs'), read(d, 'lib/state.mjs'), read(d, 'lib/twice.mjs')], ['alpha: true,\n', 'alpha: true,\n', 'beta: 1,\nbeta: 1,\n'], 'K4 nothing written');
     assert.throws(() => kitFileOf(d, '   '), /not empty/, 'K4 an empty text is refused');
+    const long = `alpha: true,${'x'.repeat(200)}`;
+    assert.throws(() => kitFileOf(d, long), (e) => e.message === `the kit has ${JSON.stringify(long.slice(0, 100))}`, 'K4 the text in a message is cut to 100 characters');
   } finally { gone(d); }
 });
 
@@ -71,7 +73,10 @@ test('K5 kitNames reads every script: a name in a module counts, a name in no sc
 test('K6 singleScript makes a launcher kit\'s devteam.mjs a file that only imports cli.mjs, with no marker, and leaves any other kit alone', () => {
   const pkg = kitOf({ 'devteam.mjs': `#!/usr/bin/env node\n${LAUNCHER}\nlaunch();\n`, 'cli.mjs': '#!/usr/bin/env node\nimport "./lib/a.mjs";\n', 'lib/a.mjs': '' });
   const src = kitOf({ 'devteam.mjs': '#!/usr/bin/env node\n// the single file\n' });
+  const bare = kitOf({ 'devteam.mjs': `#!/usr/bin/env node\n${LAUNCHER}\nlaunch();\n` });
   try {
+    assert.equal(singleScript(bare), false, 'K6 a launcher with no cli.mjs is left');
+    assert.equal(read(bare, 'devteam.mjs'), `#!/usr/bin/env node\n${LAUNCHER}\nlaunch();\n`, 'K6 the bare launcher byte for byte');
     assert.equal(singleScript(src), false, 'K6 the single file is left');
     assert.equal(read(src, 'devteam.mjs'), '#!/usr/bin/env node\n// the single file\n', 'K6 byte for byte');
     assert.equal(singleScript(pkg), true, 'K6 the launcher replaced');
@@ -80,7 +85,7 @@ test('K6 singleScript makes a launcher kit\'s devteam.mjs a file that only impor
     assert.notEqual(SINGLE.split('\n')[1], LAUNCHER, 'K6 not the marker');
     assert.equal(read(pkg, 'cli.mjs'), '#!/usr/bin/env node\nimport "./lib/a.mjs";\n', 'K6 cli.mjs untouched');
     assert.equal(singleScript(pkg), false, 'K6 a second call changes nothing');
-  } finally { gone(pkg); gone(src); }
+  } finally { gone(pkg); gone(src); gone(bare); }
 });
 
 test('K7 kitScript: a process\'s script is the kit\'s command as devteam.mjs or as cli.mjs, by real path; any other file is not', () => {
@@ -118,5 +123,8 @@ test('K9 editKitAll: each pair in turn, in the text the pairs before it left; a 
     assert.deepEqual(done, [path.join(d, 'scripts/lib/state.mjs'), path.join(d, 'scripts/lib/state.mjs'), path.join(d, 'scripts/lib/settings.mjs')], 'K9 each pair\'s file, in order');
     assert.equal(read(d, 'lib/state.mjs'), 'export const D = {\n  alpha: true,\n  knob: 5,\n};\n', 'K9 a later pair sees what an earlier one wrote');
     assert.equal(read(d, 'lib/settings.mjs'), 'export const O = {\n  knob: 1,\n};\n', 'K9 and two files in one call');
+    const after = ['devteam.mjs', 'lib/state.mjs', 'lib/settings.mjs'].map((f) => read(d, f));
+    assert.deepEqual(editKitAll(d, []), [], 'K9 no pairs: nothing to return');
+    assert.deepEqual(['devteam.mjs', 'lib/state.mjs', 'lib/settings.mjs'].map((f) => read(d, f)), after, 'K9 no pairs: nothing written');
   } finally { gone(d); }
 });

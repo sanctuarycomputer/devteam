@@ -14,7 +14,8 @@
 //                               devteam.mjs becomes a file that only imports cli.mjs, so it runs this kit itself and
 //                               carries no launcher's marker (a sync to a release with the marker must pin a package;
 //                               cli.mjs runs as itself, so its guard knows it as main's kit). Returns whether it
-//                               changed anything. The single file at the source is left as it is
+//                               changed anything. The single file at the source is left as it is, and so is a
+//                               launcher with no cli.mjs beside it (there is nothing to import)
 //   kitEntry(kitDir)            the script that is the kit's own command: cli.mjs where devteam.mjs is the launcher
 //                               (which may run another version: main's pinned install), else devteam.mjs
 //   kitScript(kitDir, file)     whether file (a process's argv[1]) is the kit's command in kitDir, started as
@@ -68,7 +69,7 @@ export const kitNames = (kitDir, re) => kitCode(kitDir).some((f) => fs.readFileS
 
 export function singleScript(kitDir) {
   const f = path.join(scripts(kitDir), 'devteam.mjs');
-  if (fs.readFileSync(f, 'utf8').split('\n')[1] !== LAUNCHER) return false;
+  if (fs.readFileSync(f, 'utf8').split('\n')[1] !== LAUNCHER || !fs.existsSync(path.join(scripts(kitDir), 'cli.mjs'))) return false;
   fs.writeFileSync(f, SINGLE);
   return true;
 }
