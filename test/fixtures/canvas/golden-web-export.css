@@ -18,12 +18,15 @@
 .plan-e{border:3px solid var(--color-ink)}
 .board{position:absolute;left:440px;top:200px;width:240px;height:140px;background-color:#fff7ed}
 .badge{position:absolute;left:180px;top:-12px;width:72px;height:24px;background-color:var(--color-brand);border-radius:12px}
-.button{position:absolute;left:440px;top:380px;display:flex;flex-direction:row;gap:0px;padding:0px 0px 0px 0px;align-items:flex-start;justify-content:flex-start;border:1px solid var(--color-ink);border-radius:6px;overflow:hidden}
+.button{display:flex;flex-direction:row;gap:0px;padding:0px 0px 0px 0px;align-items:flex-start;justify-content:flex-start;border:1px solid var(--color-ink);border-radius:6px;overflow:hidden}
+.button-at{position:absolute;left:440px;top:380px}
 .face{display:flex;flex-direction:row;gap:8px;padding:8px 16px 8px 16px;align-items:center;justify-content:flex-start;background-color:var(--color-surface)}
 .mark{width:10px;height:10px;background-color:#f59e0b;border-radius:50%}
 .label{white-space:pre-wrap;font-family:sans-serif;font-size:14px;font-weight:700;line-height:1.5;color:var(--color-ink);text-align:left}
-.later{display:flex;flex-direction:row;gap:0px;padding:0px 0px 0px 0px;align-items:flex-start;justify-content:flex-start;border:1px solid var(--color-ink);border-radius:6px;overflow:hidden}
+.button--primary .face{display:flex;flex-direction:row;gap:8px;padding:8px 16px 8px 16px;align-items:center;justify-content:flex-start;background-color:var(--color-brand)}
+.button--primary .label{white-space:pre-wrap;font-family:sans-serif;font-size:14px;font-weight:700;line-height:1.5;color:#ffffff;text-align:left}
+.later{}
 .later .mark{width:10px;height:10px;display:none;background-color:#f59e0b;border-radius:50%}
-.pay{display:flex;flex-direction:row;gap:0px;padding:0px 0px 0px 0px;align-items:flex-start;justify-content:flex-start;border:1px solid var(--color-ink);border-radius:6px;overflow:hidden}
+.pay{}
 .pay .face{display:flex;flex-direction:row;gap:12px;padding:8px 16px 8px 16px;align-items:center;justify-content:flex-start;background-color:var(--color-brand)}
 .pay .label{white-space:pre-wrap;font-family:sans-serif;font-size:14px;font-weight:700;line-height:1.5;color:#fef3c7;text-align:left}

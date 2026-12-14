@@ -19,13 +19,13 @@
       <div class="note" data-node="note">Two items, sent tomorrow</div>
     </div>
     <div class="actions" data-node="actions">
-      <div class="later" data-node="later">
+      <div class="later button" data-node="later">
         <div class="face" data-in="later" data-node="button-face">
           <div class="mark" data-in="later" data-node="button-mark"></div>
           <div class="label" data-in="later" data-node="button-label">Later</div>
         </div>
       </div>
-      <div class="pay" data-node="pay">
+      <div class="pay button button--primary" data-node="pay">
         <div class="face" data-in="pay" data-node="button-face">
           <div class="mark" data-in="pay" data-node="button-mark"></div>
           <div class="label" data-in="pay" data-node="button-label">Pay now</div>
@@ -43,12 +43,20 @@
   <div class="board" data-node="board">
     <div class="badge" data-node="badge"></div>
   </div>
-  <div class="button" data-node="button">
+  <div class="button button-at" data-node="button">
     <div class="face" data-node="button-face">
       <div class="mark" data-node="button-mark"></div>
       <div class="label" data-node="button-label">Button</div>
     </div>
   </div>
+  <template data-component="button">
+    <div class="button" data-node="button">
+      <div class="face" data-node="button-face">
+        <div class="mark" data-node="button-mark"></div>
+        <div class="label" data-node="button-label">Button</div>
+      </div>
+    </div>
+  </template>
 </main>
 </body>
 </html>
