@@ -1,0 +1,330 @@
+// The ready-to-act step and the throttle (kit-1313, the salience design's "The ready-to-act step" and
+// "Throttle"): signal judge records a judgment of a key over the act bar and prints its route by the
+// ladder; act and ask refuse past the throttle's limits, and an act on a judged target must name the
+// signal. Each test is named by its check in the spec. Lines are written with times a set distance
+// before the time the file starts, minutes inside or outside each window, so no test asserts a
+// real-clock window: a run would have to take minutes to cross one. No tmux, no Chrome.
+// Run: env -u TMUX node --test --test-concurrency=2 test/signal-judge.test.mjs
+import { after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fleetFixture, line } from './lib/kit.mjs';
+
+const SUP = { DEVTEAM_ROLE: 'supervisor' };
+const F = fleetFixture('signal-judge');
+after(() => F.done());
+const NOW = Date.now();
+const MIN = 60000, HOUR = 60 * MIN;
+const iso = (t) => new Date(t).toISOString();
+const SETTINGS = path.join(F.old, 'docs/devteam/project/settings.md');
+const settingsText = fs.readFileSync(SETTINGS, 'utf8');
+// settings.md with these keys over init's block, for the calls fn makes
+const withSettings = (o, fn) => {
+  const block = settingsText.match(/```json devteam\s*\n([\s\S]*?)\n```/);
+  fs.writeFileSync(SETTINGS, settingsText.replace(block[1], () => JSON.stringify({ ...JSON.parse(block[1]), ...o }, null, 2)));
+  try { return fn(); } finally { fs.writeFileSync(SETTINGS, settingsText); }
+};
+const THROTTLE = { window_minutes: 15, acts_per_window: 3, acts_per_class_day: 10, questions_per_day: 5, rewake_hours: 4, wakes_per_hour: 6, react_hours: 24 };
+const throttle = (o, fn) => withSettings({ salience: { throttle: { ...THROTTLE, ...o } } }, fn);
+
+// the fixture's constitution gains three ladder classes, one on each rung, so a route can be read on each
+const CONST = path.join(F.old, 'docs/devteam/governance/constitution.md');
+fs.writeFileSync(CONST, fs.readFileSync(CONST, 'utf8').replace('"classes": {\n', '"classes": {\n    "rung-three": { "ceiling": 3, "start": 3, "about": "a test class on rung 3" },\n    "rung-two": { "ceiling": 3, "start": 2, "about": "a test class on rung 2" },\n    "rung-one": { "ceiling": 3, "start": 1, "about": "a test class on rung 1" },\n'));
+const block = JSON.parse(fs.readFileSync(CONST, 'utf8').match(/```json devteam\s*\n([\s\S]*?)\n```/)[1]);
+// every class the owner keeps: CLASS_WORDS, read from the kit under test, less the ladder's and the
+// supervisor's own, with the constitution's owner-only list; a class added later is walked too
+// the kit beside this test, as the fixture copied it: in the split tree the helper gives its source whole
+const SRC = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'docs/devteam/scripts/devteam.mjs'), 'utf8');
+const WORDS = [...SRC.match(/const CLASS_WORDS = Object\.freeze\(\{([\s\S]*?)\n\}\);/)[1].matchAll(/^ {2}'?([a-z][a-z0-9-]*)'?:/gm)].map((m) => m[1]);
+// the kit's own act classes are constitutional unless the constitution places them (KIT_ACT_CLASSES)
+const KIT_ACTS = [...SRC.match(/const KIT_ACT_CLASSES = Object\.freeze\(\[([^\]]*)\]\)/)[1].matchAll(/'([a-z-]+)'/g)].map((m) => m[1]);
+const OWNER_KEPT = [...new Set([...WORDS, ...block.owner_only])].filter((c) => !Object.hasOwn(block.classes, c) && !block.constitutional.includes(c) && !(KIT_ACTS.includes(c) && !block.owner_only.includes(c))).sort();
+
+let nth = 0;
+// a log of its own (DEVTEAM_RUN), its lines put as their writers' files hold them, minutes before NOW
+function world(name) {
+  const run = path.join(F.old, '.runs', name);
+  const W = {
+    env: { ...SUP, DEVTEAM_RUN: run },
+    put(by, type, body, t) {
+      nth += 1;
+      const d = iso(t);
+      const letter = { observation: 'o', act: 'a', decision: 'd', question: 'q', ticket: 't', knowledge: 'k' }[type];
+      const id = body.id ?? `${letter}-${d.slice(0, 10).replace(/-/g, '')}-${String(nth).padStart(9, '0')}-${by}`;
+      const monthly = ['supervisor', 'owner'].includes(by);
+      const file = path.join(run, 'log', `${by}${monthly ? `-${d.slice(0, 7)}` : ''}.jsonl`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.appendFileSync(file, line({ id, type, op: 'new', ...(by === 'owner' ? { channel: 'cli' } : {}), ...body, at: d, by }));
+      return id;
+    },
+    // the owner's own ask: 1.0 × 1.0 × (2 + urgency) / 6, so 0.67 at urgency 2
+    ask: (key, o = {}, t = NOW - MIN) => W.put('owner', 'observation', { source: 'owner', subject: 'app', kind: 'ask', detail: 'make the form one page', source_key: key, ...o }, t),
+    // (a minute ago by default: S fades by under a thousandth in that time)
+    note: (by, key, o = {}, t = NOW - MIN) => W.put(by, 'observation', { source: 'worker', subject: 'app', kind: 'note', detail: 'the page looks odd', source_key: key, ...o }, t),
+    sensor: (key, t = NOW - MIN, o = {}) => W.put('supervisor', 'observation', { source: 'web', subject: 'sensor:web', kind: 'down', detector: 'sensor', detail: 'web is down', severity: 4, source_key: key, trust: 'production', confirmed: true, ...o }, t),
+    check: (key, t = NOW - MIN) => W.put('supervisor', 'observation', { source: 'gates', subject: 'gates', kind: 'slow-gate', detector: 'metrics', detail: 'the gate is slow', severity: 4, source_key: key, clarity: 1, stake: 3, urgency: 3 }, t),
+    act: (o, t) => W.put('supervisor', 'act', { class: 'design-detail', what: 'looked into it', refs: [], reversible: true, ...o }, t),
+    run: (args) => F.run(F.old, args, W.env),
+    ok: (args) => F.ok(F.old, args, W.env),
+    lines: () => fs.readdirSync(path.join(run, 'log')).flatMap((f) => fs.readFileSync(path.join(run, 'log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))),
+    // signal judge, printing "<d-id>: <key> at <S>: <route>"; the route and the decision it wrote
+    judge(key, o = {}) {
+      const f = { action: 'fix the form', class: 'rung-three', target: 'kit-9', p: '0.9', undoable: 'yes', ...o };
+      const r = W.run(['signal', 'judge', key, ...Object.entries(f).filter(([, v]) => v !== null).flatMap(([k, v]) => [`--${k}`, v])]);
+      assert.equal(r.status, 0, `signal judge ${key}: ${r.err || r.out}`);
+      const id = r.out.match(/^d-\S+?(?=:)/)[0];
+      return { ...r, id, route: W.lines().find((l) => l.id === id).judgment.route, d: W.lines().find((l) => l.id === id) };
+    },
+  };
+  return W;
+}
+const refused = (r, re, what) => { assert.notEqual(r.status, 0, `${what}: not refused: ${r.out}`); assert.match(r.err, re, what); };
+const act = (cls, refs, ...f) => ['act', '--class', cls, ...(refs ? ['--refs', refs] : []), ...f, '--', 'did it'];
+const ASK = (...f) => ['ask', '--question', 'Should the form keep its one page?', '--recommendation', 'Keep one page', '--stake', '1', '--urgency', '1', ...f];
+
+test('salience J1: signal judge writes a signal-judgment decision; the class is constitutional, and authorise takes it with no warning', () => {
+  const W = world('j1');
+  const o = W.ask('form');
+  const n = W.note('kit-101-x', 'form', {}, NOW - 2 * MIN);
+  const r = W.judge('form', { class: 'add-ticket', target: 'kit-9', p: '0.8' });
+  assert.match(r.out, /: "form" at 0\.\d\d: act\n {2}next: act --class add-ticket --refs "kit-9" --signal "form" -- "fix the form"$/);
+  const { d } = r;
+  assert.deepEqual([d.type, d.class, d.signals, d.confidence, d.authority], ['decision', 'signal-judgment', ['form'], 0.8, 'constitution']);
+  assert.deepEqual({ ...d.judgment, s: Number(d.judgment.s.toFixed(2)) }, { action: 'fix the form', class: 'add-ticket', target: 'kit-9', undoable: true, route: 'act', s: 0.72, inputs: [o, n] });
+  assert.doesNotMatch(r.err, /not in constitution\.md/, 'authorise takes it with no warning');
+  assert.ok(block.constitutional.includes('signal-judgment'), 'constitutional in the class table');
+  assert.equal(W.run(['log-check']).out.split('\n').filter((l) => /^(fail|ignored):/.test(l)).length, 0, 'the log takes it');
+  // refused before anything is written: each flag, the key, the writer, on a key not judged yet
+  W.ask('fresh');
+  const before = W.lines().length;
+  for (const [what, args, re] of [
+    ['no --action', ['--class', 'add-ticket', '--target', 'x', '--p', '1', '--undoable', 'yes'], /signal judge needs --action/],
+    ['no --class', ['--action', 'a', '--target', 'x', '--p', '1', '--undoable', 'yes'], /signal judge needs --class/],
+    ['an action over 500', ['--action', 'a'.repeat(501), '--class', 'add-ticket', '--target', 'x', '--p', '1', '--undoable', 'yes'], /--action is at most 500 characters/],
+    ['a target over 200', ['--action', 'a', '--class', 'add-ticket', '--target', 'x'.repeat(201), '--p', '1', '--undoable', 'yes'], /--target at most 200/],
+    ['a target of two refs', ['--action', 'a', '--class', 'add-ticket', '--target', 'kit-1,kit-2', '--p', '1', '--undoable', 'yes'], /--target names one ref, with no comma or space/],
+    ['a target with a space', ['--action', 'a', '--class', 'add-ticket', '--target', 'kit-1 kit-2', '--p', '1', '--undoable', 'yes'], /--target names one ref, with no comma or space/],
+    ['no --target', ['--action', 'a', '--class', 'add-ticket', '--p', '1', '--undoable', 'yes'], /signal judge needs --target/],
+    ['p over 1', ['--action', 'a', '--class', 'add-ticket', '--target', 'x', '--p', '1.5', '--undoable', 'yes'], /--p is how sure/],
+    ['undoable maybe', ['--action', 'a', '--class', 'add-ticket', '--target', 'x', '--p', '1', '--undoable', 'maybe'], /--undoable yes\|no/],
+    ['an unknown class', ['--action', 'a', '--class', 'made-up', '--target', 'x', '--p', '1', '--undoable', 'yes'], /--class made-up: no class/],
+    ['none with no reason', ['--action', 'a', '--class', 'none', '--target', 'x', '--p', '1', '--undoable', 'yes'], /--class none: say why/],
+  ]) refused(W.run(['signal', 'judge', 'fresh', ...args]), re, what);
+  refused(W.run(['signal', 'judge', 'fresh', 'more', '--action', 'a', '--class', 'add-ticket', '--target', 'x', '--p', '1', '--undoable', 'yes']), /usage: signal judge/, 'two keys');
+  refused(W.run(['signal', 'judge', 'no-such-key', '--action', 'a', '--class', 'add-ticket', '--target', 'x', '--p', '1', '--undoable', 'yes']), /no signal goes by that key/, 'an unknown key');
+  refused(F.run(F.old, ['signal', 'judge', 'fresh', '--action', 'a', '--class', 'add-ticket', '--target', 'x', '--p', '1', '--undoable', 'yes'], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'kit-101-x', DEVTEAM_RUN: path.join(F.old, '.runs', 'j1') }), /the supervisor does this/, 'a worker');
+  assert.equal(W.lines().length, before, 'nothing written by a refusal');
+});
+
+test('salience J2: one case per row of the routing table', () => {
+  const W = world('j2');
+  const route = (key, o, item = {}) => { W.ask(key, item); return W.judge(key, o).route; };
+  // the owner's: every class neither on the ladder nor the supervisor's own asks, at p 1 and undoable
+  assert.ok(OWNER_KEPT.length >= 20 && OWNER_KEPT.includes('one-way-door') && OWNER_KEPT.includes('governance-edit') && OWNER_KEPT.includes('owner-setting'), OWNER_KEPT.join(' '));
+  const owners = Object.fromEntries(OWNER_KEPT.map((c) => [c, route(`own:${c}`, { class: c, p: '1' }, { urgency: 3 })]));
+  assert.deepEqual(owners, Object.fromEntries(OWNER_KEPT.map((c) => [c, 'ask'])), 'the owner keeps these');
+  // a ladder class: rung 3 acts, rung 2 asks with a default by urgency, rung 1 or p under 0.7 asks
+  assert.equal(route('r3', { class: 'rung-three', p: '0.7' }), 'act');
+  assert.deepEqual([3, 2, 1].map((u) => route(`r2:${u}`, { class: 'rung-two' }, { urgency: u })), ['ask with a default, deadline 1h', 'ask with a default, deadline 24h', 'ask with a default, deadline 72h']);
+  W.ask('r2:agent', { urgency: 1 });
+  W.note('supervisor', 'r2:agent', { urgency: 3 });
+  W.note('kit-101-x', 'r2:agent', { urgency: 3 });
+  assert.equal(W.judge('r2:agent', { class: 'rung-two' }).route, 'ask with a default, deadline 72h', "the supervisor's or a worker's urgency");
+  W.ask('r2:relayed', { urgency: 1 });
+  W.put('supervisor', 'observation', { source: 'owner', subject: 'app', kind: 'relayed-ask', detail: 'the owner asked again', source_key: 'r2:relayed', urgency: 3 }, NOW - MIN);
+  assert.equal(W.judge('r2:relayed', { class: 'rung-two' }).route, 'ask with a default, deadline 72h', "a relayed line's urgency");
+  assert.equal(route('r1', { class: 'rung-one', p: '1' }), 'ask');
+  assert.equal(route('r3-unsure', { class: 'rung-three', p: '0.69' }), 'ask');
+  assert.equal(route('r2-unsure', { class: 'rung-two', p: '0.69' }), 'ask', 'no default when unsure');
+  // can't be undone: asks, on the ladder and off it, unless the owner's standing answer covers the class
+  assert.equal(route('undo3', { class: 'rung-three', undoable: 'no' }), 'ask');
+  assert.equal(route('undo-own', { class: 'add-ticket', undoable: 'no' }), 'ask');
+  W.put('owner', 'knowledge', { kind: 'preference', status: 'accepted', scope: 'class:rung-three', text: 'Yes: go ahead on these' }, NOW - 3 * HOUR);
+  assert.equal(route('undo3-ruled', { class: 'rung-three', undoable: 'no' }), 'act');
+  // the supervisor's own class: p 0.7 or more acts, under it waits, never the owner
+  assert.equal(route('own-sure', { class: 'add-ticket', p: '0.7' }), 'act');
+  assert.match(route('own-unsure', { class: 'add-ticket', p: '0.5' }), /^wait: p 0\.5 is under 0\.7$/);
+  // no class fits: waits, with the reason
+  W.ask('none');
+  const none = W.judge('none', { class: 'none', reason: 'nothing to do yet' });
+  assert.deepEqual([none.route, none.d.rationale], ['wait: no class fits: nothing to do yet', 'nothing to do yet']);
+  // covered: an open question, a ticket not merged, or an act in react_hours names the key or an item
+  const qk = W.ask('cov-q');
+  W.ok(ASK('--signal', 'cov-q'));
+  assert.match(W.judge('cov-q').route, /^covered by q-/);
+  const tk = W.ask('cov-t');
+  W.put('supervisor', 'ticket', { id: 'shop-101-from', title: 'x', feature: 'shop', component: 'web', kind: 'build', size: 'S', risk: 'normal', uncertainty: 'low', serves: ['SHOP-S1'], depends_on: [], touches: ['src/**'], done_when: ['the page works'], from: [tk] }, NOW - 10 * MIN);
+  assert.equal(W.judge('cov-t').route, 'covered by shop-101-from');
+  W.ask('cov-a');
+  const a = W.act({ signals: ['cov-a'] }, NOW - 2 * HOUR);
+  assert.equal(W.judge('cov-a').route, `covered by ${a}`);
+  W.ask('cov-old');
+  W.act({ signals: ['cov-old'] }, NOW - 25 * HOUR);
+  assert.equal(W.judge('cov-old').route, 'act', 'an act past react_hours covers nothing');
+  assert.ok(qk);
+});
+
+test('salience J3: act and ask naming a signal are refused past each limit, naming it; an act on a judged target names its signal', () => {
+  // acts_per_window: three in the last 15 minutes hold the fourth; three 20 minutes ago don't
+  let W = world('j3-window');
+  W.ask('w');
+  for (let i = 0; i < 3; i++) W.act({ signals: ['w'], refs: [`x-${i}`] }, NOW - 5 * MIN);
+  throttle({}, () => refused(W.run(act('design-detail', 'kit-1', '--signal', 'w')), /act refused by the throttle[\s\S]*acts_per_window: 3 acts naming a signal in the last 15 minutes, and the limit is 3/, 'the window'));
+  throttle({}, () => W.ok(act('design-detail', 'kit-1')), 'an act naming no signal is not counted');
+  W = world('j3-window-past');
+  W.ask('w');
+  for (let i = 0; i < 3; i++) W.act({ signals: ['w'], refs: [`x-${i}`] }, NOW - 20 * MIN);
+  throttle({}, () => W.ok(act('design-detail', 'kit-1', '--signal', 'w')));
+  // acts_per_class_day: two of the class in the last 24 hours hold a third of it, not another class
+  W = world('j3-class');
+  W.ask('c');
+  for (let i = 0; i < 2; i++) W.act({ signals: ['c'], refs: [`x-${i}`] }, NOW - 2 * HOUR);
+  throttle({ acts_per_class_day: 2 }, () => {
+    refused(W.run(act('design-detail', 'kit-1', '--signal', 'c')), /acts_per_class_day: 2 design-detail acts naming a signal in the last 24 hours, and the limit is 2/, 'the class day');
+    W.ok(act('other-detail', 'kit-1', '--signal', 'c'));
+  });
+  // react_hours: one act per target, unless the key's S rose 0.2 since that act
+  W = world('j3-target');
+  W.ask('flat', {}, NOW - 3 * HOUR);
+  W.act({ signals: ['flat'], refs: ['kit-9'] }, NOW - 2 * HOUR);
+  W.note('kit-101-x', 'rise', {}, NOW - 3 * HOUR);
+  // newer than the act on kit-9, so the newest on either ref is this one
+  W.act({ signals: ['rise'], refs: ['kit-8'] }, NOW - 90 * MIN);
+  W.ask('rise', {}, NOW - HOUR);
+  // the owner's note at 0.53 and an act on it 2 hours back: the supervisor's own line would lift it 0.24
+  W.note('owner', 'pump', {}, NOW - 3 * HOUR);
+  W.act({ signals: ['pump'], refs: ['kit-11'] }, NOW - 2 * HOUR);
+  // S high on the supervisor's line before the act: a sensor's line then lifts the outside S 0.21, the whole only 0.11
+  W.note('owner', 'full', {}, NOW - 3 * HOUR);
+  W.note('supervisor', 'full', { clarity: 1, stake: 3, urgency: 3 }, NOW - 3 * HOUR);
+  W.act({ signals: ['full'], refs: ['kit-12'] }, NOW - 2 * HOUR);
+  W.sensor('full', NOW - MIN, { clarity: 0.5, stake: 3, urgency: 3 });
+  throttle({}, () => {
+    refused(W.run(act('design-detail', 'kit-9', '--signal', 'flat')), /react_hours: a-\S+ acted on "kit-9" 12\d minutes ago; one act per target per 24 hours, unless its signal's S rises 0\.2 on a line the supervisor didn't write/, 'the target');
+    // the supervisor's own line lifting the shared key past 0.2 lifts nothing
+    W.note('supervisor', 'pump', { clarity: 1, stake: 3, urgency: 3 });
+    refused(W.run(act('design-detail', 'kit-11', '--signal', 'pump')), /react_hours: a-\S+ acted on "kit-11"/, "the supervisor's own rise");
+    // nor with a sensor's faint line beside it
+    W.sensor('pump', NOW - MIN, { severity: 1, clarity: 0.1 });
+    refused(W.run(act('design-detail', 'kit-11', '--signal', 'pump')), /react_hours: a-\S+ acted on "kit-11"/, "the supervisor's rise beside a faint line");
+    refused(W.run(act('design-detail', 'kit-12', '--signal', 'full')), /react_hours: a-\S+ acted on "kit-12"/, 'a rise of the outside lines alone');
+    // nor does a ref hidden in a space-separated list
+    refused(W.run(act('design-detail', 'kit-4 kit-9', '--signal', 'flat')), /react_hours: a-\S+ acted on "kit-9"/, 'refs in one space-separated word');
+    // a risen key the act on kit-9 never named lifts nothing
+    refused(W.run(act('design-detail', 'kit-9', '--signal', 'flat', '--signal', 'rise')), /react_hours: a-\S+ acted on "kit-9" 12\d minutes ago/, 'a risen key the first act never named');
+    // nor does a newer act on a second ref, its key risen, hide the hold on the first
+    refused(W.run(act('design-detail', 'kit-9,kit-8', '--signal', 'flat', '--signal', 'rise')), /react_hours: a-\S+ acted on "kit-9"/, 'a hold beside a second ref');
+    W.ok(act('design-detail', 'kit-7', '--signal', 'flat'));
+    W.ok(act('design-detail', 'kit-8', '--signal', 'rise'));
+  });
+  // a sensor's or a check's strong line since the act lifts the hold, as the owner's does
+  for (const by of ['sensor', 'check']) {
+    W = world(`j3-${by}`);
+    W.note('owner', 'up', {}, NOW - 3 * HOUR);
+    W.act({ signals: ['up'], refs: ['kit-13'] }, NOW - 2 * HOUR);
+    if (by === 'sensor') W.sensor('up', NOW - MIN, { clarity: 1, stake: 3, urgency: 3 });
+    else W.check('up');
+    throttle({}, () => W.ok(act('design-detail', 'kit-13', '--signal', 'up')));
+  }
+  // questions_per_day: one naming a signal holds the next; one naming none is not counted
+  W = world('j3-questions');
+  W.ask('q');
+  throttle({ questions_per_day: 1 }, () => {
+    W.ok(ASK('--signal', 'q'));
+    refused(W.run(ASK('--signal', 'q', '--new-because', 'asked again')), /ask refused by the throttle[\s\S]*questions_per_day: 1 questions naming a signal in the last 24 hours, and the limit is 1/, 'the questions');
+    W.ok(ASK('--new-because', 'asked again'));
+  });
+  // a judged target: an act on it within react_hours names the judged key or an item of it
+  W = world('j3-judged');
+  const item = W.ask('j');
+  W.ask('other');
+  W.judge('j', { target: 'kit-9' });
+  throttle({}, () => {
+    refused(W.run(act('design-detail', 'kit-9')), /judged: d-\S+ judged "j" for "kit-9" \d+ minutes ago; an act on that target within react_hours \(24 h\) names the signal: --signal "j"/, 'no --signal');
+    refused(W.run(act('design-detail', 'kit-9', '--signal', 'other')), /judged: d-\S+ judged "j"/, 'another signal');
+    refused(W.run(act('design-detail', ' KIT-9')), /judged: d-\S+ judged "j"/, 'the target spelt another way');
+    W.ok(act('design-detail', 'kit-6'));
+    W.ok(act('design-detail', 'kit-9', '--signal', item));
+  });
+  // the supervisor's own retro correction of the judgment lifts nothing; the owner's does
+  const held = W.judge('other', { target: 'kit-3' }).id;
+  W.ok(['correct', held, '--retro', '--reason', 'judged in haste']);
+  throttle({}, () => refused(W.run(act('design-detail', 'kit-3')), /judged: d-\S+ judged "other" for "kit-3"/, "the supervisor's own correction"));
+  F.ok(F.old, ['correct', held, '--reason', 'not this'], { DEVTEAM_RUN: W.env.DEVTEAM_RUN });
+  throttle({}, () => W.ok(act('design-detail', 'kit-3')));
+  // nor do the owner's words the supervisor recorded from chat
+  W.ask('chat');
+  const chat = W.judge('chat', { target: 'kit-2' }).id;
+  W.ok(['correct', chat, '--from-chat', '--said', 'drop that one']);
+  throttle({}, () => refused(W.run(act('design-detail', 'kit-2')), /judged: d-\S+ judged "chat" for "kit-2"/, 'a correction recorded from chat'));
+  // a judgment older than react_hours holds its target no longer
+  W.put('supervisor', 'decision', { class: 'signal-judgment', what: 'judged j: fix it; act', authority: 'constitution', reversible: true, confidence: 0.9, signals: ['j'], judgment: { action: 'fix it', class: 'rung-three', target: 'kit-4', undoable: true, route: 'act', s: 0.67, inputs: [item] } }, NOW - 25 * HOUR);
+  throttle({}, () => W.ok(act('design-detail', 'kit-4')));
+});
+
+test('salience J4: a key is judged again only once S rises 0.1; a judgment grants nothing; tick_minutes moves no window', () => {
+  const W = world('j4');
+  W.ask('again');
+  const first = W.judge('again');
+  refused(W.run(['signal', 'judge', 'again', '--action', 'a', '--class', 'rung-three', '--target', 'kit-9', '--p', '1', '--undoable', 'yes']), /"again" was judged at 0\.67 \(d-\S+\); it is judged again once its S rises 0\.1, to 0\.77 \(it is 0\.67\)/, 'no rise');
+  // the supervisor's own correction of the judgment doesn't free the key from the rise; the owner's does
+  W.ok(['correct', first.id, '--retro', '--reason', 'judged in haste']);
+  refused(W.run(['signal', 'judge', 'again', '--action', 'a', '--class', 'rung-three', '--target', 'kit-9', '--p', '1', '--undoable', 'yes']), /"again" was judged at 0\.67/, "after the supervisor's own correction");
+  W.ok(['correct', first.id, '--from-chat', '--said', 'judge that again']);
+  refused(W.run(['signal', 'judge', 'again', '--action', 'a', '--class', 'rung-three', '--target', 'kit-9', '--p', '1', '--undoable', 'yes']), /"again" was judged at 0\.67/, 'after a correction recorded from chat');
+  // a signal-judgment decide writes carries no S, and frees nothing
+  W.ok(['decide', '--class', 'signal-judgment', '--signal', 'again', '--', 'judged again by hand']);
+  refused(W.run(['signal', 'judge', 'again', '--action', 'a', '--class', 'rung-three', '--target', 'kit-9', '--p', '1', '--undoable', 'yes']), /"again" was judged at 0\.67/, 'after a decide with no S');
+  W.ask('owner-undo');
+  const undone = W.judge('owner-undo').id;
+  F.ok(F.old, ['correct', undone, '--reason', 'not this'], { DEVTEAM_RUN: W.env.DEVTEAM_RUN });
+  assert.notEqual(W.judge('owner-undo').id, undone, "judged again after the owner's correction");
+  W.ask('lift');
+  W.judge('lift');
+  W.note('supervisor', 'lift', { clarity: 1, stake: 3, urgency: 3 });
+  refused(W.run(['signal', 'judge', 'lift', '--action', 'a', '--class', 'rung-three', '--target', 'kit-9', '--p', '1', '--undoable', 'yes']), /"lift" was judged at 0\.67 \(d-\S+\); its S rose to 0\.8\d, but not by 0\.1 on the owner's, sensors' and checks' lines alone/, "the supervisor's own rise");
+  W.sensor('lift', Date.now(), { severity: 1, clarity: 0.1 });
+  refused(W.run(['signal', 'judge', 'lift', '--action', 'a', '--class', 'rung-three', '--target', 'kit-9', '--p', '1', '--undoable', 'yes']), /but not by 0\.1 on the owner's, sensors' and checks' lines alone/, "the supervisor's rise beside a faint line");
+  // the outside lines up 0.15 and the whole only 0.07: S itself has to rise 0.1
+  W.ask('full');
+  W.note('supervisor', 'full', { clarity: 1, stake: 3, urgency: 3 });
+  W.judge('full');
+  W.sensor('full', Date.now(), { clarity: 0.5, stake: 3, urgency: 3 });
+  refused(W.run(['signal', 'judge', 'full', '--action', 'a', '--class', 'rung-three', '--target', 'kit-9', '--p', '1', '--undoable', 'yes']), /"full" was judged at 0\.83 \(d-\S+\); it is judged again once its S rises 0\.1/, 'a rise of the outside lines alone');
+  // a sensor's line after the judgment (written when it is, a moment past NOW) lifts it 0.12
+  W.sensor('again', Date.now());
+  assert.notEqual(W.judge('again').id, first.id, 'judged again after a rise of 0.1');
+  W.ask('checked');
+  const before = W.judge('checked').id;
+  W.check('checked', Date.now());
+  assert.notEqual(W.judge('checked').id, before, "judged again after a check's line");
+  // a key under the act bar is not judged
+  W.note('kit-101-x', 'weak');
+  refused(W.run(['signal', 'judge', 'weak', '--action', 'a', '--class', 'rung-three', '--target', 'kit-9', '--p', '1', '--undoable', 'yes']), /"weak" is at 0\.15, under the act bar \(0\.45\)/, 'under the bar');
+  // the judgment grants nothing: the act it routes still runs the ladder
+  W.ask('grant');
+  const j = W.judge('grant', { class: 'rung-one', target: 'kit-5' });
+  assert.equal(j.route, 'ask');
+  const r = W.run(act('rung-one', 'kit-5', '--signal', 'grant'));
+  assert.equal(r.status, 3, `below rung 3 without an answer: ${r.err}`);
+  assert.match(r.err, /rung-one is on rung 1 \(ask\); ask first/);
+  refused(W.run(act('rung-one', 'kit-5', '--signal', 'grant', '--approved', j.id)), /is not an answered question/, 'a judgment is no approval');
+  // tick_minutes is not the window: three acts 5 minutes ago hold the fourth at any tick, 20 minutes ago never
+  const V = world('j4-tick');
+  V.ask('t');
+  for (let i = 0; i < 3; i++) V.act({ signals: ['t'], refs: [`x-${i}`] }, NOW - 5 * MIN);
+  for (const tick of [1, 60]) withSettings({ tick_minutes: tick, salience: { throttle: THROTTLE } }, () => refused(V.run(act('design-detail', 'kit-1', '--signal', 't')), /acts_per_window/, `tick_minutes ${tick}`));
+  const U = world('j4-tick-past');
+  U.ask('t');
+  for (let i = 0; i < 3; i++) U.act({ signals: ['t'], refs: [`x-${i}`] }, NOW - 20 * MIN);
+  for (const tick of [1, 60]) withSettings({ tick_minutes: tick, salience: { throttle: THROTTLE } }, () => U.ok(act('design-detail', `kit-${tick}`, '--signal', 't')));
+});
+
+test('salience J5: help lists signal judge with its flags; CLASS_WORDS names signal-judgment, so the dashboard says it in words', () => {
+  const help = F.ok(F.old, ['help']);
+  assert.match(help, /^ {2}signal judge <key\|o-id> --action "…" --class <class\|none> --target <ref> --p <0\.\.1> --undoable yes\|no \[--reason "…"\] {3}\S/m);
+  assert.match(SRC, /\n {2}'signal-judgment': '[^'\n]+',\n/, 'a CLASS_WORDS row');
+  const words = JSON.parse(F.ok(F.old, ['dashboard-data'])).class_words;
+  assert.equal(words['signal-judgment'], 'Judging what a strong signal calls for');
+});
