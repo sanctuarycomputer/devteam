@@ -27206,7 +27206,7 @@ function signalRoute({ key, k, cls, p, undoable, action, target, reason, w = sal
 //                        owner's, sensors' and checks' lines alone
 //   questions carrying signals: questions_per_day in the last 24 hours
 // judged and react_hours leave out a ticket's own gated steps and session recovery, six classes by name
-// (departure 12).
+// (departure 12): neither holds them, and none of them is the newest act that holds a ref.
 // kind is 'act' or 'question'; signals the words --signal gave (keys or o- ids). A ref matches a target or
 // another act's ref trimmed and in any case.
 function throttleFails({ kind, cls, refs = [], signals, now = Date.now(), w = salienceSettings() }) {
