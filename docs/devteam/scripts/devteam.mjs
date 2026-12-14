@@ -8482,6 +8482,24 @@ function waitsOf(t, ctx) {
   }
   return waits;
 }
+// An artificial wait counts once it has lasted this long from its since (kit-1685): a resolved hold
+// has a few ticks to be released, and ordinary work reads 0 while the supervisor and the kit keep up.
+const ARTIFICIAL_GRACE_HOURS = 6;
+// The tickets that wait artificially (every wait artificial, wait-class@1) with at least one wait past
+// the grace, oldest first: [{ id, kinds, waits, since }], kinds and waits being those past it. What the
+// findings (collectMetrics) and the count (waits --artificial --count) both read, so they agree.
+function artificialPast(now = Date.now()) {
+  const ts = tickets();
+  const ctx = { ts, why: edgeWhy(ts), qs: logObjects('question').filter((q) => (q.status ?? 'open') === 'open' && !q.detail) };
+  const rows = [];
+  for (const t of ts.values()) {
+    const all = waitsOf(t, ctx) ?? [];
+    if (!all.every((w) => w.class === 'artificial')) continue;
+    const waits = all.filter((w) => now - Date.parse(w.since) >= ARTIFICIAL_GRACE_HOURS * 3600000).sort((a, b) => a.since.localeCompare(b.since));
+    if (waits.length) rows.push({ id: t.id, kinds: [...new Set(waits.map((w) => w.kind))].sort(), waits, since: waits[0].since });
+  }
+  return rows.sort((a, b) => a.since.localeCompare(b.since) || a.id.localeCompare(b.id));
+}
 // waits [<id>] [--json]: every open ticket's waits (waitsOf, wait-class@1). Read-only.
 function cmdWaits() {
   const ts = tickets();
@@ -25868,7 +25886,7 @@ const DOMAIN_OF_KIND = {
   'setup-slot-taken-over': 'process', 'host-claimed': 'process', 'footprint-refusal': 'process', link: 'process',
   // the metrics findings the kit names today (collectMetrics and its helpers, SPEND_FINDINGS, EVERY_REPORT_FINDINGS)
   ...Object.fromEntries([
-    'account-needs-login accounts-capacity-gap accounts-exhausted agent-exited approval-unchecked blocked blocked-by-goal-hold blocked-on-owner',
+    'account-needs-login accounts-capacity-gap accounts-exhausted agent-exited approval-unchecked artificial-wait artificial-waits blocked blocked-by-goal-hold blocked-on-owner',
     'blocked-prompt blocked-without-question cert-expiring chat-quote-not-found chore-outgrown cost-hotspot cost-per-point-rising costly-ticket',
     'dashboard-down detail-follow-up done-elsewhere-gone escaped-defects exterior-drift exterior-stale fast-tasks-unrouted fix-unverified',
     'flaky-gate flaky-test fleet-idle goal-at-target goal-drained goal-unjudged held-done-elsewhere held-long idle-capacity idle-planning',
@@ -31896,6 +31914,16 @@ function collectMetrics(since, reviewsSince = 0) {
   };
   for (const x of longChainFindings(moves, now, lineWhy)) add(x.severity, x.kind, x.subject, x.detail, x.suggestion);
   { const sh = graphShapeNow(); const x = parallelismFinding(sh, sh.slot_wait || !!memoryFull(settings)); if (x) add(x.severity, x.kind, x.subject, x.detail, x.suggestion); }
+  // artificial waits past the grace (kit-1685): one low finding a ticket, observed daily so a wait cleared
+  // later still counts in its window (waits --artificial --count), and one for the fleet
+  {
+    const past = artificialPast(now);
+    for (const r of past) add('low', 'artificial-wait', r.id, r.waits.map((w) => `${w.words} (${w.kind}, since ${w.since})`).join('; '), `devteam.mjs waits ${r.id} shows it; the supervisor rules on it`, { key: r.kinds.join('+') });
+    if (past.length) {
+      const n = past.reduce((a, r) => a + r.kinds.length, 0);
+      add('medium', 'artificial-waits', 'graph', `${plural(n, 'artificial wait')} past the grace on ${plural(past.length, 'ticket')}; the oldest: ${past[0].id} on ${past[0].waits[0].ref} (${past[0].waits[0].kind}) since ${past[0].since}`, 'devteam.mjs waits --artificial lists them; the supervisor rules on each: drop a dependency nothing needs or say why it is real (ticket set <id> depends_why), and release a hold whose causes are done');
+    }
+  }
   writeMovesCache(moves);
   // The ack budget (next-move@1's rung 2 from acks): an ack renewed every day would set a finding aside
   // for good. One set aside ack_budget times in its current run is spent: high, marked ack_spent, and
