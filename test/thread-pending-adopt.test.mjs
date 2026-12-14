@@ -31,7 +31,7 @@ const RF = `(() => {
   window.clearInterval = function (id) { window.__ticks.delete(id); return ci.call(this, id); };
   const f0 = window.fetch;
   // hold: every POST, before it goes; late: a thread-new's answer, after the server gave it; reads: /api/threads, before it goes
-  const S = window.__rf = { hold: null, go: null, late: null, lateGo: null, reads: null, readsGo: null, posts: [] };
+  const S = window.__rf = { hold: null, go: null, late: null, lateGo: null, reads: null, readsGo: null, posts: [], lateFail: false };
   window.fetch = async (u, o) => {
     const url = String(u && u.url ? u.url : u);
     const method = String(o?.method || 'GET').toUpperCase();
@@ -40,7 +40,7 @@ const RF = `(() => {
     if (method === 'POST' && m) {
       S.posts.push(m[1]);
       if (S.hold) await S.hold;
-      if (m[1] === 'thread-new' && S.late) { const late = S.late; const r = await f0(u, o); await late; return r; }
+      if (m[1] === 'thread-new' && S.late) { const late = S.late; const r = await f0(u, o); await late; if (S.lateFail) throw new TypeError('Failed to fetch'); return r; }
     }
     return f0(u, o);
   };
@@ -85,6 +85,7 @@ test('a new thread the server shows before its Send is answered: taken by its Se
   const clean = async () => {
     for (const g of ['hold', 'late', 'reads']) await p.ev(open(g));
     await settled();
+    await p.ev("(() => { unflash('press:*'); return true; })()");
     await p.ev('tlRefresh().then(() => true)');
     await soon("TH.adopt === null && TL.pend.length === 0 && (TH.t ?? null) === new URLSearchParams(location.hash.split('?')[1] ?? '').get('t')", 'the last thread in the URL, and its route drawn');
     await p.ev("thGo({ th: 'threads', t: null }); true");
@@ -200,6 +201,64 @@ test('a new thread the server shows before its Send is answered: taken by its Se
     assert.deepEqual([s.rows, s.pending, s.sending, s.open], [[id], 0, 0, id]);
   });
 
+  const flashes = () => p.ev("flashState().list().filter((e) => /Not saved/.test(e.text)).map((e) => e.text)");
+  const words = () => p.ev("document.getElementById('tl-c-text')?.value ?? null");
+
+  await t.test("the connection cut after a read showed the Send's turn: saved, nothing put back, the next Send one turn", async () => {
+    await clean();
+    await fresh();
+    await p.ev(gate('late'));
+    await send('cut words');
+    await until(() => started('cut words'), 'the thread and its turn in the log');
+    await p.ev('tlRefresh().then(() => true)');
+    await soon(`String(TL.open).startsWith('t-')`, 'the thread taken from a read');
+    const id = await p.ev('TL.open');
+    // the server's answer was written; the page never gets it
+    await p.ev('(() => { window.__rf.lateFail = true; return true; })()');
+    await p.ev(open('late'));
+    await settled();
+    await p.ev('(() => { window.__rf.lateFail = false; return true; })()');
+    assert.deepEqual([await flashes(), await words(), await p.ev('TL.retry'), await p.ev('TL.open')], [[], '', null, id], 'no "Not saved", no words put back, no retry kept, the card on the thread');
+    await send('next words');
+    await settled();
+    await until(async () => (await said('cut words')).length >= 2, 'the next turn on the server');
+    assert.deepEqual(await said('cut words'), ['cut words', 'next words'], 'each turn once');
+    await p.ev('tlRefresh().then(() => true)');
+    await soon('TL.pend.length === 0', 'both Sends done');
+  });
+
+  await t.test('the connection cut before any read showed the thread: the same Send again lands on the thread it started', async () => {
+    await clean();
+    await fresh();
+    await p.ev(gate('reads'));
+    await p.ev(gate('late'));
+    await send('lost words');
+    await until(() => started('lost words'), 'the thread and its turn in the log');
+    await p.ev('(() => { window.__rf.lateFail = true; return true; })()');
+    await p.ev(open('late'));
+    await settled();
+    await p.ev('(() => { window.__rf.lateFail = false; return true; })()');
+    // as on main: not known to be saved, so the words are back in the new thread's card, with "Not saved"
+    assert.equal(await words(), 'lost words', 'the words back in the composer');
+    assert.equal((await flashes()).length, 1, '"Not saved" shown');
+    // the read now shows the thread; the owner sends the same words again (the same Send id)
+    await p.ev(open('reads'));
+    await p.ev('tlRefresh().then(() => true)');
+    const n = await p.ev('window.__rf.posts.length');
+    await p.ev("(() => { tlSend(); return true; })()");
+    await settled();
+    // it starts the thread again, by the same id: the server answers with the one it started (already taken)
+    assert.deepEqual(await p.ev(`window.__rf.posts.slice(${n})`), ['thread-new'], 'the same Send, as a new thread');
+    await p.ev('tlRefresh().then(() => true)');
+    await soon(`TL.pend.length === 0 && String(TL.open).startsWith('t-')`, 'the Send done, its thread open');
+    const [th] = await titled('lost words');
+    assert.deepEqual([(await titled('lost words')).length, await said('lost words'), await p.ev('TL.open'), await flashes()], [1, ['lost words'], th.id, []], 'one thread, its turn once, the card on it, no "Not saved"');
+    await send('after words');
+    await settled();
+    await until(async () => (await said('lost words')).length >= 2, 'the next turn on the server');
+    assert.deepEqual(await said('lost words'), ['lost words', 'after words'], 'each turn once');
+  });
+
   await t.test("/api/threads names client on the owner's turns only, and never client_hash", async () => {
     await clean();
     const client = `c-${'ab'.repeat(16)}`;
@@ -215,10 +274,15 @@ test('a new thread the server shows before its Send is answered: taken by its Se
     const own = fs.readdirSync(logDir).find((f) => f.startsWith('owner-'));
     const line = fs.readFileSync(path.join(logDir, own), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.type === 'turn' && l.client === client);
     const sup = (n, more) => ({ v: 1, id: `u-${line.id.slice(2, 19)}${n}-supervisor`, type: 'turn', op: line.op, at: new Date().toISOString(), by: 'supervisor', thread: T, ...more });
-    const marked = sup(8, { text: 'Marked.', client: `c-${'cd'.repeat(16)}` });
-    const plain = sup(9, { text: 'On it.' });
-    fs.appendFileSync(path.join(logDir, own.replace(/^owner-/, 'supervisor-')), `${J(marked)}\n${J(plain)}\n`);
-    const raw = await until(async () => { const x = await (await fetch(`${B}/api/threads`)).text(); return JSON.parse(x).threads.find((v) => v.id === T)?.turns.some((u) => u.id === plain.id) ? x : null; }, "the supervisor's turn read");
+    // and a set line of the supervisor's giving its own turn a client (the reader refuses it too: only the owner sets a
+    // turn's fields); then a last turn, to know the read has them all
+    const marked = sup(7, { text: 'Marked.', client: `c-${'cd'.repeat(16)}` });
+    const plain = sup(8, { text: 'On it.' });
+    const set = { v: 1, id: plain.id, type: 'turn', op: 'set', at: new Date().toISOString(), by: 'supervisor', client: `c-${'ef'.repeat(16)}` };
+    const last = sup(9, { text: 'Done.' });
+    fs.appendFileSync(path.join(logDir, own.replace(/^owner-/, 'supervisor-')), [marked, plain, set, last].map((l) => `${J(l)}\n`).join(''));
+    const raw = await until(async () => { const x = await (await fetch(`${B}/api/threads`)).text(); return JSON.parse(x).threads.find((v) => v.id === T)?.turns.some((u) => u.id === last.id) ? x : null; }, "the supervisor's turns read");
+    assert.ok(JSON.parse(raw).threads.find((v) => v.id === T).turns.some((u) => u.id === plain.id), "the supervisor's turn its set line changed is read");
     const th = JSON.parse(raw).threads;
     const api = th.find((v) => v.id === T);
     assert.deepEqual(api.turns.filter((u) => u.by === 'owner').map((u) => u.client), [client], "the owner's turn names its Send id");
