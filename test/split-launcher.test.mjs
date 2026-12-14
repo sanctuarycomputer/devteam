@@ -7,8 +7,9 @@
 // holding the tree's docs/devteam (help says devteam-INSTALL-<version>). For the install cases, main's cli.mjs is
 // a stub that records its arguments and, for `package install`, switches .kit/current as told (L_STUB).
 // Every node process a command starts loads depth.cjs first (NODE_OPTIONS, passed on by the launcher and the
-// guard): it notes "<script> <DEVTEAM_LAUNCHED>" in the command's trace, and stops (exit 97) past 8 deep, so no
-// launcher/guard bug can bounce without bound (kit-966's bounds). Every command runs with a scratch HOME, its own
+// guard; test/lib/entry-trace.mjs): it notes each kit entry that loads, "<script> <DEVTEAM_LAUNCHED>", and its pid in
+// the command's trace, and stops (exit 97) past 8 deep, so no launcher/guard bug can bounce without bound (kit-966's
+// bounds). The launcher runs the kit in its own process (kit-1748), so the two are two lines of one pid. Every command runs with a scratch HOME, its own
 // hub port and every other DEVTEAM_* unset. CI runs it.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -20,6 +21,8 @@ import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { entryTrace, readTrace, runningEntry } from './lib/entry-trace.mjs';
+import { findDecl } from './split/lib/overlay.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tool = path.join(root, 'test', 'split', 'split.mjs');
@@ -38,12 +41,7 @@ fs.mkdirSync(HOME);
 const gitq = (cwd, ...a) => run('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { env: { ...env0, HOME } });
 const git = (cwd, ...a) => { const r = run('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { env: { ...env0, HOME } }); assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`); return r.stdout; };
 const DEPTH = path.join(tmp, 'depth.cjs');
-fs.writeFileSync(DEPTH, `const fs = require('fs');
-const n = Number(process.env.K966_DEPTH || 0) + 1;
-process.env.K966_DEPTH = String(n);
-if (process.env.L_TRACE && process.argv[1]) fs.appendFileSync(process.env.L_TRACE, process.argv[1] + ' ' + (process.env.DEVTEAM_LAUNCHED || '-') + '\\n');
-if (n > 8) { process.stderr.write('depth stop: ' + n + ' node processes deep\\n'); process.exit(97); }
-`);
+fs.writeFileSync(DEPTH, entryTrace({ file: 'L_TRACE', depth: 'K966_DEPTH' }));
 
 // ---- the tree, and the fixtures ----
 const TREE = path.join(tmp, 'tree');
@@ -90,9 +88,8 @@ const rel = (p) => (p === '-' ? '-' : path.relative(tmp, p));
 function cli(script, args, extra = {}, input = undefined, cwd = path.resolve(path.dirname(script), '../../..')) {
   const trace = path.join(tmp, `trace-${++n}`);
   const r = spawnSync(process.execPath, [script, ...args], { cwd, encoding: 'utf8', timeout: 60000, input, env: { PATH: `${NOBIN}${path.delimiter}${process.env.PATH}`, HOME, NODE_OPTIONS: `--require ${DEPTH}`, L_TRACE: trace, DEVTEAM_HUB_PORT: String(hubPort), ...extra } });
-  let lines = [];
-  try { lines = fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).map((l) => l.split(' ').map(rel).join(' ')).filter((l) => /(devteam|cli)\.mjs /.test(l)); } catch {}
-  return { out: r.stdout ?? '', err: r.stderr ?? '', status: r.status, trace: lines };
+  const ran = readTrace(trace).filter((l) => /(devteam|cli)\.mjs$/.test(l.script));
+  return { out: r.stdout ?? '', err: r.stderr ?? '', status: r.status, pid: r.pid, pids: ran.map((l) => l.pid), trace: ran.map((l) => `${rel(l.script)} ${rel(l.launched)}`) };
 }
 const launcher = (checkout) => path.join(checkout, SCRIPTS, 'devteam.mjs');
 const help = (checkout, extra) => cli(launcher(checkout), ['help'], extra);
@@ -166,10 +163,8 @@ test('L1b: the tree\'s docs/devteam/scripts/devteam.mjs is package-launcher\'s f
   assert.equal(tree, LAUNCHER, 'the tree\'s devteam.mjs is the area\'s file, byte for byte');
   const applied = (J.overlay?.applied ?? []).map((a) => `${a.area} ${a.kind} ${a.name}`);
   assert.ok(applied.includes(`package-launcher file ${SCRIPTS}/devteam.mjs`), `applied: ${applied.filter((a) => a.startsWith('package-')).join(', ')}`);
-  // and its one override, the hand-over with the launcher between (kit-1124)
-  assert.deepEqual(fs.readdirSync(AREA).sort(), ['README.md', 'files', 'overrides'], 'the area holds its files/, overrides/ and README.md only');
-  assert.deepEqual(fs.readdirSync(path.join(AREA, 'overrides')), ['kitHandOver.mjs'], 'its one override is kitHandOver');
-  assert.ok(applied.includes('package-launcher override kitHandOver'), `applied: ${applied.filter((a) => a.startsWith('package-')).join(', ')}`);
+  // and nothing else: the launcher runs the kit in its own process, so the hand-over is the source's (kit-1748)
+  assert.deepEqual(fs.readdirSync(AREA).sort(), ['README.md', 'files'], 'the area holds its files/ and README.md only');
 });
 
 test('L1c: the launcher\'s line 2 is kit-install@1\'s marker', { skip: madeOk }, () => {
@@ -653,12 +648,218 @@ test('L5c: the cli.mjs main\'s launcher started never re-runs the launcher, wher
   } finally { unpin(PROJ); }
 });
 
-// ---- the hand-over under the launcher (kit-1124): kitHandOver as the tree has it, judged in a process main's
-// launcher started for `dashboard`. The install's cli.mjs is a harness: it takes the tree's kitHandOver out of
+// ---- one process (kit-1748): the launcher runs the kit in its own process. ONE stands in for the kit's entry: it
+// writes what it was started with, then does as L_ONE says.
+const ONE = `#!/usr/bin/env node
+import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+fs.writeFileSync(process.env.L_ONE_OUT + '.part', JSON.stringify({ pid: process.pid, ppid: process.ppid, flags: process.execArgv, script: process.argv[1], args: process.argv.slice(2), launched: process.env.DEVTEAM_LAUNCHED ?? null }));
+fs.renameSync(process.env.L_ONE_OUT + '.part', process.env.L_ONE_OUT);
+if (process.env.L_ONE === 'throw') throw new Error('the kit\\'s own error');
+if (process.env.L_ONE === 'stay') setInterval(() => {}, 1000);
+else process.exitCode = 7;
+`;
+// each way the launcher runs a kit: [name, the checkout whose launcher starts, the entry file, its setup, argv[1]]
+let held = null;
+const WAYS = () => [
+  ['the cli.mjs beside it', KITF, path.join(KITF, SCRIPTS, 'cli.mjs'), () => {}, launcher(KITF)],
+  ["main's cli.mjs", WT, path.join(PROJ, SCRIPTS, 'cli.mjs'), () => {}, launcher(PROJ)],
+  ["main's single file", WT, launcher(PROJ), () => {}, launcher(PROJ)],
+  ["main's install", WT, path.join(tmp, inst('1.0.0')), () => { pin(PROJ, '1.0.0'); install(PROJ, '1.0.0'); current(PROJ, folderOf('1.0.0')); }, launcher(PROJ)],
+  // a layout-2 pin fetched while main's checkout still holds the single file: the restarts keep the launcher called
+  ["main's install, main's devteam.mjs still the single file", WT, path.join(tmp, inst('1.0.0')), () => { pin(PROJ, '1.0.0'); install(PROJ, '1.0.0'); current(PROJ, folderOf('1.0.0')); held = fs.readFileSync(launcher(PROJ)); fs.writeFileSync(launcher(PROJ), '#!/usr/bin/env node\n// the single file\n'); }, launcher(WT), () => fs.writeFileSync(launcher(PROJ), held)],
+];
+let ones = 0;
+async function eachWay(f) {
+  for (const [what, from, file, setup, script, undo] of WAYS()) {
+    let was = null;
+    try {
+      setup();
+      was = fs.readFileSync(file);
+      fs.writeFileSync(file, ONE);
+      const out = path.join(tmp, `one-${++ones}.json`);
+      const env = { PATH: `${NOBIN}${path.delimiter}${process.env.PATH}`, HOME, DEVTEAM_HUB_PORT: String(hubPort), L_ONE_OUT: out };
+      await f({ what, from, file, script, env, said: () => { try { return JSON.parse(fs.readFileSync(out, 'utf8')); } catch { return null; } } });
+    } finally { if (was) fs.writeFileSync(file, was); if (undo) undo(); unpin(PROJ); }
+  }
+}
+
+test("L9a: node flags given to the launcher, its process id, its arguments and its exit status are the kit's own, with no second node process, whichever kit it runs", { skip, timeout: 120000 }, async () => {
+  await eachWay(({ what, from, script, env, said }) => {
+    const trace = path.join(tmp, `trace-${++n}`);
+    const r = spawnSync(process.execPath, ['--max-old-space-size=321', '--no-deprecation', launcher(from), 'a', '--b', 'c d'], { cwd: from, env: { ...env, NODE_OPTIONS: `--require ${DEPTH}`, L_TRACE: trace }, encoding: 'utf8', timeout: 30000 });
+    const s = said();
+    assert.ok(s, `${what}: the kit ran: ${r.stderr}`);
+    assert.equal(s.pid, r.pid, `${what}: the kit is the launcher's process`);
+    assert.equal(s.ppid, process.pid, `${what}: its parent is who started the launcher`);
+    assert.deepEqual(s.flags, ['--max-old-space-size=321', '--no-deprecation'], `${what}: node's flags reach the kit`);
+    assert.deepEqual(s.args, ['a', '--b', 'c d'], `${what}: the arguments`);
+    assert.equal(s.script, script, `${what}: argv[1] names the launcher the kit's restarts go through`);
+    assert.equal(r.status, 7, `${what}: the kit's exit status: ${r.stderr}`);
+    assert.deepEqual([...new Set(readTrace(trace).map((l) => l.pid))], [r.pid], `${what}: one node process in all`);
+  });
+});
+
+test('L9b: a signal sent to the launcher\'s pid ends the kit as it ends a node process, and an error the kit throws is shown as its own, exit 1', { skip, timeout: 120000 }, async () => {
+  await eachWay(async ({ what, from, env, said }) => {
+    for (const sig of ['SIGTERM', 'SIGHUP', 'SIGINT', 'SIGKILL']) {
+      fs.rmSync(env.L_ONE_OUT, { force: true });
+      const p = spawn(process.execPath, [launcher(from), 'x'], { cwd: from, env: { ...env, L_ONE: 'stay' }, stdio: 'ignore' });
+      const ended = new Promise((resolve) => p.on('exit', (code, signal) => resolve([code, signal])));
+      const k = setTimeout(() => p.kill('SIGKILL'), 25000);
+      try {
+        await until(said, `${what}: the kit up`, 20000);
+        p.kill(sig);
+        assert.deepEqual(await ended, [null, sig], `${what}: ${sig} ends it`);
+        assert.ok(!alive(said().pid), `${what}: ${sig}: the kit is gone`);
+      } finally { clearTimeout(k); p.kill('SIGKILL'); if (said()) try { process.kill(said().pid, 'SIGKILL'); } catch {} }
+    }
+    const r = spawnSync(process.execPath, [launcher(from), 'x'], { cwd: from, env: { ...env, L_ONE: 'throw' }, encoding: 'utf8', timeout: 30000 });
+    assert.equal(r.status, 1, `${what}: a throw exits 1`);
+    assert.match(r.stderr, /Error: the kit's own error/, `${what}: the kit's own error`);
+    assert.doesNotMatch(r.stderr, /^devteam: can't/m, `${what}: nothing of the launcher's over it`);
+  });
+});
+
+test("L9c: an install the launcher runs is held by an open file, so packagePrune keeps it while it runs (its command line no longer names it), and removes it after", { skip: skip || (process.platform !== 'linux' && 'reads /proc'), timeout: 60000 }, async () => {
+  const d = findDecl(fs.readFileSync(path.join(TREE, SCRIPTS, 'lib', 'package.mjs'), 'utf8'), 'packagePrune');
+  const prune = new Function('fs', 'path', 'crypto', `${d.text.replace(/^export /, '')}\nreturn packagePrune;`)(fs, path, crypto);
+  try {
+    pin(PROJ, '1.0.0');
+    const file = install(PROJ, '1.0.0');
+    fs.writeFileSync(file, ONE);
+    current(PROJ, folderOf('1.0.0'));
+    const out = path.join(tmp, `one-${++ones}.json`);
+    const p = spawn(process.execPath, [launcher(WT), 'dashboard'], { cwd: PROJ, env: { PATH: process.env.PATH, HOME, DEVTEAM_HUB_PORT: String(hubPort), L_ONE_OUT: out, L_ONE: 'stay' }, stdio: 'ignore' });
+    try {
+      await until(() => fs.existsSync(out), 'the install up', 20000);
+      assert.deepEqual(prune(kitOf(PROJ), []), [], 'kept while it runs');
+      assert.ok(fs.existsSync(file), 'the install is there');
+    } finally { p.kill('SIGKILL'); await exited(p); }
+    assert.deepEqual(prune(kitOf(PROJ), []), [folderOf('1.0.0')], 'removed once nothing runs it');
+  } finally { unpin(PROJ); }
+});
+
+// the launcher's own plainPin and committedPin, each with the git calls it makes noted
+const pinReaders = () => {
+  const calls = [];
+  const spy = (cmd, a, o) => { calls.push(a.join(' ')); return spawnSync(cmd, a, o); };
+  const take = (name) => findDecl(LAUNCHER, name).text;
+  const f = new Function('spawnSync', 'fs', 'path', `${take('committedPin')}\n${take('plainPin')}\nreturn { committedPin, plainPin };`)(spy, fs, path);
+  return { ...f, calls };
+};
+
+test('L9d: plainPin answers as committedPin does or not at all: one git call where main is plain, null wherever committedPin has something to decide or refuse', { skip }, () => {
+  const { committedPin, plainPin, calls } = pinReaders();
+  const env = { ...env0, HOME };
+  const d = newRepo('plain', 'main');
+  const sf = path.join(DT(d), 'project', 'settings.md');
+  const plain = fs.readFileSync(sf, 'utf8');
+  assert.match(plain, /^```json devteam\n\{\n/m, 'settings has its block');
+  const withBranch = (b) => plain.replace(/^```json devteam\n\{\n/m, (m) => `${m}  "main_branch": ${JSON.stringify(b)},\n`);
+  const commit = (text) => { fs.writeFileSync(sf, text); git(d, 'add', '-A'); git(d, 'commit', '-qm', 'c', '--allow-empty'); };
+  const origin = (b, at = 'HEAD') => git(d, 'update-ref', `refs/remotes/origin/${b}`, at);
+  const originHead = (b) => git(d, 'symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${b}`);
+  const judge = (what, quick, e = env) => {
+    calls.length = 0;
+    const p = plainPin(DT(d), e);
+    const made = calls.length;
+    assert.ok(made <= 1, `${what}: at most one git call, made ${made}`);
+    assert.equal(p !== null, quick, `${what}: ${quick ? 'answered at once' : 'left to committedPin'}`);
+    if (p) assert.deepEqual(p, committedPin(DT(d), e), `${what}: committedPin's own answer`);
+  };
+  try {
+    judge('no origin', false);
+    origin('main');
+    judge('origin/main, no origin/HEAD, no pin', true);
+    originHead('main');
+    judge('origin/HEAD too, no pin', true);
+    pin(d, '1.0.0');
+    origin('main');
+    judge('a pin', true);
+    pinFiles(d, '0.9.0');
+    judge('a working pin that differs', true);
+    git(d, 'checkout', '-q', '--', ...PAIR);
+    fs.writeFileSync(sf, withBranch('other'));
+    judge('a working main_branch that differs from the committed one', false);
+    origin('other');
+    judge('a working main_branch that differs from the committed one, origin/other there too', false);
+    git(d, 'update-ref', '-d', 'refs/remotes/origin/other');
+    fs.writeFileSync(sf, withBranch('a b'));
+    judge('a working main_branch that is no branch name', false);
+    fs.writeFileSync(sf, plain.replace(/^```json devteam\n\{\n/m, '```json devteam\n{,\n'));
+    judge('a working block that is not JSON', false);
+    commit(withBranch('rel'));
+    origin('main'); origin('rel');
+    judge('main_branch rel, its settings at origin/main and origin/rel alike', true);
+    commit(`${withBranch('rel')}\nmore\n`);
+    origin('rel');
+    judge('settings.md differing between origin/HEAD and origin/rel', false);
+    commit(plain);
+    origin('main');
+    fs.mkdirSync(path.join(DT(d), 'x'));
+    git(d, 'rm', '-q', '--', 'docs/devteam/package.json');
+    fs.mkdirSync(path.join(DT(d), 'package.json'));
+    fs.writeFileSync(path.join(DT(d), 'package.json', 'x'), 'x\n');
+    commit(plain);
+    origin('main');
+    judge('a folder for the pin', false);
+    judge('a git that fails', false, { ...env, PATH: tmp });
+    // origin/main without settings.md, origin/HEAD a plain ref to a commit with them: committedPin reads the branch its
+    // own way, so plainPin never answers from origin/HEAD's text alone
+    git(d, 'rm', '-rq', '--', 'docs/devteam/package.json');
+    commit(plain);
+    origin('keep');
+    git(d, 'rm', '-q', '--', 'docs/devteam/project/settings.md');
+    git(d, 'commit', '-qm', 'no settings');
+    origin('main');
+    git(d, 'symbolic-ref', '-d', 'refs/remotes/origin/HEAD');
+    git(d, 'update-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/keep');
+    fs.writeFileSync(sf, plain);
+    judge('origin/main with no settings.md, a plain origin/HEAD with them', false);
+    git(d, 'update-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+    judge('settings.md committed at neither origin/HEAD nor origin/main', false);
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test('L9g: the recorder notes every kit entry a process starts or loads, one that is missing or fails to parse included', () => {
+  const k = path.join(tmp, 'rec', SCRIPTS);
+  fs.mkdirSync(k, { recursive: true });
+  fs.writeFileSync(path.join(k, 'cli.mjs'), 'export const x = ;\n');
+  fs.writeFileSync(path.join(k, 'devteam.mjs'), "await import(new URL('./cli.mjs', import.meta.url).href);\n");
+  const traced = (script) => {
+    const file = path.join(tmp, `trace-${++n}`);
+    const r = spawnSync(process.execPath, [script], { env: { PATH: process.env.PATH, HOME, NODE_OPTIONS: `--require ${DEPTH}`, L_TRACE: file }, encoding: 'utf8', timeout: 30000 });
+    return { r, lines: readTrace(file) };
+  };
+  const gone = path.join(tmp, 'rec', 'gone', SCRIPTS, 'cli.mjs');
+  let { r, lines } = traced(gone);
+  assert.notEqual(r.status, 0, 'a missing entry fails');
+  assert.deepEqual(lines.map((l) => l.script), [gone], 'a missing entry that was started is noted');
+  ({ r, lines } = traced(path.join(k, 'devteam.mjs')));
+  assert.match(r.stderr, /SyntaxError/, 'the kit fails to parse');
+  assert.deepEqual(lines.map((l) => l.script), [path.join(k, 'devteam.mjs'), path.join(k, 'cli.mjs')], 'the launcher and the kit it failed to load are both noted');
+  assert.equal(new Set(lines.map((l) => l.pid)).size, 1, 'in one process');
+});
+
+test("L9h: a kit the launcher can't read is refused in its own words, exit 1, and nothing runs", { skip: skip || (process.getuid?.() === 0 ? 'root reads any file' : false) }, () => {
+  const cli = path.join(KITF, SCRIPTS, 'cli.mjs');
+  const mode = fs.statSync(cli).mode;
+  try {
+    fs.chmodSync(cli, 0o000);
+    const r = spawnSync(process.execPath, [launcher(KITF), 'help'], { cwd: KITF, env: { PATH: `${NOBIN}${path.delimiter}${process.env.PATH}`, HOME, DEVTEAM_HUB_PORT: String(hubPort) }, encoding: 'utf8', timeout: 30000 });
+    assert.equal(r.status, 1, `exit 1: ${r.stderr}`);
+    assert.match(r.stderr, new RegExp(`can't read ${cli.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: EACCES`), `the launcher's own words: ${r.stderr}`);
+  } finally { fs.chmodSync(cli, mode); }
+});
+
+// ---- the hand-over under the launcher (kit-1124, kit-1748): kitHandOver as the tree has it, judged in the process
+// main's launcher runs `dashboard` in, whose parent is the loop's or the pane's own. The install's cli.mjs is a harness: it takes the tree's kitHandOver out of
 // lib/hub/image.mjs (findDecl, the split's own reading), runs it with mainRoot = PROJ, and writes what it says.
 // A stand-in tmux (first on PATH) answers display-message with the pid the test gave it, and respawn-pane by
 // hanging that pid up and starting the pane's command again; every call is noted. Never the box's tmux.
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 async function until(f, what, ms = 60000) { const end = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) throw new Error(`timed out waiting for ${what}`); await sleep(100); } }
 const TMUXBIN = path.join(tmp, 'tmuxbin');
 fs.mkdirSync(TMUXBIN);
@@ -693,7 +894,7 @@ import { pathToFileURL } from 'node:url';
 const { findDecl } = await import(pathToFileURL(process.env.L_HO_OVERLAY).href);
 const d = findDecl(fs.readFileSync(process.env.L_HO_IMAGE, 'utf8'), 'kitHandOver');
 const kitHandOver = new Function('execFileSync', 'fs', 'path', 'mainRoot', d.text.replace(/^export /, '') + '\\nreturn kitHandOver;')(execFileSync, fs, path, process.env.L_HO_MAIN);
-fs.writeFileSync(process.env.L_HO_OUT, JSON.stringify({ argv: process.argv.slice(2), said: kitHandOver() }));
+fs.writeFileSync(process.env.L_HO_OUT, JSON.stringify({ answer: { argv: process.argv.slice(2), said: kitHandOver() }, pid: process.pid, ppid: process.ppid }));
 `;
 // main pins 1.0.0, its verified install current, the install's cli.mjs the harness
 async function withHarness(f) {
@@ -712,15 +913,16 @@ function hoEnv(extra = {}) {
   const dir = path.join(tmp, `tmux-${ho}`);
   fs.mkdirSync(dir);
   const env = { PATH: `${TMUXBIN}${path.delimiter}${NOBIN}${path.delimiter}${process.env.PATH}`, HOME, DEVTEAM_HUB_PORT: String(hubPort), L_TMUX_DIR: dir, L_HO_OVERLAY: OVERLAY_LIB, L_HO_IMAGE: path.join(TREE, SCRIPTS, 'lib', 'hub', 'image.mjs'), L_HO_MAIN: PROJ, L_HO_OUT: out, ...extra };
-  const said = () => { try { return JSON.parse(fs.readFileSync(out, 'utf8')); } catch { return null; } };
+  const who = () => { try { return JSON.parse(fs.readFileSync(out, 'utf8')); } catch { return null; } };
+  const said = () => who()?.answer ?? null;
   const calls = () => { try { return fs.readFileSync(path.join(dir, 'calls'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
-  return { env, dir, said, calls };
+  return { env, dir, who, said, calls };
 }
 // a process's exit status, or null (and the process killed) past ms
 const exited = (p, ms = 30000) => new Promise((resolve) => { if (p.exitCode !== null || p.signalCode !== null) return resolve(p.exitCode); const k = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} resolve(null); }, ms); p.on('exit', (c) => { clearTimeout(k); resolve(c); }); });
 const PANE = { TMUX: '/nonexistent/kit-1124,1,0', TMUX_PANE: '%42' };
 
-test('L6a: the box\'s loop around main\'s launcher, as the box\'s image runs it (node docs/devteam/scripts/devteam.mjs dashboard, relative, from main): the dashboard the launcher runs exits to hand over (kitHandOver judges the launcher\'s parent)', { skip, timeout: 60000 }, async () => {
+test('L6a: the box\'s loop around main\'s launcher, as the box\'s image runs it (node docs/devteam/scripts/devteam.mjs dashboard, relative, from main): the dashboard\'s parent is the loop, so it exits to hand over', { skip, timeout: 60000 }, async () => {
   await withHarness(() => {
     const h = hoEnv();
     const stop = path.join(h.dir, 'stop');
@@ -728,6 +930,7 @@ test('L6a: the box\'s loop around main\'s launcher, as the box\'s image runs it 
     const r = spawnSync('sh', ['-c', `while [ ! -e '${stop}' ]; do '${process.execPath}' ${SCRIPTS}/devteam.mjs dashboard --port 1; touch '${stop}'; done`], { cwd: PROJ, env: { ...h.env, DEVTEAM_MEMORY_RECORD: 'off' }, encoding: 'utf8', timeout: 30000 });
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(h.said(), { argv: ['dashboard', '--port', '1'], said: { how: 'exit' } }, 'under the loop: exit, for the loop to start the launcher again');
+    assert.equal(h.who().ppid, r.pid, "the dashboard's real parent is the loop's shell, with no process between");
   });
 });
 
@@ -738,6 +941,7 @@ test('L6b: main\'s launcher as its own tmux pane\'s process: the dashboard it ru
     fs.writeFileSync(path.join(h.dir, 'pane.pid'), String(p.pid));
     assert.equal(await exited(p), 0);
     assert.deepEqual(h.said()?.said, { how: 'respawn', pane: '%42' }, 'the pane whose process is the launcher is respawned');
+    assert.equal(h.who().pid, p.pid, 'the dashboard is the pane\'s own process');
     assert.ok(h.calls().some((c) => c[0] === 'display-message' && c.includes('%42')), 'it asked the stand-in tmux for the pane\'s pid');
   });
 });
@@ -749,10 +953,11 @@ test('L6c: a shell running main\'s launcher as a tmux pane\'s process (sh -c \'â
     fs.writeFileSync(path.join(h.dir, 'pane.pid'), String(p.pid));
     assert.equal(await exited(p), 0);
     assert.deepEqual(h.said()?.said, { how: 'respawn', pane: '%42' }, 'the pane whose process is the shell running the launcher is respawned');
+    assert.equal(h.who().ppid, p.pid, "the dashboard's real parent is the pane's shell");
   });
 });
 
-test('L6d: main\'s launcher with neither a loop nor its own pane around it: the dashboard stays, saying the launcher runs it; a pane whose process is another is never respawned', { skip, timeout: 60000 }, async () => {
+test('L6d: main\'s launcher with neither a loop nor its own pane around it: the dashboard stays; a pane whose process is another is never respawned', { skip, timeout: 60000 }, async () => {
   await withHarness(async () => {
     for (const extra of [{}, PANE]) {
       const h = hoEnv(extra);
@@ -760,38 +965,30 @@ test('L6d: main\'s launcher with neither a loop nor its own pane around it: the 
       fs.writeFileSync(path.join(h.dir, 'pane.pid'), String(process.pid));
       const r = spawnSync(process.execPath, [launcher(PROJ), 'dashboard'], { cwd: PROJ, env: { ...h.env, DEVTEAM_MEMORY_RECORD: 'off' }, encoding: 'utf8', timeout: 30000 });
       assert.equal(r.status, 0, r.stderr);
-      assert.deepEqual(h.said()?.said, { how: 'stay', why: "main's launcher runs it, and no while loop runs the launcher and the launcher is not its own tmux pane" }, `${extra.TMUX ? 'in another\'s pane' : 'no pane'}: stay, naming the launcher`);
+      assert.deepEqual(h.said()?.said, { how: 'stay', why: 'no while loop runs it and it is not its own tmux pane' }, `${extra.TMUX ? 'in another\'s pane' : 'no pane'}: stay, in the source's words`);
       assert.ok(!h.calls().some((c) => c[0] === 'respawn-pane'), 'no pane respawned');
     }
   });
 });
 
-test('L6e: a dashboard not started by main\'s launcher is judged as before: under a loop it exits; started by another file, or by main\'s launcher running another command, it stays with today\'s words', { skip, timeout: 60000 }, async () => {
+test('L6e: a dashboard is judged the same whichever way it was started: by main\'s install itself under a loop, or by a worktree\'s launcher under a loop and under neither', { skip, timeout: 60000 }, async () => {
   await withHarness(async () => {
     const cliFile = path.join(kitOf(PROJ), folderOf('1.0.0'), 'node_modules', ...NAME.split('/'), SCRIPTS, 'cli.mjs');
-    const h = hoEnv();
-    const stop = path.join(h.dir, 'stop');
-    const r = spawnSync('sh', ['-c', `while [ ! -e '${stop}' ]; do '${process.execPath}' '${cliFile}' dashboard; touch '${stop}'; done`], { cwd: PROJ, env: { ...h.env, DEVTEAM_MEMORY_RECORD: 'off' }, encoding: 'utf8', timeout: 30000 });
-    assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(h.said()?.said, { how: 'exit' }, 'the harness right under the loop: exit');
-    // a launcher copy that is not main's (a worktree's) runs the dashboard: not main's launcher, so today's words
+    for (const [what, script, cwd] of [["main's install", cliFile, PROJ], ["a worktree's launcher", launcher(WT), WT]]) {
+      const h = hoEnv();
+      const stop = path.join(h.dir, 'stop');
+      const r = spawnSync('sh', ['-c', `while [ ! -e '${stop}' ]; do '${process.execPath}' '${script}' dashboard; touch '${stop}'; done`], { cwd, env: { ...h.env, DEVTEAM_MEMORY_RECORD: 'off' }, encoding: 'utf8', timeout: 30000 });
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(h.said()?.said, { how: 'exit' }, `${what} under the loop: exit`);
+    }
     const h2 = hoEnv();
     const r2 = spawnSync(process.execPath, [launcher(WT), 'dashboard'], { cwd: WT, env: { ...h2.env, DEVTEAM_MEMORY_RECORD: 'off' }, encoding: 'utf8', timeout: 30000 });
     assert.equal(r2.status, 0, r2.stderr);
-    assert.deepEqual(h2.said()?.said, { how: 'stay', why: 'no while loop runs it and it is not its own tmux pane' }, "a worktree's launcher is not main's: today's words");
-    // main's launcher running another command, as its own pane's process: only a launcher running dashboard stands
-    // where the dashboard stood, so this is judged as itself (its pane is the launcher's, not its own): today's words
-    const h3 = hoEnv(PANE);
-    const p3 = spawn(process.execPath, [launcher(PROJ), 'status'], { cwd: PROJ, env: h3.env, stdio: 'ignore' });
-    fs.writeFileSync(path.join(h3.dir, 'pane.pid'), String(p3.pid));
-    assert.equal(await exited(p3), 0);
-    assert.equal(h3.said()?.argv?.[0], 'status', 'the launcher ran status');
-    assert.deepEqual(h3.said()?.said, { how: 'stay', why: 'no while loop runs it and it is not its own tmux pane' }, "main's launcher running another command is not a dashboard's launcher: today's words");
-    assert.ok(!h3.calls().some((c) => c[0] === 'respawn-pane'), 'no pane respawned');
+    assert.deepEqual(h2.said()?.said, { how: 'stay', why: 'no while loop runs it and it is not its own tmux pane' }, "a worktree's launcher under neither: stay");
   });
 });
 
-test('L6f: the launcher passes HUP and TERM on to the kit it runs, and exits with its status', { skip, timeout: 60000 }, async () => {
+test('L6f: HUP and TERM sent to the launcher\'s pid reach the kit it runs, whose exit status is the launcher\'s', { skip, timeout: 60000 }, async () => {
   await withHarness(async () => {
     const cliFile = path.join(kitOf(PROJ), folderOf('1.0.0'), 'node_modules', ...NAME.split('/'), SCRIPTS, 'cli.mjs');
     const got = path.join(tmp, 'signals');
@@ -809,6 +1006,7 @@ setInterval(() => {}, 1000);
     const kitPid = () => { try { return Number(/^ready (\d+)$/m.exec(fs.readFileSync(got, 'utf8'))?.[1]) || 0; } catch { return 0; } };
     try {
       await until(() => lines().includes('ready'), 'the kit started', 20000);
+      assert.equal(kitPid(), p.pid, 'the kit is the launcher\'s own process');
       p.kill('SIGHUP');
       await until(() => lines().includes('SIGHUP'), 'HUP reached the kit', 10000);
       p.kill('SIGTERM');
@@ -833,7 +1031,6 @@ function realInstall(v) {
   return cliFile;
 }
 const dashLog = () => { try { return fs.readFileSync(path.join(PROJ, 'docs/devteam/run/dashboard.log'), 'utf8'); } catch { return ''; } };
-const argvOf = (pid) => { try { return fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean); } catch { return null; } };
 const childrenOf = (pid) => { try { return fs.readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').trim().split(/\s+/).filter(Boolean).map(Number); } catch { return []; } };
 
 test('L7: end to end: a dashboard started through main\'s launcher in a tmux pane restarts once current switches to main\'s new pin, into that install', { skip: skip || (process.platform !== 'linux' && 'reads /proc'), timeout: 180000 }, async (t) => {
@@ -854,8 +1051,7 @@ test('L7: end to end: a dashboard started through main\'s launcher in a tmux pan
   first = spawn(pane.argv[0], pane.argv.slice(1), { cwd: pane.cwd, env: { ...pane.env, DEVTEAM_MEMORY_RECORD: 'off' }, detached: true, stdio: 'ignore' });
   fs.writeFileSync(path.join(h.dir, 'pane.pid'), String(first.pid));
   await until(() => / started on http/.test(log()), 'the dashboard started', 45000);
-  const dash0 = childrenOf(first.pid)[0];
-  assert.equal(argvOf(dash0)?.[1], path.join(fs.realpathSync(kitOf(PROJ)), folderOf('1.0.0'), 'node_modules', ...NAME.split('/'), SCRIPTS, 'cli.mjs'), 'the pane\'s launcher runs the 1.0.0 install');
+  assert.equal(runningEntry(first.pid), path.join(fs.realpathSync(kitOf(PROJ)), folderOf('1.0.0'), 'node_modules', ...NAME.split('/'), SCRIPTS, 'cli.mjs'), 'the pane\'s launcher runs the 1.0.0 install');
   await sleep(1500);
   // main moves to 1.0.1 (the watcher's own install fails: npm is not in this test), then its install lands and current switches
   pin(PROJ, '1.0.1');
@@ -866,7 +1062,7 @@ test('L7: end to end: a dashboard started through main\'s launcher in a tmux pan
   await until(() => /restarting: [^\n]*docs\/devteam\/\.kit\/current switched to 1\.0\.1-/.test(log()), 'the restarting line naming the switch', 15000);
   await until(() => panes().length >= 1, 'the pane was respawned', 15000);
   const again = panes()[0];
-  await until(() => childrenOf(again).length && argvOf(childrenOf(again)[0])?.[1]?.includes(folderOf('1.0.1')), "the respawned pane's launcher runs the 1.0.1 install", 30000);
+  await until(() => runningEntry(again)?.includes(folderOf('1.0.1')), "the respawned pane's launcher runs the 1.0.1 install", 30000);
   await until(() => (log().match(/ started on http/g) ?? []).length >= 2, 'the restarted dashboard started', 30000);
   assert.ok(h.calls().some((c) => c[0] === 'respawn-pane' && c.includes('%42')), 'it respawned its own pane');
 });
@@ -900,8 +1096,7 @@ test('L8: end to end: a pulled revert of R\'s sync restarts a dashboard on main\
   current(PROJ, folderOf('1.0.0'));
   loop = spawn('sh', ['-c', `while [ ! -e '${stop}' ] && kill -0 ${process.pid} 2>/dev/null; do '${process.execPath}' '${main}' dashboard --port ${port}; sleep 1; done`], { cwd: PROJ, env: { ...env, DEVTEAM_MEMORY_RECORD: 'off' }, detached: true, stdio: 'ignore' });
   await until(() => / started on http/.test(log()), 'the dashboard started', 45000);
-  const dash0 = childrenOf(childrenOf(loop.pid)[0])[0];
-  assert.equal(argvOf(dash0)?.[1], path.join(fs.realpathSync(kitOf(PROJ)), folderOf('1.0.0'), 'node_modules', ...NAME.split('/'), SCRIPTS, 'cli.mjs'), 'under the loop, main\'s launcher runs the 1.0.0 install');
+  assert.equal(runningEntry(childrenOf(loop.pid)[0]), path.join(fs.realpathSync(kitOf(PROJ)), folderOf('1.0.0'), 'node_modules', ...NAME.split('/'), SCRIPTS, 'cli.mjs'), 'under the loop, main\'s launcher runs the 1.0.0 install');
   await sleep(1500);
   // the revert, pulled: main pins layout 1, and its devteam.mjs is the single file
   pinFiles(PROJ, '1.0.0', 1);
