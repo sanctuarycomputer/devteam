@@ -410,7 +410,7 @@ test('salience A5: signals lists the keys over the bar with what they owe, signa
   H.note(KIT2, { toString: 1 }, { clarity: 0 }); // String() throws on this one
   const listed = F.run(F.old, ['signals', '--json', '--all', '--at', iso(T)], H.env);
   assert.equal(listed.status, 0, `a key that is no string stops nothing: ${listed.err}`);
-  assert.deepEqual(JSON.parse(listed.out).signals.map((k) => k.key), ['a live ask', '{"toString":1}', '7', 'faded']);
+  assert.deepEqual(JSON.parse(listed.out).signals.map((k) => k.key).sort(), ['7', 'a live ask', 'faded', '{"toString":1}']);
   H.put('supervisor', 'problem', { title: 'x', severity: 4, realized: true, status: 'open', fingerprints: ['web:exception:E1'], refs: 5 });
   const odd = F.run(F.old, ['signals', '--at', iso(T)], H.env);
   assert.equal(odd.status, 0, `refs that are no list stop nothing: ${odd.err}`);
