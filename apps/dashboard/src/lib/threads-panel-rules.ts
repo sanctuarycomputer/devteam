@@ -70,7 +70,7 @@ export function tButton(c: Loose) {
   if (c.wait) { const w = `${c.wait} waiting on the supervisor`; return { cls: 'wait', n: c.wait, title: w, label: w }; }
   return { cls: null, n: 0, title: '', label: '' };
 }
-export const TH_MARK = { ready: ['ok', 'Ready to accept'], you: ['you', 'Your move'], wait: ['wait', 'Waiting on the supervisor'], with: ['with', 'With a session'] };
+export const TH_MARK = { ready: ['ok', 'Ready to accept'], you: ['you', 'Your move'], wait: ['wait', 'Waiting on the supervisor'], with: ['with', 'With a session'], news: ['news', 'News'] };
 // The time since a thread's last activity, short.
 export function thAgo(iso: Loose) {
   const m = Math.floor((Date.now() - Date.parse(iso)) / 60000);

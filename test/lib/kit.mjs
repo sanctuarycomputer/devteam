@@ -226,7 +226,10 @@ export function threadsFixture(name = 'threads', { home = false } = {}) {
 export const G1_DIR = path.join(testDir, 'fixtures', 'g1');
 // The tmux session is named after a hash of the fixture's path and the hub port follows the
 // suite's pid, so both move between runs as <tmp> does.
+// orient opens with the signal digest (kit-1312): its three lines were added to orient.txt by hand, by
+// the supervisor's ruling d-20261214-134002503-supervisor, and the time each key is owed by is masked here.
 export const g1Norm = (s, base) => s.split(fs.realpathSync(base)).join('<tmp>').split(base).join('<tmp>').replace(/\b[0-9a-f]{7,40}\b/g, '<sha>').replace(/-\d{4}-\d{2}\.jsonl\b/g, '-<month>.jsonl')
+  .replace(/\b(owed an (?:answer|explanation) by )\d{4}-\d\d-\d\dT[\d:.]+Z/g, '$1<time>')
   .replace(/\bdevteam-g1-[0-9a-f]{6}\b/g, 'devteam-g1-<hash>').split(`127.0.0.1:${process.env.DEVTEAM_HUB_PORT}`).join('127.0.0.1:<hub-port>');
 export function g1Outputs(F) {
   const { old, ok, run, g } = F;

@@ -188,7 +188,7 @@ test('salience D3: telemetry_kinds can\'t name a kind the kit writes; a hand-wri
   assert.equal(S.domainOf({ source: 'supervisor', kind: 'standup', domain: 'business' }), 'business');
 });
 
-test('salience D4: no writer changes: the kit\'s writers write no domain, and every kind they write gets one from the table when read', () => {
+test('salience D4: the kit\'s writers write no domain but the detector pass\'s, and every kind they write gets one from the table when read', () => {
   const { domainOf } = fns();
   // history: the salience fake's lines keep a written domain; with it taken off, the kit's lines get it from the table
   const fake = path.join(testDir, 'fixtures', 'salience', 'log');
@@ -201,10 +201,21 @@ test('salience D4: no writer changes: the kit\'s writers write no domain, and ev
   // sensorObserveOnce) and recurring's (line) helpers; their literal kinds, with their detector
   const calls = SRC.split('\n').filter((l) => /type: 'observation'|sensorObserve(Once)?\(\{? ?[a-z{]|^\s*line\(\{ kind:/.test(l) && !/^\s*\/\//.test(l));
   assert.ok(calls.length >= 40, `the kit's observation writers are found (${calls.length})`);
-  for (const l of calls) {
-    if (/function sensorObserve|const sensorObserveOnce|^\s*const line = /.test(l)) continue;
-    assert.doesNotMatch(l, /\bdomain:/, `a writer writes no domain: ${l.trim().slice(0, 120)}`);
+  // browserCookieParam sets a browser cookie's, cmdObserve the one its caller names (--domain).
+  // who sets a domain, anywhere in the source, so one merged into a writer's line (a spread, an assignment)
+  // is seen too: a property of an object literal or an assignment, by the top-level declaration it is in.
+  // It can't tell a reader's own literal or destructuring ({ domain }) from a writer's: such a reader takes
+  // o.domain instead, or is named below with why
+  const setters = {};
+  let at = '';
+  for (const l of SRC.split('\n')) {
+    at = /^(?:export )?(?:async )?(?:function\*? |const |let )(\w+)/.exec(l)?.[1] ?? at;
+    if (/^\s*\/\//.test(l)) continue;
+    if (/(?:^|(?<!\$)\{|,)\s*['"]?domain['"]?\s*(?:[:,}]|$)|(?:\.domain|\[['"]domain['"]\])\s*(?:\?\?|\|\||&&)?=(?!=)|\[['"]domain['"]\]\s*:/.test(l)) (setters[at] ??= []).push(l.trim());
   }
+  assert.deepEqual(Object.keys(setters).sort(), ['browserCookieParam', 'cmdObserve', 'detectorPass'].sort(), `W1: no other writer sets a domain: ${JSON.stringify(setters).slice(0, 600)}`);
+  // the one writer that may (kit-1335, d-20261214-043550256-supervisor): a sensor with business figures
+  assert.deepEqual(setters.detectorPass, ["const business = m.revenue === false ? {} : { domain: 'business' };"], 'W2: the detector pass says business, for a revenue sensor only');
   const seen = [];
   for (const l of calls) {
     const det = /detector: '([a-z]+)'/.exec(l)?.[1] ?? (/sensorObserve/.test(l) ? 'sensor' : /^\s*line\(/.test(l) ? 'recurring' : undefined);

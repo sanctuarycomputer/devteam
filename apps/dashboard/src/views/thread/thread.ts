@@ -445,7 +445,7 @@ export function tlPins() {
 // An open thread's one state, by kit-84's rule (the hub's threads: { you, waiting, ready }), so the button
 // here and the hub's tab agree: ready to accept, else your move (the supervisor spoke last, or no turns),
 // else waiting on the supervisor. The owner's pending presses are laid over TL.threads, so a send moves it.
-export const tState = (t: Loose) => (t.ready || tNoteState(t) === 'check' ? 'ready' : t.waiting === 'owner' ? 'you' : t.waiting === 'session' ? 'with' : 'wait');
+export const tState = (t: Loose) => (t.ready || tNoteState(t) === 'check' ? 'ready' : t.waiting === 'nobody' ? 'news' : t.waiting === 'owner' ? 'you' : t.waiting === 'session' ? 'with' : 'wait');
 // A + draft sent: once the threads have its id, it is the panel's thread in the URL, a new entry (so Back goes
 // to the list the + was pressed on), the focus left where it is (spec §2.4).
 export function thAdopt() {
