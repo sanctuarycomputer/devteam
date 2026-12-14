@@ -90,7 +90,7 @@ test('the tabs: Overview as today, Changelog in the address (pt), a history entr
   assert.equal(await p.ev("document.getElementById('pg-pane').getAttribute('aria-labelledby')"), 'tab-pg-pane-overview');
   // a click on Changelog: the address says so, the panel shows, the page bar holds the goal and Show maintenance
   await p.click('#pg-tabs [data-tab="changelog"]');
-  await soon(`location.hash === '#progress?pt=changelog'`, 'pt=changelog in the address');
+  await soon(`location.hash === '#progress/changelog'`, 'the Changelog in the address');
   await soon(`JSON.stringify(${SHOWN}) === '["changelog"]'`, 'the Changelog panel');
   assert.deepEqual(await p.ev(TABS), [['overview', 'false'], ['changelog', 'true']]);
   assert.equal(await p.ev("document.querySelector('#pg-tabs [role=tablist]').getAttribute('aria-label')"), 'Progress views');
@@ -110,10 +110,17 @@ test('the tabs: Overview as today, Changelog in the address (pt), a history entr
   await p.ev('history.back()');
   await soon(`location.hash === '#progress' && JSON.stringify(${SHOWN}) === '["overview"]'`, 'Back to the Overview');
   await p.ev('history.forward()');
-  await soon(`location.hash === '#progress?pt=changelog' && JSON.stringify(${SHOWN}) === '["changelog"]'`, 'Forward to the Changelog');
+  await soon(`location.hash === '#progress/changelog' && JSON.stringify(${SHOWN}) === '["changelog"]'`, 'Forward to the Changelog');
   // a link opens the Changelog; arrows move along the bar
   await go('#progress?pt=changelog');
+  await soon(`location.hash === '#progress/changelog'`, 'an @10 link rewritten in place');
   assert.deepEqual(await p.ev(SHOWN), ['changelog'], 'a pasted link opens the Changelog tab');
+  // and, as a fresh head, takes the remembered goal (filterHead)
+  await p.ev(`localStorage.setItem('devteam.board.filters', JSON.stringify({ goal: ${JSON.stringify(ids.goal1)} })); void 0`);
+  await go('#progress?pt=changelog');
+  await soon(`location.hash === ${JSON.stringify(`#progress/changelog?goal=${ids.goal1}`)}`, 'an @10 link keeps the remembered goal');
+  await p.ev("localStorage.removeItem('devteam.board.filters'); void 0");
+  await go('#progress/changelog');
   await p.ev("document.querySelector('#pg-tabs [data-tab=\"changelog\"]').focus()");
   await p.key('ArrowLeft');
   await soon(`location.hash === '#progress' && JSON.stringify(${SHOWN}) === '["overview"]'`, 'ArrowLeft picks the Overview');
@@ -127,7 +134,7 @@ test('Show maintenance: a pressed toggle in the address (maint=1), the chores wi
   await soon(`document.querySelectorAll('#cl-feed > li').length === 3`, 'three tickets');
   assert.equal(await p.ev("document.querySelectorAll('#cl-feed [data-kind=chore]').length"), 0, 'off by default: no chore');
   await p.click('.pagebar .extra [data-f="maint"]');
-  await soon(`location.hash === '#progress?pt=changelog&maint=1'`, 'maint=1 in the address');
+  await soon(`location.hash === '#progress/changelog?maint=1'`, 'maint=1 in the address');
   await soon("document.querySelector('.pagebar .extra [data-f=\"maint\"]').getAttribute('aria-pressed') === 'true'", 'the toggle pressed');
   await soon(`document.querySelectorAll('#cl-feed [data-kind=chore]').length === 1`, 'the unreleased chore in the feed');
   assert.deepEqual(await p.ev("[...document.querySelectorAll('#cl-feed [data-kind=chore]')].map((li) => [li.querySelector('.badge').textContent, li.querySelector('.cl-branch').textContent, li.querySelector('.cl-pr').textContent])"), [['secret posting', 'chore-secret-20261205', '#11']]);
@@ -161,7 +168,7 @@ test('Show maintenance: a pressed toggle in the address (maint=1), the chores wi
   // pressed again: off, and out of the address
   await go('#progress?pt=changelog&maint=1');
   await p.click('.pagebar .extra [data-f="maint"]');
-  await soon(`location.hash === '#progress?pt=changelog' && document.querySelectorAll('#cl-feed [data-kind=chore]').length === 0`, 'off again');
+  await soon(`location.hash === '#progress/changelog' && document.querySelectorAll('#cl-feed [data-kind=chore]').length === 0`, 'off again');
   assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
 });
 
@@ -178,7 +185,7 @@ test('live: a merge pops into Unreleased with no reload, its age ticks, fresh fo
   const top = await p.ev("(() => { const li = document.querySelector('#cl-feed > li'); return { id: li.querySelector('.cl-id').textContent, pr: li.querySelector('.cl-pr').textContent, age: li.querySelector('time').textContent, fresh: li.classList.contains('fresh') }; })()");
   assert.deepEqual(top, { id: /^[a-z]+-\d+/.exec(ids.tBuilding)[0], pr: '#40', age: 'merged just now', fresh: true }, 'on top, fresh, merged just now');
   assert.equal(await p.ev("document.querySelectorAll('#cl-feed > li')[1].__kept === true"), true, 'the row that was there is the same element, moved down');
-  assert.equal(await p.ev('location.hash'), '#progress?pt=changelog', 'no navigation');
+  assert.equal(await p.ev('location.hash'), '#progress/changelog', 'no navigation');
   assert.match(await p.ev("document.getElementById('cl-un-n').textContent"), /^4 tickets merged/);
   // the age ticks on the client, each second, by the page's own timer: every data read fails here, so none draws it
   await p.ev("(() => { const f = window.fetch; window.__realFetch = f; window.fetch = (u, o) => (String(u && u.url ? u.url : u).startsWith('/api/data') ? Promise.reject(new TypeError('Failed to fetch')) : f(u, o)); })()");
@@ -562,7 +569,7 @@ test("live: a feed row that changed is drawn again; Show maintenance redraws a r
   const HEAD2 = "(() => { const c = [...document.querySelectorAll('#cl-releases .cl-rel')].find((x) => x.dataset.rel === 'home v0.2.0'); return c ? c.querySelector('.card-head .grow').textContent : null; })()";
   await soon(`/· 1 ticket$/.test(${HEAD2} || '')`, 'v0.2.0, one ticket');
   await p.click('.pagebar .extra [data-f="maint"]');
-  await soon(`location.hash === '#progress?pt=changelog&maint=1'`, 'maint=1');
+  await soon(`location.hash === '#progress/changelog?maint=1'`, 'maint=1');
   await soon(`/· 1 ticket · 0 maintenance$/.test(${HEAD2} || '')`, 'its head: 0 maintenance');
   assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
 });
@@ -664,16 +671,16 @@ test('Show maintenance pressed mid-page keeps the card read where it was; the go
   const press = async () => { const { x, y } = await p.ev("(() => { const r = document.querySelector('.pagebar .extra [data-f=maint]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()"); await p.clickAt(x, y); };
   const before = await p.ev(CARD_TOP('home v0.5.0'));
   await press();
-  await soon(`location.hash === '#progress?pt=changelog&maint=1' && document.querySelectorAll('#cl-feed [data-kind=chore]').length === 21`, 'the chores in');
+  await soon(`location.hash === '#progress/changelog?maint=1' && document.querySelectorAll('#cl-feed [data-kind=chore]').length === 21`, 'the chores in');
   await near(p, CARD_TOP('home v0.5.0'), before, 'on: the card read where it was');
   const before2 = await p.ev(CARD_TOP('home v0.5.0'));
   await press();
-  await soon(`location.hash === '#progress?pt=changelog' && document.querySelectorAll('#cl-feed [data-kind=chore]').length === 0`, 'the chores out');
+  await soon(`location.hash === '#progress/changelog' && document.querySelectorAll('#cl-feed [data-kind=chore]').length === 0`, 'the chores out');
   await near(p, CARD_TOP('home v0.5.0'), before2, 'off: the card read where it was');
   // the goal, with maintenance on (a goal hides it: the chores above go): the scroll put back where it was (or as far
   // as the shorter page goes), not anchored
   await press();
-  await soon(`location.hash === '#progress?pt=changelog&maint=1' && document.querySelectorAll('#cl-feed [data-kind=chore]').length === 21`, 'the chores in again');
+  await soon(`location.hash === '#progress/changelog?maint=1' && document.querySelectorAll('#cl-feed [data-kind=chore]').length === 21`, 'the chores in again');
   await p.ev('window.scrollTo(0, 600)');
   await soon('window.scrollY === 600', 'scrolled');
   // no data read drawn from here: one landing between the pick (the address) and its draw (hashchange) would draw the
@@ -700,12 +707,12 @@ test('the card read holds through what the head writes: the untagged note, and N
   // (a) Show maintenance on and off, the note above the feed coming and going
   const before = await p.ev(CARD_TOP('home v0.5.0'));
   await press();
-  await soon(`location.hash === '#progress?pt=changelog&maint=1' && !document.getElementById('cl-note').hidden`, 'the chores in, and the note');
+  await soon(`location.hash === '#progress/changelog?maint=1' && !document.getElementById('cl-note').hidden`, 'the chores in, and the note');
   assert.match(await p.ev("document.getElementById('cl-note').textContent"), /^This project has no release tags/);
   await near(p, CARD_TOP('home v0.5.0'), before, 'on: the card read where it was, the note above');
   const before2 = await p.ev(CARD_TOP('home v0.5.0'));
   await press();
-  await soon(`location.hash === '#progress?pt=changelog' && document.getElementById('cl-note').hidden`, 'the chores and the note out');
+  await soon(`location.hash === '#progress/changelog' && document.getElementById('cl-note').hidden`, 'the chores and the note out');
   await near(p, CARD_TOP('home v0.5.0'), before2, 'off: the card read where it was');
   // (b) every merge released: Unreleased reads None; the reader on v0.4.0 as the first merge lands, then is released
   await p.ev("window.__fx.progress.tickets.forEach((t) => { if (t.merged_at && !t.released_in) t.released_in = 'v0.5.0'; })");
