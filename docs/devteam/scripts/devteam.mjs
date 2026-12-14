@@ -59416,15 +59416,17 @@ function episodeOpenInLog(sensor, rule, day) {
 // source_key (watch:<sensor>:<rule>:<opened-at>), concerning the series.
 // - fire: an open line (the rule's severity, valence -1, count 1), unless the log holds the rule's episode
 //   open (episodeOpenInLog: carried on, nothing written) or 3 opens of today (the cap). A severity-4 open is
-//   an alert line for wait. Then at most one update a UTC day (refs the open; count: the UTC days it fired).
+//   an alert line for wait. Then at most one update a UTC day (refs the open; count: the UTC days it fired;
+//   a clock moved back makes no new day).
 // - clear for clear_hours since the first clear evaluation, and at least 2 of them: a close (valence 1,
 //   severity 0). The day's third episode stays open until the next UTC day. A rule gone from settings,
 //   or on another metric now, closes with reason "rule removed"; one insufficient or throwing for 7 days
 //   with "no data".
 // - a rule whose evaluation throws: one watch-error line (severity 1) a UTC day, and the rest still run; on
 //   a revenue sensor it names the error's type, never its text.
-// Every episode line passes the Revenue gate (seriesAllowed), asked only when a line is due and, once it
-// refused, at most once an hour. A refused line is kept in the state (held), never written or alerted. An
+// Every line passes the Revenue gate (seriesAllowed), asked only when a line is due and, once it refused,
+// at most once an hour. A refused line is kept in the state, never written or alerted: an episode's in
+// held, a rule's latest watch-error in held_errors, written once allowed, dropped with its rule. An
 // episode whose open was refused (open_id null) writes nothing: it opens anew, then, once allowed, and is
 // dropped when it ends. One whose open is in the log keeps its place until its update or close is written.
 // The log wins over the state: each pass first takes every rule's open episode, its
@@ -59432,7 +59434,7 @@ function episodeOpenInLog(sensor, rule, day) {
 // log, repeats no line, adds none to a closed episode and leaves none open. A close is saved
 // as the state's intent (closing) first.
 // The state (run/sensors/<name>/state.json, a cache: with no episodes key they are taken from the log) holds
-// episodes, held, watch (each rule's state for sensor status), watch_left_over and metrics_seen ({ <metric>:
+// episodes, held, held_errors, watch (each rule's state for sensor status), watch_left_over and metrics_seen ({ <metric>:
 // <its latest sample's time> }, with or without rules). A revenue sensor's lines say domain business, which
 // domainOf's table can't tell from the line; another sensor's say none (the table reads production).
 // The evaluations share a 2 s budget per process (reads of the log and gh not counted); a sensor always
@@ -59459,7 +59461,7 @@ function detectorPass(m, st) {
   for (const s of all) if (typeof s.metric === 'string' && Number.isFinite(s.t) && s.t <= now && !(seen[s.metric] >= s.t)) seen[s.metric] = s.t;
   st.metrics_seen = Object.fromEntries(Object.entries(seen).map(([k, t]) => [k, new Date(t).toISOString()]));
   // keyed by a rule's name, which may be one an object inherits (constructor)
-  for (const k of ['episodes', 'held', 'watch']) st[k] = Object.assign(Object.create(null), isObj(st[k]) ? st[k] : {});
+  for (const k of ['episodes', 'held', 'held_errors', 'watch']) st[k] = Object.assign(Object.create(null), isObj(st[k]) ? st[k] : {});
   let gate = null;
   // whether a line of this episode may be written now: a gate that refused it is asked again after an hour
   const may = (ep) => {
@@ -59523,6 +59525,12 @@ function detectorPass(m, st) {
   }
   for (const rn of Object.keys(st.watch)) if (!Object.hasOwn(rules, rn)) delete st.watch[rn];
   for (const rn of Object.keys(st.held)) if (!Object.hasOwn(rules, rn) && !st.episodes[rn]) delete st.held[rn];
+  // watch-errors the gate refused (a revenue sensor's, one a rule: the latest), written once it allows them;
+  // a rule gone from settings takes its held error with it
+  for (const [rn, h] of Object.entries(st.held_errors)) {
+    if (!Object.hasOwn(rules, rn)) delete st.held_errors[rn];
+    else if (may(h)) { sensorObserveOnce(m, h.line); delete st.held_errors[rn]; }
+  }
   const before = Array.isArray(st.watch_left_over) ? st.watch_left_over.filter((n) => names.includes(n)) : [];
   const order = [...before, ...names.filter((n) => !before.includes(n))];
   const left = [];
@@ -59551,7 +59559,12 @@ function detectorPass(m, st) {
       res = watchEval(rule, rule.rate_metric ? { [rule.metric]: xs, [rule.rate_metric]: series(rule.rate_metric) } : xs, now, cov);
       res.unit = xs.at(-1)?.unit ?? null;
     } catch (e) {
-      sensorObserveOnce(m, { kind: 'watch-error', detail: `${m.name}/${rn}: the watch rule could not be judged (${m.revenue === false ? String(e?.message ?? e).slice(0, 200) : e?.name ?? 'an error'}); the sensor's other rules still ran`, severity: 1, valence: -1, source_key: `watch-error:${m.name}:${rn}:${today}` });
+      // through the gate like every other line: a revenue sensor's is held while it refuses
+      const line = { kind: 'watch-error', detail: `${m.name}/${rn}: the watch rule could not be judged (${m.revenue === false ? String(e?.message ?? e).slice(0, 200) : e?.name ?? 'an error'}); the sensor's other rules still ran`, severity: 1, valence: -1, source_key: `watch-error:${m.name}:${rn}:${today}`, ...business };
+      if (!sensorKeys().has(line.source_key)) {
+        const h = st.held_errors[rn] ?? {};
+        if (may(h)) { sensorObserveOnce(m, line); delete st.held_errors[rn]; } else st.held_errors[rn] = Object.assign(h, { line });
+      }
       st.watch[rn] = { state: 'error', reason: `its evaluation failed: ${m.revenue === false ? String(e?.message ?? e).slice(0, 200) : e?.name ?? 'an error'}`, at };
       unjudged('its rule failed for 7 days');
       continue;
@@ -59599,8 +59612,9 @@ function detectorPass(m, st) {
       save();
       continue;
     }
-    if (ep.day !== today) { ep.count += 1; ep.day = today; }
-    if (ep.line_day !== today) {
+    // forwards only: a clock moved back across midnight makes no new day
+    if (today > ep.day) { ep.count += 1; ep.day = today; }
+    if (today > ep.line_day) {
       const line = write(rn, ep, { detail, severity: full.severity, valence: -1, refs: [ep.open_id], episode: { rule: `${m.name}/${rn}`, state: 'update', count: ep.count, opened_at: ep.opened_at }, ...figures });
       if (line) Object.assign(ep, { line_day: today, last_id: line.id });
       else st.watch[rn] = held;
