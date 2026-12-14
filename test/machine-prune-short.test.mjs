@@ -8,11 +8,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { write } from './lib/kit.mjs';
-import { pruneFixture, linux, key, age, pause, of, sid, IDLE, IDLE_SH } from './lib/prune-fixture.mjs';
+import { pruneFixture, linux, key, age, pause, of, sid as fixedSid, IDLE, IDLE_SH } from './lib/prune-fixture.mjs';
 
 const procs = { skip: !linux && 'the process classes read /proc' };
 const short = (id) => String(BigInt(`0x${crypto.createHash('sha256').update(id).digest('hex').slice(0, 16)}`) % 1000000000000n).padStart(12, '0');
 const DEEP = 'a/b/c/d/e/f';
+// session ids of this run alone: another run of this file on the machine has other s/<n> names
+const RUN = crypto.randomBytes(4).toString('hex');
+const sid = (n) => `${RUN}-0000-4000-8000-${String(n).padStart(12, '0')}`;
+// a transcript's first time: well before the branch's commits made here, unless said otherwise
+const LONG_AGO = new Date(Date.now() - 30 * 86400000).toISOString();
 
 function setup(name) {
   const F = pruneFixture(`short-${name}`);
@@ -29,9 +34,9 @@ function setup(name) {
     return wt;
   };
   // the transcript of session n, started in dir and then working in each of also, last written days ago
-  const said = (n, dir, { days = 4, also = [], pad = 0 } = {}) => {
+  const said = (n, dir, { days = 4, also = [], pad = 0, began = LONG_AGO } = {}) => {
     const f = path.join(home, '.claude', 'projects', key(dir), `${sid(n)}.jsonl`);
-    write(f, [dir, ...also].map((cwd) => `${JSON.stringify({ type: 'user', cwd, message: { role: 'user', content: 'go' } })}\n`).join(pad ? `${JSON.stringify({ type: 'user', message: 'x'.repeat(pad) })}\n` : ''));
+    write(f, [dir, ...also].map((cwd) => `${JSON.stringify({ type: 'user', timestamp: began, cwd, message: { role: 'user', content: 'go' } })}\n`).join(pad ? `${JSON.stringify({ type: 'user', message: 'x'.repeat(pad) })}\n` : ''));
     age(f, days);
     return f;
   };
@@ -44,7 +49,7 @@ function setup(name) {
 }
 
 test('a short scratch folder is named by its session id\'s SHA-256', () => {
-  assert.deepEqual([1, 2].map((n) => short(sid(n))), ['877440582885', '725251574410']);
+  assert.deepEqual([1, 2].map((n) => short(fixedSid(n))), ['877440582885', '725251574410']);
 });
 
 test('only the folder of a session that is over for good is set aside, and --restore puts it back', () => {
@@ -75,6 +80,8 @@ test('only the folder of a session that is over for good is set aside, and --res
     // paused for 13 hours, or its subagent wrote today: its worktree gone and merged, its files old
     F.dead(21, { days: 13 / 24 }); keep(path.join(S, short(sid(21))), /its session wrote lately/);
     const sub = F.dead(22); write(path.join(home, '.claude', 'projects', key(F.wtOf('ch-22-t')), sid(22), 'subagents', 'agent-1.jsonl'), '{}\n'); keep(sub, /its session wrote lately/);
+    // a merged branch checked out again in a new worktree: a session begun after its last commit, the worktree gone
+    F.said(27, F.worktree('ch-27-t'), { began: new Date(Date.now() + 5000).toISOString() }); keep(F.scratch(27), /began after its branch's last commit/);
     // stacksbot's
     F.said(23, F.worktree('ch-23-t'), { also: ['/nowhere/stacksbot/x'] }); keep(F.scratch(23), /the operator's or stacksbot's/);
     // written to this hour deep inside: no finding at all; a checkout inside: reported as one
@@ -95,6 +102,8 @@ test('only the folder of a session that is over for good is set aside, and --res
     for (const [p, re] of kept) { assert.deepEqual(F.lines(r, p), [['scratch-session', false]], `${p} ${re}`); assert.match(F.why(r, p), re); }
     for (const p of odd) assert.deepEqual(F.lines(r, p), [['scratch-session', false]], p);
     assert.match(F.why(r, kept[0][0]), /5: its session can be resumed: a folder it worked in is there/);
+    // the text line, cut at 300 characters, keeps the advice
+    assert.match(F.run(['machine', 'prune', '--only', 'scratch-session'], {}, base).out, /^REPORT scratch-session .*: \d+ untouched 3\+ days, nothing in use, no checkout inside; remove one by hand once its session won't be resumed\. Kept: /m);
     assert.deepEqual(F.lines(r, fresh), []);
     assert.deepEqual(F.lines(r, git), [['scratch-checkout', false]]);
     assert.deepEqual(F.lines(r, link), []);
@@ -129,9 +138,11 @@ test('an old, quiet folder of a session still running is kept: each sign of it a
   const { base, home } = F;
   try {
     const free = F.dead(1);
-    const inIt = F.dead(2), openIn = F.dead(3), words = F.dead(4), env = F.dead(5), resumed = F.dead(6), pidFile = F.dead(7), inFolder = F.dead(8), newest = F.dead(9), leftIn = F.dead(10);
+    const inIt = F.dead(2), openIn = F.dead(3), words = F.dead(4), env = F.dead(5), resumed = F.dead(6), pidFile = F.dead(7), inFolder = F.dead(8), newest = F.dead(9), leftIn = F.dead(10), relative = F.dead(11);
     F.start(path.join(inIt, 'scratchpad', DEEP), process.execPath, IDLE);
-    F.start(base, process.execPath, ['-e', `require('fs').openSync(${JSON.stringify(path.join(openIn, 'scratchpad', DEEP, 'f.txt'))}); setInterval(() => {}, 1000)`]);
+    // the file's path is read from a file of its own: nothing in its command or environment names the folder
+    const pathFile = path.join(base, 'open-path'); write(pathFile, path.join(openIn, 'scratchpad', DEEP, 'f.txt'));
+    F.start(base, process.execPath, ['-e', `const fs = require('fs'); fs.openSync(fs.readFileSync(${JSON.stringify(pathFile)}, 'utf8')); setInterval(() => {}, 1000)`]);
     // named inside a longer word, as a shell's -c has it, and only in the environment
     F.start(base, process.execPath, [...IDLE, '--', `cd ${words}/scratchpad && make`]);
     F.start(base, process.execPath, IDLE, { env: { ...process.env, SOME_DIR: `${env}/scratchpad` } });
@@ -140,18 +151,19 @@ test('an old, quiet folder of a session still running is kept: each sign of it a
     F.start(path.join(base, 'w6'), 'bash', ['-c', `exec -a claude ${F.claude} ${IDLE_SH} -- --resume ${sid(6)}`]);
     const pid = F.start(path.join(base, 'w7'), F.claude, IDLE);
     write(path.join(home, '.claude', 'sessions', `${pid}.json`), JSON.stringify({ pid, sessionId: sid(7) }));
+    F.start(F.S, process.execPath, [...IDLE, '--', `${path.basename(relative)}/scratchpad/out.txt`]);
     F.start(F.wtOf('ch-8-t'), F.claude, IDLE); fs.rmdirSync(F.wtOf('ch-8-t'));
     // something its session started, still in the worktree that is gone
     F.start(F.wtOf('ch-10-t'), process.execPath, IDLE); fs.rmdirSync(F.wtOf('ch-10-t'));
     const f = path.join(newest, 'scratchpad', DEEP, 'f.txt'); fs.utimesSync(f, new Date(), new Date());
     pause(800);
-    const kept = { inIt, openIn, words, env, resumed, pidFile, inFolder, newest, leftIn };
+    const kept = { inIt, openIn, words, env, resumed, pidFile, inFolder, newest, leftIn, relative };
     const r = F.prune(['--apply', '--only', 'scratch-stale']);
     assert.deepEqual(of(r, 'scratch-stale').map((x) => [x.where, x.safe]), [[free, true]]);
     assert.equal(fs.existsSync(free), false);
     for (const [n, p] of Object.entries(kept)) assert.ok(fs.existsSync(path.join(p, 'scratchpad', DEEP, 'f.txt')), `${n} kept`);
     const s = F.prune(['--only', 'scratch-session']);
-    for (const p of [words, env]) assert.match(F.why(s, p), /a running process names it/);
+    for (const p of [words, env, relative]) assert.match(F.why(s, p), /a running process names it/);
     for (const p of [resumed, pidFile]) assert.match(F.why(s, p), /2: its session is running/);
     for (const p of [inFolder, leftIn]) assert.match(F.why(s, p), /2: its session can be resumed: a folder it worked in is there, or in use/);
   } finally { F.done(); }

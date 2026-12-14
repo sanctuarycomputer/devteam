@@ -40003,9 +40003,9 @@ const PRUNE_RULES = [
     rule: 'a transcript under ~/.claude/projects written within the last 10 minutes whose folder no live claude process works in, and that no root or worktree on the machine owns: something is spending with no supervisor, worker or planner record',
     match: (x) => pruneTranscriptFindings(x) },
   { id: 'scratch-stale', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore puts it back), then remove it',
-    rule: 'a whole session folder, <tmp>/claude-<uid>/<folder key>/<session id>, of a folder no live agent or process works in, whose session no live agent runs and whose transcript and files are all untouched for 3 days (1 day for a .worktrees/ entry that is gone); nothing inside a live session\'s folder, ever. Or a whole <tmp>/claude-<uid>/s/<12 digits> folder untouched for 3 days that no process is in or names (its command or environment), when a transcript here gives that number (it is made from the session id), and every such session is over for good: not running, silent for 3 days, every folder it worked in gone, and its ticket\'s or plan\'s branch merged. One that could still be resumed is only reported (scratch-session)',
+    rule: 'a whole session folder, <tmp>/claude-<uid>/<folder key>/<session id>, of a folder no live agent or process works in, whose session no live agent runs and whose transcript and files are all untouched for 3 days (1 day for a .worktrees/ entry that is gone); nothing inside a live session\'s folder, ever. Or a whole <tmp>/claude-<uid>/s/<12 digits> folder untouched for 3 days that no process is in or names (its command or environment), when a transcript here gives that number (it is made from the session id), and every such session is over for good: not running, silent for 3 days, every folder it worked in gone, and its ticket\'s or plan\'s branch merged, its last commit made after the session began. One that could still be resumed is only reported (scratch-session)',
     match: (x) => pruneGrouped(pruneRule('scratch-stale'), pruneScratchFindings(x), (f) => (f.short ? 'short' : f.why.startsWith('a session of a worktree') ? 'gone' : 'stale'), ({ short, ...f }) => f,
-      (k, es) => (k === 'short' ? { what: `${es.length} session scratch folders of merged work`, where: path.join(x.scratchRoot, 's'), quiet_s: es[0].quiet_s, why: `${PRUNE_SHORT_OVER}; no process is in them or names them` } : { what: `${es.length} session scratch folders ${k === 'gone' ? 'of worktrees that are gone' : `untouched ${PRUNE_SCRATCH_DAYS} days or more`}`, where: x.scratchRoot, quiet_s: es[0].quiet_s, why: k === 'gone' ? 'sessions of worktrees that are gone; no agent or process is in them' : 'no live agent works in them and no process is in them' })),
+      (k, es) => (k === 'short' ? { what: `${plural(es.length, 'session scratch folder')} of merged work`, where: path.join(x.scratchRoot, 's'), quiet_s: es[0].quiet_s, why: `${PRUNE_SHORT_OVER}; no process is in them or names them` } : { what: `${es.length} session scratch folders ${k === 'gone' ? 'of worktrees that are gone' : `untouched ${PRUNE_SCRATCH_DAYS} days or more`}`, where: x.scratchRoot, quiet_s: es[0].quiet_s, why: k === 'gone' ? 'sessions of worktrees that are gone; no agent or process is in them' : 'no live agent works in them and no process is in them' })),
     recheck: (f, x) => pruneRecheckPaths(pruneScratchFindings(x)) },
   { id: 'checkout-pushed', group: 'e', safe: false,
     rule: 'a git clone in Claude Code\'s scratch (not a live session\'s) or in a repo\'s run/scratchkit-* folder, untouched for 3 days, nobody in it, that git calls clean, with no stash and every commit on a remote-tracking branch. Report only: git\'s answer leaves out ignored files (.env), edits hidden by assume-unchanged, a deinited submodule\'s commits, a stale tracking branch and a repository that borrows this one\'s objects',
@@ -40943,7 +40943,7 @@ function pruneScratchDeepFindings(x) {
   x.memo.deep = [
     ...pruneGrouped(pruneRule('scratch-session'), safe, (c) => `${c.parent}\t${c.kind}`,
       (c) => ({ what: `scratch ${path.relative(root, c.where)}`, where: c.where, parent: c.parent, bytes: c.bytes, age_s: c.age_s, why: `${c.kind === 's/' ? (PRUNE_SHORT.test(c.name) ? `a session's scratch, kept because ${pruneShortHeld(x, c.name) ?? 'it was in use a moment ago'}` : 'left in s/ under a name no session has') : c.kind === 'loose' ? 'left directly in the scratch folder, outside any session' : c.kind === 'stale' ? 'a stale subfolder of scratch still in use' : 'a session no live agent runs'}; untouched ${pruneAge(c.age_s)}, nothing in use in it, no checkout inside` }),
-      (k, es) => ({ what: `${es.length} ${words(es[0].kind)}`, where: es[0].parent, parent: es[0].parent, why: `${es.length} ${words(es[0].kind)} untouched ${PRUNE_SCRATCH_DAYS} days or more, nothing in use in them, no checkout inside${es[0].kind === 's/' ? `: ${pruneShortWhy(x, es)}. Remove one by hand once its session won't be resumed` : ''}` })),
+      (k, es) => ({ what: `${es.length} ${words(es[0].kind)}`, where: es[0].parent, parent: es[0].parent, why: es[0].kind === 's/' ? `${es.length} untouched ${PRUNE_SCRATCH_DAYS}+ days, nothing in use, no checkout inside; remove one by hand once its session won't be resumed. Kept: ${pruneShortWhy(x, es)}` : `${es.length} ${words(es[0].kind)} untouched ${PRUNE_SCRATCH_DAYS} days or more, nothing in use in them, no checkout inside` })),
     ...pruneGrouped(pruneRule('scratch-checkout'), checkouts, () => root,
       (c) => ({ what: `scratch ${path.relative(root, c.where)}`, where: c.where, bytes: c.bytes, age_s: c.age_s, why: `untouched ${pruneAge(c.age_s)}, but a git checkout or worktree is inside: git worktree remove it from its repo once its work is pushed` }),
       (k, es) => ({ what: `${es.length} scratch folders`, where: root, why: `each untouched ${PRUNE_SCRATCH_DAYS} days or more with a git checkout or worktree inside: git worktree remove each once its work is pushed; ${pruneBiggest(es, root)}` })),
@@ -41533,12 +41533,13 @@ function pruneShortIndex(x) {
   } catch { x.memo.short = null; }
   return x.memo.short;
 }
-// the s/<n> folders any process of this user names, anywhere in its command or its environment (read only
-// for that name, never kept or printed)
+// the s/<n> folders any process of this user names, anywhere in its command or its environment, by an
+// absolute path or as <n>/scratchpad (read only for that name, never kept or printed); a test run reads only
+// the processes it names (x.procs, DEVTEAM_PRUNE_SCAN_PIDS)
 function pruneShortNamed(x) {
   if (x.memo?.shortNamed) return x.memo.shortNamed;
   const named = (x.memo ??= {}).shortNamed = new Set();
-  for (const pid of x.all?.keys() ?? []) for (const f of ['cmdline', 'environ']) for (const m of (pruneProcRead(`/proc/${pid}/${f}`) ?? '').matchAll(/\/s\/(\d{12})(?!\d)/g)) named.add(m[1]);
+  for (const pid of x.procs?.keys() ?? []) for (const f of ['cmdline', 'environ']) for (const m of (pruneProcRead(`/proc/${pid}/${f}`) ?? '').matchAll(/\/s\/(\d{12})(?!\d)|(?<![\d.])(\d{12})\/scratchpad/g)) named.add(m[1] ?? m[2]);
   return named;
 }
 // when a session last wrote: its transcript, or one of its subagents'
@@ -41556,8 +41557,14 @@ function pruneSessionDirs(s) {
     return start ? [start, ...dirs.filter((d) => d !== start)] : null;
   } catch { return null; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
 }
+// when a session began: the first time its transcript gives, else NaN
+function pruneSessionBegan(s) {
+  let fd;
+  try { fd = fs.openSync(s.file, 'r'); const b = Buffer.alloc(PRUNE_SHORT_READ); const t = b.subarray(0, fs.readSync(fd, b, 0, b.length, 0)).toString('utf8'); return Date.parse(/"timestamp":"([^"]+)"/.exec(t)?.[1] ?? ''); } catch { return NaN; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
+}
 // Has the branch of .worktrees/<name> landed: its tip in origin's main, but not on main's own line, where a
-// branch with no commit of its own sits? (A squashed or fast-forwarded one reads as not landed.)
+// branch with no commit of its own sits? (A squashed or fast-forwarded one reads as not landed.) Its tip's
+// commit time in ms when it has, else 0.
 function pruneLanded(x, root, name) {
   const by = ((x.memo ??= {}).landed ??= new Map());
   if (!by.has(root)) {
@@ -41565,10 +41572,10 @@ function pruneLanded(x, root, name) {
     const git = (...a) => { const r = spawnSync('git', ['-C', root, ...a], { encoding: 'utf8', timeout: 60000, maxBuffer: 1 << 28, env: { ...env, GIT_OPTIONAL_LOCKS: '0' }, stdio: ['ignore', 'pipe', 'ignore'] }); return r.status === 0 ? r.stdout.split('\n').filter(Boolean) : null; };
     const main = ['refs/remotes/origin/HEAD', 'refs/remotes/origin/main'].find((r) => git('rev-parse', '--verify', '--quiet', `${r}^{commit}`));
     const line = main ? git('rev-list', '--first-parent', main) : null, own = new Set(line ?? []);
-    const merged = line ? git('for-each-ref', '--format=%(objectname) %(refname)', '--merged', main, 'refs/heads/ticket', 'refs/heads/plan') : null;
-    by.set(root, new Set((merged ?? []).map((l) => l.split(' ')).filter(([tip]) => !own.has(tip)).map(([, ref]) => ref)));
+    const merged = line ? git('for-each-ref', '--format=%(objectname) %(committerdate:unix) %(refname)', '--merged', main, 'refs/heads/ticket', 'refs/heads/plan') : null;
+    by.set(root, new Map((merged ?? []).map((l) => l.split(' ')).filter(([tip]) => !own.has(tip)).map(([, at, ref]) => [ref, Number(at) * 1000 || 0])));
   }
-  return by.get(root).has(name.startsWith('plan-') ? `refs/heads/plan/${name.slice(5)}` : `refs/heads/ticket/${name}`);
+  return by.get(root).get(name.startsWith('plan-') ? `refs/heads/plan/${name.slice(5)}` : `refs/heads/ticket/${name}`);
 }
 // Why s/<n> must stay, or null when every session it could be is over for good. A session whose folder is
 // there can be resumed in it at any age; one whose worktree is gone can too, while its branch isn't merged
@@ -41593,7 +41600,10 @@ function pruneShortHeldNow(x, n) {
     const at = x.placeOf(dirs[0]);
     if ([...dirs, ...(at?.dir ? [at.dir] : [])].some(pruneThere) || busyIn(x.busy, dirs)) return 'its session can be resumed: a folder it worked in is there, or in use';
     if (!at?.dir) return 'its session worked in no project\'s .worktrees/ here';
-    if (!pruneLanded(x, at.root, at.worktree)) return 'its session can be resumed: its worktree is gone, but its branch isn\'t known to be merged';
+    const tip = pruneLanded(x, at.root, at.worktree);
+    if (!tip) return 'its session can be resumed: its worktree is gone, but its branch isn\'t known to be merged';
+    // a session begun after its branch's last commit may be on a worktree made again for the merged branch
+    if (!(pruneSessionBegan(s) < tip)) return 'its session began after its branch\'s last commit, or doesn\'t say when';
   }
   return null;
 }
