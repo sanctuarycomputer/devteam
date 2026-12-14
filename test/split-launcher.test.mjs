@@ -700,6 +700,10 @@ test("L9a: node flags given to the launcher, its process id, its arguments and i
   });
 });
 
+// a live process that is this run's kit: its environment names this run's own output file, so a pid the system has
+// since given to another process is never taken for it (and never signalled)
+const ours = (pid, out) => { try { return fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').includes(`L_ONE_OUT=${out}`); } catch { return false; } };
+
 test('L9b: a signal sent to the launcher\'s pid ends the kit as it ends a node process, and an error the kit throws is shown as its own, exit 1', { skip, timeout: 120000 }, async () => {
   await eachWay(async ({ what, from, env, said }) => {
     for (const sig of ['SIGTERM', 'SIGHUP', 'SIGINT', 'SIGKILL']) {
@@ -709,10 +713,16 @@ test('L9b: a signal sent to the launcher\'s pid ends the kit as it ends a node p
       const k = setTimeout(() => p.kill('SIGKILL'), 25000);
       try {
         await until(said, `${what}: the kit up`, 20000);
+        assert.ok(ours(said().pid, env.L_ONE_OUT), `${what}: the running kit is known by its own output file`);
         p.kill(sig);
         assert.deepEqual(await ended, [null, sig], `${what}: ${sig} ends it`);
-        assert.ok(!alive(said().pid), `${what}: ${sig}: the kit is gone`);
-      } finally { clearTimeout(k); p.kill('SIGKILL'); if (said()) try { process.kill(said().pid, 'SIGKILL'); } catch {} }
+        assert.ok(!ours(said().pid, env.L_ONE_OUT), `${what}: ${sig}: the kit is gone`);
+      } finally {
+        clearTimeout(k);
+        if (p.exitCode === null && p.signalCode === null) p.kill('SIGKILL');
+        const kid = said()?.pid;
+        if (kid && ours(kid, env.L_ONE_OUT)) try { process.kill(kid, 'SIGKILL'); } catch {}
+      }
     }
     const r = spawnSync(process.execPath, [launcher(from), 'x'], { cwd: from, env: { ...env, L_ONE: 'throw' }, encoding: 'utf8', timeout: 30000 });
     assert.equal(r.status, 1, `${what}: a throw exits 1`);
