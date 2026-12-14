@@ -140,14 +140,21 @@ const entry = ({ mainRoot = KIT_ROOT, node = process.execPath } = {}) => new Fun
 const sh = (o, input, env = {}) => spawnSync('/bin/sh', ['-c', entry(o)[0].hooks[0].command], { cwd, input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8', env: { ...process.env, ...env } });
 const bash = (command) => ({ tool_name: 'Bash', tool_input: { command } });
 // refused unchecked: exit 2, which blocks the call on every Claude Code, with what failed and what to do
-const NEXT = /devteam: the Bash guard failed, so this command was not run\. Run it again once\. If it fails again, stop using Bash and end the turn with this message\. .*docs\/devteam\/scripts\/devteam\.mjs in the main checkout is broken, .* If git status shows that file changed: git checkout HEAD -- docs\/devteam\/scripts\/devteam\.mjs\. If not, put back the version before its last change:\ncd .* && git restore --source=.* -- docs\/devteam\/scripts\/devteam\.mjs$/m;
+const NEXT = new RegExp(['devteam: the Bash guard failed, so this command was not run\\. Run it again once\\. If it fails again, stop using Bash and end the turn with this message\\.',
+  '.* docs/devteam/scripts/devteam\\.mjs in the main checkout is broken, or older than this guard,',
+  '.* Rolled back on purpose: restart the sessions\\. Not on its main branch: switch back to it\\. A merge in progress: git merge --abort\\.',
+  ' git status shows that file changed: git checkout HEAD -- docs/devteam/scripts/devteam\\.mjs\\.',
+  ' None of these: paste the last line of this message \\(not the copy of it above\\), .*shallow clone, git fetch --unshallow first\\):',
+  '\\ncd .* && git restore --source=.* -- docs/devteam/scripts/devteam\\.mjs$'].join(''), 'm');
 const refused = (r, why, what) => {
   assert.equal(r.status, 2, `${what}: blocked (exit ${r.status}, ${r.stdout}${r.stderr})`);
   assert.match(r.stderr, why, `${what}: says what failed`);
   assert.match(r.stderr, NEXT, `${what}: says what to do`);
 };
-// a module loaded before the guard, to break or starve it from outside: the guard has no switch for a test
+// a module loaded before the guard, to break or starve it from outside: the guard has no switch for a test. preload
+// is the environment that loads it, which the hook keeps from the guard; nodeWith is a node that loads it, for the hook
 const preload = (name, code) => { const f = path.join(cwd, `${name}.cjs`); fs.writeFileSync(f, code); return { NODE_OPTIONS: `--require ${f}` }; };
+const nodeWith = (name, code) => { preload(name, code); const f = path.join(cwd, `${name}-node`); fs.writeFileSync(f, `#!/bin/sh\nexec '${process.execPath}' --require '${path.join(cwd, `${name}.cjs`)}' "$@"\n`, { mode: 0o755 }); return f; };
 // a kit whose script can't even be parsed, as a bad change on main leaves it
 const brokenKit = (name, text = 'const x = ;\n') => { const root = path.join(cwd, name); fs.mkdirSync(path.join(root, 'docs/devteam/scripts'), { recursive: true }); fs.writeFileSync(path.join(root, 'docs/devteam/scripts/devteam.mjs'), text); return root; };
 
@@ -196,21 +203,35 @@ const cutOff = async (command) => {
   return { status, stdout: '', stderr };
 };
 test('a call still arriving when the wait ends is refused', async () => {
-  refused(await cutOff(entry()[0].hooks[0].command), /had not all arrived after 5 seconds/, 'cut off');
+  refused(await cutOff(entry({ node: nodeWith('short', SHORT) })[0].hooks[0].command), /had not all arrived after 5 seconds/, 'cut off');
 });
 
 test('a starved guard whose wait is over before its first read still reads the call that is there', () => {
   // the timer is due before the event loop has turned once: the process sleeps 200 ms after setting it
-  const env = preload('starved', `${SHORT}\nconst t = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => { const r = t(f, ms, ...a); if (ms === 5000) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); return r; };`);
-  const r = sh({}, bash('ls'), env);
+  const node = nodeWith('starved', `${SHORT}\nconst t = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => { const r = t(f, ms, ...a); if (ms === 5000) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); return r; };`);
+  const r = sh({ node }, bash('ls'));
   assert.deepEqual([r.status, r.stderr], [0, '']);
-  assert.match(sh({}, bash('rm $X'), env).stdout, /"permissionDecision":"deny"/);
+  assert.match(sh({ node }, bash('rm $X')).stdout, /"permissionDecision":"deny"/);
 });
 
 // findIndex is what the check looks for sh -c with
 const CRASH = "Array.prototype.findIndex = () => { throw new Error('a crash from the test'); };";
 test('a crash inside the check is refused, saying what it was', () => {
-  refused(sh({}, bash('sh -c ls'), preload('crash', CRASH)), /it crashed \(a crash from the test\)/, 'crash');
+  refused(sh({ node: nodeWith('crash', CRASH) }, bash('sh -c ls')), /it crashed \(a crash from the test\)/, 'crash');
+});
+
+test("a deny through the hook's own shell line: exit 0 and one JSON object on stdout, whatever the session's NODE_OPTIONS print or break", () => {
+  // anything before the JSON makes stdout plain text to Claude Code, which then lets the call go on
+  for (const [what, env] of [['plain', {}], ['a preload that prints', preload('chatty', "console.log('a line from a preload'); process.on('exit', () => console.log('and one at the end'));")], ['an option node refuses', { NODE_OPTIONS: '--no-such-option' }]]) {
+    const deny = sh({}, bash('rm -rf $X'), env);
+    assert.deepEqual([deny.status, deny.stderr, deny.stdout.split('\n').length], [0, '', 2], `${what}: ${deny.stdout}`);
+    const said = JSON.parse(deny.stdout);
+    assert.deepEqual(Object.keys(said), ['hookSpecificOutput'], what);
+    assert.deepEqual([said.hookSpecificOutput.hookEventName, said.hookSpecificOutput.permissionDecision], ['PreToolUse', 'deny'], what);
+    assert.match(said.hookSpecificOutput.permissionDecisionReason, /rm -rf \$X/, what);
+    const ls = sh({}, bash('ls'), env);
+    assert.deepEqual([ls.status, ls.stdout, ls.stderr], [0, '', ''], `${what}: a good command`);
+  }
 });
 
 test('a guard that cannot start is refused: a script that does not parse, none, no node', () => {
@@ -249,15 +270,17 @@ test('a session started by an older kit: a checked command is still exit 0, one 
   }
 });
 
+const gitIn = (dir) => (...a) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' }); assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`); return r.stdout; };
+const WORKS = "process.exit(process.argv[2] === 'bash-ok' ? Number(process.argv[3]) : 1);\n"; // a guard that has checked
 test('the way out: the command the refusal prints puts the last working script back, and the next command goes through', () => {
   // a main checkout where a merged branch broke the script in two commits, in a folder with an apostrophe in its name
   const root = path.join(cwd, "the fleet's main");
   const script = path.join(root, 'docs/devteam/scripts/devteam.mjs');
-  const git = (...a) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd: root, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); };
+  const git = gitIn(root);
   fs.mkdirSync(path.dirname(script), { recursive: true });
   git('init', '-q');
   const commit = (text, what) => { fs.writeFileSync(script, text); git('add', '-A'); git('commit', '-qm', what); };
-  commit("process.exit(process.argv[2] === 'bash-ok' ? Number(process.argv[3]) : 1);\n", 'works');
+  commit(WORKS, 'works');
   git('checkout', '-qb', 'ticket');
   commit('const x = ;\n', 'breaks it');
   commit('const x = ; // still\n', 'and again');
@@ -275,10 +298,74 @@ test('the way out: the command the refusal prints puts the last working script b
   assert.deepEqual([after.status, after.stdout, after.stderr], [0, '', ''], 'the same hook, the next command');
 });
 
+// supervisor.md's bullet "When the Bash guard fails", with the list under it
+const RULE = fs.readFileSync(path.join(KIT_ROOT, 'docs/devteam/process/supervisor.md'), 'utf8').match(/^- \*\*When the Bash guard fails\.\*\*[\s\S]*?\n(?=- )/m)?.[0] ?? '';
+const ruleSays = (re) => { const m = RULE.match(re); assert.ok(m, `the rule has ${re}`); return m[1]; };
+const FILE = 'docs/devteam/scripts/devteam.mjs';
+// a main checkout that tracks an origin, on a commit that broke the script
+const brokenMain = (name) => {
+  const origin = path.join(cwd, `${name}-origin.git`);
+  const root = path.join(cwd, name);
+  fs.mkdirSync(path.join(root, path.dirname(FILE)), { recursive: true });
+  const git = gitIn(root);
+  const commit = (text, what) => { fs.writeFileSync(path.join(root, FILE), text); git('add', '-A'); git('commit', '-qm', what); };
+  gitIn(cwd)('init', '-q', '--bare', origin);
+  git('init', '-q');
+  git('remote', 'add', 'origin', origin);
+  fs.writeFileSync(path.join(root, 'shared'), 'as it was');
+  commit(WORKS, 'works');
+  commit('const x = ;\n', 'breaks it');
+  git('push', '-q', '-u', 'origin', 'HEAD');
+  return { root, origin, git, commit, hook: () => sh({ mainRoot: root }, bash('ls')) };
+};
+
 test('supervisor.md gives the command the refusal prints, for a timed-out refusal that cannot print it', () => {
   const printed = sh({ mainRoot: brokenKit('for-the-rule') }, bash('ls')).stderr.trimEnd().split('\n').at(-1).replace(/^cd .*? && /, '');
-  const rule = fs.readFileSync(path.join(KIT_ROOT, 'docs/devteam/process/supervisor.md'), 'utf8').split('\n').find((l) => l.startsWith('- **When the Bash guard fails.**'));
-  assert.ok(rule?.includes(`\`${printed}\``), `the rule has: ${printed}`);
+  assert.ok(RULE.includes(`\`${printed}\``), `the rule has: ${printed}`);
+});
+
+test("supervisor.md's last step, once a fix is on main: it lands the fix, and a pull that fails never brings the broken script back", () => {
+  const land = ruleSays(/`([^`]*git pull)`/);
+  const cases = {
+    'a clean pull': () => {},
+    'the remote out of reach': ({ git }) => git('remote', 'set-url', 'origin', path.join(cwd, 'no-such-remote.git')),
+    'a local change to a file the pull changes': ({ root }) => fs.writeFileSync(path.join(root, 'shared'), 'mine'),
+    'an untracked file in the way': ({ root }) => fs.writeFileSync(path.join(root, 'new'), 'mine'),
+    'a local commit': ({ root, git }) => { fs.writeFileSync(path.join(root, 'local'), 'x'); git('add', 'local'); git('commit', '-qm', 'local'); git('config', 'pull.ff', 'only'); },
+  };
+  for (const [what, upset] of Object.entries(cases)) {
+    const M = brokenMain(`land ${what}`);
+    const fix = M.hook().stderr.trimEnd().split('\n').at(-1);
+    assert.equal(spawnSync('/bin/sh', ['-c', fix], { cwd }).status, 0);
+    assert.equal(M.hook().status, 0, `${what}: the printed command mends it`);
+    const other = path.join(cwd, `other ${what}`);
+    gitIn(cwd)('clone', '-q', M.origin, other);
+    fs.writeFileSync(path.join(other, FILE), `${WORKS}// fixed\n`);
+    fs.writeFileSync(path.join(other, 'new'), 'theirs');
+    fs.writeFileSync(path.join(other, 'shared'), 'theirs');
+    for (const a of [['add', '-A'], ['commit', '-qm', 'the fix'], ['push', '-q']]) gitIn(other)(...a);
+    upset(M);
+    const ran = spawnSync('/bin/sh', ['-c', land], { cwd: M.root, encoding: 'utf8' });
+    assert.equal(M.hook().status, 0, `${what}: the guard still works after it (${ran.stderr})`);
+    if (what !== 'a clean pull') { assert.notEqual(ran.status, 0, `${what}: says it failed`); continue; }
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.match(fs.readFileSync(path.join(M.root, FILE), 'utf8'), /fixed/);
+    assert.equal(M.git('status', '--porcelain'), '', 'nothing left over');
+  }
+});
+
+test("a merge stopped on a conflict in the script: refused, and the abort the refusal and supervisor.md name puts it right, the merge not half-recorded", () => {
+  const M = brokenMain('conflict');
+  M.commit(`${WORKS}// ours\n`, 'ours');
+  M.git('checkout', '-qb', 'theirs', 'HEAD~1');
+  M.commit(`${WORKS}// theirs\n`, 'theirs');
+  M.git('checkout', '-q', '-');
+  assert.notEqual(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'merge', '-q', 'theirs'], { cwd: M.root }).status, 0, 'it conflicts');
+  refused(M.hook(), /SyntaxError/, 'conflict markers');
+  const abort = ruleSays(/merge is in progress.*?: `([^`]*)`/);
+  assert.equal(spawnSync('/bin/sh', ['-c', abort], { cwd: M.root }).status, 0, abort);
+  assert.equal(M.hook().status, 0, 'the next command goes through');
+  assert.equal(M.git('status', '--porcelain'), '');
 });
 
 test("the node that runs the kit checks, whatever the session's folder pins; the PATH's where that one is gone", () => {

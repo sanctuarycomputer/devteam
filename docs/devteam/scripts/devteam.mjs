@@ -40,9 +40,9 @@ if (Number(process.versions.node.split('.')[0]) < 18) {
 // Claude Code stops on its permission prompt ("Dangerous rm operation") in a window nobody
 // watches; a subagent's prompt stops its whole session behind it. The session reads the reason and
 // writes the script file instead. It runs here, before anything else: it needs no repo, settings or
-// log, and the hook runs on every command. It never lets through a command it couldn't check: a call
-// it can't read and a crash of its own end in exit 2, which blocks the call, with the reason on stderr.
-// A command it read and can't make out (an open quote) is judged as it stands, as before.
+// log, and the hook runs on every command. A call it can't read and a crash of its own end in exit 2, which
+// blocks the call, with the reason on stderr. A command it read is judged by what it can make out, as before:
+// an open quote as it stands, and nothing nested more than three deep ($(…), sh -c, eval) is looked into.
 //
 // It reads the line as a shell would, enough to find command words: quotes, comments, heredoc
 // bodies and redirections are not commands, so `rm` in a grep pattern, a commit message or a PR
@@ -66494,12 +66494,14 @@ function responderDirty(wt, seeded) {
 // (supervisor.md, "When the Bash guard fails"): the file before the last merge that changed it.
 // git restore, as a paste cut before its path fails, where git checkout would move the main checkout to an old commit.
 // The node is the one running the kit now, as the session's folder may pin another, too old or not
-// installed; the PATH's only where that one is gone. Claude Code prints the command before the reason: keep it short.
+// installed; the PATH's only where that one is gone. NODE_OPTIONS is emptied: a preload there that prints a line
+// would put it before the deny, which Claude Code then reads as plain text, and lets the call go on.
+// Claude Code prints the command before the reason: keep it short.
 const bashOkHook = () => {
   const file = 'docs/devteam/scripts/devteam.mjs';
   const fix = `cd ${shq(mainRoot)} && git restore --source="$(git log --first-parent -2 --format=%h -- ${file} | tail -1)" -- ${file}`;
-  const next = `devteam: the Bash guard failed, so this command was not run. Run it again once. If it fails again, stop using Bash and end the turn with this message. If only this session gets it, restart the session. If all do, ${file} in the main checkout is broken, and the next command goes through once the owner mends it in a terminal there. If git status shows that file changed: git checkout HEAD -- ${file}. If not, put back the version before its last change:\n${fix}`;
-  const command = `n=${shq(process.execPath)}; [ -x "$n" ] || n=node; "$n" ${shq(path.join(mainRoot, file))} bash-ok 42; [ $? -eq 42 ] && exit 0; printf '%s\\n' ${shq(next)} >&2; exit 2`;
+  const next = `devteam: the Bash guard failed, so this command was not run. Run it again once. If it fails again, stop using Bash and end the turn with this message. If only this session gets it, restart the session. If all do, ${file} in the main checkout is broken, or older than this guard, and the next command goes through once the owner mends it, in a terminal there, by the first of these that fits. Rolled back on purpose: restart the sessions. Not on its main branch: switch back to it. A merge in progress: git merge --abort. git status shows that file changed: git checkout HEAD -- ${file}. None of these: paste the last line of this message (not the copy of it above), which puts back the version before its last change (in a shallow clone, git fetch --unshallow first):\n${fix}`;
+  const command = `n=${shq(process.execPath)}; [ -x "$n" ] || n=node; NODE_OPTIONS= "$n" ${shq(path.join(mainRoot, file))} bash-ok 42; [ $? -eq 42 ] && exit 0; printf '%s\\n' ${shq(next)} >&2; exit 2`;
   return [{ matcher: 'Bash', hooks: [{ type: 'command', command, timeout: 30, onFailure: 'block' }] }];
 };
 // A Claude Code policy file for one session, passed with --settings: the owner's worker deny rules,
