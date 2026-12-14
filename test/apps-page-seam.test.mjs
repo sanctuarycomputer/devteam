@@ -359,12 +359,15 @@ tabCase('the same head does nothing', async () => {
   assert.deepEqual(t.go('loop', 'lt', 'act', 'observe'), []);
   assert.equal(t.dataState.HERE, 'before');
 });
-tabCase('over a link, the page under it is changed in place', async () => {
-  const t = await tabGo('#act/a-1', { page: '#loop?lt=orient', depth: 2 });
-  const stamp = { page: '#loop?lt=act', depth: 2 };
-  assert.deepEqual(t.go('loop', 'lt', 'act', 'observe'), [['replace', stamp, 'http://page/#act/a-1'], ['show', '#loop?lt=act']]);
-  assert.equal(t.dataState.HERE, t.history.state);
-});
+// a link head (talk/, a kind no peek has) and a legacy head (a peek's own link, #act/<id>): parseHead tells them apart
+for (const [kind, head] of [['a link head', '#talk/th-1'], ['a legacy head', '#act/a-1']]) {
+  tabCase(`over ${kind}, the page under it is changed in place`, async () => {
+    const t = await tabGo(head, { page: '#loop?lt=orient', depth: 2 });
+    const stamp = { page: '#loop?lt=act', depth: 2 };
+    assert.deepEqual(t.go('loop', 'lt', 'act', 'observe'), [['replace', stamp, `http://page/${head}`], ['show', '#loop?lt=act']]);
+    assert.equal(t.dataState.HERE, t.history.state);
+  });
+}
 tabCase('over a p head, the entry is replaced and keeps its p, last', async () => {
   const t = await tabGo('#loop?lt=orient&p=act%2Fa-1', { page: '#loop?lt=orient', depth: 1 });
   const [first, shown, ...more] = t.go('loop', 'lt', 'act', 'observe');
