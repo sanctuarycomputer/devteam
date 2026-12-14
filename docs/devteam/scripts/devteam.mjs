@@ -9303,20 +9303,25 @@ function parseReview(file, text) {
   let ruleIdx = -1;
   let findIdx = -1;
   let width = 0;
+  // a table's first row is its header; a findings table's names Severity after the id column, and only
+  // there is a plain number an id (an evidence table numbers its rows)
+  let inTable = false;
+  let findingsTable = false;
   // the category word a Finding opens with (quality.md §3), markup stripped; any other word is none
   const CATEGORIES = ['weak-check', 'code-fact', 'undecided', 'defect', 'contradicts', 'coverage', 'harness', 'untraced', 'tldr', 'touches', 'other'];
   const category = (cell) => { const w = String(cell ?? '').replace(/[`*]/g, '').match(/^\s*([A-Za-z-]+)\s*:/)?.[1]?.toLowerCase(); return CATEGORIES.includes(w) ? w : 'none'; };
   for (const row of text.split('\n')) {
-    if (!row.trim().startsWith('|')) continue;
+    if (!row.trim().startsWith('|')) { inTable = false; continue; }
     const cells = tableCells(row);
     const lower = cells.map((c) => c.toLowerCase());
+    if (!inTable) { inTable = true; findingsTable = lower.indexOf('severity') > 0; }
     if (lower.includes('disposition')) { dispIdx = lower.indexOf('disposition'); sevIdx = Math.max(lower.indexOf('severity'), 1); ruleIdx = lower.indexOf('rule'); findIdx = lower.indexOf('finding'); width = cells.length; continue; }
     // A row wider than its header (a stray empty cell before the disposition) still has its
     // disposition: the first non-empty cell from the Disposition column on.
     const disposition = dispIdx < 0 ? '' : cells.length > width ? (cells.slice(dispIdx).find((c) => c) ?? '') : (cells[dispIdx] ?? '');
-    if (FINDING_ID.test(cells[0] ?? '')) findings.push({ id: cells[0], severity: cells[sevIdx] ?? '', disposition, category: findIdx < 0 ? 'none' : category(cells[findIdx]), ...(ruleIdx > 0 && cells[ruleIdx] ? { rule: cells[ruleIdx] } : {}), ...(width && cells.length !== width ? { cells: cells.length, width } : {}) });
+    if (FINDING_ID.test(cells[0] ?? '') && (findingsTable || !/^\d+$/.test(cells[0]))) findings.push({ id: cells[0], severity: cells[sevIdx] ?? '', disposition, category: findIdx < 0 ? 'none' : category(cells[findIdx]), ...(ruleIdx > 0 && cells[ruleIdx] ? { rule: cells[ruleIdx] } : {}), ...(width && cells.length !== width ? { cells: cells.length, width } : {}) });
   }
-  return {
+  const record = {
     file, stage: m ? m[1] : file.replace(/\.md$/, ''), pass: m ? Number(m[2]) : 0, variant: m ? m[3] : '',
     verdict: verdict ? verdict[1] : null, sha: verdict ? verdict[2] : null, shaValid: verdict ? /^[0-9a-f]{40}$/.test(verdict[2]) : false,
     reviewer: reviewerRaw && !reviewerRaw.startsWith('<') ? reviewerRaw : null, findings, doors, doorPicks,
@@ -9327,6 +9332,10 @@ function parseReview(file, text) {
     // a fast task that had to be redone on strong (worker.md §3): "- Model miss: fast"
     model_miss: /^-[ \t]*Model miss:[ \t]*fast\b/im.test(text),
   };
+  // what the kit can't read in it (recordGaps), worked out when asked; not enumerable, so no copy or
+  // JSON of a record carries it
+  Object.defineProperty(record, 'gaps', { get: () => recordGaps(text, record.verdict) });
+  return record;
 }
 const reviewRecordsIn = (src, relDir) => srcList(src, relDir).filter((f) => f.endsWith('.md')).map((f) => parseReview(f, srcRead(src, `${relDir}/${f}`) ?? ''));
 // A ticket's review records, from its own repo: a sibling's WORKTREE reads that repo's main.
@@ -9358,9 +9367,73 @@ function latestPerTrack(records, stage) {
   return [...latest.values()];
 }
 // A finding's id: a short capital prefix and a number (F1, R2, CR3, S1b): reviewers prefix by kind.
-const FINDING_ID = /^[A-Z]{1,4}\d+(?:-\d+)?[a-z]?$/;
+// Or a plain number (1, 2), which is an id only in a findings table (parseReview, recordGaps).
+const FINDING_ID = /^(?:[A-Z]{1,4}\d+(?:-\d+)?[a-z]?|\d+)$/;
 const blocking = (sev) => /^(critical|important)$/i.test(sev);
 const disposed = (d) => /^(fixed|wrong|wont-fix\b|won't-fix\b)/i.test(d ?? '');
+// What the kit can't read in a review record, each naming its line, row and word ([] when it reads
+// it all): a finding it can't read might be a Critical, so check-ticket refuses a final with any.
+// A findings table is the rows under a header that names Severity after the id column, to the
+// table's end (header words read as written, as parseReview and dispose read them; a Severity or
+// Disposition header cell with markup is a gap); a header with a Disposition column and no such
+// Severity is a gap; other tables hold evidence, read only for a finding id there with a
+// blocking word in a cell. A findings row's severity, markup stripped, is Critical, Important, blocking, Minor or
+// Suggestion, any case; its id (the first cell as written) FINDING_ID. A row with no id, or a row of
+// an APPROVE record, whose severity is empty, a dash or "none" says there is no finding. A record is
+// unread when it has no verdict line, says CHANGES with no finding read, has a findings row with
+// another severity or an id that can't be read, or has a Critical, Important or blocking row in a
+// table with no Disposition column or in no findings table at all. Prose is never read.
+function recordGaps(text, verdict) {
+  const KNOWN = ['critical', 'important', 'blocking', 'minor', 'suggestion'];
+  const BLOCKS = ['critical', 'important', 'blocking'];
+  const NONE = ['', '-', '\u2013', '\u2014', 'none'];
+  // the word to write for another scale's severity
+  const INSTEAD = { major: 'Critical or Important', high: 'Critical or Important', blocker: 'Critical', medium: 'Minor or Suggestion', low: 'Minor or Suggestion', nit: 'Minor or Suggestion', nitpick: 'Minor or Suggestion' };
+  const word = (c) => String(c ?? '').replace(/[*_`]/g, '').trim().toLowerCase();
+  const gaps = [];
+  let read = 0;
+  // the table the line is in: null outside one, else its Severity and Disposition columns (-1: none)
+  let table = null;
+  String(text).split('\n').forEach((line, i) => {
+    const n = i + 1;
+    if (!line.trim().startsWith('|')) { table = null; return; }
+    const cells = tableCells(line);
+    if (!table) {
+      // header words as parseReview and dispose read them: lower-cased, as written; one of the two with
+      // markup is a word they miss, so a gap
+      const head = cells.map((c) => c.toLowerCase());
+      const marked = cells.findIndex((c, k) => ['severity', 'disposition'].includes(word(c)) && head[k] !== word(c));
+      if (marked >= 0) { table = { sev: -1, disp: -1 }; gaps.push(`line ${n}: the header cell ${JSON.stringify(cells[marked])} has markup, which the kit doesn't read in a header: write Severity and Disposition plain`); return; }
+      table = { sev: head.indexOf('severity') > 0 ? head.indexOf('severity') : -1, disp: head.indexOf('disposition') };
+      if (table.sev > 0) return;
+      // a Disposition column says findings, but with no Severity column after the id their words can't be read
+      if (table.disp >= 0) { gaps.push(`line ${n}: a table with a Disposition column has no Severity column after its id column`); return; }
+    }
+    if (/^\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-*:?[ \t]*)*\|?[ \t]*$/.test(line.trim())) return;
+    const id = cells[0] ?? '';
+    const isId = FINDING_ID.test(id);
+    if (table.sev < 0) {
+      const w = cells.slice(1).map(word).find((c) => BLOCKS.includes(c));
+      if (isId && !/^\d+$/.test(id) && w) gaps.push(`line ${n}: ${id} is ${w} outside a findings table (a header with Severity and Disposition columns)`);
+      return;
+    }
+    const sev = word(cells[table.sev]);
+    if (NONE.includes(sev)) {
+      if (isId && verdict !== 'APPROVE') gaps.push(`line ${n}: ${id} has no severity`);
+      return;
+    }
+    if (!KNOWN.includes(sev)) {
+      gaps.push(`line ${n}: ${isId ? id : JSON.stringify(id)} has the severity ${JSON.stringify(cells[table.sev])}, none of Critical, Important, blocking, Minor or Suggestion${INSTEAD[sev] ? `: write ${INSTEAD[sev]}` : ''}`);
+      return;
+    }
+    if (!isId) { gaps.push(`line ${n}: a ${sev} row's id ${JSON.stringify(id)} is no finding id (a capital prefix and a number, F1 or F4-1, or a number)`); return; }
+    read++;
+    if (BLOCKS.includes(sev) && table.disp < 0) gaps.push(`line ${n}: ${id} is ${cells[table.sev]} in a table with no Disposition column`);
+  });
+  if (!verdict) gaps.push('no verdict line (Verdict: APPROVE|CHANGES <full sha>)');
+  else if (verdict === 'CHANGES' && !read) gaps.push('it says CHANGES and has no finding the kit can read');
+  return gaps;
+}
 
 // The rule a finding cites, as one key: a Law, value or refusal id (L-LOGIC-3, V2, R1) alone; else
 // the first document and section it names (spec §3, quality.md §6), by the document's file name, with
