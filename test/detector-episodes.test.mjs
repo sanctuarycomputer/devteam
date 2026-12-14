@@ -440,7 +440,7 @@ test('D9 a gate that refuses for a while loses no line: the update and the close
   const F = fleetFixture('detector-gate');
   try {
     const hot = { ...HIGH, severity: 4 };
-    const s = detectorFixture(F, { till: { watch: { hot } }, late: { watch: { hot } }, err: { watch: { hot } }, away: { watch: { hot } }, many: { watch: { hot: { ...hot, clear_hours: 0 } } } });
+    const s = detectorFixture(F, { till: { watch: { hot } }, late: { watch: { hot } }, err: { watch: { hot } }, away: { watch: { hot } }, gone: { watch: { hot } }, many: { watch: { hot: { ...hot, clear_hours: 0 } } } });
     const gh = s.ghSays;
     const t0 = midnight(8) + 10 * H, d1 = t0 + DAY;
     s.poll('till', t0, { queue: 20 }, gh('PRIVATE'));
@@ -491,5 +491,15 @@ test('D9 a gate that refuses for a while loses no line: the update and the close
     fs.writeFileSync(s.statePath('away'), due);
     s.poll('away', e0 + DAY + H, { queue: 20 }, gh('PRIVATE'));
     assert.deepEqual(s.states('away', 'hot'), ['open', 'update'], 'D9j: a close held from before a firing the state missed is not written');
+    // the rule leaves settings while the gate refuses: written to the file, since settings() pushes
+    s.poll('gone', e0, { queue: 20 }, gh('PRIVATE'));
+    const sf = path.join(F.old, 'docs/devteam/project/settings.md'), text = fs.readFileSync(sf, 'utf8');
+    const at = text.indexOf('"gone":'), was = `"watch":{"hot":${JSON.stringify(hot)}}`, i = text.indexOf(was, at);
+    assert.ok(at > 0 && i > at, 'D9: the gone sensor\'s rule is in the settings file');
+    fs.writeFileSync(sf, text.slice(0, i) + '"watch":{}' + text.slice(i + was.length));
+    s.poll('gone', e0 + H, { queue: 20 }, gh(null));
+    assert.deepEqual([s.states('gone', 'hot'), !!s.state('gone').episodes.hot?.closing], [['open'], true], 'D9k: a rule removed while the gate refuses: its close is held, not written');
+    s.poll('gone', e0 + 3 * H, { queue: 20 }, gh('PRIVATE'));
+    assert.deepEqual(s.lines('gone', 'hot').map((o) => o.episode.reason ?? o.episode.state), ['open', 'rule removed'], 'D9k: written once the gate allows it');
   } finally { F.done(); }
 });
