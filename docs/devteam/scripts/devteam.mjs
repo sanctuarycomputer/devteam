@@ -8500,8 +8500,26 @@ function artificialPast(now = Date.now()) {
   }
   return rows.sort((a, b) => a.since.localeCompare(b.since) || a.id.localeCompare(b.id));
 }
-// waits [<id>] [--json]: every open ticket's waits (waitsOf, wait-class@1). Read-only.
+// waits [<id>] [--artificial] [--json]: every open ticket's waits (waitsOf, wait-class@1), or only the
+// tickets that wait artificially. waits --artificial --count [--days n] [--box]: the number of distinct
+// (ticket, kind) artificial waits past the grace, open now or observed in the last n days (the
+// artificial-wait observations observe-metrics writes once a day). Read-only.
 function cmdWaits() {
+  for (const k of ['artificial', 'count', 'box']) if (flags[k] !== undefined && flags[k] !== true) die(`--${k} takes no value: put a ticket id before the flags`);
+  if (flags.count && !flags.artificial) die('--count counts artificial waits: waits --artificial --count [--days <n>] [--box]');
+  for (const k of ['days', 'box']) if (flags[k] !== undefined && !flags.count) die(`--${k} goes with --count: waits --artificial --count [--days <n>] [--box]`);
+  if (flags.count) {
+    if (positional[0] || flags.json) die('--count prints one number for the whole fleet: no ticket id and no --json');
+    const days = flags.days === undefined ? 7 : flagNum('days');
+    if (!Number.isInteger(days) || days < 1 || days > 365) die('--days is a whole number of days, 1 to 365');
+    const now = Date.now();
+    const seen = new Set(artificialPast(now).flatMap((r) => r.kinds.map((k) => `${r.id} ${k}`)));
+    for (const o of logObjects('observation')) {
+      if (o.kind !== 'artificial-wait' || o.detector !== 'metrics' || o.created_by !== 'supervisor' || now - Date.parse(o.created_at) > days * DAY) continue;
+      for (const k of String(o.source_key ?? '').split(':').slice(3).join(':').split('+').filter(Boolean)) seen.add(`${o.subject} ${k}`);
+    }
+    return out(String(seen.size));
+  }
   const ts = tickets();
   const qs = logObjects('question').filter((q) => (q.status ?? 'open') === 'open' && !q.detail);
   const ctx = { ts, why: edgeWhy(ts), qs };
@@ -8512,8 +8530,9 @@ function cmdWaits() {
     if (!t) die(`no ticket ${id}`);
     list = [t];
   }
-  const rows = list.map((t) => ({ t, w: waitsOf(t, ctx) })).filter((r) => r.w).sort((a, b) => a.t.id.localeCompare(b.t.id)).map(({ t, w }) => ({ id: t.id, artificial: w.length > 0 && w.every((x) => x.class === 'artificial'), waits: w }));
+  const rows = list.map((t) => ({ t, w: waitsOf(t, ctx) })).filter((r) => r.w).sort((a, b) => a.t.id.localeCompare(b.t.id)).map(({ t, w }) => ({ id: t.id, artificial: w.length > 0 && w.every((x) => x.class === 'artificial'), waits: w })).filter((r) => !flags.artificial || r.artificial);
   if (flags.json) return json({ tickets: rows });
+  if (flags.artificial && !rows.length) return out(id ? `${id} doesn't wait artificially` : 'no open ticket waits artificially');
   if (id && !rows.length) { const t = ts.get(id); return out(`${id} is ${!isActive(t) ? 'superseded' : landedSha(id) ? 'merged' : 'building'}: it has no waits`); }
   if (!rows.length) return out('no open ticket waits');
   for (const r of rows) {
@@ -67195,7 +67214,7 @@ const HELP_GRAPH = `The graph (planning.md)
   validate [--strict] [--plan <feature>]  graph rules D1-D11, reviews, goals, log health (--plan: the feature a detached plan head plans)
   waves [--feature f] | ready [--plan-ahead] | status [--json] | roadmap [--json]   status also prints each running goal with its next move under it
   graph --shape [--json]   the open graph's shape: critical path, width, its edges by why they exist, the best cuts, collision files
-  waits [<id>] [--json]   every open ticket's waits, each real or artificial (wait-class@1), who clears it and since when; not the supervisor's wait, which blocks between ticks
+  waits [<id>] [--artificial] [--json] | waits --artificial --count [--days <n>] [--box]   every open ticket's waits, each real or artificial (wait-class@1), who clears it and since when (--artificial: only the tickets that wait on nothing real); --count: how many artificial waits (a ticket and a kind) past 6 h are open now or were observed in the last n days (default 7), --box across every project on this machine; not the supervisor's wait, which blocks between ticks
   moves [--json] [--holder owner|supervisor|planner|worker|nobody]   every running goal's, active ticket's, planner's and open chore's next move: what, who holds it, since when, owed or stalled marked (next-move@1)
   components check [--ref r] [--repo <link> [--path <checkout>]] [--count] [--json]   coverage: every tracked path at r (default main) owned by exactly one component line; exit 1 on any gap (--count: the Baseline's number); --repo checks another repo's tree under home's lines
   canvas new <slug> --title t --summary s [--for json]   supervisor: a canvas (canvas-doc@1) on its own branch chore-canvas-<slug>, in .worktrees/chore-canvas-<slug>: canvas.json, artifact.json, index.html, committed and pushed
