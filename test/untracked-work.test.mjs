@@ -100,22 +100,36 @@ before(() => {
   // a reply owed (the owner wrote after the supervisor): thread-waiting's, not an item
   ids.owed = thread('Owed note');
   T.hand('owner', { type: 'turn', thread: ids.owed, text: 'any news?' }, 2 * DAY - 1000 + 3);
-  // decisions, the supervisor's record of what answers a thread: one naming it (in its refs, or as a word
-  // in its what) after the owner's last turn tracks it; one the owner wrote after, or one naming another
-  // thread, does not
-  // (hand stamps ids for threads, turns, questions and observations only: a decision's is given, as the kit
-  // stamps it, from its time; so each is hours from the others, as ms apart could stamp two alike)
-  const decision = (what, refs, ago) => { const d = new Date(Date.now() - ago).toISOString(); return T.hand('supervisor', { type: 'decision', id: `d-${d.slice(0, 10).replace(/-/g, '')}-${d.slice(11, 23).replace(/[:.]/g, '')}-supervisor`, class: 'scope', what, refs, reversible: true }, ago); };
+  // decisions, the supervisor's record of what answers a thread: one whose refs name it, after the owner's
+  // last word in it, tracks it. hand stamps no id for a decision, so it is given, as the kit stamps it;
+  // each is at its own time, hours from the rest, since two ms apart could stamp one id
+  const decision = (refs, ago, what = 'the merged ch-01-live fixes it') => { const d = new Date(Date.now() - ago).toISOString(); return T.hand('supervisor', { type: 'decision', id: `d-${d.slice(0, 10).replace(/-/g, '')}-${d.slice(11, 23).replace(/[:.]/g, '')}-supervisor`, class: 'scope', what, refs, reversible: true }, ago); };
   ids.decided = thread('Decided note');
-  decision('the merged ch-01-live fixes it', [ids.decided, 'ch-01-live'], 1.5 * DAY);
-  ids.decidedWords = thread('Decided in words');
-  decision(`${ids.decidedWords} is answered by ch-01-live, already merged`, ['ch-01-live'], 1.4 * DAY);
-  ids.decidedBefore = thread('Decided, then the owner wrote');
-  decision('the merged ch-01-live fixes it', [ids.decidedBefore], 2.9 * DAY);
-  T.hand('owner', { type: 'turn', thread: ids.decidedBefore, text: 'it is still broken' }, 2.5 * DAY);
-  T.hand('supervisor', { type: 'turn', thread: ids.decidedBefore, text: 'Looking again.' }, 2 * DAY + 5);
+  decision([ids.decided, 'ch-01-live'], 1.9 * DAY);
+  ids.decidedPrefix = thread('Decided by thread:<id>');
+  decision([`thread:${ids.decidedPrefix}`], 1.85 * DAY);
+  ids.decidedReply = thread('Decided, then the supervisor wrote');
+  decision([ids.decidedReply], 1.8 * DAY);
+  T.hand('supervisor', { type: 'turn', thread: ids.decidedReply, text: 'It is fixed.' }, 1.2 * DAY);
+  // named in words alone, in the what and the rationale
+  ids.decidedWords = thread('Mentioned in a decision');
+  T.hand('supervisor', { type: 'decision', id: decision(['ch-01-live'], 1.75 * DAY, `start ch-01-live first; ${ids.decidedWords} can wait`), op: 'set', rationale: `${ids.decidedWords} is smaller` }, 1.74 * DAY);
   ids.decidedOther = thread('Another thread decided');
-  decision(`${ids.decidedOther}-old was the twin of this one`, [ids.decided], 1.3 * DAY);
+  decision([ids.decided, `${ids.decidedOther}-old`], 1.7 * DAY);
+  ids.decidedCorrected = thread('Decided, then corrected');
+  T.hand('owner', { type: 'decision', op: 'set', id: decision([ids.decidedCorrected], 1.65 * DAY), corrected: { reason: 'that was not the fix' } }, 1.5 * DAY);
+  // the owner's word after the decision: a turn (answered since), an answer, a reopen
+  ids.decidedBefore = thread('Decided, then the owner wrote');
+  decision([ids.decidedBefore], 2.9 * DAY);
+  T.hand('owner', { type: 'turn', thread: ids.decidedBefore, text: 'it is still broken' }, 2.5 * DAY);
+  ids.decidedAnswer = thread('Decided, then the owner answered');
+  const asked = T.hand('supervisor', { type: 'question', kind: 'clarification', thread: ids.decidedAnswer, question: 'Is it fixed for you?', recommendation: 'yes' }, 1.95 * DAY);
+  decision([ids.decidedAnswer], 1.6 * DAY);
+  T.hand('owner', { type: 'question', op: 'set', id: asked, answer: 'no' }, 1.3 * DAY);
+  ids.decidedReopen = thread('Decided, then reopened');
+  decision([ids.decidedReopen], 1.55 * DAY);
+  T.hand('owner', { type: 'thread', op: 'set', id: ids.decidedReopen, status: 'resolved', outcome: null }, 1.45 * DAY);
+  T.hand('owner', { type: 'thread', op: 'set', id: ids.decidedReopen, status: 'open' }, 1.4 * DAY);
   // an artifact note: its own lifecycle (hand-over, mark, check), never an item
   ids.note = T.hand('owner', { type: 'thread', title: 'Mock note', subject: { kind: 'artifact', slug: 'mock-x', at: 'v1' } }, 3 * DAY + 7);
   T.hand('supervisor', { type: 'turn', thread: ids.note, text: 'On it.' }, 2 * DAY + 7);
@@ -208,21 +222,23 @@ test('one fixture per kind is an item; its accounted-for twin is not', () => {
   assert.ok(subjects.includes('branch:chore-tool-v2.0') && item('branch:chore-tool-v2.0').chore === true, 'a dotted chore not merged, with no record, is an open chore item');
 });
 
-test('a decision naming a thread after the owner\'s last word in it tracks the thread: by its refs, or by the id as a word in its what', () => {
-  const subjects = items().map((x) => x.subject);
-  for (const s of [`thread:${ids.decided}`, `thread:${ids.decidedWords}`]) assert.ok(!subjects.includes(s), `${s} is tracked by its decision: ${JSON.stringify(subjects)}`);
-});
+const tracked = (id) => assert.equal(item(`thread:${id}`), null, `thread:${id} is tracked by its decision`);
+const isItem = (id) => assert.ok(item(`thread:${id}`), `thread:${id} is an item: ${JSON.stringify(items().map((x) => x.subject))}`);
 
-test('a decision older than the owner\'s last turn tracks nothing: the thread is an item, and its command names the decision', () => {
+test('a decision whose refs name a thread, after the owner\'s last word in it, tracks the thread', () => tracked(ids.decided));
+test('a decision names a thread by thread:<id> too', () => tracked(ids.decidedPrefix));
+test('a supervisor\'s reply after the decision doesn\'t undo it', () => tracked(ids.decidedReply));
+test('a decision that only mentions a thread in its words tracks nothing', () => isItem(ids.decidedWords));
+test('a decision whose refs name another thread (another id, or this id with more after it) tracks nothing', () => isItem(ids.decidedOther));
+test('a corrected decision tracks nothing', () => isItem(ids.decidedCorrected));
+test('an owner turn after the decision makes the thread an item again, and its command names the decision', () => {
+  isItem(ids.decidedBefore);
   const x = item(`thread:${ids.decidedBefore}`);
-  assert.ok(x, `thread:${ids.decidedBefore} is an item: ${JSON.stringify(items().map((y) => y.subject))}`);
-  assert.match(x.why, /no chore, question, ticket, feature or decision since the owner's last word names it/);
+  assert.match(x.why, /no chore, question, ticket or feature names it, nor the refs of a decision since the owner's last word/);
   assert.match(x.command, new RegExp(`decide --class <c> --refs ${ids.decidedBefore}`));
 });
-
-test('a decision that names another thread (another id, or this id with more after it) tracks nothing', () => {
-  assert.ok(item(`thread:${ids.decidedOther}`), `thread:${ids.decidedOther} is an item: ${JSON.stringify(items().map((y) => y.subject))}`);
-});
+test('the owner\'s answer to a question asked in the thread, after the decision, makes it an item again', () => isItem(ids.decidedAnswer));
+test('a reopen after the decision makes the thread an item again', () => isItem(ids.decidedReopen));
 
 test('nothing is deleted, closed or removed by the tick', () => {
   assert.deepEqual(snaps.after, snaps.before);
