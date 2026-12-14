@@ -740,7 +740,7 @@ test("L9c: an install the launcher runs is held by an open file, so packagePrune
     fs.writeFileSync(file, ONE);
     current(PROJ, folderOf('1.0.0'));
     const out = path.join(tmp, `one-${++ones}.json`);
-    const p = spawn(process.execPath, [launcher(WT), 'dashboard'], { cwd: PROJ, env: { PATH: process.env.PATH, HOME, DEVTEAM_HUB_PORT: String(hubPort), L_ONE_OUT: out, L_ONE: 'stay' }, stdio: 'ignore' });
+    const p = spawn(process.execPath, [launcher(WT), 'dashboard'], { cwd: PROJ, env: { PATH: process.env.PATH, HOME, DEVTEAM_MEMORY_RECORD: 'off', DEVTEAM_HUB_PORT: String(hubPort), L_ONE_OUT: out, L_ONE: 'stay' }, stdio: 'ignore' });
     try {
       await until(() => fs.existsSync(out), 'the install up', 20000);
       assert.deepEqual(prune(kitOf(PROJ), []), [], 'kept while it runs');
