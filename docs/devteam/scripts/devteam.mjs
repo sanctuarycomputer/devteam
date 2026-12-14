@@ -59454,17 +59454,22 @@ function sensorStateFromLog(name) {
 }
 // The open episode of a sensor's watch rule as the log has it (episode@1, kit-1335): the kit's own lines
 // (fromSensor, kind metric-anomaly) whose source_key starts watch:<sensor>:<rule>:. → { open (the open line
-// of the latest episode, when its latest line is no close), last (that episode's latest line), opened (how
-// many episodes opened on day, a UTC yyyy-mm-dd, by episode.opened_at) }. So a poll killed between a line
-// and its state's save, a lost state file or a new machine never opens an episode twice (finding F1-5).
+// of the latest episode with no close), last (that episode's latest line), opened (how many episodes opened
+// on day, a UTC yyyy-mm-dd, by episode.opened_at) }. An episode's lines are not told apart by their times:
+// the log has a file a month, so after a clock ahead past a month's end its later lines can be dated before
+// its open. A close ends it whatever its date, and its latest line is the one with the most days fired.
+// So a poll killed between a line and its state's save, a lost state file or a new machine never opens an
+// episode twice (finding F1-5).
 function episodeOpenInLog(sensor, rule, day) {
   const pre = `watch:${sensor}:${rule}:`;
   const lines = logObjects('observation').filter((o) => fromSensor(o) && o.kind === 'metric-anomaly' && typeof o.source_key === 'string' && o.source_key.startsWith(pre) && isObj(o.episode)).sort(byTime);
-  const last = lines.at(-1) ?? null;
-  const live = last && last.episode.state !== 'close' ? last : null;
-  const open = live ? lines.find((o) => o.source_key === live.source_key && o.episode.state === 'open') ?? null : null;
+  const ended = new Set(lines.filter((o) => o.episode.state === 'close').map((o) => o.source_key));
+  const key = lines.filter((o) => !ended.has(o.source_key)).at(-1)?.source_key;
+  const live = lines.filter((o) => o.source_key === key);
+  const open = live.find((o) => o.episode.state === 'open') ?? null;
+  const last = live.reduce((a, o) => (a && a.episode.count > o.episode.count ? a : o), null);
   const opened = lines.filter((o) => o.episode.state === 'open' && String(o.episode.opened_at).slice(0, 10) === day).length;
-  return { open, last: open ? live : null, opened };
+  return { open, last: open ? last : null, opened };
 }
 // The detector pass (watch-rule@1, episode@1, kit-1335): after each poll of a probe or stream sensor, its
 // watch rules judged over its samples, and each firing kept as an episode: metric-anomaly lines under one
@@ -59476,7 +59481,8 @@ function episodeOpenInLog(sensor, rule, day) {
 // - clear for clear_hours since the first clear evaluation, and at least 2 of them: a close (valence 1,
 //   severity 0). The day's third episode stays open until the next UTC day. A rule gone from settings,
 //   or on another metric now, closes with reason "rule removed"; one insufficient or throwing for 7 days
-//   with "no data".
+//   with "no data". A clear or no-data time dated after now (the clock was put right, or moved back)
+//   starts over, so it can't hold a close back.
 // - a rule whose evaluation throws: one watch-error line (severity 1) a UTC day, and the rest still run; on
 //   a revenue sensor it names the error's type, never its text.
 // Every line passes the Revenue gate (seriesAllowed), asked only when a line is due and, once it refused,
@@ -59566,7 +59572,7 @@ function detectorPass(m, st) {
   };
   const close = (rn, ep, { reason = null, why = reason, measure = null }) => {
     if (!ep.open_id) return drop(rn);
-    const hours = Math.round(((now - Date.parse(ep.opened_at)) / 3600000) * 10) / 10;
+    const hours = Math.max(0, Math.round(((now - Date.parse(ep.opened_at)) / 3600000) * 10) / 10);
     const detail = reason ? `${ep.title}: closed after ${hours} h, ${why}` : `${ep.title}: clear again after ${hours} h (${why})`;
     ep.closing = { detail: detail.slice(0, 600), severity: 0, valence: 1, refs: [ep.open_id], episode: { rule: `${m.name}/${rn}`, state: 'close', count: ep.count, opened_at: ep.opened_at, ...(reason ? { reason } : {}) }, ...(measure ? { measure } : {}) };
     save();
@@ -59603,7 +59609,7 @@ function detectorPass(m, st) {
     // an open episode whose rule can't be judged: closed after 7 days of it
     const unjudged = (why) => {
       if (!ep || ep.closing) return;
-      ep.insufficient_since ??= at;
+      if (!(Date.parse(ep.insufficient_since) <= now)) ep.insufficient_since = at;
       if (now - Date.parse(ep.insufficient_since) >= 7 * 86400000) close(rn, ep, { reason: 'no data', why });
     };
     let res;
@@ -59641,7 +59647,7 @@ function detectorPass(m, st) {
     if (res.state === 'clear') {
       st.watch[rn] = { state: 'clear', reason: res.reason, at };
       if (!ep || ep.closing) continue;
-      ep.clear_since ??= at;
+      if (!(Date.parse(ep.clear_since) <= now)) Object.assign(ep, { clear_since: at, clear_evals: 0 });
       ep.clear_evals = (ep.clear_evals ?? 0) + 1;
       const capDay = ep.nth >= cap && ep.opened_at.slice(0, 10) === today;
       if (now - Date.parse(ep.clear_since) >= full.clear_hours * 3600000 && ep.clear_evals >= 2 && !capDay) close(rn, ep, { why: res.reason, measure });
