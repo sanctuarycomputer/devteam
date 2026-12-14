@@ -84,7 +84,7 @@ test('R8: the responder gets the workers\' deny rules and no Stop hook; responde
     assert.deepEqual(p.permissions.deny, DEFAULT_DENY.map((c) => `Bash(${c})`), "the workers' default list");
     assert.equal(p.hooks.Stop, undefined, 'no Stop hook');
     const guard = p.hooks.PreToolUse[0].hooks[0];
-    assert.match(guard.command, /devteam\.mjs' bash-ok 42; /, 'the inline-rm guard, as every session the kit starts');
+    assert.match(guard.command, /devteam\.mjs' bash-ok 42; [\s\S]*; exit 2$/, 'the inline-rm guard, as every session the kit starts');
     assert.deepEqual([guard.timeout, guard.onFailure], [30, 'block'], 'and it blocks when it fails or times out');
     for (let i = 0; i < 50 && !/claude --settings/.test(fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : ''); i++) sleep(100);
     assert.match(fs.readFileSync(keys, 'utf8'), new RegExp(`claude --settings '${policy.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}' --model probe`), 'started with that policy');
@@ -99,7 +99,7 @@ test('R8: the responder gets the workers\' deny rules and no Stop hook; responde
     // guard (its command's own words are test/bash-ok.test.mjs's)
     const kitMjs = path.join(F.old, 'docs', 'devteam', 'scripts', 'devteam.mjs');
     const { command } = w.hooks.PreToolUse[0].hooks[0];
-    assert.ok(command.includes(` '${kitMjs}' bash-ok 42; `), command);
+    assert.ok(command.includes(` '${kitMjs}' bash-ok 42; `) && command.endsWith('; exit 2'), command);
     const want = `${JSON.stringify({ permissions: { deny: DEFAULT_DENY.map((c) => `Bash(${c})`) }, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command, timeout: 30, onFailure: 'block' }] }], Stop: [{ hooks: [{ type: 'command', command: `node '${kitMjs}' stop-ok` }] }] } }, null, 2)}\n`;
     assert.equal(fs.readFileSync(path.join(F.old, 'docs/devteam/run/agent/ch-01-a-claude.json'), 'utf8'), want, "the worker's policy file");
     assert.deepEqual(p.permissions.deny, w.permissions.deny, "a worker's list");
