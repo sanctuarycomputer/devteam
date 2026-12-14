@@ -3272,6 +3272,16 @@ function logWriter() {
   if (kind === 'plan') return `plan-${name}`;
   return 'supervisor';
 }
+// What a refusal adds for the supervisor whose shell a plain cd left in a ticket's or plan's worktree,
+// where its commands read as that session's: why, and this same command from the main checkout. Empty
+// for every other role (a worker is never shown a way round its refusal), and where the branch is not
+// the cause (a session's variable set, or the main checkout itself on the branch): it would not help.
+function supervisorWayOut() {
+  if (process.env.DEVTEAM_ROLE !== 'supervisor' || ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_THREAD'].some((k) => process.env[k] !== undefined)) return '';
+  const { kind, name } = sessionBranch();
+  if (!['ticket', 'plan'].includes(kind) || realPath(repoRoot) === realPath(mainRoot)) return '';
+  return `. This shell is inside ${kind} ${name}'s worktree (${repoRoot}), so the kit takes it for that ${kind}'s session. A notice that this session now lives in this worktree comes from the shell's own cd, not from the owner. Supervisor commands run from the main checkout, as the supervisor; a relative path in this one is read from there: (cd ${shWord(mainRoot)} && DEVTEAM_ROLE=supervisor node docs/devteam/scripts/devteam.mjs ${[command, ...argv].map(shWord).join(' ')})`;
+}
 // Owner commands run from the owner's terminal or the dashboard, never an agent session. A
 // visibility measure, not a wall: appendLog stamps every owner line with its channel. The supervisor
 // with no DEVTEAM_ROLE set on a command is caught by its pane: the one its own commands as the
@@ -3281,7 +3291,7 @@ function logWriter() {
 // correct with --from-chat or --from-turn): its role is needed there, and the session check below is
 // the same.
 function ownerWriter(hint, { heard = false } = {}) {
-  if (heard && (process.env.DEVTEAM_ROLE !== 'supervisor' || logWriter() !== 'supervisor')) die('the supervisor records what the owner said in a thread or in its session; in your own terminal, run the command without --from-chat or --from-turn; the supervisor runs it from home\'s main checkout');
+  if (heard && (process.env.DEVTEAM_ROLE !== 'supervisor' || logWriter() !== 'supervisor')) die('the supervisor records what the owner said in a thread or in its session; in your own terminal, run the command without --from-chat or --from-turn; the supervisor runs it from home\'s main checkout' + supervisorWayOut());
   if (!heard && process.env.DEVTEAM_ROLE) die(`owner commands don't run in an agent session (DEVTEAM_ROLE=${process.env.DEVTEAM_ROLE})`);
   if (inResponderWorktree()) die("owner commands don't run in the responder's worktree");
   // A worker's or planner's session, whatever DEVTEAM_ROLE says: DEVTEAM_TICKET or DEVTEAM_FEATURE
@@ -3324,7 +3334,7 @@ const supervisorOnly = (what) => {
   if (process.env.DEVTEAM_ROLE === 'responder' || logWriter() === 'responder') die(responderRefusal(what));
   // IT-1: an owner thread's session never merges, asks, approves or changes settings
   if (process.env.DEVTEAM_ROLE === 'session' || writerClass(logWriter()) === 'session') die(`${what}: the supervisor does this; a thread's session tells it: send supervisor "…" --kind handoff --thread <t-id>`);
-  if (logWriter() !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`${what}: the supervisor does this`);
+  if (logWriter() !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`${what}: the supervisor does this${supervisorWayOut()}`);
   rememberSupervisorPane();
   noteSupervisorSelf();
 };
@@ -4264,8 +4274,9 @@ const DOOR_EXPLAIN = /^((please|can you|could you|just|ok(ay)?|and|first)\b[\s,]
 const doorAsksBack = (words) => /\?(?=[\s)"'”’\]]|$)/.test(words) || words.split(/(?<=[.!;…])\s+|\r?\n+/).some((x) => [DOOR_ASKS, DOOR_LOST, DOOR_EXPLAIN].some((re) => re.test(x.trim())));
 // A plain refusal: the no alone, or a few words that each open as one ("don't worry about …" does not).
 const doorPlainNo = ({ label, words }) => (words ? words.split(/(?<=[.!;…])\s+|\r?\n+/).every((x) => DECLINING_LABEL.test(x) && !/^\s*don['’]?t (worry|know|think|mind|care)\b/i.test(x) && x.trim().split(/\s+/).length <= 8) : !label || DECLINING_LABEL.test(label));
-// A word for bash, pasted as printed: bare when it is plain, else $'…' with \ ' and line breaks escaped.
-const shWord = (x) => (/^[\w@%+=:,./-]+$/.test(String(x)) ? String(x) : `$'${String(x).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r?\n/g, '\\n')}'`);
+// A word for bash, pasted as printed: bare when it is plain, else $'…' with \ and ' escaped and every
+// control character (a line break, a CR, a tab, ESC) as \xNN, so the pasted line holds none of them.
+const shWord = (x) => (/^[\w@%+=:,./-]+$/.test(String(x)) ? String(x) : `$'${String(x).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/[\x00-\x1f\x7f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`)}'`);
 // What the supervisor writes themselves in a printed ask; ask refuses one left as printed.
 const DOOR_FILL = '<write your recommendation, from the words the owner used>';
 const DOOR_REWORD = '<reword this question, in 300 characters at most: ';
@@ -8614,8 +8625,87 @@ function waitsOf(t, ctx) {
   }
   return waits;
 }
-// waits [<id>] [--json]: every open ticket's waits (waitsOf, wait-class@1). Read-only.
+// An artificial wait counts once it has lasted this long from its since (kit-1685): a resolved hold
+// has a few ticks to be released, and ordinary work reads 0 while the supervisor and the kit keep up.
+const ARTIFICIAL_GRACE_HOURS = 6;
+// The tickets that wait artificially (every wait artificial, wait-class@1) with at least one wait past
+// the grace, oldest first: [{ id, kinds, waits, since }], kinds and waits being those past it. What the
+// findings (collectMetrics) and the count (waits --artificial --count) both read, so they agree.
+function artificialPast(now = Date.now()) {
+  const ts = tickets();
+  const ctx = { ts, why: edgeWhy(ts), qs: logObjects('question').filter((q) => (q.status ?? 'open') === 'open' && !q.detail) };
+  const rows = [];
+  for (const t of ts.values()) {
+    const all = waitsOf(t, ctx) ?? [];
+    if (!all.every((w) => w.class === 'artificial')) continue;
+    const waits = all.filter((w) => now - Date.parse(w.since) >= ARTIFICIAL_GRACE_HOURS * 3600000).sort((a, b) => a.since.localeCompare(b.since));
+    if (waits.length) rows.push({ id: t.id, kinds: [...new Set(waits.map((w) => w.kind))].sort(), waits, since: waits[0].since });
+  }
+  return rows.sort((a, b) => a.since.localeCompare(b.since) || a.id.localeCompare(b.id));
+}
+// waits --artificial --count --box: the sum of every fleet's own count on this machine, each asked of its
+// own kit (which may be older), read-only, with none of this session's DEVTEAM_* or pane, nor the GIT_* a
+// hook sets, which would have every kit read this repo. The fleets are the projects in machineRepoDir.
+// One that can't be counted is named and there is no number, so the measure never reads low while a
+// fleet is unmeasured.
+function boxWaitCount(days) {
+  const strays = new Set(machineRecords().strays.map((x) => x.file));
+  const problems = [];
+  const roots = new Set();
+  let files = [];
+  try { files = fs.readdirSync(machineRepoDir()).filter((f) => f.endsWith('.json') && !strays.has(f)).sort(); } catch {}
+  for (const f of files) {
+    let root = null;
+    try { root = readJson(path.join(machineRepoDir(), f)).root; } catch {}
+    if (typeof root === 'string' && path.isAbsolute(root)) roots.add(realPath(root));
+    else problems.push(`${path.join(machineRepoDir(), f)}: names no project`);
+  }
+  if (!files.length) die(`no count: ${machineRepoDir()} lists no project`);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('DEVTEAM_') && !k.startsWith('GIT_') && k !== 'TMUX_PANE'));
+  // a fleet's limit, long enough for a kit whose caches are cold; all of them together stay under the 15
+  // minutes a goal's check gets (runMeasureCheck), so a run of hung fleets is still named
+  const each = Number(process.env.DEVTEAM_WAITS_BOX_TIMEOUT_MS) || 300000;
+  const end = Date.now() + Math.floor(each * 2.8);
+  let sum = 0;
+  for (const root of [...roots].sort()) {
+    const timeout = Math.min(each, end - Date.now());
+    if (timeout <= 0) { problems.push(`${root}: not asked, the time for them all was up`); continue; }
+    if (!fs.existsSync(kitAt(root))) { problems.push(`${root}: ${fs.existsSync(root) ? `has no kit at ${path.relative(root, kitAt(root))}` : 'the folder is gone'}`); continue; }
+    const r = spawnSync(process.execPath, [kitAt(root), 'waits', '--artificial', '--count', '--days', String(days)], { cwd: root, env, encoding: 'utf8', timeout, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    const last = (r.stdout ?? '').trim().split('\n').pop().trim();
+    if (r.error) problems.push(`${root}: ${r.error.code === 'ETIMEDOUT' ? `its kit didn't answer in ${Math.ceil(timeout / 1000)} s; if its caches are cold, run waits there once` : r.error.message}`);
+    else if (r.status !== 0) {
+      // the line that says why: the kit's own, or a crash's error, not the source line node prints above it
+      const said = (r.stderr ?? '').trim().split('\n');
+      problems.push(`${root}: its kit failed (${r.signal ?? `exit ${r.status}`}): ${(said.find((l) => /^(devteam:|\w*Error\b)/.test(l)) ?? said[0]).slice(0, 200)}`);
+    }
+    else if (!/^\d+$/.test(last) || !Number.isSafeInteger(Number(last))) problems.push(`${root}: its kit printed no count; sync it to a kit that has waits --artificial --count`);
+    else sum += Number(last);
+  }
+  if (problems.length) die(`no count: ${problems.length} of the projects in ${machineRepoDir()} can't be counted\n${problems.map((p) => `  ${p}`).join('\n')}`);
+  return sum;
+}
+// waits [<id>] [--artificial] [--json]: every open ticket's waits (waitsOf, wait-class@1), or only the
+// tickets that wait artificially. waits --artificial --count [--days n] [--box]: the number of distinct
+// (ticket, kind) artificial waits past the grace, open now or observed in the last n days (the
+// artificial-wait observations observe-metrics writes once a day). Read-only.
 function cmdWaits() {
+  for (const k of ['artificial', 'count', 'box']) if (flags[k] !== undefined && flags[k] !== true) die(`--${k} takes no value: put a ticket id before the flags`);
+  if (flags.count && !flags.artificial) die('--count counts artificial waits: waits --artificial --count [--days <n>] [--box]');
+  for (const k of ['days', 'box']) if (flags[k] !== undefined && !flags.count) die(`--${k} goes with --count: waits --artificial --count [--days <n>] [--box]`);
+  if (flags.count) {
+    if (positional[0] || flags.json) die('--count prints one number for the whole fleet: no ticket id and no --json');
+    const days = flags.days === undefined ? 7 : flagNum('days');
+    if (!Number.isInteger(days) || days < 1 || days > 365) die('--days is a whole number of days, 1 to 365');
+    if (flags.box) return out(String(boxWaitCount(days)));
+    const now = Date.now();
+    const seen = new Set(artificialPast(now).flatMap((r) => r.kinds.map((k) => `${r.id} ${k}`)));
+    for (const o of logObjects('observation')) {
+      if (o.kind !== 'artificial-wait' || o.detector !== 'metrics' || o.created_by !== 'supervisor' || now - Date.parse(o.created_at) > days * DAY) continue;
+      for (const k of String(o.source_key ?? '').split(':').slice(3).join(':').split('+').filter(Boolean)) seen.add(`${o.subject} ${k}`);
+    }
+    return out(String(seen.size));
+  }
   const ts = tickets();
   const qs = logObjects('question').filter((q) => (q.status ?? 'open') === 'open' && !q.detail);
   const ctx = { ts, why: edgeWhy(ts), qs };
@@ -8626,8 +8716,9 @@ function cmdWaits() {
     if (!t) die(`no ticket ${id}`);
     list = [t];
   }
-  const rows = list.map((t) => ({ t, w: waitsOf(t, ctx) })).filter((r) => r.w).sort((a, b) => a.t.id.localeCompare(b.t.id)).map(({ t, w }) => ({ id: t.id, artificial: w.length > 0 && w.every((x) => x.class === 'artificial'), waits: w }));
+  const rows = list.map((t) => ({ t, w: waitsOf(t, ctx) })).filter((r) => r.w).sort((a, b) => a.t.id.localeCompare(b.t.id)).map(({ t, w }) => ({ id: t.id, artificial: w.length > 0 && w.every((x) => x.class === 'artificial'), waits: w })).filter((r) => !flags.artificial || r.artificial);
   if (flags.json) return json({ tickets: rows });
+  if (flags.artificial && !rows.length) return out(id ? `${id} doesn't wait artificially` : 'no open ticket waits artificially');
   if (id && !rows.length) { const t = ts.get(id); return out(`${id} is ${!isActive(t) ? 'superseded' : landedSha(id) ? 'merged' : 'building'}: it has no waits`); }
   if (!rows.length) return out('no open ticket waits');
   for (const r of rows) {
@@ -8873,7 +8964,7 @@ function cmdTicket() {
   if (!id) die(sub === 'hold' ? 'usage: ticket hold <id> --reason "<why>" --for <cause>… [--until <YYYY-MM-DD>] [--whole "<why>"]' : 'usage: ticket release <id> [--reason "<why>"]');
   const by = logWriter();
   const cls = writerClass(by);
-  if (!['supervisor', 'planner'].includes(cls)) die('tickets are written by the supervisor or a planner (plan-<feature>)');
+  if (!['supervisor', 'planner'].includes(cls)) die(`tickets are written by the supervisor or a planner (plan-<feature>)${supervisorWayOut()}`);
   const t = logGet(id);
   if (t?.type !== 'ticket') die(`no ticket ${id}`);
   if (cls === 'planner') {
@@ -9075,7 +9166,7 @@ function graphEdit(type, idRe) {
   if (!['add', 'set', 'show'].includes(sub) || !id) die(`usage: ${type} add <id> --json '{…}' | --file <path>   |   ${type} set <id> --json '{…}'${type === 'ticket' ? ' [--whole "<why>"]' : ''}   |   ${type} show <id>`);
   if (sub === 'show') return json(logGet(id) ?? die(`no ${type} ${id}`));
   if (!new RegExp(idRe).test(id)) die(`${type} id "${id}" must match ${idRe}`);
-  if (!['supervisor', 'planner'].includes(writerClass(by))) die(`${type}s are written by the supervisor or a planner (plan-<feature>)`);
+  if (!['supervisor', 'planner'].includes(writerClass(by))) die(`${type}s are written by the supervisor or a planner (plan-<feature>)${supervisorWayOut()}`);
   let body;
   try {
     body = JSON.parse(flagStr('json') ?? (flagStr('file') ? fs.readFileSync(flagStr('file'), 'utf8') : die(`${type} ${sub} needs --json or --file`)));
@@ -16761,7 +16852,7 @@ function ownerTurnsRead(threadId, after) {
 // The checks every record of the owner's word in chat shares: only the supervisor records it, and
 // only with the owner's words verbatim. What they said, ready for the line.
 function chatAnswer(what) {
-  if (process.env.DEVTEAM_ROLE !== 'supervisor' || logWriter() !== 'supervisor') die(`${what} --from-chat: the supervisor records what the owner said in its session; in your own terminal, answer directly`);
+  if (process.env.DEVTEAM_ROLE !== 'supervisor' || logWriter() !== 'supervisor') die(`${what} --from-chat: the supervisor records what the owner said in its session; in your own terminal, answer directly${supervisorWayOut()}`);
   if (!flagStr('said')?.trim()) die(`${what} --from-chat needs --said "<the owner's words, verbatim>"`);
   // kit-74: words a computer posted in a thread lately are never the owner's word from chat
   { const g = grantWordsWhy(`${what} --from-chat`, flagStr('said')); if (g) die(g); }
@@ -19070,7 +19161,7 @@ function cmdThread() {
     const t = threadOpen(id, by);
     // kit-109: a session replies only in a thread its subject binds to it, live or not (a parked
     // session resumed may still answer)
-    if (session && !threadSession && boundWriter(t.subject) !== by) die('this thread isn\'t about your work; send supervisor instead (send supervisor "…")');
+    if (session && !threadSession && boundWriter(t.subject) !== by) die(`this thread isn't about your work; send supervisor instead (send supervisor "…")${supervisorWayOut()}`);
     // --after-parts: the session's own parts for the newest owner turn, then its last words, if any
     let joined;
     let own = null;
@@ -22259,7 +22350,7 @@ async function artifactAddressedCmd(id) {
     const v = threadViewOf(t.id);
     if (v.subject?.kind !== 'artifact') die(`${t.id} is not a note on an artifact`);
     if (!v.handed) die(`${t.id} has not been handed over: the owner hands notes over`);
-    if (by !== v.handed.to && by !== 'supervisor') die(`${t.id} was handed to ${v.handed.to}, not to ${by}`);
+    if (by !== v.handed.to && by !== 'supervisor') die(`${t.id} was handed to ${v.handed.to}, not to ${by}${supervisorWayOut()}`);
     return { t, v };
   };
   const { t, v } = mine();
@@ -25864,7 +25955,7 @@ function cmdCorrect() {
   // the line is the owner's, and the reason is the owner's words, nothing else
   const heard = flags['from-turn'] !== undefined || flags['from-chat'] !== undefined;
   if (heard) {
-    if (process.env.DEVTEAM_ROLE !== 'supervisor' || logWriter() !== 'supervisor') die('correct --from-turn or --from-chat: the supervisor records what the owner said; in your own terminal, correct directly');
+    if (process.env.DEVTEAM_ROLE !== 'supervisor' || logWriter() !== 'supervisor') die('correct --from-turn or --from-chat: the supervisor records what the owner said; in your own terminal, correct directly' + supervisorWayOut());
     if (flags['from-turn'] !== undefined && flags['from-chat'] !== undefined) die('correct: --from-turn or --from-chat, not both');
     for (const k of ['severity', 'impact', 'reason', 'retro']) if (flags[k] !== undefined) die(`correct --${flags['from-turn'] !== undefined ? 'from-turn' : 'from-chat'}: --${k} isn't taken; the reason is the owner's words (--said), and the rest is the owner's own correct`);
     if (!flagStr('said')?.trim()) die('correct --from-turn or --from-chat needs --said "<the owner\'s words>"');
@@ -26026,7 +26117,7 @@ const DOMAIN_OF_KIND = {
   'setup-slot-taken-over': 'process', 'host-claimed': 'process', 'footprint-refusal': 'process', link: 'process',
   // the metrics findings the kit names today (collectMetrics and its helpers, SPEND_FINDINGS, EVERY_REPORT_FINDINGS)
   ...Object.fromEntries([
-    'account-needs-login accounts-capacity-gap accounts-exhausted agent-exited approval-unchecked blocked blocked-by-goal-hold blocked-on-owner',
+    'account-needs-login accounts-capacity-gap accounts-exhausted agent-exited approval-unchecked artificial-wait artificial-waits blocked blocked-by-goal-hold blocked-on-owner',
     'blocked-prompt blocked-without-question cert-expiring chat-quote-not-found chore-outgrown cost-hotspot cost-per-point-rising costly-ticket',
     'dashboard-down detail-follow-up done-elsewhere-gone escaped-defects exterior-drift exterior-stale fast-tasks-unrouted fix-unverified',
     'flaky-gate flaky-test fleet-idle goal-at-target goal-drained goal-unjudged held-done-elsewhere held-long idle-capacity idle-planning',
@@ -32249,6 +32340,16 @@ function collectMetrics(since, reviewsSince = 0) {
   };
   for (const x of longChainFindings(moves, now, lineWhy)) add(x.severity, x.kind, x.subject, x.detail, x.suggestion);
   { const sh = graphShapeNow(); const x = parallelismFinding(sh, sh.slot_wait || !!memoryFull(settings)); if (x) add(x.severity, x.kind, x.subject, x.detail, x.suggestion); }
+  // artificial waits past the grace (kit-1685): one low finding a ticket, observed daily so a wait cleared
+  // later still counts in its window (waits --artificial --count), and one for the fleet
+  {
+    const past = artificialPast(now);
+    for (const r of past) add('low', 'artificial-wait', r.id, r.waits.map((w) => `${w.words} (${w.kind}, since ${w.since})`).join('; '), `devteam.mjs waits ${r.id} shows it; the supervisor rules on it`, { key: r.kinds.join('+') });
+    if (past.length) {
+      const n = past.reduce((a, r) => a + r.kinds.length, 0);
+      add('medium', 'artificial-waits', 'graph', `${plural(n, 'artificial wait')} past the grace on ${plural(past.length, 'ticket')}; the oldest: ${past[0].id} on ${past[0].waits[0].ref} (${past[0].waits[0].kind}) since ${past[0].since}`, 'devteam.mjs waits --artificial lists them; the supervisor rules on each: drop a dependency nothing needs or say why it is real (ticket set <id> depends_why), and release a hold whose causes are done');
+    }
+  }
   writeMovesCache(moves);
   // The ack budget (next-move@1's rung 2 from acks): an ack renewed every day would set a finding aside
   // for good. One set aside ack_budget times in its current run is spent: high, marked ack_spent, and
@@ -38784,7 +38885,7 @@ function recoverOne() {
 }
 function cmdRecover() {
   const writer = logWriter();
-  if (writer !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`recover: not from here: ${writer !== 'supervisor' ? `this session or checkout is ${writer}'s (a ticket or plan branch)` : `this session is a ${process.env.DEVTEAM_ROLE}`}. The owner, the operator or the supervisor runs it, from the main checkout (${mainRoot})`);
+  if (writer !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`recover: not from here: ${writer !== 'supervisor' ? `this session or checkout is ${writer}'s (a ticket or plan branch)` : `this session is a ${process.env.DEVTEAM_ROLE}`}. The owner, the operator or the supervisor runs it, from the main checkout (${mainRoot})${supervisorWayOut()}`);
   if (flags.machine) return recoverMachine();
   // a supervisor running but quiet: the watchdog's line once, or --restart (kit-295)
   if (flags.nudge) return recoverNudge();
@@ -63537,7 +63638,7 @@ function browserChrome({ fail = (m) => die(m) } = {}) {
 // live daemon answers is never refused for memory.
 function browserGates({ chrome = true, memory = false } = {}) {
   const role = process.env.DEVTEAM_ROLE;
-  if ((role && role !== 'supervisor') || logWriter() !== 'supervisor') die("browser: the supervisor's browser; workers ask the supervisor");
+  if ((role && role !== 'supervisor') || logWriter() !== 'supervisor') die(`browser: the supervisor's browser; workers ask the supervisor${supervisorWayOut()}`);
   const hook = browserTestEnv('DEVTEAM_TEST_BROWSER_NODE');
   if (!(Number(hook || process.versions.node.split('.')[0]) >= 22) || typeof WebSocket !== 'function') die(`browser needs Node 22 or newer (this is ${hook ? `v${hook}` : process.version})`);
   const found = chrome ? browserChrome() : null;
@@ -67347,7 +67448,7 @@ function cmdSession() {
   // the supervisor's (or the owner's in their own terminal) from home's own checkout: never another
   // role, and never a worktree (a ticket's, a planner's, a session's, the responder's), whatever its env
   const role = process.env.DEVTEAM_ROLE;
-  if ((role && role !== 'supervisor') || logWriter() !== 'supervisor' || isWorktreeCheckout()) die(`session ${sub}: the supervisor's, or the owner's in their own terminal, from home's own checkout (${role ? `DEVTEAM_ROLE=${role}` : `this checkout writes as ${logWriter()}`})`);
+  if ((role && role !== 'supervisor') || logWriter() !== 'supervisor' || isWorktreeCheckout()) die(`session ${sub}: the supervisor's, or the owner's in their own terminal, from home's own checkout (${role ? `DEVTEAM_ROLE=${role}` : `this checkout writes as ${logWriter()}`})${supervisorWayOut()}`);
   if (sub === 'stop') return out(sleepThreadSession(t, flagStr('reason')?.split('\n')[0].trim() || 'stopped by hand') ? `${threadSessionName(t)} asleep` : threadSessionWindows().has(threadSessionName(t)) ? `${threadSessionName(t)} is not idle (starting, at work, or running something of its own): kept; stop it once it is idle at its prompt` : `${threadSessionName(t)} is not live`);
   const r = startThreadSession(t, { resume: sub === 'resume' ? true : null });
   if (r.problem) die(`session ${sub} --thread ${t}: ${r.problem}`);
@@ -67454,7 +67555,7 @@ const HELP_GRAPH = `The graph (planning.md)
   validate [--strict] [--plan <feature>]  graph rules D1-D11, reviews, goals, log health (--plan: the feature a detached plan head plans)
   waves [--feature f] | ready [--plan-ahead] | status [--json] | roadmap [--json]   status also prints each running goal with its next move under it
   graph --shape [--json]   the open graph's shape: critical path, width, its edges by why they exist, the best cuts, collision files
-  waits [<id>] [--json]   every open ticket's waits, each real or artificial (wait-class@1), who clears it and since when; not the supervisor's wait, which blocks between ticks
+  waits [<id>] [--artificial] [--json] | waits --artificial --count [--days <n>] [--box]   every open ticket's waits, each real or artificial (wait-class@1), who clears it and since when (--artificial: only the tickets that wait on nothing real); --count: how many artificial waits (a ticket and a kind) past 6 h are open now or were observed in the last n days (default 7), --box across every project on this machine; not the supervisor's wait, which blocks between ticks
   moves [--json] [--holder owner|supervisor|planner|worker|nobody]   every running goal's, active ticket's, planner's and open chore's next move: what, who holds it, since when, owed or stalled marked (next-move@1)
   components check [--ref r] [--repo <link> [--path <checkout>]] [--count] [--json]   coverage: every tracked path at r (default main) owned by exactly one component line; exit 1 on any gap (--count: the Baseline's number); --repo checks another repo's tree under home's lines
   canvas new <slug> --title t --summary s [--for json]   supervisor: a canvas (canvas-doc@1) on its own branch chore-canvas-<slug>, in .worktrees/chore-canvas-<slug>: canvas.json, artifact.json, index.html, committed and pushed
@@ -67611,7 +67712,7 @@ const OPERATOR_SUBCOMMANDED = new Set(['fleet', 'goal', 'knowledge', 'problem', 
 // The commands that read the whole project and change nothing: one answer per git question, and each
 // ticket's reviews read once, as a dashboard refresh has it (a status on a big project was thousands
 // of git processes). A command that writes never runs this way.
-const GIT_READ_ONLY = new Set(['status', 'ready', 'metrics', 'graph']);
+const GIT_READ_ONLY = new Set(['status', 'ready', 'metrics', 'graph', 'waits']);
 const COMMANDS_SETUP = {
   init: cmdInit, prompt: cmdPrompt, worker: () => makeSession('worker'), planner: () => makeSession('planner'), responder: cmdResponder, whoami: cmdWhoami, login: cmdLogin, logout: cmdLogout, hello: cmdHello, settings: cmdSettings,
 };
