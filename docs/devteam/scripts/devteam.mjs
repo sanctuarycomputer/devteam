@@ -27165,15 +27165,16 @@ function signalRoute({ key, k, cls, p, undoable, action, target, reason, w = sal
   if (cover) return { route: `covered by ${cover.id}`, why: `${cover.id} already names it`, next: null };
   if (cls === 'none') return { route: `wait: no class fits: ${reason}`.slice(0, 200), why: 'no class fits', next: null };
   // anyone may write a key, and the supervisor pastes this line: every value is quoted for the shell
-  // and a key with a control character, which no quoting holds at a prompt, goes by one of its o- ids
-  const byId = UNSAFE_TEXT.test(key) ? k.items.find((i) => logGet(i.id)?.type === 'observation' && !UNSAFE_TEXT.test(i.id))?.id : key;
+  // and a key with a control character, which no quoting holds at a prompt, goes by one of its o- ids;
+  // so does a key spelt like an id, which --signal would look up as one
+  const byId = UNSAFE_TEXT.test(key) || key.startsWith('o-') ? k.items.find((i) => logGet(i.id)?.type === 'observation' && !UNSAFE_TEXT.test(i.id))?.id : key;
   const sig = byId && shFlag('signal', byId);
   // an action or target with one has no such name, so no command is printed for it
   const unsafe = !byId || [action, target].some((v) => UNSAFE_TEXT.test(v));
   // classes ask refuses, or asks only in a shape of its own: the route is ask, with no command to paste
   const unprinted = ['drain', STUCK_CLASS, 'goal-approval', 'browser-handover'].includes(cls);
-  const ask = (reason, { as = cls, deadline } = {}) => ({ route: deadline ? `ask with a default, deadline ${deadline}` : 'ask', why: reason, next: unprinted || unsafe ? null : `ask ${shFlag('class', as)} ${sig} --question '<…>' ${shFlag('recommendation', action)}${deadline ? ` ${shFlag('default', action)} ${shFlag('deadline', deadline)}` : ''} ${shFlag('reasons', reason)}` });
-  const act = { route: 'act', why: 'act and report', next: unsafe ? null : `act ${shFlag('class', cls)} ${shFlag('refs', target)} ${sig}${undoable ? '' : ' --irreversible'} -- ${shq(action)}` };
+  const ask = (reason, { as = cls, deadline } = {}) => ({ route: deadline ? `ask with a default, deadline ${deadline}` : 'ask', why: reason, next: unprinted || unsafe ? null : `ask ${shFlag('class', as)} ${sig} --question '<…>' ${shFlag('recommendation', action)}${deadline ? ` ${shFlag('default', action)} ${shFlag('deadline', deadline)}` : ''} ${shFlag('reasons', reason)}`, unsafe: unsafe && !unprinted });
+  const act = { route: 'act', why: 'act and report', next: unsafe ? null : `act ${shFlag('class', cls)} ${shFlag('refs', target)} ${sig}${undoable ? '' : ' --irreversible'} -- ${shq(action)}`, unsafe };
   const onLadder = Object.hasOwn(L.classes ?? {}, cls);
   if ((L.owner_only ?? []).includes(cls) || (!onLadder && !(L.constitutional ?? []).includes(cls))) return ask(cls === 'one-way-door' ? 'one-way-door' : 'owner-only');
   if (!undoable && !(onLadder && cls !== 'production-remediation' && ownerRuleFor(cls))) return ask('one-way-door', { as: onLadder ? cls : 'one-way-door' });
@@ -27223,16 +27224,18 @@ function throttleFails({ kind, cls, refs = [], signals, now = Date.now(), w = sa
   const named = new Set(refs.flatMap(parts).map(ref));
   const ownerUndid = (d) => { const c = correctionOf(d); return !!c && writerClass(c.by) === 'owner' && !['chat', 'thread'].includes(c.channel); };
   // a ticket's own gated steps and session recovery are no reaction to a signal, and the kit needs them to go
-  // on (departure 12, d-20261214-132315799-supervisor): neither judged nor react_hours holds these, by name;
-  // the window and the class's day still count them
-  const gated = ['approve-spec', 'approve-plan', 'approve-design-change', 'contract-ruling', 'merge-word', 'recovery'].includes(cls);
+  // on (departure 12, d-20261214-132315799-supervisor): neither judged nor react_hours holds these, by name,
+  // nor does one of them hold a target for another act, or take the place of an act that does; the window and
+  // the class's day still count them
+  const skips = ['approve-spec', 'approve-plan', 'approve-design-change', 'contract-ruling', 'merge-word', 'recovery'];
+  const gated = skips.includes(cls);
   if (kind === 'act' && !gated) {
     for (const d of logObjects('decision')) {
       if (d.class !== 'signal-judgment' || typeof d.judgment?.target !== 'string' || !named.has(ref(d.judgment.target)) || !within(d, T.react_hours * H) || ownerUndid(d)) continue;
       const word = Array.isArray(d.signals) ? d.signals[0] : null;
       if (typeof word !== 'string' || !word) continue; // a hand-written line naming no signal holds nothing
       const key = keyOf(word); // and one naming an observation holds for its key
-      const said = UNSAFE_TEXT.test(key) ? logObjects('observation').filter((o) => signalKeyOf(o) === key && !UNSAFE_TEXT.test(o.id)).sort(byTime).pop()?.id : key; // never printed raw
+      const said = UNSAFE_TEXT.test(key) || key.startsWith('o-') ? logObjects('observation').filter((o) => signalKeyOf(o) === key && !UNSAFE_TEXT.test(o.id)).sort(byTime).pop()?.id : key; // as signalRoute names it
       if (!mine.has(key)) fails.push(`judged: ${d.id} judged ${quoteData(key)} for ${quoteData(d.judgment.target)} ${ago(d)}; an act on that target within react_hours (${T.react_hours} h) names the signal${said ? `: ${shFlag('signal', said)}` : ''}`);
     }
   }
@@ -27247,10 +27250,10 @@ function throttleFails({ kind, cls, refs = [], signals, now = Date.now(), w = sa
   if (win >= T.acts_per_window) fails.push(`acts_per_window: ${win} acts naming a signal in the last ${T.window_minutes} minutes, and the limit is ${T.acts_per_window}`);
   const day = acts.filter((a) => a.class === cls && within(a, 24 * H)).length;
   if (day >= T.acts_per_class_day) fails.push(`acts_per_class_day: ${day} ${cls} acts naming a signal in the last 24 hours, and the limit is ${T.acts_per_class_day}`);
-  // the newest act on each ref, not the newest on any: a second ref never hides the first one's hold
+  // the newest act on each ref (the six aside), not the newest on any: a second ref never hides the first one's hold
   const held = new Map();
   for (const x of gated ? [] : named) {
-    const a = acts.filter((o) => within(o, T.react_hours * H) && Array.isArray(o.refs) && o.refs.some((r) => parts(r).some((y) => ref(y) === x))).sort(byTime).pop();
+    const a = acts.filter((o) => within(o, T.react_hours * H) && !skips.includes(o.class) && Array.isArray(o.refs) && o.refs.some((r) => parts(r).some((y) => ref(y) === x))).sort(byTime).pop();
     if (a) held.set(a, [...(held.get(a) ?? []), x]);
   }
   const S = (t) => new Map(signalState({ now: t, w }).keys.map((x) => [x.key, x]));
@@ -27329,7 +27332,7 @@ function cmdSignals() {
     let inputs = all;
     while (inputs.length && !lineFits(line(inputs), 'supervisor')) inputs = inputs.slice(0, -1);
     const d = appendLog(line(inputs), 'supervisor');
-    out(`${d.id}: ${quoteData(key)} at ${k.s.toFixed(2)}: ${r.route}${r.next ? `\n  next: ${r.next}` : [said.action, said.target].some((v) => UNSAFE_TEXT.test(v)) ? '\n  no command printed: the action or target holds a control character' : ''}`);
+    out(`${d.id}: ${quoteData(key)} at ${k.s.toFixed(2)}: ${r.route}${r.next ? `\n  next: ${r.next}` : r.unsafe ? '\n  no command printed: the action or target holds a control character' : ''}`);
     return;
   }
   const usage = 'usage: signal explain <key|o-id> --reason "<what it is>" | --no-action "<why not>" | --deferred ["<why>"]';

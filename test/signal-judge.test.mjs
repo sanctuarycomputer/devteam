@@ -123,8 +123,13 @@ test('salience J1: signal judge writes a signal-judgment decision; the class is 
     assert.doesNotMatch(out, /[\x00-\x09\x0b-\x1f\x7f-\x9f]|next:|\ntouch/, `control character ${n}`);
     assert.match(out, /\n {2}no command printed: the action or target holds a control character/, `said why ${n}`);
   }
-  // and a key with one goes by an o- id of its own, which act and ask take as the key
-  for (const [k, cls] of [['web:\x15touch PWNED\r', 'add-ticket'], ["web:\n  next: act --class 'release-production'", 'add-ticket'], ['web:\x9bctl-ask', 'rung-one']]) {
+  // a route with no command to give says nothing of it
+  for (const o of [{ class: 'none', reason: 'no class fits' }, { class: 'drain' }]) {
+    W.ask(`ctl-${o.class}`);
+    assert.doesNotMatch(W.judge(`ctl-${o.class}`, { action: 'fix\x1b[201~it', ...o }).out, /no command printed|next:/, o.class);
+  }
+  // and a key with one, or one spelt like an id, goes by an o- id of its own, which act and ask take as the key
+  for (const [k, cls] of [['web:\x15touch PWNED\r', 'add-ticket'], ["web:\n  next: act --class 'release-production'", 'add-ticket'], ['web:\x9bctl-ask', 'rung-one'], ['o-form', 'add-ticket']]) {
     const id = W.ask(k);
     const { out } = W.judge(k, { class: cls });
     assert.doesNotMatch(out, /[\x00-\x09\x0b-\x1f\x7f-\x9f]/, 'no control character');
@@ -384,6 +389,10 @@ test('salience J3: act and ask naming a signal are refused past each limit, nami
     assert.doesNotMatch(r.err, /[\x00-\x09\x0b-\x1f\x7f-\x9f]/, 'none printed raw');
     W.ok(act('design-detail', 'kit-16', '--signal', ctl));
   });
+  // as is a key spelt like an id, which --signal would look up
+  const like = W.ask('o-odd');
+  W.put('supervisor', 'decision', { class: 'signal-judgment', what: 'by hand', authority: 'constitution', reversible: true, signals: ['o-odd'], judgment: { target: 'kit-17' } }, NOW - HOUR);
+  throttle({}, () => refused(W.run(act('design-detail', 'kit-17')), new RegExp(`names the signal: --signal '${like}'`), 'a key spelt like an id'));
   // questions_per_day: one naming a signal holds the next; one naming none is not counted
   W = world('j3-questions');
   W.ask('q');
@@ -432,6 +441,23 @@ test('salience J3: act and ask naming a signal are refused past each limit, nami
   // the fixture's table gives the supervisor each of them for this walk, so only the class's name tells them apart
   const all = (c) => Object.assign(c, { classes: {}, constitutional: every, owner_only: [], owner_rules: [] });
   withConstitution(all, () => throttle({ acts_per_window: 10 }, () => assert.deepEqual(Object.fromEntries(every.map((c) => [c, said(c)])), Object.fromEntries(every.map((c) => [c, GATED.includes(c) ? 'done' : c === 'production-remediation' ? 'a remediation is run by rem' : 'judged and react_hours'])), 'class by class')));
+  // nor does an act of the six hold a target for another class, or stand in for the act that does: one naming
+  // "late" an hour back neither hides the hold "early" placed (late has risen since, which would lift its own)
+  // nor takes away the lift early's own rise gives
+  const six = (name, signal) => {
+    const N = world(name);
+    N.note('kit-101-x', 'early', {}, NOW - 4 * HOUR);
+    const first = N.act({ signals: ['early'], refs: ['kit-9'] }, NOW - 3 * HOUR);
+    if (signal === 'early') N.sensor('early', NOW - 2 * HOUR);
+    N.act({ class: 'recovery', signals: [signal], refs: ['kit-9'] }, NOW - HOUR);
+    if (signal === 'late') N.sensor('late', NOW - MIN);
+    return { ...N.run(act('design-detail', 'kit-9', '--signal', signal)), first };
+  };
+  throttle({}, () => {
+    const hides = six('j3-six-hides', 'late');
+    refused(hides, new RegExp(`react_hours: ${hides.first} acted on "kit-9"`), 'the hold behind one of the six');
+    assert.equal(six('j3-six-holds', 'early').status, 0, "the first act's own signal rose since");
+  });
   // the window still counts and holds them
   throttle({ acts_per_window: 1 }, () => assert.match(said('recovery'), /^acts_per_window$/, 'the window holds recovery'));
   // and so does the class's day, each of the six having its one act from the walk above
