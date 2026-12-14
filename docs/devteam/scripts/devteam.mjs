@@ -26928,8 +26928,10 @@ function salienceOf(o, w = salienceSettings(), demoted = loadSettings().telemetr
 // many writers share holds thousands at once, so its S is worked out at an item only when a latch could
 // open there: never while both are owed, nor while the most S can be is under what opening takes. ops
 // counts the steps taken, for the tests that bound them.
-// { keys: [{ key, s, capped, lasting, items, explain, answer }], ops }, highest S first; items the ones
-// behind S, lasting whether the owner's line or the production floor's came since its last answer.
+// { keys: [{ key, s, capped, lasting, first, named, items, explain, answer }], ops }, highest S first; items
+// the ones behind S. Since the key's last answer (a record that named it while no answer was owed is none):
+// lasting, whether the owner's line or the production floor's came; first, when the first item did, one a
+// stronger item of its day replaced included. named: its newest item's id, there when all have faded.
 function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
   const demoted = loadSettings().telemetry_kinds;
   const keys = new Map(), keyOf = new Map();
@@ -27040,8 +27042,11 @@ function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
     const worth = (i) => i.s * 2 ** (-(now - i.t) / (w.half_life_days * DAY));
     // the owner's line, or the production floor's (a production sensor's down or severity-4 event), came
     // since the last answer
-    const lasting = k.items.some((i) => i.lasting && !(latch.answer.at && ms(i.at) <= ms(latch.answer.at)));
-    res.push({ key, s, capped, lasting, items: [...slots.values()].sort((a, b) => worth(b) - worth(a)).map((i) => ({ id: i.id, at: i.at, cls: i.cls, s: worth(i) })), ...latch });
+    const since = k.items.filter((i) => !(latch.answer.at && ms(i.at) <= ms(latch.answer.at)));
+    const lasting = since.some((i) => i.lasting);
+    const first = since.length ? since.reduce((t, i) => Math.min(t, ms(i.at)), Infinity) : null;
+    const named = k.items.reduce((a, i) => (ms(i.at) > ms(a.at) ? i : a)).id;
+    res.push({ key, s, capped, lasting, first, named, items: [...slots.values()].sort((a, b) => worth(b) - worth(a)).map((i) => ({ id: i.id, at: i.at, cls: i.cls, s: worth(i) })), ...latch });
   }
   return { keys: res.sort((a, b) => b.s - a.s || a.key.localeCompare(b.key)), ops };
 }
@@ -27049,20 +27054,19 @@ function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
 // report: the key and S, its three strongest items, what was released or deployed in the 2 hours before
 // its first item since the last answer, the problem or incident open on it, the record that last
 // answered it, when its answer is due and how to give it. Everything anyone wrote (a key, a detail, a
-// title) is printed quoted, as data: it may hold outside text.
+// title) is printed quoted, as data: it may hold outside text. A time is printed as read, never as
+// written: Date.parse takes one with any text in its brackets.
 function signalPayload(k, w = salienceSettings(), now = Date.now()) {
   const ms = (at) => Date.parse(at);
+  const iso = (at) => new Date(ms(at)).toISOString();
   const said = (v, n = 200) => quoteData(String(v ?? '').slice(0, n));
   const items = k.items.map((i) => ({ ...i, o: logGet(i.id) }));
-  const res = [`  ${said(k.key)}  S ${k.s.toFixed(2)}, over ${w.act} since ${k.answer.since}`];
-  for (const i of items.slice(0, 3)) res.push(`    ${i.id} (${i.cls}, s ${i.s.toFixed(2)}, ${i.at}): ${said(i.o?.detail ?? i.o?.text)}`);
+  const res = [`  ${said(k.key)}  S ${k.s.toFixed(2)}, over ${w.act} since ${iso(k.answer.since)}`];
+  for (const i of items.slice(0, 3)) res.push(`    ${i.id} (${i.cls}, s ${i.s.toFixed(2)}, ${iso(i.at)}): ${said(i.o?.detail ?? i.o?.text)}`);
   if (items.length > 3) res.push(`    and ${plural(items.length - 3, 'more item')}`);
-  // the items this answer is owed for: those since the last one
-  const since = items.filter((i) => !k.answer.at || ms(i.at) > ms(k.answer.at)).map((i) => ms(i.at));
-  const first = Math.min(...(since.length ? since : items.map((i) => ms(i.at))));
-  const before = (t) => t <= first && t >= first - 2 * 3600000;
+  const before = (t) => t <= k.first && t >= k.first - 2 * 3600000;
   const shipped = [
-    ...logObjects('act').filter((a) => a.class === 'release-production' && !correctionOf(a) && before(ms(a.created_at))).map((a) => ({ t: ms(a.created_at), text: `release ${a.id} at ${a.created_at}: ${said(a.what, 120)}` })),
+    ...logObjects('act').filter((a) => a.class === 'release-production' && !correctionOf(a) && before(ms(a.created_at))).map((a) => ({ t: ms(a.created_at), text: `release ${a.id} at ${iso(a.created_at)}: ${said(a.what, 120)}` })),
     ...logObjects('observation').filter((o) => o.kind === 'deploy' && fromSensor(o) && before(deployAt(o))).map((o) => ({ t: deployAt(o), text: `deploy ${o.id} at ${new Date(deployAt(o)).toISOString()}: ${said(o.detail, 120)}` })),
   ].sort((a, b) => b.t - a.t);
   const down = items.some(({ o }) => o?.kind === 'down' && o.trust === 'production' && fromSensor(o));
@@ -27072,10 +27076,10 @@ function signalPayload(k, w = salienceSettings(), now = Date.now()) {
   const list = (v) => (Array.isArray(v) ? v : []);
   for (const p of logObjects('problem')) if (p.status !== 'resolved' && [...list(p.signals), ...(isIncident(p) ? [...p.fingerprints, ...list(p.refs)] : [])].some(names)) res.push(`    open ${isIncident(p) ? 'incident' : 'problem'} ${p.id}: ${said(p.title, 120)}`);
   const by = k.answer.by ? logGet(k.answer.by) : null;
-  res.push(by ? `    last answered by ${by.id} at ${k.answer.at}: ${said(by.what ?? by.question ?? by.title ?? by.text, 120)}` : '    never answered');
+  res.push(by ? `    last answered by ${by.id} at ${iso(k.answer.at)}: ${said(by.what ?? by.question ?? by.title ?? by.text, 120)}` : '    never answered');
   const due = ms(k.answer.since) + w.answer_minutes * 60000;
   res.push(`    answer due by ${new Date(due).toISOString()}${now >= due ? ', overdue' : ''}`);
-  const id = items[0]?.id ?? k.key;
+  const id = items[0]?.id ?? k.named;
   res.push(`    to answer it: act, ask or problem add with --signal ${shq(id)}, or signal explain ${shq(id)} --no-action "<why not>"`);
   return res;
 }
@@ -61325,6 +61329,7 @@ function cmdWait() {
   // A messages child that failed is not kept: the next cycle runs it again. Findings come from
   // panes, time, accounts and git too, so metrics runs every cycle.
   let last = null;
+  let folded = null; // the key the fold in hand was read at: last is null after a failed messages child
   let everyReport = []; // the last metrics run's findings said on every report (EVERY_REPORT_FINDINGS), each with its key
   let lastObjects = null; // the last fold's objects, for the threads peek() reads turns of
   let cycle = 0;
@@ -61341,6 +61346,7 @@ function cmdWait() {
       // is let go before the new one is built)
       dropLogCache();
       lastObjects = null;
+      folded = key;
       // not the owner's turns routed to the responder, nor the thread line (new, or a reopen) whose
       // first owner turn at or after it is (kit-104): those are the responder's, and an overdue one
       // comes back as responder-overdue. A thread line read before its turn is written wakes once.
@@ -61535,15 +61541,17 @@ function cmdWait() {
   let scored = null; // the keys as last scored, with the log key they were scored at
   const score = (key) => {
     if (scored?.key === key) return scored.keys;
-    if (last?.key !== key) dropLogCache(); // the fold in hand is an older log's
-    scored = { key, keys: signalState({ w: weights }).keys };
-    return scored.keys;
+    if (folded !== key) { dropLogCache(); folded = key; } // the fold in hand is an older log's
+    const keys = signalState({ w: weights }).keys;
+    // a key that only starts like a thread's (a sensor's own name) is no thread's
+    scored = { key, keys, threads: new Set(keys.filter((k) => k.key.startsWith('thread:') && logGet(k.key.slice(7))?.type === 'thread').map((k) => k.key)) };
+    return keys;
   };
   const newestOf = (k) => Math.max(0, ...k.items.map((i) => Date.parse(i.at)));
   // the keys due to wake now, and those the hourly cap holds back
   const signalsDue = (keys, at) => {
     const due = keys.filter((k) => {
-      if (!k.answer.owed || k.key.startsWith('thread:')) return false;
+      if (!k.answer.owed || scored.threads.has(k.key)) return false;
       const crossed = Date.parse(k.answer.since);
       const was = kept.keys.get(k.key);
       if (was && k.s >= was.s + RISEN - 1e-9) return true;
