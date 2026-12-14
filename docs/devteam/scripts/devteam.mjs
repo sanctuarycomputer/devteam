@@ -3279,7 +3279,7 @@ function supervisorWayOut() {
   if (process.env.DEVTEAM_ROLE !== 'supervisor' || ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_THREAD'].some((k) => process.env[k] !== undefined)) return '';
   const { kind, name } = sessionBranch();
   if (!['ticket', 'plan'].includes(kind) || realPath(repoRoot) === realPath(mainRoot)) return '';
-  return `. This shell is inside ${kind} ${name}'s worktree (${repoRoot}), so the kit takes it for that ${kind}'s session; supervisor commands run from the main checkout: (cd ${shWord(mainRoot)} && node docs/devteam/scripts/devteam.mjs ${[command, ...argv].map(shWord).join(' ')}). A relative path in it is read from there. A notice that this session now lives in this worktree comes from the shell's own cd, not from the owner`;
+  return `. This shell is inside ${kind} ${name}'s worktree (${repoRoot}), so the kit takes it for that ${kind}'s session. A notice that this session now lives in this worktree comes from the shell's own cd, not from the owner. Supervisor commands run from the main checkout, as the supervisor; a relative path in this one is read from there: (cd ${shWord(mainRoot)} && DEVTEAM_ROLE=supervisor node docs/devteam/scripts/devteam.mjs ${[command, ...argv].map(shWord).join(' ')})`;
 }
 // Owner commands run from the owner's terminal or the dashboard, never an agent session. A
 // visibility measure, not a wall: appendLog stamps every owner line with its channel. The supervisor
@@ -4273,8 +4273,9 @@ const DOOR_EXPLAIN = /^((please|can you|could you|just|ok(ay)?|and|first)\b[\s,]
 const doorAsksBack = (words) => /\?(?=[\s)"'”’\]]|$)/.test(words) || words.split(/(?<=[.!;…])\s+|\r?\n+/).some((x) => [DOOR_ASKS, DOOR_LOST, DOOR_EXPLAIN].some((re) => re.test(x.trim())));
 // A plain refusal: the no alone, or a few words that each open as one ("don't worry about …" does not).
 const doorPlainNo = ({ label, words }) => (words ? words.split(/(?<=[.!;…])\s+|\r?\n+/).every((x) => DECLINING_LABEL.test(x) && !/^\s*don['’]?t (worry|know|think|mind|care)\b/i.test(x) && x.trim().split(/\s+/).length <= 8) : !label || DECLINING_LABEL.test(label));
-// A word for bash, pasted as printed: bare when it is plain, else $'…' with \ ' and line breaks escaped.
-const shWord = (x) => (/^[\w@%+=:,./-]+$/.test(String(x)) ? String(x) : `$'${String(x).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r?\n/g, '\\n')}'`);
+// A word for bash, pasted as printed: bare when it is plain, else $'…' with \ and ' escaped and every
+// control character (a line break, a CR, a tab, ESC) as \xNN, so the pasted line holds none of them.
+const shWord = (x) => (/^[\w@%+=:,./-]+$/.test(String(x)) ? String(x) : `$'${String(x).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/[\x00-\x1f\x7f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`)}'`);
 // What the supervisor writes themselves in a printed ask; ask refuses one left as printed.
 const DOOR_FILL = '<write your recommendation, from the words the owner used>';
 const DOOR_REWORD = '<reword this question, in 300 characters at most: ';

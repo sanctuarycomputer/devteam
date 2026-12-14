@@ -197,7 +197,7 @@ test('C4c who may mark, and what', fresh(() => {
   refusedQuietly(() => cli(addressed(id), { DEVTEAM_ROLE: 'responder' }), /responder/);
   // the supervisor's own mark from a shell left in a plan's worktree: refused as that planner, and told the way out
   const own = note('plan-pricing', h1); handed(own, 'supervisor');
-  refusedQuietly(() => asIn('plan-pricing', addressed(own), F.SUP), /was handed to supervisor, not to plan-pricing\. This shell is inside plan pricing's worktree .*\(cd \S+ && node docs\/devteam\/scripts\/devteam\.mjs artifact addressed /);
+  refusedQuietly(() => asIn('plan-pricing', addressed(own), F.SUP), /was handed to supervisor, not to plan-pricing\. This shell is inside plan pricing's worktree .*\(cd \S+ && DEVTEAM_ROLE=supervisor node docs\/devteam\/scripts\/devteam\.mjs artifact addressed /);
 }));
 
 test('C4c the rest of what a mark is refused for', fresh(() => {

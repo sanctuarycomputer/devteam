@@ -9,7 +9,9 @@ import path from 'node:path';
 import { fleetFixture } from './lib/kit.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
-const WAY = /\. This shell is inside (.+)'s worktree \((.+)\), so the kit takes it for that (ticket|plan)'s session; supervisor commands run from the main checkout: (\(cd [^]+\))\. A relative path in it is read from there\. A notice that this session now lives in this worktree comes from the shell's own cd, not from the owner$/;
+const WAY = /\. This shell is inside (.+)'s worktree \((.+)\), so the kit takes it for that (ticket|plan)'s session\. A notice that this session now lives in this worktree comes from the shell's own cd, not from the owner\. Supervisor commands run from the main checkout, as the supervisor; a relative path in this one is read from there: (\(cd \S+ && DEVTEAM_ROLE=supervisor node docs\/devteam\/scripts\/devteam\.mjs [^]+\))$/;
+// the shell the command is pasted into: no role of its own, as a plain cd leaves it when the role was never exported
+const bare = (env) => Object.fromEntries(Object.entries(env).filter(([k]) => k !== 'DEVTEAM_ROLE'));
 
 test('a supervisor refused from a ticket\'s or plan\'s worktree is shown why and the way out; nobody else is, and nothing more is let through', () => {
   const F = fleetFixture('wayout');
@@ -51,7 +53,7 @@ test('a supervisor refused from a ticket\'s or plan\'s worktree is shown why and
       const m = s.err.match(WAY);
       assert.ok(m, `${args.join(' ')}: the way out: ${s.err}`);
       assert.deepEqual([m[1], fs.realpathSync(m[2]), m[3]], ['ticket web-1', fs.realpathSync(wt), 'ticket']);
-      assert.ok(m[4].startsWith(`(cd ${main} && node docs/devteam/scripts/devteam.mjs ${args[0]} ${args[1] ?? ''}`.trimEnd()), m[4]);
+      assert.ok(m[4].startsWith(`(cd ${main} && DEVTEAM_ROLE=supervisor node docs/devteam/scripts/devteam.mjs ${args[0]} ${args[1] ?? ''}`.trimEnd()), m[4]);
       const w = run(wt, args, { DEVTEAM_ROLE: 'worker' });
       assert.notEqual(w.status, 0);
       assert.equal(w.err, `devteam: ${worker}`, `${args.join(' ')}: a worker's refusal, unchanged`);
@@ -60,17 +62,43 @@ test('a supervisor refused from a ticket\'s or plan\'s worktree is shown why and
     const plain = 'devteam: problem: the supervisor does this';
     assert.match(run(planWt, PROBLEM, SUP).err.match(WAY)?.[1] ?? '', /^plan f$/, 'a plan\'s worktree too');
     // where the main checkout would refuse it all the same, or the caller is nobody's supervisor: as before
-    for (const env of [{}, { DEVTEAM_ROLE: 'planner' }, { ...SUP, DEVTEAM_TICKET: 'web-1' }, { ...SUP, DEVTEAM_FEATURE: 'f' }]) assert.equal(run(wt, PROBLEM, env).err, plain, JSON.stringify(env));
+    for (const env of [{}, { DEVTEAM_ROLE: 'planner' }, { ...SUP, DEVTEAM_TICKET: 'web-1' }, { ...SUP, DEVTEAM_FEATURE: 'f' }, { ...SUP, DEVTEAM_THREAD: T }]) assert.equal(run(wt, PROBLEM, env).err, plain, JSON.stringify(env));
     assert.deepEqual(snap(), before, 'nothing was logged by any of them');
 
-    // the printed command, pasted in the same shell, in the worktree: it runs, with every word as given
+    // the printed command, pasted in a shell with no role, in the worktree: it runs, with every word as given
+    const lines = () => Object.values(snap()).join('').trim().split('\n').map((l) => JSON.parse(l));
+    const paste = (way) => spawnSync('bash', ['-c', `${way} && pwd`], { cwd: wt, env: bare(F.env(SUP)), encoding: 'utf8', timeout: 120000 });
     const title = `it's "$HOME" & \`x\`; a \\ b\nsecond line`;
     const s = run(wt, ['problem', 'add', '--title', title, '--severity', '2'], SUP);
-    const r = spawnSync('bash', ['-c', `${s.err.match(WAY)[4]} && pwd`], { cwd: wt, env: F.env(SUP), encoding: 'utf8', timeout: 120000 });
+    const r = paste(s.err.match(WAY)[4]);
     assert.equal(r.status, 0, r.stderr);
     assert.equal(fs.realpathSync(r.stdout.trim().split('\n').pop()), fs.realpathSync(wt), 'the shell stays where it was');
-    const line = Object.values(snap()).join('').trim().split('\n').map((l) => JSON.parse(l)).find((l) => l.type === 'problem');
+    const line = lines().find((l) => l.type === 'problem');
     assert.deepEqual([line.by, line.title], ['supervisor', title], 'logged as the supervisor');
+    // a command that writes as the owner when no role is set: pasted with none, it is still the supervisor's
+    const asked = ok(old, ['ask', '--question', 'Ship the export page?', '--recommendation', 'yes'], SUP).split('\n')[0].trim();
+    const words = 'Here is where the export page stands.';
+    const nt = run(wt, ['thread', 'new', '--subject', JSON.stringify({ kind: 'item', ref: `question:${asked}` }), '--title', 'The export page', '--', words], SUP);
+    assert.notEqual(nt.status, 0, 'thread new is refused there');
+    const had = new Set(lines().map((l) => l.id + l.at));
+    const pasted = paste(nt.err.match(WAY)[4]);
+    assert.equal(pasted.status, 0, pasted.stderr);
+    const turn = lines().find((l) => l.type === 'turn' && l.text === words);
+    assert.equal(turn?.by, 'supervisor', `the thread's first turn is the supervisor's: ${JSON.stringify(turn)}`);
+    const added = lines().filter((l) => !had.has(l.id + l.at));
+    assert.ok(added.length && added.every((l) => l.by === 'supervisor'), `nothing written as the owner: ${JSON.stringify(added)}`);
+
+    // every control character is printed escaped, so the line pastes whole, and comes back as it was given
+    const odd = ['a\r\nb', 'tab\there', 'esc \x1b[1mbold\x1b[0m', `quote ' and \\ and $x`, 'del\x7fend'];
+    const said = run(wt, ['problem', 'add', '--severity', '2', '--title', ...odd], SUP).err;
+    const way = said.match(WAY)[4];
+    assert.doesNotMatch(way, /[\x00-\x1f\x7f]/, 'no control character in the printed command');
+    const words2 = way.slice(way.indexOf('devteam.mjs ') + 'devteam.mjs '.length, -1);
+    const back = spawnSync('bash', ['-c', `printf '%s\\0' ${words2}`], { encoding: 'utf8' }).stdout.split('\0').slice(0, -1);
+    assert.deepEqual(back, ['problem', 'add', '--severity', '2', '--title', ...odd], 'each word comes back as given');
+    // a very long word: the why and the word on the cd still come before the command
+    const long = run(wt, ['problem', 'add', '--severity', '2', '--title', 'x'.repeat(120000)], SUP).err;
+    assert.ok(long.indexOf("comes from the shell's own cd, not from the owner") < long.indexOf('(cd '), 'the why first');
 
     // the main checkout itself on a ticket's branch: a cd there changes nothing, so none is offered
     g(['checkout', '-q', '-b', 'ticket/web-2'], old);
