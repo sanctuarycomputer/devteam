@@ -415,7 +415,8 @@ test('salience A5: signals lists the keys over the bar with what they owe, signa
   const odd = F.run(F.old, ['signals', '--at', iso(T)], H.env);
   assert.equal(odd.status, 0, `refs that are no list stop nothing: ${odd.err}`);
   assert.match(odd.out, /"a live ask" {2}owed an answer/);
-  // nor does an object no string can be made of, in any field read here as a word
+  // nor does a field of the wrong type that a reader takes for a word: a mistyped one, or an object no
+  // string can be made of
   const C = { toString: 1 };
   const judged = { class: 'signal-judgment', what: 'judged', authority: 'constitution', signals: ['a live ask'], judgment: { route: 'act' } };
   const stopped = Object.entries({
@@ -424,6 +425,9 @@ test('salience A5: signals lists the keys over the bar with what they owe, signa
     'a sensor line, its source': (O) => O.sensor('down', { source: C }),
     'a judgment, its route': (O) => O.put('supervisor', 'decision', { ...judged, judgment: { route: C } }),
     'a decision, its class': (O) => O.put('supervisor', 'decision', { ...judged, class: C }),
+    'a decision, its approved_by a number': (O) => O.put('supervisor', 'decision', { ...judged, authority: 'owner', approved_by: 7 }),
+    'a decision, its approved_by a list': (O) => O.put('supervisor', 'decision', { ...judged, authority: 'owner', approved_by: ['q-1'] }),
+    'a note with no key, its kind': (O) => O.note(KIT1, undefined, { kind: C }),
     'a decision, its authority': (O) => O.put('supervisor', 'decision', { ...judged, authority: C }),
   }).filter(([name, write]) => {
     const O = world(`a5-${name.replace(/\W+/g, '-')}`);

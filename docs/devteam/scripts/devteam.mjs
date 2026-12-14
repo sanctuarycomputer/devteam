@@ -26728,7 +26728,7 @@ function signalGroups() {
 //   agent     everything else, whatever source, trust or confirmation it claims
 function salienceOf(o, w = salienceSettings(), demoted = loadSettings().telemetry_kinds) {
   const turn = o?.type === 'turn';
-  if (turn ? o.created_by !== 'owner' || typeof o.thread !== 'string' : o?.type !== 'observation' || isTelemetry(o, demoted) || (o.created_by === 'owner' ? o.kind === 'reading' : BOOKKEEPING_KINDS.includes(o.kind))) return null;
+  if (turn ? o.created_by !== 'owner' : o?.type !== 'observation' || isTelemetry(o, demoted) || (o.created_by === 'owner' ? o.kind === 'reading' : BOOKKEEPING_KINDS.includes(o.kind))) return null;
   const by = writerClass(o.created_by);
   const from = turn ? null : provenanceOf(o).from;
   const cls = by === 'owner' ? 'owner' : from === 'sensor' ? 'sensor' : ['metrics', 'spend'].includes(from) ? 'check'
@@ -26744,7 +26744,7 @@ function salienceOf(o, w = salienceSettings(), demoted = loadSettings().telemetr
   // a key is a string, whatever a hand-written line put there
   const key = turn ? `thread:${o.thread}` : signalKeyOf(o);
   // one source: the class, its writer, and the sensor or detector behind the line
-  return { key: typeof key === 'string' ? key : JSON.stringify(key), cls, source: `${cls}|${o.created_by}|${cls === 'sensor' ? JSON.stringify(o.source ?? '') : cls === 'check' ? o.detector ?? '' : ''}`, s };
+  return { key: typeof key === 'string' ? key : JSON.stringify(key), cls, source: `${cls}|${o.created_by}|${cls === 'sensor' ? o.source ?? '' : cls === 'check' ? o.detector ?? '' : ''}`, s };
 }
 // Every signal key's salience at a time, and what it is owed (the design's Accumulation and Latches).
 // S = 1 − Π(1 − s × 2^(−age / half-life)) over the key's items, one per source per UTC day (its
@@ -26773,17 +26773,18 @@ function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
   const keys = new Map(), keyOf = new Map();
   let ops = 0;
   const ms = (at) => Date.parse(at);
+  // a hand-written line may hold any type where a word belongs, and what reads it then throws: such a
+  // record counts for nothing, so one line never hides every other key
+  const read = (fn) => { try { return fn(); } catch { return null; } };
   for (const o of [...logObjects('observation'), ...logObjects('turn')]) {
     ops++;
     if (!(ms(o.created_at) <= now)) continue;
-    const x = salienceOf(o, w, demoted);
+    const x = read(() => salienceOf(o, w, demoted));
     if (!x) continue;
     keyOf.set(o.id, x.key);
     const k = keys.get(x.key) ?? keys.set(x.key, { items: [], answers: [] }).get(x.key);
     k.items.push({ id: o.id, at: o.created_at, ...x });
   }
-  // Hand-written lines: a field read as a word below is checked to be one first, since a template or a
-  // regex throws on an object no string can be made of, and one such line would hide every key.
   // a record at `at` names keys and item ids: whole, it answers both latches, else the explanation's
   const names = (id, at, vs, whole) => {
     if (!Array.isArray(vs) || !(ms(at) <= now)) return;
@@ -26795,7 +26796,7 @@ function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
   const written = (o) => [{ at: o.created_at, ...(firsts.get(o.id) ?? {}) }, ...o.updates];
   for (const type of ['act', 'question', 'problem']) for (const o of logObjects(type)) if (!(type === 'act' && correctionOf(o))) names(o.id, o.created_at, o.signals, true);
   for (const p of logObjects('problem')) for (const l of written(p)) if (Array.isArray(l.fingerprints) && l.fingerprints.length) names(p.id, l.at, [...l.fingerprints, ...(Array.isArray(l.refs) ? l.refs : [])], true);
-  for (const d of logObjects('decision')) if (d.signals && [d.class, d.authority].every((x) => x == null || typeof x === 'string') && liveDecision(d)) names(d.id, d.created_at, d.signals, d.class === 'signal-judgment' ? typeof d.judgment?.route === 'string' && /^(wait|covered)\b/.test(d.judgment.route) : d.class === 'signal-explain' && d.scope === 'no-action');
+  for (const d of logObjects('decision')) if (d.signals && read(() => liveDecision(d))) names(d.id, d.created_at, d.signals, d.class === 'signal-judgment' ? typeof d.judgment?.route === 'string' && /^(wait|covered)\b/.test(d.judgment.route) : d.class === 'signal-explain' && d.scope === 'no-action');
   for (const k of logObjects('knowledge')) names(k.id, k.created_at, k.evidence, false);
   for (const t of logObjects('ticket')) for (const l of written(t)) names(t.id, l.at, l.from, false);
   // a reply answers its thread's key once no owner turn there is owed, each turn by its own route; the
