@@ -106,9 +106,11 @@ const UNFILLED_GIVES = {
   },
 };
 
-// how many parameters a function declares: fn.length stops at the first default, which a port may add
+// how many parameters a function declares: fn.length stops at the first default, which a port may add. Its source
+// with comments and strings blanked; a bare arrow takes one; else the commas at the top of its first list.
 function params(fn) {
-  const src = fn.toString().replace(/'[^'\n]*'|"[^"\n]*"/g, "''");
+  const src = fn.toString().replace(/\/\*[^]*?\*\/|\/\/[^\n]*/g, ' ').replace(/'[^'\n]*'|"[^"\n]*"|`[^`]*`/g, "''");
+  if (/^(async\s+)?[\w$]+\s*=>/.test(src)) return 1;
   let depth = 0, n = 0, any = false;
   for (const c of src.slice(src.indexOf('('))) {
     if (')]}'.includes(c) && --depth === 0) break;
@@ -156,6 +158,14 @@ test('stubs: a name no longer exported, or with other parameters, fails', () => 
   assert.throws(() => signature('a', {}, { b: 1 }), /a\.b is there/);
   signature('a', (kind, { icon = false, data = {} } = {}) => `${kind}${icon}${data}`, 2);
   signature('a', { b(person, cls = '(,', attrs = '') { return `${person}${cls}${attrs}`; } }, { b: 3 });
+  signature('a', (s, _t, { note = '', cls = { a: [1, 2] } } = {}) => `${s}${note}${cls}`, 3);
+  signature('a', (q) => q, 1);
+  signature('a', q => q, 1); // eslint-disable-line arrow-parens
+  signature('a', async (x /* one, */, y) => x + y, 2);
+  signature('a', function f(x, // the first, (
+    y) { return x + y; }, 2);
+  signature('a', () => '', 0);
+  signature('a', (x = `a,(${1}`, y) => x + y, 2);
 });
 
 // ---- same markup ----
