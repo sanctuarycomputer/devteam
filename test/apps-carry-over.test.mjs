@@ -9,6 +9,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -154,8 +155,12 @@ function treeAt(repo, sha) {
   const ids = new Map(git(repo, 'ls-tree', '-r', '-z', sha, '--', 'docs/devteam/dashboard', 'apps', 'test/split/ledger').split('\0').filter(Boolean).map((l) => { const [meta, file] = l.split('\t'); return [file, meta.split(' ')[2]]; }));
   return { ids, text: (file) => (ids.has(file) ? git(repo, 'cat-file', 'blob', ids.get(file)) : null) };
 }
+// The base's fetch: a try, then one more after each wait, so a short outage passes. 110 s at most, under
+// the 120 s that test/run.mjs may give a file this quick (FIT), so git's own words are what fails.
+const FETCH = { tryMs: 30000, waits: [5000, 15000], pause: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) };
 // { repo, sha } to read the base from, or null for a commit with no parent
-function baseOf(repo) {
+function baseOf(repo, opts = {}) {
+  const { tryMs, waits, pause } = { ...FETCH, ...opts };
   const head = git(repo, 'rev-parse', 'HEAD').trim();
   const left = ask(repo, 'merge-base', 'HEAD', 'refs/remotes/origin/main');
   if (left && left !== head) return { repo, sha: left };
@@ -166,15 +171,20 @@ function baseOf(repo) {
   const scratch = fs.mkdtempSync(path.join(tmp, 'base-'));
   git(scratch, 'init', '-q');
   const url = git(repo, 'remote', 'get-url', 'origin').trim();
-  let r;
-  for (let n = 0; n < 2; n++) { r = run(scratch, ['fetch', '-q', '--depth=1', '--no-tags', url, sha], { timeout: 60000 }); if (r.status === 0) return { repo: scratch, sha }; }
-  throw new Error(`can't read the base ${sha}, to see which old pages changed: git fetch said ${r.stderr.trim() || r.signal}`);
+  let said = '';
+  for (const wait of [0, ...waits]) {
+    if (wait) pause(wait);
+    const r = run(scratch, ['fetch', '-q', '--depth=1', '--no-tags', url, sha], { timeout: tryMs });
+    if (r.status === 0) return { repo: scratch, sha };
+    said = r.stderr.trim() || (r.error?.code === 'ETIMEDOUT' ? `nothing in ${tryMs / 1000} s` : r.error?.message ?? r.signal);
+  }
+  throw new Error(`can't read the base ${sha}, to see which old pages changed. In ${waits.length + 1} tries, git fetch last said: ${said}`);
 }
 // the two trees to compare. With no base there is nothing to judge, so the tests skip; a base that can't be
 // read is an error, thrown where a test asks for the trees, so the tests that don't need it still run
-function sides(repo) {
+function sides(repo, opts) {
   let at = null, unread = null;
-  try { at = baseOf(repo); } catch (e) { unread = e; }
+  try { at = baseOf(repo, opts); } catch (e) { unread = e; }
   const skip = at || unread ? false : 'this repository holds one commit, so there is no change to judge';
   return { at, skip, trees: () => { if (unread) throw unread; return { base: treeAt(at.repo, at.sha), head: treeAt(repo, 'HEAD') }; } };
 }
@@ -203,6 +213,11 @@ test("L4: the old pages' scripts still parse without their comments, so nothing 
 });
 
 // ---- fixtures ----
+// the machine's git settings (hooks, protocols, remote names) are not what a fixture repo tests
+function plainGit(t) {
+  Object.assign(env, { GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' });
+  t.after(() => { delete env.GIT_CONFIG_GLOBAL; delete env.GIT_CONFIG_NOSYSTEM; });
+}
 const INDEX = 'docs/devteam/dashboard/index.html', HUB = 'docs/devteam/dashboard/hub.html';
 const PAGE = '<!doctype html>\n<style>\n.a { color: red; }\n</style>\n<p>Hi</p>\n<script>\nconst a = 1;\n</script>\n';
 const tree = (files) => ({ ids: new Map(Object.entries(files).map(([f, t]) => [f, t])), text: (f) => files[f] ?? null });
@@ -318,9 +333,7 @@ test('F6: the list from before the rule takes no new commit and drops one only f
   for (const text of ['{', '{}', '{"commits":["abc"]}', JSON.stringify({ commits: [a, a] })]) assert.match(of(list(a), { [BEFORE]: text }).join('\n'), /wants/, text);
 });
 test('F7: the base is where the branch left main, else the first parent, fetched when the checkout is one commit deep', (t) => {
-  // the machine's git settings (hooks, protocols, remote names) are not what is tested here
-  Object.assign(env, { GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' });
-  t.after(() => { delete env.GIT_CONFIG_GLOBAL; delete env.GIT_CONFIG_NOSYSTEM; });
+  plainGit(t);
   const R = path.join(tmp, 'origin');
   fs.mkdirSync(R);
   const g = (...a) => git(R, '-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'commit.gpgsign=false', ...a).trim();
@@ -355,8 +368,43 @@ test('F7: the base is where the branch left main, else the first parent, fetched
   assert.notEqual(got.repo, ci, 'fetched beside the checkout, not into it');
   const why = owed(treeAt(got.repo, got.sha), treeAt(ci, 'HEAD'));
   assert.ok(why.includes(INDEX) && !why.includes(HUB), why);
-  git(ci, 'remote', 'set-url', 'origin', path.join(tmp, 'gone'));
-  assert.throws(() => baseOf(ci), new RegExp(`can't read the base ${moved}`), 'a base that cannot be fetched is an error, never a pass');
-  assert.equal(sides(ci).skip, false, 'a base that cannot be fetched is never a skip');
-  assert.throws(sides(ci).trees, /can't read the base/);
+});
+test("F8: a base that can't be fetched is tried three times, 110 s at most, then is an error, never a skip or a pass", async (t) => {
+  plainGit(t);
+  const R = path.join(tmp, 'f8'), ci = path.join(tmp, 'f8-ci'), gone = path.join(tmp, 'f8-gone');
+  fs.mkdirSync(R);
+  const commit = (msg) => { git(R, '-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', msg); return git(R, 'rev-parse', 'HEAD').trim(); };
+  git(R, 'init', '-q', '-b', 'main');
+  git(R, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+  const sha = commit('one');
+  commit('two');
+  git(tmp, 'clone', '-q', '--depth=1', `file://${R}`, ci);
+  git(ci, 'remote', 'set-url', 'origin', gone);
+
+  // refused each time
+  let waits = [];
+  const pause = (ms) => { waits.push(ms); };
+  assert.throws(() => baseOf(ci, { pause }), new RegExp(`can't read the base ${sha}.* In 3 tries, git fetch last said: .*f8-gone`), "git's own words");
+  assert.deepEqual(waits, [5000, 15000], 'a wait before each new try');
+  const s = sides(ci, { pause });
+  assert.equal(s.skip, false, 'never a skip');
+  assert.throws(s.trees, /can't read the base/);
+
+  // no answer: the port takes the connection and says nothing
+  const mute = net.createServer(() => {});
+  await new Promise((r) => mute.listen(0, '127.0.0.1', r));
+  t.after(() => mute.close());
+  git(ci, 'remote', 'set-url', 'origin', `git://127.0.0.1:${mute.address().port}/x`);
+  const began = Date.now();
+  assert.throws(() => baseOf(ci, { pause, tryMs: 500 }), /In 3 tries, git fetch last said: nothing in 0\.5 s/);
+  assert.ok(Date.now() - began < 30000, 'each try is stopped at its limit (1.5 s here; the bound is loose for a slow machine)');
+  assert.ok(FETCH.tryMs * (FETCH.waits.length + 1) + FETCH.waits.reduce((a, b) => a + b) <= 110000, 'every try and wait fits in 110 s');
+
+  // refused once, then back
+  git(ci, 'remote', 'set-url', 'origin', gone);
+  waits = [];
+  const got = baseOf(ci, { pause: (ms) => { waits.push(ms); fs.symlinkSync(R, gone); } });
+  assert.equal(got.sha, sha);
+  assert.equal(git(got.repo, 'rev-parse', `${sha}^{commit}`).trim(), sha, 'the base is there to read');
+  assert.deepEqual(waits, [5000], 'one wait, then it passes');
 });
