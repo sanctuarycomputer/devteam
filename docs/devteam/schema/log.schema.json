@@ -41,7 +41,9 @@
         "thread",
         "turn",
         "artifact",
-        "scenario"
+        "scenario",
+        "claim",
+        "stack"
       ]
     },
     "op": {
@@ -568,6 +570,11 @@
             "items": {
               "type": "string"
             }
+          },
+          "depends_why": {
+            "description": "Why a dependency is a real need (design no-ticket-waits-on-something-that-isn-t-): dependency id to text of 1 to 300 characters, each key in depends_on (ticket set checks both). A cross-feature dependency that shares a footprint and has none reads as an ordering edge (wait-class@1 order-edge). Shown, never parsed. null clears it.",
+            "type": ["object", "null"],
+            "x-tip": "Why each dependency is a real need."
           },
           "contracts": {
             "description": "Interfaces it provides to other tickets, and ones it consumes.",
@@ -2132,6 +2139,10 @@
             "type": "string",
             "description": "What materially changed since the owner answered the same decision, when a question asks it again (ask --new-because). The owner reads it first: \"Asked again because: …\"."
           },
+          "follows": {
+            "type": "string",
+            "description": "A one-way door's: the answered one-way door it names or whose answer led to it, when it is a different door (ask --follows <qid>). It never replaces that answer. Its context says what it decides that the other didn't."
+          },
           "no_default": {
             "type": "string",
             "description": "Why a question that would otherwise carry a default can't go ahead on the owner's silence (ask --no-default). The owner reads it with the question."
@@ -3619,6 +3630,35 @@
         "additionalProperties": false,
         "x-required-new": ["archived"]
       },
+      "claim": {
+        "description": "claims@1 (test/contracts/claims.md; design no-ticket-waits-on-something-that-isn-t-, §3): who holds a ticket's parts while it is built. Every line is its own record, never set later: envelope op new, id c-<stamp>-<writer>, and event new (a claim taken: ticket, parts, marker when worker <id> took it) or end (a claim given back: ticket, of the claim line it ends, cause). Which fields go with which event is the writers' rule (kit-1686, kit-1687); this schema can't state it. The supervisor (worker <id>, merge, the tick) and the ticket's own worker (phase build, phase contract, phase parked) write them.",
+        "type": "object",
+        "properties": {
+          "event": { "description": "new: a claim taken; end: one given back.", "enum": ["new", "end"] },
+          "ticket": { "description": "The ticket that holds, or held, the parts.", "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*-[0-9]{2,}-[a-z0-9]+(-[a-z0-9]+)*$" },
+          "parts": { "description": "On a new claim: the touches it held when taken (it covers the ticket's current touches whenever read).", "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+          "marker": { "description": "On a new claim taken by worker <id>: the launch's start marker (run/starting/<name>.<pid>).", "type": "string", "minLength": 1 },
+          "of": { "description": "On an end: the id of the claim line it ends.", "type": "string", "pattern": "^c-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$" },
+          "cause": { "description": "On an end: why the claim ended.", "enum": ["merged","done-elsewhere","superseded","parked","ended","removed","launch-failed","lost-race","phase-refused"] }
+        },
+        "additionalProperties": false,
+        "x-required-new": ["event", "ticket"],
+        "x-tip": "A ticket taking or giving back the parts it builds on."
+      },
+      "stack": {
+        "description": "stack@1 (test/contracts/claims.md §stack; design §7): a ticket built on another's unmerged work. Every line is its own record, never set later: envelope op new, id b-<stamp>-<writer>, and event new (ticket stacked on base at its head sha) or end (the stack ended without base's merge: cause). The supervisor's alone (worker <id> for a stacked row, unstack).",
+        "type": "object",
+        "properties": {
+          "event": { "description": "new: a stack started; end: one ended.", "enum": ["new", "end"] },
+          "ticket": { "description": "The stacked ticket.", "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*-[0-9]{2,}-[a-z0-9]+(-[a-z0-9]+)*$" },
+          "base": { "description": "Its one unmerged dependency it builds on.", "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*-[0-9]{2,}-[a-z0-9]+(-[a-z0-9]+)*$" },
+          "sha": { "description": "On a new stack: base's head it was cut from.", "type": "string", "pattern": "^[0-9a-f]{40}$" },
+          "cause": { "description": "On an end: why it ended.", "enum": ["merged","declined","superseded","let-go"] }
+        },
+        "additionalProperties": false,
+        "x-required-new": ["event", "ticket", "base"],
+        "x-tip": "A ticket built on another's unmerged work."
+      },
       "scenario": {
         "description": "A scenario (kit-1332; kit-1339 writes them): a dated forecast over one series, id f-<stamp>-<writer>. Its new line says what is expected of the series' one reduction (reduce over window_days, as series value takes it) at its horizon, and how likely (p); expect holds exactly one of above, below or between (scenario add checks that; this schema can't). Its fields never change after new: one set line, the supervisor's alone (observe-metrics writes it at the horizon), records outcome (hit, miss, or unscored when there is no data or the series is held), value, brier ((p - o)^2, o 1 for a hit and 0 for a miss; none when unscored) and scored_at. A score grants nothing.",
         "x-tip": "A dated forecast over a series, scored when its day comes.",
@@ -4082,7 +4122,9 @@
       "spend": "s",
       "thread": "t",
       "turn": "u",
-      "scenario": "f"
+      "scenario": "f",
+      "claim": "c",
+      "stack": "b"
     },
     "pattern": "^[a-z]-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$",
     "keyed": {
@@ -4129,7 +4171,9 @@
         "turn",
         "thread",
         "artifact",
-        "scenario"
+        "scenario",
+        "claim",
+        "stack"
       ],
       "planner": [
         "feature",
@@ -4145,7 +4189,8 @@
         "gate",
         "observation",
         "message",
-        "turn"
+        "turn",
+        "claim"
       ],
       "responder": [
         "turn",
@@ -4241,6 +4286,7 @@
           "risk",
           "serves",
           "depends_on",
+          "depends_why",
           "contracts",
           "touches",
           "touches_components",
@@ -4261,6 +4307,7 @@
           "risk",
           "serves",
           "depends_on",
+          "depends_why",
           "contracts",
           "touches",
           "touches_components",
@@ -4282,6 +4329,7 @@
           "risk",
           "serves",
           "depends_on",
+          "depends_why",
           "contracts",
           "touches",
           "touches_components",
