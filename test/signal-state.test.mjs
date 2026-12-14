@@ -71,10 +71,11 @@ test('salience A1: the design\'s worked numbers', () => {
   W.finding('joined');
   W.sensor('marked');
   W.sensor('unmarked', { trust: 'unmarked' });
+  W.sensor('stale', { trust: 'stale' }); // marked once, its check changed since
   const s = W.state();
-  const got = Object.fromEntries(['ask', `thread:${turn}`, 'relayed', 'vague', 'agents', 'joined', 'marked', 'unmarked'].map((k) => [k === `thread:${turn}` ? 'turn' : k, [two(s.get(k)?.s ?? NaN), s.get(k)?.capped]]));
+  const got = Object.fromEntries(['ask', `thread:${turn}`, 'relayed', 'vague', 'agents', 'joined', 'marked', 'unmarked', 'stale'].map((k) => [k === `thread:${turn}` ? 'turn' : k, [two(s.get(k)?.s ?? NaN), s.get(k)?.capped]]));
   assert.deepEqual(got, {
-    ask: [0.67, false], turn: [0.53, false], relayed: [0.44, true], vague: [0.15, false], agents: [0.44, true], joined: [0.32, false], marked: [0.36, false], unmarked: [0.18, false],
+    ask: [0.67, false], turn: [0.53, false], relayed: [0.44, true], vague: [0.15, false], agents: [0.44, true], joined: [0.32, false], marked: [0.36, false], unmarked: [0.18, false], stale: [0.18, false],
   });
   // the relayed ask is worth 0.50 by itself: the cap holds it under the bar, not its weight
   assert.equal(two(s.get('relayed').inputs[0].s), 0.5);
@@ -215,6 +216,12 @@ test('salience A6: an owner turn is an item on its thread, and a later reply by 
   const latch = (m, t) => { const { explain, answer } = m.get(`thread:${t}`).latch; return [explain.owed, answer.owed]; };
   for (const [name, t] of Object.entries(answered)) { assert.deepEqual(latch(before, t), [true, true], `${name}: owed until then`); assert.deepEqual(latch(s, t), [false, false], `${name} answers it`); }
   for (const [name, t] of Object.entries(owed)) assert.deepEqual(latch(s, t), [true, true], `${name}: still owed`);
+  // a reply at the turn's own millisecond answers it (as owedIn has it), whichever log file is read first
+  const tie = thread();
+  W.put('owner', 'turn', { thread: tie, text: 'Please fix it', ...TO(KIT2) });
+  say(KIT2, {}, T)(tie);
+  assert.deepEqual(latch(W.state(), tie), [false, false], 'a reply at the same moment answers it');
+  assert.equal(JSON.parse(F.ok(F.old, ['thread', 'show', tie, '--json'], W.env)).waiting, 'owner', 'as owedIn has that too');
   // a resolve answers what was owed when it was written, and a turn on a later day is owed from its own
   // time, then answered by its own route alone: the turn the resolve left behind asks for nothing more
   const DAY3 = T + 3 * DAY;
@@ -385,6 +392,28 @@ test('salience A5: signals lists the keys over the bar with what they owe, signa
   assert.equal(text.length, 2);
   assert.match(text[0], new RegExp(`^0\\.66 .*"checkout: slow \\\\"form\\\\"".*owed an answer by ${iso(now + HOUR)}.*${first} owner 0\\.66`));
   assert.equal(F.ok(F.old, ['signals', '--at', iso(now - DAY)], W.env).trim(), 'no signals over the bar, and none owed');
+
+  // both owed: the deadline is the earlier, the explanation's here, and the words give each its own time
+  const B2 = world('a5-both');
+  B2.sensor('old and new', {}, T);
+  B2.note('owner', 'old and new', { source: 'owner' }, T + 5 * DAY);
+  const t5 = T + 5 * DAY + HOUR / 2;
+  assert.deepEqual(B2.all(t5).signals.map((k) => [k.owes, k.deadline]), [['answer', iso(T + DAY)]], 'the earlier of the two');
+  assert.ok(F.ok(F.old, ['signals', '--at', iso(t5)], B2.env).includes(`owed an answer by ${iso(T + 5 * DAY + HOUR)}, an explanation by ${iso(T + DAY)}`), 'each time is its own');
+
+  // a hand-written line whose fields aren't the kit's shapes hides no other key: a key that is a number,
+  // tied at S 0 with a key long faded, and an incident's refs that are no list
+  const H = world('a5-odd');
+  H.note('owner', 'a live ask', { kind: 'ask', source: 'owner' });
+  H.note(KIT1, 'faded', {}, T - 200 * DAY);
+  H.note(KIT1, 7, { clarity: 0 });
+  const listed = F.run(F.old, ['signals', '--json', '--all', '--at', iso(T)], H.env);
+  assert.equal(listed.status, 0, `a key that is a number stops nothing: ${listed.err}`);
+  assert.deepEqual(JSON.parse(listed.out).signals.map((k) => k.key), ['a live ask', '7', 'faded']);
+  H.put('supervisor', 'problem', { title: 'x', severity: 4, realized: true, status: 'open', fingerprints: ['web:exception:E1'], refs: 5 });
+  const odd = F.run(F.old, ['signals', '--at', iso(T)], H.env);
+  assert.equal(odd.status, 0, `refs that are no list stop nothing: ${odd.err}`);
+  assert.match(odd.out, /"a live ask" {2}owed an answer/);
 
   const log = () => fs.readdirSync(path.join(W.run, 'log')).flatMap((f) => fs.readFileSync(path.join(W.run, 'log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   const explain = (...args) => { const said = F.ok(F.old, ['signal', 'explain', ...args], W.env); return [said, log().find((l) => l.id === said.split(':')[0])]; };

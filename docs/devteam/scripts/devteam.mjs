@@ -26742,7 +26742,7 @@ function salienceOf(o, w = salienceSettings(), demoted = loadSettings().telemetr
   const own = (v, lo, hi, d) => (Number.isFinite(v) && v >= lo && v <= hi ? v : d);
   const s = a * own(o.clarity, 0, 1, c) * ((own(o.stake, 1, 3, stake) + own(o.urgency, 1, 3, urgency)) / 6);
   // one source: the class, its writer, and the sensor or detector behind the line
-  return { key: turn ? `thread:${o.thread}` : signalKeyOf(o), cls, source: `${cls}|${o.created_by}|${cls === 'sensor' ? o.source ?? '' : cls === 'check' ? o.detector ?? '' : ''}`, s };
+  return { key: turn ? `thread:${o.thread}` : String(signalKeyOf(o)), cls, source: `${cls}|${o.created_by}|${cls === 'sensor' ? o.source ?? '' : cls === 'check' ? o.detector ?? '' : ''}`, s };
 }
 // Every signal key's salience at a time, and what it is owed (the design's Accumulation and Latches).
 // S = 1 − Π(1 − s × 2^(−age / half-life)) over the key's items, one per source per UTC day (its
@@ -26790,7 +26790,7 @@ function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
   for (const l of readLog().lines) if (l.op === 'new' && (l.type === 'problem' || l.type === 'ticket')) { ops++; const o = logGet(l.id); if (o && o.created_at === l.at && o.created_by === l.by && !firsts.has(l.id)) firsts.set(l.id, l); }
   const written = (o) => [{ at: o.created_at, ...(firsts.get(o.id) ?? {}) }, ...o.updates];
   for (const type of ['act', 'question', 'problem']) for (const o of logObjects(type)) if (!(type === 'act' && correctionOf(o))) names(o.id, o.created_at, o.signals, true);
-  for (const p of logObjects('problem')) for (const l of written(p)) if (Array.isArray(l.fingerprints) && l.fingerprints.length) names(p.id, l.at, [...l.fingerprints, ...(l.refs ?? [])], true);
+  for (const p of logObjects('problem')) for (const l of written(p)) if (Array.isArray(l.fingerprints) && l.fingerprints.length) names(p.id, l.at, [...l.fingerprints, ...(Array.isArray(l.refs) ? l.refs : [])], true);
   for (const d of logObjects('decision')) if (d.signals && liveDecision(d)) names(d.id, d.created_at, d.signals, d.class === 'signal-judgment' ? /^(wait|covered)\b/.test(d.judgment?.route ?? '') : d.class === 'signal-explain' && d.scope === 'no-action');
   for (const k of logObjects('knowledge')) names(k.id, k.created_at, k.evidence, false);
   for (const t of logObjects('ticket')) for (const l of written(t)) names(t.id, l.at, l.from, false);
@@ -26801,7 +26801,8 @@ function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
   for (const [t, ts] of threads) {
     const resolves = (logGet(t)?.updates ?? []).filter((l) => l.status === 'resolved' && l.by === 'owner' && ms(l.at) <= now).map((l) => ({ resolve: true, created_at: l.at }));
     let owed = [];
-    for (const u of [...ts, ...resolves].sort(byTime)) {
+    // at one time the owner's turn comes first, so a reply or resolve of that moment answers it (owedIn)
+    for (const u of [...ts, ...resolves].sort((a, b) => byTime(a, b) || (b.created_by === 'owner') - (a.created_by === 'owner'))) {
       ops++;
       if (u.resolve) { owed = []; names(t, u.created_at, [`thread:${t}`], true); continue; }
       if (u.created_by === 'owner') { owed.push(u); continue; }
@@ -26854,21 +26855,19 @@ function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
 function cmdSignals() {
   const explainOwedMs = DAY; // how long an explanation may be owed; an answer's time is the setting answer_minutes
   const w = salienceSettings();
-  const due = (k) => {
-    const t = [k.answer.owed ? Date.parse(k.answer.since) + w.answer_minutes * 60000 : null, k.explain.owed ? Date.parse(k.explain.since) + explainOwedMs : null].filter((x) => x !== null);
-    return t.length ? new Date(Math.min(...t)).toISOString() : null;
-  };
-  const owes = (k) => (k.answer.owed ? 'answer' : k.explain.owed ? 'explanation' : null);
+  // what a key owes, each with its own time, the answer first; its deadline is the earliest
+  const dues = (k) => [['answer', k.answer, w.answer_minutes * 60000], ['explanation', k.explain, explainOwedMs]].filter(([, l]) => l.owed).map(([what, l, within]) => ({ what, by: new Date(Date.parse(l.since) + within).toISOString() }));
   if (command === 'signals') {
     const at = flags.at === undefined ? Date.now() : Date.parse(flagStr('at') ?? '');
     if (!Number.isFinite(at)) die('--at is a time: signals [--json] [--all] [--at <iso>]');
     const { keys, ops } = signalState({ now: at, w });
     const n = (x) => +x.toFixed(4);
     const latch = (l) => ({ owed: l.owed, since: l.since ?? null, ...(l.by ? { answered_by: l.by, answered_at: l.at, level: n(l.level) } : {}) });
-    const shown = keys.filter((k) => flags.all || k.s >= w.orient - 1e-9 || owes(k)).map((k) => ({ key: k.key, s: n(k.s), capped: k.capped, inputs: k.items.map((i) => ({ ...i, s: n(i.s) })), owes: owes(k), latch: { explain: latch(k.explain), answer: latch(k.answer) }, deadline: due(k) }));
+    const listed = keys.filter((k) => flags.all || k.s >= w.orient - 1e-9 || dues(k).length);
+    const shown = listed.map((k) => ({ key: k.key, s: n(k.s), capped: k.capped, inputs: k.items.map((i) => ({ ...i, s: n(i.s) })), owes: dues(k)[0]?.what ?? null, latch: { explain: latch(k.explain), answer: latch(k.answer) }, deadline: dues(k).map((d) => d.by).sort()[0] ?? null }));
     if (flags.json) return json({ at: new Date(at).toISOString(), orient: w.orient, act: w.act, signals: shown, ops });
     if (!shown.length) return out('no signals over the bar, and none owed');
-    for (const k of shown) out(`${k.s.toFixed(2)}${k.capped ? ' (capped: only agents\' notes)' : ''}  ${quoteData(k.key)}  ${k.owes ? `owed an ${k.owes} by ${k.deadline}` : 'nothing owed'}  (${k.inputs.slice(0, 3).map((i) => `${i.id} ${i.cls} ${i.s.toFixed(2)}`).join(', ')}${k.inputs.length > 3 ? `, ${k.inputs.length - 3} more` : ''})`);
+    for (const [nth, k] of shown.entries()) out(`${k.s.toFixed(2)}${k.capped ? ' (capped: only agents\' notes)' : ''}  ${quoteData(k.key)}  ${k.owes ? `owed ${dues(listed[nth]).map((d) => `an ${d.what} by ${d.by}`).join(', ')}` : 'nothing owed'}  (${k.inputs.slice(0, 3).map((i) => `${i.id} ${i.cls} ${i.s.toFixed(2)}`).join(', ')}${k.inputs.length > 3 ? `, ${k.inputs.length - 3} more` : ''})`);
     return;
   }
   const usage = 'usage: signal explain <key|o-id> --reason "<what it is>" | --no-action "<why not>" | --deferred ["<why>"]';
