@@ -311,3 +311,66 @@ for (const [name, [stubs, draw]] of Object.entries(CASES)) {
     if (!same(html, BEFORE[name])) assert.equal(norm(html), norm(BEFORE[name]), `${name} differs from before the seam`);
   });
 }
+
+// ---- pageTabGo: a page's tab choice, in the address and drawn at once ----
+// The file's own lines, its imports replaced: the head rules are the app's (shared/shell/shell.ts, thHead), the
+// router and the history are recorders. A head is as the app writes it: headFor puts the keys in its own order.
+async function tabGo(hash, state = null) {
+  const file = `${DASH}views/shell/page-tab.ts`;
+  assert.ok(fs.existsSync(path.join(ROOT, file)), 'page-tab.ts is in the tree');
+  const { parseHead, headFor, withPage } = await load(`${DASH}shared/shell/shell.ts`);
+  const { SHELL_ROUTES } = await load(`${DASH}lib/shell-routes.ts`);
+  const did = [], dataState = { HERE: 'before' };
+  const location = { hash, get href() { return `http://page/${this.hash}`; } }, history = { state };
+  const ctx = vm.createContext({
+    parseHead, headFor, withPage, SHELL_ROUTES, location, history, dataState,
+    goHead: (h) => { did.push(['goHead', h]); location.hash = h; },
+    replaceEntry: (s, _unused, url) => { did.push(['replace', s, url]); history.state = s; if (String(url).startsWith('#')) location.hash = url; },
+    showHead: (p) => did.push(['show', headFor(p)]),
+  });
+  const src = js(`${fnText(read(`${DASH}views/threads-panel/panel.ts`), 'thHead')}\n${read(file)}`);
+  vm.runInContext(src.replace(/^import .*$/gm, '').replace(/^export /gm, ''), ctx);
+  return { go: (...a) => { ctx.pageTabGo(...a); return JSON.parse(JSON.stringify(did)); }, dataState, history };
+}
+const tabCase = (name, fn) => test(`pageTabGo: ${name}`, fn);
+tabCase('a choice is a new entry, drawn at once', async () => {
+  const t = await tabGo('#loop?th=inbox');
+  assert.deepEqual(t.go('loop', 'lt', 'decide', 'observe'), [['goHead', '#loop?lt=decide&th=inbox'], ['show', '#loop?lt=decide&th=inbox']]);
+  assert.equal(t.dataState.HERE, 'before', "a new entry's place is the router's to set");
+});
+tabCase('the default drops the key', async () => {
+  const t = await tabGo('#loop?lt=decide');
+  assert.deepEqual(t.go('loop', 'lt', 'observe', 'observe'), [['goHead', '#loop'], ['show', '#loop']]);
+});
+tabCase('leaving Orient drops its Kind and Needs orienting, and only then', async () => {
+  const at = '#loop?lt=orient&kind=incident&orient=1';
+  const { parseHead, headFor } = await load(`${DASH}shared/shell/shell.ts`), { SHELL_ROUTES } = await load(`${DASH}lib/shell-routes.ts`);
+  const head = headFor(parseHead(at, SHELL_ROUTES));
+  assert.ok(head.includes('kind=incident') && head.includes('orient=1'), 'the head holds both');
+  assert.deepEqual((await tabGo(head)).go('loop', 'lt', 'act', 'observe')[0], ['goHead', '#loop?lt=act']);
+  assert.deepEqual((await tabGo(head)).go('loop', 'lt', 'orient', 'observe'), [], 'Orient again: the same head, nothing done');
+});
+tabCase('from another page, its state stays behind', async () => {
+  assert.deepEqual((await tabGo('#board?goal=g-1')).go('loop', 'lt', 'act', 'observe')[0], ['goHead', '#loop?lt=act']);
+});
+tabCase('the same head does nothing', async () => {
+  const t = await tabGo('#loop?lt=act');
+  assert.deepEqual(t.go('loop', 'lt', 'act', 'observe'), []);
+  assert.equal(t.dataState.HERE, 'before');
+});
+tabCase('over a link, the page under it is changed in place', async () => {
+  const t = await tabGo('#act/a-1', { page: '#loop?lt=orient', depth: 2 });
+  const stamp = { page: '#loop?lt=act', depth: 2 };
+  assert.deepEqual(t.go('loop', 'lt', 'act', 'observe'), [['replace', stamp, 'http://page/#act/a-1'], ['show', '#loop?lt=act']]);
+  assert.equal(t.dataState.HERE, t.history.state);
+});
+tabCase('over a p head, the entry is replaced and keeps its p, last', async () => {
+  const t = await tabGo('#loop?lt=orient&p=act%2Fa-1', { page: '#loop?lt=orient', depth: 1 });
+  const [first, shown, ...more] = t.go('loop', 'lt', 'act', 'observe');
+  assert.equal(first[0], 'replace');
+  assert.equal(first[2], '#loop?lt=act&p=act%2Fa-1');
+  assert.equal(first[1].depth, 1);
+  assert.equal(shown[0], 'show');
+  assert.deepEqual(more, []);
+  assert.equal(t.dataState.HERE, t.history.state);
+});
