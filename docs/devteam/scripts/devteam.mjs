@@ -2219,6 +2219,7 @@ const CLASS_WORDS = Object.freeze({
   'goal-impact': 'Judging how much a goal matters',
   'orient-noise': 'Ruling some signals to be noise',
   'gate-add': 'Adding a check',
+  'signal-tuning': 'Tuning signal weights and production sensors',
   'one-way-door': "A change that can't be undone",
   'check-override': 'Overriding a failing check',
   'governance-edit': 'Changing the rules',
@@ -10151,6 +10152,134 @@ function remediationBindingFails(base, sha, approved) {
   for (const r of named) if (!changed.includes(r.name)) fails.push(`${approved} names remediations.${r.name}, which this PR doesn't change: ask again, naming only what it changes`);
   return fails;
 }
+// salience-settings@1's binding (kit-1304): production_sensors and salience, the supervisor's own
+// settings, change only as a signal-tuning decision says. ownerSettingsChanged leaves them out, so merge
+// diffs both keys itself, main's settings now (main) against what lands (landed), on every PR in home.
+// A change lands only from the supervisor's settings chore (merge --chore settings), and only when a
+// signal-tuning decision no merge has carried out yet names exactly that key, from (main's value, as
+// settingsAt reads it: unset is the kit's default) and to. Then, per value (each salience leaf, each
+// production_sensors entry): a step of at most 0.05 for a bar (orient, act) or a weight (authority.*),
+// and a fifth of its kit range for any other number, unless the decision carries the owner's tweak
+// (from_turn); at most one change in 7 days, except a stale entry's re-mark, an unmark and the owner's
+// tweak (a first mark has no landed change to pace from; a mark after an unmark is paced); and a value
+// whose latest landed change was the owner's tweak is held until another, newer tweak of theirs. Only the
+// act merge logs for a landing counts as one (mergeAct). The owner's correction
+// of a tuning is carried out like any tweak of theirs: a decision citing their turn (from_turn). from_turn must be the owner's own turn, in
+// the thread about that Settings row (a page subject on #settings?key=<key>), at most 7 days old, and
+// cited by no other signal-tuning decision. SALIENCE_BOUNDS holds for every change. { fails, carry }:
+// carry is the decisions this merge carries out, each logged as a signal-tuning act once it lands.
+function tuningBindingFails(main, landed, { chore = null, now = Date.now() } = {}) {
+  const T = tuningBindingFails;
+  const a = settingsAt(main), b = settingsAt(landed);
+  if (!a || !b) return { fails: [], carry: [] };
+  const fails = [], carry = [];
+  const DAY = 86400000;
+  const ago = (at) => Math.floor((now - Date.parse(at)) / DAY);
+  // decisions are the supervisor's alone: the log refuses anyone else's decision line on every read
+  const tunings = logObjects('decision').filter((d) => d.class === 'signal-tuning' && isObj(d.tuning) && T.KEYS.includes(d.tuning.key));
+  // a decision is carried out once: by the signal-tuning act merge logs when its change lands (T.mergeAct);
+  // an act written by hand (act --decision) lands nothing, so it carries nothing and frees no hold (final-2 F1)
+  const carriedBy = new Map(logObjects('act').filter((x) => x.class === 'signal-tuning' && typeof x.decision === 'string' && T.mergeAct(x)).map((x) => [x.decision, x]));
+  // every landed change, value by value, oldest first
+  const history = tunings.filter((d) => carriedBy.has(d.id)).flatMap((d) => T.changed(d.tuning.key, d.tuning.from, d.tuning.to).map((p) => ({ path: p, at: carriedBy.get(d.id).created_at, turn: d.tuning.from_turn ?? null, decision: d.id, act: carriedBy.get(d.id).id }))).sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
+  for (const key of T.KEYS) {
+    const from = a[key], to = b[key];
+    if (canonical(from ?? null) === canonical(to ?? null)) continue;
+    const paths = T.changed(key, from, to);
+    const named = paths.length ? paths.join(', ') : key;
+    if (chore !== 'settings') { fails.push(`changes ${named}: ${key} changes only in the supervisor's settings chore (merge --chore settings), with the signal-tuning decision that names the change`); continue; }
+    const open = tunings.filter((d) => d.tuning.key === key && !carriedBy.has(d.id) && !correctionOf(d) && !decisionAuthorityGap(d) && canonical(d.tuning.from ?? null) === canonical(from ?? null));
+    const d = open.filter((x) => canonical(x.tuning.to ?? null) === canonical(to ?? null)).at(-1);
+    if (!d) {
+      const near = open.at(-1);
+      const off = near ? T.changed(key, near.tuning.to, to) : [];
+      fails.push(near ? `changes ${off.join(', ') || key} otherwise than ${near.id} decided: land exactly the decision's change (${key} to ${T.shown(near.tuning.to)}), or decide again` : `changes ${named}, and no signal-tuning decision not yet carried out names that change (${key} from main's value to what lands): decide it (signal tune ${key} --to '<value>' --because "<why>"), or take it out of this PR`);
+      continue;
+    }
+    const turn = typeof d.tuning.from_turn === 'string' ? d.tuning.from_turn : null;
+    const mine = [];
+    if (turn) { const why = T.turnWhy(turn, key, d, tunings, now); if (why) mine.push(`${d.id}'s from_turn ${turn} ${why}`); }
+    // the kit's ranges hold for every change, the owner's tweak included
+    for (const p of salienceSettingsProblems({ sensors: b.sensors, [key]: to })) if (p.startsWith(`settings ${key}`)) mine.push(`${p} (${d.id})`);
+    for (const p of paths) {
+      const step = key === 'salience' && !turn ? T.stepWhy(p, T.leaf(from, p), T.leaf(to, p)) : null;
+      if (step) mine.push(`${p} ${step} (${d.id})`);
+      const last = history.filter((h) => h.path === p).at(-1);
+      if (last && now - Date.parse(last.at) < 7 * DAY && !turn && !T.paceExempt(key, p, a, b)) mine.push(`${p} changed ${ago(last.at)} days ago (${last.decision}, landed by ${last.act}): a value changes at most once in 7 days, unless the change re-marks a stale entry, unmarks one or carries the owner's tweak`);
+      // the owner's tweak holds until they change it again (d-20261213-194003532): no expiry
+      const held = turn ? null : last?.turn ? last : null;
+      // an owner turn older than the one behind the value can't carry a change over it (final-2b F1)
+      const newer = turn && last?.turn && last.turn !== turn && Date.parse(logGet(turn)?.created_at) < Date.parse(logGet(last.turn)?.created_at) ? last : null;
+      if (newer) mine.push(`${p} was set by the owner's newer turn ${newer.turn} (${newer.decision}): ${d.id}'s from_turn ${turn} is older, so it can't change what the owner set after it`);
+      if (held) mine.push(`${p} was set by the owner's turn ${held.turn} (${held.decision}, ${ago(held.at)} days ago): the supervisor leaves it as the owner set it until the owner changes it`);
+    }
+    if (mine.length) fails.push(...mine);
+    else carry.push(d);
+  }
+  return { fails, carry };
+}
+tuningBindingFails.KEYS = ['production_sensors', 'salience'];
+// the act merge logs for a landing: its last ref is the settings chore's merge-chore act, and it names the sha that act
+// merged (40 hex: merge may write '; pin …' right after it, final-3 F1). A hand copy of both is not told apart (final-3b F1).
+tuningBindingFails.mergeAct = (x) => {
+  const m = logGet(Array.isArray(x.refs) ? x.refs.at(-1) ?? '' : '');
+  const sha = m?.type === 'act' && m.class === 'merge-chore' && m.created_by === 'supervisor' ? /^merged chore-settings at ([0-9a-f]{40})(?![0-9a-f])/.exec(m.what ?? '')?.[1] : null;
+  return !!sha && typeof x.what === 'string' && x.what.endsWith(`, by merging chore-settings at ${sha}`);
+};
+tuningBindingFails.shown = (v) => { const s = canonical(v ?? null); return s.length > 120 ? `${s.slice(0, 119)}…` : s; };
+// salience over the kit's defaults, leaf by leaf (a key the kit doesn't know kept, for its path)
+tuningBindingFails.eff = (v, d = SETTINGS_DEFAULTS.salience) => { const out = { ...d }; if (isObj(v)) for (const [k, x] of Object.entries(v)) out[k] = isObj(x) && isObj(d?.[k]) ? tuningBindingFails.eff(x, d[k]) : x; return out; };
+// the value at a path (salience.act, salience.authority.sensor.4), over the kit's defaults
+tuningBindingFails.leaf = (v, p) => p.split('.').slice(1).reduce((o, k) => (isObj(o) && Object.hasOwn(o, k) ? o[k] : undefined), tuningBindingFails.eff(v));
+// the values a change moves: each production_sensors entry (production_sensors.<sensor>), each salience leaf
+tuningBindingFails.changed = (key, from, to) => {
+  if (key === 'production_sensors') {
+    const [f, t] = [isObj(from) ? from : {}, isObj(to) ? to : {}];
+    return [...new Set([...Object.keys(f), ...Object.keys(t)])].filter((n) => canonical(f[n] ?? null) !== canonical(t[n] ?? null)).map((n) => `production_sensors.${n}`);
+  }
+  const flat = (v, at, out) => { for (const [k, x] of Object.entries(v)) if (isObj(x)) flat(x, `${at}.${k}`, out); else out.set(`${at}.${k}`, canonical(x ?? null)); return out; };
+  const [f, t] = [flat(tuningBindingFails.eff(from), 'salience', new Map()), flat(tuningBindingFails.eff(to), 'salience', new Map())];
+  return [...new Set([...f.keys(), ...t.keys()])].filter((p) => f.get(p) !== t.get(p));
+};
+// a salience leaf's step: 0.05 for a bar or a weight, a fifth of its kit range for any other number
+tuningBindingFails.stepWhy = (p, x, y) => {
+  const r = p.split('.').slice(1).reduce((o, k) => (isObj(o) && Object.hasOwn(o, k) ? o[k] : undefined), SALIENCE_BOUNDS);
+  if (!Array.isArray(r) || !Number.isFinite(x) || !Number.isFinite(y)) return null; // off the kit's shape: the range check's to say
+  const lim = /^salience\.(orient|act|authority\.)/.test(p) ? 0.05 : (r[1] - r[0]) / 5;
+  const by = Math.abs(y - x);
+  return by > lim + 1e-9 ? `moves ${+by.toFixed(6)} (${x} to ${y}): at most ${+lim.toFixed(6)} in one change, unless it carries the owner's tweak` : null;
+};
+// the 7-day exemptions of a production_sensors entry, judged on main's settings (a) and what lands (b):
+// an unmark, and a stale entry's re-mark. A first mark has no landed change to pace from, so it needs no
+// exemption; a mark after an unmark is not a first mark, and is paced like any change.
+tuningBindingFails.paceExempt = (key, p, a, b) => {
+  if (key !== 'production_sensors') return false;
+  const name = p.slice('production_sensors.'.length);
+  const was = isObj(a.production_sensors) ? a.production_sensors[name] : undefined;
+  const now = isObj(b.production_sensors) ? b.production_sensors[name] : undefined;
+  if (was !== undefined && now === undefined) return true; // an unmark
+  if (was === undefined || now === undefined) return false;
+  const m = sensorEntries(a.sensors, a.sensor_defaults).find((x) => x.name === name);
+  if (!m) return false;
+  const mb = sensorEntries(b.sensors, b.sensor_defaults).find((x) => x.name === name);
+  return sensorTrust(m, a).trust === 'stale' && !!mb && sensorTrust(mb, b).trust === 'production'; // a stale entry's re-mark
+};
+// why from_turn can't carry the owner's tweak of key, or null
+tuningBindingFails.turnWhy = (turn, key, d, tunings, now) => {
+  const u = logGet(turn);
+  if (u?.type !== 'turn') return 'is no turn in the log';
+  if (u.created_by !== 'owner') return `was written by ${u.created_by}: only the owner's own turn is their tweak`;
+  const grant = grantTurnWhy(u, turn, 'from_turn');
+  if (grant) return `can't carry it: ${grant}`;
+  const th = logGet(u.thread ?? '');
+  const view = `#settings?key=${key}`;
+  if (!(th?.type === 'thread' && th.subject?.kind === 'page' && th.subject.view === view)) return `is in ${u.thread ?? 'no thread'}, which is not about the Settings row ${key} (a page subject on ${view})`;
+  const age = now - Date.parse(u.created_at);
+  if (!(age <= 7 * 86400000)) return `is ${Math.floor(age / 86400000)} days old: the owner's tweak is carried out within 7 days of their turn`;
+  const other = tunings.find((x) => x.id !== d.id && x.tuning.from_turn === turn);
+  if (other) return `is cited by ${other.id} too: one turn of the owner's carries one tuning`;
+  return null;
+};
 // Each repo link change a merge lands (linkFieldChanges, main against the head) needs an owner's
 // answer whose question showed exactly that change (linkAnswerCovers): the --approved one, or an
 // earlier yes for a field it never asked again about; and the --approved answer must cover one of
@@ -14220,6 +14349,8 @@ function cmdMerge() {
   // gates this PR adds as the supervisor's own call (gateAdditions): run at its head below, and
   // logged as their own gate-add act once it lands
   let gateAdds = null;
+  // the signal-tuning decisions this merge carries out (tuningBindingFails), logged as acts once it lands
+  let tuned = [];
   // owner-classed settings changes (home only) and a chore's files outside project/, for the
   // link-landing rule under --approved below
   let ownerChanged = null;
@@ -14255,6 +14386,8 @@ function cmdMerge() {
     const OL = checkedMain ? ownerSettingsLanding(checkedMain, sha, S.merge_method) : null;
     if (OL?.problem) fails.push(OL.problem);
     const landed = OL?.ref ?? null;
+    // the supervisor's salience settings, which ownerSettingsChanged leaves out: bound to a signal-tuning decision (kit-1304)
+    if (landed && landed !== checkedMain) { const TB = tuningBindingFails(checkedMain, landed, { chore }); fails.push(...TB.fails); tuned = TB.carry; }
     // main's own settings landing are no change, whatever main's block holds (spec-2 F2)
     const classed0 = landed && landed !== checkedMain ? ownerSettingsChanged(checkedMain, landed, { sync: chore?.startsWith('devteam-sync-') && base ? () => !!((syncApproval ??= upstreamSyncApproval(chore, sha, outsideProject(base, sha))).rule || syncApproval.policy) : null }) : [];
     // clearing an artifact's private flag is the owner's, as an owner setting is (privateCleared)
@@ -14691,6 +14824,10 @@ function cmdMerge() {
   if (gateAdds?.length) {
     const ga = appendLog({ type: 'act', class: 'gate-add', what: `added gate${gateAdds.length > 1 ? 's' : ''} ${gateAdds.map(([n, spec]) => `${n} (${JSON.stringify(typeof spec === 'string' ? spec : spec.cmd).slice(0, 200)})`).join(', ')} to settings.gates by merging ${branch} at ${sha}`, refs: [...act.refs, act.id], reversible: false }, 'supervisor');
     out(`added gate${gateAdds.length > 1 ? 's' : ''} ${gateAdds.map(([n]) => n).join(', ')} (${ga.id})`);
+  }
+  for (const d of tuned) {
+    const ta = appendLog({ type: 'act', class: 'signal-tuning', decision: d.id, what: `changed ${d.tuning.key} as ${d.id} decided, by merging ${branch} at ${sha}`, refs: [...act.refs, act.id], reversible: true }, 'supervisor');
+    out(`carried out ${d.id}: ${d.tuning.key} (${ta.id})`);
   }
   if (release) {
     const rel = appendLog({ type: 'act', class: 'release-production', decision: release.decision, rung: release.rung, what: `released ${release.target}${inR} to production by merging ${branch} at ${sha} (release: merge)`, refs: [release.target, act.id], reversible: false, ...onR }, 'supervisor');
@@ -60654,7 +60791,7 @@ function cmdWait() {
   let pollWarned = false;
   // Streams' collectors are kept running alongside. A poll gets a minute past its slowest sensor's
   // worst case (sensorPollWorstS: a probe's timeout, a URL check's two tries; they run in parallel).
-  const poll = () => {
+  const polled = () => {
     const ms = sensorList();
     if (!ms.length) return [];
     try { ensureStreams(self); } catch (e) { if (!pollWarned) process.stderr.write(`devteam: a stream collector didn't start: ${e.message}\n`); }
@@ -60667,6 +60804,57 @@ function cmdWait() {
     if (!pollWarned) process.stderr.write(`devteam: sensor poll ${r.error?.code === 'ETIMEDOUT' ? `took over ${Math.round(budget / 1000)}s` : `failed: ${(r.stderr || '').trim().split('\n').pop()}`}; monitoring didn't run this cycle (sensor status)\n`);
     pollWarned = true;
     return [];
+  };
+  // The sensor floor (salience, wake tier b): every down and severity-4 event a poll reports wakes as
+  // before, labelled with its sensor's trust and, for a down, whether it was confirmed. A down's label
+  // comes from the line its alert names, and only when fromSensor accepts that line (the kit's own,
+  // never a hand-written one carrying trust): with no such line it reads unmarked and uncorroborated,
+  // never production. Any other alert that starts with a sensor's name (a probe's or stream's event) is
+  // labelled with that sensor's trust worked out now: sensorTrust over the settings read again here, as
+  // this long-lived process keeps the ones it read at its start (loadSettings) and sensorTrust a memo; a
+  // settings.md whose block isn't valid JSON keeps the last good ones (dieThrows), and this process's own
+  // stay as they were. A missing or empty settings.md doesn't throw: it reads as the defaults, with no
+  // sensors, so an event is said with no label. A degraded timeout writes no down (pollHttp), so it wakes
+  // nothing. Read only when a poll reported something; a label that fails (a log file that can't be read)
+  // leaves its alert as it was, so no wake is lost to one.
+  const TRUST_WORDS = { production: 'production', unmarked: 'unmarked', stale: 'stale mark' };
+  const settingsNow = () => {
+    const was = settingsCache;
+    settingsCache = undefined;
+    dieThrows = true;
+    try { return loadSettings(); } catch { return was ?? null; } finally { settingsCache = was; dieThrows = false; }
+  };
+  const labelled = (alerts) => {
+    if (!alerts.length) return alerts;
+    dropLogCache();
+    let s, ms;
+    return alerts.map((a) => {
+      try {
+        const down = /^([A-Za-z0-9][A-Za-z0-9_.-]*) is down: [\s\S]*; (o-[A-Za-z0-9-]+)\)$/.exec(a);
+        if (down) {
+          const o = logGet(down[2]);
+          const ok = !!o && fromSensor(o) && o.kind === 'down' && o.subject === sensorSubject(down[1]);
+          return `${a} [${(ok && TRUST_WORDS[o.trust]) || 'unmarked'}, ${ok && o.confirmed === true ? 'confirmed' : 'uncorroborated'}]`;
+        }
+        const ev = /^([A-Za-z0-9][A-Za-z0-9_.-]*): /.exec(a);
+        if (!ev) return a;
+        if (s === undefined) { s = settingsNow(); ms = s ? sensorEntries(s.sensors, s.sensor_defaults) : []; }
+        const m = ms.find((x) => x.name === ev[1]);
+        return m ? `${a} [${TRUST_WORDS[sensorTrust(m, s).trust] ?? 'unmarked'}]` : a;
+      } catch { return a; }
+    });
+  };
+  // Tests only: alerts read from a JSON file and said with a poll's, on the first poll that finds the
+  // file, which is then removed (a line no real poll can be made to name, or an event mid-wait). The
+  // file may be a pipe: the poll then waits for its writer, so a test can change things during a poll
+  const forged = process.env.DEVTEAM_TEST && process.env.DEVTEAM_TEST_WAIT_ALERTS ? process.env.DEVTEAM_TEST_WAIT_ALERTS : null;
+  const poll = () => {
+    const got = [...polled()];
+    if (forged && fs.existsSync(forged)) {
+      try { const j = JSON.parse(fs.readFileSync(forged, 'utf8')); if (Array.isArray(j)) got.push(...j.filter((x) => typeof x === 'string')); } catch {}
+      fs.rmSync(forged, { force: true });
+    }
+    return labelled(got);
   };
   // The owner's lines and the open messages come only from the log: while its key holds (main's sha,
   // each log file's name, size and mtime), a cycle keeps the last ones and starts no messages child.
