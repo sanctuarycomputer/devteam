@@ -16343,7 +16343,8 @@ function askLine({ thread, about, reask } = {}) {
   const deadlineAt = dl === undefined ? null : dm ? new Date(Date.now() + Number(dm[1]) * (dm[2] === 'h' ? 3600000 : 60000)).toISOString() : !Number.isNaN(Date.parse(dl)) ? new Date(dl).toISOString() : die('--deadline is minutes or hours (15m, 2h) or a time');
   // a shorter wait than question_default_after_hours is for an incident fix only (supervisor.md, Incidents);
   // any class may wait that long or longer, as signal judge's rung 2 route does
-  const generalWait = Number(loadSettings().question_default_after_hours) || 0;
+  const setWait = Number(loadSettings().question_default_after_hours);
+  const generalWait = setWait >= 0 ? setWait : 24; // a setting that is no number never shortens the owner's time
   if (deadlineAt && !['incident-fix', 'production-remediation'].includes(cls) && Date.parse(deadlineAt) < Date.now() + generalWait * 3600000 - 1000) die(`--deadline is for an incident-fix or production-remediation question when it is under question_default_after_hours (${generalWait} h); other defaults wait at least that`);
   if (deadlineAt && Date.parse(deadlineAt) < Date.now() + 15 * 60000 - 1000) die('--deadline is at least 15 minutes away: the owner needs time to see it');
   // the remediation entries a governance-edit question would approve: the owner sees each one
@@ -27067,7 +27068,8 @@ function signalRoute({ key, k, cls, p, undoable, action, target, reason, w = sal
     if (rung < 2) return ask('below-rung');
     const urgency = Math.max(1, ...k.items.map((i) => { const o = logGet(i.id); return [1, 2, 3].includes(o?.urgency) && ['owner', 'sensor', 'check'].includes(i.cls) ? o.urgency : i.cls === 'owner' ? 2 : 1; }));
     const hours = { 3: 1, 2: 24, 1: 72 }[urgency];
-    const wait = ['incident-fix', 'production-remediation'].includes(cls) ? hours : Math.max(hours, Number(loadSettings().question_default_after_hours) || 0);
+    const setWait = Number(loadSettings().question_default_after_hours);
+    const wait = ['incident-fix', 'production-remediation'].includes(cls) ? hours : Math.max(hours, setWait >= 0 ? setWait : 24); // as ask reads it
     return ask('below-rung', { deadline: Number.isInteger(wait) ? `${wait}h` : `${Math.ceil(wait * 60)}m` });
   }
   return p >= P ? act : { route: `wait: p ${p} is under ${P}`, why: `not sure enough (p ${p}) to act on its own call`, next: null };

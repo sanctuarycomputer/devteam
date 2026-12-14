@@ -105,6 +105,10 @@ test('salience J1: signal judge writes a signal-judgment decision; the class is 
   assert.deepEqual(argsOf(W.judge(key, { class: 'add-ticket', action, target }).out), ['act', '--class', 'add-ticket', '--refs', target, '--signal', key, '--', action], 'act, as typed');
   W.ask(`${key}2`);
   assert.deepEqual(argsOf(W.judge(`${key}2`, { class: 'rung-one', action, target }).out), ['ask', '--class', 'rung-one', '--signal', `${key}2`, '--question', '<…>', `--recommendation=${action}`, '--reasons', 'below-rung'], 'ask, as typed');
+  W.ask(`${key}3`);
+  const two = W.judge(`${key}3`, { class: 'rung-two', action, target }).out;
+  assert.deepEqual(argsOf(two), ['ask', '--class', 'rung-two', '--signal', `${key}3`, '--question', '<…>', `--recommendation=${action}`, `--default=${action}`, '--deadline', '24h', '--reasons', 'below-rung'], 'ask with a default, as typed');
+  assert.match(two, /next: ask --class 'rung-two' .* --question '<…>' .* --deadline '24h' --reasons 'below-rung'$/, "the kit's own words are quoted too");
   // refused before anything is written: each flag, the key, the writer, on a key not judged yet
   W.ask('fresh');
   const before = W.lines().length;
@@ -153,6 +157,11 @@ test('salience J2: one case per row of the routing table', () => {
   refused(D('rung-two', '--deadline', '24h'), /--deadline goes with --default/, 'a deadline with no default');
   refused(D('rung-two', '--default', 'Keep it', '--deadline', '23h'), /--deadline is for an incident-fix or production-remediation question when it is under question_default_after_hours \(24 h\)/, 'under the wait');
   withSettings({ question_default_after_hours: 48 }, () => refused(D('rung-two', '--default', 'Keep it', '--deadline', '24h'), /under question_default_after_hours \(48 h\)/, 'under a raised wait'));
+  // a setting that is no number is read as the kit's 24 hours, by the route and by ask
+  withSettings({ question_default_after_hours: '48h' }, () => {
+    assert.equal(route('r2:odd', { class: 'rung-two' }, { urgency: 3 }), 'ask with a default, deadline 24h', 'a setting that is no number');
+    refused(D('rung-two', '--default', 'Keep it', '--deadline', '1h'), /under question_default_after_hours \(24 h\)/, 'an hour under a setting that is no number');
+  });
   assert.equal(questions(), had, 'no question written');
   W.ask('r2:agent', { urgency: 1 });
   W.note('supervisor', 'r2:agent', { urgency: 3 });
