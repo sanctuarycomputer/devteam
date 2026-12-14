@@ -136,6 +136,90 @@ test('C5, C6: observe-metrics records each ticket\'s finding once a day; two cle
   assert.equal(count(bothAt), '5');
 });
 
+// A stand-in fleet on the machine's list: its kit runs body, after writing what it was given
+let n = 0;
+const fleet = (body) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(HOME, `fleet-${++n}-`)));
+  const dir = path.join(root, 'docs/devteam/scripts');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'devteam.mjs'), `import fs from 'node:fs';\nfs.writeFileSync(new URL('./ran.json', import.meta.url), JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), ours: Object.keys(process.env).filter((k) => k.startsWith('DEVTEAM_') || k === 'TMUX_PANE') }));\n${body}\n`);
+  return root;
+};
+const list = (...roots) => {
+  fs.rmSync(REPOS, { recursive: true, force: true });
+  fs.mkdirSync(REPOS, { recursive: true });
+  roots.forEach((r, i) => fs.writeFileSync(path.join(REPOS, `${i}.json`), typeof r === 'string' ? JSON.stringify({ root: r, at: new Date().toISOString() }) : r.raw));
+};
+const BOX = ['waits', '--artificial', '--count', '--days', '7', '--box'];
+const refused = (names, env) => {
+  const r = run(BOX, { env });
+  assert.equal(r.status, 1, r.out);
+  assert.equal(r.out, '', 'no number on stdout');
+  for (const x of names) assert.ok(r.err.includes(x), `${x} is named: ${r.err}`);
+  return r.err;
+};
+
+test('C7: --box asks each listed fleet\'s own kit, at its root with no DEVTEAM_* of ours, and prints the sum', () => {
+  const a = fleet('console.log("a line before\\n2");'), b = fleet('console.log(3);');
+  list(a, b);
+  assert.equal(ok(BOX, { env: { TMUX_PANE: '%99' } }), '5');
+  for (const root of [a, b]) assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'docs/devteam/scripts/ran.json'), 'utf8')), { args: ['waits', '--artificial', '--count', '--days', '7'], cwd: root, ours: [] });
+  list(a, b, a);
+  assert.equal(ok(BOX), '5', 'two records of one project count once');
+  // a stray (a root in a scratchpad), which only the machine's own list has: no DEVTEAM_HUB_PORT
+  const own = path.join(HOME, '.devteam', 'repos-4320');
+  const stray = path.join(HOME, 'scratchpad', 'x');
+  fs.cpSync(a, stray, { recursive: true });
+  fs.mkdirSync(own, { recursive: true });
+  [a, b, stray].forEach((root, i) => fs.writeFileSync(path.join(own, `${i}.json`), JSON.stringify({ root })));
+  assert.equal(ok(BOX, { env: { DEVTEAM_HUB_PORT: undefined } }), '5', 'a stray is no project');
+});
+
+test('C8: a fleet that can\'t be counted is named on stderr, with exit 1 and no number', () => {
+  const good = fleet('console.log(3);');
+  const fails = fleet('console.log(3); console.error("it broke"); process.exitCode = 1;');
+  const lacks = fleet('console.error(\'devteam: unknown command "waits"\'); process.exit(1);');
+  const older = fleet('console.log("web-1  artificial\\n  artificial order-edge web-2 since 2026-12-13T10:00:00.000Z: words");'); // kit-1684's waits, which ignores the flags
+  const gone = path.join(HOME, 'no-such-fleet');
+  list(good, fails);
+  assert.ok(!refused([fails, 'it broke']).includes(good), 'the one that answered is not named');
+  list(good, lacks);
+  refused([lacks]);
+  list(good, older);
+  refused([older, 'no count']);
+  list(good, gone);
+  refused([`${gone}: the folder is gone`]);
+  const bare = fs.realpathSync(fs.mkdtempSync(path.join(HOME, 'bare-')));
+  list(good, bare);
+  refused([`${bare}: has no kit at docs/devteam/scripts/devteam.mjs`]);
+  const crashes = fleet('throw new TypeError("a bad log line");');
+  list(good, crashes);
+  refused([`${crashes}: its kit failed (exit 1): TypeError: a bad log line`]);
+  list(good, { raw: '{ half' });
+  refused(['1.json']);
+  list();
+  refused([REPOS]);
+});
+
+test('C9: a fleet whose kit hangs is cut off, named, and there is no number', () => {
+  const hang = () => fleet('setTimeout(() => {}, 150000);'); // ends by itself, should nothing cut it off
+  const one = hang();
+  list(one);
+  refused([one, "didn't answer"], { DEVTEAM_WAITS_BOX_TIMEOUT_MS: '3000' });
+  // all of them together have 2.8 times one's limit: the last is not asked, and still named
+  const four = [hang(), hang(), hang(), hang()];
+  list(...four);
+  refused([...four, `${[...four].sort().at(-1)}: not asked`], { DEVTEAM_WAITS_BOX_TIMEOUT_MS: '2000' });
+});
+
+test('C10: goal reading --run records the box count when it is the goal\'s check', () => {
+  list(fleet('console.log(2);'), fleet('console.log(3);'));
+  P.sup(['goal', 'set', F.goal, '--check', `'${process.execPath}' docs/devteam/scripts/devteam.mjs ${BOX.join(' ')}`]);
+  assert.match(ok(['goal', 'reading', F.goal, '--run']), /^recorded 5 for /);
+  const r = P.lines().filter((l) => l.type === 'observation' && l.kind === 'reading' && l.subject === F.goal).at(-1);
+  assert.equal(r.measure.value, 5);
+});
+
 test('C11: the flags are refused where they mean nothing', () => {
   for (const [args, why] of [
     [['waits', '--count'], /waits --artificial --count/],

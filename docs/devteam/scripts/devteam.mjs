@@ -8500,6 +8500,47 @@ function artificialPast(now = Date.now()) {
   }
   return rows.sort((a, b) => a.since.localeCompare(b.since) || a.id.localeCompare(b.id));
 }
+// waits --artificial --count --box: the sum of every fleet's own count on this machine, each asked of its
+// own kit (which may be older), read-only, with none of this session's DEVTEAM_* or pane. The fleets are
+// the projects in machineRepoDir. One that can't be counted is named and there is no number, so the
+// measure never reads low while a fleet is unmeasured.
+function boxWaitCount(days) {
+  const strays = new Set(machineRecords().strays.map((x) => x.file));
+  const problems = [];
+  const roots = new Set();
+  let files = [];
+  try { files = fs.readdirSync(machineRepoDir()).filter((f) => f.endsWith('.json') && !strays.has(f)).sort(); } catch {}
+  for (const f of files) {
+    let root = null;
+    try { root = readJson(path.join(machineRepoDir(), f)).root; } catch {}
+    if (typeof root === 'string' && path.isAbsolute(root)) roots.add(realPath(root));
+    else problems.push(`${path.join(machineRepoDir(), f)}: names no project`);
+  }
+  if (!files.length) die(`no count: ${machineRepoDir()} lists no project`);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('DEVTEAM_') && k !== 'TMUX_PANE'));
+  // a fleet's limit, long enough for a kit whose caches are cold; all of them together stay under the 15
+  // minutes a goal's check gets (runMeasureCheck), so a run of hung fleets is still named
+  const each = Number(process.env.DEVTEAM_WAITS_BOX_TIMEOUT_MS) || 300000;
+  const end = Date.now() + Math.floor(each * 2.8);
+  let sum = 0;
+  for (const root of [...roots].sort()) {
+    const timeout = Math.min(each, end - Date.now());
+    if (timeout <= 0) { problems.push(`${root}: not asked, the time for them all was up`); continue; }
+    if (!fs.existsSync(kitAt(root))) { problems.push(`${root}: ${fs.existsSync(root) ? `has no kit at ${path.relative(root, kitAt(root))}` : 'the folder is gone'}`); continue; }
+    const r = spawnSync(process.execPath, [kitAt(root), 'waits', '--artificial', '--count', '--days', String(days)], { cwd: root, env, encoding: 'utf8', timeout, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    const last = (r.stdout ?? '').trim().split('\n').pop().trim();
+    if (r.error) problems.push(`${root}: ${r.error.code === 'ETIMEDOUT' ? `its kit didn't answer in ${Math.ceil(timeout / 1000)} s; if its caches are cold, run waits there once` : r.error.message}`);
+    else if (r.status !== 0) {
+      // the line that says why: the kit's own, or a crash's error, not the source line node prints above it
+      const said = (r.stderr ?? '').trim().split('\n');
+      problems.push(`${root}: its kit failed (${r.signal ?? `exit ${r.status}`}): ${(said.find((l) => /^(devteam:|\w*Error\b)/.test(l)) ?? said[0]).slice(0, 200)}`);
+    }
+    else if (!/^\d+$/.test(last)) problems.push(`${root}: its kit printed no count; sync it to a kit that has waits --artificial --count`);
+    else sum += Number(last);
+  }
+  if (problems.length) die(`no count: ${problems.length} of the projects in ${machineRepoDir()} can't be counted\n${problems.map((p) => `  ${p}`).join('\n')}`);
+  return sum;
+}
 // waits [<id>] [--artificial] [--json]: every open ticket's waits (waitsOf, wait-class@1), or only the
 // tickets that wait artificially. waits --artificial --count [--days n] [--box]: the number of distinct
 // (ticket, kind) artificial waits past the grace, open now or observed in the last n days (the
@@ -8512,6 +8553,7 @@ function cmdWaits() {
     if (positional[0] || flags.json) die('--count prints one number for the whole fleet: no ticket id and no --json');
     const days = flags.days === undefined ? 7 : flagNum('days');
     if (!Number.isInteger(days) || days < 1 || days > 365) die('--days is a whole number of days, 1 to 365');
+    if (flags.box) return out(String(boxWaitCount(days)));
     const now = Date.now();
     const seen = new Set(artificialPast(now).flatMap((r) => r.kinds.map((k) => `${r.id} ${k}`)));
     for (const o of logObjects('observation')) {
