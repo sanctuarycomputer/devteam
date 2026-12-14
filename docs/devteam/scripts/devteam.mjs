@@ -4211,8 +4211,9 @@ const doorApproves = (v, all) => v.status === 'answered' && (doorAgreed(v) || (!
 // which is a different decision. A door asked again since (nearly the same question, or naming it with
 // --new-because), still open or answered another way, is never one to cite. other, with nothing to cite:
 // that open re-ask, else the newest word on a named door; of: the named door it is about. no: the named
-// doors answered another way. yes, with nothing named: the agreed doors of the ticket or goal, but none
-// whose answer declines (agreeing with a recommendation not to).
+// doors answered another way. yes, with nothing named: the agreed doors of the ticket or goal, whatever
+// their first word ("Stop it for good" may be the go-ahead, "No, keep them" a no): the reader is told to
+// read each, and none is called a yes.
 function doorState(text, scope, all = questions()) {
   const doors = all.filter(isDoorQuestion);
   const after = (a, b, k = 'asked_at') => String(a[k] ?? '') > String(b[k] ?? '');
@@ -4233,7 +4234,7 @@ function doorState(text, scope, all = questions()) {
   const again = [...named, ...linked].map(undone).filter(Boolean);
   const no = named.filter(another);
   const other = cites.length ? null : again.find((q) => q.status === 'open') ?? newest([...again, ...no.filter((v) => doorFits(v, scope))])[0] ?? null;
-  return { named, cites, no, other, of: named.find((v) => other && undone(v) === other) ?? named[0], yes: named.length ? [] : standing(yes).filter((v) => !DECLINING_LABEL.test(v.answer)) };
+  return { named, cites, no, other, of: named.find((v) => other && undone(v) === other) ?? named[0], yes: named.length ? [] : standing(yes) };
 }
 // How to cite it: the act, and each line its plan and review must carry.
 function doorCiteWords(v, ticket) {
@@ -15778,7 +15779,7 @@ function answerSpent(v) {
 function reaskWords(v, known, about) {
   const door = isDoorQuestion(v);
   // a plan's door: what approve-plan would accept, else the owner's newest word on it
-  const cite = known && door ? (known.cites[0]?.id === v.id ? `cite the answer instead (--approved ${v.id} on decide or act): ${doorCiteWords(v, about.ticket)}` : known.cites.length ? doorCites(known.cites, about.ticket) : known.other ? doorOtherWords(known.other) : doorFits(v, about) && !v.recommendation ? `it was asked with no recommendation: read the answer, and cite it only if it allows this plan: ${doorCiteWords(v, about.ticket)}` : `that answer is for ${v.ticket ?? v.goal ?? 'no ticket or goal'}, so approve-plan takes it for no other plan`) : approvesNothing(v) ? `that answer approves nothing at merge: it was asked with no recommendation, and a ${v.class} answer approves only as recommended. If you believe the owner meant yes, ask again with --new-because "<why>", quoting their answer (${quoteData(capBytes300(v.answer))}) to the owner; a No or an Edit is theirs and stands` : v.in_words && !v.reading ? `they answered in their own words; read them (answer ${v.id} --read "<label>" --cite "<their words>" --class ${v.class ?? v.kind}) or ask back in its thread` : v.recommendation && v.matched === false && !door ? `they answered other than your recommendation, and that is their decision; act on it, and use it in your recommendations` : `cite the answer instead (--approved ${v.id} on decide or act${door ? `; for a plan under it, act --class approve-plan --approved ${v.id}, and when it was asked for the goal, "- Goal-level door: ${v.id} covers this plan" in the plan review` : ''})`;
+  const cite = known && door ? (known.cites[0]?.id === v.id ? `cite the answer instead, and only if it allows this plan (--approved ${v.id} on decide or act): ${doorCiteWords(v, about.ticket)}` : known.cites.length ? doorCites(known.cites, about.ticket) : known.other ? doorOtherWords(known.other) : doorFits(v, about) && !v.recommendation ? `it was asked with no recommendation: read the answer, and cite it only if it allows this plan: ${doorCiteWords(v, about.ticket)}` : `that answer is for ${v.ticket ?? v.goal ?? 'no ticket or goal'}, so approve-plan takes it for no other plan`) : approvesNothing(v) ? `that answer approves nothing at merge: it was asked with no recommendation, and a ${v.class} answer approves only as recommended. If you believe the owner meant yes, ask again with --new-because "<why>", quoting their answer (${quoteData(capBytes300(v.answer))}) to the owner; a No or an Edit is theirs and stands` : v.in_words && !v.reading ? `they answered in their own words; read them (answer ${v.id} --read "<label>" --cite "<their words>" --class ${v.class ?? v.kind}) or ask back in its thread` : v.recommendation && v.matched === false && !door ? `they answered other than your recommendation, and that is their decision; act on it, and use it in your recommendations` : `cite the answer instead, and only if it allows this plan (--approved ${v.id} on decide or act${door ? `; for a plan under it, act --class approve-plan --approved ${v.id}, and when it was asked for the goal, "- Goal-level door: ${v.id} covers this plan" in the plan review` : ''})`;
   return `the owner already decided this: ${v.id} ${quoteData(capBytes300(v.question))} (answered ${answerSaid(v)} on ${String(v.answered_at).slice(0, 10)}). Never ask the owner a decision they have made: ${cite}. If something material changed since, ask again with --new-because "<what changed>", which the owner reads first (supervisor.md §6)`;
 }
 // Returns the --new-because to record: left off when nothing the owner answered is like this.

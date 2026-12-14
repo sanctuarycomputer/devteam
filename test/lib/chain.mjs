@@ -3306,7 +3306,7 @@ http.createServer((req, res) => {
     // the owner's case: the goal's door answered, then the same move asked again for a ticket, as another kind
     assert.match(dt(['ask', '--kind', 'one-way-door', '--ticket', 'bill-09-door', '--question', 'Move the proposal gate into a shared package?', '--recommendation', 'yes'], sup).err, new RegExp(`the owner already decided this: ${Dc} `));
     const again = ['ask', '--class', 'one-way-door', '--goal', G, '--question', 'Move the proposal gate into a shared package?', '--recommendation', 'yes'];
-    assert.match(dt(again, sup).err, new RegExp(`the owner already decided this: ${Dc} .*cite the answer instead \\(--approved ${Dc} .*"- Goal-level door: ${Dc} covers this plan".*--new-because`));
+    assert.match(dt(again, sup).err, new RegExp(`the owner already decided this: ${Dc} .*cite the answer instead, and only if it allows this plan \\(--approved ${Dc} .*"- Goal-level door: ${Dc} covers this plan".*--new-because`));
     const r = dt([...again, '--new-because', 'the package now ships to a second app'], sup);
     assert.equal(r.status, 0, r.err);
     const asked = json(must(['questions', '--id', r.out, '--json']))[0];

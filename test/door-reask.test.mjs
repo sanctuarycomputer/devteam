@@ -126,7 +126,7 @@ test('ask refuses nearly the same door, stops neutrally on a named one, lists th
     const T1 = ticket('reask-01-a', 'reask', ['the old gate']);
     const pick = door({ ticket: T1, question: 'Retire the old gate and its logs now?', choices: [{ label: 'Yes' }, { label: 'Keep it 30 days', approves: true }, { label: 'No' }] }, 50, 'Keep it 30 days');
     const again = ask(['--ticket', T1], 'Retire the old gate and its logs today?');
-    refused(again, /the owner already decided this: .*cite the answer instead/, 'a marked pick');
+    refused(again, /the owner already decided this: .*cite the answer instead, and only if it allows this plan \(--approved /, 'a marked pick');
     citable(again, T1, pick, 'a marked pick');
 
     // nearly the same question is refused as on main, also on an answer that is another ticket's: never told to cite that one
@@ -213,18 +213,23 @@ test('ask refuses nearly the same door, stops neutrally on a named one, lists th
     const T4 = ticket('lead-460-enquiry', 'lead', ["OD1 (design §7): each lead's full answers are sent to the other system, kept with no scheduled deletion"]);
     const od1 = door({ goal: G3, question: "Send each lead's full answers to the other system, where every message is kept with no scheduled deletion?", choices: [{ label: 'Yes' }, { label: 'No' }] }, 30, 'Yes');
     const od2 = door({ goal: G3, question: 'Is the old intake sheet frozen on move day?' }, 29, 'No');
-    // the owner agreed with a recommendation not to: an answer, never a yes to list
+    // the owner agreed with a recommendation not to, and with ones to go ahead that open as a no would: all
+    // listed, as answers to read, none called a yes
     const kept = door({ goal: G3, question: 'Delete the old lead exports?', recommendation: 'No, keep them' }, 28, 'No, keep them');
+    const gone = ['Stop it for good', 'Cancel the contract', 'Revert to the old schema', 'Delay it to the next release'].map((a, i) => [door({ goal: G3, question: `What becomes of old system ${i}?`, recommendation: a }, 27.9 - i / 10, a), a]);
     const keep = ask(['--ticket', T4], 'Does this ticket empty the export folder?', '--context', `See ${kept}.`);
     refused(keep, new RegExp(`The owner answered ${kept}: "Delete the old lead exports\\?" "No, keep them"\\. If that covers this`), 'the stop quotes the no');
-    const listed = new RegExp(`the owner answered these one-way doors of the same work; read each answer, and cite one only if it allows this plan \\(act --class approve-plan --refs ${T4} .*\\):\\n  - ${od1}: `);
+    // nearly the same question, its answer a no: the refusal says to cite it only if it allows the plan
+    refused(ask(['--goal', G3], 'Delete the old lead exports now?'), new RegExp(`the owner already decided this: ${kept} .*"No, keep them".*cite the answer instead, and only if it allows this plan \\(--approved ${kept} on decide or act\\): `), 'the near-same no');
+    const listed = new RegExp(`the owner answered these one-way doors of the same work; read each answer, and cite one only if it allows this plan \\(act --class approve-plan --refs ${T4} .*\\):\\n(  - q-.*\\n)*  - ${od1}: `);
     const bare = plan(T4);
     refused(bare, /lists one-way doors; /, 'W2: the bare refusal');
     assert.match(bare.err, listed, 'W2: the goal\'s Yes is listed');
     const fresh = ask(['--ticket', T4], 'May this ticket post the brief and its links as the visitor sends it?');
     ok(fresh, 'W2: ask is only warned');
     assert.match(fresh.err, listed, 'W2: with the same list');
-    assert.doesNotMatch(`${bare.err}${fresh.err}`, new RegExp(`${od2}|${kept}|said yes`), 'W2: never one answered No, nor one that agreed not to');
+    for (const [id, a] of [[kept, 'No, keep them'], ...gone]) for (const r of [bare, fresh]) assert.match(r.err, new RegExp(`\\n  - ${id}: ".*" "${a}"(\\n|$)`), `W2: an agreed answer is listed whatever its first word: ${a}`);
+    assert.doesNotMatch(`${bare.err}${fresh.err}`, new RegExp(`${od2}|said yes`, 'i'), 'W2: never one answered another way, and none is called a yes');
     // a door asked with no recommendation, which approve-plan takes: read it, then cite it
     const open = door({ goal: G3, question: 'Where do the lead files live after the move?', recommendation: undefined }, 27, { answer: 'In the shared drive', choice: null });
     const moved = ask(['--goal', G3], 'Where do the lead files live after the big move?');
