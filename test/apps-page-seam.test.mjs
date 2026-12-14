@@ -441,7 +441,8 @@ hubCase('each guard, in the page\'s order, refuses and leaves the last base', as
     ['not an object', { data: 'hub-base' }],
     ['null', { data: null }],
     ['another message', { data: { devteam: 'hub-route', base: `${HUB_AT}/x` } }],
-    ['a base that is not a string', { data: { devteam: 'hub-base', base: 7 } }],
+    // (an object that reads as a URL, so only the string test refuses it)
+    ['a base that is not a string', { data: { devteam: 'hub-base', base: { length: 1, toString: () => `${HUB_AT}/obj` } } }],
     ['a base over 2,048', { data: { devteam: 'hub-base', base: `${HUB_AT}/${'x'.repeat(2048)}` } }],
     ['not a URL', { data: { devteam: 'hub-base', base: 'not a url' } }],
     ['not http(s)', { data: { devteam: 'hub-base', base: 'javascript:alert(1)' } }],
