@@ -146,7 +146,7 @@ test('D1 a firing rule opens one metric-anomaly episode, a second firing that da
 test('D2 an episode closes once clear for clear_hours and 2 evaluations, flapping stays one, a fourth open in a day is never written', () => {
   const F = fleetFixture('detector-close');
   try {
-    const s = detectorFixture(F, { shop: { revenue: false, watch: { 'no-orders': STALE, flap: HIGH, cap: { ...HIGH, metric: 'cap', clear_hours: 0 } } } });
+    const s = detectorFixture(F, { shop: { revenue: false, watch: { 'no-orders': STALE, flap: HIGH, cap: { ...HIGH, metric: 'cap', clear_hours: 0 } } }, third: { revenue: false, watch: { hot: { ...HIGH, clear_hours: 0 } } } });
     const t0 = midnight(3) + 10 * H;
     quietOrders(s, 'shop', t0);
     s.poll('shop', t0, { orders: 0, queue: 5, cap: 5 });
@@ -179,6 +179,12 @@ test('D2 an episode closes once clear for clear_hours and 2 evaluations, flappin
     const cap = s.lines('shop', 'cap').map((o) => o.episode.state);
     assert.equal(cap.filter((x) => x === 'open').length, 3, `D2h: a fourth firing in one UTC day opens no fourth episode: ${JSON.stringify(cap)}`);
     assert.equal(cap.at(-1), 'open', 'D2i: the third episode stays open for the day, through clear polls too');
+    // a day's third episode, clear from that day on, closes once the day has ended
+    [20, 5, 5, 20, 5, 5, 20, 5, 5].forEach((v, k) => s.poll('third', t0 + k * 60000, { queue: v }));
+    const day = s.states('third', 'hot');
+    s.poll('third', t0 + DAY, { queue: 5 });
+    s.poll('third', t0 + DAY + H, { queue: 5 });
+    assert.deepEqual([day, s.states('third', 'hot')], [['open', 'close', 'open', 'close', 'open'], ['open', 'close', 'open', 'close', 'open', 'close']], 'D2k: the third episode of a day closes on the next UTC day, once clear');
     // its rule removed, which closes it, and put back the same day
     const others = { 'no-orders': STALE, flap: HIGH };
     s.settings({ shop: { revenue: false, watch: others } });
