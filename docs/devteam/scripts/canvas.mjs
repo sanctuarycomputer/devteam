@@ -2150,13 +2150,16 @@ export function looseNodes(doc) {
 // as the variant resolves them (its own, then the variant's override; never a prop's default, which is an
 // instance's), its declarations from them under its parent's values so resolved; where those differ from
 // its base rule's, `.<component>--<variant> .<descendant>{…}` holding all of them, what its base rule sets
-// and they don't set back. `x` is exportWeb's: { declsOf, baseOf, whole, block, same, cls, compBox }.
-// `{ rules, given }`: the rule lines in order, and `given`, component id (every component, in document
-// order) → variant → descendant id → the declarations its rule holds ({ el, path }, before their
-// set-backs), so an instance's rules compare against them.
+// and they don't set back. `x` is exportWeb's: { declsOf, baseOf, whole, block, same, cls, compBox, room }.
+// `{ rules, size, given }`: the rule lines in order, their characters, and `given`, component id (every
+// component, in document order) → variant → descendant id → the declarations its rule holds ({ el, path },
+// before their set-backs), so an instance's rules compare against them. Once `size` passes `room`, the
+// characters left under the cap, it stops there, since the export is then refused whatever follows.
 function componentRules(doc, names, x) {
   const nodes = doc.nodes;
   const rules = [];
+  let size = 0;
+  const add = (s) => { rules.push(s); size += s.length; };
   const given = new Map();
   const comps = [];
   for (const pg of doc.pages) {
@@ -2197,13 +2200,14 @@ function componentRules(doc, names, x) {
         const fallback = n.type === 'instance' ? x.compBox(n.component) : null;
         const el = !x.same(d.el, b.el);
         const path = d.path && !x.same(d.path, b.path);
-        if (el) rules.push(`${sel}${x.cls(id)}{${x.block(x.whole(d.el, b.el, fallback))}}\n`);
-        if (path) rules.push(`${sel}${x.cls(id)} path{${x.block(x.whole(d.path, b.path, null))}}\n`);
+        if (el) add(`${sel}${x.cls(id)}{${x.block(x.whole(d.el, b.el, fallback))}}\n`);
+        if (path) add(`${sel}${x.cls(id)} path{${x.block(x.whole(d.path, b.path, null))}}\n`);
+        if (size > x.room) return { rules, size, given };
         if (el || path) mine.set(id, { el: el ? d.el : null, path: path ? d.path : null });
       }
     }
   }
-  return { rules, given };
+  return { rules, size, given };
 }
 
 // The web export (§11 The web export): one `<page name>.html` per page, in page order, then
@@ -2220,7 +2224,7 @@ function componentRules(doc, names, x) {
 // else `display` to `block` and any other to `revert`). An instance's root carries its own class, its
 // component's and its variant's; instances are written expanded by an explicit stack, each instance's
 // rules once, where it is first expanded. Each page ends its `<main>` with a `<template
-// data-component>` of every component it holds, or holds an instance of, in document order: the
+// data-component>` of every component it holds, or holds an instance of at any depth, in document order: the
 // component's markup with its root's class alone. A template starts only while what is written is under
 // the cap, and what it writes counts as inside instances; one the cap stops is listed in `cut`, by its
 // component's id and the page.
@@ -2275,10 +2279,11 @@ export function exportWeb(doc) {
       .map((k) => [k, fallback && fallback.has(k) ? fallback.get(k) : k === 'display' ? 'block' : 'revert']);
     return [...decls, ...back];
   };
-  const variantRules = componentRules(doc, names, { declsOf, baseOf, whole, block, same, cls, compBox });
   const baseRules = [];
   const instRules = [];
-  let chars = 0; // everything written so far, every file together
+  const RESET = '*{box-sizing:border-box;margin:0;padding:0}img,svg{display:block}\n';
+  const root = `${tokenVars(doc, names)}\n`;
+  let chars = root.length + RESET.length; // everything written so far, every file together
   let inside = 0; // of it, what instances' copies and the templates wrote (their elements and their rules)
   const rule = (list, selector, decls, within) => {
     const s = `${selector}{${block(decls)}}\n`;
@@ -2286,14 +2291,14 @@ export function exportWeb(doc) {
     chars += s.length;
     if (within) inside += s.length;
   };
-  for (const s of variantRules.rules) chars += s.length;
+  const refused = (message) => ({ ok: false, errors: [{ rule: 'limits', code: 'limit', where: 'export', message }] });
+  const variantRules = componentRules(doc, names, { declsOf, baseOf, whole, block, same, cls, compBox, room: EXPORT_MAX_CHARS - chars });
+  chars += variantRules.size;
+  if (chars > EXPORT_MAX_CHARS) return refused(`the export outside instances is at least ${chars} characters, past ${EXPORT_MAX_CHARS} (stopped after ${variantRules.rules.length} variant rules)`);
   const pageNames = doc.pages.map((pg) => `${names.page.get(pg.id)}.html`);
   const head = (pg) => `<!doctype html>\n<!-- Exported by the devteam kit from canvas.json. -->\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta${attr('name', 'viewport')}${attr('content', VIEWPORT)}>\n`
     + `<link rel="stylesheet" href="canvas.css">\n<title>${escHtml(pg.name !== '' ? pg.name : pg.id)}</title>\n</head>\n<body>\n<main${attr('data-page', pg.id)}>\n`;
   const TAIL = '</main>\n</body>\n</html>\n';
-  const RESET = '*{box-sizing:border-box;margin:0;padding:0}img,svg{display:block}\n';
-  const root = `${tokenVars(doc, names)}\n`;
-  chars += root.length + RESET.length;
   const comps = [...variantRules.given.keys()]; // the components in document order, for the templates
   const expanded = new Set(); // instances whose rules are written
   const ownRuled = new Set(); // instances whose own class is written
@@ -2307,7 +2312,20 @@ export function exportWeb(doc) {
     const h = head(pg);
     chars += h.length + TAIL.length;
     const cutHere = new Set();
-    const held = new Set(); // the components this page holds, or holds an instance of
+    const held = new Set(); // the components this page holds, or holds an instance of, at any depth
+    // an instance's component, and those nested in it: a cut instance's copy isn't walked to find them
+    const hold = (cid) => {
+      const todo = [cid];
+      while (todo.length) {
+        const id = todo.pop();
+        const n = nodes[id];
+        if (n.type === 'instance') todo.push(n.component);
+        else if (Array.isArray(n.children) && !held.has(id)) {
+          if (n.type === 'component') held.add(id);
+          todo.push(...n.children);
+        }
+      }
+    };
     const stack = [];
     // an open item: { id, depth, inst (the resolve map its values come from, null outside instances),
     // scope (that instance's id), pm (its parent's layout mode), within (the ids of the instances it is
@@ -2359,7 +2377,7 @@ export function exportWeb(doc) {
             break;
           case 'instance': {
             if (!ownRuled.has(id)) { ownRuled.add(id); rule(instRules, `.${name}`, baseOf(id).el, false); }
-            if (!tpl) held.add(n.component);
+            if (!tpl) hold(n.component);
             // the cut, at every instance, nested ones included: once what is written reaches the cap
             if (chars >= EXPORT_MAX_CHARS) {
               write(`${pad}<div${marks}${attr('data-cut', 'true')}></div>\n`, counted);
@@ -2409,7 +2427,7 @@ export function exportWeb(doc) {
     files.push({ name: pageNames[files.length], text: `${h}${parts.join('')}${TAIL}` });
   }
   if (chars - inside > EXPORT_MAX_CHARS) {
-    return { ok: false, errors: [{ rule: 'limits', code: 'limit', where: 'export', message: `the export outside instances is ${chars - inside} characters, past ${EXPORT_MAX_CHARS}` }] };
+    return refused(`the export outside instances is ${chars - inside} characters, past ${EXPORT_MAX_CHARS}`);
   }
   files.push({ name: 'canvas.css', text: `${root}${RESET}${baseRules.join('')}${variantRules.rules.join('')}${instRules.join('')}` });
   return { ok: true, files, report: { loose: looseNodes(doc), cut, images } };

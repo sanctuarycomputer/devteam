@@ -258,6 +258,47 @@ test('canvas export components: past the cap a template is not written, and is l
   for (const name of ['p.html', 'q.html']) assert.ok(fileOf(rs, name).includes('<template data-component="big">'), `${name}: its template under the cap`);
 });
 
+test('canvas export components: a template the cap stops is listed even when only a cut instance reaches it', { timeout: 120000 }, () => {
+  // C holds a 10000-`<` text; D holds an instance of C; E holds, in a frame, an instance of D. P has the
+  // three and n instances of D; Q has K, of D; R has M, of E
+  const docOf = (n) => {
+    const nodes = {
+      c: { type: 'component', parent: 'p', name: 'C', children: ['c-t'] }, 'c-t': { type: 'text', parent: 'c', text: '<'.repeat(10000) },
+      d: { type: 'component', parent: 'p', name: 'D', children: ['j'] }, j: { type: 'instance', parent: 'd', name: 'J', component: 'c' },
+      e: { type: 'component', parent: 'p', name: 'E', children: ['e-f'] }, 'e-f': { type: 'frame', parent: 'e', name: 'F', children: ['l'] }, l: { type: 'instance', parent: 'e-f', name: 'L', component: 'd' },
+      k: { type: 'instance', parent: 'q', name: 'K', component: 'd' }, m: { type: 'instance', parent: 'r', name: 'M', component: 'e' },
+    };
+    const ids = Array.from({ length: n }, (_, i) => `i${i}`);
+    for (const id of ids) nodes[id] = { type: 'instance', parent: 'p', name: id, component: 'd' };
+    return { canvas: 1, rev: 0, tokens: {}, pages: [{ id: 'p', name: 'P', children: ['c', 'd', 'e', ...ids] }, { id: 'q', name: 'Q', children: ['k'] }, { id: 'r', name: 'R', children: ['m'] }], nodes };
+  };
+  const templates = (r, name) => [...fileOf(r, name).matchAll(/<template data-component="([^"]*)">/g)].map((m) => m[1]);
+  const cutOn = (r, page) => r.report.cut.filter((x) => x.page === page).map((x) => x.id);
+  const small = exported(docOf(2));
+  assert.deepEqual([templates(small, 'q.html'), templates(small, 'r.html'), small.report.cut], [['c', 'd'], ['c', 'd', 'e'], []], 'under the cap, every template');
+  const big = exported(docOf(450));
+  assert.deepEqual([templates(big, 'q.html'), templates(big, 'r.html')], [[], []], 'past it, none');
+  assert.deepEqual(cutOn(big, 'q'), ['k', 'c', 'd'], 'Q: K, then each template left out');
+  assert.deepEqual(cutOn(big, 'r'), ['m', 'c', 'd', 'e'], 'R: M, then each template left out, at any depth');
+});
+
+test('canvas export components: variant rules stop being built once they are sure to pass the cap', { timeout: 120000 }, () => {
+  // a frame of 10000 rects in a component, and 32 variants that each turn the frame into a row, so each has
+  // a rule for the frame and for every rect: far more than the cap holds
+  const ids = Array.from({ length: 10000 }, (_, i) => `r${i}`);
+  const nodes = { c: { type: 'component', parent: 'p', name: 'C', children: ['f'], variants: {} }, f: { type: 'frame', parent: 'c', name: 'F', children: ids } };
+  for (const id of ids) nodes[id] = { type: 'rect', parent: 'f' };
+  for (let i = 0; i < 32; i++) nodes.c.variants[`v${i}`] = { f: { 'layout.mode': 'row' } };
+  const r = canvas.exportWeb({ canvas: 1, rev: 0, tokens: {}, pages: [{ id: 'p', name: 'P', children: ['c'] }], nodes });
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.errors.map((e) => [e.rule, e.code, e.where]), [['limits', 'limit', 'export']]);
+  const m = /^the export outside instances is at least ([0-9]+) characters, past 16000000 \(stopped after ([0-9]+) variant rules\)$/.exec(r.errors[0].message);
+  assert.ok(m, r.errors[0].message);
+  const [size, built] = [Number(m[1]), Number(m[2])];
+  assert.ok(size > canvas.EXPORT_MAX_CHARS && size < canvas.EXPORT_MAX_CHARS + 1000, `stopped at the rule that passed the cap (${size})`);
+  assert.ok(built > 0 && built < 32 * 10001, `${built} rules built of ${32 * 10001}`);
+});
+
 test('canvas export components: a nested instance\'s rules set back to its component\'s box, and none repeats it', () => {
   // C is a row; D holds J, an instance of C, hidden by D's variant v; K, an instance of D in v, shows J again
   const doc = {
