@@ -53,8 +53,9 @@ wireWords({
   // kit-1128: kit-715's question view
   qvAskWords: (...a: Parameters<typeof qvAskWords>) => qvAskWords(...a),
   thAgo,
-  // kit-1759: page-parts@1's (each a stub until its port fills it) and the files each box holds
-  ATTACH,
+  // kit-1759: page-parts@1's (each a stub until its port fills it) and the files each box holds, its map read at
+  // call time: pills.ts is in an import cycle with this module, so its ATTACH isn't set yet when this runs
+  ATTACH: { get: (key: string) => ATTACH.get(key) },
   copyLinkButton,
   permalinkPrefixes,
   permalinkHead,

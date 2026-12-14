@@ -22,8 +22,9 @@ export type WordsWire = {
   wordsState: typeof WordsState;
   attachmentsState: { REFUSED: Map<Loose, Loose> };
   dataState: { PRESSES: Map<Loose, Loose> };
-  // kit-1759: views/attachments/pills.ts's ATTACH, the files each box holds (index.html's ATTACH)
-  ATTACH: Map<Loose, Loose[]>;
+  // kit-1759: views/attachments/pills.ts's ATTACH, the files each box holds (index.html's ATTACH): its get, read at
+  // call time
+  ATTACH: { get: (key: string) => Loose[] | undefined };
 } & { [k in (typeof SEAMS)[number]]: Fn };
 
 let shell: WordsWire['shell'];
@@ -31,7 +32,7 @@ let wordsState: Loose; // typed loosely here: index.html indexes its tables by a
 let attachmentsState: WordsWire['attachmentsState'];
 let dataState: WordsWire['dataState'];
 // (an empty map until wired: no box holds a file, as before the seam)
-let ATTACH: WordsWire['ATTACH'] = new Map();
+let ATTACH: WordsWire['ATTACH'] = { get: () => undefined };
 const wired: { [k: string]: Fn } = {};
 
 // Each key given replaces that one seam or state object; a key left out keeps what it had (spec, The lib module).
