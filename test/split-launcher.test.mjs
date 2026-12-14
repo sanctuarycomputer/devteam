@@ -885,6 +885,33 @@ test("L9e: a takeover knows a stuck scheduled-checks run by either script name, 
   } finally { for (const p of kids) p.kill('SIGKILL'); fs.rmSync(base, { recursive: true, force: true }); }
 });
 
+test("L9f: the machine operator's DEVTEAM_KIT names main's launcher for an install (main's .kit, the hub's, an image's) run in a project, else the devteam.mjs beside the kit that runs, never a cli.mjs", { skip }, () => {
+  const d = findDecl(fs.readFileSync(path.join(TREE, SCRIPTS, 'lib', 'hub', 'operator.mjs'), 'utf8'), 'operatorStart');
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+  const started = (entry, mainRoot) => {
+    let line = null;
+    const deps = {
+      ENTRY: entry, mainRoot, fs, path, os, realOrSelf: real, kitAt: launcher, kitDir: path.resolve(path.dirname(entry), '..'),
+      onBox: () => false, operatorDir: () => path.join(tmp, 'operator'), operatorSession: () => 'op', sessionMarkerPrefix: () => '', withLock: (_f, g) => g(), operatorSeat: () => ({ pane: null }),
+      sh: (_c, a) => (a[0] === 'new-session' ? '%1' : 'tmux 3'), tmux: () => true, tmuxAsk: () => ({ ok: false, none: true }), tmuxServerEnv: () => ({}), tmuxServerPid: () => '1', writeJson: () => {}, operatorStartFile: () => path.join(tmp, 'operator-start.json'),
+      readText: () => '', shq: (s) => `'${s}'`, typeLine: (_p, l) => { line = l; return true; }, loadSettings: () => ({ agent_command: 'agent' }), OPERATOR_WINDOW: 'operator', OPERATOR_MARK: '@m', OPERATOR_OPENING: 'go',
+    };
+    const r = new Function(...Object.keys(deps), `${d.text.replace(/^export /, '')}\nreturn operatorStart;`)(...Object.values(deps))();
+    assert.equal(r.started, true, r.say);
+    return /DEVTEAM_KIT='([^']*)'/.exec(line)?.[1];
+  };
+  assert.equal(started(path.join(tmp, inst('1.0.0')), PROJ), launcher(PROJ), "main's install: main's launcher, which follows main's pin");
+  assert.equal(started(path.join(PROJ, SCRIPTS, 'cli.mjs'), PROJ), launcher(PROJ), "main's cli.mjs: the launcher beside it");
+  assert.equal(started(path.join(LOOSE, SCRIPTS, 'cli.mjs'), LOOSE), launcher(LOOSE), 'a kit in no repo: the launcher beside it');
+  const hub = path.join(tmp, 'hubhome', '.devteam', 'hub', '1.0.1', 'node_modules', NAME, SCRIPTS, 'cli.mjs');
+  assert.equal(started(hub, PROJ), launcher(PROJ), "the hub's install, run in a project: main's launcher");
+  assert.equal(started(hub, LOOSE), path.join(path.dirname(hub), 'devteam.mjs'), "the hub's install, run where there is no project: the launcher beside it");
+  const bare = path.join(tmp, 'noscript');
+  fs.mkdirSync(path.join(DT(bare), 'project'), { recursive: true });
+  assert.equal(started(hub, bare), path.join(path.dirname(hub), 'devteam.mjs'), "the hub's install, run in a project with no devteam.mjs: the launcher beside it");
+  assert.equal(started(path.join(WT, SCRIPTS, 'cli.mjs'), PROJ), launcher(WT), "a worktree's cli.mjs: the launcher beside it, not main's");
+});
+
 test('L9g: the recorder notes every kit entry a process starts or loads, one that is missing or fails to parse included', () => {
   const k = path.join(tmp, 'rec', SCRIPTS);
   fs.mkdirSync(k, { recursive: true });
