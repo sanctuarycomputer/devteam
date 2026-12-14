@@ -293,6 +293,13 @@ test('salience J2: one case per row of the routing table', () => {
   const fresh = W.judge('cov-down-fresh', { class: 'production-remediation', p: '1' }).route;
   assert.doesNotMatch(fresh, /^covered/);
   assert.equal(reowed('cov-down-again', alarm('cov-down-again'), alarm('cov-down-again'), { class: 'production-remediation', p: '1' }), fresh, 'a production alert again');
+  // nor does an act after the answer but before the key was owed again
+  W.ask('cov-between', {}, NOW - 30 * HOUR);
+  W.act({ signals: ['cov-between'] }, NOW - 29 * HOUR);
+  W.act({ signals: ['cov-between'] }, NOW - 28 * HOUR);
+  W.ask('cov-between', {}, NOW - MIN);
+  assert.equal(owed('cov-between').owed, true);
+  assert.equal(throttle({ react_hours: 48 }, () => W.judge('cov-between', { class: 'governance-edit', p: '1' }).route), 'ask', 'an act between the answer and the line that came back');
   // an act since it was owed again still covers it
   W.ask('cov-reacted', {}, NOW - 30 * HOUR);
   W.act({ signals: ['cov-reacted'] }, NOW - 29 * HOUR);
