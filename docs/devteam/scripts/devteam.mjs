@@ -16339,10 +16339,12 @@ function askLine({ thread, about, reask } = {}) {
   // --deadline 15m|2h|<time>: the default may fire before question_default_after_hours
   const dl = flagStr('deadline');
   if (dl !== undefined && !def) die('--deadline goes with --default: it is when the default may be applied');
-  // a shorter wait than question_default_after_hours is for an incident fix only (supervisor.md, Incidents)
-  if (dl !== undefined && !['incident-fix', 'production-remediation'].includes(cls)) die('--deadline is for an incident-fix or production-remediation question; other defaults wait question_default_after_hours');
   const dm = /^(\d+)(m|h)$/.exec(dl ?? '');
   const deadlineAt = dl === undefined ? null : dm ? new Date(Date.now() + Number(dm[1]) * (dm[2] === 'h' ? 3600000 : 60000)).toISOString() : !Number.isNaN(Date.parse(dl)) ? new Date(dl).toISOString() : die('--deadline is minutes or hours (15m, 2h) or a time');
+  // a shorter wait than question_default_after_hours is for an incident fix only (supervisor.md, Incidents);
+  // any class may wait that long or longer, as signal judge's rung 2 route does
+  const generalWait = Number(loadSettings().question_default_after_hours) || 0;
+  if (deadlineAt && !['incident-fix', 'production-remediation'].includes(cls) && Date.parse(deadlineAt) < Date.now() + generalWait * 3600000 - 1000) die(`--deadline is for an incident-fix or production-remediation question when it is under question_default_after_hours (${generalWait} h); other defaults wait at least that`);
   if (deadlineAt && Date.parse(deadlineAt) < Date.now() + 15 * 60000 - 1000) die('--deadline is at least 15 minutes away: the owner needs time to see it');
   // the remediation entries a governance-edit question would approve: the owner sees each one
   const remediationsAsked = jsonFlag('remediations');
@@ -27022,43 +27024,51 @@ function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
 // judgment of a signal goes, by who owns the action's class, its rung, p and whether it can be undone.
 // k is the key's signalState entry. It grants nothing: an act it routes still runs authorise as any act
 // does, and the throttle (throttleFails) can only refuse. In order:
-//   covered    an open question or a ticket not yet merged naming the key or an item, or an act naming
-//              it within react_hours: nothing new starts (the newest is named)
+//   covered    an open question or a ticket not yet merged nor superseded naming the key or any line of
+//              it, or an act naming it within react_hours: nothing new starts (the newest is named)
 //   none       no class fits: wait for more, the reason in the route (cut to the route's 200 characters)
 //   the owner's  a class neither on the ladder nor in the constitutional list (owner-only, and the kit's
 //              own classes the owner keeps: owner-setting, goal-approval, goal-met…): ask, always
 //   can't be undone, with no standing answer of the owner's scoped to a ladder class: ask, a one-way door
+//              (authorise takes no standing answer for production-remediation, so none counts here)
 //   ladder     p under 0.7: ask; rung 3: act and report; rung 2: ask with a default whose deadline follows
-//              the key's urgency (3: 1 h, 2: 24 h, 1: 3 days); rung 1: ask
+//              the key's urgency (3: 1 h, 2: 24 h, 1: 3 days), but never under question_default_after_hours
+//              for a class other than incident-fix and production-remediation, as ask has it; rung 1: ask
 //   constitutional  p 0.7 or more: act and report; under: wait for more, never the owner
 // The key's urgency is its items' highest: a line's own when it is 1 to 3 and the owner's, a sensor's or a
 // check's, else 2 for the owner's and 1 for the rest, a relayed line's too: no line the supervisor or a
 // worker wrote shortens the owner's time (departure 10). { route, why, next }: next is the command to run, if any.
 function signalRoute({ key, k, cls, p, undoable, action, target, reason, w = salienceSettings(), now = Date.now() }) {
   const L = ladder(), P = 0.7; // how sure an act on its own must be (the ladder's low-confidence reason)
-  const names = (vs) => Array.isArray(vs) && vs.some((v) => v === key || k.items.some((i) => i.id === v));
+  // a key's items are one line per source and day, so any other line of it is read by its own key
+  const keyOf = (v) => { const o = logGet(v); return o?.type === 'observation' ? signalKeyOf(o) : o?.type === 'turn' ? `thread:${o.thread}` : v; };
+  const names = (vs) => Array.isArray(vs) && vs.some((v) => keyOf(v) === key);
   const since = now - w.throttle.react_hours * 3600000;
   const cover = [
     ...logObjects('question').filter((q) => names(q.signals) && questionView(q).status === 'open'),
-    ...[...tickets().values()].filter((t) => names(t.from) && !mergedAt(t.id) && !doneElsewhereSha(t.id)),
+    ...[...tickets().values()].filter((t) => names(t.from) && isActive(t) && !mergedAt(t.id) && !doneElsewhereSha(t.id)),
     ...logObjects('act').filter((a) => names(a.signals) && !correctionOf(a) && Date.parse(a.created_at) > since && Date.parse(a.created_at) <= now),
   ].sort(byTime).pop();
   if (cover) return { route: `covered by ${cover.id}`, why: `${cover.id} already names it`, next: null };
   if (cls === 'none') return { route: `wait: no class fits: ${reason}`.slice(0, 200), why: 'no class fits', next: null };
-  const q = (s) => JSON.stringify(String(s));
-  const sig = `--signal ${q(key)}`;
-  const ask = (reason, { as = cls, deadline } = {}) => ({ route: deadline ? `ask with a default, deadline ${deadline}` : 'ask', why: reason, next: `ask --class ${as} ${sig} --question "<…>" --recommendation ${q(action)}${deadline ? ` --default ${q(action)} --deadline ${deadline}` : ''} --reasons ${reason}` });
-  const act = { route: 'act', why: 'act and report', next: `act --class ${cls} --refs ${q(target)} ${sig} -- ${q(action)}` };
+  // anyone may write a key, and the supervisor pastes this line: every value is quoted for the shell
+  const sig = shFlag('signal', key);
+  // classes ask refuses, or asks only in a shape of its own: the route is ask, with no command to paste
+  const unprinted = ['drain', STUCK_CLASS, 'goal-approval', 'browser-handover'].includes(cls);
+  const ask = (reason, { as = cls, deadline } = {}) => ({ route: deadline ? `ask with a default, deadline ${deadline}` : 'ask', why: reason, next: unprinted ? null : `ask ${shFlag('class', as)} ${sig} --question '<…>' ${shFlag('recommendation', action)}${deadline ? ` ${shFlag('default', action)} ${shFlag('deadline', deadline)}` : ''} ${shFlag('reasons', reason)}` });
+  const act = { route: 'act', why: 'act and report', next: `act ${shFlag('class', cls)} ${shFlag('refs', target)} ${sig} -- ${shq(action)}` };
   const onLadder = Object.hasOwn(L.classes ?? {}, cls);
   if (!onLadder && !(L.constitutional ?? []).includes(cls)) return ask(cls === 'one-way-door' ? 'one-way-door' : 'owner-only');
-  if (!undoable && !(onLadder && ownerRuleFor(cls))) return ask('one-way-door', { as: onLadder ? cls : 'one-way-door' });
+  if (!undoable && !(onLadder && cls !== 'production-remediation' && ownerRuleFor(cls))) return ask('one-way-door', { as: onLadder ? cls : 'one-way-door' });
   if (onLadder) {
     if (p < P) return ask('low-confidence');
     const rung = rungFor(cls);
     if (rung >= 3) return act;
     if (rung < 2) return ask('below-rung');
     const urgency = Math.max(1, ...k.items.map((i) => { const o = logGet(i.id); return [1, 2, 3].includes(o?.urgency) && ['owner', 'sensor', 'check'].includes(i.cls) ? o.urgency : i.cls === 'owner' ? 2 : 1; }));
-    return ask('below-rung', { deadline: { 3: '1h', 2: '24h', 1: '72h' }[urgency] });
+    const hours = { 3: 1, 2: 24, 1: 72 }[urgency];
+    const wait = ['incident-fix', 'production-remediation'].includes(cls) ? hours : Math.max(hours, Number(loadSettings().question_default_after_hours) || 0);
+    return ask('below-rung', { deadline: Number.isInteger(wait) ? `${wait}h` : `${Math.ceil(wait * 60)}m` });
   }
   return p >= P ? act : { route: `wait: p ${p} is under ${P}`, why: `not sure enough (p ${p}) to act on its own call`, next: null };
 }
@@ -27093,7 +27103,8 @@ function throttleFails({ kind, cls, refs = [], signals, now = Date.now(), w = sa
   if (kind === 'act') {
     for (const d of logObjects('decision')) {
       if (d.class !== 'signal-judgment' || typeof d.judgment?.target !== 'string' || !named.has(ref(d.judgment.target)) || !within(d, T.react_hours * H) || ownerUndid(d)) continue;
-      const key = d.signals?.[0];
+      const key = Array.isArray(d.signals) ? d.signals[0] : null;
+      if (typeof key !== 'string' || !key) continue; // a hand-written line naming no signal holds nothing
       if (!mine.has(key)) fails.push(`judged: ${d.id} judged ${quoteData(key)} for ${quoteData(d.judgment.target)} ${ago(d)}; an act on that target within react_hours (${T.react_hours} h) names the signal: --signal ${quoteData(key)}`);
     }
   }
@@ -27111,7 +27122,7 @@ function throttleFails({ kind, cls, refs = [], signals, now = Date.now(), w = sa
   // the newest act on each ref, not the newest on any: a second ref never hides the first one's hold
   const held = new Map();
   for (const x of named) {
-    const a = acts.filter((o) => within(o, T.react_hours * H) && (o.refs ?? []).some((r) => parts(r).some((y) => ref(y) === x))).sort(byTime).pop();
+    const a = acts.filter((o) => within(o, T.react_hours * H) && Array.isArray(o.refs) && o.refs.some((r) => parts(r).some((y) => ref(y) === x))).sort(byTime).pop();
     if (a) held.set(a, [...(held.get(a) ?? []), x]);
   }
   const S = (t) => new Map(signalState({ now: t, w }).keys.map((x) => [x.key, x]));

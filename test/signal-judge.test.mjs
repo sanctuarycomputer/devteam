@@ -9,6 +9,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fleetFixture, line } from './lib/kit.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -71,7 +72,7 @@ function world(name) {
     // signal judge, printing "<d-id>: <key> at <S>: <route>"; the route and the decision it wrote
     judge(key, o = {}) {
       const f = { action: 'fix the form', class: 'rung-three', target: 'kit-9', p: '0.9', undoable: 'yes', ...o };
-      const r = W.run(['signal', 'judge', key, ...Object.entries(f).filter(([, v]) => v !== null).flatMap(([k, v]) => [`--${k}`, v])]);
+      const r = W.run(['signal', 'judge', key, ...Object.entries(f).filter(([, v]) => v !== null).flatMap(([k, v]) => (String(v).startsWith('--') ? [`--${k}=${v}`] : [`--${k}`, v]))]);
       assert.equal(r.status, 0, `signal judge ${key}: ${r.err || r.out}`);
       const id = r.out.match(/^d-\S+?(?=:)/)[0];
       return { ...r, id, route: W.lines().find((l) => l.id === id).judgment.route, d: W.lines().find((l) => l.id === id) };
@@ -83,18 +84,27 @@ const refused = (r, re, what) => { assert.notEqual(r.status, 0, `${what}: not re
 const act = (cls, refs, ...f) => ['act', '--class', cls, ...(refs ? ['--refs', refs] : []), ...f, '--', 'did it'];
 const ASK = (...f) => ['ask', '--question', 'Should the form keep its one page?', '--recommendation', 'Keep one page', '--stake', '1', '--urgency', '1', ...f];
 
+// the arguments a shell gives the printed command: what a paste of it would run with
+const argsOf = (out) => spawnSync('sh', ['-c', `set -- ${out.split('next: ')[1]}; for a; do printf '%s\\0' "$a"; done`], { encoding: 'utf8', cwd: F.old }).stdout.split('\0').slice(0, -1);
+
 test('salience J1: signal judge writes a signal-judgment decision; the class is constitutional, and authorise takes it with no warning', () => {
   const W = world('j1');
   const o = W.ask('form');
   const n = W.note('kit-101-x', 'form', {}, NOW - 2 * MIN);
   const r = W.judge('form', { class: 'add-ticket', target: 'kit-9', p: '0.8' });
-  assert.match(r.out, /: "form" at 0\.\d\d: act\n {2}next: act --class add-ticket --refs "kit-9" --signal "form" -- "fix the form"$/);
+  assert.match(r.out, /: "form" at 0\.\d\d: act\n {2}next: act --class 'add-ticket' --refs 'kit-9' --signal 'form' -- 'fix the form'$/);
   const { d } = r;
   assert.deepEqual([d.type, d.class, d.signals, d.confidence, d.authority], ['decision', 'signal-judgment', ['form'], 0.8, 'constitution']);
   assert.deepEqual({ ...d.judgment, s: Number(d.judgment.s.toFixed(2)) }, { action: 'fix the form', class: 'add-ticket', target: 'kit-9', undoable: true, route: 'act', s: 0.72, inputs: [o, n] });
   assert.doesNotMatch(r.err, /not in constitution\.md/, 'authorise takes it with no warning');
   assert.ok(block.constitutional.includes('signal-judgment'), 'constitutional in the class table');
   assert.equal(W.run(['log-check']).out.split('\n').filter((l) => /^(fail|ignored):/.test(l)).length, 0, 'the log takes it');
+  // the printed command pasted in a shell gives back each value as it was: nothing in a key or an action runs
+  const [key, action, target] = ["web:$(touch PWNED) `touch PWNED` $HOME 'x' \"y\"", "--fix the `form` $(touch PWNED) 'now'", 'kit-$(id)'];
+  W.ask(key);
+  assert.deepEqual(argsOf(W.judge(key, { class: 'add-ticket', action, target }).out), ['act', '--class', 'add-ticket', '--refs', target, '--signal', key, '--', action], 'act, as typed');
+  W.ask(`${key}2`);
+  assert.deepEqual(argsOf(W.judge(`${key}2`, { class: 'rung-one', action, target }).out), ['ask', '--class', 'rung-one', '--signal', `${key}2`, '--question', '<…>', `--recommendation=${action}`, '--reasons', 'below-rung'], 'ask, as typed');
   // refused before anything is written: each flag, the key, the writer, on a key not judged yet
   W.ask('fresh');
   const before = W.lines().length;
@@ -126,7 +136,24 @@ test('salience J2: one case per row of the routing table', () => {
   assert.deepEqual(owners, Object.fromEntries(OWNER_KEPT.map((c) => [c, 'ask'])), 'the owner keeps these');
   // a ladder class: rung 3 acts, rung 2 asks with a default by urgency, rung 1 or p under 0.7 asks
   assert.equal(route('r3', { class: 'rung-three', p: '0.7' }), 'act');
-  assert.deepEqual([3, 2, 1].map((u) => route(`r2:${u}`, { class: 'rung-two' }, { urgency: u })), ['ask with a default, deadline 1h', 'ask with a default, deadline 24h', 'ask with a default, deadline 72h']);
+  assert.deepEqual([3, 2, 1].map((u) => route(`r2:${u}`, { class: 'rung-two' }, { urgency: u })), ['ask with a default, deadline 24h', 'ask with a default, deadline 24h', 'ask with a default, deadline 72h']);
+  // an incident's fix may wait an hour; every other class waits what the settings say, or longer
+  assert.equal(route('r2:incident', { class: 'incident-fix' }, { urgency: 3 }), 'ask with a default, deadline 1h');
+  withSettings({ question_default_after_hours: 48 }, () => assert.deepEqual([3, 2, 1].map((u) => route(`r2:48:${u}`, { class: 'rung-two' }, { urgency: u })), ['ask with a default, deadline 48h', 'ask with a default, deadline 48h', 'ask with a default, deadline 72h'], 'a raised wait'));
+  // the printed command, its question written and rated, is one ask takes, with the deadline routed
+  W.ask('r2:run', { urgency: 1 });
+  const typed = argsOf(W.judge('r2:run', { class: 'rung-two' }).out).map((x) => (x === '<…>' ? 'Should the form keep its one page?' : x));
+  const asked = W.ok([...typed, '--stake', '1', '--urgency', '1']).match(/q-\d{8}-\d{9}-supervisor/)[0];
+  const line72 = W.lines().find((l) => l.id === asked && l.op === 'new');
+  assert.deepEqual([line72.class, line72.signals, line72.default, Math.round((Date.parse(line72.deadline) - Date.parse(line72.at)) / HOUR)], ['rung-two', ['r2:run'], 'fix the form', 72]);
+  // ask: a deadline gives no default, and one under the settings' wait is an incident's alone
+  const questions = () => W.lines().filter((l) => l.type === 'question').length;
+  const had = questions();
+  const D = (cls, ...f) => W.run(['ask', '--class', cls, '--question', 'Should the list keep its order?', '--recommendation', 'Keep it', '--stake', '1', '--urgency', '1', '--reasons', 'below-rung', ...f]);
+  refused(D('rung-two', '--deadline', '24h'), /--deadline goes with --default/, 'a deadline with no default');
+  refused(D('rung-two', '--default', 'Keep it', '--deadline', '23h'), /--deadline is for an incident-fix or production-remediation question when it is under question_default_after_hours \(24 h\)/, 'under the wait');
+  withSettings({ question_default_after_hours: 48 }, () => refused(D('rung-two', '--default', 'Keep it', '--deadline', '24h'), /under question_default_after_hours \(48 h\)/, 'under a raised wait'));
+  assert.equal(questions(), had, 'no question written');
   W.ask('r2:agent', { urgency: 1 });
   W.note('supervisor', 'r2:agent', { urgency: 3 });
   W.note('kit-101-x', 'r2:agent', { urgency: 3 });
@@ -142,6 +169,14 @@ test('salience J2: one case per row of the routing table', () => {
   assert.equal(route('undo-own', { class: 'add-ticket', undoable: 'no' }), 'ask');
   W.put('owner', 'knowledge', { kind: 'preference', status: 'accepted', scope: 'class:rung-three', text: 'Yes: go ahead on these' }, NOW - 3 * HOUR);
   assert.equal(route('undo3-ruled', { class: 'rung-three', undoable: 'no' }), 'act');
+  // a standing answer never covers production-remediation, as authorise has it: no default, a one-way door
+  W.put('owner', 'knowledge', { kind: 'preference', status: 'accepted', scope: 'class:production-remediation', text: 'Yes: go ahead on these' }, NOW - 3 * HOUR);
+  W.ask('undo-prod', { urgency: 3 });
+  const prod = W.judge('undo-prod', { class: 'production-remediation', p: '1', undoable: 'no' });
+  assert.equal(prod.route, 'ask', 'production, not to be undone');
+  assert.match(prod.out, /--recommendation 'fix the form' --reasons 'one-way-door'$/);
+  // ask takes no such question, so no command is printed for it
+  for (const c of ['drain', 'stuck-work', 'goal-approval', 'browser-handover']) { W.ask(`none:${c}`); assert.doesNotMatch(W.judge(`none:${c}`, { class: c }).out, /next:/, c); }
   // the supervisor's own class: p 0.7 or more acts, under it waits, never the owner
   assert.equal(route('own-sure', { class: 'add-ticket', p: '0.7' }), 'act');
   assert.match(route('own-unsure', { class: 'add-ticket', p: '0.5' }), /^wait: p 0\.5 is under 0\.7$/);
@@ -156,6 +191,19 @@ test('salience J2: one case per row of the routing table', () => {
   const tk = W.ask('cov-t');
   W.put('supervisor', 'ticket', { id: 'shop-101-from', title: 'x', feature: 'shop', component: 'web', kind: 'build', size: 'S', risk: 'normal', uncertainty: 'low', serves: ['SHOP-S1'], depends_on: [], touches: ['src/**'], done_when: ['the page works'], from: [tk] }, NOW - 10 * MIN);
   assert.equal(W.judge('cov-t').route, 'covered by shop-101-from');
+  // any line of the key covers it, not only the day's strongest; a superseded ticket covers nothing
+  W.ask('cov-second', {}, NOW - 2 * MIN);
+  const second = W.ask('cov-second');
+  const viaSecond = W.act({ signals: [second] }, NOW - 2 * HOUR);
+  const first = W.ask('cov-first', {}, NOW - 2 * MIN);
+  W.ask('cov-first');
+  const viaFirst = W.act({ signals: [first] }, NOW - 2 * HOUR);
+  assert.deepEqual([W.judge('cov-second').route, W.judge('cov-first').route], [`covered by ${viaSecond}`, `covered by ${viaFirst}`]);
+  const old = W.ask('cov-old-ticket');
+  const ticket = { title: 'x', feature: 'shop', component: 'web', kind: 'build', size: 'S', risk: 'normal', uncertainty: 'low', serves: ['SHOP-S1'], depends_on: [], touches: ['src/**'], done_when: ['the page works'] };
+  W.put('supervisor', 'ticket', { id: 'shop-102-new', ...ticket }, NOW - 10 * MIN);
+  W.put('supervisor', 'ticket', { id: 'shop-103-old', ...ticket, from: [old], superseded_by: 'shop-102-new' }, NOW - 10 * MIN);
+  assert.equal(W.judge('cov-old-ticket').route, 'act', 'a superseded ticket covers nothing');
   W.ask('cov-a');
   const a = W.act({ signals: ['cov-a'] }, NOW - 2 * HOUR);
   assert.equal(W.judge('cov-a').route, `covered by ${a}`);
@@ -230,6 +278,12 @@ test('salience J3: act and ask naming a signal are refused past each limit, nami
     else W.check('up');
     throttle({}, () => W.ok(act('design-detail', 'kit-13', '--signal', 'up')));
   }
+  // hand-written lines no reader can use hold nothing and stop nothing
+  W = world('j3-odd');
+  W.ask('odd');
+  W.act({ signals: ['odd'], refs: 'kit-14' }, NOW - 2 * HOUR);
+  W.put('supervisor', 'decision', { class: 'signal-judgment', what: 'by hand', authority: 'constitution', reversible: true, judgment: { target: 'kit-14' } }, NOW - HOUR);
+  throttle({}, () => W.ok(act('design-detail', 'kit-14', '--signal', 'odd')));
   // questions_per_day: one naming a signal holds the next; one naming none is not counted
   W = world('j3-questions');
   W.ask('q');
