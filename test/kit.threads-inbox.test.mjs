@@ -47,7 +47,13 @@ test('threads: delivery, thread ask and ready', async (t) => {
     await new Promise((r) => w.on('close', r));
     assert.match(o, /something needs you:/);
     assert.ok(o.includes(`new line(s) from the owner: ${U} (questions --all, history --tail 20; a thread: thread list --waiting)`), `the turn woke it, with the pointer: ${o}`);
-    assert.ok(!o.includes(T), 'the thread from before is not new');
+    const naming = (id) => o.split('\n').filter((l) => l.includes(id));
+    const said = o.split('\n').filter((l) => l.includes('new line(s) from the owner:'));
+    assert.deepEqual([said.length, said[0].includes(U), said[0].includes(T)], [1, true, false], `the thread from before is not new: ${o}`);
+    // it still owes an answer, so the signal digest lists it (kit-1312), and nothing else names it
+    const digest = o.split('\n').slice(o.split('\n').findIndex((l) => l.startsWith('signals since the last tick: ')) + 1);
+    const listed = digest.slice(0, digest.findIndex((l) => !l.startsWith('    '))).filter((l) => l.includes(`"thread:${T}"  owed `));
+    assert.deepEqual([listed.length, naming(T)], [1, listed], `only the digest names the thread from before: ${o}`);
   });
 
   await t.test("thread ask asks an Inbox question exactly as ask does, plus its thread, and a turn naming it", () => {

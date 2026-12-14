@@ -27079,8 +27079,9 @@ function signalPayload(k, w = salienceSettings(), now = Date.now()) {
   res.push(by ? `    last answered by ${by.id} at ${iso(k.answer.at)}: ${said(by.what ?? by.question ?? by.title ?? by.text, 120)}` : '    never answered');
   const due = ms(k.answer.since) + w.answer_minutes * 60000;
   res.push(`    answer due by ${new Date(due).toISOString()}${now >= due ? ', overdue' : ''}`);
-  const id = items[0]?.id ?? k.named;
-  res.push(`    to answer it: act, ask or problem add with --signal ${shq(id)}, or signal explain ${shq(id)} --no-action "<why not>"`);
+  // no command takes a turn's id: a key only turns are behind is answered by the key, when it is plain enough for a shell
+  const id = [...items.map((i) => i.id), k.named].find((v) => logGet(v)?.type === 'observation');
+  res.push(`    to answer it: ${id ? `act, ask or problem add with --signal ${shq(id)}, or signal explain ${shq(id)}` : `signal explain ${/^[\w:-]+$/.test(k.key) ? shq(k.key) : '<its key, from signals --json>'}`} --no-action "<why not>"`);
   return res;
 }
 // "signals since the last tick", the same in every wait's report and in orient: the keys still owed an
