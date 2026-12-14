@@ -26135,14 +26135,14 @@ const DOMAIN_OF_KIND = {
     'blocked-prompt blocked-without-question cert-expiring chat-quote-not-found chore-outgrown cost-hotspot cost-per-point-rising costly-ticket',
     'dashboard-down detail-follow-up done-elsewhere-gone escaped-defects exterior-drift exterior-stale fast-tasks-unrouted fix-unverified',
     'flaky-gate flaky-test fleet-idle goal-at-target goal-drained goal-unjudged held-done-elsewhere held-long idle-capacity idle-planning',
-    'inbox-stalled incident-unowned kit-memory lesson-unkept line-empty line-pressure link-behind-auth link-prs-unread link-unreachable',
+    'inbox-stalled incident-unowned kind-unused kit-memory lesson-unkept line-empty line-pressure link-behind-auth link-prs-unread link-unreachable',
     'load-failures log-unsynced long-chain low-cache-hit memory-full merged-out-of-order merged-without-merge mis-rated observe-metrics-overdue',
     'other-account owner-question-waiting owner-setting-unlanded owner-unread package-pin-skipped package-source-differs package-source-npm-ready',
     'parallelism-low park-unsent park-unsettled parked-under-run phase-hotspot planner-answer-unrecorded planner-gone planner-rebind',
     'planner-rebind-corrected pr-changes-unanswered pr-unreviewed priority-inversion probe-costly probe-drift probe-merged probe-missed',
-    'probe-noisy probe-split production-key-in-worktrees question-link-changed question-unrated rating-inflated records-without-code',
+    'probe-noisy probe-split prober-degraded production-candidate production-mark-stale production-key-in-worktrees question-link-changed question-unrated rating-inflated records-without-code',
     'recurring-failing recurring-invalid recurring-landing-stalled recurring-stale recurring-stuck release-due reply-slow repo-unreachable',
-    'responder-down responder-overdue responder-stuck restart-gave-up review-churn review-file-missing review-unlanded self-drift self-unlinked',
+    'responder-down responder-overdue responder-stuck restart-gave-up review-churn review-file-missing review-unlanded salient-unanswered salient-unexplained self-drift self-unlinked',
     'sensor-credential-ready sensor-discovery-due sensor-down sensor-failing sensor-stale sensor-untriaged session-overdue settled-not-withdrawn',
     'setup-slot-wait slo-breach-week slow-gate slow-test stale-planner stale-worker strategy-unwritten supervisor-at-limit supervisor-quiet',
     'suspended-not-woken thread-answer-unbound thread-turn-unbound thread-undelivered thread-waiting tracked-runtime-file unanswered-message',
@@ -31557,6 +31557,92 @@ function collectMetrics(since, reviewsSince = 0) {
     if (m.state === 'down') add('medium', 'sensor-down', `sensor:${m.name}`, `${m.url} down since ${m.since}: ${m.last?.error ?? 'failing'}`, 'find why (the last deploy, the app logs), tell the owner, fix forward through a ticket (supervisor.md, Monitoring)');
     if (m.tls_days != null && m.tls_days <= m.tls_warn_days) add(m.tls_days <= 3 ? 'high' : 'medium', 'cert-expiring', `sensor:${m.name}`, `the certificate for ${m.url} expires in ${m.tls_days} day(s)`, 'renew it, or check the auto-renewal; ask the owner if it needs their account');
     if (m.slo?.uptime && m.uptime_7d != null && m.uptime_7d < 100 * m.slo.uptime) add('medium', 'slo-breach-week', `sensor:${m.name}`, `up ${m.uptime_7d}% over 7 days, under the ${100 * m.slo.uptime}% target`, 'read the down observations for a cause; a fix is a ticket, a target that is wrong is the owner\'s to change');
+  }
+  // The salience findings (kit-1311). OWN: their kinds, whose own keys the two owed-signal findings
+  // never count (an observe-metrics line of one would otherwise owe and so feed the count it came from).
+  const OWN = ['salient-unanswered', 'salient-unexplained', 'kind-unused', 'production-candidate', 'production-mark-stale', 'prober-degraded'];
+  // Owed signals (signalState, kit-1310): an answer past answer_minutes from its latch's since, an
+  // explanation past a day (as signals reads them), one finding each for the whole log: the count, the
+  // oldest since and the top three keys by S. A key owing both is counted once, as unanswered.
+  {
+    const w = salienceSettings();
+    const keys = signalState({ now, w }).keys.filter((k) => !OWN.some((o) => k.key.startsWith(`metrics:${o}:`)));
+    const late = (l, within) => l.owed && now > Date.parse(l.since) + within;
+    const unanswered = keys.filter((k) => late(k.answer, w.answer_minutes * 60000));
+    const unexplained = keys.filter((k) => !unanswered.includes(k) && late(k.explain, DAY));
+    const oldest = (ks, l) => ks.map((k) => k[l].since).sort()[0];
+    const top = (ks) => `${ks.slice(0, 3).map((k) => `${quoteData(k.key.slice(0, 80))} ${k.s.toFixed(2)}`).join(', ')}${ks.length > 3 ? `, and ${ks.length - 3} more` : ''}`;
+    if (unanswered.length) add('high', 'salient-unanswered', 'signals', `${unanswered.length} signal ${unanswered.length === 1 ? 'key owes' : 'keys owe'} an answer past answer_minutes (${w.answer_minutes}), the oldest since ${oldest(unanswered, 'answer')}: ${top(unanswered)}`, 'signals lists them, highest first: answer each with an act, ask or problem add --signal <key>, or signal explain <key> --no-action "<why not>"');
+    if (unexplained.length) add('medium', 'salient-unexplained', 'signals', `${unexplained.length} signal ${unexplained.length === 1 ? 'key owes' : 'keys owe'} an explanation over 24 h, the oldest since ${oldest(unexplained, 'explain')}: ${top(unexplained)}`, 'signals lists them: say what each is with signal explain <key> --reason "<what it is>", or answer it with a record that names it (--signal)');
+  }
+  // kind-unused: a hand-written kind (not the kit's, by telemetry_kinds' own rule in
+  // salienceSettingsProblems, and not demoted yet) with 10 or more lines in 30 days that no record cites
+  // by id (refs, evidence, from, signals) or by key (signals, in the 30 days), and that the owner hasn't
+  // written in them. It only proposes, once
+  // in 30 days: not again while its observe-metrics line is that recent.
+  {
+    const from = now - 30 * DAY;
+    const inWindow = (at) => Date.parse(at) >= from && Date.parse(at) <= now;
+    const kitKinds = new Set(Object.keys(DOMAIN_OF_KIND).map((k) => k.replace(/^(sensor|metrics|pane):/, '')).filter((k) => k !== '*'));
+    const demoted = Array.isArray(settings.telemetry_kinds) ? settings.telemetry_kinds : [];
+    const byKind = new Map();
+    const proposed = new Set();
+    for (const o of logObjects('observation')) {
+      if (['sensor', 'metrics', 'pane'].includes(o.detector) && (o.created_by === 'supervisor' || (o.detector === 'sensor' && o.created_by === 'owner'))) {
+        kitKinds.add(o.kind);
+        if (o.kind === 'kind-unused' && o.detector === 'metrics' && o.created_by === 'supervisor' && inWindow(o.created_at)) proposed.add(o.subject);
+        continue;
+      }
+      if (typeof o.kind !== 'string' || !o.kind.trim() || o.kind.length > 100 || !inWindow(o.created_at)) continue;
+      (byKind.get(o.kind) ?? byKind.set(o.kind, []).get(o.kind)).push(o);
+    }
+    const citedIds = new Set(), citedKeys = new Set();
+    const names = (v) => (Array.isArray(v) ? v : typeof v === 'string' ? [v] : []).filter((x) => typeof x === 'string');
+    for (const r of readLog().objects.values()) {
+      for (const f of ['refs', 'evidence', 'from', 'signals']) for (const x of names(r[f])) citedIds.add(x);
+      if (inWindow(r.created_at)) for (const x of names(r.signals)) citedKeys.add(x);
+    }
+    for (const [kind, os] of byKind) {
+      if (kitKinds.has(kind) || demoted.includes(kind) || os.length < 10 || proposed.has(`kind:${kind}`)) continue;
+      // a demotion would hide the owner's own lines of the kind too (domainOf demotes whoever wrote it)
+      if (os.some((o) => o.created_by === 'owner')) continue;
+      if (os.some((o) => citedIds.has(o.id) || citedKeys.has(signalKeyOf(o)))) continue;
+      add('low', 'kind-unused', `kind:${kind}`, `${os.length} observations of the hand-written kind ${quoteData(kind.slice(0, 80))} in the last 30 days, none cited by a record (refs, evidence, from or signals): it may be housekeeping`, 'if it is, add it to telemetry_kinds in the settings chore, which keeps its lines out of attention; nothing is demoted until then');
+    }
+  }
+  // The sensors' trust (salience-settings@1). production-candidate: evidence productionEvidence finds and
+  // no mark, each saw-release kept only when at least half the sensor's deploy lines in 30 days came
+  // within 2 h after a release act (a probe that prints a deploy every poll sees every release); an
+  // explain of its key (the observe-metrics line's) covers it. production-mark-stale: a mark whose
+  // pinned check isn't the sensor's now (a mark that isn't an entry pins no check). prober-degraded:
+  // degraded rounds over 30 min or more, from the first (pollHttp's degraded_since) to the last round, as
+  // pollHttp's own bound reads it, from a sensor polled within the gap pollHttp allows, so a stopped
+  // wait's last state says nothing; nor does one dated over a minute ahead (the clock moved back).
+  {
+    const from = now - 30 * DAY;
+    // a hand-written decision may hold anything where a word belongs, and liveDecision then throws: it is not live
+    const live = (d) => { try { return liveDecision(d); } catch { return false; } };
+    const releases = logObjects('act').filter((a) => a.class === 'release-production').map((a) => Date.parse(a.created_at)).filter((t) => t >= from && t <= now);
+    const explainedKeys = new Set(logObjects('decision').filter((d) => d.class === 'signal-explain' && ['reason', 'no-action'].includes(d.scope) && Array.isArray(d.signals) && live(d)).flatMap((d) => d.signals));
+    const list = sensorList();
+    const gap = sensorPollBudgetMs(list);
+    const starved = [];
+    for (const m of list) {
+      const { trust, check, mark } = sensorTrust(m);
+      if (trust === 'unmarked' && !explainedKeys.has(`metrics:production-candidate:sensor:${m.name}`)) {
+        const deploys = logObjects('observation').filter((o) => fromSensor(o) && o.kind === 'deploy' && o.source === m.name && o.subject === sensorSubject(m.name)).map((o) => Date.parse(o.created_at)).filter((t) => t >= from && t <= now);
+        const followed = deploys.filter((t) => releases.some((r) => t >= r && t <= r + 2 * 3600000)).length;
+        const ev = productionEvidence(m).filter((e) => !e.startsWith('saw release ') || 2 * followed >= deploys.length);
+        const saw = ev.filter((e) => e.startsWith('saw release '));
+        const shown = [...ev.filter((e) => !e.startsWith('saw release ')), ...saw.slice(0, 3), ...(saw.length > 3 ? [`and ${saw.length - 3} more`] : [])];
+        if (ev.length) add('medium', 'production-candidate', `sensor:${m.name}`, `${m.name} shows evidence it watches production (${shown.join('; ')}), and production_sensors doesn't mark it`, `mark it from that evidence with a signal-tuning decision (signal tune production_sensors --to '<value>' --because "<the evidence>"), or say why not, once observe-metrics has written this finding (signal explain metrics:production-candidate:sensor:${m.name} --no-action "<why>")`);
+      }
+      if (trust === 'stale') add('high', 'production-mark-stale', `sensor:${m.name}`, `production_sensors marks ${m.name}, but its check has changed since: the mark pins ${typeof mark?.check === 'string' ? `${mark.check.slice(0, 19)}…` : 'no check'}, the check is now ${check.slice(0, 19)}…; until it is marked again it counts as unmarked`, 'see what changed in its settings entry or its probe, then mark it again with a signal-tuning decision naming the new check, or remove the mark');
+      const st = sensorState(m.name);
+      const ago = now - Date.parse(st.last_at);
+      if (st.degraded === true && Date.parse(st.last_at) - Date.parse(st.degraded_since) >= 30 * 60000 && ago >= -60000 && ago <= 3 * m.every_minutes * 60000 + gap) starved.push({ name: m.name, since: st.degraded_since });
+    }
+    if (starved.length) add('high', 'prober-degraded', 'sensors', `the prober's own timer ran late on every round for 30 min or more, so ${starved.map((x) => x.name).sort().join(', ')} couldn't see (degraded since ${starved.map((x) => x.since).sort()[0]})`, 'the box is starved, not the sites: find what loads it (machine health), and read those sensors\' silence as unseen until it eases');
   }
   // Recurring checks (kit-168): main's jobs file that doesn't read; a check failing fail_after runs in a
   // row with no fix ticket (recurring ticket writes one); a check not run in 3 intervals while wait runs
