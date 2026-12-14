@@ -46,25 +46,28 @@ async function records() {
   dt(['goal', 'status', ids.gone, 'abandoned', '--force'], null);
 }
 
-// each page's section, its tabs' pane, and what each subpage alone draws there (an expression over pane, the pane)
+// each page's section, its tabs' pane, and what each subpage alone draws there: an expression over pane (the pane)
+// and vis (whether an element is seen: rendered, with a box, not hidden or transparent, nor any box around it)
+const goalShown = (title) => `[...pane.querySelectorAll('.goal h4')].some((h) => vis(h) && h.textContent.includes(${J(title)}))`;
 const PAGES = {
-  progress: { pane: 'pg-pane', dflt: 'overview', own: { overview: "!!pane.querySelector('#burnup')?.getClientRects().length", changelog: `!!pane.querySelector('#cl-feed > li[data-key="t:${MERGED}"]')?.getClientRects().length` } },
-  goals: { pane: 'goals-pane', dflt: 'active', own: { active: "pane.innerText.includes('Launch checkout')", met: `pane.innerText.includes(${J(MET)})`, letgo: `pane.innerText.includes(${J(GONE)})` } },
-  sensors: { pane: 'sensors-pane', dflt: 'production', own: { production: "!!pane.querySelector('#incidents')", fleet: "pane.innerText.includes('Checks before merge')" } },
-  loop: { pane: 'loop-pane', dflt: 'observe', own: Object.fromEntries([['observe', 'observations'], ['orient', 'knowledge'], ['decide', 'decisions-feed'], ['act', 'acts-feed']].map(([t, id]) => [t, `!!pane.querySelector('#${id} tbody tr, #${id} .card, #${id} li')?.getClientRects().length`])) },
+  progress: { pane: 'pg-pane', dflt: 'overview', own: { overview: "vis(pane.querySelector('#burnup'))", changelog: `vis(pane.querySelector('#cl-feed > li[data-key="t:${MERGED}"]'))` } },
+  goals: { pane: 'goals-pane', dflt: 'active', own: { active: goalShown('Launch checkout'), met: goalShown(MET), letgo: goalShown(GONE) } },
+  sensors: { pane: 'sensors-pane', dflt: 'production', own: { production: "vis(pane.querySelector('#incidents'))", fleet: "[...pane.querySelectorAll('.card-head')].some((h) => vis(h) && h.textContent.includes('Checks before merge'))" } },
+  loop: { pane: 'loop-pane', dflt: 'observe', own: Object.fromEntries([['observe', 'observations'], ['orient', 'knowledge'], ['decide', 'decisions-feed'], ['act', 'acts-feed']].map(([t, id]) => [t, `vis(pane.querySelector('#${id} tbody tr, #${id} .card, #${id} li'))`])) },
 };
 const SUBS = [['progress', 'changelog'], ['goals', 'met'], ['goals', 'letgo'], ['sensors', 'fleet'], ['loop', 'orient'], ['loop', 'decide'], ['loop', 'act']];
 // the subpage on screen, from what is drawn alone (never the address or the page's state): <page>/<tab chosen>/<the tabs
 // whose own content the pane shows>
 const SHOWN = `(() => {
   const PANES = ${J(PAGES)};
-  const secs = [...document.querySelectorAll('main section[data-page]')].filter((s) => s.getClientRects().length);
+  const vis = (e) => !!e && e.getClientRects().length > 0 && e.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+  const secs = [...document.querySelectorAll('main section[data-page]')].filter(vis);
   if (secs.length !== 1) return secs.length + ' pages shown';
   const page = secs[0].dataset.page, P = PANES[page];
   if (!P) return page;
   const on = [...secs[0].querySelectorAll('[role=tab][aria-selected=true]')].filter((t) => t.getAttribute('aria-controls') === P.pane).map((t) => t.dataset.tab);
   const pane = document.getElementById(P.pane);
-  const own = Object.keys(P.own).filter((k) => new Function('pane', 'return ' + P.own[k])(pane));
+  const own = vis(pane) ? Object.keys(P.own).filter((k) => new Function('pane', 'vis', 'return ' + P.own[k])(pane, vis)) : [];
   return [page, on.join('+'), own.join('+')].join('/');
 })()`;
 const at = (page, tab) => `${page}/${tab}/${tab}`;
@@ -79,15 +82,17 @@ async function look(p) {
     ...(await p.in(`({ shown: ${SHOWN}, peek: document.getElementById('drawer').hidden ? null : [...document.querySelectorAll('#drawer dl.props dt')].find((d) => d.textContent.trim() === 'ID')?.nextElementSibling?.textContent.trim() ?? null, panel: document.body.classList.contains('threads-open') })`)),
   };
 }
-// p comes to show want (its unnamed fields at rest) within 20 s, and still does half a second later
-async function shows(p, want, what, { hub = true } = {}) {
+// p comes to show want (its unnamed fields at rest) within ms, 20 s, and still does half a second later
+async function shows(p, want, what, { hub = true, ms } = {}) {
   const w = { top: hub ? `#alpha/${want.head.slice(1)}` : want.head, peek: null, panel: false, ...want };
   let s = null;
-  try { await soon(async () => { s = await look(p); return Object.keys(w).every((k) => s[k] === w[k]); }, what); } catch {}
-  assert.deepEqual(s, { ...w }, what);
+  try { await soon(async () => { s = await look(p); return Object.keys(w).every((k) => s[k] === w[k]); }, what, ms); } catch {}
+  assert.deepEqual(s, w, what);
   await nap(500);
-  assert.deepEqual(await look(p), { ...w }, `${what}, once settled`);
+  assert.deepEqual(await look(p), w, `${what}, once settled`);
 }
+// the dashboard draws its page again from the address every 10 s: a step held to this is the step's own drawing
+const BEFORE_REFRESH = 5000;
 // a fresh context (no storage, no history but about:blank) at url, once alpha's data is in
 async function cold(url, what) {
   const p = await fx.fresh();
@@ -159,7 +164,7 @@ test('H1 Overview, Changelog, Overview: Back restores each tab and its address i
     await shows(p, OVER, 'the Overview again');
     for (const [want, what] of [[LOG, 'Back: the Changelog'], [OVER, 'Back again: the Overview'], [{ head: '#board', shown: 'board' }, 'Back once more: Board, where the visit began']]) {
       await p.ev('history.back()');
-      await shows(p, want, what);
+      await shows(p, want, what, { ms: BEFORE_REFRESH });
     }
   } finally { await p.dispose(); }
 });
