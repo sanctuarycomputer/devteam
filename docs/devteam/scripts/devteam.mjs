@@ -31,6 +31,8 @@ if (Number(process.versions.node.split('.')[0]) < 18) {
   process.exit(1);
 }
 
+// The two bash-ok markers keep their one-space indent: at column 0 the splitter (test/split) reads a
+// marker as a section of its own, and the re-exec guard after the block would leave the file's head.
  /* bash-ok start */
 // bash-ok: a Claude Code PreToolUse hook on Bash in every Claude Code session the kit starts
 // (claudePolicy, supervisorPolicy). An inline rm or rmdir whose path is built from a variable, a
