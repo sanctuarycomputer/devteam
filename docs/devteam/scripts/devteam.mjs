@@ -57535,12 +57535,24 @@ const recurringLock = Object.freeze({
   release(me) {
     if (recurringLock.mine(recurringLock.read(), me)) try { fs.unlinkSync(recurringLock.file()); } catch {}
   },
-  // this kit's runner (an argument that is this script, then recurring run --due): never a reused
+  // this project's runner: its script, then recurring run --due. The script is this one, or devteam.mjs
+  // or cli.mjs of one of this repo's checkouts or of an install in main's .kit: from layout 2 the
+  // launcher runs the kit in its own process, so a runner's command line names either. Never a reused
   // pid, a --draft, or another instance's runner
   isRunner(pid) {
     const a = processInfo(pid)?.args ?? [];
-    const self = realPath(fileURLToPath(import.meta.url));
-    return a.some((x, i) => a[i + 1] === 'recurring' && a[i + 2] === 'run' && a[i + 3] === '--due' && realPath(x) === self);
+    const i = a.findIndex((x, n) => n > 0 && a[n + 1] === 'recurring' && a[n + 2] === 'run' && a[n + 3] === '--due');
+    if (i < 0) return false;
+    let cwd = mainRoot;
+    try { cwd = fs.readlinkSync(`/proc/${pid}/cwd`); } catch {}
+    const script = realPath(path.resolve(cwd, a[i]));
+    if (script === realPath(fileURLToPath(import.meta.url))) return true;
+    if (!['devteam.mjs', 'cli.mjs'].includes(path.basename(script))) return false;
+    // an install of main's, this one or another version's
+    if (script.startsWith(`${realPath(path.join(mainRoot, 'docs', 'devteam', '.kit'))}${path.sep}`)) return true;
+    const r = recurringRegistry.git(['worktree', 'list', '--porcelain'], { cwd: mainRoot });
+    const checkouts = [mainRoot, ...(r.ok ? r.out.split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9)) : [])];
+    return checkouts.some((c) => path.dirname(script) === realPath(path.join(c, 'docs', 'devteam', 'scripts')));
   },
   // the groups holding a live process whose marker starts with prefix (`<pid>:<start>:`, one
   // runner's): the check it was on, and any it started after its lock was last read
