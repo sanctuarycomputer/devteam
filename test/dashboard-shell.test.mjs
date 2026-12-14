@@ -1053,6 +1053,7 @@ test('@11 S2 the canonical heads are page heads, not redirected, and round-trip'
     assert.equal(S.headFor(p), h, h);
   }
   assert.deepEqual(plain2(S.parseHead('#loop/orient', R)), { page: 'loop', state: { lt: 'orient' } }, 'the segment sets lt');
+  assert.deepEqual(plain2(S.parseHead('#progress?p=ticket/kit-88', R)), { page: 'progress', state: { p: 'ticket/kit-88' } }, 'a / in the query is no segment');
 });
 
 test('@11 S3 the @10 form is redirected to its path form', () => {
@@ -1060,7 +1061,8 @@ test('@11 S3 the @10 form is redirected to its path form', () => {
 });
 
 test('@11 S4a a default or an unknown segment gives the page alone', () => {
-  rewritten([['#goals/active', '#goals'], ['#goals/nope', '#goals'], ['#goals?gt=nope', '#goals'], ['#goals?gt=active', '#goals'], ['#progress?pt=', '#progress'], ['#progress/', '#progress'], ['#progress/?pt=changelog', '#progress/changelog'], ['#sensors/%', '#sensors']]);
+  rewritten([['#goals/active', '#goals'], ['#goals/nope', '#goals'], ['#goals?gt=nope', '#goals'], ['#goals?gt=active', '#goals'], ['#progress?pt=', '#progress'], ['#progress/', '#progress'], ['#progress/?pt=changelog', '#progress/changelog'], ['#sensors/%', '#sensors'], ['#goals/%zz', '#goals'], ['#goals/Met', '#goals'], ['#goals/active?gt=met', '#goals'], ['#goals/nope?gt=met', '#goals']]);
+  assert.deepEqual(plain2(S.parseHead('#goals?gt=nope', R).state), {}, 'an unknown value is not kept');
   for (const gt of ['active', 'nope', '', null, undefined]) assert.equal(S.headFor({ page: 'goals', state: { gt } }), '#goals', `headFor writes no ${gt}`);
 });
 test('@11 S4b a segment on a page with no subpages is dropped', () => rewritten([['#board/x', '#board'], ['#board/x?goal=g-1', '#board?goal=g-1']]));
