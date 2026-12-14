@@ -415,6 +415,23 @@ test('salience A5: signals lists the keys over the bar with what they owe, signa
   const odd = F.run(F.old, ['signals', '--at', iso(T)], H.env);
   assert.equal(odd.status, 0, `refs that are no list stop nothing: ${odd.err}`);
   assert.match(odd.out, /"a live ask" {2}owed an answer/);
+  // nor does an object no string can be made of, in any field read here as a word
+  const C = { toString: 1 };
+  const judged = { class: 'signal-judgment', what: 'judged', authority: 'constitution', signals: ['a live ask'], judgment: { route: 'act' } };
+  const stopped = Object.entries({
+    'a session\'s turn, its thread': (O) => O.put(KIT1, 'turn', { thread: C, text: 'x' }),
+    'the owner\'s turn, its thread': (O) => O.put('owner', 'turn', { thread: C, text: 'x' }),
+    'a sensor line, its source': (O) => O.sensor('down', { source: C }),
+    'a judgment, its route': (O) => O.put('supervisor', 'decision', { ...judged, judgment: { route: C } }),
+    'a decision, its class': (O) => O.put('supervisor', 'decision', { ...judged, class: C }),
+    'a decision, its authority': (O) => O.put('supervisor', 'decision', { ...judged, authority: C }),
+  }).filter(([name, write]) => {
+    const O = world(`a5-${name.replace(/\W+/g, '-')}`);
+    O.note('owner', 'a live ask', { kind: 'ask', source: 'owner' });
+    write(O);
+    return !F.run(F.old, ['signals', '--at', iso(T)], O.env).out.includes('"a live ask"  owed an answer');
+  }).map(([name]) => name);
+  assert.deepEqual(stopped, [], 'none of these hides the ask');
 
   const log = () => fs.readdirSync(path.join(W.run, 'log')).flatMap((f) => fs.readFileSync(path.join(W.run, 'log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   const explain = (...args) => { const said = F.ok(F.old, ['signal', 'explain', ...args], W.env); return [said, log().find((l) => l.id === said.split(':')[0])]; };
