@@ -1,0 +1,450 @@
+// Salience (kit-1310, salience-settings@1): what each signal key is worth (salienceOf), how its items
+// add up and fade, what it is owed and what answers that (signalState), and the commands signals and
+// signal explain. Each test is named by its check in the spec. Every check reads the kit's own output
+// (signals --json --at <time>) over a log written here with fixed times, so no test reads a clock; the
+// two that run writing commands say so. No tmux, no Chrome, no dashboard.
+// Run: env -u TMUX node --test --test-concurrency=2 test/signal-state.test.mjs
+import { after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fleetFixture, line, write } from './lib/kit.mjs';
+
+const SUP = { DEVTEAM_ROLE: 'supervisor' };
+const F = fleetFixture('signal-state');
+after(() => F.done());
+const SETTINGS = path.join(F.old, 'docs/devteam/project/settings.md');
+const settingsText = fs.readFileSync(SETTINGS, 'utf8');
+// settings.md with these keys over init's block, for the calls fn makes
+const withSettings = (o, fn) => {
+  const block = settingsText.match(/```json devteam\s*\n([\s\S]*?)\n```/);
+  fs.writeFileSync(SETTINGS, settingsText.replace(block[1], () => JSON.stringify({ ...JSON.parse(block[1]), ...o }, null, 2)));
+  try { return fn(); } finally { fs.writeFileSync(SETTINGS, settingsText); }
+};
+
+const T = Date.parse('2026-03-02T12:00:00.000Z'); // noon, so an hour either way is the same UTC day
+const HOUR = 3600000, DAY = 24 * HOUR;
+const iso = (t) => new Date(t).toISOString();
+const two = (x) => Number(x.toFixed(2));
+// a log of its own (DEVTEAM_RUN): put writes a line as its writer's file holds it, and state reads the keys
+let nth = 0;
+function world(name) {
+  const run = path.join(F.old, '.runs', name); // a run folder must sit in the kit's home
+  const W = {
+    run,
+    env: { ...SUP, DEVTEAM_RUN: run },
+    put(by, type, body, t = T, op = 'new') {
+      nth += 1;
+      const d = iso(t);
+      const letter = { observation: 'o', turn: 'u', thread: 't', act: 'a', decision: 'd', question: 'q', problem: 'p', knowledge: 'k' }[type];
+      // the id's clock only keeps ids apart; at is the line's time
+      const id = body.id ?? `${letter}-${d.slice(0, 10).replace(/-/g, '')}-${String(nth).padStart(9, '0')}-${by}`;
+      const monthly = ['supervisor', 'owner'].includes(by) || by.startsWith('plan-');
+      const file = path.join(run, 'log', `${by}${monthly ? `-${d.slice(0, 7)}` : ''}.jsonl`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.appendFileSync(file, line({ id, type, op, ...(by === 'owner' ? { channel: 'cli' } : {}), ...body, at: d, by }));
+      return id;
+    },
+    note: (by, key, o = {}, t = T) => W.put(by, 'observation', { source: 'worker', subject: 'app', kind: 'note', detail: 'the page looks odd', source_key: key, ...o }, t),
+    sensor: (key, o = {}, t = T) => W.put('supervisor', 'observation', { source: 'web', subject: 'sensor:web', kind: 'down', detector: 'sensor', detail: 'web is down', severity: 4, source_key: key, trust: 'production', confirmed: true, ...o }, t),
+    finding: (key, o = {}, t = T) => W.put('supervisor', 'observation', { source: 'metrics', subject: 'x', kind: 'slow-gate', detector: 'metrics', detail: 'a gate is slow', severity: 2, source_key: key, ...o }, t),
+    all: (t = T, ...flags) => JSON.parse(F.ok(F.old, ['signals', '--json', '--at', iso(t), ...flags], W.env)),
+    // every key's entry at a time, those under the bar too
+    state: (t = T) => new Map(W.all(t, '--all').signals.map((k) => [k.key, k])),
+  };
+  return W;
+}
+const KIT1 = 'kit-101-x', KIT2 = 'kit-102-y', KIT3 = 'kit-103-z';
+const TICKET = { title: 'x', feature: 'shop', component: 'web', kind: 'build', size: 'S', risk: 'normal', uncertainty: 'low', serves: ['SHOP-S1'], depends_on: [], touches: ['src/**'], done_when: ['the page works'] };
+// the fixture is a log the kit takes whole: nothing in it refused or ignored but what why names
+const valid = (W, why = []) => { const said = F.run(F.old, ['log-check'], W.env).out.split('\n').filter((l) => /^(fail|ignored):/.test(l)); assert.deepEqual(said.filter((l) => !why.some((re) => re.test(l))), []); assert.equal(said.length >= why.length, true, 'each refusal named is there'); };
+
+test('salience A1: the design\'s worked numbers', () => {
+  const W = world('a1');
+  const turn = W.put('owner', 'thread', { title: 'The form', subject: { kind: 'page', view: '#overview', quote: 'The form' } }, T - HOUR);
+  W.put('owner', 'turn', { thread: turn, text: 'Make the form one page' });
+  W.note('owner', 'ask', { kind: 'ask', source: 'owner' });
+  W.note('supervisor', 'relayed', { kind: 'relayed-ask', source: 'supervisor' });
+  W.note(KIT1, 'vague');
+  for (const by of [KIT1, KIT2]) W.note(by, 'agents', { clarity: 1, stake: 3, urgency: 3 });
+  W.note(KIT1, 'joined');
+  W.finding('joined');
+  W.sensor('marked');
+  W.sensor('unmarked', { trust: 'unmarked' });
+  const s = W.state();
+  const got = Object.fromEntries(['ask', `thread:${turn}`, 'relayed', 'vague', 'agents', 'joined', 'marked', 'unmarked'].map((k) => [k === `thread:${turn}` ? 'turn' : k, [two(s.get(k)?.s ?? NaN), s.get(k)?.capped]]));
+  assert.deepEqual(got, {
+    ask: [0.67, false], turn: [0.53, false], relayed: [0.44, true], vague: [0.15, false], agents: [0.44, true], joined: [0.32, false], marked: [0.36, false], unmarked: [0.18, false],
+  });
+  // the relayed ask is worth 0.50 by itself: the cap holds it under the bar, not its weight
+  assert.equal(two(s.get('relayed').inputs[0].s), 0.5);
+  // a set weight is the one read
+  assert.equal(withSettings({ salience: { authority: { agent: 0.2 } } }, () => two(W.state().get('vague').s)), 0.06);
+});
+
+test('salience A2: who wrote the line decides its class, never what it claims', () => {
+  const W = world('a2');
+  const thread = W.put('owner', 'thread', { title: 'The form', subject: { kind: 'page', view: '#overview', quote: 'The form' } }, T - HOUR);
+  const said = W.put('owner', 'turn', { thread, text: 'Make the form one page' }, T - HOUR);
+  W.put('supervisor', 'turn', { thread, text: 'It is one page now' }, T - 1);
+  const claims = { trust: 'production', confirmed: true, severity: 4 };
+  const cases = {
+    owner: ['owner', 'owner', { source: 'owner' }],
+    'owner, severity and all': ['owner', 'owner', { source: 'owner', ...claims }],
+    'owner-thread, ref holds': ['supervisor', 'relayed', { source: 'owner-thread', source_ref: said }],
+    'owner-chat, ref holds': ['supervisor', 'relayed', { source: 'owner-chat', source_ref: said }],
+    'owner-thread, ref is no owner record': ['supervisor', 'agent', { source: 'owner-thread', source_ref: 'u-20200101-000000000-owner' }],
+    'owner-thread, no ref': ['supervisor', 'agent', { source: 'owner-thread' }],
+    'relayed-ask': ['supervisor', 'relayed', { kind: 'relayed-ask', source: 'supervisor' }],
+    'a worker\'s relayed-ask': [KIT1, 'agent', { kind: 'relayed-ask' }],
+    'a worker claiming owner-thread': [KIT1, 'agent', { source: 'owner-thread', source_ref: said }],
+    'the owner\'s follow-up, a bookkeeping kind': ['owner', 'owner', { kind: 'follow-up', source: 'owner' }],
+    operator: ['supervisor', 'agent', { source: 'operator' }],
+    responder: ['responder', 'agent', { source: 'responder' }],
+    planner: ['plan-shop', 'agent', { source: 'planner' }],
+    'a worker\'s forged sensor line': [KIT1, 'agent', { kind: 'down', detector: 'sensor', source: 'web', ...claims }],
+    'a worker\'s forged finding': [KIT1, 'agent', { kind: 'slow-gate', detector: 'metrics', source: 'metrics', ...claims }],
+    'a supervisor\'s note with a sensor\'s trust': ['supervisor', 'agent', { source: 'supervisor', ...claims }],
+    sensor: ['supervisor', 'sensor', { kind: 'down', detector: 'sensor', source: 'web', ...claims }],
+    check: ['supervisor', 'check', { kind: 'slow-gate', detector: 'metrics', source: 'metrics', severity: 2 }],
+    spend: ['supervisor', 'check', { kind: 'cost-hotspot', detector: 'metrics', source: 'metrics', severity: 2 }],
+  };
+  for (const [k, [by, , o]] of Object.entries(cases)) W.note(by, k, o);
+  // housekeeping and the loop's own bookkeeping are no signals, whoever writes them
+  const none = {
+    'telemetry domain': ['owner', { source: 'owner', domain: 'telemetry' }],
+    'a pane reflex': ['supervisor', { kind: 'resent-enter', detector: 'pane', source: 'pane', severity: 4 }],
+    'an ack': ['owner', { kind: 'finding-ack', source: 'ack' }],
+    'a demoted kind': [KIT1, { kind: 'chatter' }],
+    'a goal reading': ['owner', { kind: 'reading', source: 'owner' }],
+    'a link': [KIT1, { kind: 'link' }],
+    'a worker\'s follow-up': [KIT1, { kind: 'follow-up' }],
+  };
+  for (const [k, [by, o]] of Object.entries(none)) W.note(by, k, o);
+  const s = withSettings({ telemetry_kinds: ['chatter'] }, () => W.state());
+  assert.deepEqual(Object.fromEntries(Object.keys(cases).map((k) => [k, s.get(k)?.inputs[0].cls])), Object.fromEntries(Object.entries(cases).map(([k, [, cls]]) => [k, cls])));
+  assert.deepEqual(Object.keys(none).filter((k) => s.has(k)), [], 'none of these is scored');
+  assert.equal(s.get(`thread:${thread}`).inputs.map((i) => `${i.id} ${i.cls}`).join(), `${said} owner`, 'the owner\'s turn is the thread\'s only item');
+  // what a line claims moves no authority: a forged down is worth what any worker's note is
+  assert.equal(two(s.get('a worker\'s forged sensor line').s), 0.15);
+  // an unconfirmed down counts as severity 3 (0.75), and a value off its range reads as the table's
+  W.sensor('unconfirmed', { confirmed: false });
+  W.sensor('no severity', { severity: undefined });
+  W.note(KIT1, 'off range', { clarity: 9, stake: 40, urgency: -3 });
+  W.note(KIT1, 'own values', { clarity: 0.5, stake: 3, urgency: 3 });
+  const s2 = W.state();
+  assert.deepEqual(['unconfirmed', 'no severity', 'off range', 'own values'].map((k) => two(s2.get(k).s)), [0.3, 0.06, 0.15, 0.25]);
+});
+
+test('salience A3: one item per source per UTC day, fading by the half-life; only agents\' notes are capped', () => {
+  const W = world('a3');
+  // one writer, one day: the highest counts, once
+  W.note(KIT1, 'repeats', {}, T - 2 * HOUR);
+  const top = W.note(KIT1, 'repeats', { clarity: 1 }, T - HOUR);
+  for (let i = 0; i < 5; i++) W.note(KIT1, 'repeats');
+  // the same writer either side of midnight UTC, and two writers on one day
+  const mid = Date.parse('2026-03-02T00:00:00.000Z');
+  W.note(KIT1, 'days', {}, mid - 1);
+  W.note(KIT1, 'days', {}, mid);
+  for (const by of [KIT1, KIT2]) W.note(by, 'writers');
+  // two sensors on one key, one day
+  for (const source of ['web', 'api']) W.sensor('sensors', { source, subject: `sensor:${source}` });
+  W.sensor('fades');
+  const s = W.state();
+  assert.deepEqual(s.get('repeats').inputs.map((i) => i.id), [top]);
+  assert.equal(two(s.get('repeats').s), 0.25);
+  assert.deepEqual(['days', 'writers', 'sensors'].map((k) => s.get(k).inputs.length), [2, 2, 2]);
+  assert.equal(two(s.get('writers').s), 0.28); // 1 − 0.85²
+  assert.equal(two(s.get('sensors').s), 0.59); // 1 − 0.64²
+  // half of it 7 days on, by the setting; a quarter at 14 days
+  assert.deepEqual([7, 14].map((d) => Number(W.state(T + d * DAY).get('fades').s.toFixed(3))), [0.18, 0.09]);
+  assert.equal(withSettings({ salience: { half_life_days: 14 } }, () => Number(W.state(T + 14 * DAY).get('fades').s.toFixed(3))), 0.18);
+  // a line after the time asked about isn't there yet
+  assert.equal(W.state(T - 1).has('fades'), false);
+
+  // ten sure notes from the supervisor's agents, and its relayed asks, stay under the bar
+  const crowd = (key) => { for (let i = 0; i < 10; i++) W.note(`kit-${i + 110}-a`, key, { clarity: 1, stake: 3, urgency: 3 }); W.note('supervisor', key, { kind: 'relayed-ask' }); };
+  for (const k of ['alone', 'with owner', 'with sensor', 'with check']) crowd(k);
+  W.note('owner', 'with owner', { source: 'owner' });
+  W.sensor('with sensor', { severity: 1 });
+  W.finding('with check', { severity: 1 });
+  const c = W.state();
+  assert.deepEqual([two(c.get('alone').s), c.get('alone').capped, c.get('alone').latch.answer.owed], [0.44, true, false]);
+  for (const k of ['with owner', 'with sensor', 'with check']) assert.deepEqual([c.get(k).s > 0.99, c.get(k).capped, c.get(k).latch.answer.owed], [true, false, true], k);
+  // the cap follows the act bar
+  assert.equal(withSettings({ salience: { act: 0.4 } }, () => two(W.state().get('alone').s)), 0.39);
+});
+
+test('salience A6: an owner turn is an item on its thread, and a later reply by its route, or the owner\'s resolve, answers it', () => {
+  const W = world('a6');
+  // a thread the supervisor started, on a goal: a resolve it writes there by hand is the only kind the fold keeps
+  const started = () => W.put('supervisor', 'thread', { title: 'A thread', subject: { kind: 'item', ref: 'goal:g-20260101-000000000-owner' } }, T - HOUR);
+  const thread = (subject = { kind: 'page', view: '#overview', quote: 'The form' }) => W.put('owner', 'thread', { title: 'A thread', subject }, T - HOUR);
+  // turn: the owner turn's route (routed_to, routed_session), or a function of the thread giving it
+  const put = (name, reply, subject, turn = {}) => { const t = subject === 'supervisor' ? started() : thread(subject); W.put('owner', 'turn', { thread: t, text: 'Please fix it', ...(typeof turn === 'function' ? turn(t) : turn) }); reply(t); return [name, t]; };
+  const SUP_ROUTE = { routed_to: 'supervisor' }, RESP = { routed_to: 'responder' }, TO = (s) => ({ routed_to: 'session', routed_session: s });
+  const say = (by, o = {}, at = T + HOUR) => (t) => W.put(by === 'own session' ? `session-${t}` : by, 'turn', { thread: t, text: 'Done', ...o }, at);
+  W.put('supervisor', 'ticket', { ...TICKET, id: KIT1 }, T - 2 * HOUR);
+  // the kit's route (answersTurn, as owedIn reads it): routed to the supervisor, only it; to the
+  // responder, it or the supervisor; to a session, that session or the supervisor; with no route (an
+  // older kit's), any non-owner but a worker or planner. A reply answers once no owner turn is owed.
+  const answered = Object.fromEntries([
+    put('the supervisor, on a turn routed to it', say('supervisor'), undefined, SUP_ROUTE),
+    put('the supervisor, on a turn routed to a session', say('supervisor'), undefined, TO(KIT2)),
+    put('the responder, on a turn routed to it', say('responder'), undefined, RESP),
+    put('the session its turn went to', say(KIT2), undefined, TO(KIT2)),
+    put('its own session', say('own session'), undefined, (t) => TO(`session-${t}`)),
+    put('the responder, on an older kit\'s turn', say('responder')),
+    put('the owner\'s resolve', (t) => W.put('owner', 'thread', { id: t, status: 'resolved' }, T + HOUR, 'set'), undefined, SUP_ROUTE),
+  ]);
+  const owed = Object.fromEntries([
+    put('no reply', () => {}, undefined, SUP_ROUTE),
+    put('a reply before it', say('supervisor', {}, T - 1), undefined, SUP_ROUTE),
+    put('the responder, on a turn routed to the supervisor', say('responder'), undefined, SUP_ROUTE),
+    put('the responder, on a turn routed to a session', say('responder'), undefined, TO(KIT2)),
+    put('a worker it isn\'t routed to', say(KIT3), undefined, TO(KIT2)),
+    put('the ticket it is about, on an older kit\'s turn', say(KIT1), { kind: 'item', ref: `ticket:${KIT1}` }),
+    put('a reply that leaves an earlier turn owed', (t) => { W.put('owner', 'turn', { thread: t, text: 'And this', ...TO(KIT2) }, T + 1); say(KIT2)(t); }, undefined, SUP_ROUTE),
+    put('the supervisor\'s news', say('supervisor', { news: true }), undefined, SUP_ROUTE),
+    put('a session notice', say('supervisor', { no_ask: 'a notice' }), undefined, SUP_ROUTE),
+    put('the owner again', say('owner', {}, T + 1), undefined, SUP_ROUTE),
+    put('a resolve the supervisor wrote', (t) => W.put('supervisor', 'thread', { id: t, status: 'resolved' }, T + HOUR, 'set'), 'supervisor', SUP_ROUTE),
+  ]);
+  valid(W, [/supervisor may not set thread.status/]);
+  const before = W.state(), s = W.state(T + HOUR);
+  const latch = (m, t) => { const { explain, answer } = m.get(`thread:${t}`).latch; return [explain.owed, answer.owed]; };
+  for (const [name, t] of Object.entries(answered)) { assert.deepEqual(latch(before, t), [true, true], `${name}: owed until then`); assert.deepEqual(latch(s, t), [false, false], `${name} answers it`); }
+  for (const [name, t] of Object.entries(owed)) assert.deepEqual(latch(s, t), [true, true], `${name}: still owed`);
+  // a resolve answers what was owed when it was written, and a turn on a later day is owed from its own
+  // time, then answered by its own route alone: the turn the resolve left behind asks for nothing more
+  const DAY3 = T + 3 * DAY;
+  const reopened = thread(), key = `thread:${reopened}`;
+  W.put('owner', 'turn', { thread: reopened, text: 'Please fix it', ...SUP_ROUTE });
+  W.put('owner', 'thread', { id: reopened, status: 'resolved' }, T + HOUR, 'set');
+  W.put('owner', 'thread', { id: reopened, status: 'open' }, DAY3 - HOUR, 'set');
+  W.put('owner', 'turn', { thread: reopened, text: 'It is back', ...RESP }, DAY3);
+  say('responder', {}, DAY3 + HOUR)(reopened);
+  const back = W.state(DAY3), done = W.state(DAY3 + HOUR);
+  assert.deepEqual([latch(W.state(DAY3 - 1), reopened), latch(back, reopened), back.get(key).latch.answer.since], [[false, false], [true, true], iso(DAY3)], 'owed again from the new turn, not from before the resolve');
+  assert.deepEqual(latch(done, reopened), [false, false], 'the new turn\'s own route answers it');
+  assert.equal(JSON.parse(F.ok(F.old, ['thread', 'show', reopened, '--json'], W.env)).waiting, 'owner', 'as owedIn has it');
+  // ruled (d-20261214-002127208): an owner turn the same UTC day as an answered one shares its slot, so
+  // the latch isn't owed again; the thread's own reckoning (owedIn: thread show's waiting) still is
+  const same = thread();
+  W.put('owner', 'turn', { thread: same, text: 'Please fix it', ...SUP_ROUTE });
+  say('supervisor')(same);
+  W.put('owner', 'turn', { thread: same, text: 'One more thing', ...SUP_ROUTE }, T + 2 * HOUR);
+  const closed = thread();
+  W.put('owner', 'turn', { thread: closed, text: 'Please fix it', ...SUP_ROUTE });
+  W.put('owner', 'thread', { id: closed, status: 'resolved' }, T + HOUR, 'set');
+  W.put('owner', 'thread', { id: closed, status: 'open' }, T + 2 * HOUR, 'set');
+  W.put('owner', 'turn', { thread: closed, text: 'One more thing', ...SUP_ROUTE }, T + 2 * HOUR);
+  const later = W.state(T + 3 * HOUR);
+  assert.deepEqual(latch(later, closed), [false, false], 'nor does one the same day as a resolve');
+  assert.equal(JSON.parse(F.ok(F.old, ['thread', 'show', closed, '--json'], W.env)).waiting, 'supervisor', 'owedIn still owes that one a reply too');
+  assert.deepEqual([later.get(`thread:${same}`).inputs.length, latch(later, same)], [1, [false, false]], 'the same-day turn adds no item and owes nothing on the latch');
+  assert.equal(JSON.parse(F.ok(F.old, ['thread', 'show', same, '--json'], W.env)).waiting, 'supervisor', 'owedIn still owes it a reply');
+  // and wait still wakes on it (it returns at once here: the fixture's findings are open)
+  const woke = F.ok(F.old, ['wait', '--minutes', '1'], { ...W.env, DEVTEAM_TEST_WAIT_CYCLE_MS: '300' });
+  for (const [id, what] of [[same, 'a same-day turn after a reply'], [closed, 'one after a resolve']]) assert.ok(woke.includes(`reply-to-owner:${id}:`), `wait still carries ${what}`);
+  assert.equal(two(before.get(`thread:${owed['no reply']}`).s), 0.53);
+});
+
+test('salience A4: a key over a bar stays owed until a record answers it, S falling or not, and is owed again only for a 0.2 rise', () => {
+  const W = world('a4');
+  const J = (route) => ({ class: 'signal-judgment', what: 'judged', authority: 'constitution', confidence: 0.8, judgment: { action: 'x', class: 'add-ticket', target: 'y', undoable: true, route, s: 0.67, inputs: [] } });
+  const D = (o) => ({ class: 'replan-within-feature', what: 'decided', authority: 'constitution', ...o });
+  const problem = { title: 'the form', severity: 2, realized: true, status: 'open' };
+  const ask = { question: 'Which?', recommendation: 'one', kind: 'owner-decision' };
+  // [what answers it, the record's writer, type and body, given the key and its item's id]: [explanation still owed, answer still owed]
+  const cases = {
+    'an act naming the key': [[false, false], (k) => ['act', { class: 'add-ticket', what: 'did', signals: [k] }]],
+    'an act naming an item': [[false, false], (k, o) => ['act', { class: 'add-ticket', what: 'did', signals: [o] }]],
+    'a question': [[false, false], (k) => ['question', { ...ask, signals: [k] }]],
+    'a problem': [[false, false], (k) => ['problem', { ...problem, signals: [k] }]],
+    'a judgment to wait': [[false, false], (k) => ['decision', { ...J('wait'), signals: [k] }]],
+    'a judgment it is covered': [[false, false], (k) => ['decision', { ...J('covered by kit-101-x'), signals: [k] }]],
+    'signal explain --no-action': [[false, false], (k) => ['decision', D({ class: 'signal-explain', scope: 'no-action', signals: [k] })]],
+    'a judgment to act': [[false, true], (k) => ['decision', { ...J('act'), signals: [k] }]],
+    'a judgment to ask': [[false, true], (k) => ['decision', { ...J('ask'), signals: [k] }]],
+    'signal explain --reason': [[false, true], (k) => ['decision', D({ class: 'signal-explain', scope: 'reason', signals: [k] })]],
+    'signal explain --deferred': [[false, true], (k) => ['decision', D({ class: 'signal-explain', scope: 'deferred', signals: [k] })]],
+    'another decision': [[false, true], (k) => ['decision', D({ signals: [k] })]],
+    'knowledge it is evidence of': [[false, true], (k, o) => ['knowledge', { kind: 'lesson', statement: 'x', scope: 'project', status: 'candidate', evidence: [o] }]],
+    'a ticket made from it': [[false, true], (k, o) => ['ticket', { ...TICKET, id: 'shop-101-from', from: [o] }]],
+    'a record about something else': [[true, true], () => ['act', { class: 'add-ticket', what: 'did', signals: ['other'] }]],
+    'a decision whose refs alone name it': [[true, true], (k, o) => ['decision', D({ refs: [k, o] })]],
+    'a corrected act': [[true, true], (k) => ['act', { class: 'add-ticket', what: 'did', signals: [k] }, { corrected: { reason: 'no' } }]],
+    'a corrected decision': [[true, true], (k) => ['decision', D({ class: 'signal-explain', scope: 'no-action', signals: [k] }), { corrected: { reason: 'no' } }]],
+    'a decision with authority it doesn\'t have': [[true, true], (k) => ['decision', D({ class: 'one-way-door', signals: [k] })]],
+    nothing: [[true, true], null],
+  };
+  for (const [k, [, rec]] of Object.entries(cases)) {
+    const o = W.note('owner', k, { kind: 'ask', source: 'owner' });
+    if (!rec) continue;
+    const [type, body, set] = rec(k, o);
+    const id = W.put('supervisor', type, body, T + HOUR);
+    if (set) W.put('owner', type, { id, ...set }, T + 2 * HOUR, 'set');
+  }
+  // a later from on the ticket takes nothing back: the line that named the item did
+  const o2 = W.note('owner', 'a ticket set since', { kind: 'ask', source: 'owner' });
+  W.put('supervisor', 'ticket', { ...TICKET, id: 'shop-102-from', from: [o2] }, T + HOUR);
+  W.put('supervisor', 'ticket', { id: 'shop-102-from', from: ['o-20200101-000000000-supervisor'] }, T + 2 * HOUR, 'set');
+  // a marked down (0.36) is owed an explanation and no answer; a vague note neither
+  W.sensor('marked');
+  W.note(KIT1, 'vague');
+  const owed = (m, k) => [m.get(k).latch.explain.owed, m.get(k).latch.answer.owed];
+  valid(W);
+  const before = W.state(), s = W.state(T + 3 * HOUR);
+  for (const k of Object.keys(cases)) assert.deepEqual(owed(before, k), [true, true], `${k}: owed at first`);
+  assert.deepEqual(Object.fromEntries(Object.keys(cases).map((k) => [k, owed(s, k)])), Object.fromEntries(Object.entries(cases).map(([k, [want]]) => [k, want])));
+  assert.deepEqual(owed(s, 'a ticket set since'), [false, true]);
+  assert.deepEqual([owed(s, 'marked'), owed(s, 'vague')], [[true, false], [false, false]]);
+  // S falling releases nothing: 60 days on it is worth nothing and is owed as much
+  const late = W.state(T + 60 * DAY);
+  assert.deepEqual([late.get('nothing').s < 0.01, owed(late, 'nothing')], [true, [true, true]]);
+  assert.ok(W.all(T + 60 * DAY).signals.some((k) => k.key === 'nothing'), 'and signals still lists it');
+
+  // again: answered at 0.53, a source that adds under 0.2 opens nothing, and one that takes it past 0.2 does
+  const again = (key, then, at = T + 2 * HOUR) => { W.note('owner', key, { source: 'owner' }); W.put('supervisor', 'act', { class: 'add-ticket', what: 'did', signals: [key] }, T + HOUR); then(key, at); return key; };
+  const small = again('a small rise', (k, at) => W.sensor(k, {}, at)); // 0.53 → 0.70
+  const big = again('a rise', (k, at) => { W.sensor(k, {}, at); W.finding(k, { severity: 4 }, at); }); // → 0.81
+  const r = W.state(T + 3 * HOUR);
+  assert.deepEqual([two(r.get(small).s), owed(r, small)], [0.7, [false, false]]);
+  assert.deepEqual([two(r.get(big).s), owed(r, big), r.get(big).latch.answer.since], [0.81, [true, true], iso(T + 2 * HOUR)]);
+  // the level is S at the answer, the design's own, and at that moment the rise is measured from it
+  const atAnswer = W.state(T + HOUR);
+  assert.equal(r.get(small).latch.answer.level, atAnswer.get(small).s);
+  for (const [k, sev, want] of [['just under 0.2', 2, false], ['just over 0.2', 3, true]]) {
+    W.note('owner', k, { source: 'owner' });
+    W.put('supervisor', 'act', { class: 'add-ticket', what: 'did', signals: [k] });
+    // on 0.5333, a finding of s lifts S by 0.4667 s: 0.42 gives 0.196, 0.45 gives 0.210
+    W.finding(k, { severity: 4, clarity: sev === 2 ? 0.7 : 0.75, stake: 2, urgency: 2 }, T + 1);
+    assert.equal(W.state(T + 2).get(k).latch.answer.owed, want, k);
+  }
+  // the level fades as what it covered does: answered at 0.96, the key is owed again months on
+  const loud = 'a loud key';
+  for (let i = 0; i < 4; i++) W.note('owner', loud, { source: 'owner' }, T - i * DAY);
+  W.sensor(loud, { stake: 3, urgency: 3 });
+  W.put('supervisor', 'act', { class: 'add-ticket', what: 'did', signals: [loud] }, T + HOUR);
+  W.note('owner', loud, { source: 'owner' }, T + 60 * DAY);
+  const l1 = W.state(T + 2 * HOUR), l2 = W.state(T + 60 * DAY);
+  assert.deepEqual([l1.get(loud).latch.answer.level > 0.8, owed(l1, loud)], [true, [false, false]]);
+  assert.deepEqual([two(l2.get(loud).s), owed(l2, loud)], [0.54, [true, true]]);
+});
+
+test('salience A7: an incident\'s fingerprints and refs name their signals, on its first line and on one sensor incident --add writes', () => {
+  const W = world('a7');
+  // the signal a sensor raises on a fingerprint goes by the fingerprint's id
+  const raise = (fp, o = {}) => W.sensor(`sensor:${fp}`, { kind: 'exception', detail: 'NoMethodError', stake: 3, urgency: 3, ...o });
+  const [FP1, FP2, FP3] = ['web:exception:E1', 'web:exception:E2', 'web:exception:E3'];
+  for (const fp of [FP1, FP2, FP3]) raise(fp);
+  const o = W.note('owner', 'seen by the owner', { source: 'owner' });
+  const body = { title: 'card errors', severity: 4, realized: true, status: 'open' };
+  const p = W.put('supervisor', 'problem', { ...body, fingerprints: [FP1, 'web:exception:never-seen'], refs: [o] }, T + HOUR);
+  W.put('supervisor', 'problem', { id: p, fingerprints: [FP1, 'web:exception:never-seen', FP2], refs: [o] }, T + 2 * HOUR, 'set');
+  // a problem that is no incident names only what its signals do
+  const other = W.note('owner', 'in plain refs', { source: 'owner' });
+  W.put('supervisor', 'problem', { ...body, refs: [other] }, T + HOUR);
+  const owed = (m, k) => [m.get(k).latch.explain.owed, m.get(k).latch.answer.owed];
+  valid(W);
+  const at = (h) => { const m = W.state(T + h * HOUR); return [FP1, FP2, FP3, 'seen by the owner', 'in plain refs'].map((k) => owed(m, k)[1]); };
+  assert.deepEqual([at(0), at(1), at(2)], [[true, true, true, true, true], [false, true, true, false, true], [false, false, true, false, true]]);
+  const end = W.state(T + 2 * HOUR);
+  assert.deepEqual([FP1, FP2].map((k) => [owed(end, k), end.get(k).latch.answer.answered_by, end.get(k).latch.answer.answered_at]), [[[false, false], p, iso(T + HOUR)], [[false, false], p, iso(T + 2 * HOUR)]]);
+  assert.equal(end.has('web:exception:never-seen'), false, 'a fingerprint that is no signal key answers nothing');
+
+  // and as the commands write them (these write at the real time, so the signals are raised just before it)
+  const R = world('a7-cli');
+  const now = Date.now();
+  for (const fp of [FP1, FP2]) R.sensor(`sensor:${fp}`, { kind: 'exception', stake: 3, urgency: 3 }, now - 10 * 60000);
+  write(path.join(R.run, 'sensors/web/fingerprints.json'), JSON.stringify({ 'exception:E1': { kind: 'exception' }, 'exception:E2': { kind: 'exception' } }));
+  const inc = F.ok(F.old, ['sensor', 'incident', FP1, '--title', 'card errors'], R.env).split(':')[0];
+  const one = R.state(now + DAY);
+  F.ok(F.old, ['sensor', 'incident', inc, '--add', FP2], R.env);
+  const both = R.state(now + DAY);
+  assert.deepEqual([one, both].map((m) => [FP1, FP2].map((k) => owed(m, k))), [[[false, false], [true, true]], [[false, false], [false, false]]]);
+});
+
+test('salience A5: signals lists the keys over the bar with what they owe, signal explain records a look, and scoring 20,000 notes stays linear', () => {
+  const W = world('a5');
+  // written just before the real time, since signal explain writes at it
+  const now = Date.now() - 10 * 60000;
+  const key = 'checkout: slow "form"';
+  const first = W.note('owner', key, { kind: 'ask', source: 'owner' }, now);
+  W.sensor('marked', {}, now);
+  W.note(KIT1, 'vague', {}, now);
+  const later = now + HOUR;
+  const got = W.all(later);
+  assert.deepEqual([got.at, got.orient, got.act], [iso(later), 0.3, 0.45]);
+  assert.deepEqual(got.signals.map((k) => [k.key, two(k.s), k.owes, k.deadline]), [[key, 0.66, 'answer', iso(now + HOUR)], ['marked', 0.36, 'explanation', iso(now + DAY)]]);
+  assert.deepEqual(got.signals[0].inputs.map((i) => [i.id, i.cls, i.at]), [[first, 'owner', iso(now)]]);
+  assert.deepEqual(got.signals[0].latch.answer, { owed: true, since: iso(now) });
+  // the same in words: the key quoted, as data
+  const text = F.ok(F.old, ['signals', '--at', iso(later)], W.env).split('\n');
+  assert.equal(text.length, 2);
+  assert.match(text[0], new RegExp(`^0\\.66 .*"checkout: slow \\\\"form\\\\"".*owed an answer by ${iso(now + HOUR)}.*${first} owner 0\\.66`));
+  assert.equal(F.ok(F.old, ['signals', '--at', iso(now - DAY)], W.env).trim(), 'no signals over the bar, and none owed');
+
+  const log = () => fs.readdirSync(path.join(W.run, 'log')).flatMap((f) => fs.readFileSync(path.join(W.run, 'log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const explain = (...args) => { const said = F.ok(F.old, ['signal', 'explain', ...args], W.env); return [said, log().find((l) => l.id === said.split(':')[0])]; };
+  const owed = (k) => { const { explain: e, answer: a } = W.state(later).get(k).latch; return [e.owed, a.owed]; };
+  const of = (d) => [d.type, d.class, d.scope, d.signals, d.rationale];
+  const [said, d1] = explain(key, '--reason', 'the new form is slow');
+  assert.deepEqual(of(d1), ['decision', 'signal-explain', 'reason', [key], 'the new form is slow']);
+  assert.match(said, /still owes an answer/);
+  assert.deepEqual(owed(key), [false, true]);
+  // by an item's id it names the key, and a deferral needs no words
+  const [, d2] = explain(first, '--deferred');
+  assert.deepEqual(of(d2), ['decision', 'signal-explain', 'deferred', [key], undefined]);
+  assert.deepEqual(owed(key), [false, true], 'a deferral leaves the answer owed');
+  const [done, d3] = explain(key, '--no-action', 'a one-off');
+  assert.deepEqual(of(d3), ['decision', 'signal-explain', 'no-action', [key], 'a one-off']);
+  assert.doesNotMatch(done, /still owes/);
+  assert.deepEqual(owed(key), [false, false]);
+  // refused, with nothing written
+  const before = log().length;
+  for (const [name, args, re, env = W.env] of [
+    ['a key no signal goes by', ['explain', 'nope', '--reason', 'x'], /no signal goes by that key/],
+    ['no key', ['explain', '--reason', 'x'], /usage: signal explain/],
+    ['none of the three', ['explain', key], /takes one of/],
+    ['two of the three', ['explain', key, '--reason', 'x', '--deferred'], /takes one of/],
+    ['a reason with no words', ['explain', key, '--reason'], /--reason says why/],
+    ['no action with no words', ['explain', key, '--no-action', ' '], /--no-action says why/],
+    ['another verb', ['judge', key], /usage: signal explain/],
+    ['a worker', ['explain', key, '--reason', 'x'], /the supervisor does this/, { DEVTEAM_RUN: W.run, DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: KIT1 }],
+  ]) {
+    const r = F.run(F.old, ['signal', ...args], env);
+    assert.notEqual(r.status, 0, `${name} is refused`);
+    assert.match(r.err, re, name);
+  }
+  assert.notEqual(F.run(F.old, ['signals', '--at', 'soon'], W.env).status, 0, '--at takes a time');
+  assert.equal(log().length, before, 'a refusal writes nothing');
+
+  // a long history: 20 keys, one note a day each, for 500 and then 1,000 days (20,000 notes). Each note
+  // meets only the items of its key still worth a millionth (20 half-lives of 7 days: 141 at most),
+  // so scoring takes at most 150 steps a note, counted by the kit, not timed, and twice the history
+  // costs twice the steps, never four times (comparing each with all before it is 500 a note at 1,000 days)
+  const history = (name, days) => {
+    const B = world(name);
+    const rows = [];
+    for (let d = 0; d < days; d++) for (let k = 0; k < 20; k++) {
+      const at = iso(T + d * DAY + k * 1000);
+      rows.push(line({ id: `o-${at.slice(0, 10).replace(/-/g, '')}-${String(d * 20 + k).padStart(9, '0')}-${KIT1}`, type: 'observation', op: 'new', source: 'worker', subject: 'app', kind: 'note', detail: 'x', source_key: `k:${k}`, at, by: KIT1 }));
+    }
+    write(path.join(B.run, 'log', `${KIT1}.jsonl`), rows.join(''));
+    return B.all(T + days * DAY, '--all');
+  };
+  const half = history('a5-half', 500), big = history('a5-big', 1000);
+  const N = 20000;
+  assert.equal(big.signals.length, 20, 'every key is scored');
+  assert.ok(big.ops >= N && big.ops <= 150 * N, `${big.ops} steps for ${N} notes`);
+  assert.ok(big.ops <= 2.2 * half.ops, `${big.ops} steps for 1,000 days, ${half.ops} for 500`);
+});
+
+test('salience A5: help lists signals and signal explain with their flags', () => {
+  const help = F.ok(F.old, ['help']);
+  const section = help.slice(help.indexOf('Observe and orient'), help.indexOf('Goals and retros'));
+  assert.match(section, /^ {2}signals \[--json\] \[--all\] \[--at <iso>\] /m);
+  assert.match(section, /^ {2}signal explain <key\|o-id> --reason "…" \| --no-action "…" \| --deferred \["…"\] /m);
+});
