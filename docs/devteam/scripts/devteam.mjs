@@ -8614,8 +8614,87 @@ function waitsOf(t, ctx) {
   }
   return waits;
 }
-// waits [<id>] [--json]: every open ticket's waits (waitsOf, wait-class@1). Read-only.
+// An artificial wait counts once it has lasted this long from its since (kit-1685): a resolved hold
+// has a few ticks to be released, and ordinary work reads 0 while the supervisor and the kit keep up.
+const ARTIFICIAL_GRACE_HOURS = 6;
+// The tickets that wait artificially (every wait artificial, wait-class@1) with at least one wait past
+// the grace, oldest first: [{ id, kinds, waits, since }], kinds and waits being those past it. What the
+// findings (collectMetrics) and the count (waits --artificial --count) both read, so they agree.
+function artificialPast(now = Date.now()) {
+  const ts = tickets();
+  const ctx = { ts, why: edgeWhy(ts), qs: logObjects('question').filter((q) => (q.status ?? 'open') === 'open' && !q.detail) };
+  const rows = [];
+  for (const t of ts.values()) {
+    const all = waitsOf(t, ctx) ?? [];
+    if (!all.every((w) => w.class === 'artificial')) continue;
+    const waits = all.filter((w) => now - Date.parse(w.since) >= ARTIFICIAL_GRACE_HOURS * 3600000).sort((a, b) => a.since.localeCompare(b.since));
+    if (waits.length) rows.push({ id: t.id, kinds: [...new Set(waits.map((w) => w.kind))].sort(), waits, since: waits[0].since });
+  }
+  return rows.sort((a, b) => a.since.localeCompare(b.since) || a.id.localeCompare(b.id));
+}
+// waits --artificial --count --box: the sum of every fleet's own count on this machine, each asked of its
+// own kit (which may be older), read-only, with none of this session's DEVTEAM_* or pane, nor the GIT_* a
+// hook sets, which would have every kit read this repo. The fleets are the projects in machineRepoDir.
+// One that can't be counted is named and there is no number, so the measure never reads low while a
+// fleet is unmeasured.
+function boxWaitCount(days) {
+  const strays = new Set(machineRecords().strays.map((x) => x.file));
+  const problems = [];
+  const roots = new Set();
+  let files = [];
+  try { files = fs.readdirSync(machineRepoDir()).filter((f) => f.endsWith('.json') && !strays.has(f)).sort(); } catch {}
+  for (const f of files) {
+    let root = null;
+    try { root = readJson(path.join(machineRepoDir(), f)).root; } catch {}
+    if (typeof root === 'string' && path.isAbsolute(root)) roots.add(realPath(root));
+    else problems.push(`${path.join(machineRepoDir(), f)}: names no project`);
+  }
+  if (!files.length) die(`no count: ${machineRepoDir()} lists no project`);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('DEVTEAM_') && !k.startsWith('GIT_') && k !== 'TMUX_PANE'));
+  // a fleet's limit, long enough for a kit whose caches are cold; all of them together stay under the 15
+  // minutes a goal's check gets (runMeasureCheck), so a run of hung fleets is still named
+  const each = Number(process.env.DEVTEAM_WAITS_BOX_TIMEOUT_MS) || 300000;
+  const end = Date.now() + Math.floor(each * 2.8);
+  let sum = 0;
+  for (const root of [...roots].sort()) {
+    const timeout = Math.min(each, end - Date.now());
+    if (timeout <= 0) { problems.push(`${root}: not asked, the time for them all was up`); continue; }
+    if (!fs.existsSync(kitAt(root))) { problems.push(`${root}: ${fs.existsSync(root) ? `has no kit at ${path.relative(root, kitAt(root))}` : 'the folder is gone'}`); continue; }
+    const r = spawnSync(process.execPath, [kitAt(root), 'waits', '--artificial', '--count', '--days', String(days)], { cwd: root, env, encoding: 'utf8', timeout, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    const last = (r.stdout ?? '').trim().split('\n').pop().trim();
+    if (r.error) problems.push(`${root}: ${r.error.code === 'ETIMEDOUT' ? `its kit didn't answer in ${Math.ceil(timeout / 1000)} s; if its caches are cold, run waits there once` : r.error.message}`);
+    else if (r.status !== 0) {
+      // the line that says why: the kit's own, or a crash's error, not the source line node prints above it
+      const said = (r.stderr ?? '').trim().split('\n');
+      problems.push(`${root}: its kit failed (${r.signal ?? `exit ${r.status}`}): ${(said.find((l) => /^(devteam:|\w*Error\b)/.test(l)) ?? said[0]).slice(0, 200)}`);
+    }
+    else if (!/^\d+$/.test(last) || !Number.isSafeInteger(Number(last))) problems.push(`${root}: its kit printed no count; sync it to a kit that has waits --artificial --count`);
+    else sum += Number(last);
+  }
+  if (problems.length) die(`no count: ${problems.length} of the projects in ${machineRepoDir()} can't be counted\n${problems.map((p) => `  ${p}`).join('\n')}`);
+  return sum;
+}
+// waits [<id>] [--artificial] [--json]: every open ticket's waits (waitsOf, wait-class@1), or only the
+// tickets that wait artificially. waits --artificial --count [--days n] [--box]: the number of distinct
+// (ticket, kind) artificial waits past the grace, open now or observed in the last n days (the
+// artificial-wait observations observe-metrics writes once a day). Read-only.
 function cmdWaits() {
+  for (const k of ['artificial', 'count', 'box']) if (flags[k] !== undefined && flags[k] !== true) die(`--${k} takes no value: put a ticket id before the flags`);
+  if (flags.count && !flags.artificial) die('--count counts artificial waits: waits --artificial --count [--days <n>] [--box]');
+  for (const k of ['days', 'box']) if (flags[k] !== undefined && !flags.count) die(`--${k} goes with --count: waits --artificial --count [--days <n>] [--box]`);
+  if (flags.count) {
+    if (positional[0] || flags.json) die('--count prints one number for the whole fleet: no ticket id and no --json');
+    const days = flags.days === undefined ? 7 : flagNum('days');
+    if (!Number.isInteger(days) || days < 1 || days > 365) die('--days is a whole number of days, 1 to 365');
+    if (flags.box) return out(String(boxWaitCount(days)));
+    const now = Date.now();
+    const seen = new Set(artificialPast(now).flatMap((r) => r.kinds.map((k) => `${r.id} ${k}`)));
+    for (const o of logObjects('observation')) {
+      if (o.kind !== 'artificial-wait' || o.detector !== 'metrics' || o.created_by !== 'supervisor' || now - Date.parse(o.created_at) > days * DAY) continue;
+      for (const k of String(o.source_key ?? '').split(':').slice(3).join(':').split('+').filter(Boolean)) seen.add(`${o.subject} ${k}`);
+    }
+    return out(String(seen.size));
+  }
   const ts = tickets();
   const qs = logObjects('question').filter((q) => (q.status ?? 'open') === 'open' && !q.detail);
   const ctx = { ts, why: edgeWhy(ts), qs };
@@ -8626,8 +8705,9 @@ function cmdWaits() {
     if (!t) die(`no ticket ${id}`);
     list = [t];
   }
-  const rows = list.map((t) => ({ t, w: waitsOf(t, ctx) })).filter((r) => r.w).sort((a, b) => a.t.id.localeCompare(b.t.id)).map(({ t, w }) => ({ id: t.id, artificial: w.length > 0 && w.every((x) => x.class === 'artificial'), waits: w }));
+  const rows = list.map((t) => ({ t, w: waitsOf(t, ctx) })).filter((r) => r.w).sort((a, b) => a.t.id.localeCompare(b.t.id)).map(({ t, w }) => ({ id: t.id, artificial: w.length > 0 && w.every((x) => x.class === 'artificial'), waits: w })).filter((r) => !flags.artificial || r.artificial);
   if (flags.json) return json({ tickets: rows });
+  if (flags.artificial && !rows.length) return out(id ? `${id} doesn't wait artificially` : 'no open ticket waits artificially');
   if (id && !rows.length) { const t = ts.get(id); return out(`${id} is ${!isActive(t) ? 'superseded' : landedSha(id) ? 'merged' : 'building'}: it has no waits`); }
   if (!rows.length) return out('no open ticket waits');
   for (const r of rows) {
@@ -26026,7 +26106,7 @@ const DOMAIN_OF_KIND = {
   'setup-slot-taken-over': 'process', 'host-claimed': 'process', 'footprint-refusal': 'process', link: 'process',
   // the metrics findings the kit names today (collectMetrics and its helpers, SPEND_FINDINGS, EVERY_REPORT_FINDINGS)
   ...Object.fromEntries([
-    'account-needs-login accounts-capacity-gap accounts-exhausted agent-exited approval-unchecked blocked blocked-by-goal-hold blocked-on-owner',
+    'account-needs-login accounts-capacity-gap accounts-exhausted agent-exited approval-unchecked artificial-wait artificial-waits blocked blocked-by-goal-hold blocked-on-owner',
     'blocked-prompt blocked-without-question cert-expiring chat-quote-not-found chore-outgrown cost-hotspot cost-per-point-rising costly-ticket',
     'dashboard-down detail-follow-up done-elsewhere-gone escaped-defects exterior-drift exterior-stale fast-tasks-unrouted fix-unverified',
     'flaky-gate flaky-test fleet-idle goal-at-target goal-drained goal-unjudged held-done-elsewhere held-long idle-capacity idle-planning',
@@ -32248,6 +32328,16 @@ function collectMetrics(since, reviewsSince = 0) {
   };
   for (const x of longChainFindings(moves, now, lineWhy)) add(x.severity, x.kind, x.subject, x.detail, x.suggestion);
   { const sh = graphShapeNow(); const x = parallelismFinding(sh, sh.slot_wait || !!memoryFull(settings)); if (x) add(x.severity, x.kind, x.subject, x.detail, x.suggestion); }
+  // artificial waits past the grace (kit-1685): one low finding a ticket, observed daily so a wait cleared
+  // later still counts in its window (waits --artificial --count), and one for the fleet
+  {
+    const past = artificialPast(now);
+    for (const r of past) add('low', 'artificial-wait', r.id, r.waits.map((w) => `${w.words} (${w.kind}, since ${w.since})`).join('; '), `devteam.mjs waits ${r.id} shows it; the supervisor rules on it`, { key: r.kinds.join('+') });
+    if (past.length) {
+      const n = past.reduce((a, r) => a + r.kinds.length, 0);
+      add('medium', 'artificial-waits', 'graph', `${plural(n, 'artificial wait')} past the grace on ${plural(past.length, 'ticket')}; the oldest: ${past[0].id} on ${past[0].waits[0].ref} (${past[0].waits[0].kind}) since ${past[0].since}`, 'devteam.mjs waits --artificial lists them; the supervisor rules on each: drop a dependency nothing needs or say why it is real (ticket set <id> depends_why), and release a hold whose causes are done');
+    }
+  }
   writeMovesCache(moves);
   // The ack budget (next-move@1's rung 2 from acks): an ack renewed every day would set a finding aside
   // for good. One set aside ack_budget times in its current run is spent: high, marked ack_spent, and
@@ -67520,7 +67610,7 @@ const HELP_GRAPH = `The graph (planning.md)
   validate [--strict] [--plan <feature>]  graph rules D1-D11, reviews, goals, log health (--plan: the feature a detached plan head plans)
   waves [--feature f] | ready [--plan-ahead] | status [--json] | roadmap [--json]   status also prints each running goal with its next move under it
   graph --shape [--json]   the open graph's shape: critical path, width, its edges by why they exist, the best cuts, collision files
-  waits [<id>] [--json]   every open ticket's waits, each real or artificial (wait-class@1), who clears it and since when; not the supervisor's wait, which blocks between ticks
+  waits [<id>] [--artificial] [--json] | waits --artificial --count [--days <n>] [--box]   every open ticket's waits, each real or artificial (wait-class@1), who clears it and since when (--artificial: only the tickets that wait on nothing real); --count: how many artificial waits (a ticket and a kind) past 6 h are open now or were observed in the last n days (default 7), --box across every project on this machine; not the supervisor's wait, which blocks between ticks
   moves [--json] [--holder owner|supervisor|planner|worker|nobody]   every running goal's, active ticket's, planner's and open chore's next move: what, who holds it, since when, owed or stalled marked (next-move@1)
   components check [--ref r] [--repo <link> [--path <checkout>]] [--count] [--json]   coverage: every tracked path at r (default main) owned by exactly one component line; exit 1 on any gap (--count: the Baseline's number); --repo checks another repo's tree under home's lines
   canvas new <slug> --title t --summary s [--for json]   supervisor: a canvas (canvas-doc@1) on its own branch chore-canvas-<slug>, in .worktrees/chore-canvas-<slug>: canvas.json, artifact.json, index.html, committed and pushed
@@ -67677,7 +67767,7 @@ const OPERATOR_SUBCOMMANDED = new Set(['fleet', 'goal', 'knowledge', 'problem', 
 // The commands that read the whole project and change nothing: one answer per git question, and each
 // ticket's reviews read once, as a dashboard refresh has it (a status on a big project was thousands
 // of git processes). A command that writes never runs this way.
-const GIT_READ_ONLY = new Set(['status', 'ready', 'metrics', 'graph']);
+const GIT_READ_ONLY = new Set(['status', 'ready', 'metrics', 'graph', 'waits']);
 const COMMANDS_SETUP = {
   init: cmdInit, prompt: cmdPrompt, worker: () => makeSession('worker'), planner: () => makeSession('planner'), responder: cmdResponder, whoami: cmdWhoami, login: cmdLogin, logout: cmdLogout, hello: cmdHello, settings: cmdSettings,
 };
