@@ -143,7 +143,7 @@ const bash = (command) => ({ tool_name: 'Bash', tool_input: { command } });
 const NEXT = new RegExp(['devteam: the Bash guard failed, so this command was not run\\. Run it again once\\. If it fails again, stop using Bash and end the turn with this message\\.',
   '.* docs/devteam/scripts/devteam\\.mjs in the main checkout is broken, or older than this guard,',
   '.* Rolled back on purpose: restart the sessions\\. A merge in progress: git merge --abort\\.',
-  ' git status shows that file changed: git checkout HEAD -- docs/devteam/scripts/devteam\\.mjs\\. Not on its main branch: switch back to it\\.',
+  ' git status shows that file changed: git checkout HEAD -- docs/devteam/scripts/devteam\\.mjs \\(it drops edits not committed\\)\\. Not on its main branch: switch back to it\\.',
   ' None of these: paste the last line of this message \\(not the copy of it above\\), .*shallow clone, git fetch --unshallow first\\)\\. If that version fails too, "When the Bash guard fails" in docs/devteam/process/supervisor\\.md goes further back:',
   '\\ncd .* && git restore --source=.* -- docs/devteam/scripts/devteam\\.mjs$'].join(''), 'm');
 const refused = (r, why, what) => {
@@ -352,7 +352,12 @@ test("supervisor.md's last step, once a fix is on main: it lands the fix, and a 
     if (what === 'a local commit') {
       assert.notEqual(ran.status, 0, `${what}: says it failed`);
       M.git('config', 'user.name', 't'); M.git('config', 'user.email', 't@t'); // the rule's command names nobody
-      const merged = spawnSync('/bin/sh', ['-c', ruleSays(/local commit[^`]*`([^`]*)`/)], { cwd: M.root, encoding: 'utf8', env: { ...process.env, GIT_EDITOR: 'true' } });
+      const merge = () => spawnSync('/bin/sh', ['-c', ruleSays(/local commit[^`]*`([^`]*)`/)], { cwd: M.root, encoding: 'utf8', env: { ...process.env, GIT_EDITOR: 'true' } });
+      // something else in the way the first time: cleared, the same command lands it
+      fs.writeFileSync(path.join(M.root, 'new'), 'mine');
+      assert.deepEqual([merge().status === 0, M.hook().status], [false, 0]);
+      fs.unlinkSync(path.join(M.root, 'new'));
+      const merged = merge();
       assert.deepEqual([merged.status, M.hook().status], [0, 0], merged.stderr);
     } else if (!what.startsWith('a clean pull')) { assert.notEqual(ran.status, 0, `${what}: says it failed`); continue; } else assert.equal(ran.status, 0, `${what}: ${ran.stderr}`);
     assert.match(fs.readFileSync(path.join(M.root, FILE), 'utf8'), /fixed/);
