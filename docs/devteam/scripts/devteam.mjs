@@ -40,7 +40,9 @@ if (Number(process.versions.node.split('.')[0]) < 18) {
 // Claude Code stops on its permission prompt ("Dangerous rm operation") in a window nobody
 // watches; a subagent's prompt stops its whole session behind it. The session reads the reason and
 // writes the script file instead. It runs here, before anything else: it needs no repo, settings or
-// log, and the hook runs on every command. It only ever refuses; anything it can't read goes through.
+// log, and the hook runs on every command. A call it can't read and a crash of its own end in exit 2, which
+// blocks the call, with the reason on stderr. A command it read is judged by what it can make out, as before:
+// an open quote as it stands, and nothing nested more than three deep ($(…), sh -c, eval) is looked into.
 //
 // It reads the line as a shell would, enough to find command words: quotes, comments, heredoc
 // bodies and redirections are not commands, so `rm` in a grep pattern, a commit message or a PR
@@ -50,6 +52,11 @@ if (Number(process.versions.node.split('.')[0]) < 18) {
 // sh -c / bash -c and eval are read again. Not covered: xargs rm (its paths come on stdin) and
 // find -delete or -exec rm (no variable path in the line).
 if (process.argv[2] === 'bash-ok') {
+  // the exit that says "checked", the deny printed or not: the hook names it, as an empty or cut-off script
+  // ends in 0 too. 0 for a session started by an older kit, whose hook names none
+  const checked = Number(process.argv[3]) || 0;
+  // exit 2 blocks the call on every Claude Code, and the session is shown stderr (bashOkHook says what to do next)
+  const unchecked = (why) => { process.stderr.write(`devteam: the kit's Bash guard could not check this command, so it was not run: ${why}. Run it again once.\n`); process.exit(2); };
   const WHY = 'Run any multi-step shell command, heredoc, or `rm` of a variable, glob or `$(…)` as a script file you write with your file tool and then run, never inline: a permission prompt stops the whole session. In that file, delete only paths built with `${VAR:?}` on every part, under a directory the script made or names literally, and never a path read from a file or from `$(…)`.';
   // the line as simple commands, each a list of words { text, expands }; subs: the text of each $(…) and `…`
   const lex = (src) => {
@@ -203,22 +210,25 @@ if (process.argv[2] === 'bash-ok') {
     }
     return null;
   };
-  // the hook's input, read to its end (a slow writer's stdin may come in parts); never waits long
-  const text = await new Promise((resolve) => {
+  // the hook's input, read to its end (a slow writer's stdin may come in parts); never waits long. The
+  // wait can end before a starved process has read what is already there: setImmediate reads it first.
+  const { text, ended } = await new Promise((resolve) => {
     let d = '';
-    const done = () => resolve(d);
-    const timer = setTimeout(done, 5000);
+    const done = (ended) => { clearTimeout(timer); resolve({ text: d, ended }); };
+    const timer = setTimeout(() => setImmediate(done, false), 5000);
     process.stdin.setEncoding('utf8');
     process.stdin.on('data', (c) => { d += c; });
-    process.stdin.on('end', () => { clearTimeout(timer); done(); });
-    process.stdin.on('error', () => { clearTimeout(timer); done(); });
+    process.stdin.on('end', () => done(true));
+    process.stdin.on('error', () => done(false));
   });
   let input = null;
-  try { input = JSON.parse(text || 'null'); } catch {}
+  try { input = JSON.parse(text); } catch { unchecked(ended ? 'what it was given is not JSON' : 'the call had not all arrived after 5 seconds'); }
+  const other = input?.tool_name && input.tool_name !== 'Bash'; // not this guard's to judge: its matcher is Bash
+  if (!other && typeof input?.tool_input?.command !== 'string') unchecked('the call it was given has no command');
   let hit = null;
-  try { hit = input?.tool_name && input.tool_name !== 'Bash' ? null : risky(input?.tool_input?.command); } catch { hit = null; }
+  try { hit = other ? null : risky(input.tool_input.command); } catch (e) { unchecked(`it crashed (${String(e?.message ?? e).slice(0, 160)})`); }
   if (hit) process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `devteam: refused before it could stop on a permission prompt nobody answers: \`${hit.slice(0, 160)}\` removes a path built from a variable, glob or $(…). ${WHY}` } })}\n`);
-  process.exit(0);
+  process.exit(checked);
 }
  /* bash-ok end */
 
@@ -59452,6 +59462,240 @@ function sensorStateFromLog(name) {
   const last = logObjects('observation').filter((o) => fromSensor(o) && o.subject === sensorSubject(name) && ['down', 'up'].includes(o.kind)).sort(byTime).pop();
   return last?.kind === 'down' ? { state: 'down', since: last.created_at, down_id: last.id, fails: 0 } : { state: last ? 'up' : 'unknown', fails: 0 };
 }
+// The open episode of a sensor's watch rule as the log has it (episode@1, kit-1335): the kit's own lines
+// (fromSensor, kind metric-anomaly) whose source_key starts watch:<sensor>:<rule>:. → { open (the open line
+// of the latest episode with no close), last (that episode's latest line), opened (how many episodes opened
+// on day, a UTC yyyy-mm-dd, by episode.opened_at) }. An episode's lines are not told apart by their times:
+// the log has a file a month, so after a clock ahead past a month's end its later lines can be dated before
+// its open. A close ends it whatever its date, and its latest line is the one with the most days fired.
+// So a poll killed between a line and its state's save, a lost state file or a new machine never opens an
+// episode twice (finding F1-5).
+function episodeOpenInLog(sensor, rule, day) {
+  const pre = `watch:${sensor}:${rule}:`;
+  const lines = logObjects('observation').filter((o) => fromSensor(o) && o.kind === 'metric-anomaly' && typeof o.source_key === 'string' && o.source_key.startsWith(pre) && isObj(o.episode)).sort(byTime);
+  const ended = new Set(lines.filter((o) => o.episode.state === 'close').map((o) => o.source_key));
+  const key = lines.filter((o) => !ended.has(o.source_key)).at(-1)?.source_key;
+  const live = lines.filter((o) => o.source_key === key);
+  const open = live.find((o) => o.episode.state === 'open') ?? null;
+  const last = live.reduce((a, o) => (a && a.episode.count > o.episode.count ? a : o), null);
+  const opened = lines.filter((o) => o.episode.state === 'open' && String(o.episode.opened_at).slice(0, 10) === day).length;
+  return { open, last: open ? last : null, opened };
+}
+// The detector pass (watch-rule@1, episode@1, kit-1335): after each poll of a probe or stream sensor, its
+// watch rules judged over its samples, and each firing kept as an episode: metric-anomaly lines under one
+// source_key (watch:<sensor>:<rule>:<opened-at>), concerning the series.
+// - fire: an open line (the rule's severity, valence -1, count 1), unless the log holds the rule's episode
+//   open (episodeOpenInLog: carried on, nothing written) or 3 opens of today (the cap). A severity-4 open is
+//   an alert line for wait. Then at most one update a UTC day (refs the open; count: the UTC days it fired;
+//   a clock moved back makes no new day).
+// - clear for clear_hours since the first clear evaluation, and at least 2 of them: a close (valence 1,
+//   severity 0). The day's third episode stays open until the next UTC day. A rule gone from settings,
+//   or on another metric now, closes with reason "rule removed"; one insufficient or throwing for 7 days
+//   with "no data". A clear or no-data time dated after now (the clock was put right, or moved back)
+//   starts over, so it can't hold a close back.
+// - a rule whose evaluation throws: one watch-error line (severity 1) a UTC day, and the rest still run; on
+//   a revenue sensor it names the error's type, never its text.
+// Every line passes the Revenue gate (seriesAllowed), asked only when a line is due and, once it refused,
+// at most once an hour. A refused line is kept in the state, never written or alerted: an episode's in
+// held, a rule's latest watch-error in held_errors, written once allowed, dropped with its rule. An
+// episode whose open was refused (open_id null) writes nothing: it opens anew, then, once allowed, and is
+// dropped when it ends. One whose open is in the log keeps its place until its update or close is written.
+// The log wins over the state: each pass first takes every rule's open episode, its
+// count and its last line's day from the log, so a poll killed before its save, or a state older than the
+// log, repeats no line, adds none to a closed episode and leaves none open. A close is saved
+// as the state's intent (closing) first.
+// The state (run/sensors/<name>/state.json, a cache: with no episodes key they are taken from the log) holds
+// episodes, held, held_errors, watch (each rule's state for sensor status), watch_left_over and metrics_seen ({ <metric>:
+// <its latest sample's time> }, with or without rules). A revenue sensor's lines say domain business, which
+// domainOf's table can't tell from the line; another sensor's say none (the table reads production).
+// The evaluations share a 2 s budget per process (reads of the log and gh not counted); a sensor always
+// judges one rule, and those the budget doesn't reach wait, first, for the next poll. Tests only
+// (DEVTEAM_TEST): DEVTEAM_TEST_WATCH_NOW (ISO) is the pass's clock, DEVTEAM_TEST_WATCH_EVAL_MS what each
+// evaluation costs (then the only cost counted), DEVTEAM_TEST_WATCH_THROW the rule whose evaluation throws,
+// DEVTEAM_TEST_WATCH_KILL=close ends the process after a close line, its state unsaved. → the alert lines.
+function detectorPass(m, st) {
+  const alerts = [];
+  if (m.kind === 'http') return alerts;
+  const test = process.env.DEVTEAM_TEST ? process.env : {};
+  const testNow = Date.parse(test.DEVTEAM_TEST_WATCH_NOW ?? '');
+  const now = Number.isFinite(testNow) ? testNow : Date.now();
+  const at = new Date(now).toISOString(), today = at.slice(0, 10);
+  // the test clock's lead on the machine's, taken once: none without one
+  const shift = Number.isFinite(testNow) ? testNow - Date.now() : 0;
+  const cap = 3, budget = 2000, cost = Number(test.DEVTEAM_TEST_WATCH_EVAL_MS) || 0;
+  detectorPass.spent ??= 0;
+  let judged = 0;
+  const rules = isObj(m.watch) ? m.watch : {};
+  const names = Object.keys(rules);
+  const all = sensorSamples(m.name);
+  const seen = {};
+  for (const s of all) if (typeof s.metric === 'string' && Number.isFinite(s.t) && s.t <= now && !(seen[s.metric] >= s.t)) seen[s.metric] = s.t;
+  st.metrics_seen = Object.fromEntries(Object.entries(seen).map(([k, t]) => [k, new Date(t).toISOString()]));
+  // keyed by a rule's name, which may be one an object inherits (constructor)
+  for (const k of ['episodes', 'held', 'held_errors', 'watch']) st[k] = Object.assign(Object.create(null), isObj(st[k]) ? st[k] : {});
+  let gate = null;
+  // whether a line of this episode may be written now: a gate that refused it is asked again after an hour
+  const may = (ep) => {
+    if (!gate && ep.gate_at && Math.abs(now - Date.parse(ep.gate_at)) < 3600000) return false;
+    gate ??= seriesAllowed(m);
+    ep.gate_at = gate.ok ? null : ep.gate_at && Math.abs(now - Date.parse(ep.gate_at)) < 3600000 ? ep.gate_at : at;
+    return gate.ok;
+  };
+  const business = m.revenue === false ? {} : { domain: 'business' };
+  const save = () => saveSensorState(m.name, st);
+  const drop = (rn) => { delete st.episodes[rn]; delete st.held[rn]; save(); };
+  // a line through the Revenue gate: written, or held in the state (null)
+  const write = (rn, ep, fields) => {
+    const line = { kind: 'metric-anomaly', source_key: ep.key, concerns: [`sensor:${m.name}/${ep.metric}`], ...fields, ...business };
+    if (!may(ep)) { st.held[rn] = { ...line, at }; return null; }
+    delete st.held[rn];
+    return sensorObserve(m, line);
+  };
+  // the day of a log line, by the pass's clock
+  const dayOf = (o) => new Date(Date.parse(o.created_at) + shift).toISOString().slice(0, 10);
+  // the log wins over the state, for every rule either knows: an episode the log holds open is carried on
+  // from its last line, one it has no open for is dropped, and one it tells more of takes its count and day,
+  // and starts its clear and no-data times over: the rule fired since they began
+  const inLog = Object.create(null);
+  // a log read before another process's poll saved this state is older than it
+  try { if (fs.statSync(path.join(sensorDir(m.name), 'state.json')).mtimeMs > performance.timeOrigin - 50) dropLogCache(); } catch {}
+  const pre = `watch:${m.name}:`;
+  const told = logObjects('observation').filter((o) => fromSensor(o) && o.kind === 'metric-anomaly' && String(o.source_key).startsWith(pre)).map((o) => o.source_key.slice(pre.length).split(':')[0]);
+  for (const rn of new Set([...names, ...Object.keys(st.episodes), ...told])) {
+    const found = inLog[rn] = episodeOpenInLog(m.name, rn, today);
+    const { open, last } = found, ep = st.episodes[rn];
+    if (open && ep?.open_id !== open.id) {
+      delete st.held[rn];
+      st.episodes[rn] = { key: open.source_key, open_id: open.id, opened_at: open.episode.opened_at, count: last.episode.count, firings: 0, nth: found.opened, day: dayOf(last), line_day: dayOf(last), last_id: last.id, metric: String(open.concerns?.[0] ?? '').replace(/^[^/]*\//, ''), title: rules[rn]?.title ?? `${m.name}/${rn}` };
+    } else if (ep?.open_id && !open) drop(rn);
+    else if (ep?.open_id && last.id !== ep.last_id) {
+      delete st.held[rn];
+      Object.assign(ep, { count: Math.max(ep.count, last.episode.count), day: ep.day > dayOf(last) ? ep.day : dayOf(last), line_day: dayOf(last), last_id: last.id, clear_since: null, clear_evals: 0, insufficient_since: null, closing: null });
+    }
+  }
+  // the close an episode is due (ep.closing), written if it may be → whether it was
+  const settle = (rn, ep) => {
+    const line = write(rn, ep, ep.closing);
+    if (line && test.DEVTEAM_TEST_WATCH_KILL === 'close') process.exit(9);
+    if (line) drop(rn); else save();
+    return !!line;
+  };
+  const close = (rn, ep, { reason = null, why = reason, measure = null }) => {
+    if (!ep.open_id) return drop(rn);
+    const hours = Math.max(0, Math.round(((now - Date.parse(ep.opened_at)) / 3600000) * 10) / 10);
+    const detail = reason ? `${ep.title}: closed after ${hours} h, ${why}` : `${ep.title}: clear again after ${hours} h (${why})`;
+    ep.closing = { detail: detail.slice(0, 600), severity: 0, valence: 1, refs: [ep.open_id], episode: { rule: `${m.name}/${rn}`, state: 'close', count: ep.count, opened_at: ep.opened_at, ...(reason ? { reason } : {}) }, ...(measure ? { measure } : {}) };
+    save();
+    settle(rn, ep);
+  };
+  // episodes whose rule left settings, or watches another metric now
+  for (const [rn, ep] of Object.entries(st.episodes)) {
+    const there = Object.hasOwn(rules, rn);
+    if (there && rules[rn].metric === ep.metric) continue;
+    if (ep.closing) settle(rn, ep); else close(rn, ep, { reason: 'rule removed', why: there ? 'its rule watches another metric now' : 'its rule was removed from settings' });
+  }
+  for (const rn of Object.keys(st.watch)) if (!Object.hasOwn(rules, rn)) delete st.watch[rn];
+  for (const rn of Object.keys(st.held)) if (!Object.hasOwn(rules, rn) && !st.episodes[rn]) delete st.held[rn];
+  // watch-errors the gate refused (a revenue sensor's, one a rule: the latest), written once it allows them;
+  // a rule gone from settings takes its held error with it
+  for (const [rn, h] of Object.entries(st.held_errors)) {
+    if (!Object.hasOwn(rules, rn)) delete st.held_errors[rn];
+    else if (may(h)) { sensorObserveOnce(m, h.line); delete st.held_errors[rn]; }
+  }
+  const before = Array.isArray(st.watch_left_over) ? st.watch_left_over.filter((n) => names.includes(n)) : [];
+  const order = [...before, ...names.filter((n) => !before.includes(n))];
+  const left = [];
+  const cov = seriesCoverage(all, { every_minutes: m.every_minutes, now });
+  const series = (metric) => seriesSamples(`sensor:${m.name}/${metric}`).filter((s) => s.t <= now);
+  for (const rn of order) {
+    if (judged > 0 && detectorPass.spent >= budget) { left.push(rn); continue; }
+    judged++;
+    const rule = rules[rn];
+    const shape = WATCH_RULE_SHAPE.rules[rule.rule];
+    const full = { ...Object.fromEntries(Object.entries({ ...WATCH_RULE_SHAPE.common, ...shape.fields }).filter(([, f]) => f.default !== undefined).map(([k, f]) => [k, f.default])), ...shape.defaults, ...rule };
+    // a close not written yet goes first; while the gate refuses it, the rule opens nothing new
+    let ep = st.episodes[rn] ?? null;
+    if (ep?.closing && settle(rn, ep)) ep = null;
+    // an open episode whose rule can't be judged: closed after 7 days of it
+    const unjudged = (why) => {
+      if (!ep || ep.closing) return;
+      if (!(Date.parse(ep.insufficient_since) <= now)) ep.insufficient_since = at;
+      if (now - Date.parse(ep.insufficient_since) >= 7 * 86400000) close(rn, ep, { reason: 'no data', why });
+    };
+    let res;
+    const t0 = performance.now();
+    try {
+      if (test.DEVTEAM_TEST_WATCH_THROW === rn) throw new Error('a test rule that throws');
+      const xs = series(rule.metric);
+      res = watchEval(rule, rule.rate_metric ? { [rule.metric]: xs, [rule.rate_metric]: series(rule.rate_metric) } : xs, now, cov);
+      res.unit = xs.at(-1)?.unit ?? null;
+    } catch (e) {
+      // through the gate like every other line: a revenue sensor's is held while it refuses
+      const line = { kind: 'watch-error', detail: `${m.name}/${rn}: the watch rule could not be judged (${m.revenue === false ? String(e?.message ?? e).slice(0, 200) : e?.name ?? 'an error'}); the sensor's other rules still ran`, severity: 1, valence: -1, source_key: `watch-error:${m.name}:${rn}:${today}`, ...business };
+      if (!sensorKeys().has(line.source_key)) {
+        const h = st.held_errors[rn] ?? {};
+        if (may(h)) { sensorObserveOnce(m, line); delete st.held_errors[rn]; } else st.held_errors[rn] = Object.assign(h, { line });
+      }
+      st.watch[rn] = { state: 'error', reason: `its evaluation failed: ${m.revenue === false ? String(e?.message ?? e).slice(0, 200) : e?.name ?? 'an error'}`, at };
+      unjudged('its rule failed for 7 days');
+      continue;
+    } finally { detectorPass.spent += cost > 0 ? cost : performance.now() - t0; }
+    const title = rule.title ?? `${m.name}/${rn}`;
+    const measure = typeof res.value === 'number' && Number.isFinite(res.value) ? { value: res.value, ...(rule.rule === 'stale' ? { unit: 'h' } : res.unit ? { unit: res.unit } : {}) } : null;
+    const figures = { ...(measure ? { measure } : {}), ...(res.expected ? { expected: res.expected } : {}), ...(res.window ? { window: res.window } : {}), ...(res.projection ? { projection: { ...res.projection, text: res.projection.text.slice(0, 200) } } : {}) };
+    const detail = `${title}: ${res.reason}${res.projection?.text ? `; ${res.projection.text}` : ''}`.slice(0, 600);
+    const held = { state: 'held', reason: 'held: its figures reach the log only on a private repo, or with the owner\'s Yes to its revenue door', at };
+    if (res.state === 'insufficient') {
+      // n of m: the hours heard of those the rule looks back over, or (a rule with no window) samples of the one it needs
+      const days = full.window_days, from = now - days * 86400000;
+      const heard = days ? cov.spans.reduce((sum, [a, b]) => sum + Math.max(0, Math.min(b, now) - Math.max(a, from)), 0) / 3600000 : 0;
+      st.watch[rn] = { state: 'waiting', reason: res.reason, at, history: days ? { n: Math.round(heard), m: days * 24, unit: 'h' } : { n: 0, m: 1, unit: 'samples' } };
+      unjudged('no data to judge it for 7 days');
+      continue;
+    }
+    if (ep) ep.insufficient_since = null;
+    if (res.state === 'clear') {
+      st.watch[rn] = { state: 'clear', reason: res.reason, at };
+      if (!ep || ep.closing) continue;
+      if (!(Date.parse(ep.clear_since) <= now)) Object.assign(ep, { clear_since: at, clear_evals: 0 });
+      ep.clear_evals = (ep.clear_evals ?? 0) + 1;
+      const capDay = ep.nth >= cap && ep.opened_at.slice(0, 10) === today;
+      if (now - Date.parse(ep.clear_since) >= full.clear_hours * 3600000 && ep.clear_evals >= 2 && !capDay) close(rn, ep, { why: res.reason, measure });
+      continue;
+    }
+    st.watch[rn] = { state: 'firing', reason: res.reason, at };
+    if (ep?.closing) { st.watch[rn] = held; continue; }
+    if (ep) Object.assign(ep, { firings: (ep.firings ?? 0) + 1, clear_since: null, clear_evals: 0 });
+    if (!ep?.open_id) {
+      // no open line of this rule's episode yet: the gate, then the cap, by the log's opens of today
+      if (ep && !may(ep)) { st.watch[rn] = held; continue; }
+      if (inLog[rn].opened >= cap) {
+        drop(rn);
+        st.watch[rn] = { state: 'firing', reason: `${res.reason} (${cap} episodes opened today, the most a rule opens a UTC day)`, at, capped: true };
+        continue;
+      }
+      ep = st.episodes[rn] = { key: `watch:${m.name}:${rn}:${at}`, open_id: null, opened_at: at, count: 1, firings: 1, nth: inLog[rn].opened + 1, day: today, line_day: today, last_id: null, metric: rule.metric, title };
+      const line = write(rn, ep, { detail, severity: full.severity, valence: -1, episode: { rule: `${m.name}/${rn}`, state: 'open', count: 1, opened_at: at }, ...figures });
+      if (line) {
+        ep.open_id = ep.last_id = line.id;
+        if (full.severity >= 4) alerts.push(`${m.name}: ${title} (${line.id}; series show sensor:${m.name}/${rule.metric})`.slice(0, 300));
+      } else st.watch[rn] = held;
+      save();
+      continue;
+    }
+    // forwards only: a clock moved back across midnight makes no new day
+    if (today > ep.day) { ep.count += 1; ep.day = today; }
+    if (today > ep.line_day) {
+      const line = write(rn, ep, { detail, severity: full.severity, valence: -1, refs: [ep.open_id], episode: { rule: `${m.name}/${rn}`, state: 'update', count: ep.count, opened_at: ep.opened_at }, ...figures });
+      if (line) Object.assign(ep, { line_day: today, last_id: line.id });
+      else st.watch[rn] = held;
+      save();
+    }
+  }
+  st.watch_left_over = left;
+  save();
+  return alerts;
+}
 async function pollSensorLocked(m, { rollupDay = null } = {}) {
   // seeded from the log only when there is no state (a fresh host, a lost run/): while a new
   // sensor is still unknown its failed checks keep counting toward down_after
@@ -59498,6 +59742,9 @@ async function pollSensorLocked(m, { rollupDay = null } = {}) {
     if (st.days) for (const d of Object.keys(st.days)) if (d < dateOnly(new Date(Date.now() - 8 * 86400000).toISOString())) delete st.days[d];
     st.pruned = dateOnly(nowIso());
   }
+  // the watch rules, once the samples are written (kit-1335); a severity-4 open is an alert for wait
+  // (one that throws, on a state it can't read say, is warned: the poll's own state is still saved)
+  if (m.kind !== 'http') { try { r.alerts = [...(r.alerts ?? []), ...detectorPass(m, st)]; } catch (e) { warn(`sensor ${m.name}: its watch rules stopped: ${e?.name ?? 'an error'}`); } }
   saveSensorState(m.name, st);
   r.done?.();
   delete r.done;
@@ -59709,6 +59956,11 @@ function sensorStatus() {
         invalid: st.invalid ?? null, costly: st.costly ?? null, clean_at: st.clean_at ?? null,
         today: { events: today.events, qualified: today.qualified, runs: today.runs, fails: today.fails, invalid: today.invalid, mean_ms: today.runs ? Math.round(today.ms_sum / today.runs) : null, by_level: today.by_level },
         fingerprints: Object.keys(fps).length, metrics, ...signal,
+        // the watch rules as the last detector pass left them (kit-1335): firing, clear, waiting (its history,
+        // n of the m hours it looks back over heard), held or error; waiting with no history, not judged yet, before its first pass
+        watch: Object.entries(isObj(m.watch) ? m.watch : {}).map(([rule, w]) => ({ rule, metric: w.metric, kind: w.rule, ...(isObj(st.watch?.[rule]) ? st.watch[rule] : { state: 'waiting', reason: 'not judged yet' }), episode: isObj(st.episodes?.[rule]) ? { key: st.episodes[rule].key, opened_at: st.episodes[rule].opened_at, count: st.episodes[rule].count, held: !st.episodes[rule].open_id } : null })),
+        watch_left_over: Array.isArray(st.watch_left_over) ? st.watch_left_over.length : 0,
+        metrics_seen: isObj(st.metrics_seen) ? st.metrics_seen : {},
       };
     }
     const week = sensorSamples(m.name, Date.now() - 7 * 86400000).filter((s) => s.metric == null);
@@ -66475,8 +66727,25 @@ function responderDirty(wt, seeded) {
 }
 // The PreToolUse hook every Claude Code session the kit starts gets: bash-ok on Bash (see it at the
 // top of this file), which refuses an inline rm of a variable, glob or $(…) before Claude Code can
-// stop on its prompt (worker.md, "Scripts go in files"); a timeout so a stuck node never holds a command.
-const bashOkHook = () => [{ matcher: 'Bash', hooks: [{ type: 'command', command: `node '${path.join(mainRoot, 'docs', 'devteam', 'scripts', 'devteam.mjs')}' bash-ok`, timeout: 10 }] }];
+// stop on its prompt (worker.md, "Scripts go in files"). It fails closed: only exit 42, which
+// the guard gives once it has checked, lets the call go on; any other (it can't start, it crashed, the script
+// is cut short and ended in 0) is exit 2, which blocks the call on every Claude Code, and one over its
+// timeout is blocked by onFailure (2.1.295 and later). Each call runs the main checkout's script afresh, so putting a working
+// one back there lets every session go on at its next command. The refusal names the file and the command
+// that does it, for the owner's terminal, as a session whose guard is broken can run nothing
+// (supervisor.md, "When the Bash guard fails"): the file before the last merge that changed it.
+// git restore, as a paste cut before its path fails, where git checkout would move the main checkout to an old commit.
+// The node is the one running the kit now, as the session's folder may pin another, too old or not
+// installed; the PATH's only where that one is gone. NODE_OPTIONS is emptied: a preload there that prints a line
+// would put it before the deny, which Claude Code then reads as plain text, and lets the call go on.
+// Claude Code prints the command before the reason: keep it short.
+const bashOkHook = () => {
+  const file = 'docs/devteam/scripts/devteam.mjs';
+  const fix = `cd ${shq(mainRoot)} && git restore --source="$(git log --first-parent -2 --format=%h -- ${file} | tail -1)" -- ${file}`;
+  const next = `devteam: the Bash guard failed, so this command was not run. Run it again once. If it fails again, stop using Bash and end the turn with this message. If only this session gets it, restart the session. If all do, ${file} in the main checkout is broken, or older than this guard, and the next command goes through once the owner mends it, in a terminal there, going down this list until it does. Rolled back on purpose: restart the sessions. A merge in progress: git merge --abort. git status shows that file changed: git checkout HEAD -- ${file} (it drops edits not committed). Not on its main branch: switch back to it. None of these: paste the last line of this message (not the copy of it above), which puts back the version before its last change (in a shallow clone, git fetch --unshallow first). If that version fails too, "When the Bash guard fails" in docs/devteam/process/supervisor.md goes further back:\n${fix}`;
+  const command = `n=${shq(process.execPath)}; [ -x "$n" ] || n=node; NODE_OPTIONS= "$n" ${shq(path.join(mainRoot, file))} bash-ok 42; [ $? -eq 42 ] && exit 0; printf '%s\\n' ${shq(next)} >&2; exit 2`;
+  return [{ matcher: 'Bash', hooks: [{ type: 'command', command, timeout: 30, onFailure: 'block' }] }];
+};
 // A Claude Code policy file for one session, passed with --settings: the owner's worker deny rules,
 // naming the main branch of the repo it works in. A worker or planner also gets the Stop hook
 // (stop-ok); the responder doesn't. Its path.
