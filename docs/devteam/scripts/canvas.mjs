@@ -2043,7 +2043,9 @@ export const EXPORT_MAX_CHARS = 16000000;
 // Every name an export uses, claimed from one set in document order (§11 Names): each page's name, then
 // its tree depth first, children in order (a component claiming `<name>` and `<name>-at` together); then
 // the tokens depth first in key order (a typography token claiming its five variables together).
-// `{ page: id → name, node: id → name, token: path → name }`; a component's `-at` is its name's.
+// `{ page: id → name, node: id → name, token: path → name, variant: component id → (variant → name) }`;
+// a component's `-at` is its name's, and a variant's name is claimed among its component's variants alone,
+// in key order, its class `<component>--<name>`.
 export function cssName(doc) {
   const sanitise = (s, empty, lead = true) => {
     let out = s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-/, '').replace(/-$/, '');
@@ -2085,7 +2087,21 @@ export function cssName(doc) {
     }
   };
   walk(doc.tokens, [], '');
-  return { page, node, token };
+  const variant = new Map();
+  for (const [id, n] of Object.entries(doc.nodes)) {
+    if (n.type !== 'component') continue;
+    const mine = new Set();
+    const vm = new Map();
+    for (const k of Object.keys(n.variants ?? {})) {
+      const stem = sanitise(k, 'variant');
+      let name = stem;
+      for (let i = 2; mine.has(name); i++) name = `${stem}-${i}`;
+      mine.add(name);
+      vm.set(k, name);
+    }
+    variant.set(id, vm);
+  }
+  return { page, node, token, variant };
 }
 
 // The tokens as one `:root` block (§11 The tokens export), the variables in the order their names are
@@ -2129,17 +2145,84 @@ export function looseNodes(doc) {
   return out;
 }
 
+// A component's variants as modifiers (§11 Components are classes). For each component in document
+// order, each variant in key order, and each of the component's descendants in document order: its values
+// as the variant resolves them (its own, then the variant's override; never a prop's default, which is an
+// instance's), its declarations from them under its parent's values so resolved; where those differ from
+// its base rule's, `.<component>--<variant> .<descendant>{…}` holding all of them, what its base rule sets
+// and they don't set back. `x` is exportWeb's: { declsOf, baseOf, whole, cls }. `{ rules, given }`:
+// the rule lines in order, and `given`, component id → variant → descendant id → the declarations its
+// rule holds ({ el, path }, before their set-backs), so an instance's rules compare against them.
+function componentRules(doc, names, x) {
+  const nodes = doc.nodes;
+  const rules = [];
+  const given = new Map();
+  const comps = [];
+  for (const pg of doc.pages) {
+    const stack = [...pg.children].reverse();
+    while (stack.length) {
+      const id = stack.pop();
+      const n = nodes[id];
+      if (n.type === 'component') comps.push(id);
+      else if (Array.isArray(n.children)) for (let i = n.children.length - 1; i >= 0; i--) stack.push(n.children[i]);
+    }
+  }
+  for (const cid of comps) {
+    const c = nodes[cid];
+    const byVariant = new Map();
+    given.set(cid, byVariant);
+    const order = [];
+    const stack = [...c.children].reverse();
+    while (stack.length) {
+      const id = stack.pop();
+      order.push(id);
+      const kids = nodes[id].children;
+      if (Array.isArray(kids)) for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+    }
+    for (const [vk, overrides] of Object.entries(c.variants ?? {})) {
+      const mine = new Map();
+      byVariant.set(vk, mine);
+      const vals = new Map([[cid, ownValues(c)]]);
+      for (const id of order) {
+        const v = ownValues(nodes[id]);
+        for (const [prop, val] of Object.entries(own(overrides, id) ? overrides[id] : {})) v[prop] = val;
+        vals.set(id, v);
+      }
+      const sel = `.${x.cls(cid)}--${names.variant.get(cid).get(vk)} .`;
+      for (const id of order) {
+        const n = nodes[id];
+        const d = x.declsOf(n, vals.get(id), vals.get(n.parent)['layout.mode']);
+        const b = x.baseOf(id);
+        const fallback = n.type === 'instance' ? x.compBox(n.component) : null;
+        const el = !x.same(d.el, b.el);
+        const path = d.path && !x.same(d.path, b.path);
+        if (el) rules.push(`${sel}${x.cls(id)}{${x.block(x.whole(d.el, b.el, fallback))}}\n`);
+        if (path) rules.push(`${sel}${x.cls(id)} path{${x.block(x.whole(d.path, b.path, null))}}\n`);
+        if (el || path) mine.set(id, { el: el ? d.el : null, path: path ? d.path : null });
+      }
+    }
+  }
+  return { rules, given };
+}
+
 // The web export (§11 The web export): one `<page name>.html` per page, in page order, then
 // `canvas.css`, and the report `{ loose, cut, images }`; or `{ ok: false, errors }`, validate's list (the
-// file check skipped) or the cap's one entry. Every element a node writes carries its class and
+// file check skipped) or the cap's one entry. Every element a node writes carries its classes and
 // `data-node`, and `data-in` inside an instance's copy; no `style` attribute, no script. Each rule holds
 // the declarations staticPage writes, with every `$ref` as `var(--<token>)`. canvas.css: the tokens'
-// `:root` block, the reset, every node's base rule in document order (instances aside), then the
-// instances' rules: an instance's own class (where it sits, and its component root's box), and for each
-// element of its copy whose declarations, from the instance's resolved values, differ from its base
-// rule's, `.<instance> .<node>{…}` holding all of them, what the base sets and they don't set back
-// (`display` to `block`, any other to `revert`). Instances are written expanded, as staticPage writes
-// them, by an explicit stack; each instance's rules are written once, where it is first expanded.
+// `:root` block, the reset, every node's base rule in document order (instances aside; a component's
+// root as `.<component>`, its box, then `.<component>-at`, where the definition sits), then every
+// component's variant rules (componentRules), then the instances' rules: an instance's own class (where it
+// sits), and for each element of its copy whose declarations, from the instance's resolved values, differ
+// from what its base and variant rules give, `.<instance> .<node>{…}` holding all of them, what those
+// rules set and they don't set back (on a nested instance to its component's box where that gives one,
+// else `display` to `block` and any other to `revert`). An instance's root carries its own class, its
+// component's and its variant's; instances are written expanded by an explicit stack, each instance's
+// rules once, where it is first expanded. Each page ends its `<main>` with a `<template
+// data-component>` of every component it holds, or holds an instance of, in document order: the
+// component's markup with its root's class alone. A template starts only while what is written is under
+// the cap, and what it writes counts as inside instances; one the cap stops is listed in `cut`, by its
+// component's id and the page.
 export function exportWeb(doc) {
   const errors = validate(doc, { images: null });
   if (errors.length) return { ok: false, errors };
@@ -2154,15 +2237,16 @@ export function exportWeb(doc) {
   };
   const modeOf = (parent) => (own(nodes, parent) ? ownValues(nodes[parent])['layout.mode'] : 'page'); // a page's own children: 'page'
   // A node's declarations from its values `v` under a parent of layout mode `pm`: { el, path } (`path`
-  // a vector's <path>, else null).
+  // a vector's <path>, else null). An instance's are where it sits alone; a component's are its box, the
+  // reusable part (where its definition sits is atOf's).
   const declsOf = (n, v, pm) => {
     const common = commonDecls(css, v, pm, false);
     const absolute = pm === 'page' || pm === 'none';
     const hidden = v.visible === false;
     switch (n.type) {
-      case 'frame':
-      case 'component': return { el: [...common, ...boxDecls(css, v, absolute, hidden)], path: null };
-      case 'instance': return { el: [...common, ...boxDecls(css, ownValues(nodes[n.component]), absolute, hidden)], path: null };
+      case 'frame': return { el: [...common, ...boxDecls(css, v, absolute, hidden)], path: null };
+      case 'component': return { el: boxDecls(css, v, false, false), path: null };
+      case 'instance': return { el: common, path: null };
       case 'rect': return { el: [...common, ...paintDecls(css, v), ...radiusDecls(css, v)], path: null };
       case 'ellipse': return { el: [...common, ...paintDecls(css, v), ['border-radius', '50%']], path: null };
       case 'text': return { el: [...common, ...textDecls(css, v)], path: null };
@@ -2176,24 +2260,32 @@ export function exportWeb(doc) {
   };
   // A node's base declarations: its own values, under its own parent.
   const baseOf = (id) => declsOf(nodes[id], ownValues(nodes[id]), modeOf(nodes[id].parent));
+  // A component definition's `-at`: where it sits, under its page or frame.
+  const atOf = (id) => commonDecls(css, ownValues(nodes[id]), modeOf(nodes[id].parent), false);
+  // A component's box as its `.<component>` gives it, property → value, for a nested instance's set-backs.
+  const compBox = (id) => new Map(declsOf(nodes[id], ownValues(nodes[id]), 'page').el);
   const block = (decls) => decls.map(([k, x]) => `${k}:${x}`).join(';');
   const same = (a, b) => a.length === b.length && a.every(([k, x], i) => b[i][0] === k && b[i][1] === x);
-  // `decls` whole, then each property `base` sets and `decls` doesn't, set back.
-  const whole = (decls, base) => {
+  // `decls` whole, then each property `earlier` sets and `decls` doesn't, set back: to `fallback`'s value
+  // for it where it has one, else `display` to `block` and any other to `revert`.
+  const whole = (decls, earlier, fallback) => {
     const set = new Set(decls.map(([k]) => k));
-    const back = [...new Set(base.map(([k]) => k))].filter((k) => !set.has(k)).map((k) => [k, k === 'display' ? 'block' : 'revert']);
+    const back = [...new Set(earlier.map(([k]) => k))].filter((k) => !set.has(k))
+      .map((k) => [k, fallback && fallback.has(k) ? fallback.get(k) : k === 'display' ? 'block' : 'revert']);
     return [...decls, ...back];
   };
+  const variantRules = componentRules(doc, names, { declsOf, baseOf, whole, block, same, cls, compBox });
   const baseRules = [];
   const instRules = [];
   let chars = 0; // everything written so far, every file together
-  let inside = 0; // of it, what instances' copies wrote (their elements and their rules)
+  let inside = 0; // of it, what instances' copies and the templates wrote (their elements and their rules)
   const rule = (list, selector, decls, within) => {
     const s = `${selector}{${block(decls)}}\n`;
     list.push(s);
     chars += s.length;
     if (within) inside += s.length;
   };
+  for (const s of variantRules.rules) chars += s.length;
   const pageNames = doc.pages.map((pg) => `${names.page.get(pg.id)}.html`);
   const head = (pg) => `<!doctype html>\n<!-- Exported by the devteam kit from canvas.json. -->\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta${attr('name', 'viewport')}${attr('content', VIEWPORT)}>\n`
     + `<link rel="stylesheet" href="canvas.css">\n<title>${escHtml(pg.name !== '' ? pg.name : pg.id)}</title>\n</head>\n<body>\n<main${attr('data-page', pg.id)}>\n`;
@@ -2201,6 +2293,17 @@ export function exportWeb(doc) {
   const RESET = '*{box-sizing:border-box;margin:0;padding:0}img,svg{display:block}\n';
   const root = `${tokenVars(doc, names)}\n`;
   chars += root.length + RESET.length;
+  // The components in document order, for the templates.
+  const comps = [];
+  for (const pg of doc.pages) {
+    const st = [...pg.children].reverse();
+    while (st.length) {
+      const id = st.pop();
+      const n = nodes[id];
+      if (n.type === 'component') comps.push(id);
+      else if (Array.isArray(n.children)) for (let i = n.children.length - 1; i >= 0; i--) st.push(n.children[i]);
+    }
+  }
   const expanded = new Set(); // instances whose rules are written
   const ownRuled = new Set(); // instances whose own class is written
   const cut = [];
@@ -2213,76 +2316,110 @@ export function exportWeb(doc) {
     const h = head(pg);
     chars += h.length + TAIL.length;
     const cutHere = new Set();
+    const held = new Set(); // the components this page holds, or holds an instance of
     const stack = [];
     // an open item: { id, depth, inst (the resolve map its values come from, null outside instances),
     // scope (that instance's id), pm (its parent's layout mode), within (the ids of the instances it is
-    // inside, outermost first), rules (whether this copy writes the scope's rules) }; a close: { close,
-    // inside (whether it is written inside an instance's copy, counted apart for the cap) }
+    // inside, outermost first), rules (whether this copy writes the scope's rules), tpl (written inside a
+    // template, so counted inside and holding nothing for the page), lift (a template's root) }; a close:
+    // { close, inside (whether it is counted inside instances, apart for the cap) }
     const pushChildren = (ids, o) => { for (let i = ids.length - 1; i >= 0; i--) stack.push({ ...o, id: ids[i] }); };
-    pushChildren(pg.children, { depth: 1, inst: null, scope: null, pm: 'page', within: [], rules: false });
-    while (stack.length) {
-      const item = stack.pop();
-      if (own(item, 'close')) { write(item.close, item.inside); continue; }
-      const { id, depth, inst, scope, pm, within } = item;
-      const n = nodes[id];
-      const v = inst ? inst[id] : ownValues(n);
-      const d = declsOf(n, v, pm);
-      const name = cls(id);
-      const pad = '  '.repeat(depth);
-      const inCopy = within.length > 0;
-      if (!inCopy) {
-        if (n.type !== 'instance') rule(baseRules, `.${name}`, d.el, false);
-        if (d.path) rule(baseRules, `.${name} path`, d.path, false);
-      } else if (item.rules) {
-        const b = baseOf(id);
-        if (!same(d.el, b.el)) rule(instRules, `.${cls(scope)} .${name}`, whole(d.el, b.el), true);
-        if (d.path && !same(d.path, b.path)) rule(instRules, `.${cls(scope)} .${name} path`, whole(d.path, b.path), true);
-      }
-      const marks = `${attr('class', name)}${inCopy ? attr('data-in', within.join('/')) : ''}${attr('data-node', id)}`;
-      switch (n.type) {
-        case 'frame':
-        case 'component':
-          write(`${pad}<div${marks}>\n`, inCopy);
-          stack.push({ close: `${pad}</div>\n`, inside: inCopy });
-          pushChildren(n.children, { depth: depth + 1, inst, scope, pm: v['layout.mode'], within, rules: item.rules });
-          break;
-        case 'instance': {
-          if (!ownRuled.has(id)) { ownRuled.add(id); rule(instRules, `.${name}`, baseOf(id).el, false); }
-          // the cut, at every instance, nested ones included: once what is written reaches the cap
-          if (chars >= EXPORT_MAX_CHARS) {
-            write(`${pad}<div${marks}${attr('data-cut', 'true')}></div>\n`, inCopy);
-            if (!cutHere.has(id)) { cutHere.add(id); cut.push({ id, page: pg.id }); }
+    const run = () => {
+      while (stack.length) {
+        const item = stack.pop();
+        if (own(item, 'close')) { write(item.close, item.inside); continue; }
+        const { id, depth, inst, scope, pm, within, tpl } = item;
+        const n = nodes[id];
+        const v = inst ? inst[id] : ownValues(n);
+        const d = declsOf(n, v, pm);
+        const name = cls(id);
+        const pad = '  '.repeat(depth);
+        const inCopy = within.length > 0;
+        const counted = inCopy || tpl;
+        if (!inCopy && !tpl) {
+          if (n.type === 'component') {
+            held.add(id);
+            rule(baseRules, `.${name}`, d.el, false);
+            rule(baseRules, `.${name}-at`, atOf(id), false);
+          } else if (n.type !== 'instance') rule(baseRules, `.${name}`, d.el, false);
+          if (d.path) rule(baseRules, `.${name} path`, d.path, false);
+        } else if (item.rules) {
+          const b = baseOf(id);
+          const g = item.given ? item.given.get(id) : null;
+          const fallback = n.type === 'instance' ? compBox(n.component) : null;
+          const giveEl = g && g.el ? g.el : b.el;
+          const givePath = g && g.path ? g.path : b.path;
+          if (!same(d.el, giveEl)) rule(instRules, `.${cls(scope)} .${name}`, whole(d.el, [...b.el, ...(g && g.el ? g.el : [])], fallback), true);
+          if (d.path && !same(d.path, givePath)) rule(instRules, `.${cls(scope)} .${name} path`, whole(d.path, [...b.path, ...(g && g.path ? g.path : [])], null), true);
+        }
+        let classes = name;
+        if (n.type === 'component') classes = item.lift ? name : `${name} ${name}-at`;
+        else if (n.type === 'instance') {
+          classes = `${name} ${cls(n.component)}`;
+          if (typeof n.variant === 'string') classes += ` ${cls(n.component)}--${names.variant.get(n.component).get(n.variant)}`;
+        }
+        const marks = `${attr('class', classes)}${inCopy ? attr('data-in', within.join('/')) : ''}${attr('data-node', id)}`;
+        switch (n.type) {
+          case 'frame':
+          case 'component':
+            write(`${pad}<div${marks}>\n`, counted);
+            stack.push({ close: `${pad}</div>\n`, inside: counted });
+            pushChildren(n.children, { depth: depth + 1, inst, scope, pm: v['layout.mode'], within, rules: item.rules, given: item.given, tpl });
+            break;
+          case 'instance': {
+            if (!ownRuled.has(id)) { ownRuled.add(id); rule(instRules, `.${name}`, baseOf(id).el, false); }
+            if (!tpl) held.add(n.component);
+            // the cut, at every instance, nested ones included: once what is written reaches the cap
+            if (chars >= EXPORT_MAX_CHARS) {
+              write(`${pad}<div${marks}${attr('data-cut', 'true')}></div>\n`, counted);
+              if (!cutHere.has(id)) { cutHere.add(id); cut.push({ id, page: pg.id }); }
+              break;
+            }
+            const comp = nodes[n.component];
+            write(`${pad}<div${marks}>\n`, counted);
+            stack.push({ close: `${pad}</div>\n`, inside: counted }); // an instance's own element is where it sits
+            const first = !expanded.has(id) && !tpl;
+            if (first) expanded.add(id);
+            const given = typeof n.variant === 'string' ? variantRules.given.get(n.component).get(n.variant) : null;
+            pushChildren(comp.children, { depth: depth + 1, inst: resolveOf(id), scope: id, pm: ownValues(comp)['layout.mode'], within: [...within, id], rules: first, given, tpl });
             break;
           }
-          const comp = nodes[n.component];
-          write(`${pad}<div${marks}>\n`, inCopy);
-          stack.push({ close: `${pad}</div>\n`, inside: inCopy }); // an instance's own element is where it sits
-          const first = !expanded.has(id);
-          expanded.add(id);
-          pushChildren(comp.children, { depth: depth + 1, inst: resolveOf(id), scope: id, pm: ownValues(comp)['layout.mode'], within: [...within, id], rules: first });
-          break;
+          case 'text':
+            write(`${pad}<div${marks}>${escHtml(v.text)}</div>\n`, counted);
+            break;
+          case 'vector':
+            write(`${pad}<svg${marks}><path${attr('d', v.path)}></path></svg>\n`, counted);
+            break;
+          case 'image': {
+            const file = v.src.slice('images/'.length);
+            if (!imageSeen.has(file)) { imageSeen.add(file); images.push(file); }
+            write(`${pad}<img${marks}${attr('src', v.src)}${attr('alt', v.name)}>\n`, counted);
+            break;
+          }
+          default: // rect, ellipse
+            write(`${pad}<div${marks}></div>\n`, counted);
         }
-        case 'text':
-          write(`${pad}<div${marks}>${escHtml(v.text)}</div>\n`, inCopy);
-          break;
-        case 'vector':
-          write(`${pad}<svg${marks}><path${attr('d', v.path)}></path></svg>\n`, inCopy);
-          break;
-        case 'image': {
-          const file = v.src.slice('images/'.length);
-          if (!imageSeen.has(file)) { imageSeen.add(file); images.push(file); }
-          write(`${pad}<img${marks}${attr('src', v.src)}${attr('alt', v.name)}>\n`, inCopy);
-          break;
-        }
-        default: // rect, ellipse
-          write(`${pad}<div${marks}></div>\n`, inCopy);
       }
+    };
+    pushChildren(pg.children, { depth: 1, inst: null, scope: null, pm: 'page', within: [], rules: false, given: null, tpl: false });
+    run();
+    for (const cid of comps) {
+      if (!held.has(cid)) continue;
+      // past the cap the template isn't written, and is named in the report's cut list (ruling m-20261214-072813709)
+      if (chars >= EXPORT_MAX_CHARS) {
+        if (!cutHere.has(cid)) { cutHere.add(cid); cut.push({ id: cid, page: pg.id }); }
+        continue;
+      }
+      write(`  <template${attr('data-component', cid)}>\n`, true);
+      stack.push({ close: '  </template>\n', inside: true });
+      stack.push({ id: cid, depth: 2, inst: null, scope: null, pm: 'page', within: [], rules: false, given: null, tpl: true, lift: true });
+      run();
     }
     files.push({ name: pageNames[files.length], text: `${h}${parts.join('')}${TAIL}` });
   }
   if (chars - inside > EXPORT_MAX_CHARS) {
     return { ok: false, errors: [{ rule: 'limits', code: 'limit', where: 'export', message: `the export outside instances is ${chars - inside} characters, past ${EXPORT_MAX_CHARS}` }] };
   }
-  files.push({ name: 'canvas.css', text: `${root}${RESET}${baseRules.join('')}${instRules.join('')}` });
+  files.push({ name: 'canvas.css', text: `${root}${RESET}${baseRules.join('')}${variantRules.rules.join('')}${instRules.join('')}` });
   return { ok: true, files, report: { loose: looseNodes(doc), cut, images } };
 }
