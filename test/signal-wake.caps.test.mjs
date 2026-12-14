@@ -152,6 +152,7 @@ describe('salience wakes', { concurrency: false }, () => {
     // five days on, the same; every key is still owed, though S has faded
     const b = P.wait(5 * DAY);
     assert.deepEqual(b.woke.filter((k) => !k.startsWith('metrics:')).sort(), ['a down', 'an uncorroborated down', 'the owner\'s']);
+    assert.ok([...Object.keys(ages), 'an event', 'a down', 'an unmarked down', 'an uncorroborated down', 'the owner\'s', 'answered'].every((k) => b.digest.has(k)), b.out);
     // an old one whose S rises 0.2 over its last wake wakes again; here it crossed while no wait ran
     const Q = project('sw-k5c');
     Q.finding('in the outage', { clarity: 0.6 }, 2 * DAY);
@@ -160,6 +161,11 @@ describe('salience wakes', { concurrency: false }, () => {
     assert.deepEqual(Q.wait(25 * HOUR).woke.includes('in the outage'), false, 'and not a day after');
     Q.finding('in the outage');
     assert.deepEqual(Q.wait().woke, ['in the outage']);
+    // its day runs from its first wake, not from the crossing two days back: past rewake_hours it wakes again
+    const Q2 = project('sw-k5e');
+    Q2.finding('in the outage', { clarity: 0.6 }, 2 * DAY);
+    Q2.waited(3 * DAY);
+    assert.deepEqual([Q2.wait().woke, Q2.wait(4 * HOUR + 2 * MIN).woke], [['in the outage'], ['in the outage']], 'again past rewake_hours');
     // one the cap held back keeps its turn, however old it gets
     const R = project('sw-k5d');
     R.waited(3 * DAY);
