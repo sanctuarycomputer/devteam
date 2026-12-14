@@ -1,6 +1,6 @@
 {
   "file": "test/lib/chain.mjs",
-  "ticket": "kit-1442-owner-answer-per-class",
-  "sha256": "89793d4207cc7f77263fd28385ac06c4ce0e1425aa78aacb746c4ac35e9dcd9d",
-  "source_sha256": "185d81b3b5036fc75681de45ba7645db2533a6227b74d61f9963bedadaae7f58"
+  "ticket": "operator-door-wording",
+  "sha256": "16b06dcf9d76c7111991fa131bff4ece3d5ac9426b320f9f5beb03f9f45ece8c",
+  "source_sha256": "5eaa39014bd30b5e6ad36cf3c967a2d98d29611f90d107455ce029ac63be9bb1"
 }

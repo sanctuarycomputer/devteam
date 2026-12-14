@@ -152,7 +152,7 @@ test("ask: rules and earlier answers that look like the question, as warnings th
     // the same decision the owner already made is refused, pointing at the answer to cite
     const reask = run(old, ['ask', '--question', 'Adopt the new devteam releases without asking each time?', '--class', 'governance-edit'], SUP);
     assert.notEqual(reask.status, 0, 'a decision the owner made is not asked again');
-    assert.match(reask.err, new RegExp(`the owner already decided this: ${q1} "Should we adopt new devteam releases without asking\\?" \\(answered "Yes" on \\d{4}-\\d{2}-\\d{2}\\)\\. .*cite the answer instead, and only if it allows this plan \\(--approved ${q1} on decide or act\\)\\. .*--new-because`));
+    assert.match(reask.err, new RegExp(`the owner already decided this: ${q1} "Should we adopt new devteam releases without asking\\?" \\(answered "Yes" on \\d{4}-\\d{2}-\\d{2}\\)\\. .*cite the answer instead, and only if it allows what you are asking \\(--approved ${q1} on decide or act\\)\\. .*--new-because`));
     assert.match(run(old, ['ask', '--question', 'x?', '--new-because', '  '], SUP).err, /--new-because .*can't be blank/);
     // nothing the owner answered is like it: no "Asked again because" on a first question
     const first = run(old, ['ask', '--question', 'Which colour should the alarm light be?', '--new-because', 'it changed'], SUP);

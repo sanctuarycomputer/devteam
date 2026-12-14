@@ -240,3 +240,31 @@ test('ask refuses nearly the same door, stops neutrally on a named one, lists th
     ok(plan(T4, od1), 'W2: and it is accepted');
   } finally { F.done(); }
 });
+
+test('a goal with more agreed doors than the list shows: every one is still named, the ones like the question first', () => {
+  const D = doorFixture('door-many');
+  const { goal, feature, ticket, plan, door, ask, refused, F } = D;
+  try {
+    const G = goal('Billing move');
+    feature('bill', [G]);
+    const T = ticket('bill-01-sync', 'bill', ['the lead answers reach the billing system']);
+    // the go-ahead, then eight newer answers that agree not to
+    const yes = door({ goal: G, question: "Send each lead's full answers to the billing system, where every message is kept with no scheduled deletion?" }, 40, 'Yes');
+    const nos = ['invoice', 'receipt', 'refund', 'coupon', 'payout', 'tax', 'ledger', 'audit'].map((w, i) => door({ goal: G, question: `Delete the old ${w} exports?`, recommendation: 'No, keep them' }, 30 - i, 'No, keep them'));
+    const rows = (err) => [...err.matchAll(/\n {2}- (q-\S+): /g)].map((m) => m[1]);
+    const more = (err) => /\n {2}- and (\d+) more, each one's question and answer in questions --id <id>: (.+)$/m.exec(err);
+    // approve-plan: the newest in full, the rest by id
+    const bare = plan(T);
+    refused(bare, /lists one-way doors; /, 'the bare refusal');
+    assert.deepEqual(rows(bare.err), [...nos].reverse(), `the eight newest in full\n${bare.err}`);
+    assert.deepEqual(more(bare.err)?.slice(1), ['1', yes], `and the go-ahead by id\n${bare.err}`);
+    // ask: the door like the question first, in full
+    const asked = ask(['--ticket', T], "May this ticket send each lead's full answers to the billing system as they arrive?", '--dry-run');
+    assert.equal(asked.status, 0, asked.err);
+    const listed = rows(asked.err);
+    assert.equal(listed[0], yes, `the door like the question comes first\n${asked.err}`);
+    assert.deepEqual([...listed.slice(1)].sort(), [...nos].reverse().slice(0, 7).sort(), 'then the newest');
+    assert.deepEqual(more(asked.err)?.slice(1), ['1', nos[0]], 'and the oldest by id');
+    for (const id of [yes, ...nos]) assert.equal(asked.err.split(id).length - 1, 1, `${id} is named once: ${asked.err}`);
+  } finally { F.done(); }
+});
