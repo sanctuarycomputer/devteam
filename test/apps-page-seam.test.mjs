@@ -405,7 +405,8 @@ function hubWin({ framed = true, underTop = true, hash = '#overview' } = {}) {
   const fire = (type, ev = {}) => { for (const fn of listeners[type] ?? []) fn(ev); };
   return {
     win, posts, listeners,
-    base: (base, { origin = HUB_AT, source = win.parent, data } = {}) => fire('message', { source, origin, data: data ?? { devteam: 'hub-base', base } }),
+    // data, when given (null too), in place of a hub-base carrying base
+    base: (base, o = {}) => fire('message', { source: 'source' in o ? o.source : win.parent, origin: o.origin ?? HUB_AT, data: 'data' in o ? o.data : { devteam: 'hub-base', base } }),
     go: (hash) => { win.location.hash = hash; fire('hashchange'); },
     write: (...a) => win.History.prototype.replaceState.call(win.history, ...a),
   };
@@ -447,8 +448,9 @@ hubCase('each guard, in the page\'s order, refuses and leaves the last base', as
     ['a user name', { data: { devteam: 'hub-base', base: 'http://me@hub.test:4401/' } }],
     ['a password', { data: { devteam: 'hub-base', base: 'http://:pw@hub.test:4401/' } }],
   ];
+  // each refused message is good but for its one fault: a later guard can't refuse it in a dropped one's place
   for (const [why, o] of refused) {
-    h.base(undefined, { origin: 'http://elsewhere:1', ...o });
+    h.base(`${HUB_AT}/new`, o);
     assert.equal(h.m.hubRoute.HUB_BASE, `${HUB_AT}/good`, why);
     assert.equal(h.m.hubRoute.HUB_ORIGIN, HUB_AT, why);
   }
