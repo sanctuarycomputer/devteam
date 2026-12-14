@@ -2,7 +2,8 @@
 // "Throttle"): signal judge records a judgment of a key over the act bar and prints its route by the
 // ladder; act and ask refuse past the throttle's limits, and an act on a judged target must name the
 // signal. Each test is named by its check in the spec. Lines are written with times a set distance
-// before the time the file starts, or after it for a clock that was ahead, minutes inside or outside each window, so no test asserts a
+// before the time the file starts (after it for a clock that was ahead), minutes inside or outside
+// each window, or at the time they are written (J4's later sensor lines), so no test asserts a
 // real-clock window: a run would have to take minutes to cross one. No tmux, no Chrome.
 // Run: env -u TMUX node --test --test-concurrency=2 test/signal-judge.test.mjs
 import { after, test } from 'node:test';
@@ -274,6 +275,30 @@ test('salience J2: one case per row of the routing table', () => {
   W.ask('cov-old');
   W.act({ signals: ['cov-old'] }, NOW - 25 * HOUR);
   assert.equal(W.judge('cov-old').route, 'act', 'an act past react_hours covers nothing');
+  // a key owed an answer again after an act answered it: that act, from before, covers nothing (final-2b
+  // F1), so an owner's line or a production alert that came back is routed by its class. The first
+  // line is on the day before (30 hours back, under a react_hours of 48), so the new one has a slot of
+  // its own and S rises 0.2 over what the act answered
+  const owed = (key) => JSON.parse(W.ok(['signals', '--json', '--all'])).signals.find((x) => x.key === key)?.latch.answer;
+  const reowed = (key, first, again, o) => {
+    first(NOW - 30 * HOUR);
+    const was = W.act({ signals: [key] }, NOW - 29 * HOUR);
+    again(NOW - MIN);
+    assert.deepEqual([owed(key).owed, owed(key).answered_by], [true, was], `${key} is owed again after ${was}`);
+    return throttle({ react_hours: 48 }, () => W.judge(key, o).route);
+  };
+  assert.equal(reowed('cov-reowned', (t) => W.ask('cov-reowned', {}, t), (t) => W.ask('cov-reowned', {}, t), { class: 'governance-edit', p: '1' }), 'ask', "an owner's line again");
+  const alarm = (key) => (t) => W.sensor(key, t, { stake: 3, urgency: 3 });
+  W.sensor('cov-down-fresh', NOW - MIN, { stake: 3, urgency: 3 });
+  const fresh = W.judge('cov-down-fresh', { class: 'production-remediation', p: '1' }).route;
+  assert.doesNotMatch(fresh, /^covered/);
+  assert.equal(reowed('cov-down-again', alarm('cov-down-again'), alarm('cov-down-again'), { class: 'production-remediation', p: '1' }), fresh, 'a production alert again');
+  // an act since it was owed again still covers it
+  W.ask('cov-reacted', {}, NOW - 30 * HOUR);
+  W.act({ signals: ['cov-reacted'] }, NOW - 29 * HOUR);
+  W.ask('cov-reacted', {}, NOW - 2 * MIN);
+  const since = W.act({ signals: ['cov-reacted'] }, NOW - MIN);
+  assert.equal(throttle({ react_hours: 48 }, () => W.judge('cov-reacted').route), `covered by ${since}`, 'an act after it was owed again');
 });
 
 test('salience J3: act and ask naming a signal are refused past each limit, naming it; an act on a judged target names its signal', () => {
