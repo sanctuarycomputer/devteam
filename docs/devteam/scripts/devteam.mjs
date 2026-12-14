@@ -2218,6 +2218,7 @@ const CLASS_WORDS = Object.freeze({
   'registry-edit': 'Changing a registry entry',
   'goal-impact': 'Judging how much a goal matters',
   'orient-noise': 'Ruling some signals to be noise',
+  'signal-explain': 'Saying what a signal was',
   'gate-add': 'Adding a check',
   'signal-tuning': 'Tuning signal weights and production sensors',
   'one-way-door': "A change that can't be undone",
@@ -26870,6 +26871,182 @@ function signalGroups() {
   }
   for (const g of groups.values()) g.spread = new Set(g.items.map((i) => i.who)).size >= 2 || new Set(g.items.map((i) => dateOnly(i.at))).size >= 2;
   return (SIGNALS = { log: readLog(), groups }).groups;
+}
+// Salience (salience-settings@1, the design's arithmetic): what one line is worth as a signal, computed
+// when read and never stored. s = A × C × V: A the authority of its source, decided by who wrote the
+// line and never by what it claims; C how clear it is and V what rides on it, (stake + urgency) / 6,
+// the line's own where it carries them, else the table's below. o is a folded observation or turn;
+// { key, cls, source, s }, or null for a line that is no signal: telemetry, a goal's reading, the loop's
+// own bookkeeping (the owner's line of such a kind still counts), and any turn but the owner's. w is salienceSettings(), demoted telemetry_kinds.
+//   owner     the owner wrote the line: a turn in a thread (its key thread:<t-id>), or an observation
+//   relayed   the supervisor wrote it for the owner's words: a relayed-ask, or an owner-* source whose ref holds
+//   sensor    a sensor's own line (fromSensor), by severity; whole only when its trust is production
+//   check     a finding of the kit's own (metrics, spend), by severity
+//   agent     everything else, whatever source, trust or confirmation it claims
+function salienceOf(o, w = salienceSettings(), demoted = loadSettings().telemetry_kinds) {
+  const turn = o?.type === 'turn';
+  if (turn ? o.created_by !== 'owner' : o?.type !== 'observation' || isTelemetry(o, demoted) || (o.created_by === 'owner' ? o.kind === 'reading' : BOOKKEEPING_KINDS.includes(o.kind))) return null;
+  const by = writerClass(o.created_by);
+  const from = turn ? null : provenanceOf(o).from;
+  const cls = by === 'owner' ? 'owner' : from === 'sensor' ? 'sensor' : ['metrics', 'spend'].includes(from) ? 'check'
+    : by === 'supervisor' && (o.kind === 'relayed-ask' || ['owner-thread', 'owner-chat', 'owner-answer'].includes(from)) ? 'relayed' : 'agent';
+  const sev = [0, 1, 2, 3, 4].includes(o.severity) ? o.severity : 0;
+  // a down or slow the sensor couldn't confirm counts as severity 3 at most
+  const seen = w.authority.sensor[cls === 'sensor' && o.confirmed === false ? Math.min(sev, 3) : sev];
+  const a = cls === 'sensor' ? seen * (o.trust === 'production' ? 1 : w.authority.unmarked_factor) : cls === 'check' ? seen : w.authority[cls];
+  const [c, stake, urgency] = { owner: [o.kind === 'ask' ? 1 : 0.8, 2, 2], relayed: [1, 2, 2], sensor: [0.8, 2, 1], check: [0.8, 2, 1], agent: [0.6, 2, 1] }[cls];
+  // a hand-written line may hold anything: a value off its range reads as the table's
+  const own = (v, lo, hi, d) => (Number.isFinite(v) && v >= lo && v <= hi ? v : d);
+  const s = a * own(o.clarity, 0, 1, c) * ((own(o.stake, 1, 3, stake) + own(o.urgency, 1, 3, urgency)) / 6);
+  // a key is a string, whatever a hand-written line put there
+  const key = turn ? `thread:${o.thread}` : signalKeyOf(o);
+  // one source: the class, its writer, and the sensor or detector behind the line
+  return { key: typeof key === 'string' ? key : JSON.stringify(key), cls, source: `${cls}|${o.created_by}|${cls === 'sensor' ? o.source ?? '' : cls === 'check' ? o.detector ?? '' : ''}`, s };
+}
+// Every signal key's salience at a time, and what it is owed (the design's Accumulation and Latches).
+// S = 1 − Π(1 − s × 2^(−age / half-life)) over the key's items, one per source per UTC day (its
+// highest; the first of equals), capped just under the act bar while every item is an agent's or
+// relayed: nothing the supervisor or its agents write crosses alone, however much of it there is.
+// Two latches. A key that reached orient is owed an explanation, one that reached act an answer, and
+// each stays owed, S falling or not, until a record answers it; then it opens again only once S is
+// 0.2 over what the items that answer covered give by then (its level at the answer, fading as they
+// do, so a key answered at a high S is never silenced for good). What answers:
+//   both      an act, question or problem whose signals name the key or one of its items; an incident's
+//             fingerprints and refs, from the line that wrote them; a signal-judgment routed covered or
+//             wait; signal explain --no-action; on a thread's key, a reply there that leaves none of
+//             the owner's turns owed by the kit's own route (answersTurn, as owedIn reads it: a session
+//             notice and the supervisor's news are no reply), or the owner's resolve of it (a resolve
+//             anyone else wrote answers nothing)
+//   the explanation alone   any other decision naming it, knowledge whose evidence names an item, a
+//             ticket whose from does
+// A corrected act or decision, and a decision whose authority doesn't hold, answers nothing. A record
+// answers only what was owed by then. An item worth under a millionth by a time (20 half-lives on, at
+// most) is dropped from then on, so the walk meets only the items still alive and stays linear in the
+// log: S is low by less than that per dropped item, and a dropped item no longer lifts the cap. ops
+// counts the steps taken, for the test that bounds them.
+// { keys: [{ key, s, capped, items, explain, answer }], ops }, highest S first; items the ones behind S.
+function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
+  const demoted = loadSettings().telemetry_kinds;
+  const keys = new Map(), keyOf = new Map();
+  let ops = 0;
+  const ms = (at) => Date.parse(at);
+  // a hand-written line may hold any type where a word belongs, and what reads it then throws: such a
+  // record counts for nothing, so one line never hides every other key
+  const read = (fn) => { try { return fn(); } catch { return null; } };
+  for (const o of [...logObjects('observation'), ...logObjects('turn')]) {
+    ops++;
+    if (!(ms(o.created_at) <= now)) continue;
+    const x = read(() => salienceOf(o, w, demoted));
+    if (!x) continue;
+    keyOf.set(o.id, x.key);
+    const k = keys.get(x.key) ?? keys.set(x.key, { items: [], answers: [] }).get(x.key);
+    k.items.push({ id: o.id, at: o.created_at, ...x });
+  }
+  // a record at `at` names keys and item ids: whole, it answers both latches, else the explanation's
+  const names = (id, at, vs, whole) => {
+    if (!Array.isArray(vs) || !(ms(at) <= now)) return;
+    for (const k of new Set(vs.map((v) => keyOf.get(v) ?? v))) { ops++; keys.get(k)?.answers.push({ id, at, whole }); }
+  };
+  // what a field held on each line that wrote it: the fold keeps only its last value, and the later ones in updates
+  const firsts = new Map();
+  for (const l of readLog().lines) if (l.op === 'new' && (l.type === 'problem' || l.type === 'ticket')) { ops++; const o = logGet(l.id); if (o && o.created_at === l.at && o.created_by === l.by && !firsts.has(l.id)) firsts.set(l.id, l); }
+  const written = (o) => [{ at: o.created_at, ...(firsts.get(o.id) ?? {}) }, ...o.updates];
+  for (const type of ['act', 'question', 'problem']) for (const o of logObjects(type)) if (!(type === 'act' && correctionOf(o))) names(o.id, o.created_at, o.signals, true);
+  for (const p of logObjects('problem')) for (const l of written(p)) if (Array.isArray(l.fingerprints) && l.fingerprints.length) names(p.id, l.at, [...l.fingerprints, ...(Array.isArray(l.refs) ? l.refs : [])], true);
+  for (const d of logObjects('decision')) if (d.signals && read(() => liveDecision(d))) names(d.id, d.created_at, d.signals, d.class === 'signal-judgment' ? typeof d.judgment?.route === 'string' && /^(wait|covered)\b/.test(d.judgment.route) : d.class === 'signal-explain' && d.scope === 'no-action');
+  for (const k of logObjects('knowledge')) names(k.id, k.created_at, k.evidence, false);
+  for (const t of logObjects('ticket')) for (const l of written(t)) names(t.id, l.at, l.from, false);
+  // a reply answers its thread's key once no owner turn there is owed, each turn by its own route; the
+  // owner's resolve answers it too, and leaves the turns up to it owed nothing, a tie included (owedIn)
+  const threads = new Map();
+  for (const u of logObjects('turn')) { ops++; if (typeof u.thread === 'string' && keys.has(`thread:${u.thread}`) && ms(u.created_at) <= now) (threads.get(u.thread) ?? threads.set(u.thread, []).get(u.thread)).push(u); }
+  for (const [t, ts] of threads) {
+    const resolves = (logGet(t)?.updates ?? []).filter((l) => l.status === 'resolved' && l.by === 'owner' && ms(l.at) <= now).map((l) => ({ resolve: true, created_at: l.at }));
+    let owed = [];
+    // at one time the owner's turn comes first, so a reply or resolve of that moment answers it (owedIn)
+    for (const u of [...ts, ...resolves].sort((a, b) => byTime(a, b) || (b.created_by === 'owner') - (a.created_by === 'owner'))) {
+      ops++;
+      if (u.resolve) { owed = []; names(t, u.created_at, [`thread:${t}`], true); continue; }
+      if (u.created_by === 'owner') { owed.push(u); continue; }
+      if (!owed.length || isSessionNotice(u) || (u.news === true && u.created_by === 'supervisor')) continue;
+      ops += owed.length;
+      owed = owed.filter((o) => !answersTurn(o, u.created_by));
+      if (!owed.length) names(u.id, u.created_at, [`thread:${t}`], true);
+    }
+  }
+  const EPS = 1e-9, RISE = 0.2, FADED = 1e-6;
+  const res = [];
+  for (const [key, k] of keys) {
+    // the key's items and answers in time order, an answer after an item of the same time
+    const events = [...k.items.map((i) => ({ ...i, item: true })), ...k.answers].map((e, n) => ({ ...e, t: ms(e.at), n })).sort((a, b) => a.t - b.t || !!b.item - !!a.item || a.n - b.n);
+    const slots = new Map();
+    // S of these items (a Map) at t, capped while no one but agents is behind them; t never goes back,
+    // so an item faded under FADED is dropped for good
+    const sAt = (items, t) => {
+      let miss = 1, alone = true;
+      for (const [n, i] of items) {
+        ops++;
+        const x = i.s * 2 ** (-(t - i.t) / (w.half_life_days * DAY));
+        if (x < FADED) { items.delete(n); continue; }
+        miss *= 1 - x; alone &&= ['agent', 'relayed'].includes(i.cls);
+      }
+      const s = 1 - miss, cap = w.act - 0.01;
+      return { s: alone ? Math.min(s, cap) : s, capped: alone && s > cap };
+    };
+    const latch = { explain: { bar: w.orient, owed: false }, answer: { bar: w.act, owed: false } };
+    for (const e of events) {
+      ops++;
+      if (e.item) {
+        const slot = `${e.source}|${e.at.slice(0, 10)}`;
+        if (e.s <= (slots.get(slot)?.s ?? 0)) continue; // a repeat that day adds nothing
+        slots.set(slot, e);
+        const { s } = sAt(slots, e.t);
+        for (const l of Object.values(latch)) if (!l.owed && s >= l.bar - EPS && (!l.by || s >= sAt(l.covered, e.t).s + RISE - EPS)) Object.assign(l, { owed: true, since: e.at });
+      } else for (const [n, l] of Object.entries(latch)) if (l.owed && (n === 'explain' || e.whole)) Object.assign(l, { owed: false, by: e.id, at: e.at, level: sAt(slots, e.t).s, covered: new Map(slots) });
+    }
+    const { s, capped } = sAt(slots, now);
+    for (const l of Object.values(latch)) delete l.covered;
+    const worth = (i) => i.s * 2 ** (-(now - i.t) / (w.half_life_days * DAY));
+    res.push({ key, s, capped, items: [...slots.values()].sort((a, b) => worth(b) - worth(a)).map((i) => ({ id: i.id, at: i.at, cls: i.cls, s: worth(i) })), ...latch });
+  }
+  return { keys: res.sort((a, b) => b.s - a.s || a.key.localeCompare(b.key)), ops };
+}
+// signals: the keys over the explain bar, and any still owed below it (--all: every key), now or --at a
+// time (the lines written by then, less any answer corrected since). signal explain: the record
+// that a key was looked at, a decision of class signal-explain whose scope says which of the three it is.
+function cmdSignals() {
+  const explainOwedMs = DAY; // how long an explanation may be owed; an answer's time is the setting answer_minutes
+  const w = salienceSettings();
+  // what a key owes, each with its own time, the answer first; its deadline is the earliest
+  const dues = (k) => [['answer', k.answer, w.answer_minutes * 60000], ['explanation', k.explain, explainOwedMs]].filter(([, l]) => l.owed).map(([what, l, within]) => ({ what, by: new Date(Date.parse(l.since) + within).toISOString() }));
+  if (command === 'signals') {
+    const at = flags.at === undefined ? Date.now() : Date.parse(flagStr('at') ?? '');
+    if (!Number.isFinite(at)) die('--at is a time: signals [--json] [--all] [--at <iso>]');
+    const { keys, ops } = signalState({ now: at, w });
+    const n = (x) => +x.toFixed(4);
+    const latch = (l) => ({ owed: l.owed, since: l.since ?? null, ...(l.by ? { answered_by: l.by, answered_at: l.at, level: n(l.level) } : {}) });
+    const listed = keys.filter((k) => flags.all || k.s >= w.orient - 1e-9 || dues(k).length);
+    const shown = listed.map((k) => ({ key: k.key, s: n(k.s), capped: k.capped, inputs: k.items.map((i) => ({ ...i, s: n(i.s) })), owes: dues(k)[0]?.what ?? null, latch: { explain: latch(k.explain), answer: latch(k.answer) }, deadline: dues(k).map((d) => d.by).sort()[0] ?? null }));
+    if (flags.json) return json({ at: new Date(at).toISOString(), orient: w.orient, act: w.act, signals: shown, ops });
+    if (!shown.length) return out('no signals over the bar, and none owed');
+    for (const [nth, k] of shown.entries()) out(`${k.s.toFixed(2)}${k.capped ? ' (capped: only agents\' notes)' : ''}  ${quoteData(k.key)}  ${k.owes ? `owed ${dues(listed[nth]).map((d) => `an ${d.what} by ${d.by}`).join(', ')}` : 'nothing owed'}  (${k.inputs.slice(0, 3).map((i) => `${i.id} ${i.cls} ${i.s.toFixed(2)}`).join(', ')}${k.inputs.length > 3 ? `, ${k.inputs.length - 3} more` : ''})`);
+    return;
+  }
+  const usage = 'usage: signal explain <key|o-id> --reason "<what it is>" | --no-action "<why not>" | --deferred ["<why>"]';
+  if (positional[0] !== 'explain' || positional.length !== 2) die(usage);
+  supervisorOnly('signal explain');
+  const given = ['reason', 'no-action', 'deferred'].filter((f) => flags[f] !== undefined);
+  if (given.length !== 1) die(`signal explain takes one of --reason, --no-action and --deferred\n${usage}`);
+  const [how] = given;
+  const why = flagStr(how)?.trim() || null;
+  if (!why && how !== 'deferred') die(`--${how} says why, in words\n${usage}`);
+  const find = (id) => { const o = logGet(id); return o?.type === 'observation' ? salienceOf(o, w)?.key : id; };
+  const key = find(positional[1]);
+  const was = signalState({ w }).keys.find((k) => k.key === key) ?? die(`signal explain ${positional[1].slice(0, 100)}: no signal goes by that key (signals --json lists them; an observation's id names its own)`);
+  const what = { reason: 'explained', 'no-action': 'no action on', deferred: 'deferred' }[how];
+  const d = appendLog({ type: 'decision', class: 'signal-explain', scope: how, what: `${what} ${key}${why ? `: ${why}` : ''}`, rationale: why ?? undefined, reversible: true, authority: 'constitution', signals: [key] }, 'supervisor');
+  const left = how !== 'no-action' && was.answer.owed;
+  out(`${d.id}: ${what} ${quoteData(key)}${left ? '; it still owes an answer: an act, ask or problem add with --signal, or signal explain --no-action' : ''}`);
 }
 // Recurring signals: three or more of one group that spreads.
 function orientClusters() {
@@ -67429,6 +67606,8 @@ const HELP_OBSERVE = `Observe and orient
   observe --subject s --kind k --detail d [--source owner-chat|owner-answer|owner-thread|retro|…] [--severity 0-4] [--valence -2..2] [--key k] [--refs ids] [--fix f] [--value n --unit u] [--domain production|business|users|security|engineering|process|telemetry] [--clarity 0-1] [--stake 1-3] [--urgency 1-3]   the last four: what area it is about (else the kit's table says, when read) and how clear, how much rides on it and how soon, as you judge them
   observe-link --url u | --path p --title t [--for scope…] [--notes n] [--owner]   a resource the work uses; orient proposes it for the registry
   wait [--minutes n]   supervisor, between ticks: blocks until a new message to you, a new owner line, a new high finding, or the tick is due (tick_minutes, default 15); an open high finding returns at once until acted on or acked; every report ends with log-unsynced and observe-metrics-overdue while open and not acked
+  signals [--json] [--all] [--at <iso>]   each signal's salience (0 to 1), what is behind it, and what it is owed and by when: the keys over the bar or still owed; --all: every key; --at: from the lines written by then
+  signal explain <key|o-id> --reason "…" | --no-action "…" | --deferred ["…"]   supervisor: record a look at a signal. --reason answers its explanation, --no-action its answer too (why nothing is done); --deferred leaves the answer owed
   observe-metrics | observe-spend | orient [--json] | metrics [--since date] [--json]   (observe-metrics records spend lines too, and each ended week's learning record)
   ack <finding-kind> <subject> --reason r [--owner] [--next "<move>" --by <time>]   set a finding aside for finding_ack_hours (a merge commit: for good; a stuck move's: only with --next and --by, until then, at most 7 days)
   ask --acks "<finding-kind> <subject>" [--for-days 1-90] --question q --recommendation Yes|No   ask the owner to set a live finding aside: the kit writes Yes and No; only the owner's own Yes (their pick, or their own terminal; never chat or a thread) sets it aside, for those days (default 30), ending early if its severity rises, its detail changes beyond its clock, or it is asked about again
@@ -67515,7 +67694,7 @@ const COMMANDS_DECIDE = {
   ask: cmdAsk, detail: cmdDetail, news: cmdNews, answer: cmdAnswer, unread: cmdUnread, thread: cmdThread, session: cmdSession, pane: cmdPane, 'owner-setting': cmdOwnerSetting, review: cmdReview, secret: cmdSecret, withdraw: cmdWithdraw, rate: cmdRate, next: cmdNext, questions: cmdQuestions, decide: cmdDecide, decisions: cmdDecisions, act: cmdAct, correct: cmdCorrect, repair: cmdRepair, trust: cmdTrust,
 };
 const COMMANDS_OBSERVE = {
-  observe: cmdObserve, 'observe-link': cmdObserveLink, 'observe-metrics': cmdObserveMetrics, 'observe-spend': cmdObserveSpend, orient: cmdOrient, metrics: cmdMetrics, ack: cmdAck, timeline: cmdTimeline, governance: cmdGovernance, self: cmdSelf, exterior: cmdExterior, knowledge: cmdKnowledge, search: cmdSearch, problem: cmdProblem,
+  observe: cmdObserve, 'observe-link': cmdObserveLink, 'observe-metrics': cmdObserveMetrics, 'observe-spend': cmdObserveSpend, orient: cmdOrient, metrics: cmdMetrics, ack: cmdAck, timeline: cmdTimeline, governance: cmdGovernance, self: cmdSelf, exterior: cmdExterior, knowledge: cmdKnowledge, search: cmdSearch, problem: cmdProblem, signals: cmdSignals, signal: cmdSignals,
 };
 const COMMANDS_GOALS = {
   goal: cmdGoal, retro: cmdRetro, chore: cmdChore, duties: cmdDuties,
