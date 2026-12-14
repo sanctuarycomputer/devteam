@@ -1,13 +1,13 @@
 // What a kit command ran, for the tests that follow the launcher (kit-1748). The launcher runs the kit in its own
 // process, so "which node process ran which script" no longer says which kit ran: one process runs two kit entries.
 //
-// entryTrace({ file, depth, marker }): the text of a CommonJS file for NODE_OPTIONS=--require. In each node process it
+// entryTrace({ file, depth }): the text of a CommonJS file for NODE_OPTIONS=--require. In each node process it
 //   appends to the file named by the environment variable `file` one line a script, in the order they start:
 //   "<pid>\t<script>\t<DEVTEAM_LAUNCHED, or ->". The script a process starts (argv[1]) is noted first, as today's
 //   recorder noted it, whether or not it exists or parses; then each kit entry (docs/devteam/scripts/devteam.mjs or
 //   cli.mjs) the process loads or fails to parse, by its own path, so the launcher and the cli.mjs it runs in the same
-//   process are two lines with one pid. A path is noted once a process. Past 8 node processes deep (counted in `depth`) it exits 97,
-//   so no launcher or guard bug bounces without bound.
+//   process are two lines with one pid. A path is noted once a process. Past 8 node processes deep (counted in
+//   `depth`) it exits 97, so no launcher or guard bug bounces without bound.
 // readTrace(file): its lines as { pid, script, launched }, [] with no file.
 // runningEntry(pid): the kit entry a live process runs. A process started as the launcher runs the one it holds open
 //   for good (read twice, 100 ms apart, so a file it is only reading is never taken for it); any other, its argv[1].
