@@ -27,6 +27,8 @@ function detectorFixture(F, entries) {
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
   const base = fs.readFileSync(sf, 'utf8');
   const settings = (es) => {
+    // ghSays points origin at a GitHub address: a push then would leave the box
+    if (fs.existsSync(path.join(F.base, 'bin'))) throw new Error('settings() after ghSays would push to the GitHub origin it set: write the settings file instead');
     const all = Object.fromEntries(Object.entries(es).map(([name, e]) => [name, { kind: 'probe', probe: 'project/sensors/detector-probe.mjs', every_minutes: 60, params: { mode: path.join(F.base, `${name}-mode`) }, ...e }]));
     fs.writeFileSync(sf, base.replace('"gates": {}', `"sensors": ${JSON.stringify(all)}, "gates": {}`));
     F.g(['add', '-A'], F.old);
