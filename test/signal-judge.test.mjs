@@ -2,7 +2,7 @@
 // "Throttle"): signal judge records a judgment of a key over the act bar and prints its route by the
 // ladder; act and ask refuse past the throttle's limits, and an act on a judged target must name the
 // signal. Each test is named by its check in the spec. Lines are written with times a set distance
-// before the time the file starts, minutes inside or outside each window, so no test asserts a
+// before the time the file starts, or after it for a clock that was ahead, minutes inside or outside each window, so no test asserts a
 // real-clock window: a run would have to take minutes to cross one. No tmux, no Chrome.
 // Run: env -u TMUX node --test --test-concurrency=2 test/signal-judge.test.mjs
 import { after, test } from 'node:test';
@@ -246,7 +246,7 @@ test('salience J2: one case per row of the routing table', () => {
   const none = W.judge('none', { class: 'none', reason: 'nothing to do yet' });
   assert.deepEqual([none.route, none.d.rationale], ['wait: no class fits: nothing to do yet', 'nothing to do yet']);
   // covered: an open question, a ticket not merged, or an act in react_hours names the key or an item
-  const qk = W.ask('cov-q');
+  W.ask('cov-q');
   W.ok(ASK('--signal', 'cov-q'));
   assert.match(W.judge('cov-q').route, /^covered by q-/);
   const tk = W.ask('cov-t');
@@ -274,7 +274,6 @@ test('salience J2: one case per row of the routing table', () => {
   W.ask('cov-old');
   W.act({ signals: ['cov-old'] }, NOW - 25 * HOUR);
   assert.equal(W.judge('cov-old').route, 'act', 'an act past react_hours covers nothing');
-  assert.ok(qk);
 });
 
 test('salience J3: act and ask naming a signal are refused past each limit, naming it; an act on a judged target names its signal', () => {
@@ -283,11 +282,36 @@ test('salience J3: act and ask naming a signal are refused past each limit, nami
   W.ask('w');
   for (let i = 0; i < 3; i++) W.act({ signals: ['w'], refs: [`x-${i}`] }, NOW - 5 * MIN);
   throttle({}, () => refused(W.run(act('design-detail', 'kit-1', '--signal', 'w')), /act refused by the throttle[\s\S]*acts_per_window: 3 acts naming a signal in the last 15 minutes, and the limit is 3/, 'the window'));
-  throttle({}, () => W.ok(act('design-detail', 'kit-1')), 'an act naming no signal is not counted');
+  throttle({}, () => W.ok(act('design-detail', 'kit-1'))); // an act naming no signal isn't held
   W = world('j3-window-past');
   W.ask('w');
   for (let i = 0; i < 3; i++) W.act({ signals: ['w'], refs: [`x-${i}`] }, NOW - 20 * MIN);
   throttle({}, () => W.ok(act('design-detail', 'kit-1', '--signal', 'w')));
+  // the window is the setting's: at 30 minutes they do
+  throttle({ window_minutes: 30 }, () => refused(W.run(act('design-detail', 'kit-2', '--signal', 'w')), /acts_per_window: 4 acts naming a signal in the last 30 minutes/, 'a window of 30 minutes'));
+  // nor does an act naming no signal count, toward the window or the class's day
+  W = world('j3-unsignalled');
+  W.ask('w');
+  for (let i = 0; i < 3; i++) W.act({ refs: [`x-${i}`] }, NOW - 5 * MIN);
+  throttle({ acts_per_class_day: 3 }, () => W.ok(act('design-detail', 'kit-1', '--signal', 'w')));
+  // each limit lets go once its time has passed: the act, the question and the hold 25 hours back
+  W = world('j3-past');
+  W.ask('p', {}, NOW - 26 * HOUR);
+  W.act({ signals: ['p'], refs: ['kit-9'] }, NOW - 25 * HOUR);
+  throttle({ acts_per_class_day: 1 }, () => W.ok(act('design-detail', 'kit-1', '--signal', 'p')));
+  throttle({}, () => W.ok(act('design-detail', 'kit-9', '--signal', 'p')));
+  W = world('j3-react-setting');
+  W.ask('p', {}, NOW - 4 * HOUR);
+  W.act({ signals: ['p'], refs: ['kit-9'] }, NOW - 3 * HOUR);
+  throttle({ react_hours: 2 }, () => W.ok(act('design-detail', 'kit-9', '--signal', 'p'))); // the setting's hours, not always 24
+  W = world('j3-questions-past');
+  W.ask('p');
+  const { id: _id, at: _at, by: _by, ...asked } = (world('j3-questions-line').ask('other'), world('j3-questions-line').ok(ASK('--signal', 'other')), world('j3-questions-line').lines().find((l) => l.type === 'question'));
+  W.put('supervisor', 'question', { ...asked, signals: ['p'] }, NOW - 25 * HOUR);
+  throttle({ questions_per_day: 1 }, () => {
+    W.ok(ASK('--new-because', 'asked again')); // nor does a question naming no signal count
+    W.ok(ASK('--signal', 'p', '--new-because', 'asked again'));
+  });
   // acts_per_class_day: two of the class in the last 24 hours hold a third of it, not another class
   W = world('j3-class');
   W.ask('c');
@@ -436,11 +460,12 @@ test('salience J3: act and ask naming a signal are refused past each limit, nami
     const r = E.run(['act', '--decision', d, '--signal', 'h', ...(/^approve-(spec|plan)$/.test(cls) ? ['--no-selfcheck', 'a test ticket no worker checked'] : []), '--', 'did it']);
     return r.status === 0 ? 'done' : [...r.err.matchAll(/^ {2}- ([a-z_]+): /gm)].map((m) => m[1]).join(' and ') || r.err.replace(/^devteam: /, '').slice(0, 27);
   };
-  const every = [...new Set([...Object.keys(block.classes), ...block.constitutional, ...block.owner_only, ...KIT_ACTS])];
-  // (act takes no production-remediation at all: remediate writes it, counted and never refused)
+  const every = [...new Set([...Object.keys(block.classes), ...block.constitutional, ...block.owner_only, ...KIT_ACTS, ...OWNER_KEPT])];
+  // (act takes neither of these at all: remediate writes the first, counted and never refused; drain is retired)
+  const OWN = { 'production-remediation': 'a remediation is run by rem', drain: 'act --class drain: class dr' };
   // the fixture's table gives the supervisor each of them for this walk, so only the class's name tells them apart
   const all = (c) => Object.assign(c, { classes: {}, constitutional: every, owner_only: [], owner_rules: [] });
-  withConstitution(all, () => throttle({ acts_per_window: 10 }, () => assert.deepEqual(Object.fromEntries(every.map((c) => [c, said(c)])), Object.fromEntries(every.map((c) => [c, GATED.includes(c) ? 'done' : c === 'production-remediation' ? 'a remediation is run by rem' : 'judged and react_hours'])), 'class by class')));
+  withConstitution(all, () => throttle({ acts_per_window: 10 }, () => assert.deepEqual(Object.fromEntries(every.map((c) => [c, said(c)])), Object.fromEntries(every.map((c) => [c, GATED.includes(c) ? 'done' : OWN[c] ?? 'judged and react_hours'])), 'class by class')));
   // nor does an act of the six hold a target for another class, or stand in for the act that does: one naming
   // "late" an hour back neither hides the hold "early" placed (late has risen since, which would lift its own)
   // nor takes away the lift early's own rise gives
