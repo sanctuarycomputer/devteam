@@ -31584,6 +31584,37 @@ function collectMetrics(since, reviewsSince = 0) {
       add('low', 'kind-unused', `kind:${kind}`, `${os.length} observations of the hand-written kind ${quoteData(kind.slice(0, 80))} in the last 30 days, none cited by a record (refs, evidence, from or signals): it may be housekeeping`, 'if it is, add it to telemetry_kinds in the settings chore, which keeps its lines out of attention; nothing is demoted until then');
     }
   }
+  // The sensors' trust (salience-settings@1). production-candidate: evidence productionEvidence finds and
+  // no mark, each saw-release kept only when at least half the sensor's deploy lines in 30 days came
+  // within 2 h after a release act (a probe that prints a deploy every poll sees every release); an
+  // explain of its key (the observe-metrics line's) covers it. production-mark-stale: a mark whose
+  // pinned check isn't the sensor's now (a mark that isn't an entry pins no check). prober-degraded:
+  // degraded rounds over 30 min or more, from the first (pollHttp's degraded_since) to the last round, as
+  // pollHttp's own bound reads it, from a sensor polled within the gap pollHttp allows, so a stopped
+  // wait's last state says nothing.
+  {
+    const from = now - 30 * DAY;
+    // a hand-written decision may hold anything where a word belongs, and liveDecision then throws: it is not live
+    const live = (d) => { try { return liveDecision(d); } catch { return false; } };
+    const releases = logObjects('act').filter((a) => a.class === 'release-production').map((a) => Date.parse(a.created_at)).filter((t) => t >= from && t <= now);
+    const explainedKeys = new Set(logObjects('decision').filter((d) => d.class === 'signal-explain' && ['reason', 'no-action'].includes(d.scope) && Array.isArray(d.signals) && live(d)).flatMap((d) => d.signals));
+    const list = sensorList();
+    const gap = sensorPollBudgetMs(list);
+    const starved = [];
+    for (const m of list) {
+      const { trust, check, mark } = sensorTrust(m);
+      if (trust === 'unmarked' && !explainedKeys.has(`metrics:production-candidate:sensor:${m.name}`)) {
+        const deploys = logObjects('observation').filter((o) => fromSensor(o) && o.kind === 'deploy' && o.source === m.name && o.subject === sensorSubject(m.name)).map((o) => Date.parse(o.created_at)).filter((t) => t >= from && t <= now);
+        const followed = deploys.filter((t) => releases.some((r) => t >= r && t <= r + 2 * 3600000)).length;
+        const ev = productionEvidence(m).filter((e) => !e.startsWith('saw release ') || 2 * followed >= deploys.length);
+        if (ev.length) add('medium', 'production-candidate', `sensor:${m.name}`, `${m.name} shows evidence it watches production (${ev.join('; ')}), and production_sensors doesn't mark it`, `mark it from that evidence with a signal-tuning decision (signal tune production_sensors --to '<value>' --because "<the evidence>"), or say why not, once observe-metrics has written this finding (signal explain metrics:production-candidate:sensor:${m.name} --no-action "<why>")`);
+      }
+      if (trust === 'stale') add('high', 'production-mark-stale', `sensor:${m.name}`, `production_sensors marks ${m.name}, but its check has changed since: the mark pins ${typeof mark?.check === 'string' ? `${mark.check.slice(0, 19)}…` : 'no check'}, the check is now ${check.slice(0, 19)}…; until it is marked again it counts as unmarked`, 'see what changed in its settings entry or its probe, then mark it again with a signal-tuning decision naming the new check, or remove the mark');
+      const st = sensorState(m.name);
+      if (st.degraded === true && Date.parse(st.last_at) - Date.parse(st.degraded_since) >= 30 * 60000 && now - Date.parse(st.last_at) <= 3 * m.every_minutes * 60000 + gap) starved.push({ name: m.name, since: st.degraded_since });
+    }
+    if (starved.length) add('high', 'prober-degraded', 'sensors', `the prober's own timer ran late on every round for 30 min or more, so ${starved.map((x) => x.name).sort().join(', ')} couldn't see (degraded since ${starved.map((x) => x.since).sort()[0]})`, 'the box is starved, not the sites: find what loads it (machine health), and read those sensors\' silence as unseen until it eases');
+  }
   // Recurring checks (kit-168): main's jobs file that doesn't read; a check failing fail_after runs in a
   // row with no fix ticket (recurring ticket writes one); a check not run in 3 intervals while wait runs
   // and no runner holds the lock. Only the supervisor's detector recurring lines count (P5).
