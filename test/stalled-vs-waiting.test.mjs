@@ -166,7 +166,7 @@ function world(ts, ago = 3 * 24 * H) {
 const moves = (env = SUP) => new Map(json(ok(old, ['moves', '--json'], env)).moves.map((m) => [m.subject, m]));
 const findings = (env = SUP) => json(ok(old, ['metrics', '--json'], env)).findings;
 
-test('a line behind a held root is waiting, days on: no stalled flag, no finding, nothing in the Stuck work question', () => {
+test('a line behind a held root is waiting, days on: no stalled flag, no finding, nothing on the Stuck work list', () => {
   world([{ id: 'ch-01-root', held: 'waits on the vendor' }, { id: 'ch-02-mid', deps: ['ch-01-root'] }, { id: 'ch-03-end', deps: ['ch-02-mid'] }]);
   const m = moves();
   assert.deepEqual([m.get('ticket:ch-01-root').move, m.get('ticket:ch-01-root').flag], ['held', 'waiting']);
@@ -178,6 +178,7 @@ test('a line behind a held root is waiting, days on: no stalled flag, no finding
   const fs_ = findings();
   assert.deepEqual(fs_.filter((x) => /^move-|no-next-move/.test(x.kind)), []);
   assert.ok(!json(ok(old, ['questions', '--json'], SUP)).some((q) => q.class === 'stuck-work' && q.status === 'open'), 'no Stuck work question');
+  assert.equal(json(ok(old, ['dashboard-data'], SUP)).stuck_work, undefined, 'nothing on the Stuck work list');
 });
 
 test('a line behind a parked worker is stalled: one finding, on the root, naming the goal; the line ahead of it says why', () => {
