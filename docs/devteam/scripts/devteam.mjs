@@ -4206,10 +4206,10 @@ const namesDoor = (text, qid) => {
 const doorFits = (v, { ticket, goal }) => (v.ticket ? v.ticket === ticket : !!v.goal && (ticket ? features().get(tickets().get(ticket)?.feature)?.goals ?? [] : [goal]).includes(v.goal));
 const doorApproves = (v, all) => v.status === 'answered' && (doorAgreed(v) || (!!doorPick(v) && !doorPickUndone(v, all)));
 // The answered doors a text names by id, for one ticket or goal. cites, newest first: those approve-plan
-// would accept; with none, the doors that name one given no such answer by id (or ask nearly the same)
-// and that the owner answered after it: one step, never through a third door, and never a door asked --follows, which
-// is a different decision. An answer whose door was asked again since (nearly the same question, or named
-// with --new-because) and is open or answered another way is never one to cite; held: that open re-ask.
+// would accept; with none, the agreed doors that name one given no such answer (or ask nearly the same)
+// and were answered after it: one step, never through a third door, and never a door asked --follows,
+// which is a different decision. A door asked again since (nearly the same question, or naming it with
+// --new-because), still open or answered another way, is never one to cite; held: that open re-ask.
 // other, with nothing to cite: the newest word on a named door. yes, with nothing named: every agreed
 // door of the ticket or goal.
 function doorState(text, scope, all = questions()) {
@@ -15662,7 +15662,7 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause, follows
   const answeredBefore = writerClass(by) === 'planner' ? close.find((c) => c.d.q && c.d.q.answered_by === 'owner' && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q)) : null;
   if (answeredBefore && !newBecause) { const v = answeredBefore.d.q; die(`the owner already answered this: ${v.id} ${quoteData(capBytes300(v.question))} (answered ${quoteData(capBytes300(v.answer))} on ${String(v.answered_at).slice(0, 10)}). Plan with their answer (questions --id ${v.id}); never ask it again. If something material changed since, ask again with --new-because "<what changed>", which the owner reads first`); }
   // asked again: the owner reads why only on a question that asks again what they decided
-  if (newBecause && !same && !answeredBefore && !(known && all.some((v) => isDoorQuestion(v) && v.status === 'answered' && doorFits(v, about)))) { warn('--new-because is for asking again a decision the owner made; nothing they answered is that decision, so it is left off'); newBecause = null; }
+  if (newBecause && !same && !answeredBefore && !known?.named.length) { warn('--new-because is for asking again a decision the owner made; nothing they answered is that decision, so it is left off'); newBecause = null; }
   for (const c of close.filter((x) => x.d.rule).slice(0, 3)) {
     const k = c.d.rule;
     if (cls && writerClass(k.created_by) === 'owner' && k.scope === `class:${cls}`) warn(`a standing rule may settle this: ${k.id} ${line(k.statement)}. If it does, withdraw this question and cite it (--approved ${k.id})`);
