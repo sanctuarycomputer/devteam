@@ -1,0 +1,113 @@
+name: diag-kit-1721
+# One-off, never merged: replays the tree side of parity run 49230964039 (main at 3949b395) and keeps
+# each part's raw output, which parity.mjs parses and drops. The branch is deleted after.
+on:
+  push:
+    branches: ['diag/kit-1721']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  tap:
+    name: tap (${{ matrix.part }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        include:
+          - { part: chain, key: chain }
+          - { part: rest 1/12, key: rest-1, gitleaks: true }
+          - { part: rest 2/12, key: rest-2, gitleaks: true }
+          - { part: rest 3/12, key: rest-3, gitleaks: true }
+          - { part: rest 4/12, key: rest-4, gitleaks: true }
+          - { part: rest 5/12, key: rest-5, gitleaks: true }
+          - { part: rest 6/12, key: rest-6, gitleaks: true }
+          - { part: rest 7/12, key: rest-7, gitleaks: true }
+          - { part: rest 8/12, key: rest-8, gitleaks: true }
+          - { part: rest 9/12, key: rest-9, gitleaks: true }
+          - { part: rest 10/12, key: rest-10, gitleaks: true }
+          - { part: rest 11/12, key: rest-11, gitleaks: true }
+          - { part: rest 12/12, key: rest-12, gitleaks: true }
+          - { part: chrome 1/7, key: chrome-1 }
+          - { part: chrome 2/7, key: chrome-2 }
+          - { part: chrome 3/7, key: chrome-3 }
+          - { part: chrome 4/7, key: chrome-4 }
+          - { part: chrome 5/7, key: chrome-5 }
+          - { part: chrome 6/7, key: chrome-6 }
+          - { part: chrome 7/7, key: chrome-7 }
+    env:
+      PART: ${{ matrix.part }}
+      KEY: ${{ matrix.key }}
+      DEVTEAM_TEST_GITLEAKS: ${{ matrix.gitleaks && '1' || '' }}
+      DEVTEAM_TEST_SOPS: ${{ matrix.gitleaks && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 3949b3956576a0325eb4f69dbf051adf08be5a40
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: command -v tmux || (sudo apt-get update -q && sudo apt-get install -yq tmux)
+      - if: matrix.gitleaks
+        run: |
+          set -euo pipefail
+          V=8.30.1
+          SHA=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          curl -fsSL --retry 3 -o /tmp/gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${V}/gitleaks_${V}_linux_x64.tar.gz"
+          echo "${SHA}  /tmp/gitleaks.tgz" | sha256sum -c -
+          sudo tar -xzf /tmp/gitleaks.tgz -C /usr/local/bin gitleaks
+          SOPS=3.13.3
+          SOPS_SHA=e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
+          AGE=1.3.2
+          AGE_SHA=cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10
+          curl -fsSL --retry 3 -o /tmp/sops "https://github.com/getsops/sops/releases/download/v${SOPS}/sops-v${SOPS}.linux.amd64"
+          echo "${SOPS_SHA}  /tmp/sops" | sha256sum -c -
+          sudo install -m 0755 /tmp/sops /usr/local/bin/sops
+          curl -fsSL --retry 3 -o /tmp/age.tgz "https://github.com/FiloSottile/age/releases/download/v${AGE}/age-v${AGE}-linux-amd64.tar.gz"
+          echo "${AGE_SHA}  /tmp/age.tgz" | sha256sum -c -
+          sudo tar -xzf /tmp/age.tgz -C /usr/local/bin --strip-components=1 age/age age/age-keygen
+      - uses: actions/download-artifact@v4
+        with:
+          name: parity-work
+          path: ${{ runner.temp }}
+          run-id: 49230964039
+          github-token: ${{ github.token }}
+      - name: the tree side, as parity.mjs runPart runs it, output kept
+        run: |
+          set -euo pipefail
+          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/parity-work.tar"
+          rm "$RUNNER_TEMP/parity-work.tar"
+          cat > "$RUNNER_TEMP/tap.mjs" <<'EOF'
+          import { spawnSync } from 'node:child_process';
+          import fs from 'node:fs';
+          import os from 'node:os';
+          import path from 'node:path';
+          import { pathToFileURL } from 'node:url';
+          const { PARTS, childEnv } = await import(pathToFileURL(path.resolve('test/split/parity.mjs')).href);
+          const part = PARTS.find((p) => p.part === process.env.PART);
+          const work = path.join(process.env.RUNNER_TEMP, 'parity');
+          const root = path.join(work, 'tree');
+          const home = fs.mkdtempSync(path.join(work, 'h-'));
+          const calls = [];
+          if (part.alone) calls.push(['--group', 'alone']);
+          calls.push(['--group', part.groups, ...(part.shard ? ['--shard', part.shard] : []), ...(part.shard && part.groups === 'rest' ? ['--carry-alone', '4'] : [])]);
+          const out = path.join(process.env.RUNNER_TEMP, `${process.env.KEY}.tap`);
+          const fd = fs.openSync(out, 'w');
+          for (const a of calls) {
+            const r = spawnSync(process.execPath, [path.join(root, 'test', 'run.mjs'), '--concurrency', String(os.availableParallelism()), ...a], { cwd: root, env: childEnv(home), stdio: ['ignore', fd, fd] });
+            console.log(a.join(' '), 'exit', r.status);
+          }
+          fs.closeSync(fd);
+          console.log(fs.statSync(out).size, 'bytes');
+          EOF
+          node "$RUNNER_TEMP/tap.mjs"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tap-${{ matrix.key }}
+          path: ${{ runner.temp }}/${{ matrix.key }}.tap
+          if-no-files-found: error
+          retention-days: 3
