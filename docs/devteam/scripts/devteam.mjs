@@ -4194,8 +4194,8 @@ function questionLabels(q) {
 }
 
 // What ask and a refused approve-plan say about the owner's earlier door answers. Words only: none of
-// this decides what approve-plan accepts (cmdAct does), and an answer is named as one to cite only
-// when approve-plan would accept it for that ticket or goal.
+// this decides what approve-plan accepts (cmdAct does). An answer is named as one to cite only when
+// approve-plan would accept it for that ticket or goal, and whether it covers the plan is left to the reader.
 // Does text name a question by its id, as a whole token, with or without the writer.
 const namesDoor = (text, qid) => {
   const id = /^q-\d{8}-\d{9}/.exec(qid)?.[0] ?? qid;
@@ -4205,28 +4205,33 @@ const namesDoor = (text, qid) => {
 // the goal): doorFits its scope, doorApproves its answer.
 const doorFits = (v, { ticket, goal }) => (v.ticket ? v.ticket === ticket : !!v.goal && (ticket ? features().get(tickets().get(ticket)?.feature)?.goals ?? [] : [goal]).includes(v.goal));
 const doorApproves = (v, all) => v.status === 'answered' && (doorAgreed(v) || (!!doorPick(v) && !doorPickUndone(v, all)));
-// The doors a text or question is about, for one ticket or goal: those it names by id, those nearly the
-// same as it, and those tied to them by id (a door asked --follows another is a different question, and
-// ties to nothing it names). cite: the newest answer approve-plan would accept. later (held when cite
-// would stand without it): a re-ask of one of
-// them up to cite (nearly the same, or naming it with --new-because) asked after cite and still open or answered
-// another way: then cite is null, and the older answer is never named as one to cite. other: the owner's
-// newest word when there is nothing to cite: that re-ask while it is open, else the newest answer given another way.
-function doorState({ text, question, ticket, goal }, all) {
+// The answered doors a text names by id, for one ticket or goal. cites, newest first: those approve-plan
+// would accept; with none, the doors that name one given no such answer by id (or ask nearly the same)
+// and that the owner answered after it: one step, never through a third door, and never a door asked --follows, which
+// is a different decision. An answer whose door was asked again since (nearly the same question, or named
+// with --new-because) and is open or answered another way is never one to cite; held: that open re-ask.
+// other, with nothing to cite: the newest word on a named door. yes, with nothing named: every agreed
+// door of the ticket or goal.
+function doorState(text, scope, all = questions()) {
   const doors = all.filter(isDoorQuestion);
-  const fits = (v) => doorFits(v, { ticket, goal });
+  const after = (a, b, k = 'asked_at') => String(a[k] ?? '') > String(b[k] ?? '');
+  const newest = (xs) => [...xs].sort((a, b) => (after(a, b) ? -1 : 1));
   const names = (a, b) => a.id !== b.id && !a.follows && [a.question, a.context, a.new_because].some((x) => namesDoor(x, b.id));
-  const alike = (a, b) => a.id !== b.id && fits(a) && fits(b) && nearlySameQuestion(a.question, b.question);
-  const about = new Set(doors.filter((v) => namesDoor(text, v.id) || (question && fits(v) && nearlySameQuestion(question, v.question))));
-  for (const x of about) for (const q of doors) if (names(q, x) || names(x, q) || alike(q, x)) about.add(q);
-  const after = (a, b) => String(a.asked_at ?? '') > String(b.asked_at ?? '');
-  const newest = (xs) => xs.reduce((m, x) => (!m || after(x, m) ? x : m), null);
-  const mine = [...about].filter(fits);
+  const alike = (a, b) => a.id !== b.id && nearlySameQuestion(a.question, b.question);
   const another = (v) => v.status === 'answered' && !doorApproves(v, all);
-  const cite = newest(mine.filter((v) => v.recommendation && doorApproves(v, all)));
-  const reask = (q) => [...about].some((o) => after(q, o) && !(cite && after(o, cite)) && (alike(q, o) || (q.new_because && names(q, o))));
-  const later = newest(mine.filter((q) => (!cite || after(q, cite)) && (q.status === 'open' || another(q)) && reask(q)));
-  return { about: [...about], cite: later ? null : cite, held: !!cite && !!later, later, other: later?.status === 'open' ? later : newest(mine.filter(another)) };
+  const undone = (v) => {
+    const again = newest(doors.filter((q) => doorFits(q, scope) && ['open', 'answered'].includes(q.status) && after(q, v) && (alike(q, v) || (q.new_because && names(q, v)))))[0];
+    return again && (again.status === 'open' || another(again)) ? again : null;
+  };
+  const yes = newest(doors.filter((v) => v.recommendation && doorFits(v, scope) && doorApproves(v, all)));
+  const named = doors.filter((v) => v.status === 'answered' && namesDoor(text, v.id));
+  const linked = yes.filter((m) => named.some((n) => !yes.includes(n) && after(m, n, 'answered_at') && (names(m, n) || alike(m, n))));
+  const direct = yes.filter((v) => named.includes(v));
+  const standing = (xs) => xs.filter((v) => !undone(v));
+  const cites = standing(direct).length ? standing(direct) : standing(linked);
+  const again = [...named, ...linked].map(undone).filter(Boolean);
+  const held = cites.length ? null : [...direct, ...linked].map(undone).find((q) => q?.status === 'open') ?? null;
+  return { named, cites, held, other: cites.length ? null : held ?? again.find((q) => q.status === 'open') ?? newest([...again, ...named.filter((v) => another(v) && doorFits(v, scope))])[0] ?? null, yes: named.length ? [] : standing(yes) };
 }
 // How to cite it: the act, and each line its plan and review must carry.
 function doorCiteWords(v, ticket) {
@@ -4234,54 +4239,80 @@ function doorCiteWords(v, ticket) {
   const pick = doorAgreed(v) ? null : doorPick(v);
   return `act --class approve-plan --refs ${ticket ?? '<ticket>'} --approved ${v.id}${pick ? `, with "- One-way door ${v.id}: ${pick}" in the plan and its review` : ''}${v.ticket ? '' : `, with "- Goal-level door: ${v.id} covers this plan" in the plan review`}${t && !(t.one_way_doors ?? []).length ? ` (${ticket} lists no one-way door yet: add it to its one_way_doors first)` : ''}`;
 }
-// What the owner's answer line to a door says: the label they picked (older lines have no choice key:
-// the label the answer is, or opens with) and the words they typed beside it.
+const doorSaid = (v) => `${v.id}: ${quoteData(capBytes300(v.question))} ${quoteData(capBytes300(v.answer))}`;
+const doorCites = (cites, ticket) => cites.slice(0, 3).map((v) => `The owner answered ${doorSaid(v)}. If that covers this, cite it: ${doorCiteWords(v, ticket)}`).join('. ');
+// The goal's agreed doors, when nothing names one: which of them covers the plan is the supervisor's to say.
+const doorList = (yes, ticket) => `the owner already said yes to ${yes.length > 1 ? 'these one-way doors' : 'this one-way door'} of the same work; cite one if it covers this (act --class approve-plan --refs ${ticket ?? '<ticket>'} --approved <id>, with "- Goal-level door: <id> covers this plan" in the plan review when it was asked for the goal):\n${yes.slice(0, 8).map((v) => `  - ${doorSaid(v)}${doorAgreed(v) ? '' : `, with "- One-way door ${v.id}: ${doorPick(v)}" in the plan and its review`}`).join('\n')}${yes.length > 8 ? `\n  - and ${yes.length - 8} older` : ''}`;
+// What the owner's answer to a door says: the label they picked (older lines have no choice key: the
+// label the answer is, or opens with) and the words they typed beside it.
 function doorAnswerParts(v) {
   const answer = String(v.answer ?? '');
   const norm = (x) => String(x ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
   const label = questionLabels(v).filter((l) => norm(answer) === norm(l) || answer.startsWith(`${l} — `)).sort((a, b) => b.length - a.length)[0] ?? null;
   return { label, words: (label === null ? answer : norm(answer) === norm(label) ? '' : answer.slice(label.length + 3)).trim() };
 }
-// Words that only ask something back, or ask to have something explained or checked: the owner hasn't
-// decided yet. A question with a statement beside it is an answer; a request to explain or check never is.
-const DOOR_ASKS = /^((wait|hm+|ok(ay)?|but|so|and|also|sorry)\b[\s,]*)*((why|what|how|when|where|who|which)(['’]s|['’]re)?\s+(come|much|many|long|do|does|did|is|are|was|were|would|should|can|could|will|has|have|about|if|happens)\b|(is|are|can|could|will|would|should|does|did)(n['’]t)?\s+(you|we|i|they|he|she|it|this|that|there|the|my|our)\b|(do|have|has)(n['’]t)?\s+(you|we|i|they|he|she)\b)/i;
+// Whether any sentence of the owner's asks something, says they don't follow, or asks for something to be
+// explained or checked: they are answered first, whatever else the words say.
+const DOOR_ASKS = /^((wait|hm+|ok(ay)?|but|so|and|also|sorry)\b[\s,]*)*((why|what|how|when|where|who|which)(['’]s|['’]re)?\s+(come|much|many|long|do|does|did|is|are|was|were|would|should|can|could|will|has|have|about|if|happens)\b|(is|are|can|could|will|would|should|does|did)(n['’]t)?\s+(you|we|i|they|he|she|it|this|that|there|the|my|our)\b|(do|have|has)(n['’]t)?\s+(you|we|i|they|he|she)\b)[^.!]*$/i;
 const DOOR_LOST = /\b(i|we) (don['’]?t|do not|didn['’]?t|can['’]?t) (\w+ )?(understand|follow|get (it|this|what))\b/i;
-const DOOR_EXPLAIN = /^((please|can you|could you|just|ok(ay)?|and|first)\b[\s,]*)*(explain\b|clarify\b|help me understand\b|tell me (more|what|why|how)\b|walk me through\b|remind me\b|(double[- ]?check|check|confirm) ((that|this|it)( first| again)?[.!]*$|(if|whether|with)\b)|look into\b|find out\b)|\bso (that )?i can understand\b|\bask (me|this|it)\b.*\bagain\b|\bask\b.*\bto (confirm|check)\b/i;
-function doorAsksBack(words) {
-  const parts = String(words ?? '').split(/(?<=[.!?;…])\s+|\r?\n+/).map((x) => x.trim()).filter(Boolean);
-  return parts.some((x) => DOOR_EXPLAIN.test(x)) || (parts.length > 0 && parts.every((x) => DOOR_ASKS.test(x) || DOOR_LOST.test(x) || (x.endsWith('?') && !/[,;:)]/.test(x))));
-}
+const DOOR_EXPLAIN = /^((please|can you|could you|just|ok(ay)?|and|first)\b[\s,]*)*(explain\b|clarify\b|help me understand\b|tell me (more|what|why|how|if|whether)\b|walk me through\b|remind me\b|(double[- ]?check|check|confirm) ((that|this|it)( first| again)?[.!]*$|(if|whether|with)\b)|look into\b|find out\b)|\bso (that )?i can understand\b|\bask (me|this|it)\b.*\bagain\b|\bask\b.*\bto (confirm|check)\b/i;
+const doorAsksBack = (words) => /\?(?=[\s)"'”’\]]|$)/.test(words) || words.split(/(?<=[.!;…])\s+|\r?\n+/).some((x) => [DOOR_ASKS, DOOR_LOST, DOOR_EXPLAIN].some((re) => re.test(x.trim())));
+// A plain refusal: the no alone, or a few words that each open as one ("don't worry about …" does not).
+const doorPlainNo = ({ label, words }) => (words ? words.split(/(?<=[.!;…])\s+|\r?\n+/).every((x) => DECLINING_LABEL.test(x) && !/^\s*don['’]?t (worry|know|think|mind|care)\b/i.test(x) && x.trim().split(/\s+/).length <= 8) : !label || DECLINING_LABEL.test(label));
 // A word for bash, pasted as printed: bare when it is plain, else $'…' with \ ' and line breaks escaped.
 const shWord = (x) => (/^[\w@%+=:,./-]+$/.test(String(x)) ? String(x) : `$'${String(x).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r?\n/g, '\\n')}'`);
-// The same door asked once more, ready to paste: the owner's own way as the recommendation (their label,
-// else "Go ahead as you said") with their words whole beside it, and no other choice approving.
-function doorAskAgain(v, p) {
+// What the supervisor writes themselves in a printed ask; ask refuses one left as printed.
+const DOOR_FILL = '<write your recommendation, from the words the owner used>';
+const DOOR_REWORD = '<reword this question, in 300 characters at most: ';
+const doorUnfilled = (...xs) => xs.some((x) => [DOOR_FILL, DOOR_REWORD].some((m) => String(x ?? '').includes(m)));
+// The same door asked once more, ready to paste, with the question's context and links and the owner's
+// words whole. The recommendation is the label they picked, when it is another way to go ahead; else the
+// supervisor writes it: the kit never says for the owner what their words come to. A question ask would
+// refuse today is left to be reworded. Words over a field's limit go whole in the context; over the log line's, the rest goes first.
+function doorAskAgain(v) {
+  const { label, words } = doorAnswerParts(v);
   const norm = (x) => String(x ?? '').trim().toLowerCase();
-  const rec = p.label && norm(p.label) !== norm(v.recommendation) && !DECLINING_LABEL.test(p.label) ? p.label : 'Go ahead as you said';
-  const drawn = (v.choices ?? []).length ? v.choices.filter(isObj) : questionLabels(v).map((label) => ({ label }));
-  const { approves: _, ...base } = drawn.find((c) => norm(c.label) === norm(rec)) ?? {};
-  const mine = { ...base, label: rec, ...(p.words ? { detail: `In your words: "${p.words}"` } : {}) };
-  const others = drawn.filter((c) => norm(c.label) !== norm(rec)).map((c) => ({ ...c, approves: false }));
-  const given = [['--ticket', v.ticket], ['--goal', v.goal], ['--question', v.question], ['--context', v.context], ['--new-because', 'you answered another way than I recommended, and a plan needs your yes to that way'], ['--recommendation', rec], ['--choices', JSON.stringify([mine, ...others])]];
-  return `ask --kind one-way-door ${given.filter(([, x]) => String(x ?? '').trim()).map(([k, x]) => `${k} ${shWord(x)}`).join(' ')}`;
+  const own = label && norm(label) !== norm(v.recommendation) && !DECLINING_LABEL.test(label) ? label : null;
+  const reword = v.question.length > 300 || KIT_ID.test(v.question) || KIT_WORDS.test(v.question) || [...tickets().keys()].some((t) => new RegExp(`(?<![\\w-])${escapeRe(t)}(?![\\w-])`, 'i').test(v.question));
+  const cut = (x, n) => (x.length > n ? `${x.slice(0, n - 1)}…` : x);
+  const drawn = (v.choices ?? []).length ? v.choices.filter(isObj) : questionLabels(v).map((l) => (l.length > 120 ? { label: cut(l, 120), detail: cut(l, 600) } : { label: l }));
+  const links = (v.links ?? []).filter((l) => l.preview === undefined || readPreviews().some((p) => p.name === l.preview)).map(({ sha256: _s, blob: _b, at: _a, ...l }) => l);
+  const given = ({ old = true, details = true, list = true, whole = true }) => {
+    const said = whole ? words : cut(words, 600);
+    const detail = said && `In your words: "${said}"`;
+    const fits = own && detail.length <= 600;
+    const choices = drawn.map(({ approves: _, ...c }) => {
+      const x = details ? c : { label: c.label };
+      return norm(c.label) !== norm(own) ? { ...x, approves: false } : !detail ? x : { ...x, detail: fits ? detail : `In your words: "${cut(words, details ? 500 : 80)}" (more above)` };
+    });
+    return {
+      ticket: v.ticket, goal: v.goal, question: reword ? `${DOOR_REWORD}${v.question}>` : v.question,
+      context: [old && v.context, said && !(fits && list) && `Your earlier answer${label ? `, "${label}"` : ''}, in your words: "${said}"`, reword && `Asked before as ${v.id}.`].filter(Boolean).join('\n\n'),
+      links: links.length ? links : null, new_because: 'you answered another way than I recommended, and a plan needs your yes to what it builds',
+      recommendation: own ?? DOOR_FILL, choices: list && choices.length > 1 ? choices : null,
+    };
+  };
+  const tries = [{}, { details: false }, { old: false }, { old: false, details: false }, { old: false, list: false }, { old: false, list: false, whole: false }].map(given);
+  const g = tries.find((x) => Buffer.byteLength(JSON.stringify(x)) < LINE_MAX - 500) ?? tries.at(-1);
+  return { own, reword, short: ['', "the choices' details", 'the earlier context', "the earlier context and the choices' details", 'the earlier context and the choices', 'the earlier context, the choices and the end of their words'][tries.indexOf(g)], line: `ask --kind one-way-door ${Object.entries(g).filter(([, x]) => x).map(([k, x]) => `--${k.replace('_', '-')} ${shWord(typeof x === 'string' ? x : JSON.stringify(x))}`).join(' ')}` };
 }
 // The way on from a door the owner answered another way: it approves no plan as it stands.
 function doorAnotherWay(v) {
   const p = doorAnswerParts(v);
-  if (p.words && doorAsksBack(p.words)) return `the owner asked you something (${quoteData(p.words)}) and has not decided: answer them in the thread of ${v.id} first, then ask with --new-because`;
-  const no = (x) => DECLINING_LABEL.test(x);
-  if (p.words ? p.words.split(/\r?\n+/).filter((x) => x.trim()).every(no) : !p.label || no(p.label)) return 'that is a no, and it stands: re-plan without the door, or drop the ticket. If their words also say how they want it, ask for that with --new-because';
-  return `to build it their way, ask once more with their way as the recommendation, pasting this as it is (one line):\n  ${doorAskAgain(v, p)}\n`;
+  if (doorAsksBack(p.words)) return `they asked you something: answer them in the thread of ${v.id} first, then ask with --new-because`;
+  if (doorPlainNo(p)) return 'the no stands: re-plan without the door, or drop the ticket';
+  const a = doorAskAgain(v);
+  const write = [a.reword && `the question, which ask would refuse today (reword it, ${v.question.length} characters now and 300 at most, with no kit ids or words)`, !a.own && 'the recommendation, which only you can write from their words'].filter(Boolean);
+  return `${a.own ? '' : 'if their words are a no, it stands: re-plan without the door, or drop the ticket. Otherwise '}ask once more${a.own ? ', with their pick as the recommendation' : ''}, pasting this as one line${write.length ? ` after filling in ${write.join(' and ')}: ask refuses the <…> as printed` : ''}${a.short ? ` (${a.short} left out to fit one log line)` : ''}:\n  ${a.line}\n`;
 }
 // The owner's newest word on a door with no answer to cite: open, or given another way.
 const doorOtherWords = (v) => (v.status === 'open' ? `${v.id} asks this one-way door again and is still open: wait for the owner's answer` : `The owner answered ${v.id} ${quoteData(capBytes300(v.question))} another way (${quoteData(capBytes300(v.answer))}): ${doorAnotherWay(v)}`);
-// What an approve-plan refusal adds for ticket t: the answer to cite, else the owner's newest word on the door.
+// What an approve-plan refusal adds for ticket t: the answers to cite, else the owner's newest word on
+// the doors the ticket names (or answered for it), else the goal's agreed doors.
 function doorNextWords(t, text) {
-  const all = questions();
-  const { cite, other } = doorState({ text, ticket: t.id }, all);
-  if (cite) return `. The owner already answered this: ${cite.id} ${quoteData(capBytes300(cite.question))} (${quoteData(capBytes300(cite.answer))}); cite it: ${doorCiteWords(cite, t.id)}`;
-  const v = other ?? all.filter((q) => isDoorQuestion(q) && q.ticket === t.id && q.status === 'answered' && !doorApproves(q, all)).pop();
-  return v ? `. ${doorOtherWords(v)}` : '';
+  const own = questions().filter((q) => isDoorQuestion(q) && q.ticket === t.id && q.status === 'answered').map((q) => q.id);
+  const k = doorState([text, ...own].join('\n'), { ticket: t.id });
+  return k.cites.length ? `. ${doorCites(k.cites, t.id)}` : k.other ? `. ${doorOtherWords(k.other)}` : k.yes.length ? `. Also, ${doorList(k.yes, t.id)}` : '';
 }
 
 // Folded questions in the shape the inbox uses.
@@ -15594,10 +15625,10 @@ function answerSpent(v) {
   const done = new Set(used.flatMap((c) => (c.refs ?? []).flatMap((x) => String(x).split(','))));
   return declared.every((a) => done.has(a));
 }
-function reaskWords(v, about = {}) {
+function reaskWords(v, known, ticket) {
   const door = isDoorQuestion(v);
-  const scoped = door && !!(about.ticket || about.goal);
-  const cite = scoped && doorApproves(v, questions()) ? `cite the answer instead (--approved ${v.id} covers this): ${doorCiteWords(v, about.ticket)}. A different one-way door says so with --follows ${v.id}, and what it decides in --context` : scoped && !doorAgreed(v) ? `they answered other than your recommendation, and that is their decision; ${doorAnotherWay(v)}` : approvesNothing(v) ? `that answer approves nothing at merge: it was asked with no recommendation, and a ${v.class} answer approves only as recommended. If you believe the owner meant yes, ask again with --new-because "<why>", quoting their answer (${quoteData(capBytes300(v.answer))}) to the owner; a No or an Edit is theirs and stands` : v.in_words && !v.reading ? `they answered in their own words; read them (answer ${v.id} --read "<label>" --cite "<their words>" --class ${v.class ?? v.kind}) or ask back in its thread` : v.recommendation && v.matched === false && !door ? `they answered other than your recommendation, and that is their decision; act on it, and use it in your recommendations` : `cite the answer instead (--approved ${v.id} on decide or act${door ? `; for a plan under it, act --class approve-plan --approved ${v.id}, and when it was asked for the goal, "- Goal-level door: ${v.id} covers this plan" in the plan review` : ''})`;
+  // a plan's door: what approve-plan would accept, else the owner's newest word on it
+  const cite = known && door ? (known.cites[0]?.id === v.id ? `cite the answer instead (--approved ${v.id} on decide or act): ${doorCiteWords(v, ticket)}` : known.cites.length ? doorCites(known.cites, ticket) : known.other ? doorOtherWords(known.other) : `that answer is for ${v.ticket ?? v.goal ?? 'no ticket or goal'}, so approve-plan takes it for no other plan`) : approvesNothing(v) ? `that answer approves nothing at merge: it was asked with no recommendation, and a ${v.class} answer approves only as recommended. If you believe the owner meant yes, ask again with --new-because "<why>", quoting their answer (${quoteData(capBytes300(v.answer))}) to the owner; a No or an Edit is theirs and stands` : v.in_words && !v.reading ? `they answered in their own words; read them (answer ${v.id} --read "<label>" --cite "<their words>" --class ${v.class ?? v.kind}) or ask back in its thread` : v.recommendation && v.matched === false && !door ? `they answered other than your recommendation, and that is their decision; act on it, and use it in your recommendations` : `cite the answer instead (--approved ${v.id} on decide or act${door ? `; for a plan under it, act --class approve-plan --approved ${v.id}, and when it was asked for the goal, "- Goal-level door: ${v.id} covers this plan" in the plan review` : ''})`;
   return `the owner already decided this: ${v.id} ${quoteData(capBytes300(v.question))} (answered ${quoteData(capBytes300(v.answer))} on ${String(v.answered_at).slice(0, 10)}). Never ask the owner a decision they have made: ${cite}. If something material changed since, ask again with --new-because "<what changed>", which the owner reads first (supervisor.md §6)`;
 }
 // Returns the --new-because to record: left off when nothing the owner answered is like this.
@@ -15613,27 +15644,25 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause, follows
   const reaskable = (k, secrets) => !(k === 'owner-action' && !(secrets ?? []).length);
   const like = (c) => c.d.q && c.d.q.answered_by === 'owner' && !REASK_EXEMPT(c.d.q.class, c.d.q.kind) && reaskable(c.d.q.kind, c.d.q.secrets) && settlesClass(c.d.q, cls, kind) && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q) && !clearsOther(c.d.q);
   const clearsOther = (v) => { const k = (c) => (isObj(c?.artifacts) ? Object.keys(c.artifacts).sort().join() : null), a = k(jsonFlag('change')), b = k(v.change); return !!a && !!b && a !== b; }; // two clearings of different artifacts are two questions
-  // a plan's door (asked for a ticket or a goal) is refused only on an answer given for that ticket or goal:
-  // the one approve-plan would accept, whether this names it, or the doors it names lead to it; or the
-  // owner's newest answer to nearly this question. Any other answer is only mentioned
-  const scoped = !!(about.ticket || about.goal);
-  const known = scoped && isDoorQuestion({ kind, class: cls }) ? doorState({ text, question, ticket: about.ticket, goal: about.goal }, questions()) : null;
-  const sames = close.filter((c) => like(c) && (!scoped || !isDoorQuestion(c.d.q) || doorFits(c.d.q, about)));
-  // (nearly this question, answered twice: the newer answer is the owner's)
-  const same = known?.later ? sames.find((c) => c.d.q.id === known.later.id) : known ? sames.sort((a, b) => String(b.d.q.asked_at).localeCompare(String(a.d.q.asked_at)))[0] : sames[0];
+  const same = close.find(like);
+  // a plan's door, for a ticket or a goal: what the owner said on the doors it, or its ticket, names by id
+  const all = questions();
+  const named = [text, ...(tickets().get(about.ticket)?.one_way_doors ?? [])].join('\n');
+  const known = isDoorQuestion({ kind, class: cls }) && (about.ticket || about.goal) ? doorState(same ? same.d.q.id : named, about, all) : null;
+  if (same && !REASK_EXEMPT(cls, kind) && !about.sensor && reaskable(kind, about.secrets) && !newBecause) die(reaskWords(same.d.q, known, about.ticket));
   if (known && !newBecause && !follows) {
-    if (known.cite) die(reaskWords(known.cite, about));
-    if (known.held && known.other.status === 'open') die(`${doorOtherWords(known.other)}. Never ask the owner the same door twice`);
-    if (known.other && !same) warn(`an earlier one-way door this is about approves no plan. ${doorOtherWords(known.other)}`);
+    const v = known.cites[0] ?? known.held;
+    if (v) die(`${known.held ? `The owner is being asked ${v.id}: ${quoteData(capBytes300(v.question))}. If that covers this, wait for their answer` : doorCites(known.cites, about.ticket)}. If this is a different decision, ask it with --follows ${(known.held ? known.named[0] : v).id}`);
+    if (known.other) warn(`this names a one-way door with no answer to cite. ${doorOtherWords(known.other)}`);
+    else if (known.yes.length) warn(doorList(known.yes, about.ticket));
   }
-  if (same && !REASK_EXEMPT(cls, kind) && !about.sensor && reaskable(kind, about.secrets) && !newBecause) die(reaskWords(same.d.q, about));
   // planner-asks-1: a planner's clarification the owner already answered (theirs or the supervisor's,
   // about the same work) is never asked again, though a clarification is otherwise exempt: the planner
   // reads that answer (questions --id), or says with --new-because what materially changed
   const answeredBefore = writerClass(by) === 'planner' ? close.find((c) => c.d.q && c.d.q.answered_by === 'owner' && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q)) : null;
   if (answeredBefore && !newBecause) { const v = answeredBefore.d.q; die(`the owner already answered this: ${v.id} ${quoteData(capBytes300(v.question))} (answered ${quoteData(capBytes300(v.answer))} on ${String(v.answered_at).slice(0, 10)}). Plan with their answer (questions --id ${v.id}); never ask it again. If something material changed since, ask again with --new-because "<what changed>", which the owner reads first`); }
   // asked again: the owner reads why only on a question that asks again what they decided
-  if (newBecause && !same && !answeredBefore && !known?.about.length) { warn('--new-because is for asking again a decision the owner made; nothing they answered is that decision, so it is left off'); newBecause = null; }
+  if (newBecause && !same && !answeredBefore && !(known && all.some((v) => isDoorQuestion(v) && v.status === 'answered' && doorFits(v, about)))) { warn('--new-because is for asking again a decision the owner made; nothing they answered is that decision, so it is left off'); newBecause = null; }
   for (const c of close.filter((x) => x.d.rule).slice(0, 3)) {
     const k = c.d.rule;
     if (cls && writerClass(k.created_by) === 'owner' && k.scope === `class:${cls}`) warn(`a standing rule may settle this: ${k.id} ${line(k.statement)}. If it does, withdraw this question and cite it (--approved ${k.id})`);
@@ -15641,8 +15670,8 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause, follows
   }
   // An answered one-way door covers each plan inside it, whatever kind it was asked as: cited, never asked again.
   for (const c of close.filter((x) => x.d.q).slice(0, 3)) {
-    if (known?.about.some((v) => v.id === c.d.q.id) && !newBecause && !follows) continue; // said above
-    if (isDoorQuestion(c.d.q) && (about.ticket || about.goal) && !(doorFits(c.d.q, about) && doorApproves(c.d.q, questions()))) warn(`the owner answered a similar one-way door before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). It approves no plan here${doorFits(c.d.q, about) ? '' : `: it was asked for ${c.d.q.ticket ?? c.d.q.goal ?? 'no ticket or goal'}`}; use it in your recommendation`);
+    if (!newBecause && !follows && (known?.other?.id === c.d.q.id || known?.yes.some((v) => v.id === c.d.q.id))) continue; // said above
+    if (isDoorQuestion(c.d.q) && (about.ticket || about.goal) && !(doorFits(c.d.q, about) && doorApproves(c.d.q, all))) warn(`the owner answered a similar one-way door before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). It approves no plan here${doorFits(c.d.q, about) ? '' : `: it was asked for ${c.d.q.ticket ?? c.d.q.goal ?? 'no ticket or goal'}`}; use it in your recommendation`);
     else if (isDoorQuestion(c.d.q)) warn(`the owner answered a similar one-way door before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). If it covers this decision, withdraw this and cite it, never ask it again (supervisor.md §6): act --class approve-plan --approved ${c.d.q.id}, with "- Goal-level door: ${c.d.q.id} covers this plan" in the plan review when it was asked for the goal`);
     // one asked with no recommendation approves nothing at merge: never pointed at as one to cite
     else if (approvesNothing(c.d.q)) warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). It was asked with no recommendation, so it approves nothing at merge (a ${c.d.q.class} answer approves only as recommended); use it in your recommendation`);
@@ -15803,6 +15832,7 @@ function askLine({ thread, about, reask } = {}) {
   if (!about) for (const k of ['turn', 'seen-turn', 'at']) if (flags[k] !== undefined && !(k === 'turn' && reask && flagStr('class') === 'recurring-edit')) die(`ask --${k}: a question about the owner's turn is asked in its thread: thread ask <t-id> --turn <u-id>`);
   // a goal-met question's words are the kit's (below)
   let q = ownerText(flagStr('question') ?? (flagStr('class') === 'goal-met' ? null : die('ask needs --question')));
+  if (doorUnfilled(q, flagStr('recommendation'), flagStr('choices'), flagStr('context'))) die('this still has a <…> the kit left for you to write: put your own recommendation (built on what the owner said) or your reworded question in its place');
   const cls = flagStr('class') ?? null;
   if (cls === 'drain') die(`ask --class drain: ${DRAIN_RETIRED}`);
   askClassCheck(cls);
@@ -16428,14 +16458,14 @@ function askLine({ thread, about, reask } = {}) {
   // and a decision they already made is refused, unless something material changed (--new-because)
   let newBecause = flagStr('new-because');
   if (newBecause !== undefined && !newBecause.trim()) die('--new-because says what materially changed since the owner answered; it can\'t be blank');
-  // --follows <qid>: a different one-way door that the owner's answer to <qid> led to, or that names it
+  // --follows <qid>: a different one-way door from <qid>, though it or its ticket names that one
   const follows = flagStr('follows');
   if (follows !== undefined) {
-    if (kind !== 'one-way-door') die('--follows is for a one-way door the owner\'s answer to another door led to');
+    if (kind !== 'one-way-door') die('--follows is for a one-way door that is a different decision from one the owner answered');
     if (newBecause !== undefined) die('--follows asks a different door; --new-because asks the same door again: one or the other');
     const f = questions().find((x) => x.id === follows);
     if (!f || !isDoorQuestion(f) || f.status !== 'answered') die(`--follows names a one-way door the owner answered; ${follows} is not one`);
-    if (!String(flagStr('context') ?? '').trim()) die(`--follows ${follows}: say in --context what this door decides that ${follows} didn't`);
+    if (!String(flagStr('context') ?? '').trim()) warn(`--follows ${follows}: say in --context what this door decides that ${follows} didn't`);
     if (nearlySameQuestion(q, f.question)) die(`--follows ${follows}: this asks ${follows} again: --new-because "<what materially changed>"`);
   }
   // a recurring-edit question is its exact change, not its words: one pending question per job
@@ -58403,7 +58433,7 @@ const seriesAllowed = (() => {
   // ticket, sensor, thread, settles, …), so its Yes is also that thing's; a field the schema gains is a
   // binding until it is named here, and the revenue door fails closed (ruling d-20261212-201258523-supervisor).
   // The bindings are read from the schema on first use, so nothing reads it as the kit loads
-  const UNBOUND = new Set(['from', 'via', 'via_label', 'owner_act', 'person', 'kind', 'class', 'scope', 'question', 'context', 'options', 'choices', 'links', 'rule_scope', 'recommendation', 'confidence', 'default', 'deadline', 'stake', 'urgency', 'evidence', 'note', 'why_asked', 'new_because', 'follows', 'no_default', 'owner_said', 'owner_said_turn', 'owner_said_at', 'status', 'reason', 'answer', 'said', 'turn', 'said_at', 'answer_seen', 'autonomy', 'standing_rule', 'secrets_posted', 'result', 'declined', 'question_hash', 'files', 'choice', 'reading', 'corrected', 'reading_void', 'reading_withdrawn', 'rebind', 'rebind_void', 'not_answer', 'words_part', 'words_whole']);
+  const UNBOUND = new Set(['from', 'via', 'via_label', 'owner_act', 'person', 'kind', 'class', 'scope', 'question', 'context', 'options', 'choices', 'links', 'rule_scope', 'recommendation', 'confidence', 'default', 'deadline', 'stake', 'urgency', 'evidence', 'note', 'why_asked', 'new_because', 'no_default', 'owner_said', 'owner_said_turn', 'owner_said_at', 'status', 'reason', 'answer', 'said', 'turn', 'said_at', 'answer_seen', 'autonomy', 'standing_rule', 'secrets_posted', 'result', 'declined', 'question_hash', 'files', 'choice', 'reading', 'corrected', 'reading_void', 'reading_withdrawn', 'rebind', 'rebind_void', 'not_answer', 'words_part', 'words_whole']);
   let bindings = null;
   const empty = (x) => x === undefined || x === null || x === '' || x === false || (Array.isArray(x) && !x.length) || (isObj(x) && !Object.keys(x).length);
   const boundBy = (q) => (bindings ??= Object.keys(SCHEMA.$defs.types.question.properties).filter((k) => !UNBOUND.has(k))).find((k) => !empty(q[k])) ?? null;
@@ -67191,7 +67221,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   browser-guard [--port n]        the browser's egress guard on its own (browser serve starts it; for tests): a loopback forward proxy that refuses this machine's network; prints {"browser":1,"port":n}
   ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); type --stdin takes long text, or text with quotes, from a pipe or a file; never type a password or one-time code: hand a login to the owner with browser handover
   preview start <name>            run a kit-started preview again, on its name and port; on the supervisor's browser's record, starts the browser (browser start: the supervisor's only)
-  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r (an owner-decision in strategy-change, self-change, exterior-change, governance-edit, process-edit, gate-change, goal-change or merge-chore needs one)] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' (a one-way door with --ticket or --goal: "approves":true|false on each choice but the recommendation and a plain no) | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question; goal-change: with --change '{"<field>":…}', every field that changes, each in full)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids | --detail] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
+  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r (an owner-decision in strategy-change, self-change, exterior-change, governance-edit, process-edit, gate-change, goal-change or merge-chore needs one)] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' (a one-way door with --ticket or --goal: "approves":true|false on each choice but the recommendation and a plain no) | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question; goal-change: with --change '{"<field>":…}', every field that changes, each in full)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids | --detail] [--evidence ids] [--ticket id] [--new-because "<what changed>" (asks again what the owner answered) | --follows <q-id> (a one-way door: a different decision from that answered door, though it or its ticket names it)] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
   ask --kind clarification --goal <g-id>|--ticket <id> --question q --context c --recommendation r --default d [--choices …] [--stake 1-3 --urgency 1-3]   planner: a clarification about its own feature or its goal's design (planning.md §2); anything decision-shaped is the supervisor's
   secret post <qid> [--file NAME=path] [--json] [--from-sources [--grant <digest>]]   owner: post a question's secrets straight to their sinks; never logged (secret sinks lists them; --from-sources copies those named from another repo's store, after a typed yes or with the dashboard's --grant)
   ask --kind review --page <repo path> --ref <branch|sha> [--data <repo path>] [--result-schema <repo path>] [--allow-partial] --question q [--context c] [--class c] [--reasons r…] [--ticket id] [--blocks ids] [--re m-…]

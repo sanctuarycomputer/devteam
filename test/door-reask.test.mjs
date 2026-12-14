@@ -1,6 +1,7 @@
-// A one-way door the owner already decided is cited, never asked again: ask names the newest answer that
-// approve-plan accepts for the ticket or goal, and a bare approve-plan refusal names the same one. What
-// approve-plan accepts is not touched by a door that mentions, follows or re-asks another.
+// What ask and a refused approve-plan say about a one-way door the owner already answered: nearly the same
+// question is refused, as ever; one that names an answered door by id (or whose ticket does) stops with both
+// ways on, to cite the answer or to ask a different decision with --follows; with no id, the goal's agreed
+// doors are listed. Whatever they say to cite, approve-plan takes, and what it takes is not touched here.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { doorFixture, WORDS } from './lib/door-fixture.mjs';
@@ -58,17 +59,20 @@ test('approve-plan takes the owner\'s own answer and no other, whatever later do
   } finally { F.done(); }
 });
 
-test('ask refuses a door the owner decided Yes and names the answer approve-plan accepts; never another', () => {
-  const { goal, feature, ticket, bind, plan, door, ask, refused, ok, pointsAt, pasteable, view, F } = doorFixture('door-reask');
-  // the pointer rule: whatever ask or approve-plan says to cite, approve-plan then takes
-  const citable = (r, T, want, why) => {
-    assert.equal(pointsAt(r), want, `${why}: the answer named\n${r.err}`);
-    const pick = /"- One-way door (q-\S+): ([^"]+)" in the plan and its review/.exec(r.err);
-    bind(T, { goal: /"- Goal-level door: (q-\S+) covers this plan"/.exec(r.err)?.[1], pick: pick ? [pick[1], pick[2]] : undefined });
-    ok(plan(T, want), `${why}: approve-plan takes it`);
-  };
+const NEUTRAL = (id) => new RegExp(`The owner answered ${id}: ".*" ".*"\\. If that covers this, cite it: act --class approve-plan .*If this is a different decision, ask it with --follows ${id}`);
+// the pointer rule: the answer ask or approve-plan names is the one expected, and approve-plan then takes it
+const citing = ({ pointsAt, bind, plan, ok }) => (r, T, want, why) => {
+  assert.equal(pointsAt(r), want, `${why}: the answer named\n${r.err}`);
+  const pick = /"- One-way door (q-\S+): ([^"]+)" in the plan and its review/.exec(r.err);
+  bind(T, { goal: /"- Goal-level door: (q-\S+) covers this plan"/.exec(r.err)?.[1], pick: pick ? [pick[1], pick[2]] : undefined });
+  ok(plan(T, want), `${why}: approve-plan takes it`);
+};
+
+test('the devteam-dev log, cut at 2026-12-13T14:58:30Z: each ask for what was said Yes to stops, and names that Yes', () => {
+  const D = doorFixture('door-replay');
+  const { goal, feature, ticket, bind, plan, door, ask, refused, ok, pointsAt, F } = D;
+  const citable = citing(D);
   try {
-    // the devteam-dev log, cut at 2026-12-13T14:58:30Z (the goal and tickets are this fixture's own)
     const GS = goal('Salience');
     feature('salience', [GS]);
     const doors = [`${X}: only the owner marks which sensors count as production`];
@@ -78,20 +82,26 @@ test('ask refuses a door the owner decided Yes and names the answer approve-plan
     const day = 1440;
     door({ id: X, class: 'one-way-door', goal: GS, question: 'Should only you decide which sensors watch production, marking each one, so that only a marked sensor can ever open break glass?', context: 'Only you decide which sensors watch production. Agree?', options: ['Yes: only my marked sensors count as production', 'No'], recommendation: 'Yes: only my marked sensors count as production' }, 7 * day, { answer: `No — ${WORDS}`, choice: 'No' });
     const own03 = door({ id: 'q-20261210-063538831-supervisor', ticket: K03, question: 'kit-1303 builds your No on q-20261206-205506955: I mark which sensors watch production myself, from evidence; each mark is a logged decision shown on Settings that you can change by shift-click. May it go ahead built that way?', context: "Your answer to q-20261206-205506955 set the direction; the kit's plan gate counts only an answer that matches the recommendation, so it can't approve kit-1303's plan from a No. Spec approved; plan-2 APPROVE." }, 3 * day, 'Yes');
-    // before the goal's Yes: nothing to cite, so the ask is never refused, and says what the owner said
+    // before the goal's Yes: nothing to cite, so the ask goes ahead, told what the owner said
     const early = ask(FIFTH, FIFTH_Q, '--context', FIFTH_C, '--dry-run');
     assert.equal(pointsAt(early), null, 'no answer covers kit-1304 yet');
-    assert.doesNotMatch(early.err, /already decided this/, 'so the ask is not refused');
+    assert.doesNotMatch(early.err, /already decided this|--follows/, 'so the ask is not stopped');
     assert.match(early.err, new RegExp(`The owner answered ${X} .*another way`), 'it is told the owner\'s answer');
     const P = door({ id: 'q-20261213-050531458-supervisor', class: 'one-way-door', goal: GS, question: 'May the whole sensor-marking plan be built on your earlier answer: I work out which sensors watch production and mark them myself, and you change any mark with a shift-click?', context: 'You already said this (q-20261206-205506955: "You should aim to detect this, and I\'ll tweak if necessary"), and said Yes to the settings part being built that way. A Yes here covers every ticket of this goal built that way, so you won\'t be asked again.', options: ['Yes', 'No'] }, day, 'Yes');
     const fifth = ask(FIFTH, FIFTH_Q, '--context', FIFTH_C);
-    refused(fifth, /the owner already decided this: q-20261213-050531458/, 'the fifth ask');
+    refused(fifth, NEUTRAL(P), 'the fifth ask');
+    assert.doesNotMatch(fifth.err, /already decided|covers this\)/, 'it claims nothing');
     citable(fifth, K04, P, 'the fifth ask');
-    // the sixth, after kit-1304's own Yes: F2, that one is kit-1304's alone
+    // W1: the same asks with no id in them are stopped through the ticket's own door text
+    const reworded = ask(FIFTH, 'This enforces your earlier No when a change lands: which sensors watch production changes only with my logged decision. May it go ahead built that way?');
+    refused(reworded, NEUTRAL(P), 'kit-1304 with no id');
+    const tune = ask(['--ticket', K18], 'May the signal numbers tune themselves a small step at a time, each step logged?');
+    refused(tune, NEUTRAL(P), 'kit-1318 with no id');
+    citable(tune, K18, P, 'kit-1318 with no id');
+    // a sibling's own Yes is that ticket's alone; the goal's, older than it, still comes through the ticket's door text
     const own04 = door({ id: 'q-20261213-145848131-supervisor', ticket: K04, question: FIFTH_Q, context: FIFTH_C }, 60, 'Yes');
-    const sixth = ask(['--ticket', K18], 'kit-1318 tunes the signal numbers itself, each step logged. May it go ahead?', '--context', `Same door you said Yes to for kit-1304 (${own04}).`);
-    refused(sixth, /the owner already decided this: q-20261213-050531458/, 'F2');
-    citable(sixth, K18, P, 'F2');
+    const sixth = ask(['--ticket', K18], 'May the signal numbers tune themselves, each step logged?', '--context', `Same door you said Yes to for kit-1304 (${own04}).`);
+    refused(sixth, NEUTRAL(P), 'naming a sibling\'s');
     bind(K18);
     citable(plan(K18), K18, P, 'the bare refusal');
     bind(K18);
@@ -99,48 +109,91 @@ test('ask refuses a door the owner decided Yes and names the answer approve-plan
     citable(plan(K18, own04), K18, P, 'the refusal of a sibling\'s');
     citable(plan(K18, X), K18, P, 'the refusal of the first answer');
     ok(plan(K03, own03), 'kit-1303\'s own');
+    // F5: a door named directly is never answered for by an older answer tied to it through a third door
+    const K20 = ticket('kit-1320-other', 'salience', ['something else']);
+    const third = ask(['--ticket', K20], 'May the alerts page say why a signal moved?', '--context', `As with ${own04}.`, '--dry-run');
+    assert.equal(third.status, 0, third.err);
+    assert.equal(pointsAt(third), null, `F5: the goal's older Yes is not named\n${third.err}`);
+  } finally { F.done(); }
+});
 
+test('ask refuses nearly the same door, stops neutrally on a named one, lists the goal\'s when none is named', () => {
+  const D = doorFixture('door-reask');
+  const { goal, feature, ticket, bind, plan, door, ask, refused, ok, pointsAt, pasteable, view, F } = D;
+  const citable = citing(D);
+  try {
     // a marked pick is the owner's yes too: named with the line the plan and its review carry
     feature('reask', [goal('Retention')]);
     const T1 = ticket('reask-01-a', 'reask', ['the old gate']);
     const pick = door({ ticket: T1, question: 'Retire the old gate and its logs now?', choices: [{ label: 'Yes' }, { label: 'Keep it 30 days', approves: true }, { label: 'No' }] }, 50, 'Keep it 30 days');
     const again = ask(['--ticket', T1], 'Retire the old gate and its logs today?');
-    refused(again, /the owner already decided this/, 'a marked pick');
+    refused(again, /the owner already decided this: .*cite the answer instead/, 'a marked pick');
     citable(again, T1, pick, 'a marked pick');
 
-    // an answer approve-plan would refuse never refuses an ask: another ticket's Yes, then the goal's question
+    // nearly the same question is refused as on main, also on an answer that is another ticket's: never told to cite that one
     const G2 = goal('Invoices');
     feature('inv', [G2]);
     const T2 = ticket('inv-01-a', 'inv', ['the tax column']);
     const T3 = ticket('inv-02-b', 'inv', ['the tax column']);
     const only2 = door({ ticket: T2, goal: G2, question: 'Must exported invoices drop the legacy tax column for good?' }, 48, 'Yes');
-    const wide = ask(['--goal', G2], 'Must all exported invoices drop the legacy tax column for good?');
-    const Q2 = ok(wide, 'the goal\'s question is not answered by one ticket\'s Yes');
-    assert.equal(pointsAt(wide), null, `nor is that Yes named to cite\n${wide.err}`);
+    const WIDE = 'Must all exported invoices drop the legacy tax column for good?';
+    const wide = ask(['--goal', G2], WIDE);
+    refused(wide, new RegExp(`the owner already decided this: ${only2} .*that answer is for ${T2}, so approve-plan takes it for no other plan`), 'the goal\'s, after one ticket\'s');
+    assert.equal(pointsAt(wide), null, `and that Yes is not named to cite\n${wide.err}`);
+    const Q2 = ok(ask(['--goal', G2], WIDE, '--new-because', 'every ticket needs it'), 'asked for the goal');
+    // R6-3 P3: while that re-ask is open, a third is refused, and no command is offered
+    const third = ask(['--goal', G2], 'Must all exported invoices drop the legacy tax column for good now?');
+    refused(third, new RegExp(`the owner already decided this.*${Q2} asks this one-way door again and is still open: wait`), 'P3: a third while the re-ask is open');
     F.ok(F.old, ['answer', Q2, 'Yes']);
 
-    // a related door, or one that follows it, open or answered No, leaves the Yes the one to cite
-    const naming = (q, ...more) => ask(['--ticket', T3], q, ...more);
-    const rel = door({ goal: G2, question: 'Are the stored copies in the bucket deleted too?', context: `Beside ${Q2}.` }, -1, 'No');
-    ok(ask(['--ticket', T3], 'Is the audit table emptied afterwards?', '--context', `Not the column of ${Q2}: the audit rows.`, '--follows', Q2), 'a door that follows it is asked');
-    const still = naming('May this ticket drop the column as you said?', '--context', `You said Yes (${Q2}).`);
-    assert.equal(view(rel).status, 'answered');
-    refused(still, new RegExp(`already decided this: ${Q2}`), 'related doors cancel nothing');
-    citable(still, T3, Q2, 'related doors cancel nothing');
-    refused(ask(['--ticket', T3], 'Must all exported invoices drop the legacy tax column for good now?', '--context', 'x', '--follows', Q2), /this asks .* again: --new-because/, '--follows is never the same door');
+    // R6-1 P1: a different door that mentions the earlier one stops, in neutral words, and --follows gets through
+    const del = [['--ticket', T3], 'Are the stored copies in the bucket deleted for good too?', '--context', `After the column (${Q2}), the files themselves.`];
+    refused(ask(...del), NEUTRAL(Q2), 'P1');
+    const F1 = ok(ask(...del, '--follows', Q2), 'P1: --follows');
+    assert.equal(view(F1).follows ?? null, Q2, 'P1: kept on the question');
+    // P2: for the goal, and with no --context
+    refused(ask(['--goal', G2], `Is the audit table emptied as well?`, '--context', `See ${Q2}.`), NEUTRAL(Q2), 'P2');
+    ok(ask(['--goal', G2], 'Is the audit table emptied as well?', '--follows', Q2), 'P2: --follows, no context');
+    refused(ask(['--ticket', T3], WIDE, '--context', 'x', '--follows', Q2), /this asks .* again: --new-because/, '--follows is never the same door');
+    F.ok(F.old, ['answer', F1, 'No']);
+    const still = ask(...[['--ticket', T3], 'May this ticket drop the column as you said?', '--context', `You said Yes (${Q2}).`]);
+    refused(still, NEUTRAL(Q2), 'the doors that follow it cancel nothing');
+    citable(still, T3, Q2, 'the doors that follow it cancel nothing');
 
-    // the same door asked again and answered No: the older Yes is never named; what the owner said since is
-    const R = ok(naming('May this ticket drop the column as you said?', '--context', `You said Yes (${Q2}).`, '--new-because', 'the importer still reads it'), 'asked again with a reason');
+    // the door named directly is preferred to a newer one that only mentions it
+    const beside = door({ goal: G2, question: 'Does the importer stop reading old files?', context: `Beside ${Q2}.` }, -2, 'Yes');
+    assert.equal(pointsAt(ask(['--ticket', T3], 'May this ticket drop the column as you said?', '--context', `You said Yes (${Q2}).`)), Q2, 'F5: the one named');
+    assert.equal(view(beside).status, 'answered');
+
+    // asked again and answered No: the older Yes is never named; what the owner said since is
+    const named = (...more) => ask(['--ticket', T3], 'Can this ticket remove that column?', '--context', `See ${Q2}.`, ...more);
+    const R = ok(ask(['--ticket', T3], 'May this ticket drop the column as you said?', '--context', `You said Yes (${Q2}).`, '--new-because', 'the importer still reads it'), 'asked again with a reason');
     assert.equal(view(R).new_because, 'the importer still reads it');
-    refused(naming('Can this ticket remove that column?', '--context', `See ${Q2}.`), new RegExp(`${R} asks this one-way door again and is still open`), 'never asked twice while open');
+    refused(named(), new RegExp(`The owner is being asked ${R}: .*wait for their answer\\. If this is a different decision, ask it with --follows ${Q2}`), 'while it is open');
     F.ok(F.old, ['answer', R, 'No']);
-    const after = naming('Can this ticket remove that column?', '--context', `See ${Q2}.`);
+    const after = named('--dry-run');
     assert.equal(after.status, 0, after.err);
     assert.equal(pointsAt(after), null, `the older Yes is not named\n${after.err}`);
-    assert.match(after.err, new RegExp(`The owner answered ${R} .*another way \\("No"\\): that is a no`), 'the newer answer is said');
+    assert.match(after.err, new RegExp(`The owner answered ${R} .*another way \\("No"\\): the no stands`), 'the newer answer is said');
     assert.equal(pasteable(after), null, 'a plain no is not asked again');
     bind(T3, { goal: Q2 });
     ok(plan(T3, Q2), 'and approve-plan takes what it took before');
-    void only2;
+
+    // W2, website xxix-460 and stacks-426: the ticket's door is text with no id. The goal's agreed doors are listed, never refused on
+    const G3 = goal('Lead API');
+    feature('lead', [G3]);
+    const T4 = ticket('lead-460-enquiry', 'lead', ["OD1 (design §7): each lead's full answers are sent to the other system, kept with no scheduled deletion"]);
+    const od1 = door({ goal: G3, question: "Send each lead's full answers to the other system, where every message is kept with no scheduled deletion?", choices: [{ label: 'Yes' }, { label: 'No' }] }, 30, 'Yes');
+    const od2 = door({ goal: G3, question: 'Is the old intake sheet frozen on move day?' }, 29, 'No');
+    const listed = new RegExp(`already said yes to this one-way door of the same work; cite one if it covers this \\(act --class approve-plan --refs ${T4} .*\\):\\n  - ${od1}: `);
+    const bare = plan(T4);
+    refused(bare, /lists one-way doors; /, 'W2: the bare refusal');
+    assert.match(bare.err, listed, 'W2: the goal\'s Yes is listed');
+    const fresh = ask(['--ticket', T4], 'May this ticket post the brief and its links as the visitor sends it?');
+    ok(fresh, 'W2: ask is only warned');
+    assert.match(fresh.err, listed, 'W2: with the same list');
+    assert.doesNotMatch(`${bare.err}${fresh.err}`, new RegExp(od2), 'W2: never one answered No');
+    bind(T4, { goal: od1 });
+    ok(plan(T4, od1), 'W2: and it is accepted');
   } finally { F.done(); }
 });

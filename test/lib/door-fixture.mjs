@@ -59,14 +59,16 @@ export function doorFixture(name) {
   // what a refusal or a warning offers: the answer it says to cite, and the ask ready to paste
   const pointsAt = (r) => /act --class approve-plan --refs \S+ --approved (q-\d{8}-\d{9}-\w+)/.exec(r.err)?.[1] ?? null;
   const pasteable = (r) => /\n {2}(ask --kind one-way-door [^\n]*)(?:\n|$)/.exec(r.err)?.[1] ?? null;
-  // run the printed ask as bash reads it
-  const paste = (r, why) => {
+  // run the printed ask as bash reads it, with the <…> the kit left for the supervisor written in (rec, question)
+  const paste = (r, why, { rec, question } = {}) => {
     const cmd = pasteable(r);
     assert.ok(cmd, `${why}: no ask to paste\n${r.err}`);
-    const argv = execFileSync('bash', ['-c', `printf '%s\\0' ${cmd}`], { encoding: 'utf8' }).split('\0').slice(0, -1);
+    const printed = execFileSync('bash', ['-c', `printf '%s\\0' ${cmd}`], { encoding: 'utf8' }).split('\0').slice(0, -1);
+    const argv = printed.map((x) => (x.startsWith('<write') && rec ? rec : x.startsWith('<reword') && question ? question : x));
+    if (rec || question) refused(F.run(old, printed, SUP), /this still has a <…> the kit left for you to write/, `${why}: unfilled`);
     const asked = F.run(old, argv, SUP);
     assert.equal(asked.status, 0, `${why}: the pasted ask\n${cmd}\n${asked.err}`);
-    return { argv, v: view(firstId(asked.out)) };
+    return { printed, argv, v: view(firstId(asked.out)) };
   };
   const refused = (r, re, why) => { assert.notEqual(r.status, 0, `${why}: ${r.out}`); assert.match(r.err, re, `${why}: ${r.err}`); };
   const ok = (r, why) => { assert.equal(r.status, 0, `${why}: ${r.err}`); return firstId(r.out); };
