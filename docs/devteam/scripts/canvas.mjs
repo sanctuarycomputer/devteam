@@ -1754,26 +1754,40 @@ const ALIGN_CSS = { start: 'flex-start', center: 'center', end: 'flex-end', stre
 const JUSTIFY_CSS = { start: 'flex-start', center: 'center', end: 'flex-end', between: 'space-between' };
 const isRef = (v) => isObj(v) && own(v, '$ref');
 
+// A typography token's five CSS properties, in order; each is also its variable's suffix (canvas-doc@1 §11).
+const TYPE_PARTS = ['font-family', 'font-size', 'font-weight', 'line-height', 'letter-spacing'];
+// A colour token's value as CSS: `rgb(r g b / a)`, the components times 255 rounded, `a` 1 when absent.
+const tokenRgb = (t) => {
+  const [r, g, b] = t.components.map((c) => Math.round(c * 255));
+  return `rgb(${r} ${g} ${b} / ${String(own(t, 'alpha') ? t.alpha : 1)})`;
+};
+
 // Checked values to CSS, with `$ref`s resolved against the document's tokens (a valid document's
-// refs all resolve to a token of the right type).
-function cssOf(tokens) {
+// refs all resolve to a token of the right type). The value writer: with `vars` (token path → its
+// export name, cssName's `token`), a `$ref` is written `var(--<name>)` instead of its value, and a
+// typography font as its five variables; `len` stays the number either way, since what a declaration
+// is written for (a stroke above 0, a radius not 0) is decided by the value, never the writing.
+function cssOf(tokens, vars = null) {
   const token = (path) => {
     let v = tokens;
     for (const seg of path.split('.')) v = ownGet(v, seg);
     return v.$value;
   };
-  const number = (v) => (isRef(v) ? token(v.$ref) : v); // fontWeight, number
+  const ref = (v) => `var(--${vars.get(v.$ref)})`;
+  const written = (v, literal) => (isRef(v) && vars ? ref(v) : literal(v));
+  const number = (v) => written(v, (x) => String(isRef(x) ? token(x.$ref) : x)); // fontWeight, number
   const len = (v) => (isRef(v) ? token(v.$ref).value : v); // dim, len: a number of px
-  const px = (v) => `${String(len(v))}px`;
-  const color = (v) => {
-    if (!isRef(v)) return v;
-    const t = token(v.$ref);
-    const [r, g, b] = t.components.map((c) => Math.round(c * 255));
-    return `rgb(${r} ${g} ${b} / ${String(own(t, 'alpha') ? t.alpha : 1)})`;
-  };
-  const family = (v) => FAMILY_CSS[isRef(v) ? token(v.$ref) : v];
+  const px = (v) => written(v, (x) => `${String(len(x))}px`);
+  const color = (v) => written(v, (x) => (isRef(x) ? tokenRgb(token(x.$ref)) : x));
+  const family = (v) => written(v, (x) => FAMILY_CSS[isRef(x) ? token(x.$ref) : x]);
   const track = (t) => (typeof t === 'number' ? `${String(t)}px` : t);
-  return { token, number, len, px, color, family, track };
+  // A typography token's five values, in the order its variables are named.
+  const typography = (f) => {
+    if (vars) return TYPE_PARTS.map((part) => `var(--${vars.get(f.$ref)}-${part})`);
+    const t = token(f.$ref);
+    return [FAMILY_CSS[t.fontFamily], `${String(t.fontSize.value)}px`, String(t.fontWeight), String(t.lineHeight), `${String(t.letterSpacing.value)}px`];
+  };
+  return { token, number, len, px, color, family, track, typography };
 }
 
 // A node's own values as `resolve` gives a descendant's: every plain property path, its default when
@@ -1842,12 +1856,11 @@ function textDecls(css, v) {
   const out = [['white-space', 'pre-wrap']];
   const f = v.font;
   if (isRef(f)) {
-    const t = css.token(f.$ref);
-    out.push(['font-family', FAMILY_CSS[t.fontFamily]], ['font-size', `${String(t.fontSize.value)}px`], ['font-weight', String(t.fontWeight)]);
-    out.push(['line-height', String(t.lineHeight)], ['letter-spacing', `${String(t.letterSpacing.value)}px`]);
+    const five = css.typography(f);
+    TYPE_PARTS.forEach((prop, i) => out.push([prop, five[i]]));
   } else {
-    out.push(['font-family', css.family(f.family)], ['font-size', css.px(f.size)], ['font-weight', String(css.number(f.weight))]);
-    out.push(['line-height', String(css.number(f.lineHeight))]);
+    out.push(['font-family', css.family(f.family)], ['font-size', css.px(f.size)], ['font-weight', css.number(f.weight)]);
+    out.push(['line-height', css.number(f.lineHeight)]);
   }
   out.push(['color', css.color(v.color)], ['text-align', v.align]);
   return out;
@@ -2019,4 +2032,257 @@ export function staticPage(doc) {
     + `<title>${escHtml(title)}</title><style>${STATIC_STYLE}</style></head>`
     + `<body><main${attr('data-page', page.id)}>${parts.join('')}</main></body></html>\n`;
   return { ok: true, html };
+}
+
+// ---- the exports (canvas-doc@1 §11): pure functions of a valid document, the same bytes every run ----
+
+// What one export's files may hold together, as JavaScript's `length` counts; past it, later instances
+// are cut, and an export whose text outside instances passes it alone is refused `limit`.
+export const EXPORT_MAX_CHARS = 16000000;
+
+// Every name an export uses, claimed from one set in document order (§11 Names): each page's name, then
+// its tree depth first, children in order (a component claiming `<name>` and `<name>-at` together); then
+// the tokens depth first in key order (a typography token claiming its five variables together).
+// `{ page: id → name, node: id → name, token: path → name }`; a component's `-at` is its name's.
+export function cssName(doc) {
+  const sanitise = (s, empty, lead = true) => {
+    let out = s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-/, '').replace(/-$/, '');
+    if (out === '') out = empty;
+    return lead && /^[0-9]/.test(out) ? `n${out}` : out;
+  };
+  const taken = new Set();
+  const next = new Map(); // a stem and its suffixes → the first number not yet tried, so a claim never rescans
+  const claim = (stem, ends) => {
+    const key = `${stem}\u0000${ends.join('\u0000')}`;
+    for (let k = next.get(key) ?? 1; ; k++) {
+      const name = k === 1 ? stem : `${stem}-${k}`;
+      if (ends.some((e) => taken.has(name + e))) continue;
+      for (const e of ends) taken.add(name + e);
+      next.set(key, k + 1);
+      return name;
+    }
+  };
+  const page = new Map();
+  const node = new Map();
+  const token = new Map();
+  for (const pg of doc.pages) {
+    page.set(pg.id, claim(sanitise(pg.name, 'page'), ['']));
+    const stack = [...pg.children].reverse();
+    while (stack.length) {
+      const id = stack.pop();
+      const n = doc.nodes[id];
+      node.set(id, claim(sanitise(n.name ?? '', n.type), n.type === 'component' ? ['', '-at'] : ['']));
+      if (Array.isArray(n.children)) for (let i = n.children.length - 1; i >= 0; i--) stack.push(n.children[i]);
+    }
+  }
+  const walk = (group, segs, path) => {
+    for (const k of Object.keys(group)) {
+      const v = group[k];
+      const s = [...segs, sanitise(k, 'token', segs.length === 0)];
+      const p = path ? `${path}.${k}` : k;
+      if (isTokenNode(v)) token.set(p, claim(s.join('-'), v.$type === 'typography' ? TYPE_PARTS.map((x) => `-${x}`) : ['']));
+      else if (isObj(v)) walk(v, s, p);
+    }
+  };
+  walk(doc.tokens, [], '');
+  return { page, node, token };
+}
+
+// The tokens as one `:root` block (§11 The tokens export), the variables in the order their names are
+// claimed: `tokens.css`, and the first line of `canvas.css`. `names` is cssName's (made when absent).
+export function tokenVars(doc, names = cssName(doc)) {
+  const decls = [];
+  const walk = (group, path) => {
+    for (const k of Object.keys(group)) {
+      const v = group[k];
+      const p = path ? `${path}.${k}` : k;
+      if (!isTokenNode(v)) { if (isObj(v)) walk(v, p); continue; }
+      const name = names.token.get(p);
+      const x = v.$value;
+      if (v.$type === 'color') decls.push([name, tokenRgb(x)]);
+      else if (v.$type === 'dimension') decls.push([name, `${String(x.value)}px`]);
+      else if (v.$type === 'fontFamily') decls.push([name, FAMILY_CSS[x]]);
+      else if (v.$type === 'typography') {
+        const five = [FAMILY_CSS[x.fontFamily], `${String(x.fontSize.value)}px`, String(x.fontWeight), String(x.lineHeight), `${String(x.letterSpacing.value)}px`];
+        TYPE_PARTS.forEach((part, i) => decls.push([`${name}-${part}`, five[i]]));
+      } else decls.push([name, String(x)]); // number, fontWeight
+    }
+  };
+  walk(doc.tokens, '');
+  return `:root{${decls.map(([k, x]) => `--${k}:${x}`).join(';')}}`;
+}
+
+// The nodes placed by hand (§11 The report's `loose`): each child of a frame or component whose
+// `layout.mode` is `none`, once, where the document holds it, in document order, as { id, page, parent }.
+// A page's own children are not loose.
+export function looseNodes(doc) {
+  const out = [];
+  for (const pg of doc.pages) {
+    const stack = [...pg.children].reverse();
+    while (stack.length) {
+      const id = stack.pop();
+      const n = doc.nodes[id];
+      if (n.parent !== pg.id && ownValues(doc.nodes[n.parent])['layout.mode'] === 'none') out.push({ id, page: pg.id, parent: n.parent });
+      if (Array.isArray(n.children)) for (let i = n.children.length - 1; i >= 0; i--) stack.push(n.children[i]);
+    }
+  }
+  return out;
+}
+
+// The web export (§11 The web export): one `<page name>.html` per page, in page order, then
+// `canvas.css`, and the report `{ loose, cut, images }`; or `{ ok: false, errors }`, validate's list (the
+// file check skipped) or the cap's one entry. Every element a node writes carries its class and
+// `data-node`, and `data-in` inside an instance's copy; no `style` attribute, no script. Each rule holds
+// the declarations staticPage writes, with every `$ref` as `var(--<token>)`. canvas.css: the tokens'
+// `:root` block, the reset, every node's base rule in document order (instances aside), then the
+// instances' rules: an instance's own class (where it sits, and its component root's box), and for each
+// element of its copy whose declarations, from the instance's resolved values, differ from its base
+// rule's, `.<instance> .<node>{…}` holding all of them, what the base sets and they don't set back
+// (`display` to `block`, any other to `revert`). Instances are written expanded, as staticPage writes
+// them, by an explicit stack; each instance's rules are written once, where it is first expanded.
+export function exportWeb(doc) {
+  const errors = validate(doc, { images: null });
+  if (errors.length) return { ok: false, errors };
+  const nodes = doc.nodes;
+  const names = cssName(doc);
+  const css = cssOf(doc.tokens, names.token);
+  const cls = (id) => names.node.get(id);
+  const resolved = new Map();
+  const resolveOf = (id) => {
+    if (!resolved.has(id)) resolved.set(id, resolve(doc, id));
+    return resolved.get(id);
+  };
+  const modeOf = (parent) => (own(nodes, parent) ? ownValues(nodes[parent])['layout.mode'] : 'page'); // a page's own children: 'page'
+  // A node's declarations from its values `v` under a parent of layout mode `pm`: { el, path } (`path`
+  // a vector's <path>, else null).
+  const declsOf = (n, v, pm) => {
+    const common = commonDecls(css, v, pm, false);
+    const absolute = pm === 'page' || pm === 'none';
+    const hidden = v.visible === false;
+    switch (n.type) {
+      case 'frame':
+      case 'component': return { el: [...common, ...boxDecls(css, v, absolute, hidden)], path: null };
+      case 'instance': return { el: [...common, ...boxDecls(css, ownValues(nodes[n.component]), absolute, hidden)], path: null };
+      case 'rect': return { el: [...common, ...paintDecls(css, v), ...radiusDecls(css, v)], path: null };
+      case 'ellipse': return { el: [...common, ...paintDecls(css, v), ['border-radius', '50%']], path: null };
+      case 'text': return { el: [...common, ...textDecls(css, v)], path: null };
+      case 'vector': {
+        const path = [['fill', v.fill === null ? 'none' : css.color(v.fill)]];
+        if (v.stroke !== null) path.push(['stroke', css.color(v.stroke)], ['stroke-width', css.px(v.strokeWidth)]);
+        return { el: [...common, ['overflow', 'visible']], path };
+      }
+      default: return { el: [...common, ['object-fit', v.fit], ...radiusDecls(css, v)], path: null }; // image
+    }
+  };
+  // A node's base declarations: its own values, under its own parent.
+  const baseOf = (id) => declsOf(nodes[id], ownValues(nodes[id]), modeOf(nodes[id].parent));
+  const block = (decls) => decls.map(([k, x]) => `${k}:${x}`).join(';');
+  const same = (a, b) => a.length === b.length && a.every(([k, x], i) => b[i][0] === k && b[i][1] === x);
+  // `decls` whole, then each property `base` sets and `decls` doesn't, set back.
+  const whole = (decls, base) => {
+    const set = new Set(decls.map(([k]) => k));
+    const back = [...new Set(base.map(([k]) => k))].filter((k) => !set.has(k)).map((k) => [k, k === 'display' ? 'block' : 'revert']);
+    return [...decls, ...back];
+  };
+  const baseRules = [];
+  const instRules = [];
+  let chars = 0; // everything written so far, every file together
+  let inside = 0; // of it, what instances' copies wrote (their elements and their rules)
+  const rule = (list, selector, decls, within) => {
+    const s = `${selector}{${block(decls)}}\n`;
+    list.push(s);
+    chars += s.length;
+    if (within) inside += s.length;
+  };
+  const pageNames = doc.pages.map((pg) => `${names.page.get(pg.id)}.html`);
+  const head = (pg) => `<!doctype html>\n<!-- Exported by the devteam kit from canvas.json. -->\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta${attr('name', 'viewport')}${attr('content', VIEWPORT)}>\n`
+    + `<link rel="stylesheet" href="canvas.css">\n<title>${escHtml(pg.name !== '' ? pg.name : pg.id)}</title>\n</head>\n<body>\n<main${attr('data-page', pg.id)}>\n`;
+  const TAIL = '</main>\n</body>\n</html>\n';
+  const RESET = '*{box-sizing:border-box;margin:0;padding:0}img,svg{display:block}\n';
+  const root = `${tokenVars(doc, names)}\n`;
+  chars += root.length + RESET.length;
+  const expanded = new Set(); // instances whose rules are written
+  const ownRuled = new Set(); // instances whose own class is written
+  const cut = [];
+  const images = [];
+  const imageSeen = new Set();
+  const files = [];
+  for (const pg of doc.pages) {
+    const parts = [];
+    const write = (s, within) => { parts.push(s); chars += s.length; if (within) inside += s.length; };
+    const h = head(pg);
+    chars += h.length + TAIL.length;
+    const cutHere = new Set();
+    const stack = [];
+    // an open item: { id, depth, inst (the resolve map its values come from, null outside instances),
+    // scope (that instance's id), pm (its parent's layout mode), within (the ids of the instances it is
+    // inside, outermost first), rules (whether this copy writes the scope's rules) }; a close: { close,
+    // inside (whether it is written inside an instance's copy, counted apart for the cap) }
+    const pushChildren = (ids, o) => { for (let i = ids.length - 1; i >= 0; i--) stack.push({ ...o, id: ids[i] }); };
+    pushChildren(pg.children, { depth: 1, inst: null, scope: null, pm: 'page', within: [], rules: false });
+    while (stack.length) {
+      const item = stack.pop();
+      if (own(item, 'close')) { write(item.close, item.inside); continue; }
+      const { id, depth, inst, scope, pm, within } = item;
+      const n = nodes[id];
+      const v = inst ? inst[id] : ownValues(n);
+      const d = declsOf(n, v, pm);
+      const name = cls(id);
+      const pad = '  '.repeat(depth);
+      const inCopy = within.length > 0;
+      if (!inCopy) {
+        if (n.type !== 'instance') rule(baseRules, `.${name}`, d.el, false);
+        if (d.path) rule(baseRules, `.${name} path`, d.path, false);
+      } else if (item.rules) {
+        const b = baseOf(id);
+        if (!same(d.el, b.el)) rule(instRules, `.${cls(scope)} .${name}`, whole(d.el, b.el), true);
+        if (d.path && !same(d.path, b.path)) rule(instRules, `.${cls(scope)} .${name} path`, whole(d.path, b.path), true);
+      }
+      const marks = `${attr('class', name)}${inCopy ? attr('data-in', within.join('/')) : ''}${attr('data-node', id)}`;
+      switch (n.type) {
+        case 'frame':
+        case 'component':
+          write(`${pad}<div${marks}>\n`, inCopy);
+          stack.push({ close: `${pad}</div>\n`, inside: inCopy });
+          pushChildren(n.children, { depth: depth + 1, inst, scope, pm: v['layout.mode'], within, rules: item.rules });
+          break;
+        case 'instance': {
+          if (!ownRuled.has(id)) { ownRuled.add(id); rule(instRules, `.${name}`, baseOf(id).el, false); }
+          // the cut, at every instance, nested ones included: once what is written reaches the cap
+          if (chars >= EXPORT_MAX_CHARS) {
+            write(`${pad}<div${marks}${attr('data-cut', 'true')}></div>\n`, inCopy);
+            if (!cutHere.has(id)) { cutHere.add(id); cut.push({ id, page: pg.id }); }
+            break;
+          }
+          const comp = nodes[n.component];
+          write(`${pad}<div${marks}>\n`, inCopy);
+          stack.push({ close: `${pad}</div>\n`, inside: inCopy }); // an instance's own element is where it sits
+          const first = !expanded.has(id);
+          expanded.add(id);
+          pushChildren(comp.children, { depth: depth + 1, inst: resolveOf(id), scope: id, pm: ownValues(comp)['layout.mode'], within: [...within, id], rules: first });
+          break;
+        }
+        case 'text':
+          write(`${pad}<div${marks}>${escHtml(v.text)}</div>\n`, inCopy);
+          break;
+        case 'vector':
+          write(`${pad}<svg${marks}><path${attr('d', v.path)}></path></svg>\n`, inCopy);
+          break;
+        case 'image': {
+          const file = v.src.slice('images/'.length);
+          if (!imageSeen.has(file)) { imageSeen.add(file); images.push(file); }
+          write(`${pad}<img${marks}${attr('src', v.src)}${attr('alt', v.name)}>\n`, inCopy);
+          break;
+        }
+        default: // rect, ellipse
+          write(`${pad}<div${marks}></div>\n`, inCopy);
+      }
+    }
+    files.push({ name: pageNames[files.length], text: `${h}${parts.join('')}${TAIL}` });
+  }
+  if (chars - inside > EXPORT_MAX_CHARS) {
+    return { ok: false, errors: [{ rule: 'limits', code: 'limit', where: 'export', message: `the export outside instances is ${chars - inside} characters, past ${EXPORT_MAX_CHARS}` }] };
+  }
+  files.push({ name: 'canvas.css', text: `${root}${RESET}${baseRules.join('')}${instRules.join('')}` });
+  return { ok: true, files, report: { loose: looseNodes(doc), cut, images } };
 }
