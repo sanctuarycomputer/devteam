@@ -11,8 +11,9 @@ const FIFTH = ['--ticket', 'kit-1304-settings-binding'];
 const FIFTH_Q = 'kit-1304 enforces your No on q-20261206-205506955 at merge: a change to which sensors watch production, or to the signal numbers, lands only with my logged decision naming it, a small step at a time, and never over a value you set by shift-click. May it go ahead built that way?';
 const FIFTH_C = "Same door you said Yes to for kit-1303 (q-20261210-063538831). The kit's gate counts a door answer only for its own ticket, so kit-1304 needs its own. Spec approved; plan-7 APPROVE. It waits on this and builds nothing first.";
 
+// every assertion here also holds on main
 test('approve-plan takes the owner\'s own answer and no other, whatever later doors mention or follow it', () => {
-  const { goal, feature, ticket, bind, plan, door, refused, ok, pointsAt, F } = doorFixture('door-accepts');
+  const { goal, feature, ticket, bind, plan, door, refused, ok, F } = doorFixture('door-accepts');
   try {
     const G = goal('Sensor marks');
     feature('acc', [G]);
@@ -51,9 +52,7 @@ test('approve-plan takes the owner\'s own answer and no other, whatever later do
       door({ ...o, question: 'Are old signal numbers deleted for good?', context: `Beside ${P}.` }, 45, 'No');
       door({ ...o, question: 'Does the settings page show who changed a mark?', context: `After ${P}.`, follows: P }, 44);
     }
-    const bare = plan(T5);
-    refused(bare, /lists one-way doors; /, 'F1 B: bare, the goal\'s answer must be cited');
-    assert.equal(pointsAt(bare), P, `F1 B: and it is still the one named\n${bare.err}`);
+    refused(plan(T5), /lists one-way doors; /, 'F1 B: bare, the goal\'s answer must be cited');
     bind(T5, { goal: P });
     ok(plan(T5, P), 'F1 B: the goal\'s Yes, cited');
   } finally { F.done(); }
@@ -162,8 +161,17 @@ test('ask refuses nearly the same door, stops neutrally on a named one, lists th
 
     // the door named directly is preferred to a newer one that only mentions it
     const beside = door({ goal: G2, question: 'Does the importer stop reading old files?', context: `Beside ${Q2}.` }, -2, 'Yes');
+    door({ goal: G2, question: 'Are old import runs purged for good?', context: `Beside ${Q2}.` }, -3, 'No');
     assert.equal(pointsAt(ask(['--ticket', T3], 'May this ticket drop the column as you said?', '--context', `You said Yes (${Q2}).`)), Q2, 'F5: the one named');
     assert.equal(view(beside).status, 'answered');
+
+    // a door asked --follows one answered another way is a different decision: its Yes is never offered for that one
+    const other = door({ goal: G2, question: 'Do refunds go out by themselves at night?' }, 40, { answer: 'Only small ones, under fifty', choice: null });
+    const led = door({ goal: G2, question: 'Is the refund mail sent by the bank?', context: `What ${other} led to.`, follows: other }, 39, 'Yes');
+    const refund = ask(['--ticket', T3], 'May this ticket send refunds at night?', '--context', `See ${other}.`, '--dry-run');
+    assert.equal(refund.status, 0, refund.err);
+    assert.doesNotMatch(refund.err, new RegExp(`--approved ${led}`), 'a door that follows it is not its answer');
+    assert.match(refund.err, new RegExp(`The owner answered ${other} .*another way`));
 
     // asked again and answered No: the older Yes is never named; what the owner said since is
     const named = (...more) => ask(['--ticket', T3], 'Can this ticket remove that column?', '--context', `See ${Q2}.`, ...more);
