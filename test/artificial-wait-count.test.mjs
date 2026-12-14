@@ -134,6 +134,12 @@ test('C5, C6: observe-metrics records each ticket\'s finding once a day; two cle
   const bothAt = sinceOf('web-31-both', 'web-20-super') + 6 * H;
   assert.equal(findings(bothAt).find((x) => x.subject === 'web-31-both').key, 'order-edge+superseded-edge');
   assert.equal(count(bothAt), '5');
+  // and observed in one line, they are still two, open or cleared
+  ok(['observe-metrics'], { at: bothAt });
+  assert.ok(observed().some((l) => l.source_key === 'metrics:artificial-wait:web-31-both:order-edge+superseded-edge'), 'one observation names both kinds');
+  assert.equal(count(bothAt), '5', 'open and observed, two kinds are two waits');
+  set('web-31-both', { depends_on: [] });
+  assert.equal(count(bothAt), '5', 'cleared, the one observation still counts as two waits');
 });
 
 // A stand-in fleet on the machine's list: its kit runs body, after writing what it was given
@@ -142,7 +148,7 @@ const fleet = (body) => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(HOME, `fleet-${++n}-`)));
   const dir = path.join(root, 'docs/devteam/scripts');
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'devteam.mjs'), `import fs from 'node:fs';\nfs.writeFileSync(new URL('./ran.json', import.meta.url), JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), ours: Object.keys(process.env).filter((k) => k.startsWith('DEVTEAM_') || k === 'TMUX_PANE') }));\n${body}\n`);
+  fs.writeFileSync(path.join(dir, 'devteam.mjs'), `import fs from 'node:fs';\nfs.writeFileSync(new URL('./ran.json', import.meta.url), JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), ours: Object.keys(process.env).filter((k) => k.startsWith('DEVTEAM_') || k.startsWith('GIT_') || k === 'TMUX_PANE') }));\n${body}\n`);
   return root;
 };
 const list = (...roots) => {
@@ -162,10 +168,14 @@ const refused = (names, env) => {
 test('C7: --box asks each listed fleet\'s own kit, at its root with no DEVTEAM_* of ours, and prints the sum', () => {
   const a = fleet('console.log("a line before\\n2");'), b = fleet('console.log(3);');
   list(a, b);
-  assert.equal(ok(BOX, { env: { TMUX_PANE: '%99' } }), '5');
+  assert.equal(ok(BOX, { env: { TMUX_PANE: '%99', GIT_DIR: path.join(F.old, '.git'), GIT_WORK_TREE: F.old } }), '5');
   for (const root of [a, b]) assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'docs/devteam/scripts/ran.json'), 'utf8')), { args: ['waits', '--artificial', '--count', '--days', '7'], cwd: root, ours: [] });
   list(a, b, a);
   assert.equal(ok(BOX), '5', 'two records of one project count once');
+  const link = path.join(HOME, 'a-by-another-path');
+  fs.symlinkSync(a, link);
+  list(a, b, link);
+  assert.equal(ok(BOX), '5', 'one project by two paths counts once');
   // a stray (a root in a scratchpad), which only the machine's own list has: no DEVTEAM_HUB_PORT
   const own = path.join(HOME, '.devteam', 'repos-4320');
   const stray = path.join(HOME, 'scratchpad', 'x');
@@ -187,6 +197,11 @@ test('C8: a fleet that can\'t be counted is named on stderr, with exit 1 and no 
   refused([lacks]);
   list(good, older);
   refused([older, 'no count']);
+  for (const digits of [26, 400]) {
+    const huge = fleet(`console.log('${'9'.repeat(digits)}');`);
+    list(good, huge);
+    refused([huge, 'no count']);
+  }
   list(good, gone);
   refused([`${gone}: the folder is gone`]);
   const bare = fs.realpathSync(fs.mkdtempSync(path.join(HOME, 'bare-')));
@@ -238,4 +253,42 @@ test('C11: the flags are refused where they mean nothing', () => {
     assert.match(r.err, why);
     assert.equal(r.out, '');
   }
+});
+
+test('C15: waits reads git once a question, as ready does: fewer git runs, the same words, and nothing written', () => {
+  const bin = path.join(HOME, 'bin');
+  const calls = path.join(HOME, 'git-calls.txt');
+  const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8', timeout: 10000 }).stdout.trim();
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\necho x >> '${calls}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  const at = order + 6 * H;
+  const reads = [['waits'], ['waits', '--json'], ['waits', '--artificial'], ['waits', '--artificial', '--count'], ['waits', 'web-12-mixed']];
+  // every read's words and git runs, with the caches warm (the first read fills run/cache)
+  const readAll = () => {
+    ok(['waits'], { at });
+    fs.writeFileSync(calls, '');
+    const said = reads.map((a) => run(a, { at, env: { PATH: `${bin}${path.delimiter}${process.env.PATH}`, DEVTEAM_TEST_READ_CACHE_TRACE: '1' } }));
+    return { said, git: fs.readFileSync(calls, 'utf8').length / 2 };
+  };
+  // everything the project holds but git's own files and the kit's read cache; with its time, as a file
+  // written again with the same words is written too
+  const tree = () => {
+    const files = [];
+    const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.name === '.git' || p.endsWith('docs/devteam/run/cache')) continue; if (e.isDirectory()) walk(p); else files.push([path.relative(F.old, p), fs.statSync(p).mtimeMs, fs.readFileSync(p, 'utf8')]); } };
+    walk(F.old);
+    return files.sort((x, y) => x[0].localeCompare(y[0]));
+  };
+  const before = tree();
+  const now = readAll();
+  assert.deepEqual(tree(), before, 'no file of the project changed');
+  for (const r of now.said) { assert.equal(r.status, 0, r.err); assert.doesNotMatch(r.err, /log write/); }
+  // the same kit with waits out of GIT_READ_ONLY, asking git afresh each time
+  const src = fs.readFileSync(DT, 'utf8');
+  let live;
+  try {
+    fs.writeFileSync(DT, src.replace(/^(const GIT_READ_ONLY = new Set\(\[.*?), 'waits'/m, '$1'));
+    live = readAll();
+  } finally { fs.writeFileSync(DT, src); }
+  assert.deepEqual(now.said.map((r) => r.out), live.said.map((r) => r.out), 'the same words either way');
+  assert.ok(now.git < live.git, `fewer git runs: ${now.git}, not under ${live.git}`);
 });
