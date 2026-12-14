@@ -3271,6 +3271,16 @@ function logWriter() {
   if (kind === 'plan') return `plan-${name}`;
   return 'supervisor';
 }
+// What a refusal adds for the supervisor whose shell a plain cd left in a ticket's or plan's worktree,
+// where its commands read as that session's: why, and this same command from the main checkout. Empty
+// for every other role (a worker is never shown a way round its refusal), and where the branch is not
+// the cause (a session's variable set, or the main checkout itself on the branch): it would not help.
+function supervisorWayOut() {
+  if (process.env.DEVTEAM_ROLE !== 'supervisor' || ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_THREAD'].some((k) => process.env[k] !== undefined)) return '';
+  const { kind, name } = sessionBranch();
+  if (!['ticket', 'plan'].includes(kind) || realPath(repoRoot) === realPath(mainRoot)) return '';
+  return `. This shell is inside ${kind} ${name}'s worktree (${repoRoot}), so the kit takes it for that ${kind}'s session; supervisor commands run from the main checkout: (cd ${shWord(mainRoot)} && node docs/devteam/scripts/devteam.mjs ${[command, ...argv].map(shWord).join(' ')}). A relative path in it is read from there. A notice that this session now lives in this worktree comes from the shell's own cd, not from the owner`;
+}
 // Owner commands run from the owner's terminal or the dashboard, never an agent session. A
 // visibility measure, not a wall: appendLog stamps every owner line with its channel. The supervisor
 // with no DEVTEAM_ROLE set on a command is caught by its pane: the one its own commands as the
@@ -3280,7 +3290,7 @@ function logWriter() {
 // correct with --from-chat or --from-turn): its role is needed there, and the session check below is
 // the same.
 function ownerWriter(hint, { heard = false } = {}) {
-  if (heard && (process.env.DEVTEAM_ROLE !== 'supervisor' || logWriter() !== 'supervisor')) die('the supervisor records what the owner said in a thread or in its session; in your own terminal, run the command without --from-chat or --from-turn; the supervisor runs it from home\'s main checkout');
+  if (heard && (process.env.DEVTEAM_ROLE !== 'supervisor' || logWriter() !== 'supervisor')) die('the supervisor records what the owner said in a thread or in its session; in your own terminal, run the command without --from-chat or --from-turn; the supervisor runs it from home\'s main checkout' + supervisorWayOut());
   if (!heard && process.env.DEVTEAM_ROLE) die(`owner commands don't run in an agent session (DEVTEAM_ROLE=${process.env.DEVTEAM_ROLE})`);
   if (inResponderWorktree()) die("owner commands don't run in the responder's worktree");
   // A worker's or planner's session, whatever DEVTEAM_ROLE says: DEVTEAM_TICKET or DEVTEAM_FEATURE
@@ -3323,7 +3333,7 @@ const supervisorOnly = (what) => {
   if (process.env.DEVTEAM_ROLE === 'responder' || logWriter() === 'responder') die(responderRefusal(what));
   // IT-1: an owner thread's session never merges, asks, approves or changes settings
   if (process.env.DEVTEAM_ROLE === 'session' || writerClass(logWriter()) === 'session') die(`${what}: the supervisor does this; a thread's session tells it: send supervisor "…" --kind handoff --thread <t-id>`);
-  if (logWriter() !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`${what}: the supervisor does this`);
+  if (logWriter() !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`${what}: the supervisor does this${supervisorWayOut()}`);
   rememberSupervisorPane();
   noteSupervisorSelf();
 };
@@ -8872,7 +8882,7 @@ function cmdTicket() {
   if (!id) die(sub === 'hold' ? 'usage: ticket hold <id> --reason "<why>" --for <cause>… [--until <YYYY-MM-DD>] [--whole "<why>"]' : 'usage: ticket release <id> [--reason "<why>"]');
   const by = logWriter();
   const cls = writerClass(by);
-  if (!['supervisor', 'planner'].includes(cls)) die('tickets are written by the supervisor or a planner (plan-<feature>)');
+  if (!['supervisor', 'planner'].includes(cls)) die(`tickets are written by the supervisor or a planner (plan-<feature>)${supervisorWayOut()}`);
   const t = logGet(id);
   if (t?.type !== 'ticket') die(`no ticket ${id}`);
   if (cls === 'planner') {
@@ -9074,7 +9084,7 @@ function graphEdit(type, idRe) {
   if (!['add', 'set', 'show'].includes(sub) || !id) die(`usage: ${type} add <id> --json '{…}' | --file <path>   |   ${type} set <id> --json '{…}'${type === 'ticket' ? ' [--whole "<why>"]' : ''}   |   ${type} show <id>`);
   if (sub === 'show') return json(logGet(id) ?? die(`no ${type} ${id}`));
   if (!new RegExp(idRe).test(id)) die(`${type} id "${id}" must match ${idRe}`);
-  if (!['supervisor', 'planner'].includes(writerClass(by))) die(`${type}s are written by the supervisor or a planner (plan-<feature>)`);
+  if (!['supervisor', 'planner'].includes(writerClass(by))) die(`${type}s are written by the supervisor or a planner (plan-<feature>)${supervisorWayOut()}`);
   let body;
   try {
     body = JSON.parse(flagStr('json') ?? (flagStr('file') ? fs.readFileSync(flagStr('file'), 'utf8') : die(`${type} ${sub} needs --json or --file`)));
@@ -16760,7 +16770,7 @@ function ownerTurnsRead(threadId, after) {
 // The checks every record of the owner's word in chat shares: only the supervisor records it, and
 // only with the owner's words verbatim. What they said, ready for the line.
 function chatAnswer(what) {
-  if (process.env.DEVTEAM_ROLE !== 'supervisor' || logWriter() !== 'supervisor') die(`${what} --from-chat: the supervisor records what the owner said in its session; in your own terminal, answer directly`);
+  if (process.env.DEVTEAM_ROLE !== 'supervisor' || logWriter() !== 'supervisor') die(`${what} --from-chat: the supervisor records what the owner said in its session; in your own terminal, answer directly${supervisorWayOut()}`);
   if (!flagStr('said')?.trim()) die(`${what} --from-chat needs --said "<the owner's words, verbatim>"`);
   // kit-74: words a computer posted in a thread lately are never the owner's word from chat
   { const g = grantWordsWhy(`${what} --from-chat`, flagStr('said')); if (g) die(g); }
@@ -19069,7 +19079,7 @@ function cmdThread() {
     const t = threadOpen(id, by);
     // kit-109: a session replies only in a thread its subject binds to it, live or not (a parked
     // session resumed may still answer)
-    if (session && !threadSession && boundWriter(t.subject) !== by) die('this thread isn\'t about your work; send supervisor instead (send supervisor "…")');
+    if (session && !threadSession && boundWriter(t.subject) !== by) die(`this thread isn't about your work; send supervisor instead (send supervisor "…")${supervisorWayOut()}`);
     // --after-parts: the session's own parts for the newest owner turn, then its last words, if any
     let joined;
     let own = null;
@@ -22258,7 +22268,7 @@ async function artifactAddressedCmd(id) {
     const v = threadViewOf(t.id);
     if (v.subject?.kind !== 'artifact') die(`${t.id} is not a note on an artifact`);
     if (!v.handed) die(`${t.id} has not been handed over: the owner hands notes over`);
-    if (by !== v.handed.to && by !== 'supervisor') die(`${t.id} was handed to ${v.handed.to}, not to ${by}`);
+    if (by !== v.handed.to && by !== 'supervisor') die(`${t.id} was handed to ${v.handed.to}, not to ${by}${supervisorWayOut()}`);
     return { t, v };
   };
   const { t, v } = mine();
@@ -25863,7 +25873,7 @@ function cmdCorrect() {
   // the line is the owner's, and the reason is the owner's words, nothing else
   const heard = flags['from-turn'] !== undefined || flags['from-chat'] !== undefined;
   if (heard) {
-    if (process.env.DEVTEAM_ROLE !== 'supervisor' || logWriter() !== 'supervisor') die('correct --from-turn or --from-chat: the supervisor records what the owner said; in your own terminal, correct directly');
+    if (process.env.DEVTEAM_ROLE !== 'supervisor' || logWriter() !== 'supervisor') die('correct --from-turn or --from-chat: the supervisor records what the owner said; in your own terminal, correct directly' + supervisorWayOut());
     if (flags['from-turn'] !== undefined && flags['from-chat'] !== undefined) die('correct: --from-turn or --from-chat, not both');
     for (const k of ['severity', 'impact', 'reason', 'retro']) if (flags[k] !== undefined) die(`correct --${flags['from-turn'] !== undefined ? 'from-turn' : 'from-chat'}: --${k} isn't taken; the reason is the owner's words (--said), and the rest is the owner's own correct`);
     if (!flagStr('said')?.trim()) die('correct --from-turn or --from-chat needs --said "<the owner\'s words>"');
@@ -38671,7 +38681,7 @@ function recoverOne() {
 }
 function cmdRecover() {
   const writer = logWriter();
-  if (writer !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`recover: not from here: ${writer !== 'supervisor' ? `this session or checkout is ${writer}'s (a ticket or plan branch)` : `this session is a ${process.env.DEVTEAM_ROLE}`}. The owner, the operator or the supervisor runs it, from the main checkout (${mainRoot})`);
+  if (writer !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`recover: not from here: ${writer !== 'supervisor' ? `this session or checkout is ${writer}'s (a ticket or plan branch)` : `this session is a ${process.env.DEVTEAM_ROLE}`}. The owner, the operator or the supervisor runs it, from the main checkout (${mainRoot})${supervisorWayOut()}`);
   if (flags.machine) return recoverMachine();
   // a supervisor running but quiet: the watchdog's line once, or --restart (kit-295)
   if (flags.nudge) return recoverNudge();
@@ -63426,7 +63436,7 @@ function browserChrome({ fail = (m) => die(m) } = {}) {
 // live daemon answers is never refused for memory.
 function browserGates({ chrome = true, memory = false } = {}) {
   const role = process.env.DEVTEAM_ROLE;
-  if ((role && role !== 'supervisor') || logWriter() !== 'supervisor') die("browser: the supervisor's browser; workers ask the supervisor");
+  if ((role && role !== 'supervisor') || logWriter() !== 'supervisor') die(`browser: the supervisor's browser; workers ask the supervisor${supervisorWayOut()}`);
   const hook = browserTestEnv('DEVTEAM_TEST_BROWSER_NODE');
   if (!(Number(hook || process.versions.node.split('.')[0]) >= 22) || typeof WebSocket !== 'function') die(`browser needs Node 22 or newer (this is ${hook ? `v${hook}` : process.version})`);
   const found = chrome ? browserChrome() : null;
@@ -67236,7 +67246,7 @@ function cmdSession() {
   // the supervisor's (or the owner's in their own terminal) from home's own checkout: never another
   // role, and never a worktree (a ticket's, a planner's, a session's, the responder's), whatever its env
   const role = process.env.DEVTEAM_ROLE;
-  if ((role && role !== 'supervisor') || logWriter() !== 'supervisor' || isWorktreeCheckout()) die(`session ${sub}: the supervisor's, or the owner's in their own terminal, from home's own checkout (${role ? `DEVTEAM_ROLE=${role}` : `this checkout writes as ${logWriter()}`})`);
+  if ((role && role !== 'supervisor') || logWriter() !== 'supervisor' || isWorktreeCheckout()) die(`session ${sub}: the supervisor's, or the owner's in their own terminal, from home's own checkout (${role ? `DEVTEAM_ROLE=${role}` : `this checkout writes as ${logWriter()}`})${supervisorWayOut()}`);
   if (sub === 'stop') return out(sleepThreadSession(t, flagStr('reason')?.split('\n')[0].trim() || 'stopped by hand') ? `${threadSessionName(t)} asleep` : threadSessionWindows().has(threadSessionName(t)) ? `${threadSessionName(t)} is not idle (starting, at work, or running something of its own): kept; stop it once it is idle at its prompt` : `${threadSessionName(t)} is not live`);
   const r = startThreadSession(t, { resume: sub === 'resume' ? true : null });
   if (r.problem) die(`session ${sub} --thread ${t}: ${r.problem}`);
