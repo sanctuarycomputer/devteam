@@ -338,7 +338,7 @@ test('presence A17a: the page says here with at from the head: page, tab, a file
   const file = encodeURIComponent('file?path=project/notes/a+file.md&view=raw');
   const cases = [
     ['#board?p=ticket/kit-1', { ...NONE, page: 'board', peek: 'ticket/kit-1' }],
-    ['#goals?gt=done', { ...NONE, page: 'goals', tab: 'done' }],
+    ['#goals/met', { ...NONE, page: 'goals', tab: 'met' }],
     // URLSearchParams reads the head's + as a space and writes it back as +: the head without view
     [`#library?p=${file}`, { ...NONE, page: 'library', peek: hashPart('file?path=project%2Fnotes%2Fa+file.md') }],
     ['#library?p=artifact/main/example', { ...NONE, page: 'library', art: 'example@main' }],

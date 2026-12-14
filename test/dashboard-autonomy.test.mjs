@@ -145,9 +145,9 @@ test('the Autonomy pages (part 1 of 4: the counts and Trust)', { skip: canDrive 
     const a = await len();
     await load(autonomyFixture(), '#sensors?st=fleet');
     const b = await len();
-    assert.equal(await p.ev('location.hash'), '#sensors?st=fleet');
+    assert.equal(await p.ev('location.hash'), '#sensors/fleet');
     await load(autonomyFixture(), '#health');
-    await soon("location.hash === '#sensors?st=fleet'", 'health redirected to sensors');
+    await soon("location.hash === '#sensors/fleet'", 'health redirected to sensors');
     assert.equal((await len()) - b, b - a, 'the redirect adds no history entry');
   });
 
@@ -216,10 +216,10 @@ test('the Autonomy pages (part 1 of 4: the counts and Trust)', { skip: canDrive 
   await t.test('the lessons link', async () => {
     await load(autonomyFixture(), '#trust');
     await soon("!!document.querySelector('#trust a.linkish[href^=\"#loop\"]')", 'the lessons link');
-    assert.equal(await p.ev("document.querySelector('#trust a.linkish[href^=\"#loop\"]').getAttribute('href')"), '#loop?lt=orient&kind=lesson');
+    assert.equal(await p.ev("document.querySelector('#trust a.linkish[href^=\"#loop\"]').getAttribute('href')"), '#loop/orient?kind=lesson');
     assert.equal(await text('#trust a.linkish[href^="#loop"]'), 'the lessons it counted');
     await p.ev("document.querySelector('#trust a.linkish[href^=\"#loop\"]').click(); void 0");
-    await soon("location.hash === '#loop?lt=orient&kind=lesson'", 'landed on the lessons');
+    await soon("location.hash === '#loop/orient?kind=lesson'", 'landed on the lessons');
   });
 
   await t.test('kinds in words', async () => {
