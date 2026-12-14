@@ -201,3 +201,44 @@ test('overview: header, sections, numbers, autonomy, goals, needs you, commit hi
   assert.deepEqual(over.out, [], 'nothing wider than the page');
   assert.ok(over.page <= 390, `no sideways scroll: ${over.page}`);
 });
+
+// Stuck work (dashboard-data's stuck_work): a section between Goals and Needs you, only when there is some,
+// its words as text, whole at phone width
+test('overview: the Stuck work section, with items and without, escaped, its rows wrapped whole', { ...CHROME, timeout: 300000 }, async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-overview-stuck-'));
+  const later = cleanup(t);
+  later(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const { root, env } = goalsFixture(base, 'overview-stuck');
+  const { p, soon, go } = await openOn(later, root, env, { init: { data: DATA_PATCH(), hello: { pulse: pulseFixture() } } });
+  await go('#overview');
+  const secs = "[...document.querySelectorAll('#overview .sec')]";
+  const labels = () => p.ev(`${secs}.map((s) => s.querySelector('.lbl').textContent)`);
+  const sec = `${secs}.find((s) => s.querySelector('.lbl').textContent === 'Stuck work')`;
+  await soon(`${secs}.length > 0`, 'the sections');
+  assert.ok(!(await labels()).includes('Stuck work'), 'no stuck_work: no section');
+  const item = (o) => ({ subject: 'ticket:x-1', title: 'Post the new secret', words: 'Its hold date passed', holder: 'supervisor', whose: "the supervisor's", since: '2026-01-01T00:00:00.000Z', waited: '3 d', root: '', ...o });
+  const evil = '<img src=x onerror="window.__xss=1"> & <b>bold</b>';
+  const root2 = 'waits for "Rotate the key that signs every release" to merge, behind "Issue the vendor key": the supervisor\'s move, start a worker';
+  const items = [item({ root: root2 }), item({ title: evil, words: evil, root: evil, whose: evil, waited: evil })];
+  await p.ev(`window.__patchData.stuck_work = ${JSON.stringify(items)}; void 0`);
+  await soon(`!!(${sec})`, 'the section once there is stuck work');
+  const ls = await labels();
+  assert.equal(ls.indexOf('Stuck work'), ls.indexOf('Goals') + 1, 'after Goals');
+  assert.equal(ls.indexOf('Needs you'), ls.indexOf('Stuck work') + 1, 'before Needs you');
+  const rows = await p.ev(`[...(${sec}).querySelectorAll('.rowline')].map((r) => [r.querySelector('.t').textContent, r.querySelector('.r').textContent])`);
+  assert.deepEqual(rows, [[`Post the new secret: Its hold date passed; ${root2}`, "the supervisor's move · 3 d"], [`${evil}: ${evil}; ${evil}`, `${evil} move · ${evil}`]]);
+  assert.equal(await p.ev(`(${sec}).querySelectorAll('img, b, a, button, input').length`), 0, 'words only: nothing parsed as markup, nothing to press');
+  assert.equal(await p.ev('window.__xss ?? null'), null, 'and nothing ran');
+  // at phone width the first row's words wrap: none cut, none hidden
+  await p.ev(`window.__patchData.stuck_work = ${JSON.stringify(items.slice(0, 1))}; void 0`);
+  await soon(`(${sec})?.querySelectorAll('.rowline').length === 1`, 'one row');
+  await p.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+  await soon('window.innerWidth === 390', '390px');
+  const fit = await p.ev(`(() => { const e = (${sec}).querySelector('.t'), c = getComputedStyle(e); return { cut: e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1, ws: c.whiteSpace, lines: Math.round(e.getBoundingClientRect().height / (parseFloat(c.lineHeight) || 16)), page: document.documentElement.scrollWidth }; })()`);
+  assert.equal(fit.cut, false, `the words are whole: ${JSON.stringify(fit)}`);
+  assert.equal(fit.ws, 'normal');
+  assert.ok(fit.lines > 1, `on several lines: ${JSON.stringify(fit)}`);
+  assert.ok(fit.page <= 390, `no sideways scroll: ${fit.page}`);
+  await p.ev('delete window.__patchData.stuck_work; void 0');
+  await soon(`!(${sec})`, 'gone once nothing is stuck');
+});

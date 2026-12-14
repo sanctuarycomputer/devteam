@@ -60,7 +60,7 @@ export function kit(F) {
     sup: (args) => okIn(old, args, SUP),
     dq: (q, args = []) => runIn(old, ['detail', q, ...args], SUP),
     dqAt: (ms, q, args = []) => at(ms, ['detail', q, ...args], SUP),
-    // not as the supervisor, whose metrics writes the stuck-work digest: a line dated ahead moves its later ones there
+    // not as the supervisor, whose metrics may write to the log: a line dated ahead moves its later ones there
     findingsAt: (ms = 0) => json(okAt(ms, ['metrics', '--json'], {})).findings,
     dataAt: (ms = 0) => json(okAt(ms, ['dashboard-data'], {})),
     view: (q) => json(okIn(old, ['questions', '--all', '--json'], SUP)).find((x) => x.id === q),

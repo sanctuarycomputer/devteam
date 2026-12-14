@@ -29,7 +29,7 @@ type Loose = any;
 // The open question devteam.mjs next names: the first in /api/data's order. Its row and card carry the Next chip.
 export const NEXT_ID = () => (shell.DATA as Loose)?.questions?.[0]?.id ?? null;
 // Overview: the header (name, summary, status pill), then the ruled sections: Status, Numbers,
-// Autonomy, Goals, Needs you, Commit history. Each part is written only when it changed.
+// Autonomy, Goals, Stuck work (when there is some), Needs you, Commit history. Each part is written only when it changed.
 const OV_DRAWN = new WeakMap();
 const ovSet = (el: Loose, html: Loose) => { if (el && OV_DRAWN.get(el) !== html) { OV_DRAWN.set(el, html); el.innerHTML = html; } };
 const ovSec = (label: Loose, body: Loose) => sectionHtml({ label, html: `<div class="sec-b">${body}</div>` });
@@ -94,9 +94,14 @@ export function renderOverview() {
     return `<a class="c6 ov-goal${blk ? ` blk-${blk}` : ''}" href="#goal/${esc(encodeURIComponent(g.id))}" data-goal="${esc(g.id)}"><span class="rowline">${badgeHtml({ tone: s.tone, title: s.label, html: esc(s.label) })}<span class="t">${esc(g.title)}</span></span>${goalStepsOf(g, s, R)}</a>`;
   }).join('')}</div>` : emptyHtml({ html: 'None' });
 
+  // Stuck work (stuckWorkView): each move stuck past twice the stall hours, what it waits on, whose move it
+  // is and for how long; read-only, and only when there is some. The kit asks the owner nothing about it.
+  const stuckRows = (d.stuck_work || []).map((x: Loose) => ovRow('red', `${x.title}: ${x.words}${x.root ? `; ${x.root}` : ''}`, `${x.whose} move · ${x.waited}`));
+  const stuck = stuckRows.length ? `<div class="rows stuck-rows">${stuckRows.join('')}</div>` : '';
+
   // Needs you: the open questions in rank order; the one next names carries the chip; a row opens it in the Inbox
   const next = NEXT_ID();
   const needs = qs.length ? rowsHtml({ html: qs.map((q: Loose) => rowLineHtml({ href: `#q/${encodeURIComponent(q.id)}`, html: `<span class="dot ${q.kind === 'one-way-door' ? 'red' : 'amber'}"></span>${q.id === next ? '<span class="chip-next">Next</span>' : ''}<span class="t">${esc(q.question)}</span><span class="r">${esc(q.kind ? (wordsState.KIND_WORDS as Loose)[q.kind] || words(q.kind) : 'Question')}</span>` })).join('') }) : emptyHtml({ html: 'None' });
 
-  ovSet($('ov-secs'), ovSec('Status', status) + ovSec('Numbers', numbers) + ovSec('Autonomy', autonomy) + ovSec('Goals', goals) + ovSec('Needs you', needs) + ovSec('Commit history', ovMosaic(overviewState.HELLO?.pulse?.activity)));
+  ovSet($('ov-secs'), ovSec('Status', status) + ovSec('Numbers', numbers) + ovSec('Autonomy', autonomy) + ovSec('Goals', goals) + (stuck ? ovSec('Stuck work', stuck) : '') + ovSec('Needs you', needs) + ovSec('Commit history', ovMosaic(overviewState.HELLO?.pulse?.activity)));
 }
