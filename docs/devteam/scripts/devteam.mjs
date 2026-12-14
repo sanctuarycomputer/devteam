@@ -27190,7 +27190,10 @@ function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
 // k is the key's signalState entry. It grants nothing: an act it routes still runs authorise as any act
 // does, and the throttle (throttleFails) can only refuse. In order:
 //   covered    an open question or a ticket not yet merged nor superseded naming the key or any line of
-//              it, or an act naming it within react_hours: nothing new starts (the newest is named)
+//              it, or an act naming it within react_hours: nothing new starts (the newest is named). A key
+//              owed an answer again after a record answered it is covered by no act from before then: that
+//              act answered what came before, so an owner's line or an alert that came back is routed
+//              by its class (final-2b F1)
 //   none       no class fits: wait for more, the reason in the route (cut to the route's 200 characters)
 //   the owner's  a class in owner_only, whatever other list names it too (authorise reads it first as
 //              well), or one neither on the ladder nor constitutional (the kit's own classes the owner
@@ -27210,10 +27213,11 @@ function signalRoute({ key, k, cls, p, undoable, action, target, reason, w = sal
   const keyOf = (v) => { const o = logGet(v); return o?.type === 'observation' ? signalKeyOf(o) : o?.type === 'turn' ? `thread:${o.thread}` : v; };
   const names = (vs) => Array.isArray(vs) && vs.some((v) => keyOf(v) === key);
   const since = now - w.throttle.react_hours * 3600000;
+  const back = k.answer.owed && k.answer.by ? Date.parse(k.answer.since) : -Infinity;
   const cover = [
     ...logObjects('question').filter((q) => names(q.signals) && questionView(q).status === 'open'),
     ...[...tickets().values()].filter((t) => names(t.from) && isActive(t) && !mergedAt(t.id) && !doneElsewhereSha(t.id)),
-    ...logObjects('act').filter((a) => names(a.signals) && !correctionOf(a) && Date.parse(a.created_at) > since),
+    ...logObjects('act').filter((a) => names(a.signals) && !correctionOf(a) && Date.parse(a.created_at) > since && Date.parse(a.created_at) >= back),
   ].sort(byTime).pop();
   if (cover) return { route: `covered by ${cover.id}`, why: `${cover.id} already names it`, next: null };
   if (cls === 'none') return { route: `wait: no class fits: ${reason}`.slice(0, 200), why: 'no class fits', next: null };
