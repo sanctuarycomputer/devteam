@@ -97,7 +97,7 @@ export function renderOverview() {
   // Stuck work (stuckWorkView): each move stuck past twice the stall hours, what it waits on, whose move it
   // is and for how long; read-only, and only when there is some. The kit asks the owner nothing about it.
   const stuckRows = (d.stuck_work || []).map((x: Loose) => ovRow('red', `${x.title}: ${x.words}${x.root ? `; ${x.root}` : ''}`, `${x.whose} move · ${x.waited}`));
-  const stuck = stuckRows.length ? `<div class="rows">${stuckRows.join('')}</div>` : '';
+  const stuck = stuckRows.length ? `<div class="rows stuck-rows">${stuckRows.join('')}</div>` : '';
 
   // Needs you: the open questions in rank order; the one next names carries the chip; a row opens it in the Inbox
   const next = NEXT_ID();

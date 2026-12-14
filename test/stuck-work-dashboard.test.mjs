@@ -170,3 +170,36 @@ test('stuck work: listed on the dashboard, never asked about; an older kit\'s qu
     assert.equal(P.q(qd.id).status, 'open', 'and nothing else');
   });
 });
+
+// A repo's one finding speaks for every ticket there that can't start: it stays the owner's while one of
+// them isn't on the list, whichever is older, and when all of them are.
+for (const [name, older, newer] of [['the first id is the older', 'ch-31-ship', 'ch-32-ship'], ['the second id is the older', 'ch-32-ship', 'ch-31-ship']]) {
+  test(`an unowned file stops two tickets a day apart: never off the owner's line; ${name}`, () => {
+    const P = fixture(older === 'ch-31-ship' ? 'gap-a' : 'gap-b');
+    const { old, g } = P.F;
+    P.feature('shipping', P.ready('Shipping'));
+    const add = (id, hours) => { const r = P.raw(['ticket', 'add', id, '--json', JSON.stringify({ title: `Part ${id}`, feature: 'shipping', component: 'ch', kind: 'build', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: [`${id}/**`], done_when: ['its check passes in CI'] })], { hours }); assert.equal(r.status, 0, r.err); };
+    add(older, 0);
+    add(newer, 24);
+    // component lines that own docs alone: the rest of main's files are unowned, so nothing new starts
+    const sf = path.join(old, 'docs/devteam/project/settings.md');
+    const was = fs.readFileSync(sf, 'utf8');
+    const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(was)[1];
+    fs.writeFileSync(sf, was.replace(block, () => JSON.stringify({ ...JSON.parse(block), components: { ch: { owns: ['docs/**'] } } }, null, 2)));
+    g(['add', '-A'], old); g(['commit', '-qm', 'component lines'], old); g(['push', '-q', 'origin', 'main'], old);
+    const told = (hours, titles) => {
+      P.metrics(hours - 1);
+      const m = P.metrics(hours);
+      for (const id of [older, newer]) assert.equal(json(P.raw(['moves', '--json'], { hours }).out).moves.find((x) => x.subject === `ticket:${id}`).move, 'cant-start');
+      assert.deepEqual(P.stuck(hours).map((x) => x.title), titles, `the list at +${hours} h`);
+      const u = m.unattended.find((x) => x.kind === 'unowned-files');
+      assert.ok(u, JSON.stringify(m.unattended));
+      assert.equal(u.stuck, undefined, `still the owner's at +${hours} h`);
+      const h = P.hello(hours);
+      const n = h.unattended.filter((x) => !x.stuck).length;
+      assert.ok(h.pulse.attention.some((l) => l.startsWith(n === 1 ? 'A warning the supervisor' : `${n} warnings the supervisor`)), JSON.stringify(h.pulse.attention));
+    };
+    told(52, [`Part ${older}`]);
+    told(80, [`Part ${older}`, `Part ${newer}`]);
+  });
+}

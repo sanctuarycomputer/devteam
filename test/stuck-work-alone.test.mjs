@@ -72,10 +72,10 @@ test('stuckRoot: the goals behind an item, two by name and the rest counted', ()
   assert.equal(by.get('Part 2'), 'a goal waits on it: "Goal 0 of 2"');
 });
 
-test('hiddenFromOwner: only what belongs to a listed move, never a broken session', () => {
-  const k = SRC.indexOf('\nfunction stuckMoveOf(');
+test('hiddenFromOwner: only what every stalled move it belongs to is listed for, never a broken session or a whole repo', () => {
+  const k = SRC.indexOf('\nfunction stuckMovesOf(');
   const h = SRC.indexOf('\nconst OWNER_ALWAYS_TOLD = ');
-  assert.ok(k >= 0 && h >= 0, 'devteam.mjs defines stuckMoveOf and OWNER_ALWAYS_TOLD');
+  assert.ok(k >= 0 && h >= 0, 'devteam.mjs defines stuckMovesOf and OWNER_ALWAYS_TOLD');
   const keyLine = /\nconst moveKeyOf = .*\n/.exec(SRC)[0];
   const ctx = vm.createContext({ Set });
   const hidden = vm.runInContext(`${keyLine}${SRC.slice(k, SRC.indexOf('\n}\n', k) + 3)}${SRC.slice(h, SRC.indexOf('\n}\n', h) + 3)}\n;hiddenFromOwner`, ctx);
@@ -89,4 +89,14 @@ test('hiddenFromOwner: only what belongs to a listed move, never a broken sessio
   assert.equal(f('gate-red', 'unit'), false, 'another finding');
   assert.equal(hidden({ kind: 'stale-worker', subject: 'ch-1-x' }, [m], new Set()), false, 'a stalled move the list doesn\'t show');
   assert.equal(hidden({ kind: 'stale-worker', subject: 'ch-1-x' }, [{ ...m, rung: 1, flag: 'owed' }], listed), false, 'a move not stalled');
+  // a finding that covers two moves: hidden only once both are listed, whichever comes first
+  const two = (kind, subject) => ['ch-1-x', 'ch-2-x'].map((id) => ({ ...move(id), move: 'cant-start', rung: 2, covered_by: [{ kind, subject }] }));
+  const keys = ['ticket:ch-1-x cant-start:', 'ticket:ch-2-x cant-start:'];
+  for (const ms of [two('some-cover', 'both'), two('some-cover', 'both').reverse()]) {
+    const g = (shown) => hidden({ kind: 'some-cover', subject: 'both' }, ms, new Set(shown));
+    for (const one of keys) assert.equal(g([one]), false, `only ${one} is listed (${ms[0].subject} first)`);
+    assert.equal(g(keys), true, 'both are listed');
+  }
+  // a whole repo that can't start work is never hidden, even when every ticket it stops is listed
+  for (const kind of ['unowned-files', 'link-unreachable']) for (const ms of [two(kind, 'home'), two(kind, 'home').reverse()]) for (const shown of [[keys[0]], [keys[1]], keys]) assert.equal(hidden({ kind, subject: 'home' }, ms, new Set(shown)), false, `${kind}: ${shown}`);
 });

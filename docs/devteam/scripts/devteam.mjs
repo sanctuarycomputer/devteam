@@ -34461,10 +34461,13 @@ const ACK_BY_MAX_DAYS = 7;
 // The stuck move (stalled, rung 2; not quiet, not copied) a finding belongs to, or null: its own
 // move-stalled ("<subject> <move>:<ref id>"), or a cover its covered_by names on its own subject (never
 // a * count). cmdAck sets such a finding aside only with --next and --by.
-function stuckMoveOf(kind, subject, moves) {
-  return moves.find((m) => m.flag === 'stalled' && m.rung === 2 && !m.quiet && !m.via
+const stuckMoveOf = (kind, subject, moves) => stuckMovesOf(kind, subject, moves)[0] ?? null;
+// Every one it belongs to: a cover may speak for several moves (a repo's unowned-files for each of its
+// tickets that can't start).
+function stuckMovesOf(kind, subject, moves) {
+  return moves.filter((m) => m.flag === 'stalled' && m.rung === 2 && !m.quiet && !m.via
     && ((kind === 'move-stalled' && subject === `${m.subject} ${m.move}:${m.ref?.id ?? ''}`)
-      || (m.covered_by ?? []).some((c) => c.subject !== '*' && c.kind === kind && c.subject === subject))) ?? null;
+      || (m.covered_by ?? []).some((c) => c.subject !== '*' && c.kind === kind && c.subject === subject)));
 }
 // The goals stalled behind each stuck root: ticket id -> goal titles, for a silent worker's
 // stale-worker finding (its own move is unflagged, or covered by that finding once it ages).
@@ -34635,17 +34638,18 @@ function goalMoveCounts(c = readMovesCache()) {
 // and so does a windowed run (record false), whose findings are only the window's.
 const HIGH_SEEN = () => path.join(runPath('cache'), 'high-seen.json');
 const UNATTENDED = () => path.join(runPath('cache'), 'unattended.json');
-// A finding the owner's line leaves out (stuck: true, unattendedLine): one that belongs to a move the
+// A finding the owner's line leaves out (stuck: true, unattendedLine): one whose every stuck move the
 // dashboard's Stuck work list shows (stuckItems: past twice next_move_stall_hours, not the owner's),
-// its move-stalled or a cover on its own subject (stuckMoveOf, such as a silent worker's stale-worker),
-// since the list shows the work in its place. Never a broken session's (OWNER_ALWAYS_TOLD), and never a
-// stalled move the list doesn't show (under the 48 h, or the owner's own): those stay on the line.
+// its move-stalled or a cover on its own subject (stuckMovesOf, such as a silent worker's stale-worker),
+// since the list shows the work in its place. One stalled move the list doesn't show (under the 48 h, or
+// the owner's own) keeps the finding on the line. Never a broken session's, and never one about a whole
+// repo that can't start work (OWNER_ALWAYS_TOLD): it speaks for every ticket there, later ones too.
 // listed: the moves the list shows, by moveKeyOf.
-const OWNER_ALWAYS_TOLD = new Set(['agent-exited', 'blocked-prompt', 'other-account']);
+const OWNER_ALWAYS_TOLD = new Set(['agent-exited', 'blocked-prompt', 'other-account', 'unowned-files', 'link-unreachable']);
 function hiddenFromOwner(x, moves, listed) {
   if (OWNER_ALWAYS_TOLD.has(x.kind)) return false;
-  const m = stuckMoveOf(x.kind, String(x.subject), moves);
-  return !!m && listed.has(moveKeyOf(m));
+  const ms = stuckMovesOf(x.kind, String(x.subject), moves);
+  return ms.length > 0 && ms.every((m) => listed.has(moveKeyOf(m)));
 }
 // An item hiddenFromOwner carries stuck: true; metrics, hello's unattended and box-status keep it.
 function unattendedHigh(findings, now = Date.now(), { record = true, moves = [] } = {}) {

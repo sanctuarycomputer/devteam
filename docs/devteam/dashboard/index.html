@@ -1564,6 +1564,10 @@ try {
   #overview .rowline .r { margin-left: auto; flex: none; color: var(--fg-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
   #overview .rows > .rowline { padding: 2px 6px; border-radius: 6px; }
   #overview a.rowline { color: inherit; text-decoration: none; }
+  /* Stuck work: each row's words wrap, so what it waits on is read whole at any width */
+  #overview .stuck-rows > .rowline { align-items: flex-start; }
+  #overview .stuck-rows > .rowline .dot { margin-top: 6px; }
+  #overview .stuck-rows > .rowline .t { white-space: normal; overflow-wrap: anywhere; }
   /* Recent activity (kit-816): the words in a fixed column, a new row tinted for 2 s */
   #overview .rowline .what { flex: none; width: 156px; white-space: nowrap; color: var(--fg-2); }
   #overview .rowline.fresh { animation: ov-fresh 2s; }
@@ -13290,7 +13294,7 @@ function renderOverview() {
   // Stuck work (stuckWorkView): each move stuck past twice the stall hours, what it waits on, whose move it
   // is and for how long; read-only, and only when there is some. The kit asks the owner nothing about it.
   const stuckRows = (d.stuck_work || []).map((x) => ovRow('red', `${x.title}: ${x.words}${x.root ? `; ${x.root}` : ''}`, `${x.whose} move · ${x.waited}`));
-  const stuck = stuckRows.length ? `<div class="rows">${stuckRows.join('')}</div>` : '';
+  const stuck = stuckRows.length ? `<div class="rows stuck-rows">${stuckRows.join('')}</div>` : '';
 
   // Needs you: the open questions in rank order; the one next names carries the chip; a row opens it in the Inbox
   const next = NEXT_ID();
