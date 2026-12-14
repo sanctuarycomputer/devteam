@@ -255,6 +255,12 @@ test('the way out: the command the refusal prints puts the last working script b
   assert.deepEqual([after.status, after.stdout, after.stderr], [0, '', ''], 'the same hook, the next command');
 });
 
+test('supervisor.md gives the command the refusal prints, for a timed-out refusal that cannot print it', () => {
+  const printed = sh({ mainRoot: brokenKit('for-the-rule') }, bash('ls')).stderr.trimEnd().split('\n').at(-1).replace(/^cd .*? && /, '');
+  const rule = fs.readFileSync(path.join(KIT_ROOT, 'docs/devteam/process/supervisor.md'), 'utf8').split('\n').find((l) => l.startsWith('- **When the Bash guard fails.**'));
+  assert.ok(rule?.includes(`\`${printed}\``), `the rule has: ${printed}`);
+});
+
 test("the node that runs the kit checks, whatever the session's folder pins; the PATH's where that one is gone", () => {
   const bin = path.join(cwd, 'pinned');
   fs.mkdirSync(bin, { recursive: true });
