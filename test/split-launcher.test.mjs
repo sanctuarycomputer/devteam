@@ -832,6 +832,53 @@ test('L9d: plainPin answers as committedPin does or not at all: one git call whe
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
 
+test("L9e: a takeover knows a stuck scheduled-checks run by either script name, in any of this repo's checkouts or installs, and no process that isn't one", { skip: skip || (process.platform !== 'linux' && 'reads /proc'), timeout: 60000 }, async () => {
+  const d = findDecl(fs.readFileSync(path.join(TREE, SCRIPTS, 'lib', 'chores.mjs'), 'utf8'), 'recurringLock');
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+  const processInfo = (pid) => { try { return { args: fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean) }; } catch { return null; } };
+  const recurringRegistry = { git: (a, o) => { const r = spawnSync('git', a, { ...o, env: { ...env0, HOME }, encoding: 'utf8' }); return { ok: r.status === 0, out: r.stdout }; } };
+  // a repo, its worktree, an install in its .kit, and another repo: each entry a script that only stays up
+  const base = path.join(tmp, 'runner'), M = path.join(base, 'main'), W = path.join(base, 'wt'), O = path.join(base, 'other');
+  const put = (f) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, 'setInterval(() => {}, 1000);\n'); return f; };
+  for (const r of [M, O]) { for (const s of ['devteam.mjs', 'cli.mjs', 'x.mjs']) put(path.join(r, SCRIPTS, s)); git(r, 'init', '-q', '-b', 'main'); git(r, 'add', '-A'); git(r, 'commit', '-qm', 'c'); }
+  git(M, 'worktree', 'add', '-q', W, '-b', 'w');
+  const inKit = (v) => put(path.join(M, 'docs/devteam/.kit', folderOf(v), 'node_modules', ...NAME.split('/'), SCRIPTS, 'cli.mjs'));
+  const [k1, k2] = [inKit('1.0.0'), inKit('1.0.1')];
+  const loose = put(path.join(base, 'loose', 'devteam.mjs'));
+  const RUN = ['recurring', 'run', '--due'];
+  const at = (r, s) => path.join(r, SCRIPTS, s);
+  const cases = [
+    ...['devteam.mjs', 'cli.mjs'].flatMap((s) => [
+      [true, `main's ${s}`, M, [at(M, s), ...RUN]],
+      [true, `main's ${s} by a relative path`, M, [`${SCRIPTS}/${s}`, ...RUN]],
+      [true, `main's ${s} with node flags`, M, ['--no-deprecation', at(M, s), ...RUN]],
+      [true, `a worktree's ${s}`, W, [at(W, s), ...RUN]],
+      [false, `another project's ${s}`, O, [at(O, s), ...RUN]],
+      [false, `another project's ${s} by a relative path`, O, [`${SCRIPTS}/${s}`, ...RUN]],
+      [false, `main's ${s} running a draft`, M, [at(M, s), 'recurring', 'run', '--draft', 'x']],
+      [false, `main's ${s} running another command`, M, [at(M, s), 'dashboard']],
+      [false, `another script handed main's ${s} as an argument`, M, [at(M, 'x.mjs'), 'say', at(M, s), 'recurring', 'due']],
+    ]),
+    [true, "main's install of another version", M, [k1, ...RUN]],
+    [false, 'another script of main\'s', M, [at(M, 'x.mjs'), ...RUN]],
+    [false, 'a devteam.mjs in no checkout', M, [loose, ...RUN]],
+  ];
+  const kids = [];
+  try {
+    for (const entry of [at(M, 'cli.mjs'), k2]) {
+      const lock = new Function('processInfo', 'realPath', 'mainRoot', 'ENTRY', 'recurringRegistry', 'fs', 'path', `${d.text.replace(/^export /, '')}\nreturn recurringLock;`)(processInfo, real, M, entry, recurringRegistry, fs, path);
+      for (const [want, what, cwd, args] of cases) {
+        const p = spawn(process.execPath, args, { cwd, stdio: 'ignore', env: { PATH: process.env.PATH, HOME } });
+        kids.push(p);
+        await until(() => (processInfo(p.pid)?.args ?? []).length === args.length + 1, `${what} up`, 20000);
+        assert.equal(lock.isRunner(p.pid), want, `${what}, asked by ${rel(entry)}: ${want ? 'the runner' : 'not the runner'}`);
+        p.kill('SIGKILL');
+        await exited(p);
+      }
+    }
+  } finally { for (const p of kids) p.kill('SIGKILL'); fs.rmSync(base, { recursive: true, force: true }); }
+});
+
 test('L9g: the recorder notes every kit entry a process starts or loads, one that is missing or fails to parse included', () => {
   const k = path.join(tmp, 'rec', SCRIPTS);
   fs.mkdirSync(k, { recursive: true });
