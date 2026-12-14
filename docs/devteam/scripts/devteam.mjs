@@ -31549,6 +31549,41 @@ function collectMetrics(since, reviewsSince = 0) {
     if (unanswered.length) add('high', 'salient-unanswered', 'signals', `${unanswered.length} signal ${unanswered.length === 1 ? 'key owes' : 'keys owe'} an answer past answer_minutes (${w.answer_minutes}), the oldest since ${oldest(unanswered, 'answer')}: ${top(unanswered)}`, 'signals lists them, highest first: answer each with an act, ask or problem add --signal <key>, or signal explain <key> --no-action "<why not>"');
     if (unexplained.length) add('medium', 'salient-unexplained', 'signals', `${unexplained.length} signal ${unexplained.length === 1 ? 'key owes' : 'keys owe'} an explanation over 24 h, the oldest since ${oldest(unexplained, 'explain')}: ${top(unexplained)}`, 'signals lists them: say what each is with signal explain <key> --reason "<what it is>", or answer it with a record that names it (--signal)');
   }
+  // kind-unused: a hand-written kind (not the kit's, by telemetry_kinds' own rule in
+  // salienceSettingsProblems, and not demoted yet) with 10 or more lines in 30 days that no record cites
+  // by id (refs, evidence, from, signals) or by key (signals, in the 30 days), and that the owner hasn't
+  // written in them. It only proposes, once
+  // in 30 days: not again while its observe-metrics line is that recent.
+  {
+    const from = now - 30 * DAY;
+    const inWindow = (at) => Date.parse(at) >= from && Date.parse(at) <= now;
+    const kitKinds = new Set(Object.keys(DOMAIN_OF_KIND).map((k) => k.replace(/^(sensor|metrics|pane):/, '')).filter((k) => k !== '*'));
+    const demoted = Array.isArray(settings.telemetry_kinds) ? settings.telemetry_kinds : [];
+    const byKind = new Map();
+    const proposed = new Set();
+    for (const o of logObjects('observation')) {
+      if (['sensor', 'metrics', 'pane'].includes(o.detector) && (o.created_by === 'supervisor' || (o.detector === 'sensor' && o.created_by === 'owner'))) {
+        kitKinds.add(o.kind);
+        if (o.kind === 'kind-unused' && o.detector === 'metrics' && o.created_by === 'supervisor' && inWindow(o.created_at)) proposed.add(o.subject);
+        continue;
+      }
+      if (typeof o.kind !== 'string' || !o.kind.trim() || o.kind.length > 100 || !inWindow(o.created_at)) continue;
+      (byKind.get(o.kind) ?? byKind.set(o.kind, []).get(o.kind)).push(o);
+    }
+    const citedIds = new Set(), citedKeys = new Set();
+    const names = (v) => (Array.isArray(v) ? v : typeof v === 'string' ? [v] : []).filter((x) => typeof x === 'string');
+    for (const r of readLog().objects.values()) {
+      for (const f of ['refs', 'evidence', 'from', 'signals']) for (const x of names(r[f])) citedIds.add(x);
+      if (inWindow(r.created_at)) for (const x of names(r.signals)) citedKeys.add(x);
+    }
+    for (const [kind, os] of byKind) {
+      if (kitKinds.has(kind) || demoted.includes(kind) || os.length < 10 || proposed.has(`kind:${kind}`)) continue;
+      // a demotion would hide the owner's own lines of the kind too (domainOf demotes whoever wrote it)
+      if (os.some((o) => o.created_by === 'owner')) continue;
+      if (os.some((o) => citedIds.has(o.id) || citedKeys.has(signalKeyOf(o)))) continue;
+      add('low', 'kind-unused', `kind:${kind}`, `${os.length} observations of the hand-written kind ${quoteData(kind.slice(0, 80))} in the last 30 days, none cited by a record (refs, evidence, from or signals): it may be housekeeping`, 'if it is, add it to telemetry_kinds in the settings chore, which keeps its lines out of attention; nothing is demoted until then');
+    }
+  }
   // Recurring checks (kit-168): main's jobs file that doesn't read; a check failing fail_after runs in a
   // row with no fix ticket (recurring ticket writes one); a check not run in 3 intervals while wait runs
   // and no runner holds the lock. Only the supervisor's detector recurring lines count (P5).
