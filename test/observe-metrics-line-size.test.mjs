@@ -1,8 +1,8 @@
 // observe-metrics on a big fleet: a log line is at most 4096 bytes (LINE_MAX), and what the tick
-// writes from the fleet's own words (a goal's title in a finding's detail, ten stuck items' titles
-// in the stuck-work digest) has no cap of its own. Such a line is fitted, never refused: an
-// observation keeps what fits of its detail and names a file in run/observations/ with the whole
-// text; the digest names as many items as fit and counts the rest. And one line the log still
+// writes from the fleet's own words (a goal's title in a finding's detail) has no cap of its own.
+// Such a line is fitted, never refused: an observation keeps what fits of its detail and names a file
+// in run/observations/ with the whole text. Stuck work with long titles writes no line at all: the
+// tick asks nothing, and the dashboard lists every item whole. And one line the log still
 // refuses costs that line alone, never the run's other writes. Fixture projects drive the real CLI.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -58,7 +58,7 @@ test('observe-metrics: a finding whose detail would pass 4096 bytes is written f
   assert.ok(Buffer.byteLength(raw) + 1 <= 4096, `${Buffer.byteLength(raw)} bytes`);
 });
 
-test('observe-metrics: the stuck-work digest with long titles clips them, names ten and counts the rest', () => {
+test('observe-metrics: stuck work with long titles asks nothing, and the dashboard lists every item whole', () => {
   const P = project('digest');
   const O = first(P.sup(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the goal came from']));
   const G = first(P.sup(['goal', 'add', '--title', 'Many', '--outcome', 'Many holds', '--measure', 'the owner says it holds', '--target', '1', '--unit', 'attested', '--direction', 'up', '--source', 'owner', '--question', 'Does Many hold?', '--non-goals', 'none', '--preconditions', 'first part', 'second part', '--priority', '1', '--from', O]));
@@ -75,19 +75,11 @@ test('observe-metrics: the stuck-work digest with long titles clips them, names 
   }
   const r = P.F.run(P.old, ['observe-metrics'], SUP);
   assert.equal(r.status, 0, r.err);
-  assert.doesNotMatch(r.err, /over 4096 bytes|was not written/, r.err);
-  const qs = json(P.sup(['questions', '--all', '--json'])).filter((q) => q.class === 'stuck-work' && q.status === 'open');
-  assert.equal(qs.length, 1, 'the digest is asked');
-  const [q] = qs;
-  assert.match(q.question, /: 12 items waiting/);
-  const lines = q.context.split('\n\n')[0].split('\n');
-  const named = lines.length - 1;
-  assert.equal(named, 10);
-  for (const l of lines.slice(0, 10)) assert.match(l, /^- Part \d+.*…: /, 'a title clipped');
-  assert.equal(lines.at(-1), `- +${12 - named} more`);
-  const raw = P.rawLines().find((l) => l.includes(`"id":"${q.id}"`));
-  assert.ok(Buffer.byteLength(raw) + 1 <= 4096, `${Buffer.byteLength(raw)} bytes`);
-  // the next run finds the same list asked: nothing withdrawn, nothing asked again
+  assert.doesNotMatch(r.err, /over 4096 bytes|was not written|not closed/, r.err);
+  assert.deepEqual(json(P.sup(['questions', '--all', '--json'])).filter((q) => q.class === 'stuck-work'), [], 'nothing asked');
+  const xs = json(P.F.ok(P.old, ['dashboard-data'], SUP)).stuck_work ?? [];
+  assert.equal(xs.length, 12);
+  for (const [i, x] of xs.entries()) assert.equal(x.title, longTitle(`Part ${i + 1}`, 600), 'whole, in order');
   P.F.ok(P.old, ['observe-metrics'], SUP);
-  assert.deepEqual(json(P.sup(['questions', '--all', '--json'])).filter((x) => x.class === 'stuck-work').map((x) => [x.id, x.status]), [[q.id, 'open']]);
+  assert.deepEqual(json(P.sup(['questions', '--all', '--json'])).filter((q) => q.class === 'stuck-work'), [], 'nor on the next tick');
 });
