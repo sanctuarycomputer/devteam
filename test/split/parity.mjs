@@ -91,7 +91,10 @@ export function parseTap(text) {
     if (/^ok(, FLAKY \(first run .*\))?(, near timeout)?$/.test(result)) continue;
     if (!tests.some((t) => t.file === f && t.status === 'fail')) tests.push({ file: f, name: null, status: 'fail', why: result });
   }
-  return { files: [...files].sort(), tests };
+  // timed_out: the files whose last run ran out of time. The tests it didn't reach are missing from
+  // tests, so nothing can be said of them
+  const timed_out = [...rows].filter(([, result]) => /^(?:.*, and on its retry )?timed out(?:, near timeout)?$/.test(result)).map(([f]) => f).sort();
+  return { files: [...files].sort(), tests, timed_out };
 }
 
 // ---- the comparison: failing tests ----
@@ -509,7 +512,7 @@ export function runPart({ root, part, files, tmp, concurrency }) {
 }
 
 export function isClean(r) {
-  return !!r.split.ok && !!r.verify?.clean && r.stale.length === 0 && r.missing_parts.length === 0 && r.failing.length === 0
+  return !!r.split.ok && !!r.verify?.clean && r.stale.length === 0 && r.missing_parts.length === 0 && r.failing.length === 0 && (r.not_compared ?? []).length === 0
     && r.differing.every((d) => d.accepted) && r.unported_vm.length === 0 && !!r.startup?.ok
     && (r.apps === 'no apps yet' || r.apps.every((a) => a.ok))
     && !r.page_commits.why && r.page_commits.unacknowledged.length === 0 && r.page_commits.unported.length === 0;
@@ -524,6 +527,8 @@ export function summary(r) {
   L.push(`- Verify: ${!r.split.ok ? `tree not built: ${r.split.error}` : r.verify.clean ? 'clean' : `${r.verify.problems.length} problems`}`);
   L.push(`- Stale items: ${r.stale.length}`);
   L.push(`- Failing tests: ${r.failing.length}${r.missing_parts.length ? ` (missing parts: ${r.missing_parts.join(', ')})` : ''}`);
+  const late = r.not_compared ?? [];
+  L.push(`- Not compared (ran out of time): ${late.length}`);
   L.push(`- Differing tests not accepted: ${r.differing.filter((d) => !d.accepted).length} of ${r.differing.length}`);
   L.push(`- Unported node:vm tests: ${r.unported_vm.length}`);
   const s = r.startup;
@@ -536,6 +541,7 @@ export function summary(r) {
   sec('Verify problems', r.verify?.problems ?? [], (p) => `- ${p}`);
   sec('Stale items', r.stale, (x) => `- ${typeof x === 'string' ? x : JSON.stringify(x)}`);
   sec('Failing tests', r.failing, (f) => `- \`${f.file}\`${f.name === null ? '' : `: ${f.name}`} (${f.why})`);
+  sec('Not compared', late, (x) => `- \`${x.file}\` (ran out of time ${x.sides.map((s) => (s === 'source' ? 'at the source' : 'in the tree')).join(' and ')})`);
   sec('Differing tests not accepted', r.differing.filter((d) => !d.accepted), (d) => `- \`${d.file}\` (${d.change}): ${d.why}`);
   sec('Unported node:vm tests', r.unported_vm, (f) => `- \`${f}\``);
   if (r.apps !== 'no apps yet') sec('Apps not built', r.apps.filter((a) => !a.ok), (a) => `- ${a.app}: ${a.why.split('\n')[0]}`);
@@ -637,13 +643,13 @@ export async function report({ sha, repo, work, mainRef = 'origin/main' }) {
   if (b.sha !== sha) throw new Refusal(`the work folder is for ${b.sha}, not ${sha}`);
   const source = path.join(work, 'source'), tree = path.join(work, 'tree');
   const want = b.files ? [FILES_PART] : PARTS;
-  const all = { source: { files: [], tests: [] }, tree: { files: [], tests: [] } };
+  const all = { source: { files: [], tests: [], timed_out: [] }, tree: { files: [], tests: [], timed_out: [] } };
   const missing = [];
   for (const p of want) {
     const f = path.join(work, 'parts', `${p.key}.json`);
     if (!fs.existsSync(f)) { missing.push(p.part); continue; }
     const j = readJson(f);
-    for (const side of ['source', 'tree']) { all[side].files.push(...j[side].files); all[side].tests.push(...j[side].tests); }
+    for (const side of ['source', 'tree']) { all[side].files.push(...j[side].files); all[side].tests.push(...j[side].tests); all[side].timed_out.push(...(j[side].timed_out ?? [])); }
   }
   const git = gitOf(repo);
   const mainline = mainlineOf(git, sha, mainRef);
@@ -652,13 +658,14 @@ export async function report({ sha, repo, work, mainRef = 'origin/main' }) {
   const r = { parity: 1, sha, at: new Date().toISOString(), split: b.split, verify: b.verify ?? null, stale: b.split.stale, missing_parts: missing };
   r.main = mainline;
   r.failing = b.split.ok ? compare(all.source, all.tree, { partial: missing.length > 0 }) : [];
+  r.not_compared = [...new Set([...all.source.timed_out, ...all.tree.timed_out])].sort().map((file) => ({ file, sides: ['source', 'tree'].filter((s) => all[s].timed_out.includes(file)) }));
   r.differing = b.split.ok ? differing({ source, tree, checks: await findingChecks(source) }).map((d) => ({ file: d.file, change: d.change, ...judgeTest({ file: d.file, treeText: d.treeText, sourceText: d.sourceText, read, hist }) })) : [];
   r.unported_vm = b.split.ok ? unportedVm({ source, tree }) : [];
   r.startup = b.startup ?? null;
   r.apps = b.apps ?? 'no apps yet';
   r.pages = b.pages ?? 'no apps yet';
   r.page_commits = pageCommits({ git, mainline, read, hist });
-  r.counts = { stale: r.stale.length, failing: r.failing.length, differing_not_accepted: r.differing.filter((d) => !d.accepted).length, unported_vm: r.unported_vm.length, unacknowledged_page_commits: r.page_commits.unacknowledged.length };
+  r.counts = { stale: r.stale.length, failing: r.failing.length, not_compared: r.not_compared.length, differing_not_accepted: r.differing.filter((d) => !d.accepted).length, unported_vm: r.unported_vm.length, unacknowledged_page_commits: r.page_commits.unacknowledged.length };
   r.clean = isClean(r);
   writeJson(path.join(work, 'parity.json'), r);
   fs.writeFileSync(path.join(work, 'parity.md'), summary(r));
