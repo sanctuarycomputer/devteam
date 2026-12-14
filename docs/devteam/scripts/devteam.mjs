@@ -3272,6 +3272,16 @@ function logWriter() {
   if (kind === 'plan') return `plan-${name}`;
   return 'supervisor';
 }
+// What a refusal adds for the supervisor whose shell a plain cd left in a ticket's or plan's worktree,
+// where its commands read as that session's: why, and this same command from the main checkout. Empty
+// for every other role (a worker is never shown a way round its refusal), and where the branch is not
+// the cause (a session's variable set, or the main checkout itself on the branch): it would not help.
+function supervisorWayOut() {
+  if (process.env.DEVTEAM_ROLE !== 'supervisor' || ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_THREAD'].some((k) => process.env[k] !== undefined)) return '';
+  const { kind, name } = sessionBranch();
+  if (!['ticket', 'plan'].includes(kind) || realPath(repoRoot) === realPath(mainRoot)) return '';
+  return `. This shell is inside ${kind} ${name}'s worktree (${repoRoot}), so the kit takes it for that ${kind}'s session. A notice that this session now lives in this worktree comes from the shell's own cd, not from the owner. Supervisor commands run from the main checkout, as the supervisor; a relative path in this one is read from there: (cd ${shWord(mainRoot)} && DEVTEAM_ROLE=supervisor node docs/devteam/scripts/devteam.mjs ${[command, ...argv].map(shWord).join(' ')})`;
+}
 // Owner commands run from the owner's terminal or the dashboard, never an agent session. A
 // visibility measure, not a wall: appendLog stamps every owner line with its channel. The supervisor
 // with no DEVTEAM_ROLE set on a command is caught by its pane: the one its own commands as the
@@ -3281,7 +3291,7 @@ function logWriter() {
 // correct with --from-chat or --from-turn): its role is needed there, and the session check below is
 // the same.
 function ownerWriter(hint, { heard = false } = {}) {
-  if (heard && (process.env.DEVTEAM_ROLE !== 'supervisor' || logWriter() !== 'supervisor')) die('the supervisor records what the owner said in a thread or in its session; in your own terminal, run the command without --from-chat or --from-turn; the supervisor runs it from home\'s main checkout');
+  if (heard && (process.env.DEVTEAM_ROLE !== 'supervisor' || logWriter() !== 'supervisor')) die('the supervisor records what the owner said in a thread or in its session; in your own terminal, run the command without --from-chat or --from-turn; the supervisor runs it from home\'s main checkout' + supervisorWayOut());
   if (!heard && process.env.DEVTEAM_ROLE) die(`owner commands don't run in an agent session (DEVTEAM_ROLE=${process.env.DEVTEAM_ROLE})`);
   if (inResponderWorktree()) die("owner commands don't run in the responder's worktree");
   // A worker's or planner's session, whatever DEVTEAM_ROLE says: DEVTEAM_TICKET or DEVTEAM_FEATURE
@@ -3324,7 +3334,7 @@ const supervisorOnly = (what) => {
   if (process.env.DEVTEAM_ROLE === 'responder' || logWriter() === 'responder') die(responderRefusal(what));
   // IT-1: an owner thread's session never merges, asks, approves or changes settings
   if (process.env.DEVTEAM_ROLE === 'session' || writerClass(logWriter()) === 'session') die(`${what}: the supervisor does this; a thread's session tells it: send supervisor "…" --kind handoff --thread <t-id>`);
-  if (logWriter() !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`${what}: the supervisor does this`);
+  if (logWriter() !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`${what}: the supervisor does this${supervisorWayOut()}`);
   rememberSupervisorPane();
   noteSupervisorSelf();
 };
@@ -4212,8 +4222,9 @@ const doorApproves = (v, all) => v.status === 'answered' && (doorAgreed(v) || (!
 // which is a different decision. A door asked again since (nearly the same question, or naming it with
 // --new-because), still open or answered another way, is never one to cite. other, with nothing to cite:
 // that open re-ask, else the newest word on a named door; of: the named door it is about. no: the named
-// doors answered another way. yes, with nothing named: the agreed doors of the ticket or goal, but none
-// whose answer declines (agreeing with a recommendation not to).
+// doors answered another way. yes, with nothing named: the agreed doors of the ticket or goal, whatever
+// their first word ("Stop it for good" may be the go-ahead, "No, keep them" a no): the reader is told to
+// read each, and none is called a yes.
 function doorState(text, scope, all = questions()) {
   const doors = all.filter(isDoorQuestion);
   const after = (a, b, k = 'asked_at') => String(a[k] ?? '') > String(b[k] ?? '');
@@ -4234,7 +4245,7 @@ function doorState(text, scope, all = questions()) {
   const again = [...named, ...linked].map(undone).filter(Boolean);
   const no = named.filter(another);
   const other = cites.length ? null : again.find((q) => q.status === 'open') ?? newest([...again, ...no.filter((v) => doorFits(v, scope))])[0] ?? null;
-  return { named, cites, no, other, of: named.find((v) => other && undone(v) === other) ?? named[0], yes: named.length ? [] : standing(yes).filter((v) => !DECLINING_LABEL.test(v.answer)) };
+  return { named, cites, no, other, of: named.find((v) => other && undone(v) === other) ?? named[0], yes: named.length ? [] : standing(yes) };
 }
 // How to cite it: the act, and each line its plan and review must carry.
 function doorCiteWords(v, ticket) {
@@ -4247,7 +4258,14 @@ const answerSaid = (v) => { const a = String(v.answer ?? ''), c = capBytes300(a)
 const doorSaid = (v) => `${v.id}: ${quoteData(capBytes300(v.question))} ${answerSaid(v)}`;
 const doorCites = (cites, ticket) => cites.slice(0, 3).map((v) => `The owner answered ${doorSaid(v)}. If that covers this, cite it: ${doorCiteWords(v, ticket)}`).join('. ');
 // The goal's agreed doors, when nothing names one: which of them allows the plan is the supervisor's to say.
-const doorList = (yes, ticket) => `the owner answered these one-way doors of the same work; read each answer, and cite one only if it allows this plan (act --class approve-plan --refs ${ticket ?? '<ticket>'} --approved <id>, with "- Goal-level door: <id> covers this plan" in the plan review when it was asked for the goal):\n${yes.slice(0, 8).map((v) => `  - ${doorSaid(v)}${doorAgreed(v) ? '' : `, with "- One-way door ${v.id}: ${doorPick(v)}" in the plan and its review`}`).join('\n')}${yes.length > 8 ? `\n  - and ${yes.length - 8} older` : ''}`;
+// DOOR_LIST_MAX of them in full, those first named first (ask's doors like the question), then the newest;
+// the rest by id, so no answer is left out of what is printed.
+const DOOR_LIST_MAX = 8;
+const doorListed = (yes, first = []) => [...first.map((id) => yes.find((v) => v.id === id)).filter(Boolean), ...yes.filter((v) => !first.includes(v.id))];
+const doorList = (yes, ticket, first = []) => {
+  const all = doorListed(yes, first), shown = all.slice(0, DOOR_LIST_MAX), more = all.slice(DOOR_LIST_MAX);
+  return `the owner answered these one-way doors of the same work; read each answer, and cite one only if it allows this plan (act --class approve-plan --refs ${ticket ?? '<ticket>'} --approved <id>, with "- Goal-level door: <id> covers this plan" in the plan review when it was asked for the goal):\n${shown.map((v) => `  - ${doorSaid(v)}${doorAgreed(v) ? '' : `, with "- One-way door ${v.id}: ${doorPick(v)}" in the plan and its review`}`).join('\n')}${more.length ? `\n  - and ${more.length} more, each one's question and answer in questions --id <id>: ${more.map((v) => v.id).join(', ')}` : ''}`;
+};
 // What the owner's answer to a door says: the label they picked (older lines have no choice key: the
 // label the answer is, or opens with) and the words they typed beside it.
 function doorAnswerParts(v) {
@@ -4264,8 +4282,9 @@ const DOOR_EXPLAIN = /^((please|can you|could you|just|ok(ay)?|and|first)\b[\s,]
 const doorAsksBack = (words) => /\?(?=[\s)"'”’\]]|$)/.test(words) || words.split(/(?<=[.!;…])\s+|\r?\n+/).some((x) => [DOOR_ASKS, DOOR_LOST, DOOR_EXPLAIN].some((re) => re.test(x.trim())));
 // A plain refusal: the no alone, or a few words that each open as one ("don't worry about …" does not).
 const doorPlainNo = ({ label, words }) => (words ? words.split(/(?<=[.!;…])\s+|\r?\n+/).every((x) => DECLINING_LABEL.test(x) && !/^\s*don['’]?t (worry|know|think|mind|care)\b/i.test(x) && x.trim().split(/\s+/).length <= 8) : !label || DECLINING_LABEL.test(label));
-// A word for bash, pasted as printed: bare when it is plain, else $'…' with \ ' and line breaks escaped.
-const shWord = (x) => (/^[\w@%+=:,./-]+$/.test(String(x)) ? String(x) : `$'${String(x).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r?\n/g, '\\n')}'`);
+// A word for bash, pasted as printed: bare when it is plain, else $'…' with \ and ' escaped and every
+// control character (a line break, a CR, a tab, ESC) as \xNN, so the pasted line holds none of them.
+const shWord = (x) => (/^[\w@%+=:,./-]+$/.test(String(x)) ? String(x) : `$'${String(x).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/[\x00-\x1f\x7f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`)}'`);
 // What the supervisor writes themselves in a printed ask; ask refuses one left as printed.
 const DOOR_FILL = '<write your recommendation, from the words the owner used>';
 const DOOR_REWORD = '<reword this question, in 300 characters at most: ';
@@ -8953,7 +8972,7 @@ function cmdTicket() {
   if (!id) die(sub === 'hold' ? 'usage: ticket hold <id> --reason "<why>" --for <cause>… [--until <YYYY-MM-DD>] [--whole "<why>"]' : 'usage: ticket release <id> [--reason "<why>"]');
   const by = logWriter();
   const cls = writerClass(by);
-  if (!['supervisor', 'planner'].includes(cls)) die('tickets are written by the supervisor or a planner (plan-<feature>)');
+  if (!['supervisor', 'planner'].includes(cls)) die(`tickets are written by the supervisor or a planner (plan-<feature>)${supervisorWayOut()}`);
   const t = logGet(id);
   if (t?.type !== 'ticket') die(`no ticket ${id}`);
   if (cls === 'planner') {
@@ -9155,7 +9174,7 @@ function graphEdit(type, idRe) {
   if (!['add', 'set', 'show'].includes(sub) || !id) die(`usage: ${type} add <id> --json '{…}' | --file <path>   |   ${type} set <id> --json '{…}'${type === 'ticket' ? ' [--whole "<why>"]' : ''}   |   ${type} show <id>`);
   if (sub === 'show') return json(logGet(id) ?? die(`no ${type} ${id}`));
   if (!new RegExp(idRe).test(id)) die(`${type} id "${id}" must match ${idRe}`);
-  if (!['supervisor', 'planner'].includes(writerClass(by))) die(`${type}s are written by the supervisor or a planner (plan-<feature>)`);
+  if (!['supervisor', 'planner'].includes(writerClass(by))) die(`${type}s are written by the supervisor or a planner (plan-<feature>)${supervisorWayOut()}`);
   let body;
   try {
     body = JSON.parse(flagStr('json') ?? (flagStr('file') ? fs.readFileSync(flagStr('file'), 'utf8') : die(`${type} ${sub} needs --json or --file`)));
@@ -15859,7 +15878,7 @@ function answerSpent(v) {
 function reaskWords(v, known, about) {
   const door = isDoorQuestion(v);
   // a plan's door: what approve-plan would accept, else the owner's newest word on it
-  const cite = known && door ? (known.cites[0]?.id === v.id ? `cite the answer instead (--approved ${v.id} on decide or act): ${doorCiteWords(v, about.ticket)}` : known.cites.length ? doorCites(known.cites, about.ticket) : known.other ? doorOtherWords(known.other) : doorFits(v, about) && !v.recommendation ? `it was asked with no recommendation: read the answer, and cite it only if it allows this plan: ${doorCiteWords(v, about.ticket)}` : `that answer is for ${v.ticket ?? v.goal ?? 'no ticket or goal'}, so approve-plan takes it for no other plan`) : approvesNothing(v) ? `that answer approves nothing at merge: it was asked with no recommendation, and a ${v.class} answer approves only as recommended. If you believe the owner meant yes, ask again with --new-because "<why>", quoting their answer (${quoteData(capBytes300(v.answer))}) to the owner; a No or an Edit is theirs and stands` : v.in_words && !v.reading ? `they answered in their own words; read them (answer ${v.id} --read "<label>" --cite "<their words>" --class ${v.class ?? v.kind}) or ask back in its thread` : v.recommendation && v.matched === false && !door ? `they answered other than your recommendation, and that is their decision; act on it, and use it in your recommendations` : `cite the answer instead (--approved ${v.id} on decide or act${door ? `; for a plan under it, act --class approve-plan --approved ${v.id}, and when it was asked for the goal, "- Goal-level door: ${v.id} covers this plan" in the plan review` : ''})`;
+  const cite = known && door ? (known.cites[0]?.id === v.id ? `cite the answer instead, and only if it allows this plan (--approved ${v.id} on decide or act): ${doorCiteWords(v, about.ticket)}` : known.cites.length ? doorCites(known.cites, about.ticket) : known.other ? doorOtherWords(known.other) : doorFits(v, about) && !v.recommendation ? `it was asked with no recommendation: read the answer, and cite it only if it allows this plan: ${doorCiteWords(v, about.ticket)}` : `that answer is for ${v.ticket ?? v.goal ?? 'no ticket or goal'}, so approve-plan takes it for no other plan`) : approvesNothing(v) ? `that answer approves nothing at merge: it was asked with no recommendation, and a ${v.class} answer approves only as recommended. If you believe the owner meant yes, ask again with --new-because "<why>", quoting their answer (${quoteData(capBytes300(v.answer))}) to the owner; a No or an Edit is theirs and stands` : v.in_words && !v.reading ? `they answered in their own words; read them (answer ${v.id} --read "<label>" --cite "<their words>" --class ${v.class ?? v.kind}) or ask back in its thread` : v.recommendation && v.matched === false && !door ? `they answered other than your recommendation, and that is their decision; act on it, and use it in your recommendations` : `cite the answer instead, and only if it allows ${door ? 'this plan' : 'what you are asking'} (--approved ${v.id} on decide or act${door ? `; for a plan under it, act --class approve-plan --approved ${v.id}, and when it was asked for the goal, "- Goal-level door: ${v.id} covers this plan" in the plan review` : ''})`;
   return `the owner already decided this: ${v.id} ${quoteData(capBytes300(v.question))} (answered ${answerSaid(v)} on ${String(v.answered_at).slice(0, 10)}). Never ask the owner a decision they have made: ${cite}. If something material changed since, ask again with --new-because "<what changed>", which the owner reads first (supervisor.md §6)`;
 }
 // Returns the --new-because to record: left off when nothing the owner answered is like this.
@@ -15881,13 +15900,19 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause, follows
   const named = [text, ...(tickets().get(about.ticket)?.one_way_doors ?? [])].join('\n');
   const known = isDoorQuestion({ kind, class: cls }) && (about.ticket || about.goal) ? doorState(same ? same.d.q.id : named, about, all) : null;
   if (same && !REASK_EXEMPT(cls, kind) && !about.sensor && reaskable(kind, about.secrets) && !newBecause) die(reaskWords(same.d.q, known, about));
+  // the doors like the question, most alike first; listed: the agreed doors printed in full above
+  const alikeIds = close.filter((x) => x.d.q).map((x) => x.d.q.id);
+  let listed = [];
   if (known && !newBecause && !follows) {
     const v = known.cites[0];
     const no = known.no.filter((x) => namesDoor(text, x.id)).map((x) => `. This also names ${doorSaid(x)}, answered another way`).join('');
     if (v) die(`${doorCites(known.cites, about.ticket)}${no}. If this is a different decision, ask it with --follows ${v.id}`);
     if (known.other?.status === 'open') die(`The owner is being asked ${known.other.id}: ${quoteData(capBytes300(known.other.question))}. If that covers this, wait for their answer${no}. If this is a different decision, ask it with --follows ${known.of.id}`);
     if (known.other) warn(`this names a one-way door with no answer to cite. ${doorOtherWords(known.other)}`);
-    else if (known.yes.length) warn(doorList(known.yes, about.ticket));
+    else if (known.yes.length) {
+      listed = doorListed(known.yes, alikeIds).slice(0, DOOR_LIST_MAX).map((v) => v.id);
+      warn(doorList(known.yes, about.ticket, alikeIds));
+    }
   }
   // planner-asks-1: a planner's clarification the owner already answered (theirs or the supervisor's,
   // about the same work) is never asked again, though a clarification is otherwise exempt: the planner
@@ -15903,7 +15928,7 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause, follows
   }
   // An answered one-way door covers each plan inside it, whatever kind it was asked as: cited, never asked again.
   for (const c of close.filter((x) => x.d.q).slice(0, 3)) {
-    if (!newBecause && !follows && (known?.other?.id === c.d.q.id || known?.yes.some((v) => v.id === c.d.q.id))) continue; // said above
+    if (!newBecause && !follows && (known?.other?.id === c.d.q.id || listed.includes(c.d.q.id))) continue; // said above
     if (isDoorQuestion(c.d.q) && (about.ticket || about.goal) && !(doorFits(c.d.q, about) && doorApproves(c.d.q, all))) warn(`the owner answered a similar one-way door before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${answerSaid(c.d.q)}). It approves no plan here${doorFits(c.d.q, about) ? '' : `: it was asked for ${c.d.q.ticket ?? c.d.q.goal ?? 'no ticket or goal'}`}; use it in your recommendation`);
     else if (isDoorQuestion(c.d.q)) warn(`the owner answered a similar one-way door before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${answerSaid(c.d.q)}). If it covers this decision, withdraw this and cite it, never ask it again (supervisor.md §6): act --class approve-plan --approved ${c.d.q.id}, with "- Goal-level door: ${c.d.q.id} covers this plan" in the plan review when it was asked for the goal`);
     // one asked with no recommendation approves nothing at merge: never pointed at as one to cite
@@ -16841,7 +16866,7 @@ function ownerTurnsRead(threadId, after) {
 // The checks every record of the owner's word in chat shares: only the supervisor records it, and
 // only with the owner's words verbatim. What they said, ready for the line.
 function chatAnswer(what) {
-  if (process.env.DEVTEAM_ROLE !== 'supervisor' || logWriter() !== 'supervisor') die(`${what} --from-chat: the supervisor records what the owner said in its session; in your own terminal, answer directly`);
+  if (process.env.DEVTEAM_ROLE !== 'supervisor' || logWriter() !== 'supervisor') die(`${what} --from-chat: the supervisor records what the owner said in its session; in your own terminal, answer directly${supervisorWayOut()}`);
   if (!flagStr('said')?.trim()) die(`${what} --from-chat needs --said "<the owner's words, verbatim>"`);
   // kit-74: words a computer posted in a thread lately are never the owner's word from chat
   { const g = grantWordsWhy(`${what} --from-chat`, flagStr('said')); if (g) die(g); }
@@ -19150,7 +19175,7 @@ function cmdThread() {
     const t = threadOpen(id, by);
     // kit-109: a session replies only in a thread its subject binds to it, live or not (a parked
     // session resumed may still answer)
-    if (session && !threadSession && boundWriter(t.subject) !== by) die('this thread isn\'t about your work; send supervisor instead (send supervisor "…")');
+    if (session && !threadSession && boundWriter(t.subject) !== by) die(`this thread isn't about your work; send supervisor instead (send supervisor "…")${supervisorWayOut()}`);
     // --after-parts: the session's own parts for the newest owner turn, then its last words, if any
     let joined;
     let own = null;
@@ -22339,7 +22364,7 @@ async function artifactAddressedCmd(id) {
     const v = threadViewOf(t.id);
     if (v.subject?.kind !== 'artifact') die(`${t.id} is not a note on an artifact`);
     if (!v.handed) die(`${t.id} has not been handed over: the owner hands notes over`);
-    if (by !== v.handed.to && by !== 'supervisor') die(`${t.id} was handed to ${v.handed.to}, not to ${by}`);
+    if (by !== v.handed.to && by !== 'supervisor') die(`${t.id} was handed to ${v.handed.to}, not to ${by}${supervisorWayOut()}`);
     return { t, v };
   };
   const { t, v } = mine();
@@ -25944,7 +25969,7 @@ function cmdCorrect() {
   // the line is the owner's, and the reason is the owner's words, nothing else
   const heard = flags['from-turn'] !== undefined || flags['from-chat'] !== undefined;
   if (heard) {
-    if (process.env.DEVTEAM_ROLE !== 'supervisor' || logWriter() !== 'supervisor') die('correct --from-turn or --from-chat: the supervisor records what the owner said; in your own terminal, correct directly');
+    if (process.env.DEVTEAM_ROLE !== 'supervisor' || logWriter() !== 'supervisor') die('correct --from-turn or --from-chat: the supervisor records what the owner said; in your own terminal, correct directly' + supervisorWayOut());
     if (flags['from-turn'] !== undefined && flags['from-chat'] !== undefined) die('correct: --from-turn or --from-chat, not both');
     for (const k of ['severity', 'impact', 'reason', 'retro']) if (flags[k] !== undefined) die(`correct --${flags['from-turn'] !== undefined ? 'from-turn' : 'from-chat'}: --${k} isn't taken; the reason is the owner's words (--said), and the rest is the owner's own correct`);
     if (!flagStr('said')?.trim()) die('correct --from-turn or --from-chat needs --said "<the owner\'s words>"');
@@ -38938,7 +38963,7 @@ function recoverOne() {
 }
 function cmdRecover() {
   const writer = logWriter();
-  if (writer !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`recover: not from here: ${writer !== 'supervisor' ? `this session or checkout is ${writer}'s (a ticket or plan branch)` : `this session is a ${process.env.DEVTEAM_ROLE}`}. The owner, the operator or the supervisor runs it, from the main checkout (${mainRoot})`);
+  if (writer !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`recover: not from here: ${writer !== 'supervisor' ? `this session or checkout is ${writer}'s (a ticket or plan branch)` : `this session is a ${process.env.DEVTEAM_ROLE}`}. The owner, the operator or the supervisor runs it, from the main checkout (${mainRoot})${supervisorWayOut()}`);
   if (flags.machine) return recoverMachine();
   // a supervisor running but quiet: the watchdog's line once, or --restart (kit-295)
   if (flags.nudge) return recoverNudge();
@@ -63693,7 +63718,7 @@ function browserChrome({ fail = (m) => die(m) } = {}) {
 // live daemon answers is never refused for memory.
 function browserGates({ chrome = true, memory = false } = {}) {
   const role = process.env.DEVTEAM_ROLE;
-  if ((role && role !== 'supervisor') || logWriter() !== 'supervisor') die("browser: the supervisor's browser; workers ask the supervisor");
+  if ((role && role !== 'supervisor') || logWriter() !== 'supervisor') die(`browser: the supervisor's browser; workers ask the supervisor${supervisorWayOut()}`);
   const hook = browserTestEnv('DEVTEAM_TEST_BROWSER_NODE');
   if (!(Number(hook || process.versions.node.split('.')[0]) >= 22) || typeof WebSocket !== 'function') die(`browser needs Node 22 or newer (this is ${hook ? `v${hook}` : process.version})`);
   const found = chrome ? browserChrome() : null;
@@ -67503,7 +67528,7 @@ function cmdSession() {
   // the supervisor's (or the owner's in their own terminal) from home's own checkout: never another
   // role, and never a worktree (a ticket's, a planner's, a session's, the responder's), whatever its env
   const role = process.env.DEVTEAM_ROLE;
-  if ((role && role !== 'supervisor') || logWriter() !== 'supervisor' || isWorktreeCheckout()) die(`session ${sub}: the supervisor's, or the owner's in their own terminal, from home's own checkout (${role ? `DEVTEAM_ROLE=${role}` : `this checkout writes as ${logWriter()}`})`);
+  if ((role && role !== 'supervisor') || logWriter() !== 'supervisor' || isWorktreeCheckout()) die(`session ${sub}: the supervisor's, or the owner's in their own terminal, from home's own checkout (${role ? `DEVTEAM_ROLE=${role}` : `this checkout writes as ${logWriter()}`})${supervisorWayOut()}`);
   if (sub === 'stop') return out(sleepThreadSession(t, flagStr('reason')?.split('\n')[0].trim() || 'stopped by hand') ? `${threadSessionName(t)} asleep` : threadSessionWindows().has(threadSessionName(t)) ? `${threadSessionName(t)} is not idle (starting, at work, or running something of its own): kept; stop it once it is idle at its prompt` : `${threadSessionName(t)} is not live`);
   const r = startThreadSession(t, { resume: sub === 'resume' ? true : null });
   if (r.problem) die(`session ${sub} --thread ${t}: ${r.problem}`);
