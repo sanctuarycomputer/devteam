@@ -164,24 +164,32 @@ function baseOf(repo) {
   if (!sha) return null;
   if (ask(repo, 'rev-parse', '--verify', '--quiet', `${sha}^{commit}`)) return { repo, sha };
   const scratch = fs.mkdtempSync(path.join(tmp, 'base-'));
-  git(scratch, 'init', '-q', '--bare');
+  git(scratch, 'init', '-q');
   const url = git(repo, 'remote', 'get-url', 'origin').trim();
   let r;
   for (let n = 0; n < 2; n++) { r = run(scratch, ['fetch', '-q', '--depth=1', '--no-tags', url, sha], { timeout: 60000 }); if (r.status === 0) return { repo: scratch, sha }; }
   throw new Error(`can't read the base ${sha}, to see which old pages changed: git fetch said ${r.stderr.trim() || r.signal}`);
 }
+// the two trees to compare. With no base there is nothing to judge, so the tests skip; a base that can't be
+// read is an error, thrown where a test asks for the trees, so the tests that don't need it still run
+function sides(repo) {
+  let at = null, unread = null;
+  try { at = baseOf(repo); } catch (e) { unread = e; }
+  const skip = at || unread ? false : 'this repository holds one commit, so there is no change to judge';
+  return { at, skip, trees: () => { if (unread) throw unread; return { base: treeAt(at.repo, at.sha), head: treeAt(repo, 'HEAD') }; } };
+}
 
 // ---- live: this checkout ----
-const at = baseOf(root);
-const skip = at ? false : 'this repository holds one commit, so there is no change to judge';
-const live = at && { base: treeAt(at.repo, at.sha), head: treeAt(root, 'HEAD') };
+const { at, skip, trees } = sides(root);
 
 test('L1: every old page this branch changes is changed in its app too, or has a carry-over entry', { skip }, () => {
-  const why = owed(live.base, live.head, process.env.GITHUB_HEAD_REF || ask(root, 'symbolic-ref', '--quiet', '--short', 'HEAD'));
+  const { base, head } = trees();
+  const why = owed(base, head, process.env.GITHUB_HEAD_REF || ask(root, 'symbolic-ref', '--quiet', '--short', 'HEAD'));
   assert.equal(why, null, `${why}\n(HEAD is judged against ${at?.sha})`);
 });
 test('L2: the list of changes from before the rule only gets shorter, and every entry stays', { skip }, () => {
-  assert.deepEqual(recordProblems(live.base, live.head), []);
+  const { base, head } = trees();
+  assert.deepEqual(recordProblems(base, head), []);
 });
 test('L3: every carry-over entry names old pages and full ticket ids', () => {
   assert.deepEqual(badEntries(treeAt(root, 'HEAD')), []);
@@ -211,12 +219,16 @@ test('F1: a page changed alone fails, and the message gives the file to add and 
   assert.ok(!why.includes(HUB), 'a page that did not change is not named');
   // the file as printed, with a ticket id in it, is an entry that passes
   assert.equal(judged({ [INDEX]: NEW, [`${FOLDER}/operator-new-menu.json`]: entry({ [INDEX]: 'kit-9-port-menu' }) }), null);
-  for (const page of OLD_PAGES) assert.ok(judged({ [page]: 'x' }, { [page]: 'y' })?.includes(page), `${page} is watched`);
+  const apps = Object.fromEntries(OLD_PAGES.map((page) => [path.posix.basename(page), /whose app is apps\/(\w+)/.exec(judged({ [page]: 'x' }, { [page]: 'y' }) ?? '')?.[1]]));
+  assert.deepEqual(apps, { 'index.html': 'dashboard', 'hub.html': 'hub', 'canvas.html': 'dashboard', 'browser.html': 'dashboard', 'devteam-ui.js': 'dashboard', 'devteam-ui.css': 'dashboard' }, 'each page is watched, with its app');
+  const taken = { [`${FOLDER}/operator-new-menu.json`]: entry({ [INDEX]: 'kit-9-port-menu' }) };
+  assert.ok(judged({ [INDEX]: NEW }, taken)?.includes(`${FOLDER}/operator-new-menu-2.json`), 'a name already used is not offered again');
   assert.ok(judged({ [INDEX]: null })?.includes(INDEX), 'a page removed is a change');
 });
 test("F2: the page's own app changed in the same branch passes; another app, its other files or a comment don't", () => {
   assert.equal(judged({ [INDEX]: NEW, 'apps/dashboard/src/a.ts': 'export const a = 2;\n' }), null);
   assert.equal(judged({ [INDEX]: NEW, 'apps/dashboard/src/new.ts': 'export const b = 1;\n' }), null, 'a new app file');
+  assert.equal(judged({ [INDEX]: NEW, 'apps/dashboard/public/icon.svg': '<svg/>' }), null, 'a public file');
   assert.ok(judged({ [INDEX]: NEW, 'apps/hub/src/h.ts': 'export const h = 2;\n' }), "the hub's app is not the dashboard's");
   assert.ok(judged({ [HUB]: NEW, 'apps/dashboard/src/a.ts': 'export const a = 2;\n' }), "the dashboard's app is not the hub's");
   assert.ok(judged({ [INDEX]: NEW, 'apps/dashboard/package.json': '{ "private": true }' }), 'a package file is no port');
@@ -250,6 +262,7 @@ test('F4: a comment-only or whitespace-only change to a page needs no entry', ()
   same(js('const r = /[/`]/; // a'), js('const r = /[/`]/; // b'));
   same(js('const t = `${f(`x`)}`; // a'), js('const t = `${f(`x`)}`; // b'));
   same(js('const t = `${{ a: 1 }.a /* a */}`;'), js('const t = `${{ a: 1 }.a /* b */}`;'));
+  same(js('const f = () => { return /`/; }; // a'), js('const f = () => { return /`/; }; // b'));
   same(js('const d = a / b; // a'), js('const d = a / b; // b'));
   same(js('const d = i++ / n; // a'), js('const d = i++ / n; // b'));
   same(js('const t = `<b>\n<i>${a}</i></b>`;'), js('const t = `<b>\n    <i>${a}</i>\n  </b>`;'));
@@ -294,7 +307,7 @@ test('F6: the list from before the rule takes no new commit and drops one only f
   assert.equal(recordProblems(tree(list(a)), tree(list(a, b))).length, 1, 'a list with no README beside it');
   assert.deepEqual(of(list(a, b), list(a, b)), []);
   assert.deepEqual(of(list(a, b), { ...list(a), ...ported(b) }), []);
-  assert.equal(of(list(a, b), { ...list(a), [pageEntry(b)]: '{}' }).length, 1, 'an empty page entry');
+  for (const e of [{}, { commit: b }, { commit: b, pages: {} }, { commit: a, pages: { [INDEX]: 'kit-9-port-menu' } }, { commit: b, pages: { [INDEX]: 'later' } }, { commit: b, pages: { [INDEX]: 9 } }]) assert.equal(of(list(a, b), { ...list(a), [pageEntry(b)]: JSON.stringify(e) }).length, 1, `${JSON.stringify(e)} is no page entry for the commit`);
   const kept = { [`${FOLDER}/x.json`]: entry({ [INDEX]: 'kit-9-port-menu' }) };
   assert.deepEqual(of(kept, { ...kept, [`${FOLDER}/y.json`]: entry({ [INDEX]: 'kit-9-port-menu' }) }), []);
   assert.match(of(kept, { [`${FOLDER}/y.json`]: kept[`${FOLDER}/x.json`] }).join('\n'), /x\.json is gone/, 'an entry renamed');
@@ -304,7 +317,10 @@ test('F6: the list from before the rule takes no new commit and drops one only f
   assert.equal(of(list(a, b), {}).length, 2, 'the list removed whole');
   for (const text of ['{', '{}', '{"commits":["abc"]}', JSON.stringify({ commits: [a, a] })]) assert.match(of(list(a), { [BEFORE]: text }).join('\n'), /wants/, text);
 });
-test('F7: the base is where the branch left main, else the first parent, fetched when the checkout is one commit deep', () => {
+test('F7: the base is where the branch left main, else the first parent, fetched when the checkout is one commit deep', (t) => {
+  // the machine's git settings (hooks, protocols, remote names) are not what is tested here
+  Object.assign(env, { GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' });
+  t.after(() => { delete env.GIT_CONFIG_GLOBAL; delete env.GIT_CONFIG_NOSYSTEM; });
   const R = path.join(tmp, 'origin');
   fs.mkdirSync(R);
   const g = (...a) => git(R, '-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'commit.gpgsign=false', ...a).trim();
@@ -313,6 +329,7 @@ test('F7: the base is where the branch left main, else the first parent, fetched
   g('config', 'uploadpack.allowAnySHA1InWant', 'true');
   commit(BASE, 'start');
   assert.equal(baseOf(R), null, 'one commit: nothing to judge');
+  assert.match(sides(R).skip, /one commit/);
   const left = g('rev-parse', 'HEAD');
   g('checkout', '-q', '-b', 'ticket/x');
   commit({ [INDEX]: NEW }, 'the page');
@@ -340,4 +357,6 @@ test('F7: the base is where the branch left main, else the first parent, fetched
   assert.ok(why.includes(INDEX) && !why.includes(HUB), why);
   git(ci, 'remote', 'set-url', 'origin', path.join(tmp, 'gone'));
   assert.throws(() => baseOf(ci), new RegExp(`can't read the base ${moved}`), 'a base that cannot be fetched is an error, never a pass');
+  assert.equal(sides(ci).skip, false, 'a base that cannot be fetched is never a skip');
+  assert.throws(sides(ci).trees, /can't read the base/);
 });
