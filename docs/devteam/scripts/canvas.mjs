@@ -2150,9 +2150,10 @@ export function looseNodes(doc) {
 // as the variant resolves them (its own, then the variant's override; never a prop's default, which is an
 // instance's), its declarations from them under its parent's values so resolved; where those differ from
 // its base rule's, `.<component>--<variant> .<descendant>{…}` holding all of them, what its base rule sets
-// and they don't set back. `x` is exportWeb's: { declsOf, baseOf, whole, cls }. `{ rules, given }`:
-// the rule lines in order, and `given`, component id → variant → descendant id → the declarations its
-// rule holds ({ el, path }, before their set-backs), so an instance's rules compare against them.
+// and they don't set back. `x` is exportWeb's: { declsOf, baseOf, whole, block, same, cls, compBox }.
+// `{ rules, given }`: the rule lines in order, and `given`, component id (every component, in document
+// order) → variant → descendant id → the declarations its rule holds ({ el, path }, before their
+// set-backs), so an instance's rules compare against them.
 function componentRules(doc, names, x) {
   const nodes = doc.nodes;
   const rules = [];
@@ -2293,17 +2294,7 @@ export function exportWeb(doc) {
   const RESET = '*{box-sizing:border-box;margin:0;padding:0}img,svg{display:block}\n';
   const root = `${tokenVars(doc, names)}\n`;
   chars += root.length + RESET.length;
-  // The components in document order, for the templates.
-  const comps = [];
-  for (const pg of doc.pages) {
-    const st = [...pg.children].reverse();
-    while (st.length) {
-      const id = st.pop();
-      const n = nodes[id];
-      if (n.type === 'component') comps.push(id);
-      else if (Array.isArray(n.children)) for (let i = n.children.length - 1; i >= 0; i--) st.push(n.children[i]);
-    }
-  }
+  const comps = [...variantRules.given.keys()]; // the components in document order, for the templates
   const expanded = new Set(); // instances whose rules are written
   const ownRuled = new Set(); // instances whose own class is written
   const cut = [];

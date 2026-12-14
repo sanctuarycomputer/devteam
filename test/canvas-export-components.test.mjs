@@ -218,6 +218,27 @@ test('canvas export components: a template\'s text counts as inside instances, s
   assert.deepEqual(r.report.cut, [], 'nothing cut: the templates come before the texts');
 });
 
+test('canvas export components: the variants\' rules count toward the cap, as text outside instances', { timeout: 120000 }, () => {
+  // a component of 100 rects and 32 variants, each recolouring every rect (3200 rules), and texts that leave
+  // less room under the cap than those rules take: with the variants the export is refused, without them not
+  const docOf = (withVariants) => {
+    const nodes = { c: { type: 'component', parent: 'p', name: 'C', children: [] } };
+    const recolour = {};
+    for (let i = 0; i < 100; i++) { nodes[`r${i}`] = { type: 'rect', parent: 'c', fill: '#111111' }; nodes.c.children.push(`r${i}`); recolour[`r${i}`] = { fill: '#222222' }; }
+    if (withVariants) nodes.c.variants = Object.fromEntries(Array.from({ length: 32 }, (_, i) => [`v${i}`, clone(recolour)]));
+    const kids = ['c'];
+    for (let i = 0; i < 394; i++) { nodes[`t${i}`] = { type: 'text', parent: 'p', text: '<'.repeat(10000) }; kids.push(`t${i}`); }
+    return { canvas: 1, rev: 0, tokens: {}, pages: [{ id: 'p', name: 'P', children: kids }], nodes };
+  };
+  assert.deepEqual(canvas.validate(docOf(true), { images: null }), [], 'the document is valid');
+  const bare = exported(docOf(false));
+  const outside = bare.files.reduce((a, f) => a + f.text.length, 0);
+  assert.ok(outside < canvas.EXPORT_MAX_CHARS, `without variants, under the cap (${outside})`);
+  const r = canvas.exportWeb(docOf(true));
+  assert.equal(r.ok, false, 'with them, past it: refused');
+  assert.deepEqual(r.errors.map((e) => [e.rule, e.code]), [['limits', 'limit']]);
+});
+
 test('canvas export components: past the cap a template is not written, and is listed in the report\'s cut', { timeout: 120000 }, () => {
   // 450 instances of Big (one 10000-`<` text) on P reach the cap; Q then holds one more instance of Big
   const text = '<'.repeat(10000);
