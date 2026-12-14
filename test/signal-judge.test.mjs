@@ -9,7 +9,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fleetFixture, line } from './lib/kit.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -58,7 +58,7 @@ function world(name) {
     put(by, type, body, t) {
       nth += 1;
       const d = iso(t);
-      const letter = { observation: 'o', act: 'a', decision: 'd', question: 'q', ticket: 't', knowledge: 'k' }[type];
+      const letter = { observation: 'o', act: 'a', decision: 'd', question: 'q', ticket: 't', knowledge: 'k', goal: 'g' }[type];
       const id = body.id ?? `${letter}-${d.slice(0, 10).replace(/-/g, '')}-${String(nth).padStart(9, '0')}-${by}`;
       const monthly = ['supervisor', 'owner'].includes(by);
       const file = path.join(run, 'log', `${by}${monthly ? `-${d.slice(0, 7)}` : ''}.jsonl`);
@@ -92,7 +92,7 @@ const act = (cls, refs, ...f) => ['act', '--class', cls, ...(refs ? ['--refs', r
 const ASK = (...f) => ['ask', '--question', 'Should the form keep its one page?', '--recommendation', 'Keep one page', '--stake', '1', '--urgency', '1', ...f];
 
 // the arguments a shell gives the printed command: what a paste of it would run with
-const argsOf = (out) => spawnSync('sh', ['-c', `set -- ${out.split('next: ')[1]}; for a; do printf '%s\\0' "$a"; done`], { encoding: 'utf8', cwd: F.old }).stdout.split('\0').slice(0, -1);
+const argsOf = (out) => spawnSync('sh', ['-c', `set -- ${out.split('\n  next: ')[1]}; for a; do printf '%s\\0' "$a"; done`], { encoding: 'utf8', cwd: F.old }).stdout.split('\0').slice(0, -1);
 
 test('salience J1: signal judge writes a signal-judgment decision; the class is constitutional, and authorise takes it with no warning', () => {
   const W = world('j1');
@@ -116,12 +116,21 @@ test('salience J1: signal judge writes a signal-judgment decision; the class is 
   const two = W.judge(`${key}3`, { class: 'rung-two', action, target }).out;
   assert.deepEqual(argsOf(two), ['ask', '--class', 'rung-two', '--signal', `${key}3`, '--question', '<…>', `--recommendation=${action}`, `--default=${action}`, '--deadline', '24h', '--reasons', 'below-rung'], 'ask with a default, as typed');
   assert.match(two, /next: ask --class 'rung-two' .* --question '<…>' .* --deadline '24h' --reasons 'below-rung'$/, "the kit's own words are quoted too");
-  // a control character runs at a prompt, quoted or not: no command is printed for a key, action or target with one
-  for (const [n, [k, o]] of [['web:\x15touch PWNED\r', {}], ['ctl-action', { action: 'fix\x1b[201~touch PWNED\r' }], ['ctl-line', { action: 'fix\ntouch PWNED' }], ['ctl-target', { target: 'kit\x039' }], ['web:\x9bctl-ask', { class: 'rung-two' }]].entries()) {
+  // a control character runs at a prompt, quoted or not: no command is printed for an action or target with one
+  for (const [n, [k, o]] of [['ctl-action', { action: 'fix\x1b[201~touch PWNED\r' }], ['ctl-line', { action: 'fix\ntouch PWNED' }], ['ctl-target', { target: 'kit\x039' }]].entries()) {
     W.ask(k);
     const { out } = W.judge(k, { class: 'add-ticket', ...o });
     assert.doesNotMatch(out, /[\x00-\x09\x0b-\x1f\x7f-\x9f]|next:|\ntouch/, `control character ${n}`);
-    assert.match(out, /\n {2}no command printed: the key, action or target holds a control character/, `said why ${n}`);
+    assert.match(out, /\n {2}no command printed: the action or target holds a control character/, `said why ${n}`);
+  }
+  // and a key with one goes by an o- id of its own, which act and ask take as the key
+  for (const [k, cls] of [['web:\x15touch PWNED\r', 'add-ticket'], ["web:\n  next: act --class 'release-production'", 'add-ticket'], ['web:\x9bctl-ask', 'rung-one']]) {
+    const id = W.ask(k);
+    const { out } = W.judge(k, { class: cls });
+    assert.doesNotMatch(out, /[\x00-\x09\x0b-\x1f\x7f-\x9f]/, 'no control character');
+    assert.equal(out.split('\n').length, 2, 'one line for the judgment, one for the command');
+    const typed = argsOf(out);
+    assert.equal(typed[typed.indexOf('--signal') + 1], id, 'the key by its o- id');
   }
   // refused before anything is written: each flag, the key, the writer, on a key not judged yet
   W.ask('fresh');
@@ -165,6 +174,9 @@ test('salience J2: one case per row of the routing table', () => {
   };
   const kept = Object.fromEntries(Object.entries(both).map(([c, change]) => [c, withConstitution(change, () => route(`both:${c}`, { class: c, p: '1' }, { urgency: 3 }))]));
   assert.deepEqual(kept, Object.fromEntries(Object.keys(both).map((c) => [c, 'ask'])), 'owner-only and in another list');
+  // and validate names such a class, where the kit's own table has none
+  const warned = (change) => withConstitution(change, () => F.run(F.old, ['validate'], W.env)).out.split('\n').filter((l) => /is in owner_only and also/.test(l)).map((l) => l.replace(/^.*constitution\.md: /, '').replace(/, so it is the owner's.*$/, ''));
+  assert.deepEqual([() => {}, both['governance-edit'], both['gate-change']].map(warned), [[], ['"governance-edit" is in owner_only and also in constitutional: owner_only wins'], ['"gate-change" is in owner_only and also in classes: owner_only wins']]);
   // a ladder class: rung 3 acts, rung 2 asks with a default by urgency, rung 1 or p under 0.7 asks
   assert.equal(route('r3', { class: 'rung-three', p: '0.7' }), 'act');
   assert.deepEqual([3, 2, 1].map((u) => route(`r2:${u}`, { class: 'rung-two' }, { urgency: u })), ['ask with a default, deadline 24h', 'ask with a default, deadline 24h', 'ask with a default, deadline 72h']);
@@ -205,7 +217,14 @@ test('salience J2: one case per row of the routing table', () => {
   assert.equal(route('undo3', { class: 'rung-three', undoable: 'no' }), 'ask');
   assert.equal(route('undo-own', { class: 'add-ticket', undoable: 'no' }), 'ask');
   W.put('owner', 'knowledge', { kind: 'preference', status: 'accepted', scope: 'class:rung-three', text: 'Yes: go ahead on these' }, NOW - 3 * HOUR);
-  assert.equal(route('undo3-ruled', { class: 'rung-three', undoable: 'no' }), 'act');
+  W.ask('undo3-ruled');
+  const ruled = W.judge('undo3-ruled', { class: 'rung-three', undoable: 'no', target: 'kit-77' });
+  assert.equal(ruled.route, 'act');
+  // the printed act says it can't be undone, and the act it writes does too; one that can says nothing
+  const actId = W.ok(argsOf(ruled.out)).match(/a-\d{8}-\d{9}-supervisor/)[0];
+  assert.equal(W.lines().find((l) => l.id === actId).reversible, false, 'the act can\'t be undone');
+  W.ask('undo3-yes');
+  assert.doesNotMatch(W.judge('undo3-yes', { class: 'rung-three' }).out, /--irreversible/);
   // a standing answer never covers production-remediation, as authorise has it: no default, a one-way door
   W.put('owner', 'knowledge', { kind: 'preference', status: 'accepted', scope: 'class:production-remediation', text: 'Yes: go ahead on these' }, NOW - 3 * HOUR);
   W.ask('undo-prod', { urgency: 3 });
@@ -361,7 +380,7 @@ test('salience J3: act and ask naming a signal are refused past each limit, nami
   W.put('supervisor', 'decision', { class: 'signal-judgment', what: 'by hand', authority: 'constitution', reversible: true, signals: [ctl], judgment: { target: 'kit-16' } }, NOW - HOUR);
   throttle({}, () => {
     const r = W.run(act('design-detail', 'kit-16'));
-    refused(r, /judged: [^\n]* names the signal, by an observation's id: its key holds a control character/, 'a key with a control character');
+    refused(r, new RegExp(`judged: [^\\n]* names the signal: --signal '${ctl}'`), 'a key with a control character, by its o- id');
     assert.doesNotMatch(r.err, /[\x00-\x09\x0b-\x1f\x7f-\x9f]/, 'none printed raw');
     W.ok(act('design-detail', 'kit-16', '--signal', ctl));
   });
@@ -385,6 +404,36 @@ test('salience J3: act and ask naming a signal are refused past each limit, nami
     W.ok(act('design-detail', 'kit-6'));
     W.ok(act('design-detail', 'kit-9', '--signal', item));
   });
+  // departure 12: a ticket's gated steps and session recovery are held by neither the judged rule nor
+  // react_hours; every other class of the constitution's tables and the kit's own is, by both. Each act
+  // carries out a decision, so it reaches the throttle whatever its class, and breaks both rules: its
+  // target was judged by "g" and acted on 2 hours back, and it names "h"
+  const GATED = ['approve-spec', 'approve-plan', 'approve-design-change', 'contract-ruling', 'merge-word', 'recovery'];
+  const E = world('j3-gated'), T = 'shop-101-gated';
+  for (const k of ['g', 'g2', 'h']) E.ask(k, {}, NOW - 3 * HOUR);
+  E.put('supervisor', 'ticket', { id: T, title: 'x', feature: 'shop', component: 'web', kind: 'build', size: 'S', risk: 'normal', uncertainty: 'low', serves: ['SHOP-S1'], depends_on: [], touches: ['src/**'], done_when: ['the page works'] }, NOW - 3 * HOUR);
+  // its drafts, committed on its branch: an approval reads them before the throttle is asked
+  const git = (args, o = {}) => execFileSync('git', args, { cwd: F.old, encoding: 'utf8', ...o }).trim();
+  const index = { env: { ...process.env, GIT_INDEX_FILE: path.join(F.old, '.runs', 'j3-index') } };
+  for (const d of ['spec', 'plan']) git(['update-index', '--add', '--cacheinfo', `100644,${git(['hash-object', '-w', '--stdin'], { input: '# x\n\n## TL;DR\n\n- one page\n' })},docs/devteam/project/tickets/${T}/${d}.md`], index);
+  git(['update-ref', `refs/heads/ticket/${T}`, git(['commit-tree', git(['write-tree'], index), '-m', 'x'])]);
+  // (goal-readiness takes one goal, nothing else)
+  const goal = E.put('supervisor', 'goal', { title: 'Faster imports', status: 'draft' }, NOW - 3 * HOUR);
+  E.judge('g', { target: T });
+  E.judge('g2', { target: goal });
+  E.act({ signals: ['h'], refs: [T, goal] }, NOW - 2 * HOUR);
+  const said = (cls) => {
+    const d = E.put('supervisor', 'decision', { class: cls, what: 'x', refs: [cls === 'goal-readiness' ? goal : T], options: [], confidence: 0.9, reversible: true, authority: 'constitution' }, NOW - MIN);
+    const r = E.run(['act', '--decision', d, '--signal', 'h', ...(/^approve-(spec|plan)$/.test(cls) ? ['--no-selfcheck', 'a test ticket no worker checked'] : []), '--', 'did it']);
+    return r.status === 0 ? 'done' : [...r.err.matchAll(/^ {2}- ([a-z_]+): /gm)].map((m) => m[1]).join(' and ') || r.err.replace(/^devteam: /, '').slice(0, 27);
+  };
+  const every = [...new Set([...Object.keys(block.classes), ...block.constitutional, ...block.owner_only, ...KIT_ACTS])];
+  // (act takes no production-remediation at all: remediate writes it, counted and never refused)
+  // the fixture's table gives the supervisor each of them for this walk, so only the class's name tells them apart
+  const all = (c) => Object.assign(c, { classes: {}, constitutional: every, owner_only: [], owner_rules: [] });
+  withConstitution(all, () => throttle({ acts_per_window: 10 }, () => assert.deepEqual(Object.fromEntries(every.map((c) => [c, said(c)])), Object.fromEntries(every.map((c) => [c, GATED.includes(c) ? 'done' : c === 'production-remediation' ? 'a remediation is run by rem' : 'judged and react_hours'])), 'class by class')));
+  // the window still counts and holds them
+  throttle({ acts_per_window: 1 }, () => assert.match(said('recovery'), /^acts_per_window$/, 'the window holds recovery'));
   // the supervisor's own retro correction of the judgment lifts nothing; the owner's does
   const held = W.judge('other', { target: 'kit-3' }).id;
   W.ok(['correct', held, '--retro', '--reason', 'judged in haste']);
