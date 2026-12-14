@@ -31602,7 +31602,7 @@ function collectMetrics(since, reviewsSince = 0) {
   // pinned check isn't the sensor's now (a mark that isn't an entry pins no check). prober-degraded:
   // degraded rounds over 30 min or more, from the first (pollHttp's degraded_since) to the last round, as
   // pollHttp's own bound reads it, from a sensor polled within the gap pollHttp allows, so a stopped
-  // wait's last state says nothing.
+  // wait's last state says nothing; nor does one dated over a minute ahead (the clock moved back).
   {
     const from = now - 30 * DAY;
     // a hand-written decision may hold anything where a word belongs, and liveDecision then throws: it is not live
@@ -31618,11 +31618,14 @@ function collectMetrics(since, reviewsSince = 0) {
         const deploys = logObjects('observation').filter((o) => fromSensor(o) && o.kind === 'deploy' && o.source === m.name && o.subject === sensorSubject(m.name)).map((o) => Date.parse(o.created_at)).filter((t) => t >= from && t <= now);
         const followed = deploys.filter((t) => releases.some((r) => t >= r && t <= r + 2 * 3600000)).length;
         const ev = productionEvidence(m).filter((e) => !e.startsWith('saw release ') || 2 * followed >= deploys.length);
-        if (ev.length) add('medium', 'production-candidate', `sensor:${m.name}`, `${m.name} shows evidence it watches production (${ev.join('; ')}), and production_sensors doesn't mark it`, `mark it from that evidence with a signal-tuning decision (signal tune production_sensors --to '<value>' --because "<the evidence>"), or say why not, once observe-metrics has written this finding (signal explain metrics:production-candidate:sensor:${m.name} --no-action "<why>")`);
+        const saw = ev.filter((e) => e.startsWith('saw release '));
+        const shown = [...ev.filter((e) => !e.startsWith('saw release ')), ...saw.slice(0, 3), ...(saw.length > 3 ? [`and ${saw.length - 3} more`] : [])];
+        if (ev.length) add('medium', 'production-candidate', `sensor:${m.name}`, `${m.name} shows evidence it watches production (${shown.join('; ')}), and production_sensors doesn't mark it`, `mark it from that evidence with a signal-tuning decision (signal tune production_sensors --to '<value>' --because "<the evidence>"), or say why not, once observe-metrics has written this finding (signal explain metrics:production-candidate:sensor:${m.name} --no-action "<why>")`);
       }
       if (trust === 'stale') add('high', 'production-mark-stale', `sensor:${m.name}`, `production_sensors marks ${m.name}, but its check has changed since: the mark pins ${typeof mark?.check === 'string' ? `${mark.check.slice(0, 19)}…` : 'no check'}, the check is now ${check.slice(0, 19)}…; until it is marked again it counts as unmarked`, 'see what changed in its settings entry or its probe, then mark it again with a signal-tuning decision naming the new check, or remove the mark');
       const st = sensorState(m.name);
-      if (st.degraded === true && Date.parse(st.last_at) - Date.parse(st.degraded_since) >= 30 * 60000 && now - Date.parse(st.last_at) <= 3 * m.every_minutes * 60000 + gap) starved.push({ name: m.name, since: st.degraded_since });
+      const ago = now - Date.parse(st.last_at);
+      if (st.degraded === true && Date.parse(st.last_at) - Date.parse(st.degraded_since) >= 30 * 60000 && ago >= -60000 && ago <= 3 * m.every_minutes * 60000 + gap) starved.push({ name: m.name, since: st.degraded_since });
     }
     if (starved.length) add('high', 'prober-degraded', 'sensors', `the prober's own timer ran late on every round for 30 min or more, so ${starved.map((x) => x.name).sort().join(', ')} couldn't see (degraded since ${starved.map((x) => x.since).sort()[0]})`, 'the box is starved, not the sites: find what loads it (machine health), and read those sensors\' silence as unseen until it eases');
   }

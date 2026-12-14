@@ -93,7 +93,7 @@ describe('salience findings', { concurrency: 3 }, () => {
     finding(F, 'prober-degraded', 'y', T); // one high line of this ticket's kinds: an explanation owed, and nothing else on its key
     const f = await one(F, T + 2 * H, 'salient-unanswered');
     assert.ok(f, 'raised');
-    assert.match(f.detail, /^5 signal keys owe an answer past answer_minutes \(60\), the oldest since /, 'four asks and the slow-gate key, no key of the six kinds counted');
+    assert.match(f.detail, /^5 signal keys owe an answer past answer_minutes \(60\), the oldest since 2026-03-02T12:00:00\.000Z: /, 'four asks and the slow-gate key, no key of the six kinds counted');
     assert.match(f.detail, /: "shop:d" 0\.\d\d, "shop:c" 0\.\d\d, "shop:b" 0\.\d\d, and 2 more$/, 'the top three by S (the newest asks, faded least), then how many more');
     assert.equal(await one(F, T + 2 * D, 'salient-unexplained'), null, 'an explanation owed only on a key of the six kinds: not counted');
   });
@@ -111,7 +111,7 @@ describe('salience findings', { concurrency: 3 }, () => {
 
   // ---- F2: kind-unused ----
   test('salience F2: a hand-written kind with 10 or more lines and no citation in 30 days raises a low kind-unused proposing telemetry_kinds', async () => {
-    const F = fixture('f2-raise', {});
+    const F = fixture('f2-raise', { telemetry_kinds: ['housework'] });
     const lines = (kind, n, from = T - 20 * D, by = 'kit-7-worker') => Array.from({ length: n }, (_, i) => append(F, by, 'observation', from + i * H, { source: 'worker', subject: 'app', kind, detail: `${kind} ${i}` }));
     lines('standup', 10);
     lines('tally', 9); // under 10
@@ -120,6 +120,10 @@ describe('salience findings', { concurrency: 3 }, () => {
     lines('old-kind', 12, T - 45 * D); // out of the 30 days
     lines('mixed', 10);
     append(F, 'owner', 'observation', T - 3 * D, { source: 'owner', subject: 'app', kind: 'mixed', detail: 'the owner wrote one too' }); // a demotion would hide the owner's line
+    lines('housework', 10); // telemetry_kinds has it: demoted already
+    lines('k'.repeat(101), 10); // over 100 characters: no kind telemetry_kinds could hold
+    for (let i = 0; i < 10; i++) append(F, 'kit-7-worker', 'observation', T - 20 * D + i * H, { source: 'worker', subject: 'app', kind: 'keyed', detail: `keyed ${i}`, source_key: 'keyed:app' });
+    append(F, 'supervisor', 'act', T - 2 * D, { class: 'note', what: 'looked at the keyed lines', signals: ['keyed:app'], reversible: true }); // cites the lines by their signal key, not by an id
     const xs = await found(F, T, ['kind-unused']);
     assert.deepEqual(xs.map((x) => [x.subject, x.severity]), [['kind:standup', 'low']], 'standup only');
     assert.match(xs[0].detail, /^10 observations of the hand-written kind "standup" in the last 30 days, none cited/);
@@ -157,15 +161,18 @@ describe('salience findings', { concurrency: 3 }, () => {
   });
   test('salience F3: a sensor that writes a deploy line on most polls is no candidate by the releases it saw', async () => {
     const PROBE = 'console.log(JSON.stringify({ cursor: "c" }));\n';
-    const F = fixture('f3-volume', { sensors: { saw: { kind: 'probe', probe: 'sensors/saw.mjs' }, chatty: { kind: 'probe', probe: 'sensors/chatty.mjs' } } }, { 'docs/devteam/project/sensors/saw.mjs': PROBE, 'docs/devteam/project/sensors/chatty.mjs': PROBE });
-    const rel = append(F, 'supervisor', 'act', T - 3 * D, { class: 'release-production', what: 'released app-1 to production', refs: ['app-1'], reversible: false });
+    const F = fixture('f3-volume', { sensors: { saw: { kind: 'probe', probe: 'sensors/saw.mjs' }, chatty: { kind: 'probe', probe: 'sensors/chatty.mjs' }, many: { kind: 'probe', probe: 'sensors/many.mjs' } } }, { 'docs/devteam/project/sensors/saw.mjs': PROBE, 'docs/devteam/project/sensors/chatty.mjs': PROBE, 'docs/devteam/project/sensors/many.mjs': PROBE });
+    const release = (ms) => append(F, 'supervisor', 'act', ms, { class: 'release-production', what: 'released app-1 to production', refs: ['app-1'], reversible: false });
+    const rel = release(T - 3 * D);
     const dep = (name, ms, v) => append(F, 'supervisor', 'observation', ms, { source: name, subject: `sensor:${name}`, detector: 'sensor', kind: 'deploy', detail: `${name}: release ${v}`, severity: 0, valence: 0, source_key: `sensor:${name}:deploy:${v}` });
     dep('saw', T - 3 * D + H, 'v1');
     for (let i = 0; i < 40; i++) dep('chatty', T - 10 * D + i * 5 * H, `n${i}`);
     dep('chatty', T - 3 * D + H, 'v1');
+    const seen = [25, 24, 23, 22, 21].map((d) => { dep('many', T - d * D + H, `m${d}`); return release(T - d * D); });
     const xs = await found(F, T, ['production-candidate']);
-    assert.deepEqual(xs.map((x) => x.subject), ['sensor:saw'], 'saw follows the release; chatty deploys on most polls');
-    assert.match(xs[0].detail, new RegExp(`saw release ${rel}`));
+    assert.deepEqual(xs.map((x) => x.subject), ['sensor:saw', 'sensor:many'], 'saw follows the release; chatty deploys on most polls');
+    assert.match(xs[0].detail, new RegExp(`\\(saw release ${rel}\\)`), 'one release: named, and no more');
+    assert.match(xs[1].detail, new RegExp(`\\(${seen.slice(0, 3).map((id) => `saw release ${id}`).join('; ')}; and 2 more\\)`), 'five releases: the first three, then how many more');
   });
   test('salience F3: production-candidate clears when the sensor is marked, or a signal explain names its key', async () => {
     const S = { links: { shop: { kind: 'url', title: 'The shop', url: 'https://shop.example.test/', check: false } }, sensors: { web: { kind: 'http', url: 'https://shop.example.test/health' }, www: { kind: 'http', url: 'https://shop.example.test/' } } };
@@ -177,8 +184,12 @@ describe('salience findings', { concurrency: 3 }, () => {
     // a hand-written explain whose approved_by isn't a word: liveDecision throws on it; it is no explain, and metrics still runs
     append(F, 'supervisor', 'decision', T, { class: 'signal-explain', scope: 'no-action', what: 'no action on it', authority: 'answer', approved_by: 5, reversible: true, signals: ['metrics:production-candidate:sensor:www'] });
     assert.deepEqual((await found(F, T + MIN, ['production-candidate'])).map((x) => x.subject), ['sensor:www'], 'a decision liveDecision cannot read covers nothing');
+    await ok(F, ['signal', 'explain', 'metrics:production-candidate:sensor:www', '--deferred', 'after the launch'], T + MIN);
+    assert.deepEqual((await found(F, T + 2 * MIN, ['production-candidate'])).map((x) => x.subject), ['sensor:www'], 'a deferred look covers nothing');
     await ok(F, ['signal', 'explain', 'metrics:production-candidate:sensor:www', '--no-action', 'the marketing page, not the shop'], T + MIN);
     assert.deepEqual(await found(F, T + 2 * MIN, ['production-candidate']), [], 'a signal explain names its key: www clears');
+    F.set(S); // web's mark taken out again
+    assert.deepEqual((await found(F, T + 2 * MIN, ['production-candidate'])).map((x) => x.subject), ['sensor:web'], 'an explain covers its own sensor only');
   });
   test('salience F3: production-mark-stale names a marked sensor whose check changed, until a new mark pins it again', async () => {
     const S = { sensors: { web: { kind: 'http', url: 'https://shop.example.test/health' } } };
@@ -195,19 +206,22 @@ describe('salience findings', { concurrency: 3 }, () => {
     assert.match((await one(F, T, 'production-mark-stale'))?.detail ?? '', /the mark pins no check, the check is now sha256:/, 'a mark with no check reads so, and metrics still runs');
   });
   test('salience F3: prober-degraded is raised after 30 min of degraded rounds and names the sensors that couldn\'t see', async () => {
-    const F = fixture('f3-degraded', { sensors: { ...Object.fromEntries(['web', 'api', 'old', 'fine'].map((n) => [n, { kind: 'http', url: `https://${n}.example.test/`, every_minutes: 5 }])), hourly: { kind: 'http', url: 'https://hourly.example.test/', every_minutes: 60 } } });
+    const F = fixture('f3-degraded', { sensors: { ...Object.fromEntries(['web', 'api', 'old', 'ahead', 'fine'].map((n) => [n, { kind: 'http', url: `https://${n}.example.test/`, every_minutes: 5 }])), hourly: { kind: 'http', url: 'https://hourly.example.test/', every_minutes: 60 } } });
     const state = (n, o) => { fs.mkdirSync(F.dir(n), { recursive: true }); fs.writeFileSync(path.join(F.dir(n), 'state.json'), JSON.stringify({ state: 'up', fails: 0, ...o })); };
     state('web', { degraded: true, degraded_since: iso(T - 31 * MIN), last_at: iso(T - MIN) }); // 30 min of rounds
     state('api', { degraded: true, degraded_since: iso(T - 30 * MIN), last_at: iso(T - MIN) }); // 29 min of rounds
     state('hourly', { degraded: true, degraded_since: iso(T - 40 * MIN), last_at: iso(T - 40 * MIN) }); // one degraded round, 40 min ago, on an hourly sensor
     state('old', { degraded: true, degraded_since: iso(T - 5 * H), last_at: iso(T - 4 * H) }); // no round for hours: its state says nothing now
-    state('fine', { degraded: false, degraded_since: null, last_at: iso(T - MIN) });
+    state('ahead', { degraded: true, degraded_since: iso(T - 40 * MIN), last_at: iso(T + 2 * MIN) }); // a round dated past the minute of skew allowed (the clock moved back): nothing about now
+    state('fine', { degraded: false, degraded_since: iso(T - 2 * H), last_at: iso(T - MIN) }); // not degraded, an old since left behind
     const f = await one(F, T, 'prober-degraded');
     assert.ok(f, '30 min of degraded rounds: raised');
     assert.equal(f.severity, 'high');
     assert.match(f.detail, /\bweb\b/);
-    for (const n of ['api', 'hourly', 'old', 'fine']) assert.doesNotMatch(f.detail, new RegExp(`\\b${n}\\b`), `${n} is not named`);
+    for (const n of ['api', 'hourly', 'old', 'ahead', 'fine']) assert.doesNotMatch(f.detail, new RegExp(`\\b${n}\\b`), `${n} is not named`);
     state('api', { degraded: true, degraded_since: iso(T - 30 * MIN), last_at: iso(T) }); // its next round: 30 min of them
+    state('web', { degraded: true, degraded_since: iso(T - 31 * MIN), last_at: iso(T + 2 * MIN) }); // a minute ahead of the next read: skew, still read
+    state('ahead', { degraded: false, degraded_since: null, last_at: iso(T) });
     const both = await one(F, T + MIN, 'prober-degraded');
     assert.match(both?.detail ?? '', /couldn't see/, 'still one finding');
     assert.match(both.detail, /so api, web couldn't see \(degraded since /, 'api reaches 30 min of rounds too: both named, sorted, in one finding');
