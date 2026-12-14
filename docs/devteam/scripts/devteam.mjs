@@ -42728,7 +42728,7 @@ const OPERATOR_OPENING = 'You are the sanctuarycomputer/devteam operator for thi
 // its own (cloud/Dockerfile): DEVTEAM_ROLE=operator, the agent command a supervisor here would be
 // started with (DEVTEAM_OPERATOR_COMMAND, else this project's agent_command), and operator.md as
 // its system prompt when the agent is Claude Code (so it outlives a compaction), else at the head of
-// its first prompt. DEVTEAM_KIT is this kit, for the commands operator.md names. Under a lock, and
+// its first prompt. DEVTEAM_KIT is the script those commands run (below), for operator.md. Under a lock, and
 // never where an agent or anything else already has the window: { say, started }.
 function operatorStart() {
   if (onBox()) return { started: false, say: 'NOT started (on a box the operator is window 0 of tmux session home, and the boot starts it: restart the box, or start it in that window as cloud/Dockerfile does)' };
@@ -42769,7 +42769,13 @@ function operatorStart() {
     // from before pane options keeps only the note)
     tmux(['set-option', '-p', '-t', pane, OPERATOR_MARK, '1']);
     writeJson(operatorStartFile(), { pane, at: Date.now(), server: tmuxServerPid() });
-    const line = `cd ${shq(dir)} && export DEVTEAM_ROLE=operator DEVTEAM_KIT=${shq(fileURLToPath(import.meta.url))}; ${marker}${cmd}${resumed ? ' --continue' : ''}${claude ? ` --append-system-prompt "$(cat ${shq(doc)})"` : ''} "$(cat ${shq(promptFile)})"`;
+    // the script a person would run. An install runs one version (main's .kit, the hub's ~/.devteam/hub, an
+    // image's): in a project, main's launcher, which follows main's pin; else the devteam.mjs beside this file
+    // (this file itself, as one script)
+    const self = fileURLToPath(import.meta.url);
+    const installed = realOrSelf(self).split(path.sep).includes('node_modules');
+    const script = installed && fs.existsSync(path.join(mainRoot, 'docs', 'devteam', 'project')) && fs.existsSync(kitAt(mainRoot)) ? kitAt(mainRoot) : path.join(path.dirname(self), 'devteam.mjs');
+    const line = `cd ${shq(dir)} && export DEVTEAM_ROLE=operator DEVTEAM_KIT=${shq(script)}; ${marker}${cmd}${resumed ? ' --continue' : ''}${claude ? ` --append-system-prompt "$(cat ${shq(doc)})"` : ''} "$(cat ${shq(promptFile)})"`;
     if (!typeLine(pane, line)) { fs.rmSync(operatorStartFile(), { force: true }); return { started: false, say: `NOT started (its window opened but could not be typed into: pane ${pane})` }; }
     // Claude Code asks once whether to trust a folder it hasn't run in, and waits there: nothing
     // here answers that for the owner, so the first start says where to
