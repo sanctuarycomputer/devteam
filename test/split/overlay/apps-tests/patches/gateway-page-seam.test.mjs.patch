@@ -1,5 +1,5 @@
 diff --git a/test/gateway-page-seam.test.mjs b/test/gateway-page-seam.test.mjs
-index f014a283ed78822b20588abb8006a34897421fc4..57bec52370ccb34ed2e4933f5d3daaf58335099d 100644
+index f014a283ed78822b20588abb8006a34897421fc4..14f1543b0d2c68032a109a461e0cc544858c220e 100644
 --- a/test/gateway-page-seam.test.mjs
 +++ b/test/gateway-page-seam.test.mjs
 @@ -44,10 +44,40 @@ const G = await import('../cloud/gateway.mjs');
@@ -141,7 +141,7 @@ index f014a283ed78822b20588abb8006a34897421fc4..57bec52370ccb34ed2e4933f5d3daaf5
  });
  
  // A response object that records what is done to it.
-@@ -229,25 +259,50 @@ test('S4: serveGatewayHub(req, res, hub, policy) writes 200, the gateway\'s own
+@@ -229,25 +259,54 @@ test('S4: serveGatewayHub(req, res, hub, policy) writes 200, the gateway\'s own
    const req = { method: 'GET', url: '/', headers: {} };
    for (const hsts of [{}, { 'strict-transport-security': 'max-age=31536000' }]) {
      const { res, calls } = fakeRes();
@@ -175,18 +175,21 @@ index f014a283ed78822b20588abb8006a34897421fc4..57bec52370ccb34ed2e4933f5d3daaf5
  
  test('S5: serveGatewayAsset(req, res, hub, policy) answers nothing at main: false for every method and path, and nothing written', () => {
    assert.equal(typeof G.serveGatewayAsset, 'function', 'cloud/gateway.mjs exports serveGatewayAsset');
--  for (const method of ['GET', 'HEAD', 'POST']) {
++  // kit-1783 (apps@1 Serving, kit-1021): in the tree it serves the rest of the build: false and nothing
++  // written for a reserved first segment or a path the build has no file for; a build file with its headers.
++  // The build holds a file under each reserved name asked for, so only the reserved rule can refuse them
++  // (task-3 F1). POST stays (the static rules take GET and HEAD alone); a missing hub doesn't: in the tree
++  // the hub is always gatewayHubPage's { dir }.
++  const hub = { dir: hubFile('s5', { chunk: true }) };
++  for (const f of ['api/x', 'public/index.html', 'next/index.html', 'auth/x']) { fs.mkdirSync(path.dirname(path.join(hub.dir, f)), { recursive: true }); fs.writeFileSync(path.join(hub.dir, f), 'a build file under a reserved name'); }
++  const policy = { csp: "default-src 'none'", hsts: {} };
+   for (const method of ['GET', 'HEAD', 'POST']) {
 -    for (const url of ['/', '/index.html', '/nope', '/_next/static/chunks/app.js', '/hub.html', '/threads/one/', '/favicon.ico', '/../etc/passwd', `/${'a'.repeat(3000)}`]) {
 -      for (const h of [HUB_BYTES, undefined]) {
 -        const { res, calls } = fakeRes();
 -        assert.equal(G.serveGatewayAsset({ method, url, headers: {} }, res, h, { csp: "default-src 'none'", hsts: {} }), false, `S5 ${method} ${url.slice(0, 40)}: false`);
 -        assert.deepEqual(calls, [], `S5 ${method} ${url.slice(0, 40)}: nothing written`);
 -      }
-+  // kit-1783 (apps@1 Serving, kit-1021): in the tree it serves the rest of the build: false and nothing
-+  // written for a reserved first segment or a path the build has no file for; a build file with its headers
-+  const hub = { dir: hubFile('s5', { chunk: true }) };
-+  const policy = { csp: "default-src 'none'", hsts: {} };
-+  for (const method of ['GET', 'HEAD']) {
 +    for (const url of ['/api/x', '/public/index.html', '/next/', '/%61uth/x', '/nope', '/hub.html', '/threads/one/', '/favicon.ico', '/../etc/passwd', `/${'a'.repeat(3000)}`]) {
 +      const { res, calls } = fakeRes();
 +      assert.equal(G.serveGatewayAsset({ method, url, headers: {} }, res, hub, policy), false, `S5 ${method} ${url.slice(0, 40)}: false`);
