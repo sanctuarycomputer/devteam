@@ -26,6 +26,13 @@ const withSettings = (o, fn) => {
   fs.writeFileSync(SETTINGS, settingsText.replace(block[1], () => JSON.stringify({ ...JSON.parse(block[1]), ...o }, null, 2)));
   try { return fn(); } finally { fs.writeFileSync(SETTINGS, settingsText); }
 };
+// constitution.md's table with an edit of the project's own, for the calls fn makes
+const withConstitution = (change, fn) => {
+  const text = fs.readFileSync(CONST, 'utf8'), b = text.match(/```json devteam\s*\n([\s\S]*?)\n```/)[1], t = JSON.parse(b);
+  change(t);
+  fs.writeFileSync(CONST, text.replace(b, () => JSON.stringify(t, null, 2)));
+  try { return fn(); } finally { fs.writeFileSync(CONST, text); }
+};
 const THROTTLE = { window_minutes: 15, acts_per_window: 3, acts_per_class_day: 10, questions_per_day: 5, rewake_hours: 4, wakes_per_hour: 6, react_hours: 24 };
 const throttle = (o, fn) => withSettings({ salience: { throttle: { ...THROTTLE, ...o } } }, fn);
 
@@ -109,6 +116,13 @@ test('salience J1: signal judge writes a signal-judgment decision; the class is 
   const two = W.judge(`${key}3`, { class: 'rung-two', action, target }).out;
   assert.deepEqual(argsOf(two), ['ask', '--class', 'rung-two', '--signal', `${key}3`, '--question', '<…>', `--recommendation=${action}`, `--default=${action}`, '--deadline', '24h', '--reasons', 'below-rung'], 'ask with a default, as typed');
   assert.match(two, /next: ask --class 'rung-two' .* --question '<…>' .* --deadline '24h' --reasons 'below-rung'$/, "the kit's own words are quoted too");
+  // a control character runs at a prompt, quoted or not: no command is printed for a key, action or target with one
+  for (const [n, [k, o]] of [['web:\x15touch PWNED\r', {}], ['ctl-action', { action: 'fix\x1b[201~touch PWNED\r' }], ['ctl-line', { action: 'fix\ntouch PWNED' }], ['ctl-target', { target: 'kit\x039' }], ['web:\x9bctl-ask', { class: 'rung-two' }]].entries()) {
+    W.ask(k);
+    const { out } = W.judge(k, { class: 'add-ticket', ...o });
+    assert.doesNotMatch(out, /[\x00-\x09\x0b-\x1f\x7f-\x9f]|next:|\ntouch/, `control character ${n}`);
+    assert.match(out, /\n {2}no command printed: the key, action or target holds a control character/, `said why ${n}`);
+  }
   // refused before anything is written: each flag, the key, the writer, on a key not judged yet
   W.ask('fresh');
   const before = W.lines().length;
@@ -123,6 +137,8 @@ test('salience J1: signal judge writes a signal-judgment decision; the class is 
     ['p over 1', ['--action', 'a', '--class', 'add-ticket', '--target', 'x', '--p', '1.5', '--undoable', 'yes'], /--p is how sure/],
     ['undoable maybe', ['--action', 'a', '--class', 'add-ticket', '--target', 'x', '--p', '1', '--undoable', 'maybe'], /--undoable yes\|no/],
     ['an unknown class', ['--action', 'a', '--class', 'made-up', '--target', 'x', '--p', '1', '--undoable', 'yes'], /--class made-up: no class/],
+    ['a blank p', ['--action', 'a', '--class', 'add-ticket', '--target', 'x', '--p', '', '--undoable', 'yes'], /--p is how sure you are/],
+    ['a p of spaces', ['--action', 'a', '--class', 'add-ticket', '--target', 'x', '--p', ' ', '--undoable', 'yes'], /--p is how sure you are/],
     ['none with no reason', ['--action', 'a', '--class', 'none', '--target', 'x', '--p', '1', '--undoable', 'yes'], /--class none: say why/],
   ]) refused(W.run(['signal', 'judge', 'fresh', ...args]), re, what);
   refused(W.run(['signal', 'judge', 'fresh', 'more', '--action', 'a', '--class', 'add-ticket', '--target', 'x', '--p', '1', '--undoable', 'yes']), /usage: signal judge/, 'two keys');
@@ -138,6 +154,17 @@ test('salience J2: one case per row of the routing table', () => {
   assert.ok(OWNER_KEPT.length >= 20 && OWNER_KEPT.includes('one-way-door') && OWNER_KEPT.includes('governance-edit') && OWNER_KEPT.includes('owner-setting'), OWNER_KEPT.join(' '));
   const owners = Object.fromEntries(OWNER_KEPT.map((c) => [c, route(`own:${c}`, { class: c, p: '1' }, { urgency: 3 })]));
   assert.deepEqual(owners, Object.fromEntries(OWNER_KEPT.map((c) => [c, 'ask'])), 'the owner keeps these');
+  // owner_only wins over every other list a project's constitution names the class in
+  const both = {
+    'governance-edit': (t) => t.constitutional.push('governance-edit'),
+    'gate-change': (t) => { t.classes['gate-change'] = { ceiling: 3, start: 3, about: 'x' }; },
+    'one-way-door': (t) => { t.classes['one-way-door'] = { ceiling: 3, start: 2, about: 'x' }; },
+    'add-ticket': (t) => t.owner_only.push('add-ticket'),
+    'rung-three': (t) => t.owner_only.push('rung-three'),
+    'rung-two': (t) => t.owner_only.push('rung-two'),
+  };
+  const kept = Object.fromEntries(Object.entries(both).map(([c, change]) => [c, withConstitution(change, () => route(`both:${c}`, { class: c, p: '1' }, { urgency: 3 }))]));
+  assert.deepEqual(kept, Object.fromEntries(Object.keys(both).map((c) => [c, 'ask'])), 'owner-only and in another list');
   // a ladder class: rung 3 acts, rung 2 asks with a default by urgency, rung 1 or p under 0.7 asks
   assert.equal(route('r3', { class: 'rung-three', p: '0.7' }), 'act');
   assert.deepEqual([3, 2, 1].map((u) => route(`r2:${u}`, { class: 'rung-two' }, { urgency: u })), ['ask with a default, deadline 24h', 'ask with a default, deadline 24h', 'ask with a default, deadline 72h']);
@@ -217,6 +244,9 @@ test('salience J2: one case per row of the routing table', () => {
   W.ask('cov-a');
   const a = W.act({ signals: ['cov-a'] }, NOW - 2 * HOUR);
   assert.equal(W.judge('cov-a').route, `covered by ${a}`);
+  W.ask('cov-ahead');
+  const ahead = W.act({ signals: ['cov-ahead'] }, NOW + 2 * HOUR);
+  assert.equal(W.judge('cov-ahead').route, `covered by ${ahead}`, 'an act dated ahead of the clock');
   W.ask('cov-old');
   W.act({ signals: ['cov-old'] }, NOW - 25 * HOUR);
   assert.equal(W.judge('cov-old').route, 'act', 'an act past react_hours covers nothing');
@@ -288,6 +318,30 @@ test('salience J3: act and ask naming a signal are refused past each limit, nami
     else W.check('up');
     throttle({}, () => W.ok(act('design-detail', 'kit-13', '--signal', 'up')));
   }
+  // lines dated ahead of the clock count toward every limit: a wrong clock can only refuse
+  W = world('j3-ahead');
+  W.ask('a');
+  for (let i = 0; i < 3; i++) W.act({ signals: ['a'], refs: [`x-${i}`] }, NOW + 2 * HOUR);
+  throttle({}, () => refused(W.run(act('design-detail', 'kit-1', '--signal', 'a')), /acts_per_window: 3 acts/, 'the window, ahead'));
+  throttle({ acts_per_window: 10, acts_per_class_day: 3 }, () => refused(W.run(act('design-detail', 'kit-1', '--signal', 'a')), /acts_per_class_day: 3 design-detail acts/, 'the class day, ahead'));
+  // the act far enough ahead that its signal would have faded by then: the hold is read as of now
+  W = world('j3-ahead-target');
+  W.ask('a');
+  W.act({ signals: ['a'], refs: ['kit-9'] }, NOW + 60 * 24 * HOUR);
+  throttle({}, () => refused(W.run(act('design-detail', 'kit-9', '--signal', 'a')), /react_hours: a-\S+ acted on "kit-9" \d+ minutes ahead of the clock/, 'the target, ahead'));
+  W = world('j3-ahead-judged');
+  W.ask('a');
+  W.put('supervisor', 'decision', { class: 'signal-judgment', what: 'judged a: fix it; act', authority: 'constitution', reversible: true, confidence: 0.9, signals: ['a'], judgment: { action: 'fix it', class: 'rung-three', target: 'kit-9', undoable: true, route: 'act', s: 0.67, inputs: [] } }, NOW + 2 * HOUR);
+  throttle({}, () => refused(W.run(act('design-detail', 'kit-9')), /judged: d-\S+ judged "a" for "kit-9" \d+ minutes ahead of the clock/, 'the judged target, ahead'));
+  // one supervisor line ahead, and the log stamps the questions after it ahead too
+  W = world('j3-ahead-questions');
+  W.ask('a');
+  W.note('supervisor', 'other', {}, NOW + 2 * HOUR);
+  throttle({ questions_per_day: 1 }, () => {
+    const q = W.ok(ASK('--signal', 'a')).match(/q-\d{8}-\d{9}-supervisor/)[0];
+    assert.ok(Date.parse(W.lines().find((l) => l.id === q && l.op === 'new').at) > NOW + HOUR, 'the question is dated ahead');
+    refused(W.run(ASK('--signal', 'a', '--new-because', 'asked again')), /questions_per_day: 1 questions/, 'the questions, ahead');
+  });
   // hand-written lines no reader can use hold nothing and stop nothing
   W = world('j3-odd');
   W.ask('odd');
@@ -301,6 +355,15 @@ test('salience J3: act and ask naming a signal are refused past each limit, nami
   throttle({}, () => {
     refused(W.run(act('design-detail', 'kit-15')), /judged: [^\n]* names the signal: --signal 'odd:\$\(touch PWNED\)'/, 'the flag as a shell takes it');
     W.ok(act('design-detail', 'kit-15', '--signal', hostile));
+  });
+  // a key with a control character is never printed as a flag
+  const ctl = W.ask('odd:\x15touch PWNED\r');
+  W.put('supervisor', 'decision', { class: 'signal-judgment', what: 'by hand', authority: 'constitution', reversible: true, signals: [ctl], judgment: { target: 'kit-16' } }, NOW - HOUR);
+  throttle({}, () => {
+    const r = W.run(act('design-detail', 'kit-16'));
+    refused(r, /judged: [^\n]* names the signal, by an observation's id: its key holds a control character/, 'a key with a control character');
+    assert.doesNotMatch(r.err, /[\x00-\x09\x0b-\x1f\x7f-\x9f]/, 'none printed raw');
+    W.ok(act('design-detail', 'kit-16', '--signal', ctl));
   });
   // questions_per_day: one naming a signal holds the next; one naming none is not counted
   W = world('j3-questions');
@@ -374,6 +437,11 @@ test('salience J4: a key is judged again only once S rises 0.1; a judgment grant
   const before = W.judge('checked').id;
   W.check('checked', Date.now());
   assert.notEqual(W.judge('checked').id, before, "judged again after a check's line");
+  // a judgment dated so far ahead that its signal would have faded by then frees nothing
+  W.ask('ahead');
+  W.put('supervisor', 'decision', { class: 'signal-judgment', what: 'judged ahead: fix it; act', authority: 'constitution', reversible: true, confidence: 0.9, signals: ['ahead'], judgment: { action: 'fix it', class: 'rung-three', target: 'kit-9', undoable: true, route: 'act', s: 0.67, inputs: [] } }, NOW + 60 * 24 * HOUR);
+  W.note('supervisor', 'ahead', { clarity: 1, stake: 3, urgency: 3 });
+  refused(W.run(['signal', 'judge', 'ahead', '--action', 'a', '--class', 'rung-three', '--target', 'kit-9', '--p', '1', '--undoable', 'yes']), /"ahead" was judged at 0\.67 [^\n]*but not by 0\.1 on the owner's, sensors' and checks' lines alone/, 'a judgment dated ahead');
   // a key under the act bar is not judged
   W.note('kit-101-x', 'weak');
   refused(W.run(['signal', 'judge', 'weak', '--action', 'a', '--class', 'rung-three', '--target', 'kit-9', '--p', '1', '--undoable', 'yes']), /"weak" is at 0\.15, under the act bar \(0\.45\)/, 'under the bar');

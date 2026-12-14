@@ -27134,8 +27134,9 @@ function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
 //   covered    an open question or a ticket not yet merged nor superseded naming the key or any line of
 //              it, or an act naming it within react_hours: nothing new starts (the newest is named)
 //   none       no class fits: wait for more, the reason in the route (cut to the route's 200 characters)
-//   the owner's  a class neither on the ladder nor in the constitutional list (owner-only, and the kit's
-//              own classes the owner keeps: owner-setting, goal-approval, goal-met…): ask, always
+//   the owner's  a class in owner_only, whatever other list names it too (authorise reads it first as
+//              well), or one neither on the ladder nor constitutional (the kit's own classes the owner
+//              keeps: owner-setting, goal-approval, goal-met…): ask, always
 //   can't be undone, with no standing answer of the owner's scoped to a ladder class: ask, a one-way door
 //              (authorise takes no standing answer for production-remediation, so none counts here)
 //   ladder     p under 0.7: ask; rung 3: act and report; rung 2: ask with a default whose deadline follows
@@ -27154,18 +27155,20 @@ function signalRoute({ key, k, cls, p, undoable, action, target, reason, w = sal
   const cover = [
     ...logObjects('question').filter((q) => names(q.signals) && questionView(q).status === 'open'),
     ...[...tickets().values()].filter((t) => names(t.from) && isActive(t) && !mergedAt(t.id) && !doneElsewhereSha(t.id)),
-    ...logObjects('act').filter((a) => names(a.signals) && !correctionOf(a) && Date.parse(a.created_at) > since && Date.parse(a.created_at) <= now),
+    ...logObjects('act').filter((a) => names(a.signals) && !correctionOf(a) && Date.parse(a.created_at) > since),
   ].sort(byTime).pop();
   if (cover) return { route: `covered by ${cover.id}`, why: `${cover.id} already names it`, next: null };
   if (cls === 'none') return { route: `wait: no class fits: ${reason}`.slice(0, 200), why: 'no class fits', next: null };
   // anyone may write a key, and the supervisor pastes this line: every value is quoted for the shell
   const sig = shFlag('signal', key);
+  // quotes don't hold a control character at a prompt, so a value with one is never printed in a command
+  const unsafe = [key, action, target].some((v) => UNSAFE_TEXT.test(v));
   // classes ask refuses, or asks only in a shape of its own: the route is ask, with no command to paste
   const unprinted = ['drain', STUCK_CLASS, 'goal-approval', 'browser-handover'].includes(cls);
-  const ask = (reason, { as = cls, deadline } = {}) => ({ route: deadline ? `ask with a default, deadline ${deadline}` : 'ask', why: reason, next: unprinted ? null : `ask ${shFlag('class', as)} ${sig} --question '<…>' ${shFlag('recommendation', action)}${deadline ? ` ${shFlag('default', action)} ${shFlag('deadline', deadline)}` : ''} ${shFlag('reasons', reason)}` });
-  const act = { route: 'act', why: 'act and report', next: `act ${shFlag('class', cls)} ${shFlag('refs', target)} ${sig} -- ${shq(action)}` };
+  const ask = (reason, { as = cls, deadline } = {}) => ({ route: deadline ? `ask with a default, deadline ${deadline}` : 'ask', why: reason, next: unprinted || unsafe ? null : `ask ${shFlag('class', as)} ${sig} --question '<…>' ${shFlag('recommendation', action)}${deadline ? ` ${shFlag('default', action)} ${shFlag('deadline', deadline)}` : ''} ${shFlag('reasons', reason)}` });
+  const act = { route: 'act', why: 'act and report', next: unsafe ? null : `act ${shFlag('class', cls)} ${shFlag('refs', target)} ${sig} -- ${shq(action)}` };
   const onLadder = Object.hasOwn(L.classes ?? {}, cls);
-  if (!onLadder && !(L.constitutional ?? []).includes(cls)) return ask(cls === 'one-way-door' ? 'one-way-door' : 'owner-only');
+  if ((L.owner_only ?? []).includes(cls) || (!onLadder && !(L.constitutional ?? []).includes(cls))) return ask(cls === 'one-way-door' ? 'one-way-door' : 'owner-only');
   if (!undoable && !(onLadder && cls !== 'production-remediation' && ownerRuleFor(cls))) return ask('one-way-door', { as: onLadder ? cls : 'one-way-door' });
   if (onLadder) {
     if (p < P) return ask('low-confidence');
@@ -27199,8 +27202,10 @@ function signalRoute({ key, k, cls, p, undoable, action, target, reason, w = sal
 function throttleFails({ kind, cls, refs = [], signals, now = Date.now(), w = salienceSettings() }) {
   const T = w.throttle, H = 3600000, fails = [];
   const at = (o) => Date.parse(o.created_at);
-  const within = (o, ms) => at(o) > now - ms && at(o) <= now;
-  const ago = (o) => `${Math.max(0, Math.round((now - at(o)) / 60000))} minutes ago`;
+  // a line dated ahead of the clock counts (the log stamps each line after its writer's last, so after one
+  // such line they all are): a wrong clock can only refuse
+  const within = (o, ms) => at(o) > now - ms;
+  const ago = (o) => (at(o) > now ? `${Math.ceil((at(o) - now) / 60000)} minutes ahead of the clock` : `${Math.round((now - at(o)) / 60000)} minutes ago`);
   const carries = (o) => Array.isArray(o.signals) && o.signals.length > 0;
   const keyOf = (v) => { const o = logGet(v); return o?.type === 'observation' ? signalKeyOf(o) : v; };
   const mine = new Set((signals ?? []).map(keyOf));
@@ -27214,7 +27219,7 @@ function throttleFails({ kind, cls, refs = [], signals, now = Date.now(), w = sa
       const word = Array.isArray(d.signals) ? d.signals[0] : null;
       if (typeof word !== 'string' || !word) continue; // a hand-written line naming no signal holds nothing
       const key = keyOf(word); // and one naming an observation holds for its key
-      if (!mine.has(key)) fails.push(`judged: ${d.id} judged ${quoteData(key)} for ${quoteData(d.judgment.target)} ${ago(d)}; an act on that target within react_hours (${T.react_hours} h) names the signal: ${shFlag('signal', key)}`);
+      if (!mine.has(key)) fails.push(`judged: ${d.id} judged ${quoteData(key)} for ${quoteData(d.judgment.target)} ${ago(d)}; an act on that target within react_hours (${T.react_hours} h) names the signal${UNSAFE_TEXT.test(key) ? ", by an observation's id: its key holds a control character (signals --json lists the ids)" : `: ${shFlag('signal', key)}`}`);
     }
   }
   if (!mine.size) return fails;
@@ -27238,7 +27243,7 @@ function throttleFails({ kind, cls, refs = [], signals, now = Date.now(), w = sa
   const nowS = held.size ? S(now) : null;
   const outside = (x) => 1 - (x?.items ?? []).reduce((miss, i) => (['owner', 'sensor', 'check'].includes(i.cls) ? miss * (1 - i.s) : miss), 1);
   for (const [same, names] of held) {
-    const thenS = S(at(same));
+    const thenS = S(Math.min(at(same), now)); // an act dated ahead is read as of now, never at a time its signal has faded by
     // the rise is a key's both acts name: a key this act adds, however it rose, lifts nothing; and it is
     // there twice, in the key's S and in the S of the owner's, sensors' and checks' lines alone: nothing the
     // supervisor or its agents write makes any of it, with an outside line beside it or not
@@ -27281,7 +27286,7 @@ function cmdSignals() {
     if (said.action.length > 500 || said.target.length > 200) die('signal judge: --action is at most 500 characters and --target at most 200');
     if (/[,\s]/.test(said.target)) die('signal judge: --target names one ref, with no comma or space');
     const p = flagNum('p');
-    if (!(Number.isFinite(p) && p >= 0 && p <= 1)) die(`--p is how sure you are of the action, a number from 0 to 1\n${usage}`);
+    if (!flagStr('p')?.trim() || !(Number.isFinite(p) && p >= 0 && p <= 1)) die(`--p is how sure you are of the action, a number from 0 to 1\n${usage}`);
     const undo = flagStr('undoable');
     if (!['yes', 'no'].includes(undo)) die(`--undoable yes|no: whether the action can be undone\n${usage}`);
     const cls = said.class;
@@ -27300,7 +27305,7 @@ function cmdSignals() {
       if (k.s < then + 0.1 - 1e-9) die(`${was}; it is judged again once its S rises 0.1, to ${(then + 0.1).toFixed(2)} (it is ${k.s.toFixed(2)})`);
       // the rise is the owner's, sensors' and checks' lines' alone too, as in throttleFails
       const outside = (x) => 1 - (x?.items ?? []).reduce((miss, i) => (['owner', 'sensor', 'check'].includes(i.cls) ? miss * (1 - i.s) : miss), 1);
-      const before = signalState({ now: Date.parse(last.created_at), w }).keys.find((x) => x.key === key);
+      const before = signalState({ now: Math.min(Date.parse(last.created_at), Date.now()), w }).keys.find((x) => x.key === key);
       if (outside(k) < outside(before) + 0.1 - 1e-9) die(`${was}; its S rose to ${k.s.toFixed(2)}, but not by 0.1 on the owner's, sensors' and checks' lines alone, and lines the supervisor or its agents wrote lift nothing`);
     }
     authorise('signal-judgment', null, null, [], 'signal judge');
@@ -27310,7 +27315,7 @@ function cmdSignals() {
     let inputs = all;
     while (inputs.length && !lineFits(line(inputs), 'supervisor')) inputs = inputs.slice(0, -1);
     const d = appendLog(line(inputs), 'supervisor');
-    out(`${d.id}: ${quoteData(key)} at ${k.s.toFixed(2)}: ${r.route}${r.next ? `\n  next: ${r.next}` : ''}`);
+    out(`${d.id}: ${quoteData(key)} at ${k.s.toFixed(2)}: ${r.route}${r.next ? `\n  next: ${r.next}` : [key, said.action, said.target].some((v) => UNSAFE_TEXT.test(v)) ? "\n  no command printed: the key, action or target holds a control character (name the signal by an observation's id, which signals --json lists)" : ''}`);
     return;
   }
   const usage = 'usage: signal explain <key|o-id> --reason "<what it is>" | --no-action "<why not>" | --deferred ["<why>"]';
