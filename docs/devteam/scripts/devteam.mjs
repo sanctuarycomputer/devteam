@@ -2218,6 +2218,7 @@ const CLASS_WORDS = Object.freeze({
   'registry-edit': 'Changing a registry entry',
   'goal-impact': 'Judging how much a goal matters',
   'orient-noise': 'Ruling some signals to be noise',
+  'signal-explain': 'Saying what a signal was',
   'gate-add': 'Adding a check',
   'signal-tuning': 'Tuning signal weights and production sensors',
   'one-way-door': "A change that can't be undone",
@@ -8624,8 +8625,87 @@ function waitsOf(t, ctx) {
   }
   return waits;
 }
-// waits [<id>] [--json]: every open ticket's waits (waitsOf, wait-class@1). Read-only.
+// An artificial wait counts once it has lasted this long from its since (kit-1685): a resolved hold
+// has a few ticks to be released, and ordinary work reads 0 while the supervisor and the kit keep up.
+const ARTIFICIAL_GRACE_HOURS = 6;
+// The tickets that wait artificially (every wait artificial, wait-class@1) with at least one wait past
+// the grace, oldest first: [{ id, kinds, waits, since }], kinds and waits being those past it. What the
+// findings (collectMetrics) and the count (waits --artificial --count) both read, so they agree.
+function artificialPast(now = Date.now()) {
+  const ts = tickets();
+  const ctx = { ts, why: edgeWhy(ts), qs: logObjects('question').filter((q) => (q.status ?? 'open') === 'open' && !q.detail) };
+  const rows = [];
+  for (const t of ts.values()) {
+    const all = waitsOf(t, ctx) ?? [];
+    if (!all.every((w) => w.class === 'artificial')) continue;
+    const waits = all.filter((w) => now - Date.parse(w.since) >= ARTIFICIAL_GRACE_HOURS * 3600000).sort((a, b) => a.since.localeCompare(b.since));
+    if (waits.length) rows.push({ id: t.id, kinds: [...new Set(waits.map((w) => w.kind))].sort(), waits, since: waits[0].since });
+  }
+  return rows.sort((a, b) => a.since.localeCompare(b.since) || a.id.localeCompare(b.id));
+}
+// waits --artificial --count --box: the sum of every fleet's own count on this machine, each asked of its
+// own kit (which may be older), read-only, with none of this session's DEVTEAM_* or pane, nor the GIT_* a
+// hook sets, which would have every kit read this repo. The fleets are the projects in machineRepoDir.
+// One that can't be counted is named and there is no number, so the measure never reads low while a
+// fleet is unmeasured.
+function boxWaitCount(days) {
+  const strays = new Set(machineRecords().strays.map((x) => x.file));
+  const problems = [];
+  const roots = new Set();
+  let files = [];
+  try { files = fs.readdirSync(machineRepoDir()).filter((f) => f.endsWith('.json') && !strays.has(f)).sort(); } catch {}
+  for (const f of files) {
+    let root = null;
+    try { root = readJson(path.join(machineRepoDir(), f)).root; } catch {}
+    if (typeof root === 'string' && path.isAbsolute(root)) roots.add(realPath(root));
+    else problems.push(`${path.join(machineRepoDir(), f)}: names no project`);
+  }
+  if (!files.length) die(`no count: ${machineRepoDir()} lists no project`);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('DEVTEAM_') && !k.startsWith('GIT_') && k !== 'TMUX_PANE'));
+  // a fleet's limit, long enough for a kit whose caches are cold; all of them together stay under the 15
+  // minutes a goal's check gets (runMeasureCheck), so a run of hung fleets is still named
+  const each = Number(process.env.DEVTEAM_WAITS_BOX_TIMEOUT_MS) || 300000;
+  const end = Date.now() + Math.floor(each * 2.8);
+  let sum = 0;
+  for (const root of [...roots].sort()) {
+    const timeout = Math.min(each, end - Date.now());
+    if (timeout <= 0) { problems.push(`${root}: not asked, the time for them all was up`); continue; }
+    if (!fs.existsSync(kitAt(root))) { problems.push(`${root}: ${fs.existsSync(root) ? `has no kit at ${path.relative(root, kitAt(root))}` : 'the folder is gone'}`); continue; }
+    const r = spawnSync(process.execPath, [kitAt(root), 'waits', '--artificial', '--count', '--days', String(days)], { cwd: root, env, encoding: 'utf8', timeout, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    const last = (r.stdout ?? '').trim().split('\n').pop().trim();
+    if (r.error) problems.push(`${root}: ${r.error.code === 'ETIMEDOUT' ? `its kit didn't answer in ${Math.ceil(timeout / 1000)} s; if its caches are cold, run waits there once` : r.error.message}`);
+    else if (r.status !== 0) {
+      // the line that says why: the kit's own, or a crash's error, not the source line node prints above it
+      const said = (r.stderr ?? '').trim().split('\n');
+      problems.push(`${root}: its kit failed (${r.signal ?? `exit ${r.status}`}): ${(said.find((l) => /^(devteam:|\w*Error\b)/.test(l)) ?? said[0]).slice(0, 200)}`);
+    }
+    else if (!/^\d+$/.test(last) || !Number.isSafeInteger(Number(last))) problems.push(`${root}: its kit printed no count; sync it to a kit that has waits --artificial --count`);
+    else sum += Number(last);
+  }
+  if (problems.length) die(`no count: ${problems.length} of the projects in ${machineRepoDir()} can't be counted\n${problems.map((p) => `  ${p}`).join('\n')}`);
+  return sum;
+}
+// waits [<id>] [--artificial] [--json]: every open ticket's waits (waitsOf, wait-class@1), or only the
+// tickets that wait artificially. waits --artificial --count [--days n] [--box]: the number of distinct
+// (ticket, kind) artificial waits past the grace, open now or observed in the last n days (the
+// artificial-wait observations observe-metrics writes once a day). Read-only.
 function cmdWaits() {
+  for (const k of ['artificial', 'count', 'box']) if (flags[k] !== undefined && flags[k] !== true) die(`--${k} takes no value: put a ticket id before the flags`);
+  if (flags.count && !flags.artificial) die('--count counts artificial waits: waits --artificial --count [--days <n>] [--box]');
+  for (const k of ['days', 'box']) if (flags[k] !== undefined && !flags.count) die(`--${k} goes with --count: waits --artificial --count [--days <n>] [--box]`);
+  if (flags.count) {
+    if (positional[0] || flags.json) die('--count prints one number for the whole fleet: no ticket id and no --json');
+    const days = flags.days === undefined ? 7 : flagNum('days');
+    if (!Number.isInteger(days) || days < 1 || days > 365) die('--days is a whole number of days, 1 to 365');
+    if (flags.box) return out(String(boxWaitCount(days)));
+    const now = Date.now();
+    const seen = new Set(artificialPast(now).flatMap((r) => r.kinds.map((k) => `${r.id} ${k}`)));
+    for (const o of logObjects('observation')) {
+      if (o.kind !== 'artificial-wait' || o.detector !== 'metrics' || o.created_by !== 'supervisor' || now - Date.parse(o.created_at) > days * DAY) continue;
+      for (const k of String(o.source_key ?? '').split(':').slice(3).join(':').split('+').filter(Boolean)) seen.add(`${o.subject} ${k}`);
+    }
+    return out(String(seen.size));
+  }
   const ts = tickets();
   const qs = logObjects('question').filter((q) => (q.status ?? 'open') === 'open' && !q.detail);
   const ctx = { ts, why: edgeWhy(ts), qs };
@@ -8636,8 +8716,9 @@ function cmdWaits() {
     if (!t) die(`no ticket ${id}`);
     list = [t];
   }
-  const rows = list.map((t) => ({ t, w: waitsOf(t, ctx) })).filter((r) => r.w).sort((a, b) => a.t.id.localeCompare(b.t.id)).map(({ t, w }) => ({ id: t.id, artificial: w.length > 0 && w.every((x) => x.class === 'artificial'), waits: w }));
+  const rows = list.map((t) => ({ t, w: waitsOf(t, ctx) })).filter((r) => r.w).sort((a, b) => a.t.id.localeCompare(b.t.id)).map(({ t, w }) => ({ id: t.id, artificial: w.length > 0 && w.every((x) => x.class === 'artificial'), waits: w })).filter((r) => !flags.artificial || r.artificial);
   if (flags.json) return json({ tickets: rows });
+  if (flags.artificial && !rows.length) return out(id ? `${id} doesn't wait artificially` : 'no open ticket waits artificially');
   if (id && !rows.length) { const t = ts.get(id); return out(`${id} is ${!isActive(t) ? 'superseded' : landedSha(id) ? 'merged' : 'building'}: it has no waits`); }
   if (!rows.length) return out('no open ticket waits');
   for (const r of rows) {
@@ -26036,7 +26117,7 @@ const DOMAIN_OF_KIND = {
   'setup-slot-taken-over': 'process', 'host-claimed': 'process', 'footprint-refusal': 'process', link: 'process',
   // the metrics findings the kit names today (collectMetrics and its helpers, SPEND_FINDINGS, EVERY_REPORT_FINDINGS)
   ...Object.fromEntries([
-    'account-needs-login accounts-capacity-gap accounts-exhausted agent-exited approval-unchecked blocked blocked-by-goal-hold blocked-on-owner',
+    'account-needs-login accounts-capacity-gap accounts-exhausted agent-exited approval-unchecked artificial-wait artificial-waits blocked blocked-by-goal-hold blocked-on-owner',
     'blocked-prompt blocked-without-question cert-expiring chat-quote-not-found chore-outgrown cost-hotspot cost-per-point-rising costly-ticket',
     'dashboard-down detail-follow-up done-elsewhere-gone escaped-defects exterior-drift exterior-stale fast-tasks-unrouted fix-unverified',
     'flaky-gate flaky-test fleet-idle goal-at-target goal-drained goal-unjudged held-done-elsewhere held-long idle-capacity idle-planning',
@@ -26881,6 +26962,182 @@ function signalGroups() {
   }
   for (const g of groups.values()) g.spread = new Set(g.items.map((i) => i.who)).size >= 2 || new Set(g.items.map((i) => dateOnly(i.at))).size >= 2;
   return (SIGNALS = { log: readLog(), groups }).groups;
+}
+// Salience (salience-settings@1, the design's arithmetic): what one line is worth as a signal, computed
+// when read and never stored. s = A × C × V: A the authority of its source, decided by who wrote the
+// line and never by what it claims; C how clear it is and V what rides on it, (stake + urgency) / 6,
+// the line's own where it carries them, else the table's below. o is a folded observation or turn;
+// { key, cls, source, s }, or null for a line that is no signal: telemetry, a goal's reading, the loop's
+// own bookkeeping (the owner's line of such a kind still counts), and any turn but the owner's. w is salienceSettings(), demoted telemetry_kinds.
+//   owner     the owner wrote the line: a turn in a thread (its key thread:<t-id>), or an observation
+//   relayed   the supervisor wrote it for the owner's words: a relayed-ask, or an owner-* source whose ref holds
+//   sensor    a sensor's own line (fromSensor), by severity; whole only when its trust is production
+//   check     a finding of the kit's own (metrics, spend), by severity
+//   agent     everything else, whatever source, trust or confirmation it claims
+function salienceOf(o, w = salienceSettings(), demoted = loadSettings().telemetry_kinds) {
+  const turn = o?.type === 'turn';
+  if (turn ? o.created_by !== 'owner' : o?.type !== 'observation' || isTelemetry(o, demoted) || (o.created_by === 'owner' ? o.kind === 'reading' : BOOKKEEPING_KINDS.includes(o.kind))) return null;
+  const by = writerClass(o.created_by);
+  const from = turn ? null : provenanceOf(o).from;
+  const cls = by === 'owner' ? 'owner' : from === 'sensor' ? 'sensor' : ['metrics', 'spend'].includes(from) ? 'check'
+    : by === 'supervisor' && (o.kind === 'relayed-ask' || ['owner-thread', 'owner-chat', 'owner-answer'].includes(from)) ? 'relayed' : 'agent';
+  const sev = [0, 1, 2, 3, 4].includes(o.severity) ? o.severity : 0;
+  // a down or slow the sensor couldn't confirm counts as severity 3 at most
+  const seen = w.authority.sensor[cls === 'sensor' && o.confirmed === false ? Math.min(sev, 3) : sev];
+  const a = cls === 'sensor' ? seen * (o.trust === 'production' ? 1 : w.authority.unmarked_factor) : cls === 'check' ? seen : w.authority[cls];
+  const [c, stake, urgency] = { owner: [o.kind === 'ask' ? 1 : 0.8, 2, 2], relayed: [1, 2, 2], sensor: [0.8, 2, 1], check: [0.8, 2, 1], agent: [0.6, 2, 1] }[cls];
+  // a hand-written line may hold anything: a value off its range reads as the table's
+  const own = (v, lo, hi, d) => (Number.isFinite(v) && v >= lo && v <= hi ? v : d);
+  const s = a * own(o.clarity, 0, 1, c) * ((own(o.stake, 1, 3, stake) + own(o.urgency, 1, 3, urgency)) / 6);
+  // a key is a string, whatever a hand-written line put there
+  const key = turn ? `thread:${o.thread}` : signalKeyOf(o);
+  // one source: the class, its writer, and the sensor or detector behind the line
+  return { key: typeof key === 'string' ? key : JSON.stringify(key), cls, source: `${cls}|${o.created_by}|${cls === 'sensor' ? o.source ?? '' : cls === 'check' ? o.detector ?? '' : ''}`, s };
+}
+// Every signal key's salience at a time, and what it is owed (the design's Accumulation and Latches).
+// S = 1 − Π(1 − s × 2^(−age / half-life)) over the key's items, one per source per UTC day (its
+// highest; the first of equals), capped just under the act bar while every item is an agent's or
+// relayed: nothing the supervisor or its agents write crosses alone, however much of it there is.
+// Two latches. A key that reached orient is owed an explanation, one that reached act an answer, and
+// each stays owed, S falling or not, until a record answers it; then it opens again only once S is
+// 0.2 over what the items that answer covered give by then (its level at the answer, fading as they
+// do, so a key answered at a high S is never silenced for good). What answers:
+//   both      an act, question or problem whose signals name the key or one of its items; an incident's
+//             fingerprints and refs, from the line that wrote them; a signal-judgment routed covered or
+//             wait; signal explain --no-action; on a thread's key, a reply there that leaves none of
+//             the owner's turns owed by the kit's own route (answersTurn, as owedIn reads it: a session
+//             notice and the supervisor's news are no reply), or the owner's resolve of it (a resolve
+//             anyone else wrote answers nothing)
+//   the explanation alone   any other decision naming it, knowledge whose evidence names an item, a
+//             ticket whose from does
+// A corrected act or decision, and a decision whose authority doesn't hold, answers nothing. A record
+// answers only what was owed by then. An item worth under a millionth by a time (20 half-lives on, at
+// most) is dropped from then on, so the walk meets only the items still alive and stays linear in the
+// log: S is low by less than that per dropped item, and a dropped item no longer lifts the cap. ops
+// counts the steps taken, for the test that bounds them.
+// { keys: [{ key, s, capped, items, explain, answer }], ops }, highest S first; items the ones behind S.
+function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
+  const demoted = loadSettings().telemetry_kinds;
+  const keys = new Map(), keyOf = new Map();
+  let ops = 0;
+  const ms = (at) => Date.parse(at);
+  // a hand-written line may hold any type where a word belongs, and what reads it then throws: such a
+  // record counts for nothing, so one line never hides every other key
+  const read = (fn) => { try { return fn(); } catch { return null; } };
+  for (const o of [...logObjects('observation'), ...logObjects('turn')]) {
+    ops++;
+    if (!(ms(o.created_at) <= now)) continue;
+    const x = read(() => salienceOf(o, w, demoted));
+    if (!x) continue;
+    keyOf.set(o.id, x.key);
+    const k = keys.get(x.key) ?? keys.set(x.key, { items: [], answers: [] }).get(x.key);
+    k.items.push({ id: o.id, at: o.created_at, ...x });
+  }
+  // a record at `at` names keys and item ids: whole, it answers both latches, else the explanation's
+  const names = (id, at, vs, whole) => {
+    if (!Array.isArray(vs) || !(ms(at) <= now)) return;
+    for (const k of new Set(vs.map((v) => keyOf.get(v) ?? v))) { ops++; keys.get(k)?.answers.push({ id, at, whole }); }
+  };
+  // what a field held on each line that wrote it: the fold keeps only its last value, and the later ones in updates
+  const firsts = new Map();
+  for (const l of readLog().lines) if (l.op === 'new' && (l.type === 'problem' || l.type === 'ticket')) { ops++; const o = logGet(l.id); if (o && o.created_at === l.at && o.created_by === l.by && !firsts.has(l.id)) firsts.set(l.id, l); }
+  const written = (o) => [{ at: o.created_at, ...(firsts.get(o.id) ?? {}) }, ...o.updates];
+  for (const type of ['act', 'question', 'problem']) for (const o of logObjects(type)) if (!(type === 'act' && correctionOf(o))) names(o.id, o.created_at, o.signals, true);
+  for (const p of logObjects('problem')) for (const l of written(p)) if (Array.isArray(l.fingerprints) && l.fingerprints.length) names(p.id, l.at, [...l.fingerprints, ...(Array.isArray(l.refs) ? l.refs : [])], true);
+  for (const d of logObjects('decision')) if (d.signals && read(() => liveDecision(d))) names(d.id, d.created_at, d.signals, d.class === 'signal-judgment' ? typeof d.judgment?.route === 'string' && /^(wait|covered)\b/.test(d.judgment.route) : d.class === 'signal-explain' && d.scope === 'no-action');
+  for (const k of logObjects('knowledge')) names(k.id, k.created_at, k.evidence, false);
+  for (const t of logObjects('ticket')) for (const l of written(t)) names(t.id, l.at, l.from, false);
+  // a reply answers its thread's key once no owner turn there is owed, each turn by its own route; the
+  // owner's resolve answers it too, and leaves the turns up to it owed nothing, a tie included (owedIn)
+  const threads = new Map();
+  for (const u of logObjects('turn')) { ops++; if (typeof u.thread === 'string' && keys.has(`thread:${u.thread}`) && ms(u.created_at) <= now) (threads.get(u.thread) ?? threads.set(u.thread, []).get(u.thread)).push(u); }
+  for (const [t, ts] of threads) {
+    const resolves = (logGet(t)?.updates ?? []).filter((l) => l.status === 'resolved' && l.by === 'owner' && ms(l.at) <= now).map((l) => ({ resolve: true, created_at: l.at }));
+    let owed = [];
+    // at one time the owner's turn comes first, so a reply or resolve of that moment answers it (owedIn)
+    for (const u of [...ts, ...resolves].sort((a, b) => byTime(a, b) || (b.created_by === 'owner') - (a.created_by === 'owner'))) {
+      ops++;
+      if (u.resolve) { owed = []; names(t, u.created_at, [`thread:${t}`], true); continue; }
+      if (u.created_by === 'owner') { owed.push(u); continue; }
+      if (!owed.length || isSessionNotice(u) || (u.news === true && u.created_by === 'supervisor')) continue;
+      ops += owed.length;
+      owed = owed.filter((o) => !answersTurn(o, u.created_by));
+      if (!owed.length) names(u.id, u.created_at, [`thread:${t}`], true);
+    }
+  }
+  const EPS = 1e-9, RISE = 0.2, FADED = 1e-6;
+  const res = [];
+  for (const [key, k] of keys) {
+    // the key's items and answers in time order, an answer after an item of the same time
+    const events = [...k.items.map((i) => ({ ...i, item: true })), ...k.answers].map((e, n) => ({ ...e, t: ms(e.at), n })).sort((a, b) => a.t - b.t || !!b.item - !!a.item || a.n - b.n);
+    const slots = new Map();
+    // S of these items (a Map) at t, capped while no one but agents is behind them; t never goes back,
+    // so an item faded under FADED is dropped for good
+    const sAt = (items, t) => {
+      let miss = 1, alone = true;
+      for (const [n, i] of items) {
+        ops++;
+        const x = i.s * 2 ** (-(t - i.t) / (w.half_life_days * DAY));
+        if (x < FADED) { items.delete(n); continue; }
+        miss *= 1 - x; alone &&= ['agent', 'relayed'].includes(i.cls);
+      }
+      const s = 1 - miss, cap = w.act - 0.01;
+      return { s: alone ? Math.min(s, cap) : s, capped: alone && s > cap };
+    };
+    const latch = { explain: { bar: w.orient, owed: false }, answer: { bar: w.act, owed: false } };
+    for (const e of events) {
+      ops++;
+      if (e.item) {
+        const slot = `${e.source}|${e.at.slice(0, 10)}`;
+        if (e.s <= (slots.get(slot)?.s ?? 0)) continue; // a repeat that day adds nothing
+        slots.set(slot, e);
+        const { s } = sAt(slots, e.t);
+        for (const l of Object.values(latch)) if (!l.owed && s >= l.bar - EPS && (!l.by || s >= sAt(l.covered, e.t).s + RISE - EPS)) Object.assign(l, { owed: true, since: e.at });
+      } else for (const [n, l] of Object.entries(latch)) if (l.owed && (n === 'explain' || e.whole)) Object.assign(l, { owed: false, by: e.id, at: e.at, level: sAt(slots, e.t).s, covered: new Map(slots) });
+    }
+    const { s, capped } = sAt(slots, now);
+    for (const l of Object.values(latch)) delete l.covered;
+    const worth = (i) => i.s * 2 ** (-(now - i.t) / (w.half_life_days * DAY));
+    res.push({ key, s, capped, items: [...slots.values()].sort((a, b) => worth(b) - worth(a)).map((i) => ({ id: i.id, at: i.at, cls: i.cls, s: worth(i) })), ...latch });
+  }
+  return { keys: res.sort((a, b) => b.s - a.s || a.key.localeCompare(b.key)), ops };
+}
+// signals: the keys over the explain bar, and any still owed below it (--all: every key), now or --at a
+// time (the lines written by then, less any answer corrected since). signal explain: the record
+// that a key was looked at, a decision of class signal-explain whose scope says which of the three it is.
+function cmdSignals() {
+  const explainOwedMs = DAY; // how long an explanation may be owed; an answer's time is the setting answer_minutes
+  const w = salienceSettings();
+  // what a key owes, each with its own time, the answer first; its deadline is the earliest
+  const dues = (k) => [['answer', k.answer, w.answer_minutes * 60000], ['explanation', k.explain, explainOwedMs]].filter(([, l]) => l.owed).map(([what, l, within]) => ({ what, by: new Date(Date.parse(l.since) + within).toISOString() }));
+  if (command === 'signals') {
+    const at = flags.at === undefined ? Date.now() : Date.parse(flagStr('at') ?? '');
+    if (!Number.isFinite(at)) die('--at is a time: signals [--json] [--all] [--at <iso>]');
+    const { keys, ops } = signalState({ now: at, w });
+    const n = (x) => +x.toFixed(4);
+    const latch = (l) => ({ owed: l.owed, since: l.since ?? null, ...(l.by ? { answered_by: l.by, answered_at: l.at, level: n(l.level) } : {}) });
+    const listed = keys.filter((k) => flags.all || k.s >= w.orient - 1e-9 || dues(k).length);
+    const shown = listed.map((k) => ({ key: k.key, s: n(k.s), capped: k.capped, inputs: k.items.map((i) => ({ ...i, s: n(i.s) })), owes: dues(k)[0]?.what ?? null, latch: { explain: latch(k.explain), answer: latch(k.answer) }, deadline: dues(k).map((d) => d.by).sort()[0] ?? null }));
+    if (flags.json) return json({ at: new Date(at).toISOString(), orient: w.orient, act: w.act, signals: shown, ops });
+    if (!shown.length) return out('no signals over the bar, and none owed');
+    for (const [nth, k] of shown.entries()) out(`${k.s.toFixed(2)}${k.capped ? ' (capped: only agents\' notes)' : ''}  ${quoteData(k.key)}  ${k.owes ? `owed ${dues(listed[nth]).map((d) => `an ${d.what} by ${d.by}`).join(', ')}` : 'nothing owed'}  (${k.inputs.slice(0, 3).map((i) => `${i.id} ${i.cls} ${i.s.toFixed(2)}`).join(', ')}${k.inputs.length > 3 ? `, ${k.inputs.length - 3} more` : ''})`);
+    return;
+  }
+  const usage = 'usage: signal explain <key|o-id> --reason "<what it is>" | --no-action "<why not>" | --deferred ["<why>"]';
+  if (positional[0] !== 'explain' || positional.length !== 2) die(usage);
+  supervisorOnly('signal explain');
+  const given = ['reason', 'no-action', 'deferred'].filter((f) => flags[f] !== undefined);
+  if (given.length !== 1) die(`signal explain takes one of --reason, --no-action and --deferred\n${usage}`);
+  const [how] = given;
+  const why = flagStr(how)?.trim() || null;
+  if (!why && how !== 'deferred') die(`--${how} says why, in words\n${usage}`);
+  const find = (id) => { const o = logGet(id); return o?.type === 'observation' ? salienceOf(o, w)?.key : id; };
+  const key = find(positional[1]);
+  const was = signalState({ w }).keys.find((k) => k.key === key) ?? die(`signal explain ${positional[1].slice(0, 100)}: no signal goes by that key (signals --json lists them; an observation's id names its own)`);
+  const what = { reason: 'explained', 'no-action': 'no action on', deferred: 'deferred' }[how];
+  const d = appendLog({ type: 'decision', class: 'signal-explain', scope: how, what: `${what} ${key}${why ? `: ${why}` : ''}`, rationale: why ?? undefined, reversible: true, authority: 'constitution', signals: [key] }, 'supervisor');
+  const left = how !== 'no-action' && was.answer.owed;
+  out(`${d.id}: ${what} ${quoteData(key)}${left ? '; it still owes an answer: an act, ask or problem add with --signal, or signal explain --no-action' : ''}`);
 }
 // Recurring signals: three or more of one group that spreads.
 function orientClusters() {
@@ -32082,6 +32339,16 @@ function collectMetrics(since, reviewsSince = 0) {
   };
   for (const x of longChainFindings(moves, now, lineWhy)) add(x.severity, x.kind, x.subject, x.detail, x.suggestion);
   { const sh = graphShapeNow(); const x = parallelismFinding(sh, sh.slot_wait || !!memoryFull(settings)); if (x) add(x.severity, x.kind, x.subject, x.detail, x.suggestion); }
+  // artificial waits past the grace (kit-1685): one low finding a ticket, observed daily so a wait cleared
+  // later still counts in its window (waits --artificial --count), and one for the fleet
+  {
+    const past = artificialPast(now);
+    for (const r of past) add('low', 'artificial-wait', r.id, r.waits.map((w) => `${w.words} (${w.kind}, since ${w.since})`).join('; '), `devteam.mjs waits ${r.id} shows it; the supervisor rules on it`, { key: r.kinds.join('+') });
+    if (past.length) {
+      const n = past.reduce((a, r) => a + r.kinds.length, 0);
+      add('medium', 'artificial-waits', 'graph', `${plural(n, 'artificial wait')} past the grace on ${plural(past.length, 'ticket')}; the oldest: ${past[0].id} on ${past[0].waits[0].ref} (${past[0].waits[0].kind}) since ${past[0].since}`, 'devteam.mjs waits --artificial lists them; the supervisor rules on each: drop a dependency nothing needs or say why it is real (ticket set <id> depends_why), and release a hold whose causes are done');
+    }
+  }
   writeMovesCache(moves);
   // The ack budget (next-move@1's rung 2 from acks): an ack renewed every day would set a finding aside
   // for good. One set aside ack_budget times in its current run is spent: high, marked ack_spent, and
@@ -67354,7 +67621,7 @@ const HELP_GRAPH = `The graph (planning.md)
   validate [--strict] [--plan <feature>]  graph rules D1-D11, reviews, goals, log health (--plan: the feature a detached plan head plans)
   waves [--feature f] | ready [--plan-ahead] | status [--json] | roadmap [--json]   status also prints each running goal with its next move under it
   graph --shape [--json]   the open graph's shape: critical path, width, its edges by why they exist, the best cuts, collision files
-  waits [<id>] [--json]   every open ticket's waits, each real or artificial (wait-class@1), who clears it and since when; not the supervisor's wait, which blocks between ticks
+  waits [<id>] [--artificial] [--json] | waits --artificial --count [--days <n>] [--box]   every open ticket's waits, each real or artificial (wait-class@1), who clears it and since when (--artificial: only the tickets that wait on nothing real); --count: how many artificial waits (a ticket and a kind) past 6 h are open now or were observed in the last n days (default 7), --box across every project on this machine; not the supervisor's wait, which blocks between ticks
   moves [--json] [--holder owner|supervisor|planner|worker|nobody]   every running goal's, active ticket's, planner's and open chore's next move: what, who holds it, since when, owed or stalled marked (next-move@1)
   components check [--ref r] [--repo <link> [--path <checkout>]] [--count] [--json]   coverage: every tracked path at r (default main) owned by exactly one component line; exit 1 on any gap (--count: the Baseline's number); --repo checks another repo's tree under home's lines
   canvas new <slug> --title t --summary s [--for json]   supervisor: a canvas (canvas-doc@1) on its own branch chore-canvas-<slug>, in .worktrees/chore-canvas-<slug>: canvas.json, artifact.json, index.html, committed and pushed
@@ -67440,6 +67707,8 @@ const HELP_OBSERVE = `Observe and orient
   observe --subject s --kind k --detail d [--source owner-chat|owner-answer|owner-thread|retro|…] [--severity 0-4] [--valence -2..2] [--key k] [--refs ids] [--fix f] [--value n --unit u] [--domain production|business|users|security|engineering|process|telemetry] [--clarity 0-1] [--stake 1-3] [--urgency 1-3]   the last four: what area it is about (else the kit's table says, when read) and how clear, how much rides on it and how soon, as you judge them
   observe-link --url u | --path p --title t [--for scope…] [--notes n] [--owner]   a resource the work uses; orient proposes it for the registry
   wait [--minutes n]   supervisor, between ticks: blocks until a new message to you, a new owner line, a new high finding, or the tick is due (tick_minutes, default 15); an open high finding returns at once until acted on or acked; every report ends with log-unsynced and observe-metrics-overdue while open and not acked
+  signals [--json] [--all] [--at <iso>]   each signal's salience (0 to 1), what is behind it, and what it is owed and by when: the keys over the bar or still owed; --all: every key; --at: from the lines written by then
+  signal explain <key|o-id> --reason "…" | --no-action "…" | --deferred ["…"]   supervisor: record a look at a signal. --reason answers its explanation, --no-action its answer too (why nothing is done); --deferred leaves the answer owed
   observe-metrics | observe-spend | orient [--json] | metrics [--since date] [--json]   (observe-metrics records spend lines too, and each ended week's learning record)
   ack <finding-kind> <subject> --reason r [--owner] [--next "<move>" --by <time>]   set a finding aside for finding_ack_hours (a merge commit: for good; a stuck move's: only with --next and --by, until then, at most 7 days)
   ask --acks "<finding-kind> <subject>" [--for-days 1-90] --question q --recommendation Yes|No   ask the owner to set a live finding aside: the kit writes Yes and No; only the owner's own Yes (their pick, or their own terminal; never chat or a thread) sets it aside, for those days (default 30), ending early if its severity rises, its detail changes beyond its clock, or it is asked about again
@@ -67509,7 +67778,7 @@ const OPERATOR_SUBCOMMANDED = new Set(['fleet', 'goal', 'knowledge', 'problem', 
 // The commands that read the whole project and change nothing: one answer per git question, and each
 // ticket's reviews read once, as a dashboard refresh has it (a status on a big project was thousands
 // of git processes). A command that writes never runs this way.
-const GIT_READ_ONLY = new Set(['status', 'ready', 'metrics', 'graph']);
+const GIT_READ_ONLY = new Set(['status', 'ready', 'metrics', 'graph', 'waits']);
 const COMMANDS_SETUP = {
   init: cmdInit, prompt: cmdPrompt, worker: () => makeSession('worker'), planner: () => makeSession('planner'), responder: cmdResponder, whoami: cmdWhoami, login: cmdLogin, logout: cmdLogout, hello: cmdHello, settings: cmdSettings,
 };
@@ -67526,7 +67795,7 @@ const COMMANDS_DECIDE = {
   ask: cmdAsk, detail: cmdDetail, news: cmdNews, answer: cmdAnswer, unread: cmdUnread, thread: cmdThread, session: cmdSession, pane: cmdPane, 'owner-setting': cmdOwnerSetting, review: cmdReview, secret: cmdSecret, withdraw: cmdWithdraw, rate: cmdRate, next: cmdNext, questions: cmdQuestions, decide: cmdDecide, decisions: cmdDecisions, act: cmdAct, correct: cmdCorrect, repair: cmdRepair, trust: cmdTrust,
 };
 const COMMANDS_OBSERVE = {
-  observe: cmdObserve, 'observe-link': cmdObserveLink, 'observe-metrics': cmdObserveMetrics, 'observe-spend': cmdObserveSpend, orient: cmdOrient, metrics: cmdMetrics, ack: cmdAck, timeline: cmdTimeline, governance: cmdGovernance, self: cmdSelf, exterior: cmdExterior, knowledge: cmdKnowledge, search: cmdSearch, problem: cmdProblem,
+  observe: cmdObserve, 'observe-link': cmdObserveLink, 'observe-metrics': cmdObserveMetrics, 'observe-spend': cmdObserveSpend, orient: cmdOrient, metrics: cmdMetrics, ack: cmdAck, timeline: cmdTimeline, governance: cmdGovernance, self: cmdSelf, exterior: cmdExterior, knowledge: cmdKnowledge, search: cmdSearch, problem: cmdProblem, signals: cmdSignals, signal: cmdSignals,
 };
 const COMMANDS_GOALS = {
   goal: cmdGoal, retro: cmdRetro, chore: cmdChore, duties: cmdDuties,
