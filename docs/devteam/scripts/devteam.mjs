@@ -57542,7 +57542,7 @@ const recurringLock = Object.freeze({
   isRunner(pid) {
     const a = processInfo(pid)?.args ?? [];
     const i = a.findIndex((x, n) => n > 0 && a[n + 1] === 'recurring' && a[n + 2] === 'run' && a[n + 3] === '--due');
-    if (i < 0) return false;
+    if (i < 0 || a.slice(i + 1).includes('--draft')) return false;
     let cwd = mainRoot;
     try { cwd = fs.readlinkSync(`/proc/${pid}/cwd`); } catch {}
     const script = realPath(path.resolve(cwd, a[i]));
