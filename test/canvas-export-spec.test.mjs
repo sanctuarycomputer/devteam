@@ -123,6 +123,7 @@ test('canvas export spec: layout, size, place and paint in words', () => {
     [{ type: 'frame', name: 'F', children: [] }, `no layout, its layers placed by hand; ${none}`],
     [frame({ mode: 'row' }), `a row, children at the start, packed at the start; ${none}`],
     [frame({ mode: 'row', wrap: true, gap: ref, align: 'center', justify: 'center' }), `a wrapping row, \`space.m\` apart, children centered, packed at the center; ${none}`],
+    [frame({ mode: 'column', wrap: true }), `a wrapping column, children at the start, packed at the start; ${none}`],
     [frame({ mode: 'column', gap: 12, padding: [16, 16, 16, 16], align: 'stretch', justify: 'between' }), `a column, 12 px apart, 16 px in, children stretched, spread out; ${none}`],
     [frame({ mode: 'column', padding: [4, ref, 4, ref], align: 'end', justify: 'end' }), `a column, 4 px in above and below, \`space.m\` in at the sides, children at the end, packed at the end; ${none}`],
     [frame({ mode: 'row', padding: [1, 2, 3, 0] }), `a row, 1 px in above, 2 px right, 3 px below, 0 px left, children at the start, packed at the start; ${none}`],
@@ -314,11 +315,12 @@ test('canvas export spec: a canvas whose pages alone pass the web export\'s cap 
 
 test('canvas export spec: a spec past EXPORT_MAX_CHARS is refused limit, before it is all written', { timeout: 120000 }, () => {
   // texts of 10000 line feeds, each line indented to its item, 90 frames deep: about 1.9 million characters a text
-  const docWith = (texts) => {
+  const docWith = (texts, more = []) => {
     const nodes = {};
     for (let i = 0; i < 90; i++) nodes[`f${i}`] = { type: 'frame', ...(i ? { parent: `f${i - 1}` } : {}), layout: { mode: 'row' }, children: [`f${i + 1}`] };
     nodes.f89.children = [];
     for (let i = 0; i < texts; i++) { nodes[`t${i}`] = { type: 'text', parent: 'f89', text: '\n'.repeat(10000) }; nodes.f89.children.push(`t${i}`); }
+    more.forEach((text, i) => { nodes[`m${i}`] = { type: 'text', parent: 'f89', text }; nodes.f89.children.push(`m${i}`); });
     return docOf(nodes);
   };
   assert.ok(textOf(docWith(8)).length < canvas.EXPORT_MAX_CHARS, 'under it, it exports');
@@ -329,6 +331,18 @@ test('canvas export spec: a spec past EXPORT_MAX_CHARS is refused limit, before 
     const written = Number(/^the spec is ([0-9]+) characters or more, past 16000000$/.exec(r.errors[0].message)?.[1]);
     assert.ok(written > canvas.EXPORT_MAX_CHARS && written < canvas.EXPORT_MAX_CHARS + 2500000, `it stops at the item that passes the cap (${written})`);
   }
+  // at the cap itself it goes out, and a character more is refused; so is one that is at the cap with its last
+  // item still to write. Line feeds (a whole indented line each), then `x`s, bring it to a length exactly
+  const sized = (length) => {
+    const at = (feeds, xs) => docWith(8, ['\n'.repeat(feeds), 'x'.repeat(xs)]);
+    const [base, next] = [1, 2].map((feeds) => textOf(at(feeds, 300)).length);
+    const need = length - base;
+    return at(1 + Math.floor(need / (next - base)), 300 + (need % (next - base)));
+  };
+  const full = textOf(sized(canvas.EXPORT_MAX_CHARS));
+  assert.equal(full.length, canvas.EXPORT_MAX_CHARS, 'exactly the cap');
+  const last = full.length - full.lastIndexOf('\n', full.length - 2) - 1;
+  for (const over of [1, last]) assert.equal(canvas.exportSpec(sized(canvas.EXPORT_MAX_CHARS + over), { slug: 'checkout', tree: TREE }).ok, false, `${over} past the cap`);
 });
 
 test('canvas export spec: an invalid document gets validate\'s list, and a slug or tree of another form throws', () => {
