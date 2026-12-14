@@ -184,16 +184,19 @@ test('a call it reads is judged as before, through the whole hook', () => {
 
 // the wait, cut to 1 ms: the 5 seconds are the guard's own
 const SHORT = 'const s = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => s(f, ms === 5000 ? 1 : ms, ...a);';
-test('a call still arriving when the wait ends is refused', async () => {
+const cutOff = async (command) => {
   const { spawn } = await import('node:child_process');
-  const p = spawn('sh', ['-c', entry()[0].hooks[0].command], { cwd, env: { ...process.env, ...preload('short', SHORT) } });
+  const p = spawn('sh', ['-c', command], { cwd, env: { ...process.env, ...preload('short', SHORT) } });
   let stderr = '';
   p.stderr.on('data', (d) => { stderr += d; });
   p.stdin.on('error', () => {});
   p.stdin.write('{"tool_name":"Bash","tool_input":{"comm');
   const status = await new Promise((r) => p.on('close', r));
   p.stdin.destroy();
-  refused({ status, stdout: '', stderr }, /had not all arrived after 5 seconds/, 'cut off');
+  return { status, stdout: '', stderr };
+};
+test('a call still arriving when the wait ends is refused', async () => {
+  refused(await cutOff(entry()[0].hooks[0].command), /had not all arrived after 5 seconds/, 'cut off');
 });
 
 test('a starved guard whose wait is over before its first read still reads the call that is there', () => {
@@ -204,10 +207,10 @@ test('a starved guard whose wait is over before its first read still reads the c
   assert.match(sh({}, bash('rm $X'), env).stdout, /"permissionDecision":"deny"/);
 });
 
+// findIndex is what the check looks for sh -c with
+const CRASH = "Array.prototype.findIndex = () => { throw new Error('a crash from the test'); };";
 test('a crash inside the check is refused, saying what it was', () => {
-  // findIndex is what the check looks for sh -c with
-  const env = preload('crash', "Array.prototype.findIndex = () => { throw new Error('a crash from the test'); };");
-  refused(sh({}, bash('sh -c ls'), env), /it crashed \(a crash from the test\)/, 'crash');
+  refused(sh({}, bash('sh -c ls'), preload('crash', CRASH)), /it crashed \(a crash from the test\)/, 'crash');
 });
 
 test('a guard that cannot start is refused: a script that does not parse, none, no node', () => {
@@ -225,8 +228,25 @@ test('a script that ends well without checking is refused: empty, cut short, a s
   }
 });
 
-test('a session started by an older kit runs this script with no sign asked for: a checked command is still exit 0', () => {
-  assert.equal(hook(bash('ls')), null);
+// the hook of a session an older kit started: no sign, no shell to turn another exit into 2, no onFailure. Any
+// exit but the script's own 2 lets the call go on there
+const OLDER = `node '${KIT}' bash-ok`;
+const older = (input, env = {}) => spawnSync('/bin/sh', ['-c', OLDER], { cwd, input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8', env: { ...process.env, ...env } });
+test('a session started by an older kit: a checked command is still exit 0, one that could not be checked is exit 2', async () => {
+  const ok = older(bash('ls'));
+  assert.deepEqual([ok.status, ok.stdout, ok.stderr], [0, '', '']);
+  const deny = older(bash('rm -rf $X'));
+  assert.equal(deny.status, 0, 'the deny is read at exit 0');
+  assert.match(deny.stdout, /"permissionDecision":"deny"/);
+  for (const [what, r, why] of [
+    ['not JSON', older('not json'), /it was given is not JSON/],
+    ['no command', older({ tool_name: 'Bash', tool_input: {} }), /has no command/],
+    ['cut off', await cutOff(OLDER), /had not all arrived after 5 seconds/],
+    ['a crash', older(bash('sh -c ls'), preload('crash-older', CRASH)), /it crashed \(a crash from the test\)/],
+  ]) {
+    assert.equal(r.status, 2, `${what}: blocked (exit ${r.status}, ${r.stderr})`);
+    assert.match(r.stderr, why, `${what}: says what failed`);
+  }
 });
 
 test('the way out: the command the refusal prints puts the last working script back, and the next command goes through', () => {
