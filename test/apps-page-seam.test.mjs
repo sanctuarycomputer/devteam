@@ -376,3 +376,10 @@ tabCase('over a p head, the entry is replaced and keeps its p, last', async () =
   assert.deepEqual(more, []);
   assert.equal(t.dataState.HERE, t.history.state);
 });
+tabCase("over a p head on another page, the p is put back on the new page's head", async () => {
+  // the page's head carries p, so only a choice for another page, whose state starts empty, can lose it
+  const t = await tabGo('#board?goal=g-1&p=act%2Fa-1', { page: '#board?goal=g-1', depth: 1 });
+  const [first] = t.go('loop', 'lt', 'act', 'observe');
+  assert.deepEqual([first[0], first[2]], ['replace', '#loop?lt=act&p=act%2Fa-1']);
+  assert.equal(first[1].page, '#loop?lt=act', "the stamp's page has no p");
+});
