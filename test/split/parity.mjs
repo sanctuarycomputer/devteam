@@ -91,7 +91,17 @@ export function parseTap(text) {
     if (/^ok(, FLAKY \(first run .*\))?(, near timeout)?$/.test(result)) continue;
     if (!tests.some((t) => t.file === f && t.status === 'fail')) tests.push({ file: f, name: null, status: 'fail', why: result });
   }
-  return { files: [...files].sort(), tests };
+  // timed_out: the files whose last run ran out of time. The tests it didn't reach are missing from
+  // tests, so nothing can be said of them
+  const timed_out = [...rows].filter(([, result]) => /^(?:.*, and on its retry )?timed out(?:, near timeout)?$/.test(result)).map(([f]) => f).sort();
+  // crashed: the files whose last run a signal ended, or that failed beyond their tests. Node then adds a
+  // failing entry named after the file, and may drop the tests that did run; a file with no failing test has
+  // the nameless one above. Where a test failed and nothing else did, every test ran: that isn't a crash
+  const crashed = [...rows].filter(([f, result]) => {
+    const how = /^(?:.*, and on its retry )?failed \((.*)\)(?:, near timeout)?$/.exec(result)?.[1];
+    return how !== undefined && (!/^exit \d+$/.test(how) || tests.some((t) => t.file === f && t.status === 'fail' && (t.name === null || t.name === f)));
+  }).map(([f]) => f).sort();
+  return { files: [...files].sort(), tests, timed_out, crashed };
 }
 
 // ---- the comparison: failing tests ----
@@ -127,9 +137,10 @@ export function mainlineOf(git, sha, ref) {
 }
 export function history(git, mainline) {
   const shallow = (git(['rev-parse', '--is-shallow-repository']) ?? '').trim() === 'true';
-  const merges = new Map();
+  const merges = new Map(), place = new Map(); // place: 0 is main's latest commit
   for (const l of (git(['log', '--first-parent', '--format=%H%x09%s', mainline]) ?? '').split('\n')) {
     const [h, s] = l.split('\t');
+    place.set(h, place.size);
     const m = MERGE.exec(s ?? '');
     if (m) merges.set(m[1], [...(merges.get(m[1]) ?? []), h]);
   }
@@ -138,7 +149,16 @@ export function history(git, mainline) {
     if (!diffs.has(ticket)) diffs.set(ticket, (merges.get(ticket) ?? []).flatMap((h) => (git(['diff', '--name-only', `${h}^1`, h]) ?? '').split('\n').filter(Boolean)));
     return diffs.get(ticket);
   };
-  return { shallow, merged: (ticket) => merges.has(ticket), diffOf };
+  const mergedAfter = (ticket, commit) => (merges.get(ticket) ?? []).some((h) => place.get(h) < place.get(commit));
+  // the { page, ticket } pairs in the carry-over entries the commit's own change added, read as it added them
+  // (test/split/ledger/carry-over/README.md). One without a full ticket id says nothing
+  const carriedOver = (commit) => (git(['diff', '--name-only', '-M', '--diff-filter=A', '-z', `${commit}^1`, commit, '--', 'test/split/ledger/carry-over']) ?? '').split('\0')
+    .filter((f) => /^test\/split\/ledger\/carry-over\/[^/]+\.json$/.test(f)).flatMap((f) => {
+      let named = [];
+      try { named = Object.entries(JSON.parse(git(['show', `${commit}:${f}`])).pages); } catch {}
+      return named.filter(([, ticket]) => typeof ticket === 'string' && /^[a-z][a-z0-9]*-\d+(-[a-z0-9]+)+$/.test(ticket)).map(([page, ticket]) => ({ page, ticket }));
+    });
+  return { shallow, merged: (ticket) => merges.has(ticket), mergedAfter, diffOf, carriedOver };
 }
 
 // a diff touches test <file> (a path under test/) when it changes it, or the overlay path that makes it
@@ -191,7 +211,17 @@ export function pageCommits({ git, mainline, read, hist }) {
     const pages = (git(['diff', '--name-only', `${c}^1`, c, '--', ...OLD_PAGES]) ?? '').split('\n').filter(Boolean);
     const rel = `test/split/ledger/pages/${c}.json`;
     const { none, bad, entry } = read(rel);
-    if (none) { out.unacknowledged.push({ commit: c, pages }); continue; }
+    if (none) {
+      // the page ledger has no entry: what the commit's own carry-over entries say. A ticket merged before the
+      // change, or with it, can't have ported it
+      const named = hist.carriedOver(c).filter((n) => pages.includes(n.page));
+      const left = pages.filter((p) => !named.some((n) => n.page === p));
+      const open = named.filter((n) => !hist.mergedAfter(n.ticket, c));
+      if (left.length || !named.length) out.unacknowledged.push({ commit: c, pages: left });
+      if (open.length) out.unported.push({ commit: c, open });
+      else if (named.length && !left.length) out.ported.push(c);
+      continue;
+    }
     const why = bad ?? (!entry || entry.commit !== c || !entry.pages || typeof entry.pages !== 'object' ? `wants { "commit": "${c}", "pages": { … } }` : pages.filter((p) => typeof entry.pages[p] !== 'string').map((p) => `names no ticket for ${p}`).join('; '));
     if (why) { out.bad.push({ commit: c, pages, why: `bad entry ${rel}: ${why}` }); out.unacknowledged.push({ commit: c, pages }); continue; }
     const open = pages.filter((p) => !hist.merged(entry.pages[p])).map((p) => ({ page: p, ticket: entry.pages[p] }));
@@ -509,7 +539,7 @@ export function runPart({ root, part, files, tmp, concurrency }) {
 }
 
 export function isClean(r) {
-  return !!r.split.ok && !!r.verify?.clean && r.stale.length === 0 && r.missing_parts.length === 0 && r.failing.length === 0
+  return !!r.split.ok && !!r.verify?.clean && r.stale.length === 0 && r.missing_parts.length === 0 && r.failing.length === 0 && (r.not_compared ?? []).length === 0
     && r.differing.every((d) => d.accepted) && r.unported_vm.length === 0 && !!r.startup?.ok
     && (r.apps === 'no apps yet' || r.apps.every((a) => a.ok))
     && !r.page_commits.why && r.page_commits.unacknowledged.length === 0 && r.page_commits.unported.length === 0;
@@ -524,6 +554,8 @@ export function summary(r) {
   L.push(`- Verify: ${!r.split.ok ? `tree not built: ${r.split.error}` : r.verify.clean ? 'clean' : `${r.verify.problems.length} problems`}`);
   L.push(`- Stale items: ${r.stale.length}`);
   L.push(`- Failing tests: ${r.failing.length}${r.missing_parts.length ? ` (missing parts: ${r.missing_parts.join(', ')})` : ''}`);
+  const late = r.not_compared ?? [];
+  L.push(`- Not compared (ran out of time or crashed): ${late.length}`);
   L.push(`- Differing tests not accepted: ${r.differing.filter((d) => !d.accepted).length} of ${r.differing.length}`);
   L.push(`- Unported node:vm tests: ${r.unported_vm.length}`);
   const s = r.startup;
@@ -536,6 +568,8 @@ export function summary(r) {
   sec('Verify problems', r.verify?.problems ?? [], (p) => `- ${p}`);
   sec('Stale items', r.stale, (x) => `- ${typeof x === 'string' ? x : JSON.stringify(x)}`);
   sec('Failing tests', r.failing, (f) => `- \`${f.file}\`${f.name === null ? '' : `: ${f.name}`} (${f.why})`);
+  const where = (s) => (s === 'source' ? 'at the source' : 'in the tree');
+  sec('Not compared', late, (x) => `- \`${x.file}\` (${[['ran out of time', x.sides.filter((s) => !x.crashed?.includes(s))], ['crashed', x.crashed ?? []]].filter(([, on]) => on.length).map(([what, on]) => `${what} ${on.map(where).join(' and ')}`).join(', ')})`);
   sec('Differing tests not accepted', r.differing.filter((d) => !d.accepted), (d) => `- \`${d.file}\` (${d.change}): ${d.why}`);
   sec('Unported node:vm tests', r.unported_vm, (f) => `- \`${f}\``);
   if (r.apps !== 'no apps yet') sec('Apps not built', r.apps.filter((a) => !a.ok), (a) => `- ${a.app}: ${a.why.split('\n')[0]}`);
@@ -637,13 +671,13 @@ export async function report({ sha, repo, work, mainRef = 'origin/main' }) {
   if (b.sha !== sha) throw new Refusal(`the work folder is for ${b.sha}, not ${sha}`);
   const source = path.join(work, 'source'), tree = path.join(work, 'tree');
   const want = b.files ? [FILES_PART] : PARTS;
-  const all = { source: { files: [], tests: [] }, tree: { files: [], tests: [] } };
+  const all = { source: { files: [], tests: [], timed_out: [], crashed: [] }, tree: { files: [], tests: [], timed_out: [], crashed: [] } };
   const missing = [];
   for (const p of want) {
     const f = path.join(work, 'parts', `${p.key}.json`);
     if (!fs.existsSync(f)) { missing.push(p.part); continue; }
     const j = readJson(f);
-    for (const side of ['source', 'tree']) { all[side].files.push(...j[side].files); all[side].tests.push(...j[side].tests); }
+    for (const side of ['source', 'tree']) { all[side].files.push(...j[side].files); all[side].tests.push(...j[side].tests); all[side].timed_out.push(...(j[side].timed_out ?? [])); all[side].crashed.push(...(j[side].crashed ?? [])); }
   }
   const git = gitOf(repo);
   const mainline = mainlineOf(git, sha, mainRef);
@@ -652,13 +686,19 @@ export async function report({ sha, repo, work, mainRef = 'origin/main' }) {
   const r = { parity: 1, sha, at: new Date().toISOString(), split: b.split, verify: b.verify ?? null, stale: b.split.stale, missing_parts: missing };
   r.main = mainline;
   r.failing = b.split.ok ? compare(all.source, all.tree, { partial: missing.length > 0 }) : [];
+  const cut = { source: [...all.source.timed_out, ...all.source.crashed], tree: [...all.tree.timed_out, ...all.tree.crashed] };
+  r.not_compared = [...new Set([...cut.source, ...cut.tree])].sort().map((file) => {
+    const on = (lists) => ['source', 'tree'].filter((s) => lists[s].includes(file));
+    const crashed = on({ source: all.source.crashed, tree: all.tree.crashed });
+    return { file, sides: on(cut), ...(crashed.length ? { crashed } : {}) };
+  });
   r.differing = b.split.ok ? differing({ source, tree, checks: await findingChecks(source) }).map((d) => ({ file: d.file, change: d.change, ...judgeTest({ file: d.file, treeText: d.treeText, sourceText: d.sourceText, read, hist }) })) : [];
   r.unported_vm = b.split.ok ? unportedVm({ source, tree }) : [];
   r.startup = b.startup ?? null;
   r.apps = b.apps ?? 'no apps yet';
   r.pages = b.pages ?? 'no apps yet';
   r.page_commits = pageCommits({ git, mainline, read, hist });
-  r.counts = { stale: r.stale.length, failing: r.failing.length, differing_not_accepted: r.differing.filter((d) => !d.accepted).length, unported_vm: r.unported_vm.length, unacknowledged_page_commits: r.page_commits.unacknowledged.length };
+  r.counts = { stale: r.stale.length, failing: r.failing.length, not_compared: r.not_compared.length, differing_not_accepted: r.differing.filter((d) => !d.accepted).length, unported_vm: r.unported_vm.length, unacknowledged_page_commits: r.page_commits.unacknowledged.length, unported_page_commits: r.page_commits.unported.length };
   r.clean = isClean(r);
   writeJson(path.join(work, 'parity.json'), r);
   fs.writeFileSync(path.join(work, 'parity.md'), summary(r));

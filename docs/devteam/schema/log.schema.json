@@ -1355,7 +1355,7 @@
             "properties": {
               "rule": { "description": "<sensor>/<rule>: the sensor and the watch rule (or fingerprint) that fired.", "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$" },
               "state": { "description": "open (the first line), update (still firing), close (recovered, or ended for reason).", "enum": ["open", "update", "close"] },
-              "count": { "description": "Firings counted so far, 1 on the open line.", "type": "integer", "minimum": 1 },
+              "count": { "description": "UTC days fired so far, 1 on the open line.", "type": "integer", "minimum": 1 },
               "opened_at": { "description": "When the episode opened (ISO, UTC).", "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$" },
               "reason": { "description": "Why an episode closed without recovering, in a few words (rule removed, no data).", "type": "string", "minLength": 1, "maxLength": 200 }
             },
