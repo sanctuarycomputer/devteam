@@ -182,14 +182,14 @@ test('remembered filters and the Threads panel fill in only what a head leaves u
     await p.click('.side nav.nav a[href="#board"]');
     await soon(`${SHOWN} === 'board' && ${goalOn('board')}`, 'Board with the remembered goal');
   });
-  await t.test('an in-page link to #loop?lt=orient restores the panel', async () => {
+  await t.test('an in-page link to #loop/orient restores the panel', async () => {
     await load('#goals', { before });
     await soon(THREADS_OPEN, 'the panel restored on Goals');
     await p.ev("document.getElementById('th-close').click()");
     await soon(`!${THREADS_OPEN}`, 'the panel closed');
     await p.ev("localStorage.setItem('devteam.threads.open', JSON.stringify({ th: 'open' }))");
-    await linkOn(p, 'goals', '#loop?lt=orient');
-    await soon(`${SHOWN} === 'loop' && ${THREADS_OPEN} && ${at('#loop?lt=orient&th=open')}`, 'the panel on the Loop');
+    await linkOn(p, 'goals', '#loop/orient');
+    await soon(`${SHOWN} === 'loop' && ${THREADS_OPEN} && ${at('#loop/orient?th=open')}`, 'the panel on the Loop');
   });
   await t.test('a cold peek link, canonical or old, shows no remembered goal and Threads closed', async () => {
     for (const h of [`#board?p=${enc(`ticket/${T}`)}`, `#ticket/${T}`]) {
@@ -343,9 +343,9 @@ test('history: a peek in a peek, Back, and a permalink to another page', { skip:
     const n = await p.ev('history.length');
     // as the Goals tab bar calls it (the bar sits under the peek's scrim)
     await p.ev("pageTabGo('goals', 'gt', 'met', 'active')");
-    assert.equal(await p.ev(`${at(`#goals?gt=met&${gp}`)} && history.length === ${n} && history.state.page === '#goals?gt=met' && ${PEEK('goal')}`), true, 'p kept, no entry');
+    assert.equal(await p.ev(`${at(`#goals/met?${gp}`)} && history.length === ${n} && history.state.page === '#goals/met' && ${PEEK('goal')}`), true, 'p kept, no entry');
     await closePeek(p);
-    await soon(`${at('#goals?gt=met')} && ${NO_PEEK} && ${SHOWN} === 'goals'`, 'closed onto Goals on its new tab');
+    await soon(`${at('#goals/met')} && ${NO_PEEK} && ${SHOWN} === 'goals'`, 'closed onto Goals on its new tab');
   });
 });
 

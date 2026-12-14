@@ -361,7 +361,7 @@ test('goals: tabs, two across, cards and Upkeep', { ...CHROME, timeout: 300000 }
 
   // Met: the hash, the cards, through polls; Back; a reload keeps Let go
   await p.click('#goals .tabbar [data-tab="met"]');
-  await soon(`location.hash === '#goals?gt=met' && document.querySelector('#goals .tabbar [aria-selected="true"]')?.dataset.tab === 'met'`, 'Met selected, in the hash');
+  await soon(`location.hash === '#goals/met' && document.querySelector('#goals .tabbar [aria-selected="true"]')?.dataset.tab === 'met'`, 'Met selected, in the hash');
   await soon(`!!${card('g4')}`, 'the met goal\'s card');
   assert.equal(await p.ev(`document.querySelectorAll('#goals .card.goal').length`), 1, 'only the met goal');
   assert.match(await p.ev(`${card('g4')}.textContent`), /Met/);
@@ -386,16 +386,16 @@ test('goals: tabs, two across, cards and Upkeep', { ...CHROME, timeout: 300000 }
   await p.ev(`location.hash = '#goals?gt=letgo'; void 0`);
   await soon(`!!${card('g5')}`, 'the let-go goal\'s card');
   await reload();
-  assert.equal(await p.ev('location.hash'), '#goals?gt=letgo');
+  assert.equal(await p.ev('location.hash'), '#goals/letgo');
   await soon(`document.querySelector('#goals .tabbar [aria-selected="true"]')?.dataset.tab === 'letgo' && !!${card('g5')}`, 'a reload keeps Let go');
   assert.match(await p.ev(`${card('g5')}.textContent`), /Let go/);
   assert.equal(await p.ev(`${card('g5')}.querySelector('.card-head .grow').textContent.trim()`), await p.ev(`(() => { const g = DATA.ooda.goals.find((x) => x.id === ${JSON.stringify(ids.g5)}); return 'let go ' + when([...g.updates].reverse().find((u) => u.status === 'abandoned').at); })()`));
   assert.match(await p.ev(`${card('g5')}.textContent`), /processor’s page covers it|processor's page covers it/);
-  // done-when 3 as written: a reload at #goals?gt=met shows Met
+  // done-when 3: an @10 link to Met, rewritten in place, and a reload there show Met
   await p.ev(`location.hash = '#goals?gt=met'; void 0`);
   await soon(`!!${card('g4')}`, 'the met goal\'s card again');
   await reload();
-  assert.equal(await p.ev('location.hash'), '#goals?gt=met');
+  assert.equal(await p.ev('location.hash'), '#goals/met');
   await soon(`document.querySelector('#goals .tabbar [aria-selected="true"]')?.dataset.tab === 'met' && !!${card('g4')} && !${card('g1')}`, 'a reload keeps Met');
 });
 
