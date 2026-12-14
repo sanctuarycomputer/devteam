@@ -38,6 +38,7 @@ test('an answer given another way is asked once more: their pick as the recommen
       const id = door({ goal: G, ...q }, ago -= 5, a);
       const r = plan(T, id);
       refused(r, /not its recommendation .* nor a choice it marked "approves"/, why);
+      assert.match(r.err, rec ? /if their pick declines this, it stands: / : /if their words are a no, it stands: /, `${why}: a no stands`);
       assert.doesNotMatch(r.err, /Go ahead as you said/, `${why}: no words put in the owner's mouth`);
       const mine = `Built their way ${ago}`;
       const { printed, argv, v } = paste(r, why, { rec: rec ? undefined : mine, question });
@@ -73,7 +74,7 @@ test('an answer given another way is asked once more: their pick as the recommen
       'Something tells me that upgrading ActiveAdmin will break a lot of things... are you sure this is safe to do?', "The way it works today is intentional, we create a new admin user if we don't recognize them (right?) and yes the client is internal, why are you asking", 'We should just use Paperclip for versions. Tell me if those are necessary. I don\'t understand.']) {
       const q = door({ goal: G, question: `Door ${ago} about ${said.split(' ').slice(-3).join(' ')}: does it ship?`, choices: YN }, ago -= 5, { answer: said });
       const r = plan(T, q);
-      refused(r, /they asked you something: answer them in the thread/, said);
+      refused(r, /they asked you something: answer them in the thread of \S+ first; if you have answered them, ask with --new-because/, said);
       assert.equal(pasteable(r), null, `${said}: no ask to paste`);
     }
     // a plain no stands

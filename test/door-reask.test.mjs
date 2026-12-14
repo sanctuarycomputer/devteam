@@ -177,6 +177,7 @@ test('ask refuses nearly the same door, stops neutrally on a named one, lists th
     door({ goal: G2, question: 'May refunds under fifty go out without you?', context: `You said so (${other}).` }, -4, 'Yes');
     const both = ask(['--ticket', T3], 'May this ticket run at night?', '--context', `See ${other} and ${Q2}.`);
     refused(both, NEUTRAL(Q2), 'F5: the one named');
+    assert.match(both.err, new RegExp(`This also names ${other}: .* "Only small ones, under fifty", answered another way`), 'the answer given another way is said beside it');
     assert.equal(pointsAt(both), Q2, `F5: the one named\n${both.err}`);
     // F5: nor an answer older than the named door's own
     const older = door({ goal: G2, question: 'Are the paper copies of receipts shredded after a year?' }, 38, 'Yes');
@@ -184,6 +185,13 @@ test('ask refuses nearly the same door, stops neutrally on a named one, lists th
     const shred = ask(['--ticket', T3], 'Does this ticket book the shredding van?', '--context', `See ${sib}.`, '--dry-run');
     assert.equal(shred.status, 0, `F5: an answer older than the named one stops nothing\n${shred.err}`);
     assert.doesNotMatch(shred.err, new RegExp(`If that covers this, cite it: .*${older}`));
+
+    // a door answered another way, asked again and still open: stopped, with --follows as the way on; a long answer is marked cut
+    const lone = door({ goal: G2, question: 'Is the archive moved to cold storage by itself?' }, 36, { answer: 'Only in May, after the books are closed. '.repeat(9).trim(), choice: null });
+    const anew = door({ goal: G2, question: 'Is the archive moved to cold storage by itself each May?' }, 35);
+    const label = [['--ticket', T3], 'Does this ticket print the box labels?', '--context', `See ${lone}.`];
+    refused(ask(...label), new RegExp(`The owner is being asked ${anew}: .*wait for their answer\\. This also names ${lone}: ".*" ".*"… \\(cut; questions --id ${lone}\\), answered another way\\. If this is a different decision, ask it with --follows ${lone}`), 'its re-ask is open');
+    ok(ask(...label, '--follows', lone), 'its re-ask is open: --follows');
 
     // asked again and answered No: the older Yes is never named; what the owner said since is
     const named = (...more) => ask(['--ticket', T3], 'Can this ticket remove that column?', '--context', `See ${Q2}.`, ...more);
@@ -205,14 +213,24 @@ test('ask refuses nearly the same door, stops neutrally on a named one, lists th
     const T4 = ticket('lead-460-enquiry', 'lead', ["OD1 (design §7): each lead's full answers are sent to the other system, kept with no scheduled deletion"]);
     const od1 = door({ goal: G3, question: "Send each lead's full answers to the other system, where every message is kept with no scheduled deletion?", choices: [{ label: 'Yes' }, { label: 'No' }] }, 30, 'Yes');
     const od2 = door({ goal: G3, question: 'Is the old intake sheet frozen on move day?' }, 29, 'No');
-    const listed = new RegExp(`already said yes to this one-way door of the same work; cite one if it covers this \\(act --class approve-plan --refs ${T4} .*\\):\\n  - ${od1}: `);
+    // the owner agreed with a recommendation not to: an answer, never a yes to list
+    const kept = door({ goal: G3, question: 'Delete the old lead exports?', recommendation: 'No, keep them' }, 28, 'No, keep them');
+    const keep = ask(['--ticket', T4], 'Does this ticket empty the export folder?', '--context', `See ${kept}.`);
+    refused(keep, new RegExp(`The owner answered ${kept}: "Delete the old lead exports\\?" "No, keep them"\\. If that covers this`), 'the stop quotes the no');
+    const listed = new RegExp(`the owner answered these one-way doors of the same work; read each answer, and cite one only if it allows this plan \\(act --class approve-plan --refs ${T4} .*\\):\\n  - ${od1}: `);
     const bare = plan(T4);
     refused(bare, /lists one-way doors; /, 'W2: the bare refusal');
     assert.match(bare.err, listed, 'W2: the goal\'s Yes is listed');
     const fresh = ask(['--ticket', T4], 'May this ticket post the brief and its links as the visitor sends it?');
     ok(fresh, 'W2: ask is only warned');
     assert.match(fresh.err, listed, 'W2: with the same list');
-    assert.doesNotMatch(`${bare.err}${fresh.err}`, new RegExp(od2), 'W2: never one answered No');
+    assert.doesNotMatch(`${bare.err}${fresh.err}`, new RegExp(`${od2}|${kept}|said yes`), 'W2: never one answered No, nor one that agreed not to');
+    // a door asked with no recommendation, which approve-plan takes: read it, then cite it
+    const open = door({ goal: G3, question: 'Where do the lead files live after the move?', recommendation: undefined }, 27, { answer: 'In the shared drive', choice: null });
+    const moved = ask(['--goal', G3], 'Where do the lead files live after the big move?');
+    refused(moved, /it was asked with no recommendation: read the answer, and cite it only if it allows this plan/, 'no recommendation');
+    bind(T4, { goal: open });
+    ok(plan(T4, open), 'no recommendation: approve-plan takes it');
     bind(T4, { goal: od1 });
     ok(plan(T4, od1), 'W2: and it is accepted');
   } finally { F.done(); }
