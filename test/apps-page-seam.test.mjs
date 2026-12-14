@@ -62,7 +62,7 @@ const ODD = [[], [null], [7], ['x', 'y'], [{}, null, {}]];
 const each = (name, want) => () => { for (const a of ODD) assert.deepEqual(parts[name](...a), want, `${name}(${JSON.stringify(a).slice(1, -1)})`); };
 const UNFILLED_GIVES = {
   sjCard() {
-    parts.wireSubjectCard({ esc, tlink: (id) => `[t ${id}]`, data: () => DATA });
+    parts.wireSubjectCard?.({ esc, tlink: (id) => `[t ${id}]`, data: () => DATA });
     each('sjCard', '')();
     const line = (ref) => parts.sjCard({ kind: 'item', ref }, null, { cls: 'qv-subject', step: 'Next best step 1 of 2' });
     assert.equal(line('goal:g-1'), '<div class="meta qv-subject"><a class="linkish" href="#goal/g-1">Goal &lt;one&gt;</a></div>');
@@ -80,7 +80,7 @@ const UNFILLED_GIVES = {
   qCountPaint: each('qCountPaint', undefined),
   qApart() {
     const two = [{ label: 'A' }, { label: 'B' }];
-    parts.wireQuestionDetail({ choicesOf: (q) => q.list ?? [] });
+    parts.wireQuestionDetail?.({ choicesOf: (q) => q.list ?? [] });
     each('qApart', false)();
     assert.equal(parts.qApart({ kind: 'owner-decision', list: two }), true, 'a card with choices');
     assert.equal(parts.qApart({ kind: 'owner-decision', list: two, secrets: [] }), true, 'and no secrets');
@@ -107,9 +107,10 @@ const UNFILLED_GIVES = {
 };
 
 // how many parameters a function declares: fn.length stops at the first default, which a port may add. Its source
-// with comments and strings blanked; a bare arrow takes one; else the commas at the top of its first list.
+// with comments and strings blanked, in one pass so neither hides the other; a bare arrow takes one; else the commas
+// at the top of its first list, a trailing one not counted.
 function params(fn) {
-  const src = fn.toString().replace(/\/\*[^]*?\*\/|\/\/[^\n]*/g, ' ').replace(/'[^'\n]*'|"[^"\n]*"|`[^`]*`/g, "''");
+  const src = fn.toString().replace(/\/\*[^]*?\*\/|\/\/[^\n]*|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`/g, (m) => (m[0] === '/' ? ' ' : "''")).replace(/,\s*\)/, ')');
   if (/^(async\s+)?[\w$]+\s*=>/.test(src)) return 1;
   let depth = 0, n = 0, any = false;
   for (const c of src.slice(src.indexOf('('))) {
@@ -146,6 +147,7 @@ for (const [f, [ticket, stubs]] of Object.entries(STUBS)) {
 test('stubs: one that draws something while still listed as unfilled fails', () => {
   const other = { pageClock: { RENDER_MARK: null, READ_OK: false, SERVER_SKEW: 0 }, presence: { you: () => ({ id: 'p-1' }), live: () => true }, presenceFaces: { face: () => 'x' }, loopBar: () => {} };
   for (const n of unfilled) {
+    if (!UNFILLED_GIVES[n]) continue; // its file's own test says it is not a stub
     const was = parts[n];
     parts[n] = other[n] ?? (() => 'x');
     try { assert.throws(() => UNFILLED_GIVES[n](), assert.AssertionError, n); } finally { parts[n] = was; }
@@ -166,6 +168,10 @@ test('stubs: a name no longer exported, or with other parameters, fails', () => 
     y) { return x + y; }, 2);
   signature('a', () => '', 0);
   signature('a', (x = `a,(${1}`, y) => x + y, 2);
+  signature('a', (x = 'http://x', y = 'it\'s, (') => x + y, 2);
+  signature('a', async q => q, 1); // eslint-disable-line arrow-parens
+  signature('a', q => Math.max(q, 1), 1); // eslint-disable-line arrow-parens
+  signature('a', function g(a, b,) { return a + b; }, 2); // eslint-disable-line comma-dangle
 });
 
 // ---- same markup ----
@@ -195,7 +201,8 @@ async function wordsApi() {
     artViewer: fake('art'), pvViewer: fake('pv'), qvAskWords: () => 'Ask about this', thAgo: () => '3 h',
     ...Object.fromEntries(['sjCard', 'qHasSubject', 'plannerAsked', 'plannerOfQ', 'talkPlanner', 'copyLinkButton', 'permalinkPrefixes', 'permalinkHead'].map((n) => [n, parts[n]])),
   });
-  parts.wireSubjectCard({ esc, tlink: W.tlink, data: () => DATA });
+  // a stub's own wiring may go with its port: the port's wiring is its own
+  parts.wireSubjectCard?.({ esc, tlink: W.tlink, data: () => DATA });
   // a time reads in the machine's own zone and locale
   const still = (html) => html.replaceAll(esc(W.when(AT)), 'WHEN').replaceAll(W.when(AT), 'WHEN');
   return { W, still };
@@ -271,7 +278,7 @@ const CASES = {
   'answered card, in a peek': [['copyLinkButton', 'permalinkPrefixes'], async () => { const { W, still } = await wordsApi(); return still(W.answeredCard(ANSWERED, { inPeek: true })); }],
   'a menu': [['copyLinkButton'], async () => { const { W } = await wordsApi(); return W.menuOf('q-1', [['Asked', 'today']], 'question/q-1'); }],
   "the hub's card, with counts": [['countsOf', 'presence', 'presenceFaces'], () => hubCard({ x: { root: '/a', name: 'A & B', kit: '1.2.3', inbox: 2, threads: { ready: 1 }, pulse: PULSE, present: [{ id: 'p-1', name: 'P', level: 'full' }] } })],
-  "the hub's card, without counts": [['countsOf', 'presence', 'presenceFaces'], () => hubCard({ x: { root: '/b', name: 'B', kit: '1.2.3', pulse: { working: 0 } } })],
+  "the hub's card, without counts": [['presence', 'presenceFaces'], () => hubCard({ x: { root: '/b', name: 'B', kit: '1.2.3', pulse: { working: 0 } } })],
   'the Orient count': [['loopBar'], () => orient([1, 2, 3])],
 };
 
