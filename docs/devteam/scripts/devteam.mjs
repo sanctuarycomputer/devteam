@@ -9369,7 +9369,9 @@ function latestPerTrack(records, stage) {
 // A finding's id: a short capital prefix and a number (F1, R2, CR3, S1b): reviewers prefix by kind.
 // Or a plain number (1, 2), which is an id only in a findings table (parseReview, recordGaps).
 const FINDING_ID = /^(?:[A-Z]{1,4}\d+(?:-\d+)?[a-z]?|\d+)$/;
-const blocking = (sev) => /^(critical|important)$/i.test(sev);
+// A severity that blocks (quality.md §3); "blocking" is Important (m-20261214-110954421-supervisor).
+// Markup (*, _, backticks) is no part of the word.
+const blocking = (sev) => /^(critical|important|blocking)$/i.test(String(sev ?? '').replace(/[*_`]/g, '').trim());
 const disposed = (d) => /^(fixed|wrong|wont-fix\b|won't-fix\b)/i.test(d ?? '');
 // What the kit can't read in a review record, each naming its line, row and word ([] when it reads
 // it all): a finding it can't read might be a Critical, so check-ticket refuses a final with any.
@@ -9967,6 +9969,9 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
   const latest = latestPerTrack(reviews, 'final');
   if (!latest.length) fails.push('no final review record (reviews/final-<n>.md)');
   for (const r of latest) {
+    // a final the kit can't read is refused whatever it says: what it can't read might be a Critical
+    const gaps = r.gaps;
+    if (gaps.length) { fails.push(`${r.file} can't be read: ${gaps.slice(0, 3).join('; ')}${gaps.length > 3 ? `; and ${gaps.length - 3} more` : ''}; a new final pass in its track, written so the kit reads it, takes its place`); continue; }
     if (r.verdict === 'CHANGES') fails.push(`${r.file}: the latest final review in its track says CHANGES`);
     else if (r.verdict !== 'APPROVE') fails.push(`${r.file}: no verdict line (Verdict: APPROVE|CHANGES <sha>)`);
     else if (!codeHolds(r.sha)) fails.push(`${r.file}: its verdict is at ${(r.sha ?? '').slice(0, 12)}, which does not hold at ${sha?.slice(0, 12)}: a verdict holds at its own commit, or at a later head whose only changes are newly added review records`);
