@@ -32,6 +32,9 @@ const inOrder = (doc) => {
   return out;
 };
 const clone = (x) => JSON.parse(JSON.stringify(x));
+// A page's file without its <template>s: a template's content is not part of the page (§11), so its pairs
+// don't count there (canvas-export-components.test.mjs holds the templates).
+const withoutTemplates = (html) => html.replace(/ *<template data-component="[^"]*">\n[\s\S]*?<\/template>\n/g, '');
 
 // Every start tag of a page's file, from `<main` on, as { tag, attrs: Map }: the files hold no comment,
 // script or raw text there, and every attribute value is double-quoted.
@@ -68,8 +71,13 @@ test('canvas export web: every element has data-node and a class, and no style a
     const r = exported(doc);
     let n = 0;
     for (const f of r.files.slice(0, -1)) {
-      const tags = tagsOf(f.text);
-      const body = f.text.slice(f.text.indexOf('<main'));
+      // a template's tags too hold no style, handler or script
+      for (const { tag, attrs } of tagsOf(f.text)) {
+        assert.ok(!['script', 'style', 'link', 'iframe'].includes(tag) && ![...attrs.keys()].some((a) => a === 'style' || a.startsWith('on')), `${name} ${f.name}: nothing run or styled inline, templates included`);
+      }
+      const text = withoutTemplates(f.text);
+      const tags = tagsOf(text);
+      const body = text.slice(text.indexOf('<main'));
       assert.equal(body.split('<').length - 1, tags.length + [...body.matchAll(/<\/[a-z]+>/g)].length, `${name} ${f.name}: every < is a tag the scanner read`);
       const pairs = new Set();
       for (const { tag, attrs } of tags) {
@@ -78,7 +86,7 @@ test('canvas export web: every element has data-node and a class, and no style a
         if (tag === 'main') continue;
         if (tag === 'path') { assert.ok(!attrs.has('data-node') && !attrs.has('class'), `${name}: a path carries no pair`); continue; }
         assert.ok(attrs.has('data-node'), `${name} ${f.name}: <${tag}> has data-node`);
-        assert.match(attrs.get('class') ?? '', /^[a-z][a-z0-9-]*$/, `${name} ${f.name}: <${tag} data-node=${attrs.get('data-node')}> has a class`);
+        assert.match(attrs.get('class') ?? '', /^[a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*$/, `${name} ${f.name}: <${tag} data-node=${attrs.get('data-node')}> has a class`);
         const pair = `${attrs.get('data-in') ?? ''} ${attrs.get('data-node')}`;
         assert.ok(!pairs.has(pair), `${name} ${f.name}: the pair ${pair} once`);
         pairs.add(pair);
@@ -222,7 +230,8 @@ test('canvas export web: past EXPORT_MAX_CHARS later instances are cut and liste
   const cutIds = [...html.matchAll(/data-node="(i[0-9]+)" data-cut="true"/g)].map((m) => m[1]);
   assert.ok(cutIds.length > 10 && cutIds.length < 100, `some instances cut (${cutIds.length})`);
   assert.deepEqual(cutIds, ids.slice(ids.length - cutIds.length), 'the later ones, every one after the first cut');
-  assert.deepEqual(r.report.cut, cutIds.map((id) => ({ id, page: 'p' })));
+  // then the component's template, which the cap stops too (ruling m-20261214-072813709)
+  assert.deepEqual(r.report.cut, [...cutIds.map((id) => ({ id, page: 'p' })), { id: 'comp', page: 'p' }]);
   const total = r.files.reduce((s, f) => s + f.text.length, 0);
   const firstCut = html.indexOf(`data-node="${cutIds[0]}"`);
   assert.ok(html.slice(0, firstCut).length + (total - html.length) < canvas.EXPORT_MAX_CHARS + 50000, 'the cut starts once the cap is reached');
@@ -285,7 +294,7 @@ test('canvas export web: past the cap a nested instance is cut too, each (id, pa
   }
   assert.ok(found, `the cap lands inside K's copy for one n near ${n0}`);
   assert.ok(!found.html.includes('data-node="k" data-cut'), 'K itself was written out');
-  assert.match(found.html, /<div class="j" data-node="j" data-cut="true"><\/div>/, "J cut again in D's own tree");
+  assert.match(found.html, /<div class="j small" data-node="j" data-cut="true"><\/div>/, "J cut again in D's own tree");
   assert.deepEqual(found.r.report.cut.filter((c) => c.id === 'j'), [{ id: 'j', page: 'p' }], 'J listed once');
   const cutIds = found.r.report.cut.map((c) => c.id);
   assert.equal(new Set(cutIds).size, cutIds.length, 'every (id, page) once');
@@ -303,7 +312,8 @@ test('canvas export web: an instance\'s rules count as inside it, never toward t
     for (let i = 0; i < 300; i++) { nodes[`i${i}`] = { type: 'instance', parent: 'row', name: `I${i}`, component: 'c', overrides: { 'c-r': { fill: '#222222', radius: 3, opacity: 0.5 } } }; nodes.row.children.push(`i${i}`); }
     const kids = ['row'];
     for (let i = 0; i < texts; i++) { nodes[`t${i}`] = { type: 'text', parent: 'p', text: '<'.repeat(10000) }; kids.push(`t${i}`); }
-    if (extra) { nodes.tx = { type: 'text', parent: 'p', text: '<'.repeat(extra) }; kids.push('tx'); }
+    // the extra text in pieces of at most 10000 (a text's limit)
+    for (let k = 0, left = extra; left > 0; k++, left -= 10000) { nodes[`tx${k}`] = { type: 'text', parent: 'p', text: '<'.repeat(Math.min(10000, left)) }; kids.push(`tx${k}`); }
     kids.push('c');
     return { canvas: 1, rev: 0, tokens: {}, pages: [{ id: 'p', name: 'P', children: kids }], nodes };
   };
@@ -316,7 +326,7 @@ test('canvas export web: an instance\'s rules count as inside it, never toward t
   assert.equal(r.ok, true, JSON.stringify(r.errors));
   const outside = outsideOf(r);
   assert.ok(outside <= canvas.EXPORT_MAX_CHARS && outside + rules > canvas.EXPORT_MAX_CHARS, `outside ${outside}, rules ${rules}: only the rules take it past the cap`);
-  assert.deepEqual(r.report.cut, [], 'no instance cut: they come before the texts');
+  assert.deepEqual(r.report.cut.filter(({ id }) => docOf(0, 0).nodes[id]?.type === 'instance'), [], 'no instance cut: they come before the texts');
 });
 
 // A component C (a hidden text, a none frame holding a rect), a component D holding instance J of C, and
@@ -340,7 +350,7 @@ test('canvas export web: a nested instance is known by its outer and inner ids, 
   assert.deepEqual(canvas.validate(doc, { images: null }), []);
   const r = exported(doc);
   const html = fileOf(r, 'p.html');
-  const pairs = tagsOf(html).filter((t) => t.attrs.has('data-node')).map((t) => `${t.attrs.get('data-in') ?? ''} ${t.attrs.get('data-node')}`);
+  const pairs = tagsOf(withoutTemplates(html)).filter((t) => t.attrs.has('data-node')).map((t) => `${t.attrs.get('data-in') ?? ''} ${t.attrs.get('data-node')}`);
   assert.equal(new Set(pairs).size, pairs.length, 'no pair twice');
   // the outermost first, joined by /
   for (const p of [' k', 'k j', 'k/j c-t', 'k/j c-f', 'k/j c-q', ' d', ' j', 'j c-t', 'j c-q']) assert.ok(pairs.includes(p), `the pair ${p}: ${pairs}`);
@@ -348,7 +358,7 @@ test('canvas export web: a nested instance is known by its outer and inner ids, 
   const rules = rulesOf(fileOf(r, 'canvas.css'));
   // K's rule for J (where J sits, its opacity), J's for C's layers: the text shown again (display back to
   // block) in J's colour, the rect placed by the row now (its absolute placing set back)
-  assert.equal(rules.get('.outer .inner'), 'opacity:0.5;display:flex;flex-direction:column;gap:0px;padding:0px 0px 0px 0px;align-items:flex-start;justify-content:flex-start');
+  assert.equal(rules.get('.outer .inner'), 'opacity:0.5');
   assert.equal(rules.get('.inner .text'), 'white-space:pre-wrap;font-family:sans-serif;font-size:16px;font-weight:400;line-height:1.4;color:#222222;text-align:left;display:block');
   assert.equal(rules.get('.text'), 'display:none;white-space:pre-wrap;font-family:sans-serif;font-size:16px;font-weight:400;line-height:1.4;color:#000000;text-align:left');
   assert.equal(rules.get('.inner .q'), 'width:10px;height:10px;background-color:#111111;position:revert;left:revert;top:revert');

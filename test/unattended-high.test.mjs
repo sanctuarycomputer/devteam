@@ -1,6 +1,7 @@
 // Unattended high findings: a high finding open (not acked) for over two ticks is named on the hub's
 // Overview (hello's pulse, in the finding's plain words) and in box-status's attention lines (kind and
-// subject), so one a supervisor reads past is seen by the owner and the operator; an ack takes it off
+// subject), so one a supervisor reads past is seen by the owner and the operator; a stuck move's
+// move-stalled only by the operator (the owner reads stuck work on the dashboard); an ack takes it off
 // at once, and the finding going away takes it off. And a ticket held with its reason recorded, once
 // stalled, is a medium finding, not a high one, while its --until date is ahead (with no date, or
 // past it, high).
@@ -59,7 +60,7 @@ test('unattendedHigh: a high finding is unattended after two ticks open; medium 
   assert.deepEqual(plain(run([], t0 + 41 * 60000, { record: false })), []);
   assert.equal(files.get('/run/cache/high-seen.json'), kept, 'a windowed run forgets no first sighting');
   assert.equal(JSON.parse(files.get('/run/cache/unattended.json')).at, new Date(t0 + 40 * 60000).toISOString(), 'nor rewrites the unattended list');
-  assert.match(SRC, /\n  m\.unattended = unattendedHigh\(m\.findings, now, \{ record: !since \}\);/, 'collectMetrics keeps a record only for a run with no window');
+  assert.match(SRC, /\n  m\.unattended = unattendedHigh\(m\.findings, now, \{ record: !since, moves \}\);/, 'collectMetrics keeps a record only for a run with no window');
   // the operator's reads count the same way and write nothing
   files.clear();
   ctx.process.env.DEVTEAM_ROLE = 'operator';
@@ -115,6 +116,17 @@ test('next moves: a held ticket\'s move carries its wait (causes, until); a copy
   assert.equal(c.via, 'ticket:t-1');
 });
 
+test("the owner's line leaves out what belongs to a stuck move: no notice that the supervisor left stuck work alone", () => {
+  const line = load('unattendedLine', { Date, Math });
+  const since = new Date(Date.now() - 3 * 3600000).toISOString();
+  const stuck = { kind: 'stale-worker', subject: 't-1', detail: 'Checkout page: its worker is silent', since, stuck: true };
+  const other = { kind: 'gate-red', subject: 'unit', detail: 'The unit gate is red', since };
+  assert.equal(line([stuck]), null);
+  assert.equal(line([stuck, { ...stuck, kind: 'move-stalled', subject: 'ticket:t-1 build:' }]), null);
+  assert.equal(line([stuck, other]), "A warning the supervisor hasn't acted on or set aside, for 3 h: The unit gate is red");
+  assert.equal(line([other]), line([stuck, other]));
+});
+
 test('box-status: an unattended high finding is an attention line, by kind and subject, five at most', () => {
   const lines = load('unattendedStatusLines');
   const u = (i) => ({ kind: 'move-stalled', subject: `ticket:t-${i} build:`, detail: 'T: Building', since: '2026-11-28T00:00:00.000Z' });
@@ -151,11 +163,17 @@ test('end to end: a high finding left past two ticks reaches hello (what box-sta
   assert.ok(m.unattended.some((x) => x.kind === 'move-stalled' && x.subject === f.subject), 'past two ticks: unattended');
   const h = hello();
   assert.ok(h.unattended.some((x) => x.subject === f.subject), 'hello carries it');
-  // the line names the oldest in its detail (the fixture has other high findings: the template strategy)
-  const oldest = [...h.unattended].sort((a, b) => Date.parse(a.since) - Date.parse(b.since))[0];
+  // the owner's line names the oldest in its detail, of the findings that don't belong to a stuck move
+  // (the fixture has other high findings: the template strategy); the stalled worker is
+  // never on it
+  assert.equal(h.unattended.find((x) => x.subject === f.subject).stuck, true, 'marked as a stuck move\'s');
+  const told = h.unattended.filter((x) => !x.stuck);
+  assert.ok(told.length, 'other unattended findings');
+  const oldest = [...told].sort((a, b) => Date.parse(a.since) - Date.parse(b.since))[0];
   const said = (x) => x.pulse.attention.find((l) => /the supervisor hasn't acted on or set aside/.test(l));
-  assert.match(said(h) ?? '', new RegExp(`^${h.unattended.length === 1 ? 'A warning' : `${h.unattended.length} warnings`} the supervisor hasn't acted on or set aside, (the oldest )?for \\d+ min: `), `the pulse says it (${JSON.stringify(h.pulse.attention)})`);
+  assert.match(said(h) ?? '', new RegExp(`^${told.length === 1 ? 'A warning' : `${told.length} warnings`} the supervisor hasn't acted on or set aside, (the oldest )?for \\d+ min: `), `the pulse says it (${JSON.stringify(h.pulse.attention)})`);
   assert.ok(said(h).endsWith(oldest.detail), 'in the oldest one\'s plain words');
+  assert.ok(!said(h).includes(f.detail), 'not the stalled move');
   assert.doesNotMatch(said(h), new RegExp(`${oldest.kind}|move-stalled`), 'no finding kind on the owner\'s line');
   ok(old, ['ack', 'move-stalled', f.subject, '--reason', 'a long build, looked at', '--next', 'see the build through', '--by', new Date(Date.now() + 864e5).toISOString()], SUP);
   // no metrics run in between: the ack itself takes it off hello, so off the hub and box-status

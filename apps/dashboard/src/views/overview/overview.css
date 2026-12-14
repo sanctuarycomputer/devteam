@@ -10,6 +10,10 @@
   #overview .rowline .r { margin-left: auto; flex: none; color: var(--fg-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
   #overview .rows > .rowline { padding: 2px 6px; border-radius: 6px; }
   #overview a.rowline { color: inherit; text-decoration: none; }
+  /* Stuck work: each row's words wrap, so what it waits on is read whole at any width */
+  #overview .stuck-rows > .rowline { align-items: flex-start; }
+  #overview .stuck-rows > .rowline .dot { margin-top: 6px; }
+  #overview .stuck-rows > .rowline .t { white-space: normal; overflow-wrap: anywhere; }
   #overview a.rowline:hover { background: var(--hover); }
   #overview a.rowline:focus-visible, #overview a.ov-goal:focus-visible { outline: 2px solid var(--blue-fg); outline-offset: 1px; }
   #overview .stats { row-gap: 14px; }
