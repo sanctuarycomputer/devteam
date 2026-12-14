@@ -31,7 +31,7 @@ if (Number(process.versions.node.split('.')[0]) < 18) {
   process.exit(1);
 }
 
-/* bash-ok start */
+ /* bash-ok start */
 // bash-ok: a Claude Code PreToolUse hook on Bash in every Claude Code session the kit starts
 // (claudePolicy, supervisorPolicy). An inline rm or rmdir whose path is built from a variable, a
 // glob, a brace or $(…) is refused, with worker.md's "Scripts go in files" as the reason, before
@@ -218,7 +218,7 @@ if (process.argv[2] === 'bash-ok') {
   if (hit) process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `devteam: refused before it could stop on a permission prompt nobody answers: \`${hit.slice(0, 160)}\` removes a path built from a variable, glob or $(…). ${WHY}` } })}\n`);
   process.exit(0);
 }
-/* bash-ok end */
+ /* bash-ok end */
 
 // A worktree's branch carries the kit as it was when the branch forked, but every session writes the
 // one live log and answers to the rules on main, so in a project the main checkout's copy runs: a
