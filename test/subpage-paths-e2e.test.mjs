@@ -47,7 +47,7 @@ async function records() {
 }
 
 // each page's section, its tabs' pane, and what each subpage alone draws there: an expression over pane (the pane)
-// and vis (whether an element is seen: rendered, with a box, not hidden or transparent, nor any box around it)
+// and vis (whether an element can be seen, as SHOWN reads it)
 const goalShown = (title) => `[...pane.querySelectorAll('.goal h4')].some((h) => vis(h) && h.textContent.includes(${J(title)}))`;
 const PAGES = {
   progress: { pane: 'pg-pane', dflt: 'overview', own: { overview: "vis(pane.querySelector('#burnup'))", changelog: `vis(pane.querySelector('#cl-feed > li[data-key="t:${MERGED}"]'))` } },
@@ -60,7 +60,10 @@ const SUBS = [['progress', 'changelog'], ['goals', 'met'], ['goals', 'letgo'], [
 // whose own content the pane shows>
 const SHOWN = `(() => {
   const PANES = ${J(PAGES)};
-  const vis = (e) => !!e && e.getClientRects().length > 0 && e.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+  // seen: rendered, its box wider and taller than nothing, and neither it nor a box around it hidden or transparent.
+  // Out of reach: a box moved off the screen, clipped away (clip-path) or covered by another; a hit test would catch
+  // those, and would flake on the panels and peeks that slide over the page
+  const vis = (e) => { const r = e?.getBoundingClientRect(); return !!r && r.width > 0 && r.height > 0 && e.checkVisibility({ visibilityProperty: true, opacityProperty: true }); };
   const secs = [...document.querySelectorAll('main section[data-page]')].filter(vis);
   if (secs.length !== 1) return secs.length + ' pages shown';
   const page = secs[0].dataset.page, P = PANES[page];
