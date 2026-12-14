@@ -905,6 +905,7 @@ test("L9f: the machine operator's DEVTEAM_KIT names main's launcher for an insta
   // an install reached through a link (an image's /opt/devteam to its node_modules): known by where it really is
   const pkg = path.join(tmp, inst('1.0.0'), '..', '..', '..', '..');
   fs.mkdirSync(path.join(pkg, SCRIPTS), { recursive: true });
+  if (!fs.existsSync(path.join(pkg, SCRIPTS, 'cli.mjs'))) fs.writeFileSync(path.join(pkg, SCRIPTS, 'cli.mjs'), '');
   const link = path.join(tmp, 'kitlink');
   fs.rmSync(link, { force: true });
   fs.symlinkSync(pkg, link);
