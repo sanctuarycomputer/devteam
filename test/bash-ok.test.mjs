@@ -142,9 +142,9 @@ const bash = (command) => ({ tool_name: 'Bash', tool_input: { command } });
 // refused unchecked: exit 2, which blocks the call on every Claude Code, with what failed and what to do
 const NEXT = new RegExp(['devteam: the Bash guard failed, so this command was not run\\. Run it again once\\. If it fails again, stop using Bash and end the turn with this message\\.',
   '.* docs/devteam/scripts/devteam\\.mjs in the main checkout is broken, or older than this guard,',
-  '.* Rolled back on purpose: restart the sessions\\. Not on its main branch: switch back to it\\. A merge in progress: git merge --abort\\.',
-  ' git status shows that file changed: git checkout HEAD -- docs/devteam/scripts/devteam\\.mjs\\.',
-  ' None of these: paste the last line of this message \\(not the copy of it above\\), .*shallow clone, git fetch --unshallow first\\):',
+  '.* Rolled back on purpose: restart the sessions\\. A merge in progress: git merge --abort\\.',
+  ' git status shows that file changed: git checkout HEAD -- docs/devteam/scripts/devteam\\.mjs\\. Not on its main branch: switch back to it\\.',
+  ' None of these: paste the last line of this message \\(not the copy of it above\\), .*shallow clone, git fetch --unshallow first\\)\\. If that version fails too, "When the Bash guard fails" in docs/devteam/process/supervisor\\.md goes further back:',
   '\\ncd .* && git restore --source=.* -- docs/devteam/scripts/devteam\\.mjs$'].join(''), 'm');
 const refused = (r, why, what) => {
   assert.equal(r.status, 2, `${what}: blocked (exit ${r.status}, ${r.stdout}${r.stderr})`);
@@ -325,13 +325,15 @@ test('supervisor.md gives the command the refusal prints, for a timed-out refusa
 });
 
 test("supervisor.md's last step, once a fix is on main: it lands the fix, and a pull that fails never brings the broken script back", () => {
-  const land = ruleSays(/`([^`]*git pull)`/);
+  const land = ruleSays(/`(git fetch && git checkout [^`]*)`/);
   const cases = {
     'a clean pull': () => {},
+    'a clean pull, rebasing by default': ({ git }) => git('config', 'pull.rebase', 'true'),
+    'a clean pull, never fast-forwarding by default': ({ git }) => git('config', 'merge.ff', 'false'),
     'the remote out of reach': ({ git }) => git('remote', 'set-url', 'origin', path.join(cwd, 'no-such-remote.git')),
     'a local change to a file the pull changes': ({ root }) => fs.writeFileSync(path.join(root, 'shared'), 'mine'),
     'an untracked file in the way': ({ root }) => fs.writeFileSync(path.join(root, 'new'), 'mine'),
-    'a local commit': ({ root, git }) => { fs.writeFileSync(path.join(root, 'local'), 'x'); git('add', 'local'); git('commit', '-qm', 'local'); git('config', 'pull.ff', 'only'); },
+    'a local commit': ({ root, git }) => { fs.writeFileSync(path.join(root, 'local'), 'x'); git('add', 'local'); git('commit', '-qm', 'local'); },
   };
   for (const [what, upset] of Object.entries(cases)) {
     const M = brokenMain(`land ${what}`);
@@ -347,8 +349,12 @@ test("supervisor.md's last step, once a fix is on main: it lands the fix, and a 
     upset(M);
     const ran = spawnSync('/bin/sh', ['-c', land], { cwd: M.root, encoding: 'utf8' });
     assert.equal(M.hook().status, 0, `${what}: the guard still works after it (${ran.stderr})`);
-    if (what !== 'a clean pull') { assert.notEqual(ran.status, 0, `${what}: says it failed`); continue; }
-    assert.equal(ran.status, 0, ran.stderr);
+    if (what === 'a local commit') {
+      assert.notEqual(ran.status, 0, `${what}: says it failed`);
+      M.git('config', 'user.name', 't'); M.git('config', 'user.email', 't@t'); // the rule's command names nobody
+      const merged = spawnSync('/bin/sh', ['-c', ruleSays(/local commit[^`]*`([^`]*)`/)], { cwd: M.root, encoding: 'utf8', env: { ...process.env, GIT_EDITOR: 'true' } });
+      assert.deepEqual([merged.status, M.hook().status], [0, 0], merged.stderr);
+    } else if (!what.startsWith('a clean pull')) { assert.notEqual(ran.status, 0, `${what}: says it failed`); continue; } else assert.equal(ran.status, 0, `${what}: ${ran.stderr}`);
     assert.match(fs.readFileSync(path.join(M.root, FILE), 'utf8'), /fixed/);
     assert.equal(M.git('status', '--porcelain'), '', 'nothing left over');
   }
@@ -366,6 +372,7 @@ test("a merge stopped on a conflict in the script: refused, and the abort the re
   assert.equal(spawnSync('/bin/sh', ['-c', abort], { cwd: M.root }).status, 0, abort);
   assert.equal(M.hook().status, 0, 'the next command goes through');
   assert.equal(M.git('status', '--porcelain'), '');
+  assert.notEqual(spawnSync('git', ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: M.root }).status, 0, 'no merge left open for the next commit to record with our side alone');
 });
 
 test("the node that runs the kit checks, whatever the session's folder pins; the PATH's where that one is gone", () => {
