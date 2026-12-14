@@ -1564,6 +1564,10 @@ try {
   #overview .rowline .r { margin-left: auto; flex: none; color: var(--fg-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
   #overview .rows > .rowline { padding: 2px 6px; border-radius: 6px; }
   #overview a.rowline { color: inherit; text-decoration: none; }
+  /* Stuck work: each row's words wrap, so what it waits on is read whole at any width */
+  #overview .stuck-rows > .rowline { align-items: flex-start; }
+  #overview .stuck-rows > .rowline .dot { margin-top: 6px; }
+  #overview .stuck-rows > .rowline .t { white-space: normal; overflow-wrap: anywhere; }
   /* Recent activity (kit-816): the words in a fixed column, a new row tinted for 2 s */
   #overview .rowline .what { flex: none; width: 156px; white-space: nowrap; color: var(--fg-2); }
   #overview .rowline.fresh { animation: ov-fresh 2s; }
@@ -13222,7 +13226,7 @@ function ovMosaic(activity) {
 }
 /* hello-pulse end */
 // Overview: the header (name, summary, status pill), then the ruled sections: Status, Numbers,
-// Autonomy, Goals, Needs you, Commit history. Each part is written only when it changed.
+// Autonomy, Goals, Stuck work (when there is some), Needs you, Commit history. Each part is written only when it changed.
 const OV_DRAWN = new WeakMap();
 const ovSet = (el, html) => { if (el && OV_DRAWN.get(el) !== html) { OV_DRAWN.set(el, html); el.innerHTML = html; } };
 const ovSec = (label, body) => `<section class="sec"><div class="lbl">${esc(label)}</div><div class="sec-b">${body}</div></section>`;
@@ -13287,13 +13291,18 @@ function renderOverview() {
     return `<a class="c6 ov-goal${blk ? ` blk-${blk}` : ''}" href="#goal/${esc(encodeURIComponent(g.id))}" data-goal="${esc(g.id)}"><span class="rowline"><span class="badge ${s.tone}" title="${esc(s.label)}">${esc(s.label)}</span><span class="t">${esc(g.title)}</span></span>${goalStepsOf(g, s, R)}</a>`;
   }).join('')}</div>` : '<p class="empty">None</p>';
 
+  // Stuck work (stuckWorkView): each move stuck past twice the stall hours, what it waits on, whose move it
+  // is and for how long; read-only, and only when there is some. The kit asks the owner nothing about it.
+  const stuckRows = (d.stuck_work || []).map((x) => ovRow('red', `${x.title}: ${x.words}${x.root ? `; ${x.root}` : ''}`, `${x.whose} move · ${x.waited}`));
+  const stuck = stuckRows.length ? `<div class="rows stuck-rows">${stuckRows.join('')}</div>` : '';
+
   // Needs you: the open questions in rank order; the one next names carries the chip; a row opens it in the Inbox
   const next = NEXT_ID();
   const needs = qs.length ? `<div class="rows">${qs.map((q) => `<a class="rowline" href="#q/${esc(encodeURIComponent(q.id))}"><span class="dot ${q.kind === 'one-way-door' ? 'red' : 'amber'}"></span>${q.id === next ? '<span class="chip-next">Next</span>' : ''}<span class="t">${esc(q.question)}</span><span class="r">${esc(q.kind ? KIND_WORDS[q.kind] || words(q.kind) : 'Question')}</span></a>`).join('')}</div>` : '<p class="empty">None</p>';
 
   // the focused Recent activity row, noted before a rewrite of the sections and given back after
   const focusEv = document.activeElement?.closest?.('#ov-recent [data-ev]')?.dataset.ev;
-  ovSet($('ov-secs'), ovSec('Status', status) + ovSec('Numbers', numbers) + ovSec('Autonomy', autonomy) + ovSec('Goals', goals) + ovSec('Needs you', needs) + ovSec('Recent activity', '<div id="ov-recent"></div>') + ovSec('Commit history', ovMosaic(HELLO?.pulse?.activity)));
+  ovSet($('ov-secs'), ovSec('Status', status) + ovSec('Numbers', numbers) + ovSec('Autonomy', autonomy) + ovSec('Goals', goals) + (stuck ? ovSec('Stuck work', stuck) : '') + ovSec('Needs you', needs) + ovSec('Recent activity', '<div id="ov-recent"></div>') + ovSec('Commit history', ovMosaic(HELLO?.pulse?.activity)));
   drawRecent(focusEv);
 }
 /* recent-activity start */
