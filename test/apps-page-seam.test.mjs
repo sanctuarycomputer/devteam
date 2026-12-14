@@ -519,3 +519,30 @@ hubCase("boot starts it once, after the router's hashchange listener", () => {
   assert.equal(body.split('hubRouteStart(').length, 2, 'once');
   assert.match(body.slice(start), /^hubRouteStart\(window, \{ viewer: !!viewer\(\) \}\)/);
 });
+
+// ---- #1275: the review's head and its Close from the start, while /api/review loads ----
+async function openReviewHead(raw) {
+  const m = await import(`${pathToFileURL(path.join(ROOT, `${DASH}lib/review-page.ts`)).href}?${Math.random()}`);
+  const els = Object.fromEntries(['scrim', 'rv-head', 'rv-frame-wrap', 'rv-panel', 'drawer', 'review-view'].map((id) => [id, { id, hidden: true, innerHTML: '' }]));
+  const cls = { add() {}, remove() {} }, fetched = [], was = { document: globalThis.document, fetch: globalThis.fetch };
+  globalThis.document = { querySelector: (s) => (s === 'main' ? { classList: cls } : null), body: { classList: cls, style: {} } };
+  globalThis.fetch = (u) => { fetched.push(String(u)); return new Promise(() => {}); };
+  try {
+    m.wireReview({ $: (id) => els[id], esc, reviewState: { RV: null }, peeksState: {}, viewerState: {}, peekHide() {} });
+    let threw = null;
+    m.openReview(raw).catch((e) => { threw = e; });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(threw, null, 'openReview throws nothing');
+    assert.equal(fetched.length, 1, 'its fetch is made, and waits');
+    return { head: els['rv-head'].innerHTML, RV_CLOSE: m.RV_CLOSE };
+  } finally {
+    for (const [k, v] of Object.entries(was)) { if (v === undefined) delete globalThis[k]; else globalThis[k] = v; }
+  }
+}
+for (const [raw, title] of [['review/q-1', 'q-1'], ['review-preview?path=docs%2Fx.md&data=docs%2Fx.data.json', 'docs/x.md']]) {
+  test(`openReview's Close while it loads: ${raw.split('?')[0]}`, async () => {
+    const { head, RV_CLOSE } = await openReviewHead(raw);
+    assert.match(RV_CLOSE, /data-rv-close/);
+    assert.equal(head, `<div class="rv-top"><h4>${title}</h4>${RV_CLOSE}</div><p class="loading">Loading the review…</p>`);
+  });
+}
