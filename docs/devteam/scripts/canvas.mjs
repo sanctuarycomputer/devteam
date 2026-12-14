@@ -2432,3 +2432,22 @@ export function exportWeb(doc) {
   files.push({ name: 'canvas.css', text: `${root}${RESET}${baseRules.join('')}${variantRules.rules.join('')}${instRules.join('')}` });
   return { ok: true, files, report: { loose: looseNodes(doc), cut, images } };
 }
+
+// The tokens export (§11 The tokens export): `tokens.json`, the document's tokens as stored (DTCG
+// 2025.10), and `tokens.css`, the `:root` block canvas.css opens with. The report is the web export's,
+// as every export's is; of a canvas too large for a web export, which writes nothing to cut or refer to,
+// its loose nodes alone. Or `{ ok: false, errors }`, validate's list. EXPORT_MAX_CHARS needs no check
+// here: LIMITS keeps any valid document's two files well under it.
+export function exportTokens(doc) {
+  const errors = validate(doc, { images: null });
+  if (errors.length) return { ok: false, errors };
+  const web = exportWeb(doc);
+  return {
+    ok: true,
+    files: [
+      { name: 'tokens.json', text: `${JSON.stringify(doc.tokens, null, 2)}\n` },
+      { name: 'tokens.css', text: `${tokenVars(doc)}\n` },
+    ],
+    report: web.ok ? web.report : { loose: looseNodes(doc), cut: [], images: [] },
+  };
+}
