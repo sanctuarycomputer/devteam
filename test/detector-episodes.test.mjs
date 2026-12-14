@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { kit, fleetFixture, json, testDir } from './lib/kit.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor', DEVTEAM_TEST: '1' };
@@ -146,7 +147,7 @@ test('D1 a firing rule opens one metric-anomaly episode, a second firing that da
 test('D2 an episode closes once clear for clear_hours and 2 evaluations, flapping stays one, a fourth open in a day is never written', () => {
   const F = fleetFixture('detector-close');
   try {
-    const s = detectorFixture(F, { shop: { revenue: false, watch: { 'no-orders': STALE, flap: HIGH, cap: { ...HIGH, metric: 'cap', clear_hours: 0 } } }, third: { revenue: false, watch: { hot: { ...HIGH, clear_hours: 0 } } } });
+    const s = detectorFixture(F, { shop: { revenue: false, watch: { 'no-orders': STALE, flap: HIGH, cap: { ...HIGH, metric: 'cap', clear_hours: 0 } } }, third: { revenue: false, watch: { hot: { ...HIGH, clear_hours: 0 } } }, hour: { revenue: false, watch: { hot: HIGH } }, zero: { revenue: false, watch: { hot: { ...HIGH, clear_hours: 0 } } } });
     const t0 = midnight(3) + 10 * H;
     quietOrders(s, 'shop', t0);
     s.poll('shop', t0, { orders: 0, queue: 5, cap: 5 });
@@ -179,12 +180,19 @@ test('D2 an episode closes once clear for clear_hours and 2 evaluations, flappin
     const cap = s.lines('shop', 'cap').map((o) => o.episode.state);
     assert.equal(cap.filter((x) => x === 'open').length, 3, `D2h: a fourth firing in one UTC day opens no fourth episode: ${JSON.stringify(cap)}`);
     assert.equal(cap.at(-1), 'open', 'D2i: the third episode stays open for the day, through clear polls too');
+    // a firing starts both over: the hour of clear_hours, and the count of clear evaluations
+    for (const [h, v] of [[0, 20], [0.5, 5], [2.5, 20], [3, 5], [19 / 6, 5]]) s.poll('hour', t0 + h * H, { queue: v });
+    assert.deepEqual(s.states('hour', 'hot'), ['open'], 'D2l: a clear poll before a firing counts nothing toward clear_hours');
+    [20, 5, 20, 5].forEach((v, k) => s.poll('zero', t0 + k * 60000, { queue: v }));
+    assert.deepEqual(s.states('zero', 'hot'), ['open'], 'D2m: nor toward the 2 clear evaluations');
     // a day's third episode, clear from that day on, closes once the day has ended
     [20, 5, 5, 20, 5, 5, 20, 5, 5].forEach((v, k) => s.poll('third', t0 + k * 60000, { queue: v }));
     const day = s.states('third', 'hot');
     s.poll('third', t0 + DAY, { queue: 5 });
     s.poll('third', t0 + DAY + H, { queue: 5 });
     assert.deepEqual([day, s.states('third', 'hot')], [['open', 'close', 'open', 'close', 'open'], ['open', 'close', 'open', 'close', 'open', 'close']], 'D2k: the third episode of a day closes on the next UTC day, once clear');
+    s.poll('third', t0 + DAY + 2 * H, { queue: 20 });
+    assert.equal(s.states('third', 'hot').at(-1), 'open', 'D2n: the 3 of the day before count nothing toward this day\'s');
     // its rule removed, which closes it, and put back the same day
     const others = { 'no-orders': STALE, flap: HIGH };
     s.settings({ shop: { revenue: false, watch: others } });
@@ -198,7 +206,7 @@ test('D2 an episode closes once clear for clear_hours and 2 evaluations, flappin
 test('D3 a lost state or a killed poll never opens an episode twice: the log is read before an open', () => {
   const F = fleetFixture('detector-restore');
   try {
-    const s = detectorFixture(F, { a: { revenue: false, watch: { hot: HIGH } }, b: { revenue: false, watch: { hot: HIGH } }, old: { revenue: false, watch: { hot: HIGH } }, calm: { revenue: false, watch: { hot: HIGH } }, gone: { revenue: false, watch: { hot: HIGH } }, away: { revenue: false, watch: { hot: HIGH } }, bare: { revenue: false, watch: { hot: HIGH } } });
+    const s = detectorFixture(F, { a: { revenue: false, watch: { hot: HIGH } }, b: { revenue: false, watch: { hot: HIGH } }, old: { revenue: false, watch: { hot: HIGH } }, calm: { revenue: false, watch: { hot: HIGH } }, gone: { revenue: false, watch: { hot: HIGH } }, away: { revenue: false, watch: { hot: HIGH } }, bare: { revenue: false, watch: { hot: HIGH } }, zero: { revenue: false, watch: { hot: { ...HIGH, clear_hours: 0 } } } });
     const t0 = midnight(3) + 10 * H;
     s.poll('a', t0, { queue: 20 });
     const [open] = s.lines('a', 'hot');
@@ -229,15 +237,20 @@ test('D3 a lost state or a killed poll never opens an episode twice: the log is 
     s.poll('a', t0 + 8 * H, { queue: 20 });
     assert.deepEqual(s.states('a', 'hot'), ['open', 'close', 'open', 'close', 'open'], 'D3f: killed after the close line, then firing: a new episode opens, and nothing follows the close');
     // the fleet away while the state's rule had begun to clear: it fired there since, so clearing starts over
-    s.poll('away', t0, { queue: 20 });
-    s.poll('away', t0 + H, { queue: 5 });
-    const clearing = fs.readFileSync(s.statePath('away'), 'utf8');
+    for (const n of ['away', 'zero']) { s.poll(n, t0, { queue: 20 }); s.poll(n, t0 + H, { queue: 5 }); }
+    const clearing = fs.readFileSync(s.statePath('away'), 'utf8'), clearing0 = fs.readFileSync(s.statePath('zero'), 'utf8');
     s.age(DAY);
     s.poll('away', t0 + DAY, { queue: 20 });
     assert.deepEqual(s.states('away', 'hot'), ['open', 'update'], 'D3: it fires again elsewhere');
     fs.writeFileSync(s.statePath('away'), clearing);
     s.poll('away', t0 + DAY + H, { queue: 5 });
     assert.deepEqual(s.states('away', 'hot'), ['open', 'update'], 'D3k: one clear poll after a firing the state missed does not close the episode');
+    s.poll('away', t0 + DAY + 1.2 * H, { queue: 5 });
+    assert.deepEqual(s.states('away', 'hot'), ['open', 'update'], 'D3o: nor a second within clear_hours: the clear time starts over');
+    s.poll('zero', t0 + DAY, { queue: 20 });
+    fs.writeFileSync(s.statePath('zero'), clearing0);
+    s.poll('zero', t0 + DAY + H, { queue: 5 });
+    assert.deepEqual(s.states('zero', 'hot'), ['open', 'update'], 'D3p: and so does the count of clear evaluations');
     // a quiet rule's state, then a poll killed after its open line; the rule clears, or leaves settings
     for (const n of ['calm', 'gone', 'bare']) {
       s.poll(n, t0, { queue: 5 });
@@ -314,6 +327,7 @@ test('D4 an episode whose rule left settings closes with "rule removed", one 7 d
     assert.deepEqual(hot.map((o) => [o.episode.state, o.episode.reason ?? null]), [['open', null], ['close', 'rule removed']], 'D4a: the removed rule\'s episode closes, reason "rule removed"');
     assert.equal(hot[1]?.valence, 1, 'D4a2: the close is valence 1');
     assert.equal(s.rule('shop', 'hot'), undefined, 'D4a3: status no longer lists the removed rule');
+    assert.equal(s.state('shop').watch.hot, undefined, 'D4i: nor does the state keep how it last stood');
     s.poll('shop', t0 + 7 * DAY, {});
     assert.deepEqual(s.lines('shop', 'no-orders').map((o) => o.episode.state), ['open'], 'D4b: 6 days without data: still open');
     s.poll('shop', t0 + 8 * DAY, {});
@@ -348,6 +362,10 @@ test('D4 an episode whose rule left settings closes with "rule removed", one 7 d
     fs.writeFileSync(s.statePath('away'), failing);
     s.poll('away', t0 + 8 * DAY + H, { queue: 20 }, { env: { DEVTEAM_TEST_WATCH_THROW: 'hot' } });
     assert.deepEqual(s.states('away', 'hot'), ['open', 'update'], 'D4g: one failing poll after a firing the state missed does not close the episode');
+    // two single failures 8 days apart, judged in between: not 7 days of them
+    s.settings({ brief: { revenue: false, watch: { hot: HIGH } } });
+    for (const [h, fails] of [[0, false], [1, true], [2, false], [8 * 24, true]]) s.poll('brief', t0 + h * H, { queue: 20 }, { env: fails ? { DEVTEAM_TEST_WATCH_THROW: 'hot' } : {} });
+    assert.deepEqual(s.states('brief', 'hot'), ['open'], 'D4h: a poll that judged the rule starts its 7 days over');
   } finally { F.done(); }
 });
 
@@ -395,7 +413,7 @@ test('D6 a severity-4 open alerts, a rule that throws writes one watch-error a d
     assert.deepEqual([st.base?.state, st.base?.history], ['waiting', { n: 1, m: 14 * 24, unit: 'h' }], 'D6h: a baseline waits too, 1 hour heard of its 14 days');
     assert.deepEqual(Object.keys(s.state('shop').metrics_seen ?? {}).sort(), ['calm', 'orders', 'queue'], 'D6f: state.json holds metrics_seen');
     assert.equal(s.state('shop').metrics_seen.queue, iso(t0 + H), 'D6g: each metric at its latest sample');
-    s.settings({ odd: { revenue: false, watch: { constructor: HIGH } }, ahead: { revenue: false, watch: { hot: HIGH } }, tail: { kind: 'stream', revenue: false, watch: { hot: HIGH } }, posed: { revenue: false, watch: { hot: HIGH, none: { ...HIGH, metric: 'nothing' } } } });
+    s.settings({ odd: { revenue: false, watch: { constructor: HIGH } }, ahead: { revenue: false, watch: { hot: HIGH } }, tail: { kind: 'stream', revenue: false, watch: { hot: HIGH } }, posed: { revenue: false, watch: { hot: HIGH, none: { ...HIGH, metric: 'nothing' } } }, shelf: { revenue: false, watch: { spent: { metric: 'spend', rule: 'budget', cap: 10 }, out: { metric: 'stock', rule: 'runway', rate_metric: 'sold', counting: 'delta', below_days: 14, window_days: 7 }, back: { ...STALE, metric: 'returns', window_days: 1 } } } });
     let said = null;
     try { s.poll('odd', t0, { queue: 20 }); } catch (e) { said = e.message; }
     assert.deepEqual([said, s.lines('odd', 'constructor').length], [null, 1], 'D6i: a rule named as something every object inherits opens like any other');
@@ -422,6 +440,13 @@ test('D6 a severity-4 open alerts, a rule that throws writes one watch-error a d
     s.poll('posed', t0 + H, { queue: 20 });
     assert.deepEqual(s.lines('posed', 'hot').filter((o) => o.detector === 'sensor').map((o) => o.episode.state), ['open'], 'D6n: a hand-written line is no episode: the rule opens its own');
     assert.deepEqual(s.rule('posed', 'none').history, { n: 0, m: 1, unit: 'samples' }, 'D6o: a rule with no look-back waits for its first sample');
+    // 100 in stock, 24 sold a day for four days
+    s.hourly('shelf', 'stock', t0 - 4 * DAY, t0, () => 100);
+    s.hourly('shelf', 'sold', t0 - 4 * DAY, t0, () => 1);
+    s.poll('shelf', t0, { spend: 20, stock: 100, sold: 1 });
+    assert.deepEqual(s.lines('shelf', 'spent').map((o) => [o.episode.state, o.severity]), [['open', 3]], 'D6p: a rule with no severity of its own takes its kind\'s: a budget 3');
+    assert.deepEqual(s.states('shelf', 'out'), ['open'], 'D6q: a runway is judged with its rate metric\'s samples too');
+    assert.deepEqual(s.rule('shelf', 'back').history, { n: 24, m: 24, unit: 'h' }, 'D6r: hours heard before the window a rule looks back over are not counted');
   } finally { F.done(); }
 });
 
@@ -429,7 +454,7 @@ test('D7 the rules past the 2 s budget wait, are judged first at the next poll, 
   const F = fleetFixture('detector-budget');
   try {
     const names = ['r1', 'r2', 'r3', 'r4'];
-    const s = detectorFixture(F, { shop: { revenue: false, watch: Object.fromEntries(names.map((n) => [n, { ...HIGH, metric: n }])) }, two: { revenue: false, watch: { r1: { ...HIGH, metric: 'r1' }, r2: { ...HIGH, metric: 'r2' } } } });
+    const s = detectorFixture(F, { shop: { revenue: false, watch: Object.fromEntries(names.map((n) => [n, { ...HIGH, metric: n }])) }, two: { revenue: false, watch: { r1: { ...HIGH, metric: 'r1' }, r2: { ...HIGH, metric: 'r2' } } }, timed: { revenue: false, watch: Object.fromEntries(names.map((n) => [n, { ...HIGH, metric: n }])) } });
     const t0 = midnight(3) + 10 * H;
     const opened = () => names.filter((n) => s.lines('shop', n).length > 0);
     const slow = { env: { DEVTEAM_TEST_WATCH_EVAL_MS: '800' } };
@@ -445,6 +470,18 @@ test('D7 the rules past the 2 s budget wait, are judged first at the next poll, 
     // both sensors in one process, one evaluation past the whole budget
     s.poll('two', t0 + 2 * H, { r1: 20, r2: 20 }, { args: [], env: { DEVTEAM_TEST_WATCH_EVAL_MS: '2500' } });
     assert.deepEqual([s.state('shop').watch_left_over.length, s.state('two').watch_left_over.length], [3, 1], 'D7f: each sensor of a poll judges at least one rule');
+    // no cost given: what the clock measures, here one that moves 800 ms on at every reading. A process of
+    // its own: the fixture's is already started, so it reads no NODE_OPTIONS
+    fs.writeFileSync(path.join(F.base, 'timed-mode'), names.map((name) => JSON.stringify({ kind: 'metric', name, value: 20, at: iso(t0) })).join('\n'));
+    const clock = "const now = performance.now.bind(performance); let ahead = 0; Object.defineProperty(performance, 'now', { configurable: true, value: () => now() + (ahead += 800) });";
+    const p = spawnSync(process.execPath, [path.join(F.old, 'docs/devteam/scripts/devteam.mjs'), 'sensor', 'poll', '--name', 'timed'], { cwd: F.old, env: { ...F.env({ ...SUP, DEVTEAM_TEST_WATCH_NOW: iso(t0) }), NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(clock)}` }, encoding: 'utf8' });
+    assert.equal(p.status, 0, `D7: the timed poll: ${p.stderr}`);
+    assert.equal(s.state('timed').watch_left_over.length, 1, 'D7h: the time an evaluation takes is what it costs');
+    // a rule left over, then gone from settings
+    assert.ok(s.state('shop').watch_left_over.includes('r4'), 'D7: r4 is left over');
+    s.settings({ shop: { revenue: false, watch: { r1: { ...HIGH, metric: 'r1' } } } });
+    s.poll('shop', t0 + 3 * H, { r1: 5 });
+    assert.deepEqual([s.state('shop').watch_left_over, s.rule('shop', 'r1').state], [[], 'clear'], 'D7i: a left over rule gone from settings stops no other');
   } finally { F.done(); }
 });
 
@@ -478,7 +515,7 @@ test('D9 a gate that refuses for a while loses no line: the update and the close
   const F = fleetFixture('detector-gate');
   try {
     const hot = { ...HIGH, severity: 4 };
-    const s = detectorFixture(F, { till: { watch: { hot } }, late: { watch: { hot } }, err: { watch: { hot } }, away: { watch: { hot } }, gone: { watch: { hot } }, oops: { watch: { hot } }, many: { watch: { hot: { ...hot, clear_hours: 0 } } } });
+    const s = detectorFixture(F, { till: { watch: { hot } }, late: { watch: { hot } }, err: { watch: { hot } }, away: { watch: { hot } }, gone: { watch: { hot } }, oops: { watch: { hot } }, many: { watch: { hot: { ...hot, clear_hours: 0 } } }, well: { watch: { hot } }, stuck: { watch: { hot } }, set: { watch: { hot } } });
     const gh = s.ghSays;
     const t0 = midnight(8) + 10 * H, d1 = t0 + DAY;
     s.poll('till', t0, { queue: 20 }, gh('PRIVATE'));
@@ -531,16 +568,42 @@ test('D9 a gate that refuses for a while loses no line: the update and the close
     fs.writeFileSync(s.statePath('away'), due);
     s.poll('away', e0 + DAY + H, { queue: 20 }, gh('PRIVATE'));
     assert.deepEqual(s.states('away', 'hot'), ['open', 'update'], 'D9j: a close held from before a firing the state missed is not written');
+    assert.equal(s.state('away').held.hot, undefined, 'D9q: nor kept as held');
     // the rule leaves settings while the gate refuses: written to the file, since settings() pushes
     s.poll('gone', e0, { queue: 20 }, gh('PRIVATE'));
-    const sf = path.join(F.old, 'docs/devteam/project/settings.md'), text = fs.readFileSync(sf, 'utf8');
-    const at = text.indexOf('"gone":'), was = `"watch":{"hot":${JSON.stringify(hot)}}`, i = text.indexOf(was, at);
-    assert.ok(at > 0 && i > at, 'D9: the gone sensor\'s rule is in the settings file');
-    fs.writeFileSync(sf, text.slice(0, i) + '"watch":{}' + text.slice(i + was.length));
+    const sf = path.join(F.old, 'docs/devteam/project/settings.md');
+    const unwatch = (name) => {
+      const text = fs.readFileSync(sf, 'utf8');
+      const at = text.indexOf(`"${name}":`), was = `"watch":{"hot":${JSON.stringify(hot)}}`, i = text.indexOf(was, at);
+      assert.ok(at > 0 && i > at, `D9: the ${name} sensor's rule is in the settings file`);
+      fs.writeFileSync(sf, text.slice(0, i) + '"watch":{}' + text.slice(i + was.length));
+    };
+    unwatch('gone');
     s.poll('gone', e0 + H, { queue: 20 }, gh(null));
     assert.deepEqual([s.states('gone', 'hot'), !!s.state('gone').episodes.hot?.closing], [['open'], true], 'D9k: a rule removed while the gate refuses: its close is held, not written');
+    assert.equal(s.state('gone').held.hot?.episode?.state, 'close', 'D9r: and the held line stays in the state');
     s.poll('gone', e0 + 3 * H, { queue: 20 }, gh('PRIVATE'));
     assert.deepEqual(s.lines('gone', 'hot').map((o) => o.episode.reason ?? o.episode.state), ['open', 'rule removed'], 'D9k: written once the gate allows it');
+    // clear again, its close refused; then the rule leaves settings, or fails for 7 days: the close still says clear
+    for (const n of ['well', 'stuck']) {
+      s.poll(n, t0, { queue: 20 }, gh('PRIVATE'));
+      s.poll(n, t0 + H, { queue: 5 }, gh('PRIVATE'));
+      s.poll(n, t0 + 2 * H, { queue: 5 }, gh(null));
+    }
+    unwatch('well');
+    s.poll('well', t0 + 4 * H, { queue: 5 }, gh('PRIVATE'));
+    const ends = (n) => s.lines(n, 'hot').map((o) => o.episode.reason ?? o.episode.state);
+    assert.deepEqual(ends('well'), ['open', 'close'], 'D9s: a recovery\'s held close is written as it was, its rule removed since');
+    for (const h of [4, 7 * 24 + 4]) s.poll('stuck', t0 + h * H, { queue: 5 }, { env: { ...gh(null).env, DEVTEAM_TEST_WATCH_THROW: 'hot' } });
+    s.poll('stuck', t0 + (7 * 24 + 6) * H, { queue: 5 }, gh('PRIVATE'));
+    assert.deepEqual(ends('stuck'), ['open', 'close'], 'D9t: and as it was when its rule failed for 7 days since');
+    // refused with the clock two days ahead, then the clock put right
+    s.poll('set', t0 + 2 * DAY, { queue: 20 }, gh(null));
+    const before = gh.asked();
+    s.poll('set', t0, { queue: 20 }, gh(null));
+    assert.equal(gh.asked(), before + 1, 'D9u: a refusal dated ahead of the clock does not keep the gate from being asked');
+    s.poll('set', t0 + 0.5 * H, { queue: 20 }, gh(null));
+    assert.equal(gh.asked(), before + 1, 'D9v: and the hour runs from that asking');
     // a revenue sensor's rule throws while the gate refuses
     const o0 = midnight(3) + 8 * H, refused = gh(null);
     s.poll('oops', o0, { queue: 5 }, { env: { ...refused.env, DEVTEAM_TEST_WATCH_THROW: 'hot' } });
