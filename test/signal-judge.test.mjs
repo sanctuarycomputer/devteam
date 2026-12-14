@@ -191,6 +191,8 @@ test('salience J3: act and ask naming a signal are refused past each limit, nami
   W.note('kit-101-x', 'rise', {}, NOW - 3 * HOUR);
   // newer than the act on kit-9, so the newest on either ref is this one
   W.act({ signals: ['rise'], refs: ['kit-8'] }, NOW - 90 * MIN);
+  // and one held on kit-10, newer than both
+  W.act({ signals: ['flat'], refs: ['kit-10'] }, NOW - 30 * MIN);
   W.ask('rise', {}, NOW - HOUR);
   // the owner's note at 0.53 and an act on it 2 hours back: the supervisor's own line would lift it 0.24
   W.note('owner', 'pump', {}, NOW - 3 * HOUR);
@@ -215,6 +217,7 @@ test('salience J3: act and ask naming a signal are refused past each limit, nami
     refused(W.run(act('design-detail', 'kit-9', '--signal', 'flat', '--signal', 'rise')), /react_hours: a-\S+ acted on "kit-9" 12\d minutes ago/, 'a risen key the first act never named');
     // nor does a newer act on a second ref, its key risen, hide the hold on the first
     refused(W.run(act('design-detail', 'kit-9,kit-8', '--signal', 'flat', '--signal', 'rise')), /react_hours: a-\S+ acted on "kit-9"/, 'a hold beside a second ref');
+    refused(W.run(act('design-detail', 'kit-8,kit-10', '--signal', 'flat', '--signal', 'rise')), /react_hours: a-\S+ acted on "kit-10"/, 'a newer hold beside an older ref');
     W.ok(act('design-detail', 'kit-7', '--signal', 'flat'));
     W.ok(act('design-detail', 'kit-8', '--signal', 'rise'));
   });

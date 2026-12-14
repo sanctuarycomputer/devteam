@@ -2221,6 +2221,7 @@ const CLASS_WORDS = Object.freeze({
   'signal-explain': 'Saying what a signal was',
   'gate-add': 'Adding a check',
   'signal-tuning': 'Tuning signal weights and production sensors',
+  'signal-judgment': 'Judging what a strong signal calls for',
   'one-way-door': "A change that can't be undone",
   'check-override': 'Overriding a failing check',
   'governance-edit': 'Changing the rules',
@@ -16633,6 +16634,9 @@ function askLine({ thread, about, reask } = {}) {
   // after the already-decided check, the change a goal-change proposes and --from, so those say their own words first
   if (approvalRec.refusal) die(approvalRec.refusal);
   if (recommendation && !['goal-approval', 'owner-action', 'review'].includes(kind) && !(secrets ?? []).length && pickLineBytes(recommendation, cls) > LINE_MAX) die(`--recommendation is ${Buffer.byteLength(JSON.stringify(recommendation)) - 2} bytes as the log writes it: the owner picks it as a choice, and their answer line holds it twice beside their note and a standing rule, so keep it to ${pickLabelMax(cls)} bytes or less (the reasons go in --context)`);
+  // the throttle on questions naming a signal (throttleFails): it only refuses
+  const held = throttleFails({ kind: 'question', signals });
+  if (held.length) die(`ask refused by the throttle (salience.throttle):\n  - ${held.join('\n  - ')}\nThe signal stays owed: signal explain <key> --deferred records the deferral`);
   // --dry-run: every check above has run (a refusal died, a warning went to stderr); say what would be asked, write nothing
   if (flags['dry-run']) {
     if (thread) die('--dry-run is for ask on the log, not a thread ask');
@@ -25474,6 +25478,9 @@ function cmdAct() {
     const why = g.registry_precondition ? registryAttestGap(g.id) : null;
     if (why) die(`${g.id} has precondition ${g.registry_precondition} marked "the registry is complete", and has no owner's yes to a registry-attest question (${why}): ask --class registry-attest --goal ${g.id} --question "Does the registry list every repo, design file and doc this project depends on?" --recommendation yes, and log goal-readiness once the owner answers yes (planning.md §7)`);
   }
+  // the throttle on acts naming a signal, and on acts on a judged target (throttleFails): it only refuses
+  const held = throttleFails({ kind: 'act', cls, refs, signals });
+  if (held.length) die(`act refused by the throttle (salience.throttle):\n  - ${held.join('\n  - ')}${signals?.length ? '\nThe signal stays owed: signal explain <key> --deferred records the deferral' : ''}`);
   const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined, selfcheck, signals }, 'supervisor');
   out(line.id);
 }
@@ -27011,6 +27018,117 @@ function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
   }
   return { keys: res.sort((a, b) => b.s - a.s || a.key.localeCompare(b.key)), ops };
 }
+// The ready-to-act step's route (the design's table; ruled d-20261214-054057688-supervisor): where a
+// judgment of a signal goes, by who owns the action's class, its rung, p and whether it can be undone.
+// k is the key's signalState entry. It grants nothing: an act it routes still runs authorise as any act
+// does, and the throttle (throttleFails) can only refuse. In order:
+//   covered    an open question or a ticket not yet merged naming the key or an item, or an act naming
+//              it within react_hours: nothing new starts (the newest is named)
+//   none       no class fits: wait for more, the reason in the route (cut to the route's 200 characters)
+//   the owner's  a class neither on the ladder nor in the constitutional list (owner-only, and the kit's
+//              own classes the owner keeps: owner-setting, goal-approval, goal-met…): ask, always
+//   can't be undone, with no standing answer of the owner's scoped to a ladder class: ask, a one-way door
+//   ladder     p under 0.7: ask; rung 3: act and report; rung 2: ask with a default whose deadline follows
+//              the key's urgency (3: 1 h, 2: 24 h, 1: 3 days); rung 1: ask
+//   constitutional  p 0.7 or more: act and report; under: wait for more, never the owner
+// The key's urgency is its items' highest: a line's own when it is 1 to 3 and the owner's, a sensor's or a
+// check's, else 2 for the owner's and 1 for the rest, a relayed line's too: no line the supervisor or a
+// worker wrote shortens the owner's time (departure 10). { route, why, next }: next is the command to run, if any.
+function signalRoute({ key, k, cls, p, undoable, action, target, reason, w = salienceSettings(), now = Date.now() }) {
+  const L = ladder(), P = 0.7; // how sure an act on its own must be (the ladder's low-confidence reason)
+  const names = (vs) => Array.isArray(vs) && vs.some((v) => v === key || k.items.some((i) => i.id === v));
+  const since = now - w.throttle.react_hours * 3600000;
+  const cover = [
+    ...logObjects('question').filter((q) => names(q.signals) && questionView(q).status === 'open'),
+    ...[...tickets().values()].filter((t) => names(t.from) && !mergedAt(t.id) && !doneElsewhereSha(t.id)),
+    ...logObjects('act').filter((a) => names(a.signals) && !correctionOf(a) && Date.parse(a.created_at) > since && Date.parse(a.created_at) <= now),
+  ].sort(byTime).pop();
+  if (cover) return { route: `covered by ${cover.id}`, why: `${cover.id} already names it`, next: null };
+  if (cls === 'none') return { route: `wait: no class fits: ${reason}`.slice(0, 200), why: 'no class fits', next: null };
+  const q = (s) => JSON.stringify(String(s));
+  const sig = `--signal ${q(key)}`;
+  const ask = (reason, { as = cls, deadline } = {}) => ({ route: deadline ? `ask with a default, deadline ${deadline}` : 'ask', why: reason, next: `ask --class ${as} ${sig} --question "<…>" --recommendation ${q(action)}${deadline ? ` --default ${q(action)} --deadline ${deadline}` : ''} --reasons ${reason}` });
+  const act = { route: 'act', why: 'act and report', next: `act --class ${cls} --refs ${q(target)} ${sig} -- ${q(action)}` };
+  const onLadder = Object.hasOwn(L.classes ?? {}, cls);
+  if (!onLadder && !(L.constitutional ?? []).includes(cls)) return ask(cls === 'one-way-door' ? 'one-way-door' : 'owner-only');
+  if (!undoable && !(onLadder && ownerRuleFor(cls))) return ask('one-way-door', { as: onLadder ? cls : 'one-way-door' });
+  if (onLadder) {
+    if (p < P) return ask('low-confidence');
+    const rung = rungFor(cls);
+    if (rung >= 3) return act;
+    if (rung < 2) return ask('below-rung');
+    const urgency = Math.max(1, ...k.items.map((i) => { const o = logGet(i.id); return [1, 2, 3].includes(o?.urgency) && ['owner', 'sensor', 'check'].includes(i.cls) ? o.urgency : i.cls === 'owner' ? 2 : 1; }));
+    return ask('below-rung', { deadline: { 3: '1h', 2: '24h', 1: '72h' }[urgency] });
+  }
+  return p >= P ? act : { route: `wait: p ${p} is under ${P}`, why: `not sure enough (p ${p}) to act on its own call`, next: null };
+}
+// The throttle (salience.throttle, the supervisor's numbers inside the kit's ranges), checked by act and
+// ask in code; it can only refuse. What it refuses, as lines naming the limit, or [] (ruled
+// d-20261214-054057688-supervisor):
+//   judged     an act whose refs name the target of a signal-judgment from the last react_hours (of any
+//              route; only the owner's own correction lifts it: not the supervisor's retro, nor one it
+//              recorded from chat or a turn, as cmdCorrect withdraws a reading for those) and whose --signal doesn't name that judgment's key or one
+//              of its items: a judged target can't be reached around the count
+//   acts carrying signals, by anyone (sensor incident's and remediate's too):
+//     acts_per_window    that many in the last window_minutes
+//     acts_per_class_day that many of this class in the last 24 hours
+//     react_hours        for each ref, the newest act on it in the last react_hours, unless a key both acts
+//                        name has an S 0.2 over its S when that act was written, and so has the S of its
+//                        owner's, sensors' and checks' lines alone
+//   questions carrying signals: questions_per_day in the last 24 hours
+// kind is 'act' or 'question'; signals the words --signal gave (keys or o- ids). A ref matches a target or
+// another act's ref trimmed and in any case.
+function throttleFails({ kind, cls, refs = [], signals, now = Date.now(), w = salienceSettings() }) {
+  const T = w.throttle, H = 3600000, fails = [];
+  const at = (o) => Date.parse(o.created_at);
+  const within = (o, ms) => at(o) > now - ms && at(o) <= now;
+  const ago = (o) => `${Math.max(0, Math.round((now - at(o)) / 60000))} minutes ago`;
+  const carries = (o) => Array.isArray(o.signals) && o.signals.length > 0;
+  const keyOf = (v) => { const o = logGet(v); return o?.type === 'observation' ? signalKeyOf(o) : v; };
+  const mine = new Set((signals ?? []).map(keyOf));
+  const ref = (r) => String(r).trim().toLowerCase();
+  const parts = (r) => String(r).split(/[,\s]+/).filter(Boolean);
+  const named = new Set(refs.flatMap(parts).map(ref));
+  const ownerUndid = (d) => { const c = correctionOf(d); return !!c && writerClass(c.by) === 'owner' && !['chat', 'thread'].includes(c.channel); };
+  if (kind === 'act') {
+    for (const d of logObjects('decision')) {
+      if (d.class !== 'signal-judgment' || typeof d.judgment?.target !== 'string' || !named.has(ref(d.judgment.target)) || !within(d, T.react_hours * H) || ownerUndid(d)) continue;
+      const key = d.signals?.[0];
+      if (!mine.has(key)) fails.push(`judged: ${d.id} judged ${quoteData(key)} for ${quoteData(d.judgment.target)} ${ago(d)}; an act on that target within react_hours (${T.react_hours} h) names the signal: --signal ${quoteData(key)}`);
+    }
+  }
+  if (!mine.size) return fails;
+  if (kind === 'question') {
+    const n = logObjects('question').filter((x) => carries(x) && within(x, 24 * H)).length;
+    if (n >= T.questions_per_day) fails.push(`questions_per_day: ${n} questions naming a signal in the last 24 hours, and the limit is ${T.questions_per_day}`);
+    return fails;
+  }
+  const acts = logObjects('act').filter(carries);
+  const win = acts.filter((a) => within(a, T.window_minutes * 60000)).length;
+  if (win >= T.acts_per_window) fails.push(`acts_per_window: ${win} acts naming a signal in the last ${T.window_minutes} minutes, and the limit is ${T.acts_per_window}`);
+  const day = acts.filter((a) => a.class === cls && within(a, 24 * H)).length;
+  if (day >= T.acts_per_class_day) fails.push(`acts_per_class_day: ${day} ${cls} acts naming a signal in the last 24 hours, and the limit is ${T.acts_per_class_day}`);
+  // the newest act on each ref, not the newest on any: a second ref never hides the first one's hold
+  const held = new Map();
+  for (const x of named) {
+    const a = acts.filter((o) => within(o, T.react_hours * H) && (o.refs ?? []).some((r) => parts(r).some((y) => ref(y) === x))).sort(byTime).pop();
+    if (a) held.set(a, [...(held.get(a) ?? []), x]);
+  }
+  const S = (t) => new Map(signalState({ now: t, w }).keys.map((x) => [x.key, x]));
+  const nowS = held.size ? S(now) : null;
+  const outside = (x) => 1 - (x?.items ?? []).reduce((miss, i) => (['owner', 'sensor', 'check'].includes(i.cls) ? miss * (1 - i.s) : miss), 1);
+  for (const [same, names] of held) {
+    const thenS = S(at(same));
+    // the rise is a key's both acts name: a key this act adds, however it rose, lifts nothing; and it is
+    // there twice, in the key's S and in the S of the owner's, sensors' and checks' lines alone: nothing the
+    // supervisor or its agents write makes any of it, with an outside line beside it or not
+    const shared = (same.signals ?? []).map(keyOf).filter((x) => mine.has(x));
+    const rose = (x) => (nowS.get(x)?.s ?? 0) >= (thenS.get(x)?.s ?? 0) + 0.2 - 1e-9;
+    const roseOutside = (x) => outside(nowS.get(x)) >= outside(thenS.get(x)) + 0.2 - 1e-9;
+    if (!shared.some((x) => rose(x) && roseOutside(x))) fails.push(`react_hours: ${same.id} acted on ${names.map(quoteData).join(', ')} ${ago(same)}; one act per target per ${T.react_hours} hours, unless its signal's S rises 0.2 on a line the supervisor didn't write`);
+  }
+  return fails;
+}
 // signals: the keys over the explain bar, and any still owed below it (--all: every key), now or --at a
 // time (the lines written by then, less any answer corrected since). signal explain: the record
 // that a key was looked at, a decision of class signal-explain whose scope says which of the three it is.
@@ -27030,6 +27148,49 @@ function cmdSignals() {
     if (flags.json) return json({ at: new Date(at).toISOString(), orient: w.orient, act: w.act, signals: shown, ops });
     if (!shown.length) return out('no signals over the bar, and none owed');
     for (const [nth, k] of shown.entries()) out(`${k.s.toFixed(2)}${k.capped ? ' (capped: only agents\' notes)' : ''}  ${quoteData(k.key)}  ${k.owes ? `owed ${dues(listed[nth]).map((d) => `an ${d.what} by ${d.by}`).join(', ')}` : 'nothing owed'}  (${k.inputs.slice(0, 3).map((i) => `${i.id} ${i.cls} ${i.s.toFixed(2)}`).join(', ')}${k.inputs.length > 3 ? `, ${k.inputs.length - 3} more` : ''})`);
+    return;
+  }
+  // signal judge: the ready-to-act step, one judgment of a key over the act bar, a decision of class
+  // signal-judgment carrying the route signalRoute gives; the key is judged again once S rises 0.1
+  if (positional[0] === 'judge') {
+    const usage = 'usage: signal judge <key|o-id> --action "<what>" --class <class|none> --target <ref> --p <0..1> --undoable yes|no [--reason "<why>"]';
+    if (positional.length !== 2) die(usage);
+    supervisorOnly('signal judge');
+    const said = Object.fromEntries(['action', 'class', 'target', 'reason'].map((f) => [f, flagStr(f)?.trim() || null]));
+    for (const f of ['action', 'class', 'target']) if (!said[f]) die(`signal judge needs --${f}\n${usage}`);
+    if (said.action.length > 500 || said.target.length > 200) die('signal judge: --action is at most 500 characters and --target at most 200');
+    if (/[,\s]/.test(said.target)) die('signal judge: --target names one ref, with no comma or space');
+    const p = flagNum('p');
+    if (!(Number.isFinite(p) && p >= 0 && p <= 1)) die(`--p is how sure you are of the action, a number from 0 to 1\n${usage}`);
+    const undo = flagStr('undoable');
+    if (!['yes', 'no'].includes(undo)) die(`--undoable yes|no: whether the action can be undone\n${usage}`);
+    const cls = said.class;
+    if (cls !== 'none' && !knownClasses().has(cls)) die(`--class ${cls}: no class the constitution or the kit knows (--class none when no class fits)`);
+    if (cls === 'none' && !said.reason) die('--class none: say why no action fits, --reason "<why>"');
+    const o = logGet(positional[1]);
+    const key = o?.type === 'observation' ? salienceOf(o, w)?.key : positional[1];
+    const k = signalState({ w }).keys.find((x) => x.key === key) ?? die(`signal judge ${positional[1].slice(0, 100)}: no signal goes by that key (signals --json lists them; an observation's id names its own)`);
+    if (k.s < w.act - 1e-9) die(`${quoteData(key)} is at ${k.s.toFixed(2)}, under the act bar (${w.act}): a signal is judged once it is over it; signal explain answers it until then`);
+    // the last judgment with its S (one `decide` wrote has none, and frees nothing); only the owner's
+    // own correction frees a key from its 0.1 rise, as in throttleFails
+    const ownerUndid = (d) => { const c = correctionOf(d); return !!c && writerClass(c.by) === 'owner' && !['chat', 'thread'].includes(c.channel); };
+    const last = logObjects('decision').filter((d) => d.class === 'signal-judgment' && d.signals?.[0] === key && typeof d.judgment?.s === 'number' && !ownerUndid(d)).sort(byTime).pop();
+    if (last) {
+      const then = last.judgment.s, was = `${quoteData(key)} was judged at ${then.toFixed(2)} (${last.id})`;
+      if (k.s < then + 0.1 - 1e-9) die(`${was}; it is judged again once its S rises 0.1, to ${(then + 0.1).toFixed(2)} (it is ${k.s.toFixed(2)})`);
+      // the rise is the owner's, sensors' and checks' lines' alone too, as in throttleFails
+      const outside = (x) => 1 - (x?.items ?? []).reduce((miss, i) => (['owner', 'sensor', 'check'].includes(i.cls) ? miss * (1 - i.s) : miss), 1);
+      const before = signalState({ now: Date.parse(last.created_at), w }).keys.find((x) => x.key === key);
+      if (outside(k) < outside(before) + 0.1 - 1e-9) die(`${was}; its S rose to ${k.s.toFixed(2)}, but not by 0.1 on the owner's, sensors' and checks' lines alone, and lines the supervisor or its agents wrote lift nothing`);
+    }
+    authorise('signal-judgment', null, null, [], 'signal judge');
+    const r = signalRoute({ key, k, cls, p, undoable: undo === 'yes', action: said.action, target: said.target, reason: said.reason, w });
+    const all = k.items.map((i) => i.id);
+    const line = (inputs) => ({ type: 'decision', class: 'signal-judgment', what: `judged ${key}: ${said.action}; ${r.route}${inputs.length < all.length ? `; inputs left out: ${all.length - inputs.length} of ${all.length}` : ''}`, rationale: said.reason ?? r.why, confidence: p, reversible: true, authority: 'constitution', signals: [key], judgment: { action: said.action, class: cls, target: said.target, undoable: undo === 'yes', route: r.route, s: +k.s.toFixed(4), inputs } });
+    let inputs = all;
+    while (inputs.length && !lineFits(line(inputs), 'supervisor')) inputs = inputs.slice(0, -1);
+    const d = appendLog(line(inputs), 'supervisor');
+    out(`${d.id}: ${quoteData(key)} at ${k.s.toFixed(2)}: ${r.route}${r.next ? `\n  next: ${r.next}` : ''}`);
     return;
   }
   const usage = 'usage: signal explain <key|o-id> --reason "<what it is>" | --no-action "<why not>" | --deferred ["<why>"]';
@@ -67607,6 +67768,7 @@ const HELP_OBSERVE = `Observe and orient
   observe-link --url u | --path p --title t [--for scope…] [--notes n] [--owner]   a resource the work uses; orient proposes it for the registry
   wait [--minutes n]   supervisor, between ticks: blocks until a new message to you, a new owner line, a new high finding, or the tick is due (tick_minutes, default 15); an open high finding returns at once until acted on or acked; every report ends with log-unsynced and observe-metrics-overdue while open and not acked
   signals [--json] [--all] [--at <iso>]   each signal's salience (0 to 1), what is behind it, and what it is owed and by when: the keys over the bar or still owed; --all: every key; --at: from the lines written by then
+  signal judge <key|o-id> --action "…" --class <class|none> --target <ref> --p <0..1> --undoable yes|no [--reason "…"]   supervisor: judge what a signal over the act bar calls for; the kit records it (a signal-judgment decision) and prints its route by the ladder (act, ask, ask with a default, wait, or covered by a record): it grants nothing, and the key is judged again once its S rises 0.1, on lines of the owner's, a sensor's or a check's
   signal explain <key|o-id> --reason "…" | --no-action "…" | --deferred ["…"]   supervisor: record a look at a signal. --reason answers its explanation, --no-action its answer too (why nothing is done); --deferred leaves the answer owed
   observe-metrics | observe-spend | orient [--json] | metrics [--since date] [--json]   (observe-metrics records spend lines too, and each ended week's learning record)
   ack <finding-kind> <subject> --reason r [--owner] [--next "<move>" --by <time>]   set a finding aside for finding_ack_hours (a merge commit: for good; a stuck move's: only with --next and --by, until then, at most 7 days)
