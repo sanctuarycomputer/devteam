@@ -157,10 +157,11 @@ test('salience J2: one case per row of the routing table', () => {
   refused(D('rung-two', '--deadline', '24h'), /--deadline goes with --default/, 'a deadline with no default');
   refused(D('rung-two', '--default', 'Keep it', '--deadline', '23h'), /--deadline is for an incident-fix or production-remediation question when it is under question_default_after_hours \(24 h\)/, 'under the wait');
   withSettings({ question_default_after_hours: 48 }, () => refused(D('rung-two', '--default', 'Keep it', '--deadline', '24h'), /under question_default_after_hours \(48 h\)/, 'under a raised wait'));
-  // a setting that is no number is read as the kit's 24 hours, by the route and by ask
-  withSettings({ question_default_after_hours: '48h' }, () => {
-    assert.equal(route('r2:odd', { class: 'rung-two' }, { urgency: 3 }), 'ask with a default, deadline 24h', 'a setting that is no number');
-    refused(D('rung-two', '--default', 'Keep it', '--deadline', '1h'), /under question_default_after_hours \(24 h\)/, 'an hour under a setting that is no number');
+  // a setting that is no number, or under 0, is read as the kit's 24 hours, by the route and by ask; a number in quotes is that number
+  for (const [odd, h] of [['48h', 24], [null, 24], ['', 24], [true, 24], [-5, 24], ['48', 48]]) withSettings({ question_default_after_hours: odd }, () => {
+    const what = `the setting ${JSON.stringify(odd)}`;
+    assert.equal(route(`r2:odd:${JSON.stringify(odd)}`, { class: 'rung-two' }, { urgency: 3 }), `ask with a default, deadline ${h}h`, what);
+    refused(D('rung-two', '--default', 'Keep it', '--deadline', '1h'), new RegExp(`under question_default_after_hours \\(${h} h\\)`), what);
   });
   assert.equal(questions(), had, 'no question written');
   W.ask('r2:agent', { urgency: 1 });
@@ -293,6 +294,14 @@ test('salience J3: act and ask naming a signal are refused past each limit, nami
   W.act({ signals: ['odd'], refs: 'kit-14' }, NOW - 2 * HOUR);
   W.put('supervisor', 'decision', { class: 'signal-judgment', what: 'by hand', authority: 'constitution', reversible: true, judgment: { target: 'kit-14' } }, NOW - HOUR);
   throttle({}, () => W.ok(act('design-detail', 'kit-14', '--signal', 'odd')));
+  // one naming an observation holds for its key, and the flag it prints is quoted for a shell
+  const hostile = 'odd:$(touch PWNED)';
+  const byId = W.ask(hostile);
+  W.put('supervisor', 'decision', { class: 'signal-judgment', what: 'by hand', authority: 'constitution', reversible: true, signals: [byId], judgment: { target: 'kit-15' } }, NOW - HOUR);
+  throttle({}, () => {
+    refused(W.run(act('design-detail', 'kit-15')), /judged: [^\n]* names the signal: --signal 'odd:\$\(touch PWNED\)'/, 'the flag as a shell takes it');
+    W.ok(act('design-detail', 'kit-15', '--signal', hostile));
+  });
   // questions_per_day: one naming a signal holds the next; one naming none is not counted
   W = world('j3-questions');
   W.ask('q');
@@ -307,7 +316,7 @@ test('salience J3: act and ask naming a signal are refused past each limit, nami
   W.ask('other');
   W.judge('j', { target: 'kit-9' });
   throttle({}, () => {
-    refused(W.run(act('design-detail', 'kit-9')), /judged: d-\S+ judged "j" for "kit-9" \d+ minutes ago; an act on that target within react_hours \(24 h\) names the signal: --signal "j"/, 'no --signal');
+    refused(W.run(act('design-detail', 'kit-9')), /judged: d-\S+ judged "j" for "kit-9" \d+ minutes ago; an act on that target within react_hours \(24 h\) names the signal: --signal 'j'/, 'no --signal');
     refused(W.run(act('design-detail', 'kit-9', '--signal', 'other')), /judged: d-\S+ judged "j"/, 'another signal');
     refused(W.run(act('design-detail', ' KIT-9')), /judged: d-\S+ judged "j"/, 'the target spelt another way');
     W.ok(act('design-detail', 'kit-6'));
