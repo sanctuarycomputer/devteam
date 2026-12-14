@@ -116,6 +116,7 @@ test('D1 a firing rule opens one metric-anomaly episode, a second firing that da
     fs.writeFileSync(s.statePath('shop'), was);
     s.poll('shop', t0 + DAY + H, { orders: 0 });
     assert.equal(s.lines('shop', 'no-orders').length, 2, 'D1f: the update in the log and the state saved without it: no second update that day');
+    assert.equal(s.state('shop').episodes['no-orders'].count, 2, 'D1l: and that day is not counted again');
     // the same state, the next poll on the next UTC day
     fs.writeFileSync(s.statePath('shop'), was);
     s.age(DAY);
@@ -264,7 +265,7 @@ test('D3 a lost state or a killed poll never opens an episode twice: the log is 
     assert.deepEqual([s.states('old', 'hot').slice(4), s.lines('old', 'hot').at(-1).source_key === second], [['close'], true], 'D3g: clear again closes the episode the log holds open, and only that one');
     // the state lost and the rule gone from settings: nothing but the log knows the episode
     fs.rmSync(s.statePath('b'));
-    s.settings({ b: { revenue: false }, skew: { revenue: false, watch: { hot: HIGH } } });
+    s.settings({ b: { revenue: false }, skew: { revenue: false, watch: { hot: HIGH } }, undo: { revenue: false, watch: { hot: HIGH } } });
     s.poll('b', t0 + 9 * H, { queue: 20 });
     assert.deepEqual(s.lines('b', 'hot').map((o) => o.episode.reason ?? o.episode.state), ['open', 'rule removed'], 'D3e: state.json deleted and the rule removed: the log\'s episode closes');
     // the state ahead of the log (a day counted, its update lost), and a clock moved back across midnight
@@ -276,6 +277,18 @@ test('D3 a lost state or a killed poll never opens an episode twice: the log is 
     s.poll('skew', n0 + 23.8 * H, { queue: 20 });
     s.poll('skew', n0 + 25 * H, { queue: 20 });
     assert.deepEqual(s.lines('skew', 'hot').map((o) => o.episode.count), [1, 2], 'D3m: a day the state counted is not counted again when the log is taken');
+    // the log ahead of the state (an update written, its state not saved), and the clock moved back across
+    // midnight; age keeps the update's line at d+1 00:30 as each pass's clock reads it
+    s.poll('undo', n0 + 23 * H, { queue: 20 });
+    const before = fs.readFileSync(s.statePath('undo'), 'utf8');
+    s.poll('undo', n0 + 24.5 * H, { queue: 20 });
+    fs.writeFileSync(s.statePath('undo'), before);
+    s.age(-0.8 * H);
+    s.poll('undo', n0 + 23.7 * H, { queue: 20 });
+    s.age(0.8 * H);
+    s.poll('undo', n0 + 24.8 * H, { queue: 20 });
+    s.poll('undo', n0 + 48.5 * H, { queue: 20 });
+    assert.deepEqual(s.lines('undo', 'hot').map((o) => o.episode.count), [1, 2, 3], 'D3n: a day the log counted, ahead of the clock, is not counted again');
   } finally { F.done(); }
 });
 
