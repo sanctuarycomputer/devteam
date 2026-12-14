@@ -31532,6 +31532,23 @@ function collectMetrics(since, reviewsSince = 0) {
     if (m.tls_days != null && m.tls_days <= m.tls_warn_days) add(m.tls_days <= 3 ? 'high' : 'medium', 'cert-expiring', `sensor:${m.name}`, `the certificate for ${m.url} expires in ${m.tls_days} day(s)`, 'renew it, or check the auto-renewal; ask the owner if it needs their account');
     if (m.slo?.uptime && m.uptime_7d != null && m.uptime_7d < 100 * m.slo.uptime) add('medium', 'slo-breach-week', `sensor:${m.name}`, `up ${m.uptime_7d}% over 7 days, under the ${100 * m.slo.uptime}% target`, 'read the down observations for a cause; a fix is a ticket, a target that is wrong is the owner\'s to change');
   }
+  // The salience findings (kit-1311). OWN: their kinds, whose own keys the two owed-signal findings
+  // never count (an observe-metrics line of one would otherwise owe and so feed the count it came from).
+  const OWN = ['salient-unanswered', 'salient-unexplained', 'kind-unused', 'production-candidate', 'production-mark-stale', 'prober-degraded'];
+  // Owed signals (signalState, kit-1310): an answer past answer_minutes from its latch's since, an
+  // explanation past a day (as signals reads them), one finding each for the whole log: the count, the
+  // oldest since and the top three keys by S. A key owing both is counted once, as unanswered.
+  {
+    const w = salienceSettings();
+    const keys = signalState({ now, w }).keys.filter((k) => !OWN.some((o) => k.key.startsWith(`metrics:${o}:`)));
+    const late = (l, within) => l.owed && now > Date.parse(l.since) + within;
+    const unanswered = keys.filter((k) => late(k.answer, w.answer_minutes * 60000));
+    const unexplained = keys.filter((k) => !unanswered.includes(k) && late(k.explain, DAY));
+    const oldest = (ks, l) => ks.map((k) => k[l].since).sort()[0];
+    const top = (ks) => `${ks.slice(0, 3).map((k) => `${quoteData(k.key.slice(0, 80))} ${k.s.toFixed(2)}`).join(', ')}${ks.length > 3 ? `, and ${ks.length - 3} more` : ''}`;
+    if (unanswered.length) add('high', 'salient-unanswered', 'signals', `${unanswered.length} signal ${unanswered.length === 1 ? 'key owes' : 'keys owe'} an answer past answer_minutes (${w.answer_minutes}), the oldest since ${oldest(unanswered, 'answer')}: ${top(unanswered)}`, 'signals lists them, highest first: answer each with an act, ask or problem add --signal <key>, or signal explain <key> --no-action "<why not>"');
+    if (unexplained.length) add('medium', 'salient-unexplained', 'signals', `${unexplained.length} signal ${unexplained.length === 1 ? 'key owes' : 'keys owe'} an explanation over 24 h, the oldest since ${oldest(unexplained, 'explain')}: ${top(unexplained)}`, 'signals lists them: say what each is with signal explain <key> --reason "<what it is>", or answer it with a record that names it (--signal)');
+  }
   // Recurring checks (kit-168): main's jobs file that doesn't read; a check failing fail_after runs in a
   // row with no fix ticket (recurring ticket writes one); a check not run in 3 intervals while wait runs
   // and no runner holds the lock. Only the supervisor's detector recurring lines count (P5).
