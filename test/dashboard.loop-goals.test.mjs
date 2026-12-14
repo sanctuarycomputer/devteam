@@ -90,7 +90,7 @@ test('the Loop: a card opens its sidepeek; an observation says where it came fro
   await p.ev(`document.getElementById('drawer-close').click(); void (MERMAID = Promise.reject(new Error('blocked')))`);
   // a legacy head assigned on the Loop: rewritten to the Loop's head plus p
   await p.ev(`location.hash = '#observation/${O3}'`);
-  await soon(`location.hash === ${JSON.stringify(`#loop?lt=orient&p=${encodeURIComponent(`observation/${O3}`)}`)} && document.querySelectorAll('#drawer-body .lineage-list a[href]').length === 2`, 'the lineage as a list, over the Loop');
+  await soon(`location.hash === ${JSON.stringify(`#loop/orient?p=${encodeURIComponent(`observation/${O3}`)}`)} && document.querySelectorAll('#drawer-body .lineage-list a[href]').length === 2`, 'the lineage as a list, over the Loop');
   assert.deepEqual(await p.ev(`[...document.querySelectorAll('#drawer-body .lineage-list a[href]')].map((a) => a.getAttribute('href'))`), [`#observation/${O3}`, `#lesson/${K}`]);
   assert.equal(await p.ev(`document.querySelector('#drawer-body .lineage-list [aria-current]').getAttribute('href')`), `#observation/${O3}`);
   assert.equal(await p.ev(`/flowchart/.test(document.getElementById('drawer-body').textContent)`), false, 'never the Mermaid source');

@@ -403,7 +403,7 @@ test('rows and cards', { skip: SKIP, timeout: 600000 }, async (t) => {
   // are not here; their rows are checked by A5 in dashboard-loop.test.mjs, and the Loop-row block of the test below)
   const PLACES = [['#goals', '#goals-list'], ['#board', '#board-cols'], ['#sensors', '#incidents']];
   // the Loop's tables (kit-96), one per tab: a row's own record is its first cell's [data-subject] (kind:id; a question is q/…)
-  const LOOP_ROWS = [['#loop?lt=observe', '#observations'], ['#loop?lt=orient', '#knowledge'], ['#loop?lt=decide', '#decisions-feed'], ['#loop?lt=act', '#acts-feed']];
+  const LOOP_ROWS = [['#loop', '#observations'], ['#loop/orient', '#knowledge'], ['#loop/decide', '#decisions-feed'], ['#loop/act', '#acts-feed']];
   const ROW_OWN = "(tr) => { const s = tr.querySelector('[data-subject]')?.dataset.subject; if (!s) return null; const i = s.indexOf(':'); return '#' + ({ question: 'q' }[s.slice(0, i)] ?? s.slice(0, i)) + '/' + s.slice(i + 1); }";
   // the first row, on any Loop tab, with a link to another record (a link inside a row is its own, the row's click or Enter never)
   const loopRowLink = async (go) => {
@@ -476,7 +476,7 @@ test('rows and cards', { skip: SKIP, timeout: 600000 }, async (t) => {
     }
     // a Loop row (kit-96: the feeds are tables; a row that stands for a record is tabindex=0 and opens on Enter, as the card
     // did); a sensor's observations are rows in its peek now (kit-93), checked by A12 in dashboard-autonomy.test.mjs
-    for (const [page, sel] of [['#loop?lt=observe', '#observations tr[data-row]']]) {
+    for (const [page, sel] of [['#loop', '#observations tr[data-row]']]) {
       await on(page);
       await soon(`!!document.querySelector(${J(sel)})`, `${sel}: drawn`);
       assert.equal(await p.ev(`[...document.querySelectorAll(${J(sel)})].every((c) => c.getAttribute('tabindex') === '0')`), true, `${sel}: every row focusable by the keyboard`);

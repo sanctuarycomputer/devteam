@@ -146,7 +146,7 @@ test('history', { skip: SKIP, timeout: 600000 }, async (t) => {
   await onPage('loop');
   assert.equal(await tab(), 'observe');
   await p.click('#loop-tabs [data-tab="orient"]');
-  await until(async () => await p.ev("location.hash === '#loop?lt=orient'") && await tab() === 'orient', 'Orient, in the URL');
+  await until(async () => await p.ev("location.hash === '#loop/orient'") && await tab() === 'orient', 'Orient, in the URL');
   await back();
   await until(async () => await p.ev("location.hash === '#loop'") && await tab() === 'observe', 'Back: Observe');
   await forward();
@@ -241,7 +241,7 @@ test('threads on pages', { skip: SKIP, timeout: 600000 }, async (t) => {
   const cardShut = () => p.ev(`document.getElementById('tl-card').hidden`);
   const loaded = () => until(() => p.ev(`[${JSON.stringify([TT, TO, TM, TG, TB])}].flat().every((id) => TL.threads.some((x) => x.id === id))`), 'the threads read in');
   // the card open at #talk/<id>, over this page alone (and routed: the entry stamped with that page)
-  const cardOver = (id, page, what) => until(async () => await cardOn(id) && await p.ev(`location.hash === ${JSON.stringify(`#talk/${id}`)} && history.state?.page?.split('?')[0] === ${JSON.stringify(`#${page}`)}`) && JSON.stringify(await shown()) === JSON.stringify([page]), what);
+  const cardOver = (id, page, what) => until(async () => await cardOn(id) && await p.ev(`location.hash === ${JSON.stringify(`#talk/${id}`)} && history.state?.page?.split(/[?/]/)[0] === ${JSON.stringify(`#${page}`)}`) && JSON.stringify(await shown()) === JSON.stringify([page]), what);
   const shut = (page, what) => until(async () => await cardShut() && await hash() === `#${page}` && JSON.stringify(await shown()) === JSON.stringify([page]), what);
   const linkOn = async (page, href) => {
     await p.ev(`(() => { const a = document.createElement('a'); a.id = 't-link'; a.href = ${JSON.stringify(href)}; a.textContent = 'a link'; document.querySelector('#t-link')?.remove(); document.querySelector(${JSON.stringify(`#${page}`)}).prepend(a); })()`);
@@ -287,12 +287,12 @@ test('threads on pages', { skip: SKIP, timeout: 600000 }, async (t) => {
   await shut('board', 'cold ×: #board');
   assert.equal(await len(), n, 'closed in place');
 
-  // page subjects, through the router's redirects: #loop/orient is the Loop on Orient, #monitoring is Sensors
+  // page subjects: #loop/orient is the Loop on Orient; #monitoring, by the redirect, is Sensors
   await go('#overview');
   await onPage('overview');
   await linkOn('overview', `#talk/${TO}`);
   await cardOver(TO, 'loop', 'the Orient thread over the Loop');
-  assert.equal((await state()).page, `#loop?lt=orient&t=${TO}`);
+  assert.equal((await state()).page, `#loop/orient?t=${TO}`);
   assert.equal(await p.ev("document.querySelector('#loop-tabs [aria-selected=\"true\"]')?.dataset.tab"), 'orient', 'on Orient');
   await p.click('[data-tl-close]');
   await shut('overview', '× back to Overview');
