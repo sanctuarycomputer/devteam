@@ -20,7 +20,9 @@ const output = (suffix, { h1 = 'not ok', p1 = 'not ok', row = 'failed (exit 1), 
   'not ok 1 - H1: the whole overlay applies',
   '# Subtest: P1: the hub runs from the install',
   'not ok 2 - P1: the hub runs from the install',
-  '1..2',
+  '# Subtest: P2: the hub stays up',
+  'ok 3 - P2: the hub stays up',
+  '1..3',
   `# ${BEARER}`,
   'TAP version 13',
   '# Subtest: B15: a grant reads',
@@ -34,7 +36,9 @@ const output = (suffix, { h1 = 'not ok', p1 = 'not ok', row = 'failed (exit 1), 
   `${h1} 1 - H1: the whole overlay applies`,
   '# Subtest: P1: the hub runs from the install',
   `${p1} 2 - P1: the hub runs from the install`,
-  '1..2',
+  '# Subtest: P2: the hub stays up',
+  'ok 3 - P2: the hub stays up',
+  '1..3',
   '',
   'summary: 2 files, concurrency 4',
   rowFor({ file: POINTER, run: 1, seconds, result: row, timeout: 300, repeat: 1, flaky }),
@@ -47,15 +51,16 @@ test('R1: the tests after a "(retry: …)" header are credited to the retried fi
     assert.ok(runner.includes(`'${suffix}'`), `run.mjs still prints${suffix}`);
     const r = parseTap(output(suffix));
     assert.deepEqual(of(r, BEARER), ['B15: a grant reads: pass', 'B16: a grant says: pass'], 'the file before the retry keeps its own tests alone');
-    assert.deepEqual(of(r, POINTER).slice(-2), ['H1: the whole overlay applies: fail', 'P1: the hub runs from the install: fail']);
+    assert.deepEqual(of(r, POINTER).slice(-3), ['H1: the whole overlay applies: fail', 'P1: the hub runs from the install: fail', 'P2: the hub stays up: pass']);
     assert.deepEqual(r.files, [BEARER, POINTER]);
   }
 });
 
 test('R2: a retry drops that file\'s first run, so each test counts once, with its last result', () => {
   const r = parseTap(output(LISTED, { p1: 'ok' }));
-  assert.deepEqual(of(r, POINTER), ['H1: the whole overlay applies: fail', 'P1: the hub runs from the install: pass']);
+  assert.deepEqual(of(r, POINTER), ['H1: the whole overlay applies: fail', 'P1: the hub runs from the install: pass', 'P2: the hub stays up: pass']);
   assert.deepEqual(of(r, BEARER), ['B15: a grant reads: pass', 'B16: a grant says: pass'], 'another file\'s tests stay');
+  assert.equal(of(parseTap(output('')), POINTER).length, 6, 'only a retry\'s header drops them: a plain one that comes twice keeps both runs');
 });
 
 test('R3: a listed file that passes on its retry has no failure', () => {
