@@ -1,6 +1,7 @@
 {
   "file": "test/lib/chain.mjs",
-  "ticket": "operator-door-wording",
+  "ticket": "kit-1442-owner-answer-per-class",
   "sha256": "16b06dcf9d76c7111991fa131bff4ece3d5ac9426b320f9f5beb03f9f45ece8c",
-  "source_sha256": "5eaa39014bd30b5e6ad36cf3c967a2d98d29611f90d107455ce029ac63be9bb1"
+  "source_sha256": "5eaa39014bd30b5e6ad36cf3c967a2d98d29611f90d107455ce029ac63be9bb1",
+  "note": "PR #1332 (operator/door-wording), an operator PR with no ticket: the chain's re-ask step expects \"cite the answer instead, and only if it allows this plan\", the same edit in the source and in this copy. Before: kit-1442-owner-answer-per-class: the chain's owner-settings step asserts the split refusal."
 }
