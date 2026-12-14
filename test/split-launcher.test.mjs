@@ -902,6 +902,14 @@ test("L9f: the machine operator's DEVTEAM_KIT names main's launcher for an insta
   };
   assert.equal(started(path.join(tmp, inst('1.0.0')), PROJ), launcher(PROJ), "main's install: main's launcher, which follows main's pin");
   assert.equal(started(path.join(PROJ, SCRIPTS, 'cli.mjs'), PROJ), launcher(PROJ), "main's cli.mjs: the launcher beside it");
+  // an install reached through a link (an image's /opt/devteam to its node_modules): known by where it really is
+  const pkg = path.join(tmp, inst('1.0.0'), '..', '..', '..', '..');
+  fs.mkdirSync(path.join(pkg, SCRIPTS), { recursive: true });
+  const link = path.join(tmp, 'kitlink');
+  fs.rmSync(link, { force: true });
+  fs.symlinkSync(pkg, link);
+  assert.ok(!link.split(path.sep).includes('node_modules') && real(link).split(path.sep).includes('node_modules'), 'the link hides the install');
+  assert.equal(started(path.join(link, SCRIPTS, 'cli.mjs'), PROJ), launcher(PROJ), "main's install by a link: main's launcher");
   assert.equal(started(path.join(LOOSE, SCRIPTS, 'cli.mjs'), LOOSE), launcher(LOOSE), 'a kit in no repo: the launcher beside it');
   const hub = path.join(tmp, 'hubhome', '.devteam', 'hub', '1.0.1', 'node_modules', NAME, SCRIPTS, 'cli.mjs');
   assert.equal(started(hub, PROJ), launcher(PROJ), "the hub's install, run in a project: main's launcher");
