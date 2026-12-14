@@ -351,7 +351,8 @@ tabCase('leaving Orient drops its Kind and Needs orienting, and only then', asyn
   assert.deepEqual((await tabGo(head)).go('loop', 'lt', 'orient', 'observe'), [], 'Orient again: the same head, nothing done');
 });
 tabCase('from another page, its state stays behind', async () => {
-  assert.deepEqual((await tabGo('#board?goal=g-1')).go('loop', 'lt', 'act', 'observe')[0], ['goHead', '#loop?lt=act']);
+  // th is a key every page keeps: only pageTabGo's own choice of state drops it
+  assert.deepEqual((await tabGo('#board?goal=g-1&th=inbox')).go('loop', 'lt', 'act', 'observe')[0], ['goHead', '#loop?lt=act']);
 });
 tabCase('the same head does nothing', async () => {
   const t = await tabGo('#loop?lt=act');
@@ -368,6 +369,7 @@ tabCase('over a p head, the entry is replaced and keeps its p, last', async () =
   const t = await tabGo('#loop?lt=orient&p=act%2Fa-1', { page: '#loop?lt=orient', depth: 1 });
   const [first, shown, ...more] = t.go('loop', 'lt', 'act', 'observe');
   assert.equal(first[0], 'replace');
+  // (written last by headFor, whose order puts p after every page key)
   assert.equal(first[2], '#loop?lt=act&p=act%2Fa-1');
   assert.equal(first[1].depth, 1);
   assert.equal(shown[0], 'show');
