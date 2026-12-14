@@ -18,7 +18,11 @@ declare const marked: Loose, DOMPurify: Loose;
 let shell: Loose, reviewState: typeof ReviewState, peeksState: Loose, viewerState: Loose, goalsState: Loose, wordsState: Loose;
 const wired: { [k: string]: Fn } = {};
 const SEAMS = ["$","esc","subj","empty","cardHead","nextChip","nextTime","rankWhy","tlink","when","who","words","qplain","qinline","qblock","linkOf","rankRow","press","cardFields","putBackCard","answerPress","markAnswered","seenHash","peekHide","openFile","sha256Js","compoundBox","qSubject","qRiskAge","qAnswer","flash","unflash","toast"] as const;
-export type ReviewWire = { shell: Loose; reviewState: typeof ReviewState; peeksState: Loose; viewerState: Loose; goalsState: Loose; wordsState: Loose } & { [k in (typeof SEAMS)[number]]: Fn };
+// kit-1759: two more, each a stub's unfilled value until wired (lib/question-detail.ts's qTooLong, attachments'
+// sendable), and the note's limit, none until wired: a caller that wires only the seams above sends as before
+const OPT_SEAMS = ['qTooLong', 'sendable'] as const;
+let Q_WORDS_MAX = Infinity;
+export type ReviewWire = { shell: Loose; reviewState: typeof ReviewState; peeksState: Loose; viewerState: Loose; goalsState: Loose; wordsState: Loose; Q_WORDS_MAX: number } & { [k in (typeof SEAMS)[number]]: Fn } & { [k in (typeof OPT_SEAMS)[number]]: Fn };
 // each key given replaces that key; the rest keep theirs
 export function wireReview(w: Partial<ReviewWire>): void {
   if (w.shell) shell = w.shell;
@@ -27,7 +31,8 @@ export function wireReview(w: Partial<ReviewWire>): void {
   if (w.viewerState) viewerState = w.viewerState;
   if (w.goalsState) goalsState = w.goalsState;
   if (w.wordsState) wordsState = w.wordsState;
-  for (const k of SEAMS) { const f = w[k]; if (typeof f === 'function') wired[k] = f; }
+  if (typeof w.Q_WORDS_MAX === 'number') Q_WORDS_MAX = w.Q_WORDS_MAX;
+  for (const k of [...SEAMS, ...OPT_SEAMS]) { const f = w[k]; if (typeof f === 'function') wired[k] = f; }
 }
 const need = (n: string): Fn => {
   const f = wired[n];
@@ -35,6 +40,9 @@ const need = (n: string): Fn => {
   return f;
 };
 const $ = (...a: Loose[]) => need('$')(...a);
+const opt = (n: string, unfilled: () => Loose) => (...a: Loose[]) => (typeof wired[n] === 'function' ? wired[n](...a) : unfilled());
+const qTooLong = opt('qTooLong', () => '');
+const sendable = opt('sendable', () => ({ why: '', files: [] }));
 const esc = (...a: Loose[]) => need('esc')(...a);
 const subj = (...a: Loose[]) => need('subj')(...a);
 const empty = (...a: Loose[]) => need('empty')(...a);
@@ -373,7 +381,7 @@ export function renderReviewActions() {
     <button data-rv-answer disabled>Answer</button>
     <span class="rv-why" id="rv-why"></span>
     <button class="ghost" data-rv-decline-open ${reviewState.RV.preview ? 'disabled' : ''}>Send it back</button>
-    <div id="rv-decline-form" hidden>${compoundBox({ field: '<textarea id="rv-decline-note" rows="1" placeholder="What should change?"></textarea>', button: '<button class="ghost" data-rv-decline>Send it back with this note</button>', files: false })}</div>
+    <div id="rv-decline-form" hidden>${compoundBox({ key: `q:${info.id}`, field: '<textarea id="rv-decline-note" rows="1" placeholder="What should change?"></textarea>', button: '<button class="ghost" data-rv-decline>Send it back with this note</button>', files: !reviewState.RV.preview })}</div>
     <span class="err" id="e-rv"></span>`;
   updateAnswerButton();
 }
@@ -557,12 +565,17 @@ export async function reviewAnswer(btn?: Loose) {
 
 export async function reviewDecline(id?: Loose, note?: Loose, errId?: Loose, btn?: Loose) {
   if (!note) { const e = $(`e-${errId}`); if (e) e.textContent = 'Say what should change, so the supervisor can redraw it.'; return; }
+  if (note.length > Q_WORDS_MAX) { const e = $(`e-${errId}`); if (e) e.textContent = qTooLong('The reason', note.length, Q_WORDS_MAX); return; }
   const auto = (document.querySelector(errId === 'rv' ? '#rv-actions input[data-rv-auto]:checked' : `input[data-auto="${CSS.escape(id)}"]:checked`) as Loose)?.value;
+  // the files dropped into the box go with the reason (kit-722); none while one is uploading or refused
+  const s = sendable(`q:${id}`);
+  if (s.why) { const e = $(`e-${errId}`); if (e) e.textContent = s.why; return; }
+  const files = s.files;
   const seen = seenHash(id);
   const me = errId === 'rv' && reviewState.RV?.qid === id ? reviewState.RV : null;
   // in the panel, at once: it says it was sent back and takes no second press
   if (me) $('rv-actions').innerHTML = '<div class="small"><b>Sent back</b></div><span class="err" id="e-rv"></span>';
-  const ok = await answerPress(id, document.querySelector(`[data-qcard="${CSS.escape(id)}"]`), errId, `Sent back: ${note}`, () => ({ action: 'answer', body: { id, answer: note, decline: true, autonomy: auto ? Number(auto) : undefined, seen } }), { stays: false, saved: 'Sent back' });
+  const ok = await answerPress(id, document.querySelector(`[data-qcard="${CSS.escape(id)}"]`), errId, `Sent back: ${note}`, () => ({ action: 'answer', body: { id, answer: note, decline: true, autonomy: auto ? Number(auto) : undefined, seen, ...(files.length ? { files } : {}) } }), { stays: false, files, saved: 'Sent back' });
   if (!me || reviewState.RV !== me) return;
   if (!ok) {
     renderReviewActions();

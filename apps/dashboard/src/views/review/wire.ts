@@ -17,7 +17,8 @@ import { empty, esc, subj } from '../../lib/shell-page';
 import { rankRow } from '../../lib/words-plain';
 import { cardHead, linkOf, nextChip, nextTime, qblock, qinline, qplain, rankWhy, tlink, when, who, words } from '../words';
 import { answerPress, cardFields, press, putBackCard } from '../data';
-import { compoundBox, markAnswered, seenHash } from '../attachments';
+import { compoundBox, markAnswered, seenHash, sendable } from '../attachments';
+import { Q_WORDS_MAX, qTooLong } from '../../lib/question-detail';
 import { peekHide } from '../peeks';
 import { openFile } from '../peek-kinds';
 import { qAnswer, qRiskAge, qSubject } from '../words';
@@ -70,4 +71,8 @@ wireReview({
   flash,
   unflash,
   toast: (...a: unknown[]) => (window as unknown as { toast: (...b: unknown[]) => unknown }).toast(...a),
+  // kit-1759: #967's limit on the note and its words (real), and #928's files sent with it
+  Q_WORDS_MAX,
+  qTooLong,
+  sendable: (...a: Parameters<typeof sendable>) => sendable(...a),
 });

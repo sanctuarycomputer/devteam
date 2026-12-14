@@ -546,3 +546,12 @@ for (const [raw, title] of [['review/q-1', 'q-1'], ['review-preview?path=docs%2F
     assert.equal(head, `<div class="rv-top"><h4>${title}</h4>${RV_CLOSE}</div><p class="loading">Loading the review…</p>`);
   });
 }
+
+// ---- a caller that wires only the old seams draws as before (question-doc-link wires shell, wordsState and esc) ----
+test('linkify with only shell, wordsState and esc wired gives what it gave', async () => {
+  const W = await import(`${pathToFileURL(path.join(ROOT, `${DASH}lib/words-plain.ts`)).href}?${Math.random()}`);
+  const { wordsState } = await load(`${DASH}views/words/state.ts`);
+  W.wireWords({ shell: { DATA: { tickets: [], library: { links: [] } }, drafts: {}, PREVIEWS: new Map() }, wordsState, esc });
+  assert.equal(W.linkify('See http://example.test/#goal/g-1 and sanctuarycomputer/devteam#12.'),
+    'See http://example.test/#goal/g-1 and <a class="linkish" href="https://github.com/sanctuarycomputer/devteam/pull/12" target="_blank" rel="noopener noreferrer">devteam #12</a>.');
+});

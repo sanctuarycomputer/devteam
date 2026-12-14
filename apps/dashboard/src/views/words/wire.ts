@@ -4,7 +4,12 @@
 // import cycle can't hand the lib a binding not yet set; until that view is ported its stub throws
 // `not ported: <view>`. index.tsx and client.tsx both import this module, so the lib is wired on the server's
 // prerender and in the browser before any view calls it.
-import { wireWords } from '../../lib/words-plain';
+import { choicesOf, tlink, wireWords } from '../../lib/words-plain';
+import { copyLinkButton, permalinkHead, permalinkPrefixes } from '../../lib/copy-link';
+import { wireQuestionDetail } from '../../lib/question-detail';
+import { plannerAsked, plannerOfQ, talkPlanner } from '../thread-parts/answer-chip';
+import { qHasSubject, sjCard, wireSubjectCard } from '../thread-parts/subject-card';
+import { ATTACH } from '../attachments/pills';
 import { shell } from '../shell/state';
 import { wordsState } from './state';
 import { attachmentsState } from '../attachments/state';
@@ -48,4 +53,17 @@ wireWords({
   // kit-1128: kit-715's question view
   qvAskWords: (...a: Parameters<typeof qvAskWords>) => qvAskWords(...a),
   thAgo,
+  // kit-1759: page-parts@1's (each a stub until its port fills it) and the files each box holds
+  ATTACH,
+  copyLinkButton,
+  permalinkPrefixes,
+  permalinkHead,
+  qHasSubject,
+  sjCard,
+  plannerAsked,
+  plannerOfQ,
+  talkPlanner,
 });
+// kit-1759: the two stubs that read the page's own words: today's subject line, and what an answer sends
+wireSubjectCard({ esc, tlink, data: () => shell.DATA });
+wireQuestionDetail({ choicesOf });
