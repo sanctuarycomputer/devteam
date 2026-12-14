@@ -212,6 +212,16 @@ test('salience K6: an owner\'s line opens its latch whatever lower writers wrote
   W.put('supervisor', 'act', { class: 'add-ticket', what: 'did', signals: [k] }, T + HOUR);
   W.put(KIT1, 'observation', { ...loud, clarity: 0.6, source_key: k }, T + 2 * HOUR);
   assert.equal(keyAt(W, k, T + 3 * HOUR).latch.answer.owed, false);
+  // nor does it ride on an owner's rise that opened nothing: the owner's items alone are 0.2 up by the
+  // eighth day, since what the act answered has faded, and a faint note then is still only a faint note
+  const r = 'a rise left behind';
+  const ask = { source: 'owner', subject: 'app', kind: 'ask', detail: 'x', clarity: 1, stake: 3, urgency: 3, source_key: r };
+  W.put('owner', 'observation', ask, T);
+  for (const by of [KIT1, KIT2]) W.put(by, 'observation', { ...loud, source_key: r }, T + 1);
+  W.put('supervisor', 'act', { class: 'add-ticket', what: 'did', signals: [r] }, T + HOUR);
+  W.put('owner', 'observation', ask, T + DAY);
+  W.put(KIT1, 'observation', { ...loud, clarity: 0.01, source_key: r }, T + 8 * DAY);
+  assert.equal(keyAt(W, r, T + 8 * DAY).latch.answer.owed, false, 'a faint note after an owner line that opened nothing');
 });
 
 test('salience K6: weighing S only where a latch may open hides none: agents\' notes answered, then a finding', () => {
