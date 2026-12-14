@@ -555,3 +555,18 @@ test('linkify with only shell, wordsState and esc wired gives what it gave', asy
   assert.equal(W.linkify('See http://example.test/#goal/g-1 and sanctuarycomputer/devteam#12.'),
     'See http://example.test/#goal/g-1 and <a class="linkish" href="https://github.com/sanctuarycomputer/devteam/pull/12" target="_blank" rel="noopener noreferrer">devteam #12</a>.');
 });
+
+// ---- #967's limits, real in lib/question-detail.ts (ruling): a rule over 600 gets the page's own words ----
+test("limits: the answer's and the rule's, and what a 601-character rule is told", async () => {
+  const D = await load(`${DASH}lib/question-detail.ts`);
+  assert.equal(D.Q_WORDS_MAX, 50000);
+  assert.equal(D.Q_RULE_MAX, 600);
+  // the page's own qNum and qTooLong, taken from index.html by name
+  const page = read('docs/devteam/dashboard/index.html');
+  const line = (name) => { const m = new RegExp(`^const ${name} = .*$`, 'm').exec(page); assert.ok(m, `index.html's ${name}`); return m[0]; };
+  const P = vm.runInNewContext(`${line('Q_WORDS_MAX')}\n${line('qNum')}\n${line('qTooLong')}\n({ Q_WORDS_MAX, Q_RULE_MAX, qNum, qTooLong })`);
+  const said = (X) => `${X.qTooLong('A standing rule', 601, X.Q_RULE_MAX)} Or untick the rule: the answer itself holds up to ${X.qNum(X.Q_WORDS_MAX)}.`;
+  assert.equal(said(D), said(P));
+  assert.match(said(D), /shorten it by 1 character\b/);
+  for (const n of [601, 50001, 123456]) assert.equal(D.qTooLong('That answer', n, 600), P.qTooLong('That answer', n, 600), String(n));
+});

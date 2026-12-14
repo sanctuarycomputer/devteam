@@ -5,6 +5,8 @@ import { DAY } from '../../lib/shell-page';
 import { lineChart } from '../loop';
 import { attrs, drawerFor, fmtObj, historySection, notFound, peekFor, peekOf, psect, showDrawer } from '../peeks';
 import { dur, empty, esc, subj, tabBar } from '../shell';
+import { tabPanel } from '../../shared/shell/shell';
+import { flash, unflash } from '../../shared/flash/flash';
 import { $ } from '../shell/page';
 import { shell } from '../shell/state';
 import { cardHead, cardMenu, linkify, ticketMap, when, who, words } from '../words';
@@ -155,13 +157,23 @@ export function incidentBoard(incs: Loose) {
 export function renderMonitoring(d: Loose) {
   const ms = d.sensors || [];
   const down = ms.filter((m: Loose) => m.state === 'down');
-  const banner = down.length ? `<i class="icon-triangle-alert" aria-hidden="true"></i> ${down.map((m: Loose) => `<a href="#sensor/${encodeURIComponent(m.name)}">${esc(m.name)}</a> is down since ${esc(when(m.since))}${m.last?.error ? ` (${esc(m.last.error)})` : ''}`).join('; ')}` : '';
-  // only when it changes, so a screen reader announces an outage once
-  if ($('down-banner')!.innerHTML !== banner) { $('down-banner')!.innerHTML = banner; $('down-banner')!.hidden = !down.length; }
+  // a sensor down is a warning flash (kit-733, flash@1), keyed sensor:<name>, Open its peek: flashed only when its
+  // words change, so a screen reader announces an outage once; cleared when it is up or gone. Its card keeps its own
+  // last error and failed checks.
+  const said: Map<string, string> = ((renderMonitoring as Loose).down ??= new Map());
+  const now: Map<string, string> = new Map(down.map((m: Loose) => [m.name, JSON.stringify([`${m.name} is down since ${when(m.since)}`, m.last?.error ?? ''])]));
+  for (const n of [...said.keys()]) if (!now.has(n)) { said.delete(n); unflash(`sensor:${n}`); }
+  for (const [n, w] of now) {
+    if (said.get(n) === w) continue;
+    said.set(n, w);
+    const [text, detail] = JSON.parse(w);
+    flash({ key: `sensor:${n}`, tone: 'warning', clears: 'fix', text, detail, action: { label: 'Open', run: () => { location.hash = peekFor('sensor', n); } } });
+  }
   // the page (kit-93): its tabs, then Production or Fleet, written only when its HTML changed (focus kept)
   const fs = d.metrics?.findings || [];
-  const html = tabBar({ tabs: [{ id: 'production', label: 'Production', count: ms.length }, { id: 'fleet', label: 'Fleet', count: fs.length, waiting: true }], selected: autonomyState.SENSOR_TAB })
-    + (autonomyState.SENSOR_TAB === 'fleet' ? sensorsFleet(d) : sensorsProduction(d));
+  const sensorTabs = [{ id: 'production', label: 'Production', count: ms.length }, { id: 'fleet', label: 'Fleet', count: fs.length, waiting: true }];
+  const html = tabBar({ tabs: sensorTabs, selected: autonomyState.SENSOR_TAB, panel: 'sensors-pane' })
+    + tabPanel({ panel: 'sensors-pane', tabs: sensorTabs, selected: autonomyState.SENSOR_TAB }, autonomyState.SENSOR_TAB === 'fleet' ? sensorsFleet(d) : sensorsProduction(d));
   const el = $('monitoring');
   if ((el as Loose)!.__html !== html) { (el as Loose)!.__html = html; el!.innerHTML = html; bindPageTables(el, () => renderMonitoring(shell.DATA)); }
   if (autonomyState.SENSOR_TAB !== 'fleet') for (const m of ms.filter((x: Loose) => x.kind === 'http')) loadSensorSeries(m.name);

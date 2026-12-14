@@ -21,13 +21,16 @@ import { esc } from '../shell';
 import { $ } from '../shell/page';
 import { shell, viewer } from '../shell/state';
 import { hubRouteStart } from '../../lib/hub-route';
+import { pageClock } from '../board/changelog';
+import { Q_RULE_MAX, Q_WORDS_MAX, qApart, qCountPaint, qNum, qSentWords, qTooLong } from '../../lib/question-detail';
+import { hubCountsPost } from './hub-counts';
 import { askShown, tlCard, tlPins } from '../thread';
 import { threadState } from '../thread/state';
 import { inboxAt, inboxGo, inboxTyping, presStart, thDraw, thEscapePage, thFreshness, tlClose, tlFloating, tlOwn as layerField, tlRefresh } from '../threads-panel';
 import { threadsPanelState } from '../threads-panel/state';
 import { avFpSeen, leaveArtifact } from '../viewer';
 import { viewerState } from '../viewer/state';
-import { choicesOf, isOa, oaConfirming, oaOpen, oaPaint, oaState, toB64 } from '../words';
+import { isOa, oaConfirming, oaOpen, oaPaint, oaState, toB64 } from '../words';
 import { wordsState } from '../words/state';
 import { installHubFleet } from './hub-fleet';
 import { SAVING, answerPress, overlaid, press, redrawNow } from './press';
@@ -40,6 +43,8 @@ import { onPop } from '../shell/pop';
 // strips it; spec A5). Many are there because another view's stub returns `never`: the compiler reads the code
 // after a call into one as unreachable and types its names `never`. That view's port makes them unneeded.
 type Loose = any;
+// the page's global toast, looked up on window at call time as press.ts does, so a test's wrap of window.toast sees it
+const toast = (...a: Loose[]) => (window as Loose).toast(...a);
 
 
 export let STALE = false;
@@ -119,6 +124,8 @@ export async function loadNow() {
   const late = shell.DATA ? setTimeout(() => stop.abort(), READ_GIVE_UP_MS) : null;
   try {
     const r = await fetch('/api/data', { signal: stop.signal });
+    // the server's Date is stamped as the response starts: the clock read now, as its headers arrive, not after the body
+    const headAt = Date.now();
     // the body first: a read given up on mid-body leaves none of what its headers say applied
     const body = await r.text();
     const pv = r.headers.get('x-devteam-page');
@@ -131,11 +138,15 @@ export async function loadNow() {
     try { if (r.headers.get('x-devteam-public')) shell.PUBLIC = JSON.parse(r.headers.get('x-devteam-public') as Loose); } catch {}
     shell.PREVIEWS = r.headers.get('x-devteam-previews') === '1';
     STALE = r.headers.get('x-devteam-stale') === 'true';
+    const sd = Date.parse(r.headers.get('date') as Loose);
+    if (!Number.isNaN(sd)) pageClock.SERVER_SKEW = sd - headAt;
     try { d = JSON.parse(body); } catch { throw new Error(r.ok ? 'the server sent something that is not JSON' : `${r.status} ${body.slice(0, 400)}`); }
     if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
   } catch (e) {
+    pageClock.READ_OK = false;
     return showFailure(stop.signal.aborted ? `the server did not answer in ${READ_GIVE_UP_MS / 1000} s; trying again` : (e as Loose).message || String(e));
   } finally { clearTimeout((late as Loose)); }
+  pageClock.READ_OK = true;
   unflash('data-load');
   $('loading')!.hidden = true;
   document.querySelector('main')!.classList.remove('waiting');
@@ -183,6 +194,8 @@ export function inboxTitle(d: Loose) {
   const n = inboxCount(d);
   document.title = n ? `(${n}) devteam · ${d.project}` : `devteam · ${d.project}`;
   $('inbox-btn-n')!.textContent = n || '';
+  // and the hub that frames this page, for this project's tab
+  hubCountsPost();
 }
 
 export function bootData() {
@@ -230,7 +243,10 @@ export function bootData() {
     if (!t.matches?.('textarea[data-q]') || layerField(t)) return;
     shell.drafts[t.dataset.q] = t.value;
     for (const o of document.querySelectorAll(`textarea[data-q="${CSS.escape(t.dataset.q)}"]`)) if (o !== t && !layerField(o)) (o as Loose).value = t.value;
+    qCountPaint(t.dataset.q);
   });
+  // ticking the standing rule changes what the count is out of
+  document.addEventListener('change', (e: Loose) => { const r = e.target.closest?.('input[data-rulebox]'); if (r) qCountPaint(r.dataset.rulebox); });
   /* click-actions start */
   document.addEventListener('click', async (ev: Loose) => {
     const hb = ev.target.closest('[data-hold-id]');
@@ -254,6 +270,7 @@ export function bootData() {
       press(`g:${id}`, {
         build: () => (['let-go', 'restore'].includes(mode) ? { action: 'goal-decide', body: { id, verdict: mode } } : { action: 'goal-hold', body: { id, mode } }),
         overlay: holdOverlay(id, mode),
+        saved: ({ run: 'Running', drain: 'Draining', park: 'Parking', 'let-go': 'Let go', restore: 'Restoring' } as Loose)[mode],
         apply: () => { redrawNow(); redraw(); },
         onOk: () => { later(loadFleet); },
         errId,
@@ -269,6 +286,7 @@ export function bootData() {
       // the button says so at once; the goal shows met only once the server has checked it and agreed
       press(`g:${id}`, {
         build: () => ({ action: 'goal-met', body: { id } }),
+        saved: 'Marked met',
         apply: () => { mb.disabled = true; mb.textContent = 'Marking met…'; },
         restore: () => { const b = document.querySelector(`[data-met-id="${CSS.escape(id)}"]`); if (b) { (b as Loose).disabled = false; b.textContent = 'Mark met'; } },
         onOk: () => { redraw(); },
@@ -303,7 +321,12 @@ export function bootData() {
       return;
     }
     const cp = ev.target.closest('[data-copy]');
-    if (cp) { try { await navigator.clipboard.writeText(cp.dataset.copy); cp.textContent = 'Copied'; } catch { cp.textContent = 'Select and copy'; } return; }
+    if (cp) {
+      // the surface is read before the await: the button may be gone by the time the clipboard answers
+      const at = cp.closest('#drawer') ? 'peek' : cp.closest('#threads') ? 'threads' : 'page';
+      try { await navigator.clipboard.writeText(cp.dataset.copy); unflash('copy'); toast('Copied', { mono: cp.dataset.copy }); } catch { flash({ key: 'copy', tone: 'info', text: 'Select and copy', detail: cp.dataset.copy, at }); }
+      return;
+    }
     // Forget: record an unpublish through the kit's own action, for a publish line the owner won't
     // restore (the page is already not live; nothing on the box changes). Twice, as Let go is.
     const fg = ev.target.closest('[data-forget]');
@@ -314,7 +337,8 @@ export function bootData() {
       fg.classList.remove('confirm');
       press(`pub:${slug}`, {
         build: () => ({ action: 'artifact-publish', body: { op: 'unpublish', slug } }),
-        apply: () => { fg.disabled = true; fg.textContent = 'Forgotten'; },
+        apply: () => { fg.disabled = true; },
+        saved: 'Forgotten',
         restore: () => { const b = document.querySelector(`[data-forget="${CSS.escape(slug)}"]`); if (b) { (b as Loose).disabled = false; b.innerHTML = (b as Loose).dataset.was ?? 'Forget'; } },
         errId: `pub-${slug}`,
       });
@@ -328,6 +352,8 @@ export function bootData() {
       wordsState.picks[pick.dataset.pick] = pick.value;
       // one pick per question, made in whichever copy: the Inbox's card and the thread's show it alike
       for (const el of document.querySelectorAll(`input[data-pick="${CSS.escape(pick.dataset.pick)}"]`)) { (el as Loose).checked = (el as Loose).value === pick.value; el.closest('.choice')?.classList.toggle('picked', (el as Loose).checked); }
+      // the pick is part of what an owner-action's Send counts
+      qCountPaint(pick.dataset.pick);
       if (pick.value === '__other') pick.closest('[data-qcard]')?.querySelector('textarea[data-q]')?.focus();
       // another answer than Done: the not-done marks go, on every copy
       if (pick.value !== 'Done' && wordsState.NOT_DONE.delete(pick.dataset.pick)) oaPaint();
@@ -342,6 +368,7 @@ export function bootData() {
       cs.disabled = true; cs.textContent = 'Copying…';
       press(`q:${id}`, {
         build: () => ({ action: 'secret', body: { id, from_sources: true, grant } }),
+        saved: 'Posted',
         onOk: (out: Loose) => { if (/is answered/.test(out.out || '')) markAnswered(id, 'Posted'); },
         restore: () => { const b = document.querySelector(`[data-copy-secrets="${CSS.escape(id)}"]`); if (b) { (b as Loose).disabled = false; b.textContent = label; } },
         errId: id,
@@ -375,6 +402,7 @@ export function bootData() {
       inputs.forEach((el: Loose) => { el.value = ''; });
       press(`q:${id}`, {
         build: () => ({ action: 'secret', body: { id, values } }),
+        saved: 'Posted',
         onOk: (out: Loose) => { if (/is answered/.test(out.out || '')) markAnswered(id, 'Posted'); },
         restore: () => { const b = document.querySelector(`[data-post-secrets="${CSS.escape(id)}"]`); if (b) { (b as Loose).disabled = false; b.textContent = 'Post'; } },
         errId: id,
@@ -423,6 +451,7 @@ export function bootData() {
       const note = ((card as Loose)?.querySelector('textarea[data-q]')?.value ?? '').trim();
       if (cant.dataset.reply !== undefined && !note) { const e = $(`e-${errId}`); if (e) e.textContent = 'Write the note first.'; return; }
       const answer = cant.dataset.dontuse !== undefined ? "Don't use this sensor" : cant.dataset.reply !== undefined ? note : note ? `Can’t right now: ${note}` : 'Can’t right now';
+      if (answer.length > Q_WORDS_MAX) { const e = $(`e-${errId}`); if (e) e.textContent = qTooLong('That answer', answer.length, Q_WORDS_MAX); return; }
       const seen = seenHash(id);
       answerPress(id, card, errId, answer, () => ({ action: 'answer', body: { id, answer, seen } }));
       return;
@@ -452,6 +481,7 @@ export function bootData() {
       press(`g:${id}`, {
         build: () => ({ action: 'goal-decide', body: { id, verdict: 'let-go' } }),
         overlay: holdOverlay(id, 'let-go'),
+        saved: 'Let go',
         apply: () => { wordsState.OA_SET.set(id, { status: 'abandoned', at: new Date().toISOString() }); oaPaint(); redrawNow(); redraw(); },
         undo: () => { wordsState.OA_SET.delete(id); oaPaint(); },
         onOk: () => { later(loadFleet); },
@@ -480,9 +510,8 @@ export function bootData() {
       if (err) err.textContent = '';
       const goalId = btn.dataset.goalAsk;
       const qv = (shell.DATA as Loose).questions.find((x: Loose) => x.id === id);
-      // a card with choices sends the owner's words and their pick apart, the pick null for words alone, so
-      // the kit never reads words as a choice; a goal approval and an owner-action keep their own answers
-      const apart = !!qv && (choicesOf(qv) as Loose).length > 0 && !['goal-approval', 'owner-action', 'review'].includes(qv.kind) && !(qv.secrets || []).length;
+      // a card with choices sends the owner's words and their pick apart (qApart)
+      const apart = qApart(qv);
       // Done on an owner-action whose named records aren't all done: never an answer, however often it is
       // pressed. Each unchanged record says so, and the line above Send says what to do instead.
       if (isOa(qv) && picked === 'Done') {
@@ -498,7 +527,10 @@ export function bootData() {
       // the note is the rule's wording; without one, the chosen answer is the standing answer to questions like this.
       // A rule is at most 600 characters, and the kit keeps 600 bytes for it beside a long pick: one built
       // past that names the question and cuts the pick and the question, so the rule is never lost
-      if (asRule && note && note.length > 600) { if (err) err.textContent = 'A standing rule is at most 600 characters: shorten the note, or untick the rule.'; return; }
+      if (asRule && note && note.length > Q_RULE_MAX) { if (err) err.textContent = `${qTooLong('A standing rule', note.length, Q_RULE_MAX)} Or untick the rule: the answer itself holds up to ${qNum(Q_WORDS_MAX)}.`; return; }
+      // what the press sends, counted as the card's count counts it (qSentWords)
+      const sentWords = qSentWords(qv, note, picked, goalId);
+      if (sentWords.length > Q_WORDS_MAX) { if (err) err.textContent = qTooLong(goalId ? 'The notes' : 'That answer', sentWords.length, Q_WORDS_MAX); return; }
       const qText = qv?.question || '';
       const utf8 = (x: string) => new TextEncoder().encode(x).length;
       const cutTo = (x: string, max: number) => { let o = ''; for (const c of x) { if (utf8(o + c) > max - 3) return `${o.trimEnd()}…`; o += c; } return o; };
@@ -507,8 +539,8 @@ export function bootData() {
       const seen = seenHash(id);
       // files alone: the card says what the server records (no pick, and no words of the owner's)
       answerPress(id, card, errId, goalId ? picked + (note ? ` — ${note}` : '') : answer || filesWords(files.length), () => (goalId
-        ? { action: 'goal-decide', body: { id: goalId, verdict: (wordsState.GOAL_VERDICTS as Loose)[picked], notes: note || undefined } }
-        : { action: 'answer', body: { id, answer: apart ? note : answer, ...(apart ? { choice: picked || null } : {}), autonomy: auto ? Number(auto) : undefined, rule: rule || undefined, seen, ...(files.length ? { files } : {}) } }), goalId ? { plain: GOAL_REFUSAL } : { files });
+        ? { action: 'goal-decide', body: { id: goalId, verdict: (wordsState.GOAL_VERDICTS as Loose)[picked], notes: note || undefined, ...(files.length ? { files } : {}) } }
+        : { action: 'answer', body: { id, answer: apart ? note : answer, ...(apart ? { choice: picked || null } : {}), autonomy: auto ? Number(auto) : undefined, rule: rule || undefined, seen, ...(files.length ? { files } : {}) } }), goalId ? { plain: GOAL_REFUSAL, files } : { files });
       return;
     }
     // Keep it / Retire it on the Inbox's lesson card (a peek's Retire it starts a thread: kit-88 spec §2.3)
@@ -518,22 +550,28 @@ export function bootData() {
       const noteEl = document.querySelector(`textarea[data-know-note="${CSS.escape(kid)}"]`);
       const typed = (noteEl as Loose)?.value ?? '';
       const note = status === 'accepted' ? typed.replace(/\s+/g, ' ').trim() : '';
+      // the files dropped into its box go with Keep it or Retire it (kit-722); none while one is uploading or refused
+      const s = sendable(`know:${kid}`);
+      if (s.why) { const e = $(`e-${kid}`); if (e) e.textContent = s.why; return; }
+      const files = s.files;
+      let taken: Loose = null;
       // the lesson leaves the Inbox at once, and stays out until the data says it is kept or retired
       const pending = (k: Loose) => k.id === kid && k.status === 'candidate';
       press(`k:${kid}`, {
-        build: () => ({ action: 'knowledge', body: { id: kid, status, ...(note ? { note } : {}) } }),
+        build: () => ({ action: 'knowledge', body: { id: kid, status, ...(note ? { note } : {}), ...(files.length ? { files } : {}) } }),
         overlay: { data: (d: Loose) => ({ ...d, ooda: { ...d.ooda, knowledge: d.ooda.knowledge.filter((k: Loose) => !pending(k)) } }), agrees: (raw: Loose) => !raw.ooda.knowledge.some(pending) },
-        apply: () => { shell.drafts[`know:${kid}`] = typed; know.closest('.card')?.remove(); },
-        onOk: () => { delete shell.drafts[`know:${kid}`]; },
+        apply: () => { shell.drafts[`know:${kid}`] = typed; if (files.length) taken = takeAttach(`know:${kid}`); know.closest('.card')?.remove(); },
+        undo: () => { putAttach(`know:${kid}`, taken); taken = null; },
+        onOk: () => { taken = null; delete shell.drafts[`know:${kid}`]; },
         errId: kid,
       });
       return;
     }
     const corr = ev.target.closest('[data-correct]');
     if (corr) {
-      const form = document.querySelector(`[data-correct-form="${corr.dataset.correct}"]`);
-      (form as Loose)!.hidden = !(form as Loose)!.hidden;
-      if (!(form as Loose)!.hidden) (form!.querySelector('textarea[data-reason]') as Loose).focus();
+      const form = document.querySelector<Loose>(`[data-correct-form="${corr.dataset.correct}"]`);
+      form.hidden = !form.hidden;
+      if (!form.hidden) form.querySelector('textarea[data-reason]').focus();
       return;
     }
     // round 14: a chip in a detail card's box: one pick per box
@@ -564,18 +602,20 @@ export function bootData() {
       // bound to the question as this page showed it, like every answer
       const seen = ((shell.DATA as Loose)?.ooda?.answered || []).find((x: Loose) => x.id === id)?.hash ?? seenHash(id);
       const row = over.closest('.row-inline');
-      const was = row?.innerHTML;
-      // the answered card keeps its place; the row says what was sent, and comes back if refused
+      // the row leaves at once, and comes back if refused
       press(`q:${id}`, {
         // typed text with no picker: the owner's words alone, never read as a choice; with chips, the chip is the pick
         build: () => ({ action: 'answer', body: { id, answer, choice: chip || null, ...(files.length ? { files } : {}), ...(seen ? { seen } : {}) } }),
+        saved: `${late ? 'Your answer is in' : 'Overruled'}: ${shown || filesWords(files.length)}`,
         apply: () => {
           if (files.length) taken = takeAttach(`ov:${id}`);
-          if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> ${late ? 'Your answer is in' : 'Overruled'}: <b>${esc(shown || filesWords(files.length))}</b></span><span class="err" id="e-${esc(id)}"></span>`;
+          if (row) row.hidden = true;
         },
         restore: () => {
           const f = document.querySelector(`textarea[data-overrule="${CSS.escape(id)}"]`);
-          if (f) (f as Loose).value = typed; else if (row && was) row.innerHTML = was;
+          const r = f?.closest('.row-inline') ?? row;
+          if (r) r.hidden = false;
+          if (f) (f as Loose).value = typed;
           putAttach(`ov:${id}`, taken);
           taken = null;
         },
@@ -586,16 +626,23 @@ export function bootData() {
     const send = ev.target.closest('[data-correct-send]');
     if (send) {
       const id = send.dataset.correctSend;
-      const typed = (document.querySelector(`textarea[data-reason="${id}"]`) as Loose)!.value, reason = typed.replace(/[\r\n]+/g, ' ');
+      const typed = document.querySelector<Loose>(`textarea[data-reason="${id}"]`).value, reason = typed.replace(/[\r\n]+/g, ' ');
       // the Decide feed's forms are keyed dec:<id>, so a call listed in both feeds has two
       // a goal's impact (keyed imp:<id>) goes with the value the owner gives it
       const level = (document.querySelector(`select[data-impact="${id}"]`) as Loose)?.value;
       const form = send.closest(`[data-correct-form]`) ?? document.querySelector(`[data-correct-form="${CSS.escape(id)}"]`);
+      // the files dropped into its box go with it (kit-722); none while one is uploading or refused
+      const s = sendable(`c:${id}`);
+      if (s.why) { const e = $(`e-${id}`); if (e) e.textContent = s.why; return; }
+      const files = s.files;
+      let taken: Loose = null;
       press(`correct:${id}`, {
-        build: () => ({ action: 'correct', body: { id: id.replace(/^(dec|imp):/, ''), reason, ...(level ? { impact: Number(level) } : {}) } }),
-        apply: () => { if (form) { form.hidden = true; form.insertAdjacentHTML('afterend', `<p class="small answered-note" data-correct-sent="${esc(id)}"><i class="icon-circle-check" aria-hidden="true"></i> Correction sent</p>`); } },
+        build: () => ({ action: 'correct', body: { id: id.replace(/^(dec|imp):/, ''), reason, ...(level ? { impact: Number(level) } : {}), ...(files.length ? { files } : {}) } }),
+        undo: () => { putAttach(`c:${id}`, taken); taken = null; },
+        onOk: () => { taken = null; },
+        apply: () => { if (files.length) taken = takeAttach(`c:${id}`); if (form) form.hidden = true; },
+        saved: 'Correction sent',
         restore: () => {
-          document.querySelectorAll(`[data-correct-sent="${CSS.escape(id)}"]`).forEach((el: Loose) => el.remove());
           const f = document.querySelector(`[data-correct-form="${CSS.escape(id)}"]`);
           if (f) { (f as Loose).hidden = false; const r = f.querySelector(`textarea[data-reason="${CSS.escape(id)}"]`); if (r) (r as Loose).value = typed; }
         },
