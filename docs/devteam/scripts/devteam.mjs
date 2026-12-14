@@ -40,7 +40,9 @@ if (Number(process.versions.node.split('.')[0]) < 18) {
 // Claude Code stops on its permission prompt ("Dangerous rm operation") in a window nobody
 // watches; a subagent's prompt stops its whole session behind it. The session reads the reason and
 // writes the script file instead. It runs here, before anything else: it needs no repo, settings or
-// log, and the hook runs on every command. It only ever refuses; anything it can't read goes through.
+// log, and the hook runs on every command. It never lets through a command it couldn't check: a call
+// it can't read and a crash of its own end in exit 2, which blocks the call, with the reason on stderr.
+// A command it read and can't make out (an open quote) is judged as it stands, as before.
 //
 // It reads the line as a shell would, enough to find command words: quotes, comments, heredoc
 // bodies and redirections are not commands, so `rm` in a grep pattern, a commit message or a PR
@@ -50,6 +52,11 @@ if (Number(process.versions.node.split('.')[0]) < 18) {
 // sh -c / bash -c and eval are read again. Not covered: xargs rm (its paths come on stdin) and
 // find -delete or -exec rm (no variable path in the line).
 if (process.argv[2] === 'bash-ok') {
+  // the exit that says "checked", the deny printed or not: the hook names it, as an empty or cut-off script
+  // ends in 0 too. 0 for a session started by an older kit, whose hook names none
+  const checked = Number(process.argv[3]) || 0;
+  // exit 2 blocks the call on every Claude Code, and the session is shown stderr (bashOkHook says what to do next)
+  const unchecked = (why) => { process.stderr.write(`devteam: the kit's Bash guard could not check this command, so it was not run: ${why}. Run it again once.\n`); process.exit(2); };
   const WHY = 'Run any multi-step shell command, heredoc, or `rm` of a variable, glob or `$(…)` as a script file you write with your file tool and then run, never inline: a permission prompt stops the whole session. In that file, delete only paths built with `${VAR:?}` on every part, under a directory the script made or names literally, and never a path read from a file or from `$(…)`.';
   // the line as simple commands, each a list of words { text, expands }; subs: the text of each $(…) and `…`
   const lex = (src) => {
@@ -203,22 +210,25 @@ if (process.argv[2] === 'bash-ok') {
     }
     return null;
   };
-  // the hook's input, read to its end (a slow writer's stdin may come in parts); never waits long
-  const text = await new Promise((resolve) => {
+  // the hook's input, read to its end (a slow writer's stdin may come in parts); never waits long. The
+  // wait can end before a starved process has read what is already there: setImmediate reads it first.
+  const { text, ended } = await new Promise((resolve) => {
     let d = '';
-    const done = () => resolve(d);
-    const timer = setTimeout(done, 5000);
+    const done = (ended) => { clearTimeout(timer); resolve({ text: d, ended }); };
+    const timer = setTimeout(() => setImmediate(done, false), 5000);
     process.stdin.setEncoding('utf8');
     process.stdin.on('data', (c) => { d += c; });
-    process.stdin.on('end', () => { clearTimeout(timer); done(); });
-    process.stdin.on('error', () => { clearTimeout(timer); done(); });
+    process.stdin.on('end', () => done(true));
+    process.stdin.on('error', () => done(false));
   });
   let input = null;
-  try { input = JSON.parse(text || 'null'); } catch {}
+  try { input = JSON.parse(text); } catch { unchecked(ended ? 'what it was given is not JSON' : 'the call had not all arrived after 5 seconds'); }
+  const other = input?.tool_name && input.tool_name !== 'Bash'; // not this guard's to judge: its matcher is Bash
+  if (!other && typeof input?.tool_input?.command !== 'string') unchecked('the call it was given has no command');
   let hit = null;
-  try { hit = input?.tool_name && input.tool_name !== 'Bash' ? null : risky(input?.tool_input?.command); } catch { hit = null; }
+  try { hit = other ? null : risky(input.tool_input.command); } catch (e) { unchecked(`it crashed (${String(e?.message ?? e).slice(0, 160)})`); }
   if (hit) process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `devteam: refused before it could stop on a permission prompt nobody answers: \`${hit.slice(0, 160)}\` removes a path built from a variable, glob or $(…). ${WHY}` } })}\n`);
-  process.exit(0);
+  process.exit(checked);
 }
  /* bash-ok end */
 
@@ -66475,8 +66485,23 @@ function responderDirty(wt, seeded) {
 }
 // The PreToolUse hook every Claude Code session the kit starts gets: bash-ok on Bash (see it at the
 // top of this file), which refuses an inline rm of a variable, glob or $(…) before Claude Code can
-// stop on its prompt (worker.md, "Scripts go in files"); a timeout so a stuck node never holds a command.
-const bashOkHook = () => [{ matcher: 'Bash', hooks: [{ type: 'command', command: `node '${path.join(mainRoot, 'docs', 'devteam', 'scripts', 'devteam.mjs')}' bash-ok`, timeout: 10 }] }];
+// stop on its prompt (worker.md, "Scripts go in files"). It fails closed: only exit 42, which
+// the guard gives once it has checked, lets the call go on; any other (it can't start, it crashed, the script
+// is cut short and ended in 0) is exit 2, which blocks the call on every Claude Code, and one over its
+// timeout is blocked by onFailure (2.1.295 and later). Each call runs the main checkout's script afresh, so putting a working
+// one back there lets every session go on at its next command. The refusal names the file and the command
+// that does it, for the owner's terminal, as a session whose guard is broken can run nothing
+// (supervisor.md, "When the Bash guard fails"): the file before the last merge that changed it.
+// git restore, as a paste cut before its path fails, where git checkout would move the main checkout to an old commit.
+// The node is the one running the kit now, as the session's folder may pin another, too old or not
+// installed; the PATH's only where that one is gone. Claude Code prints the command before the reason: keep it short.
+const bashOkHook = () => {
+  const file = 'docs/devteam/scripts/devteam.mjs';
+  const fix = `cd ${shq(mainRoot)} && git restore --source="$(git log --first-parent -2 --format=%h -- ${file} | tail -1)" -- ${file}`;
+  const next = `devteam: the Bash guard failed, so this command was not run. Run it again once. If it fails again, stop using Bash and end the turn with this message. If only this session gets it, restart the session. If all do, ${file} in the main checkout is broken, and the next command goes through once the owner mends it in a terminal there. If git status shows that file changed: git checkout HEAD -- ${file}. If not, put back the version before its last change:\n${fix}`;
+  const command = `n=${shq(process.execPath)}; [ -x "$n" ] || n=node; "$n" ${shq(path.join(mainRoot, file))} bash-ok 42; [ $? -eq 42 ] && exit 0; printf '%s\\n' ${shq(next)} >&2; exit 2`;
+  return [{ matcher: 'Bash', hooks: [{ type: 'command', command, timeout: 30, onFailure: 'block' }] }];
+};
 // A Claude Code policy file for one session, passed with --settings: the owner's worker deny rules,
 // naming the main branch of the repo it works in. A worker or planner also gets the Stop hook
 // (stop-ok); the responder doesn't. Its path.
