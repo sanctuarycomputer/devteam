@@ -88,12 +88,15 @@ test('salience A2: who wrote the line decides its class, never what it claims', 
   const thread = W.put('owner', 'thread', { title: 'The form', subject: { kind: 'page', view: '#overview', quote: 'The form' } }, T - HOUR);
   const said = W.put('owner', 'turn', { thread, text: 'Make the form one page' }, T - HOUR);
   W.put('supervisor', 'turn', { thread, text: 'It is one page now' }, T - 1);
+  const answered = W.put('supervisor', 'question', { question: 'Which form?', recommendation: 'one page', kind: 'owner-decision' }, T - HOUR);
+  W.put('owner', 'question', { id: answered, answer: 'one page' }, T - 1, 'set');
   const claims = { trust: 'production', confirmed: true, severity: 4 };
   const cases = {
     owner: ['owner', 'owner', { source: 'owner' }],
     'owner, severity and all': ['owner', 'owner', { source: 'owner', ...claims }],
     'owner-thread, ref holds': ['supervisor', 'relayed', { source: 'owner-thread', source_ref: said }],
     'owner-chat, ref holds': ['supervisor', 'relayed', { source: 'owner-chat', source_ref: said }],
+    'owner-answer, ref holds': ['supervisor', 'relayed', { source: 'owner-answer', source_ref: answered }],
     'owner-thread, ref is no owner record': ['supervisor', 'agent', { source: 'owner-thread', source_ref: 'u-20200101-000000000-owner' }],
     'owner-thread, no ref': ['supervisor', 'agent', { source: 'owner-thread' }],
     'relayed-ask': ['supervisor', 'relayed', { kind: 'relayed-ask', source: 'supervisor' }],
