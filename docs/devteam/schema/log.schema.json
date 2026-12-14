@@ -2139,6 +2139,10 @@
             "type": "string",
             "description": "What materially changed since the owner answered the same decision, when a question asks it again (ask --new-because). The owner reads it first: \"Asked again because: …\"."
           },
+          "follows": {
+            "type": "string",
+            "description": "A one-way door's: the answered one-way door it names or whose answer led to it, when it is a different door (ask --follows <qid>). It never replaces that answer. Its context says what it decides that the other didn't."
+          },
           "no_default": {
             "type": "string",
             "description": "Why a question that would otherwise carry a default can't go ahead on the owner's silence (ask --no-default). The owner reads it with the question."

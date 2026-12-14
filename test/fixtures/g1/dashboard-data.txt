@@ -118,6 +118,7 @@ exit 0
     "registry-edit": "Changing a registry entry",
     "goal-impact": "Judging how much a goal matters",
     "orient-noise": "Ruling some signals to be noise",
+    "signal-explain": "Saying what a signal was",
     "gate-add": "Adding a check",
     "signal-tuning": "Tuning signal weights and production sensors",
     "one-way-door": "A change that can't be undone",

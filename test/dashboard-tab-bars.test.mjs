@@ -113,9 +113,9 @@ const press = async (q) => { await X.soon(STEADY(q), `${q} at rest`); await X.so
 // The sets: where the bar is, its panel, the head it's on, two of its tabs and the head each gives; inPanel: the
 // side panel's, beside a peek's scrim (the page's are under it)
 const SETS = {
-  lt: { name: 'Self Improvement (lt)', root: '#loop', panel: 'loop-pane', page: '#loop', a: ['observe', '#loop'], b: ['orient', '#loop?lt=orient'] },
-  st: { name: 'Sensors (st)', root: '#monitoring', panel: 'sensors-pane', page: '#sensors', a: ['production', '#sensors'], b: ['fleet', '#sensors?st=fleet'] },
-  gt: { name: 'Goals (gt)', root: '#goals', panel: 'goals-pane', page: '#goals', a: ['active', '#goals'], b: ['met', '#goals?gt=met'] },
+  lt: { name: 'Self Improvement (lt)', root: '#loop', panel: 'loop-pane', page: '#loop', a: ['observe', '#loop'], b: ['orient', '#loop/orient'] },
+  st: { name: 'Sensors (st)', root: '#monitoring', panel: 'sensors-pane', page: '#sensors', a: ['production', '#sensors'], b: ['fleet', '#sensors/fleet'] },
+  gt: { name: 'Goals (gt)', root: '#goals', panel: 'goals-pane', page: '#goals', a: ['active', '#goals'], b: ['met', '#goals/met'] },
   // kit-712 (dashboard-shell@4): the panel's tabs are Inbox | Terminal, Terminal giving th=supervisor; its sub tab
   // bar is now Terminal's Supervisor | Shell (Threads' Open and Resolved became the Inbox filter, a segmented
   // control, not a tab bar)
@@ -156,6 +156,24 @@ for (const s of Object.values(SETS)) {
     await X.soon(`location.hash === ${J(s.a[1])} && ${chosen(s)} === ${J(s.a[0])}`, `Back: ${s.a[0]}`);
   });
 }
+
+// kit-1563: a segment the page doesn't have opens the page, rewritten in place, one that doesn't decode too
+for (const [h, page] of [['#sensors/%', 'sensors'], ['#trust/100%', 'trust'], ['#goals/%zz', 'goals'], ['#board/x', 'board']]) {
+  test(`subpages: ${h} opens ${page}, rewritten in place`, SKIP(), async () => {
+    await X.load(h);
+    const shown = "[...document.querySelectorAll('main > section[data-page]')].filter((s) => getComputedStyle(s).display !== 'none').map((s) => s.dataset.page).join()";
+    await X.soon(`location.hash === ${J(`#${page}`)} && ${shown} === ${J(page)}`, `${page} shown, at its own address`);
+    assert.equal(await X.p.ev('history.state.page'), `#${page}`, "the entry's page head");
+  });
+}
+
+// and an entry an @10 page left, reloaded: its address and its stamp's page head, which a peek's close goes back to
+test('subpages: an entry stamped with the old form, reloaded, is rewritten with its stamp', SKIP(), async () => {
+  await X.load('#goals');
+  await X.p.ev("history.replaceState({ page: '#goals?gt=met', depth: 0, openedHere: false }, '', '#goals?gt=met'); window.__before = 1; location.reload(); void 0");
+  await X.soon(`!window.__before && location.hash === '#goals/met' && ${chosen(SETS.gt)} === 'met'`, 'reloaded on Met, at its own address');
+  assert.deepEqual(JSON.parse(await X.p.ev('JSON.stringify(history.state)')), { page: '#goals/met', depth: 0, openedHere: false });
+});
 
 // Self Improvement's counts: each tab's .n is its table's row count, none for 0 (S5)
 test("terminal A15: Self Improvement's tabs carry their tables' row counts", SKIP(), async () => {

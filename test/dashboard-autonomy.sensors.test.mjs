@@ -288,7 +288,7 @@ test('the Autonomy pages (part 3 of 4: Sensors, Fleet, and the sensor peek to ho
     await productionDrawn();
     assert.equal(await p.ev("(() => { const b = document.querySelector('#monitoring [role=\"tab\"][data-tab=\"production\"]'); b.focus(); return document.activeElement === b; })()"), true);
     await p.key('ArrowRight');
-    await soon("location.hash === '#sensors?st=fleet'", 'Fleet by ArrowRight');
+    await soon("location.hash === '#sensors/fleet'", 'Fleet by ArrowRight');
     await fleetDrawn();
     assert.equal(await selectedTab(), 'fleet');
     assert.equal(await p.ev('document.activeElement?.dataset?.tab ?? null'), 'fleet', 'the focus on the Fleet tab');
@@ -298,7 +298,7 @@ test('the Autonomy pages (part 3 of 4: Sensors, Fleet, and the sensor peek to ho
     assert.equal(await selectedTab(), 'production');
     // a click on a tab
     await p.click('#monitoring [role="tab"][data-tab="fleet"]');
-    await soon("location.hash === '#sensors?st=fleet'", 'Fleet by a click');
+    await soon("location.hash === '#sensors/fleet'", 'Fleet by a click');
     await fleetDrawn();
   });
 
@@ -308,7 +308,7 @@ test('the Autonomy pages (part 3 of 4: Sensors, Fleet, and the sensor peek to ho
     await polls(2);
     assert.equal(await selectedTab(), 'fleet');
     assert.equal(await p.ev("!!document.querySelector('#monitoring .sensor-card')"), false, 'Production not drawn');
-    assert.equal(await p.ev('location.hash'), '#sensors?st=fleet');
+    assert.equal(await p.ev('location.hash'), '#sensors/fleet');
     assert.deepEqual(await p.ev('window.__errors'), []);
   });
 
@@ -379,7 +379,7 @@ test('the Autonomy pages (part 3 of 4: Sensors, Fleet, and the sensor peek to ho
       ['Fixed 3 days ago and verified since; no lesson cites it', hot('Fixed 3 days ago and verified since; no lesson cites it')],
     ]);
     fx.peeks = swap(fx.peeks, [['connection refused', hot('connection refused')]]);
-    const pages = [['#governance', 'governance'], ['#trust', 'trust'], ['#sensors', 'sensors'], ['#sensors?st=fleet', 'fleet'], ['#retros', 'retros'], ['#awareness', 'awareness'], [`#class/${fx.ids.newFeature}`, 'the kind peek']];
+    const pages = [['#governance', 'governance'], ['#trust', 'trust'], ['#sensors', 'sensors'], ['#sensors/fleet', 'fleet'], ['#retros', 'retros'], ['#awareness', 'awareness'], [`#class/${fx.ids.newFeature}`, 'the kind peek']];
     for (const [hash, what] of pages) {
       await load(fx, hash);
       await soon("document.body.innerText.includes('onerror=') || !!document.querySelector('img[src=\"x\"]')", `${what}: the payload drawn`);

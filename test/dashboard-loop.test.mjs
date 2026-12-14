@@ -217,12 +217,12 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
     // the Kind filter and the Needs orienting toggle sit in the page header, and each is in the URL
     assert.equal(await p.ev("!!document.querySelector('.pagebar .extra select[data-f=\"kind\"]') && !!document.querySelector('.pagebar .extra button[data-f=\"orient\"]')"), true, 'both in the page header');
     await p.ev("(() => { const s = document.querySelector('.pagebar .extra select[data-f=\"kind\"]'); s.value = 'lesson'; s.dispatchEvent(new Event('change', { bubbles: true })); })()");
-    await soon("location.hash === '#loop?lt=orient&kind=lesson'", 'the Kind filter in the URL');
+    await soon("location.hash === '#loop/orient?kind=lesson'", 'the Kind filter in the URL');
     await soon(`${cellsOf('orient', 1)}.length > 0 && ${cellsOf('orient', 1)}.every((k) => k === 'lesson')`, 'lessons only');
     await go('#loop?lt=orient');
     await soon(`${rowsOf('orient')}.length >= 6`, 'every kind again');
     await p.click('.pagebar .extra button[data-f="orient"]');
-    await soon("location.hash === '#loop?lt=orient&orient=1'", 'the toggle in the URL');
+    await soon("location.hash === '#loop/orient?orient=1'", 'the toggle in the URL');
     await soon(`document.querySelector('.pagebar .extra button[data-f="orient"]')?.getAttribute('aria-pressed') === 'true' && ${cellsOf('orient', 5)}.length === 3 && ${cellsOf('orient', 5)}.every((x) => x)`, 'only what needs orienting');
     // the header holds them on Orient only
     await go('#loop?lt=act');
@@ -253,7 +253,7 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
 
   await t.test('every row of Observe, Orient, Decide and Act opens its record\'s peek on a click or Enter', async () => {
     for (const tab of ['observe', 'orient', 'decide', 'act']) {
-      const head = tab === 'observe' ? '#loop' : `#loop?lt=${tab}`;
+      const head = tab === 'observe' ? '#loop' : `#loop/${tab}`;
       await go(head);
       await soon(`${rowsOf(tab)}.length > 0`, `${tab}'s rows`);
       const n = await p.ev(`${rowsOf(tab)}.length`);
@@ -327,15 +327,15 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
 
   await t.test('the Trust Score\'s lessons link lands on Orient filtered to lessons', async () => {
     await go('#trust');
-    await soon("!!document.querySelector('#trust a[href=\"#loop?lt=orient&kind=lesson\"]')", 'the lessons link');
-    await p.ev("document.querySelector('#trust a[href=\"#loop?lt=orient&kind=lesson\"]').click()");
-    await soon("location.hash === '#loop?lt=orient&kind=lesson' && document.querySelector('#loop-tabs [aria-selected=\"true\"]')?.dataset.tab === 'orient'", 'Orient');
+    await soon("!!document.querySelector('#trust a[href=\"#loop/orient?kind=lesson\"]')", 'the lessons link');
+    await p.ev("document.querySelector('#trust a[href=\"#loop/orient?kind=lesson\"]').click()");
+    await soon("location.hash === '#loop/orient?kind=lesson' && document.querySelector('#loop-tabs [aria-selected=\"true\"]')?.dataset.tab === 'orient'", 'Orient');
     await soon(`${cellsOf('orient', 1)}.length > 0 && ${cellsOf('orient', 1)}.every((k) => k === 'lesson') && document.querySelector('.pagebar .extra select[data-f="kind"]')?.value === 'lesson'`, 'filtered to lessons, the filter showing it');
   });
 
   await t.test('Self Improvement\'s kind and orient are never remembered: a nav click carries neither, and a Library Kind filter never lands on it', async () => {
     await go('#loop?lt=orient&kind=lesson&orient=1');
-    await soon("location.hash === '#loop?lt=orient&kind=lesson&orient=1'", 'filtered');
+    await soon("location.hash === '#loop/orient?kind=lesson&orient=1'", 'filtered');
     await go('#library');
     // the Library's Kind filter, remembered
     await p.ev("localStorage.setItem('devteam.board.filters', JSON.stringify({ kind: 'artifact' })); void 0");
