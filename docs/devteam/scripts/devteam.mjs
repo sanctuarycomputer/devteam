@@ -58858,6 +58858,8 @@ function detectorPass(m, st) {
   const testNow = Date.parse(test.DEVTEAM_TEST_WATCH_NOW ?? '');
   const now = Number.isFinite(testNow) ? testNow : Date.now();
   const at = new Date(now).toISOString(), today = at.slice(0, 10);
+  // the test clock's lead on the machine's, taken once: none without one
+  const shift = Number.isFinite(testNow) ? testNow - Date.now() : 0;
   const cap = 3, budget = 2000, cost = Number(test.DEVTEAM_TEST_WATCH_EVAL_MS) || 0;
   detectorPass.spent ??= 0;
   let judged = 0;
@@ -58888,7 +58890,7 @@ function detectorPass(m, st) {
     return sensorObserve(m, line);
   };
   // the day of a log line, by the pass's clock
-  const dayOf = (o) => new Date(Date.parse(o.created_at) + now - Date.now()).toISOString().slice(0, 10);
+  const dayOf = (o) => new Date(Date.parse(o.created_at) + shift).toISOString().slice(0, 10);
   // the log wins over the state, for every rule either knows: an episode the log holds open is carried on
   // from its last line, one it has no open for is dropped, and one it tells more of takes its count and day,
   // and starts its clear and no-data times over: the rule fired since they began
