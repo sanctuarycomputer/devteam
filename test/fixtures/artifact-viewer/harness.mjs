@@ -119,8 +119,10 @@ const WATCH = `(() => {
 
 // Resolves after two frames: whatever was just set has been drawn.
 export const FRAMES = 'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))';
-const VIEWER_TAB = 'document.documentElement.classList.contains("viewer") && typeof TL === "object" && TL.have > 0';
-const LOADED = 'typeof DATA === "object" && DATA !== null && TL.have > 0';
+// Both ready waits hold until the page's load event (kit-1590, kit-784's cause): until it, Chrome makes a script's
+// hash change with no gesture replace the entry, so a close or Back after it lands off the page.
+const VIEWER_TAB = 'document.readyState === "complete" && document.documentElement.classList.contains("viewer") && typeof TL === "object" && TL.have > 0';
+const LOADED = 'document.readyState === "complete" && typeof DATA === "object" && DATA !== null && TL.have > 0';
 export const VIEW = "document.getElementById('artifact-view')";
 export const VIEWER_UP = `(!${VIEW}.hidden && document.body.classList.contains('av-open'))`;
 // Closed (spec §Acceptance checks): #artifact-view hidden, body without av-open, neither frame with a src.

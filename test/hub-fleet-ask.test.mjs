@@ -115,12 +115,17 @@ describe('the hub-fleet ask in Chrome: who is heard, what is posted, what is ans
     await until(() => p.evIn(O, `document.readyState === 'complete'`).catch(() => false), 'the sibling frame');
     await until(() => inD(`(() => { try { return (${DASH}).document.readyState === 'complete'; } catch { return false; } })()`).catch(() => false), 'the dashboard frame loaded');
     assert.deepEqual(await inD(wrap(DASH)), { path: '/', shell: true, underTop: true, framed: true }, "the hub's dashboard frame, wrapped");
-    // the listener proved installed: a valid ask answered (polled up to 30 s; a second answer, if any,
-    // given QUIET to land), then every count back to zero, so the cases start from nothing
-    const probe = nonce();
-    await fromHub('dash', ask('run', probe));
+    // the listener proved installed: a valid ask answered, then every count back to zero, so the cases
+    // start from nothing. The app installs it in an effect after hydration, which can come after the frame's
+    // load, and an ask sent before then is never heard: ask again, each time with a new nonce, every 500 ms
+    // for up to 30 s, and give any late answers QUIET to land
+    const probes = [];
     let heard = false;
-    for (let i = 0; i < 300 && !heard; i++) { heard = (await answersTo(probe)).length > 0; if (!heard) await sleep(100); }
+    for (let i = 0; i < 60 && !heard; i++) {
+      probes.push(nonce());
+      await fromHub('dash', ask('run', probes.at(-1)));
+      for (let j = 0; j < 5 && !heard; j++) { await sleep(100); heard = (await replies()).some((r) => probes.includes(r.nonce)); }
+    }
     if (!heard) assert.fail("the dashboard never answered a valid ask: the hub-fleet listener isn't installed");
     await sleep(QUIET);
     await inD(`(${DASH}).__fleetPosts.length = 0`);
@@ -141,6 +146,10 @@ describe('the hub-fleet ask in Chrome: who is heard, what is posted, what is ans
     assert.deepEqual(await q.ev(wrap('window')), { path: '/', shell: true, underTop: true, framed: false }, 'the tab, wrapped');
     const kid = await q.ev(wrap(KID));
     assert.deepEqual({ path: kid.path, underTop: kid.underTop, framed: kid.framed }, { path: '/index.html', underTop: true, framed: true }, "the tab's own frame, wrapped");
+    // the hub's tab in front again: opening q hid it, and in a hidden tab no frame is drawn, so the app in a
+    // frame cases 3 and 4 add would never finish booting. q, hidden, still gets messages and fetches
+    await p.send('Page.bringToFront');
+    await until(() => p.ev("document.visibilityState === 'visible'"), "the hub's tab in front");
   });
   after(async () => {
     let first = null;
