@@ -1,0 +1,16 @@
+{
+  "name": "migration-reviewed",
+  "on": [
+    "before-merge"
+  ],
+  "when": {
+    "paths": [
+      "db/migrate/**"
+    ]
+  },
+  "do": {
+    "check": "node scripts/migration-reviewed.mjs"
+  },
+  "else": "A migration needs a second review.",
+  "effect": "block"
+}
