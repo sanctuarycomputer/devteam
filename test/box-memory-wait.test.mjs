@@ -18,7 +18,7 @@ test('quiet cycles start only the metrics child and fold no log; the key holds w
   try {
     await untilLine(w, (l) => l.cycle >= 3, 'four snapshots');
     const L = w.lines();
-    assert.equal(L[0].log_reads, 1, 'the first snapshot reads the log');
+    assert.equal(L[0].log_reads, 0, 'the first snapshot folds nothing in the wait: its messages child reads the log (kit-600)');
     assert.equal(count(L[0], MESSAGES), 1, 'and starts messages once');
     assert.equal(count(L[0], ['metrics', '--json']), 1);
     for (const l of L.slice(1, 4)) {
@@ -38,7 +38,7 @@ test('an append to run/log changes the key, reads the log once and starts messag
   const w = startWait(X);
   try {
     const hit = await keyChange(X, w, () => phaseLine(X.F, 'build', 'build', { note: 'ping' }));
-    assert.equal(hit.log_reads, 1, 'one fold');
+    assert.equal(hit.log_reads, 0, 'no fold in the wait (kit-600)');
     assert.equal(count(hit, MESSAGES), 1, 'one messages child');
     assert.equal(count(hit, ['metrics', '--json']), 1, 'one metrics child');
     assert.equal(hit.children.length, 2);
@@ -62,7 +62,8 @@ test('a new file under project/log changes the key', async (t) => {
       write(file, line({ id: 'o-20260115-120000000-supervisor', type: 'observation', op: 'new', at: '2026-01-15T12:00:00.000Z', by: 'supervisor', subject: 'web', kind: 'note', detail: 'a line in a new log file', severity: 1, valence: 0 }));
     });
     assert.match(hit.key, /^project\/supervisor-2026-01\.jsonl \d+ /m, 'the new file is in the key');
-    assert.equal(hit.log_reads, 1);
+    assert.equal(hit.log_reads, 0);
+    assert.equal(count(hit, MESSAGES), 1, 'its messages child reads the new file');
   } finally { w.kill(); }
   X.F.ok(X.F.old, ['log-check']);
 });
