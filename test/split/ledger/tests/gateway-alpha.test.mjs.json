@@ -1,0 +1,7 @@
+{
+  "file": "test/gateway-alpha.test.mjs",
+  "ticket": "kit-1783-served-page-tests-and-stale-copies",
+  "sha256": "295f2169c402143c30c18bc588f8e515c84e973ef6b7bfd0c3398314f074a1bd",
+  "source_sha256": "84ceb895b7a49ee1b27504e3e33ea4986586043cdb61b28ac6741e158926af7a",
+  "note": "kit-1783: A4 expects the hub page's policy with the build's / hashes."
+}

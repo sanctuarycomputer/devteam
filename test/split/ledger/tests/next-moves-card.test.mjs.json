@@ -1,7 +1,7 @@
 {
   "file": "test/next-moves-card.test.mjs",
-  "ticket": "kit-1213-goal-cards-shared-forms",
-  "sha256": "d4dbba5723fc6afe2068a8db6240a77847749f85b18cc98a77be95a04bb94822",
-  "source_sha256": "faca5f1e9bb5def941c9a6aeebf713ee2dc544ba50d232516b39d05a6eed23fe",
-  "note": "kit-1110: kit-291's test (12b812c1) on the app: nextMoveLine from lib-dist, goalState, goalStateOf, goalCardHtml and the Steps section from the views' stripped sources. kit-1042: the string forms in the sandbox. kit-1213: the sandbox stubs subjData beside subj (goalCardHtml calls it)."
+  "ticket": "kit-1783-served-page-tests-and-stale-copies",
+  "sha256": "5c3a0cf129b56ca36420265b318423ed0a20626670a30a6d10e4ab0d99d22efc",
+  "source_sha256": "98560c0ec57467ad52d5fdded832bfd982074da11977b36f39229f8ee5b185ac",
+  "note": "kit-1783: main's 'waiting is calm, never red' subtest (52170630a) after 'stalled is red'. Before: kit-1110: kit-291's test (12b812c1) on the app: nextMoveLine from lib-dist, goalState, goalStateOf, goalCardHtml and the Steps section from the views' stripped sources. kit-1042: the string forms in the sandbox. kit-1213: the sandbox stubs subjData beside subj (goalCardHtml calls it)."
 }
