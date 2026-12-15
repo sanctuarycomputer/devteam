@@ -5461,7 +5461,8 @@ const PUSHED_TO_MAIN_TOKEN = 'merged-without-merge:pushed-to-main@1';
 function upgradeAt(token) {
   if (upgradeAtCache.has(token)) return upgradeAtCache.get(token);
   const ref = mainRef();
-  const file = `${kitRel ? `${kitRel}/` : ''}scripts/devteam.mjs`;
+  // all of scripts/: in the package the code is in cli.mjs and lib/, and devteam.mjs is the launcher (kit-1745)
+  const file = `${kitRel ? `${kitRel}/` : ''}scripts/`;
   // fixed for main's commit, so kept across processes (a search of main's whole history)
   const sha = ref && !kitRel.startsWith('..') ? mainSha() : null;
   const k = sha ? `u\0${gitCommonDirOf()}\0${shallowOf()}\0${sha}\0${file}\0${token}` : null;
@@ -32467,6 +32468,10 @@ function collectMetrics(since, reviewsSince = 0) {
   // both repos can be read; link-unreachable covers the rest. Only merges after this finding reached
   // home's main: merge didn't refuse them before, so older history raises nothing.
   const orderSince = upgradeAt('merged-out-of-order');
+  // No start date (the kit's scripts aren't in main's history, or git couldn't read it): one finding says the two
+  // merge checks can't judge, once main has a merge to judge (kit-1745).
+  const undated = ['merged-out-of-order', 'merged-without-merge'].filter((k) => upgradeAt(k) === null);
+  if (undated.length && mainRef() && ([...ts.values()].some((t) => mergedAt(t.id)) || git(['log', mainRef(), '--first-parent', '--merges', '-n', '1', '--format=%H']))) add('medium', 'merged-without-merge', 'start-date', `can't judge ${undated.join(' or ')}: found no commit on main that adds ${undated.length > 1 ? 'these checks' : 'this check'} to the kit's scripts/ (none does, or git couldn't search), so when ${undated.length > 1 ? 'they' : 'it'} began is unknown and no merge is checked for ${undated.length > 1 ? 'them' : 'it'}`, "until there is a start date, check by hand that main's merges went through devteam.mjs merge, each after the tickets it depends on; a date is found once main's history holds the kit's scripts/ and git can search it");
   for (const t of ts.values()) {
     const at = mergedAt(t.id);
     if (!at || orderSince === null || at < orderSince) continue;
