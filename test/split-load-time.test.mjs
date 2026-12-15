@@ -239,6 +239,9 @@ test("L12: SETTINGS_DEFAULTS in lib/settings-defaults.mjs stays there with the l
   // a literal with a statement after it stays in state: the statement is load-time work of state's own
   const tail = await on(defaults, STATE_FIXTURE.replace("export const UP = 'up';\n", "export const UP = 'up';\nflags.up = UP;\n"));
   assert.deepEqual([tail.refused, /^export const UP = 'up';$/m.test(tail.mods['state.mjs']), /const UP/.test(tail.mods['settings-defaults.mjs'])], [[], true, false]);
+  // and so does one with a statement on its own line
+  const beside = await on(defaults, STATE_FIXTURE.replace("export const UP = 'up';", "export const UP = 'up'; globalThis.x = 1;"));
+  assert.deepEqual([beside.refused, /^export const UP = 'up'; globalThis\.x = 1;$/m.test(beside.mods['state.mjs']), /const UP|globalThis/.test(beside.mods['settings-defaults.mjs'])], [[], true, false]);
   const noted = await on(defaults, STATE_FIXTURE.replace("export const UP = 'up';", "export const UP = 'up'; // a note"));
   assert.ok(noted.mods['settings-defaults.mjs'].includes("\nexport const UP = 'up'; // a note\n"), 'a comment after the literal comes along');
   // nothing moves beside a read of ENTRY or init, a let, or work only init may do: each is refused by name, as L9's are
@@ -248,6 +251,12 @@ test("L12: SETTINGS_DEFAULTS in lib/settings-defaults.mjs stays there with the l
     assert.match(x.refused[0].why, why);
     assert.match(x.mods['state.mjs'], /^export const UP = 'up';$/m, `${body}: the literal stays in state`);
   }
+  // when the init rule refuses for a reason of its own, the literal is back where it was: no module changed
+  const noHome = STATE_FIXTURE.replace(/\bhomeAt\b/g, 'homeThere');
+  const none = await on(defaults, noHome);
+  assert.deepEqual([none.refused.map((r) => r.site), none.changed], [['homeAt'], []]);
+  assert.equal(none.mods['state.mjs'], noHome, 'state is as it was');
+  assert.equal(none.mods['settings-defaults.mjs'], mod(["import { UP } from './state.mjs';"], defaults), 'the defaults are as they were');
   const third = await on('export const SETTINGS_DEFAULTS = { up: UP, o: O };\n');
   assert.deepEqual([third.refused.map((r) => r.why), /^export const UP = 'up';$/m.test(third.mods['state.mjs'])], [[`SETTINGS_DEFAULTS is read as literal data, as \`export const\` (kit-978), and kept in state it reads const O, imported from ${LIB}/other.mjs`], true]);
 });

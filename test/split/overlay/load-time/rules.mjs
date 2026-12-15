@@ -356,7 +356,8 @@ function bringLiterals(t) {
   return ds.map((d) => ({ file: DEFAULTS, decl: d.names[0], site: `from ${STATE}, unchanged: a literal ${KEPT.join(', ')} reads` }));
 }
 function ruleInit(t) {
-  const changed = bringLiterals(t), refused = [];
+  const before = [STATE, DEFAULTS].map((f) => [f, t.read(f)]);
+  const brought = bringLiterals(t), changed = [...brought], refused = [];
   initNames = new Set(); initLets = new Set();
   const list = libModules(t);
   const mods = readModules(list);
@@ -463,7 +464,8 @@ function ruleInit(t) {
       if (it.kind === 'decl' && !moving.has(m.units.find((u) => u.kind === 'init' && u.idx === idx))) changed.push({ file: STATE, decl: it.names[0], site: `carried from ${m.file} with the argv block, unchanged` });
     }
   }
-  if (refused.length) return { changed: [], refused };
+  // a refused rule changes nothing: what bringLiterals moved goes back
+  if (refused.length) { if (brought.length) for (const [f, text] of before) t.write(f, text); return { changed: [], refused }; }
   // write each module without what moved; state gets the lets in rank and init()
   for (const m of mods) {
     const gone = drop.get(m.file) ?? new Set();
