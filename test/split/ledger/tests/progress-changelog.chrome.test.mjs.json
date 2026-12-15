@@ -1,0 +1,7 @@
+{
+  "file": "test/progress-changelog.chrome.test.mjs",
+  "ticket": "kit-1770-apps-port-changelog",
+  "sha256": "a6b5ce4d3fe43296e3c596f440817b974a32a3a3ddee9e56b63480931c48d932",
+  "source_sha256": "2db21997a4f3e019658fb462050b0fcc28602787b86e8ea46a519e45cc556c7a",
+  "note": "kit-1770-apps-port-changelog: the goal-filter test holds /api/data itself in place of stubbing window.render, which the app's reads do not call; every assertion as main has it"
+}

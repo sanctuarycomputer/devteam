@@ -20,23 +20,19 @@ let fx = null;
 let done = null;
 before(async () => {
   if (!canDrive) return;
-  fx = await e2eFixture({ after: (f) => { done = f; } });
-  await records();
+  fx = await e2eFixture({ after: (f) => { done = f; } }, { more: records });
 }, { timeout: 600000 });
 after(async () => { await done?.(); });
 
 // What the fixture lacks: a ticket merged by its PR (a row in the Changelog), a met goal and a let-go one.
-async function records() {
-  const { ids, dt } = fx;
-  const { instances } = await (await fetch(`${fx.hub}/instances.json`)).json();
-  const { root } = instances.find((i) => i.name === 'alpha');
+function records({ alpha: root, ids, dt }) {
   const git = (...a) => {
     const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd: root, encoding: 'utf8', timeout: 60000 });
     assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.error ? r.error.message : r.stderr}`);
     return r.stdout.trim();
   };
   dt(['ticket', 'add', MERGED, '--json', J({ title: 'card schema', feature: ids.feature, component: 'pay', kind: 'build', size: 'S', risk: 'normal', serves: [ids.story], depends_on: [], touches: ['pay/schema/**'], done_when: ['the schema test passes'] })]);
-  // the merge, made without a checkout: alpha's dashboard is reading the working tree
+  // the merge, made without a checkout: main moves to it and the working tree stays as it is
   const base = git('rev-parse', 'HEAD');
   const tip = git('commit-tree', 'HEAD^{tree}', '-p', base, '-m', 'the card schema');
   git('update-ref', 'refs/heads/main', git('commit-tree', 'HEAD^{tree}', '-p', base, '-p', tip, '-m', `Merge pull request #1 from o/ticket/${MERGED}`), base);

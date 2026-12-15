@@ -15,6 +15,7 @@ import * as Progress from './progress';
 import * as Columns from '../../lib/board-columns';
 import * as Filter from '../../lib/board-filter';
 import BoardClient from './client';
+import ChangelogClient from './changelog.client';
 import Card from '../../shared/ui/card';
 import CardHead from '../../shared/ui/card-head';
 import Legend from '../../shared/ui/legend';
@@ -23,21 +24,36 @@ export default function View() {
   return (
     <>
       <section id="progress" data-page="progress">
-        <div className="g12">
-          <div className="c8 pg-col">
-            <Card className="chart" id="burnup-card">
-              <CardHead icon="chart-line" extra="Burn-up" end={<span className="end" id="forecast"></span>} />
-              <Legend id="legend"><span><i className="done"></i>done</span><span><i className="scope"></i>scope</span><span><i className="fc"></i>forecast</span><span className="dim">points: S = 1, M = 2</span></Legend>
-              <div id="burnup"></div>
-              <div className="tip" id="tip"></div>
-            </Card>
-            <Card><CardHead icon="book-open" extra="Stories" /><div id="w-stories"></div></Card>
+        <div id="pg-tabs"></div>
+        <div id="pg-pane" role="tabpanel">
+          <div className="pg-panel" data-panel="overview">
+            <div className="g12">
+              <div className="c8 pg-col">
+                <Card className="chart" id="burnup-card">
+                  <CardHead icon="chart-line" extra="Burn-up" end={<span className="end" id="forecast"></span>} />
+                  <Legend id="legend"><span><i className="done"></i>done</span><span><i className="scope"></i>scope</span><span><i className="fc"></i>forecast</span><span className="dim">points: S = 1, M = 2</span></Legend>
+                  <div id="burnup"></div>
+                  <div className="tip" id="tip"></div>
+                </Card>
+                <Card><CardHead icon="book-open" extra="Stories" /><div id="w-stories"></div></Card>
+              </div>
+              <div className="c4 pg-col">
+                <Card><CardHead icon="layers" extra="Features" /><div id="w-features"></div><div className="nogoal" id="w-nogoal"></div></Card>
+                <Card><CardHead icon="tag" extra="Releases" /><div id="w-releases"></div></Card>
+                <Card><CardHead icon="waves" extra="Waves" /><div id="w-waves"></div></Card>
+                <Card><CardHead icon="chart-column" extra="Points per week" /><div className="throughput" id="w-throughput"></div><div className="dim small" id="w-throughput-note" style={{ marginTop: '4px' }}></div></Card>
+              </div>
+            </div>
           </div>
-          <div className="c4 pg-col">
-            <Card><CardHead icon="layers" extra="Features" /><div id="w-features"></div><div className="nogoal" id="w-nogoal"></div></Card>
-            <Card><CardHead icon="tag" extra="Releases" /><div id="w-releases"></div></Card>
-            <Card><CardHead icon="waves" extra="Waves" /><div id="w-waves"></div></Card>
-            <Card><CardHead icon="chart-column" extra="Points per week" /><div className="throughput" id="w-throughput"></div><div className="dim small" id="w-throughput-note" style={{ marginTop: '4px' }}></div></Card>
+          <div className="pg-panel" data-panel="changelog" hidden>
+            <Card flush id="cl-unreleased">
+              <CardHead icon="git-merge" extra={<><span className="tag">Unreleased</span> · <span id="cl-un-n" role="status" aria-live="polite"></span></>} end={<span className="end live dim" id="cl-live" hidden><span className="dot green"></span><span id="cl-live-t">Live</span><span className="cl-live-age" id="cl-live-age"></span></span>} />
+              <p className="cl-note dim small" id="cl-note" hidden></p>
+              <ol className="cl-feed" id="cl-feed" aria-label="Merged, not in a release yet, newest first"></ol>
+              <p className="empty cl-empty" id="cl-empty" hidden>None</p>
+              <div className="cl-more" id="cl-feed-more"></div>
+            </Card>
+            <div id="cl-releases"></div>
           </div>
         </div>
       </section>
@@ -46,6 +62,7 @@ export default function View() {
         <div className="board" id="board-cols"></div>
       </section>
       <BoardClient />
+      <ChangelogClient />
     </>
   );
 }
