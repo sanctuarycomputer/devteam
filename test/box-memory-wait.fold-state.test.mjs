@@ -83,7 +83,9 @@ test('F7: an owner line written while the heartbeat after the first snapshot pus
   assert.ok(first.out.includes(`1 new line(s) from the owner: ${u1} `), `this wait names what its snapshot read:\n${first.out}`);
   const v = startWait(X);
   let out;
-  try { await untilLine(v, (l) => l.cycle >= 0, 'the next wait'); out = (await Promise.race([v.done, until(() => v.lines().some((l) => l.cycle >= 2), 'two more snapshots').then(() => ({ out: v.out() }))])).out; } finally { v.kill(); }
+  // ended, or past its third snapshot (a wait that never names it): killed either way, then read whole
+  try { await until(() => v.child.exitCode !== null || v.lines().some((l) => l.cycle >= 2), 'the next wait, to its third snapshot'); } finally { v.kill(); }
+  out = (await v.done).out;
   assert.ok(out.includes(`1 new line(s) from the owner: ${u2} `), `the next wait names the line written during the push, and only it:\n${first.out}---\n${out}`);
 });
 
