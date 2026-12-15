@@ -229,8 +229,7 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     await V.soon(`TL.open === ${J(N.plans)} && !document.getElementById('tl-card').hidden`, 'Answer opens the note\'s own card, where the ask is answered');
   });
 
-  // kit-1469: skipped in the apps tree (d-20261211-080412723): the app's openArtifact has no 404-to-main fallback; kit-1478 ports it
-  await t.test('V9: a round handed on a draft that is gone opens on main', { skip: 'the app\'s openArtifact does not open main for a gone draft (kit-273\'s 404 fallback, 2741bf434, unported); kit-1478 ports it' }, async () => {
+  await sub('V9: a round handed on a draft that is gone opens on main', async () => {
     const on = (id, at) => ({ ...JSON.parse(F.owner(['thread', 'show', id, '--json'])).subject, at });
     const gone = (row, id) => ({ ...row, subject: on(id, 'x-gone') });
     const V = await tabOf({
