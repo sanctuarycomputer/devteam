@@ -11,6 +11,14 @@
 //       (the guards decide); at most 64 kept, the oldest dropped; framed /#design-system makes no request; a
 //       framed /view/ page asks nothing of /api/term/; only hub-base and hub-visible are kept (64 other messages
 //       between the hub's two push nothing out).
+// kit-1806: the last hub-base is kept apart too, for the hub route (lib/hub-route.ts), which bootData() starts.
+//   E1  early.ts, imported with a window of its own: the last hub-base is given before takeEarly() and after, however
+//       often it is asked; only the parent's; none on a top-level page; takeEarly() still gives the events once.
+//   E2  that hub-base, through the listener hubRouteStart() returns: taken, and the head posted to the hub's origin;
+//       one a guard refuses changes nothing; in the viewer there is no listener.
+//   S3  the source: bootData() runs the kept hub-base through that listener.
+//   C1 (8) to (10), in Chrome: the hub that posts at the frame's load alone hears hub-route from the page; after a
+//       bad hub-base it hears none; and it hears none from a framed /view/ page.
 // The build is the tree's (docs/devteam/apps/dashboard), else apps/dashboard/out/, else EARLY_BOOT_OUT; with none
 // C1 skips, saying why, and in a tree with CI set it fails rather than skip when it can't drive Chrome.
 import { test } from 'node:test';
@@ -18,7 +26,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -74,6 +82,87 @@ test('S2 the source: takeEarly() removes the keeper\'s listener, and bootTermina
   assert.match(boot, /^export function bootTerminal\(\) \{\n  const early = takeEarly\(\);\n  if \(!viewer\(\)\) \{$/m, 'bootTerminal() takes the kept events first, outside if (!viewer()), so a viewer page stops keeping too');
 });
 
+// ---- kit-1806: the hub-base kept for the hub route ----
+
+// E1 and E2 import the .ts files as they are, so a Node that strips no TypeScript types (before 22.18) skips, saying so
+const NO_TYPES = process.features?.typescript ? false : 'this Node strips no TypeScript types (22.18+, 23.6+)';
+const PAGE = 'http://page.test:4400', HUB = 'http://hub.test:4401';
+const WINDOW = Object.getOwnPropertyDescriptor(globalThis, 'window'); // as it was before any test: each one puts it back
+// early.ts as a page loads it: its module state fresh, on a window of its own (it reads the global one at import)
+async function earlyOn(t, { framed = true, underTop = true } = {}) {
+  const listeners = { message: [], hashchange: [] }, posts = [];
+  class History { replaceState() {} }
+  const win = {
+    location: { origin: PAGE, hash: '#board' }, History,
+    addEventListener: (type, fn) => listeners[type].push(fn),
+    removeEventListener: (type, fn) => { listeners[type] = listeners[type].filter((f) => f !== fn); },
+  };
+  win.parent = framed ? { postMessage: (m, to) => posts.push([m.devteam, m.head, to]) } : win;
+  win.top = underTop ? win.parent : {};
+  Object.defineProperty(globalThis, 'window', { value: win, configurable: true, writable: true });
+  t.after(() => { if (WINDOW) Object.defineProperty(globalThis, 'window', WINDOW); else delete globalThis.window; });
+  const load = (...p) => import(`${pathToFileURL(path.join(DASH, 'src', ...p)).href}?${Math.random()}`);
+  const early = await load('views', 'terminal', 'early.ts');
+  const route = await load('lib', 'hub-route.ts');
+  const hear = (data, o = {}) => { const ev = { source: win.parent, origin: HUB, data, ...o }; for (const fn of [...listeners.message]) fn(ev); return ev; };
+  const base = (b, o) => hear({ devteam: 'hub-base', base: b }, o);
+  return { win, posts, listeners, early, route, hear, base };
+}
+
+test('E1 early.ts gives the last hub-base kept before the boot, before takeEarly() and after it, and takeEarly() still gives the events once', { skip: NO_TYPES }, async (t) => {
+  const p = await earlyOn(t);
+  assert.equal(p.early.earlyHubBase(), null, 'none yet');
+  const one = p.base(`${HUB}/#one/`), two = p.base(`${HUB}/#two/`), seen = p.hear({ devteam: 'hub-visible', visible: false });
+  p.base(`${HUB}/#other/`, { source: {} });
+  assert.equal(p.early.earlyHubBase(), two, 'the last one from the parent, as it came, not the hub-visible after it');
+  assert.deepEqual(p.early.takeEarly(), [one, two, seen], 'the terminal gets every event, in order');
+  assert.deepEqual(p.early.takeEarly(), [], 'and gets them once');
+  assert.equal(p.early.earlyHubBase(), two, 'the hub-base is still given after the terminal took its events');
+  assert.equal(p.early.earlyHubBase(), two, 'however often it is asked');
+  const many = await earlyOn(t), first = many.base(`${HUB}/#one/`);
+  for (let i = 0; i < 65; i++) many.hear({ devteam: 'hub-visible', visible: true });
+  assert.equal(many.early.earlyHubBase(), first, "65 messages after it push it out of the terminal's 64, not from here");
+  assert.equal(many.early.takeEarly().includes(first), false, 'the terminal has its last 64 alone, as before');
+  const top = await earlyOn(t, { framed: false });
+  top.base(`${HUB}/#one/`);
+  assert.deepEqual([top.listeners.message.length, top.early.earlyHubBase()], [0, null], 'a top-level page adds no listener and keeps none');
+});
+
+test("E2 the kept hub-base goes through the hub route's own guards: a good one is taken and the head posted, a refused one changes nothing", { skip: NO_TYPES }, async (t) => {
+  const good = await earlyOn(t);
+  good.base(`${HUB}/#one/`);
+  good.early.takeEarly();
+  const take = good.route.hubRouteStart(good.win, { viewer: false });
+  assert.deepEqual(good.posts, [], 'nothing by the start alone');
+  take(good.early.earlyHubBase());
+  assert.deepEqual([good.route.hubRoute.HUB_BASE, good.route.hubRoute.HUB_ORIGIN], [`${HUB}/#one/`, HUB], 'the base and its origin taken');
+  assert.deepEqual(good.posts, [['hub-route', '#board', HUB]], "the head posted once, to the hub's origin alone");
+  assert.ok(good.listeners.message.includes(take), 'it is the listener that takes the later ones');
+  for (const [why, b, o] of [["the page's own origin", `${HUB}/#one/`, { origin: PAGE }], ["origin 'null'", `${HUB}/#one/`, { origin: 'null' }], ['a javascript: base', 'javascript:alert(1)', {}], ['a base over 2,048', `${HUB}/${'x'.repeat(2048)}`, {}], ['a base that is no string', { length: 1, toString: () => `${HUB}/#one/` }, {}], ['a user name', 'http://me@hub.test:4401/', {}], ['a password', 'http://:pw@hub.test:4401/', {}]]) {
+    const bad = await earlyOn(t);
+    const ev = bad.base(b, o);
+    assert.equal(bad.early.earlyHubBase(), ev, `${why}: kept as it came, the guards being the route's`);
+    bad.route.hubRouteStart(bad.win, { viewer: false })(ev);
+    assert.deepEqual([bad.route.hubRoute.HUB_BASE, bad.route.hubRoute.HUB_ORIGIN, bad.posts], [null, null, []], `${why}: refused`);
+  }
+  // early.ts keeps only the parent's, and only a hub-base; were another kept, the route's own guards still refuse it
+  const other = await earlyOn(t);
+  other.route.hubRouteStart(other.win, { viewer: false })({ source: {}, origin: 'http://other.test:4402', data: { devteam: 'hub-base', base: 'http://other.test:4402/#one/' } });
+  assert.deepEqual([other.route.hubRoute.HUB_BASE, other.route.hubRoute.HUB_ORIGIN, other.posts], [null, null, []], 'another window, on another origin: refused');
+  other.route.hubRouteStart(other.win, { viewer: false })({ source: other.win.parent, origin: HUB, data: { devteam: 'hub-other', base: `${HUB}/#one/` } });
+  assert.deepEqual([other.route.hubRoute.HUB_BASE, other.route.hubRoute.HUB_ORIGIN, other.posts], [null, null, []], 'a message of another name: refused');
+  for (const [why, opts, viewer] of [['the viewer', {}, true], ['unframed', { framed: false }, false], ['not straight under the top window', { underTop: false }, false]]) {
+    const p = await earlyOn(t, opts);
+    assert.equal(p.route.hubRouteStart(p.win, { viewer }), null, `${why}: no listener to run it through`);
+  }
+});
+
+test('S3 the source: bootData() runs the kept hub-base through the listener hubRouteStart() returns, once', () => {
+  const boot = code(read(DASH, 'src', 'views', 'data', 'boot.ts'));
+  assert.equal(boot.match(/earlyHubBase\(\)/g)?.length, 1, 'bootData() asks for it once');
+  assert.match(boot, /\n  const onBase = hubRouteStart\(window, \{ viewer: !!viewer\(\) \}\);\n  const base = earlyHubBase\(\);\n  if \(onBase && base\) onBase\(base\);\n/, "through hubRouteStart()'s own listener, where there is one");
+});
+
 // ---- on a built dashboard, in Chrome ----
 
 const inTree = fs.existsSync(path.join(KIT, 'scripts', 'cli.mjs')) && fs.existsSync(path.join(KIT, 'apps', 'dashboard', 'csp-hashes.json'));
@@ -109,7 +198,7 @@ test('C1 framed by a hub that posts only on the frame\'s load, the built dashboa
       : k === 'cap65' ? [{ devteam: 'hub-base', base }, ...Array(64).fill({ devteam: 'hub-visible', visible: false })]
       : k === 'filter' ? [{ devteam: 'hub-base', base }, ...Array.from({ length: 64 }, (_, i) => [{ devteam: 'hub-other', visible: false }, 'hub-visible', {}, null][i % 4]), { devteam: 'hub-visible', visible: false }]
       : [];
-    return `<!doctype html><iframe id="f" style="width:1200px;height:800px;border:0"></iframe><script>const f = document.getElementById('f'); window.loads = 0; f.addEventListener('load', () => { window.loads++; for (const m of ${JSON.stringify(msgs)}) f.contentWindow.postMessage(m, ${JSON.stringify(to)}); window.postedAt = performance.timeOrigin + performance.now(); }); f.src = ${JSON.stringify(`${to}${u.searchParams.get('at') ?? '/'}`)};</script>`;
+    return `<!doctype html><iframe id="f" style="width:1200px;height:800px;border:0"></iframe><script>const f = document.getElementById('f'); window.loads = 0; window.routes = []; addEventListener('message', (e) => { if (e.source === f.contentWindow && e.data?.devteam === 'hub-route') window.routes.push([e.origin, e.data.head]); }); f.addEventListener('load', () => { window.loads++; for (const m of ${JSON.stringify(msgs)}) f.contentWindow.postMessage(m, ${JSON.stringify(to)}); window.postedAt = performance.timeOrigin + performance.now(); }); f.src = ${JSON.stringify(`${to}${u.searchParams.get('at') ?? '/'}`)};</script>`;
   };
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x');
@@ -231,5 +320,35 @@ test('C1 framed by a hub that posts only on the frame\'s load, the built dashboa
     const s = await state(p);
     if (await bootFirst(p)) t.diagnostic('(7) the boot may have come before the posts were delivered: the keeper\'s filter was not exercised');
     assert.deepEqual([s.o, s.h], [H, true], 'the hub origin taken and hubHidden true');
+  });
+
+  // kit-1806: the hub page posts nothing after the frame's load, so a hub-route it hears came of that hub-base
+  const routes = async (p) => JSON.parse(await p.ev('JSON.stringify(window.routes)'));
+  await t.test(`(8) the hub-base posted on the frame's load alone reaches the hub route: the hub hears the page's head, ${RUNS} of ${RUNS} runs`, async () => {
+    const red = [];
+    for (let i = 1; i <= RUNS; i++) {
+      const p = await hub('hidden', `/?case=h${i}#board`);
+      await booted(p, `run ${i}`);
+      await sleep(1500);
+      const r = await routes(p);
+      if (r.length !== 1 || r[0][0] !== T || r[0][1] !== '#board') red.push(`run ${i}: ${JSON.stringify(r)}`);
+      // the terminal took the same hub-base from its own buffer
+      assert.equal((await state(p)).o, H, `run ${i}: the terminal still has the hub's origin`);
+    }
+    assert.deepEqual(red, [], `want [[${JSON.stringify(T)}, "#board"]] on every run`);
+  });
+
+  await t.test('(9) a javascript: hub-base posted at load is refused by the hub route too: the hub hears nothing', async () => {
+    const p = await hub('bad', '/?case=bad#board');
+    await booted(p, 'bad');
+    await sleep(1500);
+    assert.deepEqual(await routes(p), [], 'no hub-route');
+  });
+
+  await t.test('(10) a framed /view/ page, a hub-base posted at its load, tells the hub nothing', async () => {
+    const p = await hub('hidden', '/view/artifact/x?case=view2#board');
+    await until(() => p.evIn(T, 'document.readyState === "complete"'), 'the framed /view/ page loaded');
+    await sleep(3000);
+    assert.deepEqual(await routes(p), [], 'no hub-route');
   });
 });

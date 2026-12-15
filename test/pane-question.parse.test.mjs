@@ -12,7 +12,9 @@ const fns = (() => {
   const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const i = src.indexOf('/* pane question start */'), j = src.indexOf('/* pane question end */');
   assert.ok(i >= 0 && j > i, 'the pane question block in devteam.mjs');
-  const f = vm.runInContext(`${src.slice(i, j)}\n;({ paneQuestionIn, paneAskingIn, paneDraftIn, paneReadyIn })`, vm.createContext({ crypto }));
+  // the class of status marks the block reads with, declared outside it (kit-1836)
+  const mark = src.match(/^const PANE_MARK = .*$/m)?.[0] ?? '';
+  const f = vm.runInContext(`${mark}\n${src.slice(i, j)}\n;({ paneQuestionIn, paneAskingIn, paneDraftIn, paneReadyIn })`, vm.createContext({ crypto }));
   // as this realm's own objects, so deepEqual compares them
   const plain = (x) => JSON.parse(JSON.stringify(x ?? null));
   return Object.fromEntries(Object.entries(f).map(([k, g]) => [k, (l) => plain(g(l))]));

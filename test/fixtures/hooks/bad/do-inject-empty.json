@@ -1,0 +1,7 @@
+{
+  "name": "empty-inject",
+  "on": "session-start",
+  "do": {
+    "inject": ""
+  }
+}

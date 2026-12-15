@@ -9,10 +9,14 @@ import { viewerState } from '../viewer/state';
 import { chipsGone, FILES_GONE } from './chips';
 import { secretRead } from './compound-box';
 import { showUpload, uploadClose, uploadRouted } from './image';
-import { addFiles, ATTACH, drawPills, dropOf } from './pills';
+import { bootTextPaste } from './paste';
+import { ATTACH, drawPills, dropOf } from './pills';
 import { onPop } from '../shell/pop';
 // `Loose` is `any`: events and elements as the listeners take them, untyped in index.html. A cast is a type only.
 type Loose = any;
+
+// the drop's bare call finds the page's global, as index.html's does (kit-1766)
+const addFiles = (...a: Loose[]) => (window as Loose).addFiles(...a);
 
 export function bootAttachments() {
   for (const kind of ['dragenter', 'dragover']) {
@@ -86,4 +90,5 @@ export function bootAttachments() {
   }, true);
   onPop(uploadRouted);
   window.addEventListener('hashchange', uploadRouted, true);
+  bootTextPaste();
 }
