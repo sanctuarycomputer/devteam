@@ -465,7 +465,7 @@ test('salience A5: signals lists the keys over the bar with what they owe, signa
     ['two of the three', ['explain', key, '--reason', 'x', '--deferred'], /takes one of/],
     ['a reason with no words', ['explain', key, '--reason'], /--reason says why/],
     ['no action with no words', ['explain', key, '--no-action', ' '], /--no-action says why/],
-    ['another verb', ['judge', key], /usage: signal explain/],
+    ['another verb', ['weigh', key], /usage: signal explain/],
     ['a worker', ['explain', key, '--reason', 'x'], /the supervisor does this/, { DEVTEAM_RUN: W.run, DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: KIT1 }],
   ]) {
     const r = F.run(F.old, ['signal', ...args], env);
