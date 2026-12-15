@@ -182,7 +182,12 @@ test('DW2: a listed part missing from a split tree is an error naming it', () =>
   // hubLogger's declaration taken out of its module
   const { f, pl } = declOf('hubLogger');
   const cut = lines(tree[f]).filter((_, i) => i + 1 < pl.from || i + 1 > pl.to).join('\n');
-  refused(changed(TREE, commit('tree missing', TREE, { [f]: cut })), 'hubLogger', 'missing');
+  const missing = commit('tree missing', TREE, { [f]: cut });
+  refused(changed(TREE, missing), 'hubLogger', 'missing');
+  // missing at --since alone, it is a part the range adds
+  const added = changed(missing, TREE);
+  assert.equal(added.status, 3, `added: ${added.stderr}${added.stdout}`);
+  assert.equal(added.stdout, minor(['hubLogger']));
 });
 
 test('DW2: a listed part in two files of a split tree is an error naming it', () => {
@@ -191,7 +196,9 @@ test('DW2: a listed part in two files of a split tree is an error naming it', ()
   const copy = lines(tree[f]).slice(pl.from - 1, pl.to).join('\n');
   const other = holderOf(tree, 'cmdMetrics');
   assert.notEqual(other, f);
-  refused(changed(TREE, commit('tree twice', TREE, { [other]: `${tree[other]}${copy}\n` })), 'probeHello', 'twice');
+  const twice = commit('tree twice', TREE, { [other]: `${tree[other]}${copy}\n` });
+  refused(changed(TREE, twice), 'probeHello', 'twice');
+  refused(changed(twice, TREE), 'probeHello', 'twice at --since');
 });
 
 test('DW3: a change to a package file the image doesn\'t run is still a patch', () => {

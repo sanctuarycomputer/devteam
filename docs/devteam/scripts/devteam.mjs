@@ -47859,9 +47859,10 @@ async function imageChanges(since, to, { smoke = false } = {}) {
     // what every image command runs whole, unless a listed part holds the change: the launcher, the
     // entry, and the load-time work in the modules (cli-modules@1): init, where the split moves a listed
     // part's value (homeAt's, SUPERVISOR_UP_FILE's) leaving `export let` in its place, and ENTRY, the
-    // entry's path the split writes for import.meta.url. A module's other rest is its
-    // imports region, which a tool writes and merge checks (generated_regions): a change that matters
-    // changes a part.
+    // entry's path the split writes for import.meta.url. A module's other rest is not
+    // counted: its imports region, which a tool writes and merge checks (generated_regions), and what
+    // is outside every declaration, which is comments only (cli-modules@1 lets no module run a
+    // statement at load).
     if (f === S && !base.split && !head.split) { if (leaves.includes('r:')) add(S, '(rest)'); }
     else {
       const loose = leaves.filter((k) => !held.has(k));
