@@ -445,13 +445,18 @@ test("S7 box-pins changed names an edit to servePage or servePageAsset as an ima
   const SCRIPT_REL = 'docs/devteam/scripts/devteam.mjs';
   for (const [name, image] of [['servePage', true], ['servePageAsset', true], ['serveAppFiles', false]]) {
     git(['checkout', '-q', '-B', `edit-${name}`, 'v9.1.0']);
-    const file = path.join(R, SCRIPT_REL);
+    // the edit goes into the file under the kit's scripts/ that declares it (at the source devteam.mjs, in a
+    // split tree its module); the command run is still devteam.mjs
+    const decl = new RegExp(`^(?:export )?function ${name}\\(.*\\{$`, 'm');
+    const under = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? under(path.join(d, e.name)) : e.name.endsWith('.mjs') ? [path.join(d, e.name)] : []));
+    const holders = under(path.join(R, 'docs', 'devteam', 'scripts')).filter((x) => decl.test(fs.readFileSync(x, 'utf8')));
+    assert.equal(holders.length, 1, `S7 one file under scripts/ declares ${name}`);
+    const file = holders[0];
     const text = fs.readFileSync(file, 'utf8');
-    const head = new RegExp(`^function ${name}\\(.*\\{$`, 'm').exec(text);
-    assert.ok(head, `S7 devteam.mjs declares ${name}`);
+    const head = decl.exec(text);
     fs.writeFileSync(file, text.replace(head[0], () => `${head[0]}\n  // kit-983 probe`));
     git(['commit', '-qam', `edit ${name}`]);
-    const r = spawnSync(process.execPath, [file, 'box-pins', 'changed', '--since', 'v9.1.0'], { cwd: R, encoding: 'utf8', env, timeout: 240000 });
+    const r = spawnSync(process.execPath, [path.join(R, SCRIPT_REL), 'box-pins', 'changed', '--since', 'v9.1.0'], { cwd: R, encoding: 'utf8', env, timeout: 240000 });
     if (image) {
       assert.equal(r.stdout, `image: ${SCRIPT_REL}#${name}\nkind: minor (1 changes the image runs)\n`, `S7 an edit to ${name} is an image change: ${r.stderr}`);
       assert.equal(r.status, 3, `S7 ${name}: exit 3`);

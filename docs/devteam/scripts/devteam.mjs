@@ -59772,17 +59772,33 @@ function sensorStateFromLog(name) {
 }
 // The open episode of a sensor's watch rule as the log has it (episode@1, kit-1335): the kit's own lines
 // (fromSensor, kind metric-anomaly) whose source_key starts watch:<sensor>:<rule>:. → { open (the open line
-// of the latest episode with no close), last (that episode's latest line), opened (how many episodes opened
-// on day, a UTC yyyy-mm-dd, by episode.opened_at) }. An episode's lines are not told apart by their times:
-// the log has a file a month, so after a clock ahead past a month's end its later lines can be dated before
-// its open. A close ends it whatever its date, and its latest line is the one with the most days fired.
-// So a poll killed between a line and its state's save, a lost state file or a new machine never opens an
-// episode twice (finding F1-5).
+// of the latest episode with no close that no later one replaced), last (that episode's latest line), opened
+// (how many episodes opened on day, a UTC yyyy-mm-dd, by episode.opened_at) }. An episode's lines are not
+// told apart by their times: the log has a file a month, so after a clock ahead past a month's end its later
+// lines can be dated before its open. A close ends it whatever its date, and its latest line is the one with
+// the most days fired. So a poll killed between a line and its state's save, a lost state file or a new
+// machine never opens an episode twice (finding F1-5).
+// An episode with no close is replaced once another episode's open was written after it (kit-1805): the kit
+// opens one only while the log holds none open, so the earlier one was left behind (two overlapping polls, a
+// hand edit). It stays closed; otherwise it would come back once the later one closed, and the next incident
+// would write no open and no alert. After is the order the lines were written, never their times: a line
+// comes after those before it in its own log file (appendLog only appends), and every line of an episode
+// after its open. So an open is after the episode when it is written later in a file that holds one of the
+// episode's lines. Where nothing orders two episodes with no close, the later dated is taken, as before.
 function episodeOpenInLog(sensor, rule, day) {
   const pre = `watch:${sensor}:${rule}:`;
   const lines = logObjects('observation').filter((o) => fromSensor(o) && o.kind === 'metric-anomaly' && typeof o.source_key === 'string' && o.source_key.startsWith(pre) && isObj(o.episode)).sort(byTime);
   const ended = new Set(lines.filter((o) => o.episode.state === 'close').map((o) => o.source_key));
-  const key = lines.filter((o) => !ended.has(o.source_key)).at(-1)?.source_key;
+  // where each observation was written: its log file, and its line there
+  const pos = memo('observation-pos', () => { const m = new Map(); for (const l of readLog().lines) if (l.type === 'observation' && !m.has(l.id)) m.set(l.id, l); return m; });
+  const replaced = (key) => {
+    // the first line of the episode in each file it was written to
+    const first = new Map();
+    for (const o of lines) { const p = pos.get(o.id); if (o.source_key === key && p && !(first.get(p.__file) <= p.__line)) first.set(p.__file, p.__line); }
+    return lines.some((o) => { const p = pos.get(o.id); return o.source_key !== key && o.episode.state === 'open' && !!p && first.get(p.__file) < p.__line; });
+  };
+  const left = new Set([...new Set(lines.map((o) => o.source_key))].filter((k) => !ended.has(k) && replaced(k)));
+  const key = lines.filter((o) => !ended.has(o.source_key) && !left.has(o.source_key)).at(-1)?.source_key;
   const live = lines.filter((o) => o.source_key === key);
   const open = live.find((o) => o.episode.state === 'open') ?? null;
   const last = live.reduce((a, o) => (a && a.episode.count > o.episode.count ? a : o), null);
