@@ -43020,7 +43020,7 @@ const OPERATOR_OPENING = 'You are the sanctuarycomputer/devteam operator for thi
 // its own (cloud/Dockerfile): DEVTEAM_ROLE=operator, the agent command a supervisor here would be
 // started with (DEVTEAM_OPERATOR_COMMAND, else this project's agent_command), and operator.md as
 // its system prompt when the agent is Claude Code (so it outlives a compaction), else at the head of
-// its first prompt. DEVTEAM_KIT is this kit, for the commands operator.md names. Under a lock, and
+// its first prompt. DEVTEAM_KIT is the script those commands run (below), for operator.md. Under a lock, and
 // never where an agent or anything else already has the window: { say, started }.
 function operatorStart() {
   if (onBox()) return { started: false, say: 'NOT started (on a box the operator is window 0 of tmux session home, and the boot starts it: restart the box, or start it in that window as cloud/Dockerfile does)' };
@@ -43061,7 +43061,13 @@ function operatorStart() {
     // from before pane options keeps only the note)
     tmux(['set-option', '-p', '-t', pane, OPERATOR_MARK, '1']);
     writeJson(operatorStartFile(), { pane, at: Date.now(), server: tmuxServerPid() });
-    const line = `cd ${shq(dir)} && export DEVTEAM_ROLE=operator DEVTEAM_KIT=${shq(fileURLToPath(import.meta.url))}; ${marker}${cmd}${resumed ? ' --continue' : ''}${claude ? ` --append-system-prompt "$(cat ${shq(doc)})"` : ''} "$(cat ${shq(promptFile)})"`;
+    // the script a person would run. An install runs one version (main's .kit, the hub's ~/.devteam/hub, an
+    // image's): in a project, main's launcher, which follows main's pin; else the devteam.mjs beside this file
+    // (this file itself, as one script)
+    const self = fileURLToPath(import.meta.url);
+    const installed = realOrSelf(self).split(path.sep).includes('node_modules');
+    const script = installed && fs.existsSync(path.join(mainRoot, 'docs', 'devteam', 'project')) && fs.existsSync(kitAt(mainRoot)) ? kitAt(mainRoot) : path.join(path.dirname(self), 'devteam.mjs');
+    const line = `cd ${shq(dir)} && export DEVTEAM_ROLE=operator DEVTEAM_KIT=${shq(script)}; ${marker}${cmd}${resumed ? ' --continue' : ''}${claude ? ` --append-system-prompt "$(cat ${shq(doc)})"` : ''} "$(cat ${shq(promptFile)})"`;
     if (!typeLine(pane, line)) { fs.rmSync(operatorStartFile(), { force: true }); return { started: false, say: `NOT started (its window opened but could not be typed into: pane ${pane})` }; }
     // Claude Code asks once whether to trust a folder it hasn't run in, and waits there: nothing
     // here answers that for the owner, so the first start says where to
@@ -57835,12 +57841,24 @@ const recurringLock = Object.freeze({
   release(me) {
     if (recurringLock.mine(recurringLock.read(), me)) try { fs.unlinkSync(recurringLock.file()); } catch {}
   },
-  // this kit's runner (an argument that is this script, then recurring run --due): never a reused
+  // this project's runner: its script, then recurring run --due. The script is this one, or devteam.mjs
+  // or cli.mjs of one of this repo's checkouts or of an install in main's .kit: from layout 2 the
+  // launcher runs the kit in its own process, so a runner's command line names either. Never a reused
   // pid, a --draft, or another instance's runner
   isRunner(pid) {
     const a = processInfo(pid)?.args ?? [];
-    const self = realPath(fileURLToPath(import.meta.url));
-    return a.some((x, i) => a[i + 1] === 'recurring' && a[i + 2] === 'run' && a[i + 3] === '--due' && realPath(x) === self);
+    const i = a.findIndex((x, n) => n > 0 && a[n + 1] === 'recurring' && a[n + 2] === 'run' && a[n + 3] === '--due');
+    if (i < 0 || a.slice(i + 1).includes('--draft')) return false;
+    let cwd = mainRoot;
+    try { cwd = fs.readlinkSync(`/proc/${pid}/cwd`); } catch {}
+    const script = realPath(path.resolve(cwd, a[i]));
+    if (script === realPath(fileURLToPath(import.meta.url))) return true;
+    if (!['devteam.mjs', 'cli.mjs'].includes(path.basename(script))) return false;
+    // an install of main's, this one or another version's
+    if (script.startsWith(`${realPath(path.join(mainRoot, 'docs', 'devteam', '.kit'))}${path.sep}`)) return true;
+    const r = recurringRegistry.git(['worktree', 'list', '--porcelain'], { cwd: mainRoot });
+    const checkouts = [mainRoot, ...(r.ok ? r.out.split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9)) : [])];
+    return checkouts.some((c) => path.dirname(script) === realPath(path.join(c, 'docs', 'devteam', 'scripts')));
   },
   // the groups holding a live process whose marker starts with prefix (`<pid>:<start>:`, one
   // runner's): the check it was on, and any it started after its lock was last read
