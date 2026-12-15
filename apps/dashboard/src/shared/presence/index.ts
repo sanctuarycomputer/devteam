@@ -4,6 +4,7 @@
 // faces, @9's cursors and @10's quiet timer), which the dashboard and the hub share. It is index.html's devteam-shell-js
 // from "the presence client" to the block's end, moved as is: its only changes are `export ` before each top-level
 // declaration (`: Loose` on a const), PRESENCE_TABS as @7 wrote it (the app has no SUBPAGES until kit-1565 ports @11),
+// its window `message` listener given as presence.hubWord too (bootTerminal() runs the messages kept from before it through it),
 // and the four shell names it reads (escHtml, parseHead, headFor, shellPages) as bindings wirePresence sets once
 // (each app's view does: threads-panel/wire.ts, hub-threads/presence.ts), because test/apps-page-seam.test.mjs loads this file alone: it imports nothing, and at
 // import touches no DOM but the block's one `message` listener, as the page's block does where a window exists.
@@ -784,7 +785,7 @@ export const presence: Loose = (() => {
   }
   // the hub's word (dashboard-shell@3, presence@1 §9), every guard in @3's order; a hub-base's origin is kept
   if (typeof window !== 'undefined' && window.addEventListener) {
-    window.addEventListener('message', (ev) => {
+    window.addEventListener('message', S.hubWord = (ev) => {
       if (ev.source !== window.parent || window.parent === window) return;
       const m = ev.data;
       if (!m || typeof m !== 'object') return;
@@ -828,6 +829,8 @@ export const presence: Loose = (() => {
       here();
       later();
     },
+    // kit-1764: that listener, for the hub's messages kept from before it was in (views/terminal/early.ts)
+    hubWord: (ev) => S.hubWord?.(ev),
     recheck,
     send: sendMove,
     drawCursors,
