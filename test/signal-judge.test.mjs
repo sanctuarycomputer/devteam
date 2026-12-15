@@ -273,6 +273,7 @@ test('salience J2: one case per row of the routing table', () => {
   W.ask('cov-named-first');
   W.ask('cov-named-second');
   const viaPair = W.act({ signals: ['cov-named-first', 'cov-named-second'] }, NOW - 2 * HOUR);
+  assert.equal(W.judge('cov-named-first').route, `covered by ${viaPair}`, 'an act that names it first');
   assert.equal(W.judge('cov-named-second').route, `covered by ${viaPair}`, 'an act that names it second');
   W.ask('cov-ahead');
   const ahead = W.act({ signals: ['cov-ahead'] }, NOW + 2 * HOUR);
