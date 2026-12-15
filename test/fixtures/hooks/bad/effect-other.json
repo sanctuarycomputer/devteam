@@ -1,0 +1,9 @@
+{
+  "name": "refuser",
+  "on": "before-merge",
+  "do": {
+    "check": "true"
+  },
+  "else": "No.",
+  "effect": "refuse"
+}

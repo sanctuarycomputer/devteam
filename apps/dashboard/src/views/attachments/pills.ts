@@ -5,6 +5,7 @@
 // once through POST /upload and is a pill inside the box. The pills live here, per key, and every box with that
 // key is drawn from it, so the Inbox's redraw and the card's rebuild keep them; the textarea is never redrawn.
 import { ATT_CUT, ATT_TOO_MANY, FILES_MAX, fileIcon, fileSize } from '../../lib/attachments-files';
+import { expose } from '../../shared/compat';
 import { attachmentPillHtml } from '../../shared/ui/attachment-pill';
 import { dropBoxHtml } from '../../shared/ui/drop-box';
 import { tLine } from '../threads-core';
@@ -105,5 +106,8 @@ export function addFiles(key: Loose, files: Loose) {
   }
   drawPills(key);
 }
+// on the page, as index.html's is: dashboard-paste wraps it and sees the drop and the paste (kit-1766)
+expose('addFiles', addFiles);
+expose('attPlainHttp', attPlainHttp);
 // a secret's box (kit-711) takes a drag too: its drop is read into its field (secretRead), never uploaded
 export const dropOf = (e: Loose) => e.target?.closest?.('.dropbox[data-drop], .cbox[data-cb-secret]') ?? null;

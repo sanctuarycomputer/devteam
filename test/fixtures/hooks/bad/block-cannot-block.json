@@ -1,0 +1,9 @@
+{
+  "name": "spec-gate",
+  "on": "spec-ready",
+  "do": {
+    "check": "true"
+  },
+  "else": "No.",
+  "effect": "block"
+}

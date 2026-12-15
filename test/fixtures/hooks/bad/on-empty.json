@@ -1,0 +1,7 @@
+{
+  "name": "nowhere",
+  "on": [],
+  "do": {
+    "check": "true"
+  }
+}

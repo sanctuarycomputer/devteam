@@ -1,0 +1,7 @@
+{
+  "name": "API Docs",
+  "on": "build-done",
+  "do": {
+    "check": "true"
+  }
+}

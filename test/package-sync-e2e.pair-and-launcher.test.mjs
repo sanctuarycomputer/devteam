@@ -22,6 +22,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setup } from './lib/kit-1204-package-sync-e2e.mjs';
+import { kitScript } from './lib/kit-line.mjs';
 
 const { reg, sleep, within, MARK, NAME, ranInstall, integrityOf, folderOf, pairOf, H, strip, pairAt, copyKit, start, pr, hello, dashboard } = await setup();
 let D = null;
@@ -87,10 +88,9 @@ test('E4 v1.0.4 whose copy deleted the pair is refused with the fix, then merges
   assert.ok(D.seen.size >= 2, `E4 the first process and the one v1.0.2 started were read (${[...D.seen.keys()].join(', ')})`);
   const live = D.starts().at(-1);
   assert.ok(live && D.seen.has(live.pid), `E4 the live dashboard's process was read (${D.starts().map((s) => s.line).join(' | ')})`);
-  const script = fs.realpathSync(path.join(H.root, 'docs/devteam/scripts/devteam.mjs'));
   for (const [pid, s] of D.seen) {
     assert.ok(!s.argv.some((a) => a.includes(`${path.sep}.kit${path.sep}`) || a.includes('node_modules')), `E4 process ${pid} runs no install (${s.argv.join(' ')})`);
-    assert.equal(fs.realpathSync(s.argv[1]), script, `E4 process ${pid} runs the home's own script`);
+    assert.ok(kitScript(path.join(H.root, 'docs/devteam'), s.argv[1]), `E4 process ${pid} runs the home's own script`);
   }
   await D.end();
 });

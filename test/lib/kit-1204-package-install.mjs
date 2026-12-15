@@ -10,6 +10,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
 import { kit, bareProject } from './kit.mjs';
+import { editKit, kitEntry } from './kit-line.mjs';
 import { startFakeRegistry, FIXTURES, NAME, GITHUB_REPO, packName, releaseUrl } from './fake-registry.mjs';
 
 export async function setup() {
@@ -29,6 +30,7 @@ export async function setup() {
   const L1 = '0.101.0', L2 = '1.0.0';
   const F1 = folderOf(L1), F2 = folderOf(L2);
   const REPO = 'sanctuarycomputer/devteam';
+  const AT = 'function cmdPackage() {\n';
   const PROBE = `  if (process.env.DT_FS_LOG) {
     const log = fs.openSync(process.env.DT_FS_LOG, 'a');
     for (const op of ['mkdirSync', 'writeFileSync', 'renameSync', 'symlinkSync', 'unlinkSync', 'rmSync', 'rmdirSync']) {
@@ -95,11 +97,9 @@ export async function setup() {
     const base = scratch(name);
     const origin = path.join(base, 'origin.git');
     const root = bareProject(base, 'pkg');
-    const f = path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs');
-    const src = fs.readFileSync(f, 'utf8');
-    const at = 'function cmdPackage() {\n';
-    assert.equal(src.split(at).length, 2, 'the kit declares cmdPackage once');
-    fs.writeFileSync(f, src.replace(at, () => `${at}${PROBE}`));
+    // the kit's own command, as the probe is its code: not a launcher that would run main's pinned install
+    const f = kitEntry(path.join(root, 'docs', 'devteam'));
+    editKit(path.join(root, 'docs', 'devteam'), AT, `${AT}${PROBE}`);
     if (source || settings) {
       const sf = path.join(root, 'docs', 'devteam', 'project', 'settings.md');
       const txt = fs.readFileSync(sf, 'utf8');
@@ -208,7 +208,7 @@ export async function setup() {
     const opt = path.join(base, 'opt', 'kit');
     fs.cpSync(kit, opt, { recursive: true, filter: (p) => !/[\\/](project|run)([\\/]|$)/.test(p.slice(kit.length)) });
     const kf = path.join(opt, 'scripts', 'devteam.mjs');
-    fs.writeFileSync(kf, fs.readFileSync(kf, 'utf8').replace('function cmdPackage() {\n', () => `function cmdPackage() {\n${PROBE}`));
+    editKit(opt, AT, `${AT}${PROBE}`);
     const cwd = path.join(base, 'cwd');
     fs.mkdirSync(cwd);
     const reg = await registry();
