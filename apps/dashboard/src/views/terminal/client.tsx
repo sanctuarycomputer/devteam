@@ -9,10 +9,13 @@
 import { useEffect } from 'react';
 import { expose } from '../../shared/compat';
 import { bootTerminal } from './boot';
+import { tpasteNote } from './paste';
 import { TERM, termPaint, termTab } from './term';
 
 expose('termPaint', termPaint);
 expose('termTab', termTab);
+// paste-e2e clears the note through it (kit-1766)
+expose('tpasteNote', tpasteNote);
 if (typeof window !== 'undefined') Object.defineProperty(window, 'TERM', { get: () => TERM, configurable: false });
 
 let booted = false; // bootTerminal() has run

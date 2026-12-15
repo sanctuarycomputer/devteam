@@ -1,0 +1,9 @@
+{
+  "name": "ask-gate",
+  "on": "before-ask",
+  "do": {
+    "check": "true"
+  },
+  "else": "No.",
+  "effect": "block"
+}

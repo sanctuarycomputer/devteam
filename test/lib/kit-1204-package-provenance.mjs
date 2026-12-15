@@ -19,6 +19,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { bareProject } from './kit.mjs';
+import { editKit, kitFileOf } from './kit-line.mjs';
 import { startFakeRegistry, FIXTURES, NAME, FORGERIES, GITHUB_REPO, packName, releaseUrl } from './fake-registry.mjs';
 
 export function setup() {
@@ -67,11 +68,9 @@ export function setup() {
     const origin = path.join(base, 'origin.git');
     const root = bareProject(base, 'pkg');
     const f = path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs');
-    const src = fs.readFileSync(f, 'utf8');
     const at = 'function cmdPackage() {\n';
-    assert.equal(src.split(at).length, 2, 'the kit declares cmdPackage once');
-    assert.equal(src.split('\nfunction packageProvenance(').length, 2, 'the kit declares packageProvenance once');
-    fs.writeFileSync(f, src.replace(at, () => `${at}  if (positional[0] === '__provenance') { let r; try { const a = JSON.parse(positional[1]); if (a.packFile !== undefined) { a.pack = fs.readFileSync(a.packFile); delete a.packFile; } r = packageProvenance(a); } catch (e) { r = { thrown: e.code ?? null, message: e.message }; } return out(JSON.stringify(r)); }\n`));
+    kitFileOf(path.join(root, 'docs', 'devteam'), 'function packageProvenance(');
+    editKit(path.join(root, 'docs', 'devteam'), at, `${at}  if (positional[0] === '__provenance') { let r; try { const a = JSON.parse(positional[1]); if (a.packFile !== undefined) { a.pack = fs.readFileSync(a.packFile); delete a.packFile; } r = packageProvenance(a); } catch (e) { r = { thrown: e.code ?? null, message: e.message }; } return out(JSON.stringify(r)); }\n`);
     execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
     g(['remote', 'add', 'origin', origin], root);
     g(['add', '-A'], root);

@@ -4,18 +4,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, write } from './lib/kit.mjs';
 import { runNode } from './lib/cli.mjs';
-import { SCRIPT, SUP, ask, chore, kitEdit, merge, swap, upstream } from './lib/kit-1205-owner-default-drift.mjs';
+import { editKit, kitFileOf } from './lib/kit-line.mjs';
+import { SCRIPT, SUP, ask, chore, kitEdit, kitOf, merge, upstream } from './lib/kit-1205-owner-default-drift.mjs';
 
-// SETTINGS_DEFAULTS moved out of the script into scripts/lib/settings.mjs as `export const`, as the
-// cutover's modules hold their declarations (cli-modules@1), with this edit to the moved text
-const toModule = (edit = (s) => s) => (w) => {
-  const f = path.join(w, SCRIPT);
+// SETTINGS_DEFAULTS moved out of the script that has it into a module of its own as `export const`, as the
+// cutover's modules hold their declarations (cli-modules@1), then this edit
+const toModule = (edit = () => {}) => (w) => {
+  const f = kitFileOf(kitOf(w), 'const SETTINGS_DEFAULTS = {\n');
   const s = fs.readFileSync(f, 'utf8');
-  const at = s.indexOf('\nconst SETTINGS_DEFAULTS = {\n');
+  const at = s.search(/^(export )?const SETTINGS_DEFAULTS = \{$/m);
   const end = s.indexOf('\n};\n', at);
   assert.ok(at > 0 && end > at, 'the kit declares SETTINGS_DEFAULTS');
-  write(path.join(w, 'docs/devteam/scripts/lib/settings.mjs'), `export ${edit(s.slice(at + 1, end + 3))}\n`);
-  fs.writeFileSync(f, `${s.slice(0, at)}\n// SETTINGS_DEFAULTS is in lib/settings.mjs${s.slice(end + 3)}`);
+  const module = path.join(kitOf(w), 'scripts/lib/moved-defaults.mjs');
+  assert.ok(!fs.existsSync(module), 'the module is new');
+  write(module, `export ${s.slice(at, end + 3).replace(/^export /, '')}\n`);
+  fs.writeFileSync(f, `${s.slice(0, at)}// SETTINGS_DEFAULTS is in lib/moved-defaults.mjs${s.slice(end + 3)}`);
+  edit(w);
 };
 
 test('the base side is the base commit\'s kit, not the running one: a branch from before main moved a default changes nothing', () => {
@@ -24,8 +28,7 @@ test('the base side is the base commit\'s kit, not the running one: a branch fro
   try {
     const before = g(['rev-parse', 'HEAD'], old);
     // main moves alpha's default (the running kit is now this one)
-    const f = path.join(old, SCRIPT);
-    fs.writeFileSync(f, swap(fs.readFileSync(f, 'utf8'), '\n  alpha: true,\n', '\n  alpha: false,\n'));
+    editKit(kitOf(old), '\n  alpha: true,\n', '\n  alpha: false,\n');
     g(['commit', '-qam', 'main moves a default'], old);
     g(['push', '-q', 'origin', 'main'], old);
     // a branch cut before that, changing only a comment in the script
@@ -39,7 +42,7 @@ test('the base side is the base commit\'s kit, not the running one: a branch fro
 test('a head OWNER_SETTINGS that does not read as literal data is refused without a governance-edit answer', () => {
   const F = fleetFixture('drift-owner-unread');
   try {
-    chore(F, 'kit-ownerunread', kitEdit('\nconst OWNER_SETTINGS = {\n', '\nconst OWNER_SETTINGS = { ...{},\n'));
+    chore(F, 'kit-ownerunread', kitEdit('const OWNER_SETTINGS = {\n', 'const OWNER_SETTINGS = { ...{},\n'));
     const r = merge(F, 'kit-ownerunread', '--approved', ask(F, 'gate-change'));
     assert.notEqual(r.status, 0, `refused: ${r.text}`);
     assert.match(r.text, /OWNER_SETTINGS in docs\/devteam\/scripts\/ does not read at the head/);
@@ -54,7 +57,7 @@ test('defaults moved into a module as export const are read there: the move alon
     const moved = merge(F, 'kit-module', '--approved', gc);
     assert.equal(moved.status, 0, moved.text);
     assert.doesNotMatch(moved.text, /owner settings/);
-    chore(F, 'kit-module-alpha', toModule((s) => swap(s, '\n  alpha: true,\n', '\n  alpha: false,\n')));
+    chore(F, 'kit-module-alpha', toModule(kitEdit('\n  alpha: true,\n', '\n  alpha: false,\n')));
     const r = merge(F, 'kit-module-alpha', '--approved', gc);
     assert.notEqual(r.status, 0, `refused: ${r.text}`);
     assert.match(r.text, /alpha's default changes from true to false, and settings\.md leaves it unset/);
