@@ -61,7 +61,9 @@ test('an owner line no snapshot read, the report\'s own messages child working, 
   assert.equal(foldsOf(fold).filter((l) => l.cmd === 'messages' && l.fold === 'read').map((l) => l.pid).filter((p, i, xs) => xs.indexOf(p) === i).length, 2, 'two messages children: the snapshot\'s that failed, and the report\'s');
   // the report is what the owner waits on: its child runs at the wait's own priority (this process's), as
   // main's fold did, however busy the box; the snapshots' children run gently
-  assert.equal(foldsOf(fold).filter((l) => l.cmd === 'messages' && l.fold === 'read').at(-1).nice, os.getPriority(), 'the report\'s own child at the wait\'s priority');
+  const nices = foldsOf(fold).filter((l) => l.cmd === 'messages' && l.fold === 'read').map((l) => l.nice);
+  assert.equal(nices.at(-1), os.getPriority(), 'the report\'s own child at the wait\'s priority');
+  assert.ok(nices[0] > os.getPriority(), `the snapshot's child at a lowered one: ${nices}`);
   const out = await nextWaitOut(X);
   assert.ok(`${first.out}${out}`.includes(`new line(s) from the owner: ${u} `), `one of the two waits names the owner's turn:\n${first.out}---\n${out}`);
 });

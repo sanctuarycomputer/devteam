@@ -3954,7 +3954,8 @@ function readLog() {
   // folds, not calls: wait's trace counts them (kit-594)
   readLog.reads = (readLog.reads ?? 0) + 1;
   // Tests only (kit-600): with DEVTEAM_TEST_FOLD_TRACE set to a file, each fold readLog or threadLog
-  // makes appends {"cmd","pid","fold"}, so a test can see which process folded (wait folds in none)
+  // makes appends {"cmd","pid","fold"} (readLog's its "nice" too), so a test can see which process
+  // folded (wait folds in none) and at what priority
   if (process.env.DEVTEAM_TEST_FOLD_TRACE) try { fs.appendFileSync(process.env.DEVTEAM_TEST_FOLD_TRACE, `${JSON.stringify({ cmd: command ?? null, pid: process.pid, fold: 'read', nice: os.getPriority() })}\n`); } catch {}
   return (logCache = foldLog());
 }
@@ -62461,8 +62462,9 @@ function cmdWait() {
   }
   let scored = null; // the keys as last scored, with the log key they were scored at
   // scored by the messages child at the key (a report at a key the last snapshot didn't read runs it
-  // again, at the wait's own priority: the report is what the owner waits on, kitChild): each key's thread mark (one that only starts like a thread's, a sensor's own name, is no
-  // thread's), its newest item's time and, owed an answer, its payload
+  // again, at the wait's own priority: the report is what the owner waits on, kitChild): each key's
+  // thread mark (one that only starts like a thread's, a sensor's own name, is no thread's), its newest
+  // item's time and, owed an answer, its payload
   const score = (key) => {
     if (scored?.key === key) return scored.keys;
     const st = stateAt(key, true);
