@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { hubSignature } from '../../cloud/gateway.mjs';
-import { bareProject, hasTmux, kit, PORTS, until, write } from './kit.mjs';
+import { bareProject, fixtureRun, hasTmux, kit, PORTS, until, write } from './kit.mjs';
 
 // tmux reads UTF-8 from the locale's name: the prompt's ❯ and its non-breaking space must survive
 process.env.LANG = process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8';
@@ -62,7 +62,9 @@ let projectKit = null;
 function ownOriginKit() {
   if (projectKit) return projectKit;
   const root = bareProject(fs.mkdtempSync(path.join(tmp, 'project-')), 'laptop');
-  execFileSync('sh', ['-c', 'git add -A && git -c user.email=t@t -c user.name=t commit -qm init && git remote add origin "$PWD"'], { cwd: root });
+  // bounded as bareProject's own steps are (fixtureRun): a git that hangs fails here, naming the step
+  const line = 'git add -A && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm init && git remote add origin "$PWD"';
+  fixtureRun('ownOriginKit', line, 'sh', ['-c', line], { cwd: root, encoding: 'utf8', check: true });
   return (projectKit = path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs'));
 }
 let machines = 0;
