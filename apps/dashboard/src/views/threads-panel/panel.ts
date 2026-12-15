@@ -458,6 +458,8 @@ export function tCounts(threads: Loose) {
   for (const t of threads) {
     if (t.status !== 'open') continue;
     const k = nrKey(t), s = tState(t);
+    // a News thread (kit-819) is in no count
+    if (s === 'news') continue;
     if (!k) { c.open++; (c as Loose)[s]++; continue; }
     const was = rounds.get(k);
     if (!was || NR_ORDER[s] < NR_ORDER[was]) rounds.set(k, s);
@@ -485,7 +487,7 @@ export function thRow(t: Loose, nums: Loose, feed: { st?: ReturnType<typeof tSta
   const gone = thGone(t);
   const n = st && !gone ? nums.get(t.id) : null;
   // a thread the supervisor started (kit-108) says so first
-  const where = [t.started_by === 'supervisor' ? 'From the supervisor' : '', t.subject ? `${tWhere(t.subject)}${gone ? ' · subject gone' : ''}` : '', note === 'open' ? 'Open · not handed over yet' : note === 'with' && wth ? `With ${wth}` : ''].filter(Boolean).join(' · ');
+  const where = [st === 'news' ? 'News' : t.started_by === 'supervisor' ? 'From the supervisor' : '', t.subject ? `${tWhere(t.subject)}${gone ? ' · subject gone' : ''}` : '', note === 'open' ? 'Open · not handed over yet' : note === 'with' && wth ? `With ${wth}` : ''].filter(Boolean).join(' · ');
   const on = threadsPanelState.TL.open === t.id;
   // a note on an artifact to check (kit-145): what it waits for, its picture and Show me, beside the row's button
   const toCheck = t.subject?.kind === 'artifact' && tNoteState(t) === 'check' ? `<div class="th-check"><span class="badge">to check</span><span class="grow"></span>${tShot(t, true)}${(avShowMe as Loose).to(t) ? `<button type="button" class="ghost" data-tl-show="${esc(t.id)}">Show me</button>` : ''}</div>` : '';

@@ -91,15 +91,6 @@ index c2a054c7decdc016eacdd5ec42962111d8303d36..588b7c5d0b1e8084e9c048126a92977b
    assert.equal(new URL(at).hostname, 'kit92.box.localhost');
    const publish = `http://box.localhost:${port}/public/publish?project=kit92&slug=${VERS}`;
    const unpublish = `http://box.localhost:${port}/public/unpublish?project=kit92&slug=${VERS}`;
-@@ -261,7 +272,7 @@ test("a viewer tab on the project's host: ⋯'s links name the project", { ...CH
-   await moreOpen(p, soon);
-   await p.click('#av-more-menu [data-copy]');
-   await soon(`!${shown('av-more-menu')}`, 'a pick closes ⋯');
--  await soon("/Copied/.test(document.getElementById('toasts')?.textContent ?? '') || flashState().list().some((x) => x.key === 'copy')", 'it said Copied (or Select and copy)');
-+  await soon("document.querySelector('#av-more-menu [data-copy]').textContent !== 'Copy public link'", 'it said Copied (or Select and copy)');
-   await moreOpen(p, soon);
-   assert.equal(await p.ev("document.querySelector('#av-more-menu [data-copy]').textContent"), 'Copy public link', 'afresh on opening');
-   assert.deepEqual(await p.ev(ERRORS), []);
 @@ -293,22 +304,21 @@ test("a viewer tab off the box: ⋯'s Make public disabled, saying where publish
  
  test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) => {

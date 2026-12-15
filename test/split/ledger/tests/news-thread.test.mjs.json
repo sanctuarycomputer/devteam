@@ -1,0 +1,7 @@
+{
+  "file": "test/news-thread.test.mjs",
+  "ticket": "kit-1473-apps-news-thread-state",
+  "sha256": "9e7dcc1bdc8bfe4c363554bcc296f26578c9fd5d6d79e62d383f982e79ab0f6c",
+  "source_sha256": "07a3f2d1c3fe3048a46c7464f8f14682e32f531d5372698247b1ff731b0ed562",
+  "note": "kit-1473: news A5 on the app also checks the mark's look and the order of the states. Its hub half is a subtest of its own, 'news A5: the hub is told no News count', SKIPPED until the app has hubCountsPost: kit-286 is not ported. kit-1768-apps-port-hub-grants-counts-alpha-link ports it and ends the skip; from then on the subtest runs by itself. Until then news A5 is only partly cleared."
+}

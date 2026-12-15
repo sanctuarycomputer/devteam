@@ -90,6 +90,8 @@
   .th-st.you, .th-st.wait { display: block; width: 7px; height: 7px; margin-top: 5px; border-radius: 50%; box-sizing: border-box; }
   .th-st.you { background: var(--blue); }
   .th-st.wait { border: 1.5px solid var(--muted); }
+  /* a News thread (kit-819): nothing waits on anyone, a small muted square */
+  .th-st.news { display: block; width: 7px; height: 7px; margin-top: 5px; border-radius: 2px; background: var(--muted); opacity: .5; }
   .th-st.ok { display: block; color: var(--green-fg); font-size: 12px; line-height: 1; margin-top: 2px; font-style: normal; }
   .pinchip { display: inline-block; width: 20px; height: 20px; margin-right: 6px; border-radius: 50%; background: var(--blue); color: #fff; font-size: 11px; line-height: 20px; text-align: center; vertical-align: middle; }
   /* the Inbox button's thread count, coloured by the most pressing state; the button hides while the panel is open */
