@@ -1,5 +1,8 @@
 exit 0
 --- stdout
+signals since the last tick: 2 owed (signals; signal explain <key> --reason|--no-action "…")
+    0.60  "slow:g1"  owed an answer by <time>
+    0.53  "note:g1"  owed an answer by <time>
 slow:g1  x3  valence -1
   latest: slow 3
   evidence: o-<sha>-<sha>-supervisor o-<sha>-<sha>-supervisor o-<sha>-<sha>-owner

@@ -153,7 +153,7 @@ test('orientation debt: an incident fixed and verified owes a lesson or a ruling
     // a noise ruling naming the problem clears it; corrected, it owes again
     const n = ok(old, ['decide', '--class', 'orient-noise', '--refs', ruled.p, '--', 'nothing to keep'], SUP).trim();
     assert.deepEqual(debt(), []);
-    assert.match(ok(old, ['orient'], SUP), /^lessons for you to keep/, 'only the lesson citing it, waiting for the supervisor to keep');
+    assert.match(ok(old, ['orient'], SUP), /^signals since the last tick: .*\n(?: {4}.*\n)*lessons for you to keep/, 'after the signal digest, only the lesson citing it, waiting for the supervisor to keep');
     ok(old, ['correct', n, '--reason', 'there was a lesson in it']);
     assert.deepEqual(debt().map((y) => y.id), [ruled.p]);
     // a lesson the owner retired taught nothing: the incident owes one again
