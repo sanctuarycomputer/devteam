@@ -32,7 +32,7 @@ function records({ alpha: root, ids, dt }) {
     return r.stdout.trim();
   };
   dt(['ticket', 'add', MERGED, '--json', J({ title: 'card schema', feature: ids.feature, component: 'pay', kind: 'build', size: 'S', risk: 'normal', serves: [ids.story], depends_on: [], touches: ['pay/schema/**'], done_when: ['the schema test passes'] })]);
-  // the merge, made without a checkout: alpha's dashboard is reading the working tree
+  // the merge, made without a checkout: main moves to it and the working tree stays as it is
   const base = git('rev-parse', 'HEAD');
   const tip = git('commit-tree', 'HEAD^{tree}', '-p', base, '-m', 'the card schema');
   git('update-ref', 'refs/heads/main', git('commit-tree', 'HEAD^{tree}', '-p', base, '-p', tip, '-m', `Merge pull request #1 from o/ticket/${MERGED}`), base);
