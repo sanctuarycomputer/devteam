@@ -11,6 +11,7 @@ import vm from 'node:vm';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PORTS, kit, bareProject, freePort } from './kit.mjs';
+import { editKit, singleScript } from './kit-line.mjs';
 
 export async function setup() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-sync-e2e-'));
@@ -55,18 +56,16 @@ export async function setup() {
     fs.mkdirSync(u);
     g(['init', '-q', '-b', 'main'], u);
     fs.cpSync(kit, path.join(u, 'docs/devteam'), { recursive: true, filter: (p) => !/[\\/](project|run)([\\/]|$)/.test(p.slice(kit.length)) });
+    // 1.0.0 to 1.0.4 are layout 1, from before the launcher (1.0.5's devteam.mjs brings it)
+    const uk = path.join(u, 'docs/devteam');
+    singleScript(uk);
     g(['add', '-A'], u);
     g(['commit', '-qm', 'v1.0.0'], u);
     g(['tag', '-a', 'v1.0.0', '-m', '1.0.0'], u);
     const script = path.join(u, 'docs/devteam/scripts/devteam.mjs');
     for (const v of VERSIONS.slice(1)) {
       fs.appendFileSync(path.join(u, 'docs/devteam/governance/quality.md'), `\nA rule of v${v}.\n`);
-      if (v === '1.0.2') {
-        const s = fs.readFileSync(script, 'utf8');
-        const t = s.replace('started on http://', 'started (kit 1.0.2) on http://');
-        assert.notEqual(t, s, "upstream: the dashboard's start line is in the kit");
-        fs.writeFileSync(script, t);
-      }
+      if (v === '1.0.2') editKit(uk, 'started on http://', 'started (kit 1.0.2) on http://');
       if (v === '1.0.5') {
         const lines = fs.readFileSync(script, 'utf8').split('\n');
         lines[1] = MARK;
@@ -87,7 +86,11 @@ export async function setup() {
   // package/package.json and a devteam.mjs (1.0.5 also its cli.mjs and bin, as the fixture's 1.0.0 is)
   const regRoot = scratch('registry');
   fs.mkdirSync(path.join(regRoot, 'test', 'lib'), { recursive: true });
-  fs.copyFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-registry.mjs'), path.join(regRoot, 'test', 'lib', 'fake-registry.mjs'));
+  // and the helper it imports where there is one (the package's tests read the kit's code through cli-source.mjs)
+  for (const f of ['fake-registry.mjs', 'cli-source.mjs']) {
+    const from = path.join(path.dirname(fileURLToPath(import.meta.url)), f);
+    if (f === 'fake-registry.mjs' || fs.existsSync(from)) fs.copyFileSync(from, path.join(regRoot, 'test', 'lib', f));
+  }
   const regDir = path.join(regRoot, 'test', 'fixtures', 'kit-install', 'registry');
   fs.mkdirSync(regDir, { recursive: true });
   for (const v of VERSIONS) {
@@ -121,6 +124,7 @@ export async function setup() {
     const base = scratch('home');
     const origin = path.join(base, 'origin.git');
     const root = bareProject(base, 'synced');
+    singleScript(path.join(root, 'docs/devteam'));
     editSettings(root, (s) => ({ ...s, forge: 'git', upstream_base: 'v1.0.0' }));
     execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
     g(['remote', 'add', 'origin', origin], root);
