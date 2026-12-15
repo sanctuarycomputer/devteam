@@ -123,7 +123,7 @@ test('CI\'s rest shards pass --carry-alone, the chrome shards don\'t', () => {
 // dealt by run.mjs's own deal with RUN_ARGS's --carry-alone, put no rest shard's test step over 75% of its
 // 11-minute limit: weighed seconds over the files the step runs at once (CI's 4 CPUs x CONCURRENCY_HALVES / 2).
 // Files with no weight yet are left out, so this fails when a refresh of timings.json outgrows the count, not
-// on a PR that adds a file; the rule's 60% leaves room for those until the next refresh. Red names the
+// on a PR that adds a file; the gap from the rule's 225 s to 75% leaves room for those. Red names the
 // fewest count up to 16 that fits.
 const HEADROOM_S = 0.75 * 11 * 60;
 function restSteps(root, n, carry, atOnce) {
@@ -153,8 +153,11 @@ test('test.yml\'s Node 24 rest shards deal timings.json with no shard over 75% o
   for (let m = n + 1; m <= 16 && fits === null; m++) if (Math.max(...restSteps(kitRoot, m, carry, atOnce)) <= HEADROOM_S) fits = m;
   assert.fail(`rest in ${n} shards: worst ${worst.toFixed(1)} s over ${HEADROOM_S} s (${steps.map((s) => s.toFixed(0)).join(' ')}); ${fits ? `${fits} shards fit` : 'no count up to 16 fits'}`);
 });
-test('test.yml states the rest shard count\'s rule: the fewest shards with no step over 60% of 11 minutes, and this test past 75%', () => {
+test('test.yml states the shard counts\' rule: under 225 s a shard, at most 16 a group and 30 kit jobs, and this test past 75%', () => {
   const y = fs.readFileSync(path.join(testDir, '..', '.github', 'workflows', 'test.yml'), 'utf8');
-  const said = /rest has the fewest shards whose deal puts no shard's test step over 60% of its 11 minutes, and run-deal\.test\.mjs fails past 75%/.test(y.replace(/\n\s*# ?/g, ' '));
-  assert.ok(said, 'test.yml\'s kit comment says: rest has the fewest shards whose deal puts no shard\'s test step over 60% of its 11 minutes, and run-deal.test.mjs fails past 75%');
+  const rule = 'each group has the fewest shards whose weighed time, its alone step included, is under 225 s, at most 16 a group and 30 kit jobs, and run-deal.test.mjs fails past 75% of the 11-minute test step';
+  assert.ok(y.replace(/\n\s*# ?/g, ' ').includes(rule), `test.yml's kit comment says: ${rule}`);
+  const jobs = [...y.matchAll(/^\s*- \{ node: 24, part: (\w+)/gm)].map((m) => m[1]);
+  for (const g of ['rest', 'chrome']) assert.ok(jobs.filter((j) => j === g).length <= 16, `${g}: at most 16 shards`);
+  assert.ok(jobs.length <= 30, `${jobs.length} kit jobs, at most 30`);
 });
