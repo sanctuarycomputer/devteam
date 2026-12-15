@@ -14,8 +14,10 @@ const g = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8', stdi
 const stop = (pid) => { try { process.kill(pid); } catch {} };
 
 // A repo with a worktree and a change to commit under its docs. hold(ms): a git status takes the worktree's index.lock
-// now, and is let go on after ms; its pid. orphan: that git is no child of this process; deep: it is a child's child, as
-// the dashboard's gits are. All of it synchronous, so a test can call it from inside the commit.
+// now; its pid. P.g is the fixture's git: its second refusal starts the ms after which that git is let go on, so on
+// however slow a machine the commit meets the lock, and has said who held it, before it goes. orphan: that git is no
+// child of this process; deep: it is a child's child, as the dashboard's gits are. All of it synchronous, so a test can
+// call it from inside the commit.
 function project(t) {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ann-lock-')));
   const pids = [];
@@ -33,6 +35,7 @@ function project(t) {
   fs.writeFileSync(path.join(wt, 'scratch/x'), 'x\n');
   execFileSync('mkfifo', [fifo]);
   fs.writeFileSync(path.join(wt, 'docs/b.md'), 'b\n');
+  let letGo = null, refused = 0;
   const hold = (ms, { orphan = false, deep = false } = {}) => {
     // deep: the shell stays (`; :`) as the git's parent, in a group of its own that the end of the test stops; its pid, negative
     const pid = deep ? -spawn('sh', ['-c', 'git status --porcelain; :'], { cwd: wt, stdio: 'ignore', detached: true }).pid : orphan
@@ -42,10 +45,11 @@ function project(t) {
     for (let i = 0; i < 300 && !fs.existsSync(lock); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
     assert.ok(fs.existsSync(lock), 'setup: the git status holds index.lock');
     // a writer that opens the fifo and closes it: the blocked git reads an empty .gitignore and finishes
-    pids.push(-spawn('sh', ['-c', `sleep ${ms / 1000}; : > '${fifo}'`], { stdio: 'ignore', detached: true }).pid);
+    letGo = () => { pids.push(-spawn('sh', ['-c', `sleep ${ms / 1000}; : > '${fifo}'`], { stdio: 'ignore', detached: true }).pid); };
     return pid;
   };
-  return { wt, lock, hold };
+  const own = (args, cwd) => { try { return g(args, cwd); } catch (e) { if (++refused === 2) letGo?.(); throw e; } };
+  return { wt, lock, hold, g: own };
 }
 const landed = (wt) => {
   assert.equal(g(['log', '-1', '--format=%s'], wt), 'pricing: draft');
@@ -59,7 +63,7 @@ test("another git's index.lock, let go in a while: the commit waits, lands, and 
   const columns = process.env.COLUMNS;
   process.env.COLUMNS = '30'; // a narrow terminal: ps would cut each command to it
   t.after(() => { if (columns === undefined) delete process.env.COLUMNS; else process.env.COLUMNS = columns; });
-  commit({ g }, P.wt, 'pricing: draft');
+  commit(P, P.wt, 'pricing: draft');
   const said = log.mock.calls.map((c) => String(c.arguments[0]));
   log.mock.restore();
   landed(P.wt);
@@ -72,7 +76,7 @@ test('a lock taken between the add and the commit: the commit waits for it too',
   const P = project(t);
   let pid = null;
   const said = [];
-  const F = { g: (args, cwd) => { if (args[0] === 'commit') pid ??= P.hold(1500, { deep: true }); return g(args, cwd); } };
+  const F = { g: (args, cwd) => { if (args[0] === 'commit') pid ??= P.hold(1500, { deep: true }); return P.g(args, cwd); } };
   commit(F, P.wt, 'pricing: draft', { say: (s) => said.push(s) });
   landed(P.wt);
   assert.equal(said.length, 1, 'the clash is said once');
@@ -84,7 +88,7 @@ test("another git's index.lock, held past the wait: the commit fails, names it a
   const P = project(t);
   const pid = P.hold(15000); // let go long after the wait: a commit that never gave up would land then, and fail here
   let err = null;
-  try { commit({ g }, P.wt, 'pricing: draft', { waitMs: 1000, say: () => {} }); } catch (e) { err = e; }
+  try { commit(P, P.wt, 'pricing: draft', { waitMs: 1000, say: () => {} }); } catch (e) { err = e; }
   assert.ok(err, 'the commit gives up');
   assert.ok(err.message.includes(P.lock), `it names the lock: ${err.message}`);
   assert.match(err.message, /still held after \d+ s/);
@@ -102,7 +106,7 @@ test("a holder this test didn't start: its lock is named, its process isn't", { 
   const P = project(t);
   P.hold(1500, { orphan: true });
   const said = [];
-  commit({ g }, P.wt, 'pricing: draft', { say: (s) => said.push(s) });
+  commit(P, P.wt, 'pricing: draft', { say: (s) => said.push(s) });
   landed(P.wt);
   assert.ok(said[0]?.includes(P.lock), `it names the lock: ${said[0]}`);
   assert.match(said[0], /gits then: none \(it had finished, or is not a child of this test\)$/);
