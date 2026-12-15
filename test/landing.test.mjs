@@ -28,7 +28,7 @@ test('validate: main\'s tree under the lines in force, declared components, touc
     tk('ops-07-g', { touches_components: ['web'] });
     const out = run(old, ['validate']).out;
     assert.doesNotMatch(out, /api-01-a: touches/, 'inside its own line');
-    assert.match(out, /web-02-b: touches "api\/app\.rb" lies in api's line, not web's \(list api in touches_components on a contract or integration ticket, or split the ticket\)/);
+    assert.match(out, /web-02-b: touches "api\/app\.rb" lies in api's line, not web's \(list api in touches_components on a contract or integration ticket, name every component in components on a chore, spike or fix, or split the ticket\)/);
     assert.match(out, /ghost-03-c: component "ghost" is not declared in settings\.components/);
     assert.match(out, /web-04-d: touches "\*\*\/\*\.js" has no static prefix, so it could be in any line/);
     assert.doesNotMatch(out, /api-05-e: touches/, 'a contract ticket may span the lines it names');

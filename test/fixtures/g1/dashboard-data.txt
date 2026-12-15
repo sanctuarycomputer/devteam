@@ -121,6 +121,7 @@ exit 0
     "signal-explain": "Saying what a signal was",
     "gate-add": "Adding a check",
     "signal-tuning": "Tuning signal weights and production sensors",
+    "signal-judgment": "Judging what a strong signal calls for",
     "one-way-door": "A change that can't be undone",
     "check-override": "Overriding a failing check",
     "governance-edit": "Changing the rules",

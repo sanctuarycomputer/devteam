@@ -51,6 +51,9 @@ if (Number(process.versions.node.split('.')[0]) < 18) {
 // flock, prlimit, stdbuf, command, builtin, exec, time and the shell's own then/do/else/!.
 // sh -c / bash -c and eval are read again. Not covered: xargs rm (its paths come on stdin) and
 // find -delete or -exec rm (no variable path in the line).
+//
+// In the supervisor's session it also refuses a cd that would leave it inside a worktree (strayCd). That
+// part is a help, not a wall: a folder it can't make out, and a crash of its own, let the call go on.
 if (process.argv[2] === 'bash-ok') {
   // the exit that says "checked", the deny printed or not: the hook names it, as an empty or cut-off script
   // ends in 0 too. 0 for a session started by an older kit, whose hook names none
@@ -58,17 +61,19 @@ if (process.argv[2] === 'bash-ok') {
   // exit 2 blocks the call on every Claude Code, and the session is shown stderr (bashOkHook says what to do next)
   const unchecked = (why) => { process.stderr.write(`devteam: the kit's Bash guard could not check this command, so it was not run: ${why}. Run it again once.\n`); process.exit(2); };
   const WHY = 'Run any multi-step shell command, heredoc, or `rm` of a variable, glob or `$(…)` as a script file you write with your file tool and then run, never inline: a permission prompt stops the whole session. In that file, delete only paths built with `${VAR:?}` on every part, under a directory the script made or names literally, and never a path read from a file or from `$(…)`.';
-  // the line as simple commands, each a list of words { text, expands }; subs: the text of each $(…) and `…`
+  // the line as simple commands, each a list of words { text, expands }; subs: the text of each $(…) and `…`;
+  // toks: the same commands with the separators between them, one character each
   const lex = (src) => {
     const s = String(src ?? '');
     const cmds = [];
     const subs = [];
+    const toks = [];
     let words = [];
     let w = null;
     let redirect = false;
     const heredocs = [];
     const endWord = () => { if (w) { if (redirect) redirect = false; else words.push(w); } w = null; };
-    const endCmd = () => { endWord(); if (words.length) cmds.push(words); words = []; };
+    const endCmd = () => { endWord(); if (words.length) { cmds.push(words); toks.push(words); } words = []; };
     const cur = () => (w ??= { text: '', expands: false });
     // the end of a heredoc body that starts on the line after i: the index after its delimiter line
     const skipBody = (i, delim, tabs) => {
@@ -111,6 +116,7 @@ if (process.argv[2] === 'bash-ok') {
       const c = s[i];
       if (c === '\n') {
         endCmd();
+        toks.push(c);
         i++;
         while (heredocs.length) { const h = heredocs.shift(); i = skipBody(i, h.delim, h.tabs); }
         continue;
@@ -120,7 +126,7 @@ if (process.argv[2] === 'bash-ok') {
       if (c === '#' && !w) { const nl = s.indexOf('\n', i); i = nl < 0 ? s.length : nl; continue; }
       if (c === ';' || c === '&' || c === '|' || c === '(' || c === ')') {
         if (c === '&' && (s[i - 1] === '>' || s[i + 1] === '>')) { i++; continue; }
-        endCmd(); i++; continue;
+        endCmd(); toks.push(c); i++; continue;
       }
       if (c === '<' && s[i + 1] === '<' && s[i + 2] !== '<') { endWord(); const h = heredocAt(i); if (h.delim) heredocs.push(h); i = h.end; continue; }
       if (c === '<' || c === '>') {
@@ -163,7 +169,7 @@ if (process.argv[2] === 'bash-ok') {
       i++;
     }
     endCmd();
-    return { cmds, subs };
+    return { cmds, subs, toks };
   };
   // wrappers looked through, and the pattern of their options that take a value
   const WRAP = {
@@ -228,6 +234,11 @@ if (process.argv[2] === 'bash-ok') {
   let hit = null;
   try { hit = other ? null : risky(input.tool_input.command); } catch (e) { unchecked(`it crashed (${String(e?.message ?? e).slice(0, 160)})`); }
   if (hit) process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `devteam: refused before it could stop on a permission prompt nobody answers: \`${hit.slice(0, 160)}\` removes a path built from a variable, glob or $(…). ${WHY}` } })}\n`);
+  else if (!other) {
+    let stray = null;
+    try { stray = strayCd(lex, input); } catch {} // the rm check above has passed the call
+    if (stray) process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: stray } })}\n`);
+  }
   process.exit(checked);
 }
  /* bash-ok end */
@@ -374,7 +385,7 @@ function git(args, cwd = HOME_CWD) {
   if (key && gitReadCache.has(key)) return gitReadCache.get(key);
   let r;
   try {
-    r = execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }).replace(/\n$/, '');
+    r = execFileSync('git', args, { cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }).replace(/\n$/, '');
   } catch {
     r = null;
   }
@@ -383,7 +394,7 @@ function git(args, cwd = HOME_CWD) {
 }
 function gitOrDie(args, cwd = HOME_CWD) {
   try {
-    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    return execFileSync('git', args, { cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   } catch (e) {
     die(`git ${args.join(' ')} failed: ${(e.stderr || e.message).toString().trim()}`);
   }
@@ -2076,7 +2087,7 @@ function kitFileClass(f) {
 const SCOPES = Object.assign(Object.create(null), {
   all: () => true,
   project: () => true,
-  component: (v, c) => c.component === v,
+  component: (v, c) => (c.components ?? [c.component]).includes(v),
   feature: (v, c) => c.feature === v,
   goal: (v, c) => (c.goals ?? []).includes(v),
   class: (v, c) => c.class === v,
@@ -2099,7 +2110,7 @@ const scopeMatches = (scope, ctx) => { const p = scopeParts(scope); return !!p &
 function scopeContext(target) {
   const t = tickets().get(target);
   const f = t ? features().get(t.feature) : features().get(target);
-  const ctx = t ? { ticket: target, component: t.component, feature: t.feature, goals: f?.goals ?? [] } : f ? { feature: target, goals: f.goals ?? [] } : target ? { class: target } : {};
+  const ctx = t ? { ticket: target, component: t.component, components: componentsOf(t), feature: t.feature, goals: f?.goals ?? [] } : f ? { feature: target, goals: f.goals ?? [] } : target ? { class: target } : {};
   const reg = loadSettings().links ?? {};
   const own = [...(t?.links ?? []), ...(f?.links ?? [])];
   const shown = Object.keys(reg).filter((id) => own.includes(id) || asList(reg[id].for).some((sc) => scopeMatches(sc, ctx)));
@@ -2235,6 +2246,7 @@ const CLASS_WORDS = Object.freeze({
   'signal-explain': 'Saying what a signal was',
   'gate-add': 'Adding a check',
   'signal-tuning': 'Tuning signal weights and production sensors',
+  'signal-judgment': 'Judging what a strong signal calls for',
   'one-way-door': "A change that can't be undone",
   'check-override': 'Overriding a failing check',
   'governance-edit': 'Changing the rules',
@@ -2586,6 +2598,11 @@ function checkLine(o, file, { numbers = true } = {}) {
   if (o.type === 'thread' || o.type === 'turn' || o.type === 'message') errs.push(...threadLineProblems(o, { numbers }));
   if (o.op === 'new') {
     for (const k of t['x-required-new'] ?? []) if (!(k in body)) errs.push(`${o.type}.${k} is required`);
+    if (o.type === 'ticket') {
+      if ((o.component === undefined) === (o.components === undefined)) errs.push('a ticket has one of component and components');
+      if (o.components !== undefined && !['chore', 'spike', 'fix'].includes(o.kind)) errs.push('components is for chore, spike and fix tickets (planning.md §4)');
+      if (o.components !== undefined && o.touches_components !== undefined) errs.push('touches_components goes with component, never with components');
+    }
     for (const k of t['x-set-only'] ?? []) if (k in body) errs.push(`${o.type}.${k} is set later, not at creation`);
     if (o.type === 'question' && o.kind === 'one-way-door' && o.default) errs.push('a one-way door never has a default');
     // ask --detail's refusals, on the line itself (PR #961 H3)
@@ -5461,7 +5478,8 @@ const PUSHED_TO_MAIN_TOKEN = 'merged-without-merge:pushed-to-main@1';
 function upgradeAt(token) {
   if (upgradeAtCache.has(token)) return upgradeAtCache.get(token);
   const ref = mainRef();
-  const file = `${kitRel ? `${kitRel}/` : ''}scripts/devteam.mjs`;
+  // all of scripts/: in the package the code is in cli.mjs and lib/, and devteam.mjs is the launcher (kit-1745)
+  const file = `${kitRel ? `${kitRel}/` : ''}scripts/`;
   // fixed for main's commit, so kept across processes (a search of main's whole history)
   const sha = ref && !kitRel.startsWith('..') ? mainSha() : null;
   const k = sha ? `u\0${gitCommonDirOf()}\0${shallowOf()}\0${sha}\0${file}\0${token}` : null;
@@ -5636,7 +5654,7 @@ function linkRepo(id) {
 // The components that route a ticket to its repo: main's, committed.
 const committedComponents = () => memo('committedComponents', () => mainSettings(null) ?? loadSettings());
 // Two routers. By name, for views: never touches a checkout, never fails.
-const repoOfTicketLink = (t) => componentLink(t.component, committedComponents());
+const repoOfTicketLink = (t) => componentLink(componentsOf(t)[0], committedComponents());
 // Whether a repo can be read on this machine, without failing: home always; a link when its
 // checkout is where it says and of its remote (the repo kind's reachable, memoized per process).
 const repoReadable = (name) => { if (name === 'home') return true; const l = ownEntry(loadSettings().links, name); return !!LINK_KINDS[l?.kind]?.hostsComponents && !LINK_KINDS[l.kind].reachable(l, name); };
@@ -5712,7 +5730,10 @@ const releasedIn = (sha, { repo: R = repo('home'), pattern } = {}) => R.released
 // Where a ticket's release is read: its repo's tags, matching its component's pattern.
 // A merge sha is non-null only when factsRepo found the repo; undefined lets releasedIn's default
 // (home) apply rather than a null.
-const releaseOf = (t) => { const c = committedComponents().components?.[t.component]; return { repo: factsRepo(t.id) ?? undefined, pattern: isObj(c?.release) ? c.release.tag : undefined }; };
+const releaseOf = (t, name = t.component) => { const c = committedComponents().components?.[name]; return { repo: factsRepo(t.id) ?? undefined, pattern: isObj(c?.release) ? c.release.tag : undefined }; };
+// The release a ticket's merge is in, null until a release of every component it names holds it; named
+// by its first component's.
+const ticketReleasedIn = (t, sha) => { const tags = componentsOf(t).map((c) => releasedIn(sha, releaseOf(t, c))); return tags.every(Boolean) ? tags[0] : null; };
 
 // ---- the changelog (Progress's Changelog tab): read from each repo's first-parent log, which finding a
 // ticket's merge reads already, and one listing of its tags; no git call per ticket or per merge ----
@@ -5819,8 +5840,7 @@ function changelogData(items) {
   for (const t of items) {
     if (unread.has(t.repo)) continue;
     if (!repos.has(t.repo)) { if (!repoReadable(t.repo)) { unread.add(t.repo); continue; } repos.set(t.repo, new Set()); }
-    const c = comps[t.component];
-    repos.get(t.repo).add(isObj(c?.release) ? c.release.tag : 'v*');
+    for (const c of componentsOf(t).map((n) => comps[n])) repos.get(t.repo).add(isObj(c?.release) ? c.release.tag : 'v*');
   }
   for (const t of items) if (t.pr) { if (!ticketPrs.has(t.repo)) ticketPrs.set(t.repo, new Set()); ticketPrs.get(t.repo).add(t.pr); }
   if (!repos.has('home')) repos.set('home', new Set(['v*']));
@@ -5903,7 +5923,11 @@ function cwdRepo() {
 
 // Computed once per read of the log (a write starts a new read): callers don't change what they get.
 const memo = (key, fn) => { const l = readLog(); l.memo ??= new Map(); if (!l.memo.has(key)) l.memo.set(key, fn()); return l.memo.get(key); };
-const tickets = () => memo('tickets', () => new Map(logObjects('ticket').map((t) => [t.id, t])));
+// A ticket names one component, or several in components (a chore, spike or fix across lines, planning.md
+// §4). Here one with several has its first as component, the one its id starts with, so a reader that
+// knows one component treats it by that one; componentsOf is all of them.
+const tickets = () => memo('tickets', () => new Map(logObjects('ticket').map((t) => [t.id, t.components ? { ...t, component: t.components[0] } : t])));
+const componentsOf = (t) => t?.components ?? [t?.component];
 const features = () => memo('features', () => new Map(logObjects('feature').map((f) => [f.id, f])));
 const isActive = (t) => !t.superseded_by;
 // A held ticket is one the supervisor chose not to schedule yet (`ticket hold <id> --reason "why" --for <cause>…`; `ticket release <id>` lifts it).
@@ -6510,7 +6534,11 @@ const countsAsWorker = (t) => activeWorker(t.id) && !isHeld(t) && !stoppedLaunch
 // nothing is typed here: clearing it is the supervisor's call (supervisor.md §11), and accounts-tick's
 // for a limit stop. Once per process.
 const LIMIT_REACHED = '(usage|rate|session|weekly|daily|hourly|\\d+-hour) limit (reached|hit|exceeded)';
-const LIMIT_HIT = "^(?:[⎿■✖!]\\s*)?you(?:['’]ve| have) hit your (\\w+ )*limit";
+// The marks Claude Code starts its own status lines with: ⎿ under a reply, ■ ✖ ! on a stop or an
+// error, ∷ from 2.1.347 (kit-1836). Every reader anchored on a line's first mark is built on this one
+// class, so a new mark is added once; a reader adds its own (⏺ ●, a box's │) beside it.
+const PANE_MARK = '[⎿■✖!∷]';
+const LIMIT_HIT = `^(?:${PANE_MARK}\\s*)?you(?:['’]ve| have) hit your (\\w+ )*limit`;
 const PANE_WAITS = [
   // a banner says the limit was reached or when it resets; "rate limit" on its own is too common in
   // code and prose the pane may be showing (see PANE_CODE)
@@ -6952,14 +6980,14 @@ function otherAccountDialog(rawLines) {
     const h = lines.find((l) => heading.test(l));
     return cut(h ?? lines[s]);
   }
-  const notice = /^\s*(?:[⎿■✖!│|]\s*)*This session belongs to another account\b/;
+  const notice = new RegExp(`^\\s*(?:(?:${PANE_MARK}|[│|])\\s*)*This session belongs to another account\\b`);
   for (let i = lines.length - 1; i >= 0; i--) {
     if (!notice.test(lines[i])) continue;
     if (lines.slice(i + 1).some((l) => agentLine.test(l)) || !u.slice(i + 1).some((_, k) => boxAt(i + 1 + k))) return null;
     let a = i - 1;
     while (a >= 0 && !lines[a].trim()) a--;
-    const own = lines[i].startsWith('This session') || (a >= 0 && /^\s*[>❯]\s+\S/.test(lines[a]) && inputBoxAt(u, a) === null);
-    return own ? cut(lines[i].replace(/^\s*(?:[⎿■✖!│|]\s*)*/, '')) : null;
+    const own = new RegExp(`^(?:${PANE_MARK}\\s*)?This session`).test(lines[i]) || (a >= 0 && /^\s*[>❯]\s+\S/.test(lines[a]) && inputBoxAt(u, a) === null);
+    return own ? cut(lines[i].replace(new RegExp(`^\\s*(?:(?:${PANE_MARK}|[│|])\\s*)*`), '')) : null;
   }
   return null;
 }
@@ -7435,7 +7463,7 @@ function deriveStatus() {
     const depsMerged = (t.depends_on ?? []).every((d) => landedSha(d));
     let stage = 'planned';
     if (t.superseded_by) stage = 'superseded';
-    else if (mergeSha) stage = releasedIn(mergeSha, releaseOf(t)) ? 'released' : 'merged';
+    else if (mergeSha) stage = ticketReleasedIn(t, mergeSha) ? 'released' : 'merged';
     else if (reviews.some((r) => r.stage === 'final')) stage = 'in-review';
     else if (branch && plan === 'approved' && depsMerged) stage = 'building';
     else if (plan === 'approved') stage = 'planned-in-detail';
@@ -7443,7 +7471,7 @@ function deriveStatus() {
     else if (depsMerged) stage = 'ready';
     const w = workerState(t.id);
     return {
-      id: t.id, title: t.title, feature: t.feature, component: t.component, kind: t.kind, size: t.size, risk: t.risk, serves: t.serves ?? [], depends_on: t.depends_on ?? [],
+      id: t.id, title: t.title, feature: t.feature, component: t.component, ...(t.components ? { components: t.components } : {}), kind: t.kind, size: t.size, risk: t.risk, serves: t.serves ?? [], depends_on: t.depends_on ?? [],
       stage, merge_sha: mergeSha, branch, deps_merged: depsMerged, held: isHeld(t) ? t.held : null,
       // closed as done elsewhere: merge_sha is the commit named for it, and this says so
       ...(landedElsewhere(t.id) ? { done_elsewhere: { ...landedElsewhere(t.id), closed_at: closedElsewhereAt(t.id) ? isoOf(closedElsewhereAt(t.id)) : null } } : {}),
@@ -7509,18 +7537,25 @@ function cmdValidate() {
   let validateClosures = null;
   const linesOf = (link) => ({ comps: componentsOn(S0, link), dev: link === 'home' ? devteamLine() : [`${projectRelOf(link)}/**`] });
   for (const [id, t] of ts) {
-    if (isActive(t) && !id.startsWith(`${t.component}-`)) err(id, `id must start with its component "${t.component}-"`);
+    if (isActive(t) && !id.startsWith(`${t.component}-`)) err(id, `id must start with its ${t.components ? 'first ' : ''}component "${t.component}-"`);
+    if (isActive(t) && t.components && !['chore', 'spike', 'fix'].includes(t.kind)) err(id, 'components is for chore, spike and fix tickets (planning.md §4)');
+    if (isActive(t) && logGet(id)?.component && t.components) err(id, 'has both component and components: a ticket has one of the two');
+    // an id can start with two components' names (web, web-admin), so the first is also held to the ticket's own new line
+    const born = isActive(t) && t.components ? readLog().lines.find((l) => l.type === 'ticket' && l.id === id && l.op === 'new')?.components?.[0] : undefined;
+    if (born !== undefined && born !== t.components[0]) err(id, `components now starts with "${t.components[0]}", not "${born}": a ticket keeps its first component`);
+    if (isActive(t) && t.components && t.touches_components) err(id, 'touches_components goes with component, never with components');
     for (const g of t.touches ?? []) if (unbalanced(touchPath(g))) err(id, `touches entry "${g}" has unbalanced braces`);
     // Component lines: the component is declared, and every touches entry lies in its
     // line (or a touches_components member's) and no other, so a ticket's footprint is one line.
     if (lined && isActive(t)) {
-      const decl = ownEntry(S0.components, t.component);
-      if (!decl) err(id, `component "${t.component}" is not declared in settings.components (declare it with its owns, or plan the ticket under a declared one)`);
+      for (const c of componentsOf(t)) if (!ownEntry(S0.components, c)) err(id, `component "${c}" is not declared in settings.components (declare it with its owns, or plan the ticket under a declared one)`);
       const tc = t.touches_components ?? [];
       if (tc.length && !['contract', 'integration'].includes(t.kind)) err(id, 'touches_components is for contract and integration tickets (planning.md D2, D7)');
       for (const c of tc) if (!ownEntry(S0.components, c)) err(id, `touches_components "${c}" is not a declared component`);
       else if (componentLink(c, S0) !== componentLink(t.component, S0)) err(id, `touches_components "${c}" is in another repo; a ticket changes one repo (split it per repo)`);
-      const mine = new Set([t.component, ...tc]);
+      for (const c of componentsOf(t)) if (ownEntry(S0.components, c) && componentLink(c, S0) !== componentLink(t.component, S0)) err(id, `component "${c}" is in another repo than ${t.component}; a ticket changes one repo (split it per repo)`);
+      const mine = new Set([...componentsOf(t), ...tc]);
+      const touched = new Set();
       const L0 = linesOf(componentLink(t.component, S0));
       // The ticket's own folder (or a file under it) is its to write, when its records are in its
       // own repo (check-pr's `own`); matched on text, so no empty, . or .. segment may walk out.
@@ -7530,11 +7565,13 @@ function cmdValidate() {
         const p = trimSlash(touchPath(entry));
         if (ownFolder && p.split('/').every((x) => x && x !== '.' && x !== '..') && (p === ownDir || p.startsWith(`${ownDir}/`))) continue;
         const owners = prefixOwners(touchPath(entry), L0.comps, L0.dev);
+        for (const o of owners ?? []) touched.add(o);
         if (owners === null) err(id, `touches "${entry}" has no static prefix, so it could be in any line; start it with a folder`);
         else if (owners.includes('devteam')) err(id, `touches "${entry}" lies in the kit's own line; only the ticket's own ${ownDir}/ may be named from it, and kit upgrades are chores`);
         else if (!owners.length) err(id, `touches "${entry}" lies in no component's line`);
-        else if (owners.some((o) => !mine.has(o))) err(id, `touches "${entry}" lies in ${owners.filter((o) => !mine.has(o)).join(' and ')}'s line, not ${t.component}'s (list ${owners.filter((o) => !mine.has(o)).join(', ')} in touches_components on a contract or integration ticket, or split the ticket)`);
+        else if (owners.some((o) => !mine.has(o))) err(id, `touches "${entry}" lies in ${owners.filter((o) => !mine.has(o)).join(' and ')}'s line, not ${componentsOf(t).map((c) => `${c}'s`).join(' or ')} (list ${owners.filter((o) => !mine.has(o)).join(', ')} in touches_components on a contract or integration ticket, name every component in components on a chore, spike or fix, or split the ticket)`);
       }
+      if (t.components) for (const c of t.components) if (ownEntry(S0.components, c) && !touched.has(c)) err(id, `names component "${c}", but no touch lies in its line`);
     }
     if (isActive(t) && !landedSha(id)) for (const l of t.links ?? []) if (!ownEntry(loadSettings().links, l)) err(id, `links "${l}" is not in settings links`);
     // Parts (path#name): of any file, named as main has them, or added (path#+name)
@@ -7599,7 +7636,7 @@ function cmdValidate() {
     for (const s of stories) if (!served.has(s)) errors.push(`feature ${fid}: story ${s} is served by no ticket (D6)`);
     for (const s of stories) {
       const servers = mine.filter((t) => (t.serves ?? []).includes(s));
-      const comps = new Set(servers.filter((t) => t.kind !== 'contract').map((t) => t.component));
+      const comps = new Set(servers.filter((t) => t.kind !== 'contract').flatMap(componentsOf));
       if (comps.size > 1 && !servers.some((t) => t.kind === 'integration')) warnings.push(`feature ${fid}: story ${s} spans ${[...comps].join(', ')} but has no integration ticket (D7)`);
       // Across repos there are no multi-repo tickets: a story served in two repos is
       // split per repo, with its end-to-end check in the ticket that lands last, one that depends
@@ -7607,7 +7644,7 @@ function cmdValidate() {
       if (flags.strict) {
         const repos = [...new Set(servers.map(repoOfTicketLink))];
         const clos = closures(ts);
-        if (repos.length > 1 && !servers.some((t) => servers.every((o) => o === t || clos.get(t.id)?.has(o.id)))) errors.push(`feature ${fid}: story ${s} is served in ${[...new Set(servers.map((t) => t.component))].join(', ')} (${repos.join(', ')}) and no ticket serving it depends on all the others; add the end-to-end ticket that lands last (planning.md D2, D7)`);
+        if (repos.length > 1 && !servers.some((t) => servers.every((o) => o === t || clos.get(t.id)?.has(o.id)))) errors.push(`feature ${fid}: story ${s} is served in ${[...new Set(servers.flatMap(componentsOf))].join(', ')} (${repos.join(', ')}) and no ticket serving it depends on all the others; add the end-to-end ticket that lands last (planning.md D2, D7)`);
       }
     }
     // A feature that has reached this checkout is landed (or being planned here): its design and
@@ -7768,8 +7805,8 @@ function cmdValidate() {
     if (linesDeclared(s) && gitTooOld()) warnings.push(`components: ${gitTooOld()}; coverage fails closed until it can`);
     // A reserved slug as a component prefix: the one G1 exception, only for a project already using it.
     // Only live tickets: a superseded or merged one is history, so the prescribed fix clears it.
-    const reserved = [...ts.values()].filter((t) => isActive(t) && !landedSha(t.id) && RESERVED_LINKS.includes(t.component)).map((t) => t.id);
-    if (reserved.length) errors.push(`tickets ${reserved.join(', ')}: component "${[...new Set(reserved.map((id) => ts.get(id).component))].join('" and "')}" is reserved (home is the repo that holds the kit, devteam the kit's own files); rename the component: supersede each ticket with one under another component (ticket add <new-id>, ticket set <old-id> --json '{"superseded_by": "<new-id>"}')`);
+    const reserved = [...ts.values()].filter((t) => isActive(t) && !landedSha(t.id) && componentsOf(t).some((c) => RESERVED_LINKS.includes(c))).map((t) => t.id);
+    if (reserved.length) errors.push(`tickets ${reserved.join(', ')}: component "${[...new Set(reserved.flatMap((id) => componentsOf(ts.get(id)).filter((c) => RESERVED_LINKS.includes(c))))].join('" and "')}" is reserved (home is the repo that holds the kit, devteam the kit's own files); rename the component: supersede each ticket with one under another component (ticket add <new-id>, ticket set <old-id> --json '{"superseded_by": "<new-id>"}')`);
     // Which tree and which settings, by the rule coverageFails applies at check-pr and
     // merge: main's tree under main's committed settings, except in a chore context (a chore-
     // <slug> branch checked out here) whose head changes settings.md, where it is the tree that
@@ -7822,6 +7859,11 @@ function cmdValidate() {
   for (const [c, v] of Object.entries(loadSettings().autonomy_ceilings ?? {})) {
     if (raw[c] === undefined) errors.push(`settings autonomy_ceilings: "${c}" is not a ladder class in constitution.md`);
     else if (v > raw[c]) errors.push(`settings autonomy_ceilings: ${c} ${v} is above the constitution's ceiling ${raw[c]}; a project may only lower it`);
+  }
+  // owner_only wins over every other list (authorise, signalRoute); a class on two was likely half moved
+  for (const c of new Set(ladder().owner_only ?? [])) {
+    const also = [...(Object.hasOwn(ladder().classes ?? {}, c) ? ['classes'] : []), ...((ladder().constitutional ?? []).includes(c) ? ['constitutional'] : [])];
+    if (also.length) warnings.push(`constitution.md: "${c}" is in owner_only and also in ${also.join(' and ')}: owner_only wins, so it is the owner's; take it off the other list`);
   }
   {
     const s = loadSettings();
@@ -7940,7 +7982,7 @@ const readyOrderBy = (ts) => (a, b) => readyOrder(a, b) || readySince(ts.get(a.i
 function startableNow(ready, activeIds, ts, settings) {
   const prio = effectivePriorities(ts);
   const sevOf = (t) => { const inc = t.kind === 'fix' ? incidentOfTicket(t.id) : null; return inc ? incidentSeverity(inc) : 0; };
-  const full = (t) => activeIds.filter((x) => ts.get(x)?.component === t.component).length >= capOf(settings.max_active_per_component);
+  const full = (t) => componentsOf(t).some((c) => activeIds.filter((x) => componentsOf(ts.get(x)).includes(c)).length >= capOf(settings.max_active_per_component));
   return ready.filter((t) => !overlapsActive(t, activeIds, ts).length && !full(t)).map((t) => ({ id: t.id, kind: t.kind, severity: sevOf(t), priority: prio.get(t.id)?.priority, t })).sort(readyOrderBy(ts)).map((x) => x.t);
 }
 // The goals that can hold anything: live goals and Upkeep.
@@ -8372,7 +8414,7 @@ function readyData({ planAhead = false } = {}) {
       const inc = t.kind === 'fix' ? incidentOfTicket(t.id) : null;
       const e = prio.get(t.id);
       const blocks = inheritedPriority(e);
-      rows.push({ id: t.id, component: t.component, kind: t.kind, size: t.size, risk: t.risk, mode: depsMerged ? 'build' : 'plan-ahead', priority: e?.priority ?? null, ...(blocks ? { blocks } : {}), ...(inc ? { incident: inc.id, severity: incidentSeverity(inc) } : {}) });
+      rows.push({ id: t.id, component: t.component, ...(t.components ? { components: t.components } : {}), kind: t.kind, size: t.size, risk: t.risk, mode: depsMerged ? 'build' : 'plan-ahead', priority: e?.priority ?? null, ...(blocks ? { blocks } : {}), ...(inc ? { incident: inc.id, severity: incidentSeverity(inc) } : {}) });
     }
   }
   // a ticket a higher-priority goal waits on takes that goal's place
@@ -8380,7 +8422,7 @@ function readyData({ planAhead = false } = {}) {
   const s = loadSettings();
   const { starting, active } = workersActive(ts);
   const perComponent = {};
-  for (const id of active) perComponent[ts.get(id).component] = (perComponent[ts.get(id).component] ?? 0) + 1;
+  for (const id of active) for (const c of componentsOf(ts.get(id))) perComponent[c] = (perComponent[c] ?? 0) + 1;
   const listed = rows.filter((r) => !starting.includes(r.id));
   // what keeps parallel workers apart: a ready ticket whose touches overlap a running one's waits for
   // it to merge. Only build rows: a plan-ahead ticket specs and plans beside its running dependency.
@@ -8395,7 +8437,7 @@ function cmdReady() {
   const ts = tickets();
   const { rows, held, waiting, active, starting, perComponent, sessions, settings: s } = readyData({ planAhead: !!flags['plan-ahead'] });
   // both caps read the same way: a positive number is a cap, anything else (null, 0) is none
-  const capped = (r) => (perComponent[r.component] ?? 0) >= capOf(s.max_active_per_component);
+  const capped = (r) => componentsOf(r).some((c) => (perComponent[c] ?? 0) >= capOf(s.max_active_per_component));
   if (flags.json) return json({ ready: rows, held, waiting, active, starting, thread_sessions: sessions, active_per_component: perComponent, caps: { max_active_tickets: s.max_active_tickets, max_active_per_component: s.max_active_per_component, incident_slots: s.incident_slots } });
   out(`active workers: ${active.length + sessions}/${capWords(s.max_active_tickets)}${sessions ? ` (${plural(sessions, 'live thread session')} among them)` : ''}${s.incident_slots && incidentList().some((p) => p.status !== 'resolved') ? ` (+${s.incident_slots} for fix tickets)` : ''}`);
   for (const id of starting) out(`starting   ${id}  (its worker is setting up${startsInFlight().some((f) => f.id === id && f.by === AUTO_START_FOR) ? `, started by the kit's auto-start` : ''}: it counts as running)`);
@@ -8845,7 +8887,7 @@ function cmdStatus() {
     // suspended while it waits (suspend_idle_minutes): its agent is down on purpose
     const asleep = r.phase && !r.merge_sha && !r.not_started && sessionSuspended(r.id) ? '  [suspended: a line sent to it resumes it]' : '';
     const elsewhere = r.done_elsewhere ? `  [done elsewhere: ${r.done_elsewhere.commit.slice(0, 12)}${r.done_elsewhere.pr ? ` (#${r.done_elsewhere.pr})` : ''}: ${r.done_elsewhere.why}]` : '';
-    out(`${r.stage.padEnd(18)} ${r.id}${r.phase && !r.done_elsewhere ? shown : ''}${asleep}${elsewhere}${r.records_landed ? `  [${RECORDS_ONLY_FIX(r.id)}]` : ''}`);
+    out(`${r.stage.padEnd(18)} ${r.id}${r.phase && !r.done_elsewhere ? shown : ''}${asleep}${elsewhere}${r.records_landed ? `  [${RECORDS_ONLY_FIX(r.id)}]` : ''}${r.components ? `  (${r.components.join(', ')})` : ''}`);
   }
   // each running goal, with its next move under it (next-move@1; moves lists every move)
   for (const m of nextMoves().filter((x) => x.subject.startsWith('goal:') && ['run', 'drain'].includes(goalMode(logGet(x.subject.slice('goal:'.length)))))) {
@@ -9215,7 +9257,8 @@ function graphEdit(type, idRe) {
     if (d) die(`${id} is named by incident-fix decision ${d.id}, and an incident fix is a fix ticket, so its release and check are followed: ${sub === 'add' ? `add it as kind fix: ticket add ${id} --json '{"kind":"fix",…}' --decision ${d.id}` : 'it stays kind fix'} (a wrong decision is corrected first)`);
   }
   // home and devteam name the repo that holds the kit and the kit's own line
-  if (type === 'ticket' && RESERVED_LINKS.includes(body.component)) die(`component "${body.component}" is reserved (reserved: ${RESERVED_LINKS.join(', ')}): home is the repo that holds the kit, devteam the kit's own files; plan the ticket under another component`);
+  const reservedName = type === 'ticket' ? asList(body.components ?? body.component ?? []).find((c) => RESERVED_LINKS.includes(c)) : undefined;
+  if (reservedName) die(`component "${reservedName}" is reserved (reserved: ${RESERVED_LINKS.join(', ')}): home is the repo that holds the kit, devteam the kit's own files; plan the ticket under another component`);
   // a mistyped feature can't be corrected afterwards (a ticket's feature is fixed), so it's caught here
   if (type === 'ticket' && sub === 'add' && by === 'supervisor' && body.feature !== CHORES && logGet(body.feature)?.type !== 'feature') die(`no feature "${body.feature}" (devteam.mjs feature add, or the feature's id as the log has it)`);
   // a ticket's from cites a lesson only as this log has it: a k- id names a knowledge record here (kit-1083)
@@ -9225,6 +9268,14 @@ function graphEdit(type, idRe) {
     // and an o- id a follow-up (kit-574): citing it takes it off the supervisor's list until the ticket ends
     const notFu = [...new Set(body.from.filter((x) => typeof x === 'string' && x.startsWith('o-') && !isFollowUp(x)))];
     if (notFu.length) die(`from: ${notFu.join(', ')} ${notFu.length === 1 ? 'names' : 'name'} no follow-up in this log (an o- id in from is a follow-up observation: observe --kind follow-up)`);
+  }
+  // a ticket with components keeps its first (its id starts with it), and stays of a kind that may have them
+  if (type === 'ticket' && sub === 'set') {
+    const was = logGet(id), t = { ...was, ...body };
+    if (body.components !== undefined && !was.components) die(`${id} has one component, and a ticket's component is fixed: supersede it with one that has components`);
+    if (was.components && Array.isArray(body.components) && body.components[0] !== was.components[0]) die(`${id} keeps its first component, ${was.components[0]}: its id starts with it`);
+    if (was.components && (body.kind !== undefined || body.components !== undefined) && !['chore', 'spike', 'fix'].includes(t.kind)) die(`${id} has components, which is for chore, spike and fix tickets (planning.md §4)`);
+    if (was.components && (body.touches_components !== undefined || body.components !== undefined) && t.touches_components !== undefined) die(`${id} has components: touches_components goes with component, never with components`);
   }
   // a held body is held to ticket hold's rule (holdCause): a cause, a date in range, no wait on itself
   if (type === 'ticket') {
@@ -9765,7 +9816,7 @@ const gitFacts = (gitFn, run) => ({
 });
 // git with its exit status, for the reads whose failure means something (the tree reads above).
 function gitRun(args, cwd = HOME_CWD) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync('git', args, { cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
   return { status: r.status ?? -1, out: (r.stdout ?? '').replace(/\n$/, ''), err: r.stderr || r.error?.message || '' };
 }
 const { changedFiles, treePaths, mergeTree } = gitFacts((args, cwd) => git(args, cwd), gitRun);
@@ -10105,7 +10156,16 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
       const tc = t.touches_components ?? [];
       const wide = ['contract', 'integration'].includes(t.kind);
       if (tc.length && !wide) fails.push(`touches_components is for contract and integration tickets; this ${t.kind ?? ''} ticket's line is ${t.component}'s alone`);
-      const names = [t.component, ...(wide ? tc : [])];
+      // components widens only a chore, spike or fix: on any other kind the line is the first one's alone
+      // (validate's refusals of a hand-written set, held here too: both fields, or a list that swapped the first)
+      const both = !!t.components && logGet(id)?.component !== undefined;
+      const born = readLog().lines.find((l) => l.type === 'ticket' && l.id === id && l.op === 'new')?.components?.[0];
+      const swapped = !!t.components && (!id.startsWith(`${t.components[0]}-`) || (born !== undefined && born !== t.components[0]));
+      const several = ['chore', 'spike', 'fix'].includes(t.kind) && !both && !swapped;
+      if (both) fails.push('has both component and components: a ticket has one of the two');
+      if (swapped) fails.push(`its id starts with another component than its first, ${t.components[0]}`);
+      if (t.components && !['chore', 'spike', 'fix'].includes(t.kind)) fails.push(`components is for chore, spike and fix tickets; this ${t.kind ?? ''} ticket's line is ${t.component}'s alone`);
+      const names = [...(several ? componentsOf(t) : [t.component]), ...(wide ? tc : [])];
       const L = compileLines(comps, R.devteamLine());
       const ownerOf = new Map(changed.map((f) => [f, ownersIn(f, L)]));
       const inLine = (f) => { const o = ownerOf.get(f); return o[0] !== 'devteam' && o.some((n) => names.includes(n)); };
@@ -14674,8 +14734,11 @@ function cmdMerge() {
   if (rec?.problems) fails.push(...rec.problems);
   // A refused footprint is a sign about the line (line-pressure): one observation per head.
   if (id && fails.some((x) => x.startsWith(OFF_LINE))) {
-    const key = `footprint:${id}:${sha}`;
-    if (!logObjects('observation').some((o) => o.source_key === key)) appendLog({ type: 'observation', source: 'supervisor', subject: tickets().get(id)?.component ?? id, kind: 'footprint-refusal', detail: `${id} at ${sha.slice(0, 12)} changes files outside its line`, source_key: key, refs: [id] }, 'supervisor');
+    const named = componentsOf(tickets().get(id)).filter(Boolean);
+    for (const subject of named.length ? named : [id]) {
+      const key = `footprint:${id}:${sha}${named.length > 1 ? `:${subject}` : ''}`;
+      if (!logObjects('observation').some((o) => o.source_key === key)) appendLog({ type: 'observation', source: 'supervisor', subject, kind: 'footprint-refusal', detail: `${id} at ${sha.slice(0, 12)} changes files outside its line`, source_key: key, refs: [id] }, 'supervisor');
+    }
   }
   // A parked or let-go goal's ticket waits to merge (a draining one merges: that's the point), and
   // so does an upkeep chore while Upkeep is parked; record-keeping chores never wait. --force does.
@@ -16535,10 +16598,13 @@ function askLine({ thread, about, reask } = {}) {
   // --deadline 15m|2h|<time>: the default may fire before question_default_after_hours
   const dl = flagStr('deadline');
   if (dl !== undefined && !def) die('--deadline goes with --default: it is when the default may be applied');
-  // a shorter wait than question_default_after_hours is for an incident fix only (supervisor.md, Incidents)
-  if (dl !== undefined && !['incident-fix', 'production-remediation'].includes(cls)) die('--deadline is for an incident-fix or production-remediation question; other defaults wait question_default_after_hours');
   const dm = /^(\d+)(m|h)$/.exec(dl ?? '');
   const deadlineAt = dl === undefined ? null : dm ? new Date(Date.now() + Number(dm[1]) * (dm[2] === 'h' ? 3600000 : 60000)).toISOString() : !Number.isNaN(Date.parse(dl)) ? new Date(dl).toISOString() : die('--deadline is minutes or hours (15m, 2h) or a time');
+  // a shorter wait than question_default_after_hours is for an incident fix only (supervisor.md, Incidents);
+  // any class may wait that long or longer, as signal judge's rung 2 route does
+  const rawWait = loadSettings().question_default_after_hours, setWait = ['number', 'string'].includes(typeof rawWait) && String(rawWait).trim() ? Number(rawWait) : NaN;
+  const generalWait = Number.isFinite(setWait) && setWait >= 0 ? setWait : 24; // null, "" or "48h" is no number: it never shortens a --deadline
+  if (deadlineAt && !['incident-fix', 'production-remediation'].includes(cls) && Date.parse(deadlineAt) < Date.now() + generalWait * 3600000 - 1000) die(`--deadline is for an incident-fix or production-remediation question when it is under question_default_after_hours (${generalWait} h); other defaults wait at least that`);
   if (deadlineAt && Date.parse(deadlineAt) < Date.now() + 15 * 60000 - 1000) die('--deadline is at least 15 minutes away: the owner needs time to see it');
   // the remediation entries a governance-edit question would approve: the owner sees each one
   const remediationsAsked = jsonFlag('remediations');
@@ -16830,6 +16896,9 @@ function askLine({ thread, about, reask } = {}) {
   // after the already-decided check, the change a goal-change proposes and --from, so those say their own words first
   if (approvalRec.refusal) die(approvalRec.refusal);
   if (recommendation && !['goal-approval', 'owner-action', 'review'].includes(kind) && !(secrets ?? []).length && pickLineBytes(recommendation, cls) > LINE_MAX) die(`--recommendation is ${Buffer.byteLength(JSON.stringify(recommendation)) - 2} bytes as the log writes it: the owner picks it as a choice, and their answer line holds it twice beside their note and a standing rule, so keep it to ${pickLabelMax(cls)} bytes or less (the reasons go in --context)`);
+  // the throttle on questions naming a signal (throttleFails): it only refuses
+  const held = throttleFails({ kind: 'question', signals });
+  if (held.length) die(`ask refused by the throttle (salience.throttle):\n  - ${held.join('\n  - ')}\nThe signal stays owed: signal explain <key> --deferred records the deferral`);
   // --dry-run: every check above has run (a refusal died, a warning went to stderr); say what would be asked, write nothing
   if (flags['dry-run']) {
     if (thread) die('--dry-run is for ask on the log, not a thread ask');
@@ -25671,6 +25740,9 @@ function cmdAct() {
     const why = g.registry_precondition ? registryAttestGap(g.id) : null;
     if (why) die(`${g.id} has precondition ${g.registry_precondition} marked "the registry is complete", and has no owner's yes to a registry-attest question (${why}): ask --class registry-attest --goal ${g.id} --question "Does the registry list every repo, design file and doc this project depends on?" --recommendation yes, and log goal-readiness once the owner answers yes (planning.md §7)`);
   }
+  // the throttle on acts naming a signal, and on acts on a judged target (throttleFails): it only refuses
+  const held = throttleFails({ kind: 'act', cls, refs, signals });
+  if (held.length) die(`act refused by the throttle (salience.throttle):\n  - ${held.join('\n  - ')}${signals?.length ? '\nThe signal stays owed: signal explain <key> --deferred records the deferral' : ''}`);
   const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined, selfcheck, signals }, 'supervisor');
   out(line.id);
 }
@@ -27248,6 +27320,149 @@ function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
   }
   return { keys: res.sort((a, b) => b.s - a.s || a.key.localeCompare(b.key)), ops };
 }
+// The ready-to-act step's route (the design's table; ruled d-20261214-054057688-supervisor): where a
+// judgment of a signal goes, by who owns the action's class, its rung, p and whether it can be undone.
+// k is the key's signalState entry. It grants nothing: an act it routes still runs authorise as any act
+// does, and the throttle (throttleFails) can only refuse. In order:
+//   covered    an open question or a ticket not yet merged nor superseded naming the key or any line of
+//              it, or an act naming it within react_hours: nothing new starts (the newest is named). A key
+//              owed an answer again after a record answered it is covered by no act from before then: that
+//              act answered what came before, so an owner's line or an alert that came back is routed
+//              by its class (final-2b F1)
+//   none       no class fits: wait for more, the reason in the route (cut to the route's 200 characters)
+//   the owner's  a class in owner_only, whatever other list names it too (authorise reads it first as
+//              well), or one neither on the ladder nor constitutional (the kit's own classes the owner
+//              keeps: owner-setting, goal-approval, goal-met…): ask, always
+//   can't be undone, with no standing answer of the owner's scoped to a ladder class: ask, a one-way door
+//              (authorise takes no standing answer for production-remediation, so none counts here)
+//   ladder     p under 0.7: ask; rung 3: act and report; rung 2: ask with a default whose deadline follows
+//              the key's urgency (3: 1 h, 2: 24 h, 1: 3 days), but never under question_default_after_hours
+//              for a class other than incident-fix and production-remediation, as ask has it; rung 1: ask
+//   constitutional  p 0.7 or more: act and report; under: wait for more, never the owner
+// The key's urgency is its items' highest: a line's own when it is 1 to 3 and the owner's, a sensor's or a
+// check's, else 2 for the owner's and 1 for the rest, a relayed line's too: no line the supervisor or a
+// worker wrote shortens the owner's time (departure 10). { route, why, next }: next is the command to run, if any.
+function signalRoute({ key, k, cls, p, undoable, action, target, reason, w = salienceSettings(), now = Date.now() }) {
+  const L = ladder(), P = 0.7; // how sure an act on its own must be (the ladder's low-confidence reason)
+  // a key's items are one line per source and day, so any other line of it is read by its own key
+  const keyOf = (v) => { const o = logGet(v); return o?.type === 'observation' ? signalKeyOf(o) : o?.type === 'turn' ? `thread:${o.thread}` : v; };
+  const names = (vs) => Array.isArray(vs) && vs.some((v) => keyOf(v) === key);
+  const since = now - w.throttle.react_hours * 3600000;
+  const back = k.answer.owed && k.answer.by ? Date.parse(k.answer.since) : -Infinity;
+  const cover = [
+    ...logObjects('question').filter((q) => names(q.signals) && questionView(q).status === 'open'),
+    ...[...tickets().values()].filter((t) => names(t.from) && isActive(t) && !mergedAt(t.id) && !doneElsewhereSha(t.id)),
+    ...logObjects('act').filter((a) => names(a.signals) && !correctionOf(a) && Date.parse(a.created_at) > since && Date.parse(a.created_at) >= back),
+  ].sort(byTime).pop();
+  if (cover) return { route: `covered by ${cover.id}`, why: `${cover.id} already names it`, next: null };
+  if (cls === 'none') return { route: `wait: no class fits: ${reason}`.slice(0, 200), why: 'no class fits', next: null };
+  // anyone may write a key, and the supervisor pastes this line: every value is quoted for the shell
+  // and a key with a control character, which no quoting holds at a prompt, goes by one of its o- ids;
+  // so does a key spelt like an id, which --signal would look up as one
+  const byId = UNSAFE_TEXT.test(key) || key.startsWith('o-') ? k.items.find((i) => logGet(i.id)?.type === 'observation' && !UNSAFE_TEXT.test(i.id))?.id : key;
+  const sig = byId && shFlag('signal', byId);
+  // an action or target with one has no such name, so no command is printed for it
+  const unsafe = !byId || [action, target].some((v) => UNSAFE_TEXT.test(v));
+  // classes ask refuses, or asks only in a shape of its own: the route is ask, with no command to paste
+  const unprinted = ['drain', STUCK_CLASS, 'goal-approval', 'browser-handover'].includes(cls);
+  const ask = (reason, { as = cls, deadline } = {}) => ({ route: deadline ? `ask with a default, deadline ${deadline}` : 'ask', why: reason, next: unprinted || unsafe ? null : `ask ${shFlag('class', as)} ${sig} --question '<…>' ${shFlag('recommendation', action)}${deadline ? ` ${shFlag('default', action)} ${shFlag('deadline', deadline)}` : ''} ${shFlag('reasons', reason)}`, unsafe: unsafe && !unprinted });
+  const act = { route: 'act', why: 'act and report', next: unsafe ? null : `act ${shFlag('class', cls)} ${shFlag('refs', target)} ${sig}${undoable ? '' : ' --irreversible'} -- ${shq(action)}`, unsafe };
+  const onLadder = Object.hasOwn(L.classes ?? {}, cls);
+  if ((L.owner_only ?? []).includes(cls) || (!onLadder && !(L.constitutional ?? []).includes(cls))) return ask(cls === 'one-way-door' ? 'one-way-door' : 'owner-only');
+  if (!undoable && !(onLadder && cls !== 'production-remediation' && ownerRuleFor(cls))) return ask('one-way-door', { as: onLadder ? cls : 'one-way-door' });
+  if (onLadder) {
+    if (p < P) return ask('low-confidence');
+    const rung = rungFor(cls);
+    if (rung >= 3) return act;
+    if (rung < 2) return ask('below-rung');
+    const urgency = Math.max(1, ...k.items.map((i) => { const o = logGet(i.id); return [1, 2, 3].includes(o?.urgency) && ['owner', 'sensor', 'check'].includes(i.cls) ? o.urgency : i.cls === 'owner' ? 2 : 1; }));
+    const hours = { 3: 1, 2: 24, 1: 72 }[urgency];
+    const rawWait = loadSettings().question_default_after_hours, setWait = ['number', 'string'].includes(typeof rawWait) && String(rawWait).trim() ? Number(rawWait) : NaN;
+    const wait = ['incident-fix', 'production-remediation'].includes(cls) ? hours : Math.max(hours, Number.isFinite(setWait) && setWait >= 0 ? setWait : 24); // as ask reads it
+    return ask('below-rung', { deadline: Number.isInteger(wait) ? `${wait}h` : `${Math.ceil(wait * 60)}m` });
+  }
+  return p >= P ? act : { route: `wait: p ${p} is under ${P}`, why: `not sure enough (p ${p}) to act on its own call`, next: null };
+}
+// The throttle (salience.throttle, the supervisor's numbers inside the kit's ranges), checked by act and
+// ask in code; it can only refuse. What it refuses, as lines naming the limit, or [] (ruled
+// d-20261214-054057688-supervisor):
+//   judged     an act whose refs name the target of a signal-judgment from the last react_hours (of any
+//              route; only the owner's own correction lifts it: not the supervisor's retro, nor one it
+//              recorded from chat or a turn, as cmdCorrect withdraws a reading for those) and whose --signal doesn't name that judgment's key or one
+//              of its items: a judged target can't be reached around the count
+//   acts carrying signals, by anyone (sensor incident's and remediate's too):
+//     acts_per_window    that many in the last window_minutes
+//     acts_per_class_day that many of this class in the last 24 hours
+//     react_hours        for each ref, the newest act on it in the last react_hours, unless a key both acts
+//                        name has an S 0.2 over its S when that act was written, and so has the S of its
+//                        owner's, sensors' and checks' lines alone
+//   questions carrying signals: questions_per_day in the last 24 hours
+// judged and react_hours leave out a ticket's own gated steps and session recovery, six classes by name
+// (departure 12): neither holds them, and none of them is the newest act that holds a ref.
+// kind is 'act' or 'question'; signals the words --signal gave (keys or o- ids). A ref matches a target or
+// another act's ref trimmed and in any case.
+function throttleFails({ kind, cls, refs = [], signals, now = Date.now(), w = salienceSettings() }) {
+  const T = w.throttle, H = 3600000, fails = [];
+  const at = (o) => Date.parse(o.created_at);
+  // a line dated ahead of the clock counts (the log stamps each line after its writer's last, so after one
+  // such line they all are): a wrong clock can only refuse
+  const within = (o, ms) => at(o) > now - ms;
+  const ago = (o) => (at(o) > now ? `${Math.ceil((at(o) - now) / 60000)} minutes ahead of the clock` : `${Math.round((now - at(o)) / 60000)} minutes ago`);
+  const carries = (o) => Array.isArray(o.signals) && o.signals.length > 0;
+  const keyOf = (v) => { const o = logGet(v); return o?.type === 'observation' ? signalKeyOf(o) : v; };
+  const mine = new Set((signals ?? []).map(keyOf));
+  const ref = (r) => String(r).trim().toLowerCase();
+  const parts = (r) => String(r).split(/[,\s]+/).filter(Boolean);
+  const named = new Set(refs.flatMap(parts).map(ref));
+  const ownerUndid = (d) => { const c = correctionOf(d); return !!c && writerClass(c.by) === 'owner' && !['chat', 'thread'].includes(c.channel); };
+  // a ticket's own gated steps and session recovery are no reaction to a signal, and the kit needs them to go
+  // on (departure 12, d-20261214-132315799-supervisor): neither judged nor react_hours holds these, by name,
+  // nor does one of them hold a target for another act, or take the place of an act that does; the window and
+  // the class's day still count them
+  const skips = ['approve-spec', 'approve-plan', 'approve-design-change', 'contract-ruling', 'merge-word', 'recovery'];
+  const gated = skips.includes(cls);
+  if (kind === 'act' && !gated) {
+    for (const d of logObjects('decision')) {
+      if (d.class !== 'signal-judgment' || typeof d.judgment?.target !== 'string' || !named.has(ref(d.judgment.target)) || !within(d, T.react_hours * H) || ownerUndid(d)) continue;
+      const word = Array.isArray(d.signals) ? d.signals[0] : null;
+      if (typeof word !== 'string' || !word) continue; // a hand-written line naming no signal holds nothing
+      const key = keyOf(word); // and one naming an observation holds for its key
+      const said = UNSAFE_TEXT.test(key) || key.startsWith('o-') ? logObjects('observation').filter((o) => signalKeyOf(o) === key && !UNSAFE_TEXT.test(o.id)).sort(byTime).pop()?.id : key; // as signalRoute names it
+      if (!mine.has(key)) fails.push(`judged: ${d.id} judged ${quoteData(key)} for ${quoteData(d.judgment.target)} ${ago(d)}; an act on that target within react_hours (${T.react_hours} h) names the signal${said ? `: ${shFlag('signal', said)}` : ''}`);
+    }
+  }
+  if (!mine.size) return fails;
+  if (kind === 'question') {
+    const n = logObjects('question').filter((x) => carries(x) && within(x, 24 * H)).length;
+    if (n >= T.questions_per_day) fails.push(`questions_per_day: ${n} questions naming a signal in the last 24 hours, and the limit is ${T.questions_per_day}`);
+    return fails;
+  }
+  const acts = logObjects('act').filter(carries);
+  const win = acts.filter((a) => within(a, T.window_minutes * 60000)).length;
+  if (win >= T.acts_per_window) fails.push(`acts_per_window: ${win} acts naming a signal in the last ${T.window_minutes} minutes, and the limit is ${T.acts_per_window}`);
+  const day = acts.filter((a) => a.class === cls && within(a, 24 * H)).length;
+  if (day >= T.acts_per_class_day) fails.push(`acts_per_class_day: ${day} ${cls} acts naming a signal in the last 24 hours, and the limit is ${T.acts_per_class_day}`);
+  // the newest act on each ref (the six aside), not the newest on any: a second ref never hides the first one's hold
+  const held = new Map();
+  for (const x of gated ? [] : named) {
+    const a = acts.filter((o) => within(o, T.react_hours * H) && !skips.includes(o.class) && Array.isArray(o.refs) && o.refs.some((r) => parts(r).some((y) => ref(y) === x))).sort(byTime).pop();
+    if (a) held.set(a, [...(held.get(a) ?? []), x]);
+  }
+  const S = (t) => new Map(signalState({ now: t, w }).keys.map((x) => [x.key, x]));
+  const nowS = held.size ? S(now) : null;
+  const outside = (x) => 1 - (x?.items ?? []).reduce((miss, i) => (['owner', 'sensor', 'check'].includes(i.cls) ? miss * (1 - i.s) : miss), 1);
+  for (const [same, names] of held) {
+    const thenS = S(Math.min(at(same), now)); // an act dated ahead is read as of now, never at a time its signal has faded by
+    // the rise is a key's both acts name: a key this act adds, however it rose, lifts nothing; and it is
+    // there twice, in the key's S and in the S of the owner's, sensors' and checks' lines alone: nothing the
+    // supervisor or its agents write makes any of it, with an outside line beside it or not
+    const shared = (same.signals ?? []).map(keyOf).filter((x) => mine.has(x));
+    const rose = (x) => (nowS.get(x)?.s ?? 0) >= (thenS.get(x)?.s ?? 0) + 0.2 - 1e-9;
+    const roseOutside = (x) => outside(nowS.get(x)) >= outside(thenS.get(x)) + 0.2 - 1e-9;
+    if (!shared.some((x) => rose(x) && roseOutside(x))) fails.push(`react_hours: ${same.id} acted on ${names.map(quoteData).join(', ')} ${ago(same)}; one act per target per ${T.react_hours} hours, unless its signal's S rises 0.2 on a line the supervisor didn't write`);
+  }
+  return fails;
+}
 // What the supervisor needs to answer one signal (k, a key signalState returned), as lines under wait's
 // report: the key and S, its three strongest items, what was released or deployed in the 2 hours before
 // its first item since the last answer, the problem or incident open on it, the record that last
@@ -27319,6 +27534,49 @@ function cmdSignals() {
     for (const [nth, k] of shown.entries()) out(`${k.s.toFixed(2)}${k.capped ? ' (capped: only agents\' notes)' : ''}  ${quoteData(k.key)}  ${k.owes ? `owed ${dues(listed[nth]).map((d) => `an ${d.what} by ${d.by}`).join(', ')}` : 'nothing owed'}  (${k.inputs.slice(0, 3).map((i) => `${i.id} ${i.cls} ${i.s.toFixed(2)}`).join(', ')}${k.inputs.length > 3 ? `, ${k.inputs.length - 3} more` : ''})`);
     return;
   }
+  // signal judge: the ready-to-act step, one judgment of a key over the act bar, a decision of class
+  // signal-judgment carrying the route signalRoute gives; the key is judged again once S rises 0.1
+  if (positional[0] === 'judge') {
+    const usage = 'usage: signal judge <key|o-id> --action "<what>" --class <class|none> --target <ref> --p <0..1> --undoable yes|no [--reason "<why>"]';
+    if (positional.length !== 2) die(usage);
+    supervisorOnly('signal judge');
+    const said = Object.fromEntries(['action', 'class', 'target', 'reason'].map((f) => [f, flagStr(f)?.trim() || null]));
+    for (const f of ['action', 'class', 'target']) if (!said[f]) die(`signal judge needs --${f}\n${usage}`);
+    if (said.action.length > 500 || said.target.length > 200) die('signal judge: --action is at most 500 characters and --target at most 200');
+    if (/[,\s]/.test(said.target)) die('signal judge: --target names one ref, with no comma or space');
+    const p = flagNum('p');
+    if (!flagStr('p')?.trim() || !(Number.isFinite(p) && p >= 0 && p <= 1)) die(`--p is how sure you are of the action, a number from 0 to 1\n${usage}`);
+    const undo = flagStr('undoable');
+    if (!['yes', 'no'].includes(undo)) die(`--undoable yes|no: whether the action can be undone\n${usage}`);
+    const cls = said.class;
+    if (cls !== 'none' && !knownClasses().has(cls)) die(`--class ${cls}: no class the constitution or the kit knows (--class none when no class fits)`);
+    if (cls === 'none' && !said.reason) die('--class none: say why no action fits, --reason "<why>"');
+    const o = logGet(positional[1]);
+    const key = o?.type === 'observation' ? salienceOf(o, w)?.key : positional[1];
+    const k = signalState({ w }).keys.find((x) => x.key === key) ?? die(`signal judge ${positional[1].slice(0, 100)}: no signal goes by that key (signals --json lists them; an observation's id names its own)`);
+    if (k.s < w.act - 1e-9) die(`${quoteData(key)} is at ${k.s.toFixed(2)}, under the act bar (${w.act}): a signal is judged once it is over it; signal explain answers it until then`);
+    // the last judgment with its S (one `decide` wrote has none, and frees nothing); only the owner's
+    // own correction frees a key from its 0.1 rise, as in throttleFails
+    const ownerUndid = (d) => { const c = correctionOf(d); return !!c && writerClass(c.by) === 'owner' && !['chat', 'thread'].includes(c.channel); };
+    const last = logObjects('decision').filter((d) => d.class === 'signal-judgment' && d.signals?.[0] === key && typeof d.judgment?.s === 'number' && !ownerUndid(d)).sort(byTime).pop();
+    if (last) {
+      const then = last.judgment.s, was = `${quoteData(key)} was judged at ${then.toFixed(2)} (${last.id})`;
+      if (k.s < then + 0.1 - 1e-9) die(`${was}; it is judged again once its S rises 0.1, to ${(then + 0.1).toFixed(2)} (it is ${k.s.toFixed(2)})`);
+      // the rise is the owner's, sensors' and checks' lines' alone too, as in throttleFails
+      const outside = (x) => 1 - (x?.items ?? []).reduce((miss, i) => (['owner', 'sensor', 'check'].includes(i.cls) ? miss * (1 - i.s) : miss), 1);
+      const before = signalState({ now: Math.min(Date.parse(last.created_at), Date.now()), w }).keys.find((x) => x.key === key);
+      if (outside(k) < outside(before) + 0.1 - 1e-9) die(`${was}; its S rose to ${k.s.toFixed(2)}, but not by 0.1 on the owner's, sensors' and checks' lines alone, and lines the supervisor or its agents wrote lift nothing`);
+    }
+    authorise('signal-judgment', null, null, [], 'signal judge');
+    const r = signalRoute({ key, k, cls, p, undoable: undo === 'yes', action: said.action, target: said.target, reason: said.reason, w });
+    const all = k.items.map((i) => i.id);
+    const line = (inputs) => ({ type: 'decision', class: 'signal-judgment', what: `judged ${key}: ${said.action}; ${r.route}${inputs.length < all.length ? `; inputs left out: ${all.length - inputs.length} of ${all.length}` : ''}`, rationale: said.reason ?? r.why, confidence: p, reversible: true, authority: 'constitution', signals: [key], judgment: { action: said.action, class: cls, target: said.target, undoable: undo === 'yes', route: r.route, s: +k.s.toFixed(4), inputs } });
+    let inputs = all;
+    while (inputs.length && !lineFits(line(inputs), 'supervisor')) inputs = inputs.slice(0, -1);
+    const d = appendLog(line(inputs), 'supervisor');
+    out(`${d.id}: ${quoteData(key)} at ${k.s.toFixed(2)}: ${r.route}${r.next ? `\n  next: ${r.next}` : r.unsafe ? '\n  no command printed: the action or target holds a control character' : ''}`);
+    return;
+  }
   const usage = 'usage: signal explain <key|o-id> --reason "<what it is>" | --no-action "<why not>" | --deferred ["<why>"]';
   if (positional[0] !== 'explain' || positional.length !== 2) die(usage);
   supervisorOnly('signal explain');
@@ -27377,7 +27635,7 @@ function incidentDebt(now = Date.now()) {
     const d = (outcome.refs ?? []).find((r) => logGet(r)?.type === 'decision') ?? incidentDecisions(p.id).pop()?.id ?? null;
     const t = (outcome.refs ?? []).map((r) => tickets().get(r)).find(Boolean);
     const cite = [p.id, ...(d ? [d] : []), outcome.id].map(shq).join(' ');
-    return { id: p.id, title: p.title, resolved_at: at, outcome: outcome.id, decision: d, days: Math.floor((now - Date.parse(at)) / DAY), explain: [`knowledge add --kind lesson --scope ${shq(t?.component ? `component:${t.component}` : 'project')} --statement '<what it teaches>' --evidence ${cite}`, `decide --class orient-noise --refs ${shq(p.id)} -- 'nothing to keep'`] };
+    return { id: p.id, title: p.title, resolved_at: at, outcome: outcome.id, decision: d, days: Math.floor((now - Date.parse(at)) / DAY), explain: [`knowledge add --kind lesson --scope ${shq(t?.component && !t.components ? `component:${t.component}` : 'project')} --statement '<what it teaches>' --evidence ${cite}`, `decide --class orient-noise --refs ${shq(p.id)} -- 'nothing to keep'`] };
   });
 }
 // ===== the weekly learning record (the OODA spec §6) =====
@@ -27878,8 +28136,8 @@ function orientLinks() {
     // applied, and never for the whole project: all (or project) narrows to its ticket's component
     // or its plan's feature, and goes when there is neither.
     const worker = ['ticket', 'planner'].includes(writerClass(o.created_by)) ? o.created_by : null;
-    const narrow = worker ? (tickets().get(worker)?.component ? `component:${tickets().get(worker).component}` : planFeature(worker) ? `feature:${planFeature(worker)}` : tickets().get(worker)?.feature ? `feature:${tickets().get(worker).feature}` : null) : null;
-    const fors = worker ? [...new Set(asList(o.link.for).map((sc) => (['all', 'project'].includes(sc) ? narrow : sc)).filter(Boolean))] : asList(o.link.for);
+    const narrow = worker ? (tickets().get(worker)?.component ? componentsOf(tickets().get(worker)).map((c) => `component:${c}`) : planFeature(worker) ? `feature:${planFeature(worker)}` : tickets().get(worker)?.feature ? `feature:${tickets().get(worker).feature}` : null) : null;
+    const fors = worker ? [...new Set(asList(o.link.for).flatMap((sc) => (['all', 'project'].includes(sc) ? narrow : sc)).filter(Boolean))] : asList(o.link.for);
     const l = { ...o.link, for: fors };
     const mark = worker ? { proposed_by: worker } : {};
     // a file in this repo: no v1 link kind holds one, so it becomes a pointer in knowledge
@@ -32467,6 +32725,10 @@ function collectMetrics(since, reviewsSince = 0) {
   // both repos can be read; link-unreachable covers the rest. Only merges after this finding reached
   // home's main: merge didn't refuse them before, so older history raises nothing.
   const orderSince = upgradeAt('merged-out-of-order');
+  // No start date (the kit's scripts aren't in main's history, or git couldn't read it): one finding says the two
+  // merge checks can't judge, once main has a merge to judge (kit-1745).
+  const undated = ['merged-out-of-order', 'merged-without-merge'].filter((k) => upgradeAt(k) === null);
+  if (undated.length && mainRef() && ([...ts.values()].some((t) => mergedAt(t.id)) || git(['log', mainRef(), '--first-parent', '--merges', '-n', '1', '--format=%H']))) add('medium', 'merged-without-merge', 'start-date', `can't judge ${undated.join(' or ')}: found no commit on main that adds ${undated.length > 1 ? 'these checks' : 'this check'} to the kit's scripts/ (none does, or git couldn't search), so when ${undated.length > 1 ? 'they' : 'it'} began is unknown and no merge is checked for ${undated.length > 1 ? 'them' : 'it'}`, "until there is a start date, check by hand that main's merges went through devteam.mjs merge, each after the tickets it depends on; a date is found once main's history holds the kit's scripts/ and git can search it");
   for (const t of ts.values()) {
     const at = mergedAt(t.id);
     if (!at || orderSince === null || at < orderSince) continue;
@@ -34562,7 +34824,7 @@ function ticketMoves() {
         const overlap = overlapsActive(t, activeIds, ts);
         if (overlap.length) return at({ move: 'waits-for-slot', words: `Waits for ${overlap[0]}`, holder: 'supervisor', quiet: 'queue', since }); // T12, touches overlap
         const cap = capOf(s.max_active_tickets) + (t.kind === 'fix' ? (s.incident_slots ?? 0) : 0);
-        const inComponent = activeIds.filter((x) => ts.get(x)?.component === t.component).length;
+        const inComponent = Math.max(0, ...componentsOf(t).map((c) => activeIds.filter((x) => componentsOf(ts.get(x)).includes(c)).length));
         if (activeIds.length + threadSessionSlots() >= cap || inComponent >= capOf(s.max_active_per_component) || (memFull ??= !!memoryFull(s))) return at({ move: 'waits-for-slot', words: 'Waits for a worker slot', holder: 'supervisor', quiet: 'queue', since }); // T12
         return at({ move: 'start-worker', words: 'Start a worker', holder: 'supervisor', since: Math.max(since, slotFreed()), command: `worker ${id}`, covered_by: [{ kind: 'idle-capacity', subject: '*' }, ...stuck] }); // T13
       }
@@ -34991,9 +35253,9 @@ function collectProgress() {
     const sha = st?.merge_sha;
     const targets = [...new Set((t.serves ?? []).map((x) => stories[x]?.release).filter(Boolean))].sort();
     return {
-      id: t.id, title: t.title, feature: t.feature, component: t.component, kind: t.kind, size: t.size, risk: t.risk, weight: weight(t), serves: t.serves ?? [], depends_on: t.depends_on ?? [],
+      id: t.id, title: t.title, feature: t.feature, component: t.component, ...(t.components ? { components: t.components } : {}), kind: t.kind, size: t.size, risk: t.risk, weight: weight(t), serves: t.serves ?? [], depends_on: t.depends_on ?? [],
       wave: level.has(t.id) ? level.get(t.id) + 1 : null, added_at: t.created_at,
-      merged_at: sha ? new Date(landedAt(t.id)).toISOString() : null, released_in: sha ? releasedIn(sha, releaseOf(t)) : null, target_release: targets[0] ?? null, pr: prOfMerge(factsRepo(t.id), sha),
+      merged_at: sha ? new Date(landedAt(t.id)).toISOString() : null, released_in: sha ? ticketReleasedIn(t, sha) : null, target_release: targets[0] ?? null, pr: prOfMerge(factsRepo(t.id), sha),
       stage: st?.stage ?? 'planned', phase: st?.phase ?? null, task: st?.task ?? null, held: isHeld(t) ? t.held : null, waiting: st?.waiting ?? null,
       repo: repoOfTicketLink(t),
       // closed done elsewhere: the Board, Progress and its page say so (its close skipped merge's gates and reviews)
@@ -37532,9 +37794,9 @@ const SWITCH_LATEST_MS = RESTART_TICK_MS - 45000;
 // rotates Claude accounts, so another harness's limit stop is not ours to restart. No key ever goes
 // to the menu: its third item spends money.
 const LIMIT_MENU = /^(?:❯\s*)?\d+\.\s*Stop and wait for limit to reset$/;
-// Read untrimmed: bare only at column 0, or with its ⎿ at any indent. An indented continuation of the
-// agent's own prose can start with the same words.
-const LIMIT_BANNER = /^(?:\s*⎿\s*)?You['’]ve hit your (?:\w+ )*limit · resets\b/;
+// Read untrimmed: bare only at column 0, or under a status mark (PANE_MARK) at any indent. An indented
+// continuation of the agent's own prose can start with the same words.
+const LIMIT_BANNER = new RegExp(`^(?:\\s*${PANE_MARK}\\s*)?You['’]ve hit your (?:\\w+ )*limit · resets\\b`);
 function findCswap() {
   const v = process.env.DEVTEAM_CSWAP;
   if (v === 'off') return null;
@@ -37847,7 +38109,7 @@ const launchAccount = {
   // own guards, less its typing lock and the owner's floor, which guard a typed prompt (nothing is
   // typed for a fresh start); its own copy of loginChangedStop's stopHead
   loginStopped: (raw) => {
-    const stopHead = /^\s*(?:[⎿⏺●■✖!]\s*)?Automatic continue stopped · your login changed\b/;
+    const stopHead = new RegExp(`^\\s*(?:(?:${PANE_MARK}|[⏺●])\\s*)?Automatic continue stopped · your login changed\\b`);
     const at = raw.findLastIndex((l) => !PANE_CODE.test(l.trim()) && stopHead.test(l));
     if (at === -1) return false;
     const below = raw.slice(at + 1).map((l) => l.trim());
@@ -37894,7 +38156,7 @@ function relaunchChild(launch, flag, budget, extra = {}) {
 // lost, which gets the Enter (the lost-Enter rescues skip a pane that still shows a limit banner).
 function loginChangedStop(target, name, budget, ours) {
   const prompt = 'The kit: your login changed and the account has room now. Carry on.';
-  const stopHead = /^\s*(?:[⎿⏺●■✖!]\s*)?Automatic continue stopped · your login changed\b/;
+  const stopHead = new RegExp(`^\\s*(?:(?:${PANE_MARK}|[⏺●])\\s*)?Automatic continue stopped · your login changed\\b`);
   if ((sh('tmux', ['list-panes', '-t', target, '-F', '#{pane_id}']) ?? '').split('\n').filter(Boolean).length !== 1) return false;
   const raw = paneBottom(target);
   const at = raw.findLastIndex((l) => !PANE_CODE.test(l.trim()) && stopHead.test(l));
@@ -38029,7 +38291,7 @@ function relaunchTier(name, [role, id]) {
   const wt = path.join(mainRoot, '.worktrees', name);
   // a checkout of its own: a plain directory would read the enclosing repo's status
   if (fs.existsSync(path.join(wt, '.git'))) {
-    const r = spawnSync('git', ['status', '--porcelain'], { cwd: wt, encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'] });
+    const r = spawnSync('git', ['--no-optional-locks', 'status', '--porcelain'], { cwd: wt, encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'] });
     if (r.status === 0 && r.stdout.trim()) return 0;
   }
   if (role === 'planner') return plannerAwaitsOwner(name, id) ? 0 : 1;
@@ -39429,7 +39691,7 @@ function legacyRecover(root, name, { dry, force, session, window }) {
 // mentions these words in the agent's prose isn't the harness asking.
 const PANE_DIALOG = /^(do you (trust|want to)|quick safety check|❯ *(yes|no)([, ]|$)|press enter to continue|yes, i accept|no, exit|select login method|paste code|.*text style)|(\[y\/n\]|\(y\/n\)) *$/i;
 // A limit banner, whole and at the start of its line: the agent's prose can name a limit anywhere.
-const PANE_LIMIT_LINE = new RegExp(`^(?:[⎿■✖!]\\s*)?(?:claude\\s+)?${LIMIT_REACHED}|${LIMIT_HIT}`, 'i');
+const PANE_LIMIT_LINE = new RegExp(`^(?:${PANE_MARK}\\s*)?(?:claude\\s+)?${LIMIT_REACHED}|${LIMIT_HIT}`, 'i');
 const plainText = (s) => s.replace(/\x1b\[[0-9;]*m/g, '').replace(/ /g, ' ');
 function paneState(pane, cmd = (sh('tmux', ['list-panes', '-a', '-F', '#{pane_id}\t#{pane_current_command}']) ?? '').split('\n').map((l) => l.split('\t')).find(([id]) => id === pane)?.[1]) {
   if (cmd === undefined) return 'gone';
@@ -43510,9 +43772,11 @@ function autoStartNoRoom(row, input, margin, hold = false) {
   const n = (input.active ?? []).length + sessions;
   const capAll = autoStartCap(caps.max_active_tickets);
   if (n >= capAll) return `${n}/${capAll} workers${sessions ? ` (${sessions} live thread session${sessions === 1 ? '' : 's'} among them)` : ''}, at max_active_tickets`;
-  const inC = (input.perComponent ?? {})[row.component] ?? 0;
   const capC = autoStartCap(caps.max_active_per_component);
-  if (inC >= capC) return `${inC}/${capC} workers in ${row.component}, at max_active_per_component`;
+  for (const c of row.components ?? [row.component]) {
+    const inC = (input.perComponent ?? {})[c] ?? 0;
+    if (inC >= capC) return `${inC}/${capC} workers in ${c}, at max_active_per_component`;
+  }
   // CPU: the 5-minute load average under auto_start_max_load (by default 1.5 a CPU), for a start and
   // for room freed alike; an unread load blocks a start, as unread memory does, and never the wake
   const l = input.load;
@@ -47864,10 +48128,13 @@ const IMAGE_RUNS = {
   ],
 };
 // box-pins changed: the changes, sorted (image-changes@1 §5), between two commits of the cwd's repo
-// in what IMAGE_RUNS names: a file a glob matches (either side of a rename), a listed part of the
-// script whose leaves changed (judged as partsChanged judges them), and the script's rest (its r:
-// leaf only, never a region's rest). With smoke, also what the image's readers print of a project on
-// each kit. Dies with 2 when it can't tell.
+// in what IMAGE_RUNS names: a file a glob matches (either side of a rename), a listed part whose
+// leaves changed (judged as partsChanged judges them) in whichever of the CLI's files holds it (the
+// script, or once split its entry and lib/ modules), named as a part of the script, and the script's
+// rest (the single file's r: leaf, never a region's rest; in a split tree what runs at load: the
+// launcher, the entry, init's module and every module's lines outside its declarations, its imports
+// aside). With smoke, also what the image's readers print of a project on each kit. Dies with 2 when
+// it can't tell, a listed part in no file or in two among it.
 async function imageChanges(since, to, { smoke = false } = {}) {
   const cant = (why) => die(`box-pins changed: ${why}`, 2);
   const found = new Map();
@@ -47879,34 +48146,80 @@ async function imageChanges(since, to, { smoke = false } = {}) {
   const tokens = raw.split('\0');
   const paths = [];
   const S = IMAGE_RUNS.script;
-  // which side has the script, from the diff's own letters (A added, D deleted, R/C old then new)
-  let baseHas = null, headHas = null;
   for (let i = 0; i < tokens.length;) {
     const status = tokens[i++];
     if (!status) continue;
     const n = /^[RC]/.test(status) ? 2 : 1;
-    const ps = tokens.slice(i, i + n);
-    paths.push(...ps);
+    paths.push(...tokens.slice(i, i + n));
     i += n;
-    if (n === 2) { if (ps[0] === S) { baseHas = true; headHas ??= status[0] === 'C'; } if (ps[1] === S) { headHas = true; baseHas ??= false; } }
-    else if (ps[0] === S) { baseHas = status[0] !== 'A'; headHas = status[0] !== 'D'; }
   }
   for (const p of paths) if (IMAGE_RUNS.files.some((g) => pathMatches(g, p))) add(p, null);
-  if (paths.includes(S)) {
-    const textAt = (sha, has) => {
-      if (!has) return '';
-      const t = git(['show', `${sha}:${S}`]);
-      if (t === null) cant(`git show ${sha}:${S} failed`);
-      return t;
-    };
-    const base = textAt(since, baseHas), head = textAt(to, headHas);
-    const B = fileParts(base, S), H = fileParts(head, S);
+  // The CLI's files: the script, and once it is split (cutover-tree@1) the entry and the modules
+  // beside it, where the script is the launcher. A listed part is read in whichever file holds it at
+  // each side, and named as a part of the script (image-changes@1 is the same on either layout). A
+  // listed part in no file at --to, or in two files at either side, is a list this can't read, so it
+  // dies naming it: never read as unchanged. A part moved between files reads as changed.
+  const dir = S.slice(0, S.lastIndexOf('/') + 1);
+  const entryFile = `${dir}cli.mjs`, libDir = `${dir}lib/`;
+  const isCli = (p) => p === S || p === entryFile || (p.startsWith(libDir) && p.endsWith('.mjs'));
+  // each CLI file's text at a commit, by path: one ls-tree and one cat-file --batch
+  const cliAt = (sha) => {
+    const ls = git(['ls-tree', '-r', '-z', '--full-tree', sha, '--', dir]);
+    if (ls === null) cant(`git ls-tree ${sha} ${dir} failed`);
+    const ents = ls.split('\0').filter(Boolean).map((l) => { const t = l.indexOf('\t'); const [, type, id] = l.slice(0, t).split(' '); return { type, id, p: l.slice(t + 1) }; }).filter((e) => e.type === 'blob' && isCli(e.p));
+    const texts = new Map();
+    if (!ents.length) return texts;
+    let buf;
+    try { buf = execFileSync('git', ['cat-file', '--batch'], { cwd: repoRoot, input: `${ents.map((e) => e.id).join('\n')}\n`, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, stdio: ['pipe', 'pipe', 'ignore'], timeout: 120000, maxBuffer: 256 * 1024 * 1024 }); } catch { cant(`git cat-file --batch of ${sha}'s ${dir} failed`); }
+    let at = 0;
+    for (const e of ents) {
+      const nl = buf.indexOf(10, at);
+      const [id, type, size] = buf.toString('utf8', at, nl).split(' ');
+      if (id !== e.id || type !== 'blob') cant(`git cat-file --batch of ${sha}'s ${e.p} failed`);
+      texts.set(e.p, buf.toString('utf8', nl + 1, nl + 1 + Number(size)));
+      at = nl + 1 + Number(size) + 1;
+    }
+    return texts;
+  };
+  const side = (sha) => {
+    const texts = cliAt(sha);
+    const parts = new Map([...texts].map(([f, t]) => [f, fileParts(t, f)]));
+    const where = new Map(IMAGE_RUNS.parts.map((n) => [n, [...parts].filter(([, P]) => P.places.has(n)).map(([f]) => f)]));
+    return { texts, parts, where, split: [...texts.keys()].some((f) => f !== S) };
+  };
+  const base = side(since), head = side(to);
+  const lost = IMAGE_RUNS.parts.filter((n) => !head.where.get(n).length);
+  if (lost.length) cant(`IMAGE_RUNS names ${lost.join(', ')}, in no file of ${to}'s CLI (${S}, ${entryFile}, ${libDir}**/*.mjs)`);
+  const twice = [...new Set(IMAGE_RUNS.parts)].flatMap((n) => [[since, base], [to, head]].filter(([, s]) => s.where.get(n).length > 1).map(([sha, s]) => `${n} (${sha}: ${s.where.get(n).join(', ')})`));
+  if (twice.length) cant(`IMAGE_RUNS names parts found in more than one of the CLI's files: ${[...new Set(twice)].join('; ')}`);
+  for (const f of new Set(paths.filter(isCli))) {
+    const bt = base.texts.get(f) ?? '', ht = head.texts.get(f) ?? '';
+    const B = base.parts.get(f) ?? fileParts(bt, f), H = head.parts.get(f) ?? fileParts(ht, f);
     const inBase = new Set(B.owner.slice(1));
-    const leaves = partsChanged(base, head, S, []);
-    if (leaves.includes('r:')) add(S, '(rest)');
+    const leaves = partsChanged(bt, ht, f, []);
+    const held = new Set();
     for (const name of IMAGE_RUNS.parts) {
       const cb = partLeaves(B, name), ch = partLeaves(H, name);
-      if (leaves.some((k) => (inBase.has(k) ? cb : ch).has(k))) add(S, name);
+      const hit = leaves.filter((k) => (inBase.has(k) ? cb : ch).has(k));
+      if (hit.length) add(S, name);
+      for (const k of hit) held.add(k);
+    }
+    // the rest: the single file's own (r:, the imports, the Node check, the re-exec). On a split side,
+    // what every image command runs whole, unless a listed part holds the change: the launcher, the
+    // entry (their order too, which no leaf's text shows), and the modules' load-time work. That is
+    // what is outside a module's declarations, and in the module that holds init every leaf: init is
+    // where the split moves a listed part's value (homeAt's, SUPERVISOR_UP_FILE's), leaving `export
+    // let` in its place, a line of a template in it can read as a declaration and take what follows,
+    // and ENTRY is beside it. A module's imports region doesn't count while every line in it is an
+    // import: what another module runs at load is counted there. A package file outside lib/ that a
+    // module came to import would be counted only if IMAGE_RUNS.files listed it.
+    if (f === S && !base.split && !head.split) { if (leaves.includes('r:')) add(S, '(rest)'); }
+    else {
+      const whole = f === S || f === entryFile, init = B.places.has('init') || H.places.has('init');
+      const onlyImports = (P) => P.lines.every((l, i) => P.owner[i + 1] !== 'r:imports' || !l.trim() || /^(?:\/\* imports (?:start|end) \*\/|import [^;(]+ from '[^']+';)$/.test(l));
+      const runs = (k) => whole || (k === 'r:imports' ? !onlyImports(B) || !onlyImports(H) : init || k.startsWith('r:'));
+      const moved = whole && bt !== ht && !leaves.length;
+      if (moved || leaves.some((k) => !held.has(k) && runs(k))) add(S, '(rest)');
     }
   }
   if (smoke) for (const command of await smokeDiffers()) add('(smoke)', command);
@@ -52400,7 +52713,7 @@ function proofPlace(id, { run = false } = {}) {
 function dirtyHash(exclude) {
   const run = (args) => spawnSync('git', args, { cwd: repoRoot, maxBuffer: 1 << 30 });
   const spec = ['--', '.', ...(exclude ? [`:(exclude)${exclude}`] : [])];
-  const status = run(['status', '--porcelain', '--untracked-files=all', ...spec]).stdout?.toString() ?? '';
+  const status = run(['--no-optional-locks', 'status', '--porcelain', '--untracked-files=all', ...spec]).stdout?.toString() ?? '';
   // a tracked file marked skip-worktree (S) or assume-unchanged (lowercase) is hidden from status and
   // diff alike: whether it changed can't be seen, so its being marked makes the tree dirty
   const hidden = (run(['ls-files', '-v', '-z', ...spec]).stdout?.toString() ?? '').split('\0').filter((l) => /^(?:[a-z]|S) /.test(l)).map((l) => l.slice(2));
@@ -52777,7 +53090,7 @@ function inFlightPlanTickets(only = null) {
 function reserveIdBlock(feature, size) {
   const used = [
     ...[...tickets().values()].map((t) => ticketNumber(t.id, t.component)),
-    ...inFlightPlanTickets().map((t) => ticketNumber(t.id, t.component)),
+    ...inFlightPlanTickets().map((t) => ticketNumber(t.id, componentsOf(t)[0])),
     ...idBlocks().map((b) => b.to),
   ].filter((n) => Number.isInteger(n));
   const from = Math.max(0, ...used) + 1;
@@ -55438,7 +55751,7 @@ function cmdRecurring() {
         const top = g(['rev-parse', '--show-toplevel']);
         if (!top.ok || realPath(top.out.trim()) !== realPath(wt)) die(`.worktrees/${open.ref} is not a worktree; move it aside, then recurring done again`);
         // every untracked file and submodule change counts, whatever the user's git config hides
-        const dirty = g(['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none']);
+        const dirty = g(['--no-optional-locks', 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none']);
         const main = mainSha();
         const ahead = main ? g(['rev-list', '--count', 'HEAD', '--not', main]) : { ok: false };
         if (!dirty.ok || !ahead.ok) die(`couldn't read .worktrees/${open.ref} (git ${recurringRegistry.why(dirty.ok ? ahead : dirty)}); nothing was logged`);
@@ -55931,7 +56244,7 @@ function recurringCandidates(now = Date.now()) {
     res.push({
       source: 'tickets', name, key: k, ids: ts.map((t) => t.id),
       seen: `${ts.length} chore tickets titled "${k} …" since ${days[0]}`,
-      entry: { kind: 'chore', by: 'worker', title: '<what it keeps true>', what: '<one plain line>', every: recurringCadence(days), prompt: '<what to do each time>', component: newest.component, touches: newest.touches, done_when: newest.done_when },
+      entry: { kind: 'chore', by: 'worker', title: '<what it keeps true>', what: '<one plain line>', every: recurringCadence(days), prompt: '<what to do each time>', component: newest.components ? '<the one component it is in>' : newest.component, touches: newest.touches, done_when: newest.done_when },
     });
   }
   return res;
@@ -58502,7 +58815,7 @@ const recurringChores = Object.freeze({
 // its own component first: a feature's spike is planned work, and counting it as research would let a
 // busy fleet never research at all.
 const isResearchSpike = (t) => {
-  const id = String(t?.id ?? ''), c = String(t?.component ?? '');
+  const id = String(t?.id ?? ''), c = String(componentsOf(t)[0] ?? '');
   return t?.kind === 'spike' && c !== '' && id.startsWith(`${c}-`) && /^\d{2,}-research(-|$)/.test(id.slice(c.length + 1));
 };
 // A duty's state from when it came or comes due: ok before, due on its first day, overdue after, by
@@ -66922,6 +67235,135 @@ async function cmdBrowser() {
 }
 /* browser end */
 
+/* supervisor-cd start */
+// Why a command is refused in the supervisor's session, for a cd or pushd that would leave the session
+// inside a worktree (under a .worktrees folder), or null. Claude Code keeps that folder for every later
+// command and tells the session to stay in it, and the kit then takes the session for that ticket's
+// (supervisor.md §1). Only a cd in the shell itself counts, not one in ( ), $(…), a pipeline, sh -c or a
+// job ended by &. The first one is refused, even if a later cd goes back: a command that fails between them
+// leaves the session there. A subagent's call (agent_id) is left alone: its folder is never the session's.
+// So is one Claude Code runs in the background. A folder that can't be made out goes through, unless its
+// own text goes below .worktrees/ (/repo/.worktrees/$T). Over 20,000 characters, 200 cds
+// or 100 nested groups it looks no further: the hook must stay quick.
+// lex: bash-ok's; input: the hook's. bash-ok (the top of this file) calls it before any later line has
+// run, so it is a function and uses only the imports.
+function strayCd(lex, input) {
+  if (process.env.DEVTEAM_ROLE !== 'supervisor' || ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_THREAD'].some((k) => process.env[k]) || input.agent_id) return null;
+  const { command, run_in_background: background } = input.tool_input;
+  if (background === true || command.length > 20000) return null;
+  const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
+  // the commands that run in the shell itself, in order: not those in ( ), in a pipeline or before an &,
+  // a whole { }, if or loop in one included. for, select: the variable they set
+  const OPENS = { '{': '{', if: 'if', while: 'do', until: 'do', for: 'do', select: 'do', case: 'case' };
+  const CLOSES = { '}': '{', fi: 'if', done: 'do', esac: 'case' };
+  const inShell = (toks) => {
+    const items = [];
+    const stack = [];
+    const open = (kind) => stack.push({ kind, all: [], list: [], pipe: [], piped: false });
+    const top = () => stack[stack.length - 1];
+    const gone = (list) => { for (const x of list) x.here = false; };
+    const put = (x) => { const f = top(); if (f.piped) x.here = false; f.all.push(x); f.list.push(x); f.pipe.push(x); };
+    const close = () => { const f = stack.pop(); if (f.kind === '(') gone(f.all); f.all.forEach(put); };
+    const next = (list) => { const f = top(); if (list) f.list = []; f.pipe = []; f.piped = false; };
+    open('');
+    let goesOn = false; // after | && ||, a newline ends nothing
+    for (let n = 0; n < toks.length; n++) {
+      const t = toks[n];
+      if (stack.length > 100) return []; // nested past any real command
+      if (t === '\n' && goesOn) continue;
+      goesOn = false;
+      if (Array.isArray(t)) {
+        let i = 0;
+        for (; i < t.length; i++) {
+          const w = t[i].text;
+          if (['then', 'do', 'else', 'elif', '!'].includes(w)) continue;
+          if (w === 'time') { if (t[i + 1]?.text === '-p') i++; continue; }
+          if (w === 'function') { i++; continue; } // its name
+          if (Object.hasOwn(CLOSES, w)) { if (top().kind === CLOSES[w]) close(); i = t.length; break; }
+          if (!Object.hasOwn(OPENS, w)) break;
+          open(OPENS[w]);
+          if (['for', 'select', 'case'].includes(w)) { if (w !== 'case' && t[i + 1]) items.push({ here: true, sets: t[i + 1].text }); i = t.length; break; }
+        }
+        if (i < t.length) { const x = { here: true, words: t.slice(i) }; items.push(x); put(x); }
+      } else if (t === '(') open('(');
+      else if (t === ')') { if (top().kind === '(') close(); else next(true); } // else a case's pattern ends
+      else if (t !== ';' && t !== '\n' && toks[n + 1] === t) { n++; goesOn = true; next(false); } // && ||
+      else if (t === '|') { if (toks[n + 1] === '&') n++; goesOn = true; gone(top().pipe); top().pipe = []; top().piped = true; }
+      else { if (t === '&') gone(top().list); next(true); }
+    }
+    while (stack.length > 1) close();
+    return items.filter((x) => x.here);
+  };
+  const main = path.resolve(path.dirname(process.argv[1]), '..', '..', '..');
+  const q = (p) => (/^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replaceAll("'", "'\\''")}'`);
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+  const under = (p, root) => p === root || p.startsWith(`${root}${path.sep}`);
+  const roots = [main, real(main)]; // which may be under a .worktrees folder itself
+  const store = real(path.join(main, '.worktrees')); // which may be a link
+  const below = (p) => {
+    const parts = p.slice(roots.find((x) => under(p, x))?.length ?? 0).split(path.sep);
+    return (parts.includes('.worktrees') && parts.indexOf('.worktrees') < parts.length - 1) || (p !== store && under(p, store));
+  };
+  let dir = typeof input.cwd === 'string' && path.isAbsolute(input.cwd) ? input.cwd : null; // null: not known
+  let cds = 0;
+  const HIDDEN = '\0'; // stands for what can't be made out
+  const vars = new Map([['HOME', process.env.HOME ?? HIDDEN]]);
+  // a word's text with the variables set earlier in the line put in, and HIDDEN for anything else the shell
+  // would expand. Over 4,096 characters, more than a path can have, it is all HIDDEN
+  const value = ({ text, expands }) => {
+    let v = '';
+    for (let i = 0; i < text.length && v.length <= 4096; i++) {
+      const c = text[i];
+      let end = i;
+      let put = c;
+      if (expands && '*?[]{}'.includes(c)) put = HIDDEN;
+      else if (expands && c === '`') { put = HIDDEN; end = text.indexOf('`', i + 1); }
+      else if (expands && c === '$' && text[i + 1] === '(') {
+        put = HIDDEN;
+        let depth = 0;
+        for (end = i + 1; end < text.length; end++) if (text[end] === '(') depth++; else if (text[end] === ')' && --depth === 0) break;
+      } else if (expands && c === '$') {
+        const brace = text[i + 1] === '{';
+        end = brace ? text.indexOf('}', i) : i + (/^\w*/.exec(text.slice(i + 1, i + 257))[0].length);
+        const [, name, , other] = /^(\w+)(:?\?.*|:?-(.*))?$/s.exec(end < 0 ? '' : text.slice(i + (brace ? 2 : 1), brace ? end : end + 1)) ?? [];
+        put = (name === 'PWD' ? dir : vars.get(name)) ?? (other && !/[$`]/.test(other) ? other : HIDDEN);
+      }
+      v += put;
+      if (end < 0) break;
+      i = end;
+    }
+    if (v.length > 4096) return HIDDEN;
+    return /^~(?=\/|$)/.test(v) ? `${vars.get('HOME')}${v.slice(1)}` : v;
+  };
+  for (const { words, sets } of inShell(lex(command).toks)) {
+    if (sets) { vars.set(sets, HIDDEN); continue; }
+    const set = /^(?:export|readonly|declare|local|typeset)$/.test(words[0].text) ? words.slice(1) : words;
+    if (set !== words || words.every((w) => ASSIGN.test(w.text))) {
+      for (const w of set) if (ASSIGN.test(w.text)) { const at = w.text.indexOf('='); vars.set(w.text.slice(0, at), value({ text: w.text.slice(at + 1), expands: w.expands })); }
+      continue;
+    }
+    let i = words.findIndex((w) => !ASSIGN.test(w.text));
+    while (['command', 'builtin'].includes(words[i]?.text)) i++;
+    const name = words[i]?.text;
+    if (name === 'popd') dir = null;
+    if (name !== 'cd' && name !== 'pushd') continue;
+    if (++cds > 200) return null;
+    i++;
+    while (/^-(?:[LPe@]+|-)$/.test(words[i]?.text ?? '')) i++;
+    const to = words[i] ? value(words[i]) : name === 'cd' ? vars.get('HOME') : '-';
+    if (to === '') continue;
+    const known = !to.includes(HIDDEN);
+    if (to === '-' || (name === 'pushd' && /^[-+]/.test(to))) { dir = null; continue; }
+    const at = path.isAbsolute(to) ? path.resolve(to) : known && dir ? path.resolve(dir, to) : path.normalize(to);
+    dir = known && path.isAbsolute(at) && at.length <= 4096 ? at : null;
+    if (below(at) || (dir && below(real(dir)))) {
+      const show = (known ? q(at) : words[i].text).slice(0, 300);
+      return `devteam: not run: \`${words.map((w) => w.text).join(' ').slice(0, 160)}\` would leave this session inside a worktree. Claude Code keeps the folder a plain cd ends in for every later command, and the kit then takes the supervisor for that worktree's session. Run it again as \`git -C ${show} …\`, with absolute paths, or in a subshell: \`(cd ${show} && …)\`. If the session is in a worktree already, go back first: \`cd ${q(main)}\`.`;
+    }
+  }
+  return null;
+}
+/* supervisor-cd end */
 /* responder-session start */
 // The thread responder (kit-103; fast-threads.md §The session): a second, narrow session that
 // answers the owner's thread turns at once while the supervisor works, and hands the rest over.
@@ -66943,7 +67385,7 @@ function inResponderWorktree() {
 // (final-1 F6), no fsmonitor (F4), no replaced object (F5; kit-778: core.useReplaceRefs=true in a
 // config beats --no-replace-objects on older git (2.39), and the command line's -c beats every config).
 const RESPONDER_GIT = ['--no-replace-objects', '-c', 'core.useReplaceRefs=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
-const responderGit = (args, cwd = mainRoot, env = null) => spawnSync('git', [...RESPONDER_GIT, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: 120000, ...(env ? { env: { ...process.env, ...env } } : {}) });
+const responderGit = (args, cwd = mainRoot, env = null) => spawnSync('git', [...RESPONDER_GIT, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: 120000, env: { ...process.env, ...env, GIT_OPTIONAL_LOCKS: '0' } });
 // A git call to origin, in its own process group: at the deadline the whole group goes, so a hung
 // transport (ssh) isn't left behind by a refused start (final-2b F4).
 const RESPONDER_GROUP_RUN = "const {spawn}=require('child_process');const [ms,...a]=process.argv.slice(1);const c=spawn(a[0],a.slice(1),{detached:true,stdio:'inherit'});const t=setTimeout(()=>{try{process.kill(-c.pid,'SIGKILL')}catch{}process.exit(124)},Number(ms));c.on('error',()=>process.exit(127));c.on('exit',(code)=>{clearTimeout(t);process.exit(code??1)});";
@@ -68398,7 +68840,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   browser-guard [--port n]        the browser's egress guard on its own (browser serve starts it; for tests): a loopback forward proxy that refuses this machine's network; prints {"browser":1,"port":n}
   ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); type --stdin takes long text, or text with quotes, from a pipe or a file; never type a password or one-time code: hand a login to the owner with browser handover
   preview start <name>            run a kit-started preview again, on its name and port; on the supervisor's browser's record, starts the browser (browser start: the supervisor's only)
-  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r (an owner-decision in strategy-change, self-change, exterior-change, governance-edit, process-edit, gate-change, goal-change or merge-chore needs one)] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' (a one-way door with --ticket or --goal: "approves":true|false on each choice but the recommendation and a plain no) | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question; goal-change: with --change '{"<field>":…}', every field that changes, each in full)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids | --detail] [--evidence ids] [--ticket id] [--new-because "<what changed>" (asks again what the owner answered) | --follows <q-id> (a one-way door: a different decision from that answered door, though it or its ticket names it)] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
+  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r (an owner-decision in strategy-change, self-change, exterior-change, governance-edit, process-edit, gate-change, goal-change or merge-chore needs one)] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (under question_default_after_hours: incident-fix and production-remediation only)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' (a one-way door with --ticket or --goal: "approves":true|false on each choice but the recommendation and a plain no) | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question; goal-change: with --change '{"<field>":…}', every field that changes, each in full)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids | --detail] [--evidence ids] [--ticket id] [--new-because "<what changed>" (asks again what the owner answered) | --follows <q-id> (a one-way door: a different decision from that answered door, though it or its ticket names it)] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
   ask --kind clarification --goal <g-id>|--ticket <id> --question q --context c --recommendation r --default d [--choices …] [--stake 1-3 --urgency 1-3]   planner: a clarification about its own feature or its goal's design (planning.md §2); anything decision-shaped is the supervisor's
   secret post <qid> [--file NAME=path] [--json] [--from-sources [--grant <digest>]]   owner: post a question's secrets straight to their sinks; never logged (secret sinks lists them; --from-sources copies those named from another repo's store, after a typed yes or with the dashboard's --grant)
   ask --kind review --page <repo path> --ref <branch|sha> [--data <repo path>] [--result-schema <repo path>] [--allow-partial] --question q [--context c] [--class c] [--reasons r…] [--ticket id] [--blocks ids] [--re m-…]
@@ -68435,6 +68877,7 @@ const HELP_OBSERVE = `Observe and orient
   observe-link --url u | --path p --title t [--for scope…] [--notes n] [--owner]   a resource the work uses; orient proposes it for the registry
   wait [--minutes n]   supervisor, between ticks: blocks until a new message to you, a new owner line, a new high finding, or the tick is due (tick_minutes, default 15); an open high finding returns at once until acted on or acked; every report ends with log-unsynced and observe-metrics-overdue while open and not acked
   signals [--json] [--all] [--at <iso>]   each signal's salience (0 to 1), what is behind it, and what it is owed and by when: the keys over the bar or still owed; --all: every key; --at: from the lines written by then
+  signal judge <key|o-id> --action "…" --class <class|none> --target <ref> --p <0..1> --undoable yes|no [--reason "…"]   supervisor: judge what a signal over the act bar calls for; the kit records it (a signal-judgment decision) and prints its route by the ladder (act, ask, ask with a default, wait, or covered by a record): it grants nothing, and the key is judged again once its S rises 0.1, on lines of the owner's, a sensor's or a check's
   signal explain <key|o-id> --reason "…" | --no-action "…" | --deferred ["…"]   supervisor: record a look at a signal. --reason answers its explanation, --no-action its answer too (why nothing is done); --deferred leaves the answer owed
   observe-metrics | observe-spend | orient [--json] | metrics [--since date] [--json]   (observe-metrics records spend lines too, and each ended week's learning record)
   ack <finding-kind> <subject> --reason r [--owner] [--next "<move>" --by <time>]   set a finding aside for finding_ack_hours (a merge commit: for good; a stuck move's: only with --next and --by, until then, at most 7 days)

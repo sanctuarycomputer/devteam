@@ -95,6 +95,8 @@ export function tlCardBody(t: Loose) {
   if (t && (threadsPanelState.TL as Loose).barEl !== bar) { (threadsPanelState.TL as Loose).barEl = bar; (threadsPanelState.TL as Loose).barSide = live && !qv ? 'resolve' : 'reply'; }
   // the resolve side ends with the thread: reopened in the same card, it shows the reply box (final-1 F1)
   if (t && (t.status !== 'open' || qv)) (threadsPanelState.TL as Loose).barSide = 'reply';
+  // and so does Resolve's press: a thread resolved, then reopened, only from a poll shows the reply box (kit-1112)
+  if (t && t.status !== 'open') threadsPanelState.TL.resolving = false;
   const res = !qv && !!t && t.status === 'open' && (threadsPanelState.TL.resolving || (threadsPanelState.TL as Loose).barSide === 'resolve');
   // the resolve side, redrawn only when it changes, so a half-typed outcome stays
   const rk = !res ? '' : `form:${t.id}:${live ? tlProposal(t).at : ''}:${t.questions.filter((q: Loose) => q.status === 'open').length}`;
