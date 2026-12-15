@@ -1,0 +1,19 @@
+{
+  "name": "phase-line-current",
+  "on": "before-stop",
+  "when": {
+    "role": [
+      "worker",
+      "planner"
+    ]
+  },
+  "do": {
+    "check": "node docs/devteam/scripts/devteam.mjs stop-ok"
+  },
+  "else": "Log a phase line before you stop.",
+  "effect": "block",
+  "timeout_ms": 20000,
+  "retries": null,
+  "source": "kit:session",
+  "version": 1
+}

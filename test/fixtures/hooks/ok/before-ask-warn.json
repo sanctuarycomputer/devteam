@@ -1,0 +1,12 @@
+{
+  "name": "ask-names-the-goal",
+  "on": "before-ask",
+  "when": {
+    "kind": "one-way-door"
+  },
+  "do": {
+    "check": "node scripts/ask-names-goal.mjs"
+  },
+  "else": "Name the goal this question serves.",
+  "effect": "warn"
+}

@@ -3,10 +3,9 @@
 // that landing passes as new, so the new name is the owner's too, whatever its default (N9, N9b).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import { fleetFixture } from './lib/kit.mjs';
-import { merge, onMain, SCRIPT } from './lib/kit-1205-owner-default-drift.mjs';
+import { kitNames } from './lib/kit-line.mjs';
+import { kitOf, merge, onMain } from './lib/kit-1205-owner-default-drift.mjs';
 import { release, renameAlpha } from './lib/owner-default-new-key.mjs';
 
 test('N9: a release that renames an owner key settings.md sets (alpha_v2, Alpha, alpha-v2) is the owner\'s, naming the dropped key', () => {
@@ -14,7 +13,7 @@ test('N9: a release that renames an owner key settings.md sets (alpha_v2, Alpha,
     const F = fleetFixture(`newkey-rename-${name.replace(/_/g, '-').toLowerCase()}`);
     try {
       // the base kit never names the new name, so only the dropped-key guard keeps it the owner's
-      assert.ok(!new RegExp(`(^|[^\\w-])${name}([^\\w-]|$)`).test(fs.readFileSync(path.join(F.old, SCRIPT), 'utf8')), `the kit never names ${name}`);
+      assert.ok(!kitNames(kitOf(F.old), new RegExp(`(^|[^\\w-])${name}([^\\w-]|$)`)), `the kit never names ${name}`);
       const sync = release(F, null, renameAlpha(name));
       onMain(F, (j) => { j.alpha = false; });
       sync();

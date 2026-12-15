@@ -1,0 +1,20 @@
+{
+  "name": "api-docs-before-review",
+  "on": "before-review-request",
+  "when": {
+    "paths": [
+      "app/controllers/api/**",
+      "config/routes.rb"
+    ],
+    "kind": "feature",
+    "component": "api"
+  },
+  "do": {
+    "check": "node scripts/api-docs-touched.mjs"
+  },
+  "else": "Update the api-docs artifact for the endpoints you changed.",
+  "effect": "block",
+  "timeout_ms": 5000,
+  "retries": 0,
+  "source": "project"
+}

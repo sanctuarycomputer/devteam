@@ -1,0 +1,7 @@
+{
+  "name": "api-docs-touched",
+  "on": "build-done",
+  "do": {
+    "check": "node scripts/api-docs-touched.mjs"
+  }
+}
