@@ -48124,10 +48124,13 @@ const IMAGE_RUNS = {
   ],
 };
 // box-pins changed: the changes, sorted (image-changes@1 §5), between two commits of the cwd's repo
-// in what IMAGE_RUNS names: a file a glob matches (either side of a rename), a listed part of the
-// script whose leaves changed (judged as partsChanged judges them), and the script's rest (its r:
-// leaf only, never a region's rest). With smoke, also what the image's readers print of a project on
-// each kit. Dies with 2 when it can't tell.
+// in what IMAGE_RUNS names: a file a glob matches (either side of a rename), a listed part whose
+// leaves changed (judged as partsChanged judges them) in whichever of the CLI's files holds it (the
+// script, or once split its entry and lib/ modules), named as a part of the script, and the script's
+// rest (the single file's r: leaf, never a region's rest; in a split tree what runs at load: the
+// launcher, the entry, init's module and every module's lines outside its declarations, its imports
+// aside). With smoke, also what the image's readers print of a project on each kit. Dies with 2 when
+// it can't tell, a listed part in no file or in two among it.
 async function imageChanges(since, to, { smoke = false } = {}) {
   const cant = (why) => die(`box-pins changed: ${why}`, 2);
   const found = new Map();
@@ -48139,34 +48142,80 @@ async function imageChanges(since, to, { smoke = false } = {}) {
   const tokens = raw.split('\0');
   const paths = [];
   const S = IMAGE_RUNS.script;
-  // which side has the script, from the diff's own letters (A added, D deleted, R/C old then new)
-  let baseHas = null, headHas = null;
   for (let i = 0; i < tokens.length;) {
     const status = tokens[i++];
     if (!status) continue;
     const n = /^[RC]/.test(status) ? 2 : 1;
-    const ps = tokens.slice(i, i + n);
-    paths.push(...ps);
+    paths.push(...tokens.slice(i, i + n));
     i += n;
-    if (n === 2) { if (ps[0] === S) { baseHas = true; headHas ??= status[0] === 'C'; } if (ps[1] === S) { headHas = true; baseHas ??= false; } }
-    else if (ps[0] === S) { baseHas = status[0] !== 'A'; headHas = status[0] !== 'D'; }
   }
   for (const p of paths) if (IMAGE_RUNS.files.some((g) => pathMatches(g, p))) add(p, null);
-  if (paths.includes(S)) {
-    const textAt = (sha, has) => {
-      if (!has) return '';
-      const t = git(['show', `${sha}:${S}`]);
-      if (t === null) cant(`git show ${sha}:${S} failed`);
-      return t;
-    };
-    const base = textAt(since, baseHas), head = textAt(to, headHas);
-    const B = fileParts(base, S), H = fileParts(head, S);
+  // The CLI's files: the script, and once it is split (cutover-tree@1) the entry and the modules
+  // beside it, where the script is the launcher. A listed part is read in whichever file holds it at
+  // each side, and named as a part of the script (image-changes@1 is the same on either layout). A
+  // listed part in no file at --to, or in two files at either side, is a list this can't read, so it
+  // dies naming it: never read as unchanged. A part moved between files reads as changed.
+  const dir = S.slice(0, S.lastIndexOf('/') + 1);
+  const entryFile = `${dir}cli.mjs`, libDir = `${dir}lib/`;
+  const isCli = (p) => p === S || p === entryFile || (p.startsWith(libDir) && p.endsWith('.mjs'));
+  // each CLI file's text at a commit, by path: one ls-tree and one cat-file --batch
+  const cliAt = (sha) => {
+    const ls = git(['ls-tree', '-r', '-z', '--full-tree', sha, '--', dir]);
+    if (ls === null) cant(`git ls-tree ${sha} ${dir} failed`);
+    const ents = ls.split('\0').filter(Boolean).map((l) => { const t = l.indexOf('\t'); const [, type, id] = l.slice(0, t).split(' '); return { type, id, p: l.slice(t + 1) }; }).filter((e) => e.type === 'blob' && isCli(e.p));
+    const texts = new Map();
+    if (!ents.length) return texts;
+    let buf;
+    try { buf = execFileSync('git', ['cat-file', '--batch'], { cwd: repoRoot, input: `${ents.map((e) => e.id).join('\n')}\n`, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, stdio: ['pipe', 'pipe', 'ignore'], timeout: 120000, maxBuffer: 256 * 1024 * 1024 }); } catch { cant(`git cat-file --batch of ${sha}'s ${dir} failed`); }
+    let at = 0;
+    for (const e of ents) {
+      const nl = buf.indexOf(10, at);
+      const [id, type, size] = buf.toString('utf8', at, nl).split(' ');
+      if (id !== e.id || type !== 'blob') cant(`git cat-file --batch of ${sha}'s ${e.p} failed`);
+      texts.set(e.p, buf.toString('utf8', nl + 1, nl + 1 + Number(size)));
+      at = nl + 1 + Number(size) + 1;
+    }
+    return texts;
+  };
+  const side = (sha) => {
+    const texts = cliAt(sha);
+    const parts = new Map([...texts].map(([f, t]) => [f, fileParts(t, f)]));
+    const where = new Map(IMAGE_RUNS.parts.map((n) => [n, [...parts].filter(([, P]) => P.places.has(n)).map(([f]) => f)]));
+    return { texts, parts, where, split: [...texts.keys()].some((f) => f !== S) };
+  };
+  const base = side(since), head = side(to);
+  const lost = IMAGE_RUNS.parts.filter((n) => !head.where.get(n).length);
+  if (lost.length) cant(`IMAGE_RUNS names ${lost.join(', ')}, in no file of ${to}'s CLI (${S}, ${entryFile}, ${libDir}**/*.mjs)`);
+  const twice = [...new Set(IMAGE_RUNS.parts)].flatMap((n) => [[since, base], [to, head]].filter(([, s]) => s.where.get(n).length > 1).map(([sha, s]) => `${n} (${sha}: ${s.where.get(n).join(', ')})`));
+  if (twice.length) cant(`IMAGE_RUNS names parts found in more than one of the CLI's files: ${[...new Set(twice)].join('; ')}`);
+  for (const f of new Set(paths.filter(isCli))) {
+    const bt = base.texts.get(f) ?? '', ht = head.texts.get(f) ?? '';
+    const B = base.parts.get(f) ?? fileParts(bt, f), H = head.parts.get(f) ?? fileParts(ht, f);
     const inBase = new Set(B.owner.slice(1));
-    const leaves = partsChanged(base, head, S, []);
-    if (leaves.includes('r:')) add(S, '(rest)');
+    const leaves = partsChanged(bt, ht, f, []);
+    const held = new Set();
     for (const name of IMAGE_RUNS.parts) {
       const cb = partLeaves(B, name), ch = partLeaves(H, name);
-      if (leaves.some((k) => (inBase.has(k) ? cb : ch).has(k))) add(S, name);
+      const hit = leaves.filter((k) => (inBase.has(k) ? cb : ch).has(k));
+      if (hit.length) add(S, name);
+      for (const k of hit) held.add(k);
+    }
+    // the rest: the single file's own (r:, the imports, the Node check, the re-exec). On a split side,
+    // what every image command runs whole, unless a listed part holds the change: the launcher, the
+    // entry (their order too, which no leaf's text shows), and the modules' load-time work. That is
+    // what is outside a module's declarations, and in the module that holds init every leaf: init is
+    // where the split moves a listed part's value (homeAt's, SUPERVISOR_UP_FILE's), leaving `export
+    // let` in its place, a line of a template in it can read as a declaration and take what follows,
+    // and ENTRY is beside it. A module's imports region doesn't count while every line in it is an
+    // import: what another module runs at load is counted there. A package file outside lib/ that a
+    // module came to import would be counted only if IMAGE_RUNS.files listed it.
+    if (f === S && !base.split && !head.split) { if (leaves.includes('r:')) add(S, '(rest)'); }
+    else {
+      const whole = f === S || f === entryFile, init = B.places.has('init') || H.places.has('init');
+      const onlyImports = (P) => P.lines.every((l, i) => P.owner[i + 1] !== 'r:imports' || !l.trim() || /^(?:\/\* imports (?:start|end) \*\/|import [^;(]+ from '[^']+';)$/.test(l));
+      const runs = (k) => whole || (k === 'r:imports' ? !onlyImports(B) || !onlyImports(H) : init || k.startsWith('r:'));
+      const moved = whole && bt !== ht && !leaves.length;
+      if (moved || leaves.some((k) => !held.has(k) && runs(k))) add(S, '(rest)');
     }
   }
   if (smoke) for (const command of await smokeDiffers()) add('(smoke)', command);
