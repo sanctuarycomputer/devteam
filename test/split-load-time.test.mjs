@@ -5,7 +5,7 @@
 // fixture modules for SETTINGS_DEFAULTS, which it keeps as `export const` literal data (kit-1123), and L12 on
 // one with the module of its own the manifest gives it (kit-1842). L10 and
 // L11 check the split tool's own speed-ups keep its answers (kit-1203). The tests on the kit's tree are in
-// split-load-time.tree.test.mjs (T1-T5, T7-T11) and split-load-time.verify.test.mjs (T6) (kit-1203).
+// split-load-time.tree.test.mjs (T1-T5, T7-T12) and split-load-time.verify.test.mjs (T6) (kit-1203).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';

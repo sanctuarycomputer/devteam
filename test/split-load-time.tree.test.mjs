@@ -3,7 +3,7 @@
 // imported alone does nothing, the report lists every rewritten site, a parse finds no write to an import,
 // and the tree's cli.mjs prints what the source's devteam.mjs prints, in the kit's own checkout (T7) and in a
 // project (T7b). T8 finds SETTINGS_DEFAULTS kept as `export const` literal data in a module of its own in the
-// tree, and T9-T11 run
+// tree, T12 that every lib module has 50 lines of room under the cap (kit-1842), and T9-T11 run
 // kit-978's reader on it through merge in an instance the source's init made: a sync into the tree (T9), one
 // tree to tree (T10), and one that moves an owner default, which it refuses (T11). T6, --verify of the same
 // tree, is split-load-time.verify.test.mjs. CI runs it.
@@ -244,6 +244,16 @@ test("T8: in the tree, exactly one scripts/**/*.mjs declares SETTINGS_DEFAULTS, 
   assert.equal(holders[0], `${LIB}/settings-defaults.mjs`);
   assert.match(read(holders[0]), /^\/\* imports start \*\/\n\/\* imports end \*\/\n/, 'it imports nothing');
   assert.ok(site('init').includes(`${holders[0]} KIT_UPSTREAM from ${LIB}/state.mjs, unchanged: a literal SETTINGS_DEFAULTS reads`), 'the report lists the literal that came with it');
+});
+
+// kit-1842: a module near the cap is seen here before a ticket that adds to it fails the split
+const ROOM = 50;
+test(`T12: every lib module of the tree has at least ${ROOM} lines of room under the manifest's cap`, () => {
+  const { cap } = JSON.parse(fs.readFileSync(path.join(root, 'test', 'split', 'manifest.json'), 'utf8'));
+  assert.ok(Number.isInteger(cap) && modules.length > 40, `the cap (${cap}) and the modules (${modules.length}) are read`);
+  const tight = modules.map((m) => [m, read(m).split('\n').length - 1]).filter(([, n]) => cap - n < ROOM)
+    .map(([m, n]) => `${m} is ${n} lines, ${cap - n} under the cap of ${cap}: give it a cut in test/split/manifest.json`);
+  assert.deepEqual(tight, []);
 });
 
 // An instance on the source (R-1: the single file), its kit synced into the tree, then the tree synced to a tree
