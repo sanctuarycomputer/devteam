@@ -47784,8 +47784,8 @@ const IMAGE_RUNS = {
 // leaves changed (judged as partsChanged judges them) in whichever of the CLI's files holds it (the
 // script, or once split its entry and lib/ modules), named as a part of the script, and the script's
 // rest (the single file's r: leaf, never a region's rest; in a split tree what runs at load: the
-// launcher, the entry, init's module and every module's lines outside its declarations, but no imports
-// region). With smoke, also what the image's readers print of a project on each kit. Dies with 2 when
+// launcher, the entry, init's module and every module's lines outside its declarations, its imports
+// aside). With smoke, also what the image's readers print of a project on each kit. Dies with 2 when
 // it can't tell, a listed part in no file or in two among it.
 async function imageChanges(since, to, { smoke = false } = {}) {
   const cant = (why) => die(`box-pins changed: ${why}`, 2);
@@ -47862,12 +47862,13 @@ async function imageChanges(since, to, { smoke = false } = {}) {
     // what is outside a module's declarations, and in the module that holds init every leaf: init is
     // where the split moves a listed part's value (homeAt's, SUPERVISOR_UP_FILE's), leaving `export
     // let` in its place, a line of a template in it can read as a declaration and take what follows,
-    // and ENTRY is beside it. An imports region is a tool's to write and merge checks it
-    // (generated_regions), so it never counts in a module.
+    // and ENTRY is beside it. A module's imports region doesn't count while every line in it is an
+    // import: what a module imports runs nothing that isn't counted where it is.
     if (f === S && !base.split && !head.split) { if (leaves.includes('r:')) add(S, '(rest)'); }
     else {
       const whole = f === S || f === entryFile, init = B.places.has('init') || H.places.has('init');
-      const runs = (k) => whole || (k !== 'r:imports' && (init || k.startsWith('r:')));
+      const onlyImports = (P) => P.lines.every((l, i) => P.owner[i + 1] !== 'r:imports' || !l.trim() || /^(?:\/\* imports (?:start|end) \*\/|import [^;]+ from '[^']+';)$/.test(l));
+      const runs = (k) => whole || (k === 'r:imports' ? !onlyImports(B) || !onlyImports(H) : init || k.startsWith('r:'));
       const moved = whole && bt !== ht && !leaves.length;
       if (moved || leaves.some((k) => !held.has(k) && runs(k))) add(S, '(rest)');
     }
