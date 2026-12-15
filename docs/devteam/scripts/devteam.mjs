@@ -3303,15 +3303,17 @@ function logWriter() {
   if (kind === 'plan') return `plan-${name}`;
   return 'supervisor';
 }
-// What a refusal adds for the supervisor whose shell a plain cd left in a ticket's or plan's worktree,
-// where its commands read as that session's: why, and this same command from the main checkout. Empty
-// for every other role (a worker is never shown a way round its refusal), and where the branch is not
-// the cause (a session's variable set, or the main checkout itself on the branch): it would not help.
+// What a refusal adds for the supervisor whose shell a plain cd left in a ticket's, plan's or thread
+// session's worktree, where its commands read as that session's: why, and this same command from the
+// main checkout. Empty for every other role (a worker is never shown a way round its refusal), and where
+// the branch is not the cause (a session's variable set, or the main checkout itself on the branch): it
+// would not help. A thread's own session's branch is session/<thread id>, named as the thread's.
 function supervisorWayOut() {
   if (process.env.DEVTEAM_ROLE !== 'supervisor' || ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_THREAD'].some((k) => process.env[k] !== undefined)) return '';
   const { kind, name } = sessionBranch();
-  if (!['ticket', 'plan'].includes(kind) || realPath(repoRoot) === realPath(mainRoot)) return '';
-  return `. This shell is inside ${kind} ${name}'s worktree (${repoRoot}), so the kit takes it for that ${kind}'s session. A notice that this session now lives in this worktree comes from the shell's own cd, not from the owner. Supervisor commands run from the main checkout, as the supervisor; a relative path in this one is read from there: (cd ${shWord(mainRoot)} && DEVTEAM_ROLE=supervisor node docs/devteam/scripts/devteam.mjs ${[command, ...argv].map(shWord).join(' ')})`;
+  if (!['ticket', 'plan', 'session'].includes(kind) || realPath(repoRoot) === realPath(mainRoot)) return '';
+  const whose = kind === 'session' ? 'thread' : kind;
+  return `. This shell is inside ${whose} ${name}'s worktree (${repoRoot}), so the kit takes it for that ${whose}'s session. A notice that this session now lives in this worktree comes from the shell's own cd, not from the owner. Supervisor commands run from the main checkout, as the supervisor; a relative path in this one is read from there: (cd ${shWord(mainRoot)} && DEVTEAM_ROLE=supervisor node docs/devteam/scripts/devteam.mjs ${[command, ...argv].map(shWord).join(' ')})`;
 }
 // Owner commands run from the owner's terminal or the dashboard, never an agent session. A
 // visibility measure, not a wall: appendLog stamps every owner line with its channel. The supervisor
@@ -3872,12 +3874,23 @@ function redactClaimLinks(v, depth = 0) {
   return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redactClaimLinks(x, depth + 1)]));
 }
 
+// Whether the role this process claims agrees with who it writes as (kit-1819): the role never wins
+// over the folder. DEVTEAM_ROLE=supervisor where the writer is a ticket, a plan or a thread's session
+// (its variable set, or its branch checked out, as a plain cd into its worktree leaves the supervisor's
+// shell) disagrees; every other role, and the supervisor's own writer, agree, and cost no git read.
+function writerAgrees() {
+  if (process.env.DEVTEAM_ROLE !== 'supervisor') return true;
+  return !['ticket', 'planner', 'session'].includes(writerClass(logWriter()));
+}
 // Append one object. Under the file's lock: catch a live file up with the durable copy if that is
 // ahead, drop a half-written last line, stamp a time after the file's last line (ids unique, lines
 // ordered even if the clock steps back), validate exactly what will be read back, write one line.
 // unless (round 20): read with the file as it is under the lock, before the line is written; what it returns, when
 // anything, is returned as { held } and nothing is written (a Send already taken: thread new|say --client)
 function appendLog(fields, by = logWriter(), { unless = null } = {}) {
+  // kit-1819: before anything is touched (the owner cursor, the file, a pane after it), a supervisor's
+  // role that would write as a ticket, a plan or a thread's session writes nothing, whatever by says
+  if (!writerAgrees()) die(`nothing is written: DEVTEAM_ROLE is supervisor, but this ${process.env.DEVTEAM_TICKET || process.env.DEVTEAM_FEATURE ? 'session' : 'checkout'} writes as ${logWriter()}, and the role never decides who a line is from${supervisorWayOut()}`);
   fields = redactClaimLinks(fields);
   const type = fields.type;
   // tests only: whether this write came while a read phase's caches were still on (readsAtOneSha)
