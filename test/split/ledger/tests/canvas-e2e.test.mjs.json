@@ -1,0 +1,7 @@
+{
+  "file": "test/canvas-e2e.test.mjs",
+  "ticket": "kit-1783-served-page-tests-and-stale-copies",
+  "sha256": "d190ea4b6617af33e453516d91ae09e020c920549c06b17cf79be01dc33ae689",
+  "source_sha256": "c02ee844a122ce70196d5d0f426dd11b2218cbdecb9ece65a530f09ed6abc22d",
+  "note": "kit-1783: N1 expects the policy with the build's /view/canvas/ hashes."
+}

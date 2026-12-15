@@ -30,6 +30,7 @@ import vm from 'node:vm';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PORTS, kit, bareProject, freePort } from './lib/kit.mjs';
+import { entryTrace, readTrace, runningEntry } from './lib/entry-trace.mjs';
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dt-switch-e2e-')));
 let reg = null;
@@ -163,14 +164,10 @@ reg = await startFakeRegistry();
 fs.writeFileSync(path.join(reg.home, '.gitconfig'), `[user]\n\temail = t@t\n\tname = t\n[commit]\n\tgpgsign = false\n[url "${UP.dir}"]\n\tinsteadOf = https://github.com/${REPO}.git\n`);
 const hubCurrent = () => { try { return fs.readlinkSync(path.join(reg.home, '.devteam', 'hub', 'current')); } catch { return null; } };
 
-// the trace: each node process a traced command starts notes its script (argv[1]); past 8 deep it stops (exit 97)
+// the trace: each script a traced command runs, the launcher and the kit it loads each by its own path
+// (test/lib/entry-trace.mjs); past 8 node processes deep it stops (exit 97)
 const TRACE_CJS = path.join(tmp, 'trace.cjs');
-fs.writeFileSync(TRACE_CJS, `const fs = require('fs');
-const n = Number(process.env.K971_DEPTH || 0) + 1;
-process.env.K971_DEPTH = String(n);
-if (process.env.K971_TRACE && process.argv[1]) fs.appendFileSync(process.env.K971_TRACE, process.argv[1] + '\\n');
-if (n > 8) { process.stderr.write('depth stop: ' + n + ' node processes deep\\n'); process.exit(97); }
-`);
+fs.writeFileSync(TRACE_CJS, entryTrace({ file: 'K971_TRACE', depth: 'K971_DEPTH' }));
 
 // ---- the instances -------------------------------------------------------------------------------------------
 const clean = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('DEVTEAM_') && !/^GIT_/.test(k) && !/^npm_config_/i.test(k) && !/^TMUX(_PANE)?$/.test(k) && k !== 'NODE_OPTIONS'));
@@ -199,8 +196,7 @@ function checkout(root, base) {
   const traced = (args, { cwd = root, run = dt } = {}) => {
     const file = path.join(tmp, `trace-${++traces}`);
     const r = run(args, { cwd, extra: { NODE_OPTIONS: `--require ${TRACE_CJS}`, K971_TRACE: file } });
-    let lines = [];
-    try { lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => { try { return fs.realpathSync(l); } catch { return l; } }); } catch {}
+    const lines = readTrace(file).map(({ script: l }) => { try { return fs.realpathSync(l); } catch { return l; } });
     return { ...r, trace: lines };
   };
   return {
@@ -318,12 +314,12 @@ async function dashboard(C) {
   }, what, ms);
   // what each process the loop started runs: its script, read while it lives
   const seen = new Map();
-  const look = () => { for (const s of starts()) if (!seen.has(s.pid)) { try { seen.set(s.pid, { argv: fs.readFileSync(`/proc/${s.pid}/cmdline`, 'utf8').split('\0').filter(Boolean), line: s.line }); } catch {} } };
+  const look = () => { for (const s of starts()) if (!seen.has(s.pid)) { try { seen.set(s.pid, { argv: fs.readFileSync(`/proc/${s.pid}/cmdline`, 'utf8').split('\0').filter(Boolean), script: runningEntry(s.pid), line: s.line }); } catch {} } };
   const timer = setInterval(look, 100);
   timer.unref();
   await up('the looped dashboard', 120000);
   look();
-  const script = (pid) => { const a = seen.get(pid)?.argv?.[1]; try { return a && fs.realpathSync(a); } catch { return a; } };
+  const script = (pid) => { const a = seen.get(pid)?.script; try { return a && fs.realpathSync(a); } catch { return a; } };
   return { port, clock, log, starts, seen, look, up, script, end: async () => { clearInterval(timer); await end(); } };
 }
 const tail = (D) => `; its log ends:\n${D.log().slice(-2500)}`;
@@ -368,7 +364,7 @@ test('S1 the candidate: A, pinning layout 1, syncs v1.1.0: merge installs it bef
 test('S2 after the switch: the worktree branched before it runs main\'s install; P, pulled to the candidate without merge, holds its single-file dashboard and its launcher installs first; the dashboard restarts only once current is the candidate', { timeout: 280000 }, async () => {
   // WT's own script, as a worker there runs it
   const wt = spawnSync(process.execPath, [path.join(WT, SCRIPTS, 'devteam.mjs'), 'whoami'], { cwd: WT, env: { ...A.env, DEVTEAM_ROLE: 'supervisor', NODE_OPTIONS: `--require ${TRACE_CJS}`, K971_TRACE: path.join(tmp, 'trace-wt') }, encoding: 'utf8', timeout: 120000 });
-  const wtTrace = fs.readFileSync(path.join(tmp, 'trace-wt'), 'utf8').split('\n').filter(Boolean).map((l) => fs.realpathSync(l));
+  const wtTrace = readTrace(path.join(tmp, 'trace-wt')).map((l) => fs.realpathSync(l.script));
   assert.equal(wt.status, 0, `S2 whoami in the worktree runs: ${wt.stdout}${wt.stderr}`);
   assert.equal(fs.readFileSync(path.join(WT, SCRIPTS, 'devteam.mjs'), 'utf8').split('\n')[1] === MARK, false, "S2 the worktree's devteam.mjs is the single file it branched with");
   assert.deepEqual(wtTrace, [fs.realpathSync(path.join(WT, SCRIPTS, 'devteam.mjs')), fs.realpathSync(A.script), A.installed('1.1.0')], `S2 the worktree's single file ran main's launcher, which ran main's install (${wtTrace.join(' | ')})`);
@@ -434,7 +430,7 @@ test("S3 a revert of the candidate's sync, merged with an owner's answer, switch
   // the worktree branched after the switch: its launcher sees main's layout-1 pin and runs main's single file
   const t2 = path.join(tmp, 'trace-wt-after');
   const w2 = spawnSync(process.execPath, [path.join(WT2, SCRIPTS, 'devteam.mjs'), 'whoami'], { cwd: WT2, env: { ...A.env, DEVTEAM_ROLE: 'supervisor', NODE_OPTIONS: `--require ${TRACE_CJS}`, K971_TRACE: t2 }, encoding: 'utf8', timeout: 120000 });
-  const w2Trace = fs.readFileSync(t2, 'utf8').split('\n').filter(Boolean).map((l) => fs.realpathSync(l));
+  const w2Trace = readTrace(t2).map((l) => fs.realpathSync(l.script));
   assert.equal(w2.status, 0, `S3 whoami in the worktree branched after the switch runs: ${w2.stdout}${w2.stderr}`);
   assert.deepEqual(w2Trace, [fs.realpathSync(path.join(WT2, SCRIPTS, 'devteam.mjs')), fs.realpathSync(A.script)], `S3 its launcher ran main's single file (${w2Trace.join(' | ')})`);
   assert.equal(ranInstall(), null, 'S3 nothing ran the layout-1 install');

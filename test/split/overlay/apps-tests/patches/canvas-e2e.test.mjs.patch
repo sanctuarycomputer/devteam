@@ -1,0 +1,26 @@
+diff --git a/test/canvas-e2e.test.mjs b/test/canvas-e2e.test.mjs
+index 748e3ae1cf25d96cd701fde2302ef3bfe49e2ee4..e75722cb95a27f129bd5f13ea215e56633264336 100644
+--- a/test/canvas-e2e.test.mjs
++++ b/test/canvas-e2e.test.mjs
+@@ -29,7 +29,7 @@ import fs from 'node:fs';
+ import http from 'node:http';
+ import path from 'node:path';
+ import { fileURLToPath } from 'node:url';
+-import { PORTS, startDashboard, threadsFixture, until as listed } from './lib/kit.mjs';
++import { PORTS, kit, startDashboard, threadsFixture, until as listed } from './lib/kit.mjs';
+ import { canDrive, openChrome } from './lib/chrome.mjs';
+ import { openCanvas } from './lib/canvas-fake.mjs';
+ import { cliRead } from './lib/cli-source.mjs';
+@@ -429,7 +429,11 @@ test("canvas e2e: a Full person's pin on a layer, in the page as served under it
+   await live(ann);
+   // N1: the page as served, under the editor's own policy (frame-ancestors aside, which the gateway sets)
+   const csp = await ann.ev("fetch(location.href).then((r) => r.headers.get('content-security-policy'))");
+-  assert.equal(csp.split('; ').filter((d) => !d.startsWith('frame-ancestors')).join('; '), POLICY, "N1: the page's content policy");
++  // kit-1783 (apps@1 Serving): in the tree the page is the dashboard build's /view/canvas/, so its
++  // script-src is 'self' and the build's hashes for that route
++  const built = JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'dashboard', 'csp-hashes.json'), 'utf8')).pages['/view/canvas/'];
++  const policy = POLICY.replace("script-src 'self' 'unsafe-inline'", `script-src 'self'${built.map((h) => ` '${h}'`).join('')}`);
++  assert.equal(csp.split('; ').filter((d) => !d.startsWith('frame-ancestors')).join('; '), policy, "N1: the page's content policy");
+   assert.deepEqual(csp.split('; ').filter((d) => d.startsWith('frame-ancestors')), [`frame-ancestors 'self' http://box.localhost:${gw.port}`], "N1: its frame-ancestors, as the gateway sets it for the box's name");
+   // N2: Ann pins n-card with the Comment tool
+   await until(() => ann.ev("(() => { const e = document.getElementById('pinTool'); return !!e && !e.closest('[hidden]') && e.getClientRects().length > 0; })()"), "N2: Ann's Comment tool", 15000);

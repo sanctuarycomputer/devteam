@@ -43020,7 +43020,7 @@ const OPERATOR_OPENING = 'You are the sanctuarycomputer/devteam operator for thi
 // its own (cloud/Dockerfile): DEVTEAM_ROLE=operator, the agent command a supervisor here would be
 // started with (DEVTEAM_OPERATOR_COMMAND, else this project's agent_command), and operator.md as
 // its system prompt when the agent is Claude Code (so it outlives a compaction), else at the head of
-// its first prompt. DEVTEAM_KIT is this kit, for the commands operator.md names. Under a lock, and
+// its first prompt. DEVTEAM_KIT is the script those commands run (below), for operator.md. Under a lock, and
 // never where an agent or anything else already has the window: { say, started }.
 function operatorStart() {
   if (onBox()) return { started: false, say: 'NOT started (on a box the operator is window 0 of tmux session home, and the boot starts it: restart the box, or start it in that window as cloud/Dockerfile does)' };
@@ -43061,7 +43061,13 @@ function operatorStart() {
     // from before pane options keeps only the note)
     tmux(['set-option', '-p', '-t', pane, OPERATOR_MARK, '1']);
     writeJson(operatorStartFile(), { pane, at: Date.now(), server: tmuxServerPid() });
-    const line = `cd ${shq(dir)} && export DEVTEAM_ROLE=operator DEVTEAM_KIT=${shq(fileURLToPath(import.meta.url))}; ${marker}${cmd}${resumed ? ' --continue' : ''}${claude ? ` --append-system-prompt "$(cat ${shq(doc)})"` : ''} "$(cat ${shq(promptFile)})"`;
+    // the script a person would run. An install runs one version (main's .kit, the hub's ~/.devteam/hub, an
+    // image's): in a project, main's launcher, which follows main's pin; else the devteam.mjs beside this file
+    // (this file itself, as one script)
+    const self = fileURLToPath(import.meta.url);
+    const installed = realOrSelf(self).split(path.sep).includes('node_modules');
+    const script = installed && fs.existsSync(path.join(mainRoot, 'docs', 'devteam', 'project')) && fs.existsSync(kitAt(mainRoot)) ? kitAt(mainRoot) : path.join(path.dirname(self), 'devteam.mjs');
+    const line = `cd ${shq(dir)} && export DEVTEAM_ROLE=operator DEVTEAM_KIT=${shq(script)}; ${marker}${cmd}${resumed ? ' --continue' : ''}${claude ? ` --append-system-prompt "$(cat ${shq(doc)})"` : ''} "$(cat ${shq(promptFile)})"`;
     if (!typeLine(pane, line)) { fs.rmSync(operatorStartFile(), { force: true }); return { started: false, say: `NOT started (its window opened but could not be typed into: pane ${pane})` }; }
     // Claude Code asks once whether to trust a folder it hasn't run in, and waits there: nothing
     // here answers that for the owner, so the first start says where to
@@ -57835,12 +57841,24 @@ const recurringLock = Object.freeze({
   release(me) {
     if (recurringLock.mine(recurringLock.read(), me)) try { fs.unlinkSync(recurringLock.file()); } catch {}
   },
-  // this kit's runner (an argument that is this script, then recurring run --due): never a reused
+  // this project's runner: its script, then recurring run --due. The script is this one, or devteam.mjs
+  // or cli.mjs of one of this repo's checkouts or of an install in main's .kit: from layout 2 the
+  // launcher runs the kit in its own process, so a runner's command line names either. Never a reused
   // pid, a --draft, or another instance's runner
   isRunner(pid) {
     const a = processInfo(pid)?.args ?? [];
-    const self = realPath(fileURLToPath(import.meta.url));
-    return a.some((x, i) => a[i + 1] === 'recurring' && a[i + 2] === 'run' && a[i + 3] === '--due' && realPath(x) === self);
+    const i = a.findIndex((x, n) => n > 0 && a[n + 1] === 'recurring' && a[n + 2] === 'run' && a[n + 3] === '--due');
+    if (i < 0 || a.slice(i + 1).includes('--draft')) return false;
+    let cwd = mainRoot;
+    try { cwd = fs.readlinkSync(`/proc/${pid}/cwd`); } catch {}
+    const script = realPath(path.resolve(cwd, a[i]));
+    if (script === realPath(fileURLToPath(import.meta.url))) return true;
+    if (!['devteam.mjs', 'cli.mjs'].includes(path.basename(script))) return false;
+    // an install of main's, this one or another version's
+    if (script.startsWith(`${realPath(path.join(mainRoot, 'docs', 'devteam', '.kit'))}${path.sep}`)) return true;
+    const r = recurringRegistry.git(['worktree', 'list', '--porcelain'], { cwd: mainRoot });
+    const checkouts = [mainRoot, ...(r.ok ? r.out.split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9)) : [])];
+    return checkouts.some((c) => path.dirname(script) === realPath(path.join(c, 'docs', 'devteam', 'scripts')));
   },
   // the groups holding a live process whose marker starts with prefix (`<pid>:<start>:`, one
   // runner's): the check it was on, and any it started after its lock was last read
@@ -59754,17 +59772,33 @@ function sensorStateFromLog(name) {
 }
 // The open episode of a sensor's watch rule as the log has it (episode@1, kit-1335): the kit's own lines
 // (fromSensor, kind metric-anomaly) whose source_key starts watch:<sensor>:<rule>:. → { open (the open line
-// of the latest episode with no close), last (that episode's latest line), opened (how many episodes opened
-// on day, a UTC yyyy-mm-dd, by episode.opened_at) }. An episode's lines are not told apart by their times:
-// the log has a file a month, so after a clock ahead past a month's end its later lines can be dated before
-// its open. A close ends it whatever its date, and its latest line is the one with the most days fired.
-// So a poll killed between a line and its state's save, a lost state file or a new machine never opens an
-// episode twice (finding F1-5).
+// of the latest episode with no close that no later one replaced), last (that episode's latest line), opened
+// (how many episodes opened on day, a UTC yyyy-mm-dd, by episode.opened_at) }. An episode's lines are not
+// told apart by their times: the log has a file a month, so after a clock ahead past a month's end its later
+// lines can be dated before its open. A close ends it whatever its date, and its latest line is the one with
+// the most days fired. So a poll killed between a line and its state's save, a lost state file or a new
+// machine never opens an episode twice (finding F1-5).
+// An episode with no close is replaced once another episode's open was written after it (kit-1805): the kit
+// opens one only while the log holds none open, so the earlier one was left behind (two overlapping polls, a
+// hand edit). It stays closed; otherwise it would come back once the later one closed, and the next incident
+// would write no open and no alert. After is the order the lines were written, never their times: a line
+// comes after those before it in its own log file (appendLog only appends), and every line of an episode
+// after its open. So an open is after the episode when it is written later in a file that holds one of the
+// episode's lines. Where nothing orders two episodes with no close, the later dated is taken, as before.
 function episodeOpenInLog(sensor, rule, day) {
   const pre = `watch:${sensor}:${rule}:`;
   const lines = logObjects('observation').filter((o) => fromSensor(o) && o.kind === 'metric-anomaly' && typeof o.source_key === 'string' && o.source_key.startsWith(pre) && isObj(o.episode)).sort(byTime);
   const ended = new Set(lines.filter((o) => o.episode.state === 'close').map((o) => o.source_key));
-  const key = lines.filter((o) => !ended.has(o.source_key)).at(-1)?.source_key;
+  // where each observation was written: its log file, and its line there
+  const pos = memo('observation-pos', () => { const m = new Map(); for (const l of readLog().lines) if (l.type === 'observation' && !m.has(l.id)) m.set(l.id, l); return m; });
+  const replaced = (key) => {
+    // the first line of the episode in each file it was written to
+    const first = new Map();
+    for (const o of lines) { const p = pos.get(o.id); if (o.source_key === key && p && !(first.get(p.__file) <= p.__line)) first.set(p.__file, p.__line); }
+    return lines.some((o) => { const p = pos.get(o.id); return o.source_key !== key && o.episode.state === 'open' && !!p && first.get(p.__file) < p.__line; });
+  };
+  const left = new Set([...new Set(lines.map((o) => o.source_key))].filter((k) => !ended.has(k) && replaced(k)));
+  const key = lines.filter((o) => !ended.has(o.source_key) && !left.has(o.source_key)).at(-1)?.source_key;
   const live = lines.filter((o) => o.source_key === key);
   const open = live.find((o) => o.episode.state === 'open') ?? null;
   const last = live.reduce((a, o) => (a && a.episode.count > o.episode.count ? a : o), null);
