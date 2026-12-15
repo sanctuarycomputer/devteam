@@ -1,5 +1,7 @@
 // kit-989: the artifact viewer's data side (index.html:12783-12861): its read, its boot and its talk.
 import { later } from '../../lib/data-later';
+import { flash, unflash } from '../../shared/flash/flash';
+import { presence } from '../../shared/presence';
 import { ttPeekPlace } from '../shell';
 import { $ } from '../shell/page';
 import { viewer } from '../shell/state';
@@ -36,7 +38,12 @@ export async function viewerArtifact() {
   // browser gives it (percent-encoded), at most 200 characters, no whitespace
   const h = location.hash;
   const anchor = /^#[^\s]{1,200}$/.test(h) && !h.startsWith('#talk/') ? h : '';
-  showArtifact(viewer()!.name, at, { title: d?.title || viewer()!.name, note: held ?? (d ? note : got.status === 404 ? 'This artifact is not here' : 'This artifact could not be read'), fp: d?.fp ?? null, mainFp: d?.main_fp ?? null, anchor });
+  // nothing there, or a describe that failed (kit-739): a flash above the viewer, an error with Retry for the second
+  const key = `viewer:${viewer()!.name}`;
+  if (d || held) unflash(key);
+  else if (got.status === 404) flash({ key, tone: 'warning', clears: 'fix', at: 'viewer', text: 'This artifact is not here' });
+  else flash({ key, tone: 'error', clears: 'fix', at: 'viewer', text: 'This artifact could not be read', action: { label: 'Retry', run: () => viewerArtifact() } });
+  showArtifact(viewer()!.name, at, { title: d?.title || viewer()!.name, note: held ?? (d ? note : null), fp: d?.fp ?? null, mainFp: d?.main_fp ?? null, anchor, canvas: d?.canvas === true });
 }
 
 // The viewer's own start: the stage, the layer's threads every 5 s while the tab is seen, the
@@ -73,7 +80,8 @@ export async function viewerBoot() {
   // a #talk/<id> link opens its card here: route() never runs in a viewer (decision 22)
   viewerTalk();
   addEventListener('hashchange', viewerTalk);
-  setInterval(() => { if (document.visibilityState === 'visible') later(tlRefresh); }, 5000);
+  // not while presence is live: its changed reads them at once (presenceLive)
+  setInterval(() => { if (document.visibilityState === 'visible' && !presence.live()) later(tlRefresh); }, 5000);
   // one ask at a time (a describe can take 12 s), for the stage as it is when asked; main only (a draft has its 2 s poll)
   let asking = false;
   setInterval(async () => {
