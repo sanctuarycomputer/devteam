@@ -1,0 +1,250 @@
+// box-pins changed on the package's layout (kit-1746): the CLI split into its launcher, entry and lib/
+// modules (cutover-tree@1, cli-modules@1) keeps the parts IMAGE_RUNS lists in modules, and moves the
+// load-time work into init(). The classifier finds each listed part in whichever CLI file holds it,
+// names it under devteam.mjs on either layout (image-changes@1 as it is), refuses a list it can't
+// place (a part in no file, or in two), reads the launcher, the entry and init as the script's rest,
+// and still calls a change to what the image doesn't run a patch. No box command runs: the checkout's
+// kit reads a repo of its own holding this commit's single file and the split tool's tree of it.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SCRIPT = 'docs/devteam/scripts/devteam.mjs';
+const KIT = path.join(REPO, SCRIPT);
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-box-pins-package-')));
+process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+const home = path.join(tmp, 'home');
+fs.mkdirSync(home);
+const repo = path.join(tmp, 'kit');
+fs.mkdirSync(repo);
+// the children see no DEVTEAM_* (no fleet's log, hub or ticket), no TMUX, and a HOME of their own
+const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(DEVTEAM_|TMUX|GIT_)/.test(k)));
+Object.assign(env, { HOME: home, DEVTEAM_HUB_PORT: '4399', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' });
+const g = (args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', env, maxBuffer: 256 * 1024 * 1024 }).trim();
+const changed = (since, to) => spawnSync(process.execPath, [KIT, 'box-pins', 'changed', '--since', since, '--to', to], { cwd: repo, encoding: 'utf8', env, timeout: 240000 });
+const minor = (parts) => `${parts.map((p) => `image: ${SCRIPT}#${p}\n`).join('')}kind: minor (${parts.length} changes the image runs)\n`;
+
+// files: { path: text | null (delete) } over the commit `from`; returns the new commit
+function commit(name, from, files) {
+  g(['checkout', '-q', '--detach', from]);
+  for (const [f, t] of Object.entries(files)) {
+    const p = path.join(repo, f);
+    if (t === null) fs.rmSync(p);
+    else { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, t); }
+  }
+  g(['add', '-A']);
+  g(['commit', '-q', '--allow-empty', '-m', name]);
+  return g(['rev-parse', 'HEAD']);
+}
+const lines = (t) => t.split('\n');
+// a comment line put directly above line i (1-based): a declaration's comment, inside a region
+const above = (text, i, note = '// kit-1746 probe') => { const l = lines(text); l.splice(i - 1, 0, note); return l.join('\n'); };
+
+const run = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: 'utf8', env, maxBuffer: 256 * 1024 * 1024, ...o });
+// the old layout: the single file at this checkout's HEAD, the commit the tree is split from
+const head = run('git', ['-C', REPO, 'rev-parse', 'HEAD']).stdout.trim();
+const source = run('git', ['-C', REPO, 'show', `${head}:${SCRIPT}`]).stdout;
+assert.ok(source.length > 1e6, `the single file at ${head}`);
+// the package's layout: the split tool's tree of HEAD, made in memory as split.mjs --out makes it
+// (cutover-tree@1: every manifest's build, then the overlay, load-time's init among it), its CLI's
+// files kept. The two areas that only rewrite test files (tests, apps-tests) are left out: they
+// write nothing under scripts/ and are most of the split's time (CI's 300 s watchdog, kit-1746)
+const splitDir = path.join(REPO, 'test/split');
+const { build } = await import(pathToFileURL(path.join(splitDir, 'lib/split.mjs')));
+const { loadOverlay, applyOverlay } = await import(pathToFileURL(path.join(splitDir, 'lib/overlay.mjs')));
+const paths = run('git', ['-C', REPO, 'ls-tree', '-r', '-z', '--name-only', head]).stdout.split('\0').filter(Boolean);
+const shown = new Map();
+const show = (f) => { if (!shown.has(f)) { const r = run('git', ['-C', REPO, 'show', `${head}:${f}`]); shown.set(f, r.status === 0 ? r.stdout : null); } return shown.get(f); };
+const builds = fs.readdirSync(splitDir).filter((f) => /^manifest.*\.json$/.test(f)).sort().map((name) => {
+  const M = JSON.parse(fs.readFileSync(path.join(splitDir, name), 'utf8'));
+  const src = show(M.source);
+  assert.ok(src, `${name}: ${M.source} at ${head}`);
+  return { name, M, src, b: build(src, M, { sha: head }) };
+});
+const OV = await loadOverlay(splitDir);
+assert.deepEqual(OV.problems, [], 'the overlay loads');
+// the two areas left out write only under test/ (their files/ and their patches' targets) and override
+// no declaration, so leaving them out can't change the CLI's files
+const LEFT_OUT = ['tests', 'apps-tests'];
+const outsideTest = (area) => {
+  const dir = path.join(splitDir, 'overlay', area);
+  const files = [];
+  const walkFiles = (rel) => { const at = path.join(dir, 'files', rel); if (!fs.existsSync(at)) return; for (const e of fs.readdirSync(at, { withFileTypes: true })) { const r = rel ? `${rel}/${e.name}` : e.name; if (e.isDirectory()) walkFiles(r); else files.push(r); } };
+  walkFiles('');
+  const pd = path.join(dir, 'patches');
+  const targets = fs.existsSync(pd) ? fs.readdirSync(pd).flatMap((f) => fs.readFileSync(path.join(pd, f), 'utf8').split('\n').filter((l) => l.startsWith('+++ ')).map((l) => l.slice(4).replace(/^b\//, ''))) : [];
+  return [...files, ...targets].filter((f) => !f.startsWith('test/'));
+};
+for (const area of LEFT_OUT) assert.deepEqual(outsideTest(area), [], `overlay area ${area} writes only under test/`);
+for (const f of OV.folders.filter((x) => LEFT_OUT.includes(x.name))) assert.deepEqual(f.overrides.map((o) => o.name), [], `overlay area ${f.name} overrides no declaration`);
+const ov = await applyOverlay({ folders: OV.folders.filter((f) => !LEFT_OUT.includes(f.name)), ignored: OV.ignored, builds, show, paths, sha: head });
+const scripts = path.dirname(SCRIPT);
+const mine = (f) => f.startsWith(`${scripts}/`) && f.endsWith('.mjs');
+// as split.mjs writes them: the commit's files, the generated ones (as overlaid), the files rules
+// wrote, then the overlay's files/
+const tree = {};
+for (const f of paths.filter(mine)) tree[f] = show(f);
+for (const { b } of builds) for (const m of [...b.modules, ...(b.entry ? [b.entry] : [])]) if (mine(m.file)) tree[m.file] = ov.text.get(m.file) ?? m.text;
+for (const [f, text] of ov.text) if (mine(f)) tree[f] = text;
+for (const x of ov.files) if (mine(x.path)) tree[x.path] = fs.readFileSync(x.abs, 'utf8');
+assert.ok(tree[`${scripts}/cli.mjs`] && Object.keys(tree).some((f) => f.startsWith(`${scripts}/lib/`)), 'the tree has the entry and modules');
+
+g(['init', '-q', '-b', 'main']);
+g(['remote', 'add', 'origin', 'git@github.com:sanctuarycomputer/devteam.git']);
+g(['commit', '-q', '--allow-empty', '-m', 'root']);
+const OLD = commit('old layout', 'HEAD', { [SCRIPT]: source, 'docs/devteam/process/worker.md': '# Worker\n' });
+const TREE = commit('split tree', OLD, tree);
+// the kit's parts reader and IMAGE_RUNS, read from this checkout's source as the box-pins tests read them
+const regionOf = (name) => source.slice(source.indexOf(`/* ${name} start */`), source.indexOf(`/* ${name} end */`));
+const { fileParts } = new Function(`${regionOf('parts')}; return { fileParts };`)();
+const IMAGE_RUNS = (() => {
+  const at = source.indexOf('\nconst IMAGE_RUNS = {');
+  assert.ok(at !== -1, 'IMAGE_RUNS is declared');
+  return new Function(`return ${source.slice(at + '\nconst IMAGE_RUNS = '.length, source.indexOf('\n};\n', at) + 2)}`)();
+})();
+// where each listed part is in a layout's files: name -> [file]
+const placesIn = (files) => {
+  const at = new Map(IMAGE_RUNS.parts.map((n) => [n, []]));
+  for (const [f, t] of Object.entries(files)) {
+    if (!f.endsWith('.mjs')) continue;
+    const P = fileParts(t, f);
+    for (const n of IMAGE_RUNS.parts) if (P.places.has(n)) at.get(n).push(f);
+  }
+  return at;
+};
+// the one file whose parts include name, any name (the list's or not)
+const holderOf = (files, name) => { const w = Object.keys(files).filter((f) => f.endsWith('.mjs') && fileParts(files[f], f).places.has(name)); assert.equal(w.length, 1, `${name} in one file: ${w}`); return w[0]; };
+const holder = (files, name) => { const w = placesIn(files).get(name); assert.equal(w.length, 1, `${name} in one file: ${w}`); return w[0]; };
+// a probe in every listed part of a layout's files: above each declaration's line, below each region's start
+function probeAll(files) {
+  const out = { ...files };
+  for (const [f, t] of Object.entries(files)) {
+    if (!f.endsWith('.mjs')) continue;
+    const P = fileParts(t, f);
+    const at = new Set();
+    for (const n of IMAGE_RUNS.parts) for (const pl of P.places.get(n) ?? []) {
+      const region = P.regions.some((r) => r.name === n && r.from === pl.from);
+      if (region) at.add(pl.from + 1);
+      else { let i = pl.from; while (i < pl.to && /^(?:\/\/|\/\*| ?\*)/.test(P.lines[i - 1])) i++; at.add(i); }
+    }
+    if (!at.size) continue;
+    let text = t;
+    for (const i of [...at].sort((a, b) => b - a)) text = above(text, i);
+    out[f] = text;
+  }
+  return out;
+}
+// the one-line change to startHub, the same on each layout: a line inside its body
+const inStartHub = (files) => {
+  const f = holder(files, 'startHub');
+  const t = files[f];
+  const m = /^(?:export )?function startHub\(.*\{\n/m.exec(t);
+  assert.ok(m, `startHub's first line in ${f}`);
+  return { [f]: `${t.slice(0, m.index + m[0].length)}  // kit-1746 probe\n${t.slice(m.index + m[0].length)}` };
+};
+const oldFiles = { [SCRIPT]: source };
+
+test('DW1: the same one-line change to startHub is a minor on the old layout and on a split tree', () => {
+  const r1 = changed(OLD, commit('old startHub', OLD, inStartHub(oldFiles)));
+  assert.equal(r1.status, 3, `old layout: ${r1.stderr}${r1.stdout}`);
+  assert.equal(r1.stdout, minor(['startHub']), 'old layout');
+  const r2 = changed(TREE, commit('tree startHub', TREE, inStartHub(tree)));
+  assert.equal(r2.status, 3, `split tree: ${r2.stderr}${r2.stdout}`);
+  assert.equal(r2.stdout, r1.stdout, 'split tree: the same lines as the old layout');
+});
+
+test('DW2: every part IMAGE_RUNS lists is found in a split tree', () => {
+  const where = placesIn(tree);
+  const once = [...where].filter(([, w]) => w.length !== 1);
+  assert.deepEqual(once, [], 'the split puts each listed part in exactly one file');
+  const listed = [...new Set(IMAGE_RUNS.parts)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const [layout, from, files] of [['old layout', OLD, oldFiles], ['split tree', TREE, tree]]) {
+    const r = changed(from, commit(`${layout} every part`, from, probeAll(files)));
+    assert.equal(r.status, 3, `${layout}: ${r.stderr}${r.stdout.slice(0, 500)}`);
+    assert.equal(r.stdout, minor(listed), `${layout}: a change to each listed part names each`);
+  }
+});
+
+// a listed part's declaration, its lines as fileParts places it, in the file that holds it
+const declOf = (name) => { const f = holder(tree, name); const [pl] = fileParts(tree[f], f).places.get(name); return { f, pl }; };
+const refused = (r, name, what) => {
+  assert.equal(r.status, 2, `${what}: ${r.stderr}${r.stdout}`);
+  assert.equal(r.stdout, '', `${what}: nothing on stdout`);
+  assert.match(r.stderr, new RegExp(`\\b${name}\\b`), `${what}: names the part`);
+};
+
+test('DW2: a listed part missing from a split tree is an error naming it', () => {
+  // hubLogger's declaration taken out of its module
+  const { f, pl } = declOf('hubLogger');
+  const cut = lines(tree[f]).filter((_, i) => i + 1 < pl.from || i + 1 > pl.to).join('\n');
+  refused(changed(TREE, commit('tree missing', TREE, { [f]: cut })), 'hubLogger', 'missing');
+});
+
+test('DW2: a listed part in two files of a split tree is an error naming it', () => {
+  // probeHello's declaration copied, as it is, to the end of another module
+  const { f, pl } = declOf('probeHello');
+  const copy = lines(tree[f]).slice(pl.from - 1, pl.to).join('\n');
+  const other = holderOf(tree, 'cmdMetrics');
+  assert.notEqual(other, f);
+  refused(changed(TREE, commit('tree twice', TREE, { [other]: `${tree[other]}${copy}\n` })), 'probeHello', 'twice');
+});
+
+test('DW3: a change to a package file the image doesn\'t run is still a patch', () => {
+  const f = holder(tree, 'probeHello');
+  const metrics = holderOf(tree, 'cmdMetrics');
+  const t = tree[metrics];
+  const m = /^export function cmdMetrics\(\) \{\n/m.exec(t);
+  assert.ok(m, `cmdMetrics in ${metrics}`);
+  assert.ok(!IMAGE_RUNS.parts.includes('cmdMetrics'), 'cmdMetrics is no part the image runs');
+  const edits = {
+    [metrics]: `${t.slice(0, m.index + m[0].length)}  // kit-1746 probe\n${t.slice(m.index + m[0].length)}`,
+    // a module's generated imports region, in the module that holds a listed part
+    [f]: tree[f].replace('/* imports start */\n', () => "/* imports start */\nimport { styleText } from 'node:util';\n"),
+    'docs/devteam/process/worker.md': '# Worker\n\nkit-1746 probe\n',
+  };
+  assert.notEqual(edits[f], tree[f], 'the imports region is there to change');
+  const r = changed(TREE, commit('tree unlisted', TREE, edits));
+  assert.equal(r.status, 0, `${r.stderr}${r.stdout}`);
+  assert.equal(r.stdout, 'kind: patch\n');
+});
+
+// the entry and the launcher run whole on every image command: a change to either is the script's rest
+const restCase = (name, f, anchor) => () => {
+  const t = tree[f];
+  assert.equal(t.split(anchor).length, 2, `${name}: anchor ${anchor} once`);
+  const r = changed(TREE, commit(`tree ${name}`, TREE, { [f]: t.replace(anchor, () => `${anchor} // kit-1746 probe`) }));
+  assert.equal(r.status, 3, `${name}: ${r.stderr}${r.stdout}`);
+  assert.equal(r.stdout, minor(['(rest)']), name);
+};
+test('a change to the split tree\'s entry (cli.mjs) is the script\'s rest, a minor', restCase('entry', 'docs/devteam/scripts/cli.mjs', 'if (Number(process.versions.node.split(\'.\')[0]) < 18) {'));
+test('a change to the split tree\'s launcher (devteam.mjs) is the script\'s rest, a minor', restCase('launcher', SCRIPT, 'function run(target, launched) {'));
+
+test('a change to the load-time work a split tree moves into init (SUPERVISOR_UP_FILE\'s value) is a minor', () => {
+  const state = `${scripts}/lib/state.mjs`;
+  const P = fileParts(tree[state], state);
+  const [pl] = P.places.get('init') ?? [];
+  assert.ok(pl, 'init in lib/state.mjs');
+  const body = lines(tree[state]).slice(pl.from - 1, pl.to);
+  const at = body.findIndex((l) => /^\s*SUPERVISOR_UP_FILE = /.test(l));
+  assert.ok(at !== -1, 'init assigns SUPERVISOR_UP_FILE');
+  const edited = lines(tree[state]);
+  edited[pl.from - 1 + at] = edited[pl.from - 1 + at].replace("'supervisor-up.json'", "'supervisor-up-1746.json'");
+  assert.notEqual(edited.join('\n'), tree[state], 'the path is there to change');
+  const r = changed(TREE, commit('tree init', TREE, { [state]: edited.join('\n') }));
+  assert.equal(r.status, 3, `${r.stderr}${r.stdout}`);
+  assert.equal(r.stdout, minor(['(rest)']));
+});
+
+test('a change to the entry\'s path the split writes into lib/state.mjs (ENTRY) is a minor', () => {
+  const state = `${scripts}/lib/state.mjs`;
+  const anchor = "export const ENTRY = fileURLToPath(new URL('../cli.mjs', import.meta.url));";
+  assert.equal(tree[state].split(anchor).length, 2, 'ENTRY declared once');
+  const r = changed(TREE, commit('tree ENTRY', TREE, { [state]: tree[state].replace(anchor, () => `${anchor} // kit-1746 probe`) }));
+  assert.equal(r.status, 3, `${r.stderr}${r.stdout}`);
+  assert.equal(r.stdout, minor(['(rest)']));
+});
