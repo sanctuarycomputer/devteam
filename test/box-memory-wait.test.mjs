@@ -32,7 +32,7 @@ test('quiet cycles start only the metrics child and fold no log; the key holds w
   } finally { w.kill(); }
 });
 
-test('an append to run/log changes the key, reads the log once and starts messages once', async (t) => {
+test('an append to run/log changes the key, folds nothing in the wait and starts messages once', async (t) => {
   const X = fixture('mw-append');
   t.after(() => X.F.done());
   const w = startWait(X);

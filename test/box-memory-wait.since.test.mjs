@@ -97,7 +97,7 @@ test('a line a look named wakes no later wait, through waits whose messages chil
   try {
     await untilLine(w1, (l) => l.cycle >= 1, 'a second snapshot');
     u1 = X.F.owner(['thread', 'say', T, 'first']).split('\n')[0];
-    o1 = (await returned(w1, 1)).out;
+    o1 = (await returned(w1, w1.lines().at(-1).cycle)).out;
   } finally { w1.kill(); }
   assert.ok(o1.includes(`new line(s) from the owner: ${u1}`), `the look names the turn:\n${o1}`);
   // 2: every messages child fails and metrics fails at the start: a report with no ids, nothing read
@@ -112,7 +112,7 @@ test('a line a look named wakes no later wait, through waits whose messages chil
   try {
     await untilLine(w3, (l) => l.cycle >= 1, 'a second snapshot');
     u2 = X.F.owner(['thread', 'new', 'A new one', '--title', 'new']).split('\n')[0];
-    o3 = (await returned(w3, 1)).out;
+    o3 = (await returned(w3, w3.lines().at(-1).cycle)).out;
   } finally { w3.kill(); }
   assert.ok(o3.includes(u2), `the look names the new thread:\n${o3}`);
   // 4: a healthy wait names neither again

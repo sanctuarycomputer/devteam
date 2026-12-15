@@ -1,6 +1,6 @@
 {
   "file": "test/box-memory-e2e.test.mjs",
   "ticket": "kit-600-wait-holds-no-fold",
-  "sha256": "abf6ce75f346e8bd2c6c9ad8f017beaa43dec4cbebdc540315b1079247b86a28",
-  "source_sha256": "c1865283b3c0bf5fe956dc4a7512171989e5c41280be12f9ed8a31d531802880"
+  "sha256": "e75e0525eb537e9318f8abab3e00702dd074ea14775987463e03c08d996ff4a2",
+  "source_sha256": "f02f944144cc0c3febc5e8f6b9559dd013b7c71db4d7ce89bf26ef7742b9c5e1"
 }
