@@ -160,8 +160,11 @@ function alphaRecords(alpha, env) {
 }
 
 // The fixture: { hub, A, B (origins), ids, dt, chrome, fresh, hubTab }. t: a test context, or { after(f) } to be given
-// the teardown (as a before() hook does), run last-started-first.
-export async function e2eFixture(t) {
+// the teardown (as a before() hook does), run last-started-first. more({ alpha, ids, dt }): a file's own records, made
+// after alpha's and before any dashboard starts, so alpha's first build has them: a record made once its dashboard runs
+// shows only after a rebuild, which a slow build paces (kit-1822). It runs synchronously: a promise it returns isn't
+// awaited.
+export async function e2eFixture(t, { more = null } = {}) {
   const later = cleanup(t);
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-permalinks-e2e-'));
   later(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
@@ -170,6 +173,7 @@ export async function e2eFixture(t) {
   for (const k of ['TMUX', 'TMUX_PANE']) delete env[k];
   const alpha = bareProject(base, 'alpha');
   const { ids, dt } = alphaRecords(alpha, env);
+  more?.({ alpha, ids, dt });
   const beta = bareProject(base, 'beta');
   // alpha first: its dashboard starts the hub
   const dA = startDashboard(alpha, env, ['--port', String(PORTS + 1)]);
