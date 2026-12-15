@@ -47863,11 +47863,12 @@ async function imageChanges(since, to, { smoke = false } = {}) {
     // where the split moves a listed part's value (homeAt's, SUPERVISOR_UP_FILE's), leaving `export
     // let` in its place, a line of a template in it can read as a declaration and take what follows,
     // and ENTRY is beside it. A module's imports region doesn't count while every line in it is an
-    // import: what a module imports runs nothing that isn't counted where it is.
+    // import: what another module runs at load is counted there. A package file outside lib/ that a
+    // module came to import would be counted only if IMAGE_RUNS.files listed it.
     if (f === S && !base.split && !head.split) { if (leaves.includes('r:')) add(S, '(rest)'); }
     else {
       const whole = f === S || f === entryFile, init = B.places.has('init') || H.places.has('init');
-      const onlyImports = (P) => P.lines.every((l, i) => P.owner[i + 1] !== 'r:imports' || !l.trim() || /^(?:\/\* imports (?:start|end) \*\/|import [^;]+ from '[^']+';)$/.test(l));
+      const onlyImports = (P) => P.lines.every((l, i) => P.owner[i + 1] !== 'r:imports' || !l.trim() || /^(?:\/\* imports (?:start|end) \*\/|import [^;(]+ from '[^']+';)$/.test(l));
       const runs = (k) => whole || (k === 'r:imports' ? !onlyImports(B) || !onlyImports(H) : init || k.startsWith('r:'));
       const moved = whole && bt !== ht && !leaves.length;
       if (moved || leaves.some((k) => !held.has(k) && runs(k))) add(S, '(rest)');
