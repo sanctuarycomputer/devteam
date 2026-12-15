@@ -39,6 +39,11 @@ function copyOf(kitDir) {
   assert.ok(at !== real(CHECKOUT_KIT), `kit-line: ${kitDir} is the checkout's own kit; edit a copy`);
   return at;
 }
+// refuses rel (a path under kitDir) when its real path is outside root, kitDir's real path: a link out of the copy
+function inside(root, kitDir, rel) {
+  const at = real(path.join(kitDir, rel));
+  assert.ok(at.startsWith(root + path.sep), `kit-line: ${rel} is outside the kit (${at})`);
+}
 export const SINGLE = "#!/usr/bin/env node\n// devteam's command, as a release from before the launcher has it (kit-line@1's singleScript): this kit's own entry\nimport './cli.mjs';\n";
 
 export function kitCode(kitDir) {
@@ -69,8 +74,7 @@ export function editKitAll(kitDir, pairs) {
   for (const [from, to] of pairs) {
     const f = holder(t, from);
     t.set(f, t.get(f).replace(from, () => to));
-    const at = real(path.join(kitDir, f));
-    assert.ok(at.startsWith(root + path.sep), `kit-line: ${f} is outside the kit (${at})`);
+    inside(root, kitDir, f);
     changed.push(f);
   }
   for (const f of new Set(changed)) fs.writeFileSync(path.join(kitDir, f), t.get(f));
@@ -82,9 +86,10 @@ export const editKit = (kitDir, from, to) => editKitAll(kitDir, [[from, to]])[0]
 export const kitNames = (kitDir, re) => kitCode(kitDir).some((f) => fs.readFileSync(path.join(kitDir, f), 'utf8').search(re) >= 0);
 
 export function singleScript(kitDir) {
-  copyOf(kitDir);
+  const root = copyOf(kitDir);
   const f = path.join(scripts(kitDir), 'devteam.mjs');
   if (fs.readFileSync(f, 'utf8').split('\n')[1] !== LAUNCHER || !fs.existsSync(path.join(scripts(kitDir), 'cli.mjs'))) return false;
+  inside(root, kitDir, 'scripts/devteam.mjs');
   fs.writeFileSync(f, SINGLE);
   return true;
 }

@@ -144,12 +144,20 @@ test('K10 a symbolic link under scripts/ is no script of the kit: not listed, no
 
 test('K11 a script whose real path is outside kitDir (scripts/ itself a link) is refused, and nothing is written', () => {
   const out = kitOf({ 'devteam.mjs': 'const A = 1;\n' });
+  const pkg = kitOf({ 'devteam.mjs': `#!/usr/bin/env node\n${LAUNCHER}\nlaunch();\n`, 'cli.mjs': '' });
+  const viaLink = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-kit-line-'));
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-kit-line-'));
   try {
     fs.symlinkSync(path.join(out, 'scripts'), path.join(d, 'scripts'));
     assert.throws(() => editKit(d, 'const A = 1;', 'const A = 2;'), (e) => e instanceof assert.AssertionError && /scripts\/devteam\.mjs is outside the kit/.test(e.message), 'K11 refused: outside the kit');
     assert.equal(read(out, 'devteam.mjs'), 'const A = 1;\n', 'K11 nothing written');
-  } finally { gone(d); gone(out); }
+    // singleScript too: a launcher kit whose devteam.mjs is a link out of the copy
+    fs.mkdirSync(path.join(viaLink, 'scripts'));
+    fs.symlinkSync(path.join(pkg, 'scripts', 'devteam.mjs'), path.join(viaLink, 'scripts', 'devteam.mjs'));
+    fs.writeFileSync(path.join(viaLink, 'scripts', 'cli.mjs'), '');
+    assert.throws(() => singleScript(viaLink), (e) => e instanceof assert.AssertionError && /scripts\/devteam\.mjs is outside the kit/.test(e.message), 'K11 singleScript refused: outside the kit');
+    assert.equal(read(pkg, 'devteam.mjs'), `#!/usr/bin/env node\n${LAUNCHER}\nlaunch();\n`, 'K11 singleScript wrote nothing');
+  } finally { gone(d); gone(out); gone(pkg); gone(viaLink); }
 });
 
 test("K12 the checkout's own kit is refused by every writer, before anything is read or written", () => {
@@ -159,6 +167,10 @@ test("K12 the checkout's own kit is refused by every writer, before anything is 
   const refused = (e) => e instanceof assert.AssertionError && /is the checkout's own kit; edit a copy/.test(e.message);
   assert.throws(() => editKit(own, 'kit-line K12: no script holds this', 'x'), refused, 'K12 editKit refuses the checkout');
   assert.throws(() => editKitAll(own, [['kit-line K12: no script holds this', 'x']]), refused, 'K12 editKitAll refuses the checkout');
-  assert.throws(() => singleScript(own), refused, 'K12 singleScript refuses the checkout');
+  // singleScript writes only a launcher kit with cli.mjs (a split tree's), so it is called only where a lost guard
+  // could not write: at the source; in a tree the editKit lines above, through the same copyOf, are the check
+  const entry = path.join(own, 'scripts', 'devteam.mjs');
+  const launcher = fs.existsSync(entry) && fs.readFileSync(entry, 'utf8').split('\n')[1] === LAUNCHER;
+  if (!launcher) assert.throws(() => singleScript(own), refused, 'K12 singleScript refuses the checkout');
   assert.throws(() => editKit(path.join(own, 'scripts', '..'), 'kit-line K12: no script holds this', 'x'), refused, 'K12 by another spelling of the path');
 });
