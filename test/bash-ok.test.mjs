@@ -2,7 +2,8 @@
 // inline rm of a path built from a variable, a glob, a brace or $(…) is refused with worker.md's
 // "Scripts go in files" as the reason, before Claude Code stops on its "Dangerous rm operation"
 // prompt in a window nobody watches. rm in quotes, comments, heredoc bodies or redirections is no
-// command; anything else goes through. A call it couldn't check never does (it fails closed, below). It
+// command. In the supervisor's session a cd that would leave it in a worktree is refused too; anything else
+// goes through. A call it couldn't check never does (it fails closed, below). It
 // needs no repo.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -126,6 +127,121 @@ test('the input read to its end, when a slow writer sends it in parts', async ()
   const code = await new Promise((r) => p.on('close', r));
   assert.equal(code, 0);
   assert.match(out, /"permissionDecision":"deny"/);
+});
+
+// ---- the supervisor's session stays in the main checkout ----
+// a project's main checkout with the kit's script in it, as the hook runs it: the folder the script is in says which
+const REPO = path.join(fs.realpathSync(cwd), 'the-repo');
+const REPO_KIT = path.join(REPO, 'docs/devteam/scripts/devteam.mjs');
+fs.mkdirSync(path.dirname(REPO_KIT), { recursive: true });
+fs.copyFileSync(KIT, REPO_KIT);
+const WT = path.join(REPO, '.worktrees', 'abc-12-x');
+fs.mkdirSync(path.join(WT, 'docs'), { recursive: true });
+fs.symlinkSync(WT, path.join(REPO, 'link'));
+const roleEnv = (env) => { const e = { ...process.env, HOME: REPO, ...env }; for (const k of ['DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_THREAD']) if (!(k in env)) delete e[k]; return e; };
+const run = (command, { env = { DEVTEAM_ROLE: 'supervisor' }, from = REPO, node = [], ...more } = {}) => spawnSync(process.execPath, [...node, REPO_KIT, 'bash-ok', '42'], { cwd, input: JSON.stringify({ tool_name: 'Bash', cwd: from, tool_input: { command }, ...more }), encoding: 'utf8', env: roleEnv(env) });
+const strayCd = (command, o) => {
+  const r = run(command, o);
+  assert.deepEqual([r.status, r.stderr], [42, ''], command);
+  return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null;
+};
+
+test("the supervisor's session: a cd that would leave it in a worktree is refused, with the forms that work", () => {
+  // the shape that stopped a fleet
+  const out = strayCd(`cd ${WT}; cut -c1-900 docs/notes.md`);
+  assert.equal(out?.permissionDecision, 'deny');
+  assert.equal(out.hookEventName, 'PreToolUse');
+  for (const form of [`git -C ${WT} …`, 'absolute paths', `(cd ${WT} && …)`, `go back first: \`cd ${REPO}\``]) assert.ok(out.permissionDecisionReason.includes(form), form);
+  for (const c of [
+    `cd ${WT}`,
+    `cd ${WT}/docs && ls`,
+    'cd .worktrees/abc-12-x && git log',
+    'cd .worktrees && cd abc-12-x',
+    'cd .worktrees/not-made-yet',
+    'cd link',
+    'cd ~/.worktrees/abc-12-x',
+    `cd -P -- "${WT}" 2>&1`,
+    `pushd ${WT} >/dev/null`,
+    `command cd ${WT}`,
+    // variables set earlier in the line
+    `W=${WT}; cd "$W" && git status`,
+    `R=${REPO}\nexport W="$R/.worktrees/abc-12-x"\ncd "\${W:?}"`,
+    'cd "$PWD/.worktrees/abc-12-x"',
+    // in the shell itself, whatever is round it
+    `git fetch && cd ${WT} && git log | head`,
+    `sleep 1 & cd ${WT}`,
+    `true |\n  cat\ncd ${WT}`,
+    `if [ -d x ]; then cd ${WT}; fi`,
+    `{ cd ${WT}; ls; }`,
+    `(ls); cd ${WT}`,
+    `case x in a|x) cd ${WT};; esac`,
+    // there and back: refused all the same
+    `cd ${WT} && ls; cd ${REPO}`,
+  ]) assert.ok(strayCd(c), c);
+  assert.ok(strayCd('cd docs', { from: WT }), 'deeper into the worktree it is in');
+});
+
+test("the supervisor's session: every other cd goes through", () => {
+  for (const c of [
+    `(cd ${WT} && git log)`,
+    `(\n  W=${WT}\n  cd "$W"\n  ls\n)`,
+    `git -C ${WT} status`,
+    `x=$(cd ${WT} && git rev-parse HEAD)`,
+    `diff <(cd ${WT} && ls) <(ls)`,
+    `cd ${WT} | cat`,
+    `ls | cd ${WT}`,
+    `ls |\n  while read f; do cd ${WT}; done`,
+    `for d in a; do cd ${WT}; done | cat`,
+    `{ cd ${WT}; ls; } | cat`,
+    `cd ${WT} && npm test &`,
+    `sh -c "cd ${WT} && ls"`,
+    `bash -c 'cd ${WT}; ls'`,
+    `echo "cd ${WT}"`,
+    `cat <<'EOF'\ncd ${WT}\nEOF`,
+    `command -v cd ${WT}`,
+    `cd ${REPO}`,
+    'cd docs && ls',
+    'cd',
+    'cd -',
+    'cd .worktrees && ls',
+    `cd ${WT}/../.. && ls`,
+    'cd /tmp && ls',
+    // a folder it can't make out
+    'cd "$W"',
+    `W=${WT}; W=$(mktemp -d); cd "$W"`,
+    `d=${WT}; for d in docs test; do cd "$d"; done`,
+    'cd "$(git rev-parse --show-toplevel)"',
+    'cd "$X" && cd docs',
+    'cd "unterminated',
+  ]) assert.equal(strayCd(c), null, c);
+  for (const c of [`cd ${REPO}`, 'cd ../..', `cd ${REPO}/docs && ls`, 'git status']) assert.equal(strayCd(c, { from: WT }), null, `from the worktree: ${c}`);
+  assert.equal(strayCd('cd .worktrees/abc-12-x', { from: null }), null, 'no folder in the call');
+});
+
+test("a cd into a worktree goes through in every other session, and in the supervisor's subagent", () => {
+  const c = `cd ${WT} && ls`;
+  for (const env of [{}, { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'abc-12-x' }, { DEVTEAM_ROLE: 'planner', DEVTEAM_FEATURE: 'f' }, { DEVTEAM_ROLE: 'responder' }, { DEVTEAM_ROLE: 'session', DEVTEAM_THREAD: 't-1' }, { DEVTEAM_ROLE: 'operator' }, { DEVTEAM_ROLE: 'supervisor', DEVTEAM_TICKET: 'abc-12-x' }]) assert.equal(strayCd(c, { env }), null, JSON.stringify(env));
+  assert.equal(strayCd(c, { agent_id: 'a1' }), null, 'a subagent');
+});
+
+test('a main checkout that is itself under a .worktrees folder: the way back to it is open', () => {
+  const root = path.join(fs.realpathSync(cwd), '.worktrees', 'main');
+  fs.mkdirSync(path.join(root, 'docs/devteam/scripts'), { recursive: true });
+  const kit = path.join(root, 'docs/devteam/scripts/devteam.mjs');
+  fs.copyFileSync(KIT, kit);
+  const out = (command) => spawnSync(process.execPath, [kit, 'bash-ok'], { cwd, input: JSON.stringify({ tool_name: 'Bash', cwd: root, tool_input: { command } }), encoding: 'utf8', env: roleEnv({ DEVTEAM_ROLE: 'supervisor' }) }).stdout;
+  for (const c of [`cd ${root}`, 'cd docs']) assert.equal(out(c), '', c);
+  assert.match(out('cd .worktrees/x'), /"deny"/);
+});
+
+test('a crash in the cd check lets the call go on, and the rm check still holds', () => {
+  const f = path.join(cwd, 'no-resolve.cjs');
+  fs.writeFileSync(f, "const p = require('node:path'); const r = p.resolve; p.resolve = (...a) => { if (a.includes('..')) { process.stderr.write('crashed'); throw new Error('a crash from the test'); } return r(...a); };\n");
+  const r = run(`cd ${WT}`, { node: ['--require', f] });
+  assert.deepEqual([r.status, r.stdout, r.stderr], [42, '', 'crashed']);
+  const rm = run(`cd ${WT}; rm -rf $X`, { node: ['--require', f] });
+  assert.equal(rm.status, 42);
+  assert.match(rm.stdout, /removes a path built from a variable/);
 });
 
 // ---- it fails closed ----
