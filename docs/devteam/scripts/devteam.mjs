@@ -3876,8 +3876,8 @@ function redactClaimLinks(v, depth = 0) {
 
 // Whether the role this process claims agrees with who it writes as (kit-1819): the role never wins
 // over the folder. DEVTEAM_ROLE=supervisor where the writer is a ticket, a plan or a thread's session
-// (its variable set, or its branch checked out, as a plain cd into its worktree leaves the supervisor's
-// shell) disagrees; the supervisor's own writer agrees. Every other role agrees too, with no git read.
+// (a ticket's or plan's variable set, or any of their branches checked out, as a plain cd into the
+// worktree leaves the supervisor's shell) disagrees; the supervisor's own writer agrees. Every other role agrees too, with no git read.
 // Told by the variables and the branch's kind, as logWriter reads them, but never through it: logWriter
 // dies on a name it can't write as (session/x, plan/owner), and a look at a pane (paneWaitingIn) must not.
 function writerAgrees() {
