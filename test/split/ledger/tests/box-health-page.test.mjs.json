@@ -1,0 +1,6 @@
+{
+  "file": "test/box-health-page.test.mjs",
+  "ticket": "kit-1767-apps-port-hub-box-health",
+  "sha256": "ff7ce499683f3923a41abcb1e367e2079eb6d93ec0e5d5bae162839ec472cf10",
+  "source_sha256": "ded024b777e01a8eaa226df0581dff336072160ed53ea1d4ea9a7cdb5db73bbe"
+}

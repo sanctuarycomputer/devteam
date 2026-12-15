@@ -1,0 +1,6 @@
+{
+  "file": "test/box-health-max-workers.test.mjs",
+  "ticket": "kit-1767-apps-port-hub-box-health",
+  "sha256": "7c4c508727a2013c7e57304e6e79553176095b41991db9439e8391a90f12d2d5",
+  "source_sha256": "c1ce97a5d95b4a39db65552e4c51060c25472ccad994b74a0438fa872b9fad78"
+}
