@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 export { png, near, ringAt } from '../artifact-shots/kit.mjs';
@@ -43,7 +44,39 @@ function writeFaq(root, copy) {
   fs.copyFileSync(path.join(PAGES('faq'), 'artifact.json'), path.join(dir, 'artifact.json'));
   fs.writeFileSync(path.join(dir, 'index.html'), faqPage(copy));
 }
-const commit = (F, cwd, msg) => { F.g(['add', '-A', 'docs'], cwd); F.g(['commit', '-qm', msg], cwd); };
+// The gits running now that this test file started, at any depth (its dashboard's too): "<pid> <command>" each
+function ownGits() {
+  const r = spawnSync('ps', ['-A', '-ww', '-o', 'pid=,ppid=,args='], { encoding: 'utf8', maxBuffer: 1 << 26 });
+  const all = (r.stdout ?? '').split('\n').map((l) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l)).filter(Boolean).map(([, pid, ppid, args]) => ({ pid, ppid, args }));
+  const own = new Set([String(process.pid)]);
+  for (let n = 0; n !== own.size;) { n = own.size; for (const p of all) if (own.has(p.ppid)) own.add(p.pid); }
+  return all.filter((p) => own.has(p.pid) && /^(\S*\/)?git\s/.test(p.args)).map((p) => `${p.pid} ${p.args}`);
+}
+// One git of the fixture's. The dashboard the fixture runs reads each worktree with a git status that takes its
+// index.lock (kit-1719), and a git that writes the index fails at once when it is held: so a refusal for that lock,
+// and only that, is tried again for waitMs. The lock is never removed. The first refusal is said as it happens, with
+// the gits running then, so a run that gets past it still shows who held it.
+function gitPastLock(F, args, cwd, { waitMs = 30000, say = console.log } = {}) {
+  const from = Date.now();
+  let first = null;
+  for (;;) {
+    try { return F.g(args, cwd); } catch (e) {
+      const lock = /Unable to create '([^']*index\.lock)': File exists/.exec(`${e.stderr ?? ''}${e.message}`)?.[1];
+      if (!lock) throw e;
+      if (!first) {
+        first = ownGits().join('; ') || 'none (it had finished, or is not a child of this test)';
+        say(`# index.lock: git ${args[0]} found ${lock} held; this test's gits then: ${first}`);
+      }
+      if (Date.now() - from >= waitMs) {
+        let age = 'the lock is gone now';
+        try { age = `the lock is ${Math.round((Date.now() - fs.statSync(lock).mtimeMs) / 1000)} s old`; } catch {}
+        throw new Error(`git ${args.join(' ')}: ${lock} is still held after ${Math.round((Date.now() - from) / 1000)} s (${age}). This test's gits at the first refusal: ${first}; now: ${ownGits().join('; ') || 'none'}`, { cause: e });
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
+}
+export const commit = (F, cwd, msg, opts) => { gitPastLock(F, ['add', '-A', 'docs'], cwd, opts); gitPastLock(F, ['commit', '-qm', msg], cwd, opts); };
 
 // pricing at plan-pricing only; faq main-1 on main (pushed, as the kit reads origin/main); a ticket
 // worktree holding faq `old`; a chore worktree holding faq `chore`. landFaq(copy) lands another copy on main.
