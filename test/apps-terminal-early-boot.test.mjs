@@ -87,6 +87,7 @@ test('S2 the source: takeEarly() removes the keeper\'s listener, and bootTermina
 // E1 and E2 import the .ts files as they are, so a Node that strips no TypeScript types (before 22.18) skips, saying so
 const NO_TYPES = process.features?.typescript ? false : 'this Node strips no TypeScript types (22.18+, 23.6+)';
 const PAGE = 'http://page.test:4400', HUB = 'http://hub.test:4401';
+const WINDOW = Object.getOwnPropertyDescriptor(globalThis, 'window'); // as it was before any test: each one puts it back
 // early.ts as a page loads it: its module state fresh, on a window of its own (it reads the global one at import)
 async function earlyOn(t, { framed = true, underTop = true } = {}) {
   const listeners = { message: [], hashchange: [] }, posts = [];
@@ -98,9 +99,8 @@ async function earlyOn(t, { framed = true, underTop = true } = {}) {
   };
   win.parent = framed ? { postMessage: (m, to) => posts.push([m.devteam, m.head, to]) } : win;
   win.top = underTop ? win.parent : {};
-  const was = Object.getOwnPropertyDescriptor(globalThis, 'window');
   Object.defineProperty(globalThis, 'window', { value: win, configurable: true, writable: true });
-  t.after(() => { if (was) Object.defineProperty(globalThis, 'window', was); else delete globalThis.window; });
+  t.after(() => { if (WINDOW) Object.defineProperty(globalThis, 'window', WINDOW); else delete globalThis.window; });
   const load = (...p) => import(`${pathToFileURL(path.join(DASH, 'src', ...p)).href}?${Math.random()}`);
   const early = await load('views', 'terminal', 'early.ts');
   const route = await load('lib', 'hub-route.ts');
