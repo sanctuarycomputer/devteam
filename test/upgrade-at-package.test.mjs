@@ -107,8 +107,9 @@ test('B3: a ticket landed as one commit, with no merge commit on main, is a merg
 
 test('B4: with a date for one check only, that check runs and the finding names the other alone', () => {
   const P = project('one-date', { untracked: true });
-  fs.writeFileSync(path.join(P, SCRIPTS, 'lib/one-name.mjs'), '// merged-without-merge\n');
-  git(P, 2, 'add', '-f', `${SCRIPTS}/lib/one-name.mjs`);
+  // directly in scripts/, as A3's is deep under lib/: a search of lib/ alone finds no date here
+  fs.writeFileSync(path.join(P, SCRIPTS, 'one-name.mjs'), '// merged-without-merge\n');
+  git(P, 2, 'add', '-f', `${SCRIPTS}/one-name.mjs`);
   land(P);
   const after = mergeByHand(P, 1, 'after');
   const f = found(P);
