@@ -62084,7 +62084,10 @@ function cmdWait() {
   // RSS), shorter cycles, and the first n messages children taken as failed.
   const trace = process.env.DEVTEAM_TEST_WAIT_TRACE || null;
   const cycleMs = Number(process.env.DEVTEAM_TEST_WAIT_CYCLE_MS) > 0 ? Number(process.env.DEVTEAM_TEST_WAIT_CYCLE_MS) : null;
-  let failMessages = Number(process.env.DEVTEAM_TEST_WAIT_FAIL_MESSAGES) || 0;
+  // Tests only: "n" fails the first n messages children, "n+" each one from the nth on (0 is the first)
+  const failMessagesFrom = /^\d+\+$/.test(process.env.DEVTEAM_TEST_WAIT_FAIL_MESSAGES ?? '') ? Number(process.env.DEVTEAM_TEST_WAIT_FAIL_MESSAGES.slice(0, -1)) : null;
+  let failMessages = failMessagesFrom === null ? Number(process.env.DEVTEAM_TEST_WAIT_FAIL_MESSAGES) || 0 : 0;
+  let messagesRuns = 0;
   // Tests only: "n" or "n:hang" has the nth metrics child (0 is the startup one) exit 1 or hang, "n+"
   // that one and every one after; and a shorter child timeout so a hang ends quickly.
   const [failAt, failHow] = (process.env.DEVTEAM_TEST_WAIT_FAIL_METRICS ?? '').split(':');
@@ -62102,6 +62105,7 @@ function cmdWait() {
     if (trace) started.push(args);
     const env = args[0] === 'metrics' && failsNow(metricsRuns++) ? { ...process.env, DEVTEAM_TEST_METRICS_FAIL: failHow || 'exit' } : process.env;
     const r = spawnSync(...kitChild([self, ...args]), { cwd: mainRoot, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: childMs, killSignal: 'SIGKILL' });
+    if (args[0] === 'messages' && failMessagesFrom !== null && messagesRuns++ >= failMessagesFrom) return null;
     if (args[0] === 'messages' && failMessages > 0) { failMessages--; return null; }
     const errLine = (r.stderr || '').trim().split('\n').pop().replace(/\s+/g, ' ').slice(0, 200).trim();
     subFailKind = r.error?.code === 'ETIMEDOUT' ? 'timeout' : r.error ? `spawn ${r.error.code ?? 'error'}` : r.status !== 0 ? `exit ${r.status ?? r.signal}` : null;
@@ -62140,6 +62144,7 @@ function cmdWait() {
   let quietFails = 0; // failures this wait that didn't wake, and whether the last run failed
   let lastFail = null;
   const since = Number(readText(sinceFile)) || null;
+  const waitAt = Date.now(); // this wait's start: wait-since when there was none and nothing was read (kit-600)
   // The owner's lines a look reported (it writes wait-since as the last snapshot's time, so what came
   // since is named next time): kept beside wait-since, for that wait-since only, and left out of
   // what this wait counts as new, so one line wakes the supervisor once.
@@ -62184,11 +62189,13 @@ function cmdWait() {
     dieThrows = true;
     try { return loadSettings(); } catch { return was ?? null; } finally { settingsCache = was; dieThrows = false; }
   };
+  // One of the wait's two folds (kit-600): a poll that reported an alert ends the wait (report, then
+  // return), so this reads the log only on the way out and nothing is kept across cycles.
   const labelled = (alerts) => {
     if (!alerts.length) return alerts;
     dropLogCache();
     let s, ms;
-    return alerts.map((a) => {
+    const marked = alerts.map((a) => {
       try {
         const down = /^([A-Za-z0-9][A-Za-z0-9_.-]*) is down: [\s\S]*; (o-[A-Za-z0-9-]+)\)$/.exec(a);
         if (down) {
@@ -62203,6 +62210,8 @@ function cmdWait() {
         return m ? `${a} [${TRUST_WORDS[sensorTrust(m, s).trust] ?? 'unmarked'}]` : a;
       } catch { return a; }
     });
+    dropLogCache(); // the fold let go: the report and the return follow
+    return marked;
   };
   // Tests only: alerts read from a JSON file and said with a poll's, on the first poll that finds the
   // file, which is then removed (a line no real poll can be made to name, or an event mid-wait). The
@@ -62216,50 +62225,48 @@ function cmdWait() {
     }
     return labelled(got);
   };
-  // The owner's lines and the open messages come only from the log: while its key holds (main's sha,
-  // each log file's name, size and mtime), a cycle keeps the last ones and starts no messages child.
-  // The key is taken before the read, so a line written during the read is read on the next cycle.
-  // A messages child that failed is not kept: the next cycle runs it again. Findings come from
-  // panes, time, accounts and git too, so metrics runs every cycle.
-  let last = null;
-  let folded = null; // the key the fold in hand was read at: last is null after a failed messages child
+  // Everything the wait reads from the log comes from its messages child (kit-600): the open messages,
+  // the owner's lines (not the turns routed to the responder or a session, nor a thread line whose first
+  // owner turn is, nor an artifact note's: kit-104), the threads' subject kinds for the looks, the
+  // recurring checks' and the retro's due state, the signals and the fleet's hold for the claim. The
+  // child folds and exits, so its memory goes back to the box; the wait folds nothing in its own process
+  // and keeps only what the child printed. While the log key holds (main's sha, each log file's name,
+  // size and mtime), a cycle keeps the last state and starts no messages child. The key is taken before
+  // the child runs, so a line written meanwhile is read on the next cycle. A messages child that failed
+  // (or printed another shape) is not kept: the next cycle runs it again. Findings come from panes, time,
+  // accounts and git too, so metrics runs every cycle.
+  let state = null; // the child's last state, with the log key it was read at
+  let lastFleet; // the fleet's hold the last state gave, for the host heartbeat; undefined before any
+  // the start of the last snapshot whose messages child worked: the owner's lines up to it were compared
+  // with the wait's base; null while none has (a child a report runs for its signals compares nothing)
+  let readAt = null;
   let everyReport = []; // the last metrics run's findings said on every report (EVERY_REPORT_FINDINGS), each with its key
-  let lastObjects = null; // the last fold's objects, for the threads peek() reads turns of
   let cycle = 0;
-  let reads = 0; // the trace's folds since its last line; cycle 0's from just before its snapshot
+  let reads = 0; // the trace's folds since its last line (none: the wait folds nothing, kit-600)
   let lastSnapAt = Date.now();
+  // a child that failed at a key isn't run again at that key until the next snapshot: one run a cycle,
+  // as today (a hanging one costs its timeout once), and the report says the signals couldn't be read
+  let failedAt = null;
+  const stateAt = (key) => {
+    if (state?.key === key) return state;
+    state = null;
+    if (failedAt === key) return null;
+    failedAt = key;
+    const got = sub(['messages', '--open', '--to', 'supervisor', '--json', '--with-wait-state']);
+    if (!isObj(got) || !Array.isArray(got.messages) || !Array.isArray(got.owner) || !isObj(got.threads) || !isObj(got.signals) || !isObj(got.recurring_due) || !isObj(got.retro_due)) return null;
+    const msgs = got.messages.map((m) => ({ k: `${m.id} [${m.kind}] from ${m.created_by}: ${String(m.text).slice(0, 160)}`, at: Date.parse(m.created_at), id: m.id, kind: m.kind, from: m.created_by }));
+    lastFleet = got.fleet ?? null;
+    failedAt = null;
+    return (state = { ...got, key, msgs });
+  };
   const snap = () => {
     const at = Date.now();
     lastSnapAt = at;
     const key = logKey();
-    let now;
-    if (last && last.key === key) now = { owner: last.owner, msgs: last.msgs, msgsKnown: true };
-    else {
-      // main's copy of the log as it is now: a wait can outlast many moves of main (and the old fold
-      // is let go before the new one is built)
-      dropLogCache();
-      lastObjects = null;
-      folded = key;
-      // not the owner's turns routed to the responder, nor the thread line (new, or a reopen) whose
-      // first owner turn at or after it is (kit-104): those are the responder's, and an overdue one
-      // comes back as responder-overdue. A thread line read before its turn is written wakes once.
-      const { lines: all, objects } = readLog();
-      const ls = all.filter((l) => l.by === 'owner' && !typedStamp(l));
-      const turnsOf = new Map();
-      for (const l of ls) if (l.type === 'turn' && typeof l.thread === 'string') (turnsOf.get(l.thread) ?? turnsOf.set(l.thread, []).get(l.thread)).push(l);
-      for (const us of turnsOf.values()) us.sort((a, b) => String(a.at).localeCompare(String(b.at)));
-      const opens = (l) => l.type === 'thread' && (l.op === 'new' || (l.op === 'set' && l.status === 'open'));
-      const notMine = (r) => r === 'responder' || r === 'session';
-      const responders = (l) => l.type === 'turn' ? notMine(l.routed_to) : opens(l) && notMine((turnsOf.get(l.id) ?? []).find((u) => u.at >= l.at)?.routed_to);
-      // nor an artifact note's turns and thread lines: the owner hands a note over, with a message
-      const noted = (l) => ['turn', 'thread'].includes(l.type) && objects.get(l.type === 'turn' ? l.thread : l.id)?.subject?.kind === 'artifact';
-      const owner = ls.filter((l) => !responders(l) && !noted(l)).map((l) => ({ k: l.id, at: Date.parse(l.at) }));
-      lastObjects = objects;
-      const got = sub(['messages', '--open', '--to', 'supervisor', '--json']);
-      const msgs = (got ?? []).map((m) => ({ k: `${m.id} [${m.kind}] from ${m.created_by}: ${String(m.text).slice(0, 160)}`, at: Date.parse(m.created_at), id: m.id, kind: m.kind, from: m.created_by }));
-      last = got ? { key, owner, msgs } : null;
-      now = { owner, msgs, msgsKnown: !!got };
-    }
+    failedAt = null; // each snapshot tries again
+    const st = stateAt(key);
+    if (st) readAt = at;
+    const now = st ? { owner: st.owner, ownerKnown: true, msgs: st.msgs, msgsKnown: true } : { owner: [], ownerKnown: false, msgs: [], msgsKnown: false };
     // a metrics run that failed is not "no high findings": it is reported, at startup or mid-wait
     const m = sub(['metrics', '--json']);
     now.metricsFailed = m ? null : subFailed ?? 'no result';
@@ -62292,9 +62299,9 @@ function cmdWait() {
   // holds run/recurring/.lock and this wait started none in the last 60 s (an attempt that failed
   // counts, so a broken start isn't retried every cycle), a detached `recurring run --due` is
   // started and the wait carries on; results reach the supervisor as findings, never by waking it.
-  // The due time is worked out again only when the key snap() read the log at changes (it carries
-  // main's sha), from the log snap() just read, so a quiet cycle reads nothing more. A failure says
-  // so once on stderr.
+  // The due time is the messages child's (recurring_due), taken again only when the key snap() read
+  // its state at changes (it carries main's sha); with no state (a failed child) the last one holds.
+  // A failure says so once on stderr.
   let recurKey = null;
   let nextAt = Infinity;
   let lastStart = -Infinity;
@@ -62302,10 +62309,11 @@ function cmdWait() {
   const recurWarn = (why) => { if (!recurWarned) process.stderr.write(`devteam: recurring checks: ${why}\n`); recurWarned = true; };
   const recur = (key) => {
     try {
-      if (key !== recurKey) {
-        const c = recurringRunDue.checks();
-        nextAt = c.problem ? Infinity : Math.min(Infinity, ...c.checks.map((x) => Date.parse(x.next)));
+      if (key !== recurKey && state?.key === key) {
+        const d = state.recurring_due;
         recurKey = key;
+        if (d.error) return recurWarn(`the runner did not start: ${d.error}`);
+        nextAt = d.problem || !d.next ? Infinity : Date.parse(d.next);
       }
       if (!(Date.now() >= nextAt) || Date.now() - lastStart < 60000 || recurringLock.live(recurringLock.read())) return;
       lastStart = Date.now();
@@ -62315,8 +62323,8 @@ function cmdWait() {
   };
   // The retro draft (retroAutoDraft): `retro --auto` started detached at most once a tick across
   // waits (run/retro-draft/started-at; an attempt that failed counts, so a broken start isn't
-  // retried every call), and only while a retro is due: read from the fold the snapshot just made,
-  // so a quiet cycle still starts only metrics and folds nothing (kit-594's budget). The child
+  // retried every call), and only while a retro is due: as the messages child said with the last
+  // state (retro_due; none with no state), so the wait folds nothing (kit-594's budget, kit-600). The child
   // decides the rest (a hold, a draft in hand); what it did goes to run/retro-draft/draft.log, and
   // the draft reaches the supervisor as an open chore, never by waking it.
   const retroStamp = path.join(RETRO_DRAFT_DIR, 'started-at');
@@ -62334,21 +62342,33 @@ function cmdWait() {
       if (Date.now() - (Number(readText(retroStamp)) || 0) < tickMs) return;
       fs.mkdirSync(RETRO_DRAFT_DIR, { recursive: true });
       fs.writeFileSync(retroStamp, `${Date.now()}\n`);
-      if (!retroDue().due) return;
+      if (state?.retro_due?.due !== true) return;
       if (trace) started.push(['retro', '--auto']);
       startDetached(self, ['retro', '--auto'], path.join(RETRO_DRAFT_DIR, 'draft.log'));
     } catch {}
   };
   // the heartbeat while the supervisor waits: at most every HOST_REFRESH_MS, so a long quiet wait
   // keeps its claim fresh, and another machine live on this repo ends the wait
-  const hostBeat = () => { if (hostState().refused || !(Date.now() - (Number(hostState().checked) || 0) < HOST_REFRESH_MS)) { const hc = hostCheck(); if (hc.refused) hostRefusedWhileRunning(hc); } };
+  // The fleet's hold the claim carries comes from the messages child's last state (kit-600); the beat
+  // never runs the child itself. With none yet (the wait's start, or a child that keeps failing) the beat
+  // only checks: another machine's live claim still ends the wait at once. The write it skipped is owed
+  // to the first beat with a fleet, right after the first snapshot when its child works. A refusal is the
+  // wait's other fold: hostRefusedWhileRunning notes it in the log and ends the process.
+  let beatOwed = false;
+  const hostBeat = () => {
+    if (!((beatOwed && lastFleet !== undefined) || hostState().refused || !(Date.now() - (Number(hostState().checked) || 0) < HOST_REFRESH_MS))) return;
+    beatOwed = lastFleet === undefined;
+    const hc = beatOwed ? hostCheck({ fleet: null, write: false }) : hostCheck({ fleet: lastFleet });
+    if (hc.refused) hostRefusedWhileRunning(hc);
+  };
   hostBeat();
   const firstAlerts = poll();
   reads = readLog.reads ?? 0;
   const first = snap();
+  hostBeat();
   recur(first.key);
   retroDraftDue();
-  const late = (xs) => (since ? xs.filter((x) => x.at > since && !said.has(x.k)) : []);
+  const late = (xs, from = since) => (from ? xs.filter((x) => x.at > from && !said.has(x.k)) : []);
   // A high finding wakes the supervisor when a wait first sees it (a move newly stalled is one: its
   // move-stalled is a finding of its own), then at most every standing_high_hours while it stays
   // open, so one left standing stops being a wake on every call (cause G); the tick still comes due
@@ -62403,7 +62423,9 @@ function cmdWait() {
     named = next;
     return due.map((x) => `still owed: ${x.id}, ${ageWords(at - x.at)} (${x.kind} from ${x.from}; reply with --re ${x.id}, or ack unanswered-message ${x.id} --reason "…")`);
   };
-  const base = { owner: first.owner.filter((x) => !late(first.owner).includes(x)).map((x) => x.k), msgs: first.msgs.filter((x) => !late(first.msgs).includes(x)).map((x) => x.k), high: firstAlerts.length ? first.high : surface(first) };
+  // with no state at the start, the first one that works is the owner's base, with what came since the
+  // last wait new in it (below)
+  const base = { owner: first.ownerKnown ? first.owner.filter((x) => !late(first.owner).includes(x)).map((x) => x.k) : null, msgs: first.msgs.filter((x) => !late(first.msgs).includes(x)).map((x) => x.k), high: firstAlerts.length ? first.high : surface(first) };
   // Signals (salience, wake tier a): a key owed an answer wakes the supervisor when it crosses the act
   // bar, and again when its answer is overdue, each time with its payload (signalPayload). Once a key
   // has woken a wait it is quiet for rewake_hours, unless S rose 0.2 since, its latch was answered and
@@ -62432,15 +62454,21 @@ function cmdWait() {
     if (isObj(j)) kept = { keys: new Map(Object.entries(isObj(j.keys) ? j.keys : {}).filter(([, v]) => ok(v))), woke: (Array.isArray(j.woke) ? j.woke : []).filter((t) => Number.isFinite(t) && t <= Date.now()), held: new Set(Array.isArray(j.deferred) ? j.deferred : []) };
   }
   let scored = null; // the keys as last scored, with the log key they were scored at
+  // scored by the messages child at the key (a report at a key the last snapshot didn't read runs it
+  // again): each key's thread mark (one that only starts like a thread's, a sensor's own name, is no
+  // thread's), its newest item's time and, owed an answer, its payload
   const score = (key) => {
     if (scored?.key === key) return scored.keys;
-    if (folded !== key) { dropLogCache(); folded = key; } // the fold in hand is an older log's
-    const keys = signalState({ w: weights }).keys;
-    // a key that only starts like a thread's (a sensor's own name) is no thread's
-    scored = { key, keys, threads: new Set(keys.filter((k) => k.key.startsWith('thread:') && logGet(k.key.slice(7))?.type === 'thread').map((k) => k.key)) };
+    const st = stateAt(key);
+    if (!st) throw new Error(`the messages child failed${subFailed ? ` (${subFailed})` : ''}`);
+    if (!Array.isArray(st.signals.keys)) throw new Error(st.signals.error ?? 'the messages child printed no signals');
+    const keys = st.signals.keys;
+    scored = { key, keys, threads: new Set(keys.filter((k) => k.thread === true).map((k) => k.key)) };
     return keys;
   };
-  const newestOf = (k) => Math.max(0, ...k.items.map((i) => Date.parse(i.at)));
+  const newestOf = (k) => Number(k.newest) || 0;
+  // a key's payload as the child wrote it (signalPayload), its answer marked overdue by this report's time
+  const payloadAt = (k, at) => (Array.isArray(k.payload) ? k.payload : []).map((l) => { const m = /^ {4}answer due by (\S+?)(, overdue)?$/.exec(l); return m ? `    answer due by ${m[1]}${at >= Date.parse(m[1]) ? ', overdue' : ''}` : l; });
   // the keys due to wake now, and those the hourly cap holds back
   const signalsDue = (keys, at) => {
     const due = keys.filter((k) => {
@@ -62479,7 +62507,8 @@ function cmdWait() {
       // a record that can't be read takes away a line's context, never its key's mark: one left
       // unmarked would end every wait at once
       const lines = (fn, or) => { try { return fn(); } catch (e) { return [`${or} (its context couldn't be read: ${why200(e)})`]; } };
-      for (const k of wake) for (const l of lines(() => signalPayload(k, weights, at), `  ${quoteData(k.key.slice(0, 200))}  S ${k.s.toFixed(2)}`)) out(l);
+      const said = (k) => `  ${quoteData(k.key.slice(0, 200))}  S ${k.s.toFixed(2)}`;
+      for (const k of wake) for (const l of typeof k.payload_error === 'string' ? [`${said(k)} (its context couldn't be read: ${k.payload_error})`] : lines(() => (Array.isArray(k.payload) ? payloadAt(k, at) : [`${said(k)} (its context: signals --json)`]), said(k))) out(l);
       for (const l of lines(() => signalDigest({ keys }, weights, deferred.map((k) => k.key)), 'signals since the last tick: signals --json')) out(l);
       if (unsaved) return out(`the signals' wake marks can't be kept (${unsaved}): none wakes a wait until run/wait-signals.json can be written`);
       const owed = new Set(keys.filter((k) => k.answer.owed).map((k) => k.key));
@@ -62495,8 +62524,15 @@ function cmdWait() {
     let took;
     try { took = takeSignals(); } catch (e) { took = { failed: e }; }
     fs.mkdirSync(runDir, { recursive: true });
-    fs.writeFileSync(sinceFile, `${sinceAt}\n`);
-    try { if (ids.length) fs.writeFileSync(saidFile, `${JSON.stringify({ since: sinceAt, ids })}\n`); else fs.rmSync(saidFile, { force: true }); } catch {}
+    // wait-since moves no further than the start of the last snapshot whose messages child worked: a
+    // wait that never read the owner's lines leaves it where it was (or, with none, writes its own
+    // start), and one whose later children failed goes back to what it last read, so the next wait
+    // names what came since (kit-600); with every snapshot read, as at main. A kept wait-since keeps
+    // the ids already said under it, with this report's, so no line wakes the supervisor twice.
+    const to = readAt === null ? since ?? waitAt : readAt === lastSnapAt ? sinceAt : Math.min(sinceAt, readAt);
+    fs.writeFileSync(sinceFile, `${to}\n`);
+    const saidIds = to === since ? [...new Set([...said, ...ids])] : ids;
+    try { if (saidIds.length) fs.writeFileSync(saidFile, `${JSON.stringify({ since: to, ids: saidIds })}\n`); else fs.rmSync(saidFile, { force: true }); } catch {}
     out(why);
     // a report that already names one (past its ack budget it is high, said in the high lines' form) says it once
     for (const l of [...lines, ...everyReport.filter((e) => !lines.some((x) => x.includes(e.key))).map((e) => e.line)]) out(`  ${l}`);
@@ -62579,17 +62615,18 @@ function cmdWait() {
       if (l.type === 'thread') return false;
       if (l.type !== 'turn') return true;
       if (l.routed_to === 'responder' || l.routed_to === 'session') return false;
-      const th = threadsSeen.get(l.thread) ?? lastObjects?.get(l.thread);
+      const th = threadsSeen.get(l.thread) ?? (state && Object.hasOwn(state.threads, l.thread) ? { subject: { kind: state.threads[l.thread] } } : null);
       return !!th && th.subject?.kind !== 'artifact';
     };
     const ks = [];
-    for (const l of got.filter((x) => mine(x) && !base.owner.includes(x.id))) {
+    const known = base.owner ?? [];
+    for (const l of got.filter((x) => mine(x) && !known.includes(x.id))) {
       // the thread line the owner opened it with (new, or a reopen), as the snapshot names it
       // and only when its first owner turn at or after that line is one the snapshot counts (a thread
       // whose first turn went to the responder is the responder's, whatever turns follow)
       const opener = l.type === 'turn' ? got.filter((x) => x.type === 'thread' && x.id === l.thread && (x.op === 'new' || (x.op === 'set' && x.status === 'open'))).pop() : null;
       const firstTurn = opener && got.find((x) => x.type === 'turn' && x.thread === l.thread && x.at >= opener.at);
-      if (firstTurn && mine(firstTurn) && !ks.includes(l.thread) && !base.owner.includes(l.thread)) ks.push(l.thread);
+      if (firstTurn && mine(firstTurn) && !ks.includes(l.thread) && !known.includes(l.thread)) ks.push(l.thread);
       ks.push(l.id);
     }
     return ks;
@@ -62610,11 +62647,14 @@ function cmdWait() {
     const alerts = poll();
     if (alerts.length) return report('production needs you (sensor status; supervisor.md, Monitoring):', alerts);
     const now = snap();
+    // a base set after the first snapshot (its messages child failed) leaves out what came since the
+    // wait began when there is no wait-since, so a line written meanwhile is named (kit-600)
+    if (base.owner === null && now.ownerKnown) base.owner = now.owner.filter((x) => !late(now.owner, since ?? waitAt).includes(x)).map((x) => x.k);
     seenFrom(now.key);
     recur(now.key);
     retroDraftDue();
     const keys = { ...now, owner: now.owner.map((x) => x.k), msgs: now.msgs.map((x) => x.k), high: surface(now) };
-    const fresh = (k) => keys[k].filter((x) => !base[k].includes(x));
+    const fresh = (k) => keys[k].filter((x) => !(base[k] ?? []).includes(x));
     const said = [...fresh('msgs').map((x) => `message ${x}`), ...(fresh('owner').length ? [ownerSaid(fresh('owner'))] : [])];
     const still = owed(now, now.msgs.filter((x) => !base.msgs.includes(x.k)).map((x) => x.id));
     if (metricsFailed(now, [...said, ...still])) return;
