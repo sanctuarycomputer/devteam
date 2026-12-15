@@ -2,14 +2,16 @@
 // --json --with-wait-state), so it folds no log itself: the same open messages as messages --json, the
 // due state retro --due and recurring due give, and the run without the flag as before; the heartbeat
 // carries the fleet's hold the child gave and folds nothing; and writeHostClaim's other caller still
-// works the hold out. One fixture (20,000 lines and more, box-memory-wait.fold's) is built once and the
-// tests run on it in order: F2 only reads, F3 and F4 park the fleet for a move (F4 needs F3's claim).
+// works the hold out. An owner line written while the heartbeat after the first snapshot pushes is named
+// by the next wait (F7). One fixture (20,000 lines and more, box-memory-wait.fold's) is built once and the
+// tests run on it in order: F2 only reads, F7 ends two waits, F3 and F4 park the fleet for a move (F4 needs F3's claim).
 // A failing part of the child: box-memory-wait.fold-signals; a signal falling due: box-memory-wait.fold-overdue.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { until } from './lib/kit.mjs';
 import { MESSAGES, startWait, untilLine } from './lib/wait-trace.mjs';
 import { HERE, folds, foldFixture } from './fixtures/box-memory-wait-fold/build.mjs';
 
@@ -54,6 +56,35 @@ test('F2: the state child prints the open messages messages --json prints, the r
   const ft = path.join(X.F.base, 'folds-f2.jsonl');
   assert.equal(X.kit(['thread', 'list', '--waiting'], { DEVTEAM_TEST_FOLD_TRACE: ft }).status, 0);
   assert.deepEqual(folds(ft).map((f) => [f.cmd, f.fold]), [['thread', 'thread']], 'one thread fold, traced');
+});
+
+test('F7: an owner line written while the heartbeat after the first snapshot pushes the claim is named by the next wait, and the line this wait named is not said twice', async () => {
+  // a thread opened before the last wait's report; the owner's first turn on it since
+  const T = X.F.owner(['thread', 'new', 'About the heartbeat', '--title', 'beat']).split('\n')[0];
+  fs.writeFileSync(path.join(X.F.old, 'docs/devteam/run/wait-since'), `${Date.now()}\n`);
+  const u1 = X.F.owner(['thread', 'say', T, 'before the wait']).split('\n')[0];
+  // no heartbeat on file: one is due, and origin holds its push until the test lets it go (12 s at most)
+  fs.rmSync(path.join(X.F.old, 'docs/devteam/run/host-claim.json'), { force: true });
+  const hook = path.join(X.F.org, 'hooks', 'pre-receive');
+  const [began, go] = ['push-began', 'push-go'].map((f) => path.join(X.F.base, f));
+  fs.writeFileSync(hook, `#!/bin/sh\nwhile read o n r; do case "$r" in refs/devteam/host) : > '${began}'; i=0; while [ ! -e '${go}' ] && [ $i -lt 120 ]; do sleep 0.1; i=$((i+1)); done;; esac; done\n`, { mode: 0o755 });
+  // the first snapshot's metrics child fails, so the report follows the heartbeat at once
+  const w = startWait(X, { DEVTEAM_TEST_WAIT_FAIL_METRICS: '0' });
+  let first; let u2;
+  try {
+    await until(() => fs.existsSync(began) || w.child.exitCode !== null, 'the claim\'s push');
+    assert.equal(w.child.exitCode, null, 'the wait is in its heartbeat');
+    assert.equal(w.lines().length, 1, 'after its first snapshot');
+    u2 = X.F.owner(['thread', 'say', T, 'during the push']).split('\n')[0];
+    fs.writeFileSync(go, '');
+    first = await w.done;
+  } finally { w.kill(); fs.rmSync(hook, { force: true }); }
+  assert.match(first.out, /^metrics failed /, first.out);
+  assert.ok(first.out.includes(`1 new line(s) from the owner: ${u1} `), `this wait names what its snapshot read:\n${first.out}`);
+  const v = startWait(X);
+  let out;
+  try { await untilLine(v, (l) => l.cycle >= 0, 'the next wait'); out = (await Promise.race([v.done, until(() => v.lines().some((l) => l.cycle >= 2), 'two more snapshots').then(() => ({ out: v.out() }))])).out; } finally { v.kill(); }
+  assert.ok(out.includes(`1 new line(s) from the owner: ${u2} `), `the next wait names the line written during the push, and only it:\n${first.out}---\n${out}`);
 });
 
 test('F3: a fleet parked for a move keeps its claim\'s mark through the wait\'s heartbeat, which rewrites the claim and folds nothing', async () => {

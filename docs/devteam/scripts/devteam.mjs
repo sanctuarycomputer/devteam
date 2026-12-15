@@ -62105,8 +62105,8 @@ function cmdWait() {
     if (trace) started.push(args);
     const env = args[0] === 'metrics' && failsNow(metricsRuns++) ? { ...process.env, DEVTEAM_TEST_METRICS_FAIL: failHow || 'exit' } : process.env;
     const r = spawnSync(...kitChild([self, ...args]), { cwd: mainRoot, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: childMs, killSignal: 'SIGKILL' });
-    if (args[0] === 'messages' && failMessagesFrom !== null && messagesRuns++ >= failMessagesFrom) return null;
-    if (args[0] === 'messages' && failMessages > 0) { failMessages--; return null; }
+    if (args[0] === 'messages' && failMessagesFrom !== null && messagesRuns++ >= failMessagesFrom) { subFailed = 'failed on request (test)'; return null; }
+    if (args[0] === 'messages' && failMessages > 0) { failMessages--; subFailed = 'failed on request (test)'; return null; }
     const errLine = (r.stderr || '').trim().split('\n').pop().replace(/\s+/g, ' ').slice(0, 200).trim();
     subFailKind = r.error?.code === 'ETIMEDOUT' ? 'timeout' : r.error ? `spawn ${r.error.code ?? 'error'}` : r.status !== 0 ? `exit ${r.status ?? r.signal}` : null;
     subFailed = subFailKind === 'timeout' ? `timed out after ${Math.round(childMs / 1000)}s`
@@ -62247,12 +62247,14 @@ function cmdWait() {
   // a child that failed at a key isn't run again at that key until the next snapshot: one run a cycle,
   // as today (a hanging one costs its timeout once), and the report says the signals couldn't be read
   let failedAt = null;
+  let stateWhy = null; // why that child failed, kept apart from subFailed, which the metrics child after it sets
   const stateAt = (key) => {
     if (state?.key === key) return state;
     state = null;
     if (failedAt === key) return null;
     failedAt = key;
     const got = sub(['messages', '--open', '--to', 'supervisor', '--json', '--with-wait-state']);
+    stateWhy = got ? 'its output had another shape' : subFailed;
     if (!isObj(got) || !Array.isArray(got.messages) || !Array.isArray(got.owner) || !isObj(got.threads) || !isObj(got.signals) || !isObj(got.recurring_due) || !isObj(got.retro_due)) return null;
     const msgs = got.messages.map((m) => ({ k: `${m.id} [${m.kind}] from ${m.created_by}: ${String(m.text).slice(0, 160)}`, at: Date.parse(m.created_at), id: m.id, kind: m.kind, from: m.created_by }));
     lastFleet = got.fleet ?? null;
@@ -62365,6 +62367,10 @@ function cmdWait() {
   const firstAlerts = poll();
   reads = readLog.reads ?? 0;
   const first = snap();
+  // This beat may fetch from and push to origin (HOST_NET_MS each): a line written meanwhile is in no
+  // snapshot yet, so until the next one a report writes wait-since no later than this moment (kit-600).
+  // All the first snapshot read came before it, so nothing is named twice.
+  let firstReadBy = Date.now();
   hostBeat();
   recur(first.key);
   retroDraftDue();
@@ -62460,7 +62466,7 @@ function cmdWait() {
   const score = (key) => {
     if (scored?.key === key) return scored.keys;
     const st = stateAt(key);
-    if (!st) throw new Error(`the messages child failed${subFailed ? ` (${subFailed})` : ''}`);
+    if (!st) throw new Error(`the messages child failed${stateWhy ? ` (${stateWhy})` : ''}`);
     if (!Array.isArray(st.signals.keys)) throw new Error(st.signals.error ?? 'the messages child printed no signals');
     const keys = st.signals.keys;
     scored = { key, keys, threads: new Set(keys.filter((k) => k.thread === true).map((k) => k.key)) };
@@ -62520,7 +62526,7 @@ function cmdWait() {
   };
   // the owner's new lines, and a pointer to the threads when one of them is a thread or a turn
   const ownerSaid = (ks) => `${ks.length} new line(s) from the owner: ${ks.slice(-5).join(', ')} (questions --all, history --tail 20${ks.some((k) => /^[tu]-/.test(k)) ? '; a thread: thread list --waiting' : ''})`;
-  const report = (why, lines, sinceAt = Date.now(), ids = []) => {
+  const report = (why, lines, sinceAt = firstReadBy ?? Date.now(), ids = []) => {
     let took;
     try { took = takeSignals(); } catch (e) { took = { failed: e }; }
     fs.mkdirSync(runDir, { recursive: true });
@@ -62647,6 +62653,7 @@ function cmdWait() {
     const alerts = poll();
     if (alerts.length) return report('production needs you (sensor status; supervisor.md, Monitoring):', alerts);
     const now = snap();
+    firstReadBy = null;
     // a base set after the first snapshot (its messages child failed) leaves out what came since the
     // wait began when there is no wait-since, so a line written meanwhile is named (kit-600)
     if (base.owner === null && now.ownerKnown) base.owner = now.owner.filter((x) => !late(now.owner, since ?? waitAt).includes(x)).map((x) => x.k);

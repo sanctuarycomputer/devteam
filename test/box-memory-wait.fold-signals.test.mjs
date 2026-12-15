@@ -1,6 +1,7 @@
 // kit-600: the failures a supervisor's wait now takes from its messages child, on the 20,000-line
 // fixture of box-memory-wait.fold: a part of the child that fails takes nothing else with it (F5: a
-// worker's message still ends the wait, each failure said). A signal falling due: box-memory-wait.fold-overdue.
+// worker's message still ends the wait, each failure said), a messages child that fails is the one the
+// report gives the reason of (F8), and a payload is printed for the 50 highest owed signals only (F9). A signal falling due: box-memory-wait.fold-overdue.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -31,4 +32,23 @@ test('F5: with the recurring, retro and signals parts of the child failing, a wo
     assert.match(err, /devteam: recurring checks: the runner did not start: recurring failed \(test\)/, err);
     assert.ok(!w.lines().flatMap((l) => l.children).some((c) => c[0] === 'retro'), 'no retro draft with its part failing');
   } finally { w.kill(); }
+});
+
+test('F8: a messages child that failed is said with its own reason, not the metrics child\'s that ran after it', async () => {
+  const w = startWait(X, { DEVTEAM_TEST_WAIT_FAIL_MESSAGES: '99', DEVTEAM_TEST_WAIT_FAIL_METRICS: '0' });
+  try {
+    const { out } = await w.done;
+    assert.match(out, /^metrics failed \(exit 1: /, out);
+    assert.match(out, /\nthe signals couldn't be read, or their wake marks kept \(.*the messages child failed \(failed on request \(test\)\).*\): signals --json\n/, out);
+  } finally { w.kill(); }
+});
+
+test('F9: with more than 50 signals owed an answer, the child prints a payload for the 50 highest and only those', () => {
+  for (let i = 0; i < 55; i++) X.F.hand('supervisor', { type: 'observation', source: 'web', subject: 'sensor:web', kind: 'exception', detector: 'sensor', detail: `Error ${i}`, severity: 4, stake: 3, urgency: 3, trust: 'production', source_key: `owed-${i}` }, 60000 + i * 1000);
+  const keys = JSON.parse(X.kit(MESSAGES).out).signals.keys;
+  const owed = keys.filter((k) => k.answer.owed && !k.thread);
+  assert.ok(owed.length >= 55, `${owed.length} owed`);
+  assert.ok(owed.every((k, i) => i === 0 || owed[i - 1].s >= k.s), 'highest first');
+  assert.ok(owed.slice(0, 50).every((k) => Array.isArray(k.payload) && k.payload.length), 'the first 50 carry a payload');
+  assert.ok(owed.slice(50).every((k) => !('payload' in k) && !('payload_error' in k)), 'the rest none');
 });
