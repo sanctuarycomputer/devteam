@@ -11,6 +11,7 @@
     { "name": "links", "from": { "banner": "2b. links" } },
     { "name": "log", "from": { "banner": "3. the schema and the log" } },
     { "name": "log-sync", "from": { "decl": "fetchMain" } },
+    { "name": "log-rules", "from": { "decl": "logRule" } },
     { "name": "repos", "from": { "banner": "4. facts from git" } },
     { "name": "graph", "from": { "banner": "5. the graph" } },
     { "name": "panes", "from": { "decl": "paneTails" } },
