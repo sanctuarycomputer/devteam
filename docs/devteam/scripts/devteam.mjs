@@ -22755,9 +22755,9 @@ async function cmdCanvas(ask = null) {
   };
   if (ask?.check) return problems(ask.check, ask.slug);
   const [sub, s] = positional;
-  const usage = 'usage: canvas new <slug> --title t --summary s [--for json] | canvas edit <slug> [--reopen] [--owner] | canvas land <slug> [--title t] | canvas show <slug> [--json] [--node <id>] | canvas apply <slug> --ops <file|-> | canvas checkout <slug> | canvas take <slug> | canvas check [<slug>…]';
+  const usage = 'usage: canvas new <slug> --title t --summary s [--for json] | canvas edit <slug> [--reopen] [--owner] | canvas land <slug> [--title t] | canvas show <slug> [--json] [--node <id>] | canvas export <slug> --web|--tokens|--spec [--out <dir>] [--at main|tree:<id>] | canvas apply <slug> --ops <file|-> | canvas checkout <slug> | canvas take <slug> | canvas check [<slug>…]';
   // save is the dashboard's own: what a canvas's session asks its child for (canvasSession)
-  if (!['new', 'edit', 'land', 'show', 'apply', 'checkout', 'take', 'check', 'save'].includes(sub)) die(usage);
+  if (!['new', 'edit', 'land', 'show', 'export', 'apply', 'checkout', 'take', 'check', 'save'].includes(sub)) die(usage);
   if (sub === 'check') {
     const here = path.join(repoRoot, ARTIFACTS_REL);
     let slugs = positional.slice(1);
@@ -22920,6 +22920,87 @@ async function cmdCanvas(ask = null) {
     }
     for (const e of errs) out(`problem: ${e}`);
     return;
+  }
+  // export (kit-1496; canvas-doc@1 §11): one target's files, of the canvas as show finds it (the open session's,
+  // else its worktree's file, else main's), of main's with --at main, or of the folder at tree:<id>, a version of
+  // it on main (a citation's). Printed, or with --out written into a folder absent or empty: the exporter's own
+  // names alone, and the report's images, each name checked before it is joined to a path, all read before any is
+  // written. The report goes to stderr. Nothing else is written: no log line, nothing in the canvas.
+  if (sub === 'export') {
+    const target = ['web', 'tokens', 'spec'].filter((t) => flags[t]);
+    if (target.length !== 1) die(`${usage}\n(canvas export takes one of --web, --tokens or --spec)`);
+    const at = flags.at === undefined ? null : flagStr('at') ?? '';
+    if (at !== null && at !== 'main' && !/^tree:[0-9a-f]{40}$/.test(at)) die('canvas export: --at is main or tree:<the folder\'s 40-hex tree id>');
+    const IMAGE = /^[0-9a-f]{16}\.(png|jpg|webp|gif)$/;
+    let text = null, tree = null, dir = null;
+    if (at === null) {
+      const open = await askSession('show');
+      if (open?.unknown) die(`canvas ${s}: ${open.error}, so nothing is exported`);
+      if (open?.doc) text = JSON.stringify(open.doc);
+      else if (fs.existsSync(path.join(folderIn(wt, s), 'canvas.json'))) text = fs.readFileSync(path.join(folderIn(wt, s), 'canvas.json'), 'utf8');
+      else if (open?.error) die(`canvas ${s}: ${open.error}`);
+      if (text !== null) dir = folderIn(wt, s);
+    }
+    if (text === null) {
+      tree = at?.startsWith('tree:') ? at.slice(5) : mainRef() && treeNow(git(['ls-tree', mainRef(), '--', `${ARTIFACTS_REL}/${s}`], mainRoot));
+      if (at?.startsWith('tree:') && !artifactTreeOkSync(tree, s)) die(`canvas ${s}: tree ${tree} is not a version of its folder on main`, 3);
+      text = tree ? git(['cat-file', 'blob', `${tree}:canvas.json`], mainRoot) : null;
+      if (text === null && at?.startsWith('tree:')) die(`canvas ${s}: tree ${tree} has no canvas.json`, 3);
+      if (text === null) die(`no canvas ${s}: ${at === 'main' ? 'not on main' : `not in .worktrees/${branchOf(s)} and not on main`}`, 3);
+    }
+    let doc = null;
+    try { doc = JSON.parse(text); } catch { die(`canvas ${s}: canvas.json is not JSON; nothing exported`); }
+    const r = target[0] === 'web' ? C.exportWeb(doc) : target[0] === 'tokens' ? C.exportTokens(doc) : C.exportSpec(doc, { slug: s, tree });
+    if (!r.ok) {
+      // the cap's own error: an invalid document can break a limits rule, whose code is limit too
+      const past = r.errors.some((e) => e.code === 'limit' && e.where === 'export');
+      // the reason first and 20 errors at most, in one write: die exits before a pipe drains
+      die([`canvas ${s}: ${past ? `the export passes ${C.EXPORT_MAX_CHARS} characters outside its instances` : "canvas.json isn't a valid canvas"}; nothing exported`,
+        ...r.errors.slice(0, 20).map((e) => `  ${e.rule} at ${e.where}: ${e.message}`), ...(r.errors.length > 20 ? [`  (+${r.errors.length - 20} more)`] : [])].join('\n'));
+    }
+    const { loose, cut, images } = r.report;
+    const many = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+    process.stderr.write(`${loose.length ? `${many(loose.length, 'loose layer')}, placed by hand since their frame has no layout: ${loose.map((x) => x.id).join(', ')}` : 'no loose layers: everything comes from layout'}\n`);
+    if (cut.length) process.stderr.write(`${many(cut.length, 'instance')} cut, written as empty boxes, past the export's ${C.EXPORT_MAX_CHARS} characters: ${cut.map((x) => x.id).join(', ')}\n`);
+    if (images.length) process.stderr.write(`${many(images.length, 'image')} under images/: ${images.join(', ')}\n`);
+    if (flags.out === undefined) {
+      for (const f of r.files) process.stdout.write(r.files.length === 1 ? f.text : `==> ${f.name} <==\n${f.text}`);
+      return;
+    }
+    const outDir = flagStr('out');
+    if (!outDir) die('canvas export: --out names a folder');
+    const badName = r.files.find((f) => !/^[a-z0-9][a-z0-9-]*\.(html|css|json|md)$/.test(f.name));
+    if (badName) die(`canvas export: the exporter named a file ${JSON.stringify(badName.name)}, not one it writes; nothing written`);
+    // every image's bytes first: from the canvas's folder as read (never through a link), else from its tree
+    const bytes = images.map((f) => {
+      if (!IMAGE.test(f)) die(`canvas export: the report names an image ${JSON.stringify(f)}; nothing written`);
+      let buf = null;
+      if (dir) {
+        let fd = null;
+        try {
+          if (fs.realpathSync(path.join(dir, 'images')) === path.join(fs.realpathSync(dir), 'images')) {
+            fd = fs.openSync(path.join(dir, 'images', f), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+            if (fs.fstatSync(fd).isFile()) buf = fs.readFileSync(fd);
+          }
+        } catch {} finally { if (fd !== null) fs.closeSync(fd); }
+      } else {
+        const blob = /^100644 blob ([0-9a-f]{40,64})\t/.exec(git(['ls-tree', tree, '--', `images/${f}`], mainRoot) ?? '')?.[1];
+        const got = blob ? spawnSync('git', ['cat-file', 'blob', blob], { cwd: mainRoot, maxBuffer: ARTIFACT_FILE_MAX + 1 }) : null;
+        buf = got?.status === 0 ? got.stdout : null;
+      }
+      return buf ?? die(`canvas ${s}: images/${f} is not in the canvas's folder; nothing written`);
+    });
+    let st = null;
+    try { st = fs.lstatSync(outDir); } catch (e) { if (e.code !== 'ENOENT') die(`canvas export: ${outDir}: ${e.code}; nothing written`); }
+    if (st && !(st.isDirectory() && fs.readdirSync(outDir).length === 0)) die(`canvas export: ${outDir} is there and not an empty folder; nothing written`);
+    if (!st) fs.mkdirSync(outDir, { recursive: true });
+    // never over a file: one made meanwhile stops the export where it is, said
+    try {
+      for (const f of r.files) fs.writeFileSync(path.join(outDir, f.name), f.text, { flag: 'wx' });
+      if (images.length) fs.mkdirSync(path.join(outDir, 'images'));
+      images.forEach((f, i) => fs.writeFileSync(path.join(outDir, 'images', f), bytes[i], { flag: 'wx' }));
+    } catch (e) { die(`canvas export: ${outDir} changed while it was written (${e.code}); what is there is partial`); }
+    return out(`canvas ${s}: ${many(r.files.length, 'file')}${images.length ? ` and ${many(images.length, 'image')}` : ''} written to ${outDir}`);
   }
   // apply, checkout and take (kit-658; the design's "The supervisor's edits"): any session's, named as by. Each
   // goes to the open session through the local route; with none open, to the file under run/canvas/<slug>.lock
@@ -68793,6 +68874,7 @@ const HELP_GRAPH = `The graph (planning.md)
   canvas edit <slug> [--owner] | canvas edit <slug> --reopen   open a landed canvas for editing again, its branch afresh from main (refused while its worktree is there or its branch is unmerged); --reopen: a landed branch whose PR was closed, as it stands
   canvas land <slug> [--title t]   supervisor: the last commit, the canvas folder as it is on disk on origin's main (the branch's history squashed), pushed over chore-canvas-<slug> with its PR; read-only until merged
   canvas show <slug> [--json] [--node <id>]   where a canvas is (editing, landed, on main), its rev, the document or one node
+  canvas export <slug> --web|--tokens|--spec [--out <dir>] [--at main|tree:<id>]   a canvas as code (canvas-doc@1 §11): printed, or written into an absent or empty folder with its images; the report on stderr. Of the canvas show finds, main's, or a version of its folder on main
   canvas check [<slug>…]          the document against canvas-doc@1 and its page within 8 MB (artifact check runs it on each canvas)`;
 const HELP_CHECKS = `Checks and merging (quality.md)
   check-ticket <id> [--sha s] [--title t] [--body-file f] [--pr n]   definition of done at an exact head
