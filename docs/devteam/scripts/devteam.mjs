@@ -61285,7 +61285,7 @@ function ingestEvents(m, events, st, at = nowIso()) {
     for (let x = Math.floor(Math.max(t - quiet, atMs - 14 * 86400000) / 3600000) * 3600000; x < t; x += 3600000) { n++; if (listened[new Date(x).toISOString().slice(0, 13)]) h++; }
     return n > 0 && h >= 0.5 * n * Math.min(1, 60 / (m.every_minutes ?? 5));
   };
-  // a standing ignore keeps it quiet (read once, at the first return)
+  // a standing ignore keeps it quiet, a return and a spike alike (read once, at the first)
   let ignores = null;
   const ignored = (fp) => (ignores ??= sensorIgnores()).has(fpIdOf(m.name, fp));
   const spike = { factor: 5, min: 20, ...(m.spike ?? {}) };
@@ -61374,6 +61374,9 @@ function ingestEvents(m, events, st, at = nowIso()) {
   for (const fp of touched) {
     const f = fps[fp];
     if (levelRank(f.level) < levelRank('warning')) continue;
+    // ignored, it raises no spike; its counts are kept above, so once unignored it spikes against
+    // the hours it really had
+    if (ignored(fp)) continue;
     const c = counts[fp][hour];
     const start = Math.max(Date.parse(f.seen_at) || Date.now(), Date.now() - 7 * 86400000);
     const hours = [];
