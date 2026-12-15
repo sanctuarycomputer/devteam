@@ -230,6 +230,11 @@ test('A7 check-ticket and merge: the footprint', async (t) => {
       assert.match(out, /its id starts with another component than its first, api/);
       assert.match(out, /changes files outside the line of api: /);
     });
+    await t.test('a new line whose first isn\'t the one its id starts with is refused, and opens that one\'s line', () => {
+      const out = check('api-51-lead', { components: ['web', 'api'], touches }, touches);
+      assert.match(out, /its id starts with another component than its first, web/);
+      assert.match(out, /changes files outside the line of web: /);
+    });
     await t.test('a hand-written set that drops the first is refused', () => assert.match(moved('api-38-drop', { components: ALL, touches }, ['web', 'ops']), /its id starts with another component than its first, web/));
     await t.test('merge records the refusal on each named component', () => {
       const w = work('api-35-sign', { components: ['api', 'web'], touches }, touches);
