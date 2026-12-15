@@ -11,6 +11,7 @@ import { esc, headFor, parseHead, rememberedFilters, saveFilters, storedFilters,
 import { shell } from '../shell/state';
 import { cap, featureTitle } from '../words';
 import { renderBoard } from './cards';
+import { clHold, pageClock } from './changelog';
 import { filterTickets, goalFeatures, renderProgress, views } from './progress';
 import { boardState } from './state';
 import { replaceEntry } from '../shell/pop';
@@ -54,6 +55,9 @@ export function filtersNow(page: Loose) {
   if (page === 'progress') {
     if ((f as Loose).narrow && !(shell.DATA && narrowViews((shell.DATA as Loose).progress, (f as Loose).goal).some(([k]: Loose) => k === (f as Loose).narrow))) delete (f as Loose).narrow;
     if ((f as Loose).show && !['complete', 'all'].includes((f as Loose).show)) delete (f as Loose).show;
+    // the Changelog tab (pt) and its Show maintenance (maint=1); any other value is the default
+    if ((f as Loose).pt && (f as Loose).pt !== 'changelog') delete (f as Loose).pt;
+    if ((f as Loose).maint && (f as Loose).maint !== '1') delete (f as Loose).maint;
   }
   if (page === 'library' && (f as Loose).kind && !libraryState.LIB_KINDS.some(([k]: Loose) => k === (f as Loose).kind)) delete (f as Loose).kind;
   // Self Improvement: its tab (lt) kept; Kind and Needs orienting are Orient's only, a kind naming none dropped
@@ -114,6 +118,8 @@ export function filtersHtml(page: Loose) {
       + sel('repo', 'Repo', opt('', 'All repos', (f as Loose).repo) + repos.map((r: Loose) => opt(r, r, (f as Loose).repo)).join(''))
       + `<button type="button" class="ghost" data-f="att" aria-label="Needs attention" aria-pressed="${(f as Loose).att ? 'true' : 'false'}"><i class="icon-circle-alert" aria-hidden="true"></i>Needs attention</button>`;
   }
+  // Progress's Changelog tab: the goal, and Show maintenance (merges with no ticket) in place of Narrow and Show
+  if ((f as Loose).pt === 'changelog') return goal + `<button type="button" class="ghost" data-f="maint" aria-pressed="${(f as Loose).maint ? 'true' : 'false'}" aria-label="Show maintenance" title="Merges with no ticket: kit updates, secret postings, plans and other chores"><i class="icon-wrench" aria-hidden="true"></i><span class="cl-m-long">Show maintenance</span><span class="cl-m-short">Maintenance</span></button>`;
   const vs = narrowViews((shell.DATA as Loose).progress, (f as Loose).goal);
   const narrow = opt('', 'Every view', (f as Loose).narrow) + NARROW_GROUPS.map((g: Loose) => { const xs = vs.filter((v: Loose) => v[2] === g); return xs.length ? `<optgroup label="${esc(g)}">${xs.map(([k, label]: Loose) => opt(k, label, (f as Loose).narrow)).join('')}</optgroup>` : ''; }).join('');
   return goal + sel('narrow', 'Narrow', narrow) + sel('show', 'Show', opt('', 'Active', (f as Loose).show) + opt('complete', 'Complete', (f as Loose).show) + opt('all', 'Everything', (f as Loose).show));
@@ -121,10 +127,18 @@ export function filtersHtml(page: Loose) {
 // The page shown drawn again for its filters (a filter change, Back, Forward): at once, not at the next read,
 // focus kept on the control it was on.
 export function drawFilterPage(page: Loose) {
+  const hold = clHold.CL_HOLD && page === 'progress';
+  clHold.CL_HOLD = false;
   if (!shell.DATA || !boardState.FILTER_PAGES.includes(page)) return void drawFilters(page);
   const m = focusMark();
-  drawFilters(page);
-  if (page === 'board') renderBoard(); else if (page === 'library') renderLibrary((shell.DATA as Loose).library); else if (page === 'loop') renderLoop(); else renderProgress();
+  // Show maintenance pressed mid-page: the Changelog keeps what is being read where it was, as on a read (RENDER_MARK);
+  // every other filter puts the scroll back as it was
+  const was = pageClock.RENDER_MARK;
+  if (hold) pageClock.RENDER_MARK = m;
+  try {
+    drawFilters(page);
+    if (page === 'board') renderBoard(); else if (page === 'library') renderLibrary((shell.DATA as Loose).library); else if (page === 'loop') renderLoop(); else renderProgress();
+  } finally { pageClock.RENDER_MARK = was; }
   focusBack(m);
 }
 // Board and Progress on a route (in routeHead, once the entry is stamped): a fresh entry whose head has none of

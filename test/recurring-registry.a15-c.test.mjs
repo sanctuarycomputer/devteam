@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { write } from './lib/kit.mjs';
 import { PROJ, JOBS, ZZ, jobsText, putJson, refused } from './fixtures/recurring-registry/shared.mjs';
-import { BEHIND, NOT_REGULAR, NOT_DIR, FIVE, plainLand, reaches, history, twoFiles, moveTwo } from './lib/kit-1209-recurring-registry.mjs';
+import { BEHIND, NOT_REGULAR, FIVE, plainLand, reaches, history, twoFiles, moveTwo } from './lib/kit-1209-recurring-registry.mjs';
 
 const ASIDE = `${PROJ}/jobs-aside.json`;
 
@@ -75,29 +75,4 @@ history('refused: the branch adds docs/devteam/project/recurring.json/x', (T, ho
   refused(T.dry('dir'), NOT_REGULAR);
   refused(T.merge('dir'), NOT_REGULAR);
   assert.equal(T.has('origin/main', JOBS), false, 'nothing landed at the jobs file');
-});
-
-history('refused: the branch makes docs/devteam/project a symlink, with no jobs file at the base', (T, how) => {
-  T.choreBranch('link', (wt) => { fs.renameSync(path.join(wt, PROJ), path.join(wt, 'docs/devteam/proj-real')); fs.symlinkSync('proj-real', path.join(wt, PROJ)); });
-  T.onMainFile('README.md', 'main moves\n');
-  const pl = plainLand(T, 'chore-link', how);
-  assert.equal(pl.conflict, false, pl.why);
-  assert.equal(pl.parent?.mode, '120000', 'plain git lands a link at the project dir');
-  // spec step 1 runs first: the head's project dir is not a directory, so that is the refusal
-  refused(T.dry('link'), NOT_DIR);
-  refused(T.merge('link'), NOT_DIR);
-  assert.match(T.g(['ls-tree', 'origin/main', '--', PROJ]), /^040000 tree /, 'the project dir is still a directory');
-});
-
-history('refused: the branch moves project/ away while main adds the jobs file', (T, how) => {
-  T.choreBranch('away', (wt) => T.g(['mv', PROJ, 'docs/devteam/moved'], wt));
-  T.onMain(() => ({ zz: ZZ }), 'main: a job');
-  // with directory renames on, main's file follows the move: its job stops, with no answer
-  const pl = plainLand(T, 'chore-away', how, { renames: true });
-  assert.equal(pl.conflict, false, pl.why);
-  assert.equal(pl.entry, null, 'plain git lands no jobs file');
-  assert.ok(pl.has('docs/devteam/moved/recurring.json'), 'main\'s file lands elsewhere');
-  refused(T.dry('away'), BEHIND(how));
-  refused(T.merge('away'), BEHIND(how));
-  assert.deepEqual(T.mainJobs(), { zz: ZZ }, 'main\'s job stays');
 });

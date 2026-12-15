@@ -1,0 +1,34 @@
+diff --git a/test/progress-changelog.data.test.mjs b/test/progress-changelog.data.test.mjs
+index 6daeaab..ba855ca 100644
+--- a/test/progress-changelog.data.test.mjs
++++ b/test/progress-changelog.data.test.mjs
+@@ -7,24 +7,15 @@ import assert from 'node:assert/strict';
+ import fs from 'node:fs';
+ import { execFileSync, spawnSync } from 'node:child_process';
+ import path from 'node:path';
+-import vm from 'node:vm';
+-import { fileURLToPath } from 'node:url';
++import { fileURLToPath, pathToFileURL } from 'node:url';
+ import { fleetFixture, json, multiFixture, write } from './lib/kit.mjs';
+ import { cliRead } from './lib/cli-source.mjs';
+ 
+ const here = path.dirname(fileURLToPath(import.meta.url));
+-const INDEX = cliRead(fs.readFileSync, fs, path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
+-const block = (src, name) => {
+-  const a = src.indexOf(`/* ${name} start */`), b = src.indexOf(`/* ${name} end */`);
+-  assert.ok(a >= 0 && b > a, `the ${name} block is in the page`);
+-  assert.equal(src.indexOf(`/* ${name} start */`, a + 1), -1, `one ${name} block`);
+-  return src.slice(a, b + `/* ${name} end */`.length);
+-};
+-const loadBlock = () => {
+-  const ctx = vm.createContext({});
+-  vm.runInContext(`${block(INDEX, 'progress-changelog')}\nthis.clAgo = clAgo; this.clRows = clRows; this.clGroups = clGroups; this.clMaintNote = clMaintNote; this.CL_FRESH = CL_FRESH;`, ctx);
+-  return ctx;
+-};
++// kit-1770: the block is the app's lib-dist/lib/board-changelog.js (src/lib/board-changelog.ts), imported in place of
++// slicing index.html; the tree's apps are built, so a missing build fails the file
++const RULES = await import(pathToFileURL(path.join(here, '..', 'apps', 'dashboard', 'lib-dist', 'lib', 'board-changelog.js')).href);
++const loadBlock = () => RULES;
+ // The fixtures' git clock: every git call these tests make gets its own minute (from 2026-01-01), so no two of their
+ // commits or annotated tags share a second, however fast the machine. Tags dated the same second are ordered by name,
+ // not by which came first. A lightweight tag has its commit's date, so two on one commit still tie, as the tests mean.
