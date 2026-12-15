@@ -52,12 +52,12 @@ const marked = (mark) => ({ ...EXPORT_DOC, pages: [{ ...EXPORT_DOC.pages[0], nam
 // the kit's (moved to canvas-real.mjs, everything re-exported) but for a document whose first page names a
 // misbehaviour, so the guards behind the exporter are reached: a file or image name it shouldn't give, a name
 // twice, an export that takes 2 s or 120 s (sleeping, no CPU), a child that exits. The last two each add a
-// line, the mark and their pid, to the file `starts` names, so the children an export started are counted
+// line, the mark, their pid and how many environment variables they have, to the file `starts` names, so the children an export started are counted
 // whenever they ran.
 const wrapper = (starts) => `export * from './canvas-real.mjs';
 import * as R from './canvas-real.mjs';
 import fs from 'node:fs';
-const started = (mark) => fs.appendFileSync(${JSON.stringify(starts)}, \`\${mark} \${process.pid}\\n\`);
+const started = (mark) => fs.appendFileSync(${JSON.stringify(starts)}, \`\${mark} \${process.pid} \${Object.keys(process.env).length}\\n\`);
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const odd = (doc, r) => {
   const mark = doc?.pages?.[0]?.name;
@@ -141,7 +141,7 @@ async function filled(P, home) {
   P.g(['fetch', '-q', 'origin'], P.F.old);
   const logDir = path.join(P.F.old, 'docs/devteam/run/log');
   const logNow = () => (fs.existsSync(logDir) ? filesIn(logDir) : {});
-  return { P, H, cli, ok, err, shopV1, shopV2, onMain, logNow, startsOf };
+  return { P, H, cli, ok, err, shopV1, shopV2, onMain, logNow, starts, startsOf };
 }
 
 test('canvas export: the command prints a canvas\'s export from its worktree, main or a version on main, writes it with --out into an empty folder with its images, and writes nothing else', { timeout: 280000 }, async () => {
@@ -393,6 +393,12 @@ test('canvas export: GET /api/canvas/export answers the open canvas\'s export an
   let D = null;
   try {
     const { P, ok } = S;
+    // on main: a document that is no canvas, and one whose export takes 2 s; and one open for editing whose
+    // worktree is on another branch, with no session
+    S.onMain('invalid', { canvas: 1 });
+    S.onMain('pair', marked('export-sleeps-2s'));
+    await ok(['canvas', 'new', 'strayed', '--title', 'Strayed', '--summary', 'A canvas']);
+    P.g(['switch', '-q', '-c', 'elsewhere'], P.wt('strayed'));
     D = await P.start(S.H);
     const get = (q, headers = {}) => request(`${D.url}/api/canvas/export?${q}`, { headers });
     // two asks of an export that would take 120 s, under the route's own limit: they
@@ -469,6 +475,8 @@ test('canvas export: GET /api/canvas/export answers the open canvas\'s export an
       [404, 'another at', 'slug=demo&target=web&at=HEAD'],
       [413, 'an export past the cap', 'slug=over&target=web&at=main', {}, { why: 'limit' }],
       [200, 'that canvas\'s spec', 'slug=over&target=spec&at=main'],
+      [503, 'a canvas whose worktree is on another branch, with no session', 'slug=strayed&target=web'],
+      [500, 'a document on main that is no canvas', 'slug=invalid&target=web&at=main'],
       [500, 'a child that fails', 'slug=export-exits&target=web&at=main'],
     ]) {
       const r = await get(q, headers);
@@ -479,6 +487,10 @@ test('canvas export: GET /api/canvas/export answers the open canvas\'s export an
     // a run that ended is not kept: the failing export asked again starts a child of its own, and fails again
     assert.equal((await get('slug=export-exits&target=web&at=main')).status, 500, 'a child that fails, asked again');
     assert.equal(S.startsOf('export-exits').length, 2, 'an ended run is not kept: asked again, a new child');
+    await until(() => D.dash.out().split('\n').filter((l) => l.includes('canvas export export-exits (web): its child failed (3)')).length === 2, 'why each child failed, in the dashboard\'s log', 10000);
+    // two targets of one document asked together: a child each, and each its own files
+    const pair = await Promise.all(['web', 'tokens'].map((t) => get(`slug=pair&target=${t}&at=main`)));
+    assert.deepEqual(pair.map((r) => [r.status, r.json?.target, r.json?.files]), ['web', 'tokens'].map((t) => [200, t, exportOf(t, marked('export-sleeps-2s'), 'pair').files]), 'two targets asked together: each its own files');
     const post = await request(`${D.url}/api/canvas/export?slug=demo&target=web`, { method: 'POST', headers: { Origin: D.url, 'Content-Type': 'application/json' }, body: '{}' });
     assert.equal(post.status, 404, 'a POST past the owner-action guards: 404');
     // a large export runs in a child: the dashboard answers another request while it runs
@@ -505,6 +517,7 @@ test('canvas export: GET /api/canvas/export answers the open canvas\'s export an
     // whenever each ran, the two asks began one child between them, and it is stopped
     const pids = S.startsOf('export-sleeps');
     assert.equal(pids.length, 1, 'two asks of one export, one child');
+    assert.match(fs.readFileSync(S.starts, 'utf8'), /^export-sleeps \d+ 0$/m, 'the child has no environment');
     assert.ok(!alive(pids[0]), 'the child past its limit is stopped');
   } finally {
     await closeAll();

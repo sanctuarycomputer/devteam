@@ -36870,17 +36870,19 @@ function canvasExportRun({ doc, target, slug, tree, ms = 30000 }) {
   const job = new Promise((resolve) => {
     let late = false;
     let p = null;
+    // why goes to the dashboard's own log (run/dashboard.log): the 500 carries none
+    const failed = (why) => { warn(`canvas export ${slug} (${target}): its child failed (${String(why).slice(0, 200)})`); resolve({ failed: why }); };
     const timer = setTimeout(() => { late = true; p?.kill('SIGKILL'); }, ms);
     try {
       p = execFile(process.execPath, ['--input-type=module', '-e', child, path.join(here, 'canvas.mjs')], { env: {}, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }, (e, so) => {
         clearTimeout(timer);
         if (late) return resolve({ timeout: true });
-        if (e) return resolve({ failed: e.code ?? e.message });
-        try { resolve(JSON.parse(so)); } catch { resolve({ failed: 'not JSON' }); }
+        if (e) return failed(e.code ?? e.message);
+        try { resolve(JSON.parse(so)); } catch { failed('its answer is not JSON'); }
       });
       p.stdin.on('error', () => {});
       p.stdin.end(input);
-    } catch (e) { clearTimeout(timer); resolve({ failed: e.code ?? e.message }); }
+    } catch (e) { clearTimeout(timer); failed(e.code ?? e.message); }
   }).finally(() => running.delete(key));
   running.set(key, job);
   return job;
