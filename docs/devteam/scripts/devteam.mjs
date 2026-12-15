@@ -22934,14 +22934,14 @@ async function cmdCanvas(ask = null) {
   // else its worktree's file, else main's), of main's with --at main, or of the folder at tree:<id>, a version of
   // it on main (a citation's). Printed, or with --out written into a folder absent or empty: the exporter's own
   // names alone, and the report's images, each name checked before it is joined to a path, all read before any is
-  // written. The report goes to stderr. Nothing else is written: no log line, nothing in the canvas.
+  // written. The document used and the report go to stderr. Nothing else is written: no log line, nothing in the canvas.
   if (sub === 'export') {
     const target = ['web', 'tokens', 'spec'].filter((t) => flags[t]);
     if (target.length !== 1) die(`${usage}\n(canvas export takes one of --web, --tokens or --spec)`);
     const at = flags.at === undefined ? null : flagStr('at') ?? '';
     if (at !== null && at !== 'main' && !/^tree:[0-9a-f]{40}$/.test(at)) die('canvas export: --at is main or tree:<the folder\'s 40-hex tree id>');
     const IMAGE = /^[0-9a-f]{16}\.(png|jpg|webp|gif)$/;
-    let text = null, tree = null, dir = null;
+    let text = null, tree = null, dir = null, source = null;
     if (at === null) {
       const open = await askSession('show');
       // held, and no answer that can be told: what it holds may be ahead of the file, so never the file then
@@ -22949,7 +22949,7 @@ async function cmdCanvas(ask = null) {
       if (!open?.doc && keptAhead()) die(`canvas ${s}: edits kept in run/canvas/${s}.held are not in .worktrees/${branchOf(s)} yet: start the dashboard, which writes them, then export again; nothing exported`);
       if (open?.doc) text = JSON.stringify(open.doc);
       else if (fs.existsSync(path.join(folderIn(wt, s), 'canvas.json'))) text = fs.readFileSync(path.join(folderIn(wt, s), 'canvas.json'), 'utf8');
-      if (text !== null) dir = folderIn(wt, s);
+      if (text !== null) { dir = folderIn(wt, s); source = open?.doc ? "the open session's" : `the worktree's file, .worktrees/${branchOf(s)}`; }
     }
     if (text === null) {
       tree = at?.startsWith('tree:') ? at.slice(5) : mainRef() && treeNow(git(['ls-tree', mainRef(), '--', `${ARTIFACTS_REL}/${s}`], mainRoot));
@@ -22957,6 +22957,7 @@ async function cmdCanvas(ask = null) {
       text = tree ? git(['cat-file', 'blob', `${tree}:canvas.json`], mainRoot) : null;
       if (text === null && at?.startsWith('tree:')) die(`canvas ${s}: tree ${tree} has no canvas.json`, 3);
       if (text === null) die(`no canvas ${s}: ${at === 'main' ? 'not on main' : `not in .worktrees/${branchOf(s)} and not on main`}`, 3);
+      source = `main's, tree ${tree}`;
     }
     let doc = null;
     try { doc = JSON.parse(text); } catch { die(`canvas ${s}: canvas.json is not JSON; nothing exported`); }
@@ -22970,6 +22971,7 @@ async function cmdCanvas(ask = null) {
     }
     const { loose, cut, images } = r.report;
     const many = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+    process.stderr.write(`document: ${source}\n`);
     process.stderr.write(`${loose.length ? `${many(loose.length, 'loose layer')}, placed by hand since their frame has no layout: ${loose.map((x) => x.id).join(', ')}` : 'no loose layers: everything comes from layout'}\n`);
     if (cut.length) process.stderr.write(`${many(cut.length, 'instance')} cut, written as empty boxes, past the export's ${C.EXPORT_MAX_CHARS} characters: ${cut.map((x) => x.id).join(', ')}\n`);
     if (images.length) process.stderr.write(`${many(images.length, 'image')} under images/: ${images.join(', ')}\n`);

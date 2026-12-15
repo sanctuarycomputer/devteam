@@ -173,6 +173,12 @@ test('canvas export: the command prints a canvas\'s export from its worktree, ma
     const web = await ok(['canvas', 'export', 'demo', '--web']);
     for (const x of [...report.loose.map((l) => l.id), ...report.images]) assert.ok(err(web).includes(x), `the report on stderr names ${x}\n${err(web)}`);
     assert.match(err(web), /loose layer/, 'the report in words');
+    // the first line on stderr: the document used
+    const source = (r) => err(r).split('\n')[0];
+    assert.equal(source(web), 'document: the worktree\'s file, .worktrees/chore-canvas-demo', 'the document used: the worktree\'s file');
+    for (const [label, args, tree] of [['main\'s, nothing open', ['shop', '--web'], S.shopV2], ['--at main', ['shop', '--web', '--at', 'main'], S.shopV2], ['--at tree:', ['shop', '--web', '--at', `tree:${S.shopV1}`], S.shopV1]]) {
+      assert.equal(source(await ok(['canvas', 'export', ...args])), `document: main's, tree ${tree}`, `the document used: ${label}`);
+    }
     assert.doesNotMatch(web.out, /loose layer/, 'the report is not on stdout');
     // held by a session that doesn't answer (its lock, a live process's, and no dashboard): what it holds may be
     // ahead of the file, so nothing is exported, file there or not; main's, asked for, still is (shop's)
@@ -414,7 +420,7 @@ test('canvas export: GET /api/canvas/export answers the open canvas\'s export an
         assert.equal(r.status, 200, `demo ${target}`);
         // the command's files for the same document: the same
         const out = path.join(scratch, `demo-${target}`);
-        await ok(['canvas', 'export', 'demo', `--${target}`, '--out', out]);
+        assert.equal(S.err(await ok(['canvas', 'export', 'demo', `--${target}`, '--out', out])).split('\n')[0], 'document: the open session\'s', `demo ${target}: the document used`);
         assert.deepEqual(Object.fromEntries(r.json.files.map((f) => [f.name, f.text])), Object.fromEntries(Object.entries(filesIn(out)).filter(([f]) => !f.startsWith('images/'))), `demo ${target}: the route's files are the command's`);
         assert.deepEqual(shapeErrors('export-response', r.json), [], `demo ${target}: an export-response`);
         const want = exportOf(target, session, 'demo');
