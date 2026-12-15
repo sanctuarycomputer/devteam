@@ -1,0 +1,10 @@
+{
+  "name": "kindly",
+  "on": "build-done",
+  "when": {
+    "kind": 3
+  },
+  "do": {
+    "check": "true"
+  }
+}

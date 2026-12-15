@@ -12,6 +12,7 @@ import zlib from 'node:zlib';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { spawn } from 'node:child_process';
 import { kit, bareProject } from './kit.mjs';
+import { kitFileOf } from './kit-line.mjs';
 import { startFakeRegistry, FIXTURES, NAME, PUBLIC } from './fake-registry.mjs';
 import { GITHUB_REPO, packName, releaseUrl } from './fake-registry.mjs';
 
@@ -40,10 +41,7 @@ export async function setup() {
     const base = scratch(name);
     const origin = path.join(base, 'origin.git');
     const root = bareProject(base, 'pkg');
-    if (syncOn) {
-      const f = path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs');
-      assert.equal(fs.readFileSync(f, 'utf8').split('const SYNC_PINS = true;').length, 2, 'the kit declares SYNC_PINS true, once');
-    }
+    if (syncOn) kitFileOf(path.join(root, 'docs', 'devteam'), 'const SYNC_PINS = true;');
     const g = (args, cwd = root) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
     execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
     g(['remote', 'add', 'origin', origin]);

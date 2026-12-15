@@ -8,6 +8,7 @@ import { $ } from '../shell/page';
 import { shell } from '../shell/state';
 import { featureTitle, flink, goalOf, milestonesOf, rlink, slink, wlink } from '../words';
 import { burnup } from './burnup';
+import { clTick, pgBar, renderChangelog } from './changelog.draw';
 import { filterGoals, filtersNow } from './filters';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
 // strips it; spec A4). Many are there because another view's stub returns `never`: the compiler reads the code
@@ -131,15 +132,23 @@ export function scopeProgress(p: Loose, items: Loose) {
 }
 // Progress: the burn-up, Points per week and the rows of Features, Stories, Releases and Waves over the goal and
 // Narrow's items, the rows by Show; under Features, the features with no goal and the rate (ooda.roadmap).
+// The tab its pt names (Overview when none) is the one drawn: its bar, its panel shown; the Changelog the goal's
+// tickets with Show maintenance's merges.
 export function renderProgress() {
   const p = (shell.DATA as Loose).progress, now = Date.parse(p.now);
   const f = filtersNow('progress');
-  const items = progressItems(p, f);
-  burnup(items, now);
-  widgets(scopeProgress(p, items), now, (f as Loose).show, { nameGoals: !(f as Loose).goal, all: p });
-  const R = (shell.DATA as Loose).ooda?.roadmap || {};
-  const un = (R.unassigned || []).map((x: Loose) => { const r = R.features?.[x]; const tot = r?.points_total ?? 0; return `${flink(x)} <span class="dim">${tot - (r?.points_left ?? 0)} of ${tot} points</span>`; });
-  $('w-nogoal')!.innerHTML = `${un.length ? `No goal: ${un.join(', ')} · ` : ''}${esc(R.rate_points_per_day ?? 0)} points a day`;
+  const tab = (f as Loose).pt === 'changelog' ? 'changelog' : 'overview';
+  pgBar(tab);
+  // the tick at once: ages, fresh tints (a release table's too) and Live as drawn, not up to a second later
+  if (tab === 'changelog') { renderChangelog(p, f); clTick(); }
+  else {
+    const items = progressItems(p, f);
+    burnup(items, now);
+    widgets(scopeProgress(p, items), now, (f as Loose).show, { nameGoals: !(f as Loose).goal, all: p });
+    const R = (shell.DATA as Loose).ooda?.roadmap || {};
+    const un = (R.unassigned || []).map((x: Loose) => { const r = R.features?.[x]; const tot = r?.points_total ?? 0; return `${flink(x)} <span class="dim">${tot - (r?.points_left ?? 0)} of ${tot} points</span>`; });
+    $('w-nogoal')!.innerHTML = `${un.length ? `No goal: ${un.join(', ')} · ` : ''}${esc(R.rate_points_per_day ?? 0)} points a day`;
+  }
   const all = forecast(p.tickets, now);
   $('n-progress')!.textContent = all.scope ? `${pct(all.done, all.scope)}%` : '';
 }

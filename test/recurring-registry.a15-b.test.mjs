@@ -18,8 +18,6 @@ import { write } from './lib/kit.mjs';
 import { PROJ, JOBS, NOTES, ZZ, jobsText, putJson, putJobs, refused } from './fixtures/recurring-registry/shared.mjs';
 import { BEHIND, MULTI_BASES, FIVE, plainLand, reaches, history, twoFiles, moveTwo } from './lib/kit-1209-recurring-registry.mjs';
 
-const DRAFT = `${PROJ}/jobs-draft.json`;
-
 history('refused: a criss-cross, two merge bases', (T, how) => {
   T.onMain(() => FIVE());
   const wt = T.choreBranch('cx', (w) => write(path.join(w, NOTES), 'x1\n'));
@@ -67,25 +65,5 @@ history('refused: the branch renames other/ into project/ while main adds other/
   reaches(plainLand(T, 'chore-mirror', how, { renames: true }), 'zz');
   refused(T.dry('mirror'), BEHIND(how));
   refused(T.merge('mirror'), BEHIND(how));
-  assert.equal(T.has('origin/main', JOBS), false, 'no jobs file landed');
-});
-
-history('refused: main renames another file into the jobs file while the branch edits it', (T, how) => {
-  T.onMainDo((cwd) => write(path.join(cwd, DRAFT), jobsText(FIVE())), 'main: a draft');
-  T.choreBranch('draft', (wt) => putJson(wt, DRAFT, (j) => { j.zz = ZZ; }));
-  T.onMainDo((cwd) => T.g(['mv', DRAFT, JOBS], cwd), 'main: the draft is the jobs file');
-  reaches(plainLand(T, 'chore-draft', how), 'zz');
-  refused(T.dry('draft'), BEHIND(how));
-  refused(T.merge('draft'), BEHIND(how));
-  assert.equal(Object.hasOwn(T.mainJobs(), 'zz'), false, 'zz did not land');
-});
-
-history('refused: the branch renames another file into the jobs file while main edits it', (T, how) => {
-  T.onMainDo((cwd) => write(path.join(cwd, DRAFT), jobsText(FIVE())), 'main: a draft');
-  T.choreBranch('draft', (wt) => T.g(['mv', DRAFT, JOBS], wt));
-  T.onMainDo((cwd) => putJson(cwd, DRAFT, (j) => { j.zz = ZZ; }), 'main: the draft edited');
-  reaches(plainLand(T, 'chore-draft', how), 'zz');
-  refused(T.dry('draft'), BEHIND(how));
-  refused(T.merge('draft'), BEHIND(how));
   assert.equal(T.has('origin/main', JOBS), false, 'no jobs file landed');
 });

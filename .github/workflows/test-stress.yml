@@ -207,9 +207,10 @@ jobs:
   release:
     name: release (${{ matrix.node }}, ${{ matrix.part }})
     if: github.event_name == 'workflow_dispatch' && inputs.release_nodes
-    # Shards dealt from test/timings.json's 18, 20 and 22 sections at test.yml's rest count, 12
-    # (run.mjs takes up to 16). The env and steps are test.yml's kit job's; the alone and test steps
-    # keep 25 minutes and the job 30, as before, well over what 12 shards' steps take.
+    # Shards dealt from test/timings.json's 18, 20 and 22 sections, 12 rest shards a major, at most
+    # test.yml's: no push waits on this run (kit-1210). The env and steps are test.yml's kit job's;
+    # the alone and test steps keep 25 minutes and the job 30, as before, well over what 12 shards'
+    # steps take.
     strategy:
       fail-fast: false
       matrix:
