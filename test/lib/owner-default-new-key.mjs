@@ -1,7 +1,7 @@
 // The helpers test/owner-default-new-key.test.mjs and its .sync split share.
 import fs from 'node:fs';
 import path from 'node:path';
-import { editKit, singleScript } from './kit-line.mjs';
+import { singleScript } from './kit-line.mjs';
 import { chore, copyRelease, editSettings, kitEdit, kitOf, onMain } from './kit-1205-owner-default-drift.mjs';
 
 export const CONSTITUTION = 'docs/devteam/governance/constitution.md';
