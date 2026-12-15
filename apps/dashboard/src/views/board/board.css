@@ -23,6 +23,80 @@
   .row .meter { grid-column: 1 / -1; }
   .throughput { display: flex; align-items: flex-end; gap: 4px; height: 56px; }
   .throughput span { flex: 1; background: var(--series-1); border-radius: 3px 3px 0 0; min-height: 2px; }
+  /* Progress's tabs, Overview and Changelog: the bar is the page's first content, as the Loop's; each panel as .loop-panel */
+  #progress > #pg-tabs:first-child > .tabbar { margin-top: -8px; }
+  .pg-panel { margin-top: 12px; }
+  #cl-releases > .card { margin-top: var(--gap); }
+  #progress .pg-panel .card.flush { max-width: none; }
+  /* Show maintenance: pressed as the Board's Needs attention */
+  .pagebar .extra button[data-f="maint"] { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 12px; }
+  .pagebar .extra button[data-f="maint"][aria-pressed="true"] { background: var(--well); color: var(--fg); border-color: var(--fg-2); }
+  /* on a phone its words shorten to "Maintenance", so the bar doesn't cut it; its name (aria-label) stays whole */
+  .pagebar .extra button[data-f="maint"] .cl-m-short { display: none; }
+  /* the Changelog's live feed: one line a merge, ruled as a table's rows, its time at the right as a thread row's */
+  .cl-feed { list-style: none; margin: 0; padding: 0; }
+  .cl-row { display: grid; grid-template-columns: minmax(0, 1fr) 4.5em 11.5em; align-items: baseline; gap: 2px 14px; padding: 8px 14px 8px 16px; border-bottom: 1px solid var(--line); font-size: 12.5px; transition: background-color var(--dur) var(--ease); }
+  .cl-row:last-child { border-bottom: 0; }
+  .cl-row:hover { background: var(--hover); }
+  .cl-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* a ticket's id as the Board card's head shows it, its title as a title link */
+  .cl-id { font-family: var(--mono); font-weight: 500; font-size: 11.5px; color: var(--fg-2); margin-right: 8px; }
+  a.cl-link { color: inherit; }
+  a.cl-link:hover .cl-title { text-decoration: underline; text-underline-offset: 3px; }
+  .cl-branch { color: var(--fg-2); font-size: 11.5px; }
+  .cl-t .badge { margin-right: 8px; }
+  .cl-pr { font-family: var(--mono); font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .cl-row .cl-pr { text-align: right; }
+  a.cl-pr:hover { color: var(--fg); text-decoration: underline; text-underline-offset: 2px; }
+  .cl-age { font-size: 12px; color: var(--muted); white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
+  /* fresh (merged in the last 10 minutes): the open thread row's tint and a your-move thread's blue dot */
+  .cl-row.fresh, .cl-rel .db-t tr.fresh td { background: color-mix(in srgb, var(--blue) 8%, transparent); }
+  .cl-row.fresh .cl-age, .cl-rel .db-t tr.fresh .cl-age { color: var(--blue-fg); }
+  .cl-row.fresh .cl-age::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--blue); margin-right: 6px; vertical-align: 1px; }
+  /* a release's table: the ticket takes the room, PR and Merged keep to their words */
+  /* fixed layout: the ticket's title shortens with an ellipsis (the whole of it in the link's title) and never
+     pushes Merged out of the card; PR and Merged take the feed's widths */
+  .cl-rel .db-t { table-layout: fixed; }
+  /* PR in ch of the PR's own face (mono, 11.5px), at every width: #99999 and a ch to spare, then the cell's padding */
+  .cl-rel .db-t th:nth-child(2) { font-family: var(--mono); font-size: 11.5px; width: calc(7ch + 28px); }
+  .cl-rel .db-t th:nth-child(3) { width: 10em; }
+  .cl-rel .db-t td:first-child .cl-t { display: block; }
+  .cl-rel .db-t td:nth-child(2) .cell, .cl-rel .db-t td:nth-child(3) .cell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cl-rel .db-t td .cl-age { text-align: left; }
+  #progress .pg-panel .card-head .tag { color: var(--fg); font-weight: 500; }
+  /* these heads carry a long line, so the title shortens instead of holding its width */
+  #progress #cl-unreleased .card-head > .grow, #progress .cl-rel .card-head > .grow { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card-head .end.live { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  /* the data's age beside Live, as plain words: the server's stale mark, not its age, decides Live */
+  .card-head .end.live .cl-live-age { color: var(--muted); }
+  /* not live: the server marks the data late, or reads fail; it says which, in amber */
+  .card-head .end.live.behind { color: var(--amber-fg); }
+  .card-head .end.live.behind .dot { background: var(--amber); }
+  /* a full-width rule, as the rows under it: not a paragraph's measure */
+  .cl-note { margin: 0; padding: 8px 16px; border-bottom: 1px solid var(--line); max-width: none; }
+  #cl-unreleased .cl-empty { margin: 0; padding: 10px 16px; }
+  .cl-more:empty { display: none; }
+  .cl-more { padding: 8px 16px; border-top: 1px solid var(--line); }
+  #cl-releases > .cl-more { border-top: 0; padding: 8px 0 0; }
+  .cl-more button { height: 24px; font-size: 12px; margin: 0; }
+  @media (max-width: 560px) {
+    /* Unreleased's head on two lines: the whole count (maintenance too), then Live and the data's age */
+    #cl-unreleased .card-head { flex-wrap: wrap; row-gap: 4px; height: auto; min-height: var(--head-h); padding-top: 8px; padding-bottom: 8px; }
+    #progress #cl-unreleased .card-head > .grow { flex: 1 1 calc(100% - 30px); white-space: normal; overflow: visible; }
+    #cl-unreleased .card-head .end.live { flex: 1 1 100%; padding-left: 22px; white-space: normal; }
+    .cl-row { grid-template-columns: auto minmax(0, 1fr); }
+    .cl-row .cl-pr { text-align: left; }
+    .cl-row .cl-t { grid-column: 1 / -1; white-space: normal; }
+    .cl-row .cl-age { text-align: left; }
+    /* a release's head on a phone wraps as Unreleased's does: the whole count, maintenance too */
+    #progress .cl-rel .card-head { height: auto; min-height: var(--head-h); padding-top: 8px; padding-bottom: 8px; }
+    #progress .cl-rel .card-head > .grow { white-space: normal; overflow: visible; }
+    .pagebar .extra button[data-f="maint"] .cl-m-long { display: none; }
+    .pagebar .extra button[data-f="maint"] .cl-m-short { display: inline; }
+    /* on a phone a title wraps, as in the feed: the whole of it shows, and Merged keeps its column */
+    .cl-rel .db-t td:first-child .cl-t { white-space: normal; }
+  }
+  @media (prefers-reduced-motion: reduce) { .cl-row { transition: none; } }
 
 /* css-progress end */
 /* css-board start */

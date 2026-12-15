@@ -12,7 +12,10 @@ import { soonIn, POLL_FAST } from './lib/dashboard-page.mjs';
 
 // kit-713: a card is hidden until its row is pressed. Open it from the feed (Back from another card first, the Resolved
 // filter first for an answered one), pressing the row once it is at rest.
-async function showCard(p, soon, key, el, filter) {
+// kit-1612: no read lands from finding the row at rest to the release's own work (__still). The read after an answer takes
+// the answered row out of the feed, and the rows under it move up: landing between the measure and the press, it left the
+// press on the empty list, and no card opened. between: a step a test runs at that very moment.
+async function showCard(p, soon, key, el, filter, { between = null } = {}) {
   const shown = `(() => { const c = document.getElementById('${el}'); return !!c && !c.hidden && c.getClientRects().length > 0; })()`;
   if (await p.ev(shown)) return;
   for (let i = 0; i < 3 && await p.ev("!!document.querySelector('#th-pane [data-tl-back]')"); i++) {
@@ -27,9 +30,15 @@ async function showCard(p, soon, key, el, filter) {
   }
   const row = `#tl-list [data-feed="${key}"]`;
   await soon(`!document.getElementById('tl-list').hidden && !!document.querySelector('${row}')`, `the row ${key}`);
-  await p.ev(`document.querySelector('${row}').scrollIntoView({ block: 'center' }); void 0`);
-  await soon(`(() => { const e = document.querySelector('${row}'); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__rowAt; window.__rowAt = k; return was === k; })()`, `the row ${key} at rest`);
-  await p.click(row);
+  await p.ev('window.__still()');
+  try {
+    await p.ev(`window.__rowAt = null; document.querySelector('${row}').scrollIntoView({ block: 'center' }); void 0`);
+    await soon(`(() => { const e = document.querySelector('${row}'); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__rowAt; window.__rowAt = k; return was === k; })()`, `the row ${key} at rest`);
+    const { x, y } = await p.at(row);
+    await between?.();
+    await p.clickAt(x, y);
+    await soon('PRESSED === 0', `the release on the row ${key} handled`);
+  } finally { await p.ev('window.__stir()'); }
   await soon(shown, `${key}: its card shown`);
 }
 
@@ -192,6 +201,7 @@ test('an answer posts the pick and the words on the first press, with no which-c
   const D6 = door('Lock the door?');
   const D7 = door('Sweep the floor?');
   const D8 = door('Water the plants?');
+  const D11 = door('Close the gate?');
   const D9 = dt(['ask', '--question', 'Which flag?', '--choices', '[{"label":"--all"},{"label":"none"}]', '--recommendation', 'none'], SUP);
   // a recommendation no choice spells, far longer than a label: the card draws it as a choice of its own
   const LONG = `Keep the sales data for seven years in the archive bucket, ${'with each month in its own folder, the exports checked against the ledger before they are moved, and the old copies removed only once the check passes, '.repeat(3)}so the auditors find it where they expect.`;
@@ -282,6 +292,30 @@ test('an answer posts the pick and the words on the first press, with no which-c
     assert.deepEqual([q.answer, q.choice, q.matched], ['Yes', 'Yes', true]);
     const sent = await posted();
     assert.deepEqual([sent.answer, sent.choice], ['', 'Yes'], 'no words, the pick');
+  });
+
+  // kit-1612: the last answer's read, which takes its row out and moves the rows under it up, comes back between measuring
+  // the next row and pressing it, as on a slow runner: the press still lands on that row
+  await t.test("the next row pressed as the last answer's read comes back: its card opens", async () => {
+    await showCard(p, soon, `q:${D11}`, `q-${D11}`);
+    await still(() => p.click(`${card(D11)} input[data-pick][value="Yes"]`));
+    const gone = `!document.querySelector('#tl-list [data-feed="q:${D11}"]')`;
+    await p.ev('void (window.__gate = new Promise((r) => { window.__open = r; }))');
+    const open = () => p.ev('window.__gate = null; window.__open(); void 0');
+    try {
+      await soon('window.__quiet()', 'the reads already past the gate landed');
+      await still(() => p.click(`${card(D11)} [data-answer]`));
+      await answered(D11);
+      // the page today: an answered question's row stays until the next read. kit-1823 makes it leave with its card, and changes this line
+      assert.equal(await p.ev(gone), false, 'the answered row still listed: its read is held');
+      await showCard(p, soon, `q:${D10}`, `q-${D10}`, undefined, { between: async () => {
+        const at = await p.ev('Date.now()');
+        await open();
+        // the answer's read is back: drawn already (the row gone), or waiting for the press to be over
+        await soon(`${gone} || (!!window.__hush && window.__reads.some((x) => x.at >= ${at} && x.ms !== null))`, "the answer's read back");
+      } });
+    } finally { await open(); }
+    await soon(gone, 'the answered row gone once its read is drawn');
   });
 
   // A long recommendation pressed with the standing-rule box and no note: the pick posted whole, and the rule the page
