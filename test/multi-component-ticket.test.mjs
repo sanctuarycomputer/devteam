@@ -132,6 +132,7 @@ test('A5 validate, per component', async (t) => {
     P.hand('web-19-both', { component: 'web', touches: ['web/j.js', 'api/j.rb'] });
     P.handSet('web-19-both', { components: ['web', 'api'] });
     P.hand('api-20-kit', { components: ['api', 'home'], touches: ['api/k.rb'] });
+    P.hand('api-22-nolead', { components: ['api', 'web'], touches: ['web/m.js'] });
     P.handFeature('runners', [{ id: 'RUN-S1', text: 'every runner is capped' }]);
     P.hand('api-21-story', { components: ['api', 'web'], touches: ['api/l.rb', 'web/l.js'], feature: 'runners', serves: ['RUN-S1'] });
     const out = P.validate();
@@ -141,6 +142,7 @@ test('A5 validate, per component', async (t) => {
     await says('a touch in no named line', /api-12-out: touches "ops\/b\.sh" lies in ops's line, not api's or web's \(.*name every component in components on a chore, spike or fix/);
     await t.test('a touch in a named line is fine', () => assert.doesNotMatch(out, /api-12-out: touches "(api|web)/));
     await says('a named component with no touch', /api-13-idle: names component "web", but no touch lies in its line/);
+    await says('the first with no touch', /api-22-nolead: names component "api", but no touch lies in its line/);
     await says('the id starts with the first', /web-14-prefix: id must start with its first component "api-"/);
     await says('a kind it isn\'t for', /api-15-build: components is for chore, spike and fix tickets/);
     await says('one repo', /api-16-far: component "far" is in another repo than api/);
@@ -159,6 +161,13 @@ test('A6 the writer', async (t) => {
     const no = (name, id, o, why) => t.test(name, () => { const r = P.add(id, o); assert.notEqual(r.status, 0, `${id} is refused`); assert.match(r.err, why); });
     const set = (id, o) => P.run(P.old, ['ticket', 'set', id, '--json', JSON.stringify(o)], SUP);
     await t.test('two or more are taken', () => { const r = P.add('api-20-ok', { components: ['api', 'web'] }); assert.equal(r.status, 0, r.err); });
+    await t.test('a spike is taken too', () => { const r = P.add('api-41-spike', { components: ['api', 'web'], kind: 'spike' }); assert.equal(r.status, 0, r.err); });
+    await t.test('a fix is a good line too, and validate takes it', () => {
+      P.hand('api-42-fix', { components: ['api', 'web'], kind: 'fix' });
+      const check = P.run(P.old, ['log-check']);
+      assert.equal(check.status, 0, `log-check: ${check.out} ${check.err}`);
+      assert.doesNotMatch(P.validate(), /api-42-fix: components is for/);
+    });
     await no('both', 'api-21-both', { component: 'api', components: ['api', 'web'] }, /a ticket has one of component and components/);
     await no('neither', 'api-22-neither', {}, /a ticket has one of component and components/);
     await no('one', 'api-23-one', { components: ['api'] }, /components needs at least 2/);
@@ -229,6 +238,16 @@ test('A7 check-ticket and merge: the footprint', async (t) => {
       for (let i = 0; i < 2; i++) assert.match(P.run(P.old, ['merge', 'api-35-sign', '--dry-run'], SUP).out, /outside the line of api, web/);
       const signs = json(P.ok(P.old, ['log', '--type', 'observation', '--json'])).filter((o) => o.kind === 'footprint-refusal');
       assert.deepEqual(signs.map((o) => o.subject), ['api', 'web']);
+      const sha = P.g(['rev-parse', 'HEAD'], w);
+      assert.deepEqual(signs.map((o) => o.source_key), [`footprint:api-35-sign:${sha}:api`, `footprint:api-35-sign:${sha}:web`]);
+    });
+    await t.test('a ticket with one component keeps its one key', () => {
+      const w = work('web-40-one', { component: 'web', touches }, touches);
+      P.g(['push', '-q', 'origin', 'ticket/web-40-one'], w);
+      write(path.join(P.old, 'docs/devteam/run/pr/ticket/web-40-one.md'), '# web-40-one: work\n\n## One-way doors\n\nNone.\n');
+      assert.match(P.run(P.old, ['merge', 'web-40-one', '--dry-run'], SUP).out, /outside the line of web/);
+      const signs = json(P.ok(P.old, ['log', '--type', 'observation', '--json'])).filter((o) => o.kind === 'footprint-refusal' && o.refs?.includes('web-40-one'));
+      assert.deepEqual(signs.map((o) => [o.subject, o.source_key]), [['web', `footprint:web-40-one:${P.g(['rev-parse', 'HEAD'], w)}`]]);
     });
   } finally { P.done(); }
 });
