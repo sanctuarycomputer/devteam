@@ -227,7 +227,16 @@ export async function findingChecks(root) {
   }
   return checks;
 }
+// Two files the overlay's own rules write in the tree are the split's helpers, not tests: the tests
+// area's test/lib/cli-source.mjs and the gateway area's test/lib/gateway-source.mjs. Where the source
+// has no such file (change 'added') they are left out of the list, by these two literal names only, and
+// named in `leftOut` (non-enumerable, so the list still deep-equals a plain array). A source that has
+// one is compared and listed like any file. Ruling m-20261214-190849603.
 export function differing({ source, tree, checks = [] }) {
+  const SPLIT_HELPERS = [
+    { file: 'test/lib/cli-source.mjs', why: "the split's helper, written by the tests area's rules" },
+    { file: 'test/lib/gateway-source.mjs', why: "the split's helper, written by the gateway area's rules" },
+  ];
   const files = [...new Set([...walk(source), ...walk(tree)])].sort();
   const out = [];
   for (const f of files) {
@@ -237,7 +246,15 @@ export function differing({ source, tree, checks = [] }) {
     if (a && b && checks.some((c) => c(a.toString('utf8'), b.toString('utf8'), f))) continue;
     out.push({ file: f, change: !a ? 'added' : !b ? 'removed' : 'changed', treeText: b === null ? null : b.toString('utf8'), sourceText: a === null ? null : a.toString('utf8') });
   }
-  return out;
+  const leftOut = [];
+  const kept = out.filter((d) => {
+    const h = SPLIT_HELPERS.find((x) => x.file === d.file);
+    if (!h || d.change !== 'added') return true;
+    leftOut.push({ file: h.file, why: h.why });
+    return false;
+  });
+  Object.defineProperty(kept, 'leftOut', { value: leftOut, enumerable: false });
+  return kept;
 }
 // A file reads an old page when, outside its comments, a read call's argument names the page as a path
 // (spec §6): a string or template literal ending `dashboard/<page>.html`, a template literal ending
