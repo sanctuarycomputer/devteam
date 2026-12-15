@@ -1,11 +1,12 @@
 // kit-line@1 (kit-1779): a test edits the kit by a line of its text, in the one script that holds it, wherever
 // the kit keeps it: the single devteam.mjs at the source, the modules under scripts/lib/ in the package.
-// K1 to K7, as in the ticket's spec.
+// K1 to K12, as in the ticket's spec (K10 to K12: final-1 F1, a write never leaves the copy under test).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { SINGLE, editKit, editKitAll, kitCode, kitEntry, kitFileOf, kitNames, kitScript, singleScript } from './lib/kit-line.mjs';
 
 const LAUNCHER = '// devteam-launcher: kit-package@1';
@@ -127,4 +128,37 @@ test('K9 editKitAll: each pair in turn, in the text the pairs before it left; a 
     assert.deepEqual(editKitAll(d, []), [], 'K9 no pairs: nothing to return');
     assert.deepEqual(['devteam.mjs', 'lib/state.mjs', 'lib/settings.mjs'].map((f) => read(d, f)), after, 'K9 no pairs: nothing written');
   } finally { gone(d); }
+});
+
+test('K10 a symbolic link under scripts/ is no script of the kit: not listed, not edited, and the file it points at is untouched', () => {
+  const d = kitOf({ 'devteam.mjs': 'const A = 1;\n' });
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-kit-line-out-'));
+  try {
+    fs.writeFileSync(path.join(out, 'outside.mjs'), 'const OUTSIDE = 1;\n');
+    fs.symlinkSync(path.join(out, 'outside.mjs'), path.join(d, 'scripts', 'link.mjs'));
+    assert.deepEqual(kitCode(d), ['scripts/devteam.mjs'], 'K10 the link is not listed');
+    assert.throws(() => editKit(d, 'const OUTSIDE = 1;', 'const OUTSIDE = 2;'), /the kit has "const OUTSIDE = 1;"/, "K10 its text is not the kit's");
+    assert.equal(fs.readFileSync(path.join(out, 'outside.mjs'), 'utf8'), 'const OUTSIDE = 1;\n', 'K10 the outside file is untouched');
+  } finally { gone(d); gone(out); }
+});
+
+test('K11 a script whose real path is outside kitDir (scripts/ itself a link) is refused, and nothing is written', () => {
+  const out = kitOf({ 'devteam.mjs': 'const A = 1;\n' });
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-kit-line-'));
+  try {
+    fs.symlinkSync(path.join(out, 'scripts'), path.join(d, 'scripts'));
+    assert.throws(() => editKit(d, 'const A = 1;', 'const A = 2;'), (e) => e instanceof assert.AssertionError && /scripts\/devteam\.mjs is outside the kit/.test(e.message), 'K11 refused: outside the kit');
+    assert.equal(read(out, 'devteam.mjs'), 'const A = 1;\n', 'K11 nothing written');
+  } finally { gone(d); gone(out); }
+});
+
+test("K12 the checkout's own kit is refused by every writer, before anything is read or written", () => {
+  // the checkout's kit as kit-line.mjs finds it: ../docs/devteam from test/. The text is one no script holds,
+  // so a missing guard fails on the message (the kit has …) and never writes the checkout.
+  const own = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'devteam');
+  const refused = (e) => e instanceof assert.AssertionError && /is the checkout's own kit; edit a copy/.test(e.message);
+  assert.throws(() => editKit(own, 'kit-line K12: no script holds this', 'x'), refused, 'K12 editKit refuses the checkout');
+  assert.throws(() => editKitAll(own, [['kit-line K12: no script holds this', 'x']]), refused, 'K12 editKitAll refuses the checkout');
+  assert.throws(() => singleScript(own), refused, 'K12 singleScript refuses the checkout');
+  assert.throws(() => editKit(path.join(own, 'scripts', '..'), 'kit-line K12: no script holds this', 'x'), refused, 'K12 by another spelling of the path');
 });
