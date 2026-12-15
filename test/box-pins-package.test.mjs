@@ -68,20 +68,21 @@ const builds = fs.readdirSync(splitDir).filter((f) => /^manifest.*\.json$/.test(
 });
 const OV = await loadOverlay(splitDir);
 assert.deepEqual(OV.problems, [], 'the overlay loads');
-// the two areas left out write only under test/ (their files/ and their patches' targets) and override
-// no declaration, so leaving them out can't change the CLI's files
+// the two areas left out change only files under test/, so leaving them out can't change the CLI's:
+// their rules and overrides run here on the split with every tracked file outside test/, and what they
+// change, their files/ and their patches' targets are all under test/
 const LEFT_OUT = ['tests', 'apps-tests'];
-const outsideTest = (area) => {
-  const dir = path.join(splitDir, 'overlay', area);
-  const files = [];
-  const walkFiles = (rel) => { const at = path.join(dir, 'files', rel); if (!fs.existsSync(at)) return; for (const e of fs.readdirSync(at, { withFileTypes: true })) { const r = rel ? `${rel}/${e.name}` : e.name; if (e.isDirectory()) walkFiles(r); else files.push(r); } };
-  walkFiles('');
-  const pd = path.join(dir, 'patches');
-  const targets = fs.existsSync(pd) ? fs.readdirSync(pd).flatMap((f) => fs.readFileSync(path.join(pd, f), 'utf8').split('\n').filter((l) => l.startsWith('+++ ')).map((l) => l.slice(4).replace(/^b\//, ''))) : [];
-  return [...files, ...targets].filter((f) => !f.startsWith('test/'));
-};
-for (const area of LEFT_OUT) assert.deepEqual(outsideTest(area), [], `overlay area ${area} writes only under test/`);
-for (const f of OV.folders.filter((x) => LEFT_OUT.includes(x.name))) assert.deepEqual(f.overrides.map((o) => o.name), [], `overlay area ${f.name} overrides no declaration`);
+const leftOut = OV.folders.filter((f) => LEFT_OUT.includes(f.name));
+assert.deepEqual(leftOut.map((f) => f.name).sort(), [...LEFT_OUT].sort(), 'the overlay has both areas');
+const alone = await applyOverlay({ folders: leftOut, builds, show, paths: paths.filter((f) => !f.startsWith('test/')), sha: head });
+const plain = new Map(builds.flatMap(({ b }) => [...b.modules, ...(b.entry ? [b.entry] : [])].map((m) => [m.file, m.text])));
+const theirs = [
+  ...[...alone.text].filter(([f, text]) => plain.get(f) !== text).map(([f]) => f),
+  ...alone.files.map((x) => x.path),
+  ...leftOut.flatMap((f) => f.patches).flatMap((x) => [...fs.readFileSync(x.abs, 'utf8').matchAll(/^(?:---|\+\+\+) [ab]\/(.+)$/gm)].map((m) => m[1])),
+];
+assert.ok(theirs.includes('test/lib/cli-source.mjs'), 'the left-out rules ran');
+assert.deepEqual(theirs.filter((f) => !f.startsWith('test/')), [], 'the areas left out change only files under test/');
 const ov = await applyOverlay({ folders: OV.folders.filter((f) => !LEFT_OUT.includes(f.name)), ignored: OV.ignored, builds, show, paths, sha: head });
 const scripts = path.dirname(SCRIPT);
 const mine = (f) => f.startsWith(`${scripts}/`) && f.endsWith('.mjs');
@@ -201,6 +202,8 @@ test('DW2: a listed part in two files of a split tree is an error naming it', ()
   refused(changed(twice, TREE), 'probeHello', 'twice at --since');
 });
 
+const STATE = `${scripts}/lib/state.mjs`; // the module that holds init and ENTRY
+
 test('DW3: a change to a package file the image doesn\'t run is still a patch', () => {
   const f = holder(tree, 'probeHello');
   const metrics = holderOf(tree, 'cmdMetrics');
@@ -212,9 +215,12 @@ test('DW3: a change to a package file the image doesn\'t run is still a patch', 
     [metrics]: `${t.slice(0, m.index + m[0].length)}  // kit-1746 probe\n${t.slice(m.index + m[0].length)}`,
     // a module's generated imports region, in the module that holds a listed part
     [f]: tree[f].replace('/* imports start */\n', () => "/* imports start */\nimport { styleText } from 'node:util';\n"),
+    // and in the module that holds init, whose other lines all count
+    [STATE]: tree[STATE].replace('/* imports start */\n', () => "/* imports start */\nimport { styleText } from 'node:util';\n"),
     'docs/devteam/process/worker.md': '# Worker\n\nkit-1746 probe\n',
   };
-  assert.notEqual(edits[f], tree[f], 'the imports region is there to change');
+  assert.equal(new Set([metrics, f, STATE]).size, 3, 'three modules');
+  for (const x of [f, STATE]) assert.notEqual(edits[x], tree[x], `the imports region of ${x} is there to change`);
   const r = changed(TREE, commit('tree unlisted', TREE, edits));
   assert.equal(r.status, 0, `${r.stderr}${r.stdout}`);
   assert.equal(r.stdout, 'kind: patch\n');
@@ -253,5 +259,30 @@ test('a change to the entry\'s path the split writes into lib/state.mjs (ENTRY) 
   assert.equal(tree[state].split(anchor).length, 2, 'ENTRY declared once');
   const r = changed(TREE, commit('tree ENTRY', TREE, { [state]: tree[state].replace(anchor, () => `${anchor} // kit-1746 probe`) }));
   assert.equal(r.status, 3, `${r.stderr}${r.stdout}`);
+  assert.equal(r.stdout, minor(['(rest)']));
+});
+
+test('a load-time statement in a module, outside every declaration, is a minor', () => {
+  const f = holder(tree, 'probeHello');
+  const mark = '/* imports end */\n';
+  assert.equal(tree[f].split(mark).length, 2, `${f}: one imports region`);
+  const r = changed(TREE, commit('tree statement', TREE, { [f]: tree[f].replace(mark, () => `${mark}process.env.KIT_1746 = '1';\n`) }));
+  assert.equal(r.status, 3, `statement: ${r.stderr}${r.stdout}`);
+  assert.equal(r.stdout, minor(['(rest)']));
+});
+
+test('a change to init is a minor after a template line in it that reads as a declaration', () => {
+  // a template in init may hold a line at column 0 that fileParts takes for a declaration: it ends
+  // init's place there, and the rest of init is that name's
+  const open = /^shotScript = .*`\(async \(\) => \{\n/m;
+  const value = "\nSUPERVISOR_UP_FILE = runPath('supervisor-up.json');\n";
+  const t = tree[STATE].replace(open, (m) => `${m}const k1746 = 1;\n`);
+  const P = fileParts(t, STATE);
+  const at = lines(t.slice(0, t.indexOf(value) + 1)).length;
+  assert.equal(t.split(value).length, 2, 'SUPERVISOR_UP_FILE set once');
+  assert.ok(P.places.get('k1746').some((x) => x.from <= at && at <= x.to), 'the template line takes the rest of init');
+  const from = commit('tree template', TREE, { [STATE]: t });
+  const r = changed(from, commit('tree template value', from, { [STATE]: t.replace(value, () => value.replace('up.json', 'up-1746.json')) }));
+  assert.equal(r.status, 3, `template: ${r.stderr}${r.stdout}`);
   assert.equal(r.stdout, minor(['(rest)']));
 });
