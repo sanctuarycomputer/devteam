@@ -47783,8 +47783,9 @@ const IMAGE_RUNS = {
 // in what IMAGE_RUNS names: a file a glob matches (either side of a rename), a listed part whose
 // leaves changed (judged as partsChanged judges them) in whichever of the CLI's files holds it (the
 // script, or once split its entry and lib/ modules), named as a part of the script, and the script's
-// rest (the single file's r: leaf, never a region's rest; in a split tree the launcher, the entry and
-// init). With smoke, also what the image's readers print of a project on each kit. Dies with 2 when
+// rest (the single file's r: leaf, never a region's rest; in a split tree what runs at load: the
+// launcher, the entry, init's module and every module's lines outside its declarations, but no imports
+// region). With smoke, also what the image's readers print of a project on each kit. Dies with 2 when
 // it can't tell, a listed part in no file or in two among it.
 async function imageChanges(since, to, { smoke = false } = {}) {
   const cant = (why) => die(`box-pins changed: ${why}`, 2);
@@ -47857,15 +47858,18 @@ async function imageChanges(since, to, { smoke = false } = {}) {
     }
     // the rest: the single file's own (r:, the imports, the Node check, the re-exec). On a split side,
     // what every image command runs whole, unless a listed part holds the change: the launcher, the
-    // entry, and the modules' load-time work. That is a module's own r:, and in the module that holds
-    // init every leaf: init is where the split moves a listed part's value (homeAt's,
-    // SUPERVISOR_UP_FILE's), leaving `export let` in its place, and a line of a template in it can read
-    // as a declaration and take what follows. An imports region is a tool's to write and merge checks
-    // it (generated_regions), so it never counts in a module.
+    // entry (their order too, which no leaf's text shows), and the modules' load-time work. That is
+    // what is outside a module's declarations, and in the module that holds init every leaf: init is
+    // where the split moves a listed part's value (homeAt's, SUPERVISOR_UP_FILE's), leaving `export
+    // let` in its place, a line of a template in it can read as a declaration and take what follows,
+    // and ENTRY is beside it. An imports region is a tool's to write and merge checks it
+    // (generated_regions), so it never counts in a module.
     if (f === S && !base.split && !head.split) { if (leaves.includes('r:')) add(S, '(rest)'); }
     else {
       const whole = f === S || f === entryFile, init = B.places.has('init') || H.places.has('init');
-      if (leaves.some((k) => !held.has(k) && (whole || k === 'r:' || (init && k !== 'r:imports')))) add(S, '(rest)');
+      const runs = (k) => whole || (k !== 'r:imports' && (init || k.startsWith('r:')));
+      const moved = whole && bt !== ht && !leaves.length;
+      if (moved || leaves.some((k) => !held.has(k) && runs(k))) add(S, '(rest)');
     }
   }
   if (smoke) for (const command of await smokeDiffers()) add('(smoke)', command);
