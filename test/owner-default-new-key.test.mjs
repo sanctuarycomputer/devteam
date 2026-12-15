@@ -11,13 +11,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture } from './lib/kit.mjs';
-import { ask, editSettings, merge, onMain, SCRIPT, swap } from './lib/kit-1205-owner-default-drift.mjs';
+import { editKit, kitNames } from './lib/kit-line.mjs';
+import { ask, editSettings, kitOf, merge, onMain } from './lib/kit-1205-owner-default-drift.mjs';
 import { CONSTITUTION, release } from './lib/owner-default-new-key.mjs';
 
 test('N1: a sync that adds a new owner key and leaves it unset merges under "adopt" with no answer', () => {
   const F = fleetFixture('newkey-unset');
   try {
-    assert.doesNotMatch(fs.readFileSync(path.join(F.old, SCRIPT), 'utf8'), /\bfresh_knob\b/, 'the kit has never named the new key');
+    assert.ok(!kitNames(kitOf(F.old), /\bfresh_knob\b/), 'the kit has never named the new key');
     release(F)();
     const r = merge(F, 'devteam-sync-v0.3.0');
     assert.equal(r.status, 0, r.text);
@@ -90,7 +91,7 @@ test('N6: a key the base kit already names is not new: gaining a default there i
   const F = fleetFixture('newkey-named');
   try {
     const { old, g } = F;
-    fs.writeFileSync(path.join(old, SCRIPT), swap(fs.readFileSync(path.join(old, SCRIPT), 'utf8'), '\nconst OWNER_SETTINGS = {\n', '\n// fresh_knob: reserved\nconst OWNER_SETTINGS = {\n'));
+    editKit(kitOf(old), 'const OWNER_SETTINGS = {\n', 'const OWNER_SETTINGS = {\n  // fresh_knob: reserved\n');
     g(['commit', '-qam', 'the kit names fresh_knob'], old);
     g(['push', '-q', 'origin', 'main'], old);
     release(F)();

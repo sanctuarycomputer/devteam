@@ -1,0 +1,8 @@
+{
+  "name": "looper",
+  "on": "before-stop",
+  "do": {
+    "check": "true"
+  },
+  "retries": -1
+}

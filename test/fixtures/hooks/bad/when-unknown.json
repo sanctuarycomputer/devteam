@@ -1,0 +1,10 @@
+{
+  "name": "branchy",
+  "on": "build-done",
+  "when": {
+    "branch": "main"
+  },
+  "do": {
+    "check": "true"
+  }
+}

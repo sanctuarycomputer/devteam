@@ -1,0 +1,23 @@
+{
+  "name": "plain-words",
+  "on": [
+    "spec-ready",
+    "plan-ready"
+  ],
+  "when": {
+    "role": "worker",
+    "model_tier": [
+      "fast",
+      "strong"
+    ]
+  },
+  "do": {
+    "critic": {
+      "rubric": "Plain words, no jargon.",
+      "tier": "fast"
+    }
+  },
+  "effect": "record",
+  "spawn": true,
+  "retries": 3
+}

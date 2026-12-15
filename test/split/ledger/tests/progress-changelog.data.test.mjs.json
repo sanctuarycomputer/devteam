@@ -1,0 +1,7 @@
+{
+  "file": "test/progress-changelog.data.test.mjs",
+  "ticket": "kit-1770-apps-port-changelog",
+  "sha256": "4b292d9ce80fe4d3c7afd80f87e777ef0b98f4ae97defc7a4bf9da0c7f3598c3",
+  "source_sha256": "267e8222848eab19162e38611bf05547cd426735530efa799bdfe44a4aafb83c",
+  "note": "kit-1770-apps-port-changelog: the block's functions are imported from the app's lib-dist/lib/board-changelog.js in place of index.html's text run in vm; every test as main has it"
+}

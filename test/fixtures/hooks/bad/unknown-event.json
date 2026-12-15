@@ -1,0 +1,7 @@
+{
+  "name": "lunch-check",
+  "on": "before-lunch",
+  "do": {
+    "check": "true"
+  }
+}

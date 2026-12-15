@@ -1,0 +1,10 @@
+{
+  "name": "typo",
+  "on": "build-done",
+  "whn": {
+    "kind": "fix"
+  },
+  "do": {
+    "check": "true"
+  }
+}

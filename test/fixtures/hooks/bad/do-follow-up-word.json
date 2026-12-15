@@ -1,0 +1,7 @@
+{
+  "name": "follow-word",
+  "on": "after-merge",
+  "do": {
+    "follow-up": "x"
+  }
+}
