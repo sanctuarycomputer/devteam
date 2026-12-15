@@ -22935,10 +22935,10 @@ async function cmdCanvas(ask = null) {
     let text = null, tree = null, dir = null;
     if (at === null) {
       const open = await askSession('show');
-      if (open?.unknown) die(`canvas ${s}: ${open.error}, so nothing is exported`);
+      // held, and no answer that can be told: what it holds may be ahead of the file, so never the file then
+      if (open?.error) die(`canvas ${s}: ${open.error}; nothing exported`);
       if (open?.doc) text = JSON.stringify(open.doc);
       else if (fs.existsSync(path.join(folderIn(wt, s), 'canvas.json'))) text = fs.readFileSync(path.join(folderIn(wt, s), 'canvas.json'), 'utf8');
-      else if (open?.error) die(`canvas ${s}: ${open.error}`);
       if (text !== null) dir = folderIn(wt, s);
     }
     if (text === null) {
@@ -22967,8 +22967,9 @@ async function cmdCanvas(ask = null) {
       for (const f of r.files) process.stdout.write(r.files.length === 1 ? f.text : `==> ${f.name} <==\n${f.text}`);
       return;
     }
-    const outDir = flagStr('out');
-    if (!outDir) die('canvas export: --out names a folder');
+    if (!flagStr('out')) die('canvas export: --out names a folder');
+    // resolved: lstat follows a link spelled with a slash after it
+    const outDir = path.resolve(flagStr('out'));
     const badName = r.files.find((f) => !/^[a-z0-9][a-z0-9-]*\.(html|css|json|md)$/.test(f.name));
     if (badName) die(`canvas export: the exporter named a file ${JSON.stringify(badName.name)}, not one it writes; nothing written`);
     // every image's bytes first: from the canvas's folder as read (never through a link), else from its tree
@@ -22990,16 +22991,20 @@ async function cmdCanvas(ask = null) {
       }
       return buf ?? die(`canvas ${s}: images/${f} is not in the canvas's folder; nothing written`);
     });
-    let st = null;
-    try { st = fs.lstatSync(outDir); } catch (e) { if (e.code !== 'ENOENT') die(`canvas export: ${outDir}: ${e.code}; nothing written`); }
-    if (st && !(st.isDirectory() && fs.readdirSync(outDir).length === 0)) die(`canvas export: ${outDir} is there and not an empty folder; nothing written`);
-    if (!st) fs.mkdirSync(outDir, { recursive: true });
+    let st = null, taken = false;
+    try { st = fs.lstatSync(outDir); taken = !st.isDirectory() || fs.readdirSync(outDir).length > 0; } catch (e) { if (e.code !== 'ENOENT') die(`canvas export: ${outDir}: ${e.code}; nothing written`); }
+    if (taken) die(`canvas export: ${outDir} is there and not an empty folder; nothing written`);
+    if (!st) try { fs.mkdirSync(outDir, { recursive: true }); } catch (e) { die(`canvas export: ${outDir} can't be made (${e.code}); nothing written`); }
     // never over a file: one made meanwhile stops the export where it is, said
     try {
       for (const f of r.files) fs.writeFileSync(path.join(outDir, f.name), f.text, { flag: 'wx' });
       if (images.length) fs.mkdirSync(path.join(outDir, 'images'));
       images.forEach((f, i) => fs.writeFileSync(path.join(outDir, 'images', f), bytes[i], { flag: 'wx' }));
-    } catch (e) { die(`canvas export: ${outDir} changed while it was written (${e.code}); what is there is partial`); }
+    } catch (e) {
+      let none = false;
+      try { none = fs.readdirSync(outDir).length === 0; } catch {}
+      die(`canvas export: ${outDir} ${e.code === 'EEXIST' ? 'changed while it was written' : "can't be written"} (${e.code}); ${none ? 'nothing written' : 'what is there is partial'}`);
+    }
     return out(`canvas ${s}: ${many(r.files.length, 'file')}${images.length ? ` and ${many(images.length, 'image')}` : ''} written to ${outDir}`);
   }
   // apply, checkout and take (kit-658; the design's "The supervisor's edits"): any session's, named as by. Each

@@ -68,6 +68,7 @@ const odd = (doc, r) => {
   if (mark === 'export-bad-file') return { ...r, files: [{ name: '../escaped.html', text: 'x\\n' }, ...r.files] };
   if (mark === 'export-dot-file') return { ...r, files: [{ name: '.hidden.html', text: 'x\\n' }, ...r.files] };
   if (mark === 'export-bad-image') return { ...r, report: { ...r.report, images: ['../escaped.png', ...r.report.images] } };
+  if (mark === 'export-image-twice') return { ...r, report: { ...r.report, images: [...r.report.images, r.report.images[0]] } };
   if (mark === 'export-twice') return { ...r, files: [...r.files, r.files[0]] };
   return r;
 };
@@ -85,10 +86,15 @@ function overDoc() {
 // A project with the wrapper as its canvas.mjs, and: demo, open for editing (doc-export.json in its worktree, its
 // images beside it); shop, on main only, in two versions (hostile.json, then doc-export.json); slow and over, and
 // one canvas for each of the wrapper's marks, on main only.
-const MARKS = ['export-sleeps', 'export-exits', 'export-bad-file', 'export-dot-file', 'export-bad-image', 'export-twice'];
+const MARKS = ['export-sleeps', 'export-exits', 'export-bad-file', 'export-dot-file', 'export-bad-image', 'export-image-twice', 'export-twice'];
 async function setup(name, env = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), `${name}-home-`));
-  const P = project(name, env);
+  let P = null;
+  const done = () => { P?.F.done(); fs.rmSync(home, { recursive: true, force: true }); };
+  // a step that throws leaves no folder behind
+  try { P = project(name, env); return { ...await filled(P, home), done }; } catch (e) { done(); throw e; }
+}
+async function filled(P, home) {
   const scripts = path.join(P.F.old, 'docs/devteam/scripts');
   fs.renameSync(path.join(scripts, 'canvas.mjs'), path.join(scripts, 'canvas-real.mjs'));
   const starts = path.join(home, 'export-starts.txt');
@@ -135,7 +141,7 @@ async function setup(name, env = {}) {
   P.g(['fetch', '-q', 'origin'], P.F.old);
   const logDir = path.join(P.F.old, 'docs/devteam/run/log');
   const logNow = () => (fs.existsSync(logDir) ? filesIn(logDir) : {});
-  return { P, H, cli, ok, err, shopV1, shopV2, onMain, logNow, startsOf, done: () => { P.F.done(); fs.rmSync(home, { recursive: true, force: true }); } };
+  return { P, H, cli, ok, err, shopV1, shopV2, onMain, logNow, startsOf };
 }
 
 test('canvas export: the command prints a canvas\'s export from its worktree, main or a version on main, writes it with --out into an empty folder with its images, and writes nothing else', { timeout: 280000 }, async () => {
@@ -168,6 +174,25 @@ test('canvas export: the command prints a canvas\'s export from its worktree, ma
     for (const x of [...report.loose.map((l) => l.id), ...report.images]) assert.ok(err(web).includes(x), `the report on stderr names ${x}\n${err(web)}`);
     assert.match(err(web), /loose layer/, 'the report in words');
     assert.doesNotMatch(web.out, /loose layer/, 'the report is not on stdout');
+    // held by a session that doesn't answer (its lock, a live process's, and no dashboard): what it holds may be
+    // ahead of the file, so nothing is exported, file there or not; main's, asked for, still is
+    const lock = path.join(P.F.old, 'docs/devteam/run/canvas/demo.lock');
+    const file = path.join(P.dir('demo'), 'canvas.json');
+    fs.mkdirSync(path.dirname(lock), { recursive: true });
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, id: 'f00d' }));
+    for (const label of ['a held canvas', 'a held canvas with no file']) {
+      if (label.endsWith('no file')) fs.renameSync(file, `${file}.aside`);
+      const h = await cli(['canvas', 'export', 'demo', '--web']);
+      assert.equal(h.status, 1, `${label}: refused\n${h.text}`);
+      assert.match(h.text, /canvas demo: a dashboard \(process \d+\) has it open and didn't answer; nothing exported/, `${label}: says why`);
+      assert.equal(h.out, '', `${label}: prints no export`);
+    }
+    fs.renameSync(`${file}.aside`, file);
+    fs.rmSync(lock);
+    // instances cut at the cap: named on stderr
+    const slowCut = C.exportWeb(slowDoc()).report.cut.map((x) => x.id);
+    assert.ok(slowCut.length, 'slow\'s web export cuts instances');
+    assert.ok(err(await ok(['canvas', 'export', 'slow', '--web'])).includes(`${slowCut.length} instance${slowCut.length === 1 ? '' : 's'} cut, written as empty boxes, past the export's ${C.EXPORT_MAX_CHARS} characters: ${slowCut.join(', ')}\n`), 'the cut instances, named on stderr');
     // main's: the canvas show finds (no worktree), --at main, and a version of the folder on main by its tree
     const shopSpec = (doc, tree) => printed(C.exportSpec(doc, { slug: 'shop', tree }));
     assert.equal((await ok(['canvas', 'export', 'shop', '--spec'])).out, shopSpec(EXPORT_DOC, S.shopV2), 'shop: main\'s, cited at main\'s tree');
@@ -281,10 +306,29 @@ test('canvas export: the command prints a canvas\'s export from its worktree, ma
       const elsewhere = path.join(scratch, 'elsewhere');
       fs.mkdirSync(elsewhere);
       fs.symlinkSync(elsewhere, path.join(scratch, 'link'));
-      const k = await cli(['canvas', 'export', 'demo', '--web', '--out', path.join(scratch, 'link')]);
-      assert.equal(k.status, 1, `a link to an empty folder: refused\n${k.text}`);
-      assert.match(k.text, /not an empty folder; nothing written/, 'a link to an empty folder: says why');
-      assert.deepEqual(filesIn(elsewhere), {}, 'a link to an empty folder: nothing written where it points');
+      for (const [label, at] of [['a link to an empty folder', 'link'], ['a link to an empty folder, with a slash', 'link/'], ['a link to an empty folder, with a slash and a dot', 'link/.']]) {
+        const k = await cli(['canvas', 'export', 'demo', '--web', '--out', `${scratch}/${at}`]);
+        assert.equal(k.status, 1, `${label}: refused\n${k.text}`);
+        assert.match(k.text, /not an empty folder; nothing written/, `${label}: says why`);
+        assert.deepEqual(fs.readdirSync(elsewhere), [], `${label}: nothing written where it points`);
+      }
+      // a folder that can't be made, and one that can't be written: each said as it is
+      fs.symlinkSync(path.join(scratch, 'nowhere'), path.join(scratch, 'dangling'));
+      const un = await cli(['canvas', 'export', 'demo', '--web', '--out', path.join(scratch, 'dangling', 'sub')]);
+      assert.equal(un.status, 1, `a folder that can't be made: refused\n${un.text}`);
+      assert.match(un.text, /canvas export: \S+ can't be made \(E[A-Z]+\); nothing written/, 'a folder that can\'t be made: says why');
+      if (process.getuid() !== 0) { // root writes into any folder
+        const shut = path.join(scratch, 'shut');
+        fs.mkdirSync(shut, { mode: 0o555 });
+        const sh = await cli(['canvas', 'export', 'demo', '--web', '--out', shut]);
+        assert.equal(sh.status, 1, `a folder that can't be written: refused\n${sh.text}`);
+        assert.match(sh.text, /canvas export: \S+ can't be written \(EACCES\); nothing written/, 'a folder that can\'t be written: says why');
+        fs.chmodSync(shut, 0o000);
+        const un2 = await cli(['canvas', 'export', 'demo', '--web', '--out', shut]);
+        fs.chmodSync(shut, 0o755);
+        assert.equal(un2.status, 1, `a folder that can't be read: refused\n${un2.text}`);
+        assert.match(un2.text, /canvas export: \S+: EACCES; nothing written/, 'a folder that can\'t be read: says why');
+      }
       // the names the exporter gives, checked before anything is written: a path out, a hidden file, an image's path
       for (const [mark, words] of [
         ['export-bad-file', /the exporter named a file "\.\.\/escaped\.html", not one it writes; nothing written/],
@@ -303,6 +347,9 @@ test('canvas export: the command prints a canvas\'s export from its worktree, ma
       const t = await cli(['canvas', 'export', 'export-twice', '--web', '--out', twice]);
       assert.equal(t.status, 1, `a name twice: refused\n${t.text}`);
       assert.match(t.text, /changed while it was written \(EEXIST\); what is there is partial/, 'a name twice: never written over');
+      const again = await cli(['canvas', 'export', 'export-image-twice', '--web', '--out', path.join(scratch, 'image-twice')]);
+      assert.equal(again.status, 1, `an image twice: refused\n${again.text}`);
+      assert.match(again.text, /changed while it was written \(EEXIST\); what is there is partial/, 'an image twice: never written over');
     } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
     // no log line, and nothing changed in the canvas's folder, its worktree or the main checkout
     assert.deepEqual(S.logNow(), before.log, 'exporting writes no log line');
