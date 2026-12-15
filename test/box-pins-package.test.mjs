@@ -286,3 +286,5 @@ test('a change to init is a minor after a template line in it that reads as a de
   assert.equal(r.status, 3, `template: ${r.stderr}${r.stdout}`);
   assert.equal(r.stdout, minor(['(rest)']));
 });
+
+test('a change to a declaration in the split tree\'s entry (guard) is the script\'s rest, a minor', restCase('entry guard', 'docs/devteam/scripts/cli.mjs', 'function guard() {'));
