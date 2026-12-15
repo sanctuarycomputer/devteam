@@ -36850,13 +36850,15 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
 
 // A canvas's export (canvas-doc@1 §11) in a child process of its own, so a large one never holds the
 // dashboard's thread (GET /api/canvas/export, canvas@1 §8): canvas.mjs's exporter for `target` on the
-// document, sent on the child's stdin as it is now (read before any wait), its answer on stdout. Killed past
-// `ms`. The child gets no environment (no NODE_OPTIONS of the dashboard's). Asks of the same input while
-// one runs share it. → the exporter's { ok, files, report } or { ok: false, errors }, { timeout: true }, or
-// { failed: why }.
+// document, sent on the child's stdin as it is now (read before any wait), its answer on stdout. The child
+// gets no environment (no NODE_OPTIONS of the dashboard's). Asks of the same input share one, waiting or
+// running. At most 4 children run at once; any more wait their turn, first come first. `ms` runs from the ask,
+// the wait in it: past it a child is killed, and one that never got its turn never starts. → the exporter's
+// { ok, files, report } or { ok: false, errors }, { timeout: true }, or { failed: why }.
 function canvasExportRun({ doc, target, slug, tree, ms = 30000 }) {
   const input = JSON.stringify({ doc, target, slug, tree });
   const running = (canvasExportRun.running ??= new Map());
+  const turns = (canvasExportRun.turns ??= { free: 4, waiting: [] });
   const key = sha256(input);
   if (running.has(key)) return running.get(key);
   const child = [
@@ -36868,21 +36870,32 @@ function canvasExportRun({ doc, target, slug, tree, ms = 30000 }) {
     'process.stdout.write(JSON.stringify(r));',
   ].join('\n');
   const job = new Promise((resolve) => {
-    let late = false;
-    let p = null;
+    let late = false, p = null, has = false;
     // why goes to the dashboard's own log (run/dashboard.log): the 500 carries none
     const failed = (why) => { warn(`canvas export ${slug} (${target}): its child failed (${String(why).slice(0, 200)})`); resolve({ failed: why }); };
-    const timer = setTimeout(() => { late = true; p?.kill('SIGKILL'); }, ms);
-    try {
-      p = execFile(process.execPath, ['--input-type=module', '-e', child, path.join(here, 'canvas.mjs')], { env: {}, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }, (e, so) => {
-        clearTimeout(timer);
-        if (late) return resolve({ timeout: true });
-        if (e) return failed(e.code ?? e.message);
-        try { resolve(JSON.parse(so)); } catch { failed('its answer is not JSON'); }
-      });
-      p.stdin.on('error', () => {});
-      p.stdin.end(input);
-    } catch (e) { clearTimeout(timer); failed(e.code ?? e.message); }
+    const start = () => {
+      has = true;
+      turns.free--;
+      try {
+        p = execFile(process.execPath, ['--input-type=module', '-e', child, path.join(here, 'canvas.mjs')], { env: {}, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }, (e, so) => {
+          ended();
+          if (late) return resolve({ timeout: true });
+          if (e) return failed(e.code ?? e.message);
+          try { resolve(JSON.parse(so)); } catch { failed('its answer is not JSON'); }
+        });
+        p.stdin.on('error', () => {});
+        p.stdin.end(input);
+      } catch (e) { ended(); failed(e.code ?? e.message); }
+    };
+    // its place, once, to the first that waits
+    const ended = () => { clearTimeout(timer); if (!has) return; has = false; turns.free++; turns.waiting.shift()?.(); };
+    const timer = setTimeout(() => {
+      late = true;
+      if (p) return p.kill('SIGKILL');
+      turns.waiting.splice(turns.waiting.indexOf(start), 1);
+      resolve({ timeout: true });
+    }, ms);
+    if (turns.free > 0) start(); else turns.waiting.push(start);
   }).finally(() => running.delete(key));
   running.set(key, job);
   return job;

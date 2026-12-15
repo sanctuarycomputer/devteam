@@ -15,7 +15,7 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { testDir } from './lib/kit.mjs';
 import { request, shapeErrors } from './lib/canvas-fake.mjs';
-import { ART, closeAll, draw, heard, join, person, project, until } from './lib/canvas-saving-fixture.mjs';
+import { ART, closeAll, draw, heard, join, person, project, sleep, until } from './lib/canvas-saving-fixture.mjs';
 
 const FIX = path.join(testDir, 'fixtures', 'canvas');
 const C = await import(pathToFileURL(path.join(testDir, '..', 'docs', 'devteam', 'scripts', 'canvas.mjs')).href);
@@ -51,9 +51,9 @@ const marked = (mark) => ({ ...EXPORT_DOC, pages: [{ ...EXPORT_DOC.pages[0], nam
 // The project's canvas.mjs, which the command and the dashboard's export child load from the scripts folder:
 // the kit's (moved to canvas-real.mjs, everything re-exported) but for a document whose first page names a
 // misbehaviour, so the guards behind the exporter are reached: a file or image name it shouldn't give, a name
-// twice, an export that takes 2 s or 120 s (sleeping, no CPU), a child that exits. The last two each add a
-// line, the mark, their pid and how many environment variables they have, to the file `starts` names, so the children an export started are counted
-// whenever they ran.
+// twice, an export that takes 2 s or 120 s (sleeping, no CPU; the marks export-sleeps and -b to -e), a child
+// that exits. The last two each add a line, the mark, their pid and how many environment variables they have, to
+// the file `starts` names, so the children an export started are counted whenever they ran.
 const wrapper = (starts) => `export * from './canvas-real.mjs';
 import * as R from './canvas-real.mjs';
 import fs from 'node:fs';
@@ -61,7 +61,7 @@ const started = (mark) => fs.appendFileSync(${JSON.stringify(starts)}, \`\${mark
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const odd = (doc, r) => {
   const mark = doc?.pages?.[0]?.name;
-  if (mark === 'export-sleeps') { started(mark); pause(120000); }
+  if (/^export-sleeps(-[b-e])?$/.test(mark)) { started(mark); pause(120000); }
   if (mark === 'export-sleeps-2s') pause(2000);
   if (mark === 'export-exits') { started(mark); process.exit(3); }
   if (!r.ok) return r;
@@ -397,16 +397,22 @@ test('canvas export: GET /api/canvas/export answers the open canvas\'s export an
     // worktree is on another branch, with no session
     S.onMain('invalid', { canvas: 1 });
     S.onMain('pair', marked('export-sleeps-2s'));
+    for (const x of ['b', 'c', 'd', 'e']) S.onMain(`export-sleeps-${x}`, marked(`export-sleeps-${x}`));
     await ok(['canvas', 'new', 'strayed', '--title', 'Strayed', '--summary', 'A canvas']);
     P.g(['switch', '-q', '-c', 'elsewhere'], P.wt('strayed'));
     D = await P.start(S.H);
     const get = (q, headers = {}) => request(`${D.url}/api/canvas/export?${q}`, { headers });
-    // two asks of an export that would take 120 s, under the route's own limit: they
-    // share one child, and are answered at the end of this test, past 30 s
+    // exports that would take 120 s, under the route's own limit: two asks of one, which share a child, and three
+    // more fill the 4 children a dashboard runs at once. A fifth waits its turn; each is answered past 30 s
     const t0 = performance.now();
     // (a failure: kept, so a check that fails first is the one reported, not these asks' close)
-    const sleepers = [1, 2].map(() => get('slug=export-sleeps&target=web&at=main').then((r) => ({ r, ms: performance.now() - t0 }), (e) => ({ r: { status: e.message }, ms: performance.now() - t0 })));
-    await until(() => exportChildren(P).length > 0 && S.startsOf('export-sleeps').length > 0, 'the sleeping export\'s child', 60000);
+    const sleeper = (slug) => { const from = performance.now(); return get(`slug=${slug}&target=web&at=main`).then((r) => ({ r, ms: performance.now() - from }), (e) => ({ r: { status: e.message }, ms: performance.now() - from })); };
+    const FOUR = ['export-sleeps', 'export-sleeps-b', 'export-sleeps-c', 'export-sleeps-d'];
+    const sleepers = ['export-sleeps', ...FOUR].map(sleeper);
+    await until(() => FOUR.every((m) => S.startsOf(m).length > 0), 'four sleeping exports\' children', 60000);
+    sleepers.push(sleeper('export-sleeps-e'));
+    await sleep(2000);
+    assert.ok(S.startsOf('export-sleeps-e').length === 0 || performance.now() - t0 > 29000, 'a fifth export waits its turn while four run');
     // the open canvas: a page on it, saving paused (another file staged in its worktree), an edit drawn, so the
     // session's document is ahead of its file: the export is the session's, at its rev
     const ana = await join(D.url, 'demo', person('p-ana', 'Ana'));
@@ -417,6 +423,12 @@ test('canvas export: GET /api/canvas/export answers the open canvas\'s export an
     const session = JSON.parse((await ok(['canvas', 'show', 'demo', '--json'])).out).doc;
     assert.equal(session.pages[0].name, 'Drawn in the session');
     assert.ok(!P.text('demo').includes('Drawn in the session'), 'the file is behind the session');
+    // a quick export asked while the four still run (15 s in, so it has that long after they are stopped): it
+    // waits for a place, then is answered
+    await sleep(Math.max(0, t0 + 15000 - performance.now()));
+    const turn = await get('slug=shop&target=web&at=main');
+    assert.equal(turn.status, 200, 'an export that waited its turn');
+    assert.ok(performance.now() - t0 > 29000, 'it waited for one of the four to end');
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'canvas-export-route-'));
     const logBefore = S.logNow();
     let last = session;
@@ -496,9 +508,8 @@ test('canvas export: GET /api/canvas/export answers the open canvas\'s export an
     // a large export runs in a child: the dashboard answers another request while it runs
     let answered = null;
     const slow = get('slug=slow&target=tokens&at=main').then((r) => { answered = r; return r; });
-    const sleeping = S.startsOf('export-sleeps').map(String);
-    await until(() => exportChildren(P).some((pid) => !sleeping.includes(pid)), 'the export\'s child process', 60000);
-    const child = exportChildren(P).find((pid) => !sleeping.includes(pid));
+    await until(() => exportChildren(P).length > 0, 'the export\'s child process', 60000);
+    const child = exportChildren(P)[0];
     const doc = await request(`${D.url}/api/canvas/doc?slug=shop&at=main`);
     assert.equal(doc.status, 200, 'another request, answered');
     assert.equal(answered, null, 'while the export had not answered');
@@ -508,7 +519,8 @@ test('canvas export: GET /api/canvas/export answers the open canvas\'s export an
     assert.ok(big.json.report.cut.length > 0, 'its web export reached the cap');
     assert.deepEqual(S.logNow(), settled.log, 'exporting writes no log line');
     assert.deepEqual(filesIn(P.dir('demo')), settled.demo, 'nor anything in the canvas\'s folder');
-    // past its limit, 30 s, the sleeping export's child is stopped, 90 s before it would have ended: 503 to both
+    // past its limit, 30 s from the ask, each sleeping export's child is stopped, 90 s before it would have ended:
+    // 503 to every ask, the one that waited first too
     for (const { r, ms } of await Promise.all(sleepers)) {
       assert.equal(r.status, 503, 'the child past its limit: 503');
       assert.equal(r.json, undefined, 'with no body');
@@ -516,6 +528,7 @@ test('canvas export: GET /api/canvas/export answers the open canvas\'s export an
     }
     // whenever each ran, the two asks began one child between them, and it is stopped
     const pids = S.startsOf('export-sleeps');
+    for (const m of [...FOUR, 'export-sleeps-e']) assert.ok(S.startsOf(m).every((pid) => !alive(pid)), `${m}: its child is stopped`);
     assert.equal(pids.length, 1, 'two asks of one export, one child');
     assert.match(fs.readFileSync(S.starts, 'utf8'), /^export-sleeps \d+ 0$/m, 'the child has no environment');
     assert.ok(!alive(pids[0]), 'the child past its limit is stopped');
