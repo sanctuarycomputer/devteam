@@ -25,6 +25,9 @@ const bodyOf = (name) => regionOf(name, src).replace(/^\s*\/\/.*$/gm, '');
 const words = (name) => regionOf(name, src).split('\n').filter((l) => l.startsWith('//')).map((l) => l.slice(3)).join(' ').replace(/\s+/g, ' ');
 const cut = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b, i); assert.ok(i >= 0 && j > i, `${a} … ${b}`); return src.slice(i, j); };
 
+// a function's text by its declaration: from its line to the first brace at column 0
+const declOf = (head) => { const i = src.indexOf(`\n${head}`), j = src.indexOf('\n}\n', i); assert.ok(i >= 0 && j > i, `the kit declares ${head}`); return src.slice(i, j + 3); };
+
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-boxhealth-'));
 after(() => fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 const NOWHERE = path.join(scratch, 'no-such-machine');
@@ -278,7 +281,7 @@ test('S10: stopped, it clears every timer and samples no more; startHub starts i
   assert.deepEqual([s.timers.live.size, s.timers.set > 0], [0, true], 'no timer set once stopped');
   // only a dashboard's kit hand-over closes a hub, and its process ends after: what can be pinned here
   // is that the hub's close() stops it
-  const hub = cut('\nfunction startHub(', '\n// ===== account rotation');
+  const hub = declOf('function startHub(');
   assert.match(hub, /const handle = \{ close\(\) \{[^\n]*\bhealth\.stop\(\);[^\n]*\} \};/);
   assert.match(hub, /recorder\.start\(\); health\.start\(\); \}\);/);
 });
@@ -518,7 +521,7 @@ test('S15d: a tick never overlaps itself, a second listen starts nothing more, a
   await step(s);
   assert.deepEqual([answer(s.health).status, answer(s.health).status], [500, 500]);
   assert.deepEqual(s.logs, ['hub: box health: the answer is over 1 MB, so none was given']);
-  const hub = cut('\nfunction startHub(', '\n// ===== account rotation');
+  const hub = declOf('function startHub(');
   assert.match(hub, /try \{ return health\.serve\(req, send\); \} catch \(e\) \{ health\.fail\('sampler', '\/box-health\.json', e\); return send\(500,/);
 });
 
@@ -764,15 +767,19 @@ function get(port, route, headers = {}) {
 function kitCopy(fakes) {
   const d = path.join(newDir(), 'kit');
   fs.cpSync(kit, d, { recursive: true, filter: (p) => !/[\\/](project|run)([\\/]|$)/.test(p.slice(kit.length)) });
-  const f = path.join(d, 'scripts', 'devteam.mjs');
-  let text = fs.readFileSync(f, 'utf8');
+  const scripts = path.join(d, 'scripts');
+  const files = fs.readdirSync(scripts, { recursive: true }).map((x) => path.join(scripts, String(x))).filter((x) => x.endsWith('.mjs'));
   for (const n of fakes ? PARTS : []) {
-    const end = `/* box-health-${n} end */`, from = text.indexOf(`/* box-health-${n} start */`), to = text.indexOf(end);
-    assert.ok(from > 0 && to > from, n);
-    text = `${text.slice(0, from)}${stub(n, fakes[n])}${text.slice(to + end.length)}`;
+    const held = files.filter((x) => fs.readFileSync(x, 'utf8').includes(`/* box-health-${n} start */`));
+    assert.equal(held.length, 1, `one kit file holds ${n}`);
+    const text = fs.readFileSync(held[0], 'utf8');
+    // the part's own code stays, under another name: other files import what its region exports
+    const decl = `const ${constOf(n)} = `, at = text.indexOf(decl, text.indexOf(`/* box-health-${n} start */`));
+    assert.ok(at > 0 && at < text.indexOf(`/* box-health-${n} end */`), `${n} declares ${constOf(n)}`);
+    const fake = fakes[n] ?? '{ start(ctx) {}, part(ctx, parts) {}, stop() {} }';
+    fs.writeFileSync(held[0], `${text.slice(0, at)}${decl}${fake};\nconst ${constOf(n)}Kept = ${text.slice(at + decl.length)}`);
   }
-  fs.writeFileSync(f, text);
-  return f;
+  return path.join(scripts, 'devteam.mjs');
 }
 let plain;
 const plainKit = () => (plain ??= kitCopy({}));

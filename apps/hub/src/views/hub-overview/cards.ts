@@ -3,12 +3,14 @@
 // openAt, the card's ⋯ menu and the card. plural, agoText, relNums and relCmp are lib/hub-overview-rules.ts's.
 // Its only changes are `export `, the types, and the shell's variables read through hubShellState (hs.items,
 // hs.fleetSet, hs.fleetBusy, hs.box, hs.urlOf, hs.ovBody); its two listeners (H:1512, 1513) are boot.ts's.
-import { PULSE_STATES, fleetSwitch, bindFleetSwitch } from '@shared/shell/shell';
+import { PULSE_STATES, escHtml, fleetSwitch, bindFleetSwitch } from '@shared/shell/shell';
 import { buttonHtml } from '@shared/ui/button';
 import { menuPopHtml } from '@shared/ui/menu-pop';
 import { hubShellState as hs } from '../hub-shell/state';
 import { frameFor, keyOf, select, setFleet } from '../hub-shell';
 import { unflash } from '@shared/flash/flash';
+import { presence, presenceFaces } from '@shared/presence';
+import { countsOf } from '../hub-shell/counts';
 import { agoText, heldPill, plural, relCmp, relNums, tabCounts } from '../../lib/hub-overview-rules';
 import { tLine } from '../../lib/hub-overview-alerts';
 import * as A from '../../lib/hub-overview-alerts';
@@ -224,6 +226,19 @@ export function overviewCard(it: Loose, newest: number[] | null): Loose {
     a.onclick = (e: Loose) => { e.preventDefault(); openAt(x.root, '#goals'); };
     head.append(a);
   }
+  // faces from the hello's present, only once the welcome named you, none on a stopped project; no data-face, so a click opens the project;
+  // the stack is put in the head only when it has a face or a +n (an empty one would still be measured as a child of the head)
+  const cardFaces = el('span', 'pres-sm ov-faces');
+  cardFaces.setAttribute('data-card-faces', '');
+  const meNow = presence.you();
+  if (meNow && typeof meNow.id === 'string' && !it.goneAt && Array.isArray(x.present)) {
+    const kept = x.present.slice(0, 50).filter((q: Loose) => q && typeof q === 'object' && !Array.isArray(q) && typeof q.id === 'string' && q.id && typeof q.name === 'string' && (q.level === 'full' || q.level === 'view') && q.id !== meNow.id);
+    const extra = Math.max(0, kept.length - 3) + (Number.isInteger(x.present_more) && x.present_more > 0 ? x.present_more : 0);
+    let html = kept.slice(0, 3).map((q: Loose) => presenceFaces.face({ ...q, level: null }, '', ` data-card-face="${escHtml(q.id)}" title="${escHtml(q.name + (q.level === 'view' ? ' · View only' : ''))}"`)).join('');
+    if (extra > 0) html += `<span class="pres-face" data-card-more style="width: auto; padding: 0 4px; border-radius: 8px; background: var(--well); color: var(--fg-2)">+${extra}</span>`;
+    cardFaces.innerHTML = html;
+  }
+  if (cardFaces.childElementCount) head.append(cardFaces);
   head.append(pinOn(el('span', `pill ${S.tone}`, S.label), 'state', S.label));
   const more = el('button', 'end menu-btn');
   // three dots, drawn: no font has to carry a glyph for them
@@ -255,7 +270,7 @@ export function overviewCard(it: Loose, newest: number[] | null): Loose {
   inbox.type = 'button';
   inbox.dataset.k = `${x.root}:inbox`;
   inbox.title = `Open ${x.name}'s Inbox`;
-  inbox.append(typeof x.inbox === 'number' ? countsEl(x, true) : document.createTextNode('–'));
+  inbox.append(typeof x.inbox === 'number' ? countsEl(countsOf(it), true) : document.createTextNode('–'));
   inbox.onclick = () => openAt(x.root, '#overview?th=inbox');
   stat('inbox', 'Inbox', inbox);
   stat('working', 'Working', p ? p.working : x.fleet ? x.fleet.workers : '–');
@@ -292,10 +307,29 @@ export function overviewCard(it: Loose, newest: number[] | null): Loose {
     g.append(gt, gp);
     card.append(g);
   }
+  // the top goal's next move (pulse.next, kit-292), in the mock's order: Next, who holds it, what it
+  // is (with its goal's title when that isn't the goal above), and for how long; red when it is
+  // owed, stalled or no case fits
+  const nx = p && !it.goneAt && p.next && typeof p.next === 'object' && typeof p.next.words === 'string' && p.next.words.trim() ? p.next : null;
+  if (nx) {
+    const WHO: Record<string, string> = { owner: 'You', supervisor: 'Supervisor', planner: 'Planner', worker: 'Worker', nobody: 'Nobody' };
+    const flagged = ['owed', 'stalled', 'none'].includes(nx.flag);
+    const since = Date.parse(nx.since);
+    const m = Number.isFinite(since) ? Math.max(0, Math.round((Date.now() - since) / 60000)) : null;
+    const age = m === null ? '' : `${nx.flag === 'owed' ? 'owed ' : nx.flag === 'stalled' ? 'stalled ' : ''}for ${m < 120 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`}`;
+    const row = pinOn(el('div', 'hub-goal hub-next'), 'next', `Next: ${nx.words}`);
+    const gt = el('span', 'gt');
+    const elsewhere = typeof nx.title === 'string' && nx.title.trim() && nx.title.slice(0, 120).trim() !== String(p.goal?.title ?? '').trim();
+    const t = el('span', 't', `${elsewhere ? `${nx.title.trim()}: ` : ''}${nx.words.trim()}`);
+    if (flagged) t.style.color = 'var(--red-fg)';
+    gt.append(el('span', 'dim', 'Next'), el('span', 'dim', Object.hasOwn(WHO, nx.holder) ? WHO[nx.holder] : 'Nobody'), t);
+    row.append(gt, ...(age ? [el('span', 'dim', age)] : []));
+    card.append(row);
+  }
 
   // what needs the owner: its alert, a dashboard that stopped answering, the pulse's lines
   const own = ownAlert(x);
-  const notes = [...(own ? [{ t: own, red: true }] : []), ...(it.goneAt ? [{ t: `Its dashboard stopped answering at ${new Date(it.goneAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`, red: true }] : []), ...((Array.isArray(p?.attention) ? p.attention : []).map((t: Loose) => ({ t: String(t), red: (st === 'stalled' && /moved/.test(t)) || /^Fully blocked/.test(t) })))];
+  const notes = [...(own ? [{ t: own, red: true }] : []), ...(it.goneAt ? [{ t: `Its dashboard stopped answering at ${new Date(it.goneAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`, red: true }] : []), ...((Array.isArray(p?.attention) ? p.attention : []).map((t: Loose) => ({ t: String(t), red: (st === 'stalled' && /moved/.test(t)) || /^Fully blocked/.test(t) || /, owed for \d+ (min|h|days)$/.test(t) })))];
   if (notes.length) {
     const ul = el('ul', 'ov-att');
     for (const n of notes.slice(0, 5)) ul.append(pinOn(el('li', n.red ? 'red' : '', n.t), 'attention', tLine(n.t, 200)));

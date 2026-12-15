@@ -19,6 +19,7 @@ import crypto from 'node:crypto';
 import vm from 'node:vm';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { entryTrace, readTrace, runningEntry } from '../lib/entry-trace.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const CASES = [
@@ -445,12 +446,7 @@ const npmRan = (from) => reg.calls().slice(from).map((c) => `npm ${c.argv.filter
 
 // ---- instances --------------------------------------------------------------------------------------------------
 const TRACE_CJS = path.join(work, 'trace.cjs');
-fs.writeFileSync(TRACE_CJS, `const fs = require('fs');
-const n = Number(process.env.K897_DEPTH || 0) + 1;
-process.env.K897_DEPTH = String(n);
-if (process.env.K897_TRACE && process.argv[1]) fs.appendFileSync(process.env.K897_TRACE, process.argv[1] + '\\n');
-if (n > 8) { process.stderr.write('depth stop: ' + n + ' node processes deep\\n'); process.exit(97); }
-`);
+fs.writeFileSync(TRACE_CJS, entryTrace({ file: 'K897_TRACE', depth: 'K897_DEPTH' }));
 const settingsFile = (root) => path.join(root, 'docs/devteam/project/settings.md');
 const editSettings = (root, fn) => {
   const f = settingsFile(root);
@@ -477,8 +473,7 @@ function checkout(root, base) {
   const traced = (args, o = {}) => {
     const file = path.join(work, `trace-${++traces}`);
     const r = dt(args, { ...o, extra: { NODE_OPTIONS: `--require ${TRACE_CJS}`, K897_TRACE: file } });
-    let lines = [];
-    try { lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(realOr); } catch {}
+    const lines = readTrace(file).map((l) => realOr(l.script));
     return { ...r, trace: lines };
   };
   return {
@@ -602,12 +597,12 @@ async function dashboard(C, port, { loop = true, extra = {} } = {}) {
     return hello(port);
   }, what, ms);
   const seen = new Map();
-  const look = () => { for (const s of starts()) if (!seen.has(s.pid)) { try { seen.set(s.pid, { argv: fs.readFileSync(`/proc/${s.pid}/cmdline`, 'utf8').split('\0').filter(Boolean), line: s.line }); } catch {} } };
+  const look = () => { for (const s of starts()) if (!seen.has(s.pid)) { try { seen.set(s.pid, { argv: fs.readFileSync(`/proc/${s.pid}/cmdline`, 'utf8').split('\0').filter(Boolean), script: runningEntry(s.pid), line: s.line }); } catch {} } };
   const timer = setInterval(look, 100);
   timer.unref();
   await up('the dashboard', 120000);
   look();
-  const script = (pid) => { const a = seen.get(pid)?.argv?.[1]; return a && realOr(a); };
+  const script = (pid) => { const a = seen.get(pid)?.script; return a && realOr(a); };
   return { port, clock, log, starts, seen, look, up, script, end: async () => { clearInterval(timer); await end(); } };
 }
 const tail = (D) => ` (its log ends: ${oneLine(D.log().slice(-1200), 1200)})`;
