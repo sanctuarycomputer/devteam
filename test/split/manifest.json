@@ -6,7 +6,8 @@
   "modules": [
     { "name": "base", "from": { "line": 1 } },
     { "name": "state", "from": { "banner": "2. locations and settings" } },
-    { "name": "settings", "from": { "decl": "RUN_KNOWN" } },
+    { "name": "settings-defaults", "from": { "decl": "SETTINGS_DEFAULTS" } },
+    { "name": "settings", "from": { "decl": "OWNER_SETTINGS" } },
     { "name": "links", "from": { "banner": "2b. links" } },
     { "name": "log", "from": { "banner": "3. the schema and the log" } },
     { "name": "log-sync", "from": { "decl": "fetchMain" } },

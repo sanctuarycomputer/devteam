@@ -2,7 +2,8 @@
 // the kit's tree at this checkout's HEAD (its base) once, with the real overlay, and check it: every module
 // imported alone does nothing, the report lists every rewritten site, a parse finds no write to an import,
 // and the tree's cli.mjs prints what the source's devteam.mjs prints, in the kit's own checkout (T7) and in a
-// project (T7b). T8 finds SETTINGS_DEFAULTS kept as `export const` literal data in the tree, and T9-T11 run
+// project (T7b). T8 finds SETTINGS_DEFAULTS kept as `export const` literal data in a module of its own in the
+// tree, and T9-T11 run
 // kit-978's reader on it through merge in an instance the source's init made: a sync into the tree (T9), one
 // tree to tree (T10), and one that moves an owner default, which it refuses (T11). T6, --verify of the same
 // tree, is split-load-time.verify.test.mjs. CI runs it.
@@ -239,7 +240,10 @@ test("T8: in the tree, exactly one scripts/**/*.mjs declares SETTINGS_DEFAULTS, 
   const src = run('git', ['-C', root, 'show', `${sha}:docs/devteam/scripts/devteam.mjs`]).stdout;
   assert.ok(literalOf(src), "the source declares it");
   assert.equal(literalOf(read(holders[0])), literalOf(src), "the source's literal, byte for byte");
-  assert.ok(site('init').includes(`${holders[0]} SETTINGS_DEFAULTS from ${LIB}/settings.mjs: export const SETTINGS_DEFAULTS, kept as declared (literal data kit-978's reader reads)`), 'the report lists it');
+  // in a module of its own (kit-1842) with the literal it reads, importing nothing: evaluated before every reader
+  assert.equal(holders[0], `${LIB}/settings-defaults.mjs`);
+  assert.match(read(holders[0]), /^\/\* imports start \*\/\n\/\* imports end \*\/\n/, 'it imports nothing');
+  assert.ok(site('init').includes(`${holders[0]} KIT_UPSTREAM from ${LIB}/state.mjs, unchanged: a literal SETTINGS_DEFAULTS reads`), 'the report lists the literal that came with it');
 });
 
 // An instance on the source (R-1: the single file), its kit synced into the tree, then the tree synced to a tree

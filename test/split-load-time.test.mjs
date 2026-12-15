@@ -2,7 +2,8 @@
 // modules load, and no module writes another's let but through its setter. L1-L5 run the overlay's
 // checks on fixture modules, L5b the shared-state check on the entry, L6-L7 the setters rule, and L8
 // the rule and the check when node's acorn can't load or the writes child fails. L9 runs the init rule on
-// fixture modules for SETTINGS_DEFAULTS, which it keeps as `export const` literal data (kit-1123). L10 and
+// fixture modules for SETTINGS_DEFAULTS, which it keeps as `export const` literal data (kit-1123), and L12 on
+// one with the module of its own the manifest gives it (kit-1842). L10 and
 // L11 check the split tool's own speed-ups keep its answers (kit-1203). The tests on the kit's tree are in
 // split-load-time.tree.test.mjs (T1-T5, T7-T11) and split-load-time.verify.test.mjs (T6) (kit-1203).
 import assert from 'node:assert/strict';
@@ -213,6 +214,34 @@ test("L9: the init rule keeps SETTINGS_DEFAULTS that reads another module's cons
   assert.deepEqual(two.refused.map((r) => `${r.site}: ${r.why}`), [`${LIB}/settings.mjs SETTINGS_DEFAULTS,B: SETTINGS_DEFAULTS,B is read as literal data, as \`export const\` (kit-978), and this declaration is no const of one name`]);
   const asLet = await initOn('export let SETTINGS_DEFAULTS = { up: UP };\n');
   assert.deepEqual(asLet.refused.map((r) => `${r.site}: ${r.why}`), [`${LIB}/settings.mjs SETTINGS_DEFAULTS: SETTINGS_DEFAULTS is read as literal data, as \`export const\` (kit-978), and this declaration is no const of one name`]);
+});
+
+test("L12: SETTINGS_DEFAULTS in lib/settings-defaults.mjs stays there with the literal const of state's it reads, in a module that imports nothing; one that reads anything else goes to state with its literal left there", async () => {
+  const on = async (body, state = STATE_FIXTURE) => {
+    const mods = { 'state.mjs': state, 'settings-defaults.mjs': mod(["import { UP } from './state.mjs';"], body), 'other.mjs': mod([], 'export const O = 1;\n') };
+    const r = await rules.find((x) => x.name === 'init').apply(view(mods));
+    return { ...r, mods };
+  };
+  const defaults = '// the defaults\nexport const SETTINGS_DEFAULTS = {\n  a: 1,\n  up: UP,\n};\n';
+  const { refused, changed, mods } = await on(defaults);
+  assert.deepEqual(refused, []);
+  assert.ok(mods['settings-defaults.mjs'].endsWith(`/* imports end */\nexport const UP = 'up';\n${defaults}`), mods['settings-defaults.mjs']);
+  assert.doesNotMatch(mods['state.mjs'], /const UP\b|SETTINGS_DEFAULTS/, 'neither is in state');
+  assert.deepEqual(changed.filter((c) => c.file.endsWith('settings-defaults.mjs')), [{ file: `${LIB}/settings-defaults.mjs`, decl: 'UP', site: `from ${LIB}/state.mjs, unchanged: a literal SETTINGS_DEFAULTS reads` }]);
+  // a const that is no literal, and a read of a third module beside the literal: the kept-in-state path, whole
+  const call = await on(defaults, STATE_FIXTURE.replace("export const UP = 'up';", 'export const UP = String(1);'));
+  assert.deepEqual([call.refused, /^export const SETTINGS_DEFAULTS = \{$/m.test(call.mods['state.mjs']), /SETTINGS_DEFAULTS|const UP/.test(call.mods['settings-defaults.mjs'])], [[], true, false]);
+  const noted = await on(defaults, STATE_FIXTURE.replace("export const UP = 'up';", "export const UP = 'up'; // a note"));
+  assert.ok(noted.mods['settings-defaults.mjs'].includes("\nexport const UP = 'up'; // a note\n"), 'a comment after the literal comes along');
+  // nothing moves beside a read of ENTRY or init, a let, or work only init may do: each is refused by name, as L9's are
+  for (const [body, why] of [['const SETTINGS_DEFAULTS = { up: UP, e: ENTRY }', /reads ENTRY, which state declares after it$/], ['const SETTINGS_DEFAULTS = { up: UP, i: init }', /reads init, which state declares after it$/], ['let SETTINGS_DEFAULTS = { up: UP }', /this declaration is no const of one name$/], ['const SETTINGS_DEFAULTS = { up: UP, w: console.log(1) }', /kept in state it does what only init may: console\.$/]]) {
+    const x = await on(`export ${body};\n`);
+    assert.equal(x.refused.length, 1, body);
+    assert.match(x.refused[0].why, why);
+    assert.match(x.mods['state.mjs'], /^export const UP = 'up';$/m, `${body}: the literal stays in state`);
+  }
+  const third = await on('export const SETTINGS_DEFAULTS = { up: UP, o: O };\n');
+  assert.deepEqual([third.refused.map((r) => r.why), /^export const UP = 'up';$/m.test(third.mods['state.mjs'])], [[`SETTINGS_DEFAULTS is read as literal data, as \`export const\` (kit-978), and kept in state it reads const O, imported from ${LIB}/other.mjs`], true]);
 });
 
 // ---- L10, L11: the tool's own speed-ups keep its answers (kit-1203) ----
