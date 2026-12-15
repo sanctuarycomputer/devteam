@@ -3,7 +3,8 @@
 // as the supervisor's loop runs them, over a log of 20,000 lines and more with a retro due: each ends on
 // its event with the line it printed before kit-600, and the fold trace (DEVTEAM_TEST_FOLD_TRACE: one
 // JSON line per readLog or threadLog fold, with its command and pid) holds none of a wait's own. What
-// the child prints, the heartbeat and a part of the child that fails: box-memory-wait.fold-state.
+// the child prints and the heartbeat: box-memory-wait.fold-state; a part of the child that fails:
+// box-memory-wait.fold-signals.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';

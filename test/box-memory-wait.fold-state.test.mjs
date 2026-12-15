@@ -46,6 +46,14 @@ test('F2: the state child prints the open messages messages --json prints, the r
     assert.equal(bad.status, 1, args.join(' '));
     assert.match(bad.err, /messages --with-wait-state needs --open --to supervisor --json/);
   }
+  const worker = X.kit(MESSAGES, { DEVTEAM_ROLE: 'worker' });
+  assert.notEqual(worker.status, 0, 'refused to a worker');
+  assert.match(worker.err, /supervisor/, worker.err);
+  assert.equal(worker.out, '', 'and it prints no state');
+  // the fold trace sees a thread fold too, so a wait's would show
+  const ft = path.join(X.F.base, 'folds-f2.jsonl');
+  assert.equal(X.kit(['thread', 'list', '--waiting'], { DEVTEAM_TEST_FOLD_TRACE: ft }).status, 0);
+  assert.deepEqual(folds(ft).map((f) => [f.cmd, f.fold]), [['thread', 'thread']], 'one thread fold, traced');
 });
 
 test('F3: a fleet parked for a move keeps its claim\'s mark through the wait\'s heartbeat, which rewrites the claim and folds nothing', async () => {

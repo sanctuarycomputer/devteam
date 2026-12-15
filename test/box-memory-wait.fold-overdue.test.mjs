@@ -39,10 +39,5 @@ test('F6: a signal whose answer falls due mid-wait ends it, marked overdue by th
     assert.ok(out.split('\n').includes(`${line}, overdue`), `the report marks it overdue: ${out}`);
     assert.equal(w.lines().reduce((n, l) => n + count(l, MESSAGES), 0), 1, 'from the state the first snapshot read');
     assert.deepEqual(folds(ft).filter((f) => f.pid === w.child.pid), [], 'no fold in the wait');
-  } finally {
-    w.kill();
-    // answered even when this test fails, so neither it nor the finding on it (salient-unanswered) ends F3's wait
-    X.F.sup(['signal', 'explain', id, '--no-action', 'a test line']);
-    ackHighs();
-  }
+  } finally { w.kill(); }
 });
