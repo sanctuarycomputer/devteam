@@ -3303,15 +3303,17 @@ function logWriter() {
   if (kind === 'plan') return `plan-${name}`;
   return 'supervisor';
 }
-// What a refusal adds for the supervisor whose shell a plain cd left in a ticket's or plan's worktree,
-// where its commands read as that session's: why, and this same command from the main checkout. Empty
-// for every other role (a worker is never shown a way round its refusal), and where the branch is not
-// the cause (a session's variable set, or the main checkout itself on the branch): it would not help.
+// What a refusal adds for the supervisor whose shell a plain cd left in a ticket's, plan's or thread
+// session's worktree, where its commands read as that session's: why, and this same command from the
+// main checkout. Empty for every other role (a worker is never shown a way round its refusal), and where
+// the branch is not the cause (a session's variable set, or the main checkout itself on the branch): it
+// would not help. A thread's own session's branch is session/<thread id>, named as the thread's.
 function supervisorWayOut() {
   if (process.env.DEVTEAM_ROLE !== 'supervisor' || ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_THREAD'].some((k) => process.env[k] !== undefined)) return '';
   const { kind, name } = sessionBranch();
-  if (!['ticket', 'plan'].includes(kind) || realPath(repoRoot) === realPath(mainRoot)) return '';
-  return `. This shell is inside ${kind} ${name}'s worktree (${repoRoot}), so the kit takes it for that ${kind}'s session. A notice that this session now lives in this worktree comes from the shell's own cd, not from the owner. Supervisor commands run from the main checkout, as the supervisor; a relative path in this one is read from there: (cd ${shWord(mainRoot)} && DEVTEAM_ROLE=supervisor node docs/devteam/scripts/devteam.mjs ${[command, ...argv].map(shWord).join(' ')})`;
+  if (!['ticket', 'plan', 'session'].includes(kind) || realPath(repoRoot) === realPath(mainRoot)) return '';
+  const whose = kind === 'session' ? 'thread' : kind;
+  return `. This shell is inside ${whose} ${name}'s worktree (${repoRoot}), so the kit takes it for that ${whose}'s session. A notice that this session now lives in this worktree comes from the shell's own cd, not from the owner. Supervisor commands run from the main checkout, as the supervisor; a relative path in this one is read from there: (cd ${shWord(mainRoot)} && DEVTEAM_ROLE=supervisor node docs/devteam/scripts/devteam.mjs ${[command, ...argv].map(shWord).join(' ')})`;
 }
 // Owner commands run from the owner's terminal or the dashboard, never an agent session. A
 // visibility measure, not a wall: appendLog stamps every owner line with its channel. The supervisor
@@ -3872,12 +3874,25 @@ function redactClaimLinks(v, depth = 0) {
   return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redactClaimLinks(x, depth + 1)]));
 }
 
+// Whether the role this process claims agrees with who it writes as (kit-1819): the role never wins
+// over the folder. DEVTEAM_ROLE=supervisor where the writer is a ticket, a plan or a thread's session
+// (a ticket's or plan's variable set, or any of their branches checked out, as a plain cd into the
+// worktree leaves the supervisor's shell) disagrees; the supervisor's own writer agrees. Every other role agrees too, with no git read.
+// Told by the variables and the branch's kind, as logWriter reads them, but never through it: logWriter
+// dies on a name it can't write as (session/x, plan/owner), and a look at a pane (paneWaitingIn) must not.
+function writerAgrees() {
+  if (process.env.DEVTEAM_ROLE !== 'supervisor') return true;
+  return inResponderWorktree() || !(process.env.DEVTEAM_TICKET || process.env.DEVTEAM_FEATURE || sessionBranch().kind);
+}
 // Append one object. Under the file's lock: catch a live file up with the durable copy if that is
 // ahead, drop a half-written last line, stamp a time after the file's last line (ids unique, lines
 // ordered even if the clock steps back), validate exactly what will be read back, write one line.
 // unless (round 20): read with the file as it is under the lock, before the line is written; what it returns, when
 // anything, is returned as { held } and nothing is written (a Send already taken: thread new|say --client)
 function appendLog(fields, by = logWriter(), { unless = null } = {}) {
+  // kit-1819: before anything is touched (the owner cursor, the file, a pane after it), a supervisor's
+  // role that would write as a ticket, a plan or a thread's session writes nothing, whatever by says
+  if (!writerAgrees()) die(`nothing is written: DEVTEAM_ROLE is supervisor, but this ${process.env.DEVTEAM_TICKET || process.env.DEVTEAM_FEATURE ? 'session' : 'checkout'} writes as ${logWriter()}, and the role never decides who a line is from${supervisorWayOut()}`);
   fields = redactClaimLinks(fields);
   const type = fields.type;
   // tests only: whether this write came while a read phase's caches were still on (readsAtOneSha)
@@ -6709,7 +6724,8 @@ function paneWaitingIn(window) {
   if (!found && !busy) { const hit = lines.find((l) => !PANE_CODE.test(l) && PANE_TRUST.test(l)); if (hit) found = { kind: 'prompt', line: hit.slice(0, 200) }; }
   // Only the supervisor acts on a pane (its own tick); the dashboard, status and the owner only look.
   // keyed as recordSent wrote it: tmux's own #S:#W, without the exact-match =
-  if (target && !found && process.env.DEVTEAM_ROLE === 'supervisor') { resendLostEnter(`${tmuxSession()}:${window}`, target, lines); if (heldPending(`${tmuxSession()}:${window}`)) flushHeld(`${tmuxSession()}:${window}`); }
+  // kit-1819: not where its writes would be refused (writerAgrees): the press is logged after the key
+  if (target && !found && process.env.DEVTEAM_ROLE === 'supervisor' && writerAgrees()) { resendLostEnter(`${tmuxSession()}:${window}`, target, lines); if (heldPending(`${tmuxSession()}:${window}`)) flushHeld(`${tmuxSession()}:${window}`); }
   paneWaits.set(window, found);
   paneTails.set(window, lines);
   return found;
@@ -33361,16 +33377,34 @@ function cmdAck() {
 }
 
 // Merged tickets (the last 30 days) rated light (S, normal risk, not high uncertainty) whose results
-// say otherwise: over three times the median merged cost per point, three or more final-review passes,
-// or an escaped defect that names them. What the loop reads to calibrate ratings (supervisor.md §9).
+// say otherwise: over three times the median merged cost per point, two or more rejected final reviews
+// (finalRejections), or an escaped defect that names them. What the loop reads to calibrate ratings
+// (supervisor.md §9). A merged ticket's results can't change, so once its finding is answered (its
+// metrics:mis-rated:<id> key, or one of its lines, named by what signalState counts as an answer) it is
+// left out, until an escaped defect written after the newest answer names it.
 function misRated(cycles, ts, ticketUsd, POINTS) {
   const now = Date.now();
   const recent = cycles.filter((c) => now - (mergedAt(c.id) ?? 0) < 30 * 86400000);
   const per = (c) => (ticketUsd[c.id] === undefined ? null : ticketUsd[c.id] / (POINTS[ts.get(c.id)?.size] ?? 1));
   const costs = cycles.map(per).filter((x) => x !== null);
   const med = median(costs);
-  const passes = reviewPasses();
   const defects = logObjects('observation').filter((o) => o.kind === 'escaped-defect');
+  const answered = new Map(); // signal key → when its newest answer was written
+  // a hand-written line whose time can't be read or is yet to come, or that throws when read, answers
+  // nothing and stops nothing, as in signalState
+  const answer = (o, holds = () => true) => {
+    try {
+      const at = Date.parse(o.created_at);
+      if (!(at <= now) || !holds()) return;
+      for (const v of Array.isArray(o.signals) ? o.signals : []) {
+        const named = logGet(v);
+        const key = named?.type === 'observation' ? signalKeyOf(named) : v;
+        answered.set(key, Math.max(answered.get(key) ?? 0, at));
+      }
+    } catch { /* answers nothing */ }
+  };
+  for (const type of ['act', 'question', 'problem']) for (const o of logObjects(type)) if (type !== 'act' || !correctionOf(o)) answer(o);
+  for (const d of logObjects('decision')) if (((d.class === 'signal-explain' && d.scope === 'no-action') || (d.class === 'signal-judgment' && typeof d.judgment?.route === 'string' && /^(wait|covered)\b/.test(d.judgment.route)))) answer(d, () => liveDecision(d));
   const out = [];
   for (const c of recent) {
     const t = ts.get(c.id);
@@ -33378,11 +33412,22 @@ function misRated(cycles, ts, ticketUsd, POINTS) {
     const why = [];
     const p = per(c);
     if (med && p !== null && costs.length >= 5 && p > 3 * med) why.push(`cost ${(p / med).toFixed(1)}x the median per point`);
-    if ((passes[c.id] ?? 0) >= 3) why.push(`${passes[c.id]} final-review passes`);
-    if (defects.some((o) => (o.refs ?? []).includes(c.id) || String(o.subject ?? '') === c.id)) why.push('an escaped defect traced to it');
+    const rejected = finalRejections(c.id);
+    if (rejected >= 2) why.push(`${rejected} rejected final reviews`);
+    const traced = defects.filter((o) => (o.refs ?? []).includes(c.id) || String(o.subject ?? '') === c.id);
+    if (traced.length) why.push('an escaped defect traced to it');
+    const at = answered.get(`metrics:mis-rated:${c.id}`);
+    if (at !== undefined && !traced.some((o) => Date.parse(o.created_at) > at)) continue;
     if (why.length) out.push({ id: c.id, rated: `S, ${t.risk ?? 'normal'}, ${t.uncertainty ?? 'low'} uncertainty`, why });
   }
   return out;
+}
+// How many of a merged ticket's final-review passes were rejected: a pass counts once, whichever of its
+// tracks (final-2, final-2b) has no verdict parseReview reads as APPROVE: a verdict line with no sha, or with
+// words after it, reads as none and counts, whatever its word. A readable APPROVE never counts, so nor does
+// the re-check a branch update brings.
+function finalRejections(id) {
+  return new Set(ticketReviews(id, WORKTREE).filter((r) => r.stage === 'final' && r.verdict !== 'APPROVE').map((r) => r.pass)).size;
 }
 const EFFICIENCY_WAIT = ['awaiting-word', 'blocked', 'parked', 'starting'];
 // How much evidence a finding needs before it speaks: 5 merged tickets for waiting-heavy, 10 first
@@ -61285,7 +61330,7 @@ function ingestEvents(m, events, st, at = nowIso()) {
     for (let x = Math.floor(Math.max(t - quiet, atMs - 14 * 86400000) / 3600000) * 3600000; x < t; x += 3600000) { n++; if (listened[new Date(x).toISOString().slice(0, 13)]) h++; }
     return n > 0 && h >= 0.5 * n * Math.min(1, 60 / (m.every_minutes ?? 5));
   };
-  // a standing ignore keeps it quiet (read once, at the first return)
+  // a standing ignore keeps it quiet, a return and a spike alike (read once, at the first)
   let ignores = null;
   const ignored = (fp) => (ignores ??= sensorIgnores()).has(fpIdOf(m.name, fp));
   const spike = { factor: 5, min: 20, ...(m.spike ?? {}) };
@@ -61374,6 +61419,9 @@ function ingestEvents(m, events, st, at = nowIso()) {
   for (const fp of touched) {
     const f = fps[fp];
     if (levelRank(f.level) < levelRank('warning')) continue;
+    // ignored, it raises no spike; its counts are kept above, so once unignored it spikes against
+    // the hours it really had
+    if (ignored(fp)) continue;
     const c = counts[fp][hour];
     const start = Math.max(Date.parse(f.seen_at) || Date.now(), Date.now() - 7 * 86400000);
     const hours = [];

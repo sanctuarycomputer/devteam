@@ -1,4 +1,4 @@
-/* kit-1006: index.html's term-css region, byte for byte (the Supervisor and Shell tabs). shell/regions.css loads it after css-view-only, as index.html has it (kit-1075). */
+/* kit-1006: index.html's term-css region, byte for byte (the Supervisor and Shell tabs), then terminal-paste-style (kit-1766). shell/regions.css loads it after css-view-only, as index.html has it (kit-1075). */
 /* term-css start */
 /* the Supervisor and Shell tabs (kit-614): on a terminal tab the panel's + hides (html.th-term) and Wide widens the
    panel to half the window above 900px (html.th-wide, over the layout's --threads-w, so the page and a peek move
@@ -31,3 +31,12 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 .term-hint:empty { display: none; }
 .term-hint kbd { font: 11px var(--mono); border: 1px solid var(--line-2); border-radius: 4px; padding: 0 4px; color: var(--fg-2); }
 /* term-css end */
+/* terminal-paste-style start */
+/* a pasted image's note under the tab's screen (kit-692): one line, its words wrapping, a × that dismisses it */
+.term-paste-note { flex: none; display: flex; align-items: flex-start; gap: 8px; padding: 6px var(--panel-pad); border-top: 1px solid var(--line); font-size: 13px; color: var(--fg-2); overflow-wrap: anywhere; }
+.term-paste-note[hidden] { display: none; }
+.term-paste-note[data-kind="err"] { color: var(--red-fg, var(--red)); }
+.term-paste-note span { flex: 1; min-width: 0; }
+.term-paste-note button { flex: none; padding: 0 6px; line-height: 1.4; }
+.term-paste-note:not([data-kind="err"]) button { display: none; }
+/* terminal-paste-style end */
