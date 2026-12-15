@@ -1,25 +1,25 @@
 #!/usr/bin/env node
 // devteam-launcher: kit-package@1
 // The launcher (kit-package@1's shim; written by test/split/overlay/package-launcher/, kit-966). The same bytes in
-// the kit and in every instance from R on. It never runs devteam's code itself: it picks which kit runs and starts
-// it with this command's arguments, its stdin, stdout and stderr, and passes its exit status back. It decides only
+// the kit and in every instance from R on. It holds none of devteam's code: it picks which kit runs and loads that
+// kit's entry in this process (kit-1748), so this command's node flags, arguments, process id, signals, stdin, stdout,
+// stderr and exit status are the kit's own. It decides only
 // from the main checkout (main's pin docs/devteam/package.json, its lockfile, and its .kit/current), never from the
 // checkout it is in, and it never starts a file carrying the marker on line 2 (a launcher). Main's pin and lockfile
 // are read as committed, as the install step reads them (committedPin below). In order:
 //   1. bash-ok (the hook's fast path), a kit in no repo or in no project (the kit's own repo, a fixture with no
 //      project/), DEVTEAM_OWN_KIT set, or a copy that is not its checkout's own: the cli.mjs beside this file.
 //   2. main pins layout 2: main's verified install, .kit/<version>-<12 hex of the integrity>/node_modules/<name>/
-//      docs/devteam/scripts/cli.mjs, started with DEVTEAM_LAUNCHED naming it (kit-892's guard honours exactly that
+//      docs/devteam/scripts/cli.mjs, run with DEVTEAM_LAUNCHED naming it (kit-892's guard honours exactly that
 //      file). If current isn't that install (missing, older, another version, unverified), it runs main's
 //      `cli.mjs package install` first; if that fails, it exits 1, runs nothing, and says why and the fix.
 //   3. main pins layout 1, or nothing: main's devteam.mjs when it is not a launcher (today's single file), else
-//      main's cli.mjs, started with DEVTEAM_LAUNCHED naming it, so it never runs the launcher again.
+//      main's cli.mjs, run with DEVTEAM_LAUNCHED naming it, so it never runs the launcher again.
 // Only node: built-ins; it loads no module of the kit's. Of settings it reads main_branch alone, as the kit does.
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const MARK = '// devteam-launcher: kit-package@1';
 const self = fileURLToPath(import.meta.url);
@@ -36,22 +36,20 @@ const head = (p, n) => {
 const marked = (p) => (head(p, 4096) ?? '').split('\n')[1] === MARK;
 const json = (p) => { const t = head(p, 65536); if (t === null || t.length >= 65536) return null; try { return JSON.parse(t); } catch { return null; } };
 
-// Start target with this command's arguments and pass its status back. A launcher there is refused. launched:
-// set DEVTEAM_LAUNCHED to target, which the guard reads as "main's launcher started me".
-function run(target, launched) {
+// Run target in this process: its arguments, node flags, process id, signals and exit status are this process's. A
+// launcher there is refused. launched: set DEVTEAM_LAUNCHED to target, which the guard reads as "main's launcher
+// started me". as: the script the command line would name had main's kit been run itself (argv[1]), so what the kit
+// starts again by it comes back through main's launcher, whatever becomes of this checkout.
+function run(target, launched, as) {
   if (!isFile(target)) { say(`can't run ${target}: it is not a file`); process.exit(1); }
   if (marked(target)) { say(`refused to run ${target}: it carries the launcher's marker (${MARK}), and a launcher never runs a launcher; main's kit needs its cli.mjs (or its single devteam.mjs) back`); process.exit(1); }
-  const env = { ...process.env };
-  delete env.DEVTEAM_LAUNCHED;
-  if (launched) env.DEVTEAM_LAUNCHED = target;
-  const child = spawn(process.execPath, [target, ...args], { stdio: 'inherit', env });
-  // a TERM or HUP sent to this process alone reaches the kit; an INT from the terminal reaches both already
-  const pass = (sig) => () => { try { child.kill(sig); } catch {} };
-  process.on('SIGTERM', pass('SIGTERM'));
-  process.on('SIGHUP', pass('SIGHUP'));
-  process.on('SIGINT', () => {});
-  child.on('error', (e) => { say(`can't start ${target}: ${e.message}`); process.exit(1); });
-  child.on('exit', (code, sig) => process.exit(code ?? 128 + (os.constants.signals[sig] ?? 0)));
+  delete process.env.DEVTEAM_LAUNCHED;
+  if (launched) process.env.DEVTEAM_LAUNCHED = target;
+  if (as) process.argv[1] = as;
+  // never closed: this process's command line names the launcher, not the install it runs, so this open file is what
+  // tells packagePrune the install is in use (kit-install@1: a folder a live process holds open is never removed)
+  try { fs.openSync(target, 'r'); } catch (e) { say(`can't read ${target}: ${e.message}`); process.exit(1); }
+  return import(pathToFileURL(target).href);
 }
 
 // main's pin as the install step reads it (kit-install@1, mainRef): committed at origin/<main_branch>, else at
@@ -125,8 +123,47 @@ const pinUnreadable = (c, kitMain) => {
   return null;
 };
 
+// committedPin's answer in one git call, where every part of it is plain: settings.md is committed at
+// origin/<main_branch>, origin/HEAD holds the same text or none, and it names the branch the working file names,
+// origin/<main_branch> is a commit, and its pin's files are files or missing. Anything else (a failed call, no such
+// ref, another branch, a setting it can't use) is null, and committedPin reads it step by step and words it.
+const plainPin = (kitMain, env) => {
+  const SET = 'docs/devteam/project/settings.md';
+  const branchIn = (text) => {
+    const m = typeof text === 'string' ? text.match(/```json devteam\s*\n([\s\S]*?)\n```/) : null;
+    if (!m) return 'main';
+    let s;
+    try { s = JSON.parse(m[1]); } catch { return null; }
+    const b = s && typeof s === 'object' && Object.hasOwn(s, 'main_branch') ? s.main_branch : 'main';
+    return typeof b === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(b) ? b : null;
+  };
+  let text = null;
+  try { text = fs.readFileSync(path.join(kitMain, 'project', 'settings.md'), 'utf8'); } catch {}
+  const b = branchIn(text);
+  if (!b) return null;
+  const ref = `origin/${b}`;
+  const names = [`refs/remotes/origin/HEAD:${SET}`, `${ref}:${SET}`, `${ref}^{commit}`, `${ref}:docs/devteam/package.json`, `${ref}:docs/devteam/package-lock.json`];
+  const r = spawnSync('git', ['cat-file', '--batch'], { cwd: path.dirname(path.dirname(kitMain)), env, input: names.map((n) => `${n}\n`).join(''), stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 64 << 20, timeout: 30000 });
+  if (r.error || r.status !== 0) return null;
+  const got = [];
+  for (let at = 0; got.length < names.length;) {
+    const nl = r.stdout.indexOf(10, at);
+    if (nl < 0) return null;
+    const line = r.stdout.subarray(at, nl).toString();
+    if (line === `${names[got.length]} missing`) { got.push(null); at = nl + 1; continue; }
+    const h = /^[0-9a-f]+ (blob|commit) (\d+)$/.exec(line);
+    if (!h || (h[1] === 'commit') !== (got.length === 2)) return null;
+    const end = nl + 1 + Number(h[2]);
+    got.push(r.stdout.subarray(nl + 1, end).toString('utf8'));
+    at = end + 1;
+  }
+  const [head, own, commit, pj, lk] = got;
+  if (commit === null || own === null || (head !== null && head !== own) || branchIn(own) !== b) return null;
+  return { ref, pj, lk };
+};
+
 const sibling = path.join(here, 'cli.mjs');
-if (args[0] === 'bash-ok') run(sibling, false);
+if (args[0] === 'bash-ok') await run(sibling, false);
 else {
   // asked of this file's folder, never of the caller's repo (git sets GIT_DIR for a hook and rebase --exec)
   const scriptGit = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE'].includes(k)));
@@ -136,22 +173,24 @@ else {
   // where today's guard runs this copy, the launcher runs the cli.mjs beside it; a copy inside another checkout
   // goes to its own cli.mjs too, whose guard refuses it (or prints help) as the single file did
   const own = top && real(path.join(top, 'docs', 'devteam', 'scripts')) === real(here);
-  if (!kitMain || !own || process.env.DEVTEAM_OWN_KIT || !fs.existsSync(path.join(kitMain, 'project'))) run(sibling, false);
-  else launch(kitMain, scriptGit);
+  if (!kitMain || !own || process.env.DEVTEAM_OWN_KIT || !fs.existsSync(path.join(kitMain, 'project'))) await run(sibling, false);
+  else await launch(kitMain, scriptGit);
 }
 
 function launch(kitMain, gitEnv) {
   const mainScript = path.join(kitMain, 'scripts', 'devteam.mjs');
   const mainCli = path.join(kitMain, 'scripts', 'cli.mjs');
-  const root = path.dirname(path.dirname(kitMain));
-  const c = committedPin(kitMain, gitEnv);
+  // main's devteam.mjs once it is the launcher; while it is still the single file (a layout-2 pin fetched, not yet
+  // pulled) the kit's restarts keep the launcher this command named, which follows main's pin
+  const as = isFile(mainScript) && marked(mainScript) ? mainScript : undefined;
+  const c = plainPin(kitMain, gitEnv) ?? committedPin(kitMain, gitEnv);
   const unreadable = pinUnreadable(c, kitMain);
   if (unreadable) { say(unreadable); process.exit(1); }
   const pinFile = `${c.ref}:docs/devteam/package.json`;
   const fix = `merge a valid pair into main (devteam.mjs package pin <tag>), or revert the commit that changed it`;
   const parse = (t) => { if (typeof t !== 'string' || t.length > (4 << 20)) return null; try { return JSON.parse(t); } catch { return null; } };
   // layout 1, or no pin: main's single file, or main's cli.mjs where main's devteam.mjs is a launcher
-  const one = () => (isFile(mainScript) && !marked(mainScript) ? run(mainScript, false) : run(mainCli, true));
+  const one = () => (isFile(mainScript) && !marked(mainScript) ? run(mainScript, false, mainScript) : run(mainCli, true, as));
   if (c.pj === null) return one();
   const pin = parse(c.pj);
   const deps = pin && typeof pin.dependencies === 'object' && pin.dependencies ? Object.entries(pin.dependencies) : [];
@@ -196,7 +235,7 @@ function launch(kitMain, gitEnv) {
     return { target };
   };
   let r = ready();
-  if (r.target) return run(r.target, true);
+  if (r.target) return run(r.target, true, as);
   const before = r.why;
   say(`main pins ${name}@${version} (layout 2), but ${before}: installing it first (node ${mainCli} package install)`);
   let out = '', status = null;
@@ -212,7 +251,7 @@ function launch(kitMain, gitEnv) {
   }
   // checked again after every install step that ran: an exit 2 has switched .kit and failed only the hub
   r = !isFile(mainCli) || marked(mainCli) ? { why: before } : ready();
-  if (r.target) return run(r.target, true);
+  if (r.target) return run(r.target, true, as);
   say(`can't run ${name}@${version}, which main pins (layout 2); nothing ran. ${out ? `The install failed: ${out}` : `After the install, ${r.why}`}. Fix: once its cause is fixed, run the command again (it installs first), or run node ${mainCli} package install yourself; as break-glass, when the CLI can't run at all, revert R's sync on main with git, which bypasses merge, so report it to the owner as an incident at once.`);
   process.exit(1);
 }

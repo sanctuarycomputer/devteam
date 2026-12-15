@@ -570,3 +570,116 @@ test('D9 a gate that refuses for a while loses no line: the update and the close
     assert.deepEqual([errorsOf()[0].domain, /\(Error\)/.test(errorsOf()[0].detail)], ['business', true], 'D9n: a revenue sensor\'s watch-error says business and names the error\'s type only');
   } finally { F.done(); }
 });
+
+// kit-1805: an unclosed open that a later episode replaced. Rules of severity 4 that close after two clear
+// polls; a rule's first open A, then B, a second open under its own key written after a line of A's in a
+// log file (as two overlapping polls could), and the state lost.
+const replacedFixture = (F, ...names) => {
+  const s = detectorFixture(F, Object.fromEntries(names.map((n) => [n, { revenue: false, watch: { hot: { ...HIGH, severity: 4, clear_hours: 0 } } }])));
+  const logs = path.join(F.old, 'docs/devteam/run/log');
+  const fileOf = (id) => fs.readdirSync(logs).filter((f) => f.endsWith('.jsonl')).map((f) => path.join(logs, f)).find((f) => fs.readFileSync(f, 'utf8').includes(`"id":"${id}"`));
+  // each poll [at, queue] → the alerts they gave
+  const polls = (name, list) => list.map(([at, v]) => s.poll(name, at, { queue: v }).alerts.length).reduce((a, b) => a + b, 0);
+  // a copy of the line `from` with these fields, written last in `file`, dated after its last line
+  const append = (file, from, fields) => {
+    const at = iso(Date.parse(JSON.parse(fs.readFileSync(file, 'utf8').trimEnd().split('\n').pop()).at) + 1);
+    fs.appendFileSync(file, `${JSON.stringify({ ...from, id: `o-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-supervisor`, at, ...fields })}\n`);
+  };
+  // B: A's open line under a key of its own, opened at openedAt, written last in `file`; the state lost
+  const twin = (name, file, openedAt) => {
+    const [open] = s.lines(name, 'hot').filter((o) => o.episode.state === 'open');
+    const key = `watch:${name}:hot:${openedAt}`;
+    append(file, open, { source_key: key, episode: { ...open.episode, opened_at: openedAt } });
+    fs.rmSync(s.statePath(name));
+    return key;
+  };
+  // each episode's states, by date: A, B, and N for any other
+  const byKey = (name, a, b) => {
+    const out = { A: [], B: [], N: [] };
+    for (const o of s.lines(name, 'hot')) out[o.source_key === a ? 'A' : o.source_key === b ? 'B' : 'N'].push(o.episode.state);
+    return out;
+  };
+  return { s, logs, fileOf, polls, append, twin, byKey };
+};
+
+test('D11 an open a later episode replaced stays closed: the next incident opens its own episode, with its alert, and the next day updates it', () => {
+  const F = fleetFixture('detector-replaced');
+  try {
+    const { s, fileOf, polls, twin, byKey } = replacedFixture(F, 'dup');
+    const t0 = midnight(3) + 10 * H, m = (n) => n * 60000;
+    let alerts = polls('dup', [[t0, 20]]);
+    const [a] = s.lines('dup', 'hot');
+    const b = twin('dup', fileOf(a.id), iso(t0 + m(1)));
+    alerts += polls('dup', [[t0 + m(2), 5], [t0 + m(3), 5], [t0 + m(4), 20], [t0 + m(5), 20], [t0 + DAY, 20]]);
+    assert.deepEqual([byKey('dup', a.source_key, b), alerts], [{ A: ['open'], B: ['open', 'close'], N: ['open', 'update'] }, 2], 'D11a: B closes, then the next incident opens once with its alert, and its update the next day is its own, never A\'s');
+  } finally { F.done(); }
+});
+
+test('D12 written after is the order the lines were written, not their times: a replaced open dated last gets no line', () => {
+  const F = fleetFixture('detector-written');
+  try {
+    const { s, logs, fileOf, polls, twin, byKey } = replacedFixture(F, 'chain');
+    const t0 = midnight(3) + 10 * H, m = (n) => n * 60000;
+    // A opened with the clock ahead past a month's end (next month's file, dated there), its update on the
+    // right clock in this month's file, then B after the update: A was written first, though dated last
+    let alerts = polls('chain', [[t0, 20]]);
+    const [a] = s.lines('chain', 'hot');
+    const from = fileOf(a.id), rows = fs.readFileSync(from, 'utf8').split('\n'), row = rows.find((l) => l.includes(`"id":"${a.id}"`));
+    const ahead = iso(Date.now() + 40 * DAY);
+    fs.writeFileSync(from, rows.filter((l) => l !== row).join('\n'));
+    fs.appendFileSync(path.join(logs, `supervisor-${ahead.slice(0, 7)}.jsonl`), `${JSON.stringify({ ...JSON.parse(row), at: ahead })}\n`);
+    alerts += polls('chain', [[t0 + DAY, 20]]);
+    const up = s.lines('chain', 'hot').find((o) => o.episode.state === 'update');
+    const b = twin('chain', fileOf(up.id), iso(t0 + DAY + m(1)));
+    alerts += polls('chain', [[t0 + DAY + m(2), 5], [t0 + DAY + m(3), 5], [t0 + DAY + m(4), 20], [t0 + DAY + m(5), 20]]);
+    assert.deepEqual([byKey('chain', a.source_key, b), alerts], [{ A: ['update', 'open'], B: ['open', 'close'], N: ['open'] }, 2], 'D12a: B, written last, closes; A (its lines by date: the open dated last) gets no line; the next incident opens once, with its alert');
+  } finally { F.done(); }
+});
+
+test('D13 only a later open replaces an episode, and from the first of its lines in a file: a late close of the old one, or a late update to it, changes nothing', () => {
+  const F = fleetFixture('detector-replaced-by');
+  try {
+    const { s, fileOf, polls, append, twin, byKey } = replacedFixture(F, 'late', 'upd');
+    const t0 = midnight(3) + 10 * H, m = (n) => n * 60000;
+    // late: B written after A, then A's close after B (a hand edit, an older kit): B is still the live one
+    let alerts = polls('late', [[t0, 20]]);
+    const [a] = s.lines('late', 'hot');
+    const b = twin('late', fileOf(a.id), iso(t0 + m(1)));
+    append(fileOf(a.id), a, { severity: 0, valence: 1, refs: [a.id], episode: { ...a.episode, state: 'close' } });
+    alerts += polls('late', [[t0 + m(2), 20], [t0 + DAY, 20]]);
+    assert.deepEqual([byKey('late', a.source_key, b), alerts], [{ A: ['open', 'close'], B: ['open', 'update'], N: [] }, 1], 'D13a: a close of A written after B\'s open replaces nothing: B is carried on and updated, and nothing opens');
+    // upd: B written after A, then an update to A after B: A was still replaced, from its open, so B closes
+    alerts = polls('upd', [[t0, 20]]);
+    const [c] = s.lines('upd', 'hot');
+    const d = twin('upd', fileOf(c.id), iso(t0 + m(1)));
+    append(fileOf(c.id), c, { refs: [c.id], episode: { ...c.episode, state: 'update', count: 2 } });
+    alerts += polls('upd', [[t0 + m(2), 5], [t0 + m(3), 5]]);
+    assert.deepEqual([byKey('upd', c.source_key, d), alerts], [{ A: ['open', 'update'], B: ['open', 'close'], N: [] }, 1], 'D13b: an update to A written after B\'s open leaves A replaced: B is the one that closes');
+  } finally { F.done(); }
+});
+
+test('D14 an episode nothing orders against one opened and closed with the clock ahead stays live: the next poll writes no second open (ruling m-20261214-220802521)', () => {
+  const F = fleetFixture('detector-unordered');
+  try {
+    const { s, logs, fileOf, polls, byKey } = replacedFixture(F, 'mirror');
+    const t0 = midnight(3) + 10 * H, m = (n) => n * 60000;
+    // A opens and closes with the clock ahead past a month's end: both lines in next month's file, dated
+    // there; then the clock is right, and N opens in this month's file. Nothing links A's file to N's
+    let alerts = polls('mirror', [[t0, 20], [t0 + m(1), 5], [t0 + m(2), 5]]);
+    const [a, shut] = s.lines('mirror', 'hot');
+    const to = path.join(logs, `supervisor-${iso(Date.now() + 40 * DAY).slice(0, 7)}.jsonl`);
+    // 20 other observations first, so A's open is further down its file than N's is down its own: a line's
+    // number says nothing about a line in another file
+    for (let k = 0; k < 20; k += 1) {
+      const at = iso(Date.now() + 40 * DAY - 1000 + k);
+      fs.appendFileSync(to, `${JSON.stringify({ v: a.v, type: 'observation', op: 'new', id: `o-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-supervisor`, at, by: a.by, subject: 'kit', kind: 'slow-test', detail: `another observation, ${k}`, severity: 1, valence: -1 })}\n`);
+    }
+    for (const [k, o] of [a, shut].entries()) {
+      const from = fileOf(o.id), rows = fs.readFileSync(from, 'utf8').split('\n'), row = rows.find((l) => l.includes(`"id":"${o.id}"`));
+      fs.writeFileSync(from, rows.filter((l) => l !== row).join('\n'));
+      fs.appendFileSync(to, `${JSON.stringify({ ...JSON.parse(row), at: iso(Date.now() + 40 * DAY + k) })}\n`);
+    }
+    alerts += polls('mirror', [[t0 + m(3), 20], [t0 + m(4), 20], [t0 + DAY, 20]]);
+    assert.deepEqual([byKey('mirror', a.source_key, null), alerts], [{ A: ['open', 'close'], B: [], N: ['open', 'update'] }, 2], 'D14a: N, dated before A\'s open, is the live episode: one open, its alert, and its update the next day');
+  } finally { F.done(); }
+});
