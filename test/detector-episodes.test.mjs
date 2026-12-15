@@ -668,6 +668,12 @@ test('D14 an episode nothing orders against one opened and closed with the clock
     let alerts = polls('mirror', [[t0, 20], [t0 + m(1), 5], [t0 + m(2), 5]]);
     const [a, shut] = s.lines('mirror', 'hot');
     const to = path.join(logs, `supervisor-${iso(Date.now() + 40 * DAY).slice(0, 7)}.jsonl`);
+    // 20 other observations first, so A's open is further down its file than N's is down its own: a line's
+    // number says nothing about a line in another file
+    for (let k = 0; k < 20; k += 1) {
+      const at = iso(Date.now() + 40 * DAY - 1000 + k);
+      fs.appendFileSync(to, `${JSON.stringify({ v: a.v, type: 'observation', id: `o-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-supervisor`, at, by: a.by, subject: 'kit', kind: 'slow-test', detail: `another observation, ${k}`, severity: 1, valence: -1 })}\n`);
+    }
     for (const [k, o] of [a, shut].entries()) {
       const from = fileOf(o.id), rows = fs.readFileSync(from, 'utf8').split('\n'), row = rows.find((l) => l.includes(`"id":"${o.id}"`));
       fs.writeFileSync(from, rows.filter((l) => l !== row).join('\n'));
