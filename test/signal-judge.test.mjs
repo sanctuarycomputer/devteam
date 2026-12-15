@@ -278,21 +278,28 @@ test('salience J2: one case per row of the routing table', () => {
   // nor does a record that no longer stands: each key is judged as a class the owner keeps, so one that
   // covered it would close the owner's line with no ask (final-3b F1)
   const ownerKept = (key) => W.judge(key, { class: 'governance-edit', p: '1' }).route;
-  W.ask('cov-withdrawn');
-  W.ok(['withdraw', W.ok(ASK('--signal', 'cov-withdrawn')).match(/q-\d{8}-\d{9}-supervisor/)[0], '--reason', 'moot']);
+  const askedOn = (key, ...f) => { W.ask(key); return W.ok(ASK('--signal', key, '--new-because', 'asked again', ...f)).match(/q-\d{8}-\d{9}-supervisor/)[0]; };
+  W.ok(['withdraw', askedOn('cov-withdrawn'), '--reason', 'moot']);
   assert.equal(ownerKept('cov-withdrawn'), 'ask', 'a withdrawn question covers nothing');
+  F.ok(F.old, ['answer', askedOn('cov-answered'), 'Keep one page'], { DEVTEAM_RUN: W.env.DEVTEAM_RUN });
+  assert.equal(ownerKept('cov-answered'), 'ask', 'an answered question covers nothing');
+  W.put('supervisor', 'question', { op: 'set', id: askedOn('cov-defaulted', '--class', 'rung-two', '--default', 'Keep one page', '--deadline', '24h', '--reasons', 'below-rung'), status: 'defaulted' }, Date.now());
+  assert.equal(ownerKept('cov-defaulted'), 'ask', 'a question closed by its default covers nothing');
   const mergedLine = W.ask('cov-merged');
   W.put('supervisor', 'ticket', { id: 'shop-104-merged', ...ticket, from: [mergedLine] }, NOW - 10 * MIN);
   F.g(['commit', '-q', '--allow-empty', '-m', 'shop-104-merged: the form'], F.old);
   F.g(['push', '-q', 'origin', 'main'], F.old);
   assert.equal(ownerKept('cov-merged'), 'ask', 'a merged ticket covers nothing');
   const elsewhereLine = W.ask('cov-elsewhere');
-  W.put('supervisor', 'ticket', { id: 'shop-105-elsewhere', ...ticket, from: [elsewhereLine], done_elsewhere: { commit: F.g(['rev-parse', 'origin/main'], F.old), reason: 'another ticket did it' } }, NOW - 10 * MIN);
+  W.put('supervisor', 'ticket', { id: 'shop-105-elsewhere', ...ticket, from: [elsewhereLine], done_elsewhere: { commit: F.g(['rev-parse', 'origin/main'], F.old), pr: null, why: 'another ticket did it', landed_at: iso(NOW - 10 * MIN) } }, NOW - 10 * MIN);
   assert.equal(ownerKept('cov-elsewhere'), 'ask', 'a ticket done elsewhere covers nothing');
   W.ask('cov-corrected');
   const wrong = W.act({ signals: ['cov-corrected'] }, NOW - 2 * HOUR);
   F.ok(F.old, ['correct', wrong, '--reason', 'not this'], { DEVTEAM_RUN: W.env.DEVTEAM_RUN });
   assert.equal(ownerKept('cov-corrected'), 'ask', 'a corrected act covers nothing');
+  W.ask('cov-retro');
+  W.ok(['correct', W.act({ signals: ['cov-retro'] }, NOW - 2 * HOUR), '--retro', '--reason', 'done in haste']);
+  assert.equal(ownerKept('cov-retro'), 'ask', 'an act the supervisor corrected covers nothing');
   // a key owed an answer again after an act answered it: that act, from before, covers nothing (final-2b
   // F1), so an owner's line or a production alert that came back is routed by its class. The first
   // line is on the day before (30 hours back, under a react_hours of 48), so the new one has a slot of
