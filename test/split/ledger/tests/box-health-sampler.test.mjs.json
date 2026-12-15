@@ -1,0 +1,7 @@
+{
+  "file": "test/box-health-sampler.test.mjs",
+  "ticket": "kit-1783-served-page-tests-and-stale-copies",
+  "sha256": "3018cad1111f34c456c1c2ef70b7cdb613146b8378ec31b60e057143fbbe607f",
+  "source_sha256": "cd40a9e8a51af5b08151e481a530c463278a3d3dec56d40b24186a7bd9047352",
+  "note": "kit-1783: startHub and each box-health part are taken by name from the kit file that holds them; H2 expects the tree's 404 body, not found."
+}

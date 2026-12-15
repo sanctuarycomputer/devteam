@@ -1,6 +1,7 @@
 {
   "file": "test/multirepo-views.test.mjs",
-  "ticket": "kit-997-dashboard-peeks",
-  "sha256": "f1b3eab3b053b04c689bec7800d7f4348d3cd39fa6725400f285871e4c98fe16",
-  "source_sha256": "10d207bbd59c4b6795a1a405a26491f139fcf4dc3259ecfd71796357d1132ffc"
+  "ticket": "kit-1783-served-page-tests-and-stale-copies",
+  "sha256": "da6a0fb97c5cad78a4ed6484618689b7283f823379eaca206bd4f4aa88537785",
+  "source_sha256": "22c906567a71b9203251cb8f5885300db41c0e0c1060f01fb41b2349484b6848",
+  "note": "kit-1783: fleet park --move, as main has it (85bd7e5f5)."
 }
