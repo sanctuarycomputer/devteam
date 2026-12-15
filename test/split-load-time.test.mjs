@@ -231,6 +231,14 @@ test("L12: SETTINGS_DEFAULTS in lib/settings-defaults.mjs stays there with the l
   // a const that is no literal, and a read of a third module beside the literal: the kept-in-state path, whole
   const call = await on(defaults, STATE_FIXTURE.replace("export const UP = 'up';", 'export const UP = String(1);'));
   assert.deepEqual([call.refused, /^export const SETTINGS_DEFAULTS = \{$/m.test(call.mods['state.mjs']), /SETTINGS_DEFAULTS|const UP/.test(call.mods['settings-defaults.mjs'])], [[], true, false]);
+  // two literals come in the source's order, each with the comment above it, whatever order they are read in
+  const TWO = "// first\nexport const UP = 'up';\n// second\nexport const N = 2;\n";
+  const two = await on('export const SETTINGS_DEFAULTS = { n: N, up: UP };\n', STATE_FIXTURE.replace("export const UP = 'up';\n", TWO));
+  assert.ok(two.mods['settings-defaults.mjs'].endsWith(`/* imports end */\n${TWO}export const SETTINGS_DEFAULTS = { n: N, up: UP };\n`), two.mods['settings-defaults.mjs']);
+  assert.doesNotMatch(two.mods['state.mjs'], /\/\/ first|\/\/ second/, 'their comments are gone from state');
+  // a literal with a statement after it stays in state: the statement is load-time work of state's own
+  const tail = await on(defaults, STATE_FIXTURE.replace("export const UP = 'up';\n", "export const UP = 'up';\nflags.up = UP;\n"));
+  assert.deepEqual([tail.refused, /^export const UP = 'up';$/m.test(tail.mods['state.mjs']), /const UP/.test(tail.mods['settings-defaults.mjs'])], [[], true, false]);
   const noted = await on(defaults, STATE_FIXTURE.replace("export const UP = 'up';", "export const UP = 'up'; // a note"));
   assert.ok(noted.mods['settings-defaults.mjs'].includes("\nexport const UP = 'up'; // a note\n"), 'a comment after the literal comes along');
   // nothing moves beside a read of ENTRY or init, a let, or work only init may do: each is refused by name, as L9's are
