@@ -48,6 +48,8 @@ const inProject = (script) => ({
   'whoami (owner action)': one(script, 'whoami', { ...OWN, DEVTEAM_REPLY_FD: '3' }, ['ignore', 'pipe', 'pipe', 'pipe']),
   'bash-ok (an rm of a variable)': one(script, 'bash-ok', OWN, 'pipe', HOOK('rm -rf $D')),
   'bash-ok (ls)': one(script, 'bash-ok', OWN, 'pipe', HOOK('ls')),
+  // its check is in a module of its own, whose crash (a missing import) would let the cd through
+  "bash-ok (the supervisor's cd into a worktree)": one(script, 'bash-ok', { ...OWN, DEVTEAM_ROLE: 'supervisor' }, 'pipe', HOOK('cd /repo/.worktrees/x')),
 });
 // a checkout of its own, so the locations init() finds come from git as in a real one
 const commitAll = () => { for (const a of [['init', '-q'], ['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x']]) assert.equal(run('git', ['-C', KIT, ...a], { env: plain }).status, 0, `git ${a.join(' ')}`); };
@@ -216,6 +218,7 @@ test("T7b: in a project the source's init made, cli.mjs whoami, help, validate a
   assert.match(beforeProject['whoami (owner action)'].fd3, /^\{"out":"DEVTEAM_/, 'the reply pipe carries what whoami printed');
   assert.match(beforeProject['bash-ok (an rm of a variable)'].out, /"permissionDecision":"deny"/, 'bash-ok denies an rm of a variable');
   assert.deepEqual([beforeProject['bash-ok (ls)'].out, beforeProject['bash-ok (ls)'].status], ['', 0], 'bash-ok passes ls');
+  assert.match(beforeProject["bash-ok (the supervisor's cd into a worktree)"].out, /"permissionDecision":"deny"/, "bash-ok denies the supervisor's cd into a worktree");
   assert.deepEqual(fs.readdirSync(HOME), [], 'nothing written in HOME');
 });
 

@@ -1,6 +1,7 @@
 {
   "file": "test/dashboard.instances.test.mjs",
   "ticket": "kit-1008-hub-shell",
-  "sha256": "52fe436961643f3c21e41ac747853856ab6e3248dddc241bc2fae756aff69890",
-  "source_sha256": "d32f4a7e814e04558b394b2fe0c19e388257dfd04562eb81af2754a20beb5f72"
+  "sha256": "6380bef39fc7b83361276d85dbd8f7a9c8bb61a8696415770f4233bae7f64544",
+  "source_sha256": "8ed2f8baeb459005393f6e62fc280e6f71185c64e81af6e34eb427363de52e6d",
+  "note": "kit-1783: rewritten on today's main (85bd7e5f5: fleet drain --move); the patch applies unchanged."
 }

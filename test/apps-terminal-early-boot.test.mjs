@@ -40,7 +40,7 @@ test('S1 the source: early.ts is a use of instrumentation-client that only keeps
   for (const [what, re] of [['fetch', /\bfetch\b/], ['XMLHttpRequest', /XMLHttpRequest/], ['WebSocket', /WebSocket/], ['EventSource', /EventSource/], ['beacon', /sendBeacon/], ['worker', /\bWorker\b/], ['timer', /\bset(?:Timeout|Interval)\b|requestAnimationFrame|queueMicrotask/], ['post', /postMessage/], ['element', /\bdocument\b|\bImage\b/]]) assert.doesNotMatch(early, re, `early.ts starts no ${what}`);
   const adds = [...early.matchAll(/addEventListener\(([^,]*),/g)].map((m) => m[1].trim());
   assert.deepEqual(adds, ["'message'"], 'early.ts adds one listener, for message');
-  assert.match(early, /^if \(typeof window !== 'undefined'\) window\.addEventListener\('message', keep\);$/m, 'added at its top level only where a window exists');
+  assert.match(early, /^if \(typeof window !== 'undefined' && window\.parent !== window\) window\.addEventListener\('message', keep\);$/m, 'added at its top level only on a framed page');
   assert.match(early, /^const MAX = 64;/m, 'it keeps at most 64');
   assert.match(early, /^  if \(!kept \|\| window\.parent === window \|\| ev\.source !== window\.parent\) return;$/m, 'it keeps nothing once taken, on a top-level page, or from anyone but the parent');
   assert.match(early, /^  if \(!m \|\| typeof m !== 'object' \|\| \(m\.devteam !== 'hub-base' && m\.devteam !== 'hub-visible'\)\) return;$/m, 'and only a devteam hub-base or hub-visible object');

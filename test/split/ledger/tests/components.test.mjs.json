@@ -1,6 +1,7 @@
 {
   "file": "test/components.test.mjs",
   "ticket": "kit-1007-dashboard-e2e",
-  "sha256": "8379f7b5ba28d1dc3d94e41169cd4b34a061139d5ea5f1b8d33ca0ff8fb72e2c",
-  "source_sha256": "91f7e6654eee8aa5e0e10ee78b8d18a4913096afbf8ed8cc02e0abbac681ff83"
+  "sha256": "497d2a5c3589b7f6d36b10c154ce193eb97b589dbbef8f9271224521cd7e5f79",
+  "source_sha256": "e6a3067edb7b9bd6262915dbc76ada725037e90322b67d8bd3fdcb6e021ea36e",
+  "note": "kit-1783: rewritten on today's main (705ed5498, 05366b397: the measure lists read from test/lib/measure.mjs); the patch applies unchanged."
 }
