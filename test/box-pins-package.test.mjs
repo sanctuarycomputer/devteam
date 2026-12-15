@@ -2,8 +2,9 @@
 // modules (cutover-tree@1, cli-modules@1) keeps the parts IMAGE_RUNS lists in modules, and moves the
 // load-time work into init(). The classifier finds each listed part in whichever CLI file holds it,
 // names it under devteam.mjs on either layout (image-changes@1 as it is), refuses a list it can't
-// place (a part in no file, or in two), reads the launcher, the entry and init as the script's rest,
-// and still calls a change to what the image doesn't run a patch. No box command runs: the checkout's
+// place (a part in no file, or in two), reads what runs at load as the script's rest (the launcher, the
+// entry, init's module, any module's lines outside its declarations), and still calls a change to what
+// the image doesn't run, or to a module's imports, a patch. No box command runs: the checkout's
 // kit reads a repo of its own holding this commit's single file and the split tool's tree of it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -68,13 +69,14 @@ const builds = fs.readdirSync(splitDir).filter((f) => /^manifest.*\.json$/.test(
 });
 const OV = await loadOverlay(splitDir);
 assert.deepEqual(OV.problems, [], 'the overlay loads');
-// the two areas left out change only files under test/, so leaving them out can't change the CLI's:
-// their rules and overrides run here on the split with every tracked file outside test/, and what they
-// change, their files/ and their patches' targets are all under test/
+// the two areas left out: their rules and overrides run here on the plain split, with every tracked file
+// outside test/, and what they change, their files/ and their patches' targets are all under test/. A
+// rule that writes the CLI only for some test file, or only once another area has run, isn't seen
 const LEFT_OUT = ['tests', 'apps-tests'];
 const leftOut = OV.folders.filter((f) => LEFT_OUT.includes(f.name));
 assert.deepEqual(leftOut.map((f) => f.name).sort(), [...LEFT_OUT].sort(), 'the overlay has both areas');
 const alone = await applyOverlay({ folders: leftOut, builds, show, paths: paths.filter((f) => !f.startsWith('test/')), sha: head });
+assert.deepEqual([...alone.report.stale, ...alone.report.conflicts], [], 'every left-out rule and override applied');
 const plain = new Map(builds.flatMap(({ b }) => [...b.modules, ...(b.entry ? [b.entry] : [])].map((m) => [m.file, m.text])));
 const theirs = [
   ...[...alone.text].filter(([f, text]) => plain.get(f) !== text).map(([f]) => f),
@@ -266,9 +268,12 @@ test('a load-time statement in a module, outside every declaration, is a minor',
   const f = holder(tree, 'probeHello');
   const mark = '/* imports end */\n';
   assert.equal(tree[f].split(mark).length, 2, `${f}: one imports region`);
-  const r = changed(TREE, commit('tree statement', TREE, { [f]: tree[f].replace(mark, () => `${mark}process.env.KIT_1746 = '1';\n`) }));
-  assert.equal(r.status, 3, `statement: ${r.stderr}${r.stdout}`);
-  assert.equal(r.stdout, minor(['(rest)']));
+  const line = "process.env.KIT_1746 = '1';\n";
+  for (const [name, text] of [['statement', line], ['statement in a region', `/* k1746 start */\n${line}/* k1746 end */\n`]]) {
+    const r = changed(TREE, commit(`tree ${name}`, TREE, { [f]: tree[f].replace(mark, () => `${mark}${text}`) }));
+    assert.equal(r.status, 3, `${name}: ${r.stderr}${r.stdout}`);
+    assert.equal(r.stdout, minor(['(rest)']), name);
+  }
 });
 
 test('a change to init is a minor after a template line in it that reads as a declaration', () => {
@@ -288,3 +293,16 @@ test('a change to init is a minor after a template line in it that reads as a de
 });
 
 test('a change to a declaration in the split tree\'s entry (guard) is the script\'s rest, a minor', restCase('entry guard', 'docs/devteam/scripts/cli.mjs', 'function guard() {'));
+
+test('a block moved whole in the split tree\'s entry is a minor: the entry runs in its order', () => {
+  // the boot (let init, dispatch; to the end) above guard: each declaration's text is as it was
+  const f = 'docs/devteam/scripts/cli.mjs';
+  const P = fileParts(tree[f], f);
+  const [boot] = P.places.get('init'), [guard] = P.places.get('guard');
+  assert.ok(boot.to === P.n && guard.to < boot.from, 'the boot is last, after guard');
+  const l = P.lines;
+  const moved = `${[...l.slice(0, guard.from - 1), ...l.slice(boot.from - 1), '', ...l.slice(guard.from - 1, boot.from - 1)].join('\n')}\n`;
+  const r = changed(TREE, commit('tree moved boot', TREE, { [f]: moved }));
+  assert.equal(r.status, 3, `moved: ${r.stderr}${r.stdout}`);
+  assert.equal(r.stdout, minor(['(rest)']));
+});
