@@ -1848,7 +1848,8 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
       "The document is the one the doc route answers with: the open canvas's, or main's with `at=main`.",
       'The exporter runs in a child process with a 30 s limit',
       "200 is an `export-response`: `tree` is the git tree id of the canvas's folder on main when the document is main's, else null.",
-      '**Export statuses in order**: the data GET guards (the host check, the relay mark: 403); a `target` missing or any other word, `swiftui` among them until it has an exporter, 400 `{ "why": "target" }`, judged before the canvas is looked for;',
+      'Asks made while a child runs share it when the canvas (its slug), the document, the tree and the target are all the same.',
+      '**Export statuses in order**: the data GET guards (the host check, the relay mark: 403); a dashboard with no canvas module 503; a `target` missing or any other word, `swiftui` among them until it has an exporter, 400 `{ "why": "target" }`, judged before the canvas is looked for;',
       'a slug neither open nor on main, a slug only on main asked without `at`, or an `at` other than `main` 404, a canvas whose worktree is off its own branch and that no session holds 503, a document that can\'t be read or isn\'t valid 500; an export over `EXPORT_MAX_CHARS` (§11) 413 `{ "why": "limit" }`; the child past its 30 s 503, a child that stops or answers other than an export 500; then 200.',
       'Of the refusals, only the 400 and the 413 carry a body. Any method but GET is 404, after the owner-action guards every POST under `/api/canvas/` passes first (403, 415).',
       "the fake doesn't serve it (404)",
@@ -2408,6 +2409,13 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
         if (body) assert.deepEqual([r.json, shapeErrors('error-response', r.json)], [body, []], `${label}: its body`);
         else if (status !== 200) assert.equal(r.json, undefined, `${label}: no body`);
       }
+      // any method but GET is 404, after the owner-action guards every POST passes first
+      for (const [status, label, headers] of [
+        [403, 'a POST with a foreign Host', { Host: `evil.example:${fake.port}` }],
+        [403, 'a POST from another origin', { Origin: 'http://evil.example' }],
+        [415, 'a POST that is not JSON', { 'Content-Type': 'text/plain' }],
+        [404, 'a POST past the guards', {}],
+      ]) assert.equal((await post(fake, 'export', {}, { headers })).status, status, label);
     });
     // a tree that isn't 40 hex is the fixture's mistake: the fake won't start
     await assert.rejects(withFake({ main: { both: exp }, trees: { both: 'HEAD' } }, async () => {}), /trees both: not 40 of \[0-9a-f\]/, 'a bad tree refused at start');

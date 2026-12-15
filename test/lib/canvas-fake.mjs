@@ -6,8 +6,9 @@
 // tested on. Tree walks use explicit stacks and queues, never recursion. Then the fake server
 // (`startCanvasFake`: the `/canvas` socket and the `/api/canvas/…` routes), its client (`openCanvas`),
 // `request` over `net`, `playHttp` for the http-*.json fixtures, and `exchangeOptions`, `exchangeProblems`
-// and `playExchange` for the exchange-*.json ones. Node built-ins only; consumes
-// presence@1 through its fake's `ID_RE`, `CONN_RE`, `cutName` and `shapeErrors`.
+// and `playExchange` for the exchange-*.json ones. Node built-ins only, but for the
+// export route, which loads `canvas.mjs`'s exporters; consumes presence@1 through its fake's `ID_RE`,
+// `CONN_RE`, `cutName` and `shapeErrors`.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -2237,6 +2238,7 @@ export async function startCanvasFake({
     if (raw === '/canvas') return reply(res, guardSocket(req, false));
     if (req.method === 'GET' && raw === '/api/canvas/doc') return docRoute(req, res, q);
     if (req.method === 'GET' && raw === '/api/canvas/export') return exportRoute(req, res, q);
+    if (req.method === 'POST' && raw === '/api/canvas/export') { const g = ownerGuard(req); return g ? early(res, g) : reply(res, 404); }
     if (req.method === 'POST' && raw === '/api/canvas/image') return imagePost(req, res, q);
     if (req.method === 'GET' && raw.startsWith('/api/canvas/image/')) return imageGet(req, res, raw);
     if (req.method === 'POST' && raw === '/api/canvas/local') return localRoute(req, res, q);
