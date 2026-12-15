@@ -2,15 +2,19 @@
 // lines now run. The rest of the 16 are held elsewhere or have nothing to carry:
 // test/split/ledger/carry-over/small-changes.md lists each one with its evidence.
 //   A1 #917  a ticked standing rule with a note over 600 characters is refused and nothing is sent; 600 is sent
+//   A1b #917 a long pick kept as a rule with no note, on a long question: the rule built is at most 600 bytes, its
+//            question cut
 //   A2 #955  nextMoveLine draws a move flagged waiting calm (class waiting), never flagged, and says how long it has
 //            been waiting (lib-dist)
 //   A3 #955, #1334  Overview's Queue row from graph_shape, and its Stuck work section, each only with data
 //   A4 #955  .next-move.waiting's line is the muted one, not the red of .flag
 //   A5 #1085 the code it removed is still used by nothing in the app (decisionUnder, DECIDE_SHOWN,
-//            NO_ACT_CLASSES, the loop tabs and intro classes, a corrected feed card)
+//            NO_ACT_CLASSES, the loop tabs and intro classes, a corrected feed card). A class is looked for where one
+//            is written: a class or className value, its expressions included, and classList.add or toggle. A name
+//            put together elsewhere and passed in by a variable is not seen
 //   A6 #1226 a thread's ask answered on this page leaves the feed's asking row at once, while the threads
 //            read still says it is open
-// A1, A3, A4 and A6 drive the dashboard the kit's CLI serves, in Chrome: the old page in the kit, the built app
+// A1, A1b, A3, A4 and A6 drive the dashboard the kit's CLI serves, in Chrome: the old page in the kit, the built app
 // in the tree (the parity run, or node test/split/apps-try.mjs test/apps-small-changes.test.mjs). A2 reads the
 // built app's lib-dist/. Each skips, saying why, where it can't run, and in a tree with CI set fails instead.
 // Ports: +93 hub, +94 instance base
@@ -58,19 +62,45 @@ test('A2 #955: a next move flagged waiting is drawn calm (next-move waiting), ne
 const strip = (text) => text.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' ')).replace(/(^|[^:\\])\/\/[^\n]*/g, '$1');
 const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? walk(path.join(dir, d.name)) : [path.join(dir, d.name)]));
 
+// the text from i, just after an opening quote or bracket, to the one that closes it: a quote inside ${...}, and a
+// bracket inside brackets, don't close it
+const valueFrom = (text, i, open) => {
+  const close = { '{': '}', '(': ')' }[open] ?? open, quoted = close === open;
+  const down = quoted ? '{' : open, up = quoted ? '}' : close;
+  let depth = 0;
+  for (let j = i; j < text.length; j++) {
+    const c = text[j];
+    if (!depth && c === close) return text.slice(i, j);
+    if (c === down && (!quoted || depth || text[j - 1] === '$')) depth++;
+    else if (c === up && depth) depth--;
+  }
+  return text.slice(i);
+};
+// where source (comments out) draws one of the classes: [index, class]. A property read (row.corrected) is no class
+const draws = (text, classes) => {
+  const at = [];
+  for (const m of text.matchAll(/\bclass(?:Name)?\s*=\s*\\?(["'`{])|\bclassList\.(?:add|toggle)(\()/g)) {
+    const value = valueFrom(text, m.index + m[0].length, m[1] ?? m[2]);
+    for (const c of classes) if (new RegExp(`(?<![\\w.-])${c}(?![\\w-])`).test(value)) at.push([m.index, c]);
+  }
+  return at;
+};
+
 test('A5 #1085: what it removed from the page as dead is used by nothing in the app either', () => {
   const SRC = path.join(DASH, 'src');
   const DEFS = { decisionUnder: /^export function decisionUnder\(/, DECIDE_SHOWN: /^export const DECIDE_SHOWN = /, NO_ACT_CLASSES: /^export const NO_ACT_CLASSES = / };
+  const CLASSES = ['tabs', 'corrected', 'loop-intro'];
+  // the reader itself: each way the app writes a class is seen, and what is no class isn't
+  for (const form of ['<p class="card corrected">', '<p class="card${x ? \' corrected\' : \'\'}">', '<p class="a${x ? `${y}` : ""} corrected">', '<p className={`card ${x ? "corrected" : ""}`}>', "<p className={x ? 'corrected' : 'card'}>", "e.className = 'card corrected'", "e.classList.toggle('corrected', f(x))", "e.classList.add('card', 'corrected')"]) assert.deepEqual(draws(form, CLASSES).map(([, c]) => c), ['corrected'], `seen: ${form}`);
+  for (const form of ['<p class="card">corrected</p>', '<p class="th-tabs is-corrected">', '<p class="card${row.corrected ? " on" : ""}">', "e.classList.add('card'); corrected(e)"]) assert.deepEqual(draws(form, CLASSES), [], `not a class: ${form}`);
   const found = [];
   for (const f of walk(SRC).filter((x) => /\.tsx?$/.test(x))) {
     const rel = path.relative(SRC, f).split(path.sep).join('/');
-    strip(fs.readFileSync(f, 'utf8')).split('\n').forEach((line, i) => {
+    const text = strip(fs.readFileSync(f, 'utf8'));
+    for (const [i, c] of draws(text, CLASSES)) found.push(`${rel}:${text.slice(0, i).split('\n').length} draws the class ${c}`);
+    text.split('\n').forEach((line, i) => {
       const at = `${rel}:${i + 1}`;
       for (const [name, def] of Object.entries(DEFS)) if (new RegExp(`\\b${name}\\b`).test(line) && !def.test(line)) found.push(`${at} uses ${name}`);
-      if (/\bloop-intro\b/.test(line)) found.push(`${at} draws loop-intro`);
-      // a class list in markup (class= or className=), or one added by classList
-      for (const m of line.matchAll(/\bclass(?:Name)?=\\?["'`{]([^"'`}]*)/g)) for (const c of ['tabs', 'corrected']) if (new RegExp(`(^|\\s)${c}(\\s|$)`).test(m[1])) found.push(`${at} draws the class ${c}`);
-      for (const m of line.matchAll(/classList\.(?:add|toggle)\(\s*['"`]([^'"`]+)['"`]/g)) if (['tabs', 'corrected', 'loop-intro'].includes(m[1])) found.push(`${at} adds the class ${m[1]}`);
     });
   }
   assert.deepEqual(found, [], `apps/dashboard/src:\n${found.join('\n')}`);
@@ -93,6 +123,10 @@ test('in the dashboard: #917, #955, #1334, #1226 as the page has them', CHROME, 
   const Q = dt(['ask', '--question', 'Keep receipts a year?', '--choices', '[{"label":"Yes"},{"label":"No"}]', '--stake', '1', '--urgency', '1']).match(/q-\S+/)[0];
   const T = dt(['thread', 'new', '--', 'About the receipt wording'], null).match(/t-\S+/)[0];
   const QT = dt(['thread', 'ask', T, '--question', 'Say receipt or invoice?', '--choices', '[{"label":"Receipt"},{"label":"Invoice"}]', '--stake', '1', '--urgency', '1']).match(/q-\S+/)[0];
+  // the longest question ask takes, and a recommendation that is long too: whole, their rule is past 600 bytes
+  const LONGQ = `How long do we keep the sales data, ${'and the exports made from it each month, '.repeat(7)}`.slice(0, 299) + '?';
+  const LONG = `Keep the sales data for seven years, ${'with each month in its own folder and the exports checked before they are moved, '.repeat(6)}so the auditors find it.`;
+  const QL = dt(['ask', '--question', LONGQ, '--choices', '[{"label":"Yes"},{"label":"No"}]', '--recommendation', LONG, '--stake', '1', '--urgency', '1']).match(/q-\S+/)[0];
   const { p, soon, go } = await openOn(later, root, env, { init: { data: {} } });
   await go('#overview');
   // one more /api/data read through the init script's patch
@@ -150,6 +184,27 @@ test('in the dashboard: #917, #955, #1334, #1226 as the page has them', CHROME, 
     assert.deepEqual(sent.map((b) => [b.id, b.rule?.length]), [[Q, 600]], 'the 601-character rule note never sent: the one answer posted carries the 600-character note as its rule');
     assert.equal(sent[0].rule, fits, 'the rule is the note, whole');
     assert.ok(said.length > 0, `the refused press: the card says why (${JSON.stringify(said)})`);
+  });
+
+  await t.test('A1b #917: a long pick on a long question, kept as a rule with no note: the rule is at most 600 bytes, its question cut', async () => {
+    assert.equal(LONGQ.length, 300, 'setup: the question');
+    const card = `document.querySelector('#questions [data-qcard="${QL}"]')`;
+    const pick = `[...(${card}?.querySelectorAll('input[data-pick]') ?? [])].find((x) => x.value === ${JSON.stringify(LONG)})`;
+    await soon(`!!${pick}`, 'the long question\'s card, its recommendation a pick');
+    await p.ev(`(() => {
+      const c = ${card}, pick = ${pick};
+      if (!pick.checked) pick.click();
+      const rb = c.querySelector('input[data-rulebox]'); if (!rb.checked) rb.click();
+      window.__posts = [];
+      c.querySelector('[data-answer]').click();
+    })()`);
+    const sent = await soon(`(window.__posts ?? []).find((x) => x.url === '/api/answer' && x.body.id === '${QL}')?.body`, 'the answer posted');
+    assert.equal(sent.choice, LONG, 'the pick posted whole');
+    // 200 bytes with the ellipsis, which is 3
+    const cut = `: the standing answer to questions like “${LONGQ.slice(0, 197).trimEnd()}…”`;
+    assert.ok(sent.rule.endsWith(cut), `the rule ends with the question, cut to 200 bytes: ${sent.rule}`);
+    assert.ok(sent.rule.startsWith(`The answer picked on ${QL} (“Keep the sales data for seven years, `), `and names the question it was picked on: ${sent.rule}`);
+    assert.ok(Buffer.byteLength(sent.rule) <= 600, `in at most 600 bytes, not ${Buffer.byteLength(sent.rule)}`);
   });
 
   await t.test('A6 #1226: an ask answered on this page leaves the feed\'s asking row at once', async () => {
