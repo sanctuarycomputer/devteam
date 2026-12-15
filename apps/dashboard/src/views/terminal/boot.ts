@@ -4,6 +4,7 @@ import { TERM_IDS } from '../../lib/terminal-defs';
 import { viewer } from '../shell/state';
 import { presVisibility } from '../threads-panel';
 import { takeEarly } from './early';
+import { bootTermPaste } from './paste';
 import { TERM, termPaint, termSync, termTab, termTheme, termToken } from './term';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
 // strips it; spec A4). Many are there because another view's stub returns `never`: the compiler reads the code
@@ -43,4 +44,6 @@ export function bootTerminal() {
     addEventListener('resize', () => { for (const w of TERM_IDS) if (termTab(w).term) termPaint(w); });
     matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { for (const w of TERM_IDS) if (termTab(w).term) termTab(w).term.options.theme = termTheme(); });
   }
+  // the pasted image's listeners, on a View page too, as index.html adds them (kit-1766)
+  bootTermPaste();
 }

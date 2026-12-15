@@ -8,6 +8,7 @@ import { esc } from '../shell';
 import { $ } from '../shell/page';
 import { viewer } from '../shell/state';
 import { thDraw } from '../threads-panel';
+import { TERM_HIST, termHistDrop, termOlder, termSeam } from './history';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
 // strips it; spec A4). Many are there because another view's stub returns `never`: the compiler reads the code
 // after a call into one as unreachable and types its names `never`. That view's port makes them unneeded.
@@ -23,8 +24,11 @@ export const TERM = { token: null, why: null, pending: !viewer(), asked: 0, page
 // One tab's state: the last screen and its etag, the poll's interval and timer, the posts (seq, the one in flight,
 // the queue), whether this page's own last taken post left the owner's line open (own: 'open' | 'done' | null), the
 // last error, whether its box is on screen (seen), and Shell's open (opened: posted once; live: was ever live).
+// The scrollback (kit-800): the history lines read (hist), one history read at a time (histBusy, seamAgain), and
+// what the next paint writes first (pre: lines for the scrollback's end; full: the scrollback written anew; at: the
+// owner's place to scroll back to after it, in rows from the buffer's end).
 export function termTab(w: Loose) {
-  return ((TERM.tabs as Loose)[w] ??= { box: null, term: null, screen: null, etag: null, every: TERM_MS.every, timer: null, reading: false, seq: 0, inflight: false, queue: [], own: null, err: '', seen: false, opened: false, live: false, opening: false, ask: null });
+  return ((TERM.tabs as Loose)[w] ??= { box: null, term: null, screen: null, etag: null, every: TERM_MS.every, timer: null, reading: false, seq: 0, inflight: false, queue: [], own: null, err: '', seen: false, opened: false, live: false, opening: false, ask: null, hist: null, histBusy: false, seamAgain: false, pre: null, full: false, at: null });
 }
 // Off: while the token is asked (so a View person never sees them), and on a View person's refusal (why view); the
 // /view/ tab asks nothing and keeps them disabled (registered so).
@@ -105,8 +109,9 @@ export function termSchedule(w: Loose) {
 // screen itself); a 304 keeps it. A read over 300 ms doubles the interval up to 2 s; a fast one brings it back.
 export async function termRead(w: Loose) {
   const s = termTab(w);
-  // a refused shell/open has no shell to read: it waits for Try again
-  if (s.reading || !termLive(w) || s.openErr) return;
+  // a refused shell/open has no shell to read: it waits for Try again; nor has one still out (its answer starts the
+  // reads): a redraw while it is out (the panel's slide ending) would read a shell not open yet
+  if (s.reading || !termLive(w) || s.openErr || s.opening) return;
   s.reading = true;
   const opens = s.opens ?? 0;
   const t0 = performance.now();
@@ -144,7 +149,9 @@ export function termScreen(w: Loose, j: Loose) {
     cursor: { x: n(j.cursor?.x, 0, cols - 1, 0), y: n(j.cursor?.y, 0, rows - 1, 0), visible: j.cursor?.visible === true } };
   s.screen = j;
   s.etag = typeof j.etag === 'string' ? j.etag : null;
-  termPaint(w);
+  // with history read, the lines that scrolled off the screen join it first
+  if (s.hist) termSeam(w);
+  else termPaint(w);
 }
 // Shell's open: posted once per page (and again from Open a new shell), with the panel's size at the largest font.
 export async function termOpen() {
@@ -215,11 +222,17 @@ export function termPaint(w: Loose) {
     screen.hidden = true; plain.hidden = false;
     plain.textContent = (sc?.lines ?? []).map(termText).join('\n');
   } else if (s.term && sc?.state === 'live') {
-    if (s.term.cols !== sc.cols || s.term.rows !== sc.rows) s.term.resize(Math.max(1, sc.cols), Math.max(1, sc.rows));
+    // a resize moves rows into or out of xterm's scrollback (a shrink with the cursor low pushes the screen's top rows
+    // up into it): the scrollback is written anew with it
+    if (s.term.cols !== sc.cols || s.term.rows !== sc.rows) { s.term.resize(Math.max(1, sc.cols), Math.max(1, sc.rows)); s.full = true; s.at = null; }
     const px = termFont(s);
     if (s.term.options.fontSize !== px) s.term.options.fontSize = px;
     const m = sc.modes ?? {};
-    s.term.write(`\x1b[?25l\x1b[H\x1b[2J\x1b[0m${sc.lines.map((l: Loose) => `${termSafe(l)}\x1b[0m`).join('\r\n')}\x1b[${(sc.cursor?.y ?? 0) + 1};${(sc.cursor?.x ?? 0) + 1}H${m.app_cursor ? '\x1b[?1h' : '\x1b[?1l'}${m.app_keypad ? '\x1b=' : '\x1b>'}${sc.cursor?.visible ? '\x1b[?25h' : ''}`);
+    // the scrollback's lines go first, so the screen's rows push them up into it: all of it anew (\x1b[3J clears
+    // it), or the lines that scrolled off since; the screen's own redraw (\x1b[2J) leaves the scrollback as it is
+    const full = s.full, at = s.at, pre = full ? s.hist?.lines ?? [] : s.pre ?? [];
+    s.full = false; s.pre = null; s.at = null;
+    s.term.write(`\x1b[?25l${full ? '\x1b[3J' : ''}\x1b[H\x1b[2J\x1b[0m${[...pre, ...sc.lines].map((l: Loose) => `${termSafe(l)}\x1b[0m`).join('\r\n')}\x1b[${(sc.cursor?.y ?? 0) + 1};${(sc.cursor?.x ?? 0) + 1}H${m.app_cursor ? '\x1b[?1h' : '\x1b[?1l'}${m.app_keypad ? '\x1b=' : '\x1b>'}${sc.cursor?.visible ? '\x1b[?25h' : ''}`, () => { if (at !== null && s.term) s.term.scrollToLine(Math.max(0, s.term.buffer.active.length - at)); });
   }
   termHint(w);
 }
@@ -228,7 +241,7 @@ export function termMake(w: Loose, Terminal: Loose) {
   const s = termTab(w);
   const screen = s.box.querySelector('.term-screen');
   const sc = s.screen;
-  const term = new Terminal({ cols: sc?.cols || 80, rows: sc?.rows || 24, fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--mono'), fontSize: 12, theme: termTheme(), scrollback: 0, cursorBlink: false, allowProposedApi: false, disableStdin: false });
+  const term = new Terminal({ cols: sc?.cols || 80, rows: sc?.rows || 24, fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--mono'), fontSize: 12, theme: termTheme(), scrollback: TERM_HIST.rows, cursorBlink: false, allowProposedApi: false, disableStdin: false });
   term.open(screen);
   s.term = term;
   term.attachCustomKeyEventHandler((e: Loose) => {
@@ -243,6 +256,8 @@ export function termMake(w: Loose, Terminal: Loose) {
     const text = e.clipboardData?.getData('text/plain') ?? '';
     if (text) termPaste(w, text);
   }, true);
+  // a wheel up with the scrollback at its top reads the lines above it (seen before xterm.js scrolls)
+  screen.addEventListener('wheel', (e: Loose) => { if (e.deltaY < 0 && term.buffer.active.viewportY === 0) termOlder(w); }, { capture: true, passive: true });
   termPaint(w);
 }
 export const termKeysOn = (w: Loose) => !!termTab(w).term && TERM.lib !== 'failed' && !!TERM.token && termTab(w).screen?.state === 'live';
@@ -277,7 +292,7 @@ export async function termPump(w: Loose) {
   if (s.inflight || !s.queue.length) return;
   const item = s.queue.shift();
   s.inflight = true;
-  const body = { which: w, pane: s.screen?.pane, page: TERM.page, seq: ++s.seq, ...(item.data ? { data: termHex(item.data) } : { paste: item.paste }), token: TERM.token };
+  const body = { which: w, pane: item.pane ?? s.screen?.pane, page: TERM.page, seq: ++s.seq, ...(item.data ? { data: termHex(item.data) } : { paste: item.paste }), token: TERM.token };
   let r: Loose = null, j: Loose = null;
   try { r = await fetch(`/api/term/${w}/keys`, { method: 'POST', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); j = await r.json().catch(() => null); } catch { r = null; }
   s.inflight = false;
@@ -285,9 +300,14 @@ export async function termPump(w: Loose) {
     if (j.taken) { const b = item.data; s.own = b && (b[b.length - 1] === 0x0d || b[b.length - 1] === 0x03) ? 'done' : 'open'; }
     s.err = '';
     termScreen(w, j);
+    item.done?.(true, r, j);
     return void termPump(w);
   }
+  // a paste waiting behind it is told it was dropped (kit-692), so it can say its stored path
+  const dropped = s.queue;
   s.queue = [];
+  item.done?.(false, r, j);
+  for (const d of dropped) d.done?.(false, r, j);
   s.err = termWords(r, j);
   if (r?.status === 403 && j?.why) { TERM.why = j.why; TERM.token = null; thDraw(); termRedraw(); }
   // the pane moved or went: read it again now
@@ -322,7 +342,7 @@ export function termClick(w: Loose, e: Loose) {
     s.term?.focus();
     return;
   }
-  if (e.target.closest('[data-term-newshell]') && w === 'shell') { s.screen = null; s.etag = null; s.live = false; termOpen(); }
+  if (e.target.closest('[data-term-newshell]') && w === 'shell') { s.screen = null; s.etag = null; s.live = false; termHistDrop(w); termOpen(); }
 }
 // Wide (design, Size): a toggle in the panel's head, shown on a terminal tab, widening the panel to half the window
 // (html.th-wide, #term-css), remembered per browser.
