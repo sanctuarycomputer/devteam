@@ -33194,16 +33194,34 @@ function cmdAck() {
 }
 
 // Merged tickets (the last 30 days) rated light (S, normal risk, not high uncertainty) whose results
-// say otherwise: over three times the median merged cost per point, three or more final-review passes,
-// or an escaped defect that names them. What the loop reads to calibrate ratings (supervisor.md §9).
+// say otherwise: over three times the median merged cost per point, two or more rejected final reviews
+// (finalRejections), or an escaped defect that names them. What the loop reads to calibrate ratings
+// (supervisor.md §9). A merged ticket's results can't change, so once its finding is answered (its
+// metrics:mis-rated:<id> key, or one of its lines, named by what signalState counts as an answer) it is
+// left out, until an escaped defect written after the newest answer names it.
 function misRated(cycles, ts, ticketUsd, POINTS) {
   const now = Date.now();
   const recent = cycles.filter((c) => now - (mergedAt(c.id) ?? 0) < 30 * 86400000);
   const per = (c) => (ticketUsd[c.id] === undefined ? null : ticketUsd[c.id] / (POINTS[ts.get(c.id)?.size] ?? 1));
   const costs = cycles.map(per).filter((x) => x !== null);
   const med = median(costs);
-  const passes = reviewPasses();
   const defects = logObjects('observation').filter((o) => o.kind === 'escaped-defect');
+  const answered = new Map(); // signal key → when its newest answer was written
+  // a hand-written line whose time can't be read or is yet to come, or that throws when read, answers
+  // nothing and stops nothing, as in signalState
+  const answer = (o, holds = () => true) => {
+    try {
+      const at = Date.parse(o.created_at);
+      if (!(at <= now) || !holds()) return;
+      for (const v of Array.isArray(o.signals) ? o.signals : []) {
+        const named = logGet(v);
+        const key = named?.type === 'observation' ? signalKeyOf(named) : v;
+        answered.set(key, Math.max(answered.get(key) ?? 0, at));
+      }
+    } catch { /* answers nothing */ }
+  };
+  for (const type of ['act', 'question', 'problem']) for (const o of logObjects(type)) if (type !== 'act' || !correctionOf(o)) answer(o);
+  for (const d of logObjects('decision')) if (((d.class === 'signal-explain' && d.scope === 'no-action') || (d.class === 'signal-judgment' && /^(wait|covered)\b/.test(d.judgment?.route)))) answer(d, () => liveDecision(d));
   const out = [];
   for (const c of recent) {
     const t = ts.get(c.id);
@@ -33211,11 +33229,21 @@ function misRated(cycles, ts, ticketUsd, POINTS) {
     const why = [];
     const p = per(c);
     if (med && p !== null && costs.length >= 5 && p > 3 * med) why.push(`cost ${(p / med).toFixed(1)}x the median per point`);
-    if ((passes[c.id] ?? 0) >= 3) why.push(`${passes[c.id]} final-review passes`);
-    if (defects.some((o) => (o.refs ?? []).includes(c.id) || String(o.subject ?? '') === c.id)) why.push('an escaped defect traced to it');
+    const rejected = finalRejections(c.id);
+    if (rejected >= 2) why.push(`${rejected} rejected final reviews`);
+    const traced = defects.filter((o) => (o.refs ?? []).includes(c.id) || String(o.subject ?? '') === c.id);
+    if (traced.length) why.push('an escaped defect traced to it');
+    const at = answered.get(`metrics:mis-rated:${c.id}`);
+    if (at !== undefined && !traced.some((o) => Date.parse(o.created_at) > at)) continue;
     if (why.length) out.push({ id: c.id, rated: `S, ${t.risk ?? 'normal'}, ${t.uncertainty ?? 'low'} uncertainty`, why });
   }
   return out;
+}
+// How many of a merged ticket's final-review passes were rejected: a pass counts once, whichever of its
+// tracks (final-2, final-2b) didn't approve: a verdict parseReview can't read (CHANGES with no sha, or with
+// words after it) is no approval. An approval never counts, so nor does the re-check a branch update brings.
+function finalRejections(id) {
+  return new Set(ticketReviews(id, WORKTREE).filter((r) => r.stage === 'final' && r.verdict !== 'APPROVE').map((r) => r.pass)).size;
 }
 const EFFICIENCY_WAIT = ['awaiting-word', 'blocked', 'parked', 'starting'];
 // How much evidence a finding needs before it speaks: 5 merged tickets for waiting-heavy, 10 first
