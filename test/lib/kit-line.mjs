@@ -21,7 +21,8 @@
 //   kitScript(kitDir, file)     whether file (a process's argv[1]) is the kit's command in kitDir, started as
 //                               devteam.mjs or, by the launcher, as cli.mjs
 // Every write stays in the copy under test: a symbolic link under scripts/ is no script of the kit, a script whose
-// real path is outside kitDir is refused, and so is the checkout's own kit (this file's ../../docs/devteam).
+// real path is outside kitDir is refused, and so are one with a second hard link (its other name may be outside)
+// and the checkout's own kit (this file's ../../docs/devteam).
 // Text is matched as written, so name a declaration without the line break before it (in the package it has
 // `export ` there), and put new lines after it, not before.
 import assert from 'node:assert/strict';
@@ -39,10 +40,13 @@ function copyOf(kitDir) {
   assert.ok(at !== real(CHECKOUT_KIT), `kit-line: ${kitDir} is the checkout's own kit; edit a copy`);
   return at;
 }
-// refuses rel (a path under kitDir) when its real path is outside root, kitDir's real path: a link out of the copy
+// refuses rel (a path under kitDir) when a write to it could leave the copy: its real path is outside root, kitDir's
+// real path, or the file has another hard link
 function inside(root, kitDir, rel) {
   const at = real(path.join(kitDir, rel));
   assert.ok(at.startsWith(root + path.sep), `kit-line: ${rel} is outside the kit (${at})`);
+  const links = fs.statSync(at).nlink;
+  assert.ok(links === 1, `kit-line: ${rel} has ${links} hard links, so a write would change its other name too`);
 }
 export const SINGLE = "#!/usr/bin/env node\n// devteam's command, as a release from before the launcher has it (kit-line@1's singleScript): this kit's own entry\nimport './cli.mjs';\n";
 

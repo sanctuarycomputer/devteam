@@ -1,6 +1,6 @@
 // kit-line@1 (kit-1779): a test edits the kit by a line of its text, in the one script that holds it, wherever
 // the kit keeps it: the single devteam.mjs at the source, the modules under scripts/lib/ in the package.
-// K1 to K12, as in the ticket's spec (K10 to K12: final-1 F1, a write never leaves the copy under test).
+// K1 to K13, as in the ticket's spec (K10 to K13: final-1 F1 and final-2 F1, a write never leaves the copy under test).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -173,4 +173,22 @@ test("K12 the checkout's own kit is refused by every writer, before anything is 
   const launcher = fs.existsSync(entry) && fs.readFileSync(entry, 'utf8').split('\n')[1] === LAUNCHER;
   if (!launcher) assert.throws(() => singleScript(own), refused, 'K12 singleScript refuses the checkout');
   assert.throws(() => editKit(path.join(own, 'scripts', '..'), 'kit-line K12: no script holds this', 'x'), refused, 'K12 by another spelling of the path');
+});
+
+test('K13 a script with a second hard link is refused by every writer, and the file it shares is untouched', () => {
+  const pkg = `#!/usr/bin/env node\n${LAUNCHER}\nlaunch();\n`;
+  const out = kitOf({ 'hard.mjs': 'const HARD = 1;\n', 'devteam.mjs': pkg });
+  const d = kitOf({ 'cli.mjs': 'const A = 1;\n', 'lib/a.mjs': 'const B = 1;\n' });
+  const refused = (f) => (e) => e instanceof assert.AssertionError && e.message.startsWith(`kit-line: ${f} has 2 hard links`);
+  try {
+    fs.linkSync(path.join(out, 'scripts', 'hard.mjs'), path.join(d, 'scripts', 'lib', 'hard.mjs'));
+    fs.linkSync(path.join(out, 'scripts', 'devteam.mjs'), path.join(d, 'scripts', 'devteam.mjs'));
+    assert.throws(() => editKit(d, 'const HARD = 1;', 'const HARD = 2;'), refused('scripts/lib/hard.mjs'), 'K13 editKit refused: a hard link');
+    assert.throws(() => editKitAll(d, [['const A = 1;', 'const A = 2;'], ['const HARD = 1;', 'const HARD = 2;']]), refused('scripts/lib/hard.mjs'), 'K13 editKitAll refused: a hard link');
+    assert.equal(read(d, 'cli.mjs'), 'const A = 1;\n', 'K13 the pair before it is not written');
+    assert.throws(() => singleScript(d), refused('scripts/devteam.mjs'), 'K13 singleScript refused: a hard link');
+    assert.deepEqual([read(out, 'hard.mjs'), read(out, 'devteam.mjs')], ['const HARD = 1;\n', pkg], 'K13 the shared files are untouched');
+    editKit(d, 'const B = 1;', 'const B = 2;');
+    assert.equal(read(d, 'lib/a.mjs'), 'const B = 2;\n', 'K13 a script of its own beside them is still edited');
+  } finally { gone(d); gone(out); }
 });
