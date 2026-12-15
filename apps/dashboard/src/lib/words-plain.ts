@@ -14,18 +14,25 @@ import type { wordsState as WordsState } from '../views/words/state';
 type Loose = any;
 type Fn = (...a: Loose[]) => Loose;
 
-const SEAMS = ['esc', 'subj', 'ownerLesson', 'dropBox', 'compoundBox', 'chipsHtml', 'isFilled', 'qcardOf', 'previewHere', 'previewLinkHtml', 'focusMark', 'focusBack', 'peekOf', 'reviewCard', 'NEXT_ID', 'artViewer', 'pvViewer', 'qvAskWords', 'thAgo'] as const;
+const SEAMS = ['esc', 'subj', 'ownerLesson', 'dropBox', 'compoundBox', 'chipsHtml', 'isFilled', 'qcardOf', 'previewHere', 'previewLinkHtml', 'focusMark', 'focusBack', 'peekOf', 'reviewCard', 'NEXT_ID', 'artViewer', 'pvViewer', 'qvAskWords', 'thAgo',
+  // kit-1759: page-parts@1's, each given its stub's unfilled value until it is wired (opt, below)
+  'copyLinkButton', 'permalinkPrefixes', 'permalinkHead', 'qHasSubject', 'sjCard', 'plannerAsked', 'plannerOfQ', 'talkPlanner'] as const;
 export type WordsWire = {
   shell: { DATA: Loose; drafts: Loose; PREVIEWS: Loose };
   wordsState: typeof WordsState;
   attachmentsState: { REFUSED: Map<Loose, Loose> };
   dataState: { PRESSES: Map<Loose, Loose> };
+  // kit-1759: views/attachments/pills.ts's ATTACH, the files each box holds (index.html's ATTACH): its get, read at
+  // call time
+  ATTACH: { get: (key: string) => Loose[] | undefined };
 } & { [k in (typeof SEAMS)[number]]: Fn };
 
 let shell: WordsWire['shell'];
 let wordsState: Loose; // typed loosely here: index.html indexes its tables by any key
 let attachmentsState: WordsWire['attachmentsState'];
 let dataState: WordsWire['dataState'];
+// (an empty map until wired: no box holds a file, as before the seam)
+let ATTACH: WordsWire['ATTACH'] = { get: () => undefined };
 const wired: { [k: string]: Fn } = {};
 
 // Each key given replaces that one seam or state object; a key left out keeps what it had (spec, The lib module).
@@ -34,6 +41,7 @@ export function wireWords(w: Partial<WordsWire>): void {
   if (w.wordsState) wordsState = w.wordsState;
   if (w.attachmentsState) attachmentsState = w.attachmentsState;
   if (w.dataState) dataState = w.dataState;
+  if (w.ATTACH) ATTACH = w.ATTACH;
   for (const k of SEAMS) if (typeof w[k] === 'function') wired[k] = w[k];
 }
 const need = (n: string): Fn => {
@@ -58,6 +66,17 @@ const focusBack = (...a: Loose[]) => need('focusBack')(...a);
 const peekOf = (...a: Loose[]) => need('peekOf')(...a);
 const reviewCard = (...a: Loose[]) => need('reviewCard')(...a);
 const NEXT_ID = (...a: Loose[]) => need('NEXT_ID')(...a);
+// kit-1759: page-parts@1's seams. Unwired, each gives its stub's unfilled value, so a caller that wires only the
+// seams above draws as before (lib/copy-link.ts, views/thread-parts/subject-card.ts and answer-chip.ts)
+const opt = (n: string, unfilled: () => Loose) => (...a: Loose[]) => (typeof wired[n] === 'function' ? wired[n](...a) : unfilled());
+const copyLinkButton = opt('copyLinkButton', () => '');
+const permalinkPrefixes = opt('permalinkPrefixes', () => []);
+const permalinkHead = opt('permalinkHead', () => null);
+const qHasSubject = opt('qHasSubject', () => false);
+const sjCard = opt('sjCard', () => '');
+const plannerAsked = opt('plannerAsked', () => '');
+const plannerOfQ = opt('plannerOfQ', () => null);
+const talkPlanner = opt('talkPlanner', () => '');
 const artViewer = (...a: Loose[]) => need('artViewer')(...a);
 const pvViewer = (...a: Loose[]) => need('pvViewer')(...a);
 // kit-1128: qAnswer's two seams, threads-panel's qvAskWords (views/threads-panel/question.ts) and thAgo
@@ -175,7 +194,18 @@ export function linkify(text?: Loose) {
     const pr = m.split('#')[1];
     return `<a class="linkish" href="https://github.com/sanctuarycomputer/devteam/pull/${pr}" target="_blank" rel="noopener noreferrer">devteam #${pr}</a>`;
   };
-  return h.replace(new RegExp(`(${DOC})|${rest.source}`, 'g'), (m?: Loose, d?: Loose) => (d !== undefined ? doc(m) : one(m)));
+  // This instance's own permalinks (kit-270): one alternative ahead of the others, only when there is a prefix.
+  const pre = typeof permalinkPrefixes === 'function' ? permalinkPrefixes() : [];
+  if (!pre.length) return h.replace(new RegExp(`(${DOC})|${rest.source}`, 'g'), (m?: Loose, d?: Loose) => (d !== undefined ? doc(m) : one(m)));
+  const PERMA = `(?:${pre.map((x?: Loose) => esc(x).replace(/[.*+?^${}()|[\]\\\/-]/g, '\\$&')).join('|')})(?:(?!&quot;|&#39;|&lt;|&gt;)[^\\s<])*`;
+  const unesc = (x: string) => x.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+  const perma = (m: string) => {
+    let url = m, tail = '';
+    while (/[.,;:!?)]$/.test(url) && !/&#?\w+;$/.test(url)) { tail = url.slice(-1) + tail; url = url.slice(0, -1); }
+    if (permalinkHead(unesc(url)) === null) return m.replace(rest, one);
+    return `<a class="linkish" data-permalink href="${esc(unesc(url))}">${url}</a>${tail}`;
+  };
+  return h.replace(new RegExp(`(${PERMA})|(${DOC})|${rest.source}`, 'g'), (m?: Loose, pm?: Loose, d?: Loose) => (pm !== undefined ? perma(m) : d !== undefined ? doc(m) : one(m)));
 }
 
 export const syncTag = (x?: Loose) => x.replace(/^(v\d+)-(\d+)-(\d+)/, '$1.$2.$3');
@@ -408,7 +438,7 @@ export function rankWhy(q?: Loose) {
   const r = q.rank;
   if (!r) return '';
   const by = (r.parts.settled_by || []).map((id?: Loose) => `<span>may be settled by ${qlink(id)}</span>`).join('');
-  if (r.top) return `<p class="top-why"><b>Next best step.</b>${r.chips.length ? ` ${esc(cap(r.chips.join('; ')))}.` : ''}</p>${by ? `<div class="why">${by}</div>` : ''}`;
+  if (r.top) return `${qHasSubject(q) ? (r.chips.length ? `<p class="top-why">${esc(cap(r.chips.join('; ')))}.</p>` : '') : `<p class="top-why"><b>Next best step.</b>${r.chips.length ? ` ${esc(cap(r.chips.join('; ')))}.` : ''}</p>`}${by ? `<div class="why">${by}</div>` : ''}`;
   const chips = r.chips.slice(0, 3).map((c?: Loose) => `<span>${esc(c)}</span>`).join('') + by + (r.parts.rated ? '' : '<span class="muted" title="The supervisor has not rated this question, so it is ordered as a middling one.">not rated</span>');
   return chips ? `<div class="why">${chips}</div>` : '';
 }
@@ -422,21 +452,21 @@ export const rankRow = (q?: Loose) => [
 // planner-asks-1 round 21, round 22 (index.html's qPendingTurn, plannerPending): a planner's open question the owner
 // wrote to in a thread with its chip (the server's pending_turn) shows their words on the card, never as an answer.
 // (lib/data-inbox.ts's qPendingTurn, kept here too: this module imports no code)
-const qPending = (q?: Loose) => (q && q.status === 'open' && q.pending_turn && typeof q.pending_turn.id === 'string' ? q.pending_turn : null);
+const qPendingTurn = (q?: Loose) => (q && q.status === 'open' && q.pending_turn && typeof q.pending_turn.id === 'string' ? q.pending_turn : null);
 // round 23 (finals U and V, F1 and N2; index.html's qPendingTurns, pendingPlace): every pending turn, each saying where
-const qPendingAll = (q?: Loose): Loose[] => (qPending(q) ? (Array.isArray(q.pending_turns) && q.pending_turns.length ? q.pending_turns : [q.pending_turn]).filter((p: Loose) => p && typeof p.id === 'string') : []);
+const qPendingTurns = (q?: Loose): Loose[] => (qPendingTurn(q) ? (Array.isArray(q.pending_turns) && q.pending_turns.length ? q.pending_turns : [q.pending_turn]).filter((p: Loose) => p && typeof p.id === 'string') : []);
 // (round 24, final X N1: lib/data-inbox.ts's pendingPlace, the same words; test/planner-asks-owner.fix-24 pins them)
 // (round 25, final Z N1: another question's thread by its words, else the thread's title, never its id; its words escaped by e
 // where it goes into HTML; test/planner-asks-owner.fix-25 pins them)
 const pendingWords = (s: Loose) => String(s ?? '').replace(/\s+/g, ' ').trim();
-const pendingPlace = (p: Loose, e: (s: string) => string = String) => (p.own_thread ? "this question's thread" : typeof p.in_question !== 'string' ? "the planner's thread" : pendingWords(p.in_question_words) ? `the thread on “${e(pendingWords(p.in_question_words))}”` : pendingWords(p.thread_title) ? `the thread “${e(pendingWords(p.thread_title))}”` : "another question's thread");
-const pendingPlaces = (q?: Loose, e: (s: string) => string = String) => [...new Set(qPendingAll(q).map((p: Loose) => pendingPlace(p, e)))].join(' and in ');
+const pendingPlace = (p: Loose, e: Loose = String) => (p.own_thread ? "this question's thread" : typeof p.in_question !== 'string' ? "the planner's thread" : pendingWords(p.in_question_words) ? `the thread on “${e(pendingWords(p.in_question_words))}”` : pendingWords(p.thread_title) ? `the thread “${e(pendingWords(p.thread_title))}”` : "another question's thread");
+const pendingPlaces = (q?: Loose, e: Loose = String) => [...new Set(qPendingTurns(q).map((p: Loose) => pendingPlace(p, e)))].join(' and in ');
 // round 27 (final AC N1): their turn in this question's own thread, recorded for another question, still holds this one: the card says so, by that question's words
 const pendingSpent = (p: Loose) => `<div class="meta qv-pending" data-pending-turn="${esc(p.id)}">You wrote <b>${esc(`“${String(p.text ?? '')}”`)}</b> in ${typeof p.thread === 'string' ? `<a class="linkish" href="#talk/${encodeURIComponent(p.thread)}">this question's thread</a>` : "this question's thread"} (sent ${esc(when(p.at))}); it was recorded for ${esc(`“${pendingWords(p.spent_on_words) || 'another question'}”`)}; your answer to this question isn't recorded yet. The supervisor asks you there; you can answer here too.</div>`;
-export const plannerPending = (q?: Loose) => qPendingAll(q).map((p: Loose) => (p.spent_on ? pendingSpent(p) : `<div class="meta qv-pending" data-pending-turn="${esc(p.id)}">You wrote in ${typeof p.thread === 'string' ? `<a class="linkish" href="#talk/${encodeURIComponent(p.thread)}">${pendingPlace(p, esc)}</a>` : esc(pendingPlace(p))} with this question picked: <b>${esc(`“${String(p.text ?? '')}”`)}</b> (sent ${esc(when(p.at))}). The supervisor reads it and records it if it answers this; you can answer here too.</div>`)).join('');
+export const plannerPending = (q?: Loose) => qPendingTurns(q).map((p: Loose) => (p.spent_on ? pendingSpent(p) : `<div class="meta qv-pending" data-pending-turn="${esc(p.id)}">You wrote in ${typeof p.thread === 'string' ? `<a class="linkish" href="#talk/${encodeURIComponent(p.thread)}">${pendingPlace(p, esc)}</a>` : esc(pendingPlace(p))} with this question picked: <b>${esc(`“${String(p.text ?? '')}”`)}</b> (sent ${esc(when(p.at))}). The supervisor reads it and records it if it answers this; you can answer here too.</div>`)).join('');
 // index.html's qDefaultHtml: a question's default line, or why it has none (round 25, final Z N2: its own export, so
 // test/planner-asks-owner.fix-25 holds it to index.html's words)
-export const qDefaultHtml = (q: Loose) => {
+function qDefaultHtml(q: Loose) {
   if (q.detail) {
     // a detail question (ask --detail) holds nothing up: the work ships with the recommendation (once
     // answered, answeredCard draws it: detailAnswered)
@@ -446,10 +476,11 @@ export const qDefaultHtml = (q: Loose) => {
     const detailCloses = q.detail_closes && q.detail_closes.at ? `It leaves your Inbox ${esc(when(q.detail_closes.at))}${q.detail_closes.from === 'superseded' ? ' (its ticket was superseded)' : q.detail_closes.from === 'parked' ? ' (its ticket’s goal is parked)' : ''}; after that, answer it from its card among the answered.` : `It leaves your Inbox ${esc(String((q.detail_closes && q.detail_closes.hours) || 24))} hours after ${q.ticket ? esc(q.ticket) : 'its ticket'} merges; after that, answer it from its card among the answered.`;
     return `<p class="meta qv-default qv-detail"><b>Won’t block anything.</b> The work goes ahead with ${q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation'}; changed later if you differ. ${detailCloses}</p>`;
   }
-  return q.default ? `<p class="meta qv-default"${qPending(q) ? ' data-default-waits' : ''}>If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b>${qPending(q) ? `, and not before it has read what you wrote in ${pendingPlaces(q, esc)}` : ''}</p>`
-  : q.no_default ? `<p class="meta qv-default"><b>No default, because:</b> ${esc(q.no_default)}</p>`
+  return q.default ? `<p class="meta qv-default"${qPendingTurn(q) ? ' data-default-waits' : ''}>If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b>${qPendingTurn(q) ? `, and not before it has read what you wrote in ${pendingPlaces(q, esc)}` : ''}</p>`
+    : q.no_default ? `<p class="meta qv-default"><b>No default, because:</b> ${esc(q.no_default)}</p>`
     : qDoor(q) ? '<p class="meta qv-default"><b>No default, because:</b> a one-way door waits for you.</p>' : '';
-};
+}
+export { qDefaultHtml };
 export const nextChip = (q?: Loose) => (q.id === NEXT_ID() ? '<span class="chip-next">Next</span>' : '');
 
 // ui-candidate: question-card (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup)
@@ -484,7 +515,9 @@ export function questionCard(q?: Loose, o?: Loose, reasonText?: Loose, copy: Loo
       ${goalAsk ? (() => { const settled = (shell.DATA.ooda.answered || []).filter((a?: Loose) => a.goal === q.goal && a.kind !== 'goal-approval' && a.status === 'answered'); return settled.length ? `<div class="meta">Rests on your answers to: ${settled.map((a?: Loose) => `${qlink(a.id, a.question)} (<b>${esc(a.answer)}</b>)`).join('; ')}</div>` : ''; })() : ''}
       ${isOa(q) ? oaSuggest(q) + oaRows(q, pre) : ''}
       ${why ? `<div class="meta">${why}</div>` : ''}
+      ${plannerAsked(q)}
       ${plannerPending(q)}
+      ${plannerOfQ(q) ? `<div class="row-inline">${talkPlanner(plannerOfQ(q), q.id)}</div>` : ''}
       </div>
       <div class="qv-chat-slot"></div>
       ${qAnswer(q, 'Your answer', { pre, ask: !copy, o, reasonText })}
@@ -521,7 +554,7 @@ export function qAnswer(q: Loose, heading: Loose, { pre = '', ask = false, o = n
   if (q.kind === 'review') {
     const ok = q.result_status === 'verified';
     return bar('', `<div class="row-inline"><button data-open-review="${id}" ${ok ? '' : 'disabled'}>Open the review</button><button class="ghost" data-decline-open="${id}">Send it back</button>${err}</div>
-      <div data-decline-form="${id}" ${shell.drafts[q.id] ? '' : 'hidden'}>${compoundBox({ field: `<textarea data-q="${id}" rows="1" placeholder="What should change?">${esc(shell.drafts[q.id] || '')}</textarea>`, button: `<button class="ghost" data-decline="${id}">Send it back</button>`, files: false })}</div>`);
+      <div data-decline-form="${id}" ${shell.drafts[q.id] || ATTACH.get(`q:${q.id}`)?.length ? '' : 'hidden'}>${compoundBox({ key: `q:${q.id}`, field: `<textarea data-q="${id}" rows="1" placeholder="What should change?">${esc(shell.drafts[q.id] || '')}</textarea>`, count: q.id, button: `<button class="ghost" data-decline="${id}">Send it back</button>` })}</div>`);
   }
   const cls = q.class && o?.classes?.[q.class];
   const list = choicesOf(q);
@@ -547,7 +580,7 @@ export function qAnswer(q: Loose, heading: Loose, { pre = '', ask = false, o = n
   // a secrets card: its fields, then its note and Post, Reply and Can't right now (or Don't use this sensor)
   if ((q.secrets || []).length) {
     const post = (q.secrets || []).some((x?: Loose) => !x.from && !(q.secrets_posted || []).some((p?: Loose) => p.name === x.name)) || !copyFrom(q) ? `<button data-post-secrets="${id}">Post</button>` : '';
-    return bar(`${secretsForm(q)}${tail}`, `${compoundBox({ field: `<textarea data-q="${id}" rows="1" placeholder="Add a note (optional)">${esc(shell.drafts[q.id] || '')}</textarea>`, files: false })}
+    return bar(`${secretsForm(q)}${tail}`, `${compoundBox({ field: `<textarea data-q="${id}" rows="1" placeholder="Add a note (optional)">${esc(shell.drafts[q.id] || '')}</textarea>`, files: false, count: q.id })}
       <div class="row-inline">${copyFrom(q)}${post}${q.sensor ? `<button class="ghost" data-dontuse="${id}">Don’t use this sensor</button>` : `<button class="ghost" data-reply="${id}">Reply</button><button class="ghost" data-cant="${id}">Can’t right now</button>`}${err}</div>`);
   }
   const goalAsk = q.kind === 'goal-approval';
@@ -559,7 +592,7 @@ export function qAnswer(q: Loose, heading: Loose, { pre = '', ask = false, o = n
   // extra content, so it goes into its output)
   const scope = esc(scopeWords(q.rule_scope));
   const rule = goalAsk || ['owner-action', 'goal-definition'].includes(q.kind) ? '' : `<label class="rulebox" title="Keep this answer as a standing rule for ${scope}"><input type="checkbox" data-rulebox="${id}"><span>Keep this answer as a standing rule for ${scope}</span></label>`;
-  const box = compoundBox({ key: `q:${q.id}`, field: note, button: answerBtn, files: !goalAsk }).replace('<span class="cb-hint"', () => `${rule}<span class="cb-hint"`);
+  const box = compoundBox({ key: `q:${q.id}`, field: note, button: answerBtn, count: q.id }).replace('<span class="cb-hint"', () => `${rule}<span class="cb-hint"`);
   return bar(`${goalSuggest(q, list)}${list.length ? `<div class="choices" role="radiogroup" aria-label="Choices">${choiceHtml}</div>` : ''}${tail}`, `${box}${err}`);
 }
 /* qt-question end */
@@ -567,14 +600,13 @@ export function qAnswer(q: Loose, heading: Loose, { pre = '', ask = false, o = n
 // A question's subject line, at the top of its view (kit-715): its goal's title, else its ticket, else none
 // (kit-717 draws the subject card in its place)
 export function qSubject(q: Loose) {
-  const g = q.goal ? (shell.DATA?.ooda?.goals || []).find((x?: Loose) => x.id === q.goal) : null;
-  const s = g ? `<a class="linkish" href="#goal/${encodeURIComponent(g.id)}">${esc(g.title || g.id)}</a>` : q.ticket ? tlink(q.ticket) : '';
-  return s ? `<div class="meta qv-subject">${s}</div>` : '';
+  const ref = q.goal && (shell.DATA?.ooda?.goals ?? []).some((x?: Loose) => x.id === q.goal) ? `goal:${q.goal}` : q.ticket ? `ticket:${q.ticket}` : '';
+  return ref ? sjCard({ kind: 'item', ref }, null, { cls: 'qv-subject', step: q.rank?.top ? `Next best step ${q.rank.position} of ${q.rank.of}` : '' }) : '';
 }
 /* qt-subject end */
 
 // ui-candidate: menu (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup)
-export const menuOf = (id?: Loose, rows: Loose = [], open: Loose = null, extra: Loose = '') => `<details class="menu"><summary aria-label="Details"><i class="icon-ellipsis" aria-hidden="true"></i></summary><div class="pop"><div class="kv">${id ? `<span>ID</span><code>${esc(id)}</code>` : ''}${rows.map(([k, v]: Loose) => `<span>${esc(k)}</span><span>${v}</span>`).join('')}</div>${id ? `<button class="ghost" data-copy="${esc(id)}">Copy ID</button>` : ''}${open ? `<button type="button" class="ghost" data-menu-open="${esc(open)}">Open in side peek</button>` : ''}${extra}</div></details>`;
+export const menuOf = (id?: Loose, rows: Loose = [], open: Loose = null, extra: Loose = '') => `<details class="menu"><summary aria-label="Details"><i class="icon-ellipsis" aria-hidden="true"></i></summary><div class="pop"><div class="kv">${id ? `<span>ID</span><code>${esc(id)}</code>` : ''}${rows.map(([k, v]: Loose) => `<span>${esc(k)}</span><span>${v}</span>`).join('')}</div>${id ? `<button class="ghost" data-copy="${esc(id)}">Copy ID</button>${copyLinkButton('menu', { data: { id, open } })}` : ''}${open ? `<button type="button" class="ghost" data-menu-open="${esc(open)}">Open in side peek</button>` : ''}${extra}</div></details>`;
 
 export const cardMenu = (kind?: Loose, id?: Loose, rows: Loose = []) => menuOf(id, rows, `${kind}/${id}`);
 
@@ -757,7 +789,7 @@ export function answeredCard(q?: Loose, { inPeek = false }: Loose = {}) {
   // who answered, when one of the box's people did (kit-252): how is escaped where it is drawn
   const how = q.detail_closed ? (q.detail_closed.from === 'parked' ? (q.detail_closed.let_go ? 'set aside: its goal was let go' : 'set aside while its goal is parked') : 'closed unanswered') : q.status === 'defaulted' ? 'went with the default; you didn’t answer in time' : q.status === 'withdrawn' ? 'withdrawn by the supervisor' : `${q.answered_person ? `${q.answered_person.name} answered` : 'answered'} ${wordsState.CHANNEL_WORDS[q.channel] || ''}`;
   return `<div class="card small"${inPeek ? '' : ` id="a-${esc(q.id)}"`}${subj('question', q.id, qplain(q.question, q.links))}>
-    <div>${qlink(q.id, q.question)}</div>
+    <div>${qlink(q.id, q.question)}${inPeek ? '' : ` ${copyLinkButton('answered', { data: { id: q.id } })}`}</div>
     ${q.detail && q.status === 'answered' && q.detail_outcome && q.detail_outcome.fresh ? `<div><b>${esc(q.detail_outcome.fresh)}</b></div>` : q.answer && !isFilled(q.answer, q.files) && !(q.detail && q.said) ? `<div><b>${esc(q.answer)}</b></div>` : ''}
     ${chipsHtml((q.detail_outcome || {}).files ?? q.files ?? [])}
     ${q.said && !q.detail ? `<div class="muted">You said: “${esc(q.said)}”</div>` : ''}
