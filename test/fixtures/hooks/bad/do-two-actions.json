@@ -1,0 +1,8 @@
+{
+  "name": "both",
+  "on": "build-done",
+  "do": {
+    "check": "true",
+    "inject": "x"
+  }
+}

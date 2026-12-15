@@ -1,0 +1,8 @@
+{
+  "name": "mute",
+  "on": "before-merge",
+  "do": {
+    "check": "true"
+  },
+  "effect": "block"
+}

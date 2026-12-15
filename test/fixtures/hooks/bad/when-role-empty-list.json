@@ -1,0 +1,10 @@
+{
+  "name": "roleless",
+  "on": "build-done",
+  "when": {
+    "role": []
+  },
+  "do": {
+    "check": "true"
+  }
+}
