@@ -59,10 +59,11 @@ const names = (fs_) => fs_.map((f) => `${f.kind} ${f.subject}`).sort();
 const ticket = (P, id, depends_on = []) => run(P, process.execPath, [path.join(P, SCRIPTS, 'devteam.mjs'), 'ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on, touches: [`${id}/**`], done_when: ['its suite passes in CI'], notes: 'n' })], { env: { ...env, DEVTEAM_ROLE: 'supervisor' } });
 
 test('A1: in the split tree the names are in modules, not in devteam.mjs', () => {
-  const launcher = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+  // asked of grep: in the split tree a test's own read of devteam.mjs is answered with the whole CLI's source
   for (const k of KINDS) {
-    assert.ok(!launcher.includes(k), `${k} is not in the launcher`);
-    assert.ok(fs.readFileSync(path.join(kit, 'scripts/lib/metrics-collect.mjs'), 'utf8').includes(k), `${k} is in lib/metrics-collect.mjs`);
+    const files = run(kit, 'grep', ['-rlF', '--', k, 'scripts']).trim().split('\n');
+    assert.ok(!files.includes('scripts/devteam.mjs'), `${k} is not in the launcher`);
+    assert.ok(files.includes('scripts/lib/metrics-collect.mjs'), `${k} is in lib/metrics-collect.mjs`);
   }
 });
 
