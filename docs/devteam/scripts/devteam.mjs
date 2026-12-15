@@ -6534,7 +6534,11 @@ const countsAsWorker = (t) => activeWorker(t.id) && !isHeld(t) && !stoppedLaunch
 // nothing is typed here: clearing it is the supervisor's call (supervisor.md §11), and accounts-tick's
 // for a limit stop. Once per process.
 const LIMIT_REACHED = '(usage|rate|session|weekly|daily|hourly|\\d+-hour) limit (reached|hit|exceeded)';
-const LIMIT_HIT = "^(?:[⎿■✖!]\\s*)?you(?:['’]ve| have) hit your (\\w+ )*limit";
+// The marks Claude Code starts its own status lines with: ⎿ under a reply, ■ ✖ ! on a stop or an
+// error, ∷ from 2.1.347 (kit-1836). Every reader anchored on a line's first mark is built on this one
+// class, so a new mark is added once; a reader adds its own (⏺ ●, a box's │) beside it.
+const PANE_MARK = '[⎿■✖!∷]';
+const LIMIT_HIT = `^(?:${PANE_MARK}\\s*)?you(?:['’]ve| have) hit your (\\w+ )*limit`;
 const PANE_WAITS = [
   // a banner says the limit was reached or when it resets; "rate limit" on its own is too common in
   // code and prose the pane may be showing (see PANE_CODE)
@@ -6976,14 +6980,14 @@ function otherAccountDialog(rawLines) {
     const h = lines.find((l) => heading.test(l));
     return cut(h ?? lines[s]);
   }
-  const notice = /^\s*(?:[⎿■✖!│|]\s*)*This session belongs to another account\b/;
+  const notice = new RegExp(`^\\s*(?:(?:${PANE_MARK}|[│|])\\s*)*This session belongs to another account\\b`);
   for (let i = lines.length - 1; i >= 0; i--) {
     if (!notice.test(lines[i])) continue;
     if (lines.slice(i + 1).some((l) => agentLine.test(l)) || !u.slice(i + 1).some((_, k) => boxAt(i + 1 + k))) return null;
     let a = i - 1;
     while (a >= 0 && !lines[a].trim()) a--;
-    const own = lines[i].startsWith('This session') || (a >= 0 && /^\s*[>❯]\s+\S/.test(lines[a]) && inputBoxAt(u, a) === null);
-    return own ? cut(lines[i].replace(/^\s*(?:[⎿■✖!│|]\s*)*/, '')) : null;
+    const own = new RegExp(`^(?:${PANE_MARK}\\s*)?This session`).test(lines[i]) || (a >= 0 && /^\s*[>❯]\s+\S/.test(lines[a]) && inputBoxAt(u, a) === null);
+    return own ? cut(lines[i].replace(new RegExp(`^\\s*(?:(?:${PANE_MARK}|[│|])\\s*)*`), '')) : null;
   }
   return null;
 }
@@ -37790,9 +37794,9 @@ const SWITCH_LATEST_MS = RESTART_TICK_MS - 45000;
 // rotates Claude accounts, so another harness's limit stop is not ours to restart. No key ever goes
 // to the menu: its third item spends money.
 const LIMIT_MENU = /^(?:❯\s*)?\d+\.\s*Stop and wait for limit to reset$/;
-// Read untrimmed: bare only at column 0, or with its ⎿ at any indent. An indented continuation of the
-// agent's own prose can start with the same words.
-const LIMIT_BANNER = /^(?:\s*⎿\s*)?You['’]ve hit your (?:\w+ )*limit · resets\b/;
+// Read untrimmed: bare only at column 0, or under a status mark (PANE_MARK) at any indent. An indented
+// continuation of the agent's own prose can start with the same words.
+const LIMIT_BANNER = new RegExp(`^(?:\\s*${PANE_MARK}\\s*)?You['’]ve hit your (?:\\w+ )*limit · resets\\b`);
 function findCswap() {
   const v = process.env.DEVTEAM_CSWAP;
   if (v === 'off') return null;
@@ -38105,7 +38109,7 @@ const launchAccount = {
   // own guards, less its typing lock and the owner's floor, which guard a typed prompt (nothing is
   // typed for a fresh start); its own copy of loginChangedStop's stopHead
   loginStopped: (raw) => {
-    const stopHead = /^\s*(?:[⎿⏺●■✖!]\s*)?Automatic continue stopped · your login changed\b/;
+    const stopHead = new RegExp(`^\\s*(?:(?:${PANE_MARK}|[⏺●])\\s*)?Automatic continue stopped · your login changed\\b`);
     const at = raw.findLastIndex((l) => !PANE_CODE.test(l.trim()) && stopHead.test(l));
     if (at === -1) return false;
     const below = raw.slice(at + 1).map((l) => l.trim());
@@ -38152,7 +38156,7 @@ function relaunchChild(launch, flag, budget, extra = {}) {
 // lost, which gets the Enter (the lost-Enter rescues skip a pane that still shows a limit banner).
 function loginChangedStop(target, name, budget, ours) {
   const prompt = 'The kit: your login changed and the account has room now. Carry on.';
-  const stopHead = /^\s*(?:[⎿⏺●■✖!]\s*)?Automatic continue stopped · your login changed\b/;
+  const stopHead = new RegExp(`^\\s*(?:(?:${PANE_MARK}|[⏺●])\\s*)?Automatic continue stopped · your login changed\\b`);
   if ((sh('tmux', ['list-panes', '-t', target, '-F', '#{pane_id}']) ?? '').split('\n').filter(Boolean).length !== 1) return false;
   const raw = paneBottom(target);
   const at = raw.findLastIndex((l) => !PANE_CODE.test(l.trim()) && stopHead.test(l));
@@ -39687,7 +39691,7 @@ function legacyRecover(root, name, { dry, force, session, window }) {
 // mentions these words in the agent's prose isn't the harness asking.
 const PANE_DIALOG = /^(do you (trust|want to)|quick safety check|❯ *(yes|no)([, ]|$)|press enter to continue|yes, i accept|no, exit|select login method|paste code|.*text style)|(\[y\/n\]|\(y\/n\)) *$/i;
 // A limit banner, whole and at the start of its line: the agent's prose can name a limit anywhere.
-const PANE_LIMIT_LINE = new RegExp(`^(?:[⎿■✖!]\\s*)?(?:claude\\s+)?${LIMIT_REACHED}|${LIMIT_HIT}`, 'i');
+const PANE_LIMIT_LINE = new RegExp(`^(?:${PANE_MARK}\\s*)?(?:claude\\s+)?${LIMIT_REACHED}|${LIMIT_HIT}`, 'i');
 const plainText = (s) => s.replace(/\x1b\[[0-9;]*m/g, '').replace(/ /g, ' ');
 function paneState(pane, cmd = (sh('tmux', ['list-panes', '-a', '-F', '#{pane_id}\t#{pane_current_command}']) ?? '').split('\n').map((l) => l.split('\t')).find(([id]) => id === pane)?.[1]) {
   if (cmd === undefined) return 'gone';
