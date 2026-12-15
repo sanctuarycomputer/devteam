@@ -1,0 +1,7 @@
+{
+  "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "on": "build-done",
+  "do": {
+    "check": "true"
+  }
+}

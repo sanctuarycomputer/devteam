@@ -1,0 +1,5 @@
+{
+  "name": "idle",
+  "on": "build-done",
+  "do": {}
+}

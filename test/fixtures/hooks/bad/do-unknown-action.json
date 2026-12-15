@@ -1,0 +1,8 @@
+{
+  "name": "shout",
+  "on": "build-done",
+  "do": {
+    "check": "true",
+    "shout": "x"
+  }
+}

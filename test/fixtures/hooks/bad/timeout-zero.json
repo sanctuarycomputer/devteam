@@ -1,0 +1,8 @@
+{
+  "name": "instant",
+  "on": "build-done",
+  "do": {
+    "check": "true"
+  },
+  "timeout_ms": 0
+}

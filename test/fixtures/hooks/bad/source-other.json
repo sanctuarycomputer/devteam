@@ -1,0 +1,8 @@
+{
+  "name": "vendor",
+  "on": "build-done",
+  "do": {
+    "check": "true"
+  },
+  "source": "vendor"
+}

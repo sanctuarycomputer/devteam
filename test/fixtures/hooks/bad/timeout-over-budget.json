@@ -1,0 +1,8 @@
+{
+  "name": "slow-check",
+  "on": "before-stop",
+  "do": {
+    "check": "true"
+  },
+  "timeout_ms": 20001
+}

@@ -1,0 +1,10 @@
+{
+  "name": "release-note",
+  "on": "after-merge",
+  "do": {
+    "follow-up": {
+      "detail": "Add a release note."
+    }
+  },
+  "source": "kit:release"
+}

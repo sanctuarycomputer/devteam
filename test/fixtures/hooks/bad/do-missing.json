@@ -1,0 +1,4 @@
+{
+  "name": "nothing",
+  "on": "build-done"
+}
