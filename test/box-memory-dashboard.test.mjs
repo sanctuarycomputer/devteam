@@ -1,6 +1,6 @@
 // A project's dashboard keeps its children light (kit-595, box-memory BOXMEM-S3): with no page open
 // it starts a `hello` child every 30 s (it was every 10 s), `accounts-tick` once a minute and no
-// other node child, and its own memory holds over many ticks.
+// other node child, and the memory it holds stays level over many ticks.
 //
 // The seam is a probe every node process loads (NODE_OPTIONS --import); it acts only in the dashboard.
 // There it puts every interval timer on a fake clock that only the test moves (it writes the fake ms
@@ -8,6 +8,13 @@
 // execFile and spawn, so each child the dashboard starts is a line in <dir>/kids (the fake ms it
 // started at, its command, its timeout) and its end another. Every 20 ms it writes <dir>/ack: the
 // fake ms reached, the children still running and its own RSS. The real setTimeout is left alone.
+//
+// "Memory holds" is read as what the dashboard keeps alive, not its RSS (kit-1717). The probe turns on
+// V8's gc() and, when the test writes a number to <dir>/gc, runs a full collection and writes
+// <dir>/held: heapUsed and external after it, and RSS beside them. RSS also counts memory V8 has
+// freed but not yet handed back (large objects awaiting a full GC, spaces it grew and shrinks on its
+// own schedule), so on a loaded runner it rose by 30 MB with nothing leaked. RSS is printed, not judged:
+// a leak outside V8's heap and Buffers (native memory, an unclosed handle's native state) goes unseen.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -18,6 +25,8 @@ import { fleetFixture, dashboardOnFreePort, PORTS, write } from './lib/kit.mjs';
 const PROBE = `import fs from 'node:fs';
 import cp from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 const dir = process.env.ZK_DIR;
 if (dir && process.argv[2] === 'dashboard') {
   const say = (f, o) => fs.appendFileSync(dir + '/' + f, JSON.stringify(o) + '\\n');
@@ -57,6 +66,9 @@ if (dir && process.argv[2] === 'dashboard') {
     };
   }
   syncBuiltinESMExports();
+  v8.setFlagsFromString('--expose-gc');
+  const gc = vm.runInNewContext('gc');
+  let gcs = 0;
   let acks = 0;
   realSetInterval(() => {
     let target = NaN;
@@ -71,6 +83,16 @@ if (dir && process.argv[2] === 'dashboard') {
         try { next.f(...next.args); } catch (e) { say('errors', { at: fake, e: String(e?.stack ?? e) }); }
       }
       fake = target;
+    }
+    let want = NaN;
+    try { want = Number(fs.readFileSync(dir + '/gc', 'utf8')); } catch {}
+    if (Number.isFinite(want) && want > gcs) {
+      gcs = want;
+      gc();
+      gc();
+      const m = process.memoryUsage();
+      fs.writeFileSync(dir + '/held.tmp', JSON.stringify({ n: gcs, fake, heapUsed: m.heapUsed, external: m.external, rss: m.rss }));
+      fs.renameSync(dir + '/held.tmp', dir + '/held');
     }
     fs.writeFileSync(dir + '/ack.tmp', JSON.stringify({ n: ++acks, fake, live, rss: process.memoryUsage().rss }));
     fs.renameSync(dir + '/ack.tmp', dir + '/ack');
@@ -105,6 +127,14 @@ async function settle(X, ms) {
     return quiet >= 3 ? a : false;
   }, `the dashboard at fake ${ms} ms with no child running (last ack ${JSON.stringify(ack(X))}; ${X.d.out().slice(-400)})`, 120000);
 }
+// a full GC in the dashboard, then what it still holds: { heapUsed, external, rss } in bytes
+let gcAsked = 0;
+async function held(X) {
+  const n = ++gcAsked;
+  fs.writeFileSync(path.join(X.dir, 'gc'), String(n));
+  return until(() => { try { const h = JSON.parse(fs.readFileSync(path.join(X.dir, 'held'), 'utf8')); return h.n === n && h; } catch { return false; } }, `the dashboard's memory after GC ${n}`);
+}
+const MB = (b) => Math.round(b / 1048576);
 async function walk(X, from, to, step) {
   let a = null;
   for (let t = from + step; t <= to; t += step) a = await settle(X, t);
@@ -134,7 +164,7 @@ async function start(name, off) {
   return X;
 }
 
-test('box-memory dashboard: a hello child every 30 s, accounts-tick once a minute, no other node child in a quiet minute; RSS holds over 30 ticks', { timeout: 600000 }, async () => {
+test('box-memory dashboard: a hello child every 30 s, accounts-tick once a minute, no other node child in a quiet minute; what it holds after a GC holds over 30 ticks', { timeout: 600000 }, async () => {
   const X = await start('bm-dash', 0);
   // the start: its first hello (and what else it starts as it listens) ended
   await settle(X, 0);
@@ -145,7 +175,7 @@ test('box-memory dashboard: a hello child every 30 s, accounts-tick once a minut
   let first = null;
   for (let t = 1000; t <= 120000; t += 1000) {
     const a = await settle(X, t);
-    if (t === 30000) first = a;
+    if (t === 30000) first = await held(X);
   }
   const hellos = kids(X).filter((k) => k.name === 'hello').map((k) => k.at);
   assert.deepEqual(hellos, [0, 30000, 60000, 90000, 120000], 'a hello child every 30 s of fake time (not every 10 s)');
@@ -155,9 +185,10 @@ test('box-memory dashboard: a hello child every 30 s, accounts-tick once a minut
   assert.deepEqual(minute, ['accounts-tick', 'hello', 'hello'], 'the second minute: two hellos, one accounts-tick, no other node child');
 
   // on to the 30th hello tick after the first (fake 900 s), 5 s at a time
-  const last = await walk(X, 120000, 900000, 5000);
+  await walk(X, 120000, 900000, 5000);
   assert.equal(kids(X).filter((k) => k.name === 'hello' && k.at >= 30000).length, 30, '30 hello ticks from the first');
-  const grew = last.rss - first.rss;
-  assert.ok(grew < 30 * 1024 * 1024, `RSS after 30 ticks within 30 MB of after the first (${Math.round(first.rss / 1048576)} MB then ${Math.round(last.rss / 1048576)} MB)`);
+  const last = await held(X);
+  const grew = (last.heapUsed + last.external) - (first.heapUsed + first.external);
+  assert.ok(grew < 10 * 1024 * 1024, `held after 30 ticks within 10 MB of after the first, after a full GC: heap ${MB(first.heapUsed)} then ${MB(last.heapUsed)} MB, external ${MB(first.external)} then ${MB(last.external)} MB (RSS ${MB(first.rss)} then ${MB(last.rss)} MB, not judged)`);
   assert.deepEqual(readJsonl(path.join(X.dir, 'errors')), [], 'no timer threw');
 });
