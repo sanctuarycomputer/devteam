@@ -3955,7 +3955,7 @@ function readLog() {
   readLog.reads = (readLog.reads ?? 0) + 1;
   // Tests only (kit-600): with DEVTEAM_TEST_FOLD_TRACE set to a file, each fold readLog or threadLog
   // makes appends {"cmd","pid","fold"}, so a test can see which process folded (wait folds in none)
-  if (process.env.DEVTEAM_TEST_FOLD_TRACE) try { fs.appendFileSync(process.env.DEVTEAM_TEST_FOLD_TRACE, `${JSON.stringify({ cmd: command ?? null, pid: process.pid, fold: 'read' })}\n`); } catch {}
+  if (process.env.DEVTEAM_TEST_FOLD_TRACE) try { fs.appendFileSync(process.env.DEVTEAM_TEST_FOLD_TRACE, `${JSON.stringify({ cmd: command ?? null, pid: process.pid, fold: 'read', nice: os.getPriority() })}\n`); } catch {}
   return (logCache = foldLog());
 }
 // What a thread command reads (show, reply, say, working, list --waiting): threads, turns, questions
@@ -62101,10 +62101,10 @@ function cmdWait() {
   // with its kind (timeout, exit n, spawn error, not JSON), which doesn't change with the error's text.
   let subFailed = null;
   let subFailKind = null;
-  const sub = (args) => {
+  const sub = (args, owner = false) => {
     if (trace) started.push(args);
     const env = args[0] === 'metrics' && failsNow(metricsRuns++) ? { ...process.env, DEVTEAM_TEST_METRICS_FAIL: failHow || 'exit' } : process.env;
-    const r = spawnSync(...kitChild([self, ...args]), { cwd: mainRoot, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: childMs, killSignal: 'SIGKILL' });
+    const r = spawnSync(...kitChild([self, ...args], { owner }), { cwd: mainRoot, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: childMs, killSignal: 'SIGKILL' });
     if (args[0] === 'messages' && failMessagesFrom !== null && messagesRuns++ >= failMessagesFrom) { subFailed = 'failed on request (test)'; return null; }
     if (args[0] === 'messages' && failMessages > 0) { failMessages--; subFailed = 'failed on request (test)'; return null; }
     const errLine = (r.stderr || '').trim().split('\n').pop().replace(/\s+/g, ' ').slice(0, 200).trim();
@@ -62248,12 +62248,12 @@ function cmdWait() {
   // as today (a hanging one costs its timeout once), and the report says the signals couldn't be read
   let failedAt = null;
   let stateWhy = null; // why that child failed, kept apart from subFailed, which the metrics child after it sets
-  const stateAt = (key) => {
+  const stateAt = (key, owner = false) => {
     if (state?.key === key) return state;
     state = null;
     if (failedAt === key) return null;
     failedAt = key;
-    const got = sub(['messages', '--open', '--to', 'supervisor', '--json', '--with-wait-state']);
+    const got = sub(['messages', '--open', '--to', 'supervisor', '--json', '--with-wait-state'], owner);
     stateWhy = got ? 'its output had another shape' : subFailed;
     if (!isObj(got) || !Array.isArray(got.messages) || !Array.isArray(got.owner) || !isObj(got.threads) || !isObj(got.signals) || !isObj(got.recurring_due) || !isObj(got.retro_due)) return null;
     const msgs = got.messages.map((m) => ({ k: `${m.id} [${m.kind}] from ${m.created_by}: ${String(m.text).slice(0, 160)}`, at: Date.parse(m.created_at), id: m.id, kind: m.kind, from: m.created_by }));
@@ -62461,11 +62461,11 @@ function cmdWait() {
   }
   let scored = null; // the keys as last scored, with the log key they were scored at
   // scored by the messages child at the key (a report at a key the last snapshot didn't read runs it
-  // again): each key's thread mark (one that only starts like a thread's, a sensor's own name, is no
+  // again, at the wait's own priority: the report is what the owner waits on, kitChild): each key's thread mark (one that only starts like a thread's, a sensor's own name, is no
   // thread's), its newest item's time and, owed an answer, its payload
   const score = (key) => {
     if (scored?.key === key) return scored.keys;
-    const st = stateAt(key);
+    const st = stateAt(key, true);
     if (!st) throw new Error(`the messages child failed${stateWhy ? ` (${stateWhy})` : ''}`);
     if (!Array.isArray(st.signals.keys)) throw new Error(st.signals.error ?? 'the messages child printed no signals');
     const keys = st.signals.keys;

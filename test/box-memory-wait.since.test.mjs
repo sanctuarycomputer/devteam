@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { until } from './lib/kit.mjs';
 import { fixture, phaseLine, startWait, untilLine } from './lib/wait-trace.mjs';
@@ -58,6 +59,9 @@ test('an owner line no snapshot read, the report\'s own messages child working, 
   // then keeps wait-since whatever it counts): only a state it gave says the signals
   assert.match(first.out, /^signals since the last tick: /m, `the report's own messages child worked:\n${first.out}`);
   assert.equal(foldsOf(fold).filter((l) => l.cmd === 'messages' && l.fold === 'read').map((l) => l.pid).filter((p, i, xs) => xs.indexOf(p) === i).length, 2, 'two messages children: the snapshot\'s that failed, and the report\'s');
+  // the report is what the owner waits on: its child runs at the wait's own priority (this process's), as
+  // main's fold did, however busy the box; the snapshots' children run gently
+  assert.equal(foldsOf(fold).filter((l) => l.cmd === 'messages' && l.fold === 'read').at(-1).nice, os.getPriority(), 'the report\'s own child at the wait\'s priority');
   const out = await nextWaitOut(X);
   assert.ok(`${first.out}${out}`.includes(`new line(s) from the owner: ${u} `), `one of the two waits names the owner's turn:\n${first.out}---\n${out}`);
 });
