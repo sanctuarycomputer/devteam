@@ -47857,17 +47857,15 @@ async function imageChanges(since, to, { smoke = false } = {}) {
     }
     // the rest: the single file's own (r:, the imports, the Node check, the re-exec). On a split side,
     // what every image command runs whole, unless a listed part holds the change: the launcher, the
-    // entry, and the load-time work in the modules (cli-modules@1): init, where the split moves a listed
-    // part's value (homeAt's, SUPERVISOR_UP_FILE's) leaving `export let` in its place, and ENTRY, the
-    // entry's path, which the split writes. A module's other rest is not
-    // counted: its imports region, which a tool writes and merge checks (generated_regions), and what
-    // is outside every declaration, which is comments only (cli-modules@1 lets no module run a
-    // statement at load).
+    // entry, and the modules' load-time work. That is a module's own r:, and in the module that holds
+    // init every leaf: init is where the split moves a listed part's value (homeAt's,
+    // SUPERVISOR_UP_FILE's), leaving `export let` in its place, and a line of a template in it can read
+    // as a declaration and take what follows. An imports region is a tool's to write and merge checks
+    // it (generated_regions), so it never counts in a module.
     if (f === S && !base.split && !head.split) { if (leaves.includes('r:')) add(S, '(rest)'); }
     else {
-      const loose = leaves.filter((k) => !held.has(k));
-      const ib = new Set(['init', 'ENTRY'].flatMap((n) => [...partLeaves(B, n)])), ih = new Set(['init', 'ENTRY'].flatMap((n) => [...partLeaves(H, n)]));
-      if (f === S || f === entryFile ? loose.length : loose.some((k) => (inBase.has(k) ? ib : ih).has(k))) add(S, '(rest)');
+      const whole = f === S || f === entryFile, init = B.places.has('init') || H.places.has('init');
+      if (leaves.some((k) => !held.has(k) && (whole || k === 'r:' || (init && k !== 'r:imports')))) add(S, '(rest)');
     }
   }
   if (smoke) for (const command of await smokeDiffers()) add('(smoke)', command);
