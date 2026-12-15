@@ -87,7 +87,7 @@ test('an answered mis-rated ticket stays quiet until a new escaped defect names 
 // it, and a judgment to wait or that something already covers it; a judgment to ask or act is none yet.
 test('an act, a question, a problem and a judgment to wait answer a mis-rated ticket; a judgment to ask does not', () => {
   const rejected = { 1: 'CHANGES', 2: 'CHANGES' };
-  const ids = ['b-01-act', 'b-02-undone', 'b-03-question', 'b-04-problem', 'b-05-wait', 'b-06-covered', 'b-07-ask', 'b-08-line', 'b-09-unapproved', 'b-10-malformed', 'b-11-no-time', 'b-12-future'];
+  const ids = ['b-01-act', 'b-02-undone', 'b-03-question', 'b-04-problem', 'b-05-wait', 'b-06-covered', 'b-07-ask', 'b-08-line', 'b-09-unapproved', 'b-10-malformed', 'b-11-no-time', 'b-12-future', 'b-13-route-list'];
   const { F, misRated } = fleet('mis-rated-answers', Object.fromEntries(ids.map((id) => [id, rejected])));
   try {
     const answer = (n, letter, o, signal = KEY(ids[n - 1])) => F.hand('supervisor', { id: `${letter}-20260101-00000000${n}-supervisor`, ...o, signals: [signal] }, H - n * 1000);
@@ -103,14 +103,15 @@ test('an act, a question, a problem and a judgment to wait answer a mis-rated ti
     // an act may name one of the finding's daily lines instead of its key
     answer(8, 'a', act, F.hand('supervisor', { type: 'observation', source: 'metrics', detector: 'metrics', subject: 'b-08-line', kind: 'mis-rated', detail: 'rated S', severity: 1, valence: -1, source_key: KEY('b-08-line') }, 2 * H));
     // no answer: a decision citing an owner's answer that isn't there, and hand-written lines signalState
-    // ignores, which stop nothing either: an approved_by of the wrong type, a time that can't be read or is to come
+    // ignores, which stop nothing either: an approved_by or a route of the wrong type, a time that can't be read or is to come
     const explain = (approved_by) => ({ type: 'decision', class: 'signal-explain', scope: 'no-action', what: 'no action', rationale: 'r', reversible: true, authority: 'answer', approved_by });
     const month = (ago) => path.join(F.old, 'docs/devteam/run/log', `supervisor-${new Date(Date.now() - ago).toISOString().slice(0, 7)}.jsonl`);
     F.hand('supervisor', { id: 'd-20260101-000000009-supervisor', ...explain('q-20260101-000000099-supervisor'), signals: [KEY('b-09-unapproved')] }, H / 2);
     F.hand('supervisor', { id: 'd-20260101-000000010-supervisor', ...explain(5), signals: [KEY('b-10-malformed')] }, H / 2);
     fs.appendFileSync(month(0), `${JSON.stringify({ v: 1, op: 'new', ...act, id: 'a-20260101-000000011-supervisor', at: 'soon', by: 'supervisor', signals: [KEY('b-11-no-time')] })}\n`);
     F.hand('supervisor', { id: 'a-20260101-000000012-supervisor', ...act, signals: [KEY('b-12-future')] }, -48 * H, path.basename(month(0)));
+    F.hand('supervisor', { id: 'd-20260101-000000013-supervisor', ...judged(['wait: no class fits']), signals: [KEY('b-13-route-list')] }, H / 2);
     const why = ['2 rejected final reviews'];
-    assert.deepEqual(misRated(), Object.fromEntries(['b-02-undone', 'b-07-ask', 'b-09-unapproved', 'b-10-malformed', 'b-11-no-time', 'b-12-future'].map((id) => [id, why])));
+    assert.deepEqual(misRated(), Object.fromEntries(['b-02-undone', 'b-07-ask', 'b-09-unapproved', 'b-10-malformed', 'b-11-no-time', 'b-12-future', 'b-13-route-list'].map((id) => [id, why])));
   } finally { F.done(); }
 });

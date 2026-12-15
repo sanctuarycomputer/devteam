@@ -33221,7 +33221,7 @@ function misRated(cycles, ts, ticketUsd, POINTS) {
     } catch { /* answers nothing */ }
   };
   for (const type of ['act', 'question', 'problem']) for (const o of logObjects(type)) if (type !== 'act' || !correctionOf(o)) answer(o);
-  for (const d of logObjects('decision')) if (((d.class === 'signal-explain' && d.scope === 'no-action') || (d.class === 'signal-judgment' && /^(wait|covered)\b/.test(d.judgment?.route)))) answer(d, () => liveDecision(d));
+  for (const d of logObjects('decision')) if (((d.class === 'signal-explain' && d.scope === 'no-action') || (d.class === 'signal-judgment' && typeof d.judgment?.route === 'string' && /^(wait|covered)\b/.test(d.judgment.route)))) answer(d, () => liveDecision(d));
   const out = [];
   for (const c of recent) {
     const t = ts.get(c.id);
@@ -33240,8 +33240,9 @@ function misRated(cycles, ts, ticketUsd, POINTS) {
   return out;
 }
 // How many of a merged ticket's final-review passes were rejected: a pass counts once, whichever of its
-// tracks (final-2, final-2b) didn't approve: a verdict parseReview can't read (CHANGES with no sha, or with
-// words after it) is no approval. An approval never counts, so nor does the re-check a branch update brings.
+// tracks (final-2, final-2b) has no verdict parseReview reads as APPROVE: a verdict line with no sha, or with
+// words after it, reads as none and counts, whatever its word. A readable APPROVE never counts, so nor does
+// the re-check a branch update brings.
 function finalRejections(id) {
   return new Set(ticketReviews(id, WORKTREE).filter((r) => r.stage === 'final' && r.verdict !== 'APPROVE').map((r) => r.pass)).size;
 }
