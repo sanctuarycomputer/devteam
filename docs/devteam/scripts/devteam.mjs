@@ -3953,6 +3953,9 @@ function readLog() {
   if (logCache) return logCache;
   // folds, not calls: wait's trace counts them (kit-594)
   readLog.reads = (readLog.reads ?? 0) + 1;
+  // Tests only (kit-600): with DEVTEAM_TEST_FOLD_TRACE set to a file, each fold readLog or threadLog
+  // makes appends {"cmd","pid","fold"}, so a test can see which process folded (wait folds in none)
+  if (process.env.DEVTEAM_TEST_FOLD_TRACE) try { fs.appendFileSync(process.env.DEVTEAM_TEST_FOLD_TRACE, `${JSON.stringify({ cmd: command ?? null, pid: process.pid, fold: 'read' })}\n`); } catch {}
   return (logCache = foldLog());
 }
 // What a thread command reads (show, reply, say, working, list --waiting): threads, turns, questions
@@ -3963,7 +3966,13 @@ function readLog() {
 // calls readLog. The full fold when one is made already, which holds these too.
 const THREAD_TYPES = ['thread', 'turn', 'question', 'message'];
 let threadLogCache = null;
-const threadLog = () => logCache ?? (threadLogCache ??= foldLog(threadSkips));
+const threadLog = () => {
+  if (logCache) return logCache;
+  if (threadLogCache) return threadLogCache;
+  // the fold trace, as readLog writes it (kit-600)
+  if (process.env.DEVTEAM_TEST_FOLD_TRACE) try { fs.appendFileSync(process.env.DEVTEAM_TEST_FOLD_TRACE, `${JSON.stringify({ cmd: command ?? null, pid: process.pid, fold: 'thread' })}\n`); } catch {}
+  return (threadLogCache = foldLog(threadSkips));
+};
 // A line threadLog leaves unparsed: one that starts as appendLog writes every line ({"v":1,"id":…,
 // "type":…), of another type, with an id none of THREAD_TYPES could share (theirs start t-, u-, q-, m-;
 // a ticket or feature id may too, and so is kept), and with no "id" or "type" key after those (JSON
@@ -54701,11 +54710,13 @@ function hostRefusal(claim, age) {
   return `${claim.hostname} is supervising this repo (machine ${claim.machine}), last seen ${minutesAgo(age)} (${claim.at}). One machine supervises a repo at a time, so a second supervisor here would write over its work: this machine (${hostName()}) won't supervise it. To move it here: on ${claim.hostname}, mark the fleet a move (fleet park --move or fleet drain --move, supervisor.md §12; a park or drain without --move is a pause and keeps the claim there), then start the supervisor here again. If ${claim.hostname} is gone (dead, or rebuilt without its disk), its claim lapses 45 minutes after it was last seen (at ${lapses}) and the next start anywhere takes over; the owner, sure it is gone, can free it now from any terminal of theirs (node docs/devteam/scripts/devteam.mjs fleet host --release), or take it for the machine they run that on (fleet host --take).`;
 }
 // The claim this machine would write now: its heartbeat, and the fleet's hold as this log has it.
-function hostClaimBody(prev) {
+// given (wait passes the hold its messages child worked out, kit-600), the fleet is that and nothing
+// is read; undefined, it is worked out here
+function hostClaimBody(prev, given) {
   // A drain releases the claim only once it has drained: until then this supervisor still merges
   // what is in flight, and a second one starting elsewhere would be the very collision this prevents.
-  let fleet = null;
-  try {
+  let fleet = given ?? null;
+  if (given === undefined) try {
     fleet = draining() ? 'park' : fleetMode();
     if (fleet && !movingFleet()) fleet = null;
     if (fleet === 'drain' && liveSessions().some((s) => lastPhaseOf(s.name)?.to !== 'parked')) fleet = null;
@@ -54716,11 +54727,11 @@ function hostClaimBody(prev) {
 }
 // Write this machine's claim over expect (origin's sha as read, or null for none) as one
 // compare-and-swap: a claim someone else wrote meanwhile makes it fail, and is never overwritten.
-function writeHostClaim(expect, prev) {
+function writeHostClaim(expect, prev, fleet) {
   const tree = spawnSync('git', ['mktree'], { cwd: mainRoot, input: '', encoding: 'utf8' }).stdout?.trim();
   if (!tree) return { failed: 'could not make the claim commit' };
   const who = { GIT_AUTHOR_NAME: 'devteam', GIT_AUTHOR_EMAIL: 'devteam@localhost', GIT_COMMITTER_NAME: 'devteam', GIT_COMMITTER_EMAIL: 'devteam@localhost' };
-  const body = hostClaimBody(prev);
+  const body = hostClaimBody(prev, fleet);
   const c = spawnSync('git', ['commit-tree', tree, '-m', JSON.stringify(body)], { cwd: mainRoot, encoding: 'utf8', env: { ...process.env, ...who } });
   const sha = c.status === 0 ? c.stdout.trim() : null;
   if (!sha) return { failed: 'could not make the claim commit' };
@@ -54743,8 +54754,8 @@ function hostOffline(why) {
 // only its own heartbeat once it is HOST_REFRESH_MS old (or when the fleet's hold changed), and
 // takes over only a claim no live machine holds, never one another machine released for a move
 // (that is the new machine's, taking over). write false reads only (recover --dry-run).
-// Returns { ok } or { refused: text, claim }.
-function hostCheck({ start = false, write = true } = {}) {
+// Returns { ok } or { refused: text, claim }. fleet, when given, is the claim's fleet (hostClaimBody).
+function hostCheck({ start = false, write = true, fleet } = {}) {
   for (let attempt = 0; attempt < 2; attempt++) {
     const r = readHostClaim();
     if (r.offline) return hostOffline(r.offline);
@@ -54753,9 +54764,9 @@ function hostCheck({ start = false, write = true } = {}) {
     hostSave({ offline: null, checked: Date.now(), refused: !!v.held });
     if (v.held) return { refused: hostRefusal(r.claim, v.age), claim: r.claim };
     const st = hostState();
-    const due = v.mine ? start || !(Date.now() - (Date.parse(st.at) || 0) < HOST_REFRESH_MS) || hostClaimBody(r.claim).fleet !== r.claim.fleet : start || !v.released;
+    const due = v.mine ? start || !(Date.now() - (Date.parse(st.at) || 0) < HOST_REFRESH_MS) || hostClaimBody(r.claim, fleet).fleet !== r.claim.fleet : start || !v.released;
     if (!write || !due) return { ok: true, claim: r.claim };
-    const w = writeHostClaim(r.sha, r.claim);
+    const w = writeHostClaim(r.sha, r.claim, fleet);
     if (w.raced) continue;
     if (!w.wrote) return hostOffline(w.offline ?? w.failed);
     if (v.free && r.claim && !r.claim.unreadable) process.stderr.write(`devteam: took over supervising this repo from ${r.claim.hostname} (its claim was ${v.why}; last seen ${r.claim.at})\n`);
