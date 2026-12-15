@@ -52407,12 +52407,61 @@ function settledByLanding(m, objects = null) {
   return false;
 }
 function cmdMessages() {
+  // --with-wait-state (kit-600): what a supervisor's wait reads from the log, worked out here in one
+  // fold so the wait, which runs for the whole tick, folds nothing in its own process
+  const waitState = flags['with-wait-state'] !== undefined;
+  if (waitState && (flags['with-wait-state'] !== true || !flags.open || !flags.json || flagStr('to') !== 'supervisor')) die('messages --with-wait-state needs --open --to supervisor --json');
+  if (waitState) supervisorOnly('messages --with-wait-state');
   const me = flagStr('to') ?? myAddress();
   const all = logObjects('message').sort(byTime);
   const replied = handledMessages();
   let mine = all.filter((m) => m.to === me);
   if (flags.open) mine = mine.filter((m) => !replied.has(m.id) && !['info', 'ruling', 'answer'].includes(m.kind) && !settledByLanding(m));
   mine = mine.slice(-Number(flagStr('tail') ?? 50));
+  if (waitState) {
+    const { lines, objects } = readLog();
+    // the owner's lines the wait counts: not the turns routed to the responder or a session, nor the thread
+    // line (new, or a reopen) whose first owner turn at or after it is (kit-104), nor an artifact note's
+    // turns and thread lines (the owner hands a note over, with a message)
+    const ls = lines.filter((l) => l.by === 'owner' && !typedStamp(l));
+    const turnsOf = new Map();
+    for (const l of ls) if (l.type === 'turn' && typeof l.thread === 'string') (turnsOf.get(l.thread) ?? turnsOf.set(l.thread, []).get(l.thread)).push(l);
+    for (const us of turnsOf.values()) us.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    const opens = (l) => l.type === 'thread' && (l.op === 'new' || (l.op === 'set' && l.status === 'open'));
+    const notMine = (r) => r === 'responder' || r === 'session';
+    const responders = (l) => l.type === 'turn' ? notMine(l.routed_to) : opens(l) && notMine((turnsOf.get(l.id) ?? []).find((u) => u.at >= l.at)?.routed_to);
+    const noted = (l) => ['turn', 'thread'].includes(l.type) && objects.get(l.type === 'turn' ? l.thread : l.id)?.subject?.kind === 'artifact';
+    const owner = ls.filter((l) => !responders(l) && !noted(l)).map((l) => ({ k: l.id, at: Date.parse(l.at) }));
+    // each thread's subject kind, for the wait's looks to place a turn by
+    const threads = Object.fromEntries(logObjects('thread').map((t) => [t.id, typeof t.subject?.kind === 'string' ? t.subject.kind : null]));
+    // The other parts each on their own: one that throws says why in its error and takes nothing else
+    // with it, so the owner's lines and the messages still wake the wait (each was its own try in the
+    // wait before). Tests only: DEVTEAM_TEST_WAIT_STATE_FAIL names parts (recurring, retro, signals) that throw.
+    const failing = (process.env.DEVTEAM_TEST && process.env.DEVTEAM_TEST_WAIT_STATE_FAIL ? process.env.DEVTEAM_TEST_WAIT_STATE_FAIL : '').split(',');
+    const part = (name, fn, or) => { try { if (failing.includes(name)) throw new Error(`${name} failed (test)`); return fn(); } catch (e) { return { ...or, error: String(e?.message ?? e).slice(0, 200) }; } };
+    const recurring_due = part('recurring', () => {
+      const rc = recurringRunDue.checks();
+      const next = rc.problem ? Infinity : Math.min(Infinity, ...rc.checks.map((x) => Date.parse(x.next)));
+      return { next: Number.isFinite(next) ? new Date(next).toISOString() : null, problem: rc.problem ?? null };
+    }, { next: null, problem: null });
+    const retro_due = part('retro', () => { const rd = retroDue(); return { due: rd.due, reasons: rd.reasons }; }, { due: false, reasons: [] });
+    // the signals as the wait scores them; each owed key's payload worked out here (it reads the log),
+    // for the SIGNAL_PAYLOADS highest owed keys: the wait wakes on a few an hour, highest first
+    const SIGNAL_PAYLOADS = 50;
+    const signals = part('signals', () => {
+      const w = salienceSettings();
+      let paid = 0;
+      return { keys: signalState({ w }).keys.map((k) => {
+        const thread = k.key.startsWith('thread:') && logGet(k.key.slice(7))?.type === 'thread';
+        const pay = k.answer.owed && !thread && paid++ < SIGNAL_PAYLOADS;
+        // a record that can't be read takes away a key's context, never its mark (as the wait's report did)
+        let payload;
+        if (pay) try { payload = { payload: signalPayload(k, w) }; } catch (e) { payload = { payload_error: quoteData(String(e?.message ?? e).slice(0, 200)) }; }
+        return { key: k.key, s: k.s, lasting: k.lasting, thread, newest: Math.max(0, ...k.items.map((i) => Date.parse(i.at))), answer: { owed: k.answer.owed, since: k.answer.since ?? null }, explain: { owed: k.explain.owed, since: k.explain.since ?? null }, ...payload };
+      }) };
+    }, { keys: null });
+    return json({ messages: mine, owner, threads, recurring_due, retro_due, signals, fleet: hostClaimBody(null).fleet });
+  }
   if (flags.json) return json(mine);
   if (!mine.length) return out(flags.open ? 'no open messages' : 'no messages');
   for (const m of mine) out(`${m.created_at} ${m.id} [${m.kind}] from ${m.created_by}${m.re ? ` re ${m.re}` : ''}${m.sha ? ` @ ${m.sha.slice(0, 12)}` : ''}: ${m.text}${selfCheckSkipNote(m)}`);
