@@ -269,8 +269,14 @@ test('a load-time statement in a module, outside every declaration, is a minor',
   const mark = '/* imports end */\n';
   assert.equal(tree[f].split(mark).length, 2, `${f}: one imports region`);
   const line = "process.env.KIT_1746 = '1';\n";
-  for (const [name, text] of [['statement', line], ['statement in a region', `/* k1746 start */\n${line}/* k1746 end */\n`]]) {
-    const r = changed(TREE, commit(`tree ${name}`, TREE, { [f]: tree[f].replace(mark, () => `${mark}${text}`) }));
+  for (const [name, text] of [
+    ['statement', `${mark}${line}`],
+    ['statement in a region', `${mark}/* k1746 start */\n${line}/* k1746 end */\n`],
+    // an imports region counts once it holds more than imports: one added by hand, or the split's own
+    ['statement in a second imports region', `${mark}/* imports start */\n${line}${mark}`],
+    ['statement in the imports region', `${line}${mark}`],
+  ]) {
+    const r = changed(TREE, commit(`tree ${name}`, TREE, { [f]: tree[f].replace(mark, () => text) }));
     assert.equal(r.status, 3, `${name}: ${r.stderr}${r.stdout}`);
     assert.equal(r.stdout, minor(['(rest)']), name);
   }
@@ -294,15 +300,17 @@ test('a change to init is a minor after a template line in it that reads as a de
 
 test('a change to a declaration in the split tree\'s entry (guard) is the script\'s rest, a minor', restCase('entry guard', 'docs/devteam/scripts/cli.mjs', 'function guard() {'));
 
-test('a block moved whole in the split tree\'s entry is a minor: the entry runs in its order', () => {
-  // the boot (let init, dispatch; to the end) above guard: each declaration's text is as it was
-  const f = 'docs/devteam/scripts/cli.mjs';
-  const P = fileParts(tree[f], f);
-  const [boot] = P.places.get('init'), [guard] = P.places.get('guard');
-  assert.ok(boot.to === P.n && guard.to < boot.from, 'the boot is last, after guard');
-  const l = P.lines;
-  const moved = `${[...l.slice(0, guard.from - 1), ...l.slice(boot.from - 1), '', ...l.slice(guard.from - 1, boot.from - 1)].join('\n')}\n`;
-  const r = changed(TREE, commit('tree moved boot', TREE, { [f]: moved }));
-  assert.equal(r.status, 3, `moved: ${r.stderr}${r.stdout}`);
-  assert.equal(r.stdout, minor(['(rest)']));
+test('a block moved whole in the split tree\'s entry or launcher is a minor: each runs in its order', () => {
+  // the last declaration, which holds the calls at the file's end, put above an earlier one: every
+  // declaration's text is as it was
+  for (const [f, last, above] of [['docs/devteam/scripts/cli.mjs', 'init', 'guard'], [SCRIPT, 'launch', 'sibling']]) {
+    const P = fileParts(tree[f], f);
+    const [end] = P.places.get(last), [at] = P.places.get(above);
+    assert.ok(end.to === P.n && at.to < end.from, `${f}: ${last} is last, after ${above}`);
+    const l = P.lines;
+    const moved = `${[...l.slice(0, at.from - 1), ...l.slice(end.from - 1), '', ...l.slice(at.from - 1, end.from - 1)].join('\n')}\n`;
+    const r = changed(TREE, commit(`tree moved ${last}`, TREE, { [f]: moved }));
+    assert.equal(r.status, 3, `moved ${last}: ${r.stderr}${r.stdout}`);
+    assert.equal(r.stdout, minor(['(rest)']), last);
+  }
 });
