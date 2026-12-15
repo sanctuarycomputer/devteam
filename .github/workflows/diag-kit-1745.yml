@@ -1,0 +1,54 @@
+name: diag-kit-1745
+# One-off, never merged: the four files of kit-1745's third done-when, and its own test file, in the split tree,
+# at main (red) and at the ticket's head (green). It runs only on a push to its own branch.
+on:
+  push:
+    branches: ['diag/kit-1745']
+permissions:
+  contents: read
+jobs:
+  tree:
+    name: tree (${{ matrix.side }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { side: main, sha: 20bbca1fd41a937a394c73ae6ab03c95640cf7a7, own: '' }
+          - { side: head, sha: e42394adb6e4a8e201b09b93fc48ddba36c73f9b, own: test/upgrade-at-package.test.mjs }
+    env:
+      DEVTEAM_CGROUP: /nonexistent/devteam-cgroup
+      DEVTEAM_MEMINFO: /nonexistent/devteam-meminfo
+      OWN: ${{ matrix.own }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: command -v tmux || (sudo apt-get update -q && sudo apt-get install -yq tmux)
+      - name: the tree, built and run as parity.mjs does it
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/tree.mjs" <<'EOF'
+          import { spawnSync } from 'node:child_process';
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import { pathToFileURL } from 'node:url';
+          const { childEnv, snapshot } = await import(pathToFileURL(path.resolve('test/split/parity.mjs')).href);
+          const work = path.join(process.env.RUNNER_TEMP, 'kit-1745');
+          const tree = path.join(work, 'tree');
+          fs.mkdirSync(work);
+          const s = spawnSync(process.execPath, ['test/split/split.mjs', '--at', 'HEAD', '--out', tree], { stdio: 'inherit' });
+          if (s.status !== 0) process.exit(2);
+          snapshot(tree, 'tree', 'https://github.com/sanctuarycomputer/devteam.git');
+          const home = fs.mkdtempSync(path.join(work, 'h-'));
+          const files = ['components', 'multirepo-landing', 'interactive-sessions.signed', 'multirepo-home.worker'].map((f) => `test/${f}.test.mjs`);
+          if (process.env.OWN) files.push(process.env.OWN);
+          const r = spawnSync(process.execPath, ['test/run.mjs', '--concurrency', '2', ...files], { cwd: tree, env: childEnv(home), stdio: 'inherit' });
+          process.exit(r.status ?? 1);
+          EOF
+          node "$RUNNER_TEMP/tree.mjs"
