@@ -269,6 +269,11 @@ test('salience J2: one case per row of the routing table', () => {
   W.ask('cov-a');
   const a = W.act({ signals: ['cov-a'] }, NOW - 2 * HOUR);
   assert.equal(W.judge('cov-a').route, `covered by ${a}`);
+  // a record may name more than one signal: whichever of them the key is, it covers it
+  W.ask('cov-named-first');
+  W.ask('cov-named-second');
+  const viaPair = W.act({ signals: ['cov-named-first', 'cov-named-second'] }, NOW - 2 * HOUR);
+  assert.equal(W.judge('cov-named-second').route, `covered by ${viaPair}`, 'an act that names it second');
   W.ask('cov-ahead');
   const ahead = W.act({ signals: ['cov-ahead'] }, NOW + 2 * HOUR);
   assert.equal(W.judge('cov-ahead').route, `covered by ${ahead}`, 'an act dated ahead of the clock');
@@ -325,6 +330,14 @@ test('salience J2: one case per row of the routing table', () => {
   W.ask('cov-between', {}, NOW - MIN);
   assert.equal(owed('cov-between').owed, true);
   assert.equal(throttle({ react_hours: 48 }, () => W.judge('cov-between', { class: 'governance-edit', p: '1' }).route), 'ask', 'an act between the answer and the line that came back');
+  // nor when a weak line came before that act: it makes nothing owed, so the act still answered nothing
+  W.ask('cov-noted', {}, NOW - 30 * HOUR);
+  W.act({ signals: ['cov-noted'] }, NOW - 29 * HOUR);
+  W.note('kit-101-x', 'cov-noted', {}, NOW - 28.5 * HOUR);
+  W.act({ signals: ['cov-noted'] }, NOW - 28 * HOUR);
+  W.ask('cov-noted', {}, NOW - MIN);
+  assert.equal(owed('cov-noted').owed, true);
+  assert.equal(throttle({ react_hours: 48 }, () => W.judge('cov-noted', { class: 'governance-edit', p: '1' }).route), 'ask', 'an act after a weak line, before the line that came back');
   // an act since it was owed again still covers it
   W.ask('cov-reacted', {}, NOW - 30 * HOUR);
   W.act({ signals: ['cov-reacted'] }, NOW - 29 * HOUR);
