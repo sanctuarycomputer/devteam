@@ -1028,7 +1028,7 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
     assert.deepEqual([...PAUSE_WHYS], ['branch-moved', 'worktree-gone', 'index-dirty']);
     assert.deepEqual([...CLOSE_WHYS], ['landed', 'removed']);
     assert.deepEqual(ROUTES.map((r) => [r.key, r.fake]), [
-      ['doc', true], ['image-post', true], ['image-get', true], ['local', true], ['import', true], ['export', false], ['edit', false],
+      ['doc', true], ['image-post', true], ['image-get', true], ['local', true], ['import', true], ['export', true], ['edit', false],
     ]);
     for (const r of DOC_RULES) assert.ok(REFUSALS.includes(r.code), `${r.rule}: code ${r.code} is a refusal`);
     assert.equal(new Set(DOC_RULES.map((r) => r.rule)).size, DOC_RULES.length, 'rule names are unique');
@@ -1849,9 +1849,9 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
       'The exporter runs in a child process with a 30 s limit',
       "200 is an `export-response`: `tree` is the git tree id of the canvas's folder on main when the document is main's, else null.",
       '**Export statuses in order**: the data GET guards (the host check, the relay mark: 403); a `target` missing or any other word, `swiftui` among them until it has an exporter, 400 `{ "why": "target" }`, judged before the canvas is looked for;',
-      'a slug neither open nor on main, a slug only on main asked without `at`, or an `at` other than `main` 404, a canvas whose worktree is off its own branch and that no session holds 503, a document that can\'t be read or isn\'t valid 500; an export over `EXPORT_MAX_CHARS` (§11) 413 `{ "why": "limit" }`; the child past its 30 s 503; then 200.',
+      'a slug neither open nor on main, a slug only on main asked without `at`, or an `at` other than `main` 404, a canvas whose worktree is off its own branch and that no session holds 503, a document that can\'t be read or isn\'t valid 500; an export over `EXPORT_MAX_CHARS` (§11) 413 `{ "why": "limit" }`; the child past its 30 s 503, a child that stops or answers other than an export 500; then 200.',
       'Of the refusals, only the 400 and the 413 carry a body. Any method but GET is 404, after the owner-action guards every POST under `/api/canvas/` passes first (403, 415).',
-      "the fake doesn't serve them (404)",
+      "the fake doesn't serve it (404)",
     ]);
     all(md, 'Presence on a canvas', [
       '`{ "page": "canvas", "tab": "<canvas page id>", "peek": null, "art": "<slug>@canvas", "thread": … }`',
@@ -1959,7 +1959,9 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
       '`{ "fake": { options }, "request": { "method", "path", "headers", "body"?, "contentLength"? }, "status", "requestKind", "responseKind", "response"? }`',
       '`"requestKind"` is an `HTTP_KINDS` entry the request body holds to, or null when the request has no JSON body or is deliberately broken',
       '`playHttp(file, { fixturesDir }) → Promise<void>`',
-      'a fixture for an unserved route (`export`, `edit`) expects 404 with `responseKind` null',
+      'a fixture for an unserved route (`edit`) expects 404 with `responseKind` null',
+      'and the export route\'s (400, 413)',
+      '`trees`: slug → the 40-hex tree id the export route gives main\'s document',
       '`{ "canvas": "<doc fixture>", "slug", "images"?: [names], "steps": [ … ] }`',
       '`{ "open": "<name>", "person": "<x-devteam-person value>" or null, "level": "full"|"view" or null, "status"?: <n> }`',
       '`{ "as": "<name>", "send": {…} }`; `{ "as": "<name>", "close": true }`',
@@ -2355,6 +2357,62 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
         assert.equal((await request(`${fake.url}/api/canvas/doc?slug=both`, { headers: PV('p-v') })).status, 200, 'a View person gets the GETs');
       });
     }
+  });
+
+  await t.test('fake: export route', async () => {
+    // kit-1496: §8's export route on the fake, from canvas.mjs's own exporters, in §8's order
+    const C = await import(pathToFileURL(path.join(here, '..', 'docs', 'devteam', 'scripts', 'canvas.mjs')).href);
+    const exp = readFix('doc-export.json');
+    const hostile = readFix('hostile.json');
+    const TREE = 'a'.repeat(40);
+    // a valid document whose web export passes the cap outside any instance: 350 texts of 10,000 `&`, each
+    // written `&amp;`; its spec still goes out
+    const amp = { canvas: 1, rev: 3, tokens: {}, pages: [{ id: 'p1', name: 'Amp', children: [] }], nodes: {} };
+    for (let i = 0; i < 350; i++) { amp.nodes[`t${i}`] = { type: 'text', parent: 'p1', name: `T${i}`, text: '&'.repeat(10000) }; amp.pages[0].children.push(`t${i}`); }
+    const imgs = Object.fromEntries(fs.readdirSync(path.join(FIX, 'images')).map((f) => [f, fs.readFileSync(path.join(FIX, 'images', f))]));
+    const opts = { canvases: { [SLUG]: exp, amp }, main: { both: exp, old: hostile }, trees: { both: TREE }, images: { [SLUG]: imgs, both: imgs, old: imgs } };
+    const want = (target, doc, tree, slug) => {
+      const r = target === 'web' ? C.exportWeb(doc) : target === 'tokens' ? C.exportTokens(doc) : C.exportSpec(doc, { slug, tree });
+      return { target, rev: doc.rev, tree, files: r.files, report: r.report };
+    };
+    await withFake(opts, async (fake) => {
+      const get = (q, headers = {}) => request(`${fake.url}/api/canvas/export?${q}`, { headers });
+      for (const target of ['web', 'tokens', 'spec']) {
+        const open = await get(`slug=${SLUG}&target=${target}`);
+        assert.equal(open.status, 200, `${target}: open`);
+        assert.deepEqual(shapeErrors('export-response', open.json), [], `${target}: an export-response`);
+        assert.deepEqual(open.json, want(target, exp, null, SLUG), `${target}: the open canvas's export, tree null`);
+        const main = await get(`slug=both&target=${target}&at=main`);
+        assert.deepEqual(main.json, want(target, exp, TREE, 'both'), `${target}: main's, tree from trees`);
+      }
+      const old = await get('slug=old&target=spec&at=main');
+      const sha1 = crypto.createHash('sha1').update(JSON.stringify(hostile)).digest('hex');
+      assert.deepEqual(old.json, want('spec', hostile, sha1, 'old'), 'no trees entry: the SHA-1 of the document\'s text');
+      assert.deepEqual((await get(`slug=${SLUG}&target=web`, PV('p-v'))).status, 200, 'a View person reads exports');
+      for (const [status, label, q, headers, body] of [
+        [403, 'a bad host before a bad target', 'slug=nope&target=swiftui', { Host: `evil.example:${fake.port}` }],
+        [403, 'the relay mark before a bad target', 'slug=nope&target=swiftui', { 'x-devteam-relay': '1' }],
+        [400, 'no target', `slug=${SLUG}`, {}, { why: 'target' }],
+        [400, 'swiftui', `slug=${SLUG}&target=swiftui`, {}, { why: 'target' }],
+        [400, 'another word', `slug=${SLUG}&target=WEB`, {}, { why: 'target' }],
+        [400, 'the target before an unknown slug', 'slug=nope&target=html', {}, { why: 'target' }],
+        [404, 'an unknown slug', 'slug=nope&target=web'],
+        [404, 'a slug only on main, without at', 'slug=both&target=web'],
+        [404, 'another at', `slug=${SLUG}&target=web&at=elsewhere`],
+        [404, 'an open slug at main that main has not', `slug=${SLUG}&target=web&at=main`],
+        [413, 'past the cap outside instances', 'slug=amp&target=web', {}, { why: 'limit' }],
+        [200, 'the same canvas\'s spec', 'slug=amp&target=spec'],
+      ]) {
+        const r = await get(q, headers);
+        assert.equal(r.status, status, label);
+        if (body) assert.deepEqual([r.json, shapeErrors('error-response', r.json)], [body, []], `${label}: its body`);
+        else if (status !== 200) assert.equal(r.json, undefined, `${label}: no body`);
+      }
+    });
+    // a tree that isn't 40 hex is the fixture's mistake: the fake won't start
+    await assert.rejects(withFake({ main: { both: exp }, trees: { both: 'HEAD' } }, async () => {}), /trees both: not 40 of \[0-9a-f\]/, 'a bad tree refused at start');
+    // done-when 3's four export fixtures, by name: the open canvas, at=main, an unknown slug, a bad target
+    assert.deepEqual(httpFixtures().filter((f) => f.startsWith('http-export-')).sort(), ['http-export-main.json', 'http-export-open.json', 'http-export-target.json', 'http-export-unknown.json']);
   });
 
   await t.test('fake: image routes', async () => {

@@ -235,7 +235,7 @@ export const ROUTES = deepFreeze([
   { key: 'image-get', method: 'GET', path: '/api/canvas/image/<slug>/<file>', fake: true },
   { key: 'local', method: 'POST', path: '/api/canvas/local', fake: true },
   { key: 'import', method: 'POST', path: '/api/canvas/import', fake: true },
-  { key: 'export', method: 'GET', path: '/api/canvas/export', fake: false },
+  { key: 'export', method: 'GET', path: '/api/canvas/export', fake: true },
   { key: 'edit', method: 'POST', path: '/api/canvas/edit', fake: false },
 ]);
 
@@ -1786,7 +1786,7 @@ const exactKeys = (o, want) => isObj(o) && Object.keys(o).length === want.length
 const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 export async function startCanvasFake({
-  canvases = {}, main = {}, images = {}, folderBytes = {}, repo = { name: null, public: null }, ownerName = 'Owner',
+  canvases = {}, main = {}, trees = {}, images = {}, folderBytes = {}, repo = { name: null, public: null }, ownerName = 'Owner',
   token = crypto.randomBytes(16).toString('hex'), clock = 'real', serve,
 } = {}) {
   const clk = makeClock(clock);
@@ -1816,6 +1816,7 @@ export async function startCanvasFake({
     conns: [], people: new Map(), paused: null, savedCancel: null, selCancel: null,
   });
   for (const [slug, d] of Object.entries(canvases)) { valid(slug, d, 'canvas'); live.set(slug, newCanvas(slug, d)); }
+  for (const [slug, t] of Object.entries(trees)) if (typeof t !== 'string' || !/^[0-9a-f]{40}$/.test(t)) throw new Error(`startCanvasFake: trees ${slug}: not 40 of [0-9a-f]`);
   for (const [slug, d] of Object.entries(main)) { valid(slug, d, 'main'); mains.set(slug, structuredClone(d)); }
 
   const hostOk = (req) => req.headers.host === `127.0.0.1:${port}` || req.headers.host === `localhost:${port}`;
@@ -2112,6 +2113,25 @@ export async function startCanvasFake({
     return reply(res, 200, { session: cv.session, rev: cv.doc.rev, doc: cv.doc, repo: repoOut });
   }
 
+  // §8's export route (kit-1496): canvas.mjs's own exporters on the fake's document, in §8's order: the data
+  // guards, the target, the document as the doc route finds it, the cap. Main's tree is `trees`' for its slug,
+  // else a stand-in, the SHA-1 of the document's text. No child process: the fake has no time limit.
+  async function exportRoute(req, res, q) {
+    const g = dataGuard(req);
+    if (g) return reply(res, g);
+    const target = q.get('target');
+    if (target === null || !own(EXPORT_TARGETS, target)) return reply(res, 400, { why: 'target' });
+    const slug = q.get('slug');
+    const at = q.get('at');
+    const d = slug === null ? null : at === 'main' ? mains.get(slug) : at === null ? live.get(slug)?.doc : null;
+    if (!d) return reply(res, 404);
+    const tree = at !== 'main' ? null : own(trees, slug) ? trees[slug] : crypto.createHash('sha1').update(JSON.stringify(d)).digest('hex');
+    const C = await import(new URL('../../docs/devteam/scripts/canvas.mjs', import.meta.url).href);
+    const r = target === 'web' ? C.exportWeb(d) : target === 'tokens' ? C.exportTokens(d) : C.exportSpec(d, { slug, tree });
+    if (!r.ok) return r.errors.some((e) => e.code === 'limit') ? reply(res, 413, { why: 'limit' }) : reply(res, 500);
+    return reply(res, 200, { target, rev: d.rev, tree, files: r.files, report: r.report });
+  }
+
   async function imagePost(req, res, q) {
     const g = ownerGuard(req);
     if (g) return early(res, g);
@@ -2216,12 +2236,13 @@ export async function startCanvasFake({
     const q = u ? u.searchParams : new URLSearchParams();
     if (raw === '/canvas') return reply(res, guardSocket(req, false));
     if (req.method === 'GET' && raw === '/api/canvas/doc') return docRoute(req, res, q);
+    if (req.method === 'GET' && raw === '/api/canvas/export') return exportRoute(req, res, q);
     if (req.method === 'POST' && raw === '/api/canvas/image') return imagePost(req, res, q);
     if (req.method === 'GET' && raw.startsWith('/api/canvas/image/')) return imageGet(req, res, raw);
     if (req.method === 'POST' && raw === '/api/canvas/local') return localRoute(req, res, q);
     if (req.method === 'POST' && raw === '/api/canvas/import') return importRoute(req, res);
     if (serve) return serve(req, res);
-    return reply(res, 404); // export, edit and the rest: later tickets'
+    return reply(res, 404); // edit and the rest: later tickets'
   }
 
   const server = http.createServer((req, res) => {
@@ -2534,7 +2555,7 @@ export function request(url, { method = 'GET', headers = {}, body, contentLength
 // ---- the HTTP fixtures (§14) ----
 
 const HTTP_FIXTURE_KEYS = ['fake', 'request', 'status', 'requestKind', 'responseKind'];
-const FAKE_FIXTURE_KEYS = ['canvases', 'main', 'images', 'folderBytes', 'repo', 'ownerName', 'token', 'clock'];
+const FAKE_FIXTURE_KEYS = ['canvases', 'main', 'trees', 'images', 'folderBytes', 'repo', 'ownerName', 'token', 'clock'];
 // The fake's options from a fixture's `fake`: documents and images named by fixture file.
 function fixtureOptions(fake, fixturesDir) {
   const out = { clock: 'manual' };
