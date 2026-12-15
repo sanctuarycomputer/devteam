@@ -7,9 +7,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { startFakeRegistry } from './lib/fake-registry.mjs';
 import { setup } from './lib/kit-1204-package-github-contract.mjs';
+import { editKit } from './lib/kit-line.mjs';
 
 const { SRC, ghInstance, GH_INST, asset, PACK_URL } = await setup();
 
@@ -41,7 +43,7 @@ test('A3 no answer is unreachable in 15 s, and a body that never ends in 120 s, 
   assert.ok(SRC.includes("spawnSync(process.execPath, ['-e', code], { env: {},"), 'A3 the shipped fetch child gets an empty environment, so no caller sets its bounds');
   // then the drip, run on a kit copy of its own whose 120 s bound (that literal) is DRIP_MS
   const DRIP = ghInstance();
-  fs.writeFileSync(DRIP.f, fs.readFileSync(DRIP.f, 'utf8').replace(LIT, LIT.replace('120000', String(DRIP_MS))));
+  editKit(path.join(DRIP.root, 'docs', 'devteam'), LIT, LIT.replace('120000', String(DRIP_MS)));
   const r = await slowCall('drip', DRIP);
   assert.equal(r.code, 0, `A3 ${r.name}: the probe ran (${r.se.slice(0, 300)})`);
   const dr = JSON.parse(r.so).res[0];

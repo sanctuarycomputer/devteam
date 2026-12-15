@@ -16,6 +16,7 @@ import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { kit, testDir, bareProject } from './kit.mjs';
+import { editKit } from './kit-line.mjs';
 import { startFakeRegistry, GITHUB_FAILURES, FIXTURES, NAME, LOG_NAME, packName, releaseUrl } from './fake-registry.mjs';
 
 export function setup() {
@@ -131,9 +132,7 @@ export function setup() {
     fs.mkdirSync(base);
     const root = bareProject(base, 'gh');
     const f = path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs');
-    const src = fs.readFileSync(f, 'utf8');
     const at = 'function cmdPackage() {\n';
-    assert.equal(src.split(at).length, 2, 'the kit declares cmdPackage once');
     const probe = `  if (positional[0] === '__github') {
     const res = [];
     for (const c of JSON.parse(positional[1])) {
@@ -148,7 +147,7 @@ export function setup() {
     return out(JSON.stringify({ res, rss: process.resourceUsage().maxRSS }));
   }
 `;
-    fs.writeFileSync(f, src.replace(at, () => at + probe));
+    editKit(path.join(root, 'docs', 'devteam'), at, at + probe);
     const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('DEVTEAM_') && !/^GIT_/.test(k)));
     clean.HOME = path.join(base, 'home');
     fs.mkdirSync(clean.HOME);

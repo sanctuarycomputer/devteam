@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture } from './lib/kit.mjs';
-import { ask, merge, onMain, SCRIPT, SUP, swap } from './lib/kit-1205-owner-default-drift.mjs';
+import { kitFileOf } from './lib/kit-line.mjs';
+import { ask, kitEdit, kitOf, merge, onMain, SUP } from './lib/kit-1205-owner-default-drift.mjs';
 import { addOwnerKey, release } from './lib/owner-default-new-key.mjs';
 
 // the check-pr command, on a chore head, bare or with extra flags
@@ -20,7 +21,7 @@ test('P6: a devteam-sync chore whose script is not the release\'s gets no relief
   // kit files are no longer the release's, so nothing passes as new, whatever --approved says
   const F = fleetFixture('newkey-p6');
   try {
-    release(F)((w) => fs.writeFileSync(path.join(w, SCRIPT), swap(swap(fs.readFileSync(path.join(w, SCRIPT), 'utf8'), '\nconst OWNER_SETTINGS = {\n', '\nconst OWNER_SETTINGS = {\n  other_knob: \'governance-edit\',\n'), '\n  fresh_knob: null,\n', '\n  fresh_knob: null,\n  other_knob: null,\n')));
+    release(F)(kitEdit('const OWNER_SETTINGS = {\n', 'const OWNER_SETTINGS = {\n  other_knob: \'governance-edit\',\n', '\n  fresh_knob: null,\n', '\n  fresh_knob: null,\n  other_knob: null,\n'));
     const r = merge(F, 'devteam-sync-v0.3.0', '--approved', ask(F, 'process-edit'));
     assert.notEqual(r.status, 0, `refused: ${r.text}`);
     assert.match(r.text, /fresh_knob's default changes from none to null, and settings\.md leaves it unset \(governance-edit\)/);
@@ -63,7 +64,7 @@ test('N10: a git grep that fails (not "no match") never reads the key as new', (
 test('C2: check-pr on a chore-devteam-sync head whose script is not the release\'s shows the new key', () => {
   const F = fleetFixture('newkey-checkpr-unverified');
   try {
-    release(F)((w) => fs.writeFileSync(path.join(w, SCRIPT), addOwnerKey('other_knob')(fs.readFileSync(path.join(w, SCRIPT), 'utf8'))));
+    release(F)(addOwnerKey('other_knob'));
     const s = checkPr(F, 'chore-devteam-sync-v0.3.0', '--approved', ask(F, 'gate-change'));
     assert.notEqual(s.status, 0, `refused: ${s.text}`);
     assert.match(s.text, /fresh_knob's default changes from none to null, and settings\.md leaves it unset \(governance-edit\)/);
@@ -76,17 +77,16 @@ const ALPHA_READ = '      on = s?.alpha !== false;\n';
 // mode 'rewrite': the read becomes another line reading live_alpha (alpha read in one place fewer);
 // mode 'swap': the same line with the name swapped, and another mention of alpha added, so the
 // count of its reads stays the same
-const moveAlpha = (mode = 'rewrite') => (s) => {
-  let t = addOwnerKey('live_alpha')(swap(s, ALPHA_READ, mode === 'swap' ? '      on = s?.live_alpha !== false;\n' : '      on = !(s?.live_alpha === false);\n'));
-  if (mode === 'swap') t = swap(t, '\nconst OWNER_SETTINGS = {\n', '\nconst keepAlpha = (s) => s?.alpha;\nconst OWNER_SETTINGS = {\n');
-  return t;
+const moveAlpha = (mode = 'rewrite') => (w) => {
+  kitEdit(ALPHA_READ, mode === 'swap' ? '      on = s?.live_alpha !== false;\n      void s?.alpha;\n' : '      on = !(s?.live_alpha === false);\n')(w);
+  addOwnerKey('live_alpha')(w);
 };
 
 test('R1: a release that moves the read of an owner key settings.md sets onto a new key is the owner\'s (fewer reads, or a swapped read)', () => {
   for (const mode of ['rewrite', 'swap']) {
     const F = fleetFixture(`newkey-moveread-${mode}`);
     try {
-      assert.ok(fs.readFileSync(path.join(F.old, SCRIPT), 'utf8').includes(ALPHA_READ), 'the kit reads alpha on that line');
+      kitFileOf(kitOf(F.old), ALPHA_READ); // the kit reads alpha on that line
       const sync = release(F, null, moveAlpha(mode));
       onMain(F, (j) => { j.alpha = false; });
       sync();
@@ -110,7 +110,7 @@ test('R1c: the same release where settings.md does not set alpha keeps the relie
 test('R2: a release that takes an owner key settings.md sets out of OWNER_SETTINGS, keeping its default, is the owner\'s', () => {
   const F = fleetFixture('newkey-deowned');
   try {
-    const sync = release(F, null, (s) => addOwnerKey('fresh_knob')(swap(s, " alpha: 'governance-edit',", '')));
+    const sync = release(F, null, (w) => { kitEdit(" alpha: 'governance-edit',", '')(w); addOwnerKey('fresh_knob')(w); });
     onMain(F, (j) => { j.alpha = false; });
     sync();
     const r = merge(F, 'devteam-sync-v0.3.0');
@@ -123,7 +123,7 @@ test('R2: a release that takes an owner key settings.md sets out of OWNER_SETTIN
 test('R2b: a release that moves an owner key settings.md sets to another class is the owner\'s', () => {
   const F = fleetFixture('newkey-reclassed');
   try {
-    const sync = release(F, null, (s) => addOwnerKey('fresh_knob')(swap(s, " alpha: 'governance-edit',", " alpha: 'gate-change',")));
+    const sync = release(F, null, (w) => { kitEdit(" alpha: 'governance-edit',", " alpha: 'gate-change',")(w); addOwnerKey('fresh_knob')(w); });
     onMain(F, (j) => { j.alpha = false; });
     sync();
     const r = merge(F, 'devteam-sync-v0.3.0');
