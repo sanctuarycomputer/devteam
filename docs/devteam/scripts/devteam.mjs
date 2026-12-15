@@ -385,7 +385,7 @@ function git(args, cwd = HOME_CWD) {
   if (key && gitReadCache.has(key)) return gitReadCache.get(key);
   let r;
   try {
-    r = execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }).replace(/\n$/, '');
+    r = execFileSync('git', args, { cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }).replace(/\n$/, '');
   } catch {
     r = null;
   }
@@ -394,7 +394,7 @@ function git(args, cwd = HOME_CWD) {
 }
 function gitOrDie(args, cwd = HOME_CWD) {
   try {
-    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    return execFileSync('git', args, { cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   } catch (e) {
     die(`git ${args.join(' ')} failed: ${(e.stderr || e.message).toString().trim()}`);
   }
@@ -9816,7 +9816,7 @@ const gitFacts = (gitFn, run) => ({
 });
 // git with its exit status, for the reads whose failure means something (the tree reads above).
 function gitRun(args, cwd = HOME_CWD) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync('git', args, { cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
   return { status: r.status ?? -1, out: (r.stdout ?? '').replace(/\n$/, ''), err: r.stderr || r.error?.message || '' };
 }
 const { changedFiles, treePaths, mergeTree } = gitFacts((args, cwd) => git(args, cwd), gitRun);
@@ -38291,7 +38291,7 @@ function relaunchTier(name, [role, id]) {
   const wt = path.join(mainRoot, '.worktrees', name);
   // a checkout of its own: a plain directory would read the enclosing repo's status
   if (fs.existsSync(path.join(wt, '.git'))) {
-    const r = spawnSync('git', ['status', '--porcelain'], { cwd: wt, encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'] });
+    const r = spawnSync('git', ['--no-optional-locks', 'status', '--porcelain'], { cwd: wt, encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'] });
     if (r.status === 0 && r.stdout.trim()) return 0;
   }
   if (role === 'planner') return plannerAwaitsOwner(name, id) ? 0 : 1;
@@ -52713,7 +52713,7 @@ function proofPlace(id, { run = false } = {}) {
 function dirtyHash(exclude) {
   const run = (args) => spawnSync('git', args, { cwd: repoRoot, maxBuffer: 1 << 30 });
   const spec = ['--', '.', ...(exclude ? [`:(exclude)${exclude}`] : [])];
-  const status = run(['status', '--porcelain', '--untracked-files=all', ...spec]).stdout?.toString() ?? '';
+  const status = run(['--no-optional-locks', 'status', '--porcelain', '--untracked-files=all', ...spec]).stdout?.toString() ?? '';
   // a tracked file marked skip-worktree (S) or assume-unchanged (lowercase) is hidden from status and
   // diff alike: whether it changed can't be seen, so its being marked makes the tree dirty
   const hidden = (run(['ls-files', '-v', '-z', ...spec]).stdout?.toString() ?? '').split('\0').filter((l) => /^(?:[a-z]|S) /.test(l)).map((l) => l.slice(2));
@@ -55751,7 +55751,7 @@ function cmdRecurring() {
         const top = g(['rev-parse', '--show-toplevel']);
         if (!top.ok || realPath(top.out.trim()) !== realPath(wt)) die(`.worktrees/${open.ref} is not a worktree; move it aside, then recurring done again`);
         // every untracked file and submodule change counts, whatever the user's git config hides
-        const dirty = g(['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none']);
+        const dirty = g(['--no-optional-locks', 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none']);
         const main = mainSha();
         const ahead = main ? g(['rev-list', '--count', 'HEAD', '--not', main]) : { ok: false };
         if (!dirty.ok || !ahead.ok) die(`couldn't read .worktrees/${open.ref} (git ${recurringRegistry.why(dirty.ok ? ahead : dirty)}); nothing was logged`);
@@ -67385,7 +67385,7 @@ function inResponderWorktree() {
 // (final-1 F6), no fsmonitor (F4), no replaced object (F5; kit-778: core.useReplaceRefs=true in a
 // config beats --no-replace-objects on older git (2.39), and the command line's -c beats every config).
 const RESPONDER_GIT = ['--no-replace-objects', '-c', 'core.useReplaceRefs=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
-const responderGit = (args, cwd = mainRoot, env = null) => spawnSync('git', [...RESPONDER_GIT, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: 120000, ...(env ? { env: { ...process.env, ...env } } : {}) });
+const responderGit = (args, cwd = mainRoot, env = null) => spawnSync('git', [...RESPONDER_GIT, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: 120000, env: { ...process.env, ...env, GIT_OPTIONAL_LOCKS: '0' } });
 // A git call to origin, in its own process group: at the deadline the whole group goes, so a hung
 // transport (ssh) isn't left behind by a refused start (final-2b F4).
 const RESPONDER_GROUP_RUN = "const {spawn}=require('child_process');const [ms,...a]=process.argv.slice(1);const c=spawn(a[0],a.slice(1),{detached:true,stdio:'inherit'});const t=setTimeout(()=>{try{process.kill(-c.pid,'SIGKILL')}catch{}process.exit(124)},Number(ms));c.on('error',()=>process.exit(127));c.on('exit',(code)=>{clearTimeout(t);process.exit(code??1)});";
