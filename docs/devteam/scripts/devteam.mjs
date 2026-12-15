@@ -2076,7 +2076,7 @@ function kitFileClass(f) {
 const SCOPES = Object.assign(Object.create(null), {
   all: () => true,
   project: () => true,
-  component: (v, c) => c.component === v,
+  component: (v, c) => (c.components ?? [c.component]).includes(v),
   feature: (v, c) => c.feature === v,
   goal: (v, c) => (c.goals ?? []).includes(v),
   class: (v, c) => c.class === v,
@@ -2099,7 +2099,7 @@ const scopeMatches = (scope, ctx) => { const p = scopeParts(scope); return !!p &
 function scopeContext(target) {
   const t = tickets().get(target);
   const f = t ? features().get(t.feature) : features().get(target);
-  const ctx = t ? { ticket: target, component: t.component, feature: t.feature, goals: f?.goals ?? [] } : f ? { feature: target, goals: f.goals ?? [] } : target ? { class: target } : {};
+  const ctx = t ? { ticket: target, component: t.component, components: componentsOf(t), feature: t.feature, goals: f?.goals ?? [] } : f ? { feature: target, goals: f.goals ?? [] } : target ? { class: target } : {};
   const reg = loadSettings().links ?? {};
   const own = [...(t?.links ?? []), ...(f?.links ?? [])];
   const shown = Object.keys(reg).filter((id) => own.includes(id) || asList(reg[id].for).some((sc) => scopeMatches(sc, ctx)));
@@ -2587,6 +2587,11 @@ function checkLine(o, file, { numbers = true } = {}) {
   if (o.type === 'thread' || o.type === 'turn' || o.type === 'message') errs.push(...threadLineProblems(o, { numbers }));
   if (o.op === 'new') {
     for (const k of t['x-required-new'] ?? []) if (!(k in body)) errs.push(`${o.type}.${k} is required`);
+    if (o.type === 'ticket') {
+      if ((o.component === undefined) === (o.components === undefined)) errs.push('a ticket has one of component and components');
+      if (o.components !== undefined && !['chore', 'spike', 'fix'].includes(o.kind)) errs.push('components is for chore, spike and fix tickets (planning.md §4)');
+      if (o.components !== undefined && o.touches_components !== undefined) errs.push('touches_components goes with component, never with components');
+    }
     for (const k of t['x-set-only'] ?? []) if (k in body) errs.push(`${o.type}.${k} is set later, not at creation`);
     if (o.type === 'question' && o.kind === 'one-way-door' && o.default) errs.push('a one-way door never has a default');
     // ask --detail's refusals, on the line itself (PR #961 H3)
@@ -5637,7 +5642,7 @@ function linkRepo(id) {
 // The components that route a ticket to its repo: main's, committed.
 const committedComponents = () => memo('committedComponents', () => mainSettings(null) ?? loadSettings());
 // Two routers. By name, for views: never touches a checkout, never fails.
-const repoOfTicketLink = (t) => componentLink(t.component, committedComponents());
+const repoOfTicketLink = (t) => componentLink(componentsOf(t)[0], committedComponents());
 // Whether a repo can be read on this machine, without failing: home always; a link when its
 // checkout is where it says and of its remote (the repo kind's reachable, memoized per process).
 const repoReadable = (name) => { if (name === 'home') return true; const l = ownEntry(loadSettings().links, name); return !!LINK_KINDS[l?.kind]?.hostsComponents && !LINK_KINDS[l.kind].reachable(l, name); };
@@ -5713,7 +5718,10 @@ const releasedIn = (sha, { repo: R = repo('home'), pattern } = {}) => R.released
 // Where a ticket's release is read: its repo's tags, matching its component's pattern.
 // A merge sha is non-null only when factsRepo found the repo; undefined lets releasedIn's default
 // (home) apply rather than a null.
-const releaseOf = (t) => { const c = committedComponents().components?.[t.component]; return { repo: factsRepo(t.id) ?? undefined, pattern: isObj(c?.release) ? c.release.tag : undefined }; };
+const releaseOf = (t, name = t.component) => { const c = committedComponents().components?.[name]; return { repo: factsRepo(t.id) ?? undefined, pattern: isObj(c?.release) ? c.release.tag : undefined }; };
+// The release a ticket's merge is in, null until a release of every component it names holds it; named
+// by its first component's.
+const ticketReleasedIn = (t, sha) => { const tags = componentsOf(t).map((c) => releasedIn(sha, releaseOf(t, c))); return tags.every(Boolean) ? tags[0] : null; };
 
 // ---- the changelog (Progress's Changelog tab): read from each repo's first-parent log, which finding a
 // ticket's merge reads already, and one listing of its tags; no git call per ticket or per merge ----
@@ -5820,8 +5828,7 @@ function changelogData(items) {
   for (const t of items) {
     if (unread.has(t.repo)) continue;
     if (!repos.has(t.repo)) { if (!repoReadable(t.repo)) { unread.add(t.repo); continue; } repos.set(t.repo, new Set()); }
-    const c = comps[t.component];
-    repos.get(t.repo).add(isObj(c?.release) ? c.release.tag : 'v*');
+    for (const c of componentsOf(t).map((n) => comps[n])) repos.get(t.repo).add(isObj(c?.release) ? c.release.tag : 'v*');
   }
   for (const t of items) if (t.pr) { if (!ticketPrs.has(t.repo)) ticketPrs.set(t.repo, new Set()); ticketPrs.get(t.repo).add(t.pr); }
   if (!repos.has('home')) repos.set('home', new Set(['v*']));
@@ -5904,7 +5911,11 @@ function cwdRepo() {
 
 // Computed once per read of the log (a write starts a new read): callers don't change what they get.
 const memo = (key, fn) => { const l = readLog(); l.memo ??= new Map(); if (!l.memo.has(key)) l.memo.set(key, fn()); return l.memo.get(key); };
-const tickets = () => memo('tickets', () => new Map(logObjects('ticket').map((t) => [t.id, t])));
+// A ticket names one component, or several in components (a chore, spike or fix across lines, planning.md
+// §4). Here one with several has its first as component, the one its id starts with, so a reader that
+// knows one component treats it by that one; componentsOf is all of them.
+const tickets = () => memo('tickets', () => new Map(logObjects('ticket').map((t) => [t.id, t.components ? { ...t, component: t.components[0] } : t])));
+const componentsOf = (t) => t?.components ?? [t?.component];
 const features = () => memo('features', () => new Map(logObjects('feature').map((f) => [f.id, f])));
 const isActive = (t) => !t.superseded_by;
 // A held ticket is one the supervisor chose not to schedule yet (`ticket hold <id> --reason "why" --for <cause>…`; `ticket release <id>` lifts it).
@@ -7436,7 +7447,7 @@ function deriveStatus() {
     const depsMerged = (t.depends_on ?? []).every((d) => landedSha(d));
     let stage = 'planned';
     if (t.superseded_by) stage = 'superseded';
-    else if (mergeSha) stage = releasedIn(mergeSha, releaseOf(t)) ? 'released' : 'merged';
+    else if (mergeSha) stage = ticketReleasedIn(t, mergeSha) ? 'released' : 'merged';
     else if (reviews.some((r) => r.stage === 'final')) stage = 'in-review';
     else if (branch && plan === 'approved' && depsMerged) stage = 'building';
     else if (plan === 'approved') stage = 'planned-in-detail';
@@ -7444,7 +7455,7 @@ function deriveStatus() {
     else if (depsMerged) stage = 'ready';
     const w = workerState(t.id);
     return {
-      id: t.id, title: t.title, feature: t.feature, component: t.component, kind: t.kind, size: t.size, risk: t.risk, serves: t.serves ?? [], depends_on: t.depends_on ?? [],
+      id: t.id, title: t.title, feature: t.feature, component: t.component, ...(t.components ? { components: t.components } : {}), kind: t.kind, size: t.size, risk: t.risk, serves: t.serves ?? [], depends_on: t.depends_on ?? [],
       stage, merge_sha: mergeSha, branch, deps_merged: depsMerged, held: isHeld(t) ? t.held : null,
       // closed as done elsewhere: merge_sha is the commit named for it, and this says so
       ...(landedElsewhere(t.id) ? { done_elsewhere: { ...landedElsewhere(t.id), closed_at: closedElsewhereAt(t.id) ? isoOf(closedElsewhereAt(t.id)) : null } } : {}),
@@ -7510,18 +7521,25 @@ function cmdValidate() {
   let validateClosures = null;
   const linesOf = (link) => ({ comps: componentsOn(S0, link), dev: link === 'home' ? devteamLine() : [`${projectRelOf(link)}/**`] });
   for (const [id, t] of ts) {
-    if (isActive(t) && !id.startsWith(`${t.component}-`)) err(id, `id must start with its component "${t.component}-"`);
+    if (isActive(t) && !id.startsWith(`${t.component}-`)) err(id, `id must start with its ${t.components ? 'first ' : ''}component "${t.component}-"`);
+    if (isActive(t) && t.components && !['chore', 'spike', 'fix'].includes(t.kind)) err(id, 'components is for chore, spike and fix tickets (planning.md §4)');
+    if (isActive(t) && logGet(id)?.component && t.components) err(id, 'has both component and components: a ticket has one of the two');
+    // an id can start with two components' names (web, web-admin), so the first is also held to the ticket's own new line
+    const born = isActive(t) && t.components ? readLog().lines.find((l) => l.type === 'ticket' && l.id === id && l.op === 'new')?.components?.[0] : undefined;
+    if (born !== undefined && born !== t.components[0]) err(id, `components now starts with "${t.components[0]}", not "${born}": a ticket keeps its first component`);
+    if (isActive(t) && t.components && t.touches_components) err(id, 'touches_components goes with component, never with components');
     for (const g of t.touches ?? []) if (unbalanced(touchPath(g))) err(id, `touches entry "${g}" has unbalanced braces`);
     // Component lines: the component is declared, and every touches entry lies in its
     // line (or a touches_components member's) and no other, so a ticket's footprint is one line.
     if (lined && isActive(t)) {
-      const decl = ownEntry(S0.components, t.component);
-      if (!decl) err(id, `component "${t.component}" is not declared in settings.components (declare it with its owns, or plan the ticket under a declared one)`);
+      for (const c of componentsOf(t)) if (!ownEntry(S0.components, c)) err(id, `component "${c}" is not declared in settings.components (declare it with its owns, or plan the ticket under a declared one)`);
       const tc = t.touches_components ?? [];
       if (tc.length && !['contract', 'integration'].includes(t.kind)) err(id, 'touches_components is for contract and integration tickets (planning.md D2, D7)');
       for (const c of tc) if (!ownEntry(S0.components, c)) err(id, `touches_components "${c}" is not a declared component`);
       else if (componentLink(c, S0) !== componentLink(t.component, S0)) err(id, `touches_components "${c}" is in another repo; a ticket changes one repo (split it per repo)`);
-      const mine = new Set([t.component, ...tc]);
+      for (const c of componentsOf(t)) if (ownEntry(S0.components, c) && componentLink(c, S0) !== componentLink(t.component, S0)) err(id, `component "${c}" is in another repo than ${t.component}; a ticket changes one repo (split it per repo)`);
+      const mine = new Set([...componentsOf(t), ...tc]);
+      const touched = new Set();
       const L0 = linesOf(componentLink(t.component, S0));
       // The ticket's own folder (or a file under it) is its to write, when its records are in its
       // own repo (check-pr's `own`); matched on text, so no empty, . or .. segment may walk out.
@@ -7531,11 +7549,13 @@ function cmdValidate() {
         const p = trimSlash(touchPath(entry));
         if (ownFolder && p.split('/').every((x) => x && x !== '.' && x !== '..') && (p === ownDir || p.startsWith(`${ownDir}/`))) continue;
         const owners = prefixOwners(touchPath(entry), L0.comps, L0.dev);
+        for (const o of owners ?? []) touched.add(o);
         if (owners === null) err(id, `touches "${entry}" has no static prefix, so it could be in any line; start it with a folder`);
         else if (owners.includes('devteam')) err(id, `touches "${entry}" lies in the kit's own line; only the ticket's own ${ownDir}/ may be named from it, and kit upgrades are chores`);
         else if (!owners.length) err(id, `touches "${entry}" lies in no component's line`);
-        else if (owners.some((o) => !mine.has(o))) err(id, `touches "${entry}" lies in ${owners.filter((o) => !mine.has(o)).join(' and ')}'s line, not ${t.component}'s (list ${owners.filter((o) => !mine.has(o)).join(', ')} in touches_components on a contract or integration ticket, or split the ticket)`);
+        else if (owners.some((o) => !mine.has(o))) err(id, `touches "${entry}" lies in ${owners.filter((o) => !mine.has(o)).join(' and ')}'s line, not ${componentsOf(t).map((c) => `${c}'s`).join(' or ')} (list ${owners.filter((o) => !mine.has(o)).join(', ')} in touches_components on a contract or integration ticket, name every component in components on a chore, spike or fix, or split the ticket)`);
       }
+      if (t.components) for (const c of t.components) if (ownEntry(S0.components, c) && !touched.has(c)) err(id, `names component "${c}", but no touch lies in its line`);
     }
     if (isActive(t) && !landedSha(id)) for (const l of t.links ?? []) if (!ownEntry(loadSettings().links, l)) err(id, `links "${l}" is not in settings links`);
     // Parts (path#name): of any file, named as main has them, or added (path#+name)
@@ -7600,7 +7620,7 @@ function cmdValidate() {
     for (const s of stories) if (!served.has(s)) errors.push(`feature ${fid}: story ${s} is served by no ticket (D6)`);
     for (const s of stories) {
       const servers = mine.filter((t) => (t.serves ?? []).includes(s));
-      const comps = new Set(servers.filter((t) => t.kind !== 'contract').map((t) => t.component));
+      const comps = new Set(servers.filter((t) => t.kind !== 'contract').flatMap(componentsOf));
       if (comps.size > 1 && !servers.some((t) => t.kind === 'integration')) warnings.push(`feature ${fid}: story ${s} spans ${[...comps].join(', ')} but has no integration ticket (D7)`);
       // Across repos there are no multi-repo tickets: a story served in two repos is
       // split per repo, with its end-to-end check in the ticket that lands last, one that depends
@@ -7608,7 +7628,7 @@ function cmdValidate() {
       if (flags.strict) {
         const repos = [...new Set(servers.map(repoOfTicketLink))];
         const clos = closures(ts);
-        if (repos.length > 1 && !servers.some((t) => servers.every((o) => o === t || clos.get(t.id)?.has(o.id)))) errors.push(`feature ${fid}: story ${s} is served in ${[...new Set(servers.map((t) => t.component))].join(', ')} (${repos.join(', ')}) and no ticket serving it depends on all the others; add the end-to-end ticket that lands last (planning.md D2, D7)`);
+        if (repos.length > 1 && !servers.some((t) => servers.every((o) => o === t || clos.get(t.id)?.has(o.id)))) errors.push(`feature ${fid}: story ${s} is served in ${[...new Set(servers.flatMap(componentsOf))].join(', ')} (${repos.join(', ')}) and no ticket serving it depends on all the others; add the end-to-end ticket that lands last (planning.md D2, D7)`);
       }
     }
     // A feature that has reached this checkout is landed (or being planned here): its design and
@@ -7769,8 +7789,8 @@ function cmdValidate() {
     if (linesDeclared(s) && gitTooOld()) warnings.push(`components: ${gitTooOld()}; coverage fails closed until it can`);
     // A reserved slug as a component prefix: the one G1 exception, only for a project already using it.
     // Only live tickets: a superseded or merged one is history, so the prescribed fix clears it.
-    const reserved = [...ts.values()].filter((t) => isActive(t) && !landedSha(t.id) && RESERVED_LINKS.includes(t.component)).map((t) => t.id);
-    if (reserved.length) errors.push(`tickets ${reserved.join(', ')}: component "${[...new Set(reserved.map((id) => ts.get(id).component))].join('" and "')}" is reserved (home is the repo that holds the kit, devteam the kit's own files); rename the component: supersede each ticket with one under another component (ticket add <new-id>, ticket set <old-id> --json '{"superseded_by": "<new-id>"}')`);
+    const reserved = [...ts.values()].filter((t) => isActive(t) && !landedSha(t.id) && componentsOf(t).some((c) => RESERVED_LINKS.includes(c))).map((t) => t.id);
+    if (reserved.length) errors.push(`tickets ${reserved.join(', ')}: component "${[...new Set(reserved.flatMap((id) => componentsOf(ts.get(id)).filter((c) => RESERVED_LINKS.includes(c))))].join('" and "')}" is reserved (home is the repo that holds the kit, devteam the kit's own files); rename the component: supersede each ticket with one under another component (ticket add <new-id>, ticket set <old-id> --json '{"superseded_by": "<new-id>"}')`);
     // Which tree and which settings, by the rule coverageFails applies at check-pr and
     // merge: main's tree under main's committed settings, except in a chore context (a chore-
     // <slug> branch checked out here) whose head changes settings.md, where it is the tree that
@@ -7946,7 +7966,7 @@ const readyOrderBy = (ts) => (a, b) => readyOrder(a, b) || readySince(ts.get(a.i
 function startableNow(ready, activeIds, ts, settings) {
   const prio = effectivePriorities(ts);
   const sevOf = (t) => { const inc = t.kind === 'fix' ? incidentOfTicket(t.id) : null; return inc ? incidentSeverity(inc) : 0; };
-  const full = (t) => activeIds.filter((x) => ts.get(x)?.component === t.component).length >= capOf(settings.max_active_per_component);
+  const full = (t) => componentsOf(t).some((c) => activeIds.filter((x) => componentsOf(ts.get(x)).includes(c)).length >= capOf(settings.max_active_per_component));
   return ready.filter((t) => !overlapsActive(t, activeIds, ts).length && !full(t)).map((t) => ({ id: t.id, kind: t.kind, severity: sevOf(t), priority: prio.get(t.id)?.priority, t })).sort(readyOrderBy(ts)).map((x) => x.t);
 }
 // The goals that can hold anything: live goals and Upkeep.
@@ -8378,7 +8398,7 @@ function readyData({ planAhead = false } = {}) {
       const inc = t.kind === 'fix' ? incidentOfTicket(t.id) : null;
       const e = prio.get(t.id);
       const blocks = inheritedPriority(e);
-      rows.push({ id: t.id, component: t.component, kind: t.kind, size: t.size, risk: t.risk, mode: depsMerged ? 'build' : 'plan-ahead', priority: e?.priority ?? null, ...(blocks ? { blocks } : {}), ...(inc ? { incident: inc.id, severity: incidentSeverity(inc) } : {}) });
+      rows.push({ id: t.id, component: t.component, ...(t.components ? { components: t.components } : {}), kind: t.kind, size: t.size, risk: t.risk, mode: depsMerged ? 'build' : 'plan-ahead', priority: e?.priority ?? null, ...(blocks ? { blocks } : {}), ...(inc ? { incident: inc.id, severity: incidentSeverity(inc) } : {}) });
     }
   }
   // a ticket a higher-priority goal waits on takes that goal's place
@@ -8386,7 +8406,7 @@ function readyData({ planAhead = false } = {}) {
   const s = loadSettings();
   const { starting, active } = workersActive(ts);
   const perComponent = {};
-  for (const id of active) perComponent[ts.get(id).component] = (perComponent[ts.get(id).component] ?? 0) + 1;
+  for (const id of active) for (const c of componentsOf(ts.get(id))) perComponent[c] = (perComponent[c] ?? 0) + 1;
   const listed = rows.filter((r) => !starting.includes(r.id));
   // what keeps parallel workers apart: a ready ticket whose touches overlap a running one's waits for
   // it to merge. Only build rows: a plan-ahead ticket specs and plans beside its running dependency.
@@ -8401,7 +8421,7 @@ function cmdReady() {
   const ts = tickets();
   const { rows, held, waiting, active, starting, perComponent, sessions, settings: s } = readyData({ planAhead: !!flags['plan-ahead'] });
   // both caps read the same way: a positive number is a cap, anything else (null, 0) is none
-  const capped = (r) => (perComponent[r.component] ?? 0) >= capOf(s.max_active_per_component);
+  const capped = (r) => componentsOf(r).some((c) => (perComponent[c] ?? 0) >= capOf(s.max_active_per_component));
   if (flags.json) return json({ ready: rows, held, waiting, active, starting, thread_sessions: sessions, active_per_component: perComponent, caps: { max_active_tickets: s.max_active_tickets, max_active_per_component: s.max_active_per_component, incident_slots: s.incident_slots } });
   out(`active workers: ${active.length + sessions}/${capWords(s.max_active_tickets)}${sessions ? ` (${plural(sessions, 'live thread session')} among them)` : ''}${s.incident_slots && incidentList().some((p) => p.status !== 'resolved') ? ` (+${s.incident_slots} for fix tickets)` : ''}`);
   for (const id of starting) out(`starting   ${id}  (its worker is setting up${startsInFlight().some((f) => f.id === id && f.by === AUTO_START_FOR) ? `, started by the kit's auto-start` : ''}: it counts as running)`);
@@ -8851,7 +8871,7 @@ function cmdStatus() {
     // suspended while it waits (suspend_idle_minutes): its agent is down on purpose
     const asleep = r.phase && !r.merge_sha && !r.not_started && sessionSuspended(r.id) ? '  [suspended: a line sent to it resumes it]' : '';
     const elsewhere = r.done_elsewhere ? `  [done elsewhere: ${r.done_elsewhere.commit.slice(0, 12)}${r.done_elsewhere.pr ? ` (#${r.done_elsewhere.pr})` : ''}: ${r.done_elsewhere.why}]` : '';
-    out(`${r.stage.padEnd(18)} ${r.id}${r.phase && !r.done_elsewhere ? shown : ''}${asleep}${elsewhere}${r.records_landed ? `  [${RECORDS_ONLY_FIX(r.id)}]` : ''}`);
+    out(`${r.stage.padEnd(18)} ${r.id}${r.phase && !r.done_elsewhere ? shown : ''}${asleep}${elsewhere}${r.records_landed ? `  [${RECORDS_ONLY_FIX(r.id)}]` : ''}${r.components ? `  (${r.components.join(', ')})` : ''}`);
   }
   // each running goal, with its next move under it (next-move@1; moves lists every move)
   for (const m of nextMoves().filter((x) => x.subject.startsWith('goal:') && ['run', 'drain'].includes(goalMode(logGet(x.subject.slice('goal:'.length)))))) {
@@ -9221,7 +9241,8 @@ function graphEdit(type, idRe) {
     if (d) die(`${id} is named by incident-fix decision ${d.id}, and an incident fix is a fix ticket, so its release and check are followed: ${sub === 'add' ? `add it as kind fix: ticket add ${id} --json '{"kind":"fix",…}' --decision ${d.id}` : 'it stays kind fix'} (a wrong decision is corrected first)`);
   }
   // home and devteam name the repo that holds the kit and the kit's own line
-  if (type === 'ticket' && RESERVED_LINKS.includes(body.component)) die(`component "${body.component}" is reserved (reserved: ${RESERVED_LINKS.join(', ')}): home is the repo that holds the kit, devteam the kit's own files; plan the ticket under another component`);
+  const reservedName = type === 'ticket' ? asList(body.components ?? body.component ?? []).find((c) => RESERVED_LINKS.includes(c)) : undefined;
+  if (reservedName) die(`component "${reservedName}" is reserved (reserved: ${RESERVED_LINKS.join(', ')}): home is the repo that holds the kit, devteam the kit's own files; plan the ticket under another component`);
   // a mistyped feature can't be corrected afterwards (a ticket's feature is fixed), so it's caught here
   if (type === 'ticket' && sub === 'add' && by === 'supervisor' && body.feature !== CHORES && logGet(body.feature)?.type !== 'feature') die(`no feature "${body.feature}" (devteam.mjs feature add, or the feature's id as the log has it)`);
   // a ticket's from cites a lesson only as this log has it: a k- id names a knowledge record here (kit-1083)
@@ -9231,6 +9252,14 @@ function graphEdit(type, idRe) {
     // and an o- id a follow-up (kit-574): citing it takes it off the supervisor's list until the ticket ends
     const notFu = [...new Set(body.from.filter((x) => typeof x === 'string' && x.startsWith('o-') && !isFollowUp(x)))];
     if (notFu.length) die(`from: ${notFu.join(', ')} ${notFu.length === 1 ? 'names' : 'name'} no follow-up in this log (an o- id in from is a follow-up observation: observe --kind follow-up)`);
+  }
+  // a ticket with components keeps its first (its id starts with it), and stays of a kind that may have them
+  if (type === 'ticket' && sub === 'set') {
+    const was = logGet(id), t = { ...was, ...body };
+    if (body.components !== undefined && !was.components) die(`${id} has one component, and a ticket's component is fixed: supersede it with one that has components`);
+    if (was.components && Array.isArray(body.components) && body.components[0] !== was.components[0]) die(`${id} keeps its first component, ${was.components[0]}: its id starts with it`);
+    if (was.components && (body.kind !== undefined || body.components !== undefined) && !['chore', 'spike', 'fix'].includes(t.kind)) die(`${id} has components, which is for chore, spike and fix tickets (planning.md §4)`);
+    if (was.components && (body.touches_components !== undefined || body.components !== undefined) && t.touches_components !== undefined) die(`${id} has components: touches_components goes with component, never with components`);
   }
   // a held body is held to ticket hold's rule (holdCause): a cause, a date in range, no wait on itself
   if (type === 'ticket') {
@@ -10111,7 +10140,16 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
       const tc = t.touches_components ?? [];
       const wide = ['contract', 'integration'].includes(t.kind);
       if (tc.length && !wide) fails.push(`touches_components is for contract and integration tickets; this ${t.kind ?? ''} ticket's line is ${t.component}'s alone`);
-      const names = [t.component, ...(wide ? tc : [])];
+      // components widens only a chore, spike or fix: on any other kind the line is the first one's alone
+      // (validate's refusals of a hand-written set, held here too: both fields, or a list that swapped the first)
+      const both = !!t.components && logGet(id)?.component !== undefined;
+      const born = readLog().lines.find((l) => l.type === 'ticket' && l.id === id && l.op === 'new')?.components?.[0];
+      const swapped = !!t.components && (!id.startsWith(`${t.components[0]}-`) || (born !== undefined && born !== t.components[0]));
+      const several = ['chore', 'spike', 'fix'].includes(t.kind) && !both && !swapped;
+      if (both) fails.push('has both component and components: a ticket has one of the two');
+      if (swapped) fails.push(`its id starts with another component than its first, ${t.components[0]}`);
+      if (t.components && !['chore', 'spike', 'fix'].includes(t.kind)) fails.push(`components is for chore, spike and fix tickets; this ${t.kind ?? ''} ticket's line is ${t.component}'s alone`);
+      const names = [...(several ? componentsOf(t) : [t.component]), ...(wide ? tc : [])];
       const L = compileLines(comps, R.devteamLine());
       const ownerOf = new Map(changed.map((f) => [f, ownersIn(f, L)]));
       const inLine = (f) => { const o = ownerOf.get(f); return o[0] !== 'devteam' && o.some((n) => names.includes(n)); };
@@ -14680,8 +14718,11 @@ function cmdMerge() {
   if (rec?.problems) fails.push(...rec.problems);
   // A refused footprint is a sign about the line (line-pressure): one observation per head.
   if (id && fails.some((x) => x.startsWith(OFF_LINE))) {
-    const key = `footprint:${id}:${sha}`;
-    if (!logObjects('observation').some((o) => o.source_key === key)) appendLog({ type: 'observation', source: 'supervisor', subject: tickets().get(id)?.component ?? id, kind: 'footprint-refusal', detail: `${id} at ${sha.slice(0, 12)} changes files outside its line`, source_key: key, refs: [id] }, 'supervisor');
+    const named = componentsOf(tickets().get(id)).filter(Boolean);
+    for (const subject of named.length ? named : [id]) {
+      const key = `footprint:${id}:${sha}${named.length > 1 ? `:${subject}` : ''}`;
+      if (!logObjects('observation').some((o) => o.source_key === key)) appendLog({ type: 'observation', source: 'supervisor', subject, kind: 'footprint-refusal', detail: `${id} at ${sha.slice(0, 12)} changes files outside its line`, source_key: key, refs: [id] }, 'supervisor');
+    }
   }
   // A parked or let-go goal's ticket waits to merge (a draining one merges: that's the point), and
   // so does an upkeep chore while Upkeep is parked; record-keeping chores never wait. --force does.
@@ -27578,7 +27619,7 @@ function incidentDebt(now = Date.now()) {
     const d = (outcome.refs ?? []).find((r) => logGet(r)?.type === 'decision') ?? incidentDecisions(p.id).pop()?.id ?? null;
     const t = (outcome.refs ?? []).map((r) => tickets().get(r)).find(Boolean);
     const cite = [p.id, ...(d ? [d] : []), outcome.id].map(shq).join(' ');
-    return { id: p.id, title: p.title, resolved_at: at, outcome: outcome.id, decision: d, days: Math.floor((now - Date.parse(at)) / DAY), explain: [`knowledge add --kind lesson --scope ${shq(t?.component ? `component:${t.component}` : 'project')} --statement '<what it teaches>' --evidence ${cite}`, `decide --class orient-noise --refs ${shq(p.id)} -- 'nothing to keep'`] };
+    return { id: p.id, title: p.title, resolved_at: at, outcome: outcome.id, decision: d, days: Math.floor((now - Date.parse(at)) / DAY), explain: [`knowledge add --kind lesson --scope ${shq(t?.component && !t.components ? `component:${t.component}` : 'project')} --statement '<what it teaches>' --evidence ${cite}`, `decide --class orient-noise --refs ${shq(p.id)} -- 'nothing to keep'`] };
   });
 }
 // ===== the weekly learning record (the OODA spec §6) =====
@@ -28079,8 +28120,8 @@ function orientLinks() {
     // applied, and never for the whole project: all (or project) narrows to its ticket's component
     // or its plan's feature, and goes when there is neither.
     const worker = ['ticket', 'planner'].includes(writerClass(o.created_by)) ? o.created_by : null;
-    const narrow = worker ? (tickets().get(worker)?.component ? `component:${tickets().get(worker).component}` : planFeature(worker) ? `feature:${planFeature(worker)}` : tickets().get(worker)?.feature ? `feature:${tickets().get(worker).feature}` : null) : null;
-    const fors = worker ? [...new Set(asList(o.link.for).map((sc) => (['all', 'project'].includes(sc) ? narrow : sc)).filter(Boolean))] : asList(o.link.for);
+    const narrow = worker ? (tickets().get(worker)?.component ? componentsOf(tickets().get(worker)).map((c) => `component:${c}`) : planFeature(worker) ? `feature:${planFeature(worker)}` : tickets().get(worker)?.feature ? `feature:${tickets().get(worker).feature}` : null) : null;
+    const fors = worker ? [...new Set(asList(o.link.for).flatMap((sc) => (['all', 'project'].includes(sc) ? narrow : sc)).filter(Boolean))] : asList(o.link.for);
     const l = { ...o.link, for: fors };
     const mark = worker ? { proposed_by: worker } : {};
     // a file in this repo: no v1 link kind holds one, so it becomes a pointer in knowledge
@@ -34763,7 +34804,7 @@ function ticketMoves() {
         const overlap = overlapsActive(t, activeIds, ts);
         if (overlap.length) return at({ move: 'waits-for-slot', words: `Waits for ${overlap[0]}`, holder: 'supervisor', quiet: 'queue', since }); // T12, touches overlap
         const cap = capOf(s.max_active_tickets) + (t.kind === 'fix' ? (s.incident_slots ?? 0) : 0);
-        const inComponent = activeIds.filter((x) => ts.get(x)?.component === t.component).length;
+        const inComponent = Math.max(0, ...componentsOf(t).map((c) => activeIds.filter((x) => componentsOf(ts.get(x)).includes(c)).length));
         if (activeIds.length + threadSessionSlots() >= cap || inComponent >= capOf(s.max_active_per_component) || (memFull ??= !!memoryFull(s))) return at({ move: 'waits-for-slot', words: 'Waits for a worker slot', holder: 'supervisor', quiet: 'queue', since }); // T12
         return at({ move: 'start-worker', words: 'Start a worker', holder: 'supervisor', since: Math.max(since, slotFreed()), command: `worker ${id}`, covered_by: [{ kind: 'idle-capacity', subject: '*' }, ...stuck] }); // T13
       }
@@ -35192,9 +35233,9 @@ function collectProgress() {
     const sha = st?.merge_sha;
     const targets = [...new Set((t.serves ?? []).map((x) => stories[x]?.release).filter(Boolean))].sort();
     return {
-      id: t.id, title: t.title, feature: t.feature, component: t.component, kind: t.kind, size: t.size, risk: t.risk, weight: weight(t), serves: t.serves ?? [], depends_on: t.depends_on ?? [],
+      id: t.id, title: t.title, feature: t.feature, component: t.component, ...(t.components ? { components: t.components } : {}), kind: t.kind, size: t.size, risk: t.risk, weight: weight(t), serves: t.serves ?? [], depends_on: t.depends_on ?? [],
       wave: level.has(t.id) ? level.get(t.id) + 1 : null, added_at: t.created_at,
-      merged_at: sha ? new Date(landedAt(t.id)).toISOString() : null, released_in: sha ? releasedIn(sha, releaseOf(t)) : null, target_release: targets[0] ?? null, pr: prOfMerge(factsRepo(t.id), sha),
+      merged_at: sha ? new Date(landedAt(t.id)).toISOString() : null, released_in: sha ? ticketReleasedIn(t, sha) : null, target_release: targets[0] ?? null, pr: prOfMerge(factsRepo(t.id), sha),
       stage: st?.stage ?? 'planned', phase: st?.phase ?? null, task: st?.task ?? null, held: isHeld(t) ? t.held : null, waiting: st?.waiting ?? null,
       repo: repoOfTicketLink(t),
       // closed done elsewhere: the Board, Progress and its page say so (its close skipped merge's gates and reviews)
@@ -43711,9 +43752,11 @@ function autoStartNoRoom(row, input, margin, hold = false) {
   const n = (input.active ?? []).length + sessions;
   const capAll = autoStartCap(caps.max_active_tickets);
   if (n >= capAll) return `${n}/${capAll} workers${sessions ? ` (${sessions} live thread session${sessions === 1 ? '' : 's'} among them)` : ''}, at max_active_tickets`;
-  const inC = (input.perComponent ?? {})[row.component] ?? 0;
   const capC = autoStartCap(caps.max_active_per_component);
-  if (inC >= capC) return `${inC}/${capC} workers in ${row.component}, at max_active_per_component`;
+  for (const c of row.components ?? [row.component]) {
+    const inC = (input.perComponent ?? {})[c] ?? 0;
+    if (inC >= capC) return `${inC}/${capC} workers in ${c}, at max_active_per_component`;
+  }
   // CPU: the 5-minute load average under auto_start_max_load (by default 1.5 a CPU), for a start and
   // for room freed alike; an unread load blocks a start, as unread memory does, and never the wake
   const l = input.load;
@@ -52978,7 +53021,7 @@ function inFlightPlanTickets(only = null) {
 function reserveIdBlock(feature, size) {
   const used = [
     ...[...tickets().values()].map((t) => ticketNumber(t.id, t.component)),
-    ...inFlightPlanTickets().map((t) => ticketNumber(t.id, t.component)),
+    ...inFlightPlanTickets().map((t) => ticketNumber(t.id, componentsOf(t)[0])),
     ...idBlocks().map((b) => b.to),
   ].filter((n) => Number.isInteger(n));
   const from = Math.max(0, ...used) + 1;
@@ -56132,7 +56175,7 @@ function recurringCandidates(now = Date.now()) {
     res.push({
       source: 'tickets', name, key: k, ids: ts.map((t) => t.id),
       seen: `${ts.length} chore tickets titled "${k} …" since ${days[0]}`,
-      entry: { kind: 'chore', by: 'worker', title: '<what it keeps true>', what: '<one plain line>', every: recurringCadence(days), prompt: '<what to do each time>', component: newest.component, touches: newest.touches, done_when: newest.done_when },
+      entry: { kind: 'chore', by: 'worker', title: '<what it keeps true>', what: '<one plain line>', every: recurringCadence(days), prompt: '<what to do each time>', component: newest.components ? '<the one component it is in>' : newest.component, touches: newest.touches, done_when: newest.done_when },
     });
   }
   return res;
@@ -58703,7 +58746,7 @@ const recurringChores = Object.freeze({
 // its own component first: a feature's spike is planned work, and counting it as research would let a
 // busy fleet never research at all.
 const isResearchSpike = (t) => {
-  const id = String(t?.id ?? ''), c = String(t?.component ?? '');
+  const id = String(t?.id ?? ''), c = String(componentsOf(t)[0] ?? '');
   return t?.kind === 'spike' && c !== '' && id.startsWith(`${c}-`) && /^\d{2,}-research(-|$)/.test(id.slice(c.length + 1));
 };
 // A duty's state from when it came or comes due: ok before, due on its first day, overdue after, by

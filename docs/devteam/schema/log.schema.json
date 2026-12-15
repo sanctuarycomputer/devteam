@@ -530,6 +530,17 @@
             "type": "string",
             "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
           },
+          "components": {
+            "description": "On a chore, spike or fix ticket, in place of component: the parts of the codebase it changes, two or more, in one repo. Its id starts with the first; each touch lies in one of their lines (planning.md §4).",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+            },
+            "minItems": 2,
+            "uniqueItems": true,
+            "x-tip": "The parts of the codebase it changes, when there are several."
+          },
           "kind": {
             "description": "contract (an interface others build on), build, integration, chore, spike (a time-boxed investigation) or fix (a production incident, from a decision in incident-fix).",
             "enum": [
@@ -723,7 +734,6 @@
         "x-required-new": [
           "title",
           "feature",
-          "component",
           "kind",
           "size",
           "risk",
@@ -4289,6 +4299,7 @@
           "depends_why",
           "contracts",
           "touches",
+          "components",
           "touches_components",
           "links",
           "done_when",
@@ -4310,6 +4321,7 @@
           "depends_why",
           "contracts",
           "touches",
+          "components",
           "touches_components",
           "links",
           "done_when",
@@ -4332,6 +4344,7 @@
           "depends_why",
           "contracts",
           "touches",
+          "components",
           "touches_components",
           "links",
           "done_when",
