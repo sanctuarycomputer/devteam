@@ -175,7 +175,7 @@ test('canvas export: the command prints a canvas\'s export from its worktree, ma
     assert.match(err(web), /loose layer/, 'the report in words');
     assert.doesNotMatch(web.out, /loose layer/, 'the report is not on stdout');
     // held by a session that doesn't answer (its lock, a live process's, and no dashboard): what it holds may be
-    // ahead of the file, so nothing is exported, file there or not; main's, asked for, still is
+    // ahead of the file, so nothing is exported, file there or not; main's, asked for, still is (shop's)
     const lock = path.join(P.F.old, 'docs/devteam/run/canvas/demo.lock');
     const file = path.join(P.dir('demo'), 'canvas.json');
     fs.mkdirSync(path.dirname(lock), { recursive: true });
@@ -188,7 +188,21 @@ test('canvas export: the command prints a canvas\'s export from its worktree, ma
       assert.equal(h.out, '', `${label}: prints no export`);
     }
     fs.renameSync(`${file}.aside`, file);
-    fs.rmSync(lock);
+    fs.renameSync(lock, path.join(path.dirname(lock), 'shop.lock'));
+    assert.equal((await ok(['canvas', 'export', 'shop', '--web', '--at', 'main'])).out, printed(C.exportWeb(EXPORT_DOC)), 'a held canvas, --at main: main\'s');
+    fs.rmSync(path.join(path.dirname(lock), 'shop.lock'));
+    // no session, and edits a stopped dashboard kept: refused while the file hasn't them, the file's once it has
+    const kept = path.join(path.dirname(lock), 'demo.held');
+    for (const [label, text] of [['kept edits', JSON.stringify({ doc: marked('Kept') })], ['kept edits that can\'t be read', '{']]) {
+      fs.writeFileSync(kept, text);
+      const h = await cli(['canvas', 'export', 'demo', '--web']);
+      assert.equal(h.status, 1, `${label}: refused\n${h.text}`);
+      assert.match(h.text, /canvas demo: edits kept in run\/canvas\/demo\.held are not in \.worktrees\/chore-canvas-demo yet: start the dashboard, which writes them, then export again; nothing exported/, `${label}: says why`);
+      assert.equal(h.out, '', `${label}: prints no export`);
+    }
+    fs.writeFileSync(kept, JSON.stringify({ doc: EXPORT_DOC }));
+    assert.equal((await ok(['canvas', 'export', 'demo', '--web'])).out, printed(C.exportWeb(EXPORT_DOC)), 'kept edits the file has: exported');
+    fs.rmSync(kept);
     // instances cut at the cap: named on stderr
     const slowCut = C.exportWeb(slowDoc()).report.cut.map((x) => x.id);
     assert.ok(slowCut.length, 'slow\'s web export cuts instances');

@@ -22838,6 +22838,15 @@ async function cmdCanvas(ask = null) {
     // a canvas command writing the file under the lock (its id starts cli-) is not a dashboard (task-4 F6)
     return { error: String(held.id ?? '').startsWith('cli-') ? `another canvas command (process ${held.pid}) is writing it now: try again in a moment` : `a dashboard (process ${held.pid}) has it open and didn't answer` };
   };
+  // edits a stopped dashboard kept (run/canvas/<slug>.held) that the worktree's canvas.json hasn't: kept edits that
+  // are what it has are no loss; kept edits that can't be read count as ones it hasn't
+  const keptAhead = () => {
+    const kept = readText(heldFile);
+    if (kept === null) return false;
+    let doc = '';
+    try { doc = JSON.stringify(JSON.parse(kept).doc, null, 2) ?? ''; } catch {}
+    return doc !== readText(path.join(folderIn(wt, s), 'canvas.json'))?.trim();
+  };
   const mainHasCanvas = () => { const ref = mainRef(); return !!ref && git(['cat-file', '-e', `${ref}:${ARTIFACTS_REL}/${s}/canvas.json`], mainRoot) !== null; };
   // history, and origin, as origin has them (final-9 F1, final-9b F1, final-10 F1, final-10b F1, F2): config,
   // refs and the repository's auxiliary files are any session's to write, and plain git follows them. So every
@@ -22937,6 +22946,7 @@ async function cmdCanvas(ask = null) {
       const open = await askSession('show');
       // held, and no answer that can be told: what it holds may be ahead of the file, so never the file then
       if (open?.error) die(`canvas ${s}: ${open.error}; nothing exported`);
+      if (!open?.doc && keptAhead()) die(`canvas ${s}: edits kept in run/canvas/${s}.held are not in .worktrees/${branchOf(s)} yet: start the dashboard, which writes them, then export again; nothing exported`);
       if (open?.doc) text = JSON.stringify(open.doc);
       else if (fs.existsSync(path.join(folderIn(wt, s), 'canvas.json'))) text = fs.readFileSync(path.join(folderIn(wt, s), 'canvas.json'), 'utf8');
       if (text !== null) dir = folderIn(wt, s);
@@ -23002,7 +23012,7 @@ async function cmdCanvas(ask = null) {
       images.forEach((f, i) => fs.writeFileSync(path.join(outDir, 'images', f), bytes[i], { flag: 'wx' }));
     } catch (e) {
       let none = false;
-      try { none = fs.readdirSync(outDir).length === 0; } catch {}
+      try { none = fs.readdirSync(outDir).length === 0; } catch (x) { none = x.code === 'ENOENT'; }
       die(`canvas export: ${outDir} ${e.code === 'EEXIST' ? 'changed while it was written' : "can't be written"} (${e.code}); ${none ? 'nothing written' : 'what is there is partial'}`);
     }
     return out(`canvas ${s}: ${many(r.files.length, 'file')}${images.length ? ` and ${many(images.length, 'image')}` : ''} written to ${outDir}`);
@@ -23819,8 +23829,7 @@ async function cmdCanvas(ask = null) {
   const closed = await askSession('land');
   if (closed?.error) die(`canvas land: ${closed.error}; nothing landed`);
   // held edits that are what canvas.json has are in the landing; any others would be left behind
-  const heldDoc = readText(heldFile) === null ? null : (() => { try { return JSON.stringify(JSON.parse(readText(heldFile)).doc, null, 2); } catch { return ''; } })();
-  if (heldDoc !== null && heldDoc !== readText(path.join(folderIn(wt, s), 'canvas.json'))?.trim()) die(`canvas land: edits kept in run/canvas/${s}.held are not in .worktrees/${br} yet: start the dashboard, which writes them, then land again. Nothing landed`);
+  if (keptAhead()) die(`canvas land: edits kept in run/canvas/${s}.held are not in .worktrees/${br} yet: start the dashboard, which writes them, then land again. Nothing landed`);
   // a file a save was making when its process died
   if (draftDirOk(wt, s)) for (const f of fs.readdirSync(folderIn(wt, s))) if (/^\.canvas-[0-9a-f]{16}\.tmp$/.test(f)) try { fs.rmSync(path.join(folderIn(wt, s), f), { force: true }); } catch {} // anything else by that name: judge refuses it
   const now = rd(['rev-parse', '--verify', 'HEAD^{commit}']);
