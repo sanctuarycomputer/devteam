@@ -40304,9 +40304,9 @@ const PRUNE_RULES = [
     rule: 'a transcript under ~/.claude/projects written within the last 10 minutes whose folder no live claude process works in, and that no root or worktree on the machine owns: something is spending with no supervisor, worker or planner record',
     match: (x) => pruneTranscriptFindings(x) },
   { id: 'scratch-stale', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore puts it back), then remove it',
-    rule: 'a whole session folder, <tmp>/claude-<uid>/<folder key>/<session id>, of a folder no live agent or process works in, whose session no live agent runs and whose transcript and files are all untouched for 3 days (1 day for a .worktrees/ entry that is gone); nothing inside a live session\'s folder, ever',
-    match: (x) => pruneGrouped(pruneRule('scratch-stale'), pruneScratchFindings(x), (f) => (f.why.startsWith('a session of a worktree') ? 'gone' : 'stale'), (f) => f,
-      (k, es) => ({ what: `${es.length} session scratch folders ${k === 'gone' ? 'of worktrees that are gone' : `untouched ${PRUNE_SCRATCH_DAYS} days or more`}`, where: x.scratchRoot, quiet_s: es[0].quiet_s, why: k === 'gone' ? 'sessions of worktrees that are gone; no agent or process is in them' : 'no live agent works in them and no process is in them' })),
+    rule: 'a whole session folder, <tmp>/claude-<uid>/<folder key>/<session id>, of a folder no live agent or process works in, whose session no live agent runs and whose transcript and files are all untouched for 3 days (1 day for a .worktrees/ entry that is gone); nothing inside a live session\'s folder, ever. Or a whole <tmp>/claude-<uid>/s/<12 digits> folder untouched for 3 days that no process is in or names (its command or environment), when a transcript here gives that number (it is made from the session id), and every such session is over for good: not running, silent for 3 days, every folder it worked in gone, and its ticket\'s or plan\'s branch merged, its last commit made after the session began. One that could still be resumed is only reported (scratch-session)',
+    match: (x) => pruneGrouped(pruneRule('scratch-stale'), pruneScratchFindings(x), (f) => (f.short ? 'short' : f.why.startsWith('a session of a worktree') ? 'gone' : 'stale'), ({ short, ...f }) => f,
+      (k, es) => (k === 'short' ? { what: `${plural(es.length, 'session scratch folder')} of merged work`, where: path.join(x.scratchRoot, 's'), quiet_s: es[0].quiet_s, why: `${PRUNE_SHORT_OVER}; no process is in them or names them` } : { what: `${es.length} session scratch folders ${k === 'gone' ? 'of worktrees that are gone' : `untouched ${PRUNE_SCRATCH_DAYS} days or more`}`, where: x.scratchRoot, quiet_s: es[0].quiet_s, why: k === 'gone' ? 'sessions of worktrees that are gone; no agent or process is in them' : 'no live agent works in them and no process is in them' })),
     recheck: (f, x) => pruneRecheckPaths(pruneScratchFindings(x)) },
   { id: 'checkout-pushed', group: 'e', safe: false,
     rule: 'a git clone in Claude Code\'s scratch (not a live session\'s) or in a repo\'s run/scratchkit-* folder, untouched for 3 days, nobody in it, that git calls clean, with no stash and every commit on a remote-tracking branch. Report only: git\'s answer leaves out ignored files (.env), edits hidden by assume-unchanged, a deinited submodule\'s commits, a stale tracking branch and a repository that borrows this one\'s objects',
@@ -40404,7 +40404,7 @@ const PRUNE_RULES = [
     rule: '~/.claude/sessions/<pid>.json whose process is gone, and ~/.claude.json.tmp.* over an hour old: ~/.claude is never touched here',
     match: (x) => pruneClaudeLitterFindings(x) },
   { id: 'scratch-session', group: 'e', safe: false,
-    rule: 'in <tmp>/claude-<uid>/, untouched for 3 days with nothing in use in it, but no whole dead session: an s/<n> folder, a loose entry, an old session of a folder a live agent works in, or something inside a live session\'s own scratch',
+    rule: 'in <tmp>/claude-<uid>/, untouched for 3 days with nothing in use in it, but no whole dead session: an s/<n> folder whose session could be resumed or isn\'t known, a loose entry, an old session of a folder a live agent works in, or something inside a live session\'s own scratch',
     match: (x) => pruneScratchDeepFindings(x).filter((f) => f.class === 'scratch-session') },
   { id: 'temp-ephemeral', group: 'e', safe: true, does: 'set it aside for 48 hours (machine prune --restore puts it back), then remove it',
     rule: 'a folder yarn made for one run in the temp folder (yarn--<time>-<random>), untouched for a day, nothing in use in it',
@@ -40624,38 +40624,6 @@ function pruneTranscriptFindings(x) {
     }
   }
   return found;
-}
-// a session's folder name in Claude Code's scratch
-const PRUNE_SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-function pruneScratchFindings(x) {
-  if (x.memo?.scratch) return x.memo.scratch;
-  (x.memo ??= {}).scratch = [];
-  const root = x.scratchRoot;
-  const rs = root && fs.lstatSync(root, { throwIfNoEntry: false });
-  if (!rs?.isDirectory() || rs.isSymbolicLink() || !x.busy) return x.memo.scratch;
-  // the keys of .worktrees/ entries here now, and the prefix of each root's .worktrees/
-  const prefixes = x.roots.flatMap((r) => [r, realPath(r)]).map((r) => claudeScratchKey(path.join(r, '.worktrees'))).filter(Boolean).map((k) => `${k}-`);
-  const liveWt = x.roots.flatMap((r) => { let ws = []; try { ws = fs.readdirSync(path.join(r, '.worktrees')); } catch {} return ws.flatMap((w) => [path.join(r, '.worktrees', w), path.join(realPath(r), '.worktrees', w)]); }).map(claudeScratchKey).filter(Boolean);
-  const busyKeys = [...x.busy].map(claudeScratchKey).filter(Boolean);
-  const cands = [];
-  for (const k of fs.readdirSync(root).sort()) {
-    const d = claudeScratchDir(k);
-    if (!d || x.liveKeys.has(k) || [...x.liveKeys.keys()].some((l) => l.startsWith(`${k}-`))) continue;
-    if (busyIn(x.busy, [d]) || busyKeys.some((b) => b === k || b.startsWith(`${k}-`))) continue;
-    const goneWt = prefixes.some((p) => k.startsWith(p) && k.length > p.length) && !liveWt.some((l) => k === l || k.startsWith(`${l}-`));
-    const quiet = goneWt ? 86400 : PRUNE_SCRATCH_DAYS * 86400;
-    for (const c of pruneLs(d).sort()) {
-      const w = path.join(d, c);
-      if (!PRUNE_SESSION.test(c) || x.sessions.has(c) || !fs.lstatSync(w, { throwIfNoEntry: false })?.isDirectory()) continue;
-      // a session is dead when its transcript is quiet too: one parked or between turns may still come back to its scratch
-      const said = fs.statSync(path.join(pruneProjectsDir(), k, `${c}.jsonl`), { throwIfNoEntry: false })?.mtimeMs ?? 0;
-      const age = Math.round((x.now - Math.max(said, pruneNewest(w, 3))) / 1000);
-      if (age >= quiet) cands.push({ d: w, k, c, parent: d, age, goneWt, quiet });
-    }
-  }
-  const sizes = x.du(cands.map((c) => c.d));
-  x.memo.scratch = cands.map((c) => pruneFinding(pruneRule('scratch-stale'), { what: `session scratch ${c.k}/${c.c}`, where: c.d, bytes: sizes.get(c.d) ?? null, age_s: c.age, parent: c.parent, quiet_s: c.quiet, why: c.goneWt ? 'a session of a worktree that is gone; no agent or process is in it' : `no live agent works in its folder, no process is in it, untouched ${pruneAge(c.age)}` }));
-  return x.memo.scratch;
 }
 // what a log writer names a turned-over log: <name>.log.<n>, .log.<n>.gz, .log.old; never any file ending in digits
 const PRUNE_ROTATED = /\.log\.(\d{1,3}(\.gz)?|old)$/;
@@ -41239,6 +41207,8 @@ function pruneClaudeLitterFindings(x) {
   return found;
 }
 
+// why a group of s/ entries stays: each reason with how many it keeps, the most first
+const pruneShortWhy = (x, es) => [...pruneBy(es, (c) => (PRUNE_SHORT.test(c.name) ? pruneShortHeld(x, c.name) ?? 'in use a moment ago' : 'not a session\'s name'))].sort((a, b) => b[1].length - a[1].length).map(([why, of]) => `${of.length}: ${why}`).join('; ');
 // e: session scratch below the folder level (s/<n>, loose entries, a live folder's old sessions)
 function pruneScratchDeepFindings(x) {
   if (x.memo?.deep) return x.memo.deep;
@@ -41250,7 +41220,7 @@ function pruneScratchDeepFindings(x) {
   const cands = [];
   for (const n of pruneLs(root).sort()) {
     const p = path.join(root, n);
-    if (n === 's') for (const c of pruneLs(p)) cands.push({ where: path.join(p, c), parent: p, kind: 's/' });
+    if (n === 's') { for (const c of pruneLs(p)) if (!whole.has(path.join(p, c))) cands.push({ where: path.join(p, c), parent: p, kind: 's/', name: c }); }
     else if (n.startsWith('-')) { for (const c of pruneLs(p)) if (!whole.has(path.join(p, c))) cands.push({ where: path.join(p, c), parent: p, kind: n, session: x.sessions.has(c) }); } else cands.push({ where: p, parent: root, kind: 'loose' });
   }
   const safe = [], checkouts = [];
@@ -41273,8 +41243,8 @@ function pruneScratchDeepFindings(x) {
   const words = (k) => (k === 's/' ? 's/ folders' : k === 'loose' ? 'loose entries' : k === 'stale' ? 'stale subfolders of a folder in use' : `old sessions of ${k}`);
   x.memo.deep = [
     ...pruneGrouped(pruneRule('scratch-session'), safe, (c) => `${c.parent}\t${c.kind}`,
-      (c) => ({ what: `scratch ${path.relative(root, c.where)}`, where: c.where, parent: c.parent, bytes: c.bytes, age_s: c.age_s, why: `${c.kind === 's/' ? 'subagent or test scratch' : c.kind === 'loose' ? 'left directly in the scratch folder, outside any session' : c.kind === 'stale' ? 'a stale subfolder of scratch still in use' : 'a session no live agent runs'}; untouched ${pruneAge(c.age_s)}, nothing in use in it, no checkout inside` }),
-      (k, es) => ({ what: `${es.length} ${words(es[0].kind)}`, where: es[0].parent, parent: es[0].parent, why: `${es.length} ${words(es[0].kind)} untouched ${PRUNE_SCRATCH_DAYS} days or more, nothing in use in them, no checkout inside` })),
+      (c) => ({ what: `scratch ${path.relative(root, c.where)}`, where: c.where, parent: c.parent, bytes: c.bytes, age_s: c.age_s, why: `${c.kind === 's/' ? (PRUNE_SHORT.test(c.name) ? `a session's scratch, kept because ${pruneShortHeld(x, c.name) ?? 'it was in use a moment ago'}` : 'left in s/ under a name no session has') : c.kind === 'loose' ? 'left directly in the scratch folder, outside any session' : c.kind === 'stale' ? 'a stale subfolder of scratch still in use' : 'a session no live agent runs'}; untouched ${pruneAge(c.age_s)}, nothing in use in it, no checkout inside` }),
+      (k, es) => ({ what: `${es.length} ${words(es[0].kind)}`, where: es[0].parent, parent: es[0].parent, why: es[0].kind === 's/' ? `${es.length} untouched ${PRUNE_SCRATCH_DAYS}+ days, nothing in use, no checkout inside; remove one by hand once its session won't be resumed. Kept: ${pruneShortWhy(x, es)}` : `${es.length} ${words(es[0].kind)} untouched ${PRUNE_SCRATCH_DAYS} days or more, nothing in use in them, no checkout inside` })),
     ...pruneGrouped(pruneRule('scratch-checkout'), checkouts, () => root,
       (c) => ({ what: `scratch ${path.relative(root, c.where)}`, where: c.where, bytes: c.bytes, age_s: c.age_s, why: `untouched ${pruneAge(c.age_s)}, but a git checkout or worktree is inside: git worktree remove it from its repo once its work is pushed` }),
       (k, es) => ({ what: `${es.length} scratch folders`, where: root, why: `each untouched ${PRUNE_SCRATCH_DAYS} days or more with a git checkout or worktree inside: git worktree remove each once its work is pushed; ${pruneBiggest(es, root)}` })),
@@ -41688,7 +41658,7 @@ function pruneProcProtected(x, pid) {
 // as the tool that made it names it. A path that is none of these is never SAFE, whatever a rule found.
 const PRUNE_UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const PRUNE_PLACES = {
-  'scratch-stale': [['temp', new RegExp(`^claude-\\d+/-[A-Za-z0-9-]+/${PRUNE_UUID}$`)]],
+  'scratch-stale': [['temp', new RegExp(`^claude-\\d+/-[A-Za-z0-9-]+/${PRUNE_UUID}$`)], ['temp', /^claude-\d+\/s\/\d{12}$/]],
   'temp-ephemeral': [['temp', PRUNE_TEMP_EPHEMERAL]],
   'browser-profile-stale': [['temp', PRUNE_BROWSER_PROFILE], ['home', /^\.cache\/chromium-headless\/scoped_dir\w{1,20}$/]],
   'cache-gh-logs': [['home', /^\.cache\/gh\/run-log-[\w.-]+\.zip$/]],
@@ -41732,6 +41702,10 @@ function pruneSessionLive(x, where, cls) {
   const rel = [x.scratchRoot, realPath(x.scratchRoot)].map((r) => (within(r, where) ? path.relative(r, where) : null)).find((q) => q !== null);
   if (rel === undefined || rel === null) return false;
   const [k, sess] = rel.split(path.sep);
+  if (k === 's' && PRUNE_SHORT.test(sess ?? '')) {
+    if (cls === 'scratch-stale') return !!pruneShortHeld(x, sess);
+    return pruneShortNamed(x).has(sess) || (pruneShortIndex(x)?.get(sess) ?? []).some((s) => x.sessions.has(s.id) || Date.now() - pruneShortSaid(s) < PRUNE_SCRATCH_DAYS * PRUNE_DAY_MS);
+  }
   if (!k?.startsWith('-')) return false;
   if (x.liveKeys.has(k) || [...x.liveKeys.keys()].some((l) => l.startsWith(`${k}-`)) || (sess && x.sessions.has(sess))) return true;
   // a session whose transcript was written in the last 3 days may still come back to it
@@ -41832,6 +41806,146 @@ function pruneOperatorScratchFindings(x) {
 // the paths a fresh look still finds (each item of a grouped finding is acted on only if it is among them)
 const pruneRecheckPaths = (fs2) => new Set(fs2.flatMap((g) => (g.items ? g.items.map((i) => i.where) : [g.where])));
 /* machine-prune end */
+/* machine-prune-scratch start */
+// ----- machine prune: Claude Code's scratch: which sessions' folders are over for good -----
+// a session's folder name in Claude Code's scratch
+const PRUNE_SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// Claude Code's short layout, <tmp>/claude-<uid>/s/<n>/scratchpad, says no project and no session: n is the
+// first 8 bytes of the session id's SHA-256, modulo 10^12. It can't be turned back, so it is matched
+// forward, from the transcripts here: n -> [{ key, id, file }], null when they can't all be read.
+const PRUNE_SHORT = /^\d{12}$/;
+const PRUNE_SHORT_OVER = 'sessions that ended, whose worktree is gone and whose branch is merged';
+const pruneShortName = (id) => String(crypto.createHash('sha256').update(id).digest().readBigUInt64BE(0) % 10n ** 12n).padStart(12, '0');
+function pruneShortIndex(x) {
+  if (x.memo?.short !== undefined) return x.memo.short;
+  const by = new Map(), dir = pruneProjectsDir();
+  (x.memo ??= {}).short = by;
+  try {
+    for (const key of fs.readdirSync(dir)) {
+      let names = [];
+      try { names = fs.readdirSync(path.join(dir, key)); } catch (e) { if (['ENOTDIR', 'ENOENT'].includes(e.code)) continue; throw e; }
+      for (const m of names) {
+        const id = m.endsWith('.jsonl') ? m.slice(0, -6) : '';
+        if (!PRUNE_SESSION.test(id)) continue;
+        const n = pruneShortName(id);
+        by.set(n, [...(by.get(n) ?? []), { key, id, file: path.join(dir, key, m) }]);
+      }
+    }
+  } catch { x.memo.short = null; }
+  return x.memo.short;
+}
+// the s/<n> folders any process of this user names, anywhere in its command or its environment, by an
+// absolute path or as <n>/scratchpad (read only for that name, never kept or printed); a test run reads only
+// the processes it names (x.procs, DEVTEAM_PRUNE_SCAN_PIDS)
+function pruneShortNamed(x) {
+  if (x.memo?.shortNamed) return x.memo.shortNamed;
+  const named = (x.memo ??= {}).shortNamed = new Set();
+  for (const pid of x.procs?.keys() ?? []) for (const f of ['cmdline', 'environ']) for (const m of (pruneProcRead(`/proc/${pid}/${f}`) ?? '').matchAll(/\/s\/(\d{12})(?!\d)|(?<![\d.])(\d{12})\/scratchpad/g)) named.add(m[1] ?? m[2]);
+  return named;
+}
+// when a session last wrote: its transcript, or one of its subagents'
+const pruneShortSaid = (s) => Math.max(fs.statSync(s.file, { throwIfNoEntry: false })?.mtimeMs ?? Infinity, pruneNewest(s.file.slice(0, -6), 2));
+// the folders a session worked in, the one it was started in first, from its transcript's first and last
+// PRUNE_SHORT_READ bytes; null when that start isn't there (its key says which it is) or it can't be read
+const PRUNE_SHORT_READ = 1024 ** 2;
+function pruneSessionDirs(s) {
+  let fd;
+  try {
+    fd = fs.openSync(s.file, 'r');
+    const { size } = fs.fstatSync(fd), part = (at) => { const b = Buffer.alloc(Math.min(size, PRUNE_SHORT_READ)); return b.subarray(0, fs.readSync(fd, b, 0, b.length, at)).toString('utf8'); };
+    const dirs = [...new Set([part(0), part(Math.max(0, size - PRUNE_SHORT_READ))].flatMap((t) => [...t.matchAll(/"cwd":("(?:[^"\\]|\\.)*")/g)].map((m) => JSON.parse(m[1]))))];
+    const start = dirs.find((d) => claudeScratchKey(d) === s.key);
+    return start ? [start, ...dirs.filter((d) => d !== start)] : null;
+  } catch { return null; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
+}
+// when a session began: the first time its transcript gives, else NaN
+function pruneSessionBegan(s) {
+  let fd;
+  try { fd = fs.openSync(s.file, 'r'); const b = Buffer.alloc(PRUNE_SHORT_READ); const t = b.subarray(0, fs.readSync(fd, b, 0, b.length, 0)).toString('utf8'); return Date.parse(/"timestamp":"([^"]+)"/.exec(t)?.[1] ?? ''); } catch { return NaN; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
+}
+// Has the branch of .worktrees/<name> landed: its tip in origin's main, but not on main's own line, where a
+// branch with no commit of its own sits? (A squashed or fast-forwarded one reads as not landed.) Its tip's
+// commit time in ms when it has, else 0.
+function pruneLanded(x, root, name) {
+  const by = ((x.memo ??= {}).landed ??= new Map());
+  if (!by.has(root)) {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/.test(k)));
+    const git = (...a) => { const r = spawnSync('git', ['-C', root, ...a], { encoding: 'utf8', timeout: 60000, maxBuffer: 1 << 28, env: { ...env, GIT_OPTIONAL_LOCKS: '0' }, stdio: ['ignore', 'pipe', 'ignore'] }); return r.status === 0 ? r.stdout.split('\n').filter(Boolean) : null; };
+    const main = ['refs/remotes/origin/HEAD', 'refs/remotes/origin/main'].find((r) => git('rev-parse', '--verify', '--quiet', `${r}^{commit}`));
+    const line = main ? git('rev-list', '--first-parent', main) : null, own = new Set(line ?? []);
+    const merged = line ? git('for-each-ref', '--format=%(objectname) %(committerdate:unix) %(refname)', '--merged', main, 'refs/heads/ticket', 'refs/heads/plan') : null;
+    by.set(root, new Map((merged ?? []).map((l) => l.split(' ')).filter(([tip]) => !own.has(tip)).map(([, at, ref]) => [ref, Number(at) * 1000 || 0])));
+  }
+  return by.get(root).get(name.startsWith('plan-') ? `refs/heads/plan/${name.slice(5)}` : `refs/heads/ticket/${name}`);
+}
+// Why s/<n> must stay, or null when every session it could be is over for good. A session whose folder is
+// there can be resumed in it at any age; one whose worktree is gone can too, while its branch isn't merged
+// (worker --resume makes the worktree again, and --continue finds the transcript). Not knowing is a reason.
+function pruneShortHeld(x, n) {
+  const memo = ((x.memo ??= {}).shortHeld ??= new Map());
+  if (!memo.has(n)) memo.set(n, pruneShortHeldNow(x, n));
+  return memo.get(n);
+}
+function pruneShortHeldNow(x, n) {
+  if (!x.all || !x.busy) return 'this machine\'s processes can\'t be read';
+  if (pruneShortNamed(x).has(n)) return 'a running process names it';
+  const index = pruneShortIndex(x);
+  if (!index) return 'the transcripts can\'t be read, so its session isn\'t known';
+  if (!index.has(n)) return 'no transcript here is its session\'s';
+  for (const s of index.get(n)) {
+    if (x.sessions.has(s.id)) return 'its session is running';
+    if (x.now - pruneShortSaid(s) < PRUNE_SCRATCH_DAYS * PRUNE_DAY_MS) return 'its session wrote lately';
+    const dirs = pruneSessionDirs(s);
+    if (!dirs) return 'its transcript doesn\'t say where its session worked';
+    if ([s.key, ...dirs].some(pruneProtected)) return 'its session is the operator\'s or stacksbot\'s';
+    const at = x.placeOf(dirs[0]);
+    if ([...dirs, ...(at?.dir ? [at.dir] : [])].some(pruneThere) || busyIn(x.busy, dirs)) return 'its session can be resumed: a folder it worked in is there, or in use';
+    if (!at?.dir) return 'its session worked in no project\'s .worktrees/ here';
+    const tip = pruneLanded(x, at.root, at.worktree);
+    if (!tip) return 'its session can be resumed: its worktree is gone, but its branch isn\'t known to be merged';
+    // a session begun after its branch's last commit may be on a worktree made again for the merged branch
+    if (!(pruneSessionBegan(s) < tip)) return 'its session began after its branch\'s last commit, or doesn\'t say when';
+  }
+  return null;
+}
+function pruneScratchFindings(x) {
+  if (x.memo?.scratch) return x.memo.scratch;
+  (x.memo ??= {}).scratch = [];
+  const root = x.scratchRoot;
+  const rs = root && fs.lstatSync(root, { throwIfNoEntry: false });
+  if (!rs?.isDirectory() || rs.isSymbolicLink() || !x.busy) return x.memo.scratch;
+  // the keys of .worktrees/ entries here now, and the prefix of each root's .worktrees/
+  const prefixes = x.roots.flatMap((r) => [r, realPath(r)]).map((r) => claudeScratchKey(path.join(r, '.worktrees'))).filter(Boolean).map((k) => `${k}-`);
+  const liveWt = x.roots.flatMap((r) => { let ws = []; try { ws = fs.readdirSync(path.join(r, '.worktrees')); } catch {} return ws.flatMap((w) => [path.join(r, '.worktrees', w), path.join(realPath(r), '.worktrees', w)]); }).map(claudeScratchKey).filter(Boolean);
+  const busyKeys = [...x.busy].map(claudeScratchKey).filter(Boolean);
+  const cands = [];
+  for (const k of fs.readdirSync(root).sort()) {
+    const d = claudeScratchDir(k);
+    if (!d || x.liveKeys.has(k) || [...x.liveKeys.keys()].some((l) => l.startsWith(`${k}-`))) continue;
+    if (busyIn(x.busy, [d]) || busyKeys.some((b) => b === k || b.startsWith(`${k}-`))) continue;
+    const goneWt = prefixes.some((p) => k.startsWith(p) && k.length > p.length) && !liveWt.some((l) => k === l || k.startsWith(`${l}-`));
+    const quiet = goneWt ? 86400 : PRUNE_SCRATCH_DAYS * 86400;
+    for (const c of pruneLs(d).sort()) {
+      const w = path.join(d, c);
+      if (!PRUNE_SESSION.test(c) || x.sessions.has(c) || !fs.lstatSync(w, { throwIfNoEntry: false })?.isDirectory()) continue;
+      // a session is dead when its transcript is quiet too: one parked or between turns may still come back to its scratch
+      const said = fs.statSync(path.join(pruneProjectsDir(), k, `${c}.jsonl`), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+      const age = Math.round((x.now - Math.max(said, pruneNewest(w, 3))) / 1000);
+      if (age >= quiet) cands.push({ d: w, k, c, parent: d, age, goneWt, quiet });
+    }
+  }
+  const s = path.join(root, 's');
+  if (fs.lstatSync(s, { throwIfNoEntry: false })?.isDirectory()) for (const c of pruneLs(s).sort()) {
+    const w = path.join(s, c), quiet = PRUNE_SCRATCH_DAYS * 86400;
+    if (!PRUNE_SHORT.test(c) || !fs.lstatSync(w, { throwIfNoEntry: false })?.isDirectory()) continue;
+    const age = Math.round((x.now - pruneNewest(w, 3)) / 1000);
+    if (age >= quiet && !pruneLive(x, w) && !pruneShortHeld(x, c)) cands.push({ d: w, k: 's', c, parent: s, age, quiet, short: true });
+  }
+  const sizes = x.du(cands.map((c) => c.d));
+  x.memo.scratch = cands.map((c) => pruneFinding(pruneRule('scratch-stale'), { what: `session scratch ${c.k}/${c.c}`, where: c.d, bytes: sizes.get(c.d) ?? null, age_s: c.age, parent: c.parent, quiet_s: c.quiet, ...(c.short ? { short: true } : {}), why: c.short ? `one of the ${PRUNE_SHORT_OVER}; no process is in it or names it` : c.goneWt ? 'a session of a worktree that is gone; no agent or process is in it' : `no live agent works in its folder, no process is in it, untouched ${pruneAge(c.age)}` }));
+  return x.memo.scratch;
+}
+/* machine-prune-scratch end */
 /* machine-prune-run start */
 // ----- machine prune: the acts, the runs and Upkeep's duty -----
 // One line for a finding, as the report and the duty print it.
@@ -51167,6 +51281,14 @@ async function cmdDashboard() {
       else if (l.type === 'turn') { for (const id of namedQuestions(l)) asked.add(id); for (const k of ['planner_named', 'planner_unlinked']) if (typeof l[k] === 'string' && l[k]) asked.add(l[k]); }
     }
     const views = threadViews(fold(all.filter((l) => l.type !== 'question' || asked.has(l.id))).objects);
+    // the page's own Send id on the owner's turns (client, never client_hash): a page whose new thread's command hasn't
+    // answered yet (its session starting) knows the thread by it once a read shows it (index.html's tlAdoptStarted).
+    // The owner's lines only. The reader holds that too (parseLines runs integrity even with validate off: another
+    // writer's new turn with a client is dropped, and only the owner may set a turn's fields, typed_at and person), so
+    // this check is the API's own word, not the only guard
+    const sent = new Map();
+    for (const l of all) if (l.type === 'turn' && l.by === 'owner' && typeof l.client === 'string') sent.set(l.id, l.client);
+    for (const v of views) for (const u of v.turns) if (sent.has(u.id)) u.client = sent.get(u.id);
     const body = JSON.stringify(views);
     threadsMemo = { key, body, views };
     return { body, cached: false, key, views };
