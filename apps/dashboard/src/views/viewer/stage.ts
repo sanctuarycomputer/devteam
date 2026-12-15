@@ -255,6 +255,11 @@ export async function openPreview(raw: Loose) {
   document.body.style.overflow = 'hidden';
   $('av-close')!.focus();
 }
+// Whether this checkout serves the artifact at that version (/api/view, as the viewer tab asks it): its status, 0 for no
+// answer (kit-1478: index.html's viewerHead.status; the rest of viewerHead is kit-1586's)
+const artStatus = async (slug: Loose, at: Loose) => { try { return (await fetch(`/api/view?${new URLSearchParams({ kind: 'artifact', slug, at })}`)).status; } catch { return 0; } };
+// A draft or an earlier version is asked of /api/view first, on a new stage only: one this checkout can't serve (404)
+// shows main's, saying so, as the viewer tab does (kit-273, 2741bf434).
 export function openArtifact(raw: Loose) {
   const m = /^artifact\/(main|wt\/([^/]+)|tree\/([0-9a-f]{40}|[0-9a-f]{64}))\/([^/]+)$/.exec(raw);
   let at: Loose = null, slug: Loose = null;
@@ -263,27 +268,41 @@ export function openArtifact(raw: Loose) {
   AV_NOTE = null;
   viewerNotesState.SHOW_NOTE = null;
   if (!at || !/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(slug ?? '')) return void (location.hash = '#library');
-  if (!viewerState.AV) { AV_FROM = dataState.ROUTED; viewerState.avFocus = document.activeElement; }
-  const arts = (shell.DATA as Loose)?.library?.artifacts ?? [];
-  const mainFp = arts.find((x: Loose) => x.slug === slug && x.at === 'main')?.fp ?? null;
-  // a draft the Library doesn't list while main's is listed is the same as main's; only for a new
-  // stage, as one gone while it was shown is listed nowhere either
-  const fresh = viewerState.TS.kind !== 'artifact' || viewerState.TS.slug !== slug || viewerState.TS.at !== at;
-  const fp = arts.find((x: Loose) => x.slug === slug && x.at === at)?.fp ?? (fresh && at !== 'main' && !String(at).startsWith('tree:') ? mainFp : null);
-  // Show me (kit-145): the first load is the note's own page and view; another version shown in an open viewer is
-  // a move of the viewer's, counted for the close, which still lands where the viewer was opened over
-  const shown = show && show.head === artHref(slug, at) && threadsPanelState.TL.threads.find((x: Loose) => x.id === show.id), spot = shown && (avStep as Loose).where(shown);
-  if (shown && viewerState.AV) viewerState.AV_NAVS++;
-  showArtifact(slug, at, { note, fp, mainFp, anchor: spot ? spot.file + (spot.vh ?? '') : '' });
-  if (shown) (avStep as Loose).to(shown, { gone: show.gone, opening: true });
-  $('scrim')!.hidden = false;
-  document.body.classList.add('overlay-open');
-  // opened over the open panel, it is on top of it at 900px and below (final-1 F1)
-  if (!document.body.classList.contains('av-open')) document.body.classList.toggle('th-under-av', document.body.classList.contains('threads-open'));
-  // the Inbox button floats above the stage (kit-89 spec §2.7)
-  document.body.classList.add('av-open');
-  document.body.style.overflow = 'hidden';
-  $('av-close')!.focus();
+  // whether the router had routed before this one, read now: it sets it as soon as this returns
+  const routed = dataState.ROUTED, h0 = location.hash;
+  const shows = (a: Loose) => !!viewerState.AV && !viewerState.AV.preview && viewerState.AV.slug === slug && viewerState.AV.at === a;
+  const open = (at: Loose, said: Loose) => {
+    if (!viewerState.AV) { AV_FROM = routed; viewerState.avFocus = document.activeElement; }
+    const arts = (shell.DATA as Loose)?.library?.artifacts ?? [];
+    const mainFp = arts.find((x: Loose) => x.slug === slug && x.at === 'main')?.fp ?? null;
+    // a draft the Library doesn't list while main's is listed is the same as main's; only for a new
+    // stage, as one gone while it was shown is listed nowhere either
+    const fresh = viewerState.TS.kind !== 'artifact' || viewerState.TS.slug !== slug || viewerState.TS.at !== at;
+    const fp = arts.find((x: Loose) => x.slug === slug && x.at === at)?.fp ?? (fresh && at !== 'main' && !String(at).startsWith('tree:') ? mainFp : null);
+    // Show me (kit-145): the first load is the note's own page and view; another version shown in an open viewer is
+    // a move of the viewer's, counted for the close, which still lands where the viewer was opened over
+    const shown = show && show.head === artHref(slug, at) && threadsPanelState.TL.threads.find((x: Loose) => x.id === show.id), spot = shown && (avStep as Loose).where(shown);
+    if (shown && viewerState.AV) viewerState.AV_NAVS++;
+    showArtifact(slug, at, { note: said ?? note, fp, mainFp, anchor: spot ? spot.file + (spot.vh ?? '') : '' });
+    if (shown) (avStep as Loose).to(shown, { gone: show.gone, opening: true });
+    $('scrim')!.hidden = false;
+    document.body.classList.add('overlay-open');
+    // opened over the open panel, it is on top of it at 900px and below (final-1 F1)
+    if (!document.body.classList.contains('av-open')) document.body.classList.toggle('th-under-av', document.body.classList.contains('threads-open'));
+    // the Inbox button floats above the stage (kit-89 spec §2.7)
+    document.body.classList.add('av-open');
+    document.body.style.overflow = 'hidden';
+    $('av-close')!.focus();
+  };
+  // one the Library lists is there to show (as an open from its card always was); only one it doesn't is asked
+  const listed = ((shell.DATA as Loose)?.library?.artifacts ?? []).some((x: Loose) => x.slug === slug && x.at === at);
+  if (shows(at) || listed || at === 'main' || String(at).startsWith('origin:')) return void open(at, null);
+  artStatus(slug, at).then((st) => {
+    // the owner went elsewhere while it was asked
+    if (location.hash !== h0) return;
+    if (st !== 404) return void open(at, null);
+    open('main', String(at).startsWith('tree:') ? 'Not that version: this is the one on main' : 'Not the draft: this is the one on main');
+  });
 }
 export function closeArtifact() {
   if (!viewerState.AV) return false;
