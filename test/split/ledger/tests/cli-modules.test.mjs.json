@@ -1,0 +1,7 @@
+{
+  "file": "test/cli-modules.test.mjs",
+  "ticket": "kit-893-overlay-tests",
+  "sha256": "e587b9d3893a8665e7d090fb10bde2c727ef56621fb49c1888d668143dcf118f",
+  "source_sha256": null,
+  "note": "kit-1783: its first entry; the tests area's copy, added by kit-893, has no source file (source_sha256 null)."
+}
