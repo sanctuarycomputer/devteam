@@ -2246,6 +2246,7 @@ const CLASS_WORDS = Object.freeze({
   'signal-explain': 'Saying what a signal was',
   'gate-add': 'Adding a check',
   'signal-tuning': 'Tuning signal weights and production sensors',
+  'signal-judgment': 'Judging what a strong signal calls for',
   'one-way-door': "A change that can't be undone",
   'check-override': 'Overriding a failing check',
   'governance-edit': 'Changing the rules',
@@ -7833,6 +7834,11 @@ function cmdValidate() {
   for (const [c, v] of Object.entries(loadSettings().autonomy_ceilings ?? {})) {
     if (raw[c] === undefined) errors.push(`settings autonomy_ceilings: "${c}" is not a ladder class in constitution.md`);
     else if (v > raw[c]) errors.push(`settings autonomy_ceilings: ${c} ${v} is above the constitution's ceiling ${raw[c]}; a project may only lower it`);
+  }
+  // owner_only wins over every other list (authorise, signalRoute); a class on two was likely half moved
+  for (const c of new Set(ladder().owner_only ?? [])) {
+    const also = [...(Object.hasOwn(ladder().classes ?? {}, c) ? ['classes'] : []), ...((ladder().constitutional ?? []).includes(c) ? ['constitutional'] : [])];
+    if (also.length) warnings.push(`constitution.md: "${c}" is in owner_only and also in ${also.join(' and ')}: owner_only wins, so it is the owner's; take it off the other list`);
   }
   {
     const s = loadSettings();
@@ -16546,10 +16552,13 @@ function askLine({ thread, about, reask } = {}) {
   // --deadline 15m|2h|<time>: the default may fire before question_default_after_hours
   const dl = flagStr('deadline');
   if (dl !== undefined && !def) die('--deadline goes with --default: it is when the default may be applied');
-  // a shorter wait than question_default_after_hours is for an incident fix only (supervisor.md, Incidents)
-  if (dl !== undefined && !['incident-fix', 'production-remediation'].includes(cls)) die('--deadline is for an incident-fix or production-remediation question; other defaults wait question_default_after_hours');
   const dm = /^(\d+)(m|h)$/.exec(dl ?? '');
   const deadlineAt = dl === undefined ? null : dm ? new Date(Date.now() + Number(dm[1]) * (dm[2] === 'h' ? 3600000 : 60000)).toISOString() : !Number.isNaN(Date.parse(dl)) ? new Date(dl).toISOString() : die('--deadline is minutes or hours (15m, 2h) or a time');
+  // a shorter wait than question_default_after_hours is for an incident fix only (supervisor.md, Incidents);
+  // any class may wait that long or longer, as signal judge's rung 2 route does
+  const rawWait = loadSettings().question_default_after_hours, setWait = ['number', 'string'].includes(typeof rawWait) && String(rawWait).trim() ? Number(rawWait) : NaN;
+  const generalWait = Number.isFinite(setWait) && setWait >= 0 ? setWait : 24; // null, "" or "48h" is no number: it never shortens a --deadline
+  if (deadlineAt && !['incident-fix', 'production-remediation'].includes(cls) && Date.parse(deadlineAt) < Date.now() + generalWait * 3600000 - 1000) die(`--deadline is for an incident-fix or production-remediation question when it is under question_default_after_hours (${generalWait} h); other defaults wait at least that`);
   if (deadlineAt && Date.parse(deadlineAt) < Date.now() + 15 * 60000 - 1000) die('--deadline is at least 15 minutes away: the owner needs time to see it');
   // the remediation entries a governance-edit question would approve: the owner sees each one
   const remediationsAsked = jsonFlag('remediations');
@@ -16841,6 +16850,9 @@ function askLine({ thread, about, reask } = {}) {
   // after the already-decided check, the change a goal-change proposes and --from, so those say their own words first
   if (approvalRec.refusal) die(approvalRec.refusal);
   if (recommendation && !['goal-approval', 'owner-action', 'review'].includes(kind) && !(secrets ?? []).length && pickLineBytes(recommendation, cls) > LINE_MAX) die(`--recommendation is ${Buffer.byteLength(JSON.stringify(recommendation)) - 2} bytes as the log writes it: the owner picks it as a choice, and their answer line holds it twice beside their note and a standing rule, so keep it to ${pickLabelMax(cls)} bytes or less (the reasons go in --context)`);
+  // the throttle on questions naming a signal (throttleFails): it only refuses
+  const held = throttleFails({ kind: 'question', signals });
+  if (held.length) die(`ask refused by the throttle (salience.throttle):\n  - ${held.join('\n  - ')}\nThe signal stays owed: signal explain <key> --deferred records the deferral`);
   // --dry-run: every check above has run (a refusal died, a warning went to stderr); say what would be asked, write nothing
   if (flags['dry-run']) {
     if (thread) die('--dry-run is for ask on the log, not a thread ask');
@@ -25682,6 +25694,9 @@ function cmdAct() {
     const why = g.registry_precondition ? registryAttestGap(g.id) : null;
     if (why) die(`${g.id} has precondition ${g.registry_precondition} marked "the registry is complete", and has no owner's yes to a registry-attest question (${why}): ask --class registry-attest --goal ${g.id} --question "Does the registry list every repo, design file and doc this project depends on?" --recommendation yes, and log goal-readiness once the owner answers yes (planning.md §7)`);
   }
+  // the throttle on acts naming a signal, and on acts on a judged target (throttleFails): it only refuses
+  const held = throttleFails({ kind: 'act', cls, refs, signals });
+  if (held.length) die(`act refused by the throttle (salience.throttle):\n  - ${held.join('\n  - ')}${signals?.length ? '\nThe signal stays owed: signal explain <key> --deferred records the deferral' : ''}`);
   const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined, selfcheck, signals }, 'supervisor');
   out(line.id);
 }
@@ -27259,6 +27274,149 @@ function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
   }
   return { keys: res.sort((a, b) => b.s - a.s || a.key.localeCompare(b.key)), ops };
 }
+// The ready-to-act step's route (the design's table; ruled d-20261214-054057688-supervisor): where a
+// judgment of a signal goes, by who owns the action's class, its rung, p and whether it can be undone.
+// k is the key's signalState entry. It grants nothing: an act it routes still runs authorise as any act
+// does, and the throttle (throttleFails) can only refuse. In order:
+//   covered    an open question or a ticket not yet merged nor superseded naming the key or any line of
+//              it, or an act naming it within react_hours: nothing new starts (the newest is named). A key
+//              owed an answer again after a record answered it is covered by no act from before then: that
+//              act answered what came before, so an owner's line or an alert that came back is routed
+//              by its class (final-2b F1)
+//   none       no class fits: wait for more, the reason in the route (cut to the route's 200 characters)
+//   the owner's  a class in owner_only, whatever other list names it too (authorise reads it first as
+//              well), or one neither on the ladder nor constitutional (the kit's own classes the owner
+//              keeps: owner-setting, goal-approval, goal-met…): ask, always
+//   can't be undone, with no standing answer of the owner's scoped to a ladder class: ask, a one-way door
+//              (authorise takes no standing answer for production-remediation, so none counts here)
+//   ladder     p under 0.7: ask; rung 3: act and report; rung 2: ask with a default whose deadline follows
+//              the key's urgency (3: 1 h, 2: 24 h, 1: 3 days), but never under question_default_after_hours
+//              for a class other than incident-fix and production-remediation, as ask has it; rung 1: ask
+//   constitutional  p 0.7 or more: act and report; under: wait for more, never the owner
+// The key's urgency is its items' highest: a line's own when it is 1 to 3 and the owner's, a sensor's or a
+// check's, else 2 for the owner's and 1 for the rest, a relayed line's too: no line the supervisor or a
+// worker wrote shortens the owner's time (departure 10). { route, why, next }: next is the command to run, if any.
+function signalRoute({ key, k, cls, p, undoable, action, target, reason, w = salienceSettings(), now = Date.now() }) {
+  const L = ladder(), P = 0.7; // how sure an act on its own must be (the ladder's low-confidence reason)
+  // a key's items are one line per source and day, so any other line of it is read by its own key
+  const keyOf = (v) => { const o = logGet(v); return o?.type === 'observation' ? signalKeyOf(o) : o?.type === 'turn' ? `thread:${o.thread}` : v; };
+  const names = (vs) => Array.isArray(vs) && vs.some((v) => keyOf(v) === key);
+  const since = now - w.throttle.react_hours * 3600000;
+  const back = k.answer.owed && k.answer.by ? Date.parse(k.answer.since) : -Infinity;
+  const cover = [
+    ...logObjects('question').filter((q) => names(q.signals) && questionView(q).status === 'open'),
+    ...[...tickets().values()].filter((t) => names(t.from) && isActive(t) && !mergedAt(t.id) && !doneElsewhereSha(t.id)),
+    ...logObjects('act').filter((a) => names(a.signals) && !correctionOf(a) && Date.parse(a.created_at) > since && Date.parse(a.created_at) >= back),
+  ].sort(byTime).pop();
+  if (cover) return { route: `covered by ${cover.id}`, why: `${cover.id} already names it`, next: null };
+  if (cls === 'none') return { route: `wait: no class fits: ${reason}`.slice(0, 200), why: 'no class fits', next: null };
+  // anyone may write a key, and the supervisor pastes this line: every value is quoted for the shell
+  // and a key with a control character, which no quoting holds at a prompt, goes by one of its o- ids;
+  // so does a key spelt like an id, which --signal would look up as one
+  const byId = UNSAFE_TEXT.test(key) || key.startsWith('o-') ? k.items.find((i) => logGet(i.id)?.type === 'observation' && !UNSAFE_TEXT.test(i.id))?.id : key;
+  const sig = byId && shFlag('signal', byId);
+  // an action or target with one has no such name, so no command is printed for it
+  const unsafe = !byId || [action, target].some((v) => UNSAFE_TEXT.test(v));
+  // classes ask refuses, or asks only in a shape of its own: the route is ask, with no command to paste
+  const unprinted = ['drain', STUCK_CLASS, 'goal-approval', 'browser-handover'].includes(cls);
+  const ask = (reason, { as = cls, deadline } = {}) => ({ route: deadline ? `ask with a default, deadline ${deadline}` : 'ask', why: reason, next: unprinted || unsafe ? null : `ask ${shFlag('class', as)} ${sig} --question '<…>' ${shFlag('recommendation', action)}${deadline ? ` ${shFlag('default', action)} ${shFlag('deadline', deadline)}` : ''} ${shFlag('reasons', reason)}`, unsafe: unsafe && !unprinted });
+  const act = { route: 'act', why: 'act and report', next: unsafe ? null : `act ${shFlag('class', cls)} ${shFlag('refs', target)} ${sig}${undoable ? '' : ' --irreversible'} -- ${shq(action)}`, unsafe };
+  const onLadder = Object.hasOwn(L.classes ?? {}, cls);
+  if ((L.owner_only ?? []).includes(cls) || (!onLadder && !(L.constitutional ?? []).includes(cls))) return ask(cls === 'one-way-door' ? 'one-way-door' : 'owner-only');
+  if (!undoable && !(onLadder && cls !== 'production-remediation' && ownerRuleFor(cls))) return ask('one-way-door', { as: onLadder ? cls : 'one-way-door' });
+  if (onLadder) {
+    if (p < P) return ask('low-confidence');
+    const rung = rungFor(cls);
+    if (rung >= 3) return act;
+    if (rung < 2) return ask('below-rung');
+    const urgency = Math.max(1, ...k.items.map((i) => { const o = logGet(i.id); return [1, 2, 3].includes(o?.urgency) && ['owner', 'sensor', 'check'].includes(i.cls) ? o.urgency : i.cls === 'owner' ? 2 : 1; }));
+    const hours = { 3: 1, 2: 24, 1: 72 }[urgency];
+    const rawWait = loadSettings().question_default_after_hours, setWait = ['number', 'string'].includes(typeof rawWait) && String(rawWait).trim() ? Number(rawWait) : NaN;
+    const wait = ['incident-fix', 'production-remediation'].includes(cls) ? hours : Math.max(hours, Number.isFinite(setWait) && setWait >= 0 ? setWait : 24); // as ask reads it
+    return ask('below-rung', { deadline: Number.isInteger(wait) ? `${wait}h` : `${Math.ceil(wait * 60)}m` });
+  }
+  return p >= P ? act : { route: `wait: p ${p} is under ${P}`, why: `not sure enough (p ${p}) to act on its own call`, next: null };
+}
+// The throttle (salience.throttle, the supervisor's numbers inside the kit's ranges), checked by act and
+// ask in code; it can only refuse. What it refuses, as lines naming the limit, or [] (ruled
+// d-20261214-054057688-supervisor):
+//   judged     an act whose refs name the target of a signal-judgment from the last react_hours (of any
+//              route; only the owner's own correction lifts it: not the supervisor's retro, nor one it
+//              recorded from chat or a turn, as cmdCorrect withdraws a reading for those) and whose --signal doesn't name that judgment's key or one
+//              of its items: a judged target can't be reached around the count
+//   acts carrying signals, by anyone (sensor incident's and remediate's too):
+//     acts_per_window    that many in the last window_minutes
+//     acts_per_class_day that many of this class in the last 24 hours
+//     react_hours        for each ref, the newest act on it in the last react_hours, unless a key both acts
+//                        name has an S 0.2 over its S when that act was written, and so has the S of its
+//                        owner's, sensors' and checks' lines alone
+//   questions carrying signals: questions_per_day in the last 24 hours
+// judged and react_hours leave out a ticket's own gated steps and session recovery, six classes by name
+// (departure 12): neither holds them, and none of them is the newest act that holds a ref.
+// kind is 'act' or 'question'; signals the words --signal gave (keys or o- ids). A ref matches a target or
+// another act's ref trimmed and in any case.
+function throttleFails({ kind, cls, refs = [], signals, now = Date.now(), w = salienceSettings() }) {
+  const T = w.throttle, H = 3600000, fails = [];
+  const at = (o) => Date.parse(o.created_at);
+  // a line dated ahead of the clock counts (the log stamps each line after its writer's last, so after one
+  // such line they all are): a wrong clock can only refuse
+  const within = (o, ms) => at(o) > now - ms;
+  const ago = (o) => (at(o) > now ? `${Math.ceil((at(o) - now) / 60000)} minutes ahead of the clock` : `${Math.round((now - at(o)) / 60000)} minutes ago`);
+  const carries = (o) => Array.isArray(o.signals) && o.signals.length > 0;
+  const keyOf = (v) => { const o = logGet(v); return o?.type === 'observation' ? signalKeyOf(o) : v; };
+  const mine = new Set((signals ?? []).map(keyOf));
+  const ref = (r) => String(r).trim().toLowerCase();
+  const parts = (r) => String(r).split(/[,\s]+/).filter(Boolean);
+  const named = new Set(refs.flatMap(parts).map(ref));
+  const ownerUndid = (d) => { const c = correctionOf(d); return !!c && writerClass(c.by) === 'owner' && !['chat', 'thread'].includes(c.channel); };
+  // a ticket's own gated steps and session recovery are no reaction to a signal, and the kit needs them to go
+  // on (departure 12, d-20261214-132315799-supervisor): neither judged nor react_hours holds these, by name,
+  // nor does one of them hold a target for another act, or take the place of an act that does; the window and
+  // the class's day still count them
+  const skips = ['approve-spec', 'approve-plan', 'approve-design-change', 'contract-ruling', 'merge-word', 'recovery'];
+  const gated = skips.includes(cls);
+  if (kind === 'act' && !gated) {
+    for (const d of logObjects('decision')) {
+      if (d.class !== 'signal-judgment' || typeof d.judgment?.target !== 'string' || !named.has(ref(d.judgment.target)) || !within(d, T.react_hours * H) || ownerUndid(d)) continue;
+      const word = Array.isArray(d.signals) ? d.signals[0] : null;
+      if (typeof word !== 'string' || !word) continue; // a hand-written line naming no signal holds nothing
+      const key = keyOf(word); // and one naming an observation holds for its key
+      const said = UNSAFE_TEXT.test(key) || key.startsWith('o-') ? logObjects('observation').filter((o) => signalKeyOf(o) === key && !UNSAFE_TEXT.test(o.id)).sort(byTime).pop()?.id : key; // as signalRoute names it
+      if (!mine.has(key)) fails.push(`judged: ${d.id} judged ${quoteData(key)} for ${quoteData(d.judgment.target)} ${ago(d)}; an act on that target within react_hours (${T.react_hours} h) names the signal${said ? `: ${shFlag('signal', said)}` : ''}`);
+    }
+  }
+  if (!mine.size) return fails;
+  if (kind === 'question') {
+    const n = logObjects('question').filter((x) => carries(x) && within(x, 24 * H)).length;
+    if (n >= T.questions_per_day) fails.push(`questions_per_day: ${n} questions naming a signal in the last 24 hours, and the limit is ${T.questions_per_day}`);
+    return fails;
+  }
+  const acts = logObjects('act').filter(carries);
+  const win = acts.filter((a) => within(a, T.window_minutes * 60000)).length;
+  if (win >= T.acts_per_window) fails.push(`acts_per_window: ${win} acts naming a signal in the last ${T.window_minutes} minutes, and the limit is ${T.acts_per_window}`);
+  const day = acts.filter((a) => a.class === cls && within(a, 24 * H)).length;
+  if (day >= T.acts_per_class_day) fails.push(`acts_per_class_day: ${day} ${cls} acts naming a signal in the last 24 hours, and the limit is ${T.acts_per_class_day}`);
+  // the newest act on each ref (the six aside), not the newest on any: a second ref never hides the first one's hold
+  const held = new Map();
+  for (const x of gated ? [] : named) {
+    const a = acts.filter((o) => within(o, T.react_hours * H) && !skips.includes(o.class) && Array.isArray(o.refs) && o.refs.some((r) => parts(r).some((y) => ref(y) === x))).sort(byTime).pop();
+    if (a) held.set(a, [...(held.get(a) ?? []), x]);
+  }
+  const S = (t) => new Map(signalState({ now: t, w }).keys.map((x) => [x.key, x]));
+  const nowS = held.size ? S(now) : null;
+  const outside = (x) => 1 - (x?.items ?? []).reduce((miss, i) => (['owner', 'sensor', 'check'].includes(i.cls) ? miss * (1 - i.s) : miss), 1);
+  for (const [same, names] of held) {
+    const thenS = S(Math.min(at(same), now)); // an act dated ahead is read as of now, never at a time its signal has faded by
+    // the rise is a key's both acts name: a key this act adds, however it rose, lifts nothing; and it is
+    // there twice, in the key's S and in the S of the owner's, sensors' and checks' lines alone: nothing the
+    // supervisor or its agents write makes any of it, with an outside line beside it or not
+    const shared = (same.signals ?? []).map(keyOf).filter((x) => mine.has(x));
+    const rose = (x) => (nowS.get(x)?.s ?? 0) >= (thenS.get(x)?.s ?? 0) + 0.2 - 1e-9;
+    const roseOutside = (x) => outside(nowS.get(x)) >= outside(thenS.get(x)) + 0.2 - 1e-9;
+    if (!shared.some((x) => rose(x) && roseOutside(x))) fails.push(`react_hours: ${same.id} acted on ${names.map(quoteData).join(', ')} ${ago(same)}; one act per target per ${T.react_hours} hours, unless its signal's S rises 0.2 on a line the supervisor didn't write`);
+  }
+  return fails;
+}
 // What the supervisor needs to answer one signal (k, a key signalState returned), as lines under wait's
 // report: the key and S, its three strongest items, what was released or deployed in the 2 hours before
 // its first item since the last answer, the problem or incident open on it, the record that last
@@ -27328,6 +27486,49 @@ function cmdSignals() {
     if (flags.json) return json({ at: new Date(at).toISOString(), orient: w.orient, act: w.act, signals: shown, ops });
     if (!shown.length) return out('no signals over the bar, and none owed');
     for (const [nth, k] of shown.entries()) out(`${k.s.toFixed(2)}${k.capped ? ' (capped: only agents\' notes)' : ''}  ${quoteData(k.key)}  ${k.owes ? `owed ${dues(listed[nth]).map((d) => `an ${d.what} by ${d.by}`).join(', ')}` : 'nothing owed'}  (${k.inputs.slice(0, 3).map((i) => `${i.id} ${i.cls} ${i.s.toFixed(2)}`).join(', ')}${k.inputs.length > 3 ? `, ${k.inputs.length - 3} more` : ''})`);
+    return;
+  }
+  // signal judge: the ready-to-act step, one judgment of a key over the act bar, a decision of class
+  // signal-judgment carrying the route signalRoute gives; the key is judged again once S rises 0.1
+  if (positional[0] === 'judge') {
+    const usage = 'usage: signal judge <key|o-id> --action "<what>" --class <class|none> --target <ref> --p <0..1> --undoable yes|no [--reason "<why>"]';
+    if (positional.length !== 2) die(usage);
+    supervisorOnly('signal judge');
+    const said = Object.fromEntries(['action', 'class', 'target', 'reason'].map((f) => [f, flagStr(f)?.trim() || null]));
+    for (const f of ['action', 'class', 'target']) if (!said[f]) die(`signal judge needs --${f}\n${usage}`);
+    if (said.action.length > 500 || said.target.length > 200) die('signal judge: --action is at most 500 characters and --target at most 200');
+    if (/[,\s]/.test(said.target)) die('signal judge: --target names one ref, with no comma or space');
+    const p = flagNum('p');
+    if (!flagStr('p')?.trim() || !(Number.isFinite(p) && p >= 0 && p <= 1)) die(`--p is how sure you are of the action, a number from 0 to 1\n${usage}`);
+    const undo = flagStr('undoable');
+    if (!['yes', 'no'].includes(undo)) die(`--undoable yes|no: whether the action can be undone\n${usage}`);
+    const cls = said.class;
+    if (cls !== 'none' && !knownClasses().has(cls)) die(`--class ${cls}: no class the constitution or the kit knows (--class none when no class fits)`);
+    if (cls === 'none' && !said.reason) die('--class none: say why no action fits, --reason "<why>"');
+    const o = logGet(positional[1]);
+    const key = o?.type === 'observation' ? salienceOf(o, w)?.key : positional[1];
+    const k = signalState({ w }).keys.find((x) => x.key === key) ?? die(`signal judge ${positional[1].slice(0, 100)}: no signal goes by that key (signals --json lists them; an observation's id names its own)`);
+    if (k.s < w.act - 1e-9) die(`${quoteData(key)} is at ${k.s.toFixed(2)}, under the act bar (${w.act}): a signal is judged once it is over it; signal explain answers it until then`);
+    // the last judgment with its S (one `decide` wrote has none, and frees nothing); only the owner's
+    // own correction frees a key from its 0.1 rise, as in throttleFails
+    const ownerUndid = (d) => { const c = correctionOf(d); return !!c && writerClass(c.by) === 'owner' && !['chat', 'thread'].includes(c.channel); };
+    const last = logObjects('decision').filter((d) => d.class === 'signal-judgment' && d.signals?.[0] === key && typeof d.judgment?.s === 'number' && !ownerUndid(d)).sort(byTime).pop();
+    if (last) {
+      const then = last.judgment.s, was = `${quoteData(key)} was judged at ${then.toFixed(2)} (${last.id})`;
+      if (k.s < then + 0.1 - 1e-9) die(`${was}; it is judged again once its S rises 0.1, to ${(then + 0.1).toFixed(2)} (it is ${k.s.toFixed(2)})`);
+      // the rise is the owner's, sensors' and checks' lines' alone too, as in throttleFails
+      const outside = (x) => 1 - (x?.items ?? []).reduce((miss, i) => (['owner', 'sensor', 'check'].includes(i.cls) ? miss * (1 - i.s) : miss), 1);
+      const before = signalState({ now: Math.min(Date.parse(last.created_at), Date.now()), w }).keys.find((x) => x.key === key);
+      if (outside(k) < outside(before) + 0.1 - 1e-9) die(`${was}; its S rose to ${k.s.toFixed(2)}, but not by 0.1 on the owner's, sensors' and checks' lines alone, and lines the supervisor or its agents wrote lift nothing`);
+    }
+    authorise('signal-judgment', null, null, [], 'signal judge');
+    const r = signalRoute({ key, k, cls, p, undoable: undo === 'yes', action: said.action, target: said.target, reason: said.reason, w });
+    const all = k.items.map((i) => i.id);
+    const line = (inputs) => ({ type: 'decision', class: 'signal-judgment', what: `judged ${key}: ${said.action}; ${r.route}${inputs.length < all.length ? `; inputs left out: ${all.length - inputs.length} of ${all.length}` : ''}`, rationale: said.reason ?? r.why, confidence: p, reversible: true, authority: 'constitution', signals: [key], judgment: { action: said.action, class: cls, target: said.target, undoable: undo === 'yes', route: r.route, s: +k.s.toFixed(4), inputs } });
+    let inputs = all;
+    while (inputs.length && !lineFits(line(inputs), 'supervisor')) inputs = inputs.slice(0, -1);
+    const d = appendLog(line(inputs), 'supervisor');
+    out(`${d.id}: ${quoteData(key)} at ${k.s.toFixed(2)}: ${r.route}${r.next ? `\n  next: ${r.next}` : r.unsafe ? '\n  no command printed: the action or target holds a control character' : ''}`);
     return;
   }
   const usage = 'usage: signal explain <key|o-id> --reason "<what it is>" | --no-action "<why not>" | --deferred ["<why>"]';
@@ -43031,7 +43232,7 @@ const OPERATOR_OPENING = 'You are the sanctuarycomputer/devteam operator for thi
 // its own (cloud/Dockerfile): DEVTEAM_ROLE=operator, the agent command a supervisor here would be
 // started with (DEVTEAM_OPERATOR_COMMAND, else this project's agent_command), and operator.md as
 // its system prompt when the agent is Claude Code (so it outlives a compaction), else at the head of
-// its first prompt. DEVTEAM_KIT is this kit, for the commands operator.md names. Under a lock, and
+// its first prompt. DEVTEAM_KIT is the script those commands run (below), for operator.md. Under a lock, and
 // never where an agent or anything else already has the window: { say, started }.
 function operatorStart() {
   if (onBox()) return { started: false, say: 'NOT started (on a box the operator is window 0 of tmux session home, and the boot starts it: restart the box, or start it in that window as cloud/Dockerfile does)' };
@@ -43072,7 +43273,13 @@ function operatorStart() {
     // from before pane options keeps only the note)
     tmux(['set-option', '-p', '-t', pane, OPERATOR_MARK, '1']);
     writeJson(operatorStartFile(), { pane, at: Date.now(), server: tmuxServerPid() });
-    const line = `cd ${shq(dir)} && export DEVTEAM_ROLE=operator DEVTEAM_KIT=${shq(fileURLToPath(import.meta.url))}; ${marker}${cmd}${resumed ? ' --continue' : ''}${claude ? ` --append-system-prompt "$(cat ${shq(doc)})"` : ''} "$(cat ${shq(promptFile)})"`;
+    // the script a person would run. An install runs one version (main's .kit, the hub's ~/.devteam/hub, an
+    // image's): in a project, main's launcher, which follows main's pin; else the devteam.mjs beside this file
+    // (this file itself, as one script)
+    const self = fileURLToPath(import.meta.url);
+    const installed = realOrSelf(self).split(path.sep).includes('node_modules');
+    const script = installed && fs.existsSync(path.join(mainRoot, 'docs', 'devteam', 'project')) && fs.existsSync(kitAt(mainRoot)) ? kitAt(mainRoot) : path.join(path.dirname(self), 'devteam.mjs');
+    const line = `cd ${shq(dir)} && export DEVTEAM_ROLE=operator DEVTEAM_KIT=${shq(script)}; ${marker}${cmd}${resumed ? ' --continue' : ''}${claude ? ` --append-system-prompt "$(cat ${shq(doc)})"` : ''} "$(cat ${shq(promptFile)})"`;
     if (!typeLine(pane, line)) { fs.rmSync(operatorStartFile(), { force: true }); return { started: false, say: `NOT started (its window opened but could not be typed into: pane ${pane})` }; }
     // Claude Code asks once whether to trust a folder it hasn't run in, and waits there: nothing
     // here answers that for the owner, so the first start says where to
@@ -57846,12 +58053,24 @@ const recurringLock = Object.freeze({
   release(me) {
     if (recurringLock.mine(recurringLock.read(), me)) try { fs.unlinkSync(recurringLock.file()); } catch {}
   },
-  // this kit's runner (an argument that is this script, then recurring run --due): never a reused
+  // this project's runner: its script, then recurring run --due. The script is this one, or devteam.mjs
+  // or cli.mjs of one of this repo's checkouts or of an install in main's .kit: from layout 2 the
+  // launcher runs the kit in its own process, so a runner's command line names either. Never a reused
   // pid, a --draft, or another instance's runner
   isRunner(pid) {
     const a = processInfo(pid)?.args ?? [];
-    const self = realPath(fileURLToPath(import.meta.url));
-    return a.some((x, i) => a[i + 1] === 'recurring' && a[i + 2] === 'run' && a[i + 3] === '--due' && realPath(x) === self);
+    const i = a.findIndex((x, n) => n > 0 && a[n + 1] === 'recurring' && a[n + 2] === 'run' && a[n + 3] === '--due');
+    if (i < 0 || a.slice(i + 1).includes('--draft')) return false;
+    let cwd = mainRoot;
+    try { cwd = fs.readlinkSync(`/proc/${pid}/cwd`); } catch {}
+    const script = realPath(path.resolve(cwd, a[i]));
+    if (script === realPath(fileURLToPath(import.meta.url))) return true;
+    if (!['devteam.mjs', 'cli.mjs'].includes(path.basename(script))) return false;
+    // an install of main's, this one or another version's
+    if (script.startsWith(`${realPath(path.join(mainRoot, 'docs', 'devteam', '.kit'))}${path.sep}`)) return true;
+    const r = recurringRegistry.git(['worktree', 'list', '--porcelain'], { cwd: mainRoot });
+    const checkouts = [mainRoot, ...(r.ok ? r.out.split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9)) : [])];
+    return checkouts.some((c) => path.dirname(script) === realPath(path.join(c, 'docs', 'devteam', 'scripts')));
   },
   // the groups holding a live process whose marker starts with prefix (`<pid>:<start>:`, one
   // runner's): the check it was on, and any it started after its lock was last read
@@ -59765,17 +59984,33 @@ function sensorStateFromLog(name) {
 }
 // The open episode of a sensor's watch rule as the log has it (episode@1, kit-1335): the kit's own lines
 // (fromSensor, kind metric-anomaly) whose source_key starts watch:<sensor>:<rule>:. → { open (the open line
-// of the latest episode with no close), last (that episode's latest line), opened (how many episodes opened
-// on day, a UTC yyyy-mm-dd, by episode.opened_at) }. An episode's lines are not told apart by their times:
-// the log has a file a month, so after a clock ahead past a month's end its later lines can be dated before
-// its open. A close ends it whatever its date, and its latest line is the one with the most days fired.
-// So a poll killed between a line and its state's save, a lost state file or a new machine never opens an
-// episode twice (finding F1-5).
+// of the latest episode with no close that no later one replaced), last (that episode's latest line), opened
+// (how many episodes opened on day, a UTC yyyy-mm-dd, by episode.opened_at) }. An episode's lines are not
+// told apart by their times: the log has a file a month, so after a clock ahead past a month's end its later
+// lines can be dated before its open. A close ends it whatever its date, and its latest line is the one with
+// the most days fired. So a poll killed between a line and its state's save, a lost state file or a new
+// machine never opens an episode twice (finding F1-5).
+// An episode with no close is replaced once another episode's open was written after it (kit-1805): the kit
+// opens one only while the log holds none open, so the earlier one was left behind (two overlapping polls, a
+// hand edit). It stays closed; otherwise it would come back once the later one closed, and the next incident
+// would write no open and no alert. After is the order the lines were written, never their times: a line
+// comes after those before it in its own log file (appendLog only appends), and every line of an episode
+// after its open. So an open is after the episode when it is written later in a file that holds one of the
+// episode's lines. Where nothing orders two episodes with no close, the later dated is taken, as before.
 function episodeOpenInLog(sensor, rule, day) {
   const pre = `watch:${sensor}:${rule}:`;
   const lines = logObjects('observation').filter((o) => fromSensor(o) && o.kind === 'metric-anomaly' && typeof o.source_key === 'string' && o.source_key.startsWith(pre) && isObj(o.episode)).sort(byTime);
   const ended = new Set(lines.filter((o) => o.episode.state === 'close').map((o) => o.source_key));
-  const key = lines.filter((o) => !ended.has(o.source_key)).at(-1)?.source_key;
+  // where each observation was written: its log file, and its line there
+  const pos = memo('observation-pos', () => { const m = new Map(); for (const l of readLog().lines) if (l.type === 'observation' && !m.has(l.id)) m.set(l.id, l); return m; });
+  const replaced = (key) => {
+    // the first line of the episode in each file it was written to
+    const first = new Map();
+    for (const o of lines) { const p = pos.get(o.id); if (o.source_key === key && p && !(first.get(p.__file) <= p.__line)) first.set(p.__file, p.__line); }
+    return lines.some((o) => { const p = pos.get(o.id); return o.source_key !== key && o.episode.state === 'open' && !!p && first.get(p.__file) < p.__line; });
+  };
+  const left = new Set([...new Set(lines.map((o) => o.source_key))].filter((k) => !ended.has(k) && replaced(k)));
+  const key = lines.filter((o) => !ended.has(o.source_key) && !left.has(o.source_key)).at(-1)?.source_key;
   const live = lines.filter((o) => o.source_key === key);
   const open = live.find((o) => o.episode.state === 'open') ?? null;
   const last = live.reduce((a, o) => (a && a.episode.count > o.episode.count ? a : o), null);
@@ -68504,7 +68739,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   browser-guard [--port n]        the browser's egress guard on its own (browser serve starts it; for tests): a loopback forward proxy that refuses this machine's network; prints {"browser":1,"port":n}
   ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); type --stdin takes long text, or text with quotes, from a pipe or a file; never type a password or one-time code: hand a login to the owner with browser handover
   preview start <name>            run a kit-started preview again, on its name and port; on the supervisor's browser's record, starts the browser (browser start: the supervisor's only)
-  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r (an owner-decision in strategy-change, self-change, exterior-change, governance-edit, process-edit, gate-change, goal-change or merge-chore needs one)] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' (a one-way door with --ticket or --goal: "approves":true|false on each choice but the recommendation and a plain no) | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question; goal-change: with --change '{"<field>":…}', every field that changes, each in full)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids | --detail] [--evidence ids] [--ticket id] [--new-because "<what changed>" (asks again what the owner answered) | --follows <q-id> (a one-way door: a different decision from that answered door, though it or its ticket names it)] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
+  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r (an owner-decision in strategy-change, self-change, exterior-change, governance-edit, process-edit, gate-change, goal-change or merge-chore needs one)] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (under question_default_after_hours: incident-fix and production-remediation only)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' (a one-way door with --ticket or --goal: "approves":true|false on each choice but the recommendation and a plain no) | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question; goal-change: with --change '{"<field>":…}', every field that changes, each in full)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids | --detail] [--evidence ids] [--ticket id] [--new-because "<what changed>" (asks again what the owner answered) | --follows <q-id> (a one-way door: a different decision from that answered door, though it or its ticket names it)] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
   ask --kind clarification --goal <g-id>|--ticket <id> --question q --context c --recommendation r --default d [--choices …] [--stake 1-3 --urgency 1-3]   planner: a clarification about its own feature or its goal's design (planning.md §2); anything decision-shaped is the supervisor's
   secret post <qid> [--file NAME=path] [--json] [--from-sources [--grant <digest>]]   owner: post a question's secrets straight to their sinks; never logged (secret sinks lists them; --from-sources copies those named from another repo's store, after a typed yes or with the dashboard's --grant)
   ask --kind review --page <repo path> --ref <branch|sha> [--data <repo path>] [--result-schema <repo path>] [--allow-partial] --question q [--context c] [--class c] [--reasons r…] [--ticket id] [--blocks ids] [--re m-…]
@@ -68541,6 +68776,7 @@ const HELP_OBSERVE = `Observe and orient
   observe-link --url u | --path p --title t [--for scope…] [--notes n] [--owner]   a resource the work uses; orient proposes it for the registry
   wait [--minutes n]   supervisor, between ticks: blocks until a new message to you, a new owner line, a new high finding, or the tick is due (tick_minutes, default 15); an open high finding returns at once until acted on or acked; every report ends with log-unsynced and observe-metrics-overdue while open and not acked
   signals [--json] [--all] [--at <iso>]   each signal's salience (0 to 1), what is behind it, and what it is owed and by when: the keys over the bar or still owed; --all: every key; --at: from the lines written by then
+  signal judge <key|o-id> --action "…" --class <class|none> --target <ref> --p <0..1> --undoable yes|no [--reason "…"]   supervisor: judge what a signal over the act bar calls for; the kit records it (a signal-judgment decision) and prints its route by the ladder (act, ask, ask with a default, wait, or covered by a record): it grants nothing, and the key is judged again once its S rises 0.1, on lines of the owner's, a sensor's or a check's
   signal explain <key|o-id> --reason "…" | --no-action "…" | --deferred ["…"]   supervisor: record a look at a signal. --reason answers its explanation, --no-action its answer too (why nothing is done); --deferred leaves the answer owed
   observe-metrics | observe-spend | orient [--json] | metrics [--since date] [--json]   (observe-metrics records spend lines too, and each ended week's learning record)
   ack <finding-kind> <subject> --reason r [--owner] [--next "<move>" --by <time>]   set a finding aside for finding_ack_hours (a merge commit: for good; a stuck move's: only with --next and --by, until then, at most 7 days)
