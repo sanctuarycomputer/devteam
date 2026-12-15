@@ -40,18 +40,20 @@ function fixture(name) {
   return { F, T, wt, run, snap, lines };
 }
 
-// A stand-in supervisor pane in the fixture's own tmux server: every byte typed into it is written down.
-function standIn(F, name) {
+// A stand-in pane (the supervisor's, or a worker's window) in the fixture's own tmux server: it shows
+// the text given, and every byte typed into it is written down.
+function standIn(F, name, window = 'main', shows = 'stand-in') {
   const keys = path.join(F.base, `keys-${name}.txt`);
   const agent = path.join(F.base, 'agent.mjs');
-  write(agent, "import fs from 'node:fs';\nprocess.stdout.write('stand-in\\n');\nprocess.stdin.on('data', (d) => fs.appendFileSync(process.argv[2], String(d)));\n");
+  write(agent, `import fs from 'node:fs';\nprocess.stdout.write(${JSON.stringify(shows)});\nprocess.stdin.on('data', (d) => fs.appendFileSync(process.argv[2], String(d)));\n`);
   const e = F.env();
   for (const k of ['TMUX', 'TMUX_PANE']) delete e[k];
   const tmux = (args) => spawnSync('tmux', args, { env: e, encoding: 'utf8' });
-  const r = tmux(['new-session', '-d', '-x', '200', '-y', '50', '-s', name, '-n', 'main', `${process.execPath} ${agent} ${keys}`]);
+  const r = tmux(['new-session', '-d', '-x', '200', '-y', '50', '-s', name, '-n', window, `${process.execPath} ${agent} ${keys}`]);
   assert.equal(r.status, 0, r.stderr);
-  for (let i = 0; i < 300 && !/stand-in/.test(tmux(['capture-pane', '-p', '-t', `=${name}:main`]).stdout ?? ''); i++) nap(100);
-  return { target: `${name}:main`, typed: () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : '') };
+  const last = shows.split('\n').pop();
+  for (let i = 0; i < 300 && !(tmux(['capture-pane', '-p', '-t', `=${name}:${window}`]).stdout ?? '').includes(last); i++) nap(100);
+  return { target: `${name}:${window}`, typed: () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : '') };
 }
 
 const CLARIFY = (goal) => ['ask', '--kind', 'clarification', '--question', 'Monthly or yearly?', '--context', 'the plans page', '--recommendation', 'monthly', '--default', 'monthly', '--stake', '2', '--urgency', '2', '--goal', goal];
@@ -171,5 +173,70 @@ test("A3 (done-when 3): each session's own writes, and reads from a worktree, ar
       }
       assert.deepEqual(snap(), before, 'the reads wrote nothing');
     });
+  } finally { F.done(); }
+});
+
+// status looks at each worker's pane, and the supervisor's look presses a lost Enter again and types
+// the lines held for the pane. Where the role and the folder disagree it only looks: the press is
+// logged after the key, so a refusal there would come too late, and fail the read.
+test("A4 (done-when 1, 3): status as the supervisor's role presses no key and types no line where its writes are refused, and prints as it does in the main checkout, where it still does both", { skip: hasTmux ? false : 'no tmux' }, async (t) => {
+  const { F, wt, run, snap, lines } = fixture('wr-pane');
+  try {
+    const id = 'web-01-price', session = 'wr-pane-fleet';
+    const runDir = path.join(F.old, 'docs/devteam/run');
+    assert.equal(run(wt.ticket, ['phase', 'spec'], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: id }).status, 0);
+    write(path.join(runDir, 'tmux-session'), `${session}\n`);
+    // the worker's window: a line the kit typed 90 s ago, its Enter lost
+    const unsent = 'ruling: ship the pricing page now, as agreed yesterday';
+    const pane = standIn(F, session, id, `agent\n> ${unsent}`);
+    const key = encodeURIComponent(`${session}:${id}`);
+    write(path.join(runDir, 'sent', `${key}.json`), JSON.stringify({ text: unsent, at: new Date(Date.now() - 90000).toISOString() }));
+    const shown = (out) => { const s = JSON.parse(out); return { keys: Object.keys(s).sort(), row: JSON.stringify(s).includes(`"${id}"`) }; };
+    const looks = (what, from = [wt.ticket, wt.plan, wt.thread]) => {
+      const before = snap(), typed = pane.typed();
+      const seen = from.map((cwd) => {
+        const r = run(cwd, ['status', '--json'], SUP);
+        nap(500);
+        assert.equal(pane.typed(), typed, `${what}: ${path.basename(cwd)}: no key sent to the worker's pane`);
+        assert.equal(r.status, 0, `${what}: ${path.basename(cwd)}: status: ${r.err}`);
+        return shown(r.out);
+      });
+      assert.deepEqual(snap(), before, `${what}: nothing written`);
+      return seen;
+    };
+    const fromMain = (want, what) => {
+      const r = run(F.old, ['status', '--json'], SUP);
+      assert.equal(r.status, 0, `status in the main checkout: ${r.err}`);
+      for (let i = 0; i < 50 && !want.test(pane.typed()); i++) nap(100);
+      assert.match(pane.typed(), want, what);
+      return shown(r.out);
+    };
+    let seen;
+    await t.test('A4-lost-enter-in-worktrees', () => { seen = looks('lost Enter'); });
+    // branches the kit names no writer for: a write there is refused as before, and a look still prints
+    const odd = [['session/redesign', /^devteam: branch session\/redesign names no thread/], ['plan/supervisor', /^devteam: "supervisor" is no feature/]].map(([b, says]) => { const dir = path.join(F.old, '.worktrees', b.replace('/', '-odd-')); F.g(['worktree', 'add', '-q', '-b', b, dir], F.old); return { dir, says }; });
+    await t.test('A4-unnamed-writer', () => { looks('unnamed writer', odd.map((o) => o.dir)); });
+    await t.test('A4-unnamed-writer-refused', () => {
+      const before = snap();
+      for (const { dir, says } of odd) {
+        const r = run(dir, OBSERVE, SUP);
+        assert.equal(r.status, 1, `${path.basename(dir)}: observe: ${r.err}`);
+        assert.match(r.err, says, `${path.basename(dir)}: observe refused in logWriter's words: ${r.err}`);
+      }
+      assert.deepEqual(snap(), before, 'unnamed writer: observe wrote nothing');
+    });
+    await t.test('A4-lost-enter-in-main', () => {
+      const had = new Set(lines());
+      const main = fromMain(/^[\r\n]$/, 'the lost Enter pressed, once, from the main checkout');
+      const added = lines().filter((l) => !had.has(l)).map((l) => JSON.parse(l)).filter((l) => l.kind === 'resent-enter');
+      assert.deepEqual(added.map((l) => [l.by, l.subject]), [['supervisor', id]], 'the press logged as the supervisor');
+      assert.equal(main.row, true, 'status shows the ticket');
+      for (const s of seen ?? []) assert.deepEqual(s, main, 'status prints the same parts from a worktree');
+    });
+    // and a line held for the pane 3 minutes ago
+    const held = 'a line held for the worker';
+    write(path.join(runDir, 'held', key, `${String(Date.now() - 180000).padStart(15, '0')}-00000001-00001.json`), JSON.stringify({ line: held, target: pane.target, at: new Date(Date.now() - 180000).toISOString() }));
+    await t.test('A4-held-line-in-worktrees', () => { looks('held line'); });
+    await t.test('A4-held-line-in-main', () => { fromMain(new RegExp(held), 'the held line typed from the main checkout'); });
   } finally { F.done(); }
 });

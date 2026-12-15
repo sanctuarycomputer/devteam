@@ -3877,10 +3877,12 @@ function redactClaimLinks(v, depth = 0) {
 // Whether the role this process claims agrees with who it writes as (kit-1819): the role never wins
 // over the folder. DEVTEAM_ROLE=supervisor where the writer is a ticket, a plan or a thread's session
 // (its variable set, or its branch checked out, as a plain cd into its worktree leaves the supervisor's
-// shell) disagrees; every other role, and the supervisor's own writer, agree, and cost no git read.
+// shell) disagrees; the supervisor's own writer agrees. Every other role agrees too, with no git read.
+// Told by the variables and the branch's kind, as logWriter reads them, but never through it: logWriter
+// dies on a name it can't write as (session/x, plan/owner), and a look at a pane (paneWaitingIn) must not.
 function writerAgrees() {
   if (process.env.DEVTEAM_ROLE !== 'supervisor') return true;
-  return !['ticket', 'planner', 'session'].includes(writerClass(logWriter()));
+  return inResponderWorktree() || !(process.env.DEVTEAM_TICKET || process.env.DEVTEAM_FEATURE || sessionBranch().kind);
 }
 // Append one object. Under the file's lock: catch a live file up with the durable copy if that is
 // ahead, drop a half-written last line, stamp a time after the file's last line (ids unique, lines
@@ -6718,7 +6720,8 @@ function paneWaitingIn(window) {
   if (!found && !busy) { const hit = lines.find((l) => !PANE_CODE.test(l) && PANE_TRUST.test(l)); if (hit) found = { kind: 'prompt', line: hit.slice(0, 200) }; }
   // Only the supervisor acts on a pane (its own tick); the dashboard, status and the owner only look.
   // keyed as recordSent wrote it: tmux's own #S:#W, without the exact-match =
-  if (target && !found && process.env.DEVTEAM_ROLE === 'supervisor') { resendLostEnter(`${tmuxSession()}:${window}`, target, lines); if (heldPending(`${tmuxSession()}:${window}`)) flushHeld(`${tmuxSession()}:${window}`); }
+  // kit-1819: not where its writes would be refused (writerAgrees): the press is logged after the key
+  if (target && !found && process.env.DEVTEAM_ROLE === 'supervisor' && writerAgrees()) { resendLostEnter(`${tmuxSession()}:${window}`, target, lines); if (heldPending(`${tmuxSession()}:${window}`)) flushHeld(`${tmuxSession()}:${window}`); }
   paneWaits.set(window, found);
   paneTails.set(window, lines);
   return found;
