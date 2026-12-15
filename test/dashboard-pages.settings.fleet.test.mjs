@@ -23,9 +23,10 @@ test('settings page (part 3 of 3: Ready to move parked and draining, settings_al
   // /api/owner-setting body in window.__sets; __holdFleet holds a plain GET /api/fleet until
   // __releaseFleet(); __holdCheck holds POST /api/fleet-check until __releaseCheck(body) answers it with
   // that body; __failCheck answers it 500 with an error; __refuseCheck answers it 403, as the gateway
-  // answers a view session's POST (kit-250)
+  // answers a view session's POST (kit-250); __noList answers every GET /api/data without settings_all,
+  // as an older server does
   await p.ev(`(() => {
-    window.__gets = []; window.__checks = 0; window.__sets = []; window.__holdFleet = false; window.__holdCheck = false; window.__failCheck = false; window.__refuseCheck = false;
+    window.__gets = []; window.__checks = 0; window.__sets = []; window.__holdFleet = false; window.__holdCheck = false; window.__failCheck = false; window.__refuseCheck = false; window.__noList = false;
     const real = window.fetch;
     const json = (body, status) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
     window.fetch = (u, o) => {
@@ -34,6 +35,7 @@ test('settings page (part 3 of 3: Ready to move parked and draining, settings_al
       if (url === '/api/owner-setting' && o && o.method === 'POST') window.__sets.push(JSON.parse(o.body));
       const isCheck = url === '/api/fleet-check' && o && o.method === 'POST';
       if (isCheck) window.__checks += 1;
+      if (url === '/api/data' && window.__noList) return real(u, o).then(async (r) => { const d = await r.json(); delete d.settings_all; return json(d, r.status); });
       if (url === '/api/fleet' && window.__holdFleet) return new Promise((res) => { window.__releaseFleet = () => res(real(u, o)); });
       if (isCheck && window.__refuseCheck) return Promise.resolve(json({ error: 'a view session changes nothing' }, 403));
       if (isCheck && window.__failCheck) return Promise.resolve(json({ error: 'origin unreachable' }, 500));
@@ -86,11 +88,19 @@ test('settings page (part 3 of 3: Ready to move parked and draining, settings_al
   const st2 = await check();
   await until(async () => (await p.ev(`JSON.stringify([...document.querySelectorAll('${S} .ready-card .ready-blocker')].map((r) => r.textContent.trim()))`)) === JSON.stringify(st2.blockers), 'each blocker as a row while draining');
 
-  // settings_all missing: the limits and the card still draw, and a line says the list can't be read
-  await p.ev('FLEET.busy = true; DATA = { ...DATA, settings_all: undefined }; render(DATA)');
+  // settings_all missing: the limits and the card still draw, and a flash says the list can't be read.
+  // Every read of /api/data comes without the list from here on, as from an older server, and the test
+  // waits on the flash itself: a DATA changed by hand lasted only until the page's next read (its 10 s
+  // poll), which drew the list again and rightly cleared the flash (kit-1803, CI 49345367706)
+  const unread = `flashState().list().find((x) => x.key === 'settings-unread')?.text ?? ''`;
+  await p.ev('FLEET.busy = true; window.__noList = true; load({ force: true }).then(() => true)');
+  await until(async () => /settings list can't be read/.test(await p.ev(unread)), "a flash says the list can't be read");
   assert.ok(await p.ev(`!!document.querySelector('${S} [data-setting="max_active_tickets"] .limit') && !!document.querySelector('${S} [data-setting="max_active_per_component"] .limit')`), 'the limits still draw');
   assert.ok(await p.ev(`!!document.querySelector('${S} .ready-card')`), 'the card still draws');
-  assert.match(await p.ev(`flashState().list().find((x) => x.key === 'settings-unread')?.text ?? ''`), /settings list can't be read/, "a flash says the list can't be read");
   assert.equal(await p.ev(`document.querySelectorAll('${S} .set-row').length`), 2, 'only the limits');
+  // the next read (the poll's) still has no list: the flash stays
+  await p.ev('load({ force: true }).then(() => true)');
+  await until(() => p.ev('HELD === null'), 'the next read drawn');
+  assert.match(await p.ev(unread), /settings list can't be read/, 'the flash stays after the next read');
   await p.ev('FLEET.busy = false');
 });
