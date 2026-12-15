@@ -275,6 +275,24 @@ test('salience J2: one case per row of the routing table', () => {
   W.ask('cov-old');
   W.act({ signals: ['cov-old'] }, NOW - 25 * HOUR);
   assert.equal(W.judge('cov-old').route, 'act', 'an act past react_hours covers nothing');
+  // nor does a record that no longer stands: each key is judged as a class the owner keeps, so one that
+  // covered it would close the owner's line with no ask (final-3b F1)
+  const ownerKept = (key) => W.judge(key, { class: 'governance-edit', p: '1' }).route;
+  W.ask('cov-withdrawn');
+  W.ok(['withdraw', W.ok(ASK('--signal', 'cov-withdrawn')).match(/q-\d{8}-\d{9}-supervisor/)[0], '--reason', 'moot']);
+  assert.equal(ownerKept('cov-withdrawn'), 'ask', 'a withdrawn question covers nothing');
+  const mergedLine = W.ask('cov-merged');
+  W.put('supervisor', 'ticket', { id: 'shop-104-merged', ...ticket, from: [mergedLine] }, NOW - 10 * MIN);
+  F.g(['commit', '-q', '--allow-empty', '-m', 'shop-104-merged: the form'], F.old);
+  F.g(['push', '-q', 'origin', 'main'], F.old);
+  assert.equal(ownerKept('cov-merged'), 'ask', 'a merged ticket covers nothing');
+  const elsewhereLine = W.ask('cov-elsewhere');
+  W.put('supervisor', 'ticket', { id: 'shop-105-elsewhere', ...ticket, from: [elsewhereLine], done_elsewhere: { commit: F.g(['rev-parse', 'origin/main'], F.old), reason: 'another ticket did it' } }, NOW - 10 * MIN);
+  assert.equal(ownerKept('cov-elsewhere'), 'ask', 'a ticket done elsewhere covers nothing');
+  W.ask('cov-corrected');
+  const wrong = W.act({ signals: ['cov-corrected'] }, NOW - 2 * HOUR);
+  F.ok(F.old, ['correct', wrong, '--reason', 'not this'], { DEVTEAM_RUN: W.env.DEVTEAM_RUN });
+  assert.equal(ownerKept('cov-corrected'), 'ask', 'a corrected act covers nothing');
   // a key owed an answer again after an act answered it: that act, from before, covers nothing (final-2b
   // F1), so an owner's line or a production alert that came back is routed by its class. The first
   // line is on the day before (30 hours back, under a react_hours of 48), so the new one has a slot of
@@ -313,6 +331,13 @@ test('salience J2: one case per row of the routing table', () => {
   W.ok(['signal', 'explain', 'cov-explained', '--no-action', 'nothing to do yet']);
   assert.equal(owed('cov-explained').owed, false, 'answered by the explanation');
   assert.equal(throttle({ react_hours: 48 }, () => W.judge('cov-explained').route), `covered by ${before}`, 'owed nothing now');
+  // explained but still owed an answer, the act from before covers nothing: it is the answer that is read
+  W.ask('cov-explained-owed', {}, NOW - 30 * HOUR);
+  W.act({ signals: ['cov-explained-owed'] }, NOW - 29 * HOUR);
+  W.ask('cov-explained-owed', {}, NOW - 2 * MIN);
+  W.ok(['signal', 'explain', 'cov-explained-owed', '--reason', 'the form came back']);
+  assert.equal(owed('cov-explained-owed').owed, true, 'the explanation answers nothing');
+  assert.equal(throttle({ react_hours: 48 }, () => ownerKept('cov-explained-owed')), 'ask', 'explained, and still owed an answer');
 });
 
 test('salience J3: act and ask naming a signal are refused past each limit, naming it; an act on a judged target names its signal', () => {
