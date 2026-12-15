@@ -76,6 +76,7 @@
     { "name": "browser", "from": { "region": "browser" } },
     { "name": "browser-input", "from": { "decl": "browserInput" } },
     { "name": "browser-view", "from": { "decl": "browserControl" } },
+    { "name": "supervisor-cd", "from": { "region": "supervisor-cd" } },
     { "name": "responder", "from": { "region": "responder-session" } },
     { "name": "help", "from": { "region": "HELP" } },
     { "name": "dispatch", "from": { "region": "dispatch" } }

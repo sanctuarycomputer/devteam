@@ -11,6 +11,8 @@ import { goalsState } from '../goals/state';
 import { renderLibrary } from '../library';
 import { renderOoda } from '../loop';
 import { loopState } from '../loop/state';
+import { LOOP_N, loopBar } from '../loop/loop-bar';
+import { pageClock } from '../board/changelog';
 import { renderOverview } from '../overview';
 import { fetchPeek, focusBack, focusMark, peekKey, refreshDrawer } from '../peeks';
 import { peeksState } from '../peeks/state';
@@ -39,7 +41,7 @@ function inboxFill(d: Loose, o: Loose) {
       <h4 data-plain>${k.plain ? esc(k.plain) : linkify(k.statement)}</h4>
       ${k.plain ? `<details data-technical><summary>The technical wording</summary><p>${linkify(k.statement)}</p></details>` : ''}
       <p class="ctx">${esc(cap(who(k.created_by)))} proposes this as a ${esc(k.kind)}${k.confidence != null ? `, ${Math.round(k.confidence * 100)}% sure` : ''}, ${(k.evidence || []).length ? `based on ${k.evidence.map((e: Loose) => linkify(e)).join(', ')}` : 'with no evidence recorded'}. Kept, it goes into the instructions of every agent it applies to.</p>
-      ${compoundBox({ field: `<textarea data-know-note="${esc(k.id)}" rows="1" maxlength="600" placeholder="Add a note to refine it (optional): it goes with the lesson into every prompt">${esc(shell.drafts[`know:${k.id}`] || '')}</textarea>`, files: false })}
+      ${compoundBox({ key: `know:${k.id}`, field: `<textarea data-know-note="${esc(k.id)}" rows="1" maxlength="600" placeholder="Add a note to refine it (optional): it goes with the lesson into every prompt">${esc(shell.drafts[`know:${k.id}`] || '')}</textarea>` })}
       <div class="row-inline"><button data-know="${esc(k.id)}" data-status="accepted">Keep it</button><button class="ghost" data-know="${esc(k.id)}" data-status="retired">Retire it</button><span class="err" id="e-${esc(k.id)}"></span></div>
     </div>`).join('');
   // questions first, in the kit's order (the first is the next best step); lessons to keep after them; each shown
@@ -54,6 +56,10 @@ function inboxFill(d: Loose, o: Loose) {
 export function render(d: Loose) {
   shell.DATA = d;
   const focus = focusMark();
+  pageClock.RENDER_MARK = focus;
+  // one try around the whole draw, its body left at the function's indent: the finally clears the mark even when a
+  // draw throws
+  try {
   $('title')!.textContent = d.project && !String(d.project).startsWith('<') ? String(d.project) : 'devteam';
   const kit = $('kit'), local = /\+local$/.test(d.kit ?? '');
   kit!.hidden = !d.kit;
@@ -81,7 +87,8 @@ export function render(d: Loose) {
   count('n-knowledge', o.knowledge.filter(ownerLesson).length);
   // Self Improvement's tab counts are the rows each table draws (loopDraw sets each again, the same count): Orient's
   // its rows under the header's filter, as its table and card head count them
-  $('n-orient')!.textContent = (loopState.LOOP_ROWS!.orient(o).length || '' as Loose);
+  LOOP_N.orient = loopState.LOOP_ROWS!.orient(o).length || '';
+  loopBar();
   navCounts(d);
   renderOverview();
 
@@ -137,6 +144,7 @@ export function render(d: Loose) {
   // calls tlStart
   (window as Loose).viewOnly((d as Loose).viewer?.level ?? null);
   (focusBack as Loose)(focus);
+  } finally { pageClock.RENDER_MARK = null; }
 }
 
 // A failed load is said in a flash at the top of the page (data-load, flash@1): before the first good

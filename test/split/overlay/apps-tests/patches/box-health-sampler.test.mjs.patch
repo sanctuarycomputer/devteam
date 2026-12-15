@@ -1,0 +1,14 @@
+diff --git a/test/box-health-sampler.test.mjs b/test/box-health-sampler.test.mjs
+index a324e0340d108d1dfacd716afb06b28e35e3c923..d4a96604b51e3d85616dbbdad08c8dc436a1e443 100644
+--- a/test/box-health-sampler.test.mjs
++++ b/test/box-health-sampler.test.mjs
+@@ -839,7 +839,8 @@ test('H2: on a fixture port with no switch, or off, the route is the hub\'s 404
+   for (const env of [{}, { DEVTEAM_BOX_HEALTH: 'off' }, { DEVTEAM_MEMORY_RECORD: undefined }, { DEVTEAM_BOX_HEALTH_FAST: '700' }]) {
+     const h = await startHub(t, { env: { ...boxEnv(b), DEVTEAM_BOX_HEALTH: undefined, ...env }, script });
+     const a = await get(h.port, '/box-health.json');
+-    assert.deepEqual([a.status, a.body], [404, 'not found'], JSON.stringify(env));
++    // kit-1783 (apps@1 Serving): the tree's hub sends its 404 through serveAppFiles, with a newline
++    assert.deepEqual([a.status, a.body], [404, 'not found\n'], JSON.stringify(env));
+     assert.doesNotMatch(h.out(), /box health/);
+   }
+ });

@@ -1,0 +1,7 @@
+{
+  "file": "test/alpha-hub-route.test.mjs",
+  "ticket": "kit-1783-served-page-tests-and-stale-copies",
+  "sha256": "a24e2561bc495e091e7fa891f378e9b645834336c170003ec3694a1bdc640c60",
+  "source_sha256": "28dffee91233d5472e0a320ce684a07340b6add3c9b74106ac44daf9e5cd92ca",
+  "note": "kit-1783: H1 expects the hub page's policy with the build's / hashes."
+}
