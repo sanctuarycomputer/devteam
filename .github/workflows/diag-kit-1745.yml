@@ -16,7 +16,7 @@ jobs:
       matrix:
         include:
           - { side: main, sha: 20bbca1fd41a937a394c73ae6ab03c95640cf7a7, own: '' }
-          - { side: head, sha: e42394adb6e4a8e201b09b93fc48ddba36c73f9b, own: test/upgrade-at-package.test.mjs }
+          - { side: head, sha: 11139acae6f902078d664b9e6eddeb57888d46b1, own: test/upgrade-at-package.test.mjs }
     env:
       DEVTEAM_CGROUP: /nonexistent/devteam-cgroup
       DEVTEAM_MEMINFO: /nonexistent/devteam-meminfo
