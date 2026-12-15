@@ -133,8 +133,8 @@ test('the input read to its end, when a slow writer sends it in parts', async ()
 // a project's main checkout with the kit's script in it, as the hook runs it: the folder the script is in says which
 const REPO = path.join(fs.realpathSync(cwd), 'the-repo');
 const REPO_KIT = path.join(REPO, 'docs/devteam/scripts/devteam.mjs');
-fs.mkdirSync(path.dirname(REPO_KIT), { recursive: true });
-fs.copyFileSync(KIT, REPO_KIT);
+const linkScripts = (root) => { fs.mkdirSync(path.join(root, 'docs/devteam'), { recursive: true }); fs.symlinkSync(path.dirname(KIT), path.join(root, 'docs/devteam/scripts')); };
+linkScripts(REPO);
 const WT = path.join(REPO, '.worktrees', 'abc-12-x');
 fs.mkdirSync(path.join(WT, 'docs'), { recursive: true });
 fs.symlinkSync(WT, path.join(REPO, 'link'));
@@ -226,9 +226,8 @@ test("a cd into a worktree goes through in every other session, and in the super
 
 test('a main checkout that is itself under a .worktrees folder: the way back to it is open', () => {
   const root = path.join(fs.realpathSync(cwd), '.worktrees', 'main');
-  fs.mkdirSync(path.join(root, 'docs/devteam/scripts'), { recursive: true });
+  linkScripts(root);
   const kit = path.join(root, 'docs/devteam/scripts/devteam.mjs');
-  fs.copyFileSync(KIT, kit);
   const out = (command) => spawnSync(process.execPath, [kit, 'bash-ok'], { cwd, input: JSON.stringify({ tool_name: 'Bash', cwd: root, tool_input: { command } }), encoding: 'utf8', env: roleEnv({ DEVTEAM_ROLE: 'supervisor' }) }).stdout;
   for (const c of [`cd ${root}`, 'cd docs']) assert.equal(out(c), '', c);
   assert.match(out('cd .worktrees/x'), /"deny"/);

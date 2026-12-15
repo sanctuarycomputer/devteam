@@ -52,13 +52,8 @@ if (Number(process.versions.node.split('.')[0]) < 18) {
 // sh -c / bash -c and eval are read again. Not covered: xargs rm (its paths come on stdin) and
 // find -delete or -exec rm (no variable path in the line).
 //
-// In the supervisor's session it also refuses a cd or pushd that would leave the session inside a
-// worktree (under a .worktrees folder): Claude Code keeps that folder for every later command and tells
-// the session to stay in it, and the kit then takes the session for that ticket's (supervisor.md §1).
-// Only a cd in the shell itself counts, not one in ( ), $(…), a pipeline, sh -c or a job ended by &. The
-// first one is refused, even if a later cd goes back: a command that fails between them leaves the session
-// there. This part is a help, not a wall: a folder it can't make out, and a crash of its own, let the call
-// go on. A subagent's call is left alone, as its folder is never the session's.
+// In the supervisor's session it also refuses a cd that would leave it inside a worktree (strayCd). That
+// part is a help, not a wall: a folder it can't make out, and a crash of its own, let the call go on.
 if (process.argv[2] === 'bash-ok') {
   // the exit that says "checked", the deny printed or not: the hook names it, as an empty or cut-off script
   // ends in 0 too. 0 for a session started by an older kit, whose hook names none
@@ -221,89 +216,6 @@ if (process.argv[2] === 'bash-ok') {
     }
     return null;
   };
-  // the commands that run in the shell itself, in order: not those in ( ), in a pipeline or before an &,
-  // a whole { }, if or loop in one included. for, select: the variable they set
-  const OPENS = { '{': '{', if: 'if', while: 'do', until: 'do', for: 'do', select: 'do', case: 'case' };
-  const CLOSES = { '}': '{', fi: 'if', done: 'do', esac: 'case' };
-  const inShell = (toks) => {
-    const items = [];
-    const stack = [];
-    const open = (kind) => stack.push({ kind, all: [], list: [], pipe: [], piped: false });
-    const top = () => stack[stack.length - 1];
-    const gone = (list) => { for (const x of list) x.here = false; };
-    const put = (x) => { const f = top(); if (f.piped) x.here = false; f.all.push(x); f.list.push(x); f.pipe.push(x); };
-    const close = () => { const f = stack.pop(); if (f.kind === '(') gone(f.all); f.all.forEach(put); };
-    const next = (list) => { const f = top(); if (list) f.list = []; f.pipe = []; f.piped = false; };
-    open('');
-    let goesOn = false; // after | && ||, a newline ends nothing
-    for (let n = 0; n < toks.length; n++) {
-      const t = toks[n];
-      if (t === '\n' && goesOn) continue;
-      goesOn = false;
-      if (Array.isArray(t)) {
-        let i = 0;
-        for (; i < t.length; i++) {
-          const w = t[i].text;
-          if (['then', 'do', 'else', 'elif', '!', 'time'].includes(w)) continue;
-          if (Object.hasOwn(CLOSES, w)) { if (top().kind === CLOSES[w]) close(); i = t.length; break; }
-          if (!Object.hasOwn(OPENS, w)) break;
-          open(OPENS[w]);
-          if (['for', 'select', 'case'].includes(w)) { if (w !== 'case' && t[i + 1]) items.push({ here: true, sets: t[i + 1].text }); i = t.length; break; }
-        }
-        if (i < t.length) { const x = { here: true, words: t.slice(i) }; items.push(x); put(x); }
-      } else if (t === '(') open('(');
-      else if (t === ')') { if (top().kind === '(') close(); else next(true); } // else a case's pattern ends
-      else if (t !== ';' && t !== '\n' && toks[n + 1] === t) { n++; goesOn = true; next(false); } // && ||
-      else if (t === '|') { if (toks[n + 1] === '&') n++; goesOn = true; gone(top().pipe); top().pipe = []; top().piped = true; }
-      else { if (t === '&') gone(top().list); next(true); }
-    }
-    while (stack.length > 1) close();
-    return items.filter((x) => x.here);
-  };
-  // the first cd or pushd that would leave the session, now in cwd, inside a worktree: { cmd, to, main }, or null
-  const strays = (command, cwd) => {
-    const main = path.resolve(path.dirname(process.argv[1]), '..', '..', '..');
-    const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
-    const under = (p, root) => p === root || p.startsWith(`${root}${path.sep}`);
-    const inWorktree = (p) => real(p) !== real(main) && [[p, main], [real(p), real(main)]].some(([q, root]) => {
-      const parts = (under(q, root) ? q.slice(root.length) : q).split(path.sep);
-      return (parts.includes('.worktrees') && parts.indexOf('.worktrees') < parts.length - 1) || (q !== real(path.join(main, '.worktrees')) && under(q, real(path.join(main, '.worktrees'))));
-    });
-    let dir = typeof cwd === 'string' && path.isAbsolute(cwd) ? cwd : null; // null: not known
-    const vars = new Map([['HOME', process.env.HOME]]);
-    // a word's text with the variables set earlier in the line put in, or null when it holds anything else to expand
-    const value = ({ text, expands }) => {
-      let known = true;
-      let v = text;
-      if (expands) {
-        v = text.replace(/\$(?:(\w+)|\{(\w+)(?::?\?[^}]*)?\})/g, (_, a, b) => { const x = (a ?? b) === 'PWD' ? dir : vars.get(a ?? b); if (x == null) known = false; return x ?? ''; });
-        if (/[$`*?[{]/.test(v)) known = false;
-      }
-      if (/^~(?=\/|$)/.test(v)) { if (process.env.HOME) v = process.env.HOME + v.slice(1); else known = false; }
-      return known ? v : null;
-    };
-    for (const { words, sets } of inShell(lex(command).toks)) {
-      if (sets) { vars.delete(sets); continue; }
-      const set = /^(?:export|readonly|declare|local|typeset)$/.test(words[0].text) ? words.slice(1) : words;
-      if (set !== words || words.every((w) => ASSIGN.test(w.text))) {
-        for (const w of set) if (ASSIGN.test(w.text)) { const at = w.text.indexOf('='); vars.set(w.text.slice(0, at), value({ text: w.text.slice(at + 1), expands: w.expands })); }
-        continue;
-      }
-      let i = words.findIndex((w) => !ASSIGN.test(w.text));
-      while (['command', 'builtin'].includes(words[i]?.text)) i++;
-      const name = words[i]?.text;
-      if (name === 'popd') dir = null;
-      if (name !== 'cd' && name !== 'pushd') continue;
-      i++;
-      while (/^-(?:[LPe@]+|-)$/.test(words[i]?.text ?? '')) i++;
-      const to = words[i] ? value(words[i]) : name === 'cd' ? process.env.HOME ?? null : null;
-      if (to === '') continue;
-      if (to === null || to === '-' || (name === 'pushd' && /^[-+]/.test(to))) { dir = null; continue; }
-      dir = path.isAbsolute(to) ? path.resolve(to) : dir && path.resolve(dir, to);
-      if (dir && inWorktree(dir)) return { cmd: words.map((w) => w.text).join(' '), to: dir, main };
-    }
-    return null;
-  };
   // the hook's input, read to its end (a slow writer's stdin may come in parts); never waits long. The
   // wait can end before a starved process has read what is already there: setImmediate reads it first.
   const { text, ended } = await new Promise((resolve) => {
@@ -322,11 +234,10 @@ if (process.argv[2] === 'bash-ok') {
   let hit = null;
   try { hit = other ? null : risky(input.tool_input.command); } catch (e) { unchecked(`it crashed (${String(e?.message ?? e).slice(0, 160)})`); }
   if (hit) process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `devteam: refused before it could stop on a permission prompt nobody answers: \`${hit.slice(0, 160)}\` removes a path built from a variable, glob or $(…). ${WHY}` } })}\n`);
-  else if (!other && process.env.DEVTEAM_ROLE === 'supervisor' && !['DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_THREAD'].some((k) => process.env[k]) && !input.agent_id) {
+  else if (!other) {
     let stray = null;
-    try { stray = strays(input.tool_input.command, input.cwd); } catch {} // the rm check above has passed the call
-    const q = (p) => (/^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replaceAll("'", "'\\''")}'`);
-    if (stray) process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `devteam: not run: \`${stray.cmd.slice(0, 160)}\` would leave this session inside a worktree. Claude Code keeps the folder a plain cd ends in for every later command, and the kit then takes the supervisor for that worktree's session. Run it again as \`git -C ${q(stray.to)} …\`, with absolute paths, or in a subshell: \`(cd ${q(stray.to)} && …)\`. If the session is in a worktree already, go back first: \`cd ${q(stray.main)}\`.` } })}\n`);
+    try { stray = strayCd(lex(input.tool_input.command).toks, input); } catch {} // the rm check above has passed the call
+    if (stray) process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: stray } })}\n`);
   }
   process.exit(checked);
 }
@@ -66988,6 +66899,101 @@ async function cmdBrowser() {
 }
 /* browser end */
 
+/* supervisor-cd start */
+// Why a command is refused in the supervisor's session, for a cd or pushd that would leave the session
+// inside a worktree (under a .worktrees folder), or null. Claude Code keeps that folder for every later
+// command and tells the session to stay in it, and the kit then takes the session for that ticket's
+// (supervisor.md §1). Only a cd in the shell itself counts, not one in ( ), $(…), a pipeline, sh -c or a
+// job ended by &. The first one is refused, even if a later cd goes back: a command that fails between them
+// leaves the session there. A subagent's call (agent_id) is left alone: its folder is never the session's.
+// toks: the command as bash-ok's lex reads it; input: the hook's. bash-ok (the top of this file) calls it
+// before any later line has run, so it is a function and uses only the imports.
+function strayCd(toks, input) {
+  if (process.env.DEVTEAM_ROLE !== 'supervisor' || ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_THREAD'].some((k) => process.env[k]) || input.agent_id) return null;
+  const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
+  // the commands that run in the shell itself, in order: not those in ( ), in a pipeline or before an &,
+  // a whole { }, if or loop in one included. for, select: the variable they set
+  const OPENS = { '{': '{', if: 'if', while: 'do', until: 'do', for: 'do', select: 'do', case: 'case' };
+  const CLOSES = { '}': '{', fi: 'if', done: 'do', esac: 'case' };
+  const inShell = (toks) => {
+    const items = [];
+    const stack = [];
+    const open = (kind) => stack.push({ kind, all: [], list: [], pipe: [], piped: false });
+    const top = () => stack[stack.length - 1];
+    const gone = (list) => { for (const x of list) x.here = false; };
+    const put = (x) => { const f = top(); if (f.piped) x.here = false; f.all.push(x); f.list.push(x); f.pipe.push(x); };
+    const close = () => { const f = stack.pop(); if (f.kind === '(') gone(f.all); f.all.forEach(put); };
+    const next = (list) => { const f = top(); if (list) f.list = []; f.pipe = []; f.piped = false; };
+    open('');
+    let goesOn = false; // after | && ||, a newline ends nothing
+    for (let n = 0; n < toks.length; n++) {
+      const t = toks[n];
+      if (t === '\n' && goesOn) continue;
+      goesOn = false;
+      if (Array.isArray(t)) {
+        let i = 0;
+        for (; i < t.length; i++) {
+          const w = t[i].text;
+          if (['then', 'do', 'else', 'elif', '!', 'time'].includes(w)) continue;
+          if (Object.hasOwn(CLOSES, w)) { if (top().kind === CLOSES[w]) close(); i = t.length; break; }
+          if (!Object.hasOwn(OPENS, w)) break;
+          open(OPENS[w]);
+          if (['for', 'select', 'case'].includes(w)) { if (w !== 'case' && t[i + 1]) items.push({ here: true, sets: t[i + 1].text }); i = t.length; break; }
+        }
+        if (i < t.length) { const x = { here: true, words: t.slice(i) }; items.push(x); put(x); }
+      } else if (t === '(') open('(');
+      else if (t === ')') { if (top().kind === '(') close(); else next(true); } // else a case's pattern ends
+      else if (t !== ';' && t !== '\n' && toks[n + 1] === t) { n++; goesOn = true; next(false); } // && ||
+      else if (t === '|') { if (toks[n + 1] === '&') n++; goesOn = true; gone(top().pipe); top().pipe = []; top().piped = true; }
+      else { if (t === '&') gone(top().list); next(true); }
+    }
+    while (stack.length > 1) close();
+    return items.filter((x) => x.here);
+  };
+  const main = path.resolve(path.dirname(process.argv[1]), '..', '..', '..');
+  const q = (p) => (/^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replaceAll("'", "'\\''")}'`);
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+  const under = (p, root) => p === root || p.startsWith(`${root}${path.sep}`);
+  const inWorktree = (p) => real(p) !== real(main) && [[p, main], [real(p), real(main)]].some(([q, root]) => {
+    const parts = (under(q, root) ? q.slice(root.length) : q).split(path.sep);
+    return (parts.includes('.worktrees') && parts.indexOf('.worktrees') < parts.length - 1) || (q !== real(path.join(main, '.worktrees')) && under(q, real(path.join(main, '.worktrees'))));
+  });
+  let dir = typeof input.cwd === 'string' && path.isAbsolute(input.cwd) ? input.cwd : null; // null: not known
+  const vars = new Map([['HOME', process.env.HOME]]);
+  // a word's text with the variables set earlier in the line put in, or null when it holds anything else to expand
+  const value = ({ text, expands }) => {
+    let known = true;
+    let v = text;
+    if (expands) {
+      v = text.replace(/\$(?:(\w+)|\{(\w+)(?::?\?[^}]*)?\})/g, (_, a, b) => { const x = (a ?? b) === 'PWD' ? dir : vars.get(a ?? b); if (x == null) known = false; return x ?? ''; });
+      if (/[$`*?[{]/.test(v)) known = false;
+    }
+    if (/^~(?=\/|$)/.test(v)) { if (process.env.HOME) v = process.env.HOME + v.slice(1); else known = false; }
+    return known ? v : null;
+  };
+  for (const { words, sets } of inShell(toks)) {
+    if (sets) { vars.delete(sets); continue; }
+    const set = /^(?:export|readonly|declare|local|typeset)$/.test(words[0].text) ? words.slice(1) : words;
+    if (set !== words || words.every((w) => ASSIGN.test(w.text))) {
+      for (const w of set) if (ASSIGN.test(w.text)) { const at = w.text.indexOf('='); vars.set(w.text.slice(0, at), value({ text: w.text.slice(at + 1), expands: w.expands })); }
+      continue;
+    }
+    let i = words.findIndex((w) => !ASSIGN.test(w.text));
+    while (['command', 'builtin'].includes(words[i]?.text)) i++;
+    const name = words[i]?.text;
+    if (name === 'popd') dir = null;
+    if (name !== 'cd' && name !== 'pushd') continue;
+    i++;
+    while (/^-(?:[LPe@]+|-)$/.test(words[i]?.text ?? '')) i++;
+    const to = words[i] ? value(words[i]) : name === 'cd' ? process.env.HOME ?? null : null;
+    if (to === '') continue;
+    if (to === null || to === '-' || (name === 'pushd' && /^[-+]/.test(to))) { dir = null; continue; }
+    dir = path.isAbsolute(to) ? path.resolve(to) : dir && path.resolve(dir, to);
+    if (dir && inWorktree(dir)) return `devteam: not run: \`${words.map((w) => w.text).join(' ').slice(0, 160)}\` would leave this session inside a worktree. Claude Code keeps the folder a plain cd ends in for every later command, and the kit then takes the supervisor for that worktree's session. Run it again as \`git -C ${q(dir)} …\`, with absolute paths, or in a subshell: \`(cd ${q(dir)} && …)\`. If the session is in a worktree already, go back first: \`cd ${q(main)}\`.`;
+  }
+  return null;
+}
+/* supervisor-cd end */
 /* responder-session start */
 // The thread responder (kit-103; fast-threads.md §The session): a second, narrow session that
 // answers the owner's thread turns at once while the supervisor works, and hands the rest over.
