@@ -3,7 +3,8 @@
 // event (hub.html:1051, 1351-1358, 1486-1491), which can come before the terminal's chunk runs; index.html's
 // listener is in by then. This listener keeps a framed page's devteam hub-base and hub-visible events, as they
 // came, and does nothing else: no fetch, no poll, no socket. bootTerminal() takes them once (takeEarly), removes
-// it, and runs each through its own listener, whose guards decide. A top-level page keeps nothing.
+// it, and runs each through its own listener, whose guards decide. A top-level page adds no listener and keeps
+// nothing (the browser view, kit-1783).
 
 const MAX = 64; // the most kept; past it the oldest goes
 
@@ -17,7 +18,7 @@ function keep(ev: MessageEvent) {
   if (kept.length > MAX) kept.shift();
 }
 
-if (typeof window !== 'undefined') window.addEventListener('message', keep);
+if (typeof window !== 'undefined' && window.parent !== window) window.addEventListener('message', keep);
 
 /** The events kept so far, oldest first, once: later calls get none, and nothing more is kept. */
 export function takeEarly(): MessageEvent[] {

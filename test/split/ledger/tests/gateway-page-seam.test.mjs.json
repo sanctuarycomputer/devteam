@@ -1,0 +1,7 @@
+{
+  "file": "test/gateway-page-seam.test.mjs",
+  "ticket": "kit-1783-served-page-tests-and-stale-copies",
+  "sha256": "6be09929bcb40d527ae6bfa2c2985c6b5a05d82272fc255122639066bb710021",
+  "source_sha256": "179576b363047051500f7943d751c27761e09abb95caf8636b907162ebca5904",
+  "note": "kit-1783: S1 to S5 against a fixture build: the hub page's bytes under alphaCsp's policy with the build's hashes, GET /%69ndex.html served, the 503 notice with no build and a 500 for a bad hashes file, and serveGatewayAsset's reserved segments."
+}
