@@ -1,0 +1,7 @@
+{
+  "name": "blank",
+  "on": "build-done",
+  "do": {
+    "check": " "
+  }
+}

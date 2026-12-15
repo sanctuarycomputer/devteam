@@ -1,0 +1,8 @@
+{
+  "name": "no-effect",
+  "on": "build-done",
+  "do": {
+    "check": "true"
+  },
+  "effect": null
+}

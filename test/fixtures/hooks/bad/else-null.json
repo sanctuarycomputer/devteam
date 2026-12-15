@@ -1,0 +1,8 @@
+{
+  "name": "nulled",
+  "on": "build-done",
+  "do": {
+    "check": "true"
+  },
+  "else": null
+}
