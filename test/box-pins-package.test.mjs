@@ -275,6 +275,7 @@ test('a load-time statement in a module, outside every declaration, is a minor',
     // an imports region counts once it holds more than imports: one added by hand, or the split's own
     ['statement in a second imports region', `${mark}/* imports start */\n${line}${mark}`],
     ['statement in the imports region', `${line}${mark}`],
+    ['dynamic import written like a plain one', `import ('node:util').then(() => { process.env.KIT_1746 = '1' }) // from 'x';\n${mark}`],
   ]) {
     const r = changed(TREE, commit(`tree ${name}`, TREE, { [f]: tree[f].replace(mark, () => text) }));
     assert.equal(r.status, 3, `${name}: ${r.stderr}${r.stdout}`);
