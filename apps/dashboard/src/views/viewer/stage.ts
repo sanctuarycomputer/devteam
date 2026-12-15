@@ -269,7 +269,7 @@ export function openArtifact(raw: Loose) {
   viewerNotesState.SHOW_NOTE = null;
   if (!at || !/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(slug ?? '')) return void (location.hash = '#library');
   // whether the router had routed before this one, read now: it sets it as soon as this returns
-  const routed = dataState.ROUTED, h0 = location.hash;
+  const routed = dataState.ROUTED, h0 = location.hash, av0 = viewerState.AV;
   const shows = (a: Loose) => !!viewerState.AV && !viewerState.AV.preview && viewerState.AV.slug === slug && viewerState.AV.at === a;
   const open = (at: Loose, said: Loose) => {
     if (!viewerState.AV) { AV_FROM = routed; viewerState.avFocus = document.activeElement; }
@@ -298,8 +298,9 @@ export function openArtifact(raw: Loose) {
   const listed = ((shell.DATA as Loose)?.library?.artifacts ?? []).some((x: Loose) => x.slug === slug && x.at === at);
   if (shows(at) || listed || at === 'main' || String(at).startsWith('origin:')) return void open(at, null);
   artStatus(slug, at).then((st) => {
-    // the owner went elsewhere while it was asked
-    if (location.hash !== h0) return;
+    // the owner went elsewhere while it was asked, or picked another version in the bar (which, unlike index.html's,
+    // doesn't write the head: kit-1586)
+    if (location.hash !== h0 || viewerState.AV !== av0) return;
     if (st !== 404) return void open(at, null);
     open('main', String(at).startsWith('tree:') ? 'Not that version: this is the one on main' : 'Not the draft: this is the one on main');
   });
