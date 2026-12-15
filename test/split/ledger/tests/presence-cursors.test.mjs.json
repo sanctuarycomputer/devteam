@@ -3,5 +3,5 @@
   "ticket": "kit-1764-apps-port-presence",
   "sha256": "2eddc7bf5c9426be741170711b6af2bdf7b3372d81cd555703eec5c861a9ab51",
   "source_sha256": "ca35e1f4c6b0873a32372b09be5d0ea4d7f5530a198260dd6e5ff76b769a003c",
-  "note": "kit-1764-apps-port-presence: A39's vm page runs the block is the app's built shell and presence client (lib-dist), wired as the app's views wire it, in place of index.html's devteam-shell-js; a frame refusal at the page's own origin, which the old page has too, is spared; every assertion as main has it."
+  "note": "kit-1764-apps-port-presence: A39's vm page runs on the app's built shell and presence client (lib-dist), wired as the app's views wire it, in place of index.html's devteam-shell-js; a frame refusal at the page's own origin, which the old page has too, is spared; every assertion as main has it."
 }
