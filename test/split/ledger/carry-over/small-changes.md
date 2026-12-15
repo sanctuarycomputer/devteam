@@ -17,7 +17,7 @@ tickets port have their entries written by those tickets. `before.json` still li
 | #941 | 71205fd6 | A draft's Inbox card that a redraw replaced is found again by its id | — | ported by `kit-1758` |
 | #955 | 354dae5f | A next move flagged `waiting` is drawn calm (`next-move waiting`), never flagged, and its age says "waiting for …"; Overview's Status gets a Queue row, "<open> open, <depth> deep, <width> wide" | A2, A3, A4 | carried |
 | #1027 | 99fc6dd4 | No screen read while a shell open is out | — | ported by `kit-1766` |
-| #1085 | 0ff73697 | Removes dead code: `decisionUnder`, `DECIDE_SHOWN`, `NO_ACT_CLASSES` and four CSS rules nothing used | A5: no app source names the three, and no class value written there (a `class` or `className`, its expressions included, or `classList`) draws those classes | nothing to carry |
+| #1085 | 0ff73697 | Removes dead code: `decisionUnder`, `DECIDE_SHOWN`, `NO_ACT_CLASSES` and four CSS rules nothing used | A5: no app source names the three, and no class value written there (a `class` or `className`, its expressions included, `classList` or `setAttribute`) draws those classes | nothing to carry |
 | #1095 | 58549cac | A late release timer ends only its own press's hold | `browser-e2e` E21 on `apps/dashboard/src/views/data/boot.ts` | carried |
 | #1100 | d1d6d0fa | The same, for the thread layer's and the feed's holds | `press-hold-timers` on the apps' files | carried |
 | #1104 | ea91e364 | An ops frame is ours only when its ack's client and its person are both ours; another person's edit sent with this page's client is marked as theirs | `canvas-sync` "only an ack for its own client and its own person drops an unacked edit" and "another person's edit sent with the page's client is marked as theirs" | carried |

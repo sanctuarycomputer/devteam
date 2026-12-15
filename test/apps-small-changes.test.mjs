@@ -10,8 +10,9 @@
 //   A4 #955  .next-move.waiting's line is the muted one, not the red of .flag
 //   A5 #1085 the code it removed is still used by nothing in the app (decisionUnder, DECIDE_SHOWN,
 //            NO_ACT_CLASSES, the loop tabs and intro classes, a corrected feed card). A class is looked for where one
-//            is written: a class or className value, its expressions included, and classList.add or toggle. A name
-//            put together elsewhere and passed in by a variable is not seen
+//            is written: a class or className value (set or added to), its expressions included, classList.add,
+//            toggle or replace, and setAttribute('class'). A name put together elsewhere and passed in by a variable
+//            is not seen
 //   A6 #1226 a thread's ask answered on this page leaves the feed's asking row at once, while the threads
 //            read still says it is open
 // A1, A1b, A3, A4 and A6 drive the dashboard the kit's CLI serves, in Chrome: the old page in the kit, the built app
@@ -79,8 +80,8 @@ const valueFrom = (text, i, open) => {
 // where source (comments out) draws one of the classes: [index, class]. A property read (row.corrected) is no class
 const draws = (text, classes) => {
   const at = [];
-  for (const m of text.matchAll(/\bclass(?:Name)?\s*=\s*\\?(["'`{])|\bclassList\.(?:add|toggle)(\()/g)) {
-    const value = valueFrom(text, m.index + m[0].length, m[1] ?? m[2]);
+  for (const m of text.matchAll(/(?<![\w-])class(?:Name)?\s*\+?=\s*\\?(["'`{])|\bclassList\.(?:add|toggle|replace)(\()|\bsetAttribute(\()(?=\s*["'`]class["'`])/g)) {
+    const value = valueFrom(text, m.index + m[0].length, m[1] ?? m[2] ?? m[3]);
     for (const c of classes) if (new RegExp(`(?<![\\w.-])${c}(?![\\w-])`).test(value)) at.push([m.index, c]);
   }
   return at;
@@ -91,8 +92,8 @@ test('A5 #1085: what it removed from the page as dead is used by nothing in the 
   const DEFS = { decisionUnder: /^export function decisionUnder\(/, DECIDE_SHOWN: /^export const DECIDE_SHOWN = /, NO_ACT_CLASSES: /^export const NO_ACT_CLASSES = / };
   const CLASSES = ['tabs', 'corrected', 'loop-intro'];
   // the reader itself: each way the app writes a class is seen, and what is no class isn't
-  for (const form of ['<p class="card corrected">', '<p class="card${x ? \' corrected\' : \'\'}">', '<p class="a${x ? `${y}` : ""} corrected">', '<p className={`card ${x ? "corrected" : ""}`}>', "<p className={x ? 'corrected' : 'card'}>", "e.className = 'card corrected'", "e.classList.toggle('corrected', f(x))", "e.classList.add('card', 'corrected')"]) assert.deepEqual(draws(form, CLASSES).map(([, c]) => c), ['corrected'], `seen: ${form}`);
-  for (const form of ['<p class="card">corrected</p>', '<p class="th-tabs is-corrected">', '<p class="card${row.corrected ? " on" : ""}">', "e.classList.add('card'); corrected(e)"]) assert.deepEqual(draws(form, CLASSES), [], `not a class: ${form}`);
+  for (const form of ['<p class="card corrected">', '<p class="card${x ? \' corrected\' : \'\'}">', '<p class="a${x ? `${y}` : ""} corrected">', '<p className={`card ${x ? "corrected" : ""}`}>', "<p className={x ? 'corrected' : 'card'}>", "e.className = 'card corrected'", "e.classList.toggle('corrected', f(x))", "e.classList.add('card', 'corrected')", "e.classList.replace('card', 'corrected')", "e.className += ' corrected'", "e.setAttribute('class', x ? 'corrected' : '')"]) assert.deepEqual(draws(form, CLASSES).map(([, c]) => c), ['corrected'], `seen: ${form}`);
+  for (const form of ['<p class="card">corrected</p>', '<p class="th-tabs is-corrected">', '<p class="card${row.corrected ? " on" : ""}">', "e.classList.add('card'); corrected(e)", '<p data-class="corrected">', "e.setAttribute('title', 'corrected')"]) assert.deepEqual(draws(form, CLASSES), [], `not a class: ${form}`);
   const found = [];
   for (const f of walk(SRC).filter((x) => /\.tsx?$/.test(x))) {
     const rel = path.relative(SRC, f).split(path.sep).join('/');
