@@ -237,7 +237,7 @@ const restCase = (name, f, anchor) => () => {
   assert.equal(r.stdout, minor(['(rest)']), name);
 };
 test('a change to the split tree\'s entry (cli.mjs) is the script\'s rest, a minor', restCase('entry', 'docs/devteam/scripts/cli.mjs', 'if (Number(process.versions.node.split(\'.\')[0]) < 18) {'));
-test('a change to the split tree\'s launcher (devteam.mjs) is the script\'s rest, a minor', restCase('launcher', SCRIPT, 'function run(target, launched) {'));
+test('a change to the split tree\'s launcher (devteam.mjs) is the script\'s rest, a minor', restCase('launcher', SCRIPT, 'function launch(kitMain, gitEnv) {'));
 
 test('a change to the load-time work a split tree moves into init (SUPERVISOR_UP_FILE\'s value) is a minor', () => {
   const state = `${scripts}/lib/state.mjs`;
