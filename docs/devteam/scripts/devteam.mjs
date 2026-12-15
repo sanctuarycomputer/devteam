@@ -36846,6 +36846,44 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
   };
 }
 
+// A canvas's export (canvas-doc@1 §11) in a child process of its own, so a large one never holds the
+// dashboard's thread (GET /api/canvas/export, canvas@1 §8): canvas.mjs's exporter for `target` on the
+// document, sent on the child's stdin as it is now (read before any wait), its answer on stdout. Killed past
+// `ms`. The child gets no environment (no NODE_OPTIONS of the dashboard's). Asks of the same input while
+// one runs share it. → the exporter's { ok, files, report } or { ok: false, errors }, { timeout: true }, or
+// { failed: why }.
+function canvasExportRun({ doc, target, slug, tree, ms = 30000 }) {
+  const input = JSON.stringify({ doc, target, slug, tree });
+  const running = (canvasExportRun.running ??= new Map());
+  const key = sha256(input);
+  if (running.has(key)) return running.get(key);
+  const child = [
+    "const fs = await import('node:fs');",
+    "const url = await import('node:url');",
+    'const C = await import(url.pathToFileURL(process.argv[1]).href);',
+    "const a = JSON.parse(fs.readFileSync(0, 'utf8'));",
+    "const r = a.target === 'web' ? C.exportWeb(a.doc) : a.target === 'tokens' ? C.exportTokens(a.doc) : C.exportSpec(a.doc, { slug: a.slug, tree: a.tree });",
+    'process.stdout.write(JSON.stringify(r));',
+  ].join('\n');
+  const job = new Promise((resolve) => {
+    let late = false;
+    let p = null;
+    const timer = setTimeout(() => { late = true; p?.kill('SIGKILL'); }, ms);
+    try {
+      p = execFile(process.execPath, ['--input-type=module', '-e', child, path.join(here, 'canvas.mjs')], { env: {}, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }, (e, so) => {
+        clearTimeout(timer);
+        if (late) return resolve({ timeout: true });
+        if (e) return resolve({ failed: e.code ?? e.message });
+        try { resolve(JSON.parse(so)); } catch { resolve({ failed: 'not JSON' }); }
+      });
+      p.stdin.on('error', () => {});
+      p.stdin.end(input);
+    } catch (e) { clearTimeout(timer); resolve({ failed: e.code ?? e.message }); }
+  }).finally(() => running.delete(key));
+  running.set(key, job);
+  return job;
+}
+
 // ===== the design canvas: its sessions (canvas@1, test/contracts/canvas.md) =====
 // A /canvas?slug= WebSocket on a dashboard's server: one session in memory per open canvas, from its
 // first connection to its last. Each page's edit is judged whole (canvas.mjs apply), raises rev by one
@@ -37535,6 +37573,35 @@ function canvasSession({ C, ws, draining = () => false }) {
       const files = held.doc ? null : filesIn(dir);
       const doc = held.doc ?? (files && readDoc(dir, files));
       return doc ? { status: 200, body: { session: held.session, rev: doc.rev, doc, repo } } : { status: 500 };
+    },
+    // GET /api/canvas/export (kit-1496): { status, body }, in §8's order. The target is judged first; then the
+    // document the doc route answers with, without its repo: main's read from its folder's tree, so the tree
+    // named is the one exported. The exporter runs in a child (canvasExportRun), 30 s at most; the rev is
+    // the document's as sent to it.
+    async export(slug, target, at) {
+      if (!C) return { status: 503 };
+      if (!['web', 'tokens', 'spec'].includes(target)) return { status: 400, body: { why: 'target' } };
+      let doc = null, tree = null;
+      if (at === 'main') {
+        const ref = typeof slug === 'string' && SLUG.test(slug) ? mainRef() : null;
+        tree = ref ? treeNow(await gitAsync(['ls-tree', ref, '--', `${ARTIFACTS_REL}/${slug}`])) : null;
+        const text = tree ? await gitAsync(['cat-file', 'blob', `${tree}:canvas.json`]) : null;
+        if (text === null) return { status: 404 };
+        doc = docFrom(text, {});
+      } else {
+        const dir = at === null ? openAt(slug) : null;
+        if (!dir) return { status: 404 };
+        const held = canvasOf(slug);
+        if (!held.doc && where(slug).why) return { status: 503 };
+        const files = held.doc ? null : filesIn(dir);
+        doc = held.doc ?? (files && readDoc(dir, files));
+      }
+      if (!doc) return { status: 500 };
+      const rev = doc.rev;
+      const r = await canvasExportRun({ doc, target, slug, tree });
+      if (r.timeout) return { status: 503 };
+      if (r.ok !== true) return r.errors?.some?.((e) => e.code === 'limit') ? { status: 413, body: { why: 'limit' } } : { status: 500 };
+      return { status: 200, body: { target, rev, tree, files: r.files, report: r.report } };
     },
     local,
     // every connection closed with `code` (a hand-over to a new kit), what wasn't written yet kept in
@@ -49519,6 +49586,8 @@ function canvasRoutes(D, req, res, q) {
   const sealed = (seal, status, text) => (seal ? { 'x-devteam-canvas-seal': seal(status, text) } : {});
   const answer = ({ status, body, seal }) => { if (!body) return no(status, sealed(seal, status, '')); const text = JSON.stringify(body); return D.send(res, status, 'application/json', text, sealed(seal, status, text)); };
   if (pathname === '/api/canvas/local') return req.method === 'POST' ? D.canvas.local(req, searchParams.get('slug')).then(answer) : no(404);
+  // GET /api/canvas/export (kit-1496), past the dashboard's data-GET guards; a POST passed D.canvasPost above
+  if (pathname === '/api/canvas/export') return req.method === 'GET' ? D.canvas.export(searchParams.get('slug'), searchParams.get('target'), searchParams.get('at')).then(answer) : no(404);
   if (req.method !== 'GET' || pathname !== '/api/canvas/doc') return DASH_NEXT;
   return D.canvas.doc(searchParams.get('slug'), searchParams.get('at')).then(answer);
 }
