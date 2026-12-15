@@ -1,0 +1,7 @@
+{
+  "file": "test/presence-faces.test.mjs",
+  "ticket": "kit-1764-apps-port-presence",
+  "sha256": "6b5e5eeec2ca71b726b2d03faebb0b29afb5161a8f195267e06a54b645696b3b",
+  "source_sha256": "0c7d09fca7eb43e59c899c3c204f9876c0cfb8c3708bae98d8f61162d22481f3",
+  "note": "kit-1764-apps-port-presence: A37 runs the block is the app's built shell and presence client (lib-dist), wired as the app's views wire it, in place of index.html's devteam-shell-js; frame refusals the old page has too are spared, at the page's own origin and, on a preview's page, at its lens; every assertion as main has it."
+}

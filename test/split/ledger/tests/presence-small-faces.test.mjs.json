@@ -1,0 +1,7 @@
+{
+  "file": "test/presence-small-faces.test.mjs",
+  "ticket": "kit-1764-apps-port-presence",
+  "sha256": "1733be1c019711e32d2325ccd796013b71f58b1711f570d4f7ee8c654a901540",
+  "source_sha256": "e38139957f263aa3d39f3b27fb9a6ee3d3b8b5321721e86c8d07cf19aca437fb",
+  "note": "kit-1764-apps-port-presence: A27 and A28 run the block is the app's built shell and presence client (lib-dist), wired as the app's views wire it, in place of index.html's devteam-shell-js; A29 runs it in an empty vm and pins the top-level names of both files, main's list but SUBPAGES (kit-1565 ports it) and the port's wiring; a frame refusal at the page's own origin, which the old page has too, is spared; every other assertion as main has it."
+}
