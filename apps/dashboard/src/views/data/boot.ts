@@ -21,6 +21,7 @@ import { esc } from '../shell';
 import { $ } from '../shell/page';
 import { shell, viewer } from '../shell/state';
 import { hubRouteStart } from '../../lib/hub-route';
+import { earlyHubBase } from '../terminal/early';
 import { pageClock } from '../board/changelog';
 import { Q_RULE_MAX, Q_WORDS_MAX, qApart, qCountPaint, qNum, qSentWords, qTooLong } from '../../lib/question-detail';
 import { hubCountsPost } from './hub-counts';
@@ -201,8 +202,11 @@ export function inboxTitle(d: Loose) {
 export function bootData() {
   window.addEventListener('hashchange', () => { if (shell.DATA) route(); else dataState.TH_CARRY = null; });
   // the hub route (lib/hub-route.ts), its hashchange listener after the router's, as the page's comment asks. A
-  // hub-base the hub sends before this runs is missed; the next one, on a select or a route, is taken (kit-1806).
-  hubRouteStart(window, { viewer: !!viewer() });
+  // hub-base the hub sent before this ran (on the frame's load) was kept by views/terminal/early.ts: it goes
+  // through the hub route's own listener and guards, once everything that posts a head is in place (kit-1806).
+  const onBase = hubRouteStart(window, { viewer: !!viewer() });
+  const base = earlyHubBase();
+  if (onBase && base) onBase(base);
   onPop(() => { thFreshness(); if (dataState.TH_CARRY && location.hash === dataState.TH_CARRY_FROM) dataState.TH_CARRY = null; });
   onPop(() => { if (!ROUTE_COLD) stampEntry(); });
   $('drawer-close')?.addEventListener('click', closeDrawer);
