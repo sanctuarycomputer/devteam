@@ -1,0 +1,29 @@
+diff --git a/test/gateway-alpha.test.mjs b/test/gateway-alpha.test.mjs
+index 5c9c63729f813726773a3c291f57799aae579157..415fd009087896cfaecbbab1298d1025ffac6591 100644
+--- a/test/gateway-alpha.test.mjs
++++ b/test/gateway-alpha.test.mjs
+@@ -17,7 +17,7 @@ import os from 'node:os';
+ import path from 'node:path';
+ import { fileURLToPath } from 'node:url';
+ import { ecKeys } from './lib/jwk.mjs';
+-import { PORTS, freePort } from './lib/kit.mjs';
++import { PORTS, freePort, kit } from './lib/kit.mjs';
+ import { cliRead } from './lib/cli-source.mjs';
+ 
+ // lib/kit.mjs has dropped every DEVTEAM_* of the shell (its HARNESS_ENV switches aside); this file
+@@ -302,8 +302,13 @@ test('A3: /next/ pages carry hubCsp with only script-src (\'self\' and the page\
+ test('A4: the hub page\'s and every other route\'s policy is byte-identical to before', async (t) => {
+   const gw = await gateway(t, alphaEnv(GOOD.dir));
+   const r = (p, o = {}) => gw.req('GET', p, { headers: NAV, ...o });
+-  assert.equal((await r('/')).headers['content-security-policy'], hubPolicy(gw), 'the hub page');
+-  assert.equal((await r('/index.html')).headers['content-security-policy'], hubPolicy(gw), 'the hub page by name');
++  // kit-1783 (apps@1 Serving, kit-1021): in the tree the hub page is the kit's built hub, under
++  // alphaCsp(hubCsp, the build's / hashes): script-src 'self' and those hashes, style-src 'self'
++  // 'unsafe-inline', font-src 'self' after img-src
++  const built = JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'hub', 'csp-hashes.json'), 'utf8')).pages['/'];
++  const treeHub = `default-src 'none'; script-src 'self'${built.map((h) => ` '${h}'`).join('')}; style-src 'self' 'unsafe-inline'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; img-src 'self'; font-src 'self'; frame-src http://${gw.term} http://proj.${gw.box}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
++  assert.equal((await r('/')).headers['content-security-policy'], treeHub, 'the hub page');
++  assert.equal((await r('/index.html')).headers['content-security-policy'], treeHub, 'the hub page by name');
+   assert.equal((await r('/auth/login', { signedIn: false })).headers['content-security-policy'], PAGE_POLICY, 'sign-in');
+   assert.equal((await r('/', { host: gw.term })).headers['content-security-policy'], termPolicy(gw), 'the terminal');
+   assert.equal((await r('/next/', { host: `proj.${gw.box}`, signedIn: false })).headers['content-security-policy'], PAGE_POLICY, 'a project\'s signed-out page');

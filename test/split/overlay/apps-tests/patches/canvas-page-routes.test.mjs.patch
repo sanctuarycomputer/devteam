@@ -1,0 +1,33 @@
+diff --git a/test/canvas-page-routes.test.mjs b/test/canvas-page-routes.test.mjs
+index 6b1d24d5bbb19d2584839f96c3e2f82de8b5822d..be8be11e6fd283f47a6411099cab15e69eb5edf9 100644
+--- a/test/canvas-page-routes.test.mjs
++++ b/test/canvas-page-routes.test.mjs
+@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
+ import fs from 'node:fs';
+ import http from 'node:http';
+ import path from 'node:path';
+-import { dashboardOnFreePort, fleetFixture, PORTS, testDir, write } from './lib/kit.mjs';
++import { dashboardOnFreePort, fleetFixture, kit, PORTS, testDir, write } from './lib/kit.mjs';
+ import { openCanvas, request } from './lib/canvas-fake.mjs';
+ import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+ import { BANNER, DOM_GONE, EVERY, IMG, IMG_FILE, PAGE_FILE, ackOf, afterWelcome, body, closePageSocket, editsTimed, gotOf, kept, live, open, recorder, rename, shownText, welcomeCount, within } from './lib/canvas-fixture.mjs';
+@@ -93,12 +93,17 @@ check('C1 GET /view/canvas/<slug> serves canvas.html under exactly the design\'s
+   B.canvas('demo');
+   const r = await request(`${B.url}/view/canvas/demo`);
+   assert.equal(r.status, 200, 'GET /view/canvas/demo: 200');
+-  assert.equal(r.headers['content-security-policy'], POLICY, 'the policy, exactly');
++  // kit-1783 (apps@1 Serving): in the tree the page is the dashboard build's /view/canvas/, under the
++  // design's policy with script-src 'self' and the build's hashes for that route
++  const built = JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'dashboard', 'csp-hashes.json'), 'utf8')).pages['/view/canvas/'];
++  const policy = POLICY.replace("script-src 'self' 'unsafe-inline'", `script-src 'self'${built.map((h) => ` '${h}'`).join('')}`);
++  assert.equal(r.headers['content-security-policy'], policy, 'the policy, exactly');
+   assert.match(r.headers['content-type'], /^text\/html/, 'HTML');
+   assert.equal(r.headers['cache-control'], 'no-store', 'no-store');
+   assert.equal(r.headers['x-content-type-options'], 'nosniff', 'nosniff');
+   assert.equal(r.headers['referrer-policy'], 'no-referrer', 'no referrer');
+-  assert.ok(r.body.equals(cliRead(fs.readFileSync, fs, PAGE_FILE)), "the body is canvas.html's bytes");
++  // kit-1783 (apps@1 Serving): the build's view/canvas/index.html
++  assert.ok(r.body.equals(cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'dashboard', 'view', 'canvas', 'index.html'))), "the body is canvas.html's bytes");
+ });
+ 
+ check('C2 the page route answers only GET, and only a slug', async () => {

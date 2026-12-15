@@ -1,0 +1,158 @@
+diff --git a/test/box-health-page.test.mjs b/test/box-health-page.test.mjs
+index 90e1c09047b6c6234b9ee011d4d73e2a5d6b206a..4958eb7a4fe652335ac732efbdc33ec1212e5de1 100644
+--- a/test/box-health-page.test.mjs
++++ b/test/box-health-page.test.mjs
+@@ -1,10 +1,10 @@
+ // The hub's Overview opens with the box strip (kit-847): from the hub's /box-health.json (box-health@1),
+ // in place of the memory line, a lead line (room for workers and what limits it), four tiles (CPU, Memory,
+ // Disk, Disk waits) that each open a panel, and the box line at the foot; the Memory tile's panel holds the
+-// 24-hour memory line. A hub without the route keeps the memory line. Its rules are a pure block of
+-// hub.html (box-memory), run here under node:vm over every answer of the contract's fake
++// 24-hour memory line. A hub without the route keeps the memory line. Its rules are a pure module of
++// the hub app (hub-overview-box-health), run here over every answer of the contract's fake
+ // (test/fixtures/box-health/contract/answer.mjs); the page runs in headless Chrome against a fixture hub
+-// serving the fake's respond(). The words below are the mock's (project/artifacts/box-health-mock in
++// serving the built hub (docs/devteam/apps/hub/) and the fake's respond(). The words below are the mock's (project/artifacts/box-health-mock in
+ // devteam-dev), with the differences the spec names ("Full:" for "No room", the just-restarted lead).
+ // Run: env -u TMUX HOME="$(mktemp -d)" /usr/local/bin/node --test --test-concurrency=2 test/box-health-page.test.mjs
+ // (Node 22: on 18 the Chrome tests skip).
+@@ -16,23 +16,40 @@ import http from 'node:http';
+ import os from 'node:os';
+ import { pathToFileURL } from 'node:url';
+ import path from 'node:path';
+-import vm from 'node:vm';
+ import { freePort, kit, testDir, until } from './lib/kit.mjs';
+ import { canDrive, openChrome } from './lib/chrome.mjs';
+ import { answer, respond, STATES, MORE, NOW, CLAUDE_WHY, CLAUDE_WHY_OTHER } from './fixtures/box-health/contract/answer.mjs';
+ import { cliRead } from './lib/cli-source.mjs';
+ 
+-const hubHtml = () => cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'hub.html'), 'utf8');
++const HUB_APP = path.join(kit, 'apps', 'hub');
++const hubHtml = () => cliRead(fs.readFileSync, fs, path.join(HUB_APP, 'index.html'), 'utf8');
++// The built hub's other files, as the gateway's asset hook serves the export (kit-1021): a regular
++// file under dir, no '..' or NUL, by a type from its extension; else false, and the caller answers.
++const BUILD_TYPES = Object.assign(Object.create(null), { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', txt: 'text/plain; charset=utf-8', json: 'application/json', svg: 'image/svg+xml', png: 'image/png', ico: 'image/x-icon', webp: 'image/webp', woff2: 'font/woff2' });
++function serveBuild(s, dir, pathname) {
++  let rel;
++  try { rel = decodeURIComponent(pathname); } catch { return false; }
++  const type = BUILD_TYPES[path.extname(rel).slice(1)];
++  if (!type || rel.includes('\0') || rel.split('/').includes('..')) return false;
++  const file = path.join(dir, rel);
++  try { if (!fs.lstatSync(file).isFile()) return false; } catch { return false; }
++  s.writeHead(200, { 'content-type': type });
++  s.end(cliRead(fs.readFileSync, fs, file));
++  return true;
++}
++// the hub app's source, for what only its text shows (A16)
++const appText = (f) => cliRead(fs.readFileSync, fs, path.join(testDir, '..', 'apps', 'hub', 'src', f), 'utf8');
++// the strip's rules: the hub app's own module (apps/hub/src/lib/hub-overview-box-health.ts, compiled by its build)
++const BOX_HEALTH = path.join(testDir, '..', 'apps', 'hub', 'lib-dist', 'lib', 'hub-overview-box-health.js');
++const RULES = fs.existsSync(BOX_HEALTH) ? await import(pathToFileURL(BOX_HEALTH).href) : null;
+ const plain = (v) => JSON.parse(JSON.stringify(v)); // out of the vm's realm, for deepEqual
+-// the box-memory block, run alone: it reads nothing outside its region
+ function strip() {
+-  const html = hubHtml();
+-  const from = html.indexOf('/* box-memory start */');
+-  const src = html.slice(from, html.indexOf('/* box-memory end */'));
+-  assert.ok(from >= 0 && src.length > 500, 'the box-memory block is marked in hub.html');
+-  const ctx = vm.createContext({});
+-  vm.runInContext(`${src}\n;globalThis.api = { boxHealthView, boxHealthPlan, boxHealthAnswer };`, ctx);
+-  return ctx.api;
++  assert.ok(RULES, 'build apps/hub first (npm run build): no lib-dist/lib/hub-overview-box-health.js');
++  // the module's one copied line is the memory module's text (ruling m-20261129-043157380: a lib imports no other)
++  const lineOf = (m) => /^(?:export )?(const memoryMap = .*)$/m.exec(appText(`lib/${m}.ts`))?.[1];
++  assert.ok(lineOf('hub-overview-box-health'));
++  assert.equal(lineOf('hub-overview-box-health'), lineOf('hub-overview-memory'), "memoryMap is the memory module's");
++  return RULES;
+ }
+ const view = (a, failed = false) => plain(strip().boxHealthView(a, failed));
+ const tiles = (v) => v.tiles.map((t) => [t.name, t.value, t.unit, t.sub, t.amber]);
+@@ -279,20 +296,24 @@ test('A6: "as of" its time when the last ask failed', () => {
+ });
+ 
+ test('A16: the three stub regions sit inside box-memory and box-memory-css', () => {
+-  const html = hubHtml();
+-  const span = (name) => {
+-    const a = html.indexOf(`/* ${name} start */`), b = html.indexOf(`/* ${name} end */`);
++  // in the app: the functions' regions in the strip's own module, the CSS ones in the Overview's stylesheet
++  const js = appText('views/hub-overview/box-health.ts'), css = appText('views/hub-overview/hub-overview.css');
++  const span = (text, name) => {
++    const a = text.indexOf(`/* ${name} start */`), b = text.indexOf(`/* ${name} end */`);
+     assert.ok(a >= 0 && b > a, `${name} is a region`);
+-    assert.equal(html.indexOf(`/* ${name} start */`, a + 1), -1, `${name} once`);
++    assert.equal(text.indexOf(`/* ${name} start */`, a + 1), -1, `${name} once`);
+     return [a, b];
+   };
+-  const inside = (inner, outer) => { const [a, b] = span(inner), [c, d] = span(outer); assert.ok(c < a && b < d, `${inner} inside ${outer}`); return html.slice(a, b); };
++  const [c, d] = span(css, 'box-memory-css');
+   for (const [part, fn] of [['claude', 'boxHealthClaudeEl'], ['pool', 'boxHealthPoolEl'], ['whatif', 'boxHealthWhatIfEl']]) {
+-    assert.match(inside(`box-health-${part}`, 'box-memory'), new RegExp(`function ${fn}\\(answer\\) \\{`), `${fn} is in its region`);
+-    inside(`box-health-${part}-css`, 'box-memory-css');
++    const [a, b] = span(js, `box-health-${part}`);
++    const region = js.slice(a, b);
++    assert.match(region, new RegExp(`function ${fn}\\(answer: Loose\\): Loose \\{`), `${fn} is in its region`);
++    const [x, y] = span(css, `box-health-${part}-css`);
++    assert.ok(c < x && y < d, `box-health-${part}-css inside box-memory-css`);
++    const f = new Function(`${region.replaceAll(': Loose', '').replaceAll('export ', '')}; return ${fn};`)();
++    assert.equal(f(answer('normal')), null, 'empty until its ticket');
+   }
+-  const { boxHealthClaudeEl, boxHealthPoolEl, boxHealthWhatIfEl } = (() => { const from = html.indexOf('/* box-memory start */'); const ctx = vm.createContext({}); vm.runInContext(`${html.slice(from, html.indexOf('/* box-memory end */'))}\n;globalThis.api = { boxHealthClaudeEl, boxHealthPoolEl, boxHealthWhatIfEl };`, ctx); return ctx.api; })();
+-  for (const f of [boxHealthClaudeEl, boxHealthPoolEl, boxHealthWhatIfEl]) assert.equal(f(answer('normal')), null, 'empty until its ticket');
+ });
+ 
+ // ----- the page, in headless Chrome ---------------------------------------------------------------
+@@ -308,7 +329,7 @@ const shifted = (readings, lastAgo = 60000) => { const by = Date.now() - lastAgo
+ function hello(name, port) {
+   return { devteam: 1, name, root: `/srv/${name}`, port, kit: 'v0.64.0', viewer: 1, inbox: 0, threads: { you: 0, waiting: 0, ready: 0 }, fleet: { mode: 'run', workers: 1 }, pulse: { state: 'moving', blocking: null, working: 1, last_activity: new Date().toISOString(), activity: Array(84).fill(0), activity_of: 'commits', attention: [], open_tickets: 2, done_tickets: 1, blocked_tickets: 0, goals_open: 1, goal: { title: `${name}'s goal`, done: 1, total: 3 } } };
+ }
+-// A hub serving hub.html, instances.json, /memory.json (the fixture day) and /box-health.json from the
++// A hub serving the built hub (its index.html at /, its other files beside it), instances.json, /memory.json (the fixture day) and /box-health.json from the
+ // fake's respond(F.state, url), or F.mode: ok, 404, 502, 500, drop (the socket destroyed); F.patch
+ // changes a 200's answer; F.hold keeps each /box-health.json answer back that many ms (its mode read as
+ // the ask arrives); F.asks holds each /box-health.json query, F.memAsks each /memory.json one, F.listAsks
+@@ -340,6 +361,7 @@ async function stripHub(t, { state = 'normal', mode = 'ok', projects = ['alpha']
+       };
+       return F.hold ? setTimeout(answer, F.hold) : answer();
+     }
++    if (q.method === 'GET' && serveBuild(s, HUB_APP, u.pathname)) return;
+     send(404, {});
+   }));
+   F.url = `http://127.0.0.1:${hubPort}/#overview`;
+@@ -369,9 +391,10 @@ const tokenColor = (prop, token) => `(() => { const d = document.createElement('
+ const tick = (p, fresh = false) => p.ev(`(async () => { const end = Date.now() + 8000; while (BH.inFlight) { if (Date.now() > end) throw new Error('tick: the page ask is still out after 8 s'); await new Promise((r) => setTimeout(r, 20)); } ${fresh ? 'BH.answer = null; BH.whole = false;' : ''} BH.askedAt = 0; await boxHealthTick(); return true; })()`);
+ // just after one of the page's 10 s repaints, which end in paintOverview (and closed an open ⋯ menu before kit-1584): what
+ // follows has most of 10 s before the next one. The hub notes the repaint's instances.json ask, and the page
+-// the time of each paint (paintOverview, wrapped once here)
++// the time of each paint: the app's modules call paintOverview directly, so a wrap of the global sees none of
++// them; each paint puts a new .ov-head in #ov-body, and the strip's own ticks don't, so that is watched, once
+ async function afterRepaint(F, p) {
+-  await p.ev('window.__paintAt ??= (() => { const paint = paintOverview; paintOverview = function () { window.__paintAt = Date.now(); return paint(); }; return 0; })()');
++  await p.ev(`window.__paintAt ??= (() => { new MutationObserver((ms) => { if (ms.some((m) => [...m.addedNodes].some((n) => n.classList?.contains('ov-head')))) window.__paintAt = Date.now(); }).observe(document.getElementById('ov-body'), { childList: true }); return 0; })()`);
+   const n = F.listAsks.length;
+   await until(() => F.listAsks.length > n, 'the next 10 s repaint');
+   await p.until('its paint', `window.__paintAt >= ${F.listAsks[n]}`);
+@@ -521,13 +544,12 @@ test('A11: names holding markup are text', CHROME, async (t) => {
+ });
+ 
+ test('A16: the strip calls each stub', () => {
+-  const html = hubHtml();
+-  const body = html.slice(html.indexOf('function boxHealthEl() {'), html.indexOf('/* box-health-whatif start */'));
++  const js = appText('views/hub-overview/box-health.ts');
++  const body = js.slice(js.indexOf('function boxHealthEl(): Loose {'), js.indexOf('/* box-health-whatif start */'));
+   for (const fn of ['boxHealthWhatIfEl(BH.answer)', 'boxHealthClaudeEl(BH.answer)', 'boxHealthPoolEl(BH.answer)']) assert.ok(body.includes(fn), `boxHealthEl calls ${fn}`);
+ });
+ 
+ // ----- no route, failures, and the memory line beside the strip (Task 3) -----------------------------
+-const HUB_PAGE = path.join(testDir, '..', 'docs', 'devteam', 'dashboard', 'hub.html');
+ // the gateway, imported once and only by the test that needs it, after lib/kit.mjs set DEVTEAM_HUB_PORT
+ let gw = null;
+ const gateway = () => (gw ??= (delete process.env.DEVTEAM_CLAIM_TOKEN, import(pathToFileURL(path.join(testDir, '..', 'cloud', 'gateway.mjs')).href)));
+@@ -584,7 +606,7 @@ test('A12: no route through a real gateway in front of a hub without it', CHROME
+   fs.writeFileSync(ttydPage, 'ttyd');
+   const port = await freePort();
+   const G = await gateway();
+-  const g = G.createGateway({ publicUrl: `http://box.localhost:${port}`, dir, ttydPort: await freePort(), ttydPage, uploadsDir: uploads, hubPage: HUB_PAGE, uploadMax: 1024 * 1024, log: () => {} });
++  const g = G.createGateway({ publicUrl: `http://box.localhost:${port}`, dir, ttydPort: await freePort(), ttydPage, uploadsDir: uploads, hubApp: HUB_APP, uploadMax: 1024 * 1024, log: () => {} });
+   await new Promise((r, j) => { g.server.once('error', j); g.server.listen(port, '127.0.0.1', r); });
+   defer(t, () => new Promise((r) => { g.server.closeAllConnections?.(); g.server.close(r); }));
+   const p = await hubPage(t, `http://box.localhost:${port}/#overview`, { cookie: token.toString('base64url') });

@@ -1,0 +1,7 @@
+{
+  "file": "test/page-seam.test.mjs",
+  "ticket": "kit-1783-served-page-tests-and-stale-copies",
+  "sha256": "c45e806e4a7db83973dcaee2e7882babcf6c1258a4feec7ee1b7f8fb06ba19ce",
+  "source_sha256": "23b2c8019f79b015ea109a0dd05ba8bc8aa32edf6d2963c08eeb28237087a82b",
+  "note": "kit-1783: S3, S4 and S8 expect the app's page bytes, the policy built from the build's csp-hashes.json and the 503 notice when no build is there; S5 names servePageAsset and alphaServe; S7 edits the file that declares each function and expects an image change (red until kit-1746)."
+}
