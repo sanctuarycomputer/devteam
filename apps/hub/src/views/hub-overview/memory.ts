@@ -4,6 +4,7 @@
 // the read made root-absolute (`/${url}`: the hub is served at / and under /next) and memoryTick's name kept.
 import { hubShellState as hs } from '../hub-shell/state';
 import { MEMORY_ASK_MS, MEMORY_H, MEMORY_W, memoryAnswer, memoryPlan, memoryView } from '../../lib/hub-overview-memory';
+import { bhShown, boxHealthEl, boxHealthStart } from './box-health';
 import { el } from './cards';
 import { paintOverview } from './paint';
 
@@ -43,6 +44,8 @@ export function memoryStart(): void {
   MEM.started = true;
   memoryTick();
   setInterval(memoryTick, MEMORY_ASK_MS);
+  // the box strip asks on its own clock (kit-847)
+  boxHealthStart();
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || !MEM.open || e.defaultPrevented || hs.selected !== hs.OVERVIEW) return;
     // only from the line itself or from nowhere: the ⋯ menu's own Escape runs first and puts the
@@ -77,8 +80,10 @@ export function memoryTable(caption: string, rows: Loose) {
   t.append(body);
   return t;
 }
-// the section under the head, or null with no reading to show
+// the section under the head: the box strip when the hub gives box health (kit-847), else the memory
+// line, or null with no reading to show
 export function memoryEl(): Loose {
+  if (bhShown()) { const strip = boxHealthEl(); if (strip) return strip; }
   const v = memoryView(MEM.day, Date.now());
   if (!v) return null;
   if (!v.kinds) MEM.open = false;
