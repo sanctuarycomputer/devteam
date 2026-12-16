@@ -656,3 +656,20 @@ test('salience O7: an owner line under the act bar opens no answer latch, howeve
   assert.ok(s.get(key).s < 0.45, `S ${s.get(key).s} stays under the act bar`);
   assert.deepEqual([latchOf(W.state(T + HOUR / 2), key).answer, latchOf(s, key).answer], [false, false], 'an owner line under the bar is owed nothing');
 });
+
+test('salience O8: a record that closed nothing moves no bar, and keeps the level it found', () => {
+  const W = world('o8');
+  const key = 'sub-bar';
+  W.note(KIT1, key, { clarity: 0.8, stake: 3, urgency: 3 }); // 0.40: over orient, under act
+  W.put('supervisor', 'act', ACT(key), T + HOUR); // closes the explanation; the answer latch was owed nothing
+  const at1 = W.state(T + HOUR).get(key).s;
+  W.note(KIT2, key, { clarity: 0.3 }, T + 90 * 60000); // S up a little, still under act
+  const act2 = W.put('supervisor', 'act', ACT(key), T + 100 * 60000); // closes nothing
+  W.finding(key, { severity: 1 }, T + 2 * HOUR); // S over act, under what the first act saw + 0.2
+  valid(W);
+  const m = W.state(T + 3 * HOUR).get(key);
+  assert.ok(m.s >= 0.45 && m.s < at1 + 0.2 && W.state(T + 100 * 60000).get(key).s > at1 + 0.005, `S ${at1} at the first act, ${W.state(T + 100 * 60000).get(key).s} at the second, ${m.s} after the finding`);
+  const l = m.latch.answer;
+  assert.deepEqual([l.owed, l.since, l.answered_by], [true, iso(T + 2 * HOUR), act2], 'owed from the finding: no record that closed nothing raised its bar');
+  assert.equal(two(l.level), two(at1), 'level is S at the first record that named it, since none closed the answer latch');
+});
