@@ -1,0 +1,6 @@
+{
+  "on": "build-done",
+  "do": {
+    "check": "true"
+  }
+}

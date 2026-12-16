@@ -1,0 +1,15 @@
+{
+  "name": "api-docs",
+  "on": "build-done",
+  "when": {
+    "paths": [
+      "app/controllers/api/**",
+      "config/routes.rb"
+    ]
+  },
+  "do": {
+    "check": "node scripts/api-docs-touched.mjs"
+  },
+  "else": "Update the api-docs artifact for the endpoints you changed.",
+  "effect": "block"
+}

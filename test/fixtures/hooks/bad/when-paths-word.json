@@ -1,0 +1,10 @@
+{
+  "name": "pathy",
+  "on": "build-done",
+  "when": {
+    "paths": "app/**"
+  },
+  "do": {
+    "check": "true"
+  }
+}

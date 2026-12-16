@@ -1,0 +1,8 @@
+{
+  "name": "halfway",
+  "on": "before-stop",
+  "do": {
+    "check": "true"
+  },
+  "retries": 1.5
+}

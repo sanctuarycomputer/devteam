@@ -74,7 +74,7 @@ test('a kit change that gives an owner key a default it had none of is the owner
 test('the head kit\'s OWNER_SETTINGS counts: a key it makes the owner\'s, with a moved default, is refused', () => {
   const F = fleetFixture('drift-head-owner');
   try {
-    chore(F, 'kit-headowner', kitEdit('\nconst OWNER_SETTINGS = {\n', '\nconst OWNER_SETTINGS = {\n  stale_after_minutes: \'governance-edit\',\n', '\n  stale_after_minutes: 30,\n', '\n  stale_after_minutes: 31,\n'));
+    chore(F, 'kit-headowner', kitEdit('const OWNER_SETTINGS = {\n', 'const OWNER_SETTINGS = {\n  stale_after_minutes: \'governance-edit\',\n', '\n  stale_after_minutes: 30,\n', '\n  stale_after_minutes: 31,\n'));
     const r = merge(F, 'kit-headowner', '--approved', ask(F, 'gate-change'));
     assert.notEqual(r.status, 0, `refused: ${r.text}`);
     assert.match(r.text, /stale_after_minutes's default changes from 30 to 31, and settings\.md leaves it unset/);
