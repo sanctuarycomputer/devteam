@@ -2334,8 +2334,11 @@ function schemaErrors(schema, value, where) {
 const MONTHLY = /^(owner|supervisor|plan-[a-z0-9]+(?:-[a-z0-9]+)*?)-\d{4}-\d{2}$/;
 // responder.jsonl is the responder's (responder-1): it falls to the last rule, and no ticket id can be
 // "responder", since a keyed ticket id carries a -NN- number.
+// outside/<writer>.jsonl is an outside writer's (outside@1), which has a file nowhere else.
 function writerOfFile(name) {
   const base = name.replace(/\.jsonl$/, '');
+  if (base.startsWith('outside/')) return OUTSIDE_WRITER.test(base.slice(8)) ? base.slice(8) : null;
+  if (OUTSIDE_WRITER.test(base)) return null;
   const m = MONTHLY.exec(base);
   if (m) return m[1];
   if (/^(owner|supervisor)(-|$)/.test(base)) return null;
@@ -2345,7 +2348,12 @@ function writerOfFile(name) {
 // class of its own with a ticket's rank (x-authority): it replies in its own thread only.
 const SESSION_WRITER = /^session-(t-\d{8}-\d{9}-[a-z0-9]+(?:-[a-z0-9]+)*)$/;
 const sessionThreadOf = (by) => SESSION_WRITER.exec(String(by ?? ''))?.[1] ?? null;
-const writerClass = (by) => (by === 'owner' || by === 'supervisor' || by === 'responder' ? by : SESSION_WRITER.test(by) ? 'session' : /^plan-[a-z0-9-]+$/.test(by) ? 'planner' : 'ticket');
+// outside@1 (kit-1416): the writer of one outside system's observations in one month,
+// outside-<system>-m<yyyymm>, then -2, -3 as its file fills. The system ([1]) is 1 to 4 slug segments, at
+// most 40 characters, none an m and six digits, and none two or more digits alone, so no ticket id
+// (<key>-<nn>-<slug>) is ever one: outside-12-fix and outside-12-m202612 are tickets.
+const OUTSIDE_WRITER = /^outside-(?=[a-z0-9-]{1,40}-m\d{6}(?:-\d+)?$)((?!(?:m\d{6}|\d{2,})-)[a-z0-9]+(?:-(?!(?:m\d{6}|\d{2,})-)[a-z0-9]+){0,3})-m\d{4}(?:0[1-9]|1[0-2])(?:-(?:[2-9]|[1-9]\d{1,2}))?$/;
+const writerClass = (by) => (by === 'owner' || by === 'supervisor' || by === 'responder' ? by : SESSION_WRITER.test(by) ? 'session' : OUTSIDE_WRITER.test(by) ? 'outside' : /^plan-[a-z0-9-]+$/.test(by) ? 'planner' : 'ticket');
 const planFeature = (by) => (writerClass(by) === 'planner' ? by.slice('plan-'.length) : null);
 
 // planner-asks-1: the only fields a planner's question line may carry, what ask writes for it. Every
@@ -26229,7 +26237,7 @@ const stageOf = (o) => { const s = Object.hasOwn(OODA.stages, o?.type ?? '') ? O
 // The sources each writer may name for itself (observe --source); sensor, metrics and spend are the
 // kit's own, read off its own lines, never given. The supervisor records what the owner said (an
 // answer, a thread, the chat), but never speaks as the owner.
-const SOURCE_FOR = { ticket: ['worker'], planner: ['planner'], supervisor: OODA.sources.filter((s) => !['sensor', 'metrics', 'spend', 'owner', 'worker', 'planner', 'responder'].includes(s)), owner: ['owner', 'owner-answer', 'owner-thread', 'owner-chat'], responder: ['responder'] };
+const SOURCE_FOR = { ticket: ['worker'], planner: ['planner'], supervisor: OODA.sources.filter((s) => !['sensor', 'metrics', 'spend', 'owner', 'worker', 'planner', 'responder', 'outside'].includes(s)), owner: ['owner', 'owner-answer', 'owner-thread', 'owner-chat'], responder: ['responder'], outside: ['outside'] };
 // An owner-* source on a line someone else wrote is a claim about the owner's words, so it counts
 // only when its ref is the record that holds them: an answered question (the owner's answer) for
 // owner-answer, the owner's turn or thread for owner-thread, either for owner-chat. A ref that
