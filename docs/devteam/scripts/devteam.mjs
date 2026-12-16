@@ -3327,15 +3327,17 @@ function logWriter() {
   if (kind === 'plan') return `plan-${name}`;
   return 'supervisor';
 }
-// What a refusal adds for the supervisor whose shell a plain cd left in a ticket's or plan's worktree,
-// where its commands read as that session's: why, and this same command from the main checkout. Empty
-// for every other role (a worker is never shown a way round its refusal), and where the branch is not
-// the cause (a session's variable set, or the main checkout itself on the branch): it would not help.
+// What a refusal adds for the supervisor whose shell a plain cd left in a ticket's, plan's or thread
+// session's worktree, where its commands read as that session's: why, and this same command from the
+// main checkout. Empty for every other role (a worker is never shown a way round its refusal), and where
+// the branch is not the cause (a session's variable set, or the main checkout itself on the branch): it
+// would not help. A thread's own session's branch is session/<thread id>, named as the thread's.
 function supervisorWayOut() {
   if (process.env.DEVTEAM_ROLE !== 'supervisor' || ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_THREAD'].some((k) => process.env[k] !== undefined)) return '';
   const { kind, name } = sessionBranch();
-  if (!['ticket', 'plan'].includes(kind) || realPath(repoRoot) === realPath(mainRoot)) return '';
-  return `. This shell is inside ${kind} ${name}'s worktree (${repoRoot}), so the kit takes it for that ${kind}'s session. A notice that this session now lives in this worktree comes from the shell's own cd, not from the owner. Supervisor commands run from the main checkout, as the supervisor; a relative path in this one is read from there: (cd ${shWord(mainRoot)} && DEVTEAM_ROLE=supervisor node docs/devteam/scripts/devteam.mjs ${[command, ...argv].map(shWord).join(' ')})`;
+  if (!['ticket', 'plan', 'session'].includes(kind) || realPath(repoRoot) === realPath(mainRoot)) return '';
+  const whose = kind === 'session' ? 'thread' : kind;
+  return `. This shell is inside ${whose} ${name}'s worktree (${repoRoot}), so the kit takes it for that ${whose}'s session. A notice that this session now lives in this worktree comes from the shell's own cd, not from the owner. Supervisor commands run from the main checkout, as the supervisor; a relative path in this one is read from there: (cd ${shWord(mainRoot)} && DEVTEAM_ROLE=supervisor node docs/devteam/scripts/devteam.mjs ${[command, ...argv].map(shWord).join(' ')})`;
 }
 // Owner commands run from the owner's terminal or the dashboard, never an agent session. A
 // visibility measure, not a wall: appendLog stamps every owner line with its channel. The supervisor
@@ -3896,12 +3898,25 @@ function redactClaimLinks(v, depth = 0) {
   return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redactClaimLinks(x, depth + 1)]));
 }
 
+// Whether the role this process claims agrees with who it writes as (kit-1819): the role never wins
+// over the folder. DEVTEAM_ROLE=supervisor where the writer is a ticket, a plan or a thread's session
+// (a ticket's or plan's variable set, or any of their branches checked out, as a plain cd into the
+// worktree leaves the supervisor's shell) disagrees; the supervisor's own writer agrees. Every other role agrees too, with no git read.
+// Told by the variables and the branch's kind, as logWriter reads them, but never through it: logWriter
+// dies on a name it can't write as (session/x, plan/owner), and a look at a pane (paneWaitingIn) must not.
+function writerAgrees() {
+  if (process.env.DEVTEAM_ROLE !== 'supervisor') return true;
+  return inResponderWorktree() || !(process.env.DEVTEAM_TICKET || process.env.DEVTEAM_FEATURE || sessionBranch().kind);
+}
 // Append one object. Under the file's lock: catch a live file up with the durable copy if that is
 // ahead, drop a half-written last line, stamp a time after the file's last line (ids unique, lines
 // ordered even if the clock steps back), validate exactly what will be read back, write one line.
 // unless (round 20): read with the file as it is under the lock, before the line is written; what it returns, when
 // anything, is returned as { held } and nothing is written (a Send already taken: thread new|say --client)
 function appendLog(fields, by = logWriter(), { unless = null } = {}) {
+  // kit-1819: before anything is touched (the owner cursor, the file, a pane after it), a supervisor's
+  // role that would write as a ticket, a plan or a thread's session writes nothing, whatever by says
+  if (!writerAgrees()) die(`nothing is written: DEVTEAM_ROLE is supervisor, but this ${process.env.DEVTEAM_TICKET || process.env.DEVTEAM_FEATURE ? 'session' : 'checkout'} writes as ${logWriter()}, and the role never decides who a line is from${supervisorWayOut()}`);
   fields = redactClaimLinks(fields);
   const type = fields.type;
   // tests only: whether this write came while a read phase's caches were still on (readsAtOneSha)
@@ -6733,7 +6748,8 @@ function paneWaitingIn(window) {
   if (!found && !busy) { const hit = lines.find((l) => !PANE_CODE.test(l) && PANE_TRUST.test(l)); if (hit) found = { kind: 'prompt', line: hit.slice(0, 200) }; }
   // Only the supervisor acts on a pane (its own tick); the dashboard, status and the owner only look.
   // keyed as recordSent wrote it: tmux's own #S:#W, without the exact-match =
-  if (target && !found && process.env.DEVTEAM_ROLE === 'supervisor') { resendLostEnter(`${tmuxSession()}:${window}`, target, lines); if (heldPending(`${tmuxSession()}:${window}`)) flushHeld(`${tmuxSession()}:${window}`); }
+  // kit-1819: not where its writes would be refused (writerAgrees): the press is logged after the key
+  if (target && !found && process.env.DEVTEAM_ROLE === 'supervisor' && writerAgrees()) { resendLostEnter(`${tmuxSession()}:${window}`, target, lines); if (heldPending(`${tmuxSession()}:${window}`)) flushHeld(`${tmuxSession()}:${window}`); }
   paneWaits.set(window, found);
   paneTails.set(window, lines);
   return found;
@@ -22914,9 +22930,9 @@ async function cmdCanvas(ask = null) {
   };
   if (ask?.check) return problems(ask.check, ask.slug);
   const [sub, s] = positional;
-  const usage = 'usage: canvas new <slug> --title t --summary s [--for json] | canvas edit <slug> [--reopen] [--owner] | canvas land <slug> [--title t] | canvas show <slug> [--json] [--node <id>] | canvas apply <slug> --ops <file|-> | canvas checkout <slug> | canvas take <slug> | canvas check [<slug>…]';
+  const usage = 'usage: canvas new <slug> --title t --summary s [--for json] | canvas edit <slug> [--reopen] [--owner] | canvas land <slug> [--title t] | canvas show <slug> [--json] [--node <id>] | canvas export <slug> --web|--tokens|--spec [--out <dir>] [--at main|tree:<id>] | canvas apply <slug> --ops <file|-> | canvas checkout <slug> | canvas take <slug> | canvas check [<slug>…]';
   // save is the dashboard's own: what a canvas's session asks its child for (canvasSession)
-  if (!['new', 'edit', 'land', 'show', 'apply', 'checkout', 'take', 'check', 'save'].includes(sub)) die(usage);
+  if (!['new', 'edit', 'land', 'show', 'export', 'apply', 'checkout', 'take', 'check', 'save'].includes(sub)) die(usage);
   if (sub === 'check') {
     const here = path.join(repoRoot, ARTIFACTS_REL);
     let slugs = positional.slice(1);
@@ -22996,6 +23012,15 @@ async function cmdCanvas(ask = null) {
     if (!(isObj(held) && pidLive(held.pid, held.start))) return null;
     // a canvas command writing the file under the lock (its id starts cli-) is not a dashboard (task-4 F6)
     return { error: String(held.id ?? '').startsWith('cli-') ? `another canvas command (process ${held.pid}) is writing it now: try again in a moment` : `a dashboard (process ${held.pid}) has it open and didn't answer` };
+  };
+  // edits a stopped dashboard kept (run/canvas/<slug>.held) that the worktree's canvas.json hasn't: kept edits that
+  // are what it has are no loss; kept edits that can't be read count as ones it hasn't
+  const keptAhead = () => {
+    const kept = readText(heldFile);
+    if (kept === null) return false;
+    let doc = '';
+    try { doc = JSON.stringify(JSON.parse(kept).doc, null, 2) ?? ''; } catch {}
+    return doc !== readText(path.join(folderIn(wt, s), 'canvas.json'))?.trim();
   };
   const mainHasCanvas = () => { const ref = mainRef(); return !!ref && git(['cat-file', '-e', `${ref}:${ARTIFACTS_REL}/${s}/canvas.json`], mainRoot) !== null; };
   // history, and origin, as origin has them (final-9 F1, final-9b F1, final-10 F1, final-10b F1, F2): config,
@@ -23079,6 +23104,95 @@ async function cmdCanvas(ask = null) {
     }
     for (const e of errs) out(`problem: ${e}`);
     return;
+  }
+  // export (kit-1496; canvas-doc@1 §11): one target's files, of the canvas as show finds it (the open session's,
+  // else its worktree's file, else main's), of main's with --at main, or of the folder at tree:<id>, a version of
+  // it on main (a citation's). Printed, or with --out written into a folder absent or empty: the exporter's own
+  // names alone, and the report's images, each name checked before it is joined to a path, all read before any is
+  // written. The document used and the report go to stderr. Nothing else is written: no log line, nothing in the canvas.
+  if (sub === 'export') {
+    const target = ['web', 'tokens', 'spec'].filter((t) => flags[t]);
+    if (target.length !== 1) die(`${usage}\n(canvas export takes one of --web, --tokens or --spec)`);
+    const at = flags.at === undefined ? null : flagStr('at') ?? '';
+    if (at !== null && at !== 'main' && !/^tree:[0-9a-f]{40}$/.test(at)) die('canvas export: --at is main or tree:<the folder\'s 40-hex tree id>');
+    const IMAGE = /^[0-9a-f]{16}\.(png|jpg|webp|gif)$/;
+    let text = null, tree = null, dir = null, source = null;
+    if (at === null) {
+      const open = await askSession('show');
+      // held, and no answer that can be told: what it holds may be ahead of the file, so never the file then
+      if (open?.error) die(`canvas ${s}: ${open.error}; nothing exported`);
+      if (!open?.doc && keptAhead()) die(`canvas ${s}: edits kept in run/canvas/${s}.held are not in .worktrees/${branchOf(s)} yet: start the dashboard, which writes them, then export again; nothing exported`);
+      if (open?.doc) text = JSON.stringify(open.doc);
+      else if (fs.existsSync(path.join(folderIn(wt, s), 'canvas.json'))) text = fs.readFileSync(path.join(folderIn(wt, s), 'canvas.json'), 'utf8');
+      if (text !== null) { dir = folderIn(wt, s); source = open?.doc ? "the open session's" : `the worktree's file, .worktrees/${branchOf(s)}`; }
+    }
+    if (text === null) {
+      tree = at?.startsWith('tree:') ? at.slice(5) : mainRef() && treeNow(git(['ls-tree', mainRef(), '--', `${ARTIFACTS_REL}/${s}`], mainRoot));
+      if (at?.startsWith('tree:') && !artifactTreeOkSync(tree, s)) die(`canvas ${s}: tree ${tree} is not a version of its folder on main`, 3);
+      text = tree ? git(['cat-file', 'blob', `${tree}:canvas.json`], mainRoot) : null;
+      if (text === null && at?.startsWith('tree:')) die(`canvas ${s}: tree ${tree} has no canvas.json`, 3);
+      if (text === null) die(`no canvas ${s}: ${at === 'main' ? 'not on main' : `not in .worktrees/${branchOf(s)} and not on main`}`, 3);
+      source = `main's, tree ${tree}`;
+    }
+    let doc = null;
+    try { doc = JSON.parse(text); } catch { die(`canvas ${s}: canvas.json is not JSON; nothing exported`); }
+    const r = target[0] === 'web' ? C.exportWeb(doc) : target[0] === 'tokens' ? C.exportTokens(doc) : C.exportSpec(doc, { slug: s, tree });
+    if (!r.ok) {
+      // the cap's own error: an invalid document can break a limits rule, whose code is limit too
+      const past = r.errors.some((e) => e.code === 'limit' && e.where === 'export');
+      // the reason first and 20 errors at most, in one write: die exits before a pipe drains
+      die([`canvas ${s}: ${past ? `the export passes ${C.EXPORT_MAX_CHARS} characters outside its instances` : "canvas.json isn't a valid canvas"}; nothing exported`,
+        ...r.errors.slice(0, 20).map((e) => `  ${e.rule} at ${e.where}: ${e.message}`), ...(r.errors.length > 20 ? [`  (+${r.errors.length - 20} more)`] : [])].join('\n'));
+    }
+    const { loose, cut, images } = r.report;
+    const many = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+    process.stderr.write(`document: ${source}\n`);
+    process.stderr.write(`${loose.length ? `${many(loose.length, 'loose layer')}, placed by hand since their frame has no layout: ${loose.map((x) => x.id).join(', ')}` : 'no loose layers: everything comes from layout'}\n`);
+    if (cut.length) process.stderr.write(`${many(cut.length, 'instance')} cut, written as empty boxes, past the export's ${C.EXPORT_MAX_CHARS} characters: ${cut.map((x) => x.id).join(', ')}\n`);
+    if (images.length) process.stderr.write(`${many(images.length, 'image')} under images/: ${images.join(', ')}\n`);
+    if (flags.out === undefined) {
+      for (const f of r.files) process.stdout.write(r.files.length === 1 ? f.text : `==> ${f.name} <==\n${f.text}`);
+      return;
+    }
+    if (!flagStr('out')) die('canvas export: --out names a folder');
+    // resolved: lstat follows a link spelled with a slash after it
+    const outDir = path.resolve(flagStr('out'));
+    const badName = r.files.find((f) => !/^[a-z0-9][a-z0-9-]*\.(html|css|json|md)$/.test(f.name));
+    if (badName) die(`canvas export: the exporter named a file ${JSON.stringify(badName.name)}, not one it writes; nothing written`);
+    // every image's bytes first: from the canvas's folder as read (never through a link), else from its tree
+    const bytes = images.map((f) => {
+      if (!IMAGE.test(f)) die(`canvas export: the report names an image ${JSON.stringify(f)}; nothing written`);
+      let buf = null;
+      if (dir) {
+        let fd = null;
+        try {
+          if (fs.realpathSync(path.join(dir, 'images')) === path.join(fs.realpathSync(dir), 'images')) {
+            fd = fs.openSync(path.join(dir, 'images', f), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+            if (fs.fstatSync(fd).isFile()) buf = fs.readFileSync(fd);
+          }
+        } catch {} finally { if (fd !== null) fs.closeSync(fd); }
+      } else {
+        const blob = /^100644 blob ([0-9a-f]{40,64})\t/.exec(git(['ls-tree', tree, '--', `images/${f}`], mainRoot) ?? '')?.[1];
+        const got = blob ? spawnSync('git', ['cat-file', 'blob', blob], { cwd: mainRoot, maxBuffer: ARTIFACT_FILE_MAX + 1 }) : null;
+        buf = got?.status === 0 ? got.stdout : null;
+      }
+      return buf ?? die(`canvas ${s}: images/${f} is not in the canvas's folder; nothing written`);
+    });
+    let st = null, taken = false;
+    try { st = fs.lstatSync(outDir); taken = !st.isDirectory() || fs.readdirSync(outDir).length > 0; } catch (e) { if (e.code !== 'ENOENT') die(`canvas export: ${outDir}: ${e.code}; nothing written`); }
+    if (taken) die(`canvas export: ${outDir} is there and not an empty folder; nothing written`);
+    if (!st) try { fs.mkdirSync(outDir, { recursive: true }); } catch (e) { die(`canvas export: ${outDir} can't be made (${e.code}); nothing written`); }
+    // never over a file: one made meanwhile stops the export where it is, said
+    try {
+      for (const f of r.files) fs.writeFileSync(path.join(outDir, f.name), f.text, { flag: 'wx' });
+      if (images.length) fs.mkdirSync(path.join(outDir, 'images'));
+      images.forEach((f, i) => fs.writeFileSync(path.join(outDir, 'images', f), bytes[i], { flag: 'wx' }));
+    } catch (e) {
+      let none = false;
+      try { none = fs.readdirSync(outDir).length === 0; } catch (x) { none = x.code === 'ENOENT'; }
+      die(`canvas export: ${outDir} ${e.code === 'EEXIST' ? 'changed while it was written' : "can't be written"} (${e.code}); ${none ? 'nothing written' : 'what is there is partial'}`);
+    }
+    return out(`canvas ${s}: ${many(r.files.length, 'file')}${images.length ? ` and ${many(images.length, 'image')}` : ''} written to ${outDir}`);
   }
   // apply, checkout and take (kit-658; the design's "The supervisor's edits"): any session's, named as by. Each
   // goes to the open session through the local route; with none open, to the file under run/canvas/<slug>.lock
@@ -23892,8 +24006,7 @@ async function cmdCanvas(ask = null) {
   const closed = await askSession('land');
   if (closed?.error) die(`canvas land: ${closed.error}; nothing landed`);
   // held edits that are what canvas.json has are in the landing; any others would be left behind
-  const heldDoc = readText(heldFile) === null ? null : (() => { try { return JSON.stringify(JSON.parse(readText(heldFile)).doc, null, 2); } catch { return ''; } })();
-  if (heldDoc !== null && heldDoc !== readText(path.join(folderIn(wt, s), 'canvas.json'))?.trim()) die(`canvas land: edits kept in run/canvas/${s}.held are not in .worktrees/${br} yet: start the dashboard, which writes them, then land again. Nothing landed`);
+  if (keptAhead()) die(`canvas land: edits kept in run/canvas/${s}.held are not in .worktrees/${br} yet: start the dashboard, which writes them, then land again. Nothing landed`);
   // a file a save was making when its process died
   if (draftDirOk(wt, s)) for (const f of fs.readdirSync(folderIn(wt, s))) if (/^\.canvas-[0-9a-f]{16}\.tmp$/.test(f)) try { fs.rmSync(path.join(folderIn(wt, s), f), { force: true }); } catch {} // anything else by that name: judge refuses it
   const now = rd(['rev-parse', '--verify', 'HEAD^{commit}']);
@@ -33519,16 +33632,34 @@ function cmdAck() {
 }
 
 // Merged tickets (the last 30 days) rated light (S, normal risk, not high uncertainty) whose results
-// say otherwise: over three times the median merged cost per point, three or more final-review passes,
-// or an escaped defect that names them. What the loop reads to calibrate ratings (supervisor.md §9).
+// say otherwise: over three times the median merged cost per point, two or more rejected final reviews
+// (finalRejections), or an escaped defect that names them. What the loop reads to calibrate ratings
+// (supervisor.md §9). A merged ticket's results can't change, so once its finding is answered (its
+// metrics:mis-rated:<id> key, or one of its lines, named by what signalState counts as an answer) it is
+// left out, until an escaped defect written after the newest answer names it.
 function misRated(cycles, ts, ticketUsd, POINTS) {
   const now = Date.now();
   const recent = cycles.filter((c) => now - (mergedAt(c.id) ?? 0) < 30 * 86400000);
   const per = (c) => (ticketUsd[c.id] === undefined ? null : ticketUsd[c.id] / (POINTS[ts.get(c.id)?.size] ?? 1));
   const costs = cycles.map(per).filter((x) => x !== null);
   const med = median(costs);
-  const passes = reviewPasses();
   const defects = logObjects('observation').filter((o) => o.kind === 'escaped-defect');
+  const answered = new Map(); // signal key → when its newest answer was written
+  // a hand-written line whose time can't be read or is yet to come, or that throws when read, answers
+  // nothing and stops nothing, as in signalState
+  const answer = (o, holds = () => true) => {
+    try {
+      const at = Date.parse(o.created_at);
+      if (!(at <= now) || !holds()) return;
+      for (const v of Array.isArray(o.signals) ? o.signals : []) {
+        const named = logGet(v);
+        const key = named?.type === 'observation' ? signalKeyOf(named) : v;
+        answered.set(key, Math.max(answered.get(key) ?? 0, at));
+      }
+    } catch { /* answers nothing */ }
+  };
+  for (const type of ['act', 'question', 'problem']) for (const o of logObjects(type)) if (type !== 'act' || !correctionOf(o)) answer(o);
+  for (const d of logObjects('decision')) if (((d.class === 'signal-explain' && d.scope === 'no-action') || (d.class === 'signal-judgment' && typeof d.judgment?.route === 'string' && /^(wait|covered)\b/.test(d.judgment.route)))) answer(d, () => liveDecision(d));
   const out = [];
   for (const c of recent) {
     const t = ts.get(c.id);
@@ -33536,11 +33667,22 @@ function misRated(cycles, ts, ticketUsd, POINTS) {
     const why = [];
     const p = per(c);
     if (med && p !== null && costs.length >= 5 && p > 3 * med) why.push(`cost ${(p / med).toFixed(1)}x the median per point`);
-    if ((passes[c.id] ?? 0) >= 3) why.push(`${passes[c.id]} final-review passes`);
-    if (defects.some((o) => (o.refs ?? []).includes(c.id) || String(o.subject ?? '') === c.id)) why.push('an escaped defect traced to it');
+    const rejected = finalRejections(c.id);
+    if (rejected >= 2) why.push(`${rejected} rejected final reviews`);
+    const traced = defects.filter((o) => (o.refs ?? []).includes(c.id) || String(o.subject ?? '') === c.id);
+    if (traced.length) why.push('an escaped defect traced to it');
+    const at = answered.get(`metrics:mis-rated:${c.id}`);
+    if (at !== undefined && !traced.some((o) => Date.parse(o.created_at) > at)) continue;
     if (why.length) out.push({ id: c.id, rated: `S, ${t.risk ?? 'normal'}, ${t.uncertainty ?? 'low'} uncertainty`, why });
   }
   return out;
+}
+// How many of a merged ticket's final-review passes were rejected: a pass counts once, whichever of its
+// tracks (final-2, final-2b) has no verdict parseReview reads as APPROVE: a verdict line with no sha, or with
+// words after it, reads as none and counts, whatever its word. A readable APPROVE never counts, so nor does
+// the re-check a branch update brings.
+function finalRejections(id) {
+  return new Set(ticketReviews(id, WORKTREE).filter((r) => r.stage === 'final' && r.verdict !== 'APPROVE').map((r) => r.pass)).size;
 }
 const EFFICIENCY_WAIT = ['awaiting-word', 'blocked', 'parked', 'starting'];
 // How much evidence a finding needs before it speaks: 5 merged tickets for waiting-heavy, 10 first
@@ -37080,6 +37222,59 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
   };
 }
 
+// A canvas's export (canvas-doc@1 §11) in a child process of its own, so a large one never holds the
+// dashboard's thread (GET /api/canvas/export, canvas@1 §8): canvas.mjs's exporter for `target` on the
+// document, sent on the child's stdin as it is now (read before any wait), its answer on stdout. The child
+// gets no environment (no NODE_OPTIONS of the dashboard's). Asks of the same input share one, waiting or
+// running. At most 4 children run at once; any more wait their turn, first come first. `ms` runs from the ask,
+// the wait in it: past it a child is killed, and one that never got its turn never starts. → the exporter's
+// { ok, files, report } or { ok: false, errors }, { timeout: true }, or { failed: why }.
+function canvasExportRun({ doc, target, slug, tree, ms = 30000 }) {
+  const input = JSON.stringify({ doc, target, slug, tree });
+  const running = (canvasExportRun.running ??= new Map());
+  const turns = (canvasExportRun.turns ??= { free: 4, waiting: [] });
+  const key = sha256(input);
+  if (running.has(key)) return running.get(key);
+  const child = [
+    "const fs = await import('node:fs');",
+    "const url = await import('node:url');",
+    'const C = await import(url.pathToFileURL(process.argv[1]).href);',
+    "const a = JSON.parse(fs.readFileSync(0, 'utf8'));",
+    "const r = a.target === 'web' ? C.exportWeb(a.doc) : a.target === 'tokens' ? C.exportTokens(a.doc) : C.exportSpec(a.doc, { slug: a.slug, tree: a.tree });",
+    'process.stdout.write(JSON.stringify(r));',
+  ].join('\n');
+  const job = new Promise((resolve) => {
+    let late = false, p = null, has = false;
+    // why goes to the dashboard's own log (run/dashboard.log): the 500 carries none
+    const failed = (why) => { warn(`canvas export ${slug} (${target}): its child failed (${String(why).slice(0, 200)})`); resolve({ failed: why }); };
+    const start = () => {
+      has = true;
+      turns.free--;
+      try {
+        p = execFile(process.execPath, ['--input-type=module', '-e', child, path.join(here, 'canvas.mjs')], { env: {}, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }, (e, so) => {
+          ended();
+          if (late) return resolve({ timeout: true });
+          if (e) return failed(e.code ?? e.message);
+          try { resolve(JSON.parse(so)); } catch { failed('its answer is not JSON'); }
+        });
+        p.stdin.on('error', () => {});
+        p.stdin.end(input);
+      } catch (e) { ended(); failed(e.code ?? e.message); }
+    };
+    // its place, once, to the first that waits
+    const ended = () => { clearTimeout(timer); if (!has) return; has = false; turns.free++; turns.waiting.shift()?.(); };
+    const timer = setTimeout(() => {
+      late = true;
+      if (p) return p.kill('SIGKILL');
+      turns.waiting.splice(turns.waiting.indexOf(start), 1);
+      resolve({ timeout: true });
+    }, ms);
+    if (turns.free > 0) start(); else turns.waiting.push(start);
+  }).finally(() => running.delete(key));
+  running.set(key, job);
+  return job;
+}
+
 // ===== the design canvas: its sessions (canvas@1, test/contracts/canvas.md) =====
 // A /canvas?slug= WebSocket on a dashboard's server: one session in memory per open canvas, from its
 // first connection to its last. Each page's edit is judged whole (canvas.mjs apply), raises rev by one
@@ -37769,6 +37964,35 @@ function canvasSession({ C, ws, draining = () => false }) {
       const files = held.doc ? null : filesIn(dir);
       const doc = held.doc ?? (files && readDoc(dir, files));
       return doc ? { status: 200, body: { session: held.session, rev: doc.rev, doc, repo } } : { status: 500 };
+    },
+    // GET /api/canvas/export (kit-1496): { status, body }, in §8's order. The target is judged first; then the
+    // document the doc route answers with, without its repo: main's read from its folder's tree, so the tree
+    // named is the one exported. The exporter runs in a child (canvasExportRun), 30 s at most; the rev is
+    // the document's as sent to it.
+    async export(slug, target, at) {
+      if (!C) return { status: 503 };
+      if (!['web', 'tokens', 'spec'].includes(target)) return { status: 400, body: { why: 'target' } };
+      let doc = null, tree = null;
+      if (at === 'main') {
+        const ref = typeof slug === 'string' && SLUG.test(slug) ? mainRef() : null;
+        tree = ref ? treeNow(await gitAsync(['ls-tree', ref, '--', `${ARTIFACTS_REL}/${slug}`])) : null;
+        const text = tree ? await gitAsync(['cat-file', 'blob', `${tree}:canvas.json`]) : null;
+        if (text === null) return { status: 404 };
+        doc = docFrom(text, {});
+      } else {
+        const dir = at === null ? openAt(slug) : null;
+        if (!dir) return { status: 404 };
+        const held = canvasOf(slug);
+        if (!held.doc && where(slug).why) return { status: 503 };
+        const files = held.doc ? null : filesIn(dir);
+        doc = held.doc ?? (files && readDoc(dir, files));
+      }
+      if (!doc) return { status: 500 };
+      const rev = doc.rev;
+      const r = await canvasExportRun({ doc, target, slug, tree });
+      if (r.timeout) return { status: 503 };
+      if (r.ok !== true) return r.errors?.some?.((e) => e.code === 'limit') ? { status: 413, body: { why: 'limit' } } : { status: 500 };
+      return { status: 200, body: { target, rev, tree, files: r.files, report: r.report } };
     },
     local,
     // every connection closed with `code` (a hand-over to a new kit), what wasn't written yet kept in
@@ -49753,6 +49977,8 @@ function canvasRoutes(D, req, res, q) {
   const sealed = (seal, status, text) => (seal ? { 'x-devteam-canvas-seal': seal(status, text) } : {});
   const answer = ({ status, body, seal }) => { if (!body) return no(status, sealed(seal, status, '')); const text = JSON.stringify(body); return D.send(res, status, 'application/json', text, sealed(seal, status, text)); };
   if (pathname === '/api/canvas/local') return req.method === 'POST' ? D.canvas.local(req, searchParams.get('slug')).then(answer) : no(404);
+  // GET /api/canvas/export (kit-1496), past the dashboard's data-GET guards; a POST passed D.canvasPost above
+  if (pathname === '/api/canvas/export') return req.method === 'GET' ? D.canvas.export(searchParams.get('slug'), searchParams.get('target'), searchParams.get('at')).then(answer) : no(404);
   if (req.method !== 'GET' || pathname !== '/api/canvas/doc') return DASH_NEXT;
   return D.canvas.doc(searchParams.get('slug'), searchParams.get('at')).then(answer);
 }
@@ -69125,6 +69351,7 @@ const HELP_GRAPH = `The graph (planning.md)
   canvas edit <slug> [--owner] | canvas edit <slug> --reopen   open a landed canvas for editing again, its branch afresh from main (refused while its worktree is there or its branch is unmerged); --reopen: a landed branch whose PR was closed, as it stands
   canvas land <slug> [--title t]   supervisor: the last commit, the canvas folder as it is on disk on origin's main (the branch's history squashed), pushed over chore-canvas-<slug> with its PR; read-only until merged
   canvas show <slug> [--json] [--node <id>]   where a canvas is (editing, landed, on main), its rev, the document or one node
+  canvas export <slug> --web|--tokens|--spec [--out <dir>] [--at main|tree:<id>]   a canvas as code (canvas-doc@1 §11): printed, or written into an absent or empty folder with its images; the report on stderr. Of the canvas show finds, main's, or a version of its folder on main
   canvas check [<slug>…]          the document against canvas-doc@1 and its page within 8 MB (artifact check runs it on each canvas)`;
 const HELP_CHECKS = `Checks and merging (quality.md)
   check-ticket <id> [--sha s] [--title t] [--body-file f] [--pr n]   definition of done at an exact head
