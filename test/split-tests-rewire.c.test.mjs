@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })() ? "the split tool's own test: it reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole), and a split tree (package.json devteam.layout 2), like the package, has its CLI in modules" : false;
 const tool = path.join(root, 'test', 'split', 'split.mjs');
 const splitSrc = path.join(root, 'test', 'split');
 const AREA = path.join(splitSrc, 'overlay', 'tests');
@@ -87,7 +88,7 @@ const helperOf = async (T) => (await import(pathToFileURL(path.join(T.out, CLI_H
 
 const expectItems = () => ['rule cli-source', 'rule test-reads', 'file test/cli-modules.test.mjs'];
 
-test('W7: a patch in the area is applied after the rule, listed naming its test, and replayed by the test-change check', async () => {
+test('W7: a patch in the area is applied after the rule, listed naming its test, and replayed by the test-change check', { skip: SPLIT_TREE }, async () => {
   assert.notEqual(patchedText, null, 'the tests area exports rewireReads');
   assert.equal(C.status, 0, C.err);
   assert.deepEqual(mine(C, 'stale'), [], 'nothing of the tests area is stale in tree C');

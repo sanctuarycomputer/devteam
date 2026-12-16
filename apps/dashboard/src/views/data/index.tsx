@@ -16,6 +16,10 @@ export default function View() {
   return <DataClient />;
 }
 
+export function afterPress(...a: Parameters<typeof Boot.afterPress>): ReturnType<typeof Boot.afterPress> {
+  return Boot.afterPress(...a);
+}
+
 export function answerPress(...a: Parameters<typeof Press.answerPress>): ReturnType<typeof Press.answerPress> {
   return Press.answerPress(...a);
 }
