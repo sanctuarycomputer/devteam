@@ -15,6 +15,7 @@ import { items } from './split/lib/js.mjs';
 import { readModule } from './split/lib/verify.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })() ? "the split tool's own test: it reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole), and a split tree (package.json devteam.layout 2), like the package, has its CLI in modules" : false;
 const tool = path.join(root, 'test', 'split', 'split.mjs');
 const linker = path.join(root, 'test', 'split', 'lib', 'link.mjs');
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|DEVTEAM_)/.test(k)));
@@ -106,7 +107,7 @@ function firstDecl(file, pick = () => true) {
   return { name: it.names.join(','), from: it.from + off, to: it.to + off, line: it.line + off };
 }
 
-test('F1: the fixture splits into modules, each declaration exported, under a sorted imports region', () => {
+test('F1: the fixture splits into modules, each declaration exported, under a sorted imports region', { skip: SPLIT_TREE }, () => {
   assert.equal(fSplit.status, 0, fSplit.stderr);
   assert.equal(fs.readFileSync(path.join(F.out, 'README.md'), 'utf8'), 'fixture\n');
   const two = readModule(fs.readFileSync(fMod('two'), 'utf8'));
@@ -144,7 +145,7 @@ test('F2: the fixture tree links and runs: the entry imports each module in orde
   assert.equal(r.stdout, '12\n');
 });
 
-test('F3: verify is clean on the fixture tree, and the independent count is equal', () => {
+test('F3: verify is clean on the fixture tree, and the independent count is equal', { skip: SPLIT_TREE }, () => {
   assert.equal(fSplit.status, 0, fSplit.stderr);
   const v = split(...F.opts, '--verify', '--tree', F.out, '--json');
   assert.equal(v.status, 0, v.stdout);
@@ -169,7 +170,7 @@ test('F5: verify names a doubled declaration', () => {
   assert.match(r.stdout, /^ {2}doubled: bump appears 2 times \(in src\/lib\/one\.mjs, src\/lib\/two\.mjs\), 1 in the source$/m);
 });
 
-test('F6: verify names a declaration with one byte changed, and so does the independent count', () => {
+test('F6: verify names a declaration with one byte changed, and so does the independent count', { skip: SPLIT_TREE }, () => {
   const r = mutated(fMod('one'), (t) => t.replace('let counter = 0;', 'let counter = 1;'), fVerify);
   assert.equal(r.status, 1, r.stdout);
   assert.match(r.stdout, /^ {2}changed: counter in src\/lib\/one\.mjs differs from the source at its line 1$/m);
@@ -228,7 +229,7 @@ test('F8: a declaration whose names the scanner can not read whole stops the spl
   }
 });
 
-test('F9: verify names a declaration fileParts reads and the scanner does not', () => {
+test('F9: verify names a declaration fileParts reads and the scanner does not', { skip: SPLIT_TREE }, () => {
   // a column-0 line inside a template that fileParts reads as a declaration: the split can't be sure
   const G = fixtureRepo('ambiguous', FIXTURE.replace('  if (x) {\n}', 'const looksLikeOne = 1;\n}'));
   assert.equal(split(...G.opts, '--out', G.out).status, 0);
@@ -237,7 +238,7 @@ test('F9: verify names a declaration fileParts reads and the scanner does not', 
   assert.match(v.stdout, /^ {2}fileParts reads a declaration the scanner doesn't: looksLikeOne \(the leaf at line \d+\)$/m);
 });
 
-test('F10: a named override places a declaration in another module, and the tree verifies', () => {
+test('F10: a named override places a declaration in another module, and the tree verifies', { skip: SPLIT_TREE }, () => {
   const G = fixtureRepo('placed', FIXTURE, { ...FM, place: { bump: 'two' } });
   assert.equal(split(...G.opts, '--out', G.out).status, 0);
   assert.match(fs.readFileSync(path.join(G.out, 'src/lib/two.mjs'), 'utf8'), /^export function bump\(\)/m);
@@ -254,7 +255,7 @@ test('F11: a manifest start that is not in the source stops the split, naming th
   assert.equal(fs.existsSync(G.out), false);
 });
 
-test('F12: a module over the cap stops the split, naming it', () => {
+test('F12: a module over the cap stops the split, naming it', { skip: SPLIT_TREE }, () => {
   const G = fixtureRepo('cap', FIXTURE, { ...FM, cap: 100 });
   const r = split(...G.opts, '--out', G.out);
   assert.equal(r.status, 1, r.stderr);
@@ -371,7 +372,7 @@ const verifyLines = headVerify ? headVerify.stdout.trim().split('\n').slice(1) :
 const STALE = headSplit.status === 1 && drifted(splitLines) ? `HEAD's split stopped: ${splitLines.slice(0, 3).join('; ')}`
   : headVerify?.status === 1 && drifted(verifyLines) ? `HEAD's tree doesn't verify: ${verifyLines.slice(0, 3).join('; ')}` : false;
 
-test('H1: at HEAD, a full copy of the kit with the CLI in the manifest\'s modules', { skip: STALE }, () => {
+test('H1: at HEAD, a full copy of the kit with the CLI in the manifest\'s modules', { skip: SPLIT_TREE || STALE }, () => {
   assert.equal(headSplit.status, 0, headSplit.stderr);
   // every tracked file at the commit, byte for byte (a link as a link)
   const listed = run('git', ['-C', root, 'ls-tree', '-r', sha]).stdout.split('\n').filter(Boolean).map((l) => { const [meta, file] = l.split('\t'); const [mode, , blob] = meta.split(' '); return { mode, blob, file }; });
@@ -398,7 +399,7 @@ test('H1: at HEAD, a full copy of the kit with the CLI in the manifest\'s module
   }
 });
 
-test('H2: at HEAD, declarations go by banner section and marker region', { skip: STALE }, () => {
+test('H2: at HEAD, declarations go by banner section and marker region', { skip: SPLIT_TREE || STALE }, () => {
   const has = (name, re) => assert.match(fs.readFileSync(path.join(lib, `${name}.mjs`), 'utf8'), re, `${name} holds ${re}`);
   has('state', /^export const here = /m); // §2's first declaration (a banner start)
   has('log-sync', /^export (?:async )?function fetchMain\(/m); // a declaration start
@@ -407,7 +408,7 @@ test('H2: at HEAD, declarations go by banner section and marker region', { skip:
   assert.doesNotMatch(fs.readFileSync(path.join(lib, 'base.mjs'), 'utf8'), /^export const here = /m);
 });
 
-test('H3: at HEAD, the default entry imports every module in manifest order, they link, and the dispatch runs last', { skip: STALE }, () => {
+test('H3: at HEAD, the default entry imports every module in manifest order, they link, and the dispatch runs last', { skip: SPLIT_TREE || STALE }, () => {
   const entry = path.join(tree, M.entry);
   const code = fs.readFileSync(entry, 'utf8').split('\n').filter((l) => l && !l.startsWith('//') && !l.startsWith('#!'));
   assert.deepEqual(code, M.modules.map((m) => `import './lib/${m.name}.mjs';`));
@@ -418,7 +419,7 @@ test('H3: at HEAD, the default entry imports every module in manifest order, the
   assert.deepEqual(order.slice(-2), ['lib/dispatch.mjs', 'cli.mjs'], 'the dispatch module runs after every other module');
 });
 
-test('H4: at HEAD, verify is clean and the independent count is equal', { skip: STALE }, () => {
+test('H4: at HEAD, verify is clean and the independent count is equal', { skip: SPLIT_TREE || STALE }, () => {
   const v = split(...H, '--verify', '--at', sha, '--tree', tree, '--json');
   assert.equal(v.status, 0, v.stdout);
   const j = JSON.parse(v.stdout).report.find((x) => x.source === M.source);

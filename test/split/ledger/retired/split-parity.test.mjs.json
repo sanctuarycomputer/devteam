@@ -1,0 +1,28 @@
+{
+  "file": "test/split-parity.test.mjs",
+  "source_sha256": "6a831ed6bec3114ef246688a2aded7a881148f13164d933d78c25254181c0517",
+  "authors": [
+    "kit-1778-retire-old-page-and-split-only-tests"
+  ],
+  "reviewer": "kit-1778's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "P2: both sides ran the named files, test by test, in the tree and at the source",
+      "tree": "skipped",
+      "why": "It runs the parity run on this checkout as a split source; a split tree is not one, so it skips there (ruling m-20261130-120918394).",
+      "split_tool": {
+        "ships_nothing": "It checks the parity run (test/split/parity.mjs) splitting this checkout as its source. The parity run is the cutover's, not the package's.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "C28: the source and the tree are git repositories of one commit, so tests that ask git about the kit work",
+      "tree": "skipped",
+      "why": "It runs the parity run on this checkout as a split source; a split tree is not one, so it skips there (ruling m-20261130-120918394).",
+      "split_tool": {
+        "ships_nothing": "It checks the parity run (test/split/parity.mjs) splitting this checkout as its source. The parity run is the cutover's, not the package's.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    }
+  ]
+}
