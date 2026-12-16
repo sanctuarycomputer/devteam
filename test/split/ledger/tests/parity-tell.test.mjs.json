@@ -1,6 +1,6 @@
 {
   "file": "test/parity-tell.test.mjs",
   "ticket": "kit-1784-parity-tells-the-pr",
-  "sha256": "c45b337f5a0b9dd0984ee0559ded49f5a6d4cbf48fb10cbcc967014c4ad1fb7c",
-  "source_sha256": "3cc66d7690d2d9ab37119c423e948d5629305dd9911dd5f802914bf86a362d8a"
+  "sha256": "638926fd7dc9ea8065fb7afdc23bc312288e78c82790e25d03b3dbf351233dc2",
+  "source_sha256": "bdfcd9a21c9d9b264da5359de0d3a4bc10fb1300a6fa14c7fb5a09a6b2c7a5ba"
 }
