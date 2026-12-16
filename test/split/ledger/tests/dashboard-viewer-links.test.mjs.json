@@ -1,0 +1,7 @@
+{
+  "file": "test/dashboard-viewer-links.test.mjs",
+  "ticket": "kit-1586-apps-port-kit-273-rest",
+  "sha256": "338a767c403aac2f0191b509245e597c1cfb220f76f4d130fbaaf881048eb1dc",
+  "source_sha256": "741b372f04b43d6a544ebc2291ed29c29dd8fd8174ab9a642deb41aa5c2700b5",
+  "note": "kit-1586-apps-port-kit-273-rest: kit-273's own test runs on the app (patch): it allows the two frames the page refuses by design, by origin (the app's port for the Library's thumbnail, the 18 relay ports for the lens on its first look), and counts head writes on History.prototype, which the app writes through (src/lib/shell-pop.ts)."
+}

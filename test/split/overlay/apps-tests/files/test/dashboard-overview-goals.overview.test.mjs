@@ -62,7 +62,7 @@ test('overview: header, sections, numbers, autonomy, goals, needs you, commit hi
 
   // the sections, in order, each label monospace
   const labels = await p.ev(`[...${OV}.querySelectorAll('.sec > .lbl')].map((l) => ({ t: l.textContent, f: getComputedStyle(l).fontFamily }))`);
-  assert.deepEqual(labels.map((l) => l.t), ['Status', 'Numbers', 'Autonomy', 'Goals', 'Needs you', 'Commit history']);
+  assert.deepEqual(labels.map((l) => l.t), ['Status', 'Numbers', 'Autonomy', 'Goals', 'Needs you', 'Recent activity', 'Commit history']);
   for (const l of labels) assert.match(l.f, /monospace/, `${l.t} is monospace`);
   // the down banner stays, above the sections
   assert.ok(await p.ev(`(() => { const b = document.getElementById('down-banner'); return ${OV}.contains(b) && !!(b.compareDocumentPosition(${OV}.querySelector('.sec')) & Node.DOCUMENT_POSITION_FOLLOWING); })()`), 'the down banner above the sections');
@@ -70,7 +70,7 @@ test('overview: header, sections, numbers, autonomy, goals, needs you, commit hi
 
   // Status: Supervisor from /api/threads' question as askSet keeps it (P12), else hello's last activity
   const row = (name) => p.ev(`(() => { const r = [...${secOf('Status')}.querySelectorAll('.rowline')].find((x) => x.querySelector('.t').textContent === ${JSON.stringify(name)}); return r ? { r: r.querySelector('.r').textContent, dot: r.querySelector('.dot').className } : null; })()`);
-  assert.deepEqual(await p.ev(`[...${secOf('Status')}.querySelectorAll('.rowline .t')].map((x) => x.textContent)`), ['Supervisor', 'Workers', 'Planners', 'Sensors']);
+  assert.deepEqual(await p.ev(`[...${secOf('Status')}.querySelectorAll('.rowline .t')].map((x) => x.textContent)`), ['Supervisor', 'Workers', 'Queue', 'Planners', 'Sensors']);
   // hello's last activity two minutes before now (the fixture's was set before the project was seeded)
   await p.ev(`window.__patchHello.pulse.last_activity = new Date(Date.now() - 120000).toISOString(); void 0`);
   await soon(`/^last moved 2 min ago$/.test(${secOf('Status')}.querySelector('.rowline .r').textContent)`, 'the green last-moved line');
@@ -85,6 +85,8 @@ test('overview: header, sections, numbers, autonomy, goals, needs you, commit hi
   await soon(`/^last moved /.test(${secOf('Status')}.querySelector('.rowline .r').textContent)`, 'none: the green line again');
   assert.equal((await row('Supervisor')).r, 'last moved 2 min ago');
   assert.equal((await row('Workers')).r, '2 of 3');
+  const gs = await p.ev('DATA.graph_shape');
+  assert.equal((await row('Queue')).r, `${gs.open} open, ${gs.depth} deep, ${gs.width} wide`, 'the open graph\'s shape, beside Workers');
   const planners = await p.ev('DATA.planners.length');
   assert.equal((await row('Planners')).r, planners ? `${planners} planning` : 'none');
   assert.equal((await row('Sensors')).r, 'none');

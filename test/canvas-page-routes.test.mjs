@@ -403,7 +403,10 @@ test('canvas page routes: C8a a page that opens while saving is paused shows the
   fake.pause('every');
   await load('/view/canvas/every');
   await live(p);
-  assert.deepEqual(gotOf(rec, 'welcome').at(-1).m.paused, { why: 'branch-moved' }, 'the welcome says paused');
+  // the page's live flag and the recorder's frames come over two DevTools connections, unordered
+  // (kit-1866): the reloaded page's welcome is the second one the recorder holds, once it holds it
+  await within(async () => welcomeCount(rec) >= 2, "the reloaded page's welcome recorded", async () => `${welcomeCount(rec)} welcomes`, 5000);
+  assert.deepEqual(gotOf(rec, 'welcome')[1].m.paused, { why: 'branch-moved' }, 'the welcome says paused');
   await within(async () => (await banner()) === BANNER.paused, 'the paused banner from welcome', banner, 5000);
 });
 

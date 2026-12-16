@@ -94,7 +94,7 @@ test("wait's memory holds over 20 cycles", async (t) => {
     phaseLine(X.F, 'build', 'build', { note: 'mid-run' }); // a read mid-run
     const L20 = await untilLine(w, (l) => l.cycle >= 20, 'twenty cycles');
     const L1 = w.lines()[1];
-    assert.ok(w.lines().slice(11).some((l) => l.log_reads === 1), 'the append was read');
+    assert.ok(w.lines().slice(11).some((l) => count(l, MESSAGES) === 1), 'the append was read, by the messages child');
     const grew = L20.rss - L1.rss;
     assert.ok(grew <= 30 * 1024 * 1024, `RSS grew ${Math.round(grew / 1048576)} MB from cycle 1 to cycle 20`);
   } finally { w.kill(); }

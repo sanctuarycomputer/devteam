@@ -19,6 +19,7 @@ async function endsSoon(w, write) {
   const t0 = Date.now();
   await until(() => w.child.exitCode !== null || Date.now() - t0 > 10000, 'wait to return');
   const took = Date.now() - t0;
+  console.log(`wait-peek: ${took} ms from the owner line to the wait's exit (node ${process.versions.node})`); // read per Node in CI (kit-600)
   assert.ok(w.child.exitCode !== null && took <= PEEK_DEADLINE_MS, `wait returned ${took} ms after the owner line (or not at all): ${w.out()}${w.err()}`);
   const { out } = await w.done;
   assert.match(out, new RegExp(`^something needs you:\\n  ${[id].flat().length} new line\\(s\\) from the owner: ${[id].flat().join(', ')} `));
