@@ -25,7 +25,6 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
-import vm from 'node:vm';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { PORTS, kit, bareProject } from './lib/kit.mjs';
