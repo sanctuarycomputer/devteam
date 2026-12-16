@@ -1,6 +1,6 @@
 {
   "file": "test/box-memory-e2e.test.mjs",
-  "ticket": "kit-337-memory-record-sweeps",
-  "sha256": "6bc4f93f6e7523f9b3bd28b354ae008d772337f527b59d25307a9dc142255737",
-  "source_sha256": "ded8b80f59cbfdaaff368244088ebfce3b358e8b5f782d4362ae8658cd393be6"
+  "ticket": "kit-600-wait-holds-no-fold",
+  "sha256": "e75e0525eb537e9318f8abab3e00702dd074ea14775987463e03c08d996ff4a2",
+  "source_sha256": "f02f944144cc0c3febc5e8f6b9559dd013b7c71db4d7ce89bf26ef7742b9c5e1"
 }

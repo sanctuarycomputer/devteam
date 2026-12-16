@@ -125,7 +125,8 @@ function params(fn) {
 function signature(name, part, want) {
   if (want === null) return;
   if (typeof want === 'object') {
-    assert.ok(part && typeof part === 'object', `${name} is exported, an object`);
+    // an object, or a function holding the members (kit-1764: the page's presenceFaces is its faces function with them)
+    assert.ok(part && (typeof part === 'object' || typeof part === 'function'), `${name} is exported, an object`);
     for (const [k, w] of Object.entries(want)) { assert.ok(k in part, `${name}.${k} is there`); signature(`${name}.${k}`, part[k], w); }
     return;
   }
@@ -158,6 +159,8 @@ test('stubs: a name no longer exported, or with other parameters, fails', () => 
   assert.throws(() => signature('a', (_x, _y) => '', 1), /a's parameters/);
   assert.throws(() => signature('a', { b() {} }, { b: 1 }), /a\.b's parameters/);
   assert.throws(() => signature('a', {}, { b: 1 }), /a\.b is there/);
+  assert.throws(() => signature('a', Object.assign(() => '', { c() {} }), { b: 1 }), /a\.b is there/, 'a function missing a member');
+  assert.doesNotThrow(() => signature('a', Object.assign(() => '', { b(_x) {} }), { b: 1 }), 'a function holding the member');
   signature('a', (kind, { icon = false, data = {} } = {}) => `${kind}${icon}${data}`, 2);
   signature('a', { b(person, cls = '(,', attrs = '') { return `${person}${cls}${attrs}`; } }, { b: 3 });
   signature('a', (s, _t, { note = '', cls = { a: [1, 2] } } = {}) => `${s}${note}${cls}`, 3);

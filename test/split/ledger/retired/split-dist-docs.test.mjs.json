@@ -1,0 +1,19 @@
+{
+  "file": "test/split-dist-docs.test.mjs",
+  "source_sha256": "7d6256516b49db0925926f2a8db9b6dc1afdce56bab01948f95d8cd5cb9a1700",
+  "authors": [
+    "kit-1778-retire-old-page-and-split-only-tests"
+  ],
+  "reviewer": "kit-1778's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "D1: the area applies to a tree generated at HEAD, its patches applied and none stale or in conflict",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks that the package-docs overlay area applies at HEAD: the split's own report and the patches' pinned pre-images. The package holds no overlay area; D2 and D3 check its docs in the tree.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    }
+  ]
+}

@@ -88,12 +88,12 @@ test('recurring jobs end to end in a throwaway project', { timeout: 280000 }, as
       assert.equal(failed.length, 1, J(failed));
       const f = S.finding('recurring-failing', 'ci-main');
       assert.equal(f.length, 1, J(S.metrics()));
-      assert.match(f[0].suggestion, /recurring ticket ci-main --id/);
-      S.supOk(['recurring', 'ticket', 'ci-main', '--id', 'ops-07-fix-ci-main', '--touches', 'ops/**']);
-      const tk = JSON.parse(S.supOk(['ticket', 'show', 'ops-07-fix-ci-main']));
+      assert.match(f[0].suggestion, /recurring ticket ci-main --id <component>-<NN>-fix-ci --touches/, 'the suggested id leaves out what the worker deny rules refuse');
+      S.supOk(['recurring', 'ticket', 'ci-main', '--id', 'ops-07-fix-ci-check', '--touches', 'ops/**']);
+      const tk = JSON.parse(S.supOk(['ticket', 'show', 'ops-07-fix-ci-check']));
       assert.equal(tk.title, 'Fix: CI on main');
       assert.deepEqual(S.finding('recurring-failing', 'ci-main'), []);
-      ctx.fix = 'ops-07-fix-ci-main';
+      ctx.fix = 'ops-07-fix-ci-check';
     }, { needs: ['RECUR-S1'] });
 
     await step('RECUR-S3', 'a due worker chore starts as a chore ticket and is done when it merges; a due supervisor chore starts with recurring start, lands with merge --chore and is done', () => {

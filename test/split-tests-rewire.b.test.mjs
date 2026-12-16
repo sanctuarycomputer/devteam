@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })() ? "the split tool's own test: it reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole), and a split tree (package.json devteam.layout 2), like the package, has its CLI in modules" : false;
 const tool = path.join(root, 'test', 'split', 'split.mjs');
 const splitSrc = path.join(root, 'test', 'split');
 const AREA = path.join(splitSrc, 'overlay', 'tests');
@@ -87,7 +88,7 @@ const helperOf = async (T) => (await import(pathToFileURL(path.join(T.out, CLI_H
 
 const expectItems = () => ['rule cli-source', 'rule test-reads', 'file test/cli-modules.test.mjs'];
 
-test('W1b: in tree B the tests area is applied whole, nothing of it stale, no conflict naming it', () => {
+test('W1b: in tree B the tests area is applied whole, nothing of it stale, no conflict naming it', { skip: SPLIT_TREE }, () => {
   for (const [n, T] of [['B', B]]) {
     assert.equal(T.status, 0, `tree ${n}: ${T.err}`);
     assert.deepEqual(items(mine(T, 'applied')), expectItems(), `tree ${n}: every item of the tests area is applied`);
@@ -96,7 +97,7 @@ test('W1b: in tree B the tests area is applied whole, nothing of it stale, no co
   }
 });
 
-test('W3: in tree B, a /* name start */ slice and a ^const line find the source\'s text, but where load-time changed a declaration', async () => {
+test('W3: in tree B, a /* name start */ slice and a ^const line find the source\'s text, but where load-time changed a declaration', { skip: SPLIT_TREE }, async () => {
   const got = (await helperOf(B))();
   // what load-time changed, by its own report: each site is "<module> <declaration or item> <what>"
   const changed = new Set((B.j.overlay?.applied ?? []).filter((a) => a.area === 'load-time').flatMap((a) => a.sites).map((s) => s.split(' ').slice(1).join(' ').match(/^(\(head\)|marker [\w.-]+ (?:start|end)|[A-Za-z_$][\w$,]*)/)?.[1]).flatMap((k) => (k && !k.startsWith('(') && !k.startsWith('marker') ? k.split(',') : [k])));
@@ -116,7 +117,7 @@ test('W3: in tree B, a /* name start */ slice and a ^const line find the source\
 
 // W9's source is this checkout and tree B is HEAD's, so a kit test edited and not yet committed shows here
 // as a changed test the check does not accept; commit it (CI's checkout is HEAD's, so CI never sees this).
-test('W9: with the parity run\'s own differing(), every test the tests area changed in tree B is accepted; only added files are left', async () => {
+test('W9: with the parity run\'s own differing(), every test the tests area changed in tree B is accepted; only added files are left', { skip: SPLIT_TREE }, async () => {
   const { differing, findingChecks } = await import(pathToFileURL(path.join(root, 'test', 'split', 'parity.mjs')).href);
   const without = differing({ source: root, tree: B.out });
   assert.ok(without.filter((d) => d.change === 'changed').length >= 50, `the area changes the kit's tests (${without.length} differ before the check)`);
