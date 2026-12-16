@@ -4,7 +4,7 @@
 // (kit-1012 removed kit-1008's guard). Nothing runs at the module's top level.
 import { pushTestInit } from '../../lib/hub-settings-passkey';
 import { hubShellState as hs } from '../hub-shell/state';
-import { OA, SEC, oaBusy, oaDrawPeople, oaDrawSignIn, oaFreshNote, oaGroups, oaLoad, oaToast } from './access';
+import { OA, SEC, oaBusy, oaDrawGrants, oaDrawPeople, oaDrawSignIn, oaFreshNote, oaGroups, oaLoad, oaToast } from './access';
 import { boxLine, el } from '../hub-overview';
 import { tLine } from '../hub-threads';
 import { hubSettingsState } from './state';
@@ -61,6 +61,7 @@ export function paintSettings(): void {
   if (oa) {
     if (!OA.loading && (!OA.at || (!oaBusy() && Date.now() - OA.at > 9000))) oaLoad();
     if (!SEC.signIn) oaDrawSignIn();
+    if (Array.isArray(OA.grants) && !SEC.grants?.oaBody.childElementCount) oaDrawGrants();
     if (hs.box?.people && OA.list && !SEC.people) oaDrawPeople();
     groups.push(...oaGroups());
   } else if (hs.box?.passkeys) groups.push(sec('Signing in', [setRow('Passkeys', 'passkeys', link(hs.box.passkeys, 'Manage'), 'the keys that may open this hub and its dashboards; add one per device, remove a lost one', true)]));

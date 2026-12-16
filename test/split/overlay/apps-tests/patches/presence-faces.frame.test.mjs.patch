@@ -1,0 +1,23 @@
+diff --git a/test/presence-faces.frame.test.mjs b/test/presence-faces.frame.test.mjs
+index 264e8ef..bfff1e4 100644
+--- a/test/presence-faces.frame.test.mjs
++++ b/test/presence-faces.frame.test.mjs
+@@ -90,7 +90,8 @@ after(async () => {
+ // serves itself (a body, or { headers, body }). hold: the next GET / is written but for its last 16
+ // bytes, `</body>\n</html>\n`, kept until release() (heldTail: what they were). also(n): n more
+ // listeners on 127.0.0.1, free ports, serving the same.
+-const TAIL = '</body>\n</html>\n';
++// kit-1764: the app's page ends in the same tags with no newlines, 14 bytes; 16 would cut its last script's end tag
++const TAIL = '</body></html>';
+ async function front(target, fakePort) {
+   const headersFor = (raw, port) => {
+     const out = [];
+@@ -305,7 +306,7 @@ test('presence A36d: hub-base and hub-visible posted before the frame has loaded
+   await until(() => p.ev("typeof window.__open === 'function'"), 'the test hub page', 15000);
+   fr.hold = true;
+   const conn = await framed(p, fake, `${dash}/#board`);
+-  assert.equal(fr.heldTail, TAIL, 'the held bytes are the page\'s last 16');
++  assert.equal(fr.heldTail, TAIL, 'the held bytes are the page\'s last 14, its closing tags');
+   assert.equal(await p.evIn(dash, 'document.readyState'), 'loading', 'the frame still loading (its script ran, load not fired)');
+   await post(p, hubBase(`http://127.0.0.1:${hubPort}/`));
+   await post(p, SHOWN);
