@@ -1,6 +1,6 @@
 // The efficiency findings (supervisor.md §9) from records made to cross each threshold, and to stay
 // under it: waiting-heavy (over half of ticket hours waiting), review-churn (over 60% of a stage's
-// first passes rejected), mis-rated (an S ticket with 3 final passes), and top_blocking_rules by value.
+// first passes rejected), mis-rated (an S ticket with 2 rejected final reviews), and top_blocking_rules by value.
 // None of them needs measured spend: a fleet with no harness logs gets them too.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -29,7 +29,7 @@ test('efficiency findings fire over their thresholds and stay quiet under them, 
     put('e-02-calm', 'spec-1.md', rec('CHANGES', [['Critical', 'L-LOGIC-3', 'wrong rule'], ['Important', 'a long rule in prose that goes on well past forty characters', 'missing']]));
     put('e-01-churn', 'plan-1.md', rec('CHANGES', [['Important', 'L-TEST-1', 'no test']]));
     put('e-02-calm', 'plan-1.md', rec('APPROVE'));
-    // e-01 took three final passes: an S ticket rated low that wasn't
+    // e-01's final review was rejected twice: an S ticket rated low that wasn't
     for (const n of [1, 2]) put('e-01-churn', `final-${n}.md`, rec('CHANGES', [['Important', 'L-TEST-1', 'still']]));
     put('e-01-churn', 'final-3.md', rec('APPROVE'));
     put('e-02-calm', 'final-1.md', rec('APPROVE'));
@@ -50,7 +50,7 @@ test('efficiency findings fire over their thresholds and stay quiet under them, 
     assert.deepEqual(m.reviews.by_stage.spec.top_blocking_rules, [{ rule: 'L-LOGIC-3', count: 2 }, { rule: 'a long rule in prose that goes on well p', count: 1 }]);
     assert.deepEqual(m.reviews.by_stage.plan.top_blocking_rules, [{ rule: 'L-TEST-1', count: 1 }]);
     const mr = m.mis_rated.find((x) => x.id === 'e-01-churn');
-    assert.ok(mr && mr.why.includes('3 final-review passes'), JSON.stringify(m.mis_rated));
+    assert.ok(mr && mr.why.includes('2 rejected final reviews'), JSON.stringify(m.mis_rated));
     assert.ok(!m.mis_rated.some((x) => x.id === 'e-02-calm'));
     assert.ok(has('mis-rated', 'e-01-churn'));
     // an escaped defect traced to the calm ticket makes it mis-rated too
