@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { kit } from './lib/kit.mjs';
 import { copyWithImports, declIn, innerDecl, kitDecl, kitDecls, kitFns, kitInner, kitProbe, textFns } from './lib/kit-code.mjs';
 
@@ -20,7 +21,7 @@ const DISPATCH = "if (!command || command === 'help' || command === '--help') ou
 const GREET = 'function greet(who) {\n  const words = (w) => `hello ${w}`;\n  return words(who);\n}\n';
 const BASE = "const command = process.argv[2];\nconst HELP = 'the help';\nconst out = (s) => console.log(s);\n";
 // the same small kit, as the source has it and as the package does
-const source = (more = '') => put({ 'scripts/devteam.mjs': `#!/usr/bin/env node\nimport fs from 'node:fs';\n${BASE}${GREET}${more}${DISPATCH}\nelse out('a command');\n` });
+const source = (more = '', dir) => put({ 'scripts/devteam.mjs': `#!/usr/bin/env node\nimport fs from 'node:fs';\n${BASE}${GREET}${more}${DISPATCH}\nelse out('a command');\n` }, dir);
 const pack = (more = '') => put({
   'scripts/devteam.mjs': "#!/usr/bin/env node\n// devteam-launcher: kit-package@1\nimport './cli.mjs';\n",
   'scripts/cli.mjs': "import { init } from './lib/state.mjs';\nimport { dispatch } from './lib/dispatch.mjs';\nawait init();\ndispatch();\n",
@@ -90,7 +91,7 @@ test('D4 kitDecls and kitFns: several by name or by a pattern, run with nothing 
   assert.equal(textFns(GREET, ['greet']).greet('page'), 'hello page', 'D4 from a text');
 });
 
-test("D5 kitProbe: the kit started as its command is, then the probe's own statements in the command's place", () => {
+test("D5 kitProbe: the kit started as its command is, then the probe's own statements in the command's place", async () => {
   for (const [label, dir] of [['source', source('globalThis.started = true;\n')], ['package', pack()]]) {
     const at = kitProbe(dir, 'probe.mjs', { names: ['out', 'greet'], body: "const who = process.env.WHO;\nout(`${greet(who)} ${typeof fs.readFileSync} ${globalThis.started}`);" });
     const r = spawnSync(process.execPath, [at], { encoding: 'utf8', env: { ...process.env, WHO: 'probe' }, timeout: 60000 });
@@ -106,13 +107,21 @@ test("D5 kitProbe: the kit started as its command is, then the probe's own state
     assert.throws(() => kitProbe(dir, 'other.mjs', { names: ['gone'], body: '' }), /no script of the kit declares gone/, `D5 ${label}: a name the kit lacks`);
     assert.ok(!fs.existsSync(path.join(dir, 'scripts/other.mjs')), `D5 ${label}: nothing written`);
   }
-  assert.throws(() => kitProbe(kit, 'dtr-probe.mjs', { names: [], body: '' }), /is in the checkout's own kit; probe a copy/, 'D5 never in the checkout');
-  // the same through a link: to the kit, and to its scripts from a folder of the test's own
+  // the checkout's own kit is a copy here: the helper copied with a kit of its own beside it, as the checkout has
+  // them, so a refusal that broke would write into the copy and never into docs/devteam
+  const own = path.join(tmp, `own${++n}`), ownKit = path.join(own, 'docs/devteam');
+  fs.cpSync(path.join(kit, '../../test/lib'), path.join(own, 'test/lib'), { recursive: true });
+  fs.cpSync(path.join(kit, 'scripts'), path.join(ownKit, 'scripts'), { recursive: true });
+  const { kitProbe: ownProbe } = await import(pathToFileURL(path.join(own, 'test/lib/kit-code.mjs')).href);
   const link = path.join(tmp, `k${++n}`), linked = path.join(tmp, `k${++n}`);
-  fs.symlinkSync(kit, link);
+  fs.symlinkSync(ownKit, link);
   fs.mkdirSync(linked);
-  fs.symlinkSync(path.join(kit, 'scripts'), path.join(linked, 'scripts'));
-  for (const [dir, why] of [[link, 'a link to it'], [linked, 'a link to its scripts']]) assert.throws(() => kitProbe(dir, 'dtr-probe.mjs', { names: [], body: '' }), /is in the checkout's own kit; probe a copy/, `D5 never in the checkout: ${why}`);
+  fs.symlinkSync(path.join(ownKit, 'scripts'), path.join(linked, 'scripts'));
+  for (const [dir, why] of [[ownKit, 'itself'], [link, 'a link to it'], [linked, 'a link to its scripts']]) assert.throws(() => ownProbe(dir, 'dtr-probe.mjs', { names: [], body: '' }), /is in the checkout's own kit; probe a copy/, `D5 never in the checkout: ${why}`);
+  assert.ok(!fs.existsSync(path.join(ownKit, 'scripts/dtr-probe.mjs')), 'D5 the checkout: nothing written');
+  // a kit beside it whose name starts with its name is another kit
+  const sibling = source('', `${ownKit}x`);
+  assert.ok(fs.existsSync(ownProbe(sibling, 'probe.mjs', { names: ['out'], body: '' })), 'D5 a kit whose name starts with the checkout kit\'s');
   // nor anywhere else outside the kit it is given
   const a = source(), b = put({});
   fs.mkdirSync(b, { recursive: true });
@@ -121,7 +130,15 @@ test("D5 kitProbe: the kit started as its command is, then the probe's own state
   assert.throws(() => kitProbe(a, '../../dtr-out.mjs', { names: ['out'], body: '' }), /scripts\/\.\.\/\.\.\/dtr-out\.mjs is outside /, 'D5 a path that leaves the kit');
   fs.symlinkSync(path.join(tmp, 'dtr-gone.mjs'), path.join(a, 'scripts/gone.mjs'));
   assert.throws(() => kitProbe(a, 'gone.mjs', { names: ['out'], body: '' }), /scripts\/gone\.mjs is there already/, 'D5 never through a link at its own path');
-  for (const f of [path.join(a, 'scripts/probe.mjs'), path.join(tmp, 'dtr-out.mjs'), path.join(tmp, 'dtr-gone.mjs')]) assert.ok(!fs.existsSync(f), `D5 nothing written: ${f}`);
+  // nor into a folder beside it whose name starts with its name
+  fs.mkdirSync(`${a}x`);
+  assert.throws(() => kitProbe(a, `../../${path.basename(a)}x/dtr-beside.mjs`, { names: ['out'], body: '' }), /is outside /, 'D5 a folder whose name starts with the kit\'s');
+  for (const f of [path.join(a, 'scripts/probe.mjs'), path.join(tmp, 'dtr-out.mjs'), path.join(tmp, 'dtr-gone.mjs'), `${a}x/dtr-beside.mjs`]) assert.ok(!fs.existsSync(f), `D5 nothing written: ${f}`);
+  // a kit reached through a link is that kit: probed in its own folder
+  const real = source(), via = path.join(tmp, `k${++n}`);
+  fs.symlinkSync(real, via);
+  const r = spawnSync(process.execPath, [kitProbe(via, 'probe.mjs', { names: ['out'], body: "out('ran');" })], { encoding: 'utf8', timeout: 60000 });
+  assert.deepEqual([r.status, r.stdout, fs.existsSync(path.join(real, 'scripts/probe.mjs'))], [0, 'ran\n', true], `D5 through a link to the kit: ${r.stderr}`);
   assert.ok(!fs.existsSync(path.join(kit, 'scripts/dtr-probe.mjs')), 'D5 the checkout: nothing written');
 });
 

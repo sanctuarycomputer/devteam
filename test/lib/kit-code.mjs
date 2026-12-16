@@ -28,7 +28,9 @@
 // text is indented no deeper than the declaration, and the text so far parses. One that would run on into the next
 // declaration is refused: a block comment after it, no `;`, or a deeper comment under it. Two limits: it is cut at a `}`
 // whose statement goes on with `.x` on the next line at its own indent, and one with an `await` of its own never parses
-// as a script, so it is refused, after a slow read of all the text under it. A statement that declares several
+// as a script, so it is refused, after a slow read of all the text under it. Not refused, and taken as one: a second
+// declaration on the declaration's own last line, one at a deeper indent, and a statement that is not a declaration
+// after one with no `;`. A statement that declares several
 // (`const A = 1, B = 2;`) is found by its first name, and holds them all. One declared bare (`let A;`) at column 0 and given
 // its value by one statement there is `let A = …;`: the package fills some names in at its start.
 import assert from 'node:assert/strict';
