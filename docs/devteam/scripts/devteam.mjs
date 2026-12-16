@@ -13692,8 +13692,10 @@ function outsideAllowed(system) {
 //   'live'    what observe --source outside is given: no id, url, props, triage or sightings; source_ref, refs
 //   'line'    a log line an outside writer wrote (integrity), envelope aside
 //   'set'     a later line of one: sightings and last_seen_at
-// An optional field is left out, never null. Pure; x-outside (log.schema.json) holds the words and caps.
-function outsideRowProblems(row, { as = 'import' } = {}) {
+// An optional field is left out, never null. Pure, and never throws; x-outside (log.schema.json) holds the words and caps.
+function outsideRowProblems(row, opts) {
+  const as = opts?.as ?? 'import';
+  if (!['import', 'live', 'line', 'set'].includes(as)) return [{ field: 'as', why: 'must be import, live, line or set' }];
   if (!isObj(row)) return [{ field: 'row', why: 'not a JSON object' }];
   const X = SCHEMA['x-outside'], P = SCHEMA.$defs.types.observation.properties;
   const chars = (s) => [...s].length;
@@ -13725,7 +13727,7 @@ function outsideRowProblems(row, { as = 'import' } = {}) {
     if (!isObj(v)) return 'must be { system, id, url, props }';
     const extra = Object.keys(v).find((k) => !['system', 'id', 'url', 'props'].includes(k));
     if (extra) return `has no ${extra.slice(0, 40)} field`;
-    if (v.system !== OUTSIDE_WRITER.exec(String(row.by))?.[1]) return "system must be its writer's system";
+    if (v.system !== OUTSIDE_WRITER.exec(typeof row.by === 'string' ? row.by : '')?.[1]) return "system must be its writer's system";
     for (const [k, rule] of [['id', line(X.caps.id)], ['url', url], ['props', props]]) {
       const why = v[k] === undefined && k !== 'id' ? null : rule(v[k]);
       if (why) return `${k} ${why}`;
@@ -26375,9 +26377,11 @@ function cmdRepair() {
 // sensor's name, repo or prod on a goal reading, detector sensor on the kit's own lines), so a
 // rewrite would have an older kit on a mixed fleet misread a newer kit's lines.
 const OODA = SCHEMA['x-ooda'];
+// outside@1: a record (created_by) or a raw line (by) an outside writer wrote; false for any other value
+const outsideBy = (o) => { const w = o.created_by ?? o.by; return typeof w === 'string' && writerClass(w) === 'outside'; };
 // observe, learn, decide, act, orient, measurement or inbox; null for the work graph and conversation.
 // An act is always Act, whether or not a decision stands behind it.
-const stageOf = (o) => { const s = Object.hasOwn(OODA.stages, o?.type ?? '') ? OODA.stages[o.type] : null; return !s ? null : typeof s === 'string' ? s : s.writer?.[writerClass(o.created_by ?? o.by)] ?? (Object.hasOwn(s.kind, o.kind ?? '') ? s.kind[o.kind] : s.kind['*']); };
+const stageOf = (o) => { const s = Object.hasOwn(OODA.stages, o?.type ?? '') ? OODA.stages[o.type] : null; return !s ? null : typeof s === 'string' ? s : s.writer?.[outsideBy(o) ? 'outside' : ''] ?? (Object.hasOwn(s.kind, o.kind ?? '') ? s.kind[o.kind] : s.kind['*']); };
 // The sources each writer may name for itself (observe --source); sensor, metrics and spend are the
 // kit's own, read off its own lines, never given. The supervisor records what the owner said (an
 // answer, a thread, the chat), but never speaks as the owner.
@@ -26400,7 +26404,7 @@ function provenanceOf(o) {
   if (o?.type !== 'observation') return null;
   const cls = writerClass(o.created_by);
   // outside@1: from its writer alone, on a folded record or a raw line, never from a source word another writer gave; ref is its channel
-  if (writerClass(o.created_by ?? o.by) === 'outside') return { from: 'outside', ref: o.source_channel ?? null };
+  if (outsideBy(o)) return { from: 'outside', ref: o.source_channel ?? null };
   const ref = o.source_ref ?? null;
   // a set-aside (an ack, a triage ignore) is the call of whoever made it, not the check it sets
   // aside: it falls to its writer below, though an ignore carries detector sensor

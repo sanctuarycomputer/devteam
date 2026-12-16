@@ -40,6 +40,12 @@ const probe = (calls) => {
   return JSON.parse(r.stdout);
 };
 const each = (fn, list, ...more) => probe(list.map((x) => [fn, x, ...more]));
+// calls in a run of their own, so a throw fails the asking check, not the probe: null when it threw
+const alone = (calls) => {
+  fs.writeFileSync(CALLS, JSON.stringify(calls));
+  const r = spawnSync(process.execPath, [PROBE], { cwd: F.old, env: { ...F.env({}), DEVTEAM_OWN_KIT: '1', OUTSIDE_CALLS: CALLS }, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL' });
+  return r.status === 0 ? JSON.parse(r.stdout) : null;
+};
 
 // a line as an outside writer writes it, live (no imported), then with whatever a test changes
 const outsideLine = (more = {}, by = more.by ?? MEET) => ({
@@ -162,6 +168,10 @@ test('C10-C11 provenance and stage: outside by the writer, never by the word', (
   const w = F.run(F.old, ['observe', '--subject', 'app', '--kind', 'fyi', '--detail', 'x', '--source', 'outside', '--key', 'a-1'], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: MEET });
   assert.notEqual(w.status, 0, 'C10: observe by a session named as an outside writer');
   assert.match(w.err, /log line refused: an outside writer's lines belong in outside\//, 'C10: and says why');
+  // a writer that is no text reads as nobody's, and nothing throws
+  const odd = { type: 'observation', kind: 'note', by: { toString: 1 } };
+  assert.deepEqual(alone([['provenanceOf', odd]])?.[0]?.from ?? 'threw', 'worker', 'C10: a writer that is no text');
+  assert.deepEqual(alone([['stageOf', odd]]), ['observe'], 'C11: a writer that is no text');
 });
 
 test('C12-C13 outsideFields: the vocabulary, the scrub, and what it refuses', () => {
@@ -295,6 +305,10 @@ test('C17-C18 outsideRowProblems: the example passes; each cap and type names it
   assert.deepEqual([atCaps, propsAt, ...each('outsideRowProblems', [{ ...drop(EXAMPLE[1], 'id'), source_ref: 'x'.repeat(200), refs: Array(10).fill('kit-12-fix') }], { as: 'live' })], [[], [], []], 'C18: a row at every cap passes');
   assert.deepEqual([notRow.map((p) => p.field), two.map((p) => p.field)], [['row'], ['kind', 'url']], 'C18: no object; every problem of a row, not the first');
   lives.forEach((ps, i) => assert.deepEqual(ps.map((p) => p.field), [liveBad[i][0]], `C18: live ${liveBad[i][0]}`));
+  // odd calls are problems, never a throw
+  assert.deepEqual(alone([['outsideRowProblems', full, null]]), [[]], 'C18: no options');
+  assert.deepEqual(alone([['outsideRowProblems', full, { as: 'other' }]]), [[{ field: 'as', why: 'must be import, live, line or set' }]], 'C18: an as off the list');
+  assert.deepEqual(alone([['outsideRowProblems', { ...outsideLine({ imported: { system: 'google-meet', id: 'r' } }), by: { toString: 1 } }, { as: 'line' }]])?.[0]?.map((p) => p.field) ?? 'threw', ['imported'], 'C18: a line whose writer is no text');
 });
 
 test('C19 the fake: the same rows each time, ones the kit accepts, and the key slug is gitleaks.toml\'s', () => {
