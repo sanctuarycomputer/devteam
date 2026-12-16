@@ -19,15 +19,18 @@ const ARTS = 'docs/devteam/project/artifacts';
 const FOLDER = `${ARTS}/demo`;
 
 // artifactChangedIn and what it calls, taken from the source as they are
-function load(tmpdir) {
+function declarations() {
   const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const line = (start) => { const i = src.indexOf(`\n${start}`); assert.ok(i >= 0, `${start} in devteam.mjs`); return src.slice(i + 1, src.indexOf('\n', i + 1)); };
   const i = src.indexOf('\nfunction artifactChangedIn(');
   const j = src.indexOf('\n}\n', i);
   assert.ok(i >= 0 && j > i, 'artifactChangedIn in devteam.mjs');
+  return `${line('const realPath =')}\n${line('const RESPONDER_GIT =')}\n${line('const responderGit =')}\n${src.slice(i + 1, j + 2)}`;
+}
+function load(tmpdir) {
   // runDir is the test's own folder, so what the function leaves behind there can be seen
   const ctx = vm.createContext({ fs, path, spawnSync, process, runDir: tmpdir, ARTIFACTS_REL: ARTS });
-  vm.runInContext(`${line('const realPath =')}\n${line('const RESPONDER_GIT =')}\n${line('const responderGit =')}\n${src.slice(i + 1, j + 2)}\nthis.artifactChangedIn = artifactChangedIn;`, ctx);
+  vm.runInContext(`${declarations()}\nthis.artifactChangedIn = artifactChangedIn;`, ctx);
   return ctx.artifactChangedIn;
 }
 
@@ -214,6 +217,23 @@ test('answers false: a copy older than main\'s, unchanged since the worktree was
   g(['fetch', '-q', 'origin'], F.home);
   assert.equal(changedIn(w, 'demo', 'main'), false, 'an older copy, unchanged');
 });
+// a fifo planted at the index's path: it answers unreadable at once, and never waits on the fifo.
+// Run in a child with a bound, so a wait fails this test instead of hanging the file; afterwards a
+// writer opened and closed on the fifo frees any reader still waiting on it (a git the bound left)
+test("an index that is a fifo: answers unreadable without waiting on it", { skip: process.platform === 'win32' ? 'no fifo' : false }, () => {
+  const w = F.worktree();
+  const idx = path.join(gitDir(w), 'index');
+  fs.rmSync(idx);
+  assert.equal(spawnSync('mkfifo', [idx]).status, 0, 'mkfifo');
+  const code = `const fs = require('fs'), path = require('path'), { spawnSync } = require('child_process');\nconst runDir = ${JSON.stringify(F.tmp)}, ARTIFACTS_REL = ${JSON.stringify(ARTS)};\n${declarations()}\nprocess.stdout.write(JSON.stringify(artifactChangedIn(${JSON.stringify(w)}, 'demo', 'main')));`;
+  try {
+    const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] });
+    assert.equal(r.stdout, '"unreadable"', `the answer within 20 s (${r.error?.code ?? `exit ${r.status}`}: ${r.stderr.trim().slice(0, 300)})`);
+  } finally {
+    try { fs.closeSync(fs.openSync(idx, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK)); } catch {}
+  }
+});
+
 // last, after every other run: what it made in the run folder, it removed
 test('nothing it made is left in the run folder', () => {
   const w = F.worktree(); staleStat(path.join(w, FOLDER, 'index.html'));

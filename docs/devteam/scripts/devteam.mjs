@@ -68319,13 +68319,15 @@ function artifactChangedIn(dir, slug, main) {
     tmp = fs.mkdtempSync(path.join(runDir, 'agent', 'draft-index-'));
     const copy = path.join(tmp, 'index');
     let fd = null;
-    try { fd = fs.openSync(path.resolve(dir, ip.stdout.replace(/\r?\n$/, '')), 'r'); } catch (e) { if (e.code !== 'ENOENT') return 'unreadable'; }
+    // non-blocking, and only a file: a fifo or device planted at the index's path would hang the read
+    try { fd = fs.openSync(path.resolve(dir, ip.stdout.replace(/\r?\n$/, '')), fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0)); } catch (e) { if (e.code !== 'ENOENT') return 'unreadable'; }
     if (fd !== null) {
       try {
         // bytes and mtime from one open file, so a rename over the index mid-copy can't mix two. git
         // judges an entry racy against the index file's own mtime, so the copy keeps it, rounded down
         // (an older copy only makes more entries racy, never fewer)
         const st = fs.fstatSync(fd, { bigint: true });
+        if (!st.isFile()) return 'unreadable';
         fs.writeFileSync(copy, fs.readFileSync(fd));
         const t = Number(st.mtimeNs / 1000000n - 1n) / 1000;
         fs.utimesSync(copy, t, t);
