@@ -32,7 +32,7 @@ export function readReport(file) {
 
 // the failing tests in pr that main's report doesn't have, by file and name; a name twice in a file is
 // two tests, so pr's second one is added only when main has fewer than two
-const keyOf = (f) => `${f.file}\u0000${f.name}`;
+const keyOf = (f) => JSON.stringify([f.file, f.name]);
 export function added(pr, main) {
   const left = new Map();
   for (const f of main.failing) left.set(keyOf(f), (left.get(keyOf(f)) ?? 0) + 1);

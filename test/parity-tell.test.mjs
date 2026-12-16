@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { OLD_PAGES } from './split/parity.mjs';
-import { LIST_CAP, added, annotation, main, note } from './split/parity-tell.mjs';
+import { LIST_CAP, REPORT_MAX, added, annotation, main, note, readReport } from './split/parity-tell.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tool = path.join(root, 'test', 'split', 'parity-tell.mjs');
@@ -72,6 +72,10 @@ test('T2: the note names each added failing test, grouped by file, each with its
   assert.match(bPart, /^- the file as a whole \(not in the tree\); no first error line in the report$/m);
   assert.doesNotMatch(md, /a1|c1|test\/c\.test\.mjs/, 'failures main has are not named');
   assert.match(n.text, /E2: expected 1/, 'the annotation carries the list too');
+  // the name counts, not just the file: a new failure beside one main has is added
+  assert.deepEqual(added({ failing: [F(A, 'a3')] }, { failing: [F(A, 'a1')] }).map((f) => f.name), ['a3'], 'a new name in a file main fails is added');
+  // a whole file (name null) and a test named "null" are two tests
+  assert.deepEqual(added({ failing: [F(A, null)] }, { failing: [F(A, 'null')] }).map((f) => f.name), [null], 'a whole file is not a test named "null"');
 });
 
 test('T3: the tell step reads main\'s newest scheduled report in the pull request\'s history that downloads, counts main\'s merges since, and writes the note to the summary and one warning annotation', () => {
@@ -211,10 +215,21 @@ test('T7: a test name can\'t break out of its annotation, and a long list is cut
   const n = note({ pr: many, main: MAIN });
   assert.equal((n.md.match(/^- n\d+ /gm) ?? []).length, LIST_CAP);
   assert.match(n.md, /… and 5 more \(the run's parity-report artifact has them all\)/);
-  assert.ok(n.text.length < 4100, 'the annotation is cut');
+  assert.ok(n.text.length < 4100, 'the annotation\'s text is cut, before escaping');
 });
 
 test('T8: never a false all-clear or false news: a tree not built compares nothing; main\'s missing parts, files it didn\'t compare and merges since its report are said', () => {
+  const d = path.join(tmp, 't8');
+  fs.mkdirSync(d, { recursive: true });
+  // the reader's guards, each its own why
+  write(path.join(d, 'notjson.json'), '{');
+  fs.mkdirSync(path.join(d, 'dir.json'), { recursive: true });
+  fs.closeSync(fs.openSync(path.join(d, 'huge.json'), 'w'));
+  fs.truncateSync(path.join(d, 'huge.json'), REPORT_MAX + 1);
+  assert.match(readReport(path.join(d, 'notjson.json')).why ?? '', /^not JSON /, 'not JSON');
+  assert.equal(readReport(path.join(d, 'dir.json')).why, 'not a file', 'not a file');
+  assert.equal(readReport(path.join(d, 'huge.json')).why, `over ${REPORT_MAX} bytes`, 'over the cap, never read');
+  fs.rmSync(path.join(d, 'huge.json'));
   const main2 = { ...MAIN, missing_parts: ['chrome 2/7'], not_compared: [{ file: B, sides: ['tree'] }] };
   const md = note({ pr: PR, main: main2, mainBehind: 1 }).md;
   assert.match(md, /^Main's report is missing parts \(chrome 2\/7\): a failure in one of them may not be new\.$/m);
