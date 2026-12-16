@@ -1,6 +1,6 @@
 // kit-995: the fleet switch's posts and reads (index.html's settings lines): FLEET_PRESSED, fleetRefocus, postFleet, loadFleet.
 import { flash, flashState, unflash } from '../../shared/flash/flash';
-import { drawOrHold, press, redrawNow, render } from '../data';
+import { afterPress, drawOrHold, press, redrawNow, render } from '../data';
 import { dataState } from '../data/state';
 import { drawFleet } from '../goals';
 import { goalsState } from '../goals/state';
@@ -54,7 +54,7 @@ export function postFleet(op: Loose) {
 export async function loadFleet(fetchToo: Loose = false) {
   if (goalsState.FLEET.busy) { if (fetchToo) (goalsState.FLEET as Loose).wantFetch = true; return; }
   goalsState.FLEET.busy = true;
-  drawSettings(); // Check now disabled while the read is out
+  afterPress(drawSettings); // Check now disabled while the read is out (kit-1664: after a press that is down)
   (goalsState.FLEET as Loose).plain = false;
   try {
     let r = await (fetchToo ? fetch('/api/fleet-check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }) : fetch('/api/fleet'));
@@ -71,21 +71,25 @@ export async function loadFleet(fetchToo: Loose = false) {
       else (goalsState.FLEET as Loose).error = error;
     }
   } catch (e) { (goalsState.FLEET as Loose).error = String((e as Loose)?.message ?? e); }
-  const showing = (key: Loose, text: Loose) => flashState().list().some((x) => x.key === key && x.text === text);
-  if ((goalsState.FLEET as Loose).error) {
-    const text = `Couldn't check: ${(goalsState.FLEET as Loose).error}`;
-    if (fetchToo) unflash('fleet-check');
-    if (!showing('fleet-check', text)) flash({ key: 'fleet-check', tone: 'error', clears: 'fix', text, action: { label: 'Check now', run: () => loadFleet(true) } });
-  } else unflash('fleet-check');
-  const PLAIN = 'What shows is a plain read, not checked against origin.';
-  if ((goalsState.FLEET as Loose).plain) { if (!showing('fleet-plain', PLAIN)) flash({ key: 'fleet-plain', tone: 'warning', text: PLAIN }); }
-  else unflash('fleet-plain');
-  const wasReady = !!(goalsState.FLEET as Loose).prevReady;
-  goalsState.FLEET.busy = false;
-  (goalsState.FLEET as Loose).prevReady = !!goalsState.FLEET.data?.ready;
-  drawFleet();
-  drawSettings();
-  // the goal cards say parking or parked by the fleet's readiness: redraw them when it changes
-  if (shell.DATA && wasReady !== (goalsState.FLEET as Loose).prevReady && typeof render === 'function') drawOrHold(dataState.HELD ?? dataState.RAW);
-  if ((goalsState.FLEET as Loose).wantFetch) { (goalsState.FLEET as Loose).wantFetch = false; loadFleet(true); }
+  // what the read says, and the draws, from FLEET as it is by then (kit-1664: after a press that is down)
+  const end = () => {
+    const showing = (key: Loose, text: Loose) => flashState().list().some((x) => x.key === key && x.text === text);
+    if ((goalsState.FLEET as Loose).error) {
+      const text = `Couldn't check: ${(goalsState.FLEET as Loose).error}`;
+      if (fetchToo) unflash('fleet-check');
+      if (!showing('fleet-check', text)) flash({ key: 'fleet-check', tone: 'error', clears: 'fix', text, action: { label: 'Check now', run: () => loadFleet(true) } });
+    } else unflash('fleet-check');
+    const PLAIN = 'What shows is a plain read, not checked against origin.';
+    if ((goalsState.FLEET as Loose).plain) { if (!showing('fleet-plain', PLAIN)) flash({ key: 'fleet-plain', tone: 'warning', text: PLAIN }); }
+    else unflash('fleet-plain');
+    const wasReady = !!(goalsState.FLEET as Loose).prevReady;
+    goalsState.FLEET.busy = false;
+    (goalsState.FLEET as Loose).prevReady = !!goalsState.FLEET.data?.ready;
+    drawFleet();
+    drawSettings();
+    // the goal cards say parking or parked by the fleet's readiness: redraw them when it changes
+    if (shell.DATA && wasReady !== (goalsState.FLEET as Loose).prevReady && typeof render === 'function') drawOrHold(dataState.HELD ?? dataState.RAW);
+    if ((goalsState.FLEET as Loose).wantFetch) { (goalsState.FLEET as Loose).wantFetch = false; loadFleet(true); }
+  };
+  await new Promise<void>((done, fail) => afterPress(() => { try { end(); done(); } catch (e) { fail(e); } }));
 }

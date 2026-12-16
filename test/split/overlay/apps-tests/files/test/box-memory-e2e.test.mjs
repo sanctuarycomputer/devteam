@@ -432,7 +432,8 @@ test('E4a: on an unchanged log key a wait cycle starts only its metrics child', 
   await until(() => lines().length >= 4 || child.exitCode !== null, 'four snapshots');
   assert.equal(child.exitCode, null, `wait still waiting (${out})`);
   const L = lines();
-  assert.equal(L[0].log_reads, 1, 'the first snapshot reads the log');
+  assert.equal(L[0].log_reads, 0, 'the first snapshot folds nothing in the wait: its messages child reads the log (kit-600)');
+  assert.equal(L[0].children.filter((c) => c[0] === 'messages' && c.includes('--with-wait-state')).length, 1, `and that child is started once: ${JSON.stringify(L[0].children)}`);
   for (const l of L.slice(1, 4)) {
     assert.equal(l.key, L[0].key, `cycle ${l.cycle}: the key unchanged`);
     assert.deepEqual(l.children, [['metrics', '--json']], `cycle ${l.cycle} starts only metrics`);

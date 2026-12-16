@@ -53,7 +53,7 @@ test('the viewer: Hand over, the stepper, the cards, the picture and Show me (pa
     const V = await tabOf({ [N.onMain]: withFrame(ROW.C9(), '') }, '#library?th=open');
     await V.soon(`!!document.querySelector('[data-tl-show="${N.onMain}"]')`, 'the row has Show me');
     await V.p.click(`[data-tl-show="${N.onMain}"]`);
-    await V.soon(`location.hash === '#artifact/wt/chore-artifact-pricing/pricing' && TS.ready`, 'Show me opened the chore draft');
+    await V.soon(`location.hash === '#library?th=open&p=artifact%2Fwt%2Fchore-artifact-pricing%2Fpricing' && TS.ready`, 'Show me opened the chore draft');
     await has(V, '#av-step', 'the stepper on the chore draft');
     assert.deepEqual(await V.p.ev(`[document.getElementById('av-filter').value, ${text('#av-stepn')}]`), ['check', '1 / 1'], 'the note to check, current');
   });

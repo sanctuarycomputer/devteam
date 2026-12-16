@@ -663,6 +663,7 @@
             "properties": {
               "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
               "pr": { "type": ["integer", "null"], "minimum": 1 },
+              "repo": { "description": "Where the commit and the PR are, when not the ticket's repo: home, for a linked repo's ticket closed by its own records PR in home (--records-pr). Absent: the ticket's repo.", "enum": ["home"] },
               "why": { "type": "string", "minLength": 1 },
               "landed_at": { "type": "string" },
               "held_before": {

@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })() ? "the split tool's own test: it reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole), and a split tree (package.json devteam.layout 2), like the package, has its CLI in modules" : false;
 const tool = path.join(root, 'test', 'split', 'split.mjs');
 const splitSrc = path.join(root, 'test', 'split');
 const AREA = path.join(splitSrc, 'overlay', 'tests');
@@ -87,7 +88,7 @@ const helperOf = async (T) => (await import(pathToFileURL(path.join(T.out, CLI_H
 
 const expectItems = () => ['rule cli-source', 'rule test-reads', 'file test/cli-modules.test.mjs'];
 
-test('W1a: in tree A the tests area is applied whole, nothing of it stale, no conflict naming it', () => {
+test('W1a: in tree A the tests area is applied whole, nothing of it stale, no conflict naming it', { skip: SPLIT_TREE }, () => {
   for (const [n, T] of [['A', A]]) {
     assert.equal(T.status, 0, `tree ${n}: ${T.err}`);
     assert.deepEqual(items(mine(T, 'applied')), expectItems(), `tree ${n}: every item of the tests area is applied`);
@@ -96,7 +97,7 @@ test('W1a: in tree A the tests area is applied whole, nothing of it stale, no co
   }
 });
 
-test('W2: in tree A, cliSource() is the single file\'s source byte for byte', async () => {
+test('W2: in tree A, cliSource() is the single file\'s source byte for byte', { skip: SPLIT_TREE }, async () => {
   const cliSource = await helperOf(A);
   const got = cliSource();
   const a = got.split('\n'), b = source.split('\n');
@@ -117,7 +118,7 @@ const shimTree = (() => {
     return d;
   };
 })();
-test('W4r: in tree A with a stand-in shim, a rewired read of the CLI by any path form gets the single file\'s text; other files are read as they are', () => {
+test('W4r: in tree A with a stand-in shim, a rewired read of the CLI by any path form gets the single file\'s text; other files are read as they are', { skip: SPLIT_TREE }, () => {
   const probe = `import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -196,7 +197,7 @@ function unwrapped(T, added) {
   walk('test');
   return { left, files };
 }
-test('W5: in tree A every node:fs read in a test file goes through the helper, by an oracle that is not the rule', (t) => {
+test('W5: in tree A every node:fs read in a test file goes through the helper, by an oracle that is not the rule', { skip: SPLIT_TREE }, (t) => {
   const added = new Set(mine(A, 'applied').filter((a) => a.kind === 'file').map((a) => a.name));
   const { left, files } = unwrapped(A, added);
   assert.ok(files >= 400, `the kit's test files (${files})`);
@@ -223,14 +224,14 @@ const RUNS = [
 for (const [file, name] of RUNS) {
   const at = path.join(root, file);
   const gone = (!fs.existsSync(at) && `${file} is gone at HEAD`) || (name && !fs.readFileSync(at, 'utf8').includes(name) && `${file} has no test "${name}" at HEAD`);
-  test(`W6: in tree A with a stand-in shim, ${file}${name ? ` "${name}"` : ''} passes`, { timeout: 200e3, skip: gone }, () => {
+  test(`W6: in tree A with a stand-in shim, ${file}${name ? ` "${name}"` : ''} passes`, { timeout: 200e3, skip: SPLIT_TREE || gone }, () => {
     const r = run(process.execPath, ['--test', '--test-reporter=tap', '--test-concurrency=1', ...(name ? [`--test-name-pattern=${name}`] : []), file], { cwd: shimTree(), env: quiet, timeout: 180e3 });
     assert.match(r.stdout, /^# fail 0$/m, `${file} in the tree:\n${r.stdout.slice(-3000)}${r.stderr.slice(-1000)}`);
     assert.doesNotMatch(r.stdout, /^# pass 0$/m, 'it ran tests');
     assert.equal(r.status, 0);
   });
 }
-test('W6: in tree A with a stand-in shim, the world fixture\'s checker cuts schemaErrors from the CLI\'s text', { skip: !fs.existsSync(path.join(root, 'test/fixtures/world/check.mjs')) && 'gone at HEAD' }, () => {
+test('W6: in tree A with a stand-in shim, the world fixture\'s checker cuts schemaErrors from the CLI\'s text', { skip: SPLIT_TREE || !fs.existsSync(path.join(root, 'test/fixtures/world/check.mjs')) && 'gone at HEAD' }, () => {
   const r = run(process.execPath, ['--input-type=module', '-e', "await import('./test/fixtures/world/check.mjs'); process.stdout.write('loaded');"], { cwd: shimTree(), env: quiet, timeout: 60e3 });
   assert.equal(r.stdout, 'loaded', r.stderr.slice(-1500));
 });
