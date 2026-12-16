@@ -30925,13 +30925,17 @@ function retroDraft() {
   const ts = tickets();
   const merged = [...ts.keys()].filter((id) => mergedAt(id) && mergedAt(id) > sinceMs);
   const rejected = [];
-  for (const id of ts.keys()) { const b = ticketBranchRef(id); for (const r of ticketReviews(id, b && !mergeShaFor(id) ? { ref: b } : WORKTREE)) if (r.pass === 1 && !r.variant && r.verdict === 'CHANGES') rejected.push(`${id} ${r.stage}`); }
+  // first passes dated after the last retro (their Date line), as metrics --since reads them: an
+  // undated record is left out once there is a retro to be since (reviewStats)
+  const reviewedSince = (r) => !last || (r.date !== null && r.date > sinceMs);
+  for (const id of ts.keys()) { const b = ticketBranchRef(id); for (const r of ticketReviews(id, b && !mergeShaFor(id) ? { ref: b } : WORKTREE)) if (r.pass === 1 && !r.variant && r.verdict === 'CHANGES' && reviewedSince(r)) rejected.push(`${id} ${r.stage}`); }
   const acts = logObjects('act');
   const corrections = calls().map((a) => ({ a, c: correctionOf(a) })).filter((x) => x.c && after(x.c.at));
   const trials = acts.filter((a) => a.class === 'improvement-trial' && after(a.created_at));
   const openTrials = openTrialsOf();
   const problems = logObjects('problem');
-  const goals = logObjects('goal').filter((g) => !['met', 'abandoned'].includes(g.status));
+  // only a running goal is owed a reading: a draft one has nothing running to read
+  const goals = logObjects('goal').filter((g) => g.status === 'ready');
   const readingDue = goals.filter((g) => !goalReadings(g.id).some((r) => after(r.created_at)));
   const today = dateOnly(nowIso());
   const rows = ['tickets_merged', 'median_cycle_hours', 'usd_total', 'usd_per_merged_ticket', 'escaped_defects', 'owner_answer_rate_14d', 'median_answer_hours', 'flaky_tests', 'slowest_gate', 'first_pass_rejection', 'phase_hours', 'phase_usd'];
