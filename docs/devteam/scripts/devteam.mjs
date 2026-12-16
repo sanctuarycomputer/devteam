@@ -17429,6 +17429,10 @@ function keptProofBody(pr, words) {
   if (!isObj(p) || !isObj(p.text) || typeof words !== 'string' || Object.keys(p.text).some((k) => !['lead', 'trail'].includes(k))) return null;
   const { lead = '', trail = '' } = p.text;
   if (typeof lead !== 'string' || typeof trail !== 'string' || /\S/.test(lead + trail)) return null;
+  // kit-1652: a box capability anywhere in the press but its words (at any depth, or as a field's name) is never
+  // kept there in plain text: keptProof then keeps the body whole, in base64
+  const rest = JSON.stringify({ ...p, text: '' });
+  if (uncapped(rest) !== rest) return null;
   return Buffer.from(JSON.stringify({ ...p, text: lead + words + trail })).toString('base64');
 }
 // --from-turn: the owner said it in a thread, in a turn already verbatim in the log, and the supervisor
