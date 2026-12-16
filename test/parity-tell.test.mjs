@@ -310,6 +310,33 @@ test('T9: on a pull request touching none of test/split/, apps/, package.json, e
     assert.equal(r.status, 0, r.stderr);
     assert.equal(fs.readFileSync(out, 'utf8'), `tells_only=${want}\n`, files.join(', '));
   }
+  // a move out of apps/ or test/split/ is a change there: it gates
+  const scopeOf = (b, h, what) => {
+    const out = path.join(d, `out-${what.replace(/\W+/g, '-')}`);
+    write(out, '');
+    const r = runStep(d, scope, { EVENT: 'pull_request', BASE: b, SHA: h, GITHUB_OUTPUT: out });
+    assert.equal(r.status, 0, r.stderr);
+    return fs.readFileSync(out, 'utf8');
+  };
+  git(d, 'checkout', '-q', '--detach', base);
+  write(path.join(d, 'apps/x/a.ts'), 'export const a = 1;\n'.repeat(20));
+  write(path.join(d, 'test/split/b.mjs'), 'export const b = 2;\n'.repeat(20));
+  git(d, 'add', '-A'); git(d, 'commit', '-qm', 'with apps and test/split');
+  const base2 = git(d, 'rev-parse', 'HEAD');
+  for (const [from, to] of [['apps/x/a.ts', 'lib/a.ts'], ['test/split/b.mjs', 'test/b.mjs']]) {
+    git(d, 'checkout', '-q', '--detach', base2);
+    fs.mkdirSync(path.join(d, path.dirname(to)), { recursive: true });
+    git(d, 'mv', from, to);
+    write(path.join(d, 'docs/devteam/scripts/devteam.mjs'), 'moved\n');
+    git(d, 'add', '-A'); git(d, 'commit', '-qm', `move ${from}`);
+    assert.equal(scopeOf(base2, git(d, 'rev-parse', 'HEAD'), `move ${from}`), 'tells_only=false\n', `a move out of ${path.dirname(from)}/ gates`);
+  }
+  // only what the pull request changes counts: main moving on in apps/ after it branched doesn't make it gate
+  git(d, 'checkout', '-q', '--detach', base);
+  const pr = commit(d, 'docs/devteam/scripts/devteam.mjs', 'the pull request');
+  git(d, 'checkout', '-q', '--detach', base);
+  const mainNow = commit(d, 'apps/later.ts', 'main, later');
+  assert.equal(scopeOf(mainNow, pr, 'main moved on'), 'tells_only=true\n', 'main\'s own later changes are not the pull request\'s');
   for (const [what, extra] of [['a schedule', { EVENT: 'schedule', BASE: '', SHA: base }], ['an unreadable base', { EVENT: 'pull_request', BASE: '0'.repeat(40), SHA: base }]]) {
     const out = path.join(d, `out-${what}`);
     write(out, '');
