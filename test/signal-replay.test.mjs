@@ -146,6 +146,19 @@ test('salience R1: each clear ask is listed with its S and what met it, and one 
   const odd = ask('odd', 5.35, null, null);
   W.question({ signals: ['odd'], options: 'Yes' }, at(5.35) - DAY);
   ask('ticketed', 5.3, (id) => W.put('supervisor', 'ticket', { id: 'kit-77-form', title: 'the form', kind: 'build', from: [id] }, at(5.3) + MIN), 'covered');
+  // nothing from before the ask meets it, nor anything undone: a judgment before it, a judgment the owner
+  // corrected, a ticket merged before it (its merge a commit on main named for it)
+  const prejudged = ask('prejudged', 5.17, null, null);
+  W.judge('prejudged', at(5.17) - HOUR);
+  const unjudged = ask('unjudged', 5.16, () => { const d = W.judge('unjudged', at(5.16) + MIN); W.set('owner', d, 'decision', { corrected: { reason: 'wrong', severity: 1 } }, at(5.16) + 2 * MIN); }, null);
+  const shipped = ask('shipped', 5.15, null, null);
+  W.put('supervisor', 'ticket', { id: 'kit-78-form', title: 'the form', kind: 'build', from: ['shipped'] }, at(5.15) - 2 * DAY);
+  fs.writeFileSync(path.join(F.old, 'kit-78-form.txt'), 'the form\n');
+  execFileSync('git', ['add', 'kit-78-form.txt'], { cwd: F.old });
+  commit(at(5.15) - DAY, ['-m', 'kit-78-form: the form']);
+  F.g(['push', '-q', 'origin', 'main'], F.old);
+  // the owner's resolve dated before the turn closes nothing
+  const preclosed = thread('preclosed', 12.5, {}, (th) => W.set('owner', th, 'thread', { status: 'resolved' }, at(12.5) - MIN), null);
   const bare = ask('bare', 5.1, () => W.put('supervisor', 'decision', { class: 'signal-judgment', what: 'judged bare', reversible: true, authority: 'constitution', signals: ['bare'] }, at(5.1) + MIN), null);
   const undone = ask('undone', 5.2, (id) => { const a = W.act({ signals: [id], refs: ['kit-7'] }, at(5.2) + MIN); W.set('supervisor', a, 'act', { corrected: { reason: 'wrong', severity: 1 } }, at(5.2) + 2 * MIN); }, null);
   // a key several writers share: S is what signals gives at that time
@@ -169,7 +182,7 @@ test('salience R1: each clear ask is listed with its S and what met it, and one 
   }
   assert.deepEqual(r.asks.filter((a) => a.under).map((a) => a.id), [low], 'the ask under 0.45');
   assert.equal(r.checks.asks, false);
-  const text = W.text('--days', '30'), unmet = [notice, news, worker, before, shut, explained, withdrawn, stale, unseen, undone, bare, again, odd];
+  const text = W.text('--days', '30'), unmet = [notice, news, worker, before, shut, explained, withdrawn, stale, unseen, undone, bare, again, odd, prejudged, unjudged, shipped, preclosed];
   for (const id of unmet) assert.match(text, new RegExp(`0\\.\\d\\d  ${id}  .*UNCHECKED`), `${id} is named unchecked`);
   assert.match(text, new RegExp(`0\\.13  ${low}  "low"  judged by \\S+  UNDER 0\\.45`));
   assert.match(text, new RegExp(`${closed}  .*closed by the owner t-`));
@@ -264,6 +277,17 @@ test('salience R2: throttle breaches, acts near a judgment, and routed acts on a
   const other = W.act({ signals: ['elsewhere'], refs: ['kit-30'] }, at(3, 5));
   W.down('k0', at(200)); const n0 = W.note('k0', at(0.5)), j0 = W.judge('k0', at(0.5, 1), { target: 'kit-0' });
   const gone = W.act({ signals: ['k0'], refs: ['kit-0'] }, at(0.5, 5));
+
+  // a judgment the owner undid holds nothing: acts on its target are neither counted nor near it
+  W.ask('k4', at(4));
+  const j4 = W.judge('k4', at(4, 1), { target: 'kit-40' });
+  W.set('owner', j4, 'decision', { corrected: { reason: 'wrong', severity: 1 } }, at(4, 2));
+  for (const m of [10, 20]) W.act({ what: 'more work', refs: ['kit-40'] }, at(4, m));
+  // a routed act reads its key's newest judgment by then: the first on an agent's note alone, the second
+  // after the owner's own line
+  W.note('k7', at(7)); W.judge('k7', at(7, 1), { target: 'kit-71' });
+  W.ask('k7', at(7, 10)); W.judge('k7', at(7, 20), { target: 'kit-71' });
+  W.act({ signals: ['k7'], refs: ['kit-71'] }, at(7, 30));
 
   const r = W.json('--days', '30');
   const order = (l) => [...l].sort((x, y) => `${x.limit}${x.id}`.localeCompare(`${y.limit}${y.id}`));
