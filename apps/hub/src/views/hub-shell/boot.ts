@@ -7,6 +7,8 @@ import { oaToast, paintSettings } from '../hub-settings';
 import { boxAlertNow, ownAlert, tlActive, tlOpen, tlRefresh } from '../hub-threads';
 import { $, TERM, byRoot, dom, frameFor, getTerm, hexOf, installPanes, keyOf, lookUp, select, selectOverview, selectSettings, selectTerminal, setTerm, showOnly } from './panes';
 import { installFleet } from './fleet';
+import { alphaLink } from './alpha-link';
+import { countsOf, countsShaped, sameCounts } from './counts';
 import { hubFind, hubTab, hubTabId, installRoute, nav } from './route';
 import { hubSettingsState } from '../hub-settings/state';
 import { boxFrom, perRoot as perRootOf } from '../../lib/hub-shell-box';
@@ -43,7 +45,7 @@ export function paintTab(it: Loose) {
   tab.replaceChildren();
   // its state's dot (red pulses, except under reduced motion), its name, the Inbox button's counts for it
   tab.append(el('span', `dot${S.tone ? ` ${S.tone}` : ''}${S.tone === 'red' ? ' pulse' : ''}`), el('span', '', x.name));
-  const c = countsEl(x);
+  const c = countsEl(countsOf(it));
   if (c) tab.append(c);
   const own = ownAlert(x);
   if (own) {
@@ -54,6 +56,25 @@ export function paintTab(it: Loose) {
   tab.title = S.label;
   if (it.frame) it.frame.title = String(x.name);
   tab.classList.toggle('gone', Boolean(it.goneAt));
+}
+// kit-286: a project's frame's hub-counts, taken as counts.ts says (hub.html has this listener at its top level)
+function hubCounts(ev: MessageEvent) {
+  const m: Loose = ev.data;
+  if (!m || typeof m !== 'object' || m.devteam !== 'hub-counts') return;
+  const th = m.threads;
+  if (!countsShaped(m)) return;
+  const it = [...hs.items.values()].find((o: Loose) => o.frame instanceof HTMLIFrameElement && o.frame.contentWindow === ev.source);
+  if (!it || !ev.source) return;
+  let origin: string | null = null;
+  try { origin = new URL(hs.urlOf(it.x) as string).origin; } catch {}
+  if (!origin || ev.origin !== origin) return;
+  const was = countsOf(it);
+  it.fc = { inbox: m.inbox, threads: { you: th.you, waiting: th.waiting, ready: th.ready, ...(th.with !== undefined ? { with: th.with } : {}) }, at: Date.now() };
+  // held 30 s from this post; drawn again only when a number the tab or Inbox stat shows changed (a redraw of the
+  // Overview closes an open ⋯ menu, and the frame sends the same counts again every few seconds)
+  if (sameCounts(was, countsOf(it))) return;
+  paintTab(it);
+  if (hs.selected === hs.OVERVIEW) paintOverview();
 }
 function notifyFor(it: Loose, before: number | undefined) {
   const n = it.x.inbox;
@@ -124,6 +145,8 @@ export async function draw() {
   const { tabsEl, empty } = dom;
   // the memory line asks on its own one-minute timer, never on this 10 s one
   memoryStart();
+  // the "Try the alpha" link, on the same 10 s
+  alphaLink();
   let data: Loose;
   try {
     const r = await fetch('/instances.json', { cache: 'no-store' });
@@ -326,6 +349,7 @@ export function bootHub() {
   // 3-5. securitypolicyviolation, hub-fleet-done, hub-route, the first hashchange; hubTabs; hubHistory
   installPanes();
   installFleet();
+  window.addEventListener('message', hubCounts);
   installRoute();
   // 6. the plain tab switch, the arrows, the drop hint
   window.addEventListener('hashchange', () => {
@@ -375,4 +399,14 @@ export function bootHub() {
   // 8, 9
   findBox().then(() => { notifyControl(); return draw(); });
   setInterval(draw, POLL_MS);
+  // A phone holds back a hidden page's timers, so the 10 s draw can be minutes late when the page comes back:
+  // shown again, or restored from the back-forward cache, the hub draws at once (kit-286). Hidden, the counts the
+  // frames posted are dropped: they go stale with the page, and the list read on coming back is newer.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') return void (window as Loose).draw();
+    for (const it of hs.items.values()) it.fc = null;
+  });
+  // draw through window, as hub.html's global is called: test/hub-phone-fresh.test.mjs wraps it to count the draws
+  // a pageshow that isn't a restore is the page's first load, which draws at once above
+  window.addEventListener('pageshow', (e) => { if (e.persisted) (window as Loose).draw(); });
 }

@@ -19,7 +19,8 @@ test('main moving changes the key with nothing in the checkout changed', async (
     assert.notEqual(m1, m0);
     assert.equal(m1, `main ${moved}`, "the key names main's new sha");
     assert.deepEqual(rest1, rest0, 'no log file changed');
-    assert.equal(hit.log_reads, 1, 'read again at the new sha');
+    assert.equal(count(hit, MESSAGES), 1, 'read again at the new sha, by the messages child');
+    assert.equal(hit.log_reads, 0, 'no fold in the wait (kit-600)');
   } finally { w.kill(); }
   assert.equal(git(X, ['status', '--porcelain']), '', 'still clean');
 });
@@ -27,15 +28,17 @@ test('main moving changes the key with nothing in the checkout changed', async (
 test('a failed messages child is retried on the next cycle, not kept under the key', async (t) => {
   const X = fixture('mw-fail');
   t.after(() => X.F.done());
-  const w = startWait(X, { DEVTEAM_TEST_WAIT_FAIL_MESSAGES: '1' });
+  // three fail in a row: each cycle starts one, never a second for its signals (kit-600)
+  const w = startWait(X, { DEVTEAM_TEST_WAIT_FAIL_MESSAGES: '3' });
   try {
-    await untilLine(w, (l) => l.cycle >= 2, 'three snapshots');
+    await untilLine(w, (l) => l.cycle >= 4, 'five snapshots');
     const L = w.lines();
-    for (const l of L.slice(0, 2)) {
+    for (const l of L.slice(0, 3)) {
       assert.equal(count(l, MESSAGES), 1, `cycle ${l.cycle} starts messages`);
-      assert.equal(l.log_reads, 1, `cycle ${l.cycle} reads the log`);
+      assert.equal(l.log_reads, 0, `cycle ${l.cycle} folds nothing in the wait (kit-600)`);
     }
-    assert.ok(isQuiet(L[2]), `cycle 2 is quiet once messages answered: ${JSON.stringify(L[2])}`);
+    assert.equal(count(L[3], MESSAGES), 1, 'cycle 3 starts the one that works');
+    assert.ok(isQuiet(L[4]), `cycle 4 is quiet once messages answered: ${JSON.stringify(L[4])}`);
   } finally { w.kill(); }
 });
 
