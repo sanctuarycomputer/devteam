@@ -1,0 +1,100 @@
+{
+  "file": "test/split-tool.test.mjs",
+  "source_sha256": "b6ded8ff235410b361b072960dd822eda98fe1a802651b752f5e6898d789cc65",
+  "authors": [
+    "kit-1778-retire-old-page-and-split-only-tests"
+  ],
+  "reviewer": "kit-1778's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "F1: the fixture splits into modules, each declaration exported, under a sorted imports region",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks test/split/split.mjs and its lib on a fixture CLI built from the single-file devteam.mjs's parts region. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "F3: verify is clean on the fixture tree, and the independent count is equal",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks test/split/split.mjs and its lib on a fixture CLI built from the single-file devteam.mjs's parts region. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "F6: verify names a declaration with one byte changed, and so does the independent count",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks test/split/split.mjs and its lib on a fixture CLI built from the single-file devteam.mjs's parts region. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "F9: verify names a declaration fileParts reads and the scanner does not",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks test/split/split.mjs and its lib on a fixture CLI built from the single-file devteam.mjs's parts region. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "F10: a named override places a declaration in another module, and the tree verifies",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks test/split/split.mjs and its lib on a fixture CLI built from the single-file devteam.mjs's parts region. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "F12: a module over the cap stops the split, naming it",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks test/split/split.mjs and its lib on a fixture CLI built from the single-file devteam.mjs's parts region. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "H1: at HEAD, a full copy of the kit with the CLI in the manifest's modules",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks HEAD split by the tool with the manifests and no overlay area, which is not the package: an overlay area writes the package's cli.mjs. It needs no covering test: it judges the tool's output, not a file of the package.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "H2: at HEAD, declarations go by banner section and marker region",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks HEAD split by the tool with the manifests and no overlay area, which is not the package: an overlay area writes the package's cli.mjs. It needs no covering test: it judges the tool's output, not a file of the package.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "H3: at HEAD, the default entry imports every module in manifest order, they link, and the dispatch runs last",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks HEAD split by the tool with the manifests and no overlay area, which is not the package: an overlay area writes the package's cli.mjs. It needs no covering test: it judges the tool's output, not a file of the package.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "H4: at HEAD, verify is clean and the independent count is equal",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks HEAD split by the tool with the manifests and no overlay area, which is not the package: an overlay area writes the package's cli.mjs. It needs no covering test: it judges the tool's output, not a file of the package.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    }
+  ]
+}
