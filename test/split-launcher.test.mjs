@@ -176,23 +176,46 @@ test('L1c: the launcher\'s line 2 is kit-install@1\'s marker', { skip: madeOk },
   assert.equal(fs.readFileSync(path.join(TREE, SCRIPTS, 'devteam.mjs'), 'utf8').split('\n')[1], MARK, 'line 2 is the marker');
 });
 
-// ---- a checkout that is already split (kit-1775): KITF, the tree committed, and main's mark after it (C1), so
-// what --out writes is that commit's own files, never a split made again ----
-const splitKitf = (name, at, ...a) => run(process.execPath, [tool, '--repo', KITF, '--at', at, '--out', path.join(tmp, name), ...a], { cwd: tmp });
+// ---- a checkout that is already split (kit-1775) ----
+const splitOf = (repo, name, at, ...a) => run(process.execPath, [tool, '--repo', repo, '--at', at, '--out', path.join(tmp, name), ...a], { cwd: tmp });
+// KITF: the tree committed, and main's mark after it (C1)
+const splitKitf = (name, at, ...a) => splitOf(KITF, name, at, ...a);
 // KITF's objects, an index and a work tree of the case's own
 const gitIn = (index, dir, ...a) => { const r = run('git', ['--git-dir', path.join(KITF, '.git'), '--work-tree', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: dir, env: { ...env0, HOME, GIT_INDEX_FILE: path.join(tmp, index) } }); assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
 // the git tree of a folder: every path, mode and byte in it, ignored files too
 const treeOf = (dir, index) => { gitIn(index, dir, 'add', '-A', '-f', '.'); return gitIn(index, dir, 'write-tree'); };
 
+// a split commit made in git's index alone: HEAD's own tree, its paths, modes and blob ids never written out by the
+// tool, at layout 2 and with the modules and the entry added. In a split tree it is HEAD's tree itself.
+function gitSplit() {
+  const repo = path.join(tmp, 'git-split');
+  fs.mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  const objects = run('git', ['-C', root, 'rev-parse', '--git-path', 'objects']).stdout.trim();
+  fs.writeFileSync(path.join(repo, '.git/objects/info/alternates'), `${path.resolve(root, objects)}\n`);
+  git(repo, 'read-tree', sha);
+  const put = (file, from) => git(repo, 'update-index', '--add', '--cacheinfo', `100644,${git(repo, 'hash-object', '-w', '--no-filters', from).trim()},${file}`);
+  const pkg = path.join(tmp, 'git-split.json');
+  fs.writeFileSync(pkg, git(repo, 'show', `${sha}:package.json`).replace('"layout": 1', '"layout": 2'));
+  put('package.json', pkg);
+  for (const m of ['manifest.json', 'manifest-gateway.json']) {
+    const M = JSON.parse(fs.readFileSync(path.join(root, 'test/split', m), 'utf8'));
+    for (const file of [...M.modules.map((x) => `${M.dir}/${x.name}.mjs`), ...(M.entry ? [M.entry] : [])]) put(file, path.join(TREE, file));
+  }
+  const tree = git(repo, 'write-tree').trim();
+  return { repo, tree, at: git(repo, 'commit-tree', '-m', 'split', tree).trim() };
+}
+
 test('L1d: at a commit that is already split, split.mjs --out writes that checkout unchanged, every path, mode and byte, and says so', { skip }, () => {
-  const want = git(KITF, 'rev-parse', 'main^{tree}').trim();
-  const j = splitKitf('again', 'main', '--json');
+  const { repo, tree: want, at } = gitSplit();
+  if (SPLIT_TREE) assert.equal(want, git(repo, 'rev-parse', `${sha}^{tree}`).trim(), "in a split tree, the commit's tree is HEAD's");
+  const j = splitOf(repo, 'again', at, '--json');
   assert.equal(j.status, 0, j.stderr);
   assert.equal(treeOf(path.join(tmp, 'again'), 'again.index'), want, "--json: the folder is the commit's tree");
   const r = JSON.parse(j.stdout);
   assert.equal(r.already_split, true, '--json says so');
   assert.deepEqual([r.summary, r.stale, r.overlay.applied], [[], [], []], 'nothing split, no overlay applied');
-  const w = splitKitf('again-words', 'main');
+  const w = splitOf(repo, 'again-words', at);
   assert.equal(w.status, 0, w.stderr);
   assert.match(w.stdout, /^[0-9a-f]{8} is already split: its checkout is written unchanged, and no overlay applied; tree at .*again-words\n$/);
 });
