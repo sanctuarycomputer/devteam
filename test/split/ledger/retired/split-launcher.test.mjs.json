@@ -1,0 +1,19 @@
+{
+  "file": "test/split-launcher.test.mjs",
+  "source_sha256": "f75e5947377932f7a25dfc47403a4db734398ab574d0ffc728ed1a1071d39183",
+  "authors": [
+    "kit-1775-split-tests-launcher-on-the-package"
+  ],
+  "reviewer": "kit-1775's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "L1a: the tree is made with nothing stale and kit-899's conflict check clean",
+      "tree": "skipped",
+      "why": "It judges the report of a split made at HEAD. A split tree (package.json devteam.layout 2), like the package, is already split: the tool hands it back with no split and no report, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks only the split's own report: no overlay item stale, none in conflict. It opens no file of the kit. What the launcher ships is checked in the tree by this file's other tests: L1b its bytes, L1c its marker, L2a to L10f what it does.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    }
+  ]
+}
