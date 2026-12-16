@@ -13760,7 +13760,7 @@ function outsideRowProblems(row, opts) {
 // outside@1 (kit-1416): an outside row as the fields of its log line, for both writers (observe --source
 // outside and observe-import), so a ported job's lines and imported ones read the same. by is the
 // outside writer. The words become kind, severity and valence; subject, detail and the strings in
-// props are scrubbed; detail is cut, at a character boundary, to what the line has left of LINE_MAX,
+// props are scrubbed, each after a trim of the first two; detail is cut, at a character boundary, to what the line has left of LINE_MAX,
 // and detail_cut says how many characters it had, scrubbed and trimmed (past SCRUB_MAX, as given and
 // trimmed). Returns { fields, problems }: fields for
 // appendLog, or null with the problems ([{ field, why }]) that refuse the row.
@@ -13784,7 +13784,7 @@ function outsideFields(row, { by, live = false, fit = true, refit = false } = {}
     if (given.length) return refuse(given);
     const clean = (v) => (typeof v === 'string' ? scrubText(v) : Array.isArray(v) ? v.map(clean) : v);
     // claim links go as appendLog takes them, until none is left: an import's batch isn't written through it, and the line measured is the line written
-    const r = settledClaimLinks({ ...row, subject: clean(row.subject).trim(), detail: clean(row.detail).trim(), ...(row.props ? { props: Object.fromEntries(Object.entries(row.props).map(([k, v]) => [k, clean(v)])) } : {}) });
+    const r = settledClaimLinks({ ...row, subject: clean(row.subject.trim()), detail: clean(row.detail.trim()), ...(row.props ? { props: Object.fromEntries(Object.entries(row.props).map(([k, v]) => [k, clean(v)])) } : {}) });
     if (!r) return refuse([{ field: 'row', why: 'has a box claim link (/auth/claim) with more encoded # signs (%23) than can safely be hidden' }]);
     const scrubbed = outsideRowProblems(r, { as });
     if (scrubbed.length) return refuse(scrubbed.map((p) => ({ ...p, why: `${p.why}, once scrubbed` })));
@@ -13792,7 +13792,7 @@ function outsideFields(row, { by, live = false, fit = true, refit = false } = {}
     fields = {
       type: 'observation', op: 'new', source: 'outside', source_channel: r.source_channel, observed_at: iso(r.observed_at), subject: r.subject, kind: r.kind ?? X.default_kind,
       severity: r.salience === undefined ? undefined : X.salience[r.salience], valence: r.valence === undefined ? undefined : X.valence[r.valence],
-      detail: r.detail, detail_cut: row.detail.length > SCRUB_MAX ? [...row.detail.trim()].length : undefined, // scrubText cut it already
+      detail: r.detail, detail_cut: row.detail.trim().length > SCRUB_MAX ? [...row.detail.trim()].length : undefined, // scrubText cut it already
       source_key: r.source_key, source_ref: r.source_ref, refs: r.refs,
       imported: live ? undefined : { system, id: r.id, ...(r.url === undefined ? {} : { url: r.url }), ...(r.props === undefined ? {} : { props: r.props }) },
       triage: r.triage, sightings: r.sightings, last_seen_at: iso(r.last_seen_at),

@@ -215,6 +215,9 @@ test('C12-C13 outsideFields: the vocabulary, the scrub, and what it refuses', ()
   assert.match(wide.problems[0].why, /once scrubbed/, 'C13: and says so');
   assert.deepEqual([far.fields, far.problems.map((p) => p.field)], [null, ['observed_at']], 'C13: a time with no four-digit year in UTC');
   assert.equal(huge.fields.detail_cut, 19999, 'C13: past what the scrub reads, detail_cut is the whole length, trimmed');
+  // trimmed before the scrub reads it: space past 16,384 characters is no text to cut
+  const [padded, buried] = probe([['outsideFields', { ...row, detail: `${'d'.repeat(100)}${' '.repeat(17000)}` }, { by: NOTES }], ['outsideFields', { ...row, detail: `${' '.repeat(16390)}text` }, { by: NOTES }]]);
+  assert.deepEqual([padded.fields.detail.length, 'detail_cut' in padded.fields, buried.fields.detail, 'detail_cut' in buried.fields], [100, false, 'text', false], 'C13: trimmed before the scrub');
 });
 
 test('C14-C15 outsideFields: 1,000 generated rows each fit a line, detail cut at a character and marked', () => {
@@ -247,6 +250,13 @@ test('C14-C15 outsideFields: 1,000 generated rows each fit a line, detail cut at
   assert.ok(at.fields?.detail.length > 500, `C15: at 3,500 bytes detail keeps its room: ${JSON.stringify(at.problems)}`);
   assert.deepEqual([over.fields, over.problems.map((p) => p.field)], [null, ['row']], 'C15: past 3,500 bytes');
   assert.match(over.problems[0].why, /everything but detail must be at most 3500 bytes as its log line \(3501\)/, 'C15: and says so');
+  // a lone surrogate is the six bytes JSON gives it (\udxxx), not the three a decoder would
+  const [lone] = probe([['outsideFields', { ...EXAMPLE[1], detail: '\uD800'.repeat(3000) }, { by: NOTES }]]);
+  const { type: lt, op: lo, ...lb } = lone.fields;
+  const loneLine = { v: 1, id: `o-20261215-100000000-${NOTES}`, type: lt, op: lo, at: '2026-12-15T10:00:00.000Z', by: NOTES, ...lb };
+  const loneBytes = Buffer.byteLength(`${JSON.stringify(loneLine)}\n`);
+  assert.ok(loneBytes <= LINE_MAX && lone.fields.detail_cut === 3000 && LINE_MAX - loneBytes < 6, `C14: lone surrogates, cut to the byte: ${loneBytes}`);
+  assert.deepEqual(probe([['integrity', loneLine, `outside/${NOTES}.jsonl`]]), [null], 'C14: and integrity takes it');
 });
 
 test('C16 outsideFields: whole for a scan, then fitted again after a redaction', () => {
