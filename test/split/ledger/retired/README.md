@@ -46,16 +46,20 @@ share one:
 - `source_sha256`: the SHA-256 of the file's text at the source when the entry was reviewed.
 - `authors`: who wrote the port and the entry (a ticket id or a name); `reviewer` is not among them.
 - `tests`: each test the entry retires, by its full name as the report gives it (parents joined by
-  ` > `). A name the file repeats covers each test of that name.
+  ` > `). A name is listed once; that one row covers each test the file gives that name.
   - `tree`: how it ends in the tree: `"absent"`, `"skipped"`, or `"fails"`, with `error`, its first error
     line exactly as the report's failing entry shows it (cut past 200 characters with ` …[cut]`). An
     error that holds the run's own temporary path, a port or a time changes every run, so its entry
     goes stale every run: retire such a test only when its first line is the same from run to run.
   - `why`: why it can't run on the package as it is.
   - `covered_by`, the `file` and `name` of a test that runs in the tree and covers the same behaviour;
-    or `split_tool`, for a test of the split tool alone: `ships_nothing` and `ci_job`.
+    or `split_tool`, for a test of the split tool alone: `ships_nothing` and `ci_job`. Each test has
+    exactly one of the two.
 
-An entry that is not a plain file (a link is not), over 256 KB, not JSON, or short of a field is stale.
+An entry is stale when it is not a plain file (a link is not), is over 256 KiB, is not JSON, or is short
+of a field (an empty `authors`, `reviewer`, `name` or `why` is missing); when its `file` is not its own
+name; when it names one test twice, gives `error` to a test whose `tree` isn't `"fails"`, or gives a test
+both or neither of `covered_by` and `split_tool`; or when its `reviewer` is one of its `authors`.
 
 ## When an entry is stale
 
