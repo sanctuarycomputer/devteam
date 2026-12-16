@@ -9,6 +9,7 @@ import { dbTable, fleetSwitch, goalSteps, heartbeat, props, statusPill, tabBar }
 import { hubShellState } from './state';
 import { getTerm, keyOf, select, setTerm } from './panes';
 import { fleetAsk } from './fleet';
+import { alphaLink } from './alpha-link';
 import { GONE_MS, bootHub, draw, findBox, paintOvTab, paintTab, pushControl, viewOnly } from './boot';
 
 expose('dbTable', dbTable);
@@ -29,6 +30,8 @@ expose('viewOnly', viewOnly);
 // kit-1450: flash@1's five names are registered by bootHub(), once its zone is bound (boot.ts; final-1 F1)
 // kit-1450: a carry-over, not a COMPAT function: test/flash-hub.test.mjs:296 calls it in the page
 expose('pushControl', pushControl);
+// kit-1768: a carry-over, not a COMPAT function: test/alpha-link.test.mjs calls it in the page
+expose('alphaLink', alphaLink);
 
 // hub.html's top-level box and term, read and written by the ported tests as the page's own (COMPAT values);
 // items, urlOf and selected too, carry-overs outside COMPAT that kit-1012 folds in (rulings 9, m-20261128-113317215)

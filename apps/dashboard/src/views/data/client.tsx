@@ -8,7 +8,12 @@
 // carry-over (test/inbox-feed.test.mjs:243 calls it in the page; APPS.md, the kit-1116 line).
 import { useEffect } from 'react';
 import { expose } from '../../shared/compat';
-import { bootData, drawHeld, drawOrHold, inboxCount, load, promptCount } from './boot';
+import { hubRoute } from '../../lib/hub-route';
+import { shell } from '../shell/state';
+import { tState } from '../thread';
+import { threadsPanelState } from '../threads-panel/state';
+import { bootData, drawHeld, drawOrHold, inboxCount, inboxTitle, load, promptCount } from './boot';
+import { wireHubCounts } from './hub-counts';
 import { press, redrawNow } from './press';
 import { render } from './render';
 import { hideDrawer, route, showTab } from './router';
@@ -30,6 +35,11 @@ expose('viewerBoot', viewerBoot);
 // kit-1450: a carry-over, not a COMPAT global: test/flash-dashboard-load.test.mjs:238 (:249 in its apps tree copy)
 // calls it in the page (APPS.md, the kit-1450 line)
 expose('drawOrHold', drawOrHold);
+// kit-1768: a carry-over, not a COMPAT global: test/hub-phone-fresh.test.mjs calls it in the page, with INBOX_D (below)
+expose('inboxTitle', inboxTitle);
+
+// kit-1768: what hubCountsPost reads of the page (hub-counts.ts imports nothing)
+wireHubCounts({ hubRoute, shell, threadsPanelState, tState: (t: any) => tState(t), inboxCount: () => inboxCount() });
 
 let booted = false; // bootData() has run
 
@@ -53,3 +63,5 @@ if (typeof window !== 'undefined') Object.defineProperty(window, 'PRESSES', { ge
 if (typeof window !== 'undefined') Object.defineProperty(window, 'TAB', { get: () => dataState.TAB, set: (v: any) => { dataState.TAB = v; }, configurable: false });
 // index.html's top-level `let HERE` (index.html:8163), read by test/dashboard-tab-bars.test.mjs:210 (kit-1110 carry-over)
 if (typeof window !== 'undefined') Object.defineProperty(window, 'HERE', { get: () => dataState.HERE, set: (v: any) => { dataState.HERE = v; }, configurable: false });
+// index.html's top-level `let INBOX_D`, read by test/hub-phone-fresh.test.mjs (kit-1768 carry-over)
+if (typeof window !== 'undefined') Object.defineProperty(window, 'INBOX_D', { get: () => shell.INBOX_D, set: (v: any) => { shell.INBOX_D = v; }, configurable: false });

@@ -86,6 +86,15 @@
   /* at phone width the tile gives ⋯ its room (⋯ says the same in words) */
   @container av (max-width: 400px) { .av-bar .av-pub-wrap > .av-pill { display: block; max-width: 52px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
   @media (max-width: 600px) { .av-bar .av-label { display: none; } .av-bar .av-pill { padding: 0 6px; } }
+  /* who else views this version (kit-641): the layout block's small faces, which can't reach the .no-shell viewer */
+  .av-bar .pres-sm { display: inline-flex; align-items: center; flex: none; }
+  .av-bar .pres-sm:empty { display: none; }
+  .av-bar .pres-sm .pres-face, .av-bar .pres-sm .pres-more { display: inline-flex; align-items: center; justify-content: center; flex: none; height: 16px; box-sizing: border-box; margin-left: -4px; border: 1.5px solid var(--surface); color: #fff; font: 600 8px/1 var(--sans); cursor: pointer; user-select: none; }
+  .av-bar .pres-sm .pres-face { width: 16px; border-radius: 50%; background: var(--c, var(--fg-2)); }
+  .av-bar .pres-sm .pres-more { padding: 0 4px; border-radius: 8px; background: var(--well); color: var(--fg-2); font-weight: 500; }
+  .av-bar .pres-sm > :first-child { margin-left: 0; }
+  .av-bar .pres-sm .pres-face:focus-visible, .av-bar .pres-sm .pres-more:focus-visible { outline: 2px solid var(--blue-fg); outline-offset: 2px; }
+  .av-bar .pres-stale .pres-face { filter: grayscale(1); opacity: .5; }
 /* css-viewer-bar end */
   #av-frame, #pv-frame { flex: 1 1 auto; min-height: 0; width: 100%; border: 0; background: #fff; display: block; }
   #av-frame[hidden], #pv-frame[hidden] { display: none; }

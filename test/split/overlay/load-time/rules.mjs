@@ -316,14 +316,48 @@ function ruleEntry(t) {
 // and init never assigns it. It may read only state's own consts declared above that place: no binding of
 // another module (a function declaration's name included), no name only init assigns.
 export const KEPT = ['SETTINGS_DEFAULTS'];
+// The module the manifest gives them alone (kit-1842): a kept declaration stays there when all it reads of
+// another module is literal consts of state's (one line: a string with no escape, a number, true, false or
+// null, and perhaps a comment after it), and those move in with it, unchanged. The module then imports
+// nothing, so it is evaluated before every module that reads it, whatever the import cycle. One that reads
+// anything else goes to state, as above.
+export const DEFAULTS = `${LIB}/settings-defaults.mjs`;
+const LITERAL = /^const\s+[A-Za-z_$][\w$]*\s*=\s*(?:'[^'\\]*'|"[^"\\]*"|-?\d+(?:\.\d+)?|true|false|null);\s*(?:\/\/.*)?$/;
 // what the init rule declares in state after all its entries
 const APPENDED = ['ENTRY', 'init'];
 
 // init: move load-time work into init() in state. The names it makes init-assigned lets, for setters
 // to leave alone (only init assigns them, in their own module).
 let initNames = new Set(), initLets = new Set();
+// moves the literal consts of state's that the kept declarations in DEFAULTS read there, above everything in
+// it. Nothing moves when one of them reads anything else (ENTRY and init, which no module declares yet,
+// included), is no const of one name or does work only init may, or when the split has no such module: the
+// init rule below then keeps it in state or refuses it by name
+function bringLiterals(t) {
+  const mods = readModules(libModules(t));
+  const state = mods.find((m) => m.file === STATE), home = mods.find((m) => m.file === DEFAULTS);
+  if (!state || !home) return [];
+  const literal = (d) => d?.kind === 'const' && d.tail === null && LITERAL.test(linesOf(state, d.it.line, d.it.to).join('\n').replace(/^export\s+/, '').trimEnd());
+  const bring = new Set();
+  for (const u of home.units.filter((x) => x.kind === 'init' && x.names.some((n) => KEPT.includes(n)))) {
+    if (u.names.length !== 1 || home.decls.get(u.names[0]).kind !== 'const' || unitWork(u, (n) => home.decls.get(n))) return [];
+    for (const { name } of mentions(executed(u.code))) {
+      if (APPENDED.includes(name)) return [];
+      if (home.decls.has(name) || !mods.some((m) => m.decls.has(name))) continue;
+      if (!literal(state.decls.get(name))) return [];
+      bring.add(state.decls.get(name));
+    }
+  }
+  if (!bring.size) return [];
+  const ds = [...bring].sort((a, b) => a.idx - b.idx);
+  const gone = new Set(ds.flatMap((d) => Array.from({ length: d.it.to - d.it.from + 1 }, (_, k) => d.it.from + k)));
+  t.write(STATE, bodyText(state, state.body.filter((_, i) => !gone.has(i + 1))));
+  t.write(DEFAULTS, bodyText(home, [...ds.flatMap((d) => linesOf(state, d.it.from, d.it.to)), ...home.body]));
+  return ds.map((d) => ({ file: DEFAULTS, decl: d.names[0], site: `from ${STATE}, unchanged: a literal ${KEPT.join(', ')} reads` }));
+}
 function ruleInit(t) {
-  const changed = [], refused = [];
+  const before = [STATE, DEFAULTS].map((f) => [f, t.read(f)]);
+  const brought = bringLiterals(t), changed = [...brought], refused = [];
   initNames = new Set(); initLets = new Set();
   const list = libModules(t);
   const mods = readModules(list);
@@ -430,7 +464,8 @@ function ruleInit(t) {
       if (it.kind === 'decl' && !moving.has(m.units.find((u) => u.kind === 'init' && u.idx === idx))) changed.push({ file: STATE, decl: it.names[0], site: `carried from ${m.file} with the argv block, unchanged` });
     }
   }
-  if (refused.length) return { changed: [], refused };
+  // a refused rule changes nothing: what bringLiterals moved goes back
+  if (refused.length) { if (brought.length) for (const [f, text] of before) t.write(f, text); return { changed: [], refused }; }
   // write each module without what moved; state gets the lets in rank and init()
   for (const m of mods) {
     const gone = drop.get(m.file) ?? new Set();

@@ -65,12 +65,53 @@ const SUBTEST = /^( *)# Subtest: (.*)$/;
 const RESULT = /^( *)(not )?ok \d+(?: - (.*?))?(?:\s+# (SKIP|TODO)\b.*)?$/i;
 const ROW = /^(\S+\.test\.mjs)  (\d+(?:\.\d+)?)  (.*?)(?: \(run \d+\))?$/;
 const unescape = (s) => s.replace(/\\([\\#])/g, '$1');
+// A failing test's first error line and the line of its file that raised it, from the YAML block node's
+// TAP reporter writes under its `not ok` (yaml: the block's lines, between `---` and `...`). error is the
+// error's first non-empty line, cut past 200 characters with ' …[cut]' at its end; error_at is
+// `<file>:<line>`, from the first stack frame in the test's own file (never one under node_modules), else
+// from its location. null when
+// the block has neither.
+export function firstError(yaml, file) {
+  const MAX = 200, CUT = ' …[cut]';
+  const indent = (l) => /^ */.exec(l)[0].length;
+  const base = yaml.reduce((m, l) => (l.trim() ? Math.min(m, indent(l)) : m), Infinity);
+  // a key's value at the block's own indent: its lines (a |- or > block), or its one line unquoted
+  const field = (key) => {
+    const i = yaml.findIndex((l) => indent(l) === base && l.slice(base).startsWith(`${key}:`));
+    if (i < 0) return null;
+    const v = yaml[i].slice(base + key.length + 1).trim();
+    if (/^[|>][-+0-9]*$/.test(v)) {
+      const body = [];
+      for (let j = i + 1; j < yaml.length && (!yaml[j].trim() || indent(yaml[j]) > base); j++) body.push(yaml[j].trim());
+      return body;
+    }
+    if (v.startsWith("'")) return [v.replace(/^'|'$/g, '').replace(/''/g, "'")];
+    if (v.startsWith('"')) { try { return [JSON.parse(v)]; } catch { return [v.slice(1, -1)]; } }
+    return [v];
+  };
+  const lines = field('error')?.flatMap((l) => l.split('\n'));
+  let error = lines?.find((l) => l.trim())?.trim() ?? null;
+  if (error !== null && [...error].length > MAX) error = `${[...error].slice(0, MAX).join('')}${CUT}`;
+  const own = new RegExp(`(?:^|/)${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:(\\d+):\\d+\\)?$`);
+  const line = [...(field('stack') ?? []), ...(field('location') ?? [])].map((l) => (/\/node_modules\//.test(l) ? undefined : own.exec(l.trim())?.[1])).find(Boolean);
+  const error_at = line ? `${file}:${line}` : null;
+  return error === null && error_at === null ? null : { error, error_at };
+}
 export function parseTap(text) {
   let tests = [];
   const files = new Set();
   const rows = new Map();
   let file = null, stack = [], inSummary = false;
+  // yaml: the failing test whose YAML block is being read, the block's indent, its lines so far
+  let yaml = null;
+  const endYaml = () => { const e = yaml.open ? firstError(yaml.lines, yaml.t.file) : null; if (e) Object.assign(yaml.t, e); yaml = null; };
   for (const line of text.split('\n')) {
+    if (yaml && !yaml.open) { if (line === `${yaml.ind}---`) { yaml.open = true; continue; } endYaml(); }
+    else if (yaml) {
+      if (line === `${yaml.ind}...`) { endYaml(); continue; }
+      if (line.startsWith(yaml.ind) || !line.trim()) { yaml.lines.push(line); continue; }
+      endYaml();
+    }
     // runPart joins run.mjs outputs (rest 1/5: alone, then the shard): a file header ends a summary
     const h = FILE_HEAD.exec(line);
     if (h) { inSummary = false; file = h[1]; files.add(file); stack = []; if (h[2]) tests = tests.filter((t) => t.file !== file); continue; }
@@ -85,8 +126,11 @@ export function parseTap(text) {
     const name = [...stack.slice(0, d), unescape(r[3])].join(' > ');
     stack.length = d;
     const status = r[2] ? 'fail' : r[4] ? r[4].toLowerCase() : 'pass';
-    tests.push({ file, name, status });
+    const t = { file, name, status };
+    tests.push(t);
+    if (status === 'fail') yaml = { t, ind: `${r[1]}  `, lines: [], open: false };
   }
+  if (yaml) endYaml();
   for (const [f, result] of rows) {
     if (/^ok(, FLAKY \(first run .*\))?(, near timeout)?$/.test(result)) continue;
     if (!tests.some((t) => t.file === f && t.status === 'fail')) tests.push({ file: f, name: null, status: 'fail', why: result });
@@ -115,7 +159,8 @@ export function compare(source0, tree0, { partial = false } = {}) {
   const treeFiles = new Set(tree.files);
   const srcFail = new Set(source.tests.filter((t) => t.status === 'fail').map(keyOf));
   const treeBy = new Map(tree.tests.map((t) => [keyOf(t), t]));
-  for (const t of tree.tests) if (t.status === 'fail') failing.push({ file: t.file, name: t.name, why: `fails in the tree${t.why ? ` (${t.why})` : ''}${srcFail.has(keyOf(t)) ? '; fails at the source too' : ''}` });
+  // a failing test keeps its first error line and where its file raised it (firstError), when TAP has them
+  for (const t of tree.tests) if (t.status === 'fail') failing.push({ file: t.file, name: t.name, why: `fails in the tree${t.why ? ` (${t.why})` : ''}${srcFail.has(keyOf(t)) ? '; fails at the source too' : ''}`, ...(t.error !== undefined ? { error: t.error, error_at: t.error_at } : {}) });
   if (!partial) for (const f of source.files) if (!treeFiles.has(f)) failing.push({ file: f, name: null, why: 'not in the tree' });
   for (const t of source.tests) {
     if (t.status === 'skip' || t.name === null || !treeFiles.has(t.file)) continue;
@@ -124,6 +169,116 @@ export function compare(source0, tree0, { partial = false } = {}) {
     else if (u.status === 'skip') failing.push({ file: t.file, name: t.name, why: 'runs at the source, skipped in the tree' });
   }
   return failing;
+}
+
+// The retired list (parity-retired@1, test/split/ledger/retired/README.md), read at root (the source):
+// one entry a test file. A listed test that ends in the tree as its entry says (absent, skipped, or
+// failing with that first error) leaves failing and is counted in retired. An entry retires nothing and
+// is stale when it is bad, its test file is gone or its text changed at the source, or one of its tests is
+// gone, passes in the tree, ends another way, doesn't run at the source, or names a covering test that
+// doesn't pass in the tree. A listed test that fails at the source stays failing. partial (a part is
+// missing): an entry whose file, or covering file, one side never ran is neither judged nor applied.
+export function readRetired({ root, source: source0, tree: tree0, failing, partial = false }) {
+  const DIR = 'test/split/ledger/retired', MAX = 256 * 1024;
+  const source = { files: source0.files, tests: numbered(source0.tests) }, tree = { files: tree0.files, tests: numbered(tree0.tests) };
+  const srcFiles = new Set(source.files), treeFiles = new Set(tree.files);
+  const treeBy = new Map(tree.tests.map((t) => [keyOf(t), t]));
+  const kept = [...failing], retired = [], stale = [];
+  const dir = path.join(root, DIR);
+  // the folder, and each folder above it, is a real folder: a link is one stale row and nothing is read
+  // through it; anything in it but README.md and plain .json entries is stale, never passed over
+  const parts = DIR.split('/');
+  for (let k = 1; k <= parts.length; k++) {
+    const at = parts.slice(0, k).join('/');
+    const st = fs.lstatSync(path.join(root, at), { throwIfNoEntry: false });
+    if (!st) return { failing: kept, retired, stale };
+    if (st.isSymbolicLink()) return { failing: kept, retired, stale: [{ entry: DIR, why: [`${at} is a link, not a folder`] }] };
+    if (!st.isDirectory()) return { failing: kept, retired, stale: [{ entry: DIR, why: [`${at} is not a folder`] }] };
+  }
+  const names = [];
+  for (const f of fs.readdirSync(dir).sort()) {
+    const st = fs.lstatSync(path.join(dir, f));
+    if (f === 'README.md' && st.isFile()) continue;
+    if (st.isDirectory()) stale.push({ entry: `${DIR}/${f}`, why: ['not an entry: entries sit in the folder itself, not under it'] });
+    else if (!f.endsWith('.json')) stale.push({ entry: `${DIR}/${f}`, why: ["not an entry: an entry's name ends in .json"] });
+    else names.push(f);
+  }
+  const str = (v) => typeof v === 'string' && v.trim() !== '';
+  const obj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  const only = (v, ks) => Object.keys(v).filter((k) => !ks.includes(k));
+  const who = (v) => v.trim().toLowerCase();
+  for (const n of names) {
+    const rel = `${DIR}/${n}`;
+    const st = fs.lstatSync(path.join(dir, n));
+    let e = null;
+    if (!st.isFile()) { stale.push({ entry: rel, why: ['not a file'] }); continue; }
+    if (st.size > MAX) { stale.push({ entry: rel, why: [`over ${MAX} bytes`] }); continue; }
+    try { e = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')); } catch (err) { stale.push({ entry: rel, why: [`not JSON (${err.message})`] }); continue; }
+    // the shape, every field checked before any is used
+    const bad = [];
+    if (!obj(e)) bad.push('not an object');
+    else {
+      if (!str(e.file) || !e.file.startsWith('test/') || `${DIR}/${e.file.slice(5)}.json` !== rel) bad.push(`wants "file": "test/${n.replace(/\.json$/, '')}"`);
+      if (typeof e.source_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(e.source_sha256)) bad.push('wants "source_sha256": the source text\'s sha256, 64 hex');
+      if (!Array.isArray(e.authors) || !e.authors.length || !e.authors.every(str)) bad.push('wants "authors": who wrote the port and the entry');
+      if (!str(e.reviewer)) bad.push('wants "reviewer"');
+      else if (Array.isArray(e.authors) && e.authors.some((a) => str(a) && who(a) === who(e.reviewer))) bad.push(`its reviewer ${e.reviewer} is one of its authors`);
+      for (const k of only(e, ['file', 'source_sha256', 'authors', 'reviewer', 'tests'])) bad.push(`an unknown field "${k}"`);
+      if (!Array.isArray(e.tests) || !e.tests.length) bad.push('wants "tests": one or more');
+      else e.tests.forEach((t, i) => {
+        const at = `tests[${i}]`;
+        if (!obj(t)) { bad.push(`${at} is not an object`); return; }
+        if (!str(t.name)) bad.push(`${at} wants "name"`);
+        else if (e.tests.findIndex((u) => obj(u) && u.name === t.name) !== i) bad.push(`${at} names "${t.name}" twice`);
+        if (!['absent', 'skipped', 'fails'].includes(t.tree)) bad.push(`${at} wants "tree": absent, skipped or fails`);
+        if (t.tree === 'fails' ? !str(t.error) : t.error !== undefined) bad.push(`${at} wants "error" (its first error line) when, and only when, "tree" is fails`);
+        if (!str(t.why)) bad.push(`${at} wants "why": why it can't run on the package`);
+        for (const k of only(t, ['name', 'tree', 'error', 'why', 'covered_by', 'split_tool'])) bad.push(`${at} has an unknown field "${k}"`);
+        const cov = obj(t.covered_by) && str(t.covered_by.file) && str(t.covered_by.name) && !only(t.covered_by, ['file', 'name']).length;
+        const tool = obj(t.split_tool) && str(t.split_tool.ships_nothing) && str(t.split_tool.ci_job) && !only(t.split_tool, ['ships_nothing', 'ci_job']).length;
+        if ((t.covered_by !== undefined) === (t.split_tool !== undefined) || (t.covered_by !== undefined && !cov) || (t.split_tool !== undefined && !tool)) bad.push(`${at} wants one of "covered_by": { "file", "name" } or "split_tool": { "ships_nothing", "ci_job" }`);
+      });
+    }
+    if (bad.length) { stale.push({ entry: rel, why: bad }); continue; }
+    const at = path.join(root, e.file);
+    const text = fs.statSync(at, { throwIfNoEntry: false })?.isFile() ? fs.readFileSync(at, 'utf8') : null;
+    if (text === null) { stale.push({ entry: rel, file: e.file, why: [`${e.file} is gone at the source`] }); continue; }
+    if (sha256(text) !== e.source_sha256) { stale.push({ entry: rel, file: e.file, why: [`${e.file} has changed at the source since its review: sha256 ${sha256(text)}, the entry ${e.source_sha256}`] }); continue; }
+    if (partial && (!srcFiles.has(e.file) || !treeFiles.has(e.file) || e.tests.some((t) => t.covered_by && !treeFiles.has(t.covered_by.file)))) continue;
+    const problems = [], take = [];
+    if (!srcFiles.has(e.file)) problems.push(`${e.file} didn't run at the source`);
+    for (const t of e.tests) {
+      const occs = source.tests.filter((s) => s.file === e.file && s.name === t.name);
+      if (!occs.length) { problems.push(`"${t.name}" is gone at the source`); continue; }
+      for (const o of occs) {
+        if (o.status === 'skip') { problems.push(`"${t.name}" doesn't run at the source`); continue; }
+        const u = treeFiles.has(e.file) ? treeBy.get(keyOf(o)) : undefined;
+        const ends = !u ? 'absent' : u.status === 'skip' ? 'skipped' : u.status === 'fail' ? 'fails' : 'passes';
+        if (ends === 'passes') problems.push(`"${t.name}" passes in the tree`);
+        else if (o.status === 'fail') continue; // stays failing
+        else if (ends !== t.tree) problems.push(`"${t.name}" ends ${ends} in the tree; the entry expects ${t.tree}`);
+        else if (ends === 'fails' && (u.error ?? null) !== t.error) problems.push(`"${t.name}" fails in the tree with ${JSON.stringify(u.error ?? null)}; the entry expects ${JSON.stringify(t.error)}`);
+        else take.push({ o, t });
+      }
+      if (t.covered_by) {
+        const c = tree.tests.filter((s) => s.file === t.covered_by.file && s.name === t.covered_by.name);
+        if (!c.length || c.some((s) => s.status !== 'pass')) problems.push(`"${t.name}": its covering test ${t.covered_by.file} > ${t.covered_by.name} doesn't pass in the tree`);
+      }
+    }
+    if (problems.length) { stale.push({ entry: rel, file: e.file, why: problems }); continue; }
+    for (const { o, t } of take) {
+      const why = { absent: 'runs at the source, absent in the tree', skipped: 'runs at the source, skipped in the tree', fails: 'fails in the tree' }[t.tree];
+      const i = kept.findIndex((f) => f.file === o.file && f.name === o.name && f.why === why && (t.tree !== 'fails' || f.error === t.error));
+      if (i >= 0) kept.splice(i, 1);
+      retired.push({ file: e.file, name: t.name, tree: t.tree, ...(t.error !== undefined ? { error: t.error } : {}), why: t.why, ...(t.covered_by ? { covered_by: t.covered_by } : { split_tool: t.split_tool }) });
+    }
+    // a file absent from the tree is one failing entry: it goes when every test the source ran there is retired
+    if (!treeFiles.has(e.file) && source.tests.filter((s) => s.file === e.file && s.status !== 'skip').every((s) => take.some(({ o }) => o === s))) {
+      const i = kept.findIndex((f) => f.file === e.file && f.name === null);
+      if (i >= 0) kept.splice(i, 1);
+    }
+  }
+  return { failing: kept, retired, stale };
 }
 
 // ---- git facts: merged tickets, their PR diffs, the baseline, page commits ----
@@ -559,18 +714,27 @@ export function isClean(r) {
   return !!r.split.ok && !!r.verify?.clean && r.stale.length === 0 && r.missing_parts.length === 0 && r.failing.length === 0 && (r.not_compared ?? []).length === 0
     && r.differing.every((d) => d.accepted) && r.unported_vm.length === 0 && !!r.startup?.ok
     && (r.apps === 'no apps yet' || r.apps.every((a) => a.ok))
-    && !r.page_commits.why && r.page_commits.unacknowledged.length === 0 && r.page_commits.unported.length === 0;
+    && !r.page_commits.why && r.page_commits.unacknowledged.length === 0 && r.page_commits.unported.length === 0
+    // a retired test is never 1:1, and a stale entry is a failure until it is reviewed again (parity-retired@1)
+    && (r.retired ?? []).length === 0 && (r.retired_stale ?? []).length === 0;
 }
 
 const pct = (x) => (typeof x === 'number' ? `${x.toFixed(2)}×` : String(x));
 const kb = (n) => `${(n / 1000).toFixed(1)} KB`;
 const capped = (rows, fmt) => [...rows.slice(0, LIST_CAP).map(fmt), ...(rows.length > LIST_CAP ? [`- … and ${rows.length - LIST_CAP} more (parity.json has all)`] : [])];
 export function summary(r) {
-  const L = [`# parity@1 at ${r.sha.slice(0, 8)}: ${r.clean ? 'clean (1:1)' : 'not clean'}`, ''];
+  // with nothing left but retired tests: "clean except for N retired", never "clean" or "1:1"
+  const retired = r.retired ?? [], retiredStale = r.retired_stale ?? [], left = r.left_out ?? [];
+  const tool = retired.filter((x) => x.split_tool).length;
+  const head = r.clean ? 'clean (1:1)' : retired.length && isClean({ ...r, retired: [] }) ? `clean except for ${retired.length} retired` : 'not clean';
+  const L = [`# parity@1 at ${r.sha.slice(0, 8)}: ${head}`, ''];
   L.push(`- Source: ${r.sha}${r.main && r.main !== r.sha ? ` (main at ${r.main.slice(0, 8)} for the ledgers)` : ''}`);
   L.push(`- Verify: ${!r.split.ok ? `tree not built: ${r.split.error}` : r.verify.clean ? 'clean' : `${r.verify.problems.length} problems`}`);
   L.push(`- Stale items: ${r.stale.length}`);
   L.push(`- Failing tests: ${r.failing.length}${r.missing_parts.length ? ` (missing parts: ${r.missing_parts.join(', ')})` : ''}`);
+  L.push(`- Retired tests: ${retired.length}${retired.length ? ` (${retired.length - tool} covered by another test; ${tool} about the split tool, which the package doesn't have)` : ''}`);
+  L.push(`- Stale retired entries: ${retiredStale.length}`);
+  L.push(`- Left out of the comparison (the split's helpers): ${left.length}`);
   const late = r.not_compared ?? [];
   L.push(`- Not compared (ran out of time or crashed): ${late.length}`);
   L.push(`- Differing tests not accepted: ${r.differing.filter((d) => !d.accepted).length} of ${r.differing.length}`);
@@ -584,7 +748,12 @@ export function summary(r) {
   const sec = (title, rows, fmt) => { if (rows.length) L.push('', `## ${title} (${rows.length})`, '', ...capped(rows, fmt)); };
   sec('Verify problems', r.verify?.problems ?? [], (p) => `- ${p}`);
   sec('Stale items', r.stale, (x) => `- ${typeof x === 'string' ? x : JSON.stringify(x)}`);
-  sec('Failing tests', r.failing, (f) => `- \`${f.file}\`${f.name === null ? '' : `: ${f.name}`} (${f.why})`);
+  const err = (f) => (f.error == null && f.error_at == null ? '' : `; first error${f.error == null ? '' : ` "${f.error}"`}${f.error_at ? ` at ${f.error_at}` : ''}`);
+  sec('Failing tests', r.failing, (f) => `- \`${f.file}\`${f.name === null ? '' : `: ${f.name}`} (${f.why}${err(f)})`);
+  sec('Stale retired entries', retiredStale, (s) => `- \`${s.entry}\`: ${s.why.join('; ')}`);
+  // every retired test, never cut at LIST_CAP: the design wants each listed
+  if (retired.length) L.push('', `## Retired tests (${retired.length})`, '', ...retired.map((x) => `- \`${x.file}\`: ${x.name} (${x.tree}${x.error ? ` "${x.error}"` : ''} in the tree): ${x.why}; ${x.split_tool ? `about the split tool: ${x.split_tool.ships_nothing}; still runs in ${x.split_tool.ci_job}` : `covered by \`${x.covered_by.file}\`: ${x.covered_by.name}`}`));
+  sec('Left out of the comparison', left, (x) => `- \`${x.file}\`: ${x.why}`);
   const where = (s) => (s === 'source' ? 'at the source' : 'in the tree');
   sec('Not compared', late, (x) => `- \`${x.file}\` (${[['ran out of time', x.sides.filter((s) => !x.crashed?.includes(s))], ['crashed', x.crashed ?? []]].filter(([, on]) => on.length).map(([what, on]) => `${what} ${on.map(where).join(' and ')}`).join(', ')})`);
   sec('Differing tests not accepted', r.differing.filter((d) => !d.accepted), (d) => `- \`${d.file}\` (${d.change}): ${d.why}`);
@@ -592,7 +761,14 @@ export function summary(r) {
   if (r.apps !== 'no apps yet') sec('Apps not built', r.apps.filter((a) => !a.ok), (a) => `- ${a.app}: ${a.why.split('\n')[0]}`);
   sec('Unacknowledged page commits', pc.unacknowledged, (c) => `- ${c.commit} (${c.pages.join(', ')})`);
   sec('Acknowledged, not ported', pc.unported, (c) => `- ${c.commit}: ${c.open.map((o) => `${o.page} → ${o.ticket}`).join(', ')}`);
-  return `${L.join('\n')}\n`;
+  // the summary job appends parity.md to the step's summary, which GitHub caps at 1 MiB: past 512 KiB it is
+  // cut at a line's end and says so
+  const MAX = 512 * 1024;
+  const out = `${L.join('\n')}\n`;
+  if (Buffer.byteLength(out) <= MAX) return out;
+  const mark = `- … cut at ${MAX} bytes: parity.json has the whole report\n`;
+  const kept = Buffer.from(out).subarray(0, MAX - Buffer.byteLength(mark)).toString('utf8');
+  return `${kept.slice(0, kept.lastIndexOf('\n') + 1)}${mark}`;
 }
 
 // ---- the command ----
@@ -703,19 +879,27 @@ export async function report({ sha, repo, work, mainRef = 'origin/main' }) {
   const r = { parity: 1, sha, at: new Date().toISOString(), split: b.split, verify: b.verify ?? null, stale: b.split.stale, missing_parts: missing };
   r.main = mainline;
   r.failing = b.split.ok ? compare(all.source, all.tree, { partial: missing.length > 0 }) : [];
+  // the retired list takes its listed tests out of failing (parity-retired@1)
+  const ret = b.split.ok ? readRetired({ root: source, source: all.source, tree: all.tree, failing: r.failing, partial: missing.length > 0 }) : { failing: r.failing, retired: [], stale: [] };
+  r.failing = ret.failing;
+  r.retired = ret.retired;
+  r.retired_stale = ret.stale;
   const cut = { source: [...all.source.timed_out, ...all.source.crashed], tree: [...all.tree.timed_out, ...all.tree.crashed] };
   r.not_compared = [...new Set([...cut.source, ...cut.tree])].sort().map((file) => {
     const on = (lists) => ['source', 'tree'].filter((s) => lists[s].includes(file));
     const crashed = on({ source: all.source.crashed, tree: all.tree.crashed });
     return { file, sides: on(cut), ...(crashed.length ? { crashed } : {}) };
   });
-  r.differing = b.split.ok ? differing({ source, tree, checks: await findingChecks(source) }).map((d) => ({ file: d.file, change: d.change, ...judgeTest({ file: d.file, treeText: d.treeText, sourceText: d.sourceText, read, hist }) })) : [];
+  const diff = b.split.ok ? differing({ source, tree, checks: await findingChecks(source) }) : [];
+  // the split's helpers differing leaves out (kit-1783): listed apart, never passed or failed
+  r.left_out = diff.leftOut ?? [];
+  r.differing = diff.map((d) => ({ file: d.file, change: d.change, ...judgeTest({ file: d.file, treeText: d.treeText, sourceText: d.sourceText, read, hist }) }));
   r.unported_vm = b.split.ok ? unportedVm({ source, tree }) : [];
   r.startup = b.startup ?? null;
   r.apps = b.apps ?? 'no apps yet';
   r.pages = b.pages ?? 'no apps yet';
   r.page_commits = pageCommits({ git, mainline, read, hist });
-  r.counts = { stale: r.stale.length, failing: r.failing.length, not_compared: r.not_compared.length, differing_not_accepted: r.differing.filter((d) => !d.accepted).length, unported_vm: r.unported_vm.length, unacknowledged_page_commits: r.page_commits.unacknowledged.length, unported_page_commits: r.page_commits.unported.length };
+  r.counts = { stale: r.stale.length, failing: r.failing.length, not_compared: r.not_compared.length, differing_not_accepted: r.differing.filter((d) => !d.accepted).length, unported_vm: r.unported_vm.length, unacknowledged_page_commits: r.page_commits.unacknowledged.length, unported_page_commits: r.page_commits.unported.length, retired: r.retired.length, retired_split_tool: r.retired.filter((x) => x.split_tool).length, retired_stale: r.retired_stale.length, left_out: r.left_out.length };
   r.clean = isClean(r);
   writeJson(path.join(work, 'parity.json'), r);
   fs.writeFileSync(path.join(work, 'parity.md'), summary(r));
