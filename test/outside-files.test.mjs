@@ -148,8 +148,15 @@ test('C25-C26 no session writes as an outside writer, whatever its line and its 
   const note = { type: 'observation', source: 'supervisor', subject: 'x', kind: 'note', detail: 'x' };
   const { op, ...mine } = whole;
   assert.match(append(note, 'supervisor', { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: ACME }), REFUSED, 'C26: such a session, naming the supervisor');
+  assert.match(append({ ...note, type: 'nothing' }, 'supervisor', { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: ACME }), REFUSED, 'C26: who writes comes before what the line is');
   assert.match(append(mine, ACME, { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'app-12-fix' }), REFUSED, 'C26: a ticket\'s session, naming an outside writer');
+  for (const [who, role] of [
+    ['a planner', { DEVTEAM_ROLE: 'planner', DEVTEAM_FEATURE: 'signups' }],
+    ['a thread\'s session', { DEVTEAM_ROLE: 'session', DEVTEAM_THREAD: 't-20261215-100000000-owner' }],
+    ['the responder', { DEVTEAM_ROLE: 'responder' }],
+  ]) assert.match(append(mine, ACME, role), REFUSED, `C26: ${who}, naming an outside writer`);
   assert.equal(append(mine, ACME, SUP), ACME, 'C26: the supervisor, naming one, as the outside path does');
+  assert.equal(append(mine, ACME, {}), ACME, 'C26: the supervisor with no role set, by its checkout');
   F.g(['checkout', '-q', '-b', `ticket/${ACME}`], F.old);
   const onBranch = append(note, 'supervisor', {});
   F.g(['checkout', '-q', 'main'], F.old);
