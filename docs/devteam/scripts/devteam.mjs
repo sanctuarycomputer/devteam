@@ -4248,8 +4248,9 @@ function outsideLog() {
     const k = keys.get(f), e = Object.hasOwn(kept, f) ? kept[f] : null;
     if (e && e.d === k.d && e.l === k.l && keptEntry(e, f)) { parsed[f] = e; continue; }
     outsideLog.parsed = (outsideLog.parsed ?? 0) + 1;
-    if (onMain.has(f) && showAt(sha, `${projectRel}/log/${f}`) === null) whole = false;
     const r = parseLines(logFileText(f), f, { validate: false });
+    // main's text is remembered only once git's batch gave it, and what is remembered is what was just parsed
+    if (onMain.has(f) && !atCommit.get(atKey(sha, `${projectRel}/log/${f}`))) whole = false;
     parsed[f] = { ...k, lines: r.lines, errors: r.errors, unknown: r.unknown };
     changed = true;
   }

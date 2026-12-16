@@ -207,6 +207,11 @@ test('C10-C11 outsideLog keeps each file\'s parse across processes', () => {
     const a = outsideLog().observations.length, kept = fs.existsSync(${JSON.stringify(store)}); [git, gitBatch] = real; [a, kept, outsideLog().observations.length]`);
   assert.deepEqual(lost, [7, false, 8], 'C11: main lists a file it can\'t give the text of: what is here is read, none of it is kept, and the next read has it all');
   assert.equal(look().observations.length, 8, 'C11: and so has the next process');
+  // git that comes and goes: the batch fails, and main's file is given once, then no more
+  fs.rmSync(store);
+  const once = F.probe(`mainSha(); const real = [git, gitBatch]; let n = 0; gitBatch = () => null; git = (a, ...x) => (a[0] === 'show' && a[1].endsWith('${file(NOTES)}') && n++ ? null : real[0](a, ...x));
+    outsideLog(); const kept = fs.existsSync(${JSON.stringify(store)}); [git, gitBatch] = real; [kept, outsideLog().observations.length]`);
+  assert.deepEqual(once, [false, 8], 'C11: a parse is kept only with the text it was made from');
 });
 
 test('C12-C13 logGet finds an outside line by its id, and reads the folder for no other', () => {
