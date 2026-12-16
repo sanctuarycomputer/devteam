@@ -126,6 +126,16 @@ export function compare(source0, tree0, { partial = false } = {}) {
   return failing;
 }
 
+// The retired list (parity-retired@1, test/split/ledger/retired/README.md), read at root (the source):
+// one entry a test file. A listed test that ends in the tree as its entry says (absent, skipped, or
+// failing with that first error) leaves failing and is counted in retired. An entry retires nothing and
+// is stale when it is bad, its test file is gone or its text changed at the source, or one of its tests is
+// gone, passes in the tree, ends another way, doesn't run at the source, or names a covering test that
+// doesn't pass in the tree. A listed test that fails at the source stays failing. partial (a part is
+// missing): an entry whose file, or covering file, one side never ran is neither judged nor applied.
+// The fake of parity-retired@1: retires nothing until Task 3 of kit-1760
+export function readRetired({ failing }) { return { failing: [...failing], retired: [], stale: [] }; }
+
 // ---- git facts: merged tickets, their PR diffs, the baseline, page commits ----
 const MERGE = /^Merge pull request #\d+ from [^/\s]+\/ticket\/(\S+)$/;
 // mainline: the latest commit of main that sha holds (merge-base with the main ref), or sha itself when
