@@ -148,6 +148,12 @@ test('C5-C9 integrity refuses, naming why: the wrong file, another type or sourc
   assert.ok(size(wide) < LINE_MAX && raws.every((r) => Buffer.byteLength(`${r}\n`) > LINE_MAX && r.length < LINE_MAX));
   const read = probe(raws.map((r) => ['parseLines', r, fileOf(wide), { validate: false }]));
   read.forEach((p, i) => assert.ok(p.lines.length === 0 && /longer than 4096 bytes/.test(p.errors.join()), `C8: line ${i + 1} as written (padded, a duplicate key, an unknown field): ${JSON.stringify(p.errors)}`));
+  // the newline counts: padded to 4,096 bytes with it is read, to 4,097 is not (task-2 confirm review F1)
+  const edge = outsideLine({ detail: 'x'.repeat(LINE_MAX - 5 - size(outsideLine({ detail: '' }))) }), et = JSON.stringify(edge);
+  const pads = [5, 6].map((n) => et.replace('{"v":1,', `{"v":1,${' '.repeat(n)}`));
+  assert.deepEqual(pads.map((r) => Buffer.byteLength(`${r}\n`)), [LINE_MAX, LINE_MAX + 1]);
+  const atEdge = probe(pads.map((r) => ['parseLines', r, fileOf(edge), { validate: false }]));
+  assert.deepEqual(atEdge.map((p) => p.lines.length), [1, 0], `C8: the newline counts toward 4,096 bytes as written: ${JSON.stringify(atEdge.map((p) => p.errors))}`);
   // another file's line over 4,096 bytes but not characters reads as before
   const big = { ...plainSup, detail: '会'.repeat(1400) };
   const [kept] = probe([['parseLines', JSON.stringify(big), 'supervisor-2026-12.jsonl', { validate: false }]]);
