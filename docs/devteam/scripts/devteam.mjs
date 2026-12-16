@@ -7638,6 +7638,20 @@ function cmdValidate() {
       if (n === null || n < b.from || n > b.to) warnings.push(`${t.id}: its number is outside the block reserved for ${pf} (${padNN(b.from)}-${padNN(b.to)}); another planner may take it`);
     }
   }
+  // A ticket id its worker's own deny rules stop it pushing (ticket/<id>): a plan's new ticket is
+  // refused; one already on main is a warning, since its worker can't push its branch itself.
+  {
+    const S1 = loadSettings();
+    const ref = planFeature ? mainRef() : null;
+    const mainIds = ref ? new Set((git(['show', `${ref}:${projectRel}/log/plan-${planFeature}.jsonl`]) ?? '').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((o) => o?.type === 'ticket').map((o) => o.id)) : null;
+    for (const t of ts.values()) {
+      if (!isActive(t) || landedSha(t.id)) continue;
+      const w = pushDeniedWords(S1, ticketMainBranch(t), `ticket/${t.id}`);
+      if (!w) continue;
+      if (mainIds && t.created_by === `plan-${planFeature}` && !mainIds.has(t.id)) err(t.id, w);
+      else warnings.push(`${t.id}: ${w}; its worker can't push its own branch, so the supervisor supersedes it with a renamed ticket, or pushes ticket/${t.id} for it`);
+    }
+  }
   const cycle = findCycle(ts);
   if (cycle) errors.push(`dependency cycle: ${cycle.join(' -> ')} (D3)`);
 
@@ -9254,6 +9268,8 @@ function graphEdit(type, idRe) {
     die(`not valid JSON: ${e.message}`);
   }
   if (sub === 'add' && logGet(id)) die(`${id} exists; use ${type} set`);
+  // a name its own session's deny rules would stop it pushing (ticket/<id>, plan/<feature>)
+  if (sub === 'add') { const w = pushDeniedWords(loadSettings(), type === 'ticket' ? ticketMainBranch({ ...body, id }) : loadSettings().main_branch, `${type === 'ticket' ? 'ticket' : 'plan'}/${id}`); if (w) die(w); }
   if (type === 'ticket' && body.superseded_by === id) die('a ticket is not superseded by itself');
   if (type === 'ticket' && body.done_elsewhere !== undefined && body.done_elsewhere !== null) die(`a ticket is closed as done elsewhere with its evidence checked: ticket done-elsewhere ${id} --commit <sha> | --pr <n> --reason "<why>" (only {"done_elsewhere": null}, which reopens it, goes through ticket set)`);
   if (type === 'ticket' && body.done_elsewhere === null && writerClass(by) !== 'supervisor') die(`only the supervisor reopens a ticket closed as done elsewhere`);
@@ -14768,6 +14784,10 @@ function cmdMerge() {
     const text = git(['show', `${sha}:${projectRel}/log/${by}.jsonl`]) ?? '';
     const dup = [...new Set(text.split('\n').filter(Boolean).map((t) => { try { return JSON.parse(t); } catch { return null; } }).filter((o) => o?.type === 'ticket' && o.op === 'new' && onMain.has(o.id) && onMain.get(o.id).created_by !== by).map((o) => o.id))];
     if (dup.length) fails.push(`ticket id${dup.length > 1 ? 's' : ''} already on main: ${dup.join(', ')}; renumber them on ${branch} (from its reserved block) and ask again`);
+    // and its new ids are ones their workers can push
+    const S1 = loadSettings();
+    const added = [...new Map(text.split('\n').filter(Boolean).map((t) => { try { return JSON.parse(t); } catch { return null; } }).filter((o) => o?.type === 'ticket' && o.op === 'new' && typeof o.id === 'string' && !onMain.has(o.id)).map((o) => [o.id, o])).values()];
+    for (const o of added) { const w = pushDeniedWords(S1, ticketMainBranch(o), `ticket/${o.id}`); if (w) fails.push(`${w}; rename it on ${branch} and ask again`); }
   }
   if (['BEHIND', 'DIRTY'].includes(pr.mergeStateStatus)) fails.push(`PR is ${pr.mergeStateStatus.toLowerCase()} relative to main; the author merges main and asks again`);
   // The forge's own checks at this head (CI, a deploy pipeline): pending is not passed and failing
@@ -53952,6 +53972,13 @@ function makeSession(role) {
   // a planner's is home's. s stays home's for the session, the agent and its policy.
   const R = role === 'worker' ? repoOfTicket(tickets().get(id)) : repo('home');
   const mb = R.settings.main_branch;
+  // A name the session's own deny rules stop it pushing: a planner not yet started is refused (its
+  // feature is renamed); a ticket on main, or a plan already begun, starts with a warning on the fix.
+  {
+    const w = pushDeniedWords(s, mb, branch);
+    if (w && role === 'planner' && !ran) die(`${w}, and start the planner under that name`);
+    if (w) warn(`${w}; its ${role} can't push its own branch, so the supervisor ${role === 'worker' ? 'supersedes it with a renamed ticket' : 'renames the feature'}, or pushes ${branch} for it`);
+  }
   // A start makes its worktree locked, with this reason, and unlocks it once it is whole: one that is
   // still locked was left by a start that stopped, or is being made now (kit-856).
   const making = `devteam: a start of ${name} is making this worktree`;
@@ -54281,6 +54308,25 @@ function deniedFor(rules, mb) {
   if (mb && mb !== 'main') for (const c of rules) if (/^git push\b/.test(c) && /\bmain\b/.test(c)) out.push(c.replace(/\bmain\b/g, mb));
   return [...new Set(out)];
 }
+// A Bash(…) rule's glob as Claude Code reads it: * is any run of characters, the rest itself, over the whole command.
+const denyGlob = (pat, cmd) => new RegExp(`^${String(pat).split('*').map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 's').test(cmd);
+// The session's own deny rule that refuses its push of branch (git push -u origin <branch>, git push
+// origin <branch>) in a repo whose main branch is mb, or null. git push*main* refuses any push whose
+// words hold "main", so a ticket id or plan feature with main (domain, maintain) in it could never
+// be pushed by its own session: the kit refuses such a name where one is made.
+function pushDeniedBy(rules, mb, branch) {
+  const pushes = [`git push -u origin ${branch}`, `git push origin ${branch}`];
+  return deniedFor(Array.isArray(rules) ? rules : [], mb).find((c) => pushes.some((p) => denyGlob(c, p))) ?? null;
+}
+// The same in words, for a refusal or a warning: null when the push goes through.
+function pushDeniedWords(s, mb, branch) {
+  const rule = pushDeniedBy(s.worker_denied_commands, mb, branch);
+  if (!rule) return null;
+  const words = rule.replace(/^git push/, '').split('*').map((w) => w.trim()).filter(Boolean);
+  return `${branch} would be refused by the worker deny rule \`${rule}\`${words.length ? `: name it without ${words.map((w) => `\`${w}\``).join(' or ')}` : ''}`;
+}
+// The main branch of the repo a ticket's worker pushes in: its sibling's when that checkout can be read, else home's.
+const ticketMainBranch = (t) => { const link = repoOfTicketLink(t); return link !== 'home' && repoReadable(link) ? repo(link).settings.main_branch : loadSettings().main_branch; };
 
 // --- moving the fleet: fleet park | drain, fleet status, fleet unpark | undrain (supervisor.md §12) ---
 //
@@ -56085,6 +56131,7 @@ function cmdRecurring() {
     if (st.fixTicket) die(`${arg} is already being fixed by ${st.fixTicket}`);
     const idRe = SCHEMA['x-id'].keyed.ticket;
     if (!new RegExp(idRe).test(id)) die(`--id ${id} must match ${idRe}`);
+    { const w = pushDeniedWords(loadSettings(), ticketMainBranch({ id, component: flagStr('component') ?? /^(.+?)-\d{2,}-/.exec(id)?.[1] }), `ticket/${id}`); if (w) die(w); }
     const old = logGet(id);
     if (old) {
       // a live (unmerged, not superseded) chores ticket can be made this check's fix: the line is one act runs as given (its refs are words)
@@ -56185,6 +56232,7 @@ function cmdRecurring() {
     }
     const id = RC.nextId(entry.component, arg);
     if (!new RegExp(SCHEMA['x-id'].keyed.ticket).test(id)) die(`the chore ticket's id ${id} must match ${SCHEMA['x-id'].keyed.ticket}`);
+    { const w = pushDeniedWords(loadSettings(), ticketMainBranch({ id, component: entry.component }), `ticket/${id}`); if (w) die(`${w} (the id is made from the job's name ${arg}: rename the job)`); }
     if (logGet(id)) die(`${id} exists`);
     appendLog({
       type: 'ticket', op: 'new', id, feature: CHORES, title: `Recurring: ${entry.title}`, component: entry.component, kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: entry.touches, done_when: entry.done_when,
