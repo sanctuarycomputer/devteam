@@ -4224,8 +4224,9 @@ const upkeepGoal = () => (readLog().byType.get('goal') ?? []).find((o) => o.kind
 // record that isn't there, and an imported.id its system already has (both lines stay: dropping one would
 // hide it). Each file's parse is kept in run/cache/outside-lines.json while its live copy, its checkout
 // copy (size and mtime) and main's blob of it are as they were and the kit's code is the same: a cache of
-// parsing, as threadParsed's, never a record. Not written by the box operator or a check (NO_STAMP), nor
-// when main's files can't be listed. A process reading twice with nothing changed gets the same answer.
+// parsing, as threadParsed's, never a record. Not written by the box operator or a check (NO_STAMP). When git
+// can't list main's files, or can't give one's text, what the two folders hold is read and nothing is kept, here
+// or in the store: the next read asks again. A process reading twice with nothing changed gets the same answer.
 function outsideLog() {
   outsideLog.calls = (outsideLog.calls ?? 0) + 1;
   const sha = projectInRepo && mainRef() ? mainSha() : null;
@@ -4242,15 +4243,17 @@ function outsideLog() {
   if (blobs && files.length) try { const j = readJson(store); if (j?.v === 1 && j.kit === threadLinesKitKey() && isObj(j.files)) kept = j.files; } catch {}
   const parsed = {};
   let changed = false;
+  let whole = !!blobs; // every copy main has was read
   for (const f of files) {
     const k = keys.get(f), e = Object.hasOwn(kept, f) ? kept[f] : null;
     if (e && e.d === k.d && e.l === k.l && keptEntry(e, f)) { parsed[f] = e; continue; }
     outsideLog.parsed = (outsideLog.parsed ?? 0) + 1;
+    if (onMain.has(f) && showAt(sha, `${projectRel}/log/${f}`) === null) whole = false;
     const r = parseLines(logFileText(f), f, { validate: false });
     parsed[f] = { ...k, lines: r.lines, errors: r.errors, unknown: r.unknown };
     changed = true;
   }
-  if (changed && blobs && !NO_STAMP && process.env.DEVTEAM_ROLE !== 'operator') {
+  if (changed && whole && !NO_STAMP && process.env.DEVTEAM_ROLE !== 'operator') {
     try { writeJsonAtomic(store, { v: 1, kit: threadLinesKitKey(), files: parsed }); } catch { try { fs.rmSync(`${store}.${process.pid}.tmp`, { force: true }); } catch {} }
   }
   const errors = files.flatMap((f) => parsed[f].errors);
@@ -4278,7 +4281,7 @@ function outsideLog() {
     o.updates.push({ at: l.at, by: l.by, ...set });
   }
   const log = { observations: [...objects.values()].sort(order('observed_at', 'created_at', 'id')), objects, errors, files };
-  outsideLog.last = { key, log };
+  outsideLog.last = whole ? { key, log } : null;
   return log;
 }
 // An outside observation's id (o-…-<outside writer>) the fold doesn't have is looked up among the outside

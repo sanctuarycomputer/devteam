@@ -141,6 +141,12 @@ test('C6-C9 outsideLog: each line once, sets applied, by when it happened, and w
   assert.deepEqual([[4, 'last_seen_at'], [5, 'last_seen_at']].map(([i, k]) => [at(idOf(NOTES, i)).sightings, at(idOf(NOTES, i))[k]]), [[4, '2026-12-03T00:00:00.000Z'], [2, '2026-12-02T00:00:00.000Z']], 'C7: the latest set counts, and one dated before its line');
   const { id, at: created_at, by: created_by, op, ...body } = old[1];
   assert.deepEqual(at(id), { id, ...body, created_at, created_by, updates: [] }, 'C7: shaped as the fold shapes a record');
+  const { at: was, by: whose, op: _, ...seen } = row(NOTES, 4, 'notes', 'n-1');
+  assert.deepEqual(at(seen.id), { ...seen, created_at: was, created_by: whose, sightings: 4, last_seen_at: '2026-12-03T00:00:00.000Z', updates: [
+    { at: stamp(5), by: ACME, sightings: 2, last_seen_at: '2026-12-01T00:00:00.000Z' },
+    { at: stamp(7), by: NEXT, sightings: 3 },
+    { at: stamp(8), by: NEXT, sightings: 4, last_seen_at: '2026-12-03T00:00:00.000Z' },
+  ] }, 'C7: a set changes the two fields and is listed, nothing more');
 
   // what is wrong, each on its own line of one file
   write(F.live(file(NEXT)), text(
@@ -149,7 +155,7 @@ test('C6-C9 outsideLog: each line once, sets applied, by when it happened, and w
     { ...row(NEXT, 13, 'acme', 'r-3'), at: stamp(16) }, { ...obs(NEXT, 17), by: ACME }));
   write(F.live(file(ACME)), text(...old, ...later, row(ACME, 18, 'acme', 'r-2')));
   write(F.live(file('outside-notes-m202612-2')), text(row('outside-notes-m202612-2', 19, 'notes', 'r-1')));
-  const bad = F.probe('const { observations, errors } = outsideLog(); ({ ids: observations.map((o) => o.id), errors })');
+  const bad = F.probe(`const { observations, objects, errors } = outsideLog(); ({ ids: observations.map((o) => o.id), errors, twice: objects.get('${idOf(NEXT, 13)}').imported.id })`);
   assert.deepEqual([...bad.errors].sort(), [
     `${file(ACME)}:4: acme's row "r-2" is already imported, at ${file(NEXT)}:3`,
     `${file(NEXT)}:2: acme's row "r-1" is already imported, at ${file(NEXT)}:1`,
@@ -158,6 +164,7 @@ test('C6-C9 outsideLog: each line once, sets applied, by when it happened, and w
     `${file(NEXT)}:6: a second line with the id ${idOf(NEXT, 13)}`,
     `${file(NEXT)}:7: by "${ACME}" does not match the file's writer "${NEXT}"`,
   ].sort(), 'C8: each error names its line, and another system\'s row of the same id is none');
+  assert.equal(bad.twice, 'r-2', 'C8: of two lines with one id, the first stands');
   assert.ok([11, 12, 13].every((i) => bad.ids.includes(idOf(NEXT, i))) && bad.ids.length === 12, 'C9: both lines of one row stay, so neither is hidden');
 });
 
@@ -196,6 +203,10 @@ test('C10-C11 outsideLog keeps each file\'s parse across processes', () => {
   fs.rmSync(store);
   assert.ok(F.probe('gitTreeIds = () => null; outsideLog().observations.length') >= 6, 'main can\'t be listed: the two folders are read');
   assert.ok(!fs.existsSync(store), 'C11: with main unlisted, nothing is kept');
+  const lost = F.probe(`mainSha(); const real = [git, gitBatch]; gitBatch = () => null; git = (a, ...x) => (a[0] === 'show' ? null : real[0](a, ...x));
+    const a = outsideLog().observations.length, kept = fs.existsSync(${JSON.stringify(store)}); [git, gitBatch] = real; [a, kept, outsideLog().observations.length]`);
+  assert.deepEqual(lost, [7, false, 8], 'C11: main lists a file it can\'t give the text of: what is here is read, none of it is kept, and the next read has it all');
+  assert.equal(look().observations.length, 8, 'C11: and so has the next process');
 });
 
 test('C12-C13 logGet finds an outside line by its id, and reads the folder for no other', () => {
@@ -228,6 +239,7 @@ test('C20-C21 log-check reads the outside files, and names each line that is wro
     ['a set on the supervisor\'s', set(ACME, 3, 'o-20261215-100000000-supervisor', { sightings: 2 }), 'an outside writer sets outside observations only'],
     ['another writer\'s line', { ...obs(NOTES, 3) }, 'does not match the file\'s writer'],
     ['a field off the contract', obs(ACME, 3, { source_key: 'Not a slug' }), 'source_key must be a slug'],
+    ['a line only the full check refuses', obs(ACME, 3, { v: undefined }), 'v is required'],
   ]) {
     write(F.live(file(ACME)), good + text(l));
     const [status, out] = count();
