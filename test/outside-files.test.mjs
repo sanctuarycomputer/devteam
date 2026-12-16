@@ -312,6 +312,10 @@ test('C17-C19 a fleet move: an unlanded outside file holds it, and the new machi
   // the new machine: its run/log is empty but for an outside line a job wrote there before the unpark
   F.g(['clone', '-q', F.org, F.neu], F.base);
   const there = (f) => path.join(F.neu, RUN, 'log', f);
+  const bare = F.run(F.neu, ['fleet', 'unpark'], SUP);
+  assert.match(`${bare.out}\n${bare.err}`, new RegExp(`run/log was empty: rebuilt ${Object.keys(live).length + 2} file\\(s\\)`), 'C19: a new machine with no outside folder yet');
+  assert.deepEqual([read(there(file(ACME))), read(there(file(NOTES)))], [landed, text(obs(NOTES, 3))], 'C19: a new machine with no outside folder yet gets the outside files');
+  fs.rmSync(path.join(F.neu, RUN, 'log'), { recursive: true });
   const early = text(obs(ACME, 1), obs(ACME, 2), obs(ACME, 4));
   write(there(file(ACME)), `${early}{"half`);
   const up = F.run(F.neu, ['fleet', 'unpark'], SUP);
@@ -369,6 +373,14 @@ test('C22-C23 log-unsynced counts an outside line, from the end of its file alon
   assert.ok([29, 30].includes(now.hours), `C22: an outside line a day past what origin holds: ${now.hours}`);
   const bytes = now.reads.reduce((s, [, n]) => s + n, 0);
   assert.ok(now.reads.length > 0 && bytes < 64 * 1024, `C23: ${bytes} bytes of a 20 MB file read`);
+  // an outside folder that can't be listed: the rest of the log is still counted
+  const sup = F.probe(`const l = appendLog(${JSON.stringify({ type: 'observation', source: 'supervisor', subject: 'x', kind: 'note', detail: 'x' })}, 'supervisor'); logFileFor('supervisor', 'observation')`);
+  const mine = JSON.parse(read(F.live(sup)).trim().split('\n').pop());
+  fs.appendFileSync(F.live(sup), line({ ...mine, at, id: mine.id.replace(/^o-\d{8}-\d{9}/, `o-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}`) }));
+  fs.chmodSync(F.live('outside'), 0o000);
+  let shut;
+  try { shut = look().hours; } finally { fs.chmodSync(F.live('outside'), 0o755); }
+  assert.ok([29, 30].includes(shut), `C22: with the outside folder shut, the rest still counts: ${shut}`);
 });
 
 test('C25-C26 no session writes as an outside writer, whatever its line and its command', () => {

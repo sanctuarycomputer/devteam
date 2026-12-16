@@ -32563,7 +32563,9 @@ function logUnsynced() {
   if (!tails) return null;
   let live = [];
   let outside = [];
-  try { live = fs.readdirSync(liveLogDir()).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)); outside = outsideDirs()[0]; } catch { return null; }
+  try { live = fs.readdirSync(liveLogDir()).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)); } catch { return null; }
+  // an outside folder that can't be listed hides only its own lines: log-sync names it, and the rest still count
+  try { outside = outsideDirs()[0]; } catch {}
   // an outside file's last whole line: four lines' worth from its end hold one, past a half-written one
   const lastOf = (f) => {
     let fd, text = '';
