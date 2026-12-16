@@ -547,6 +547,8 @@ test("L10b: a pin file that is there is refused when main's pin can't be read, n
     ['in the working tree only', () => pinFiles(PROJ, '1.0.0'), /docs\/devteam\/package\.json/],
     ['its lockfile alone, in the working tree', () => { pinFiles(PROJ, '1.0.0'); fs.rmSync(path.join(DT(PROJ), 'package.json')); }, /docs\/devteam\/package-lock\.json/],
     ['at HEAD, deleted in the working tree', () => { pin(PROJ, '1.0.0'); for (const f of PAIR) fs.rmSync(path.join(PROJ, f)); }, /HEAD:docs\/devteam\/package\.json/],
+    // a link to nothing is there by lstat, never taken for no file (final-1 F1)
+    ['a dangling link in the working tree', () => fs.symlinkSync(path.join(DT(PROJ), 'nowhere.json'), path.join(DT(PROJ), 'package.json')), /docs\/devteam\/package\.json is there/],
   ];
   for (const [what, make, names] of cases) {
     try {
@@ -714,7 +716,8 @@ test("L10f: where main's pin can't be read, a git that can't say whether a pin i
   const real = run('sh', ['-c', 'command -v git']).stdout.trim();
   assert.ok(real, 'git is on PATH');
   fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\n[ "$*" = "cat-file --batch-check" ] && exit 128\nexec ${real} "$@"\n`, { mode: 0o755 });
+  // it reads its stdin first, so the launcher sees the exit code and never a write to a closed pipe (EPIPE)
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\n[ "$*" = "cat-file --batch-check" ] && { cat > /dev/null; exit 128; }\nexec ${real} "$@"\n`, { mode: 0o755 });
   withBranch(PROJ, 'nope', () => {
     const h = help(PROJ, { PATH: `${bin}${path.delimiter}${NOBIN}${path.delimiter}${process.env.PATH}` });
     assert.deepEqual(h.trace, [`${S(PROJ, 'devteam.mjs')} -`], 'cat-file exits 128: the launcher alone');
