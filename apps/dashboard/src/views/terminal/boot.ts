@@ -1,9 +1,11 @@
 // kit-1006: bootTerminal(), the statement index.html's term-js runs at load, as it has it, which TerminalClient's
 // effect runs once: the token, the listeners (visibility, the hub's frame messages, resize, the colour scheme).
 import { TERM_IDS } from '../../lib/terminal-defs';
+import { presence } from '../../shared/presence';
 import { viewer } from '../shell/state';
 import { presVisibility } from '../threads-panel';
 import { takeEarly } from './early';
+import { bootTermPaste } from './paste';
 import { TERM, termPaint, termSync, termTab, termTheme, termToken } from './term';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
 // strips it; spec A4). Many are there because another view's stub returns `never`: the compiler reads the code
@@ -38,9 +40,14 @@ export function bootTerminal() {
       // presence hears the frame's visibility too (index.html:12435)
       presVisibility();
     };
+    // kit-1764: these may have come before the presence client listened too, so each goes through its own listener, whose
+    // guards decide (a viewer tab, which this skips, counts as shown without the hub's word)
+    for (const ev of early) try { presence.hubWord(ev); } catch (e) { reportError(e); }
     window.addEventListener('message', onHub);
     for (const ev of early) try { onHub(ev); } catch (e) { reportError(e); }
     addEventListener('resize', () => { for (const w of TERM_IDS) if (termTab(w).term) termPaint(w); });
     matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { for (const w of TERM_IDS) if (termTab(w).term) termTab(w).term.options.theme = termTheme(); });
   }
+  // the pasted image's listeners, on a View page too, as index.html adds them (kit-1766)
+  bootTermPaste();
 }

@@ -1,0 +1,19 @@
+{
+  "file": "test/split-tests-rewire.b10.test.mjs",
+  "source_sha256": "4311f3522bdae54b67d668918f16c2af08802b14dfbf00f833ecca9cb4addab2",
+  "authors": [
+    "kit-1778-retire-old-page-and-split-only-tests"
+  ],
+  "reviewer": "kit-1778's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "W10: in tree B, test/cli-modules.test.mjs passes M1 to M5",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the tests overlay area's module rules in a tree the tool generates at HEAD. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    }
+  ]
+}

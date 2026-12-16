@@ -8,11 +8,20 @@
 import { useEffect } from 'react';
 import { expose } from '../../shared/compat';
 import { bootOverview, pull } from './boot';
-import { NEXT_ID } from './render';
+import { NEXT_ID, RECENT, renderOverview } from './render';
+import { overviewState } from './state';
 import './wire';
 
 expose('NEXT_ID', NEXT_ID);
+// kit-1764: test/presence-cursors.test.mjs (A44) reads HELLO (index.html's `let`, so it can be set too) and calls
+// renderOverview in the page
+expose('renderOverview', renderOverview);
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- index.html's values have no declared types
+if (typeof window !== 'undefined') Object.defineProperty(window, 'HELLO', { get: () => overviewState.HELLO, set: (v: any) => { overviewState.HELLO = v; }, configurable: false });
 if (typeof window !== 'undefined') Object.defineProperty(window, 'pullRefresh', { get: () => pull, configurable: false });
+// kit-1673: test/recent-activity.test.mjs (A6) reads RECENT in the page (index.html's top-level const, after
+// COMPAT's scan): a value, so a getter over render's object
+if (typeof window !== 'undefined') Object.defineProperty(window, 'RECENT', { get: () => RECENT, configurable: false });
 
 let booted = false; // bootOverview() has run
 

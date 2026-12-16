@@ -21,6 +21,7 @@ import { esc } from '../shell';
 import { $ } from '../shell/page';
 import { shell, viewer } from '../shell/state';
 import { hubRouteStart } from '../../lib/hub-route';
+import { earlyHubBase } from '../terminal/early';
 import { pageClock } from '../board/changelog';
 import { Q_RULE_MAX, Q_WORDS_MAX, qApart, qCountPaint, qNum, qSentWords, qTooLong } from '../../lib/question-detail';
 import { hubCountsPost } from './hub-counts';
@@ -57,6 +58,37 @@ export function holding() {
   const ae = document.activeElement;
   return COMPOSING || SENDING > 0 || (typingIn(ae) && !layerField(ae)) || Date.now() - PRESSED < PRESS_HOLD
     || (!!ae?.matches?.('select, input[type=file]') && Date.now() - PICKING < PICK_HOLD);
+}
+// kit-1664: index.html's afterPress (kit-1650), line for line, with types.
+// A draw that isn't a data read's (the fleet check's, a peek's): run now, or once the press that is down is over,
+// so its click lands on what was pressed. Over is after the click: a mouse's is made with its pointerup, a touch's
+// comes later, on its own; one asked for from a click handler is over once the page's release timer has run; a
+// release that never comes, or a touch that makes no click, is over at PRESS_HOLD.
+// The draws waiting run in the order they came, each once; each reads the state itself, as it is by then.
+export function afterPress(draw: () => void) {
+  const waiting: Array<() => void> = ((afterPress as Loose).waiting ??= []);
+  const left = () => PRESS_HOLD - (Date.now() - PRESSED);
+  if (!waiting.length && left() <= 0) return void draw();
+  if (waiting.push(draw) > 1) return;
+  const arm = () => {
+    const off = new AbortController();
+    const on = (type: string, f: (e: Loose) => void) => window.addEventListener(type, f, { capture: true, signal: off.signal });
+    const over = () => {
+      if (off.signal.aborted) return;
+      off.abort();
+      clearTimeout(timer);
+      if (left() > 0) return arm(); // the next press is down already
+      for (const f of waiting.splice(0)) try { f(); } catch (e) { console.error(e); }
+    };
+    const soon = () => setTimeout(over, 0); // after the click's own handlers, and the release timer below
+    const timer = setTimeout(over, left());
+    // a press let go whose click is under way (asked from its click handler): the page's release timer, set at its
+    // pointerup, runs before this one and ends it, so it draws now, not when PRESS_HOLD runs out
+    setTimeout(() => { if (!PRESSED) over(); }, 0);
+    on('pointerup', (e: Loose) => { if (e.pointerType === 'mouse') soon(); else on('click', soon); });
+    on('pointercancel', soon);
+  };
+  arm();
 }
 
 export async function sending(f: Loose) { SENDING++; try { return await f(); } finally { SENDING--; } }
@@ -201,8 +233,11 @@ export function inboxTitle(d: Loose) {
 export function bootData() {
   window.addEventListener('hashchange', () => { if (shell.DATA) route(); else dataState.TH_CARRY = null; });
   // the hub route (lib/hub-route.ts), its hashchange listener after the router's, as the page's comment asks. A
-  // hub-base the hub sends before this runs is missed; the next one, on a select or a route, is taken (kit-1806).
-  hubRouteStart(window, { viewer: !!viewer() });
+  // hub-base the hub sent before this ran (on the frame's load) was kept by views/terminal/early.ts: it goes
+  // through the hub route's own listener and guards, once everything that posts a head is in place (kit-1806).
+  const onBase = hubRouteStart(window, { viewer: !!viewer() });
+  const base = earlyHubBase();
+  if (onBase && base) onBase(base);
   onPop(() => { thFreshness(); if (dataState.TH_CARRY && location.hash === dataState.TH_CARRY_FROM) dataState.TH_CARRY = null; });
   onPop(() => { if (!ROUTE_COLD) stampEntry(); });
   $('drawer-close')?.addEventListener('click', closeDrawer);
