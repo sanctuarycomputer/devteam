@@ -50516,6 +50516,20 @@ async function dashRoutesPage(D, req, res, q) {
   if (req.method === 'GET' && req.url.startsWith('/api/data')) {
     // the log looked at now, so a change the watch hasn't delivered yet makes the kept build stale
     logWatch.look();
+    // An owner action still running whose dataEpoch has moved since it began (kit-1847): the log
+    // grew, its own lines perhaps, and the 'changed' that went out made the page read before the
+    // action's answer marks the kept build stale (dashRoutesOwner). That read waits for the answer,
+    // up to DATA_WAIT_MS, and then goes on as any read does: after an answer it waits for a build
+    // that shows the action. Waiting on the answer starts no build, so an action costs the one build
+    // its answer asks for and no more; one that moved nothing (refused at once, failed before writing)
+    // holds no read.
+    const begun = Date.now();
+    const acting = 'acting' in D ? [...D.acting].filter((a) => a.epoch < D.dataEpoch) : [];
+    if (acting.length) {
+      let timer;
+      await Promise.race([Promise.all(acting.map((a) => a.answered)), new Promise((resolve) => { timer = setTimeout(resolve, DATA_WAIT_MS); })]);
+      clearTimeout(timer);
+    }
     // When the last build ended and how long it ran, good or failed (kit-602), so a slow project's
     // background build waits a build's length after the last one. A good build's are exact
     // (lastAsOf, its start, and lastTook). A failed one moves neither, so each build a read here asks
@@ -50559,7 +50573,7 @@ async function dashRoutesPage(D, req, res, q) {
     // A run slower than DATA_WAIT_MS, with data to fall back on, answers with that, marked stale:
     // the run goes on and the next read has it, but no page waits minutes on a stuck child.
     let waited;
-    const slow = new Promise((resolve) => { waited = setTimeout(() => resolve({ ok: false, stderr: '' }), DATA_WAIT_MS); });
+    const slow = new Promise((resolve) => { waited = setTimeout(() => resolve({ ok: false, stderr: '' }), Math.max(0, DATA_WAIT_MS - (Date.now() - begun))); });
     const asked = watched(dashboardData({ owner: true }));
     const r = await (D.lastData ? Promise.race([asked, slow]) : asked);
     clearTimeout(waited);
@@ -51043,7 +51057,18 @@ async function dashRoutesOwner(D, req, res, q) {
   // head on, before a byte of it reaches the page, so the page's next read waits for a new build
   // (a page's failure report changes nothing the data shows: no new build for it)
   const head = res.writeHead;
-  if (!isReport) res.writeHead = function (...a) { D.dataEpoch += 1; D.actedEpoch = D.dataEpoch; return head.apply(this, a); };
+  // While it runs it is in D.acting with dataEpoch as it began (kit-1847): its child's log lines send
+  // 'changed' before this answer, and a read from then on waits for the answer (dashRoutesPage).
+  // It leaves at its answer's head, or when the request ends unanswered.
+  if (!isReport) {
+    if (!('acting' in D)) D.acting = new Set();
+    let answered;
+    const acting = { epoch: D.dataEpoch, answered: new Promise((resolve) => { answered = resolve; }) };
+    D.acting.add(acting);
+    const done = () => { if (D.acting.delete(acting)) answered(); };
+    res.writeHead = function (...a) { D.dataEpoch += 1; D.actedEpoch = D.dataEpoch; done(); return head.apply(this, a); };
+    res.on('close', done);
+  }
   // A browser sends Origin on every fetch POST, and Sec-Fetch-Site to a loopback or https origin
   // (not to a --host LAN address over http); a secret or a review is accepted only with both
   // present. Every other owner action needs at least one of them saying this page, and neither
