@@ -4024,7 +4024,26 @@ function threadSkips(raw) {
 const threadLinesFile = () => path.join(runDir, 'cache', 'thread-lines.json');
 const LINES_REWRITE = 256 * 1024;
 let threadLinesKit = null;
-const threadLinesKitKey = () => (threadLinesKit ??= sha256(Buffer.concat([fs.readFileSync(fileURLToPath(import.meta.url)), Buffer.from(JSON.stringify(SCHEMA))])));
+// The kit's code, for a key that changes with it: every .mjs file under dir (the scripts folder: the
+// single file, or the package's launcher, cli.mjs and lib/), in order of its path from dir, each as
+// its path then its bytes. Dot folders and node_modules are not the kit's code; a folder or file that
+// can't be read is left out
+function kitCodeBytes(dir) {
+  const out = [];
+  const walk = (rel) => {
+    let es = [];
+    try { es = fs.readdirSync(path.join(dir, rel), { withFileTypes: true }); } catch { return; }
+    for (const e of es.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      if (e.name.startsWith('.') || e.name === 'node_modules') continue;
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(r);
+      else if (e.isFile() && e.name.endsWith('.mjs')) { let b; try { b = fs.readFileSync(path.join(dir, r)); } catch { continue; } out.push(Buffer.from(`${r}\0`), b, Buffer.from('\0')); }
+    }
+  };
+  walk('');
+  return Buffer.concat(out);
+}
+const threadLinesKitKey = () => (threadLinesKit ??= sha256(Buffer.concat([kitCodeBytes(here), Buffer.from(JSON.stringify(SCHEMA))])));
 // A kept entry as threadParsed writes one for file f: its keys, its parse (each line a log line of
 // f's, each error and set-aside a string) and, where it may grow, the size, hash and newline count
 const keptEntry = (e, f) => isObj(e) && typeof e.d === 'string' && typeof e.l === 'string'
@@ -40490,6 +40509,9 @@ function pruneNewest(p, depth = 2) {
   walk(p, depth);
   return newest;
 }
+// A process is the kit's own when a word of its command line is the kit's program (memoryKitScript) or
+// the box's gateway.mjs
+const pruneOwn = (args) => args.some((x) => memoryKitScript(x) || /(^|\/)gateway\.mjs$/.test(x));
 // This user's processes, each { pid, ppid, comm, start (ticks), started_ms, age_s, rss, cores (over the
 // sample), cwd, cwd_gone, exe, args, kind ('agent' | 'own' | 'tmux' | null) }, in a Map by pid; null
 // where /proc can't be read. CPU is two readings DEVTEAM_PRUNE_SAMPLE_MS apart (1 s).
@@ -40524,7 +40546,7 @@ function pruneProcs(sampleMs = pruneKnob('DEVTEAM_PRUNE_SAMPLE_MS', 1000)) {
     const gone = (p) => (p && p.endsWith(' (deleted)') ? { p: p.slice(0, -10), gone: true } : { p, gone: false });
     const c = gone(cwd), e = gone(exe);
     const base = (s) => path.basename(String(s ?? ''));
-    const own = args.some((x) => /(^|\/)(devteam|gateway)\.mjs$/.test(x));
+    const own = pruneOwn(args);
     // the claude binary also runs its bundled tools under their own argv0 (ugrep, rg): those are tools, not agents
     const a0 = base(args[0]);
     // Node 24 names its main thread MainThread, which hides the program: its own name then
@@ -41591,12 +41613,12 @@ function pruneInotifyFindings(x) {
   if (max && !x.scoped && total >= 0.7 * max) found.push(pruneFinding(pruneRule('inotify-pressure'), { what: 'inotify watches', where: '/proc/sys/fs/inotify/max_user_watches', age_s: null, watches: total, why: `${total} of ${max} watches in use (${Math.round((100 * total) / max)}%)` }));
   return found;
 }
-// the kit's own polling: devteam.mjs commands by worktree (or project) and subcommand, more at once than one project needs
+// the kit's own polling: the kit's commands (devteam.mjs, or the package's cli.mjs) by worktree (or project) and subcommand, more at once than one project needs
 function pruneKitPollFindings(x) {
   const by = new Map();
   for (const p of x.procs?.values() ?? []) {
     if (p.kind !== 'own' || x.mine.has(p.pid)) continue;
-    const i = p.args.findIndex((a) => /(^|\/)devteam\.mjs$/.test(a));
+    const i = p.args.findIndex((a) => memoryKitScript(a));
     const sub = i >= 0 ? p.args[i + 1] : null;
     if (!sub || sub.startsWith('-')) continue;
     const pl = x.placeOf(p.cwd);
@@ -44411,6 +44433,11 @@ const MEMORY_INSTALLS = ['install', 'i', 'ci', 'add', 'sync'];
 const MEMORY_CMDLINE_MAX = 65536;
 const MEMORY_HOUR = 3600000, MEMORY_DAY = 86400000;
 const memoryBase = (p) => p.split('/').pop();
+// A command line's word naming the kit's own program: devteam.mjs wherever it is (the single file, or
+// the package's launcher), or the package's cli.mjs where the kit keeps it: in a docs/devteam/scripts
+// folder (a checkout's, or an install's under .kit), or in the box image, its link /opt/devteam/cli.mjs
+// or its own copy /opt/devteam/kit/scripts/cli.mjs. Another program's cli.mjs is not the kit's
+const memoryKitScript = (w) => memoryBase(w) === 'devteam.mjs' || /(?:^|\/)docs\/devteam\/scripts\/cli\.mjs$|^\/opt\/devteam\/(?:kit\/scripts\/)?cli\.mjs$/.test(w);
 // A cmdline's words: NUL-separated; a retitled process ("npm ci", "chromium --type=renderer") puts
 // its words in argv[0], so argv[0] alone is split on spaces and a later entry (a script path holding
 // a space) stays whole. Only the first 64 KB: the kind needs the first few words.
@@ -44431,7 +44458,7 @@ function memoryClassify(words, commands) {
   const i = words.findIndex((w, j) => j > 0 && !w.startsWith('-'));
   if (i < 0) return { kind: 'node' };
   const script = memoryBase(words[i]), next = words[i + 1];
-  if (script === 'devteam.mjs') return next !== undefined && commands.has(next) ? { kind: 'devteam', subcommand: next } : { kind: 'devteam' };
+  if (memoryKitScript(words[i])) return next !== undefined && commands.has(next) ? { kind: 'devteam', subcommand: next } : { kind: 'devteam' };
   if (MEMORY_INSTALLER_SCRIPTS.includes(script) && MEMORY_INSTALLS.includes(next)) return { kind: 'install' };
   return { kind: 'node' };
 }
@@ -45948,7 +45975,7 @@ function procClassify(words) {
   let test = PROC_TESTS.includes(bare(words[0])) || ((exe === 'go' || exe === 'cargo') && words[1] === 'test');
   if (exe === 'node') {
     test = words.slice(1, script < 0 ? undefined : script).includes('--test')
-      || (script > 0 && (memoryBase(words[script]) === 'devteam.mjs' ? words[script + 1] === 'gate' : tool(words[script])));
+      || (script > 0 && (memoryKitScript(words[script]) ? words[script + 1] === 'gate' : tool(words[script])));
   } else if (/^python[\d.]*$/.test(exe)) test = test || (words[1] === '-m' && words[2] === 'pytest') || (script > 0 && tool(words[script]));
   else if (exe === 'ruby' && script > 0) test = test || tool(words[script]);
   const own = kind === 'devteam' || exe === 'tmux' || (exe === 'node' && script > 0 && memoryBase(words[script]) === 'gateway.mjs');
