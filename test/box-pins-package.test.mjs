@@ -314,6 +314,17 @@ test('an imports line that runs at load is a minor when it is taken out: both si
   assert.equal(r.stdout, minor(['(rest)']), 'taken out');
 });
 
+test('an imports line that runs at load is a minor when only its owner changes: out of a function, its text the same', () => {
+  // indented marks inside a function: the lines between them are the function's until it is taken away
+  const f = holder(tree, 'probeHello');
+  const mark = '/* imports end */\n';
+  const body = "  /* imports start */\nprocess.env.K1829 = '1';\n  /* imports end */\n";
+  const from = commit('tree in a function', TREE, { [f]: tree[f].replace(mark, () => `${mark}function k1829() {\n${body}}\n`) });
+  const r = changed(from, commit('tree out of it', from, { [f]: tree[f].replace(mark, () => `${mark}${body}`) }));
+  assert.equal(r.status, 3, `out of a function: ${r.stderr}${r.stdout}`);
+  assert.equal(r.stdout, minor(['(rest)']), 'out of a function');
+});
+
 test('every import line the split writes is plain: a change to every module\'s imports region is a patch', () => {
   // each form parseImport writes (test/split/lib/split.mjs), added to each module's region
   const start = '/* imports start */\n';

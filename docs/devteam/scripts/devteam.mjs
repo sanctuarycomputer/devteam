@@ -49144,12 +49144,13 @@ async function imageChanges(since, to, { smoke = false } = {}) {
     if (f === S && !base.split && !head.split) { if (leaves.includes('r:')) add(S, '(rest)'); }
     else {
       const whole = f === S || f === entryFile, init = B.places.has('init') || H.places.has('init');
-      // every line between the marks, whichever leaf owns it: a declaration there takes those below it
+      // every line between the marks, whichever leaf owns it: a declaration there takes those below it.
+      // With a line that isn't plain, a change of their text counts, and so does one of owner alone
       const imports = (P) => P.regions.filter((r) => r.name === 'imports').flatMap((r) => P.lines.slice(r.from - 1, r.to));
       const isImport = (l) => !l.trim() || /^(?:\/\* imports (?:start|end) \*\/|import (?:[\w$]+|\* as [\w$]+|\{ [\w$ ,]+ \}) from '(?:node:[\w/]+|\.\.?\/[\w./-]+\.mjs)';)$/.test(l);
       const ib = imports(B), ih = imports(H);
-      const ranImports = ib.join('\n') !== ih.join('\n') && ![...ib, ...ih].every(isImport);
-      const runs = (k) => whole || (k !== 'r:imports' && (init || k.startsWith('r:')));
+      const ran = ![...ib, ...ih].every(isImport), ranImports = ran && ib.join('\n') !== ih.join('\n');
+      const runs = (k) => whole || (k === 'r:imports' ? ran : init || k.startsWith('r:'));
       const moved = whole && bt !== ht && !leaves.length;
       if (moved || ranImports || leaves.some((k) => !held.has(k) && runs(k))) add(S, '(rest)');
     }
