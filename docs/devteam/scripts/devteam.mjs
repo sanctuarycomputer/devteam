@@ -62536,6 +62536,9 @@ function cmdWait() {
   // accounts and git too, so metrics runs every cycle.
   let state = null; // the child's last state, with the log key it was read at
   let lastFleet; // the fleet's hold the last state gave, for the host heartbeat; undefined before any
+  // the threads' subject kinds the last state gave, for the looks: kept while later children fail, so a
+  // look still places an owner's turn on a thread the wait knew (kit-600 final-1b F1)
+  let lastThreads = {};
   // the start of the last snapshot whose messages child worked: the owner's lines up to it were compared
   // with the wait's base; null while none has (a child a report runs for its signals compares nothing)
   let readAt = null;
@@ -62557,6 +62560,7 @@ function cmdWait() {
     if (!isObj(got) || !Array.isArray(got.messages) || !Array.isArray(got.owner) || !isObj(got.threads) || !isObj(got.signals) || !isObj(got.recurring_due) || !isObj(got.retro_due)) return null;
     const msgs = got.messages.map((m) => ({ k: `${m.id} [${m.kind}] from ${m.created_by}: ${String(m.text).slice(0, 160)}`, at: Date.parse(m.created_at), id: m.id, kind: m.kind, from: m.created_by }));
     lastFleet = got.fleet ?? null;
+    lastThreads = got.threads;
     failedAt = null;
     return (state = { ...got, key, msgs });
   };
@@ -62830,6 +62834,8 @@ function cmdWait() {
     let took;
     try { took = takeSignals(); } catch (e) { took = { failed: e }; }
     fs.mkdirSync(runDir, { recursive: true });
+    // the fold trace (tests): a fold the wait still holds at its report (labelled's lets go; kit-600 final-1 F1)
+    if (process.env.DEVTEAM_TEST_FOLD_TRACE && (logCache || threadLogCache)) try { fs.appendFileSync(process.env.DEVTEAM_TEST_FOLD_TRACE, `${JSON.stringify({ cmd: command ?? null, pid: process.pid, fold: 'held' })}\n`); } catch {}
     // wait-since moves no further than the start of the last snapshot whose messages child worked: a
     // wait that never read the owner's lines leaves it where it was (or, with none, writes its own
     // start), and one whose later children failed goes back to what it last read, so the next wait
@@ -62921,7 +62927,7 @@ function cmdWait() {
       if (l.type === 'thread') return false;
       if (l.type !== 'turn') return true;
       if (l.routed_to === 'responder' || l.routed_to === 'session') return false;
-      const th = threadsSeen.get(l.thread) ?? (state && Object.hasOwn(state.threads, l.thread) ? { subject: { kind: state.threads[l.thread] } } : null);
+      const th = threadsSeen.get(l.thread) ?? (Object.hasOwn(lastThreads, l.thread) ? { subject: { kind: lastThreads[l.thread] } } : null);
       return !!th && th.subject?.kind !== 'artifact';
     };
     const ks = [];
@@ -62971,6 +62977,9 @@ function cmdWait() {
   }
   if (lastFail && !lastFail.ended) return report(`metrics still failing (${lastFail.why}): the tick is due; look at why (devteam.mjs metrics --json)`, []);
   if (lastFail) return report(`metrics failed ${quietFails} time(s) in this wait, last (${lastFail.why}), and its last run worked: the tick is due; look at why (devteam.mjs metrics --json)`, []);
+  // a last snapshot whose messages child failed read nothing: the report says so first, never as quiet;
+  // the owner's lines since are named by the next wait (wait-since holds; kit-600 final-1b F2)
+  if (readAt !== lastSnapAt) return report(`the messages child failed (${stateWhy ?? 'no result'}): nothing new could be read in ${minutes} min; the next wait names what came since: the tick is due; look at why (devteam.mjs messages --open --to supervisor --json --with-wait-state)`, []);
   report(`nothing new in ${minutes} min: the tick is due`, []);
 }
 

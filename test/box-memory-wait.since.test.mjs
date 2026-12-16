@@ -1,7 +1,9 @@
 // kit-600: a wait's report moves wait-since no further than the owner's lines a snapshot read, and keeps
 // the ids already said under a wait-since it keeps: when every messages child fails, when the report's
-// own child is the one that works, when children fail after one worked, through waits that name lines
-// by a look, and with no wait-since at all. Each case is a real wait (or several) on its own fixture.
+// own child is the one that works, through waits that name lines
+// by a look, and with no wait-since at all. A wait whose children fail after one worked still wakes on
+// an owner's turn on a thread the good one named, by a look (final-1b F1). Each case is a real wait (or
+// several) on its own fixture.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -68,10 +70,10 @@ test('an owner line no snapshot read, the report\'s own messages child working, 
   assert.ok(`${first.out}${out}`.includes(`new line(s) from the owner: ${u} `), `one of the two waits names the owner's turn:\n${first.out}---\n${out}`);
 });
 
-test('an owner line written once the messages children began to fail is named by the next wait', async (t) => {
+test('an owner turn on a known thread, written once the messages children began to fail, wakes the wait by a look and no later wait', async (t) => {
   const X = fixture('mw-fail-later');
   t.after(() => X.F.done());
-  // a thread opened before the wait: a look places a turn on it only from a state the child gave
+  // a thread opened before the wait: the first state names it, and a look keeps it when later children fail
   const T = X.F.owner(['thread', 'new', 'About the later failures', '--title', 'later']).split('\n')[0];
   // the first messages child works; each one after fails; the fourth snapshot's metrics child fails, ending the wait
   const w = startWait(X, { DEVTEAM_TEST_WAIT_FAIL_MESSAGES: '1+', DEVTEAM_TEST_WAIT_FAIL_METRICS: '4' });
@@ -87,10 +89,9 @@ test('an owner line written once the messages children began to fail is named by
     assert.ok(c < 4, `the turn came before the snapshot that ends the wait (cycle ${c})`);
     first = await returned(w, 4);
   } finally { w.kill(); }
-  assert.match(first.out, /^metrics failed /, first.out);
-  assert.ok(!first.out.includes(u), 'this wait never read the turn');
+  assert.ok(first.out.startsWith(`something needs you:\n  1 new line(s) from the owner: ${u} `), `a look names the owner's turn while the child fails:\n${first.out}`);
   const out = await nextWaitOut(X);
-  assert.ok(out.includes(`new line(s) from the owner: ${u} `), `the next wait names the owner's turn:\n${first.out}---\n${out}`);
+  assert.ok(!out.includes(u), `a line already said wakes no later wait:\n${first.out}---\n${out}`);
 });
 
 test('a line a look named wakes no later wait, through waits whose messages children all fail', async (t) => {

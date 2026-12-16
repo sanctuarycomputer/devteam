@@ -1,9 +1,12 @@
 // kit-600: the failures a supervisor's wait now takes from its messages child, on the 20,000-line
 // fixture of box-memory-wait.fold: a part of the child that fails takes nothing else with it (F5: a
 // worker's message still ends the wait, each failure said), a messages child that fails is the one the
-// report gives the reason of (F8), and a payload is printed for the 50 highest owed signals only (F9). A signal falling due: box-memory-wait.fold-overdue.
+// report gives the reason of (F8), and a payload is printed for the 50 highest owed signals only (F9).
+// A wait whose messages children all fail never ends as quiet (F10), and a wait ending on a sensor's alert
+// lets the fold that labelled it go before its report (F11). A signal falling due: box-memory-wait.fold-overdue.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { until } from './lib/kit.mjs';
 import { MESSAGES, TICKET, startWait, untilLine } from './lib/wait-trace.mjs';
@@ -51,4 +54,30 @@ test('F9: with more than 50 signals owed an answer, the child prints a payload f
   assert.ok(owed.every((k, i) => i === 0 || owed[i - 1].s >= k.s), 'highest first');
   assert.ok(owed.slice(0, 50).every((k) => Array.isArray(k.payload) && k.payload.length), 'the first 50 carry a payload');
   assert.ok(owed.slice(50).every((k) => !('payload' in k) && !('payload_error' in k)), 'the rest none');
+});
+
+test('F10: a wait whose messages children all fail says so in its headline at the tick, never "nothing new"', async () => {
+  // a tick of 0.2 minutes (12 s): the wait waits it out, every messages child failing (final-1b F2)
+  const w = startWait(X, { DEVTEAM_TEST_WAIT_FAIL_MESSAGES: '99' }, 0.2);
+  try {
+    const { code, out } = await w.done;
+    assert.equal(code, 0);
+    assert.match(out, /^the messages child failed \(failed on request \(test\)\): nothing new could be read in 0\.2 min; the next wait names what came since: the tick is due/, out);
+    assert.doesNotMatch(out, /^nothing new/m, out);
+  } finally { w.kill(); }
+});
+
+test('F11: a wait ending on a sensor\'s alert folds only to label it, and holds no fold at its report', async () => {
+  const ft = path.join(X.F.base, 'folds-f11.jsonl');
+  const alerts = path.join(X.F.base, 'alerts-f11.json');
+  fs.writeFileSync(alerts, JSON.stringify(['web is down: no answer (since a minute; o-20261216-000000000-sensor)']));
+  const w = startWait(X, { DEVTEAM_TEST: '1', DEVTEAM_TEST_WAIT_ALERTS: alerts, DEVTEAM_TEST_FOLD_TRACE: ft });
+  try {
+    const { code, out } = await w.done;
+    assert.equal(code, 0);
+    assert.ok(out.startsWith('production needs you (sensor status; supervisor.md, Monitoring):\n  web is down: no answer (since a minute; o-20261216-000000000-sensor) [unmarked, uncorroborated]\n'), out);
+    const mine = folds(ft).filter((f) => f.pid === w.child.pid);
+    assert.ok(mine.some((f) => f.fold === 'read'), `labelled folded to read the alert's line: ${JSON.stringify(mine)}`);
+    assert.deepEqual(mine.filter((f) => f.fold === 'held'), [], 'no fold held at the report (labelled let it go: final-1 F1)');
+  } finally { w.kill(); }
 });
