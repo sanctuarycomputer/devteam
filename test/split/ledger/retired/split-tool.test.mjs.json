@@ -65,7 +65,7 @@
       "tree": "skipped",
       "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
       "split_tool": {
-        "ships_nothing": "It checks HEAD split by the tool with the manifests and no overlay area, which is not the package: an overlay area writes the package's cli.mjs. It needs no covering test: it judges the tool's output, not a file of the package.",
+        "ships_nothing": "It checks HEAD split by the tool with the manifests and no overlay area: the tool's output on the single-file kit, which the package doesn't hold. In the tree, the package's modules are judged by the tests overlay's test/cli-modules.test.mjs (M1: each module loads alone; M3: its imports region; M4: the 2,000-line cap) and by every test that runs the CLI.",
         "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
       }
     },
@@ -74,7 +74,7 @@
       "tree": "skipped",
       "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
       "split_tool": {
-        "ships_nothing": "It checks HEAD split by the tool with the manifests and no overlay area, which is not the package: an overlay area writes the package's cli.mjs. It needs no covering test: it judges the tool's output, not a file of the package.",
+        "ships_nothing": "It checks HEAD split by the tool with the manifests and no overlay area: the tool's output on the single-file kit, which the package doesn't hold. Which module holds which declaration is organisation, not behaviour. In the tree, the package's modules are judged by the tests overlay's test/cli-modules.test.mjs (M1: each module loads alone; M3: its imports region; M4: the 2,000-line cap) and by every test that runs the CLI.",
         "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
       }
     },
@@ -92,7 +92,7 @@
       "tree": "skipped",
       "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
       "split_tool": {
-        "ships_nothing": "It checks HEAD split by the tool with the manifests and no overlay area, which is not the package: an overlay area writes the package's cli.mjs. It needs no covering test: it judges the tool's output, not a file of the package.",
+        "ships_nothing": "It checks HEAD split by the tool with the manifests and no overlay area: the tool's output on the single-file kit, which the package doesn't hold. In the tree, the package's modules are judged by the tests overlay's test/cli-modules.test.mjs (M1: each module loads alone; M3: its imports region; M4: the 2,000-line cap) and by every test that runs the CLI.",
         "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
       }
     }
