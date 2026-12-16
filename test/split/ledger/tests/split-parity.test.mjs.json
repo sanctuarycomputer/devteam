@@ -1,6 +1,6 @@
 {
   "file": "test/split-parity.test.mjs",
-  "ticket": "kit-1452-split-parity-c43-flake",
-  "sha256": "6a08096f44c0229ec6147369f32ded18198d8ebe330ba9511cdd7dcaacc72a2e",
-  "source_sha256": "6a831ed6bec3114ef246688a2aded7a881148f13164d933d78c25254181c0517"
+  "ticket": "kit-1784-parity-tells-the-pr",
+  "sha256": "932e71fdd5f236ab5acc3d594bb706fa35fa7c4283b867d3e97336ee0eae5328",
+  "source_sha256": "e746716d5d7fef6665ac3ec6351963657e3edfbf7bd6967723544b892f794706"
 }
