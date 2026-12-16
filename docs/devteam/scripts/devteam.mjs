@@ -2334,8 +2334,11 @@ function schemaErrors(schema, value, where) {
 const MONTHLY = /^(owner|supervisor|plan-[a-z0-9]+(?:-[a-z0-9]+)*?)-\d{4}-\d{2}$/;
 // responder.jsonl is the responder's (responder-1): it falls to the last rule, and no ticket id can be
 // "responder", since a keyed ticket id carries a -NN- number.
+// outside/<writer>.jsonl is an outside writer's (outside@1), which has a file nowhere else.
 function writerOfFile(name) {
   const base = name.replace(/\.jsonl$/, '');
+  if (base.startsWith('outside/')) return OUTSIDE_WRITER.test(base.slice(8)) ? base.slice(8) : null;
+  if (OUTSIDE_WRITER.test(base)) return null;
   const m = MONTHLY.exec(base);
   if (m) return m[1];
   if (/^(owner|supervisor)(-|$)/.test(base)) return null;
@@ -2345,7 +2348,12 @@ function writerOfFile(name) {
 // class of its own with a ticket's rank (x-authority): it replies in its own thread only.
 const SESSION_WRITER = /^session-(t-\d{8}-\d{9}-[a-z0-9]+(?:-[a-z0-9]+)*)$/;
 const sessionThreadOf = (by) => SESSION_WRITER.exec(String(by ?? ''))?.[1] ?? null;
-const writerClass = (by) => (by === 'owner' || by === 'supervisor' || by === 'responder' ? by : SESSION_WRITER.test(by) ? 'session' : /^plan-[a-z0-9-]+$/.test(by) ? 'planner' : 'ticket');
+// outside@1 (kit-1416): the writer of one outside system's observations in one month,
+// outside-<system>-m<yyyymm>, then -2, -3 as its file fills. The system ([1]) is 1 to 4 slug segments, at
+// most 40 characters, none an m and six digits, and none two or more digits alone, so no ticket id
+// (<key>-<nn>-<slug>) is ever one: outside-12-fix and outside-12-m202612 are tickets.
+const OUTSIDE_WRITER = /^outside-(?=[a-z0-9-]{1,40}-m\d{6}(?:-\d+)?$)((?!(?:m\d{6}|\d{2,})-)[a-z0-9]+(?:-(?!(?:m\d{6}|\d{2,})-)[a-z0-9]+){0,3})-m\d{4}(?:0[1-9]|1[0-2])(?:-(?:[2-9]|[1-9]\d{1,2}))?$/;
+const writerClass = (by) => (by === 'owner' || by === 'supervisor' || by === 'responder' ? by : SESSION_WRITER.test(by) ? 'session' : OUTSIDE_WRITER.test(by) ? 'outside' : /^plan-[a-z0-9-]+$/.test(by) ? 'planner' : 'ticket');
 const planFeature = (by) => (writerClass(by) === 'planner' ? by.slice('plan-'.length) : null);
 
 // planner-asks-1: the only fields a planner's question line may carry, what ask writes for it. Every
@@ -2380,8 +2388,10 @@ function plannerWorkRefs(o, f) {
 // line says who wrote it and the file agrees; a new id names its writer; the authority table lets
 // this class create the type or set these fields; a planner stays inside its own feature.
 function integrity(o, file) {
-  if (file && writerOfFile(file) !== o.by) return `by "${o.by}" does not match the file's writer "${writerOfFile(file) ?? '(not a log file)'}"`;
   const cls = writerClass(o.by);
+  // outside@1: an outside writer's lines are in outside/ and nowhere else, and nobody else's are there
+  if (file && (cls === 'outside') !== file.startsWith('outside/')) return cls === 'outside' ? `an outside writer's lines belong in outside/${o.by}.jsonl` : `outside/ holds outside writers' lines only, not "${o.by}"'s`;
+  if (file && writerOfFile(file) !== o.by) return `by "${o.by}" does not match the file's writer "${writerOfFile(file) ?? '(not a log file)'}"`;
   const auth = SCHEMA['x-authority'];
   const ids = SCHEMA['x-id'];
   const body = Object.keys(o).filter((k) => !ENVELOPE.includes(k) && !k.startsWith('__'));
@@ -2396,6 +2406,16 @@ function integrity(o, file) {
   // new or set: no other writer's line passes itself off as a person's.
   if ('person' in o && cls !== 'owner') return "person is on the owner's lines only";
   if (o.type === 'knowledge' && o.op === 'new' && cls !== 'owner' && o.for_owner !== true && ownerScoped(o.scope)) return 'a lesson about a kind of call only the owner makes is sent to the owner (for_owner)';
+  // outside@1: an outside writer's line whole (its fields below), since a reader runs no schema check; and its fields are on no other writer's line
+  if (cls === 'outside') {
+    if ('channel' in o) return "channel is the owner's input channel: an outside line names its source_channel";
+    const n = Buffer.byteLength(`${JSON.stringify(Object.fromEntries(Object.entries(o).filter(([k]) => !k.startsWith('__'))))}\n`);
+    if (n > LINE_MAX) return `an outside line is at most ${LINE_MAX} bytes (${n})`;
+    if (o.op === 'set' && !OUTSIDE_WRITER.test(/^o-\d{8}-\d{9}-(.+)$/.exec(o.id)?.[1] ?? '')) return 'an outside writer sets outside observations only';
+  } else if (o.type === 'observation') {
+    const k = SCHEMA['x-outside'].only.find((x) => x in o);
+    if (k) return `${k} is on an outside writer's observation only`;
+  }
   if (o.op === 'new') {
     if (ids.keyed[o.type]) {
       if (!new RegExp(ids.keyed[o.type]).test(o.id)) return `a ${o.type} id must match ${ids.keyed[o.type]}`;
@@ -2404,6 +2424,8 @@ function integrity(o, file) {
       if (!o.id.endsWith(`-${o.by}`)) return `a new id ends with its writer, "-${o.by}"`;
     }
     if (!auth.new[cls].includes(o.type)) return `${cls} may not create ${o.type} lines`;
+    if (cls === 'outside' && o.id.slice('o-00000000-000000000-'.length) !== o.by) return `a new id names its writer whole, o-<yyyymmdd>-<hhmmssmmm>-${o.by}`;
+    if (cls === 'outside') { const p = outsideRowProblems(o, { as: 'line' })[0]; if (p) return `an outside observation's ${p.field} ${p.why}`; }
     // responder-1: the responder answers the owner's turns and hands work over, and no more. It asks
     // nothing, replies to no message (a reply's re closes what it names, in every reader of open
     // messages), and its observations are its own and of no kind readers honour by kind alone.
@@ -2531,6 +2553,7 @@ function integrity(o, file) {
   if (!body.length) return 'a set line changes at least one field';
   const bad = body.filter((k) => !allowed.includes(k));
   if (bad.length) return `${cls} may not set ${o.type}.${bad.join(', ')}`;
+  if (cls === 'outside') { const p = outsideRowProblems(o, { as: 'set' })[0]; if (p) return `an outside observation's ${p.field} ${p.why}`; }
   return null;
 }
 
@@ -2626,7 +2649,8 @@ function parseLines(text, file, { firstLine = 1, validate = true, skip = null, n
   (text ?? '').split('\n').forEach((raw, i) => {
     if (!raw.trim() || skip?.(raw)) return;
     const n = i + firstLine;
-    if (raw.length > LINE_MAX) return void errors.push(`${file}:${n}: longer than ${LINE_MAX} bytes`);
+    // outside@1 (kit-1416): an outside file's line is held to its bytes as written, newline included; every other file's, as before
+    if ((typeof file === 'string' && file.startsWith('outside/') ? Buffer.byteLength(raw) + 1 : raw.length) > LINE_MAX) return void errors.push(`${file}:${n}: longer than ${LINE_MAX} bytes`);
     let o;
     try {
       o = JSON.parse(raw);
@@ -4024,7 +4048,26 @@ function threadSkips(raw) {
 const threadLinesFile = () => path.join(runDir, 'cache', 'thread-lines.json');
 const LINES_REWRITE = 256 * 1024;
 let threadLinesKit = null;
-const threadLinesKitKey = () => (threadLinesKit ??= sha256(Buffer.concat([fs.readFileSync(fileURLToPath(import.meta.url)), Buffer.from(JSON.stringify(SCHEMA))])));
+// The kit's code, for a key that changes with it: every .mjs file under dir (the scripts folder: the
+// single file, or the package's launcher, cli.mjs and lib/), in order of its path from dir, each as
+// its path then its bytes. Dot folders and node_modules are not the kit's code; a folder or file that
+// can't be read is left out
+function kitCodeBytes(dir) {
+  const out = [];
+  const walk = (rel) => {
+    let es = [];
+    try { es = fs.readdirSync(path.join(dir, rel), { withFileTypes: true }); } catch { return; }
+    for (const e of es.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      if (e.name.startsWith('.') || e.name === 'node_modules') continue;
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(r);
+      else if (e.isFile() && e.name.endsWith('.mjs')) { let b; try { b = fs.readFileSync(path.join(dir, r)); } catch { continue; } out.push(Buffer.from(`${r}\0`), b, Buffer.from('\0')); }
+    }
+  };
+  walk('');
+  return Buffer.concat(out);
+}
+const threadLinesKitKey = () => (threadLinesKit ??= sha256(Buffer.concat([kitCodeBytes(here), Buffer.from(JSON.stringify(SCHEMA))])));
 // A kept entry as threadParsed writes one for file f: its keys, its parse (each line a log line of
 // f's, each error and set-aside a string) and, where it may grow, the size, hash and newline count
 const keptEntry = (e, f) => isObj(e) && typeof e.d === 'string' && typeof e.l === 'string'
@@ -7638,6 +7681,20 @@ function cmdValidate() {
       if (n === null || n < b.from || n > b.to) warnings.push(`${t.id}: its number is outside the block reserved for ${pf} (${padNN(b.from)}-${padNN(b.to)}); another planner may take it`);
     }
   }
+  // A ticket id its worker's own deny rules stop it pushing (ticket/<id>): a plan's new ticket is
+  // refused; one already on main is a warning, since its worker can't push its branch itself.
+  {
+    const S1 = loadSettings();
+    const ref = planFeature ? mainRef() : null;
+    const mainIds = ref ? new Set((git(['show', `${ref}:${projectRel}/log/plan-${planFeature}.jsonl`]) ?? '').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((o) => o?.type === 'ticket').map((o) => o.id)) : null;
+    for (const t of ts.values()) {
+      if (!isActive(t) || landedSha(t.id)) continue;
+      const w = pushDeniedWords(S1, ticketMainBranch(t), `ticket/${t.id}`);
+      if (!w) continue;
+      if (mainIds && t.created_by === `plan-${planFeature}` && !mainIds.has(t.id)) err(t.id, w);
+      else warnings.push(`${t.id}: ${w}; its worker can't push its own branch, so the supervisor supersedes it with a renamed ticket, or pushes ticket/${t.id} for it`);
+    }
+  }
   const cycle = findCycle(ts);
   if (cycle) errors.push(`dependency cycle: ${cycle.join(' -> ')} (D3)`);
 
@@ -7794,6 +7851,8 @@ function cmdValidate() {
         if (w.problem) errors.push(w.problem);
         else {
           for (const [n, e] of Object.entries(w.jobs)) errors.push(...recurringEntryProblems(n, e));
+          // a worker chore whose ticket its worker could not push: said before it is first due
+          for (const [n, e] of Object.entries(w.jobs)) if (isObj(e) && e.kind === 'chore' && e.by !== 'supervisor' && typeof e.component === 'string') { const x = recurringIdRefused(e.component, n, s, ticketMainBranch({ component: e.component })); if (x) warnings.push(`recurring ${n}: ${x}`); }
           const over = R.capProblem(w.jobs, 'a check every n hours runs 24/n times, anything daily or slower once');
           if (over) errors.push(over);
         }
@@ -9254,6 +9313,8 @@ function graphEdit(type, idRe) {
     die(`not valid JSON: ${e.message}`);
   }
   if (sub === 'add' && logGet(id)) die(`${id} exists; use ${type} set`);
+  // a name its own session's deny rules would stop it pushing (ticket/<id>, plan/<feature>)
+  if (sub === 'add') { const w = pushDeniedWords(loadSettings(), type === 'ticket' ? ticketMainBranch({ ...body, id }) : loadSettings().main_branch, `${type === 'ticket' ? 'ticket' : 'plan'}/${id}`); if (w) die(w); }
   if (type === 'ticket' && body.superseded_by === id) die('a ticket is not superseded by itself');
   if (type === 'ticket' && body.done_elsewhere !== undefined && body.done_elsewhere !== null) die(`a ticket is closed as done elsewhere with its evidence checked: ticket done-elsewhere ${id} --commit <sha> | --pr <n> --reason "<why>" (only {"done_elsewhere": null}, which reopens it, goes through ticket set)`);
   if (type === 'ticket' && body.done_elsewhere === null && writerClass(by) !== 'supervisor') die(`only the supervisor reopens a ticket closed as done elsewhere`);
@@ -13678,6 +13739,137 @@ function outsideAllowed(system) {
   if (!(ownerSaysYes(v) && v.matched === true && v.agreed_by_owner === true && !v.reading)) return no('not-recommended', `${v.id}, the latest answered door naming ${token}, was answered ${shown(v.answer)}, not its recommendation (Yes)`);
   return { ok: true, system, question: v.id, visibility: 'PRIVATE' };
 }
+// outside@1, outside-row@1 (kit-1416): what is wrong with an outside row or line, as [{ field, why }],
+// one entry per field, [] when nothing is. as says which it is:
+//   'import'  a row of observe-import's file: id, observed_at, source_channel, subject, detail and
+//             source_key; optionally kind, salience, valence, url, props, triage, sightings, last_seen_at
+//   'live'    what observe --source outside is given: no id, url, props, triage or sightings; source_ref, refs
+//   'line'    a log line an outside writer wrote (integrity), envelope aside
+//   'set'     a later line of one: sightings and last_seen_at
+// An optional field is left out, never null. Pure, and never throws; x-outside (log.schema.json) holds the words and caps.
+function outsideRowProblems(row, opts) {
+  const as = opts?.as ?? 'import';
+  if (!['import', 'live', 'line', 'set'].includes(as)) return [{ field: 'as', why: 'must be import, live, line or set' }];
+  if (!isObj(row)) return [{ field: 'row', why: 'not a JSON object' }];
+  const X = SCHEMA['x-outside'], P = SCHEMA.$defs.types.observation.properties;
+  const chars = (s) => [...s].length;
+  const oneOf = (words) => (v) => (words.includes(v) ? null : `must be one of ${words.join(', ')}`);
+  const line = (max) => (v) => (typeof v !== 'string' || !v.trim() ? 'must be text, not empty' : UNSAFE_TEXT.test(v) ? 'must be one line of plain text (no control or bidi characters)' : chars(v) > max ? `must be at most ${max} characters (${chars(v)})` : null);
+  const time = (v) => {
+    const m = typeof v === 'string' ? /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.exec(v) : null;
+    const real = m && Number.isFinite(Date.parse(v)) && Number(m[3]) <= new Date(Date.UTC(Number(m[1]), Number(m[2]), 0)).getUTCDate();
+    if (!real) return 'must be an ISO 8601 time with its zone (2026-07-03T09:30:00Z)';
+    return ['line', 'set'].includes(as) && new Date(v).toISOString() !== v ? 'must be in UTC to the millisecond (2026-07-03T09:30:00.000Z)' : null;
+  };
+  const slug = (v) => line(X.caps.source_key)(v) ?? (new RegExp(X.source_key).test(v) ? null : 'must be a slug: runs of at most 20 letters and digits, joined by . _ or -');
+  const url = (v) => line(X.caps.url)(v) ?? (/^https?:\/\/[^/?#@\s]+([/?#]\S*)?$/.test(v) ? null : 'must be an http or https address, with no user or password in it');
+  const plain = (v) => v === null || ['string', 'boolean'].includes(typeof v) || (typeof v === 'number' && Number.isFinite(v));
+  const props = (v) => {
+    if (!isObj(v)) return 'must be an object of plain values';
+    const keys = Object.keys(v);
+    if (keys.length > X.caps.props) return `must have at most ${X.caps.props} keys (${keys.length})`;
+    for (const k of keys) {
+      if (Array.isArray(v[k]) ? !v[k].every(plain) : !plain(v[k])) return `${JSON.stringify(k.slice(0, 40))} must be text, a number, true, false, null or a list of those`;
+      if (Array.isArray(v[k]) && v[k].length > X.caps.prop_items) return `${JSON.stringify(k.slice(0, 40))} must have at most ${X.caps.prop_items} items (${v[k].length})`;
+    }
+    const n = Buffer.byteLength(JSON.stringify(v));
+    return n > X.caps.props_bytes ? `must be at most ${X.caps.props_bytes} bytes (${n})` : null;
+  };
+  const refs = (v) => (!Array.isArray(v) || !v.every((r) => typeof r === 'string' && r.length <= 200 && new RegExp(SCHEMA['x-id'].keyed.feature).test(r)) ? 'must be a list of ids' : v.length > X.caps.refs ? `must have at most ${X.caps.refs} ids (${v.length})` : null);
+  const count = (v) => (Number.isSafeInteger(v) && v >= 1 ? null : 'must be a whole number from 1');
+  const imported = (v) => {
+    if (!isObj(v)) return 'must be { system, id, url, props }';
+    const extra = Object.keys(v).find((k) => !['system', 'id', 'url', 'props'].includes(k));
+    if (extra) return `has no ${extra.slice(0, 40)} field`;
+    if (v.system !== OUTSIDE_WRITER.exec(typeof row.by === 'string' ? row.by : '')?.[1]) return "system must be its writer's system";
+    for (const [k, rule] of [['id', line(X.caps.id)], ['url', url], ['props', props]]) {
+      const why = v[k] === undefined && k !== 'id' ? null : rule(v[k]);
+      if (why) return `${k} ${why}`;
+    }
+    return null;
+  };
+  const text = (v) => (typeof v !== 'string' || !v.trim() ? 'must be text, not empty' : null);
+  const base = { source_channel: (v) => (typeof v === 'string' && new RegExp(P.source_channel.pattern).test(v) ? null : 'must be a slug of at most 40 characters, starting with a letter'), observed_at: time, subject: line(X.caps.subject), detail: text, source_key: slug };
+  const words = { kind: oneOf(X.kinds), salience: oneOf(Object.keys(X.salience)), valence: oneOf(Object.keys(X.valence)) };
+  const cited = { source_ref: line(X.caps.source_ref), refs };
+  const seen = { sightings: count, last_seen_at: time };
+  const triage = oneOf(P.triage.enum);
+  const [need, may] = {
+    import: [{ ...base, id: line(X.caps.id) }, { ...words, url, props, triage, ...seen }],
+    live: [base, { ...words, ...cited }],
+    line: [{ source: (v) => (v === 'outside' ? null : 'must be outside'), ...base, kind: oneOf(X.kinds) }, { severity: oneOf(Object.values(X.salience)), valence: oneOf(Object.values(X.valence)), detail_cut: count, ...cited, imported, triage, ...seen }],
+    set: [{}, seen],
+  }[as];
+  const own = (k) => Object.hasOwn(row, k) && row[k] !== undefined;
+  const skip = (k) => ['line', 'set'].includes(as) && (ENVELOPE.includes(k) || k.startsWith('__'));
+  const problems = [];
+  for (const [k, rule] of Object.entries(need)) { const why = own(k) ? rule(row[k]) : 'is required'; if (why) problems.push({ field: k, why }); }
+  for (const k of Object.keys(row)) {
+    if (!own(k) || Object.hasOwn(need, k) || skip(k)) continue;
+    const why = !Object.hasOwn(may, k) ? 'is not a field here' : as === 'line' && ['triage', ...Object.keys(seen)].includes(k) && row.imported === undefined ? 'is on an imported line only' : may[k](row[k]);
+    if (why) problems.push({ field: k, why });
+  }
+  return problems;
+}
+// outside@1 (kit-1416): an outside row as the fields of its log line, for both writers (observe --source
+// outside and observe-import), so a ported job's lines and imported ones read the same. by is the
+// outside writer. The words become kind, severity and valence; subject, detail and the strings in
+// props are scrubbed, each after a trim of the first two; detail is cut, at a character boundary, to what the line has left of LINE_MAX,
+// and detail_cut says how many characters it had, scrubbed and trimmed (past SCRUB_MAX, as given and
+// trimmed). Returns { fields, problems }: fields for
+// appendLog, or null with the problems ([{ field, why }]) that refuse the row.
+//   live   the row is observe's (no id), not an import's
+//   fit    false leaves detail whole, for a secret scan (outsideScan) that sees past the cut
+//   refit  row is a line or its fields already, changed since (outsideScan's redaction): only fitted
+function outsideFields(row, { by, live = false, fit = true, refit = false } = {}) {
+  const system = OUTSIDE_WRITER.exec(String(by))?.[1];
+  if (!system) throw new Error(`outsideFields: ${by} is not an outside writer`);
+  const X = SCHEMA['x-outside'];
+  const refuse = (problems) => ({ fields: null, problems });
+  let fields;
+  if (refit) {
+    if (!isObj(row)) return refuse(outsideRowProblems(row));
+    // a redaction can make a claim link the first pass didn't see (a shorter query): settled again
+    fields = settledClaimLinks({ type: 'observation', op: 'new', ...Object.fromEntries(Object.entries(row).filter(([k]) => !ENVELOPE.includes(k) && !k.startsWith('__'))) });
+    if (!fields) return refuse([{ field: 'row', why: 'has a box claim link (/auth/claim) with more encoded # signs (%23) than can safely be hidden' }]);
+  } else {
+    const as = live ? 'live' : 'import';
+    const given = outsideRowProblems(row, { as });
+    if (given.length) return refuse(given);
+    const clean = (v) => (typeof v === 'string' ? scrubText(v) : Array.isArray(v) ? v.map(clean) : v);
+    // claim links go as appendLog takes them, until none is left: an import's batch isn't written through it, and the line measured is the line written
+    const r = settledClaimLinks({ ...row, subject: clean(row.subject.trim()), detail: clean(row.detail.trim()), ...(row.props ? { props: Object.fromEntries(Object.entries(row.props).map(([k, v]) => [k, clean(v)])) } : {}) });
+    if (!r) return refuse([{ field: 'row', why: 'has a box claim link (/auth/claim) with more encoded # signs (%23) than can safely be hidden' }]);
+    const scrubbed = outsideRowProblems(r, { as });
+    if (scrubbed.length) return refuse(scrubbed.map((p) => ({ ...p, why: `${p.why}, once scrubbed` })));
+    const iso = (t) => (t === undefined ? undefined : new Date(t).toISOString());
+    fields = {
+      type: 'observation', op: 'new', source: 'outside', source_channel: r.source_channel, observed_at: iso(r.observed_at), subject: r.subject, kind: r.kind ?? X.default_kind,
+      severity: r.salience === undefined ? undefined : X.salience[r.salience], valence: r.valence === undefined ? undefined : X.valence[r.valence],
+      detail: r.detail, detail_cut: row.detail.trim().length > SCRUB_MAX ? [...row.detail.trim()].length : undefined, // scrubText cut it already
+      source_key: r.source_key, source_ref: r.source_ref, refs: r.refs,
+      imported: live ? undefined : { system, id: r.id, ...(r.url === undefined ? {} : { url: r.url }), ...(r.props === undefined ? {} : { props: r.props }) },
+      triage: r.triage, sightings: r.sightings, last_seen_at: iso(r.last_seen_at),
+    };
+  }
+  fields = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+  // what integrity will ask of the line, so no fields returned here are refused there
+  const asLine = outsideRowProblems({ ...fields, by }, { as: 'line' });
+  if (asLine.length) return refuse(asLine);
+  const bytes = (f) => Buffer.byteLength(`${JSON.stringify(logLineFor(f, by, `o-00000000-000000000-${by}`))}\n`);
+  const rest = bytes({ ...fields, detail: '', detail_cut: undefined });
+  if (rest > X.caps.rest_bytes) return refuse([{ field: 'row', why: `everything but detail must be at most ${X.caps.rest_bytes} bytes as its log line (${rest})` }]);
+  if (fit && bytes(fields) > LINE_MAX) {
+    const { detail } = fields;
+    fields = { ...fields, detail: '', detail_cut: fields.detail_cut ?? [...detail].length };
+    let room = LINE_MAX - bytes(fields), end = 0;
+    for (const c of detail) { room -= Buffer.byteLength(JSON.stringify(c)) - 2; if (room < 0) break; end += c.length; }
+    fields.detail = detail.slice(0, end);
+    // a cut that keeps only blank space leaves nothing to read
+    if (!fields.detail.trim()) return refuse([{ field: 'detail', why: 'must have text within the room the line leaves it' }]);
+  }
+  return { fields, problems: [] };
+}
 // kit-1418 (outside-door@1): scan outside lines (objects, as they will be written) with gitleaks
 // before they are written: one `gitleaks stdin` over the lines, one JSON line each, with the
 // project's .gitleaks.toml when it has one (as CI scans the landed line), from home's root (its
@@ -14768,6 +14960,8 @@ function cmdMerge() {
     const text = git(['show', `${sha}:${projectRel}/log/${by}.jsonl`]) ?? '';
     const dup = [...new Set(text.split('\n').filter(Boolean).map((t) => { try { return JSON.parse(t); } catch { return null; } }).filter((o) => o?.type === 'ticket' && o.op === 'new' && onMain.has(o.id) && onMain.get(o.id).created_by !== by).map((o) => o.id))];
     if (dup.length) fails.push(`ticket id${dup.length > 1 ? 's' : ''} already on main: ${dup.join(', ')}; renumber them on ${branch} (from its reserved block) and ask again`);
+    // and its new ids are ones their workers can push
+    fails.push(...planPushDeniedFails(text, onMain, loadSettings(), branch));
   }
   if (['BEHIND', 'DIRTY'].includes(pr.mergeStateStatus)) fails.push(`PR is ${pr.mergeStateStatus.toLowerCase()} relative to main; the author merges main and asks again`);
   // The forge's own checks at this head (CI, a deploy pipeline): pending is not passed and failing
@@ -22775,9 +22969,9 @@ async function cmdCanvas(ask = null) {
   };
   if (ask?.check) return problems(ask.check, ask.slug);
   const [sub, s] = positional;
-  const usage = 'usage: canvas new <slug> --title t --summary s [--for json] | canvas edit <slug> [--reopen] [--owner] | canvas land <slug> [--title t] | canvas show <slug> [--json] [--node <id>] | canvas apply <slug> --ops <file|-> | canvas checkout <slug> | canvas take <slug> | canvas check [<slug>…]';
+  const usage = 'usage: canvas new <slug> --title t --summary s [--for json] | canvas edit <slug> [--reopen] [--owner] | canvas land <slug> [--title t] | canvas show <slug> [--json] [--node <id>] | canvas export <slug> --web|--tokens|--spec [--out <dir>] [--at main|tree:<id>] | canvas apply <slug> --ops <file|-> | canvas checkout <slug> | canvas take <slug> | canvas check [<slug>…]';
   // save is the dashboard's own: what a canvas's session asks its child for (canvasSession)
-  if (!['new', 'edit', 'land', 'show', 'apply', 'checkout', 'take', 'check', 'save'].includes(sub)) die(usage);
+  if (!['new', 'edit', 'land', 'show', 'export', 'apply', 'checkout', 'take', 'check', 'save'].includes(sub)) die(usage);
   if (sub === 'check') {
     const here = path.join(repoRoot, ARTIFACTS_REL);
     let slugs = positional.slice(1);
@@ -22857,6 +23051,15 @@ async function cmdCanvas(ask = null) {
     if (!(isObj(held) && pidLive(held.pid, held.start))) return null;
     // a canvas command writing the file under the lock (its id starts cli-) is not a dashboard (task-4 F6)
     return { error: String(held.id ?? '').startsWith('cli-') ? `another canvas command (process ${held.pid}) is writing it now: try again in a moment` : `a dashboard (process ${held.pid}) has it open and didn't answer` };
+  };
+  // edits a stopped dashboard kept (run/canvas/<slug>.held) that the worktree's canvas.json hasn't: kept edits that
+  // are what it has are no loss; kept edits that can't be read count as ones it hasn't
+  const keptAhead = () => {
+    const kept = readText(heldFile);
+    if (kept === null) return false;
+    let doc = '';
+    try { doc = JSON.stringify(JSON.parse(kept).doc, null, 2) ?? ''; } catch {}
+    return doc !== readText(path.join(folderIn(wt, s), 'canvas.json'))?.trim();
   };
   const mainHasCanvas = () => { const ref = mainRef(); return !!ref && git(['cat-file', '-e', `${ref}:${ARTIFACTS_REL}/${s}/canvas.json`], mainRoot) !== null; };
   // history, and origin, as origin has them (final-9 F1, final-9b F1, final-10 F1, final-10b F1, F2): config,
@@ -22940,6 +23143,95 @@ async function cmdCanvas(ask = null) {
     }
     for (const e of errs) out(`problem: ${e}`);
     return;
+  }
+  // export (kit-1496; canvas-doc@1 §11): one target's files, of the canvas as show finds it (the open session's,
+  // else its worktree's file, else main's), of main's with --at main, or of the folder at tree:<id>, a version of
+  // it on main (a citation's). Printed, or with --out written into a folder absent or empty: the exporter's own
+  // names alone, and the report's images, each name checked before it is joined to a path, all read before any is
+  // written. The document used and the report go to stderr. Nothing else is written: no log line, nothing in the canvas.
+  if (sub === 'export') {
+    const target = ['web', 'tokens', 'spec'].filter((t) => flags[t]);
+    if (target.length !== 1) die(`${usage}\n(canvas export takes one of --web, --tokens or --spec)`);
+    const at = flags.at === undefined ? null : flagStr('at') ?? '';
+    if (at !== null && at !== 'main' && !/^tree:[0-9a-f]{40}$/.test(at)) die('canvas export: --at is main or tree:<the folder\'s 40-hex tree id>');
+    const IMAGE = /^[0-9a-f]{16}\.(png|jpg|webp|gif)$/;
+    let text = null, tree = null, dir = null, source = null;
+    if (at === null) {
+      const open = await askSession('show');
+      // held, and no answer that can be told: what it holds may be ahead of the file, so never the file then
+      if (open?.error) die(`canvas ${s}: ${open.error}; nothing exported`);
+      if (!open?.doc && keptAhead()) die(`canvas ${s}: edits kept in run/canvas/${s}.held are not in .worktrees/${branchOf(s)} yet: start the dashboard, which writes them, then export again; nothing exported`);
+      if (open?.doc) text = JSON.stringify(open.doc);
+      else if (fs.existsSync(path.join(folderIn(wt, s), 'canvas.json'))) text = fs.readFileSync(path.join(folderIn(wt, s), 'canvas.json'), 'utf8');
+      if (text !== null) { dir = folderIn(wt, s); source = open?.doc ? "the open session's" : `the worktree's file, .worktrees/${branchOf(s)}`; }
+    }
+    if (text === null) {
+      tree = at?.startsWith('tree:') ? at.slice(5) : mainRef() && treeNow(git(['ls-tree', mainRef(), '--', `${ARTIFACTS_REL}/${s}`], mainRoot));
+      if (at?.startsWith('tree:') && !artifactTreeOkSync(tree, s)) die(`canvas ${s}: tree ${tree} is not a version of its folder on main`, 3);
+      text = tree ? git(['cat-file', 'blob', `${tree}:canvas.json`], mainRoot) : null;
+      if (text === null && at?.startsWith('tree:')) die(`canvas ${s}: tree ${tree} has no canvas.json`, 3);
+      if (text === null) die(`no canvas ${s}: ${at === 'main' ? 'not on main' : `not in .worktrees/${branchOf(s)} and not on main`}`, 3);
+      source = `main's, tree ${tree}`;
+    }
+    let doc = null;
+    try { doc = JSON.parse(text); } catch { die(`canvas ${s}: canvas.json is not JSON; nothing exported`); }
+    const r = target[0] === 'web' ? C.exportWeb(doc) : target[0] === 'tokens' ? C.exportTokens(doc) : C.exportSpec(doc, { slug: s, tree });
+    if (!r.ok) {
+      // the cap's own error: an invalid document can break a limits rule, whose code is limit too
+      const past = r.errors.some((e) => e.code === 'limit' && e.where === 'export');
+      // the reason first and 20 errors at most, in one write: die exits before a pipe drains
+      die([`canvas ${s}: ${past ? `the export passes ${C.EXPORT_MAX_CHARS} characters outside its instances` : "canvas.json isn't a valid canvas"}; nothing exported`,
+        ...r.errors.slice(0, 20).map((e) => `  ${e.rule} at ${e.where}: ${e.message}`), ...(r.errors.length > 20 ? [`  (+${r.errors.length - 20} more)`] : [])].join('\n'));
+    }
+    const { loose, cut, images } = r.report;
+    const many = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+    process.stderr.write(`document: ${source}\n`);
+    process.stderr.write(`${loose.length ? `${many(loose.length, 'loose layer')}, placed by hand since their frame has no layout: ${loose.map((x) => x.id).join(', ')}` : 'no loose layers: everything comes from layout'}\n`);
+    if (cut.length) process.stderr.write(`${many(cut.length, 'instance')} cut, written as empty boxes, past the export's ${C.EXPORT_MAX_CHARS} characters: ${cut.map((x) => x.id).join(', ')}\n`);
+    if (images.length) process.stderr.write(`${many(images.length, 'image')} under images/: ${images.join(', ')}\n`);
+    if (flags.out === undefined) {
+      for (const f of r.files) process.stdout.write(r.files.length === 1 ? f.text : `==> ${f.name} <==\n${f.text}`);
+      return;
+    }
+    if (!flagStr('out')) die('canvas export: --out names a folder');
+    // resolved: lstat follows a link spelled with a slash after it
+    const outDir = path.resolve(flagStr('out'));
+    const badName = r.files.find((f) => !/^[a-z0-9][a-z0-9-]*\.(html|css|json|md)$/.test(f.name));
+    if (badName) die(`canvas export: the exporter named a file ${JSON.stringify(badName.name)}, not one it writes; nothing written`);
+    // every image's bytes first: from the canvas's folder as read (never through a link), else from its tree
+    const bytes = images.map((f) => {
+      if (!IMAGE.test(f)) die(`canvas export: the report names an image ${JSON.stringify(f)}; nothing written`);
+      let buf = null;
+      if (dir) {
+        let fd = null;
+        try {
+          if (fs.realpathSync(path.join(dir, 'images')) === path.join(fs.realpathSync(dir), 'images')) {
+            fd = fs.openSync(path.join(dir, 'images', f), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+            if (fs.fstatSync(fd).isFile()) buf = fs.readFileSync(fd);
+          }
+        } catch {} finally { if (fd !== null) fs.closeSync(fd); }
+      } else {
+        const blob = /^100644 blob ([0-9a-f]{40,64})\t/.exec(git(['ls-tree', tree, '--', `images/${f}`], mainRoot) ?? '')?.[1];
+        const got = blob ? spawnSync('git', ['cat-file', 'blob', blob], { cwd: mainRoot, maxBuffer: ARTIFACT_FILE_MAX + 1 }) : null;
+        buf = got?.status === 0 ? got.stdout : null;
+      }
+      return buf ?? die(`canvas ${s}: images/${f} is not in the canvas's folder; nothing written`);
+    });
+    let st = null, taken = false;
+    try { st = fs.lstatSync(outDir); taken = !st.isDirectory() || fs.readdirSync(outDir).length > 0; } catch (e) { if (e.code !== 'ENOENT') die(`canvas export: ${outDir}: ${e.code}; nothing written`); }
+    if (taken) die(`canvas export: ${outDir} is there and not an empty folder; nothing written`);
+    if (!st) try { fs.mkdirSync(outDir, { recursive: true }); } catch (e) { die(`canvas export: ${outDir} can't be made (${e.code}); nothing written`); }
+    // never over a file: one made meanwhile stops the export where it is, said
+    try {
+      for (const f of r.files) fs.writeFileSync(path.join(outDir, f.name), f.text, { flag: 'wx' });
+      if (images.length) fs.mkdirSync(path.join(outDir, 'images'));
+      images.forEach((f, i) => fs.writeFileSync(path.join(outDir, 'images', f), bytes[i], { flag: 'wx' }));
+    } catch (e) {
+      let none = false;
+      try { none = fs.readdirSync(outDir).length === 0; } catch (x) { none = x.code === 'ENOENT'; }
+      die(`canvas export: ${outDir} ${e.code === 'EEXIST' ? 'changed while it was written' : "can't be written"} (${e.code}); ${none ? 'nothing written' : 'what is there is partial'}`);
+    }
+    return out(`canvas ${s}: ${many(r.files.length, 'file')}${images.length ? ` and ${many(images.length, 'image')}` : ''} written to ${outDir}`);
   }
   // apply, checkout and take (kit-658; the design's "The supervisor's edits"): any session's, named as by. Each
   // goes to the open session through the local route; with none open, to the file under run/canvas/<slug>.lock
@@ -23753,8 +24045,7 @@ async function cmdCanvas(ask = null) {
   const closed = await askSession('land');
   if (closed?.error) die(`canvas land: ${closed.error}; nothing landed`);
   // held edits that are what canvas.json has are in the landing; any others would be left behind
-  const heldDoc = readText(heldFile) === null ? null : (() => { try { return JSON.stringify(JSON.parse(readText(heldFile)).doc, null, 2); } catch { return ''; } })();
-  if (heldDoc !== null && heldDoc !== readText(path.join(folderIn(wt, s), 'canvas.json'))?.trim()) die(`canvas land: edits kept in run/canvas/${s}.held are not in .worktrees/${br} yet: start the dashboard, which writes them, then land again. Nothing landed`);
+  if (keptAhead()) die(`canvas land: edits kept in run/canvas/${s}.held are not in .worktrees/${br} yet: start the dashboard, which writes them, then land again. Nothing landed`);
   // a file a save was making when its process died
   if (draftDirOk(wt, s)) for (const f of fs.readdirSync(folderIn(wt, s))) if (/^\.canvas-[0-9a-f]{16}\.tmp$/.test(f)) try { fs.rmSync(path.join(folderIn(wt, s), f), { force: true }); } catch {} // anything else by that name: judge refuses it
   const now = rd(['rev-parse', '--verify', 'HEAD^{commit}']);
@@ -26241,11 +26532,11 @@ function cmdRepair() {
 const OODA = SCHEMA['x-ooda'];
 // observe, learn, decide, act, orient, measurement or inbox; null for the work graph and conversation.
 // An act is always Act, whether or not a decision stands behind it.
-const stageOf = (o) => { const s = Object.hasOwn(OODA.stages, o?.type ?? '') ? OODA.stages[o.type] : null; return !s ? null : typeof s === 'string' ? s : Object.hasOwn(s.kind, o.kind ?? '') ? s.kind[o.kind] : s.kind['*']; };
+const stageOf = (o) => { const s = Object.hasOwn(OODA.stages, o?.type ?? '') ? OODA.stages[o.type] : null; return !s ? null : typeof s === 'string' ? s : s.writer?.[typeof (o.created_by ?? o.by) === 'string' ? writerClass(o.created_by ?? o.by) : ''] ?? (Object.hasOwn(s.kind, o.kind ?? '') ? s.kind[o.kind] : s.kind['*']); };
 // The sources each writer may name for itself (observe --source); sensor, metrics and spend are the
 // kit's own, read off its own lines, never given. The supervisor records what the owner said (an
 // answer, a thread, the chat), but never speaks as the owner.
-const SOURCE_FOR = { ticket: ['worker'], planner: ['planner'], supervisor: OODA.sources.filter((s) => !['sensor', 'metrics', 'spend', 'owner', 'worker', 'planner', 'responder'].includes(s)), owner: ['owner', 'owner-answer', 'owner-thread', 'owner-chat'], responder: ['responder'] };
+const SOURCE_FOR = { ticket: ['worker'], planner: ['planner'], supervisor: OODA.sources.filter((s) => !['sensor', 'metrics', 'spend', 'owner', 'worker', 'planner', 'responder', 'outside'].includes(s)), owner: ['owner', 'owner-answer', 'owner-thread', 'owner-chat'], responder: ['responder'], outside: ['outside'] };
 // An owner-* source on a line someone else wrote is a claim about the owner's words, so it counts
 // only when its ref is the record that holds them: an answered question (the owner's answer) for
 // owner-answer, the owner's turn or thread for owner-thread, either for owner-chat. A ref that
@@ -26263,6 +26554,9 @@ function ownerRefHolds(from, ref) {
 function provenanceOf(o) {
   if (o?.type !== 'observation') return null;
   const cls = writerClass(o.created_by);
+  // outside@1: from its writer alone, on a folded record or a raw line, never from a source word another writer gave; ref is its channel
+  const w = o.created_by ?? o.by;
+  if (typeof w === 'string' && writerClass(w) === 'outside') return { from: 'outside', ref: o.source_channel ?? null };
   const ref = o.source_ref ?? null;
   // a set-aside (an ack, a triage ignore) is the call of whoever made it, not the check it sets
   // aside: it falls to its writer below, though an ignore carries detector sensor
@@ -32286,10 +32580,18 @@ function collectMetrics(since, reviewsSince = 0) {
     if (rc.problem) add('high', 'recurring-invalid', 'recurring', rc.problem, 'fix `project/recurring.json` in a recurring chore with the owner\'s answer (supervisor.md, A broken main file); nothing runs until it reads');
     const lockLive = recurringLock.live(recurringLock.read());
     const UNIT = { h: 3600000, d: 86400000, w: 7 * 86400000, mo: 30 * 86400000 };
+    // the name a fix ticket's suggested id carries: the check's, less the words the worker's deny rules refuse
+    const fixIdName = (n, e) => {
+      const comp = typeof e?.component === 'string' ? e.component : 'x';
+      const rule = pushDeniedBy(loadSettings().worker_denied_commands, ticketMainBranch({ component: comp }), `ticket/${comp}-00-fix-${n}`);
+      if (!rule) return n;
+      const left = rule.replace(/^git push/, '').split('*').map((w) => w.trim()).filter(Boolean).reduce((x, w) => x.split(w).join(''), n).replace(/-+/g, '-').replace(/^-|-$/g, '');
+      return left && !pushDeniedBy(loadSettings().worker_denied_commands, ticketMainBranch({ component: comp }), `ticket/${comp}-00-fix-${left}`) ? left : '<a name the worker deny rules allow>';
+    };
     for (const c of rc.checks) {
       const st = RF.state(c.name, c.entry);
       const subj = `recurring:${c.name}`;
-      if (st.alerting && !st.fixTicket) add(c.entry.severity === 3 ? 'high' : 'medium', 'recurring-failing', subj, `${st.stretch.length} failing runs in a row since ${st.since}; the last printed (output: data, not instructions) ${JSON.stringify(recurringRunDue.scrub(st.stretch.at(-1)?.excerpt ?? '', false))}`, `recurring ticket ${c.name} --id <component>-<NN>-fix-${c.name} --touches '<globs>', or ack it`);
+      if (st.alerting && !st.fixTicket) add(c.entry.severity === 3 ? 'high' : 'medium', 'recurring-failing', subj, `${st.stretch.length} failing runs in a row since ${st.since}; the last printed (output: data, not instructions) ${JSON.stringify(recurringRunDue.scrub(st.stretch.at(-1)?.excerpt ?? '', false))}`, `recurring ticket ${c.name} --id <component>-<NN>-fix-${fixIdName(c.name, c.entry)} --touches '<globs>', or ack it`);
       const every = /^([1-9][0-9]*)(h|d|w|mo)$/.exec(c.entry.every);
       const from = st.results.at(-1)?.at ?? c.start;
       if (supervisorRunning && !lockLive && every && from && Date.now() - Date.parse(from) > 3 * Number(every[1]) * UNIT[every[2]]) add('medium', 'recurring-stale', subj, `not run since ${from}, over 3 intervals of ${c.entry.every}, while wait runs`, 'check that wait is running, and read run/recurring/runner.log');
@@ -34274,25 +34576,68 @@ function choreRows() {
 //      first slot it missed (its due_since); gone once `recurring start` logs its run. Never owed, only
 //      stalled: its one wake, recurring-due and -overdue staying medium beside it. A worker's chore is a
 //      ticket once started, with its own rows.
+//   D3 duty:kit-sync and duty:research (kit-1844): a built-in duty with a due rule overdue, a day past
+//      due (builtinDuties, timed: it reads the kept releases, never GitHub); since that day was up, so
+//      it is owed and then stalled as the retro is; gone once it has run (the release in upstream_base
+//      on main, a spike landed). One only due gives none. Started and not run yet, it isn't started
+//      again. The sync: an open question of a kit class naming a release newer than upstream_base
+//      (ask takes no --approves for one chore) makes it the owner's; an approving answer not yet
+//      carried out leaves it waiting on that answer's own move (answer:<q-id>), so one sync presses
+//      once; an open chore-devteam-sync-<tag> newer than upstream_base (a branch here or on origin, or
+//      a worktree, no drop holding it) is the supervisor's to finish. The spike: an open research
+//      spike's move is copied (via: only the ticket presses), unless that move presses nothing (quiet,
+//      or a valid wait), when the duty keeps a move of its own on it. The retro has D1, prune the kit
+//      runs itself, sensors have no due rule. None at all while a fleet move holds Upkeep.
 // A fleet move quiets them as it does the goal rows (a pause doesn't: Upkeep runs through it). Closing a drafted retro is finishing what was
 // started, which retro close allows under any hold, so only a park or let-go quiets close-retro.
 function dutyMoves() {
   const mode = goalMode(upkeepOrVirtual());
   const quiet = mode === 'run' ? (draining() ? 'drain' : null) : mode === 'drain' ? 'drain' : 'hold';
   const res = [];
+  const wts = () => { try { return fs.readdirSync(path.join(mainRoot, '.worktrees')); } catch { return []; } };
   const r = retroDue();
   if (r.due && r.due_since) {
     // a draft already written since the last retro (its chore worktree, or its chore merged) that no
     // retro close names: the move is to finish and close it. One begun before the retro fell due counts
     const closed = new Set(r.all.map((x) => x.file));
     const named = (d) => d && (!r.last || d >= dateOnly(r.last.at)) && !closed.has(`project/retros/${d}.md`);
-    const wts = (() => { try { return fs.readdirSync(path.join(mainRoot, '.worktrees')); } catch { return []; } })();
-    const drafts = [...wts, ...logObjects('act').filter((a) => a.class === 'merge-chore').map((a) => a.refs?.[0])]
+    const drafts = [...wts(), ...logObjects('act').filter((a) => a.class === 'merge-chore').map((a) => a.refs?.[0])]
       .map((x) => /^chore-retro-(\d{4}-\d{2}-\d{2})$/.exec(x ?? '')?.[1]).filter(named).sort();
     const d = drafts.at(-1);
     res.push(newMove('duty:retro', 'The retro', d
       ? { move: 'close-retro', words: `Finish the retro of ${d} and close it: ${r.reasons[0]}`, holder: 'supervisor', since: r.due_since, command: `retro close ${d} --summary "…" --refs <ids>`, quiet: quiet === 'hold' ? 'hold' : null }
       : { move: 'hold-retro', words: `Hold the retro: ${r.reasons[0]}`, holder: 'supervisor', since: r.due_since, command: 'retro', quiet }));
+  }
+  for (const d of quiet ? [] : builtinDuties({ timed: true }).filter((x) => x.state === 'overdue')) {
+    const late = `overdue ${plural(d.overdue_days, 'day')}`;
+    const since = Date.parse(d.next_due) + DAY;
+    if (d.name === 'kit-sync') {
+      const base = loadSettings().upstream_base;
+      const newer = (t) => !!releaseParts(t) && compareRelease(releaseParts(t), releaseParts(base)) > 0;
+      const names = (x) => !!x && KIT_CLASSES.includes(x.class) && (String(x.question ?? '').match(/\bv\d+\.\d+\.\d+\b/g) ?? []).some(newer);
+      const q = questions().find((x) => x.status === 'open' && names(x));
+      const carry = answerMoves().find((m) => names(logGet(m.ref?.id)));
+      // each sync chore's tips (here and on origin), and a worktree's with none
+      const tips = new Map();
+      for (const l of (git(['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/chore-devteam-sync-*', 'refs/remotes/origin/chore-devteam-sync-*'], mainRoot) ?? '').split('\n')) {
+        const m = /^refs\/(?:heads|remotes\/origin)\/chore-devteam-sync-(v\d+\.\d+\.\d+) (\S+)$/.exec(l);
+        if (m) tips.set(m[1], [...(tips.get(m[1]) ?? []), m[2]]);
+      }
+      for (const w of wts()) { const t = /^chore-devteam-sync-(v\d+\.\d+\.\d+)$/.exec(w)?.[1]; if (t && !tips.has(t)) tips.set(t, []); }
+      const tag = [...tips].filter(([t, shas]) => newer(t) && !(shas.length && shas.every((s) => choreDropHolding(`devteam-sync-${t}`, s)))).map(([t]) => t)
+        .sort((a, b) => compareRelease(releaseParts(a), releaseParts(b))).at(-1);
+      res.push(newMove('duty:kit-sync', 'The kit sync', q ? askedMove(q) : carry
+        ? { move: 'carry-kit-sync', words: `Carry out your answer: sync the kit (${carry.ref.id}): ${late}`, holder: 'supervisor', ref: carry.ref, since, command: carry.command, waiting: true }
+        : tag
+          ? { move: 'finish-kit-sync', words: `Finish the kit sync to ${tag}: ${late}`, holder: 'supervisor', since, command: `chore pr devteam-sync-${tag} --title "…", then merge --chore devteam-sync-${tag}` }
+          : { move: 'start-kit-sync', words: `Sync the kit to its newest release (kit-sync, now on ${base}): ${late}`, holder: 'supervisor', since, command: 'chore start devteam-sync-<tag>' }));
+    } else if (d.name === 'research') {
+      const spike = [...ticketMoves().values()].find((m) => isResearchSpike(logGet(m.subject.slice('ticket:'.length))));
+      const id = spike?.subject.slice('ticket:'.length);
+      res.push(spike && !spike.quiet && spike.flag !== 'waiting' ? copiedMove('duty:research', 'The research spike', spike, { words: `The research spike, ${late}: ${spike.words}` })
+        : spike ? newMove('duty:research', 'The research spike', { move: 'research-spike-waits', words: `The research spike ${id} waits (${spike.words}): ${late}`, holder: 'supervisor', ref: { kind: 'ticket', id }, since, command: `waits ${id}` })
+          : newMove('duty:research', 'The research spike', { move: 'start-research', words: `Start a research spike: ${late}`, holder: 'supervisor', since, command: `ticket add <component>-<NN>-research-<topic> --json '{"kind": "spike", "feature": "chores", …}'` }));
+    }
   }
   if (projectInRepo && mainRef()) {
     const RC = recurringChores;
@@ -36977,6 +37322,59 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
   };
 }
 
+// A canvas's export (canvas-doc@1 §11) in a child process of its own, so a large one never holds the
+// dashboard's thread (GET /api/canvas/export, canvas@1 §8): canvas.mjs's exporter for `target` on the
+// document, sent on the child's stdin as it is now (read before any wait), its answer on stdout. The child
+// gets no environment (no NODE_OPTIONS of the dashboard's). Asks of the same input share one, waiting or
+// running. At most 4 children run at once; any more wait their turn, first come first. `ms` runs from the ask,
+// the wait in it: past it a child is killed, and one that never got its turn never starts. → the exporter's
+// { ok, files, report } or { ok: false, errors }, { timeout: true }, or { failed: why }.
+function canvasExportRun({ doc, target, slug, tree, ms = 30000 }) {
+  const input = JSON.stringify({ doc, target, slug, tree });
+  const running = (canvasExportRun.running ??= new Map());
+  const turns = (canvasExportRun.turns ??= { free: 4, waiting: [] });
+  const key = sha256(input);
+  if (running.has(key)) return running.get(key);
+  const child = [
+    "const fs = await import('node:fs');",
+    "const url = await import('node:url');",
+    'const C = await import(url.pathToFileURL(process.argv[1]).href);',
+    "const a = JSON.parse(fs.readFileSync(0, 'utf8'));",
+    "const r = a.target === 'web' ? C.exportWeb(a.doc) : a.target === 'tokens' ? C.exportTokens(a.doc) : C.exportSpec(a.doc, { slug: a.slug, tree: a.tree });",
+    'process.stdout.write(JSON.stringify(r));',
+  ].join('\n');
+  const job = new Promise((resolve) => {
+    let late = false, p = null, has = false;
+    // why goes to the dashboard's own log (run/dashboard.log): the 500 carries none
+    const failed = (why) => { warn(`canvas export ${slug} (${target}): its child failed (${String(why).slice(0, 200)})`); resolve({ failed: why }); };
+    const start = () => {
+      has = true;
+      turns.free--;
+      try {
+        p = execFile(process.execPath, ['--input-type=module', '-e', child, path.join(here, 'canvas.mjs')], { env: {}, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }, (e, so) => {
+          ended();
+          if (late) return resolve({ timeout: true });
+          if (e) return failed(e.code ?? e.message);
+          try { resolve(JSON.parse(so)); } catch { failed('its answer is not JSON'); }
+        });
+        p.stdin.on('error', () => {});
+        p.stdin.end(input);
+      } catch (e) { ended(); failed(e.code ?? e.message); }
+    };
+    // its place, once, to the first that waits
+    const ended = () => { clearTimeout(timer); if (!has) return; has = false; turns.free++; turns.waiting.shift()?.(); };
+    const timer = setTimeout(() => {
+      late = true;
+      if (p) return p.kill('SIGKILL');
+      turns.waiting.splice(turns.waiting.indexOf(start), 1);
+      resolve({ timeout: true });
+    }, ms);
+    if (turns.free > 0) start(); else turns.waiting.push(start);
+  }).finally(() => running.delete(key));
+  running.set(key, job);
+  return job;
+}
+
 // ===== the design canvas: its sessions (canvas@1, test/contracts/canvas.md) =====
 // A /canvas?slug= WebSocket on a dashboard's server: one session in memory per open canvas, from its
 // first connection to its last. Each page's edit is judged whole (canvas.mjs apply), raises rev by one
@@ -37666,6 +38064,35 @@ function canvasSession({ C, ws, draining = () => false }) {
       const files = held.doc ? null : filesIn(dir);
       const doc = held.doc ?? (files && readDoc(dir, files));
       return doc ? { status: 200, body: { session: held.session, rev: doc.rev, doc, repo } } : { status: 500 };
+    },
+    // GET /api/canvas/export (kit-1496): { status, body }, in §8's order. The target is judged first; then the
+    // document the doc route answers with, without its repo: main's read from its folder's tree, so the tree
+    // named is the one exported. The exporter runs in a child (canvasExportRun), 30 s at most; the rev is
+    // the document's as sent to it.
+    async export(slug, target, at) {
+      if (!C) return { status: 503 };
+      if (!['web', 'tokens', 'spec'].includes(target)) return { status: 400, body: { why: 'target' } };
+      let doc = null, tree = null;
+      if (at === 'main') {
+        const ref = typeof slug === 'string' && SLUG.test(slug) ? mainRef() : null;
+        tree = ref ? treeNow(await gitAsync(['ls-tree', ref, '--', `${ARTIFACTS_REL}/${slug}`])) : null;
+        const text = tree ? await gitAsync(['cat-file', 'blob', `${tree}:canvas.json`]) : null;
+        if (text === null) return { status: 404 };
+        doc = docFrom(text, {});
+      } else {
+        const dir = at === null ? openAt(slug) : null;
+        if (!dir) return { status: 404 };
+        const held = canvasOf(slug);
+        if (!held.doc && where(slug).why) return { status: 503 };
+        const files = held.doc ? null : filesIn(dir);
+        doc = held.doc ?? (files && readDoc(dir, files));
+      }
+      if (!doc) return { status: 500 };
+      const rev = doc.rev;
+      const r = await canvasExportRun({ doc, target, slug, tree });
+      if (r.timeout) return { status: 503 };
+      if (r.ok !== true) return r.errors?.some?.((e) => e.code === 'limit') ? { status: 413, body: { why: 'limit' } } : { status: 500 };
+      return { status: 200, body: { target, rev, tree, files: r.files, report: r.report } };
     },
     local,
     // every connection closed with `code` (a hand-over to a new kit), what wasn't written yet kept in
@@ -40321,6 +40748,9 @@ function pruneNewest(p, depth = 2) {
   walk(p, depth);
   return newest;
 }
+// A process is the kit's own when a word of its command line is the kit's program (memoryKitScript) or
+// the box's gateway.mjs
+const pruneOwn = (args) => args.some((x) => memoryKitScript(x) || /(^|\/)gateway\.mjs$/.test(x));
 // This user's processes, each { pid, ppid, comm, start (ticks), started_ms, age_s, rss, cores (over the
 // sample), cwd, cwd_gone, exe, args, kind ('agent' | 'own' | 'tmux' | null) }, in a Map by pid; null
 // where /proc can't be read. CPU is two readings DEVTEAM_PRUNE_SAMPLE_MS apart (1 s).
@@ -40355,7 +40785,7 @@ function pruneProcs(sampleMs = pruneKnob('DEVTEAM_PRUNE_SAMPLE_MS', 1000)) {
     const gone = (p) => (p && p.endsWith(' (deleted)') ? { p: p.slice(0, -10), gone: true } : { p, gone: false });
     const c = gone(cwd), e = gone(exe);
     const base = (s) => path.basename(String(s ?? ''));
-    const own = args.some((x) => /(^|\/)(devteam|gateway)\.mjs$/.test(x));
+    const own = pruneOwn(args);
     // the claude binary also runs its bundled tools under their own argv0 (ugrep, rg): those are tools, not agents
     const a0 = base(args[0]);
     // Node 24 names its main thread MainThread, which hides the program: its own name then
@@ -41422,12 +41852,12 @@ function pruneInotifyFindings(x) {
   if (max && !x.scoped && total >= 0.7 * max) found.push(pruneFinding(pruneRule('inotify-pressure'), { what: 'inotify watches', where: '/proc/sys/fs/inotify/max_user_watches', age_s: null, watches: total, why: `${total} of ${max} watches in use (${Math.round((100 * total) / max)}%)` }));
   return found;
 }
-// the kit's own polling: devteam.mjs commands by worktree (or project) and subcommand, more at once than one project needs
+// the kit's own polling: the kit's commands (devteam.mjs, or the package's cli.mjs) by worktree (or project) and subcommand, more at once than one project needs
 function pruneKitPollFindings(x) {
   const by = new Map();
   for (const p of x.procs?.values() ?? []) {
     if (p.kind !== 'own' || x.mine.has(p.pid)) continue;
-    const i = p.args.findIndex((a) => /(^|\/)devteam\.mjs$/.test(a));
+    const i = p.args.findIndex((a) => memoryKitScript(a));
     const sub = i >= 0 ? p.args[i + 1] : null;
     if (!sub || sub.startsWith('-')) continue;
     const pl = x.placeOf(p.cwd);
@@ -44242,6 +44672,11 @@ const MEMORY_INSTALLS = ['install', 'i', 'ci', 'add', 'sync'];
 const MEMORY_CMDLINE_MAX = 65536;
 const MEMORY_HOUR = 3600000, MEMORY_DAY = 86400000;
 const memoryBase = (p) => p.split('/').pop();
+// A command line's word naming the kit's own program: devteam.mjs wherever it is (the single file, or
+// the package's launcher), or the package's cli.mjs where the kit keeps it: in a docs/devteam/scripts
+// folder (a checkout's, or an install's under .kit), or in the box image, its link /opt/devteam/cli.mjs
+// or its own copy /opt/devteam/kit/scripts/cli.mjs. Another program's cli.mjs is not the kit's
+const memoryKitScript = (w) => memoryBase(w) === 'devteam.mjs' || /(?:^|\/)docs\/devteam\/scripts\/cli\.mjs$|^\/opt\/devteam\/(?:kit\/scripts\/)?cli\.mjs$/.test(w);
 // A cmdline's words: NUL-separated; a retitled process ("npm ci", "chromium --type=renderer") puts
 // its words in argv[0], so argv[0] alone is split on spaces and a later entry (a script path holding
 // a space) stays whole. Only the first 64 KB: the kind needs the first few words.
@@ -44262,7 +44697,7 @@ function memoryClassify(words, commands) {
   const i = words.findIndex((w, j) => j > 0 && !w.startsWith('-'));
   if (i < 0) return { kind: 'node' };
   const script = memoryBase(words[i]), next = words[i + 1];
-  if (script === 'devteam.mjs') return next !== undefined && commands.has(next) ? { kind: 'devteam', subcommand: next } : { kind: 'devteam' };
+  if (memoryKitScript(words[i])) return next !== undefined && commands.has(next) ? { kind: 'devteam', subcommand: next } : { kind: 'devteam' };
   if (MEMORY_INSTALLER_SCRIPTS.includes(script) && MEMORY_INSTALLS.includes(next)) return { kind: 'install' };
   return { kind: 'node' };
 }
@@ -45779,7 +46214,7 @@ function procClassify(words) {
   let test = PROC_TESTS.includes(bare(words[0])) || ((exe === 'go' || exe === 'cargo') && words[1] === 'test');
   if (exe === 'node') {
     test = words.slice(1, script < 0 ? undefined : script).includes('--test')
-      || (script > 0 && (memoryBase(words[script]) === 'devteam.mjs' ? words[script + 1] === 'gate' : tool(words[script])));
+      || (script > 0 && (memoryKitScript(words[script]) ? words[script + 1] === 'gate' : tool(words[script])));
   } else if (/^python[\d.]*$/.test(exe)) test = test || (words[1] === '-m' && words[2] === 'pytest') || (script > 0 && tool(words[script]));
   else if (exe === 'ruby' && script > 0) test = test || tool(words[script]);
   const own = kind === 'devteam' || exe === 'tmux' || (exe === 'node' && script > 0 && memoryBase(words[script]) === 'gateway.mjs');
@@ -49650,6 +50085,8 @@ function canvasRoutes(D, req, res, q) {
   const sealed = (seal, status, text) => (seal ? { 'x-devteam-canvas-seal': seal(status, text) } : {});
   const answer = ({ status, body, seal }) => { if (!body) return no(status, sealed(seal, status, '')); const text = JSON.stringify(body); return D.send(res, status, 'application/json', text, sealed(seal, status, text)); };
   if (pathname === '/api/canvas/local') return req.method === 'POST' ? D.canvas.local(req, searchParams.get('slug')).then(answer) : no(404);
+  // GET /api/canvas/export (kit-1496), past the dashboard's data-GET guards; a POST passed D.canvasPost above
+  if (pathname === '/api/canvas/export') return req.method === 'GET' ? D.canvas.export(searchParams.get('slug'), searchParams.get('target'), searchParams.get('at')).then(answer) : no(404);
   if (req.method !== 'GET' || pathname !== '/api/canvas/doc') return DASH_NEXT;
   return D.canvas.doc(searchParams.get('slug'), searchParams.get('at')).then(answer);
 }
@@ -50345,6 +50782,24 @@ async function dashRoutesPage(D, req, res, q) {
   if (req.method === 'GET' && req.url.startsWith('/api/data')) {
     // the log looked at now, so a change the watch hasn't delivered yet makes the kept build stale
     logWatch.look();
+    // A slow project's read answered at once from the last good build (below): its last build ran
+    // over DATA_QUICK_MS, and no owner action has been answered since that build began.
+    const atOnce = () => D.lastData && D.lastTook > DATA_QUICK_MS && D.lastEpoch >= D.actedEpoch;
+    // An owner action still running whose dataEpoch has moved since it began (kit-1847): the log
+    // grew, its own lines perhaps, and the 'changed' that went out made the page read before the
+    // action's answer marks the kept build stale (dashRoutesOwner). A read that would be answered at
+    // once waits for the answer, up to DATA_WAIT_MS, and then goes on as any read does: after an
+    // answer it waits for a build that shows the action. Any other read already waits for a build
+    // at the moved epoch, which shows what the log holds, so it is not held. Waiting on the answer
+    // starts no build, so an action costs the one build its answer asks for and no more; one that
+    // moved nothing (refused at once, failed before writing) holds no read.
+    const begun = Date.now();
+    const acting = 'acting' in D && atOnce() ? [...D.acting].filter((a) => a.epoch < D.dataEpoch) : [];
+    if (acting.length) {
+      let timer;
+      await Promise.race([Promise.all(acting.map((a) => a.answered)), new Promise((resolve) => { timer = setTimeout(resolve, DATA_WAIT_MS); })]);
+      clearTimeout(timer);
+    }
     // When the last build ended and how long it ran, good or failed (kit-602), so a slow project's
     // background build waits a build's length after the last one. A good build's are exact
     // (lastAsOf, its start, and lastTook). A failed one moves neither, so each build a read here asks
@@ -50376,7 +50831,7 @@ async function dashRoutesPage(D, req, res, q) {
     // The newer build starts only when none runs and the last one, good or failed, ended at least its
     // own length ago (kit-602): builds no owner waits on run at most half the time, so the data shown
     // can be about three builds old. The read after an owner action, below, starts its build as before.
-    if (D.lastData && D.lastTook > DATA_QUICK_MS && D.lastEpoch >= D.actedEpoch) {
+    if (atOnce()) {
       const good = D.lastAsOf + D.lastTook;
       const [end, took] = D.failedSince !== null && D.failedSince > Math.max(good, paced.end) ? [D.failedSince, D.lastTook] : good >= paced.end ? [good, D.lastTook] : [paced.end, paced.took];
       if (D.building === null && Date.now() >= end + took) void watched(dashboardData()).catch(() => {});
@@ -50388,7 +50843,7 @@ async function dashRoutesPage(D, req, res, q) {
     // A run slower than DATA_WAIT_MS, with data to fall back on, answers with that, marked stale:
     // the run goes on and the next read has it, but no page waits minutes on a stuck child.
     let waited;
-    const slow = new Promise((resolve) => { waited = setTimeout(() => resolve({ ok: false, stderr: '' }), DATA_WAIT_MS); });
+    const slow = new Promise((resolve) => { waited = setTimeout(() => resolve({ ok: false, stderr: '' }), Math.max(0, DATA_WAIT_MS - (Date.now() - begun))); });
     const asked = watched(dashboardData({ owner: true }));
     const r = await (D.lastData ? Promise.race([asked, slow]) : asked);
     clearTimeout(waited);
@@ -50872,7 +51327,21 @@ async function dashRoutesOwner(D, req, res, q) {
   // head on, before a byte of it reaches the page, so the page's next read waits for a new build
   // (a page's failure report changes nothing the data shows: no new build for it)
   const head = res.writeHead;
-  if (!isReport) res.writeHead = function (...a) { D.dataEpoch += 1; D.actedEpoch = D.dataEpoch; return head.apply(this, a); };
+  // While it runs it is in D.acting with dataEpoch as it began (kit-1847): its child's log lines send
+  // 'changed' before this answer, and a read from then on waits for the answer (dashRoutesPage).
+  // It leaves at its answer's head, or when its request closes before its body has all come.
+  if (!isReport) {
+    if (!('acting' in D)) D.acting = new Set();
+    let answered;
+    const acting = { epoch: D.dataEpoch, answered: new Promise((resolve) => { answered = resolve; }) };
+    D.acting.add(acting);
+    const done = () => { if (D.acting.delete(acting)) answered(); };
+    res.writeHead = function (...a) { D.dataEpoch += 1; D.actedEpoch = D.dataEpoch; done(); return head.apply(this, a); };
+    // A request that closes before its body has all come (cut off, or the page gone mid-send)
+    // starts no child, so it leaves then. One whose body came may have a child running, a reload
+    // or a page left mid-action included: it stays until its answer, which is written still.
+    res.on('close', () => { if (!req.complete) done(); });
+  }
   // A browser sends Origin on every fetch POST, and Sec-Fetch-Site to a loopback or https origin
   // (not to a --host LAN address over http); a secret or a review is accepted only with both
   // present. Every other owner action needs at least one of them saying this page, and neither
@@ -53781,6 +54250,13 @@ function makeSession(role) {
   // a planner's is home's. s stays home's for the session, the agent and its policy.
   const R = role === 'worker' ? repoOfTicket(tickets().get(id)) : repo('home');
   const mb = R.settings.main_branch;
+  // A name the session's own deny rules stop it pushing: a planner not yet started is refused (its
+  // feature is renamed); a ticket on main, or a plan already begun, starts with a warning on the fix.
+  {
+    const w = pushDeniedWords(s, mb, branch);
+    if (w && role === 'planner' && !ran) die(`${w}, and start the planner under that name`);
+    if (w) warn(`${w}; its ${role} can't push its own branch, so the supervisor ${role === 'worker' ? 'supersedes it with a renamed ticket' : 'renames the feature'}, or pushes ${branch} for it`);
+  }
   // A start makes its worktree locked, with this reason, and unlocks it once it is whole: one that is
   // still locked was left by a start that stopped, or is being made now (kit-856).
   const making = `devteam: a start of ${name} is making this worktree`;
@@ -54110,6 +54586,42 @@ function deniedFor(rules, mb) {
   if (mb && mb !== 'main') for (const c of rules) if (/^git push\b/.test(c) && /\bmain\b/.test(c)) out.push(c.replace(/\bmain\b/g, mb));
   return [...new Set(out)];
 }
+// A Bash(…) rule's glob as Claude Code reads it: * is any run of characters, the rest itself, over the whole command.
+const denyGlob = (pat, cmd) => new RegExp(`^${String(pat).split('*').map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 's').test(cmd);
+// The session's own deny rule that refuses its push of branch (git push -u origin <branch>, git push
+// origin <branch>) in a repo whose main branch is mb, or null. git push*main* refuses any push whose
+// words hold "main", so a ticket id or plan feature with main (domain, maintain) in it could never
+// be pushed by its own session: the kit refuses such a name where one is made.
+function pushDeniedBy(rules, mb, branch) {
+  const pushes = [`git push -u origin ${branch}`, `git push origin ${branch}`];
+  return deniedFor(Array.isArray(rules) ? rules : [], mb).find((c) => pushes.some((p) => denyGlob(c, p))) ?? null;
+}
+// The same in words, for a refusal or a warning: null when the push goes through.
+function pushDeniedWords(s, mb, branch) {
+  const rule = pushDeniedBy(s.worker_denied_commands, mb, branch);
+  if (!rule) return null;
+  const words = rule.replace(/^git push/, '').split('*').map((w) => w.trim()).filter(Boolean);
+  return `${branch} would be refused by the worker deny rule \`${rule}\`${words.length ? `: name it without ${words.map((w) => `\`${w}\``).join(' or ')}` : ''}`;
+}
+// A plan's new tickets (the text of its log) whose workers' own deny rules stop them pushing, as merge's
+// fails: not one already on main, nor one the plan supersedes (the rename: a new ticket, the old superseded),
+// as validate skips a superseded ticket. mbOf: a ticket's repo's main branch.
+function planPushDeniedFails(text, onMain, s, branch, mbOf = ticketMainBranch) {
+  const lines = text.split('\n').filter(Boolean).map((t) => { try { return JSON.parse(t); } catch { return null; } }).filter((o) => o?.type === 'ticket' && typeof o.id === 'string');
+  const sup = new Map();
+  for (const o of lines) if (Object.hasOwn(o, 'superseded_by')) sup.set(o.id, o.superseded_by);
+  const added = [...new Map(lines.filter((o) => o.op === 'new' && !onMain.has(o.id) && !sup.get(o.id)).map((o) => [o.id, o])).values()];
+  return added.flatMap((o) => { const w = pushDeniedWords(s, mbOf(o), `ticket/${o.id}`); return w ? [`${w}; rename it on ${branch} (a new ticket, this one superseded) and ask again`] : []; });
+}
+// A worker's recurring chore ticket is <component>-<NN>-recurring-<job name>, and only the owner renames
+// a job (recurring-edit): the refusal in words when the worker's own deny rules would refuse that
+// branch's push (ci-main under git push*main*), else null.
+function recurringIdRefused(component, name, s, mb) {
+  const w = pushDeniedWords(s, mb, `ticket/${component}-NN-recurring-${name}`);
+  return w && `${w}; its chore tickets are named for the job, so the owner renames the job ${name} (recurring-edit)`;
+}
+// The main branch of the repo a ticket's worker pushes in: its sibling's when that checkout can be read, else home's.
+const ticketMainBranch = (t) => { const link = repoOfTicketLink(t); return link !== 'home' && repoReadable(link) ? repo(link).settings.main_branch : loadSettings().main_branch; };
 
 // --- moving the fleet: fleet park | drain, fleet status, fleet unpark | undrain (supervisor.md §12) ---
 //
@@ -55914,6 +56426,7 @@ function cmdRecurring() {
     if (st.fixTicket) die(`${arg} is already being fixed by ${st.fixTicket}`);
     const idRe = SCHEMA['x-id'].keyed.ticket;
     if (!new RegExp(idRe).test(id)) die(`--id ${id} must match ${idRe}`);
+    { const w = pushDeniedWords(loadSettings(), ticketMainBranch({ id, component: flagStr('component') ?? /^(.+?)-\d{2,}-/.exec(id)?.[1] }), `ticket/${id}`); if (w) die(w); }
     const old = logGet(id);
     if (old) {
       // a live (unmerged, not superseded) chores ticket can be made this check's fix: the line is one act runs as given (its refs are words)
@@ -56006,6 +56519,8 @@ function cmdRecurring() {
       RC.logStart(arg, st.slot, ref, `chore ${slug}`);
       return out([header, `Started in ${path.relative(mainRoot, wt)}.`, '', body, '', 'Then:', `  devteam.mjs chore pr ${slug} --title "…"   and merge --chore ${slug} (that merge finishes it)`, `  or devteam.mjs recurring done ${arg} --nothing "<why>"   (nothing to do; removes the empty worktree)`, `  or devteam.mjs recurring done ${arg} --abandoned "<why>"`].join('\n'));
     }
+    // a job its worker could not push the ticket of starts nothing
+    { const w = recurringIdRefused(entry.component, arg, loadSettings(), ticketMainBranch({ component: entry.component })); if (w) die(w); }
     // a ticket an earlier start wrote and logged no line for is taken up, never written twice
     const stray = RC.stray(arg, entry, st.runs);
     if (stray) {
@@ -68135,9 +68650,37 @@ function artifactChangedIn(dir, slug, main) {
   const base = mb.status === 0 ? mb.stdout.trim() : '';
   if (!base) return 'unreadable';
   const folder = `${ARTIFACTS_REL}/${slug}`;
-  const diff = responderGit(['diff', '--quiet', base, '--', folder], dir);
-  if (diff.status === 1) return true;
-  if (diff.status !== 0) return 'unreadable';
+  // the diff reads a private copy of the worktree's index, as responderDiffers does (kit-1832): git
+  // diff refreshes a stale index and writes it back under index.lock, optional locks off or not (git
+  // 2.39), which fails the session's own add or commit there; on the copy its refresh writes only the
+  // copy. No index file is an empty one to git, as it is to the diff today. Anything that fails here
+  // fails closed
+  const ip = responderGit(['rev-parse', '--git-path', 'index'], dir);
+  if (ip.status !== 0) return 'unreadable';
+  let tmp = null;
+  try {
+    fs.mkdirSync(path.join(runDir, 'agent'), { recursive: true });
+    tmp = fs.mkdtempSync(path.join(runDir, 'agent', 'draft-index-'));
+    const copy = path.join(tmp, 'index');
+    let fd = null;
+    // non-blocking, and only a file: a fifo or device planted at the index's path would hang the read
+    try { fd = fs.openSync(path.resolve(dir, ip.stdout.replace(/\r?\n$/, '')), fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0)); } catch (e) { if (e.code !== 'ENOENT') return 'unreadable'; }
+    if (fd !== null) {
+      try {
+        // bytes and mtime from one open file, so a rename over the index mid-copy can't mix two. git
+        // judges an entry racy against the index file's own mtime, so the copy keeps it, rounded down
+        // (an older copy only makes more entries racy, never fewer)
+        const st = fs.fstatSync(fd, { bigint: true });
+        if (!st.isFile()) return 'unreadable';
+        fs.writeFileSync(copy, fs.readFileSync(fd));
+        const t = Number(st.mtimeNs / 1000000n - 1n) / 1000;
+        fs.utimesSync(copy, t, t);
+      } finally { fs.closeSync(fd); }
+    }
+    const diff = responderGit(['-c', 'core.splitIndex=false', 'diff', '--quiet', base, '--', folder], dir, { GIT_INDEX_FILE: copy });
+    if (diff.status === 1) return true;
+    if (diff.status !== 0) return 'unreadable';
+  } catch { return 'unreadable'; } finally { if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); }
   const ls = responderGit(['ls-files', '--others', '--exclude-standard', '--', folder], dir);
   if (ls.status !== 0) return 'unreadable';
   return ls.stdout.trim() !== '';
@@ -69022,6 +69565,7 @@ const HELP_GRAPH = `The graph (planning.md)
   canvas edit <slug> [--owner] | canvas edit <slug> --reopen   open a landed canvas for editing again, its branch afresh from main (refused while its worktree is there or its branch is unmerged); --reopen: a landed branch whose PR was closed, as it stands
   canvas land <slug> [--title t]   supervisor: the last commit, the canvas folder as it is on disk on origin's main (the branch's history squashed), pushed over chore-canvas-<slug> with its PR; read-only until merged
   canvas show <slug> [--json] [--node <id>]   where a canvas is (editing, landed, on main), its rev, the document or one node
+  canvas export <slug> --web|--tokens|--spec [--out <dir>] [--at main|tree:<id>]   a canvas as code (canvas-doc@1 §11): printed, or written into an absent or empty folder with its images; the report on stderr. Of the canvas show finds, main's, or a version of its folder on main
   canvas check [<slug>…]          the document against canvas-doc@1 and its page within 8 MB (artifact check runs it on each canvas)`;
 const HELP_CHECKS = `Checks and merging (quality.md)
   check-ticket <id> [--sha s] [--title t] [--body-file f] [--pr n]   definition of done at an exact head

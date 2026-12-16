@@ -6,10 +6,13 @@
   },
   "request": {
     "method": "GET",
-    "path": "/api/canvas/export?slug=board&target=web",
+    "path": "/api/canvas/export?slug=board&target=swiftui",
     "headers": {}
   },
-  "status": 404,
+  "status": 400,
   "requestKind": null,
-  "responseKind": null
+  "responseKind": "error-response",
+  "response": {
+    "why": "target"
+  }
 }

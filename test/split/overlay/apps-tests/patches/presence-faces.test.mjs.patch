@@ -1,0 +1,43 @@
+diff --git a/test/presence-faces.test.mjs b/test/presence-faces.test.mjs
+index cb115e9..0da725d 100644
+--- a/test/presence-faces.test.mjs
++++ b/test/presence-faces.test.mjs
+@@ -148,6 +148,10 @@ const HIDDEN = "(() => { Object.defineProperty(document, 'visibilityState', { ge
+ const SHORT_HIDE = '(() => { const st = window.setTimeout; window.setTimeout = function (f, ms, ...a) { return st.call(this, f, ms === 60000 ? 300 : ms, ...a); }; })();';
+ async function page(chrome, url, { width = 1200, height = 800, hidden = false, shortHide = false, init = [] } = {}) {
+   const p = await chrome.newPage();
++  // kit-1764: an artifact lets the dashboard behind the front frame it, not the front, so Chrome refuses it here, as it
++  // does on the old page; the tree's harness fails a test on any refusal, so this one is taken, and A17e's
++  // preview's: its lens, on the first free port of the relays' default range
++  p.spare((v) => v.directive === 'frame-ancestors' && (v.blocked === `${new URL(url).origin}/` || (url.includes('/view/preview/') && /^http:\/\/127\.0\.0\.1:48\d\d\/$/.test(v.blocked))));
+   await p.send('Page.enable');
+   await p.send('Runtime.enable');
+   await p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+@@ -185,18 +189,18 @@ const ownerAt = (c) => ownerConns(c).map((x) => x.at);
+ const ownerLive = (fake) => fake.stats().filter((s) => s.id === 'owner' && s.here);
+ 
+ // ---- A37: the object in vm ----
+-const DASH = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'devteam', 'dashboard');
+-const INDEX = cliRead(fs.readFileSync, fs, path.join(DASH, 'index.html'), 'utf8');
+-const block = (src, name) => {
+-  const a = src.indexOf(`/* ${name} start */`), b = src.indexOf(`/* ${name} end */`);
+-  assert.ok(a >= 0 && b > a, `the ${name} block is in the page`);
+-  return src.slice(a, b + `/* ${name} end */`.length);
+-};
++// kit-1764: the page is the apps' now. Its devteam-shell-js block is the app's shell (lib-dist/shared/shell/shell.js)
++// and its presence client (lib-dist/shared/presence/index.js), wired as the app's views wire it: APP_BLOCK
++// joins them into one script whose top level declares the block's presence names, so it runs in vm as the block did
++const LIB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'apps', 'dashboard', 'lib-dist');
++const lib = (...p) => fs.readFileSync(path.join(LIB, ...p), 'utf8').replace(/^export /gm, '');
++const PRES_NAMES = ['PRESENCE_TABS', 'presenceHash', 'presenceAt', 'presenceWords', 'presenceGo', 'presenceFaces', 'presence'];
++const APP_BLOCK = () => `${lib('shared', 'shell', 'shell.js')}\nconst SHELL_WIRED = { escHtml, parseHead, headFor, shellPages };\nconst { ${PRES_NAMES.join(', ')} } = (() => {\n${lib('shared', 'presence', 'index.js')}\nwirePresence(SHELL_WIRED);\nreturn { ${PRES_NAMES.join(', ')} };\n})();`;
+ const plain = (x) => JSON.parse(JSON.stringify(x ?? null));
+ 
+ test('presence A37: in vm, the presence object opens one socket, says here after welcome, calls back inside the handler, ignores bad messages, and backs off 1 to 30 s', () => {
+-  const JS = block(INDEX, 'devteam-shell-js');
+-  const ROUTES_SRC = block(INDEX, 'shell-routes');
++  const JS = APP_BLOCK();
++  const ROUTES_SRC = lib('lib', 'shell-routes.js');
+   // the fake socket: what it was opened on and sent; emit() calls its listeners with inHandler true
+   let inHandler = false;
+   const sockets = [];
