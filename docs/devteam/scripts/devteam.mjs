@@ -5187,8 +5187,9 @@ const goalImpact = (id) => goalImpacts().get(id) ?? null;
 
 // --- the log rule for a PR: which log files it may touch, and only by appending valid lines ---
 // base..sha may change project/log/<X>.jsonl only if X is the branch's own planner file (plan/<f>)
-// or the branch is chore-log (any file but plan-*). Existing lines never change; new lines are
-// valid, in time order, in their month, and not in the future.
+// or the branch is chore-log (any file but plan-*, and outside/<X>.jsonl for an outside writer X, the
+// one folder in the log). Existing lines never change; new lines are valid, in time order, in their
+// month, and not in the future.
 function logRule(headRef, sha, R = repo('home')) {
   if (!commonDir) return [];
   // another repo has no log: its project folder holds only tickets/ (the log lives in home)
@@ -5201,12 +5202,13 @@ function logRule(headRef, sha, R = repo('home')) {
   const base = mainRef() ? git(['merge-base', mainRef(), sha]) : null;
   if (!base) return ['cannot resolve the merge base with main; log changes not checked'];
   const prefix = `${projectRel}/log/`;
-  const changed = (git(['diff', '--name-only', '--no-renames', base, sha]) ?? '').split('\n').filter((f) => f.startsWith(prefix)).map((f) => f.slice(prefix.length));
+  const changed = (git(['diff', '--name-only', '--no-renames', '-z', base, sha]) ?? '').split('\0').filter((f) => f.startsWith(prefix)).map((f) => f.slice(prefix.length)); // -z: a name git would quote is judged too
   const fails = [];
   const branch = headRef.replace(/^refs\/heads\//, '');
   const allowed = (name) => (branch === LOG_BRANCH ? !isPlanFile(name) : branch.startsWith('plan/') ? name === `plan-${branch.slice('plan/'.length)}.jsonl` : false);
   for (const name of changed) {
-    if (name.includes('/') || !name.endsWith('.jsonl')) { fails.push(`project/log/${name}: the log holds only <writer>.jsonl files`); continue; }
+    if (!/^(outside\/)?[^/]+\.jsonl$/.test(name)) { fails.push(`project/log/${name}: the log holds only <writer>.jsonl files, and outside/<outside writer>.jsonl`); continue; }
+    if (name.startsWith('outside/') && !writerOfFile(name)) { fails.push(`project/log/${name}: outside/ holds only an outside writer's files (outside-<system>-m<yyyymm>.jsonl)`); continue; }
     if (!allowed(name)) { fails.push(`project/log/${name}: this PR may not change it (only chore-log, or a plan/<feature> PR for its own plan-<feature>.jsonl)`); continue; }
     const before = git(['show', `${base}:${prefix}${name}`]);
     const after = git(['show', `${sha}:${prefix}${name}`]);
@@ -5303,7 +5305,7 @@ function cmdLogSync() {
   if (!commonDir || !projectInRepo) die('log-sync needs a git checkout with the project folder inside it');
   if (repoRoot !== mainRoot) die(`run log-sync from the main checkout (${mainRoot})`);
   const live = liveLogDir();
-  const files = fs.existsSync(live) ? fs.readdirSync(live).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)).sort() : [];
+  const files = [...(fs.existsSync(live) ? fs.readdirSync(live).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)).sort() : []), ...outsideDirs()[0]];
   if (!files.length) return out('nothing in run/log to sync');
   const wt = choreWorktree('log', { reset: true });
   // An existing chore-log is extended, never rebuilt, so every push fast-forwards: forges that
@@ -5368,6 +5370,7 @@ function cmdLogSync() {
       if (l.op === 'set' && ['ticket', 'feature', 'goal', 'question'].includes(l.type) && l.by !== 'owner') notable.push(`${l.by} set ${l.type} ${l.id}: ${Object.keys(l).filter((k) => !ENVELOPE.includes(k) && !k.startsWith('__')).join(', ')}`);
       if (l.op === 'new' && ['ticket', 'feature'].includes(l.type)) notable.push(`${l.by} added ${l.type} ${l.id}`);
     }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, next);
     changed++;
   }
@@ -32551,15 +32554,24 @@ const THREAD_SESSION_TARGETS = Object.freeze({ warm: { p50: 10, p90: 30 }, cold:
 // such ref (never synced, or pruned after a merge), the newest "merged chore-log" act; with neither,
 // the log's first line, so a repo that never synced gets LOG_UNSYNCED_HOURS of logging first. What
 // log-sync would carry is run/log's newest line: each live file's last line, from the fold's tails,
-// not a pass over the lines. Raised when that line is over LOG_UNSYNCED_HOURS newer; null otherwise.
+// not a pass over the lines; an outside file is in no fold, so the end of the file itself is read.
+// Raised when that line is over LOG_UNSYNCED_HOURS newer; null otherwise.
 const LOG_UNSYNCED_HOURS = 24;
 function logUnsynced() {
   if (!commonDir || !projectInRepo) return null;
   const { tails, byType } = readLog();
   if (!tails) return null;
   let live = [];
-  try { live = fs.readdirSync(liveLogDir()).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)); } catch { return null; }
-  const newest = Math.max(0, ...live.map((f) => Date.parse(tails.get(f)?.last) || 0));
+  let outside = [];
+  try { live = fs.readdirSync(liveLogDir()).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)); outside = outsideDirs()[0]; } catch { return null; }
+  // an outside file's last whole line: four lines' worth from its end hold one, past a half-written one
+  const lastOf = (f) => {
+    let fd, text = '';
+    try { fd = fs.openSync(path.join(liveLogDir(), f), 'r'); const size = fs.fstatSync(fd).size, b = Buffer.alloc(Math.min(size, 4 * LINE_MAX)); text = b.toString('utf8', 0, fs.readSync(fd, b, 0, b.length, size - b.length)); } catch {} finally { if (fd !== undefined) fs.closeSync(fd); }
+    for (const l of text.split('\n').reverse()) try { const t = Date.parse(JSON.parse(l).at); if (t) return t; } catch {}
+    return 0;
+  };
+  const newest = Math.max(0, ...live.map((f) => Date.parse(tails.get(f)?.last) || 0), ...outside.map(lastOf));
   if (!newest) return null;
   let held = null;
   let from = null;
@@ -55560,7 +55572,7 @@ function fleetStatus() {
   // land first is the act of merging the log itself (merge --chore log logs it after the merge):
   // git keeps that merge, so the line may stay behind.
   const live = liveLogDir();
-  const files = fs.existsSync(live) ? fs.readdirSync(live).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)).sort() : [];
+  const files = [...(fs.existsSync(live) ? fs.readdirSync(live).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)).sort() : []), ...outsideDirs()[0]];
   const unlanded = [];
   let leftBehind = 0;
   const logMerge = (l) => { try { const o = JSON.parse(l); return o.type === 'act' && o.class === 'merge-chore' && /^merged chore-log at /.test(o.what ?? ''); } catch { return false; } };
@@ -55757,9 +55769,18 @@ function fleetUndo(mode) {
   const live = liveLogDir();
   if (!(fs.existsSync(live) && fs.readdirSync(live).some((f) => f.endsWith('.jsonl')))) {
     const main = mainRef() ?? die('no main branch to rebuild run/log from');
-    const files = (git(['ls-tree', '--name-only', `${main}:${projectRel}/log`]) ?? '').split('\n').filter((f) => f.endsWith('.jsonl') && !isPlanFile(f));
+    // all of it is read before any of it is written: a git that fails leaves run/log empty, to run again
+    const tree = gitTreeIds(main, [`${projectRel}/log`, `${projectRel}/log/outside`]) ?? die(`git can't list ${projectRel}/log on ${main}: nothing is rebuilt`);
+    const files = [...tree].filter(([, e]) => e.type === 'blob').map(([p]) => p.slice(`${projectRel}/log/`.length)).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f));
+    const texts = files.map((f) => `${git(['show', `${main}:${projectRel}/log/${f}`]) ?? die(`git can't read ${projectRel}/log/${f} on ${main}: nothing is rebuilt`)}\n`);
     fs.mkdirSync(live, { recursive: true });
-    for (const f of files) fs.writeFileSync(path.join(live, f), `${git(['show', `${main}:${projectRel}/log/${f}`])}\n`);
+    for (const [i, f] of files.entries()) {
+      const target = path.join(live, f), text = texts[i];
+      if (!f.startsWith('outside/')) { fs.writeFileSync(target, text); continue; }
+      // a job may have written here before this ran: its whole lines that main lacks are kept
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      withLock(target, () => { const cur = readText(target) ?? ''; fs.writeFileSync(target, mergeLogText(cur.slice(0, cur.lastIndexOf('\n') + 1), text)); });
+    }
     dropLogCache();
     out(`run/log was empty: rebuilt ${files.length} file(s) from ${projectRel}/log on ${main}`);
   }
