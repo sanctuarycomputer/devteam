@@ -12,7 +12,10 @@ import { kitDecl, kitDecls } from './lib/kit-code.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const kit = path.join(root, 'docs', 'devteam');
-const MEMORY = [/^(?:memory|MEMORY_)/, 'isBytes', 'isCount'];
+// the region between the kit's box-memory markers: the memory* and MEMORY_* names, the two checks, and three it
+// names otherwise: recordMemory (one reading, written: the recorder's tick), serveMemory (the hub's /memory route)
+// and cmdMachineMemory (the machine memory command)
+const MEMORY = [/^(?:memory|MEMORY_)/, 'isBytes', 'isCount', 'recordMemory', 'serveMemory', 'cmdMachineMemory'];
 const region = () => kitDecls(kit, MEMORY);
 const fns = () => vm.runInContext(`${region()}\n;({ memoryReadingProblem, MEMORY_KINDS, MEMORY_CEILING_MIN, MEMORY_CEILING_MAX })`, vm.createContext({}));
 

@@ -24,7 +24,7 @@ export const GATEWAY_HELPER = 'test/lib/gateway-source.mjs'; // written by the g
 export const KIT_READERS = ['test/lib/kit-code.mjs', 'test/lib/kit-line.mjs'];
 
 // The files the rule reads: every .mjs under test/ (the fixtures' helpers too) but the split's own, its
-// tests and the two helpers. The gateway's rewrite keeps kit-894's set, which leaves the fixtures out.
+// tests, the two helpers it writes and KIT_READERS. The gateway's rewrite keeps kit-894's set, which leaves the fixtures out.
 export const isTestFile = (f) => /^test\/.*\.mjs$/.test(f) && !f.startsWith('test/split/') && !f.startsWith('test/split-') && f !== CLI_HELPER && f !== GATEWAY_HELPER && !KIT_READERS.includes(f);
 export const gatewayFile = (f) => isTestFile(f) && !f.startsWith('test/fixtures/');
 // A file another area of this overlay writes whole from its files/ (package-release's
