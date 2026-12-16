@@ -8,7 +8,8 @@ import { threadsFixture, line, until } from './kit.mjs';
 
 export const TICKET = 'mw-01-pane';
 export const QUIET = [['metrics', '--json']];
-export const MESSAGES = ['messages', '--open', '--to', 'supervisor', '--json'];
+// the wait's messages child: it folds, and prints what the wait reads from the log (kit-600)
+export const MESSAGES = ['messages', '--open', '--to', 'supervisor', '--json', '--with-wait-state'];
 export const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
 
 // A project with one active ticket (a worker in build, written now) and no high finding open.
