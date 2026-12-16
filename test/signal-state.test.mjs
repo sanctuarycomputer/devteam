@@ -361,7 +361,8 @@ test('salience A7: an incident\'s fingerprints and refs name their signals, on i
   const at = (h) => { const m = W.state(T + h * HOUR); return [FP1, FP2, FP3, 'seen by the owner', 'in plain refs'].map((k) => owed(m, k)[1]); };
   assert.deepEqual([at(0), at(1), at(2)], [[true, true, true, true, true], [false, true, true, false, true], [false, false, true, false, true]]);
   const end = W.state(T + 2 * HOUR);
-  assert.deepEqual([FP1, FP2].map((k) => [owed(end, k), end.get(k).latch.answer.answered_by, end.get(k).latch.answer.answered_at]), [[[false, false], p, iso(T + HOUR)], [[false, false], p, iso(T + 2 * HOUR)]]);
+  // FP1's last answer is the set line, which names it again (kit-1742: the last record that named it, owed or not)
+  assert.deepEqual([FP1, FP2].map((k) => [owed(end, k), end.get(k).latch.answer.answered_by, end.get(k).latch.answer.answered_at]), [[[false, false], p, iso(T + 2 * HOUR)], [[false, false], p, iso(T + 2 * HOUR)]]);
   assert.equal(end.has('web:exception:never-seen'), false, 'a fingerprint that is no signal key answers nothing');
 
   // and as the commands write them (these write at the real time, so the signals are raised just before it)
@@ -501,4 +502,157 @@ test('salience A5: help lists signals and signal explain with their flags', () =
   const section = help.slice(help.indexOf('Observe and orient'), help.indexOf('Goals and retros'));
   assert.match(section, /^ {2}signals \[--json\] \[--all\] \[--at <iso>\] /m);
   assert.match(section, /^ {2}signal explain <key\|o-id> --reason "…" \| --no-action "…" \| --deferred \["…"\] /m);
+});
+
+// ----- kit-1742: every line of the owner's is owed an answer until something acts on it -----
+const FREEZE = `--import=${new URL('./lib/freeze-clock.mjs', import.meta.url).href}`;
+const ASK = { kind: 'ask', source: 'owner' };
+const ACT = (k) => ({ class: 'add-ticket', what: 'did', signals: [k] });
+const latchOf = (m, k) => { const { explain, answer } = m.get(k).latch; return { explain: explain.owed, answer: answer.owed, since: answer.since }; };
+
+// four owner asks on one key, a day apart, the first three acted on an hour later
+const fourAsks = (W, key) => { const asks = [0, 1, 2, 3].map((d) => { const t = T + d * DAY; W.note('owner', key, ASK, t); return t; }); for (const t of asks.slice(0, 3)) W.put('supervisor', 'act', ACT(key), t + HOUR); return asks; };
+test('salience O1: four default asks on one key a day apart, each acted on an hour later, are each owed an answer', () => {
+  const W = world('o1');
+  const key = 'shop:checkout';
+  const asks = fourAsks(W, key);
+  valid(W);
+  assert.deepEqual(asks.map((t) => { const l = latchOf(W.state(t + HOUR / 2), key); return [l.answer, l.since]; }), asks.map((t) => [true, iso(t)]), 'owed from each ask');
+  assert.deepEqual(asks.slice(0, 3).map((t) => latchOf(W.state(t + 2 * HOUR), key).answer), [false, false, false], 'and answered by each act');
+});
+test('salience O1: kit-1311 counts the fourth ask as a key owing an answer', () => {
+  const W = world('o1-count');
+  const asks = fourAsks(W, 'shop:checkout');
+  // kit-1311's count: the fourth, unanswered past answer_minutes, is one key owing an answer
+  const f = JSON.parse(F.ok(F.old, ['metrics', '--json'], { ...W.env, NODE_OPTIONS: FREEZE, DEVTEAM_TEST_FREEZE_AT: iso(asks[3] + 61 * 60000) })).findings.find((x) => x.kind === 'salient-unanswered');
+  assert.match(f?.detail ?? 'none', new RegExp(`^1 signal key owes an answer past answer_minutes \\(60\\), the oldest since ${iso(asks[3])}: "shop:checkout"`));
+});
+
+test('salience O1: an owner\'s turns on a thread, a day apart, each replied to, are each owed an answer', () => {
+  const W = world('o1-thread');
+  const t = W.put('owner', 'thread', { title: 'The form', subject: { kind: 'page', view: '#overview', quote: 'The form' } }, T - HOUR);
+  const turns = [0, 1, 2, 3].map((d) => { const at = T + d * DAY; W.put('owner', 'turn', { thread: t, text: 'Make the form one page', routed_to: 'supervisor' }, at); W.put('supervisor', 'turn', { thread: t, text: 'Done' }, at + HOUR); return at; });
+  valid(W);
+  const key = `thread:${t}`;
+  assert.deepEqual(turns.map((at) => { const l = latchOf(W.state(at + HOUR / 2), key); return [l.answer, l.since]; }), turns.map((at) => [true, iso(at)]), 'owed from each turn');
+  assert.deepEqual(turns.map((at) => latchOf(W.state(at + 2 * HOUR), key).answer), [false, false, false, false], 'and answered by each reply');
+});
+
+test('salience O1: a stronger line of the owner\'s the same day as an answered one is owed too', () => {
+  const W = world('o1-stronger');
+  const key = 'stronger';
+  W.note('owner', key, { source: 'owner' }); // 0.53
+  W.put('supervisor', 'act', ACT(key), T + HOUR);
+  W.note('owner', key, ASK, T + 2 * HOUR); // 0.67, the same UTC day: it takes the day's slot
+  valid(W);
+  assert.deepEqual(latchOf(W.state(T + 3 * HOUR), key), { explain: false, answer: true, since: iso(T + 2 * HOUR) });
+});
+
+test('salience O2: no line but the owner\'s opens the answer latch without the rise, nor closes it by claiming to answer', () => {
+  const W = world('o2');
+  // each on a key of its own: the owner's ask, an act an hour on, then a day on a line that claims to be
+  // the owner's answer, worth under a 0.2 rise. Only the owner's own line opens the latch
+  const claims = {
+    'the supervisor, as the owner\'s answer': (k, ask) => W.note('supervisor', k, { source: 'owner-answer', source_ref: ask, kind: 'answer' }, T + DAY),
+    'the supervisor, relaying an ask': (k) => W.note('supervisor', k, { kind: 'relayed-ask', source: 'supervisor', clarity: 0.5 }, T + DAY),
+    'a worker, as the owner': (k) => W.note(KIT1, k, { source: 'owner', kind: 'ask', answers: k }, T + DAY),
+    'a sensor': (k) => W.sensor(k, { severity: 1 }, T + DAY),
+    'the owner': (k) => W.note('owner', k, ASK, T + DAY),
+  };
+  for (const [k, put] of Object.entries(claims)) { const ask = W.note('owner', k, ASK); W.put('supervisor', 'act', ACT(k), T + HOUR); put(k, ask); }
+  const s = W.state(T + DAY + HOUR);
+  assert.deepEqual(Object.fromEntries(Object.keys(claims).map((k) => [k, latchOf(s, k).answer])), Object.fromEntries(Object.keys(claims).map((k) => [k, k === 'the owner'])));
+  // and by the rise rule they still open it: a production down and a severe finding take it 0.2 over
+  const key = 'a sensor';
+  W.sensor(key, {}, T + DAY + HOUR);
+  W.finding(key, { severity: 4 }, T + DAY + HOUR);
+  assert.deepEqual(latchOf(W.state(T + DAY + 2 * HOUR), key), { explain: true, answer: true, since: iso(T + DAY + HOUR) }, 'a rise of 0.2 opens it');
+  valid(W);
+});
+
+test('salience O2: while the owner\'s line is owed, no line from the supervisor, a worker or a sensor closes it, whatever it claims', () => {
+  const W = world('o2-close');
+  const k2 = 'owed';
+  const a2 = W.note('owner', k2, ASK, T + 2 * DAY);
+  W.note('supervisor', k2, { source: 'owner-answer', source_ref: a2, kind: 'answer', signals: [k2] }, T + 2 * DAY + 1);
+  W.note(KIT1, k2, { kind: 'answer', signals: [k2], answers: k2 }, T + 2 * DAY + 2);
+  W.sensor(k2, { kind: 'resolved', severity: 0, signals: [k2] }, T + 2 * DAY + 3);
+  valid(W);
+  assert.deepEqual(latchOf(W.state(T + 2 * DAY + HOUR), k2), { explain: true, answer: true, since: iso(T + 2 * DAY) }, 'no claim closes it');
+});
+
+test('salience O3: an act naming the key closes it; a second ask before the act leaves one latch, dated from the first', () => {
+  const W = world('o3');
+  const key = 'twice';
+  W.note('owner', key, ASK);
+  W.note('owner', key, ASK, T + DAY);
+  const both = W.state(T + DAY + HOUR / 2);
+  assert.deepEqual(latchOf(both, key), { explain: true, answer: true, since: iso(T) }, 'one latch, from the first ask');
+  const act = W.put('supervisor', 'act', ACT(key), T + DAY + HOUR);
+  const done = W.state(T + DAY + 2 * HOUR).get(key).latch.answer;
+  assert.deepEqual([done.owed, done.answered_by], [false, act]);
+  W.note('owner', key, ASK, T + 2 * DAY);
+  assert.deepEqual(latchOf(W.state(T + 2 * DAY + HOUR / 2), key).since, iso(T + 2 * DAY), 'the next ask opens it again');
+});
+
+test('salience O4: a record that named a key while nothing was owed is its last answer', () => {
+  const W = world('o4');
+  const key = 'quiet';
+  W.note(KIT1, key, {}, T - 2 * DAY); // 0.15, under both bars
+  const act = W.put('supervisor', 'act', ACT(key), T - 2 * DAY + HOUR);
+  W.note('owner', key, ASK);
+  const l = W.state(T + HOUR / 2).get(key).latch.answer;
+  assert.deepEqual([l.owed, l.since, l.answered_by, l.answered_at], [true, iso(T), act, iso(T - 2 * DAY + HOUR)]);
+  // a record from before the key's first line named nothing that was there: no answer
+  const k2 = 'named early';
+  W.put('supervisor', 'act', ACT(k2), T - HOUR);
+  W.note('owner', k2, ASK);
+  assert.equal(W.state(T + HOUR / 2).get(k2).latch.answer.answered_by, undefined);
+});
+
+test('salience O5: an owner\'s line whose own items rise 0.2 opens the explanation latch as well as the answer\'s', () => {
+  const W = world('o5');
+  const key = 'risen';
+  // two workers' sure notes beside the first ask keep the key's whole S from rising 0.2 on the next:
+  // only the owner's own items do, 0.26 on the second day and 0.12 on the third
+  W.note('owner', key, ASK);
+  for (const by of [KIT1, KIT2]) W.note(by, key, { clarity: 1, stake: 3, urgency: 3 });
+  W.put('supervisor', 'act', ACT(key), T + HOUR);
+  W.note('owner', key, ASK, T + DAY);
+  W.put('supervisor', 'act', ACT(key), T + DAY + HOUR);
+  W.note('owner', key, ASK, T + 2 * DAY);
+  assert.deepEqual([1, 2].map((d) => latchOf(W.state(T + d * DAY + HOUR / 2), key)), [
+    { explain: true, answer: true, since: iso(T + DAY) },
+    { explain: false, answer: true, since: iso(T + 2 * DAY) },
+  ]);
+});
+
+test('salience O6: wait\'s payload takes the last answer and the first line after it from that record', () => {
+  // written just before the real time, since wait reads it
+  const R = world('o6');
+  const now = Date.now();
+  const key = 'quiet-wake';
+  const old = R.put('supervisor', 'act', { class: 'release-production', what: 'released v1' }, now - 3 * DAY - HOUR);
+  R.note(KIT1, key, {}, now - 3 * DAY);
+  const act = R.put('supervisor', 'act', ACT(key), now - 3 * DAY + HOUR);
+  R.note('owner', key, ASK, now - 10 * 60000);
+  const out = F.ok(F.old, ['wait', '--minutes', '1'], { ...R.env, DEVTEAM_TEST_WAIT_CYCLE_MS: '300' }).split('\n');
+  const at = out.findIndex((l) => l.startsWith(`  "${key}"  S `));
+  assert.ok(at >= 0, out.join('\n'));
+  const payload = out.slice(at + 1, out.findIndex((l, n) => n > at && !l.startsWith('    ')));
+  assert.equal(payload.find((l) => /answered/.test(l))?.replace(/ at \S+:.*/, ''), `    last answered by ${act}`, payload.join('\n'));
+  assert.equal(payload.some((l) => l.includes(old)), false, 'a release before the line the act answered is no suspect');
+});
+
+test('salience O7: an owner line under the act bar opens no answer latch, however often the owner wrote', () => {
+  const W = world('o7');
+  const key = 'faint';
+  const FAINT = { source: 'owner', clarity: 0.01 };
+  W.note('owner', key, FAINT);
+  W.put('supervisor', 'act', ACT(key), T + HOUR);
+  W.note('owner', key, FAINT, T + DAY);
+  valid(W);
+  const s = W.state(T + DAY + HOUR);
+  assert.ok(s.get(key).s < 0.45, `S ${s.get(key).s} stays under the act bar`);
+  assert.deepEqual([latchOf(W.state(T + HOUR / 2), key).answer, latchOf(s, key).answer], [false, false], 'an owner line under the bar is owed nothing');
 });
