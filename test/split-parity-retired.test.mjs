@@ -38,6 +38,117 @@ function judge(e, { source = SRC, tree = TREE, text = TEXT, partial = false } = 
 const keys = (rows) => rows.map((x) => `${x.file}|${x.name}`).sort();
 const CLEAN = { sha: 'f'.repeat(40), split: { ok: true }, verify: { clean: true, problems: [] }, stale: [], missing_parts: [], failing: [], not_compared: [], differing: [], unported_vm: [], startup: { runs: 1, ratio: 1, tree_ms: 1, source_ms: 1, bound: 1.1, ok: true }, apps: 'no apps yet', pages: 'no apps yet', page_commits: { unacknowledged: [], unported: [] } };
 
+// ---- done-when 1: an entry, one file a test file, and its README ----
+test('RT1 a well-formed entry retires each listed test that ends as it says', () => {
+  const r = judge(entry());
+  assert.deepEqual(r.stale, [], 'nothing stale');
+  assert.deepEqual(keys(r.retired), [`${A}|a1`, `${A}|a2`, `${A}|a3`], 'a1, a2 and a3 are retired');
+  assert.deepEqual(r.failing, [], 'and nothing is left failing');
+  assert.deepEqual(r.retired.find((x) => x.name === 'a3'), { file: A, name: 'a3', tree: 'fails', error: 'E3', why: 'it reads the old page', covered_by: { file: C, name: 'c1' } }, 'a retired row carries its reason and what covers it');
+});
+
+test('RT2 an entry missing any field the contract asks for is stale and retires nothing', () => {
+  const t0 = (f) => { const ts = TESTS(); f(ts[0]); return ts; };
+  const cases = [
+    ['no file', entry({ file: undefined }), /wants "file"/],
+    ['a file that is not its name', entry({ file: 'test/b.test.mjs' }), /wants "file": "test\/a\.test\.mjs"/],
+    ['no source sha256', entry({ source_sha256: 'abc' }), /source_sha256/],
+    ['no authors', entry({ authors: [] }), /wants "authors"/],
+    ['no reviewer', entry({ reviewer: '' }), /wants "reviewer"/],
+    ['a reviewer who wrote it', entry({ reviewer: 'entry-writer' }), /its reviewer entry-writer is one of its authors/],
+    ['no tests', entry({ tests: [] }), /wants "tests"/],
+    ['a test with no name', entry({ tests: t0((t) => { delete t.name; }) }), /tests\[0\] wants "name"/],
+    ['a test named twice', entry({ tests: [...TESTS(), TESTS()[0]] }), /names "a1" twice/],
+    ['no expected result', entry({ tests: t0((t) => { t.tree = 'passes'; }) }), /tests\[0\] wants "tree"/],
+    ['failing with no first error', entry({ tests: TESTS().map((t) => (t.name === 'a3' ? { ...t, error: undefined } : t)) }), /tests\[2\] wants "error"/],
+    ['an error on a test not failing', entry({ tests: t0((t) => { t.error = 'E'; }) }), /tests\[0\] wants "error"/],
+    ['no reason', entry({ tests: t0((t) => { delete t.why; }) }), /tests\[0\] wants "why"/],
+    ['no covering test and not the split tool', entry({ tests: t0((t) => { delete t.covered_by; }) }), /tests\[0\] wants one of "covered_by"/],
+    ['both', entry({ tests: t0((t) => { t.split_tool = { ...TOOL }; }) }), /tests\[0\] wants one of "covered_by"/],
+    ['a covering test with no name', entry({ tests: t0((t) => { t.covered_by = { file: C }; }) }), /tests\[0\] wants one of "covered_by"/],
+    ['the split tool with no CI job', entry({ tests: TESTS().map((t) => (t.name === 'a2' ? { ...t, split_tool: { ships_nothing: 'x' } } : t)) }), /tests\[1\] wants one of "covered_by"/],
+    ['not JSON', '{ nope', /not JSON/],
+    ['over its size limit', JSON.stringify({ pad: 'x'.repeat(256 * 1024) }), /over 262144 bytes/],
+  ];
+  for (const [what, e, why] of cases) {
+    const r = judge(e);
+    assert.equal(r.stale.length, 1, `${what}: stale`);
+    assert.match(r.stale[0].why.join('; '), why, `${what}: says why`);
+    assert.deepEqual(r.retired, [], `${what}: retires nothing`);
+    assert.equal(r.failing.length, 3, `${what}: a1, a2 and a3 stay failing`);
+  }
+  for (const [what, to] of [['a dangling link', path.join(tmp, 'nowhere.json')], ['a link to a good entry', null]]) {
+    const root = path.join(tmp, `root-${++n}`);
+    write(path.join(root, A), TEXT);
+    write(path.join(root, C), 'c\n');
+    const good = path.join(tmp, `good-${n}.json`);
+    write(good, JSON.stringify(entry()));
+    fs.mkdirSync(path.join(root, DIR), { recursive: true });
+    fs.symlinkSync(to ?? good, path.join(root, entryPath(A)));
+    const r = readRetired({ root, source: SRC, tree: TREE, failing: compare(SRC, TREE) });
+    assert.deepEqual(r.stale.map((s) => s.why.join('; ')), ['not a file'], `${what}: stale, not a file`);
+    assert.deepEqual(r.retired, [], `${what}: retires nothing`);
+  }
+});
+
+test('RT3 the README gives the contract and the conditions of the design\'s Retired tests', () => {
+  const md = fs.readFileSync(new URL(`../${DIR}/README.md`, import.meta.url), 'utf8').replace(/\s+/g, ' ');
+  assert.match(md, /parity-retired@1/, 'it names the contract');
+  for (const field of ['"file"', '"source_sha256"', '"authors"', '"reviewer"', '"tests"', '"name"', '"tree"', '"absent"', '"skipped"', '"fails"', '"error"', '"why"', '"covered_by"', '"split_tool"', '"ships_nothing"', '"ci_job"']) assert.ok(md.includes(field), `it names ${field}`);
+  for (const rule of [/can't run on the package as it is/, /failing, or being slow to fix, is not enough/i, /wrote neither the port nor the entry/, /opens it/, /checks nothing we ship/, /kit CI job where it still runs/, /only the tool's own tests/]) assert.match(md, rule);
+});
+
+// ---- done-when 2: counted as retired, listed, "clean except for N retired" ----
+test('RT5 a file gone from the tree goes from failing only when every test it ran at the source is retired', () => {
+  const tree = { files: [C], tests: [T(C, 'c1', 'pass')] };
+  const all = TESTS().map((t) => ({ ...t, tree: 'absent', error: undefined })).concat([{ name: 'a4', tree: 'absent', why: 'w', covered_by: { file: C, name: 'c1' } }]);
+  const r = judge(entry({ tests: all }), { tree });
+  assert.deepEqual(r.stale, []);
+  assert.equal(r.retired.length, 4);
+  assert.deepEqual(r.failing, [], 'the file\'s "not in the tree" entry goes');
+  const some = judge(entry({ tests: all.slice(0, 3) }), { tree });
+  assert.deepEqual(some.failing, [{ file: A, name: null, why: 'not in the tree' }], 'with a4 unlisted it stays');
+});
+
+// ---- done-when 3: fails at the source still fails; stale entries ----
+test('RT6 a listed test that fails at the source still fails the report', () => {
+  const source = { ...SRC, tests: SRC.tests.map((t) => (t.name === 'a3' ? { ...t, status: 'fail' } : t)) };
+  const r = judge(entry(), { source });
+  assert.deepEqual(keys(r.failing), [`${A}|a3`], 'a3 stays failing');
+  assert.deepEqual(keys(r.retired), [`${A}|a1`, `${A}|a2`], 'a1 and a2 retire, a3 does not');
+});
+
+test('RT13 of twin tests, the retired one takes its own row: its twin failing at the source keeps its why and error', () => {
+  const twins = (first, second) => [T(A, 'a3', first[0], first[1]), T(A, 'a3', second[0], second[1])];
+  const source = { files: [A, C], tests: [...twins(['fail'], ['pass']), T(C, 'c1', 'pass')] };
+  const tree = { files: [A, C], tests: [...twins(['fail', { error: 'E5' }], ['fail', { error: 'E3' }]), T(C, 'c1', 'pass')] };
+  const r = judge(entry({ tests: [TESTS()[2]] }), { source, tree });
+  assert.deepEqual(r.stale, []);
+  assert.deepEqual(keys(r.retired), [`${A}|a3`], 'the second retires');
+  assert.deepEqual(r.failing.map(({ file, name, why, error }) => ({ file, name, why, error })), [{ file: A, name: 'a3', why: 'fails in the tree; fails at the source too', error: 'E5' }], 'the first stays, with its own why and error');
+});
+
+test('RT7 an entry is stale, retiring nothing, when its test is gone, passes, changed at the source, or ends another way', () => {
+  const swap = (side, name, change) => ({ ...side, tests: side.tests.map((t) => (t.file === A && t.name === name ? { ...t, ...change } : t)) });
+  const cases = [
+    ['a test gone at the source', { source: { ...SRC, tests: SRC.tests.filter((t) => t.name !== 'a1') } }, /"a1" is gone at the source/],
+    ['a test passing in the tree', { tree: swap(TREE, 'a2', { status: 'pass' }) }, /"a2" passes in the tree/],
+    ['the source text changed', { text: 'a, changed\n' }, /test\/a\.test\.mjs has changed at the source since its review/],
+    ['the test file gone at the source', { text: null }, /test\/a\.test\.mjs is gone at the source/],
+    ['absent expected, skipped found', { tree: { ...TREE, tests: [T(A, 'a1', 'skip'), ...TREE.tests] } }, /"a1" ends skipped in the tree; the entry expects absent/],
+    ['another first error', { tree: swap(TREE, 'a3', { error: 'E4' }) }, /"a3" fails in the tree with "E4"; the entry expects "E3"/],
+    ['skipped at the source', { source: swap(SRC, 'a2', { status: 'skip' }) }, /"a2" doesn't run at the source/],
+    ['failing at the source and passing in the tree', { source: swap(SRC, 'a2', { status: 'fail' }), tree: swap(TREE, 'a2', { status: 'pass' }) }, /"a2" passes in the tree/],
+    ['its covering test failing in the tree', { tree: { ...TREE, tests: TREE.tests.map((t) => (t.file === C ? { ...t, status: 'fail' } : t)) } }, /its covering test test\/c\.test\.mjs > c1 doesn't pass in the tree/],
+  ];
+  for (const [what, o, why] of cases) {
+    const r = judge(entry(), o);
+    assert.equal(r.stale.length, 1, `${what}: stale`);
+    assert.match(r.stale[0].why.join('; '), why, `${what}: says why`);
+    assert.deepEqual(r.retired, [], `${what}: retires nothing`);
+  }
+});
+
 // ---- done-when 4: the first error line, cut, and the report's size ----
 const FAIL_TAP = (dir, long = 'x') => [
   '# test/x.test.mjs',
@@ -114,4 +225,35 @@ test('RT10 a first error past 200 characters is cut with a mark, and the report 
   const md = summary({ ...CLEAN, failing, clean: false });
   assert.ok(Buffer.byteLength(md) <= 512 * 1024, `parity.md is ${Buffer.byteLength(md)} bytes`);
   assert.ok(md.endsWith('- … cut at 524288 bytes: parity.json has the whole report\n'), 'and says it was cut');
+});
+
+// ---- done-when 5 and end to end: report() lists the left-out helpers and the retired tests ----
+test('RT11 report() lists differing\'s leftOut files with their why, never under passed or failed, and the retired tests', async () => {
+  const repo = path.join(tmp, 'repo');
+  write(path.join(repo, 'test/split/parity.mjs'), '');
+  snapshot(repo, 'baseline');
+  const sha = gitOf(repo)(['rev-parse', 'HEAD']).trim();
+  const work = path.join(tmp, 'work');
+  const tap = (dir, bad) => [
+    `# ${A}`, 'TAP version 13',
+    '# Subtest: a1', `${bad ? 'not ' : ''}ok 1 - a1`, ...(bad ? ['  ---', `  location: '${dir}/${A}:2:1'`, "  error: 'E1'", '  ...'] : []),
+    '# Subtest: a2', 'ok 2 - a2',
+    `# ${C}`, 'TAP version 13', '# Subtest: c1', 'ok 1 - c1', '',
+  ].join('\n');
+  for (const side of ['source', 'tree']) { write(path.join(work, side, A), TEXT); write(path.join(work, side, C), 'c\n'); }
+  write(path.join(work, 'tree', 'test/lib/cli-source.mjs'), 'helper\n');
+  write(path.join(work, 'source', entryPath(A)), JSON.stringify(entry({ tests: [{ name: 'a1', tree: 'fails', error: 'E1', why: 'it reads the old page', covered_by: { file: C, name: 'c1' } }] })));
+  write(path.join(work, 'build.json'), JSON.stringify({ sha, files: [A, C], split: { ok: true, stale: [] }, verify: { clean: true, problems: [] }, startup: CLEAN.startup }));
+  write(path.join(work, 'parts', `${FILES_PART.key}.json`), JSON.stringify({ part: 'files', source: parseTap(tap(`${work}/source`, false)), tree: parseTap(tap(`${work}/tree`, true)) }));
+  const r = await report({ sha, repo, work, mainRef: 'main' });
+  const md = fs.readFileSync(path.join(work, 'parity.md'), 'utf8');
+  assert.deepEqual(r.left_out, [{ file: 'test/lib/cli-source.mjs', why: "the split's helper, written by the tests area's rules" }], 'parity.json lists it');
+  assert.equal(r.counts.left_out, 1);
+  assert.ok(!r.failing.some((f) => f.file === 'test/lib/cli-source.mjs') && !r.differing.some((d) => d.file === 'test/lib/cli-source.mjs'), 'never failing or differing');
+  assert.match(md, /## Left out of the comparison \(1\)\n\n- `test\/lib\/cli-source\.mjs`: the split's helper, written by the tests area's rules\n/, 'parity.md lists it with its why');
+  assert.equal(md.split('cli-source.mjs').length, 2, 'and nowhere else');
+  assert.deepEqual(keys(r.retired), [`${A}|a1`], 'a1 retired through report()');
+  assert.equal(r.counts.retired, 1);
+  assert.equal(r.clean, false);
+  assert.match(md, /^# parity@1 at [0-9a-f]{8}: clean except for 1 retired\n/);
 });
