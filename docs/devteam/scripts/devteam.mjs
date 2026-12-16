@@ -9226,9 +9226,10 @@ function recordsPrLanding(t, R, arg, mainSha) {
   const ghMs = process.env.DEVTEAM_TEST ? Math.trunc(Number(process.env.DEVTEAM_GH_TIMEOUT_MS)) : NaN;
   const ghRead = { timeout: Number.isSafeInteger(ghMs) && ghMs > 0 ? ghMs : 15000, killSignal: 'SIGKILL' };
   let v = null;
-  try { v = JSON.parse(H.gh(['pr', 'view', arg, '--json', 'state,mergeCommit,headRefName,headRefOid,baseRefName'], ghRead) ?? 'null'); } catch {}
+  try { v = JSON.parse(H.gh(['pr', 'view', arg, '--json', 'state,mergeCommit,headRefName,headRefOid,baseRefName,isCrossRepository'], ghRead) ?? 'null'); } catch {}
   if (!isObj(v)) return { no: `gh could not read home's PR #${arg}` };
   if (v.headRefName !== `ticket/${id}`) return { no: `home's PR #${arg} is from ${v.headRefName}, not ticket/${id}: a records-only close takes the ticket's own records PR; for work another branch did, name it with --commit or --pr` };
+  if (v.isCrossRepository === true) return { no: `home's PR #${arg} is from a fork, not home's own ticket/${id}: a records-only close takes the ticket's own records PR` };
   if (v.state !== 'MERGED') return { no: `home's PR #${arg} is ${String(v.state).toLowerCase()}, not merged` };
   if (v.baseRefName !== into) return { no: `home's PR #${arg} was merged into ${v.baseRefName}, not ${into}` };
   const hMain = H.mainRef();

@@ -23,7 +23,7 @@ function stubGh(F) {
 const fs = require('fs');
 const a = process.argv.slice(2);
 const prs = JSON.parse(fs.readFileSync(${JSON.stringify(file)}, 'utf8'));
-if (a[0] === 'pr' && a[1] === 'view' && prs[a[2]]) { const p = prs[a[2]]; process.stdout.write(JSON.stringify({ state: p.state, mergeCommit: p.merge ? { oid: p.merge } : null, headRefName: p.head, headRefOid: p.sha, baseRefName: p.base })); process.exit(0); }
+if (a[0] === 'pr' && a[1] === 'view' && prs[a[2]]) { const p = prs[a[2]]; process.stdout.write(JSON.stringify({ state: p.state, mergeCommit: p.merge ? { oid: p.merge } : null, headRefName: p.head, headRefOid: p.sha, baseRefName: p.base, isCrossRepository: !!p.fork })); process.exit(0); }
 process.exit(1);
 `);
   fs.chmodSync(path.join(bin, 'gh'), 0o755);
@@ -195,6 +195,21 @@ test('records-pr: what a records-only close refuses, each with its reason, and n
     // no approving final
     merge(28, 'console-28-changes', spike('console-28-changes', { verdict: 'CHANGES' }));
     refuses('console-28-changes', 28, /home's PR #28 holds no approving final review of console-28-changes at [0-9a-f]{12}/);
+    // a fork's branch of the same name, merged by GitHub into home's main
+    const h33 = spike('console-33-fork');
+    gh.pr(33, { head: 'ticket/console-33-fork', sha: h33, merge: githubMerge(F, 33, 'ticket/console-33-fork', h33), fork: true });
+    refuses('console-33-fork', 33, /home's PR #33 is from a fork, not home's own ticket\/console-33-fork: a records-only close takes the ticket's own records PR/);
+    // squashed: the finals are read as they landed on main, not at the PR's head (its head approves, the squash doesn't)
+    const h34 = spike('console-34-squash');
+    g(['checkout', '-q', h34, '--', folder('console-34-squash')], old);
+    const f34 = path.join(old, folder('console-34-squash'), 'reviews', 'final-1.md');
+    write(f34, fs.readFileSync(f34, 'utf8').replace('Verdict: APPROVE', 'Verdict: CHANGES'));
+    g(['add', '-A'], old);
+    g(['-c', 'committer.name=GitHub', '-c', 'committer.email=noreply@github.com', 'commit', '-qm', 'console-34-squash (#34)'], old);
+    g(['push', '-q', 'origin', 'main'], old);
+    const m34 = g(['rev-parse', 'HEAD'], old);
+    gh.pr(34, { head: 'ticket/console-34-squash', sha: h34, merge: m34 });
+    refuses('console-34-squash', 34, new RegExp(`home's PR #34 holds no approving final review of console-34-squash at ${m34.slice(0, 12)}`));
     // home not on GitHub: no PR to read
     merge(29, 'console-29-git', spike('console-29-git'));
     F.edit((j) => { j.forge = 'git'; });
@@ -202,7 +217,7 @@ test('records-pr: what a records-only close refuses, each with its reason, and n
     refuses('console-29-git', 29, /home's forge is git: there is no records PR to read/);
 
     const rows = json(okIn(old, ['status', '--json'], SUP, gh.env));
-    const closed = (rows.tickets ?? rows).filter((t) => t.done_elsewhere || (t.merge_sha && /^(console|companion)-2\d-/.test(t.id))).map((t) => t.id);
+    const closed = (rows.tickets ?? rows).filter((t) => t.done_elsewhere || (t.merge_sha && /^(console|companion)-[23]\d-/.test(t.id))).map((t) => t.id);
     assert.deepEqual(closed, [], 'nothing was closed');
   } finally {
     fs.rmSync(F.base, { recursive: true, force: true });
