@@ -11,13 +11,18 @@ name: test-stress
 # release-check job is red unless every one succeeded and each major ran every test file once. Such a
 # dispatch runs nothing else. A release ships only when it and test.yml are green at the release commit.
 # The parity jobs (parity@1, test/split/parity.mjs) run daily on main and on pull requests that touch
-# test/split/, apps/ or the root package.json, and on no other pull request: they build the cutover
+# test/split/, apps/ or the root package.json, devteam.mjs or one of the old pages (parity's OLD_PAGES),
+# and on no other pull request: they build the cutover
 # tree, run test.yml's Node 24 parts in it beside the same parts at the commit, and keep the report
 # (parity.json, parity.md) as the run's parity-report artifact. Until the tree is at 1:1 the report job
 # is red by design. The stress and parity jobs are never required: test.yml is the gate.
+# On a pull request, parity-tell (kit-1784) then notes, in its job summary and one annotation, which
+# failing tests the pull request's report adds to main's last scheduled one, by file, each with its first
+# error line, or says in one line that it adds none. It reads only: no write permission and no secret,
+# so a fork's pull request can use it for neither, and it never fails, so it never blocks a merge.
 on:
   pull_request:
-    paths: ['test/split/**', 'apps/**', 'package.json']
+    paths: ['test/split/**', 'apps/**', 'package.json', 'docs/devteam/scripts/devteam.mjs', 'docs/devteam/dashboard/index.html', 'docs/devteam/dashboard/hub.html', 'docs/devteam/dashboard/canvas.html', 'docs/devteam/dashboard/browser.html', 'docs/devteam/dashboard/devteam-ui.js', 'docs/devteam/dashboard/devteam-ui.css']
   schedule:
     - cron: '23 6 * * *'
   workflow_dispatch:
@@ -424,24 +429,58 @@ jobs:
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # tells_only (kit-1784): true on a pull request that changes none of test/split/, apps/ or the root
+    # package.json, so reaches parity only through devteam.mjs or an old page. Then the parity jobs tell and
+    # never gate: every step after the scope, here, in parity-test and in parity-report, carries
+    # continue-on-error and a limit that, summed, stays under its job's, so no check of theirs is red (the
+    # merge gate refuses a red check). On any other run, false: the jobs gate as before.
+    outputs:
+      tells_only: ${{ steps.scope.outputs.tells_only }}
     env:
       # a pull request's own head, never the merge GitHub makes of it
       SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
+      # forgiven always: a failed checkout leaves tells_only unset, so the build after it fails and gates
       - uses: actions/checkout@v5
+        continue-on-error: true
+        timeout-minutes: 5
         with:
           fetch-depth: 0
           ref: ${{ env.SHA }}
+      # the files the pull request changes, from its base to its head; when they can't be read, false (gate)
+      - name: scope
+        id: scope
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -uo pipefail
+          tells=false
+          if [ "$EVENT" = pull_request ] && files=$(git diff --name-only "$BASE...$SHA"); then
+            if ! grep -qE '^(test/split/|apps/|package\.json$)' <<< "$files"; then tells=true; fi
+          fi
+          echo "tells_only=$tells" >> "$GITHUB_OUTPUT"
+          echo "tells only: $tells"
       - uses: actions/setup-node@v5
+        continue-on-error: ${{ steps.scope.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ steps.scope.outputs.tells_only == 'true' && 2 || 60 }}
         with:
           node-version: 24
       - run: command -v tmux || (sudo apt-get update -q && sudo apt-get install -yq tmux)
+        continue-on-error: ${{ steps.scope.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ steps.scope.outputs.tells_only == 'true' && 3 || 60 }}
       - name: build
+        continue-on-error: ${{ steps.scope.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ steps.scope.outputs.tells_only == 'true' && 40 || 60 }}
         run: |
           set -euo pipefail
           node test/split/parity.mjs build --at "$SHA" --work "$RUNNER_TEMP/parity"
           tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/parity-work.tar" parity
       - uses: actions/upload-artifact@v4
+        continue-on-error: ${{ steps.scope.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ steps.scope.outputs.tells_only == 'true' && 3 || 60 }}
         with:
           name: parity-work
           overwrite: true
@@ -453,7 +492,9 @@ jobs:
     name: parity (${{ matrix.part }})
     runs-on: ubuntu-latest
     # one part of test.yml's Node 24 column, twice: in the tree and at the commit. test.yml bounds each
-    # of a part's steps at 11 minutes (alone, then the part), so a part here is at most 44 minutes
+    # of a part's steps at 11 minutes (alone, then the part), so a part here is at most 44 minutes. With
+    # tells_only, every step carries continue-on-error and its limit (2 x 7 + 30 = 44, 6 under 50 for
+    # the runner's own set-up and post steps); a part cut at 30 is a missing part, which the report and the tell name
     timeout-minutes: 50
     strategy:
       fail-fast: false
@@ -487,12 +528,18 @@ jobs:
       DEVTEAM_TEST_SOPS: ${{ matrix.gitleaks && '1' || '' }}
     steps:
       - uses: actions/checkout@v5
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 50 }}
         with:
           ref: ${{ env.SHA }}
       - uses: actions/setup-node@v5
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 50 }}
         with:
           node-version: 24
       - run: command -v tmux || (sudo apt-get update -q && sudo apt-get install -yq tmux)
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 50 }}
       # test.yml's pinned gitleaks, sops and age, copied as they are (the parity test checks they match)
       - if: matrix.gitleaks
         run: |
@@ -503,6 +550,8 @@ jobs:
           echo "${SHA}  /tmp/gitleaks.tgz" | sha256sum -c -
           sudo tar -xzf /tmp/gitleaks.tgz -C /usr/local/bin gitleaks
           gitleaks version
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 50 }}
       - if: matrix.gitleaks
         run: |
           set -euo pipefail
@@ -518,7 +567,11 @@ jobs:
           sudo tar -xzf /tmp/age.tgz -C /usr/local/bin --strip-components=1 age/age age/age-keygen
           sops --version --check-for-updates=false 2>/dev/null || sops --version
           age-keygen --version
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 50 }}
       - uses: actions/download-artifact@v4
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 50 }}
         with:
           name: parity-work
           path: ${{ runner.temp }}
@@ -527,6 +580,8 @@ jobs:
           set -euo pipefail
           tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/parity-work.tar"
           node test/split/parity.mjs test --work "$RUNNER_TEMP/parity" --part "$PART"
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 30 || 50 }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -535,6 +590,8 @@ jobs:
           path: ${{ runner.temp }}/parity/parts/${{ matrix.key }}.json
           if-no-files-found: warn
           retention-days: 7
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 50 }}
   parity-report:
     needs: [parity-build, parity-test]
     # after a failed or cancelled part too: a missing part is named in the report
@@ -545,21 +602,30 @@ jobs:
     # the red is the report step's own outcome, its summary and the parity-report artifact (the
     # supervisor's ruling, kit-895). The step carries it too, so the job's check is green as well.
     continue-on-error: true
+    # with tells_only, every step carries continue-on-error and its limit (2 x 4 + 3 + 1 = 12, 3 under 15)
     env:
       SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@v5
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 15 }}
         with:
           fetch-depth: 0
           ref: ${{ env.SHA }}
       - uses: actions/setup-node@v5
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 15 }}
         with:
           node-version: 24
       - uses: actions/download-artifact@v4
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 15 }}
         with:
           name: parity-work
           path: ${{ runner.temp }}
       - uses: actions/download-artifact@v4
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 15 }}
         with:
           pattern: parity-part-*
           path: ${{ runner.temp }}/parity/parts
@@ -575,6 +641,7 @@ jobs:
           if [ -f "$RUNNER_TEMP/parity/parity.md" ]; then cat "$RUNNER_TEMP/parity/parity.md" >> "$GITHUB_STEP_SUMMARY"; fi
           exit "$rc"
         continue-on-error: true
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 3 || 15 }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -585,3 +652,77 @@ jobs:
             ${{ runner.temp }}/parity/parity.md
           if-no-files-found: error
           retention-days: 30
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 1 || 15 }}
+  # ---- kit-1784: the pull request hears which failing tests it adds to main's last parity report ----
+  parity-tell:
+    needs: [parity-build, parity-report]
+    # after a red or skipped report too (the note then says the report can't be read); never on a cancelled run
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    # over its steps' own limits (2 + 2 + 2 + 8 = 14) and the runner's set-up and post steps, so a step's limit,
+    # which continue-on-error forgives, comes first
+    timeout-minutes: 18
+    # it only reads, and its check is never red: the job and every step carry continue-on-error (a red step
+    # alone would leave the job's check red, as parity-report's comment says), each step has a limit under the
+    # job's, and the tell ends exit 0
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      # the whole history and main's line, to pick a report of main in this pull request's history
+      - uses: actions/checkout@v5
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          fetch-depth: 0
+          ref: ${{ env.SHA }}
+      - uses: actions/setup-node@v5
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          name: parity-report
+          path: ${{ runner.temp }}/pr
+      - name: tell
+        continue-on-error: true
+        timeout-minutes: 8
+        env:
+          # read-only here, as the job's permissions say; a fork's pull request gets a read-only token whatever they say
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          # main's last report: the newest of main's last 10 finished scheduled runs whose commit is in this
+          # pull request's history and whose parity-report still downloads; each gh call bounded
+          M="$RUNNER_TEMP/main"
+          mkdir -p "$M"
+          run=''
+          sha=''
+          why="no scheduled run among main's last 10 is in this pull request's history with its parity-report (update the branch with main)"
+          if rows=$(timeout 60 gh run list -R "$REPO" --workflow test-stress.yml --branch main --event schedule --status completed --limit 10 --json databaseId,headSha --jq '.[] | "\(.databaseId) \(.headSha)"'); then
+            while read -r id at; do
+              if [[ ! "$id" =~ ^[0-9]+$ || ! "$at" =~ ^[0-9a-f]{40}$ ]]; then continue; fi
+              git merge-base --is-ancestor "$at" "$SHA" 2> /dev/null || continue
+              if timeout 40 gh run download "$id" -R "$REPO" -n parity-report -D "$M/$id" > /dev/null 2>&1 && [ -f "$M/$id/parity.json" ]; then run="$id"; sha="$at"; break; fi
+            done <<< "$rows"
+          else
+            why="gh run list failed"
+          fi
+          args=(--pr "$RUNNER_TEMP/pr/parity.json" --summary "$GITHUB_STEP_SUMMARY")
+          if [ -n "$run" ]; then
+            args+=(--main "$M/$run/parity.json" --main-run "$GITHUB_SERVER_URL/$REPO/actions/runs/$run")
+            # merges main took after that report and before this pull request's base, when main's line is known
+            if base=$(git merge-base "$SHA" origin/main 2> /dev/null) && n=$(git rev-list --count --first-parent "$sha..$base" 2> /dev/null); then args+=(--main-behind "$n"); fi
+          else
+            args+=(--main-why "$why")
+          fi
+          node test/split/parity-tell.mjs "${args[@]}" || true
+          exit 0
