@@ -19,12 +19,12 @@ let F;
 before(() => { F = fleetFixture('cp-kit-class'); });
 after(() => F?.done());
 
-// settings.md's json block with upstream_base set, in a checkout
-function setBase(dir, value) {
+// settings.md's json block with upstream_base (or another key) set, in a checkout
+function setBase(dir, value, key = 'upstream_base') {
   const sf = path.join(dir, 'docs/devteam/project/settings.md');
   const txt = fs.readFileSync(sf, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
-  fs.writeFileSync(sf, txt.replace(m[1], () => JSON.stringify({ ...JSON.parse(m[1]), upstream_base: value }, null, 2)));
+  fs.writeFileSync(sf, txt.replace(m[1], () => JSON.stringify({ ...JSON.parse(m[1]), [key]: value }, null, 2)));
 }
 // a chore PR off main changing these files (upstream_base set: a sync that adopts a release, or not)
 function chore(slug, files, { upstreamBase } = {}) {
@@ -113,10 +113,29 @@ test('K-bare: bare check-pr on a wrong-class chore is unchanged: no kit-class li
   assert.equal(kitLine(c.text), null);
 });
 
-// last: it moves main's upstream_base, which the chores above read without one
+// after the table: it moves main's upstream_base, which the chores above read without one
 test('K-kept-base: a chore that keeps the release main already names adopts nothing, in both (kit-1534 S8)', () => {
   setBase(F.old, 'v9.2.0');
   F.g(['commit', '-qam', 'main names v9.2.0'], F.old);
   F.g(['push', '-q', 'origin', 'main'], F.old);
   agree({ name: 'kept-base', files: [GOV, PROC], cls: 'gate-change', lands: false, words: SPLIT, upstreamBase: 'v9.2.0' });
+});
+
+// after the rest: the owner's standing rule it adds would approve any devteam-sync- chore above that matched
+test('K-standing-sync: an upstream file copied verbatim lands under the standing sync rule whatever the answer\'s class, in both; one that is not upstream\'s does not', () => {
+  const up = path.join(F.base, 'upstream');
+  fs.mkdirSync(up);
+  F.g(['init', '-q', '-b', 'main'], up);
+  write(path.join(up, GOV), 'devteam-sync-v9-5-0 changed this.\n'); // what chore() writes for that slug
+  F.g(['add', '-A'], up);
+  F.g(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'release'], up);
+  F.g(['tag', 'v9.5.0'], up);
+  F.g(['tag', 'v9.6.0'], up);
+  setBase(F.old, up, 'upstream_repo');
+  F.g(['commit', '-qam', 'main names its upstream'], F.old);
+  F.g(['push', '-q', 'origin', 'main'], F.old);
+  const rule = F.ok(F.old, ['ask', '--question', 'Adopt upstream releases without asking each time?', '--class', 'process-edit', '--reasons', 'owner-only', '--recommendation', 'yes', '--rule-scope', 'chore:devteam-sync'], SUP);
+  F.ok(F.old, ['answer', rule, 'yes', '--rule', 'adopt upstream devteam releases as they ship']);
+  agree({ name: 'devteam-sync-v9-5-0', files: [GOV], cls: 'gate-change', lands: true });
+  agree({ name: 'devteam-sync-v9-6-0', files: [GOV], cls: 'gate-change', lands: false, words: govWords('gate-change') });
 });
