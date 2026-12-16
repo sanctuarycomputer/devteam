@@ -134,3 +134,61 @@ test('a signal of 51 items, every one said, wakes the wait: past the cap the chi
   assert.match(out, SIGNAL_WOKE, out);
   assert.match(out, /"note:said"/, out);
 });
+
+// The fail-open checks behind the guards (final-3 and final-3b): each case here wakes the wait, or says
+// why it can't score, where the check undone would hold a key back or fail quietly.
+const said = (X, ids) => {
+  const since = Date.now() - 1000;
+  write(path.join(X.F.old, 'docs/devteam/run/wait-since'), `${since}\n`);
+  write(path.join(X.F.old, 'docs/devteam/run/wait-said'), `${JSON.stringify({ since, ids })}\n`);
+};
+// the time a hand-written line's id carries (o-YYYYMMDD-HHMMSSmmm-…)
+const atOf = (id) => { const m = /^o-(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)(\d{3})-/.exec(id); return `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}.${m[7]}Z`; };
+
+test('a key whose kept item is a line its ids don\'t hold (a source_key written as a number) still wakes, every line said: the ids fail open', async (t) => {
+  const X = fixture('mw-said-mixed');
+  t.after(() => X.F.done());
+  // the number's line first: the day's slot for the owner keeps it, and salienceOf keys it "7" as it keys
+  // the string's line, which is the only one signalKeyOf files under "7"
+  const a = X.F.hand('owner', { type: 'observation', subject: 'mixed', kind: 'note', source_key: 7, detail: 'as a number', severity: 1, valence: 0 }, 120000);
+  const b = X.F.hand('owner', { type: 'observation', subject: 'mixed', kind: 'note', source_key: '7', detail: 'as a string', severity: 1, valence: 0 }, 119000);
+  said(X, [a, b]);
+  const { code, out } = await startWait(X, {}, 0.1).done;
+  assert.equal(code, 0);
+  assert.match(out, SIGNAL_WOKE, out);
+  assert.match(out, /"7"/, out);
+});
+
+test('a key already in the marks whose lines a report said is decided as before: risen past its mark, it wakes the wait', async (t) => {
+  const X = fixture('mw-said-marked');
+  t.after(() => X.F.done());
+  // marked when it stood at S 0.1, two hours' lines since, every one said: risen by RISEN (0.2) or more, the
+  // old rule wakes on it, where a key new to the marks would be held back as said
+  const old = X.F.hand('owner', { type: 'observation', subject: 'marked', kind: 'note', detail: 'the first', severity: 1, valence: 0 }, 2 * 3600000);
+  const neu = X.F.hand('owner', { type: 'observation', subject: 'marked', kind: 'note', detail: 'a newer one', severity: 1, valence: 0 }, 120000);
+  const ago = Date.now() - 90 * 60000;
+  write(path.join(X.F.old, 'docs/devteam/run/wait-signals.json'), `${JSON.stringify({ keys: { 'note:marked': { at: ago, s: 0.1, since: atOf(old), from: ago, newest: Date.parse(atOf(old)) } }, woke: [], deferred: [] })}\n`);
+  said(X, [old, neu]);
+  // the two-hour-old line raises high findings (salient-unanswered, owner-unread): acked, as the fixture
+  // acks its own, so the report is the signal's
+  for (const x of JSON.parse(X.F.sup(['metrics', '--json'])).findings.filter((y) => y.severity === 'high')) X.F.sup(['ack', x.kind, x.subject, '--reason', 'test']);
+  const { code, out } = await startWait(X, {}, 0.1).done;
+  assert.equal(code, 0);
+  assert.match(out, SIGNAL_WOKE, out);
+  assert.match(out, /"note:marked"/, out);
+});
+
+test('a wait a look ends before any snapshot read the signals says why its report has none', async (t) => {
+  const X = fixture('mw-look-unread');
+  t.after(() => X.F.done());
+  // every messages child fails, so no snapshot scores the signals; a minute's cycle, so a look ends it
+  const w = startWait(X, { DEVTEAM_TEST_WAIT_CYCLE_MS: '60000', DEVTEAM_TEST_WAIT_FAIL_MESSAGES: '99' });
+  try {
+    await untilLine(w, (l) => l.cycle === 0, 'the startup snapshot');
+    const id = X.F.hand('owner', { type: 'observation', subject: 'web', kind: 'note', detail: 'the owner, for a look', severity: 1, valence: 0 }, 0);
+    const { code, out } = await w.done;
+    assert.equal(code, 0);
+    assert.ok(out.startsWith(`something needs you:\n  1 new line(s) from the owner: ${id} `), out);
+    assert.match(out, /^the signals couldn't be read, or their wake marks kept \("no snapshot has read them yet; the next wait does"\): signals --json$/m, out);
+  } finally { w.kill(); }
+});
