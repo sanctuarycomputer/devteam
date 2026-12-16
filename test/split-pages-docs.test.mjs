@@ -14,6 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })() ? "the split tool's own test: it reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole), and a split tree (package.json devteam.layout 2), like the package, has its CLI in modules" : false;
 const splitSrc = path.join(root, 'test', 'split');
 const tool = path.join(splitSrc, 'split.mjs');
 const AREA = 'pages-docs';
@@ -100,7 +101,7 @@ test('P2: at HEAD the README names the modules where it named devteam.mjs\'s cod
 });
 
 // ---- a commit whose README and pages moved on: the README patch is stale, the pages still go ----
-test('P3: where the README lines changed, the README patch is reported stale and the pages are still deleted', { skip: SPLIT_SKIP }, () => {
+test('P3: where the README lines changed, the README patch is reported stale and the pages are still deleted', { skip: SPLIT_TREE || SPLIT_SKIP }, () => {
   const repo = path.join(tmp, 'drift');
   const put = (f, t) => { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), t); };
   const show = (f) => run('git', ['-C', root, 'show', `${sha}:${f}`]).stdout;

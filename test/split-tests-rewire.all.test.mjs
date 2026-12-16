@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })() ? "the split tool's own test: it reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole), and a split tree (package.json devteam.layout 2), like the package, has its CLI in modules" : false;
 const tool = path.join(root, 'test', 'split', 'split.mjs');
 const splitSrc = path.join(root, 'test', 'split');
 const AREA = path.join(splitSrc, 'overlay', 'tests');
@@ -89,7 +90,7 @@ const expectItems = () => ['rule cli-source', 'rule test-reads', 'file test/cli-
 
 // D: another area's files/ file (package-release's test/release/package-check.mjs) is that area's, so the
 // rule leaves it rather than claim it too (a conflict leaves the whole rule out)
-test('W1d: in tree D (the whole overlay) the tests area is applied whole, nothing of it stale, no conflict naming it', () => {
+test('W1d: in tree D (the whole overlay) the tests area is applied whole, nothing of it stale, no conflict naming it', { skip: SPLIT_TREE }, () => {
   for (const [n, T] of [['D', D]]) {
     assert.equal(T.status, 0, `tree ${n}: ${T.err}`);
     assert.deepEqual(items(mine(T, 'applied')), expectItems(), `tree ${n}: every item of the tests area is applied`);

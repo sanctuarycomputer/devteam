@@ -25,6 +25,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })() ? "the split tool's own test: it reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole), and a split tree (package.json devteam.layout 2), like the package, has its CLI in modules" : false;
 const AREA = 'package-docs';
 const areaDir = path.join(root, 'test', 'split', 'overlay', AREA);
 const SUP = 'docs/devteam/process/supervisor.md';
@@ -103,7 +104,7 @@ function insertion(file) {
   return b.slice(p, b.length - s);
 }
 
-test('D1: the area applies to a tree generated at HEAD, its patches applied and none stale or in conflict', { skip: SPLIT_DRIFT }, () => {
+test('D1: the area applies to a tree generated at HEAD, its patches applied and none stale or in conflict', { skip: SPLIT_TREE || SPLIT_DRIFT }, () => {
   assert.equal(split.status, 0, `split exited ${split.status}: ${split.stderr}`);
   assert.ok(report?.overlay, `split --json printed no overlay report: ${split.stdout.slice(0, 200)}`);
   const ov = report.overlay;
