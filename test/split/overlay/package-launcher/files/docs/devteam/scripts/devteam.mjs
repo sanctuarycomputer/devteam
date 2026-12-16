@@ -212,7 +212,7 @@ function launch(kitMain, gitEnv) {
     // main can't be read (no ref, or a setting it can't use) and no pin is there to read (kit-1749): main's kit runs,
     // as it would with no pin, and says what it says. A pin file that is there, or a git that failed, is refused.
     // every branch main could be: main, and the working file's (committedPin's own refs resolved to nothing, or it
-    // read the settings at origin/HEAD, HEAD, or one of these)
+    // read the settings at origin/HEAD or one of these)
     let w;
     try { w = JSON.parse(fs.readFileSync(path.join(kitMain, 'project', 'settings.md'), 'utf8').match(/```json devteam\s*\n([\s\S]*?)\n```/)?.[1] ?? '{}')?.main_branch; } catch {}
     const there = c.bad || c.refs ? pinThere(kitMain, gitEnv, ['main', w]) : '';

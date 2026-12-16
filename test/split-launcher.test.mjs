@@ -708,6 +708,22 @@ test("L10e: with a pin, a main_branch git refuses is refused and never reaches g
   } finally { unpin(PROJ); }
 });
 
+test("L10f: where main's pin can't be read, a git that can't say whether a pin is there is refused, never taken for none", { skip }, () => {
+  // no pin anywhere, so with git answering main's kit runs (L10a); git fails only the one question pinThere asks
+  const bin = path.join(tmp, 'catfail');
+  const real = run('sh', ['-c', 'command -v git']).stdout.trim();
+  assert.ok(real, 'git is on PATH');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\n[ "$*" = "cat-file --batch-check" ] && exit 128\nexec ${real} "$@"\n`, { mode: 0o755 });
+  withBranch(PROJ, 'nope', () => {
+    const h = help(PROJ, { PATH: `${bin}${path.delimiter}${NOBIN}${path.delimiter}${process.env.PATH}` });
+    assert.deepEqual(h.trace, [`${S(PROJ, 'devteam.mjs')} -`], 'cat-file exits 128: the launcher alone');
+    assert.equal(h.status, 1, h.err);
+    assert.match(h.err, /neither origin\/nope nor nope resolves/, 'cat-file exits 128: the refusal');
+    assert.match(h.err, /git couldn't say whether it is: it exited 128/, "cat-file exits 128: says git couldn't say");
+  });
+});
+
 test('L4c: current missing, older or another version: main\'s cli.mjs package install runs for main\'s pin, once, in main\'s checkout, then the install runs', { skip }, () => {
   const cases = [
     ['missing', () => {}],
