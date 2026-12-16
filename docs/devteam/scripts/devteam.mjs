@@ -2649,7 +2649,8 @@ function parseLines(text, file, { firstLine = 1, validate = true, skip = null, n
   (text ?? '').split('\n').forEach((raw, i) => {
     if (!raw.trim() || skip?.(raw)) return;
     const n = i + firstLine;
-    if (raw.length > LINE_MAX) return void errors.push(`${file}:${n}: longer than ${LINE_MAX} bytes`);
+    // outside@1 (kit-1416): an outside file's line is held to its bytes as written, newline included; every other file's, as before
+    if ((typeof file === 'string' && file.startsWith('outside/') ? Buffer.byteLength(raw) + 1 : raw.length) > LINE_MAX) return void errors.push(`${file}:${n}: longer than ${LINE_MAX} bytes`);
     let o;
     try {
       o = JSON.parse(raw);

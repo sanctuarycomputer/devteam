@@ -28,7 +28,7 @@ before(() => {
   PROBE = path.join(path.dirname(kitFile), 'outside-contract-probe.mjs');
   CALLS = path.join(F.base, 'calls.json');
   // the file OUTSIDE_CALLS names holds a list of calls [fn, ...args]; the probe prints their results, in order
-  const names = ['writerClass', 'writerOfFile', 'integrity', 'checkLine', 'provenanceOf', 'stageOf', 'outsideRowProblems', 'outsideFields'];
+  const names = ['writerClass', 'writerOfFile', 'integrity', 'checkLine', 'parseLines', 'provenanceOf', 'stageOf', 'outsideRowProblems', 'outsideFields'];
   fs.writeFileSync(PROBE, `${src.slice(0, a)}/* dispatch start */\n{\n  const calls = JSON.parse(fs.readFileSync(process.env.OUTSIDE_CALLS, 'utf8'));\n  const fns = { ${names.map((n) => `${n}: (...x) => ${n}(...x)`).join(', ')}, SOURCE_FOR: () => SOURCE_FOR };\n  out(JSON.stringify(calls.map(([fn, ...args]) => fns[fn](...args) ?? null)));\n}\n${src.slice(b)}`);
 });
 after(() => F?.done());
@@ -142,6 +142,16 @@ test('C5-C9 integrity refuses, naming why: the wrong file, another type or sourc
   const full = outsideLine({ detail: 'x'.repeat(LINE_MAX - size(outsideLine({ detail: '' }))) });
   assert.equal(size(full), LINE_MAX);
   assert.deepEqual(judge([['full', full], ['over', { ...full, detail: `${full.detail}x` }]]).map((r) => r.integrity === null), [true, false], 'C8: the limit is 4,096 bytes');
+  // as written, read as every reader reads it: over 4,096 bytes but under 4,096 characters, each compact form well under
+  const wide = outsideLine({ detail: '会'.repeat(1000) }), text = JSON.stringify(wide);
+  const raws = [text.replace('{"v":1,', `{"v":1,${' '.repeat(800)}`), text.replace('"subject":', `"subject":"${'s'.repeat(800)}","subject":`), text.replace('{"v":1,', `{"v":1,"zzz":"${'z'.repeat(800)}",`)];
+  assert.ok(size(wide) < LINE_MAX && raws.every((r) => Buffer.byteLength(`${r}\n`) > LINE_MAX && r.length < LINE_MAX));
+  const read = probe(raws.map((r) => ['parseLines', r, fileOf(wide), { validate: false }]));
+  read.forEach((p, i) => assert.ok(p.lines.length === 0 && /longer than 4096 bytes/.test(p.errors.join()), `C8: line ${i + 1} as written (padded, a duplicate key, an unknown field): ${JSON.stringify(p.errors)}`));
+  // another file's line over 4,096 bytes but not characters reads as before
+  const big = { ...plainSup, detail: '会'.repeat(1400) };
+  const [kept] = probe([['parseLines', JSON.stringify(big), 'supervisor-2026-12.jsonl', { validate: false }]]);
+  assert.ok(Buffer.byteLength(JSON.stringify(big)) > LINE_MAX && kept.lines.length === 1 && kept.errors.length === 0, `C8: a supervisor line of ${Buffer.byteLength(JSON.stringify(big))} bytes reads as before: ${JSON.stringify(kept.errors)}`);
 });
 
 test('C10-C11 provenance and stage: outside by the writer, never by the word', () => {
