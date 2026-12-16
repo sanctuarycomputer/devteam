@@ -3256,7 +3256,11 @@ const durableLogDir = () => path.join(projectDir, 'log');
 // A planner's graph (feature and ticket lines) goes in plan-<feature>.jsonl in its worktree and
 // lands with the plan PR; everything else it writes is live, like everyone else's.
 const GRAPH_TYPES = ['feature', 'ticket'];
-const logFileFor = (by, type) => (by === 'owner' || by === 'supervisor' || (writerClass(by) === 'planner' && !GRAPH_TYPES.includes(type)) ? `${by}-${nowIso().slice(0, 7)}.jsonl` : `${by}.jsonl`);
+const logFileFor = (by, type) => (writerClass(by) === 'outside' ? `outside/${by}.jsonl` : by === 'owner' || by === 'supervisor' || (writerClass(by) === 'planner' && !GRAPH_TYPES.includes(type)) ? `${by}-${nowIso().slice(0, 7)}.jsonl` : `${by}.jsonl`);
+// The outside folder (outside@1) of the live log, then of this checkout's copy: the .jsonl files in each, as
+// every reader names them (outside/<writer>.jsonl). No fold lists it: what carries outside lines asks here.
+// One not made yet holds none; one that can't be read throws, and is never taken for empty.
+const outsideDirs = () => [liveLogDir(), durableLogDir()].map((d) => path.join(d, 'outside')).map((d) => (fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).sort().map((f) => `outside/${f}`) : []));
 const isPlanFile = (name) => name.startsWith('plan-') && !MONTHLY.test(name.replace(/\.jsonl$/, ''));
 
 // The ticket/ or plan/ branch of the cwd's own checkout, as the caller can't steer it: every GIT_*
@@ -3917,6 +3921,11 @@ function appendLog(fields, by = logWriter(), { unless = null } = {}) {
   // kit-1819: before anything is touched (the owner cursor, the file, a pane after it), a supervisor's
   // role that would write as a ticket, a plan or a thread's session writes nothing, whatever by says
   if (!writerAgrees()) die(`nothing is written: DEVTEAM_ROLE is supervisor, but this ${process.env.DEVTEAM_TICKET || process.env.DEVTEAM_FEATURE ? 'session' : 'checkout'} writes as ${logWriter()}, and the role never decides who a line is from${supervisorWayOut()}`);
+  // kit-1417: an outside writer is a file, never a session. Its lines come from the outside path alone, which
+  // runs as the supervisor and names the writer in by; a session (its ticket, or its branch) of such a name writes nothing
+  const b = process.env.DEVTEAM_TICKET ? null : sessionBranch();
+  const me = b ? (b.kind === 'ticket' ? b.name : '') : process.env.DEVTEAM_TICKET;
+  if (OUTSIDE_WRITER.test(me) || (writerClass(by) === 'outside' && logWriter() !== 'supervisor')) die(`log line refused: an outside writer's lines belong in outside/${OUTSIDE_WRITER.test(me) ? me : by}.jsonl, and only the supervisor's outside commands write there, never a session of its own`);
   fields = redactClaimLinks(fields);
   const type = fields.type;
   // tests only: whether this write came while a read phase's caches were still on (readsAtOneSha)
@@ -3952,8 +3961,9 @@ function appendLog(fields, by = logWriter(), { unless = null } = {}) {
   build(nowIso());
   const planner = isPlanFile(file);
   const dir = planner ? durableLogDir() : liveLogDir();
-  fs.mkdirSync(dir, { recursive: true });
   const target = path.join(dir, file);
+  // the file's own folder, which holds its lock too: an outside writer's is outside/ under the log's
+  fs.mkdirSync(path.dirname(target), { recursive: true });
   let result;
   let held = null;
   withLock(target, () => {
