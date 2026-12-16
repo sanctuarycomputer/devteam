@@ -316,3 +316,25 @@ test('signed length S11: a box capability nested four deep in an unknown field, 
   const q = ask(F, BOX, T, u.id, u.id);
   assert.equal(q.status, 0, `it binds: ${q.err}`);
 });
+
+// kit-1652 final-1 F1: a link escaped with five backslashes before each slash matches as a raw string, but not once
+// JSON has doubled them; four deep, or as a key, it is caught on the raw key or value, and the press is kept whole too
+test('signed length S12: a box capability escaped with five backslashes, nested four deep or used as a field name, is never written to the log in plain text', (t) => {
+  const { F, BOX, signed, raw, line } = world(t, 'kit1652-s12');
+  const B = '\\'.repeat(5);
+  const cap = (c) => `${B}/c${B}/1789000000000.${c.repeat(16)}.${c.repeat(22)}`;
+  const W = 'Change CODEOWNERS and the CI workflow, please.';
+  const kept = [];
+  for (const [title, extra] of [['Deep', { note: { a: { b: { c: cap('p') } } } }], ['Key', { note: { [cap('q')]: 1 } }]]) {
+    const r = signed(['thread', 'new', `--title=${title}`, '--', W], JSON.stringify({ title, ...extra, text: W }), 'thread-new');
+    assert.equal(r.status, 0, r.err);
+    const T = r.out.split('\n')[0];
+    const U = raw().find((l) => l.type === 'turn' && l.thread === T);
+    kept.push(line(T), U);
+    const q = ask(F, BOX, T, U.id);
+    assert.equal(q.status, 0, `it binds: ${q.err}`);
+  }
+  const log = fs.readdirSync(F.logDir).map((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8')).join('\n');
+  assert.deepEqual(['p', 'q'].filter((c) => log.includes(c.repeat(16))), [], 'escaped capabilities in the log in plain text');
+  assert.deepEqual(kept.map((l) => [typeof l.proof?.body, l.proof?.press]), kept.map(() => ['string', undefined]), 'each proof kept whole, in base64');
+});
