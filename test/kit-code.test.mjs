@@ -49,12 +49,21 @@ test('D1 declIn: a declaration whole, without its export, whatever it is and whe
   assert.throws(() => declIn(text, 'words'), /words is declared once in the text, not 0 times/, 'D1 an inner one is not a top-level one');
   assert.throws(() => declIn('const a = 1;\nconst a = 2;\n', 'a'), /a is declared once in the text, not 2 times/, 'D1 twice');
   assert.throws(() => declIn('const a = [\n  1,\n', 'a'), /the end of a is not found/, 'D1 cut short');
+  for (const [why, first] of [['a block comment after it', 'const a = 1; /* one */'], ['no semicolon', 'const a = 1'], ['a deeper comment under it', 'const a = 1;\n  // one']]) {
+    for (const next of ['const b = 2;', 'export function b() {\n}', 'const { b } = c;']) assert.throws(() => declIn(`${first}\n${next}\n`, 'a'), /the end of a is not found before the next declaration/, `D1 never with the next one: ${why}, ${next}`);
+  }
+  const page = 'const page = `one;\nconst b = 2;\n`;';
+  assert.equal(declIn(`${page}\nconst c = 3;\n`, 'page'), page, 'D1 a declaration inside its template is its own');
 });
 
 test('D2 innerDecl: a declaration inside another, ended at its own indent', () => {
   const text = 'function outer() {\n  const T = {\n    a: {\n    },\n    b: 2,\n  };\n  return T;\n}\n';
   assert.equal(innerDecl(text, 'T', 'outer'), 'const T = {\n    a: {\n    },\n    b: 2,\n  };');
   assert.throws(() => innerDecl(text, 'U', 'outer'), /U is declared once in outer, not 0 times/);
+  for (const [other, whose] of [['function other() {\n  x = 9;\n}', "another function's"], ['x = 9;', "the top level's"]]) {
+    assert.equal(innerDecl(`function one() {\n  let x;\n  return () => x;\n}\n${other}\n`, 'x'), 'let x;', `D2 a bare one never takes ${whose} value`);
+  }
+  assert.throws(() => innerDecl('function f() {\n  const a = 1\n  const b = 2;\n}\n', 'a'), /the end of a is not found before the next declaration/, 'D2 never with the next one');
 });
 
 test('D3 kitDecl and kitInner: from the one script that holds it, at the source and in the package', () => {
@@ -97,7 +106,22 @@ test("D5 kitProbe: the kit started as its command is, then the probe's own state
     assert.throws(() => kitProbe(dir, 'other.mjs', { names: ['gone'], body: '' }), /no script of the kit declares gone/, `D5 ${label}: a name the kit lacks`);
     assert.ok(!fs.existsSync(path.join(dir, 'scripts/other.mjs')), `D5 ${label}: nothing written`);
   }
-  assert.throws(() => kitProbe(kit, 'dtr-probe.mjs', { names: [], body: '' }), /is the checkout's own kit; probe a copy/, 'D5 never in the checkout');
+  assert.throws(() => kitProbe(kit, 'dtr-probe.mjs', { names: [], body: '' }), /is in the checkout's own kit; probe a copy/, 'D5 never in the checkout');
+  // the same through a link: to the kit, and to its scripts from a folder of the test's own
+  const link = path.join(tmp, `k${++n}`), linked = path.join(tmp, `k${++n}`);
+  fs.symlinkSync(kit, link);
+  fs.mkdirSync(linked);
+  fs.symlinkSync(path.join(kit, 'scripts'), path.join(linked, 'scripts'));
+  for (const [dir, why] of [[link, 'a link to it'], [linked, 'a link to its scripts']]) assert.throws(() => kitProbe(dir, 'dtr-probe.mjs', { names: [], body: '' }), /is in the checkout's own kit; probe a copy/, `D5 never in the checkout: ${why}`);
+  // nor anywhere else outside the kit it is given
+  const a = source(), b = put({});
+  fs.mkdirSync(b, { recursive: true });
+  fs.symlinkSync(path.join(a, 'scripts'), path.join(b, 'scripts'));
+  assert.throws(() => kitProbe(b, 'probe.mjs', { names: ['out'], body: '' }), /scripts\/probe\.mjs is outside /, 'D5 scripts linked to another kit');
+  assert.throws(() => kitProbe(a, '../../dtr-out.mjs', { names: ['out'], body: '' }), /scripts\/\.\.\/\.\.\/dtr-out\.mjs is outside /, 'D5 a path that leaves the kit');
+  fs.symlinkSync(path.join(tmp, 'dtr-gone.mjs'), path.join(a, 'scripts/gone.mjs'));
+  assert.throws(() => kitProbe(a, 'gone.mjs', { names: ['out'], body: '' }), /scripts\/gone\.mjs is there already/, 'D5 never through a link at its own path');
+  for (const f of [path.join(a, 'scripts/probe.mjs'), path.join(tmp, 'dtr-out.mjs'), path.join(tmp, 'dtr-gone.mjs')]) assert.ok(!fs.existsSync(f), `D5 nothing written: ${f}`);
   assert.ok(!fs.existsSync(path.join(kit, 'scripts/dtr-probe.mjs')), 'D5 the checkout: nothing written');
 });
 

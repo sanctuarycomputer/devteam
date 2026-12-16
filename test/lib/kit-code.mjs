@@ -17,13 +17,20 @@
 //   kitProbe(kitDir, file, { names, body })
 //                                 writes scripts/<file>: a script that starts the kit as its command does, then runs
 //                                 body (statements) in place of the command, with names, fs and path in scope. One probe a kit:
-//                                 at the source it is a second copy of the script, which every later look-up would find
+//                                 at the source it is a second copy of the script, which every later look-up would find.
+//                                 Refuses a script that is there, and a path that, past every link, is in the checkout's
+//                                 own kit or outside kitDir
 //   copyWithImports(root, rel, to)  copies root/rel to to/rel with every file it imports by a relative path, and what
-//                                 those import; fails naming the importer and the import when one is missing
+//                                 those import; fails naming the importer and the import when one is missing. Not followed:
+//                                 a dynamic import, one after a comment on its line, one with a comment before its `from`,
+//                                 and a list whose comment holds a `}`
 // A declaration ends at the first line that ends in `;` or `}` (a comment may follow), where the next line with
-// text is indented no deeper than the declaration, and the text so far parses. A statement that declares several
-// (`const A = 1, B = 2;`) is found by its first name, and holds them all. One declared bare (`let A;`) and given its
-// value by one statement at the same indent is `let A = …;`: the package fills some names in at its start.
+// text is indented no deeper than the declaration, and the text so far parses. One that would run on into the next
+// declaration is refused: a block comment after it, no `;`, or a deeper comment under it. Two limits: it is cut at a `}`
+// whose statement goes on with `.x` on the next line at its own indent, and one with an `await` of its own never parses
+// as a script, so it is refused, after a slow read of all the text under it. A statement that declares several
+// (`const A = 1, B = 2;`) is found by its first name, and holds them all. One declared bare (`let A;`) at column 0 and given
+// its value by one statement there is `let A = …;`: the package fills some names in at its start.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -44,9 +51,13 @@ function statement(lines, i, first, indent, name) {
     while (k < lines.length && !lines[k].trim()) k++;
     return /[;}]\s*(?:\/\/.*)?$/.test(j === i ? first : lines[j]) && (k >= lines.length || /^[ \t]*/.exec(lines[k])[0].length <= indent.length);
   };
+  const upTo = (j) => [first, ...lines.slice(i + 1, j + 1)].join('\n');
+  const next = new RegExp(`^${indent}(?:export )?${KEYWORD}(?![\\w$])`);
   let end = i, body = first;
-  while (!(ends(end) && parses(body = [first, ...lines.slice(i + 1, end + 1)].join('\n')))) {
+  while (!(ends(end) && parses(body = upTo(end)))) {
     assert.ok(++end < lines.length, `kit-code: the end of ${name} is not found`);
+    // whole before this line, so this one is not inside it: two declarations, not one
+    assert.ok(!(next.test(lines[end]) && parses(upTo(end - 1))), `kit-code: the end of ${name} is not found before the next declaration`);
   }
   return body;
 }
@@ -60,9 +71,9 @@ function declsIn(text, name, indent, want = () => true) {
     if (!m || !want(m[3])) return;
     const first = l.slice(m[1].length).replace(/^export /, '');
     // the package declares what its start fills in as `export let X;`, and gives it its value in one place
-    const given = first === `let ${m[3]};` ? lines.flatMap((x, j) => (x.startsWith(`${m[1]}${m[3]} = `) ? [j] : [])) : [];
+    const given = !m[1] && first === `let ${m[3]};` ? lines.flatMap((x, j) => (x.startsWith(`${m[3]} = `) ? [j] : [])) : [];
     const at = given.length === 1 ? given[0] : i;
-    out.push({ name: m[3], text: statement(lines, at, at === i ? first : `let ${lines[at].slice(m[1].length)}`, m[1], m[3]) });
+    out.push({ name: m[3], text: statement(lines, at, at === i ? first : `let ${lines[at]}`, m[1], m[3]) });
   });
   return out;
 }
@@ -104,10 +115,14 @@ const fnsOf = (all, names, scope, also) => vm.runInContext(`${declsOf(all, [...a
 
 // the first statement of the kit's dispatch: the command given, or help
 const DISPATCH = "if (!command || command === 'help' || command === '--help') out(HELP);";
+const within = (dir, p) => p.startsWith(dir + path.sep);
 export function kitProbe(kitDir, file, { names, body }) {
   const at = path.join(kitDir, 'scripts', file);
-  assert.notEqual(fs.realpathSync(kitDir), fs.realpathSync(OWN), `kit-code: ${kitDir} is the checkout's own kit; probe a copy`);
-  assert.ok(!fs.existsSync(at), `kit-code: scripts/${file} is there already`);
+  // where the write lands, past every link
+  const real = path.join(fs.realpathSync(path.dirname(at)), path.basename(at));
+  assert.ok(!within(fs.realpathSync(OWN), real), `kit-code: scripts/${file} of ${kitDir} is in the checkout's own kit; probe a copy`);
+  assert.ok(within(fs.realpathSync(kitDir), real), `kit-code: scripts/${file} is outside ${kitDir}`);
+  assert.ok(!fs.lstatSync(at, { throwIfNoEntry: false }), `kit-code: scripts/${file} is there already`);
   const all = scripts(kitDir);
   const held = names.map((n) => [n, holderOf(all, n).file]);
   if (path.basename(kitEntry(kitDir)) === 'cli.mjs') {
