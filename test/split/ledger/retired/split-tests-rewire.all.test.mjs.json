@@ -1,0 +1,19 @@
+{
+  "file": "test/split-tests-rewire.all.test.mjs",
+  "source_sha256": "62e47992f775b0f981c869a55c0aa10e35ee0a90b27405f2c1e55c8f38b271db",
+  "authors": [
+    "kit-1778-retire-old-page-and-split-only-tests"
+  ],
+  "reviewer": "kit-1778's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "W1d: in tree D (the whole overlay) the tests area is applied whole, nothing of it stale, no conflict naming it",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks that the split applies the tests overlay area whole in a tree the tool generates at HEAD. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    }
+  ]
+}

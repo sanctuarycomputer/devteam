@@ -15,6 +15,9 @@
 //     `--- a/<path>` and `+++ b/<path>`, and set PRE to the SHA-256 of the patch's context and removed
 //     lines joined by newlines. A patch that fails against text HEAD still has fails; every patch is
 //     checked, and its pre-image must hash to PRE (D1).
+// kit-1778: in a split tree (SPLIT_TREE: the package's layout, as the parity run's tree has it) there is no
+// single-file kit to split, and the docs are the area's result: D2 and D3 check this checkout's doc holds its
+// patch's added line as its paragraph, and that line's insertion is the approved text; D1 skips.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -25,6 +28,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })() ? "the split tool's own test: it reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole), and a split tree (package.json devteam.layout 2), like the package, has its CLI in modules" : false;
 const AREA = 'package-docs';
 const areaDir = path.join(root, 'test', 'split', 'overlay', AREA);
 const SUP = 'docs/devteam/process/supervisor.md';
@@ -50,17 +54,17 @@ after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const head = run('git', ['-C', root, 'rev-parse', 'HEAD']).stdout.trim();
 const atHead = (f) => run('git', ['-C', root, 'show', `${head}:${f}`]).stdout;
 const out = path.join(tmp, 'tree');
-const split = run(process.execPath, [path.join(root, 'test', 'split', 'split.mjs'), '--at', head, '--out', out, '--json'], { cwd: tmp });
+const split = SPLIT_TREE ? null : run(process.execPath, [path.join(root, 'test', 'split', 'split.mjs'), '--at', head, '--out', out, '--json'], { cwd: tmp });
 let report = null;
-try { report = JSON.parse(split.stdout); } catch { /* D1 names it */ }
+try { report = SPLIT_TREE ? null : JSON.parse(split.stdout); } catch { /* D1 names it */ }
 const inTree = (f) => fs.readFileSync(path.join(out, f), 'utf8');
 
 // split-tool's drift kinds (test/split-tool.test.mjs, DRIFT), the only stops that skip
 const SPLIT_DRIFT_KINDS = [/^split: manifest\.json: manifest: module .+ (?:is not in the source|starts at line \d+, not after .+|must start at line 1)$/,
   /^split: manifest\.json: module .+ is \d+ lines, over the cap of \d+$/, /^split: manifest\.json: the declaration at line \d+ .* binds names the split can't read whole/,
   /^split: nothing written$/];
-const splitLines = split.stderr.trim().split('\n').filter(Boolean);
-const SPLIT_DRIFT = split.status === 1 && splitLines.length > 0 && splitLines.every((l) => SPLIT_DRIFT_KINDS.some((re) => re.test(l)))
+const splitLines = SPLIT_TREE ? [] : split.stderr.trim().split('\n').filter(Boolean);
+const SPLIT_DRIFT = !SPLIT_TREE && split.status === 1 && splitLines.length > 0 && splitLines.every((l) => SPLIT_DRIFT_KINDS.some((re) => re.test(l)))
   ? `HEAD's split stopped on manifest drift, so no tree to check (split-tool's H tests name it): ${splitLines.slice(0, 2).join('; ')}` : false;
 // A patch's pre-image: its context and removed lines, as the doc had them when it was written. PRE pins
 // its SHA-256, so a patch edited or regenerated without its hash is caught (D1), and drift is judged
@@ -86,6 +90,24 @@ const DRIFT = { [SUP]: drift(SUP), [CODE]: drift(CODE) };
 // except one, and that one is the old line with a single run of text added.
 function insertion(file) {
   const para = PRE[file].para;
+  if (SPLIT_TREE) {
+    // the doc as shipped: its paragraph is the patch's added line, and the run of text that line adds to
+    // the removed one (the same prefix and suffix rule as below) is what the tests judge
+    const lines = fs.readFileSync(path.join(areaDir, 'patches', PRE[file].patch), 'utf8').split('\n');
+    const minus = lines.filter((l) => l.startsWith('-') && !l.startsWith('---')).map((l) => l.slice(1));
+    const plus = lines.filter((l) => l.startsWith('+') && !l.startsWith('+++')).map((l) => l.slice(1));
+    assert.ok(minus.length === 1 && plus.length === 1, `${PRE[file].patch}: one line removed and one added, not ${minus.length} and ${plus.length}`);
+    const doc = fs.readFileSync(path.join(root, file), 'utf8').split('\n').filter((l) => l.startsWith(para));
+    assert.equal(doc.length, 1, `${file}: ${doc.length} lines start the paragraph ${para}`);
+    assert.equal(doc[0], plus[0], `${file}: the paragraph is not ${PRE[file].patch}'s added line`);
+    const [a, b] = [minus[0], plus[0]];
+    let p = 0;
+    while (p < a.length && a[p] === b[p]) p++;
+    let s = 0;
+    while (s < a.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+    assert.equal(p + s, a.length, `${file}: the paragraph's own words changed, not only an insertion`);
+    return b.slice(p, b.length - s);
+  }
   const was = atHead(file).split('\n');
   const now = inTree(file).split('\n');
   assert.equal(now.length, was.length, `${file}: the tree's copy has ${now.length} lines, HEAD's ${was.length}`);
@@ -103,7 +125,7 @@ function insertion(file) {
   return b.slice(p, b.length - s);
 }
 
-test('D1: the area applies to a tree generated at HEAD, its patches applied and none stale or in conflict', { skip: SPLIT_DRIFT }, () => {
+test('D1: the area applies to a tree generated at HEAD, its patches applied and none stale or in conflict', { skip: SPLIT_TREE || SPLIT_DRIFT }, () => {
   assert.equal(split.status, 0, `split exited ${split.status}: ${split.stderr}`);
   assert.ok(report?.overlay, `split --json printed no overlay report: ${split.stdout.slice(0, 200)}`);
   const ov = report.overlay;

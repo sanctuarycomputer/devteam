@@ -11,7 +11,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { canDrive } from './lib/chrome.mjs';
 import { schema } from './fixtures/browser/check.mjs';
-import { site, own, standIn, cli, e, a, devWindows, statusJson, valid, lines, ok, snap, refOf, dashLines, dashSame, dashboard, browserFile } from './lib/kit-1207-browser.mjs';
+import { site, own, standIn, cli, e, a, devWindows, statusJson, valid, lines, ok, snap, refOf, dashLog, dashLines, dashSame, dashboard, browserFile } from './lib/kit-1207-browser.mjs';
+import { until } from './lib/kit.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
 const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
@@ -111,8 +112,17 @@ test('S1 help and prompt', opts, async () => {
   assert.ok(p.stdout.includes('never type a password or one-time code yourself (supervisor.md, The browser: outside websites)'), 'the supervisor prompt says never to type one, citing the section');
 });
 
-test('B4 the dashboard is refused', opts, async () => {
+// B4 to B6 count the dashboard log's lines. Its last start-up line is its hub's (up, or why not), written
+// after the dashboard has read its kit's version (git calls that can take seconds on a loaded runner), so
+// they count once that line is there, never after a quiet window (kit-1866)
+async function dashboardUp() {
   const port = await dashboard();
+  await until(() => dashLog().some((l) => /\] hub(?: on http:\/\/127\.0\.0\.1:\d+|: .*)$/.test(l)), "the dashboard's hub line");
+  return port;
+}
+
+test('B4 the dashboard is refused', opts, async () => {
+  const port = await dashboardUp();
   const before = dashLines(), seen0 = standIn.rec.requests;
   const r = await cli(a, ['open', `http://127.0.0.1:${port}/`]);
   assert.equal(r.status, 1, r.out);
@@ -125,7 +135,7 @@ test('B4 the dashboard is refused', opts, async () => {
 });
 
 test('B6 https on the dashboard port', opts, async () => {
-  const port = await dashboard();
+  const port = await dashboardUp();
   const before = dashLines(), seen0 = standIn.rec.requests;
   const r = await cli(a, ['open', `https://127.0.0.1:${port}/`]);
   assert.equal(r.status, 1, r.out);
@@ -137,7 +147,7 @@ test('B6 https on the dashboard port', opts, async () => {
 });
 
 test('B5 a redirect to it is refused', opts, async () => {
-  const port = await dashboard();
+  const port = await dashboardUp();
   const before = dashLines(), seen0 = standIn.rec.requests;
   for (const to of [`http://127.0.0.1:${port}/`, `http://127.0.0.1:${standIn.port}/`]) {
     await ok(a, ['open', `${site.origin}/go?to=${encodeURIComponent(to)}`]);

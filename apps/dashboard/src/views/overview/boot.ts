@@ -1,5 +1,6 @@
 // kit-991: overview's statements that index.html runs at load, in its order: the header filters' two listeners on
-// the page bar's .extra (index.html's kit-91 lines) and pull to refresh (kit-759). bootOverview() runs them once,
+// the page bar's .extra (index.html's kit-91 lines), pull to refresh (kit-759), and Recent activity's 3 s ask with
+// what starts and ends it (the recent-activity block's load-time lines, kit-816). bootOverview() runs them once,
 // from OverviewClient's effect, once the shell's markup is in the DOM. pullRefresh is window.pullRefresh, which
 // test/pull-refresh.test.mjs reads in the page (COMPAT's scan missed it): a value, so client.tsx defines it as a
 // getter over this module's binding (src/shared/compat.ts), not through expose().
@@ -8,6 +9,7 @@ import { boardState } from '../board/state';
 import { load } from '../data';
 import { loopState } from '../loop/state';
 import { shell, viewer } from '../shell/state';
+import { drawRecent, RECENT, recentLoad } from './render';
 // `Loose` is `any`: index.html's events and values have no declared types. A cast `(x as Loose)` is a type only
 // (SWC strips it).
 type Loose = any;
@@ -147,4 +149,18 @@ export function bootOverview() {
     return { state: () => state };
   })();
   pull = pullRefresh;
+
+  // Recent activity (kit-816): index.html's load-time lines of its recent-activity block, as they are there
+  if (!viewer()) {
+    const askNow = () => { recentLoad(); clearInterval(RECENT.timer); RECENT.timer = setInterval(tick, 3000); };
+    const tick = () => { if (shell.PAGE_NOW === 'overview' && document.visibilityState === 'visible') recentLoad(); };
+    RECENT.timer = setInterval(tick, 3000);
+    const ovEl = document.getElementById('overview')!;
+    let wasOn = ovEl.classList.contains('on');
+    new MutationObserver(() => { const on = ovEl.classList.contains('on'); if (on && !wasOn) askNow(); wasOn = on; }).observe(ovEl, { attributes: true, attributeFilter: ['class'] });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && shell.PAGE_NOW === 'overview') askNow(); });
+    // what ends a hold draws a list it put off: two turns on, after the page's own handler has let the press go
+    const released = () => { if (RECENT.owed) setTimeout(() => setTimeout(() => { if (RECENT.owed) drawRecent(); }, 0), 0); };
+    for (const t of ['pointerup', 'pointercancel', 'focusout', 'change', 'compositionend']) window.addEventListener(t, released, true);
+  }
 }
