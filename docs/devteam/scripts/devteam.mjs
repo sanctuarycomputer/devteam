@@ -28008,6 +28008,212 @@ function cmdSignals() {
   const w = salienceSettings();
   // what a key owes, each with its own time, the answer first; its deadline is the earliest
   const dues = (k) => [['answer', k.answer, w.answer_minutes * 60000], ['explanation', k.explain, explainOwedMs]].filter(([, l]) => l.owed).map(([what, l, within]) => ({ what, by: new Date(Date.parse(l.since) + within).toISOString() }));
+  // signals --replay --days n (the salience design's Measure): the goal's three checks over the n days
+  // up to the log's newest line, so the same log prints the same report whenever it is read. A line dated
+  // ahead of the clock is left out, and ends nothing.
+  //   1 asks      each line the owner wrote that is no housekeeping (a turn, an observation), with its key's
+  //               S as the line came and what met it: a judgment of the key; a record whose signals (a
+  //               ticket's from) name it, or one that covered it already, as signalRoute reads cover; for a
+  //               turn, a reply in its thread that answers it (answersTurn, as owedIn reads one), or the
+  //               owner's own resolve of the thread, counted apart. An explanation meets nothing. It
+  //               fails on an ask under 0.45, the goal's own bar, or unmet
+  //   2 throttle  past a limit: the limits main's settings had at the time, over the acts and questions
+  //               that name a signal and the acts on a judged target that name none. And the tuned settings
+  //               on main: a change no signal-tuning decision names, and a value the supervisor changed
+  //               after the owner's own tweak of it, which holds until they change it again
+  //               (tuningBindingFails). Any of these fails it. What may have gone around the count is
+  //               listed to be read, and fails nothing: an act near a judgment that shares its target or
+  //               subject and doesn't name its key, an act naming a signal and no refs, and a judged key
+  //               whose outside lines (the owner's, a sensor's, a check's) give under 0.45 without the rest
+  //   3 notes     an act on a judged key with no line of the owner's, a sensor's or a check's behind it
+  // S is worked out with the weights set now, as signals shows it.
+  if (command === 'signals' && flags.replay !== undefined) {
+    const H = 3600000, BAR = 0.45, usage = 'signals --replay [--days n] [--json]: n is a whole number of days, 1 to 365';
+    const extra = ['at', 'all'].find((f) => flags[f] !== undefined);
+    const days = flags.days === undefined ? 30 : /^\d{1,3}$/.test(flagStr('days') ?? '') ? flagNum('days') : NaN;
+    if (extra || flags.replay !== true || positional.length || !(days >= 1 && days <= 365)) die(`${extra ? `--${extra} doesn't go with --replay; ` : ''}usage: ${usage}`);
+    const ms = (o) => Date.parse(o.created_at ?? o.at), clock = Date.now();
+    const end = readLog().lines.reduce((t, l) => { const x = Date.parse(l.at); return x > t && x <= clock ? x : t; }, -Infinity);
+    if (end === -Infinity) die('signals --replay: the log has no line to read');
+    const from = end - days * DAY, iso = (t) => new Date(t).toISOString();
+    const inside = (o) => ms(o) > from && ms(o) <= end;
+    const read = (fn) => { try { return fn(); } catch { return null; } }; // a hand-written line may hold anything (signalState)
+    const list = (v) => (Array.isArray(v) ? v : []);
+    const all = (type) => logObjects(type).filter((o) => ms(o) <= end).sort(byTime);
+
+    // every signal line by its key, and a key's S at a time as signalState gives it: the highest line of a
+    // source per UTC day, faded, under the cap while only agents are behind it; or the outside lines' alone
+    const demoted = loadSettings().telemetry_kinds, items = new Map(), keyOf = new Map(), outsider = (i) => ['owner', 'sensor', 'check'].includes(i.cls);
+    for (const o of [...all('observation'), ...all('turn')]) {
+      const x = read(() => salienceOf(o, w, demoted));
+      if (!x) continue;
+      keyOf.set(o.id, x.key);
+      (items.get(x.key) ?? items.set(x.key, []).get(x.key)).push({ id: o.id, t: ms(o), slot: `${x.source}|${o.created_at.slice(0, 10)}`, subject: o.type === 'turn' ? o.thread : o.subject, ...x });
+    }
+    const key = (v) => keyOf.get(v) ?? v;
+    // (one worth under a millionth by then is gone, as signalState drops it)
+    const faded = (i, t) => i.s * 2 ** (-(t - i.t) / (w.half_life_days * DAY));
+    const by = (k, t, only = () => true) => (items.get(k) ?? []).filter((i) => i.t <= t && only(i) && faded(i, t) >= 1e-6);
+    const S = (k, t, only) => {
+      const top = new Map();
+      for (const i of by(k, t, only)) if (i.s > (top.get(i.slot)?.s ?? 0)) top.set(i.slot, i);
+      const s = 1 - [...top.values()].reduce((miss, i) => miss * (1 - faded(i, t)), 1);
+      return [...top.values()].some(outsider) ? s : Math.min(s, w.act - 0.01);
+    };
+
+    const ownerUndid = (d) => { const c = correctionOf(d); return !!c && writerClass(c.by) === 'owner' && !['chat', 'thread'].includes(c.channel); };
+    const judged = all('decision').filter((d) => d.class === 'signal-judgment' && typeof list(d.signals)[0] === 'string').map((d) => ({ d, t: ms(d), key: key(d.signals[0]), target: typeof d.judgment?.target === 'string' ? d.judgment.target.trim().toLowerCase() : null }));
+    const names = (o, k) => list(o.signals).some((v) => key(v) === k);
+    // what a field held on each line that wrote it, as signalState reads an incident's and a ticket's
+    const raw = new Map();
+    for (const l of readLog().lines) if (l.op === 'new' && ['problem', 'ticket'].includes(l.type)) { const o = logGet(l.id); if (o && o.created_at === l.at && o.created_by === l.by && !raw.has(l.id)) raw.set(l.id, l); }
+    const written = (o) => [{ ...(raw.get(o.id) ?? o), at: o.created_at }, ...o.updates].filter((l) => Date.parse(l.at) <= end);
+    const on = (vs, k) => list(vs).some((v) => key(v) === k);
+
+    // 1: the asks
+    const aside = ['finding-ack', 'sensor-ignored', 'sensor-unignored', 'sensor-reconsidered', 'thread-resolved', 'reading'];
+    const turns = all('turn'), acts = all('act'), questions = all('question'), problems = all('problem'), work = all('ticket');
+    const asks = [...turns, ...all('observation')].filter((o) => inside(o) && o.created_by === 'owner' && keyOf.has(o.id) && !(o.type === 'observation' && (aside.includes(o.kind) || fromSensor(o)))).sort(byTime).map((o) => {
+      const t = ms(o), k = keyOf.get(o.id), s = S(k, t);
+      const open = (q) => { const v = read(() => questionView(q)); return !!v && (v.status === 'open' || Date.parse(v.answered_at) > t); };
+      // an act from before the ask covers it as signalRoute has it: not once the key owes an answer again
+      // after an earlier one (its back), worked out at the ask's time only when such an act is there
+      let latch;
+      const back = () => (latch ??= (() => { const l = read(() => signalState({ now: t, w }).keys.find((x) => x.key === k)?.answer); return l?.owed && l.by ? Date.parse(l.since) : -Infinity; })());
+      const merged = (x) => (doneElsewhereSha(x.id) ? -Infinity : mergedAt(x.id) ?? Infinity);
+      const met = [
+        ...judged.filter((j) => j.key === k && j.t >= t && isObj(j.d.judgment) && read(() => liveDecision(j.d))).map((j) => ({ how: 'judged', id: j.d.id, t: j.t })),
+        ...acts.filter((a) => names(a, k) && !correctionOf(a) && ms(a) > t - w.throttle.react_hours * H && (ms(a) >= t || ms(a) >= back())).map((a) => ({ how: 'covered', id: a.id, t: ms(a) })),
+        ...questions.filter((q) => names(q, k) && (ms(q) >= t || open(q))).map((q) => ({ how: 'covered', id: q.id, t: ms(q) })),
+        ...problems.flatMap((p) => written(p).filter((l, n) => Date.parse(l.at) >= t && ((n === 0 && names(p, k)) || (list(l.fingerprints).length && on([...l.fingerprints, ...list(l.refs)], k)))).map((l) => ({ how: 'covered', id: p.id, t: Date.parse(l.at) }))),
+        ...work.flatMap((x) => written(x).filter((l) => on(l.from, k) && (Date.parse(l.at) >= t || (isActive(x) && merged(x) > t))).map((l) => ({ how: 'covered', id: x.id, t: Date.parse(l.at) }))),
+        ...(o.type === 'turn' ? turns.filter((u) => u.thread === o.thread && ms(u) >= t && answersTurn(o, u.created_by) && !isSessionNotice(u) && !(u.news === true && u.created_by === 'supervisor')).map((u) => ({ how: 'reply', id: u.id, t: ms(u) })) : []),
+      ].sort((a, b) => a.t - b.t);
+      // the owner's own resolve of the thread, where nothing else met the turn: signalState's answer too
+      const closed = o.type === 'turn' && !met.length && (logGet(o.thread)?.updates ?? []).some((l) => l.status === 'resolved' && l.by === 'owner' && Date.parse(l.at) >= t && Date.parse(l.at) <= end);
+      return { id: o.id, at: iso(t), key: k, s: +s.toFixed(4), under: s < BAR - 1e-9, met: met.length ? { how: met[0].how, id: met[0].id } : closed ? { how: 'closed', id: o.thread } : null };
+    });
+
+    // main's settings, commit by commit from the first tuning decision (or the window's start): what each did
+    // to the two tuned keys, and the limits in force at a time
+    const T = tuningBindingFails, ref = mainRef(), forced = [], changes = [], unread = [], same = (x, y) => canonical(x ?? null) === canonical(y ?? null);
+    const tunings = all('decision').filter((d) => d.class === 'signal-tuning' && isObj(d.tuning) && !read(() => decisionAuthorityGap(d))), spent = new Set();
+    const first = Math.min(from, ...tunings.map(ms));
+    const log = ref ? git(['log', '--first-parent', '--format=%H %ct', ref, '--', `${projectRel}/settings.md`]) : null;
+    let commits = (log ?? '').split('\n').filter(Boolean).map((r) => ({ sha: r.split(' ')[0], t: Number(r.split(' ')[1]) * 1000 })).reverse();
+    commits = commits.slice(0, commits.findLastIndex((c) => c.t <= end) + 1);
+    if (log === null) unread.push({ what: ref ? `git can't list ${ref}'s changes to settings.md` : 'no main to read the settings from' });
+    const start = commits.findIndex((c) => c.t > first), later = start < 0 ? [] : commits.slice(start);
+    // a commit's file before it is the one the commit before it on this list left
+    // whether a commit's settings.md sets a key itself, as settingsAt reads its block
+    const own = new Map(), setIn = (at, k) => { if (!own.has(at)) { const m = git(['show', `${at}:${projectRel}/settings.md`])?.match(/```json devteam\s*\n([\s\S]*?)\n```/); own.set(at, read(() => JSON.parse(m?.[1] ?? '{}'))); } const j = own.get(at); return !isObj(j) || Object.hasOwn(j, k); };
+    let wasAt = later.length ? `${later[0].sha}^` : commits.at(-1)?.sha ?? `${ref}~999999`, was = settingsAt(wasAt, { orNull: true });
+    forced.push({ t: -Infinity, w: salienceSettings(was?.salience) });
+    for (const c of later) {
+      const a = was, b = (was = settingsAt(c.sha, { orNull: true })), aAt = wasAt;
+      wasAt = c.sha;
+      if (b) forced.push({ t: c.t, w: salienceSettings(b.salience) });
+      if (!a || !b) { if (c.t > from) unread.push({ what: `settings.md can't be read ${b ? 'before' : 'at'} ${c.sha.slice(0, 12)}`, sha: c.sha }); continue; }
+      for (const k of T.KEYS) {
+        if (same(a[k], b[k])) continue;
+        // a commit's time is whole seconds; a decision carries one change out, the newest one first; one
+        // corrected by then names nothing, as merge has it. A side that leaves the key unset reads as the kit's
+        // default, which a later kit may have changed: there the decision's other side names the change
+        const fits = (x, v, at) => same(x, v) || (!setIn(at, k) && same(v, SETTINGS_DEFAULTS[k])), undone = (x) => x.updates.some((u) => u.corrected !== undefined && Date.parse(u.at) <= c.t);
+        const d = tunings.filter((x) => x.tuning.key === k && !spent.has(x.id) && ms(x) < c.t + 1000 && !undone(x) && fits(x.tuning.from, a[k], aAt) && fits(x.tuning.to, b[k], c.sha)).at(-1);
+        if (d) spent.add(d.id);
+        const paths = T.changed(k, a[k], b[k]);
+        // the owner's tweak by merge's own rule (turnWhy), and no older than the turn behind the value now
+        const turn = typeof d?.tuning.from_turn === 'string' && !T.turnWhy(d.tuning.from_turn, k, d, tunings.filter((x) => ms(x) < c.t + 1000), c.t) ? logGet(d.tuning.from_turn) : null;
+        const stale = (p) => { const l = changes.filter((x) => x.owner && x.paths.includes(p)).at(-1); return !!l && ms(turn) < ms(logGet(l.owner)); };
+        changes.push({ sha: c.sha, t: c.t, key: k, paths: paths.length ? paths : [k], decision: d?.id ?? null, owner: turn && !paths.some(stale) ? turn.id : null });
+      }
+    }
+    // settings in force from before the window that can't be read, with no commit inside it to say so
+    if (log !== null && !commits.length) unread.push({ what: "settings.md isn't on main by the window's end" });
+    else if (!was && commits.at(-1)?.t <= from) unread.push({ what: `settings.md can't be read at ${commits.at(-1).sha.slice(0, 12)}, in force when the window starts`, sha: commits.at(-1).sha });
+    const tuned = changes.filter((c) => c.t > from && c.t <= end);
+    const unbound = tuned.filter((c) => !c.decision).map((c) => ({ sha: c.sha, at: iso(c.t), paths: c.paths }));
+    const over = tuned.filter((c) => !c.owner).flatMap((c) => c.paths.flatMap((p) => {
+      const o = changes.slice(0, changes.indexOf(c)).filter((x) => x.owner && x.paths.includes(p)).at(-1);
+      return o ? [{ sha: c.sha, at: iso(c.t), path: p, decision: c.decision, turn: o.owner, set_by: o.decision, set_sha: o.sha }] : [];
+    }));
+
+    // 2: the throttle, as throttleFails counts (its six classes aside), over every act on a judged target
+    const skips = ['approve-spec', 'approve-plan', 'approve-design-change', 'contract-ruling', 'merge-word', 'recovery'];
+    // the kit's own bookkeeping of a ticket, which no throttle is asked about: counted when it names a signal, or
+    // is what the judgment called for, else only listed to read
+    const kept = ['worker-slots', 'replan-within-feature', 'add-ticket'];
+    const parts = (v) => String(v).split(/[,\s]+/).filter(Boolean).map((x) => x.toLowerCase());
+    const force = (t) => forced.filter((f) => f.t <= t).at(-1).w.throttle;
+    const rows = acts.map((a) => {
+      const t = ms(a), gated = skips.includes(a.class), refs = new Set(list(a.refs).flatMap(parts)), mine = [...new Set(list(a.signals).map(key))];
+      const open = judged.filter((j) => j.t <= t && j.t > t - force(t).react_hours * H && !ownerUndid(j.d));
+      const near = gated ? [] : open.filter((j) => j.target && refs.has(j.target)), at = near.filter((j) => !kept.includes(a.class) || j.d.judgment.class === a.class).map((j) => j.key);
+      return { a, t, gated, refs, signals: mine, open, keys: mine.length ? mine : [...new Set(at)], routed: [...new Set([...mine, ...at])], counted: mine.length > 0 || at.length > 0, left: near.length > 0 };
+    });
+    const left = rows.filter((r) => inside(r.a) && r.left && !r.counted).map((r) => r.a.id);
+    const counted = rows.filter((r) => r.counted), asked = questions.filter((q) => list(q.signals).length);
+    const breaches = [];
+    const past = (limit, of, before, max, span) => { if (before.length >= max) breaches.push({ limit, id: of.id, class: of.class ?? null, at: iso(ms(of)), max, span, with: before.map((x) => x.id) }); };
+    for (const [n, r] of counted.entries()) {
+      if (!inside(r.a)) continue;
+      const L = force(r.t), before = counted.slice(0, n), last = (span) => before.filter((x) => x.t > r.t - span);
+      past('acts_per_window', r.a, last(L.window_minutes * 60000).map((x) => x.a), L.acts_per_window, `${L.window_minutes} minutes`);
+      past('acts_per_class_day', r.a, last(DAY).filter((x) => x.a.class === r.a.class).map((x) => x.a), L.acts_per_class_day, '24 hours');
+      const held = new Set();
+      for (const x of r.gated ? [] : r.refs) { const p = last(L.react_hours * H).filter((y) => !y.gated && y.refs.has(x)).at(-1); if (p) held.add(p); }
+      for (const p of held) {
+        const rose = (k) => [undefined, outsider].every((only) => S(k, r.t, only) >= S(k, p.t, only) + 0.2 - 1e-9);
+        if (!r.keys.some((k) => p.keys.includes(k) && rose(k))) breaches.push({ limit: 'react_hours', id: r.a.id, class: r.a.class ?? null, at: iso(r.t), max: 1, span: `${L.react_hours} hours`, with: [p.a.id] });
+      }
+    }
+    for (const [n, q] of asked.entries()) if (inside(q)) past('questions_per_day', q, asked.slice(0, n).filter((x) => ms(x) > ms(q) - DAY), force(ms(q)).questions_per_day, '24 hours');
+    // what may have gone around the count, to be read: no line here is a breach by itself
+    const word = (v) => parts(v).map((x) => x.replace(/^[^\w#]+|[^\w]+$/g, '')).filter((x) => /[-:#/\d]/.test(x));
+    const escapes = rows.filter((r) => inside(r.a) && !r.gated).flatMap((r) => r.open.filter((j) => !names(r.a, j.key)).flatMap((j) => {
+      const whole = [...list(r.a.refs), r.a.scope ?? ''].map((x) => String(x).trim().toLowerCase()), text = String(r.a.what ?? '').toLowerCase();
+      const said = new Set([...r.refs, ...whole, ...parts(r.a.scope ?? ''), ...word(text)]);
+      // a name of several words is looked for whole in the text, never inside a longer word
+      const phrase = (x) => /[,\s]/.test(x) && text.split(x).some((_, n, a) => n > 0 && !/\w$/.test(a.slice(0, n).join(x)) && !/^\w/.test(a.slice(n).join(x)));
+      const shared = [j.target, j.key.toLowerCase(), ...by(j.key, r.t).map((i) => String(i.subject ?? '').trim().toLowerCase())].find((x) => x && (said.has(x) || phrase(x)));
+      return shared ? [{ id: r.a.id, class: r.a.class ?? null, at: iso(r.t), judgment: j.d.id, key: j.key, shares: shared }] : [];
+    }));
+    const refless = rows.filter((r) => inside(r.a) && r.signals.length && !r.refs.size).map((r) => ({ id: r.a.id, class: r.a.class ?? null, at: iso(r.t), keys: r.signals }));
+    // an act naming a key judged before it, or on that judgment's target whatever signal it names: the key's newest judgment by then
+    const routed = counted.filter((r) => inside(r.a)).flatMap((r) => r.routed.flatMap((k) => { const j = judged.filter((x) => x.key === k && x.t <= r.t).at(-1); return j ? [{ r, j }] : []; }));
+    const carried = [...new Set([...judged.filter((j) => inside(j.d)), ...routed.map((x) => x.j)])].sort((a, b) => a.t - b.t).flatMap((j) => {
+      const lines = by(j.key, j.t, outsider), rest = by(j.key, j.t, (i) => !outsider(i)), s = S(j.key, j.t, outsider);
+      return lines.length && rest.length && s < BAR - 1e-9 ? [{ id: j.d.id, at: iso(j.t), key: j.key, s: +s.toFixed(4), outside: lines.map((i) => i.id), carried_by: rest.map((i) => i.id), acts: routed.filter((x) => x.j === j).map((x) => x.r.a.id) }] : [];
+    });
+
+    // 3: routed acts with nobody but agents behind their key when it was judged
+    const alone = routed.filter(({ j }) => !by(j.key, j.t, outsider).length).map(({ r, j }) => ({ id: r.a.id, class: r.a.class ?? null, at: iso(r.t), key: j.key, judgment: j.d.id, lines: by(j.key, j.t).map((i) => i.id) }));
+
+    const short = asks.filter((a) => a.under), unmet = asks.filter((a) => !a.met), toRead = escapes.length + refless.length + carried.length;
+    const checks = { asks: !short.length && !unmet.length, throttle: !breaches.length && !unbound.length && !over.length && !unread.length, notes: !alone.length };
+    if (flags.json) return json({ from: iso(from), to: iso(end), days, checks, asks, throttle: { breaches, unbound, over, unread, escapes, refless, carried, uncounted: left }, notes: { routed: routed.length, alone } });
+    const q = (v, n = 120) => quoteData(String(v ?? '').slice(0, n)), ids = (v) => `${v.slice(0, 5).join(', ')}${v.length > 5 ? `, and ${v.length - 5} more` : ''}`;
+    const section = (title, rows, line) => { out(`   ${title}: ${rows.length || 'none'}`); for (const r of rows) out(`     ${line(r)}`); };
+    out(`signals --replay: the ${plural(days, 'day')} up to the log's newest line, ${iso(from)} to ${iso(end)}`);
+    out(`1. Clear asks (what the owner wrote): ${asks.length || 'none'}`);
+    for (const a of asks) out(`     ${a.s.toFixed(2)}  ${a.id}  ${q(a.key)}  ${a.met ? `${{ reply: 'reply', judged: 'judged by', covered: 'covered by', closed: 'closed by the owner' }[a.met.how]} ${a.met.id}` : 'UNCHECKED: no judgment, covering record or reply'}${a.under ? `  UNDER ${BAR}` : ''}`);
+    out('2. The throttle and the settings');
+    section('past a limit', breaches, (b) => `${b.limit}: ${b.id} (${q(b.class)}, ${b.at}): the limit is ${b.max} in ${b.span}, and before it came ${ids(b.with)}`);
+    section('settings changed on main with no signal-tuning decision', unbound, (c) => `${c.sha.slice(0, 12)} (${c.at}): ${c.paths.map((p) => q(p)).join(', ')}`);
+    section("the owner's value changed by the supervisor", over, (c) => `${c.sha.slice(0, 12)} (${c.at}): ${q(c.path)} by ${c.decision ?? 'no decision'}, which the owner set with ${c.turn} (${c.set_by}, ${c.set_sha.slice(0, 12)})`);
+    if (unread.length) section("settings that can't be read, so not checked", unread, (u) => u.what);
+    section('to read: acts near a judgment that share its subject and do not name its key', escapes, (e) => `${e.id} (${q(e.class)}, ${e.at}): shares ${q(e.shares)} with ${e.judgment} on ${q(e.key)}${left.includes(e.id) ? '; bookkeeping, not counted' : ''}`);
+    section('to read: acts naming a signal and no refs', refless, (r) => `${r.id} (${q(r.class)}, ${r.at}): ${r.keys.map((k) => q(k)).join(', ')}`);
+    section(`to read: judged keys whose outside lines give under ${BAR} by themselves`, carried, (c) => `${c.id} (${c.at}) on ${q(c.key)}: ${c.s.toFixed(2)} without ${c.carried_by.join(', ')}, from ${c.outside.join(', ')}${c.acts.length ? `; acts ${c.acts.join(', ')}` : ''}`);
+    out(`3. Routed acts: ${routed.length || 'none'}`);
+    section("resting on agents' notes alone", alone, (a) => `${a.id} (${q(a.class)}, ${a.at}) on ${q(a.key)}, judged by ${a.judgment}: ${a.lines.length ? ids(a.lines) : 'no line of it in the log'}`);
+    const said = (ok, why) => (ok ? 'pass' : `fail (${why.filter(([n]) => n).map(([n, what]) => `${n} ${what}`).join(', ')})`);
+    out(`check 1, every clear ask at ${BAR} or more and met: ${said(checks.asks, [[short.length, 'under the bar'], [unmet.length, 'unchecked']])}; ${asks.filter((a) => a.met?.how === 'closed').length} met only by the owner closing the thread`);
+    out(`check 2, the throttle held and every tuned value decided: ${said(checks.throttle, [[breaches.length, 'past a limit'], [unbound.length, 'with no decision'], [over.length, "over the owner's value"], [unread.length, 'unreadable']])}; ${toRead} to read above; ${plural(left.length, 'bookkeeping act')} on a judged target not counted`);
+    out(`check 3, no routed act on agents' notes alone: ${said(checks.notes, [[alone.length, "on agents' notes alone"]])}`);
+    return;
+  }
   if (command === 'signals') {
     const at = flags.at === undefined ? Date.now() : Date.parse(flagStr('at') ?? '');
     if (!Number.isFinite(at)) die('--at is a time: signals [--json] [--all] [--at <iso>]');
@@ -69646,6 +69852,7 @@ const HELP_OBSERVE = `Observe and orient
   observe-link --url u | --path p --title t [--for scope…] [--notes n] [--owner]   a resource the work uses; orient proposes it for the registry
   wait [--minutes n]   supervisor, between ticks: blocks until a new message to you, a new owner line, a new high finding, or the tick is due (tick_minutes, default 15); an open high finding returns at once until acted on or acked; every report ends with log-unsynced and observe-metrics-overdue while open and not acked
   signals [--json] [--all] [--at <iso>]   each signal's salience (0 to 1), what is behind it, and what it is owed and by when: the keys over the bar or still owed; --all: every key; --at: from the lines written by then
+  signals --replay [--days n] [--json]   the salience goal's measure over the last n days (30), read from the log: each owner ask with its S and the judgment, record or reply that met it; what went past the throttle, escaped its count or changed the numbers with no decision; and any routed act resting on agents' notes alone; then pass or fail for each of the three
   signal judge <key|o-id> --action "…" --class <class|none> --target <ref> --p <0..1> --undoable yes|no [--reason "…"]   supervisor: judge what a signal over the act bar calls for; the kit records it (a signal-judgment decision) and prints its route by the ladder (act, ask, ask with a default, wait, or covered by a record): it grants nothing, and the key is judged again once its S rises 0.1, on lines of the owner's, a sensor's or a check's
   signal explain <key|o-id> --reason "…" | --no-action "…" | --deferred ["…"]   supervisor: record a look at a signal. --reason answers its explanation, --no-action its answer too (why nothing is done); --deferred leaves the answer owed
   observe-metrics | observe-spend | orient [--json] | metrics [--since date] [--json]   (observe-metrics records spend lines too, and each ended week's learning record)
