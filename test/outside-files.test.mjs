@@ -118,6 +118,124 @@ test('C4-C5 no fold reads outside/, and the log\'s key doesn\'t see it', () => {
   assert.equal(key(), keyBefore, 'C5: an outside file that changed, and one in this checkout');
 });
 
+test('C6-C9 outsideLog: each line once, sets applied, by when it happened, and what is wrong', () => {
+  const F = project();
+  assert.deepEqual(F.probe('const { observations, errors, files } = outsideLog(); ({ observations, errors, files })'), { observations: [], errors: [], files: [] }, 'C6: no outside line yet');
+  write(F.live('outside'), 'x');
+  assert.equal(F.probe('(() => { try { return outsideLog().files; } catch (e) { return e.code; } })()'), 'ENOTDIR', 'C6: a folder that can\'t be read is never taken for empty');
+  fs.rmSync(F.live('outside'));
+  const old = [obs(ACME, 1, { observed_at: '2026-12-09T00:00:00.000Z' }), obs(ACME, 2)], later = [obs(ACME, 3, { observed_at: '2026-11-01T00:00:00.000Z' })];
+  F.onMain({ [file(NOTES)]: text(row(NOTES, 4, 'notes', 'n-1', { sightings: 2 }), row(NOTES, 5, 'notes', 'n-2')) }, { behind: true });
+  F.g(['pull', '-q', 'origin', 'main'], F.old);
+  F.onMain({ [file('outside-mail-m202611')]: text(obs('outside-mail-m202611', 6)) }, { behind: true });
+  // a file only this checkout has; a live file that holds what the checkout's copy has and one line more; a set dated before the line it is on
+  write(F.landed(file('outside-mail-m202610')), text(obs('outside-mail-m202610', 10)));
+  write(F.landed(file(ACME)), text(...old));
+  // and an older set, in a file read after the newer one's
+  write(F.live(file(ACME)), text(...old, ...later, set(ACME, 5, idOf(NOTES, 4), { sightings: 2, last_seen_at: '2026-12-01T00:00:00.000Z' })));
+  write(F.live(file(NEXT)), text(set(NEXT, 0, idOf(NOTES, 5), { sightings: 2, last_seen_at: '2026-12-02T00:00:00.000Z' }), set(NEXT, 7, idOf(NOTES, 4), { sightings: 3 }), set(NEXT, 8, idOf(NOTES, 4), { sightings: 4, last_seen_at: '2026-12-03T00:00:00.000Z' })));
+  const all = F.probe('const { observations, errors } = outsideLog(); ({ observations, errors })');
+  assert.deepEqual(all.errors, [], 'C6: nothing wrong');
+  assert.deepEqual(all.observations.map((o) => o.id), [idOf(ACME, 3), idOf(ACME, 2), idOf(NOTES, 4), idOf(NOTES, 5), idOf('outside-mail-m202611', 6), idOf('outside-mail-m202610', 10), idOf(ACME, 1)], 'C6: each line once, from every copy, main\'s unpulled file too, by observed_at');
+  const at = (id) => all.observations.find((o) => o.id === id);
+  assert.deepEqual([[4, 'last_seen_at'], [5, 'last_seen_at']].map(([i, k]) => [at(idOf(NOTES, i)).sightings, at(idOf(NOTES, i))[k]]), [[4, '2026-12-03T00:00:00.000Z'], [2, '2026-12-02T00:00:00.000Z']], 'C7: the latest set counts, and one dated before its line');
+  const { id, at: created_at, by: created_by, op, ...body } = old[1];
+  assert.deepEqual(at(id), { id, ...body, created_at, created_by, updates: [] }, 'C7: shaped as the fold shapes a record');
+
+  // what is wrong, each on its own line of one file
+  write(F.live(file(NEXT)), text(
+    row(NEXT, 11, 'acme', 'r-1'), row(NEXT, 12, 'acme', 'r-1'), row(NEXT, 13, 'acme', 'r-2'),
+    set(NEXT, 14, idOf(ACME, 59), { sightings: 2 }), set(NEXT, 15, 'o-20261215-100000000-supervisor', { sightings: 2 }),
+    { ...row(NEXT, 13, 'acme', 'r-3'), at: stamp(16) }, { ...obs(NEXT, 17), by: ACME }));
+  write(F.live(file(ACME)), text(...old, ...later, row(ACME, 18, 'acme', 'r-2')));
+  write(F.live(file('outside-notes-m202612-2')), text(row('outside-notes-m202612-2', 19, 'notes', 'r-1')));
+  const bad = F.probe('const { observations, errors } = outsideLog(); ({ ids: observations.map((o) => o.id), errors })');
+  assert.deepEqual([...bad.errors].sort(), [
+    `${file(ACME)}:4: acme's row "r-2" is already imported, at ${file(NEXT)}:3`,
+    `${file(NEXT)}:2: acme's row "r-1" is already imported, at ${file(NEXT)}:1`,
+    `${file(NEXT)}:4: a set on ${idOf(ACME, 59)}, which is no outside observation here`,
+    `${file(NEXT)}:5: an outside writer sets outside observations only`,
+    `${file(NEXT)}:6: a second line with the id ${idOf(NEXT, 13)}`,
+    `${file(NEXT)}:7: by "${ACME}" does not match the file's writer "${NEXT}"`,
+  ].sort(), 'C8: each error names its line, and another system\'s row of the same id is none');
+  assert.ok([11, 12, 13].every((i) => bad.ids.includes(idOf(NEXT, i))) && bad.ids.length === 12, 'C9: both lines of one row stay, so neither is hidden');
+});
+
+test('C10-C11 outsideLog keeps each file\'s parse across processes', () => {
+  const F = project();
+  write(F.live(file(ACME)), text(obs(ACME, 1), obs(ACME, 2)));
+  F.onMain({ [file(NOTES)]: text(obs(NOTES, 3)) });
+  const store = path.join(F.old, RUN, 'cache/outside-lines.json');
+  const look = (role) => F.probe('const a = outsideLog(), n = outsideLog.parsed ?? 0, b = outsideLog(); ({ parsed: n, again: (outsideLog.parsed ?? 0) - n, same: a === b, reads: outsideReads().length, observations: a.observations, errors: a.errors })', role);
+  const operator = look({ DEVTEAM_ROLE: 'operator' });
+  assert.ok(operator.parsed === 2 && !fs.existsSync(store), 'C11: the box operator reads, and keeps nothing');
+  const first = look();
+  assert.deepEqual([first.parsed, first.again, first.same, first.observations.length], [2, 0, true, 3], 'C10: each file parsed once in a process');
+  const second = look();
+  assert.deepEqual([second.parsed, second.reads], [0, 0], 'C10: a second process parses no file, and opens none');
+  assert.deepEqual(second.observations, first.observations, 'C10: the same observations');
+  // what makes an entry stale: its live copy, its checkout copy, main's copy, the store itself
+  fs.appendFileSync(F.live(file(ACME)), text(obs(ACME, 4)));
+  const grown = look();
+  assert.deepEqual([grown.parsed, grown.observations.length], [1, 4], 'C11: a line written since is read');
+  F.onMain({ [file(NOTES)]: text(obs(NOTES, 3), obs(NOTES, 5)) }, { behind: true });
+  assert.equal(look().observations.length, 5, 'C11: a line landed on main since is read');
+  const j = JSON.parse(read(store));
+  fs.writeFileSync(store, JSON.stringify({ ...j, kit: 'another kit' }));
+  assert.equal(look().parsed, 2, 'C11: another kit\'s parse is not this one\'s');
+  for (const bad of ['{', JSON.stringify({ ...j, files: { [file(ACME)]: { ...j.files[file(ACME)], lines: 3 } } })]) {
+    fs.writeFileSync(store, bad);
+    assert.equal(look().observations.length, 5, 'C11: a store that can\'t be read costs a parse, never an error');
+  }
+  const MAIL = 'outside-mail-m202612';
+  write(F.landed(file(MAIL)), text(obs(MAIL, 7)));
+  assert.equal(look().observations.length, 6, 'a file only this checkout has');
+  fs.appendFileSync(F.landed(file(MAIL)), text(obs(MAIL, 8)));
+  assert.equal(look().observations.length, 7, 'C11: a line new in the checkout\'s copy is read');
+  assert.deepEqual(F.probe(`const a = outsideLog().observations.length; fs.appendFileSync(${JSON.stringify(F.live(file(ACME)))}, ${JSON.stringify(text(obs(ACME, 9)))}); [a, outsideLog().observations.length]`), [7, 8], 'C11: a line written between two reads of one process is read');
+  fs.rmSync(store);
+  assert.ok(F.probe('gitTreeIds = () => null; outsideLog().observations.length') >= 6, 'main can\'t be listed: the two folders are read');
+  assert.ok(!fs.existsSync(store), 'C11: with main unlisted, nothing is kept');
+});
+
+test('C12-C13 logGet finds an outside line by its id, and reads the folder for no other', () => {
+  const F = project();
+  F.cli(['observe', '--subject', 'kit', '--kind', 'note', '--detail', 'mine']);
+  const mine = F.probe("logObjects('observation').at(-1).id");
+  write(F.live(file(ACME)), text(obs(ACME, 1), set(ACME, 2, idOf(ACME, 1), { sightings: 2 })));
+  const [got, from, refs, missing] = F.probe(`const o = logGet('${idOf(ACME, 1)}'); [o, provenanceOf(o), ['owner-answer', 'owner-thread', 'owner-chat'].map((w) => ownerRefHolds(w, o?.id)), logGet('${idOf(ACME, 9)}')]`);
+  assert.deepEqual([got?.id, got?.subject, got?.sightings, got?.created_by], [idOf(ACME, 1), 'Thing 1', 2, ACME], 'C12: the line, with its sightings');
+  assert.deepEqual([from, refs, missing], [{ from: 'outside', ref: 'mail' }, [false, false, false], null], 'C12: of provenance outside, holding none of the owner\'s words; null for one that isn\'t there');
+  const ids = [mine, 'o-20261215-100000000-supervisor', 'o-20261215-100000000-outside-12-fix', 'o-20261215-100000000-owner', `k-20261215-100000000-${ACME}`, `x${idOf(ACME, 1)}`, ACME, 'kit-12-fix', 'q-20261215-100000000-supervisor', '', null];
+  assert.deepEqual(F.probe(`const got = ${JSON.stringify(ids)}.concat(undefined).map((id) => logGet(id)?.id ?? null); [got.filter(Boolean), outsideLog.calls ?? 0, outsideReads()]`), [[mine], 0, []], 'C13: no other id asks outsideLog');
+});
+
+test('C20-C21 log-check reads the outside files, and names each line that is wrong', () => {
+  const F = project();
+  F.cli(['problem', 'add', '--title', 'a thing', '--severity', '1']);
+  const count = () => { const r = F.cli(['log-check']); return [r.status, r.out]; };
+  const [s0, o0] = count();
+  assert.equal(s0, 0, o0);
+  const n = Number(/ok: (\d+) log line\(s\)/.exec(o0)[1]);
+  write(F.live(file(ACME)), text(row(ACME, 1, 'acme', 'r-1'), obs(ACME, 2)));
+  write(F.landed(file(NOTES)), text(obs(NOTES, 1)));
+  assert.deepEqual(count(), [0, `ok: ${n + 3} log line(s)`], 'C20: clean outside files pass, and count');
+  assert.ok(!fs.existsSync(path.join(F.old, RUN, 'cache/outside-lines.json')), 'C20: a check writes nothing');
+  const good = read(F.live(file(ACME)));
+  for (const [label, l, why] of [
+    ['a row imported twice', row(ACME, 3, 'acme', 'r-1'), 'acme\'s row "r-1" is already imported'],
+    ['a set on a missing record', set(ACME, 3, idOf(ACME, 9), { sightings: 2 }), 'a set on o-'],
+    ['a set on the supervisor\'s', set(ACME, 3, 'o-20261215-100000000-supervisor', { sightings: 2 }), 'an outside writer sets outside observations only'],
+    ['another writer\'s line', { ...obs(NOTES, 3) }, 'does not match the file\'s writer'],
+    ['a field off the contract', obs(ACME, 3, { source_key: 'Not a slug' }), 'source_key must be a slug'],
+  ]) {
+    write(F.live(file(ACME)), good + text(l));
+    const [status, out] = count();
+    const fails = out.split('\n').filter((x) => x.startsWith('fail: '));
+    assert.ok(status === 1 && fails.length === 1 && fails[0].startsWith(`fail: ${file(ACME)}:3: `) && fails[0].includes(why), `C21: ${label}: ${out}`);
+  }
+});
+
 test('C25-C26 no session writes as an outside writer, whatever its line and its command', () => {
   const F = project();
   // a kit whose every line by an outside writer is whole and valid, so only who writes can refuse it
