@@ -49137,15 +49137,21 @@ async function imageChanges(since, to, { smoke = false } = {}) {
     // where the split moves a listed part's value (homeAt's, SUPERVISOR_UP_FILE's), leaving `export
     // let` in its place, a line of a template in it can read as a declaration and take what follows,
     // and ENTRY is beside it. A module's imports region doesn't count while every line in it is an
-    // import: what another module runs at load is counted there. A package file outside lib/ that a
-    // module came to import would be counted only if IMAGE_RUNS.files listed it.
+    // import by a list of what one may hold (names, from a node: builtin or a relative .mjs), so no
+    // line that runs anything reads as one: what another module runs at load is counted there. A
+    // package file outside lib/ that a module came to import would be counted only if
+    // IMAGE_RUNS.files listed it.
     if (f === S && !base.split && !head.split) { if (leaves.includes('r:')) add(S, '(rest)'); }
     else {
       const whole = f === S || f === entryFile, init = B.places.has('init') || H.places.has('init');
-      const onlyImports = (P) => P.lines.every((l, i) => P.owner[i + 1] !== 'r:imports' || !l.trim() || /^(?:\/\* imports (?:start|end) \*\/|import [^;(]+ from '[^']+';)$/.test(l));
-      const runs = (k) => whole || (k === 'r:imports' ? !onlyImports(B) || !onlyImports(H) : init || k.startsWith('r:'));
+      // every line between the marks, whichever leaf owns it: a declaration there takes those below it
+      const imports = (P) => P.regions.filter((r) => r.name === 'imports').flatMap((r) => P.lines.slice(r.from - 1, r.to));
+      const isImport = (l) => !l.trim() || /^(?:\/\* imports (?:start|end) \*\/|import (?:[\w$]+|\* as [\w$]+|\{ [\w$ ,]+ \}) from '(?:node:[\w/]+|\.\.?\/[\w./-]+\.mjs)';)$/.test(l);
+      const ib = imports(B), ih = imports(H);
+      const ranImports = ib.join('\n') !== ih.join('\n') && ![...ib, ...ih].every(isImport);
+      const runs = (k) => whole || (k !== 'r:imports' && (init || k.startsWith('r:')));
       const moved = whole && bt !== ht && !leaves.length;
-      if (moved || leaves.some((k) => !held.has(k) && runs(k))) add(S, '(rest)');
+      if (moved || ranImports || leaves.some((k) => !held.has(k) && runs(k))) add(S, '(rest)');
     }
   }
   if (smoke) for (const command of await smokeDiffers()) add('(smoke)', command);

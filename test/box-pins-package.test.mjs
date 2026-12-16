@@ -283,6 +283,39 @@ test('a load-time statement in a module, outside every declaration, is a minor',
   }
 });
 
+// lines that run at load and end as an import does, each in a module's own imports region: the region is
+// plain only while every line holds what an import may hold and nothing else (kit-1829)
+for (const [name, line] of [
+  ['an assignment through import.meta', "import .meta.k1746 = process.env.KIT_1746 = String.raw`1` // from 'x';"],
+  ['the same, ending in a specifier an import may hold', "import .meta.k1829 = process.env.KIT_1829 = String.raw`1` // from 'node:os';"],
+  ['a statement after a lone CR', "import fs1829 from 'node:fs'\rglobalThis.K1829 = '1' // from 'node:os';"],
+  ['a statement after a U+2028', "import fs1829 from 'node:fs'\u2028globalThis.K1829 = '1' // from 'node:os';"],
+  ['a module written in the specifier', "import k1829 from 'data:text/javascript,globalThis.K1829=1;export default 1';"],
+  ['a package, whose own code it runs', "import k1829 from 'ws';"],
+  ['a file that is no module of the kit', "import k1829 from './k1829.js';"],
+  ['a statement under a declaration, which owns it', "let k1829;\nprocess.env.K1829 = '1';"],
+]) {
+  test(`an imports line that runs at load is a minor: ${name}`, () => {
+    const f = holder(tree, 'probeHello');
+    const mark = '/* imports end */\n';
+    assert.equal(tree[f].split(mark).length, 2, `${f}: one imports region`);
+    const r = changed(TREE, commit(`tree ${name}`, TREE, { [f]: tree[f].replace(mark, () => `${line}\n${mark}`) }));
+    assert.equal(r.status, 3, `${name}: ${r.stderr}${r.stdout}`);
+    assert.equal(r.stdout, minor(['(rest)']), name);
+  });
+}
+
+test('every import line the split writes is plain: a change to every module\'s imports region is a patch', () => {
+  // each form parseImport writes (test/split/lib/split.mjs), added to each module's region
+  const start = '/* imports start */\n';
+  const forms = "import k1829 from 'node:fs/promises';\nimport * as k1829b from '../k-1829/a.mjs';\nimport { k1829c } from './k1829.mjs';\nimport { k1829d as k1829e } from 'node:util';\n";
+  const held = Object.keys(tree).filter((f) => f.startsWith(`${scripts}/lib/`) && tree[f].startsWith(start));
+  assert.ok(held.length > 50, `the modules open with an imports region: ${held.length}`);
+  const r = changed(TREE, commit('tree every imports region', TREE, Object.fromEntries(held.map((f) => [f, tree[f].replace(start, () => `${start}${forms}`)]))));
+  assert.equal(r.status, 0, `${r.stderr}${r.stdout}`);
+  assert.equal(r.stdout, 'kind: patch\n');
+});
+
 test('a change to init is a minor after a template line in it that reads as a declaration', () => {
   // a template in init may hold a line at column 0 that fileParts takes for a declaration: it ends
   // init's place there, and the rest of init is that name's
