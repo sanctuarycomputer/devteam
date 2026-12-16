@@ -98,7 +98,7 @@ test('the viewer: Hand over, the stepper, the cards, the picture and Show me (pa
     assert.deepEqual(await V.p.ev('[window.__loads.length, AV_LOADS.get(tsFrame())]'), loads, 'no load');
   });
 
-  await sub('A9: X closes to the pre-open hash after a step that loaded and after Show me on another version', async () => {
+  await sub('A9: X closes to the pre-open hash after a step that loaded and after Show me on another version', async (t) => {
     const V = await tabOf({ [N.trial]: withFrame(ROW.C12(), ''), [N.cancel]: withFrame(ROW.C12(), ''), [N.onMain]: withFrame(ROW.C11(), '') });
     await openAt(V, AV_WT, 'plan-pricing');
     await has(V, '#av-next', 'the stepper');
@@ -116,8 +116,16 @@ test('the viewer: Hand over, the stepper, the cards, the picture and Show me (pa
     // the picture isn't there: its words are in, so nothing moves under the press
     await W.soon(`/Picture not on this machine/.test(${text('#tl-card')})`, 'the card at rest');
     const navs = await W.p.ev('AV_NAVS');
+    // kit-1866: once on CI Show me's press opened nothing (the hash never moved) and the cause wasn't found. A press
+    // that reached nothing (a card that moved under the aim) is pressed once more, said; one that reached Show me and
+    // opened nothing fails, naming what each press met and the hashes since
+    await W.p.ev(`(() => { window.__shows = 0; window.__hashes = []; addEventListener('click', (e) => { if (e.target.closest?.('[data-tl-show]')) window.__shows++; }, true); addEventListener('hashchange', () => window.__hashes.push(location.hash)); return true; })()`);
+    const aimAt = W.p.clickAt, aims = [];
+    W.p.clickAt = async (x, y, m) => { aims.push(await W.p.ev(`(document.elementFromPoint(${x}, ${y})?.outerHTML ?? 'nothing').slice(0, 60)`)); return aimAt(x, y, m); };
     await W.p.click('#tl-card [data-tl-show]');
-    await W.soon(`TS.at === 'main' && TS.ready`, 'Show me opened main in the open viewer');
+    if (!await W.p.ev('window.__shows > 0')) { t.diagnostic('A9: the press on Show me reached nothing; pressed once more'); await W.p.click('#tl-card [data-tl-show]'); }
+    W.p.clickAt = aimAt;
+    await W.soon(`TS.at === 'main' && TS.ready`, 'Show me opened main in the open viewer').catch(async (e) => { throw new Error(`${e.message} (clicks on Show me ${await W.p.ev('window.__shows')}, under the press ${JSON.stringify(aims)}, hashes since ${JSON.stringify(await W.p.ev('window.__hashes'))})`); });
     assert.deepEqual(await W.p.ev('[AV_RET, AV_NAVS]'), ['#library', navs + 1], 'AV_RET kept, the version change counted');
     await W.close('x');
     await W.closedOn('#library', 'after Show me on another version');

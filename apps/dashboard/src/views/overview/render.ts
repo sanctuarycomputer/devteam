@@ -1,11 +1,13 @@
 // kit-991: the Overview page (index.html's overview lines between and after its two blocks): NEXT_ID, and
-// renderOverview with its part writers. They read the page's data as shell.DATA, /api/hello's answer as
+// renderOverview with its part writers, and the recent-activity block's definitions (kit-816; its load-time lines
+// are bootOverview's, ./boot.ts). They read the page's data as shell.DATA, /api/hello's answer as
 // overviewState.HELLO, and other views' state through their objects; the score-of and hello-pulse blocks are the
 // lib's (src/lib/overview-score.ts, src/lib/overview-hello.ts).
 import { AUTONOMY_SCORE_TIP, BUGS_MERGED_TIP, ovAgo, ovMosaic } from '../../lib/overview-hello';
 import { SCORE_TILES, scoreAt, scoreOf } from '../../lib/overview-score';
 import { badgeHtml } from '../../shared/ui/badge';
 import { emptyHtml } from '../../shared/ui/empty';
+import { loadingHtml } from '../../shared/ui/loading';
 import { rowLineHtml } from '../../shared/ui/row-line';
 import { rowsHtml } from '../../shared/ui/rows';
 import { sectionHtml } from '../../shared/ui/section';
@@ -13,12 +15,13 @@ import { statHtml } from '../../shared/ui/stat';
 import { attachmentsState } from '../attachments/state';
 import { effNum, spark } from '../autonomy';
 import { forecast } from '../board';
+import { holding } from '../data/boot';
 import { goalBlock, goalState, goalStepsOf } from '../goals';
 import { esc, fmtDate, pct, statusPill } from '../shell';
 import { $ } from '../shell/page';
 import { shell } from '../shell/state';
 import { threadState } from '../thread/state';
-import { words } from '../words';
+import { featureTitle, words } from '../words';
 import { wordsState } from '../words/state';
 import { overviewState } from './state';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` is a type only (SWC strips
@@ -103,5 +106,70 @@ export function renderOverview() {
   const next = NEXT_ID();
   const needs = qs.length ? rowsHtml({ html: qs.map((q: Loose) => rowLineHtml({ href: `#q/${encodeURIComponent(q.id)}`, html: `<span class="dot ${q.kind === 'one-way-door' ? 'red' : 'amber'}"></span>${q.id === next ? '<span class="chip-next">Next</span>' : ''}<span class="t">${esc(q.question)}</span><span class="r">${esc(q.kind ? (wordsState.KIND_WORDS as Loose)[q.kind] || words(q.kind) : 'Question')}</span>` })).join('') }) : emptyHtml({ html: 'None' });
 
-  ovSet($('ov-secs'), ovSec('Status', status) + ovSec('Numbers', numbers) + ovSec('Autonomy', autonomy) + ovSec('Goals', goals) + (stuck ? ovSec('Stuck work', stuck) : '') + ovSec('Needs you', needs) + ovSec('Commit history', ovMosaic(overviewState.HELLO?.pulse?.activity)));
+  // the focused Recent activity row, noted before a rewrite of the sections and given back after
+  const focusEv = document.activeElement?.closest?.<HTMLElement>('#ov-recent [data-ev]')?.dataset.ev;
+  ovSet($('ov-secs'), ovSec('Status', status) + ovSec('Numbers', numbers) + ovSec('Autonomy', autonomy) + ovSec('Goals', goals) + (stuck ? ovSec('Stuck work', stuck) : '') + ovSec('Needs you', needs) + ovSec('Recent activity', '<div id="ov-recent"></div>') + ovSec('Commit history', ovMosaic(overviewState.HELLO?.pulse?.activity)));
+  drawRecent(focusEv);
 }
+/* recent-activity start */
+// Recent activity (kit-816): /api/recent's events, asked every 3 s while the Overview is shown and visible.
+export const RECENT_KINDS: Record<string, [string, string]> = {
+  merged: ['green', 'Merged'], pr: ['green', 'Merged'], release: ['green', 'Released'], met: ['green', 'Goal met'],
+  approved: ['blue', 'Goal approved'], goal: ['blue', 'Goal added'], letgo: ['', 'Goal let go'], planning: ['blue', 'Planning'],
+  planned: ['blue', 'Planned'], started: ['blue', 'Started'], blocked: ['red', 'Blocked'], unblocked: ['green', 'Unblocked'],
+};
+// events: the last good answer's (null before one); failed: an ask failed before any answer; seen: ids of the
+// last good answer (null before one); born: when each new id arrived, for the 2 s tint; owed: a draw the
+// page's hold put off
+// a link out opens in a new tab with no opener (one quoted piece, as dashboard.artifacts' check reads it)
+const RECENT_NEW_TAB = ' target="_blank" rel="noopener noreferrer"';
+// kit-1673: timer is the 3 s ask's, which bootOverview starts (index.html's load-time lines set it on this object too)
+export const RECENT: Loose = { events: null, failed: false, asking: false, seen: null, born: new Map(), owed: false };
+export async function recentLoad() {
+  if (RECENT.asking) return;
+  RECENT.asking = true;
+  try {
+    const r = await fetch('/api/recent', { signal: AbortSignal.timeout(10000) });
+    const j = r.ok ? await r.json() : null;
+    if (j?.recent !== 1 || !Array.isArray(j.events)) throw new Error('bad answer');
+    const ids = new Set(j.events.map((e: Loose) => e?.id));
+    if (RECENT.seen) for (const id of ids) if (!RECENT.seen.has(id)) RECENT.born.set(id, Date.now());
+    for (const id of RECENT.born.keys()) if (!ids.has(id)) RECENT.born.delete(id);
+    RECENT.seen = ids;
+    RECENT.events = j.events;
+  } catch { if (!RECENT.events) RECENT.failed = true; }
+  RECENT.asking = false;
+  drawRecent(); // good or not, so the times move
+}
+export function drawRecent(focusId?: Loose) {
+  const el = $('ov-recent');
+  if (!el) return;
+  // not under a press or typing (holding): a row swapped out mid-press would lose its click. Drawn once the hold
+  // ends (below), or by the next ask. A list just emptied by a rewrite of the sections has no row to keep.
+  RECENT.owed = holding() && !!el.querySelector('[data-ev]');
+  if (RECENT.owed) return;
+  focusId ??= document.activeElement?.closest?.<HTMLElement>('#ov-recent [data-ev]')?.dataset.ev;
+  const T = (type: Loose, id: Loose) => (type === 'ticket' ? (shell.DATA as Loose)?.tickets?.find((t: Loose) => t.id === id)?.title : (shell.DATA as Loose)?.ooda?.goals?.find((g: Loose) => g.id === id)?.title) || id;
+  const rows = (RECENT.events || []).filter((e: Loose) => RECENT_KINDS[e?.kind]).slice(0, 10).map((e: Loose) => {
+    const [dot, words] = RECENT_KINDS[e.kind], ref = e.ref || {};
+    let title = '', href = '', blank = false;
+    if (ref.type === 'ticket' || ref.type === 'goal' || ref.type === 'feature') {
+      if (typeof ref.id === 'string' && ref.id) {
+        title = ref.type === 'ticket' ? T('ticket', ref.id) : ref.type === 'feature' ? featureTitle(ref.id) : T('goal', ref.id);
+        href = `#${ref.type}/${encodeURIComponent(ref.id)}`;
+      }
+    } else if (ref.type === 'url' && typeof ref.url === 'string') {
+      title = (typeof e.text === 'string' && e.text) || ref.url;
+      try { if (new URL(ref.url).protocol === 'https:') { href = ref.url; blank = true; } } catch {}
+    } else title = (typeof ref.id === 'string' && ref.id) || (typeof e.text === 'string' && e.text) || ''; // an unknown ref: what it has, opening nothing
+    if (!title) return '';
+    const fresh = e.id != null && Date.now() - (RECENT.born.get(e.id) ?? 0) < 2000;
+    const inner = `<span class="dot${dot ? ` ${dot}` : ''}"></span><span class="what">${esc(words)}</span><span class="t" title="${esc(title)}">${esc(title)}</span><span class="r" title="${esc(new Date(e.at).toLocaleString())}">${esc(ovAgo(e.at))}</span>`;
+    const attrs = `class="rowline${fresh ? ' fresh' : ''}" data-ev="${esc(e.id)}"`;
+    // kit-1673: the page's row markup, not rowLineHtml, which writes no target or rel for a link out
+    return href ? `<a ${attrs} href="${esc(href)}"${blank ? RECENT_NEW_TAB : ''}>${inner}</a>` : `<div ${attrs}>${inner}</div>`;
+  }).filter(Boolean);
+  ovSet(el, !RECENT.events ? (RECENT.failed ? '<p class="muted">Couldn\'t load</p>' : loadingHtml({ html: 'Loading…' })) : rows.length ? rowsHtml({ html: rows.join('') }) : emptyHtml({ html: 'None' }));
+  if (focusId != null) [...el.querySelectorAll<HTMLElement>('[data-ev]')].find((r) => r.dataset.ev === focusId)?.focus();
+}
+/* recent-activity end */
