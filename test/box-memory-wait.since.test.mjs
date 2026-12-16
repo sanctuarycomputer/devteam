@@ -2,16 +2,18 @@
 // the ids already said under a wait-since it keeps: when every messages child fails, when the report's
 // own child is the one that works, through waits that name lines
 // by a look, and with no wait-since at all. A wait whose children fail after one worked still wakes on
-// an owner's turn on a thread the good one named, by a look (final-1b F1). Each case is a real wait (or
+// an owner's turn on a thread the good one named, by a look (final-1b F1). kit-1870: a look names a line
+// written just before a snapshot whose messages child fails, at startup too. Each case is a real wait (or
 // several) on its own fixture.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { until } from './lib/kit.mjs';
 import { fixture, phaseLine, startWait, untilLine } from './lib/wait-trace.mjs';
-import { returned } from './lib/kit-1205-box-memory-wait.mjs';
+import { heldInPoll, returned } from './lib/kit-1205-box-memory-wait.mjs';
 
 test('an owner line a wait never read, its messages children all failing, is named by the next wait', async (t) => {
   const X = fixture('mw-unread-owner');
@@ -37,6 +39,13 @@ const nextWaitOut = async (X) => {
     return w.child.exitCode !== null ? (await w.done).out : w.out();
   } finally { w.kill(); }
 };
+// a fifo for heldInPoll, and the env that names it to a wait
+const pipeIn = (X) => {
+  const pipe = path.join(fs.mkdtempSync(path.join(X.F.base, 'pipe-')), 'alerts');
+  return { pipe, make: () => execFileSync('mkfifo', [pipe]), env: { DEVTEAM_TEST: '1', DEVTEAM_TEST_WAIT_ALERTS: pipe } };
+};
+// the line of a report that names the owner's new lines (the signals digest may name a thread too)
+const ownerLine = (out) => out.split('\n').find((l) => l.includes(' new line(s) from the owner: ')) ?? '';
 const foldsOf = (file) => { try { return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 
 test('an owner line no snapshot read, the report\'s own messages child working, is named by the next wait', async (t) => {
@@ -75,23 +84,25 @@ test('an owner turn on a known thread, written once the messages children began 
   t.after(() => X.F.done());
   // a thread opened before the wait: the first state names it, and a look keeps it when later children fail
   const T = X.F.owner(['thread', 'new', 'About the later failures', '--title', 'later']).split('\n')[0];
-  // the first messages child works; each one after fails; the fourth snapshot's metrics child fails, ending the wait
-  const w = startWait(X, { DEVTEAM_TEST_WAIT_FAIL_MESSAGES: '1+', DEVTEAM_TEST_WAIT_FAIL_METRICS: '4' });
+  // the first messages child works; each one after fails. No snapshot ends the wait, so a look always follows the turn
+  const P = pipeIn(X);
+  const w = startWait(X, { DEVTEAM_TEST_WAIT_FAIL_MESSAGES: '1+', ...P.env });
   let first; let u;
   try {
     await untilLine(w, (l) => l.cycle >= 1, 'a second snapshot');
     // a worker's line moves the key: the next snapshot's child fails, and the wait holds no state
     phaseLine(X.F, 'build', 'verify');
     await untilLine(w, (l) => l.cycle >= 2 && l.children.some((c) => c[0] === 'messages'), 'a snapshot whose child failed');
-    u = X.F.owner(['thread', 'say', T, 'still there?']).split('\n')[0];
-    const c = w.lines().at(-1).cycle;
-    assert.equal(w.child.exitCode, null, 'the wait is still running');
-    assert.ok(c < 4, `the turn came before the snapshot that ends the wait (cycle ${c})`);
-    first = await returned(w, 4);
+    await untilLine(w, (l) => l.cycle >= 3, 'a third snapshot');
+    // written past the last look and before the next key: only a look that goes back for it names it
+    P.make();
+    const held = await heldInPoll(w, P.pipe, () => X.F.owner(['thread', 'say', T, 'still there?']).split('\n')[0]);
+    u = held.r;
+    first = await returned(w, held.c);
   } finally { w.kill(); }
   assert.ok(first.out.startsWith(`something needs you:\n  1 new line(s) from the owner: ${u} `), `a look names the owner's turn while the child fails:\n${first.out}`);
   const out = await nextWaitOut(X);
-  assert.ok(!out.includes(u), `a line already said wakes no later wait:\n${first.out}---\n${out}`);
+  assert.ok(!ownerLine(out).includes(u), `a line already said wakes no later wait:\n${first.out}---\n${out}`);
 });
 
 test('a line a look named wakes no later wait, through waits whose messages children all fail', async (t) => {
@@ -115,16 +126,19 @@ test('a line a look named wakes no later wait, through waits whose messages chil
   // 3: every messages child fails; the owner opens a thread (its first turn in the same line), which a
   // look places alone
   let u2; let o3;
-  const w3 = startWait(X, { DEVTEAM_TEST_WAIT_FAIL_MESSAGES: '99' });
+  const P = pipeIn(X);
+  const w3 = startWait(X, { DEVTEAM_TEST_WAIT_FAIL_MESSAGES: '99', ...P.env });
   try {
     await untilLine(w3, (l) => l.cycle >= 1, 'a second snapshot');
-    u2 = X.F.owner(['thread', 'new', 'A new one', '--title', 'new']).split('\n')[0];
-    o3 = (await returned(w3, w3.lines().at(-1).cycle)).out;
+    P.make();
+    const held = await heldInPoll(w3, P.pipe, () => X.F.owner(['thread', 'new', 'A new one', '--title', 'new']).split('\n')[0]);
+    u2 = held.r;
+    o3 = (await returned(w3, held.c)).out;
   } finally { w3.kill(); }
-  assert.ok(o3.includes(u2), `the look names the new thread:\n${o3}`);
+  assert.ok(ownerLine(o3).includes(u2), `the look names the new thread:\n${o3}`);
   // 4: a healthy wait names neither again
   const out = await nextWaitOut(X);
-  assert.ok(!out.includes(u1) && !out.includes(u2), `a line already said wakes no later wait:\n${out}`);
+  assert.ok(!ownerLine(out).includes(u1) && !ownerLine(out).includes(u2), `a line already said wakes no later wait:\n${out}`);
 });
 
 test('an owner line a first wait never read, its messages children all failing, is named by the next wait', async (t) => {
@@ -169,3 +183,28 @@ test('an owner line written before a later first good snapshot, with no wait-sin
     assert.ok(out.includes(`new line(s) from the owner: ${u}`), `the wait names the owner's turn:\n${out}`);
   } finally { w.kill(); }
 });
+
+for (const since of [true, false]) {
+  test(`an owner line written as a wait starts, its messages children all failing, is named by that wait alone, ${since ? 'with a' : 'with no'} wait-since`, async (t) => {
+    const X = fixture(`mw-start-${since ? 'since' : 'none'}`);
+    t.after(() => X.F.done());
+    const old = X.F.owner(['thread', 'new', 'An older one', '--title', 'old']).split('\n')[0];
+    const sinceFile = path.join(X.F.old, 'docs/devteam/run/wait-since');
+    if (since) fs.writeFileSync(sinceFile, `${Date.now()}\n`); else fs.rmSync(sinceFile, { force: true });
+    // the first poll comes before the first snapshot's key
+    const P = pipeIn(X);
+    P.make();
+    const w = startWait(X, { DEVTEAM_TEST_WAIT_FAIL_MESSAGES: '99', ...P.env });
+    let u; let first;
+    try {
+      const held = await heldInPoll(w, P.pipe, () => X.F.owner(['thread', 'new', 'A new one', '--title', 'new']).split('\n')[0]);
+      assert.equal(held.c, -1, 'the thread came before the first snapshot');
+      u = held.r;
+      first = (await returned(w, 0)).out;
+    } finally { w.kill(); }
+    assert.ok(ownerLine(first).includes(u), `a look names the new thread:\n${first}`);
+    assert.ok(!ownerLine(first).includes(old), `no look names a line from before the wait:\n${first}`);
+    const out = await nextWaitOut(X);
+    assert.ok(!ownerLine(out).includes(u) && !ownerLine(out).includes(old), `a line already said wakes no later wait:\n${first}---\n${out}`);
+  });
+}

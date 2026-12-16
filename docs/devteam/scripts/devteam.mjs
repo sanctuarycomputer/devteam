@@ -63215,6 +63215,7 @@ function cmdWait() {
   let lastFail = null;
   const since = Number(readText(sinceFile)) || null;
   const waitAt = Date.now(); // this wait's start: wait-since when there was none and nothing was read (kit-600)
+  const startKey = logKey(); // where the looks start when the first snapshot's messages child fails (kit-1870)
   // The owner's lines a look reported (it writes wait-since as the last snapshot's time, so what came
   // since is named next time): kept beside wait-since, for that wait-since only, and left out of
   // what this wait counts as new, so one line wakes the supervisor once.
@@ -63658,7 +63659,8 @@ function cmdWait() {
   roomPeek();
   // Between snapshots, every WAIT_PEEK_MS: a stat of the owner's and the supervisor's run/log files
   // (where the owner's lines, and the threads the supervisor starts, are written), and only the
-  // bytes past what the last snapshot's key (taken before its read) or the last look saw, parsed as
+  // bytes past what the last snapshot whose messages child worked (its key, taken before its read) or
+  // the last look saw, or with neither past the wait's start, parsed as
   // readLog parses them (a line whose writer isn't its file's, or of a type this kit doesn't know,
   // is no line). An owner line the snapshot would wake on ends the wait with no metrics child, with
   // the owner's new thread a turn of it opens, as the snapshot names both; what a look can't place
@@ -63675,7 +63677,8 @@ function cmdWait() {
       seen.set(p.slice(4, size), { size: Number(p.slice(size + 1, mtime)), mtime: Number(p.slice(mtime + 1)) });
     }
   };
-  seenFrom(first.key);
+  // a key whose messages child failed was read by no one: the looks start, or carry on, from before it (kit-1870)
+  seenFrom(first.ownerKnown ? first.key : startKey);
   const peek = () => {
     const d = liveLogDir();
     let names = [];
@@ -63742,7 +63745,7 @@ function cmdWait() {
     // a base set after the first snapshot (its messages child failed) leaves out what came since the
     // wait began when there is no wait-since, so a line written meanwhile is named (kit-600)
     if (base.owner === null && now.ownerKnown) base.owner = now.owner.filter((x) => !late(now.owner, since ?? waitAt).includes(x)).map((x) => x.k);
-    seenFrom(now.key);
+    if (now.ownerKnown) seenFrom(now.key);
     recur(now.key);
     retroDraftDue();
     const keys = { ...now, owner: now.owner.map((x) => x.k), msgs: now.msgs.map((x) => x.k), high: surface(now) };
