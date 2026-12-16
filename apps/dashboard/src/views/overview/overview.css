@@ -14,6 +14,12 @@
   #overview .stuck-rows > .rowline { align-items: flex-start; }
   #overview .stuck-rows > .rowline .dot { margin-top: 6px; }
   #overview .stuck-rows > .rowline .t { white-space: normal; overflow-wrap: anywhere; }
+  /* Recent activity (kit-816): the words in a fixed column, a new row tinted for 2 s */
+  #overview .rowline .what { flex: none; width: 156px; white-space: nowrap; color: var(--fg-2); }
+  #overview .rowline.fresh { animation: ov-fresh 2s; }
+  @keyframes ov-fresh { from { background: color-mix(in srgb, var(--blue) 16%, transparent); } to { background: transparent; } }
+  @media (prefers-reduced-motion: reduce) { #overview .rowline.fresh { animation: none; } }
+  @media (max-width: 560px) { #overview .rowline .what { width: 92px; overflow: hidden; text-overflow: ellipsis; } }
   #overview a.rowline:hover { background: var(--hover); }
   #overview a.rowline:focus-visible, #overview a.ov-goal:focus-visible { outline: 2px solid var(--blue-fg); outline-offset: 1px; }
   #overview .stats { row-gap: 14px; }
