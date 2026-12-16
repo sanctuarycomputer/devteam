@@ -1,0 +1,27 @@
+diff --git a/test/dashboard-viewer-links.test.mjs b/test/dashboard-viewer-links.test.mjs
+index f136f4bd9b23f576d3f5e6fc6b753a9a4f29ebab..f00cd2af0e43dd9005aa75e92a1b3359d6a4854c 100644
+--- a/test/dashboard-viewer-links.test.mjs
++++ b/test/dashboard-viewer-links.test.mjs
+@@ -64,6 +64,12 @@ async function world(t) {
+   const before = new Set(await tabsOf(dt));
+   const p = await chrome.newPage();
+   later(() => p.close());
++  // kit-1586: in the tree a frame the page's policy refuses fails the test (kit-986). Two of this preview's are refused by
++  // design, and only those pass here, by exact origin: the Library's thumbnail, which frames the app at its own port, never in
++  // the policy; and the lens at its relay on the first look, opened after the page loaded, so not in its policy until it
++  // reloads (the page says so). The relay is one of the ports this test gives the dashboard (RELAY_ENV)
++  const refused = new Set([app.port, ...Array.from({ length: 18 }, (_, i) => PORTS + 62 + i)].map((n) => `http://127.0.0.1:${n}`));
++  p.spare((v) => v.directive === 'frame-src' && refused.has(v.blocked));
+   // every request the tab makes, its frames' included, over a second DevTools connection of its own (the page's helper
+   // keeps no events): what reqs.list holds since reqs.mark()
+   const target = (await (await fetch(`${dt}/json/list`)).json()).find((x) => x.type === 'page' && !before.has(x.id));
+@@ -249,7 +255,8 @@ test('the viewers as p: over the page they were opened from, at the version, pag
+     assert.deepEqual(gos, ['/settings?tab=2'], 'go sent once, with that route');
+     // a burst of the lens's route messages (200 in one task): the head written a few times at most (viewerHead.soon,
+     // once in 200 ms, never once a message), and on the last route
+-    await p.ev('window.__writes = 0, history.replaceState = ((w) => function (...a) { window.__writes++; return w.apply(this, a); })(history.replaceState), true');
++    // kit-1586: the app writes through History.prototype's method, past Next's own on history (src/lib/shell-pop.ts), so both are counted
++    await p.ev('window.__writes = 0, [history, History.prototype].forEach((h) => { h.replaceState = ((w) => function (...a) { window.__writes++; return w.apply(this, a); })(h.replaceState); }), true');
+     await p.ev(`document.getElementById('pv-frame').contentWindow.frames[0].postMessage({ own: 'burst', n: 200 }, '*'), true`);
+     await soon(`TS.route === '/settings?i=199'`, 'the burst heard, to its last route');
+     await new Promise((r) => setTimeout(r, 600));

@@ -152,6 +152,7 @@ export function filterHead(fresh: Loose) {
   if (r) p = { page: p.page, state: { ...p.state, ...r } };
   const head = headFor(p);
   if (location.hash === head) return;
-  replaceEntry(withPage(history.state, head), '', head);
+  // the stamp's page is the head without p (dashboard-shell@2 §7): a peek's close lands on the page, not the peek
+  replaceEntry(withPage(history.state, headFor({ page: p.page, state: { ...p.state, p: undefined } } as Loose)), '', head);
   dataState.HERE = history.state;
 }
