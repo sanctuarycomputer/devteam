@@ -1,0 +1,63 @@
+diff --git a/test/hub-phone-fresh.test.mjs b/test/hub-phone-fresh.test.mjs
+index 3682a92c9dc9d4fa14fb35c2c6a87a4e125dc9ed..fc8a32742651534d8698a96c6f90a78e3e160d16 100644
+--- a/test/hub-phone-fresh.test.mjs
++++ b/test/hub-phone-fresh.test.mjs
+@@ -2,7 +2,7 @@
+ // shown again (visibilitychange to visible) and on a pageshow that restores it from the back-forward cache, not
+ // only on its 10 s timer; and a project's dashboard in the hub's frame tells the hub its Inbox number and open
+ // threads (hub-counts), which its tab shows at once, taken from that frame on its origin only.
+-// Headless Chrome on the real hub.html. The hub's own 10 s timer is dropped in every check (a script run before
++// Headless Chrome on the built hub. The hub's own 10 s timer is dropped in every check (a script run before
+ // the page's own), so a tab that changes can only have changed by the path under test. Visibility is the test's:
+ // document.visibilityState is made the test's to set, and visibilitychange is dispatched, as a phone's browser
+ // does when the app comes back (headless Chrome never hides a page by itself); a restore's pageshow likewise.
+@@ -15,12 +15,28 @@ import path from 'node:path';
+ import { spawnSync } from 'node:child_process';
+ import { PORTS, bareProject, kit, dashboardOnFreePort } from './lib/kit.mjs';
+ import { canDrive, openChrome } from './lib/chrome.mjs';
+-import { defer, hello, hubHtml } from './lib/hub-overview-fixture.mjs';
++import { defer, hello } from './lib/hub-overview-fixture.mjs';
+ import { fixtureHub, freePorts, listenOn, tabOf } from './lib/hub-overview-chrome-fixture.mjs';
+ import { cliRead } from './lib/cli-source.mjs';
+ 
+ const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 };
+ const HUB_PORT = PORTS + 2;
++const HUB_APP = path.join(kit, 'apps', 'hub');
++const hubHtml = () => cliRead(fs.readFileSync, fs, path.join(HUB_APP, 'index.html'), 'utf8');
++// The built hub's other files, as the gateway's asset hook serves the export (kit-1021): a regular
++// file under dir, no '..' or NUL, by a type from its extension; else false, and the caller answers.
++const BUILD_TYPES = Object.assign(Object.create(null), { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', txt: 'text/plain; charset=utf-8', json: 'application/json', svg: 'image/svg+xml', png: 'image/png', ico: 'image/x-icon', webp: 'image/webp', woff2: 'font/woff2' });
++function serveBuild(s, dir, pathname) {
++  let rel;
++  try { rel = decodeURIComponent(pathname); } catch { return false; }
++  const type = BUILD_TYPES[path.extname(rel).slice(1)];
++  if (!type || rel.includes('\0') || rel.split('/').includes('..')) return false;
++  const file = path.join(dir, rel);
++  try { if (!fs.lstatSync(file).isFile()) return false; } catch { return false; }
++  s.writeHead(200, { 'content-type': type });
++  s.end(cliRead(fs.readFileSync, fs, file));
++  return true;
++}
+ // a wait of 20 s at most (lib/kit's until waits 120 s): a step that never comes fails well inside CI's per-file limit
+ async function until(f, what = 'the condition', ms = 20000) {
+   const end = Date.now() + ms;
+@@ -194,9 +210,9 @@ test('H4: a frame posting the counts it posted before redraws nothing (an open c
+ });
+ 
+ test("F1: the dashboard posts the hub-counts only to the hub's origin it accepted", async () => {
+-  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'index.html'), 'utf8');
++  const src = cliRead(fs.readFileSync, fs, path.join(kit, '..', '..', 'apps', 'dashboard', 'src', 'views', 'data', 'hub-counts.ts'), 'utf8');
+   const part = /\/\* hubCountsPost start \*\/([\s\S]*?)\/\* hubCountsPost end \*\//.exec(src)?.[1];
+-  assert.ok(part, 'F1 index.html has the hubCountsPost part');
++  assert.ok(part, 'F1 hub-counts.ts has the hubCountsPost part');
+   const posts = [...part.matchAll(/postMessage\(([^;]*)\)/g)].map((m) => m[1]);
+   assert.ok(posts.length > 0 && posts.every((a) => /,\s*HUB_ORIGIN\s*\)?\s*$/.test(a)), `F1 every postMessage there goes to HUB_ORIGIN: ${JSON.stringify(posts)}`);
+ });
+@@ -225,6 +241,7 @@ async function dashFixture(t) {
+     const u = new URL(q.url, 'http://x');
+     if (u.pathname === '/') { s.writeHead(200, { 'content-type': 'text/html' }); return s.end(hubHtml()); }
+     if (u.pathname === '/instances.json') { s.writeHead(200, { 'content-type': 'application/json' }); return s.end(JSON.stringify({ hub: 1, kit: 'v0.57.0', instances: list })); }
++    if (q.method === 'GET' && serveBuild(s, HUB_APP, u.pathname)) return;
+     s.writeHead(404, { 'content-type': 'application/json' });
+     s.end('{}');
+   }), HUB_PORT);

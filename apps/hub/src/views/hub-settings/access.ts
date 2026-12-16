@@ -10,6 +10,7 @@ import { badgeHtml } from '@shared/ui/badge';
 import { buttonHtml } from '@shared/ui/button';
 import { menuPopHtml } from '@shared/ui/menu-pop';
 import { agoText, el, htmlEl, plural } from '../hub-overview';
+import { tLine } from '../hub-threads';
 import { paintSettings } from './settings';
 import { hubSettingsState } from './state';
 
@@ -71,7 +72,7 @@ export function oaLoad() {
   return run;
 }
 async function oaFetch() {
-  const was = { signIn: JSON.stringify([OA.methods, OA.notices]), list: JSON.stringify(OA.list) };
+  const was = { signIn: JSON.stringify([OA.methods, OA.notices]), list: JSON.stringify(OA.list), grants: JSON.stringify([OA.grants, OA.list?.viewer?.id]) };
   const m = await oaGet('/auth/method/list');
   if (m && Array.isArray(m.methods)) {
     OA.methods = m.methods;
@@ -88,14 +89,19 @@ async function oaFetch() {
     if (l && l.viewer && Array.isArray(l.people)) OA.list = l;
     else if (r?.status === 403) lost = (await r.json().catch(() => null))?.code === 'not-allowed';
   }
+  // Your computers and apps (kit-75): a failed fetch keeps the last good list; a gateway without
+  // the route (404) never sets one, so no section shows
+  const g = await oaGet('/auth/grant/list');
+  if (g && Array.isArray(g.grants)) OA.grants = g.grants;
   OA.at = Date.now();
   if (lost) return refreshRole();
   const signIn = JSON.stringify([OA.methods, OA.notices]) !== was.signIn;
   const list = JSON.stringify(OA.list) !== was.list;
-  const missing = Boolean(OA.list) && !SEC.people?.isConnected;
+  const missing = Boolean(OA.list) && !SEC.people?.isConnected || Array.isArray(OA.grants) && !SEC.grants?.isConnected;
   if (signIn) oaDrawSignIn();
+  if (Array.isArray(OA.grants) && JSON.stringify([OA.grants, OA.list?.viewer?.id]) !== was.grants) oaDrawGrants();
   if (OA.list && (list || !SEC.people)) oaDrawPeople();
-  // Settings itself is painted again only when People should show and isn't there
+  // Settings itself is painted again only when People or the grants should show and aren't there
   if (missing) paintSettings();
 }
 // The hub's own role, read again from /box.json: after this viewer handed the box over, or when the
@@ -116,12 +122,15 @@ export async function refreshRole() {
 // Each section's own redraw, unless something in it is open; then Settings is painted again.
 function oaRedraw() {
   oaDrawSignIn();
+  if (Array.isArray(OA.grants)) oaDrawGrants();
   if (hs.box?.people && OA.list) oaDrawPeople();
   paintSettings();
 }
 // What Settings shows of these, in order (People joins in where the owner and admins have it).
 export function oaGroups() {
   const out = [SEC.signIn];
+  // Your computers and apps (kit-75) under Your sign-in, once a list answered and its rows are drawn
+  if (Array.isArray(OA.grants) && SEC.grants?.oaBody.childElementCount) out.push(SEC.grants);
   if (hs.box?.people && OA.list && SEC.people) out.push(SEC.people);
   return out;
 }
@@ -179,6 +188,93 @@ export function oaDrawSignIn() {
   tools.append(oaButton('Add a passkey', 'ghost', 'add-passkey', oaAddPasskey));
   parts.push(tools);
   oaReplace(SEC.signIn.oaBody, parts);
+}
+// Your computers and apps (kit-75, hub-grant@1 §14): the grants /auth/grant/list answers, in
+// OA.grants (null until a list answers: an older gateway's 404 shows no section). The owner's list
+// holds everyone's: theirs under Yours, the rest under Other people's. Anyone else's list holds
+// only their own. A grant the person revoked is gone; one that ended otherwise stays, greyed, with
+// its reason and no Revoke. OA.grantOpen: the grant whose Revoke confirm is open.
+export function oaDrawGrants() {
+  if (!SEC.grants) { SEC.grants = oaSec('Your computers and apps'); SEC.grants.id = 'oa-grants'; }
+  const owner = hs.box?.role === 'owner';
+  // the owner and admins see People, whose answer names them; a member's list is only their own
+  const me = hs.box?.people ? OA.list?.viewer?.id : null;
+  if (hs.box?.people && !me) return;
+  const str = (s: Loose, n: number) => tLine(typeof s === 'string' ? s : '', n);
+  const ok = (g: Loose) => g && typeof g === 'object' && typeof g.id === 'string' && /^g-[A-Za-z0-9_-]{1,64}$/.test(g.id) && g.person && typeof g.person.id === 'string' && Array.isArray(g.scopes) && Number(g.created_at) > 0;
+  const grants = (OA.grants ?? []).filter((g: Loose) => ok(g) && g.ended?.reason !== 'revoked');
+  if (OA.grantOpen && !grants.some((g: Loose) => g.id === OA.grantOpen && !g.ended)) { OA.grantOpen = null; OA.grantNode = null; }
+  const mine = grants.filter((g: Loose) => !me || g.person.id === me);
+  const others = owner ? grants.filter((g: Loose) => me && g.person.id !== me) : [];
+  const ENDED: Record<string, string> = { 'refresh reused': 'It was used from two places, so it stopped. Sign in again on that computer.', 'code reused': 'Its sign-in was used twice, so it stopped. Sign in again on that computer.', 'person removed': 'Its person was removed from this box.', 'passkeys changed': "This box's passkeys changed, so it stopped. Sign in again on that computer.", expired: 'It went unused too long, so it stopped. Sign in again on that computer.' };
+  // a time outside Date's range (8.64e15 ms) reads as none, never a throw that stops Settings' paint
+  const iso = (ms: unknown) => (Number(ms) > 0 && Number(ms) <= 8.64e15 ? new Date(Number(ms)).toISOString() : '');
+  const name = (g: Loose) => { const c = str(g.client_name, 80) || 'an app', l = str(g.label, 80); return !l || l === c ? c : `${c} on ${l}`; };
+  const row = (g: Loose) => {
+    const theirs = me && g.person.id !== me;
+    const d = el('div', `grant${g.ended ? ' ended' : ''}`);
+    d.dataset.grant = g.id;
+    const who = el('span', 'who');
+    const nm = el('span', 'nm', name(g));
+    if (theirs) nm.append(el('span', 'badge', str(g.person.name, 80) || 'someone'));
+    if (g.ended) nm.append(el('span', 'badge red', `Ended: ${str(g.ended.reason, 40) || 'stopped'}`));
+    const can = el('span', 'can');
+    if (g.ended) can.textContent = Object.hasOwn(ENDED, g.ended.reason) ? ENDED[g.ended.reason] : 'It stopped. Sign in again on that computer.';
+    else {
+      const as = theirs ? 'them' : 'you';
+      const words: Record<string, string> = { 'hub:read': `read this hub as ${as}`, 'threads:write': `post to threads as ${as}`, mcp: `connect MCP clients as ${as}`, bridge: 'hold the bridge to this hub' };
+      const said = g.scopes.filter((s: Loose) => Object.hasOwn(words, s) || s === 'owner:act');
+      can.append('Can ');
+      said.forEach((s: Loose, i: number) => { if (i) can.append(', '); can.append(s === 'owner:act' ? el('b', '', 'answer your questions and press owner buttons') : words[s]); });
+      if (!said.length) can.textContent = 'Can do nothing yet';
+    }
+    who.append(nm, can, el('span', 'when', `made ${oaDMon(iso(g.created_at))} · last used ${agoText(iso(g.last_used))}`));
+    d.append(who);
+    if (!g.ended) d.append(oaButton('Revoke', 'ghost mini', `revoke-grant:${g.id}`, () => { OA.grantOpen = g.id; OA.grantNode = null; oaDrawGrants(); SEC.grants.querySelector('#oa-grant-confirm button')?.focus({ preventScroll: true }); }));
+    return d;
+  };
+  // the open confirm, kept across redraws (what has the keyboard in it stays)
+  const confirmBox = (g: Loose) => {
+    if (OA.grantNode?.oaKey === g.id) return OA.grantNode;
+    const theirs = me && g.person.id !== me;
+    const d = OA.grantNode = el('div', 'oa-confirm');
+    d.id = 'oa-grant-confirm';
+    d.oaKey = g.id;
+    const p = el('p');
+    p.append(el('b', '', `Revoke ${name(g)}?`), ` ${theirs ? `${str(g.person.name, 80) ? `${str(g.person.name, 80)}'s` : 'Their'} ${str(g.client_name, 80) || 'app'}` : 'It'} is signed out now and can't reach this hub again until ${theirs ? 'they sign' : 'you sign'} in on that computer again. Anything it already started stops within the hour.`);
+    const acts = el('div', 'acts');
+    acts.append(oaButton('Revoke', 'mini danger', 'confirm-revoke-grant', () => oaRevokeGrant(g, acts)), oaButton('Cancel', 'ghost mini', 'cancel-revoke-grant', () => { OA.grantOpen = null; OA.grantNode = null; oaDrawGrants(); }));
+    d.append(p, acts);
+    return d;
+  };
+  const list = (gs: Loose[], none: string) => {
+    const wrap = el('div', 'oa-glist');
+    if (!gs.length) wrap.append(el('div', 'grants-none', none));
+    for (const g of gs) { wrap.append(row(g)); if (OA.grantOpen === g.id) wrap.append(confirmBox(g)); }
+    return wrap;
+  };
+  const parts = [el('p', 'oa-intro', owner
+    ? "Each of these can reach this hub as the person who allowed it, from a computer or an app. Revoke one and it's signed out at once; anything it already started stops within the hour. You see everyone's, and can revoke any."
+    : "Each of these can reach this hub as you, from a computer or an app you allowed. Revoke one and it's signed out at once; anything it already started stops within the hour.")];
+  if (owner) parts.push(el('div', 'oa-grp', 'Yours'));
+  parts.push(list(mine, 'None'));
+  if (owner) parts.push(el('div', 'oa-grp', "Other people's"), list(others, 'None'));
+  oaReplace(SEC.grants.oaBody, parts);
+}
+// Revoke: the hub's form of hub-grant@1 §9's revoke, JSON { id } with this session. On 200 the row
+// goes at once, with the toast; a refusal says the gateway's words, a failed request (status 0) the hub's own.
+// Either way the list is read again.
+async function oaRevokeGrant(g: Loose, acts: Loose) {
+  for (const b of acts.querySelectorAll('button')) b.disabled = true;
+  const r = await oaPost('/auth/grant/revoke', { id: g.id });
+  OA.grantOpen = null;
+  OA.grantNode = null;
+  if (r.status === 200) {
+    OA.grants = (OA.grants ?? []).filter((x: Loose) => x?.id !== g.id);
+    oaToast('Revoked. That computer is signed out.');
+  } else oaToast(r.status && typeof r.json?.error === 'string' && r.json.error ? tLine(r.json.error, 200) : "That didn't work; try again");
+  oaDrawGrants();
+  oaLoad();
 }
 async function oaRemoveMethod(m: Loose) {
   const methods = OA.methods ?? [];
