@@ -27920,10 +27920,10 @@ function cmdSignals() {
     // a commit's file before it is the one the commit before it on this list left
     // whether a commit's settings.md sets a key itself, as settingsAt reads its block
     const own = new Map(), setIn = (at, k) => { if (!own.has(at)) { const m = git(['show', `${at}:${projectRel}/settings.md`])?.match(/```json devteam\s*\n([\s\S]*?)\n```/); own.set(at, read(() => JSON.parse(m?.[1] ?? '{}'))); } const j = own.get(at); return !isObj(j) || Object.hasOwn(j, k); };
-    let wasAt = later.length ? `${later[0].sha}^` : commits.at(-1)?.sha ?? `${ref}~999999`, was = settingsAt(wasAt);
+    let wasAt = later.length ? `${later[0].sha}^` : commits.at(-1)?.sha ?? `${ref}~999999`, was = settingsAt(wasAt, { orNull: true });
     forced.push({ t: -Infinity, w: salienceSettings(was?.salience) });
     for (const c of later) {
-      const a = was, b = (was = settingsAt(c.sha)), aAt = wasAt;
+      const a = was, b = (was = settingsAt(c.sha, { orNull: true })), aAt = wasAt;
       wasAt = c.sha;
       if (b) forced.push({ t: c.t, w: salienceSettings(b.salience) });
       if (!a || !b) { if (c.t > from) unread.push({ what: `settings.md can't be read ${b ? 'before' : 'at'} ${c.sha.slice(0, 12)}`, sha: c.sha }); continue; }
@@ -27943,7 +27943,7 @@ function cmdSignals() {
       }
     }
     // settings in force from before the window that can't be read, with no commit inside it to say so
-    if (!was && commits.at(-1).t <= from) unread.push({ what: `settings.md can't be read at ${commits.at(-1).sha.slice(0, 12)}, in force when the window starts`, sha: commits.at(-1).sha });
+    if (!was && commits.at(-1)?.t <= from) unread.push({ what: `settings.md can't be read at ${commits.at(-1).sha.slice(0, 12)}, in force when the window starts`, sha: commits.at(-1).sha });
     const tuned = changes.filter((c) => c.t > from && c.t <= end);
     const unbound = tuned.filter((c) => !c.decision).map((c) => ({ sha: c.sha, at: iso(c.t), paths: c.paths }));
     const over = tuned.filter((c) => !c.owner).flatMap((c) => c.paths.flatMap((p) => {

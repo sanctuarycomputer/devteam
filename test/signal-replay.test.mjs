@@ -476,4 +476,37 @@ test('salience R5: the same log prints the same report, up to its newest line; a
   const b = B.json('--days', '1');
   assert.deepEqual([b.checks.throttle, b.throttle.unread.map((u) => u.what)], [false, [`settings.md can't be read at ${before.slice(0, 12)}, in force when the window starts`]], 'unreadable from before the window');
   assert.match(verdict(B.text('--days', '1'), 2), /: fail \(1 unreadable\); /);
+  // a settings.md with no json devteam block, in force from before the window, is as unreadable: not the kit's defaults
+  fs.writeFileSync(SETTINGS, good.replace('```json devteam', '```json'));
+  commit(NOW - DAY - HOUR / 16, ['-am', 'no block']);
+  const fenceless = head();
+  F.g(['push', '-q', 'origin', 'main'], F.old);
+  fs.writeFileSync(SETTINGS, good);
+  const C = world('r5-fenceless-start');
+  C.note('last', NOW - MIN);
+  const c = C.json('--days', '1');
+  assert.deepEqual([c.checks.throttle, c.throttle.unread.map((u) => u.what)], [false, [`settings.md can't be read at ${fenceless.slice(0, 12)}, in force when the window starts`]], 'no block from before the window');
+  // and so is settings.md deleted on main before the window
+  F.g(['rm', '-q', '-f', SETTINGS], F.old);
+  commit(NOW - DAY - HOUR / 32, ['-m', 'gone']);
+  const gone = head();
+  F.g(['push', '-q', 'origin', 'main'], F.old);
+  fs.writeFileSync(SETTINGS, good);
+  const D = world('r5-deleted-start');
+  D.note('last', NOW - MIN);
+  const d = D.json('--days', '1');
+  assert.deepEqual([d.checks.throttle, d.throttle.unread.map((u) => u.what)], [false, [`settings.md can't be read at ${gone.slice(0, 12)}, in force when the window starts`]], 'deleted before the window');
+  // put back inside the window, then deleted again inside it: both commits are said
+  F.g(['add', SETTINGS], F.old);
+  commit(NOW - DAY + HOUR, ['-m', 'back']);
+  const back = head();
+  F.g(['rm', '-q', '-f', SETTINGS], F.old);
+  commit(NOW - DAY + 2 * HOUR, ['-m', 'gone again']);
+  const again = head();
+  F.g(['push', '-q', 'origin', 'main'], F.old);
+  fs.writeFileSync(SETTINGS, good);
+  const G = world('r5-deleted-inside');
+  G.note('last', NOW - MIN);
+  const e = G.json('--days', '1');
+  assert.deepEqual([e.checks.throttle, e.throttle.unread.map((u) => u.what)], [false, [`settings.md can't be read before ${back.slice(0, 12)}`, `settings.md can't be read at ${again.slice(0, 12)}`]], 'deleted inside the window');
 });
