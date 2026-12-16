@@ -34566,25 +34566,68 @@ function choreRows() {
 //      first slot it missed (its due_since); gone once `recurring start` logs its run. Never owed, only
 //      stalled: its one wake, recurring-due and -overdue staying medium beside it. A worker's chore is a
 //      ticket once started, with its own rows.
+//   D3 duty:kit-sync and duty:research (kit-1844): a built-in duty with a due rule overdue, a day past
+//      due (builtinDuties, timed: it reads the kept releases, never GitHub); since that day was up, so
+//      it is owed and then stalled as the retro is; gone once it has run (the release in upstream_base
+//      on main, a spike landed). One only due gives none. Started and not run yet, it isn't started
+//      again. The sync: an open question of a kit class naming a release newer than upstream_base
+//      (ask takes no --approves for one chore) makes it the owner's; an approving answer not yet
+//      carried out leaves it waiting on that answer's own move (answer:<q-id>), so one sync presses
+//      once; an open chore-devteam-sync-<tag> newer than upstream_base (a branch here or on origin, or
+//      a worktree, no drop holding it) is the supervisor's to finish. The spike: an open research
+//      spike's move is copied (via: only the ticket presses), unless that move presses nothing (quiet,
+//      or a valid wait), when the duty keeps a move of its own on it. The retro has D1, prune the kit
+//      runs itself, sensors have no due rule. None at all while a fleet move holds Upkeep.
 // A fleet move quiets them as it does the goal rows (a pause doesn't: Upkeep runs through it). Closing a drafted retro is finishing what was
 // started, which retro close allows under any hold, so only a park or let-go quiets close-retro.
 function dutyMoves() {
   const mode = goalMode(upkeepOrVirtual());
   const quiet = mode === 'run' ? (draining() ? 'drain' : null) : mode === 'drain' ? 'drain' : 'hold';
   const res = [];
+  const wts = () => { try { return fs.readdirSync(path.join(mainRoot, '.worktrees')); } catch { return []; } };
   const r = retroDue();
   if (r.due && r.due_since) {
     // a draft already written since the last retro (its chore worktree, or its chore merged) that no
     // retro close names: the move is to finish and close it. One begun before the retro fell due counts
     const closed = new Set(r.all.map((x) => x.file));
     const named = (d) => d && (!r.last || d >= dateOnly(r.last.at)) && !closed.has(`project/retros/${d}.md`);
-    const wts = (() => { try { return fs.readdirSync(path.join(mainRoot, '.worktrees')); } catch { return []; } })();
-    const drafts = [...wts, ...logObjects('act').filter((a) => a.class === 'merge-chore').map((a) => a.refs?.[0])]
+    const drafts = [...wts(), ...logObjects('act').filter((a) => a.class === 'merge-chore').map((a) => a.refs?.[0])]
       .map((x) => /^chore-retro-(\d{4}-\d{2}-\d{2})$/.exec(x ?? '')?.[1]).filter(named).sort();
     const d = drafts.at(-1);
     res.push(newMove('duty:retro', 'The retro', d
       ? { move: 'close-retro', words: `Finish the retro of ${d} and close it: ${r.reasons[0]}`, holder: 'supervisor', since: r.due_since, command: `retro close ${d} --summary "…" --refs <ids>`, quiet: quiet === 'hold' ? 'hold' : null }
       : { move: 'hold-retro', words: `Hold the retro: ${r.reasons[0]}`, holder: 'supervisor', since: r.due_since, command: 'retro', quiet }));
+  }
+  for (const d of quiet ? [] : builtinDuties({ timed: true }).filter((x) => x.state === 'overdue')) {
+    const late = `overdue ${plural(d.overdue_days, 'day')}`;
+    const since = Date.parse(d.next_due) + DAY;
+    if (d.name === 'kit-sync') {
+      const base = loadSettings().upstream_base;
+      const newer = (t) => !!releaseParts(t) && compareRelease(releaseParts(t), releaseParts(base)) > 0;
+      const names = (x) => !!x && KIT_CLASSES.includes(x.class) && (String(x.question ?? '').match(/\bv\d+\.\d+\.\d+\b/g) ?? []).some(newer);
+      const q = questions().find((x) => x.status === 'open' && names(x));
+      const carry = answerMoves().find((m) => names(logGet(m.ref?.id)));
+      // each sync chore's tips (here and on origin), and a worktree's with none
+      const tips = new Map();
+      for (const l of (git(['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/chore-devteam-sync-*', 'refs/remotes/origin/chore-devteam-sync-*'], mainRoot) ?? '').split('\n')) {
+        const m = /^refs\/(?:heads|remotes\/origin)\/chore-devteam-sync-(v\d+\.\d+\.\d+) (\S+)$/.exec(l);
+        if (m) tips.set(m[1], [...(tips.get(m[1]) ?? []), m[2]]);
+      }
+      for (const w of wts()) { const t = /^chore-devteam-sync-(v\d+\.\d+\.\d+)$/.exec(w)?.[1]; if (t && !tips.has(t)) tips.set(t, []); }
+      const tag = [...tips].filter(([t, shas]) => newer(t) && !(shas.length && shas.every((s) => choreDropHolding(`devteam-sync-${t}`, s)))).map(([t]) => t)
+        .sort((a, b) => compareRelease(releaseParts(a), releaseParts(b))).at(-1);
+      res.push(newMove('duty:kit-sync', 'The kit sync', q ? askedMove(q) : carry
+        ? { move: 'carry-kit-sync', words: `Carry out your answer: sync the kit (${carry.ref.id}): ${late}`, holder: 'supervisor', ref: carry.ref, since, command: carry.command, waiting: true }
+        : tag
+          ? { move: 'finish-kit-sync', words: `Finish the kit sync to ${tag}: ${late}`, holder: 'supervisor', since, command: `chore pr devteam-sync-${tag} --title "…", then merge --chore devteam-sync-${tag}` }
+          : { move: 'start-kit-sync', words: `Sync the kit to its newest release (kit-sync, now on ${base}): ${late}`, holder: 'supervisor', since, command: 'chore start devteam-sync-<tag>' }));
+    } else if (d.name === 'research') {
+      const spike = [...ticketMoves().values()].find((m) => isResearchSpike(logGet(m.subject.slice('ticket:'.length))));
+      const id = spike?.subject.slice('ticket:'.length);
+      res.push(spike && !spike.quiet && spike.flag !== 'waiting' ? copiedMove('duty:research', 'The research spike', spike, { words: `The research spike, ${late}: ${spike.words}` })
+        : spike ? newMove('duty:research', 'The research spike', { move: 'research-spike-waits', words: `The research spike ${id} waits (${spike.words}): ${late}`, holder: 'supervisor', ref: { kind: 'ticket', id }, since, command: `waits ${id}` })
+          : newMove('duty:research', 'The research spike', { move: 'start-research', words: `Start a research spike: ${late}`, holder: 'supervisor', since, command: `ticket add <component>-<NN>-research-<topic> --json '{"kind": "spike", "feature": "chores", …}'` }));
+    }
   }
   if (projectInRepo && mainRef()) {
     const RC = recurringChores;
