@@ -61144,10 +61144,10 @@ async function pollSensor(m, opts = {}) {
   try { fs.writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' }); } catch {
     let age = Infinity;
     try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch {}
-    // a lock whose poll is gone (wait kills one at a minute) is stale at once; a live one after 2 min
+    // a lock whose poll is gone (wait kills one at its budget) is stale at once; a live one after the whole poll's budget, at least 2 min: a URL check holds its lock until its poll's slowest check ends (kit-1655)
     let alive = false;
     try { const pid = Number(fs.readFileSync(lock, 'utf8')); alive = pid > 0 && (process.kill(pid, 0), true); } catch (e) { alive = e?.code === 'EPERM'; }
-    if (alive && age < Math.max(120, sensorPollWorstS(m) + 60) * 1000) return { skipped: 'another poll of it is running' };
+    if (alive && age < Math.max(120000, sensorPollBudgetMs([m, ...sensorList()]))) return { skipped: 'another poll of it is running' };
     fs.writeFileSync(lock, `${process.pid}\n`);
   }
   try { return await pollSensorLocked(m, opts); } finally { fs.rmSync(lock, { force: true }); }
