@@ -285,3 +285,34 @@ test('signed length S10: a box capability in a signed title, subject or spot is 
   const q = ask(F, BOX, T, kept.at(-1).id);
   assert.equal(q.status, 0, `it binds: ${q.err}`);
 });
+
+// kit-1652: a link the title, subject and spot checks never see: in a field the kit ignores, nested past the depth
+// uncapped walks (four deep), or used as a field's name (at the top or inside a field). Either keeps the press whole in base64, never in plain text.
+test('signed length S11: a box capability nested four deep in an unknown field, or used as a field name, is never written to the log in plain text', (t) => {
+  const { F, BOX, signed, raw, line } = world(t, 'kit1652-s11');
+  const cap = (c) => `/c/1789000000000.${c.repeat(16)}.${c.repeat(22)}`;
+  const W = 'Change CODEOWNERS and the CI workflow, please.';
+  const kept = [];
+  let T;
+  for (const [title, extra] of [['Deep', { note: { a: { b: { c: cap('e') } } } }], ['Key', { [cap('f')]: 1, note: { [cap('h')]: 1 } }]]) {
+    const r = signed(['thread', 'new', `--title=${title}`, '--', W], JSON.stringify({ title, ...extra, text: W }), 'thread-new');
+    assert.equal(r.status, 0, r.err);
+    T = r.out.split('\n')[0];
+    const U = raw().find((l) => l.type === 'turn' && l.thread === T);
+    kept.push(line(T), U);
+    // the turn still verifies and binds its words
+    const q = ask(F, BOX, T, U.id);
+    assert.equal(q.status, 0, `it binds: ${q.err}`);
+  }
+  const log = fs.readdirSync(F.logDir).map((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8')).join('\n');
+  assert.deepEqual(['e', 'f', 'h'].filter((c) => log.includes(c.repeat(16))), [], 'capabilities in the log in plain text');
+  assert.deepEqual(kept.map((l) => [typeof l.proof?.body, l.proof?.press]), kept.map(() => ['string', undefined]), 'each proof kept whole, in base64');
+  // a link typed in the words is the turn's own text, kept there once: the press is still kept cut, and binds
+  const WL = `See ${cap('g')} for the CI, please.`;
+  const r = signed(['thread', 'say', T, '--', WL], JSON.stringify({ id: T, text: WL }), 'thread-say');
+  assert.equal(r.status, 0, r.err);
+  const u = line(r.out.split('\n')[0]);
+  assert.deepEqual([typeof u.proof?.press, 'body' in (u.proof ?? {})], ['object', false], 'a link in the words keeps the press cut');
+  const q = ask(F, BOX, T, u.id, u.id);
+  assert.equal(q.status, 0, `it binds: ${q.err}`);
+});
