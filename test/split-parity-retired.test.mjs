@@ -135,6 +135,19 @@ test('RT2 an entry missing any field the contract asks for is stale and retires 
     ], 'each other item is stale, with its name');
     assert.deepEqual(keys(r.retired), [`${A}|a1`, `${A}|a2`, `${A}|a3`], 'and the good entry beside them still retires');
   }
+  // README.md is passed over only as a plain file: a link or a folder by that name is stale too
+  for (const [what, make, why] of [
+    ['README.md a link', (at) => fs.symlinkSync(path.join(tmp, 'nowhere.md'), at), "not an entry: an entry's name ends in .json"],
+    ['README.md a folder', (at) => fs.mkdirSync(at), 'not an entry: entries sit in the folder itself, not under it'],
+  ]) {
+    const root = path.join(tmp, `root-${++n}`);
+    write(path.join(root, A), TEXT);
+    write(path.join(root, C), 'c\n');
+    write(path.join(root, entryPath(A)), JSON.stringify(entry()));
+    make(path.join(root, DIR, 'README.md'));
+    const r = readRetired({ root, source: SRC, tree: TREE, failing: compare(SRC, TREE) });
+    assert.deepEqual(r.stale, [{ entry: `${DIR}/README.md`, why: [why] }], `${what}: stale`);
+  }
 });
 
 test('RT3 the README gives the contract and the conditions of the design\'s Retired tests', () => {

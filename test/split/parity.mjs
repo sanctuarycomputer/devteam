@@ -197,8 +197,9 @@ export function readRetired({ root, source: source0, tree: tree0, failing, parti
   }
   const names = [];
   for (const f of fs.readdirSync(dir).sort()) {
-    if (f === 'README.md') continue;
-    if (fs.lstatSync(path.join(dir, f)).isDirectory()) stale.push({ entry: `${DIR}/${f}`, why: ['not an entry: entries sit in the folder itself, not under it'] });
+    const st = fs.lstatSync(path.join(dir, f));
+    if (f === 'README.md' && st.isFile()) continue;
+    if (st.isDirectory()) stale.push({ entry: `${DIR}/${f}`, why: ['not an entry: entries sit in the folder itself, not under it'] });
     else if (!f.endsWith('.json')) stale.push({ entry: `${DIR}/${f}`, why: ["not an entry: an entry's name ends in .json"] });
     else names.push(f);
   }

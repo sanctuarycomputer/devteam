@@ -63,7 +63,7 @@ gives `error` to a test whose `tree` isn't `"fails"`, or gives a test both or ne
 `split_tool`; or when its `reviewer` is one of its `authors`, the names compared trimmed and in lower case.
 
 Entries sit in this folder itself. Anything else in the folder (a subfolder, or a file whose name doesn't
-end in `.json`) but this README is stale, each with its name. When this folder, or a folder above it, is
+end in `.json`) but this README, as a plain file, is stale, each with its name (a link or a folder named README.md too). When this folder, or a folder above it, is
 a link, not a folder, the whole list is one stale row and no entry is read through it.
 
 ## When an entry is stale
