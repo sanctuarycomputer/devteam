@@ -19,7 +19,7 @@ const helpers = () => {
   const i = D.indexOf('\nfunction deniedFor(');
   const end = '\nconst ticketMainBranch = ';
   assert.ok(i > 0 && D.indexOf(end, i) > i, 'devteam.mjs has deniedFor and the push-deny helpers after it');
-  return vm.runInNewContext(`${D.slice(i, D.indexOf(end, i))}\n;({ denyGlob, pushDeniedBy, pushDeniedWords })`, {});
+  return vm.runInNewContext(`${D.slice(i, D.indexOf(end, i))}\n;({ denyGlob, pushDeniedBy, pushDeniedWords, planPushDeniedFails, recurringIdName })`, {});
 };
 
 test('the glob is Claude Code\'s: * any run, the rest literal, the whole command', () => {
@@ -88,10 +88,64 @@ test('a ticket already on main with such an id: validate warns with the fix, and
   } finally { F.done(); }
 });
 
-test('the kit refuses or warns at every place a name is made or a session starts', () => {
-  for (const at of [
-    /if \(sub === 'add'\) \{ const w = pushDeniedWords\(/, // ticket add, feature add
-    /fails\.push\(`\$\{w\}; rename it on \$\{branch\} and ask again`\)/, // a plan's merge
-    /if \(w && role === 'planner' && !ran\) die\(/, // a planner's first start
-  ]) assert.match(D, at);
+test('a plan\'s merge: its new denied ids fail; one on main, one it supersedes, and a clean one do not', () => {
+  const { planPushDeniedFails } = helpers();
+  const s = { worker_denied_commands: DEFAULTS };
+  const L = (o) => JSON.stringify({ v: 1, type: 'ticket', by: 'plan-f', ...o });
+  const mb = (o) => (o.component === 'console' ? 'trunk' : 'main');
+  const text = [
+    L({ id: 'ops-10-domain-model', op: 'new', component: 'ops' }),
+    L({ id: 'ops-11-maintain-x', op: 'new', component: 'ops' }),
+    L({ id: 'ops-12-dmodel', op: 'new', component: 'ops' }),
+    L({ id: 'ops-11-maintain-x', op: 'set', superseded_by: 'ops-12-dmodel' }),
+    L({ id: 'ops-09-main-old', op: 'new', component: 'ops' }),
+    L({ id: 'console-13-trunk-x', op: 'new', component: 'console' }),
+    L({ id: 'ops-14-trunk-x', op: 'new', component: 'ops' }),
+    'not json',
+  ].join('\n');
+  const fails = planPushDeniedFails(text, new Map([['ops-09-main-old', {}]]), s, 'plan/f', mb);
+  assert.equal(fails.length, 2, fails.join('\n'));
+  assert.match(fails[0], /^ticket\/ops-10-domain-model would be refused by the worker deny rule `git push\*main\*`: name it without `main`; rename it on plan\/f/);
+  assert.match(fails[1], /^ticket\/console-13-trunk-x would be refused by the worker deny rule `git push\*trunk\*`/);
+  assert.equal(planPushDeniedFails(L({ id: 'ops-10-domain-model', op: 'new', component: 'ops' }), new Map(), { worker_denied_commands: ['gh api*'] }, 'plan/f', mb).length, 0, 'the owner\'s rules decide');
+});
+
+test('a recurring job named with a deny word: its chore ids carry the name without the word\'s vowels', () => {
+  const { recurringIdName } = helpers();
+  const s = { worker_denied_commands: DEFAULTS };
+  assert.equal(recurringIdName('ops', 'ci-main', s, 'main'), 'ci-mn');
+  assert.equal(recurringIdName('ops', 'deps-maintenance', s, 'main'), 'deps-mntenance');
+  assert.equal(recurringIdName('ops', 'bump-pins', s, 'main'), 'bump-pins');
+  assert.equal(recurringIdName('console', 'trunk-sync', s, 'trunk'), 'trnk-sync');
+  assert.equal(recurringIdName('ops', 'ci-main', { worker_denied_commands: ['gh api*'] }, 'main'), 'ci-main');
+});
+
+test('validate --plan: a plan\'s new ticket with a deny word is an error; superseded by a rename, it passes; plain validate only warns', () => {
+  const F = monoFixture('push-deny-plan');
+  try {
+    F.lines(F.STD);
+    const plan = path.join(F.old, 'docs/devteam/project/log/plan-chores.jsonl');
+    fs.mkdirSync(path.dirname(plan), { recursive: true });
+    const at = (ago) => new Date(Date.now() - ago).toISOString();
+    const line = (o) => fs.appendFileSync(plan, `${JSON.stringify({ v: 1, by: 'plan-chores', ...o })}\n`);
+    const bad = 'ops-135-rspec-vs-main-right-run';
+    line({ id: bad, type: 'ticket', op: 'new', at: at(90000), ...JSON.parse(body(bad)) });
+    const r = F.run(F.old, ['validate', '--plan', 'chores']);
+    assert.notEqual(r.status, 0, 'validate --plan refuses it');
+    assert.match(`${r.out}\n${r.err}`, new RegExp(`${bad}: ticket/${bad} would be refused by the worker deny rule \`git push\\*main\\*\`: name it without \`main\``));
+    const plain = F.run(F.old, ['validate']);
+    assert.equal(plain.status, 0, `plain validate only warns: ${plain.err || plain.out}`);
+    assert.match(`${plain.out}\n${plain.err}`, /its worker can't push its own branch/);
+    line({ id: 'ops-136-rspec-vs-trunk-run', type: 'ticket', op: 'new', at: at(60000), ...JSON.parse(body('ops-136-rspec-vs-trunk-run')) });
+    line({ id: bad, type: 'ticket', op: 'set', at: at(30000), superseded_by: 'ops-136-rspec-vs-trunk-run' });
+    const ok = F.run(F.old, ['validate', '--plan', 'chores']);
+    assert.equal(ok.status, 0, `renamed and superseded, it passes: ${ok.err || ok.out}`);
+    assert.doesNotMatch(`${ok.out}\n${ok.err}`, /would be refused by the worker deny rule/);
+  } finally { F.done(); }
+});
+
+test('a planner\'s first start is refused and a worker start warns, in makeSession', () => {
+  // both need tmux and a launch; the lines themselves are pinned here, the helpers they call are driven above
+  assert.match(D, /const w = pushDeniedWords\(s, mb, branch\);\n\s+if \(w && role === 'planner' && !ran\) die\(/);
+  assert.match(D, /fails\.push\(\.\.\.planPushDeniedFails\(text, onMain, loadSettings\(\), branch\)\)/);
 });

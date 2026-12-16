@@ -14785,9 +14785,7 @@ function cmdMerge() {
     const dup = [...new Set(text.split('\n').filter(Boolean).map((t) => { try { return JSON.parse(t); } catch { return null; } }).filter((o) => o?.type === 'ticket' && o.op === 'new' && onMain.has(o.id) && onMain.get(o.id).created_by !== by).map((o) => o.id))];
     if (dup.length) fails.push(`ticket id${dup.length > 1 ? 's' : ''} already on main: ${dup.join(', ')}; renumber them on ${branch} (from its reserved block) and ask again`);
     // and its new ids are ones their workers can push
-    const S1 = loadSettings();
-    const added = [...new Map(text.split('\n').filter(Boolean).map((t) => { try { return JSON.parse(t); } catch { return null; } }).filter((o) => o?.type === 'ticket' && o.op === 'new' && typeof o.id === 'string' && !onMain.has(o.id)).map((o) => [o.id, o])).values()];
-    for (const o of added) { const w = pushDeniedWords(S1, ticketMainBranch(o), `ticket/${o.id}`); if (w) fails.push(`${w}; rename it on ${branch} and ask again`); }
+    fails.push(...planPushDeniedFails(text, onMain, loadSettings(), branch));
   }
   if (['BEHIND', 'DIRTY'].includes(pr.mergeStateStatus)) fails.push(`PR is ${pr.mergeStateStatus.toLowerCase()} relative to main; the author merges main and asks again`);
   // The forge's own checks at this head (CI, a deploy pipeline): pending is not passed and failing
@@ -54325,6 +54323,32 @@ function pushDeniedWords(s, mb, branch) {
   const words = rule.replace(/^git push/, '').split('*').map((w) => w.trim()).filter(Boolean);
   return `${branch} would be refused by the worker deny rule \`${rule}\`${words.length ? `: name it without ${words.map((w) => `\`${w}\``).join(' or ')}` : ''}`;
 }
+// A plan's new tickets (the text of its log) whose workers' own deny rules stop them pushing, as merge's
+// fails: not one already on main, nor one the plan supersedes (the rename: a new ticket, the old superseded),
+// as validate skips a superseded ticket. mbOf: a ticket's repo's main branch.
+function planPushDeniedFails(text, onMain, s, branch, mbOf = ticketMainBranch) {
+  const lines = text.split('\n').filter(Boolean).map((t) => { try { return JSON.parse(t); } catch { return null; } }).filter((o) => o?.type === 'ticket' && typeof o.id === 'string');
+  const sup = new Map();
+  for (const o of lines) if (Object.hasOwn(o, 'superseded_by')) sup.set(o.id, o.superseded_by);
+  const added = [...new Map(lines.filter((o) => o.op === 'new' && !onMain.has(o.id) && !sup.get(o.id)).map((o) => [o.id, o])).values()];
+  return added.flatMap((o) => { const w = pushDeniedWords(s, mbOf(o), `ticket/${o.id}`); return w ? [`${w}; rename it on ${branch} (a new ticket, this one superseded) and ask again`] : []; });
+}
+// A recurring chore's id ends with its job's name (<component>-NN-recurring-<name>), and only the owner
+// renames a job: a word the worker's own deny rules refuse (ci-main, deps-maintenance under git push*main*)
+// loses its vowels in the name the id carries (ci-mn, deps-mntenance), so it stays the job's and no
+// other's. The name to use; the job's own when nothing is refused.
+function recurringIdName(component, name, s, mb) {
+  let out = name;
+  for (let i = 0; i < 4; i++) {
+    const rule = pushDeniedBy(s.worker_denied_commands, mb, `ticket/${component}-00-recurring-${out}`);
+    if (!rule) break;
+    const words = rule.replace(/^git push/, '').split('*').map((w) => w.trim()).filter(Boolean);
+    const next = words.reduce((x, w) => x.split(w).join(w.replace(/[aeiou]/g, '') === w ? '' : w.replace(/[aeiou]/g, '')), out).replace(/-+/g, '-').replace(/^-|-$/g, '') || 'job';
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
 // The main branch of the repo a ticket's worker pushes in: its sibling's when that checkout can be read, else home's.
 const ticketMainBranch = (t) => { const link = repoOfTicketLink(t); return link !== 'home' && repoReadable(link) ? repo(link).settings.main_branch : loadSettings().main_branch; };
 
@@ -56225,14 +56249,17 @@ function cmdRecurring() {
       return out([header, `Started in ${path.relative(mainRoot, wt)}.`, '', body, '', 'Then:', `  devteam.mjs chore pr ${slug} --title "…"   and merge --chore ${slug} (that merge finishes it)`, `  or devteam.mjs recurring done ${arg} --nothing "<why>"   (nothing to do; removes the empty worktree)`, `  or devteam.mjs recurring done ${arg} --abandoned "<why>"`].join('\n'));
     }
     // a ticket an earlier start wrote and logged no line for is taken up, never written twice
-    const stray = RC.stray(arg, entry, st.runs);
+    // the name its ids carry: the job's, less a word the worker's deny rules refuse
+    const idName = recurringIdName(entry.component, arg, loadSettings(), ticketMainBranch({ component: entry.component }));
+    if (idName !== arg) warn(`${arg}'s chore ids carry ${idName}, not ${arg}: the worker deny rules would refuse a push of a branch named with ${arg}`);
+    const stray = RC.stray(idName, entry, st.runs);
     if (stray) {
       RC.logStart(arg, st.slot, stray, `ticket ${stray}, taken up`);
       return out([header, `Took up the chores ticket ${stray}, written by an earlier start that logged no run; start its worker as any chore ticket's (devteam.mjs worker ${stray}). It finishes when ${stray} merges, or is superseded.`, '', body].join('\n'));
     }
-    const id = RC.nextId(entry.component, arg);
+    const id = RC.nextId(entry.component, idName);
     if (!new RegExp(SCHEMA['x-id'].keyed.ticket).test(id)) die(`the chore ticket's id ${id} must match ${SCHEMA['x-id'].keyed.ticket}`);
-    { const w = pushDeniedWords(loadSettings(), ticketMainBranch({ id, component: entry.component }), `ticket/${id}`); if (w) die(`${w} (the id is made from the job's name ${arg}: rename the job)`); }
+    { const w = pushDeniedWords(loadSettings(), ticketMainBranch({ id, component: entry.component }), `ticket/${id}`); if (w) die(`${w} (the id is made from component ${entry.component} and the job's name ${idName})`); }
     if (logGet(id)) die(`${id} exists`);
     appendLog({
       type: 'ticket', op: 'new', id, feature: CHORES, title: `Recurring: ${entry.title}`, component: entry.component, kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: entry.touches, done_when: entry.done_when,
@@ -59175,7 +59202,9 @@ const recurringChores = Object.freeze({
       const ref = o.run.ref;
       // a line whose ref names another job is no run of this one: it can't finish or remove that job's work
       const job = RC.refJob(ref);
-      if (job !== null && job !== name) continue;
+      // a ticket's id carries the job's name less a word the deny rules refuse (recurringIdName)
+      const t0 = job !== null && job !== name && RC.isTicketRef(ref) ? logGet(ref) : null;
+      if (job !== null && job !== name && !(t0?.type === 'ticket' && job === recurringIdName(componentsOf(t0)[0] ?? '', name, loadSettings(), ticketMainBranch(t0)))) continue;
       const run = { id: o.id, ref, slot: o.run.slot, start: o.created_at, status: 'started', at: o.created_at, why: null };
       const end = (status, at, why = null) => { const ms = Date.parse(at); if (Number.isFinite(ms) && (run.status === 'started' || ms < Date.parse(run.at))) Object.assign(run, { status, at: new Date(ms).toISOString(), why }); };
       if (RC.isTicketRef(ref)) {
