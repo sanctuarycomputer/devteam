@@ -52953,9 +52953,18 @@ function cmdMessages() {
     const retro_due = part('retro', () => { const rd = retroDue(); return { due: rd.due, reasons: rd.reasons }; }, { due: false, reasons: [] });
     // the signals as the wait scores them; each owed key's payload worked out here (it reads the log),
     // for the SIGNAL_PAYLOADS highest owed keys: the wait wakes on a few an hour, highest first. An owed
-    // key of at most SIGNAL_IDS items carries their ids, so a wait knows one whose items a look said
+    // key carries the ids of its lines since its last answer (every observation of its key, not only the
+    // day's slot each source keeps), so a wait knows one whose lines a look said; none past SIGNAL_IDS, or
+    // when they don't hold every item the key keeps (a line keyed another way), so the wait wakes (fails open)
     const SIGNAL_PAYLOADS = 50;
     const SIGNAL_IDS = 50;
+    const linesOf = new Map();
+    for (const o of logObjects('observation')) { let k; try { k = signalKeyOf(o); } catch { continue; } (linesOf.get(k) ?? linesOf.set(k, []).get(k)).push({ id: o.id, at: Date.parse(o.created_at) }); }
+    const idsOf = (k) => {
+      const after = k.answer.at ? Date.parse(k.answer.at) : -Infinity;
+      const ids = (linesOf.get(k.key) ?? []).filter((x) => !(x.at <= after)).map((x) => x.id);
+      return ids.length && ids.length <= SIGNAL_IDS && k.items.every((i) => ids.includes(i.id) || !(Date.parse(i.at) > after)) ? { ids } : {};
+    };
     const signals = part('signals', () => {
       const w = salienceSettings();
       let paid = 0;
@@ -52965,7 +52974,7 @@ function cmdMessages() {
         // a record that can't be read takes away a key's context, never its mark (as the wait's report did)
         let payload;
         if (pay) try { payload = { payload: signalPayload(k, w) }; } catch (e) { payload = { payload_error: quoteData(String(e?.message ?? e).slice(0, 200)) }; }
-        return { key: k.key, s: k.s, lasting: k.lasting, thread, newest: Math.max(0, ...k.items.map((i) => Date.parse(i.at))), answer: { owed: k.answer.owed, since: k.answer.since ?? null }, explain: { owed: k.explain.owed, since: k.explain.since ?? null }, ...(k.answer.owed && k.items.length <= SIGNAL_IDS ? { ids: k.items.map((i) => i.id) } : {}), ...payload };
+        return { key: k.key, s: k.s, lasting: k.lasting, thread, newest: Math.max(0, ...k.items.map((i) => Date.parse(i.at))), answer: { owed: k.answer.owed, since: k.answer.since ?? null }, explain: { owed: k.explain.owed, since: k.explain.since ?? null }, ...(k.answer.owed ? idsOf(k) : {}), ...payload };
       }) };
     }, { keys: null });
     return json({ messages: mine, owner, threads, recurring_due, retro_due, signals, fleet: hostClaimBody(null).fleet });
