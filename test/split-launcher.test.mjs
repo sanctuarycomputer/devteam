@@ -171,6 +171,55 @@ test('L1c: the launcher\'s line 2 is kit-install@1\'s marker', { skip: madeOk },
   assert.equal(fs.readFileSync(path.join(TREE, SCRIPTS, 'devteam.mjs'), 'utf8').split('\n')[1], MARK, 'line 2 is the marker');
 });
 
+// ---- a checkout that is already split (kit-1775): KITF, the tree committed, and main's mark after it (C1), so
+// what --out writes is that commit's own files, never a split made again ----
+const splitKitf = (name, at, ...a) => run(process.execPath, [tool, '--repo', KITF, '--at', at, '--out', path.join(tmp, name), ...a], { cwd: tmp });
+// KITF's objects, an index and a work tree of the case's own
+const gitIn = (index, dir, ...a) => { const r = run('git', ['--git-dir', path.join(KITF, '.git'), '--work-tree', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: dir, env: { ...env0, HOME, GIT_INDEX_FILE: path.join(tmp, index) } }); assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
+// the git tree of a folder: every path, mode and byte in it, ignored files too
+const treeOf = (dir, index) => { gitIn(index, dir, 'add', '-A', '-f', '.'); return gitIn(index, dir, 'write-tree'); };
+
+test('L1d: at a commit that is already split, split.mjs --out writes that checkout unchanged, every path, mode and byte, and says so', { skip }, () => {
+  const want = git(KITF, 'rev-parse', 'main^{tree}').trim();
+  const j = splitKitf('again', 'main', '--json');
+  assert.equal(j.status, 0, j.stderr);
+  assert.equal(treeOf(path.join(tmp, 'again'), 'again.index'), want, "--json: the folder is the commit's tree");
+  const r = JSON.parse(j.stdout);
+  assert.equal(r.already_split, true, '--json says so');
+  assert.deepEqual([r.summary, r.stale, r.overlay.applied], [[], [], []], 'nothing split, no overlay applied');
+  const w = splitKitf('again-words', 'main');
+  assert.equal(w.status, 0, w.stderr);
+  assert.match(w.stdout, /^[0-9a-f]{8} is already split: its checkout is written unchanged, and no overlay applied; tree at .*again-words\n$/);
+});
+
+test('L1f: only a whole split is handed back: one with a module or the entry gone, or of layout 1, is not, and --out\'s own refusals hold', { skip }, () => {
+  // main's commit with one file changed (text) or gone (null)
+  const commit = (name, file, text) => {
+    const i = `${name}.index`;
+    gitIn(i, KITF, 'read-tree', 'main');
+    if (text === null) gitIn(i, KITF, 'update-index', '--force-remove', file);
+    else { const s = path.join(tmp, `${name}.txt`); fs.writeFileSync(s, text); gitIn(i, KITF, 'update-index', '--cacheinfo', `100644,${gitIn(i, KITF, 'hash-object', '-w', s)},${file}`); }
+    return gitIn(i, KITF, 'commit-tree', '-p', 'main', '-m', name, gitIn(i, KITF, 'write-tree'));
+  };
+  const pkg = git(KITF, 'show', 'main:package.json');
+  assert.match(pkg, /"layout": 2/);
+  for (const [name, file, text] of [['no-module', `${SCRIPTS}/lib/help.mjs`, null], ['no-gateway-module', 'cloud/gateway/base.mjs', null], ['no-entry', `${SCRIPTS}/cli.mjs`, null], ['layout-1', 'package.json', pkg.replace('"layout": 2', '"layout": 1')]]) {
+    const r = splitKitf(name, commit(name, file, text), '--json');
+    assert.notEqual(r.status, 0, `${name}: not handed back: ${r.stdout}`);
+    assert.equal(fs.existsSync(path.join(tmp, name)), false, `${name}: nothing written`);
+  }
+  fs.mkdirSync(path.join(tmp, 'full'));
+  fs.writeFileSync(path.join(tmp, 'full', 'x'), 'x\n');
+  const full = splitKitf('full', 'main');
+  assert.equal(full.status, 2, full.stdout);
+  assert.match(full.stderr, /full exists and is not an empty folder/);
+  assert.deepEqual(fs.readdirSync(path.join(tmp, 'full')), ['x'], 'nothing written beside it');
+  const inside = splitKitf('kitf/out', 'main');
+  assert.equal(inside.status, 2, inside.stdout);
+  assert.match(inside.stderr, /is inside the git repository/);
+  assert.equal(fs.existsSync(path.join(KITF, 'out')), false);
+});
+
 test("L1e: the launcher's committedPin and pinUnreadable are the guard's, line for line (one reading of main's pin)", () => {
   const part = (t, what) => {
     const L = (t ?? '').split('\n').map((l) => l.trim());
