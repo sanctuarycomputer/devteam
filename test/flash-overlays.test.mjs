@@ -57,7 +57,7 @@ const MARKED = (q) => `(async () => { const b = document.querySelector(${JSON.st
 // only a Retry may read while held: the drawer's refresh does nothing and a kept peek failure stays fresh
 const HOLD = "(window.__k739rd = refreshDrawer, refreshDrawer = () => {}, [...PEEK_FAIL.values()].forEach((f) => { f.at = Date.now() + 3600e3; }), true)";
 const UNHOLD = '(refreshDrawer = window.__k739rd, true)';
-// no read of a peek or a file out: the page joins one that is, so a good one begun before a failure is set up would
+// no read of a peek or a file out: the page starts no second one, so a good one begun before a failure is set up would
 // land after it, and the failure never show (kit-1660). Looked at in the same evaluation that sets the failure up
 const IDLE = '!FILE_FLIGHT.size && !PEEK_FLIGHT.size';
 // failing again, closed, then opened again once it reads: the message, moved to the page zone, goes (final-1 F1)
