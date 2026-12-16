@@ -45,6 +45,9 @@ test('RT1 a well-formed entry retires each listed test that ends as it says', ()
   assert.deepEqual(keys(r.retired), [`${A}|a1`, `${A}|a2`, `${A}|a3`], 'a1, a2 and a3 are retired');
   assert.deepEqual(r.failing, [], 'and nothing is left failing');
   assert.deepEqual(r.retired.find((x) => x.name === 'a3'), { file: A, name: 'a3', tree: 'fails', error: 'E3', why: 'it reads the old page', covered_by: { file: C, name: 'c1' } }, 'a retired row carries its reason and what covers it');
+  const r10 = judge(entry(), { source: { ...SRC, tests: [...SRC.tests, T(A, 'a10', 'pass')] } });
+  assert.deepEqual(keys(r10.failing), [`${A}|a10`], 'a10, whose name starts with a1, is not a1: it stays failing');
+  assert.deepEqual(keys(r10.retired), [`${A}|a1`, `${A}|a2`, `${A}|a3`], 'and is not retired');
 });
 
 test('RT2 an entry missing any field the contract asks for is stale and retires nothing', () => {
@@ -56,6 +59,10 @@ test('RT2 an entry missing any field the contract asks for is stale and retires 
     ['no authors', entry({ authors: [] }), /wants "authors"/],
     ['no reviewer', entry({ reviewer: '' }), /wants "reviewer"/],
     ['a reviewer who wrote it', entry({ reviewer: 'entry-writer' }), /its reviewer entry-writer is one of its authors/],
+    ['a reviewer who wrote it, in other case and spacing', entry({ reviewer: ' Entry-Writer ' }), /its reviewer  Entry-Writer  is one of its authors/],
+    ['an unknown field', entry({ retire_everything: true }), /unknown field "retire_everything"/],
+    ['an unknown field in a test', entry({ tests: t0((t) => { t.extra = 1; }) }), /tests\[0\] has an unknown field "extra"/],
+    ['an unknown field in covered_by', entry({ tests: t0((t) => { t.covered_by.also = 'x'; }) }), /tests\[0\] wants one of "covered_by"/],
     ['no tests', entry({ tests: [] }), /wants "tests"/],
     ['a test with no name', entry({ tests: t0((t) => { delete t.name; }) }), /tests\[0\] wants "name"/],
     ['a test named twice', entry({ tests: [...TESTS(), TESTS()[0]] }), /names "a1" twice/],
@@ -89,13 +96,52 @@ test('RT2 an entry missing any field the contract asks for is stale and retires 
     assert.deepEqual(r.stale.map((s) => s.why.join('; ')), ['not a file'], `${what}: stale, not a file`);
     assert.deepEqual(r.retired, [], `${what}: retires nothing`);
   }
+  // the folder, or a folder above it, a link: one stale row for the folder, nothing read through it
+  for (const [what, linked] of [['the folder a link', DIR], ['a folder above it a link', 'test/split/ledger']]) {
+    const root = path.join(tmp, `root-${++n}`);
+    write(path.join(root, A), TEXT);
+    write(path.join(root, C), 'c\n');
+    const away = path.join(tmp, `away-${n}`);
+    write(path.join(away, path.relative(linked, DIR), `${A.slice('test/'.length)}.json`), JSON.stringify(entry()));
+    fs.mkdirSync(path.dirname(path.join(root, linked)), { recursive: true });
+    fs.symlinkSync(away, path.join(root, linked));
+    const r = readRetired({ root, source: SRC, tree: TREE, failing: compare(SRC, TREE) });
+    assert.deepEqual(r.stale, [{ entry: DIR, why: [`${linked} is a link, not a folder`] }], `${what}: stale`);
+    assert.deepEqual(r.retired, [], `${what}: retires nothing`);
+    assert.equal(r.failing.length, 3, `${what}: a1, a2 and a3 stay failing`);
+  }
+  {
+    const root = path.join(tmp, `root-${++n}`);
+    write(path.join(root, A), TEXT);
+    write(path.join(root, DIR), 'not a folder\n');
+    const r = readRetired({ root, source: SRC, tree: TREE, failing: compare(SRC, TREE) });
+    assert.deepEqual(r.stale, [{ entry: DIR, why: [`${DIR} is not a folder`] }], 'the folder a file: stale');
+  }
+  // anything in the folder but README.md and entries is stale, never passed over
+  {
+    const root = path.join(tmp, `root-${++n}`);
+    write(path.join(root, A), TEXT);
+    write(path.join(root, C), 'c\n');
+    write(path.join(root, entryPath(A)), JSON.stringify(entry()));
+    write(path.join(root, DIR, 'README.md'), '# r\n');
+    write(path.join(root, DIR, 'b.test.mjs.JSON'), '{}');
+    write(path.join(root, DIR, 'notes.txt'), 'n\n');
+    write(path.join(root, DIR, 'sub', 'x.test.mjs.json'), '{}');
+    const r = readRetired({ root, source: SRC, tree: TREE, failing: compare(SRC, TREE) });
+    assert.deepEqual(r.stale.map((s) => `${s.entry}: ${s.why.join('; ')}`), [
+      `${DIR}/b.test.mjs.JSON: not an entry: an entry's name ends in .json`,
+      `${DIR}/notes.txt: not an entry: an entry's name ends in .json`,
+      `${DIR}/sub: not an entry: entries sit in the folder itself, not under it`,
+    ], 'each other item is stale, with its name');
+    assert.deepEqual(keys(r.retired), [`${A}|a1`, `${A}|a2`, `${A}|a3`], 'and the good entry beside them still retires');
+  }
 });
 
 test('RT3 the README gives the contract and the conditions of the design\'s Retired tests', () => {
   const md = fs.readFileSync(new URL(`../${DIR}/README.md`, import.meta.url), 'utf8').replace(/\s+/g, ' ');
   assert.match(md, /parity-retired@1/, 'it names the contract');
   for (const field of ['"file"', '"source_sha256"', '"authors"', '"reviewer"', '"tests"', '"name"', '"tree"', '"absent"', '"skipped"', '"fails"', '"error"', '"why"', '"covered_by"', '"split_tool"', '"ships_nothing"', '"ci_job"']) assert.ok(md.includes(field), `it names ${field}`);
-  for (const rule of [/can't run on the package as it is/, /failing, or being slow to fix, is not enough/i, /wrote neither the port nor the entry/, /opens it/, /checks nothing we ship/, /kit CI job where it still runs/, /only the tool's own tests/]) assert.match(md, rule);
+  for (const rule of [/can't run on the package as it is/, /failing, or being slow to fix, is not enough/i, /wrote neither the port nor the entry/, /opens it/, /checks nothing we ship/, /kit CI job where it still runs/, /only the tool's own tests/, /a field the contract doesn't name/, /compared trimmed and in lower case/, /a link, not a folder/, /anything else in the folder/i]) assert.match(md, rule);
 });
 
 // ---- done-when 2: counted as retired, listed, "clean except for N retired" ----
@@ -158,6 +204,7 @@ test('RT7 an entry is stale, retiring nothing, when its test is gone, passes, ch
     ['skipped at the source', { source: swap(SRC, 'a2', { status: 'skip' }) }, /"a2" doesn't run at the source/],
     ['failing at the source and passing in the tree', { source: swap(SRC, 'a2', { status: 'fail' }), tree: swap(TREE, 'a2', { status: 'pass' }) }, /"a2" passes in the tree/],
     ['its covering test failing in the tree', { tree: { ...TREE, tests: TREE.tests.map((t) => (t.file === C ? { ...t, status: 'fail' } : t)) } }, /its covering test test\/c\.test\.mjs > c1 doesn't pass in the tree/],
+    ['its covering test passing with a failing twin', { tree: { ...TREE, tests: [...TREE.tests, T(C, 'c1', 'fail')] } }, /its covering test test\/c\.test\.mjs > c1 doesn't pass in the tree/],
   ];
   for (const [what, o, why] of cases) {
     const r = judge(entry(), o);
@@ -239,6 +286,8 @@ test('RT9 each failing test holds its error\'s first line and the line of its fi
   const md = summary({ ...CLEAN, failing: [row], clean: false });
   assert.ok(md.includes('- `test/x.test.mjs`: throws (fails in the tree; first error "it\'s x" at test/x.test.mjs:8)\n'), 'the report shows them');
   assert.equal(firstError(['  duration_ms: 1'], 'test/x.test.mjs'), null, 'a block with neither gives null');
+  const long = ['  error: |-', ...Array(200000).fill('    x'), "  location: '/w/test/x.test.mjs:7:1'"];
+  assert.deepEqual(firstError(long, 'test/x.test.mjs'), { error: 'x', error_at: 'test/x.test.mjs:7' }, 'a block of 200,000 lines gives its first error');
 });
 
 test('RT12 a test with no YAML block keeps today\'s shape: no error fields', () => {
@@ -249,10 +298,16 @@ test('RT12 a test with no YAML block keeps today\'s shape: no error fields', () 
 test('RT10 a first error past 200 characters is cut with a mark, and the report stays under its size limit', () => {
   const t = parseTap(FAIL_TAP('/w/tree', 'y'.repeat(5000))).tests.find((x) => x.name === 'throws');
   assert.equal(t.error, `it's ${'y'.repeat(195)} …[cut]`, 'cut at 200 with its mark');
+  const emoji = String.fromCodePoint(0x1f600);
+  const e = parseTap(FAIL_TAP('/w/tree', `${'y'.repeat(194)}${emoji}${'z'.repeat(50)}`)).tests.find((x) => x.name === 'throws').error;
+  assert.equal(e, `it's ${'y'.repeat(194)}${emoji} …[cut]`, 'a character across 200 is kept whole: the cut counts characters');
+  assert.equal(Buffer.from(e, 'utf8').toString('utf8'), e, 'and it reads back the same from UTF-8');
   const failing = Array.from({ length: 400 }, (_, i) => ({ file: 'test/x.test.mjs', name: `${i} ${'n'.repeat(4000)}`, why: 'fails in the tree', error: t.error, error_at: 'test/x.test.mjs:8' }));
   const md = summary({ ...CLEAN, failing, clean: false });
   assert.ok(Buffer.byteLength(md) <= 512 * 1024, `parity.md is ${Buffer.byteLength(md)} bytes`);
   assert.ok(md.endsWith('- … cut at 524288 bytes: parity.json has the whole report\n'), 'and says it was cut');
+  const rows = md.split('\n').filter((l) => l.startsWith('- `test/x.test.mjs`: '));
+  assert.ok(rows.length > 0 && rows.every((l) => l.endsWith(' at test/x.test.mjs:8)')), 'cut at a line\'s end: every row kept is whole');
 });
 
 // ---- done-when 5 and end to end: report() lists the left-out helpers and the retired tests ----

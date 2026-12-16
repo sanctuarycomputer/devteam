@@ -57,9 +57,14 @@ share one:
     exactly one of the two.
 
 An entry is stale when it is not a plain file (a link is not), is over 256 KiB, is not JSON, or is short
-of a field (an empty `authors`, `reviewer`, `name` or `why` is missing); when its `file` is not its own
-name; when it names one test twice, gives `error` to a test whose `tree` isn't `"fails"`, or gives a test
-both or neither of `covered_by` and `split_tool`; or when its `reviewer` is one of its `authors`.
+of a field (an empty `authors`, `reviewer`, `name` or `why` is missing); when it holds a field the
+contract doesn't name, at any level; when its `file` is not its own name; when it names one test twice,
+gives `error` to a test whose `tree` isn't `"fails"`, or gives a test both or neither of `covered_by` and
+`split_tool`; or when its `reviewer` is one of its `authors`, the names compared trimmed and in lower case.
+
+Entries sit in this folder itself. Anything else in the folder (a subfolder, or a file whose name doesn't
+end in `.json`) but this README is stale, each with its name. When this folder, or a folder above it, is
+a link, not a folder, the whole list is one stale row and no entry is read through it.
 
 ## When an entry is stale
 

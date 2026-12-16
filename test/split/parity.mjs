@@ -74,7 +74,7 @@ const unescape = (s) => s.replace(/\\([\\#])/g, '$1');
 export function firstError(yaml, file) {
   const MAX = 200, CUT = ' …[cut]';
   const indent = (l) => /^ */.exec(l)[0].length;
-  const base = Math.min(...yaml.filter((l) => l.trim()).map(indent));
+  const base = yaml.reduce((m, l) => (l.trim() ? Math.min(m, indent(l)) : m), Infinity);
   // a key's value at the block's own indent: its lines (a |- or > block), or its one line unquoted
   const field = (key) => {
     const i = yaml.findIndex((l) => indent(l) === base && l.slice(base).startsWith(`${key}:`));
@@ -91,7 +91,7 @@ export function firstError(yaml, file) {
   };
   const lines = field('error')?.flatMap((l) => l.split('\n'));
   let error = lines?.find((l) => l.trim())?.trim() ?? null;
-  if (error !== null && error.length > MAX) error = `${error.slice(0, MAX)}${CUT}`;
+  if (error !== null && [...error].length > MAX) error = `${[...error].slice(0, MAX).join('')}${CUT}`;
   const own = new RegExp(`(?:^|/)${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:(\\d+):\\d+\\)?$`);
   const line = [...(field('stack') ?? []), ...(field('location') ?? [])].map((l) => (/\/node_modules\//.test(l) ? undefined : own.exec(l.trim())?.[1])).find(Boolean);
   const error_at = line ? `${file}:${line}` : null;
@@ -185,9 +185,27 @@ export function readRetired({ root, source: source0, tree: tree0, failing, parti
   const treeBy = new Map(tree.tests.map((t) => [keyOf(t), t]));
   const kept = [...failing], retired = [], stale = [];
   const dir = path.join(root, DIR);
-  const names = fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory() ? fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort() : [];
+  // the folder, and each folder above it, is a real folder: a link is one stale row and nothing is read
+  // through it; anything in it but README.md and plain .json entries is stale, never passed over
+  const parts = DIR.split('/');
+  for (let k = 1; k <= parts.length; k++) {
+    const at = parts.slice(0, k).join('/');
+    const st = fs.lstatSync(path.join(root, at), { throwIfNoEntry: false });
+    if (!st) return { failing: kept, retired, stale };
+    if (st.isSymbolicLink()) return { failing: kept, retired, stale: [{ entry: DIR, why: [`${at} is a link, not a folder`] }] };
+    if (!st.isDirectory()) return { failing: kept, retired, stale: [{ entry: DIR, why: [`${at} is not a folder`] }] };
+  }
+  const names = [];
+  for (const f of fs.readdirSync(dir).sort()) {
+    if (f === 'README.md') continue;
+    if (fs.lstatSync(path.join(dir, f)).isDirectory()) stale.push({ entry: `${DIR}/${f}`, why: ['not an entry: entries sit in the folder itself, not under it'] });
+    else if (!f.endsWith('.json')) stale.push({ entry: `${DIR}/${f}`, why: ["not an entry: an entry's name ends in .json"] });
+    else names.push(f);
+  }
   const str = (v) => typeof v === 'string' && v.trim() !== '';
   const obj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  const only = (v, ks) => Object.keys(v).filter((k) => !ks.includes(k));
+  const who = (v) => v.trim().toLowerCase();
   for (const n of names) {
     const rel = `${DIR}/${n}`;
     const st = fs.lstatSync(path.join(dir, n));
@@ -203,7 +221,8 @@ export function readRetired({ root, source: source0, tree: tree0, failing, parti
       if (typeof e.source_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(e.source_sha256)) bad.push('wants "source_sha256": the source text\'s sha256, 64 hex');
       if (!Array.isArray(e.authors) || !e.authors.length || !e.authors.every(str)) bad.push('wants "authors": who wrote the port and the entry');
       if (!str(e.reviewer)) bad.push('wants "reviewer"');
-      else if (Array.isArray(e.authors) && e.authors.includes(e.reviewer)) bad.push(`its reviewer ${e.reviewer} is one of its authors`);
+      else if (Array.isArray(e.authors) && e.authors.some((a) => str(a) && who(a) === who(e.reviewer))) bad.push(`its reviewer ${e.reviewer} is one of its authors`);
+      for (const k of only(e, ['file', 'source_sha256', 'authors', 'reviewer', 'tests'])) bad.push(`an unknown field "${k}"`);
       if (!Array.isArray(e.tests) || !e.tests.length) bad.push('wants "tests": one or more');
       else e.tests.forEach((t, i) => {
         const at = `tests[${i}]`;
@@ -213,8 +232,9 @@ export function readRetired({ root, source: source0, tree: tree0, failing, parti
         if (!['absent', 'skipped', 'fails'].includes(t.tree)) bad.push(`${at} wants "tree": absent, skipped or fails`);
         if (t.tree === 'fails' ? !str(t.error) : t.error !== undefined) bad.push(`${at} wants "error" (its first error line) when, and only when, "tree" is fails`);
         if (!str(t.why)) bad.push(`${at} wants "why": why it can't run on the package`);
-        const cov = obj(t.covered_by) && str(t.covered_by.file) && str(t.covered_by.name);
-        const tool = obj(t.split_tool) && str(t.split_tool.ships_nothing) && str(t.split_tool.ci_job);
+        for (const k of only(t, ['name', 'tree', 'error', 'why', 'covered_by', 'split_tool'])) bad.push(`${at} has an unknown field "${k}"`);
+        const cov = obj(t.covered_by) && str(t.covered_by.file) && str(t.covered_by.name) && !only(t.covered_by, ['file', 'name']).length;
+        const tool = obj(t.split_tool) && str(t.split_tool.ships_nothing) && str(t.split_tool.ci_job) && !only(t.split_tool, ['ships_nothing', 'ci_job']).length;
         if ((t.covered_by !== undefined) === (t.split_tool !== undefined) || (t.covered_by !== undefined && !cov) || (t.split_tool !== undefined && !tool)) bad.push(`${at} wants one of "covered_by": { "file", "name" } or "split_tool": { "ships_nothing", "ci_job" }`);
       });
     }
