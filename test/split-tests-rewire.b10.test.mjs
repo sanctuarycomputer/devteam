@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })() ? "the split tool's own test: it reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole), and a split tree (package.json devteam.layout 2), like the package, has its CLI in modules" : false;
 const tool = path.join(root, 'test', 'split', 'split.mjs');
 const splitSrc = path.join(root, 'test', 'split');
 const AREA = path.join(splitSrc, 'overlay', 'tests');
@@ -100,7 +101,7 @@ const rulesRun = (cwd, pattern) => {
   const r = run(process.execPath, ['--test', '--test-reporter=tap', '--test-concurrency=1', ...(pattern ? [`--test-name-pattern=${pattern}`] : []), 'test/cli-modules.test.mjs'], { cwd, env: quiet, timeout: 280e3 });
   return { r, top: new Map([...r.stdout.matchAll(/^(ok|not ok) \d+ - (M\d) /gm)].map((m) => [m[2], m[1]])) };
 };
-test('W10: in tree B, test/cli-modules.test.mjs passes M1 to M5', { timeout: 300e3 }, () => {
+test('W10: in tree B, test/cli-modules.test.mjs passes M1 to M5', { timeout: 300e3, skip: SPLIT_TREE }, () => {
   const { r, top } = rulesRun(B.out);
   assert.deepEqual(['M1', 'M2', 'M3', 'M4', 'M5'].map((m) => [m, top.get(m) ?? 'did not run']), ['M1', 'M2', 'M3', 'M4', 'M5'].map((m) => [m, 'ok']), r.stdout.slice(-3000));
   assert.equal(r.status, 0);

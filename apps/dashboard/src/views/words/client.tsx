@@ -26,3 +26,8 @@ expose('qSubject', W.qSubject);
 if (typeof window !== 'undefined') Object.defineProperty(window, 'picks', { get: () => wordsState.picks, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
 // index.html's top-level `const KIND_ICON` (index.html:3516), read by test/dashboard-question-peek.test.mjs; a const's assignment throws
 if (typeof window !== 'undefined') Object.defineProperty(window, 'KIND_ICON', { get: () => wordsState.KIND_ICON, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+// kit-1664: carry-overs test/flash-not-saved.test.mjs's press-held subtests read in the page (kit-1650): index.html's
+// `function oaPaint` (assigned by the test: views/peeks/wire.ts calls it through window, so the wrap sees the call) and
+// its top-level `const OA_PEEKS`; a const's assignment throws
+expose('oaPaint', W.oaPaint);
+if (typeof window !== 'undefined') Object.defineProperty(window, 'OA_PEEKS', { get: () => wordsState.OA_PEEKS, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });

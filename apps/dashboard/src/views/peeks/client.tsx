@@ -10,7 +10,7 @@ import './wire';
 import DOMPurify from 'dompurify';
 import * as marked from 'marked';
 import { expose } from '../../shared/compat';
-import { peekKey } from '../../lib/peeks-cache';
+import { fetchPeek, PEEK_FAIL, PEEK_FLIGHT, peekKey } from '../../lib/peeks-cache';
 import { closeDrawer, drawerFor, focusKey, OPENERS, peekFor, peekHide, peekIsOpen, redraw, refreshDrawer, showDrawer } from './drawer';
 import { historySection } from './history';
 import { designBlock, notFound } from './pieces';
@@ -36,6 +36,8 @@ expose('notFound', notFound);
 expose('historySection', historySection);
 expose('attrs', attrs);
 expose('designBlock', designBlock);
+// kit-1664: a carry-over, index.html's `function fetchPeek`: test/flash-not-saved.test.mjs's press-held subtests call it
+expose('fetchPeek', fetchPeek);
 expose('DOMPurify', DOMPurify);
 
 if (typeof window !== 'undefined') {
@@ -43,6 +45,10 @@ if (typeof window !== 'undefined') {
   Object.defineProperty(window, 'DRAWER', { get: () => peeksState.DRAWER, set: (v: Loose) => { peeksState.DRAWER = v; }, configurable: false });
   Object.defineProperty(window, 'PEEKS', { get: () => peeksState.PEEKS, set: (v: Loose) => { peeksState.PEEKS = v; }, configurable: false });
   Object.defineProperty(window, 'LAST_HTML', { get: () => peeksState.LAST_HTML, set: (v: Loose) => { peeksState.LAST_HTML = v; }, configurable: false });
+  // kit-1664: index.html's top-level `const PEEK_FLIGHT` and `const PEEK_FAIL`, read by test/flash-not-saved.test.mjs
+  // (kit-1650: its press helper, and a press-held subtest); a const's assignment throws
+  Object.defineProperty(window, 'PEEK_FAIL', { get: () => PEEK_FAIL, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+  Object.defineProperty(window, 'PEEK_FLIGHT', { get: () => PEEK_FLIGHT, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
   Object.defineProperty(window, 'TYPE_META', { get: () => peeksState.TYPE_META, set: (v: Loose) => { peeksState.TYPE_META = v; }, configurable: false });
 }
 

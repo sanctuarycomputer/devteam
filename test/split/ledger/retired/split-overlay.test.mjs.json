@@ -1,0 +1,64 @@
+{
+  "file": "test/split-overlay.test.mjs",
+  "source_sha256": "8c74acccd4ed6fad72fa32e591872deddb1aafe2a446740a6687ca9e44ca0d65",
+  "authors": [
+    "kit-1778-retire-old-page-and-split-only-tests"
+  ],
+  "reviewer": "kit-1778's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "O5: --verify accepts the declarations a rule or override names as changed, and only those",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the split's overlay (test/split/lib/overlay.mjs) on a fixture repo whose CLI is built from the single-file devteam.mjs's parts region. The overlay is the split tool's; the package has neither.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "O7: --verify accepts a declaration the overlay adds only where the overlay put it, once",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the split's overlay (test/split/lib/overlay.mjs) on a fixture repo whose CLI is built from the single-file devteam.mjs's parts region. The overlay is the split tool's; the package has neither.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "O13: overrides of one name in two sources are two declarations, both applied",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the split's overlay (test/split/lib/overlay.mjs) on a fixture repo whose CLI is built from the single-file devteam.mjs's parts region. The overlay is the split tool's; the package has neither.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "R2: with no overlay folder the tree is the plain split, reported clean",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the split's overlay (test/split/lib/overlay.mjs) on a fixture repo whose CLI is built from the single-file devteam.mjs's parts region. The overlay is the split tool's; the package has neither.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "I1: --verify accepts a changed (head) and marker item a rule names with its module",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the split's overlay (test/split/lib/overlay.mjs) on a fixture repo whose CLI is built from the single-file devteam.mjs's parts region. The overlay is the split tool's; the package has neither.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "I2: --verify still names a (head) or marker item a rule changed without naming it",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the split's overlay (test/split/lib/overlay.mjs) on a fixture repo whose CLI is built from the single-file devteam.mjs's parts region. The overlay is the split tool's; the package has neither.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    }
+  ]
+}

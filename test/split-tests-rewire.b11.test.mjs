@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })() ? "the split tool's own test: it reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole), and a split tree (package.json devteam.layout 2), like the package, has its CLI in modules" : false;
 const tool = path.join(root, 'test', 'split', 'split.mjs');
 const splitSrc = path.join(root, 'test', 'split');
 const AREA = path.join(splitSrc, 'overlay', 'tests');
@@ -109,7 +110,7 @@ const MUTANTS = [
   ['M5', 'a lib module that imports the entry', append('links.mjs', "export const mutantLaterM5 = () => import('../cli.mjs');\n")],
 ];
 for (const [m, what, change] of MUTANTS) {
-  test(`W11: the rules test fails ${m} alone on ${what}`, { timeout: 300e3 }, () => {
+  test(`W11: the rules test fails ${m} alone on ${what}`, { timeout: 300e3, skip: SPLIT_TREE }, () => {
     // M1 is the slow one (a Node per module): run it alone on its own mutant, the rest without it
     const { r, top } = rulesRun(rulesCopy(m, change), m === 'M1' ? '^M1 ' : '^M[2-5] ');
     const want = (m === 'M1' ? ['M1'] : ['M2', 'M3', 'M4', 'M5']).map((x) => [x, x === m ? 'not ok' : 'ok']);
