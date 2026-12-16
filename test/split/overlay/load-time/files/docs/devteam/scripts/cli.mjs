@@ -4,9 +4,10 @@
 // reaches main's kit), init() and the dispatch. Only node: built-ins above the imports.
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import module from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // Projects pin their own Node (asdf, nvm), and the dashboard reruns this file with that Node, so
 // say plainly when it is too old instead of failing mid-command. Use nothing newer than Node 18.
@@ -203,13 +204,53 @@ function guard() {
 // bash-ok, the hook's fast path, ran before the guard at the source, so a worktree's copy answers it
 if (process.argv[2] !== 'bash-ok') guard();
 
+// Start-up (kit-1754). The modules import each other about 1,500 times, and Node resolves every one on its own, though
+// few are distinct: that was most of what a command in modules cost over the single file. While the modules load, this
+// answers a relative import of a real .mjs file, which is the file Node finds, and remembers it by the importing
+// module's folder and the path it names. A link, a missing file and whatever else is imported go to Node. Node before
+// 22.15 has no such hook, and loads the modules as it always did. The hook is gone once they have loaded.
+//
+// A stopgap, to go at the cutover, when the modules load http late themselves: loading node:http costs every command
+// about 60 ms of CPU on Node 22 and 24 (it brings undici), and no module uses it while it loads. So a module under
+// lib/ that imports it gets a stand-in whose default export loads the real one when first used.
+const lib = new URL('./lib/', import.meta.url).href;
+const LATE_HTTP = `data:text/javascript,${encodeURIComponent("const http = () => process.getBuiltinModule('node:http'); export default new Proxy({}, { get: (_, k) => http()[k], set: (_, k, v) => { http()[k] = v; return true; }, has: (_, k) => k in http() });")}`;
+// the URL of the module a relative import names, when Node's is sure to be the same: the file is there and is no link
+const moduleUrl = (specifier, from) => {
+  try {
+    const { href } = new URL(specifier, from);
+    return href.endsWith('.mjs') && pathToFileURL(fs.realpathSync.native(fileURLToPath(href))).href === href ? href : null;
+  } catch { return null; }
+};
+function quickImports() {
+  if (!module.registerHooks || !process.getBuiltinModule) return null;
+  const known = new Map();
+  try {
+    return module.registerHooks({
+      resolve(specifier, context, next) {
+        const from = context.parentURL;
+        if (!from?.startsWith(lib)) return next(specifier, context);
+        if (specifier === 'node:http') return { url: LATE_HTTP, format: 'module', shortCircuit: true };
+        if (!/^\.\.?\//.test(specifier)) return next(specifier, context);
+        const key = `${from.slice(0, from.lastIndexOf('/') + 1)} ${specifier}`;
+        if (!known.has(key)) known.set(key, moduleUrl(specifier, from));
+        const url = known.get(key);
+        return url ? { url, format: 'module', shortCircuit: true } : next(specifier, context);
+      },
+    });
+  } catch { return null; }
+}
+
 let init, dispatch;
+const quick = quickImports();
 try {
   ({ init } = await import('./lib/state.mjs'));
   ({ dispatch } = await import('./lib/dispatch.mjs'));
 } catch (e) {
   if (loadRetry) { try { fs.writeFileSync(loadRetry, '', { flag: 'wx' }); process.exit(LOAD_FAILED); } catch {} }
   throw e;
+} finally {
+  quick?.deregister();
 }
 
 await init();
