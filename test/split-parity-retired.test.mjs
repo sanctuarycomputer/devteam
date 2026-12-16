@@ -99,6 +99,24 @@ test('RT3 the README gives the contract and the conditions of the design\'s Reti
 });
 
 // ---- done-when 2: counted as retired, listed, "clean except for N retired" ----
+test('RT4 with only listed tests left the report reads "clean except for N retired", never clean or 1:1', () => {
+  const j = judge(entry());
+  const r = { ...CLEAN, failing: j.failing, retired: j.retired, retired_stale: j.stale };
+  r.clean = isClean(r);
+  assert.equal(r.clean, false, 'isClean is false');
+  const md = summary(r);
+  assert.match(md, /^# parity@1 at ffffffff: clean except for 3 retired\n/, 'the title');
+  assert.ok(md.includes("- Retired tests: 3 (2 covered by another test; 1 about the split tool, which the package doesn't have)\n"), 'the split tool counted apart');
+  assert.ok(!md.includes('1:1') && !/^# .*: clean(?! except)/m.test(md), 'never "clean" or "1:1"');
+  assert.match(md, /## Retired tests \(3\)\n\n- `test\/a\.test\.mjs`: a1 \(absent in the tree\): it compares with the old page; covered by `test\/c\.test\.mjs`: c1\n- `test\/a\.test\.mjs`: a2 \(skipped in the tree\): it runs the split tool; about the split tool: it reads only test\/split\/split\.mjs, which the package leaves out; still runs in kit \(24, rest 3\/12\)\n- `test\/a\.test\.mjs`: a3 \(fails "E3" in the tree\): it reads the old page; covered by `test\/c\.test\.mjs`: c1\n/, 'every retired test listed with its reason');
+  const many = Array.from({ length: 250 }, (_, i) => ({ file: A, name: `r${i}`, tree: 'absent', why: 'w', covered_by: { file: C, name: 'c1' } }));
+  const all = summary({ ...CLEAN, retired: many, retired_stale: [], clean: false });
+  assert.equal(all.split('\n').filter((l) => l.startsWith('- `test/a.test.mjs`: r')).length, 250, 'all 250 listed, never cut at 200');
+  const other = { ...r, failing: [{ file: C, name: 'c2', why: 'fails in the tree' }] };
+  other.clean = isClean(other);
+  assert.match(summary(other), /^# parity@1 at ffffffff: not clean\n/, 'anything else left: not clean');
+});
+
 test('RT5 a file gone from the tree goes from failing only when every test it ran at the source is retired', () => {
   const tree = { files: [C], tests: [T(C, 'c1', 'pass')] };
   const all = TESTS().map((t) => ({ ...t, tree: 'absent', error: undefined })).concat([{ name: 'a4', tree: 'absent', why: 'w', covered_by: { file: C, name: 'c1' } }]);
@@ -147,6 +165,16 @@ test('RT7 an entry is stale, retiring nothing, when its test is gone, passes, ch
     assert.match(r.stale[0].why.join('; '), why, `${what}: says why`);
     assert.deepEqual(r.retired, [], `${what}: retires nothing`);
   }
+});
+
+test('RT8 a stale entry keeps the report from being clean, and the report lists it', () => {
+  const r = { ...CLEAN, retired: [], retired_stale: [{ entry: entryPath(A), file: A, why: ['"a2" passes in the tree'] }] };
+  assert.equal(isClean(r), false, 'not clean with nothing else left');
+  r.clean = false;
+  const md = summary(r);
+  assert.match(md, /^# parity@1 at ffffffff: not clean\n/);
+  assert.match(md, /- Stale retired entries: 1\n/);
+  assert.match(md, /## Stale retired entries \(1\)\n\n- `test\/split\/ledger\/retired\/a\.test\.mjs\.json`: "a2" passes in the tree\n/);
 });
 
 // ---- done-when 4: the first error line, cut, and the report's size ----

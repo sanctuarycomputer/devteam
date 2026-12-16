@@ -693,18 +693,27 @@ export function isClean(r) {
   return !!r.split.ok && !!r.verify?.clean && r.stale.length === 0 && r.missing_parts.length === 0 && r.failing.length === 0 && (r.not_compared ?? []).length === 0
     && r.differing.every((d) => d.accepted) && r.unported_vm.length === 0 && !!r.startup?.ok
     && (r.apps === 'no apps yet' || r.apps.every((a) => a.ok))
-    && !r.page_commits.why && r.page_commits.unacknowledged.length === 0 && r.page_commits.unported.length === 0;
+    && !r.page_commits.why && r.page_commits.unacknowledged.length === 0 && r.page_commits.unported.length === 0
+    // a retired test is never 1:1, and a stale entry is a failure until it is reviewed again (parity-retired@1)
+    && (r.retired ?? []).length === 0 && (r.retired_stale ?? []).length === 0;
 }
 
 const pct = (x) => (typeof x === 'number' ? `${x.toFixed(2)}×` : String(x));
 const kb = (n) => `${(n / 1000).toFixed(1)} KB`;
 const capped = (rows, fmt) => [...rows.slice(0, LIST_CAP).map(fmt), ...(rows.length > LIST_CAP ? [`- … and ${rows.length - LIST_CAP} more (parity.json has all)`] : [])];
 export function summary(r) {
-  const L = [`# parity@1 at ${r.sha.slice(0, 8)}: ${r.clean ? 'clean (1:1)' : 'not clean'}`, ''];
+  // with nothing left but retired tests: "clean except for N retired", never "clean" or "1:1"
+  const retired = r.retired ?? [], retiredStale = r.retired_stale ?? [], left = r.left_out ?? [];
+  const tool = retired.filter((x) => x.split_tool).length;
+  const head = r.clean ? 'clean (1:1)' : retired.length && isClean({ ...r, retired: [] }) ? `clean except for ${retired.length} retired` : 'not clean';
+  const L = [`# parity@1 at ${r.sha.slice(0, 8)}: ${head}`, ''];
   L.push(`- Source: ${r.sha}${r.main && r.main !== r.sha ? ` (main at ${r.main.slice(0, 8)} for the ledgers)` : ''}`);
   L.push(`- Verify: ${!r.split.ok ? `tree not built: ${r.split.error}` : r.verify.clean ? 'clean' : `${r.verify.problems.length} problems`}`);
   L.push(`- Stale items: ${r.stale.length}`);
   L.push(`- Failing tests: ${r.failing.length}${r.missing_parts.length ? ` (missing parts: ${r.missing_parts.join(', ')})` : ''}`);
+  L.push(`- Retired tests: ${retired.length}${retired.length ? ` (${retired.length - tool} covered by another test; ${tool} about the split tool, which the package doesn't have)` : ''}`);
+  L.push(`- Stale retired entries: ${retiredStale.length}`);
+  L.push(`- Left out of the comparison (the split's helpers): ${left.length}`);
   const late = r.not_compared ?? [];
   L.push(`- Not compared (ran out of time or crashed): ${late.length}`);
   L.push(`- Differing tests not accepted: ${r.differing.filter((d) => !d.accepted).length} of ${r.differing.length}`);
@@ -718,7 +727,12 @@ export function summary(r) {
   const sec = (title, rows, fmt) => { if (rows.length) L.push('', `## ${title} (${rows.length})`, '', ...capped(rows, fmt)); };
   sec('Verify problems', r.verify?.problems ?? [], (p) => `- ${p}`);
   sec('Stale items', r.stale, (x) => `- ${typeof x === 'string' ? x : JSON.stringify(x)}`);
-  sec('Failing tests', r.failing, (f) => `- \`${f.file}\`${f.name === null ? '' : `: ${f.name}`} (${f.why})`);
+  const err = (f) => (f.error == null && f.error_at == null ? '' : `; first error${f.error == null ? '' : ` "${f.error}"`}${f.error_at ? ` at ${f.error_at}` : ''}`);
+  sec('Failing tests', r.failing, (f) => `- \`${f.file}\`${f.name === null ? '' : `: ${f.name}`} (${f.why}${err(f)})`);
+  sec('Stale retired entries', retiredStale, (s) => `- \`${s.entry}\`: ${s.why.join('; ')}`);
+  // every retired test, never cut at LIST_CAP: the design wants each listed
+  if (retired.length) L.push('', `## Retired tests (${retired.length})`, '', ...retired.map((x) => `- \`${x.file}\`: ${x.name} (${x.tree}${x.error ? ` "${x.error}"` : ''} in the tree): ${x.why}; ${x.split_tool ? `about the split tool: ${x.split_tool.ships_nothing}; still runs in ${x.split_tool.ci_job}` : `covered by \`${x.covered_by.file}\`: ${x.covered_by.name}`}`));
+  sec('Left out of the comparison', left, (x) => `- \`${x.file}\`: ${x.why}`);
   const where = (s) => (s === 'source' ? 'at the source' : 'in the tree');
   sec('Not compared', late, (x) => `- \`${x.file}\` (${[['ran out of time', x.sides.filter((s) => !x.crashed?.includes(s))], ['crashed', x.crashed ?? []]].filter(([, on]) => on.length).map(([what, on]) => `${what} ${on.map(where).join(' and ')}`).join(', ')})`);
   sec('Differing tests not accepted', r.differing.filter((d) => !d.accepted), (d) => `- \`${d.file}\` (${d.change}): ${d.why}`);
@@ -726,7 +740,14 @@ export function summary(r) {
   if (r.apps !== 'no apps yet') sec('Apps not built', r.apps.filter((a) => !a.ok), (a) => `- ${a.app}: ${a.why.split('\n')[0]}`);
   sec('Unacknowledged page commits', pc.unacknowledged, (c) => `- ${c.commit} (${c.pages.join(', ')})`);
   sec('Acknowledged, not ported', pc.unported, (c) => `- ${c.commit}: ${c.open.map((o) => `${o.page} → ${o.ticket}`).join(', ')}`);
-  return `${L.join('\n')}\n`;
+  // the summary job appends parity.md to the step's summary, which GitHub caps at 1 MiB: past 512 KiB it is
+  // cut at a line's end and says so
+  const MAX = 512 * 1024;
+  const out = `${L.join('\n')}\n`;
+  if (Buffer.byteLength(out) <= MAX) return out;
+  const mark = `- … cut at ${MAX} bytes: parity.json has the whole report\n`;
+  const kept = Buffer.from(out).subarray(0, MAX - Buffer.byteLength(mark)).toString('utf8');
+  return `${kept.slice(0, kept.lastIndexOf('\n') + 1)}${mark}`;
 }
 
 // ---- the command ----
