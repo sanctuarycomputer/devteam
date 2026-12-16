@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { hubSignature } from '../../cloud/gateway.mjs';
-import { hasTmux, kit, PORTS, until, write } from './kit.mjs';
+import { bareProject, fixtureRun, hasTmux, kit, PORTS, until, write } from './kit.mjs';
 
 // tmux reads UTF-8 from the locale's name: the prompt's ❯ and its non-breaking space must survive
 process.env.LANG = process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8';
@@ -55,8 +55,21 @@ const pressArgs = (action, b) => ({
 // A machine of its own per test: its home (so its store and its operator's folder) and its hub port
 // (so its operator's tmux session), on this file's one tmux server. starts: false is a laptop with no
 // agent command, for tests about the store alone: nothing is started for the words they write.
+// project: true runs the kit of a small project whose origin is itself (one for the file, made at its
+// first use): a start reads main from origin (kit-764), and the kit checkout's own is GitHub, from which
+// a one-commit checkout, as CI's is, fetches all of main's history (kit-1802).
+let projectKit = null;
+function ownOriginKit() {
+  if (projectKit) return projectKit;
+  const root = bareProject(fs.mkdtempSync(path.join(tmp, 'project-')), 'laptop');
+  // bounded as bareProject's own steps are (fixtureRun): a git that hangs fails here, naming the step
+  const line = 'git add -A && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm init && git remote add origin "$PWD"';
+  fixtureRun('ownOriginKit', line, 'sh', ['-c', line], { cwd: root, encoding: 'utf8', check: true });
+  return (projectKit = path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs'));
+}
 let machines = 0;
-function machine({ box = false, starts = true } = {}) {
+function machine({ box = false, starts = true, project = false } = {}) {
+  const script = project ? ownOriginKit() : KIT;
   const n = ++machines;
   const home = path.join(tmp, `home-${n}`);
   fs.mkdirSync(home);
@@ -64,13 +77,13 @@ function machine({ box = false, starts = true } = {}) {
   const env = { ...process.env, HOME: home, PATH: `${bin}${path.delimiter}${process.env.PATH}`, DEVTEAM_HUB_PORT: String(hub), DEVTEAM_TELL_SETTLE_SECONDS: '0.3', ...(box ? { DEVTEAM_PUBLIC_URL: 'https://box.example.com', DEVTEAM_GATEWAY_THREAD_KEY: GW_PUBLIC } : {}), ...(starts ? {} : { DEVTEAM_OPERATOR_COMMAND: '' }) };
   const dir = box ? path.join(home, 'operator') : path.join(home, '.devteam', `operator-${hub}`);
   // input: a press's proof on stdin, as the hub hands it over (and says it has)
-  const run = (args, extra = {}, input = undefined) => spawnSync(process.execPath, [KIT, 'operator-thread', ...args], { cwd: nowhere, encoding: 'utf8', env: { ...env, ...(input === undefined ? {} : { DEVTEAM_THREAD_PROOF: 'stdin' }), ...extra }, input });
+  const run = (args, extra = {}, input = undefined) => spawnSync(process.execPath, [script, 'operator-thread', ...args], { cwd: nowhere, encoding: 'utf8', env: { ...env, ...(input === undefined ? {} : { DEVTEAM_THREAD_PROOF: 'stdin' }), ...extra }, input });
   const ok = (args, extra) => { const r = run(args, extra); assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
   // on a box, an owner's verb as the hub runs it for a press the gateway signed
   const press = (action, body, o = {}) => run(o.args ?? pressArgs(action, body), {}, JSON.stringify(o.proof ?? signedPress(action, body, o).proof));
   const pressOk = (action, body, o) => { const r = press(action, body, o); assert.equal(r.status, 0, `${action}: ${r.stderr}`); return r.stdout.trim(); };
   const store = () => (fs.existsSync(path.join(dir, 'threads.jsonl')) ? fs.readFileSync(path.join(dir, 'threads.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
-  return { home, hub, env, dir, session: box ? 'home' : `devteam-home-${hub}`, run, ok, press, pressOk, store, list: (...f) => JSON.parse(ok(['list', '--json', ...f])) };
+  return { home, hub, env, dir, kit: script, session: box ? 'home' : `devteam-home-${hub}`, run, ok, press, pressOk, store, list: (...f) => JSON.parse(ok(['list', '--json', ...f])) };
 }
 const OP = { DEVTEAM_ROLE: 'operator' };
 const tmuxSh = (args) => spawnSync('tmux', args, { encoding: 'utf8' });
