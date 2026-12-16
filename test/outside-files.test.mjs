@@ -148,7 +148,10 @@ test('C25-C26 no session writes as an outside writer, whatever its line and its 
   const note = { type: 'observation', source: 'supervisor', subject: 'x', kind: 'note', detail: 'x' };
   const { op, ...mine } = whole;
   assert.match(append(note, 'supervisor', { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: ACME }), REFUSED, 'C26: such a session, naming the supervisor');
+  const cursor = path.join(F.old, RUN, 'owner-cursor.json'); // made by the supervisor's first line where there is none
+  fs.rmSync(cursor, { force: true });
   assert.match(append({ ...note, type: 'nothing' }, 'supervisor', { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: ACME }), REFUSED, 'C26: who writes comes before what the line is');
+  assert.ok(!fs.existsSync(cursor), 'C26: and before anything is written');
   assert.match(append(mine, ACME, { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'app-12-fix' }), REFUSED, 'C26: a ticket\'s session, naming an outside writer');
   for (const [who, role] of [
     ['a planner', { DEVTEAM_ROLE: 'planner', DEVTEAM_FEATURE: 'signups' }],
