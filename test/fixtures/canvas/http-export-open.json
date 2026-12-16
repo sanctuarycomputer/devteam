@@ -1,0 +1,35 @@
+{
+  "fake": {
+    "canvases": {
+      "board": "doc-minimal.json"
+    }
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/canvas/export?slug=board&target=tokens",
+    "headers": {}
+  },
+  "status": 200,
+  "requestKind": null,
+  "responseKind": "export-response",
+  "response": {
+    "target": "tokens",
+    "rev": 0,
+    "tree": null,
+    "files": [
+      {
+        "name": "tokens.json",
+        "text": "{}\n"
+      },
+      {
+        "name": "tokens.css",
+        "text": ":root{}\n"
+      }
+    ],
+    "report": {
+      "loose": [],
+      "cut": [],
+      "images": []
+    }
+  }
+}
