@@ -71,7 +71,7 @@ const committedPin = (kitMain, env) => {
     let s;
     try { s = JSON.parse(m[1]); } catch (e) { return { bad: `${where}'s json devteam block is not valid JSON (${e.message})`, json: true }; }
     if (!(s && typeof s === 'object' && Object.hasOwn(s, 'main_branch'))) return { branch: 'main' };
-    if (typeof s.main_branch !== 'string' || !/^[A-Za-z0-9._/-]{1,100}$/.test(s.main_branch)) return { bad: `main_branch in ${where} is ${String(JSON.stringify(s.main_branch)).slice(0, 80)}, not a branch name` };
+    if (!branchName(s.main_branch)) return { bad: `main_branch in ${where} is ${String(JSON.stringify(s.main_branch)).slice(0, 80)}, not a branch name` };
     return { branch: s.main_branch };
   };
   let text = null;
@@ -112,6 +112,10 @@ const committedPin = (kitMain, env) => {
   }
   return { ref, pj: got[0], lk: got[1] };
 };
+// a main_branch is a name git check-ref-format --branch takes (kit-1749), as the kit takes any: not empty, not HEAD,
+// not starting with - (never a git option), no control character, space, ~ ^ : ? * [ or \, no .. or @{ or //, not
+// starting or ending with / or ending with ., and no part starting with . or ending with .lock
+const branchName = (s) => typeof s === 'string' && s !== '' && s !== 'HEAD' && !/^[-/]|[/.]$|[\u0000- \u007f~^:?*[\\]|\.\.|@\{|\/\//.test(s) && s.split('/').every((p) => !p.startsWith('.') && !p.endsWith('.lock'));
 // why main's pin can't be read, and the fix; null when it can. The launcher's and the guard's one text.
 const pinUnreadable = (c, kitMain) => {
   const root = path.dirname(path.dirname(kitMain));
@@ -135,7 +139,7 @@ const plainPin = (kitMain, env) => {
     let s;
     try { s = JSON.parse(m[1]); } catch { return null; }
     const b = s && typeof s === 'object' && Object.hasOwn(s, 'main_branch') ? s.main_branch : 'main';
-    return typeof b === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(b) ? b : null;
+    return branchName(b) ? b : null;
   };
   let text = null;
   try { text = fs.readFileSync(path.join(kitMain, 'project', 'settings.md'), 'utf8'); } catch {}
@@ -162,6 +166,23 @@ const plainPin = (kitMain, env) => {
   return { ref, pj, lk };
 };
 
+// a pin file in main's checkout, or committed at any ref main could be read at: its HEAD, origin/HEAD, and
+// origin/<n> and <n> for each branch name given, short (as git resolves them for committedPin: a tag first) and as
+// branches (either of the pair, any kind of file). Its name, or null when the
+// file system says no such file and git says each is missing there. Anything else (a file it can't stat, a git that
+// fails or answers otherwise) counts as one there. Names go to git only as lines on stdin, never as arguments.
+const pinThere = (kitMain, env, branches) => {
+  const files = ['package.json', 'package-lock.json'];
+  for (const f of files) { try { fs.lstatSync(path.join(kitMain, f)); return path.join(kitMain, f); } catch (e) { if (e?.code !== 'ENOENT') return path.join(kitMain, f); } }
+  const refs = ['HEAD', 'refs/remotes/origin/HEAD', ...[...new Set(branches)].filter(branchName).flatMap((n) => [`origin/${n}`, n, `refs/remotes/origin/${n}`, `refs/heads/${n}`])];
+  const names = refs.flatMap((r) => files.map((f) => `${r}:docs/devteam/${f}`));
+  const r = spawnSync('git', ['cat-file', '--batch-check'], { cwd: path.dirname(path.dirname(kitMain)), env, input: names.map((x) => `${x}\n`).join(''), encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], timeout: 30000 });
+  if (r.error || r.status !== 0) return `${names[0]} (git couldn't say whether it is: ${r.error ? r.error.code ?? r.error.message : `it exited ${r.status ?? r.signal}`})`;
+  const lines = r.stdout.split('\n');
+  const found = names.find((x, i) => lines[i] !== `${x} missing`);
+  return found ?? null;
+};
+
 const sibling = path.join(here, 'cli.mjs');
 if (args[0] === 'bash-ok') await run(sibling, false);
 else {
@@ -184,13 +205,24 @@ function launch(kitMain, gitEnv) {
   // pulled) the kit's restarts keep the launcher this command named, which follows main's pin
   const as = isFile(mainScript) && marked(mainScript) ? mainScript : undefined;
   const c = plainPin(kitMain, gitEnv) ?? committedPin(kitMain, gitEnv);
+  // layout 1, or no pin: main's single file, or main's cli.mjs where main's devteam.mjs is a launcher
+  const one = () => (isFile(mainScript) && !marked(mainScript) ? run(mainScript, false, mainScript) : run(mainCli, true, as));
   const unreadable = pinUnreadable(c, kitMain);
-  if (unreadable) { say(unreadable); process.exit(1); }
+  if (unreadable) {
+    // main can't be read (no ref, or a setting it can't use) and no pin is there to read (kit-1749): main's kit runs,
+    // as it would with no pin, and says what it says. A pin file that is there, or a git that failed, is refused.
+    // every branch main could be: main, and the working file's (committedPin's own refs resolved to nothing, or it
+    // read the settings at origin/HEAD or one of these)
+    let w;
+    try { w = JSON.parse(fs.readFileSync(path.join(kitMain, 'project', 'settings.md'), 'utf8').match(/```json devteam\s*\n([\s\S]*?)\n```/)?.[1] ?? '{}')?.main_branch; } catch {}
+    const there = c.bad || c.refs ? pinThere(kitMain, gitEnv, ['main', w]) : '';
+    if (there === null) return one();
+    say(there ? `${unreadable}. ${there} is there, so no other kit runs in its place` : unreadable);
+    process.exit(1);
+  }
   const pinFile = `${c.ref}:docs/devteam/package.json`;
   const fix = `merge a valid pair into main (devteam.mjs package pin <tag>), or revert the commit that changed it`;
   const parse = (t) => { if (typeof t !== 'string' || t.length > (4 << 20)) return null; try { return JSON.parse(t); } catch { return null; } };
-  // layout 1, or no pin: main's single file, or main's cli.mjs where main's devteam.mjs is a launcher
-  const one = () => (isFile(mainScript) && !marked(mainScript) ? run(mainScript, false, mainScript) : run(mainCli, true, as));
   if (c.pj === null) return one();
   const pin = parse(c.pj);
   const deps = pin && typeof pin.dependencies === 'object' && pin.dependencies ? Object.entries(pin.dependencies) : [];
