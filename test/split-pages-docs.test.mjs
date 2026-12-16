@@ -5,6 +5,9 @@
 // parity run reports both), so a regular PR is never failed here: manifest drift that stops HEAD's
 // split (every test), and a README that is no longer the one readme.patch was made from, when the
 // patch no longer applies (P2). Any other result is judged.
+// kit-1778: in a split tree (SPLIT_TREE: the package's layout, as the parity run's tree has it) there is no
+// single-file kit to split, and the tree is the area's result: P1 and P2 check this checkout's own pages and
+// README there, leaving out what judges the split's report or compares with HEAD's single-file README; P3 skips.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -46,7 +49,7 @@ const readmeStale = (j) => mine(j, 'stale').find((s) => s.kind === 'patch' && s.
 
 // ---- the kit's own HEAD ----
 const sha = run('git', ['-C', root, 'rev-parse', 'HEAD']).stdout.trim();
-const head = split(root, sha, path.join(tmp, 'head'));
+const head = SPLIT_TREE ? null : split(root, sha, path.join(tmp, 'head'));
 // HEAD drifted from the manifest, as split-tool's H tests judge it (a start gone or out of order, a
 // module past the cap, a form the scanner can't read): the split writes nothing, and every test here
 // skips naming it, so a regular PR is never failed by drift the split tool hasn't caught up with.
@@ -54,18 +57,22 @@ const head = split(root, sha, path.join(tmp, 'head'));
 const DRIFT = [/^split: manifest[\w-]*\.json: manifest: module .+ (?:is not in the source|starts at line \d+, not after .+|must start at line 1)$/,
   /^split: manifest[\w-]*\.json: module .+ is \d+ lines, over the cap of \d+$/, /^split: manifest[\w-]*\.json: the declaration at line \d+ .* binds names the split can't read whole/,
   /^split: nothing written$/];
-const splitLines = head.r.stderr.trim().split('\n').filter(Boolean);
-const SPLIT_SKIP = head.r.status === 1 && splitLines.length > 0 && splitLines.every((l) => DRIFT.some((re) => re.test(l))) ? `HEAD's split stopped on manifest drift: ${splitLines.slice(0, 3).join('; ')}` : false;
+const splitLines = SPLIT_TREE ? [] : head.r.stderr.trim().split('\n').filter(Boolean);
+const SPLIT_SKIP = !SPLIT_TREE && head.r.status === 1 && splitLines.length > 0 && splitLines.every((l) => DRIFT.some((re) => re.test(l))) ? `HEAD's split stopped on manifest drift: ${splitLines.slice(0, 3).join('; ')}` : false;
 // The README drifted at HEAD: its patch is stale with "no longer applies" and HEAD's README is not
 // the one the patch was made from (the patch's full index line names that blob). A patch that fails
 // on the very README it was made from is broken, not drifted, and P2 judges it.
 const patchFile = path.join(splitSrc, 'overlay', AREA, 'patches', 'readme.patch');
 const madeFrom = fs.existsSync(patchFile) ? fs.readFileSync(patchFile, 'utf8').match(/^index ([0-9a-f]{40})\.\./m)?.[1] : undefined;
 const headReadme = run('git', ['-C', root, 'rev-parse', `${sha}:README.md`]).stdout.trim();
-const drift = readmeStale(head.j);
+const drift = SPLIT_TREE ? undefined : readmeStale(head.j);
 const README_SKIP = SPLIT_SKIP || (drift && /^no longer applies/.test(drift.why) && madeFrom && madeFrom !== headReadme ? `the README drifted at HEAD (${headReadme.slice(0, 8)}, the patch was made from ${madeFrom.slice(0, 8)}); the parity run reports it: ${drift.why}` : false);
 
 test('P1: at HEAD the tree has none of the old pages, devteam-ui.css included', { skip: SPLIT_SKIP }, () => {
+  if (SPLIT_TREE) {
+    for (const p of PAGES) assert.equal(fs.existsSync(path.join(root, p)), false, `${p} is not in the tree`);
+    return;
+  }
   assert.equal(head.r.status, 0, head.r.stderr);
   for (const p of PAGES) assert.equal(head.has(p), false, `${p} is not in the tree`);
   const applied = items(mine(head.j, 'applied'));
@@ -75,17 +82,20 @@ test('P1: at HEAD the tree has none of the old pages, devteam-ui.css included', 
 });
 
 test('P2: at HEAD the README names the modules where it named devteam.mjs\'s code', { skip: README_SKIP }, () => {
-  assert.equal(head.r.status, 0, head.r.stderr);
-  assert.equal(readmeStale(head.j), undefined, `the README patch applies: ${readmeStale(head.j)?.why}`);
-  assert.ok(items(mine(head.j, 'applied')).includes('patch readme.patch'), 'the README patch is applied');
-  const src = run('git', ['-C', root, 'show', `${sha}:README.md`]).stdout.split('\n');
-  const got = head.read('README.md').split('\n');
+  if (!SPLIT_TREE) {
+    assert.equal(head.r.status, 0, head.r.stderr);
+    assert.equal(readmeStale(head.j), undefined, `the README patch applies: ${readmeStale(head.j)?.why}`);
+    assert.ok(items(mine(head.j, 'applied')).includes('patch readme.patch'), 'the README patch is applied');
+  }
+  // the tree: HEAD's split, or in a split tree this checkout
+  const base = SPLIT_TREE ? root : head.out;
+  const got = fs.readFileSync(path.join(base, 'README.md'), 'utf8').split('\n');
   // the module that declares IMAGE_RUNS in this tree
-  const lib = path.join(head.out, 'docs', 'devteam', 'scripts', 'lib');
+  const lib = path.join(base, 'docs', 'devteam', 'scripts', 'lib');
   const mods = [];
   const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) e.isDirectory() ? walk(path.join(d, e.name)) : mods.push(path.join(d, e.name)); };
   walk(lib);
-  const owner = mods.filter((f) => /^export\s+(?:const|let|var)\s+IMAGE_RUNS\b/m.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(head.out, f).split(path.sep).join('/'));
+  const owner = mods.filter((f) => /^export\s+(?:const|let|var)\s+IMAGE_RUNS\b/m.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(base, f).split(path.sep).join('/'));
   assert.equal(owner.length, 1, `one module declares IMAGE_RUNS: ${owner.join(', ')}`);
   const layout = got.filter((l) => /^ {2}scripts\//.test(l));
   assert.ok(layout.some((l) => /^ {2}scripts\/lib\/<module>\.mjs {2,}\S/.test(l)), `the layout lists scripts/lib/<module>.mjs: ${layout.join(' | ')}`);
@@ -95,7 +105,9 @@ test('P2: at HEAD the README names the modules where it named devteam.mjs\'s cod
   assert.equal(image.length, 1, 'one line names where IMAGE_RUNS is');
   assert.ok(image[0].includes(`the list is \`IMAGE_RUNS\` in \`${owner[0]}\``), `the release paragraph names ${owner[0]}`);
   assert.ok(!got.some((l) => l.includes(IMAGE_OLD)), 'no line names devteam.mjs for IMAGE_RUNS');
+  if (SPLIT_TREE) return;
   // nothing else changed: the source less its two lines is the tree less the lines the patch added
+  const src = run('git', ['-C', root, 'show', `${sha}:README.md`]).stdout.split('\n');
   const added = new Set(got.filter((l) => !src.includes(l)));
   assert.deepEqual(got.filter((l) => !added.has(l)), src.filter((l) => l !== LAYOUT_OLD && !l.includes(IMAGE_OLD)), 'the README is otherwise unchanged');
 });
