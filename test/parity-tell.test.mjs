@@ -96,11 +96,16 @@ test('T10: a failing test whose name holds an id the kit makes is the same test 
   // an exact name is matched first, so of two alike the one main doesn't have is the one named
   const ruled = (id) => F(A, `L4: the rule (${id})`);
   assert.deepEqual(names([ruled('d-20261202-101451678'), ruled('d-20261201-163500836')], [ruled('d-20261201-163500836')]), ['L4: the rule (d-20261202-101451678)'], 'the new one is named');
+  // the file counts too: the same name failing in another file is another test, with an id in it or not
+  assert.deepEqual(added({ failing: [F(B, 'a1')] }, { failing: [F(A, 'a1')] }).map((f) => f.file), [B], 'a name main fails in another file is added');
+  assert.deepEqual(added({ failing: [F(B, 'q-20261216-165212890-supervisor')] }, { failing: [F(A, 'q-20261215-064907445-supervisor')] }).map((f) => f.file), [B], 'and so is one that holds an id');
+  assert.deepEqual(names([F(A, 'q-20261216-165212890-owner answers m-20261216-165214260-owner')], [F(A, 'q-20261215-064907445-owner answers m-20261215-064908834-owner')]), [], 'every id in a name');
   // an operator's id ends in six random hex characters
   assert.deepEqual(names([F(A, 'ot-20261216-165212890-0a1b2c opens')], [F(A, 'ot-20261215-064907445-ffee99 opens')]), [], 'an operator thread\'s id');
+  assert.deepEqual(names([F(A, 'ou-20261216-165212890-0a1b2c')], [F(A, 'ou-20261215-064907445-ffee99')]), [], 'an operator turn\'s id');
   // nothing else is normalised: a plain number, a date, a kind, a writer, a ticket, a sha, digits that are no id
   for (const [a, b] of [['keeps 20 rows', 'keeps 21 rows'], ['on 2026-12-15', 'on 2026-12-16'], ['20261215-064907445', '20261216-165212890'], ['g-20261215-064907445-supervisor', 'q-20261216-165212890-supervisor'],
-    ['m-20261215-064907445-supervisor', 'm-20261216-165212890-owner'], ['kit-1784 lands', 'kit-1785 lands'], ['at 0a1b2c3d', 'at 4e5f6a7b'], ['x-12345678-123456789', 'x-12345678-123456780'], ['log-20261215-064907445', 'log-20261216-165212890'], ['g-20261215-0649074451', 'g-20261216-1652128901']]) {
+    ['m-20261215-064907445-supervisor', 'm-20261216-165212890-owner'], ['kit-1784 lands', 'kit-1785 lands'], ['at 0a1b2c3d', 'at 4e5f6a7b'], ['x-12345678-123456789', 'x-12345678-123456780'], ['log-20261215-064907445', 'log-20261216-165212890'], ['g-20261215-0649074451', 'g-20261216-1652128901'], ['kit-x-20261215-064907445', 'kit-x-20261216-165212890']]) {
     assert.deepEqual(names([F(A, b)], [F(A, a)]), [b], `${JSON.stringify(a)} and ${JSON.stringify(b)} are two tests`);
   }
 });

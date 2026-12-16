@@ -30,9 +30,11 @@ export function readReport(file) {
   return { report: r };
 }
 
-// An id the kit makes while a test runs, in the two shapes it has: a log id, <letter>-<yyyymmdd>-<hhmmssmmm>
-// and then -<writer>; and an operator's, ot- or ou-, the same time and six random hex characters. Only the
-// time (and the hex) goes: the letter and the writer still count, and so does every other number in a name.
+// The ids the kit makes while a test runs that are matched from run to run, two shapes: a log id,
+// <letter>-<yyyymmdd>-<hhmmssmmm>, with whatever follows it (-<writer>) kept; and an operator's, ot- or ou-,
+// the same time and six random hex characters. Only the time (and the hex) goes: the letter and the writer
+// still count, and so does every other number in a name. A kit id with other run-time parts (a log id that
+// ends in random hex, a session's writer with its own time) isn't matched: such a test still reads as added.
 const RUN_ID = /(?<![\w-])(?:([a-z]-)20\d{6}-\d{9}|(o[tu]-)20\d{6}-\d{9}-[0-9a-f]{6})(?!\w)/g;
 const exactKey = (f) => JSON.stringify([f.file, f.name]);
 const runKey = (f) => JSON.stringify([f.file, f.name === null ? null : f.name.replace(RUN_ID, '$1$2<run>')]);
@@ -45,7 +47,7 @@ export function added(pr, main) {
   let mine = pr.failing, theirs = main.failing;
   for (const keyOf of [exactKey, runKey]) {
     const left = new Map();
-    for (const f of theirs) left.set(keyOf(f), [...(left.get(keyOf(f)) ?? []), f]);
+    for (const f of theirs) { const k = keyOf(f); if (left.has(k)) left.get(k).push(f); else left.set(k, [f]); }
     mine = mine.filter((f) => !left.get(keyOf(f))?.shift());
     theirs = [...left.values()].flat();
   }
