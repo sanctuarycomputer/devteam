@@ -17488,6 +17488,15 @@ function keptProofBody(pr, words) {
   if (!isObj(p) || !isObj(p.text) || typeof words !== 'string' || Object.keys(p.text).some((k) => !['lead', 'trail'].includes(k))) return null;
   const { lead = '', trail = '' } = p.text;
   if (typeof lead !== 'string' || typeof trail !== 'string' || /\S/.test(lead + trail)) return null;
+  // kit-1652: a box capability anywhere in the press but its words (at any depth, or as a field's name) is never
+  // kept there in plain text: keptProof then keeps the body whole, in base64. Every key and string value is read raw
+  // too (final-1 F1): JSON doubles a backslash, so an escaped link can match raw and not in the JSON text
+  let raw = false;
+  const rest = JSON.stringify({ ...p, text: '' }, (k, v) => {
+    if (uncapped(k) !== k || (typeof v === 'string' && uncapped(v) !== v)) raw = true;
+    return v;
+  });
+  if (raw || uncapped(rest) !== rest) return null;
   return Buffer.from(JSON.stringify({ ...p, text: lead + words + trail })).toString('base64');
 }
 // --from-turn: the owner said it in a thread, in a turn already verbatim in the log, and the supervisor
@@ -61135,10 +61144,10 @@ async function pollSensor(m, opts = {}) {
   try { fs.writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' }); } catch {
     let age = Infinity;
     try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch {}
-    // a lock whose poll is gone (wait kills one at a minute) is stale at once; a live one after 2 min
+    // a lock whose poll is gone (wait kills one at its budget) is stale at once; a live one after the whole poll's budget, at least 2 min: a URL check holds its lock until its poll's slowest check ends (kit-1655)
     let alive = false;
     try { const pid = Number(fs.readFileSync(lock, 'utf8')); alive = pid > 0 && (process.kill(pid, 0), true); } catch (e) { alive = e?.code === 'EPERM'; }
-    if (alive && age < Math.max(120, sensorPollWorstS(m) + 60) * 1000) return { skipped: 'another poll of it is running' };
+    if (alive && age < Math.max(120000, sensorPollBudgetMs([m, ...sensorList()]))) return { skipped: 'another poll of it is running' };
     fs.writeFileSync(lock, `${process.pid}\n`);
   }
   try { return await pollSensorLocked(m, opts); } finally { fs.rmSync(lock, { force: true }); }
@@ -63268,6 +63277,7 @@ function cmdWait() {
   let lastFail = null;
   const since = Number(readText(sinceFile)) || null;
   const waitAt = Date.now(); // this wait's start: wait-since when there was none and nothing was read (kit-600)
+  const startKey = logKey(); // where the looks start when the first snapshot's messages child fails (kit-1870)
   // The owner's lines a look reported (it writes wait-since as the last snapshot's time, so what came
   // since is named next time): kept beside wait-since, for that wait-since only, and left out of
   // what this wait counts as new, so one line wakes the supervisor once.
@@ -63711,7 +63721,8 @@ function cmdWait() {
   roomPeek();
   // Between snapshots, every WAIT_PEEK_MS: a stat of the owner's and the supervisor's run/log files
   // (where the owner's lines, and the threads the supervisor starts, are written), and only the
-  // bytes past what the last snapshot's key (taken before its read) or the last look saw, parsed as
+  // bytes past what the last snapshot whose messages child worked (its key, taken before its read) or
+  // the last look saw, or with neither past the wait's start, parsed as
   // readLog parses them (a line whose writer isn't its file's, or of a type this kit doesn't know,
   // is no line). An owner line the snapshot would wake on ends the wait with no metrics child, with
   // the owner's new thread a turn of it opens, as the snapshot names both; what a look can't place
@@ -63728,7 +63739,8 @@ function cmdWait() {
       seen.set(p.slice(4, size), { size: Number(p.slice(size + 1, mtime)), mtime: Number(p.slice(mtime + 1)) });
     }
   };
-  seenFrom(first.key);
+  // a key whose messages child failed was read by no one: the looks start, or carry on, from before it (kit-1870)
+  seenFrom(first.ownerKnown ? first.key : startKey);
   const peek = () => {
     const d = liveLogDir();
     let names = [];
@@ -63795,7 +63807,7 @@ function cmdWait() {
     // a base set after the first snapshot (its messages child failed) leaves out what came since the
     // wait began when there is no wait-since, so a line written meanwhile is named (kit-600)
     if (base.owner === null && now.ownerKnown) base.owner = now.owner.filter((x) => !late(now.owner, since ?? waitAt).includes(x)).map((x) => x.k);
-    seenFrom(now.key);
+    if (now.ownerKnown) seenFrom(now.key);
     recur(now.key);
     retroDraftDue();
     const keys = { ...now, owner: now.owner.map((x) => x.k), msgs: now.msgs.map((x) => x.k), high: surface(now) };
