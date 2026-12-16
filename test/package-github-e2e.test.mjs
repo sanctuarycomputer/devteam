@@ -29,8 +29,10 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import vm from 'node:vm';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { PORTS, kit, bareProject, freePort } from './lib/kit.mjs';
+import { copyWithImports, kitFns } from './lib/kit-code.mjs';
+import { singleScript } from './lib/kit-line.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-github-e2e-'));
 let reg = null;
@@ -61,12 +63,8 @@ const REPO = 'sanctuarycomputer/devteam';
 const NAME = '@sanctuarycomputer/devteam';
 const VERSIONS = ['1.0.0', '1.0.1', '1.0.2', '1.0.3', '1.0.4', '1.0.5'];
 const LAYOUT = Object.fromEntries(VERSIONS.map((v) => [v, v === '1.0.5' ? 2 : 1]));
-const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 // packagePinPair, loaded alone (as test/package-pin.test.mjs loads it)
-const packagePinPair = (() => {
-  const a = SRC.indexOf('\nfunction packagePinPair(');
-  return vm.runInContext(`${SRC.slice(a, SRC.indexOf('\n}\n', a) + 2)}\npackagePinPair`, vm.createContext({}));
-})();
+const { packagePinPair } = kitFns(kit, ['packagePinPair']);
 
 // upstream: the kit at v1.0.0, then a release per tag on its main (the header says what each changes)
 function upstream() {
@@ -74,6 +72,7 @@ function upstream() {
   fs.mkdirSync(u);
   g(['init', '-q', '-b', 'main'], u);
   fs.cpSync(kit, path.join(u, 'docs/devteam'), { recursive: true, filter: (p) => !/[\\/](project|run)([\\/]|$)/.test(p.slice(kit.length)) });
+  singleScript(path.join(u, 'docs/devteam')); // releases from before the launcher (layout 1)
   g(['add', '-A'], u);
   g(['commit', '-qm', 'v1.0.0'], u);
   g(['tag', '-a', 'v1.0.0', '-m', '1.0.0'], u);
@@ -100,8 +99,7 @@ const ranInstall = () => { try { return fs.readFileSync(RAN, 'utf8'); } catch { 
 // package/package.json and a devteam.mjs (1.0.5 also its cli.mjs and bin), served by its fake GitHub as
 // each release's pack, with a bundle signed for it
 const regRoot = scratch('registry');
-fs.mkdirSync(path.join(regRoot, 'test', 'lib'), { recursive: true });
-fs.copyFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'lib', 'fake-registry.mjs'), path.join(regRoot, 'test', 'lib', 'fake-registry.mjs'));
+copyWithImports(path.dirname(path.dirname(kit)), 'test/lib/fake-registry.mjs', regRoot);
 const regDir = path.join(regRoot, 'test', 'fixtures', 'kit-install', 'registry');
 fs.mkdirSync(regDir, { recursive: true });
 for (const v of VERSIONS) {
@@ -141,6 +139,7 @@ function home(label, source) {
   const base = scratch(label);
   const origin = path.join(base, 'origin.git');
   const root = bareProject(base, 'synced');
+  singleScript(path.join(root, 'docs/devteam')); // its kit too is from before the launcher
   editSettings(root, (s) => ({ ...s, forge: 'git', upstream_base: 'v1.0.0', package_source: source }));
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
   g(['remote', 'add', 'origin', origin], root);

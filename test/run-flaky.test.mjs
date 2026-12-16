@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { copyWithImports } from './lib/kit-code.mjs';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const R = await import('./run.mjs');
@@ -29,7 +30,7 @@ function root(t, files, flaky) {
   const dir = fresh('root');
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.mkdirSync(path.join(dir, 'test'));
-  fs.copyFileSync(path.join(testDir, 'run.mjs'), path.join(dir, 'test', 'run.mjs'));
+  copyWithImports(path.dirname(testDir), 'test/run.mjs', dir);
   for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, 'test', `${name}.test.mjs`), typeof text === 'function' ? text(path.join(dir, `${name}.ran`)) : text);
   if (flaky !== undefined) fs.writeFileSync(path.join(dir, 'test', 'flaky.json'), JSON.stringify(flaky));
   return dir;

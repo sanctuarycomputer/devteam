@@ -28,9 +28,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import vm from 'node:vm';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { PORTS, kit, bareProject, freePort } from './lib/kit.mjs';
 import { entryTrace, readTrace, runningEntry } from './lib/entry-trace.mjs';
+import { copyWithImports, kitFns } from './lib/kit-code.mjs';
+import { kitEntry, singleScript } from './lib/kit-line.mjs';
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dt-switch-e2e-')));
 let reg = null;
@@ -75,17 +77,14 @@ const LAYOUT = Object.fromEntries(VERSIONS.map((v) => [v, v === '1.0.0' ? 1 : 2]
 const SCRIPTS = 'docs/devteam/scripts';
 const SERVER = `${SCRIPTS}/lib/dashboard/server.mjs`;
 const kitRoot = path.dirname(path.dirname(kit));
-const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 // packagePinPair, loaded alone (as test/package-pin.test.mjs loads it)
-const packagePinPair = (() => {
-  const a = SRC.indexOf('\nfunction packagePinPair(');
-  return vm.runInContext(`${SRC.slice(a, SRC.indexOf('\n}\n', a) + 2)}\npackagePinPair`, vm.createContext({}));
-})();
+const { packagePinPair } = kitFns(kit, ['packagePinPair']);
 const notKitOwn = (rel) => !/^(project|run|\.kit)([\\/]|$)/.test(rel);
 
-// ---- the candidate: the tree at this checkout's HEAD, with the real overlay ----------------------------------
-const TREE = path.join(scratch('tree'), 'kit');
-const made = spawnSync(process.execPath, [path.join(kitRoot, 'test', 'split', 'split.mjs'), '--at', g(['rev-parse', 'HEAD'], kitRoot), '--out', TREE, '--json'], { cwd: tmp, encoding: 'utf8', maxBuffer: 1 << 28, timeout: 240000 });
+// ---- the candidate: the tree at this checkout's HEAD, with the real overlay; a checkout that is the tree is its own
+const IS_TREE = path.basename(kitEntry(kit)) === 'cli.mjs';
+const TREE = IS_TREE ? kitRoot : path.join(scratch('tree'), 'kit');
+const made = IS_TREE ? { status: 0, stdout: '{"stale":[]}', stderr: '' } : spawnSync(process.execPath, [path.join(kitRoot, 'test', 'split', 'split.mjs'), '--at', g(['rev-parse', 'HEAD'], kitRoot), '--out', TREE, '--json'], { cwd: tmp, encoding: 'utf8', maxBuffer: 1 << 28, timeout: 240000 });
 assert.equal(made.status, 0, `the tree is made: ${made.stderr.slice(0, 2000)}`);
 assert.deepEqual(JSON.parse(made.stdout).stale, [], 'the tree has no stale overlay item');
 assert.equal(fs.readFileSync(path.join(TREE, SCRIPTS, 'devteam.mjs'), 'utf8').split('\n')[1], MARK, "the tree's devteam.mjs is the launcher");
@@ -98,6 +97,7 @@ function upstream() {
   fs.mkdirSync(u);
   g(['init', '-q', '-b', 'main'], u);
   fs.cpSync(kit, path.join(u, 'docs/devteam'), { recursive: true, filter: (p) => notKitOwn(path.relative(kit, p)) });
+  singleScript(path.join(u, 'docs/devteam')); // a release from before the launcher (layout 1)
   g(['add', '-A'], u);
   g(['commit', '-qm', 'v1.0.0'], u);
   g(['tag', '-a', 'v1.0.0', '-m', '1.0.0'], u);
@@ -126,8 +126,7 @@ const ranInstall = () => { try { return fs.readFileSync(RAN, 'utf8'); } catch { 
 // the registry: test/lib/fake-registry.mjs copied beside a fixture folder of this file's own, which it reads as its
 // own (FIXTURES is resolved from the module's path)
 const regRoot = scratch('registry');
-fs.mkdirSync(path.join(regRoot, 'test', 'lib'), { recursive: true });
-fs.copyFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'lib', 'fake-registry.mjs'), path.join(regRoot, 'test', 'lib', 'fake-registry.mjs'));
+copyWithImports(path.dirname(path.dirname(kit)), 'test/lib/fake-registry.mjs', regRoot);
 const regDir = path.join(regRoot, 'test', 'fixtures', 'kit-install', 'registry');
 fs.mkdirSync(regDir, { recursive: true });
 for (const v of VERSIONS) {
@@ -222,6 +221,7 @@ function instance(name, { pin = null } = {}) {
   const base = scratch(name);
   const origin = path.join(base, 'origin.git');
   const root = bareProject(base, name);
+  singleScript(path.join(root, 'docs/devteam')); // its kit too is from before the launcher
   editSettings(root, (s) => ({ ...s, forge: 'git', upstream_base: 'v1.0.0' }));
   if (pin) for (const [f, text] of Object.entries(pairOf(pin))) fs.writeFileSync(path.join(root, 'docs/devteam', f), text);
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
