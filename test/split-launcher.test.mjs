@@ -153,7 +153,11 @@ function withStub(mode, to, f) {
 const inst = (v) => `proj/docs/devteam/.kit/${folderOf(v)}/node_modules/${NAME}/${SCRIPTS}/cli.mjs`;
 
 const madeOk = made.status === 0 ? false : made.stderr;
-test('L1a: the tree is made with nothing stale and kit-899\'s conflict check clean', { skip: madeOk }, () => {
+// in the split tree, which holds what the package ships, the tool hands the checkout back (split.mjs): there
+// is no split and no report to judge. The tests of the tool alone skip there, and are retired by name
+// (test/split/ledger/retired/); every other test runs on the tree itself.
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })() ? "the split tool's own test: it judges the split's report, and a split tree (package.json devteam.layout 2), like the package, has nothing left to split" : false;
+test('L1a: the tree is made with nothing stale and kit-899\'s conflict check clean', { skip: SPLIT_TREE || madeOk }, () => {
   assert.deepEqual(J.overlay?.conflicts, [], 'kit-899\'s conflict check is clean');
   assert.deepEqual(J.stale, [], 'nothing stale');
 });
@@ -161,6 +165,7 @@ test('L1a: the tree is made with nothing stale and kit-899\'s conflict check cle
 test('L1b: the tree\'s docs/devteam/scripts/devteam.mjs is package-launcher\'s files/ launcher, applied as that area\'s file', { skip: madeOk }, () => {
   const tree = fs.readFileSync(path.join(TREE, SCRIPTS, 'devteam.mjs'), 'utf8');
   assert.equal(tree, LAUNCHER, 'the tree\'s devteam.mjs is the area\'s file, byte for byte');
+  if (SPLIT_TREE) return; // no overlay was applied there: the bytes are what ships
   const applied = (J.overlay?.applied ?? []).map((a) => `${a.area} ${a.kind} ${a.name}`);
   assert.ok(applied.includes(`package-launcher file ${SCRIPTS}/devteam.mjs`), `applied: ${applied.filter((a) => a.startsWith('package-')).join(', ')}`);
   // and nothing else: the launcher runs the kit in its own process, so the hand-over is the source's (kit-1748)
@@ -1408,10 +1413,9 @@ setInterval(() => {}, 1000);
 // ---- end to end (done-when 2): a real dashboard, main's install, started through main's launcher as a stand-in
 // tmux pane's process; main's pin moves to 1.0.1 and current switches to its install: the dashboard restarts by
 // respawning its pane, and the launcher the pane runs again starts the 1.0.1 install.
-const SRC = fs.readFileSync(path.join(root, SCRIPTS, 'devteam.mjs'), 'utf8');
-// read from the kit's source when first used, so a moved declaration fails only the cases that need it
+// read from the tree's lib/package.mjs when first used, so a moved declaration fails only the cases that need it
 let pinPairOf = null;
-const packagePinPair = (pin) => (pinPairOf ??= (() => { const a = SRC.indexOf('\nfunction packagePinPair('); return vm.runInContext(`${SRC.slice(a, SRC.indexOf('\n}\n', a) + 2)}\npackagePinPair`, vm.createContext({})); })())(pin);
+const packagePinPair = (pin) => (pinPairOf ??= (() => { const d = findDecl(fs.readFileSync(path.join(TREE, SCRIPTS, 'lib', 'package.mjs'), 'utf8'), 'packagePinPair'); return vm.runInContext(`${d.text.replace(/^export /, '')}\npackagePinPair`, vm.createContext({})); })())(pin);
 // an install packageStatus counts verified: its folder holds the pair main's pin would be
 function realInstall(v) {
   const cliFile = install(PROJ, v);
