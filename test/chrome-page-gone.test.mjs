@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { RETRIED, canDrive, cleanup, firstLoad, openChrome, pageGone } from './lib/chrome.mjs';
+import { RETRIED, canDrive, cleanup, endIfGone, firstLoad, openChrome, pageGone } from './lib/chrome.mjs';
 import { until } from './lib/kit.mjs';
 import { soonIn } from './lib/dashboard-threads-sidebar-fixture.mjs';
 
@@ -129,6 +129,23 @@ test('a page that closes with nothing calling it costs no look at Chrome', { ski
   await until(() => chrome.proc.signalCode, 'Chrome gone'); // its timer holds the loop, which the unref'd Chrome doesn't
   await new Promise((r) => setTimeout(r, 300)); // the socket's close, and any look it would start
   assert.equal(looks, 0);
+});
+
+test('a wait on a live page reads an evaluation that throws as not yet, and goes on until it holds', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 50000 }, async (t) => {
+  const { p } = await opened(t);
+  assert.equal(await soonIn(p, 20000)("(window.__n = (window.__n || 0) + 1) < 3 ? (() => { throw new Error('not yet'); })() : 'held'", 'the third try'), 'held');
+  assert.equal(await p.ev('window.__n'), 3);
+  // and any error but a closed connection leaves a wait to go on
+  assert.equal(endIfGone(new Error('Runtime.evaluate: not yet'), 'the thing waited for'), undefined);
+});
+
+test('a Page.close Chrome refused is no close the test asked for: a drop after it is looked up', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 50000 }, async (t) => {
+  const { chrome, p } = await opened(t);
+  // params that are no object: Chrome answers with an error, and the page lives on
+  await assert.rejects(p.send('Page.close', 'refused'), /Page\.close: Message may have object 'params'/);
+  assert.equal(await p.ev('1 + 1'), 2);
+  fetchAs(t, async () => { throw new Error('refused'); });
+  assert.match(await ends(p, () => process.kill(chrome.pid, 'SIGKILL')), new RegExp(`^the thing waited for: Runtime\\.evaluate: ${CLOSED}Chrome exited: SIGKILL[;)]`));
 });
 
 // firstLoad on loads of the test's own making (no Chrome)

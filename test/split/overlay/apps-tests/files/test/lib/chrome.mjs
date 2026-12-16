@@ -376,12 +376,15 @@ export async function openChrome() {
         const d = o.params.issue.details?.contentSecurityPolicyIssueDetails;
         if (d?.violatedDirective === 'frame-ancestors' && !d.isReportOnly) csp.seen(JSON.stringify({ directive: 'frame-ancestors', blocked: d.blockedURL, document: 'a frame of the tab' }));
       }
-      const w = waiting.get(o.id); if (!w) return; waiting.delete(o.id); if (o.error) w.reject(new Error(`${w.method}: ${o.error.message}`)); else w.resolve(o.result); };
+      const w = waiting.get(o.id); if (!w) return; waiting.delete(o.id);
+      // a Page.close Chrome refused closes nothing: a drop after it is no close the test asked for (kit-1718)
+      if (o.error && w.method === 'Page.close') asked = false;
+      if (o.error) w.reject(new Error(`${w.method}: ${o.error.message}`)); else w.resolve(o.result); };
     // A page that stops answering fails the call: an await nobody will ever settle hangs the run.
     // the page's socket gone (Chrome died or closed it): every call still waiting fails, saying so
     let ended = null; // how it closed, once it has
     let byTest = false; // and whether the test had asked for it by then
-    let asked = false; // the test closed it: Page.close sent, or this side's close()
+    let asked = false; // the test closed it: Page.close sent (and not refused), or this side's close()
     // Why it closed is looked up once, and only for a call that needs it: a page nothing calls again costs no
     // look, and a close the test asked for needs none.
     let why = null;
