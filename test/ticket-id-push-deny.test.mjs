@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { kit, monoFixture, multiFixture } from './lib/kit.mjs';
+import { setup, wchore } from './lib/kit-1202-recurring-chores.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const D = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
@@ -19,7 +20,7 @@ const helpers = () => {
   const i = D.indexOf('\nfunction deniedFor(');
   const end = '\nconst ticketMainBranch = ';
   assert.ok(i > 0 && D.indexOf(end, i) > i, 'devteam.mjs has deniedFor and the push-deny helpers after it');
-  return vm.runInNewContext(`${D.slice(i, D.indexOf(end, i))}\n;({ denyGlob, pushDeniedBy, pushDeniedWords, planPushDeniedFails, recurringIdName })`, {});
+  return vm.runInNewContext(`${D.slice(i, D.indexOf(end, i))}\n;({ denyGlob, pushDeniedBy, pushDeniedWords, planPushDeniedFails, recurringIdRefused })`, {});
 };
 
 test('the glob is Claude Code\'s: * any run, the rest literal, the whole command', () => {
@@ -110,14 +111,26 @@ test('a plan\'s merge: its new denied ids fail; one on main, one it supersedes, 
   assert.equal(planPushDeniedFails(L({ id: 'ops-10-domain-model', op: 'new', component: 'ops' }), new Map(), { worker_denied_commands: ['gh api*'] }, 'plan/f', mb).length, 0, 'the owner\'s rules decide');
 });
 
-test('a recurring job named with a deny word: its chore ids carry the name without the word\'s vowels', () => {
-  const { recurringIdName } = helpers();
+test('a recurring worker chore named with a deny word: refused in words naming the rule and the owner\'s rename', () => {
+  const { recurringIdRefused } = helpers();
   const s = { worker_denied_commands: DEFAULTS };
-  assert.equal(recurringIdName('ops', 'ci-main', s, 'main'), 'ci-mn');
-  assert.equal(recurringIdName('ops', 'deps-maintenance', s, 'main'), 'deps-mntenance');
-  assert.equal(recurringIdName('ops', 'bump-pins', s, 'main'), 'bump-pins');
-  assert.equal(recurringIdName('console', 'trunk-sync', s, 'trunk'), 'trnk-sync');
-  assert.equal(recurringIdName('ops', 'ci-main', { worker_denied_commands: ['gh api*'] }, 'main'), 'ci-main');
+  assert.equal(recurringIdRefused('ops', 'ci-main', s, 'main'), 'ticket/ops-NN-recurring-ci-main would be refused by the worker deny rule `git push*main*`: name it without `main`; its chore tickets are named for the job, so the owner renames the job ci-main (recurring-edit)');
+  assert.match(recurringIdRefused('console', 'trunk-sync', s, 'trunk'), /`git push\*trunk\*`/);
+  assert.equal(recurringIdRefused('ops', 'bump-pins', s, 'main'), null);
+  assert.equal(recurringIdRefused('ops', 'ci-main', { worker_denied_commands: ['gh api*'] }, 'main'), null);
+});
+
+test('recurring start of such a job dies with that one message, validate warns up front, and a clean job starts', () => {
+  const T = setup('push-deny', { 'deps-maintenance': wchore({ every: '1d' }), pins: wchore({ every: '1d' }) });
+  const r = T.dt(['recurring', 'start', 'deps-maintenance']);
+  assert.notEqual(r.status, 0);
+  assert.match(r.err, /^devteam: ticket\/ops-NN-recurring-deps-maintenance would be refused by the worker deny rule `git push\*main\*`: name it without `main`; its chore tickets are named for the job, so the owner renames the job deps-maintenance \(recurring-edit\)$/m);
+  assert.equal(T.ticketsOf('deps-maintenance').length, 0, 'no ticket written');
+  const v = T.dt(['validate']);
+  assert.match(v.text, /recurring deps-maintenance: ticket\/ops-NN-recurring-deps-maintenance would be refused/);
+  assert.doesNotMatch(v.text, /recurring pins:/);
+  T.ok(['recurring', 'start', 'pins']);
+  assert.equal(T.ticketsOf('pins').length, 1);
 });
 
 test('validate --plan: a plan\'s new ticket with a deny word is an error; superseded by a rename, it passes; plain validate only warns', () => {
