@@ -1224,41 +1224,66 @@ onC('RL0 the limit on failed reads is 10 s', () => {
 onC('RL1 failed reads inside the limit: input is dropped, nothing shuts down, and one good read resets the limit', async () => {
   const P = cC();
   const fails = path.join(P.home, 'view-read-fails');
-  await ok(P, ['start'], READ(P, 6000));
+  // kit-1866: each spell sleeps 55% of the limit, so two with no good read between cross it by a second, and
+  // one ends 4.5 s inside it: a late timer on a slow runner only lengthens a spell, and only one spell's length
+  // must stay under the limit (at 6000 and 3500 a timer 2.5 s late crossed it)
+  const LIMIT = 10000, SPELL = 5500;
+  await ok(P, ['start'], READ(P, LIMIT));
   const st = readState(P);
-  await ok(P, ['open', `${site.origin}/record`]);
-  const q = await askHandover(P);
-  const v = await nextViewer(P);
-  await v.waitFor((m) => m.t === 'held' && m.qid === q, 5000);
-  await typeNote(P, marker('rl1-note'), { v });
-  // two spells that add up to more than the limit, a good read between them
-  for (const spell of ['first', 'second']) {
-    fs.writeFileSync(fails, '');
-    const dropped = marker(`rl1-${spell}`);
-    const t0 = Date.now();
-    v.paste(dropped);
-    if (spell === 'first') {
-      // a socket opened while the log can't be read is told so, never that the supervisor has the
-      // browser back: the handover is still open (R3-1)
-      const n = await viewSocket(P);
-      const b = await n.waitFor((m) => m.t === 'bye', 5000);
-      n.close();
-      assert.match(b.why, /can't read its log right now/, b.why);
-      assert.notEqual(b.why, BACK);
+  let q = null, v = null, done = false;
+  // kit-1866: a failure here leaves no handover open for RL2 (whose refusal then named RL1's) and no daemon
+  try {
+    await ok(P, ['open', `${site.origin}/record`]);
+    q = await askHandover(P);
+    v = await nextViewer(P);
+    await v.waitFor((m) => m.t === 'held' && m.qid === q, 5000);
+    await typeNote(P, marker('rl1-note'), { v });
+    // two spells that add up to more than the limit, a good read between them
+    for (const spell of ['first', 'second']) {
+      fs.writeFileSync(fails, '');
+      const dropped = marker(`rl1-${spell}`);
+      const t0 = Date.now();
+      v.paste(dropped);
+      if (spell === 'first') {
+        // a socket opened while the log can't be read is told so, never that the supervisor has the
+        // browser back: the handover is still open (R3-1)
+        const n = await viewSocket(P);
+        const b = await n.waitFor((m) => m.t === 'bye', 5000);
+        n.close();
+        assert.match(b.why, /can't read its log right now/, b.why);
+        assert.notEqual(b.why, BACK);
+      }
+      await sleep(Math.max(0, SPELL - (Date.now() - t0)));
+      const failedFor = Date.now() - t0;
+      assert.ok(failedFor < LIMIT - 1000, `${spell} spell: the test's clock ran ${failedFor} ms of a ${LIMIT} ms limit: the test stalled, not the daemon`);
+      assert.ok(!landed(dropped), `${spell} spell: input reached the page during failed reads`);
+      assert.ok(alive(st.daemon_pid), `${spell} spell: the daemon shut down inside the limit`);
+      fs.rmSync(fails, { force: true });
+      const back = marker(`rl1-${spell}-back`);
+      v.paste(back);
+      // kit-1866: if it doesn't land, say what the daemon and the view were doing, so the next failure shows
+      // a daemon stopping (its limit crossed) apart from an input lost by a live one
+      await until(() => landed(back), 5000, `${spell} spell: input after a good read`).catch((e) => {
+        const read = (f) => { try { return fs.readFileSync(f, 'utf8').trim(); } catch { return 'none'; } };
+        const byes = v.msgs.filter((m) => m.t === 'bye').map((m) => m.why);
+        throw new Error(`${e.message} (daemon ${alive(st.daemon_pid) ? 'alive' : 'gone'}, view socket ${v.c.closed === null ? 'open' : `closed ${v.c.closed}`}, bye ${byes.length ? JSON.stringify(byes) : 'none'}, failed reads for ${failedFor} ms, last-error ${read(path.join(P.run, 'browser', 'last-error'))}, load ${read('/proc/loadavg')})`);
+      });
     }
-    await sleep(Math.max(0, 3500 - (Date.now() - t0)));
-    assert.ok(!landed(dropped), `${spell} spell: input reached the page during failed reads`);
-    assert.ok(alive(st.daemon_pid), `${spell} spell: the daemon shut down inside the limit`);
-    fs.rmSync(fails, { force: true });
-    const back = marker(`rl1-${spell}-back`);
-    v.paste(back);
-    await until(() => landed(back), 5000, `${spell} spell: input after a good read`);
+    assert.ok(!v.msgs.some((m) => m.t === 'bye'), 'a bye inside the limit');
+    await withdraw(P, q);
+    q = null;
+    assert.equal((await waitJson(P)).outcome, 'withdrawn');
+    v.close();
+    await ok(P, ['stop']);
+    done = true;
+  } finally {
+    if (!done) {
+      fs.rmSync(fails, { force: true });
+      v?.close();
+      if (q) await withdraw(P, q).catch(() => {});
+      await ok(P, ['stop']).catch(() => {});
+    }
   }
-  assert.ok(!v.msgs.some((m) => m.t === 'bye'), 'a bye inside the limit');
-  await withdraw(P, q);
-  assert.equal((await waitJson(P)).outcome, 'withdrawn');
-  v.close();
-  await ok(P, ['stop']);
 });
 
 onC('RL2 failed reads held to the limit: the daemon shuts down with its reason, the viewer is told why, and the session is gone', async () => {
