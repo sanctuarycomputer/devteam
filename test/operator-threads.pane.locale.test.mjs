@@ -4,9 +4,12 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { hasTmux, until, write } from './lib/kit.mjs';
-import { KIT, machine, nowhere, tmp, tmuxSh } from './lib/operator-threads-fixture.mjs';
+import { machine, nowhere, tmp, tmuxSh } from './lib/operator-threads-fixture.mjs';
 
-process.env.DEVTEAM_LAUNCH_ORIGIN_MS ??= '120000';
+// A machine's start here reads main from its project's own origin, on this disk (machine's project). git
+// may use no other transport, so a start that reaches for the network is refused at once, never waited
+// for: in a one-commit checkout, as CI's is, that read fetches all of main's history (kit-1802).
+process.env.GIT_ALLOW_PROTOCOL = 'file';
 
 // The start must never fail open. tmux prints a tab as "_" under a C locale (LANG unset is one), and a
 // reader that split its lines on tabs then saw no operator and started another on every press.
@@ -16,7 +19,7 @@ test('start-once holds under a C locale, with the window renamed, and when tmux 
   const windows = (M) => (tmuxSh(['list-windows', '-t', `=${M.session}`, '-F', '#W']).stdout ?? '').split('\n').filter(Boolean);
   const panes = (M) => (tmuxSh(['list-panes', '-s', '-t', `=${M.session}`, '-F', '#{pane_id}']).stdout ?? '').split('\n').filter(Boolean);
   // under LANG=C, every way of asking
-  const M = machine();
+  const M = machine({ project: true });
   try {
     assert.equal(spawnSync('tmux', ['list-panes', '-a', '-F', 'a\tb'], { encoding: 'utf8', env: { ...M.env, ...C } }).stdout.trim().split('\n')[0], 'a_b', 'this tmux, under this locale, does rewrite a tab (else the case below proves nothing)');
     assert.match(M.ok(['start'], C), /^started fresh/);
@@ -27,7 +30,7 @@ test('start-once holds under a C locale, with the window renamed, and when tmux 
     assert.match(st.pane, /^%\d+$/);
     for (let i = 0; i < 3; i++) assert.match(M.ok(['start'], C), /^already running/);
     assert.match(M.ok(['new', 'are you there?'], C).split('\n')[1], /^recorded; /);
-    await Promise.all(Array.from({ length: 4 }, () => new Promise((r) => spawn(process.execPath, [KIT, 'operator-thread', 'start'], { cwd: nowhere, env: { ...M.env, ...C }, stdio: 'ignore' }).on('close', r))));
+    await Promise.all(Array.from({ length: 4 }, () => new Promise((r) => spawn(process.execPath, [M.kit, 'operator-thread', 'start'], { cwd: nowhere, env: { ...M.env, ...C }, stdio: 'ignore' }).on('close', r))));
     await new Promise((r) => setTimeout(r, 1500));
     assert.equal(calls(M).length, 1, 'one agent, however often it was asked');
     assert.deepEqual([windows(M), panes(M).length], [['operator'], 1], 'in one window, one pane');
@@ -41,7 +44,7 @@ test('start-once holds under a C locale, with the window renamed, and when tmux 
   const windows = (M) => (tmuxSh(['list-windows', '-t', `=${M.session}`, '-F', '#W']).stdout ?? '').split('\n').filter(Boolean);
   const panes = (M) => (tmuxSh(['list-panes', '-s', '-t', `=${M.session}`, '-F', '#{pane_id}']).stdout ?? '').split('\n').filter(Boolean);
   // the window renamed: the session is the operator's, whatever its window is called
-  const R = machine();
+  const R = machine({ project: true });
   try {
     assert.match(R.ok(['start']), /^started fresh/);
     await until(() => calls(R).length === 1, 'the operator\'s agent');
@@ -67,7 +70,7 @@ test('start-once holds under a C locale, with the window renamed, and when tmux 
   } finally { tmuxSh(['kill-session', '-t', `=${R.session}`]); }
 
   // the noted pane, alive in another session (its window was moved): running, and nothing new is opened
-  const V = machine();
+  const V = machine({ project: true });
   try {
     assert.match(V.ok(['start']), /^started fresh/);
     await until(() => calls(V).length === 1, 'the operator\'s agent');
@@ -83,7 +86,7 @@ test('start-once holds under a C locale, with the window renamed, and when tmux 
 
   // a tmux that answers nothing it can read (an error of its own, a line in another shape): never
   // "no operator", so nothing is started, and nothing typed
-  const U = machine();
+  const U = machine({ project: true });
   for (const [what, script] of [
     ['an error', `#!/bin/sh\ncase "$1" in -V) echo tmux 3.4 ;; *) echo 'lost server' >&2; exit 1 ;; esac\n`],
     ['a timeout\'s empty answer', `#!/bin/sh\ncase "$1" in -V) echo tmux 3.4 ;; *) exit 143 ;; esac\n`],

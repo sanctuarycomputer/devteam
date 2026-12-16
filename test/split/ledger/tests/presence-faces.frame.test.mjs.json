@@ -1,0 +1,7 @@
+{
+  "file": "test/presence-faces.frame.test.mjs",
+  "ticket": "kit-1764-apps-port-presence",
+  "sha256": "76e854fc80c3a7a70cc3c595ed139885c9bc4fadfb7c80ad688549795c53c665",
+  "source_sha256": "1465ce5f367e04bb3d954ef8d9f485033b90b316b90cda2abc1bd8e9a1d106cb",
+  "note": "kit-1764-apps-port-presence: A36d holds back the page's closing tags: the app's page ends in them with no newlines, 14 bytes where index.html has 16, and 16 would cut into its last script's end tag; every assertion as main has it."
+}
