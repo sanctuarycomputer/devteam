@@ -78,6 +78,33 @@ test('T2: the note names each added failing test, grouped by file, each with its
   assert.deepEqual(added({ failing: [F(A, null)] }, { failing: [F(A, 'null')] }).map((f) => f.name), [null], 'a whole file is not a test named "null"');
 });
 
+test('T10: a failing test whose name holds an id the kit makes is the same test on the next run; any other name must match exactly, and names that become one are counted', () => {
+  const P = 'test/dashboard-permalinks.test.mjs', S = 'every old peek head opens its peek and is rewritten to its canonical head > ';
+  // the 8 names main's report of 4efe40d0 and the pull request's of 106084f2 gave the same 8 failing tests
+  const eight = (goal, q1, q2, thread) => [[`goal/g-${goal}-supervisor`, 'goals'], [`q/q-${q1}-supervisor`, 'overview'], [`q/q-${q2}-supervisor`, 'overview'], [`thread/m-${thread}-supervisor`, 'board']]
+    .flatMap(([old, home]) => [F(P, `${S}#${old}, cold: #${home}?p=…, in place`), F(P, `${S}<a href="#${old}"> on Board: #board?…&p=…, one new entry`)]);
+  const was = eight('20261216-063647517', '20261216-063648914', '20261216-063649643', '20261216-063649972');
+  const now = eight('20261216-165212890', '20261216-165214260', '20261216-165215420', '20261216-165215871');
+  const names = (pr, main) => added({ failing: pr }, { failing: main }).map((f) => f.name);
+  assert.deepEqual(names(now, was), [], 'the same 8 tests, run again, are not added');
+  const none = note({ pr: { ...PR, failing: now }, main: { ...MAIN, failing: was } });
+  assert.equal(none.level, 'notice');
+  assert.match(none.md, /^\*\*Parity:\*\* This pull request adds no failing test to main's last report \(main at mmmmmmmm\)\.\n$/, 'one line');
+  // the two q tests read alike but for their ids: they are counted, so one past main's is added, by its real name
+  assert.deepEqual(names(now, was.filter((f) => !f.name.includes('q-20261216-063648914'))), [now[4].name, now[5].name], 'a test past main\'s count is added');
+  assert.match(note({ pr: { ...PR, failing: now }, main: { ...MAIN, failing: [] } }).md, /#goal\/g-20261216-165212890-supervisor, cold/, 'the note prints the real name');
+  // an exact name is matched first, so of two alike the one main doesn't have is the one named
+  const ruled = (id) => F(A, `L4: the rule (${id})`);
+  assert.deepEqual(names([ruled('d-20261202-101451678'), ruled('d-20261201-163500836')], [ruled('d-20261201-163500836')]), ['L4: the rule (d-20261202-101451678)'], 'the new one is named');
+  // an operator's id ends in six random hex characters
+  assert.deepEqual(names([F(A, 'ot-20261216-165212890-0a1b2c opens')], [F(A, 'ot-20261215-064907445-ffee99 opens')]), [], 'an operator thread\'s id');
+  // nothing else is normalised: a plain number, a date, a kind, a writer, a ticket, a sha, digits that are no id
+  for (const [a, b] of [['keeps 20 rows', 'keeps 21 rows'], ['on 2026-12-15', 'on 2026-12-16'], ['20261215-064907445', '20261216-165212890'], ['g-20261215-064907445-supervisor', 'q-20261216-165212890-supervisor'],
+    ['m-20261215-064907445-supervisor', 'm-20261216-165212890-owner'], ['kit-1784 lands', 'kit-1785 lands'], ['at 0a1b2c3d', 'at 4e5f6a7b'], ['x-12345678-123456789', 'x-12345678-123456780'], ['log-20261215-064907445', 'log-20261216-165212890'], ['g-20261215-0649074451', 'g-20261216-1652128901']]) {
+    assert.deepEqual(names([F(A, b)], [F(A, a)]), [b], `${JSON.stringify(a)} and ${JSON.stringify(b)} are two tests`);
+  }
+});
+
 test('T3: the tell step reads main\'s newest scheduled report in the pull request\'s history that downloads, counts main\'s merges since, and writes the note to the summary and one warning annotation', () => {
   assert.ok(tellRun, 'parity-tell has a tell step');
   const d = path.join(tmp, 't3'), bin = path.join(d, 'bin'), rt = path.join(d, 'rt');

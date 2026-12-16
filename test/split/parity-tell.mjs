@@ -30,19 +30,26 @@ export function readReport(file) {
   return { report: r };
 }
 
+// An id the kit makes while a test runs, in the two shapes it has: a log id, <letter>-<yyyymmdd>-<hhmmssmmm>
+// and then -<writer>; and an operator's, ot- or ou-, the same time and six random hex characters. Only the
+// time (and the hex) goes: the letter and the writer still count, and so does every other number in a name.
+const RUN_ID = /(?<![\w-])(?:([a-z]-)20\d{6}-\d{9}|(o[tu]-)20\d{6}-\d{9}-[0-9a-f]{6})(?!\w)/g;
+const exactKey = (f) => JSON.stringify([f.file, f.name]);
+const runKey = (f) => JSON.stringify([f.file, f.name === null ? null : f.name.replace(RUN_ID, '$1$2<run>')]);
+
 // the failing tests in pr that main's report doesn't have, by file and name; a name twice in a file is
-// two tests, so pr's second one is added only when main has fewer than two
-const keyOf = (f) => JSON.stringify([f.file, f.name]);
+// two tests, so pr's second one is added only when main has fewer than two. What no exact name matches is
+// matched again with the kit's run-time ids taken out, counted the same way: two names that read alike
+// then are still two tests. The rows keep their real names.
 export function added(pr, main) {
-  const left = new Map();
-  for (const f of main.failing) left.set(keyOf(f), (left.get(keyOf(f)) ?? 0) + 1);
-  const out = [];
-  for (const f of pr.failing) {
-    const n = left.get(keyOf(f)) ?? 0;
-    if (n > 0) left.set(keyOf(f), n - 1);
-    else out.push(f);
+  let mine = pr.failing, theirs = main.failing;
+  for (const keyOf of [exactKey, runKey]) {
+    const left = new Map();
+    for (const f of theirs) left.set(keyOf(f), [...(left.get(keyOf(f)) ?? []), f]);
+    mine = mine.filter((f) => !left.get(keyOf(f))?.shift());
+    theirs = [...left.values()].flat();
   }
-  return out;
+  return mine;
 }
 
 const short = (sha) => (typeof sha === 'string' ? sha.slice(0, 8) : '?');
