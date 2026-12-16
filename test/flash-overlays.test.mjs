@@ -57,9 +57,12 @@ const MARKED = (q) => `(async () => { const b = document.querySelector(${JSON.st
 // only a Retry may read while held: the drawer's refresh does nothing and a kept peek failure stays fresh
 const HOLD = "(window.__k739rd = refreshDrawer, refreshDrawer = () => {}, [...PEEK_FAIL.values()].forEach((f) => { f.at = Date.now() + 3600e3; }), true)";
 const UNHOLD = '(refreshDrawer = window.__k739rd, true)';
+// no read of a peek or a file out: the page joins one that is, so a good one begun before a failure is set up would
+// land after it, and the failure never show (kit-1660). Looked at in the same evaluation that sets the failure up
+const IDLE = '!FILE_FLIGHT.size && !PEEK_FLIGHT.size';
 // failing again, closed, then opened again once it reads: the message, moved to the page zone, goes (final-1 F1)
 const REOPEN_FINE = async (p, soon, { arm, disarm, hash, key, shown, what }) => {
-  await p.ev(`(${arm}, PEEKS.clear(), PEEK_FAIL.clear(), FILES.clear(), redraw(), true)`);
+  await soon(`${IDLE} && (${arm}, PEEKS.clear(), PEEK_FAIL.clear(), FILES.clear(), redraw(), true)`, `${what}: no read out, then made to fail`);
   await soon(`flashState().list().some((e) => e.key === ${JSON.stringify(key)})`, `${what}: failing again`);
   await p.ev("(location.hash = '#overview', true)");
   await soon(`!document.body.classList.contains('peek-open') && flashState().list().some((e) => e.key === ${JSON.stringify(key)} && e.at === 'page')`, `${what}: closed, its message in the page zone`);
@@ -368,7 +371,7 @@ describe('flash overlay: a scratch dashboard', { skip: canDrive ? false : 'needs
     await soon("!!document.querySelector('#drawer-body .viewer')", 'the file shown');
     // failing again with the peek open, then fixed: the data refresh reads it (no Retry), and the file drawn clears its flash
     const url = JSON.stringify(key.slice('file-load:'.length));
-    await p.ev(`(window.__k739.file = [${JSON.stringify(file)}], FILES.delete(${url}), redraw(), true)`);
+    await soon(`${IDLE} && (window.__k739.file = [${JSON.stringify(file)}], FILES.delete(${url}), redraw(), true)`, 'no read out, then the file made to fail');
     await soon(`${one(key)} !== null && ${inZone('#peek-flashes', key)}`, 'the file failing again');
     await p.ev('(window.__k739.file = [], refreshDrawer(), true)');
     await soon(`${gone(key)} && !!document.querySelector('#drawer-body .viewer')`, 'read by the refresh, the file drawn clears its flash');
