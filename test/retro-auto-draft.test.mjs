@@ -140,6 +140,7 @@ test('R5: Rejected at first review lists first passes dated after the last retro
     // no retro yet: every first pass, dated or not
     const all = draftLine(T, 'Rejected at first review');
     assert.ok(all.includes('kit-903-undated spec'), `with no retro yet, an undated rejection is listed: ${all}`);
+    for (const id of ['kit-901-before', 'kit-902-after']) assert.ok(all.includes(`${id} spec`), `with no retro yet, a dated rejection is listed (${id}): ${all}`);
     T.lastRetro(8 * DAY);
     const rej = draftLine(T, 'Rejected at first review');
     assert.ok(rej.includes('kit-902-after spec'), `a rejection dated after the last retro is listed: ${rej}`);
