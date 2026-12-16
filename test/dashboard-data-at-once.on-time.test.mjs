@@ -1,4 +1,4 @@
-// dashboard-data-at-once (kit-1211): a moving log whose builds keep up (test 3 part 1, on a halved clock), and a late build on a quiet log that is on time (test 4 part 1); and kit-1847's two tests, a read while an owner action's answer is held back
+// dashboard-data-at-once (kit-1211): a moving log whose builds keep up (test 3 part 1, on a halved clock), and a late build on a quiet log that is on time (test 4 part 1); and kit-1847's three tests, a read while an owner action's answer is held back
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -193,6 +193,28 @@ test('kit-1847: a read after an owner action changed the log, before its answer,
   assert.ok(b && from(r, b) && generated(r) !== generated(warm), `the read has a build that started after the action changed the log (took ${r.took} ms, ${b ? 'a build started after it' : 'no build started after it'})`);
   assert.equal(r.stale, null, 'not marked stale');
   await until(allEnded, 'its builds to end');
+  // a page that reloads or navigates while an action runs: its POST is aborted after the action has
+  // written its thread, and the reloaded page's first read still waits for a build that holds it
+  const before = await readLastEnded(url, n0, 'a read with the last build');
+  assert.ok((await data(url)).took < 1000, 'a read is answered at once again before the second action');
+  fs.writeFileSync(hold, '');
+  const h1 = helds().length;
+  const left = new AbortController();
+  const title2 = `za-1847 left ${Date.now()}`;
+  const abandoned = fetch(`${url}/api/thread-new`, { method: 'POST', signal: left.signal, headers: { origin: url, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' }, body: JSON.stringify({ title: title2, text: 'kit-1847: the page left' }) }).then(() => 'answered', () => 'aborted');
+  await until(() => helds().length > h1, 'the second action, its work done, held before its answer', 60000);
+  const heldAt2 = helds().at(-1);
+  assert.ok(logText().includes(title2), 'the second action has written its thread to the log');
+  left.abort();
+  assert.equal(await abandoned, 'aborted', 'the page left before the answer');
+  await sleep(300);
+  const reloading = data(url);
+  await sleep(1500);
+  fs.rmSync(hold);
+  const r2 = await reloading;
+  const b2 = builds().slice(n0).find((x) => x.start >= heldAt2);
+  assert.ok(b2 && from(r2, b2) && generated(r2) !== generated(before), `after the page left mid-action, a read has a build that started after the action changed the log (took ${r2.took} ms, ${b2 ? 'a build started after it' : 'no build started after it'})`);
+  await until(allEnded, 'its builds to end');
   await running.stop();
   running = null;
 });
@@ -262,6 +284,34 @@ test('kit-1847: an action refused, failing or cut off costs reads no more than b
   assert.ok(held.took >= wait - 50 && held.took < wait + 2500, `a read while an action is answered late waits DATA_WAIT_MS in all, not more (${held.took} ms)`);
   assert.equal(held.stale, 'true', 'and has the last build, marked stale');
   await until(allEnded, 'the late action\'s builds to end');
+  await running.stop();
+  running = null;
+});
+
+test('kit-1847: a quick project\'s read is not held by a running owner action', { timeout: 180000 }, async () => {
+  // a quick project: every build is under DATA_QUICK_MS (10 minutes here), so no read is answered at
+  // once from the last build; one after the log moves waits for a build that shows it, as it always did
+  setSleep(0);
+  fs.rmSync(hold, { force: true });
+  const n0 = builds().length;
+  const url = await start({ DEVTEAM_DATA_QUICK_MS: '600000', DEVTEAM_DATA_WAIT_MS: '20000' });
+  await until(() => builds().length > n0 && allEnded(), 'its own warm build');
+  await readLastEnded(url, n0, 'a read with its own warm build');
+  fs.writeFileSync(hold, '');
+  const h0 = helds().length;
+  const posted = owner(url, 'thread-new', { title: `za-1847 quick ${Date.now()}`, text: 'kit-1847: a quick project' });
+  await until(() => helds().length > h0, 'the action, its work done, held before its answer', 60000);
+  const heldAt = helds().at(-1);
+  // the hold is let go after 12 s at most: a read held by the action is answered only after that
+  const reading = data(url).then((r) => ({ ...r, whileHeld: fs.existsSync(hold) }));
+  const r = await Promise.race([reading, sleep(12000).then(() => null)]);
+  fs.rmSync(hold, { force: true });
+  const got = r ?? (await reading);
+  assert.equal((await posted).status, 200, 'the action succeeded');
+  assert.ok(r !== null && got.whileHeld, `a quick project's read is answered while the action still runs (took ${got.took} ms)`);
+  const b = builds().slice(n0).find((x) => x.start >= heldAt);
+  assert.ok(b && from(got, b), 'with a build that started after the action changed the log');
+  await until(allEnded, 'its builds to end');
   await running.stop();
   running = null;
 });
