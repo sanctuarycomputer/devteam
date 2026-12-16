@@ -27825,6 +27825,8 @@ function cmdSignals() {
         changes.push({ sha: c.sha, t: c.t, key: k, paths: paths.length ? paths : [k], decision: d?.id ?? null, owner: turn && !paths.some(stale) ? turn.id : null });
       }
     }
+    // settings in force from before the window that can't be read, with no commit inside it to say so
+    if (!was && commits.at(-1).t <= from) unread.push({ what: `settings.md can't be read at ${commits.at(-1).sha.slice(0, 12)}, in force when the window starts`, sha: commits.at(-1).sha });
     const tuned = changes.filter((c) => c.t > from && c.t <= end);
     const unbound = tuned.filter((c) => !c.decision).map((c) => ({ sha: c.sha, at: iso(c.t), paths: c.paths }));
     const over = tuned.filter((c) => !c.owner).flatMap((c) => c.paths.flatMap((p) => {

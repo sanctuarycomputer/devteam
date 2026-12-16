@@ -198,6 +198,19 @@ test('salience R1: each clear ask is listed with its S and what met it, and one 
   const open = world('r1-unmet');
   open.ask('open', NOW - DAY);
   assert.match(verdict(open.text(), 1), /: fail \(1 unchecked\); /);
+  // the edges are exact: an ask at 0.45 is at the bar and one at 0.445 under it; one at the window's very
+  // start is out of it and one a millisecond later in; a reply at the turn's own time answers it
+  const E = world('r1-edges'), end = NOW - MIN, start = end - DAY;
+  const atBar = E.ask('at-bar', start + HOUR, { clarity: 0.9, stake: 1, urgency: 2 }), below = E.ask('below-bar', start + 2 * HOUR, { clarity: 0.89, stake: 1, urgency: 2 });
+  E.ask('at-start', start);
+  const inner = E.ask('inside', start + 1);
+  for (const [k, t] of [['at-bar', start + HOUR], ['below-bar', start + 2 * HOUR], ['at-start', start], ['inside', start + 1]]) E.judge(k, t + MIN);
+  const { thread: th, turn: tied } = E.said(start + 3 * HOUR), tie = E.reply('supervisor', th, start + 3 * HOUR);
+  E.note('last', end);
+  const e = E.json('--days', '1');
+  assert.deepEqual(e.asks.map((a) => a.id), [inner, atBar, below, tied], 'the window starts after its first instant');
+  assert.deepEqual(e.asks.filter((a) => a.id === atBar || a.id === below).map((a) => [a.s, a.under]), [[0.45, false], [0.445, true]], 'at the bar, and just under it');
+  assert.deepEqual(e.asks.find((a) => a.id === tied).met, { how: 'reply', id: tie }, "a reply at the turn's own time");
 });
 
 test('salience R2: throttle breaches, acts near a judgment, and routed acts on agents\' notes alone, each with ids', () => {
@@ -308,6 +321,13 @@ test('salience R2: throttle breaches, acts near a judgment, and routed acts on a
   const V = world('r2-breach');
   for (const n of [4, 3, 2]) V.act({ signals: ['k'], refs: [`v-${n}`] }, NOW - n * MIN);
   assert.equal(verdict(V.text('--days', '1'), 2), 'check 2, the throttle held and every tuned value decided: fail (1 past a limit); 0 to read above; 0 bookkeeping acts on a judged target not counted');
+  // a check's line is an outside line: an act routed on it and an agent's note rests on more than notes
+  const C = world('r2-check'), tc = NOW - 3 * HOUR;
+  C.put('supervisor', 'observation', { source: 'metrics', subject: 'app', kind: 'slow-gate', detector: 'metrics', detail: 'the gate is slow', severity: 2, source_key: 'kc' }, tc);
+  C.note('kc', tc + MIN); C.judge('kc', tc + 2 * MIN, { target: 'kit-c' }); C.act({ signals: ['kc'], refs: ['kit-c'] }, tc + 3 * MIN);
+  C.note('last', NOW - MIN);
+  const c = C.json('--days', '1').notes;
+  assert.deepEqual([c.routed, c.alone], [1, []], "a check's line is no agent's note");
 });
 
 // main's history with every decision that was made for it
@@ -408,6 +428,12 @@ test('salience R4: an act naming a signal and no refs, and a key the supervisor\
   assert.match(text, new RegExp(`${j} .*on "carried": 0\\.36 without ${n1}, ${n2}, from ${out}; acts ${act}`));
   assert.equal(verdict(text, 2), 'check 2, the throttle held and every tuned value decided: pass; 2 to read above; 0 bookkeeping acts on a judged target not counted');
   assert.match(verdict(text, 3), /: pass$/);
+  // a check's line counts as outside: a key it holds up under the bar with the supervisor's note is listed
+  const C = world('r4-check'), tc = NOW - 3 * HOUR;
+  const seen = C.put('supervisor', 'observation', { source: 'metrics', subject: 'app', kind: 'slow-gate', detector: 'metrics', detail: 'the gate is slow', severity: 2, source_key: 'kc' }, tc);
+  const cn = C.note('kc', tc + MIN), cj = C.judge('kc', tc + 2 * MIN, { target: 'kit-c' }), ca = C.act({ signals: ['kc'], refs: ['kit-c'] }, tc + 3 * MIN);
+  C.note('last', NOW - MIN);
+  assert.deepEqual(C.json('--days', '1').throttle.carried.map((x) => [x.id, x.outside, x.carried_by, x.acts]), [[cj, [seen], [cn], [ca]]], "a check's line, under the bar by itself");
 });
 
 test('salience R5: the same log prints the same report, up to its newest line; a bad flag and an unreadable setting are said', async () => {
@@ -438,4 +464,16 @@ test('salience R5: the same log prints the same report, up to its newest line; a
   const r = W.json('--days', '1');
   assert.deepEqual([r.checks.throttle, r.throttle.unbound, r.throttle.over], [false, [], []]);
   assert.deepEqual(r.throttle.unread.map((u) => u.what), [`settings.md can't be read at ${broken.slice(0, 12)}`, `settings.md can't be read before ${head().slice(0, 12)}`]);
+  // nor can it pass when main's settings in force from before the window can't be read and no commit lands
+  // in it, while the checkout's own file reads
+  fs.writeFileSync(SETTINGS, good.replace('```json devteam', '```json devteam\n{'));
+  commit(NOW - DAY - HOUR / 8, ['-am', 'broken before']);
+  const before = head();
+  F.g(['push', '-q', 'origin', 'main'], F.old);
+  fs.writeFileSync(SETTINGS, good);
+  const B = world('r5-broken-start');
+  B.note('last', NOW - MIN);
+  const b = B.json('--days', '1');
+  assert.deepEqual([b.checks.throttle, b.throttle.unread.map((u) => u.what)], [false, [`settings.md can't be read at ${before.slice(0, 12)}, in force when the window starts`]], 'unreadable from before the window');
+  assert.match(verdict(B.text('--days', '1'), 2), /: fail \(1 unreadable\); /);
 });
