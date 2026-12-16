@@ -305,6 +305,15 @@ for (const [name, line] of [
   });
 }
 
+test('an imports line that runs at load is a minor when it is taken out: both sides are read', () => {
+  const f = holder(tree, 'probeHello');
+  const mark = '/* imports end */\n';
+  const from = commit('tree bad import', TREE, { [f]: tree[f].replace(mark, () => `import k1829 from 'data:text/javascript,globalThis.K1829=1;export default 1';\n${mark}`) });
+  const r = changed(from, commit('tree bad import out', from, { [f]: tree[f] }));
+  assert.equal(r.status, 3, `taken out: ${r.stderr}${r.stdout}`);
+  assert.equal(r.stdout, minor(['(rest)']), 'taken out');
+});
+
 test('every import line the split writes is plain: a change to every module\'s imports region is a patch', () => {
   // each form parseImport writes (test/split/lib/split.mjs), added to each module's region
   const start = '/* imports start */\n';
