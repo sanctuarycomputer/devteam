@@ -509,4 +509,9 @@ test('salience R5: the same log prints the same report, up to its newest line; a
   G.note('last', NOW - MIN);
   const e = G.json('--days', '1');
   assert.deepEqual([e.checks.throttle, e.throttle.unread.map((u) => u.what)], [false, [`settings.md can't be read before ${back.slice(0, 12)}`, `settings.md can't be read at ${again.slice(0, 12)}`]], 'deleted inside the window');
+  // a window that ends before main has any settings.md: no limits were in force, so none can hold
+  const H = world('r5-before-main');
+  H.note('last', NOW - 101 * DAY);
+  const h = H.json('--days', '1');
+  assert.deepEqual([h.checks.throttle, h.throttle.unread.map((u) => u.what)], [false, ["settings.md isn't on main by the window's end"]], 'no settings on main yet');
 });
