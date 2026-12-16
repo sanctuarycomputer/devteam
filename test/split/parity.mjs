@@ -65,12 +65,53 @@ const SUBTEST = /^( *)# Subtest: (.*)$/;
 const RESULT = /^( *)(not )?ok \d+(?: - (.*?))?(?:\s+# (SKIP|TODO)\b.*)?$/i;
 const ROW = /^(\S+\.test\.mjs)  (\d+(?:\.\d+)?)  (.*?)(?: \(run \d+\))?$/;
 const unescape = (s) => s.replace(/\\([\\#])/g, '$1');
+// A failing test's first error line and the line of its file that raised it, from the YAML block node's
+// TAP reporter writes under its `not ok` (yaml: the block's lines, between `---` and `...`). error is the
+// error's first non-empty line, cut past 200 characters with ' …[cut]' at its end; error_at is
+// `<file>:<line>`, from the first stack frame in the test's own file (never one under node_modules), else
+// from its location. null when
+// the block has neither.
+export function firstError(yaml, file) {
+  const MAX = 200, CUT = ' …[cut]';
+  const indent = (l) => /^ */.exec(l)[0].length;
+  const base = Math.min(...yaml.filter((l) => l.trim()).map(indent));
+  // a key's value at the block's own indent: its lines (a |- or > block), or its one line unquoted
+  const field = (key) => {
+    const i = yaml.findIndex((l) => indent(l) === base && l.slice(base).startsWith(`${key}:`));
+    if (i < 0) return null;
+    const v = yaml[i].slice(base + key.length + 1).trim();
+    if (/^[|>][-+0-9]*$/.test(v)) {
+      const body = [];
+      for (let j = i + 1; j < yaml.length && (!yaml[j].trim() || indent(yaml[j]) > base); j++) body.push(yaml[j].trim());
+      return body;
+    }
+    if (v.startsWith("'")) return [v.replace(/^'|'$/g, '').replace(/''/g, "'")];
+    if (v.startsWith('"')) { try { return [JSON.parse(v)]; } catch { return [v.slice(1, -1)]; } }
+    return [v];
+  };
+  const lines = field('error')?.flatMap((l) => l.split('\n'));
+  let error = lines?.find((l) => l.trim())?.trim() ?? null;
+  if (error !== null && error.length > MAX) error = `${error.slice(0, MAX)}${CUT}`;
+  const own = new RegExp(`(?:^|/)${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:(\\d+):\\d+\\)?$`);
+  const line = [...(field('stack') ?? []), ...(field('location') ?? [])].map((l) => (/\/node_modules\//.test(l) ? undefined : own.exec(l.trim())?.[1])).find(Boolean);
+  const error_at = line ? `${file}:${line}` : null;
+  return error === null && error_at === null ? null : { error, error_at };
+}
 export function parseTap(text) {
   let tests = [];
   const files = new Set();
   const rows = new Map();
   let file = null, stack = [], inSummary = false;
+  // yaml: the failing test whose YAML block is being read, the block's indent, its lines so far
+  let yaml = null;
+  const endYaml = () => { const e = yaml.open ? firstError(yaml.lines, yaml.t.file) : null; if (e) Object.assign(yaml.t, e); yaml = null; };
   for (const line of text.split('\n')) {
+    if (yaml && !yaml.open) { if (line === `${yaml.ind}---`) { yaml.open = true; continue; } endYaml(); }
+    else if (yaml) {
+      if (line === `${yaml.ind}...`) { endYaml(); continue; }
+      if (line.startsWith(yaml.ind) || !line.trim()) { yaml.lines.push(line); continue; }
+      endYaml();
+    }
     // runPart joins run.mjs outputs (rest 1/5: alone, then the shard): a file header ends a summary
     const h = FILE_HEAD.exec(line);
     if (h) { inSummary = false; file = h[1]; files.add(file); stack = []; if (h[2]) tests = tests.filter((t) => t.file !== file); continue; }
@@ -85,8 +126,11 @@ export function parseTap(text) {
     const name = [...stack.slice(0, d), unescape(r[3])].join(' > ');
     stack.length = d;
     const status = r[2] ? 'fail' : r[4] ? r[4].toLowerCase() : 'pass';
-    tests.push({ file, name, status });
+    const t = { file, name, status };
+    tests.push(t);
+    if (status === 'fail') yaml = { t, ind: `${r[1]}  `, lines: [], open: false };
   }
+  if (yaml) endYaml();
   for (const [f, result] of rows) {
     if (/^ok(, FLAKY \(first run .*\))?(, near timeout)?$/.test(result)) continue;
     if (!tests.some((t) => t.file === f && t.status === 'fail')) tests.push({ file: f, name: null, status: 'fail', why: result });
@@ -115,7 +159,8 @@ export function compare(source0, tree0, { partial = false } = {}) {
   const treeFiles = new Set(tree.files);
   const srcFail = new Set(source.tests.filter((t) => t.status === 'fail').map(keyOf));
   const treeBy = new Map(tree.tests.map((t) => [keyOf(t), t]));
-  for (const t of tree.tests) if (t.status === 'fail') failing.push({ file: t.file, name: t.name, why: `fails in the tree${t.why ? ` (${t.why})` : ''}${srcFail.has(keyOf(t)) ? '; fails at the source too' : ''}` });
+  // a failing test keeps its first error line and where its file raised it (firstError), when TAP has them
+  for (const t of tree.tests) if (t.status === 'fail') failing.push({ file: t.file, name: t.name, why: `fails in the tree${t.why ? ` (${t.why})` : ''}${srcFail.has(keyOf(t)) ? '; fails at the source too' : ''}`, ...(t.error !== undefined ? { error: t.error, error_at: t.error_at } : {}) });
   if (!partial) for (const f of source.files) if (!treeFiles.has(f)) failing.push({ file: f, name: null, why: 'not in the tree' });
   for (const t of source.tests) {
     if (t.status === 'skip' || t.name === null || !treeFiles.has(t.file)) continue;
