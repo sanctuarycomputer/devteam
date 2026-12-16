@@ -95,7 +95,7 @@ function guard() {
       let s;
       try { s = JSON.parse(m[1]); } catch (e) { return { bad: `${where}'s json devteam block is not valid JSON (${e.message})`, json: true }; }
       if (!(s && typeof s === 'object' && Object.hasOwn(s, 'main_branch'))) return { branch: 'main' };
-      if (typeof s.main_branch !== 'string' || !/^[A-Za-z0-9._/-]{1,100}$/.test(s.main_branch)) return { bad: `main_branch in ${where} is ${String(JSON.stringify(s.main_branch)).slice(0, 80)}, not a branch name` };
+      if (!branchName(s.main_branch)) return { bad: `main_branch in ${where} is ${String(JSON.stringify(s.main_branch)).slice(0, 80)}, not a branch name` };
       return { branch: s.main_branch };
     };
     let text = null;
@@ -136,6 +136,10 @@ function guard() {
     }
     return { ref, pj: got[0], lk: got[1] };
   };
+  // a main_branch is a name git check-ref-format --branch takes (kit-1749), as the kit takes any: not empty, not HEAD,
+  // not starting with - (never a git option), no control character, space, ~ ^ : ? * [ or \, no .. or @{ or //, not
+  // starting or ending with / or ending with ., and no part starting with . or ending with .lock
+  const branchName = (s) => typeof s === 'string' && s !== '' && s !== 'HEAD' && !/^[-/]|[/.]$|[\u0000- \u007f~^:?*[\\]|\.\.|@\{|\/\//.test(s) && s.split('/').every((p) => !p.startsWith('.') && !p.endsWith('.lock'));
   // why main's pin can't be read, and the fix; null when it can. The launcher's and the guard's one text.
   const pinUnreadable = (c, kitMain) => {
     const root = path.dirname(path.dirname(kitMain));
