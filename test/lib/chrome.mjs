@@ -2,6 +2,7 @@
 // synthetic DOM event can't show (where focus goes, what a space bar scrolls). A machine with no
 // Chrome, or a Node with no WebSocket (before 22), skips what needs it.
 import { execFile, spawn, spawnSync } from 'node:child_process';
+import diagnostics from 'node:diagnostics_channel';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -115,6 +116,31 @@ export async function processesOf(pgid, { io = { proc: fs.existsSync('/proc/self
 // removes the folder ($2), trying for 5 s while the group's last processes go.
 export const REAPER = 'read -r line && exit 0; [ -n "$2" ] || exit 0; kill -9 "-$1" 2>/dev/null; i=0; while [ "$i" -lt 50 ]; do rm -rf -- "$2" 2>/dev/null; [ -e "$2" ] || exit 0; i=$((i + 1)); sleep 0.1; done';
 
+// Every TCP connection this process has open as a client (kit-1718), so a page finds the one its WebSocket runs
+// on, which can be one an earlier fetch made and kept.
+const sockets = new Set();
+diagnostics.subscribe('net.client.socket', ({ socket }) => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
+
+// A page connection that closed (kit-1718): every call on that page fails for good with this code, so a wait
+// that reads an error as "not yet" ends at once through endIfGone, saying what it waited for and why the
+// connection closed.
+const PAGE_GONE = 'DEVTEAM_PAGE_GONE';
+export const pageGone = (e) => e?.code === PAGE_GONE;
+const goneError = (message, cause) => Object.assign(new Error(message, { cause }), { code: PAGE_GONE });
+export const endIfGone = (e, what) => { if (pageGone(e)) throw goneError(`${what}: ${e.message}`, e); };
+// A test's first load, tried once more when its page connection closes under it, and only then: a timeout or
+// a failed assertion fails the test at once, and so does a second close. visit opens its own Chrome and loads
+// the page, and nothing else: the test must not have acted on the page yet. Each retry prints one line that
+// starts with RETRIED, with the cause, so a search of CI's logs finds them all.
+export const RETRIED = 'FIRST LOAD RETRIED (page connection closed)';
+export async function firstLoad(t, visit) {
+  try { return await visit(); } catch (e) {
+    if (!pageGone(e)) throw e;
+    t.diagnostic(`${RETRIED}: ${e.message.replace(/\s+/g, ' ')}`);
+    return visit();
+  }
+}
+
 export async function openChrome() {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-chrome-'));
   // Its own process group, so its helpers go with it: one left holding the stderr pipe open keeps this
@@ -145,8 +171,8 @@ export async function openChrome() {
   const atExit = () => remove(false);
   process.once('exit', atExit);
   proc.once('exit', () => remove(true));
+  let err = '';
   const base = await new Promise((resolve, reject) => {
-    let err = '';
     const failing = setTimeout(() => { signal('SIGKILL'); reject(new Error(`chrome said nothing for 60 s: ${err.slice(0, 400)}`)); }, 60000);
     proc.stderr.on('data', (b) => { err += b; const m = err.match(/DevTools listening on ws:\/\/([^/]+)\//); if (m) { clearTimeout(failing); resolve(`http://${m[1]}`); } });
     proc.on('exit', () => { clearTimeout(failing); reject(new Error(`chrome exited: ${err.slice(0, 400)}`)); });
@@ -234,10 +260,51 @@ export async function openChrome() {
     said.push(await procs.catch((e) => `processes: ${e.message}`));
     return said.join('; ');
   };
+  // Why tab tid's connection closed, in at most about 4 s. Chrome's exit: the browser died or shut down (node
+  // hears of it some tens of ms after the socket closes, and a Chrome told to stop drops its tabs half a second
+  // before it goes, so the exit is waited for, 2 s). Chrome still running without the tab: the tab closed. Chrome running with the tab still listed 1 s on (a closed tab is listed a moment longer): the
+  // connection alone went, and which side hung up, said before this, tells Node's client failing it from Chrome.
+  const whyClosed = async (tid) => {
+    const exited = () => proc.exitCode !== null || proc.signalCode !== null;
+    const said = () => `Chrome exited: ${proc.exitCode ?? proc.signalCode}`;
+    const last = () => { const s = err.slice(err.indexOf('DevTools listening')).split('\n').slice(1).join(' | ').trim(); return s ? `; Chrome's stderr, last: ${JSON.stringify(s.slice(-400))}` : ''; };
+    const exit = () => (exited() ? null : new Promise((r) => { const cut = setTimeout(r, 2000); proc.once('exit', () => { clearTimeout(cut); r(); }); }));
+    if (!exited()) {
+      try {
+        const by = Date.now() + 1000;
+        for (;;) {
+          const list = await (await fetch(`${base}/json/list`, { signal: AbortSignal.timeout(1000) })).json();
+          if (!list.some((x) => x.id === tid)) { await exit(); if (!exited()) return `Chrome running, the tab not listed${last()}`; break; }
+          if (Date.now() > by) return `Chrome running, the tab still listed${last()}`;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+      } catch (e) {
+        await exit();
+        if (!exited()) return `Chrome not seen to exit in 2 s, its list of tabs: ${e.cause?.code ?? e.message}${last()}`;
+      }
+    }
+    return `${said()}${last()}`;
+  };
   const newPage = async () => {
     const target = await (await fetch(`${base}/json/new?about:blank`, { method: 'PUT' })).json();
+    // The connection's own TCP socket, to tell which side hangs up: a WebSocket that closes with 1006 says
+    // neither that nor why. Node 24 names the socket's port as it opens; a Node that doesn't (22) is read only
+    // when one socket was made meanwhile, and otherwise the side is said to be unknown.
+    const before = new Set(sockets);
+    let local = null;
+    const onOpen = (m) => { if (m.websocket === ws) local = m.address?.port ?? null; };
+    diagnostics.subscribe('undici:websocket:open', onOpen);
     const ws = new WebSocket(target.webSocketDebuggerUrl);
-    await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(new Error('could not reach the page')); });
+    try { await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(new Error('could not reach the page')); }); } finally {
+      diagnostics.unsubscribe('undici:websocket:open', onOpen);
+    }
+    const toChrome = [...sockets].filter((s) => s.remotePort === Number(new URL(target.webSocketDebuggerUrl).port));
+    const made = toChrome.filter((s) => !before.has(s));
+    const tcp = local ? toChrome.find((s) => s.localPort === local) : made.length === 1 ? made[0] : null;
+    let hungUp = tcp ? "hung up by Node's client" : 'hung up by an unknown side';
+    tcp?.once('end', () => { hungUp = "hung up by Chrome's side"; });
+    // (Node 22's client, failing the connection itself, gives the socket an error of its own, UND_ERR_…: no lost connection)
+    tcp?.once('error', (e) => { if (!String(e.code).startsWith('UND_ERR_')) hungUp = `connection lost: ${e.code ?? e.message}`; });
     let seq = 0;
     const waiting = new Map();
     // each call's method by its id until answered (one answered after its call gave up is "late"), and
@@ -258,13 +325,21 @@ export async function openChrome() {
       const w = waiting.get(o.id); if (!w) return; waiting.delete(o.id); if (o.error) w.reject(new Error(`${w.method}: ${o.error.message}`)); else w.resolve(o.result); };
     // A page that stops answering fails the call: an await nobody will ever settle hangs the run.
     // the page's socket gone (Chrome died or closed it): every call still waiting fails, saying so
-    let ended = null;
+    let ended = null; // how it closed, once it has
+    let byTest = false; // and whether the test had asked for it by then
+    let asked = false; // the test closed it: Page.close sent, or this side's close()
+    // Why it closed is looked up once, and only for a call that needs it: a page nothing calls again costs no
+    // look, and a close the test asked for needs none.
+    let why = null;
+    const fail = (method, reject) => (why ??= byTest ? Promise.resolve('closed by the test') : whyClosed(target.id).catch((x) => `why is unknown: ${x.message}`)).then((w) => reject(goneError(`${method}: ${ended}; ${w})`)));
     ws.onclose = (e) => {
-      ended = `Chrome's page connection closed (code ${e.code}${e.reason ? `, ${e.reason}` : ''}${proc.exitCode !== null || proc.signalCode !== null ? `; Chrome exited: ${proc.exitCode ?? proc.signalCode}` : ''})`;
-      for (const [id, w] of waiting) { waiting.delete(id); w.reject(new Error(`${w.method}: ${ended}`)); }
+      byTest = asked || !!closing;
+      ended = `Chrome's page connection closed (code ${e.code}${e.reason ? `, ${e.reason}` : ''}, ${hungUp}`;
+      for (const [id, w] of waiting) { waiting.delete(id); fail(w.method, w.reject); }
     };
     const send = (method, params = {}) => new Promise((resolve, reject) => {
-      if (ended) return reject(new Error(`${method}: ${ended}`));
+      if (ended) return void fail(method, reject);
+      if (method === 'Page.close') asked = true;
       const id = ++seq;
       names.set(id, method);
       // no answer in 30 s: the call fails once (never sent again), saying what Chrome was doing
@@ -315,7 +390,7 @@ export async function openChrome() {
       await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, modifiers, button: 'left', buttons: 1, clickCount: 1 });
       await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, modifiers, button: 'left', buttons: 0, clickCount: 1 });
     };
-    return { send, ev, evIn, key, type, click, hold, at, move, clickAt, close: () => ws.close() };
+    return { send, ev, evIn, key, type, click, hold, at, move, clickAt, close: () => { asked = true; ws.close(); } };
   };
   // pid: the leader of Chrome's process group; proc, its ChildProcess, for a test of close() itself; tmp, its own temp folder (TMPDIR), removed by close()
   return { newPage, close, pid: proc.pid, proc, tmp };
