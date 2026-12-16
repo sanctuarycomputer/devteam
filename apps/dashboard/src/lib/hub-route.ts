@@ -23,12 +23,14 @@ export function postHead(win: Win = window): void {
   try { win.parent.postMessage({ devteam: 'hub-route', head }, hubRoute.HUB_ORIGIN); } catch {}
 }
 
-export function hubRouteStart(win: Win, { viewer }: { viewer: boolean }): void {
-  if (viewer || win.parent !== win.top || win.parent === win) return;
+// Returns its hub-base listener, for a hub-base that came before it was added (kit-1806): the caller runs that
+// message through it, and the same guards decide. null where nothing is installed.
+export function hubRouteStart(win: Win, { viewer }: { viewer: boolean }): ((ev: MessageEvent) => void) | null {
+  if (viewer || win.parent !== win.top || win.parent === win) return null;
   // a hub-base, in §10's order: from the parent; an origin not this page's and not 'null'; the message; a base
   // that is a string of at most 2,048 characters, an http(s) URL with no user name or password. Anything else
   // leaves the last good base. The first one accepted posts the head at once.
-  win.addEventListener('message', (ev: MessageEvent) => {
+  const onBase = (ev: MessageEvent) => {
     if (ev.source !== win.parent || ev.origin === win.location.origin || ev.origin === 'null') return;
     const m = ev.data;
     if (!m || typeof m !== 'object' || m.devteam !== 'hub-base') return;
@@ -40,7 +42,8 @@ export function hubRouteStart(win: Win, { viewer }: { viewer: boolean }): void {
     hubRoute.HUB_BASE = m.base;
     hubRoute.HUB_ORIGIN = ev.origin;
     if (first) postHead(win);
-  });
+  };
+  win.addEventListener('message', onBase);
   // every change of the hash: an assignment (after the router's own listener, so a legacy head it rewrites in
   // place is sent once, canonical), and every replaceState that passes a URL, by this one wrapper: so every site
   // that rewrites the hash posts, its own code unchanged. A call without a URL leaves it and posts nothing.
@@ -52,4 +55,5 @@ export function hubRouteStart(win: Win, { viewer }: { viewer: boolean }): void {
     if (args.length > 2) postHead(win);
     return r;
   };
+  return onBase;
 }
