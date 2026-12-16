@@ -67,3 +67,70 @@ test('a new file under project/log changes the key', async (t) => {
   } finally { w.kill(); }
   X.F.ok(X.F.old, ['log-check']);
 });
+
+test('a wait a look ends starts no messages child for its report: the signals are scored from the last snapshot, and the owner line it said wakes no later wait as a signal (kit-600 final-2 F1)', async (t) => {
+  const X = fixture('mw-look-report');
+  t.after(() => X.F.done());
+  const fold = path.join(fs.mkdtempSync(path.join(X.F.base, 'fold-')), 'fold.jsonl');
+  // a minute's cycle: only a look ends it; the owner's line moves the log key past the startup snapshot's
+  const w = startWait(X, { DEVTEAM_TEST_WAIT_CYCLE_MS: '60000', DEVTEAM_TEST_FOLD_TRACE: fold });
+  try {
+    await untilLine(w, (l) => l.cycle === 0, 'the startup snapshot');
+    const id = X.F.hand('owner', { type: 'observation', subject: 'web', kind: 'note', detail: 'the owner, for a look', severity: 1, valence: 0 }, 0);
+    const { code, out } = await w.done;
+    assert.equal(code, 0);
+    assert.ok(out.startsWith(`something needs you:\n  1 new line(s) from the owner: ${id} `), out);
+    const kids = new Set(fs.readFileSync(fold, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.cmd === 'messages').map((l) => l.pid));
+    assert.equal(kids.size, 1, `only the startup snapshot's messages child, none for the report: ${kids.size}`);
+    assert.match(out, /^signals since the last tick: /m, `the report still says the signals:\n${out}`);
+    assert.doesNotMatch(out, /signals couldn't be read/, out);
+  } finally { w.kill(); }
+  // the owner's note is a signal the look's report never scored: the next wait, to its tick, doesn't wake
+  // on it, and its report marks it as woken, so a later wait (wait-since moved) doesn't either
+  const w2 = startWait(X, {}, 0.1);
+  try {
+    const { code, out } = await w2.done;
+    assert.equal(code, 0);
+    assert.doesNotMatch(out, /a signal needs you/, `the line the look said woke the next wait as a signal:\n${out}`);
+    const marks = JSON.parse(fs.readFileSync(path.join(X.F.old, 'docs/devteam/run/wait-signals.json'), 'utf8'));
+    assert.ok(Object.keys(marks.keys).includes('note:web'), `its report marks the signal: ${JSON.stringify(marks)}`);
+    assert.match(out, /^ {4}\d\.\d\d {2}"note:web" {2}owed an answer by /m, `its report still shows the signal, never drops it:\n${out}`);
+  } finally { w2.kill(); }
+});
+
+// The guards on a signal whose items a report said (ruling m-20261216-035829246-supervisor): n owner
+// notes on one subject said under the wait's since (run/wait-since and run/wait-said, as a look's report
+// writes them), and unsaid more on it written before that since, so no line is new to the wait; a wait
+// of 0.1 min then wakes on the signal or waits out its tick.
+const saidCase = async (name, n, unsaid) => {
+  const X = fixture(name);
+  try {
+    const ids = [];
+    for (let i = 0; i < n + unsaid; i++) ids.push(X.F.hand('owner', { type: 'observation', subject: 'said', kind: 'note', detail: `note ${i}`, severity: 1, valence: 0 }, 120000 - i));
+    const since = Date.now() - 1000;
+    write(path.join(X.F.old, 'docs/devteam/run/wait-since'), `${since}\n`);
+    write(path.join(X.F.old, 'docs/devteam/run/wait-said'), `${JSON.stringify({ since, ids: ids.slice(0, n) })}\n`);
+    const { code, out } = await startWait(X, {}, 0.1).done;
+    assert.equal(code, 0);
+    return out;
+  } finally { X.F.done(); }
+};
+const SIGNAL_WOKE = /^a signal needs you /m;
+
+test('a signal whose 50 items a report said wakes no wait, and shows at its report (the most a key carries ids for)', async () => {
+  const out = await saidCase('mw-said-all', 50, 0);
+  assert.doesNotMatch(out, SIGNAL_WOKE, out);
+  assert.match(out, /^ {4}\d\.\d\d {2}"note:said" {2}owed an answer by /m, `the report shows it:\n${out}`);
+});
+
+test('a signal with one item no report said still wakes the wait', async () => {
+  const out = await saidCase('mw-said-part', 2, 1);
+  assert.match(out, SIGNAL_WOKE, out);
+  assert.match(out, /"note:said"/, out);
+});
+
+test('a signal of 51 items, every one said, wakes the wait: past the cap the child gives no ids, and the wait fails open', async () => {
+  const out = await saidCase('mw-said-cap', 51, 0);
+  assert.match(out, SIGNAL_WOKE, out);
+  assert.match(out, /"note:said"/, out);
+});
