@@ -117,8 +117,8 @@ describe('salience wakes', { concurrency: false }, () => {
     for (const [id, want] of [[release, true], [deploy, true], [undone, false], [early, false], [old, false], [forged, false]]) assert.equal(shipped.includes(id), want, `${id}: ${shipped}`);
     assert.match(shipped, /"web: release v2"/);
     assert.equal(at(/ open (problem|incident)/), `    open problem ${problem}: "checkout falls over"`);
-    assert.ok(!out.includes(closed), 'a resolved problem is not open on it');
-    assert.match(at(/last answered/), new RegExp(`^ {4}last answered by ${answer} at \\S+: "restarted the old dyno"$`));
+    assert.ok(!lines.some((l) => / open (problem|incident) /.test(l) && l.includes(closed)), 'a resolved problem is not open on it');
+    assert.match(at(/last answered/), new RegExp(`^ {4}last answered by ${closed} at \\S+: "fixed long ago"$`), 'the last record that named it, owed or not (kit-1742)');
     // S, the time it crossed and its deadline are the key's own, as signals reads them; the deadline answer_minutes on
     const sig = JSON.parse(P.X.F.sup(['signals', '--json'])).signals.find((k) => k.key === KEY);
     const head = /^ {2}"web is down" {2}S (\d\.\d\d), over 0\.45 since (\S+)$/.exec(at(/S \d/));

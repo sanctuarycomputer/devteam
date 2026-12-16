@@ -227,7 +227,10 @@ test('salience K6: an owner\'s line opens its latch whatever lower writers wrote
   W.put('supervisor', 'act', { class: 'add-ticket', what: 'did', signals: [r] }, T + HOUR);
   W.put('owner', 'observation', ask, T + DAY);
   W.put(KIT1, 'observation', { ...loud, clarity: 0.01, source_key: r }, T + 8 * DAY);
-  assert.equal(keyAt(W, r, T + 8 * DAY).latch.answer.owed, false, 'a faint note after an owner line that opened nothing');
+  // the owner's line is owed an answer (kit-1742), but its own items rose under 0.2 that day, so it opened
+  // no explanation; the faint note on the eighth day opens none either
+  const l = keyAt(W, r, T + 8 * DAY).latch;
+  assert.deepEqual([l.answer.owed, l.answer.since, l.explain.owed], [true, iso(T + DAY), false], 'a faint note after an owner line that opened no explanation');
 });
 
 test('salience K6: weighing S only where a latch may open hides none: agents\' notes answered, then a finding', () => {

@@ -27657,9 +27657,10 @@ function salienceOf(o, w = salienceSettings(), demoted = loadSettings().telemetr
 // Two latches. A key that reached orient is owed an explanation, one that reached act an answer, and
 // each stays owed, S falling or not, until a record answers it; then it opens again only once S is
 // 0.2 over what the items that answer covered give by then (its level at the answer, fading as they
-// do, so a key answered at a high S is never silenced for good). An owner's line also opens it when
-// the owner's items alone rose by that much: what lower writers wrote never keeps an owner's line
-// from being owed. What answers:
+// do, so a key answered at a high S is never silenced for good). A line of the owner's that adds an
+// item opens the answer latch whatever came before it, however often they wrote on the key before
+// (d-20261214-111816714); it opens the explanation latch when S or the owner's items alone rose by
+// that much, so what lower writers wrote never keeps it from being owed. What answers:
 //   both      an act, question or problem whose signals name the key or one of its items; an incident's
 //             fingerprints and refs, from the line that wrote them; a signal-judgment routed covered or
 //             wait; signal explain --no-action; on a thread's key, a reply there that leaves none of
@@ -27669,14 +27670,17 @@ function salienceOf(o, w = salienceSettings(), demoted = loadSettings().telemetr
 //   the explanation alone   any other decision naming it, knowledge whose evidence names an item, a
 //             ticket whose from does
 // A corrected act or decision, and a decision whose authority doesn't hold, answers nothing. A record
-// answers only what was owed by then. An item worth under a millionth by a time (20 half-lives on, at
+// closes only what was owed by then, but any record that names the key at or after its first item is its
+// last answer (by, at), owed or not; one from before its first item named nothing there. level is S
+// when a latch last closed, or at the first record if none has.
+// An item worth under a millionth by a time (20 half-lives on, at
 // most) is dropped from then on, so the walk meets only the items still alive and stays linear in the
 // log: S is low by less than that per dropped item, and a dropped item no longer lifts the cap. A key
 // many writers share holds thousands at once, so its S is worked out at an item only when a latch could
 // open there: never while both are owed, nor while the most S can be is under what opening takes. ops
 // counts the steps taken, for the tests that bound them.
 // { keys: [{ key, s, capped, lasting, first, named, items, explain, answer }], ops }, highest S first; items
-// the ones behind S. Since the key's last answer (a record that named it while no answer was owed is none):
+// the ones behind S. Since the key's last answer, owed or not:
 // lasting, whether the owner's line or the production floor's came; first, when the first item did, one a
 // stronger item of its day replaced included. named: its newest item's id, there when all have faded.
 function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
@@ -27764,11 +27768,13 @@ function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
     // dropped items only lower S, so most holds as it is; a floor is taken lower by SLACK, more than they can
     // come to, so a skip never hides a latch that would open
     const SLACK = 0.01;
-    const mayOpen = (l, t) => { const top = most.alone ? Math.min(most.raw, w.act - 0.01) : most.raw; return top >= l.bar - EPS && (!l.by || top >= floorOf(l, t) + RISE - SLACK); };
+    const mayOpen = (l, t) => { const top = most.alone ? Math.min(most.raw, w.act - 0.01) : most.raw; return top >= l.bar - EPS && (!l.covered || top >= floorOf(l, t) + RISE - SLACK); };
     const latch = { explain: { bar: w.orient, owed: false }, answer: { bar: w.act, owed: false } };
+    let seen = false; // a record before the key's first line names nothing that was there
     for (const e of events) {
       ops++;
       if (e.item) {
+        seen = true;
         const slot = `${e.source}|${e.at.slice(0, 10)}`;
         if (e.s <= (slots.get(slot)?.s ?? 0)) continue; // a repeat that day adds nothing
         slots.set(slot, e);
@@ -27777,10 +27783,14 @@ function signalState({ now = Date.now(), w = salienceSettings() } = {}) {
         const open = Object.values(latch).filter((l) => !l.owed && (owner || mayOpen(l, e.t)));
         if (!open.length) continue;
         const s = weigh(e.t);
-        const rose = (l) => !l.by || s >= keepFloor(l, e.t) + RISE - EPS || (owner && sAt(owners(slots), e.t).s >= sAt(owners(l.covered), e.t).s + RISE - EPS);
+        const rose = (l) => !l.covered || (owner && l === latch.answer) || s >= keepFloor(l, e.t) + RISE - EPS || (owner && sAt(owners(slots), e.t).s >= sAt(owners(l.covered), e.t).s + RISE - EPS);
         for (const l of open) if (s >= l.bar - EPS && rose(l)) Object.assign(l, { owed: true, since: e.at });
-      } else for (const [n, l] of Object.entries(latch)) if (l.owed && (n === 'explain' || e.whole)) {
-        Object.assign(l, { owed: false, by: e.id, at: e.at, level: weigh(e.t), covered: new Map(slots) });
+      } else if (seen) for (const [n, l] of Object.entries(latch)) if (n === 'explain' || e.whole) {
+        // level is S when a latch last closed, the base its rise is read from; a record that closes nothing
+        // keeps it, and weighs S only when none came before it, so naming a key often costs no more steps
+        Object.assign(l, { by: e.id, at: e.at, ...(l.owed || l.level === undefined ? { level: weigh(e.t) } : {}) });
+        if (!l.owed) continue;
+        Object.assign(l, { owed: false, covered: new Map(slots) });
         keepFloor(l, e.t);
       }
     }
