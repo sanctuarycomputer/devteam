@@ -6007,7 +6007,7 @@ const doneElsewhereOf = (t) => (t && typeof t.done_elsewhere === 'object' && t.d
 // The commit a ticket was closed done elsewhere at, while it is still on its repo's main: re-read as a
 // merge is, so a main rewritten past it opens the ticket again (a repo this machine can't read reads as
 // not landed, as its merges do). Else null.
-const doneElsewhereOnMain = (de, R) => { const main = R?.mainRef(); return !!de && !!main && ancestorOf(de.commit, main, R.root) === true; };
+const doneElsewhereOnMain = (de, R) => { const D = de?.repo === 'home' ? repo('home') : R; const main = D?.mainRef(); return !!de && !!main && ancestorOf(de.commit, main, D.root) === true; };
 const doneElsewhereSha = (id) => memo(`done-elsewhere:${id}`, () => { const de = doneElsewhereOf(tickets().get(id)); return de && doneElsewhereOnMain(de, factsRepo(id)) ? de.commit : null; });
 // Whether a ticket's work is on main, and the commit: its own merge, else the commit it was closed
 // done elsewhere at. What its dependents wait on, and what takes it out of the open graph.
@@ -8341,7 +8341,7 @@ function holdFindings(add, settings) {
     if (!isActive(t) || landedSha(t.id)) continue;
     // closed done elsewhere, and its commit has left main (a rewritten main): open again, so say so
     const gone = doneElsewhereOf(t);
-    if (gone && factsRepo(t.id)) add('high', 'done-elsewhere-gone', t.id, `closed as done elsewhere at ${gone.commit.slice(0, 12)}, which is no longer on ${repoOfTicketLink(t)}'s main: it reads as open again`, `close it again at the commit that has its work now (ticket done-elsewhere ${t.id} --commit <sha> | --pr <n> --reason "…"), or reopen it (ticket set ${t.id} --json '{"done_elsewhere": null}')`);
+    if (gone && factsRepo(t.id)) add('high', 'done-elsewhere-gone', t.id, `closed as done elsewhere at ${gone.commit.slice(0, 12)}, which is no longer on ${gone.repo === 'home' ? 'home' : repoOfTicketLink(t)}'s main: it reads as open again`, `close it again at the commit that has its work now (ticket done-elsewhere ${t.id} ${gone.repo === 'home' ? '--records-pr <n>' : '--commit <sha> | --pr <n>'} --reason "…"), or reopen it (ticket set ${t.id} --json '{"done_elsewhere": null}')`);
     if (!isHeld(t) || !DONE_ELSEWHERE_WORDS.test(t.held)) continue;
     const deps = [...ts.values()].filter((x) => isActive(x) && !landedSha(x.id) && (x.depends_on ?? []).includes(t.id)).map((x) => x.id);
     if (!deps.length) continue;
@@ -9156,7 +9156,7 @@ function cmdTicket() {
 // (landedSha), status shows it merged at that commit, and it needs no touches and no merge. A hold
 // on it ends with it. Undone with ticket set <id> --json '{"done_elsewhere": null}'.
 function ticketDoneElsewhere(id) {
-  const usage = 'usage: ticket done-elsewhere <id> --commit <sha> | --pr <n> --reason "<what did its work>"';
+  const usage = 'usage: ticket done-elsewhere <id> --commit <sha> | --pr <n> | --records-pr <n> --reason "<what did its work>"';
   if (!id) die(usage);
   supervisorOnly('ticket done-elsewhere');
   const t = logGet(id);
@@ -9168,7 +9168,8 @@ function ticketDoneElsewhere(id) {
   if (!reason) die(usage);
   const commitArg = flagStr('commit')?.trim() || null;
   const prArg = flagStr('pr')?.trim() || null;
-  if (!commitArg === !prArg) die(`name one piece of evidence, the commit on main that did its work (--commit <sha>) or the merged PR (--pr <n>); ${usage}`);
+  const recordsArg = flagStr('records-pr')?.trim() || null;
+  if ([commitArg, prArg, recordsArg].filter(Boolean).length !== 1) die(`name one piece of evidence, the commit on main that did its work (--commit <sha>), the merged PR (--pr <n>), or, for a ticket whose work is only its records in home, its records PR merged there (--records-pr <n>); ${usage}`);
   // an ended session keeps its last phase, so it is read from its launch and its end
   if (activeWorker(id) && !heldSessionEnded(`worker:${id}`)) die(`${id} has a worker in flight: end it first (worker ${id} --end --reason "…"), then close it`);
   const R = repoOfTicket(t);
@@ -9176,18 +9177,22 @@ function ticketDoneElsewhere(id) {
   const mainSha = main ? R.resolveCommit(main) : null;
   if (!mainSha) die(`${R.name} has no main branch to find the evidence on`);
   if (prArg && !/^[1-9]\d*$/.test(prArg)) die(`--pr ${prArg} is no PR number`);
-  const pr = prArg ? Number(prArg) : null;
+  const pr = prArg ? Number(prArg) : recordsArg && /^[1-9]\d*$/.test(recordsArg) ? Number(recordsArg) : null;
   let named = null;
   if (commitArg) {
     named = /^[0-9a-f]{7,40}$/i.test(commitArg) ? R.resolveCommit(commitArg) : null;
     if (!named) die(`${commitArg} is no commit in ${R.name}`);
     if (R.git(['merge-base', '--is-ancestor', named, mainSha]) === null) die(`${named.slice(0, 12)} is not on ${R.name}'s ${main}: name the commit that landed the work there`);
   }
-  const landing = elsewhereLanding(R, id, { pr, named, main, mainSha });
+  // a ticket whose work is only its records in home lands by its own records PR there; the evidence
+  // is then home's (E), its record says so (repo "home"), and the checks are recordsPrLanding's
+  const landing = recordsArg ? recordsPrLanding(t, R, recordsArg, mainSha) : elsewhereLanding(R, id, { pr, named, main, mainSha });
+  const E = recordsArg ? repo('home') : R;
+  if (recordsArg && landing.no) die(landing.no);
   if (landing.own) die(`${landing.own}: that is ${id}'s own work reaching ${R.name}'s ${main} without merge, so none of merge's gates or reviews ran on it, and a close would hide that; land it with merge ${id}`);
   if (landing.no) die(`${landing.no}. What counts as done elsewhere: a commit that another ticket's or a chore's merge in this log brought to ${R.name}'s ${main}${R.settings.forge === 'github' ? `, or a PR GitHub has merged into ${R.settings.main_branch} from a branch other than ticket/${id} (--pr <n>, or --commit with a commit it brought)` : ''}; a direct push or a cherry-pick doesn't. If ${id} has work of its own, land it with merge ${id}`);
   const { commit } = landing;
-  const at = commitDateOf(commit, R.root);
+  const at = commitDateOf(commit, E.root);
   // a detail question's record names it (PR #961 round 28): the record states the option it ships, and a close
   // at another commit would count that option shipped with work nobody built for it. Once the record is
   // corrected and the ticket closed, what detail would offer is detailNext's, on detailOutcome's outcome with
@@ -9205,26 +9210,70 @@ function ticketDoneElsewhere(id) {
   // what the evidence changed, beside what the ticket said it would touch: the supervisor reads both
   // (a commit that touched none of its work paths is warned of, though the work may lie elsewhere).
   // Its records (its own tickets/<id>/ folder) are no work path.
-  const parent = R.resolveCommit(`${commit}^1`);
-  const files = (parent ? R.git(['diff', '--name-only', parent, commit]) : R.git(['diff-tree', '--root', '--no-commit-id', '--name-only', '-r', commit])) ?? '';
+  const parent = E.resolveCommit(`${commit}^1`);
+  const files = (parent ? E.git(['diff', '--name-only', parent, commit]) : E.git(['diff-tree', '--root', '--no-commit-id', '--name-only', '-r', commit])) ?? '';
   const changed = files.split('\n').filter(Boolean);
   const records = (e) => [projectRel, R.projectRel].some((p) => p && (e === `${p}/tickets/${id}` || e.startsWith(`${p}/tickets/${id}/`)));
   const own = (t.touches ?? []).map((e) => trimSlash(touchPath(e))).filter((e) => !records(e));
   if (own.length && !changed.some((f) => own.some((e) => pathMatches(e, f)))) warn(`${id}: ${commit.slice(0, 12)} changed ${changed.length ? 'none of its touches' : 'no files, so none of its touches'} (${own.slice(0, 3).join(', ')}${own.length > 3 ? ', …' : ''}): check it is the commit that did its work`);
   const tip = R.ticketBranchRef(id);
   if (landing.head && tip && R.resolveCommit(tip) === landing.head) warn(`${id}: the head of ${landing.via} is the tip of ticket/${id}: that looks like its own work under another branch's name, which skipped merge's gates and reviews`);
-  const subject = R.git(['show', '-s', '--format=%s', commit]) ?? '';
+  const subject = E.git(['show', '-s', '--format=%s', commit]) ?? '';
   const list = (xs) => `${xs.slice(0, 6).join(', ')}${xs.length > 6 ? `, and ${xs.length - 6} more` : ''}`;
   const evidence = `evidence: ${commit.slice(0, 12)} "${subject}" changed ${changed.length ? list(changed) : 'no files'}; ${id} touches ${own.length ? list(own) : 'nothing outside its records'}`;
   // the hold it ends, kept on the record: a reopen puts it back
   const heldBefore = isHeld(t) ? { held: t.held, held_for: Array.isArray(t.held_for) ? t.held_for : null, held_until: typeof t.held_until === 'string' ? t.held_until : null } : null;
-  const done = { commit, pr, why: reason, landed_at: Number.isNaN(at) ? nowIso() : new Date(at).toISOString(), ...(heldBefore ? { held_before: heldBefore } : {}) };
+  const done = { commit, pr, ...(recordsArg ? { repo: 'home' } : {}), why: reason, landed_at: Number.isNaN(at) ? nowIso() : new Date(at).toISOString(), ...(heldBefore ? { held_before: heldBefore } : {}) };
   appendLog({ type: 'ticket', op: 'set', id, done_elsewhere: done, ...(isHeld(t) ? { held: null, held_for: null, held_until: null } : {}) }, 'supervisor');
-  appendLog({ type: 'act', decision: citing(), class: 'replan-within-feature', what: `closed ticket ${id} as done elsewhere at ${commit.slice(0, 12)}${pr ? ` (PR #${pr})` : ''}: ${reason}`, refs: [id], reversible: true }, 'supervisor');
+  appendLog({ type: 'act', decision: citing(), class: 'replan-within-feature', what: `closed ticket ${id} as done elsewhere at ${commit.slice(0, 12)}${pr ? ` (${recordsArg ? "home's records " : ''}PR #${pr})` : ''}: ${reason}`, refs: [id], reversible: true }, 'supervisor');
   const freed = [...tickets().values()].filter((x) => isActive(x) && !landedSha(x.id) && (x.depends_on ?? []).includes(id)).map((x) => x.id);
   out(`closed ${id} as done elsewhere at ${commit.slice(0, 12)}${freed.length ? `; ${freed.join(', ')} no longer wait${freed.length === 1 ? 's' : ''} on it` : ''}`);
   out(`landed by ${landing.via}`);
   out(evidence);
+}
+// The landing of a ticket's own records PR in home, for a ticket in a linked repo whose records are in
+// home and whose work is those records alone (a spike): { commit, via }, or why it can't be one, { no }.
+// Only GitHub's own merge of home's PR from ticket/<id> into home's main counts, changing nothing but
+// the ticket's records folder, with an approving final among them, while the ticket's repo holds no
+// commit of its own for it (that would be code for merge to land) and its touches name nothing else.
+function recordsPrLanding(t, R, arg, mainSha) {
+  const id = t.id;
+  if (!/^[1-9]\d*$/.test(arg)) return { no: `--records-pr ${arg} is no PR number` };
+  if (!recordsInHome(t)) return { no: R.name === 'home' ? `${id} is home's own ticket: its records are its own work, so land it with merge ${id}` : `${id} keeps its records in ${R.name}, not home: --records-pr is for a ticket whose records are in home` };
+  const H = repo('home');
+  const into = H.settings.main_branch;
+  if (H.settings.forge !== 'github') return { no: `home's forge is ${H.settings.forge}: there is no records PR to read` };
+  const list = (xs) => `${xs.slice(0, 3).join(', ')}${xs.length > 3 ? `, and ${xs.length - 3} more` : ''}`;
+  const inFolder = (e, rels) => rels.some((p) => p && (e === `${p}/tickets/${id}` || e.startsWith(`${p}/tickets/${id}/`)));
+  const beyond = (t.touches ?? []).map((e) => trimSlash(touchPath(e))).filter((e) => !inFolder(e, [projectRel, R.projectRel]));
+  if (beyond.length) return { no: `${id} touches ${list(beyond)} in ${R.name}, beyond its records: work its records alone don't carry; land it with merge ${id}` };
+  for (const ref of [`refs/heads/ticket/${id}`, `refs/remotes/origin/ticket/${id}`]) {
+    if (!R.resolveCommit(ref)) continue;
+    const ahead = Number(R.git(['rev-list', '--count', `${mainSha}..${ref}`]) ?? NaN);
+    if (ahead !== 0) return { no: `${R.name}'s ticket/${id} has ${Number.isNaN(ahead) ? 'commits git could not count' : plural(ahead, 'commit')} not on its ${R.settings.main_branch}: land them with merge ${id}` };
+  }
+  const ghMs = process.env.DEVTEAM_TEST ? Math.trunc(Number(process.env.DEVTEAM_GH_TIMEOUT_MS)) : NaN;
+  const ghRead = { timeout: Number.isSafeInteger(ghMs) && ghMs > 0 ? ghMs : 15000, killSignal: 'SIGKILL' };
+  let v = null;
+  try { v = JSON.parse(H.gh(['pr', 'view', arg, '--json', 'state,mergeCommit,headRefName,headRefOid,baseRefName,isCrossRepository'], ghRead) ?? 'null'); } catch {}
+  if (!isObj(v)) return { no: `gh could not read home's PR #${arg}` };
+  if (v.headRefName !== `ticket/${id}`) return { no: `home's PR #${arg} is from ${v.headRefName}, not ticket/${id}: a records-only close takes the ticket's own records PR; for work another branch did, name it with --commit or --pr` };
+  if (v.isCrossRepository === true) return { no: `home's PR #${arg} is from a fork, not home's own ticket/${id}: a records-only close takes the ticket's own records PR` };
+  if (v.state !== 'MERGED') return { no: `home's PR #${arg} is ${String(v.state).toLowerCase()}, not merged` };
+  if (v.baseRefName !== into) return { no: `home's PR #${arg} was merged into ${v.baseRefName}, not ${into}` };
+  const hMain = H.mainRef();
+  const hMainSha = hMain ? H.resolveCommit(hMain) : null;
+  const commit = FULL_SHA.test(v.mergeCommit?.oid ?? '') ? H.resolveCommit(v.mergeCommit.oid) : null;
+  if (!commit || !hMainSha || ancestorOf(commit, hMainSha, H.root) !== true) return { no: `home's PR #${arg}'s merge commit ${String(v.mergeCommit?.oid ?? '(none)').slice(0, 12)} is not on home's ${into} here (fetch it, if the PR just merged)` };
+  if (!githubLanded(H, commit, v.headRefOid)) return { no: `home's PR #${arg}'s merge commit ${commit.slice(0, 12)} is not GitHub's merge of its head ${String(v.headRefOid).slice(0, 12)}` };
+  const parent = H.resolveCommit(`${commit}^1`);
+  const changed = parent ? (H.git(['diff', '--name-only', parent, commit]) ?? '').split('\n').filter(Boolean) : null;
+  const outside = (changed ?? []).filter((f) => !inFolder(f, [projectRel]));
+  if (!changed || outside.length) return { no: `home's PR #${arg} changed ${changed ? list(outside) : 'files git could not list'} outside ${id}'s records folder` };
+  // the records as they landed: the merge commit holds them whether GitHub merged or squashed
+  const finals = latestPerTrack(ticketReviews(id, { ref: commit, inHome: true }), 'final');
+  if (!finals.length || !finals.every((r) => r.verdict === 'APPROVE')) return { no: `home's PR #${arg} holds no approving final review of ${id} at ${commit.slice(0, 12)}` };
+  return { commit, via: `home's records PR #${arg} from ticket/${id}` };
 }
 // The landing that brought a done-elsewhere's evidence to main: { commit, via }, or why it can't be one,
 // { own } (the ticket's own PR) or { no }. An allowlist, never a guess from the shape of the ticket's own
@@ -17439,6 +17488,15 @@ function keptProofBody(pr, words) {
   if (!isObj(p) || !isObj(p.text) || typeof words !== 'string' || Object.keys(p.text).some((k) => !['lead', 'trail'].includes(k))) return null;
   const { lead = '', trail = '' } = p.text;
   if (typeof lead !== 'string' || typeof trail !== 'string' || /\S/.test(lead + trail)) return null;
+  // kit-1652: a box capability anywhere in the press but its words (at any depth, or as a field's name) is never
+  // kept there in plain text: keptProof then keeps the body whole, in base64. Every key and string value is read raw
+  // too (final-1 F1): JSON doubles a backslash, so an escaped link can match raw and not in the JSON text
+  let raw = false;
+  const rest = JSON.stringify({ ...p, text: '' }, (k, v) => {
+    if (uncapped(k) !== k || (typeof v === 'string' && uncapped(v) !== v)) raw = true;
+    return v;
+  });
+  if (raw || uncapped(rest) !== rest) return null;
   return Buffer.from(JSON.stringify({ ...p, text: lead + words + trail })).toString('base64');
 }
 // --from-turn: the owner said it in a thread, in a turn already verbatim in the log, and the supervisor
@@ -30925,13 +30983,17 @@ function retroDraft() {
   const ts = tickets();
   const merged = [...ts.keys()].filter((id) => mergedAt(id) && mergedAt(id) > sinceMs);
   const rejected = [];
-  for (const id of ts.keys()) { const b = ticketBranchRef(id); for (const r of ticketReviews(id, b && !mergeShaFor(id) ? { ref: b } : WORKTREE)) if (r.pass === 1 && !r.variant && r.verdict === 'CHANGES') rejected.push(`${id} ${r.stage}`); }
+  // first passes dated after the last retro (their Date line), as metrics --since reads them: an
+  // undated record is left out once there is a retro to be since (reviewStats)
+  const reviewedSince = (r) => !last || (r.date !== null && r.date > sinceMs);
+  for (const id of ts.keys()) { const b = ticketBranchRef(id); for (const r of ticketReviews(id, b && !mergeShaFor(id) ? { ref: b } : WORKTREE)) if (r.pass === 1 && !r.variant && r.verdict === 'CHANGES' && reviewedSince(r)) rejected.push(`${id} ${r.stage}`); }
   const acts = logObjects('act');
   const corrections = calls().map((a) => ({ a, c: correctionOf(a) })).filter((x) => x.c && after(x.c.at));
   const trials = acts.filter((a) => a.class === 'improvement-trial' && after(a.created_at));
   const openTrials = openTrialsOf();
   const problems = logObjects('problem');
-  const goals = logObjects('goal').filter((g) => !['met', 'abandoned'].includes(g.status));
+  // only a running goal is owed a reading: a draft one has nothing running to read
+  const goals = logObjects('goal').filter((g) => g.status === 'ready');
   const readingDue = goals.filter((g) => !goalReadings(g.id).some((r) => after(r.created_at)));
   const today = dateOnly(nowIso());
   const rows = ['tickets_merged', 'median_cycle_hours', 'usd_total', 'usd_per_merged_ticket', 'escaped_defects', 'owner_answer_rate_14d', 'median_answer_hours', 'flaky_tests', 'slowest_gate', 'first_pass_rejection', 'phase_hours', 'phase_usd'];
@@ -69900,7 +69962,7 @@ const HELP_GRAPH = `The graph (planning.md)
   ticket add|set|show <id> --json '{…}' | --file f       a ticket: one PR of work
   ticket hold <id> --reason r --for <cause>… [--until <date>] [--whole "<why>"]   supervisor or planner: hold a ticket, naming what it waits on (q-…, a ticket, chore:<slug>, goal:<g-id>, pr:<link>#<n>, run:<link>:<id>, external:<words>; the last three need --until, at most 30 days ahead)
   ticket release <id> [--reason r]       supervisor or planner: lift a ticket's hold
-  ticket done-elsewhere <id> --commit <sha> | --pr <n> --reason r   supervisor: close a ticket whose work landed another way, with the commit on its repo's main (or the merged PR) that did it: one another ticket's or a chore's merge in the log brought there, or on GitHub a PR merged into main from another branch (a direct push, even one that made GitHub mark a PR merged, a cherry-pick and the ticket's own PR are refused: merge <id> lands its own work); it prints the landing and the evidence's subject and files beside its touches; its dependents count it landed; ticket set <id> --json '{"done_elsewhere": null}' reopens it, its hold put back
+  ticket done-elsewhere <id> --commit <sha> | --pr <n> | --records-pr <n> --reason r   supervisor: close a ticket whose work landed another way, with the commit on its repo's main (or the merged PR) that did it: one another ticket's or a chore's merge in the log brought there, or on GitHub a PR merged into main from another branch (a direct push, even one that made GitHub mark a PR merged, a cherry-pick and the ticket's own PR are refused: merge <id> lands its own work); it prints the landing and the evidence's subject and files beside its touches; its dependents count it landed; --records-pr <n> closes a linked repo's ticket whose work is only its records in home (its touches its records folder, no commit on its repo's ticket/<id>) by its own records PR, which GitHub merged into home's main from ticket/<id>, changing only its records, with an approving final; ticket set <id> --json '{"done_elsewhere": null}' reopens it, its hold put back
   validate [--strict] [--plan <feature>]  graph rules D1-D11, reviews, goals, log health (--plan: the feature a detached plan head plans)
   waves [--feature f] | ready [--plan-ahead] | status [--json] | roadmap [--json]   status also prints each running goal with its next move under it
   graph --shape [--json]   the open graph's shape: critical path, width, its edges by why they exist, the best cuts, collision files
