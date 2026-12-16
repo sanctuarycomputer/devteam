@@ -2334,8 +2334,11 @@ function schemaErrors(schema, value, where) {
 const MONTHLY = /^(owner|supervisor|plan-[a-z0-9]+(?:-[a-z0-9]+)*?)-\d{4}-\d{2}$/;
 // responder.jsonl is the responder's (responder-1): it falls to the last rule, and no ticket id can be
 // "responder", since a keyed ticket id carries a -NN- number.
+// outside/<writer>.jsonl is an outside writer's (outside@1), which has a file nowhere else.
 function writerOfFile(name) {
   const base = name.replace(/\.jsonl$/, '');
+  if (base.startsWith('outside/')) return OUTSIDE_WRITER.test(base.slice(8)) ? base.slice(8) : null;
+  if (OUTSIDE_WRITER.test(base)) return null;
   const m = MONTHLY.exec(base);
   if (m) return m[1];
   if (/^(owner|supervisor)(-|$)/.test(base)) return null;
@@ -2345,7 +2348,12 @@ function writerOfFile(name) {
 // class of its own with a ticket's rank (x-authority): it replies in its own thread only.
 const SESSION_WRITER = /^session-(t-\d{8}-\d{9}-[a-z0-9]+(?:-[a-z0-9]+)*)$/;
 const sessionThreadOf = (by) => SESSION_WRITER.exec(String(by ?? ''))?.[1] ?? null;
-const writerClass = (by) => (by === 'owner' || by === 'supervisor' || by === 'responder' ? by : SESSION_WRITER.test(by) ? 'session' : /^plan-[a-z0-9-]+$/.test(by) ? 'planner' : 'ticket');
+// outside@1 (kit-1416): the writer of one outside system's observations in one month,
+// outside-<system>-m<yyyymm>, then -2, -3 as its file fills. The system ([1]) is 1 to 4 slug segments, at
+// most 40 characters, none an m and six digits, and none two or more digits alone, so no ticket id
+// (<key>-<nn>-<slug>) is ever one: outside-12-fix and outside-12-m202612 are tickets.
+const OUTSIDE_WRITER = /^outside-(?=[a-z0-9-]{1,40}-m\d{6}(?:-\d+)?$)((?!(?:m\d{6}|\d{2,})-)[a-z0-9]+(?:-(?!(?:m\d{6}|\d{2,})-)[a-z0-9]+){0,3})-m\d{4}(?:0[1-9]|1[0-2])(?:-(?:[2-9]|[1-9]\d{1,2}))?$/;
+const writerClass = (by) => (by === 'owner' || by === 'supervisor' || by === 'responder' ? by : SESSION_WRITER.test(by) ? 'session' : OUTSIDE_WRITER.test(by) ? 'outside' : /^plan-[a-z0-9-]+$/.test(by) ? 'planner' : 'ticket');
 const planFeature = (by) => (writerClass(by) === 'planner' ? by.slice('plan-'.length) : null);
 
 // planner-asks-1: the only fields a planner's question line may carry, what ask writes for it. Every
@@ -2380,8 +2388,10 @@ function plannerWorkRefs(o, f) {
 // line says who wrote it and the file agrees; a new id names its writer; the authority table lets
 // this class create the type or set these fields; a planner stays inside its own feature.
 function integrity(o, file) {
-  if (file && writerOfFile(file) !== o.by) return `by "${o.by}" does not match the file's writer "${writerOfFile(file) ?? '(not a log file)'}"`;
   const cls = writerClass(o.by);
+  // outside@1: an outside writer's lines are in outside/ and nowhere else, and nobody else's are there
+  if (file && (cls === 'outside') !== file.startsWith('outside/')) return cls === 'outside' ? `an outside writer's lines belong in outside/${o.by}.jsonl` : `outside/ holds outside writers' lines only, not "${o.by}"'s`;
+  if (file && writerOfFile(file) !== o.by) return `by "${o.by}" does not match the file's writer "${writerOfFile(file) ?? '(not a log file)'}"`;
   const auth = SCHEMA['x-authority'];
   const ids = SCHEMA['x-id'];
   const body = Object.keys(o).filter((k) => !ENVELOPE.includes(k) && !k.startsWith('__'));
@@ -2396,6 +2406,16 @@ function integrity(o, file) {
   // new or set: no other writer's line passes itself off as a person's.
   if ('person' in o && cls !== 'owner') return "person is on the owner's lines only";
   if (o.type === 'knowledge' && o.op === 'new' && cls !== 'owner' && o.for_owner !== true && ownerScoped(o.scope)) return 'a lesson about a kind of call only the owner makes is sent to the owner (for_owner)';
+  // outside@1: an outside writer's line whole (its fields below), since a reader runs no schema check; and its fields are on no other writer's line
+  if (cls === 'outside') {
+    if ('channel' in o) return "channel is the owner's input channel: an outside line names its source_channel";
+    const n = Buffer.byteLength(`${JSON.stringify(Object.fromEntries(Object.entries(o).filter(([k]) => !k.startsWith('__'))))}\n`);
+    if (n > LINE_MAX) return `an outside line is at most ${LINE_MAX} bytes (${n})`;
+    if (o.op === 'set' && !OUTSIDE_WRITER.test(/^o-\d{8}-\d{9}-(.+)$/.exec(o.id)?.[1] ?? '')) return 'an outside writer sets outside observations only';
+  } else if (o.type === 'observation') {
+    const k = SCHEMA['x-outside'].only.find((x) => x in o);
+    if (k) return `${k} is on an outside writer's observation only`;
+  }
   if (o.op === 'new') {
     if (ids.keyed[o.type]) {
       if (!new RegExp(ids.keyed[o.type]).test(o.id)) return `a ${o.type} id must match ${ids.keyed[o.type]}`;
@@ -2404,6 +2424,8 @@ function integrity(o, file) {
       if (!o.id.endsWith(`-${o.by}`)) return `a new id ends with its writer, "-${o.by}"`;
     }
     if (!auth.new[cls].includes(o.type)) return `${cls} may not create ${o.type} lines`;
+    if (cls === 'outside' && o.id.slice('o-00000000-000000000-'.length) !== o.by) return `a new id names its writer whole, o-<yyyymmdd>-<hhmmssmmm>-${o.by}`;
+    if (cls === 'outside') { const p = outsideRowProblems(o, { as: 'line' })[0]; if (p) return `an outside observation's ${p.field} ${p.why}`; }
     // responder-1: the responder answers the owner's turns and hands work over, and no more. It asks
     // nothing, replies to no message (a reply's re closes what it names, in every reader of open
     // messages), and its observations are its own and of no kind readers honour by kind alone.
@@ -2531,6 +2553,7 @@ function integrity(o, file) {
   if (!body.length) return 'a set line changes at least one field';
   const bad = body.filter((k) => !allowed.includes(k));
   if (bad.length) return `${cls} may not set ${o.type}.${bad.join(', ')}`;
+  if (cls === 'outside') { const p = outsideRowProblems(o, { as: 'set' })[0]; if (p) return `an outside observation's ${p.field} ${p.why}`; }
   return null;
 }
 
@@ -2626,7 +2649,8 @@ function parseLines(text, file, { firstLine = 1, validate = true, skip = null, n
   (text ?? '').split('\n').forEach((raw, i) => {
     if (!raw.trim() || skip?.(raw)) return;
     const n = i + firstLine;
-    if (raw.length > LINE_MAX) return void errors.push(`${file}:${n}: longer than ${LINE_MAX} bytes`);
+    // outside@1 (kit-1416): an outside file's line is held to its bytes as written, newline included; every other file's, as before
+    if ((typeof file === 'string' && file.startsWith('outside/') ? Buffer.byteLength(raw) + 1 : raw.length) > LINE_MAX) return void errors.push(`${file}:${n}: longer than ${LINE_MAX} bytes`);
     let o;
     try {
       o = JSON.parse(raw);
@@ -13695,6 +13719,137 @@ function outsideAllowed(system) {
   if (String(v.recommendation ?? '').trim().toLowerCase() !== 'yes') return no('not-yes', `${v.id}, the latest answered door naming ${token}, recommends ${shown(v.recommendation)}, not Yes: only a Yes recommended and answered opens it`);
   if (!(ownerSaysYes(v) && v.matched === true && v.agreed_by_owner === true && !v.reading)) return no('not-recommended', `${v.id}, the latest answered door naming ${token}, was answered ${shown(v.answer)}, not its recommendation (Yes)`);
   return { ok: true, system, question: v.id, visibility: 'PRIVATE' };
+}
+// outside@1, outside-row@1 (kit-1416): what is wrong with an outside row or line, as [{ field, why }],
+// one entry per field, [] when nothing is. as says which it is:
+//   'import'  a row of observe-import's file: id, observed_at, source_channel, subject, detail and
+//             source_key; optionally kind, salience, valence, url, props, triage, sightings, last_seen_at
+//   'live'    what observe --source outside is given: no id, url, props, triage or sightings; source_ref, refs
+//   'line'    a log line an outside writer wrote (integrity), envelope aside
+//   'set'     a later line of one: sightings and last_seen_at
+// An optional field is left out, never null. Pure, and never throws; x-outside (log.schema.json) holds the words and caps.
+function outsideRowProblems(row, opts) {
+  const as = opts?.as ?? 'import';
+  if (!['import', 'live', 'line', 'set'].includes(as)) return [{ field: 'as', why: 'must be import, live, line or set' }];
+  if (!isObj(row)) return [{ field: 'row', why: 'not a JSON object' }];
+  const X = SCHEMA['x-outside'], P = SCHEMA.$defs.types.observation.properties;
+  const chars = (s) => [...s].length;
+  const oneOf = (words) => (v) => (words.includes(v) ? null : `must be one of ${words.join(', ')}`);
+  const line = (max) => (v) => (typeof v !== 'string' || !v.trim() ? 'must be text, not empty' : UNSAFE_TEXT.test(v) ? 'must be one line of plain text (no control or bidi characters)' : chars(v) > max ? `must be at most ${max} characters (${chars(v)})` : null);
+  const time = (v) => {
+    const m = typeof v === 'string' ? /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.exec(v) : null;
+    const real = m && Number.isFinite(Date.parse(v)) && Number(m[3]) <= new Date(Date.UTC(Number(m[1]), Number(m[2]), 0)).getUTCDate();
+    if (!real) return 'must be an ISO 8601 time with its zone (2026-07-03T09:30:00Z)';
+    return ['line', 'set'].includes(as) && new Date(v).toISOString() !== v ? 'must be in UTC to the millisecond (2026-07-03T09:30:00.000Z)' : null;
+  };
+  const slug = (v) => line(X.caps.source_key)(v) ?? (new RegExp(X.source_key).test(v) ? null : 'must be a slug: runs of at most 20 letters and digits, joined by . _ or -');
+  const url = (v) => line(X.caps.url)(v) ?? (/^https?:\/\/[^/?#@\s]+([/?#]\S*)?$/.test(v) ? null : 'must be an http or https address, with no user or password in it');
+  const plain = (v) => v === null || ['string', 'boolean'].includes(typeof v) || (typeof v === 'number' && Number.isFinite(v));
+  const props = (v) => {
+    if (!isObj(v)) return 'must be an object of plain values';
+    const keys = Object.keys(v);
+    if (keys.length > X.caps.props) return `must have at most ${X.caps.props} keys (${keys.length})`;
+    for (const k of keys) {
+      if (Array.isArray(v[k]) ? !v[k].every(plain) : !plain(v[k])) return `${JSON.stringify(k.slice(0, 40))} must be text, a number, true, false, null or a list of those`;
+      if (Array.isArray(v[k]) && v[k].length > X.caps.prop_items) return `${JSON.stringify(k.slice(0, 40))} must have at most ${X.caps.prop_items} items (${v[k].length})`;
+    }
+    const n = Buffer.byteLength(JSON.stringify(v));
+    return n > X.caps.props_bytes ? `must be at most ${X.caps.props_bytes} bytes (${n})` : null;
+  };
+  const refs = (v) => (!Array.isArray(v) || !v.every((r) => typeof r === 'string' && r.length <= 200 && new RegExp(SCHEMA['x-id'].keyed.feature).test(r)) ? 'must be a list of ids' : v.length > X.caps.refs ? `must have at most ${X.caps.refs} ids (${v.length})` : null);
+  const count = (v) => (Number.isSafeInteger(v) && v >= 1 ? null : 'must be a whole number from 1');
+  const imported = (v) => {
+    if (!isObj(v)) return 'must be { system, id, url, props }';
+    const extra = Object.keys(v).find((k) => !['system', 'id', 'url', 'props'].includes(k));
+    if (extra) return `has no ${extra.slice(0, 40)} field`;
+    if (v.system !== OUTSIDE_WRITER.exec(typeof row.by === 'string' ? row.by : '')?.[1]) return "system must be its writer's system";
+    for (const [k, rule] of [['id', line(X.caps.id)], ['url', url], ['props', props]]) {
+      const why = v[k] === undefined && k !== 'id' ? null : rule(v[k]);
+      if (why) return `${k} ${why}`;
+    }
+    return null;
+  };
+  const text = (v) => (typeof v !== 'string' || !v.trim() ? 'must be text, not empty' : null);
+  const base = { source_channel: (v) => (typeof v === 'string' && new RegExp(P.source_channel.pattern).test(v) ? null : 'must be a slug of at most 40 characters, starting with a letter'), observed_at: time, subject: line(X.caps.subject), detail: text, source_key: slug };
+  const words = { kind: oneOf(X.kinds), salience: oneOf(Object.keys(X.salience)), valence: oneOf(Object.keys(X.valence)) };
+  const cited = { source_ref: line(X.caps.source_ref), refs };
+  const seen = { sightings: count, last_seen_at: time };
+  const triage = oneOf(P.triage.enum);
+  const [need, may] = {
+    import: [{ ...base, id: line(X.caps.id) }, { ...words, url, props, triage, ...seen }],
+    live: [base, { ...words, ...cited }],
+    line: [{ source: (v) => (v === 'outside' ? null : 'must be outside'), ...base, kind: oneOf(X.kinds) }, { severity: oneOf(Object.values(X.salience)), valence: oneOf(Object.values(X.valence)), detail_cut: count, ...cited, imported, triage, ...seen }],
+    set: [{}, seen],
+  }[as];
+  const own = (k) => Object.hasOwn(row, k) && row[k] !== undefined;
+  const skip = (k) => ['line', 'set'].includes(as) && (ENVELOPE.includes(k) || k.startsWith('__'));
+  const problems = [];
+  for (const [k, rule] of Object.entries(need)) { const why = own(k) ? rule(row[k]) : 'is required'; if (why) problems.push({ field: k, why }); }
+  for (const k of Object.keys(row)) {
+    if (!own(k) || Object.hasOwn(need, k) || skip(k)) continue;
+    const why = !Object.hasOwn(may, k) ? 'is not a field here' : as === 'line' && ['triage', ...Object.keys(seen)].includes(k) && row.imported === undefined ? 'is on an imported line only' : may[k](row[k]);
+    if (why) problems.push({ field: k, why });
+  }
+  return problems;
+}
+// outside@1 (kit-1416): an outside row as the fields of its log line, for both writers (observe --source
+// outside and observe-import), so a ported job's lines and imported ones read the same. by is the
+// outside writer. The words become kind, severity and valence; subject, detail and the strings in
+// props are scrubbed, each after a trim of the first two; detail is cut, at a character boundary, to what the line has left of LINE_MAX,
+// and detail_cut says how many characters it had, scrubbed and trimmed (past SCRUB_MAX, as given and
+// trimmed). Returns { fields, problems }: fields for
+// appendLog, or null with the problems ([{ field, why }]) that refuse the row.
+//   live   the row is observe's (no id), not an import's
+//   fit    false leaves detail whole, for a secret scan (outsideScan) that sees past the cut
+//   refit  row is a line or its fields already, changed since (outsideScan's redaction): only fitted
+function outsideFields(row, { by, live = false, fit = true, refit = false } = {}) {
+  const system = OUTSIDE_WRITER.exec(String(by))?.[1];
+  if (!system) throw new Error(`outsideFields: ${by} is not an outside writer`);
+  const X = SCHEMA['x-outside'];
+  const refuse = (problems) => ({ fields: null, problems });
+  let fields;
+  if (refit) {
+    if (!isObj(row)) return refuse(outsideRowProblems(row));
+    // a redaction can make a claim link the first pass didn't see (a shorter query): settled again
+    fields = settledClaimLinks({ type: 'observation', op: 'new', ...Object.fromEntries(Object.entries(row).filter(([k]) => !ENVELOPE.includes(k) && !k.startsWith('__'))) });
+    if (!fields) return refuse([{ field: 'row', why: 'has a box claim link (/auth/claim) with more encoded # signs (%23) than can safely be hidden' }]);
+  } else {
+    const as = live ? 'live' : 'import';
+    const given = outsideRowProblems(row, { as });
+    if (given.length) return refuse(given);
+    const clean = (v) => (typeof v === 'string' ? scrubText(v) : Array.isArray(v) ? v.map(clean) : v);
+    // claim links go as appendLog takes them, until none is left: an import's batch isn't written through it, and the line measured is the line written
+    const r = settledClaimLinks({ ...row, subject: clean(row.subject.trim()), detail: clean(row.detail.trim()), ...(row.props ? { props: Object.fromEntries(Object.entries(row.props).map(([k, v]) => [k, clean(v)])) } : {}) });
+    if (!r) return refuse([{ field: 'row', why: 'has a box claim link (/auth/claim) with more encoded # signs (%23) than can safely be hidden' }]);
+    const scrubbed = outsideRowProblems(r, { as });
+    if (scrubbed.length) return refuse(scrubbed.map((p) => ({ ...p, why: `${p.why}, once scrubbed` })));
+    const iso = (t) => (t === undefined ? undefined : new Date(t).toISOString());
+    fields = {
+      type: 'observation', op: 'new', source: 'outside', source_channel: r.source_channel, observed_at: iso(r.observed_at), subject: r.subject, kind: r.kind ?? X.default_kind,
+      severity: r.salience === undefined ? undefined : X.salience[r.salience], valence: r.valence === undefined ? undefined : X.valence[r.valence],
+      detail: r.detail, detail_cut: row.detail.trim().length > SCRUB_MAX ? [...row.detail.trim()].length : undefined, // scrubText cut it already
+      source_key: r.source_key, source_ref: r.source_ref, refs: r.refs,
+      imported: live ? undefined : { system, id: r.id, ...(r.url === undefined ? {} : { url: r.url }), ...(r.props === undefined ? {} : { props: r.props }) },
+      triage: r.triage, sightings: r.sightings, last_seen_at: iso(r.last_seen_at),
+    };
+  }
+  fields = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+  // what integrity will ask of the line, so no fields returned here are refused there
+  const asLine = outsideRowProblems({ ...fields, by }, { as: 'line' });
+  if (asLine.length) return refuse(asLine);
+  const bytes = (f) => Buffer.byteLength(`${JSON.stringify(logLineFor(f, by, `o-00000000-000000000-${by}`))}\n`);
+  const rest = bytes({ ...fields, detail: '', detail_cut: undefined });
+  if (rest > X.caps.rest_bytes) return refuse([{ field: 'row', why: `everything but detail must be at most ${X.caps.rest_bytes} bytes as its log line (${rest})` }]);
+  if (fit && bytes(fields) > LINE_MAX) {
+    const { detail } = fields;
+    fields = { ...fields, detail: '', detail_cut: fields.detail_cut ?? [...detail].length };
+    let room = LINE_MAX - bytes(fields), end = 0;
+    for (const c of detail) { room -= Buffer.byteLength(JSON.stringify(c)) - 2; if (room < 0) break; end += c.length; }
+    fields.detail = detail.slice(0, end);
+    // a cut that keeps only blank space leaves nothing to read
+    if (!fields.detail.trim()) return refuse([{ field: 'detail', why: 'must have text within the room the line leaves it' }]);
+  }
+  return { fields, problems: [] };
 }
 // kit-1418 (outside-door@1): scan outside lines (objects, as they will be written) with gitleaks
 // before they are written: one `gitleaks stdin` over the lines, one JSON line each, with the
@@ -26358,11 +26513,11 @@ function cmdRepair() {
 const OODA = SCHEMA['x-ooda'];
 // observe, learn, decide, act, orient, measurement or inbox; null for the work graph and conversation.
 // An act is always Act, whether or not a decision stands behind it.
-const stageOf = (o) => { const s = Object.hasOwn(OODA.stages, o?.type ?? '') ? OODA.stages[o.type] : null; return !s ? null : typeof s === 'string' ? s : Object.hasOwn(s.kind, o.kind ?? '') ? s.kind[o.kind] : s.kind['*']; };
+const stageOf = (o) => { const s = Object.hasOwn(OODA.stages, o?.type ?? '') ? OODA.stages[o.type] : null; return !s ? null : typeof s === 'string' ? s : s.writer?.[typeof (o.created_by ?? o.by) === 'string' ? writerClass(o.created_by ?? o.by) : ''] ?? (Object.hasOwn(s.kind, o.kind ?? '') ? s.kind[o.kind] : s.kind['*']); };
 // The sources each writer may name for itself (observe --source); sensor, metrics and spend are the
 // kit's own, read off its own lines, never given. The supervisor records what the owner said (an
 // answer, a thread, the chat), but never speaks as the owner.
-const SOURCE_FOR = { ticket: ['worker'], planner: ['planner'], supervisor: OODA.sources.filter((s) => !['sensor', 'metrics', 'spend', 'owner', 'worker', 'planner', 'responder'].includes(s)), owner: ['owner', 'owner-answer', 'owner-thread', 'owner-chat'], responder: ['responder'] };
+const SOURCE_FOR = { ticket: ['worker'], planner: ['planner'], supervisor: OODA.sources.filter((s) => !['sensor', 'metrics', 'spend', 'owner', 'worker', 'planner', 'responder', 'outside'].includes(s)), owner: ['owner', 'owner-answer', 'owner-thread', 'owner-chat'], responder: ['responder'], outside: ['outside'] };
 // An owner-* source on a line someone else wrote is a claim about the owner's words, so it counts
 // only when its ref is the record that holds them: an answered question (the owner's answer) for
 // owner-answer, the owner's turn or thread for owner-thread, either for owner-chat. A ref that
@@ -26380,6 +26535,9 @@ function ownerRefHolds(from, ref) {
 function provenanceOf(o) {
   if (o?.type !== 'observation') return null;
   const cls = writerClass(o.created_by);
+  // outside@1: from its writer alone, on a folded record or a raw line, never from a source word another writer gave; ref is its channel
+  const w = o.created_by ?? o.by;
+  if (typeof w === 'string' && writerClass(w) === 'outside') return { from: 'outside', ref: o.source_channel ?? null };
   const ref = o.source_ref ?? null;
   // a set-aside (an ack, a triage ignore) is the call of whoever made it, not the check it sets
   // aside: it falls to its writer below, though an ignore carries detector sensor
