@@ -17,7 +17,15 @@ test('thread commands: the same as the whole fold, and quick on a big log', asyn
   const DT = path.join(F.old, 'docs/devteam/scripts/devteam.mjs');
   const FULL = path.join(F.old, 'docs/devteam/scripts/devteam-full.mjs');
   const src = fs.readFileSync(DT, 'utf8');
-  const cut = 'const threadLog = () => logCache ?? (threadLogCache ??= foldLog(threadSkips));';
+  const cut = [
+    'const threadLog = () => {',
+    '  if (logCache) return logCache;',
+    '  if (threadLogCache) return threadLogCache;',
+    '  // the fold trace, as readLog writes it (kit-600)',
+    '  if (process.env.DEVTEAM_TEST_FOLD_TRACE) try { fs.appendFileSync(process.env.DEVTEAM_TEST_FOLD_TRACE, `${JSON.stringify({ cmd: command ?? null, pid: process.pid, fold: \'thread\' })}\\n`); } catch {}',
+    '  return (threadLogCache = foldLog(threadSkips));',
+    '};',
+  ].join('\n');
   assert.equal(src.split(cut).length, 2, 'threadLog is defined once, as this test rewrites it');
   fs.writeFileSync(FULL, src.replace(cut, 'const threadLog = () => readLog();'));
   // the supervisor's pane is none here: a turn is recorded as not delivered, by both kits alike.

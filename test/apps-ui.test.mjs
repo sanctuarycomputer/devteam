@@ -1,7 +1,8 @@
 // kit-1041: the shared UI components of apps/dashboard/src/shared/ui/ (apps-src@2, apps/dashboard/APPS.md).
 // Each renders exactly the DOM today's markup has for the same input, so a port that renders one keeps every
 // COMPAT.md item it covers. EXPECT holds, for every specimen of every component, the markup it must render:
-// a shared helper's output (U2 runs the helper from index.html, in node:vm, and compares), or a template's
+// a shared helper's output (U2 runs the helper from index.html, in node:vm, and compares; in the package, with
+// no index.html, the app's own helper), or a template's
 // (its `from` is the template in index.html, and the html must match it with each ${…} as a wildcard).
 // kit-1042 (the dashboard's sweep) adds 11 components, the views' renders of them (SWEEP), the CSS rules that
 // moved into a component's own <name>.css (MOVED), and the string forms (STRING_FORMS, ruling
@@ -32,8 +33,8 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import nodeModule, { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { PORTS, bareProject, startDashboard } from './lib/kit.mjs';
 import { uiForms } from './lib/ui-forms.mjs';
@@ -538,7 +539,50 @@ const loadHelpers = (H) => {
   } catch (e) { return { error: e }; }
 };
 
-test('U2 each helper entry is its helper\'s output, and each template entry matches its template in index.html (a changed one a todo)', { skip: hasIndex ? false : 'no docs/devteam/dashboard/index.html here' }, async (t) => {
+// kit-1778: in the tree (the package: no index.html, no hub.html), U2 runs each helper entry against the app's own
+// helper, as the app has it: shared/shell/shell.ts's tabBar, props, heartbeat, statusPill and fleetSwitch;
+// lib/shell-page.ts's empty; lib/words-plain.ts's menuOf, cardMenu and cardHead, wired with shell-page's esc as
+// views/words/wire.ts wires it (its optional seams, the copy-link button among them, unwired: EXPECT has none);
+// and views/peeks/props.ts's psect line, its types stripped, run with the ui folder's peekSectionHtml (props.ts
+// imports views, so it can't load on Node; uiForms compiles the ui folder, as U8 does). The template and hub
+// entries make no part there: what they compare with isn't in the package, and U5 checks each specimen's markup
+// in the tree (test/split/ledger/retired/apps-ui.test.mjs.json retires them, naming it). A helper the app no
+// longer has fails its parts, naming what is missing.
+const appHelpers = async () => {
+  const src = path.join(DASH, 'src');
+  const load = (f) => import(pathToFileURL(path.join(src, f)).href);
+  const out = {};
+  const missing = {};
+  const take = async (names, get) => { try { Object.assign(out, await get()); } catch (e) { for (const n of names) missing[n] = e.message; } };
+  await take(['tabBar', 'props', 'heartbeat', 'statusPill', 'fleetSwitch'], async () => { const m = await load('shared/shell/shell.ts'); return { tabBar: m.tabBar, props: m.props, heartbeat: m.heartbeat, statusPill: m.statusPill, fleetSwitch: m.fleetSwitch }; });
+  await take(['empty', 'menuOf', 'cardMenu', 'cardHead'], async () => {
+    const page = await load('lib/shell-page.ts'), words = await load('lib/words-plain.ts');
+    words.wireWords({ esc: page.esc });
+    return { empty: page.empty, menuOf: words.menuOf, cardMenu: words.cardMenu, cardHead: words.cardHead };
+  });
+  await take(['psect'], async () => {
+    const line = read(path.join(src, 'views', 'peeks', 'props.ts')).match(/^export const psect = (.*)$/m);
+    if (!line) throw new Error('views/peeks/props.ts holds no `export const psect = …` line');
+    // closed once psect is built (its modules stay loaded), before U8 compiles the folder again
+    const ui = await uiForms(DASH);
+    try { return { psect: new Function('peekSectionHtml', `return ${nodeModule.stripTypeScriptTypes(line[1])}`)(ui.forms.peekSectionHtml) }; } finally { ui.close(); }
+  });
+  return { out, missing };
+};
+const U2_SKIP = hasIndex ? false : !process.features?.typescript || typeof nodeModule.stripTypeScriptTypes !== 'function' ? 'no docs/devteam/dashboard/index.html here, and this Node strips no TypeScript types (22.18+, 23.6+), so the app\'s helpers can\'t load' : false;
+
+test('U2 each helper entry is its helper\'s output, and each template entry matches its template in index.html (a changed one a todo)', { skip: U2_SKIP }, async (t) => {
+  if (!hasIndex) {
+    const { out, missing } = await appHelpers();
+    for (const [c, title, e] of ROWS) {
+      if (!e.helper) continue;
+      await t.test(`${c} · ${title}: ${e.helper}`, () => {
+        assert.equal(typeof out[e.helper], 'function', `${c} · ${title}: the app has ${e.helper} (${missing[e.helper] ?? 'not exported'})`);
+        assert.equal(out[e.helper](...e.args), e.html, `${c} · ${title}: the html is the app's ${e.helper}'s output`);
+      });
+    }
+    return;
+  }
   const src = read(INDEX);
   const H = helperSources(src);
   const helpers = loadHelpers(H);
