@@ -272,6 +272,8 @@ The shell view (index.html at 8ea96ace). Its 34 functions other views call:
 
 kit-1450: `flash`, `unflash`, `toast`, `flashState` and `toastState` (flash@1, `shared/flash/flash.ts`) are window globals, carry-overs registered by `bootShell()` right after its binds, so a page never has them before its zone is bound, as index.html's one script never does (final-1 F1): `flashState` called in the page by test/flash-dashboard-load.test.mjs:56 and test/dashboard.typing.test.mjs:140; `flash` (:19), `unflash` (:18), `toast` and `toastState` (:204) by test/flash-measure.test.mjs. `drawOrHold` is one too, registered by data's client (test/flash-dashboard-load.test.mjs:238; :249 in its apps tree copy).
 
+kit-1664: data's `afterPress` (`views/data/boot.ts`, beside `holding()`, as index.html has it since kit-1650) holds the fleet check's draws (`views/settings/fleet.ts`'s `loadFleet`) and a peek's (`lib/peeks-cache.ts`'s `fetchPeek`, wired by `views/peeks/wire.ts`, which now calls `oaPaint` through `window`, so a test's wrap sees the call) until the press that is down is over. The carry-overs test/flash-not-saved.test.mjs reads in the page: `afterPress` and `PRESS_HOLD`, registered by data's client; `fetchPeek`, `PEEK_FLIGHT` and `PEEK_FAIL`, by peeks' client; `oaPaint` (assigned) and `OA_PEEKS`, by words' client. Each value is a getter whose assignment throws, as for a const.
+
 ### `apps/dashboard/src/views/attachments/index.tsx`
 
 The attachments view (index.html at 8ea96ace). Its 13 functions other views call:

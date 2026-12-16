@@ -325,18 +325,19 @@ test("L4j: main's committed pin is the pin: a working package.json that differs 
   });
 });
 
-test('L4k: neither origin/<main_branch> nor <main_branch> resolves: exit 1, nothing runs, and the fix names the refs', { skip }, () => {
+test('L4k: with a pin there, neither origin/<main_branch> nor <main_branch> resolves: exit 1, nothing runs, and the fix names the refs', { skip }, () => {
   const f = path.join(DT(PROJ), 'project', 'settings.md');
   const was = fs.readFileSync(f, 'utf8');
   assert.match(was, /^```json devteam\n\{\n/m, 'settings has its block');
   try {
+    pin(PROJ, '1.0.0');
     fs.writeFileSync(f, was.replace(/^```json devteam\n\{\n/m, (m) => `${m}  "main_branch": "nope",\n`));
     const h = help(PROJ);
     assert.deepEqual(h.trace, [`${S(PROJ, 'devteam.mjs')} -`], 'the launcher alone');
     assert.equal(h.status, 1);
     assert.match(h.err, /neither origin\/nope nor nope resolves/);
     assert.match(h.err, /Fix: fetch main \(git -C .* fetch origin nope\)/);
-  } finally { fs.writeFileSync(f, was); }
+  } finally { fs.writeFileSync(f, was); unpin(PROJ); }
 });
 
 test("L4l: origin/<main_branch> is read first: origin/main pinning 1.0.0 while local main and its checkout pin 0.9.0 (a merge fetched, main not pulled): the 1.0.0 install runs, with no install step", { skip }, () => {
@@ -390,11 +391,12 @@ const newRepo = (name, commitOn) => {
   return d;
 };
 
-test('L4o: main_branch is read as the kit reads settings.md (a fence with trailing spaces), and a main_branch that is not a branch name is refused, never taken for main', { skip }, () => {
+test('L4o: with a pin there, main_branch is read as the kit reads settings.md (a fence with trailing spaces), and a main_branch that is not a branch name is refused, never taken for main', { skip }, () => {
   const f = path.join(DT(PROJ), 'project', 'settings.md');
   const was = fs.readFileSync(f, 'utf8');
   assert.match(was, /^```json devteam\n\{\n/m, 'settings has its block');
   try {
+    pin(PROJ, '1.0.0');
     fs.writeFileSync(f, was.replace(/^```json devteam\n\{\n/m, '```json devteam  \n{\n  "main_branch": "nope",\n'));
     let h = help(PROJ);
     assert.equal(h.status, 1, `the block read as the kit reads it, so main_branch nope: ${h.err}`);
@@ -405,11 +407,12 @@ test('L4o: main_branch is read as the kit reads settings.md (a fence with traili
     assert.deepEqual(h.trace, [`${S(PROJ, 'devteam.mjs')} -`], 'working: the launcher alone');
     assert.equal(h.status, 1, h.err);
     assert.match(h.err, /main_branch in .*proj\/docs\/devteam\/project\/settings\.md is "a b", not a branch name/, 'working: refused, not taken for main');
-  } finally { fs.writeFileSync(f, was); }
+  } finally { fs.writeFileSync(f, was); unpin(PROJ); }
   const d = newRepo('badname', null);
   try {
     const sf = path.join(DT(d), 'project', 'settings.md');
     fs.writeFileSync(sf, was.replace(/^```json devteam\n\{\n/m, (m) => `${m}  "main_branch": "a b",\n`));
+    pinFiles(d, '1.0.0');
     git(d, 'add', '-A'); git(d, 'commit', '-qm', 'C0');
     // origin/HEAD names the branch whose settings.md the kit reads as committed
     git(d, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
@@ -446,9 +449,10 @@ test("L4q: a repo with no commit at all (a fresh init) has no pin: help runs mai
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
 
-test("L4r: a repo with a commit but no main ref (one commit on another branch) keeps R5's refusal, naming the refs", { skip }, () => {
+test("L4r: a repo with a pin and a commit but no main ref (one commit on another branch) keeps R5's refusal, naming the refs", { skip }, () => {
   const d = newRepo('other', 'other');
   try {
+    pin(d, '1.0.0');
     const h = help(d);
     assert.deepEqual(h.trace, [`${S(d, 'devteam.mjs')} -`], 'the launcher alone');
     assert.equal(h.status, 1, h.err);
@@ -484,6 +488,243 @@ test("L4t: a git that fails reading HEAD (exit 128, not git's own exit 1 for no 
     assert.equal(h.status, 1, h.err);
     assert.match(h.err, /can't read main's pin: git rev-parse HEAD exited 128; nothing ran/, 'refused, not taken for no commit');
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+// ---- kit-1749: no pin to read runs main's kit; any main_branch git takes ----
+// main's settings with a main_branch line added to its block (the working file), and back after
+const withBranch = (checkout, value, f) => {
+  const sf = path.join(DT(checkout), 'project', 'settings.md');
+  const was = fs.readFileSync(sf, 'utf8');
+  assert.match(was, /^```json devteam\n\{\n/m, 'settings has its block');
+  try { fs.writeFileSync(sf, was.replace(/^```json devteam\n\{\n/m, (m) => `${m}  "main_branch": ${JSON.stringify(value)},\n`)); return f(sf); } finally { fs.writeFileSync(sf, was); }
+};
+// a git first on PATH that writes each call's arguments, one JSON line each, then runs the real git
+const gitLog = () => {
+  const bin = path.join(tmp, `gitlog-${++n}`), log = path.join(bin, 'calls');
+  const real = run('sh', ['-c', 'command -v git']).stdout.trim();
+  assert.ok(real, 'git is on PATH');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'git'), `#!/usr/bin/env node\nconst a = process.argv.slice(2);\nrequire('fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(a) + '\\n');\nconst r = require('child_process').spawnSync(${JSON.stringify(real)}, a, { stdio: 'inherit' });\nprocess.exit(r.status ?? 1);\n`, { mode: 0o755 });
+  return { PATH: `${bin}${path.delimiter}${NOBIN}${path.delimiter}${process.env.PATH}`, calls: () => { try { return fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } } };
+};
+const ranMain = (h, c, what) => {
+  assert.doesNotMatch(h.err, /can't read main's pin/, `${what}: no refusal of the launcher's`);
+  assert.deepEqual(h.trace, [`${S(c, 'devteam.mjs')} -`, `${S(c)} ${S(c)}`], `${what}: the launcher, then main's cli.mjs`);
+};
+
+test("L10a: main's pin can't be read and none is there (no pin file in main's checkout or at its HEAD): main's kit runs, and what it says is what is seen", { skip }, () => {
+  // a main_branch no ref has, one git refuses, and a commit on another branch only: the kit's help
+  for (const value of ['nope', 'a b']) {
+    withBranch(PROJ, value, () => {
+      const h = help(PROJ);
+      ranMain(h, PROJ, `main_branch ${value}`);
+      assert.match(h.out, /devteam-MAIN <command>/, `main_branch ${value}: main's kit answered`);
+      assert.equal(h.status, 0, h.err);
+    });
+  }
+  const d = newRepo('l10a-other', 'other');
+  try {
+    const h = help(d);
+    ranMain(h, d, 'a commit on another branch only');
+    assert.equal(h.status, 0, h.err);
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+  // a settings block that isn't JSON: the kit's own words, as the source says them
+  const sf = path.join(DT(PROJ), 'project', 'settings.md');
+  const was = fs.readFileSync(sf, 'utf8');
+  try {
+    fs.writeFileSync(sf, was.replace(/^```json devteam\n\{\n/m, '```json devteam\n{ not json\n'));
+    const h = cli(launcher(PROJ), ['whoami']);
+    ranMain(h, PROJ, 'a block that is not JSON');
+    assert.match(h.err, /settings\.md: the json devteam block is not valid JSON/, "the kit's own message");
+    assert.notEqual(h.status, 0);
+  } finally { fs.writeFileSync(sf, was); }
+});
+
+test("L10b: a pin file that is there is refused when main's pin can't be read, naming it, and so is a pin that can't be read; nothing runs in its place", { skip }, () => {
+  const alone = (h, what) => { assert.deepEqual(h.trace, [`${S(PROJ, 'devteam.mjs')} -`], `${what}: the launcher alone`); assert.equal(h.status, 1, `${what}: ${h.err}`); };
+  const cases = [
+    ['committed at HEAD', () => pin(PROJ, '1.0.0'), /docs\/devteam\/package\.json/],
+    ['in the working tree only', () => pinFiles(PROJ, '1.0.0'), /docs\/devteam\/package\.json/],
+    ['its lockfile alone, in the working tree', () => { pinFiles(PROJ, '1.0.0'); fs.rmSync(path.join(DT(PROJ), 'package.json')); }, /docs\/devteam\/package-lock\.json/],
+    ['at HEAD, deleted in the working tree', () => { pin(PROJ, '1.0.0'); for (const f of PAIR) fs.rmSync(path.join(PROJ, f)); }, /HEAD:docs\/devteam\/package\.json/],
+    // a link to nothing is there by lstat, never taken for no file (final-1 F1)
+    ['a dangling link in the working tree', () => fs.symlinkSync(path.join(DT(PROJ), 'nowhere.json'), path.join(DT(PROJ), 'package.json')), /docs\/devteam\/package\.json is there/],
+  ];
+  for (const [what, make, names] of cases) {
+    try {
+      make();
+      for (const value of ['nope', 'a b']) {
+        withBranch(PROJ, value, () => {
+          const h = help(PROJ);
+          alone(h, `${what}, main_branch ${value}`);
+          assert.match(h.err, /can't read main's pin/, `${what}, main_branch ${value}: refused`);
+          assert.match(h.err, names, `${what}, main_branch ${value}: names the pin file`);
+        });
+      }
+    } finally { unpin(PROJ); }
+  }
+  // a pin merged and fetched (origin/HEAD), main's checkout not pulled: origin's settings name "a b", so main can't be
+  // read, and the older kit in the checkout never runs in its place
+  {
+    const sf = path.join(DT(PROJ), 'project', 'settings.md');
+    const was = fs.readFileSync(sf, 'utf8');
+    const at = git(PROJ, 'rev-parse', 'HEAD').trim();
+    try {
+      pin(PROJ, '1.0.0');
+      fs.writeFileSync(sf, was.replace(/^```json devteam\n\{\n/m, (m) => `${m}  "main_branch": "a b",\n`));
+      git(PROJ, 'commit', '-qam', 'origin: a b');
+      git(PROJ, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+      git(PROJ, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+      git(PROJ, 'reset', '-q', '--hard', at);
+      const h = help(PROJ);
+      alone(h, 'a pin at origin/HEAD only');
+      assert.match(h.err, /can't read main's pin: main_branch in origin\/main:docs\/devteam\/project\/settings\.md is "a b"/, 'a pin at origin/HEAD only: refused');
+      assert.match(h.err, /refs\/remotes\/origin\/HEAD:docs\/devteam\/package\.json is there/, 'a pin at origin/HEAD only: names it');
+    } finally { gitq(PROJ, 'symbolic-ref', '--delete', 'refs/remotes/origin/HEAD'); gitq(PROJ, 'update-ref', '-d', 'refs/remotes/origin/main'); git(PROJ, 'reset', '-q', '--hard', at); fs.writeFileSync(sf, was); }
+  }
+  // the same with no origin/HEAD (a remote added and fetched, not cloned): origin/main holds the pin and settings
+  // naming trunk, which no ref has, so main can't be read; the pin at origin/main is still seen
+  {
+    const sf = path.join(DT(PROJ), 'project', 'settings.md');
+    const was = fs.readFileSync(sf, 'utf8');
+    const at = git(PROJ, 'rev-parse', 'HEAD').trim();
+    try {
+      pin(PROJ, '1.0.0');
+      fs.writeFileSync(sf, was.replace(/^```json devteam\n\{\n/m, (m) => `${m}  "main_branch": "trunk",\n`));
+      git(PROJ, 'commit', '-qam', 'origin: trunk');
+      git(PROJ, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+      git(PROJ, 'reset', '-q', '--hard', at);
+      // the working file names trunk too, as a pulled-behind checkout's edit would
+      fs.writeFileSync(sf, was.replace(/^```json devteam\n\{\n/m, (m) => `${m}  "main_branch": "trunk",\n`));
+      const h = help(PROJ);
+      alone(h, 'a pin at origin/main only, no origin/HEAD');
+      assert.match(h.err, /can't read main's pin: neither origin\/trunk nor trunk resolves/, 'a pin at origin/main only, no origin/HEAD: refused');
+      assert.match(h.err, /origin\/main:docs\/devteam\/package\.json is there/, 'a pin at origin/main only, no origin/HEAD: names it');
+    } finally { gitq(PROJ, 'update-ref', '-d', 'refs/remotes/origin/main'); git(PROJ, 'reset', '-q', '--hard', at); fs.writeFileSync(sf, was); }
+  }
+  // the same on a main not named main: the working file names dev, origin/dev holds the pin and settings naming trunk
+  {
+    const sf = path.join(DT(PROJ), 'project', 'settings.md');
+    const was = fs.readFileSync(sf, 'utf8');
+    const at = git(PROJ, 'rev-parse', 'HEAD').trim();
+    const named = (b) => was.replace(/^```json devteam\n\{\n/m, (m) => `${m}  "main_branch": "${b}",\n`);
+    try {
+      pin(PROJ, '1.0.0');
+      fs.writeFileSync(sf, named('trunk'));
+      git(PROJ, 'commit', '-qam', 'origin: trunk');
+      git(PROJ, 'update-ref', 'refs/remotes/origin/dev', 'HEAD');
+      git(PROJ, 'reset', '-q', '--hard', at);
+      fs.writeFileSync(sf, named('dev'));
+      const h = help(PROJ);
+      alone(h, 'a pin at origin/dev only, main_branch dev, no origin/HEAD');
+      assert.match(h.err, /origin\/dev:docs\/devteam\/package\.json is there/, 'a pin at origin/dev only, main_branch dev, no origin/HEAD: names it');
+    } finally { gitq(PROJ, 'update-ref', '-d', 'refs/remotes/origin/dev'); git(PROJ, 'reset', '-q', '--hard', at); fs.writeFileSync(sf, was); }
+  }
+  // readable, but not a pin: refused naming the file, never main's kit in its place
+  try {
+    pinFiles(PROJ, '1.0.0', 3);
+    git(PROJ, 'add', '--', ...PAIR);
+    git(PROJ, 'commit', '-qm', 'a pin of layout 3');
+    const h = help(PROJ);
+    alone(h, 'layout 3');
+    assert.match(h.err, /main's pin \(main:docs\/devteam\/package\.json\) can't be read: it must name one package/, 'layout 3: names the file');
+  } finally { unpin(PROJ); }
+});
+
+// names git check-ref-format --branch is asked about, outside any repo
+const NAMES = ['main', 'rel+1', 'a b', '-x', '--upload-pack=x', 'x-', 'a..b', 'a.lock', 'a/b.lock', 'x.lock/y', 'a/.b', '.a', 'a.', 'a./b', 'a/', '/a', 'a//b', 'a@{b', '@{-1}', '@', 'a@b', '@/x', 'x/@', 'HEAD', 'head', 'HEAD/x', 'a/HEAD', 'FETCH_HEAD', 'a~b', 'a^b', 'a:b', 'a?b', 'a*b', 'a[b', 'a]b', 'a\\b', 'a\tb', 'a\nb', 'a\u007fb', 'a\u0001b', '\u00fc', 'caf\u00e9/\u65e5\u672c', 'a\u0085b', 'a/b/c', 'a.b', 'a,b', 'a#b', 'a!b', 'a$b', "a'b", 'a"b', 'a;b', 'a|b', 'a&b', 'a=b', 'a%b', 'a{b', 'a}b', 'a(b', 'a)b', 'a<b', 'a>b', 'refs/heads/x', 'a/-b', '-', '.', '..', 'a/..', 'x'.repeat(300), `a;touch\${IFS}PWNED`];
+test("L10c: the launcher takes a main_branch exactly where git check-ref-format --branch does (the guard's is the same text, L1e)", () => {
+  const decl = findDecl(LAUNCHER ?? '', 'branchName');
+  assert.ok(decl, 'the launcher has branchName');
+  const branchName = vm.runInNewContext(`${decl.text}\nbranchName`);
+  const outside = fs.mkdtempSync(path.join(tmp, 'nogit-'));
+  for (const name of NAMES) {
+    const g = run('git', ['check-ref-format', '--branch', name], { cwd: outside, env: { ...env0, HOME, GIT_CEILING_DIRECTORIES: tmp } });
+    assert.equal(branchName(name), g.status === 0, `${JSON.stringify(name).slice(0, 60)}: git says ${g.status === 0 ? 'a branch' : 'not a branch'}`);
+  }
+  for (const v of [null, 7, '', ['main'], { b: 'main' }]) assert.equal(branchName(v), false, `${JSON.stringify(v)}: not a name`);
+});
+
+test("L10d: with a pin, a main_branch git takes that the launcher refused before (rel+1) runs every command, by the launcher and by the guard, origin's refs or local ones", { skip }, () => {
+  const sf = path.join(DT(PROJ), 'project', 'settings.md');
+  const was = fs.readFileSync(sf, 'utf8');
+  try {
+    // rel+1 is main: committed in settings, the branch made, main pinning layout 2 with its install current
+    pin(PROJ, '1.0.0');
+    install(PROJ, '1.0.0');
+    current(PROJ, folderOf('1.0.0'));
+    fs.writeFileSync(sf, was.replace(/^```json devteam\n\{\n/m, (m) => `${m}  "main_branch": "rel+1",\n`));
+    git(PROJ, 'commit', '-qam', 'main is rel+1');
+    git(PROJ, 'branch', 'rel+1');
+    withStub('noop', null, (env) => {
+      for (const origin of [false, true]) {
+        if (origin) { git(PROJ, 'update-ref', 'refs/remotes/origin/rel+1', 'rel+1'); git(PROJ, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/rel+1'); }
+        const where = origin ? "origin's refs" : 'local refs';
+        // the guard: the install's own cli.mjs, started again by itself
+        const g = cli(path.join(tmp, inst('1.0.0')), ['whoami'], env, undefined, PROJ);
+        assert.doesNotMatch(g.err, /not a branch name/, `${where}, the guard: rel+1 taken`);
+        assert.equal(g.status, 0, `${where}, the guard: ${g.err}`);
+        assert.deepEqual(g.trace, [`${inst('1.0.0')} -`], `${where}, the guard: the install alone`);
+        for (const c of [PROJ, WT]) for (const args of [['help'], ['whoami']]) {
+          const r = cli(launcher(c), args, env);
+          assert.doesNotMatch(r.err, /not a branch name/, `${where}, ${path.basename(c)} ${args[0]}: rel+1 taken`);
+          assert.equal(r.status, 0, `${where}, ${path.basename(c)} ${args[0]}: ${r.err}`);
+          assert.deepEqual(r.trace, [`${S(c, 'devteam.mjs')} -`, `${inst('1.0.0')} ${inst('1.0.0')}`], `${where}, ${path.basename(c)} ${args[0]}: main's install`);
+        }
+      }
+    });
+  } finally {
+    gitq(PROJ, 'symbolic-ref', '--delete', 'refs/remotes/origin/HEAD');
+    gitq(PROJ, 'update-ref', '-d', 'refs/remotes/origin/rel+1');
+    if (gitq(PROJ, 'rev-parse', '--verify', '--quiet', 'refs/heads/rel+1').status === 0) git(PROJ, 'branch', '-q', '-D', 'rel+1');
+    fs.writeFileSync(sf, was);
+    if (gitq(PROJ, 'diff', '--quiet', '--', sf).status === 1 || gitq(PROJ, 'log', '-1', '--format=%s').stdout.trim() === 'main is rel+1') { git(PROJ, 'add', '--', sf); gitq(PROJ, 'commit', '-qm', 'main is main'); }
+    unpin(PROJ);
+  }
+});
+
+test("L10e: with a pin, a main_branch git refuses is refused and never reaches git as an option; one git takes is only ever an argument, never a shell's", { skip }, () => {
+  try {
+    pin(PROJ, '1.0.0');
+    for (const value of ['-x', '--upload-pack=touch', 'HEAD', 'a..b', 'a b']) {
+      withBranch(PROJ, value, () => {
+        const L = gitLog();
+        const h = help(PROJ, { PATH: L.PATH });
+        assert.deepEqual(h.trace, [`${S(PROJ, 'devteam.mjs')} -`], `${value}: the launcher alone`);
+        assert.equal(h.status, 1, `${value}: ${h.err}`);
+        assert.match(h.err, /not a branch name/, `${value}: refused as no branch name`);
+        assert.ok(L.calls().length > 0, `${value}: the log saw git`);
+        for (const a of L.calls()) assert.ok(!a.some((x) => [value, `origin/${value}`].some((v) => x === v || x.startsWith(`${v}^`) || x.startsWith(`${v}:`))), `${value}: never given to git (${JSON.stringify(a)})`);
+      });
+    }
+    const value = 'a;touch${IFS}PWNED';
+    withBranch(PROJ, value, () => {
+      const L = gitLog();
+      const h = help(PROJ, { PATH: L.PATH });
+      assert.deepEqual(h.trace, [`${S(PROJ, 'devteam.mjs')} -`], 'a name with a shell word: the launcher alone (a pin is there, no ref resolves)');
+      assert.equal(h.status, 1, h.err);
+      assert.match(h.err, /neither origin\/a;touch\$\{IFS\}PWNED nor a;touch\$\{IFS\}PWNED resolves/, 'read as a name');
+      assert.ok(!fs.existsSync(path.join(PROJ, 'PWNED')) && !fs.existsSync(path.join(DT(PROJ), 'PWNED')), 'no shell ran it');
+      for (const a of L.calls()) for (const x of a.filter((y) => y.includes(value))) assert.ok(!x.startsWith('-'), `only as an argument: ${x}`);
+    });
+  } finally { unpin(PROJ); }
+});
+
+test("L10f: where main's pin can't be read, a git that can't say whether a pin is there is refused, never taken for none", { skip }, () => {
+  // no pin anywhere, so with git answering main's kit runs (L10a); git fails only the one question pinThere asks
+  const bin = path.join(tmp, 'catfail');
+  const real = run('sh', ['-c', 'command -v git']).stdout.trim();
+  assert.ok(real, 'git is on PATH');
+  fs.mkdirSync(bin, { recursive: true });
+  // it reads its stdin first, so the launcher sees the exit code and never a write to a closed pipe (EPIPE)
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\n[ "$*" = "cat-file --batch-check" ] && { cat > /dev/null; exit 128; }\nexec ${real} "$@"\n`, { mode: 0o755 });
+  withBranch(PROJ, 'nope', () => {
+    const h = help(PROJ, { PATH: `${bin}${path.delimiter}${NOBIN}${path.delimiter}${process.env.PATH}` });
+    assert.deepEqual(h.trace, [`${S(PROJ, 'devteam.mjs')} -`], 'cat-file exits 128: the launcher alone');
+    assert.equal(h.status, 1, h.err);
+    assert.match(h.err, /neither origin\/nope nor nope resolves/, 'cat-file exits 128: the refusal');
+    assert.match(h.err, /git couldn't say whether it is: it exited 128/, "cat-file exits 128: says git couldn't say");
+  });
 });
 
 test('L4c: current missing, older or another version: main\'s cli.mjs package install runs for main\'s pin, once, in main\'s checkout, then the install runs', { skip }, () => {
@@ -755,7 +996,7 @@ const pinReaders = () => {
   const calls = [];
   const spy = (cmd, a, o) => { calls.push(a.join(' ')); return spawnSync(cmd, a, o); };
   const take = (name) => findDecl(LAUNCHER, name).text;
-  const f = new Function('spawnSync', 'fs', 'path', `${take('committedPin')}\n${take('plainPin')}\nreturn { committedPin, plainPin };`)(spy, fs, path);
+  const f = new Function('spawnSync', 'fs', 'path', `${take('branchName')}\n${take('committedPin')}\n${take('plainPin')}\nreturn { committedPin, plainPin };`)(spy, fs, path);
   return { ...f, calls };
 };
 

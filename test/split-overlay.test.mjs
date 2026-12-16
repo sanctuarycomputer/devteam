@@ -13,6 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })() ? "the split tool's own test: it reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole), and a split tree (package.json devteam.layout 2), like the package, has its CLI in modules" : false;
 const tool = path.join(root, 'test', 'split', 'split.mjs');
 const FX = path.join(root, 'test', 'fixtures', 'split-overlay');
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|DEVTEAM_)/.test(k)));
@@ -119,7 +120,7 @@ test('O4: --json carries the stale list as `stale`, and the tree is still writte
   assert.ok(stale.read('docs/devteam/scripts/cli.mjs'), 'the tree is written');
 });
 
-test('O5: --verify accepts the declarations a rule or override names as changed, and only those', () => {
+test('O5: --verify accepts the declarations a rule or override names as changed, and only those', { skip: SPLIT_TREE }, () => {
   const v = each.verify();
   assert.equal(v.status, 0, v.stdout + v.stderr);
   assert.match(v.stdout, /accepted as changed by the overlay: greet, whereAmI/);
@@ -141,7 +142,7 @@ test('O6: --verify still names an accepted declaration changed beyond what the o
   } finally { fs.writeFileSync(f, was); }
 });
 
-test('O7: --verify accepts a declaration the overlay adds only where the overlay put it, once', () => {
+test('O7: --verify accepts a declaration the overlay adds only where the overlay put it, once', { skip: SPLIT_TREE }, () => {
   const ok = adds.verify();
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   const two = path.join(adds.out, 'docs/devteam/scripts/lib/two.mjs');
@@ -186,7 +187,7 @@ test('O12: patches from two areas to one file apply in name order, and a conflic
   assert.equal(clash.read('cloud/Dockerfile'), 'FROM node:22\nCOPY docs/devteam /opt/devteam/kit\nCOPY cloud/gateway /opt/devteam/gateway\nCMD ["node"]\n');
 });
 
-test('O13: overrides of one name in two sources are two declarations, both applied', () => {
+test('O13: overrides of one name in two sources are two declarations, both applied', { skip: SPLIT_TREE }, () => {
   const o = (src, text) => (d) => file(d, 'overrides/serve.mjs', `// override serve sha256:${sha256(text)} in ${src}\nfunction serve() { return 'overridden'; }\n`);
   const f = fixture('same-name', [['10-cli', o(CLI, "function serve() { return 'cli'; }")], ['20-gw', o('cloud/gateway.mjs', "function serve() { return route('/'); }")]]);
   assert.deepEqual(conflictsOf(f.j), []);
@@ -204,7 +205,7 @@ test('R1a: an override with an unreadable header refuses', () => refused('header
 test('R1b: a rules.mjs that throws on import refuses', () => refused('load', (d) => file(d, 'rules.mjs', "throw new Error('no');\n")));
 test('R1c: files as a plain file refuses', () => refused('shape', (d) => file(d, 'files', 'a file, not a folder\n')));
 
-test('R2: with no overlay folder the tree is the plain split, reported clean', () => {
+test('R2: with no overlay folder the tree is the plain split, reported clean', { skip: SPLIT_TREE }, () => {
   const f = fixture('none', []);
   assert.equal(f.r.status, 0, f.r.stderr);
   assert.deepEqual(f.j.overlay?.areas, []);
@@ -240,7 +241,7 @@ test('R5: a module the overlay grows past the cap is stale, and --verify names i
 // I: a rule may name an item that is no declaration ('(head)', 'marker <name> start|end') as changed,
 // with its module; --verify accepts and restores it as it does a declaration
 const itemRule = (named) => rule(`const t0 = t.read('${ONE}'); t.write('${ONE}', t0.replace('// a fixture CLI', '// a changed fixture CLI').replace('/* parts end */', '/* parts end */\\nvoid 0;')); return { changed: ${named}, refused: [] };`);
-test('I1: --verify accepts a changed (head) and marker item a rule names with its module', () => {
+test('I1: --verify accepts a changed (head) and marker item a rule names with its module', { skip: SPLIT_TREE }, () => {
   const f = fixture('items', [['10-items', itemRule(`[{ file: '${ONE}', item: '(head)' }, { file: '${ONE}', item: 'marker parts end' }]`)]]);
   assert.deepEqual(f.j.stale, [], f.r.stderr);
   assert.match(f.read(ONE), /^void 0;$/m);
@@ -248,7 +249,7 @@ test('I1: --verify accepts a changed (head) and marker item a rule names with it
   assert.equal(v.status, 0, v.stdout + v.stderr);
   assert.match(v.stdout, /accepted as changed by the overlay: \(head\), marker parts end/);
 });
-test('I2: --verify still names a (head) or marker item a rule changed without naming it', () => {
+test('I2: --verify still names a (head) or marker item a rule changed without naming it', { skip: SPLIT_TREE }, () => {
   const f = fixture('items-unnamed', [['10-items', itemRule(`[{ file: '${ONE}' }]`)]]);
   const v = f.verify();
   assert.match(v.stdout, /changed: \(head\) in docs\/devteam\/scripts\/lib\/one\.mjs/);

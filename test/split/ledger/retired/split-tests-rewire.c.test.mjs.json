@@ -1,0 +1,19 @@
+{
+  "file": "test/split-tests-rewire.c.test.mjs",
+  "source_sha256": "d8b2f41e7a175979e4755d13ea9a2d882a7ee96d72826cea994a73b7ac0cf2f0",
+  "authors": [
+    "kit-1778-retire-old-page-and-split-only-tests"
+  ],
+  "reviewer": "kit-1778's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "W7: a patch in the area is applied after the rule, listed naming its test, and replayed by the test-change check",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks that the split applies a tests-area patch after the rule, in a tree the tool generates at HEAD. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    }
+  ]
+}
