@@ -331,6 +331,14 @@ test('T9: on a pull request touching none of test/split/, apps/, package.json, e
     git(d, 'add', '-A'); git(d, 'commit', '-qm', `move ${from}`);
     assert.equal(scopeOf(base2, git(d, 'rev-parse', 'HEAD'), `move ${from}`), 'tells_only=false\n', `a move out of ${path.dirname(from)}/ gates`);
   }
+  // names git would quote (non-ASCII, a double quote, a backslash, a control character) still match: they gate
+  for (const [i, name] of ['apps/na\u00efve.ts', 'apps/a"b.ts', 'apps/a\\b.ts', 'test/split/\tx.mjs'].entries()) {
+    git(d, 'checkout', '-q', '--detach', base);
+    write(path.join(d, name), 'odd\n');
+    write(path.join(d, 'docs/devteam/scripts/devteam.mjs'), `${JSON.stringify(name)}\n`);
+    git(d, 'add', '-A'); git(d, 'commit', '-qm', `odd name ${JSON.stringify(name)}`);
+    assert.equal(scopeOf(base, git(d, 'rev-parse', 'HEAD'), `odd name ${i}`), 'tells_only=false\n', `${JSON.stringify(name)} gates`);
+  }
   // only what the pull request changes counts: main moving on in apps/ after it branched doesn't make it gate
   git(d, 'checkout', '-q', '--detach', base);
   const pr = commit(d, 'docs/devteam/scripts/devteam.mjs', 'the pull request');

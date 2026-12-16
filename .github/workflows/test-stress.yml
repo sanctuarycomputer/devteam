@@ -448,7 +448,8 @@ jobs:
           fetch-depth: 0
           ref: ${{ env.SHA }}
       # the files the pull request changes, from its base to its head (a move lists both paths, so moving a file out
-      # of apps/ or test/split/ still gates); when they can't be read, false (gate)
+      # of apps/ or test/split/ still gates; -z, so a name with a quote, a backslash, a control or non-ASCII character
+      # isn't quoted out of reach of the match); when they can't be read, false (gate)
       - name: scope
         id: scope
         continue-on-error: true
@@ -459,7 +460,7 @@ jobs:
         run: |
           set -uo pipefail
           tells=false
-          if [ "$EVENT" = pull_request ] && files=$(git diff --no-renames --name-only "$BASE...$SHA"); then
+          if [ "$EVENT" = pull_request ] && files=$(git diff -z --no-renames --name-only "$BASE...$SHA" | tr '\0' '\n'); then
             if ! grep -qE '^(test/split/|apps/|package\.json$)' <<< "$files"; then tells=true; fi
           fi
           echo "tells_only=$tells" >> "$GITHUB_OUTPUT"
