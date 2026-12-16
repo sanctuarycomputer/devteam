@@ -26378,11 +26378,9 @@ function cmdRepair() {
 // sensor's name, repo or prod on a goal reading, detector sensor on the kit's own lines), so a
 // rewrite would have an older kit on a mixed fleet misread a newer kit's lines.
 const OODA = SCHEMA['x-ooda'];
-// outside@1: a record (created_by) or a raw line (by) an outside writer wrote; false for any other value
-const outsideBy = (o) => { const w = o.created_by ?? o.by; return typeof w === 'string' && writerClass(w) === 'outside'; };
 // observe, learn, decide, act, orient, measurement or inbox; null for the work graph and conversation.
 // An act is always Act, whether or not a decision stands behind it.
-const stageOf = (o) => { const s = Object.hasOwn(OODA.stages, o?.type ?? '') ? OODA.stages[o.type] : null; return !s ? null : typeof s === 'string' ? s : s.writer?.[outsideBy(o) ? 'outside' : ''] ?? (Object.hasOwn(s.kind, o.kind ?? '') ? s.kind[o.kind] : s.kind['*']); };
+const stageOf = (o) => { const s = Object.hasOwn(OODA.stages, o?.type ?? '') ? OODA.stages[o.type] : null; return !s ? null : typeof s === 'string' ? s : s.writer?.[typeof (o.created_by ?? o.by) === 'string' ? writerClass(o.created_by ?? o.by) : ''] ?? (Object.hasOwn(s.kind, o.kind ?? '') ? s.kind[o.kind] : s.kind['*']); };
 // The sources each writer may name for itself (observe --source); sensor, metrics and spend are the
 // kit's own, read off its own lines, never given. The supervisor records what the owner said (an
 // answer, a thread, the chat), but never speaks as the owner.
@@ -26405,7 +26403,8 @@ function provenanceOf(o) {
   if (o?.type !== 'observation') return null;
   const cls = writerClass(o.created_by);
   // outside@1: from its writer alone, on a folded record or a raw line, never from a source word another writer gave; ref is its channel
-  if (outsideBy(o)) return { from: 'outside', ref: o.source_channel ?? null };
+  const w = o.created_by ?? o.by;
+  if (typeof w === 'string' && writerClass(w) === 'outside') return { from: 'outside', ref: o.source_channel ?? null };
   const ref = o.source_ref ?? null;
   // a set-aside (an ack, a triage ignore) is the call of whoever made it, not the check it sets
   // aside: it falls to its writer below, though an ignore carries detector sensor
