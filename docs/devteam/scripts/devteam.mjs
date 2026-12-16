@@ -68306,9 +68306,35 @@ function artifactChangedIn(dir, slug, main) {
   const base = mb.status === 0 ? mb.stdout.trim() : '';
   if (!base) return 'unreadable';
   const folder = `${ARTIFACTS_REL}/${slug}`;
-  const diff = responderGit(['diff', '--quiet', base, '--', folder], dir);
-  if (diff.status === 1) return true;
-  if (diff.status !== 0) return 'unreadable';
+  // the diff reads a private copy of the worktree's index, as responderDiffers does (kit-1832): git
+  // diff refreshes a stale index and writes it back under index.lock, optional locks off or not (git
+  // 2.39), which fails the session's own add or commit there; on the copy its refresh writes only the
+  // copy. No index file is an empty one to git, as it is to the diff today. Anything that fails here
+  // fails closed
+  const ip = responderGit(['rev-parse', '--git-path', 'index'], dir);
+  if (ip.status !== 0) return 'unreadable';
+  let tmp = null;
+  try {
+    fs.mkdirSync(path.join(runDir, 'agent'), { recursive: true });
+    tmp = fs.mkdtempSync(path.join(runDir, 'agent', 'draft-index-'));
+    const copy = path.join(tmp, 'index');
+    let fd = null;
+    try { fd = fs.openSync(path.resolve(dir, ip.stdout.replace(/\r?\n$/, '')), 'r'); } catch (e) { if (e.code !== 'ENOENT') return 'unreadable'; }
+    if (fd !== null) {
+      try {
+        // bytes and mtime from one open file, so a rename over the index mid-copy can't mix two. git
+        // judges an entry racy against the index file's own mtime, so the copy keeps it, rounded down
+        // (an older copy only makes more entries racy, never fewer)
+        const st = fs.fstatSync(fd, { bigint: true });
+        fs.writeFileSync(copy, fs.readFileSync(fd));
+        const t = Number(st.mtimeNs / 1000000n - 1n) / 1000;
+        fs.utimesSync(copy, t, t);
+      } finally { fs.closeSync(fd); }
+    }
+    const diff = responderGit(['-c', 'core.splitIndex=false', 'diff', '--quiet', base, '--', folder], dir, { GIT_INDEX_FILE: copy });
+    if (diff.status === 1) return true;
+    if (diff.status !== 0) return 'unreadable';
+  } catch { return 'unreadable'; } finally { if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); }
   const ls = responderGit(['ls-files', '--others', '--exclude-standard', '--', folder], dir);
   if (ls.status !== 0) return 'unreadable';
   return ls.stdout.trim() !== '';
