@@ -13755,6 +13755,65 @@ function outsideRowProblems(row, { as = 'import' } = {}) {
   }
   return problems;
 }
+// outside@1 (kit-1416): an outside row as the fields of its log line, for both writers (observe --source
+// outside and observe-import), so a ported job's lines and imported ones read the same. by is the
+// outside writer. The words become kind, severity and valence; subject, detail and the strings in
+// props are scrubbed; detail is cut, at a character boundary, to what the line has left of LINE_MAX,
+// and detail_cut says how many characters it had, scrubbed and trimmed (past SCRUB_MAX, as given and
+// trimmed). Returns { fields, problems }: fields for
+// appendLog, or null with the problems ([{ field, why }]) that refuse the row.
+//   live   the row is observe's (no id), not an import's
+//   fit    false leaves detail whole, for a secret scan (outsideScan) that sees past the cut
+//   refit  row is a line or its fields already, changed since (outsideScan's redaction): only fitted
+function outsideFields(row, { by, live = false, fit = true, refit = false } = {}) {
+  const system = OUTSIDE_WRITER.exec(String(by))?.[1];
+  if (!system) throw new Error(`outsideFields: ${by} is not an outside writer`);
+  const X = SCHEMA['x-outside'];
+  const refuse = (problems) => ({ fields: null, problems });
+  let fields;
+  if (refit) {
+    if (!isObj(row)) return refuse(outsideRowProblems(row));
+    // a redaction can make a claim link the first pass didn't see (a shorter query): settled again
+    fields = settledClaimLinks({ type: 'observation', op: 'new', ...Object.fromEntries(Object.entries(row).filter(([k]) => !ENVELOPE.includes(k) && !k.startsWith('__'))) });
+    if (!fields) return refuse([{ field: 'row', why: 'has a box claim link (/auth/claim) with more encoded # signs (%23) than can safely be hidden' }]);
+  } else {
+    const as = live ? 'live' : 'import';
+    const given = outsideRowProblems(row, { as });
+    if (given.length) return refuse(given);
+    const clean = (v) => (typeof v === 'string' ? scrubText(v) : Array.isArray(v) ? v.map(clean) : v);
+    // claim links go as appendLog takes them, until none is left: an import's batch isn't written through it, and the line measured is the line written
+    const r = settledClaimLinks({ ...row, subject: clean(row.subject).trim(), detail: clean(row.detail).trim(), ...(row.props ? { props: Object.fromEntries(Object.entries(row.props).map(([k, v]) => [k, clean(v)])) } : {}) });
+    if (!r) return refuse([{ field: 'row', why: 'has a box claim link (/auth/claim) with more encoded # signs (%23) than can safely be hidden' }]);
+    const scrubbed = outsideRowProblems(r, { as });
+    if (scrubbed.length) return refuse(scrubbed.map((p) => ({ ...p, why: `${p.why}, once scrubbed` })));
+    const iso = (t) => (t === undefined ? undefined : new Date(t).toISOString());
+    fields = {
+      type: 'observation', op: 'new', source: 'outside', source_channel: r.source_channel, observed_at: iso(r.observed_at), subject: r.subject, kind: r.kind ?? X.default_kind,
+      severity: r.salience === undefined ? undefined : X.salience[r.salience], valence: r.valence === undefined ? undefined : X.valence[r.valence],
+      detail: r.detail, detail_cut: row.detail.length > SCRUB_MAX ? [...row.detail.trim()].length : undefined, // scrubText cut it already
+      source_key: r.source_key, source_ref: r.source_ref, refs: r.refs,
+      imported: live ? undefined : { system, id: r.id, ...(r.url === undefined ? {} : { url: r.url }), ...(r.props === undefined ? {} : { props: r.props }) },
+      triage: r.triage, sightings: r.sightings, last_seen_at: iso(r.last_seen_at),
+    };
+  }
+  fields = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+  // what integrity will ask of the line, so no fields returned here are refused there
+  const asLine = outsideRowProblems({ ...fields, by }, { as: 'line' });
+  if (asLine.length) return refuse(asLine);
+  const bytes = (f) => Buffer.byteLength(`${JSON.stringify(logLineFor(f, by, `o-00000000-000000000-${by}`))}\n`);
+  const rest = bytes({ ...fields, detail: '', detail_cut: undefined });
+  if (rest > X.caps.rest_bytes) return refuse([{ field: 'row', why: `everything but detail must be at most ${X.caps.rest_bytes} bytes as its log line (${rest})` }]);
+  if (fit && bytes(fields) > LINE_MAX) {
+    const { detail } = fields;
+    fields = { ...fields, detail: '', detail_cut: fields.detail_cut ?? [...detail].length };
+    let room = LINE_MAX - bytes(fields), end = 0;
+    for (const c of detail) { room -= Buffer.byteLength(JSON.stringify(c)) - 2; if (room < 0) break; end += c.length; }
+    fields.detail = detail.slice(0, end);
+    // a cut that keeps only blank space leaves nothing to read
+    if (!fields.detail.trim()) return refuse([{ field: 'detail', why: 'must have text within the room the line leaves it' }]);
+  }
+  return { fields, problems: [] };
+}
 // kit-1418 (outside-door@1): scan outside lines (objects, as they will be written) with gitleaks
 // before they are written: one `gitleaks stdin` over the lines, one JSON line each, with the
 // project's .gitleaks.toml when it has one (as CI scans the landed line), from home's root (its

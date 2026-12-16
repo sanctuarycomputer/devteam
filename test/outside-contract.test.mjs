@@ -164,6 +164,114 @@ test('C10-C11 provenance and stage: outside by the writer, never by the word', (
   assert.match(w.err, /log line refused: an outside writer's lines belong in outside\//, 'C10: and says why');
 });
 
+test('C12-C13 outsideFields: the vocabulary, the scrub, and what it refuses', () => {
+  const row = EXAMPLE[1];
+  const words = { kind: SCHEMA['x-outside'].kinds, salience: { high: 3, medium: 2, low: 1 }, valence: { positive: 1, neutral: 0, negative: -1 } };
+  assert.deepEqual(words.kind, ['lead', 'risk', 'decision', 'question', 'fyi', 'win'], 'C12: the six kinds');
+  const asked = [...words.kind.map((kind) => [{ kind }, 'kind', kind]), ...Object.entries(words.salience).map(([w, n]) => [{ salience: w }, 'severity', n]), ...Object.entries(words.valence).map(([w, n]) => [{ valence: w }, 'valence', n])];
+  probe(asked.map(([more]) => ['outsideFields', { ...row, ...more }, { by: NOTES }])).forEach((r, i) => assert.equal(r.fields?.[asked[i][1]], asked[i][2], `C12: ${JSON.stringify(asked[i][0])}`));
+  const [none, ...wrong] = probe([{}, { kind: 'Risk' }, { salience: 'urgent' }, { valence: 'constructor' }].map((more) => ['outsideFields', { ...row, ...more }, { by: NOTES }]));
+  assert.deepEqual([none.fields.kind, 'severity' in none.fields, 'valence' in none.fields], ['fyi', false, false], 'C12: words left out');
+  wrong.forEach((r, i) => assert.deepEqual([r.fields, r.problems.map((p) => p.field)], [null, [['kind', 'salience', 'valence'][i]]], 'C12: a word off the list'));
+
+  const secret = 'write to ana@acme.example, token=abc123def456, from 203.0.113.9';
+  const [full, live] = probe([
+    ['outsideFields', { ...EXAMPLE[0], subject: 'Ask ana@acme.example', detail: secret, props: { who: 'ana@acme.example', list: ['bo@acme.example', 4], n: 2 } }, { by: NOTES }],
+    ['outsideFields', outsideRows(1, { live: true })[0], { by: MEET, live: true }],
+  ]);
+  assert.equal(full.fields.subject, 'Ask [email]', 'C13: subject');
+  assert.equal(full.fields.detail, 'write to [email], token=[redacted], from [ip]', 'C13: detail');
+  assert.deepEqual(full.fields.imported.props, { who: '[email]', list: ['[email]', 4], n: 2 }, 'C13: strings in props, the rest as they were');
+  assert.deepEqual(drop(full.fields, 'subject', 'detail', 'imported'), { type: 'observation', op: 'new', source: 'outside', source_channel: 'google-meet', observed_at: '2026-07-03T09:30:00.000Z', kind: 'risk', severity: 3, valence: -1, source_key: 'meet.acme-weekly.launch-date', triage: 'acted', sightings: 3, last_seen_at: '2026-07-10T09:30:00.000Z' }, 'C13: the rest of the row, its times in UTC');
+  assert.deepEqual(drop(full.fields.imported, 'props'), { system: 'stacksbot-notion', id: EXAMPLE[0].id, url: EXAMPLE[0].url }, 'C13: where it came from');
+  assert.ok(live.fields && !('imported' in live.fields), 'C13: a live row has no imported');
+  // a claim link's token goes, as appendLog would take it: an import's batch isn't written through appendLog
+  const claim = 'https://box.example/auth/claim#tok3nvalue';
+  const grows = { ...row, subject: `${'x '.repeat(96)}a@b.co` };
+  const [deep, link, nested, trimmed, longer, wide, far, huge] = probe([
+    ['outsideFields', { ...row, detail: `https://box.example/auth/claim?${'a%23'.repeat(12)}b#x` }, { by: NOTES }],
+    ['outsideFields', { ...row, detail: `open ${claim} now` }, { by: NOTES }],
+    ['outsideFields', { ...row, detail: 'open https://box.example/auth/claim?a%23tok3nvalue#x now' }, { by: NOTES }], ['outsideFields', { ...row, subject: ' Ask Acme ', detail: ' A date. ' }, { by: NOTES }],
+    ['outsideFields', grows, { by: NOTES }], ['outsideFields', { ...row, props: { a: 'a@b.co '.repeat(212) } }, { by: NOTES }],
+    ['outsideFields', { ...row, observed_at: '9999-12-31T23:30:00-05:00' }, { by: NOTES }], ['outsideFields', { ...row, detail: ` ${'word '.repeat(4000)}` }, { by: NOTES }],
+  ]);
+  assert.equal(link.fields.detail, 'open https://box.example/auth/claim#… now', 'C13: a claim link');
+  assert.ok(nested.fields.detail.startsWith('open https://box.example/auth/claim?a%23…') && !nested.fields.detail.includes('tok3nvalue'), `C13: a claim link one pass leaves a token in: ${nested.fields.detail}`);
+  assert.deepEqual([deep.fields, deep.problems.map((p) => p.field)], [null, ['row']], 'C13: a claim link too deep to hide');
+  assert.match(deep.problems[0].why, /claim link/, 'C13: a claim link too deep to hide, and says so');
+  assert.deepEqual([trimmed.fields.subject, trimmed.fields.detail], ['Ask Acme', 'A date.'], 'C13: subject and detail trimmed');
+  assert.equal(longer.fields?.subject.length ?? 0, 199, 'C13: a scrub that still fits its cap');
+  assert.deepEqual([wide.fields, wide.problems.map((p) => p.field)], [null, ['props']], 'C13: props past its cap once scrubbed');
+  assert.match(wide.problems[0].why, /once scrubbed/, 'C13: and says so');
+  assert.deepEqual([far.fields, far.problems.map((p) => p.field)], [null, ['observed_at']], 'C13: a time with no four-digit year in UTC');
+  assert.equal(huge.fields.detail_cut, 19999, 'C13: past what the scrub reads, detail_cut is the whole length, trimmed');
+});
+
+test('C14-C15 outsideFields: 1,000 generated rows each fit a line, detail cut at a character and marked', () => {
+  const rows = outsideRows(1000, { wild: true });
+  const lines = probe(rows.map((r) => ['outsideFields', r, { by: NOTES }])).map((r, i) => {
+    assert.ok(r.fields, `C14: row ${i + 1}: ${JSON.stringify(r.problems)}`);
+    const { type, op, ...body } = r.fields;
+    return { v: 1, id: `o-20261215-${String(100000000 + i)}-${NOTES}`, type, op, at: '2026-12-15T10:00:00.000Z', by: NOTES, ...body };
+  });
+  let cut = 0;
+  lines.forEach((l, i) => {
+    const n = Buffer.byteLength(`${JSON.stringify(l)}\n`), whole = rows[i].detail.trim();
+    assert.ok(n <= LINE_MAX, `C14: row ${i + 1} is ${n} bytes`);
+    if (!('detail_cut' in l)) return assert.equal(l.detail, whole, `C14: row ${i + 1} is whole`);
+    cut += 1;
+    assert.equal(l.detail_cut, [...whole].length, `C14: row ${i + 1} says how long it was`);
+    assert.ok(whole.startsWith(l.detail) && l.detail.length < whole.length, `C14: row ${i + 1} keeps its start`);
+    const next = [...whole.slice(l.detail.length)][0];
+    assert.ok(!/[\uD800-\uDBFF]$/.test(l.detail) && n + Buffer.byteLength(JSON.stringify(next)) - 2 > LINE_MAX, `C14: row ${i + 1} is cut at a character, with no room for the next`);
+  });
+  assert.ok(cut > 100 && cut < 900, `C14: some rows are cut and some whole (${cut})`);
+  assert.deepEqual(probe(lines.map((l) => ['integrity', l, `outside/${NOTES}.jsonl`])).filter(Boolean), [], 'C14: integrity takes every one');
+
+  // everything but detail: at most 3,500 bytes as its line, envelope included
+  const wide = (n) => ({ ...EXAMPLE[1], subject: '会'.repeat(200), id: '会'.repeat(200), url: `https://notes.example/${'a'.repeat(400)}`, props: { a: 'x'.repeat(n) } });
+  const rest = (r) => { const { type, op, detail, ...body } = r.fields; return Buffer.byteLength(`${JSON.stringify({ v: 1, id: `o-20261215-100000000-${NOTES}`, type, op, at: '2026-12-15T10:00:00.000Z', by: NOTES, ...body, detail: '' })}\n`); };
+  const [first] = probe([['outsideFields', wide(1), { by: NOTES }]]);
+  const room = 3500 - rest(first) + 1;
+  const [at, over] = probe([room, room + 1].map((n) => ['outsideFields', { ...wide(n), detail: 'y'.repeat(9000) }, { by: NOTES }]));
+  assert.ok(at.fields?.detail.length > 500, `C15: at 3,500 bytes detail keeps its room: ${JSON.stringify(at.problems)}`);
+  assert.deepEqual([over.fields, over.problems.map((p) => p.field)], [null, ['row']], 'C15: past 3,500 bytes');
+  assert.match(over.problems[0].why, /everything but detail must be at most 3500 bytes as its log line \(3501\)/, 'C15: and says so');
+});
+
+test('C16 outsideFields: whole for a scan, then fitted again after a redaction', () => {
+  const row = { ...EXAMPLE[1], detail: 'z'.repeat(6000) };
+  const [whole] = probe([['outsideFields', row, { by: NOTES, fit: false }]]);
+  assert.equal(whole.fields.detail.length, 6000, 'C16: fit false leaves detail whole');
+  const line = { v: 1, id: `o-20261215-100000000-${NOTES}`, at: '2026-12-15T10:00:00.000Z', by: NOTES, ...whole.fields, detail: `[secret]${'z'.repeat(5990)}` };
+  const [again] = probe([['outsideFields', line, { by: NOTES, refit: true }]]);
+  assert.equal(again.fields.detail_cut, 5998, 'C16: cut now, and marked');
+  const { type, op, ...body } = again.fields;
+  const [twice, longer] = probe([['outsideFields', again.fields, { by: NOTES, refit: true }], ['outsideFields', { ...again.fields, detail: `[secret]${again.fields.detail}` }, { by: NOTES, refit: true }]]);
+  assert.deepEqual(twice.fields, again.fields, 'C16: a line that fits is left as it is');
+  assert.equal(longer.fields.detail_cut, 5998, 'C16: cut again, its first length kept');
+  const spaced = { ...again.fields, detail: `${again.fields.detail.slice(0, -1)} ` };
+  const [kept, ...none] = probe([spaced, null, 'text', []].map((x) => ['outsideFields', x, { by: NOTES, refit: true }]));
+  assert.deepEqual(kept.fields, spaced, 'C16: a fitted line cut after a space is left as it is');
+  assert.deepEqual(none.map((r) => [r.fields, r.problems.map((p) => p.field)]), [[null, ['row']], [null, ['row']], [null, ['row']]], 'C16: a refit of no object is a problem');
+  // a redaction that shortens a claim link's query past the rule's cap brings it into reach: settled again
+  const reach = { ...again.fields, detail: `https://box.example/auth/claim?${'q'.repeat(2040)}${'k'.repeat(20)}#tok3nvalue` };
+  const [blank, near] = probe([['outsideFields', { ...again.fields, detail: `${' '.repeat(5000)}text` }, { by: NOTES, refit: true }], ['outsideFields', { ...reach, detail: reach.detail.replace('k'.repeat(20), '[secret]') }, { by: NOTES, refit: true }]]);
+  assert.deepEqual([blank.fields, blank.problems.map((p) => p.field)], [null, ['detail']], 'C16: a cut that leaves only blank space');
+  assert.ok(near.fields && !near.fields.detail.includes('tok3nvalue'), `C16: a claim link a redaction brought into reach: ${near.fields?.detail.slice(-30)}`);
+  // its own run: a refit that can't hide a link must say so, not throw
+  fs.writeFileSync(CALLS, JSON.stringify([['outsideFields', { ...again.fields, detail: `https://box.example/auth/claim?${'a%23'.repeat(12)}b#x` }, { by: NOTES, refit: true }]]));
+  const run = spawnSync(process.execPath, [PROBE], { cwd: F.old, env: { ...F.env({}), DEVTEAM_OWN_KIT: '1', OUTSIDE_CALLS: CALLS }, encoding: 'utf8', timeout: 120000 });
+  const deep = run.status === 0 ? JSON.parse(run.stdout)[0] : { fields: 'threw', problems: [] };
+  assert.deepEqual([deep.fields, deep.problems.map((p) => p.field)], [null, ['row']], 'C16: a refit with a claim link too deep to hide');
+  const bad = probe([{ subject: 'x'.repeat(201) }, { detail: ' ' }, { detail: undefined }, { imported: { ...again.fields.imported, props: { a: 'x'.repeat(1500) } } }].map((more) => ['outsideFields', { ...again.fields, ...more }, { by: NOTES, refit: true }]));
+  assert.deepEqual(bad.map((r) => [r.fields, r.problems.map((p) => p.field)]), [['subject'], ['detail'], ['detail'], ['imported']].map((f) => [null, f]), 'C16: a line integrity would refuse is a problem, not fields');
+  const thrown = spawnSync(process.execPath, [PROBE], { cwd: F.old, env: { ...F.env({}), DEVTEAM_OWN_KIT: '1', OUTSIDE_CALLS: (fs.writeFileSync(CALLS, JSON.stringify([['outsideFields', row, { by: 'supervisor' }]])), CALLS) }, encoding: 'utf8', timeout: 120000 });
+  assert.notEqual(thrown.status, 0, 'C16: a by that is no outside writer throws');
+  assert.match(thrown.stderr, /outsideFields: supervisor is not an outside writer/, 'C16: and says so');
+  assert.equal(Buffer.byteLength(`${JSON.stringify({ v: 1, id: line.id, type, op, at: line.at, by: NOTES, ...body })}\n`), LINE_MAX, 'C16: to the byte');
+});
+
 test('C17-C18 outsideRowProblems: the example passes; each cap and type names its one field', () => {
   const [ok, min, live] = probe([['outsideRowProblems', EXAMPLE[0]], ['outsideRowProblems', EXAMPLE[1]], ['outsideRowProblems', { ...drop(EXAMPLE[1], 'id'), source_ref: 'notes/1', refs: ['kit-12-fix'] }, { as: 'live' }]]);
   assert.deepEqual([ok, min, live], [[], [], []], 'C17: the example rows, and a live one');
