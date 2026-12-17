@@ -7,7 +7,7 @@
 //   same markup  with the stubs unfilled, the thread card's parts are the ones drawn before the seam (BEFORE, from main at
 //                9a0fe64b8) but for EDITS, the page's own changes to them, each with its PR. A case whose stub is filled by
 //                now skips, saying which.
-//   behaviour    what the page's lines do that a drawn string doesn't show: #941, #1244, #830, #967, #1295.
+//   behaviour    what the page's lines do that a drawn string doesn't show: #941, #1062, #1244, #1216, #830, #967, #1295.
 // A part is loaded by test/lib/load-part.mjs, its imports replaced; a part that fails to load fails its own case.
 // The .ts files are read or imported as they are, so a Node that strips no TypeScript types (before 22.18) skips.
 //   node test/apps-thread-seam.test.mjs --print-before   prints the strings BEFORE holds, from the code as it is
@@ -111,7 +111,6 @@ if (!PRINT) test('stubs: one that gives something else while still listed as unf
     try { assert.throws(() => gives(n), assert.AssertionError, n); } finally { parts[n] = was; }
   }
 });
-
 if (!PRINT) test("stubs: each part's boot hook is run once by thread's client, after bootThread", () => {
   const src = read(`${DASH}views/thread/client.tsx`);
   const body = src.slice(src.indexOf('useEffect(() =>'));
@@ -203,7 +202,10 @@ const THREAD = {
     { ...TURN, id: 'u-5', by: 'supervisor', text: 'five' },
   ],
 };
+const PAGE_AT = { kind: 'page', view: '#board', at: { x: 1, y: 2 }, quote: 'Board' }, ART = { kind: 'artifact', slug: 'mock', at: 'main', fp: 'f1' };
+const CTXS = { 'an item': THREAD.subject, 'a page': PAGE_AT, 'an artifact': ART, 'no subject': null };
 const turns = (t, ...a) => { const c = world(); return run(c, cut('views/thread/thread.ts', 'tlQuestion', 'tlDone', 'tlTurnBody', 'tlTurns'), 'tlTurns').tlTurns(t, ...a); };
+const ctxHead = (s, note) => { const c = world(); return run(c, cut('views/threads-panel/panel.ts', 'tlCtx'), 'tlCtx').tlCtx(s, 'A <thread>', note); };
 // the card's body over elements that record what is written: each one's HTML, words and hidden
 function body(t) {
   const c = world();
@@ -222,6 +224,8 @@ function body(t) {
   return [`<bar ${[...bar.cls].sort().join(' ')}>${bar.added.join('')}${head.added.join('')}</bar>`, ...seen.map(([id, e]) => `<el id="${id}"${e.hidden ? ' hidden' : ''}>${e.html || esc(e.textContent)}</el>`)].join('');
 }
 const ask = (q) => { const c = world({ askShown: () => q }); return run(c, cut('views/thread/thread.ts', 'askHtml'), 'askHtml').askHtml(); };
+const rowCode = () => cut('views/threads-panel/panel.ts', 'thRow', 'thListHtml') + cut('views/threads-panel/feed.ts', 'feedThread', 'feedRowHtml');
+const rows = (f, over) => { const c = world(over); return f(run(c, rowCode(), 'thRow', 'thListHtml', 'feedThread', 'feedRowHtml')); };
 function pins() {
   let got = null;
   const c = world({ tlTargetRect: () => ({ left: 10, right: 110, top: 20, bottom: 60 }), tlHeld: () => false, tlPinsInto: (_b, p) => { got = p; }, tsWatch() {}, tsPins() {} });
@@ -235,9 +239,16 @@ const CASES = {
   turns: [TURNS, () => turns(THREAD)],
   'turns, with questions folded': [TURNS, () => turns(THREAD, true)],
   "a pending thread's turns": [TURNS, () => turns({ ...THREAD, id: 'pending-1', questions: [], turns: [{ ...TURN, by: 'owner', text: 'hi', pending: true }] }, true)],
+  'the frame': [[], () => run(world(), cut('views/threads-panel/panel.ts', 'tlCardFrame'), 'tlCardFrame').tlCardFrame()],
+  ...Object.fromEntries(Object.entries(CTXS).flatMap(([k, s]) => [[`the head, ${k}`, [['sjCard'], () => ctxHead(s, '')]], [`the head, ${k}, with a note`, [['sjCard'], () => ctxHead(s, 'changed since')]]])),
   'the body': [[...TURNS, 'sjCard', 'qaOf'], () => body(THREAD)],
   'the body, an outcome proposed': [[...TURNS, 'sjCard', 'qaOf'], () => body({ ...THREAD, ready: { at: LATER, outcome: 'Done' } })],
   'the body, resolved': [[...TURNS, 'sjCard', 'qaOf'], () => body({ ...THREAD, status: 'resolved', outcome: 'Done' })],
+  'a row': [['sjPeek'], () => rows(({ thRow }) => thRow(THREAD, new Map([['t-1', 1]])))],
+  "the feed's row": [['sjPeek', 'tlDot'], () => rows(({ feedThread }) => feedThread(THREAD, new Map()).html)],
+  "the feed's row, replying": [['sjPeek', 'tlDot'], () => rows(({ feedThread }) => feedThread({ ...THREAD, working: true }, new Map()).html)],
+  "the feed's question row": [[], () => rows(({ feedRowHtml }) => ['#goal/g-1', null].map((chipHref) => feedRowHtml({ key: 'q:q-1', el: 'q-q-1', k: 'Question', chip: 'A <goal>', chipHref, at: AT, title: 'Which?', last: 'one', ask: true, st: 'you' })).join('\n'))],
+  'the back row': [['copyLinkButton'], () => rows(({ thListHtml }) => thListHtml(), { thCurrent: () => THREAD })],
   pins: [['liveIs'], () => pins()],
   "the terminal's question": [[], () => ask({ kind: 'menu', digest: 'd1', token: 'k', question: 'Go?', hint: 'Esc to cancel', options: [{ n: 1, label: 'Yes' }] })],
   "the terminal's limit": [[], () => ask({ kind: 'limit', text: 'stopped' })],
@@ -247,9 +258,23 @@ const BEFORE = {
   "turns": "<div class=\"tl-turn owner\"><div class=\"tl-text\">one &lt;b&gt;</div><div class=\"meta\">You · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div><div class=\"tl-turn supervisor\"><div class=\"tl-text ctx\">two</div><div class=\"tl-refs\"><span class=\"tl-ref\">goal:g-1</span></div><div class=\"meta\">Supervisor · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div><div class=\"tl-turn owner\"><div class=\"tl-text\"></div><div class=\"chips\">1</div><div class=\"meta\">Pat via a laptop · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div><div class=\"tl-turn supervisor\"><div class=\"card small tl-q\"><div>Which?</div><div class=\"meta\">answered </div></div><div class=\"meta\">The agent on kit-1-a · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div><div class=\"tl-turn supervisor\"><div class=\"tl-text ctx\">five</div><div class=\"meta\">Supervisor · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div>",
   "turns, with questions folded": "<div class=\"tl-turn owner\"><div class=\"tl-text\">one &lt;b&gt;</div><div class=\"meta\">You · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div><div class=\"tl-turn supervisor\"><div class=\"tl-text ctx\">two</div><div class=\"tl-refs\"><span class=\"tl-ref\">goal:g-1</span></div><div class=\"meta\">Supervisor · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div><div class=\"tl-turn owner\"><div class=\"tl-text\"></div><div class=\"chips\">1</div><div class=\"meta\">Pat via a laptop · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div><div class=\"tl-turn supervisor\"><div class=\"card small tl-q\"><div>Which?</div><div class=\"meta\">answered </div></div><div class=\"meta\">The agent on kit-1-a · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div><div class=\"tl-turn supervisor\"><div class=\"tl-text ctx\">five</div><div class=\"meta\">Supervisor · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div>",
   "a pending thread's turns": "<div class=\"tl-turn owner\"><div class=\"tl-text\">hi</div><div class=\"meta\">You · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div>",
+  "the frame": "<div class=\"tl-head\"><button type=\"button\" class=\"linkish\" id=\"tl-c-nr\" hidden></button><span class=\"tl-title\" id=\"tl-c-title\"></span><span class=\"grow\"></span><button type=\"button\" class=\"ghost\" data-tl-close aria-label=\"Close\">×</button></div>\n  <div id=\"tl-c-ask\"></div><div id=\"tl-c-ctx\"></div><div class=\"tl-turns\" id=\"tl-c-turns\"></div>\n  <div class=\"tl-compose tl-bar\" id=\"tl-c-bar\"><div class=\"tl-bar-h\"><div class=\"tl-st small muted\"><span id=\"tl-c-state\" role=\"status\" aria-live=\"polite\"></span></div><span id=\"tl-c-prop\" class=\"tl-prop\" hidden>An outcome is proposed</span><span id=\"tl-c-acts\"></span></div><div id=\"tl-c-ready\"></div><div class=\"tl-reply\"><div class=\"cbox\" data-key=\"\"><textarea id=\"tl-c-text\" rows=\"1\" placeholder=\"Message\"></textarea><button type=\"button\" data-tl-send>Send</button></div></div><div class=\"row-inline\"><span class=\"small dim\" id=\"tl-c-bytes\"></span><span class=\"grow\"></span><span class=\"err\" id=\"e-tl\"></span></div></div>",
+  "the head, an item": "<details class=\"tl-ctx\"><summary><i class=\"icon-mouse-pointer-click\" aria-hidden=\"true\"></i><b>A &lt;thread&gt;</b><span class=\"muted small\">Goals</span></summary><div class=\"kv\"><span>ref</span><code>goal:g-1</code><span>quote</span><code>Goal</code></div></details>",
+  "the head, an item, with a note": "<details class=\"tl-ctx\"><summary><i class=\"icon-mouse-pointer-click\" aria-hidden=\"true\"></i><b>A &lt;thread&gt;</b><span class=\"muted small\">Goals · changed since</span></summary><div class=\"kv\"><span>ref</span><code>goal:g-1</code><span>quote</span><code>Goal</code></div></details>",
+  "the head, a page": "<details class=\"tl-ctx\"><summary><i class=\"icon-map-pin\" aria-hidden=\"true\"></i><b>A &lt;thread&gt;</b><span class=\"muted small\">Board</span></summary><div class=\"kv\"><span>view</span><code>#board</code><span>at</span><code>{&quot;x&quot;:1,&quot;y&quot;:2}</code><span>quote</span><code>Board</code></div></details>",
+  "the head, a page, with a note": "<details class=\"tl-ctx\"><summary><i class=\"icon-map-pin\" aria-hidden=\"true\"></i><b>A &lt;thread&gt;</b><span class=\"muted small\">Board · changed since</span></summary><div class=\"kv\"><span>view</span><code>#board</code><span>at</span><code>{&quot;x&quot;:1,&quot;y&quot;:2}</code><span>quote</span><code>Board</code></div></details>",
+  "the head, an artifact": "<details class=\"tl-ctx\"><summary><i class=\"icon-map-pin\" aria-hidden=\"true\"></i><b>A &lt;thread&gt;</b><span class=\"muted small\">mock</span></summary><div class=\"kv\"><span>slug</span><code>mock</code><span>at</span><code>main</code><span>fp</span><code>f1</code></div></details>",
+  "the head, an artifact, with a note": "<details class=\"tl-ctx\"><summary><i class=\"icon-map-pin\" aria-hidden=\"true\"></i><b>A &lt;thread&gt;</b><span class=\"muted small\">mock · changed since</span></summary><div class=\"kv\"><span>slug</span><code>mock</code><span>at</span><code>main</code><span>fp</span><code>f1</code></div></details>",
+  "the head, no subject": "<details class=\"tl-ctx\"><summary><i class=\"icon-message-circle\" aria-hidden=\"true\"></i><b>A &lt;thread&gt;</b><span class=\"muted small\">no subject</span></summary></details>",
+  "the head, no subject, with a note": "<details class=\"tl-ctx\"><summary><i class=\"icon-message-circle\" aria-hidden=\"true\"></i><b>A &lt;thread&gt;</b><span class=\"muted small\">no subject · changed since</span></summary></details>",
   "the body": "<bar ></bar><el id=\"tl-c-acts\"><button type=\"button\" class=\"ghost\" data-tl-resolve>Resolve</button></el><el id=\"tl-c-bar\"></el><el id=\"tl-c-ctx\"><details class=\"tl-ctx\"><summary><i class=\"icon-mouse-pointer-click\" aria-hidden=\"true\"></i><b>A &lt;thread&gt;</b><span class=\"muted small\">Goals · not on the page now</span></summary><div class=\"kv\"><span>ref</span><code>goal:g-1</code><span>quote</span><code>Goal</code></div></details></el><el id=\"tl-c-note\"></el><el id=\"tl-c-prop\" hidden></el><el id=\"tl-c-state\"></el><el id=\"tl-c-text\"></el><el id=\"tl-c-title\">A &lt;thread&gt;</el><el id=\"tl-c-turns\"><div class=\"tl-turn owner\"><div class=\"tl-text\">one &lt;b&gt;</div><div class=\"meta\">You · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div><div class=\"tl-turn supervisor\"><div class=\"tl-text ctx\">two</div><div class=\"tl-refs\"><span class=\"tl-ref\">goal:g-1</span></div><div class=\"meta\">Supervisor · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div><div class=\"tl-turn owner\"><div class=\"tl-text\"></div><div class=\"chips\">1</div><div class=\"meta\">Pat via a laptop · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div><div class=\"tl-turn supervisor\"><div class=\"card small tl-q\"><div>Which?</div><div class=\"meta\">answered </div></div><div class=\"meta\">The agent on kit-1-a · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div><div class=\"tl-turn supervisor\"><div class=\"tl-text ctx\">five</div><div class=\"meta\">Supervisor · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div></el>",
   "the body, an outcome proposed": "<bar res></bar><el id=\"tl-c-acts\"><button type=\"button\" class=\"ghost\" data-tl-resolve>Resolve</button></el><el id=\"tl-c-bar\"></el><el id=\"tl-c-ctx\"><details class=\"tl-ctx\"><summary><i class=\"icon-mouse-pointer-click\" aria-hidden=\"true\"></i><b>A &lt;thread&gt;</b><span class=\"muted small\">Goals · not on the page now</span></summary><div class=\"kv\"><span>ref</span><code>goal:g-1</code><span>quote</span><code>Goal</code></div></details></el><el id=\"tl-c-note\"></el><el id=\"tl-c-prop\"></el><el id=\"tl-c-ready\">[resolve]</el><el id=\"tl-c-state\"></el><el id=\"tl-c-text\"></el><el id=\"tl-c-title\">A &lt;thread&gt;</el><el id=\"tl-c-turns\"><div class=\"tl-turn owner\"><div class=\"tl-text\">one &lt;b&gt;</div><div class=\"meta\">You · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div><div class=\"tl-turn supervisor\"><div class=\"tl-text ctx\">two</div><div class=\"tl-refs\"><span class=\"tl-ref\">goal:g-1</span></div><div class=\"meta\">Supervisor · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div><div class=\"tl-turn owner\"><div class=\"tl-text\"></div><div class=\"chips\">1</div><div class=\"meta\">Pat via a laptop · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div><div class=\"tl-turn supervisor\"><div class=\"card small tl-q\"><div>Which?</div><div class=\"meta\">answered </div></div><div class=\"meta\">The agent on kit-1-a · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div><div class=\"tl-turn supervisor\"><div class=\"tl-text ctx\">five</div><div class=\"meta\">Supervisor · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div></el>",
   "the body, resolved": "<bar ></bar><el id=\"tl-c-acts\"><button type=\"button\" class=\"ghost\" data-tl-reopen>Reopen</button></el><el id=\"tl-c-bar\"></el><el id=\"tl-c-ctx\"><details class=\"tl-ctx\"><summary><i class=\"icon-mouse-pointer-click\" aria-hidden=\"true\"></i><b>A &lt;thread&gt;</b><span class=\"muted small\">Goals · not on the page now</span></summary><div class=\"kv\"><span>ref</span><code>goal:g-1</code><span>quote</span><code>Goal</code></div></details></el><el id=\"tl-c-note\"></el><el id=\"tl-c-prop\" hidden></el><el id=\"tl-c-state\">Resolved: Done. Writing reopens it.</el><el id=\"tl-c-text\"></el><el id=\"tl-c-title\">A &lt;thread&gt;</el><el id=\"tl-c-turns\"><div class=\"tl-turn owner\"><div class=\"tl-text\">one &lt;b&gt;</div><div class=\"meta\">You · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div><div class=\"tl-turn supervisor\"><div class=\"tl-text ctx\">two</div><div class=\"tl-refs\"><span class=\"tl-ref\">goal:g-1</span></div><div class=\"meta\">Supervisor · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div><div class=\"tl-turn owner\"><div class=\"tl-text\"></div><div class=\"chips\">1</div><div class=\"meta\">Pat via a laptop · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div><div class=\"tl-turn supervisor\"><div class=\"card small tl-q\"><div>Which?</div><div class=\"meta\">answered </div></div><div class=\"meta\">The agent on kit-1-a · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div><div class=\"tl-turn supervisor\"><div class=\"tl-text ctx\">five</div><div class=\"meta\">Supervisor · <span data-age=\"2026-01-01T00:00:00Z\" title=\"WHEN 2026-01-01T00:00:00Z\">3 h</span></div></div></el>",
+  "a row": "<li><button type=\"button\" class=\"th-row st-you\" data-tl-open=\"t-1\"><span class=\"th-st y\" role=\"img\" aria-label=\"Your move\" title=\"Your move\"></span><span class=\"th-s\"><span class=\"pinchip\">1</span><span class=\"th-where\">Goals</span></span><span class=\"th-tm\">3 h</span><span class=\"th-w\">A &lt;thread&gt;</span></button></li>",
+  "the feed's row": "<li><button type=\"button\" class=\"th-row st-you\" data-feed=\"thread:t-1\" data-tl-open=\"t-1\"><span class=\"th-st y\" role=\"img\" aria-label=\"Your move\" title=\"Your move\"></span><span class=\"th-s\"><span class=\"k k-thread\">Thread</span><span class=\"th-where sj-chip\">Goals</span></span><span class=\"th-tm\">3 h</span><span class=\"th-w\">A &lt;thread&gt;</span><span class=\"th-last\">Supervisor: five</span></button></li>",
+  "the feed's row, replying": "<li><button type=\"button\" class=\"th-row st-you\" data-feed=\"thread:t-1\" data-tl-open=\"t-1\"><span class=\"th-st y\" role=\"img\" aria-label=\"Your move\" title=\"Your move\"></span><span class=\"th-s\"><span class=\"k k-thread\">Thread</span><span class=\"th-where sj-chip\">Goals</span></span><span class=\"th-tm\">3 h</span><span class=\"th-w\">A &lt;thread&gt;</span><span class=\"th-last\">Supervisor is replying…</span></button></li>",
+  "the feed's question row": "<li><button type=\"button\" class=\"th-row st-you\" data-feed=\"q:q-1\" data-feed-el=\"q-q-1\"><span class=\"th-s\"><span class=\"k\">Question</span><span class=\"sj-chip\">A &lt;goal&gt;</span></span><span class=\"th-tm\">3 h</span><span class=\"th-w\">Which?</span><span class=\"th-last ask\">one</span></button></li>\n<li><button type=\"button\" class=\"th-row st-you\" data-feed=\"q:q-1\" data-feed-el=\"q-q-1\"><span class=\"th-s\"><span class=\"k\">Question</span><span class=\"sj-chip\">A &lt;goal&gt;</span></span><span class=\"th-tm\">3 h</span><span class=\"th-w\">Which?</span><span class=\"th-last ask\">one</span></button></li>",
+  "the back row": "<div class=\"th-back\"><button type=\"button\" class=\"ghost icon-btn\" data-tl-back aria-label=\"Back to the threads\" title=\"Back to the threads\"><i class=\"icon-arrow-left\" aria-hidden=\"true\"></i></button><span class=\"th-bt\">A &lt;thread&gt;</span></div>",
   "pins": "[{\"id\":\"t-1\",\"cls\":\"tl-pin\",\"left\":\"100px\",\"top\":\"10px\",\"label\":\"Thread 1\",\"html\":\"1\"}]",
   "the terminal's question": "<div class=\"card ask\" data-ask=\"d1\"><div><i class=\"icon-triangle-alert\" aria-hidden=\"true\"></i> <b>The supervisor's terminal is asking</b></div>\n    <pre class=\"ask-q\">Go?</pre>\n    <div class=\"ask-opts\"><button type=\"button\" class=\"ghost\" data-ask-option=\"1\">1. Yes</button><button type=\"button\" class=\"ghost\" data-ask-esc>Esc</button></div>\n    <div class=\"small muted ask-hint\">Esc to cancel</div>\n    <div class=\"small muted\">Your click sends that option's number, or Esc, to the terminal and nothing else. Words in a thread never answer it; they wait until it is answered.</div><div class=\"err small\"></div></div>",
   "the terminal's limit": "<div class=\"card ask\" data-ask-kind=\"limit\"><div><i class=\"icon-triangle-alert\" aria-hidden=\"true\"></i> <b>The supervisor is stopped at a usage limit</b></div>\n    <pre class=\"ask-q\">stopped</pre>\n    <div class=\"small muted\">Nothing to click here. With account rotation set up, the dashboard restarts it once an account has room; otherwise answer it in the terminal. Messages for the supervisor wait until it is answered; words in a thread never answer it.</div><div class=\"err small\"></div></div>",
@@ -259,8 +284,14 @@ const QA = '<div id="tl-c-qa"></div>', QA_BACK = '<button type="button" class="g
 const IDS = THREAD.turns.map((u) => u.id);
 const EDITS = {
   "a turn's id (#1155)": (s, name) => { let i = 0; return name.startsWith('a pending') ? s : s.replace(/<div class="tl-turn (?:owner|supervisor)"/g, (m) => `${m} data-u="${IDS[i++]}"`); },
+  "the session's badge (#1216)": (s) => s.replace('id="tl-c-title"></span>', '$&<span class="tl-badge small" id="tl-c-badge" hidden></span>'),
+  'the Terminal button (#1216)': (s) => s.replace('<button type="button" class="ghost" data-tl-close', '<button type="button" class="ghost mini" data-tl-term hidden title="This thread\'s agent, in its own terminal">Terminal</button>$&'),
+  'the spot slot (#1216)': (s) => s.replace('<div class="tl-reply">', '<div id="tl-c-spot"></div>$&'),
+  'the chip slot (#830)': (s) => s.replace('<div class="tl-reply">', '<div id="tl-c-chip"></div>$&'),
   "the bar's question slot (#926)": (s) => s.replace('</bar>', `${QA}$&`),
   'Back to the question (#926)': (s) => s.replace('</bar>', `${QA_BACK}$&`),
+  'one line for no subject (#925)': (s) => s.replace(/<details class="tl-ctx"><summary>(<i class="icon-message-circle"[^]*?)<\/summary><\/details>/, '<div class="tl-ctx tl-ctx-line">$1</div>'),
+  "the goal chip's link (#925)": (s, name) => (name === "the feed's question row" ? s.replace('<span class="sj-chip">', '<span class="sj-chip" data-sj-peek="#goal/g-1">') : s),
   "the question's error line gone (#1244)": (s) => s.replace('<div class="err small"></div>', ''),
 };
 const edited = (name, without = null) => Object.entries(EDITS).reduce((s, [n, f]) => (n === without ? s : f(s, name)), BEFORE[name]);
@@ -286,6 +317,24 @@ test('same markup: every named edit is in some case, and leaving it out, a chang
 });
 
 // ---- behaviour ----
+test('feedDraw and thBack are on the page, once each', () => {
+  const all = fs.readdirSync(path.join(ROOT, DASH), { recursive: true }).filter((f) => /\.tsx?$/.test(f)).map((f) => read(`${DASH}${f}`)).join('\n');
+  for (const n of ['feedDraw', 'thBack']) assert.equal(all.split(`expose('${n}', ${n})`).length, 2, n);
+});
+test("a published tree's artifact keeps its tree in the address (#1062)", async () => {
+  const { artHref } = await load(`${DASH}lib/words-plain.ts`);
+  assert.equal(artHref('mock', 'tree:abc'), '#artifact/tree/abc/mock');
+  assert.equal(artHref('mock', 'main'), '#artifact/main/mock');
+  assert.equal(artHref('mock', 'kit-1-a'), '#artifact/wt/kit-1-a/mock');
+  const go = (AV) => {
+    const c = world({ artHref, viewerState: { AV, TS: {} } });
+    run(c, cut('views/threads-panel/panel.ts', 'tlGoTo'), 'tlGoTo').tlGoTo({ kind: 'artifact', slug: 'mock', at: 'tree:abc' });
+    return c.location.hash;
+  };
+  assert.equal(go(null), '#artifact/tree/abc/mock', 'the version the thread is on');
+  assert.equal(go({ slug: 'mock', at: 'main' }), '#artifact/tree/abc/mock', 'another version is up');
+  assert.equal(go({ slug: 'mock', at: 'tree:abc' }), '#overview', 'it is up already');
+});
 test("a draft finds its Inbox card again after a redraw, only among the Inbox's own (#941)", () => {
   const draw = (here) => {
     const c = world();
@@ -333,6 +382,26 @@ test("Not yet and Reopen send the turn shown with them (#830)", async () => {
   await press('data-tl-reopen');
   assert.deepEqual(JSON.parse(JSON.stringify(acts)), [['thread-say', { id: 't-1', text: 'Not yet', shown: 'u-5' }], ['thread-reopen', { id: 't-1', shown: 'u-5' }]]);
 });
+test('a Shift-click with a thread open starts a new thread until kit-1769 draws the spot (#1216)', async (t) => {
+  if (parts.tlSessions && !unfilled.has('tlSessions')) return void t.skip('filled: tlSessions');
+  const hitOn = async (over = {}) => {
+    const c = world({ fetch: async () => ({ ok: true, json: async () => ({ threads: [THREAD], supervisor: {}, sessions: { 't-1': { state: 'working' } } }) }), parseSettingView: () => null, parseSuggView: () => null, ...over });
+    const f = run(c, cut('views/threads-panel/panel.ts', 'tlRefresh', 'tlStart'), 'tlRefresh', 'tlStart');
+    threadsPanelState.TL.threads = [THREAD];
+    threadsPanelState.TL.have = 0;
+    threadsPanelState.TL.open = 't-1';
+    await f.tlRefresh();
+    threadsPanelState.TL.open = 't-1';
+    f.tlStart({ subject: { kind: 'artifact', slug: 'mock', at: 'main', path: 'index.html', point: { x: 1, y: 2 } }, title: 'A spot', x: 3, y: 4 });
+    return threadsPanelState.TL;
+  };
+  const TL = await hitOn();
+  assert.equal(TL.draft?.subject?.slug, 'mock', 'a new thread is started');
+  assert.equal(TL.spot ?? null, null, 'no spot is set');
+  // the sessions given through, the same click would set a spot nothing shows
+  if (parts.tlSessions) assert.equal((await hitOn({ tlSessions: (m) => m })).draft, null);
+});
+
 // the Send, its module imported alone and wired with fakes
 let seq = 0;
 async function send({ text = 'hello', thread = THREAD, els = {} } = {}) {
@@ -353,7 +422,6 @@ async function send({ text = 'hello', thread = THREAD, els = {} } = {}) {
   for (const [k, v] of Object.entries(wires)) { try { m.wireThreadSend({ [k]: v }); } catch {} } // a name the module doesn't take yet
   return { el, TL, pressed, go: (words) => { el['tl-c-text'].value = words; m.tlSend(); return pressed[pressed.length - 1]; } };
 }
-
 test('the same words sent again after a failure carry the same Send id, and the turn shown (#830)', async () => {
   const s = await send();
   const first = s.go('hello'), body1 = first.build().body;
