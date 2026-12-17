@@ -27,14 +27,16 @@ test('W3 with main pinning layout 1 or nothing, a kit file change restarts as to
   await within(() => d.starts().some((s) => s.line.includes('started (kit B)')), 'W3 nothing pinned: the kit file change restarted it');
   assert.equal(alive(first), false, 'W3 the old process is gone');
   await within(async () => (await hello(d.port))?.kit, 'W3 kit B answers');
-  // a kit that keeps changing (a sync still writing) is waited for: two equal polls first. The churn
-  // appends a line every 50 ms (kit-1662): a few bytes, never a truncated or empty file. A try is
-  // evidence only while the kit did keep changing: no two appends GAP_MS or more apart. A runner that
-  // starves this process stops the churn, the kit truly settles, and the restart that gets is right;
+  // a kit that keeps changing (a sync still writing) is waited for: two equal polls first. Each try
+  // appends one fixed-width line, then rewrites its digits in place every 50 ms (kit-1662): a few bytes,
+  // never a truncated or empty file, and the file's size held still, so a watcher that judged a change
+  // by size alone would miss it. A try is evidence only while the kit did keep changing: no two writes
+  // GAP_MS or more apart. A runner that starves this process stops the churn, the kit truly settles,
+  // and the restart that gets is right;
   // that try is waited out and the churn runs again: the kit is rewritten once with its start line
   // marked with the try's number, and a start of that mark (so of a kit read after every write) answers.
   const re = /restarting: /;
-  const GAP_MS = 500; // half a poll: three equal polls span at least one whole poll
+  const GAP_MS = 500; // three equal polls span two polls (about 2 s), and a write every 500 ms changes the file between any two
   let before;
   let startsBefore;
   for (let tries = 1; ; tries++) {
@@ -43,14 +45,17 @@ test('W3 with main pinning layout 1 or nothing, a kit file change restarts as to
     let last = Date.now();
     let gap = 0;
     const churnEnd = last + 4000;
+    const at = fs.statSync(t.dt).size;
     for (let i = 0; Date.now() < churnEnd; i++) {
-      fs.appendFileSync(t.dt, `// churn ${tries}.${i}\n`);
+      const line = `// churn ${tries}.${String(i).padStart(6, '0')}\n`;
+      if (i === 0) fs.appendFileSync(t.dt, line);
+      else { const fd = fs.openSync(t.dt, 'r+'); try { fs.writeSync(fd, line, at); } finally { fs.closeSync(fd); } }
       gap = Math.max(gap, Date.now() - last);
       last = Date.now();
       await sleep(50);
     }
-    gap = Math.max(gap, Date.now() - last); // and from the last append to the count read below
-    tc.diagnostic(`W3 churn try ${tries}: longest time between appends ${gap} ms`);
+    gap = Math.max(gap, Date.now() - last); // and from the last write to the count read below
+    tc.diagnostic(`W3 churn try ${tries}: longest time between writes ${gap} ms`);
     if (gap < GAP_MS) break;
     assert.ok(tries < 3, `W3 the churn stalled ${GAP_MS} ms or more in each of ${tries} tries, so none showed a kit that keeps changing`);
     kitAs(t, String(tries));
