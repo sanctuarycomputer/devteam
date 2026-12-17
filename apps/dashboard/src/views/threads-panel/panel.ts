@@ -581,7 +581,7 @@ export function thDraw({ view = false }: Loose = {}) {
 // talk/) the page head under it, history.state.page.
 export function thHead() {
   const p = parseHead(location.hash, SHELL_ROUTES);
-  if (p.link === undefined && !p.legacy) return headFor(p);
+  if (p.link === undefined && !p.legacy) return headFor({ page: p.page, state: { ...p.state, p: undefined } } as Loose);
   return typeof history.state?.page === 'string' ? history.state.page : '#overview';
 }
 // TH as the page head in force has it. A head thGo writes (a card's ×: a new entry) is in force at once, but routed
@@ -626,6 +626,8 @@ export function thGo({ th = null, t, i, focus = false, replace = false }: Loose 
   const next = headFor({ page: (p as Loose).page, state });
   if (next === head) return void thRoute();
   const at = parseHead(location.hash, SHELL_ROUTES);
+  // under a p head (an open peek) the change is in place, p kept: no entry (dashboard-shell §7)
+  if (at.link === undefined && !at.legacy && (at as Loose).state.p !== undefined) { thReplace(next); return void thRoute(); }
   if (at.link !== undefined || at.legacy) {
     // under a talk/ head a change of t replaces the talk/ entry with the page head (stamped): one card, one thread
     if (location.hash.startsWith('#talk/') && (t || null) !== ((p as Loose).state.t || null)) return void goHead(next, { replace: true });
@@ -656,7 +658,10 @@ export const thReady = () => threadsPanelState.TL.have > 0 && !!shell.DATA;
 // the page under it (withPage), the link left as it is.
 export function thReplace(next: Loose) {
   const at = parseHead(location.hash, SHELL_ROUTES);
-  if (at.link === undefined && !at.legacy) replaceEntry(withPage(history.state, next), '', next);
+  if (at.link === undefined && !at.legacy && (at as Loose).state.p !== undefined) {
+    const n: Loose = parseHead(next, SHELL_ROUTES);
+    replaceEntry(withPage(history.state, next), '', headFor({ page: n.page, state: { ...n.state, p: (at as Loose).state.p } }));
+  } else if (at.link === undefined && !at.legacy) replaceEntry(withPage(history.state, next), '', next);
   else replaceEntry(withPage(history.state, next), '');
   dataState.HERE = history.state;
 }
@@ -731,6 +736,8 @@ export function thStored() {
 // remembered keys written into it (a page head's hash; under a link head, the page under it).
 export function thRemember() {
   if (viewer()) return;
+  const at: Loose = parseHead(location.hash, SHELL_ROUTES);
+  if (at.state?.p !== undefined || at.state?.u !== undefined) return;
   const head = thHead();
   const p = parseHead(head, SHELL_ROUTES);
   if (p.link !== undefined || p.legacy || p.state.th !== undefined || p.state.t !== undefined) return;

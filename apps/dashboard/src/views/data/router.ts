@@ -19,6 +19,7 @@ import { tlPins } from '../thread';
 import { thCarry, thFreshness, thRemember, thRoute, tlLeave, tlRoute } from '../threads-panel';
 import { threadsPanelState } from '../threads-panel/state';
 import { closeArtifact, openArtifact, openPreview } from '../viewer';
+import { viewerHead } from '../viewer/stage';
 import { viewerState } from '../viewer/state';
 import { render } from './render';
 import { dataState } from './state';
@@ -87,16 +88,37 @@ export function routeHead({ fresh = false, carry = null }: Loose = {}) {
   if (carry) thCarry(carry);
   if (fresh) thRemember();
   filterHead(fresh);
-  const raw = location.hash.slice(1);
-  const p = parseHead(location.hash, SHELL_ROUTES);
+  let raw = location.hash.slice(1);
+  let p: Loose = parseHead(location.hash, SHELL_ROUTES);
+  const viewerP = (v: Loose) => /^(artifact|preview)\//.test(v ?? '');
+  // dashboard-shell@2 §6: an old viewer head (kit-273) becomes the stamp's page with it as p, in place: the page it was
+  // opened over (on a cold load its kind's home), the viewer it names replacing any p there. A peek's old head stays as
+  // it is until its p is ported (#979, kit-1772)
+  if (p.legacy && viewerP(raw) && !viewerHead.unnamed(raw)) {
+    const under: Loose = parseHead(dataState.HERE.page, SHELL_ROUTES);
+    replaceEntry(history.state, '', headFor({ page: under.page, state: { ...under.state, p: p.state.p } }));
+    raw = location.hash.slice(1);
+    p = parseHead(location.hash, SHELL_ROUTES);
+  }
+  // a head whose query names p, not in its canonical form (a bad p dropped, the keys reordered): replaced in place
+  const qi = raw.indexOf('?');
+  if (p.link === undefined && !p.legacy && qi >= 0 && new URLSearchParams(raw.slice(qi + 1)).has('p') && headFor(p) !== location.hash) {
+    replaceEntry(history.state, '', headFor(p));
+    raw = location.hash.slice(1);
+  }
+  const pv = p.link === undefined && !p.legacy && viewerP(p.state.p) ? p.state.p : undefined;
+  // the viewer a head names: its p (kit-273), or an old artifact head whose version p can't name (a remote draft),
+  // without any query: no page is written on one, and a page read unchecked could leave the artifact's folder
+  const view = pv !== undefined ? pv : p.legacy && raw.startsWith('artifact/') ? raw.split('?')[0] : null;
   // leaving a talk/ entry (a route to any other head) closes the card it opened
   if (threadsPanelState.TL.route && raw !== `talk/${encodeURIComponent(threadsPanelState.TL.route)}` && raw !== `talk/${threadsPanelState.TL.route}`) tlLeave();
   // a link opens over the page in its stamp: the one it was clicked on, or on a cold load its kind's home
   if (p.link !== undefined || (p as Loose).legacy) (showHead as Loose)(parseHead(dataState.HERE.page, SHELL_ROUTES));
+  else if (pv !== undefined) (showHead as Loose)({ page: p.page, state: { ...p.state, p: undefined } });
   // before anything that hides the drawer, the scrim or a review: the viewer opens over them
   // (a viewer opening takes the head it is over, and counts the frame's moves from none)
-  if (raw.startsWith('preview/')) { if (!viewerState.AV) { viewerState.AV_RET = dataState.ROUTED ? LAST_HEAD : null; viewerState.AV_NAVS = 0; viewerState.AV_FRAME_ESC = false; } later(openPreview, raw.slice(8)); dataState.ROUTED = true; return; }
-  if (raw.startsWith('artifact/')) { if (!viewerState.AV) { viewerState.AV_RET = dataState.ROUTED ? LAST_HEAD : null; viewerState.AV_NAVS = 0; viewerState.AV_FRAME_ESC = false; } openArtifact(raw); dataState.ROUTED = true; return; }
+  if (view?.startsWith('preview/')) { if (!viewerState.AV) { viewerState.AV_RET = dataState.ROUTED ? LAST_HEAD : null; viewerState.AV_NAVS = 0; viewerState.AV_FRAME_ESC = false; } later(openPreview, view.slice(8)); dataState.ROUTED = true; return; }
+  if (view?.startsWith('artifact/')) { if (!viewerState.AV) { viewerState.AV_RET = dataState.ROUTED ? LAST_HEAD : null; viewerState.AV_NAVS = 0; viewerState.AV_FRAME_ESC = false; } openArtifact(view); dataState.ROUTED = true; return; }
   closeArtifact();
   if (raw.startsWith('review/') || raw.startsWith('review-preview')) { if (!reviewState.RV) RV_FROM = dataState.ROUTED ? raw : null; dataState.ROUTED = true; return void later(openReview, raw); }
   dataState.ROUTED = true; RV_FROM = null;
