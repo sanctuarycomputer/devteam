@@ -59,15 +59,21 @@ const DRIFTED = made.status === 1 && errs.length && errs.every((l) => DRIFT.some
   : changed ? `${changed.name} changed at HEAD (${changed.why}): remake the override against it (the area's README says how)` : false;
 const SKIP = DRIFTED || (process.platform !== 'linux' ? 'reads /proc: Linux only' : made.status !== 0 ? 'no tree was written: H1 says why' : false);
 
+// in the split tree, which holds what the package ships, the tool hands the checkout back (split.mjs) with no
+// overlay report: H1 judges the shipped dashboardHub there, against the area's override
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })();
+
 test('H1: the whole overlay applies package-hub\'s override of dashboardHub, hash-pinned, with nothing of the area stale or in conflict', { skip: DRIFTED }, () => {
   assert.equal(made.status, 0, made.stderr);
+  const shipped = findDecl(fs.readFileSync(path.join(KIT, 'docs/devteam/scripts/lib/dashboard/hub.mjs'), 'utf8'), 'dashboardHub')?.text.replace(/^export /m, '');
+  assert.equal(shipped, read(path.join(AREA_DIR, 'overrides', 'dashboardHub.mjs')).replace(/^.*\n/, '').trimEnd(), 'the tree\'s dashboardHub is the override');
+  if (SPLIT_TREE) return;
   assert.deepEqual(mine('stale'), [], 'nothing of the area is stale');
   assert.deepEqual(mine('conflicts'), [], 'no conflict names the area');
   const applied = mine('applied').map((a) => `${a.kind} ${a.name}`);
   assert.deepEqual(applied, ['override dashboardHub'], 'the area applies its override, and only it');
   assert.equal(PIN, ORIGINAL === null ? 'the README has no original' : hash(ORIGINAL), 'line 1 pins the original the README records');
   if (LAST) assert.equal(ORIGINAL, AT_LAST, `the README's original is dashboardHub as it was at ${LAST.slice(0, 12)}, the area's last change`);
-  assert.match(fs.readFileSync(path.join(KIT, 'docs/devteam/scripts/lib/dashboard/hub.mjs'), 'utf8'), /DEVTEAM_HUB_POINTER_MS/, 'the tree\'s dashboardHub is the override');
 });
 
 // ---- a project the source's init made, holding the tree ----

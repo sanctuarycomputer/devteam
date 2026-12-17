@@ -68,13 +68,16 @@ const initFor = (patch, { drop = [], gov = GOV, fail = [] } = {}) => `${dataPatc
   };
 })();`;
 
-const soonIn = (p, ms = 15000) => async (expr, what) => {
+// how long the dashboard may hold a data read before it answers with the last data it has: devteam.mjs's DATA_WAIT_MS
+const SERVER_WAIT_MS = 20000;
+// state: an expression whose value a timeout says, so it names what was missing
+const soonIn = (p) => async (expr, what, { ms = 15000, state = null } = {}) => {
   const end = Date.now() + ms;
   for (;;) {
     let v, err = null;
     try { v = await p.ev(expr); } catch (e) { err = e; }
     if (v) return v;
-    if (Date.now() > end) assert.fail(`timed out: ${what}${err ? `; last: ${err.message}` : ''}`);
+    if (Date.now() > end) assert.fail(`timed out: ${what}${err ? `; last: ${err.message}` : ''}${state ? `; ${await p.ev(state).catch((e) => e.message)}` : ''}`);
     await new Promise((r) => setTimeout(r, 50));
   }
 };
@@ -112,6 +115,8 @@ test('self.md and exterior.md beside the strategy, as documents', { skip: canDri
   await p.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   const soon = soonIn(p);
 
+  // what the dashboard's load waits on, and the page's flashes: a data read that failed is one, a read still out is none
+  const DRAWN = "JSON.stringify({ ready: document.readyState, data: typeof DATA !== 'undefined' && !!DATA, waiting: !!document.querySelector('main.waiting'), flashes: typeof flashState === 'function' ? flashState().list().map((e) => [e.key, e.detail || '']) : null })";
   let script = null;
   const load = async (patch, hash = '#governance', opts = {}) => {
     if (script) await p.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: script });
@@ -121,7 +126,7 @@ test('self.md and exterior.md beside the strategy, as documents', { skip: canDri
     await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/${hash}` });
     // and loaded (kit-784): until the load event, Chrome makes a script's hash change with no user gesture (every
     // p.ev here) replace the entry rather than add one, so a Back or a close after it would land off the page
-    await soon("document.readyState === 'complete' && typeof DATA !== 'undefined' && !!DATA && !document.querySelector('main.waiting')", 'the dashboard drawn');
+    await soon("document.readyState === 'complete' && typeof DATA !== 'undefined' && !!DATA && !document.querySelector('main.waiting')", 'the dashboard drawn', { ms: SERVER_WAIT_MS + 15000, state: DRAWN });
     // a listing at other paths is read before a peek relies on it
     if (opts.gov) await soon(`GOV.files && GOV.files.some((f) => f.path === ${JSON.stringify(opts.gov.files.find((f) => f.title === 'Self').path)})`, 'the listing read');
   };

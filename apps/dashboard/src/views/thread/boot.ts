@@ -1,18 +1,24 @@
 // kit-1005: bootThread(), the statements index.html's thread lines run at load, in its order, which ThreadClient's
 // effect runs once (APPS.md, apps-src@2: a view's module starts no work at its top level).
-import { ASK_NOTE_MS, askArmed, askShown, tsHolds, tsMint } from '../../lib/thread-rules';
+import { askArmed, askShown, tsHolds, tsMint } from '../../lib/thread-rules';
 import { tlSend } from '../../lib/thread-send';
 import { $ } from '../shell/page';
 import { tArtPath, tLensMessage } from '../threads-core';
 import { thBack, thDraw, thGo, thOpenRow, tlClose, tlCursor, tlEl, tlFloating, tlHide, tlOpen, tlOwn, tlPinMode, tlRefresh, tlShowing } from '../threads-panel';
 import { threadsPanelState } from '../threads-panel/state';
 import { avStep, leaveArtifact, tShot } from '../viewer';
+import { viewerHead } from '../viewer/stage';
+// after '../viewer': importing the notes first runs viewer/client.tsx before stage.ts (a build stopped on it)
+import { tShown } from '../viewer/notes';
 import { viewerState } from '../viewer/state';
 import { bootThreadBar } from './bar';
 import { threadState } from './state';
 import { askDraw, avFrameLoad, sendKey, submitOf, tlAct, tlBytes, tlDraftSet, tlDraw, tlPins, tlResolve, tsAt, tsDrawSoon, tsFrame, tsPick, tsPost, tsRaise, tsRedraw } from './thread';
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;
+
+// flash, unflash and toast, the page's globals, looked up at each call (kit-1103's rule)
+const win = (): Loose => window;
 
 export function bootThread() {
   document.addEventListener('click', async (e: Loose) => {
@@ -21,17 +27,19 @@ export function bootThread() {
     const q = askShown();
     // only the question this page is showing now, a second after it appeared
     if (!b || b.disabled || !digest || threadState.ASK.busy || !q || q.kind !== 'menu' || q.digest !== digest || !askArmed()) return;
+    // the surface is read first: askDraw redraws the card and detaches the button
+    const at = b.closest('#drawer') ? 'peek' : b.closest('#threads') ? 'threads' : 'page';
+    win().unflash('ask');
     threadState.ASK.busy = true;
-    threadState.ASK.err = '';
     askDraw();
     try {
       // Esc (kit-100 spec §2.9): exactly { digest, escape: true, token }, which kit-241's server takes only where Esc cancels
       const isEsc = b.dataset.askEsc !== undefined;
       const r = await fetch('/api/pane-answer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(isEsc ? { digest, escape: true, token: q.token } : { digest, option: Number(b.dataset.askOption), token: q.token }) });
       const j = await r.json().catch(() => ({}));
-      if (r.ok) { threadState.ASK.sent = digest; threadState.ASK.sentAt = Date.now(); threadState.ASK.note = isEsc ? 'Esc' : String(j.out || '').replace(/^answered: /, ''); setTimeout(askDraw, ASK_NOTE_MS + 100); }
-      else threadState.ASK.err = String(j.error || `the dashboard answered ${r.status}`);
-    } catch { threadState.ASK.err = 'The dashboard did not answer; look at the terminal before trying again.'; }
+      if (r.ok) { threadState.ASK.sent = digest; threadState.ASK.sentAt = Date.now(); win().toast("Sent to the supervisor's terminal", { mono: isEsc ? 'Esc' : String(j.out || '').replace(/^answered: /, '') }); }
+      else win().flash({ key: 'ask', tone: 'error', clears: 'sticky', text: String(j.error || `the dashboard answered ${r.status}`), at });
+    } catch { win().flash({ key: 'ask', tone: 'error', clears: 'sticky', text: 'The dashboard did not answer; look at the terminal before trying again.', at }); }
     threadState.ASK.busy = false;
     askDraw();
     // the server reads the terminal again after an answer, taken or refused: its next word is the state
@@ -56,8 +64,8 @@ export function bootThread() {
     const accept = t && e.target.closest('[data-tl-accept]');
     if (accept && accept.closest('.tl-addr')) return void tlAct(t.check === 'addressed' ? 'thread-accept-addressed' : 'thread-accept', { id: t.id, at: (threadsPanelState.TL as Loose).drawnAt[t.id] });
     if (accept) return void tlAct('thread-accept', { id: t.id, at: t.ready?.at });
-    if (t && e.target.closest('[data-tl-notyet]')) return void tlAct('thread-say', { id: t.id, text: 'Not yet' });
-    if (t && e.target.closest('[data-tl-reopen]')) return void tlAct('thread-reopen', { id: t.id });
+    if (t && e.target.closest('[data-tl-notyet]')) return void tlAct('thread-say', { id: t.id, text: 'Not yet', ...tShown(t) });
+    if (t && e.target.closest('[data-tl-reopen]')) return void tlAct('thread-reopen', { id: t.id, ...tShown(t) });
     const pin = e.target.closest('[data-tl-pin]');
     if (pin) return void tlOpen(pin.dataset.tlPin, false);
     const row = e.target.closest('[data-tl-open]');
@@ -126,7 +134,7 @@ export function bootThread() {
     // entry in the history, counted for the close (one before it, a redirect while it loads, adds none).
     if (viewerState.TS.kind === 'preview' && (m.type === 'route' || m.type === 'ready')) {
       if (m.type === 'ready' && (m as Loose).viewport) viewerState.TS.viewport = (m as Loose).viewport;
-      if (m.route !== viewerState.TS.route) { if (viewerState.TS.ready) viewerState.AV_NAVS++; viewerState.TS.route = m.route; viewerState.TS.rects.clear(); viewerState.TS.watch = ''; if (viewerState.TS.ready) tsDrawSoon(); }
+      if (m.route !== viewerState.TS.route) { if (viewerState.TS.ready) viewerState.AV_NAVS++; viewerState.TS.route = m.route; viewerState.TS.rects.clear(); viewerState.TS.watch = ''; if (viewerState.TS.ready) tsDrawSoon(); viewerHead.soon(); }
       if (m.type === 'route') return;
     }
     if (m.type === 'errors') { if (viewerState.TS.kind === 'preview') viewerState.TS.errors = m.errors; return; }
@@ -134,7 +142,16 @@ export function bootThread() {
     // and once it has, what it watches for the pins is asked of it afresh. Once a load (the frame's
     // load lets it go): a page that says ready again and again would otherwise have every one redraw
     // and ask its lens to watch again, and a loop of them would hold the owner's tab.
-    if (m.type === 'ready') { if (viewerState.TS.ready) return; viewerState.TS.ready = true; if (viewerState.TS.kind === 'artifact') { viewerState.TS.path = tArtPath(m.path, viewerState.TS.slug); viewerState.TS.hash = m.hash ?? ''; } viewerState.TS.watch = ''; tsDrawSoon(); (avStep as Loose).land('ready'); return; }
+    if (m.type === 'ready') {
+      if (viewerState.TS.ready) return;
+      viewerState.TS.ready = true;
+      if (viewerState.TS.kind === 'artifact') { viewerState.TS.path = tArtPath(m.path, viewerState.TS.slug); viewerState.TS.hash = m.hash ?? ''; }
+      viewerState.TS.watch = ''; tsDrawSoon(); (avStep as Loose).land('ready');
+      // the head says the page (kit-273); a preview a head named a route for is sent there now, once
+      if (viewerState.TS.kind === 'preview' && viewerState.AV?.goTo) { const r = viewerState.AV.goTo; viewerState.AV.goTo = null; tsPost({ type: 'go', route: r }); }
+      viewerHead.write();
+      return;
+    }
     // a move inside an artifact's page (a #hash, pushState) after its ready (one before it, a redirect
     // while it loads, is dropped: ready gives the page): another view, so another set of pins, asked of
     // the lens afresh. Taken only when it changes something, drawn once a frame, so a page saying moves
@@ -145,6 +162,7 @@ export function bootThread() {
       const path = tArtPath(m.path, viewerState.TS.slug);
       if (path === viewerState.TS.path && m.hash === viewerState.TS.hash) return;
       viewerState.AV_NAVS++; viewerState.TS.path = path; viewerState.TS.hash = (m.hash as Loose); viewerState.TS.rects.clear(); viewerState.TS.watch = ''; tsDrawSoon();
+      viewerHead.soon();
       (avStep as Loose).land('nav');
       return;
     }

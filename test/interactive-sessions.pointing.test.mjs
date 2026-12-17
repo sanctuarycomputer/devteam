@@ -291,6 +291,9 @@ test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: noT
     assert.doesNotMatch(typed(), /held under the floor|the next turn|half a line/, `nothing sent: ${typed()}`);
     assert.match(shown(), /half a line/, 'their words still in the box');
     // their words cleared, and a key just now (a fresh floor): within its settle, still nothing, at 2 minutes held
+    // stamped before the C-u and again after it, as the gateway posts a key: stamped only after, the box reads empty
+    // under a stale floor for a moment, and the session's watcher types the turns held past 2 minutes
+    tmux(['set-option', '-p', '-t', pane, '@devteam-owner-floor', `${Date.now() + 1500} open`]);
     tmux(['send-keys', '-t', pane, 'C-u']);
     tmux(['set-option', '-p', '-t', pane, '@devteam-owner-floor', `${Date.now() + 1500} open`]);
     // and the owner's next turn within it lifts nothing either
