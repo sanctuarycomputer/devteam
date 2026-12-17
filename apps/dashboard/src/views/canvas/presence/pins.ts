@@ -4,7 +4,7 @@
 // and its read timer. No DOM at import.
 import { $, isObj, live, state, type Json } from '../core/page';
 import { nodeOf } from '../core/nodes';
-import { ready, typing } from '../panels';
+import { hashCard, ready, typing } from '../panels';
 import { othersLayer } from './cursors';
 
 export type Card = { id: string; node: Json; until: number };
@@ -192,6 +192,8 @@ export async function readPins(): Promise<void> {
   if (list !== null) takePins(list);
   if (pins.again) readPins();
 }
+// An owner-channel turn's writer: its person's name, else "Owner".
+export const writerName = (u: Json): string => (isObj(u.person) && typeof u.person.name === 'string' && u.person.name !== '' ? u.person.name : PIN_TEXT.owner);
 // This canvas's pins from the threads: open, an artifact subject naming this slug, anchored to a node.
 export function takePins(threads: Json[]): void {
   const mine: Pin[] = [];
@@ -199,8 +201,9 @@ export function takePins(threads: Json[]): void {
     if (!isObj(t) || typeof t.id !== 'string' || t.status !== 'open' || !isObj(t.subject)) continue;
     const s = t.subject;
     if (s.kind !== 'artifact' || s.slug !== state.slug || !isObj(s.anchor) || typeof s.anchor.node !== 'string') continue;
-    // a turn on the owner's channel is any person's (threads keep no name): "Owner"
-    const turns = Array.isArray(t.turns) ? t.turns.filter(isObj).map((u: Json) => ({ who: u.by === 'owner' ? PIN_TEXT.owner : PIN_TEXT.supervisor, text: typeof u.text === 'string' ? u.text : '' })) : [];
+    // a turn on the owner's channel names the person who wrote it (kit-252's person); with none (a laptop,
+    // an older line) it is the owner's: "Owner"
+    const turns = Array.isArray(t.turns) ? t.turns.filter(isObj).map((u: Json) => ({ who: u.by === 'owner' ? writerName(u) : PIN_TEXT.supervisor, text: typeof u.text === 'string' ? u.text : '' })) : [];
     mine.push({ id: t.id, node: s.anchor.node, at: typeof t.created_at === 'string' ? t.created_at : '', turns });
   }
   mine.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -214,6 +217,7 @@ export function takePins(threads: Json[]): void {
   }
   placePins();
   renderCard();
+  hashCard(true);
 }
 // One pin's element, kept by thread id; its content set again only when it changed.
 export function pinEl(p: Pin, gone: boolean, name: string): HTMLButtonElement {

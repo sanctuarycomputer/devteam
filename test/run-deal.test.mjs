@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { copyWithImports } from './lib/kit-code.mjs';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const R = await import('./run.mjs');
@@ -68,7 +69,7 @@ test('the estimate is named in a comment', () => {
 // A sharded run prints, once, after the summary, the files of its shard with no time.
 test('a sharded run names its unweighed files once', (t) => {
   const dir = root(t, ['a', 'b', 'c'], { files: T({ a: 1 }), majors: { [String(R.nodeMajor())]: T({ a: 1 }) } });
-  fs.copyFileSync(path.join(testDir, 'run.mjs'), path.join(dir, 'test', 'run.mjs'));
+  copyWithImports(path.dirname(testDir), 'test/run.mjs', dir);
   const shared = fresh('shared');
   t.after(() => fs.rmSync(shared, { recursive: true, force: true }));
   const env = { ...process.env, DEVTEAM_TEST_SHARED_TMP: shared };

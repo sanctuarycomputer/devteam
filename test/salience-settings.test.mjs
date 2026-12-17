@@ -215,6 +215,8 @@ test('salience S3: validate reports a salience or production_sensors value the k
   for (const re of [/^error: settings salience\.act is 0\.6: /m, /^error: settings sensors: an object/m]) assert.match(both.out, re);
   put({ sensors: SENSORS, salience: { act: 0.5, orient: 0.45, throttle: { acts_per_window: 10 } }, production_sensors: { web: { check: 'ab12' }, api: { check: 'cd34', confirm_with: ['web'] } }, telemetry_kinds: ['pane-reflex'] });
   const good = F.run(F.old, ['validate']);
-  assert.doesNotMatch(good.out, /salience|production_sensors/, 'a valid value: no error about either');
+  assert.doesNotMatch(good.out, /^error: .*(salience|production_sensors)/m, 'a valid value: no error about either');
+  // the checkout's own values, checked as written there: not in force until they land (kit-1707)
+  assert.match(good.out, /^warning: settings\.md here changes production_sensors, salience: checked as written here, but not in force until it lands on main/m);
   assert.equal(good.status, 0, `validate passes: ${good.out}`);
 });
