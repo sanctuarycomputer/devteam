@@ -36,6 +36,10 @@ test('the kit\'s literals that write an owner-action\'s labels equal OWNER_ACTIO
   const dc = html.split('\n').filter((l) => /^\s*const doneCant = \[/.test(l));
   assert.equal(dc.length, 1, 'one doneCant in index.html');
   perEntry(C, labelsIn(dc[0]));
+  // the secrets card's Can't right now, posted as the choice (kit-1694)
+  const cant = [...html.matchAll(/answer: note, choice: (['"])(.*?)\1, seen \}/g)];
+  assert.equal(cant.length, 1, "one Can't right now choice posted by the secrets card");
+  assert.ok(C.find((c) => c.outcome === 'defer').labels.includes(cant[0][2]), `"${cant[0][2]}" is a label of the defer entry`);
   // browserHandover's ask
   const bh = decl(SRC, 'async function browserHandover(', '}');
   const ch = bh.split('\n').filter((l) => /choices: JSON\.stringify\(\[/.test(l));
