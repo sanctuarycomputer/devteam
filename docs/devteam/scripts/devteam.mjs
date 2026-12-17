@@ -36377,12 +36377,25 @@ function stuckRoot(m, ctx) {
   if (goals.length) parts.push(`${goals.length === 1 ? 'a goal waits' : `${goals.length} goals wait`} on it: ${goals.slice(0, STUCK_GOALS).map((t) => `"${t}"`).join(', ')}${goals.length > STUCK_GOALS ? ` and ${goals.length - STUCK_GOALS} more` : ''}`);
   return parts.join('; ');
 }
+// A ticket whose every wait is artificial (wait-class@1) waits on the supervisor's ruling or the kit's
+// clear, not on the owner: its stalled move, when those waits explain it (fix-dependency, release), is
+// a stuck item only once its oldest artificial wait is this many days past its since (stuckItems,
+// kit-1692).
+const ARTIFICIAL_STUCK_DAYS = 3;
 // The stuck items: moves stalled past twice next_move_stall_hours that are their own root (not
 // copied, not quiet, not the owner's), each with its root in words (stuckRoot). Only the owner's own
 // word leaves one out: their Inbox Yes (ask --acks, ownerRuling) to its move-stalled, given since the
 // move began, while the finding reads as when asked (rulingHolds). The supervisor's acks never do, nor
 // ack --owner: a supervisor's shell with its variables cleared can run that with no question asked.
-function stuckItems(moves, now = Date.now()) {
+// A move about a ticket that waits only artificially (waitsOf: at least one wait, every one
+// artificial), when its waits explain it (fix-dependency: a missing or superseded edge; release: a
+// resolved hold), is left out until its oldest artificial wait is ARTIFICIAL_STUCK_DAYS past its since
+// (the move's own since when none has one); then its root says the supervisor hasn't ruled, by its
+// title. Any other move (a worker's word, answer or resume, a phase move) is the ticket's real stuck
+// work whatever it waits on, and is as before, as is a move about no ticket in the log, or about a
+// ticket with a real wait or none. heldBack, a Set when given, gets the key (moveKeyOf) of each move
+// left out for its artificial waits alone, so unattendedHigh can count it as listed.
+function stuckItems(moves, now = Date.now(), heldBack = null) {
   const over = 2 * moveSetting('next_move_stall_hours') * 3600000;
   const yes = logObjects('observation').map((o) => [o, ownerRuling(o, now)]).filter(([, r]) => r);
   const raised = yes.length ? new Map(moveFindings(moves, [], now).map((f) => [f.subject, f])) : null;
@@ -36394,9 +36407,27 @@ function stuckItems(moves, now = Date.now()) {
     const roots = g.chain ? g.chain.roots.filter((r) => r.stuck).map((r) => `ticket:${r.id}`) : g.via ? [g.via] : [];
     for (const r of roots) behind.set(r, [...(behind.get(r) ?? []), g.title]);
   }
+  // the moves artificial waits explain: fix-dependency (a missing or superseded edge) and release (a
+  // resolved hold); any other move of a ticket is its real stuck work, whatever the ticket waits on
+  const explained = (m) => m.move === 'fix-dependency' || m.move === 'release';
+  // when a move's ticket began to wait only artificially: its oldest artificial wait's since, or null
+  // when the move is not one they explain, is about no ticket in the log, or the ticket has a real wait
+  // or none (the waits' ctx made once a call, as waits makes it)
+  let wctx;
+  const artificialSince = (m) => {
+    const t = explained(m) && m.subject.startsWith('ticket:') ? tickets().get(m.subject.slice('ticket:'.length)) : null;
+    if (!t) return null;
+    wctx ??= { ts: tickets(), why: edgeWhy(tickets()), qs: logObjects('question').filter((q) => (q.status ?? 'open') === 'open' && !q.detail) };
+    const ws = waitsOf(t, wctx);
+    if (!ws?.length || !ws.every((w) => w.class === 'artificial')) return null;
+    return ws.map((w) => w.since).filter((s) => !Number.isNaN(Date.parse(s ?? ''))).sort()[0] ?? m.since;
+  };
+  const days = (since) => Math.floor((now - Date.parse(since)) / 86400000);
+  const ruling = (m, since) => `${m.title} has waited ${days(since)} days on an order the supervisor hasn't ruled on`;
   return moves.filter((m) => m.flag === 'stalled' && !m.quiet && !m.via && m.holder !== 'owner' && now - Date.parse(m.since) > over && !ownerSetAside(m))
-    .sort((a, b) => a.since.localeCompare(b.since) || a.subject.localeCompare(b.subject))
-    .map((m) => ({ ...m, root: stuckRoot(m, { by, behind }) }));
+    .map((m) => [m, artificialSince(m)]).filter(([m, a]) => { const keep = !a || days(a) >= ARTIFICIAL_STUCK_DAYS; if (!keep) heldBack?.add(moveKeyOf(m)); return keep; })
+    .sort(([a], [b]) => a.since.localeCompare(b.since) || a.subject.localeCompare(b.subject))
+    .map(([m, a]) => ({ ...m, root: a ? [ruling(m, a), stuckRoot(m, { by, behind })].filter(Boolean).join('; ') : stuckRoot(m, { by, behind }) }));
 }
 // dashboard-data's stuck_work: each stuck item as the Overview lists it, by its title and its move's
 // words (never an id in the words), whose move is next (holder, and whose in the owner's words), since
@@ -36476,14 +36507,17 @@ function hiddenFromOwner(x, moves, listed) {
   const ms = stuckMovesOf(x.kind, String(x.subject), moves);
   return ms.length > 0 && ms.every((m) => listed.has(moveKeyOf(m)));
 }
-// An item hiddenFromOwner carries stuck: true; metrics, hello's unattended and box-status keep it.
+// An item hiddenFromOwner carries stuck: true; metrics, hello's unattended and box-status keep it. A
+// move stuckItems holds back for its artificial waits (kit-1692) counts as listed: the supervisor's
+// alone until the list names it, so the owner's line keeps the timing it had (on it until the 48 h).
 function unattendedHigh(findings, now = Date.now(), { record = true, moves = [] } = {}) {
   let seen = {};
   try { const j = readJson(HIGH_SEEN()); if (isObj(j)) seen = j; } catch {}
   const next = {};
   for (const x of findings) if (x.severity === 'high') { const k = `${x.kind} ${x.subject}`; next[k] = Number.isFinite(seen[k]) ? seen[k] : now; }
   const after = 2 * (Number(loadSettings().tick_minutes) > 0 ? Number(loadSettings().tick_minutes) : 15) * 60000;
-  const listed = moves.length ? new Set(stuckItems(moves, now).map(moveKeyOf)) : new Set();
+  const held = new Set();
+  const listed = moves.length ? new Set([...stuckItems(moves, now, held).map(moveKeyOf), ...held]) : new Set();
   const items = findings.filter((x) => x.severity === 'high' && now - next[`${x.kind} ${x.subject}`] > after).map((x) => ({ kind: x.kind, subject: x.subject, detail: x.detail, since: new Date(next[`${x.kind} ${x.subject}`]).toISOString(), ...(listed.size && hiddenFromOwner(x, moves, listed) ? { stuck: true } : {}) }));
   if (record && process.env.DEVTEAM_ROLE !== 'operator') {
     // and reply-slow, the one medium finding the Overview names (its detail), so hello reads it without a metrics run
