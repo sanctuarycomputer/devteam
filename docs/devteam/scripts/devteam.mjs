@@ -8808,15 +8808,16 @@ function claimsNow({ against = null } = {}) {
   // a broken lock left two over one part: the later is out, unless an act names it (a launch that went on)
   const held = [], out = [];
   for (const c of live) (named.has(c.id) || !held.some((h) => overlap(ts.get(c.ticket), h).length) ? held : out).push(c);
-  // a worker past its plan with no claim line at all, an end included
+  // a worker past its plan with no claim line at all, an end included. Its run starts at its last parked or
+  // done: a relaunch or a resume logs starting and gives nothing back (final-1 F1)
   const BUILT = ['contract', 'build', 'verify', 'final-review', 'merging'];
   const lined = new Set(lines.map((l) => l.ticket));
   for (const t of ts.values()) {
     if (lined.has(t.id) || !activeWorker(t.id) || !(t.depends_on ?? []).every((d) => landedSha(d))) continue;
     const phases = linesOfWriter(t.id).filter((l) => l.type === 'phase').sort((a, b) => a.at.localeCompare(b.at));
-    const run = phases.slice(phases.map((p) => p.to).lastIndexOf('starting') + 1);
+    const run = phases.slice(phases.map((p) => p.to).findLastIndex((to) => to === 'parked' || to === 'done') + 1);
     const built = run.find((p) => BUILT.includes(p.to));
-    if (built && [...BUILT, 'awaiting-word', 'blocked'].includes(run.at(-1).to)) held.push(claim(t, { at: built.at, explicit: false }));
+    if (built && [...BUILT, 'awaiting-word', 'blocked', 'starting'].includes(run.at(-1).to)) held.push(claim(t, { at: built.at, explicit: false }));
   }
   if (against) held.push(...out.filter((c) => marked.has(c.id)));
   held.sort(order);

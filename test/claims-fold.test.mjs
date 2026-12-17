@@ -237,6 +237,14 @@ test('C8: a live worker past its plan with no claim line holds an implicit claim
     assert.equal(implicit(A, ['starting', 'build', 'parked', 'starting', 'plan', wait]), false, `${wait} after a later start's plan`);
   }
   assert.equal(implicit(A, ['starting', 'build', 'plan']), false, 'back in its plan after a build');
+  // a fresh relaunch (worker --resume --replace-agent --fresh) and a resume onto a new worktree each log
+  // phase starting and give nothing back: the run starts at the last parked or done (final-1 F1)
+  for (const [how, before] of [['a fresh relaunch', ['starting', 'build']], ['a resume onto a new worktree', ['starting', 'plan', 'contract', 'verify']]]) {
+    for (const wait of ['awaiting-word', 'blocked']) assert.equal(implicit(A, [...before, 'starting', wait]), true, `${how}, then ${wait}`);
+    assert.equal(implicit(A, [...before, 'starting']), true, `${how}, just started`);
+    assert.equal(implicit(A, [...before, 'starting', 'plan']), false, `${how}, back in its plan`);
+  }
+  for (const wait of ['awaiting-word', 'blocked']) assert.equal(implicit(A, ['starting', 'build', 'done', 'starting', wait]), false, `${wait} after a done and a new start`);
   for (const none of ['spec', 'plan', 'parked', 'done']) assert.equal(implicit(A, ['starting', none]), false, none);
   assert.equal(implicit(TOP, ['starting', 'build']), false, 'a dependency has not landed');
   // held, and refused to others; a take by its own ticket gives it back and writes nothing
@@ -358,6 +366,15 @@ test('C16: the same paths in another repo are not in the way', () => {
 });
 
 // last: its landings are on origin, and no log restore takes them back
+test('C18: a holder\'s folder or glob touch is in the way of the files under it', () => {
+  for (const wide of ['src/', 'src/*.js']) {
+    F.restoreLog(start);
+    took(FAR, 5 * MIN);
+    F.sup(['ticket', 'set', FAR, '--json', JSON.stringify({ touches: [wide] })]);
+    assert.deepEqual(call('takeClaim', B), { holder: FAR, parts: ['src/b.js', 'src/shared.js'] }, `${wide} holds what is under it`);
+  }
+});
+
 test('C13: a landed ticket holds nothing, though nothing ended its claim, and takes none', () => {
   took(FAR, 40 * MIN);
   phases(A, ['starting', 'build']);
