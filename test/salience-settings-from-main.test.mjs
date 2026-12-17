@@ -166,7 +166,8 @@ describe('salience-settings-from-main', { concurrency: 3 }, () => {
     const b = await bars(F);
     assert.deepEqual([b.orient, b.act], [0.3, 0.45], 'salience at the kit\'s defaults, not the checkout\'s');
     const v = await F.dt(['validate']);
-    assert.match(v.stdout + v.stderr, /main's settings can't be read here \(settings\.md on origin\/main has no valid json devteam block\)/, 'validate says so');
+    // validate's own warning line (`warning: …`), not loadSettings' (`devteam: warning: …`)
+    assert.match(v.stdout + v.stderr, /^warning: main's settings can't be read here \(settings\.md on origin\/main has no valid json devteam block\)/m, `validate says so: ${v.stdout}`);
   });
 
   test('kit-1707 A8: no git on PATH in a checkout: no mark holds, salience at the defaults, a warning says why', async () => {
