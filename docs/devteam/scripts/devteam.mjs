@@ -8774,6 +8774,107 @@ function waitsOf(t, ctx) {
   }
   return waits;
 }
+// Who holds which parts while they are built (claims@1, test/contracts/claims.md), from structured lines
+// only: claim and stack lines, phase lines, landings, an act's refs, a launch's start marker. Never an
+// act's words, never tmux. Every live claim, oldest first: { id, ticket, repo, parts, at, explicit },
+// parts being the ticket's touches as they are now. One with explicit false has no line (id null): a
+// worker building since before claims. With against, a ticket (its touches as asked for), only the claims
+// in its way: other tickets' in its repo that overlap it, each with overlap, the asker's parts it holds;
+// a stacked ticket and its base are never in each other's way, and a claim over another's (takeClaim's
+// over), no holder until its launch's act names it, is in the way from the start while that launch lives.
+function claimsNow({ against = null } = {}) {
+  const ts = tickets();
+  const lines = logObjects('claim');
+  const ended = new Set(lines.filter((l) => l.event === 'end').map((l) => l.of));
+  const named = new Set(logObjects('act').flatMap((a) => a.refs ?? []));
+  const order = (a, b) => a.at.localeCompare(b.at) || String(a.id).localeCompare(String(b.id));
+  // a launch killed half way: its marker (run/starting/<name>.<pid>, a .json file) gone, or its process
+  const launching = (marker) => { try { const j = JSON.parse(readText(path.join(STARTING_DIR, `${path.basename(marker)}.json`))); return pidLive(j.pid, j.start); } catch { return false; } };
+  // the stack line that stands: the pair's last is a new one, and the base is still a dependency
+  const stacked = (t, base) => (t.depends_on ?? []).includes(base) && logObjects('stack').filter((l) => l.ticket === t.id && l.base === base).sort(byTime).at(-1)?.event === 'new';
+  const overlap = (t, c) => (c.ticket === t.id || c.repo !== repoOfTicketLink(t) || stacked(t, c.ticket) || stacked(ts.get(c.ticket), t.id) ? [] : (t.touches ?? []).filter((g) => c.parts.some((h) => touchesOverlap(g, h, c.repo))));
+  const claim = (t, o) => ({ id: null, ticket: t.id, repo: repoOfTicketLink(t), parts: t.touches ?? [], ...o });
+  const live = [], marked = new Set();
+  for (const l of lines) {
+    const t = ts.get(l.ticket);
+    if (l.event !== 'new' || ended.has(l.id) || !t) continue;
+    // the backstops, for a claim nothing ended
+    if (landedSha(t.id) || (!isActive(t) && !activeWorker(t.id))) continue;
+    if (l.marker && !named.has(l.id) && !launching(l.marker)) continue;
+    live.push(claim(t, { id: l.id, at: l.created_at, explicit: true }));
+    if (l.marker) marked.add(l.id);
+  }
+  live.sort(order);
+  // a broken lock left two over one part: the later is out, unless an act names it (a launch that went on)
+  const held = [], out = [];
+  for (const c of live) (named.has(c.id) || !held.some((h) => overlap(ts.get(c.ticket), h).length) ? held : out).push(c);
+  // a worker past its plan with no claim line at all, an end included
+  const BUILT = ['contract', 'build', 'verify', 'final-review', 'merging'];
+  const lined = new Set(lines.map((l) => l.ticket));
+  for (const t of ts.values()) {
+    if (lined.has(t.id) || !activeWorker(t.id) || !(t.depends_on ?? []).every((d) => landedSha(d))) continue;
+    const phases = linesOfWriter(t.id).filter((l) => l.type === 'phase').sort((a, b) => a.at.localeCompare(b.at));
+    const run = phases.slice(phases.map((p) => p.to).lastIndexOf('starting') + 1);
+    const built = run.find((p) => BUILT.includes(p.to));
+    if (built && [...BUILT, 'awaiting-word', 'blocked'].includes(run.at(-1).to)) held.push(claim(t, { at: built.at, explicit: false }));
+  }
+  if (against) held.push(...out.filter((c) => marked.has(c.id)));
+  held.sort(order);
+  return against ? held.map((c) => ({ ...c, overlap: overlap(against, c) })).filter((c) => c.overlap.length) : held;
+}
+// The only writer of a new claim. { claim, taken }: the ticket's live claim, and whether this call wrote
+// it (an implicit one too: explicit false, id null, still no line); or { holder, parts } when another
+// ticket's live claim has parts of it, nothing held. Under one lock every taker shares, on a log read
+// fresh, then read again once written: past a broken lock the earlier claim (by at, then id) stands and
+// the later ends itself. marker: the launch's start marker, when a
+// launch takes it (claimsNow ends the claim with the launch, until an act names it). over: take the parts
+// though others hold them (worker --over-claim), never ended as lost, with over in what comes back, each
+// { holder, parts } it went over; it needs a marker. It dies, with the lock let go, on a ticket that isn't
+// open, one with no touches, or a lock held past its wait.
+function takeClaim(id, { marker = null, over = false } = {}) {
+  fs.mkdirSync(runDir, { recursive: true });
+  const was = dieThrows;
+  let r;
+  dieThrows = true; // a die in here throws until the lock is let go, then is said
+  try {
+    r = withLock(runPath('claims'), () => {
+      const mine = (not = '') => claimsNow().find((c) => c.ticket === id && c.id !== not);
+      const refusal = (c) => ({ holder: c.ticket, parts: c.overlap });
+      dropLogCache();
+      const t = tickets().get(id);
+      const had = mine();
+      if (had) return { claim: had, taken: false };
+      if (!t || !isActive(t) || landedSha(id)) die(`${id} is not an open ticket, so it takes no parts`);
+      if (!t.touches?.length) die(`${id} names no touches, so it has no parts to take`);
+      if (over && !marker) die(`${id} takes parts over another's claim only from a launch, with its start marker`);
+      const inWay = claimsNow({ against: t });
+      if (inWay.length && !over) return refusal(inWay[0]);
+      const l = appendLog({ type: 'claim', event: 'new', ticket: id, parts: t.touches, ...(marker ? { marker } : {}) });
+      const claim = { id: l.id, ticket: id, repo: repoOfTicketLink(t), parts: t.touches, at: l.at, explicit: true };
+      if (over) return { claim, taken: true, over: inWay.map(refusal) };
+      // read again: appendLog let the fold it was made from go
+      const earlier = (c) => c?.explicit && (c.at < l.at || (c.at === l.at && c.id < l.id));
+      const own = mine(l.id);
+      const rival = claimsNow({ against: tickets().get(id) }).find(earlier);
+      if (earlier(own) || rival) {
+        appendLog({ type: 'claim', event: 'end', ticket: id, of: l.id, cause: 'lost-race' });
+        return rival ? refusal(rival) : { claim: own, taken: false };
+      }
+      return { claim, taken: true };
+    }, { staleMs: 120000, waitMs: 150000 });
+  } catch (e) { r = { no: /^timed out waiting for /.test(e.message) ? `claims are busy, so ${id} took none: try again (${e.message})` : e.message }; } finally { dieThrows = was; }
+  if (r.no) die(r.no);
+  return r;
+}
+// Give a claim back: one end line naming the claim line it ends (of), and no other claim's end. Nothing
+// (null) when that line isn't this ticket's or already has an end; one a backstop reads ended still gets
+// its line, so the log says why. of null ends an implicit claim, which has no line to name.
+function endClaim(id, cause, of = null) {
+  dropLogCache();
+  const lines = logObjects('claim').filter((l) => l.ticket === id);
+  const there = of ? lines.some((l) => l.id === of && l.event === 'new') && !lines.some((l) => l.of === of) : claimsNow().some((c) => c.ticket === id && !c.explicit);
+  return there ? appendLog({ type: 'claim', event: 'end', ticket: id, ...(of ? { of } : {}), cause }) : null;
+}
 // An artificial wait counts once it has lasted this long from its since (kit-1685): a resolved hold
 // has a few ticks to be released, and ordinary work reads 0 while the supervisor and the kit keep up.
 const ARTIFICIAL_GRACE_HOURS = 6;
