@@ -1,6 +1,6 @@
 {
   "file": "test/lib/chrome.mjs",
   "ticket": "kit-1666-click-waits-for-rest",
-  "sha256": "63c052f17c1582d3bd7c3ff34883291006aa134b49c47a00a2cba50daf14afbd",
-  "source_sha256": "a0dc1ca197f23aac97999db536e1a97351fe2bcb2a30a3fd44e73f3fb4ffb769"
+  "sha256": "da028535ad09d2ebf9fe0043a7c0daa55dca2daab2fe70cba3c49a0a3b4d3e00",
+  "source_sha256": "cc2022a2321ab4b050b599acece7060c0d90da30ca312b126293b4dbd8a80485"
 }

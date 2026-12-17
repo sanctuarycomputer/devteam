@@ -475,6 +475,8 @@ export async function openChrome() {
     // the page's own timers and frames, kept before any of its scripts runs, for click's wait: a page that replaces
     // or spies on setTimeout or requestAnimationFrame (apps-design-system's poll watch) sees none of the wait's (kit-1666 final-1 F1)
     await send('Page.addScriptToEvaluateOnNewDocument', { source: CLOCK, runImmediately: true });
+    // newPage's own setup is nothing the test did: what the page last heard starts after it (chrome-no-answer)
+    heard.length = 0;
     return { send, ev, evIn, key, type, click, hold, at, move, clickAt, violations: (which) => csp.take(which), spare: (which) => csp.spare(which), close: () => { asked = true; ws.close(); } };
   };
   // pid: the leader of Chrome's process group; proc, its ChildProcess, for a test of close() itself; tmp, its own temp folder (TMPDIR), removed by close()
