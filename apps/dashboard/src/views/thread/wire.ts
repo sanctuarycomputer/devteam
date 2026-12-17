@@ -7,11 +7,16 @@ import { wireThreadSend } from '../../lib/thread-send';
 import { filesWords, moveAttach, putAttach, sendable, takeAttach } from '../attachments';
 import { press } from '../data';
 import { lsDel } from '../review';
-import { tBytes, tLine, tPendId, tPendingTurn } from '../threads-core';
+import { tBytes, tLine, tPendId, tPendingTurn, tWhere } from '../threads-core';
 import { threadsCoreState } from '../threads-core/state';
 import { qvRef, tHad, tlEl, tlRefresh, tlRelay } from '../threads-panel';
 import { threadsPanelState } from '../threads-panel/state';
 import { viewerState } from '../viewer/state';
+import { esc } from '../shell';
+import { words } from '../words';
+import { wireSessionLine } from '../thread-parts/session-line';
+import { wireSubjectHead } from '../thread-parts/subject-card';
+import { tlTyping } from './bar';
 import { threadState } from './state';
 import { tlBytes, tlDraftSet, tlDraw, tsFrame } from './thread';
 // `Loose` is `any`: index.html's values have no declared types.
@@ -49,4 +54,11 @@ wireThreadSend({
   viewerState,
   // kit-1128: kit-715's adopt, beside a question's view's i
   qvRef: (...a: Loose[]) => (qvRef as Loose)(...a),
+});
+wireSessionLine({ tlTyping: (...a: Loose[]) => (tlTyping as Loose)(...a) });
+// kit-1758: what the thread's head needs while the subject card is a stub (views/thread-parts/subject-card.ts)
+wireSubjectHead({
+  esc: (...a: Loose[]) => (esc as Loose)(...a),
+  words: (...a: Loose[]) => (words as Loose)(...a),
+  tWhere: (...a: Loose[]) => (tWhere as Loose)(...a),
 });

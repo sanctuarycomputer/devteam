@@ -560,15 +560,15 @@ export function nrDraw() {
 // ported; copied here for nrAct and the card's Send until their own ports replace them
 // review 15: the newest turn a thread's view shows (the server's, never a pending one), sent with the
 // owner's words as shown: what they bind to is judged against what they saw
-const tShown = (t: Loose) => { const id = (t?.turns || []).filter((u: Loose) => typeof u.id === 'string' && /^u-/.test(u.id)).pop()?.id; return id ? { shown: id } : {}; };
+export const tShown = (t: Loose) => { const id = (t?.turns || []).filter((u: Loose) => typeof u.id === 'string' && /^u-/.test(u.id)).pop()?.id; return id ? { shown: id } : {}; };
 // kit-1483: index.html's tClientId (:7766, fix 19), which the app has not ported (tlSend's round-20 Send id is out of
 // kit-1483's scope); copied here for the card's Send (kit-1468, 633e4c1c) until its own port replaces it
 // fix 19: the page's id for one Send (c- and 32 hex digits), which the server keeps on the turn
-const tClientId = () => { const a = new Uint8Array(16); if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(a); else for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256); return `c-${[...a].map((x) => x.toString(16).padStart(2, '0')).join('')}`; };
+export const tClientId = () => { const a = new Uint8Array(16); if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(a); else for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256); return `c-${[...a].map((x) => x.toString(16).padStart(2, '0')).join('')}`; };
 // A message past what one turn holds, in the owner's terms: how much to cut (a plain letter is one byte; an accented
 // letter or emoji two to four; a quotation mark, line break or backslash takes two places in the record), and that
 // the words are still in the box.
-function tTooLong(text: Loose) {
+export function tTooLong(text: Loose) {
   const bytes = tBytes(text), enc = tBytes(JSON.stringify(text)) - 2;
   const cut = Math.max(bytes - threadsCoreState.T_TURN_MAX, enc - threadsCoreState.T_ENCODED_MAX);
   return `That message is too long to send: shorten it by about ${cut.toLocaleString('en-US')} characters (fewer if it has accented letters, emoji, quotation marks or line breaks, which take more room). Your text is still in the box; nothing was sent.`;
