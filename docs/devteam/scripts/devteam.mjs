@@ -4545,9 +4545,12 @@ const OWNER_ACTION_CHOICES = Object.freeze([
 // spells a label (case and edge spaces aside), and 'no' for any other; an owner-action reads the
 // outcome of the entry one of whose labels is the pick exactly. Anything else is null: open,
 // defaulted, withdrawn, words alone or unread, an unkeyed older line, a label no entry has, or a
-// question with neither. Nothing is read from the words: no pattern, no prefix.
+// question with neither. Nothing is read from the words: no pattern, no prefix. A detail question
+// is null too: its answer has its own reader (detailOutcome), and the owner's later answer to it
+// replaces the first in place (detailReanswer, a correction the view's choice doesn't show).
 function ownerPick(v) {
   if (!v || v.status !== 'answered' || v.answered_by !== 'owner') return null;
+  if (v.detail) return null;
   const own = v.in_words === false && typeof v.choice === 'string' && !['chat', 'thread'].includes(v.channel);
   const read = v.in_words === true && v.read_by === 'supervisor' && typeof v.label === 'string';
   const label = own ? v.choice : read ? v.label : null;

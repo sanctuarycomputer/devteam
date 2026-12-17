@@ -64,11 +64,13 @@ test('ownerPick on views made by hand: each guard holds alone', () => {
     ['words with no reading that counts', { in_words: true, read_by: null }],
     ['a choice that is no string', { choice: null }],
     ['no recommendation, not an owner-action', { recommendation: '' }],
+    ['a detail question (its own reader, detailOutcome)', { detail: true }],
     ['nothing', null],
   ]) assert.equal(ownerPick(change === null ? null : { ...own, ...change }), null, why);
   assert.equal(ownerPick({ ...own, in_words: true, choice: null, read_by: 'supervisor', label: 'Yes' }), 'pass', 'a reading that counts');
   assert.equal(ownerPick({ ...own, in_words: true, choice: null, read_by: 'supervisor', label: 'No' }), 'no', 'a reading of another label');
   assert.equal(ownerPick({ ...own, choice: ' yes ' }), 'pass', 'the recommendation as questionLabels spells a label');
+  assert.equal(ownerPick({ ...own, choice: 'Yes, after legal signs' }), 'no', 'a pick that starts with the recommendation is another pick');
   const oa = { ...own, kind: 'owner-action', recommendation: '' };
   assert.deepEqual(['Done', 'Can’t right now', "Can't right now", 'done', 'Done ', 'Can’t right now: x', 'Cant right now', 'Yes'].map((c) => ownerPick({ ...oa, choice: c })), ['pass', 'defer', 'defer', null, null, null, null, null]);
   assert.equal(ownerPick({ ...oa, recommendation: 'Done', choice: 'Done ' }), null, 'an owner-action reads by its labels even with a recommendation on an older line');
@@ -169,8 +171,14 @@ test('ownerPick on the kit\'s own views: picks, readings, composed answers, word
       return [q, by];
     });
 
+    // a detail question, picked and then answered again (detailReanswer): its own reader, never ownerPick's
+    F.sup(['ticket', 'add', 'web-01-save', '--json', JSON.stringify({ title: 'web-01-save', feature: 'chores', component: 'web', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['src/**'], done_when: ['its suite passes in CI'], notes: 'n' })]);
+    const qDetail = firstId(F.sup(['ask', '--detail', '--ticket', 'web-01-save', ...RATE, '--question', 'Should the save button read "Save" or "Store"?', '--recommendation', 'Save', '--choices', JSON.stringify([{ label: 'Save' }, { label: 'Store' }])]));
+    F.owner(['answer', qDetail, '--choice', 'Save']);
+
     const V = views();
     const pick = (q) => ownerPick(V.get(q));
+    assert.deepEqual([V.get(qDetail).detail, V.get(qDetail).choice, pick(qDetail)], [true, 'Save', null], 'a detail question picked as its recommendation');
     assert.deepEqual([pick(qYes), pick(qNo), pick(oDone), pick(oCant)], ['pass', 'no', 'pass', 'defer'], 'own picks');
     assert.deepEqual([V.get(qDef).status, V.get(qW).status], ['defaulted', 'withdrawn']);
     assert.deepEqual([pick(qOpen), pick(qDef), pick(qW)], [null, null, null], 'open, defaulted (to the recommendation), withdrawn');
@@ -205,8 +213,10 @@ test('ownerPick on the kit\'s own views: picks, readings, composed answers, word
     // a reading corrected away counts as nothing
     F.owner(['correct', actYes, '--reason', 'misread']);
     F.sup(['correct', actNo, '--from-chat', '--said', 'That is not what I meant.']);
+    F.owner(['answer', qDetail, '--choice', 'Store']);
     const V2 = views();
     assert.equal(ownerPick(V2.get(rYes)), null, 'a reading the owner corrected');
+    assert.deepEqual([V2.get(qDetail).choice, ownerPick(V2.get(qDetail))], ['Save', null], 'a detail question answered again: the first pick still in the view, read as nothing');
     assert.equal(ownerPick(V2.get(rNo)), null, 'a reading the supervisor withdrew (the owner\'s correction, heard in chat)');
   } finally { F.done(); }
 });
