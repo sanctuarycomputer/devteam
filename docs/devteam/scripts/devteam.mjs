@@ -6704,7 +6704,11 @@ function pastBackgroundCap(minutesSilent, s = loadSettings()) { const h = backgr
 function backgroundWork(window, minutesSilent, s = loadSettings()) {
   if (pastBackgroundCap(minutesSilent, s)) return null;
   if (bgWorkSeen.has(window)) return bgWorkSeen.get(window);
-  if (!paneTails.has(window)) paneWaitingIn(window);
+  const wait = paneWaitingIn(window);
+  // its agent mid-turn (the pane's interrupt hint, PANE_WORKING: never a dialog's "Esc to cancel",
+  // which PANE_BUSY also reads): the model runs remotely, so a long turn has no process of its own at
+  // work. Not while the pane waits on a prompt, a limit or another account either (kit-1657)
+  if (!wait && (paneTails.get(window) ?? []).some((x) => PANE_WORKING.test(x))) { bgWorkSeen.set(window, 'its agent mid-turn'); return 'its agent mid-turn'; }
   const shell = (paneTails.get(window) ?? []).some((x) => PANE_SHELL.test(x));
   const cpu = paneWorkCpu(window);
   const found = cpu === null ? (shell ? 'a background shell still running' : null) : cpu ? (shell ? 'a background shell still running, at work' : 'a process of its own at work') : null;
@@ -61291,10 +61295,10 @@ async function pollSensor(m, opts = {}) {
   try { fs.writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' }); } catch {
     let age = Infinity;
     try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch {}
-    // a lock whose poll is gone (wait kills one at a minute) is stale at once; a live one after 2 min
+    // a lock whose poll is gone (wait kills one at its budget) is stale at once; a live one after the whole poll's budget, at least 2 min: a URL check holds its lock until its poll's slowest check ends (kit-1655)
     let alive = false;
     try { const pid = Number(fs.readFileSync(lock, 'utf8')); alive = pid > 0 && (process.kill(pid, 0), true); } catch (e) { alive = e?.code === 'EPERM'; }
-    if (alive && age < Math.max(120, sensorPollWorstS(m) + 60) * 1000) return { skipped: 'another poll of it is running' };
+    if (alive && age < Math.max(120000, sensorPollBudgetMs([m, ...sensorList()]))) return { skipped: 'another poll of it is running' };
     fs.writeFileSync(lock, `${process.pid}\n`);
   }
   try { return await pollSensorLocked(m, opts); } finally { fs.rmSync(lock, { force: true }); }
