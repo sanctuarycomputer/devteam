@@ -12,7 +12,7 @@ const J = JSON.stringify;
 // each press from here on: true on the selector's element, else what it landed on
 const PRESSES = (sel) => `(() => { window.__presses = []; window.__pressSel = ${J(sel)}; if (!window.__pressing) { window.__pressing = true; addEventListener('pointerdown', (e) => window.__presses.push(e.target.closest(window.__pressSel) ? true : (e.target.id || e.target.tagName)), true); } return true; })()`;
 // a button that never rests: 1 px further right every frame
-const NEVER_STILL = `(() => { const b = document.createElement('button'); b.id = 'never-still'; b.textContent = 'never still'; b.style.cssText = 'position:fixed;top:40px;left:40px;z-index:99;width:120px;height:40px'; document.body.append(b); let x = 40; const go = () => { x = 40 + ((x - 39) % 200); b.style.left = x + 'px'; requestAnimationFrame(go); }; requestAnimationFrame(go); return true; })()`;
+const NEVER_STILL = `(() => { const b = document.createElement('button'); b.id = 'never-still'; b.textContent = 'never still'; b.style.cssText = 'position:fixed;top:40px;left:40px;z-index:99;width:120px;height:40px'; document.body.append(b); let x = 40; const go = () => { x = 40 + ((x - 39) % 200); b.style.left = x + 'px'; if (b.isConnected) requestAnimationFrame(go); }; requestAnimationFrame(go); return true; })()`;
 // a call that must settle within ms, or the check fails saying what didn't
 const within = (ms, what, call) => Promise.race([call, new Promise((_, no) => setTimeout(() => no(new Error(`${what} still waiting after ${ms} ms`)), ms).unref())]);
 const SLIDING = "document.getElementById('threads').getAnimations().length > 0";
@@ -102,16 +102,22 @@ test('the click waits for its target to hold still', { skip: canDrive ? false : 
     } finally { await q.close(); await p.send('Page.bringToFront'); await p.ev("(() => { const l = document.getElementById('tl-list'); l.style.transition = 'none'; l.style.paddingTop = ''; void l.offsetHeight; l.style.transition = ''; return true; })()"); }
   });
 
-  await t.test('C7: in a tab in front whose page holds every animation frame, the click still lands, a second a frame', async () => {
+  await t.test('C7: a tab sent behind mid-wait, where the frame waited for never comes, still lands: a second ends that frame', async () => {
     await toList();
-    // as test/lib/browser-view-page-fixture.mjs can: requestAnimationFrame taken over, its callbacks never run
-    await p.ev('window.__raf0 = window.requestAnimationFrame; window.requestAnimationFrame = () => 0; void 0');
+    // a button moved by the page's own frames, so it stops once the tab goes behind; the click starts while it moves
+    await p.ev("(() => { const b = document.createElement('button'); b.id = 'sent-behind'; b.textContent = 'sent behind'; b.style.cssText = 'position:fixed;top:40px;left:40px;z-index:99;width:120px;height:40px'; document.body.append(b); let x = 40; const go = () => { x = 40 + ((x - 39) % 200); b.style.left = x + 'px'; if (b.isConnected) requestAnimationFrame(go); }; requestAnimationFrame(go); return true; })()");
+    const q = await chrome.newPage();
     try {
-      assert.equal(await p.ev('document.hidden'), false, 'this tab is in front');
-      await p.ev(PRESSES(row));
-      await within(REST_MS + 15000, 'the click with every frame held', p.click(row));
-      assert.deepEqual(await p.ev('window.__presses'), [true], 'the press lands on the row');
-    } finally { await p.ev('window.requestAnimationFrame = window.__raf0; void 0'); }
+      await p.send('Page.bringToFront');
+      await soon('!document.hidden', 'this tab in front');
+      await p.ev(PRESSES('#sent-behind'));
+      const pressed = p.click('#sent-behind');
+      await new Promise((r) => setTimeout(r, 300));
+      await q.send('Page.bringToFront');
+      // Chrome takes about 5 s over a press in a tab behind another, with or without the wait
+      await within(REST_MS + 15000, 'the click in the tab sent behind', pressed);
+      assert.deepEqual(await p.ev('window.__presses'), [true], 'the press lands on the button');
+    } finally { await q.close(); await p.send('Page.bringToFront'); await p.ev("document.getElementById('sent-behind')?.remove(); void 0"); }
   });
 
   await t.test('C8: while an animation is still to start, a still row is not pressed; once none is, it is', async () => {
@@ -165,5 +171,16 @@ test('the click waits for its target to hold still', { skip: canDrive ? false : 
       await within(REST_MS, 'the click below the fold', p.click('#below-fold'));
       assert.deepEqual(await p.ev('window.__presses'), [true], 'the press lands on the button, scrolled into view');
     } finally { await p.ev("document.getElementById('scroller')?.remove(); void 0"); }
+  });
+  await t.test("C13: a page that replaces its timers and frames (a poll watch, a frame hold) sees none of the wait's, and the click lands (final-1 F1)", async () => {
+    await toList();
+    // as apps-design-system's WATCH and browser-view-page-fixture do: setTimeout and setInterval spied on, requestAnimationFrame
+    // held; a call is counted only when no page script made it (the dashboard's own timers come from its URL)
+    await p.ev("(() => { const w = window.__spied = []; const own = window.__own = [window.setTimeout, window.setInterval, window.requestAnimationFrame]; const ours = () => !/https?:\\/\\//.test(new Error().stack); window.setTimeout = function (fn, ms, ...a) { if (ours()) w.push('setTimeout ' + ms); return own[0].call(this, fn, ms, ...a); }; window.setInterval = function (fn, ms, ...a) { if (ours()) w.push('setInterval ' + ms); return own[1].call(this, fn, ms, ...a); }; window.requestAnimationFrame = () => { if (ours()) w.push('requestAnimationFrame'); return 0; }; return true; })()");
+    try {
+      await p.ev(PRESSES(row));
+      await within(REST_MS + 15000, "the click with the page's timers replaced", p.click(row));
+      assert.deepEqual(await p.ev('[window.__presses, window.__spied]'), [[true], []], "the press lands on the row, and the page saw none of the wait's timers or frames");
+    } finally { await p.ev('[window.setTimeout, window.setInterval, window.requestAnimationFrame] = window.__own; void 0'); }
   });
 });

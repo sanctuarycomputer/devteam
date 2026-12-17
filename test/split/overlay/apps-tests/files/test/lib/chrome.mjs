@@ -444,9 +444,10 @@ export async function openChrome() {
     const click = async (selector) => {
       // the page's own refusal alone (ev's error carries the whole expression); any other error (a closed page) as it came
       const at = await ev(stillAt(selector)).catch((e) => { const m = /\)\(\): Error: (click: [^\n]*)/.exec(e.message); throw m ? new Error(m[1]) : e; });
-      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
-      await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', clickCount: 1 });
-      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', clickCount: 1 });
+      const xy = { x: at.x, y: at.y };
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...xy });
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...xy, button: 'left', clickCount: 1 });
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...xy, button: 'left', clickCount: 1 });
     };
     // A key held down or let go (Shift: modifiers 8), the middle of what a selector finds, and the
     // mouse there with modifiers: a Shift+click is a press and release with modifiers 8.
@@ -471,6 +472,9 @@ export async function openChrome() {
     // violations(which): those seen and not yet taken (of them, only those which(v) is true of), which no call or
     // close() then fails on: for a test that makes the page break its policy on purpose and checks what it refused.
     // spare(which): each violation which(v) is true of taken as it comes, until the returned function is called
+    // the page's own timers and frames, kept before any of its scripts runs, for click's wait: a page that replaces
+    // or spies on setTimeout or requestAnimationFrame (apps-design-system's poll watch) sees none of the wait's (kit-1666 final-1 F1)
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: CLOCK, runImmediately: true });
     return { send, ev, evIn, key, type, click, hold, at, move, clickAt, violations: (which) => csp.take(which), spare: (which) => csp.spare(which), close: () => { asked = true; ws.close(); } };
   };
   // pid: the leader of Chrome's process group; proc, its ChildProcess, for a test of close() itself; tmp, its own temp folder (TMPDIR), removed by close()
@@ -483,14 +487,17 @@ export async function openChrome() {
 // A look holds when the two reads agree, no animation that can move it was still to start at either (a slide just
 // begun reads at its start place until it starts: kit-1666's probe; a spinner's never counts), and the middle is on screen (a press off it reaches nothing).
 // A tab behind another draws no frames, so there a frame is a 16 ms timer; and a frame that never comes (the tab
-// sent behind mid-wait, a page holding its frames) gives way after a second, so the wait ends by REST_MS.
+// sent behind mid-wait) gives way after a second, so the wait ends by REST_MS. The timers and frames are the page's
+// own as they were before its scripts ran (CLOCK, kept by newPage), never what the page has put in their place.
 export const REST_MS = 5000;
+export const CLOCK = `Object.getOwnPropertyDescriptor(window, '__devteamClock') || Object.defineProperty(window, '__devteamClock', { value: Object.freeze({ setTimeout: window.setTimeout, requestAnimationFrame: window.requestAnimationFrame }) });`;
 export const stillAt = (selector) => `(async () => {
   const sel = ${JSON.stringify(selector)};
   const e = document.querySelector(sel);
   if (!e) throw new Error('click: nothing matches ' + sel);
   e.scrollIntoView({ block: 'center' });
-  const frame = () => new Promise((r) => { if (document.hidden) setTimeout(r, 16); else { requestAnimationFrame(r); setTimeout(r, 1000); } });
+  const C = window.__devteamClock || window;
+  const frame = () => new Promise((r) => { if (document.hidden) C.setTimeout.call(window, r, 16); else { C.requestAnimationFrame.call(window, r); C.setTimeout.call(window, r, 1000); } });
   const box = () => { const r = document.querySelector(sel)?.getBoundingClientRect(); return r ? [r.left, r.top, r.width, r.height] : null; };
   // an animation still to start that can move the target's box: on it or an ancestor (not a pseudo-element), finite
   // (never a spinner's), and of its place or size (ruling m-20261217-022142276)
