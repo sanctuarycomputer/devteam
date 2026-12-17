@@ -17805,11 +17805,19 @@ function cmdAnswer() {
   // and only a whole owner turn newer than the question: a clause (--said) may sit in a No, or in a
   // turn written before the question about something else (final-12b F1)
   if (fromTurn && v.class === 'recurring-edit' && flags.said !== undefined) die(`${id} is a recurring-edit question: only a whole owner turn newer than the question approves a job change, never a clause of one (--said); the owner says Yes in its thread, then answer ${id} "Yes" --from-turn <that turn>`);
+  // An owner-action's card posts the label it offers as the choice (kit-1694): Done or Can't right now, in either
+  // spelling, whether or not the question listed them (one asked without --choices lists none). It is the
+  // label exactly as sent, never words: compared with OWNER_ACTION_CHOICES by equality. A secrets question's
+  // card offers only Can't right now (posting is its Done), so only that is taken there.
+  const oaChoice = picks && v.kind === 'owner-action' ? (() => {
+    const c = OWNER_ACTION_CHOICES.find((x) => x.labels.includes(flagStr('choice')));
+    return c && (!(v.secrets ?? []).length || c.outcome === 'defer') ? { label: flagStr('choice'), outcome: c.outcome } : null;
+  })() : null;
   if (pickFlag) {
-    const own = v.kind === 'review' ? 'a review' : v.kind === 'goal-approval' ? 'a goal approval' : (v.secrets ?? []).length ? 'a secrets question' : null;
+    const own = v.kind === 'review' ? 'a review' : v.kind === 'goal-approval' ? 'a goal approval' : (v.secrets ?? []).length && !oaChoice ? 'a secrets question' : null;
     if (own) die(`answer --${pickFlag}: ${id} is ${own}, answered its own way, not by a pick or words alone`);
   }
-  const picked = picks ? pickedLabel(v, flagStr('choice')) : undefined;
+  const picked = oaChoice ? oaChoice.label : picks ? pickedLabel(v, flagStr('choice')) : undefined;
   // a goal-met answer marks the goal met or not, so it is a pick, never words to read
   const gmChecks = v.class === 'goal-met' && (v.labels ?? []).includes(GOAL_MET_CHECK_CHOICES[2].label);
   if (inWords && v.class === 'goal-met') die(`${id} is a goal-met question: pick Yes or No${gmChecks ? ', or A hand check failed' : ''} (answer ${id} ["<words>"] --choice ${gmChecks ? 'Yes|No|"A hand check failed"' : 'Yes|No'})`);
