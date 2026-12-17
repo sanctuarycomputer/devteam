@@ -123,10 +123,13 @@ test('ownerPick on the kit\'s own views: picks, readings, composed answers, word
       [['--choices', CHOICES], 'Can’t right now', 'travelling', 'Can’t right now — travelling', 'travelling', 'defer'],
       [['--secrets', SECRET], 'Can’t right now', 'no access yet', 'Can’t right now — no access yet', 'no access yet', 'defer'],
     ].map(([asked, label, note, answer, words, outcome]) => { const q = oa(...asked); F.owner(['answer', q, ...(note ? [note] : []), '--choice', label]); return [q, label, note, answer, words, outcome]; });
-    // refused, and nothing written: a composed choice, Done on a secrets question (posting is its Done), and an
+    // refused, and nothing written: a composed choice, a label in another case or with an edge space (equality, never
+    // folded), Done on a secrets question (posting is its Done), and an
     // owner-action's label on a question that isn't one
     const refused = [
       [oa(), 'Can’t right now: the key is with legal', /is not one of .*choices \(it has none\)/],
+      [oa(), 'done', /is not one of .*choices \(it has none\)/],
+      [oa(), 'Done ', /is not one of .*choices \(it has none\)/],
       [oa('--secrets', SECRET), 'Done', /is a secrets question, answered its own way/],
       [recNoDefault(), 'Done', /is not one of .*choices \(Yes, No\)/],
     ].map(([q, label, why]) => [q, label, why, F.fails(['answer', q, '--choice', label])]);
