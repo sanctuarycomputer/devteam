@@ -46,6 +46,12 @@ Then two checks run, after every area's rules. Whatever they refuse is reported 
 
 **kit-892** (ruling `m-20261126-175631334-supervisor`): the entry, `files/docs/devteam/scripts/cli.mjs`, is the Node check, the re-exec guard, then the modules' `import()`s, `await init();` and `dispatch();`. Its static imports are node built-ins only, so a module that can't load still reaches the guard. `init()` no longer holds the guard. Main's own `cli.mjs` runs its own code, so T7b's `DEVTEAM_OWN_KIT=1` is no longer needed in a main checkout. It is kept, because it does no harm.
 
+**kit-1754:** before it imports the modules, the entry does two things that make a start faster and change nothing a command does. Both are off, without a word, on a Node that lacks them (before 22.15 and 22.8) or when setting them up fails.
+- **`keepCompiled`** turns on Node's compile cache, in `devteam/compile/<kit>` under `~/.cache` (or `XDG_CACHE_HOME` when that is inside HOME). Node runs what it finds there, so every folder the kit made must be this user's with mode 0700, and every folder above, up to HOME, must be writable by no one else. The daily prune keeps it to 128 MiB (`compileCacheTrim`).
+- **`quickImports`** answers the modules' relative imports of each other, about 1,500, with the URL Node would give, and gives a module that imports `node:http` a stand-in that loads it at the first use. The stand-in is a stopgap: it goes at the cutover, when the modules load http late themselves.
+
+`test/split-start-up.test.mjs` holds both.
+
 ## What the checks can't see
 
 `load-time` reads blanked code without a parser. `shared-state` and `setters` parse. The kit has none of the shapes below. Running the tree is what would catch them: T1 imports every module alone, and T7/T7b run commands.

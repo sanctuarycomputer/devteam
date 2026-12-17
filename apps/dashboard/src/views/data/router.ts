@@ -161,6 +161,6 @@ export function showTab(tab: Loose) {
   document.querySelectorAll('.loop-panel').forEach((p: Loose) => { p.hidden = p.dataset.panel !== tab; });
 }
 
-export const loopTab = (tab: Loose) => goHead(tab && tab !== 'observe' ? `#loop?lt=${tab}` : '#loop');
+export const loopTab = (tab: Loose) => goHead(tab && tab !== 'observe' ? `#loop/${tab}` : '#loop');
 // index.html's top-level `let LAST_HEAD` (index.html:8094), read by test/dashboard.typing.test.mjs
 if (typeof window !== 'undefined') Object.defineProperty(window, 'LAST_HEAD', { get: () => LAST_HEAD, set: (v: any) => { LAST_HEAD = v; }, configurable: false });

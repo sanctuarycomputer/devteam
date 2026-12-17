@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import { PORTS, dashboardOnFreePort, threadsFixture } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { landArtifact, VIEWER_MOCK } from './lib/dashboard-page.mjs';
@@ -28,8 +29,8 @@ const SKIP = !inTree ? 'not in the tree: its CLI (docs/devteam/scripts/cli.mjs) 
 // SHELL_ROUTES must be this, and every entry is walked from here, so a page, redirect or peek kind the app dropped fails
 const PAGES = ['overview', 'goals', 'progress', 'board', 'library', 'trust', 'efficiency', 'awareness', 'governance', 'sensors', 'jobs', 'retros', 'loop', 'settings'];
 const REDIRECTS = {
-  monitoring: 'sensors', health: 'sensors?st=fleet',
-  'loop/observe': 'loop', 'loop/orient': 'loop?lt=orient', 'loop/decide': 'loop?lt=decide', 'loop/act': 'loop?lt=act',
+  monitoring: 'sensors', health: 'sensors/fleet',
+  'loop/observe': 'loop',
   inbox: 'overview?th=inbox', questions: 'overview?th=inbox',
 };
 const PEEKS = ['ticket', 'goal', 'feature', 'story', 'release', 'wave', 'milestone', 'act', 'decision', 'retro', 'lesson', 'problem', 'thread', 'planner', 'q', 'file', 'sensor', 'observation', 'signal', 'learning', 'lib', 'class', 'recurring', 'builtin', 'artifact', 'preview'];
@@ -212,6 +213,29 @@ const PANEL_SAYS = "({ hash: location.hash, open: document.body.classList.contai
 const ON_INBOX = `${PANEL_OPEN} && document.querySelector('#th-tabs [role="tab"][data-tab="inbox"]')?.getAttribute('aria-selected') === 'true' && ${SEEN('#th-inbox')}`;
 const DRAWER_OPEN = (kind) => `typeof DRAWER === 'object' && DRAWER !== null && DRAWER.kind === ${JSON.stringify(kind)} && document.querySelector('#drawer')?.hidden === false`;
 
+// kit-1565: the app's table against index.html's, entry by entry and in order. The one exception is 'chore' (a peek kind
+// and its home), which kit-1772 ports: the page's table without it must be the app's exactly, so this fails when the
+// app gains 'chore', and kit-1772 takes KIT_1772 out. The tree has no index.html: there, this file's own copies stand
+// for it, and where index.html is, they are held to it too.
+const KIT_1772 = 'chore';
+test("the app's SHELL_ROUTES is index.html's, but for kit-1772's 'chore'", () => {
+  const table = (file) => {
+    const src = fs.readFileSync(path.join(ROOT, file), 'utf8');
+    const a = src.indexOf('/* shell-routes start */'), b = src.indexOf('/* shell-routes end */');
+    assert.ok(a >= 0 && b > a, `${file} holds the shell-routes block`);
+    // the app's two declarations without their `export ` and types
+    const js = src.slice(a, b).replace(/^export /gm, '').replace(/^(const SHELL_ROUTES_PAGES): string\[\] =/m, '$1 =').replace(/^(const SHELL_ROUTES): \{.*\} = \{$/m, '$1 = {');
+    const r = vm.runInNewContext(`${js}\n;SHELL_ROUTES`);
+    return JSON.parse(JSON.stringify({ ...r, links: Object.entries(r.links), files: r.files.map(([re, home]) => [String(re), home]), redirects: Object.entries(r.redirects) }));
+  };
+  const app = table('apps/dashboard/src/lib/shell-routes.ts');
+  assert.deepEqual({ pages: app.pages, peeks: app.peeks, redirects: app.redirects }, { pages: PAGES, peeks: PEEKS, redirects: Object.entries(REDIRECTS) }, "the app's table is this file's copies");
+  if (!fs.existsSync(path.join(KIT, 'dashboard', 'index.html'))) return;
+  const page = table('docs/devteam/dashboard/index.html');
+  assert.ok(page.peeks.includes(KIT_1772), "index.html has 'chore': with it gone from there, the exception goes too");
+  assert.deepEqual(app, { ...page, peeks: page.peeks.filter((k) => k !== KIT_1772), links: page.links.filter(([k]) => k !== KIT_1772) }, "the app's table is index.html's without 'chore' (kit-1772: take the exception out)");
+});
+
 test('the dashboard app end to end, in the tree', { skip: SKIP, timeout: 280000 }, async (t) => {
   if (cantDrive) assert.fail(`in the tree with CI set, and ${cantDrive}`);
   const X = await e2eFixture(t);
@@ -282,6 +306,28 @@ test('the dashboard app end to end, in the tree', { skip: SKIP, timeout: 280000 
     await soon(`${ON_INBOX} && ${SEEN('#th-pane')} && ${PANEL_AT_REST}`, 'the panel open on Inbox, at rest');
     await p.click('#th-close');
     await soon(`!${PANEL_OPEN} && !location.hash.includes('th=')`, 'the panel shut by its close').catch(async (e) => assert.fail(`${e.message}: ${JSON.stringify(await p.ev(PANEL_SAYS))}`));
+  });
+
+  // dashboard-shell@11 (kit-1565): a page's tab is a path segment, in what the page writes and in what it reads
+  await sub("E8a pressing Loop's Orient tab writes #loop/orient", async () => {
+    await load('#loop');
+    await soon(`JSON.stringify(${SHOWN}) === '["loop"]' && ${SEEN('#loop-tabs [data-tab="orient"]')}`, 'Loop, its tabs drawn');
+    // every address the press writes, in order: the router rewrites an old one in place, so the last alone hides it
+    await p.ev("window.__heads = []; addEventListener('hashchange', (e) => __heads.push(new URL(e.newURL).hash)); void 0");
+    await p.click('#loop-tabs [data-tab="orient"]');
+    await soon("location.hash === '#loop/orient' && document.querySelector('#loop-tabs [data-tab=\"orient\"]').getAttribute('aria-selected') === 'true'", 'Orient chosen, at #loop/orient');
+    assert.deepEqual(await p.ev('JSON.stringify(__heads)').then(JSON.parse), ['#loop/orient'], 'the one address the press wrote');
+  });
+
+  await sub('E8b #progress?pt=changelog opens the Changelog, rewritten to #progress/changelog', async () => {
+    await load('#progress?pt=changelog');
+    await soon(`location.hash === '#progress/changelog' && JSON.stringify(${SHOWN}) === '["progress"]' && document.querySelector('#pg-tabs [data-tab="changelog"]')?.getAttribute('aria-selected') === 'true'`, 'the Changelog, at #progress/changelog');
+  });
+
+  await sub("E8c Trust's link to the lessons it counted is #loop/orient?kind=lesson", async () => {
+    await load('#trust');
+    await soon(`JSON.stringify(${SHOWN}) === '["trust"]' && !!document.querySelector('#trust .score-w a')`, "Trust, its score's links");
+    assert.equal(await p.ev("[...document.querySelectorAll('#trust .score-w a')].find((a) => a.textContent === 'the lessons it counted')?.getAttribute('href')"), '#loop/orient?kind=lesson', "Trust's link to the lessons");
   });
 
   await sub('E6 /view/artifact/<slug> opens the viewer on the landed artifact', async (st) => {

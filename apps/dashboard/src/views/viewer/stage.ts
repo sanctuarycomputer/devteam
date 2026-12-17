@@ -96,11 +96,39 @@ export function tsSet(kind: Loose, info: Loose = {}) {
   for (const m of [viewerState.TS.rects, viewerState.TS.keyOf, viewerState.TS.watching]) m.clear();
   avHint();
 }
+// showArtifact's count of canvas asks (index.html's showArtifact.canvasAsk): only the last one's answer moves the page
+let canvasAsk = 0;
 // The stage, in the dashboard or as a viewer tab: the page in its frame, the bar, and the lens's
 // state for it. title: the viewer's (from /api/view); the dashboard's comes from its data.
 // picked: a version picked from the bar's list ({ at, label, earlier }), which keeps the versions this open has read.
 // anchor: '#…' to frame the page at (a viewer tab's own hash, kit-106), kept by a live reload.
-export function showArtifact(slug: Loose, at: Loose, { title = null, note = null, fp = null, mainFp = null, picked = null, anchor = '' }: Loose = {}) {
+export function showArtifact(slug: Loose, at: Loose, { title = null, note = null, fp = null, mainFp = null, picked = null, anchor = '', canvas = null }: Loose = {}) {
+  // A canvas goes to its own page (kit-665), every open of the frame viewer coming here: the address replaced
+  // (no Back into it) by /view/canvas/<slug> while it is open for editing, else ?at=main, at the node of the
+  // open thread when its subject is this canvas with anchor.node. The Library's rows of the slug decide at
+  // once (canvas on any row; a draft row canvas_open: the branch); with none (a viewer tab, a cold link before
+  // the data), the canvas doc is asked at main and on its branch (a 200 to either: a canvas; the second's:
+  // open), the stage shown meanwhile, and only a stage still on the slug moves. A caller that knows (canvas:
+  // a viewer tab, from /api/view) skips the asking: none for another artifact, the branch's alone for a canvas. Not in the owner wrapper's
+  // frame (a viewer tab framed): the gateway grants that frame only the published tree.
+  if (!(viewer() && window.parent !== window)) {
+    const canvasGo = (open: Loose) => {
+      const t = threadsPanelState.TL.open ? threadsPanelState.TL.threads.find((x: Loose) => x.id === threadsPanelState.TL.open) : null;
+      const s = t?.subject;
+      const node = s?.kind === 'artifact' && s.slug === slug && typeof s.anchor?.node === 'string' ? s.anchor.node : null;
+      location.replace(`/view/canvas/${encodeURIComponent(slug)}${open ? '' : '?at=main'}${node === null ? '' : `#node=${encodeURIComponent(node)}`}`);
+    };
+    const rows = ((shell.DATA as Loose)?.library?.artifacts ?? []).filter((x: Loose) => x.slug === slug);
+    if (rows.some((x: Loose) => x.canvas === true)) return void canvasGo(rows.some((x: Loose) => x.at !== 'main' && x.canvas === true && x.canvas_open === true));
+    if (!rows.length && canvas !== false) {
+      const mine = ++canvasAsk;
+      const doc = async (q: Loose) => { try { const r = await fetch(`/api/canvas/doc?${new URLSearchParams(q)}`, { cache: 'no-store' }); r.body?.cancel().catch(() => {}); return r.status === 200; } catch { return false; } };
+      (async () => {
+        const [onMain, open] = await Promise.all([canvas === true ? true : doc({ slug, at: 'main' }), doc({ slug })]);
+        if ((onMain || open) && canvasAsk === mine && viewerState.AV?.slug === slug && !$('artifact-view')!.hidden) canvasGo(open);
+      })();
+    }
+  }
   // a viewer opening ends the reminder of the last close (kit-148)
   avRemindHide();
   const src = artSrc(slug, at) + anchor;

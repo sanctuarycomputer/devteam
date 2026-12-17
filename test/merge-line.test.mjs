@@ -8,10 +8,10 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import vm from 'node:vm';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fleetFixture, gitShim, json, review, write } from './lib/kit.mjs';
 import { homeRecords, readyInHome, recordsFixture } from './lib/multirepo-home-fixture.mjs';
+import { kitFns } from './lib/kit-code.mjs';
 
 const MIN = 60000, H = 60 * MIN;
 const F = fleetFixture('merge-line');
@@ -497,9 +497,7 @@ test('silent in final-review with its window gone: in line, no stale-worker; wai
 });
 
 test('a cached merge line stalls 3 h after its clock, so the watchdog still wakes a supervisor that stopped', () => {
-  const SRC = fs.readFileSync(path.join(old, 'docs/devteam/scripts/devteam.mjs'), 'utf8');
-  const i = SRC.indexOf('\nfunction moveFlag(');
-  const moveFlag = vm.runInNewContext(`${SRC.match(/\nconst MERGE_LINE_STOPPED_MS = .*/)[0]}${SRC.slice(i, SRC.indexOf('\n}\n', i) + 2)};moveFlag`, { Date });
+  const { moveFlag } = kitFns(path.join(old, 'docs/devteam'), ['moveFlag'], { Date }, ['MERGE_LINE_STOPPED_MS']);
   world(SEVEN, 2 * H);
   metrics();
   const m = json(fs.readFileSync(path.join(RUN, 'cache/next-moves.json'), 'utf8')).moves.find((x) => x.subject === `goal:${G}`);

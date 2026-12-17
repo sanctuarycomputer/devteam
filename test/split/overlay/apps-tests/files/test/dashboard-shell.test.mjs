@@ -39,16 +39,20 @@ const block = (src, name) => {
 const without = (src, ...names) => names.reduce((s, n) => s.replace(block(s, n), ''), src);
 
 // the blocks as modules: each load() imports a fresh instance (its own registry), with ctx.localStorage on
-// globalThis for that instance's calls (a load() with none removes it)
+// globalThis for that instance's calls (a load() with none removes it). kit-1565: with the block's presence client,
+// which the app has in a module of its own, wired to that shell as the app's views wire it
 const SHELL_JS = path.join(LIB, 'shared', 'shell', 'shell.js');
 const shellUrl = pathToFileURL(SHELL_JS).href;
 const routesUrl = pathToFileURL(path.join(LIB, 'lib', 'shell-routes.js')).href;
+const presenceUrl = pathToFileURL(path.join(LIB, 'shared', 'presence', 'index.js')).href;
 let loads = 0;
 const load = async (ctx = {}) => {
   if (ctx.localStorage) Object.defineProperty(globalThis, 'localStorage', { value: ctx.localStorage, configurable: true, writable: true, enumerable: true });
   else Reflect.deleteProperty(globalThis, 'localStorage');
   const k = ++loads;
-  return { ...(await import(`${shellUrl}?n=${k}`)), ...(await import(`${routesUrl}?n=${k}`)) };
+  const shell = await import(`${shellUrl}?n=${k}`), pres = await import(`${presenceUrl}?n=${k}`);
+  pres.wirePresence({ escHtml: shell.escHtml, parseHead: shell.parseHead, headFor: shell.headFor, shellPages: shell.shellPages });
+  return { ...shell, ...(await import(`${routesUrl}?n=${k}`)), PRESENCE_TABS: pres.PRESENCE_TABS, presenceAt: pres.presenceAt, presenceGo: pres.presenceGo };
 };
 const S = UNBUILT ? null : await load();
 const R = S?.SHELL_ROUTES;
@@ -149,7 +153,7 @@ const rootWith = (html) => { const r = new El('div'); r.innerHTML = html; return
 
 test('shell.md says @3 and defines what the design lists', () => {
   // kit-1007: kit-712's edit to this case only (shell.md is @4, the th list moved to @4's section); its two @4 cases need the app's port (ruling m-20261130-230652788)
-  assert.match(SHELL_MD, /^Contract `dashboard-shell@10`\./m, 'shell.md is headed dashboard-shell@10');
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@11`\./m, 'shell.md is headed dashboard-shell@11');
   assert.match(SHELL_MD, /^- \*\*@2\*\* \(`kit-267`\): /m, 'a @2 line in its History');
   assert.match(SHELL_MD, /^- \*\*@3\*\* \(`kit-611`\): /m, 'a @3 line in its History');
   // @3 (kit-611): the tab bar's panels and sub size, the terminal th values, a file peek's view, tab choices as history, §10 amended.
@@ -167,7 +171,7 @@ test('shell.md says @3 and defines what the design lists', () => {
     assert.ok(SHELL_MD.includes(`\`${t}\``), `shell.md defines ${t}`);
     assert.match(LAYOUT, new RegExp(`${t}:`), `the layout block sets ${t}`);
   }
-  for (const n of ['.g12', '.cards', 'registerPage', 'tabBar', 'bindTabBar', 'dbTable', 'bindDbTable', 'props', 'goalSteps', 'heartbeat', 'statusPill', 'fleetSwitch', 'bindFleetSwitch', 'threadsTabs.register', 'parseHead', 'headFor', 'stampFor', 'closeTarget', 'rememberedFilters', 'history.state', 'redirects', '#<page>[?<state>]']) assert.ok(SHELL_MD.includes(n), `shell.md defines ${n}`);
+  for (const n of ['.g12', '.cards', 'registerPage', 'tabBar', 'bindTabBar', 'dbTable', 'bindDbTable', 'props', 'goalSteps', 'heartbeat', 'statusPill', 'fleetSwitch', 'bindFleetSwitch', 'threadsTabs.register', 'parseHead', 'headFor', 'stampFor', 'closeTarget', 'rememberedFilters', 'history.state', 'redirects', '#<page>[/<subpage>][?<state>]']) assert.ok(SHELL_MD.includes(n), `shell.md defines ${n}`);
   for (const k of ['th', 't', 'goal', 'feat', 'repo', 'att', 'gt', 'narrow', 'show', 'kind', 'st', 'lt', 'orient']) assert.ok(SHELL_MD.includes(`\`${k}\``), `shell.md names the state key ${k}`);
   assert.match(SHELL_MD, /no ticket before the copy sweep \(`kit-95`\) changes either block/);
 });
@@ -585,21 +589,21 @@ test("the router's table: page ids and link kinds disjoint, and every legacy hea
   assert.deepEqual(plain(S.parseHead('#questions', R)), { page: 'overview', state: { th: 'inbox' }, redirected: true });
   for (const p of R.pages) assert.deepEqual(plain(S.parseHead(`#${p}?th=inbox`, R)), { page: p, state: { th: 'inbox' } });
   assert.ok(!Object.keys(R.redirects).some((k) => k.endsWith('?th=inbox')));
-  // the old Loop tab subjects are permanent redirects
-  assert.deepEqual(JSON.parse(JSON.stringify(S.parseHead('#loop/orient', R))), { page: 'loop', state: { lt: 'orient' }, redirected: true });
+  // the old Loop tab subjects: Orient's is its own head (@11), Observe's a permanent redirect
+  assert.deepEqual(JSON.parse(JSON.stringify(S.parseHead('#loop/orient', R))), { page: 'loop', state: { lt: 'orient' } });
   assert.deepEqual(JSON.parse(JSON.stringify(S.parseHead('#loop/observe', R))), { page: 'loop', state: {}, redirected: true });
   assert.deepEqual(JSON.parse(JSON.stringify(S.parseHead('', R))), { page: 'overview', state: {} });
 });
 
 test('parseHead and headFor round-trip every page head and link head', () => {
-  const heads = ['#overview', '#overview?th=open&t=t-1', '#board?goal=g-1&feat=f&repo=kit&att=1&th=resolved', '#progress?goal=g-1&narrow=features&show=all', '#library?kind=Mock&goal=g-2', '#goals?gt=met', '#goals?gt=letgo', '#sensors?st=fleet', '#loop?lt=orient&kind=lesson&orient=1', '#trust', '#retros', '#settings', '#overview?th=inbox', '#board?goal=g-1&th=inbox'];
+  const heads = ['#overview', '#overview?th=open&t=t-1', '#board?goal=g-1&feat=f&repo=kit&att=1&th=resolved', '#progress?goal=g-1&narrow=features&show=all', '#library?kind=Mock&goal=g-2', '#goals/met', '#goals/letgo', '#sensors/fleet', '#loop/orient?kind=lesson&orient=1', '#trust', '#retros', '#settings', '#overview?th=inbox', '#board?goal=g-1&th=inbox'];
   for (const p of R.pages) heads.push(`#${p}`, `#${p}?th=open&t=t-20261115-1`);
   // the link heads that stay link heads (@2): talk/ (with a turn too), review/ and review-preview
   for (const k of Object.keys(R.links).filter((k) => !(R.peeks || []).includes(k))) heads.push(k === 'review-preview' ? '#review-preview?path=a.html&ref=ticket%2Fx' : `#${k}/an-id`);
   heads.push('#talk/t-1', '#talk/t-1?u=u-1');
   for (const h of heads) assert.equal(S.headFor(S.parseHead(h, R)), h, h);
   // parseHead keeps only the page's own keys; headFor writes them in STATE_KEYS order, whatever order it is given
-  assert.deepEqual(JSON.parse(JSON.stringify(S.parseHead('#goals?goal=g&gt=met&lt=act', R))), { page: 'goals', state: { gt: 'met' } });
+  assert.deepEqual(JSON.parse(JSON.stringify(S.parseHead('#goals?goal=g&gt=met&lt=act', R))), { page: 'goals', state: { gt: 'met' }, redirected: true });
   assert.equal(S.headFor({ page: 'board', state: { t: 'x', att: '1', goal: 'g' } }), '#board?goal=g&att=1&t=x');
   // only the page's own keys survive, in canonical order
   assert.equal(S.headFor(S.parseHead('#board?t=x&repo=r&gt=met&goal=g', R)), '#board?goal=g&repo=r&t=x');
@@ -967,7 +971,7 @@ test('the hub frame: hub-base on every load, the hub follows hub-route from its 
 });
 
 test('shell.md says @4 (kit-712): the side panel has two tabs, Inbox and Terminal, and th names the filter and the terminal', () => {
-  assert.match(SHELL_MD, /^Contract `dashboard-shell@10`\./m, 'shell.md is headed dashboard-shell@10');
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@11`\./m, 'shell.md is headed dashboard-shell@11');
   assert.match(SHELL_MD, /^- \*\*@4\*\* \(`kit-712`\): /m, 'a @4 line in its History');
   const body = SHELL_MD.split(/^## History$/m)[0];
   for (const n of ['two tabs, Inbox and Terminal', '`inbox`, `questions`, `threads`, `resolved`, `supervisor`, `shell`', '`open` is read as `threads`', 'kept only with `th=inbox` or `th=questions`', 'its chat `t=<thread id>`', "an old `i` link opens the question's view", 'Each change of `th` is a history entry', 'The Inbox filter is a segmented control', "a `tabBar` of `size: 'sub'`"]) assert.ok(body.includes(n), `shell.md says ${n}`);
@@ -981,7 +985,7 @@ test('@4 i is kept with th=inbox or th=questions, and dropped with any other th'
 });
 
 test('shell.md says @5 (kit-715): th=inbox keeps t and u, a question thread\'s t comes with its i, and a question thread\'s talk/ link opens that view', () => {
-  assert.match(SHELL_MD, /^Contract `dashboard-shell@10`\./m, 'shell.md is headed dashboard-shell@10');
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@11`\./m, 'shell.md is headed dashboard-shell@11');
   assert.match(SHELL_MD, /^- \*\*@5\*\* \(`kit-715`\): /m, 'a @5 line in its History');
   const body = SHELL_MD.split(/^## History$/m)[0];
   for (const n of ['keep `t` and `u`', 'comes with that question\'s `i`', 'opens that question\'s view on its chat side', 'replaces `i` with that record\'s peek']) assert.ok(body.includes(n), n);
@@ -989,30 +993,30 @@ test('shell.md says @5 (kit-715): th=inbox keeps t and u, a question thread\'s t
 });
 
 test('shell.md says @6 (kit-635): the presence object, its builders, faces, popover and marks', () => {
-  assert.match(SHELL_MD, /^Contract `dashboard-shell@10`\./m, 'shell.md is headed dashboard-shell@10');
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@11`\./m, 'shell.md is headed dashboard-shell@11');
   assert.match(SHELL_MD, /^- \*\*@6\*\* \(`kit-635`\): /m, 'a @6 line in its History');
   const body = SHELL_MD.split(/^## History$/m)[0];
   for (const n of ['`presence.start(', '`presence.setAt(', '`presence.recheck(', '`presence.send(', '`presence.onChanged(', '`presence.onLive(', '`presence.onDrop(', '`presence.onPeople(', '`presence.onMove(', '`presenceAt(', '`data-presence`', '`pres-pop`', "`framed: 'shown'`"]) assert.ok(body.includes(n), `shell.md says ${n}`);
 });
 
 test('shell.md says @7 (Progress\'s Changelog tab): Progress keeps pt and maint, and pt is its presence tab', () => {
-  assert.match(SHELL_MD, /^Contract `dashboard-shell@10`\./m, 'shell.md is headed dashboard-shell@10');
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@11`\./m, 'shell.md is headed dashboard-shell@11');
   assert.match(SHELL_MD, /^- \*\*@7\*\* \(Progress's Changelog tab\): /m, 'a @7 line in its History');
   assert.deepEqual([...S.STATE_KEYS.progress], ['goal', 'narrow', 'show', 'pt', 'maint']);
-  assert.deepEqual(plain2(S.parseHead('#progress?pt=changelog&maint=1&x=1', R)), { page: 'progress', state: { pt: 'changelog', maint: '1' } });
-  assert.match(JS, /^const PRESENCE_TABS = \{ goals: 'gt', loop: 'lt', sensors: 'st', progress: 'pt' \};$/m, "PRESENCE_TABS names Progress's pt");
+  assert.deepEqual(plain2(S.parseHead('#progress?pt=changelog&maint=1&x=1', R)), { page: 'progress', state: { pt: 'changelog', maint: '1' }, redirected: true });
+  assert.equal(S.PRESENCE_TABS.progress, 'pt', "PRESENCE_TABS names Progress's pt");
   assert.ok(SHELL_MD.includes("`{ goals: 'gt', loop: 'lt', sensors: 'st', progress: 'pt' }`"), 'and §11 says so');
 });
 
 test('shell.md says @9 (kit-636): the cursors, send, drawCursors and the record marks', () => {
-  assert.match(SHELL_MD, /^Contract `dashboard-shell@10`\./m, 'shell.md is headed dashboard-shell@10');
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@11`\./m, 'shell.md is headed dashboard-shell@11');
   assert.match(SHELL_MD, /^- \*\*@9\*\* \(`kit-636`\): /m, 'a @9 line in its History');
   const body = SHELL_MD.split(/^## History$/m)[0];
   for (const n of ['`presence.drawCursors(', '`{ k, x, y }`', '`{ el, clientX, clientY }`', '`.pres-layer`', '`<type>:<id>~2`']) assert.ok(body.includes(n), `shell.md says ${n}`);
 });
 
 test('shell.md says @8 (kit-641): the small faces, where, small, onDraw and the popover at a face', () => {
-  assert.match(SHELL_MD, /^Contract `dashboard-shell@10`\./m, 'shell.md is headed dashboard-shell@10');
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@11`\./m, 'shell.md is headed dashboard-shell@11');
   assert.match(SHELL_MD, /^- \*\*@8\*\* \(`kit-641`\): /m, 'a @8 line in its History');
   const body = SHELL_MD.split(/^## History$/m)[0];
   for (const n of ['`presenceFaces.where(', '`presenceFaces.small(', '`presence.onDraw(', '`pres-sm`', '`tabindex="-1"`']) assert.ok(body.includes(n), `shell.md says ${n}`);
@@ -1111,4 +1115,58 @@ test('dashboard-shell@10 in vm: the quiet timer, one at a time, restarted by eve
   assert.equal(ws.closedByPage, true, 'parked: the socket closed');
   assert.equal(due(35000).length, 0, 'parked: no quiet timer');
   assert.equal(timers.filter((x) => !x.done && x.ms !== 60000).length, 0, `parked: nothing pending: ${JSON.stringify(timers.filter((x) => !x.done).map((x) => x.ms))}`);
+});
+
+// ---- dashboard-shell@11 (kit-1563, §6): a page's subpage is a path segment ----
+// each head gives the other, marked redirected, so the router replaces it in place
+const rewritten = (list) => { for (const [h, want] of list) { const p = S.parseHead(h, R); assert.equal(S.headFor(p), want, `${h} gives ${want}`); assert.equal(p.redirected, true, `${h} is redirected`); } };
+
+test('@11 S1 shell.md is headed dashboard-shell@11, with the grammar and an @11 History line', () => {
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@11`\./m, 'shell.md is headed dashboard-shell@11');
+  assert.match(SHELL_MD, /^- \*\*@11\*\* \(`kit-1563`\): /m, 'an @11 line in its History');
+  assert.ok(SHELL_MD.split(/^## History$/m)[0].includes('`#<page>[/<subpage>][?<state>]`'), '§6 gives the grammar');
+});
+
+test('@11 S1b §6 gives each page its subpage key, default and values, and what is rewritten', () => {
+  const s6 = SHELL_MD.slice(SHELL_MD.indexOf('## 6. The URL'), SHELL_MD.indexOf('## 7. History'));
+  for (const row of ['| `progress` | `pt` | `overview` | `changelog` |', '| `goals` | `gt` | `active` | `met`, `letgo` |', '| `sensors` | `st` | `production` | `fleet` |', '| `loop` | `lt` | `observe` | `orient`, `decide`, `act` |']) assert.ok(s6.includes(row), `§6 has the row ${row}`);
+  for (const w of ['#progress?pt=changelog', '#goals/active', '#goals/nope', '#loop/orient/x', '#progress/`', 'the segment wins']) assert.ok(s6.includes(w), `§6 says what is rewritten: ${w}`);
+});
+
+test('@11 S2 the canonical heads are page heads, not redirected, and round-trip', () => {
+  for (const h of ['#progress/changelog?goal=g-1&maint=1&p=ticket%2Fkit-88', '#goals/met', '#goals/letgo', '#sensors/fleet', '#loop/orient?kind=lesson', '#loop/act', '#progress']) {
+    const p = S.parseHead(h, R);
+    assert.equal(p.page, h.slice(1).split(/[/?]/)[0], `${h} is a page head`);
+    assert.equal(p.redirected, undefined, `${h} is canonical`);
+    assert.equal(S.headFor(p), h, h);
+  }
+  assert.deepEqual(plain2(S.parseHead('#loop/orient', R)), { page: 'loop', state: { lt: 'orient' } }, 'the segment sets lt');
+  assert.deepEqual(plain2(S.parseHead('#progress?p=ticket/kit-88', R)), { page: 'progress', state: { p: 'ticket/kit-88' } }, 'a / in the query is no segment');
+});
+
+test('@11 S3 the @10 form is redirected to its path form', () => {
+  rewritten([['#progress?pt=changelog', '#progress/changelog'], ['#goals?gt=met', '#goals/met'], ['#sensors?st=fleet', '#sensors/fleet'], ['#loop?lt=orient', '#loop/orient'], ['#progress?goal=g-1&pt=changelog&maint=1', '#progress/changelog?goal=g-1&maint=1']]);
+});
+
+test('@11 S4a a default or an unknown segment gives the page alone', () => {
+  rewritten([['#goals/active', '#goals'], ['#goals/nope', '#goals'], ['#goals?gt=nope', '#goals'], ['#goals?gt=active', '#goals'], ['#progress?pt=', '#progress'], ['#progress/', '#progress'], ['#progress/?pt=changelog', '#progress/changelog'], ['#sensors/%', '#sensors'], ['#goals/%zz', '#goals'], ['#goals/Met', '#goals'], ['#goals/active?gt=met', '#goals'], ['#goals/nope?gt=met', '#goals']]);
+  assert.deepEqual(plain2(S.parseHead('#goals?gt=nope', R).state), {}, 'an unknown value is not kept');
+  for (const gt of ['active', 'nope', '', null, undefined]) assert.equal(S.headFor({ page: 'goals', state: { gt } }), '#goals', `headFor writes no ${gt}`);
+});
+test('@11 S4b a segment on a page with no subpages is dropped', () => rewritten([['#board/x', '#board'], ['#board/x?goal=g-1', '#board?goal=g-1']]));
+test('@11 S4c a segment past the subpage is dropped', () => rewritten([['#loop/orient/x', '#loop/orient']]));
+test('@11 S4d the segment beats the key', () => rewritten([['#goals/met?gt=letgo', '#goals/met']]));
+
+test('@11 S5a #health and #loop/observe redirect, and no other loop/ head is in the table', () => {
+  rewritten([['#loop/observe', '#loop'], ['#health', '#sensors/fleet']]);
+  assert.deepEqual(Object.keys(R.redirects).filter((k) => k.startsWith('loop/')), ['loop/observe'], 'the only loop/ redirect');
+});
+test('@11 S5b #ticket/kit-88 is still a legacy head over board', () => {
+  assert.deepEqual(plain2(S.parseHead('#ticket/kit-88', R)), { page: 'board', state: { p: 'ticket/kit-88' }, legacy: true });
+});
+
+test('@11 S7 presence: presenceGo gives the path form, presenceAt reads the segment, PRESENCE_TABS keeps its shape', () => {
+  assert.equal(S.presenceGo({ page: 'progress', tab: 'changelog' }, R), '#progress/changelog', 'presenceGo');
+  assert.equal(S.presenceAt('#goals/met', R).tab, 'met', 'presenceAt');
+  assert.deepEqual(plain2(S.PRESENCE_TABS), { progress: 'pt', goals: 'gt', sensors: 'st', loop: 'lt' });
 });

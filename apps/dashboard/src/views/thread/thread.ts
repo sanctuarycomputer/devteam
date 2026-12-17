@@ -6,7 +6,7 @@
 // askDraw() after the frame is rebuilt (b3db855b).
 // kit-1466: kit-74's via label (60117367, index.html:13676-13679): tlTurns' viaLabel and name.
 // kit-1469: kit-939's note rounds (5c67dd9b, index.html:14064-14071): tlCardBody's "Note n of N" (#tl-c-nr).
-import { ASK_DRAWN, ASK_NOTE_MS, TL_SEEN, askArmed, askEscCancels, askShown, tlDraftKey, tlHeld, tlOpenWarn, tlPinsInto, qNowAnswer, tsMint, cutOutcome } from '../../lib/thread-rules';
+import { ASK_DRAWN, TL_SEEN, askArmed, askEscCancels, askShown, tlDraftKey, tlHeld, tlOpenWarn, tlPinsInto, qNowAnswer, tsMint, cutOutcome } from '../../lib/thread-rules';
 import { chipsHtml, compoundBox, drawPills, filesWords, isFilled, moveAttach, putAttach, sendable, takeAttach } from '../attachments';
 import { MAC } from '../attachments/compound-box';
 import { attachmentsState } from '../attachments/state';
@@ -18,16 +18,24 @@ import { settingsState } from '../settings/state';
 import { esc } from '../shell';
 import { $ } from '../shell/page';
 import { shell } from '../shell/state';
-import { tBytes, tCardState, tFrameTitle, tKey, tLine, tPendingTurn, tPins, tPlace } from '../threads-core';
+import { tBytes, tCardState, tFrameTitle, tKey, tLine, tPendingTurn, tPins, tPlace, tRoom } from '../threads-core';
 import { threadsCoreState } from '../threads-core/state';
 import { dataAnswered, inInbox, presHere, qvAskWords, qvOf, qvRef, qvSlot, qvThread, tArtFpNow, tHad, thDraw, thGo, thWidth, tlCardFrame, tlCtx, tlEl, tlHide, tlHome, tlInPanel, tlInboxHome, tlMark, tlRef, tlRefresh, tlRelay, tlRowOf, tlSettingOf, tlStart, tlSuggOf, tlTargetRect, tlVisible, tsPins, tsWatch } from '../threads-panel';
 import { threadsPanelState } from '../threads-panel/state';
 import { avNotes, avShowMe, avStep, nrKey, nrOf, tNoteState, tShot, tsBar, tsForget } from '../viewer';
+import { tShown } from '../viewer/notes';
 import { viewerState } from '../viewer/state';
 import { linkify, oaSig, qblock, qinline, questionCard, ticketMap, when, who } from '../words';
 import { wordsState } from '../words/state';
 import { threadState } from './state';
 import { TL_OUT_MAX, tlBarBtn, tlBarWatch, tlOutBytes, tlProposal, tlTyping } from './bar';
+import { copyLinkButton } from '../../lib/copy-link';
+import { presence } from '../../shared/presence';
+import { tlAnswersHtml, tlChipDraw } from '../thread-parts/answer-chip';
+import { MARK, headU, tlMarkU } from '../thread-parts/links';
+import { liveFlashSoon, liveIs, liveSettle } from '../thread-parts/live';
+import { qaBar, qaHead, qaOf, qaTurn } from '../thread-parts/question-turns';
+import { tlSessionDraw } from '../thread-parts/session-line';
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;
 
@@ -54,7 +62,7 @@ export function tlTurnBody(u: Loose, t: Loose) {
 }
 // Each turn's files as chips under its words; files sent alone (kit-171 §4) show their chips, not the words the
 // kit recorded for them, pending or posted.
-export function tlTurns(t: Loose) {
+export function tlTurns(t: Loose, fold: Loose = false) {
   // an owner turn a person on the box gave names them (kit-252); older lines, a laptop and a pending turn say You
   // a ticket's or planner's turn names its session (kit-109): who()'s words, capitalised
   const label = (w: Loose) => { const n = who(w); return esc(`${n.charAt(0).toUpperCase()}${n.slice(1)}`); };
@@ -62,9 +70,28 @@ export function tlTurns(t: Loose) {
   // pane line has it (a control, format or separator character a space) and escaped
   const viaLabel = (s: Loose) => String(s).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/g, ' ').trim() || 'a computer';
   const name = (u: Loose) => (u.by === 'owner' ? `${u.person ? esc(u.person.name) : 'You'}${typeof u.via_label === 'string' ? ` via ${esc(viaLabel(u.via_label))}` : ''}` : typeof u.writer === 'string' && (ticketMap().has(u.writer) || /^plan-[a-z0-9]/.test(u.writer)) ? label(u.writer) : 'Supervisor');
+  // a turn's Copy link (kit-271), for a turn with an id in a thread that has one (not a pending send's)
+  const link = (u: Loose) => (u.id && !String(t.id ?? '').startsWith('pending-') ? ` ${copyLinkButton('turn', { data: { u: u.id } })}` : '');
   // who and when under each bubble (kit-714, D8): the age, kept current by tlCardBody, the time in its title; then,
   // while a session responds, the typing dot (qt-stream)
-  return t.turns.map((u: Loose) => `<div class="tl-turn ${u.by}">${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}<div class="meta">${name(u)} · <span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span></div></div>`).join('') + tlTyping(t);
+  // with fold (any thread but a question's own, kit-716): a turn that asks is qt-asks' to draw, when it says so
+  let arrived = false;
+  const drawn: Loose[] = t.turns.map((u: Loose) => {
+    const own = fold && u.question ? qaTurn(t, u) : null;
+    if (own !== null && typeof own === 'string') return { at: u.at, html: own };
+    // an answered question's folded card is its turn, addressed by its u like any other (kit-270, final-1 F2)
+    if (own !== null) return u.id ? { ...own, html: own.html.replace(/^<div class="tl-turn[^"]*"/, (m: Loose) => `${m} data-u="${esc(u.id)}"`).replace(/<\/div>$/, () => `${link(u)}</div>`) } : own;
+    // someone else's turn that came on presence's changed (presenceLive): the arrival class and "just now"
+    const arr = !!u.id && liveIs(`u:${u.id}`);
+    arrived ||= arr;
+    return { at: u.at, html: `<div class="tl-turn ${u.by}${arr ? ' tl-arrived' : ''}"${u.id ? ` data-u="${esc(u.id)}"` : ''}>${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}${tlAnswersHtml(u)}<div class="meta">${name(u)} · ${u.unseen ? `<span title="${esc(`${when(u.said_at)}, as its line gives: the supervisor's kit hasn't read it yet, so it shows last`)}">${esc(thAgo(u.said_at) || 'just now')}, unseen</span>` : arr ? `<span data-live-age="${esc(u.at)}" title="${esc(when(u.at))}">just now</span>` : `<span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span>`}${link(u)}</div></div>` };
+  });
+  // planner-asks-1 (review 14): a planner's turns past the ones a thread shows unread wait for the supervisor's kit
+  if (t.planner_held) drawn.push({ at: '9999', html: `<div class="meta">${esc(`${t.planner_held} more from the planner, shown once the supervisor's kit reads ${t.planner_held === 1 ? 'it' : 'them'}`)}</div>` });
+  // a card sits at its answer's time among the turns; an array sort is stable, so equal times keep their order
+  if (fold) drawn.sort((a: Loose, b: Loose) => Date.parse(a.at) - Date.parse(b.at));
+  if (arrived) liveFlashSoon();
+  return drawn.map((d: Loose) => d.html).join('') + tlTyping(t);
 }
 // The card's body, redrawn only when what it shows changed and never under the owner's hands (a
 // focused control in its turns, a question card mid-answer), so a pick or a note survives a poll.
@@ -92,12 +119,35 @@ export function tlCardBody(t: Loose) {
   // (the reply side's head says one stands); Back and Resolve move it; a thread no longer open has none.
   const live = !!t && t.status === 'open' && !!tlProposal(t);
   const bar = tlEl('tl-c-bar')!;
-  if (t && (threadsPanelState.TL as Loose).barEl !== bar) { (threadsPanelState.TL as Loose).barEl = bar; (threadsPanelState.TL as Loose).barSide = live && !qv ? 'resolve' : 'reply'; }
+  // the question the bar asks (kit-716, qt-asks): a card opening on a thread opens on it, over a live proposal
+  const qa = !qv && t?.status === 'open' ? qaOf(t) : null;
+  if (t && (threadsPanelState.TL as Loose).barEl !== bar) { (threadsPanelState.TL as Loose).barEl = bar; (threadsPanelState.TL as Loose).barSide = live && !qv ? 'resolve' : 'reply'; (threadsPanelState.TL as Loose).askChat = null; (threadsPanelState.TL as Loose).asked = qa?.id ?? null; (threadsPanelState.TL as Loose).wasAsking = false; }
   // the resolve side ends with the thread: reopened in the same card, it shows the reply box (final-1 F1)
   if (t && (t.status !== 'open' || qv)) (threadsPanelState.TL as Loose).barSide = 'reply';
   // and so does Resolve's press: a thread resolved, then reopened, only from a poll shows the reply box (kit-1112)
   if (t && t.status !== 'open') threadsPanelState.TL.resolving = false;
-  const res = !qv && !!t && t.status === 'open' && (threadsPanelState.TL.resolving || (threadsPanelState.TL as Loose).barSide === 'resolve');
+  // a question arriving takes the bar, unless the owner is busy there (the resolve side, or typing in its boxes): the
+  // bar then stays, with Back to it (Call 2)
+  if (qa && (threadsPanelState.TL as Loose).asked !== qa.id && (threadsPanelState.TL as Loose).askChat !== t.id && ((threadsPanelState.TL as Loose).resolving || (threadsPanelState.TL as Loose).barSide === 'resolve' || ['tl-c-text', 'tl-outcome'].includes(document.activeElement?.id as Loose))) (threadsPanelState.TL as Loose).askChat = t.id;
+  (threadsPanelState.TL as Loose).asked = qa?.id ?? null;
+  if (!qa && t && (threadsPanelState.TL as Loose).askChat === t.id) (threadsPanelState.TL as Loose).askChat = null;
+  const asking = !!qa && (threadsPanelState.TL as Loose).askChat !== t.id;
+  // the last one answered: a live proposal's resolve side (as the artifact draws it), else the reply box (Call 7)
+  if ((threadsPanelState.TL as Loose).wasAsking && !qa) (threadsPanelState.TL as Loose).barSide = live ? 'resolve' : 'reply';
+  (threadsPanelState.TL as Loose).wasAsking = asking;
+  const res = !asking && !qv && !!t && t.status === 'open' && (threadsPanelState.TL.resolving || (threadsPanelState.TL as Loose).barSide === 'resolve');
+  // the slot the question is drawn in, at the top of the bar, redrawn only when what it shows changes and never under
+  // the owner's hands; emptied (its key with it) while the bar shows anything else. Back, beside the state line,
+  // while the thread has a question and the bar is elsewhere
+  if (!tlEl('tl-c-qa')) bar.insertAdjacentHTML('afterbegin', '<div id="tl-c-qa"></div>');
+  const slot = tlEl('tl-c-qa') as Loose;
+  const qd = asking ? ((shell.DATA as Loose)?.questions || []).find((x: Loose) => x.id === qa.id) : null;
+  const qk = asking ? JSON.stringify([t.id, qa.id, qaHead(t, qa), attachmentsState.REFUSED.get(qa.id)?.n ?? null, qd?.hash ?? null, qd?.links_moved ?? null, oaSig(qd)]) : '';
+  if (slot.said !== qk && (!qk || !slot.contains(document.activeElement))) { slot.said = qk; slot.innerHTML = qk ? qaBar(t, qa) : ''; }
+  bar.classList.toggle('asks', asking);
+  if (!tlEl('tl-c-qaback')) bar.querySelector(':scope > .tl-bar-h')?.insertAdjacentHTML('afterbegin', '<button type="button" class="ghost" id="tl-c-qaback" data-qa-back hidden><i class="icon-arrow-left" aria-hidden="true"></i>Back</button>');
+  const back = tlEl('tl-c-qaback');
+  if (back && back.hidden !== !(qa && !asking)) back.hidden = !(qa && !asking);
   // the resolve side, redrawn only when it changes, so a half-typed outcome stays
   const rk = !res ? '' : `form:${t.id}:${live ? tlProposal(t).at : ''}:${t.questions.filter((q: Loose) => q.status === 'open').length}`;
   if (rk !== threadsPanelState.TL.readyKey) {
@@ -147,7 +197,7 @@ export function tlCardBody(t: Loose) {
   // seen only when the owner can see it: a reply landing in a hidden tab still gets its dot
   if (t && document.visibilityState === 'visible') tlSeen(t);
   const turns = tlEl('tl-c-turns');
-  const sig = JSON.stringify([t, s, title, qv, !!t && !!tlTyping(t), (t?.questions || []).map((q: Loose) => [q.id, ((shell.DATA as Loose)?.questions || []).some((x: Loose) => x.id === q.id), !!dataAnswered(q.id), attachmentsState.ANSWERED.has(q.id), attachmentsState.REFUSED.get(q.id)?.n ?? null, ((shell.DATA as Loose)?.questions || []).find((x: Loose) => x.id === q.id)?.links_moved ?? null, oaSig(((shell.DATA as Loose)?.questions || []).find((x: Loose) => x.id === q.id))])]);
+  const sig = JSON.stringify([t, s, title, qv, qa?.id ?? null, !!t && tlTyping(t), (t?.questions || []).map((q: Loose) => [q.id, ((shell.DATA as Loose)?.questions || []).some((x: Loose) => x.id === q.id), !!dataAnswered(q.id), attachmentsState.ANSWERED.has(q.id), attachmentsState.REFUSED.get(q.id)?.n ?? null, ((shell.DATA as Loose)?.questions || []).find((x: Loose) => x.id === q.id)?.links_moved ?? null, oaSig(((shell.DATA as Loose)?.questions || []).find((x: Loose) => x.id === q.id))])]);
   if (sig !== threadsPanelState.TL.sig && !turns!.contains(document.activeElement)) {
     threadsPanelState.TL.sig = sig;
     const now = t ? tlHome(s) ?? tlSuggOf(s)?.el ?? null : null;
@@ -156,13 +206,20 @@ export function tlCardBody(t: Loose) {
     const was = tlEl('tl-c-ctx')!.querySelector('details')?.open;
     // a thread the supervisor started (kit-108) says so in its header
     tlEl('tl-c-ctx')!.innerHTML = tlCtx(s, title, [t?.started_by === 'supervisor' ? 'From the supervisor' : '', note].filter(Boolean).join(' · '));
-    if (was) tlEl('tl-c-ctx')!.querySelector('details')!.open = true;
+    // (the page's line, guarded: until kit-1761 fills sjCard the head is today's <details>, and tlCtx gives '' in a
+    // question's view, so a head expanded before the view opened has no <details> to reopen; final-1 F1)
+    if (was) { const d = tlEl('tl-c-ctx')!.querySelector('details'); if (d) d.open = true; }
     // (a live proposal on a question's thread: its last turn, the supervisor's)
-    turns!.innerHTML = t ? tlTurns(t) + (qv && live ? `<div class="tl-turn supervisor qv-prop"><div class="tl-text">Proposed: ${esc(tlProposal(t).outcome)}</div><div class="meta">Supervisor</div></div>` : '') : '';
+    // a marked turn keeps its place in the box through a redraw (kit-270): no jump to the newest
+    const mk = MARK.el && turns!.contains(MARK.el) && headU() === MARK.id ? MARK.el.getBoundingClientRect().top - turns!.getBoundingClientRect().top : null;
+    turns!.innerHTML = t ? tlTurns(t, !qv) + (qv && live ? `<div class="tl-turn supervisor qv-prop"><div class="tl-text">Proposed: ${esc(tlProposal(t).outcome)}</div><div class="meta">Supervisor</div></div>` : '') : '';
     const box = tlEl('tl-c-text');
     if (box) (box as Loose).placeholder = qv ? 'Ask the supervisor about this question…' : check ? 'Not yet? Say what is still wrong' : live ? 'Not yet? Tell the supervisor what’s missing…' : t?.turns?.length ? 'Reply' : 'Message';
-    turns!.scrollTop = turns!.scrollHeight;
+    const back = mk !== null ? turns!.querySelector(`.tl-turn[data-u="${CSS.escape(MARK.id)}"]`) : null;
+    if (back) turns!.scrollTop += back.getBoundingClientRect().top - turns!.getBoundingClientRect().top - mk!;
+    else turns!.scrollTop = turns!.scrollHeight;
   }
+  tlMarkU();
   // each bubble's age, as of now, with no redraw of the chat
   for (const a of turns!.querySelectorAll('[data-age]') as Loose) { const w = thAgo(a.dataset.age) || 'now'; if (a.textContent !== w) a.textContent = w; }
   const said = !t ? '' : t.status === 'resolved' ? `Resolved${t.outcome ? `: ${t.outcome}` : ''}. Writing reopens it.` : tCardState(t, Date.now(), threadsPanelState.TL.typed[t.id] === 'held' && !askShown() ? true : threadsPanelState.TL.typed[t.id], threadsPanelState.TL.pane) ?? '';
@@ -228,6 +285,8 @@ export function tlPlaceCard(t: Loose) {
   // a page card parked at the window's top left first (kit-715 design change 5): left where it stood, uncapped, it can
   // run past the page's end, and the scrollbar that brings moves the panel it is placed beside; placed below, in this task
   if (!fixed) { card!.style.left = `${scrollX}px`; card!.style.top = `${scrollY}px`; }
+  // a draft's Inbox card that a redraw replaced (a data read rewrites #questions and #answered): the same card again, by its id there
+  if (threadsPanelState.TL.draft?.el && !threadsPanelState.TL.draft.el.isConnected && threadsPanelState.TL.draft.el.id) threadsPanelState.TL.draft.el = [$('questions'), $('answered')].map((b: Loose) => b?.querySelector(`:scope > [id="${CSS.escape(threadsPanelState.TL.draft.el.id)}"]`)).find(Boolean) ?? threadsPanelState.TL.draft.el;
   let r: Loose = null, el: Loose = null;
   if (t) { r = tlTargetRect(t.subject); el = r && t.subject?.kind === 'item' ? tlHome(t.subject) : null; }
   else if (threadsPanelState.TL.draft.el?.isConnected || fixed) { el = threadsPanelState.TL.draft.el?.isConnected ? threadsPanelState.TL.draft.el : tlHome(threadsPanelState.TL.draft.subject); r = tlVisible(el) ? el.getBoundingClientRect() : null; }
@@ -266,7 +325,7 @@ export function tlDraftPrune() {
     for (const k of Object.keys(localStorage)) if (pre.some((x: Loose) => k.startsWith(x)) && !(Date.now() - (lsGet(k)?.at ?? 0) < 7 * 86400000)) lsDel(k);
   } catch {}
 }
-export function tlBytes() { const n = tBytes((tlEl('tl-c-text') as Loose)!.value.trim()); const el = tlEl('tl-c-bytes'); el!.textContent = n > threadsCoreState.T_TURN_MAX * 0.8 ? `${n} / ${threadsCoreState.T_TURN_MAX} bytes` : ''; el!.classList.toggle('err', n > threadsCoreState.T_TURN_MAX); }
+export function tlBytes() { const n = tRoom((tlEl('tl-c-text') as Loose)!.value.trim()); const el = tlEl('tl-c-bytes'); el!.textContent = n > threadsCoreState.T_TURN_MAX * 0.8 ? `${n} / ${threadsCoreState.T_TURN_MAX} bytes` : ''; el!.classList.toggle('err', n > threadsCoreState.T_TURN_MAX); }
 export function tlCard() {
   // the one card, kept by reference (kit-715): mounted in a question's view, it leaves the page whole when #questions is
   // rebuilt (inboxFill, on every data read), its words with it; put back in #tl before any lookup, then placed again
@@ -323,6 +382,7 @@ export function tlCard() {
     const writing = document.activeElement?.id === 'tl-c-text';
     card!.dataset.key = key;
     card!.innerHTML = tlCardFrame();
+    card!.querySelector('.tl-head [data-tl-close]').insertAdjacentHTML('beforebegin', copyLinkButton('thread', { icon: true }));
     // the composer's box takes the card's key, and its pills from the page's memory
     (tlEl('tl-c-text')!.closest('.dropbox') as Loose).dataset.drop = `tl:${key}`;
     drawPills(`tl:${key}`);
@@ -335,13 +395,19 @@ export function tlCard() {
     askDraw();
     if (writing) tlEl('tl-c-text')!.focus();
   }
+  const cl = card!.querySelector('.tl-head [data-copy-link]');
+  // hidden for a draft or a pending send by visibility, its box kept, so the × beside it never moves when it shows
+  if (cl) cl.style.visibility = card!.dataset.key.startsWith('new:') || card!.dataset.key.startsWith('pending-') ? 'hidden' : '';
   card!.hidden = false;
   tlCardBody(t);
+  tlChipDraw(t);
+  tlSessionDraw(t);
   tlPlaceCard(t);
   // the composer had the focus when a rebuild took the card away (a forced redraw under it): it has it again
   if (lost && (threadsPanelState.TL as Loose).cardFocus && document.activeElement !== tlEl('tl-c-text')) tlEl('tl-c-text')?.focus({ preventScroll: true });
   // one card poll at a time, for the thread open: reads slower than 2 s don't pile up
-  if (open && !threadsPanelState.TL.polling) threadsPanelState.TL.polling = setInterval(() => { if (document.visibilityState !== 'visible' || !threadsPanelState.TL.open || threadsPanelState.TL.polled) return; threadsPanelState.TL.polled = true; tlRefresh().finally(() => { threadsPanelState.TL.polled = false; }); }, 2000);
+  // not while presence is live: its changed reads the threads at once (presenceLive)
+  if (open && !threadsPanelState.TL.polling) threadsPanelState.TL.polling = setInterval(() => { if (document.visibilityState !== 'visible' || !threadsPanelState.TL.open || threadsPanelState.TL.polled || presence.live()) return; threadsPanelState.TL.polled = true; tlRefresh().finally(() => { threadsPanelState.TL.polled = false; }); }, 2000);
 }
 export function tlDraw() { tlMarkRow(); tlCard(); thDraw(); tlPins(); (avNotes as Loose).draw(); askDraw(); presHere(); }
 // The open thread's Settings row is marked (.tl-marked) while its card is open: Settings draws the mark.
@@ -362,18 +428,17 @@ export function promptsHtml() {
 }
 export function askHtml() {
   const q = askShown();
-  if (!q) return threadState.ASK.note && Date.now() - threadState.ASK.sentAt < ASK_NOTE_MS ? `<div class="card small ask done"><i class="icon-circle-check" aria-hidden="true"></i> Sent to the supervisor's terminal: <b>${esc(threadState.ASK.note)}</b></div>` : '';
-  const err = `<div class="err small">${esc(threadState.ASK.err)}</div>`;
+  if (!q) return '';
   if (q.kind !== 'menu') return `<div class="card ask" data-ask-kind="${esc(q.kind)}"><div><i class="icon-triangle-alert" aria-hidden="true"></i> <b>${q.kind === 'limit' ? 'The supervisor is stopped at a usage limit' : "The supervisor's terminal needs you"}</b></div>
     <pre class="ask-q">${esc(q.text || '(nothing readable)')}</pre>
-    <div class="small muted">${q.kind === 'limit' ? 'Nothing to click here. With account rotation set up, the dashboard restarts it once an account has room; otherwise answer it in the terminal.' : 'This one has no buttons here: answer it in the terminal.'} Messages for the supervisor wait until it is answered; words in a thread never answer it.</div>${err}</div>`;
+    <div class="small muted">${q.kind === 'limit' ? 'Nothing to click here. With account rotation set up, the dashboard restarts it once an account has room; otherwise answer it in the terminal.' : 'This one has no buttons here: answer it in the terminal.'} Messages for the supervisor wait until it is answered; words in a thread never answer it.</div></div>`;
   const off = threadState.ASK.busy || !askArmed() || typeof q.token !== 'string';
   const escOk = askEscCancels(q.hint);
   return `<div class="card ask" data-ask="${esc(q.digest)}"><div><i class="icon-triangle-alert" aria-hidden="true"></i> <b>The supervisor's terminal is asking</b></div>
     <pre class="ask-q">${esc(q.question || '(no words above the options)')}</pre>
     <div class="ask-opts">${q.options.map((o: Loose) => `<button type="button" class="ghost" data-ask-option="${esc(o.n)}"${off || !(o.n >= 1 && o.n <= 9) ? ' disabled' : ''}>${esc(`${o.n}. ${o.label}`)}</button>`).join('')}${escOk ? `<button type="button" class="ghost" data-ask-esc${off ? ' disabled' : ''}>Esc</button>` : ''}</div>
     ${q.hint ? `<div class="small muted ask-hint">${esc(q.hint)}</div>` : ''}
-    <div class="small muted">Your click sends that option's number${escOk ? ', or Esc,' : ''} to the terminal and nothing else. Words in a thread never answer it; they wait until it is answered.</div>${err}</div>`;
+    <div class="small muted">Your click sends that option's number${escOk ? ', or Esc,' : ''} to the terminal and nothing else. Words in a thread never answer it; they wait until it is answered.</div></div>`;
 }
 export function askDraw() {
   if (threadState.ASK.sent && (!threadState.ASK.q || threadState.ASK.q.digest !== threadState.ASK.sent || Date.now() - threadState.ASK.sentAt > 30000)) threadState.ASK.sent = null;
@@ -386,7 +451,7 @@ export function askDraw() {
 // The question as a read of the threads has it: another one (or the same one back) arms its buttons a second later.
 export function askSet(q: Loose) {
   const next = q && typeof q.digest === 'string' && (q.kind !== 'menu' || Array.isArray(q.options)) ? q : null;
-  if (next?.digest !== threadState.ASK.q?.digest || next?.kind !== threadState.ASK.q?.kind) { threadState.ASK.since = Date.now(); threadState.ASK.err = ''; if (next) setTimeout(askDraw, threadState.ASK_ARM_MS + 20); }
+  if (next?.digest !== threadState.ASK.q?.digest || next?.kind !== threadState.ASK.q?.kind) { threadState.ASK.since = Date.now(); if (next) setTimeout(askDraw, threadState.ASK_ARM_MS + 20); }
   // a read with no token (not this page's own) never takes away the one this page has
   threadState.ASK.q = next && threadState.ASK.q && next.digest === threadState.ASK.q.digest && !next.token && threadState.ASK.q.token ? { ...next, token: threadState.ASK.q.token } : next;
 }
@@ -422,6 +487,9 @@ export function tlSeen(t: Loose) { const m = lsGet(TL_SEEN) || {}; const last = 
 // gets none (the dock still lists it).
 export function tlPins() {
   const box = tlEl('tl-pins');
+  // what a read set off by changed brought is marked when it lands, drawn or not (presenceLive)
+  liveSettle();
+  let arrived = false;
   const pins = tPins(threadsPanelState.TL.threads).map((g: Loose) => {
     // a spot in a framed page is the stage's to pin (tsPins), in the frame's own coordinates
     if (g.subject.kind === 'artifact' || g.subject.kind === 'preview') return null;
@@ -438,9 +506,13 @@ export function tlPins() {
       if (r.bottom < b.top + 11 || r.top > b.bottom - 11) return null;
       y = Math.min(Math.max(y, b.top), b.bottom - 22);
     } else { x += scrollX; y += scrollY; }
-    return { id: g.ids[g.ids.length - 1], cls: `tl-pin${g.ids.includes(threadsPanelState.TL.open) ? ' on' : ''}${fixed ? ' in-threads' : ''}`, left: `${Math.round(x)}px`, top: `${Math.round(y)}px`, label: `Thread ${g.n}${g.ids.length > 1 ? `, and ${g.ids.length - 1} more on this` : ''}`, html: `${g.n}${g.ids.length > 1 ? `<sup>${g.ids.length}</sup>` : ''}` };
+    // a thread someone else started that came on presence's changed (presenceLive)
+    const arr = g.ids.some((id: Loose) => liveIs(`t:${id}`));
+    arrived ||= arr;
+    return { id: g.ids[g.ids.length - 1], cls: `tl-pin${g.ids.includes(threadsPanelState.TL.open) ? ' on' : ''}${fixed ? ' in-threads' : ''}${arr ? ' tl-arrived' : ''}`, left: `${Math.round(x)}px`, top: `${Math.round(y)}px`, label: `Thread ${g.n}${g.ids.length > 1 ? `, and ${g.ids.length - 1} more on this` : ''}${arr ? ', just now' : ''}`, html: `${g.n}${g.ids.length > 1 ? `<sup>${g.ids.length}</sup>` : ''}` };
   }).filter(Boolean);
   tlPinsInto(box, pins, tlHeld);
+  if (arrived) liveFlashSoon();
   tsWatch();
   tsPins();
 }
@@ -476,7 +548,7 @@ export async function tlResolve(t: Loose) {
   if (!s.files.length) return void tlAct('thread-resolve', { id: t.id, outcome: outcome || undefined });
   const proposed = tlProposal(t)?.outcome;
   const taken = takeAttach(key);
-  const ok = await tlAct('thread-say', { id: t.id, text: outcome || filesWords(s.files.length), files: s.files });
+  const ok = await tlAct('thread-say', { id: t.id, text: outcome || filesWords(s.files.length), files: s.files, ...tShown(t) });
   if (ok) return void tlAct('thread-resolve', { id: t.id, outcome: outcome || proposed || undefined });
   threadsPanelState.TL.resolving = true;
   tlDraw();
@@ -515,9 +587,8 @@ export function tlAct(action: Loose, body: Loose) {
     onOk: () => {
       p.confirmed = true;
       tlRefresh();
-      // the one toast a thread card's act gives (the design's Which goes where): Undo is the Reopen button's own act, which
-      // in the app sends the id alone (boot.ts's data-tl-reopen; index.html's tShown isn't ported there)
-      if (status === 'resolved') toast('Thread resolved', { undo: { run: () => tlAct('thread-reopen', { id: body.id }) } });
+      // the one toast a thread card's act gives (the design's Which goes where): Undo is the Reopen button's own act
+      if (status === 'resolved') toast('Thread resolved', { undo: { run: () => { const n = threadsPanelState.TL.threads.find((x: Loose) => x.id === body.id); return tlAct('thread-reopen', { id: body.id, ...(n ? tShown(n) : {}) }); } } });
     },
     // refused (the note changed): read again, so the card shows the note as it is now; the words stay
     // (tlRefresh, the page's global, as index.html calls it: expose() registers it and A12 wraps it to count this read; kit-1103)

@@ -37,6 +37,12 @@ export const PAGES = [
   { page: 'hub', old: 'docs/devteam/dashboard/hub.html', app: 'hub', route: '/' },
 ];
 export const STARTUP_BOUND = 1.1;
+// a file is slower in the tree when its time there is over SLOW_RATIO times its time at the source and over SLOW_MORE_S
+// seconds more (kit-1874, the rule of d-20261215-084753030): information only, never a verdict
+export const SLOW_RATIO = 1.5;
+export const SLOW_MORE_S = 10;
+// start-up with a compile cache, information only: runs a side, at most (kit-1874)
+export const CACHE_RUNS = 10;
 export const LIST_CAP = 200;
 const ENTRY_MAX = 64 * 1024;
 const BASELINE_FILE = 'test/split/parity.mjs';
@@ -101,6 +107,7 @@ export function parseTap(text) {
   let tests = [];
   const files = new Set();
   const rows = new Map();
+  const secs = new Map(); // a file's seconds, from its last summary row
   let file = null, stack = [], inSummary = false;
   // yaml: the failing test whose YAML block is being read, the block's indent, its lines so far
   let yaml = null;
@@ -116,7 +123,7 @@ export function parseTap(text) {
     const h = FILE_HEAD.exec(line);
     if (h) { inSummary = false; file = h[1]; files.add(file); stack = []; if (h[2]) tests = tests.filter((t) => t.file !== file); continue; }
     if (/^summary: \d+ files?, concurrency \d+$/.test(line)) { inSummary = true; file = null; continue; }
-    if (inSummary) { const m = ROW.exec(line); if (m) { rows.set(m[1], m[3]); files.add(m[1]); } continue; }
+    if (inSummary) { const m = ROW.exec(line); if (m) { rows.set(m[1], m[3]); secs.set(m[1], Number(m[2])); files.add(m[1]); } continue; }
     if (!file) continue;
     const s = SUBTEST.exec(line);
     if (s) { const d = s[1].length / 4; stack.length = d; stack[d] = unescape(s[2]); continue; }
@@ -145,7 +152,13 @@ export function parseTap(text) {
     const how = /^(?:.*, and on its retry )?failed \((.*)\)(?:, near timeout)?$/.exec(result)?.[1];
     return how !== undefined && (!/^exit \d+$/.test(how) || tests.some((t) => t.file === f && t.status === 'fail' && (t.name === null || t.name === f)));
   }).map(([f]) => f).sort();
-  return { files: [...files].sort(), tests, timed_out, crashed };
+  // seconds: each file's wall seconds from its summary row (kit-1874). A row's time is its first run's, unless a listed
+  // flake's retry passed (`ok, FLAKY (first run …)`: the retry's own time, run.mjs). So a row that names a timed-out run
+  // and isn't such an ok has none: its time is the watchdog's, not the file's. A file with no row never finished a run,
+  // and has none either
+  const timedOutRow = (result) => !/^ok(?:,|$)/.test(result) && result.includes('timed out');
+  const seconds = Object.fromEntries([...secs].filter(([f]) => !timedOutRow(rows.get(f))).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  return { files: [...files].sort(), tests, timed_out, crashed, seconds };
 }
 
 // ---- the comparison: failing tests ----
@@ -279,6 +292,16 @@ export function readRetired({ root, source: source0, tree: tree0, failing, parti
     }
   }
   return { failing: kept, retired, stale };
+}
+
+// ---- the files slower in the tree (kit-1874) ----
+// seconds: { source, tree }, each { file: seconds }. Only a file timed on both sides is judged; slowest in the tree
+// first. ratio is null where the source took 0 s
+export function slowFiles({ source = {}, tree = {} } = {}) {
+  const num = (x) => typeof x === 'number' && Number.isFinite(x);
+  return Object.keys(tree).filter((f) => Object.hasOwn(source, f) && num(source[f]) && num(tree[f]) && tree[f] > source[f] * SLOW_RATIO && tree[f] - source[f] > SLOW_MORE_S)
+    .map((f) => ({ file: f, source_s: source[f], tree_s: tree[f], ratio: source[f] > 0 ? tree[f] / source[f] : null }))
+    .sort((a, b) => b.tree_s - a.tree_s || (a.file < b.file ? -1 : 1));
 }
 
 // ---- git facts: merged tickets, their PR diffs, the baseline, page commits ----
@@ -627,6 +650,47 @@ export function startup({ source, tree, runs, home }) {
   }
   return judgeStartup({ runs, source_ms: median(times.source), tree_ms: median(times.tree), failed });
 }
+// Start-up with a compile cache, information only (kit-1874). kit-1754 gives the package one, kept under HOME
+// (~/.cache/devteam/compile, or XDG_CACHE_HOME when that is inside HOME); the single script keeps none. Each side's
+// median over `runs` first starts, each with an empty HOME of its own, and over `runs` later starts, on one HOME a start
+// before them filled. The caller's own cache switches are not passed on, so the only cache is the one under HOME. kept:
+// that later HOME holds a compiled-code folder after its starts. Every HOME is made under tmp and removed after.
+const CACHE_SWITCHES = ['NODE_COMPILE_CACHE', 'NODE_DISABLE_COMPILE_CACHE', 'XDG_CACHE_HOME'];
+export function startupCache({ source, tree, runs, tmp, from = process.env }) {
+  const homes = [], failed = {};
+  const fresh = () => { const h = fs.mkdtempSync(path.join(tmp, 'c-')); homes.push(h); return h; };
+  const envOf = (home) => {
+    const e = { ...Object.fromEntries(Object.entries(from).filter(([k]) => !k.startsWith('GIT_') && !k.startsWith('DEVTEAM_'))), ...childEnv(home, {}, from) };
+    for (const k of CACHE_SWITCHES) delete e[k];
+    return e;
+  };
+  const start = (side, home) => {
+    if (failed[side]) return null;
+    const root = side === 'source' ? source : tree;
+    const t0 = process.hrtime.bigint();
+    const r = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), 'whoami'], { cwd: root, env: envOf(home), encoding: 'utf8', timeout: 60000 });
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    if (r.status !== 0) { failed[side] = `exit ${r.status ?? r.signal}: ${tail(r.stderr, 5)}`; return null; }
+    return ms;
+  };
+  // a kit's folder (compile/<hash>) is made before Node writes into it: kept only when one holds compiled code
+  const kept = (home) => {
+    const d = path.join(home, '.cache', 'devteam', 'compile');
+    try { return fs.readdirSync(d).some((k) => { try { return fs.readdirSync(path.join(d, k)).length > 0; } catch { return false; } }); } catch { return false; }
+  };
+  const SIDES = ['source', 'tree'];
+  try {
+    const first = { source: [], tree: [] }, later = { source: [], tree: [] };
+    for (let i = 0; i < runs; i++) for (const side of SIDES) { const t = start(side, fresh()); if (t !== null) first[side].push(t); }
+    const warm = Object.fromEntries(SIDES.map((side) => [side, fresh()]));
+    for (const side of SIDES) start(side, warm[side]); // fills the cache: not counted
+    for (let i = 0; i < runs; i++) for (const side of SIDES) { const t = start(side, warm[side]); if (t !== null) later[side].push(t); }
+    if (Object.keys(failed).length) return { runs, failed };
+    return { runs, ...Object.fromEntries(SIDES.map((side) => [side, { first_ms: median(first[side]), later_ms: median(later[side]), kept: kept(warm[side]) }])) };
+  } finally {
+    for (const h of homes) { try { fs.rmSync(h, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {} }
+  }
+}
 export function judgeStartup({ runs, source_ms, tree_ms, failed = {} }) {
   const ok = !failed.source && !failed.tree && source_ms > 0;
   const ratio = ok ? tree_ms / source_ms : null;
@@ -740,7 +804,13 @@ export function summary(r) {
   L.push(`- Differing tests not accepted: ${r.differing.filter((d) => !d.accepted).length} of ${r.differing.length}`);
   L.push(`- Unported node:vm tests: ${r.unported_vm.length}`);
   const s = r.startup;
+  const c = s?.cache, ms = (x) => `${x.toFixed(0)} ms`;
+  const cacheLine = !c ? null : c.failed ? `- Start-up with a compile cache (information only): not measured (${Object.entries(c.failed).map(([k, v]) => `${k}: ${v}`).join('; ')})`
+    : `- Start-up with a compile cache (information only, ${c.runs} runs each): the package ${ms(c.tree.first_ms)} at its first start (an empty compile cache), ${ms(c.tree.later_ms)} later (a warm one); the single script ${ms(c.source.first_ms)} first, ${ms(c.source.later_ms)} later, and it ${c.source.kept ? 'kept a compile cache too' : 'keeps no compile cache'}${c.tree.kept ? '' : '; the package kept none either'}`;
   L.push(`- Start-up (whoami, ${s?.runs} runs each): ${s?.ratio == null ? `not measured${s?.failed ? ` (${Object.entries(s.failed).map(([k, v]) => `${k}: ${v}`).join('; ')})` : ''}` : `${pct(s.ratio)} (tree ${s.tree_ms.toFixed(0)} ms, source ${s.source_ms.toFixed(0)} ms; bound ${pct(s.bound)})${s.ok ? '' : ' OVER'}`}`);
+  if (cacheLine) L.push(cacheLine);
+  const slow = r.slow ?? [];
+  L.push(`- Slower in the tree (over ${SLOW_RATIO} times and over ${SLOW_MORE_S} s more; information only): ${slow.length}`);
   if (r.pages === 'no apps yet') L.push('- Pages: no apps yet');
   else for (const p of r.pages) L.push(`- Page ${p.page}: ${p.weight ? `own ${kb(p.weight.own)} vs today ${kb(p.weight.today)} (${pct(p.weight.own_ratio)}), runtime ${kb(p.weight.runtime)}, whole ${pct(p.weight.whole_ratio)}; first data ${typeof p.time === 'object' ? `${p.time.app_ms.toFixed(0)} ms vs today ${p.time.today_ms.toFixed(0)} ms (${pct(p.time.ratio)})` : p.time}` : p.why} (reported, never failing)`);
   const pc = r.page_commits;
@@ -756,6 +826,7 @@ export function summary(r) {
   sec('Left out of the comparison', left, (x) => `- \`${x.file}\`: ${x.why}`);
   const where = (s) => (s === 'source' ? 'at the source' : 'in the tree');
   sec('Not compared', late, (x) => `- \`${x.file}\` (${[['ran out of time', x.sides.filter((s) => !x.crashed?.includes(s))], ['crashed', x.crashed ?? []]].filter(([, on]) => on.length).map(([what, on]) => `${what} ${on.map(where).join(' and ')}`).join(', ')})`);
+  sec('Slower in the tree, information only', slow, (x) => `- \`${x.file}\`: ${x.tree_s.toFixed(1)} s in the tree, ${x.source_s.toFixed(1)} s at the source${x.ratio == null ? '' : ` (${pct(x.ratio)})`}`);
   sec('Differing tests not accepted', r.differing.filter((d) => !d.accepted), (d) => `- \`${d.file}\` (${d.change}): ${d.why}`);
   sec('Unported node:vm tests', r.unported_vm, (f) => `- \`${f}\``);
   if (r.apps !== 'no apps yet') sec('Apps not built', r.apps.filter((a) => !a.ok), (a) => `- ${a.app}: ${a.why.split('\n')[0]}`);
@@ -838,6 +909,7 @@ export async function build({ sha, repo, splitDir, work, startupRuns, files, spl
     // start-up first, while neither folder is a repository: in a repository with no project settings the
     // CLI refuses every command but help and init (devteam.mjs's home check)
     result.startup = startup({ source, tree, runs: startupRuns, home });
+    result.startup.cache = startupCache({ source, tree, runs: Math.min(startupRuns, CACHE_RUNS), tmp: work });
     snapshot(tree, `parity: the tree at ${sha}`, origin);
     result.verify = vj ? { clean: !!vj.clean, problems: vj.report.flatMap((r) => r.problems) } : { clean: false, problems: [`verify exited ${v.status}: ${tail(v.stderr, 10)}`] };
     result.apps = buildApps({ tree, home });
@@ -864,13 +936,13 @@ export async function report({ sha, repo, work, mainRef = 'origin/main' }) {
   if (b.sha !== sha) throw new Refusal(`the work folder is for ${b.sha}, not ${sha}`);
   const source = path.join(work, 'source'), tree = path.join(work, 'tree');
   const want = b.files ? [FILES_PART] : PARTS;
-  const all = { source: { files: [], tests: [], timed_out: [], crashed: [] }, tree: { files: [], tests: [], timed_out: [], crashed: [] } };
+  const all = { source: { files: [], tests: [], timed_out: [], crashed: [], seconds: {} }, tree: { files: [], tests: [], timed_out: [], crashed: [], seconds: {} } };
   const missing = [];
   for (const p of want) {
     const f = path.join(work, 'parts', `${p.key}.json`);
     if (!fs.existsSync(f)) { missing.push(p.part); continue; }
     const j = readJson(f);
-    for (const side of ['source', 'tree']) { all[side].files.push(...j[side].files); all[side].tests.push(...j[side].tests); all[side].timed_out.push(...(j[side].timed_out ?? [])); all[side].crashed.push(...(j[side].crashed ?? [])); }
+    for (const side of ['source', 'tree']) { all[side].files.push(...j[side].files); all[side].tests.push(...j[side].tests); all[side].timed_out.push(...(j[side].timed_out ?? [])); all[side].crashed.push(...(j[side].crashed ?? [])); Object.assign(all[side].seconds, j[side].seconds ?? {}); }
   }
   const git = gitOf(repo);
   const mainline = mainlineOf(git, sha, mainRef);
@@ -896,6 +968,9 @@ export async function report({ sha, repo, work, mainRef = 'origin/main' }) {
   r.differing = diff.map((d) => ({ file: d.file, change: d.change, ...judgeTest({ file: d.file, treeText: d.treeText, sourceText: d.sourceText, read, hist }) }));
   r.unported_vm = b.split.ok ? unportedVm({ source, tree }) : [];
   r.startup = b.startup ?? null;
+  // each file's seconds on each side, and those slower in the tree: information only, never in isClean (kit-1874)
+  r.seconds = { source: all.source.seconds, tree: all.tree.seconds };
+  r.slow = slowFiles(r.seconds);
   r.apps = b.apps ?? 'no apps yet';
   r.pages = b.pages ?? 'no apps yet';
   r.page_commits = pageCommits({ git, mainline, read, hist });

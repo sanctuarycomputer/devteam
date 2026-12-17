@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { fleetFixture, line } from './lib/kit.mjs';
 import { outsideDoorFake } from './lib/outside-door-fake.mjs';
 import { seriesFake, SERIES_REF as FAKE_REF, FIXTURES } from './lib/series-fake.mjs';
+import { kitProbe } from './lib/kit-code.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const YN = JSON.stringify([{ label: 'Yes' }, { label: 'No' }]);
@@ -24,15 +25,13 @@ before(() => {
   old = F.old;
   // origin as GitHub names it: the Revenue gate reads its visibility by owner/repo (the fake gh answers)
   F.g(['remote', 'set-url', 'origin', 'git@github.com:acme-co/widgets.git'], old);
-  const kitFile = path.join(old, 'docs/devteam/scripts/devteam.mjs');
-  const src = fs.readFileSync(kitFile, 'utf8');
-  const a = src.indexOf('/* dispatch start */');
-  const b = src.indexOf('/* dispatch end */');
-  assert.ok(a > 0 && b > a, 'the dispatch region in devteam.mjs');
-  PROBE = path.join(path.dirname(kitFile), 'records-probe.mjs');
   // RECORDS_PROBE: a list of calls [fn, ...args]; the probe prints their results, in order, as one JSON
-  // list. Each name is looked up only when called, so a kit without one of them fails only its calls.
-  fs.writeFileSync(PROBE, `${src.slice(0, a)}/* dispatch start */\n{\n  const calls = JSON.parse(process.env.RECORDS_PROBE);\n  const fns = { parseSeriesRef: (...x) => parseSeriesRef(...x), seriesCheckRef: (...x) => seriesCheckRef(...x), sensorProblems: (...x) => sensorProblems(...x), sensorEntries: (...x) => sensorEntries(...x), watchRuleProblems: (...x) => watchRuleProblems(...x), seriesAllowed: (...x) => seriesAllowed(...x), SERIES_REF: () => SERIES_REF.source, WATCH_RULE_SHAPE: () => WATCH_RULE_SHAPE };\n  out(JSON.stringify(calls.map(([fn, ...args]) => fns[fn](...args))));\n}\n${src.slice(b)}`);
+  // list.
+  const fns = ['parseSeriesRef', 'seriesCheckRef', 'sensorProblems', 'sensorEntries', 'watchRuleProblems', 'seriesAllowed'];
+  PROBE = kitProbe(path.join(old, 'docs/devteam'), 'records-probe.mjs', {
+    names: ['out', 'SERIES_REF', 'WATCH_RULE_SHAPE', ...fns],
+    body: `  const calls = JSON.parse(process.env.RECORDS_PROBE);\n  const fns = { ${fns.join(', ')}, SERIES_REF: () => SERIES_REF.source, WATCH_RULE_SHAPE: () => WATCH_RULE_SHAPE };\n  out(JSON.stringify(calls.map(([fn, ...args]) => fns[fn](...args))));`,
+  });
   fake = outsideDoorFake(path.join(F.base, 'fake'));
   LOG = path.join(old, 'docs/devteam/run/log');
   BASE = path.join(F.base, 'log-at-init');
