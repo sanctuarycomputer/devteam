@@ -11151,6 +11151,32 @@ function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('hom
     const logDir = `${projectRel}/log/`;
     const stray = branch === LOG_BRANCH ? changed.filter((f) => !f.startsWith(logDir)) : changed.filter((f) => f.startsWith(logDir) || f.startsWith(`${projectRel}/tickets/`));
     if (stray.length) fails.push(`${branch === LOG_BRANCH ? 'chore-log changes only project/log' : 'a chore PR never touches project/log or project/tickets'}: ${stray.slice(0, 8).join(', ')}${stray.length > 8 ? ` (+${stray.length - 8})` : ''}`);
+    // A chore's kit files under the owner's answer cited to check-pr, as merge holds them (kit-1658;
+    // merge's check is kit-1534's): each governance/ or process/ file only under an answer of its own
+    // class (kitFileClass), a kit adoption under one kit-class answer, a secret chore's posted stores
+    // aside, and a devteam-sync- chore's verbatim upstream files under the standing approval, in
+    // merge's own words. Only check-pr reads --approved here (forge): merge checks its own answer.
+    const approved = forge ? flagStr('approved') ?? null : null;
+    if (approved && base) {
+      const slug = branch.replace(/^chore-/, '');
+      const outside = outsideProject(base, sha);
+      const kitFiles = outside.filter(isKitFile);
+      const kitAnswer = kitFiles.length ? ownerAnswer(approved, 'check-pr --approved') : null;
+      const secretChore = kitAnswer?.secrets.length && kitAnswer.secrets_posted?.length && slug.startsWith('secret-') && kitAnswer.answer?.startsWith('Posted');
+      const kit = secretChore ? kitFiles.filter((f) => !secretStores(kitAnswer).includes(f)) : kitFiles;
+      const adopts = settingsAt(sha)?.upstream_base;
+      const syncing = typeof adopts === 'string' && /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(adopts) && adopts !== settingsAt(base)?.upstream_base;
+      const classedKit = syncing ? [] : kit.map((f) => [f, kitFileClass(f)]).filter(([, c]) => c);
+      const kitClasses = [...new Set(classedKit.map(([, c]) => c))];
+      const kitApproved = !kit.length || (KIT_CLASSES.includes(kitAnswer?.class) && kitClasses.every((c) => c === kitAnswer.class));
+      const syncRule = !kitApproved && slug.startsWith('devteam-sync-') ? upstreamSyncApproval(slug, sha, outside) : null;
+      if (!kitApproved && !syncRule?.rule && !syncRule?.policy) {
+        const listed = `${classedKit.slice(0, 6).map(([f, c]) => `${f} (${c})`).join(', ')}${classedKit.length > 6 ? ', …' : ''}`;
+        if (!KIT_CLASSES.includes(kitAnswer.class)) fails.push(`changes kit files (${kit.slice(0, 6).join(', ')}${kit.length > 6 ? ', …' : ''}); that needs the owner's answer in a ${KIT_CLASSES.join(', ')} question, and ${approved} is ${kitAnswer.class ?? 'classless'}`);
+        else if (kitClasses.length > 1) fails.push(`changes kit files of two or more classes: ${listed}; one answer covers one class, so split this into one PR per class (${kitClasses.join(', ')}), each with the owner's answer of its class`);
+        else fails.push(`changes kit files ${listed}; that needs the owner's answer in a ${kitClasses[0]} question, and ${approved} is ${kitAnswer.class}`);
+      }
+    }
   }
   if (body !== undefined && !branch.startsWith('ticket/') && !branch.startsWith('session/')) {
     const owd = oneWayDoorsSection(body);
