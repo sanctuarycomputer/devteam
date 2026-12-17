@@ -59,7 +59,8 @@ exec "${REAL_GIT}" "$@"
   fs.chmodSync(path.join(F.base, 'git-shim', 'git'), 0o755);
   // `reads`: every file opened or read whole by path, and how many bytes came out of it.
   // breakGit(...rules) and mendGit() set and clear the rules. refusing(fn): fn's result, or { refused } with
-  // what the kit died saying (die's exit taken as a throw, as dieThrows would, which a module's importer can't set)
+  // what the kit died saying (die's exit taken as a throw, as dieThrows would, which a module's importer can't set),
+  // or with the message of what fn threw
   F.probePath = kitProbe(kit, 'probe.mjs', {
     names: ['out', 'readLog', 'threadLog', 'logKey', 'outsideLog', 'outsideFields', 'appendLog', 'logFileFor', 'logObjects', 'logGet', 'provenanceOf', 'ownerRefHolds', 'mainSha', 'logRule', 'fleetUndo', 'logUnsynced'],
     body: `  const reads = [], fds = new Map();
@@ -75,7 +76,8 @@ exec "${REAL_GIT}" "$@"
     process.stderr.write = (s) => { said.push(String(s)); return true; };
     process.exit = () => { throw Object.assign(new Error('exit'), { died: true }); };
     try { return fn(); } catch (e) {
-      if (!e?.died) throw e;
+      // a throw of its own is a refusal too, by its message, as the snippets' catch took it before
+      if (!e?.died) return { refused: e?.message ?? String(e) };
       const m = said.filter((s) => s.startsWith('devteam: ') && !s.startsWith('devteam: warning: ')).pop() ?? '';
       return { refused: m.slice('devteam: '.length).replace(/\\n$/, '') };
     } finally { process.exit = exit; process.stderr.write = write; }
