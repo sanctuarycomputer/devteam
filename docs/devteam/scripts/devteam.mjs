@@ -27058,8 +27058,10 @@ function observeFindings(m) {
 // observeFindings, so a hold released at a tick is never counted. Only held tickets are read (a
 // resolved-hold is one), so the tick pays for a handful, not every ticket. Just before its lines, each
 // is read again from the file (the tick's copy of the log was read before its forge calls): one
-// released, or held again by anyone, since the read is left as it is now; and a release line the log
-// sets aside (a higher writer's hold written in between) gets no act. Returns how many it released.
+// released, or held again by anyone, since the read is left as it is now. The release line is written
+// under the supervisor file's lock, unless a line about the ticket reached that file after the re-read
+// began (a hold placed while the fold ran: it stands); and a release line the log sets aside (a
+// higher writer's hold written in between) gets no act. Returns how many it released.
 function releaseResolvedHolds() {
   // the hold's own line, as waitsOf reads it: the last update setting held to text, else the ticket's new line
   const holdLine = (t) => { const u = (t.updates ?? []).filter((x) => typeof x.held === 'string' && x.held.trim()).at(-1); return u ? `${u.at} ${u.by}` : `${t.created_at} ${t.created_by}`; };
@@ -27075,13 +27077,22 @@ function releaseResolvedHolds() {
     return out;
   });
   let n = 0;
+  // the file the release line goes to (appendLog's, as it names it)
+  const supFile = () => path.join(liveLogDir(), logFileFor('supervisor', 'ticket'));
   for (const { id, causes, line } of due) {
+    // how far the supervisor's file went before the re-read: a line about the ticket past it, the fold may not have seen
+    const f0 = supFile();
+    const seen = (readText(f0) ?? '').length;
     dropLogCache();
     const cur = logGet(id);
     if (!cur || !isHeld(cur) || holdLine(cur) !== line || JSON.stringify(cur.held_for ?? []) !== JSON.stringify(causes)) continue;
     dieThrows = true;
     try {
-      appendLog({ type: 'ticket', op: 'set', id, held: null, held_for: null, held_until: null }, 'supervisor');
+      // tests only: a step in the window between the re-read and the release line
+      if (process.env.DEVTEAM_TEST_BEFORE_RELEASE) spawnSync(process.execPath, [process.env.DEVTEAM_TEST_BEFORE_RELEASE, id], { stdio: 'ignore', timeout: 30000 });
+      const lateLine = (text) => (supFile() === f0 ? text.slice(seen) : text).split('\n').some((l) => { try { const x = JSON.parse(l); return x.type === 'ticket' && x.id === id; } catch { return false; } });
+      const r = appendLog({ type: 'ticket', op: 'set', id, held: null, held_for: null, held_until: null }, 'supervisor', { unless: (text) => (lateLine(text) ? 'written to since the re-read' : null) });
+      if (r?.held) { warn(`${id}'s resolved hold was not released: the supervisor wrote to it while it was read, so it stands`); continue; }
       const after = logGet(id);
       if (!after || isHeld(after)) { warn(`${id}'s release was set aside (held again by a higher writer), so no clear-wait act was written`); continue; }
       appendLog({ type: 'act', class: 'clear-wait', what: `released ticket ${id}: every cause of its hold is done (${causes.join(', ')})`, refs: [id], reversible: true }, 'supervisor');
