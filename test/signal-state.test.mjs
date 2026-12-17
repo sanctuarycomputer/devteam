@@ -15,11 +15,13 @@ const F = fleetFixture('signal-state');
 after(() => F.done());
 const SETTINGS = path.join(F.old, 'docs/devteam/project/settings.md');
 const settingsText = fs.readFileSync(SETTINGS, 'utf8');
-// settings.md with these keys over init's block, for the calls fn makes
+// settings.md with these keys over init's block, landed on main for the calls fn makes, and init's put
+// back the same way after: salience applies as main has it, never from the checkout (kit-1707)
+const landSettings = (text) => { fs.writeFileSync(SETTINGS, text); F.g(['commit', '-q', '--allow-empty', '-m', 'settings', '--', SETTINGS], F.old); F.g(['push', '-q', 'origin', 'main'], F.old); };
 const withSettings = (o, fn) => {
   const block = settingsText.match(/```json devteam\s*\n([\s\S]*?)\n```/);
-  fs.writeFileSync(SETTINGS, settingsText.replace(block[1], () => JSON.stringify({ ...JSON.parse(block[1]), ...o }, null, 2)));
-  try { return fn(); } finally { fs.writeFileSync(SETTINGS, settingsText); }
+  landSettings(settingsText.replace(block[1], () => JSON.stringify({ ...JSON.parse(block[1]), ...o }, null, 2)));
+  try { return fn(); } finally { landSettings(settingsText); }
 };
 
 const T = Date.parse('2026-03-02T12:00:00.000Z'); // noon, so an hour either way is the same UTC day

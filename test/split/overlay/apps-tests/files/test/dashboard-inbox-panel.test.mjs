@@ -170,7 +170,7 @@ test('the Inbox in the panel (part 1 of 9: the tab and the nav)', { skip: SKIP, 
     // browser's (no preventDefault, no panel); a plain one opens the tab over Loop, the peek staying
     const LINK = '#drawer-body a[href="#inbox"]';
     await p.ev("location.hash = '#loop?lt=orient'");
-    await soon(`location.hash === '#loop?lt=orient' && ${ON_PAGE('loop')} && !document.body.classList.contains('peek-open') && !${IS_OPEN} && !!document.querySelector('#knowledge tr[data-row] [data-subject="lesson:${fx.L1}"]')?.getClientRects().length`, "Orient, the lesson's row");
+    await soon(`location.hash === '#loop/orient' && ${ON_PAGE('loop')} && !document.body.classList.contains('peek-open') && !${IS_OPEN} && !!document.querySelector('#knowledge tr[data-row] [data-subject="lesson:${fx.L1}"]')?.getClientRects().length`, "Orient, the lesson's row");
     await p.click(`#knowledge tr[data-row]:has([data-subject="lesson:${fx.L1}"]) td`);
     await soon(`DRAWER.id === ${JSON.stringify(fx.L1)} && !!document.querySelector('${LINK}') && getComputedStyle(document.getElementById('drawer')).transform === 'none' && PEEKS.has(peekKey('lesson', ${JSON.stringify(fx.L1)}))`, "the lesson's peek from its row, its Inbox link");
     await soon(STEADY(LINK), "the peek's Inbox link still");
@@ -188,7 +188,7 @@ test('the Inbox in the panel (part 1 of 9: the tab and the nav)', { skip: SKIP, 
     await p.ev('new Promise((r) => setTimeout(() => r(true), 300))');
     assert.equal(await p.ev(IS_OPEN), false, 'still closed');
     await soon(`${LINEAGE_DRAWN} && ${STEADY(LINK)}`, "the peek's lineage drawn, its Inbox link still");
-    await clickSaying(p, LINK, () => soon(`history.state?.page === '#loop?lt=orient&th=inbox' && ${ON_PAGE('loop')} && ${ON_INBOX} && !document.getElementById('drawer').hidden`, "the peek's link: the panel on Inbox over Loop, the peek open"));
+    await clickSaying(p, LINK, () => soon(`history.state?.page === '#loop/orient?th=inbox' && ${ON_PAGE('loop')} && ${ON_INBOX} && !document.getElementById('drawer').hidden`, "the peek's link: the panel on Inbox over Loop, the peek open"));
     assert.equal(await p.ev('location.hash'), lessonAt, 'the peek\'s head kept');
     await p.click('#th-close');
     await soon(`!${IS_OPEN}`, 'the panel closed');
