@@ -106,6 +106,10 @@ line('supervisor', { type: 'ticket', id: 'pr-15-held-again', held: 'waits on pr:
     const b = json(P.sup(['ticket', 'show', 'pr-15-held-again']));
     assert.deepEqual([b.held, b.held_for], ['waits on pr:home#13', ['pr:home#13']], "pr-15: the supervisor's new hold, on an open PR, stands");
     assert.deepEqual(clearWaits(P).map((x) => x.refs), [['pr-14-sup']], 'no clear-wait act for either: the one act is still pr-14-sup\'s');
+    // the re-read skipped both: no release line was written for either (the owner's would be set aside, so only this sees it)
+    const logDir2 = path.join(P.F.old, 'docs/devteam/run/log');
+    const released = fs.readdirSync(logDir2).filter((x) => x.startsWith('supervisor-')).flatMap((x) => fs.readFileSync(path.join(logDir2, x), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'ticket' && ['pr-15-held-again', 'pr-16-owner-again'].includes(l.id) && l.held === null);
+    assert.deepEqual(released.map((l) => l.id), [], 'no release line for either: the re-read skipped both');
   });
   await t.test('a PR closed unmerged, and a failed run: the wait failed (T2f)', () => {
     addTicket(P, 'pr-02-closed', 'prrun');
