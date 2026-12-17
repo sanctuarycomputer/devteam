@@ -155,4 +155,15 @@ test('the click waits for its target to hold still', { skip: canDrive ? false : 
     await assert.rejects(p.click('#no-such-thing'), (e) => { assert.equal(e.message, 'click: nothing matches #no-such-thing'); return true; });
     await assert.rejects(p.click('[[bad'), (e) => { assert.match(e.message, /: SyntaxError: [^\n]*'\[\[bad' is not a valid selector/, "the page's own error, after the expression, as ev throws it"); return true; });
   });
+
+  await t.test('C12: a target below the fold of its scrolling box is brought into view, then pressed (task-1 F1)', async () => {
+    // a box that scrolls, its button 2000 px down: off screen until scrolled to
+    await p.ev("(() => { const box = document.createElement('div'); box.id = 'scroller'; box.style.cssText = 'position:fixed;top:40px;left:40px;z-index:99;width:300px;height:200px;overflow:auto;background:#fff'; const pad = document.createElement('div'); pad.style.height = '2000px'; const b = document.createElement('button'); b.id = 'below-fold'; b.textContent = 'below the fold'; b.style.cssText = 'width:120px;height:40px'; box.append(pad, b); document.body.append(box); return true; })()");
+    try {
+      assert.ok(await p.ev("document.getElementById('below-fold').getBoundingClientRect().top > innerHeight"), 'the button starts below the fold');
+      await p.ev(PRESSES('#below-fold'));
+      await within(REST_MS, 'the click below the fold', p.click('#below-fold'));
+      assert.deepEqual(await p.ev('window.__presses'), [true], 'the press lands on the button, scrolled into view');
+    } finally { await p.ev("document.getElementById('scroller')?.remove(); void 0"); }
+  });
 });
