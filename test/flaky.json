@@ -1,7 +1,7 @@
 {
   "about": "Known flaky test files: test/run.mjs retries each once when it fails, prints FLAKY when the retry passes; an unlisted file that fails is retried too, but fails the run either way and prints the entry it would need (NOT LISTED FLAKY). At most 20. Each entry: reason (the evidence it is a flake: the same commit went green on a rerun, by run id), cause (what is known, what is not, and the ticket or PR that owns the fix), until (the last day it counts, at most 31 days ahead; past it the file is not retried, so fix it or renew it with fresh evidence), and optionally tests (the tests known to flake, each by its path: its parents' names and its own joined by ' > '; only a failure of those is retried). A reason or cause starting with TODO is refused. Counts are flaky CI jobs: 'fresh' is 77 jobs that failed and went green on a rerun of the same commit in 200 test.yml runs, 2026-12-01 to 12-03; 'older' is 800 runs before that (research/devteam-speed-ideation raw/ci/all.tsv).",
   "files": {
-    "test/artifact-notes-viewer.test.mjs": {
+    "test/artifact-notes-viewer.arrows.test.mjs": {
       "reason": "6 of 77 fresh flaky jobs, 6 older",
       "cause": "A7 every time: 'setup: the page's #field has the focus' times out (Chrome under load; focus in a headless tab with others running). Not found",
       "until": "2027-01-03"
@@ -31,7 +31,7 @@
       "cause": "removing the fixture fails ENOTEMPTY after its dashboards stopped: something outside the dashboard's process group (devteam.mjs starts several children detached) still writes into docs/devteam/run, and the file then hangs to its watchdog. Its dashboards' port race is fixed in this change; the writer is not found",
       "until": "2027-01-03"
     },
-    "test/owner-setting.test.mjs": {
+    "test/owner-setting.page.test.mjs": {
       "reason": "3 of 77 fresh flaky jobs (2 of them 300 s timeouts), 6 older timeouts",
       "cause": "as secret-from-repo: ENOTEMPTY removing the fixture, then a hang after the last test. Its dashboards' port race is fixed in this change; the writer is not found",
       "until": "2027-01-03"
