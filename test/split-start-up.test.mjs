@@ -423,6 +423,15 @@ test('K9: the trim takes only what the cache makes, in the folder it checked, an
   fs.symlinkSync(led, toHome);
   assert.deepEqual(trim(toHome, 0), { freed: 1000, failed: [] }, 'a HOME that is a link');
   assert.deepEqual(under(ledTo), []);
+  // a link at devteam, then at compile, to this user's 0700 folders outside HOME: nothing behind it goes
+  for (const at of ['devteam', 'compile']) {
+    const lh = newHome(), away = path.join(tmp, `linked-${at}`), cache = path.join(lh, '.cache');
+    const v2 = kitIn(at === 'devteam' ? path.join(away, 'compile') : away, key('a'), 3 * DAY);
+    fs.mkdirSync(at === 'devteam' ? cache : path.join(cache, 'devteam'), { recursive: true, mode: 0o700 });
+    fs.symlinkSync(away, path.join(cache, ...(at === 'devteam' ? ['devteam'] : ['devteam', 'compile'])));
+    assert.deepEqual(trim(lh, 0), { freed: 0, failed: [] }, `a link at ${at}`);
+    assert.equal(under(v2).length, 2, `nothing behind the link at ${at}`);
+  }
   // a ~/.cache that leads out of HOME, and an XDG_CACHE_HOME outside it
   const linked = newHome();
   fs.symlinkSync(out, path.join(linked, '.cache'));
