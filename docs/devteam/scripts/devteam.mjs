@@ -4529,6 +4529,33 @@ function questionView(q) {
     review: review?.review ?? null, result: review?.result ?? null, declined: review ? review.declined : null, allow_partial: review ? review.allow_partial : null, result_status: review?.result_status ?? null,
   };
 }
+// An owner-action card's fixed answers (kit-1085 gives it no recommendation), each with what the
+// owner's pick of it means to what waits on the card: Done passes, Can't right now defers. Both
+// spellings of the second are the kit's own: the dashboard writes the curly apostrophe, ask
+// --choices the straight one (browserHandover). A pick is compared with these labels exactly.
+const OWNER_ACTION_CHOICES = Object.freeze([
+  Object.freeze({ labels: Object.freeze(['Done']), outcome: 'pass' }),
+  Object.freeze({ labels: Object.freeze(['Can’t right now', "Can't right now"]), outcome: 'defer' }),
+]);
+// The owner's pick on a question, as what waits on it reads it: 'pass', 'defer', 'no', or null when
+// there is none to read. v is questionView's. Only the owner's own pick on the card or in their own
+// terminal (a choice with no words in its place, never one recorded from chat or a thread) counts,
+// or the supervisor's reading of their words that questionView still counts (a corrected one it
+// drops). A question with a recommendation reads 'pass' for the pick that is it, as questionLabels
+// spells a label (case and edge spaces aside), and 'no' for any other; an owner-action reads the
+// outcome of the entry one of whose labels is the pick exactly. Anything else is null: open,
+// defaulted, withdrawn, words alone or unread, an unkeyed older line, a label no entry has, or a
+// question with neither. Nothing is read from the words: no pattern, no prefix.
+function ownerPick(v) {
+  if (!v || v.status !== 'answered' || v.answered_by !== 'owner') return null;
+  const own = v.in_words === false && typeof v.choice === 'string' && !['chat', 'thread'].includes(v.channel);
+  const read = v.in_words === true && v.read_by === 'supervisor' && typeof v.label === 'string';
+  const label = own ? v.choice : read ? v.label : null;
+  if (label === null) return null;
+  if (v.kind === 'owner-action') return OWNER_ACTION_CHOICES.find((c) => c.labels.includes(label))?.outcome ?? null;
+  const norm = (x) => String(x).trim().toLowerCase();
+  return v.recommendation ? (norm(label) === norm(v.recommendation) ? 'pass' : 'no') : null;
+}
 // The inbox's view: each question with its goal's hold (never inside questionView, which the fold uses).
 // A link item that names a registry link shows its kind's locator: a url link's url, a repo link's remote.
 // An artifact link says where it opens now (an open question's only: each costs reads). Always on
