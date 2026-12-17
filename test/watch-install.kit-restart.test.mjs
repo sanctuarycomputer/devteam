@@ -27,34 +27,37 @@ test('W3 with main pinning layout 1 or nothing, a kit file change restarts as to
   await within(() => d.starts().some((s) => s.line.includes('started (kit B)')), 'W3 nothing pinned: the kit file change restarted it');
   assert.equal(alive(first), false, 'W3 the old process is gone');
   await within(async () => (await hello(d.port))?.kit, 'W3 kit B answers');
-  // a kit that keeps changing (a sync still writing) is waited for: two equal polls first. Each try
-  // appends one fixed-width line, then rewrites its digits in place every 50 ms (kit-1662): a few bytes,
-  // never a truncated or empty file, and the file's size held still, so a watcher that judged a change
-  // by size alone would miss it. A try is evidence only while the kit did keep changing: no two writes
-  // GAP_MS or more apart. A runner that starves this process stops the churn, the kit truly settles,
-  // and the restart that gets is right;
-  // that try is waited out and the churn runs again: the kit is rewritten once with its start line
-  // marked with the try's number, and a start of that mark (so of a kit read after every write) answers.
+  // a kit that keeps changing (a sync still writing) is waited for: two equal polls first. The churn
+  // (kit-1662) rewrites one byte in place every 50 ms: the mark in the script's start line, `started
+  // (kit <mark>)`, through a..y, then z as its last write. Never a truncated or empty file, and the size
+  // held still, so a watcher that judged a change by size alone would miss it; and each start line
+  // says which write its process loaded, so the settled restart must start on z. A try is evidence
+  // only while the kit did keep changing: no two writes GAP_MS or more apart. A runner that starves
+  // this process stops the churn, the kit truly settles, and the restart that gets is right; that try
+  // is waited out and the churn runs again: the kit is rewritten once with its start line marked with
+  // the try's number, and a start of that mark (so of a kit read after every write) answers.
   const re = /restarting: /;
   const GAP_MS = 500; // three equal polls span two polls (about 2 s), and a write every 500 ms changes the file between any two
+  const MARKS = 'abcdefghijklmnopqrstuvwxy';
+  const mark = (at, m) => { const fd = fs.openSync(t.dt, 'r+'); try { fs.writeSync(fd, m, at); } finally { fs.closeSync(fd); } };
   let before;
   let startsBefore;
   for (let tries = 1; ; tries++) {
     before = d.count(re);
     startsBefore = d.starts().length;
+    const text = fs.readFileSync(t.dt, 'utf8');
+    const at = Buffer.byteLength(text.slice(0, text.indexOf('started (kit ') + 'started (kit '.length));
     let last = Date.now();
     let gap = 0;
     const churnEnd = last + 4000;
-    const at = fs.statSync(t.dt).size;
     for (let i = 0; Date.now() < churnEnd; i++) {
-      const line = `// churn ${tries}.${String(i).padStart(6, '0')}\n`;
-      if (i === 0) fs.appendFileSync(t.dt, line);
-      else { const fd = fs.openSync(t.dt, 'r+'); try { fs.writeSync(fd, line, at); } finally { fs.closeSync(fd); } }
+      mark(at, MARKS[i % MARKS.length]);
       gap = Math.max(gap, Date.now() - last);
       last = Date.now();
       await sleep(50);
     }
-    gap = Math.max(gap, Date.now() - last); // and from the last write to the count read below
+    mark(at, 'z');
+    gap = Math.max(gap, Date.now() - last); // and to the last write, just before the count read below
     tc.diagnostic(`W3 churn try ${tries}: longest time between writes ${gap} ms`);
     if (gap < GAP_MS) break;
     assert.ok(tries < 3, `W3 the churn stalled ${GAP_MS} ms or more in each of ${tries} tries, so none showed a kit that keeps changing`);
@@ -63,5 +66,6 @@ test('W3 with main pinning layout 1 or nothing, a kit file change restarts as to
   }
   assert.equal(d.count(re), before, 'W3 no restart while the kit keeps changing');
   await within(() => d.count(re) === before + 1 && d.starts().length === startsBefore + 1, 'W3 the kit, settled, restarted it once');
+  assert.match(d.starts().at(-1).line, /started \(kit z\) on/, 'W3 the settled restart loaded the kit as it settled, not a write the churn made after');
   await within(async () => (await hello(d.port))?.kit, 'W3 the settled kit answers');
 });
