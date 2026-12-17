@@ -28,10 +28,12 @@ test('W3 with main pinning layout 1 or nothing, a kit file change restarts as to
   assert.equal(alive(first), false, 'W3 the old process is gone');
   await within(async () => (await hello(d.port))?.kit, 'W3 kit B answers');
   // a kit that keeps changing (a sync still writing) is waited for: two equal polls first. The churn
-  // (kit-1662) rewrites one byte in place every 50 ms: the mark in the script's start line, `started
-  // (kit <mark>)`, through a..y, then z as its last write. Never a truncated or empty file, and the size
-  // held still, so a watcher that judged a change by size alone would miss it; and each start line
-  // says which write its process loaded, so the settled restart must start on z. A try is evidence
+  // (kit-1662) appends one counter line (`// churn 000000`) and then, every 50 ms, rewrites in place
+  // that counter (one more each write, so no two writes of a try leave the same kit) and the mark in
+  // the script's start line, `started (kit <mark>)`, through a..y; z is its last write. Never a
+  // truncated or empty file, and after the append the size held still, so a watcher that judged a
+  // change by size alone would miss it; and each start line says which write its process loaded, so
+  // the settled restart must start on z. A try is evidence
   // only while the kit did keep changing: no two writes GAP_MS or more apart. A runner that starves
   // this process stops the churn, the kit truly settles, and the restart that gets is right; that try
   // is waited out and the churn runs again: the kit is rewritten once with its start line marked with
@@ -39,7 +41,7 @@ test('W3 with main pinning layout 1 or nothing, a kit file change restarts as to
   const re = /restarting: /;
   const GAP_MS = 500; // three equal polls span two polls (about 2 s), and a write every 500 ms changes the file between any two
   const MARKS = 'abcdefghijklmnopqrstuvwxy';
-  const mark = (at, m) => { const fd = fs.openSync(t.dt, 'r+'); try { fs.writeSync(fd, m, at); } finally { fs.closeSync(fd); } };
+  const put = (...edits) => { const fd = fs.openSync(t.dt, 'r+'); try { for (const [at, s] of edits) fs.writeSync(fd, s, at); } finally { fs.closeSync(fd); } };
   let before;
   let startsBefore;
   for (let tries = 1; ; tries++) {
@@ -47,16 +49,18 @@ test('W3 with main pinning layout 1 or nothing, a kit file change restarts as to
     startsBefore = d.starts().length;
     const text = fs.readFileSync(t.dt, 'utf8');
     const at = Buffer.byteLength(text.slice(0, text.indexOf('started (kit ') + 'started (kit '.length));
+    const count = Buffer.byteLength(text) + '// churn '.length; // the counter's digits in the line appended below
     let last = Date.now();
     let gap = 0;
     const churnEnd = last + 4000;
     for (let i = 0; Date.now() < churnEnd; i++) {
-      mark(at, MARKS[i % MARKS.length]);
+      if (i === 0) fs.appendFileSync(t.dt, '// churn 000000\n');
+      put([count, String(i).padStart(6, '0')], [at, MARKS[i % MARKS.length]]);
       gap = Math.max(gap, Date.now() - last);
       last = Date.now();
       await sleep(50);
     }
-    mark(at, 'z');
+    put([at, 'z']);
     gap = Math.max(gap, Date.now() - last); // and to the last write, just before the count read below
     tc.diagnostic(`W3 churn try ${tries}: longest time between writes ${gap} ms`);
     if (gap < GAP_MS) break;
