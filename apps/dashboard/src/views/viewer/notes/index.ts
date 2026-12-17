@@ -10,7 +10,7 @@ import { VIEW_WRITES } from '../../../lib/shell-view-only';
 import { TH_MARK, thAgo } from '../../../lib/threads-panel-rules';
 import { tNoteState } from '../../../lib/viewer-notes';
 import { expose } from '../../../shared/compat';
-import { seenHash } from '../../attachments';
+import { compoundBox, drawPills, filesWords, putAttach, seenHash, sendable, takeAttach } from '../../attachments';
 import { press, route, typingIn } from '../../data';
 import { lsGet, lsSet } from '../../review';
 import { esc, viewToast } from '../../shell';
@@ -507,7 +507,9 @@ export function nrClose() {
 }
 // One item: its number, page and title, the owner's words, its state, its open asks; to check, the mark and its picture
 // (kit-145, kit-147), Show me and Resolve; else Show (Answer when it asks); a reply box on every note (on a resolved one,
-// its Send reopens it, under the press guard).
+// its Send reopens it, under the press guard). The box is the one compound box (kit-711) keyed nr:<the note's id>, so a
+// pasted or dropped file is kit-171's pill (kit-1538); its pills are drawn empty here and filled by drawPills, so the
+// card's HTML never changes with a pill (nrDraw keeps the box itself across a redraw).
 export function nrItem(r: Loose, t: Loose) {
   const n = r.pin.get(t.id), ns = tNoteState(t);
   const said = t.turns.filter((u: Loose) => u.by === 'owner').map((u: Loose) => `<div class="nr-tx">${esc(u.text)}</div>`).join('');
@@ -519,7 +521,12 @@ export function nrItem(r: Loose, t: Loose) {
   const resolve = check ? `<button type="button" data-nr-accept="${esc(t.id)}" data-nr-at="${esc(check.at ?? '')}">Resolve</button>` : '';
   // resolved: its outcome, and a box whose Send reopens it (the one-thread card's resolved Send, under the press guard)
   const done = ns === 'resolved' ? `<div class="small muted">${esc(t.outcome ? `Resolved: ${t.outcome}` : 'Resolved')}</div>` : '';
-  const reply = `${done}<textarea data-nr-text="${esc(t.id)}" rows="2" aria-label="Reply to note ${n}" placeholder="${ns === 'check' ? 'Not yet? Say what is still wrong' : ns === 'resolved' ? 'Reopen it: say what is still wrong' : 'Reply'}"></textarea><div class="nr-acts">${show}<span class="grow"></span><button type="button" class="ghost" data-nr-send="${esc(t.id)}">Send</button>${resolve}</div>`;
+  const field = `<textarea data-nr-text="${esc(t.id)}" rows="1" aria-label="Reply to note ${n}" placeholder="${ns === 'check' ? 'Not yet? Say what is still wrong' : ns === 'resolved' ? 'Reopen it: say what is still wrong' : 'Reply'}"></textarea>`;
+  // a pill's markup holds no </div>, so this empties only the pills
+  // Send is the box's main button: to its right, bottom-aligned (kit-711's row); Show and Resolve stay on the row under it
+  const send = `<button type="button" class="ghost" data-nr-send="${esc(t.id)}">Send</button>`;
+  const cbox = compoundBox({ key: `nr:${t.id}`, field, button: send }).replace(/<div class="pills">[\s\S]*?<\/div><div class="cbar">/, '<div class="pills"></div><div class="cbar">');
+  const reply = `${done}${cbox}${show || resolve ? `<div class="nr-acts">${show}<span class="grow"></span>${resolve}</div>` : ''}`;
   return `<li class="nr-item" data-nr-item="${esc(t.id)}"><span class="pinchip">${n}</span><div class="nr-body"><div class="small muted">${esc(nrFile(t))} · ${esc(t.title)}</div>${said}<div class="nr-st small">${esc(st)}</div>${asks}${mark}${reply}</div></li>`;
 }
 // A hand-over's time, short
@@ -530,7 +537,8 @@ export function nrCardHtml(r: Loose) {
 }
 // The card drawn on every draw of the layer (avNotes.draw): shown while its round is on the stage, gone once the viewer
 // closes under it or a one-thread card opens; redrawn only when it changed and never under a press in it (NR.pressed), the words typed in
-// its boxes, the focus and the caret kept.
+// its boxes, the focus and the caret kept. Each reply box is kept whole across the redraw (kit-1538): its file chooser
+// (open or not), its paste note and its pills are the same nodes, its field taking the new one's placeholder and label.
 export function nrDraw() {
   let c: Loose = document.getElementById('nr-card');
   const r = NR.open ? nrRounds().get(NR.open) ?? null : null;
@@ -546,8 +554,16 @@ export function nrDraw() {
     const kept = new Map([...c.querySelectorAll('textarea[data-nr-text]')].map((x: Loose) => [x.dataset.nrText, x.value]));
     const on: Loose = document.activeElement?.closest?.('#nr-card') ? document.activeElement : null;
     const focus = on?.dataset?.nrText ? { id: on.dataset.nrText, a: on.selectionStart, b: on.selectionEnd } : null;
+    const boxes = new Map<Loose, Loose>([...c.querySelectorAll('.cbox[data-drop]')].map((b: Loose) => [b.dataset.drop, b]));
     NR.html = html;
     c.innerHTML = html;
+    for (const b of c.querySelectorAll('.cbox[data-drop]')) {
+      const old = boxes.get(b.dataset.drop);
+      if (!old) { drawPills(b.dataset.drop); continue; }
+      const nf = b.querySelector('textarea'), of = old.querySelector('textarea');
+      if (nf && of) for (const a of ['placeholder', 'aria-label']) of.setAttribute(a, nf.getAttribute(a) ?? '');
+      b.replaceWith(old);
+    }
     for (const x of c.querySelectorAll('textarea[data-nr-text]')) if (kept.has(x.dataset.nrText)) x.value = kept.get(x.dataset.nrText);
     const back = focus && c.querySelector(`textarea[data-nr-text="${CSS.escape(focus.id)}"]`);
     if (back) { back.focus(); back.setSelectionRange(focus.a, focus.b); }
@@ -556,19 +572,17 @@ export function nrDraw() {
   // its Resolve under kit-145's press guard, sampled while the card shows
   if (c.querySelector('[data-nr-accept]') || r.notes.some((t: Loose) => t.status === 'resolved')) avStep.watch();
 }
-// kit-1469: index.html's tShown (:7690, from 75a2231f) and tTooLong (:13077, from bdfd4375), which the app has not
-// ported; copied here for nrAct and the card's Send until their own ports replace them
+// tShown, tClientId and tTooLong: index.html's three, which the one thread card uses too (kit-1758: thread.ts, and
+// lib/thread-send.ts through views/thread/wire.ts)
 // review 15: the newest turn a thread's view shows (the server's, never a pending one), sent with the
 // owner's words as shown: what they bind to is judged against what they saw
-const tShown = (t: Loose) => { const id = (t?.turns || []).filter((u: Loose) => typeof u.id === 'string' && /^u-/.test(u.id)).pop()?.id; return id ? { shown: id } : {}; };
-// kit-1483: index.html's tClientId (:7766, fix 19), which the app has not ported (tlSend's round-20 Send id is out of
-// kit-1483's scope); copied here for the card's Send (kit-1468, 633e4c1c) until its own port replaces it
+export const tShown = (t: Loose) => { const id = (t?.turns || []).filter((u: Loose) => typeof u.id === 'string' && /^u-/.test(u.id)).pop()?.id; return id ? { shown: id } : {}; };
 // fix 19: the page's id for one Send (c- and 32 hex digits), which the server keeps on the turn
-const tClientId = () => { const a = new Uint8Array(16); if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(a); else for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256); return `c-${[...a].map((x) => x.toString(16).padStart(2, '0')).join('')}`; };
+export const tClientId = () => { const a = new Uint8Array(16); if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(a); else for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256); return `c-${[...a].map((x) => x.toString(16).padStart(2, '0')).join('')}`; };
 // A message past what one turn holds, in the owner's terms: how much to cut (a plain letter is one byte; an accented
 // letter or emoji two to four; a quotation mark, line break or backslash takes two places in the record), and that
 // the words are still in the box.
-function tTooLong(text: Loose) {
+export function tTooLong(text: Loose) {
   const bytes = tBytes(text), enc = tBytes(JSON.stringify(text)) - 2;
   const cut = Math.max(bytes - threadsCoreState.T_TURN_MAX, enc - threadsCoreState.T_ENCODED_MAX);
   return `That message is too long to send: shorten it by about ${cut.toLocaleString('en-US')} characters (fewer if it has accented letters, emoji, quotation marks or line breaks, which take more room). Your text is still in the box; nothing was sent.`;
@@ -581,16 +595,21 @@ export function nrAct(action: Loose, body: Loose) {
   const t = threadsPanelState.TL.threads.find((x: Loose) => x.id === body.id);
   if (!t || String(t.id).startsWith('pending-')) return;
   const status = ({ 'thread-accept': 'resolved', 'thread-accept-addressed': 'resolved' } as Loose)[action] ?? null;
-  const p = status ? { thread: body.id, real: body.id, status, confirmed: false } : { thread: body.id, real: body.id, turn: (tPendingTurn as Loose)(body.text, new Date().toISOString()), had: tHad(t, body.text), confirmed: false, act: true };
-  if (threadsPanelState.TL.pend.some((x: Loose) => !x.confirmed && x.thread === body.id && (status ? x.status === status : x.act && x.turn.text === body.text))) return;
+  // the box's files (kit-1538): the pending turn's words are what the server records (files alone: "1 file dropped", as
+  // tlSend's), so it lands on the server's turn once; the pills go with the press and come back if it is refused
+  const files = body.files || [], words = body.text || (files.length ? filesWords(files.length) : '');
+  const fk = JSON.stringify(files.map((f: Loose) => [f?.name ?? '', f?.path ?? '', f?.bytes ?? null]));
+  const p = status ? { thread: body.id, real: body.id, status, confirmed: false } : { thread: body.id, real: body.id, turn: (tPendingTurn as Loose)(words, new Date().toISOString(), files), had: tHad(t, words), confirmed: false, act: true };
+  if (threadsPanelState.TL.pend.some((x: Loose) => !x.confirmed && x.thread === body.id && (status ? x.status === status : x.act && x.turn.text === words))) return;
+  let taken: Loose = null;
   press(`tl:${body.id}`, {
     build: () => ({ action, body }),
     // a kept Send id is spent once its Send is on its way
-    apply: () => { if (body.client) NR.retry = null; NR.err = ''; const b = body.text ? box() : null; if (b && b.value.trim() === body.text) b.value = ''; threadsPanelState.TL.pend.push(p); tlRelay(); tlDraw(); },
-    undo: () => { threadsPanelState.TL.pend = threadsPanelState.TL.pend.filter((x: Loose) => x !== p); const b = body.text ? box() : null; if (b && !b.value.trim()) b.value = body.text; if (body.client) NR.retry = { id: body.id, text: body.text, client: body.client }; tlRelay(); tlDraw(); },
+    apply: () => { if (body.client) NR.retry = null; NR.err = ''; if (files.length) taken = takeAttach(`nr:${body.id}`); const b = body.text ? box() : null; if (b && b.value.trim() === body.text) b.value = ''; threadsPanelState.TL.pend.push(p); tlRelay(); tlDraw(); },
+    undo: () => { threadsPanelState.TL.pend = threadsPanelState.TL.pend.filter((x: Loose) => x !== p); putAttach(`nr:${body.id}`, taken); taken = null; const b = body.text ? box() : null; if (b && !b.value.trim()) b.value = body.text; if (body.client) NR.retry = { id: body.id, text: body.text, files: fk, client: body.client }; tlRelay(); tlDraw(); },
     // a Send the server had already taken (its id's turn, written by the Send whose answer was lost) is that turn: one
     // fewer of the words before it, so it lands with that turn and is never shown twice
-    onOk: (out: Loose) => { p.confirmed = true; if ((p as Loose).turn && /(^|\n)already taken: /.test(String(out?.out ?? ''))) (p as Loose).had = Math.max(0, (p as Loose).had - 1); tlRefresh(); },
+    onOk: (out: Loose) => { p.confirmed = true; taken = null; if ((p as Loose).turn && /(^|\n)already taken: /.test(String(out?.out ?? ''))) (p as Loose).had = Math.max(0, (p as Loose).had - 1); tlRefresh(); },
     // the server refused the Send id as used for other words: the next Send makes a new one (tlSend's onError); the
     // refusal itself is press's error flash, as tlSend's is (NR.err is only the card's own too-long line)
     onError: (error: Loose) => { if (/this Send id was already used/.test(String(error))) NR.retry = null; },
@@ -624,7 +643,13 @@ export function bootNoteRounds() {
     if (!t) return;
     if (acc) return void nrAct(t.check === 'addressed' ? 'thread-accept-addressed' : 'thread-accept', { id, at: acc.dataset.nrAt });
     const box = c.querySelector(`textarea[data-nr-text="${CSS.escape(id)}"]`), text = box?.value.trim() ?? '';
-    if (!text) return void box?.focus();
+    // the box's files go with the words, or alone (tlSend's rules, kit-1538): none while one is uploading or refused,
+    // and none onto a resolved note, whose reopen takes words only
+    const s = sendable(`nr:${id}`) as Loose;
+    if (s.why) { NR.err = s.why; nrDraw(); return; }
+    const files = s.files;
+    if (t.status === 'resolved' && files.length) { NR.err = 'Files go on an open note: send your words first to reopen it, then the files.'; nrDraw(); return; }
+    if (!text && !files.length) return void box?.focus();
     // the one-thread card's bounds (tlSend): the words, and the words as sent
     if (tBytes(text) > threadsCoreState.T_TURN_MAX || tBytes(JSON.stringify(text)) - 2 > threadsCoreState.T_ENCODED_MAX) { NR.err = tTooLong(text); nrDraw(); return; }
     // on a resolved note, its reopening with the words, as the one-thread card's resolved Send (tlSend; the server takes no
@@ -632,8 +657,10 @@ export function bootNoteRounds() {
     // the page's id for this Send, as tlSend's: the same words sent again on this note after a failure carry the same one,
     // so a Send the server took before the network failed gives back its turn instead of a second (and a reopen taken
     // so, sent again as a say once the note reads open)
-    const client = NR.retry && NR.retry.id === id && NR.retry.text === text ? NR.retry.client : tClientId();
-    nrAct(t.status === 'resolved' ? 'thread-reopen' : 'thread-say', { id, text, ...tShown(t), client });
+    // (and the same files: the server binds the id to them too)
+    const fk = JSON.stringify(files.map((f: Loose) => [f?.name ?? '', f?.path ?? '', f?.bytes ?? null]));
+    const client = NR.retry && NR.retry.id === id && NR.retry.text === text && NR.retry.files === fk ? NR.retry.client : tClientId();
+    nrAct(t.status === 'resolved' ? 'thread-reopen' : 'thread-say', { id, text, ...(files.length ? { files } : {}), ...tShown(t), client });
   });
 }
 /* note-rounds end */

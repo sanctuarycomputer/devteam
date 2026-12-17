@@ -1,0 +1,28 @@
+{
+  "file": "test/split-guard.test.mjs",
+  "source_sha256": "49d2e313f18cd9027126662c90f39a08cec97d8e7ce66fcc657c10ba3ea84d32",
+  "authors": [
+    "kit-1775-split-tests-launcher-on-the-package"
+  ],
+  "reviewer": "kit-1775's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "G11: the tree is written with the guard and kit-watch items applied and nothing stale",
+      "tree": "skipped",
+      "why": "It judges the report of a split made at HEAD. A split tree (package.json devteam.layout 2), like the package, is already split: the tool hands it back with no split and no report, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks only the split's own report: which overlay items applied, and where. It opens no file of the kit. What those items ship is checked in the tree by this file's other tests: G15 the entry and that no module keeps the guard, G10 and G10b the restart check, G17b kitPrint.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "G16: the guard rule takes both statements out when the source's match the pin, and refuses, changing nothing, when they don't",
+      "tree": "skipped",
+      "why": "It runs an overlay rule on lines cut from the single-file kit (docs/devteam/scripts/devteam.mjs whole). A split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the load-time overlay area's guard rule and its pin of the single file's text, on modules it makes up. The package holds no overlay area and no single file. G15 checks in the tree that no shipped module keeps what the rule takes out.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    }
+  ]
+}

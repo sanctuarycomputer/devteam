@@ -6657,7 +6657,11 @@ function pastBackgroundCap(minutesSilent, s = loadSettings()) { const h = backgr
 function backgroundWork(window, minutesSilent, s = loadSettings()) {
   if (pastBackgroundCap(minutesSilent, s)) return null;
   if (bgWorkSeen.has(window)) return bgWorkSeen.get(window);
-  if (!paneTails.has(window)) paneWaitingIn(window);
+  const wait = paneWaitingIn(window);
+  // its agent mid-turn (the pane's interrupt hint, PANE_WORKING: never a dialog's "Esc to cancel",
+  // which PANE_BUSY also reads): the model runs remotely, so a long turn has no process of its own at
+  // work. Not while the pane waits on a prompt, a limit or another account either (kit-1657)
+  if (!wait && (paneTails.get(window) ?? []).some((x) => PANE_WORKING.test(x))) { bgWorkSeen.set(window, 'its agent mid-turn'); return 'its agent mid-turn'; }
   const shell = (paneTails.get(window) ?? []).some((x) => PANE_SHELL.test(x));
   const cpu = paneWorkCpu(window);
   const found = cpu === null ? (shell ? 'a background shell still running' : null) : cpu ? (shell ? 'a background shell still running, at work' : 'a process of its own at work') : null;
@@ -11147,6 +11151,32 @@ function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('hom
     const logDir = `${projectRel}/log/`;
     const stray = branch === LOG_BRANCH ? changed.filter((f) => !f.startsWith(logDir)) : changed.filter((f) => f.startsWith(logDir) || f.startsWith(`${projectRel}/tickets/`));
     if (stray.length) fails.push(`${branch === LOG_BRANCH ? 'chore-log changes only project/log' : 'a chore PR never touches project/log or project/tickets'}: ${stray.slice(0, 8).join(', ')}${stray.length > 8 ? ` (+${stray.length - 8})` : ''}`);
+    // A chore's kit files under the owner's answer cited to check-pr, as merge holds them (kit-1658;
+    // merge's check is kit-1534's): each governance/ or process/ file only under an answer of its own
+    // class (kitFileClass), a kit adoption under one kit-class answer, a secret chore's posted stores
+    // aside, and a devteam-sync- chore's verbatim upstream files under the standing approval, in
+    // merge's own words. Only check-pr reads --approved here (forge): merge checks its own answer.
+    const approved = forge ? flagStr('approved') ?? null : null;
+    if (approved && base) {
+      const slug = branch.replace(/^chore-/, '');
+      const outside = outsideProject(base, sha);
+      const kitFiles = outside.filter(isKitFile);
+      const kitAnswer = kitFiles.length ? ownerAnswer(approved, 'check-pr --approved') : null;
+      const secretChore = kitAnswer?.secrets.length && kitAnswer.secrets_posted?.length && slug.startsWith('secret-') && kitAnswer.answer?.startsWith('Posted');
+      const kit = secretChore ? kitFiles.filter((f) => !secretStores(kitAnswer).includes(f)) : kitFiles;
+      const adopts = settingsAt(sha)?.upstream_base;
+      const syncing = typeof adopts === 'string' && /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(adopts) && adopts !== settingsAt(base)?.upstream_base;
+      const classedKit = syncing ? [] : kit.map((f) => [f, kitFileClass(f)]).filter(([, c]) => c);
+      const kitClasses = [...new Set(classedKit.map(([, c]) => c))];
+      const kitApproved = !kit.length || (KIT_CLASSES.includes(kitAnswer?.class) && kitClasses.every((c) => c === kitAnswer.class));
+      const syncRule = !kitApproved && slug.startsWith('devteam-sync-') ? upstreamSyncApproval(slug, sha, outside) : null;
+      if (!kitApproved && !syncRule?.rule && !syncRule?.policy) {
+        const listed = `${classedKit.slice(0, 6).map(([f, c]) => `${f} (${c})`).join(', ')}${classedKit.length > 6 ? ', …' : ''}`;
+        if (!KIT_CLASSES.includes(kitAnswer.class)) fails.push(`changes kit files (${kit.slice(0, 6).join(', ')}${kit.length > 6 ? ', …' : ''}); that needs the owner's answer in a ${KIT_CLASSES.join(', ')} question, and ${approved} is ${kitAnswer.class ?? 'classless'}`);
+        else if (kitClasses.length > 1) fails.push(`changes kit files of two or more classes: ${listed}; one answer covers one class, so split this into one PR per class (${kitClasses.join(', ')}), each with the owner's answer of its class`);
+        else fails.push(`changes kit files ${listed}; that needs the owner's answer in a ${kitClasses[0]} question, and ${approved} is ${kitAnswer.class}`);
+      }
+    }
   }
   if (body !== undefined && !branch.startsWith('ticket/') && !branch.startsWith('session/')) {
     const owd = oneWayDoorsSection(body);
@@ -61144,10 +61174,10 @@ async function pollSensor(m, opts = {}) {
   try { fs.writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' }); } catch {
     let age = Infinity;
     try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch {}
-    // a lock whose poll is gone (wait kills one at a minute) is stale at once; a live one after 2 min
+    // a lock whose poll is gone (wait kills one at its budget) is stale at once; a live one after the whole poll's budget, at least 2 min: a URL check holds its lock until its poll's slowest check ends (kit-1655)
     let alive = false;
     try { const pid = Number(fs.readFileSync(lock, 'utf8')); alive = pid > 0 && (process.kill(pid, 0), true); } catch (e) { alive = e?.code === 'EPERM'; }
-    if (alive && age < Math.max(120, sensorPollWorstS(m) + 60) * 1000) return { skipped: 'another poll of it is running' };
+    if (alive && age < Math.max(120000, sensorPollBudgetMs([m, ...sensorList()]))) return { skipped: 'another poll of it is running' };
     fs.writeFileSync(lock, `${process.pid}\n`);
   }
   try { return await pollSensorLocked(m, opts); } finally { fs.rmSync(lock, { force: true }); }

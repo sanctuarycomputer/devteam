@@ -1,7 +1,7 @@
 {
   "file": "test/dashboard-exterior.test.mjs",
-  "ticket": "kit-739-overlay-flashes",
-  "sha256": "8ac23d8586ff41718aa380c554f85099decc52dd7b6f2af7e928728f4c250534",
-  "source_sha256": "a944093d36b5c7ad161746b79f5d776b43aa65d036350c3bb7239351d0e26d2e",
+  "ticket": "kit-1660-flash-measure-a6-exterior-b2-flakes",
+  "sha256": "74d18cc6f01da0e07a565a46cdaf94c442e745eba8f1ff07975732e531cbcafc",
+  "source_sha256": "3fa8e58f500043ce07d395560a4245bae098ee7b6f85593529a70528b59bbee9",
   "note": "kit-739-overlay-flashes: the source reads the overlay failures as flashes where it read a red line or #av-note; the tree's copy is left as main has it (the patch, if any, regenerated from this source to main's tree copy, as kit-734 did): the app's port of these flashes is a follow-up. Before:"
 }
