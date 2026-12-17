@@ -342,3 +342,139 @@ test('K7: a Node without the compile cache starts the same, and makes no folder'
   assert.equal(r.stderr, '');
   assert.deepEqual(fs.readdirSync(home), []);
 });
+
+// the daily prune's part, called alone by a kit's own dispatch (a duty run would act on the machine), with no cache on
+const TRIM = (file) => `import { compileCacheTrim } from './${file}';\nexport async function dispatch() { console.log(JSON.stringify(compileCacheTrim(Number(process.env.MAX)))); }\n`;
+const LIBDIR = path.join(TREE, SCRIPTS, 'lib');
+const holder = () => {
+  const f = fs.readdirSync(LIBDIR, { recursive: true }).find((x) => x.endsWith('.mjs') && /^export function compileCacheTrim\(/m.test(fs.readFileSync(path.join(LIBDIR, x), 'utf8')));
+  assert.ok(f, 'a module holds compileCacheTrim');
+  return f;
+};
+let trimmer;
+const trim = (home, MAX, env = {}, preload = undefined) => {
+  trimmer ??= kit('trimmer', TRIM(holder()));
+  const r = start(trimmer, { preload, env: { HOME: home, MAX: String(MAX), NODE_DISABLE_COMPILE_CACHE: '1', ...env } });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+};
+const DAY = 86400;
+const age = (p, s) => fs.utimesSync(p, Date.now() / 1000 - s, Date.now() / 1000 - s);
+// a kit's folder in a cache: one Node's folder of two entries of 500 bytes, last used so many seconds ago
+const kitIn = (dir, key, used) => {
+  const v = path.join(dir, key, 'v24.1.0-x64-0badcafe-1000');
+  fs.mkdirSync(v, { recursive: true, mode: 0o700 });
+  for (const f of ['0000000a', '0000000b.Ab12Cd']) fs.writeFileSync(path.join(v, f), 'x'.repeat(500));
+  age(path.join(dir, key), used);
+  return v;
+};
+const key = (c) => c.repeat(16);
+
+test('K8: past the cap the kits used longest ago go, whole, and never the one that trims', { skip }, () => {
+  const home = newHome(), dir = path.join(home, ...FOLDER);
+  trim(home, 0); // makes the trimmer's kit
+  const own = kitIn(dir, keyOf(trimmer), 90 * DAY), a = kitIn(dir, key('a'), 3 * DAY), b = kitIn(dir, key('b'), 2 * DAY), c = kitIn(dir, key('c'), DAY / 2);
+  age(path.join(c, '0000000a'), 400 * DAY); // written long ago, used today
+  assert.deepEqual(trim(home, 4000), { freed: 0, failed: [] }, 'under the cap nothing goes');
+  assert.deepEqual(trim(home, 2000), { freed: 2000, failed: [] });
+  assert.deepEqual([own, a, b, c].map((v) => under(v).length), [2, 0, 0, 2]);
+  assert.deepEqual(trim(home, 0), { freed: 1000, failed: [] });
+  assert.equal(under(own).length, 2, 'its own stay, even over the cap');
+  age(path.join(dir, key('a')), 2 * DAY);
+  trim(home, 0);
+  assert.deepEqual(fs.readdirSync(dir).sort(), [key('a'), key('b'), key('c'), keyOf(trimmer)].sort(), 'an emptied kit\'s folder stays, for a start that just checked it');
+});
+
+test('K9: the trim takes only what the cache makes, in the folder it checked, and says what it could not do', { skip }, () => {
+  const home = newHome(), dir = path.join(home, ...FOLDER), out = path.join(tmp, 'kept-outside');
+  const v = kitIn(dir, key('a'), 3 * DAY), far = kitIn(path.join(out, 'devteam', 'compile'), key('a'), 3 * DAY);
+  const put = (p) => { fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 }); fs.writeFileSync(p, 'x'.repeat(500)); return p; };
+  const kept = [path.join(v, 'notes.txt'), path.join(v, '0000000a.txt'), path.join(dir, key('a'), '0000000c'), path.join(dir, key('a'), 'src', '0000000c'), path.join(dir, '0000000c'), path.join(dir, 'mine', 'v24.1.0', '0000000c'), path.join(home, '.cache', 'devteam', '0000000c'), path.join(home, '.cache', 'other', '0000000c')].map(put);
+  fs.symlinkSync(path.join(far, '0000000a'), path.join(v, '0000000d')); // links: to a file, a Node's folder, a kit's folder
+  fs.symlinkSync(far, path.join(dir, key('a'), 'v24.2.0'));
+  fs.symlinkSync(path.join(out, 'devteam', 'compile', key('a')), path.join(dir, key('b')));
+  age(path.join(dir, key('a')), 3 * DAY);
+  const loose = kitIn(dir, key('c'), 3 * DAY);
+  fs.chmodSync(path.join(dir, key('c')), 0o755);
+  for (const [p, m] of [[dir, 0o755], [path.dirname(dir), 0o750]]) {
+    fs.chmodSync(p, m);
+    assert.deepEqual(trim(home, 0), { freed: 0, failed: [] }, 'a folder that is not 0700 is not read');
+    fs.chmodSync(p, 0o700);
+  }
+  assert.deepEqual(trim(home, 0), { freed: 1000, failed: [] });
+  for (const p of kept) assert.ok(fs.existsSync(p), p);
+  assert.equal(under(far).length, 2, 'nothing behind a link');
+  assert.equal(under(loose).length, 2, 'nor in a kit\'s folder that is not 0700');
+  // the entry's rules for what is above, and whose it is
+  const full = newHome(), fdir = path.join(full, ...FOLDER), f = kitIn(fdir, key('a'), 3 * DAY), none = { freed: 0, failed: [] };
+  for (const [p, m] of [[full, 0o777], [path.join(full, '.cache'), 0o770], [path.join(full, '.cache'), 0o702]]) {
+    fs.chmodSync(p, m);
+    assert.deepEqual(trim(full, 0), none, `${path.relative(home, p)} is ${m.toString(8)}`);
+    fs.chmodSync(p, 0o755);
+  }
+  for (const p of [full, path.join(full, '.cache'), path.join(full, '.cache', 'devteam'), fdir, path.join(fdir, key('a'))]) assert.deepEqual(trim(full, 0, {}, other(p)), none, `${p} is another user's`);
+  const xdg = path.join(full, 'open', 'cache');
+  kitIn(path.join(xdg, 'devteam', 'compile'), key('b'), 3 * DAY);
+  fs.chmodSync(path.join(full, 'open'), 0o777);
+  fs.chmodSync(path.join(full, '.cache'), 0o777);
+  assert.deepEqual(trim(full, 0, { XDG_CACHE_HOME: xdg }), none, 'a folder between HOME and XDG_CACHE_HOME is open');
+  assert.equal(under(f).length, 2);
+  const toHome = path.join(tmp, 'trim-home-link'), led = newHome(), ledTo = kitIn(path.join(led, ...FOLDER), key('a'), 3 * DAY);
+  fs.symlinkSync(led, toHome);
+  assert.deepEqual(trim(toHome, 0), { freed: 1000, failed: [] }, 'a HOME that is a link');
+  assert.deepEqual(under(ledTo), []);
+  // a ~/.cache that leads out of HOME, and an XDG_CACHE_HOME outside it
+  const linked = newHome();
+  fs.symlinkSync(out, path.join(linked, '.cache'));
+  assert.deepEqual(trim(linked, 0, { XDG_CACHE_HOME: out }), { freed: 0, failed: [] });
+  assert.equal(under(far).length, 2);
+  if (!process.getuid?.()) return; // root may do anything
+  const stuck = newHome(), s = kitIn(path.join(stuck, ...FOLDER), key('a'), 3 * DAY);
+  fs.chmodSync(s, 0o500);
+  const r = trim(stuck, 0);
+  fs.chmodSync(s, 0o700);
+  assert.equal(r.freed, 0);
+  assert.equal(r.failed.length, 2);
+  assert.match(r.failed[0], /EACCES/);
+});
+
+test('K10: the daily prune alone trims, and says a failure without failing', { skip }, () => {
+  const all = fs.readdirSync(LIBDIR, { recursive: true }).filter((x) => x.endsWith('.mjs')).map((x) => fs.readFileSync(path.join(LIBDIR, x), 'utf8')).join('\n');
+  const fns = [...all.matchAll(/^export (?:async )?function (\w+)\([\s\S]*?^}/gm)];
+  assert.deepEqual(fns.filter((m) => m[1] !== 'compileCacheTrim' && m[0].includes('compileCacheTrim(')).map((m) => m[1]), ['pruneDutyRun']);
+  assert.ok(!/compileCacheTrim\(/.test(fs.readFileSync(path.join(TREE, SCRIPTS, 'cli.mjs'), 'utf8')), 'not in the entry');
+  // pruneDutyRun's own text, everything it calls a stand-in
+  const duty = fns.find((m) => m[1] === 'pruneDutyRun')[0].replace('export ', '');
+  const ran = (cc) => {
+    const said = [], did = [];
+    const stubs = { withLock: (f, fn) => fn(), pruneDutyGoing: () => null, pruneRun: () => ({ totals: {} }), compileCacheTrim: () => cc, out: (s) => said.push(s), pruneLogAct: (s) => said.push(s), pruneWriteState: () => did.push('state'), plural: (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`, pruneShort: String, readJson: () => ({ pid: process.pid }), fs: { rmSync: () => did.push('lock') } };
+    const env = new Proxy(stubs, { has: (_, k) => typeof k === 'string' && !(k in globalThis), get: (t, k) => (k === Symbol.unscopables ? undefined : t[k] ?? (() => '')) });
+    new Function('env', `with (env) { ${duty}\npruneDutyRun(); }`)(env);
+    assert.deepEqual(did, ['state', 'lock'], 'the run ends as it did');
+    return said;
+  };
+  assert.ok(ran({ freed: 0, failed: [] }).every((s) => !s.includes('compiled code')), 'nothing to say');
+  assert.deepEqual(ran({ freed: 3 << 20, failed: [] }).map((s) => /compiled code: .*/.exec(s)?.[0]), Array(2).fill('compiled code: 3 MiB dropped'));
+  assert.deepEqual(ran({ freed: 3 << 20, failed: ['EACCES: no', 'x'] }).map((s) => /compiled code: .*/.exec(s)?.[0]), Array(2).fill('compiled code: 3 MiB dropped, 2 failures, first: EACCES: no'));
+});
+
+test('K11: a start notes the day in its kit\'s folder, at most once a day, and the trim finds what a start made', { skip: cached }, () => {
+  for (const xdg of [false, true]) {
+    const home = newHome(), env = xdg ? { XDG_CACHE_HOME: path.join(home, 'c') } : {};
+    if (xdg) fs.mkdirSync(env.XDG_CACHE_HOME, { mode: 0o700 });
+    const { on } = cacheStart(same(), home, { env }), mine = path.dirname(on);
+    const used = () => Math.round((Date.now() - fs.statSync(mine).mtimeMs) / 1000 / 3600);
+    for (const [was, now] of [[23, 23], [25, 0], [-48, 0]]) {
+      age(mine, was * 3600);
+      cacheStart(same(), home, { env });
+      assert.equal(Math.abs(used() - now) < 1, true, `last used ${was} hours ago, a start leaves it at ${used()}`);
+    }
+    assert.ok(under(on).length > 50);
+    const r = trim(home, 0, env);
+    assert.ok(r.freed > 1e6 && !r.failed.length, JSON.stringify(r));
+    assert.deepEqual(under(mine), []);
+    const again = cacheStart(same(), home, { env });
+    assert.equal(again.status, 0, again.stderr);
+    assert.ok(under(again.on).length > 50, 'compiled and kept again');
+  }
+});
