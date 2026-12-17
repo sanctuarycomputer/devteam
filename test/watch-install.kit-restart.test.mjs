@@ -17,9 +17,9 @@ import { setup } from './lib/kit-1204-watch-install.mjs';
 
 const { sleep, within, instance, kitAs, hello, dashboard, alive } = await setup();
 
-test('W3 with main pinning layout 1 or nothing, a kit file change restarts as today, whatever the install did (nothing pinned)', { timeout: 240000 }, async () => {
+test('W3 with main pinning layout 1 or nothing, a kit file change restarts as today, whatever the install did (nothing pinned)', { timeout: 240000 }, async (tc) => {
   const t = await instance('w3');
-  // polls a second apart, so the kit rewritten every 50 ms never reads the same twice running even on a slow machine
+  // polls a second apart, so a kit changed every 50 ms never reads the same twice running while it is changed
   const d = await dashboard(t, { DEVTEAM_KIT_WATCH_MS: '1000' });
   const first = d.starts()[0].pid;
   // nothing pinned: a kit file change restarts it
@@ -27,11 +27,36 @@ test('W3 with main pinning layout 1 or nothing, a kit file change restarts as to
   await within(() => d.starts().some((s) => s.line.includes('started (kit B)')), 'W3 nothing pinned: the kit file change restarted it');
   assert.equal(alive(first), false, 'W3 the old process is gone');
   await within(async () => (await hello(d.port))?.kit, 'W3 kit B answers');
-  // a kit that keeps changing (a sync still writing) is waited for: two equal polls first
-  const before = d.count(/restarting: /);
-  const churnEnd = Date.now() + 4000;
-  for (let i = 0; Date.now() < churnEnd; i++) { fs.writeFileSync(t.dt, `${t.orig}\n// churn ${i}\n`); await sleep(50); }
-  assert.equal(d.count(/restarting: /), before, 'W3 no restart while the kit keeps changing');
-  await within(() => d.count(/restarting: /) === before + 1 && d.starts().length === 3, 'W3 the kit, settled, restarted it once');
+  // a kit that keeps changing (a sync still writing) is waited for: two equal polls first. The churn
+  // appends a line every 50 ms (kit-1662): a few bytes, never a truncated or empty file. A try is
+  // evidence only while the kit did keep changing: no two appends GAP_MS or more apart. A runner that
+  // starves this process stops the churn, the kit truly settles, and the restart that gets is right;
+  // that try is waited out and the churn runs again: the kit is rewritten once with its start line
+  // marked with the try's number, and a start of that mark (so of a kit read after every write) answers.
+  const re = /restarting: /;
+  const GAP_MS = 500; // half a poll: three equal polls span at least one whole poll
+  let before;
+  let startsBefore;
+  for (let tries = 1; ; tries++) {
+    before = d.count(re);
+    startsBefore = d.starts().length;
+    let last = Date.now();
+    let gap = 0;
+    const churnEnd = last + 4000;
+    for (let i = 0; Date.now() < churnEnd; i++) {
+      fs.appendFileSync(t.dt, `// churn ${tries}.${i}\n`);
+      gap = Math.max(gap, Date.now() - last);
+      last = Date.now();
+      await sleep(50);
+    }
+    gap = Math.max(gap, Date.now() - last); // and from the last append to the count read below
+    tc.diagnostic(`W3 churn try ${tries}: longest time between appends ${gap} ms`);
+    if (gap < GAP_MS) break;
+    assert.ok(tries < 3, `W3 the churn stalled ${GAP_MS} ms or more in each of ${tries} tries, so none showed a kit that keeps changing`);
+    kitAs(t, String(tries));
+    await within(async () => d.starts().some((s) => s.line.includes(`started (kit ${tries})`)) && (await hello(d.port))?.kit, `W3 a stalled churn waited out: kit ${tries} answers`);
+  }
+  assert.equal(d.count(re), before, 'W3 no restart while the kit keeps changing');
+  await within(() => d.count(re) === before + 1 && d.starts().length === startsBefore + 1, 'W3 the kit, settled, restarted it once');
   await within(async () => (await hello(d.port))?.kit, 'W3 the settled kit answers');
 });
