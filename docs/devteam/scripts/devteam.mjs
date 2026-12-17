@@ -1804,7 +1804,7 @@ function loadSettings({ origin = false, until = null } = {}) {
       // (kit-1707 final-1 F1): origin's HEAD, else the main_branch a commit (HEAD) holds, else the default
       const head = git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
       const branch = settingsAt('HEAD', { orNull: true })?.main_branch ?? SETTINGS_DEFAULTS.main_branch;
-      const refs = [head, `origin/${branch}`, branch].filter((r) => typeof r === 'string' && r);
+      const refs = [...new Set([head, `origin/${branch}`, branch])].filter((r) => typeof r === 'string' && r);
       ref = refs.find((r) => git(['cat-file', '-e', `${r}:${projectRel}/settings.md`]) !== null);
       onMain = ref ? settingsAt(ref) : null;
       // adopted but main not readable: settings.md is on a main ref and doesn't parse, or no main ref

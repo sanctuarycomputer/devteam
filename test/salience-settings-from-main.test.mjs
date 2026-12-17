@@ -214,6 +214,8 @@ describe('salience-settings-from-main', { concurrency: 3 }, () => {
     git(['checkout', '-q', '-b', 'side']);
     git(['branch', '-q', '-D', 'main']);
     git(['update-ref', '-d', 'refs/remotes/origin/main']);
+    // and no origin/HEAD (a newer git's fetch makes one)
+    try { git(['symbolic-ref', '--delete', 'refs/remotes/origin/HEAD']); } catch {}
     await unread('no main ref (origin/main, main) resolves here', {}, 'on a branch whose HEAD holds settings.md');
     // an orphan checkout: HEAD is unborn and holds nothing, but origin/trunk does
     git(['checkout', '-q', '--orphan', 'orphan']);
@@ -221,8 +223,11 @@ describe('salience-settings-from-main', { concurrency: 3 }, () => {
   });
 
   test('kit-1707 A10: git runs but refuses the checkout as another owner\'s: unreadable, never outside the repo (final-2 F1)', async () => {
-    const { unread } = await unlandedMark('refused');
-    await unread('git can\'t read this checkout', { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' }, 'dubious ownership');
+    const { F, unread } = await unlandedMark('refused');
+    // no system gitconfig (a CI runner's can trust every folder): git itself must refuse the checkout
+    const refused = { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1', GIT_CONFIG_NOSYSTEM: '1' };
+    assert.throws(() => execFileSync('git', ['rev-parse', '--git-common-dir'], { cwd: F.root, env: { ...process.env, HOME: path.join(F.root, '..', 'home'), ...refused }, stdio: 'pipe' }), /dubious ownership/, 'the control: git refuses this checkout');
+    await unread('git can\'t read this checkout', refused, 'dubious ownership');
   });
 
   test('kit-1707 A11: a GIT_DIR naming nothing: unreadable, never outside the repo (final-2b F1)', async () => {
