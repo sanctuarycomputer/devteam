@@ -33673,6 +33673,13 @@ function collectMetrics(since, reviewsSince = 0) {
       // raised at once, so a date can't hide a merge.
       const justMerged = (at) => at <= Date.now() && logReadAt - at < MERGE_GRACE_MS;
       const seen = new Set();
+      // each main's first-parent line since the check began (a day's slack for commit dates), read once;
+      // a merge not on it is asked about alone, so the asks grow only with merges off that line
+      const lines = new Map();
+      const onMain = (name, M, sha) => {
+        if (!lines.has(name)) lines.set(name, new Set((M.R.git(['log', M.sha, '--first-parent', `--since=${Math.floor(since / 1000) - 86400}`, '--format=%H']) ?? '').split('\n').filter(Boolean)));
+        return lines.get(name).has(sha) || M.R.git(['merge-base', '--is-ancestor', sha, M.sha]) !== null;
+      };
       for (const t of ts.values()) {
         const at = mergedAt(t.id);
         if (!at || at < since || worded.has(t.id)) continue;
@@ -33682,7 +33689,7 @@ function collectMetrics(since, reviewsSince = 0) {
         if (justMerged(at)) continue;
         // landed after its main was resolved, whatever its commit's date: its act may be later than the log read
         const M = mains.get(name);
-        if (M && M.R.git(['merge-base', '--is-ancestor', sha, M.sha]) === null) continue;
+        if (M && !onMain(name, M, sha)) continue;
         add('high', 'merged-without-merge', t.id, `${t.id} reached ${name === 'home' ? '' : `${name}'s `}main at ${sha.slice(0, 12)} with no merge act: no gates, reviews or checks ran on it`, `check it now (check-pr${name === 'home' ? '' : ` --repo ${name}`} at that sha, its records, its gates); a revert is a ticket of its own; then find how it landed (a push to main, the forge's button) and close that path`, { sev: 3 });
       }
       for (const [name, { R, sha: ref }] of mains) {

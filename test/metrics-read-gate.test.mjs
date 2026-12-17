@@ -106,5 +106,11 @@ test('merged-without-merge: a ticket whose merge and act land while metrics runs
   const look = (s) => raised(preload(`Date.now = () => ${Math.floor(Date.parse(at(30)) / 1000) * 1000 + s * 1000};`));
   assert.deepEqual(look(119), [], 'a ticket merged with no act waits two minutes');
   assert.deepEqual(look(121), [id], 'and is raised at the first look after them');
+  // a commit dated years back on main's tip ends a dated walk of its line at once: the merge is asked for alone
+  const merged = F.g(['rev-parse', 'origin/trunk'], F.console);
+  const push = (step) => execFileSync('sh', ['-c', `set -e\ncd "${F.console}"\n${step}\ngit push -q -f origin trunk\ngit fetch -q origin\n`], { stdio: 'ignore' });
+  push('GIT_COMMITTER_DATE=2020-01-01T00:00:00Z GIT_AUTHOR_DATE=2020-01-01T00:00:00Z git commit -q --allow-empty -m backdated');
+  assert.deepEqual(look(121), [id], 'and with a commit dated years back on top of main');
+  push(`git reset -q --hard ${merged}`);
   fs.appendFileSync(log, `${row}\n`); // named, for the test after this one
 });
