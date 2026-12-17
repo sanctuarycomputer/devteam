@@ -71,6 +71,64 @@ test('the at-limit finding with no conversation id: a guarded line, never a bare
   } finally { F.done(); }
 });
 
+// recover --machine (box-recover) asks a repo's own kit to start its supervisor: one whose kit
+// predates the guards would start it without them, so it starts nothing and says what to do.
+test('recover --machine: a repo whose kit has no guards is not started, and says what does', () => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-starts-guarded-')));
+  const home = path.join(base, 'home');
+  const code = path.join(base, 'code');
+  fs.mkdirSync(home);
+  fs.mkdirSync(code);
+  try {
+    const cut = (r, from, to, { must = true } = {}) => { const f = path.join(r, 'docs/devteam/scripts/devteam.mjs'); const t = fs.readFileSync(f, 'utf8'); if (must) assert.ok(t.includes(from), from); fs.writeFileSync(f, t.split(from).join(to)); };
+    // a kit's help from before supervisor-policy (it is this test's kit, which lists it once built)
+    const older = (r) => cut(r, '\n  supervisor-policy ', '\n  supervisor-polcy ', { must: false });
+    // a kit with recover from before the policy held the Bash guard (v0.99 to v0.101)
+    const noBash = bareProject(code, 'no-bash');
+    older(noBash);
+    cut(noBash, 'hooks: { PreToolUse: bashOkHook(), Stop:', 'hooks: { Stop:');
+    // a kit from before recover (and so before either guard)
+    const old = bareProject(code, 'old');
+    older(old);
+    cut(old, 'hooks: { PreToolUse: bashOkHook(), Stop:', 'hooks: { Stop:');
+    cut(old, '\n  recover [', '\n  recovr [');
+    bareProject(code, 'guarded');
+    // v0.102.0 up to this change: guarded, said by its code alone
+    older(bareProject(code, 'by-code'));
+    // from this change on: said by its help, however its code is laid out
+    cut(bareProject(code, 'by-help'), 'hooks: { PreToolUse: bashOkHook(), Stop:', 'hooks: { PreToolUse: bashOkHook(), Stop :');
+    const env = { ...process.env, HOME: home, DEVTEAM_ROLE: 'operator', DEVTEAM_MACHINE_EPOCH: 'boot2' };
+    assert.match(env.TMUX_TMPDIR ?? '', /dt-tmux-/, 'the test\'s own tmux, never the machine\'s');
+    for (const k of Object.keys(env)) if (/^(DEVTEAM_(HOME|RUN|PROJECT|TICKET|FEATURE)|TMUX_PANE|CLAUDE_CONFIG_DIR)$/.test(k)) delete env[k];
+    const machine = (args) => spawnSync(process.execPath, [path.join(kit, 'scripts/devteam.mjs'), 'recover', '--machine', '--in', code, ...args], { cwd: base, encoding: 'utf8', env });
+    for (const name of ['no-bash', 'old']) {
+      for (const args of [['--dry-run', '--force'], ['--force']]) {
+        const r = machine([...args, '--only', name]);
+        assert.equal(r.status, 1, `${name} ${args.join(' ')}: ${r.stdout}${r.stderr}`);
+        assert.equal(r.stdout, `${name}: NOT started (its kit would start a supervisor without the kit's guards, its Bash guard and its Stop hook, as every kit before v0.102.0 does: update that repo's kit to the latest release (README, Upgrading a project), then recover --machine --force --only ${name}, box-recover --force --only ${name} on a box)\n`, `${name} ${args.join(' ')}`);
+      }
+    }
+    // the box's boot list: one not up before the restart is left stopped, and says why it can't be forced yet
+    const list = path.join(base, 'was-up');
+    fs.writeFileSync(list, '');
+    const boot = machine(['--was-up', list, '--only', 'no-bash']);
+    assert.equal(boot.stdout, 'no-bash: left stopped (not running before the restart; its kit has no guards: update it before --force)\n', boot.stdout + boot.stderr);
+    assert.equal(boot.status, 0, boot.stderr);
+    assert.ok(!fs.existsSync(path.join(noBash, 'docs/devteam/run/supervisor-prompt.txt')) && !fs.existsSync(path.join(old, 'docs/devteam/run/supervisor-prompt.txt')), 'nothing was started');
+    // a guarded kit is asked, as before, and --fresh reaches its own recover: a supervisor conversation is there
+    const conv = path.join(home, '.claude', 'projects', fs.realpathSync(path.join(code, 'guarded')).replace(/[^a-zA-Z0-9]/g, '-'), `${SID}.jsonl`);
+    fs.mkdirSync(path.dirname(conv), { recursive: true });
+    fs.writeFileSync(conv, `${JSON.stringify({ type: 'user', message: { content: SUP } })}\n`);
+    fs.appendFileSync(path.join(code, 'guarded', 'docs/devteam/project/settings.md'), '');
+    assert.match(machine(['--dry-run', '--force', '--only', 'guarded']).stdout, new RegExp(`^guarded: would resume session ${SID}`), 'without --fresh, its conversation');
+    assert.match(machine(['--dry-run', '--force', '--fresh', '--only', 'guarded']).stdout, /^guarded: would start fresh/, '--fresh passed through');
+    for (const name of ['guarded', 'by-code', 'by-help']) {
+      const r = machine(['--dry-run', '--force', '--only', name]);
+      assert.match(r.stdout, new RegExp(`^${name}: would `), `${name}: ${r.stdout}${r.stderr}`);
+    }
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
 // supervisor-policy --check: what the agent running it was started with, from its own arguments.
 // A stand-in agent (a script named claude.mjs, or codex.mjs) runs the check as its child.
 test('supervisor-policy --check: guarded only under an agent started with the supervisor policy', () => {
@@ -153,6 +211,17 @@ test('supervisor-policy --check: guarded only under an agent started with the su
     const codex = run(agent('codex.cjs'), []);
     assert.equal(codex.status, 0, codex.out);
     assert.match(codex.out, /isn't Claude Code/);
+  } finally { F.done(); }
+});
+
+test('recover --fresh starts a new conversation with the prompt, never the one it finds', () => {
+  const F = fixture('fresh', { resume: CLAUDE_RESUME });
+  try {
+    F.writeTranscript(SID, [{ type: 'user', message: { content: SUP } }]);
+    const plain = F.run(['recover', '--dry-run', '--force']);
+    assert.match(plain.stdout, new RegExp(`^would resume session ${SID}`), plain.stdout + plain.stderr);
+    const fresh = F.run(['recover', '--dry-run', '--force', '--fresh']);
+    assert.match(fresh.stdout, /^would start fresh/, fresh.stdout + fresh.stderr);
   } finally { F.done(); }
 });
 
