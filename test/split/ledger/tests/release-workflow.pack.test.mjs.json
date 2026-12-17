@@ -1,0 +1,6 @@
+{
+  "file": "test/release-workflow.pack.test.mjs",
+  "ticket": "kit-1777-release-and-gateway-tests-on-the-package",
+  "sha256": "a9ba400b77a4c225082f9794d371d0b7fdf3d6ab0a04b3b0226eb67bd3c7bebb",
+  "source_sha256": "b997fa211db9d6fb409de83f3f706c7e3481908c3bd4311bd1e23ddcde13ab01"
+}
