@@ -155,7 +155,7 @@ test('C1: a supervisor\'s hold whose every cause is done is released by observe-
     assert.deepEqual(Object.keys(l).filter((k) => !['file', 'raw', 'v', 'id', 'type', 'op', 'at', 'by'].includes(k)).sort(), ['held', 'held_for', 'held_until'], `${l.id}: ticket release's fields only`);
     assert.deepEqual([l.op, l.held, l.held_for, l.held_until], ['set', null, null, null]);
   }
-  assert.match(ran, /^recorded .*; released 2 hold\(s\) whose causes are done/, 'the tick says what it released');
+  assert.match(ran, /^recorded .*; released 3 hold\(s\) whose causes are done/, 'the tick says what it released');
 });
 
 test('C1b: one clear-wait act a release, naming the hold and its causes, reversible; a second tick releases nothing more', () => {
