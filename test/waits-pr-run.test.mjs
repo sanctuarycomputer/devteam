@@ -78,12 +78,13 @@ test('waits A12: a merged pr: cause releases the hold (T2r) before its date, a P
     assert.equal(w.causes['pr:home#11']?.state, 'resolved', `waits.json: ${JSON.stringify(w)}`);
   });
   await t.test('a hold placed again while the tick reads the forge is the new hold: the kit releases neither, and writes no act', () => {
-    addTicket(P, 'pr-15-owner-again', 'prrun');
-    hold(P, 'pr-15-owner-again', ['pr:home#11']);
-    addTicket(P, 'pr-16-held-again', 'prrun');
-    hold(P, 'pr-16-held-again', ['pr:home#11']);
-    // the first forge call runs the hook once: the owner holds pr-15 again on the same cause, the
-    // supervisor holds pr-16 again on an open PR, both written after the tick read the log
+    // the supervisor's first: the first ticket due is the one a stale copy of the log would read
+    addTicket(P, 'pr-15-held-again', 'prrun');
+    hold(P, 'pr-15-held-again', ['pr:home#11']);
+    addTicket(P, 'pr-16-owner-again', 'prrun');
+    hold(P, 'pr-16-owner-again', ['pr:home#11']);
+    // the first forge call runs the hook once: the supervisor holds pr-15 again on an open PR, the
+    // owner holds pr-16 again on the same cause, both written after the tick read the log
     const bin = path.join(P.F.base, 'fake-forge');
     fs.renameSync(path.join(bin, 'gh'), path.join(bin, 'gh.orig'));
     fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\nhere=$(dirname "$0")\nif [ -f "$here/hook.mjs" ]; then "${process.execPath}" "$here/hook.mjs" || exit 1; rm -f "$here/hook.mjs"; fi\nexec "$here/gh.orig" "$@"\n`);
@@ -91,8 +92,8 @@ test('waits A12: a merged pr: cause releases the hold (T2r) before its date, a P
     const logDir = path.join(P.F.old, 'docs/devteam/run/log');
     fs.writeFileSync(path.join(bin, 'hook.mjs'), `import fs from 'node:fs';
 const line = (by, body) => { const at = new Date().toISOString(); fs.appendFileSync(${JSON.stringify(logDir)} + '/' + by + '-' + at.slice(0, 7) + '.jsonl', JSON.stringify({ v: 1, op: 'set', ...body, at, by }) + '\\n'); };
-line('owner', { type: 'ticket', id: 'pr-15-owner-again', held: 'the owner holds it again', held_for: ['pr:home#11'] });
-line('supervisor', { type: 'ticket', id: 'pr-16-held-again', held: 'waits on pr:home#13', held_for: ['pr:home#13'] });
+line('owner', { type: 'ticket', id: 'pr-16-owner-again', held: 'the owner holds it again', held_for: ['pr:home#11'] });
+line('supervisor', { type: 'ticket', id: 'pr-15-held-again', held: 'waits on pr:home#13', held_for: ['pr:home#13'] });
 `);
     try {
       F.tick();
@@ -100,10 +101,10 @@ line('supervisor', { type: 'ticket', id: 'pr-16-held-again', held: 'waits on pr:
       fs.renameSync(path.join(bin, 'gh.orig'), path.join(bin, 'gh'));
     }
     assert.ok(!fs.existsSync(path.join(bin, 'hook.mjs')), 'the hook ran during the tick');
-    const a = json(P.sup(['ticket', 'show', 'pr-15-owner-again']));
-    assert.equal(a.held, 'the owner holds it again', "pr-15: the owner's new hold stands");
-    const b = json(P.sup(['ticket', 'show', 'pr-16-held-again']));
-    assert.deepEqual([b.held, b.held_for], ['waits on pr:home#13', ['pr:home#13']], "pr-16: the supervisor's new hold, on an open PR, stands");
+    const a = json(P.sup(['ticket', 'show', 'pr-16-owner-again']));
+    assert.equal(a.held, 'the owner holds it again', "pr-16: the owner's new hold stands");
+    const b = json(P.sup(['ticket', 'show', 'pr-15-held-again']));
+    assert.deepEqual([b.held, b.held_for], ['waits on pr:home#13', ['pr:home#13']], "pr-15: the supervisor's new hold, on an open PR, stands");
     assert.deepEqual(clearWaits(P).map((x) => x.refs), [['pr-14-sup']], 'no clear-wait act for either: the one act is still pr-14-sup\'s');
   });
   await t.test('a PR closed unmerged, and a failed run: the wait failed (T2f)', () => {
