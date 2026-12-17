@@ -3,27 +3,24 @@
 // (stuckRoot), and which unattended findings the owner's line leaves to the list (hiddenFromOwner).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import vm from 'node:vm';
-import { H, SRC } from './lib/stuck-work.mjs';
+import { H, KIT } from './lib/stuck-work.mjs';
+import { kitFns } from './lib/kit-code.mjs';
 
-// STUCK_CLASS through stuckItems, run with stand-ins for what it reads
-const i = SRC.indexOf("\nconst STUCK_CLASS = 'stuck-work';");
-const j = SRC.indexOf('\n}\n', SRC.indexOf('\nfunction stuckItems(', i));
-assert.ok(i >= 0 && j > i, 'devteam.mjs defines STUCK_CLASS … stuckItems');
+// stuckItems and what it calls here, run with stand-ins for what else it reads
 const now = Date.parse('2026-12-08T12:00:00Z');
 const since = new Date(now - 60 * H).toISOString();
 const iso = (h) => new Date(now + h * H).toISOString();
 const move = (id, o = {}) => ({ subject: `ticket:${id}`, move: 'start-worker', ref: null, title: 'Print the label', words: 'Start a worker', holder: 'supervisor', since, flag: 'stalled', quiet: null, via: null, ...o });
+const STUCK = ['STUCK_CLASS', 'STUCK_GOALS', 'moveAgeWords', 'moveKeyOf', 'whoseMove', 'stuckCauseWords', 'stuckRoot'];
 function stuckFns({ obs = [], detail = 'A ticket: as asked', records = {} } = {}) {
-  const ctx = vm.createContext({
+  return kitFns(KIT, ['stuckItems'], {
     logObjects: () => obs, moveSetting: (k) => ({ next_move_stall_hours: 24 })[k],
     // the owner's ruling as asked: its facts; rulingHolds compares them with the finding's detail
     ownerRuling: (o) => (o.source === 'question' && o.created_by === 'owner' ? o.ruling ?? null : null), rulingHolds: (r, f) => !!r && r.facts === f.detail,
     moveFindings: (ms) => ms.map((x) => ({ kind: 'move-stalled', subject: `${x.subject} ${x.move}:${x.ref?.id ?? ''}`, detail })),
     waitCause: (ref) => { const [form, ...id] = ref.split(':'); return { form, id: id.join(':'), holder_subject: ref }; },
     logGet: (id) => records[id], tickets: () => new Map(), Date: { parse: Date.parse, now: () => now }, Map, Set,
-  });
-  return vm.runInContext(`${SRC.slice(i, j + 2)}\n;({ stuckItems })`, ctx);
+  }, STUCK);
 }
 
 test('stuckItems: only the owner\'s own Yes, given since the move began, to its own finding, takes a move off', () => {
@@ -73,12 +70,7 @@ test('stuckRoot: the goals behind an item, two by name and the rest counted', ()
 });
 
 test('hiddenFromOwner: only what every stalled move it belongs to is listed for, never a broken session or a whole repo', () => {
-  const k = SRC.indexOf('\nfunction stuckMovesOf(');
-  const h = SRC.indexOf('\nconst OWNER_ALWAYS_TOLD = ');
-  assert.ok(k >= 0 && h >= 0, 'devteam.mjs defines stuckMovesOf and OWNER_ALWAYS_TOLD');
-  const keyLine = /\nconst moveKeyOf = .*\n/.exec(SRC)[0];
-  const ctx = vm.createContext({ Set });
-  const hidden = vm.runInContext(`${keyLine}${SRC.slice(k, SRC.indexOf('\n}\n', k) + 3)}${SRC.slice(h, SRC.indexOf('\n}\n', h) + 3)}\n;hiddenFromOwner`, ctx);
+  const { hiddenFromOwner: hidden } = kitFns(KIT, ['hiddenFromOwner'], { Set }, ['moveKeyOf', 'stuckMovesOf', 'OWNER_ALWAYS_TOLD']);
   const covered_by = ['stale-worker', 'agent-exited', 'blocked-prompt', 'other-account'].map((kind) => ({ kind, subject: 'ch-1-x' }));
   const m = { ...move('ch-1-x'), move: 'build', rung: 2, covered_by };
   const listed = new Set(['ticket:ch-1-x build:']);

@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { kitProbe } from './lib/kit-code.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'devteam');
 const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'watch');
@@ -23,17 +24,13 @@ before(() => {
   fs.mkdirSync(path.join(root, 'docs/devteam/scripts'), { recursive: true });
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
   fs.cpSync(path.join(KIT, 'schema'), path.join(root, 'docs/devteam/schema'), { recursive: true });
-  const src = fs.readFileSync(path.join(KIT, 'scripts/devteam.mjs'), 'utf8');
-  const a = src.indexOf('/* dispatch start */');
-  const b = src.indexOf('/* dispatch end */');
-  assert.ok(a > 0 && b > a, 'the dispatch region in devteam.mjs');
+  fs.cpSync(path.join(KIT, 'scripts'), path.join(root, 'docs/devteam/scripts'), { recursive: true });
   // WATCH_PROBE: a file { shared, calls }, calls a list of [fn, ...args] (an arg { $shared: name } is
   // shared[name], sent once); the probe prints their results, in order, as one JSON list.
   // timed judges each [rule, samples, now, coverage] and says how long they took together, by its own
   // clock; judged, timed and sealed take the coverage of every sample given, every 5 minutes unless said;
   // sealed judges one with every file read and the clock made to throw; tried catches a throw.
-  const probe = [
-    '{',
+  const body = [
     '  const { shared, calls } = JSON.parse(fs.readFileSync(process.env.WATCH_PROBE, "utf8"));',
     '  const arg = (a) => (a && typeof a === "object" && typeof a.$shared === "string" ? shared[a.$shared] : a);',
     '  const cover = (samples, now, every) => seriesCoverage(Array.isArray(samples) ? samples : Object.values(samples).flat(), { every_minutes: every, now });',
@@ -51,10 +48,8 @@ before(() => {
     '    },',
     '  };',
     '  out(JSON.stringify(calls.map(([fn, ...args]) => fns[fn](...args.map(arg)))));',
-    '}',
   ].join('\n');
-  PROBE = path.join(root, 'docs/devteam/scripts/watch-probe.mjs');
-  fs.writeFileSync(PROBE, `${src.slice(0, a)}/* dispatch start */\n${probe}\n${src.slice(b)}`);
+  PROBE = kitProbe(path.join(root, 'docs/devteam'), 'watch-probe.mjs', { names: ['out', 'seriesSamples', 'seriesCoverage', 'watchEval'], body });
   RUN = path.join(root, 'run');
   fs.mkdirSync(RUN);
 });

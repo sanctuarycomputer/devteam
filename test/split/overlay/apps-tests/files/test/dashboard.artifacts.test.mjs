@@ -11,6 +11,7 @@ import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PORTS, kit, freePort, write, startDashboard, until, threadsFixture } from './lib/kit.mjs';
 import { landArtifact, VIEWER_MOCK, cleanup } from './lib/dashboard-page.mjs';
+import { kitFns } from './lib/kit-code.mjs';
 
 // The Library's code is the app's now (apps/dashboard), not one page (apps-tests, kit-1002). Its four blocks
 // (preview-cards, public-states, library-items, peek-artifacts) are lib-dist/lib/library-items.js, built from
@@ -48,8 +49,7 @@ const builtPolicy = () => `; script-src 'self' ${[...builtPage().matchAll(/<scri
 
 // The artifact lens's script, run in vm against a stand-in page: what it says to its parent, and to whom.
 function artLensRun({ ancestor = 'http://127.0.0.1:4321', title = 'A mock', pathname = '/artifact/main/viewer-mock/index.html' } = {}) {
-  const src = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
-  const script = /const ARTIFACT_LENS = String\.raw`([^`]*)`;/.exec(src)[1];
+  const { ARTIFACT_LENS: script } = kitFns(kit, ['ARTIFACT_LENS']);
   const listeners = {};
   const posted = [];
   const parent = { postMessage: (m, o) => posted.push({ m: JSON.parse(JSON.stringify(m)), o }) };
@@ -70,8 +70,6 @@ function artLensRun({ ancestor = 'http://127.0.0.1:4321', title = 'A mock', path
 
 test('the Library shows each landed artifact\'s publish state, from the log and the gateway\'s header', () => {
   const html = appTs();
-  const src = html.slice(html.indexOf('/* public-states start */'), html.indexOf('/* public-states end */'));
-  assert.ok(src.length > 200, 'the publish-state block is marked in index.html');
   const ctx = { api: libraryLib() };
   const { publicHere, publicState, publicLinks } = ctx.api;
   const lib = { public: { project: 'alpha', root: '/srv/alpha' } };
@@ -125,8 +123,6 @@ test('the Library shows each landed artifact\'s publish state, from the log and 
 
 test('the Library lists previews with the link for where the page is', () => {
   const html = appTs();
-  const src = html.slice(html.indexOf('/* preview-cards start */'), html.indexOf('/* preview-cards end */'));
-  assert.ok(src.length > 200, 'the preview-cards block is marked in index.html');
   const ctx = { api: libraryLib() };
   const { previewHere, previewUrl, previewState } = ctx.api;
   const box = { protocol: 'https:', host: '4321.box.example.com' };
@@ -154,7 +150,6 @@ test('the Library lists previews with the link for where the page is', () => {
 
 test('a question links a preview: the link for this page, with its state, and nothing to open when it is gone', () => {
   const html = appTs();
-  const src = html.slice(html.indexOf('/* preview-cards start */'), html.indexOf('/* preview-cards end */'));
   const ctx = { api: libraryLib() };
   const { previewHere, previewLinkHtml } = ctx.api;
   const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -213,8 +208,7 @@ test('the artifact lens: plain ASCII, the kit\'s caps, and it answers only the p
   assert.doesNotMatch(script, /[^\x20-\x7e\n]/, 'plain ASCII');
   assert.doesNotMatch(script, /`|\$\{|<\/script/i, 'a String.raw that closes no script tag');
   assert.doesNotThrow(() => new vm.Script(script));
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
-  const kitCaps = (name) => vm.runInNewContext(`(${new RegExp(`^const ${name} = (\\{.*\\});$`, 'm').exec(src)[1]})`);
+  const kitCaps = (name) => kitFns(kit, [name])[name];
   const caps = vm.runInNewContext(`(${/const CAPS = (\{[^}]*\});/.exec(script)[1]})`);
   for (const [k, v] of Object.entries(kitCaps('ANCHOR_CAPS'))) assert.equal(caps[k], v, `anchor.${k}`);
   assert.equal(caps.path, kitCaps('SUBJECT_CAPS').path);
@@ -281,8 +275,7 @@ test('the artifact lens is added to a framed HTML load and nothing else: the pol
   const d = startDashboard(F.old, F.env({}), ['--port', String(port)]);
   later(() => d.stop());
   await until(() => new RegExp(`dashboard on http://127\\.0\\.0\\.1:${port}\\b`).test(d.out()), 'the dashboard');
-  const src = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
-  const lens = /const ARTIFACT_LENS = String\.raw`([^`]*)`;/.exec(src)[1];
+  const { ARTIFACT_LENS: lens } = kitFns(kit, ['ARTIFACT_LENS']);
   const iframe = { 'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'same-origin' };
   // a draft in a session's worktree, the third way an artifact is served
   for (const [rel, text] of Object.entries(VIEWER_MOCK)) write(path.join(F.old, '.worktrees/demo-01-draft/docs/devteam/project/artifacts/viewer-mock', rel), text);

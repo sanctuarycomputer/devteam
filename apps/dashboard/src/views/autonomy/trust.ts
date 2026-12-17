@@ -97,7 +97,7 @@ export function trustScore(a: Loose) {
     ['hours waiting on you', num(w.hours_waiting), col((x: Loose) => x.hours_waiting)],
     ['answers that went with the recommendation', effNum(rec.count) && effNum(rec.of) ? `${rec.count} of ${rec.of}${effNum(rec.share) ? ` · ${Math.round(rec.share * 100)}%` : ''}` : '–', col((x: Loose) => x.with_recommendation?.share)],
   ];
-  const links = ['<a class="linkish" href="#loop?lt=orient&kind=lesson">the lessons it counted</a>', w.record ? `<a class="linkish" href="#learning/${esc(encodeURIComponent(w.record))}">this week's learning record</a>` : ''].filter(Boolean);
+  const links = ['<a class="linkish" href="#loop/orient?kind=lesson">the lessons it counted</a>', w.record ? `<a class="linkish" href="#learning/${esc(encodeURIComponent(w.record))}">this week's learning record</a>` : ''].filter(Boolean);
   // the charts' data in their attributes, so new data is a new card (renderTrust compares the html)
   const sig = esc(JSON.stringify(weeks.map((x: Loose) => [x.score, x.alone, x.asked, x.corrected])));
   return `<div class="score"><b>${sc(d.score?.this_week)}</b><span class="dim">last week ${sc(d.score?.last_week)}</span></div>
