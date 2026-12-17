@@ -5202,11 +5202,18 @@ function logRule(headRef, sha, R = repo('home')) {
   const base = mainRef() ? git(['merge-base', mainRef(), sha]) : null;
   if (!base) return ['cannot resolve the merge base with main; log changes not checked'];
   const prefix = `${projectRel}/log/`;
-  const changed = (git(['diff', '--name-only', '--no-renames', '-z', base, sha]) ?? '').split('\0').filter((f) => f.startsWith(prefix)).map((f) => f.slice(prefix.length)); // -z: a name git would quote is judged too
+  // each changed name with its mode there; -z: a name git would quote is judged too
+  const modes = new Map();
+  const raw = (git(['diff', '--raw', '--no-renames', '-z', base, sha]) ?? '').split('\0');
+  for (let i = 0; i + 1 < raw.length; i += 2) if (raw[i + 1].startsWith(prefix)) modes.set(raw[i + 1].slice(prefix.length), raw[i].split(' ')[1]);
+  const changed = [...modes.keys()];
   const fails = [];
   const branch = headRef.replace(/^refs\/heads\//, '');
   const allowed = (name) => (branch === LOG_BRANCH ? !isPlanFile(name) : branch.startsWith('plan/') ? name === `plan-${branch.slice('plan/'.length)}.jsonl` : false);
   for (const name of changed) {
+    // a log file is a plain file: git shows a link as its target's text, which would pass every rule below,
+    // and a reader then follows the link (000000: deleted, refused below)
+    if (!['100644', '000000'].includes(modes.get(name))) { fails.push(`project/log/${name}: a log file is a plain file (mode 100644), not mode ${modes.get(name)}`); continue; }
     if (!/^(outside\/)?[^/]+\.jsonl$/.test(name)) { fails.push(`project/log/${name}: the log holds only <writer>.jsonl files, and outside/<outside writer>.jsonl`); continue; }
     if (name.startsWith('outside/') && !writerOfFile(name)) { fails.push(`project/log/${name}: outside/ holds only an outside writer's files (outside-<system>-m<yyyymm>.jsonl)`); continue; }
     if (!allowed(name)) { fails.push(`project/log/${name}: this PR may not change it (only chore-log, or a plan/<feature> PR for its own plan-<feature>.jsonl)`); continue; }

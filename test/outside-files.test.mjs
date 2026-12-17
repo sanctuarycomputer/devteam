@@ -249,7 +249,11 @@ test('C14-C16 log-sync lands outside/ on chore-log, and the log rule holds the f
   const judge = (cases) => {
     const shas = cases.map(([, , files]) => {
       F.g(['checkout', '-q', '--detach', 'origin/main'], F.old);
-      for (const [f, t] of Object.entries(files)) if (t === null) fs.rmSync(F.landed(f)); else write(F.landed(f), t);
+      for (const [f, t] of Object.entries(files)) {
+        if (t === null) fs.rmSync(F.landed(f));
+        else if (typeof t === 'object') { fs.mkdirSync(path.dirname(F.landed(f)), { recursive: true }); fs.symlinkSync(t.link, F.landed(f)); }
+        else write(F.landed(f), t);
+      }
       F.g(['add', '-A', LOG], F.old);
       F.g(['commit', '-qm', 'x'], F.old);
       return F.g(['rev-parse', 'HEAD'], F.old);
@@ -270,6 +274,11 @@ test('C14-C16 log-sync lands outside/ on chore-log, and the log rule holds the f
     ['another folder', 'chore-log', { [`inside/${ACME}.jsonl`]: text(obs(ACME, 1)) }, /the log holds only <writer>\.jsonl files, and outside\//],
     ['a file of another kind', 'chore-log', { 'outside/notes.md': 'x\n' }, /the log holds only <writer>\.jsonl files, and outside\//],
     ['a name git quotes', 'chore-log', { 'outside/é.jsonl': text(obs(ACME, 1)) }, /outside\/é\.jsonl: outside\/ holds only an outside writer's files/],
+    ['a ticket\'s id that starts as an outside writer\'s', 'chore-log', { 'outside/outside-12-fix.jsonl': text(obs(ACME, 1)) }, /outside\/outside-12-fix\.jsonl: outside\/ holds only an outside writer's files/],
+    ['an outside writer\'s name in capitals', 'chore-log', { 'outside/Outside-acme-m202612.jsonl': text(obs(ACME, 1)) }, /outside\/Outside-acme-m202612\.jsonl: outside\/ holds only an outside writer's files/],
+    // git shows a link as its target, here a whole line, so only its mode can refuse it
+    ['a link whose target is a whole line', 'chore-log', { [file(ACME)]: { link: text(obs(ACME, 1)).trimEnd() } }, /outside\/outside-acme-m202612\.jsonl: a log file is a plain file \(mode 100644\), not mode 120000/],
+    ['a link at the top level', 'chore-log', { 'supervisor-2026-12.jsonl': { link: text(obs(ACME, 1)).trimEnd() } }, /supervisor-2026-12\.jsonl: a log file is a plain file/],
     ['an outside writer\'s file at the top level', 'chore-log', { [`${ACME}.jsonl`]: text(obs(ACME, 1)) }, /an outside writer's lines belong in outside\//],
   ];
   judge(cases).forEach((fails, i) => {
