@@ -156,9 +156,8 @@ test('recover --machine: every repo recorded on the machine, with each repo\'s o
     assert.match(said, /^not-a-repo: skipped/m);
     // a repo with the kit but no settings isn't adopted: refused on its own too, nothing started
     const kitOnly = path.join(A.base, 'kit-only');
-    fs.mkdirSync(path.join(kitOnly, 'docs/devteam/scripts'), { recursive: true });
+    fs.cpSync(path.join(A.root, 'docs/devteam/scripts'), path.join(kitOnly, 'docs/devteam/scripts'), { recursive: true });
     execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: kitOnly });
-    fs.copyFileSync(path.join(A.root, 'docs/devteam/scripts/devteam.mjs'), path.join(kitOnly, 'docs/devteam/scripts/devteam.mjs'));
     const skipped = spawnSync(process.execPath, [path.join(kitOnly, 'docs/devteam/scripts/devteam.mjs'), 'recover'], { cwd: kitOnly, encoding: 'utf8', env: A.env(asOwner) });
     assert.notEqual(skipped.status, 0);
     assert.match(skipped.stderr, /no docs\/devteam\/project\/settings\.md here/);

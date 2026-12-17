@@ -10,26 +10,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { threadsFixture } from './lib/kit.mjs';
 import { runNode } from './lib/cli.mjs';
+import { kitDecl } from './lib/kit-code.mjs';
+import { editKit } from './lib/kit-line.mjs';
 
 test('thread commands: the same as the whole fold, and quick on a big log', async (t) => {
   const F = threadsFixture('fastread');
   t.after(() => F.done());
   const DT = path.join(F.old, 'docs/devteam/scripts/devteam.mjs');
-  const FULL = path.join(F.old, 'docs/devteam/scripts/devteam-full.mjs');
-  const src = fs.readFileSync(DT, 'utf8');
-  const cut = [
-    'const threadLog = () => {',
-    '  if (logCache) return logCache;',
-    '  if (threadLogCache) return threadLogCache;',
-    '  // the fold trace, as readLog writes it (kit-600)',
-    '  if (process.env.DEVTEAM_TEST_FOLD_TRACE) try { fs.appendFileSync(process.env.DEVTEAM_TEST_FOLD_TRACE, `${JSON.stringify({ cmd: command ?? null, pid: process.pid, fold: \'thread\' })}\\n`); } catch {}',
-    '  return (threadLogCache = foldLog(threadSkips));',
-    '};',
-  ].join('\n');
-  assert.equal(src.split(cut).length, 2, 'threadLog is defined once, as this test rewrites it');
-  fs.writeFileSync(FULL, src.replace(cut, 'const threadLog = () => readLog();'));
+  // FULL: the same kit in a folder of its own, its threadLog the whole fold
+  const KIT = path.join(F.old, 'docs/devteam'), FULL_KIT = path.join(F.base, 'full/docs/devteam');
+  fs.cpSync(KIT, FULL_KIT, { recursive: true, filter: (f) => !/[\\/](project|run)([\\/]|$)/.test(f.slice(KIT.length)) });
+  editKit(FULL_KIT, kitDecl(FULL_KIT, 'threadLog').text, 'const threadLog = () => readLog();');
+  const FULL = path.join(FULL_KIT, 'scripts/devteam.mjs');
   // the supervisor's pane is none here: a turn is recorded as not delivered, by both kits alike.
-  // FULL runs as itself (DEVTEAM_OWN_KIT): a copy beside the checkout's own kit is otherwise handed to it
+  // FULL runs as itself (DEVTEAM_OWN_KIT): a kit run in another kit's repo is otherwise handed to that one
   const run = (script, args, role = {}) => { const e = F.env(role); delete e.DEVTEAM_SUPERVISOR; if (script === FULL) e.DEVTEAM_OWN_KIT = '1'; return runNode(script, args, { cwd: F.old, env: e }); };
   const store = path.join(F.old, 'docs/devteam/run/cache/thread-lines.json');
   // a read: both kits, every byte of stdout and stderr and the status
