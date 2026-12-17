@@ -94,12 +94,13 @@ test('the click waits for its target to hold still', { skip: canDrive ? false : 
       await soon('document.hidden', 'this tab behind the new one');
       await p.ev(PRESSES(row));
       // a slide begun on the row's ancestor here, behind: it is still to start only until the next task, and need not
-      // move after (kit-1666's probes), so it never holds the click to the bound (spec-3 F1)
-      await p.ev("(() => { const l = document.getElementById('tl-list'); l.style.transition = 'padding-top 2s'; void l.offsetHeight; l.style.paddingTop = '8px'; window.__slideAt = []; addEventListener('pointerdown', () => window.__slideAt.push(l.getAnimations().some((a) => a.pending)), { capture: true, once: true }); return l.getAnimations().length; })()");
+      // move after (kit-1666's probes), so it never holds the click to the bound (spec-3 F1). It runs 20 s, past the
+      // bound, and moves nothing (min-height 0 to 1 px under a list taller than that), so a wait held by it fails
+      await p.ev("(() => { const l = document.getElementById('tl-list'); l.style.minHeight = '0px'; void l.offsetHeight; l.style.transition = 'min-height 20s'; void l.offsetHeight; l.style.minHeight = '1px'; window.__slideAt = []; addEventListener('pointerdown', () => window.__slideAt.push(l.getAnimations().some((a) => a.pending)), { capture: true, once: true }); return l.getAnimations().length; })()");
       // Chrome takes about 5 s over a press in a tab behind another, with or without the wait
       await within(REST_MS + 15000, 'the click in the tab behind', p.click(row));
       assert.deepEqual(await p.ev('[window.__presses, window.__slideAt]'), [[true], [false]], 'the press lands on the row, with nothing still to start');
-    } finally { await q.close(); await p.send('Page.bringToFront'); await p.ev("(() => { const l = document.getElementById('tl-list'); l.style.transition = 'none'; l.style.paddingTop = ''; void l.offsetHeight; l.style.transition = ''; return true; })()"); }
+    } finally { await q.close(); await p.send('Page.bringToFront'); await p.ev("(() => { const l = document.getElementById('tl-list'); l.style.transition = 'none'; l.style.minHeight = ''; void l.offsetHeight; l.style.transition = ''; return true; })()"); }
   });
 
   await t.test('C7: a tab sent behind mid-wait, where the frame waited for never comes, still lands: a second ends that frame', async () => {
