@@ -31,6 +31,10 @@ export function tBytes(...a: Parameters<typeof C.tBytes>): ReturnType<typeof C.t
   return C.tBytes(...a);
 }
 
+export function tRoom(...a: Parameters<typeof C.tRoom>): ReturnType<typeof C.tRoom> {
+  return C.tRoom(...a);
+}
+
 export function tCardState(...a: Parameters<typeof C.tCardState>): ReturnType<typeof C.tCardState> {
   return C.tCardState(...a);
 }

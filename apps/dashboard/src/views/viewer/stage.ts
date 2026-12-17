@@ -2,16 +2,19 @@
 // stage's state, showArtifact, the live reload, previews, open and close, and the record-card and menu clicks. The
 // notes (7233-7914) are kit-1086's, behind ./notes (spec, The notes stub).
 import { SHELL_ROUTES } from '../../lib/shell-routes';
+import { peekHead } from '../../shared/shell/shell';
 import { avUploadOff } from '../attachments';
-import { route } from '../data';
+import { goHead, route } from '../data';
 import { dataState } from '../data/state';
 import { avKindDraw, avPopsClose, avPubDraw, avRunDraw, avRunErr, avVerDraw } from '../library';
+import { avVersionAt, avVersionLabel, avVersions } from '../library/versions';
 import { peekFor, peekIsOpen } from '../peeks';
 import { reviewState } from '../review/state';
 import { headFor, parseHead } from '../shell';
 import { $ } from '../shell/page';
 import { shell, viewer } from '../shell/state';
-import { avFrameLoad, tsFrame } from '../thread';
+import { avFrameLoad, tsFrame, tsPost } from '../thread';
+import { tGoRoute } from '../threads-core';
 import { tsPins } from '../threads-panel';
 import { threadsPanelState } from '../threads-panel/state';
 import { artHref } from '../words';
@@ -93,11 +96,39 @@ export function tsSet(kind: Loose, info: Loose = {}) {
   for (const m of [viewerState.TS.rects, viewerState.TS.keyOf, viewerState.TS.watching]) m.clear();
   avHint();
 }
+// showArtifact's count of canvas asks (index.html's showArtifact.canvasAsk): only the last one's answer moves the page
+let canvasAsk = 0;
 // The stage, in the dashboard or as a viewer tab: the page in its frame, the bar, and the lens's
 // state for it. title: the viewer's (from /api/view); the dashboard's comes from its data.
 // picked: a version picked from the bar's list ({ at, label, earlier }), which keeps the versions this open has read.
 // anchor: '#…' to frame the page at (a viewer tab's own hash, kit-106), kept by a live reload.
-export function showArtifact(slug: Loose, at: Loose, { title = null, note = null, fp = null, mainFp = null, picked = null, anchor = '' }: Loose = {}) {
+export function showArtifact(slug: Loose, at: Loose, { title = null, note = null, fp = null, mainFp = null, picked = null, anchor = '', canvas = null }: Loose = {}) {
+  // A canvas goes to its own page (kit-665), every open of the frame viewer coming here: the address replaced
+  // (no Back into it) by /view/canvas/<slug> while it is open for editing, else ?at=main, at the node of the
+  // open thread when its subject is this canvas with anchor.node. The Library's rows of the slug decide at
+  // once (canvas on any row; a draft row canvas_open: the branch); with none (a viewer tab, a cold link before
+  // the data), the canvas doc is asked at main and on its branch (a 200 to either: a canvas; the second's:
+  // open), the stage shown meanwhile, and only a stage still on the slug moves. A caller that knows (canvas:
+  // a viewer tab, from /api/view) skips the asking: none for another artifact, the branch's alone for a canvas. Not in the owner wrapper's
+  // frame (a viewer tab framed): the gateway grants that frame only the published tree.
+  if (!(viewer() && window.parent !== window)) {
+    const canvasGo = (open: Loose) => {
+      const t = threadsPanelState.TL.open ? threadsPanelState.TL.threads.find((x: Loose) => x.id === threadsPanelState.TL.open) : null;
+      const s = t?.subject;
+      const node = s?.kind === 'artifact' && s.slug === slug && typeof s.anchor?.node === 'string' ? s.anchor.node : null;
+      location.replace(`/view/canvas/${encodeURIComponent(slug)}${open ? '' : '?at=main'}${node === null ? '' : `#node=${encodeURIComponent(node)}`}`);
+    };
+    const rows = ((shell.DATA as Loose)?.library?.artifacts ?? []).filter((x: Loose) => x.slug === slug);
+    if (rows.some((x: Loose) => x.canvas === true)) return void canvasGo(rows.some((x: Loose) => x.at !== 'main' && x.canvas === true && x.canvas_open === true));
+    if (!rows.length && canvas !== false) {
+      const mine = ++canvasAsk;
+      const doc = async (q: Loose) => { try { const r = await fetch(`/api/canvas/doc?${new URLSearchParams(q)}`, { cache: 'no-store' }); r.body?.cancel().catch(() => {}); return r.status === 200; } catch { return false; } };
+      (async () => {
+        const [onMain, open] = await Promise.all([canvas === true ? true : doc({ slug, at: 'main' }), doc({ slug })]);
+        if ((onMain || open) && canvasAsk === mine && viewerState.AV?.slug === slug && !$('artifact-view')!.hidden) canvasGo(open);
+      })();
+    }
+  }
   // a viewer opening ends the reminder of the last close (kit-148)
   avRemindHide();
   const src = artSrc(slug, at) + anchor;
@@ -135,6 +166,8 @@ export function showArtifact(slug: Loose, at: Loose, { title = null, note = null
   (tShot as Loose).close(false);
   (tShot as Loose).missing.clear();
   (avNotes as Loose).draw();
+  // the head says the version shown (kit-273): a pick, main's after a gone draft, a link's own
+  viewerHead.write();
 }
 // The reload button says when main's artifact on the stage changed since its frame loaded it (the
 // latest fingerprint seen is another), until a press loads it. A draft reloads by itself
@@ -235,17 +268,21 @@ export function showPreview(name: Loose, info: Loose) {
 export const previewInfo = async (name: Loose) => { try { const r = await fetch(`/api/view?${new URLSearchParams({ kind: 'preview', name })}`); return r.ok ? await r.json() : null; } catch { return null; } };
 // #preview/<name>: the stage here, over the scrim, as an artifact's
 export async function openPreview(raw: Loose) {
+  // raw: p's value after preview/ (kit-273): the name, and the route its app was on (?route=)
+  const q = raw.indexOf('?');
   let name: Loose = null;
-  try { name = decodeURIComponent(raw); } catch {}
-  if (!/^[a-z]{3,7}-[a-z]{3,7}(?:-[1-9]\d?)?$/.test(name ?? '')) return void (location.hash = '#library');
+  try { name = decodeURIComponent(q < 0 ? raw : raw.slice(0, q)); } catch {}
+  const route = q < 0 ? null : new URLSearchParams(raw.slice(q + 1)).get('route');
+  if (!/^[a-z]{3,7}-[a-z]{3,7}(?:-[1-9]\d?)?$/.test(name ?? '')) return void viewerHead.drop();
   // whether the router had routed before this one, read before the await: the router sets it as soon as this returns
-  const routed = dataState.ROUTED;
+  const routed = dataState.ROUTED, h0 = location.hash;
   const info = await previewInfo(name);
   // the owner went elsewhere while it was asked
-  if (location.hash !== `#preview/${raw}`) return;
+  if (location.hash !== h0) return;
   // the focus it was opened from, taken now: the await above is long enough for it to move
   if (!viewerState.AV) { AV_FROM = routed; viewerState.avFocus = document.activeElement; }
   showPreview(name, info);
+  viewerHead.go(route);
   $('scrim')!.hidden = false;
   document.body.classList.add('overlay-open');
   // opened over the open panel, it is on top of it at 900px and below (final-1 F1)
@@ -255,23 +292,24 @@ export async function openPreview(raw: Loose) {
   document.body.style.overflow = 'hidden';
   $('av-close')!.focus();
 }
-// Whether this checkout serves the artifact at that version (/api/view, as the viewer tab asks it): its status, 0 for no
-// answer (kit-1478: index.html's viewerHead.status; the rest of viewerHead is kit-1586's)
-const artStatus = async (slug: Loose, at: Loose) => { try { return (await fetch(`/api/view?${new URLSearchParams({ kind: 'artifact', slug, at })}`)).status; } catch { return 0; } };
-// A draft or an earlier version is asked of /api/view first, on a new stage only: one this checkout can't serve (404)
-// shows main's, saying so, as the viewer tab does (kit-273, 2741bf434).
+// raw: the viewer's p (kit-273), artifact/<main|wt/<w>|tree/<id>>/<slug>[?path=<page>], or an old head whose version p
+// can't name (a remote draft's, wt/origin:…). A draft or an earlier version is asked of /api/view first, on a new
+// stage only: one this checkout can't serve (404) shows main's at its first page, saying so, as the viewer tab does.
 export function openArtifact(raw: Loose) {
-  const m = /^artifact\/(main|wt\/([^/]+)|tree\/([0-9a-f]{40}|[0-9a-f]{64}))\/([^/]+)$/.exec(raw);
+  const q = raw.indexOf('?');
+  const m = /^artifact\/(main|wt\/([^/]+)|tree\/([0-9a-f]{40}|[0-9a-f]{64}))\/([^/]+)$/.exec(q < 0 ? raw : raw.slice(0, q));
   let at: Loose = null, slug: Loose = null;
   if (m) try { at = m[1] === 'main' ? 'main' : m[3] ? `tree:${m[3]}` : decodeURIComponent(m[2]); slug = decodeURIComponent(m[4]); } catch {}
+  // the page p names (the router's peekHead kept it only if the server can serve it), none for index.html
+  const page = q < 0 ? null : new URLSearchParams(raw.slice(q + 1)).get('path');
   const note = AV_NOTE, show = viewerNotesState.SHOW_NOTE;
   AV_NOTE = null;
   viewerNotesState.SHOW_NOTE = null;
-  if (!at || !/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(slug ?? '')) return void (location.hash = '#library');
+  if (!at || !/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(slug ?? '')) return void viewerHead.drop();
   // whether the router had routed before this one, read now: it sets it as soon as this returns
   const routed = dataState.ROUTED, h0 = location.hash, av0 = viewerState.AV;
   const shows = (a: Loose) => !!viewerState.AV && !viewerState.AV.preview && viewerState.AV.slug === slug && viewerState.AV.at === a;
-  const open = (at: Loose, said: Loose) => {
+  const open = (at: Loose, page: Loose, said: Loose) => {
     if (!viewerState.AV) { AV_FROM = routed; viewerState.avFocus = document.activeElement; }
     const arts = (shell.DATA as Loose)?.library?.artifacts ?? [];
     const mainFp = arts.find((x: Loose) => x.slug === slug && x.at === 'main')?.fp ?? null;
@@ -283,7 +321,24 @@ export function openArtifact(raw: Loose) {
     // a move of the viewer's, counted for the close, which still lands where the viewer was opened over
     const shown = show && show.head === artHref(slug, at) && threadsPanelState.TL.threads.find((x: Loose) => x.id === show.id), spot = shown && (avStep as Loose).where(shown);
     if (shown && viewerState.AV) viewerState.AV_NAVS++;
-    showArtifact(slug, at, { note: said ?? note, fp, mainFp, anchor: spot ? spot.file + (spot.vh ?? '') : '' });
+    // where the frame is: on the stage shown already, the page it is on stays (the head p wrote names it), unless the
+    // head names another; on a new stage, the page the head names
+    const on = $('av-frame')!.getAttribute('src') ?? '', base = artSrc(slug, at);
+    const keep = !fresh && on.startsWith(base) && (page === null || page === viewerState.TS.path) ? on.slice(base.length) : null;
+    // routed again on the stage shown (the panel opened, say): the version picked and what the bar said stay
+    const was = shows(at) ? { picked: viewerState.AV.picked, said: $('av-note')!.hidden ? null : $('av-note')!.textContent } : null;
+    showArtifact(slug, at, { note: said ?? note ?? (was?.picked?.earlier ? null : was?.said ?? null), fp, mainFp, picked: was?.picked ?? null, anchor: spot ? spot.file + (spot.vh ?? '') : keep ?? page ?? '' });
+    // an earlier version a link names: its words and read-only, as if picked from the list, once the list is read
+    if (!was && String(at).startsWith('tree:')) {
+      const av = viewerState.AV;
+      avVersions(slug).then((d: Loose) => {
+        const v = d?.versions?.find((x: Loose) => avVersionAt(x) === at);
+        if (!v || viewerState.AV !== av || av.picked) return;
+        // the frame where it is now: the page it was opened at, or moved to since
+        const now = $('av-frame')!.getAttribute('src') ?? '';
+        showArtifact(slug, at, { note: said ?? note, fp: null, mainFp, picked: { at, label: avVersionLabel(v), earlier: v.kind === 'earlier' }, anchor: now.startsWith(base) ? now.slice(base.length) : '' });
+      });
+    }
     if (shown) (avStep as Loose).to(shown, { gone: show.gone, opening: true });
     $('scrim')!.hidden = false;
     document.body.classList.add('overlay-open');
@@ -296,13 +351,12 @@ export function openArtifact(raw: Loose) {
   };
   // one the Library lists is there to show (as an open from its card always was); only one it doesn't is asked
   const listed = ((shell.DATA as Loose)?.library?.artifacts ?? []).some((x: Loose) => x.slug === slug && x.at === at);
-  if (shows(at) || listed || at === 'main' || String(at).startsWith('origin:')) return void open(at, null);
-  artStatus(slug, at).then((st) => {
-    // the owner went elsewhere while it was asked, or picked another version in the bar (which, unlike index.html's,
-    // doesn't write the head: kit-1586)
+  if (shows(at) || listed || at === 'main' || String(at).startsWith('origin:')) return void open(at, page, null);
+  viewerHead.status(slug, at).then((st: Loose) => {
+    // the owner went elsewhere while it was asked, or the stage changed under the same head (kit-1478)
     if (location.hash !== h0 || viewerState.AV !== av0) return;
-    if (st !== 404) return void open(at, null);
-    open('main', String(at).startsWith('tree:') ? 'Not that version: this is the one on main' : 'Not the draft: this is the one on main');
+    if (st !== 404) return void open(at, page, null);
+    open('main', null, String(at).startsWith('tree:') ? 'Not that version: this is the one on main' : 'Not the draft: this is the one on main');
   });
 }
 export function closeArtifact() {
@@ -344,8 +398,71 @@ export function avReturn() {
   if (c.link === undefined && !c.legacy && c.state.th !== undefined) s.th = c.state.th;
   if (c.link === undefined && !c.legacy && c.state.t !== undefined) s.t = c.state.t;
   const head = headFor({ page: r.page, state: s });
+  // over a p head (kit-268): the peek, stamped over its page without p, so its close lands on that page
+  if (s.p !== undefined) {
+    const page = { ...s };
+    delete page.p;
+    return { head, stamp: { page: headFor({ page: r.page, state: page }), depth: 1, openedHere: false } };
+  }
   return { head, stamp: { page: head, depth: 0, openedHere: false } };
 }
+// The viewer on screen as the head's p (dashboard-shell@2 §6, kit-273): the artifact at the version and on the page it
+// shows, or the preview on the route its app is on (one this page would send it, tGoRoute); null for none, and for a
+// version p can't name (a remote draft, origin:…), whose head stays its old one (artHref).
+export const viewerHead: Loose = () => {
+  if (!viewerState.AV) return null;
+  if (viewerState.AV.preview) {
+    const r = viewerState.TS.kind === 'preview' && viewerState.TS.name === viewerState.AV.preview ? tGoRoute(viewerState.TS.route ?? '/', viewerState.TS.origin) : null;
+    return `preview/${viewerState.AV.preview}${r && r !== '/' ? `?${new URLSearchParams({ route: r })}` : ''}`;
+  }
+  const at = String(viewerState.AV.at);
+  if (at.startsWith('origin:')) return null;
+  const path: Loose = viewerState.TS.kind === 'artifact' && viewerState.TS.slug === viewerState.AV.slug && viewerState.TS.at === viewerState.AV.at && viewerState.TS.path && viewerState.TS.path !== 'index.html' ? viewerState.TS.path : null;
+  return peekHead(`artifact/${at === 'main' ? 'main' : at.startsWith('tree:') ? `tree/${at.slice(5)}` : `wt/${at}`}/${viewerState.AV.slug}${path ? `?${new URLSearchParams({ path })}` : ''}`, SHELL_ROUTES);
+};
+// The head written to say it, in place (replaceState, which posts hub-route): the page head under the viewer with this p,
+// the rest of the head kept. Only on a head that is the viewer's (a p of a viewer's, or an old head of a remote draft),
+// never in a viewer tab, and not while a preview's route is still to be sent (the head names it already).
+viewerHead.write = () => {
+  if (viewer() || !viewerState.AV || viewerState.AV.goTo) return;
+  const cur: Loose = parseHead(location.hash, SHELL_ROUTES);
+  const mine = cur.link === undefined && !cur.legacy && /^(artifact|preview)\//.test(cur.state.p ?? '');
+  if (!mine && !(cur.legacy && viewerHead.unnamed(location.hash.slice(1)))) return;
+  const under: Loose = mine ? cur : parseHead(history.state?.page || '#library', SHELL_ROUTES);
+  const v = viewerHead();
+  const next = v ? headFor({ page: under.page, state: { ...under.state, p: v } }) : !viewerState.AV.preview ? artHref(viewerState.AV.slug, viewerState.AV.at) : null;
+  if (next && next !== location.hash) replaceEntry(history.state, '', next);
+};
+// The same, for a move the frame's lens says (a preview's route, an artifact's nav; a ready is once a load): at most
+// once in 200 ms, as it then stands, never once a message. A page may say moves as fast as it can, and Chrome ignores
+// a tab's history writes past a few hundred in 10 s: the owner's next head (a close, a link) among them
+viewerHead.soon = () => {
+  if (!viewerHead.t) viewerHead.t = setTimeout(() => { viewerHead.t = 0; viewerHead.write(); }, 200);
+};
+// A viewer's p that names nothing to open (a preview's name no relay gives): the page under it alone, in place
+viewerHead.drop = () => {
+  const cur: Loose = parseHead(location.hash, SHELL_ROUTES);
+  const under = cur.link === undefined && !cur.legacy ? { page: cur.page, state: { ...cur.state, p: undefined } } : parseHead(history.state?.page || '#library', SHELL_ROUTES);
+  goHead(headFor(under as Loose), { replace: true });
+};
+// An old artifact head whose version p can't name: a remote draft's (wt/origin:…), opened as before, never rewritten
+viewerHead.unnamed = (raw: Loose) => {
+  const m = /^artifact\/wt\/([^/?]+)\//.exec(raw);
+  try { return !!m && decodeURIComponent(m[1]).startsWith('origin:'); } catch { return false; }
+};
+// Whether this checkout serves the artifact at that version (/api/view, as the viewer tab asks it): its status, 0 for no answer
+viewerHead.status = async (slug: Loose, at: Loose) => {
+  try { return (await fetch(`/api/view?${new URLSearchParams({ kind: 'artifact', slug, at })}`)).status; } catch { return 0; }
+};
+// A preview's route from the head: sent once its lens is ready (go), and only a path of the app's own (tGoRoute, which
+// its lens checks again); one that isn't is dropped from the head. None, or the route the app is on: nothing.
+viewerHead.go = (route: Loose) => {
+  if (!viewerState.AV?.preview || viewerState.TS.kind !== 'preview') return;
+  const r = route === null ? null : tGoRoute(route, viewerState.TS.origin);
+  if (route !== null && r === null) return void viewerHead.write();
+  if (r === null || r === (viewerState.TS.route ?? '/')) return;
+  if (viewerState.TS.ready) tsPost({ type: 'go', route: r }); else viewerState.AV.goTo = r;
+};
 // a viewer tab has nothing to go back to: it never closes. Its first route (a cold link, a reload) has nothing
 // of this visit's below it: the page its stamp names, in place. Unmoved, back to the entry below, which has its
 // own head: the panel's th and t from under the viewer go with it, as from under a peek (kit-89 spec §2.5). Once

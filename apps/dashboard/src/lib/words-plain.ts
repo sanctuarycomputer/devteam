@@ -641,7 +641,7 @@ export function repoDocHref(path?: Loose, ref?: Loose) {
   return `#file?${new URLSearchParams({ path: inner, ...(at ? { ref: at } : {}), repo: link.id, title: inner })}`;
 }
 
-export const artHref = (slug?: Loose, at?: Loose) => `#artifact/${at === 'main' ? 'main' : `wt/${encodeURIComponent(at)}`}/${encodeURIComponent(slug)}`;
+export const artHref = (slug?: Loose, at?: Loose) => `#artifact/${at === 'main' ? 'main' : String(at).startsWith('tree:') ? `tree/${String(at).slice(5)}` : `wt/${encodeURIComponent(at)}`}/${encodeURIComponent(slug)}`;
 
 export const AV_CHANGED = 'Changed since this question was asked';
 

@@ -9,6 +9,9 @@
 // The overlay (lib/overlay.mjs) is every folder under <split dir>/overlay/, in name order. A tree with
 // stale overlay items or conflicts is still written, and exits 0: the report (--json's `stale`) names
 // each, and a tree with any is stale. --verify accepts the declarations the overlay names as changed.
+// A commit that is already split (package.json's devteam.layout is 2, and every manifest's modules and
+// entry are there) has nothing to split: --out writes its checkout unchanged, with no overlay, and says
+// so (--json's already_split). So a test that makes the tree from the kit's HEAD runs in the tree too.
 // Node 18+, built-ins only; needs git and tar. It writes nothing outside --out.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -72,6 +75,47 @@ const sources = manifests.map(({ name, M }) => {
   if (src === null) refuse(`${name}: ${M.source} is not in ${sha}`);
   return { name, M, src };
 });
+
+// --out's guards: an empty folder, or one to make, outside any checkout
+function outFolder() {
+  const outArg = opt('out');
+  if (!outArg) refuse('--out <dir> is required (or --verify, or --count)');
+  const out = path.resolve(outArg);
+  const parent = path.dirname(out);
+  if (fs.lstatSync(out, { throwIfNoEntry: false })?.isSymbolicLink()) refuse(`${out} is a link; give the folder itself`);
+  if (!fs.statSync(parent, { throwIfNoEntry: false })?.isDirectory()) refuse(`${parent} does not exist; make it first (the tool writes nothing outside --out)`);
+  const st = fs.statSync(out, { throwIfNoEntry: false });
+  if (st && (!st.isDirectory() || fs.readdirSync(out).length)) refuse(`${out} exists and is not an empty folder`);
+  // inside a work tree, or inside a repository's own .git folder
+  const inGit = git(st ? out : parent, ['rev-parse', '--absolute-git-dir'], { encoding: 'utf8' });
+  if (inGit.status === 0) refuse(`${out} is inside the git repository ${inGit.stdout.trim()}; write the tree outside any checkout`);
+  if (!/not a git repository/.test(inGit.stderr)) refuse(`can't tell whether ${out} is inside a git repository: ${inGit.stderr.trim()}`);
+  return { out, st };
+}
+// the commit's files, as git has them
+function extract(out, st) {
+  if (!st) fs.mkdirSync(out);
+  const tar = git(repo, ['archive', '--format=tar', sha]);
+  if (tar.status !== 0) refuse(`git archive ${sha} failed: ${tar.stderr}`);
+  const x = run('tar', ['-x', '-f', '-', '-C', out], { input: tar.stdout });
+  if (x.status !== 0) { process.stderr.write(`split: tar failed: ${x.stderr}\n`); process.exit(1); }
+}
+// the commit is the split's own tree, or a later commit of it: not one with only some of the modules
+const alreadySplit = () => {
+  let pkg = null;
+  try { pkg = JSON.parse(show('package.json')); } catch { return false; }
+  if (pkg?.devteam?.layout !== 2) return false;
+  // the paths git tracks as files: a folder of a module's name isn't one
+  const tracked = new Set(git(repo, ['ls-tree', '-r', '-z', '--name-only', '--full-tree', sha], { encoding: 'utf8' }).stdout.split('\0'));
+  return manifests.every(({ M }) => [...M.modules.map((m) => `${M.dir}/${m.name}.mjs`), ...(M.entry ? [M.entry] : [])].every((f) => tracked.has(f)));
+};
+if (!flag('count') && !flag('verify') && alreadySplit()) {
+  const { out, st } = outFolder();
+  extract(out, st);
+  if (flag('json')) say(JSON.stringify({ sha, out, already_split: true, summary: [], stale: [], overlay: { areas: [], applied: [], stale: [], conflicts: [], ignored: [] } }, null, 2));
+  else say(`${sha.slice(0, 8)} is already split: its checkout is written unchanged, and no overlay applied; tree at ${out}`);
+  process.exit(0);
+}
 
 if (flag('count')) {
   for (const { M, src } of sources) say(count(build(src, M, { sha }), M, sha.slice(0, 8)));
@@ -146,18 +190,7 @@ if (flag('verify')) {
 }
 
 // write a tree
-const outArg = opt('out');
-if (!outArg) refuse('--out <dir> is required (or --verify, or --count)');
-const out = path.resolve(outArg);
-const parent = path.dirname(out);
-if (fs.lstatSync(out, { throwIfNoEntry: false })?.isSymbolicLink()) refuse(`${out} is a link; give the folder itself`);
-if (!fs.statSync(parent, { throwIfNoEntry: false })?.isDirectory()) refuse(`${parent} does not exist; make it first (the tool writes nothing outside --out)`);
-const st = fs.statSync(out, { throwIfNoEntry: false });
-if (st && (!st.isDirectory() || fs.readdirSync(out).length)) refuse(`${out} exists and is not an empty folder`);
-// inside a work tree, or inside a repository's own .git folder
-const inGit = git(st ? out : parent, ['rev-parse', '--absolute-git-dir'], { encoding: 'utf8' });
-if (inGit.status === 0) refuse(`${out} is inside the git repository ${inGit.stdout.trim()}; write the tree outside any checkout`);
-if (!/not a git repository/.test(inGit.stderr)) refuse(`can't tell whether ${out} is inside a git repository: ${inGit.stderr.trim()}`);
+const { out, st } = outFolder();
 
 const problems = builds.flatMap(({ name, b }) => b.problems.map((p) => `${name}: ${p}`));
 const files = builds.flatMap(({ b }) => [...b.modules.map((m) => ({ file: m.file, text: m.text })), ...(b.entry ? [b.entry] : [])]);
@@ -189,11 +222,7 @@ if (above.length) {
 for (const f of all) { const p = f.split('/'); for (let i = 1; i < p.length; i++) if (allSet.has(p.slice(0, i).join('/'))) problems.push(`${p.slice(0, i).join('/')} is written as a file and as a folder above ${f}`); }
 if (problems.length) { for (const p of problems) process.stderr.write(`split: ${p}\n`); process.stderr.write('split: nothing written\n'); process.exit(1); }
 
-if (!st) fs.mkdirSync(out);
-const tar = git(repo, ['archive', '--format=tar', sha]);
-if (tar.status !== 0) refuse(`git archive ${sha} failed: ${tar.stderr}`);
-const x = run('tar', ['-x', '-f', '-', '-C', out], { input: tar.stdout });
-if (x.status !== 0) { process.stderr.write(`split: tar failed: ${x.stderr}\n`); process.exit(1); }
+extract(out, st);
 const put = (file, data, mode) => { const abs = path.resolve(out, file); fs.mkdirSync(path.dirname(abs), { recursive: true }); fs.writeFileSync(abs, data); if (mode !== undefined) fs.chmodSync(abs, mode); };
 for (const f of files) put(f.file, ov.text.get(f.file) ?? f.text);
 for (const f of writes) put(f.file, f.text);
