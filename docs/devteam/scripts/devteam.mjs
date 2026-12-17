@@ -993,7 +993,7 @@ const KIT_CLASSES = ['governance-edit', 'process-edit', 'gate-change'];
 // Act classes the kit itself defines, constitutional (the supervisor carries them out and reports),
 // kept out of governance/constitution.md so adding one needs no governance edit (IT-1:
 // merge-session, the supervisor's merge of a thread session's PR behind the wall).
-const KIT_ACT_CLASSES = Object.freeze(['merge-session']);
+const KIT_ACT_CLASSES = Object.freeze(['merge-session', 'clear-wait']);
 // Every setting the kit reads, for the Settings page (dashboardData's settings_all): the defaults'
 // keys, the owner's, and the few read with neither (sensor_scrub: scrubExtra's patterns, checked by
 // merge). A key added to either map shows up with no other edit.
@@ -2269,6 +2269,7 @@ const CLASS_WORDS = Object.freeze({
   'owner-setting': 'Asking for a setting',
   'settings-edit': 'Changing one of its own settings',
   'browser-handover': 'Handing the browser to you for a login',
+  'clear-wait': 'Clearing a wait that is not real',
 });
 // A class in plain words; one the supervisor made up (decide --class, ask --class) shows as unnamed,
 // in its own words, so the gap is visible and the bare id never is. No class, no name.
@@ -27047,6 +27048,43 @@ function observeFindings(m) {
   }
   return n;
 }
+// Each resolved-hold (wait-class@1) released, as ticket release releases it: one set line clearing
+// held, held_for and held_until, and one reversible clear-wait act naming the hold and its causes.
+// A resolved-hold is the supervisor's hold, with at least one cause, none of them a question,
+// external: or chore:, every one resolved (holdEnd done); waitsOf reads that from structured fields,
+// so the release and the count (artificialPast) agree. The owner's holds, a planner's, a hold with a
+// cause open or failed, and one with no cause are never touched. observe-metrics runs it before
+// observeFindings, so a hold released at a tick is never counted. Only held tickets are read (a
+// resolved-hold is one), so the tick pays for a handful, not every ticket. Just before its lines, each
+// is read again: one released, or held again by anyone, since the read is left as it is now. Returns
+// how many it released.
+function releaseResolvedHolds() {
+  // the hold's own line, as waitsOf reads it: the last update setting held to text, else the ticket's new line
+  const holdLine = (t) => { const u = (t.updates ?? []).filter((x) => typeof x.held === 'string' && x.held.trim()).at(-1); return u ? `${u.at} ${u.by}` : `${t.created_at} ${t.created_by}`; };
+  const due = readsAtOneSha(() => {
+    const ts = tickets();
+    const ctx = { ts, why: edgeWhy(ts), qs: logObjects('question').filter((q) => (q.status ?? 'open') === 'open' && !q.detail) };
+    const out = [];
+    for (const t of ts.values()) {
+      if (!isHeld(t)) continue;
+      const w = (waitsOf(t, ctx) ?? []).find((x) => x.kind === 'resolved-hold' && x.ref === t.id);
+      if (w) out.push({ id: t.id, causes: [...(t.held_for ?? [])], line: holdLine(t) });
+    }
+    return out;
+  });
+  let n = 0;
+  for (const { id, causes, line } of due) {
+    const cur = logGet(id);
+    if (!cur || !isHeld(cur) || holdLine(cur) !== line || JSON.stringify(cur.held_for ?? []) !== JSON.stringify(causes)) continue;
+    dieThrows = true;
+    try {
+      appendLog({ type: 'ticket', op: 'set', id, held: null, held_for: null, held_until: null }, 'supervisor');
+      appendLog({ type: 'act', class: 'clear-wait', what: `released ticket ${id}: every cause of its hold is done (${causes.join(', ')})`, refs: [id], reversible: true }, 'supervisor');
+      n++;
+    } catch (e) { warn(`${id}'s resolved hold was not released: ${e?.message ?? e}`); } finally { dieThrows = false; }
+  }
+  return n;
+}
 async function cmdObserveMetrics() {
   supervisorOnly('observe-metrics');
   // the tick's heartbeat: another machine live on this repo stops the tick here
@@ -27064,13 +27102,15 @@ async function cmdObserveMetrics() {
   try { readUntracked(cf); } catch (e) { warn(`couldn't check the repo against the records: ${firstLine(e.message)}`); }
   // the pr: and run: causes' states (observeWaits), for the wait rows: after the chore facts, whose open PRs it reuses
   try { observeWaits.tick(cf); } catch (e) { warn(`couldn't read the PR and run causes: ${firstLine(e.message)}`); }
+  let released = 0;
+  try { released = releaseResolvedHolds(); } catch (e) { warn(`couldn't release the holds whose causes are done: ${firstLine(e.message)}`); }
   const s = observeSpend();
   const learned = writeLearning();
   // the findings are read as metrics reads them (readsAtOneSha): each git question asked once, every
   // ticket branch resolved from one ref listing; asked live, a fleet of hundreds of tickets spent
   // thousands of git processes on it, tens of minutes. Written after, with the caches dropped.
   const found = observeFindings(readsAtOneSha(() => collectMetrics(0)));
-  out(`recorded ${s} spend line(s) and ${found} new observation(s)${learned ? `; ${learned} weekly learning record(s)` : ''}${unfetched.length ? `; ${unfetched.length} repo link(s) not fetched this tick (time budget): ${unfetched.join(', ')}` : ''}${unlisted.length ? `; ${unlisted.length} repo link(s) whose open PRs weren't read this tick (time budget): ${unlisted.join(', ')}` : ''}${skipped.length ? `; ${skipped.length} link(s) not probed this tick (time budget): ${skipped.join(', ')}` : ''}`);
+  out(`recorded ${s} spend line(s) and ${found} new observation(s)${released ? `; released ${released} hold(s) whose causes are done` : ''}${learned ? `; ${learned} weekly learning record(s)` : ''}${unfetched.length ? `; ${unfetched.length} repo link(s) not fetched this tick (time budget): ${unfetched.join(', ')}` : ''}${unlisted.length ? `; ${unlisted.length} repo link(s) whose open PRs weren't read this tick (time budget): ${unlisted.join(', ')}` : ''}${skipped.length ? `; ${skipped.length} link(s) not probed this tick (time budget): ${skipped.join(', ')}` : ''}`);
   // after the tick's line: an older kit's stuck-work question, still open, is closed; that never costs
   // the tick (closeStuckQuestions)
   closeStuckQuestions();
