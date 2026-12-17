@@ -7,6 +7,7 @@ import { tArtPath, tLensMessage } from '../threads-core';
 import { thBack, thDraw, thGo, thOpenRow, tlClose, tlCursor, tlEl, tlFloating, tlHide, tlOpen, tlOwn, tlPinMode, tlRefresh, tlShowing } from '../threads-panel';
 import { threadsPanelState } from '../threads-panel/state';
 import { avStep, leaveArtifact, tShot } from '../viewer';
+import { viewerHead } from '../viewer/stage';
 import { viewerState } from '../viewer/state';
 import { bootThreadBar } from './bar';
 import { threadState } from './state';
@@ -126,7 +127,7 @@ export function bootThread() {
     // entry in the history, counted for the close (one before it, a redirect while it loads, adds none).
     if (viewerState.TS.kind === 'preview' && (m.type === 'route' || m.type === 'ready')) {
       if (m.type === 'ready' && (m as Loose).viewport) viewerState.TS.viewport = (m as Loose).viewport;
-      if (m.route !== viewerState.TS.route) { if (viewerState.TS.ready) viewerState.AV_NAVS++; viewerState.TS.route = m.route; viewerState.TS.rects.clear(); viewerState.TS.watch = ''; if (viewerState.TS.ready) tsDrawSoon(); }
+      if (m.route !== viewerState.TS.route) { if (viewerState.TS.ready) viewerState.AV_NAVS++; viewerState.TS.route = m.route; viewerState.TS.rects.clear(); viewerState.TS.watch = ''; if (viewerState.TS.ready) tsDrawSoon(); viewerHead.soon(); }
       if (m.type === 'route') return;
     }
     if (m.type === 'errors') { if (viewerState.TS.kind === 'preview') viewerState.TS.errors = m.errors; return; }
@@ -134,7 +135,16 @@ export function bootThread() {
     // and once it has, what it watches for the pins is asked of it afresh. Once a load (the frame's
     // load lets it go): a page that says ready again and again would otherwise have every one redraw
     // and ask its lens to watch again, and a loop of them would hold the owner's tab.
-    if (m.type === 'ready') { if (viewerState.TS.ready) return; viewerState.TS.ready = true; if (viewerState.TS.kind === 'artifact') { viewerState.TS.path = tArtPath(m.path, viewerState.TS.slug); viewerState.TS.hash = m.hash ?? ''; } viewerState.TS.watch = ''; tsDrawSoon(); (avStep as Loose).land('ready'); return; }
+    if (m.type === 'ready') {
+      if (viewerState.TS.ready) return;
+      viewerState.TS.ready = true;
+      if (viewerState.TS.kind === 'artifact') { viewerState.TS.path = tArtPath(m.path, viewerState.TS.slug); viewerState.TS.hash = m.hash ?? ''; }
+      viewerState.TS.watch = ''; tsDrawSoon(); (avStep as Loose).land('ready');
+      // the head says the page (kit-273); a preview a head named a route for is sent there now, once
+      if (viewerState.TS.kind === 'preview' && viewerState.AV?.goTo) { const r = viewerState.AV.goTo; viewerState.AV.goTo = null; tsPost({ type: 'go', route: r }); }
+      viewerHead.write();
+      return;
+    }
     // a move inside an artifact's page (a #hash, pushState) after its ready (one before it, a redirect
     // while it loads, is dropped: ready gives the page): another view, so another set of pins, asked of
     // the lens afresh. Taken only when it changes something, drawn once a frame, so a page saying moves
@@ -145,6 +155,7 @@ export function bootThread() {
       const path = tArtPath(m.path, viewerState.TS.slug);
       if (path === viewerState.TS.path && m.hash === viewerState.TS.hash) return;
       viewerState.AV_NAVS++; viewerState.TS.path = path; viewerState.TS.hash = (m.hash as Loose); viewerState.TS.rects.clear(); viewerState.TS.watch = ''; tsDrawSoon();
+      viewerHead.soon();
       (avStep as Loose).land('nav');
       return;
     }

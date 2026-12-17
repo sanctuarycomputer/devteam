@@ -8,11 +8,12 @@
 // carry-over (test/inbox-feed.test.mjs:243 calls it in the page; APPS.md, the kit-1116 line).
 import { useEffect } from 'react';
 import { expose } from '../../shared/compat';
+import { PRESS_HOLD } from '../../lib/data-hold';
 import { hubRoute } from '../../lib/hub-route';
 import { shell } from '../shell/state';
 import { tState } from '../thread';
 import { threadsPanelState } from '../threads-panel/state';
-import { bootData, drawHeld, drawOrHold, inboxCount, inboxTitle, load, promptCount } from './boot';
+import { afterPress, bootData, drawHeld, drawOrHold, inboxCount, inboxTitle, load, promptCount } from './boot';
 import { wireHubCounts } from './hub-counts';
 import { press, redrawNow } from './press';
 import { render } from './render';
@@ -40,6 +41,11 @@ expose('inboxTitle', inboxTitle);
 
 // kit-1768: what hubCountsPost reads of the page (hub-counts.ts imports nothing)
 wireHubCounts({ hubRoute, shell, threadsPanelState, tState: (t: any) => tState(t), inboxCount: () => inboxCount() });
+// kit-1664: a carry-over, not a COMPAT global: test/flash-not-saved.test.mjs's press-held subtests call it in the page
+// (kit-1650; APPS.md, the kit-1664 line)
+expose('afterPress', afterPress);
+// kit-1664: index.html's top-level `const PRESS_HOLD` (lib/data-hold.ts), read by the same subtests; a const's assignment throws
+if (typeof window !== 'undefined') Object.defineProperty(window, 'PRESS_HOLD', { get: () => PRESS_HOLD, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
 
 let booted = false; // bootData() has run
 

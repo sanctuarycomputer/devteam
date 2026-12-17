@@ -1,0 +1,37 @@
+{
+  "file": "test/split-tests-rewire.b.test.mjs",
+  "source_sha256": "b17fc64d0e23190a6296c1086d49dfaa0a4a8cdd3b946058c59d3406b896cd33",
+  "authors": [
+    "kit-1778-retire-old-page-and-split-only-tests"
+  ],
+  "reviewer": "kit-1778's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "W1b: in tree B the tests area is applied whole, nothing of it stale, no conflict naming it",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the split's tests overlay area in a tree the tool generates at HEAD, and the parity run's own comparison of it. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "W3: in tree B, a /* name start */ slice and a ^const line find the source's text, but where load-time changed a declaration",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the split's tests overlay area in a tree the tool generates at HEAD, and the parity run's own comparison of it. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "W9: with the parity run's own differing(), every test the tests area changed in tree B is accepted; only added files are left",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the split's tests overlay area in a tree the tool generates at HEAD, and the parity run's own comparison of it. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    }
+  ]
+}
