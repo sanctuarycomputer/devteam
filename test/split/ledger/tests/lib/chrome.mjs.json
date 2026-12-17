@@ -1,6 +1,6 @@
 {
   "file": "test/lib/chrome.mjs",
-  "ticket": "kit-1092-csp-in-the-tree",
-  "sha256": "d0dca85906395ae942718dbacaa69443082dc89262fc71351c99db975f690c46",
-  "source_sha256": "fa37310484dd8d4072f370279de71eb407e4833b9a239676b9de82343ede5198"
+  "ticket": "kit-1718-chrome-1006-dead-socket",
+  "sha256": "e74bdaeb8877d4705275e85c3ec51fc9e1348e117e2685e3745e29a4b4febbfd",
+  "source_sha256": "b8052bbed8f7b34fc1469c00e3d8e1c13b94e6446bc7115633fe2f7af659501a"
 }

@@ -81,8 +81,16 @@ async function pull(p, { x = 195, y = 200, dy = 220, steps = 12, lift = true } =
 const reads = (p) => p.ev('window.__dataReads');
 // when no spinner shows: the scroll, a read in flight, and what is under the finger, up to the page
 const WHY = `(() => { const out = []; for (let e = document.elementFromPoint(195, 200); e && e !== document.body; e = e.parentElement) { const s = getComputedStyle(e); out.push(e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + ' ' + s.position + ' ' + s.overflowY); } return JSON.stringify({ scrollY, loading: !!loading, under: out }); })()`;
-// the page drawn and its first read landed; nothing in flight
-const ready = (p, soon) => soon(`typeof DATA === 'object' && DATA !== null && !loading && window.__dataReads >= 1`, 'the dashboard drawn');
+// the page drawn and its first read landed; nothing in flight. Two parts of the Overview are drawn by
+// reads of their own, which can land after that one and move what is below them: the header's pill
+// (/api/hello; its word decides whether it wraps to a second line, 32 px) and Recent activity
+// (/api/recent; its "Loading…" is 18 px taller than the fixture's one row). Both are waited for, so
+// neither answer lands between two measures of the page.
+const ready = async (p, soon) => {
+  await soon(`typeof DATA === 'object' && DATA !== null && !loading && window.__dataReads >= 1`, 'the dashboard drawn');
+  await soon(`HELLO !== null`, "the header's pill drawn from /api/hello");
+  await soon(`document.querySelector('#ov-recent [data-ev]') !== null`, "Recent activity's row drawn from /api/recent");
+};
 // a short wait for a read that should not come
 // PULL_REFRESH_SHOTS=<dir>: a 390 px screenshot of mid-pull and of the spinning state go there (the PR's pictures)
 const SHOTS = process.env.PULL_REFRESH_SHOTS || null;

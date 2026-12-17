@@ -717,9 +717,9 @@ test('C27: the parity parts get test.yml\'s tools and switches: the same pinned 
 });
 
 const job = (name) => { const m = new RegExp(`^  ${name}:\\n((?:    .*\\n|\\s*\\n)*)`, 'm').exec(stress); return m ? m[1] : null; };
-test('C10: test-stress runs parity daily and on PRs touching test/split, apps or package.json; stress never on a PR; test.yml has no parity', () => {
+test('C10: test-stress runs parity daily and on PRs touching test/split, apps, package.json, devteam.mjs or an old page; stress never on a PR; test.yml has no parity', () => {
   const on = /^on:\n((?:  .*\n)+)/m.exec(stress)?.[1] ?? '';
-  assert.match(on, /^  pull_request:\n    paths: \['test\/split\/\*\*', 'apps\/\*\*', 'package\.json'\]\n/m);
+  assert.match(on, /^  pull_request:\n    paths: \['test\/split\/\*\*', 'apps\/\*\*', 'package\.json', 'docs\/devteam\/scripts\/devteam\.mjs', 'docs\/devteam\/dashboard\/index\.html', 'docs\/devteam\/dashboard\/hub\.html', 'docs\/devteam\/dashboard\/canvas\.html', 'docs\/devteam\/dashboard\/browser\.html', 'docs\/devteam\/dashboard\/devteam-ui\.js', 'docs\/devteam\/dashboard\/devteam-ui\.css'\]\n/m);
   assert.match(on, /^  schedule:/m);
   // and never on a release check's dispatch (kit-1201)
   assert.match(job('stress') ?? '', /^    if: github\.event_name != 'pull_request' && !inputs\.release_nodes$/m);
