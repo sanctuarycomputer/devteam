@@ -6657,7 +6657,11 @@ function pastBackgroundCap(minutesSilent, s = loadSettings()) { const h = backgr
 function backgroundWork(window, minutesSilent, s = loadSettings()) {
   if (pastBackgroundCap(minutesSilent, s)) return null;
   if (bgWorkSeen.has(window)) return bgWorkSeen.get(window);
-  if (!paneTails.has(window)) paneWaitingIn(window);
+  const wait = paneWaitingIn(window);
+  // its agent mid-turn (the pane's interrupt hint, PANE_WORKING: never a dialog's "Esc to cancel",
+  // which PANE_BUSY also reads): the model runs remotely, so a long turn has no process of its own at
+  // work. Not while the pane waits on a prompt, a limit or another account either (kit-1657)
+  if (!wait && (paneTails.get(window) ?? []).some((x) => PANE_WORKING.test(x))) { bgWorkSeen.set(window, 'its agent mid-turn'); return 'its agent mid-turn'; }
   const shell = (paneTails.get(window) ?? []).some((x) => PANE_SHELL.test(x));
   const cpu = paneWorkCpu(window);
   const found = cpu === null ? (shell ? 'a background shell still running' : null) : cpu ? (shell ? 'a background shell still running, at work' : 'a process of its own at work') : null;
