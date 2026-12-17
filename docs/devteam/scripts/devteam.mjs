@@ -5312,7 +5312,10 @@ function cmdLogSync() {
   if (!commonDir || !projectInRepo) die('log-sync needs a git checkout with the project folder inside it');
   if (repoRoot !== mainRoot) die(`run log-sync from the main checkout (${mainRoot})`);
   const live = liveLogDir();
-  const files = [...(fs.existsSync(live) ? fs.readdirSync(live).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)).sort() : []), ...outsideDirs()[0]];
+  // outside/ holds only an outside writer's files: what the log rule takes there (any other is left, named)
+  const [outside, stray] = [true, false].map((ok) => outsideDirs()[0].filter((f) => !!writerOfFile(f) === ok));
+  for (const f of stray) warn(`run/log/${f} not synced: outside/ holds only an outside writer's files`);
+  const files = [...(fs.existsSync(live) ? fs.readdirSync(live).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)).sort() : []), ...outside];
   if (!files.length) return out('nothing in run/log to sync');
   const wt = choreWorktree('log', { reset: true });
   // An existing chore-log is extended, never rebuilt, so every push fast-forwards: forges that
@@ -55581,7 +55584,8 @@ function fleetStatus() {
   // land first is the act of merging the log itself (merge --chore log logs it after the merge):
   // git keeps that merge, so the line may stay behind.
   const live = liveLogDir();
-  const files = [...(fs.existsSync(live) ? fs.readdirSync(live).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)).sort() : []), ...outsideDirs()[0]];
+  // of outside/, only what log-sync carries: an outside writer's files
+  const files = [...(fs.existsSync(live) ? fs.readdirSync(live).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)).sort() : []), ...outsideDirs()[0].filter((f) => writerOfFile(f))];
   const unlanded = [];
   let leftBehind = 0;
   const logMerge = (l) => { try { const o = JSON.parse(l); return o.type === 'act' && o.class === 'merge-chore' && /^merged chore-log at /.test(o.what ?? ''); } catch { return false; } };

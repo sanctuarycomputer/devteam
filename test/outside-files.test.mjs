@@ -238,9 +238,12 @@ test('C14-C16 log-sync lands outside/ on chore-log, and the log rule holds the f
   // a file with a line no reader takes stays behind, and the rest land
   write(F.live(file(NOTES)), text(obs(NOTES, 1), { ...obs(NOTES, 2), source_channel: 'No Slug' }));
   write(F.live('outside/.lock'), '1\n');
+  // a file in the folder that is no outside writer's, with no line to stop it: the rule would refuse it on chore-log
+  write(F.live('outside/junk.jsonl'), '\n');
   const r = sync();
   assert.match(r.out, /^synced 2 file\(s\) to chore-log/, 'C14: beside the top-level file');
   assert.match(r.err, new RegExp(`run/log/${file(NOTES)} not synced: ${file(NOTES)}:2: `), 'C14: and one with a bad line is named');
+  assert.match(r.err, /run\/log\/outside\/junk\.jsonl not synced: outside\/ holds only an outside writer's files/, 'C14: and one that is no outside writer\'s is named');
   assert.equal(onChore(file(ACME)).stdout, read(F.live(file(ACME))), 'C14: byte for byte');
   assert.deepEqual(F.g(['ls-tree', '--name-only', `origin/chore-log:${LOG}/outside`], F.old), `${ACME}.jsonl`, 'C14: and nothing else from the folder');
 
@@ -275,6 +278,8 @@ test('C14-C16 log-sync lands outside/ on chore-log, and the log rule holds the f
     ['a file of another kind', 'chore-log', { 'outside/notes.md': 'x\n' }, /the log holds only <writer>\.jsonl files, and outside\//],
     ['a name git quotes', 'chore-log', { 'outside/é.jsonl': text(obs(ACME, 1)) }, /outside\/é\.jsonl: outside\/ holds only an outside writer's files/],
     ['a ticket\'s id that starts as an outside writer\'s', 'chore-log', { 'outside/outside-12-fix.jsonl': text(obs(ACME, 1)) }, /outside\/outside-12-fix\.jsonl: outside\/ holds only an outside writer's files/],
+    ['a month that isn\'t one', 'chore-log', { 'outside/outside-acme-m202613.jsonl': text(obs(ACME, 1)) }, /outside\/outside-acme-m202613\.jsonl: outside\/ holds only an outside writer's files/],
+    ['a roll number that isn\'t one', 'chore-log', { 'outside/outside-acme-m202612-1.jsonl': text(obs(ACME, 1)) }, /outside\/outside-acme-m202612-1\.jsonl: outside\/ holds only an outside writer's files/],
     ['an outside writer\'s name in capitals', 'chore-log', { 'outside/Outside-acme-m202612.jsonl': text(obs(ACME, 1)) }, /outside\/Outside-acme-m202612\.jsonl: outside\/ holds only an outside writer's files/],
     // git shows a link as its target, here a whole line, so only its mode can refuse it
     ['a link whose target is a whole line', 'chore-log', { [file(ACME)]: { link: text(obs(ACME, 1)).trimEnd() } }, /outside\/outside-acme-m202612\.jsonl: a log file is a plain file \(mode 100644\), not mode 120000/],
@@ -306,6 +311,7 @@ test('C17-C19 a fleet move: an unlanded outside file holds it, and the new machi
   const landed = text(obs(ACME, 1), obs(ACME, 2));
   write(F.live(file(ACME)), landed);
   write(F.live('outside/.lock'), '1\n');
+  write(F.live('outside/junk.jsonl'), '\n');
   write(path.join(F.old, RUN, 'stray.md'), 'x\n');
   const blockers = () => { const r = F.cli(['fleet', 'status', '--json']); assert.equal(r.status, 0, r.err); return JSON.parse(r.out).blockers; };
   const log = (bs) => bs.filter((b) => /^the live log is not on main/.test(b)).join('\n');
@@ -316,7 +322,7 @@ test('C17-C19 a fleet move: an unlanded outside file holds it, and the new machi
   F.onMain({ ...live, [file(ACME)]: text(obs(ACME, 1)) });
   assert.match(log(blockers()), new RegExp(`\\(${file(ACME)}: 1 line\\(s\\)\\)`), 'C17: landed in part, it still counts, alone');
   F.onMain({ [file(ACME)]: landed, [file(NOTES)]: text(obs(NOTES, 3)), 'plan-x.jsonl': '' });
-  assert.equal(log(blockers()), '', 'C17: landed');
+  assert.equal(log(blockers()), '', 'C17: landed, and a file in the folder that is no outside writer\'s holds nothing');
 
   // the new machine: its run/log is empty but for an outside line a job wrote there before the unpark
   F.g(['clone', '-q', F.org, F.neu], F.base);
