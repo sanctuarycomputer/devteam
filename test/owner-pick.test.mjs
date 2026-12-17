@@ -40,7 +40,7 @@ test('the kit\'s literals that write an owner-action\'s labels equal OWNER_ACTIO
   const bh = decl(SRC, 'async function browserHandover(', '}');
   const ch = bh.split('\n').filter((l) => /choices: JSON\.stringify\(\[/.test(l));
   assert.equal(ch.length, 1, 'one choices literal in browserHandover');
-  perEntry(C, labelsIn(ch[0].slice(ch[0].indexOf('choices: JSON.stringify(['))).slice(0, 2));
+  perEntry(C, labelsIn(ch[0].slice(ch[0].indexOf('choices: JSON.stringify(['))));
   // ask's refusal of an owner-action with a recommendation
   const ref = [...SRC.matchAll(/an owner-action question takes no --recommendation: its card offers only (.+?) and (.+?), so /g)];
   assert.equal(ref.length, 1, 'one owner-action refusal in the ask path');
