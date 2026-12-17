@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { until } from './lib/kit.mjs';
 import { QUIET, TICKET, fixture, phaseLine, startWait, untilLine } from './lib/wait-trace.mjs';
 import { afterChange, count, returned } from './lib/kit-1205-box-memory-wait.mjs';
 
@@ -14,24 +15,33 @@ const BEAT = 4000;
 const METRICS = QUIET[0];
 const ran = (l) => count(l, METRICS) > 0;
 
+// The gaps of a trace cut at its last metrics run: the lines between two that ran it, each line read
+// against the beat (one that starts BEAT or more after the last run's line is where a run is due)
+function gapsOf(L) {
+  const gaps = [[]];
+  let last = L[0]?.at;
+  for (const l of L.slice(1)) {
+    if (l.at - last >= BEAT) { last = l.at; gaps.push([]); } else gaps.at(-1).push(l);
+  }
+  return gaps;
+}
 // Each line after the first against the beat: one that starts BEAT or more after the last line that ran
-// metrics runs it, and one that starts sooner doesn't. The gaps: the lines between two that ran it.
+// metrics runs it, and one that starts sooner doesn't
 function beats(L) {
   assert.ok(ran(L[0]), `the first snapshot runs metrics: ${JSON.stringify(L[0])}`);
-  const gaps = [[]];
   let last = L[0].at;
   for (const l of L.slice(1)) {
     if (l.at - last >= BEAT) {
       assert.ok(ran(l), `cycle ${l.cycle} starts ${l.at - last} ms after the last metrics run, and runs none: ${JSON.stringify(l)}`);
       last = l.at;
-      gaps.push([]);
-    } else {
-      assert.ok(!ran(l), `cycle ${l.cycle} starts ${l.at - last} ms after the last metrics run, and runs one`);
-      gaps.at(-1).push(l);
-    }
+    } else assert.ok(!ran(l), `cycle ${l.cycle} starts ${l.at - last} ms after the last metrics run, and runs one`);
   }
-  return gaps;
+  return gapsOf(L);
 }
+// the trace up to its last line that ran metrics
+const toLastRun = (L) => { const r = L.filter(ran).at(-1); return r ? L.filter((l) => l.cycle <= r.cycle) : []; };
+// how many runs M1 waits for at most: a loaded runner whose cycles outlast the beat leaves its gaps empty
+const MAX_RUNS = 8;
 
 test('M1: with a 4 s beat and 200 ms cycles, metrics runs on the first snapshot, then on the first cycle 4 s on, whether or not the log changed', async (t) => {
   const X = fixture('mw-beat');
@@ -39,23 +49,23 @@ test('M1: with a 4 s beat and 200 ms cycles, metrics runs on the first snapshot,
   const w = startWait(X, { DEVTEAM_TEST_WAIT_METRICS_MS: String(BEAT) });
   try {
     // gap 1 follows the first snapshot, which also runs the startup messages child (seconds on a loaded
-    // runner); gap 2 holds a worker's phase line, so the log key changes while no run is due; nothing
-    // is written in gap 3. Four runs: the first snapshot's and three beats.
+    // runner); a worker's phase line is written once the second run is traced, so the log key changes
+    // before the third. The wait runs on until a gap after a run holds two cycles with no run (four
+    // runs at least, MAX_RUNS at most): on a runner whose cycles outlast the beat, the gaps are empty.
     const L0 = await untilLine(w, (l) => l.cycle === 0, 'the first snapshot');
     const M1 = await untilLine(w, (l) => l.cycle > 0 && ran(l), 'the second metrics run');
     phaseLine(X.F, 'build', 'build');
-    const nth = (n) => (l) => ran(l) && w.lines().filter((x) => ran(x) && x.cycle <= l.cycle).length === n;
-    await untilLine(w, nth(4), 'the fourth metrics run');
-    const L = w.lines();
-    const L3 = L.find(nth(4));
+    const roomy = (L) => gapsOf(toLastRun(L)).slice(1).some((g) => g.length >= 2);
+    await until(() => { const L = w.lines(); const n = L.filter(ran).length; return (n >= 4 && roomy(L)) || n >= MAX_RUNS || w.child.exitCode !== null; }, 'a gap after a metrics run with two cycles and no run');
+    const L = toLastRun(w.lines());
     // each line: its cycle, its start in ms after the first's, and the children it started
-    const seen = JSON.stringify(L.map((l) => [l.cycle, l.at - L0.at, l.children.map((c) => c[0]).join('+')]));
+    const seen = JSON.stringify(w.lines().map((l) => [l.cycle, l.at - L0.at, l.children.map((c) => c[0]).join('+')]));
     t.diagnostic(seen);
-    const gaps = beats(L.filter((l) => l.cycle <= L3.cycle));
-    assert.equal(gaps.length, 4, `four metrics runs: ${seen}`);
-    const [, g2, g3] = gaps;
-    assert.ok(g2.some((l) => l.key !== M1.key), `the log changed in gap 2: ${seen}`);
-    assert.ok(g3.length >= 2, `gap 3 holds ${g3.length} cycles with no metrics run, not two or more: ${seen}`);
+    const gaps = beats(L);
+    assert.ok(gaps.length >= 4, `four metrics runs or more: ${seen}`);
+    const R = L.filter(ran);
+    assert.notEqual(R[2].key, M1.key, `the log changed between the second run and the third, which still came on the first cycle past the beat: ${seen}`);
+    assert.ok(gaps.slice(1).some((g) => g.length >= 2), `no gap after a metrics run holds two cycles with no run, in ${R.length} runs (each gap's cycles: ${JSON.stringify(gaps.map((g) => g.length))}): ${seen}`);
   } finally { w.kill(); }
 });
 
