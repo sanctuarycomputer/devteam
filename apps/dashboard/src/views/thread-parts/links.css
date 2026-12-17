@@ -1,0 +1,4 @@
+/* thread-links-css start */
+/* a turn a head's u names, an Inbox card its i names (kit-270) */
+.tl-turn[data-marked], #th-inbox [data-marked] { outline: 2px solid var(--blue); outline-offset: 2px; }
+/* thread-links-css end */

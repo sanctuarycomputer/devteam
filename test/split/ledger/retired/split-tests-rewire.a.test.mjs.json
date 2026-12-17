@@ -1,8 +1,9 @@
 {
   "file": "test/split-tests-rewire.a.test.mjs",
-  "source_sha256": "c5903550b26ad2cac820b3dedce4a0c5e0cfc5a0122cde98d201895450a1ce01",
+  "source_sha256": "f7279062129c72292d5254251ef0e5bf561d67f4112b8f7897ca13ccfad41984",
   "authors": [
-    "kit-1778-retire-old-page-and-split-only-tests"
+    "kit-1778-retire-old-page-and-split-only-tests",
+    "kit-1781-tests-take-kit-code-by-name"
   ],
   "reviewer": "kit-1778's final reviewer (supervisor)",
   "tests": [

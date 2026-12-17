@@ -14,6 +14,7 @@ import module from 'node:module';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { loadPart } from './lib/load-part.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const NO_TYPES = process.features?.typescript ? false : 'this Node strips no TypeScript types (22.18+, 23.6+)';
@@ -35,10 +36,13 @@ const STUBS = {
   [`${DASH}shared/presence/index.ts`]: ['kit-1764', { presence: { you: 0, live: 0 }, presenceFaces: { face: 3 } }],
   [`${HUB}views/hub-shell/counts.ts`]: ['kit-1768', { countsOf: 1 }],
 };
-const parts = {}, unfilled = new Set();
+// kit-1758 (d-20261216-225702741): a part is loaded with its imports replaced (test/lib/load-part.mjs); one that fails
+// to load is kept, and its own "stubs" case fails with why
+const parts = {}, unfilled = new Set(), broken = {};
 if (!NO_TYPES) {
   for (const f of Object.keys(STUBS)) {
-    const m = await load(f);
+    let m;
+    try { m = await loadPart(ROOT, f); } catch (e) { broken[f] = e; continue; }
     Object.assign(parts, m);
     for (const n of m.UNFILLED) unfilled.add(n);
   }
@@ -136,7 +140,8 @@ function signature(name, part, want) {
 
 for (const [f, [ticket, stubs]] of Object.entries(STUBS)) {
   test(`stubs: ${f.replace(/^apps\//, '')} (${ticket})`, async (t) => {
-    const m = await load(f);
+    if (broken[f]) throw broken[f];
+    const m = await loadPart(ROOT, f);
     assert.match(read(f).split('\n').filter((l) => l.startsWith('//')).join('\n'), new RegExp(`page-parts@1[^]*\\b${ticket}\\b`), 'its header names the ticket that fills it');
     for (const [n, want] of Object.entries(stubs)) signature(n, m[n], want);
     assert.deepEqual(m.UNFILLED.filter((n) => !(n in stubs)), [], 'UNFILLED names only its stubs');

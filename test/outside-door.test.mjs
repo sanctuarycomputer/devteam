@@ -11,6 +11,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fleetFixture, line } from './lib/kit.mjs';
 import { outsideDoorFake } from './lib/outside-door-fake.mjs';
+import { kitProbe } from './lib/kit-code.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const YN = JSON.stringify([{ label: 'Yes' }, { label: 'No' }]);
@@ -25,13 +26,10 @@ before(() => {
   // origin as GitHub names it: the door reads its visibility by owner/repo (the fake gh answers)
   F.g(['remote', 'set-url', 'origin', 'git@github.com:acme-co/widgets.git'], old);
   // the fixture's own kit, its dispatch calling the door: { system } | { steps, visibilityFile } | { fn: 'scan', lines }
-  const kitFile = path.join(old, 'docs/devteam/scripts/devteam.mjs');
-  const src = fs.readFileSync(kitFile, 'utf8');
-  const a = src.indexOf('/* dispatch start */');
-  const b = src.indexOf('/* dispatch end */');
-  assert.ok(a > 0 && b > a, 'the dispatch region in devteam.mjs');
-  PROBE = path.join(path.dirname(kitFile), 'outside-probe.mjs');
-  fs.writeFileSync(PROBE, `${src.slice(0, a)}/* dispatch start */\n{\n  const call = JSON.parse(process.env.OUTSIDE_PROBE);\n  const step = (s) => { if (s.visibility !== undefined) fs.writeFileSync(call.visibilityFile, s.visibility); return outsideAllowed(s.system); };\n  out(JSON.stringify(call.fn === 'scan' ? outsideScan(call.lines) : call.steps ? call.steps.map(step) : outsideAllowed(call.system)));\n}\n${src.slice(b)}`);
+  PROBE = kitProbe(path.join(old, 'docs/devteam'), 'outside-probe.mjs', {
+    names: ['out', 'outsideAllowed', 'outsideScan'],
+    body: "  const call = JSON.parse(process.env.OUTSIDE_PROBE);\n  const step = (s) => { if (s.visibility !== undefined) fs.writeFileSync(call.visibilityFile, s.visibility); return outsideAllowed(s.system); };\n  out(JSON.stringify(call.fn === 'scan' ? outsideScan(call.lines) : call.steps ? call.steps.map(step) : outsideAllowed(call.system)));",
+  });
   fake = outsideDoorFake(path.join(F.base, 'fake'));
   LOG = path.join(old, 'docs/devteam/run/log');
   BASE = path.join(F.base, 'log-at-init');
