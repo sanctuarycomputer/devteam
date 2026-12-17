@@ -1778,7 +1778,8 @@ function loadSettings({ origin = false, until = null } = {}) {
     loadSettings.mainUnreadable = why;
     if (!process.env.DEVTEAM_QUIET_TUNING) { process.env.DEVTEAM_QUIET_TUNING = '1'; warn(`main's settings can't be read here (${why}): no production mark holds and salience is at the kit's defaults until they can be`); }
   };
-  // a .git (folder or file) in the project folder or one above it: a checkout, whether or not git runs
+  // a .git (folder or file) in the project folder or one above it: a checkout, whether or not git runs or
+  // can read it (missing, another owner's, a GIT_DIR naming nothing): never "outside the repo" (final-2 F1)
   const gitDirAbove = (dir) => { for (let d = path.resolve(dir); ; d = path.dirname(d)) { if (fs.existsSync(path.join(d, '.git'))) return true; if (path.dirname(d) === d) return false; } };
   // The owner's settings count only as they are on main: an edit in a checkout's working tree (or
   // on a branch) takes effect once it lands through a PR that carried the owner's answer. Main is
@@ -1807,9 +1808,9 @@ function loadSettings({ origin = false, until = null } = {}) {
       ref = refs.find((r) => git(['cat-file', '-e', `${r}:${projectRel}/settings.md`]) !== null);
       onMain = ref ? settingsAt(ref) : null;
       // adopted but main not readable: settings.md is on a main ref and doesn't parse, or no main ref
-      // resolves while a commit holds settings.md. Only a main ref git reads with no settings.md is
-      // "not adopted yet", where the working tree is all there is.
-      if (!onMain && (ref || (!refs.some((r) => git(['rev-parse', '--verify', '-q', `${r}^{commit}`]) !== null) && git(['cat-file', '-e', `HEAD:${projectRel}/settings.md`]) !== null))) {
+      // resolves while some commit (any ref or HEAD) holds settings.md. Only a main ref git reads with no
+      // settings.md, or a repo where no commit has one, is "not adopted yet": the working tree is all there is.
+      if (!onMain && (ref || (!refs.some((r) => git(['rev-parse', '--verify', '-q', `${r}^{commit}`]) !== null) && !!git(['rev-list', '-1', '--all', '--', `:(top)${projectRel}/settings.md`])))) {
         unreadable = ref ? `settings.md on ${ref} has no valid json devteam block` : `no main ref (${refs.join(', ')}) resolves here`;
       }
     }
@@ -1836,7 +1837,7 @@ function loadSettings({ origin = false, until = null } = {}) {
       if (tuned.length && !process.env.DEVTEAM_QUIET_TUNING) { process.env.DEVTEAM_QUIET_TUNING = '1'; warn(`${tuned.join(', ')} here differs from main; it applies as on main until a signal-tuning decision lands it through the settings chore`); }
     }
     if (unreadable) tuningUnreadable(unreadable);
-  } else if (!commonDir && git(['--version']) === null && gitDirAbove(projectDir)) tuningUnreadable('git does not run here');
+  } else if (!commonDir && gitDirAbove(projectDir)) tuningUnreadable(git(['--version']) === null ? 'git does not run here' : 'git can\'t read this checkout');
   return settingsCache;
 }
 

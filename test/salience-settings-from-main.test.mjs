@@ -186,4 +186,47 @@ describe('salience-settings-from-main', { concurrency: 3 }, () => {
     const b = await bars(F, nogit);
     assert.deepEqual([b.orient, b.act], [0.3, 0.45], 'salience at the kit\'s defaults, not the checkout\'s');
   });
+
+  // the checkout's uncommitted true mark on web and orient 0.2, over main's mark that doesn't hold
+  const unlandedMark = async (name) => {
+    const S = await server(name);
+    const s = { sensors: { web: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 } }, production_sensors: { web: { check: 'sha256:0' } } };
+    const F = fixture(name, s);
+    edit(F, { production_sensors: { web: { check: checkOf(s, 'web') } }, salience: { orient: 0.2 } });
+    const git = (args) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: F.root, stdio: ['ignore', 'pipe', 'pipe'] });
+    // no mark holds, salience at the defaults, and the warning names why
+    const unread = async (why, more, what) => {
+      const st = await F.dt(['sensor', 'status', '--json'], more);
+      assert.equal(st.status, 0, `${what}: ${st.stderr}`);
+      assert.equal(JSON.parse(st.stdout).find((x) => x.name === 'web').trust, 'stale', `${what}: the checkout's mark doesn't hold`);
+      assert.equal(st.stderr.match(UNREADABLE)?.[1], why, `${what}: the warning says why: ${st.stderr}`);
+      const b = await bars(F, more);
+      assert.deepEqual([b.orient, b.act], [0.3, 0.45], `${what}: salience at the kit's defaults`);
+    };
+    return { F, git, unread };
+  };
+
+  test('kit-1707 A9: no main ref resolves while a commit holds settings.md: unreadable, on a branch and in an orphan checkout (final-2b F2, F3)', async () => {
+    const { git, unread } = await unlandedMark('noref');
+    // main lives on as trunk at origin; neither origin/main nor main resolves here, and origin/HEAD is unset
+    git(['push', '-q', 'origin', 'main:trunk']);
+    git(['fetch', '-q', 'origin']);
+    git(['checkout', '-q', '-b', 'side']);
+    git(['branch', '-q', '-D', 'main']);
+    git(['update-ref', '-d', 'refs/remotes/origin/main']);
+    await unread('no main ref (origin/main, main) resolves here', {}, 'on a branch whose HEAD holds settings.md');
+    // an orphan checkout: HEAD is unborn and holds nothing, but origin/trunk does
+    git(['checkout', '-q', '--orphan', 'orphan']);
+    await unread('no main ref (origin/main, main) resolves here', {}, 'an orphan checkout');
+  });
+
+  test('kit-1707 A10: git runs but refuses the checkout as another owner\'s: unreadable, never outside the repo (final-2 F1)', async () => {
+    const { unread } = await unlandedMark('refused');
+    await unread('git can\'t read this checkout', { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' }, 'dubious ownership');
+  });
+
+  test('kit-1707 A11: a GIT_DIR naming nothing: unreadable, never outside the repo (final-2b F1)', async () => {
+    const { F, unread } = await unlandedMark('gitdir');
+    await unread('git can\'t read this checkout', { GIT_DIR: path.join(F.root, '..', 'no-such-git-dir') }, 'a missing GIT_DIR');
+  });
 });
