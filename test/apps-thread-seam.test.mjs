@@ -7,7 +7,7 @@
 //   same markup  with the stubs unfilled, the thread card's parts are the ones drawn before the seam (BEFORE, from main at
 //                9a0fe64b8) but for EDITS, the page's own changes to them, each with its PR. A case whose stub is filled by
 //                now skips, saying which.
-//   behaviour    what the page's lines do that a drawn string doesn't show: #941, #1244, #830.
+//   behaviour    what the page's lines do that a drawn string doesn't show: #941, #1244, #830, #967, #1295.
 // A part is loaded by test/lib/load-part.mjs, its imports replaced; a part that fails to load fails its own case.
 // The .ts files are read or imported as they are, so a Node that strips no TypeScript types (before 22.18) skips.
 //   node test/apps-thread-seam.test.mjs --print-before   prints the strings BEFORE holds, from the code as it is
@@ -308,7 +308,6 @@ test("a refused answer to the terminal's question is shown, and a taken one said
     for (const n of imported('views/thread/boot.ts')) if (!(n in c)) c[n] = () => {};
     c.document.addEventListener = (type, f) => { on[type] ??= f; };
     c.window.addEventListener = () => {};
-    c.window.addEventListener = () => {};
     Object.assign(threadState.ASK, { busy: false });
     run(c, cut('views/thread/boot.ts', 'bootThread'), 'bootThread').bootThread();
     const b = { disabled: false, dataset: { askOption: '1' }, closest: (s) => (s === '[data-ask]' ? { dataset: { ask: 'd1' } } : s === '#threads' ? {} : null) };
@@ -333,4 +332,64 @@ test("Not yet and Reopen send the turn shown with them (#830)", async () => {
   await press('data-tl-notyet');
   await press('data-tl-reopen');
   assert.deepEqual(JSON.parse(JSON.stringify(acts)), [['thread-say', { id: 't-1', text: 'Not yet', shown: 'u-5' }], ['thread-reopen', { id: 't-1', shown: 'u-5' }]]);
+});
+// the Send, its module imported alone and wired with fakes
+let seq = 0;
+async function send({ text = 'hello', thread = THREAD, els = {} } = {}) {
+  const m = await import(`${pathToFileURL(path.join(ROOT, `${DASH}lib/thread-send.ts`)).href}?${++seq}`);
+  const notes = cut('views/viewer/notes/index.ts', 'tShown', 'tClientId', 'tTooLong');
+  const N = run(world({ tBytes: CORE.tBytes, Uint8Array, Math, globalThis: { crypto: globalThis.crypto } }), notes, 'tShown', 'tClientId', 'tTooLong');
+  const pressed = [];
+  const el = { 'tl-c-text': { value: text }, 'e-tl': { textContent: '' }, 'tl-card': { dataset: { key: thread.id }, hidden: false }, ...els };
+  const TL = threadsPanelState.TL;
+  Object.assign(TL, { ...TL0, threads: [thread], pend: [], open: thread.id, draft: null, retry: null, spot: null, typed: {} });
+  const nothing = () => {};
+  const wires = {
+    ...N, threadsPanelState, threadState, threadsCoreState, viewerState: { TS: {} }, tlEl: (id) => el[id] ?? null, sendable: () => ({ files: [] }), tBytes: CORE.tBytes, tLine: CORE.tLine, tPendingTurn: CORE.tPendingTurn, tPendId: CORE.tPendId,
+    press: (key, o) => pressed.push({ key, ...o }), tHad: () => 0, filesWords: () => '', tsFrame: () => null, qvRef: () => null, tlDraftKey: (k) => k,
+    ...Object.fromEntries(['lsDel', 'moveAttach', 'putAttach', 'takeAttach', 'tlBytes', 'tlDraftSet', 'tlDraw', 'tlRefresh', 'tlRelay'].map((n) => [n, nothing])),
+    ...Object.fromEntries(['tlChip', 'tAnswering', 'tlChipHeld', 'tlChipMove', 'tlChipBack', 'tlChipSent', 'headU', 'uDrop'].filter((n) => parts[n]).map((n) => [n, parts[n]])),
+  };
+  for (const [k, v] of Object.entries(wires)) { try { m.wireThreadSend({ [k]: v }); } catch {} } // a name the module doesn't take yet
+  return { el, TL, pressed, go: (words) => { el['tl-c-text'].value = words; m.tlSend(); return pressed[pressed.length - 1]; } };
+}
+
+test('the same words sent again after a failure carry the same Send id, and the turn shown (#830)', async () => {
+  const s = await send();
+  const first = s.go('hello'), body1 = first.build().body;
+  assert.match(String(body1.client), /^c-[0-9a-f]{32}$/);
+  assert.equal(body1.shown, 'u-5', 'the newest turn shown');
+  first.apply(); first.undo();
+  const again = s.go('hello');
+  assert.equal(again.build().body.client, body1.client, 'the same words');
+  again.apply(); again.undo();
+  const other = s.go('hello there');
+  assert.notEqual(other.build().body.client, body1.client, 'other words');
+  other.apply(); other.undo(); other.onError('this Send id was already used for other words');
+  assert.notEqual(s.go('hello there').build().body.client, other.build().body.client, 'an id the server refused');
+});
+test("a message too long to keep is refused in the page's words (#967)", async () => {
+  const s = await send();
+  for (const words of ['x'.repeat(threadsCoreState.T_TURN_MAX + 10), '"'.repeat(threadsCoreState.T_TURN_MAX - 1)]) {
+    s.el['e-tl'].textContent = '';
+    s.go(words);
+    assert.match(s.el['e-tl'].textContent, /^That message is too long to send: shorten it by about \d+ characters .*nothing was sent\.$/);
+  }
+  assert.equal(s.pressed.length, 0);
+  assert.equal(CORE.tRoom?.('"'.repeat(1900)), threadsCoreState.T_TURN_MAX, 'the count reaches its limit where the Send is refused');
+});
+test('a Send on its way past 5 seconds says how long, until the server answers (#1295)', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'] });
+  const s = await send();
+  const p = s.go('hello'), err = s.el['e-tl'];
+  p.apply();
+  t.mock.timers.tick(4000);
+  assert.equal(err.textContent, '');
+  t.mock.timers.tick(3000);
+  assert.equal(err.textContent, "Still sending: 7 s so far. The server hasn't answered yet.");
+  globalThis.window = { unflash() {} };
+  try { p.onOk({ out: 't-1\n' }); } finally { delete globalThis.window; }
+  assert.equal(err.textContent, '');
+  t.mock.timers.tick(5000);
+  assert.equal(err.textContent, '', 'and stays gone');
 });
