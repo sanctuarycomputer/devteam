@@ -1801,6 +1801,15 @@ function loadSettings({ origin = false, until = null } = {}) {
       const asked = OWNER_ASKABLE.filter((k) => canonical(settingsCache[k]) !== canonical(onMain[k]));
       for (const k of asked) settingsCache[k] = onMain[k];
       if (asked.length && !process.env.DEVTEAM_QUIET_ASKABLE) { process.env.DEVTEAM_QUIET_ASKABLE = '1'; warn(`${asked.join(', ')} here differs from main; it applies as on main, so change it with settings set in the settings chore`); }
+      // the supervisor's tuning (kit-1707): kit-1304 binds what lands on main, so that is what applies
+      const tuned = ['production_sensors', 'salience'].filter((k) => canonical(settingsCache[k]) !== canonical(onMain[k]));
+      loadSettings.unlanded = Object.fromEntries(tuned.map((k) => [k, settingsCache[k]]));
+      for (const k of tuned) settingsCache[k] = onMain[k];
+      // main's sensor entries beside the checkout's, for sensorTrust: a mark holds only for the entry main
+      // has too, so an unlanded entry can't revive a stale mark (spec-1 F1). Not enumerable: no copy, key
+      // list or canonical() of the settings sees it.
+      Object.defineProperty(settingsCache, 'mainSensors', { value: { sensors: onMain.sensors, sensor_defaults: onMain.sensor_defaults }, enumerable: false, configurable: true });
+      if (tuned.length && !process.env.DEVTEAM_QUIET_TUNING) { process.env.DEVTEAM_QUIET_TUNING = '1'; warn(`${tuned.join(', ')} here differs from main; it applies as on main until a signal-tuning decision lands it through the settings chore`); }
     }
   }
   return settingsCache;
@@ -7842,7 +7851,9 @@ function cmdValidate() {
   {
     const s = loadSettings();
     const reg = registryProblems(s);
-    errors.push(...reg.errors, ...sensorProblems(s));
+    const unlanded = loadSettings.unlanded ?? {};
+    errors.push(...reg.errors, ...sensorProblems({ ...s, ...unlanded }));
+    if (Object.keys(unlanded).length) warnings.push(`settings.md here changes ${Object.keys(unlanded).join(', ')}: checked as written here, but not in force until it lands on main (a signal-tuning decision, merged in the settings chore)`);
     // The jobs (kit-162) as this checkout's recurring.json holds them, not main's: a branch's edit
     // to the jobs is what must be checked. settings.md holds no jobs, and a recurring key there is
     // refused (loadSettings copies every key, so a leftover one would still show, read by nothing).
@@ -61084,23 +61095,33 @@ function sensorTrust(m, s) {
   const memo = s === undefined ? (sensorTrust.memo ??= new Map()) : null;
   if (memo?.has(m.name)) return memo.get(m.name);
   s ??= loadSettings();
-  const defs = isObj(s.sensor_defaults) ? s.sensor_defaults : {};
-  const { every_minutes: _, ...e } = { ...defs, ...(isObj(s.sensors?.[m.name]) ? s.sensors[m.name] : {}) };
-  e.kind = m.kind;
+  // the probe's blob on main, else (before it lands) the file here
+  let mainBlob = null, blob = null;
   if (m.kind !== 'http') {
-    let blob = null;
     try {
       const rel = `${projectRel}/${probeRel(m)}`;
       const main = projectInRepo ? mainRef() : null;
-      blob = (main && git(['rev-parse', `${main}:${rel}`], mainRoot)) || null;
+      mainBlob = (main && git(['rev-parse', `${main}:${rel}`], mainRoot)) || null;
+      blob = mainBlob;
       if (!blob) { const b = fs.readFileSync(path.join(projectDir, probeRel(m))); blob = crypto.createHash('sha1').update(Buffer.concat([Buffer.from(`blob ${b.length}\0`), b])).digest('hex'); }
     } catch {}
-    e.probe_blob = blob;
   }
   const sorted = (v) => (Array.isArray(v) ? v.map(sorted) : isObj(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
-  const check = `sha256:${crypto.createHash('sha256').update(JSON.stringify(sorted(e))).digest('hex')}`;
+  // the hash of an entry in settings st: its kind m's here, main's own (as sensorEntries resolves it) there
+  const hash = (st, kind, b) => {
+    const defs = isObj(st.sensor_defaults) ? st.sensor_defaults : {};
+    const { every_minutes: _, ...e } = { ...defs, ...(isObj(st.sensors?.[m.name]) ? st.sensors[m.name] : {}) };
+    e.kind = kind ?? e.kind ?? 'http';
+    if (e.kind !== 'http') e.probe_blob = b;
+    return `sha256:${crypto.createHash('sha256').update(JSON.stringify(sorted(e))).digest('hex')}`;
+  };
+  const check = hash(s, m.kind, blob);
+  // kit-1707: with main's entries beside these (loadSettings' pin), the mark holds only when main's entry,
+  // and main's probe blob, give the same hash: an entry or probe not landed can't make a sensor production
+  const main = s.mainSensors;
+  const landed = !main || hash(main, null, mainBlob) === check;
   const mark = isObj(s.production_sensors) ? s.production_sensors[m.name] : undefined;
-  const r = { trust: mark === undefined ? 'unmarked' : isObj(mark) && mark.check === check ? 'production' : 'stale', check, mark: isObj(mark) ? mark : null };
+  const r = { trust: mark === undefined ? 'unmarked' : isObj(mark) && mark.check === check && landed ? 'production' : 'stale', check, mark: isObj(mark) ? mark : null };
   memo?.set(m.name, r);
   return r;
 }
