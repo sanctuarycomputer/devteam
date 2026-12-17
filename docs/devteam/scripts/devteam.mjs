@@ -44073,6 +44073,46 @@ function pruneDutyStart() {
   });
   if (started) out(`prune (daily): running in the background (pid ${started}, nice, idle IO); its report and what needs you come at a later tick`);
 }
+// The entry's cache of compiled code (cli.mjs, cacheFolder; kit-1754), which Node never clears: past max bytes, the
+// kits used longest ago lose their entries, until it is under; never this kit's own. A kit's last use is its folder's
+// date, which a start sets at most once a day (a disk may keep no access times). Only files named as Node names its
+// entries, in folders named as the entry and Node name theirs, the kit's own each a real folder of this user's, mode
+// 0700, inside HOME, with every folder above them up to HOME this user's and writable by no one else;
+// XDG_CACHE_HOME counts inside HOME only. All as for the entry. An entry that goes is compiled again at
+// that kit's next start. A kit's folder stays when it is emptied: a start may have just checked it, and Node would
+// make it again with a looser mode, which the entry then refuses. Returns { freed, failed }: the bytes, and what went wrong in words.
+function compileCacheTrim(max = 128 * 1024 * 1024) {
+  const r = { freed: 0, failed: [] };
+  const uid = process.getuid?.(), home = process.env.HOME;
+  if (uid === undefined || !home) return r;
+  // fn's answer; what is already gone is no failure, anything else is said
+  const tried = (fn, none) => { try { return fn(); } catch (e) { if (e.code !== 'ENOENT') r.failed.push(firstLine(e.message)); return none; } };
+  const held = (d) => { const st = fs.lstatSync(d); return st.isDirectory() && st.uid === uid && (st.mode & 0o777) === 0o700 ? st : null; };
+  const within = (d, kind, re) => tried(() => fs.readdirSync(d, { withFileTypes: true }).filter((e) => e[kind]() && re.test(e.name)).map((e) => path.join(d, e.name)), []);
+  const trim = (cache) => {
+    const top = fs.realpathSync.native(home), real = fs.realpathSync.native(cache), dir = path.join(real, 'devteam', 'compile');
+    const alone = (d) => { const st = fs.statSync(d); return st.uid === uid && !(st.mode & 0o022) && (d === top || alone(path.dirname(d))); };
+    if (!real.startsWith(top + path.sep) || !alone(real) || !held(path.dirname(dir)) || !held(dir)) return;
+    const own = crypto.createHash('sha256').update(fs.realpathSync.native(here)).digest('hex').slice(0, 16);
+    const kits = [];
+    for (const at of within(dir, 'isDirectory', /^[0-9a-f]{16}$/)) {
+      const st = tried(() => held(at), null);
+      if (!st) continue;
+      const nodes = within(at, 'isDirectory', /^v\d+\.\d+\.\d+[\w.-]*$/);
+      const files = nodes.flatMap((v) => within(v, 'isFile', /^[0-9a-f]{8}(\.\w{6})?$/)).map((f) => ({ f, size: tried(() => fs.lstatSync(f).size, 0) }));
+      kits.push({ at, nodes, files, used: st.mtimeMs });
+    }
+    let size = kits.reduce((n, k) => n + k.files.reduce((m, x) => m + x.size, 0), 0);
+    for (const k of kits.sort((a, b) => a.used - b.used)) {
+      if (path.basename(k.at) === own) continue;
+      if (size <= max) continue;
+      for (const { f, size: n } of k.files) tried(() => { fs.unlinkSync(f); size -= n; r.freed += n; });
+      for (const v of k.nodes) { try { fs.rmdirSync(v); } catch {} } // one that still holds something stays
+    }
+  };
+  for (const d of new Set([process.env.XDG_CACHE_HOME, path.join(home, '.cache')])) if (d && path.isAbsolute(d)) tried(() => trim(d));
+  return r;
+}
 // The background run (machine prune --duty): one at a time on the machine, its state written at the end.
 function pruneDutyRun() {
   const file = pruneDutyLockFile();
@@ -44085,9 +44125,12 @@ function pruneDutyRun() {
   if (!mine) { out('prune (daily): another run is going on this machine; left to it'); return; }
   const apply = pruneApplies();
   const r = pruneRun({ apply, deep: true });
+  const cc = compileCacheTrim();
+  const parts = [...(cc.freed ? [`${Math.round(cc.freed / 1048576)} MiB dropped`] : []), ...(cc.failed.length ? [`${plural(cc.failed.length, 'failure')}, first: ${pruneShort(cc.failed[0])}`] : [])];
+  const compiled = parts.length ? `; compiled code: ${parts.join(', ')}` : '';
   pruneWriteState(r);
-  pruneLogAct(`duty ran (${apply ? 'apply' : 'report only'}): ${r.totals.findings} finding(s), ${r.totals.set_aside} set aside, ${r.totals.removed} removed, ${r.totals.stopped} stopped, ${r.totals.report} to report`);
-  out(`prune (daily, ${apply ? 'acted' : 'report only'}): set aside ${r.totals.set_aside}, removed ${r.totals.removed}, stopped ${r.totals.stopped}; freed ${pruneGb(r.totals.freed_bytes)}, ${pruneGb(r.totals.quarantined_bytes)} set aside; reclaimable ${pruneGb(r.totals.reclaimable_bytes)} and ${pruneProcesses(r.totals.reclaimable_processes)}; ${r.totals.report} to report (machine prune lists them)`);
+  pruneLogAct(`duty ran (${apply ? 'apply' : 'report only'}): ${r.totals.findings} finding(s), ${r.totals.set_aside} set aside, ${r.totals.removed} removed, ${r.totals.stopped} stopped, ${r.totals.report} to report${compiled}`);
+  out(`prune (daily, ${apply ? 'acted' : 'report only'}): set aside ${r.totals.set_aside}, removed ${r.totals.removed}, stopped ${r.totals.stopped}; freed ${pruneGb(r.totals.freed_bytes)}, ${pruneGb(r.totals.quarantined_bytes)} set aside; reclaimable ${pruneGb(r.totals.reclaimable_bytes)} and ${pruneProcesses(r.totals.reclaimable_processes)}; ${r.totals.report} to report (machine prune lists them)${compiled}`);
   // left behind by a run that died: its time keeps the next one half an hour off, not every tick
   try { if (readJson(file).pid === process.pid) fs.rmSync(file, { force: true }); } catch {}
 }
