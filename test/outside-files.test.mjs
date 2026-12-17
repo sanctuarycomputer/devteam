@@ -1,14 +1,16 @@
 // kit-1417: where outside lines live (outside@1). An outside writer's lines go in log/outside/<writer>.jsonl,
 // which no fold reads; log-sync, the log rule, the fleet's landed check and its rebuild carry the folder;
 // outsideLog reads it, keeping each file's parse; logGet, log-check and log-unsynced know it. The kit's
-// functions run inside a fixture project's own kit: a copy whose dispatch evaluates a snippet in its scope.
+// functions run inside a fixture project's own kit: a probe (kitProbe) that evaluates a snippet with the kit's
+// functions in scope, at the source and in the package alike.
 // Each test names its checks (C1…) in kit-1417's acceptance table.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fleetFixture, line, write } from './lib/kit.mjs';
+import { fleetFixture, line, write, REAL_GIT } from './lib/kit.mjs';
+import { kitProbe, kitDecl } from './lib/kit-code.mjs';
 
 const ACME = 'outside-acme-m202612', NEXT = 'outside-acme-m202612-2', NOTES = 'outside-notes-m202612';
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -31,20 +33,55 @@ function makeProject(name) {
   const F = fleetFixture(name, { home: true });
   fixtures.push(F);
   F.start = F.g(['rev-parse', 'HEAD'], F.old);
-  const src = fs.readFileSync(path.join(F.old, SCRIPTS, 'devteam.mjs'), 'utf8');
-  const a = src.indexOf('/* dispatch start */'), b = src.indexOf('/* dispatch end */');
-  assert.ok(a > 0 && b > a, 'the dispatch region in devteam.mjs');
-  // `reads`: every file opened or read whole by path, and how many bytes came out of it
-  F.probeText = `${src.slice(0, a)}/* dispatch start */\n{
-  const reads = [], fds = new Map();
+  const kit = path.join(F.old, 'docs/devteam');
+  // the script that holds logLineFor (C25), found before the probe is there: at the source the probe is a second copy
+  F.lineFor = path.join(kit, kitDecl(kit, 'logLineFor').file);
+  // the kit's git calls go through a git of the test's, ahead of the real one on PATH: while the file
+  // OUTSIDE_GIT_FAIL names holds a rule, the calls it names fail, as a git that can't list or read would.
+  // tree: gitTreeIds' ls-tree; batch: gitBatch's cat-file --batch; show: every show; show-outside: a show
+  // of a file under log/outside/; show-again <end>: a show of a path ending so, after its first
+  F.gitFail = path.join(F.base, 'git-fail');
+  write(path.join(F.base, 'git-shim', 'git'), `#!/bin/sh
+f="$OUTSIDE_GIT_FAIL"
+if [ -n "$f" ] && [ -f "$f" ]; then
+  while IFS= read -r rule; do
+    case "$rule:$1" in
+      tree:ls-tree) case " $* " in *" -z --full-tree "*) exit 128 ;; esac ;;
+      batch:cat-file) if [ "$2" = --batch ]; then exit 128; fi ;;
+      show:show) exit 128 ;;
+      show-outside:show) case "$2" in */log/outside/*) exit 128 ;; esac ;;
+      "show-again "*:show) case "$2" in *"\${rule#show-again }") n=$(cat "$f.n" 2>/dev/null || echo 0); echo $((n + 1)) > "$f.n"; if [ "$n" -gt 0 ]; then exit 128; fi ;; esac ;;
+    esac
+  done < "$f"
+fi
+exec "${REAL_GIT}" "$@"
+`);
+  fs.chmodSync(path.join(F.base, 'git-shim', 'git'), 0o755);
+  // `reads`: every file opened or read whole by path, and how many bytes came out of it.
+  // breakGit(...rules) and mendGit() set and clear the rules. refusing(fn): fn's result, or { refused } with
+  // what the kit died saying (die's exit taken as a throw, as dieThrows would, which a module's importer can't set)
+  F.probePath = kitProbe(kit, 'probe.mjs', {
+    names: ['out', 'readLog', 'threadLog', 'logKey', 'outsideLog', 'outsideFields', 'appendLog', 'logFileFor', 'logObjects', 'logGet', 'provenanceOf', 'ownerRefHolds', 'mainSha', 'logRule', 'fleetUndo', 'logUnsynced'],
+    body: `  const reads = [], fds = new Map();
   const { readFileSync, openSync, readSync } = fs;
   fs.readFileSync = (p, ...x) => { const r = readFileSync(p, ...x); if (typeof p === 'string') reads.push([p, Buffer.byteLength(r)]); return r; };
   fs.openSync = (p, ...x) => { const fd = openSync(p, ...x); fds.set(fd, p); return fd; };
   fs.readSync = (fd, ...x) => { const n = readSync(fd, ...x); reads.push([fds.get(fd), n]); return n; };
   const outsideReads = () => reads.filter(([p]) => String(p).includes('/log/outside/'));
-  out(JSON.stringify(eval(readFileSync(process.env.OUTSIDE_SNIPPET, 'utf8')) ?? null));
-}\n${src.slice(b)}`;
-  fs.writeFileSync(path.join(F.old, SCRIPTS, 'probe.mjs'), F.probeText);
+  const breakGit = (...rules) => fs.writeFileSync(process.env.OUTSIDE_GIT_FAIL, rules.map((r) => r + '\\n').join(''));
+  const mendGit = () => { for (const f of [process.env.OUTSIDE_GIT_FAIL, process.env.OUTSIDE_GIT_FAIL + '.n']) fs.rmSync(f, { force: true }); };
+  const refusing = (fn) => {
+    const { exit } = process, write = process.stderr.write, said = [];
+    process.stderr.write = (s) => { said.push(String(s)); return true; };
+    process.exit = () => { throw Object.assign(new Error('exit'), { died: true }); };
+    try { return fn(); } catch (e) {
+      if (!e?.died) throw e;
+      const m = said.filter((s) => s.startsWith('devteam: ') && !s.startsWith('devteam: warning: ')).pop() ?? '';
+      return { refused: m.slice('devteam: '.length).replace(/\\n$/, '') };
+    } finally { process.exit = exit; process.stderr.write = write; }
+  };
+  out(JSON.stringify(eval(readFileSync(process.env.OUTSIDE_SNIPPET, 'utf8')) ?? null));`,
+  });
   fs.appendFileSync(path.join(F.old, '.git/info/exclude'), `${SCRIPTS}/probe*.mjs\n`);
   F.live = (f) => path.join(F.old, RUN, 'log', f);
   F.landed = (f) => path.join(F.old, LOG, f);
@@ -52,7 +89,9 @@ function makeProject(name) {
   F.probe = (snippet, role = SUP) => {
     const file = path.join(F.base, 'snippet.js');
     fs.writeFileSync(file, snippet);
-    const r = spawnSync(process.execPath, [path.join(F.old, SCRIPTS, 'probe.mjs')], { cwd: F.old, env: { ...F.env(role), DEVTEAM_OWN_KIT: '1', OUTSIDE_SNIPPET: file }, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 1 << 28 });
+    const env = F.env(role);
+    const r = spawnSync(process.execPath, [F.probePath], { cwd: F.old, env: { ...env, PATH: `${path.join(F.base, 'git-shim')}${path.delimiter}${env.PATH}`, OUTSIDE_GIT_FAIL: F.gitFail, DEVTEAM_OWN_KIT: '1', OUTSIDE_SNIPPET: file }, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 1 << 28 });
+    for (const f of [F.gitFail, `${F.gitFail}.n`]) fs.rmSync(f, { force: true });
     assert.equal(r.status, 0, `the probe ran: ${r.stderr}`);
     return JSON.parse(r.stdout.trim().split('\n').pop()); // after what the kit itself prints
   };
@@ -81,8 +120,8 @@ const read = (f) => fs.readFileSync(f, 'utf8');
 
 test('C1-C3 appendLog writes an outside writer\'s line in outside/, after what main has', () => {
   const F = project();
-  const add = (key) => F.probe(`const { fields } = outsideFields({ source_channel: 'mail', observed_at: '2026-12-01T09:00:00Z', subject: 'A thing', detail: 'Said.', source_key: '${key}' }, { by: '${ACME}', live: true }); dieThrows = true; (() => { try { return appendLog(fields, '${ACME}'); } catch (e) { return { refused: e.message }; } })()`);
-  const off = F.probe(`dieThrows = true; (() => { try { return appendLog({ type: 'observation', source: 'outside', subject: 'x', kind: 'fyi', detail: 'x' }, '${ACME}'); } catch (e) { return { refused: e.message }; } })()`);
+  const add = (key) => F.probe(`const { fields } = outsideFields({ source_channel: 'mail', observed_at: '2026-12-01T09:00:00Z', subject: 'A thing', detail: 'Said.', source_key: '${key}' }, { by: '${ACME}', live: true }); refusing(() => appendLog(fields, '${ACME}'))`);
+  const off = F.probe(`refusing(() => appendLog({ type: 'observation', source: 'outside', subject: 'x', kind: 'fyi', detail: 'x' }, '${ACME}'))`);
   assert.match(off.refused ?? '', /^log line refused: an outside observation's source_channel is required/, 'C1: a line off the contract');
   assert.ok(!fs.existsSync(F.live('outside')), 'C1: a refused line makes no folder');
   const first = add('mail.a');
@@ -201,16 +240,16 @@ test('C10-C11 outsideLog keeps each file\'s parse across processes', () => {
   assert.equal(look().observations.length, 7, 'C11: a line new in the checkout\'s copy is read');
   assert.deepEqual(F.probe(`const a = outsideLog().observations.length; fs.appendFileSync(${JSON.stringify(F.live(file(ACME)))}, ${JSON.stringify(text(obs(ACME, 9)))}); [a, outsideLog().observations.length]`), [7, 8], 'C11: a line written between two reads of one process is read');
   fs.rmSync(store);
-  assert.ok(F.probe('gitTreeIds = () => null; outsideLog().observations.length') >= 6, 'main can\'t be listed: the two folders are read');
+  assert.ok(F.probe('breakGit(\'tree\'); const n = outsideLog().observations.length; mendGit(); n') >= 6, 'main can\'t be listed: the two folders are read');
   assert.ok(!fs.existsSync(store), 'C11: with main unlisted, nothing is kept');
-  const lost = F.probe(`mainSha(); const real = [git, gitBatch]; gitBatch = () => null; git = (a, ...x) => (a[0] === 'show' ? null : real[0](a, ...x));
-    const a = outsideLog().observations.length, kept = fs.existsSync(${JSON.stringify(store)}); [git, gitBatch] = real; [a, kept, outsideLog().observations.length]`);
+  const lost = F.probe(`mainSha(); breakGit('show', 'batch');
+    const a = outsideLog().observations.length, kept = fs.existsSync(${JSON.stringify(store)}); mendGit(); [a, kept, outsideLog().observations.length]`);
   assert.deepEqual(lost, [7, false, 8], 'C11: main lists a file it can\'t give the text of: what is here is read, none of it is kept, and the next read has it all');
   assert.equal(look().observations.length, 8, 'C11: and so has the next process');
   // git that comes and goes: the batch fails, and main's file is given once, then no more
   fs.rmSync(store);
-  const once = F.probe(`mainSha(); const real = [git, gitBatch]; let n = 0; gitBatch = () => null; git = (a, ...x) => (a[0] === 'show' && a[1].endsWith('${file(NOTES)}') && n++ ? null : real[0](a, ...x));
-    outsideLog(); const kept = fs.existsSync(${JSON.stringify(store)}); [git, gitBatch] = real; [kept, outsideLog().observations.length]`);
+  const once = F.probe(`mainSha(); breakGit('batch', 'show-again ${file(NOTES)}');
+    outsideLog(); const kept = fs.existsSync(${JSON.stringify(store)}); mendGit(); [kept, outsideLog().observations.length]`);
   assert.deepEqual(once, [false, 8], 'C11: a parse is kept only with the text it was made from');
 });
 
@@ -341,8 +380,8 @@ test('C17-C19 a fleet move: an unlanded outside file holds it, and the new machi
   assert.ok(!fs.existsSync(there('plan-x.jsonl')), 'C19: and no plan file');
   // a git that fails part of the way: nothing is written, so the next unpark rebuilds it all
   fs.rmSync(F.live('.'), { recursive: true });
-  for (const [label, broken] of [['can\'t list', 'gitTreeIds = () => null'], ['can\'t read', "const real = git; git = (a, ...x) => (a[0] === 'show' && a[1].includes('/log/outside/') ? null : real(a, ...x))"]]) {
-    const why = F.probe(`${broken}; dieThrows = true; (() => { try { fleetUndo('park'); return 'went on'; } catch (e) { return e.message; } })()`);
+  for (const [label, rule] of [['can\'t list', 'tree'], ['can\'t read', 'show-outside']]) {
+    const why = F.probe(`breakGit('${rule}'); const r = refusing(() => { fleetUndo('park'); return 'went on'; }); mendGit(); r.refused ?? r`);
     assert.ok(new RegExp(`^git ${label} .*: nothing is rebuilt$`).test(why) && !fs.existsSync(F.live('.')), `C19: git ${label}: ${why}`);
   }
 });
@@ -400,31 +439,34 @@ test('C22-C23 log-unsynced counts an outside line, from the end of its file alon
 
 test('C25-C26 no session writes as an outside writer, whatever its line and its command', () => {
   const F = project();
-  // a kit whose every line by an outside writer is whole and valid, so only who writes can refuse it
-  const src = read(path.join(F.old, SCRIPTS, 'devteam.mjs')), head = 'function logLineFor(fields, by, id, at = nowIso()) {\n';
-  assert.equal(src.split(head).length, 2, 'logLineFor in devteam.mjs');
+  // for C25, a kit whose every line by this outside writer is whole and valid, so only who writes can refuse it:
+  // logLineFor, in the script of the fixture's kit that holds it, is changed for the four commands, then put back
+  const src = read(F.lineFor), head = 'function logLineFor(fields, by, id, at = nowIso()) {\n';
+  assert.equal(src.split(head).length, 2, `logLineFor in ${F.lineFor}`);
   const { v, id, at, by: _, ...whole } = obs(ACME, 1);
-  fs.writeFileSync(path.join(F.old, SCRIPTS, 'probe-whole.mjs'), src.replace(head, () => `${head}  if (writerClass(by) === 'outside') return { v: 1, id: \`o-\${at.slice(0, 10).replace(/-/g, '')}-\${at.slice(11, 23).replace(/[:.]/g, '')}-\${by}\`, at, by, ...${JSON.stringify(whole)} };\n`));
-  const run = (args, role) => spawnSync(process.execPath, [path.join(F.old, SCRIPTS, 'probe-whole.mjs'), ...args], { cwd: F.old, env: { ...F.env(role), DEVTEAM_OWN_KIT: '1' }, encoding: 'utf8', timeout: 60000, killSignal: 'SIGKILL' });
+  const run = (args, role) => spawnSync(process.execPath, [path.join(F.old, SCRIPTS, 'devteam.mjs'), ...args], { cwd: F.old, env: { ...F.env(role), DEVTEAM_OWN_KIT: '1' }, encoding: 'utf8', timeout: 60000, killSignal: 'SIGKILL' });
   const logged = () => (fs.existsSync(F.live('.')) ? fs.readdirSync(F.live('.'), { recursive: true }).map(String).filter((f) => f.endsWith('.jsonl')).sort().map((f) => [f, read(F.live(f))]) : []);
   const REFUSED = /log line refused: an outside writer's lines belong in outside\/outside-acme-m202612\.jsonl/;
-  for (const args of [
-    ['observe', '--subject', 'app', '--kind', 'fyi', '--detail', 'x'],
-    ['send', 'supervisor', 'hello', '--kind', 'info'],
-    ['phase', 'build'],
-    ['gate', 'lint', '--', 'true'],
-  ]) {
-    const before = logged();
-    const r = run(args, { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: ACME });
-    assert.ok(r.status !== 0 && REFUSED.test(r.stderr), `C25: ${args[0]}: exit ${r.status}: ${r.stderr}`);
-    assert.deepEqual(logged(), before, `C25: ${args[0]} writes no line`);
-    // the same command from a ticket's session does append, so it was the writer that was refused
-    const ok = run(args, { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'app-12-fix' });
-    assert.equal(ok.status, 0, `${args[0]} runs for a ticket: ${ok.stderr}`);
-    assert.notDeepEqual(logged(), before, `${args[0]} appends for a ticket`);
-  }
+  fs.writeFileSync(F.lineFor, src.replace(head, () => `${head}  if (by === '${ACME}') return { v: 1, id: \`o-\${at.slice(0, 10).replace(/-/g, '')}-\${at.slice(11, 23).replace(/[:.]/g, '')}-\${by}\`, at, by, ...${JSON.stringify(whole)} };\n`));
+  try {
+    for (const args of [
+      ['observe', '--subject', 'app', '--kind', 'fyi', '--detail', 'x'],
+      ['send', 'supervisor', 'hello', '--kind', 'info'],
+      ['phase', 'build'],
+      ['gate', 'lint', '--', 'true'],
+    ]) {
+      const before = logged();
+      const r = run(args, { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: ACME });
+      assert.ok(r.status !== 0 && REFUSED.test(r.stderr), `C25: ${args[0]}: exit ${r.status}: ${r.stderr}`);
+      assert.deepEqual(logged(), before, `C25: ${args[0]} writes no line`);
+      // the same command from a ticket's session does append, so it was the writer that was refused
+      const ok = run(args, { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'app-12-fix' });
+      assert.equal(ok.status, 0, `${args[0]} runs for a ticket: ${ok.stderr}`);
+      assert.notDeepEqual(logged(), before, `${args[0]} appends for a ticket`);
+    }
+  } finally { fs.writeFileSync(F.lineFor, src); }
   // nor as anyone else such a session names; nor does another session as an outside writer it names
-  const append = (fields, as, role) => F.probe(`dieThrows = true; (() => { try { return appendLog(${JSON.stringify(fields)}, '${as}').by; } catch (e) { return e.message; } })()`, role);
+  const append = (fields, as, role) => F.probe(`const r = refusing(() => appendLog(${JSON.stringify(fields)}, '${as}')); r.refused ?? r.by`, role);
   const note = { type: 'observation', source: 'supervisor', subject: 'x', kind: 'note', detail: 'x' };
   const { op, ...mine } = whole;
   assert.match(append(note, 'supervisor', { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: ACME }), REFUSED, 'C26: such a session, naming the supervisor');
