@@ -153,7 +153,11 @@ function withStub(mode, to, f) {
 const inst = (v) => `proj/docs/devteam/.kit/${folderOf(v)}/node_modules/${NAME}/${SCRIPTS}/cli.mjs`;
 
 const madeOk = made.status === 0 ? false : made.stderr;
-test('L1a: the tree is made with nothing stale and kit-899\'s conflict check clean', { skip: madeOk }, () => {
+// in the split tree, which holds what the package ships, the tool hands the checkout back (split.mjs): there
+// is no split and no report to judge. The tests of the tool alone skip there, and are retired by name
+// (test/split/ledger/retired/); every other test runs on the tree itself.
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })() ? "the split tool's own test: it judges the split's report, and a split tree (package.json devteam.layout 2), like the package, has nothing left to split" : false;
+test('L1a: the tree is made with nothing stale and kit-899\'s conflict check clean', { skip: SPLIT_TREE || madeOk }, () => {
   assert.deepEqual(J.overlay?.conflicts, [], 'kit-899\'s conflict check is clean');
   assert.deepEqual(J.stale, [], 'nothing stale');
 });
@@ -161,6 +165,7 @@ test('L1a: the tree is made with nothing stale and kit-899\'s conflict check cle
 test('L1b: the tree\'s docs/devteam/scripts/devteam.mjs is package-launcher\'s files/ launcher, applied as that area\'s file', { skip: madeOk }, () => {
   const tree = fs.readFileSync(path.join(TREE, SCRIPTS, 'devteam.mjs'), 'utf8');
   assert.equal(tree, LAUNCHER, 'the tree\'s devteam.mjs is the area\'s file, byte for byte');
+  if (SPLIT_TREE) return; // no overlay was applied there: the bytes are what ships
   const applied = (J.overlay?.applied ?? []).map((a) => `${a.area} ${a.kind} ${a.name}`);
   assert.ok(applied.includes(`package-launcher file ${SCRIPTS}/devteam.mjs`), `applied: ${applied.filter((a) => a.startsWith('package-')).join(', ')}`);
   // and nothing else: the launcher runs the kit in its own process, so the hand-over is the source's (kit-1748)
@@ -169,6 +174,78 @@ test('L1b: the tree\'s docs/devteam/scripts/devteam.mjs is package-launcher\'s f
 
 test('L1c: the launcher\'s line 2 is kit-install@1\'s marker', { skip: madeOk }, () => {
   assert.equal(fs.readFileSync(path.join(TREE, SCRIPTS, 'devteam.mjs'), 'utf8').split('\n')[1], MARK, 'line 2 is the marker');
+});
+
+// ---- a checkout that is already split (kit-1775) ----
+const splitOf = (repo, name, at, ...a) => run(process.execPath, [tool, '--repo', repo, '--at', at, '--out', path.join(tmp, name), ...a], { cwd: tmp });
+// KITF: the tree committed, and main's mark after it (C1)
+const splitKitf = (name, at, ...a) => splitOf(KITF, name, at, ...a);
+// KITF's objects, an index and a work tree of the case's own
+const gitIn = (index, dir, ...a) => { const r = run('git', ['--git-dir', path.join(KITF, '.git'), '--work-tree', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: dir, env: { ...env0, HOME, GIT_INDEX_FILE: path.join(tmp, index) } }); assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
+// the git tree of a folder: every path, mode and byte in it, ignored files too
+const treeOf = (dir, index) => { gitIn(index, dir, 'add', '-A', '-f', '.'); return gitIn(index, dir, 'write-tree'); };
+
+// a split commit made in git's index alone: HEAD's own tree, its paths, modes and blob ids never written out by the
+// tool, at layout 2 and with the modules and the entry added. In a split tree it is HEAD's tree itself.
+function gitSplit() {
+  const repo = path.join(tmp, 'git-split');
+  fs.mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  const objects = run('git', ['-C', root, 'rev-parse', '--git-path', 'objects']).stdout.trim();
+  fs.writeFileSync(path.join(repo, '.git/objects/info/alternates'), `${path.resolve(root, objects)}\n`);
+  git(repo, 'read-tree', sha);
+  const put = (file, from) => git(repo, 'update-index', '--add', '--cacheinfo', `100644,${git(repo, 'hash-object', '-w', '--no-filters', from).trim()},${file}`);
+  const pkg = path.join(tmp, 'git-split.json');
+  fs.writeFileSync(pkg, git(repo, 'show', `${sha}:package.json`).replace('"layout": 1', '"layout": 2'));
+  put('package.json', pkg);
+  for (const m of ['manifest.json', 'manifest-gateway.json']) {
+    const M = JSON.parse(fs.readFileSync(path.join(root, 'test/split', m), 'utf8'));
+    for (const file of [...M.modules.map((x) => `${M.dir}/${x.name}.mjs`), ...(M.entry ? [M.entry] : [])]) put(file, path.join(TREE, file));
+  }
+  const tree = git(repo, 'write-tree').trim();
+  return { repo, tree, at: git(repo, 'commit-tree', '-m', 'split', tree).trim() };
+}
+
+test('L1d: at a commit that is already split, split.mjs --out writes that checkout unchanged, every path, mode and byte, and says so', { skip }, () => {
+  const { repo, tree: want, at } = gitSplit();
+  if (SPLIT_TREE) assert.equal(want, git(repo, 'rev-parse', `${sha}^{tree}`).trim(), "in a split tree, the commit's tree is HEAD's");
+  const j = splitOf(repo, 'again', at, '--json');
+  assert.equal(j.status, 0, j.stderr);
+  assert.equal(treeOf(path.join(tmp, 'again'), 'again.index'), want, "--json: the folder is the commit's tree");
+  const r = JSON.parse(j.stdout);
+  assert.equal(r.already_split, true, '--json says so');
+  assert.deepEqual([r.summary, r.stale, r.overlay.applied], [[], [], []], 'nothing split, no overlay applied');
+  const w = splitOf(repo, 'again-words', at);
+  assert.equal(w.status, 0, w.stderr);
+  assert.match(w.stdout, /^[0-9a-f]{8} is already split: its checkout is written unchanged, and no overlay applied; tree at .*again-words\n$/);
+});
+
+test('L1f: only a whole split is handed back: one with a module or the entry gone, or of layout 1, is not, and --out\'s own refusals hold', { skip }, () => {
+  // main's commit with one file changed (text) or gone (null)
+  const commit = (name, file, text) => {
+    const i = `${name}.index`;
+    gitIn(i, KITF, 'read-tree', 'main');
+    if (text === null) gitIn(i, KITF, 'update-index', '--force-remove', file);
+    else { const s = path.join(tmp, `${name}.txt`); fs.writeFileSync(s, text); gitIn(i, KITF, 'update-index', '--cacheinfo', `100644,${gitIn(i, KITF, 'hash-object', '-w', s)},${file}`); }
+    return gitIn(i, KITF, 'commit-tree', '-p', 'main', '-m', name, gitIn(i, KITF, 'write-tree'));
+  };
+  const pkg = git(KITF, 'show', 'main:package.json');
+  assert.match(pkg, /"layout": 2/);
+  for (const [name, file, text] of [['no-module', `${SCRIPTS}/lib/help.mjs`, null], ['no-gateway-module', 'cloud/gateway/base.mjs', null], ['no-entry', `${SCRIPTS}/cli.mjs`, null], ['layout-1', 'package.json', pkg.replace('"layout": 2', '"layout": 1')]]) {
+    const r = splitKitf(name, commit(name, file, text), '--json');
+    assert.notEqual(r.status, 0, `${name}: not handed back: ${r.stdout}`);
+    assert.equal(fs.existsSync(path.join(tmp, name)), false, `${name}: nothing written`);
+  }
+  fs.mkdirSync(path.join(tmp, 'full'));
+  fs.writeFileSync(path.join(tmp, 'full', 'x'), 'x\n');
+  const full = splitKitf('full', 'main');
+  assert.equal(full.status, 2, full.stdout);
+  assert.match(full.stderr, /full exists and is not an empty folder/);
+  assert.deepEqual(fs.readdirSync(path.join(tmp, 'full')), ['x'], 'nothing written beside it');
+  const inside = splitKitf('kitf/out', 'main');
+  assert.equal(inside.status, 2, inside.stdout);
+  assert.match(inside.stderr, /is inside the git repository/);
+  assert.equal(fs.existsSync(path.join(KITF, 'out')), false);
 });
 
 test("L1e: the launcher's committedPin and pinUnreadable are the guard's, line for line (one reading of main's pin)", () => {
@@ -1359,10 +1436,9 @@ setInterval(() => {}, 1000);
 // ---- end to end (done-when 2): a real dashboard, main's install, started through main's launcher as a stand-in
 // tmux pane's process; main's pin moves to 1.0.1 and current switches to its install: the dashboard restarts by
 // respawning its pane, and the launcher the pane runs again starts the 1.0.1 install.
-const SRC = fs.readFileSync(path.join(root, SCRIPTS, 'devteam.mjs'), 'utf8');
-// read from the kit's source when first used, so a moved declaration fails only the cases that need it
+// read from the tree's lib/package.mjs when first used, so a moved declaration fails only the cases that need it
 let pinPairOf = null;
-const packagePinPair = (pin) => (pinPairOf ??= (() => { const a = SRC.indexOf('\nfunction packagePinPair('); return vm.runInContext(`${SRC.slice(a, SRC.indexOf('\n}\n', a) + 2)}\npackagePinPair`, vm.createContext({})); })())(pin);
+const packagePinPair = (pin) => (pinPairOf ??= (() => { const d = findDecl(fs.readFileSync(path.join(TREE, SCRIPTS, 'lib', 'package.mjs'), 'utf8'), 'packagePinPair'); return vm.runInContext(`${d.text.replace(/^export /, '')}\npackagePinPair`, vm.createContext({})); })())(pin);
 // an install packageStatus counts verified: its folder holds the pair main's pin would be
 function realInstall(v) {
   const cliFile = install(PROJ, v);
