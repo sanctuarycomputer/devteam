@@ -31369,7 +31369,12 @@ const openTrialsOf = () => {
   const named = new Set(logObjects('observation').filter((o) => o.kind === 'outcome').flatMap((o) => o.refs ?? []));
   return logObjects('act').filter((a) => a.class === 'improvement-trial' && !named.has(a.id));
 };
+// Read at one sha (readsAtOneSha), as metrics reads: which merge landed each ticket comes from one
+// walk of main's history (mainLandings), not an ancestor check per ticket and merge, which on a big
+// fleet ran for half an hour and filled git-facts.json. Every caller writes only after it returns,
+// when the read caches are dropped (kit-1878).
 function retroDraft() {
+  if (!gitReadCache && process.env.DEVTEAM_TEST_LIVE_READS !== '1') return readsAtOneSha(retroDraft);
   const last = lastRetro();
   const sinceMs = last ? Date.parse(last.created_at) : 0;
   const after = (iso) => Date.parse(iso) > sinceMs;
@@ -31551,11 +31556,17 @@ function cmdRetro() {
   }
   if (flags.print) return out(retroDraft());
   const date = dateOnly(nowIso());
+  // tests only: whether a write came while the draft's read caches were still on (as appendLog says it)
+  const traced = (what) => { if (process.env.DEVTEAM_TEST_READ_CACHE_TRACE) process.stderr.write(`${what} write retro: read cache ${gitReadCache || reviewMemo ? 'on' : 'off'}\n`); };
+  traced('worktree');
   const wt = choreWorktree(`retro-${date}`);
   const file = path.join(wt, projectRel, 'retros', `${date}.md`);
   if (fs.existsSync(file) && !flags.force) die(`${path.relative(mainRoot, file)} exists; edit it, or --force to redraft`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${retroDraft()}\n`);
+  // read at one sha after the worktree is made, its caches dropped before the file is written
+  const text = `${retroDraft()}\n`;
+  traced('file');
+  fs.writeFileSync(file, text);
   out(`drafted ${path.relative(mainRoot, file)}\nwrite Summary, Why and What we will change, then:\n  devteam.mjs chore pr retro-${date} --title "retro ${date}"\n  devteam.mjs retro close ${date} --summary "<two lines>" --refs <ids it produced>`);
 }
 
