@@ -26,6 +26,48 @@ const GUARDED = 'docs/devteam/scripts/devteam.mjs recover --force --here --fresh
 // an agent started by hand at the repo's root, with a prompt or without: no --settings, so no guards
 const BARE_START = /(^|[\s`'"(;])claude(\s+"|\s*`|\s*#|\s*$)|DEVTEAM_ROLE=supervisor (claude|\$\{?agent)/m;
 
+test('README step 9: the supervisor starts only by recover, and a setup session hands over instead of becoming it', () => {
+  const step = section(read('README.md'), /^9\. Start the supervisor/, /^(\d+\.|#)/);
+  assert.ok(step.includes(GUARDED), 'step 9 starts it with recover --force --here --fresh');
+  assert.match(step, /dangerously-skip-permissions[\s\S]*without it to keep the prompts/, 'it says the start runs without permission prompts, and how to keep them');
+  assert.doesNotMatch(step, /becomes the supervisor/, 'a setup session does not become the supervisor');
+  assert.doesNotMatch(step, BARE_START, 'no agent started by hand');
+});
+
+test('README, after a move: the new machine starts the supervisor by recover', () => {
+  const move = section(read('README.md'), /^\*\*On the new machine\*\*/, /^That is step 9's start/);
+  assert.ok(move.includes(GUARDED), 'the new machine starts it with recover --force --here --fresh');
+  assert.doesNotMatch(move, /resume the fleet/, 'not an agent told to resume the fleet');
+  assert.doesNotMatch(move, BARE_START, 'no agent started by hand');
+});
+
+test('supervisor.md §1: the session that adopted devteam, and one the kit didn\'t start, have the owner start the guarded one, and supervise nothing', () => {
+  const md = read('docs/devteam/process/supervisor.md');
+  const first = section(md, /^1\. You are the owner's foreground agent session/, /^2\. /);
+  assert.doesNotMatch(first, /you are already the supervisor/, 'the adopting session is not the supervisor');
+  assert.match(first, /Before anything else, run `node docs\/devteam\/scripts\/devteam\.mjs supervisor-policy --check`[^.]*\. If it says `NOT guarded`[^]*you don't supervise[^]*do nothing else/, 'the check decides, and NOT guarded supervises nothing');
+  const item = section(md, /^2\. If /, /^3\. /);
+  assert.match(item, /^2\. If the check passed but you were started without the kit's prompt/, 'only a guarded session takes the prompt and carries on');
+});
+
+test('supervisor.md §12: on the new machine the owner starts the supervisor by recover', () => {
+  const step = section(read('docs/devteam/process/supervisor.md'), /^\*\*On the new machine\*\* \(the owner, then you\)/, /^2\. /);
+  assert.ok(step.includes(GUARDED), 'step 1 names recover --force --here --fresh');
+});
+
+test('operator.md, Adding a repo: the setup session hands over to box-recover, and never supervises', () => {
+  const add = section(read('docs/devteam/process/operator.md'), /^## Adding a repo/, /^## /);
+  assert.doesNotMatch(add, /becomes the supervisor/, 'the setup session does not become the supervisor');
+  const after = add.slice(add.indexOf('set up a fleet in this repo'));
+  assert.match(after, /\/exit[\s\S]*box-recover --force --fresh --only <repo>/, 'once it is done: /exit, then box-recover starts the guarded supervisor, fresh');
+});
+
+test('the box notes: adding a repo ends with box-recover starting its supervisor', () => {
+  const line = read('cloud/Dockerfile').split('\n').find((l) => l.startsWith('Add a repo:'));
+  assert.ok(line, 'the notes have an Add a repo line');
+  assert.match(line, /set up a fleet in this repo"[\s\S]*\/exit[\s\S]*box-recover --force --fresh --only <repo>/, 'the setup session hands over to box-recover');
+});
+
 // The first half of a by-hand line, run as the owner's terminal would: it writes the policy.
 function firstHalf(F, line) {
   const i = line.indexOf(' && ');
@@ -68,6 +110,17 @@ test('the at-limit finding with no conversation id: a guarded line, never a bare
     assert.ok(line.endsWith(`DEVTEAM_ROLE=supervisor claude --settings '${policy}' --resume`), `Claude Code's picker, with the policy: ${f.suggestion}`);
     firstHalf(F, line);
     assertGuardedPolicy(policy);
+  } finally { F.done(); }
+});
+
+test('the move checklist starts the supervisor by recover', () => {
+  const F = fixture('checklist');
+  try {
+    const st = json(F.run(['fleet', 'status', '--no-fetch', '--json'], { DEVTEAM_ROLE: '' }).stdout);
+    const start = st.checklist.find((c) => /^start the supervisor/.test(c));
+    assert.ok(start, `a step starts the supervisor: ${st.checklist.join(' | ')}`);
+    assert.ok(start.includes('node docs/devteam/scripts/devteam.mjs recover --force --here --fresh'), start);
+    assert.doesNotMatch(start, /open \S+ there|resume the fleet|DEVTEAM_ROLE=supervisor \S+ "/, 'no agent opened by hand');
   } finally { F.done(); }
 });
 
