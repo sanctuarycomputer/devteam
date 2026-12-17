@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import { dashboardOnFreePort, testDir, threadsFixture } from './lib/kit.mjs';
+import { kitFileOf } from './lib/kit-line.mjs';
 
 const FAKE = path.join(testDir, 'fixtures', 'responder');
 const FAKE_LOG = path.join(FAKE, 'log');
@@ -500,9 +501,9 @@ test('responder-contract A5 A8: the draft fingerprint route, the /api/view comme
   });
 
   await t.test('A8: the comment over /api/view says it is polled, and names /api/artifact-fp', () => {
-    const src = fs.readFileSync(path.join(F.old, 'docs/devteam/scripts/devteam.mjs'), 'utf8');
-    const at = src.indexOf("u.pathname === '/api/view'");
-    assert.ok(at > 0, 'the /api/view route');
+    const route = "u.pathname === '/api/view'";
+    const src = fs.readFileSync(kitFileOf(path.join(F.old, 'docs/devteam'), route), 'utf8');
+    const at = src.indexOf(route);
     const lines = src.slice(0, at).split('\n');
     let i = lines.length - 2;
     while (i >= 0 && /^\s*\/\//.test(lines[i])) i--;

@@ -18,6 +18,13 @@ import { askDraw, askSet, tState, tlAct, tlCardBody, tlDraw, tlPins, tlSeenAt, t
 import { tlProposal, tlTyping } from './bar';
 import { bootThread } from './boot';
 import { threadState } from './state';
+import { bootAnswerChip } from '../thread-parts/answer-chip';
+import { bootCrop } from '../thread-parts/crop';
+import { bootLinks } from '../thread-parts/links';
+import { bootLive } from '../thread-parts/live';
+import { bootQuestionTurns } from '../thread-parts/question-turns';
+import { bootSessionLine } from '../thread-parts/session-line';
+import { bootSubjectCard } from '../thread-parts/subject-card';
 
 expose('askDraw', askDraw);
 expose('askSet', askSet);
@@ -44,6 +51,8 @@ export default function ThreadClient(): null {
     if (booted) return;
     booted = true;
     bootThread();
+    // kit-1758: each thread part's own listeners and load statements (views/thread-parts), nothing until its port fills it
+    for (const boot of [bootQuestionTurns, bootSubjectCard, bootCrop, bootAnswerChip, bootLive, bootSessionLine, bootLinks]) boot();
   }, []);
   return null;
 }

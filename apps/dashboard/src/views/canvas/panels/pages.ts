@@ -2,12 +2,12 @@
 // added; `shown` is on `shared`, `moved` on `held` (./held), core's `renaming` and `pageAdd` on `live`.
 // The page's load-time statements run, in its order, from initPages(). No DOM at import.
 import { $, TEXT, hideMsg, imagesSettled, live, pageById, pageName, pages, renderPages, setState, showMsg, state, type Json } from '../core/page';
-import { kidsOf } from '../core/nodes';
+import { MAX_ELEMENTS, kidsOf, nodeOf } from '../core/nodes';
 import { drawPage } from '../core/drawing';
 import { edit, editable, newId, nodeIn, pageAt, say } from '../sync';
 import { drawHandles } from '../editing';
 import { subtreeIds } from '../history';
-import { placeOthers, sendHere } from '../presence';
+import { openCard, pins, placeOthers, sendHere } from '../presence';
 import { held, shared } from './held';
 import { renderLayers, selectIds } from './layers';
 import { fit, ready } from './zoom';
@@ -54,6 +54,42 @@ export function hashPage(): string | null {
 export function goPage(id: Json): void {
   const h = `#page=${encodeURIComponent(id)}`;
   if (location.hash === h) showPage(id); else location.hash = h;
+}
+// The node from the address (#node=<id>, a thread's node, kit-665), or null.
+export function hashNode(): string | null {
+  const m = /^#node=(.*)$/.exec(location.hash);
+  if (!m) return null;
+  try { return decodeURIComponent(m[1]); } catch { return null; }
+}
+// #node='s node whose pin's card is still to open (canvas.html's hashNode.card), or null
+let hashCardNode: string | null = null;
+// The address shown: #node=<id> shows the page holding that node (its top-level page, through parent)
+// with the node selected, and its pin's card opens once the pins list it (takePins), once per hash; an
+// unknown id shows the first page with nothing selected. Else #page=<id>.
+export function showHash(): void {
+  const id = hashNode();
+  hashCardNode = id;
+  if (id === null) { showPage(hashPage()); return; }
+  let pg: Json = null;
+  let cur: Json = nodeOf(id) ? id : null;
+  for (let steps = 0; steps <= MAX_ELEMENTS && cur !== null; steps++) {
+    if (pageById(cur)) { pg = cur; break; }
+    cur = nodeOf(cur) ? nodeOf(cur).parent : null;
+  }
+  showPage(pg);
+  selectIds(pg === null ? [] : [id]);
+  hashCard();
+}
+// #node='s pin's card, once: when the pins list a pin on that node. Only the first pins read after the
+// hash (read true, from takePins) is waited for: with no pin on the node there, it stops waiting, so a
+// pin made on it later opens no card unasked (kit-665 task-3 F2).
+export function hashCard(read?: boolean): void {
+  const id = hashCardNode;
+  if (typeof id !== 'string') return;
+  const p = pins.list.find((x) => x.node === id);
+  if (!p && !read) return;
+  hashCardNode = null;
+  if (p) openCard(p.id);
 }
 
 // ---- page edits (kit-669 §1): add, rename, reorder, delete ----
@@ -119,7 +155,7 @@ export function deletePage(id: string): void {
 // The page's load-time statements of these lines (1574-1657), in its order: run once by the section's
 // init(), from mount().
 export function initPages(): void {
-  window.addEventListener('hashchange', () => { if (state.doc) showPage(hashPage()); });
+  window.addEventListener('hashchange', () => { if (state.doc) showHash(); });
   $('pageSel').addEventListener('change', (e: Json) => { if (state.doc) goPage(e.target.value); }); // e.target: the select
   live.pageAdd!.addEventListener('click', () => { if (ready()) addPage(); });
   $('pages').addEventListener('click', (e) => {

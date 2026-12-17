@@ -876,7 +876,10 @@ const limitLoop = () => {
   assert.ok(from >= 0, 'the operator\'s limit loop');
   const end = d.indexOf('  done ) &', from);
   assert.ok(end > from, 'the end of the limit loop');
-  return [...d.slice(from, end), '  done )'].join('\n').replaceAll('/usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs', '"$FAKE_KIT"');
+  const loop = [...d.slice(from, end), '  done )'].join('\n');
+  const kit = /\/usr\/local\/bin\/node \/opt\/devteam\/(?:kit\/scripts\/devteam|cli)\.mjs/; // the source's image, and the split tree's
+  assert.match(loop, kit, 'the limit loop runs the kit by a path this fake takes the place of');
+  return loop.replaceAll(new RegExp(kit, 'g'), '"$FAKE_KIT"');
 };
 
 const limitFakes = path.join(tmp, 'limit-fakes');

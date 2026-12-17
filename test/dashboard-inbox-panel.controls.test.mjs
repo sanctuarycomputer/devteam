@@ -157,7 +157,8 @@ test('the Inbox in the panel (part 7 of 9: every control: q1 to q3)', { skip: SK
     await show(`q:${q3}`, `q-${q3}`);
     await press(IN(`[data-qcard="${q3}"] input[data-pick][value="Done"]`), "q3's Done");
     await press(IN(`[data-answer="${q3}"]`), "q3's Send");
-    assert.equal((await posted('/api/answer', q3)).answer, 'Done');
+    // the owner-action's label goes as the pick, the note apart (kit-1694)
+    { const b = await posted('/api/answer', q3); assert.deepEqual([b.choice, b.answer], ['Done', '']); }
     await gone(q3);
 
   });
