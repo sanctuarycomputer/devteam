@@ -11,6 +11,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { goalMove, project } from './lib/kit-1202-next-moves-goal-rows.mjs';
 import { json } from './lib/kit.mjs';
 
@@ -211,5 +212,45 @@ test('what sets a move aside, and what never does', async (t) => {
     phase(P, 'ch-24-cap', iso(Date.now() - 10 * DAY), null, 'awaiting-word');
     ackLine(P, 'move-stalled', own('ch-24-cap'), { at: iso(Date.now() - 8 * DAY), until: iso(Date.now() + 2 * DAY) });
     assert.equal(flagOf(P, 'ticket:ch-24-cap'), 'stalled');
+  });
+});
+
+test('a goal held by a chore started --for it (G16): set aside with the chore, and still named in its stuck root', async (t) => {
+  const P = project('am-chore');
+  const { F } = P;
+  const G = P.ready('Chore goal', { source: 'none' });
+  P.feature('choregoal', G);
+  P.ticket('ch-41-one', 'choregoal');
+  P.merge('ch-41-one');
+  // chore-c1, one commit made 12 days ago, adopted --for the goal: its ask-idle move (idle since some days
+  // after that commit) has stalled for more than the 7 days a long-chain needs
+  const dir = path.join(F.base, 'mk-c1');
+  F.g(['worktree', 'add', '-q', '-b', 'chore-c1', dir, 'main'], F.old);
+  fs.writeFileSync(path.join(dir, 'c1.md'), 'c1\n');
+  F.g(['add', '-A'], dir);
+  const at = iso(Date.now() - 12 * DAY);
+  execFileSync('git', ['commit', '-qm', 'c1'], { cwd: dir, stdio: 'ignore', env: { ...process.env, GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at } });
+  F.g(['worktree', 'remove', '--force', dir], F.old);
+  P.sup(['chore', 'adopt', 'c1', '--what', 'Tidy the README', '--for', `goal:${G}`]);
+  P.sup(['observe-metrics']);
+  const cm = P.need('chore:c1');
+  const own = `chore:c1 ${cm.move}:${cm.ref?.id ?? ''}`;
+  const by = iso(Date.now() + 2 * DAY);
+
+  await t.test('C19 before: the chore is stalled, the goal copies it, and the stuck root names the goal', () => {
+    assert.deepEqual([cm.flag, goalMove(P, G).via, goalMove(P, G).flag], ['stalled', 'chore:c1', 'stalled']);
+    const d = json(P.sup(['dashboard-data']));
+    assert.match(d.stuck_work.find((x) => x.subject === 'chore:c1').root, /a goal waits on it: "Chore goal"/);
+  });
+
+  await t.test('C20 set aside with a dated ack: the chore and the goal read waiting, the goal raises no long-chain, and the chore\'s stuck root still names the goal', () => {
+    P.sup(['ack', 'move-stalled', own, '--reason', 'the README waits on the rename', '--next', 'open its PR', '--by', by]);
+    assert.equal(flagOf(P, 'chore:c1'), 'waiting');
+    assert.equal(goalMove(P, G).flag, 'waiting');
+    assert.ok(Date.now() - Date.parse(cm.since) > 7 * DAY, 'the wait is past long-chain\'s 7 days');
+    assert.deepEqual(metrics(P).findings.filter((f) => f.kind === 'long-chain' && f.subject === G), []);
+    assert.deepEqual(setAside(P, own), [['move-stalled', by, 'the README waits on the rename']]);
+    const d = json(P.sup(['dashboard-data']));
+    assert.match(d.stuck_work.find((x) => x.subject === 'chore:c1').root, /a goal waits on it: "Chore goal"/);
   });
 });
