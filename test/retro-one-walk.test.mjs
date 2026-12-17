@@ -1,7 +1,7 @@
 // retro reads git at one sha (kit-1878): which merge landed each ticket comes from one walk of main's
 // history (mainLandings), as metrics and status find it, not one `merge-base --is-ancestor` per
-// ticket and merge. A retro on a big fleet asked that hundreds of thousands of times (24 minutes,
-// and 17,680 of git-facts.json's 20,000 answers). The draft is the one live reads give, byte for
+// ticket and merge. On devteam-dev those checks never finished, and they held 16,850 of
+// git-facts.json's 20,000 answers. The draft is the one live reads give, byte for
 // byte under a frozen clock (DEVTEAM_TEST_LIVE_READS=1 is the old path), the facts store gains no
 // ancestry answer from it, and its writes (the chore worktree, the draft, the chore's act) come
 // with the read caches off: a git read asked before a write is asked again after it.
@@ -155,5 +155,27 @@ test('retro reads which merge landed each ticket from one walk of main', async (
     // the draft in hand, asked before the draft is read and again after it, before anything is written
     const listing = r.calls.filter((c) => /^for-each-ref .*refs\/heads\/chore-retro-\*/.test(c));
     assert.ok(listing.length >= 2, `the retro branches listed before and after the draft (${listing.length}):\n${r.calls.join('\n')}`);
+  });
+
+  // any git call per ticket and merge, of whatever form, not only the ancestor check: more merges
+  // on main cost the draft a few calls in all, never one more per ticket for each
+  await t.test('retro --print: more merges on main add fewer calls than there are tickets', () => {
+    const { old, g } = P.F;
+    const before = kit(['retro', '--print']);
+    assert.equal(before.status, 0, before.err);
+    const MORE = 3;
+    for (let i = 1; i <= MORE; i++) {
+      g(['checkout', '-q', '-b', `side-${i}`, 'main'], old);
+      write(path.join(old, `side/${i}.txt`), `${i}\n`);
+      g(['add', '-A', 'side'], old);
+      g(['commit', '-qm', `side ${i}`], old);
+      g(['checkout', '-q', 'main'], old);
+      g(['merge', '-q', '--no-ff', '-m', `side ${i}`, `side-${i}`], old);
+    }
+    g(['push', '-q', 'origin', 'main'], old);
+    const now = kit(['retro', '--print']);
+    assert.equal(now.status, 0, now.err);
+    const grew = now.calls.length - before.calls.length;
+    assert.ok(grew < P.ids.length, `${MORE} more merges: ${before.calls.length} git calls, then ${now.calls.length} (${grew} more; ${P.ids.length} tickets)`);
   });
 });
