@@ -206,7 +206,9 @@ export function tlCardBody(t: Loose) {
     const was = tlEl('tl-c-ctx')!.querySelector('details')?.open;
     // a thread the supervisor started (kit-108) says so in its header
     tlEl('tl-c-ctx')!.innerHTML = tlCtx(s, title, [t?.started_by === 'supervisor' ? 'From the supervisor' : '', note].filter(Boolean).join(' · '));
-    if (was) tlEl('tl-c-ctx')!.querySelector('details')!.open = true;
+    // (the page's line, guarded: until kit-1761 fills sjCard the head is today's <details>, and tlCtx gives '' in a
+    // question's view, so a head expanded before the view opened has no <details> to reopen; final-1 F1)
+    if (was) { const d = tlEl('tl-c-ctx')!.querySelector('details'); if (d) d.open = true; }
     // (a live proposal on a question's thread: its last turn, the supervisor's)
     // a marked turn keeps its place in the box through a redraw (kit-270): no jump to the newest
     const mk = MARK.el && turns!.contains(MARK.el) && headU() === MARK.id ? MARK.el.getBoundingClientRect().top - turns!.getBoundingClientRect().top : null;

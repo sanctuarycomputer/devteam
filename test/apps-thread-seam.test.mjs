@@ -252,9 +252,17 @@ const CTXS = { 'an item': THREAD.subject, 'a page': PAGE_AT, 'an artifact': ART,
 const turns = (t, ...a) => { const c = world(); return run(c, cut('views/thread/thread.ts', 'tlQuestion', 'tlDone', 'tlTurnBody', 'tlTurns'), 'tlTurns').tlTurns(t, ...a); };
 const ctxHead = (s, note) => { const c = world(); return run(c, cut('views/threads-panel/panel.ts', 'tlCtx'), 'tlCtx').tlCtx(s, 'A <thread>', note); };
 // the card's body over elements that record what is written: each one's HTML, words and hidden
-function body(t) {
+// o.qv: the card is in a question's view; o.expanded: its head is a <details> the owner opened before this draw, and
+// o.seen gets the context after it
+function body(t, o = {}) {
   const c = world();
   c.els.set('tl-card', Object.assign(new El('tl-card'), { parentElement: new El() }));
+  if (o.qv) c.els.get('tl-card').parentElement.classList.add('qv-chat-slot');
+  if (o.expanded) {
+    const head = c.tlEl('tl-c-ctx');
+    head.html = '<details open><summary>A thread</summary></details>';
+    head.querySelector = (s) => (s === 'details' && /<details/.test(head.html) ? { get open() { return true; }, set open(v) { head.reopened = v; } } : null);
+  }
   const bar = new El('tl-c-bar'), absent = new Set(['tl-c-qa', 'tl-c-qaback', 'tl-outcome', 'tl-c-nr']);
   const note = Object.assign(new El('tl-c-note'), { children: [new El(), new El()] });
   c.els.set('tl-c-bar', bar); c.els.set('tl-c-note', note);
@@ -265,6 +273,7 @@ function body(t) {
   bar.onAdd = head.onAdd = (html) => { const id = /id="([^"]+)"/.exec(html)?.[1]; absent.delete(id); el(id).hidden = / hidden/.test(html); };
   const code = cut('views/thread/thread.ts', 'tlQuestion', 'tlDone', 'tlTurnBody', 'tlTurns', 'tlCardBody') + cut('views/threads-panel/panel.ts', 'tlCtx');
   run(c, code, 'tlCardBody').tlCardBody(t);
+  o.seen?.(c);
   const seen = [...c.els].filter(([id]) => id.startsWith('tl-') && id !== 'tl-card' && !['tl-c-qa', 'tl-c-qaback'].includes(id)).sort(([a], [b]) => a.localeCompare(b));
   return [`<bar ${[...bar.cls].sort().join(' ')}>${bar.added.join('')}${head.added.join('')}</bar>`, ...seen.map(([id, e]) => `<el id="${id}"${e.hidden ? ' hidden' : ''}>${e.html || esc(e.textContent)}</el>`)].join('');
 }
@@ -506,4 +515,26 @@ test('a Send on its way past 5 seconds says how long, until the server answers (
   assert.equal(err.textContent, '');
   t.mock.timers.tick(5000);
   assert.equal(err.textContent, '', 'and stays gone');
+});
+
+// final-1 F1: until kit-1761 fills sjCard, the head is today's <details>; tlCtx gives '' in a question's view, so a head
+// expanded before the view opened has no <details> after the redraw, and the page's line, unguarded, throws there
+test("a question's view opened on a thread whose head was expanded draws its turns (final-1 F1)", () => {
+  let ctx = null;
+  const out = body(THREAD, { qv: true, expanded: true, seen: (c) => { ctx = c; } });
+  assert.equal(ctx.els.get('tl-c-ctx').html, '', "in a question's view the head is empty");
+  assert.match(out, /<el id="tl-c-turns">.*u-1.*<\/el>/, 'the turns are drawn, after the head');
+  // outside a view the expanded head is opened again, as the page does
+  body(THREAD, { expanded: true, seen: (c) => { ctx = c; } });
+  assert.equal(ctx.els.get('tl-c-ctx').reopened, true, 'the head opened again after the redraw');
+});
+
+// final-1 F2: today's thread head and the feed's "replying" rest on these two calls; the seam test makes its own, so it
+// reads that the app makes them, at the top level of views/thread/wire.ts, with what today's output needs
+test('thread/wire.ts gives the subject card and the session line what today draws with', () => {
+  const src = read(`${DASH}views/thread/wire.ts`);
+  assert.match(src, /^wireSessionLine\(\{ tlTyping: \(\.\.\.a: Loose\[\]\) => \(tlTyping as Loose\)\(\.\.\.a\) \}\);$/m, 'wireSessionLine({ tlTyping })');
+  const head = /^wireSubjectHead\(\{\n([\s\S]*?)\n\}\);$/m.exec(src);
+  assert.ok(head, 'wireSubjectHead({ … }) at the top level');
+  for (const n of ['esc', 'words', 'tWhere']) assert.match(head[1], new RegExp(`^  ${n}: \\(\\.\\.\\.a: Loose\\[\\]\\) => \\(${n} as Loose\\)\\(\\.\\.\\.a\\),$`, 'm'), `wireSubjectHead gives ${n}`);
 });
