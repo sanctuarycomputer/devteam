@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DAY, setup } from './lib/kit-1202-retro-auto-draft.mjs';
-import { until } from './lib/kit.mjs';
+import { line, until } from './lib/kit.mjs';
 
 test('R1: a due retro with no draft gets one on chore-retro-<date>, pushed, after one wait; main is unchanged', async () => {
   const T = setup('due');
@@ -109,5 +109,59 @@ test('R4: no retro due, or one started by hand: no draft', async () => {
       assert.match(fresh.dt(['retro', '--auto']).out, new RegExp(`no draft: a retro is in hand \\(\\.worktrees/${fresh.branch} is there`));
       assert.ok(!fresh.originRefs().includes(`refs/heads/${fresh.branch}`), 'nothing pushed');
     } finally { fresh.done(); }
+  } finally { T.done(); }
+});
+
+// kit-1598: the draft's 'Since the last retro' lines are since the last retro. A first pass rejected
+// before it (by its record's Date line) is left out, and only goals in ready status are owed a reading.
+const iso = (agoMs) => new Date(Date.now() - agoMs).toISOString();
+// the retro draft's '- **<head>:** ' line, as retro --print writes it
+const draftLine = (T, head) => {
+  const r = T.dt(['retro', '--print']);
+  assert.equal(r.status, 0, r.err);
+  return r.out.split('\n').find((l) => l.startsWith(`- **${head}:** `)) ?? assert.fail(`the draft has its ${head} line:\n${r.out}`);
+};
+
+test('R5: Rejected at first review lists first passes dated after the last retro, not one before it or undated; with no retro yet, all', () => {
+  const T = setup('since');
+  try {
+    // a ticket whose first spec review said CHANGES, dated agoMs ago (null: no Date line)
+    const rejected = (id, agoMs) => {
+      T.appendLine({ op: 'new', type: 'ticket', id, at: iso((agoMs ?? 0) + 12 * DAY), by: 'supervisor', title: id, feature: 'chores', component: 'api', kind: 'chore', size: 'S', risk: 'normal', serves: [], notes: 'a ticket', depends_on: [], touches: ['api/app.rb'], done_when: ['it works'] });
+      const dir = path.join(T.old, 'docs/devteam/project/tickets', id, 'reviews');
+      fs.mkdirSync(dir, { recursive: true });
+      const date = agoMs === null ? '' : `- Date: ${iso(agoMs).slice(0, 16)}Z\n`;
+      fs.writeFileSync(path.join(dir, 'spec-1.md'), `# Spec review 1: ${id}\n\n- Reviewer: a subagent\n${date}\n| # | Severity | Finding | Disposition |\n|---|---|---|---|\n| F1 | Important | defect: it breaks | |\n\nVerdict: CHANGES ${'a'.repeat(40)}\n`);
+    };
+    fs.mkdirSync(path.join(T.old, 'docs/devteam/run/log'), { recursive: true });
+    rejected('kit-901-before', 10 * DAY);
+    rejected('kit-902-after', DAY);
+    rejected('kit-903-undated', null);
+    // no retro yet: every first pass, dated or not
+    const all = draftLine(T, 'Rejected at first review');
+    assert.ok(all.includes('kit-903-undated spec'), `with no retro yet, an undated rejection is listed: ${all}`);
+    for (const id of ['kit-901-before', 'kit-902-after']) assert.ok(all.includes(`${id} spec`), `with no retro yet, a dated rejection is listed (${id}): ${all}`);
+    T.lastRetro(8 * DAY);
+    const rej = draftLine(T, 'Rejected at first review');
+    assert.ok(rej.includes('kit-902-after spec'), `a rejection dated after the last retro is listed: ${rej}`);
+    assert.ok(!rej.includes('kit-901-before'), `a rejection dated before the last retro is left out: ${rej}`);
+    assert.ok(!rej.includes('kit-903-undated'), `an undated rejection is left out once there is a retro: ${rej}`);
+  } finally { T.done(); }
+});
+
+test('R6: Goal readings due lists goals in ready status, not a draft one or one with no status', () => {
+  const T = setup('ready');
+  try {
+    T.lastRetro(8 * DAY);
+    // a goal as its writer would log it: only the owner makes one past draft; status undefined is
+    // none at all, as the Upkeep goal's line has
+    const goal = (id, status, by) => { const at = iso(2 * DAY); fs.appendFileSync(path.join(T.old, 'docs/devteam/run/log', `${by}-${at.slice(0, 7)}.jsonl`), line({ op: 'new', type: 'goal', id, at, by, ...(by === 'owner' ? { channel: 'cli' } : {}), title: `goal ${status ?? 'unset'}`, ...(status ? { status } : {}) })); };
+    goal('g-20261201-000000001-supervisor', 'draft', 'supervisor');
+    goal('g-20261201-000000002-owner', 'ready', 'owner');
+    goal('g-20261201-000000003-supervisor', undefined, 'supervisor');
+    const due = draftLine(T, 'Goal readings due');
+    assert.ok(due.includes('g-20261201-000000002-owner (goal ready)'), `a ready goal is owed a reading: ${due}`);
+    assert.ok(!due.includes('g-20261201-000000001-supervisor'), `a draft goal is owed no reading: ${due}`);
+    assert.ok(!due.includes('g-20261201-000000003-supervisor'), `a goal with no status is owed no reading: ${due}`);
   } finally { T.done(); }
 });

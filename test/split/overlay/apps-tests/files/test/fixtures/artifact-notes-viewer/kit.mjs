@@ -133,8 +133,8 @@ export async function notes(t, name) {
   const { F, visit, sub } = await harness(t, name);
   const N = landPricing(F);
   const AV_WT = '#artifact/wt/plan-pricing/pricing', AV_MAIN = '#artifact/main/pricing';
-  // kit-273: the kit's own heads (#library?p=…) are the app's to port; in the tree they are the old pair above
-  const AV_WT_P = AV_WT, AV_MAIN_P = AV_MAIN;
+  // their own heads (kit-273), cold or over #library: the old pair above still opens them (the artifact-notes-press files)
+  const AV_WT_P = `#library?p=${encodeURIComponent('artifact/wt/plan-pricing/pricing')}`, AV_MAIN_P = `#library?p=${encodeURIComponent('artifact/main/pricing')}`;
   const SHOTS = path.join(F.old, 'docs/devteam/run/shots');
   // a 1x1 PNG, light and dark
   const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
