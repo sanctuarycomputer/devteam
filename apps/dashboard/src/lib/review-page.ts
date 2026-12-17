@@ -20,7 +20,7 @@ const wired: { [k: string]: Fn } = {};
 const SEAMS = ["$","esc","subj","empty","cardHead","nextChip","nextTime","rankWhy","tlink","when","who","words","qplain","qinline","qblock","linkOf","rankRow","press","cardFields","putBackCard","answerPress","markAnswered","seenHash","peekHide","openFile","sha256Js","compoundBox","qSubject","qRiskAge","qAnswer","flash","unflash","toast"] as const;
 // kit-1759: two more, each a stub's unfilled value until wired (lib/question-detail.ts's qTooLong, attachments'
 // sendable), and the note's limit, none until wired: a caller that wires only the seams above sends as before
-const OPT_SEAMS = ['qTooLong', 'sendable'] as const;
+const OPT_SEAMS = ['qTooLong', 'sendable', 'reportFailure'] as const;
 let Q_WORDS_MAX = Infinity;
 export type ReviewWire = { shell: Loose; reviewState: typeof ReviewState; peeksState: Loose; viewerState: Loose; goalsState: Loose; wordsState: Loose; Q_WORDS_MAX: number } & { [k in (typeof SEAMS)[number]]: Fn } & { [k in (typeof OPT_SEAMS)[number]]: Fn };
 // each key given replaces that key; the rest keep theirs
@@ -43,6 +43,8 @@ const $ = (...a: Loose[]) => need('$')(...a);
 const opt = (n: string, unfilled: () => Loose) => (...a: Loose[]) => (typeof wired[n] === 'function' ? wired[n](...a) : unfilled());
 const qTooLong = opt('qTooLong', () => '');
 const sendable = opt('sendable', () => ({ why: '', files: [] }));
+// kit-1706: data's reportFailure (views/data/failures.ts), for pushDraft's report
+const reportFailure = opt('reportFailure', () => undefined);
 const esc = (...a: Loose[]) => need('esc')(...a);
 const subj = (...a: Loose[]) => need('subj')(...a);
 const empty = (...a: Loose[]) => need('empty')(...a);
@@ -468,11 +470,17 @@ export async function pushDraft(me?: Loose) {
   me.saveTimer = null;
   me.pending = null;
   if (!d) return;
+  let status: Loose = null;
   try {
     const r = await fetch('/api/review-draft', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: me.qid, ...d }), keepalive: JSON.stringify(d).length < 60000 });
+    status = r.status;
     const out = await r.json();
     if (me.saved) me.saved.server = r.ok ? 'ok' : out.error || 'failed';
   } catch (e: Loose) { if (me.saved) me.saved.server = e.message; }
+  // for the operator, once until a draft saves again: an outage's every keystroke is one failure
+  const failed = !(status >= 200 && status < 300);
+  if (failed && !me.draftFailed) reportFailure({ action: 'review-draft', status: status ?? undefined, id: me.qid });
+  me.draftFailed = failed;
   if (reviewState.RV === me) showSaved();
 }
 
