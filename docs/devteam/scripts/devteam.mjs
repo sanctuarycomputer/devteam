@@ -32554,8 +32554,7 @@ const THREAD_SESSION_TARGETS = Object.freeze({ warm: { p50: 10, p90: 30 }, cold:
 // such ref (never synced, or pruned after a merge), the newest "merged chore-log" act; with neither,
 // the log's first line, so a repo that never synced gets LOG_UNSYNCED_HOURS of logging first. What
 // log-sync would carry is run/log's newest line: each live file's last line, from the fold's tails,
-// not a pass over the lines; an outside file is in no fold, so the end of the file itself is read.
-// Raised when that line is over LOG_UNSYNCED_HOURS newer; null otherwise.
+// not a pass over the lines. Raised when that line is over LOG_UNSYNCED_HOURS newer; null otherwise.
 const LOG_UNSYNCED_HOURS = 24;
 function logUnsynced() {
   if (!commonDir || !projectInRepo) return null;
@@ -32566,7 +32565,8 @@ function logUnsynced() {
   try { live = fs.readdirSync(liveLogDir()).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)); } catch { return null; }
   // an outside folder that can't be listed hides only its own lines: log-sync names it, and the rest still count
   try { outside = outsideDirs()[0]; } catch {}
-  // an outside file's last whole line: four lines' worth from its end hold one, past a half-written one
+  // an outside file is in no fold, so the end of the file itself is read: its last whole line, which four
+  // lines' worth from its end hold, past a half-written one
   const lastOf = (f) => {
     let fd, text = '';
     try { fd = fs.openSync(path.join(liveLogDir(), f), 'r'); const size = fs.fstatSync(fd).size, b = Buffer.alloc(Math.min(size, 4 * LINE_MAX)); text = b.toString('utf8', 0, fs.readSync(fd, b, 0, b.length, size - b.length)); } catch {} finally { if (fd !== undefined) fs.closeSync(fd); }
