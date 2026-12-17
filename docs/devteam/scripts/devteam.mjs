@@ -35412,7 +35412,44 @@ function newMove(subject, title, o) {
   if (!m.quiet && o.stalledNow) Object.assign(m, { flag: 'stalled', rung: 2 });
   // an owed move whose finding has been acked through the budget is stuck, as a stalled one is
   if (m.rung === 1 && moveAcked(m)) m.rung = 2;
+  // owed or stalled by age alone, and its own finding set aside with a reason since it began
+  // (moveAckWait): a recorded wait, not a stuck one, while that ack lives. A move stalled at once
+  // (stalledNow: a broken graph, T9b and T9c, a stopped merge line) stays stuck, and so does one acked
+  // through the budget. What it was raised as is kept off the contract (setAside, not enumerable:
+  // moves --json and the cache never carry it); the readers that judge stuck work (moveFindings,
+  // stuckMovesOf, stuckItems) read the move as raised, { ...m, ...m.setAside }
+  const w = !o.stalledNow && ['owed', 'stalled'].includes(m.flag) && !moveAcked(m) ? moveAckWait(m) : null;
+  if (w) {
+    const raised = { flag: m.flag, rung: m.rung, words: m.words };
+    Object.assign(m, { flag: 'waiting', rung: 0, words: `${m.words}; set aside until ${w.until.slice(0, 16)}Z: ${w.reason}` });
+    Object.defineProperty(m, 'setAside', { value: raised, enumerable: false, configurable: true });
+  }
   return m;
+}
+// The newest live ack on a move's own finding of the kind it is in now (move-owed while owed,
+// move-stalled while stalled, as metrics' ackOf matches them), written with a reason (ack: source ack)
+// by the supervisor or the owner since the move began. A stalled move is set aside only by a dated ack
+// (ack --next --by; supervisor.md §3, step 9). An ack lives as metrics reads it: a dated one until its
+// until, at most ACK_BY_MAX_DAYS from when it was written; any other finding_ack_hours. An ack of a
+// cover is on the cover, never on the move; a move-owed ack never carries over once the move stalls;
+// the owner's Inbox Yes (source question) sets no move aside here. { kind, reason, until }, or null.
+function moveAckWait(m, now = Date.now()) {
+  const kind = m.flag === 'owed' ? 'move-owed' : 'move-stalled';
+  const since = Date.parse(m.since);
+  const lines = memo('move-ack-lines', () => {
+    const out = new Map();
+    for (const o of logObjects('observation')) {
+      if (o.kind !== 'finding-ack' || o.source !== 'ack' || !/^move-(?:owed|stalled) /.test(String(o.subject ?? '')) || !['supervisor', 'owner'].includes(writerClass(o.created_by))) continue;
+      if (typeof o.detail === 'string' && o.detail.trim()) out.set(o.subject, [...(out.get(o.subject) ?? []), o]);
+    }
+    return out;
+  });
+  const dated = (a) => typeof a.until === 'string';
+  const end = (a) => (dated(a) ? Math.min(Date.parse(a.until), Date.parse(a.created_at) + ACK_BY_MAX_DAYS * DAY) : Date.parse(a.created_at) + moveSetting('finding_ack_hours') * 3600000);
+  const a = (lines.get(`${kind} ${moveKeyOf(m)}`) ?? [])
+    .filter((x) => !(Date.parse(x.created_at) < since) && (kind === 'move-owed' || dated(x)) && end(x) > now)
+    .sort(byTime).at(-1);
+  return a ? { kind, reason: a.detail.trim(), until: new Date(end(a)).toISOString() } : null;
 }
 // Rung 2 from acks: the move's own finding (move-owed or move-stalled on its subject) or a covering
 // finding on a subject of its own (not "*") set aside ack_budget times since the move began.
@@ -35425,7 +35462,8 @@ function moveAcked(m) {
 }
 // A copied move: its source's holder, since, flag and rung (and what it is, unless the row says),
 // on this subject, via the source. Never its wait: that is the held ticket's own (next-move@1).
-const copiedMove = (subject, title, src, o = {}) => { const { wait, ...rest } = src; return { ...rest, ...o, subject, title, via: src.subject }; };
+// A copy of a move set aside by an ack keeps what it was raised as (setAside), so it reads as its source does wherever stuck work is judged.
+const copiedMove = (subject, title, src, o = {}) => { const { wait, ...rest } = src; const c = { ...rest, ...o, subject, title, via: src.subject }; if (src.setAside) Object.defineProperty(c, 'setAside', { value: src.setAside, enumerable: false, configurable: true }); return c; };
 // Waiting or stalled (one rule, wherever a wait shows). A move that waits on tickets is resolved down
 // to its roots: the tickets in its line that wait on no other (in flight, held, asking the owner,
 // ready, or stuck). It is waiting while every root is healthy, and stalled only when one is stuck:
@@ -36239,6 +36277,9 @@ function cmdMoves() {
 // (their chain's stuck roots, or a goal copying the root's own move): one finding for them all,
 // keyed on the root, since the goals' copies (via) raise none.
 function moveFindings(moves, raised, now = Date.now()) {
+  // a move set aside by an ack as it was raised (newMove's setAside): its finding is raised, and
+  // metrics lists it as acknowledged with that ack
+  moves = moves.map((m) => (m.setAside ? { ...m, ...m.setAside } : m));
   const covers = (m, c, f) => f.kind === c.kind && (c.subject === '*' ? m.flag !== 'stalled' : f.severity === 'high' && String(f.subject) === c.subject);
   const covered = (m) => (m.covered_by ?? []).some((c) => raised.some((f) => covers(m, c, f)));
   const ageOf = (since) => { const t = Date.parse(since); if (Number.isNaN(t)) return 'since ?'; const min = Math.max(0, Math.floor((now - t) / 60000)); return min < 120 ? `${min} min` : min < 2880 ? `${Math.floor(min / 60)} h` : `${Math.floor(min / 1440)} d`; };
@@ -36290,7 +36331,8 @@ const stuckMoveOf = (kind, subject, moves) => stuckMovesOf(kind, subject, moves)
 // Every one it belongs to: a cover may speak for several moves (a repo's unowned-files for each of its
 // tickets that can't start).
 function stuckMovesOf(kind, subject, moves) {
-  return moves.filter((m) => m.flag === 'stalled' && m.rung === 2 && !m.quiet && !m.via
+  // a move set aside by an ack as it was raised (newMove's setAside)
+  return moves.map((m) => (m.setAside ? { ...m, ...m.setAside } : m)).filter((m) => m.flag === 'stalled' && m.rung === 2 && !m.quiet && !m.via
     && ((kind === 'move-stalled' && subject === `${m.subject} ${m.move}:${m.ref?.id ?? ''}`)
       || (m.covered_by ?? []).some((c) => c.subject !== '*' && c.kind === kind && c.subject === subject)));
 }
@@ -36314,6 +36356,9 @@ function longChainFindings(moves, now = Date.now(), why = () => null) {
   const out = [];
   for (const m of moves) {
     if (!m.subject.startsWith('goal:') || m.flag !== 'waiting') continue;
+    // a goal's own copy of a move set aside by an ack is a recorded wait, not a line (a line behind a
+    // set-aside root, chain, still is one); a copy that lost setAside to a rest spread is found by its source
+    if (!m.chain && (m.setAside || (m.via && moves.find((x) => x.subject === m.via)?.setAside))) continue;
     // waiting on the owner (its own move, or a root's): the question names it, no cut can help
     if (m.holder === 'owner' || (m.chain?.roots ?? []).some((r) => r.holder === 'owner')) continue;
     const days = (now - Date.parse(m.since)) / 86400000;
@@ -36396,6 +36441,8 @@ const ARTIFICIAL_STUCK_DAYS = 3;
 // ticket with a real wait or none. heldBack, a Set when given, gets the key (moveKeyOf) of each move
 // left out for its artificial waits alone, so unattendedHigh can count it as listed.
 function stuckItems(moves, now = Date.now(), heldBack = null) {
+  // a move set aside by the supervisor's ack still counts: as raised (newMove's setAside)
+  moves = moves.map((m) => (m.setAside ? { ...m, ...m.setAside } : m));
   const over = 2 * moveSetting('next_move_stall_hours') * 3600000;
   const yes = logObjects('observation').map((o) => [o, ownerRuling(o, now)]).filter(([, r]) => r);
   const raised = yes.length ? new Map(moveFindings(moves, [], now).map((f) => [f.subject, f])) : null;
