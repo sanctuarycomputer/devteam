@@ -7,7 +7,7 @@ import { useEffect } from 'react';
 import { expose } from '@shared/compat';
 import { dbTable, fleetSwitch, goalSteps, heartbeat, props, statusPill, tabBar } from '@shared/shell/shell';
 import { hubShellState } from './state';
-import { getTerm, keyOf, select, setTerm } from './panes';
+import { getTerm, keyOf, select, selectSettings, setTerm } from './panes';
 import { fleetAsk } from './fleet';
 import { alphaLink } from './alpha-link';
 import { GONE_MS, bootHub, draw, findBox, paintOvTab, paintTab, pushControl, viewOnly } from './boot';
@@ -26,6 +26,8 @@ expose('keyOf', keyOf);
 expose('paintOvTab', paintOvTab);
 expose('paintTab', paintTab);
 expose('select', select);
+// kit-1765: hub.html's top-level selectSettings, called by test/presence-hub-cursors.test.mjs (H3c)
+expose('selectSettings', selectSettings);
 expose('viewOnly', viewOnly);
 // kit-1450: flash@1's five names are registered by bootHub(), once its zone is bound (boot.ts; final-1 F1)
 // kit-1450: a carry-over, not a COMPAT function: test/flash-hub.test.mjs:296 calls it in the page
