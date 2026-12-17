@@ -15,6 +15,7 @@ import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import module from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -111,6 +112,50 @@ if (!PRINT) test('stubs: one that gives something else while still listed as unf
     try { assert.throws(() => gives(n), assert.AssertionError, n); } finally { parts[n] = was; }
   }
 });
+
+// ---- the loader (contract-1, d-20261217-001642126): parts written to a folder of the test's own, each loaded alone ----
+async function partsIn(files, fn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kit-1758-part-'));
+  try {
+    for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, f), text);
+    return await fn(dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+if (!PRINT) test('loadPart: a part that reads an import at load fails; one that reads it in a function loads', () => partsIn({
+  'at-load.ts': "import { esc } from '../shell';\nexport const A: string = esc('a');\n",
+  'in-function.ts': "import { esc } from '../shell';\nexport function f(): string { return esc('a'); }\n",
+  'indented.ts': "  import { esc } from 'node:no-such-module';\nexport function f() { return esc; }\n",
+}, async (dir) => {
+  await assert.rejects(sharedLoadPart(dir, 'at-load.ts'), /esc read at load \(at-load\.ts\)/);
+  const m = await sharedLoadPart(dir, 'in-function.ts');
+  assert.equal(m.f(), undefined, 'a fake called once loaded gives undefined');
+  assert.equal(typeof (await sharedLoadPart(dir, 'indented.ts')).f(), 'function', 'an indented import is faked, not run');
+}));
+if (!PRINT) test("loadPart: a part's exports are its own: a lost export is missing, and an import passed on fails", () => partsIn({
+  'lost.ts': "import { qaOf } from './other';\nexport function qaTurn() { return qaOf; }\n",
+  'passed.ts': "import { qaOf } from './other';\nexport { qaOf };\n",
+  'passed-const.ts': "import { qaOf } from './other';\nexport const qaHead = qaOf;\n",
+}, async (dir) => {
+  const m = await sharedLoadPart(dir, 'lost.ts');
+  assert.ok(!('qaOf' in m), 'an import is not an export');
+  await assert.rejects(sharedLoadPart(dir, 'passed.ts'), /passed\.ts exports qaOf, which it imports/);
+  await assert.rejects(sharedLoadPart(dir, 'passed-const.ts'), /passed-const\.ts exports qaHead, which it imports/);
+}));
+if (!PRINT) test('loadPart: an import it cannot fake fails the load, and what it names never runs', () => partsIn({
+  'side.mjs': "globalThis[Symbol.for('kit-1758 side ran')] = true;\n",
+  'from.ts': "export { qaOf } from './other';\n",
+  'star.ts': "export * from './other';\n",
+}, async (dir) => {
+  const side = pathToFileURL(path.join(dir, 'side.mjs')).href;
+  fs.writeFileSync(path.join(dir, 'after-code.ts'), `export const x = 1; import '${side}';\n`);
+  fs.writeFileSync(path.join(dir, 'after-comment.ts'), `/* a part */ import '${side}';\nexport const y = 2;\n`);
+  for (const f of ['from.ts', 'star.ts']) await assert.rejects(sharedLoadPart(dir, f), /imports '\.\/other' in a way loadPart can't fake/, f);
+  for (const f of ['after-code.ts', 'after-comment.ts']) await assert.rejects(sharedLoadPart(dir, f), /in a way loadPart can't fake/, f);
+  assert.equal(globalThis[Symbol.for('kit-1758 side ran')], undefined, 'the module it names never ran');
+}));
+
 if (!PRINT) test("stubs: each part's boot hook is run once by thread's client, after bootThread", () => {
   const src = read(`${DASH}views/thread/client.tsx`);
   const body = src.slice(src.indexOf('useEffect(() =>'));
@@ -422,6 +467,7 @@ async function send({ text = 'hello', thread = THREAD, els = {} } = {}) {
   for (const [k, v] of Object.entries(wires)) { try { m.wireThreadSend({ [k]: v }); } catch {} } // a name the module doesn't take yet
   return { el, TL, pressed, go: (words) => { el['tl-c-text'].value = words; m.tlSend(); return pressed[pressed.length - 1]; } };
 }
+
 test('the same words sent again after a failure carry the same Send id, and the turn shown (#830)', async () => {
   const s = await send();
   const first = s.go('hello'), body1 = first.build().body;
