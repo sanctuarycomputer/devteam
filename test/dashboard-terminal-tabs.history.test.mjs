@@ -37,7 +37,7 @@ async function wheel(R) {
   // before that event is dispatched is skipped with it: at 2000 px that leaves the element at its top and xterm's rows
   // lower, where no wheel up moves either again (CI runs 48934150079, 49055248095). A short turn down first, which
   // xterm reads, joins them again
-  if (await R.p.ev(STUCK)) await R.p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...at, deltaX: 0, deltaY: 100 });
+  if (await R.p.ev(STUCK) && (console.log('# k1600 stuck ' + (await R.p.ev(STATE))), true)) await R.p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...at, deltaX: 0, deltaY: 100 });
   await R.p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...at, deltaX: 0, deltaY: -2000 });
 }
 // the wheel turned up until line shows in xterm's rows
@@ -130,7 +130,7 @@ test('terminal S1: the wheel past the top reads earlier lines from history, in o
   await bufferIs(R, [...EARLY.slice(6), ...ROWS(1, 24), ...NEXT(8), 'next 9 changed', ...MORE], 'S1f: 64 lines scrolled off at the limit join once');
 });
 
-test('terminal S2: a pane that shrinks with its cursor on the last row leaves no old rows in the scrollback', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' }, async (t) => {
+for (let n = 1; n <= 20; n++) test(`terminal S2 (${n}/20): a pane that shrinks with its cursor on the last row leaves no old rows in the scrollback`, { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' }, async (t) => {
   const OLD = Array.from({ length: 100 }, (_, i) => `old ${String(i + 1).padStart(3, '0')}`);
   const R = await open(t, { hash: '#overview?th=supervisor', fake: { history: OLD, lines: ROWS(1, 24) } });
   await R.soon(`${screenText()}.includes('screen 24')`, 'the screen drawn');
