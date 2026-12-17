@@ -1,15 +1,16 @@
 // What the Threads panel's test files share (kit-226 split test/dashboard-threads-sidebar.test.mjs): the dashboard and Chrome on a threads fixture, and the page reads.
 import assert from 'node:assert/strict';
 import { dashboardOnFreePort } from './kit.mjs';
-import { cleanup, openChrome } from './chrome.mjs';
+import { cleanup, endIfGone, firstLoad, openChrome } from './chrome.mjs';
 
 // A wait on a condition in the page (this file's own copy of dashboard.test.mjs's soonIn): an
-// evaluation that throws is "not yet"; timed out, it says where the tab is and the last error.
+// evaluation that throws is "not yet", unless the page's connection closed, which ends the wait; timed
+// out, it says where the tab is and the last error.
 export const soonIn = (p, ms = 30000, server = null) => async (expr, what) => {
   const end = Date.now() + ms;
   for (;;) {
     let v, err = null;
-    try { v = await p.ev(expr); } catch (e) { err = e; }
+    try { v = await p.ev(expr); } catch (e) { endIfGone(e, what); err = e; }
     if (v) return v;
     if (Date.now() > end) {
       const at = await p.ev('[location.href, document.title, document.readyState]').catch((e) => e.message);
@@ -45,30 +46,33 @@ export async function open(t, F, hash) {
   later(() => F.done());
   const { dash, port } = await dashboardOnFreePort(F.old, F.env({}));
   later(() => dash.stop());
-  const chrome = await openChrome();
-  later(() => chrome.close());
-  const p = await chrome.newPage();
-  later(() => p.close());
-  await p.send('Page.enable');
-  await p.send('Runtime.enable');
-  const size = (width, height) => p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-  await size(1440, 900);
-  // knobs for widening races, each doing nothing unless set:
-  // DEVTEAM_TEST_CPU_THROTTLE=n runs the page n times slower, as on a loaded runner
-  if (process.env.DEVTEAM_TEST_CPU_THROTTLE) await p.send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.DEVTEAM_TEST_CPU_THROTTLE) });
-  // DEVTEAM_TEST_SLIDE_MS=ms makes every slide (--dur) that long
-  if (process.env.DEVTEAM_TEST_SLIDE_MS) await p.send('Page.addScriptToEvaluateOnNewDocument', { source: `document.addEventListener('DOMContentLoaded', () => document.documentElement.style.setProperty('--dur', '${Number(process.env.DEVTEAM_TEST_SLIDE_MS)}ms'))` });
-  // DEVTEAM_TEST_CLICK_GAP_MS=ms waits that long between a click's aim and its press, so anything that moves meanwhile is missed
-  if (process.env.DEVTEAM_TEST_CLICK_GAP_MS) {
-    const gap = Number(process.env.DEVTEAM_TEST_CLICK_GAP_MS);
-    p.click = async (sel) => { const at = await p.at(sel); await new Promise((r) => setTimeout(r, gap)); await p.clickAt(at.x, at.y); };
-  }
-  await p.send('Page.addScriptToEvaluateOnNewDocument', { source: POLL_FAST });
-  await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/${hash}` });
-  const soon = soonIn(p, 30000, () => dash.out());
-  // and loaded (kit-784): until the load event, Chrome makes a script's hash change with no user gesture (every
-  // p.ev here) replace the entry rather than add one, so a Back or a close after it would land off the page
-  await soon('document.readyState === "complete" && typeof DATA === "object" && DATA !== null && TL.have > 0', 'the page and its threads read');
+  const { chrome, p, size, soon } = await firstLoad(t, async () => {
+    const chrome = await openChrome();
+    later(() => chrome.close());
+    const p = await chrome.newPage();
+    later(() => p.close());
+    await p.send('Page.enable');
+    await p.send('Runtime.enable');
+    const size = (width, height) => p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    await size(1440, 900);
+    // knobs for widening races, each doing nothing unless set:
+    // DEVTEAM_TEST_CPU_THROTTLE=n runs the page n times slower, as on a loaded runner
+    if (process.env.DEVTEAM_TEST_CPU_THROTTLE) await p.send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.DEVTEAM_TEST_CPU_THROTTLE) });
+    // DEVTEAM_TEST_SLIDE_MS=ms makes every slide (--dur) that long
+    if (process.env.DEVTEAM_TEST_SLIDE_MS) await p.send('Page.addScriptToEvaluateOnNewDocument', { source: `document.addEventListener('DOMContentLoaded', () => document.documentElement.style.setProperty('--dur', '${Number(process.env.DEVTEAM_TEST_SLIDE_MS)}ms'))` });
+    // DEVTEAM_TEST_CLICK_GAP_MS=ms waits that long between a click's aim and its press, so anything that moves meanwhile is missed
+    if (process.env.DEVTEAM_TEST_CLICK_GAP_MS) {
+      const gap = Number(process.env.DEVTEAM_TEST_CLICK_GAP_MS);
+      p.click = async (sel) => { const at = await p.at(sel); await new Promise((r) => setTimeout(r, gap)); await p.clickAt(at.x, at.y); };
+    }
+    await p.send('Page.addScriptToEvaluateOnNewDocument', { source: POLL_FAST });
+    await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/${hash}` });
+    const soon = soonIn(p, 30000, () => dash.out());
+    // and loaded (kit-784): until the load event, Chrome makes a script's hash change with no user gesture (every
+    // p.ev here) replace the entry rather than add one, so a Back or a close after it would land off the page
+    await soon('document.readyState === "complete" && typeof DATA === "object" && DATA !== null && TL.have > 0', 'the page and its threads read');
+    return { chrome, p, size, soon };
+  });
   // a reload: the old document marked, then a new one (without the mark) with its data and threads read
   const reload = async () => {
     await p.ev('window.__old = true; void 0');

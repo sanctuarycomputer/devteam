@@ -4,7 +4,7 @@
 import { appPath } from '../../../shared/paths';
 import { $, SLUG_RE, TEXT, fail, frameOk, renderPageSel, renderPages, setState, showRepo, state, type Json } from './page';
 import { connect, syncBody, takeDoc } from '../sync';
-import { hashPage, showPage } from '../panels';
+import { showHash } from '../panels';
 import { connectPresence, onVisibility } from '../presence';
 
 export async function start(): Promise<void> {
@@ -15,9 +15,11 @@ export async function start(): Promise<void> {
   state.slug = slug;
   $('title').textContent = slug;
   document.title = `${slug} · canvas`;
+  // ?at=main reads main's copy (read-only, session null); no other value is passed on
+  const atMain = new URLSearchParams(location.search).get('at') === 'main' ? '&at=main' : '';
   let res: Response;
   try {
-    res = await fetch(`/api/canvas/doc?slug=${encodeURIComponent(slug)}`, { credentials: 'same-origin', cache: 'no-store' });
+    res = await fetch(`/api/canvas/doc?slug=${encodeURIComponent(slug)}${atMain}`, { credentials: 'same-origin', cache: 'no-store' });
   } catch {
     return fail(TEXT.notLoaded);
   }
@@ -32,7 +34,7 @@ export async function start(): Promise<void> {
   showRepo(body.repo);
   renderPages();
   renderPageSel();
-  showPage(hashPage());
+  showHash();
   syncBody();
   // main's copy (session null) is read-only: no socket, no editing
   if (state.session !== null) { connect(); connectPresence(); if (document.visibilityState !== 'visible') onVisibility(); }

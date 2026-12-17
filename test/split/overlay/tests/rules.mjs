@@ -19,10 +19,13 @@ import { fileURLToPath } from 'node:url';
 export const CLI = 'docs/devteam/scripts/devteam.mjs';
 export const CLI_HELPER = 'test/lib/cli-source.mjs';
 export const GATEWAY_HELPER = 'test/lib/gateway-source.mjs'; // written by the gateway's area
+// The helpers that find the kit's code by name or by its text, whichever script holds it: they read each script
+// as it is, so the single file's text would show them every declaration a second time.
+export const KIT_READERS = ['test/lib/kit-code.mjs', 'test/lib/kit-line.mjs'];
 
 // The files the rule reads: every .mjs under test/ (the fixtures' helpers too) but the split's own, its
-// tests and the two helpers. The gateway's rewrite keeps kit-894's set, which leaves the fixtures out.
-export const isTestFile = (f) => /^test\/.*\.mjs$/.test(f) && !f.startsWith('test/split/') && !f.startsWith('test/split-') && f !== CLI_HELPER && f !== GATEWAY_HELPER;
+// tests, the two helpers it writes and KIT_READERS. The gateway's rewrite keeps kit-894's set, which leaves the fixtures out.
+export const isTestFile = (f) => /^test\/.*\.mjs$/.test(f) && !f.startsWith('test/split/') && !f.startsWith('test/split-') && f !== CLI_HELPER && f !== GATEWAY_HELPER && !KIT_READERS.includes(f);
 export const gatewayFile = (f) => isTestFile(f) && !f.startsWith('test/fixtures/');
 // A file another area of this overlay writes whole from its files/ (package-release's
 // test/release/package-check.mjs) is that area's: the rule leaves it, since two areas that change one

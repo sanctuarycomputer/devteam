@@ -138,6 +138,9 @@ test('flash A6: the zone keeps its place and covers nothing, sits between the pa
   const { p, dashUrl, hubUrl } = await boot(t);
   const R = (sel) => `(() => { const e = document.querySelector(${JSON.stringify(sel)}); const r = e.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right), h: Math.round(r.height) }; })()`;
   await open(p, dashUrl, DASH_READY);
+  // the page writes #overview into its own URL as it first routes; when its deferred scripts are still loading then,
+  // Chrome scrolls to that section as parsing ends (kit-1869, the page's to fix). open returns after that: back to the top
+  await p.ev('(window.scrollTo(0, 0), true)');
   await theme(p, 'light');
   // pushes down, covering nothing: the page starts where the zone ends, and the zone is what's on top of its own box
   for (const [w, h] of [[1440, 900], [720, 800], [390, 844]]) {

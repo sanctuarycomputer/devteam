@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { fleetFixture, json, line } from './kit.mjs';
 
 export { json, line };
@@ -71,6 +72,5 @@ export function project(name, settings = null) {
 // hours from now to its hold date's end (the day after today, UTC), and more past it
 export const pastToday = (more) => Math.ceil((Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`) + 24 * H - Date.now()) / H) + more;
 
-
-// devteam.mjs, read once, for the tests that run its functions alone
-export const SRC = fs.readFileSync(new URL('../../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
+// the checkout's kit, whose functions the tests take by name (kit-code.mjs)
+export const KIT = fileURLToPath(new URL('../../docs/devteam', import.meta.url));
