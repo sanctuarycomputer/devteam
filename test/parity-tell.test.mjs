@@ -103,6 +103,7 @@ test('T10: a failing test whose name holds an id the kit makes is the same test 
   // an operator's id ends in six random hex characters
   assert.deepEqual(names([F(A, 'ot-20261216-165212890-0a1b2c opens')], [F(A, 'ot-20261215-064907445-ffee99 opens')]), [], 'an operator thread\'s id');
   assert.deepEqual(names([F(A, 'ou-20261216-165212890-0a1b2c')], [F(A, 'ou-20261215-064907445-ffee99')]), [], 'an operator turn\'s id');
+  assert.deepEqual(names([F(A, 'ou-20261216-165212890-0a1b2c opens')], [F(A, 'ot-20261215-064907445-ffee99 opens')]), ['ou-20261216-165212890-0a1b2c opens'], 'an operator thread\'s id and a turn\'s are two kinds');
   // nothing else is normalised: a plain number, a date, a kind, a writer, a ticket, a sha, digits that are no id
   for (const [a, b] of [['keeps 20 rows', 'keeps 21 rows'], ['on 2026-12-15', 'on 2026-12-16'], ['20261215-064907445', '20261216-165212890'], ['g-20261215-064907445-supervisor', 'q-20261216-165212890-supervisor'],
     ['m-20261215-064907445-supervisor', 'm-20261216-165212890-owner'], ['kit-1784 lands', 'kit-1785 lands'], ['at 0a1b2c3d', 'at 4e5f6a7b'], ['x-12345678-123456789', 'x-12345678-123456780'], ['log-20261215-064907445', 'log-20261216-165212890'], ['g-20261215-0649074451', 'g-20261216-1652128901'], ['kit-x-20261215-064907445', 'kit-x-20261216-165212890']]) {
