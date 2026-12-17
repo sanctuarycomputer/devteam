@@ -1,0 +1,28 @@
+{
+  "file": "test/split-gateway.test.mjs",
+  "source_sha256": "72c83a976b2c43d55c1452a3e1a527f67f2dfa3bfe5bc8115f6c7eb009fa36db",
+  "authors": [
+    "kit-1777-release-and-gateway-tests-on-the-package"
+  ],
+  "reviewer": "kit-1777's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "G1a: the gateway area is applied whole, and nothing of it is stale",
+      "tree": "skipped",
+      "why": "It judges the split tool: a split made at HEAD, its report, its --verify or its overlay. A split tree (package.json devteam.layout 2), like the package, is already split: the tool hands it back with no split and no report, so it skips there (ruling d-20261217-183609845).",
+      "split_tool": {
+        "ships_nothing": "It checks only the split's report: every item of the gateway area applied, none stale. What the gateway ships is checked in the tree by this file's G1b to G1d (the entry and its modules), G2 (its exports), G4 (the tests that run on it), G5a to G5c (where it runs from) and G6 (the Dockerfile that copies it).",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "G3: test/lib/gateway-source.mjs gives the single file's text, but for the here line the overlay rewrote",
+      "tree": "skipped",
+      "why": "It judges the split tool: a split made at HEAD, its report, its --verify or its overlay. A split tree (package.json devteam.layout 2), like the package, is already split: the tool hands it back with no split and no report, so it skips there (ruling d-20261217-183609845).",
+      "split_tool": {
+        "ships_nothing": "It compares the overlay's gateway-source.mjs with the single file cloud/gateway.mjs, which the tree no longer has. The tests that read the gateway's text through gateway-source.mjs run in the tree in G4 and pass there.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    }
+  ]
+}
