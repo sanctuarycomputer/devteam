@@ -31,10 +31,10 @@ index ea35c57..54e51ab 100644
    assert.doesNotThrow(() => vm.runInContext(JS, vm.createContext({})), 'the block runs in an empty context');
 -  const names = [...JS.matchAll(/^(?:const|let|function|class) ([A-Za-z_$][\w$]*)/gm)].map((m) => m[1]);
 -  assert.deepEqual(names, NAMES, 'the same top-level names as at main');
-+  // kit-1764: the block is two files: the shell's names (all of main's but SUBPAGES, which kit-1565 ports) and the
++  // kit-1764: the block is two files: the shell's names (all of main's but the presence client's) and the
 +  // presence client's, after the port's wiring
 +  const top = (src) => [...src.matchAll(/^(?:const|let|function|class) ([A-Za-z_$][\w$]*)/gm)].map((m) => m[1]);
-+  assert.deepEqual(top(lib('shared', 'shell', 'shell.js')), NAMES.filter((n) => n !== 'SUBPAGES' && !PRES_NAMES.includes(n)), 'the same top-level names as at main');
++  assert.deepEqual(top(lib('shared', 'shell', 'shell.js')), NAMES.filter((n) => !PRES_NAMES.includes(n)), 'the same top-level names as at main');
 +  assert.deepEqual(top(lib('shared', 'presence', 'index.js')), ['UNFILLED', 'escHtml', 'WIRED', 'wirePresence', ...PRES_NAMES], 'the same top-level presence names as at main, after the wiring');
 +  assert.deepEqual(NAMES.filter((n) => PRES_NAMES.includes(n)), PRES_NAMES);
  });
