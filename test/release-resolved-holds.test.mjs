@@ -46,7 +46,7 @@ const logFiles = () => { const d = path.join(F.old, 'docs/devteam/run/log'); ret
 // the lines added to the log since a logFiles() read (each file only grows: checked in C4)
 const added = (was, now) => Object.entries(now).flatMap(([f, text]) => text.slice((was[f] ?? '').length).split('\n').filter(Boolean).map((l) => ({ file: f, raw: l, ...JSON.parse(l) })));
 
-const RELEASED = ['rh-10-one', 'rh-11-two'];
+const RELEASED = ['rh-10-one', 'rh-11-two', 'rh-12-reopen-sup'];
 const LEFT = {
   'rh-20-owner': "the owner's hold",
   'rh-21-qyes': 'a question answered Yes',
@@ -73,6 +73,12 @@ before(() => {
   hold('rh-10-one', ['rh-01-base']);
   add('rh-11-two', ['rh-02-also']);
   hold('rh-11-two', ['rh-01-base', 'rh-02-also'], ['--until', until()]);
+  // the supervisor's own hold, closed done elsewhere and reopened: put back, still the supervisor's (final-2b F2)
+  add('rh-12-reopen-sup');
+  hold('rh-12-reopen-sup', ['rh-01-base']);
+  F.hand('supervisor', { type: 'ticket', op: 'set', id: 'rh-12-reopen-sup', done_elsewhere: { commit: 'c'.repeat(40), pr: null, why: 'built by another ticket', landed_at: new Date().toISOString(), held_before: { held: DONE, held_for: ['rh-01-base'], held_until: null } }, held: null, held_for: null, held_until: null }, 0);
+  P.sup(['ticket', 'set', 'rh-12-reopen-sup', '--json', JSON.stringify({ done_elsewhere: null })]);
+  assert.deepEqual([show('rh-12-reopen-sup').held, show('rh-12-reopen-sup').held_for], [DONE, ['rh-01-base']], 'the reopen put the supervisor\'s hold back');
   // left alone
   add('rh-20-owner');
   F.hand('owner', { type: 'ticket', op: 'set', id: 'rh-20-owner', held: DONE, held_for: ['rh-01-base'] }, 0);

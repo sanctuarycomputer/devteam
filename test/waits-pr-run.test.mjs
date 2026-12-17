@@ -125,7 +125,7 @@ const line = (by, body) => { const at = new Date().toISOString(); fs.appendFileS
 if (id === 'pr-17-late-sup') line('supervisor', { type: 'ticket', id, held: 'waits on pr:home#13', held_for: ['pr:home#13'] });
 if (id === 'pr-18-late-owner') line('owner', { type: 'ticket', id, held: 'the owner holds it again', held_for: ['pr:home#11'] });
 `);
-    const r = P.F.run(P.F.old, ['observe-metrics'], { ...F.env, DEVTEAM_TEST_BEFORE_RELEASE: hook });
+    const r = P.F.run(P.F.old, ['observe-metrics'], { ...F.env, DEVTEAM_TEST: '1', DEVTEAM_TEST_BEFORE_RELEASE: hook });
     assert.equal(r.status, 0, r.err || r.out);
     const a = json(P.sup(['ticket', 'show', 'pr-17-late-sup']));
     assert.deepEqual([a.held, a.held_for], ['waits on pr:home#13', ['pr:home#13']], "pr-17: the supervisor's hold placed in the window stands");
