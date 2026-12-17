@@ -1027,8 +1027,9 @@ const parseAskable = (arg) => (arg === 'none' ? null : /^(?:[1-9]|1\d|20)$/.test
 const KIT_CLASSES = ['governance-edit', 'process-edit', 'gate-change'];
 // Act classes the kit itself defines, constitutional (the supervisor carries them out and reports),
 // kept out of governance/constitution.md so adding one needs no governance edit (IT-1:
-// merge-session, the supervisor's merge of a thread session's PR behind the wall).
-const KIT_ACT_CLASSES = Object.freeze(['merge-session']);
+// merge-session, the supervisor's merge of a thread session's PR behind the wall; kit-1691:
+// clear-wait, observe-metrics releasing a supervisor's hold whose every cause is done).
+const KIT_ACT_CLASSES = Object.freeze(['merge-session', 'clear-wait']);
 // Every setting the kit reads, for the Settings page (dashboardData's settings_all): the defaults'
 // keys, the owner's, and the few read with neither (sensor_scrub: scrubExtra's patterns, checked by
 // merge). A key added to either map shows up with no other edit.
@@ -1803,6 +1804,19 @@ function loadSettings({ origin = false, until = null } = {}) {
       die(`settings.md: the json devteam block is not valid JSON: ${e.message}`);
     }
   }
+  // The tuning when main's settings can't be read though the project is in a repo (kit-1707 final-1 F1):
+  // never the working tree's. No production mark holds (sensorTrust reads every one as stale), salience
+  // is at the kit's defaults, validate still checks what the checkout says, and a warning says why.
+  const tuningUnreadable = (why) => {
+    loadSettings.unlanded = canonical(settingsCache.salience) !== canonical(SETTINGS_DEFAULTS.salience) ? { salience: settingsCache.salience } : {};
+    settingsCache.salience = SETTINGS_DEFAULTS.salience;
+    Object.defineProperty(settingsCache, 'mainSensors', { value: { unreadable: why }, enumerable: false, configurable: true });
+    loadSettings.mainUnreadable = why;
+    if (!process.env.DEVTEAM_QUIET_TUNING) { process.env.DEVTEAM_QUIET_TUNING = '1'; warn(`main's settings can't be read here (${why}): no production mark holds and salience is at the kit's defaults until they can be`); }
+  };
+  // a .git (folder or file) in the project folder or one above it: a checkout, whether or not git runs or
+  // can read it (missing, another owner's, a GIT_DIR naming nothing): never "outside the repo" (final-2 F1)
+  const gitDirAbove = (dir) => { for (let d = path.resolve(dir); ; d = path.dirname(d)) { if (fs.existsSync(path.join(d, '.git'))) return true; if (path.dirname(d) === d) return false; } };
   // The owner's settings count only as they are on main: an edit in a checkout's working tree (or
   // on a branch) takes effect once it lands through a PR that carried the owner's answer. Main is
   // the remote's default branch, so a local main_branch edit can't move it. Before settings.md
@@ -1819,11 +1833,36 @@ function loadSettings({ origin = false, until = null } = {}) {
       || (command === 'operator-thread' && ['start', 'new', 'say', 'reopen'].includes(positional[0]));
     let ref = null;
     let onMain = null;
+    let unreadable = null;
     if (launch) ({ ref, onMain } = readOrigin((why) => die(`${command}: ${why}`)));
     else {
+      // main's ref never from the working tree's main_branch, which an uncommitted edit moves
+      // (kit-1707 final-1 F1): origin's HEAD, else the main_branch a commit (HEAD) holds, else the default
+      // answer's git processes are capped (speed.test): HEAD's settings are read only when origin's HEAD
+      // holds none, and a ref is read at once, with cat-file -e (does it hold settings.md?) only where the
+      // read finds no block. ref is still the first that holds settings.md; onMain its settings, as before.
       const head = git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
-      ref = [head, `origin/${settingsCache.main_branch}`, settingsCache.main_branch].find((r) => r && git(['cat-file', '-e', `${r}:${projectRel}/settings.md`]) !== null);
-      onMain = ref ? settingsAt(ref) : null;
+      const firstHolding = (rs) => {
+        for (const r of rs) {
+          const s = settingsAt(r, { orNull: true });
+          if (s) return [r, s];
+          if (git(['cat-file', '-e', `${r}:${projectRel}/settings.md`]) !== null) return [r, settingsAt(r)];
+        }
+        return [undefined, null];
+      };
+      let refs = [head].filter((r) => typeof r === 'string' && r);
+      [ref, onMain] = firstHolding(refs);
+      if (!ref) {
+        const branch = settingsAt('HEAD', { orNull: true })?.main_branch ?? SETTINGS_DEFAULTS.main_branch;
+        refs = [...new Set([head, `origin/${branch}`, branch])].filter((r) => typeof r === 'string' && r);
+        [ref, onMain] = firstHolding(refs.filter((r) => r !== head));
+      }
+      // adopted but main not readable: settings.md is on a main ref and doesn't parse, or no main ref
+      // resolves while some commit (any ref or HEAD) holds settings.md. Only a main ref git reads with no
+      // settings.md, or a repo where no commit has one, is "not adopted yet": the working tree is all there is.
+      if (!onMain && (ref || (!refs.some((r) => git(['rev-parse', '--verify', '-q', `${r}^{commit}`]) !== null) && !!git(['rev-list', '-1', '--all', '--', `:(top)${projectRel}/settings.md`])))) {
+        unreadable = ref ? `settings.md on ${ref} has no valid json devteam block` : `no main ref (${refs.join(', ')}) resolves here`;
+      }
     }
     if (onMain) {
       const local = Object.keys(OWNER_SETTINGS).filter((k) => canonical(settingsCache[k]) !== canonical(onMain[k]));
@@ -1836,8 +1875,19 @@ function loadSettings({ origin = false, until = null } = {}) {
       const asked = OWNER_ASKABLE.filter((k) => canonical(settingsCache[k]) !== canonical(onMain[k]));
       for (const k of asked) settingsCache[k] = onMain[k];
       if (asked.length && !process.env.DEVTEAM_QUIET_ASKABLE) { process.env.DEVTEAM_QUIET_ASKABLE = '1'; warn(`${asked.join(', ')} here differs from main; it applies as on main, so change it with settings set in the settings chore`); }
+      // the supervisor's tuning (kit-1707): kit-1304 binds what lands on main, so that is what applies
+      const tuned = ['production_sensors', 'salience'].filter((k) => canonical(settingsCache[k]) !== canonical(onMain[k]));
+      loadSettings.unlanded = Object.fromEntries(tuned.map((k) => [k, settingsCache[k]]));
+      loadSettings.mainUnreadable = null;
+      for (const k of tuned) settingsCache[k] = onMain[k];
+      // main's sensor entries beside the checkout's, for sensorTrust: a mark holds only for the entry main
+      // has too, so an unlanded entry can't revive a stale mark (spec-1 F1). Not enumerable: no copy, key
+      // list or canonical() of the settings sees it.
+      Object.defineProperty(settingsCache, 'mainSensors', { value: { sensors: onMain.sensors, sensor_defaults: onMain.sensor_defaults }, enumerable: false, configurable: true });
+      if (tuned.length && !process.env.DEVTEAM_QUIET_TUNING) { process.env.DEVTEAM_QUIET_TUNING = '1'; warn(`${tuned.join(', ')} here differs from main; it applies as on main until a signal-tuning decision lands it through the settings chore`); }
     }
-  }
+    if (unreadable) tuningUnreadable(unreadable);
+  } else if (!commonDir && gitDirAbove(projectDir)) tuningUnreadable(git(['--version']) === null ? 'git does not run here' : 'git can\'t read this checkout');
   return settingsCache;
 }
 
@@ -2304,6 +2354,7 @@ const CLASS_WORDS = Object.freeze({
   'owner-setting': 'Asking for a setting',
   'settings-edit': 'Changing one of its own settings',
   'browser-handover': 'Handing the browser to you for a login',
+  'clear-wait': 'Clearing a wait that is not real',
 });
 // A class in plain words; one the supervisor made up (decide --class, ask --class) shows as unnamed,
 // in its own words, so the gap is visible and the bare id never is. No class, no name.
@@ -8024,7 +8075,10 @@ function cmdValidate() {
   {
     const s = loadSettings();
     const reg = registryProblems(s);
-    errors.push(...reg.errors, ...sensorProblems(s));
+    const unlanded = loadSettings.unlanded ?? {};
+    errors.push(...reg.errors, ...sensorProblems({ ...s, ...unlanded }));
+    if (loadSettings.mainUnreadable) warnings.push(`main's settings can't be read here (${loadSettings.mainUnreadable}): no production mark holds and salience is at the kit's defaults until they can be`);
+    if (Object.keys(unlanded).length) warnings.push(`settings.md here changes ${Object.keys(unlanded).join(', ')}: checked as written here, but not in force until it lands on main (a signal-tuning decision, merged in the settings chore)`);
     // The jobs (kit-162) as this checkout's recurring.json holds them, not main's: a branch's edit
     // to the jobs is what must be checked. settings.md holds no jobs, and a recurring key there is
     // refused (loadSettings copies every key, so a leftover one would still show, read by nothing).
@@ -8858,6 +8912,22 @@ function edgeWhy(ts) {
 // act's text or tmux: it calls none of heldByMap, planners, questions, holdView, countsAsWorker,
 // stoppedLaunch or readyData. ctx is made once per read: { ts, why: edgeWhy(ts), qs: open questions }.
 // Returns null for a ticket it doesn't list (superseded, landed, building).
+// Who placed a hold a reopen put back (kit-1691): ticket set {"done_elsewhere": null} writes the hold
+// the close ended as the supervisor's line, so that line's writer is the writer of the hold before the
+// close (the last update setting held before it, itself perhaps an earlier reopen's, else the ticket's
+// first line). null for any other line, and for a reopen that sets a hold other than the one its close kept.
+function restoredHoldBy(t, u) {
+  if (!u || !('done_elsewhere' in u) || u.done_elsewhere !== null) return null;
+  const ups = t.updates ?? [];
+  const closed = ups.slice(0, ups.indexOf(u)).findLastIndex((x) => x.done_elsewhere && typeof x.done_elsewhere === 'object');
+  if (closed < 0) return null;
+  const kept = ups[closed].done_elsewhere.held_before;
+  // no causes is null in the close and [] in the reopen
+  const same = (a, b) => JSON.stringify(Array.isArray(a) && !a.length ? null : a ?? null) === JSON.stringify(Array.isArray(b) && !b.length ? null : b ?? null);
+  if (!kept || kept.held !== u.held || !same(kept.held_for, u.held_for) || !same(kept.held_until, u.held_until)) return null;
+  const was = ups.slice(0, closed).filter((x) => typeof x.held === 'string' && x.held.trim()).at(-1);
+  return was ? restoredHoldBy(t, was) ?? was.by : t.created_by;
+}
 function waitsOf(t, ctx) {
   const { ts, why, qs } = ctx;
   const BUILT = ['contract', 'build', 'verify', 'final-review', 'merging'];
@@ -8898,7 +8968,7 @@ function waitsOf(t, ctx) {
   if (ownHold) {
     const u = (t.updates ?? []).filter((x) => typeof x.held === 'string' && x.held.trim()).at(-1);
     // the line that set it: the last update setting it, else the ticket's first line (made held)
-    const line = u ? { by: u.by, at: u.at } : (t.updates ?? []).some((x) => 'held' in x) ? null : { by: t.created_by, at: t.created_at };
+    const line = u ? { by: restoredHoldBy(t, u) ?? u.by, at: u.at } : (t.updates ?? []).some((x) => 'held' in x) ? null : { by: t.created_by, at: t.created_at };
     const causes = Array.isArray(t.held_for) ? t.held_for : [];
     // a question's or a chore's end is never read here: holdEnd would read questions() or act text
     const unread = causes.some((c) => /^q-/.test(String(c)) || /^chore:/.test(String(c)));
@@ -27364,6 +27434,60 @@ function observeFindings(m) {
   }
   return n;
 }
+// Each resolved-hold (wait-class@1) released, as ticket release releases it: one set line clearing
+// held, held_for and held_until, and one reversible clear-wait act naming the hold and its causes.
+// A resolved-hold is the supervisor's hold, with at least one cause, none of them a question,
+// external: or chore:, every one resolved (holdEnd done); waitsOf reads that from structured fields,
+// so the release and the count (artificialPast) agree. The owner's holds, a planner's, a hold with a
+// cause open or failed, and one with no cause are never touched. observe-metrics runs it before
+// observeFindings, so a hold released at a tick is never counted. Only held tickets are read (a
+// resolved-hold is one), so the tick pays for a handful, not every ticket. Just before its lines, each
+// is read again from the file (the tick's copy of the log was read before its forge calls): one
+// released, or held again by anyone, since the read is left as it is now. The release line is written
+// under the supervisor file's lock, unless a line about the ticket reached that file after the re-read
+// began (a hold placed while the fold ran: it stands); and a release line the log sets aside (a
+// higher writer's hold written in between) gets no act. Returns how many it released.
+function releaseResolvedHolds() {
+  // the hold's own line, as waitsOf reads it: the last update setting held to text, else the ticket's new line
+  const holdLine = (t) => { const u = (t.updates ?? []).filter((x) => typeof x.held === 'string' && x.held.trim()).at(-1); return u ? `${u.at} ${u.by}` : `${t.created_at} ${t.created_by}`; };
+  const due = readsAtOneSha(() => {
+    const ts = tickets();
+    const ctx = { ts, why: edgeWhy(ts), qs: logObjects('question').filter((q) => (q.status ?? 'open') === 'open' && !q.detail) };
+    const out = [];
+    for (const t of ts.values()) {
+      if (!isHeld(t)) continue;
+      const w = (waitsOf(t, ctx) ?? []).find((x) => x.kind === 'resolved-hold' && x.ref === t.id);
+      if (w) out.push({ id: t.id, causes: [...(t.held_for ?? [])], line: holdLine(t) });
+    }
+    return out;
+  });
+  let n = 0;
+  // the file the release line goes to (appendLog's, as it names it)
+  const supFile = () => path.join(liveLogDir(), logFileFor('supervisor', 'ticket'));
+  for (const { id, causes, line } of due) {
+    // how far the supervisor's file went before the re-read: a line about the ticket past it, the fold may not have seen
+    const f0 = supFile();
+    // as much of the supervisor's file as the re-read folds: the live file with the durable copy's lines
+    const seen = logFileText(path.basename(f0)).length;
+    dropLogCache();
+    const cur = logGet(id);
+    if (!cur || !isHeld(cur) || holdLine(cur) !== line || JSON.stringify(cur.held_for ?? []) !== JSON.stringify(causes)) continue;
+    dieThrows = true;
+    try {
+      // tests only: a step in the window between the re-read and the release line
+      if (process.env.DEVTEAM_TEST && process.env.DEVTEAM_TEST_BEFORE_RELEASE) spawnSync(process.execPath, [process.env.DEVTEAM_TEST_BEFORE_RELEASE, id], { stdio: 'ignore', timeout: 30000 });
+      // a new month's file is read whole, with the old month's file past what the re-read saw
+      const lateLine = (text) => (supFile() === f0 ? text.slice(seen) : `${logFileText(path.basename(f0)).slice(seen)}\n${text}`).split('\n').some((l) => { try { const x = JSON.parse(l); return x.type === 'ticket' && x.id === id; } catch { return false; } });
+      const r = appendLog({ type: 'ticket', op: 'set', id, held: null, held_for: null, held_until: null }, 'supervisor', { unless: (text) => (lateLine(text) ? 'written to since the re-read' : null) });
+      if (r?.held) { warn(`${id}'s resolved hold was not released: the supervisor wrote to it while it was read, so it stands`); continue; }
+      const after = logGet(id);
+      if (!after || isHeld(after)) { warn(`${id}'s release was set aside (held again by a higher writer), so no clear-wait act was written`); continue; }
+      appendLog({ type: 'act', class: 'clear-wait', what: `released ticket ${id}: every cause of its hold is done (${causes.join(', ')})`, refs: [id], reversible: true }, 'supervisor');
+      n++;
+    } catch (e) { warn(`${id}'s resolved hold was not released: ${e?.message ?? e}`); } finally { dieThrows = false; }
+  }
+  return n;
+}
 async function cmdObserveMetrics() {
   supervisorOnly('observe-metrics');
   // the tick's heartbeat: another machine live on this repo stops the tick here
@@ -27381,13 +27505,15 @@ async function cmdObserveMetrics() {
   try { readUntracked(cf); } catch (e) { warn(`couldn't check the repo against the records: ${firstLine(e.message)}`); }
   // the pr: and run: causes' states (observeWaits), for the wait rows: after the chore facts, whose open PRs it reuses
   try { observeWaits.tick(cf); } catch (e) { warn(`couldn't read the PR and run causes: ${firstLine(e.message)}`); }
+  let released = 0;
+  try { released = releaseResolvedHolds(); } catch (e) { warn(`couldn't release the holds whose causes are done: ${firstLine(e.message)}`); }
   const s = observeSpend();
   const learned = writeLearning();
   // the findings are read as metrics reads them (readsAtOneSha): each git question asked once, every
   // ticket branch resolved from one ref listing; asked live, a fleet of hundreds of tickets spent
   // thousands of git processes on it, tens of minutes. Written after, with the caches dropped.
   const found = observeFindings(readsAtOneSha(() => collectMetrics(0)));
-  out(`recorded ${s} spend line(s) and ${found} new observation(s)${learned ? `; ${learned} weekly learning record(s)` : ''}${unfetched.length ? `; ${unfetched.length} repo link(s) not fetched this tick (time budget): ${unfetched.join(', ')}` : ''}${unlisted.length ? `; ${unlisted.length} repo link(s) whose open PRs weren't read this tick (time budget): ${unlisted.join(', ')}` : ''}${skipped.length ? `; ${skipped.length} link(s) not probed this tick (time budget): ${skipped.join(', ')}` : ''}`);
+  out(`recorded ${s} spend line(s) and ${found} new observation(s)${released ? `; released ${released} hold(s) whose causes are done` : ''}${learned ? `; ${learned} weekly learning record(s)` : ''}${unfetched.length ? `; ${unfetched.length} repo link(s) not fetched this tick (time budget): ${unfetched.join(', ')}` : ''}${unlisted.length ? `; ${unlisted.length} repo link(s) whose open PRs weren't read this tick (time budget): ${unlisted.join(', ')}` : ''}${skipped.length ? `; ${skipped.length} link(s) not probed this tick (time budget): ${skipped.join(', ')}` : ''}`);
   // after the tick's line: an older kit's stuck-work question, still open, is closed; that never costs
   // the tick (closeStuckQuestions)
   closeStuckQuestions();
@@ -31317,7 +31443,12 @@ const openTrialsOf = () => {
   const named = new Set(logObjects('observation').filter((o) => o.kind === 'outcome').flatMap((o) => o.refs ?? []));
   return logObjects('act').filter((a) => a.class === 'improvement-trial' && !named.has(a.id));
 };
+// Read at one sha (readsAtOneSha), as metrics reads: which merge landed each ticket comes from one
+// walk of main's history (mainLandings), not an ancestor check per ticket and merge, which on a big
+// fleet ran for half an hour and filled git-facts.json. Every caller writes only after it returns,
+// when the read caches are dropped (kit-1878).
 function retroDraft() {
+  if (!gitReadCache && process.env.DEVTEAM_TEST_LIVE_READS !== '1') return readsAtOneSha(retroDraft);
   const last = lastRetro();
   const sinceMs = last ? Date.parse(last.created_at) : 0;
   const after = (iso) => Date.parse(iso) > sinceMs;
@@ -31499,11 +31630,17 @@ function cmdRetro() {
   }
   if (flags.print) return out(retroDraft());
   const date = dateOnly(nowIso());
+  // tests only: whether a write came while the draft's read caches were still on (as appendLog says it)
+  const traced = (what) => { if (process.env.DEVTEAM_TEST_READ_CACHE_TRACE) process.stderr.write(`${what} write retro: read cache ${gitReadCache || reviewMemo ? 'on' : 'off'}\n`); };
+  traced('worktree');
   const wt = choreWorktree(`retro-${date}`);
   const file = path.join(wt, projectRel, 'retros', `${date}.md`);
   if (fs.existsSync(file) && !flags.force) die(`${path.relative(mainRoot, file)} exists; edit it, or --force to redraft`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${retroDraft()}\n`);
+  // read at one sha after the worktree is made, its caches dropped before the file is written
+  const text = `${retroDraft()}\n`;
+  traced('file');
+  fs.writeFileSync(file, text);
   out(`drafted ${path.relative(mainRoot, file)}\nwrite Summary, Why and What we will change, then:\n  devteam.mjs chore pr retro-${date} --title "retro ${date}"\n  devteam.mjs retro close ${date} --summary "<two lines>" --refs <ids it produced>`);
 }
 
@@ -44073,6 +44210,46 @@ function pruneDutyStart() {
   });
   if (started) out(`prune (daily): running in the background (pid ${started}, nice, idle IO); its report and what needs you come at a later tick`);
 }
+// The entry's cache of compiled code (cli.mjs, cacheFolder; kit-1754), which Node never clears: past max bytes, the
+// kits used longest ago lose their entries, until it is under; never this kit's own. A kit's last use is its folder's
+// date, which a start sets at most once a day (a disk may keep no access times). Only files named as Node names its
+// entries, in folders named as the entry and Node name theirs, the kit's own each a real folder of this user's, mode
+// 0700, inside HOME, with every folder above them up to HOME this user's and writable by no one else;
+// XDG_CACHE_HOME counts inside HOME only. All as for the entry. An entry that goes is compiled again at
+// that kit's next start. A kit's folder stays when it is emptied: a start may have just checked it, and Node would
+// make it again with a looser mode, which the entry then refuses. Returns { freed, failed }: the bytes, and what went wrong in words.
+function compileCacheTrim(max = 128 * 1024 * 1024) {
+  const r = { freed: 0, failed: [] };
+  const uid = process.getuid?.(), home = process.env.HOME;
+  if (uid === undefined || !home) return r;
+  // fn's answer; what is already gone is no failure, anything else is said
+  const tried = (fn, none) => { try { return fn(); } catch (e) { if (e.code !== 'ENOENT') r.failed.push(firstLine(e.message)); return none; } };
+  const held = (d) => { const st = fs.lstatSync(d); return st.isDirectory() && st.uid === uid && (st.mode & 0o777) === 0o700 ? st : null; };
+  const within = (d, kind, re) => tried(() => fs.readdirSync(d, { withFileTypes: true }).filter((e) => e[kind]() && re.test(e.name)).map((e) => path.join(d, e.name)), []);
+  const trim = (cache) => {
+    const top = fs.realpathSync.native(home), real = fs.realpathSync.native(cache), dir = path.join(real, 'devteam', 'compile');
+    const alone = (d) => { const st = fs.statSync(d); return st.uid === uid && !(st.mode & 0o022) && (d === top || alone(path.dirname(d))); };
+    if (!real.startsWith(top + path.sep) || !alone(real) || !held(path.dirname(dir)) || !held(dir)) return;
+    const own = crypto.createHash('sha256').update(fs.realpathSync.native(here)).digest('hex').slice(0, 16);
+    const kits = [];
+    for (const at of within(dir, 'isDirectory', /^[0-9a-f]{16}$/)) {
+      const st = tried(() => held(at), null);
+      if (!st) continue;
+      const nodes = within(at, 'isDirectory', /^v\d+\.\d+\.\d+[\w.-]*$/);
+      const files = nodes.flatMap((v) => within(v, 'isFile', /^[0-9a-f]{8}(\.\w{6})?$/)).map((f) => ({ f, size: tried(() => fs.lstatSync(f).size, 0) }));
+      kits.push({ at, nodes, files, used: st.mtimeMs });
+    }
+    let size = kits.reduce((n, k) => n + k.files.reduce((m, x) => m + x.size, 0), 0);
+    for (const k of kits.sort((a, b) => a.used - b.used)) {
+      if (path.basename(k.at) === own) continue;
+      if (size <= max) continue;
+      for (const { f, size: n } of k.files) tried(() => { fs.unlinkSync(f); size -= n; r.freed += n; });
+      for (const v of k.nodes) { try { fs.rmdirSync(v); } catch {} } // one that still holds something stays
+    }
+  };
+  for (const d of new Set([process.env.XDG_CACHE_HOME, path.join(home, '.cache')])) if (d && path.isAbsolute(d)) tried(() => trim(d));
+  return r;
+}
 // The background run (machine prune --duty): one at a time on the machine, its state written at the end.
 function pruneDutyRun() {
   const file = pruneDutyLockFile();
@@ -44085,9 +44262,12 @@ function pruneDutyRun() {
   if (!mine) { out('prune (daily): another run is going on this machine; left to it'); return; }
   const apply = pruneApplies();
   const r = pruneRun({ apply, deep: true });
+  const cc = compileCacheTrim();
+  const parts = [...(cc.freed ? [`${Math.round(cc.freed / 1048576)} MiB dropped`] : []), ...(cc.failed.length ? [`${plural(cc.failed.length, 'failure')}, first: ${pruneShort(cc.failed[0])}`] : [])];
+  const compiled = parts.length ? `; compiled code: ${parts.join(', ')}` : '';
   pruneWriteState(r);
-  pruneLogAct(`duty ran (${apply ? 'apply' : 'report only'}): ${r.totals.findings} finding(s), ${r.totals.set_aside} set aside, ${r.totals.removed} removed, ${r.totals.stopped} stopped, ${r.totals.report} to report`);
-  out(`prune (daily, ${apply ? 'acted' : 'report only'}): set aside ${r.totals.set_aside}, removed ${r.totals.removed}, stopped ${r.totals.stopped}; freed ${pruneGb(r.totals.freed_bytes)}, ${pruneGb(r.totals.quarantined_bytes)} set aside; reclaimable ${pruneGb(r.totals.reclaimable_bytes)} and ${pruneProcesses(r.totals.reclaimable_processes)}; ${r.totals.report} to report (machine prune lists them)`);
+  pruneLogAct(`duty ran (${apply ? 'apply' : 'report only'}): ${r.totals.findings} finding(s), ${r.totals.set_aside} set aside, ${r.totals.removed} removed, ${r.totals.stopped} stopped, ${r.totals.report} to report${compiled}`);
+  out(`prune (daily, ${apply ? 'acted' : 'report only'}): set aside ${r.totals.set_aside}, removed ${r.totals.removed}, stopped ${r.totals.stopped}; freed ${pruneGb(r.totals.freed_bytes)}, ${pruneGb(r.totals.quarantined_bytes)} set aside; reclaimable ${pruneGb(r.totals.reclaimable_bytes)} and ${pruneProcesses(r.totals.reclaimable_processes)}; ${r.totals.report} to report (machine prune lists them)${compiled}`);
   // left behind by a run that died: its time keeps the next one half an hour off, not every tick
   try { if (readJson(file).pid === process.pid) fs.rmSync(file, { force: true }); } catch {}
 }
@@ -61571,23 +61751,38 @@ function sensorTrust(m, s) {
   const memo = s === undefined ? (sensorTrust.memo ??= new Map()) : null;
   if (memo?.has(m.name)) return memo.get(m.name);
   s ??= loadSettings();
-  const defs = isObj(s.sensor_defaults) ? s.sensor_defaults : {};
-  const { every_minutes: _, ...e } = { ...defs, ...(isObj(s.sensors?.[m.name]) ? s.sensors[m.name] : {}) };
-  e.kind = m.kind;
+  // the probe's blob on main, else (before it lands) the file here
+  let mainBlob = null, blob = null;
   if (m.kind !== 'http') {
-    let blob = null;
     try {
       const rel = `${projectRel}/${probeRel(m)}`;
       const main = projectInRepo ? mainRef() : null;
-      blob = (main && git(['rev-parse', `${main}:${rel}`], mainRoot)) || null;
+      mainBlob = (main && git(['rev-parse', `${main}:${rel}`], mainRoot)) || null;
+      blob = mainBlob;
       if (!blob) { const b = fs.readFileSync(path.join(projectDir, probeRel(m))); blob = crypto.createHash('sha1').update(Buffer.concat([Buffer.from(`blob ${b.length}\0`), b])).digest('hex'); }
     } catch {}
-    e.probe_blob = blob;
   }
   const sorted = (v) => (Array.isArray(v) ? v.map(sorted) : isObj(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
-  const check = `sha256:${crypto.createHash('sha256').update(JSON.stringify(sorted(e))).digest('hex')}`;
+  // the hash of an entry in settings st: its kind m's here, main's own (as sensorEntries resolves it) there
+  const hash = (st, kind, b) => {
+    const defs = isObj(st.sensor_defaults) ? st.sensor_defaults : {};
+    const { every_minutes: _, ...e } = { ...defs, ...(isObj(st.sensors?.[m.name]) ? st.sensors[m.name] : {}) };
+    e.kind = kind ?? e.kind ?? 'http';
+    if (e.kind !== 'http') e.probe_blob = b;
+    return `sha256:${crypto.createHash('sha256').update(JSON.stringify(sorted(e))).digest('hex')}`;
+  };
+  const check = hash(s, m.kind, blob);
+  // kit-1707: with main's entries beside these (loadSettings' pin), the mark holds only when main's entry,
+  // and main's probe blob, give the same hash: an entry or probe not landed can't make a sensor production.
+  // Main's settings unreadable (final-1 F1): no mark holds. No mainSensors at all is judged as before
+  // this ticket, by the entry s has: that is right for kit-1304's settingsAt objects, which are a
+  // commit's own settings, but mainSensors is not enumerable, so a copy of loadSettings() ({ ...s },
+  // loadSettings({ origin: true })) drops it and would be judged by the checkout alone: pass
+  // loadSettings() itself, never a copy (final-1b F2).
+  const main = s.mainSensors;
+  const landed = !main || (!main.unreadable && hash(main, null, mainBlob) === check);
   const mark = isObj(s.production_sensors) ? s.production_sensors[m.name] : undefined;
-  const r = { trust: mark === undefined ? 'unmarked' : isObj(mark) && mark.check === check ? 'production' : 'stale', check, mark: isObj(mark) ? mark : null };
+  const r = { trust: mark === undefined ? 'unmarked' : isObj(mark) && mark.check === check && landed ? 'production' : 'stale', check, mark: isObj(mark) ? mark : null };
   memo?.set(m.name, r);
   return r;
 }
@@ -62113,9 +62308,12 @@ const sensorDue = (m, st) => !st.last_at || Date.now() >= (st.next_at ? Date.par
 // (production_sensors): deterministic, read-only, and never trust by itself. 'public link <id>' when an
 // http sensor's url host is a url link's host, or this project's own name on the box's gateway
 // (<project>.<box>, id gateway:<project>, only a name the gateway binds: one host label, not reserved);
-// 'saw release <act id>' for each release act of the last 30 days (release-production; only the supervisor
-// and the owner write acts), oldest first, that this sensor wrote a deploy line within 2 hours after (the
-// line's own time, never the time the probe's output gives). [] when none.
+// 'saw release <act id>' for each release act of the last 30 days and not dated after now (release-production;
+// only the supervisor and the owner write acts), oldest first, that this sensor wrote a deploy line within 2
+// hours after (the line's own time, never the time the probe's output gives): the newest 20, after
+// 'saw release (<n> older not listed: cap 20)' when there are more. [] when none. The release acts and
+// each sensor's deploy times are sorted once per fold (kit-1669), so a status call walks the log once,
+// not once per sensor, and each call reads only the window's part of them.
 function productionEvidence(m, s = loadSettings()) {
   const ev = [];
   const hostOf = (u) => { try { return new URL(u).host.toLowerCase(); } catch { return null; } };
@@ -62127,13 +62325,36 @@ function productionEvidence(m, s = loadSettings()) {
     const bound = typeof s.project === 'string' && /^(?!\d+$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s.project) && !['term', 'public', 'www'].includes(s.project);
     if (box && bound && `${s.project}.${box.host}`.toLowerCase() === host) ev.push(`public link gateway:${s.project}`);
   }
-  const since = Date.now() - 30 * 86400000;
-  const releases = logObjects('act').filter((a) => a.class === 'release-production').sort(byTime);
-  const deploys = logObjects('observation').filter((o) => fromSensor(o) && o.kind === 'deploy' && o.source === m.name && o.subject === sensorSubject(m.name)).map((o) => Date.parse(o.created_at));
-  for (const a of releases) {
-    const at = Date.parse(a.created_at);
-    if (at >= since && deploys.some((t) => t >= at && t <= at + 2 * 3600000)) ev.push(`saw release ${a.id}`);
+  // the fold's release acts (time order, a time that doesn't parse left out) and each sensor's deploy
+  // times, sorted, kept with the fold it came from (a write drops the fold, and with it these)
+  const fold = readLog();
+  const memo = (productionEvidence.byFold ??= new WeakMap());
+  let ix = memo.get(fold);
+  if (!ix) {
+    const releases = logObjects('act').filter((a) => a.class === 'release-production').map((a) => ({ at: Date.parse(a.created_at), id: a.id })).filter((r) => !Number.isNaN(r.at)).sort((a, b) => a.at - b.at);
+    const deploys = new Map();
+    for (const o of fold.byType.get('observation') ?? []) {
+      if (o.kind !== 'deploy' || typeof o.source !== 'string' || o.subject !== sensorSubject(o.source) || !fromSensor(o)) continue;
+      const t = Date.parse(o.created_at);
+      if (Number.isNaN(t)) continue;
+      if (!deploys.has(o.source)) deploys.set(o.source, []);
+      deploys.get(o.source).push(t);
+    }
+    for (const ts of deploys.values()) ts.sort((a, b) => a - b);
+    memo.set(fold, (ix = { releases, deploys }));
   }
+  // where t would go in xs, sorted by key: the first at or after it
+  const first = (xs, t, key = (x) => x) => { let lo = 0, hi = xs.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (key(xs[mid]) < t) lo = mid + 1; else hi = mid; } return lo; };
+  const now = Date.now(), since = now - 30 * 86400000;
+  // the window's releases only (none older than 30 days, none dated after now: a clock ahead, a hand-written act) and the deploys from its start
+  const releases = ix.releases.slice(first(ix.releases, since, (r) => r.at)).filter((r) => r.at <= now);
+  const all = ix.deploys.get(m.name) ?? [];
+  const deploys = all.slice(first(all, since));
+  const saw = [];
+  for (const { at, id } of releases) { const i = first(deploys, at); if (i < deploys.length && deploys[i] <= at + 2 * 3600000) saw.push(id); }
+  const CAP = 20;
+  if (saw.length > CAP) ev.push(`saw release (${saw.length - CAP} older not listed: cap ${CAP})`);
+  for (const id of saw.slice(-CAP)) ev.push(`saw release ${id}`);
   return ev;
 }
 // What the dashboard and `sensor status` show: state, last check, uptime and latency over 24h and 7d.
@@ -63694,6 +63915,12 @@ const WAIT_PEEK_MS = 1000;
 // Findings wait says on every report while open and not acked: each names a tick step that, skipped,
 // leaves nothing else to say so (one the report already names, as high past its ack budget, is said once).
 const EVERY_REPORT_FINDINGS = ['log-unsynced', 'observe-metrics-overdue'];
+// How often a supervisor's wait starts its metrics child (kit-601): once in this long at most, counted
+// from the start of the snapshot that ran the last one, besides the wait's first snapshot and the one
+// after a run that failed. A metrics run on a long log takes over a minute and its child holds hundreds
+// of MB; the findings it gives come from time, panes, accounts and git, and can wait that long. The
+// owner's lines and the messages wake the wait through its messages child, whatever the beat.
+const WAIT_METRICS_MS = 3 * 60000;
 function cmdWait() {
   supervisorOnly('wait');
   const minutes = Number(flagStr('minutes') ?? loadSettings().tick_minutes ?? 15);
@@ -63703,6 +63930,9 @@ function cmdWait() {
   // RSS), shorter cycles, and the first n messages children taken as failed.
   const trace = process.env.DEVTEAM_TEST_WAIT_TRACE || null;
   const cycleMs = Number(process.env.DEVTEAM_TEST_WAIT_CYCLE_MS) > 0 ? Number(process.env.DEVTEAM_TEST_WAIT_CYCLE_MS) : null;
+  // Tests only: the metrics beat in ms (digits); shorter cycles with none set have none, so a test
+  // that shortens them still sees a metrics run every cycle (kit-601)
+  const metricsMs = /^\d+$/.test(process.env.DEVTEAM_TEST_WAIT_METRICS_MS ?? '') ? Number(process.env.DEVTEAM_TEST_WAIT_METRICS_MS) : cycleMs ? 0 : WAIT_METRICS_MS;
   // Tests only: "n" fails the first n messages children, "n+" each one from the nth on (0 is the first)
   const failMessagesFrom = /^\d+\+$/.test(process.env.DEVTEAM_TEST_WAIT_FAIL_MESSAGES ?? '') ? Number(process.env.DEVTEAM_TEST_WAIT_FAIL_MESSAGES.slice(0, -1)) : null;
   let failMessages = failMessagesFrom === null ? Number(process.env.DEVTEAM_TEST_WAIT_FAIL_MESSAGES) || 0 : 0;
@@ -63854,7 +64084,8 @@ function cmdWait() {
   // size and mtime), a cycle keeps the last state and starts no messages child. The key is taken before
   // the child runs, so a line written meanwhile is read on the next cycle. A messages child that failed
   // (or printed another shape) is not kept: the next cycle runs it again. Findings come from panes, time,
-  // accounts and git too, so metrics runs every cycle.
+  // accounts and git too: metrics runs on the first snapshot, then at most every WAIT_METRICS_MS, and on
+  // the snapshot after a run that failed (kit-601).
   let state = null; // the child's last state, with the log key it was read at
   let lastFleet; // the fleet's hold the last state gave, for the host heartbeat; undefined before any
   // the threads' subject kinds the last state gave, for the looks: kept while later children fail, so a
@@ -63867,6 +64098,9 @@ function cmdWait() {
   let cycle = 0;
   let reads = 0; // the trace's folds since its last line (none: the wait folds nothing, kit-600)
   let lastSnapAt = Date.now();
+  // the start of the snapshot that ran the last metrics child, and what it gave: null when it failed (kit-601)
+  let metricsAt = -Infinity;
+  let lastMetrics = null;
   // a child that failed at a key isn't run again at that key until the next snapshot: one run a cycle,
   // as today (a hanging one costs its timeout once), and the report says the signals couldn't be read
   let failedAt = null;
@@ -63894,7 +64128,11 @@ function cmdWait() {
     if (st) readAt = at;
     const now = st ? { owner: st.owner, ownerKnown: true, msgs: st.msgs, msgsKnown: true } : { owner: [], ownerKnown: false, msgs: [], msgsKnown: false };
     // a metrics run that failed is not "no high findings": it is reported, at startup or mid-wait
-    const m = sub(['metrics', '--json']);
+    // at most every metricsMs (kit-601): a snapshot that starts none keeps the last run's findings, a run
+    // that worked; after one that failed the next snapshot starts one, and so does a clock stepped back
+    const due = !lastMetrics || at - metricsAt >= metricsMs || at < metricsAt;
+    const m = due ? sub(['metrics', '--json']) : lastMetrics;
+    if (due) { metricsAt = at; lastMetrics = m; }
     now.metricsFailed = m ? null : subFailed ?? 'no result';
     now.metricsFailKind = m ? null : subFailKind ?? 'no result';
     // a finding past its ack budget (ack_spent) wakes the supervisor once: it can no longer ack it, and
