@@ -67,4 +67,4 @@ wireWords({
 });
 // kit-1759: the two stubs that read the page's own words: today's subject line, and what an answer sends
 wireSubjectCard({ esc, tlink, data: () => shell.DATA });
-wireQuestionDetail({ choicesOf });
+wireQuestionDetail({ choicesOf, shell, wordsState });
