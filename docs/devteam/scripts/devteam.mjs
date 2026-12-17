@@ -3291,7 +3291,11 @@ const durableLogDir = () => path.join(projectDir, 'log');
 // A planner's graph (feature and ticket lines) goes in plan-<feature>.jsonl in its worktree and
 // lands with the plan PR; everything else it writes is live, like everyone else's.
 const GRAPH_TYPES = ['feature', 'ticket'];
-const logFileFor = (by, type) => (by === 'owner' || by === 'supervisor' || (writerClass(by) === 'planner' && !GRAPH_TYPES.includes(type)) ? `${by}-${nowIso().slice(0, 7)}.jsonl` : `${by}.jsonl`);
+const logFileFor = (by, type) => (writerClass(by) === 'outside' ? `outside/${by}.jsonl` : by === 'owner' || by === 'supervisor' || (writerClass(by) === 'planner' && !GRAPH_TYPES.includes(type)) ? `${by}-${nowIso().slice(0, 7)}.jsonl` : `${by}.jsonl`);
+// The outside folder (outside@1) of the live log, then of this checkout's copy: the .jsonl files in each, as
+// every reader names them (outside/<writer>.jsonl). No fold lists it: what carries outside lines asks here.
+// One not made yet holds none; one that can't be read throws, and is never taken for empty.
+const outsideDirs = () => [liveLogDir(), durableLogDir()].map((d) => path.join(d, 'outside')).map((d) => (fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).sort().map((f) => `outside/${f}`) : []));
 const isPlanFile = (name) => name.startsWith('plan-') && !MONTHLY.test(name.replace(/\.jsonl$/, ''));
 
 // The ticket/ or plan/ branch of the cwd's own checkout, as the caller can't steer it: every GIT_*
@@ -3952,6 +3956,11 @@ function appendLog(fields, by = logWriter(), { unless = null } = {}) {
   // kit-1819: before anything is touched (the owner cursor, the file, a pane after it), a supervisor's
   // role that would write as a ticket, a plan or a thread's session writes nothing, whatever by says
   if (!writerAgrees()) die(`nothing is written: DEVTEAM_ROLE is supervisor, but this ${process.env.DEVTEAM_TICKET || process.env.DEVTEAM_FEATURE ? 'session' : 'checkout'} writes as ${logWriter()}, and the role never decides who a line is from${supervisorWayOut()}`);
+  // kit-1417: an outside writer is a file, never a session. Its lines come from the outside path alone, which
+  // runs as the supervisor and names the writer in by; a session (its ticket, or its branch) of such a name writes nothing
+  const b = process.env.DEVTEAM_TICKET ? null : sessionBranch();
+  const me = b ? (b.kind === 'ticket' ? b.name : '') : process.env.DEVTEAM_TICKET;
+  if (OUTSIDE_WRITER.test(me) || (writerClass(by) === 'outside' && logWriter() !== 'supervisor')) die(`log line refused: an outside writer's lines belong in outside/${OUTSIDE_WRITER.test(me) ? me : by}.jsonl, and only the supervisor's outside commands write there, never a session of its own`);
   fields = redactClaimLinks(fields);
   const type = fields.type;
   // tests only: whether this write came while a read phase's caches were still on (readsAtOneSha)
@@ -3987,8 +3996,9 @@ function appendLog(fields, by = logWriter(), { unless = null } = {}) {
   build(nowIso());
   const planner = isPlanFile(file);
   const dir = planner ? durableLogDir() : liveLogDir();
-  fs.mkdirSync(dir, { recursive: true });
   const target = path.join(dir, file);
+  // the file's own folder, which holds its lock too: an outside writer's is outside/ under the log's
+  fs.mkdirSync(path.dirname(target), { recursive: true });
   let result;
   let held = null;
   withLock(target, () => {
@@ -4240,7 +4250,80 @@ function logKey() {
 const logObjects = (type) => (readLog().byType.get(type) ?? []).filter((o) => !(type === 'goal' && o.kind === 'upkeep'));
 // The built-in Upkeep goal (planning.md §7), or null while it has no line yet (then it runs).
 const upkeepGoal = () => (readLog().byType.get('goal') ?? []).find((o) => o.kind === 'upkeep') ?? null;
-const logGet = (id) => readLog().objects.get(id) ?? null;
+// Every outside observation (outside@1), for the readers that ask for them: no fold does. The files are
+// those of both outside folders and of main's, each read as foldLog reads a file (logFileText, then
+// integrity), so a line in two copies counts once. Returns { observations, objects, errors, files }:
+// the observations by when they happened (observed_at), the same by id, shaped as the fold shapes a record
+// (created_at, created_by, updates), each with the latest sightings and last_seen_at set on it; and, as
+// '<file>:<line>: <why>', each line no reader takes, a second line with one id (left out), a set on a
+// record that isn't there, and an imported.id its system already has (both lines stay: dropping one would
+// hide it). Each file's parse is kept in run/cache/outside-lines.json while its live copy, its checkout
+// copy (size and mtime) and main's blob of it are as they were and the kit's code is the same: a cache of
+// parsing, as threadParsed's, never a record. Not written by the box operator or a check (NO_STAMP). When git
+// can't list main's files, or can't give one's text, what the two folders hold is read and nothing is kept, here
+// or in the store: the next read asks again. A process reading twice with nothing changed gets the same answer.
+function outsideLog() {
+  outsideLog.calls = (outsideLog.calls ?? 0) + 1;
+  const sha = projectInRepo && mainRef() ? mainSha() : null;
+  const blobs = sha ? gitTreeIds(sha, [`${projectRel}/log/outside`]) : new Map();
+  const onMain = new Map([...(blobs ?? [])].filter(([p, e]) => e.type === 'blob' && p.endsWith('.jsonl')).map(([p, e]) => [p.slice(`${projectRel}/log/`.length), e.oid]));
+  const files = [...new Set([...outsideDirs().flat(), ...onMain.keys()])].sort();
+  // every key before any read: a line written between them is read again next time, never missed
+  const st = (d, f) => { const x = fs.statSync(path.join(d, f), { throwIfNoEntry: false }); return x ? `${x.size}:${x.mtimeMs}` : '-'; };
+  const keys = new Map(files.map((f) => [f, { d: `${st(durableLogDir(), f)}|${onMain.get(f) ?? '-'}`, l: st(liveLogDir(), f) }]));
+  const key = JSON.stringify([...keys]);
+  if (blobs && outsideLog.last?.key === key) return outsideLog.last.log;
+  const store = path.join(runDir, 'cache', 'outside-lines.json');
+  let kept = {};
+  if (blobs && files.length) try { const j = readJson(store); if (j?.v === 1 && j.kit === threadLinesKitKey() && isObj(j.files)) kept = j.files; } catch {}
+  const parsed = {};
+  let changed = false;
+  let whole = !!blobs; // every copy main has was read
+  for (const f of files) {
+    const k = keys.get(f), e = Object.hasOwn(kept, f) ? kept[f] : null;
+    if (e && e.d === k.d && e.l === k.l && keptEntry(e, f)) { parsed[f] = e; continue; }
+    outsideLog.parsed = (outsideLog.parsed ?? 0) + 1;
+    const r = parseLines(logFileText(f), f, { validate: false });
+    // main's text is remembered only once git's batch gave it, and what is remembered is what was just parsed
+    if (onMain.has(f) && !atCommit.get(atKey(sha, `${projectRel}/log/${f}`))) whole = false;
+    parsed[f] = { ...k, lines: r.lines, errors: r.errors, unknown: r.unknown };
+    changed = true;
+  }
+  if (changed && whole && !NO_STAMP && process.env.DEVTEAM_ROLE !== 'operator') {
+    try { writeJsonAtomic(store, { v: 1, kit: threadLinesKitKey(), files: parsed }); } catch { try { fs.rmSync(`${store}.${process.pid}.tmp`, { force: true }); } catch {} }
+  }
+  const errors = files.flatMap((f) => parsed[f].errors);
+  const order = (...ks) => (a, b) => { for (const k of ks) if (a[k] !== b[k]) return a[k] < b[k] ? -1 : 1; return 0; };
+  const lines = files.flatMap((f) => parsed[f].lines).sort(order('at', '__file', '__line'));
+  const at = (l) => `${l.__file}:${l.__line}`;
+  const objects = new Map(), rows = new Map();
+  for (const l of lines) {
+    if (l.op !== 'new') continue;
+    if (objects.has(l.id)) { errors.push(`${at(l)}: a second line with the id ${l.id}`); continue; }
+    const { v, op, __file, __line, at: created_at, by: created_by, ...body } = l;
+    objects.set(l.id, { ...body, created_at, created_by, updates: [] });
+    if (!l.imported) continue;
+    const row = JSON.stringify([l.imported.system, l.imported.id]);
+    if (rows.has(row)) errors.push(`${at(l)}: ${l.imported.system}'s row ${JSON.stringify(l.imported.id)} is already imported, at ${rows.get(row)}`);
+    else rows.set(row, at(l));
+  }
+  // after every new line: a set comes from another writer's file, whose clock may be behind
+  for (const l of lines) {
+    if (l.op !== 'set') continue;
+    const o = objects.get(l.id);
+    if (!o) { errors.push(`${at(l)}: a set on ${l.id}, which is no outside observation here`); continue; }
+    const set = Object.fromEntries(['sightings', 'last_seen_at'].filter((k) => l[k] !== undefined).map((k) => [k, l[k]]));
+    Object.assign(o, set);
+    o.updates.push({ at: l.at, by: l.by, ...set });
+  }
+  const log = { observations: [...objects.values()].sort(order('observed_at', 'created_at', 'id')), objects, errors, files };
+  outsideLog.last = whole ? { key, log } : null;
+  return log;
+}
+// An outside observation's id (o-…-<outside writer>) the fold doesn't have is looked up among the outside
+// lines: to show it or cite it, as data. It is an observation of provenance outside, so it answers, approves
+// and grants nothing. No other id reads them.
+const logGet = (id) => readLog().objects.get(id) ?? (OUTSIDE_WRITER.test(/^o-\d{8}-\d{9}-(.+)$/.exec(id)?.[1] ?? '') ? outsideLog().objects.get(id) ?? null : null);
 const byTime = (a, b) => a.created_at.localeCompare(b.created_at);
 // A message is handled when a reply cites it (--re), or when the supervisor routed it to the owner
 // as a question that cites it (ask --re): then it waits on the owner, which the question shows.
@@ -4563,6 +4646,36 @@ function questionView(q) {
     ...(isDetailQ(q) ? { detail: true } : {}),
     review: review?.review ?? null, result: review?.result ?? null, declined: review ? review.declined : null, allow_partial: review ? review.allow_partial : null, result_status: review?.result_status ?? null,
   };
+}
+// An owner-action card's fixed answers (kit-1085 gives it no recommendation), each with what the
+// owner's pick of it means to what waits on the card: Done passes, Can't right now defers. Both
+// spellings of the second are the kit's own: the dashboard writes the curly apostrophe, ask
+// --choices the straight one (browserHandover). A pick is compared with these labels exactly.
+const OWNER_ACTION_CHOICES = Object.freeze([
+  Object.freeze({ labels: Object.freeze(['Done']), outcome: 'pass' }),
+  Object.freeze({ labels: Object.freeze(['Can’t right now', "Can't right now"]), outcome: 'defer' }),
+]);
+// The owner's pick on a question, as what waits on it reads it: 'pass', 'defer', 'no', or null when
+// there is none to read. v is questionView's. Only the owner's own pick on the card or in their own
+// terminal (a choice with no words in its place, never one recorded from chat or a thread) counts,
+// or the supervisor's reading of their words that questionView still counts (a corrected one it
+// drops). A question with a recommendation reads 'pass' for the pick that is it, as questionLabels
+// spells a label (case and edge spaces aside), and 'no' for any other; an owner-action reads the
+// outcome of the entry one of whose labels is the pick exactly. Anything else is null: open,
+// defaulted, withdrawn, words alone or unread, an unkeyed older line, a label no entry has, or a
+// question with neither. Nothing is read from the words: no pattern, no prefix. A detail question
+// is null too: its answer has its own reader (detailOutcome), and the owner's later answer to it
+// replaces the first in place (detailReanswer, a correction the view's choice doesn't show).
+function ownerPick(v) {
+  if (!v || v.status !== 'answered' || v.answered_by !== 'owner') return null;
+  if (v.detail) return null;
+  const own = v.in_words === false && typeof v.choice === 'string' && !['chat', 'thread'].includes(v.channel);
+  const read = v.in_words === true && v.read_by === 'supervisor' && typeof v.label === 'string';
+  const label = own ? v.choice : read ? v.label : null;
+  if (label === null) return null;
+  if (v.kind === 'owner-action') return OWNER_ACTION_CHOICES.find((c) => c.labels.includes(label))?.outcome ?? null;
+  const norm = (x) => String(x).trim().toLowerCase();
+  return v.recommendation ? (norm(label) === norm(v.recommendation) ? 'pass' : 'no') : null;
 }
 // The inbox's view: each question with its goal's hold (never inside questionView, which the fold uses).
 // A link item that names a registry link shows its kind's locator: a url link's url, a repo link's remote.
@@ -5139,8 +5252,9 @@ const goalImpact = (id) => goalImpacts().get(id) ?? null;
 
 // --- the log rule for a PR: which log files it may touch, and only by appending valid lines ---
 // base..sha may change project/log/<X>.jsonl only if X is the branch's own planner file (plan/<f>)
-// or the branch is chore-log (any file but plan-*). Existing lines never change; new lines are
-// valid, in time order, in their month, and not in the future.
+// or the branch is chore-log (any file but plan-*, and outside/<X>.jsonl for an outside writer X, the
+// one folder in the log). Existing lines never change; new lines are valid, in time order, in their
+// month, and not in the future.
 function logRule(headRef, sha, R = repo('home')) {
   if (!commonDir) return [];
   // another repo has no log: its project folder holds only tickets/ (the log lives in home)
@@ -5153,12 +5267,20 @@ function logRule(headRef, sha, R = repo('home')) {
   const base = mainRef() ? git(['merge-base', mainRef(), sha]) : null;
   if (!base) return ['cannot resolve the merge base with main; log changes not checked'];
   const prefix = `${projectRel}/log/`;
-  const changed = (git(['diff', '--name-only', '--no-renames', base, sha]) ?? '').split('\n').filter((f) => f.startsWith(prefix)).map((f) => f.slice(prefix.length));
+  // each changed name with its mode there; -z: a name git would quote is judged too
+  const modes = new Map();
+  const raw = (git(['diff', '--raw', '--no-renames', '-z', base, sha]) ?? '').split('\0');
+  for (let i = 0; i + 1 < raw.length; i += 2) if (raw[i + 1].startsWith(prefix)) modes.set(raw[i + 1].slice(prefix.length), raw[i].split(' ')[1]);
+  const changed = [...modes.keys()];
   const fails = [];
   const branch = headRef.replace(/^refs\/heads\//, '');
   const allowed = (name) => (branch === LOG_BRANCH ? !isPlanFile(name) : branch.startsWith('plan/') ? name === `plan-${branch.slice('plan/'.length)}.jsonl` : false);
   for (const name of changed) {
-    if (name.includes('/') || !name.endsWith('.jsonl')) { fails.push(`project/log/${name}: the log holds only <writer>.jsonl files`); continue; }
+    // a log file is a plain file: git shows a link as its target's text, which would pass every rule below,
+    // and a reader then follows the link (000000: deleted, refused below)
+    if (!['100644', '000000'].includes(modes.get(name))) { fails.push(`project/log/${name}: a log file is a plain file (mode 100644), not mode ${modes.get(name)}`); continue; }
+    if (!/^(outside\/)?[^/]+\.jsonl$/.test(name)) { fails.push(`project/log/${name}: the log holds only <writer>.jsonl files, and outside/<outside writer>.jsonl`); continue; }
+    if (name.startsWith('outside/') && !writerOfFile(name)) { fails.push(`project/log/${name}: outside/ holds only an outside writer's files (outside-<system>-m<yyyymm>.jsonl)`); continue; }
     if (!allowed(name)) { fails.push(`project/log/${name}: this PR may not change it (only chore-log, or a plan/<feature> PR for its own plan-<feature>.jsonl)`); continue; }
     const before = git(['show', `${base}:${prefix}${name}`]);
     const after = git(['show', `${sha}:${prefix}${name}`]);
@@ -5255,7 +5377,10 @@ function cmdLogSync() {
   if (!commonDir || !projectInRepo) die('log-sync needs a git checkout with the project folder inside it');
   if (repoRoot !== mainRoot) die(`run log-sync from the main checkout (${mainRoot})`);
   const live = liveLogDir();
-  const files = fs.existsSync(live) ? fs.readdirSync(live).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)).sort() : [];
+  // outside/ holds only an outside writer's files: what the log rule takes there (any other is left, named)
+  const [outside, stray] = [true, false].map((ok) => outsideDirs()[0].filter((f) => !!writerOfFile(f) === ok));
+  for (const f of stray) warn(`run/log/${f} not synced: outside/ holds only an outside writer's files`);
+  const files = [...(fs.existsSync(live) ? fs.readdirSync(live).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)).sort() : []), ...outside];
   if (!files.length) return out('nothing in run/log to sync');
   const wt = choreWorktree('log', { reset: true });
   // An existing chore-log is extended, never rebuilt, so every push fast-forwards: forges that
@@ -5320,6 +5445,7 @@ function cmdLogSync() {
       if (l.op === 'set' && ['ticket', 'feature', 'goal', 'question'].includes(l.type) && l.by !== 'owner') notable.push(`${l.by} set ${l.type} ${l.id}: ${Object.keys(l).filter((k) => !ENVELOPE.includes(k) && !k.startsWith('__')).join(', ')}`);
       if (l.op === 'new' && ['ticket', 'feature'].includes(l.type)) notable.push(`${l.by} added ${l.type} ${l.id}`);
     }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, next);
     changed++;
   }
@@ -5391,6 +5517,8 @@ function cmdLogCheck() {
   NO_STAMP = true;
   const names = new Set();
   for (const d of [liveLogDir(), durableLogDir()]) if (fs.existsSync(d)) for (const f of fs.readdirSync(d)) if (f.endsWith('.jsonl')) names.add(f);
+  const outside = outsideLog();
+  for (const f of outside.files) names.add(f);
   const fails = [];
   const newer = [];
   let n = 0;
@@ -5400,6 +5528,9 @@ function cmdLogCheck() {
     newer.push(...r.unknown);
     n += r.lines.length;
   }
+  // what only the outside lines together show (outsideLog), on a line not failed above
+  const failed = new Set(fails.map((e) => e.split(': ')[0]));
+  fails.push(...outside.errors.filter((e) => !failed.has(e.split(': ')[0])));
   for (const u of newer) out(`a newer kit's line, or a mistyped name: upgrade, or check ${u}`);
   for (const i of readLog().ignored) out(`ignored: ${i.line.__file}:${i.line.__line} ${i.line.id}: ${i.why}`);
   // a line no writer may write, which readers leave out (planner-asks-1's scope), fails the check
@@ -8825,6 +8956,108 @@ function waitsOf(t, ctx) {
   }
   return waits;
 }
+// Who holds which parts while they are built (claims@1, test/contracts/claims.md), from structured lines
+// only: claim and stack lines, phase lines, landings, an act's refs, a launch's start marker. Never an
+// act's words, never tmux. Every live claim, oldest first: { id, ticket, repo, parts, at, explicit },
+// parts being the ticket's touches as they are now. One with explicit false has no line (id null): a
+// worker building since before claims. With against, a ticket (its touches as asked for), only the claims
+// in its way: other tickets' in its repo that overlap it, each with overlap, the asker's parts it holds;
+// a stacked ticket and its base are never in each other's way, and a claim over another's (takeClaim's
+// over), no holder until its launch's act names it, is in the way from the start while that launch lives.
+function claimsNow({ against = null } = {}) {
+  const ts = tickets();
+  const lines = logObjects('claim');
+  const ended = new Set(lines.filter((l) => l.event === 'end').map((l) => l.of));
+  const named = new Set(logObjects('act').flatMap((a) => a.refs ?? []));
+  const order = (a, b) => a.at.localeCompare(b.at) || String(a.id).localeCompare(String(b.id));
+  // a launch killed half way: its marker (run/starting/<name>.<pid>, a .json file) gone, or its process
+  const launching = (marker) => { try { const j = JSON.parse(readText(path.join(STARTING_DIR, `${path.basename(marker)}.json`))); return pidLive(j.pid, j.start); } catch { return false; } };
+  // the stack line that stands: the pair's last is a new one, and the base is still a dependency
+  const stacked = (t, base) => (t.depends_on ?? []).includes(base) && logObjects('stack').filter((l) => l.ticket === t.id && l.base === base).sort(byTime).at(-1)?.event === 'new';
+  const overlap = (t, c) => (c.ticket === t.id || c.repo !== repoOfTicketLink(t) || stacked(t, c.ticket) || stacked(ts.get(c.ticket), t.id) ? [] : (t.touches ?? []).filter((g) => c.parts.some((h) => touchesOverlap(g, h, c.repo))));
+  const claim = (t, o) => ({ id: null, ticket: t.id, repo: repoOfTicketLink(t), parts: t.touches ?? [], ...o });
+  const live = [], marked = new Set();
+  for (const l of lines) {
+    const t = ts.get(l.ticket);
+    if (l.event !== 'new' || ended.has(l.id) || !t) continue;
+    // the backstops, for a claim nothing ended
+    if (landedSha(t.id) || (!isActive(t) && !activeWorker(t.id))) continue;
+    if (l.marker && !named.has(l.id) && !launching(l.marker)) continue;
+    live.push(claim(t, { id: l.id, at: l.created_at, explicit: true }));
+    if (l.marker) marked.add(l.id);
+  }
+  live.sort(order);
+  // a broken lock left two over one part: the later is out, unless an act names it (a launch that went on)
+  const held = [], out = [];
+  for (const c of live) (named.has(c.id) || !held.some((h) => overlap(ts.get(c.ticket), h).length) ? held : out).push(c);
+  // a worker past its plan with no claim line at all, an end included. Its run starts at its last parked or
+  // done: a relaunch or a resume logs starting and gives nothing back (final-1 F1)
+  const BUILT = ['contract', 'build', 'verify', 'final-review', 'merging'];
+  const lined = new Set(lines.map((l) => l.ticket));
+  for (const t of ts.values()) {
+    if (lined.has(t.id) || !activeWorker(t.id) || !(t.depends_on ?? []).every((d) => landedSha(d))) continue;
+    const phases = linesOfWriter(t.id).filter((l) => l.type === 'phase').sort((a, b) => a.at.localeCompare(b.at));
+    const run = phases.slice(phases.map((p) => p.to).findLastIndex((to) => to === 'parked' || to === 'done') + 1);
+    const built = run.find((p) => BUILT.includes(p.to));
+    if (built && [...BUILT, 'awaiting-word', 'blocked', 'starting'].includes(run.at(-1).to)) held.push(claim(t, { at: built.at, explicit: false }));
+  }
+  if (against) held.push(...out.filter((c) => marked.has(c.id)));
+  held.sort(order);
+  return against ? held.map((c) => ({ ...c, overlap: overlap(against, c) })).filter((c) => c.overlap.length) : held;
+}
+// The only writer of a new claim. { claim, taken }: the ticket's live claim, and whether this call wrote
+// it (an implicit one too: explicit false, id null, still no line); or { holder, parts } when another
+// ticket's live claim has parts of it, nothing held. Under one lock every taker shares, on a log read
+// fresh, then read again once written: past a broken lock the earlier claim (by at, then id) stands and
+// the later ends itself. marker: the launch's start marker, when a
+// launch takes it (claimsNow ends the claim with the launch, until an act names it). over: take the parts
+// though others hold them (worker --over-claim), never ended as lost, with over in what comes back, each
+// { holder, parts } it went over; it needs a marker. It dies, with the lock let go, on a ticket that isn't
+// open, one with no touches, or a lock held past its wait.
+function takeClaim(id, { marker = null, over = false } = {}) {
+  fs.mkdirSync(runDir, { recursive: true });
+  const was = dieThrows;
+  let r;
+  dieThrows = true; // a die in here throws until the lock is let go, then is said
+  try {
+    r = withLock(runPath('claims'), () => {
+      const mine = (not = '') => claimsNow().find((c) => c.ticket === id && c.id !== not);
+      const refusal = (c) => ({ holder: c.ticket, parts: c.overlap });
+      dropLogCache();
+      const t = tickets().get(id);
+      const had = mine();
+      if (had) return { claim: had, taken: false };
+      if (!t || !isActive(t) || landedSha(id)) die(`${id} is not an open ticket, so it takes no parts`);
+      if (!t.touches?.length) die(`${id} names no touches, so it has no parts to take`);
+      if (over && !marker) die(`${id} takes parts over another's claim only from a launch, with its start marker`);
+      const inWay = claimsNow({ against: t });
+      if (inWay.length && !over) return refusal(inWay[0]);
+      const l = appendLog({ type: 'claim', event: 'new', ticket: id, parts: t.touches, ...(marker ? { marker } : {}) });
+      const claim = { id: l.id, ticket: id, repo: repoOfTicketLink(t), parts: t.touches, at: l.at, explicit: true };
+      if (over) return { claim, taken: true, over: inWay.map(refusal) };
+      // read again: appendLog let the fold it was made from go
+      const earlier = (c) => c?.explicit && (c.at < l.at || (c.at === l.at && c.id < l.id));
+      const own = mine(l.id);
+      const rival = claimsNow({ against: tickets().get(id) }).find(earlier);
+      if (earlier(own) || rival) {
+        appendLog({ type: 'claim', event: 'end', ticket: id, of: l.id, cause: 'lost-race' });
+        return rival ? refusal(rival) : { claim: own, taken: false };
+      }
+      return { claim, taken: true };
+    }, { staleMs: 120000, waitMs: 150000 });
+  } catch (e) { r = { no: /^timed out waiting for /.test(e.message) ? `claims are busy, so ${id} took none: try again (${e.message})` : e.message }; } finally { dieThrows = was; }
+  if (r.no) die(r.no);
+  return r;
+}
+// Give a claim back: one end line naming the claim line it ends (of), and no other claim's end. Nothing
+// (null) when that line isn't this ticket's or already has an end; one a backstop reads ended still gets
+// its line, so the log says why. of null ends an implicit claim, which has no line to name.
+function endClaim(id, cause, of = null) {
+  dropLogCache();
+  const lines = logObjects('claim').filter((l) => l.ticket === id);
+  const there = of ? lines.some((l) => l.id === of && l.event === 'new') && !lines.some((l) => l.of === of) : claimsNow().some((c) => c.ticket === id && !c.explicit);
+  return there ? appendLog({ type: 'claim', event: 'end', ticket: id, ...(of ? { of } : {}), cause }) : null;
+}
 // An artificial wait counts once it has lasted this long from its since (kit-1685): a resolved hold
 // has a few ticks to be released, and ordinary work reads 0 while the supervisor and the kit keep up.
 const ARTIFICIAL_GRACE_HOURS = 6;
@@ -11199,6 +11432,32 @@ function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('hom
     const logDir = `${projectRel}/log/`;
     const stray = branch === LOG_BRANCH ? changed.filter((f) => !f.startsWith(logDir)) : changed.filter((f) => f.startsWith(logDir) || f.startsWith(`${projectRel}/tickets/`));
     if (stray.length) fails.push(`${branch === LOG_BRANCH ? 'chore-log changes only project/log' : 'a chore PR never touches project/log or project/tickets'}: ${stray.slice(0, 8).join(', ')}${stray.length > 8 ? ` (+${stray.length - 8})` : ''}`);
+    // A chore's kit files under the owner's answer cited to check-pr, as merge holds them (kit-1658;
+    // merge's check is kit-1534's): each governance/ or process/ file only under an answer of its own
+    // class (kitFileClass), a kit adoption under one kit-class answer, a secret chore's posted stores
+    // aside, and a devteam-sync- chore's verbatim upstream files under the standing approval, in
+    // merge's own words. Only check-pr reads --approved here (forge): merge checks its own answer.
+    const approved = forge ? flagStr('approved') ?? null : null;
+    if (approved && base) {
+      const slug = branch.replace(/^chore-/, '');
+      const outside = outsideProject(base, sha);
+      const kitFiles = outside.filter(isKitFile);
+      const kitAnswer = kitFiles.length ? ownerAnswer(approved, 'check-pr --approved') : null;
+      const secretChore = kitAnswer?.secrets.length && kitAnswer.secrets_posted?.length && slug.startsWith('secret-') && kitAnswer.answer?.startsWith('Posted');
+      const kit = secretChore ? kitFiles.filter((f) => !secretStores(kitAnswer).includes(f)) : kitFiles;
+      const adopts = settingsAt(sha)?.upstream_base;
+      const syncing = typeof adopts === 'string' && /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(adopts) && adopts !== settingsAt(base)?.upstream_base;
+      const classedKit = syncing ? [] : kit.map((f) => [f, kitFileClass(f)]).filter(([, c]) => c);
+      const kitClasses = [...new Set(classedKit.map(([, c]) => c))];
+      const kitApproved = !kit.length || (KIT_CLASSES.includes(kitAnswer?.class) && kitClasses.every((c) => c === kitAnswer.class));
+      const syncRule = !kitApproved && slug.startsWith('devteam-sync-') ? upstreamSyncApproval(slug, sha, outside) : null;
+      if (!kitApproved && !syncRule?.rule && !syncRule?.policy) {
+        const listed = `${classedKit.slice(0, 6).map(([f, c]) => `${f} (${c})`).join(', ')}${classedKit.length > 6 ? ', …' : ''}`;
+        if (!KIT_CLASSES.includes(kitAnswer.class)) fails.push(`changes kit files (${kit.slice(0, 6).join(', ')}${kit.length > 6 ? ', …' : ''}); that needs the owner's answer in a ${KIT_CLASSES.join(', ')} question, and ${approved} is ${kitAnswer.class ?? 'classless'}`);
+        else if (kitClasses.length > 1) fails.push(`changes kit files of two or more classes: ${listed}; one answer covers one class, so split this into one PR per class (${kitClasses.join(', ')}), each with the owner's answer of its class`);
+        else fails.push(`changes kit files ${listed}; that needs the owner's answer in a ${kitClasses[0]} question, and ${approved} is ${kitAnswer.class}`);
+      }
+    }
   }
   if (body !== undefined && !branch.startsWith('ticket/') && !branch.startsWith('session/')) {
     const owd = oneWayDoorsSection(body);
@@ -17830,11 +18089,19 @@ function cmdAnswer() {
   // and only a whole owner turn newer than the question: a clause (--said) may sit in a No, or in a
   // turn written before the question about something else (final-12b F1)
   if (fromTurn && v.class === 'recurring-edit' && flags.said !== undefined) die(`${id} is a recurring-edit question: only a whole owner turn newer than the question approves a job change, never a clause of one (--said); the owner says Yes in its thread, then answer ${id} "Yes" --from-turn <that turn>`);
+  // An owner-action's card posts the label it offers as the choice (kit-1694): Done or Can't right now, in either
+  // spelling, whether or not the question listed them (one asked without --choices lists none). It is the
+  // label exactly as sent, never words: compared with OWNER_ACTION_CHOICES by equality. A secrets question's
+  // card offers only Can't right now (posting is its Done), so only that is taken there.
+  const oaChoice = picks && v.kind === 'owner-action' ? (() => {
+    const c = OWNER_ACTION_CHOICES.find((x) => x.labels.includes(flagStr('choice')));
+    return c && (!(v.secrets ?? []).length || c.outcome === 'defer') ? { label: flagStr('choice'), outcome: c.outcome } : null;
+  })() : null;
   if (pickFlag) {
-    const own = v.kind === 'review' ? 'a review' : v.kind === 'goal-approval' ? 'a goal approval' : (v.secrets ?? []).length ? 'a secrets question' : null;
+    const own = v.kind === 'review' ? 'a review' : v.kind === 'goal-approval' ? 'a goal approval' : (v.secrets ?? []).length && !oaChoice ? 'a secrets question' : null;
     if (own) die(`answer --${pickFlag}: ${id} is ${own}, answered its own way, not by a pick or words alone`);
   }
-  const picked = picks ? pickedLabel(v, flagStr('choice')) : undefined;
+  const picked = oaChoice ? oaChoice.label : picks ? pickedLabel(v, flagStr('choice')) : undefined;
   // a goal-met answer marks the goal met or not, so it is a pick, never words to read
   const gmChecks = v.class === 'goal-met' && (v.labels ?? []).includes(GOAL_MET_CHECK_CHOICES[2].label);
   if (inWords && v.class === 'goal-met') die(`${id} is a goal-met question: pick Yes or No${gmChecks ? ', or A hand check failed' : ''} (answer ${id} ["<words>"] --choice ${gmChecks ? 'Yes|No|"A hand check failed"' : 'Yes|No'})`);
@@ -32564,8 +32831,19 @@ function logUnsynced() {
   const { tails, byType } = readLog();
   if (!tails) return null;
   let live = [];
+  let outside = [];
   try { live = fs.readdirSync(liveLogDir()).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)); } catch { return null; }
-  const newest = Math.max(0, ...live.map((f) => Date.parse(tails.get(f)?.last) || 0));
+  // an outside folder that can't be listed hides only its own lines: log-sync names it, and the rest still count
+  try { outside = outsideDirs()[0]; } catch {}
+  // an outside file is in no fold, so the end of the file itself is read: its last whole line, which four
+  // lines' worth from its end hold, past a half-written one
+  const lastOf = (f) => {
+    let fd, text = '';
+    try { fd = fs.openSync(path.join(liveLogDir(), f), 'r'); const size = fs.fstatSync(fd).size, b = Buffer.alloc(Math.min(size, 4 * LINE_MAX)); text = b.toString('utf8', 0, fs.readSync(fd, b, 0, b.length, size - b.length)); } catch {} finally { if (fd !== undefined) fs.closeSync(fd); }
+    for (const l of text.split('\n').reverse()) try { const t = Date.parse(JSON.parse(l).at); if (t) return t; } catch {}
+    return 0;
+  };
+  const newest = Math.max(0, ...live.map((f) => Date.parse(tails.get(f)?.last) || 0), ...outside.map(lastOf));
   if (!newest) return null;
   let held = null;
   let from = null;
@@ -49304,15 +49582,22 @@ async function imageChanges(since, to, { smoke = false } = {}) {
     // where the split moves a listed part's value (homeAt's, SUPERVISOR_UP_FILE's), leaving `export
     // let` in its place, a line of a template in it can read as a declaration and take what follows,
     // and ENTRY is beside it. A module's imports region doesn't count while every line in it is an
-    // import: what another module runs at load is counted there. A package file outside lib/ that a
-    // module came to import would be counted only if IMAGE_RUNS.files listed it.
+    // import by a list of what one may hold (names, from a node: builtin or a relative .mjs), so no
+    // line that runs anything reads as one: what another module runs at load is counted there. A
+    // package file outside lib/ that a module came to import would be counted only if
+    // IMAGE_RUNS.files listed it.
     if (f === S && !base.split && !head.split) { if (leaves.includes('r:')) add(S, '(rest)'); }
     else {
       const whole = f === S || f === entryFile, init = B.places.has('init') || H.places.has('init');
-      const onlyImports = (P) => P.lines.every((l, i) => P.owner[i + 1] !== 'r:imports' || !l.trim() || /^(?:\/\* imports (?:start|end) \*\/|import [^;(]+ from '[^']+';)$/.test(l));
-      const runs = (k) => whole || (k === 'r:imports' ? !onlyImports(B) || !onlyImports(H) : init || k.startsWith('r:'));
+      // every line between the marks, whichever leaf owns it: a declaration there takes those below it.
+      // With a line that isn't plain, a change of their text counts, and so does one of owner alone
+      const imports = (P) => P.regions.filter((r) => r.name === 'imports').flatMap((r) => P.lines.slice(r.from - 1, r.to));
+      const isImport = (l) => !l.trim() || /^(?:\/\* imports (?:start|end) \*\/|import (?:[\w$]+|\* as [\w$]+|\{ [\w$ ,]+ \}) from '(?:node:[\w/]+|\.\.?\/[\w./-]+\.mjs)';)$/.test(l);
+      const ib = imports(B), ih = imports(H);
+      const ran = ![...ib, ...ih].every(isImport), ranImports = ran && ib.join('\n') !== ih.join('\n');
+      const runs = (k) => whole || (k === 'r:imports' ? ran : init || k.startsWith('r:'));
       const moved = whole && bt !== ht && !leaves.length;
-      if (moved || leaves.some((k) => !held.has(k) && runs(k))) add(S, '(rest)');
+      if (moved || ranImports || leaves.some((k) => !held.has(k) && runs(k))) add(S, '(rest)');
     }
   }
   if (smoke) for (const command of await smokeDiffers()) add('(smoke)', command);
@@ -55630,7 +55915,8 @@ function fleetStatus() {
   // land first is the act of merging the log itself (merge --chore log logs it after the merge):
   // git keeps that merge, so the line may stay behind.
   const live = liveLogDir();
-  const files = fs.existsSync(live) ? fs.readdirSync(live).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)).sort() : [];
+  // of outside/, only what log-sync carries: an outside writer's files
+  const files = [...(fs.existsSync(live) ? fs.readdirSync(live).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)).sort() : []), ...outsideDirs()[0].filter((f) => writerOfFile(f))];
   const unlanded = [];
   let leftBehind = 0;
   const logMerge = (l) => { try { const o = JSON.parse(l); return o.type === 'act' && o.class === 'merge-chore' && /^merged chore-log at /.test(o.what ?? ''); } catch { return false; } };
@@ -55827,9 +56113,18 @@ function fleetUndo(mode) {
   const live = liveLogDir();
   if (!(fs.existsSync(live) && fs.readdirSync(live).some((f) => f.endsWith('.jsonl')))) {
     const main = mainRef() ?? die('no main branch to rebuild run/log from');
-    const files = (git(['ls-tree', '--name-only', `${main}:${projectRel}/log`]) ?? '').split('\n').filter((f) => f.endsWith('.jsonl') && !isPlanFile(f));
+    // all of it is read before any of it is written: a git that fails leaves run/log empty, to run again
+    const tree = gitTreeIds(main, [`${projectRel}/log`, `${projectRel}/log/outside`]) ?? die(`git can't list ${projectRel}/log on ${main}: nothing is rebuilt`);
+    const files = [...tree].filter(([, e]) => e.type === 'blob').map(([p]) => p.slice(`${projectRel}/log/`.length)).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f));
+    const texts = files.map((f) => `${git(['show', `${main}:${projectRel}/log/${f}`]) ?? die(`git can't read ${projectRel}/log/${f} on ${main}: nothing is rebuilt`)}\n`);
     fs.mkdirSync(live, { recursive: true });
-    for (const f of files) fs.writeFileSync(path.join(live, f), `${git(['show', `${main}:${projectRel}/log/${f}`])}\n`);
+    for (const [i, f] of files.entries()) {
+      const target = path.join(live, f), text = texts[i];
+      if (!f.startsWith('outside/')) { fs.writeFileSync(target, text); continue; }
+      // a job may have written here before this ran: its whole lines that main lacks are kept
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      withLock(target, () => { const cur = readText(target) ?? ''; fs.writeFileSync(target, mergeLogText(cur.slice(0, cur.lastIndexOf('\n') + 1), text)); });
+    }
     dropLogCache();
     out(`run/log was empty: rebuilt ${files.length} file(s) from ${projectRel}/log on ${main}`);
   }

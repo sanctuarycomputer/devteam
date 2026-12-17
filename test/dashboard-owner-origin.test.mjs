@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PORTS, bareProject, dashboardOnFreePort, until } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { innerDecl, kitDecl } from './lib/kit-code.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 
@@ -47,11 +48,7 @@ async function fixture(t, name, offset) {
 // The action names, read from the dashboard's own source (dashboardActions' ACTIONS table), so an
 // action added later is covered here without anyone remembering to.
 function actionNames(root) {
-  const src = fs.readFileSync(path.join(root, 'docs/devteam/scripts/devteam.mjs'), 'utf8');
-  const start = src.indexOf('  const ACTIONS = {\n', src.indexOf('function dashboardActions()'));
-  const end = src.indexOf('\n  };\n', start);
-  assert.ok(start > 0 && end > start, 'the ACTIONS table in devteam.mjs');
-  return [...src.slice(start, end).matchAll(/^ {4}'?([a-z][a-z-]*)'?: \(b\) =>/gm)].map((m) => m[1]);
+  return [...innerDecl(kitDecl(path.join(root, 'docs/devteam'), 'dashboardActions').text, 'ACTIONS', 'dashboardActions').matchAll(/^ {4}'?([a-z][a-z-]*)'?: \(b\) =>/gm)].map((m) => m[1]);
 }
 
 // A body each action would take and act on: refused, nothing may come of it.

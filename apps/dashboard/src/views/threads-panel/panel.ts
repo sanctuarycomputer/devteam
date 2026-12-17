@@ -32,6 +32,13 @@ import { threadsPanelState } from './state';
 import { FEED, feedBack, feedBackHtml, feedDraw, feedOpen, feedRows, feedSync, inboxCardOf } from './feed';
 import { qvBack, qvChatting, qvOf, qvRef } from './question';
 import { replaceEntry } from '../shell/pop';
+import { copyLinkButton } from '../../lib/copy-link';
+import { hubCountsPost } from '../data/hub-counts';
+import { TERM } from '../terminal/term';
+import { inboxMark } from '../thread-parts/links';
+import { liveFlashSoon, liveIs } from '../thread-parts/live';
+import { tlSessions } from '../thread-parts/session-line';
+import { sjCard, sjPeek } from '../thread-parts/subject-card';
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;
 
@@ -82,6 +89,17 @@ export function tlPinMode(on: Loose) {
 // A subject with an open thread opens that thread instead (kit-97): one per subject, by tKey, as the kit
 // refuses a second (subjectKey); a Settings or suggestion row by its view alone, wherever on it (spec §8).
 export function tlStart(hit: Loose) {
+  // IT-2: an artifact's or a preview's element shift-clicked while a thread with a session of its own is open re-points
+  // that thread (the composer's spot chip), wherever the element is; one that has its own open thread is linked from
+  // the chip. With no session (owner_sessions off), a new thread as before.
+  const cur = threadsPanelState.TL.open ? threadsPanelState.TL.threads.find((t: Loose) => t.id === threadsPanelState.TL.open && t.status === 'open' && !String(t.id).startsWith('pending-')) : null;
+  if (cur && threadsPanelState.TL.sessions && cur.id in threadsPanelState.TL.sessions && ['artifact', 'preview'].includes(hit.subject.kind)) {
+    const sk = tKey(tFit(hit.subject));
+    const has = threadsPanelState.TL.threads.find((t: Loose) => t.id !== cur.id && t.status === 'open' && t.subject && sk !== null && tKey(t.subject) === sk)?.id ?? null;
+    threadsPanelState.TL.spot = { thread: cur.id, subject: tFit(hit.subject), has };
+    tlDraw();
+    return void tlEl('tl-c-text')?.focus();
+  }
   const key = hit.subject.kind === 'page' ? parseSettingView(hit.subject.view) ?? parseSuggView(hit.subject.view) : null;
   const k = tKey(tFit(hit.subject));
   const had = threadsPanelState.TL.threads.find((t: Loose) => t.status === 'open' && t.subject && ((k !== null && tKey(t.subject) === k) || (key !== null && t.subject.kind === 'page' && t.subject.view === hit.subject.view)));
@@ -171,11 +189,11 @@ export function tlGoTo(s: Loose) {
     if (!viewer() && typeof s.name === 'string') location.hash = `#preview/${encodeURIComponent(s.name)}`;
     return;
   }
-  // a spot on an artifact: the stage on it (a published tree's thread opens main's), in the dashboard
+  // a spot on an artifact: the stage on it, at the version the thread is on (a published tree's too, kit-273), in the
+  // dashboard; on it already, nothing (its old head, which the router writes as p over the page under it)
   if (s?.kind === 'artifact') {
-    if (viewer()) return;
-    const h = artHref(s.slug, String(s.at).startsWith('tree:') ? 'main' : s.at);
-    if (location.hash !== h) location.hash = h;
+    if (viewer() || (viewerState.AV && !viewerState.AV.preview && viewerState.AV.slug === s.slug && viewerState.AV.at === s.at && !$('artifact-view')!.hidden)) return;
+    location.hash = artHref(s.slug, s.at);
     return;
   }
   // an item or a spot on a page: its page head, a new entry when that page (or Loop tab) isn't shown,
@@ -323,6 +341,7 @@ export function tsWatch() {
 // The stage's pins, in the frame's coordinates over it: one per subject on the page it shows.
 export function tsPins() {
   // none until this page's lens is ready: a point is only where the last page's pin was
+  let arrived = false;
   const groups = !tsOn() || !viewerState.TS.ready ? [] : tPins(threadsPanelState.TL.threads).filter((g: Loose) => tFrameOn(g.subject, viewerState.TS));
   // an artifact note's pin (kit-939): its number in its round, the round in focus drawn as before and another muted
   const last = (g: Loose) => threadsPanelState.TL.threads.find((t: Loose) => t.id === g.ids[g.ids.length - 1]);
@@ -333,31 +352,44 @@ export function tsPins() {
     // a note with a session has a ring, one to check a check; a pin of several says the one that waits on the owner
     const states = threadsPanelState.TL.threads.filter((t: Loose) => g.ids.includes(t.id)).map(tNoteState);
     const note = g.subject.kind !== 'artifact' ? '' : (states as Loose).includes('check') ? ' check' : (states as Loose).includes('with') ? ' handed' : '';
-    return r && { id: g.ids[g.ids.length - 1], cls: `tl-pin${g.ids.includes(threadsPanelState.TL.open) ? ' on' : ''}${note}${nr?.muted ? ' nr-muted' : ''}`, left: `${Math.round(r.fx - 11)}px`, top: `${Math.round(r.fy - 11)}px`, label: `${nr ? nr.label : `Thread ${g.n}`}${g.ids.length > 1 ? `, and ${g.ids.length - 1} more on this` : ''}`, html: `${nr ? nr.html : g.n}${g.ids.length > 1 ? `<sup>${g.ids.length}</sup>` : ''}` };
+    // a note someone else left that came on presence's changed (presenceLive)
+    const arr = !!r && g.ids.some((id: Loose) => liveIs(`t:${id}`));
+    arrived ||= arr;
+    return r && { id: g.ids[g.ids.length - 1], cls: `tl-pin${g.ids.includes(threadsPanelState.TL.open) ? ' on' : ''}${note}${nr?.muted ? ' nr-muted' : ''}${arr ? ' tl-arrived' : ''}`, left: `${Math.round(r.fx - 11)}px`, top: `${Math.round(r.fy - 11)}px`, label: `${nr ? nr.label : `Thread ${g.n}`}${g.ids.length > 1 ? `, and ${g.ids.length - 1} more on this` : ''}${arr ? ', just now' : ''}`, html: `${nr ? nr.html : g.n}${g.ids.length > 1 ? `<sup>${g.ids.length}</sup>` : ''}` };
   }).filter(Boolean);
   // a stage pin pressed or focused is kept through a redraw as a page pin is (tlHeld): the press is
   // recorded for it too (the layer's pointerdown), though it sits on the stage, outside #tl
   tlPinsInto($('av-pins'), pins, tlHeld);
+  if (arrived) liveFlashSoon();
 }
 // An artifact subject's fingerprint now, for "changed since": the stage's when it shows that version,
 // else the dashboard's Library; for a published tree, main's (a tree never changes, so "changed
 // since" means main has moved on from it, spec §5).
 export function tArtFpNow(s: Loose) {
+  // a canvas (kit-665): none, so no "changed since" (its page is where its threads are)
+  if (((shell.DATA as Loose)?.library?.artifacts ?? []).some((a: Loose) => a.slug === s.slug && a.canvas === true)) return null;
   const tree = String(s.at).startsWith('tree:');
   if (viewerState.TS.kind === 'artifact' && viewerState.TS.slug === s.slug && (viewerState.TS.at === s.at || (tree && viewerState.TS.mainFp))) return tree ? viewerState.TS.mainFp : viewerState.TS.fp;
   return ((shell.DATA as Loose)?.library?.artifacts ?? []).find((a: Loose) => a.slug === s.slug && a.at === (tree ? 'main' : s.at))?.fp ?? null;
 }
 // The card: its head, then the chat, then the bar at its foot (kit-714): the bar's head (the state line, Resolve or
 // Reopen at its top right), the resolve side (#tl-c-ready) or the reply box, and the error line both sides share.
-export const tlCardFrame = () => `<div class="tl-head"><button type="button" class="linkish" id="tl-c-nr" hidden></button><span class="tl-title" id="tl-c-title"></span><span class="grow"></span><button type="button" class="ghost" data-tl-close aria-label="Close">×</button></div>
+export const tlCardFrame = () => `<div class="tl-head"><button type="button" class="linkish" id="tl-c-nr" hidden></button><span class="tl-title" id="tl-c-title"></span><span class="tl-badge small" id="tl-c-badge" hidden></span><span class="grow"></span><button type="button" class="ghost mini" data-tl-term hidden title="This thread's agent, in its own terminal">Terminal</button><button type="button" class="ghost" data-tl-close aria-label="Close">×</button></div>
   <div id="tl-c-ask"></div><div id="tl-c-ctx"></div><div class="tl-turns" id="tl-c-turns"></div>
-  <div class="tl-compose tl-bar" id="tl-c-bar"><div class="tl-bar-h"><div class="tl-st small muted"><span id="tl-c-state" role="status" aria-live="polite"></span></div><span id="tl-c-prop" class="tl-prop" hidden>An outcome is proposed</span><span id="tl-c-acts"></span></div><div id="tl-c-ready"></div><div class="tl-reply">${compoundBox({ key: '', field: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>', button: '<button type="button" data-tl-send>Send</button>' })}</div><div class="row-inline"><span class="small dim" id="tl-c-bytes"></span><span class="grow"></span><span class="err" id="e-tl"></span></div></div>`;
-// The subject as one tight line (an icon, its name, where it is), opening to what was captured.
+  <div class="tl-compose tl-bar" id="tl-c-bar"><div class="tl-bar-h"><div class="tl-st small muted"><span id="tl-c-state" role="status" aria-live="polite"></span></div><span id="tl-c-prop" class="tl-prop" hidden>An outcome is proposed</span><span id="tl-c-acts"></span></div><div id="tl-c-ready"></div><div id="tl-c-spot"></div><div id="tl-c-chip"></div><div class="tl-reply">${compoundBox({ key: '', field: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>', button: '<button type="button" data-tl-send>Send</button>' })}</div><div class="row-inline"><span class="small dim" id="tl-c-bytes"></span><span class="grow"></span><span class="err" id="e-tl"></span></div></div>`;
+// The card's head: its subject as one card (sjCard, kit-717), or with no subject one plain line (its title, the note).
 // Every value escaped: a subject's text is data, the log's (or, in a later kit's viewers, the page's).
 export function tlCtx(s: Loose, title: Loose, note: Loose) {
-  const icon = !s ? 'message-circle' : s.kind === 'item' ? 'mouse-pointer-click' : 'map-pin';
-  const rows = s ? Object.entries(s).filter(([k]: Loose) => k !== 'kind').map(([k, v]: Loose) => `<span>${esc(words(k))}</span><code>${esc(typeof v === 'string' ? v : JSON.stringify(v))}</code>`).join('') : '';
-  return `<details class="tl-ctx"><summary><i class="icon-${icon}" aria-hidden="true"></i><b>${esc(title)}</b><span class="muted small">${esc(tWhere(s))}${note ? ` · ${esc(note)}` : ''}</span></summary>${rows ? `<div class="kv">${rows}</div>` : ''}</details>`;
+  // inside a question's view the view's own card is above
+  if (tlEl('tl-card')?.parentElement?.classList.contains('qv-chat-slot')) return '';
+  const th = threadsPanelState.TL.open ? threadsPanelState.TL.threads.find((x: Loose) => x.id === threadsPanelState.TL.open) ?? null : null;
+  // kit-761: a thread that took what a reply made as its subject says what it was first about, under the new subject's card
+  const f = th?.made ? th.first_subject : undefined;
+  // its title is still the first subject's, so the card's "changed since" (title against the new subject's) means nothing
+  if (th?.made) note = String(note ?? '').split(' · ').filter((x: Loose) => x !== 'changed since').join(' · ');
+  const was = f === undefined ? '' : `<div class="tl-ctx-was small muted">First about: ${!f ? 'nothing in particular' : f.kind === 'item' && typeof f.ref === 'string' && f.ref.includes(':') ? tlRef(f.ref) : esc(String(f.quote || f.view || f.kind || ''))}</div>`;
+  if (s) return sjCard(s, th, { note, fallback: title }) + was;
+  return `<div class="tl-ctx tl-ctx-line"><i class="icon-message-circle" aria-hidden="true"></i><b>${esc(title)}</b><span class="muted small">no subject${note ? ` · ${esc(note)}` : ''}</span></div>`;
 }
 // What a supervisor turn did, as links: "Goal Launch checkout", "Ticket …", "Act open it".
 export function tlRef(r: Loose) {
@@ -392,6 +424,9 @@ export async function tlRefresh() {
     (threadsPanelState.TL as Loose).sup = { checked: typeof j.supervisor?.checked === 'string' ? j.supervisor.checked : null, undelivered: Array.isArray(j.supervisor?.undelivered) ? j.supervisor.undelivered : [] };
     // the sessions holding a thread's newest turn, for the card's line: a map, else none
     (threadsPanelState.TL as Loose).working = j.working && typeof j.working === 'object' && !Array.isArray(j.working) ? j.working : {};
+    // IT-2: each open thread's own session's state (the badge), null with owner_sessions off; null too until kit-1769
+    // draws it (tlSessions)
+    threadsPanelState.TL.sessions = tlSessions(j.sessions && typeof j.sessions === 'object' && !Array.isArray(j.sessions) ? j.sessions : null);
     // the page's global, as index.html calls it: expose() registers it and a test may wrap it (compat.ts), as
     // artifact-notes-viewer A28 wraps askSet
     (window as Loose).askSet(j.supervisor?.question);
@@ -400,6 +435,8 @@ export async function tlRefresh() {
     if (shell.INBOX_D) inboxTitle(shell.INBOX_D);
     const first = !threadsPanelState.TL.have;
     threadsPanelState.TL.have = n;
+    // the threads as read now, to the hub that frames this page (its first read can't before: TL.have was 0)
+    hubCountsPost();
     // the first read, or one that brings in a t the route named before the threads had it: the Threads part of
     // the route runs again, now that the t can be decided (spec §2.5)
     if (first || (threadState.TH.t && threadState.TH.opened !== threadState.TH.t && threadsPanelState.TL.threads.some((x: Loose) => x.id === threadState.TH.t)) || (threadState.TH.ask && threadState.TH.t === threadState.TH.ask.t && n > threadState.TH.ask.seq)) thRoute();
@@ -494,7 +531,9 @@ export function thRow(t: Loose, nums: Loose, feed: { st?: ReturnType<typeof tSta
   const kind = feed ? '<span class="k k-thread">Thread</span>' : '';
   const line = feed?.line ? `<span class="th-last${feed.ask ? ' ask' : ''}">${esc(feed.line)}</span>` : '';
   const at = feed && !st ? t.resolved_at : t.activity_at;
-  return `<li><button type="button" class="th-row${st ? ` st-${st}` : ''}${feed && !st ? ' done' : ''}${on ? ' on' : ''}"${feed ? ` data-feed="thread:${esc(t.id)}"` : ''} data-tl-open="${esc(t.id)}"${on ? ' aria-current="true"' : ''}>${mark}<span class="th-s">${n ? `<span class="pinchip">${n}</span>` : ''}${kind}<span class="th-where${feed ? ' sj-chip' : ''}">${esc(where)}</span></span><span class="th-tm">${esc(thAgo(at))}</span><span class="th-w">${esc(t.title)}</span>${line}</button>${toCheck}</li>`;
+  // the feed's chips open the subject's peek; the Threads and Resolved lists' rows open the thread (task-3 F1)
+  const pk = feed && t.subject ? sjPeek(t.subject, t) : null;
+  return `<li><button type="button" class="th-row${st ? ` st-${st}` : ''}${feed && !st ? ' done' : ''}${on ? ' on' : ''}"${feed ? ` data-feed="thread:${esc(t.id)}"` : ''} data-tl-open="${esc(t.id)}"${on ? ' aria-current="true"' : ''}>${mark}<span class="th-s">${n ? `<span class="pinchip">${n}</span>` : ''}${kind}<span class="th-where${feed ? ' sj-chip' : ''}"${pk ? ` data-sj-peek="${esc(pk)}"` : ''}>${esc(where)}</span></span><span class="th-tm">${esc(thAgo(at))}</span><span class="th-w">${esc(t.title)}</span>${line}</button>${toCheck}</li>`;
 }
 // The threads list, under the Inbox filter's Threads or Resolved (kit-712): what the terminal asks (#ask-threads,
 // askDraw's), then every open thread, newest activity first, or (th=resolved) the last 50 resolved, newest first.
@@ -502,7 +541,7 @@ export function thListHtml() {
   // a thread shown in the panel: in place of the filter and the list, the back arrow and its title (the card
   // itself is in #th-card-slot, which no pane draw touches)
   const cur = thCurrent();
-  if (cur) return `<div class="th-back"><button type="button" class="ghost icon-btn" data-tl-back aria-label="Back to the threads" title="Back to the threads"><i class="icon-arrow-left" aria-hidden="true"></i></button><span class="th-bt">${esc(cur.title)}</span></div>`;
+  if (cur) return `<div class="th-back"><button type="button" class="ghost icon-btn" data-tl-back aria-label="Back to the threads" title="Back to the threads"><i class="icon-arrow-left" aria-hidden="true"></i></button><span class="th-bt">${esc(cur.title)}</span>${cur.id && !String(cur.id).startsWith('pending-') ? copyLinkButton('thread', { icon: true }) : ''}</div>`;
   const rows = threadState.TH.th === 'resolved'
     ? threadsPanelState.TL.threads.filter((t: Loose) => t.status === 'resolved').sort((a: Loose, b: Loose) => (b.resolved_at || '').localeCompare(a.resolved_at || '')).slice(0, 50)
     : threadsPanelState.TL.threads.filter((t: Loose) => t.status === 'open').sort((a: Loose, b: Loose) => b.activity_at.localeCompare(a.activity_at));
@@ -560,8 +599,19 @@ export function thDraw({ view = false }: Loose = {}) {
   // the pane by its tab, its th and its HTML (the box Terminal moves in isn't HTML), so any change of th redraws it
   let html = '';
   try { html = sel === 'terminal' ? termBarHtml(threadState.TH.th) : inboxPaneHtml(); } catch (e) { console.error(e); html = `error: ${e}`; }
-  const key = `${sel}:${threadState.TH.th}:${html}`;
-  if (key !== threadState.TH.pane && (view || !tlHeld(pane))) { threadState.TH.pane = key; threadsTabs.render(sel, pane); askDraw(); }
+  // (and This thread's by the thread it shows: another thread's card moves it, IT-2)
+  const key = `${sel}:${threadState.TH.th}:${threadState.TH.th === 'session' ? (TERM as Loose).sessionT : ''}:${html}`;
+  // a tab whose render throws (kit-739): the pane left empty and an error flash under the Threads head (in the page
+  // zone while the sidebar is beside the page), whose Retry draws it again; a tab drawn clears it
+  if (key !== threadState.TH.pane && (view || !tlHeld(pane))) {
+    threadState.TH.pane = key;
+    const drawn = (threadsTabs as Loose).render(sel, pane, { onError: (m: Loose) => {
+      pane.innerHTML = '';
+      (window as Loose).flash({ key: `tab-draw:${sel}`, tone: 'error', clears: 'fix', at: 'threads', text: m, action: { label: 'Retry', run: () => { threadState.TH.pane = null; thDraw({ view: true }); } } });
+    } });
+    if (drawn) (window as Loose).unflash('tab-draw:*');
+    askDraw();
+  }
   // a thread or a + draft shown in the panel wins on any filter: the card slot, not the Inbox
   const cur = sel === 'inbox' && !!thCurrent(), f = panelFilter(threadState.TH.th);
   // the Inbox (its feed, kit-713): shown on every filter while the panel is open (a closed panel keeps its boxes,
@@ -576,6 +626,7 @@ export function thDraw({ view = false }: Loose = {}) {
   if (!noInbox) { feedDraw(view); if (view) feedBack(); }
   // the terminal follows: polling only the one shown, Wide and the hidden + (kit-614)
   termSync(sel === 'terminal' ? threadState.TH.th : null);
+  inboxMark();
 }
 // The page head in force: the entry's own, or under a link head (a peek, the viewer, a preview, a review,
 // talk/) the page head under it, history.state.page.
@@ -982,8 +1033,8 @@ export function panelNow() {
 // Terminal's pane head: Supervisor | Shell, a sub tab bar (role=tablist, arrow keys), each tab with its data-thf hook
 // (thFocus('thf') finds it) and its title; then the tab panel the shown one's box is moved into (termRender).
 export function termBarHtml(sel: Loose) {
-  const tabs = [{ id: 'supervisor', label: 'Supervisor' }, { id: 'shell', label: 'Shell' }];
-  const bar = tabBar({ tabs, selected: sel, panel: 'th-term', size: 'sub' }).replace(/ data-tab="(supervisor|shell)"/g, (m: Loose, id: 'supervisor' | 'shell') => ` data-tab="${id}" data-thf="${id}" title="${escHtml(threadState.TH_TITLES[id])}"`);
+  const tabs = [{ id: 'supervisor', label: 'Supervisor' }, { id: 'shell', label: 'Shell' }, ...((TERM as Loose).sessionT ? [{ id: 'session', label: 'This thread' }] : [])];
+  const bar = tabBar({ tabs, selected: sel, panel: 'th-term', size: 'sub' }).replace(/ data-tab="(supervisor|shell|session)"/g, (m: Loose, id: Loose) => ` data-tab="${id}" data-thf="${id}" title="${escHtml((threadState.TH_TITLES as Loose)[id])}"`);
   return `<div class="th-filter th-term-bar">${bar}</div>${tabPanel({ panel: 'th-term', tabs, selected: sel }, '')}`;
 }
 // The panel's two tabs (kit-712, dashboard-shell@4 §5). Inbox, first: its pane is the filter (All | Questions |

@@ -1,0 +1,23 @@
+/* qt-asks-css start */
+/* a thread's question in its pinned bar (kit-716): while it asks (.asks) the bar is the question alone, at most 60% of
+   the window, its middle scrolling inside; otherwise the slot gives way. Back to the question at the bar's top left */
+.tl-bar.asks > :not(#tl-c-qa) { display: none; }
+.tl-bar:not(.asks) > #tl-c-qa { display: none; }
+#tl-c-qa > .qv-bar { margin-top: 0; border-top: 0; max-height: 60vh; }
+#tl-c-qa .qv-head, #tl-c-qa .qv-row { flex: none; }
+#tl-c-qa .qv-body { overflow-y: auto; min-height: 0; }
+#tl-c-qa .qa-ctx { margin-bottom: 8px; }
+#tl-c-qa .qa-ctx h4 { margin-top: 0; }
+#tl-c-qa .qv-head > [data-qa-chat] { flex: none; margin: 0; }
+.tl-bar-h > [data-qa-back] { flex: none; display: inline-flex; align-items: center; gap: 4px; margin: 0; }
+.tl-bar-h > [data-qa-back][hidden] { display: none; }
+/* the resolve side drops an empty state line's row; with Back to a question in it, the row stays (Call 2) */
+.tl-bar.res > .tl-bar-h:has(> #tl-c-qaback:not([hidden])) { display: flex; }
+/* a You picked card: the artifact's .turn.picked (S16); the question above, in smaller muted type */
+.tl-turn.qa { align-self: flex-end; max-width: 92%; }
+/* the card stands alone, as the artifact's picked turn: no owner bubble behind it */
+.tl-turn.owner.qa { background: none; padding: 0; }
+.qa-picked { border: 1px solid var(--line-2); border-left: 2px solid var(--green); border-radius: 8px; padding: 6px 10px; background: var(--surface); font-size: 12.5px; }
+.qa-pq { color: var(--muted); font-size: 11.5px; }
+.qa-pa { font-weight: 600; }
+/* qt-asks-css end */

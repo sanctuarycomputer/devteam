@@ -25,10 +25,11 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
-import vm from 'node:vm';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { PORTS, kit, bareProject } from './lib/kit.mjs';
+import { copyWithImports, kitFns } from './lib/kit-code.mjs';
+import { singleScript } from './lib/kit-line.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-source-switch-'));
 let reg = null;
@@ -42,12 +43,8 @@ const g = (args, cwd) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'use
 const REPO = 'sanctuarycomputer/devteam';
 const NAME = '@sanctuarycomputer/devteam';
 const VERSIONS = ['1.0.0', '1.0.1', '1.0.2'];
-const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 // packagePinPair, loaded alone (as test/package-pin.test.mjs loads it)
-const packagePinPair = (() => {
-  const a = SRC.indexOf('\nfunction packagePinPair(');
-  return vm.runInContext(`${SRC.slice(a, SRC.indexOf('\n}\n', a) + 2)}\npackagePinPair`, vm.createContext({}));
-})();
+const { packagePinPair } = kitFns(kit, ['packagePinPair']);
 
 // upstream: the kit at v1.0.0, then v1.0.1 and v1.0.2 on its main, each changing governance/quality.md
 const UP = (() => {
@@ -55,6 +52,7 @@ const UP = (() => {
   fs.mkdirSync(u);
   g(['init', '-q', '-b', 'main'], u);
   fs.cpSync(kit, path.join(u, 'docs/devteam'), { recursive: true, filter: (p) => !/[\\/](project|run|\.kit)([\\/]|$)/.test(p.slice(kit.length)) });
+  singleScript(path.join(u, 'docs/devteam')); // releases from before the launcher (layout 1)
   g(['add', '-A'], u);
   g(['commit', '-qm', 'v1.0.0'], u);
   g(['tag', '-a', 'v1.0.0', '-m', '1.0.0'], u);
@@ -70,8 +68,7 @@ const UP = (() => {
 // reads as its own (FIXTURES is resolved from the module's path); each version a tarball of
 // package/package.json and a devteam.mjs that only exits
 const regRoot = scratch('registry');
-fs.mkdirSync(path.join(regRoot, 'test', 'lib'), { recursive: true });
-fs.copyFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'lib', 'fake-registry.mjs'), path.join(regRoot, 'test', 'lib', 'fake-registry.mjs'));
+copyWithImports(path.dirname(path.dirname(kit)), 'test/lib/fake-registry.mjs', regRoot);
 const regDir = path.join(regRoot, 'test', 'fixtures', 'kit-install', 'registry');
 fs.mkdirSync(regDir, { recursive: true });
 for (const v of VERSIONS) {
@@ -111,6 +108,7 @@ const H = await (async () => {
   const base = scratch('home');
   const origin = path.join(base, 'origin.git');
   const root = bareProject(base, 'switched');
+  singleScript(path.join(root, 'docs/devteam')); // its kit too is from before the launcher
   editSettings(root, (s) => ({ ...s, forge: 'git', upstream_base: 'v1.0.0', package_source: 'github' }));
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
   g(['remote', 'add', 'origin', origin], root);
@@ -348,8 +346,7 @@ test('W5 the npm-form sync: before it merges, the GitHub install in .kit is curr
 
 // packagePinFindings, loaded alone with the log it reads given as a list, its clock and settings passed
 const findingsOf = (obs, now, settings) => {
-  const a = SRC.indexOf('\nfunction packagePinFindings(');
-  const f = vm.runInContext(`${SRC.slice(a, SRC.indexOf('\n}\n', a) + 2)}\npackagePinFindings`, vm.createContext({ logObjects: () => obs, DAY: 86400000 }));
+  const { packagePinFindings: f } = kitFns(kit, ['packagePinFindings'], { logObjects: () => obs, DAY: 86400000 });
   const out = [];
   f((severity, kind, subject) => out.push([severity, kind, subject]), now, settings);
   return out;
@@ -376,17 +373,15 @@ test('W6 the 14 days cut npm-ready, never differs; differs stands through merge\
 // packagePinFindings as metrics calls it, with no settings passed: main's settings read through mainRef
 // and settingsAt (each stubbed), SETTINGS_DEFAULTS loaded from the kit's own source
 const SETTINGS_DEFAULTS = (() => {
-  const a = SRC.indexOf('\nconst SETTINGS_DEFAULTS = {');
-  return vm.runInContext(`${SRC.slice(a, SRC.indexOf('\n};\n', a) + 3)}\nSETTINGS_DEFAULTS`, vm.createContext({ KIT_UPSTREAM: REPO }));
+  return kitFns(kit, ['SETTINGS_DEFAULTS'], { KIT_UPSTREAM: REPO }).SETTINGS_DEFAULTS;
 })();
 test('W7 a main whose settings can\'t be read: differs still stands and names the default package, never undefined; npm-ready is quiet', () => {
   assert.equal(SETTINGS_DEFAULTS.package_name, NAME, 'W7 the defaults\' package_name is the kit\'s');
   const t0 = Date.parse('2026-11-01T00:00:00Z');
   const pin = (tag, d) => ({ kind: 'package-pinned', subject: `package:${tag}`, source_key: `package-pin:${tag}:pinned`, created_at: new Date(t0 + d).toISOString() });
   const chk = (kind, tag, d) => ({ kind: `package-source-${kind}`, subject: `package:${tag}`, detail: `a ${kind} check`, created_at: new Date(t0 + d).toISOString() });
-  const a = SRC.indexOf('\nfunction packagePinFindings(');
   for (const [what, main] of [['no main branch', { mainRef: () => null, settingsAt: () => assert.fail('settingsAt with no main') }], ['settings that don\'t parse', { mainRef: () => 'origin/main', settingsAt: (ref, o) => (assert.deepEqual([ref, { ...o }], ['origin/main', { orNull: true }]), null) }]]) {
-    const f = vm.runInContext(`${SRC.slice(a, SRC.indexOf('\n}\n', a) + 2)}\npackagePinFindings`, vm.createContext({ logObjects: () => obs, DAY: 86400000, SETTINGS_DEFAULTS, ...main }));
+    const { packagePinFindings: f } = kitFns(kit, ['packagePinFindings'], { logObjects: () => obs, DAY: 86400000, SETTINGS_DEFAULTS, ...main });
     let obs = [pin('v1.0.1', 0), chk('differs', 'v1.0.1', 1)];
     const out = [];
     f((severity, kind, subject, detail, suggestion) => out.push({ severity, kind, subject, suggestion }), t0 + 2);
