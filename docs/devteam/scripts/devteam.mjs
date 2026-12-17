@@ -1768,6 +1768,18 @@ function loadSettings({ origin = false, until = null } = {}) {
       die(`settings.md: the json devteam block is not valid JSON: ${e.message}`);
     }
   }
+  // The tuning when main's settings can't be read though the project is in a repo (kit-1707 final-1 F1):
+  // never the working tree's. No production mark holds (sensorTrust reads every one as stale), salience
+  // is at the kit's defaults, validate still checks what the checkout says, and a warning says why.
+  const tuningUnreadable = (why) => {
+    loadSettings.unlanded = canonical(settingsCache.salience) !== canonical(SETTINGS_DEFAULTS.salience) ? { salience: settingsCache.salience } : {};
+    settingsCache.salience = SETTINGS_DEFAULTS.salience;
+    Object.defineProperty(settingsCache, 'mainSensors', { value: { unreadable: why }, enumerable: false, configurable: true });
+    loadSettings.mainUnreadable = why;
+    if (!process.env.DEVTEAM_QUIET_TUNING) { process.env.DEVTEAM_QUIET_TUNING = '1'; warn(`main's settings can't be read here (${why}): no production mark holds and salience is at the kit's defaults until they can be`); }
+  };
+  // a .git (folder or file) in the project folder or one above it: a checkout, whether or not git runs
+  const gitDirAbove = (dir) => { for (let d = path.resolve(dir); ; d = path.dirname(d)) { if (fs.existsSync(path.join(d, '.git'))) return true; if (path.dirname(d) === d) return false; } };
   // The owner's settings count only as they are on main: an edit in a checkout's working tree (or
   // on a branch) takes effect once it lands through a PR that carried the owner's answer. Main is
   // the remote's default branch, so a local main_branch edit can't move it. Before settings.md
@@ -1784,11 +1796,22 @@ function loadSettings({ origin = false, until = null } = {}) {
       || (command === 'operator-thread' && ['start', 'new', 'say', 'reopen'].includes(positional[0]));
     let ref = null;
     let onMain = null;
+    let unreadable = null;
     if (launch) ({ ref, onMain } = readOrigin((why) => die(`${command}: ${why}`)));
     else {
+      // main's ref never from the working tree's main_branch, which an uncommitted edit moves
+      // (kit-1707 final-1 F1): origin's HEAD, else the main_branch a commit (HEAD) holds, else the default
       const head = git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
-      ref = [head, `origin/${settingsCache.main_branch}`, settingsCache.main_branch].find((r) => r && git(['cat-file', '-e', `${r}:${projectRel}/settings.md`]) !== null);
+      const branch = settingsAt('HEAD', { orNull: true })?.main_branch ?? SETTINGS_DEFAULTS.main_branch;
+      const refs = [head, `origin/${branch}`, branch].filter((r) => typeof r === 'string' && r);
+      ref = refs.find((r) => git(['cat-file', '-e', `${r}:${projectRel}/settings.md`]) !== null);
       onMain = ref ? settingsAt(ref) : null;
+      // adopted but main not readable: settings.md is on a main ref and doesn't parse, or no main ref
+      // resolves while a commit holds settings.md. Only a main ref git reads with no settings.md is
+      // "not adopted yet", where the working tree is all there is.
+      if (!onMain && (ref || (!refs.some((r) => git(['rev-parse', '--verify', '-q', `${r}^{commit}`]) !== null) && git(['cat-file', '-e', `HEAD:${projectRel}/settings.md`]) !== null))) {
+        unreadable = ref ? `settings.md on ${ref} has no valid json devteam block` : `no main ref (${refs.join(', ')}) resolves here`;
+      }
     }
     if (onMain) {
       const local = Object.keys(OWNER_SETTINGS).filter((k) => canonical(settingsCache[k]) !== canonical(onMain[k]));
@@ -1804,6 +1827,7 @@ function loadSettings({ origin = false, until = null } = {}) {
       // the supervisor's tuning (kit-1707): kit-1304 binds what lands on main, so that is what applies
       const tuned = ['production_sensors', 'salience'].filter((k) => canonical(settingsCache[k]) !== canonical(onMain[k]));
       loadSettings.unlanded = Object.fromEntries(tuned.map((k) => [k, settingsCache[k]]));
+      loadSettings.mainUnreadable = null;
       for (const k of tuned) settingsCache[k] = onMain[k];
       // main's sensor entries beside the checkout's, for sensorTrust: a mark holds only for the entry main
       // has too, so an unlanded entry can't revive a stale mark (spec-1 F1). Not enumerable: no copy, key
@@ -1811,7 +1835,8 @@ function loadSettings({ origin = false, until = null } = {}) {
       Object.defineProperty(settingsCache, 'mainSensors', { value: { sensors: onMain.sensors, sensor_defaults: onMain.sensor_defaults }, enumerable: false, configurable: true });
       if (tuned.length && !process.env.DEVTEAM_QUIET_TUNING) { process.env.DEVTEAM_QUIET_TUNING = '1'; warn(`${tuned.join(', ')} here differs from main; it applies as on main until a signal-tuning decision lands it through the settings chore`); }
     }
-  }
+    if (unreadable) tuningUnreadable(unreadable);
+  } else if (!commonDir && git(['--version']) === null && gitDirAbove(projectDir)) tuningUnreadable('git does not run here');
   return settingsCache;
 }
 
@@ -7853,6 +7878,7 @@ function cmdValidate() {
     const reg = registryProblems(s);
     const unlanded = loadSettings.unlanded ?? {};
     errors.push(...reg.errors, ...sensorProblems({ ...s, ...unlanded }));
+    if (loadSettings.mainUnreadable) warnings.push(`main's settings can't be read here (${loadSettings.mainUnreadable}): no production mark holds and salience is at the kit's defaults until they can be`);
     if (Object.keys(unlanded).length) warnings.push(`settings.md here changes ${Object.keys(unlanded).join(', ')}: checked as written here, but not in force until it lands on main (a signal-tuning decision, merged in the settings chore)`);
     // The jobs (kit-162) as this checkout's recurring.json holds them, not main's: a branch's edit
     // to the jobs is what must be checked. settings.md holds no jobs, and a recurring key there is
@@ -61117,9 +61143,14 @@ function sensorTrust(m, s) {
   };
   const check = hash(s, m.kind, blob);
   // kit-1707: with main's entries beside these (loadSettings' pin), the mark holds only when main's entry,
-  // and main's probe blob, give the same hash: an entry or probe not landed can't make a sensor production
+  // and main's probe blob, give the same hash: an entry or probe not landed can't make a sensor production.
+  // Main's settings unreadable (final-1 F1): no mark holds. No mainSensors at all is judged as before
+  // this ticket, by the entry s has: that is right for kit-1304's settingsAt objects, which are a
+  // commit's own settings, but mainSensors is not enumerable, so a copy of loadSettings() ({ ...s },
+  // loadSettings({ origin: true })) drops it and would be judged by the checkout alone: pass
+  // loadSettings() itself, never a copy (final-1b F2).
   const main = s.mainSensors;
-  const landed = !main || hash(main, null, mainBlob) === check;
+  const landed = !main || (!main.unreadable && hash(main, null, mainBlob) === check);
   const mark = isObj(s.production_sensors) ? s.production_sensors[m.name] : undefined;
   const r = { trust: mark === undefined ? 'unmarked' : isObj(mark) && mark.check === check && landed ? 'production' : 'stale', check, mark: isObj(mark) ? mark : null };
   memo?.set(m.name, r);

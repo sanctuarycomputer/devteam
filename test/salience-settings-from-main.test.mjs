@@ -8,6 +8,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { scratch, server, checkOf, fixture } from './lib/sensor-trust-fixture.mjs';
 
 scratch('dt-salience-from-main-');
@@ -122,5 +123,66 @@ describe('salience-settings-from-main', { concurrency: 3 }, () => {
     F.set({ ...old, production_sensors: { web: { check: checkOf(old, 'web') } } });
     G.set({ ...P, production_sensors: { pr: { check: checkOf(P, 'pr', text) } } }, { [probe]: text });
     assert.deepEqual([(await F.status()).web.trust, (await G.status()).pr.trust], ['production', 'production'], 'once main has them, the marks hold');
+  });
+
+  // final-1 F1 (ruling m-20261217-044201343): main's settings unreadable is never "not adopted yet"
+  const UNREADABLE = /^devteam: warning: main's settings can't be read here \((.*)\): no production mark holds and salience is at the kit's defaults until they can be$/m;
+  const bars = async (F, more) => { const r = await F.dt(['signals', '--json'], more); assert.equal(r.status, 0, `signals: ${r.stderr}`); return { ...JSON.parse(r.stdout), err: r.stderr }; };
+
+  test('kit-1707 A6: an uncommitted main_branch edit doesn\'t move main\'s ref, so the tuning and the owner\'s settings stay pinned', async () => {
+    const S = await server('branch');
+    const s = { sensors: { web: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 } } };
+    // the fixture's origin has no origin/HEAD (init, remote add, push), as many repos don't
+    const F = fixture('branch', s);
+    edit(F, { main_branch: 'no-such-branch', production_sensors: { web: { check: checkOf(s, 'web') } }, salience: { orient: 0.2 }, gates: { tidy: { cmd: 'true' } } });
+    assert.equal((await F.status()).web.trust, 'unmarked', 'a mark only the checkout has marks nothing, main_branch edited or not');
+    const b = await bars(F);
+    assert.equal(b.orient, 0.3, 'the checkout\'s bar is not read');
+    assert.match(b.err, TUNING_WARNING, 'the tuning warning, not the unreadable one');
+    const gates = await F.dt(['settings', '--get', 'gates']);
+    assert.doesNotMatch(gates.stdout, /tidy/, 'the owner pin holds too: gates as main has them');
+    assert.equal((await F.dt(['settings', '--get', 'main_branch'])).stdout.trim(), 'main', 'and main_branch itself is main\'s');
+  });
+
+  test('kit-1707 A7: main\'s settings.md doesn\'t parse: no mark holds, salience at the defaults, a warning says why', async () => {
+    const S = await server('broken');
+    const s = { sensors: { web: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 } }, production_sensors: { web: { check: 'sha256:0' } } };
+    const F = fixture('broken', s);
+    const f = path.join(F.root, SETTINGS);
+    const good = fs.readFileSync(f, 'utf8');
+    // main gets a settings.md whose block isn't JSON, landed as the fixture lands settings
+    const git = (args) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: F.root, stdio: ['ignore', 'pipe', 'pipe'] });
+    fs.writeFileSync(f, good.replace(/```json devteam\s*\n[\s\S]*?\n```/, '```json devteam\n{ not json\n```'));
+    git(['commit', '-qam', 'broken']);
+    git(['push', '-q', 'origin', 'HEAD:main']);
+    git(['fetch', '-q', 'origin']);
+    // the checkout's own file is valid, and marks web with its true check, uncommitted
+    fs.writeFileSync(f, good);
+    edit(F, { production_sensors: { web: { check: checkOf(s, 'web') } }, salience: { orient: 0.2 } });
+    const st = await F.dt(['sensor', 'status', '--json']);
+    assert.equal(st.status, 0, st.stderr);
+    assert.equal(JSON.parse(st.stdout).find((x) => x.name === 'web').trust, 'stale', 'the checkout\'s mark doesn\'t hold');
+    assert.equal(st.stderr.match(UNREADABLE)?.[1], 'settings.md on origin/main has no valid json devteam block', `the warning says why: ${st.stderr}`);
+    const b = await bars(F);
+    assert.deepEqual([b.orient, b.act], [0.3, 0.45], 'salience at the kit\'s defaults, not the checkout\'s');
+    const v = await F.dt(['validate']);
+    assert.match(v.stdout + v.stderr, /main's settings can't be read here \(settings\.md on origin\/main has no valid json devteam block\)/, 'validate says so');
+  });
+
+  test('kit-1707 A8: no git on PATH in a checkout: no mark holds, salience at the defaults, a warning says why', async () => {
+    const S = await server('nogit');
+    const s = { sensors: { web: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 } }, production_sensors: { web: { check: 'sha256:0' } } };
+    const F = fixture('nogit', s);
+    edit(F, { production_sensors: { web: { check: checkOf(s, 'web') } }, salience: { orient: 0.2 } });
+    // a PATH with no git on it (node itself is run by its absolute path)
+    const bin = path.join(F.root, '..', 'empty-bin');
+    fs.mkdirSync(bin);
+    const nogit = { PATH: bin };
+    const st = await F.dt(['sensor', 'status', '--json'], nogit);
+    assert.equal(st.status, 0, st.stderr);
+    assert.equal(JSON.parse(st.stdout).find((x) => x.name === 'web').trust, 'stale', 'the checkout\'s mark doesn\'t hold');
+    assert.equal(st.stderr.match(UNREADABLE)?.[1], 'git does not run here', `the warning says why: ${st.stderr}`);
+    const b = await bars(F, nogit);
+    assert.deepEqual([b.orient, b.act], [0.3, 0.45], 'salience at the kit\'s defaults, not the checkout\'s');
   });
 });
