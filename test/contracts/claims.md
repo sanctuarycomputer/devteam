@@ -18,7 +18,7 @@ Written by the supervisor (`worker <id>`, the kit's auto-start) or the ticket's 
 
 **The end line.** `{ type: "claim", op: "new", event: "end", ticket, of, cause }`
 
-- `of`: the id of the claim line it ends. An end ends only the claim it names.
+- `of`: the id of the claim line it ends. An end ends only the claim it names. It is absent only on the end of an implicit claim (below), which has no line to name; an end with no `of` never ends a claim that has one.
 - `cause`, one of:
 
 | cause | written by |
@@ -35,7 +35,7 @@ Written by the supervisor (`worker <id>`, the kit's auto-start) or the ticket's 
 
 Which fields go with which `event` (a new claim: `parts`, `marker`; an end: `of`, `cause`) is the writers' rule: the schema's walker can't state it.
 
-**Taking one.** `takeClaim(id)` is the only writer of a new claim: under the lock `run/claims` (`staleMs` 120 s, `waitMs` 150 s), it reads the claim lines fresh; a ticket that already holds a live claim gets it back and nothing is written; a live claim in the same repo that overlaps refuses it (`{holder, parts}`); otherwise it writes its line, reads again, and ends its own with `lost-race` if an earlier overlapping claim (by `at`, then id) is now visible.
+**Taking one.** `takeClaim(id)` is the only writer of a new claim: under the lock `run/claims` (`staleMs` 120 s, `waitMs` 150 s), it reads the claim lines fresh; a ticket that already holds a live claim gets it back and nothing is written; a live claim in the same repo that overlaps refuses it (`{holder, parts}`); otherwise it writes its line, reads again, and ends its own with `lost-race` if an earlier overlapping claim (by `at`, then id) is now visible. A live implicit claim of the ticket's own is given back the same way, still with no line. `takeClaim(id, { marker, over: true })`, for `worker <id> --over-claim`, takes parts another claim holds: it is never refused for them nor ended as `lost-race`, and gives back what it went over for the launch act to record.
 
 **Release events and backstops.** A claim ends at its end line. When there is none:
 
@@ -43,9 +43,9 @@ Which fields go with which `event` (a new claim: `parts`, `marker`; an end: `of`
 - a claim with a `marker` that no launch act names, whose marker file is gone (its pid not alive), is a launch killed mid-way and reads ended; a claim with no `marker` is never ended this way;
 - a ticket reopened after an end stays ended until it claims again.
 
-**Implicit claims.** A ticket with no claim line holds its current touches while its worker is live by phase lines, every dependency has landed, and its last phase is `contract`, `build`, `verify`, `final-review` or `merging`, or `awaiting-word` reached after one of those. It ends by the same lines and backstops.
+**Implicit claims.** A ticket with no claim line holds its current touches while its worker is live by phase lines, every dependency has landed, and its last phase is `contract`, `build`, `verify`, `final-review` or `merging`, or `awaiting-word` or `blocked` reached after one of those, since the worker's last `starting` line. An end line with no `of` ends it, and any claim line at all, that end included, means the ticket has no implicit claim from then on; the backstops are the same.
 
-**Overlap left by a broken lock.** `claimsNow()` keeps the earliest of two overlapping claims; `validate` and `metrics` name the pair.
+**Overlap left by a broken lock.** `claimsNow()` keeps the earliest of two overlapping claims, and never drops one an act names in its `refs` (an `--over-claim` launch that went on): both then hold, and `validate` and `metrics` name the pair. A later claim no act names yet is no holder, but `takeClaim` refuses its parts to others while the process its `marker` names is alive. An implicit claim is neither dropped nor drops another: its worker is building.
 
 ## stack@1 {#stack}
 
