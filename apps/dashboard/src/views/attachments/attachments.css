@@ -17,5 +17,9 @@
   /* a row of controls holding a box: the box takes the room left, and wraps under the rest when there is none */
   .row-inline > .cb-row { flex: 1 1 260px; margin-top: 0; }
   .tl-compose > .row-inline { margin-top: 2px; }
+  .tl-chip { display: flex; gap: 6px; align-items: baseline; padding: 2px 0; overflow-wrap: anywhere; }
+  /* IT-2: the thread's session's state, beside its title */
+  .tl-badge { margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--well); color: var(--fg-2); white-space: nowrap; }
+  .tl-badge[data-state="asking"] { color: var(--fg); box-shadow: inset 0 0 0 1px var(--fg-2); }
   .tl-ready > .cb-row { margin-top: 4px; }
 /* compound-box-css end */

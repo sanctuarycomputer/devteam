@@ -34,6 +34,10 @@ const THREADS_ONLY = "a computer's sign-in only posts to a thread; nothing was d
 const linesOf = (F) => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
 const idOf = (out) => out.split('\n')[0].trim();
 const qOf = (out) => out.match(/q-\d{8}-\d{9}-[a-z0-9-]+/)[0];
+// 1 ms after the line that made id, for a hand-written turn (raw): newer than that line, and, as the owner's
+// next command is a process started later, at no other owner turn's millisecond, which its id is made of. A
+// time counted back from now can land on an earlier turn's, whose line is then read in its place (kit-1872).
+const justAfter = (F, id) => Date.parse(linesOf(F).find((l) => l.id === id && l.op === 'new').at) + 1;
 const lastTurn = (F, T) => linesOf(F).filter((l) => l.type === 'turn' && l.thread === T && l.op === 'new').pop();
 
 // ---- G1, G5: the dashboard reads the mark, refuses a bad one, and its child writes it on the lines ----
@@ -211,14 +215,14 @@ test('G2: answer, goal decide, correct and thread ask refuse a grant turn and it
   await t.test('G2j a turn with via and no owner_act (written by hand) is refused too', () => {
     const q = ask('Ship the docs page too?');
     const T = about(q);
-    const u = F.hand('owner', { type: 'turn', thread: T, text: 'Yes, the docs page too', via: 'grant:g-x', via_label: LABEL }, 1000);
+    const u = raw(F, 'owner', { type: 'turn', thread: T, text: 'Yes, the docs page too', via: 'grant:g-x', via_label: LABEL }, justAfter(F, q));
     assert.match(fails(['answer', q, 'Yes', '--from-turn', u]), NOT_RULING);
     assert.equal(status(q), 'open');
   });
   await t.test('G2l a turn with via_label alone (written by hand) is refused too, as thread show names it (final-1 1)', () => {
     const q = ask('Ship the help page too?');
     const T = about(q);
-    const u = F.hand('owner', { type: 'turn', thread: T, text: 'Yes, the help page too', via_label: LABEL }, 1000);
+    const u = raw(F, 'owner', { type: 'turn', thread: T, text: 'Yes, the help page too', via_label: LABEL }, justAfter(F, q));
     assert.match(F.owner(['thread', 'show', T]), /owner via Alex's laptop, not a ruling/);
     assert.match(fails(['answer', q, 'Yes', '--from-turn', u]), NOT_RULING);
     assert.equal(status(q), 'open');
@@ -431,7 +435,7 @@ test('G4: the pane line for a grant turn says via <computer>, not a ruling; a tu
   const { P } = R;
   t.after(() => { R.down(); R.done(); });
   const say = (T, words, env) => { const r = R.run(['thread', 'say', T, '--', words], env); assert.equal(r.status, 0, r.err); };
-  const T1 = R.thread('To the supervisor').T;
+  const { T: T1, U: U1 } = R.thread('To the supervisor');
   const T2s = [];
   await t.test("G4a the supervisor's pane: [devteam thread <t> from owner via <computer>, not a ruling]", () => {
     say(T1, 'From the laptop', grantEnv(false));
@@ -467,7 +471,7 @@ test('G4: the pane line for a grant turn says via <computer>, not a ruling; a tu
     assert.ok(!shown.includes('\u001b') && !shown.includes('\u202e'));
   });
   await t.test('G4i a turn with via and no via_label (written by hand) is named as a computer\'s, not a ruling (task-5 F2)', () => {
-    R.hand('owner', { type: 'turn', thread: T1, text: 'Written by hand', via: 'grant:g-x', owner_act: false }, 1000);
+    raw(R, 'owner', { type: 'turn', thread: T1, text: 'Written by hand', via: 'grant:g-x', owner_act: false }, justAfter(R, U1));
     assert.match(R.owner(['thread', 'show', T1]), /owner via a computer, not a ruling \(u-[^)]*\)[^\n]*\n[^\n]*Written by hand/);
   });
   await t.test("G4e the responder's pane gets the same line", () => {

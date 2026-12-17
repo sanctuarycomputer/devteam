@@ -102,6 +102,10 @@ if (made.status === 0) {
   ready = true;
 }
 const skip = ready ? false : `the tree was not made: ${made.stderr.slice(0, 300)}`;
+// in the split tree, which holds what the package ships, the tool hands the checkout back (split.mjs): there
+// is no split and no report to judge. The tests of the tool alone skip there, and are retired by name
+// (test/split/ledger/retired/); every other test runs on the tree itself.
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })() ? "the split tool's own test: it judges the split's report or an overlay rule on the single file's text, and a split tree (package.json devteam.layout 2), like the package, has nothing left to split" : false;
 // a command: node <checkout>/docs/devteam/scripts/<script> args, in that checkout; the launcher's runs as lines
 let n = 0;
 function cli(checkout, args, extra = {}, script = 'cli.mjs') {
@@ -429,7 +433,7 @@ test('G10b: a top-level file that doesn\'t parse blocks the restart with today\'
   assert.equal(d.exited(), false, 'the dashboard stays');
 });
 
-test('G11: the tree is written with the guard and kit-watch items applied and nothing stale', { skip: made.status === 0 ? false : made.stderr }, () => {
+test('G11: the tree is written with the guard and kit-watch items applied and nothing stale', { skip: SPLIT_TREE || (made.status === 0 ? false : made.stderr) }, () => {
   assert.deepEqual(J.stale, []);
   const applied = (J.overlay?.applied ?? []).map((a) => `${a.area} ${a.kind} ${a.name}`);
   for (const x of ['guard override kitPrint', 'load-time rule guard', 'load-time rule restart-check', `load-time file ${SCRIPTS}/cli.mjs`]) assert.ok(applied.includes(x), `applied: ${x}`);
@@ -499,7 +503,7 @@ const srcHead = () => {
 // the entry rule first, as the overlay runs them (it needs a state module)
 const STATE_STUB = '/* imports start */\n/* imports end */\nexport const stateStub = 1;\n';
 const afterEntry = (head) => { const mods = { [`${LIB}/base.mjs`]: head, [`${LIB}/state.mjs`]: STATE_STUB }; assert.deepEqual(rules.find((r) => r.name === 'entry').apply(view(mods)).refused, []); return mods; };
-test('G16: the guard rule takes both statements out when the source\'s match the pin, and refuses, changing nothing, when they don\'t', () => {
+test('G16: the guard rule takes both statements out when the source\'s match the pin, and refuses, changing nothing, when they don\'t', { skip: SPLIT_TREE }, () => {
   const guard = rules.find((r) => r.name === 'guard').apply;
   const mods = afterEntry(srcHead());
   const ok = guard(view(mods));
