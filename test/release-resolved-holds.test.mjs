@@ -108,8 +108,11 @@ before(() => {
   add('rh-31-reopen');
   const pr = P.planner('hi', ['ticket', 'hold', 'rh-31-reopen', '--reason', DONE, '--for', 'rh-01-base']);
   assert.equal(pr.status, 0, pr.err);
-  F.hand('supervisor', { type: 'ticket', op: 'set', id: 'rh-31-reopen', done_elsewhere: { commit: 'c'.repeat(40), pr: null, why: 'built by another ticket', landed_at: new Date().toISOString(), held_before: { held: DONE, held_for: ['rh-01-base'], held_until: null } }, held: null, held_for: null, held_until: null }, 0);
-  P.sup(['ticket', 'set', 'rh-31-reopen', '--json', JSON.stringify({ done_elsewhere: null })]);
+  // twice: the hold the second close keeps was put back by the first reopen, still the planner's (task-1-5 F1)
+  for (let i = 0; i < 2; i++) {
+    F.hand('supervisor', { type: 'ticket', op: 'set', id: 'rh-31-reopen', done_elsewhere: { commit: 'c'.repeat(40), pr: null, why: 'built by another ticket', landed_at: new Date().toISOString(), held_before: { held: DONE, held_for: ['rh-01-base'], held_until: null } }, held: null, held_for: null, held_until: null }, 0);
+    P.sup(['ticket', 'set', 'rh-31-reopen', '--json', JSON.stringify({ done_elsewhere: null })]);
+  }
   assert.deepEqual([show('rh-31-reopen').held, show('rh-31-reopen').held_for], [DONE, ['rh-01-base']], 'the reopen put the planner\'s hold back');
   // a goal drained by the supervisor on a cause that resolves: a goal hold, never the kit's to release
   P.sup(['goal', 'hold', P.G.lo, 'drain', '--reason', DONE, '--for', 'rh-01-base']);
