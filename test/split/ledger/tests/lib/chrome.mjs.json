@@ -1,6 +1,6 @@
 {
   "file": "test/lib/chrome.mjs",
-  "ticket": "kit-1718-chrome-1006-dead-socket",
-  "sha256": "e74bdaeb8877d4705275e85c3ec51fc9e1348e117e2685e3745e29a4b4febbfd",
-  "source_sha256": "b8052bbed8f7b34fc1469c00e3d8e1c13b94e6446bc7115633fe2f7af659501a"
+  "ticket": "kit-1666-click-waits-for-rest",
+  "sha256": "9a94a03f85eba44d42dd2672ff60b9ca1b85579c2466646a0ace3d87d6aaacd2",
+  "source_sha256": "516f5038ae48b38d35377f1e3e3295e3fa0a4c233427d469dac148358607bb43"
 }
