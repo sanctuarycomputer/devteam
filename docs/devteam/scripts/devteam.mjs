@@ -63237,6 +63237,12 @@ const WAIT_PEEK_MS = 1000;
 // Findings wait says on every report while open and not acked: each names a tick step that, skipped,
 // leaves nothing else to say so (one the report already names, as high past its ack budget, is said once).
 const EVERY_REPORT_FINDINGS = ['log-unsynced', 'observe-metrics-overdue'];
+// How often a supervisor's wait starts its metrics child (kit-601): once in this long at most, counted
+// from the start of the snapshot that ran the last one, besides the wait's first snapshot and the one
+// after a run that failed. A metrics run on a long log takes over a minute and its child holds hundreds
+// of MB; the findings it gives come from time, panes, accounts and git, and can wait that long. The
+// owner's lines and the messages wake the wait through its messages child, whatever the beat.
+const WAIT_METRICS_MS = 3 * 60000;
 function cmdWait() {
   supervisorOnly('wait');
   const minutes = Number(flagStr('minutes') ?? loadSettings().tick_minutes ?? 15);
@@ -63246,6 +63252,9 @@ function cmdWait() {
   // RSS), shorter cycles, and the first n messages children taken as failed.
   const trace = process.env.DEVTEAM_TEST_WAIT_TRACE || null;
   const cycleMs = Number(process.env.DEVTEAM_TEST_WAIT_CYCLE_MS) > 0 ? Number(process.env.DEVTEAM_TEST_WAIT_CYCLE_MS) : null;
+  // Tests only: the metrics beat in ms (digits); shorter cycles with none set have none, so a test
+  // that shortens them still sees a metrics run every cycle (kit-601)
+  const metricsMs = /^\d+$/.test(process.env.DEVTEAM_TEST_WAIT_METRICS_MS ?? '') ? Number(process.env.DEVTEAM_TEST_WAIT_METRICS_MS) : cycleMs ? 0 : WAIT_METRICS_MS;
   // Tests only: "n" fails the first n messages children, "n+" each one from the nth on (0 is the first)
   const failMessagesFrom = /^\d+\+$/.test(process.env.DEVTEAM_TEST_WAIT_FAIL_MESSAGES ?? '') ? Number(process.env.DEVTEAM_TEST_WAIT_FAIL_MESSAGES.slice(0, -1)) : null;
   let failMessages = failMessagesFrom === null ? Number(process.env.DEVTEAM_TEST_WAIT_FAIL_MESSAGES) || 0 : 0;
@@ -63397,7 +63406,8 @@ function cmdWait() {
   // size and mtime), a cycle keeps the last state and starts no messages child. The key is taken before
   // the child runs, so a line written meanwhile is read on the next cycle. A messages child that failed
   // (or printed another shape) is not kept: the next cycle runs it again. Findings come from panes, time,
-  // accounts and git too, so metrics runs every cycle.
+  // accounts and git too: metrics runs on the first snapshot, then at most every WAIT_METRICS_MS, and on
+  // the snapshot after a run that failed (kit-601).
   let state = null; // the child's last state, with the log key it was read at
   let lastFleet; // the fleet's hold the last state gave, for the host heartbeat; undefined before any
   // the threads' subject kinds the last state gave, for the looks: kept while later children fail, so a
@@ -63410,6 +63420,9 @@ function cmdWait() {
   let cycle = 0;
   let reads = 0; // the trace's folds since its last line (none: the wait folds nothing, kit-600)
   let lastSnapAt = Date.now();
+  // the start of the snapshot that ran the last metrics child, and what it gave: null when it failed (kit-601)
+  let metricsAt = -Infinity;
+  let lastMetrics = null;
   // a child that failed at a key isn't run again at that key until the next snapshot: one run a cycle,
   // as today (a hanging one costs its timeout once), and the report says the signals couldn't be read
   let failedAt = null;
@@ -63437,7 +63450,11 @@ function cmdWait() {
     if (st) readAt = at;
     const now = st ? { owner: st.owner, ownerKnown: true, msgs: st.msgs, msgsKnown: true } : { owner: [], ownerKnown: false, msgs: [], msgsKnown: false };
     // a metrics run that failed is not "no high findings": it is reported, at startup or mid-wait
-    const m = sub(['metrics', '--json']);
+    // at most every metricsMs (kit-601): a snapshot that starts none keeps the last run's findings, a run
+    // that worked; after one that failed the next snapshot starts one, and so does a clock stepped back
+    const due = !lastMetrics || at - metricsAt >= metricsMs || at < metricsAt;
+    const m = due ? sub(['metrics', '--json']) : lastMetrics;
+    if (due) { metricsAt = at; lastMetrics = m; }
     now.metricsFailed = m ? null : subFailed ?? 'no result';
     now.metricsFailKind = m ? null : subFailKind ?? 'no result';
     // a finding past its ack budget (ack_spent) wakes the supervisor once: it can no longer ack it, and
