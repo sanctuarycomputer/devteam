@@ -1,5 +1,5 @@
 diff --git a/test/machine.box.test.mjs b/test/machine.box.test.mjs
-index 0935b9e96ee2c56edc14888eee5d28264162c5ee..1af632e9f2fd3d661786268805a763b742889425 100644
+index 0935b9e96ee2c56edc14888eee5d28264162c5ee..6f2e3a7c9f6fce6ba80afb2dc8c8c11ab9a5a8ea 100644
 --- a/test/machine.box.test.mjs
 +++ b/test/machine.box.test.mjs
 @@ -1,4 +1,7 @@
@@ -69,7 +69,7 @@ index 0935b9e96ee2c56edc14888eee5d28264162c5ee..1af632e9f2fd3d661786268805a763b7
    }
    // the kit commands the step runs never get the hook or the token
    for (const l of read('node-envs')) assert.match(l, / HOOK= GH_TOKEN=$/, `node ran with the hook or the token: ${l}`);
-@@ -329,7 +335,8 @@ test('box-deploy refuses a release whose stamp isn\'t its tag, before it reads t
+@@ -329,11 +335,12 @@ test('box-deploy refuses a release whose stamp isn\'t its tag, before it reads t
    dg(['checkout', '-q', '-f', 'v9.1.0']);
    const bad = deploy({ tag: 'v9.2.0', sha: v910(), hook: '' });
    assert.equal(bad.status, 1, bad.out);
@@ -79,6 +79,11 @@ index 0935b9e96ee2c56edc14888eee5d28264162c5ee..1af632e9f2fd3d661786268805a763b7
    assert.doesNotMatch(bad.stdout, /no RENDER_DEPLOY_HOOK/, 'refused before the hook is read');
    // what the image is built from: every path the Dockerfile copies; and every rule there was
    assert.match(script, /^inputs=\(cloud docs\/devteam\)$/m);
+-  for (const rule of ["github.repository == 'sanctuarycomputer/devteam' && !github.event.release.prerelease", 'environment: box', 'git merge-base --is-ancestor "$SHA" origin/main', 'TAG: ${{ github.event.release.tag_name }}']) assert.ok(wf.includes(rule), rule);
++  for (const rule of ["github.repository == 'sanctuarycomputer/devteam' && github.event_name == 'release' && !github.event.release.prerelease", 'environment: box', 'git merge-base --is-ancestor "$SHA" origin/main', 'TAG: ${{ github.event.release.tag_name }}']) assert.ok(wf.includes(rule), rule);
+   const copies = cliRead(fs.readFileSync, fs, path.join(REPO, 'cloud', 'Dockerfile'), 'utf8').split('\n').filter((l) => l.startsWith('COPY ')).map((l) => l.split(/\s+/).slice(1).filter((w) => !w.startsWith('--'))[0]).filter((src) => !src.startsWith('<<'));
+   assert.ok(copies.length >= 3, copies.join(' '));
+   for (const src of copies) assert.ok(/^(cloud|docs\/devteam)(\/|$)/.test(src), `${src} is an input`);
 @@ -367,7 +374,8 @@ test('box-deploy: verify, then the tag, then a patch branch that never reads the
  });
  

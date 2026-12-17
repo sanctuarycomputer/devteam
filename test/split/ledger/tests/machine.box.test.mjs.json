@@ -1,6 +1,6 @@
 {
   "file": "test/machine.box.test.mjs",
   "ticket": "kit-1777-release-and-gateway-tests-on-the-package",
-  "sha256": "3e150947d096e1db86b917d3aa12a5ac00e47a624c5f5c097d4a32d9d729b26b",
+  "sha256": "778b258cc82b56ff3ee91f06a2a013d0ea568f93ea7e538f6718a1ade209996e",
   "source_sha256": "6751ad9e7db7146230a0652739f04afa5ff5b9e7fa26e7cf769cb027b423b676"
 }
