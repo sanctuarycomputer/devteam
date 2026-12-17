@@ -90,6 +90,8 @@ test('a stalled give-word set aside with a dated ack reads waiting, with its rea
   await t.test('C9 the Overview\'s stuck work still names it: the supervisor\'s ack never quiets it', () => {
     const d = json(P.sup(['dashboard-data']));
     assert.deepEqual((d.stuck_work ?? []).map((x) => [x.subject, x.words]), [['ticket:ch-01-word', 'Give the word, or merge']]);
+    // the goal's own copy is read as raised too (copiedMove keeps setAside): the goal still waits on it
+    assert.match(d.stuck_work[0].root, /a goal waits on it: "The word"/);
   });
 
   await t.test('C10 a goal\'s own copy of the set-aside move, 7 days on, raises no long-chain', () => {
@@ -117,7 +119,7 @@ test('what sets a move aside, and what never does', async (t) => {
   const P = project('am-acks');
   const G = P.ready('Acks');
   P.feature('acks', G);
-  for (const id of ['ch-21-owed', 'ch-23-spent', 'ch-24-cap', 'ch-25-since', 'ch-26-worker', 'ch-27-planner', 'ch-28-plain', 'ch-29-inbox']) P.ticket(id, 'acks');
+  for (const id of ['ch-21-owed', 'ch-23-spent', 'ch-24-cap', 'ch-25-since', 'ch-26-worker', 'ch-27-planner', 'ch-28-plain', 'ch-29-inbox', 'ch-30-blank', 'ch-31-question']) P.ticket(id, 'acks');
   P.sup(['ticket', 'add', 'ch-22-bad', '--json', JSON.stringify({ title: 'Ticket ch-22-bad', feature: 'acks', component: 'ch', kind: 'build', size: 'S', risk: 'normal', serves: [], depends_on: ['ch-99-missing'], touches: ['ch-22-bad/**'], done_when: ['its check passes in CI'] })]);
   const own = (id, ref = '') => `ticket:${id} give-word:${ref}`;
   const later = iso(Date.now() + 3 * DAY);
@@ -150,6 +152,18 @@ test('what sets a move aside, and what never does', async (t) => {
     stalledFor('ch-28-plain');
     ackLine(P, 'move-stalled', own('ch-28-plain'), { reason: 'plain' });
     assert.equal(flagOf(P, 'ticket:ch-28-plain'), 'stalled');
+  });
+
+  await t.test('C17 an ack that is not the ack command\'s (an Inbox answer, source question) sets nothing aside', () => {
+    stalledFor('ch-31-question');
+    ackLine(P, 'move-stalled', own('ch-31-question'), { until: later, reason: 'Yes', source: 'question' });
+    assert.equal(flagOf(P, 'ticket:ch-31-question'), 'stalled');
+  });
+
+  await t.test('C18 a dated ack with a blank reason sets nothing aside', () => {
+    stalledFor('ch-30-blank');
+    ackLine(P, 'move-stalled', own('ch-30-blank'), { until: later, reason: '  ' });
+    assert.equal(flagOf(P, 'ticket:ch-30-blank'), 'stalled');
   });
 
   const owedAt = iso(Date.now() - 2 * H);

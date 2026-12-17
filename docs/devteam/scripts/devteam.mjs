@@ -36357,8 +36357,8 @@ function longChainFindings(moves, now = Date.now(), why = () => null) {
   for (const m of moves) {
     if (!m.subject.startsWith('goal:') || m.flag !== 'waiting') continue;
     // a goal's own copy of a move set aside by an ack is a recorded wait, not a line (a line behind a
-    // set-aside root, chain, still is one); a copy that lost setAside to a rest spread is found by its source
-    if (!m.chain && (m.setAside || (m.via && moves.find((x) => x.subject === m.via)?.setAside))) continue;
+    // set-aside root, chain, still is one); copiedMove carries setAside to the copy
+    if (!m.chain && m.setAside) continue;
     // waiting on the owner (its own move, or a root's): the question names it, no cut can help
     if (m.holder === 'owner' || (m.chain?.roots ?? []).some((r) => r.holder === 'owner')) continue;
     const days = (now - Date.parse(m.since)) / 86400000;
