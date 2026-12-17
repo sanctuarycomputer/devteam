@@ -1,6 +1,7 @@
 {
   "file": "test/recurring-dashboard.test.mjs",
-  "ticket": "kit-998-dashboard-peek-kinds",
-  "sha256": "d0f8d261104efeaed154310536cae3576a852687a950685ae5937d8a31a8f460",
-  "source_sha256": "95652e597e465d1771ece2b99a24dd529ef5efb87325dbd836922a63a7c4000c"
+  "ticket": "kit-1771-apps-port-canvas-library-and-small",
+  "sha256": "a1b54d3409a994dbdc0c422dddb3ded5e0309b72e05af262ad1a449b75b0a39e",
+  "source_sha256": "7f49895909d297b444b5e5a35e3c392cba23dba028135294600c5ad6e696d754",
+  "note": "kit-1771-apps-port-canvas-library-and-small: main's text again: Built in's five rows with #1297's Prune (which the app's REC_BUILTIN now has) and kit-1131's measure lists in test/lib/measure.mjs; the copy keeps the app's sources for INDEX and the app's peek heads (#<kind>/<id>) where main's says kit-268's ?p= heads, which are kit-1772's. Before: kit-998-dashboard-peek-kinds: INDEX read from peek-kinds' sources."
 }
