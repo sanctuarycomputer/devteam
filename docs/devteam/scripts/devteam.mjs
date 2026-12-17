@@ -464,13 +464,44 @@ function gitCommonDirOf(cwd = HOME_CWD) {
 const atCommit = new Map();
 const atKey = (sha, p, cwd) => `${gitCommonDirOf(cwd)}\0${sha}\0${p}`;
 const asGitText = (o) => (o ? o.bytes.toString('utf8').replace(/\n$/, '') : null);
-function prefetchAt(sha, paths, cwd = HOME_CWD) {
+// Whether this command only reads (GIT_READ_ONLY): the reads below that are batched by object id, or kept for
+// the run, serve those commands alone. One that decides or writes reads git as it always has (kit-1815).
+const batchedReads = () => !!gitReadCache && GIT_READ_ONLY.has(command);
+function prefetchAt(sha, paths, cwd = HOME_CWD, ids = null) {
+  if (batchedReads()) return prefetchMany(paths.map((p) => [sha, p]), cwd, ids);
   if (!FULL_SHA.test(sha ?? '')) return;
   const need = [...new Set(paths)].filter((p) => !/[\n\r]/.test(p) && !atCommit.has(atKey(sha, p, cwd)));
   if (!need.length) return;
   const got = gitBatch(need.map((p) => `${sha}:${p}`), cwd);
   if (!got) return;
   for (const p of need) { const o = got.get(`${sha}:${p}`); atCommit.set(atKey(sha, p, cwd), o && o.type === 'blob' ? o : null); }
+}
+// Files at any number of commits ([sha, path] pairs) in one git call. ids is a commit's whole tree
+// (treeIndexAt's: each path's { oid, type }): a file is then asked for by its object id, which git finds at
+// once, where <sha>:<path> walks the commit's trees again for every file (9,748 files: 1.4 s, not 13.8 s); a
+// path it lacks, or a folder, is known to be no file with no git call.
+const blobsById = new Map();
+function prefetchMany(pairs, cwd = HOME_CWD, ids = null) {
+  if (!batchedReads()) return;
+  const need = new Map();
+  for (const [sha, p] of pairs) {
+    if (!FULL_SHA.test(sha ?? '') || /[\n\r]/.test(p)) continue;
+    const k = atKey(sha, p, cwd);
+    if (atCommit.has(k)) continue;
+    const id = ids ? ids.get(p) ?? null : undefined;
+    if (id === null || (id && id.type !== 'blob')) { atCommit.set(k, null); continue; }
+    if (id && blobsById.has(`${gitCommonDirOf(cwd)}\0${id.oid}`)) { atCommit.set(k, blobsById.get(`${gitCommonDirOf(cwd)}\0${id.oid}`)); continue; }
+    need.set(k, id ? id.oid : `${sha}:${p}`);
+  }
+  if (!need.size) return;
+  const got = gitBatch([...new Set(need.values())], cwd);
+  if (!got) return;
+  for (const [k, spec] of need) {
+    const o = got.get(spec);
+    const b = o && o.type === 'blob' ? o : null;
+    atCommit.set(k, b);
+    if (b) blobsById.set(`${gitCommonDirOf(cwd)}\0${b.oid}`, b);
+  }
 }
 // A file at a commit, as `git show <sha>:<path>` gives it through git(). Not a full sha: asked live.
 function showAt(sha, p, cwd = HOME_CWD) {
@@ -5593,10 +5624,10 @@ function listAndPrefetch(ref, dirPath, gitFn, cwd, resolve) {
     if (m && !index.fetched.has(m[1])) {
       index.fetched.add(m[1]);
       const inReviews = new RegExp(`^${m[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^/]+/reviews/[^/]+\\.md$`);
-      prefetchAt(sha, [...index.paths].filter((p) => inReviews.test(p)), cwd);
+      prefetchAt(sha, [...index.paths].filter((p) => inReviews.test(p)), cwd, index.ids);
     }
     const names = index.children.get(dirPath) ?? [];
-    if (names.length) prefetchAt(sha, names.map((n) => `${dirPath}/${n}`), cwd);
+    if (names.length) prefetchAt(sha, names.map((n) => `${dirPath}/${n}`), cwd, index.ids);
     return names;
   }
   const names = (gitFn(['ls-tree', '--full-tree', '-z', '--name-only', `${ref}:${dirPath}`]) ?? '').split('\0').filter(Boolean);
@@ -5613,10 +5644,12 @@ function treeIndexAt(sha, cwd = HOME_CWD) {
   const had = treeIndexes.m.get(k);
   if (had !== undefined && had !== 'seen') return had;
   if (had === undefined) { treeIndexes.m.set(k, 'seen'); return null; }
-  const o = git(['ls-tree', '--full-tree', '-r', '-t', '-z', '--name-only', sha], cwd);
+  const withIds = batchedReads();
+  const o = git(['ls-tree', '--full-tree', '-r', '-t', '-z', ...(withIds ? [] : ['--name-only']), sha], cwd);
   let index = null;
   if (o !== null) {
-    const paths = new Set(o.split('\0').filter(Boolean));
+    const ids = !withIds ? null : new Map(o.split('\0').filter(Boolean).map((e) => { const t = e.indexOf('\t'); const [, type, oid] = e.slice(0, t).split(' '); return [e.slice(t + 1), { oid, type }]; }));
+    const paths = new Set(ids ? ids.keys() : o.split('\0').filter(Boolean));
     const children = new Map();
     for (const p of paths) {
       const at = p.lastIndexOf('/');
@@ -5625,7 +5658,7 @@ function treeIndexAt(sha, cwd = HOME_CWD) {
       if (!children.has(d)) children.set(d, []);
       children.get(d).push(p.slice(at + 1));
     }
-    index = { paths, children, fetched: new Set() };
+    index = { ids, paths, children, fetched: new Set() };
   }
   treeIndexes.m.set(k, index);
   return index;
@@ -5725,7 +5758,17 @@ const committedComponents = () => memo('committedComponents', () => mainSettings
 const repoOfTicketLink = (t) => componentLink(componentsOf(t)[0], committedComponents());
 // Whether a repo can be read on this machine, without failing: home always; a link when its
 // checkout is where it says and of its remote (the repo kind's reachable, memoized per process).
-const repoReadable = (name) => { if (name === 'home') return true; const l = ownEntry(loadSettings().links, name); return !!LINK_KINDS[l?.kind]?.hostsComponents && !LINK_KINDS[l.kind].reachable(l, name); };
+const repoReadable = (name) => {
+  if (name === 'home') return true;
+  // kept with the read phase's git answers, so dropped with them: it read links.local.json for every ticket, over 100,000 times a metrics run
+  const k = `\0readable\0${name}`;
+  const kept = batchedReads();
+  if (kept && gitReadCache.has(k)) return gitReadCache.get(k);
+  const l = ownEntry(loadSettings().links, name);
+  const ok = !!LINK_KINDS[l?.kind]?.hostsComponents && !LINK_KINDS[l.kind].reachable(l, name);
+  if (kept) gitReadCache.set(k, ok);
+  return ok;
+};
 // By object, for acts on one ticket: fails fast with one message when the checkout is wrong.
 const repoOfTicket = (t) => repo(repoOfTicketLink(t));
 const repoOfTicketId = (id) => { const t = tickets().get(id); return t ? repoOfTicket(t) : repo('home'); };
@@ -9653,6 +9696,7 @@ function reviewStats(since = 0) {
   const all = [];
   for (const id of tickets().keys()) { const b = ticketBranchRef(id); all.push(...ticketReviews(id, b && !mergeShaFor(id) ? { ref: b } : WORKTREE).map((r) => ({ ...r, ticket: id }))); }
   for (const fid of features().keys()) all.push(...featureReviews(fid));
+  prefetchDrafts(all.filter((r) => r.pass === 1 && !r.variant && r.verdict && r.ticket && SELFCHECK_STAGES.includes(r.stage) && selfChecks(r.ticket, r.stage).length).map((r) => [r.ticket, r.stage, r.records && /^[0-9a-f]{40}$/.test(r.records) ? r.records : r.sha]));
   for (const r of all) {
     for (const f of r.findings) { findings++; if (/^wrong/i.test(f.disposition)) wrong++; }
     if (r.pass !== 1 || r.variant || !r.verdict) continue;
@@ -26272,7 +26316,35 @@ const selfChecks = (id, stage) => (memo('selfChecks', () => {
 // The draft a self-check is bound to: git's id of <stage>.md's content on the ticket's records
 // branch (or at a commit), or null. An edit after the check is another blob, so it needs a fresh check.
 const draftPath = (R, id, stage) => `${R.projectRel}/tickets/${id}/${stage}.md`;
-const draftBlob = (R, id, stage, ref) => (R && ref ? R.git(['rev-parse', '--verify', '-q', `${ref}:${draftPath(R, id, stage)}`]) || null : null);
+const draftIds = new Map();
+const draftBlob = (R, id, stage, ref) => {
+  if (!R || !ref) return null;
+  const spec = `${ref}:${draftPath(R, id, stage)}`;
+  const k = `${R.name}\0${spec}`;
+  return draftIds.has(k) ? draftIds.get(k) : R.git(['rev-parse', '--verify', '-q', spec]) || null;
+};
+// The drafts at these commits ([id, stage, sha]) in one git call a repository: metrics asks for one a
+// first review, hundreds of git processes asked one at a time. A full sha only, whose answer never changes.
+function prefetchDrafts(asks) {
+  if (!batchedReads()) return;
+  const by = new Map();
+  for (const [id, stage, sha] of asks) {
+    if (!FULL_SHA.test(sha ?? '')) continue;
+    let R = null;
+    try { R = recordsInHomeId(id) ? repo('home') : factsRepo(id); } catch { continue; }
+    if (!R) continue;
+    const spec = `${sha}:${draftPath(R, id, stage)}`;
+    if (!/[\n\r]/.test(spec) && !draftIds.has(`${R.name}\0${spec}`)) (by.get(R) ?? by.set(R, new Set()).get(R)).add(spec);
+  }
+  for (const [R, set] of by) {
+    const specs = [...set];
+    let text;
+    try { text = execFileSync('git', ['cat-file', '--batch-check=%(objectname)'], { cwd: R.name === 'home' ? HOME_CWD : R.root, input: `${specs.join('\n')}\n`, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }); } catch { continue; }
+    const rows = text.split('\n');
+    if (rows.length !== specs.length + 1) continue;
+    specs.forEach((spec, i) => draftIds.set(`${R.name}\0${spec}`, FULL_SHA.test(rows[i]) ? rows[i] : null));
+  }
+}
 // The ticket's records branch, the local one else origin's, by its full ref name: a read-only command
 // answers that from one for-each-ref listing per repo (resolveCommit), not a rev-parse per ticket.
 const ticketDraftRef = (R, id) => [`refs/heads/ticket/${id}`, `refs/remotes/origin/ticket/${id}`].find((r) => R.resolveCommit(r)) ?? null;
@@ -32299,16 +32371,30 @@ function ticketRecordText(id, rel) {
   const R = factsRepo(id);
   return R ? srcRead(R.name === 'home' ? src : { ...src, repo: R }, `tickets/${id}/${rel}`) : null;
 }
+// The same file of many tickets, read at once: what ticketRecordText then finds already read. Only where
+// it would read home at a commit; anything else it still asks for itself.
+function prefetchRecordTexts(ids, rel) {
+  if (!batchedReads()) return;
+  const pairs = [];
+  for (const id of ids) {
+    if (!recordsInHomeId(id) || !projectInRepo) continue;
+    const b = ticketBranchRef(id);
+    const ref = b && !mergeShaFor(id) ? homeRecordsRef(id) : mainRef();
+    const sha = ref ? refAt(ref) : null;
+    if (sha) pairs.push([sha, `${projectRel}/tickets/${id}/${rel}`]);
+  }
+  prefetchMany(pairs);
+}
 function modelTierStats(items, now = Date.now()) {
   const from = now - TIER_WINDOW_DAYS * 86400000;
   const out = { window_days: TIER_WINDOW_DAYS, tickets: 0, fast_tasks: 0, strong_tasks: 0, fast_built_here: 0, misses: 0, miss_rate: null, build_usd: 0, build_usd_cheaper: 0, cheaper_share: null, unrouted: [] };
   const build = new Map();
   const builtAt = new Map();
   for (const it of items) if (it.phase === 'build') { builtAt.set(it.who, Math.max(builtAt.get(it.who) ?? 0, it.at)); const b = build.get(it.who) ?? {}; for (const [mdl, v] of Object.entries(it.by_model ?? {})) b[mdl] = (b[mdl] ?? 0) + v.usd; build.set(it.who, b); }
-  for (const [id, t] of tickets()) {
-    const merged = mergedAt(id);
-    // merged in the window, or not merged and building in it
-    if (merged ? merged < from : !isActive(t) || (builtAt.get(id) ?? 0) < from) continue;
+  // merged in the window, or not merged and building in it
+  const counted = [...tickets()].filter(([id, t]) => { const merged = mergedAt(id); return !(merged ? merged < from : !isActive(t) || (builtAt.get(id) ?? 0) < from); }).map(([id]) => id);
+  prefetchRecordTexts(counted, 'plan.md');
+  for (const id of counted) {
     const plan = ticketRecordText(id, 'plan.md');
     if (!plan) continue;
     // each task's text runs from its Model line to the next one
@@ -54981,7 +55067,7 @@ const latestDrain = () => drainActs().filter((a) => a.class === 'drain').pop() ?
 const DRAIN_WHAT = /^drained the fleet on (\S+?): ([\s\S]*)$/;
 const drainHost = (a) => DRAIN_WHAT.exec(a?.what ?? '')?.[1] ?? null;
 const drainReason = (a) => DRAIN_WHAT.exec(a?.what ?? '')?.[2] ?? a?.what ?? '';
-const lastPhaseOf = (who) => logObjects('phase').filter((p) => p.created_by === who).sort(byTime).pop() ?? null;
+const lastPhaseOf = (who) => !batchedReads() ? logObjects('phase').filter((p) => p.created_by === who).sort(byTime).pop() ?? null : memo('lastPhases', () => { const m = new Map(); for (const p of logObjects('phase')) { const had = m.get(p.created_by); if (!had || byTime(had, p) <= 0) m.set(p.created_by, p); } return m; }).get(who) ?? null;
 // A session by its writer name: a ticket id, or plan-<feature>.
 // A session by its writer name: a ticket id, or plan-<feature>. Its repo by name; the object only
 // on use, so listing sessions never needs a checkout of every repo.
