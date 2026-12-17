@@ -16,6 +16,7 @@ import { spawn, spawnSync, execFileSync, execFile } from 'node:child_process';
 import * as require_stream from 'node:stream';
 import { bareProject, kit } from './lib/kit.mjs';
 import { startHubGrantFake } from './lib/hub-grant-fake.mjs';
+import { kitInner } from './lib/kit-code.mjs';
 
 const HOST = 'box.example.dev';
 const base = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-login-'));
@@ -357,8 +358,7 @@ test('L8: the label is checked before the browser opens, from --label or the hos
 test('L9: login, logout and whoami --hub run in a git repo devteam has not adopted; whoami and status still refuse there', async () => {
   // the commands that run outside an adopted repo are machineWide's, and login, logout and whoami --hub
   // are not among them (read as test/machine.box-pins.changed.test.mjs reads them)
-  const wide = fs.readFileSync(script, 'utf8').split('\n').find((l) => /^\s*const machineWide = /.test(l));
-  assert.ok(wide, 'the machineWide line');
+  const wide = kitInner(kit, 'machineWide').text;
   const commands = [...new Set([...[...wide.matchAll(/\[([^\]]*)\]\.includes\(command\)/g)].flatMap((m) => [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1])), ...[...wide.matchAll(/command === '([^']+)'/g)].map((m) => m[1])])];
   assert.deepEqual(commands.sort(), ['box-pins', 'hub', 'machine', 'operator-thread', 'recover']);
   const bare = path.join(base, 'unadopted');
