@@ -31,19 +31,20 @@ before(() => {
   // kit-code@1's probe: the kit started as its command starts it, at the source and in the package alike.
   // CLAIMS_CALLS: a list of [fn, ...args], run in order in one process; '$of' is the last claim's id;
   // another: a line some other process writes meanwhile.
-  // CLAIMS_GATE: a folder where the process says it reached the claims lock (<me>.lock) and, holding it, a
-  // write of the log (<me>.write), which waits there for go. Both are seen on fs, which every module shares:
-  // withLock takes run/claims.lock with a mkdir, and appendLog makes the log's folder before its own lock.
+  // CLAIMS_GATE: a folder where the process says it reached the claims lock (<me>.lock) and, in takeClaim, its
+  // first write of the log (<me>.write), which waits there for go. Both are seen on fs, which every module shares:
+  // withLock takes run/claims.lock with a mkdir, and appendLog makes the log's folder before its own lock. The
+  // write waits whether or not the lock is held, so a take with no lock still races (no-lock is red on C3's count).
   PROBE = kitProbe(kit, 'claims-probe.mjs', {
     names: ['out', 'takeClaim', 'endClaim', 'claimsNow'],
     body: `  const gate = process.env.CLAIMS_GATE, me = process.env.CLAIMS_ME;
   const said = { locks: [] };
   const { mkdirSync, rmSync } = fs;
   const isLock = (p) => typeof p === 'string' && path.basename(p) === 'claims.lock';
-  let asking = false, holding = false, paused = false;
+  let asking = false, holding = false, taking = false, paused = false;
   fs.mkdirSync = (p, o, ...x) => {
     if (isLock(p) && !asking && !holding) { asking = true; said.locks.push(path.join(path.basename(path.dirname(p)), path.basename(p))); if (gate) fs.writeFileSync(path.join(gate, me + '.lock'), ''); }
-    if (gate && holding && !paused && o?.recursive && path.basename(p) === 'log') {
+    if (gate && taking && !paused && o?.recursive && path.basename(p) === 'log') {
       paused = true;
       fs.writeFileSync(path.join(gate, me + '.write'), '');
       for (const end = Date.now() + 90000; !fs.existsSync(path.join(gate, 'go')) && Date.now() < end;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
@@ -53,7 +54,8 @@ before(() => {
     return r;
   };
   fs.rmSync = (p, ...x) => { if (isLock(p)) holding = false; return rmSync(p, ...x); };
-  const fns = { takeClaim, endClaim, claimsNow, another: (file, text) => fs.appendFileSync(file, text) };
+  const take = (...a) => { taking = true; try { return takeClaim(...a); } finally { taking = false; } };
+  const fns = { takeClaim: take, endClaim, claimsNow, another: (file, text) => fs.appendFileSync(file, text) };
   let last = null;
   const got = JSON.parse(process.env.CLAIMS_CALLS).map(([fn, ...args]) => {
     const r = fns[fn](...args.map((x) => (x === '$of' ? last : x))) ?? null;
