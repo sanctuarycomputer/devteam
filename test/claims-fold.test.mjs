@@ -1,5 +1,5 @@
 // kit-1686: claims@1's fold and its two writers (test/contracts/claims.md). No command calls them yet, so
-// each check calls them in a copy of the fixture's kit whose dispatch region is a probe.
+// each check calls them in a probe of the fixture's kit (kit-code@1's kitProbe), at the source and in the package.
 import { test, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -7,10 +7,11 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { orderProject } from './lib/graph-order.mjs';
 import { line, until } from './lib/kit.mjs';
+import { kitProbe, kitDecl } from './lib/kit-code.mjs';
 
 const A = 'web-01-a', B = 'web-02-b', FAR = 'web-03-far', DEP = 'web-04-dep', TOP = 'web-05-top';
 const MIN = 60000;
-let P, F, PROBE, RUN, start;
+let P, F, PROBE, RUN, TAKE, start;
 const kids = new Set();
 
 before(() => {
@@ -24,27 +25,34 @@ before(() => {
   add(TOP, ['src/dep.js', 'src/top.js'], [DEP]);
   F.sup(['ticket', 'set', B, '--json', JSON.stringify({ depends_on: [] })]);
   RUN = path.join(F.old, 'docs/devteam/run');
-  const kitFile = path.join(F.old, 'docs/devteam/scripts/devteam.mjs');
-  const src = fs.readFileSync(kitFile, 'utf8');
-  const a = src.indexOf('/* dispatch start */'), b = src.indexOf('/* dispatch end */');
-  assert.ok(a > 0 && b > a, 'the dispatch region in devteam.mjs');
-  PROBE = path.join(path.dirname(kitFile), 'claims-probe.mjs');
+  const kit = path.join(F.old, 'docs/devteam');
+  // takeClaim's own text, read before the probe is there: at the source the probe is a second copy of the script
+  TAKE = kitDecl(kit, 'takeClaim').text;
+  // kit-code@1's probe: the kit started as its command starts it, at the source and in the package alike.
   // CLAIMS_CALLS: a list of [fn, ...args], run in order in one process; '$of' is the last claim's id;
   // another: a line some other process writes meanwhile.
-  // CLAIMS_GATE: a folder where the process says it reached a lock and a claim's write, which waits there.
-  fs.writeFileSync(PROBE, `${src.slice(0, a)}/* dispatch start */
-{
-  const gate = process.env.CLAIMS_GATE, me = process.env.CLAIMS_ME;
+  // CLAIMS_GATE: a folder where the process says it reached the claims lock (<me>.lock) and, holding it, a
+  // write of the log (<me>.write), which waits there for go. Both are seen on fs, which every module shares:
+  // withLock takes run/claims.lock with a mkdir, and appendLog makes the log's folder before its own lock.
+  PROBE = kitProbe(kit, 'claims-probe.mjs', {
+    names: ['out', 'takeClaim', 'endClaim', 'claimsNow'],
+    body: `  const gate = process.env.CLAIMS_GATE, me = process.env.CLAIMS_ME;
   const said = { locks: [] };
-  const realLock = withLock, realAppend = appendLog;
-  withLock = (file, fn, opts) => { if (path.basename(file) === 'claims') { said.locks.push({ file: path.relative(runDir, file), ...opts }); if (gate) fs.writeFileSync(path.join(gate, me + '.lock'), ''); } return realLock(file, fn, opts); };
-  appendLog = (f, ...more) => {
-    if (gate && f.type === 'claim' && f.event === 'new') {
+  const { mkdirSync, rmSync } = fs;
+  const isLock = (p) => typeof p === 'string' && path.basename(p) === 'claims.lock';
+  let asking = false, holding = false, paused = false;
+  fs.mkdirSync = (p, o, ...x) => {
+    if (isLock(p) && !asking && !holding) { asking = true; said.locks.push(path.join(path.basename(path.dirname(p)), path.basename(p))); if (gate) fs.writeFileSync(path.join(gate, me + '.lock'), ''); }
+    if (gate && holding && !paused && o?.recursive && path.basename(p) === 'log') {
+      paused = true;
       fs.writeFileSync(path.join(gate, me + '.write'), '');
       for (const end = Date.now() + 90000; !fs.existsSync(path.join(gate, 'go')) && Date.now() < end;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
     }
-    return realAppend(f, ...more);
+    const r = mkdirSync(p, o, ...x);
+    if (isLock(p)) { asking = false; holding = true; }
+    return r;
   };
+  fs.rmSync = (p, ...x) => { if (isLock(p)) holding = false; return rmSync(p, ...x); };
   const fns = { takeClaim, endClaim, claimsNow, another: (file, text) => fs.appendFileSync(file, text) };
   let last = null;
   const got = JSON.parse(process.env.CLAIMS_CALLS).map(([fn, ...args]) => {
@@ -52,9 +60,8 @@ before(() => {
     if (r?.claim) last = r.claim.id;
     return r;
   });
-  out(JSON.stringify({ got, said }));
-}
-${src.slice(b)}`);
+  out(JSON.stringify({ got, said }));`,
+  });
   start = F.snapLog();
 });
 beforeEach(() => { F.restoreLog(start); fs.rmSync(path.join(RUN, 'starting'), { recursive: true, force: true }); });
@@ -62,7 +69,9 @@ after(() => { for (const k of kids) { try { process.kill(-k.pid, 'SIGKILL'); } c
 
 const envOf = (calls, more = {}) => ({ ...F.env(F.SUP), DEVTEAM_OWN_KIT: '1', CLAIMS_CALLS: JSON.stringify(calls), ...more });
 const raw = (calls, more) => spawnSync(process.execPath, [PROBE], { cwd: F.old, env: envOf(calls, more), encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL' });
-const probe = (calls, more) => { const r = raw(calls, more); assert.equal(r.status, 0, `the probe ran: ${r.stderr}`); return JSON.parse(r.stdout); };
+// the probe's answer is its last line, after anything the kit itself prints
+const answer = (o) => JSON.parse(o.trim().split('\n').pop());
+const probe = (calls, more) => { const r = raw(calls, more); assert.equal(r.status, 0, `the probe ran: ${r.stderr}`); return answer(r.stdout); };
 const call = (...c) => probe([c]).got[0];
 const now = () => call('claimsNow');
 const holders = () => now().map((c) => c.ticket);
@@ -91,7 +100,8 @@ test('C1: takeClaim writes one line under run/claims, gives a holder its claim b
     { type: 'claim', op: 'new', event: 'new', ticket: FAR, parts: ['src/far.js'], m: undefined },
   ]);
   assert.equal(first.claim.id, claimLines()[0].id);
-  assert.deepEqual(r.said.locks, Array(4).fill({ file: 'claims', staleMs: 120000, waitMs: 150000 }));
+  assert.deepEqual(r.said.locks, Array(4).fill('run/claims.lock'), 'each take asks for run/claims.lock');
+  assert.match(TAKE, /withLock\(runPath\('claims'\), \(\) => \{[\s\S]*\n {4}\}, \{ staleMs: 120000, waitMs: 150000 \}\);\n/, 'the claims lock waits 150 s and takes a lock 120 s old');
   assert.equal(fs.existsSync(path.join(RUN, 'claims.lock')), false, 'the lock is let go');
 });
 
@@ -123,7 +133,7 @@ const child = (id, gate, me) => {
   k.stdout.on('data', (d) => { o += d; });
   k.stderr.on('data', (d) => { e += d; });
   const timer = setTimeout(() => { try { process.kill(-k.pid, 'SIGKILL'); } catch {} }, 120000);
-  const done = new Promise((resolve, reject) => k.on('close', (code) => { clearTimeout(timer); kids.delete(k); if (code === 0) resolve(JSON.parse(o).got[1]); else reject(new Error(`${id}: exit ${code}: ${e}`)); }));
+  const done = new Promise((resolve, reject) => k.on('close', (code) => { clearTimeout(timer); kids.delete(k); if (code === 0) resolve(answer(o).got[1]); else reject(new Error(`${id}: exit ${code}: ${e}`)); }));
   return { pid: k.pid, done };
 };
 // a process group with no process left in it
